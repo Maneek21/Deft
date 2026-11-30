@@ -173,6 +173,11 @@ let suggestionApplyBeforeWriteHookForTest: ((actionId: string) => Promise<void>)
 export function _setSuggestionApplyBeforeWriteHookForTest(hook: ((actionId: string) => Promise<void>) | null): void {
   suggestionApplyBeforeWriteHookForTest = hook;
 }
+/** Test seam (M8 consult confirm S-F2): awaited inside an employee suggestion's apply write, just before its checks there. */
+let suggestionApplyInWriteHookForTest: ((actionId: string) => Promise<void>) | null = null;
+export function _setSuggestionApplyInWriteHookForTest(hook: ((actionId: string) => Promise<void>) | null): void {
+  suggestionApplyInWriteHookForTest = hook;
+}
 /** Rows handled per transaction by the daily passes; the next day takes the rest. */
 const BATCH = 500;
 
@@ -550,11 +555,14 @@ export async function executeDocumentEditAction(i: { orgId: string; actionId: st
       // The reviewed result, block by block, never the operations replayed (fix round 2, N1).
       fromProposal: s.proposed_json as JSONContent,
       // M8 consult S-F2: an employee's checks made again inside the write, with the document locked and its
-      // work item held FOR SHARE until the commit: a cancellation (or a lost source) that committed while the
-      // apply waited for the document refuses it, and one that comes later orders after the commit. A work
-      // item that completed still doesn't block: the asker's approval is the authority (I1).
+      // work item, then (consult confirm S-F2) its Agent Channel events, held FOR SHARE until the commit: a
+      // cancellation (or a lost source) that committed while the apply waited for the document, or is in
+      // flight when it checks, refuses it, and one that comes later orders after the commit. A work item that
+      // completed, or that the sweep expired (consult confirm C1), still doesn't block: the asker's approval
+      // is the authority (I1).
       ...(action.agent_employee_id ? {
         beforeWrite: async (tx: Tx) => {
+          if (suggestionApplyInWriteHookForTest) await suggestionApplyInWriteHookForTest(i.actionId);
           const refusal = await employeeSuggestionRefusal(i.orgId, i.actionId, action.agent_employee_id!, action.params, s, tx, true);
           if (refusal) throw new EmployeeSuggestionRefusedInWrite(refusal);
         },
@@ -608,11 +616,13 @@ async function forbiddenReason(orgId: string, s: SuggestionRow, employeeEdit: bo
  * M8 fix round 1 (I1 b): why an agent employee's suggestion can't be applied
  * now, or null. Its source must still authorize it (the source-authority
  * check, for the employee and with the asker as reader); the work item it
- * answers (`params.work_item_id`) must not have been cancelled: rejected or
- * expired, closed with the outcome `cancelled`, or its channel event
+ * answers (`params.work_item_id`) must not have been cancelled explicitly:
+ * rejected, closed with the outcome `cancelled`, or its channel event
  * cancelled (one that completed, the employee's normal end of a turn, doesn't
- * block: the asker's own approval is the authority to apply); and the
- * employee must still edit the document (the writer checks it again).
+ * block: the asker's own approval is the authority to apply; M8 consult
+ * confirm C1: nor does the attention sweep's TTL `expired`, the 24-hour age
+ * bound on the agent's own calls, not a cancellation); and the employee must
+ * still edit the document (the writer checks it again).
  */
 async function employeeSuggestionRefusal(orgId: string, actionId: string, employeeId: string, params: unknown, s: SuggestionRow,
   executor: Tx | typeof db = db, holdWorkItem = false): Promise<string | null> {
@@ -634,24 +644,40 @@ class EmployeeSuggestionRefusedInWrite extends Error {
 
 /**
  * True when the employee's work item is gone, isn't one, or was cancelled
- * (employeeSuggestionRefusal). `hold` (M8 consult S-F2, inside the apply's
- * write): the work item row is held FOR SHARE until the write commits, so a
- * cancellation orders entirely before the check or after the commit.
+ * explicitly (employeeSuggestionRefusal): rejected, settled with the outcome
+ * `cancelled`, or one of its Agent Channel events cancelled. M8 consult
+ * confirm C1: the attention sweep's TTL `expired` is not a cancellation (the
+ * 24-hour bound is on the agent's own calls, lib/mcp-tools/documents.ts; a
+ * lost source room is the source-authority check's), and neither is a
+ * completed work item (I1).
+ *
+ * `hold` (M8 consult S-F2, inside the apply's write): the work item row, then
+ * its events, are read FOR SHARE and held until the write commits (consult
+ * confirm S-F2: an event is cancelled before its work item is, by
+ * routes/agent-channel.ts's ack, so the event is fenced too). A cancellation
+ * in flight is waited for and then seen; one that comes later waits for the
+ * commit. The order is the work item, then its events (by id). Nothing takes
+ * them the other way round in one transaction: the ack updates the event and
+ * then the work item in two statements of their own, never holding one while
+ * it waits for the other, and an operator's cancellation updates the event
+ * alone.
  */
 async function workItemCancelled(orgId: string, employeeId: string, workItemId: string, executor: Tx | typeof db = db, hold = false): Promise<boolean> {
-  const result = await executor.execute(sql`SELECT
-      (work_item.approval_status IN ('rejected', 'expired')
-        OR coalesce(work_item.result->>'work_outcome', '') = 'cancelled'
-        OR EXISTS (SELECT 1 FROM agent_channel_events work_event
-          WHERE work_event.org_id = work_item.org_id AND work_event.agent_employee_id = work_item.agent_employee_id
-            AND (work_event.id = work_item.channel_event_id OR work_event.payload->>'pending_action_id' = work_item.id)
-            AND work_event.status = 'cancelled')) AS cancelled
+  const lock = hold ? sql` FOR SHARE` : sql``;
+  const item = await executor.execute(sql`SELECT work_item.channel_event_id,
+      (work_item.approval_status = 'rejected' OR coalesce(work_item.result->>'work_outcome', '') = 'cancelled') AS cancelled
     FROM agent_actions work_item
     WHERE work_item.id = ${workItemId} AND work_item.org_id = ${orgId} AND work_item.agent_employee_id = ${employeeId}
       AND work_item.action IN ('chat_mention', 'task_assigned')
-    LIMIT 1${hold ? sql` FOR SHARE OF work_item` : sql``}`);
-  const row = result.rows[0] as { cancelled?: unknown } | undefined;
-  return !row || row.cancelled !== false;
+    LIMIT 1${lock}`);
+  const row = item.rows[0] as { channel_event_id?: string | null; cancelled?: unknown } | undefined;
+  if (!row || row.cancelled !== false) return true;
+  const events = await executor.execute(sql`SELECT work_event.status
+    FROM agent_channel_events work_event
+    WHERE work_event.org_id = ${orgId} AND work_event.agent_employee_id = ${employeeId}
+      AND (work_event.id = ${row.channel_event_id ?? null} OR work_event.payload->>'pending_action_id' = ${workItemId})
+    ORDER BY work_event.id${lock}`);
+  return (events.rows as Array<{ status?: unknown }>).some((event) => event.status === 'cancelled');
 }
 
 /** Thrown inside the write when the suggestion stopped being claimed (it was cancelled meanwhile): the write rolls back. */
