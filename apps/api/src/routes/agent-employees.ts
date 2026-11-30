@@ -87,7 +87,7 @@ type EmployeeRowView<T> = Omit<T, 'mcp_token_hash' | 'system_prompt'> & { system
  * person who created the employee; everyone else gets the rest of the row.
  */
 function employeeForViewer<T extends object>(row: T, viewer: { id: string; role?: string | null }): EmployeeRowView<T> {
-  const visible: Record<string, unknown> = { ...row };
+  const visible: Record<string, unknown> = { ...(row as unknown as Record<string, unknown>) };
   delete visible.mcp_token_hash;
   if (!canSeeEmployeePrompt(row, viewer)) delete visible.system_prompt;
   return visible as unknown as EmployeeRowView<T>;
