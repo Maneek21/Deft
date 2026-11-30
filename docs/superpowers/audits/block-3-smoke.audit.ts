@@ -6,6 +6,7 @@
 import 'dotenv/config';
 import { chromium, type Browser, type Page } from 'playwright';
 import { writeFileSync, mkdirSync, existsSync } from 'node:fs';
+import { createHmac } from 'node:crypto';
 
 const API_URL = process.env.DEFT_API_URL || 'http://localhost:3001';
 const WEB_URL = process.env.DEFT_WEB_URL || 'http://localhost:3000';
@@ -97,32 +98,33 @@ async function main() {
 
   // ── API: 3.3 webhooks ────────────────────────────────────────────
   if (firstEmp) {
-    const create = await api<{ webhook: { id: string; slug: string }; secret: string; post_url: string }>(
+    const create = await api<{ webhook: { id: string; slug: string }; hmac_key: string; post_url: string }>(
       '/api/agent-webhooks', auth.accessToken,
       { method: 'POST', body: JSON.stringify({ agent_employee_id: firstEmp.id, label: 'smoke test' }) },
     );
-    assertTrue(create.status === 201 && !!create.body?.secret,
+    assertTrue(create.status === 201 && !!create.body?.hmac_key,
       `3.3 POST /api/agent-webhooks → ${create.status}`);
 
     // Public fire
-    if (create.body?.webhook?.slug && create.body?.secret) {
+    if (create.body?.webhook?.slug && create.body?.hmac_key) {
+      const payload = JSON.stringify({ event: 'smoke', at: Date.now() });
       const fire = await fetch(`${API_URL}/api/agent-webhooks/${create.body.webhook.slug}`, {
         method: 'POST',
         headers: {
           'content-type': 'application/json',
-          'x-deft-webhook-secret': create.body.secret,
+          'x-deft-webhook-signature': `sha256=${createHmac('sha256', create.body.hmac_key).update(payload).digest('hex')}`,
         },
-        body: JSON.stringify({ event: 'smoke', at: Date.now() }),
+        body: payload,
       });
       assertTrue(fire.status === 200, `3.3 public POST /:slug → ${fire.status}`);
 
-      // Wrong secret
+      // An unsigned raw secret is refused
       const fireBad = await fetch(`${API_URL}/api/agent-webhooks/${create.body.webhook.slug}`, {
         method: 'POST',
         headers: { 'content-type': 'application/json', 'x-deft-webhook-secret': 'wrong' },
         body: JSON.stringify({}),
       });
-      assertTrue(fireBad.status === 401, `3.3 wrong secret → ${fireBad.status} (expect 401)`);
+      assertTrue(fireBad.status === 401, `3.3 unsigned secret → ${fireBad.status} (expect 401)`);
 
       // Cleanup
       await api(`/api/agent-webhooks/${create.body.webhook.id}`, auth.accessToken, { method: 'DELETE' });

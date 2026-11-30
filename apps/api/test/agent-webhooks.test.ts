@@ -9,6 +9,7 @@
  *    reject bad/missing secret, reject disabled/unknown.
  */
 import { test, before, after, afterEach } from 'node:test';
+import { createHmac, scryptSync } from 'node:crypto';
 import assert from 'node:assert/strict';
 import { eq, and, sql } from 'drizzle-orm';
 import {
@@ -81,12 +82,13 @@ async function createHook(label = 'test-hook') {
 }
 
 // ─── Authenticated surface ─────────────────────────────────────────────
-test('POST /api/agent-webhooks creates a webhook + returns secret once', async () => {
+test('POST /api/agent-webhooks creates a webhook + returns its HMAC key once, no raw secret', async () => {
   const { res, body } = await createHook();
   assert.equal(res.status, 201);
   assert.ok(body.webhook.id);
   assert.ok(body.webhook.slug && body.webhook.slug.length > 10);
-  assert.ok(body.secret && body.secret.length > 20, 'secret returned');
+  assert.ok(body.hmac_key && body.hmac_key.length > 20, 'hmac_key returned');
+  assert.equal(body.secret, undefined, 'no raw secret');
   assert.match(body.post_url, /^\/api\/agent-webhooks\//);
 });
 
@@ -124,18 +126,18 @@ test('DELETE /api/agent-webhooks/:id revokes', async () => {
 });
 
 // ─── Public surface ────────────────────────────────────────────────────
-test('POST /api/agent-webhooks/:slug with correct secret enqueues a trigger', async () => {
+test('POST /api/agent-webhooks/:slug with a valid signature enqueues a trigger', async () => {
   const { body } = await createHook('webhook-fire');
   const slug = body.webhook.slug;
-  const secret = body.secret;
+  const payload = JSON.stringify({ event: 'order.created', order_id: 'ord_123' });
 
   const res = await publicApp.request(`/api/agent-webhooks/${slug}`, {
     method: 'POST',
     headers: {
       'content-type': 'application/json',
-      'x-deft-webhook-secret': secret,
+      'x-deft-webhook-signature': `sha256=${createHmac('sha256', body.hmac_key).update(payload).digest('hex')}`,
     },
-    body: JSON.stringify({ event: 'order.created', order_id: 'ord_123' }),
+    body: payload,
   });
   const outcome = await res.json() as any;
   assert.equal(res.status, 200, JSON.stringify(outcome));
@@ -187,13 +189,18 @@ test('POST /:slug with unknown slug → 404', async () => {
   assert.equal(res.status, 404);
 });
 
-test('POST /:slug bearer token also accepted', async () => {
+test('POST /:slug bearer token still accepted for a webhook made before 158', async () => {
   const { body } = await createHook();
+  // Before 158 creation also stored the hash of a raw secret it returned.
+  const legacySecret = `legacy-${crypto.randomUUID()}`;
+  await db.update(agentWebhooks)
+    .set({ secret_hash: scryptSync(legacySecret, 'deft-webhook-salt', 32).toString('hex') })
+    .where(eq(agentWebhooks.id, body.webhook.id));
   const res = await publicApp.request(`/api/agent-webhooks/${body.webhook.slug}`, {
     method: 'POST',
     headers: {
       'content-type': 'application/json',
-      authorization: `Bearer ${body.secret}`,
+      authorization: `Bearer ${legacySecret}`,
     },
     body: JSON.stringify({ hello: 'world' }),
   });
