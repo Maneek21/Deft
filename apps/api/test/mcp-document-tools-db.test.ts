@@ -774,6 +774,40 @@ const lockUnavailable = (error: unknown) => {
   return codes.includes('55P03') || /could not obtain lock|lock timeout/i.test(messages);
 };
 
+/** Fix round 3 (R3): `promise` within `ms`, or the test fails naming `what`; the bound's timer never keeps the run alive. */
+async function within<T>(promise: Promise<T>, what: string, ms = 5_000): Promise<T> {
+  let timer: NodeJS.Timeout | undefined;
+  const bound = new Promise<never>((_, reject) => {
+    timer = setTimeout(() => reject(new assert.AssertionError({ message: `${what}: not within ${ms} ms` })), ms);
+    timer.unref();
+  });
+  try {
+    return await Promise.race([promise, bound]);
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+/**
+ * Fix round 3 (R3): runs `body`, then always `teardown` (every hook released
+ * and reset, every started call settled), itself bounded. The body's failure
+ * is the one reported; a teardown that fails or hangs fails the test too.
+ */
+async function withTeardown(what: string, body: () => Promise<void>, teardown: () => Promise<unknown>): Promise<void> {
+  let failure: unknown = null;
+  try {
+    await body();
+  } catch (error) {
+    failure = error;
+  }
+  try {
+    await within(teardown(), `${what}: teardown`, 15_000);
+  } catch (error) {
+    failure ??= error;
+  }
+  if (failure) throw failure;
+}
+
 async function revisionOf(documentId: string): Promise<number> {
   const { rows: [row] } = await fx.client.query('SELECT revision FROM documents WHERE id = $1', [documentId]);
   return row.revision;
@@ -936,6 +970,7 @@ test('fix round 1 (T11, fix round 2 N1): the grant check share-locks account, me
       await release.promise;
       return holds;
     });
+    let holds: unknown;
     try {
       await Promise.race([held.promise, holding]);
       await withHolder(async (client) => {
@@ -949,9 +984,11 @@ test('fix round 1 (T11, fix round 2 N1): the grant check share-locks account, me
         }
       });
     } finally {
+      // Fix round 3 (R1): released and settled here, so a failed probe never leaves the check's transaction open.
       release.resolve();
+      holds = await holding.catch((error: unknown) => error);
     }
-    assert.equal(await holding, true);
+    assert.equal(holds, true);
   }
 
   // The order, step by step: with each row held elsewhere, the check is blocked first by the account holder only,
@@ -1178,13 +1215,11 @@ test('fix round 1 (T6): read-only tokens through /api/mcp/v1 are refused documen
   assert.deepEqual(await counts(), before, 'no document or action was made');
 });
 
-test('fix round 1 (T7): C2 under contention: a call behind a write in flight, or behind the claim lock, answers EDIT_TAKEN_OVER at once; one claim, one version', { skip }, async (t) => {
+test('fix round 1 (T7): C2 under contention: a call behind a write in flight answers EDIT_TAKEN_OVER at once; of two calls queued on the claim lock, the one displaced answers while the other writes; one claim, one version', { skip }, async () => {
   const { member } = fx.people;
   await setTrust('standard');
   await setMode(member, 'direct');
-  t.after(() => writeTools._setDirectEditRecheckHookForTest(null));
   const ctx = personCtx(member);
-  const timeout = (ms: number) => new Promise<{ which: 'timeout' }>((done) => setTimeout(() => done({ which: 'timeout' }), ms));
   for (const scenario of ['write', 'claim-lock'] as const) {
     const doc = await twoBlocks(fx.workspaceDriveId, token(`t7${scenario}`), `Contended ${scenario}`);
     const appended = `Gamma ${token(`t7${scenario}body`)}`;
@@ -1192,49 +1227,63 @@ test('fix round 1 (T7): C2 under contention: a call behind a write in flight, or
     // The first call to reach the write stops there, holding its claim row and the document.
     const reached = deferred();
     const release = deferred();
-    writeTools._setDirectEditRecheckHookForTest(async () => {
+    // Fix round 3 (R3): every call started here, settled in the teardown whatever failed.
+    const started: Array<Promise<Answer>> = [];
+    const call = () => {
+      const answered = person('document_edit', args, ctx);
+      started.push(answered);
+      return answered;
+    };
+    await withTeardown(`T7 ${scenario}`, async () => {
+      writeTools._setDirectEditRecheckHookForTest(async () => {
+        writeTools._setDirectEditRecheckHookForTest(null);
+        reached.resolve();
+        await release.promise;
+      });
+      if (scenario === 'write') {
+        const first = call();
+        const early = await within(Promise.race([reached.promise.then(() => null), first]), `${scenario}: the first call reaches its write`);
+        assert.equal(early, null, `${scenario}: the first call answered before its write: ${early?.text}`);
+        // Fix round 2 (N2): the first call's write really holds its claim row.
+        const [claim] = await editActions(doc.id);
+        await withHolder(async (client) => {
+          assert.equal(await probeLock(client, 'SELECT 1 FROM agent_actions WHERE id = $1 FOR UPDATE', [claim.id]), 'busy', 'the write holds the claim');
+        });
+        call();
+      } else {
+        // Both calls queue on the claim transaction's advisory lock, held here, then race. The one that finds
+        // the claim held in a write answers at once (C2); the one displaced refuses at its early ownership check,
+        // or at the check in its own write, which it reaches first (it queues for the document in the turn its
+        // early check returns). The narrow order in which it waits behind the other's write is R2's case 2.
+        const key = writeTools.mcpDocumentEditRequestKey(fx.orgId, ['person', member, `personal-token:${ctx.token_id}`, args.idempotency_key], args);
+        await withHolder(async (holder) => {
+          const holderPid = await backendPid(holder);
+          await holder.query('BEGIN');
+          await holder.query('SELECT pg_advisory_xact_lock(hashtextextended($1, 0))', [`agent-document-edit:${key}`]);
+          call();
+          call();
+          // Fix round 2 (N2): both callers are queued on this very lock before it is released.
+          const waiting = await blockedBy(holderPid, 2);
+          assert.equal(new Set(waiting.map((row) => row.pid)).size, 2, 'two distinct backends');
+          for (const row of waiting) assert.match(row.query, /pg_advisory_xact_lock/, 'each waits on the claim lock');
+          await holder.query('COMMIT');
+        });
+      }
+      const calls = [...started];
+      const { which, answer } = await within(Promise.race(calls.map((one, index) => one.then((answered) => ({ which: index, answer: answered })))),
+        `${scenario}: one call answered while the other writes`);
+      assert.equal(answer.content.code, 'EDIT_TAKEN_OVER', `${scenario}: ${answer.text}`);
+      release.resolve();
+      const other = await within(calls[1 - which]!, `${scenario}: the writer answers once released`);
+      assert.equal(other.content.landing, 'direct', `${scenario}: ${other.text}`);
+      assert.equal((await editActions(doc.id)).length, 1, `${scenario}: one claim`);
+      assert.equal((await agentVersions(doc.id)).length, 1, `${scenario}: one version`);
+      assert.equal((await blocks(doc.id)).filter(([, body]) => body === appended).length, 1, `${scenario}: applied once`);
+    }, async () => {
+      release.resolve();
       writeTools._setDirectEditRecheckHookForTest(null);
-      reached.resolve();
-      await release.promise;
+      await Promise.allSettled(started);
     });
-    let calls: Array<Promise<Answer>>;
-    if (scenario === 'write') {
-      const first = person('document_edit', args, ctx);
-      await reached.promise;
-      // Fix round 2 (N2): the first call's write really holds its claim row.
-      const [claim] = await editActions(doc.id);
-      await withHolder(async (client) => {
-        assert.equal(await probeLock(client, 'SELECT 1 FROM agent_actions WHERE id = $1 FOR UPDATE', [claim.id]), 'busy', 'the write holds the claim');
-      });
-      calls = [first, person('document_edit', args, ctx)];
-    } else {
-      // Both calls queue on the claim transaction's advisory lock, held here, then race.
-      const key = writeTools.mcpDocumentEditRequestKey(fx.orgId, ['person', member, `personal-token:${ctx.token_id}`, args.idempotency_key], args);
-      calls = await withHolder(async (holder) => {
-        const holderPid = await backendPid(holder);
-        await holder.query('BEGIN');
-        await holder.query('SELECT pg_advisory_xact_lock(hashtextextended($1, 0))', [`agent-document-edit:${key}`]);
-        const both = [person('document_edit', args, ctx), person('document_edit', args, ctx)];
-        // Fix round 2 (N2): both callers are queued on this very lock before it is released.
-        const waiting = await blockedBy(holderPid, 2);
-        assert.equal(new Set(waiting.map((row) => row.pid)).size, 2, 'two distinct backends');
-        for (const row of waiting) assert.match(row.query, /pg_advisory_xact_lock/, 'each waits on the claim lock');
-        await holder.query('COMMIT');
-        return both;
-      });
-    }
-    const started = Date.now();
-    const settled = await Promise.race([...calls.map((call, which) => call.then((answer) => ({ which, answer }))), timeout(5_000)]);
-    assert.notEqual((settled as any).which, 'timeout', `${scenario}: one call answered while the other writes`);
-    assert.ok(Date.now() - started < 5_000);
-    const { which, answer } = settled as { which: number; answer: Answer };
-    assert.equal(answer.content.code, 'EDIT_TAKEN_OVER', `${scenario}: ${answer.text}`);
-    release.resolve();
-    const other = await calls[1 - which]!;
-    assert.equal(other.content.landing, 'direct', `${scenario}: ${other.text}`);
-    assert.equal((await editActions(doc.id)).length, 1, `${scenario}: one claim`);
-    assert.equal((await agentVersions(doc.id)).length, 1, `${scenario}: one version`);
-    assert.equal((await blocks(doc.id)).filter(([, body]) => body === appended).length, 1, `${scenario}: applied once`);
   }
 });
 
@@ -1432,8 +1481,15 @@ test('fix round 2 (N3): a retried note_update answers its landing again: direct 
   const directArgs = { note_id: direct.id, content: `<p>Direct ${token('n3dbody')}</p>`, idempotency_key: `m8-n3d-${run}` };
   const first = await person('note_update', directArgs);
   assert.equal(first.content.landing, 'direct', first.text);
+  // Fix round 3 (R4): the first answer checked against the edit action it made, before the replay is compared to it.
+  const [written] = await editActions(direct.id);
+  assert.equal(first.content.reason, 'mode_direct', first.text);
+  assert.deepEqual(first.content.undo, { action_id: written.id }, 'the undo names the persisted edit action');
+  assert.equal(written.result.landing, 'direct');
+  assert.equal(written.result.version_id, (await agentVersions(direct.id))[0]?.id, 'the action holds the version written');
   const again = await person('note_update', directArgs);
   for (const key of ['updated', 'landing', 'reason', 'undo'] as const) assert.deepEqual(again.content[key], first.content[key], `direct ${key}`);
+  assert.equal((await editActions(direct.id)).length, 1, 'one edit action');
   assert.equal((await agentVersions(direct.id)).length, 1, 'written once');
 
   const driveId = await privateDrive([[member, 'full']]);
@@ -1450,4 +1506,185 @@ test('fix round 2 (N3): a retried note_update answers its landing again: direct 
   const { rows: [stored] } = await fx.client.query(`SELECT metadata FROM oauth_audit_events WHERE org_id = $1 AND event = 'mcp_idempotency_result'
     AND metadata->>'idempotency_key' = $2`, [fx.orgId, suggestArgs.idempotency_key]);
   assert.ok(!text(stored.metadata).includes(token('n3sbody')), 'no content kept');
+});
+
+// ---------------------------------------------------------------------------
+// Fix round 3 (R2): a call whose claim is taken over while it is on its way to
+// the write. The caller's ruling: consult C2 promises no wait inside the claim
+// transaction; a displaced call refuses at the early ownership check when the
+// takeover is already visible there, and otherwise may wait behind at most
+// one write by the new owner, then refuses at its ownership check in its own
+// write, with nothing written. Both cases are ordered by seams, not timing.
+
+/** Fix round 3 (R2): what both cases leave: one claim, settled by its new owner with the one version; written once, nothing else. */
+async function assertWrittenOnceBy(documentId: string, claimId: string, owner: string, appended: string): Promise<void> {
+  const actions = await editActions(documentId);
+  assert.equal(actions.length, 1, 'one claim');
+  const [claim] = actions;
+  assert.equal(claim.id, claimId);
+  assert.equal(claim.tool_use_id, owner, 'still the new owner\'s: the displaced call stamped nothing');
+  assert.ok(claim.executed_at, 'settled');
+  assert.equal(claim.error, null);
+  assert.equal(claim.approval_status, 'approved');
+  const versions = await agentVersions(documentId);
+  assert.equal(versions.length, 1, 'exactly one applied version');
+  assert.equal(versions[0].action_id, claimId);
+  assert.equal(claim.result.landing, 'direct');
+  assert.equal(claim.result.version_id, versions[0].id);
+  assert.equal((await blocks(documentId)).filter(([, body]) => body === appended).length, 1, 'applied once');
+  assert.equal((await suggestionsOf(documentId)).length, 0, 'no suggestion');
+  const { rows: requestActions } = await fx.client.query('SELECT id FROM agent_actions WHERE org_id = $1 AND runtime_request_key = $2',
+    [fx.orgId, claim.runtime_request_key]);
+  assert.equal(requestActions.length, 1, 'no other action for the request');
+  const { rows: receipts } = await fx.client.query('SELECT id FROM action_receipts WHERE org_id = $1 AND action_id = $2', [fx.orgId, claimId]);
+  assert.equal(receipts.length, 1, 'one receipt');
+}
+
+test('fix round 3 (R2, case 1): a call paused before its ownership check, its claim taken over by a call now in its write, answers EDIT_TAKEN_OVER before that write is released', { skip }, async () => {
+  const { member } = fx.people;
+  await setTrust('standard');
+  await setMode(member, 'direct');
+  const ctx = personCtx(member);
+  const doc = await twoBlocks(fx.workspaceDriveId, token('r2c1'), 'Displaced before its check');
+  const appended = `Gamma ${token('r2c1body')}`;
+  const args = { document_id: doc.id, ops: [{ op: 'append', markdown: appended }], summary: 'Close it', idempotency_key: `m8-r2c1-${run}` };
+  const aPaused = deferred();
+  const resumeA = deferred();
+  const bInWrite = deferred();
+  const releaseB = deferred();
+  const started: Array<Promise<Answer>> = [];
+  let beforeWrites = 0;
+  let rechecks = 0;
+  await withTeardown('R2 case 1', async () => {
+    // A stops once its edit is decided direct, before the write path's ownership check; later calls go on.
+    writeTools._setBeforeDirectEditWriteHookForTest(async () => {
+      beforeWrites += 1;
+      if (beforeWrites === 1) {
+        aPaused.resolve();
+        await resumeA.promise;
+      }
+    });
+    // The first call to decide its landing inside a write (B) stops there, holding the document and the claim row.
+    writeTools._setDirectEditRecheckHookForTest(async () => {
+      rechecks += 1;
+      if (rechecks === 1) {
+        bInWrite.resolve();
+        await releaseB.promise;
+      }
+    });
+    const a = person('document_edit', args, ctx);
+    started.push(a);
+    const aEarly = await within(Promise.race([aPaused.promise.then(() => null), a]), 'A reaches its write path');
+    assert.equal(aEarly, null, `A answered before its write path: ${aEarly?.text}`);
+    const [claimed] = await editActions(doc.id);
+    const b = person('document_edit', args, ctx);
+    started.push(b);
+    let bSettled = false;
+    b.then(() => { bSettled = true; }, () => { bSettled = true; });
+    const bEarly = await within(Promise.race([bInWrite.promise.then(() => null), b]), 'B takes the claim over and reaches its write');
+    assert.equal(bEarly, null, `B answered before its write: ${bEarly?.text}`);
+    const [taken] = await editActions(doc.id);
+    assert.equal(taken.id, claimed.id, 'the same claim');
+    assert.notEqual(taken.tool_use_id, claimed.tool_use_id, 'B owns the claim now');
+    await withHolder(async (client) => {
+      assert.equal(await probeLock(client, 'SELECT 1 FROM agent_actions WHERE id = $1 FOR UPDATE', [claimed.id]), 'busy', 'B\'s write holds the claim');
+    });
+    // A goes on to its ownership check, with B still in its write.
+    resumeA.resolve();
+    const answerA = await within(a, 'A answers while B is still in its write');
+    assert.equal(answerA.content.code, 'EDIT_TAKEN_OVER', answerA.text);
+    assert.equal(bSettled, false, 'B was still in its write when A answered');
+    assert.equal(rechecks, 1, 'A never reached a write');
+    releaseB.resolve();
+    const answerB = await within(b, 'B answers once released');
+    assert.equal(answerB.content.landing, 'direct', answerB.text);
+    assert.deepEqual(answerB.content.undo, { action_id: claimed.id });
+    await assertWrittenOnceBy(doc.id, claimed.id, taken.tool_use_id, appended);
+  }, async () => {
+    resumeA.resolve();
+    releaseB.resolve();
+    writeTools._setBeforeDirectEditWriteHookForTest(null);
+    writeTools._setDirectEditRecheckHookForTest(null);
+    await Promise.allSettled(started);
+  });
+});
+
+test('fix round 3 (R2, case 2): a call paused after its ownership check, its claim then taken over by a call now in its write, waits for that write and refuses at its ownership check in its own write', { skip }, async () => {
+  assert.equal(typeof suggestionsModule._setDirectEditOwnershipHookForTest, 'function', 'the ownership seam (fix round 3)');
+  const { member } = fx.people;
+  await setTrust('standard');
+  await setMode(member, 'direct');
+  const ctx = personCtx(member);
+  const doc = await twoBlocks(fx.workspaceDriveId, token('r2c2'), 'Displaced after its check');
+  const appended = `Gamma ${token('r2c2body')}`;
+  const args = { document_id: doc.id, ops: [{ op: 'append', markdown: appended }], summary: 'Close it', idempotency_key: `m8-r2c2-${run}` };
+  const aChecked = deferred();
+  const resumeA = deferred();
+  const bInWrite = deferred();
+  const releaseB = deferred();
+  const started: Array<Promise<Answer>> = [];
+  let passed = 0;
+  let rechecks = 0;
+  let bReleased = false;
+  // Whether B had been released when A's own ownership check in its write refused it (null: it never did).
+  let refusedInWriteAfterRelease: boolean | null = null;
+  await withTeardown('R2 case 2', async () => {
+    // A stops right after its early ownership check passed, before its write; later calls go on.
+    suggestionsModule._setDirectEditOwnershipHookForTest(async (stage: string) => {
+      if (stage === 'passed_early_check') {
+        passed += 1;
+        if (passed === 1) {
+          aChecked.resolve();
+          await resumeA.promise;
+        }
+      } else if (stage === 'refused_in_write') {
+        refusedInWriteAfterRelease = bReleased;
+      }
+    });
+    writeTools._setDirectEditRecheckHookForTest(async () => {
+      rechecks += 1;
+      if (rechecks === 1) {
+        bInWrite.resolve();
+        await releaseB.promise;
+      }
+    });
+    const a = person('document_edit', args, ctx);
+    started.push(a);
+    const aEarly = await within(Promise.race([aChecked.promise.then(() => null), a]), 'A passes its early ownership check');
+    assert.equal(aEarly, null, `A answered before its write: ${aEarly?.text}`);
+    const [claimed] = await editActions(doc.id);
+    const b = person('document_edit', args, ctx);
+    started.push(b);
+    const bEarly = await within(Promise.race([bInWrite.promise.then(() => null), b]), 'B takes the claim over and reaches its write');
+    assert.equal(bEarly, null, `B answered before its write: ${bEarly?.text}`);
+    const [taken] = await editActions(doc.id);
+    assert.equal(taken.id, claimed.id, 'the same claim');
+    assert.notEqual(taken.tool_use_id, claimed.tool_use_id, 'B owns the claim now');
+    await withHolder(async (client) => {
+      assert.equal(await probeLock(client, 'SELECT 1 FROM agent_actions WHERE id = $1 FOR UPDATE', [claimed.id]), 'busy', 'B\'s write holds the claim');
+    });
+    let aSettled = false;
+    a.then(() => { aSettled = true; }, () => { aSettled = true; });
+    // A goes on to its write. Between the seam and the document's writer queue it does no I/O, so one turn
+    // of the event loop (a barrier, not a timed wait) has it queued behind B's write.
+    resumeA.resolve();
+    await new Promise<void>((done) => { setImmediate(done); });
+    assert.equal(aSettled, false, 'A waits behind B\'s write');
+    assert.equal(refusedInWriteAfterRelease, null, 'A has not reached its own write yet');
+    bReleased = true;
+    releaseB.resolve();
+    const answerB = await within(b, 'B answers once released');
+    assert.equal(answerB.content.landing, 'direct', answerB.text);
+    const answerA = await within(a, 'A answers once B\'s write has ended');
+    assert.equal(answerA.content.code, 'EDIT_TAKEN_OVER', answerA.text);
+    assert.equal(refusedInWriteAfterRelease, true, 'A was refused by its ownership check in its own write, which ran after B\'s write');
+    assert.equal(rechecks, 1, 'A never decided its landing in a write');
+    await assertWrittenOnceBy(doc.id, claimed.id, taken.tool_use_id, appended);
+  }, async () => {
+    resumeA.resolve();
+    releaseB.resolve();
+    suggestionsModule._setDirectEditOwnershipHookForTest?.(null);
+    writeTools._setDirectEditRecheckHookForTest(null);
+    await Promise.allSettled(started);
+  });
 });
