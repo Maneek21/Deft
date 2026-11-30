@@ -1,6 +1,7 @@
 import { and, eq, inArray, sql, type SQL } from 'drizzle-orm';
 import { db } from './db.js';
-import { notifications, users } from '@deft/db/schema';
+import { notifications, users, wikiPages } from '@deft/db/schema';
+import { visibleWikiPageCondition } from './wiki-visibility.js';
 import { publicSpaceVisibleSql } from './space-visibility.js';
 import { readableSpaceSql } from './space-membership.js';
 import { guestTaskScopeSql, memberProjectOrNamedTaskSql, taskAliasColumns, taskHiddenFromGuestSql } from './task-visibility.js';
@@ -77,19 +78,34 @@ export function nativeDeliveryAccessSql(userId: string | SQL, deliveryId: SQL, o
  * exist, not be deleted and sit in a readable space. The space and message
  * are read from `metadata.space_id` / `metadata.message_id`, else from the
  * notification's link (`/chat?space=…&message=…`, or the old `/spaces/…`).
+ * Wiki updates follow the current wiki GET/list rule, by stable page id or
+ * the exact legacy knowledge link; absent and deleted pages fail closed.
  * A notification that names a task is hidden from a guest who may not see
  * that task (noticeNamesGuestHiddenTaskSql). A notification that names none
  * of these (reminders without a source, system notices) is unaffected.
  */
 export function nativeNotificationAccessSql(
   userId: string | SQL, metadata: SQL, orgId: SQL, link: SQL = sql`${notifications.link}`,
+  type: SQL = sql`${notifications.type}`,
 ): SQL {
   const spaceId = sql`coalesce(${metadata}->>'space_id',
     substring(${link} from '^/chat\\?(?:[^#]*&)?space=([^&#]+)'),
     substring(${link} from '^/spaces/([^/?#]+)$'))`;
   const messageId = sql`coalesce(${metadata}->>'message_id',
     substring(${link} from '^/chat\\?(?:[^#]*&)?message=([^&#]+)'))`;
-  return sql`((CASE WHEN ${metadata}->>'native_mention_delivery_id' IS NOT NULL
+  // Old wiki notices hold only the route-generated ASCII slug. Accept that
+  // exact local link shape; malformed/missing targets fail closed. A stable id
+  // takes precedence, so a deleted page can never fall through to a new slug.
+  const wikiId = sql`${metadata}->>'wiki_page_id'`;
+  const wikiSlug = sql`substring(${link} from '^/knowledge\\?slug=([a-z0-9-]+)$')`;
+  const wikiAccess = sql`EXISTS (SELECT 1 FROM ${wikiPages}
+    WHERE ${wikiPages.org_id} = ${orgId} AND ${wikiPages.is_deleted} = false
+      AND (CASE WHEN ${wikiId} IS NOT NULL THEN ${wikiPages.id} = ${wikiId}
+        ELSE ${wikiPages.slug} = ${wikiSlug} END)
+      AND ${visibleWikiPageCondition(userId)}
+      AND EXISTS (SELECT 1 FROM org_members wiki_member WHERE wiki_member.org_id = ${orgId}
+        AND wiki_member.user_id = ${userId} AND wiki_member.is_active = true))`;
+  return sql`((${type} IS DISTINCT FROM 'wiki_update' OR ${wikiAccess}) AND (CASE WHEN ${metadata}->>'native_mention_delivery_id' IS NOT NULL
     THEN ${nativeDeliveryAccessSql(userId, sql`${metadata}->>'native_mention_delivery_id'`, orgId)}
     ELSE (${spaceId} IS NULL OR ${readableSpaceSql(userId, spaceId, orgId)})
       AND (${messageId} IS NULL OR EXISTS (

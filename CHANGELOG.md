@@ -10,6 +10,8 @@ env vars. Patch versions (`0.X.Y`) are non-breaking fixes only.
 
 ## [Unreleased]
 
+- Keep wiki change notifications within the page?s current reader audience, including previously sent notices after access changes or deletion.
+
 ## [0.3.0-preview.160] — 2026-11-30 (prerelease)
 
 Changes since `v0.3.0-preview.159`: #644 only.
