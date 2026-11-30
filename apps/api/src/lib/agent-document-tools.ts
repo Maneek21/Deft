@@ -35,6 +35,12 @@ const SNIPPET_SOURCE_CHARS = 100_000;
 type ToolError = { error: string; code: string };
 const toolError = (code: string, error: string): ToolError => ({ error, code });
 
+let afterLiveReadHookForTest: ((documentId: string) => Promise<void>) | null = null;
+/** Test seam (M8 consult S-F1): awaited in readDocumentForAgent after the live read, before access is checked again. */
+export function _setAfterLiveDocumentReadHookForTest(hook: ((documentId: string) => Promise<void>) | null): void {
+  afterLiveReadHookForTest = hook;
+}
+
 export type AgentDocumentRead = {
   id: string;
   title: string;
@@ -86,21 +92,29 @@ function markdownForAgent(json: JSONContent): { markdown: string; blockIds: stri
  */
 export async function readDocumentForAgent(orgId: string, askerId: string, documentId: string): Promise<AgentDocumentRead | null> {
   const id = await documentIdForNoteRef(orgId, documentId);
-  const role = await documentRoleFor(askerId, orgId, id);
-  if (!role) return null;
-  const [row] = await db.select({
-    id: documents.id, title: documents.title, content_json: documents.content_json, drive_id: documents.drive_id,
-    drive_name: sql<string | null>`CASE WHEN ${visibleDriveIdSql(askerId, orgId, sql`${documents.drive_id}`)} THEN ${drives.name} END`,
-  }).from(documents)
-    .innerJoin(drives, and(eq(drives.id, documents.drive_id), eq(drives.org_id, documents.org_id)))
-    .where(and(eq(documents.id, id), eq(documents.org_id, orgId), eq(documents.is_deleted, false)))
+  if (!(await documentRoleFor(askerId, orgId, id))) return null;
+  // M8 consult S-F1: the row only while the asker can open it (the access check's visible-documents condition).
+  const [row] = await db.select({ id: documents.id, title: documents.title, content_json: documents.content_json, drive_id: documents.drive_id })
+    .from(documents)
+    .where(and(eq(documents.id, id), eq(documents.org_id, orgId), eq(documents.is_deleted, false), visibleDocumentCondition(askerId, orgId)))
     .limit(1);
   if (!row) return null;
-  const { markdown, blockIds, truncated } = markdownForAgent(await documentJsonNow(orgId, row.id, row.content_json));
+  const json = await documentJsonNow(orgId, row.id, row.content_json);
+  if (afterLiveReadHookForTest) await afterLiveReadHookForTest(row.id);
+  // M8 consult S-F1: access checked again after the live read, which may have waited (loading the document)
+  // and holds every edit made meanwhile: access lost while it ran reads as no document, with no text.
+  const role = await documentRoleFor(askerId, orgId, row.id);
+  if (!role) return null;
+  // The drive's name, where the asker can see the drive now, read after that check.
+  const [drive] = await db.select({
+    name: sql<string | null>`CASE WHEN ${visibleDriveIdSql(askerId, orgId, sql`${drives.id}`)} THEN ${drives.name} END`,
+  }).from(drives).where(and(eq(drives.id, row.drive_id), eq(drives.org_id, orgId))).limit(1);
+  const driveName = drive?.name ?? null;
+  const { markdown, blockIds, truncated } = markdownForAgent(json);
   return {
     id: row.id,
     title: row.title,
-    drive: row.drive_name === null ? null : { id: row.drive_id, name: row.drive_name },
+    drive: driveName === null ? null : { id: row.drive_id, name: driveName },
     role,
     markdown,
     block_ids: blockIds,

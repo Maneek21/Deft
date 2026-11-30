@@ -168,6 +168,11 @@ let directEditOwnershipHookForTest: ((stage: 'passed_early_check' | 'refused_in_
 export function _setDirectEditOwnershipHookForTest(
   hook: ((stage: 'passed_early_check' | 'refused_in_write', documentId: string) => Promise<void>) | null,
 ): void { directEditOwnershipHookForTest = hook; }
+/** Test seam (M8 consult S-F2): awaited in a suggestion's apply after its checks, before its write waits for the document. */
+let suggestionApplyBeforeWriteHookForTest: ((actionId: string) => Promise<void>) | null = null;
+export function _setSuggestionApplyBeforeWriteHookForTest(hook: ((actionId: string) => Promise<void>) | null): void {
+  suggestionApplyBeforeWriteHookForTest = hook;
+}
 /** Rows handled per transaction by the daily passes; the next day takes the rest. */
 const BATCH = 500;
 
@@ -533,6 +538,7 @@ export async function executeDocumentEditAction(i: { orgId: string; actionId: st
     const refusal = await employeeSuggestionRefusal(i.orgId, i.actionId, action.agent_employee_id, action.params, s);
     if (refusal) return cancelAfterFailure(i.actionId, token, refusal);
   }
+  if (suggestionApplyBeforeWriteHookForTest) await suggestionApplyBeforeWriteHookForTest(i.actionId);
 
   try {
     const applied = await applyDocumentEditDirect({
@@ -543,6 +549,16 @@ export async function executeDocumentEditAction(i: { orgId: string; actionId: st
       expectedRevision: s.reviewed_revision,
       // The reviewed result, block by block, never the operations replayed (fix round 2, N1).
       fromProposal: s.proposed_json as JSONContent,
+      // M8 consult S-F2: an employee's checks made again inside the write, with the document locked and its
+      // work item held FOR SHARE until the commit: a cancellation (or a lost source) that committed while the
+      // apply waited for the document refuses it, and one that comes later orders after the commit. A work
+      // item that completed still doesn't block: the asker's approval is the authority (I1).
+      ...(action.agent_employee_id ? {
+        beforeWrite: async (tx: Tx) => {
+          const refusal = await employeeSuggestionRefusal(i.orgId, i.actionId, action.agent_employee_id!, action.params, s, tx, true);
+          if (refusal) throw new EmployeeSuggestionRefusedInWrite(refusal);
+        },
+      } : {}),
       // The outcome commits with the content, or neither does, and only under this request's claim.
       inTransaction: async (tx, edit) => {
         const [claimed] = await tx.update(documentSuggestions)
@@ -567,6 +583,7 @@ export async function executeDocumentEditAction(i: { orgId: string; actionId: st
     if (error instanceof DocumentWriteRefused && error.code === 'BUSY') return retry('BUSY', 'Documents are busy right now. Try again in a moment.');
     if (error instanceof DocumentEditRefused) return retry('NOTHING_TO_APPLY', NOTHING_TO_APPLY_MESSAGE);
     if (error instanceof SuggestionNoLongerClaimed) return retry('SUGGESTION_ALREADY_RESOLVING', RESOLVING_MESSAGE);
+    if (error instanceof EmployeeSuggestionRefusedInWrite) return cancelAfterFailure(i.actionId, token, error.reason);
     if (error instanceof DocumentWriteRefused && error.code === 'FORBIDDEN') {
       return cancelAfterFailure(i.actionId, token, await forbiddenReason(i.orgId, s, action.agent_employee_id !== null));
     }
@@ -597,21 +614,32 @@ async function forbiddenReason(orgId: string, s: SuggestionRow, employeeEdit: bo
  * block: the asker's own approval is the authority to apply); and the
  * employee must still edit the document (the writer checks it again).
  */
-async function employeeSuggestionRefusal(orgId: string, actionId: string, employeeId: string, params: unknown, s: SuggestionRow): Promise<string | null> {
-  const [current] = await db.select({ id: agentActions.id }).from(agentActions).where(and(
+async function employeeSuggestionRefusal(orgId: string, actionId: string, employeeId: string, params: unknown, s: SuggestionRow,
+  executor: Tx | typeof db = db, holdWorkItem = false): Promise<string | null> {
+  const [current] = await executor.select({ id: agentActions.id }).from(agentActions).where(and(
     eq(agentActions.id, actionId), eq(agentActions.org_id, orgId),
     currentAgentActionSourceAuthoritySql('agent_actions', sql`${s.asker_user_id}`),
   )).limit(1);
   if (!current) return SUGGESTION_SOURCE_LOST_REASON;
   const workItemId = isRecord(params) && typeof params.work_item_id === 'string' ? params.work_item_id : null;
-  if (!workItemId || await workItemCancelled(orgId, employeeId, workItemId)) return SUGGESTION_WORK_ITEM_CANCELLED_REASON;
-  if (!roleAtLeast(await documentRoleFor(s.agent_user_id, orgId, s.document_id), 'edit')) return SUGGESTION_AGENT_ACCESS_LOST_REASON;
+  if (!workItemId || await workItemCancelled(orgId, employeeId, workItemId, executor, holdWorkItem)) return SUGGESTION_WORK_ITEM_CANCELLED_REASON;
+  if (!roleAtLeast(await documentRoleFor(s.agent_user_id, orgId, s.document_id, executor), 'edit')) return SUGGESTION_AGENT_ACCESS_LOST_REASON;
   return null;
 }
 
-/** True when the employee's work item is gone, isn't one, or was cancelled (employeeSuggestionRefusal). */
-async function workItemCancelled(orgId: string, employeeId: string, workItemId: string): Promise<boolean> {
-  const result = await db.execute(sql`SELECT
+/** Thrown inside the apply's write (M8 consult S-F2) when the employee's checks, made again there, refuse it: the write rolls back. */
+class EmployeeSuggestionRefusedInWrite extends Error {
+  constructor(readonly reason: string) { super('the employee suggestion is no longer allowed'); }
+}
+
+/**
+ * True when the employee's work item is gone, isn't one, or was cancelled
+ * (employeeSuggestionRefusal). `hold` (M8 consult S-F2, inside the apply's
+ * write): the work item row is held FOR SHARE until the write commits, so a
+ * cancellation orders entirely before the check or after the commit.
+ */
+async function workItemCancelled(orgId: string, employeeId: string, workItemId: string, executor: Tx | typeof db = db, hold = false): Promise<boolean> {
+  const result = await executor.execute(sql`SELECT
       (work_item.approval_status IN ('rejected', 'expired')
         OR coalesce(work_item.result->>'work_outcome', '') = 'cancelled'
         OR EXISTS (SELECT 1 FROM agent_channel_events work_event
@@ -621,7 +649,7 @@ async function workItemCancelled(orgId: string, employeeId: string, workItemId: 
     FROM agent_actions work_item
     WHERE work_item.id = ${workItemId} AND work_item.org_id = ${orgId} AND work_item.agent_employee_id = ${employeeId}
       AND work_item.action IN ('chat_mention', 'task_assigned')
-    LIMIT 1`);
+    LIMIT 1${hold ? sql` FOR SHARE OF work_item` : sql``}`);
   const row = result.rows[0] as { cancelled?: unknown } | undefined;
   return !row || row.cancelled !== false;
 }

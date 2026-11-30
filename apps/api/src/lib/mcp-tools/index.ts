@@ -29,6 +29,7 @@ import { workspacePlanImport } from './workspace-plan-import.js';
 import { documentSend } from './document-send.js';
 import {
   documentToolSchemas, employeeDocumentCreate, employeeDocumentEdit, employeeDocumentGet, employeeDocumentSearch, employeeDriveList,
+  employeeWorkItemClose, workItemCloseSchema,
 } from './documents.js';
 import { taskCreate, taskUpdate, messagePost, sendMessage } from './writes.js';
 import { wikiCreate, wikiUpdate } from './wiki-create.js';
@@ -177,6 +178,8 @@ const unguardedWriteTools: Record<string, ToolHandler> = {
   // M8: a document as the employee, and an edit for the person its work item came from.
   document_create: employeeDocumentCreate as ToolHandler,
   document_edit: employeeDocumentEdit as ToolHandler,
+  // M8 consult O-F1: the employee closes its own finished work item, which then authorizes no more edits.
+  work_item_close: employeeWorkItemClose as ToolHandler,
   space_memory_set: spaceMemorySet as ToolHandler,
   delegation_self_report: delegationSelfReport as ToolHandler,
   // Self-hosted v1 — cooperative knowledge. Aspirational, no approval
@@ -604,6 +607,7 @@ export const toolSchemas: ToolSchema[] = [
   },
   // ─── M8 — documents (reads, document_create, document_edit) ─────────
   ...documentToolSchemas(CALLER_SLUG_PROP),
+  workItemCloseSchema(CALLER_SLUG_PROP),
   // ─── Phase 4 — write tools with approval gating ──────────────────────
   {
     name: 'task_create',

@@ -173,6 +173,12 @@ const applySuggestionSchema = z.object({
 /** One snapshot for GET /:id's role, document, drive and breadcrumb. */
 const READ_SNAPSHOT: PgTransactionConfig = { isolationLevel: 'repeatable read', accessMode: 'read only' };
 
+let documentGetHookForTest: ((documentId: string) => Promise<void>) | null = null;
+/** Test seam (M8 consult S-F1): awaited in GET /:id's snapshot, after the document is read. */
+export function _setDocumentGetHookForTest(hook: ((documentId: string) => Promise<void>) | null): void {
+  documentGetHookForTest = hook;
+}
+
 const NOT_FOUND = { error: 'Document not found', code: 'NOT_FOUND' } as const;
 /** The auth middleware's code for a membership that has ended; the settings routes check it themselves too. */
 const INACTIVE = { error: 'You are no longer an active member of this workspace', code: 'ORG_MEMBERSHIP_INACTIVE' } as const;
@@ -320,6 +326,7 @@ documentRoutes.get('/:id', async (c) => {
         .where(and(eq(documents.id, documentId), eq(documents.org_id, user.org_id), eq(documents.is_deleted, false)))
         .limit(1);
       if (!row) return null;
+      if (documentGetHookForTest) await documentGetHookForTest(documentId);
       const driveVisible = (await driveRoleFor(user.id, user.org_id, row.drive.id, tx)) !== null;
       const breadcrumb = await documentBreadcrumb(documentId, { orgId: user.org_id, userId: user.id }, tx);
       const document = row.document;
@@ -340,7 +347,11 @@ documentRoutes.get('/:id', async (c) => {
       };
     }, READ_SNAPSHOT);
     if (!body) return c.json(NOT_FOUND, 404);
-    return c.json({ document: body });
+    // M8 consult S-F1: access checked again after the read, outside its snapshot: access lost while the request
+    // read the document (committed after the snapshot began) answers not found, as a missing document does.
+    const roleNow = await documentRoleFor(user.id, user.org_id, documentId);
+    if (!roleNow) return c.json(NOT_FOUND, 404);
+    return c.json({ document: { ...body, role: roleNow } });
   } catch (error) {
     return failed(c, error, 'load the document');
   }

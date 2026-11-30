@@ -47,6 +47,11 @@
 //   and its credential's (Conservative while the employee is unhealthy).
 //   The action records the work item (params.work_item_id, and its message
 //   or channel event), and the work item is checked again inside the write.
+//   M8 consult O-F1: a work item authorizes for 24 hours (a task assignment
+//   only while its task is still assigned to the employee and open), the
+//   asker's words count only from a message within those 24 hours, and the
+//   employee closes a finished one with work_item_close. An optional
+//   idempotency_key names the request too (consult O-F2).
 import { createHash } from 'node:crypto';
 import { and, eq, inArray, isNull, ne, sql } from 'drizzle-orm';
 import { agentActions, agentEmployees, messages } from '@deft/db/schema';
@@ -55,12 +60,12 @@ import { ASKER_INACTIVE_ERROR, runDocumentReadTool, readDocumentForAgent, search
 import { canHoldDocumentAccess } from '../document-access.js';
 import { jsonToMarkdown } from '@deft/doc-schema';
 import {
-  CREATE_DOCUMENT_ACTION, createDocumentFromParams, employeeEditPath, liveDocumentBlockIds, mcpDocumentEditRequestKey, parseEditDocumentInput,
-  personEditPath, runMcpDocumentEditCall, lowerTrustLevel, type DocumentEditOutcome, type EditPath,
+  CREATE_DOCUMENT_ACTION, createDocumentFromParams, editLeavesContent, employeeEditPath, liveDocumentState, mcpDocumentEditRequestKey,
+  parseEditDocumentInput, personEditPath, runMcpDocumentEditCall, lowerTrustLevel, type DocumentEditOutcome, type EditPath,
 } from '../agent-document-write-tools.js';
 import { noteContentJson } from '../legacy-notes.js';
 import { executeAction, executeActionDirect } from '../agent-actions.js';
-import { loadActionRequesterId, requesterActionColumns } from '../agent-action-requester.js';
+import { loadActionRequesterId, MESSAGE_BINDING_WINDOW, requesterActionColumns } from '../agent-action-requester.js';
 import { currentAgentActionSourceAuthoritySql } from '../agent-channel-authority.js';
 import { storableRef } from '../document-audience.js';
 import { errorResult, textResult, type ToolContext, type ToolResult, type TrustLevel } from './types.js';
@@ -241,13 +246,19 @@ const NOTE_UPDATE_MAX_BLOCKS = 200;
  * the new content, the others deleted), as the person's own call, so it
  * lands by their setting, the workspace trust and the drive, as
  * document_edit does. One request is the note_update's idempotency_key, or
- * else its content (with the blocks it replaces, which the key hashes).
+ * else (M8 consult O-F2) the document's state as the call starts, its
+ * revision and a hash of its live content, with the content asked for: a
+ * retry from the same state is the same request, and the same content asked
+ * for from any other state (A, B, then A again) is a new one. Without a key,
+ * content the note already has changes nothing (`unchanged`), so a retry
+ * after the edit went in needs no request at all.
  */
 export async function editNoteContentAsPerson(ctx: HumanToolContext, documentId: string, content: string, idempotencyKey: string | null): Promise<
-  { ok: true; outcome: DocumentEditOutcome } | { ok: false; error: string; code: string }
+  { ok: true; outcome: DocumentEditOutcome } | { ok: true; unchanged: true } | { ok: false; error: string; code: string }
 > {
-  const blockIds = await liveDocumentBlockIds(ctx.org_id, documentId);
-  if (!blockIds) return { ok: false, error: 'Note not found or not visible', code: 'DOCUMENT_NOT_FOUND' };
+  const state = await liveDocumentState(ctx.org_id, documentId);
+  if (!state) return { ok: false, error: 'Note not found or not visible', code: 'DOCUMENT_NOT_FOUND' };
+  const { blockIds } = state;
   if (blockIds.length > NOTE_UPDATE_MAX_BLOCKS) {
     return { ok: false, error: 'This note is too long to replace with note_update: use document_edit on the blocks that change.', code: 'TOO_MANY_BLOCKS' };
   }
@@ -262,7 +273,9 @@ export async function editNoteContentAsPerson(ctx: HumanToolContext, documentId:
     ? [{ op: 'replace', block_id: first, markdown }, ...rest.map((id) => ({ op: 'delete', block_id: id }))]
     : [{ op: 'append', markdown }];
   const input = { document_id: documentId, ops, summary: 'Replace the note content (note_update)' };
-  const request = idempotencyKey ?? `content:${createHash('sha256').update(content).digest('hex')}`;
+  if (!idempotencyKey && editLeavesContent(state.json, input)) return { ok: true, unchanged: true };
+  const request = idempotencyKey
+    ?? `state:${createHash('sha256').update(`${state.revision}\u0000${state.contentHash}\u0000${content}`).digest('hex')}`;
   const key = mcpDocumentEditRequestKey(ctx.org_id, ['note_update', ctx.user_id, clientOf(ctx), request], input);
   if (!key) return { ok: false, error: 'The note content isn’t valid', code: 'VALIDATION_ERROR' };
   const outcome = await runMcpDocumentEditCall({
@@ -417,11 +430,28 @@ type WorkItem = { id: string; askerId: string; askerMessageText: string | null; 
  * and unexecuted, whose source it can still read (the source-authority
  * check), and whose channel event (if any) has not completed, failed or been
  * cancelled. `readerId` (the asker) must be able to read the source too.
+ *
+ * M8 consult O-F1: and made within MESSAGE_BINDING_WINDOW (24 hours, when
+ * the attention sweep expires a pending one): an MCP-only runtime may never
+ * close its work items, so an old one is no standing authority. A task
+ * assignment also needs its task still assigned to the employee's user (as
+ * the primary or an additional assignee), not done or cancelled. Checked at
+ * the call, inside the write and when a suggestion is made; never when the
+ * asker applies a suggestion already queued, where their approval is the
+ * authority (I1).
  */
 function workItemAuthorizesSql(ctx: ToolContext, workItemId: string, readerId?: string) {
   return and(
     eq(agentActions.id, workItemId), eq(agentActions.org_id, ctx.org_id), eq(agentActions.agent_employee_id, ctx.employee_id),
     inArray(agentActions.action, [...WORK_ITEM_ACTIONS]), eq(agentActions.approval_status, 'pending'), isNull(agentActions.executed_at),
+    sql`${agentActions.created_at} > now() - ${MESSAGE_BINDING_WINDOW}::interval`,
+    sql`(${agentActions.action} <> 'task_assigned' OR EXISTS (SELECT 1 FROM tasks work_task
+      JOIN agent_employees work_employee ON work_employee.id = ${agentActions.agent_employee_id} AND work_employee.org_id = ${agentActions.org_id}
+      WHERE work_task.id = ${agentActions.params}->>'task_id' AND work_task.org_id = ${agentActions.org_id}
+        AND work_task.is_deleted = false AND work_task.status NOT IN ('done', 'cancelled')
+        AND (work_task.assignee_id = work_employee.user_id
+          OR EXISTS (SELECT 1 FROM task_assignees work_assignee
+            WHERE work_assignee.task_id = work_task.id AND work_assignee.user_id = work_employee.user_id))))`,
     currentAgentActionSourceAuthoritySql('agent_actions', readerId ? sql`${readerId}` : undefined),
     sql`NOT EXISTS (SELECT 1 FROM agent_channel_events work_event
       WHERE work_event.org_id = ${agentActions.org_id} AND work_event.agent_employee_id = ${agentActions.agent_employee_id}
@@ -439,11 +469,13 @@ async function authorizingWorkItem(ctx: ToolContext, workItemId: string): Promis
   const askerId = await loadActionRequesterId(row);
   const [readable] = await db.select({ id: agentActions.id }).from(agentActions).where(workItemAuthorizesSql(ctx, workItemId, askerId)).limit(1);
   if (!readable) return null;
-  // The asker's own words are the source message only, never the employee's text or arguments (controller ruling 1).
+  // The asker's own words are the source message only, never the employee's text or arguments (controller ruling 1);
+  // M8 consult O-F1 (b): and only a message made within the same window, by its own timestamp.
   let askerMessageText: string | null = null;
   if (row.action === 'chat_mention' && row.message_id) {
     const [message] = await db.select({ content: messages.content }).from(messages).where(and(
       eq(messages.id, row.message_id), eq(messages.org_id, ctx.org_id), eq(messages.user_id, askerId), eq(messages.is_deleted, false),
+      sql`${messages.created_at} > now() - ${MESSAGE_BINDING_WINDOW}::interval`,
     )).limit(1);
     askerMessageText = typeof message?.content === 'string' ? message.content : null;
   }
@@ -476,13 +508,61 @@ export async function employeeDocumentEdit(args: unknown, ctx: ToolContext): Pro
     workItem: { id: item.id, messageId: item.messageId, channelEventId: item.channelEventId },
     stillAuthorized: workItemStillAuthorizes(ctx, item),
   });
-  const key = mcpDocumentEditRequestKey(ctx.org_id, ['employee', ctx.employee_id, item.id], args);
+  // M8 consult O-F2: an optional idempotency_key names the request too, so the same operations asked for
+  // again under one work item (X, Y, then X) are a new edit. Without one, a request is the work item, the
+  // document and the operations (that repeat then replays: a nit, bounded by the work item's 24 hours).
+  const idempotencyKey = idempotencyKeyOf(args);
+  const key = mcpDocumentEditRequestKey(ctx.org_id, ['employee', ctx.employee_id, item.id, ...(idempotencyKey ? [`key:${idempotencyKey}`] : [])], args);
   if (!key) return invalidEdit();
   const outcome = await runMcpDocumentEditCall({
     orgId: ctx.org_id, askerId: item.askerId, input: args, askerMessageText: item.askerMessageText, key, path,
     executeDirect: executeActionDirect, executeExisting: executeAction,
   });
   return editAnswer(ctx.org_id, outcome);
+}
+
+/** M8 consult O-F1 (c): what work_item_close answers for an id that isn't one of the calling employee's work items. */
+const WORK_ITEM_NOT_FOUND = { error: 'No chat mention or task assignment of yours has this id', code: 'WORK_ITEM_NOT_FOUND' };
+
+/**
+ * work_item_close (M8 consult O-F1 c): the calling employee closes its own
+ * chat mention or task assignment once it has finished it, settled as the
+ * Agent Channel settles one (approved and executed, work_outcome
+ * `completed`), so it authorizes no more edits. Only that employee's own
+ * work item; any other id, another employee's item or an action that isn't
+ * a work item, is not found and changes nothing. Idempotent: an item
+ * already settled answers closed again.
+ */
+export async function employeeWorkItemClose(args: unknown, ctx: ToolContext): Promise<ToolResult> {
+  const record = isRecord(args) ? args : {};
+  const workItemId = typeof record.work_item_id === 'string' ? record.work_item_id.trim() : '';
+  if (!workItemId) return failure({ error: 'work_item_id is required', code: 'VALIDATION_ERROR' });
+  if (!ID_SHAPE.test(workItemId)) return failure(WORK_ITEM_NOT_FOUND);
+  const own = and(
+    eq(agentActions.id, workItemId), eq(agentActions.org_id, ctx.org_id), eq(agentActions.agent_employee_id, ctx.employee_id),
+    inArray(agentActions.action, [...WORK_ITEM_ACTIONS]),
+  );
+  const now = new Date();
+  const [closed] = await db.update(agentActions).set({
+    approval_status: 'approved', approved_at: now, executed_at: now, error: null, updated_at: now,
+    result: { work_outcome: 'completed', closed_by: 'work_item_close' },
+  }).where(and(own, eq(agentActions.approval_status, 'pending'))).returning({ id: agentActions.id });
+  if (closed) return textResult({ closed: true, work_item_id: workItemId });
+  const [settled] = await db.select({ id: agentActions.id }).from(agentActions).where(own).limit(1);
+  return settled ? textResult({ closed: true, work_item_id: workItemId, already_closed: true }) : failure(WORK_ITEM_NOT_FOUND);
+}
+
+/** work_item_close's schema for tools/list (employees only). */
+export function workItemCloseSchema(callerSlug: Record<string, unknown>): { name: string; description: string; inputSchema: Record<string, unknown> } {
+  return {
+    name: 'work_item_close',
+    description: 'Close one of your pending chat mentions or task assignments (its work item id, from fetch_unread) once you have finished it. A closed work item authorizes no more document edits, so make your document edits before you close it and before your final reply. Closing one already closed answers the same.',
+    inputSchema: {
+      type: 'object',
+      properties: { ...callerSlug, work_item_id: { type: 'string', description: 'The chat mention or task assignment (agent action id) you finished.' } },
+      required: [...Object.keys(callerSlug), 'work_item_id'],
+    },
+  };
 }
 
 // ---------------------------------------------------------------------------
@@ -566,7 +646,7 @@ export function documentToolSchemas(callerSlug: Record<string, unknown>): Array<
     },
     {
       name: 'document_edit',
-      description: 'Edit a Deft document by its blocks, for the person who asked you: document_get first and use the <!-- block:<id> --> ids it shows. Each op is replace (block_id, markdown), insert_after (block_id, markdown), append (markdown) or delete (block_id). Pass work_item_id: the id of the pending chat mention or task assignment (from fetch_unread) you are answering. Without one the edit is refused as unprompted, and you can only comment. You and that person both need edit on the document. Depending on the workspace and your trust level, the drive, the person\'s setting and their own words, the edit goes straight in (landing "direct", with an undo action id) or waits as a suggestion only they review (landing "suggest").',
+      description: 'Edit a Deft document by its blocks, for the person who asked you: document_get first and use the <!-- block:<id> --> ids it shows. Each op is replace (block_id, markdown), insert_after (block_id, markdown), append (markdown) or delete (block_id). Pass work_item_id: the id of the pending chat mention or task assignment (from fetch_unread) you are answering. It authorizes edits for 24 hours, a task assignment only while the task is still assigned to you and open, and none once you close it with work_item_close. Without one the edit is refused as unprompted, and you can only comment. You and that person both need edit on the document. Depending on the workspace and your trust level, the drive, the person\'s setting and their own words, the edit goes straight in (landing "direct", with an undo action id) or waits as a suggestion only they review (landing "suggest").',
       inputSchema: {
         type: 'object',
         properties: {
@@ -580,6 +660,10 @@ export function documentToolSchemas(callerSlug: Record<string, unknown>): Array<
             description: 'Optional: "suggest" when the person asked to review the edit first. Mode can only lower where an edit lands.',
           },
           work_item_id: { type: 'string', description: 'The pending chat mention or task assignment (agent action id) this edit answers.' },
+          idempotency_key: {
+            type: 'string', maxLength: 300,
+            description: 'Optional: a stable key for this edit. Reuse it only to retry the same edit; a new key makes the same operations a new edit.',
+          },
         },
         required: [...Object.keys(callerSlug), 'document_id', 'ops', 'summary'],
       },

@@ -546,6 +546,10 @@ function fallbackDedupeInput(toolName: string, args: Record<string, unknown>): R
     case 'note_create':
       return { title: normalizedText(args.title), content: normalizedText(args.content), visibility: args.visibility ?? 'private', visibility_space_id: args.visibility_space_id ?? null };
     case 'note_update':
+      // M8 consult O-F2: a content change carries its own request identity (the note's state as the call
+      // starts, with the content: editNoteContentAsPerson), so it isn't answered from its arguments alone:
+      // A, B, then A again within two minutes would otherwise replay the first answer and write nothing.
+      if (typeof args.content === 'string') return null;
       return { note_id: args.note_id ?? null, fields: args };
     case 'note_archive':
       return { note_id: args.note_id ?? null };
@@ -3515,16 +3519,19 @@ export async function humanNoteUpdate(args: Record<string, unknown>, ctx: HumanT
       const idempotencyKey = typeof args.idempotency_key === 'string' && args.idempotency_key.trim() ? args.idempotency_key.trim() : null;
       const edited = await editNoteContentAsPerson(ctx, documentId, args.content, idempotencyKey);
       if (!edited.ok) return errorResult(edited.error);
-      if (edited.outcome.failed) {
+      // M8 consult O-F2: content the note already has: updated, with nothing written.
+      if ('outcome' in edited) {
+        if (edited.outcome.failed) {
+          const reply = edited.outcome.reply;
+          return errorResult(typeof reply.error === 'string' ? reply.error : 'The note could not be updated');
+        }
         const reply = edited.outcome.reply;
-        return errorResult(typeof reply.error === 'string' ? reply.error : 'The note could not be updated');
+        landing = {
+          landing: reply.landing, reason: reply.reason,
+          ...(isRecordValue(reply.undo) ? { undo: reply.undo } : {}),
+          ...(edited.outcome.pending?.existingActionId ? { action_id: edited.outcome.pending.existingActionId } : {}),
+        };
       }
-      const reply = edited.outcome.reply;
-      landing = {
-        landing: reply.landing, reason: reply.reason,
-        ...(isRecordValue(reply.undo) ? { undo: reply.undo } : {}),
-        ...(edited.outcome.pending?.existingActionId ? { action_id: edited.outcome.pending.existingActionId } : {}),
-      };
     }
     try {
       if (typeof args.title === 'string' || args.icon !== undefined) {

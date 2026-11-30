@@ -57,7 +57,7 @@ import { and, asc, eq, inArray, isNull, sql } from 'drizzle-orm';
 import * as Y from 'yjs';
 import { agentActions, agentEmployees, orgs } from '@deft/db/schema';
 import { documents, documentSuggestions, documentVersions, drives } from '@deft/db/documents';
-import { EMPTY_DOCUMENT, markdownToJson } from '@deft/doc-schema';
+import { blockHash, EMPTY_DOCUMENT, markdownToJson } from '@deft/doc-schema';
 import { deriveContent, type JSONContent } from '../collab/persistence.js';
 import { readCurrentDocument } from '../collab/server.js';
 import type { executeAction as ExecuteActionFn, executeActionDirect as ExecuteActionDirectFn } from './agent-actions.js';
@@ -206,6 +206,42 @@ export async function liveDocumentBlockIds(orgId: string, documentId: string): P
   const json = await liveDocumentJson(orgId, documentId);
   if (!json) return null;
   return (json.content ?? []).map((node) => (typeof node.attrs?.id === 'string' ? node.attrs.id : null)).filter((id): id is string => id !== null);
+}
+
+/**
+ * M8 consult O-F2: the document as a call starts: its stored revision, read
+ * with its live content (pending live edits included), that content's block
+ * ids and a hash of it (each top-level block's id and content). A
+ * note_update without an idempotency_key keys its request on these with the
+ * content it asks for, so a retry from the same state is the same request,
+ * and the same content asked for from any other state (A, B, then A again)
+ * is a new one.
+ */
+export async function liveDocumentState(orgId: string, documentId: string): Promise<
+  { revision: number; json: JSONContent; blockIds: string[]; contentHash: string } | null
+> {
+  const [row] = await db.select({ revision: documents.revision }).from(documents)
+    .where(and(eq(documents.id, documentId), eq(documents.org_id, orgId), eq(documents.is_deleted, false))).limit(1);
+  if (!row) return null;
+  const json = await liveDocumentJson(orgId, documentId);
+  if (!json) return null;
+  const nodes = json.content ?? [];
+  const blockIds = nodes.map((node) => (typeof node.attrs?.id === 'string' ? node.attrs.id : null)).filter((id): id is string => id !== null);
+  const contentHash = createHash('sha256')
+    .update(nodes.map((node) => `${typeof node.attrs?.id === 'string' ? node.attrs.id : ''}:${blockHash(node)}`).join('\u0000'))
+    .digest('hex');
+  return { revision: row.revision, json, blockIds, contentHash };
+}
+
+/** M8 consult O-F2: true when the edit `input` would leave `json`'s content as it is (block by block, ids aside). */
+export function editLeavesContent(json: JSONContent, input: unknown): boolean {
+  const call = parseEditDocumentInput(input);
+  if (!call) return false;
+  const preview = applyOpsToJson(json, call.ops);
+  if (preview.missingBlockIds.length > 0) return false;
+  const before = (json.content ?? []).map((node) => blockHash(node));
+  const after = (preview.json.content ?? []).map((node) => blockHash(node));
+  return before.length === after.length && before.every((hash, index) => hash === after[index]);
 }
 
 /** The document's current content with block ids (pending live edits included), or null. */
@@ -409,10 +445,12 @@ export async function chatEditLandingInTx(tx: Tx, i: {
   const [org] = await tx.select({ trust_level: orgs.trust_level }).from(orgs).where(eq(orgs.id, i.orgId)).limit(1);
   let trustLevel = lowerTrustLevel(org?.trust_level);
   if (i.agentEmployeeId) {
-    const [employee] = await tx.select({ trust_level: agentEmployees.trust_level }).from(agentEmployees).where(and(
+    // M8 consult S-F3: the employee's health read now with its trust: a breaker tripped since the call
+    // started (the entry ceiling read it then) caps this landing at Conservative.
+    const [employee] = await tx.select({ trust_level: agentEmployees.trust_level, unhealthy: agentEmployees.unhealthy }).from(agentEmployees).where(and(
       eq(agentEmployees.id, i.agentEmployeeId), eq(agentEmployees.org_id, i.orgId), eq(agentEmployees.is_active, true), eq(agentEmployees.is_deleted, false),
     )).limit(1);
-    trustLevel = employee ? lowerTrustLevel(trustLevel, employee.trust_level) : 'conservative';
+    trustLevel = employee && employee.unhealthy !== true ? lowerTrustLevel(trustLevel, employee.trust_level) : 'conservative';
   }
   if (i.trustCeiling) trustLevel = lowerTrustLevel(trustLevel, i.trustCeiling);
   return chatEditLanding({

@@ -33,6 +33,8 @@ const DAILY_ACTION_BUDGET_EXEMPT_TOOLS = new Set([
   // suggestion still waiting is not charged twice.
   'document_create',
   'document_edit',
+  // M8 consult O-F1: closing its own finished work item only takes authority away.
+  'work_item_close',
 ]);
 
 export function shouldConsumeAgentDailyActionBudget(toolName: string): boolean {
