@@ -340,6 +340,15 @@ describe('FIX158 Defty answers to its audience', { skip: !url }, () => {
     const held = await resolvePendingActionTargets(org, owner, publicRoom, draft, '', audience);
     assert.ok(!held.warnings.join(' ').includes(`payroll-a-${run}`), 'the post-target warning names no private room');
     assert.match(held.warnings.join(' '), /not everyone here can see/);
+    // A partial name never completes to a room not every reader can read.
+    const solo = randomUUID();
+    await room(solo, 'private', `eng-leadership-comp-${run}`, [owner]);
+    const partial = [{ action: 'post_message', params: { space_name: `eng-leadership-comp`, content: 'hi' } }];
+    const sharedPartial = await resolvePendingActionTargets(org, owner, publicRoom, partial, '', audience);
+    assert.equal(sharedPartial.actions.length, 0, 'no card for a partial name of a private room');
+    assert.ok(!sharedPartial.warnings.join(' ').includes(`eng-leadership-comp-${run}`), 'its full name is not shown');
+    const ownPartial = await resolvePendingActionTargets(org, owner, deftyDm, partial, '');
+    assert.equal(ownPartial.actions[0]?.params.space_id, solo, 'in the asker's own DM it still resolves');
   });
 
   test('review: the action compiler offers only projects every agent reader may see', async (t) => {

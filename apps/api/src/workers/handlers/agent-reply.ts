@@ -10,7 +10,7 @@ import { eq, and, desc, sql, ne, lt, inArray } from 'drizzle-orm';
 import { getIO } from '../../socket.js';
 import { runAgentQuery } from '../../lib/agent-runner.js';
 import {
-  deftyConversationAudience, roomReadableByAudienceSql, roomReadableBySql, sharedAudience, taskVisibleToAudienceSql, tasksVisibleToAudience,
+  deftyConversationAudience, roomReadableByAudience, roomReadableByAudienceSql, roomReadableBySql, sharedAudience, taskVisibleToAudienceSql, tasksVisibleToAudience,
   withLeftOutLine, type DeftyAudience,
 } from '../../lib/defty-audience.js';
 import { buildModuleReadActor } from '../../lib/agent-context.js';
@@ -22,7 +22,7 @@ import {
 import { isReadOnlyAgentRequest } from '../../lib/agent-request-policy.js';
 import { ensureDeftyMembership, DEFTY_NAME } from '../../lib/ensure-defty-membership.js';
 import { toPlainText, truncatePlainText } from '../../lib/plain-text.js';
-import { resolveSpaceTarget } from '../../lib/resolve-space-target.js';
+import { normalizeSpaceTargetName, resolveSpaceTarget } from '../../lib/resolve-space-target.js';
 import { resolveAssigneeWithMatches } from '../../lib/resolve-assignee.js';
 import { resolveProjectTarget } from '../../lib/resolve-project-target.js';
 import {
@@ -426,6 +426,14 @@ export async function resolvePendingActionTargets(
         warnings.push(heldAudience && resolution.status === 'ambiguous'
           ? await ambiguousSpaceWarningForAudience(heldAudience, resolution.requestedName ?? null, resolution.matches)
           : resolution.message);
+        continue;
+      }
+      // A room not every reader can read is named on the card only when the
+      // asker named it exactly: a partial name never completes to it.
+      if (heldAudience && !action.params.space_id && !action.params.resolved_space_id
+        && normalizeSpaceTargetName(resolution.space.name) !== normalizeSpaceTargetName(action.params.space_name)
+        && !(await roomReadableByAudience(heldAudience, resolution.space.id))) {
+        warnings.push(`Space "${String(action.params.space_name ?? '').trim().replace(/^#/, '')}" was not found. Use the room's full name, or choose an existing channel before approving.`);
         continue;
       }
 

@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto';
 import {collectCompilerReadFacts,validateCompilerGrounding} from './agent-compiler-read-facts.js';
-import { and, eq, inArray, or, sql } from 'drizzle-orm';
+import { and, eq, inArray, or, sql, type SQL } from 'drizzle-orm';
 import { agentActions, messages, orgs, projects, tasks } from '@deft/db/schema';
 import { getApprovalTier, mandatoryApprovalTier } from './agent-approval.js';
 import { isDatabaseError } from './defty-reply-guard.js';
@@ -720,18 +720,28 @@ export async function compileDeftyActionDraft(params: CompileDeftyActionDraftPar
       projectVisibleToAudienceSql(params.audience)))
     .limit(50)
     .catch(() => []);
-  // In a shared conversation a project hint (worked out with the asker's
-  // access) counts only when it names a project in that list.
+  // When an agent reader of a shared conversation is limited to some
+  // projects, a project hint (worked out with the asker's access) and the
+  // room's default project count only inside every such scope. Each is
+  // checked by its own lookup, never against the capped list above.
+  const scopedAudience = (sharedAudience(params.audience)?.agentProjectScopes.length ?? 0) > 0 ? params.audience : null;
+  const projectInScope = async (target: SQL): Promise<boolean> => {
+    const [row] = await db.select({ id: projects.id }).from(projects)
+      .where(and(eq(projects.org_id, params.orgId), eq(projects.is_deleted, false), target, projectVisibleToAudienceSql(scopedAudience)))
+      .limit(1)
+      .catch(() => []);
+    return Boolean(row);
+  };
   const requestedHint = params.projectNameHint?.trim() ?? '';
-  const projectHint = requestedHint && sharedAudience(params.audience)
-    && !knownProjects.some((project) => project.name.toLowerCase() === requestedHint.toLowerCase())
+  const projectHint = requestedHint && scopedAudience
+    && !(await projectInScope(sql`lower(${projects.name}) = ${requestedHint.toLowerCase()}`))
     ? null
     : params.projectNameHint;
   const roomProject = !projectHint
     ? await resolveProjectTarget(params.orgId, { sourceSpaceId: params.sourceSpaceId, requesterId: params.requesterId }).catch(() => null)
     : null;
-  const defaultProject = roomProject?.status === 'resolved' && sharedAudience(params.audience)
-    && !knownProjects.some((project) => project.id === roomProject.project.id)
+  const defaultProject = roomProject?.status === 'resolved' && scopedAudience
+    && !(await projectInScope(eq(projects.id, roomProject.project.id)))
     ? null
     : roomProject;
   params = {
