@@ -73,10 +73,10 @@ function liveDocFolderSql(orgId: string, ref: SQL): SQL {
  * deleting the document reaches its old row in the export too (the consult's
  * change to F17). True for a source that never moved.
  */
-export function legacySourceLiveSql(orgId: string, sourceType: 'note' | 'note_folder' | 'canvas', ref: SQL): SQL {
-  const live = sourceType === 'note_folder' ? liveDocFolderSql : liveDocumentSql;
+export function legacySourceLiveSql(orgId: string, legacyType: 'note' | 'note_folder' | 'canvas', ref: SQL): SQL {
+  const live = legacyType === 'note_folder' ? liveDocFolderSql : liveDocumentSql;
   return sql`NOT EXISTS (SELECT 1 FROM note_document_map moved_source
-    WHERE moved_source.org_id = ${orgId} AND moved_source.source_type = ${sourceType} AND moved_source.source_id = ${ref}
+    WHERE moved_source.org_id = ${orgId} AND moved_source.source_type = ${legacyType} AND moved_source.source_id = ${ref}
       AND (NOT ${live(orgId, col('moved_source.target_id'))}
         OR EXISTS (SELECT 1 FROM jsonb_array_elements_text(CASE WHEN jsonb_typeof(moved_source.details->'parts') = 'array'
             THEN moved_source.details->'parts' ELSE '[]'::jsonb END) AS moved_part(id)
