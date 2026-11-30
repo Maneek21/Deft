@@ -90,9 +90,17 @@ test('deleting an agent employee revokes its service API key, MCP token, channel
   await db.execute(sql`INSERT INTO agent_webhooks (id, org_id, agent_employee_id, slug, secret_hash, enabled, created_by)
     VALUES (${randomUUID()}, ${ORG_ID}, ${employeeId}, ${slug}, 'not-a-real-hash', true, ${OWNER_ID})`);
 
+  // A service key not bound to the employee but created by the agent's own
+  // account (possible only if the agent account was ever an admin).
+  const bcrypt = (await import('bcryptjs')).default;
+  const unboundRaw = `deft_${randomUUID().replace(/-/g, '')}`;
+  await db.execute(sql`INSERT INTO api_keys (id, org_id, agent_employee_id, name, key_hash, key_prefix, permissions, created_by)
+    VALUES (${randomUUID()}, ${ORG_ID}, NULL, 'agent-made key', ${await bcrypt.hash(unboundRaw, 4)}, ${unboundRaw.slice(0, 12)}, ${sql`ARRAY['read:tasks']::text[]`}, ${body.user_id})`);
+
   // Before deletion every credential works.
   const before = await app().request('/mcp/tools', { headers: { authorization: `Bearer ${body.api_key}` } });
   assert.equal(before.status, 200);
+  assert.equal((await app().request('/mcp/tools', { headers: { authorization: `Bearer ${unboundRaw}` } })).status, 200);
   assert.equal(await statusOf(resolveMcpPrincipal(body.api_key)), 'ok');
   assert.equal(await statusOf(resolveAgentChannelBearer(body.channel_key)), 'ok');
 
@@ -115,6 +123,9 @@ test('deleting an agent employee revokes its service API key, MCP token, channel
   assert.ok(tokenRows.every((row) => row.revoked_at !== null), 'every MCP token of the employee is revoked');
   const employee = await db.execute(sql`SELECT mcp_token_hash FROM agent_employees WHERE id = ${employeeId}`);
   assert.equal((((employee as any).rows ?? employee) as Array<{ mcp_token_hash: string | null }>)[0]?.mcp_token_hash, null);
+
+  // A key the agent's own account created: 401 too.
+  assert.equal((await app().request('/mcp/tools', { headers: { authorization: `Bearer ${unboundRaw}` } })).status, 401);
 
   // The Agent Channel token: 401.
   assert.equal(await statusOf(resolveAgentChannelBearer(body.channel_key)), 401);

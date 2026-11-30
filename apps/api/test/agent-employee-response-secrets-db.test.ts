@@ -52,6 +52,7 @@ before(async () => {
 });
 
 after(async () => {
+  await db.execute(sql`DELETE FROM agent_employee_templates WHERE org_id = ${ORG_ID}`);
   await db.execute(sql`DELETE FROM space_members WHERE space_id = ${SPACE_ID}`);
   await db.execute(sql`DELETE FROM spaces WHERE id = ${SPACE_ID}`);
   await db.execute(sql`DELETE FROM agent_employees WHERE org_id = ${ORG_ID}`);
@@ -127,4 +128,37 @@ test('an edit answered to an ordinary member carries neither the hash nor the pr
   const ownerRow = await ownerRes.json() as Record<string, unknown>;
   assert.equal('mcp_token_hash' in ownerRow, false);
   assert.equal(ownerRow.system_prompt, PROMPT);
+});
+
+function saveAsTemplate(userId: string, slug: string) {
+  return appFor(userId).request(`/api/agent-employees/${EMPLOYEE_ID}/save-as-template`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ slug, name: `Template ${slug}`, description: 'copy' }),
+  });
+}
+
+test('only owners, admins and the creator can save an employee as a template (it copies the prompt)', async () => {
+  for (const userId of [MEMBER_ID, GUEST_ID]) {
+    const res = await saveAsTemplate(userId, `t-${ROLES[userId]}`);
+    assert.equal(res.status, 403, `${ROLES[userId]}: ${await res.clone().text()}`);
+    assert.doesNotMatch(await res.text(), /Secret operating instructions/);
+  }
+  const rows = await db.execute(sql`SELECT count(*)::int AS n FROM agent_employee_templates WHERE org_id = ${ORG_ID}`);
+  assert.equal(Number((((rows as any).rows ?? rows) as Array<{ n: number }>)[0]?.n), 0);
+  assert.equal((await saveAsTemplate(CREATOR_ID, 't-creator')).status, 201);
+  assert.equal((await saveAsTemplate(OWNER_ID, 't-owner')).status, 201);
+});
+
+test('the prompt of an organisation template is listed only to owners and admins', async () => {
+  for (const userId of Object.keys(ROLES)) {
+    const res = await appFor(userId).request('/api/agent-employees/templates');
+    assert.equal(res.status, 200);
+    const text = await res.text();
+    if (userId === OWNER_ID || userId === ADMIN_ID) {
+      assert.match(text, /Secret operating instructions/, `${ROLES[userId]} sees org template prompts`);
+    } else {
+      assert.doesNotMatch(text, /Secret operating instructions/, `${ROLES[userId]} does not see org template prompts`);
+    }
+  }
 });

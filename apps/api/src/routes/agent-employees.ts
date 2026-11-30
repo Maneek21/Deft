@@ -89,10 +89,14 @@ type EmployeeRowView<T> = Omit<T, 'mcp_token_hash' | 'system_prompt'> & { system
 function employeeForViewer<T extends object>(row: T, viewer: { id: string; role?: string | null }): EmployeeRowView<T> {
   const visible: Record<string, unknown> = { ...row };
   delete visible.mcp_token_hash;
-  const createdBy = (row as { created_by?: unknown }).created_by;
-  const seesPrompt = viewer.role === 'owner' || viewer.role === 'admin' || (typeof createdBy === 'string' && createdBy === viewer.id);
-  if (!seesPrompt) delete visible.system_prompt;
+  if (!canSeeEmployeePrompt(row, viewer)) delete visible.system_prompt;
   return visible as unknown as EmployeeRowView<T>;
+}
+
+/** Owners, admins and the person who created the employee may see (or copy) its system prompt. */
+function canSeeEmployeePrompt(row: object, viewer: { id: string; role?: string | null }): boolean {
+  const createdBy = (row as { created_by?: unknown }).created_by;
+  return viewer.role === 'owner' || viewer.role === 'admin' || (typeof createdBy === 'string' && createdBy === viewer.id);
 }
 
 // ═══ TEMPLATES ═══
@@ -115,10 +119,13 @@ agentEmployeeRoutes.get('/templates', async (c) => {
     )
     .orderBy(asc(agentEmployeeTemplates.source), asc(agentEmployeeTemplates.name));
 
+  // An organisation template saved from an employee carries that employee's
+  // prompt: only owners and admins see it. Built-in templates are public.
+  const seesOrgPrompts = user.role === 'owner' || user.role === 'admin';
   const mapped = rows.map((t) => ({
     role: t.role,
     name: t.name,
-    system_prompt: t.soul_md,
+    ...(t.org_id === null || seesOrgPrompts ? { system_prompt: t.soul_md } : {}),
     expertise_description: t.description,
     heartbeat_config: null as string | null,
   }));
@@ -2563,12 +2570,14 @@ agentEmployeeRoutes.delete('/:id', async (c) => {
         .set({ is_active: false, is_deleted: true, deleted_at: removedAt, mcp_token_hash: null })
         .where(eq(agentEmployees.id, id));
       // Every credential tied to the employee ends with it: its service API
-      // keys, MCP tokens, Agent Channel tokens and webhooks. Its key then
-      // answers 401 everywhere, like any revoked key.
+      // keys, MCP tokens, Agent Channel tokens and webhooks, and any key or
+      // token its own account holds. Its key then answers 401 everywhere,
+      // like any revoked key. (Web sessions and OAuth tokens need an active
+      // membership, which ends above.)
       await tx.update(apiKeys).set({ is_active: false, updated_at: removedAt })
-        .where(and(eq(apiKeys.org_id, user.org_id), eq(apiKeys.agent_employee_id, id), eq(apiKeys.is_active, true)));
+        .where(and(eq(apiKeys.org_id, user.org_id), or(eq(apiKeys.agent_employee_id, id), eq(apiKeys.created_by, existing.user_id)), eq(apiKeys.is_active, true)));
       await tx.update(mcpTokens).set({ revoked_at: removedAt, updated_at: removedAt })
-        .where(and(eq(mcpTokens.org_id, user.org_id), eq(mcpTokens.agent_employee_id, id), isNull(mcpTokens.revoked_at)));
+        .where(and(eq(mcpTokens.org_id, user.org_id), or(eq(mcpTokens.agent_employee_id, id), eq(mcpTokens.user_id, existing.user_id)), isNull(mcpTokens.revoked_at)));
       await tx.update(agentChannelTokens).set({ is_active: false, revoked_at: removedAt })
         .where(and(eq(agentChannelTokens.org_id, user.org_id), eq(agentChannelTokens.agent_employee_id, id), eq(agentChannelTokens.is_active, true)));
       await tx.update(agentWebhooks).set({ enabled: false, updated_at: removedAt })
@@ -3833,6 +3842,10 @@ agentEmployeeRoutes.post('/:id/save-as-template', async (c) => {
       .where(and(eq(agentEmployees.id, id), eq(agentEmployees.org_id, user.org_id)))
       .limit(1);
     if (!source) return c.json({ error: 'Agent employee not found', code: 'NOT_FOUND' }, 404);
+    // The template copies the system prompt, so only someone who may see it can save one.
+    if (!canSeeEmployeePrompt(source, user)) {
+      return c.json({ error: 'Only owners, admins or the person who created this employee can save it as a template', code: 'FORBIDDEN' }, 403);
+    }
 
     // Pull linked skills for defaults
     const joined = await db
