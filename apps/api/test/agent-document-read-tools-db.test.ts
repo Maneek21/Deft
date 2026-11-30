@@ -300,7 +300,9 @@ test('in a chat where a guest can\'t open the document, the room reply withholds
   assert.ok(!toModel.includes(phrase), 'none of its text reaches the model');
   assert.ok(!toModel.includes(title), 'nor its title');
   const roomReplies = await deftyMessages(room);
-  assert.deepEqual(roomReplies.map((message) => message.content), ['Here is what I found.']);
+  // #629 merge (M-R2): a held document ends the reply with the left-out line, which names nothing.
+  assert.deepEqual(roomReplies.map((message) => message.content),
+    ['Here is what I found.\n\n_Some items were left out because not everyone here can see them._']);
   assert.ok(!text(roomReplies).includes(phrase) && !text(roomReplies).includes(title), 'the stored reply keeps none of it');
 
   // The notice is queued with the reply, as references only, and sent once it runs.

@@ -1099,7 +1099,7 @@ test('fix round 3: a pending draft\'s text is shown only to the person who asked
   const body = `Copied from a private page: ${token('fbbody')}`;
   const leaks = [token('fbtitle'), token('fbbody')];
   // A public room: a fallback reviewer must be able to read the room the request came from.
-  const room = await insertChat([member]);
+  const room = await insertChat([member], 'public');
   const draft = await pendingDraft(member, room, 'fallback', title, body);
   const card = async (userId: string) => {
     const response = await fx.request(userId, 'GET', '/api/agent/actions/pending');
@@ -1151,7 +1151,7 @@ test('fix round 4: MCP attention_digest shows a pending draft\'s text only to th
   const title = `Digest ${token('dgtitle')}`;
   const body = `Copied from a private page: ${token('dgbody')}`;
   // A public room: a fallback reviewer must be able to read the room the request came from.
-  const room = await insertChat([member]);
+  const room = await insertChat([member], 'public');
   const draft = await pendingDraft(member, room, 'digest', title, body);
   const digestFor = async (userId: string, role: string) => {
     const result = await humanAttentionDigest({ limit: 50, include_calendar: false, include_recent: false }, mcpCtx(userId, role));
@@ -1212,7 +1212,7 @@ test('fix round 4: a pending note draft\'s approval item names it for the person
   const { member, admin } = fx.people;
   await setTrust('standard');
   const title = `Note ${token('nttitle')}`;
-  const room = await insertChat([member]);
+  const room = await insertChat([member], 'public');
   const callId = `toolu_m7_note_${run}`;
   await askDefty({ asker: member, spaceId: room, content: 'Make a note of the agenda',
     turns: [[{ id: callId, name: 'create_note', input: { title, content: `Body ${token('ntbody')}`, visibility: 'private' } }]] });
@@ -1480,7 +1480,7 @@ test('fix round 5 (5): a note draft\'s approval item made before this round name
   const { member, admin } = fx.people;
   await setTrust('standard');
   const title = `Item ${token('ittitle')}`;
-  const room = await insertChat([member]);
+  const room = await insertChat([member], 'public');
   const note = await pendingNote(member, room, 'r5item', title, `Body ${token('itbody')}`);
   assert.ok(text(await note.items()).includes(token('ittitle')), 'the asker\'s item names the draft');
 
