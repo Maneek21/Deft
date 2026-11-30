@@ -428,7 +428,11 @@ test('an asker who can only view gets a refusal and nothing is queued', { skip }
   assert.deepEqual(stranger?.content, { error: 'Document not found', code: 'DOCUMENT_NOT_FOUND' });
 
   for (const target of [doc, hidden]) {
-    assert.deepEqual(await editActions(target.id), [], 'no action');
+    // Confirm 2 (S-F3): the request's claim stays, settled with its refusal, for a retry to replay; nothing waits.
+    const actions = await editActions(target.id);
+    assert.equal(actions.length, 1, 'the claim');
+    assert.ok(actions[0].executed_at && actions[0].error, 'settled with the refusal');
+    assert.equal(actions[0].approval_status, 'approved', 'not queued');
     assert.deepEqual(await suggestionsOf(target.id), [], 'no suggestion');
     assert.deepEqual(await blocks(target.id), [[target.a, 'Alpha intro'], [target.b, 'Beta body']]);
   }
@@ -614,7 +618,10 @@ test('an edit naming a block that is not there is the model\'s to correct, and n
   assert.equal(results.get(call.id)?.isError, true);
   assert.equal(results.get(call.id)?.content.code, 'BLOCK_NOT_FOUND');
   assert.deepEqual(results.get(call.id)?.content.block_ids, ['no-such-block']);
-  assert.deepEqual(await editActions(doc.id), []);
+  // Confirm 2 (S-F3): only the request's claim, settled with the refusal.
+  const actions = await editActions(doc.id);
+  assert.equal(actions.length, 1);
+  assert.ok(actions[0].executed_at && actions[0].error, 'settled with the refusal');
   assert.deepEqual(await suggestionsOf(doc.id), []);
 });
 
@@ -1790,8 +1797,10 @@ test('consult O-F8: one request\'s edits are serialized without the advisory poo
     executeDirect: executeActionDirect, executeExisting: executeAction,
   });
   const [a, b] = await Promise.all([once(`toolu_m7_f8a_${run}`), once(`toolu_m7_f8b_${run}`)]);
-  assert.equal(a.reply.landing, 'direct', text(a));
-  assert.equal(b.reply.landing, 'direct', text(b));
+  // Confirm 2 (S-F3): the later call takes the claim over; the one that lost it writes nothing
+  // (or, when it wrote first, both answer direct).
+  assert.ok([a, b].some((outcome) => outcome.reply.landing === 'direct'), text([a, b]));
+  for (const outcome of [a, b]) assert.ok(outcome.reply.landing === 'direct' || outcome.reply.code === 'EDIT_TAKEN_OVER', text(outcome));
   assert.equal((await editActions(doc.id)).length, 1, 'one action');
   assert.equal((await blocks(doc.id)).filter(([, body]) => body === appended).length, 1, 'appended once');
 });
@@ -1888,7 +1897,7 @@ test('confirm C1: an edit holds no connection in a transaction while it decides 
   assert.deepEqual(second.reply.undo, first.reply.undo);
   assert.equal((await editActions(doc.id)).length, 1, 'one action');
   assert.equal((await blocks(doc.id)).filter(([, body]) => body === appended).length, 1, 'one write');
-  // A refusal after the claim leaves nothing stored: a block that isn't there.
+  // A refusal after the claim settles the claim with it (confirm 2, S-F3): a block that isn't there.
   const missing = await writeTools.runDocumentEditCall({
     orgId: fx.orgId, askerId: member, background: false,
     input: { document_id: doc.id, ops: [{ op: 'replace', block_id: 'no-such-block', markdown: 'x' }], summary: 'Fix' },
@@ -1896,7 +1905,9 @@ test('confirm C1: an edit holds no connection in a transaction while it decides 
     executeDirect: executeActionDirect, executeExisting: executeAction,
   });
   assert.equal(missing.reply.code, 'BLOCK_NOT_FOUND');
-  assert.equal((await editActions(doc.id)).length, 1, 'the refused call left no action behind');
+  const refusedClaims = (await editActions(doc.id)).filter((action) => action.tool_use_id === `toolu_m7_c1c_${run}`);
+  assert.equal(refusedClaims.length, 1, 'the refused call\'s claim stays');
+  assert.ok(refusedClaims[0].executed_at && refusedClaims[0].error, 'settled with its refusal');
 });
 
 test('confirm C3: on the timeout path, an edit that commits just after the abort is still reported', { skip }, async (t) => {
@@ -1991,4 +2002,168 @@ test('confirm C5: a caller sends no executor field, step ids are id-shaped, a co
   assert.equal(body.steps[0].error, 'Step failed');
   assert.equal(body.error, 'Step failed', 'the plan error repeating it is hidden too');
   assert.ok(!text(body).includes(token('c5stored')), 'the admin reads no step error');
+});
+
+// ---------------------------------------------------------------------------
+// Consult second confirmation round
+
+/** A promise with its resolver. */
+function deferred(): { promise: Promise<void>; resolve: () => void } {
+  let resolve!: () => void;
+  const promise = new Promise<void>((done) => { resolve = done; });
+  return { promise, resolve };
+}
+
+test('confirm 2 S-F3: a claim is owned and never deleted; a call that lost it writes nothing, and a retry replays the outcome', { skip }, async (t) => {
+  const { member } = fx.people;
+  await setTrust('standard');
+  await setMode(member, 'direct');
+  const doc = await twoBlocks(fx.workspaceDriveId, token('s3doc'), 'Owned plan');
+  const dm = (await ensureDeftyDm(fx.orgId, member))!;
+  const triggerId = await postMessage(dm, member, 'Please add a closing line');
+  const appended = `Gamma ${token('s3body')}`;
+  const once = (toolUseId: string, signal?: AbortSignal, input: unknown = appendCall(toolUseId, doc.id, appended).input) => writeTools.runDocumentEditCall({
+    orgId: fx.orgId, askerId: member, background: false, input,
+    askerMessageText: 'Please add a closing line', conversationId: dm, sourceMessageId: triggerId, toolUseId,
+    executeDirect: executeActionDirect, executeExisting: executeAction, ...(signal ? { abortSignal: signal } : {}),
+  });
+  const aId = `toolu_m7_s3a_${run}`;
+  const bId = `toolu_m7_s3b_${run}`;
+  // A claims and stops before its write; B reuses the claim (it now owns it) and stops there too.
+  const reached = [deferred(), deferred()];
+  const release = [deferred(), deferred()];
+  let calls = 0;
+  t.after(() => { writeTools._setBeforeDirectEditWriteHookForTest(null); for (const gate of release) gate.resolve(); });
+  writeTools._setBeforeDirectEditWriteHookForTest(async () => {
+    const n = calls++;
+    if (n < 2) { reached[n]!.resolve(); await release[n]!.promise; }
+  });
+  const aSignal = new AbortController();
+  const a = once(aId, aSignal.signal);
+  await reached[0]!.promise;
+  const b = once(bId);
+  await reached[1]!.promise;
+  const [claim] = await editActions(doc.id);
+  assert.equal(claim?.tool_use_id, bId, 'B took the claim over');
+  // A is cancelled after B's load, and its late write goes on: nothing is written, and the claim stays B's.
+  aSignal.abort(new Error('lease lost'));
+  release[0]!.resolve();
+  const lost = await a;
+  assert.notEqual(lost.reply.landing, 'direct', text(lost));
+  assert.equal(lost.failed, true);
+  assert.deepEqual(await blocks(doc.id), [[doc.a, 'Alpha intro'], [doc.b, 'Beta body']], 'A wrote nothing');
+  const [held] = await editActions(doc.id);
+  assert.equal(held?.id, claim.id, 'the claim was not deleted');
+  assert.equal(held?.executed_at, null);
+  assert.equal(held?.tool_use_id, bId);
+  // B writes once, under the same action.
+  release[1]!.resolve();
+  const won = await b;
+  writeTools._setBeforeDirectEditWriteHookForTest(null);
+  assert.equal(won.reply.landing, 'direct', text(won));
+  assert.equal((won.reply.undo as { action_id?: string } | undefined)?.action_id, claim.id);
+  assert.equal((await blocks(doc.id)).filter(([, body]) => body === appended).length, 1, 'one write');
+  const settled = await editActions(doc.id);
+  assert.equal(settled.length, 1, 'one action');
+  assert.ok(settled[0]?.executed_at, 'settled by its owner');
+  // A retry after B landed replays B's outcome.
+  const retry = await once(`toolu_m7_s3c_${run}`);
+  assert.equal(retry.reply.landing, 'direct', text(retry));
+  assert.equal(retry.reply.reason, 'already_applied');
+  assert.equal((retry.reply.undo as { action_id?: string } | undefined)?.action_id, claim.id);
+  assert.equal((await editActions(doc.id)).length, 1);
+  assert.equal((await blocks(doc.id)).filter(([, body]) => body === appended).length, 1, 'still one write');
+
+  // A refusal leaves an executed claim, which a retry replays.
+  const missingInput = { document_id: doc.id, ops: [{ op: 'replace', block_id: 'no-such-block', markdown: 'x' }], summary: 'Fix' };
+  const refused = await once(`toolu_m7_s3d_${run}`, undefined, missingInput);
+  assert.equal(refused.reply.code, 'BLOCK_NOT_FOUND', text(refused));
+  const refusedRows = (await editActions(doc.id)).filter((row) => row.id !== claim.id);
+  assert.equal(refusedRows.length, 1, 'the refusal is the claim, settled');
+  assert.equal(refusedRows[0]?.approval_status, 'approved');
+  assert.ok(refusedRows[0]?.executed_at, 'executed with its refusal');
+  assert.ok(refusedRows[0]?.error, 'with the refusal as its error');
+  const replayed = await once(`toolu_m7_s3e_${run}`, undefined, missingInput);
+  assert.deepEqual(replayed.reply, refused.reply, 'a retry replays the refusal');
+  assert.equal((await editActions(doc.id)).length, 2, 'no second action');
+
+  // A call cancelled inside its write gives the claim up, approved and unwritten, and a retry writes it once.
+  const late = `Delta ${token('s3late')}`;
+  const cancel = new AbortController();
+  writeTools._setBeforeDirectEditWriteHookForTest(async () => { cancel.abort(new Error('timeout')); });
+  const cancelled = await once(`toolu_m7_s3f_${run}`, cancel.signal, appendCall(`toolu_m7_s3f_${run}`, doc.id, late).input);
+  writeTools._setBeforeDirectEditWriteHookForTest(null);
+  assert.equal(cancelled.reply.code, 'CANCELLED', text(cancelled));
+  const released = (await editActions(doc.id)).filter((row) => row.id !== claim.id && row.id !== refusedRows[0]!.id);
+  assert.equal(released.length, 1, 'the claim stays');
+  assert.equal(released[0]?.approval_status, 'approved');
+  assert.equal(released[0]?.executed_at, null, 'unexecuted, for a retry');
+  assert.equal(released[0]?.tool_use_id, null, 'with no owner');
+  const { rows: [receipts] } = await fx.client.query('SELECT count(*)::int AS n FROM action_receipts WHERE action_id = $1', [released[0]!.id]);
+  assert.equal(receipts.n, 0, 'no receipt for an edit not made');
+  const taken = await once(`toolu_m7_s3g_${run}`, undefined, appendCall(`toolu_m7_s3g_${run}`, doc.id, late).input);
+  assert.equal(taken.reply.landing, 'direct', text(taken));
+  assert.equal((taken.reply.undo as { action_id?: string } | undefined)?.action_id, released[0]!.id, 'the retry wrote under the released claim');
+  assert.equal((await blocks(doc.id)).filter(([, body]) => body === late).length, 1);
+  assert.equal((await editActions(doc.id)).length, 3);
+});
+
+test('confirm 2 S-F3: a suggestion decided now is the claim itself, not a new action', { skip }, async () => {
+  const { member } = fx.people;
+  await setTrust('standard');
+  await setMode(member, 'suggest');
+  const doc = await twoBlocks(fx.workspaceDriveId, token('s3sdoc'), 'Suggested plan');
+  const dm = (await ensureDeftyDm(fx.orgId, member))!;
+  const triggerId = await postMessage(dm, member, 'Please add a closing line');
+  const toolUseId = `toolu_m7_s3s_${run}`;
+  const outcome = await writeTools.runDocumentEditCall({
+    orgId: fx.orgId, askerId: member, background: false, input: appendCall(toolUseId, doc.id, `Gamma ${token('s3sbody')}`).input,
+    askerMessageText: 'Please add a closing line', conversationId: dm, sourceMessageId: triggerId, toolUseId,
+    executeDirect: executeActionDirect, executeExisting: executeAction,
+  });
+  assert.equal(outcome.reply.landing, 'suggest', text(outcome));
+  const [action, ...others] = await editActions(doc.id);
+  assert.equal(others.length, 0, 'one action');
+  assert.equal(action?.approval_status, 'pending', 'the claim waits as the suggestion');
+  assert.ok(action?.runtime_request_key, 'it is this request\'s claim');
+  assert.equal(outcome.pending?.existingActionId, action.id, 'the reply links the claim');
+  const [suggestion] = await suggestionsOf(doc.id);
+  assert.equal(suggestion?.action_id, action.id);
+});
+
+test('confirm 2 N2: a document plan\'s step errors and recovery text in its context reach only its creator', { skip }, async () => {
+  const { member, admin } = fx.people;
+  const doc = await twoBlocks(fx.workspaceDriveId, token('n2doc'), 'Plan source');
+  const { plan_id: planId } = await createPlanRow({
+    org_id: fx.orgId, user_id: member, created_via: 'api', title: 'Paused plan',
+    steps: [
+      { id: 'read', description: 'Read it', tool: 'read_document', params: { document_id: doc.id } },
+      { id: 'list', description: 'List', tool: 'list_projects', params: {}, depends_on: ['read'] },
+      { id: 'again', description: 'List again', tool: 'list_projects', params: {} },
+    ] as never,
+  });
+  const stepError = `Could not list ${token('n2err')}`;
+  const recovery = `Try ${token('n2recovery')} instead`;
+  // The executor's shapes: a recovered step's { result: { error, recovery } }, and an entry with its own error.
+  await fx.client.query(`UPDATE agent_plans SET status = 'paused',
+      steps = jsonb_set(jsonb_set(steps, '{1,status}', '"failed"'), '{1,error}', to_jsonb($2::text)),
+      context = context || jsonb_build_object(
+        'list', jsonb_build_object('result', jsonb_build_object('error', $2::text, 'recovery', $3::text)),
+        'again', jsonb_build_object('error', $2::text, 'recovery', $3::text))
+    WHERE id = $1`, [planId, stepError, recovery]);
+  const mine = await (await fx.request(member, 'GET', `/api/agent-plans/${planId}`)).text();
+  assert.ok(mine.includes(token('n2err')) && mine.includes(token('n2recovery')), 'the creator reads them');
+  const approved = await fx.request(admin, 'POST', `/api/agent-plans/${planId}/approve`);
+  assert.equal(approved.status, 200, await approved.clone().text());
+  const aborted = await fx.request(admin, 'POST', `/api/agent-plans/${planId}/abort`);
+  assert.equal(aborted.status, 200, await aborted.clone().text());
+  for (const [label, response] of [['approve', approved], ['abort', aborted]] as const) {
+    const body = await response.json() as any;
+    assert.ok(!text(body).includes(token('n2err')), `${label}: no step error`);
+    assert.ok(!text(body).includes(token('n2recovery')), `${label}: no recovery`);
+    assert.equal(body.context.list.result.error, 'Step failed', `${label}: ${text(body.context)}`);
+    assert.equal('recovery' in body.context.list.result, false);
+    assert.equal(body.context.again.error, 'Step failed');
+    assert.equal('recovery' in body.context.again, false);
+  }
 });

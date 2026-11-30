@@ -558,7 +558,21 @@ export type DirectDocumentEdit = {
   ops: DocumentEditOp[];
   /** Decides the landing again in the write's transaction, with the document row locked (fix round 1, I4). */
   recheck: (tx: Tx) => Promise<DirectEditLanding>;
+  /**
+   * The call this edit is for (its tool_use id), which must still own the
+   * action (`agent_actions.tool_use_id`, consult confirm 2, S-F3): the write
+   * and every outcome stamped on the action go on only while it does.
+   */
+  owner: string;
 };
+
+/** A direct edit whose call no longer owns its action (consult confirm 2, S-F3): another call for the same request took it over, and nothing was written. */
+export const DIRECT_EDIT_NOT_OWNED = 'Not written: a newer request for this edit took it over';
+
+/** Thrown inside the write when this call no longer owns the action: the write rolls back. */
+class NoLongerOwned extends Error {
+  constructor() { super('the edit belongs to another call now'); }
+}
 
 /** The marker a direct edit's outcome carries when it was queued as a suggestion instead. */
 export const DIRECT_EDIT_SUGGESTED = 'Queued as a suggestion: where this edit lands changed before it was written';
@@ -569,6 +583,18 @@ export const DIRECT_EDIT_CANCELLED = 'Cancelled: the request ended before this e
 /** The error a landing decided again inside the write gives when it refuses. */
 function recheckRefusal(landing: DirectEditLanding): string {
   return landing.reason === 'cancelled' ? DIRECT_EDIT_CANCELLED : 'You can only comment on this document';
+}
+
+/**
+ * Consult confirm 2 (S-F3): the chat exception's claim, decided a suggestion
+ * before anything was written, becomes that suggestion (the same action,
+ * pending, which only its asker reviews), only while `direct.owner` still
+ * owns it; nothing is written. The outcome is executeDirectDocumentEdit's:
+ * DIRECT_EDIT_SUGGESTED with the suggestion's id, DIRECT_EDIT_NOT_OWNED, or
+ * a failure stamped on the action.
+ */
+export async function suggestOwnedDirectEdit(orgId: string, actionId: string, direct: DirectDocumentEdit, landing: DirectEditLanding): Promise<ExecutorOutcome> {
+  return executeDirectDocumentEdit(orgId, actionId, direct, landing);
 }
 
 /** Thrown inside the write when the landing decided again is no longer direct: the write rolls back. */
@@ -587,18 +613,37 @@ class NoLongerDirect extends Error {
  * asker's role, setting and the drive): when it is no longer direct nothing
  * is written, and the same action becomes a pending suggestion (fix round 1,
  * I4). The outcome is stamped on the action, references only; the version,
- * credit, highlight, audit and undo are M4's.
+ * credit, highlight, audit and undo are M4's. Consult confirm 2 (S-F3): the
+ * write, the suggestion and every stamp go on only while the action is
+ * approved, unexecuted and still owned by this call (`direct.owner`, checked
+ * with the row locked inside the write); a call that lost it writes and
+ * stamps nothing (DIRECT_EDIT_NOT_OWNED), and a request that ended gives its
+ * claim up for a retry instead of settling it.
  */
-async function executeDirectDocumentEdit(orgId: string, actionId: string, direct: DirectDocumentEdit): Promise<ExecutorOutcome> {
+async function executeDirectDocumentEdit(orgId: string, actionId: string, direct: DirectDocumentEdit, suggestNow?: DirectEditLanding): Promise<ExecutorOutcome> {
   const ops = direct.ops;
+  // Consult confirm 2 (S-F3): the action as long as it is approved, unexecuted and still this call's.
+  const owned = () => and(eq(agentActions.id, actionId), eq(agentActions.org_id, orgId), eq(agentActions.approval_status, 'approved'),
+    sql`${agentActions.executed_at} IS NULL`, eq(agentActions.tool_use_id, direct.owner));
+  const lockOwned = async (tx: Tx): Promise<boolean> => (await tx.select({ id: agentActions.id }).from(agentActions).where(owned()).for('update')).length > 0;
+  const notOwned: ExecutorOutcome = { success: false, result: null, error: DIRECT_EDIT_NOT_OWNED };
+  // Stamped only while this call owns the action: a call that lost it stamps nothing.
   const settle = async (outcome: ExecutorOutcome): Promise<ExecutorOutcome> => {
     await db.update(agentActions).set(outcome.success
       ? { result: outcome.result, after_state: { document_id: outcome.result.document_id, version_id: outcome.result.version_id }, executed_at: new Date() }
       : { error: outcome.error.slice(0, 2_000), executed_at: new Date() })
-      .where(and(eq(agentActions.id, actionId), eq(agentActions.org_id, orgId)));
+      .where(owned());
     return outcome;
   };
   const failed = (error: string): Promise<ExecutorOutcome> => settle({ success: false, result: null, error });
+  // A request that ended gives its claim up (consult confirm 2, S-F3): approved and unwritten, with no
+  // owner, for a retry of the same request. An action with no request key has no retry, so it settles.
+  const released = async (): Promise<ExecutorOutcome> => {
+    const [given] = await db.update(agentActions).set({ tool_use_id: null, updated_at: new Date() })
+      .where(and(owned(), sql`${agentActions.runtime_request_key} IS NOT NULL`)).returning({ id: agentActions.id });
+    return given ? { success: false, result: null, error: DIRECT_EDIT_CANCELLED } : failed(DIRECT_EDIT_CANCELLED);
+  };
+  const refusedOrReleased = (landing: DirectEditLanding): Promise<ExecutorOutcome> => (landing.reason === 'cancelled' ? released() : failed(recheckRefusal(landing)));
   const [action] = await db.select({ user_id: agentActions.user_id, params: agentActions.params, agent_employee_id: agentActions.agent_employee_id })
     .from(agentActions).where(and(eq(agentActions.id, actionId), eq(agentActions.org_id, orgId), requesterKeepsSourceRoomsSql())).limit(1);
   if (!action) return failed('Cancelled: the person who asked no longer has access to the conversation this came from');
@@ -606,19 +651,24 @@ async function executeDirectDocumentEdit(orgId: string, actionId: string, direct
   const documentId = typeof params.document_id === 'string' ? params.document_id : '';
   const agentUserId = await editingAgentUserId(orgId, action.agent_employee_id);
   if (!documentId || !agentUserId) return failed('This edit has no document to apply to');
+  // Decided a suggestion before any write (consult confirm 2, S-F3): the same action becomes it.
+  if (suggestNow) return asSuggestion(suggestNow);
   try {
     const applied = await applyDocumentEditDirect({
       orgId, documentId, agentUserId, askerId: action.user_id, actionId, ops: checkedOps(ops), summary: summaryOf(params),
     }, {
       beforeWrite: async (tx) => {
+        // Consult confirm 2 (S-F3): the action locked, and still this call's, or nothing is written.
+        if (!(await lockOwned(tx))) throw new NoLongerOwned();
         const landing = await direct.recheck(tx);
         if (landing.landing !== 'direct') throw new NoLongerDirect(landing);
       },
     });
     return settle({ success: true, result: { document_id: documentId, landing: 'direct', changed_block_ids: applied.changedBlockIds, version_id: applied.versionId } });
   } catch (error) {
+    if (error instanceof NoLongerOwned) return notOwned;
     if (error instanceof NoLongerDirect) {
-      if (error.landing.landing === 'refuse') return failed(recheckRefusal(error.landing));
+      if (error.landing.landing === 'refuse') return refusedOrReleased(error.landing);
       return asSuggestion(error.landing);
     }
     if (error instanceof DocumentEditRefused) return failed('Some blocks this edit names are not in the document');
@@ -638,21 +688,23 @@ async function executeDirectDocumentEdit(orgId: string, actionId: string, direct
    * transaction first, and anything but a suggestion is the refusal.
    */
   async function asSuggestion(known: DirectEditLanding | null): Promise<ExecutorOutcome> {
-    const refused: { landing: DirectEditLanding | null } = { landing: null };
+    const refused: { landing: DirectEditLanding | null; notOwned: boolean } = { landing: null, notOwned: false };
     try {
       const queued = await db.transaction(async (tx) => {
+        // Consult confirm 2 (S-F3): the action locked, and still this call's, or nothing is queued.
+        if (!(await lockOwned(tx))) { refused.notOwned = true; return null; }
         const landing = known ?? await direct.recheck(tx);
         if (landing.landing !== 'suggest') { refused.landing = landing; return null; }
         const [back] = await tx.update(agentActions)
           .set({ approval_status: 'pending', approved_at: null, approved_by_user_id: null, updated_at: new Date() })
-          .where(and(eq(agentActions.id, actionId), eq(agentActions.org_id, orgId), eq(agentActions.approval_status, 'approved'),
-            sql`${agentActions.executed_at} IS NULL`))
+          .where(owned())
           .returning({ id: agentActions.id });
         if (!back) throw new DocumentRefusal(409, 'INVALID_STATE', 'This edit is no longer waiting to be written');
         const { suggestionId } = await proposeDocumentEdit(tx, { orgId, documentId, actionId, askerId: action!.user_id, agentUserId: agentUserId!, ops });
         return { reason: landing.reason, suggestionId };
       });
-      if (!queued) return failed(refused.landing ? recheckRefusal(refused.landing) : 'You can only comment on this document');
+      if (!queued && refused.notOwned) return notOwned;
+      if (!queued) return refused.landing ? refusedOrReleased(refused.landing) : failed('You can only comment on this document');
       return { success: false, result: { landing: 'suggest', reason: queued.reason, suggestion_id: queued.suggestionId }, error: DIRECT_EDIT_SUGGESTED };
     } catch (proposeError) {
       if (proposeError instanceof DocumentEditRefused) return failed('Some blocks this edit names are not in the document');

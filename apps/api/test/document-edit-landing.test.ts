@@ -12,7 +12,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import {
-  askerOwnText, askerRequestedDirect, decideEditLanding, DIRECT_EDIT_PHRASES, type EditLanding, type EditLandingInput,
+  askerOwnText, askerRequestedDirect, askerRequestedSuggest, decideEditLanding, DIRECT_EDIT_PHRASES, type EditLanding, type EditLandingInput,
 } from '../src/lib/document-edit-landing.js';
 
 const ASKER = 'asker-user';
@@ -450,4 +450,17 @@ test('confirm C2: the negating word inside "don\'t suggest" doesn\'t cancel a la
   assert.equal(askerRequestedDirect("Don't wait, just do it"), false);
   assert.equal(askerRequestedDirect("I don't want you to apply it"), false);
   assert.deepEqual(land({ askerMessageText: "Do not suggest, just do it", mode: 'direct' }), { landing: 'suggest', reason: 'request_suggest' });
+});
+
+test('confirm 2 N1: only a "don\'t suggest" that starts its clause stops cancelling a later direct phrase', () => {
+  const requestDirect = { landing: 'direct', reason: 'request_direct' } as const;
+  const requestSuggest = { landing: 'suggest', reason: 'request_suggest' } as const;
+  // At the start of the message, after a clause boundary, or after a comma: still direct.
+  assert.deepEqual(land({ askerMessageText: "Don't suggest, just do it", mode: 'suggest' }), requestDirect);
+  assert.deepEqual(land({ askerMessageText: "Thanks. Don't suggest, just do it", mode: 'suggest' }), requestDirect);
+  assert.deepEqual(land({ askerMessageText: "Please, don't suggest, just do it", mode: 'suggest' }), requestDirect);
+  // Inside a clause, its negating word cancels the later phrase again.
+  assert.equal(askerRequestedSuggest("I don't suggest you apply it"), true);
+  assert.deepEqual(land({ askerMessageText: "I don't suggest you apply it", mode: 'direct' }), requestSuggest);
+  assert.deepEqual(land({ askerMessageText: "We really don't suggest, apply it", mode: 'direct' }), requestSuggest);
 });
