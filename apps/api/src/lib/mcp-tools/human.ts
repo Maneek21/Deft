@@ -105,6 +105,10 @@ import { emailFor, peopleViewer, personVisibleSql, withoutHiddenEmails } from '.
 import { leadChangeWriteCondition, projectLeadChangeRefusal } from '../project-lead.js';
 import { RUNTIME_WORKFLOW_NAMES, RUNTIME_WORKFLOW_SCOPES, isRuntimeWorkflowTool, runtimeWorkflowHasScopes, humanRuntimeWorkflowTool } from '../app-runtime-workflow-tools.js';
 import { deleteOwnNativeEvent } from '../native-event-delete.js';
+import {
+  DEPRECATED_HUMAN_NOTE_TOOLS, DOCUMENT_TOOL_SCOPES, HUMAN_DOCUMENT_TOOL_DESCRIPTIONS, documentCreateReference, documentCreateReplay,
+  humanDocumentCreate, humanDocumentEdit, humanDocumentGet, humanDocumentSearch, humanDriveList, logDeprecatedHumanNoteTool,
+} from './documents.js';
 
 export type HumanToolContext = {
   org_id: string;
@@ -244,6 +248,9 @@ export const HUMAN_READ_TOOLS = new Set([
   'team_get',
   'team_context',
   'workspace_capabilities',
+  'document_search',
+  'document_get',
+  'drive_list',
   'note_list',
   'note_get',
   'calendar_list',
@@ -276,6 +283,8 @@ export const HUMAN_WRITE_TOOLS = new Set([
   'comment_on_task',
   'message_post',
   'send_message',
+  'document_create',
+  'document_edit',
   'note_create',
   'note_update',
   'note_archive',
@@ -390,11 +399,19 @@ export const HUMAN_TOOLS: Record<string, HumanToolHandler> = {
   wiki_upsert: humanWikiUpsert,
   send_message: humanSendMessage,
   workspace_capabilities: humanWorkspaceCapabilities,
-  note_list: humanNoteList,
-  note_get: humanNoteGet,
-  note_create: humanNoteCreate,
-  note_update: humanNoteUpdate,
-  note_archive: humanNoteArchive,
+  // M8: documents, with the person's own access (mcp-tools/documents.ts).
+  document_search: humanDocumentSearch,
+  document_get: humanDocumentGet,
+  drive_list: humanDriveList,
+  document_create: (args: Record<string, unknown>, ctx: HumanToolContext) => withIdempotency('document_create', args, ctx,
+    () => humanDocumentCreate(args, ctx), { storedAs: documentCreateReference, replay: documentCreateReplay(ctx) }),
+  document_edit: humanDocumentEdit,
+  // Deprecated aliases (M8): the old note tools, backed by documents since F15.
+  note_list: (args: any, ctx: HumanToolContext) => { logDeprecatedHumanNoteTool('note_list'); return humanNoteList(args, ctx); },
+  note_get: (args: any, ctx: HumanToolContext) => { logDeprecatedHumanNoteTool('note_get'); return humanNoteGet(args, ctx); },
+  note_create: (args: any, ctx: HumanToolContext) => { logDeprecatedHumanNoteTool('note_create'); return humanNoteCreate(args, ctx); },
+  note_update: (args: any, ctx: HumanToolContext) => { logDeprecatedHumanNoteTool('note_update'); return humanNoteUpdate(args, ctx); },
+  note_archive: (args: any, ctx: HumanToolContext) => { logDeprecatedHumanNoteTool('note_archive'); return humanNoteArchive(args, ctx); },
   calendar_list: humanCalendarList,
   calendar_get: humanCalendarGet,
   calendar_availability: humanCalendarAvailability,
@@ -4118,6 +4135,7 @@ export const HUMAN_TOOL_SCOPES: Record<string, HumanToolScopeRequirement> = {
   memory_write: 'write:wiki', wiki_upsert: 'write:wiki', task_create: 'write:tasks', task_update: 'write:tasks', task_bulk_update: 'write:tasks', task_transition: 'write:tasks', comment_on_task: 'write:tasks',
   message_post: 'write:messages', send_message: 'write:messages',
   workspace_capabilities: 'read:workspace', note_list: 'read:workspace', note_get: 'read:workspace',
+  ...DOCUMENT_TOOL_SCOPES,
   note_create: 'write:workspace', note_update: 'write:workspace', note_archive: 'write:workspace',
   calendar_list: 'read:calendar', calendar_get: 'read:calendar', calendar_availability: 'read:calendar',
   calendar_event_create: 'write:calendar', calendar_event_update: 'write:calendar', calendar_event_cancel: 'write:calendar',
@@ -4193,6 +4211,11 @@ export function humanToolChallengeScope(
   return typeof requirement === 'string' ? requirement : requirement[0];
 }
 
+/** The opening of a deprecated note tool's description (M8): "Deprecated: use <new>. ". */
+function deprecatedNote(name: keyof typeof DEPRECATED_HUMAN_NOTE_TOOLS): string {
+  return `Deprecated: use ${DEPRECATED_HUMAN_NOTE_TOOLS[name]}. `;
+}
+
 function operationalHumanSchemas(): Array<Record<string, unknown>> {
   const read = (name: string, title: string, description: string, properties: Record<string, unknown> = {}, required?: string[]) => ({
     name, title, description, annotations: { readOnlyHint: true },
@@ -4216,11 +4239,11 @@ function operationalHumanSchemas(): Array<Record<string, unknown>> {
         source: { type: 'object', properties: { kind: { type: 'string', enum: ['message', 'task', 'task_comment', 'wiki_page'] }, id: { type: 'string' } }, required: ['kind', 'id'], additionalProperties: false },
         content_hash: { type: 'string', pattern: '^[a-f0-9]{64}$' },
       }, required: ['source', 'content_hash'], additionalProperties: false } },
-    read('note_list', 'List Deft Notes', 'List the notes (documents, since notes became documents) the connected user can open, with their /d/ links.', { query: { type: 'string' }, limit }),
-    read('note_get', 'Get Deft Note', 'Read one note (a document id, or an old note id) the connected user can open, its content as Markdown.', { note_id: id('Note id') }, ['note_id']),
-    write('note_create', 'Create Deft Note', 'Create a private, org, or space-visible note as the connected user.', { title: { type: 'string' }, content: { type: 'string' }, icon: { type: 'string' }, is_pinned: { type: 'boolean' }, visibility: { type: 'string', enum: ['private', 'org', 'space'] }, visibility_space_id: id('Required for space visibility') }),
-    write('note_update', 'Update Deft Note', 'Update the title, content (HTML or Markdown), icon or pin of a note the connected user can edit.', { note_id: id('Note id'), title: { type: 'string' }, content: { type: 'string' }, icon: { type: ['string', 'null'] }, is_pinned: { type: 'boolean' }, visibility: { type: 'string', enum: ['private', 'org', 'space'] }, visibility_space_id: { type: ['string', 'null'] } }, ['note_id']),
-    write('note_archive', 'Archive Deft Note', 'Move a note the connected user can edit to the trash of its drive.', { note_id: id('Note id') }, ['note_id']),
+    read('note_list', 'List Deft Notes', `${deprecatedNote('note_list')}List the notes (documents, since notes became documents) the connected user can open, with their /d/ links.`, { query: { type: 'string' }, limit }),
+    read('note_get', 'Get Deft Note', `${deprecatedNote('note_get')}Read one note (a document id, or an old note id) the connected user can open, its content as Markdown.`, { note_id: id('Note id') }, ['note_id']),
+    write('note_create', 'Create Deft Note', `${deprecatedNote('note_create')}Create a private, org, or space-visible note as the connected user.`, { title: { type: 'string' }, content: { type: 'string' }, icon: { type: 'string' }, is_pinned: { type: 'boolean' }, visibility: { type: 'string', enum: ['private', 'org', 'space'] }, visibility_space_id: id('Required for space visibility') }),
+    write('note_update', 'Update Deft Note', `${deprecatedNote('note_update')}Update the title, content (HTML or Markdown), icon or pin of a note the connected user can edit.`, { note_id: id('Note id'), title: { type: 'string' }, content: { type: 'string' }, icon: { type: ['string', 'null'] }, is_pinned: { type: 'boolean' }, visibility: { type: 'string', enum: ['private', 'org', 'space'] }, visibility_space_id: { type: ['string', 'null'] } }, ['note_id']),
+    write('note_archive', 'Archive Deft Note', `${deprecatedNote('note_archive')}Move a note the connected user can edit to the trash of its drive.`, { note_id: id('Note id') }, ['note_id']),
     read('calendar_list', 'List Deft Calendar Events', "List the connected user's native and imported calendar events in a time range.", { from: iso('ISO range start'), until: iso('ISO range end'), limit }),
     read('calendar_get', 'Get Deft Calendar Event', 'Read one visible native or imported calendar event.', { event_id: id('Event id') }, ['event_id']),
     read('calendar_availability', 'Check Deft Calendar Availability', 'Return busy windows from native and imported calendar context.', { from: iso('ISO range start'), until: iso('ISO range end') }),
@@ -4598,6 +4621,13 @@ export function buildHumanToolSchemas(agentSchemas: Array<Record<string, unknown
     .map((schema) => {
       const next = withoutCallerSlug(schema);
       if (isRuntimeWorkflowTool(String(next.name))) return next;
+      // M8: a person's document tools: their own description, and no work item (that is an employee's).
+      const documentDescription = HUMAN_DOCUMENT_TOOL_DESCRIPTIONS[String(next.name)];
+      if (documentDescription) {
+        next.description = documentDescription;
+        const documentInput = next.inputSchema as { properties?: Record<string, unknown> } | undefined;
+        if (documentInput?.properties) delete documentInput.properties.work_item_id;
+      }
       if (HUMAN_WRITE_TOOLS.has(String(next.name))) {
         const operationName = String(next.name) as ModuleOperationName;
         const isModuleWrite = MODULE_OPERATION_NAMES.includes(operationName)

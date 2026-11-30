@@ -28,6 +28,11 @@ const DAILY_ACTION_BUDGET_EXEMPT_TOOLS = new Set([
   'record_reasoning_step',
   'record_action_attempt',
   'request_human_approval',
+  // M8: the action executor (executeAction) charges a document write once,
+  // when it runs (now, or when a person approves it); a refusal or a
+  // suggestion still waiting is not charged twice.
+  'document_create',
+  'document_edit',
 ]);
 
 export function shouldConsumeAgentDailyActionBudget(toolName: string): boolean {

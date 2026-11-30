@@ -1848,8 +1848,10 @@ export async function readCurrentDocument(documentId: string, orgId: string,
  * The one writer of document content outside live sockets (consult rule C2).
  * In one transaction holding the document row FOR UPDATE (never a drive): the
  * actor's role re-checked at write time (a person and a BYOA agent as
- * themselves; Defty, the only actor whose `askerId` may name someone else,
- * as the person who asked), and again right before commit when an access
+ * themselves; Defty, whose `askerId` may name someone else, as the person
+ * who asked; M8: a BYOA agent's own user whose `askerId` names the person its
+ * work item came from, for an agent edit or an applied suggestion only, as
+ * itself and as that person), and again right before commit when an access
  * loss may have committed meanwhile (the socket fence's guarantee); a
  * system actor passes `requiredRole: null` and its reason, and only a system
  * actor may; an agent's `agent_edit` refused on a drive set to suggestions
@@ -1894,11 +1896,16 @@ export async function writeDocument(i: {
 }): Promise<{ revision: number; sizeBytes: number }> {
   const requiredRole = i.requiredRole === undefined ? 'edit' : i.requiredRole;
   if (requiredRole === null && i.actor.kind !== 'system') throw new DocumentWriteRefused('FORBIDDEN');
-  // Another person as the asker is honoured only for Defty (checked in the
-  // transaction); anyone else naming someone else is refused.
+  // Another person as the asker is honoured only for an agent (checked in the
+  // transaction): Defty, checked as the asker; or (M8) an agent employee's own
+  // user making an agent edit or applying a suggestion for its asker over
+  // MCP, checked as itself and as the asker, so both need the role. Anyone
+  // else naming someone else is refused.
   const askedBy = i.actor.askerId !== undefined && i.actor.askerId !== i.actor.userId ? i.actor.askerId : null;
   if (askedBy !== null && i.actor.kind !== 'agent') throw new DocumentWriteRefused('FORBIDDEN');
   const checkedAs = askedBy ?? i.actor.userId;
+  // M8: the agent employee's own user, checked as well as the asker (null for Defty and for anyone writing as themselves).
+  let agentAlsoChecked: string | null = null;
   // The access generation the role is read at, for the pre-commit fence.
   let generation = 0;
   const write = writers.get(getCollabServer())!;
@@ -1909,13 +1916,24 @@ export async function writeDocument(i: {
     mutate: i.mutate,
     inTransaction: i.inTransaction,
     check: async (tx, row) => {
+      agentAlsoChecked = null;
       if (askedBy !== null) {
-        const [defty] = await tx.select({ id: users.id }).from(users)
-          .where(and(eq(users.id, i.actor.userId), eq(users.email, DEFTY_EMAIL), eq(users.kind, 'agent'))).limit(1);
-        if (!defty) throw new DocumentWriteRefused('FORBIDDEN');
+        const [agent] = await tx.select({ email: users.email, kind: users.kind, employeeId: users.agent_employee_id }).from(users)
+          .where(eq(users.id, i.actor.userId)).limit(1);
+        const isDefty = agent?.email === DEFTY_EMAIL && agent.kind === 'agent';
+        if (!isDefty) {
+          if (agent?.kind !== 'agent' || !agent.employeeId || (i.reason !== 'agent_edit' && i.reason !== 'suggestion')) {
+            throw new DocumentWriteRefused('FORBIDDEN');
+          }
+          agentAlsoChecked = i.actor.userId;
+        }
       }
       generation = currentAccessGeneration();
       if (requiredRole !== null && !roleAtLeast(await documentRoleFor(checkedAs, i.orgId, i.documentId, tx), requiredRole)) {
+        throw new DocumentWriteRefused('FORBIDDEN');
+      }
+      if (requiredRole !== null && agentAlsoChecked !== null
+        && !roleAtLeast(await documentRoleFor(agentAlsoChecked, i.orgId, i.documentId, tx), requiredRole)) {
         throw new DocumentWriteRefused('FORBIDDEN');
       }
       if (i.actor.kind === 'agent' && i.reason === 'agent_edit') {
@@ -1939,9 +1957,11 @@ export async function writeDocument(i: {
       await collabTestSeams.beforeWriteCommit?.(i.documentId);
       if (requiredRole === null) return;
       const covered = [...new Set([checkedAs, i.actor.userId])].some((userId) => accessLossBarrierCovers(i.orgId, i.documentId, userId));
-      if ((covered || currentAccessGeneration() !== generation)
-        && !roleAtLeast(await documentRoleFor(checkedAs, i.orgId, i.documentId, tx), requiredRole)) {
-        throw new DocumentWriteRefused('FORBIDDEN');
+      if (covered || currentAccessGeneration() !== generation) {
+        if (!roleAtLeast(await documentRoleFor(checkedAs, i.orgId, i.documentId, tx), requiredRole)) throw new DocumentWriteRefused('FORBIDDEN');
+        if (agentAlsoChecked !== null && !roleAtLeast(await documentRoleFor(agentAlsoChecked, i.orgId, i.documentId, tx), requiredRole)) {
+          throw new DocumentWriteRefused('FORBIDDEN');
+        }
       }
     },
   });

@@ -39,9 +39,20 @@
 // executor in lib/document-suggestions.ts), queues a suggestion as a pending
 // action (persistAgentReplyWithActions calls M6's proposeDocumentEdit in the
 // same transaction), or answers the refusal. The action's params are only
-// { document_id, summary, suggestion_id? }: the operations live in the
-// suggestion, or in the agent version's edit_details (rule C4).
-import { createHash } from 'node:crypto';
+// { document_id, summary, suggestion_id?, work_item_id? }: the operations
+// live in the suggestion, or in the agent version's edit_details (rule C4).
+//
+// M8 (lib/mcp-tools/documents.ts): the same claim, decision and write run an
+// edit_document call made over MCP (runMcpDocumentEditCall), on an EditPath:
+// - a person's own call (personEditPath): they are the asker, so their own
+//   setting decides, and their `mode: 'direct'` never goes above it;
+// - an agent employee's call for the person its work item came from
+//   (employeeEditPath): the employee must open and edit the document itself
+//   (its own grants), the asker must too, the trust is the lower of the
+//   workspace's, the employee's and its credential's, and the work item must
+//   still authorize the edit inside the write.
+// Their actions have source `mcp` (a person's: no agent_employee_id).
+import { createHash, randomUUID } from 'node:crypto';
 import { and, asc, eq, inArray, isNull, sql } from 'drizzle-orm';
 import * as Y from 'yjs';
 import { agentActions, agentEmployees, orgs } from '@deft/db/schema';
@@ -58,12 +69,14 @@ import {
   documentsVisibleToAudience, sharedAudience, SHARED_CONVERSATION_READ_UNAVAILABLE, SHARED_CONVERSATION_REFUSAL, type DeftyAudience,
 } from './defty-audience.js';
 import { createDocumentInputForStorage, editDocumentInputForStorage, storableRef } from './document-audience.js';
-import { documentRoleFor } from './document-access.js';
+import { documentRoleFor, roleAtLeast } from './document-access.js';
 import { applyOpsToJson, type DocumentEditOp } from './document-edit.js';
 import {
   agentEditModeFor, decideEditLanding, otherHumansOpen, type EditLanding, type EditLandingInput,
 } from './document-edit-landing.js';
-import { DIRECT_EDIT_CANCELLED, DIRECT_EDIT_NOT_OWNED, DIRECT_EDIT_SUGGESTED, DOCUMENT_EDIT_ACTION, suggestOwnedDirectEdit } from './document-suggestions.js';
+import {
+  DIRECT_EDIT_CANCELLED, DIRECT_EDIT_NOT_OWNED, DIRECT_EDIT_SUGGESTED, DOCUMENT_EDIT_ACTION, MCP_EDIT_SOURCE, suggestOwnedDirectEdit,
+} from './document-suggestions.js';
 import { createDocumentInTx, DocumentRefusal } from './documents.js';
 import { deftyUserId } from './legacy-notes.js';
 import { linkToolImagesInTx, ToolImageChanged, toolImages } from './note-tool-images.js';
@@ -77,6 +90,8 @@ export const CREATE_DOCUMENT_ACTION = 'create_document';
 export const EDIT_REFUSAL_COPY = {
   asker_cannot_edit: 'You can only comment on this document',
   unprompted: 'Nobody asked for this edit, so I can only comment',
+  /** M8: an agent employee that can open the document but not edit it, with its own access. */
+  agent_cannot_edit: 'You can only comment on this document',
 } as const;
 
 /** An agent employee's edit_document call on Defty's chat path (fix round 2): its edits go through its own connection. */
@@ -119,8 +134,13 @@ export async function documentEditTrustLevel(orgId: string, agentEmployeeId?: st
 // ---------------------------------------------------------------------------
 // The landing
 
-/** M5's landings, plus a direct landing lowered because the call is destructive (controller ruling 2). */
-export type ChatEditLanding = EditLanding | { landing: 'suggest'; reason: 'destructive_call' };
+/**
+ * M5's landings, plus a direct landing lowered because the call is
+ * destructive (controller ruling 2), and M8's refusals for an employee's own
+ * access and its work item.
+ */
+export type ChatEditLanding = EditLanding | { landing: 'suggest'; reason: 'destructive_call' }
+  | { landing: 'refuse'; reason: 'agent_cannot_edit' };
 
 /**
  * Where an edit_document call in a chat lands: M5's decideEditLanding, except
@@ -164,14 +184,20 @@ export function parseEditDocumentInput(input: unknown): EditDocumentCall | null 
   return { documentId, ops, summary, mode: input.mode };
 }
 
-/** What an edit_document action's params are (rule C4): the document and the summary, and the suggestion once made. */
-export function documentEditActionParams(params: unknown): { document_id: string; summary: string; suggestion_id?: string } {
+/**
+ * What an edit_document action's params are (rule C4): the document and the
+ * summary, the suggestion once made, and (M8, consult change "binding") the
+ * work item an employee's edit answers. Ids only, never document text.
+ */
+export function documentEditActionParams(params: unknown): { document_id: string; summary: string; suggestion_id?: string; work_item_id?: string } {
   const record = isRecord(params) ? params : {};
   const suggestionId = storableRef(record.suggestion_id);
+  const workItemId = storableRef(record.work_item_id);
   return {
     document_id: storableRef(record.document_id) ?? '',
     summary: typeof record.summary === 'string' ? record.summary.trim().slice(0, MAX_SUMMARY) : '',
     ...(suggestionId ? { suggestion_id: suggestionId } : {}),
+    ...(workItemId ? { work_item_id: workItemId } : {}),
   };
 }
 
@@ -201,6 +227,17 @@ function requestOverrideOf(mode: unknown): EditLandingInput['requestOverride'] {
   return mode === 'direct' ? 'direct' : 'suggest';
 }
 
+/**
+ * A person's own MCP call (M8, controller ruling 1): the call is their own
+ * instruction, so the landing follows their own setting, with no phrase
+ * needed. Their `mode: 'direct'` never goes above that setting (it reads as
+ * no request); any other mode lowers, as the model's does.
+ */
+function personRequestOverrideOf(mode: unknown): EditLandingInput['requestOverride'] {
+  if (mode === undefined || mode === null || mode === 'direct') return null;
+  return 'suggest';
+}
+
 export type DocumentEditDecision =
   /** A tool error for the model; nothing is stored. */
   | { kind: 'refuse'; reply: Record<string, unknown> }
@@ -213,7 +250,7 @@ export type DocumentEditDecision =
     actionParams: { document_id: string; summary: string };
   };
 
-const refusal = (reason: 'unprompted' | 'asker_cannot_edit'): DocumentEditDecision => ({
+const refusal = (reason: keyof typeof EDIT_REFUSAL_COPY): DocumentEditDecision => ({
   kind: 'refuse', reply: { landing: 'refuse', reason, error: EDIT_REFUSAL_COPY[reason] },
 });
 
@@ -223,9 +260,17 @@ const refusal = (reason: 'unprompted' | 'asker_cannot_edit'): DocumentEditDecisi
  * well-formed; the asker must be able to open the document; M5's landing,
  * lowered for a destructive call; and the operations must name blocks the
  * document has now and change something.
+ *
+ * M8: with `agentUserId` (an agent employee's own user), the agent must open
+ * the document (else DOCUMENT_NOT_FOUND, telling nothing of it) and edit it
+ * (else `agent_cannot_edit`) with its own grants, before anything else; an
+ * asker who can't open it is then `asker_cannot_edit`. `trustCeiling` lowers
+ * the trust read (the employee's credential); `personOwnCall` reads the
+ * mode as a person's own (personRequestOverrideOf).
  */
 export async function decideDocumentEdit(i: {
   orgId: string; askerId: string; agentEmployeeId?: string | null; background: boolean; input: unknown; askerMessageText: string | null;
+  agentUserId?: string | null; trustCeiling?: TrustLevel | null; personOwnCall?: boolean;
 }): Promise<DocumentEditDecision> {
   if (i.background) return refusal('unprompted');
   const call = parseEditDocumentInput(i.input);
@@ -236,8 +281,13 @@ export async function decideDocumentEdit(i: {
     } };
   }
   const notFound: DocumentEditDecision = { kind: 'refuse', reply: { error: 'Document not found', code: 'DOCUMENT_NOT_FOUND' } };
+  if (i.agentUserId) {
+    const agentRole = await documentRoleFor(i.agentUserId, i.orgId, call.documentId);
+    if (!agentRole) return notFound;
+    if (!roleAtLeast(agentRole, 'edit')) return refusal('agent_cannot_edit');
+  }
   const role = await documentRoleFor(i.askerId, i.orgId, call.documentId);
-  if (!role) return notFound;
+  if (!role && !i.agentUserId) return notFound;
   const [doc] = await db.select({
     title: documents.title, kind: drives.kind, owner: drives.owner_user_id, suggestOnly: drives.agent_suggest_only,
   }).from(documents)
@@ -252,12 +302,12 @@ export async function decideDocumentEdit(i: {
     otherHumansOpen({ orgId: i.orgId, documentId: call.documentId, askerId: i.askerId }),
   ]);
   const landing = chatEditLanding({
-    trustLevel,
+    trustLevel: i.trustCeiling ? lowerTrustLevel(trustLevel, i.trustCeiling) : trustLevel,
     askerId: i.askerId,
     askerRole: role,
     drive: { kind: doc.kind, ownerUserId: doc.owner, agentSuggestOnly: doc.suggestOnly },
     mode,
-    requestOverride: requestOverrideOf(call.mode),
+    requestOverride: i.personOwnCall ? personRequestOverrideOf(call.mode) : requestOverrideOf(call.mode),
     askerMessageText: typeof i.askerMessageText === 'string' ? i.askerMessageText : null,
     otherHumansOpen: othersOpen,
   }, i.input);
@@ -332,8 +382,18 @@ export function _setBeforeDirectEditWriteHookForTest(hook: ((documentId: string)
 export async function chatEditLandingInTx(tx: Tx, i: {
   orgId: string; askerId: string; agentEmployeeId?: string | null; documentId: string; params: unknown;
   requestOverride: EditLandingInput['requestOverride']; askerMessageText: string | null;
+  /** M8: the agent employee's own user, which must still edit the document. */
+  agentUserId?: string | null;
+  /** M8: lowers the trust read (the employee's credential). */
+  trustCeiling?: TrustLevel | null;
+  /** M8: the employee's work item still authorizes the edit (read in this transaction); false refuses as unprompted. */
+  stillAuthorized?: ((tx: Tx) => Promise<boolean>) | null;
 }): Promise<ChatEditLanding> {
   if (recheckHookForTest) await recheckHookForTest(i.documentId);
+  if (i.stillAuthorized && !(await i.stillAuthorized(tx))) return { landing: 'refuse', reason: 'unprompted' };
+  if (i.agentUserId && !roleAtLeast(await documentRoleFor(i.agentUserId, i.orgId, i.documentId, tx), 'edit')) {
+    return { landing: 'refuse', reason: 'agent_cannot_edit' };
+  }
   const role = await documentRoleFor(i.askerId, i.orgId, i.documentId, tx);
   const [doc] = await tx.select({ kind: drives.kind, owner: drives.owner_user_id, suggestOnly: drives.agent_suggest_only }).from(documents)
     .innerJoin(drives, and(eq(drives.id, documents.drive_id), eq(drives.org_id, documents.org_id)))
@@ -347,6 +407,7 @@ export async function chatEditLandingInTx(tx: Tx, i: {
     )).limit(1);
     trustLevel = employee ? lowerTrustLevel(trustLevel, employee.trust_level) : 'conservative';
   }
+  if (i.trustCeiling) trustLevel = lowerTrustLevel(trustLevel, i.trustCeiling);
   return chatEditLanding({
     trustLevel,
     askerId: i.askerId,
@@ -375,9 +436,86 @@ export async function chatEditLandingInTx(tx: Tx, i: {
 export function documentEditRequestKey(orgId: string, messageId: string | null | undefined, input: unknown): string | null {
   const call = parseEditDocumentInput(input);
   if (!messageId || !call) return null;
-  const ops = JSON.stringify(call.ops.map((op) => ('block_id' in op ? { op: op.op, block_id: op.block_id, ...('markdown' in op ? { markdown: op.markdown } : {}) }
-    : { op: op.op, markdown: op.markdown })));
+  const ops = canonicalOps(call);
   return `document-edit:${createHash('sha256').update(`${orgId}\u0000${messageId}\u0000${call.documentId}\u0000${ops}`).digest('hex')}`;
+}
+
+/** The operations of a well-formed call as canonical JSON (the request keys hash them). */
+function canonicalOps(call: EditDocumentCall): string {
+  return JSON.stringify(call.ops.map((op) => ('block_id' in op ? { op: op.op, block_id: op.block_id, ...('markdown' in op ? { markdown: op.markdown } : {}) }
+    : { op: op.op, markdown: op.markdown })));
+}
+
+/**
+ * M8: the key of one edit request made over MCP, as documentEditRequestKey is
+ * for chat: `scope` names who asks and the request (a person, their client
+ * and their idempotency key; an employee and its work item), with the
+ * document and the operations, hashed. Null without a well-formed call.
+ */
+export function mcpDocumentEditRequestKey(orgId: string, scope: readonly string[], input: unknown): string | null {
+  const call = parseEditDocumentInput(input);
+  if (!call) return null;
+  const parts = [orgId, 'mcp', ...scope, call.documentId, canonicalOps(call)];
+  return `document-edit:${createHash('sha256').update(parts.join('\u0000')).digest('hex')}`;
+}
+
+// ---------------------------------------------------------------------------
+// Who makes an edit (M8)
+
+/**
+ * How one edit request is claimed, decided and written. Defty's chat
+ * exception when a call carries none (defaultEditPath); an MCP call's is
+ * personEditPath or employeeEditPath.
+ */
+export type EditPath = {
+  /** agent_actions.source of this path's own edit actions (its claims). */
+  source: string;
+  /** The employee whose edit this is (its actions' agent_employee_id), or null. */
+  agentEmployeeId: string | null;
+  /** An employee's own user: it must open and edit the document itself, before and inside the write. */
+  agentUserId: string | null;
+  /** Lowers every trust read (an employee's credential, or Conservative when it is unhealthy). */
+  trustCeiling: TrustLevel | null;
+  /** A person's own call: their mode is read by personRequestOverrideOf. */
+  personOwnCall: boolean;
+  /** What the claim row is bound to: the work item's message and channel event, and its id (params.work_item_id). */
+  binding: { messageId: string | null; channelEventId: string | null; workItemId: string | null };
+  /** The work item still authorizes the edit, read in the write's transaction (consult change, source authority). */
+  stillAuthorized: ((tx: Tx) => Promise<boolean>) | null;
+};
+
+/** Defty's chat exception: its own source, no employee, bound to the triggering message. */
+function defaultEditPath(i: { sourceMessageId?: string }): EditPath {
+  return {
+    source: DOCUMENT_EDIT_EXCEPTION_SOURCE, agentEmployeeId: null, agentUserId: null, trustCeiling: null, personOwnCall: false,
+    binding: { messageId: i.sourceMessageId ?? null, channelEventId: null, workItemId: null }, stillAuthorized: null,
+  };
+}
+
+/** M8: a person's own MCP call. They are the asker; the agent version is credited to them, through their own client. */
+export function personEditPath(): EditPath {
+  return {
+    source: MCP_EDIT_SOURCE, agentEmployeeId: null, agentUserId: null, trustCeiling: null, personOwnCall: true,
+    binding: { messageId: null, channelEventId: null, workItemId: null }, stillAuthorized: null,
+  };
+}
+
+/** M8: an agent employee's MCP call for the person its work item came from. */
+export function employeeEditPath(i: {
+  employeeId: string; employeeUserId: string; trustCeiling: TrustLevel;
+  workItem: { id: string; messageId: string | null; channelEventId: string | null };
+  stillAuthorized: (tx: Tx) => Promise<boolean>;
+}): EditPath {
+  return {
+    source: MCP_EDIT_SOURCE, agentEmployeeId: i.employeeId, agentUserId: i.employeeUserId, trustCeiling: i.trustCeiling, personOwnCall: false,
+    binding: { messageId: i.workItem.messageId, channelEventId: i.workItem.channelEventId, workItemId: i.workItem.id },
+    stillAuthorized: i.stillAuthorized,
+  };
+}
+
+/** The path a call runs on. */
+function pathOf(i: EditCall): EditPath {
+  return i.path ?? defaultEditPath(i);
 }
 
 type PriorEdit = {
@@ -390,14 +528,19 @@ const PRIOR_EDIT_FIELDS = {
   error: agentActions.error, params: agentActions.params, result: agentActions.result, approved_by_user_id: agentActions.approved_by_user_id,
 };
 
-/** The chat exception's own action for this request (source document_edit_exception, consult O-F6), if there is one. */
-async function priorDocumentEdit(orgId: string, agentEmployeeId: string | null, key: string, reader: Pick<typeof db, 'select'> = db): Promise<PriorEdit | null> {
+/**
+ * The edit path's own action for this request (source document_edit_exception
+ * for the chat exception, consult O-F6; `mcp` for an MCP call, M8), if there
+ * is one.
+ */
+async function priorDocumentEdit(orgId: string, agentEmployeeId: string | null, key: string, reader: Pick<typeof db, 'select'> = db,
+  source: string = DOCUMENT_EDIT_EXCEPTION_SOURCE): Promise<PriorEdit | null> {
   const [row] = await reader.select(PRIOR_EDIT_FIELDS).from(agentActions).where(and(
     eq(agentActions.org_id, orgId),
     agentEmployeeId ? eq(agentActions.agent_employee_id, agentEmployeeId) : isNull(agentActions.agent_employee_id),
     eq(agentActions.runtime_request_key, key),
     eq(agentActions.action, DOCUMENT_EDIT_ACTION),
-    eq(agentActions.source, DOCUMENT_EDIT_EXCEPTION_SOURCE),
+    eq(agentActions.source, source),
   )).orderBy(asc(agentActions.created_at)).limit(1);
   return row ?? null;
 }
@@ -484,23 +627,73 @@ export async function runDocumentEditCall(i: {
   return decideAndRunEdit(i, key, await claimEditRequest(i, key));
 }
 
+/** A call on one edit path: runDocumentEditCall's input, with the path (M8; Defty's chat exception when absent). */
+type EditCall = Parameters<typeof runDocumentEditCall>[0] & { path?: EditPath };
+
+/**
+ * M8: an edit_document call made over MCP (lib/mcp-tools/documents.ts), by a
+ * person for themselves or by an agent employee for the person its work item
+ * came from (`path`), for `askerId`. Retries of one request (`key`,
+ * mcpDocumentEditRequestKey) reuse its claim and outcome, as a chat request's
+ * do (M4's already-applied check, M7's owned claims); each call owns the
+ * claim under its own id. The asker's own words are `askerMessageText`: an
+ * employee's work item's source message, never the employee's text or
+ * arguments; null for a person, whose call is their own instruction.
+ */
+export async function runMcpDocumentEditCall(i: {
+  orgId: string; askerId: string; input: unknown; askerMessageText: string | null; key: string; path: EditPath;
+  executeDirect: typeof ExecuteActionDirectFn; executeExisting: typeof ExecuteActionFn;
+}): Promise<DocumentEditOutcome> {
+  const call: EditCall = {
+    orgId: i.orgId, askerId: i.askerId, ...(i.path.agentEmployeeId ? { agentEmployeeId: i.path.agentEmployeeId } : {}), background: false,
+    input: i.input, askerMessageText: i.askerMessageText, conversationId: null, toolUseId: `mcp:${randomUUID()}`,
+    executeDirect: i.executeDirect, executeExisting: i.executeExisting, path: i.path,
+  };
+  return decideAndRunEdit(call, i.key, await claimEditRequest(call, i.key));
+}
+
 const cancelledEdit = (): DocumentEditOutcome => ({ reply: { ...EDIT_CANCELLED }, failed: true, executed: { actionId: null, success: false } });
 
 /**
  * What the claim found: an action of this request that is answered, or that
  * a person approved (`prior`, replayed); or the claim this call owns now
  * (`owned`: one it just made, or, `reused`, one an earlier call of the same
- * request left unfinished and this call took over).
+ * request left unfinished, or settled with a refusal, that this call took
+ * over); or (`busy`) a claim another call of the request is writing under
+ * right now (consult C2: answered EDIT_TAKEN_OVER, never waited for).
  */
-type EditRequestClaim = { prior: PriorEdit | null; owned: PriorEdit | null; reused: boolean };
+type EditRequestClaim = { prior: PriorEdit | null; owned: PriorEdit | null; reused: boolean; busy?: boolean };
 
 /** An unfinished claim another call of the same request may take over: approved, unexecuted, and approved by no person (consult O-F6). */
 const takeable = (prior: PriorEdit): boolean => prior.approval_status === 'approved' && prior.executed_at === null && prior.approved_by_user_id === null;
 
-/** The claim while `toolUseId` owns it: the chat exception's, approved, unexecuted, approved by no person (consult confirm 2, S-F3). */
-const ownedClaim = (orgId: string, actionId: string, toolUseId: string) => and(
+/**
+ * Consult C1 (M8): a claim settled with a refusal wrote nothing, so a retry of
+ * the same request takes it over and decides again (the asker may have been
+ * given access since, or the document changed), rather than replaying it.
+ */
+const retakeable = (prior: PriorEdit): boolean => prior.approval_status === 'approved' && prior.executed_at !== null
+  && prior.approved_by_user_id === null && isRecord(prior.result) && prior.result.landing === 'refuse';
+
+/**
+ * The claim rows a call may take over, in SQL: takeable or retakeable, of
+ * this path's source; a refused one only while it has no agent version and
+ * no suggestion (nothing was written or queued under it).
+ */
+const claimableSql = (orgId: string, actionId: string, source: string) => and(
+  eq(agentActions.id, actionId), eq(agentActions.org_id, orgId), eq(agentActions.approval_status, 'approved'),
+  isNull(agentActions.approved_by_user_id), eq(agentActions.source, source),
+  sql`(${agentActions.executed_at} IS NULL OR (${agentActions.result}->>'landing' = 'refuse'
+    AND NOT EXISTS (SELECT 1 FROM document_versions claim_version WHERE claim_version.org_id = ${agentActions.org_id}
+      AND claim_version.action_id = ${agentActions.id})
+    AND NOT EXISTS (SELECT 1 FROM document_suggestions claim_suggestion WHERE claim_suggestion.org_id = ${agentActions.org_id}
+      AND claim_suggestion.action_id = ${agentActions.id})))`,
+);
+
+/** The claim while `toolUseId` owns it: the path's own, approved, unexecuted, approved by no person (consult confirm 2, S-F3). */
+const ownedClaim = (orgId: string, actionId: string, toolUseId: string, source: string = DOCUMENT_EDIT_EXCEPTION_SOURCE) => and(
   eq(agentActions.id, actionId), eq(agentActions.org_id, orgId), eq(agentActions.approval_status, 'approved'), isNull(agentActions.executed_at),
-  isNull(agentActions.approved_by_user_id), eq(agentActions.source, DOCUMENT_EDIT_EXCEPTION_SOURCE), eq(agentActions.tool_use_id, toolUseId),
+  isNull(agentActions.approved_by_user_id), eq(agentActions.source, source), eq(agentActions.tool_use_id, toolUseId),
 );
 
 /**
@@ -513,21 +706,35 @@ const ownedClaim = (orgId: string, actionId: string, toolUseId: string) => and(
  * delivery of a request has its own (consult O-F5). A later call of the same
  * request takes an unfinished claim over by writing its own id there; from
  * then on the earlier call's write, suggestion and stamps find the claim
- * isn't theirs and do nothing. An answered action is replayed.
+ * isn't theirs and do nothing. An answered action is replayed; one settled
+ * with a refusal is taken over and decided again (consult C1, M8).
+ *
+ * Consult C2 (M8): the claim row is taken with FOR UPDATE SKIP LOCKED. A call
+ * writing under it holds that row (the executor locks it inside the write),
+ * so a later call of the request finds it busy and answers EDIT_TAKEN_OVER
+ * at once, never waiting inside this transaction for the write to end.
  */
-async function claimEditRequest(i: Parameters<typeof runDocumentEditCall>[0], key: string): Promise<EditRequestClaim> {
+async function claimEditRequest(i: EditCall, key: string): Promise<EditRequestClaim> {
   const call = parseEditDocumentInput(i.input)!;
+  const path = pathOf(i);
   return db.transaction(async (tx) => {
     await tx.execute(sql`SELECT pg_advisory_xact_lock(hashtextextended(${`agent-document-edit:${key}`}, 0))`);
-    const prior = await priorDocumentEdit(i.orgId, null, key, tx);
-    if (prior && takeable(prior)) {
-      // Waits for a write of the earlier owner that holds the row, then takes the claim if it is still unfinished.
-      const [owned] = await tx.update(agentActions).set({ tool_use_id: i.toolUseId, updated_at: new Date() })
-        .where(and(eq(agentActions.id, prior.id), eq(agentActions.org_id, i.orgId), eq(agentActions.approval_status, 'approved'),
-          isNull(agentActions.executed_at), isNull(agentActions.approved_by_user_id), eq(agentActions.source, DOCUMENT_EDIT_EXCEPTION_SOURCE)))
+    const prior = await priorDocumentEdit(i.orgId, path.agentEmployeeId, key, tx, path.source);
+    if (prior && (takeable(prior) || retakeable(prior))) {
+      const [free] = await tx.select({ id: agentActions.id }).from(agentActions)
+        .where(claimableSql(i.orgId, prior.id, path.source)).for('update', { skipLocked: true });
+      if (!free) {
+        // Locked by a write in flight (still claimable), or settled meanwhile (replayed).
+        const now = (await priorDocumentEdit(i.orgId, path.agentEmployeeId, key, tx, path.source)) ?? prior;
+        return takeable(now) || retakeable(now) ? { prior: null, owned: null, reused: false, busy: true } : { prior: now, owned: null, reused: false };
+      }
+      // Held: this call takes it over, cleared of any refusal it was settled with.
+      const [owned] = await tx.update(agentActions)
+        .set({ tool_use_id: i.toolUseId, executed_at: null, error: null, result: null, updated_at: new Date() })
+        .where(claimableSql(i.orgId, prior.id, path.source))
         .returning(PRIOR_EDIT_FIELDS);
       if (owned) return { prior: null, owned, reused: true };
-      return { prior: (await priorDocumentEdit(i.orgId, null, key, tx)) ?? prior, owned: null, reused: false };
+      return { prior: (await priorDocumentEdit(i.orgId, path.agentEmployeeId, key, tx, path.source)) ?? prior, owned: null, reused: false };
     }
     if (prior) return { prior, owned: null, reused: false };
     const [claimed] = await tx.insert(agentActions).values({
@@ -535,12 +742,14 @@ async function claimEditRequest(i: Parameters<typeof runDocumentEditCall>[0], ke
       user_id: i.askerId,
       conversation_id: i.conversationId,
       action: DOCUMENT_EDIT_ACTION,
-      params: documentEditActionParams({ document_id: call.documentId, summary: call.summary }),
+      params: documentEditActionParams({ document_id: call.documentId, summary: call.summary, work_item_id: path.binding.workItemId }),
       approval_tier: 'quick',
       approval_status: 'approved',
       approved_at: new Date(),
-      source: DOCUMENT_EDIT_EXCEPTION_SOURCE,
-      ...(i.sourceMessageId ? { message_id: i.sourceMessageId } : {}),
+      source: path.source,
+      ...(path.agentEmployeeId ? { agent_employee_id: path.agentEmployeeId } : {}),
+      ...(path.binding.messageId ? { message_id: path.binding.messageId } : {}),
+      ...(path.binding.channelEventId ? { channel_event_id: path.binding.channelEventId } : {}),
       tool_use_id: i.toolUseId,
       runtime_request_key: key,
     }).returning(PRIOR_EDIT_FIELDS);
@@ -553,28 +762,35 @@ async function claimEditRequest(i: Parameters<typeof runDocumentEditCall>[0], ke
  * owner mark cleared, the claim left approved and unwritten for a retry of
  * the same request; only while this call still owns it. Never deleted.
  */
-async function releaseClaim(i: Parameters<typeof runDocumentEditCall>[0], claim: PriorEdit | null): Promise<void> {
+async function releaseClaim(i: EditCall, claim: PriorEdit | null): Promise<void> {
   if (!claim) return;
-  await db.update(agentActions).set({ tool_use_id: null, updated_at: new Date() }).where(ownedClaim(i.orgId, claim.id, i.toolUseId));
+  await db.update(agentActions).set({ tool_use_id: null, updated_at: new Date() }).where(ownedClaim(i.orgId, claim.id, i.toolUseId, pathOf(i).source));
 }
 
 /**
  * A refusal settles this call's claim with it (consult confirm 2, S-F3):
  * executed, the refusal's copy as its error and the model's reply as its
- * result (no document text: a code, block ids and fixed copy), so a retry of
- * the same request replays it. Only while this call still owns the claim.
+ * result (no document text: a code, block ids and fixed copy). Only while
+ * this call still owns the claim. A retry of the same request takes it over
+ * and decides again (consult C1, claimEditRequest).
  */
-async function settleRefusedClaim(i: Parameters<typeof runDocumentEditCall>[0], claim: PriorEdit | null, reply: Record<string, unknown>): Promise<void> {
+async function settleRefusedClaim(i: EditCall, claim: PriorEdit | null, reply: Record<string, unknown>): Promise<void> {
   if (!claim) return;
   await db.update(agentActions).set({
     executed_at: new Date(), error: (typeof reply.error === 'string' ? reply.error : 'The edit was refused').slice(0, 2_000),
     result: { landing: 'refuse', reply }, updated_at: new Date(),
-  }).where(ownedClaim(i.orgId, claim.id, i.toolUseId));
+  }).where(ownedClaim(i.orgId, claim.id, i.toolUseId, pathOf(i).source));
 }
 
 /** What a call that lost its claim to a later call of the same request answers: nothing was written (consult confirm 2, S-F3). */
 const takenOverEdit = (): DocumentEditOutcome => ({
   reply: { error: 'A newer request for this message is making this edit, so nothing was written here', code: 'EDIT_TAKEN_OVER' },
+  failed: true, executed: { actionId: null, success: false },
+});
+
+/** Consult C2 (M8): what a call answers when another call of the same request is writing under its claim now. */
+const busyEdit = (): DocumentEditOutcome => ({
+  reply: { error: 'Another call for this request is making this edit right now, so nothing was written here', code: 'EDIT_TAKEN_OVER' },
   failed: true, executed: { actionId: null, success: false },
 });
 
@@ -609,11 +825,12 @@ async function priorEditApplied(orgId: string, actionId: string): Promise<
  * receipt); queued as a suggestion, pending again. Returns the action as now.
  */
 async function settleAppliedPriorEdit(
-  i: Parameters<typeof runDocumentEditCall>[0], key: string, prior: PriorEdit, applied: NonNullable<Awaited<ReturnType<typeof priorEditApplied>>>,
+  i: EditCall, key: string, prior: PriorEdit, applied: NonNullable<Awaited<ReturnType<typeof priorEditApplied>>>,
 ): Promise<PriorEdit> {
-  // Consult O-F6: only the chat exception's own direct action, which no person approved.
+  const path = pathOf(i);
+  // Consult O-F6: only the path's own direct action, which no person approved.
   const unsettled = and(eq(agentActions.id, prior.id), eq(agentActions.org_id, i.orgId), eq(agentActions.approval_status, 'approved'), isNull(agentActions.executed_at),
-    eq(agentActions.source, DOCUMENT_EDIT_EXCEPTION_SOURCE), isNull(agentActions.approved_by_user_id));
+    eq(agentActions.source, path.source), isNull(agentActions.approved_by_user_id));
   if (applied.kind === 'suggestion') {
     await db.update(agentActions).set({ approval_status: 'pending', approved_at: null, approved_by_user_id: null, updated_at: new Date() }).where(unsettled);
   } else {
@@ -624,15 +841,18 @@ async function settleAppliedPriorEdit(
     if (settled) {
       const { recordDirectActionReceipt } = await import('./direct-action-receipt.js');
       await recordDirectActionReceipt({
-        actionId: prior.id, orgId: i.orgId, userId: i.askerId, action: DOCUMENT_EDIT_ACTION, agentEmployeeId: i.agentEmployeeId ?? null,
+        actionId: prior.id, orgId: i.orgId, userId: i.askerId, action: DOCUMENT_EDIT_ACTION, agentEmployeeId: path.agentEmployeeId,
         outcome: { success: true, result },
       });
     }
   }
-  return (await priorDocumentEdit(i.orgId, i.agentEmployeeId ?? null, key)) ?? prior;
+  return (await priorDocumentEdit(i.orgId, path.agentEmployeeId, key, db, path.source)) ?? prior;
 }
 
-async function decideAndRunEdit(i: Parameters<typeof runDocumentEditCall>[0], key: string | null, found: EditRequestClaim | null): Promise<DocumentEditOutcome> {
+async function decideAndRunEdit(i: EditCall, key: string | null, found: EditRequestClaim | null): Promise<DocumentEditOutcome> {
+  const path = pathOf(i);
+  // Consult C2 (M8): another call of this request is writing under the claim now.
+  if (found?.busy) return busyEdit();
   // Consult confirm 2 (S-F3): the claim this call owns (made now, or taken
   // over from an earlier call of the same request), never deleted: a request
   // that ends gives it up, a refusal settles it, a suggestion becomes it.
@@ -651,9 +871,10 @@ async function decideAndRunEdit(i: Parameters<typeof runDocumentEditCall>[0], ke
   }
 
   const decision = await decideDocumentEdit({
-    orgId: i.orgId, askerId: i.askerId, agentEmployeeId: i.agentEmployeeId, background: false, input: i.input, askerMessageText: i.askerMessageText,
+    orgId: i.orgId, askerId: i.askerId, agentEmployeeId: path.agentEmployeeId, background: false, input: i.input, askerMessageText: i.askerMessageText,
+    agentUserId: path.agentUserId, trustCeiling: path.trustCeiling, personOwnCall: path.personOwnCall,
   });
-  // Confirm 2 (S-F3): a refusal settles the claim with it, for a retry to replay.
+  // Confirm 2 (S-F3): a refusal settles the claim with it; a retry decides again (consult C1).
   if (decision.kind === 'refuse') { await settleRefusedClaim(i, own, decision.reply); return { reply: decision.reply, failed: true, executed: { actionId: null, success: false } }; }
   if (i.abortSignal?.aborted) { await releaseClaim(i, own); return cancelledEdit(); }
   const queue = (landing: Exclude<ChatEditLanding, { landing: 'refuse' }>, existingActionId?: string): DocumentEditOutcome => ({
@@ -666,8 +887,10 @@ async function decideAndRunEdit(i: Parameters<typeof runDocumentEditCall>[0], ke
   const recheck = async (tx: Tx): Promise<ChatEditLanding | { landing: 'refuse'; reason: 'cancelled' }> => (i.abortSignal?.aborted
     ? { landing: 'refuse', reason: 'cancelled' }
     : chatEditLandingInTx(tx, {
-      orgId: i.orgId, askerId: i.askerId, agentEmployeeId: i.agentEmployeeId, documentId: decision.call.documentId, params: i.input,
-      requestOverride: requestOverrideOf(decision.call.mode), askerMessageText: i.askerMessageText,
+      orgId: i.orgId, askerId: i.askerId, agentEmployeeId: path.agentEmployeeId, documentId: decision.call.documentId, params: i.input,
+      requestOverride: path.personOwnCall ? personRequestOverrideOf(decision.call.mode) : requestOverrideOf(decision.call.mode),
+      askerMessageText: i.askerMessageText,
+      agentUserId: path.agentUserId, trustCeiling: path.trustCeiling, stillAuthorized: path.stillAuthorized,
     }));
   // Confirm 2 (S-F3): the writer goes on only while this call owns its action.
   const documentEdit = { ops: decision.call.ops, recheck, owner: i.toolUseId };
@@ -691,7 +914,7 @@ async function decideAndRunEdit(i: Parameters<typeof runDocumentEditCall>[0], ke
   const direct: DirectResult = own
     ? await writeUnderAction(i, own.id, decision.actionParams, documentEdit)
     : await i.executeDirect(DOCUMENT_EDIT_ACTION, decision.actionParams, i.orgId, i.askerId, i.conversationId, 'quick', {
-      agentEmployeeId: i.agentEmployeeId,
+      agentEmployeeId: path.agentEmployeeId ?? undefined,
       source: 'document_edit_exception',
       ...(i.sourceMessageId ? { messageId: i.sourceMessageId } : {}),
       toolUseId: i.toolUseId,
@@ -724,26 +947,30 @@ async function decideAndRunEdit(i: Parameters<typeof runDocumentEditCall>[0], ke
 
 /** Writes an edit under an action that already exists (this call's claim, or an unfinished one), then its receipt (confirm C1). */
 async function writeUnderAction(
-  i: Parameters<typeof runDocumentEditCall>[0], actionId: string, params: Record<string, unknown>, documentEdit: Record<string, unknown>,
+  i: EditCall, actionId: string, params: Record<string, unknown>, documentEdit: Record<string, unknown>,
 ): Promise<DirectResult> {
+  const agentEmployeeId = pathOf(i).agentEmployeeId;
   const outcome = await i.executeExisting(actionId, DOCUMENT_EDIT_ACTION, params, i.orgId, i.askerId,
-    { ...(i.agentEmployeeId ? { agentEmployeeId: i.agentEmployeeId } : {}), documentEdit } as never);
+    { ...(agentEmployeeId ? { agentEmployeeId } : {}), documentEdit } as never);
   // Confirm 2 (S-F3): no receipt for an edit not made here: the claim was taken over, or given up for a retry.
   if (outcome.error === DIRECT_EDIT_NOT_OWNED || outcome.error === DIRECT_EDIT_CANCELLED) return { actionId, ...outcome };
   const { recordDirectActionReceipt } = await import('./direct-action-receipt.js');
-  await recordDirectActionReceipt({ actionId, orgId: i.orgId, userId: i.askerId, action: DOCUMENT_EDIT_ACTION, agentEmployeeId: i.agentEmployeeId ?? null, outcome });
+  await recordDirectActionReceipt({ actionId, orgId: i.orgId, userId: i.askerId, action: DOCUMENT_EDIT_ACTION, agentEmployeeId, outcome });
   return { actionId, ...outcome };
 }
 
 /**
  * The outcome of an action this request already made (I5), told again only
- * while the asker can still open the document: applied (with its undo id),
- * failed, waiting as a suggestion (linked to this reply), or settled.
+ * while the asker can still open the document (and, M8, the employee making
+ * it): applied (with its undo id), failed, waiting as a suggestion (linked
+ * to this reply), or settled.
  */
-async function replayPriorEdit(i: Parameters<typeof runDocumentEditCall>[0], prior: PriorEdit): Promise<DocumentEditOutcome> {
+async function replayPriorEdit(i: EditCall, prior: PriorEdit): Promise<DocumentEditOutcome> {
   const params = documentEditActionParams(prior.params);
   const notFound: DocumentEditOutcome = { reply: { error: 'Document not found', code: 'DOCUMENT_NOT_FOUND' }, failed: true };
   if (!params.document_id || !(await documentRoleFor(i.askerId, i.orgId, params.document_id))) return notFound;
+  const agentUserId = pathOf(i).agentUserId;
+  if (agentUserId && !(await documentRoleFor(agentUserId, i.orgId, params.document_id))) return notFound;
   const [doc] = await db.select({ title: documents.title }).from(documents)
     .where(and(eq(documents.id, params.document_id), eq(documents.org_id, i.orgId), eq(documents.is_deleted, false))).limit(1);
   if (!doc) return notFound;
@@ -845,21 +1072,25 @@ function markdownDocument(markdown: string): JSONContent {
  * action with references only: its result `{ document_id, url }`, and its
  * params without the title or the Markdown. Audits the action id.
  */
-export async function createAgentDocument(i: {
-  orgId: string; actionId: string; creatorId: string; agentEmployeeId?: string | null; params: Record<string, any>;
-}): Promise<CreateOutcome> {
+/**
+ * A new document from create_document's params, as `creatorId` (the header:
+ * F5's role checks in createDocumentInTx, F15's image rule): its id, or the
+ * refusal (a message for the caller: no SQL). Used by the action's executor
+ * and by a person's own MCP document_create (M8).
+ */
+export async function createDocumentFromParams(i: { orgId: string; creatorId: string; params: Record<string, any> }): Promise<
+  { ok: true; documentId: string } | { ok: false; error: string; code: string }
+> {
   const title = typeof i.params.title === 'string' ? i.params.title.trim() : '';
-  if (!title) return { success: false, result: null, error: 'title is required' };
+  if (!title) return { ok: false, error: 'title is required', code: 'VALIDATION_ERROR' };
   if (i.params.markdown !== undefined && i.params.markdown !== null && typeof i.params.markdown !== 'string') {
-    return { success: false, result: null, error: 'markdown must be text' };
+    return { ok: false, error: 'markdown must be text', code: 'VALIDATION_ERROR' };
   }
   const driveId = optionalId(i.params.drive_id);
   const folderId = optionalId(i.params.folder_id);
   const parentDocumentId = optionalId(i.params.parent_document_id);
-  if (driveId === null || folderId === null || parentDocumentId === null) return { success: false, result: null, error: 'Invalid action target' };
+  if (driveId === null || folderId === null || parentDocumentId === null) return { ok: false, error: 'Invalid action target', code: 'VALIDATION_ERROR' };
   const json = markdownDocument(typeof i.params.markdown === 'string' ? i.params.markdown : '');
-
-  let documentId: string;
   try {
     const { document, finish } = await db.transaction(async (tx) => {
       // The images the creator may show, read first; linked once the document exists (F15's rule).
@@ -871,11 +1102,20 @@ export async function createAgentDocument(i: {
       return created;
     });
     await finish();
-    documentId = document.id;
+    return { ok: true, documentId: document.id };
   } catch (error) {
-    if (error instanceof DocumentRefusal || error instanceof ToolImageChanged) return { success: false, result: null, error: error.message };
+    if (error instanceof DocumentRefusal) return { ok: false, error: error.message, code: error.code };
+    if (error instanceof ToolImageChanged) return { ok: false, error: error.message, code: 'IMAGE_CHANGED' };
     throw error;
   }
+}
+
+export async function createAgentDocument(i: {
+  orgId: string; actionId: string; creatorId: string; agentEmployeeId?: string | null; params: Record<string, any>;
+}): Promise<CreateOutcome> {
+  const created = await createDocumentFromParams({ orgId: i.orgId, creatorId: i.creatorId, params: i.params });
+  if (!created.ok) return { success: false, result: null, error: created.error };
+  const documentId = created.documentId;
 
   const result = { document_id: documentId, url: `/d/${documentId}` };
   await db.update(agentActions).set({

@@ -115,6 +115,18 @@ type SuggestionRow = typeof documentSuggestions.$inferSelect;
 
 /** The agent action a suggestion belongs to (M7's tool). */
 export const DOCUMENT_EDIT_ACTION = 'edit_document';
+/**
+ * The source of an edit_document action made over MCP (M8): an agent
+ * employee's (its agent_employee_id set), or a person's own call with their
+ * personal token or OAuth client (none). A person's own edit is written and
+ * suggested as themselves: their MCP client has no user of its own.
+ */
+export const MCP_EDIT_SOURCE = 'mcp';
+
+/** True for a person's own MCP edit (M8): source `mcp` and no employee. */
+function isPersonOwnEdit(action: { source: string | null; agent_employee_id: string | null }): boolean {
+  return action.source === MCP_EDIT_SOURCE && action.agent_employee_id === null;
+}
 /** A suggestion nobody reviews expires after this long. */
 export const SUGGESTION_TTL_MS = 14 * 24 * 60 * 60 * 1000;
 /** Recorded on an action whose suggestion expired. Names nobody and quotes nothing. */
@@ -230,8 +242,10 @@ function summaryOf(params: unknown): string {
 export async function proposeDocumentEdit(tx: Tx, i: { orgId: string; documentId: string; actionId: string; askerId: string;
   agentUserId: string; ops: DocumentEditOp[] }): Promise<{ suggestionId: string }> {
   const ops = checkedOps(i.ops);
-  const [action] = await tx.select({ action: agentActions.action, status: agentActions.approval_status, params: agentActions.params })
-    .from(agentActions).where(and(eq(agentActions.id, i.actionId), eq(agentActions.org_id, i.orgId))).limit(1).for('update');
+  const [action] = await tx.select({
+    action: agentActions.action, status: agentActions.approval_status, params: agentActions.params,
+    source: agentActions.source, agent_employee_id: agentActions.agent_employee_id, user_id: agentActions.user_id,
+  }).from(agentActions).where(and(eq(agentActions.id, i.actionId), eq(agentActions.org_id, i.orgId))).limit(1).for('update');
   if (!action || action.action !== DOCUMENT_EDIT_ACTION || action.status !== 'pending') {
     throw new DocumentRefusal(409, 'INVALID_STATE', 'This edit is not waiting for review');
   }
@@ -240,7 +254,9 @@ export async function proposeDocumentEdit(tx: Tx, i: { orgId: string; documentId
     throw new DocumentRefusal(400, 'VALIDATION_ERROR', 'The edit names another document');
   }
   const [agent] = await tx.select({ kind: users.kind }).from(users).where(eq(users.id, i.agentUserId)).limit(1);
-  if (agent?.kind !== 'agent') throw new DocumentRefusal(400, 'VALIDATION_ERROR', 'Only an agent suggests edits');
+  // M8: a person's own MCP edit is suggested to themselves (their client has no user of its own).
+  const ownSuggestion = isPersonOwnEdit(action) && agent?.kind === 'human' && i.agentUserId === i.askerId && action.user_id === i.askerId;
+  if (agent?.kind !== 'agent' && !ownSuggestion) throw new DocumentRefusal(400, 'VALIDATION_ERROR', 'Only an agent suggests edits');
   const role = await documentRoleFor(i.askerId, i.orgId, i.documentId, tx);
   if (!role) throw new DocumentRefusal(404, 'NOT_FOUND', 'Document not found');
   if (!roleAtLeast(role, 'edit')) throw new DocumentRefusal(403, 'FORBIDDEN_ROLE', 'Suggesting an edit needs can edit');
@@ -644,12 +660,14 @@ async function executeDirectDocumentEdit(orgId: string, actionId: string, direct
     return given ? { success: false, result: null, error: DIRECT_EDIT_CANCELLED } : failed(DIRECT_EDIT_CANCELLED);
   };
   const refusedOrReleased = (landing: DirectEditLanding): Promise<ExecutorOutcome> => (landing.reason === 'cancelled' ? released() : failed(recheckRefusal(landing)));
-  const [action] = await db.select({ user_id: agentActions.user_id, params: agentActions.params, agent_employee_id: agentActions.agent_employee_id })
-    .from(agentActions).where(and(eq(agentActions.id, actionId), eq(agentActions.org_id, orgId), requesterKeepsSourceRoomsSql())).limit(1);
+  const [action] = await db.select({
+    user_id: agentActions.user_id, params: agentActions.params, agent_employee_id: agentActions.agent_employee_id, source: agentActions.source,
+  }).from(agentActions).where(and(eq(agentActions.id, actionId), eq(agentActions.org_id, orgId), requesterKeepsSourceRoomsSql())).limit(1);
   if (!action) return failed('Cancelled: the person who asked no longer has access to the conversation this came from');
   const params = isRecord(action.params) ? action.params : {};
   const documentId = typeof params.document_id === 'string' ? params.document_id : '';
-  const agentUserId = await editingAgentUserId(orgId, action.agent_employee_id);
+  // M8: a person's own MCP edit is written as themselves, at their own request.
+  const agentUserId = isPersonOwnEdit(action) ? action.user_id : await editingAgentUserId(orgId, action.agent_employee_id);
   if (!documentId || !agentUserId) return failed('This edit has no document to apply to');
   // Decided a suggestion before any write (consult confirm 2, S-F3): the same action becomes it.
   if (suggestNow) return asSuggestion(suggestNow);
