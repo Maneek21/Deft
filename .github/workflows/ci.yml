@@ -224,6 +224,13 @@ jobs:
           src/lib/legacy-notes-redirect.test.ts
           src/components/documents/document-header.test.tsx
           src/lib/meeting-notes.test.ts
+          src/lib/suggestion-review.test.ts
+          src/components/documents/suggestion-banner.test.tsx
+          src/components/documents/document-edit-preview.test.tsx
+          src/lib/editor/agent-highlights.test.ts
+          src/lib/agent-edit-undo.test.ts
+          src/components/documents/agent-edit-setting.test.tsx
+          src/components/documents/new-document-menu.test.tsx
       - name: Install locked browser for mounted App contracts
         run: pnpm exec playwright install --with-deps chromium
       - name: Test public space preview reads

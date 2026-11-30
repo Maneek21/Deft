@@ -4,7 +4,7 @@ import { useState } from 'react';
 import Link from 'next/link';
 import { useParams, useRouter } from 'next/navigation';
 import useSWR from 'swr';
-import { FileText, Folder, FolderPlus, Plus } from 'lucide-react';
+import { FileText, Folder, FolderPlus } from 'lucide-react';
 import { api } from '@/lib/api';
 import { useAuth } from '@/lib/auth-context';
 import { driveKey, driveTrashKey, driveWrite, fetchJson, isNoAccess, pageAccess, useRefreshDrive, type MemberRole } from '@/lib/drive-actions';
@@ -13,6 +13,7 @@ import { PageHeader } from '@/components/page-header';
 import { useDrives, useDriveTree } from '@/components/drive/drive-sidebar';
 import { DriveMembersPanel } from '@/components/drive/drive-members-panel';
 import { buildDriveTree, driveLabel, type DriveTreeNode } from '@/lib/drive-tree';
+import { NewDocumentMenu } from '@/components/documents/new-document-menu';
 
 type DriveDetail = { id: string; name: string; icon: string | null; kind: string; role: MemberRole | null };
 type TrashItem = { id: string; title: string; icon: string | null; deleted_at: string };
@@ -50,7 +51,7 @@ function Nodes({ nodes, depth }: { nodes: DriveTreeNode[]; depth: number }) {
 export default function DriveDetailPage() {
   const { driveId } = useParams<{ driveId: string }>();
   const router = useRouter();
-  const { user } = useAuth();
+  const { user, sessionCacheScope } = useAuth();
   const refreshDrive = useRefreshDrive(driveId);
   const drive = useSWR<{ drive: DriveDetail }>(driveKey(driveId), fetchJson);
   const drives = useDrives();
@@ -76,15 +77,11 @@ export default function DriveDetailPage() {
     setBusy(false);
   };
 
-  const newDocument = () => run(async () => {
-    const outcome = await driveWrite<{ document?: { id: string } }>(() => api.post('/api/documents', { drive_id: driveId }), 'Could not create the document');
-    if (!outcome.ok) return outcome;
-    const id = outcome.body.document?.id;
-    if (!id) return { ok: false, message: 'Could not create the document' };
+  // A new document, blank or from a template (M9's gallery), opens once it exists.
+  const openCreated = async (id: string) => {
     await refreshDrive();
     router.push(`/d/${id}`);
-    return { ok: true };
-  });
+  };
 
   const newFolder = (event: React.FormEvent) => {
     event.preventDefault();
@@ -140,15 +137,7 @@ export default function DriveDetailPage() {
             >
               <FolderPlus size={14} strokeWidth={1.5} /> New folder
             </button>
-            <button
-              type="button"
-              disabled={busy}
-              onClick={() => { void newDocument(); }}
-              className="flex items-center gap-1.5 px-3 py-1.5 rounded-full text-[0.8125rem] font-medium text-white disabled:opacity-50"
-              style={{ background: 'var(--primary-container)' }}
-            >
-              <Plus size={14} strokeWidth={1.5} /> New document
-            </button>
+            <NewDocumentMenu driveId={driveId} scope={sessionCacheScope} disabled={busy} onCreated={openCreated} />
           </>
         ) : undefined}
       />

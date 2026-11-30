@@ -3,11 +3,14 @@
 import { useState, useEffect } from 'react';
 import Link from 'next/link';
 import { useRouter } from 'next/navigation';
+import useSWR from 'swr';
 import { CalEvent, getEventSourceColor, getEventSourceLabel } from '@/lib/calendar';
 import { formatEventTime, formatFullDateLong } from '@/lib/time';
 import { AutomationText } from '@/components/automation-text';
 import { api } from '@/lib/api';
-import { createMeetingNotes, meetingNotesAction, meetingNotesHref } from '@/lib/meeting-notes';
+import { DRIVES_KEY, fetchJson } from '@/lib/drive-actions';
+import type { DriveListItem } from '@/lib/drive-tree';
+import { createMeetingNotes, meetingNotesAction, meetingNotesDrives, meetingNotesHref } from '@/lib/meeting-notes';
 import {
   X, MapPin, ExternalLink, Users, Video, FileText, FilePlus,
   Clock, Edit2, Trash2,
@@ -37,6 +40,12 @@ export function EventDetailModal({
   const notes = meetingNotesAction(event);
   const [creatingNotes, setCreatingNotes] = useState(false);
   const [notesError, setNotesError] = useState<string | null>(null);
+  // M9 (carry-forward 3): the drive the notes go in, from the drives where the person can create documents; My drive by default.
+  const drivesList = useSWR<{ drives: DriveListItem[] }>(notes?.kind === 'create' ? DRIVES_KEY : null, fetchJson);
+  const notesDrives = meetingNotesDrives(Array.isArray(drivesList.data?.drives) ? drivesList.data.drives : []);
+  const [pickedDrive, setPickedDrive] = useState<string | null>(null);
+  // Nothing picked, or a drive no longer offered: My drive (the default, sent as no drive).
+  const notesDrive = notesDrives.find((drive) => drive.id === pickedDrive && !drive.mine) ?? null;
 
   const isNative = event.source === 'native';
   // Only the event's own user can change it; an attendee sees it read-only.
@@ -69,7 +78,7 @@ export function EventDetailModal({
     if (creatingNotes) return;
     setCreatingNotes(true);
     setNotesError(null);
-    const outcome = await createMeetingNotes(api, event.id);
+    const outcome = await createMeetingNotes(api, event.id, notesDrive?.id ?? null);
     if (outcome.ok) {
       router.push(meetingNotesHref(outcome.id));
       return;
@@ -227,6 +236,24 @@ export function EventDetailModal({
                 <FilePlus size={11} />
                 {creatingNotes ? 'Creating notes…' : notes.label}
               </button>
+            )}
+            {notes?.kind === 'create' && notesDrives.some((drive) => !drive.mine) && (
+              <label className="flex min-w-0 items-center gap-1.5 text-[11px]" style={{ color: 'var(--text-secondary)' }}>
+                <span className="flex-shrink-0">in</span>
+                <select
+                  value={notesDrive?.id ?? ''}
+                  onChange={(e) => setPickedDrive(e.target.value || null)}
+                  disabled={creatingNotes}
+                  aria-label="Drive for the meeting notes"
+                  className="min-h-[32px] min-w-0 max-w-[12rem] rounded-md px-1.5 text-[11px]"
+                  style={{ background: 'var(--surface-container-highest, var(--bg-surface))', color: 'var(--text-primary)', border: '1px solid var(--border-default)' }}
+                >
+                  <option value="">My drive</option>
+                  {notesDrives.filter((drive) => !drive.mine).map((drive) => (
+                    <option key={drive.id} value={drive.id}>{drive.label}</option>
+                  ))}
+                </select>
+              </label>
             )}
             {event.url && (
               <a href={event.url} target="_blank" rel="noopener noreferrer"

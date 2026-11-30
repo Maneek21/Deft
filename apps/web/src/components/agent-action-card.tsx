@@ -30,6 +30,7 @@ import { ReceiptViewer } from './receipt-viewer';
 import { AppRunInspector } from './apps/app-run-inspector';
 import { RuntimeAppInputReview, type RuntimeReviewIdentity } from './runtime-app-input-review';
 import { NativeAppInputReview, type NativeReviewIdentity } from './native-app-input-review';
+import { DocumentEditApprovalPreview } from './documents/document-edit-preview';
 import { getActiveSessionCacheScope } from '@/lib/session-cache';
 import { useAuth } from '@/lib/auth-context';
 import { loadTaskReviewLabels, taskReviewAssignmentLines, taskReviewDisplayParams, taskReviewTargetLabel, taskReviewTargets, type TaskReviewLabels } from '@/lib/agent-task-review-labels';
@@ -100,6 +101,7 @@ const ACTION_LABELS: Record<string, string> = {
   assign_task: 'Assign task',
   post_message: 'Post message',
   email_send: 'Send email',
+  edit_document: 'Edit document',
 };
 
 const CAPTURE_LABELS: Record<string, string> = {
@@ -719,6 +721,11 @@ export function AgentActionCard({
   const createdAtMs = action.created_at ? new Date(action.created_at).getTime() : null;
   const isPossiblyStale = resolvedStatus === 'pending' && createdAtMs != null && Date.now() - createdAtMs > 60 * 60 * 1000;
   const isCompact = variant === 'compact';
+  // An agent's suggested document edit (M9): each changed block's before and after, and a link to the review. Read only for a
+  // viewer the server lets review it; the review route answers the person who asked and nobody else.
+  const documentEditPreview = (
+    <DocumentEditApprovalPreview action={action} scope={sessionCacheScope} canReview={reviewControls.approve && resolvedStatus === 'pending'} />
+  );
 
   const loadTaskLinkReview = useCallback(async () => {
     setReviewLoading(true);
@@ -1060,6 +1067,8 @@ export function AgentActionCard({
             </div>
           </div>
 
+          {documentEditPreview}
+
           {compactChips.length > 0 && (
             <div
               className="mt-3 flex flex-wrap gap-1.5 border-t pt-2.5"
@@ -1303,6 +1312,8 @@ export function AgentActionCard({
             ))}
         </div>
       )}
+
+      {documentEditPreview}
 
       {!retiredEmailAction && !needsTaskLinkReview && !needsRuntimeReview && !needsNativeReview && <>
       <div

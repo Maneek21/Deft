@@ -27,6 +27,7 @@ import { yCursorPluginKey } from '@tiptap/y-tiptap';
 import { documentSchemaExtensions } from '@deft/doc-schema/extensions';
 import { SlashMenu } from './slash-menu-extension';
 import { DocumentImageWithView } from './blocks/document-image';
+import { AgentHighlights } from './agent-highlights';
 
 /** What this person publishes in awareness. */
 export type DocumentUser = { id: string; color: string };
@@ -162,10 +163,13 @@ export function refreshCarets(editor: Editor | null): void {
  * content (Collaboration, the fragment the API stores), other people's carets
  * from the provider's awareness (CollaborationCaret, publishing `user` as id
  * and colour only), a placeholder, the slash menu for the 'document' surface,
- * and image upload.
+ * image upload, and agent-edit highlights (agent-highlights.ts, M9: read from
+ * the document's `deft_meta`, named through `nameFor`, decorations only).
  */
 export function createDocumentExtensions(i: {
   ydoc: Y.Doc; provider: HocuspocusProvider; user: DocumentUser; nameFor: NameFor; upload: ImageUpload | null;
+  /** The highlights' clock (a test seam); Date.now by default. */
+  now?: () => number;
 }): Extensions {
   return [
     ...documentViewExtensions('live'),
@@ -175,6 +179,7 @@ export function createDocumentExtensions(i: {
     CollaborationCaret.configure({ provider: i.provider, user: { id: i.user.id, color: i.user.color }, render: caretRenderer(i.nameFor) }),
     SlashMenu.configure({ surface: 'document' }),
     DocumentImageUpload.configure({ upload: i.upload }),
+    AgentHighlights.configure({ ydoc: i.ydoc, nameFor: i.nameFor, now: i.now ?? (() => Date.now()) }),
   ];
 }
 

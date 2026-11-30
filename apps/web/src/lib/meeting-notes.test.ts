@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { createMeetingNotes, meetingNotesAction } from './meeting-notes';
+import { createMeetingNotes, meetingNotesAction, meetingNotesDrives } from './meeting-notes';
+import type { DriveListItem } from './drive-tree';
 
 // The event detail footer (plan Task M2): "Open meeting notes" when the event
 // has notes the viewer can open, "Notes for this meeting" otherwise.
@@ -33,4 +34,47 @@ test('creating the notes posts to the event and answers the new id, or a message
   assert.deepEqual(await createMeetingNotes(client(respond(201, {})), 'e'), { ok: false, message: 'Could not create the meeting notes' });
   assert.deepEqual(await createMeetingNotes(client(async () => { throw new Error('offline'); }), 'e'),
     { ok: false, message: 'Could not reach the server. Check your connection and try again.' });
+});
+
+// Carry-forward 3 (M9): the footer used My drive always. A picker lists the
+// drives where the person can create documents, My drive first and chosen by
+// default; the notes are created in the drive picked.
+
+const drive = (id: string, extra: Partial<DriveListItem>): DriveListItem => ({
+  id, name: id, icon: null, kind: 'open', system_key: null, role: 'edit', default_role: null, frozen: false, pinned: false,
+  admin_listed: false, is_member: true, is_mine: false, owner_name: null, ...extra,
+});
+
+test('carry-forward 3: the drive picker lists the drives where the person can create documents, My drive first', () => {
+  const drives = [
+    drive('eng', { name: 'Engineering', role: 'full' }),
+    drive('mine', { name: 'My drive', kind: 'personal', is_mine: true, role: 'full' }),
+    drive('wiki', { name: 'Handbook', role: 'view' }),
+    drive('legal', { name: 'Legal', role: 'comment' }),
+    drive('hidden', { name: 'Board', kind: 'private', role: null, admin_listed: true }),
+    drive('frozen', { name: 'Old team', role: 'edit', frozen: true }),
+    drive('ana', { name: 'My drive', kind: 'personal', role: 'edit', owner_name: 'Ana' }),
+    drive('ops', { name: 'Ops', role: 'edit' }),
+  ];
+  assert.deepEqual(meetingNotesDrives(drives), [
+    { id: 'mine', label: 'My drive', mine: true },
+    { id: 'ana', label: "Ana's drive", mine: false },
+    { id: 'eng', label: 'Engineering', mine: false },
+    { id: 'ops', label: 'Ops', mine: false },
+  ]);
+  assert.deepEqual(meetingNotesDrives([]), [], 'nothing loaded yet');
+});
+
+test('carry-forward 3: the notes go to the drive picked; My drive (the default) sends no drive', async () => {
+  const sent: Array<{ path: string; body: unknown }> = [];
+  const client = { post: async (path: string, body?: unknown) => { sent.push({ path, body }); return respond(201, { document: { id: 'doc-9' } })(); } } as any;
+  assert.deepEqual(await createMeetingNotes(client, 'ev-1', 'eng'), { ok: true, id: 'doc-9' });
+  assert.deepEqual(sent.at(-1), { path: '/api/calendar/events/ev-1/document', body: { drive_id: 'eng' } });
+  await createMeetingNotes(client, 'ev-1');
+  assert.deepEqual(sent.at(-1), { path: '/api/calendar/events/ev-1/document', body: undefined });
+  await createMeetingNotes(client, 'ev-1', null);
+  assert.deepEqual(sent.at(-1)?.body, undefined);
+  // A refusal in a drive that isn't the person's own names no drive.
+  const refused = { post: async () => respond(403, { error: 'x', code: 'FORBIDDEN_ROLE' })() } as any;
+  assert.deepEqual(await createMeetingNotes(refused, 'e', 'eng'), { ok: false, message: "You can't create documents in that drive." });
 });

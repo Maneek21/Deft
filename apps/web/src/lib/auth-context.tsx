@@ -173,7 +173,8 @@ export async function revokeWebSessionBestEffort(
   }
 }
 
-const AuthContext = createContext<AuthContextType | null>(null);
+/** Exported so a render test can give a component a signed-in session; the app uses AuthProvider. */
+export const AuthContext = createContext<AuthContextType | null>(null);
 const AUTH_PAGE_PATHS = new Set([
   '/login',
   '/two-step-setup',

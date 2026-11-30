@@ -1,0 +1,49 @@
+import assert from 'node:assert/strict';
+import test from 'node:test';
+import { createElement } from 'react';
+import { renderToStaticMarkup } from 'react-dom/server';
+import { SuggestionBanner } from './suggestion-banner';
+import type { SuggestionList } from '@/lib/suggestion-review';
+
+// The document page's suggestion banner (spec 5.7, mockup 2; plan Task M9):
+// only the person who asked for the edit sees "{agent} has {N} suggested
+// changes for you · Review". GET /api/documents/:id/suggestions gives each
+// viewer their own pending suggestions in `mine` and everyone else's only as
+// a count and a name in `others`; other people see the suggestion as pending.
+
+const NAMES = new Map([['u-defty', 'Defty'], ['u-sam', 'Sam'], ['u-bot', 'Release bot']]);
+const mine = (id: string, agent: string, blocks: number) => ({
+  id, status: 'pending', summary: 'Tighten the retry section', created_at: '2026-11-30T10:00:00.000Z',
+  expires_at: '2026-12-14T10:00:00.000Z', block_count: blocks, agent_user_id: agent,
+});
+
+function text(list: SuggestionList | undefined, names: ReadonlyMap<string, string> = NAMES): string {
+  return renderToStaticMarkup(createElement(SuggestionBanner, { suggestions: list, names, onReview: () => {} }))
+    .replace(/<[^>]+>/g, ' ').replace(/&#x27;|&#39;/g, "'").replace(/&amp;/g, '&').replace(/\s+/g, ' ').trim();
+}
+
+test('the banner renders only when the viewer is the asker', () => {
+  // The asker: their own suggestion is in `mine`.
+  const asker = text({ mine: [mine('s1', 'u-defty', 2)], others: [] });
+  assert.match(asker, /Defty has 2 suggested changes for you/);
+  assert.match(asker, /Review/);
+
+  // Someone else who can open the document: no banner and no Review, only that it is pending, with the asker's name as the server gave it.
+  const other = text({ mine: [], others: [{ pending: 1, asker_name: 'Sam' }] });
+  assert.doesNotMatch(other, /suggested changes for you|Review/);
+  assert.match(other, /1 suggested edit is waiting for Sam's review/);
+  assert.match(text({ mine: [], others: [{ pending: 2, asker_name: 'A collaborator' }] }), /2 suggested edits are waiting for A collaborator's review/);
+
+  // Nothing pending, or nothing loaded yet: nothing at all.
+  assert.equal(text({ mine: [], others: [] }), '');
+  assert.equal(text(undefined), '');
+});
+
+test('the banner names the agent through the viewer\'s own members list, "A collaborator" when hidden, and counts every change', () => {
+  assert.match(text({ mine: [mine('s1', 'u-defty', 2), mine('s2', 'u-defty', 3)], others: [] }), /Defty has 5 suggested changes for you/);
+  assert.match(text({ mine: [mine('s1', 'u-hidden', 1)], others: [] }), /A collaborator has 1 suggested change for you/);
+  assert.match(text({ mine: [mine('s1', 'u-defty', 1), mine('s2', 'u-bot', 1)], others: [] }), /Agents have 2 suggested changes for you/);
+  // An older server without agent_user_id still shows the banner, naming nobody.
+  const { agent_user_id: _agent, ...legacy } = mine('s1', 'u-defty', 1);
+  assert.match(text({ mine: [legacy as never], others: [] }), /A collaborator has 1 suggested change for you/);
+});
