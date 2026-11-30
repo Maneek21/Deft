@@ -10,6 +10,15 @@ env vars. Patch versions (`0.X.Y`) are non-breaking fixes only.
 
 ## [Unreleased]
 
+### Settings → Service API access no longer makes keys that don't work
+
+- **The page no longer creates service API keys.** A key made there (read-only or full
+  access) could not reach any MCP endpoint: the deprecated `/mcp` gave it no tools and
+  `/api/mcp/v1` refused it. The page still lists existing keys, including those made with
+  an agent employee, and lets owners and admins turn them off or delete them. It now
+  points to **Agent employees** for a program that works as a shared teammate and to
+  **MCP Access** for an AI app that acts as you.
+
 ### An agent caught in a loop is stopped
 
 - The loop guard for agent employees now trips. When an agent's last five task creations
