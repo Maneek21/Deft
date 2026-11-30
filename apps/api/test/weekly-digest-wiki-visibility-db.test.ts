@@ -1,6 +1,7 @@
 /**
  * W1-NOTIF-002: generate a fresh digest for its recipient's current wiki audience.
- * Uses real SQL and the real generator; only model/config boundaries are mocked.
+ * Uses real SQL, generator and worker; model/config and socket delivery are mocked.
+ * Worker org discovery is scoped to fixture orgs so canonical CI seeds are untouched.
  * Existing stored digests and worker scheduling are deliberately out of scope.
  *
  * With DATABASE_URL and DEFT_TEST_DATABASE_URL set to the disposable database:
@@ -11,6 +12,8 @@ import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
 import { after, mock, test } from 'node:test';
 import pg from 'pg';
+import { inArray } from 'drizzle-orm';
+import { orgs } from '@deft/db/schema';
 import { processTestDatabaseUrl } from './fixtures/safe-test-database-target.js';
 
 type DigestData = { decisions: Array<{ decision: string; by: string | null }> };
@@ -19,6 +22,13 @@ let mode: Mode = 'ai';
 const calls: DigestData[] = [];
 const sentinel = 'TEST-WEEKLY-DECISIONS:';
 const config = { weeklyDigestFixture: true };
+type DeliveredNotification = { metadata: { digest_full: string } };
+const deliveries: Array<{ orgId: string; userId: string; event: string; notification: DeliveredNotification }> = [];
+mock.module(new URL('../src/socket.ts', import.meta.url).href, { namedExports: {
+  emitToUser: (orgId: string, userId: string, event: string, notification: DeliveredNotification) => {
+    deliveries.push({ orgId, userId, event, notification });
+  },
+} });
 
 const actualLlm = await import('../src/lib/llm.js');
 mock.module(new URL('../src/lib/llm.ts', import.meta.url).href, { namedExports: {
@@ -39,7 +49,8 @@ mock.module(new URL('../src/lib/org-ai-config.ts', import.meta.url).href, { name
 } });
 
 const { generateWeeklyDigest } = await import('../src/services/weekly-digest.js');
-const { closeDb } = await import('../src/lib/db.js');
+const { handleWeeklyDigest } = await import('../src/workers/handlers/weekly-digest.js');
+const { closeDb, db } = await import('../src/lib/db.js');
 after(closeDb);
 
 type Fixture = {
@@ -76,6 +87,8 @@ async function withFixture(run: (f: Fixture) => Promise<void>) {
   } finally {
     // Only this fixture's rows, including when a red assertion interrupts the test.
     try {
+      await c.query('DELETE FROM notifications WHERE org_id = ANY($1::text[])', [[f.org, f.otherOrg]]);
+      await c.query('DELETE FROM manager_settings WHERE org_id = ANY($1::text[])', [[f.org, f.otherOrg]]);
       await c.query('DELETE FROM wiki_pages WHERE org_id = ANY($1::text[])', [[f.org, f.otherOrg]]);
       await c.query('DELETE FROM space_members WHERE space_id = ANY($1::text[])', [[f.room, f.foreignRoom]]);
       await c.query('DELETE FROM spaces WHERE id = ANY($1::text[])', [[f.room, f.foreignRoom]]);
@@ -101,6 +114,24 @@ async function page(f: Fixture, label: string, shape: Page = {}) {
 
 async function join(f: Fixture, user: string, room = f.room) {
   await f.c.query('INSERT INTO space_members(id,space_id,user_id) VALUES($1,$2,$3)', [randomUUID(), room, user]);
+}
+
+// CI has canonical orgs. Scope only the worker's org discovery to these fixtures;
+// all recipient reads, digest generation and writes still execute against SQL.
+async function runWorker(f: Fixture) {
+  const select = db.select.bind(db);
+  const stub = mock.method(db, 'select', ((...args: any[]) => {
+    const query = (select as any)(...args);
+    const from = query.from.bind(query);
+    query.from = (table: unknown) => {
+      const rows = from(table);
+      return table === orgs ? rows.where(inArray(orgs.id, [f.org, f.otherOrg])) : rows;
+    };
+    return query;
+  }) as typeof db.select);
+  try {
+    await handleWeeklyDigest({ id: randomUUID(), name: 'weekly-digest', data: {}, attempts: 0 });
+  } finally { stub.mock.restore(); }
 }
 
 async function digest(f: Fixture, recipient: string, expected: string[]) {
@@ -192,7 +223,75 @@ for (const path of ['ai', 'throw', 'empty'] as const) {
     await digest(f, f.guest, [org.title, own.title, room.title]);
   });
 
+  check('invisible newest decisions cannot consume the ten-row SQL limit', async (f) => {
+    const visible = await page(f, 'OLDER-VISIBLE');
+    await f.c.query("UPDATE wiki_pages SET created_at=NOW()-INTERVAL '2 days' WHERE id=$1", [visible.id]);
+    for (let i = 0; i < 12; i++) await page(f, 'NEWER-PRIVATE', { scope: 'user', user: f.owner });
+    await digest(f, f.admin, [visible.title]);
+  });
+
+  check('ordinary room membership removal is rechecked for the next recipient generation', async (f) => {
+    await join(f, f.admin);
+    const shared = await page(f, 'REMOVED-ROOM', { scope: 'space', space: f.room });
+    await digest(f, f.admin, [shared.title]);
+    await f.c.query('DELETE FROM space_members WHERE space_id=$1 AND user_id=$2', [f.room, f.admin]);
+    await digest(f, f.admin, []);
+  });
+
+  check('worker persists and emits a separate audience for each active enabled manager', async (f) => {
+    await join(f, f.admin);
+    const owner = await page(f, 'OWNER-ONLY', { scope: 'user', user: f.owner });
+    const admin = await page(f, 'ADMIN-ROOM', { scope: 'space', space: f.room });
+    const common = await page(f, 'COMMON');
+    // Foreign manager, inactive local admin, guest and opted-out owner must get no local digest.
+    await f.c.query('INSERT INTO org_members(id,org_id,user_id,role,is_active) VALUES($1,$2,$3,\'admin\',true)',
+      [randomUUID(), f.otherOrg, f.guest]);
+    await f.c.query("UPDATE org_members SET role='admin',is_active=false WHERE org_id=$1 AND user_id=$2", [f.org, f.author]);
+    deliveries.length = 0;
+    await runWorker(f);
+    const rows = await f.c.query("SELECT user_id,body,metadata FROM notifications WHERE org_id=$1 AND title='Weekly Team Digest'", [f.org]);
+    assert.deepEqual(rows.rows.map((r) => r.user_id).sort(), [f.owner, f.admin].sort());
+    for (const [user, allowed, forbidden] of [[f.owner, owner.title, admin.title], [f.admin, admin.title, owner.title]]) {
+      const row = rows.rows.find((r) => r.user_id === user)!;
+      for (const text of [row.body, row.metadata.digest_full]) {
+        assert.ok(text.includes(allowed), 'recipient-specific decision delivered');
+        assert.ok(text.includes(common.title), 'org decision delivered');
+        assert.ok(!text.includes(forbidden), 'other recipient decision excluded');
+      }
+      const emitted = deliveries.filter((d) => d.orgId === f.org && d.userId === user);
+      assert.equal(emitted.length, 1);
+      assert.equal(emitted[0]!.event, 'notification:new');
+      assert.equal(emitted[0]!.notification.metadata.digest_full, row.metadata.digest_full);
+    }
+    assert.equal(calls.length, 3, 'two local managers and one foreign manager generated independently');
+    assert.deepEqual(calls.map((call) => call.decisions.map((d) => d.decision).sort().join('|')).sort(),
+      ['', [owner.title, common.title].sort().join('|'), [admin.title, common.title].sort().join('|')].sort(),
+      'worker AI prompts contain exactly each audience, including the empty foreign audience');
+    const foreign = deliveries.filter((d) => d.orgId === f.otherOrg);
+    assert.equal(foreign.length, 1);
+    assert.equal(foreign[0]!.userId, f.guest);
+    for (const title of [owner.title, admin.title, common.title]) {
+      assert.ok(!foreign[0]!.notification.metadata.digest_full.includes(title), 'foreign digest contains no local decisions');
+    }
+    await f.c.query('INSERT INTO manager_settings(id,org_id,user_id,weekly_digest_enabled) VALUES($1,$2,$3,false)', [randomUUID(), f.org, f.owner]);
+    await f.c.query("UPDATE org_members SET is_active=false WHERE org_id=$1 AND user_id=$2", [f.org, f.admin]);
+    await f.c.query('DELETE FROM notifications WHERE org_id = ANY($1::text[])', [[f.org, f.otherOrg]]);
+    deliveries.length = 0;
+    await runWorker(f);
+    assert.equal(deliveries.filter((d) => d.orgId === f.org).length, 0, 'opted-out and inactive managers get no delivery');
+  });
+
   for (const createdVia of ['email_knowledge_auto', 'app_integration_capture', 'app_integration_transfer']) {
+    check(`${createdVia}: archived destination and inactive org membership deny retained author`, async (f) => {
+      await join(f, f.owner);
+      const routed = await page(f, 'ROUTED-BOUNDARY', { scope: 'space', user: f.owner, space: f.room, createdVia });
+      await digest(f, f.owner, [routed.title]);
+      await f.c.query('UPDATE spaces SET is_archived=true WHERE id=$1', [f.room]);
+      await digest(f, f.owner, []);
+      await f.c.query('UPDATE spaces SET is_archived=false WHERE id=$1', [f.room]);
+      await f.c.query('UPDATE org_members SET is_active=false WHERE org_id=$1 AND user_id=$2', [f.org, f.owner]);
+      await digest(f, f.owner, []);
+    });
     check(`${createdVia}: destination removal overrides retained author ownership`, async (f) => {
       await join(f, f.owner);
       const routed = await page(f, 'ROUTED', { scope: 'space', user: f.owner, space: f.room, createdVia });
