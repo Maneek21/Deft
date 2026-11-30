@@ -38,8 +38,8 @@
 // here, or make one wait, but never in a cycle.
 //
 // Lock order (lib/drive-locks.ts, and routes/drives.ts's header): the
-// actor's room-access lock, then their org_members row FOR SHARE
-// (lockActorInTx), then the drive FOR UPDATE (both drives of a move, in id
+// actor's room-access lock, then their users and org_members rows FOR
+// SHARE (lockActorInTx), then the drive FOR UPDATE (both drives of a move, in id
 // order), then the folders and documents changed. A document's drive is read
 // before the locks, to know which drive to lock, and checked again under
 // them. My drive is ensured between the actor and the drive

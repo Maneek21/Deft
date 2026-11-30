@@ -91,7 +91,7 @@ import { accessLossInTx, finishAccessLoss } from '../lib/document-access-change.
 import { emitDocumentAccessChanged, type DocumentAccessChange } from '../lib/document-access-events.js';
 import { emitDocumentEvent } from '../lib/document-events.js';
 import { driveTrash, driveTree } from '../lib/documents.js';
-import { driveAccess, lockActorInTx, type DriveAccess } from '../lib/drive-locks.js';
+import { driveAccess, lockAccountInTx, lockActorInTx, type DriveAccess } from '../lib/drive-locks.js';
 import { notesMovePending } from '../lib/drives-move/pending.js';
 import {
   canHoldDocumentAccessLocked, driveListQuery, drivesWithoutManagerQuery, ensurePersonalDrive, ensureWorkspaceDrive, finishDriveHandover, frozenDrivesQuery,
@@ -184,6 +184,8 @@ const handoverSchema = z.object({ user_id: z.string().trim().min(1).max(200) });
  * commit, so the role holds for the change made under it.
  */
 async function workspaceRole(reader: Reader, user: AuthUser, lock = false): Promise<string | null> {
+  // M8 fix round 1 (I2): the account first, then the membership (lib/drive-locks.ts).
+  if (lock) await lockAccountInTx(reader, user.id);
   const query = reader.select({ role: orgMembers.role }).from(orgMembers)
     .innerJoin(users, eq(users.id, orgMembers.user_id))
     .where(and(eq(orgMembers.org_id, user.org_id), eq(orgMembers.user_id, user.id), eq(orgMembers.is_active, true), eq(users.kind, 'human')))
