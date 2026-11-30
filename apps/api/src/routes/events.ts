@@ -6,6 +6,7 @@ import { nativeCreate, nativeCreateKey, NativeCreateError } from '../lib/native-
 import { events } from '@deft/db/schema';
 import { createNativeCalendarEventInTransaction } from '../lib/native-calendar.js';
 import { validateCalendarEventRange } from '../lib/calendar-event-range.js';
+import { deleteOwnNativeEvent } from '../lib/native-event-delete.js';
 
 export const eventRoutes = new Hono();
 
@@ -119,15 +120,11 @@ eventRoutes.delete('/:id', async (c) => {
   const user = c.get('user');
   const id = c.req.param('id');
 
-  const [existing] = await db.select({ id: events.id }).from(events)
-    .where(and(eq(events.id, id), eq(events.org_id,user.org_id), eq(events.user_id, user.id), eq(events.source, 'native')))
-    .limit(1);
-
-  if (!existing) {
+  // Its meeting-prep briefs go with it (lib/native-event-delete.ts).
+  const deleted = await deleteOwnNativeEvent(user.org_id, user.id, id);
+  if (!deleted) {
     return c.json({ error: 'Event not found or not deletable', code: 'NOT_FOUND' }, 404);
   }
-
-  await db.delete(events).where(and(eq(events.id,id),eq(events.org_id,user.org_id),eq(events.user_id,user.id),eq(events.source,'native')));
 
   return c.json({ deleted: true });
 });
