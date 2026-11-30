@@ -14,9 +14,15 @@
  *
  * The slug in surface B is a short opaque id (nanoid-ish, not the
  * employee slug) so knowing the employee name doesn't help an attacker
- * guess the URL. Authentication is `Authorization: Bearer <secret>` OR
- * `X-Deft-Webhook-Secret: <secret>`; the secret is issued ONCE at
- * creation time and stored as an scrypt hash.
+ * guess the URL. Authentication is an HMAC-SHA256 signature of the raw body,
+ * `x-deft-webhook-signature: sha256=<hex>`, keyed with the per-webhook
+ * `hmac_key` issued once at creation.
+ *
+ * Webhooks made before release 158 were also issued a raw secret (stored as
+ * an scrypt hash) and keep accepting it in `x-deft-webhook-secret` or
+ * `Authorization: Bearer <secret>`, unchanged. A webhook made since has no
+ * raw secret: its `secret_hash` is HMAC_ONLY_SECRET_HASH, so only a valid
+ * signature dispatches it.
  */
 import { Hono } from 'hono';
 import { z } from 'zod';
@@ -34,12 +40,16 @@ export const agentWebhookRoutes = new Hono();
 function randomSlug(bytes = 16): string {
   return crypto.randomBytes(bytes).toString('base64url');
 }
-function randomSecret(bytes = 32): string {
-  return crypto.randomBytes(bytes).toString('base64url');
-}
 function randomHmacKey(bytes = 32): string {
   return crypto.randomBytes(bytes).toString('base64url');
 }
+/**
+ * The `secret_hash` of a webhook made since release 158, which has no raw
+ * secret. It is not an scrypt hash (not 64 hex characters), so no secret can
+ * match it; the dispatcher also skips the raw-secret check for it.
+ */
+export const HMAC_ONLY_SECRET_HASH = 'hmac-only';
+
 function hashSecret(secret: string): string {
   // scrypt is constant-time-verifiable + expensive enough to blunt
   // brute force, and matches lib/encryption.ts's primitive.
@@ -73,7 +83,6 @@ agentWebhookRoutes.post('/', async (c) => {
     }
 
     const slug = randomSlug();
-    const secret = randomSecret();
     const hmacKey = randomHmacKey();
     const id = crypto.randomUUID();
 
@@ -86,7 +95,7 @@ agentWebhookRoutes.post('/', async (c) => {
         org_id: user.org_id,
         agent_employee_id: agent.employeeId,
         slug,
-        secret_hash: hashSecret(secret),
+        secret_hash: HMAC_ONLY_SECRET_HASH,
         hmac_key_encrypted: encrypt(hmacKey),
         label: parsed.data.label ?? null,
         enabled: true,
@@ -105,18 +114,14 @@ agentWebhookRoutes.post('/', async (c) => {
         enabled: inserted!.enabled,
         created_at: inserted!.created_at,
       },
-      // Both shown ONCE. Caller must save them immediately; subsequent
-      // GETs only return the slug.
-      // `secret` is the legacy raw-secret auth (deprecated, ships in
-      // every request — vulnerable to TLS-terminating-proxy log lift).
-      // `hmac_key` is the preferred path: HMAC-SHA256 over the raw body,
-      // sent as `x-deft-webhook-signature: sha256=<hex>`.
-      secret,
+      // Shown ONCE. The caller must save it now; later GETs return only the
+      // slug. Every request must carry `x-deft-webhook-signature:
+      // sha256=<hex>`, the HMAC-SHA256 of the raw body keyed with it.
       hmac_key: hmacKey,
       auth_instructions:
-        'Sign request body with HMAC-SHA256 using hmac_key as the key. ' +
-        'Send signature as `x-deft-webhook-signature: sha256=<hex>`. ' +
-        'The legacy `x-deft-webhook-secret` header still works during transition.',
+        'Sign the raw request body with HMAC-SHA256 using hmac_key as the key. ' +
+        'Send the signature as `x-deft-webhook-signature: sha256=<hex>`. ' +
+        'Requests without a valid signature are refused.',
       post_url: `/api/agent-webhooks/${slug}`,
     }, 201);
   } catch (err) {
@@ -241,7 +246,8 @@ publicAgentWebhookRoutes.post('/:slug', async (c) => {
       }
     }
 
-    if (!authed && legacySecret) {
+    // Only a webhook made before release 158 has a raw secret to check.
+    if (!authed && legacySecret && hook.secret_hash !== HMAC_ONLY_SECRET_HASH) {
       if (verifySecret(legacySecret, hook.secret_hash)) {
         authed = true;
         authMethod = 'legacy';

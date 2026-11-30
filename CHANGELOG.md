@@ -10,6 +10,18 @@ env vars. Patch versions (`0.X.Y`) are non-breaking fixes only.
 
 ## [Unreleased]
 
+### Webhooks: a new webhook accepts only signed requests
+
+- **A webhook created from this release on accepts only requests signed with its HMAC
+  key** (`x-deft-webhook-signature: sha256=<hex>`). Creating one now returns the
+  `hmac_key` and no raw `secret`, and the Webhooks page shows the HMAC key instead of a
+  secret. Until now a new webhook also accepted its raw secret sent unsigned in
+  `x-deft-webhook-secret` or `Authorization: Bearer <secret>`, as the docs said it
+  shouldn't.
+- **Webhooks created before this release work exactly as before,** including their raw
+  secret in either header (still logged as deprecated) and their HMAC key if they have
+  one.
+
 ### An agent caught in a loop is stopped
 
 - The loop guard for agent employees now trips. When an agent's last five task creations

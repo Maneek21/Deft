@@ -3,8 +3,11 @@
  *
  * Run: cd apps/api && pnpm exec tsx --env-file=../../.env --test test/agent-webhook-hmac.test.ts
  *
- * Exercises the dual-auth window:
- *  - Create webhook returns BOTH legacy `secret` and new `hmac_key`.
+ * Exercises the signature rule:
+ *  - A new webhook returns only `hmac_key` (no raw secret) and refuses a
+ *    raw secret sent without a signature, in either header.
+ *  - A webhook made before release 158 keeps its legacy raw secret (simulated
+ *    by storing a known secret's hash, as creation used to).
  *  - Dispatch with valid HMAC signature → 200 (auth_method=hmac).
  *  - Dispatch with INVALID signature → 401.
  *  - Dispatch with TAMPERED body (signed for original) → 401.
@@ -16,7 +19,7 @@
  */
 import { test, before, after, afterEach } from 'node:test';
 import assert from 'node:assert/strict';
-import { createHmac } from 'node:crypto';
+import { createHmac, scryptSync } from 'node:crypto';
 import { eq, sql } from 'drizzle-orm';
 import {
   db, agentWebhooks, agentEmployees, orgs, users, orgMembers,
@@ -91,13 +94,45 @@ function sign(body: string, key: string): string {
   return `sha256=${createHmac('sha256', key).update(body).digest('hex')}`;
 }
 
-test('create webhook returns hmac_key alongside legacy secret', async () => {
+/**
+ * Turns a webhook into one made before release 158: creation then also
+ * stored the scrypt hash of a raw secret it returned to the caller.
+ */
+async function makeLegacy(webhookId: string, options: { dropHmacKey?: boolean } = {}): Promise<string> {
+  const secret = `legacy-${crypto.randomUUID()}`;
+  await db.update(agentWebhooks)
+    .set({
+      secret_hash: scryptSync(secret, 'deft-webhook-salt', 32).toString('hex'),
+      ...(options.dropHmacKey ? { hmac_key_encrypted: null } : {}),
+    })
+    .where(eq(agentWebhooks.id, webhookId));
+  return secret;
+}
+
+test('a new webhook returns only its hmac_key, no raw secret', async () => {
   const { res, body } = await createHook();
   assert.equal(res.status, 201);
-  assert.ok(body.secret && body.secret.length > 20, 'legacy secret returned');
+  assert.equal(body.secret, undefined, 'no raw secret for a new webhook');
   assert.ok(body.hmac_key && body.hmac_key.length > 20, 'hmac_key returned');
-  assert.ok(body.auth_instructions, 'auth_instructions present');
   assert.match(body.auth_instructions, /HMAC-SHA256/);
+  assert.doesNotMatch(body.auth_instructions, /x-deft-webhook-secret/);
+});
+
+test('a new webhook refuses a raw secret sent without a signature, in either header', async () => {
+  const { body } = await createHook();
+  const slug = body.webhook.slug;
+  // Whatever creation handed out (before 158: a raw secret), it is not accepted unsigned.
+  const candidate = body.secret ?? body.hmac_key;
+  for (const headers of [{ 'x-deft-webhook-secret': candidate }, { authorization: `Bearer ${candidate}` }]) {
+    const res = await publicApp.request(`/api/agent-webhooks/${slug}`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', ...headers },
+      body: JSON.stringify({ unsigned: true }),
+    });
+    assert.equal(res.status, 401, Object.keys(headers)[0]);
+  }
+  const [row] = await db.select({ fire_count: agentWebhooks.fire_count }).from(agentWebhooks).where(eq(agentWebhooks.slug, slug));
+  assert.equal(row!.fire_count, 0);
 });
 
 test('dispatch with valid HMAC signature → 200 + auth_method=hmac', async () => {
@@ -161,22 +196,37 @@ test('tampered body → signature mismatch → 401', async () => {
   assert.equal(res.status, 401, 'signature for original must NOT validate tampered body');
 });
 
-test('legacy x-deft-webhook-secret still works during transition', async () => {
+test('a webhook made before 158: its raw secret still works, in either header', async () => {
   const { body } = await createHook();
   const slug = body.webhook.slug;
+  const legacySecret = await makeLegacy(body.webhook.id);
   const original = console.warn;
   let warned = '';
   console.warn = (msg: any) => { warned += String(msg); };
   try {
     const res = await publicApp.request(`/api/agent-webhooks/${slug}`, {
       method: 'POST',
-      headers: { 'content-type': 'application/json', 'x-deft-webhook-secret': body.secret },
+      headers: { 'content-type': 'application/json', 'x-deft-webhook-secret': legacySecret },
       body: JSON.stringify({ legacy: true }),
     });
     const out = await res.json() as any;
     assert.equal(res.status, 200);
     assert.equal(out.auth_method, 'legacy');
     assert.match(warned, /DEPRECATED auth/, 'deprecation warning logged');
+    const bearer = await publicApp.request(`/api/agent-webhooks/${slug}`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', authorization: `Bearer ${legacySecret}` },
+      body: JSON.stringify({ legacy: 'bearer' }),
+    });
+    assert.equal(bearer.status, 200);
+    // Its HMAC key works too, as before.
+    const payload = JSON.stringify({ signed: true });
+    const signed = await publicApp.request(`/api/agent-webhooks/${slug}`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', 'x-deft-webhook-signature': sign(payload, body.hmac_key) },
+      body: payload,
+    });
+    assert.equal(signed.status, 200);
   } finally {
     console.warn = original;
   }
@@ -193,16 +243,13 @@ test('no auth header at all → 401', async () => {
 });
 
 test('pre-existing webhook (NULL hmac_key_encrypted) authenticates via legacy', async () => {
-  // Simulate a row that pre-dates migration 0060 by clearing the encrypted key.
+  // Simulate a row that pre-dates migration 0060: a legacy secret and no HMAC key.
   const { body } = await createHook();
-  await db
-    .update(agentWebhooks)
-    .set({ hmac_key_encrypted: null })
-    .where(eq(agentWebhooks.id, body.webhook.id));
+  const legacySecret = await makeLegacy(body.webhook.id, { dropHmacKey: true });
 
   const res = await publicApp.request(`/api/agent-webhooks/${body.webhook.slug}`, {
     method: 'POST',
-    headers: { 'content-type': 'application/json', 'x-deft-webhook-secret': body.secret },
+    headers: { 'content-type': 'application/json', 'x-deft-webhook-secret': legacySecret },
     body: JSON.stringify({ legacy_only: true }),
   });
   const out = await res.json() as any;
