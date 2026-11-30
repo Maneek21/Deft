@@ -75,7 +75,7 @@ const { handleAgentReply } = await import('../src/workers/handlers/agent-reply.j
 const {
   deftyConversationAudience, LEFT_OUT_LINE, SHARED_CONVERSATION_EDIT_REFUSAL, SHARED_CONVERSATION_READ_UNAVAILABLE, SHARED_CONVERSATION_REFUSAL,
 } = await import('../src/lib/defty-audience.js');
-const { runDocumentEditCall } = await import('../src/lib/agent-document-write-tools.js');
+const { runDocumentEditCall, TRIGGER_EDIT_DIRECT_LINE } = await import('../src/lib/agent-document-write-tools.js');
 const { closeDb } = await import('../src/lib/db.js');
 
 const url = safeTestDatabaseUrl();
@@ -364,6 +364,50 @@ test('#642 merge: a refused lookup and a refused edit in one batch: the reply is
   assert.equal(asked.reply?.metadata?.pending_actions, undefined, 'no card');
   assert.ok(!text(asked.reply).includes(token('mixedbody')) && !text(asked.reply).includes('CanaryAnswer'));
 });
+
+// Review C1 (gpt-6.1-sol on the #642 merge): a refusal that ends the batch
+// doesn't hide an edit that already went in. The fixed refusal keeps its
+// words, and the reply adds the landed-edits report the failure and
+// audience-changed replies use (consult O-F3): no document named, the undo id
+// in the text, and the structured Undo reference in the metadata (M9).
+for (const order of ['direct edit first', 'refused edit first'] as const) {
+  test(`review C1: a direct edit and a refused edit in one batch (${order}): the edit lands, and the fixed refusal is followed by its receipt and Undo reference`, { skip }, async () => {
+    const { member, guest } = fx.people;
+    await setTrust('standard');
+    await setMode(member, 'suggest');
+    const room = await insertChat([member, guest], 'public');
+    const tag = order === 'direct edit first' ? 'c1d' : 'c1r';
+    const open = await workspaceDocument(token(`${tag}o`), `C1 open ${token(`${tag}ot`)}`, token(`${tag}obody`));
+    await fx.share(open.id, { user: guest }, 'view');
+    const hidden = await workspaceDocument(token(`${tag}h`), `C1 held ${token(`${tag}ht`)}`, token(`${tag}hbody`));
+    const landed = `Beta ${token(`${tag}tidied`)}`;
+    const direct = editCall(`toolu_m629_${tag}_direct_${run}`, open.id, open.b, landed);
+    const refused = editCall(`toolu_m629_${tag}_refused_${run}`, hidden.id, hidden.b, 'Beta, tidied');
+    const asked = await askDefty({ asker: member, spaceId: room, content: '@Defty tidy both plans, just do it',
+      calls: order === 'direct edit first' ? [direct, refused] : [refused, direct], answer: 'CanaryAnswer from the model' });
+
+    // The committed change, and nothing for the held document.
+    const [action, ...more] = await editActions(open.id);
+    assert.equal(more.length, 0, 'one action');
+    assert.equal(action?.approval_status, 'approved');
+    assert.ok(action?.executed_at && !action.error, 'the edit went in');
+    assert.deepEqual(await blocks(open.id), [[open.a, 'Alpha intro'], [open.b, landed]]);
+    assert.deepEqual(await editActions(hidden.id), [], 'no action row for the refused edit');
+    assert.deepEqual(await blocks(hidden.id), [[hidden.a, 'Alpha intro'], [hidden.b, `Beta ${token(`${tag}hbody`)}`]]);
+
+    // The refusal verbatim, then the receipt; the model isn't asked to word either.
+    assert.equal(providerCalls.length, 1, 'one model call');
+    assert.equal(asked.reply?.content, `${SHARED_CONVERSATION_EDIT_REFUSAL}\n\n${TRIGGER_EDIT_DIRECT_LINE(action.id)}`);
+    assert.ok(asked.reply?.content.startsWith(SHARED_CONVERSATION_EDIT_REFUSAL), 'the refusal keeps its words');
+    // The structured Undo reference (M9 carry-forward 4).
+    assert.deepEqual(asked.reply?.metadata?.document_edits, [{ action_id: action.id, document_id: open.id, landing: 'direct' }]);
+    assert.equal(asked.reply?.metadata?.pending_actions, undefined, 'no card');
+    // Nothing names either document, or what the edit wrote.
+    for (const leaked of [token(`${tag}ot`), token(`${tag}obody`), token(`${tag}tidied`), token(`${tag}ht`), token(`${tag}hbody`), 'CanaryAnswer']) {
+      assert.ok(!text(asked.reply).includes(leaked), `the reply names no ${leaked}`);
+    }
+  });
+}
 
 test('a 1:1 DM with Defty is unchanged: the asker\'s own document is read and edited as before', { skip }, async () => {
   const { member } = fx.people;

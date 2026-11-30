@@ -1982,11 +1982,14 @@ async function processAgentReply(job: JobData, agentUserId: string, dependencies
     // (its card and Inbox item), naming no document; and no fallback drafts a
     // second write for the same request.
     // The run threw or timed out (runFailed), or its provider failed mid-run (its text is the failure notice).
+    // #642 merge, review C1: or its text is a fixed shared-conversation
+    // refusal, which ends the batch after every call in it ran: an edit that
+    // went in there is told the same way, after the refusal's own words.
     // Confirm C3: after a timeout the runner may still be committing an edit
     // it started; wait for it to settle (at most RUNNER_SETTLE_WAIT_MS, its
     // outcome ignored) so an edit that commits just after the abort is told too.
     if (runFailed && runner.settled) await waitBriefly(runner.settled, RUNNER_SETTLE_WAIT_MS);
-    const triggerEdits = runFailed || result.providerFailed === true
+    const triggerEdits = runFailed || result.providerFailed === true || result.sharedConversationRefused === true
       ? await chatEditsOfTrigger(orgId, userId, [requestMessageId, messageId]) : null;
     if (triggerEdits) {
       // What the run already holds is not added twice.

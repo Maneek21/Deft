@@ -1085,7 +1085,8 @@ export const TRIGGER_EDIT_SUGGESTED_LINE = 'One document edit is waiting as a su
  * The chat exception's edits that `askerId`'s triggering message(s) made
  * (source document_edit_exception, `message_id` the trigger), for a reply
  * that replaces the run's own (the runner failed or timed out, or the room's
- * audience changed: consult O-F3). An edit that went straight in is told
+ * audience changed: consult O-F3; or, #642 merge review C1, the run's reply
+ * is a fixed shared-conversation refusal). An edit that went straight in is told
  * with its undo id; one decided again inside its write and left as a
  * suggestion is linked to the reply. Nothing names the document.
  */

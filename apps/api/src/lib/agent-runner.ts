@@ -380,6 +380,12 @@ export async function runAgentQuery(params: {
   documents?: { shown: DocumentRef[]; withheld: WithheldRef[] };
   /** M7 consult O-F3: the provider failed mid-run, so the text is the failure notice, not the model's account of what it did. */
   providerFailed?: boolean;
+  /**
+   * #642: the text is a fixed shared-conversation refusal, not the model's
+   * account of what it did. Review C1 (#642 merge): the batch's other calls
+   * still ran, so the reply adds what this request's edits did (consult O-F3).
+   */
+  sharedConversationRefused?: true;
   pendingActions: any[];
   executedActions: any[];
   /** True when a read was held to the conversation's readers and left something out. */
@@ -1208,6 +1214,7 @@ export async function runAgentQuery(params: {
     ...(shownDocuments.size > 0 || withheldDocuments.length > 0
       ? { documents: { shown: [...shownDocuments.values()], withheld: withheldDocuments } } : {}),
     ...(providerFailed ? { providerFailed: true } : {}),
+    ...(sharedRefusalReply ? { sharedConversationRefused: true as const } : {}),
     pendingActions,
     executedActions,
     ...(withheld ? { withheld: true } : {}),
