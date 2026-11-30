@@ -535,25 +535,8 @@ test('ruling 3: an employee sharing its user with a clone is refused every docum
   assert.equal(cloneRead.content.code, 'DOCUMENT_NOT_FOUND', `the source's grant doesn't reach the clone: ${cloneRead.text}`);
   assert.equal((await employee('document_get', { document_id: doc.id })).isError, false, 'the source is not refused as shared');
 
-  // canHoldDocumentAccessLocked locks an agent's users row FOR SHARE (a person's is not locked).
-  const holder = new pg.Client({ connectionString: url! });
-  await holder.connect();
-  try {
-    await holder.query('BEGIN');
-    await holder.query('SELECT 1 FROM users WHERE id = ANY($1::text[]) FOR UPDATE', [[fx.people.agentUser, fx.people.member]]);
-    await assert.rejects(db.transaction(async (tx) => {
-      await tx.execute(sql`SET LOCAL lock_timeout = '300ms'`);
-      await canHoldDocumentAccessLocked(tx, fx.orgId, fx.people.agentUser);
-    }), (error: any) => String(error?.code ?? error?.cause?.code) === '55P03' || /lock timeout/i.test(String(error?.message)), 'it waits for the agent\'s users row');
-    const personHolds = await db.transaction(async (tx) => {
-      await tx.execute(sql`SET LOCAL lock_timeout = '300ms'`);
-      return canHoldDocumentAccessLocked(tx, fx.orgId, fx.people.member);
-    });
-    assert.equal(personHolds, true);
-  } finally {
-    await holder.query('ROLLBACK');
-    await holder.end();
-  }
+  // canHoldDocumentAccessLocked's locks (the agent's users row FOR SHARE, before the employee join; since fix round 1,
+  // I2, a person's account too): proven, mode and order, by T11.
 });
 
 test('ruling 4: a retry decides a claim refused before again (C1), and a claim busy in a write answers EDIT_TAKEN_OVER at once (C2)', { skip }, async () => {
@@ -743,18 +726,53 @@ async function withHolder<T>(fn: (client: pg.Client) => Promise<T>): Promise<T> 
   }
 }
 
-/** Waits (at most 3 s) until a backend waits on a lock while running a statement that contains `fragment`. */
-async function untilLockWait(fragment: string): Promise<void> {
-  for (let i = 0; i < 60; i += 1) {
-    const { rows: [row] } = await fx.client.query(`SELECT count(*)::int AS n FROM pg_stat_activity
-      WHERE datname = current_database() AND wait_event_type = 'Lock' AND query LIKE $1`, [`%${fragment}%`]);
-    if (row.n > 0) return;
+/** The backend PID of a connection. */
+async function backendPid(client: pg.Client): Promise<number> {
+  return (await client.query('SELECT pg_backend_pid() AS pid')).rows[0].pid as number;
+}
+
+/**
+ * Fix round 2 (N2): the backends blocked by `holderPid` (pg_blocking_pids),
+ * once there are at least `count` of them, with what each runs. Fails the
+ * test when they don't appear within `ms`: a missing wait is never silent.
+ */
+async function blockedBy(holderPid: number, count: number, ms = 5_000): Promise<Array<{ pid: number; query: string; blockers: number[] }>> {
+  const deadline = Date.now() + ms;
+  for (;;) {
+    const { rows } = await fx.client.query(`SELECT pid, query, pg_blocking_pids(pid) AS blockers FROM pg_stat_activity
+      WHERE datname = current_database() AND $1 = ANY(pg_blocking_pids(pid)) ORDER BY pid`, [holderPid]);
+    if (rows.length >= count) return rows as Array<{ pid: number; query: string; blockers: number[] }>;
+    if (Date.now() > deadline) assert.fail(`expected ${count} backend(s) blocked by ${holderPid}, found ${rows.length}`);
     await new Promise((done) => setTimeout(done, 50));
   }
 }
 
-const lockUnavailable = (error: unknown) => ['55P03', '40P01'].includes(String((error as any)?.code ?? (error as any)?.cause?.code))
-  || /lock timeout|could not obtain lock/i.test(String((error as any)?.message ?? '') + String((error as any)?.cause?.message ?? ''));
+/** Fix round 2 (N1): one row-lock probe, its own statement (autocommit, NOWAIT): 'locked' when it got the lock, 'busy' when held. */
+async function probeLock(client: pg.Client, statement: string, values: unknown[]): Promise<'locked' | 'busy'> {
+  try {
+    await client.query(`${statement} NOWAIT`, values);
+    return 'locked';
+  } catch (error) {
+    if (lockUnavailable(error)) return 'busy';
+    throw error;
+  }
+}
+
+/** The SQLSTATE codes and messages along an error's cause chain (Drizzle wraps the driver's error as `cause`). */
+function errorChain(error: unknown): { codes: string[]; messages: string } {
+  const codes: string[] = [];
+  let messages = '';
+  for (let current: any = error, depth = 0; current && depth < 6; current = current.cause, depth += 1) {
+    if (typeof current.code === 'string') codes.push(current.code);
+    messages += ` ${String(current.message ?? '')}`;
+  }
+  return { codes, messages };
+}
+
+const lockUnavailable = (error: unknown) => {
+  const { codes, messages } = errorChain(error);
+  return codes.includes('55P03') || /could not obtain lock|lock timeout/i.test(messages);
+};
 
 async function revisionOf(documentId: string): Promise<number> {
   const { rows: [row] } = await fx.client.query('SELECT revision FROM documents WHERE id = $1', [documentId]);
@@ -854,7 +872,9 @@ test('fix round 1 (I1 b): an employee\'s suggestion applies after its work item 
     const refused = await applyAsSam(gone.doc.id, gone.suggestion.id);
     assert.notEqual(refused.status, 200, `${how}: ${await refused.clone().text()}`);
     const [action] = await editActions(gone.doc.id);
-    assert.equal(action.error, suggestionsModule.SUGGESTION_WORK_ITEM_CANCELLED_REASON ?? 'the work-item reason', how);
+    const recorded = JSON.parse(action.error);
+    assert.equal(recorded.error, suggestionsModule.SUGGESTION_WORK_ITEM_CANCELLED_REASON ?? 'the work-item reason', how);
+    assert.equal(recorded.result, null, how);
     const [suggestion] = await suggestionsOf(gone.doc.id);
     assert.equal(suggestion.status, 'cancelled', how);
     assert.deepEqual(await blocks(gone.doc.id), [[gone.doc.a, 'Alpha intro'], [gone.doc.b, 'Beta body']], how);
@@ -866,14 +886,21 @@ test('fix round 1 (I2): an employee creating in its My drive and its management 
   const agent = fx.people.agentUser;
   await withHolder(async (holder) => {
     // Agent management's order: the account, then the membership (lib/agent-management.ts).
+    const holderPid = await backendPid(holder);
     await holder.query('BEGIN');
     await holder.query('SELECT 1 FROM users WHERE id = $1 FOR NO KEY UPDATE', [agent]);
     const creating = createDocumentFromParamsSafe(agent, `Cycle ${run}`);
-    await untilLockWait('FOR SHARE');
-    await holder.query(`SET LOCAL lock_timeout = '5s'`);
+    // Fix round 2 (N2): the create is blocked by this transaction, at the account lock, holding nothing on org_members.
+    const [create] = await blockedBy(holderPid, 1);
+    assert.deepEqual(create!.blockers, [holderPid], 'blocked by management only');
+    assert.match(create!.query, /locked_account/, 'waiting at the account lock');
+    const { rows: [membershipLocks] } = await fx.client.query(`SELECT count(*)::int AS n FROM pg_locks
+      WHERE pid = $1 AND relation = 'org_members'::regclass`, [create!.pid]);
+    assert.equal(membershipLocks.n, 0, 'it has not asked for the membership yet');
     let managed: unknown = null;
     try {
-      await holder.query('SELECT 1 FROM org_members WHERE org_id = $1 AND user_id = $2 FOR NO KEY UPDATE', [fx.orgId, agent]);
+      // Management now asks for the membership: free at once (NOWAIT), as nobody holds it.
+      await holder.query('SELECT 1 FROM org_members WHERE org_id = $1 AND user_id = $2 FOR NO KEY UPDATE NOWAIT', [fx.orgId, agent]);
     } catch (error) {
       managed = error;
     }
@@ -894,50 +921,81 @@ async function createDocumentFromParamsSafe(creatorId: string, title: string): P
   }
 }
 
-test('fix round 1 (T11): the grant check share-locks account, membership and employee, the account before the employee join', { skip }, async () => {
+test('fix round 1 (T11, fix round 2 N1): the grant check share-locks account, membership and employee, in that order', { skip }, async () => {
   const { agentUser, member } = fx.people;
-  const tryLock = async (client: pg.Client, statement: string, values: unknown[]) => {
-    try { await client.query(statement, values); return 'locked'; } catch (error) { if (lockUnavailable(error)) return 'busy'; throw error; }
-  };
-  const probe = async (client: pg.Client, mode: 'FOR SHARE' | 'FOR UPDATE', userId: string) => {
-    await client.query('BEGIN');
-    await client.query(`SET LOCAL lock_timeout = '200ms'`);
-    const result = {
-      account: await tryLock(client, `SELECT 1 FROM users WHERE id = $1 ${mode}`, [userId]),
-      membership: await tryLock(client, `SELECT 1 FROM org_members WHERE org_id = $1 AND user_id = $2 ${mode}`, [fx.orgId, userId]),
-    };
-    await client.query('ROLLBACK');
-    return result;
-  };
+  const accountSql = 'SELECT 1 FROM users WHERE id = $1';
+  const membershipSql = 'SELECT 1 FROM org_members WHERE org_id = $2 AND user_id = $1';
+  const employeeSql = 'SELECT 1 FROM agent_employees WHERE id = $1';
+  // The modes: with the check's transaction open, another share-locker gets through and FOR UPDATE doesn't.
   for (const userId of [agentUser, member]) {
     const held = deferred();
     const release = deferred();
     const holding = db.transaction(async (tx) => {
-      assert.equal(await canHoldDocumentAccessLocked(tx, fx.orgId, userId), true);
+      const holds = await canHoldDocumentAccessLocked(tx, fx.orgId, userId);
       held.resolve();
       await release.promise;
+      return holds;
     });
-    await held.promise;
-    await withHolder(async (client) => {
-      // FOR SHARE lets another share-locker through, and holds off FOR UPDATE: a person's account too.
-      assert.deepEqual(await probe(client, 'FOR SHARE', userId), { account: 'locked', membership: 'locked' }, userId);
-      assert.deepEqual(await probe(client, 'FOR UPDATE', userId), { account: 'busy', membership: 'busy' }, userId);
-    });
-    release.resolve();
-    await holding;
+    try {
+      await Promise.race([held.promise, holding]);
+      await withHolder(async (client) => {
+        assert.equal(await probeLock(client, `${accountSql} FOR SHARE`, [userId]), 'locked', `${userId}: account shared`);
+        assert.equal(await probeLock(client, `${accountSql} FOR UPDATE`, [userId]), 'busy', `${userId}: account held`);
+        assert.equal(await probeLock(client, `${membershipSql} FOR SHARE`, [userId, fx.orgId]), 'locked', `${userId}: membership shared`);
+        assert.equal(await probeLock(client, `${membershipSql} FOR UPDATE`, [userId, fx.orgId]), 'busy', `${userId}: membership held`);
+        if (userId === agentUser) {
+          assert.equal(await probeLock(client, `${employeeSql} FOR SHARE`, [employeeId]), 'locked', 'employee shared');
+          assert.equal(await probeLock(client, `${employeeSql} FOR UPDATE`, [employeeId]), 'busy', 'employee held');
+        }
+      });
+    } finally {
+      release.resolve();
+    }
+    assert.equal(await holding, true);
   }
-  // The order: with the employee row held, the check waits at the employee join having already locked account and membership.
-  await withHolder(async (holder) => {
-    await holder.query('BEGIN');
-    await holder.query('SELECT 1 FROM agent_employees WHERE id = $1 FOR UPDATE', [employeeId]);
-    const waiting = db.transaction((tx) => canHoldDocumentAccessLocked(tx, fx.orgId, agentUser));
-    await untilLockWait('held_employee');
+
+  // The order, step by step: with each row held elsewhere, the check is blocked first by the account holder only,
+  // then (the account released) by the membership holder only, then by the employee holder only.
+  const holders: pg.Client[] = [];
+  let checking: Promise<unknown> | null = null;
+  try {
+    const hold = async (statement: string, values: unknown[]) => {
+      const client = new pg.Client({ connectionString: url! });
+      await client.connect();
+      holders.push(client);
+      await client.query('BEGIN');
+      await client.query(`${statement} FOR UPDATE`, values);
+      return { client, pid: await backendPid(client) };
+    };
+    const account = await hold(accountSql, [agentUser]);
+    const membership = await hold(membershipSql, [agentUser, fx.orgId]);
+    const employee = await hold(employeeSql, [employeeId]);
+    checking = db.transaction((tx) => canHoldDocumentAccessLocked(tx, fx.orgId, agentUser)).catch((error) => error);
+    const [first] = await blockedBy(account.pid, 1);
+    assert.deepEqual(first!.blockers, [account.pid], 'first: the account, before membership and employee');
+    await account.client.query('ROLLBACK');
+    const [second] = await blockedBy(membership.pid, 1);
+    assert.equal(second!.pid, first!.pid);
+    assert.deepEqual(second!.blockers, [membership.pid], 'then the membership, before the employee');
     await withHolder(async (client) => {
-      assert.deepEqual(await probe(client, 'FOR UPDATE', agentUser), { account: 'busy', membership: 'busy' }, 'both taken before the employee row');
+      assert.equal(await probeLock(client, `${accountSql} FOR UPDATE`, [agentUser]), 'busy', 'the account is held by the check now');
     });
-    await holder.query('ROLLBACK');
-    assert.equal(await waiting, true);
-  });
+    await membership.client.query('ROLLBACK');
+    const [third] = await blockedBy(employee.pid, 1);
+    assert.equal(third!.pid, first!.pid);
+    assert.deepEqual(third!.blockers, [employee.pid], 'then the employee');
+    await withHolder(async (client) => {
+      assert.equal(await probeLock(client, `${membershipSql} FOR UPDATE`, [agentUser, fx.orgId]), 'busy', 'the membership is held by the check now');
+    });
+    await employee.client.query('ROLLBACK');
+    assert.equal(await checking, true);
+  } finally {
+    for (const client of holders) {
+      await client.query('ROLLBACK').catch(() => undefined);
+      await client.end().catch(() => undefined);
+    }
+    if (checking) await checking;
+  }
 });
 
 test('fix round 1 (I3): a refusal found inside the write is recorded as one, and a retry after access returns lands', { skip }, async (t) => {
@@ -1022,8 +1080,10 @@ test('fix round 1 (I6, T5): approving after the employee loses edit is refused, 
   const refused = await applyAsSam(lost.doc.id, lost.suggestion.id);
   assert.notEqual(refused.status, 200, await refused.clone().text());
   const [action] = await editActions(lost.doc.id);
-  assert.equal(action.error, suggestionsModule.SUGGESTION_AGENT_ACCESS_LOST_REASON ?? 'the agent-access reason');
-  assert.ok(!String(action.error).includes('person who asked'), 'it doesn\'t blame the asker');
+  const recorded = JSON.parse(action.error);
+  assert.equal(recorded.error, suggestionsModule.SUGGESTION_AGENT_ACCESS_LOST_REASON ?? 'the agent-access reason');
+  assert.equal(recorded.result, null);
+  assert.ok(!String(recorded.error).includes('person who asked'), 'it doesn\'t blame the asker');
   assert.deepEqual(await blocks(lost.doc.id), [[lost.doc.a, 'Alpha intro'], [lost.doc.b, 'Beta body']]);
   assert.equal(await revisionOf(lost.doc.id), revision);
   assert.deepEqual(await agentVersions(lost.doc.id), []);
@@ -1141,15 +1201,24 @@ test('fix round 1 (T7): C2 under contention: a call behind a write in flight, or
     if (scenario === 'write') {
       const first = person('document_edit', args, ctx);
       await reached.promise;
+      // Fix round 2 (N2): the first call's write really holds its claim row.
+      const [claim] = await editActions(doc.id);
+      await withHolder(async (client) => {
+        assert.equal(await probeLock(client, 'SELECT 1 FROM agent_actions WHERE id = $1 FOR UPDATE', [claim.id]), 'busy', 'the write holds the claim');
+      });
       calls = [first, person('document_edit', args, ctx)];
     } else {
       // Both calls queue on the claim transaction's advisory lock, held here, then race.
       const key = writeTools.mcpDocumentEditRequestKey(fx.orgId, ['person', member, `personal-token:${ctx.token_id}`, args.idempotency_key], args);
       calls = await withHolder(async (holder) => {
+        const holderPid = await backendPid(holder);
         await holder.query('BEGIN');
         await holder.query('SELECT pg_advisory_xact_lock(hashtextextended($1, 0))', [`agent-document-edit:${key}`]);
         const both = [person('document_edit', args, ctx), person('document_edit', args, ctx)];
-        await untilLockWait('pg_advisory_xact_lock');
+        // Fix round 2 (N2): both callers are queued on this very lock before it is released.
+        const waiting = await blockedBy(holderPid, 2);
+        assert.equal(new Set(waiting.map((row) => row.pid)).size, 2, 'two distinct backends');
+        for (const row of waiting) assert.match(row.query, /pg_advisory_xact_lock/, 'each waits on the claim lock');
         await holder.query('COMMIT');
         return both;
       });
@@ -1289,7 +1358,7 @@ test('fix round 1 (T10): every old note tool is a deprecated adapter onto its do
     const updated = await person('note_update', { note_id: noteId, content: '<p>Changed through document_edit</p>', idempotency_key: `m8-t10-${run}` });
     assert.equal(updated.content.landing, 'direct', updated.text);
     assert.equal(updated.content.updated, true);
-    assert.match(updated.content.note.content, /Changed through document_edit/);
+    assert.match(updated.content.note.content, /Changed through document\\?_edit/, 'the content as Markdown (which escapes the underscore)');
     assert.equal((await agentVersions(noteId)).length, 1, 'an edit through the edit engine, with its version');
     const archived = await person('note_archive', { note_id: noteId });
     assert.equal(archived.content.archived, true, archived.text);
@@ -1299,4 +1368,86 @@ test('fix round 1 (T10): every old note tool is a deprecated adapter onto its do
   } finally {
     warn.mock.restore();
   }
+});
+
+// ---------------------------------------------------------------------------
+// Fix round 2 (I4 a, I4 b, N3)
+
+const agentDocumentTools = await import('../src/lib/agent-document-tools.js') as Record<string, any>;
+
+test('fix round 2 (I4 a): a workspace or chat note_create goes through document_create\'s create, with its placement', { skip }, async () => {
+  const { member } = fx.people;
+  // A workspace note: the Shared notes drive, in the author's folder, shared with them to edit; titled by document_create's rule.
+  const org = await person('note_create', { title: '   ', content: `<p>Org ${token('i4aorg')}</p>`, visibility: 'org', icon: '📝' });
+  assert.equal(org.isError, false, org.text);
+  const orgId = org.content.note.id as string;
+  const { rows: [orgDoc] } = await fx.client.query(`SELECT d.title, d.icon, d.created_by, dr.system_key FROM documents d JOIN drives dr ON dr.id = d.drive_id
+    WHERE d.id = $1`, [orgId]);
+  assert.deepEqual([orgDoc.title, orgDoc.icon, orgDoc.created_by, orgDoc.system_key], ['Untitled', '📝', member, 'shared_notes']);
+  const { rows: orgShares } = await fx.client.query(`SELECT principal_type, principal_id, role FROM document_shares WHERE document_id = $1`, [orgId]);
+  assert.deepEqual(orgShares.map((row) => [row.principal_type, row.principal_id, row.role]), [['user', member, 'edit']]);
+  // A chat note: shared with that chat to view.
+  const chat = await person('note_create', { title: `Chat ${token('i4achat')}`, content: '<p>For the team</p>', visibility: 'space', visibility_space_id: fx.spaces.team });
+  assert.equal(chat.isError, false, chat.text);
+  const { rows: chatShares } = await fx.client.query(`SELECT principal_type, principal_id, role FROM document_shares WHERE document_id = $1`, [chat.content.note.id]);
+  assert.deepEqual(chatShares.map((row) => [row.principal_type, row.principal_id, row.role]), [['space', fx.spaces.team, 'view']]);
+  // A chat the person isn't in: refused, nothing made.
+  const outside = await person('note_create', { title: `Outside ${token('i4aout')}`, visibility: 'space', visibility_space_id: fx.spaces.other });
+  assert.equal(outside.isError, true, outside.text);
+  const { rows: made } = await fx.client.query(`SELECT id FROM documents WHERE org_id = $1 AND title = $2`, [fx.orgId, `Outside ${token('i4aout')}`]);
+  assert.deepEqual(made, []);
+  // No public schema gained a placement argument.
+  const schemas = buildHumanToolSchemas(toolSchemas as unknown as Array<Record<string, unknown>>);
+  const create = schemas.find((schema) => schema.name === 'document_create') as any;
+  assert.deepEqual(Object.keys(create.inputSchema.properties).sort(), ['drive_id', 'folder_id', 'idempotency_key', 'markdown', 'parent_document_id', 'title']);
+});
+
+test('fix round 2 (I4 b): note_list with no query lists, through document_search\'s helper, the recent documents the person can open', { skip }, async () => {
+  const { member, member2 } = fx.people;
+  const mine = await fx.insertDocument({ driveId: fx.workspaceDriveId, title: `Recent ${token('i4bmine')}`, json: { type: 'doc', content: [paragraph('i4b-a', `Start of ${token('i4btext')}`)] } });
+  const theirsDrive = await privateDrive([[member2, 'full']]);
+  const theirs = await fx.insertDocument({ driveId: theirsDrive, title: `Hidden ${token('i4btheirs')}` });
+  // Newest first: the member's document is touched last.
+  await fx.client.query('UPDATE documents SET updated_at = now() + interval \'1 minute\' WHERE id = $1', [mine]);
+  const listed = await person('note_list', { limit: 5 });
+  assert.equal(listed.isError, false, listed.text);
+  const rows = listed.content as Array<Record<string, unknown>>;
+  assert.equal(rows[0]?.id, mine, 'the newest document first');
+  assert.ok(!rows.some((row) => row.id === theirs), 'never a document they can\'t open');
+  // The same shape document_search's helper gives (a drive name and the start of the text), not F15's listing.
+  assert.ok(Object.hasOwn(rows[0]!, 'drive_name') && !Object.hasOwn(rows[0]!, 'drive_kind'), JSON.stringify(rows[0]));
+  assert.match(String(rows[0]!.snippet), new RegExp(token('i4btext')));
+  // The same internal mode through the helper itself; the public search still needs words.
+  const helper = await agentDocumentTools.searchDocumentsForAgent({ orgId: fx.orgId, askerId: member, query: '', limit: 5, recent: true });
+  assert.equal(helper[0]?.id, mine);
+  const noWords = await person('document_search', { query: '   ' });
+  assert.equal(noWords.content.code, 'QUERY_REQUIRED', noWords.text);
+});
+
+test('fix round 2 (N3): a retried note_update answers its landing again: direct with its undo, a suggestion with its action', { skip }, async () => {
+  const { member } = fx.people;
+  await setTrust('standard');
+  await setMode(member, 'direct');
+  const direct = await twoBlocks(fx.workspaceDriveId, token('n3direct'), 'Replayed direct');
+  const directArgs = { note_id: direct.id, content: `<p>Direct ${token('n3dbody')}</p>`, idempotency_key: `m8-n3d-${run}` };
+  const first = await person('note_update', directArgs);
+  assert.equal(first.content.landing, 'direct', first.text);
+  const again = await person('note_update', directArgs);
+  for (const key of ['updated', 'landing', 'reason', 'undo'] as const) assert.deepEqual(again.content[key], first.content[key], `direct ${key}`);
+  assert.equal((await agentVersions(direct.id)).length, 1, 'written once');
+
+  const driveId = await privateDrive([[member, 'full']]);
+  await fx.client.query('UPDATE drives SET agent_suggest_only = true WHERE id = $1', [driveId]);
+  const suggested = await twoBlocks(driveId, token('n3suggest'), 'Replayed suggestion');
+  const suggestArgs = { note_id: suggested.id, content: `<p>Suggested ${token('n3sbody')}</p>`, idempotency_key: `m8-n3s-${run}` };
+  const queued = await person('note_update', suggestArgs);
+  assert.equal(queued.content.landing, 'suggest', queued.text);
+  assert.ok(queued.content.action_id, 'the suggestion\'s action');
+  const replayed = await person('note_update', suggestArgs);
+  for (const key of ['updated', 'landing', 'reason', 'action_id'] as const) assert.deepEqual(replayed.content[key], queued.content[key], `suggest ${key}`);
+  assert.equal((await suggestionsOf(suggested.id)).length, 1, 'one suggestion');
+  // What is kept for the replay is status and ids only.
+  const { rows: [stored] } = await fx.client.query(`SELECT metadata FROM oauth_audit_events WHERE org_id = $1 AND event = 'mcp_idempotency_result'
+    AND metadata->>'idempotency_key' = $2`, [fx.orgId, suggestArgs.idempotency_key]);
+  assert.ok(!text(stored.metadata).includes(token('n3sbody')), 'no content kept');
 });

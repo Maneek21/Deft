@@ -199,6 +199,8 @@ test('Defty\'s document tools and the shared-chat rule plan within budget (M3)',
       ['search_documents', query(searchDocumentsQuery({ orgId: fx.orgId, askerId: member, query: 'seed document', limit: 20 }))],
       ['search_documents in one drive', query(searchDocumentsQuery({
         orgId: fx.orgId, askerId: member, query: 'seed document', driveId: fx.workspaceDriveId, limit: 20 }))],
+      // M8 fix round 2 (I4 b): the same helper's internal no-query mode, the recent documents the asker can open (note_list).
+      ['recent documents (note_list, no query)', query(searchDocumentsQuery({ orgId: fx.orgId, askerId: member, query: '', limit: 50, recent: true }))],
       // list_drive in a drive: the documents of its top level the asker can open.
       ['list_drive documents', driveFolderDocumentsQuery(member, fx.orgId, fx.workspaceDriveId, null).toSQL()],
       // A shared conversation: who is in it, then which results every one of them can open or see.
