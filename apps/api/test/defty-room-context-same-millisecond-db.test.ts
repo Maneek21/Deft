@@ -11,8 +11,11 @@ import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
 import pg from 'pg';
 import { buildRoomContextPackWithSources } from '../src/lib/defty-room-context.js';
+import { safeTestDatabaseUrl } from './fixtures/safe-test-database.js';
 
-const c = new pg.Client({ connectionString: process.env.DATABASE_URL });
+// Writes fixtures only to a disposable test database (fixtures/safe-test-database.ts).
+const url = safeTestDatabaseUrl();
+const c = new pg.Client({ connectionString: url });
 const run = randomUUID().slice(0, 8);
 const org = randomUUID();
 const owner = randomUUID();
@@ -21,6 +24,7 @@ const earlier = randomUUID();
 const trigger = randomUUID();
 
 before(async () => {
+  if (!url) return;
   await c.connect();
   await c.query(`INSERT INTO orgs (id, name, slug) VALUES ($1, 'Same ms', $2)`, [org, `same-ms-${run}`]);
   await c.query(`INSERT INTO users (id, email, name) VALUES ($1, $2, 'Owner')`, [owner, `${owner}@test.local`]);
@@ -35,6 +39,7 @@ before(async () => {
 });
 
 after(async () => {
+  if (!url) return;
   await c.query(`DELETE FROM messages WHERE org_id = $1`, [org]);
   await c.query(`DELETE FROM space_members WHERE space_id = $1`, [space]);
   await c.query(`DELETE FROM spaces WHERE id = $1`, [space]);
@@ -44,7 +49,7 @@ after(async () => {
   await c.end();
 });
 
-test('a message posted earlier in the same millisecond as the trigger is in the room context', async () => {
+test('a message posted earlier in the same millisecond as the trigger is in the room context', { skip: !url }, async () => {
   const pack = await buildRoomContextPackWithSources({ orgId: org, spaceId: space, threadParentId: null, triggerMessageId: trigger, requesterId: owner });
   assert.ok(pack, 'the room context is built');
   assert.match(pack.content, new RegExp(`same-millisecond note ${run}`));
