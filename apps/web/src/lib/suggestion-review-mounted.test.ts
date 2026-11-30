@@ -50,8 +50,9 @@ window.__mount = (config) => {
     ? createElement(SuggestionReviewPanel, { documentId: 'doc1', suggestionId: 'sug1', scope: auth.sessionCacheScope,
         onClose() { window.__closed = true; }, onSettled(message) { window.__settled = message; } })
     : createElement(AgentActionCard, { action: config.action, variant: config.variant, onApprove() {}, onReject() {} });
+  // The SWR cache is kept on window so a test can read what it still holds (fix round 2, N3).
   createRoot(document.getElementById('root')).render(createElement(AuthContext.Provider, { value: auth },
-    createElement(SWRConfig, { value: { provider: () => new Map(), dedupingInterval: 0 } }, inner)));
+    createElement(SWRConfig, { value: { provider: () => { window.__swrCache = new Map(); return window.__swrCache; }, dedupingInterval: 0 } }, inner)));
 };`,
       resolveDir: web,
       loader: 'tsx',
@@ -141,6 +142,11 @@ const launch = () => chromium.launch({ headless: true, ...(process.env.DEFT_TEST
 /** Fires SWR's reconnect revalidation, as a browser coming back online does. */
 const backOnline = (tab: any) => tab.evaluate(() => window.dispatchEvent(new Event('online')));
 const bodyText = (tab: any): Promise<string> => tab.evaluate(() => document.body.innerText);
+/** Everything the SWR cache holds for the review's key, as JSON (fix round 2, N3). */
+const cachedReview = (tab: any): Promise<string> => tab.evaluate(() => {
+  const cache = (window as any).__swrCache as Map<string, unknown> | undefined;
+  return JSON.stringify([...(cache?.entries() ?? [])].filter(([key]) => String(key).includes('/suggestions/sug1')));
+});
 
 test('mounted T4: a 409 on Accept selected or Accept all reads the review again, says so, and the next apply sends the refreshed revision', async () => {
   const browser = await launch();
@@ -215,30 +221,43 @@ test('mounted I5: when the reload after a 409 fails, the panel says so, hides th
   }
 });
 
-test('mounted I1: a review shown once and then refused (403, 404) leaves no summary and no block text, in the panel and on the card', async () => {
+test('mounted I1: a review shown once and then refused (403, 404) leaves no summary and no block text, in the panel and on both cards, and nothing in the cache', async () => {
   const browser = await launch();
   try {
     for (const status of [403, 404]) {
-      for (const kind of ['panel', 'card'] as const) {
+      for (const [kind, variant] of [['panel', null], ['card', 'compact'], ['card', 'review']] as const) {
+        const label = `${kind}${variant ? ` (${variant})` : ''} ${status}`;
         let lost = false;
         const { tab, errors } = await mount(browser, {
           get: () => (lost ? { status, body: { error: 'Refused', code: status === 403 ? 'NOT_REQUESTER' : 'NOT_FOUND' } } : { status: 200, body: review(4) }),
         }, kind === 'panel'
           ? { kind, userId: 'u-sam' }
-          : { kind, userId: 'u-sam', variant: 'compact', action: { id: 'a1', action: 'edit_document', status: 'pending', approval_status: 'pending', approval_tier: 'quick', created_at: new Date().toISOString(),
+          : { kind, userId: 'u-sam', variant, action: { id: 'a1', action: 'edit_document', status: 'pending', approval_status: 'pending', approval_tier: 'quick', created_at: new Date().toISOString(),
             params: { document_id: 'doc1', suggestion_id: 'sug1', summary: SUMMARY } } });
         await tab.getByText(TEXTS[1]!).waitFor();
+        // Before the refusal the requester reads the private summary (the panel's, or the card's title), and the cache holds the review.
+        assert.ok((await bodyText(tab)).includes(SUMMARY), `${label}: the summary shows before the refusal`);
+        assert.ok((await cachedReview(tab)).includes(TEXTS[1]!), `${label}: the review is cached before the refusal`);
         lost = true;
         await backOnline(tab);
         await tab.waitForFunction((t: string) => !document.body.innerText.includes(t), TEXTS[1]!);
+        await tab.waitForFunction((s: string) => !document.body.innerText.includes(s), SUMMARY);
         const text = await bodyText(tab);
-        for (const shown of [...TEXTS, 'An outdated note']) assert.ok(!text.includes(shown), `${kind} ${status}: no ${shown}`);
+        for (const shown of [...TEXTS, 'An outdated note', SUMMARY]) assert.ok(!text.includes(shown), `${label}: no ${shown}`);
         if (kind === 'panel') {
-          assert.ok(!text.includes(SUMMARY), `panel ${status}: no summary`);
           assert.match(text, status === 403 ? /Only the person who asked/ : /isn’t available any more/);
         } else {
-          assert.equal(await tab.locator('a[href*="?review="]').count(), 0, `card ${status}: no review link`);
+          // Fix round 2 (I1): the card itself falls back to the neutral name, in both variants.
+          assert.match(text, /Document edit/, `${label}: the neutral "Document edit"`);
+          assert.equal(await tab.locator('a[href*="?review="]').count(), 0, `${label}: no review link`);
         }
+        // Fix round 2 (N3): the cached review was evicted, not just hidden.
+        await tab.waitForFunction(() => {
+          const cache = (window as any).__swrCache as Map<string, any> | undefined;
+          return [...(cache?.entries() ?? [])].every(([key, value]) => !String(key).includes('/suggestions/sug1') || value?.data === undefined);
+        });
+        const cached = await cachedReview(tab);
+        for (const kept of [...TEXTS, 'An outdated note', SUMMARY]) assert.ok(!cached.includes(kept), `${label}: the cache holds no ${kept}`);
         assert.deepEqual(errors, []);
         await tab.close();
       }

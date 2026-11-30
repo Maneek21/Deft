@@ -13,7 +13,7 @@
 // action, and shows nothing for a refusal, so no one else's card holds
 // document text (rule C4, as the card already keeps draft text to the asker).
 
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import Link from 'next/link';
 import useSWR, { useSWRConfig } from 'swr';
 import { ExternalLink } from 'lucide-react';
@@ -49,16 +49,30 @@ export function BlockChange({ before, after, conflict }: { before: ReviewNode | 
 
 const STATE_LABEL = { added: 'Added', removed: 'Removed', changed: 'Changed' } as const;
 
+/** The neutral name of an edit, as the server gives anyone but the asker (C4, document-draft-params.ts). */
+export const NEUTRAL_DOCUMENT_EDIT = 'Document edit';
+
+/** An edit_document action's params with its private summary replaced by the neutral name: ids only (fix round 2, I1). */
+export function neutralDocumentEditParams(params: Record<string, unknown>): Record<string, unknown> {
+  return {
+    ...(typeof params.document_id === 'string' ? { document_id: params.document_id } : {}),
+    ...(typeof params.suggestion_id === 'string' ? { suggestion_id: params.suggestion_id } : {}),
+    summary: NEUTRAL_DOCUMENT_EDIT,
+  };
+}
+
 /**
  * The approval card's preview of an `edit_document` suggestion: each changed
  * block's before and after, and "Review in document" (/d/<id>?review=<sid>).
  * Nothing for another action, an edit with no suggestion, a viewer who may
  * not review it (`canReview`), or a refusal from the review route.
  */
-export function DocumentEditApprovalPreview({ action, scope, canReview }: {
+export function DocumentEditApprovalPreview({ action, scope, canReview, onRefused }: {
   action: { action: string; params: Record<string, unknown> };
   scope: SessionScope;
   canReview: boolean;
+  /** The review route refused this viewer (403, 404): the card drops the private summary too (fix round 2, I1). */
+  onRefused?: () => void;
 }) {
   const isEdit = action.action === 'edit_document';
   const documentId = isEdit && typeof action.params.document_id === 'string' ? action.params.document_id : null;
@@ -70,8 +84,12 @@ export function DocumentEditApprovalPreview({ action, scope, canReview }: {
   // leaves the cache (fix round 1, I1). Kept once seen: clearing the cache clears the error too.
   const [refused, setRefused] = useState(false);
   if (!refused && review.error instanceof HttpError && (review.error.status === 403 || review.error.status === 404)) setRefused(true);
+  const onRefusedRef = useRef(onRefused);
+  useEffect(() => { onRefusedRef.current = onRefused; });
   useEffect(() => {
-    if (refused && key) void mutateCache(key, undefined, { revalidate: false });
+    if (!refused) return;
+    if (key) void mutateCache(key, undefined, { revalidate: false });
+    onRefusedRef.current?.();
   }, [refused, key, mutateCache]);
   if (!key || !documentId || !suggestionId || refused) return null;
   const suggestion = review.data?.suggestion;

@@ -17,7 +17,10 @@ import * as Y from 'yjs';
 //   /api/auth/me names Defty's id (org.defty_user_id), so the label and the
 //   suggestion banner say "Defty". Someone hidden is still "A collaborator".
 // - T7: when the viewer's members list changes, the label is drawn again
-//   with the new name, and nothing in the document changes.
+//   with the new name, and nothing in the document changes. A conflicting
+//   members-list name for Defty's id never wins (fix round 2, I2).
+// - The browser clock is Playwright's, installed before mounting (fix round
+//   2, N1): the highlight's 30 minutes pass only when the test moves it on.
 // - I4: through all of it the blocks keep their ids, content and order, the
 //   server's copy of the document and its highlight list are unchanged, and
 //   the editor sends no update with any content.
@@ -170,6 +173,9 @@ function serverDoc(until: string) {
   return { doc, fragment, texts };
 }
 
+/** The browser clock's start (Playwright fakes Date and timers); any fixed time works. */
+const CLOCK_START = new Date('2026-11-30T10:00:00Z');
+
 const DOCUMENT = {
   id: 'doc1', title: 'Checkout redesign', icon: null, drive: { id: 'd1', name: 'Engineering', kind: 'open' }, folder_id: null, parent_document_id: null,
   breadcrumb: [{ type: 'drive', id: 'd1', title: 'Engineering' }, { type: 'document', id: 'doc1', title: 'Checkout redesign' }],
@@ -179,13 +185,18 @@ const DOCUMENT = {
 test('mounted: the live editor draws the agent-edit highlight, names Defty for a guest, redraws on new names, fades, and never rewrites the blocks it receives', async () => {
   const browser = await chromium.launch({ headless: true, ...(process.env.DEFT_TEST_BROWSER_EXECUTABLE ? { executablePath: process.env.DEFT_TEST_BROWSER_EXECUTABLE } : {}) });
   try {
-    const until = new Date(Date.now() + 9000).toISOString();
+    // M4's highlight lasts 30 minutes from the edit; the page's clock starts at CLOCK_START.
+    const until = new Date(CLOCK_START.getTime() + 30 * 60_000).toISOString();
     const { doc, fragment, texts } = serverDoc(until);
     const metaBefore = JSON.stringify(doc.getMap('deft_meta').toJSON());
     // The guest's members list: themselves and someone they share a chat with. Never Defty.
     let members: unknown[] = [{ id: 'viewer', name: 'Viewer', kind: 'human' }, { id: 'u-sam', name: 'Sam Lee', kind: 'human' }];
     const outbound: Uint8Array[] = [];
-    const tab = await browser.newPage({ viewport: { width: 390, height: 800 } });
+    // Fix round 2 (N1): the browser's clock is installed before anything mounts; it flows while the page loads, and the
+    // highlight's 30 minutes pass only when the test moves it on, after the names have changed.
+    const context = await browser.newContext({ viewport: { width: 390, height: 800 } });
+    await context.clock.install({ time: CLOCK_START });
+    const tab = await context.newPage();
     tab.setDefaultTimeout(8000);
     const errors: string[] = [];
     tab.on('pageerror', (error: Error) => errors.push(error.message));
@@ -231,19 +242,40 @@ test('mounted: the live editor draws the agent-edit highlight, names Defty for a
     await tab.getByText('Every failed attempt is logged. Twice.').waitFor();
     const serverAfterRemote = fragment.toString();
 
-    // T7: the viewer's members list changes (Sam is hidden now): the label is drawn again with the name it allows.
-    members = [{ id: 'viewer', name: 'Viewer', kind: 'human' }];
+    // T7: the viewer's members list changes: Sam is hidden now, and (fix round 2, I2) it holds an old, conflicting
+    // name for Defty's id. The label is drawn again: Defty is still "Defty", and Sam is "A collaborator".
+    members = [{ id: 'viewer', name: 'Viewer', kind: 'human' }, { id: 'u-defty', name: 'Deft (old name)', kind: 'agent' }];
+    let membersRead = 0;
+    await tab.route('**/api/members', async (route: any) => { membersRead += 1; await route.fallback(); });
     // SWR re-reads on reconnect, deduplicated within 2 s of the last read: come back online until the new list is read.
     const relabelled = tab.locator('[data-agent-highlight-label]', { hasText: 'Defty · for A collaborator' });
-    for (let tries = 0; tries < 20 && (await relabelled.count()) === 0; tries += 1) {
+    for (let tries = 0; tries < 20 && (membersRead === 0 || (await relabelled.count()) === 0); tries += 1) {
       await tab.evaluate(() => window.dispatchEvent(new Event('online')));
       await tab.waitForTimeout(500);
     }
+    assert.ok(membersRead > 0, 'the changed members list was read');
     await relabelled.waitFor();
     assert.equal(await label.count(), 1);
+    await tab.getByText('Defty has 2 suggested changes for you').waitFor();
+    assert.doesNotMatch(await tab.evaluate(() => document.body.innerText), /Deft \(old name\)/, 'the conflicting name shows nowhere');
 
-    // The highlight's time runs out: it fades.
-    await label.waitFor({ state: 'detached', timeout: 15000 });
+    // The highlight's time runs out: the clock is paused a little ahead of the page's own time (never at a time
+    // already past, however slow the runner), checked still before expiry, then moved past it.
+    for (let lead = 250; ; lead *= 2) {
+      const now = await tab.evaluate(() => Date.now());
+      try {
+        await tab.clock.pauseAt(now + lead);
+        break;
+      } catch (error) {
+        if (!/past/i.test(String(error)) || lead >= 32_000) throw error;
+      }
+    }
+    const pausedAt = await tab.evaluate(() => Date.now());
+    assert.ok(pausedAt < Date.parse(until), 'paused before the highlight expires');
+    assert.equal(await label.count(), 1, 'still drawn just before its time');
+    await tab.clock.fastForward(Date.parse(until) - pausedAt + 1_000);
+    await tab.clock.resume();
+    await label.waitFor({ state: 'detached' });
     assert.equal(await tab.locator('[data-agent-highlight]').count(), 0);
     // Let rendering settle before reading what the editor holds and sent.
     await tab.waitForTimeout(500);
@@ -256,7 +288,7 @@ test('mounted: the live editor draws the agent-edit highlight, names Defty for a
     assert.equal(fragment.toString(), serverAfterRemote);
     assert.equal(JSON.stringify(doc.getMap('deft_meta').toJSON()), metaBefore);
     assert.deepEqual(errors, []);
-    await tab.close();
+    await context.close();
   } finally {
     await browser.close();
   }

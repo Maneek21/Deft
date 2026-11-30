@@ -30,7 +30,7 @@ import { ReceiptViewer } from './receipt-viewer';
 import { AppRunInspector } from './apps/app-run-inspector';
 import { RuntimeAppInputReview, type RuntimeReviewIdentity } from './runtime-app-input-review';
 import { NativeAppInputReview, type NativeReviewIdentity } from './native-app-input-review';
-import { DocumentEditApprovalPreview } from './documents/document-edit-preview';
+import { DocumentEditApprovalPreview, neutralDocumentEditParams } from './documents/document-edit-preview';
 import { getActiveSessionCacheScope } from '@/lib/session-cache';
 import { useAuth } from '@/lib/auth-context';
 import { loadTaskReviewLabels, taskReviewAssignmentLines, taskReviewDisplayParams, taskReviewTargetLabel, taskReviewTargets, type TaskReviewLabels } from '@/lib/agent-task-review-labels';
@@ -574,7 +574,7 @@ function useAgentActionLocalStatus(serverStatus: string) {
 }
 
 export function AgentActionCard({
-  action,
+  action: givenAction,
   onApprove,
   onReject,
   onUndo,
@@ -586,6 +586,13 @@ export function AgentActionCard({
   onUndo?: () => void;
   variant?: AgentActionCardVariant;
 }) {
+  // M9 fix round 2 (I1): once the review route refuses this viewer an edit's review (403, 404), the card shows the
+  // neutral "Document edit" in place of the private summary, in both variants, as the server shows anyone but the asker.
+  const [refusedEditId, setRefusedEditId] = useState<string | null>(null);
+  const onEditRefused = useCallback(() => setRefusedEditId(givenAction.id), [givenAction.id]);
+  const action: AgentAction = givenAction.action === 'edit_document' && refusedEditId === givenAction.id
+    ? { ...givenAction, params: neutralDocumentEditParams(givenAction.params) }
+    : givenAction;
   const serverStatus = getAgentActionDisplayStatus(action);
   const [localStatus, setLocalStatus] = useAgentActionLocalStatus(serverStatus);
   const [localError, setLocalError] = useState<string | null>(null);
@@ -724,7 +731,8 @@ export function AgentActionCard({
   // An agent's suggested document edit (M9): each changed block's before and after, and a link to the review. Read only for a
   // viewer the server lets review it; the review route answers the person who asked and nobody else.
   const documentEditPreview = (
-    <DocumentEditApprovalPreview action={action} scope={sessionCacheScope} canReview={reviewControls.approve && resolvedStatus === 'pending'} />
+    <DocumentEditApprovalPreview action={action} scope={sessionCacheScope} canReview={reviewControls.approve && resolvedStatus === 'pending'}
+      onRefused={onEditRefused} />
   );
 
   const loadTaskLinkReview = useCallback(async () => {

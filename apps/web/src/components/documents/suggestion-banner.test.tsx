@@ -56,9 +56,19 @@ test('fix round 1 (I2): a guest whose members list hides Defty still reads "Deft
   assert.match(text({ mine: [mine('s1', 'u-bot', 1)], others: [] }, guestNames), /A collaborator has 1 suggested change for you/);
   // No Defty id known (an older server): nothing is guessed.
   assert.match(text({ mine: [mine('s1', 'u-defty', 2)], others: [] }, namesWithDefty(new Map(), null)), /A collaborator has 2 suggested changes/);
-  // Defty's name never replaces someone else's entry, and the map passed in is left as it was.
+  // The map passed in is left as it was.
   const base = new Map([['u-ana', 'Ana']]);
-  assert.equal(namesWithDefty(base, 'u-ana').get('u-ana'), 'Ana');
   assert.equal(namesWithDefty(base, 'u-defty').get('u-defty'), 'Defty');
   assert.equal(base.has('u-defty'), false);
+});
+
+test('fix round 2 (I2): a members list holding another name for Defty\'s id still reads "Defty"; everyone else keeps their own name', () => {
+  // A cached or legacy entry for Defty's id ("Deft") never wins over the binding name.
+  const conflicting = namesWithDefty(new Map([['u-defty', 'Deft'], ['u-ana', 'Ana'], ['u-bot', 'Release bot']]), 'u-defty');
+  assert.equal(conflicting.get('u-defty'), 'Defty');
+  assert.equal(conflicting.get('u-ana'), 'Ana');
+  assert.equal(conflicting.get('u-bot'), 'Release bot');
+  assert.match(text({ mine: [mine('s1', 'u-defty', 3)], others: [] }, conflicting), /Defty has 3 suggested changes for you/);
+  assert.doesNotMatch(text({ mine: [mine('s1', 'u-defty', 3)], others: [] }, conflicting), /Deft has/);
+  assert.match(text({ mine: [mine('s1', 'u-bot', 1)], others: [] }, conflicting), /Release bot has 1 suggested change for you/);
 });

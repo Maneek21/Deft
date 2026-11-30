@@ -17,8 +17,13 @@ export function collaboratorName(names: ReadonlyMap<string, string>, userId: unk
   return (typeof userId === 'string' ? names.get(userId) : undefined) ?? HIDDEN_COLLABORATOR;
 }
 
-/** `names` with Defty's id named "Defty" (a new map; an entry already there is kept). No id known: `names` as it is. */
+/**
+ * `names` with Defty's id named "Defty", always: a members-list entry for that
+ * id (a cached or legacy name) never wins over it (M9 fix round 2, I2). Every
+ * other id keeps the name the people rule gave it. A new map; no id known:
+ * `names` as it is.
+ */
 export function namesWithDefty(names: ReadonlyMap<string, string>, deftyUserId: string | null | undefined): ReadonlyMap<string, string> {
-  if (!deftyUserId || names.has(deftyUserId)) return names;
+  if (!deftyUserId || names.get(deftyUserId) === DEFTY_NAME) return names;
   return new Map([...names, [deftyUserId, DEFTY_NAME]]);
 }

@@ -43,6 +43,9 @@ test('carry-forward 1: highlight names come from the ids, per viewer, never from
   // Fix round 1 (I2): a guest whose members list hides Defty still reads "Defty" (its id from GET /api/auth/me).
   const hiddenDefty = namesWithDefty(new Map([['u-ana', 'Ana']]), 'u-defty');
   assert.equal(highlightLabel(entry, (id) => collaboratorName(hiddenDefty, id)), 'Defty · for A collaborator');
+  // Fix round 2 (I2): a conflicting members-list name for Defty's id ("Deft") never wins; the asker keeps theirs.
+  const conflicting = namesWithDefty(new Map([['u-defty', 'Deft'], ['u-sam', 'Sam']]), 'u-defty');
+  assert.equal(highlightLabel(entry, (id) => collaboratorName(conflicting, id)), 'Defty · for Sam');
   // A name smuggled into the stored entry is never shown.
   const forged = { ...entry, agentName: 'Mallory', askerName: 'Eve' } as never;
   assert.equal(highlightLabel(forged, (id) => collaboratorName(guestNames, id)), 'Defty · for A collaborator');
