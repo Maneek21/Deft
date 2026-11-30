@@ -10,6 +10,13 @@ env vars. Patch versions (`0.X.Y`) are non-breaking fixes only.
 
 ## [Unreleased]
 
+## [0.3.0-preview.160] — 2026-11-30 (prerelease)
+
+Changes since `v0.3.0-preview.159`: #644 only.
+Release scope `core` (no Hermes compatibility claim). Cut from master at `695bfb05`.
+No database migration: `packages/db` is unchanged since 159, and `DEFT_SCHEMA_HEAD`
+stays `0.3.0-preview.154`.
+
 - Keep thread reply toolbar controls and Send from overlapping in narrow desktop panels.
 
 ## [0.3.0-preview.159] — 2026-11-30 (prerelease)
