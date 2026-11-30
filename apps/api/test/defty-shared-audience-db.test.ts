@@ -227,7 +227,12 @@ describe('FIX158 Defty answers to its audience', { skip: !url }, () => {
           [parentId, org, spaceId, owner, 'Question thread']);
         const result = await deftyReply(t, { spaceId, content: content!, toolName: toolName!, toolInput: {}, parentId });
         assert.equal(result.replies.length, 1);
-        assert.equal(result.replies[0].content, SHARED_CONVERSATION_REFUSAL);
+        // The room-context check can independently hold something back and
+        // append #629's existing, fixed footer. Neither form names a record.
+        assert.ok([
+          SHARED_CONVERSATION_REFUSAL,
+          `${SHARED_CONVERSATION_REFUSAL}\n\n_${LEFT_OUT}_`,
+        ].includes(result.replies[0].content), 'only the fixed refusal and optional existing footer are posted');
       });
     }
   }
