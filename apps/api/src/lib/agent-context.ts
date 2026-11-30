@@ -160,7 +160,9 @@ export async function executeToolCall(
   // A document read is held by the documents rule (lib/document-audience.ts:
   // shown only when every reader can open the document), which reports what
   // it held back. That is the signal: the asker's own read is not run again.
-  if (DOCUMENT_HELD_READS.has(toolName)) return response.withheldDocuments?.length ? { ...response, withheld: true } : response;
+  // Review C1: the signal is explicit, so what leaves no withheld reference
+  // counts too (read_canvas's room check, a drive name taken out).
+  if (DOCUMENT_HELD_READS.has(toolName)) return response.withheld || response.withheldDocuments?.length ? { ...response, withheld: true } : response;
   if (!AUDIENCE_HELD_READS.has(toolName)) return response;
   // Did the readers' check leave anything out? The asker's own read is run
   // only to compare: its result never leaves this function.
@@ -174,7 +176,12 @@ export async function executeToolCall(
   return withheld ? { ...response, withheld: true } : response;
 }
 
-type ToolCallResponse = { result: any; citations: Citation[]; withheldDocuments?: WithheldRef[]; shown?: DocumentRef[] };
+/**
+ * `withheld` here: the read held something back from the readers (a document
+ * read's explicit left-out signal, review C1); `withheldDocuments` lists the
+ * document and drive references it withheld.
+ */
+type ToolCallResponse = { result: any; citations: Citation[]; withheld?: boolean; withheldDocuments?: WithheldRef[]; shown?: DocumentRef[] };
 
 async function executeToolCallFor(
   toolName: string,
@@ -199,12 +206,13 @@ async function executeToolCallFor(
 
   // A document tool's response, held to the conversation's readers before the
   // model sees it (lib/document-audience.ts): what not every reader can open
-  // comes back as `{ id, withheld: true }` and is listed in `withheldDocuments`.
+  // comes back as `{ id, withheld: true }` and is listed in `withheldDocuments`;
+  // `withheld` is set when the hold took anything out (review C1).
   const holdDocuments = async (response: { result: any; citations: Citation[] }): Promise<ToolCallResponse> => {
-    const { withheld, ...held } = await holdDocumentToolResponse({
+    const { withheld, leftOut, ...held } = await holdDocumentToolResponse({
       orgId, askerId: _userId, conversationId, toolName, response, audience: documentAudience,
     });
-    return { ...held, withheldDocuments: withheld };
+    return { ...held, withheldDocuments: withheld, ...(leftOut ? { withheld: true } : {}) };
   };
 
   const {AGENT_TOOLS,CALENDAR_READ_TOOLS}=await import('./agent-tools.js');
@@ -2662,9 +2670,10 @@ async function executeToolCallFor(
       const room = resolvedRoom.room;
       // #629: in a shared conversation, a room not every reader can read is
       // not named (the "no canvas" answer below names it). The canvas itself
-      // is a document, held by the documents rule like the others.
+      // is a document, held by the documents rule like the others. The asker
+      // can read this room, so its canvas was held back: say so (review C1).
       if (audience && !(await roomReadableByAudience(audience, room.id))) {
-        return { result: { error: 'Readable room not found.', code: 'SPACE_NOT_FOUND' }, citations: [] };
+        return { result: { error: 'Readable room not found.', code: 'SPACE_NOT_FOUND' }, citations: [], withheld: true };
       }
       const canvas = await readCanvasDocument(orgId, _userId, room.id);
       if (!canvas) return { result: { space: room.name, canvas: null, exists: false }, citations: [] };

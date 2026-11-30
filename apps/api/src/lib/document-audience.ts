@@ -312,14 +312,17 @@ export async function documentsNoLongerShown(
  * A private conversation, an error result, or a tool that isn't held gets
  * the response back as it is, with nothing withheld. `shown` lists what the
  * result given back shows (shownRefs), for the reply's check at write time.
+ * `leftOut` is true when the hold took anything out: a withheld document or
+ * drive, or a drive's name removed from a document that is shown (review C1
+ * of the #629 merge: the reply then ends with LEFT_OUT_LINE).
  */
 export async function holdDocumentToolResponse<T extends { result: any; citations: Citation[] }>(input: {
   orgId: string; askerId: string; conversationId?: string | null; toolName: string; response: T;
   /** The turn's readers (defty-audience.ts), when the caller has them: the same readers every other read is held to. */
   audience?: DeftyAudience | null;
-}): Promise<T & { withheld: WithheldRef[]; shown: DocumentRef[] }> {
+}): Promise<T & { withheld: WithheldRef[]; shown: DocumentRef[]; leftOut: boolean }> {
   const { response, toolName } = input;
-  const unchanged = { ...response, withheld: [] as WithheldRef[], shown: shownRefs(toolName, response.result) };
+  const unchanged = { ...response, withheld: [] as WithheldRef[], shown: shownRefs(toolName, response.result), leftOut: false };
   const result = response.result;
   if (!AUDIENCE_HELD_TOOLS.has(toolName) || !isRecord(result) || 'error' in result || result.withheld === true) return unchanged;
   const refs = referencesOf(toolName, result);
@@ -346,11 +349,19 @@ export async function holdDocumentToolResponse<T extends { result: any; citation
     return shape ? shape(row) : row;
   });
 
+  // A drive's name taken out of a document that is shown: nothing is withheld
+  // by reference, but something was still left out (review C1).
+  let driveNameRemoved = false;
+  const withoutDriveName = <R extends Record<string, any>>(row: R, key: 'drive' | 'drive_name'): R => {
+    if (row[key] !== null && row[key] !== undefined) driveNameRemoved = true;
+    return { ...row, [key]: null };
+  };
+
   let held: unknown = result;
   switch (toolName) {
     case 'read_document':
       held = !openable.has(result.id) ? holdDocument(result.id)
-        : isRecord(result.drive) && !visibleDrives.has(result.drive.id) ? { ...result, drive: null } : result;
+        : isRecord(result.drive) && !visibleDrives.has(result.drive.id) ? withoutDriveName(result, 'drive') : result;
       break;
     case 'read_note':
       held = openable.has(result.id) ? result : holdDocument(result.id);
@@ -362,7 +373,7 @@ export async function holdDocumentToolResponse<T extends { result: any; citation
       held = {
         ...result,
         documents: documentRows(result.documents, (row) => (typeof row.drive_id === 'string' && !visibleDrives.has(row.drive_id)
-          ? { ...row, drive_name: null } : row)),
+          ? withoutDriveName(row, 'drive_name') : row)),
       };
       break;
     case 'search_notes':
@@ -400,7 +411,8 @@ export async function holdDocumentToolResponse<T extends { result: any; citation
     citations: response.citations.filter((citation) => !(citation.type === 'document' && withheldDocuments.has(citation.id))),
     withheld,
     shown: shownRefs(toolName, held),
-  } as T & { withheld: WithheldRef[]; shown: DocumentRef[] };
+    leftOut: withheld.length > 0 || driveNameRemoved,
+  } as T & { withheld: WithheldRef[]; shown: DocumentRef[]; leftOut: boolean };
 }
 
 // ---------------------------------------------------------------------------

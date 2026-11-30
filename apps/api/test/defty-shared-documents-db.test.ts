@@ -255,12 +255,16 @@ test('public room: read_document on a document a guest reader can\'t open is hel
   assert.equal(notices.length, 1, 'the asker is still told privately');
   assert.deepEqual(notices[0].withheld, [{ type: 'document', id: doc.id }]);
 
-  // Once the guest can open it too, every reader can: it is shown, and nothing is said to be left out.
+  // Once the guest can open it too, every reader can: it is shown, with no notice. Its drive (the
+  // open Workspace drive, which the guest and the agent can't see) is not named, and since review C1
+  // that removal is said too.
   await fx.share(doc.id, { user: guest }, 'view');
   const again = await askDefty({ asker: member, spaceId: room, content: '@Defty and now?', calls: [{ ...call, id: `toolu_m629_read2_${run}` }] });
-  assert.ok(String(again.results.get(`toolu_m629_read2_${run}`)?.content?.result?.markdown).includes(phrase), 'every reader can open it: shown');
-  assert.equal(again.reply?.content, 'Here is what I found.');
-  assert.deepEqual(await noticeJobs(room, again.triggerId), []);
+  const shown = again.results.get(`toolu_m629_read2_${run}`)?.content?.result;
+  assert.ok(String(shown?.markdown).includes(phrase), 'every reader can open it: shown');
+  assert.equal(shown?.drive, null, 'its drive is not named');
+  assert.equal(again.reply?.content, `Here is what I found.\n\n_${LEFT_OUT_LINE}_`);
+  assert.deepEqual(await noticeJobs(room, again.triggerId), [], 'nothing withheld by reference: no notice');
 });
 
 test('one audience (M-R1): a public room\'s readers include workspace members who aren\'t in it; an archived or private room\'s don\'t', { skip }, async () => {
@@ -371,4 +375,73 @@ test('the legacy search_notes alias in a public room is held the same way', { sk
   assert.deepEqual((shown.result as any).notes.map((row: { id: string }) => row.id), [doc.id]);
   assert.ok(String((shown.result as any).notes[0].snippet).includes(phrase));
   assert.equal(shown.withheld, undefined);
+});
+
+// Review C1 (gpt-6.1-sol on the #629 merge): what is held back without a
+// withheld document reference still ends the reply with the left-out line.
+
+test('review C1: read_canvas of a room the asker reads but another reader can\'t names nothing and says something was left out', { skip }, async () => {
+  const { member, member2 } = fx.people;
+  // The canvas's room: only the asker (and Defty) are in it.
+  const canvasRoom = randomUUID();
+  const canvasRoomName = `m629-canvas-${token('room')}`;
+  await fx.client.query('INSERT INTO spaces (id, org_id, name, type, created_by) VALUES ($1, $2, $3, $4, $5)',
+    [canvasRoom, fx.orgId, canvasRoomName, 'private', fx.people.owner]);
+  for (const user of [member, deftyId]) {
+    await fx.client.query('INSERT INTO space_members (id, space_id, user_id) VALUES ($1, $2, $3)', [randomUUID(), canvasRoom, user]);
+  }
+  // The conversation: member2 reads it too, and can't read the canvas's room.
+  const room = await insertChat([member, member2], 'private');
+
+  const held = await executeToolCall('read_canvas', { space_name: canvasRoomName }, fx.orgId, member, room);
+  assert.equal((held.result as any).code, 'SPACE_NOT_FOUND', text(held.result));
+  assert.ok(!text(held).includes(canvasRoomName), 'the room is not named');
+  assert.equal(held.withheld, true, 'the left-out signal, though no document reference was withheld');
+
+  const call: Call = { id: `toolu_m629_canvas_${run}`, name: 'read_canvas', input: { space_name: canvasRoomName } };
+  const asked = await askDefty({ asker: member, spaceId: room, content: '@Defty what is on the canvas?', calls: [call] });
+  // The runner may replace an ungrounded answer after a failed lookup; either way the reply ends with the line.
+  assert.ok(asked.reply?.content.endsWith(`\n\n_${LEFT_OUT_LINE}_`), asked.reply?.content);
+  assert.ok(!asked.reply?.content.includes(canvasRoomName), 'the reply text doesn\'t name the room');
+
+  // In the asker's DM with Defty the room is read as before (it has no canvas).
+  const dm = (await ensureDeftyDm(fx.orgId, member))!;
+  const own = await executeToolCall('read_canvas', { space_name: canvasRoomName }, fx.orgId, member, dm);
+  assert.deepEqual(own.result, { space: canvasRoomName, canvas: null, exists: false });
+  assert.equal(own.withheld, undefined);
+});
+
+test('review C1: a drive name not every reader can see is removed from a shown document, and the reply says something was left out', { skip }, async () => {
+  const { member, member2 } = fx.people;
+  const phrase = token('drivename');
+  const driveName = `Member's private drive ${token('dn')}`;
+  const drive = await fx.insertDrive({ kind: 'private', name: driveName });
+  await fx.addDriveMember(drive, { user: member }, 'full');
+  const doc = await twoBlocks(drive, token('dnd'), `Drive name ${token('t')}`, phrase);
+  // member2 opens the document through a share, which gives no role on its drive.
+  await fx.share(doc.id, { user: member2 }, 'view');
+  const room = await insertChat([member, member2], 'private');
+
+  const read = await executeToolCall('read_document', { document_id: doc.id }, fx.orgId, member, room);
+  assert.ok(String((read.result as any).markdown).includes(phrase), 'every reader can open the document: shown');
+  assert.equal((read.result as any).drive, null, 'its drive is not named');
+  assert.ok(!text(read).includes(driveName));
+  assert.deepEqual(read.withheldDocuments, [], 'no document reference was withheld');
+  assert.equal(read.withheld, true, 'the drive name was left out');
+
+  const found = await executeToolCall('search_documents', { query: phrase }, fx.orgId, member, room);
+  const rows = (found.result as any).documents as any[];
+  assert.deepEqual(rows.map((row) => [row.id, row.drive_name]), [[doc.id, null]], text(found.result));
+  assert.ok(!text(found).includes(driveName));
+  assert.equal(found.withheld, true);
+
+  const call: Call = { id: `toolu_m629_drive_${run}`, name: 'read_document', input: { document_id: doc.id } };
+  const asked = await askDefty({ asker: member, spaceId: room, content: '@Defty what does the doc say?', calls: [call] });
+  assert.equal(asked.reply?.content, `Here is what I found.\n\n_${LEFT_OUT_LINE}_`);
+
+  // In the asker's DM with Defty the drive is named, and nothing is said to be left out.
+  const dm = (await ensureDeftyDm(fx.orgId, member))!;
+  const own = await executeToolCall('read_document', { document_id: doc.id }, fx.orgId, member, dm);
+  assert.deepEqual((own.result as any).drive, { id: drive, name: driveName });
+  assert.equal(own.withheld, undefined);
 });

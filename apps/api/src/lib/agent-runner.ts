@@ -926,10 +926,8 @@ export async function runAgentQuery(params: {
             orgId, askerId: userId, conversationId: params.conversationId, toolName: DOCUMENT_EDIT_ACTION, response: { result: outcome.reply, citations: [] },
             audience,
           });
-          if (held.withheld.length) {
-            withheldDocuments.push(...held.withheld);
-            withheld = true;
-          }
+          if (held.withheld.length) withheldDocuments.push(...held.withheld);
+          if (held.leftOut) withheld = true;
           for (const ref of held.shown) shownDocuments.set(`${ref.type}:${ref.id}`, ref);
           // Rule C4: the call is kept without its operations wherever the run keeps it.
           const stored = documentToolCallForStorage(DOCUMENT_EDIT_ACTION, tool.input, held.result);
@@ -981,10 +979,8 @@ export async function runAgentQuery(params: {
               orgId, askerId: userId, conversationId: params.conversationId, toolName: tool.name, response: { result, citations: [] },
               audience,
             });
-            if (held.withheld.length) {
-              withheldDocuments.push(...held.withheld);
-              withheld = true;
-            }
+            if (held.withheld.length) withheldDocuments.push(...held.withheld);
+            if (held.leftOut) withheld = true;
             for (const ref of held.shown) shownDocuments.set(`${ref.type}:${ref.id}`, ref);
             modelResult = held.result;
           }
