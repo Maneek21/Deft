@@ -20,7 +20,7 @@ import { selectVerifiedResponse } from './agent-response-verification.js';
 import { retrieveContext } from './retrieve-context.js';
 import { AGENT_TOOLS, ACTION_TOOLS, CALENDAR_READ_TOOLS } from './agent-tools.js';
 import { executeToolCall } from './agent-context.js';
-import { answersAsDefty, deftyConversationAudience, sharedAudience, wikiPagesVisibleToAudience, type DeftyAudience } from './defty-audience.js';
+import { answersAsDefty, deftyConversationAudience, sharedAudience, SHARED_CONVERSATION_REFUSAL, wikiPagesVisibleToAudience, type DeftyAudience } from './defty-audience.js';
 import { isReadOnlyAgentRequest } from './agent-request-policy.js';
 import { agentToolFailure } from './agent-tool-result.js';
 import { hasUnverifiedNativeLinks, hasUnresolvedRecipient, requiresWorkspaceEvidence, hasUnverifiedApprovalRoles, containsLinkConstruct, decodedJsonText, decodeHtmlEntities, mentionsApproval, requiresRuntimeActionEvidence, hasRuntimeActionEvidence } from './agent-source-grounding.js';
@@ -629,6 +629,9 @@ export async function runAgentQuery(params: {
   let allCitations: any[] = [];
   let pendingActions: any[] = [];
   let executedActions: any[] = [];
+  // This marker comes from the audience gate, never from tool-result text.
+  const sharedRefusedReads = new Set<unknown>();
+  let sharedRefusalReply = false;
   const moduleNextReads = createModuleNextReadsResolver({
     availableToolNames: tools.map((tool) => tool.name),
     executeRead: async (operation, input) => {
@@ -948,7 +951,7 @@ export async function runAgentQuery(params: {
             ? { ...(tool.input as Record<string, unknown>), query: 'blocked' }
             : tool.input as Record<string, unknown>, content, params.spaceContext, params.conversationId)
           : tool.input as any;
-        const { result: rawResult, citations, withheld: readWithheld } = await executeToolCall(
+        const { result: rawResult, citations, withheld: readWithheld, sharedConversationRefused } = await executeToolCall(
           readToolName,
           readInput,
           orgId,
@@ -968,6 +971,7 @@ export async function runAgentQuery(params: {
           result,
           readOnly: !installedWrites.has(tool.name) && !['app_action_batch_propose', 'app_action_batch_cancel'].includes(tool.name),
         });
+        if (heldAudience && sharedConversationRefused) sharedRefusedReads.add(executedActions[executedActions.length - 1]);
 
         const formatted = await nativeAgentToolResult({
           resolver: moduleNextReads,
@@ -989,6 +993,18 @@ export async function runAgentQuery(params: {
           toolResults.push({ type: 'tool_result', tool_use_id: tool.id, content: JSON.stringify(result), is_error: true });
         }
       }
+    }
+
+    // Refusal is a complete, fixed answer. Discard preambles and citations;
+    // never ask the model to paraphrase it. A real failed read keeps the
+    // existing grounding/fallback path, including in a mixed tool batch.
+    if (sharedRefusedReads.size > 0 && !executedActions.some(action =>
+      action.readOnly && !action.success && !sharedRefusedReads.has(action))) {
+      sharedRefusalReply = true;
+      finalText = SHARED_CONVERSATION_REFUSAL;
+      allCitations = [];
+      lastResponseContent = [{ type: 'text', text: finalText, citations: null }];
+      break;
     }
 
     // Continue conversation with tool results
@@ -1037,7 +1053,7 @@ export async function runAgentQuery(params: {
     ? params.mode === 'background'
     : !params.skipVerification;
   // A no-tools run returns only text that passed its content checks.
-  if (shouldVerify && !noTools && responseText && responseText.length > 50) {
+  if (shouldVerify && !noTools && !sharedRefusalReply && responseText && responseText.length > 50) {
     verifiedText = await verifyResponse(content, responseText, allCitations, orgName, orgId);
   }
 

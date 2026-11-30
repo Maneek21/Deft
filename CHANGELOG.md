@@ -10,6 +10,8 @@ env vars. Patch versions (`0.X.Y`) are non-breaking fixes only.
 
 ## [Unreleased]
 
+- In shared conversations, Defty now says to ask in a direct message when a lookup is refused for the conversation's audience. Real lookup failures keep the verification fallback; the records withheld are unchanged.
+
 ## [0.3.0-preview.158] — 2026-11-30 (prerelease)
 
 Changes since `v0.3.0-preview.157`: #629, #630, #632, #633, #634, #635 and #636.
