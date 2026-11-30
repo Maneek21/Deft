@@ -16,8 +16,9 @@ env vars. Patch versions (`0.X.Y`) are non-breaking fixes only.
   calendar (`DELETE /api/events/:id`) or with the MCP tool `calendar_event_cancel` now
   removes the event and its briefs. Until now it answered a server error (REST 500), and
   the MCP tool showed the failed database query.
-- **No database error text reaches an MCP client.** A tool that hits a database error
-  now answers "The action could not be completed because of a server error." with a
+- **No database error text reaches an MCP client.** A tool that hits a database error,
+  whether it fails or reports the error itself (for example `task_query` or
+  `module_record_search`), now answers "The action could not be completed because of a server error." with a
   reference id, which is also logged on the server, instead of the SQL and its values.
 - **A guest's MCP `search` leaves apps out.** With the `read:modules` scope, part of the
   default "Read and answer" preset, a guest's search used to fail with "Guests cannot

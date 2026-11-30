@@ -71,7 +71,22 @@ import { McpRequestBodyError, readMcpRequestJson } from '../lib/mcp-request-body
 import { dispatchPrivateMcpTool, isPrivateMcpTool, privateMcpCatalog } from '../lib/app-private-mcp-dispatch.js';
 import { isRuntimeWorkflowTool, runtimeWorkflowHasScopes, RUNTIME_WORKFLOW_SCOPES } from '../lib/app-runtime-workflow-tools.js';
 import { localDevelopmentWebOrigins } from '../lib/web-origins.js';
-import { clientSafeErrorMessage } from '../lib/client-safe-error.js';
+import { clientSafeErrorMessage, clientSafeErrorText } from '../lib/client-safe-error.js';
+
+/**
+ * A tool's error result with any database error text replaced
+ * (lib/client-safe-error.ts). Some tools catch a database error and return
+ * its message as their error result; that text must not reach the client.
+ */
+function clientSafeToolResult(result: ToolResult, toolName: string): ToolResult {
+  if (!result.isError || !Array.isArray(result.content)) return result;
+  return {
+    ...result,
+    content: result.content.map((item) => (typeof item.text === 'string'
+      ? { ...item, text: clientSafeErrorText(item.text, `mcp tool ${toolName}`) }
+      : item)),
+  };
+}
 
 export const mcpServerV1Routes = new Hono();
 const requestBodies = new WeakMap<Request, Promise<unknown>>();
@@ -650,7 +665,7 @@ async function dispatchTool(
         return result;
       }
     }
-    const result = await handler(args, ctx);
+    const result = clientSafeToolResult(await handler(args, ctx), toolName);
     const success = !result.isError;
     let resultAuditMetadata: Record<string, unknown> = {};
     if (success && canonicalToolName === 'memory_write') {
@@ -703,7 +718,7 @@ async function dispatchHumanTool(
     return { isError: true, content: [{ type: 'text', text: humanToolScopeError(canonicalToolName) ?? 'Missing MCP scope' }] };
   }
   try {
-    return await handler(args, ctx);
+    return clientSafeToolResult(await handler(args, ctx), toolName);
   } catch (err) {
     // A database error's text (SQL, table names, bound values) never reaches the client.
     const msg = clientSafeErrorMessage(err, `mcp tool ${toolName}`);

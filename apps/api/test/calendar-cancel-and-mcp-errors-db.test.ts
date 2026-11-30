@@ -97,7 +97,7 @@ test('MCP: calendar_event_cancel cancels a native event that has a meeting-prep 
 });
 
 test('MCP: a tool that hits a database error answers no SQL text', async () => {
-  const issued = await issuePersonalMcpToken({ orgId: org, userId: owner, name: 'errors', scopes: ['read:calendar', 'write:calendar'], createdBy: owner });
+  const issued = await issuePersonalMcpToken({ orgId: org, userId: owner, name: 'errors', scopes: ['read:calendar', 'write:calendar', 'read:tasks', 'read:modules'], createdBy: owner });
   const app = new Hono();
   app.route('/api/mcp/v1', mcpServerV1Routes);
   // PostgreSQL text cannot hold a NUL character: the query fails in the database.
@@ -109,6 +109,20 @@ test('MCP: a tool that hits a database error answers no SQL text', async () => {
   const text = await res.text();
   assert.doesNotMatch(text, /Failed query|delete from|"events"|params:/i, 'no SQL reaches the client');
   assert.match(text, /server error/i);
+
+  // Tools that catch the database error and return it as their error result.
+  for (const [name, args] of [
+    ['task_query', { project_id: `bad\u0000${run}` }],
+    ['module_record_search', { query: `bad\u0000${run}` }],
+  ] as const) {
+    const returned = await app.request('/api/mcp/v1', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', authorization: `Bearer ${issued.raw}` },
+      body: JSON.stringify({ jsonrpc: '2.0', id: 2, method: 'tools/call', params: { name, arguments: args } }),
+    });
+    const answer = await returned.text();
+    assert.doesNotMatch(answer, /Failed query|select "|from "|params:/i, `${name}: no SQL reaches the client`);
+  }
 });
 
 test('MCP: a guest\'s search with read:modules leaves apps out instead of failing', async () => {
