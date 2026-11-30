@@ -1407,6 +1407,26 @@ function withMentionProvenance(params: {
   };
 }
 
+/** How long a reply's run may take (60 s). */
+let agentReplyTimeoutMs = 60_000;
+/** Test seam (M7 confirm C3): the run's timeout; null restores 60 s. */
+export function _setAgentReplyTimeoutMsForTest(ms: number | null): void {
+  agentReplyTimeoutMs = ms ?? 60_000;
+}
+
+/** How long a reply whose run timed out waits for the runner to settle before it reads what the run did (M7 confirm C3). */
+const RUNNER_SETTLE_WAIT_MS = 3_000;
+
+/** Waits until `settled` settles (its outcome ignored) or `ms` pass, whichever is first. */
+async function waitBriefly(settled: Promise<unknown>, ms: number): Promise<void> {
+  let timer: NodeJS.Timeout | undefined;
+  try {
+    await Promise.race([settled.then(() => undefined, () => undefined), new Promise<void>((resolve) => { timer = setTimeout(resolve, ms); })]);
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
 export async function handleAgentReply(job: JobData, dependencies: AgentReplyDependencies = {}): Promise<void> {
   const { orgId, spaceId, parentId } = job.data as { orgId: string; spaceId: string; parentId?: string };
   const agentUserId = await ensureDeftyMembership(orgId);
@@ -1779,11 +1799,13 @@ async function processAgentReply(job: JobData, agentUserId: string, dependencies
     }
     // Call the agent reasoning engine with a 60s hard timeout so a stuck
     // MCP tool / Anthropic call can never wedge the worker.
-    const AGENT_TIMEOUT_MS = 60_000;
+    const AGENT_TIMEOUT_MS = agentReplyTimeoutMs;
     const abort = new AbortController();
     const timeout = setTimeout(() => abort.abort(new Error('agent-reply: runAgentQuery timeout after 60s')), AGENT_TIMEOUT_MS);
     // M7 consult O-F3: set when the run failed or timed out and its reply is the error text.
     let runFailed = false;
+    // M7 confirm C3: the runner's own promise, so a timed-out reply can wait for an edit still committing.
+    const runner: { settled: Promise<unknown> | null } = { settled: null };
     // A09: the worker aborts job.signal on lease loss or job timeout.
     const forwardJobAbort = () => abort.abort(job.signal?.reason);
     if (job.signal?.aborted) forwardJobAbort();
@@ -1812,7 +1834,7 @@ async function processAgentReply(job: JobData, agentUserId: string, dependencies
       } else {
         const recovered = await runAgentQueryThenRecover(
           () => Promise.race([
-            runQuery({
+            (runner.settled = runQuery({
               content: pendingDraft ? `${pendingDraft.request_text}\n\nClarification answer: ${cleanContent}` : promptContent,
               orgId,
               userId,
@@ -1839,7 +1861,7 @@ async function processAgentReply(job: JobData, agentUserId: string, dependencies
               } : undefined,
               abortSignal: abort.signal,
               maxIterations: undefined,
-            }),
+            })),
             new Promise<never>((_, reject) => {
               const rejectAborted = () => reject(abort.signal.reason instanceof Error
                 ? abort.signal.reason : new Error('agent-reply: reasoning aborted'));
@@ -1925,6 +1947,10 @@ async function processAgentReply(job: JobData, agentUserId: string, dependencies
     // (its card and Inbox item), naming no document; and no fallback drafts a
     // second write for the same request.
     // The run threw or timed out (runFailed), or its provider failed mid-run (its text is the failure notice).
+    // Confirm C3: after a timeout the runner may still be committing an edit
+    // it started; wait for it to settle (at most RUNNER_SETTLE_WAIT_MS, its
+    // outcome ignored) so an edit that commits just after the abort is told too.
+    if (runFailed && runner.settled) await waitBriefly(runner.settled, RUNNER_SETTLE_WAIT_MS);
     const triggerEdits = runFailed || result.providerFailed === true
       ? await chatEditsOfTrigger(orgId, userId, [requestMessageId, messageId]) : null;
     if (triggerEdits) {
