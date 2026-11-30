@@ -300,7 +300,12 @@ test('edit_document in a public room: refused with the shared code on a document
   const refused = await askDefty({ asker: member, spaceId: room, content: '@Defty tidy the plan, just do it', calls: [refusedCall] });
   const refusal = refused.results.get(refusedCall.id);
   assert.equal(refusal?.isError, true);
-  assert.deepEqual(refusal?.content, { error: SHARED_CONVERSATION_REFUSAL, code: SHARED_CONVERSATION_READ_UNAVAILABLE });
+  // M9 carry-forward 5: an edit's refusal has its own wording, with no SQL or "lookup"; the code is the shared one.
+  assert.deepEqual(refusal?.content, {
+    error: 'Other people can read this conversation, and not all of them can open this document. Ask me in a direct message to edit it.',
+    code: SHARED_CONVERSATION_READ_UNAVAILABLE,
+  });
+  assert.notEqual(refusal?.content?.error, SHARED_CONVERSATION_REFUSAL, 'not the read tools\' generic refusal');
   assert.deepEqual(await editActions(hidden.id), [], 'no action row is kept, not even a settled claim');
   assert.deepEqual(await suggestionsOf(hidden.id), [], 'nothing suggested');
   assert.deepEqual(await blocks(hidden.id), [[hidden.a, 'Alpha intro'], [hidden.b, `Beta ${token('heldbody')}`]], 'nothing written');

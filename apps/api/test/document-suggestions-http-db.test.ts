@@ -244,6 +244,8 @@ test('a proposed edit stores base, ops and proposed content and shows as pending
   assert.equal(mine.body.mine[0].status, 'pending');
   assert.equal(mine.body.mine[0].summary, SUMMARY);
   assert.equal(mine.body.mine[0].block_count, 3);
+  // M9: the agent by id only, for the asker's banner (named through their own members list).
+  assert.equal(mine.body.mine[0].agent_user_id, deftyId);
   assert.deepEqual(mine.body.others, []);
   const theirs = await call(fx!.people.member2, 'GET', listPath(d));
   assert.deepEqual(theirs, { status: 200, body: { mine: [], others: [{ pending: 1, asker_name: 'member' }] } });

@@ -43,6 +43,12 @@ import { visibleWikiPageCondition } from './wiki-visibility.js';
 export const SHARED_CONVERSATION_READ_UNAVAILABLE = 'SHARED_CONVERSATION_READ_UNAVAILABLE';
 /** What a refused tool returns in a shared conversation. */
 export const SHARED_CONVERSATION_REFUSAL = 'Other people can read this conversation, and this lookup could show things not all of them can see. Ask me in a direct message.';
+/**
+ * What edit_document returns in a shared conversation on a document not
+ * every reader can open (M9 carry-forward 5): its own words, with the same
+ * code, SHARED_CONVERSATION_READ_UNAVAILABLE.
+ */
+export const SHARED_CONVERSATION_EDIT_REFUSAL = 'Other people can read this conversation, and not all of them can open this document. Ask me in a direct message to edit it.';
 /** The line Defty's reply ends with when a check held something back. */
 export const LEFT_OUT_LINE = 'Some items were left out because not everyone here can see them.';
 

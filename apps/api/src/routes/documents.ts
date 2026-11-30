@@ -57,7 +57,8 @@
 //
 // Suggestions (M6; the rules are in lib/document-suggestions.ts): GET
 // /:id/suggestions needs view and answers { mine, others }: the caller's own
-// pending suggestions, and everyone else's only as { pending, asker_name }.
+// pending suggestions (each with the agent's `agent_user_id`, an id only, M9),
+// and everyone else's only as { pending, asker_name }.
 // Only the person who asked reviews (GET /:id/suggestions/:sid), applies
 // (POST .../apply { block_ids: string[] | 'all', revision? }) or rejects (POST
 // .../reject, no body) a suggestion: anyone else who can open the document

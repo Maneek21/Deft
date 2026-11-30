@@ -66,7 +66,7 @@ import { getActiveAgentToolPolicy } from './agent-tool-policy.js';
 import { logAuditEvent } from './audit.js';
 import { db } from './db.js';
 import {
-  documentsVisibleToAudience, sharedAudience, SHARED_CONVERSATION_READ_UNAVAILABLE, SHARED_CONVERSATION_REFUSAL, type DeftyAudience,
+  documentsVisibleToAudience, sharedAudience, SHARED_CONVERSATION_EDIT_REFUSAL, SHARED_CONVERSATION_READ_UNAVAILABLE, type DeftyAudience,
 } from './defty-audience.js';
 import { createDocumentInputForStorage, editDocumentInputForStorage, storableRef } from './document-audience.js';
 import { documentRoleFor, roleAtLeast } from './document-access.js';
@@ -624,7 +624,7 @@ export async function runDocumentEditCall(i: {
     const everyoneOpens = documentId ? await documentsVisibleToAudience(i.audience, [documentId]) : new Set<string>();
     if (!documentId || !everyoneOpens.has(documentId)) {
       return {
-        reply: { error: SHARED_CONVERSATION_REFUSAL, code: SHARED_CONVERSATION_READ_UNAVAILABLE },
+        reply: { error: SHARED_CONVERSATION_EDIT_REFUSAL, code: SHARED_CONVERSATION_READ_UNAVAILABLE },
         failed: true, executed: { actionId: null, success: false },
       };
     }
@@ -1071,6 +1071,33 @@ export async function chatEditsOfTrigger(orgId: string, askerId: string, trigger
     }
   }
   return found;
+}
+
+/** An edit that went straight in, as a reply's metadata keeps it (`document_edits`): references only, no text. */
+export type DocumentEditRef = { action_id: string; document_id: string; landing: 'direct' };
+
+/**
+ * The direct edits among a run's executed actions (or chatEditsOfTrigger's),
+ * as a reply's `document_edits` (M9 carry-forward 4): the action id to undo,
+ * the document and the landing, from each edit's stored result, never from
+ * the reply's text. Defty's own reply, a failed run's and the
+ * audience-changed reply all carry them, so the web shows Undo on each. The
+ * key is run detail (agent-message-run-details.ts): only the action's
+ * audience receives it.
+ */
+export function directDocumentEditRefs(
+  executed: ReadonlyArray<{ action?: unknown; success?: unknown; result?: unknown }>,
+): DocumentEditRef[] {
+  const refs = new Map<string, DocumentEditRef>();
+  for (const action of executed) {
+    if (action.action !== DOCUMENT_EDIT_ACTION || action.success !== true || !isRecord(action.result)) continue;
+    const result = action.result;
+    const actionId = isRecord(result.undo) ? storableRef(result.undo.action_id) : null;
+    const documentId = storableRef(result.document_id);
+    if (result.landing !== 'direct' || !actionId || !documentId) continue;
+    refs.set(actionId, { action_id: actionId, document_id: documentId, landing: 'direct' });
+  }
+  return [...refs.values()];
 }
 
 // ---------------------------------------------------------------------------

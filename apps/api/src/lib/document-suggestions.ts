@@ -910,7 +910,11 @@ function shownStatus(status: DocumentSuggestionStatus, actionStatus: string | nu
   return status;
 }
 
-export type SuggestionSummary = { id: string; status: DocumentSuggestionStatus; summary: string; created_at: Date; expires_at: Date; block_count: number };
+export type SuggestionSummary = {
+  id: string; status: DocumentSuggestionStatus; summary: string; created_at: Date; expires_at: Date; block_count: number;
+  /** The agent that made it, by id only (M9): the asker's page names it through their own members list. */
+  agent_user_id: string;
+};
 export type SuggestionList = {
   /** The caller's own pending suggestions on the document, oldest first. */
   mine: SuggestionSummary[];
@@ -928,7 +932,7 @@ export async function listDocumentSuggestions(i: { orgId: string; documentId: st
   if (!(await documentRoleFor(i.userId, i.orgId, i.documentId))) throw new DocumentRefusal(404, 'NOT_FOUND', 'Document not found');
   const rows = await db.select({
     id: documentSuggestions.id, asker: documentSuggestions.asker_user_id, created_at: documentSuggestions.created_at,
-    changed: documentSuggestions.changed_block_ids, params: agentActions.params,
+    changed: documentSuggestions.changed_block_ids, params: agentActions.params, agent: documentSuggestions.agent_user_id,
   }).from(documentSuggestions)
     .innerJoin(agentActions, and(eq(agentActions.id, documentSuggestions.action_id), eq(agentActions.org_id, documentSuggestions.org_id)))
     .where(and(
@@ -938,7 +942,7 @@ export async function listDocumentSuggestions(i: { orgId: string; documentId: st
     .orderBy(asc(documentSuggestions.created_at), asc(documentSuggestions.id));
   const mine = rows.filter((row) => row.asker === i.userId).map((row) => ({
     id: row.id, status: 'pending' as const, summary: summaryOf(row.params), created_at: row.created_at,
-    expires_at: new Date(row.created_at.getTime() + SUGGESTION_TTL_MS), block_count: row.changed.length,
+    expires_at: new Date(row.created_at.getTime() + SUGGESTION_TTL_MS), block_count: row.changed.length, agent_user_id: row.agent,
   }));
   const theirs = rows.filter((row) => row.asker !== i.userId);
   const names = await namesFor(i.orgId, i.userId, theirs.map((row) => row.asker));

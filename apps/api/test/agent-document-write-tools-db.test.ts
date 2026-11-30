@@ -324,6 +324,8 @@ test('on Standard with mode direct, Defty\'s edit applies immediately from chat 
   assert.ok(message, 'Defty replied');
   assert.equal(message.metadata.pending_actions, undefined);
   assert.ok(!text(message).includes(phrase), 'the reply keeps no document text');
+  // M9 carry-forward 4: the reply carries the edit as a structured, text-free reference, for its Undo button.
+  assert.deepEqual(message.metadata.document_edits, [{ action_id: action.id, document_id: doc.id, landing: 'direct' }]);
 
   // The undo id undoes it.
   const undone = await undoAgentEdit({ orgId: fx.orgId, actionId: action.id, userId: member });
@@ -569,10 +571,11 @@ test('carry-forward M3, since the #629 merge: in a shared chat, an edit of a doc
   const { triggerId, results } = await askDefty({ asker: member, spaceId: room, content: 'Tidy my draft, just do it', turns: [[call]] });
 
   // #629 merge (M-R4): the edit runs in a shared chat only on a document every reader can open.
+  // M9 carry-forward 5: the refusal has the edit's own wording (no "lookup"), with the same code.
   const reply = results.get(call.id);
   assert.equal(reply?.isError, true);
   assert.deepEqual(reply?.content, {
-    error: 'Other people can read this conversation, and this lookup could show things not all of them can see. Ask me in a direct message.',
+    error: 'Other people can read this conversation, and not all of them can open this document. Ask me in a direct message to edit it.',
     code: 'SHARED_CONVERSATION_READ_UNAVAILABLE',
   });
   assert.deepEqual(await editActions(doc), [], 'no action row');
@@ -1626,6 +1629,38 @@ test('consult O-F3: a run that fails after a direct edit went in still says so i
   assert.match(reply.content, /went straight in/, reply.content);
   assert.ok(reply.content.includes(action.id), 'the reply carries the undo id');
   for (const leaked of [token('f3title'), token('f3body')]) assert.ok(!text(reply).includes(leaked), `the reply names no ${leaked}`);
+  // M9 carry-forward 4: the edit is also in the reply's metadata as a structured, text-free reference (the web never reads ids out of the text).
+  assert.deepEqual(reply.metadata.document_edits, [{ action_id: action.id, document_id: doc.id, landing: 'direct' }]);
+});
+
+test('M9 carry-forward 4: when the room changes after a direct edit went in, the audience-changed reply carries the edit as a structured reference', { skip }, async (t) => {
+  const { member, member2 } = fx.people;
+  await setTrust('standard');
+  await setMode(member, 'direct');
+  const doc = await twoBlocks(await memberMyDrive(), token('cf4doc'), `Moved ${token('cf4title')}`);
+  const room = await insertChat([member], 'private');
+  // Inside the write: someone who can't open the document joins the room. The trust stays Standard, so the edit still goes in.
+  t.after(() => { writeTools._setDirectEditRecheckHookForTest(null); });
+  writeTools._setDirectEditRecheckHookForTest(async () => {
+    writeTools._setDirectEditRecheckHookForTest(null);
+    await fx.client.query('INSERT INTO space_members (id, space_id, user_id) VALUES ($1, $2, $3)', [randomUUID(), room, member2]);
+  });
+  const readId = `toolu_m9_cf4read_${run}`;
+  const appended = `Gamma ${token('cf4body')}`;
+  const { triggerId } = await askDefty({ asker: member, spaceId: room, content: 'Please add a closing line',
+    turns: [[{ id: readId, name: 'read_document', input: { document_id: doc.id } }], [appendCall(`toolu_m9_cf4edit_${run}`, doc.id, appended)]] });
+  writeTools._setDirectEditRecheckHookForTest(null);
+
+  const [action, ...more] = await editActions(doc.id);
+  assert.equal(more.length, 0);
+  assert.equal(action?.approval_status, 'approved', 'the edit went in');
+  assert.equal((await blocks(doc.id)).filter(([, body]) => body === appended).length, 1);
+  const reply = await replyTo(room, triggerId);
+  assert.ok(reply, 'Defty replied');
+  assert.match(reply.content, /couldn't answer here because who can see this changed/, reply.content);
+  assert.match(reply.content, /went straight in/, reply.content);
+  assert.deepEqual(reply.metadata.document_edits, [{ action_id: action.id, document_id: doc.id, landing: 'direct' }]);
+  for (const leaked of [token('cf4title'), token('cf4body')]) assert.ok(!text(reply).includes(leaked), `the reply names no ${leaked}`);
 });
 
 test('consult O-F3: when the room changes under a run, the reply still links an edit left as a suggestion: its card and Inbox item', { skip }, async (t) => {

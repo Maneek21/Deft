@@ -47,7 +47,7 @@ import {
   AUDIENCE_CHANGED_REPLY, DocumentAudienceChangedError, documentsNoLongerShown, enqueueWithheldDocumentNotice, type WithheldRef,
 } from '../../lib/document-audience.js';
 import {
-  chatEditsOfTrigger, CREATE_DOCUMENT_ACTION, DOCUMENT_EDIT_ACTION, documentEditActionParams, EDIT_REFUSAL_COPY,
+  chatEditsOfTrigger, CREATE_DOCUMENT_ACTION, directDocumentEditRefs, DOCUMENT_EDIT_ACTION, documentEditActionParams, EDIT_REFUSAL_COPY,
 } from '../../lib/agent-document-write-tools.js';
 import { documentRoleFor, driveRoleFor, roleAtLeast } from '../../lib/document-access.js';
 import { syncApprovalToAttention } from '../../lib/attention.js';
@@ -2250,6 +2250,7 @@ async function processAgentReply(job: JobData, agentUserId: string, dependencies
       result.withheld || (result.documents?.withheld.length ?? 0) > 0
         || roomContext?.withheld || originalRoomContext?.withheld || approvalTasks.length < askerApprovalTasks.length);
 
+    const replyDocumentEdits = directDocumentEditRefs(result.executedActions);
     // Insert the agent's reply as a message in the space.
     // Phase 2 — populate agent_blocks / model / tokens so <AgentMessageBlocks/>
     // can render tool chips, citations footer, and the model+tokens detail
@@ -2277,6 +2278,9 @@ async function processAgentReply(job: JobData, agentUserId: string, dependencies
       proposal_preparation_warnings: pendingActionTargetWarnings.length ? pendingActionTargetWarnings : undefined,
       agent_run_metrics: result.metrics,
       read_diagnostics: projectAgentReadDiagnostics(result.executedActions),
+      // M9 carry-forward 4: each edit that went straight in, references only, for the reply's Undo button
+      // (a failed run's included: chatEditsOfTrigger's edits joined executedActions above).
+      document_edits: replyDocumentEdits.length > 0 ? replyDocumentEdits : undefined,
     };
 
     let agentMessage: typeof messages.$inferSelect;
@@ -2324,6 +2328,10 @@ async function processAgentReply(job: JobData, agentUserId: string, dependencies
         // M7 consult O-F3: what this request's edits already did is still told
         // (no document named), and an edit left as a suggestion is linked here.
         const editsNow = await chatEditsOfTrigger(orgId, userId, [requestMessageId, messageId]);
+        // M9 carry-forward 4: the edits that went straight in, as references (the line in the text is for reading only).
+        const changedEdits = directDocumentEditRefs(editsNow.executed);
+        const changedMetadata = { is_agent_reply: true, reply_to_message_id: messageId, model: result.model,
+          ...(changedEdits.length > 0 ? { document_edits: changedEdits } : {}) };
         const audienceChanged = await db.transaction(async (tx) => {
           const existing = await replyGuard(tx);
           if (existing) return { message: existing, replayed: true, linked: [] as Array<typeof agentActions.$inferSelect> };
@@ -2333,7 +2341,7 @@ async function processAgentReply(job: JobData, agentUserId: string, dependencies
             user_id: agentUserId,
             content: [AUDIENCE_CHANGED_REPLY, ...editsNow.lines].join('\n\n'),
             parent_id: threadParentId,
-            metadata: { is_agent_reply: true, reply_to_message_id: messageId, model: result.model } as never,
+            metadata: changedMetadata as never,
           }).returning();
           const linked = inserted && editsNow.pending.length > 0 ? await tx.update(agentActions)
             .set({ conversation_id: spaceId, message_id: inserted.id })
@@ -2341,7 +2349,7 @@ async function processAgentReply(job: JobData, agentUserId: string, dependencies
               inArray(agentActions.id, editsNow.pending.map((edit) => edit.existing_action_id))))
             .returning() : [];
           if (inserted && linked.length > 0) {
-            await tx.update(messages).set({ metadata: { is_agent_reply: true, reply_to_message_id: messageId, model: result.model,
+            await tx.update(messages).set({ metadata: { ...changedMetadata,
               pending_actions: linked.map((action) => ({ id: action.id, action: action.action, approval_tier: action.approval_tier, status: action.approval_status })) } as never })
               .where(eq(messages.id, inserted.id));
           }
