@@ -10,6 +10,15 @@ env vars. Patch versions (`0.X.Y`) are non-breaking fixes only.
 
 ## [Unreleased]
 
+### Settings → Service API access no longer makes keys that don't work
+
+- **The page no longer creates service API keys.** A key made there (read-only or full
+  access) could use no MCP tool: the deprecated `/mcp` gave it none and `/api/mcp/v1`
+  refused it. The page still lists existing keys, including those made with
+  an agent employee, and lets owners and admins turn them off or delete them. It now
+  points to **Agent employees** for a program that works as a shared teammate and to
+  **MCP Access** for an AI app that acts as you.
+
 ### Defty's room context keeps a message sent just before the mention
 
 - **A message posted in the same millisecond as, but before, the message that mentions
