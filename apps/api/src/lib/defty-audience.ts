@@ -22,9 +22,13 @@
 //   and an agent reader's own project scope). Only the tools in
 //   SHARED_CONVERSATION_TOOLS run there; every other tool is refused with
 //   SHARED_CONVERSATION_REFUSAL, so a tool nobody checked fails closed.
-// - Notes and canvases are documents since the notes move: the note and
-//   canvas tools show a document only when every reader can open it, by the
-//   one document access check (document-access-sql.ts), asked per reader.
+// - Documents (the drives branch; notes and canvases are documents there):
+//   a document is shown only when every reader can open it, by the one
+//   document access check (document-access-sql.ts). The document tools hold
+//   their results to these same readers (document-audience.ts
+//   holdDocumentToolResponse), which also tells the asker privately what was
+//   left out. edit_document runs in a shared conversation only on a document
+//   every reader can open (agent-document-write-tools.ts runDocumentEditCall).
 // - When a check held something back, Defty's reply ends with LEFT_OUT_LINE.
 // - The readers are worked out once per turn. Someone who joins after the
 //   answer can read it, the same as a person's message quoting a record.
@@ -43,18 +47,33 @@ export const SHARED_CONVERSATION_REFUSAL = 'Other people can read this conversat
 export const LEFT_OUT_LINE = 'Some items were left out because not everyone here can see them.';
 
 /**
+ * The document read tools (document-audience.ts): each result is held by the
+ * documents rule, shown only when every reader can open the document (and a
+ * drive named only when every reader can see it). The old note and canvas
+ * tools read documents too. list_drive is one of them: it is held the same
+ * way (#629 merge, recorded in the merge report).
+ */
+export const DOCUMENT_HELD_READS: ReadonlySet<string> = new Set([
+  'search_documents', 'read_document', 'list_drive', 'search_notes', 'read_note', 'read_canvas',
+]);
+
+/**
  * The read tools that run in a shared conversation, each held to the
  * readers: task reads (one gate, agent-context.ts taskReadConditions),
- * projects, messages, notes and canvas (documents, held by the documents
- * rule), wiki. Plus two of Defty's
- * housekeeping writes, whose results carry only what the model gave them.
- * Every other tool is refused there.
+ * projects, messages, documents (and the note and canvas tools, which read
+ * documents), wiki. Plus two of Defty's housekeeping writes, whose results
+ * carry only what the model gave them. Every other tool is refused there.
  */
 export const AUDIENCE_HELD_READS: ReadonlySet<string> = new Set([
   'search_tasks', 'list_my_tasks', 'get_task_detail', 'get_task_dependencies', 'get_project_progress', 'list_projects',
-  'search_messages', 'search_notes', 'read_note', 'read_canvas', 'wiki_search', 'wiki_read',
+  'search_messages', ...DOCUMENT_HELD_READS, 'wiki_search', 'wiki_read',
 ]);
 // wiki_suggest_update is not one of them: it names the page it looked up by slug.
+// Defty's document writes don't run through executeToolCall: create_document
+// is a proposal with a one-click card from chat (the runner's pending-action
+// path, like create_task), and edit_document is decided by the runner
+// (runDocumentEditCall), which refuses it here unless every reader can open
+// the document. So neither is listed.
 const SHARED_CONVERSATION_WRITES = ['remember', 'create_plan'] as const;
 export const SHARED_CONVERSATION_TOOLS: ReadonlySet<string> = new Set([...AUDIENCE_HELD_READS, ...SHARED_CONVERSATION_WRITES]);
 
@@ -220,9 +239,9 @@ export function roomReadableByAudienceSql(audience: DeftyAudience | null | undef
 }
 
 /**
- * True for a document every reader can open (notes and canvases are
- * documents since the notes move, so this replaces the old note rule). The
- * one document access check (document-access-sql.ts visibleDocumentIdSql) is
+ * True for a document every reader can open (the drives branch: notes and
+ * canvases are documents, so this replaces the old note rule). The one
+ * document access check (document-access-sql.ts visibleDocumentIdSql) is
  * asked for each reader; it already holds an agent reader to its own grants.
  * `documentId` may be a column of the statement.
  */
