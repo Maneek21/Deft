@@ -10,6 +10,8 @@ env vars. Patch versions (`0.X.Y`) are non-breaking fixes only.
 
 ## [Unreleased]
 
+- Include wiki decisions in weekly digests only when the recipient can currently read the page.
+
 ## [0.3.0-preview.160] — 2026-11-30 (prerelease)
 
 Changes since `v0.3.0-preview.159`: #644 only.
