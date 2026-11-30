@@ -21,7 +21,7 @@ import { runAgentQuery } from '../src/lib/agent-runner.js';
 import { ensureDeftyMembership } from '../src/lib/ensure-defty-membership.js';
 import { handleAgentReply, resolvePendingActionTargets } from '../src/workers/handlers/agent-reply.js';
 import { compileDeftyActionDraft } from '../src/lib/agent-action-proposals.js';
-import { deftyConversationAudience } from '../src/lib/defty-audience.js';
+import { deftyConversationAudience, SHARED_CONVERSATION_REFUSAL } from '../src/lib/defty-audience.js';
 import { messageRoutes } from '../src/routes/messages.js';
 import { taskRoutes } from '../src/routes/tasks.js';
 import { safeTestDatabaseUrl } from './fixtures/safe-test-database.js';
@@ -223,6 +223,45 @@ const tool = (name: string, params: Record<string, unknown>, conversationId?: st
   executeToolCall(name, params, org, owner, conversationId);
 
 describe('FIX158 Defty answers to its audience', { skip: !url }, () => {
+  for (const [surface, spaceId, threaded] of [
+    ['public room', publicRoom, false], ['thread', publicRoom, true],
+    ['private room', privateRoom, false], ['group DM', groupDm, false],
+  ] as const) {
+    for (const [toolName, content] of [
+      ['check_calendar', "@Defty what's on my calendar this week?"],
+      ['get_team_workload', '@Defty show me the team workload'],
+    ]) {
+      test(`FIX159 ${surface}: ${toolName} replies with the safe DM refusal`, async (t) => {
+        if (!ready) { t.skip(unavailable); return; }
+        const parentId = threaded ? randomUUID() : undefined;
+        if (parentId) await q('INSERT INTO messages (id, org_id, space_id, user_id, content) VALUES ($1,$2,$3,$4,$5)',
+          [parentId, org, spaceId, owner, 'Question thread']);
+        const result = await deftyReply(t, { spaceId, content: content!, toolName: toolName!, toolInput: {}, parentId });
+        assert.equal(result.replies.length, 1);
+        // The room-context check can independently hold something back and
+        // append #629's existing, fixed footer. Neither form names a record.
+        assert.ok([
+          SHARED_CONVERSATION_REFUSAL,
+          `${SHARED_CONVERSATION_REFUSAL}\n\n_${LEFT_OUT}_`,
+        ].includes(result.replies[0].content), 'only the fixed refusal and optional existing footer are posted');
+      });
+    }
+  }
+  for (const toolName of ['check_calendar', 'get_team_workload']) {
+    test(`FIX159 1:1 DM: ${toolName} still answers normally`, async (t) => {
+      if (!ready) { t.skip(unavailable); return; }
+      const result = await deftyReply(t, { spaceId: deftyDm, content: '@Defty show my calendar and team workload', toolName, toolInput: {} });
+      assert.equal(result.replies.length, 1);
+      assert.match(result.replies[0].content, /Here is what I found/);
+      assert.ok(!result.replies[0].content.includes(SHARED_CONVERSATION_REFUSAL));
+      assert.ok(!result.replies[0].content.includes('I could not verify'));
+    });
+  }
+  test('FIX159 a real failed room lookup keeps the generic fallback', async (t) => {
+    if (!ready) { t.skip(unavailable); return; }
+    const result = await deftyReply(t, { spaceId: privateRoom, content: '@Defty read my note', toolName: 'read_note', toolInput: {} });
+    assert.match(result.replies[0]?.content, /I could not verify the workspace facts and approval requirements/);
+  });
   test('public room: the reply a member and a guest read names no restricted task, and says something was left out', async (t) => {
     if (!ready) { t.skip(unavailable); return; }
     // Someone named the restricted task in the room earlier: the room context must not resolve it either.
@@ -440,6 +479,7 @@ describe('FIX158 Defty answers to its audience', { skip: !url }, () => {
     for (const name of ['get_team_workload', 'get_user_activity', 'recall', 'check_calendar', 'search_decisions', 'module_list', 'wiki_suggest_update']) {
       const refused = await tool(name, {}, publicRoom);
       assert.equal((refused.result as any)?.code, 'SHARED_CONVERSATION_READ_UNAVAILABLE', `${name} is refused in a shared room`);
+      assert.equal(refused.sharedConversationRefused, true, 'only the audience gate marks a shared refusal');
       assert.match(String((refused.result as any)?.error), /direct message/i);
     }
   });

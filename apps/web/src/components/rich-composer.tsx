@@ -964,8 +964,8 @@ export function RichComposer({
 
         {/* Bottom toolbar: work actions, format, insert, schedule, send - desktop only.
             Mobile consolidates these into the "+" sheet + inline send. */}
-        <div className="hidden md:flex items-center justify-between gap-3 px-2.5 pb-1.5 pt-0.5">
-          <div className="flex min-w-0 items-center gap-1.5">
+        <div className="hidden md:flex flex-wrap items-center justify-between gap-3 px-2.5 pb-1.5 pt-0.5">
+          <div className="flex min-w-0 flex-wrap items-center gap-1.5">
             <div className="relative">
               <button
                 ref={desktopActionBtnRef}
@@ -1048,7 +1048,7 @@ export function RichComposer({
 
             <div className="h-5 w-px" style={{ background: 'var(--outline-variant)', opacity: 0.55 }} />
 
-            <div className="flex items-center gap-0.5">
+            <div className="flex flex-wrap items-center gap-0.5">
               <ToolbarBtn
                 active={editor.isActive('bold')}
                 onClick={() => editor.chain().focus().toggleBold().run()}
@@ -1145,7 +1145,7 @@ export function RichComposer({
             )}
           </div>
           </div>
-          <div className="flex items-center gap-1.5">
+          <div className="ml-auto flex shrink-0 items-center gap-1.5">
             {onScheduleSend && hasContent && (
               <div className="relative">
                 <button ref={scheduleBtnRef} onClick={() => setScheduleOpen(!scheduleOpen)} disabled={sending || disabled || pendingDocumentCount > 0}
