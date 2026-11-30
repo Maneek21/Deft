@@ -691,6 +691,11 @@ const { Hono } = await import('hono');
 /** The modules themselves, for constants that may not exist yet (RED runs against older code). */
 const suggestionsModule = await import('../src/lib/document-suggestions.js') as Record<string, any>;
 const documentTools = await import('../src/lib/mcp-tools/documents.js') as Record<string, any>;
+/** Consult fixes: the shared read helper and the REST document route, for their seams. */
+const documentReadModule = await import('../src/lib/agent-document-tools.js') as Record<string, any>;
+const documentsRouteModule = await import('../src/routes/documents.js') as Record<string, any>;
+const { executeToolCall } = await import('../src/lib/agent-context.js');
+const { collabTestSeams } = await import('../src/collab/server.js');
 
 const mcpApp = new Hono();
 mcpApp.route('/api/mcp/v1', mcpServerV1Routes);
@@ -1333,8 +1338,9 @@ test('fix round 1 (T9): a task assignment\'s assigner and a bound mention\'s aut
   const projectId = randomUUID();
   const taskId = randomUUID();
   await fx.client.query('INSERT INTO projects (id, org_id, name, prefix, lead_id) VALUES ($1, $2, $3, $4, NULL)', [projectId, fx.orgId, `M8 ${run}`, `M8${run.slice(0, 3)}`.toUpperCase()]);
-  await fx.client.query(`INSERT INTO tasks (id, org_id, project_id, number, title, status, created_by) VALUES ($1, $2, $3, 1, 'Tidy the plan', 'todo', $4)`,
-    [taskId, fx.orgId, projectId, member]);
+  // Assigned to the employee's user, as a real assignment is (consult O-F1: the item authorizes only while it is).
+  await fx.client.query(`INSERT INTO tasks (id, org_id, project_id, number, title, status, created_by, assignee_id) VALUES ($1, $2, $3, 1, 'Tidy the plan', 'todo', $4, $5)`,
+    [taskId, fx.orgId, projectId, member, fx.people.agentUser]);
   await handleAgentEmployeeTask({ id: randomUUID(), name: 'agent-employee-task', attempts: 1, data: { taskId, orgId: fx.orgId, employeeId, assignedBy: member } } as any);
   const { rows: [work] } = await fx.client.query(`SELECT id, channel_event_id FROM agent_actions WHERE org_id = $1 AND agent_employee_id = $2
     AND action = 'task_assigned' AND params->>'task_id' = $3`, [fx.orgId, employeeId, taskId]);
@@ -1686,5 +1692,343 @@ test('fix round 3 (R2, case 2): a call paused after its ownership check, its cla
     suggestionsModule._setDirectEditOwnershipHookForTest?.(null);
     writeTools._setDirectEditRecheckHookForTest(null);
     await Promise.allSettled(started);
+  });
+});
+
+// ---------------------------------------------------------------------------
+// Consult fixes (consult-M8-settlement.md): S-F1, O-F1, O-F2, S-F2, S-F3.
+
+/** A document of the fixture's workspace drive the employee can edit. */
+async function employeeEditable(label: string): Promise<{ id: string; a: string; b: string }> {
+  const doc = await twoBlocks(fx.workspaceDriveId, token(label), `Consult ${label}`);
+  await fx.share(doc.id, { user: fx.people.agentUser }, 'edit');
+  return doc;
+}
+
+const ageWorkItem = (workItemId: string, hours: number) =>
+  fx.client.query(`UPDATE agent_actions SET created_at = now() - make_interval(hours => $2) WHERE id = $1`, [workItemId, hours]);
+
+test('consult S-F1: access lost during the live read reads as not found: MCP document_get, Defty\'s read_document and REST GET', { skip }, async () => {
+  assert.equal(typeof documentReadModule._setAfterLiveDocumentReadHookForTest, 'function', 'the live-read seam');
+  assert.equal(typeof documentsRouteModule._setDocumentGetHookForTest, 'function', 'the REST read seam');
+  const { member } = fx.people;
+  const driveId = await fx.insertDrive({ kind: 'private', name: `M8 S-F1 ${run}` });
+  const phrase = token('sf1secret');
+  const viewable = async (label: string) => {
+    const id = await fx.insertDocument({ driveId, title: `S-F1 ${label}`, json: { type: 'doc', content: [paragraph(`${token(label)}-a`, `Secret ${phrase}`)] } });
+    await fx.share(id, { user: member }, 'view');
+    return id;
+  };
+  const revoke = (documentId: string) => fx.client.query('DELETE FROM document_shares WHERE document_id = $1 AND principal_id = $2', [documentId, member]);
+  let revokedDuringRead = 0;
+  await withTeardown('S-F1', async () => {
+    // Access kept through the read: it reads.
+    const kept = await viewable('sf1kept');
+    const read = await person('document_get', { document_id: kept });
+    assert.equal(read.isError, false, read.text);
+    assert.ok(read.text.includes(phrase), 'the control reads the text');
+    for (const via of ['mcp', 'defty'] as const) {
+      const id = await viewable(`sf1${via}`);
+      // The share is revoked, and the revocation commits, after the live read and before the answer.
+      documentReadModule._setAfterLiveDocumentReadHookForTest(async (documentId: string) => {
+        if (documentId !== id) return;
+        revokedDuringRead += 1;
+        await revoke(id);
+      });
+      if (via === 'mcp') {
+        const lost = await person('document_get', { document_id: id });
+        assert.equal(lost.isError, true, lost.text);
+        assert.equal(lost.content.code, 'DOCUMENT_NOT_FOUND', lost.text);
+        assert.ok(!lost.text.includes(phrase), 'MCP: no text');
+      } else {
+        const { result } = await executeToolCall('read_document', { document_id: id }, fx.orgId, member);
+        assert.equal((result as any)?.code, 'DOCUMENT_NOT_FOUND', text(result));
+        assert.ok(!text(result).includes(phrase), 'Defty: no text');
+      }
+    }
+    // REST: revoked, and committed, while the request reads the document.
+    const rest = await viewable('sf1rest');
+    documentsRouteModule._setDocumentGetHookForTest(async (documentId: string) => {
+      if (documentId !== rest) return;
+      revokedDuringRead += 1;
+      await revoke(rest);
+    });
+    const response = await fx.request(member, 'GET', `/api/documents/${rest}?content=1`);
+    const body = await response.text();
+    assert.equal(response.status, 404, body);
+    assert.ok(!body.includes(phrase), 'REST: no text');
+    assert.equal(revokedDuringRead, 3, 'each revocation came during its read');
+  }, async () => {
+    documentReadModule._setAfterLiveDocumentReadHookForTest?.(null);
+    documentsRouteModule._setDocumentGetHookForTest?.(null);
+  });
+});
+
+test('consult O-F1: a mention authorizes an edit for 24 hours; work_item_close closes only the employee\'s own pending item, idempotently', { skip }, async () => {
+  const sam = fx.people.member;
+  await setTrust('standard');
+  await setEmployeeTrust('standard');
+  await setMode(sam, 'direct');
+  // A pending mention 25 hours old: refused, nothing written.
+  const old = await mention(sam, 'Please tighten the second paragraph');
+  await ageWorkItem(old.workItemId, 25);
+  const oldDoc = await employeeEditable('of1old');
+  const refusedOld = await employee('document_edit', replaceB(oldDoc, 'Beta old', { work_item_id: old.workItemId }));
+  assert.equal(refusedOld.content.code, 'WORK_ITEM_UNAVAILABLE', refusedOld.text);
+  assert.equal((await agentVersions(oldDoc.id)).length, 0, 'nothing written');
+  // 23 hours old: it still authorizes.
+  const recent = await mention(sam, 'Please tighten the second paragraph');
+  await ageWorkItem(recent.workItemId, 23);
+  const recentDoc = await employeeEditable('of1recent');
+  const edited = await employee('document_edit', replaceB(recentDoc, 'Beta recent', { work_item_id: recent.workItemId }));
+  assert.equal(edited.content.landing, 'direct', edited.text);
+
+  // work_item_close: the item is settled as completed, then authorizes nothing; closing it again answers the same.
+  assert.equal(typeof ALL_TOOLS.work_item_close, 'function', 'the tool is served');
+  assert.ok(toolSchemas.some((schema) => schema.name === 'work_item_close'), 'and listed');
+  const closed = await employee('work_item_close', { work_item_id: recent.workItemId });
+  assert.equal(closed.isError, false, closed.text);
+  assert.equal(closed.content.closed, true, closed.text);
+  const { rows: [row] } = await fx.client.query('SELECT approval_status, executed_at, result FROM agent_actions WHERE id = $1', [recent.workItemId]);
+  assert.equal(row.approval_status, 'approved');
+  assert.ok(row.executed_at, 'settled');
+  assert.equal(row.result.work_outcome, 'completed');
+  const closedDoc = await employeeEditable('of1closed');
+  const afterClose = await employee('document_edit', replaceB(closedDoc, 'Beta closed', { work_item_id: recent.workItemId }));
+  assert.equal(afterClose.content.code, 'WORK_ITEM_UNAVAILABLE', afterClose.text);
+  const again = await employee('work_item_close', { work_item_id: recent.workItemId });
+  assert.equal(again.isError, false, again.text);
+  assert.equal(again.content.closed, true, 'idempotent');
+
+  // Never an action that isn't a work item, nor another employee's item, nor an unknown id: nothing changes.
+  const [editAction] = await editActions(recentDoc.id);
+  const notWork = await employee('work_item_close', { work_item_id: editAction.id });
+  assert.equal(notWork.content.code, 'WORK_ITEM_NOT_FOUND', notWork.text);
+  const otherEmployee = randomUUID();
+  await fx.client.query(`INSERT INTO agent_employees (id, org_id, user_id, name, slug, role, system_prompt, trust_level, is_active, is_byoa, runtime_kind, created_by)
+    VALUES ($1, $2, $3, 'Other agent', $4, 'custom', 'Test.', 'standard', true, true, 'custom_mcp', $5)`,
+  [otherEmployee, fx.orgId, fx.people.agentUser, `of1-other-${run}`, fx.people.owner]);
+  try {
+    const theirs = await mentionIn(fx.spaces.team, sam, 'For the other agent', otherEmployee);
+    const refusedTheirs = await employee('work_item_close', { work_item_id: theirs.workItemId });
+    assert.equal(refusedTheirs.content.code, 'WORK_ITEM_NOT_FOUND', refusedTheirs.text);
+    const { rows: [still] } = await fx.client.query('SELECT approval_status FROM agent_actions WHERE id = $1', [theirs.workItemId]);
+    assert.equal(still.approval_status, 'pending', 'another employee\'s item is untouched');
+    await fx.client.query('DELETE FROM agent_actions WHERE id = $1', [theirs.workItemId]);
+  } finally {
+    await fx.client.query('DELETE FROM agent_employees WHERE id = $1', [otherEmployee]);
+  }
+  const unknown = await employee('work_item_close', { work_item_id: randomUUID() });
+  assert.equal(unknown.content.code, 'WORK_ITEM_NOT_FOUND', unknown.text);
+});
+
+test('consult O-F1: a task assignment authorizes while its task is still the employee\'s and open, and for 24 hours', { skip }, async () => {
+  const { member } = fx.people;
+  await setTrust('standard');
+  await setEmployeeTrust('standard');
+  await setMode(member, 'direct');
+  const projectId = randomUUID();
+  const taskId = randomUUID();
+  await fx.client.query('INSERT INTO projects (id, org_id, name, prefix, lead_id) VALUES ($1, $2, $3, $4, NULL)',
+    [projectId, fx.orgId, `M8 O-F1 ${run}`, `F1${run.slice(0, 3)}`.toUpperCase()]);
+  await fx.client.query(`INSERT INTO tasks (id, org_id, project_id, number, title, status, created_by, assignee_id) VALUES ($1, $2, $3, 1, 'Tidy the plan', 'todo', $4, $5)`,
+    [taskId, fx.orgId, projectId, member, fx.people.agentUser]);
+  await handleAgentEmployeeTask({ id: randomUUID(), name: 'agent-employee-task', attempts: 1, data: { taskId, orgId: fx.orgId, employeeId, assignedBy: member } } as any);
+  const { rows: [work] } = await fx.client.query(`SELECT id FROM agent_actions WHERE org_id = $1 AND agent_employee_id = $2
+    AND action = 'task_assigned' AND params->>'task_id' = $3`, [fx.orgId, employeeId, taskId]);
+  assert.ok(work, 'the assignment\'s work item');
+  const tryEdit = async (label: string) => employee('document_edit', replaceB(await employeeEditable(label), `Beta ${label}`, { work_item_id: work.id }));
+  const setTask = (patch: string, values: unknown[] = []) => fx.client.query(`UPDATE tasks SET ${patch} WHERE id = $1`, [taskId, ...values]);
+
+  assert.equal((await tryEdit('of1assigned')).content.landing, 'direct', 'assigned and open');
+  // Reassigned to someone else: refused.
+  await setTask('assignee_id = $2', [member]);
+  assert.equal((await tryEdit('of1reassigned')).content.code, 'WORK_ITEM_UNAVAILABLE', 'reassigned');
+  // An additional assignee counts as assigned.
+  await fx.client.query('INSERT INTO task_assignees (id, task_id, user_id) VALUES ($1, $2, $3)', [randomUUID(), taskId, fx.people.agentUser]);
+  assert.equal((await tryEdit('of1additional')).content.landing, 'direct', 'an additional assignee');
+  // Done, or cancelled: refused.
+  await setTask(`status = 'done'`);
+  assert.equal((await tryEdit('of1done')).content.code, 'WORK_ITEM_UNAVAILABLE', 'done');
+  await setTask(`status = 'cancelled'`);
+  assert.equal((await tryEdit('of1cancelled')).content.code, 'WORK_ITEM_UNAVAILABLE', 'cancelled');
+  // Open and assigned again, but the item is 25 hours old: refused.
+  await setTask(`status = 'in_progress', assignee_id = $2`, [fx.people.agentUser]);
+  assert.equal((await tryEdit('of1reopened')).content.landing, 'direct', 'reopened');
+  await ageWorkItem(work.id, 25);
+  assert.equal((await tryEdit('of1aged')).content.code, 'WORK_ITEM_UNAVAILABLE', '25 hours old');
+});
+
+test('consult O-F1: the asker\'s "just do it" counts only from a message less than 24 hours old; approval after the window still applies', { skip }, async () => {
+  const sam = fx.people.member;
+  await setTrust('standard');
+  await setEmployeeTrust('standard');
+  await setMode(sam, 'suggest');
+  const fresh = await mention(sam, 'Tighten the plan, just do it');
+  const freshEdit = await employee('document_edit', replaceB(await employeeEditable('of1fresh'), 'Beta fresh', { work_item_id: fresh.workItemId }));
+  assert.equal(freshEdit.content.landing, 'direct', freshEdit.text);
+  assert.equal(freshEdit.content.reason, 'request_direct');
+  // The same words in a message 25 hours old, on a work item still within its window: the phrase counts for nothing.
+  const old = await mention(sam, 'Tighten the plan, just do it');
+  await fx.client.query(`UPDATE messages SET created_at = now() - interval '25 hours' WHERE id = $1`, [old.messageId]);
+  const oldEdit = await employee('document_edit', replaceB(await employeeEditable('of1oldphrase'), 'Beta old phrase', { work_item_id: old.workItemId }));
+  assert.equal(oldEdit.content.landing, 'suggest', oldEdit.text);
+  assert.equal(oldEdit.content.reason, 'mode_suggest', 'Sam\'s own setting decides');
+
+  // A suggestion already queued: Sam's approval is the authority, also once its work item is past the window (I1).
+  const queued = await employeeSuggestion('of1approve');
+  await ageWorkItem(queued.ask.workItemId, 25);
+  const applied = await applyAsSam(queued.doc.id, queued.suggestion.id);
+  assert.equal(applied.status, 200, await applied.clone().text());
+  assert.equal((await blocks(queued.doc.id))[1]![1], queued.body);
+});
+
+test('consult O-F2: note_update without a key is one request per starting state: A, B, then A again writes; an exact retry replays; content it has already changes nothing', { skip }, async () => {
+  const { member } = fx.people;
+  await setTrust('standard');
+  await setMode(member, 'direct');
+  const note = await fx.insertDocument({ driveId: fx.workspaceDriveId, title: `O-F2 ${run}`, json: { type: 'doc', content: [paragraph(`${token('of2')}-a`, 'Start')] } });
+  const contentA = `<p>Alpha ${token('of2a')}</p>`;
+  const contentB = `<p>Bravo ${token('of2b')}</p>`;
+  const update = (noteId: string, content: string) => person('note_update', { note_id: noteId, content });
+  const bodies = async (documentId: string) => (await blocks(documentId)).map(([, body]) => body);
+  for (const [step, content] of [['A', contentA], ['B', contentB], ['A again', contentA]] as const) {
+    const answered = await update(note, content);
+    assert.equal(answered.isError, false, `${step}: ${answered.text}`);
+    assert.equal(answered.content.updated, true, `${step}: ${answered.text}`);
+    assert.equal(answered.content.landing, 'direct', `${step}: ${answered.text}`);
+  }
+  assert.equal((await agentVersions(note)).length, 3, 'the third call wrote');
+  assert.deepEqual(await bodies(note), [`Alpha ${token('of2a')}`], 'the note reads A');
+  // Content it already has: updated, nothing written.
+  const revision = await revisionOf(note);
+  const same = await update(note, contentA);
+  assert.equal(same.isError, false, same.text);
+  assert.equal(same.content.updated, true, same.text);
+  assert.equal((await agentVersions(note)).length, 3, 'no new version');
+  assert.equal(await revisionOf(note), revision, 'nothing stored');
+
+  // An exact retry from the same starting state replays: on a suggest-only drive, the same suggestion.
+  const driveId = await privateDrive([[member, 'full']]);
+  await fx.client.query('UPDATE drives SET agent_suggest_only = true WHERE id = $1', [driveId]);
+  const suggested = await fx.insertDocument({ driveId, title: `O-F2 suggest ${run}`, json: { type: 'doc', content: [paragraph(`${token('of2s')}-a`, 'Start')] } });
+  const queued = await update(suggested, contentA);
+  assert.equal(queued.content.landing, 'suggest', queued.text);
+  assert.ok(queued.content.action_id, queued.text);
+  const replayed = await update(suggested, contentA);
+  assert.equal(replayed.content.landing, 'suggest', replayed.text);
+  assert.equal(replayed.content.action_id, queued.content.action_id, 'the same request');
+  assert.equal((await suggestionsOf(suggested)).length, 1, 'one suggestion');
+  assert.equal((await editActions(suggested)).length, 1, 'one action');
+});
+
+test('consult O-F2: an employee\'s document_edit takes an optional idempotency_key: X, Y, then X again under one work item writes; the same key replays', { skip }, async () => {
+  const sam = fx.people.member;
+  await setTrust('standard');
+  await setEmployeeTrust('standard');
+  await setMode(sam, 'direct');
+  const ask = await mention(sam, 'Please rework the second paragraph');
+  const doc = await employeeEditable('of2emp');
+  const bodyX = `Beta X ${token('of2x')}`;
+  const bodyY = `Beta Y ${token('of2y')}`;
+  const keyed = (body: string, key: string) => replaceB(doc, body, { work_item_id: ask.workItemId, idempotency_key: key });
+  for (const [body, key] of [[bodyX, `of2-1-${run}`], [bodyY, `of2-2-${run}`], [bodyX, `of2-3-${run}`]] as const) {
+    const edited = await employee('document_edit', keyed(body, key));
+    assert.equal(edited.content.landing, 'direct', `${key}: ${edited.text}`);
+  }
+  assert.equal((await agentVersions(doc.id)).length, 3, 'X again, under its own key, wrote');
+  assert.equal((await blocks(doc.id))[1]![1], bodyX);
+  const retried = await employee('document_edit', keyed(bodyX, `of2-3-${run}`));
+  assert.equal(retried.content.reason, 'already_applied', retried.text);
+  assert.equal((await agentVersions(doc.id)).length, 3, 'the retry wrote nothing');
+  const schema = toolSchemas.find((row) => row.name === 'document_edit') as any;
+  assert.ok(schema.inputSchema.properties.idempotency_key, 'the employee schema offers it');
+  assert.ok(!schema.inputSchema.required.includes('idempotency_key'), 'optional for an employee');
+});
+
+test('consult S-F2: a work item cancelled while the apply waits for the document is fenced inside the write; one completed still applies; the item is held FOR SHARE', { skip }, async () => {
+  assert.equal(typeof suggestionsModule._setSuggestionApplyBeforeWriteHookForTest, 'function', 'the apply seam');
+  let fired = 0;
+  const inCommit = deferred();
+  const releaseCommit = deferred();
+  const started: Array<Promise<unknown>> = [];
+  await withTeardown('S-F2', async () => {
+    // Cancelled after the apply's checks, while it waits for the document: refused in the write, nothing written.
+    const gone = await employeeSuggestion('sf2gone');
+    const revision = await revisionOf(gone.doc.id);
+    suggestionsModule._setSuggestionApplyBeforeWriteHookForTest(async () => {
+      fired += 1;
+      await cancel(gone.ask.workItemId);
+    });
+    const refused = await applyAsSam(gone.doc.id, gone.suggestion.id);
+    assert.notEqual(refused.status, 200, await refused.clone().text());
+    const [action] = await editActions(gone.doc.id);
+    assert.equal(JSON.parse(action.error).error, suggestionsModule.SUGGESTION_WORK_ITEM_CANCELLED_REASON);
+    assert.equal((await suggestionsOf(gone.doc.id))[0].status, 'cancelled');
+    assert.deepEqual(await blocks(gone.doc.id), [[gone.doc.a, 'Alpha intro'], [gone.doc.b, 'Beta body']]);
+    assert.equal(await revisionOf(gone.doc.id), revision, 'nothing stored');
+
+    // Completed meanwhile (the employee's turn ended): it still applies (I1).
+    const done = await employeeSuggestion('sf2done');
+    suggestionsModule._setSuggestionApplyBeforeWriteHookForTest(async () => {
+      fired += 1;
+      await complete(done.ask.workItemId);
+    });
+    const applied = await applyAsSam(done.doc.id, done.suggestion.id);
+    assert.equal(applied.status, 200, await applied.clone().text());
+    assert.equal((await blocks(done.doc.id))[1]![1], done.body);
+    assert.equal(fired, 2);
+    suggestionsModule._setSuggestionApplyBeforeWriteHookForTest(null);
+
+    // Fenced through commit: paused just before the write commits, the work item is held (FOR UPDATE can't take it).
+    const held = await employeeSuggestion('sf2held');
+    collabTestSeams.beforeWriteCommit = async (documentId: string) => {
+      if (documentId !== held.doc.id) return;
+      inCommit.resolve();
+      await releaseCommit.promise;
+    };
+    const applying = applyAsSam(held.doc.id, held.suggestion.id);
+    started.push(applying);
+    const early = await within(Promise.race([inCommit.promise.then(() => null), applying]), 'the apply reaches its commit');
+    assert.equal(early, null, 'the apply paused before its commit');
+    await withHolder(async (client) => {
+      assert.equal(await probeLock(client, 'SELECT 1 FROM agent_actions WHERE id = $1 FOR UPDATE', [held.ask.workItemId]), 'busy',
+        'the work item is held until the write commits');
+    });
+    releaseCommit.resolve();
+    const heldApplied = await within(applying, 'the apply commits once released');
+    assert.equal(heldApplied.status, 200, await heldApplied.clone().text());
+  }, async () => {
+    releaseCommit.resolve();
+    suggestionsModule._setSuggestionApplyBeforeWriteHookForTest?.(null);
+    collabTestSeams.beforeWriteCommit = null;
+    await Promise.allSettled(started);
+  });
+});
+
+test('consult S-F3: a breaker tripped between the decision and the write makes the employee\'s edit a suggestion', { skip }, async () => {
+  const sam = fx.people.member;
+  await setTrust('standard');
+  await setEmployeeTrust('standard');
+  await setMode(sam, 'direct');
+  const ask = await mention(sam, 'Please tighten the second paragraph');
+  const doc = await employeeEditable('sf3');
+  let tripped = 0;
+  await withTeardown('S-F3', async () => {
+    writeTools._setBeforeDirectEditWriteHookForTest(async (documentId: string) => {
+      if (documentId !== doc.id) return;
+      tripped += 1;
+      await fx.client.query('UPDATE agent_employees SET unhealthy = true WHERE id = $1', [employeeId]);
+    });
+    const edited = await employee('document_edit', replaceB(doc, `Beta ${token('sf3body')}`, { work_item_id: ask.workItemId }));
+    assert.equal(tripped, 1, 'decided direct, then the breaker tripped');
+    assert.equal(edited.content.landing, 'suggest', edited.text);
+    assert.equal(edited.content.reason, 'conservative_trust', edited.text);
+    assert.equal((await agentVersions(doc.id)).length, 0, 'nothing written');
+    assert.equal((await suggestionsOf(doc.id)).length, 1, 'a suggestion');
+    assert.deepEqual(await blocks(doc.id), [[doc.a, 'Alpha intro'], [doc.b, 'Beta body']]);
+  }, async () => {
+    writeTools._setBeforeDirectEditWriteHookForTest(null);
+    await fx.client.query('UPDATE agent_employees SET unhealthy = false WHERE id = $1', [employeeId]);
   });
 });
