@@ -176,7 +176,10 @@ test('the hook listens to the events the server sends an approval\'s reviewers, 
   assert.ok(bodyRule, 'lib/attention.ts withReaderDraftItemBodies');
   const rewrites = [...bodyRule.matchAll(/\{ \.\.\.item, ([^}]*) \}/g)].map((match) => match[1]);
   assert.ok(rewrites.length > 0, 'the draft-body rule rewrites an item');
-  assert.deepEqual([...new Set(rewrites)], ['body: DOCUMENT_DRAFT_ITEM_BODY'], 'it replaces only the body, so the type and source stay the item\'s');
+  // A draft's body (DOCUMENT_DRAFT_ITEM_BODY) and, for anyone but its asker,
+  // a document edit's summary (EDIT_SUMMARY_HIDDEN, consult O-F4).
+  assert.deepEqual([...new Set(rewrites)].sort(), ['body: DOCUMENT_DRAFT_ITEM_BODY', 'body: EDIT_SUMMARY_HIDDEN'],
+    'it replaces only the body, so the type and source stay the item\'s');
   assert.match(attention, /export function approvalToAttentionDraft[\s\S]*?sourceType: 'agent_action'/, 'an approval\'s item has source_type agent_action');
 });
 
