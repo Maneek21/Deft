@@ -696,6 +696,7 @@ const documentReadModule = await import('../src/lib/agent-document-tools.js') as
 const documentsRouteModule = await import('../src/routes/documents.js') as Record<string, any>;
 const { executeToolCall } = await import('../src/lib/agent-context.js');
 const { collabTestSeams } = await import('../src/collab/server.js');
+const { maintainAttentionSystem } = await import('../src/lib/attention-maintenance.js');
 
 const mcpApp = new Hono();
 mcpApp.route('/api/mcp/v1', mcpServerV1Routes);
@@ -865,6 +866,20 @@ async function applyAsSam(documentId: string, suggestionId: string): Promise<Res
 const complete = (workItemId: string) => fx.client.query(
   `UPDATE agent_actions SET approval_status = 'approved', approved_at = now(), executed_at = now(), result = '{"work_outcome":"completed"}'::jsonb WHERE id = $1`, [workItemId]);
 const cancel = (workItemId: string) => fx.client.query(`UPDATE agent_actions SET approval_status = 'expired' WHERE id = $1`, [workItemId]);
+/** Consult confirm C1: an explicit cancellation of a work item, a rejection or an outcome of cancelled. */
+const reject = (workItemId: string) => fx.client.query(`UPDATE agent_actions SET approval_status = 'rejected' WHERE id = $1`, [workItemId]);
+const cancelOutcome = (workItemId: string) => fx.client.query(
+  `UPDATE agent_actions SET approval_status = 'approved', approved_at = now(), executed_at = now(), result = '{"work_outcome":"cancelled"}'::jsonb WHERE id = $1`, [workItemId]);
+
+/** The work item's Agent Channel event (its delivery), with `status`. */
+async function workItemEvent(ask: { workItemId: string; messageId: string }, status: string): Promise<string> {
+  const id = randomUUID();
+  await fx.client.query(`INSERT INTO agent_channel_events (id, org_id, agent_employee_id, kind, source_kind, source_id, space_id, idempotency_key, payload, status)
+    VALUES ($1, $2, $3, 'message.created', 'message', $4, $5, $6, $7::jsonb, $8)`,
+  [id, fx.orgId, employeeId, ask.messageId, fx.spaces.team, `message:${ask.messageId}:employee:${employeeId}`,
+    JSON.stringify({ pending_action_id: ask.workItemId }), status]);
+  return id;
+}
 
 test('fix round 1 (I1 a): a work item completed or cancelled while the employee\'s suggestion is made leaves none', { skip }, async (t) => {
   const sam = fx.people.member;
@@ -897,17 +912,14 @@ test('fix round 1 (I1 b): an employee\'s suggestion applies after its work item 
   assert.equal(applied.status, 200, await applied.clone().text());
   assert.equal((await blocks(done.doc.id))[1]![1], done.body);
 
-  // Cancelled (expired, or its channel event cancelled): refused, the suggestion cancelled, nothing written.
-  for (const how of ['expired', 'event'] as const) {
+  // Cancelled explicitly (rejected, closed with the outcome cancelled, or its channel event cancelled): refused, the
+  // suggestion cancelled, nothing written. (Consult confirm C1: the attention sweep's TTL expiry is not one.)
+  for (const how of ['rejected', 'outcome', 'event'] as const) {
     const gone = await employeeSuggestion(`i1b${how}`);
     const revision = await revisionOf(gone.doc.id);
-    if (how === 'expired') await cancel(gone.ask.workItemId);
-    else {
-      await fx.client.query(`INSERT INTO agent_channel_events (id, org_id, agent_employee_id, kind, source_kind, source_id, space_id, idempotency_key, payload, status)
-        VALUES ($1, $2, $3, 'message.created', 'message', $4, $5, $6, $7::jsonb, 'cancelled')`,
-      [randomUUID(), fx.orgId, employeeId, gone.ask.messageId, fx.spaces.team, `message:${gone.ask.messageId}:employee:${employeeId}`,
-        JSON.stringify({ pending_action_id: gone.ask.workItemId })]);
-    }
+    if (how === 'rejected') await reject(gone.ask.workItemId);
+    else if (how === 'outcome') await cancelOutcome(gone.ask.workItemId);
+    else await workItemEvent(gone.ask, 'cancelled');
     const refused = await applyAsSam(gone.doc.id, gone.suggestion.id);
     assert.notEqual(refused.status, 200, `${how}: ${await refused.clone().text()}`);
     const [action] = await editActions(gone.doc.id);
@@ -1953,12 +1965,13 @@ test('consult S-F2: a work item cancelled while the apply waits for the document
   const releaseCommit = deferred();
   const started: Array<Promise<unknown>> = [];
   await withTeardown('S-F2', async () => {
-    // Cancelled after the apply's checks, while it waits for the document: refused in the write, nothing written.
+    // Cancelled (rejected: consult confirm C1) after the apply's checks, while it waits for the document: refused in
+    // the write, nothing written.
     const gone = await employeeSuggestion('sf2gone');
     const revision = await revisionOf(gone.doc.id);
     suggestionsModule._setSuggestionApplyBeforeWriteHookForTest(async () => {
       fired += 1;
-      await cancel(gone.ask.workItemId);
+      await reject(gone.ask.workItemId);
     });
     const refused = await applyAsSam(gone.doc.id, gone.suggestion.id);
     assert.notEqual(refused.status, 200, await refused.clone().text());
@@ -1980,8 +1993,10 @@ test('consult S-F2: a work item cancelled while the apply waits for the document
     assert.equal(fired, 2);
     suggestionsModule._setSuggestionApplyBeforeWriteHookForTest(null);
 
-    // Fenced through commit: paused just before the write commits, the work item is held (FOR UPDATE can't take it).
+    // Fenced through commit: paused just before the write commits, the work item is held (FOR UPDATE can't take it),
+    // and so (consult confirm S-F2) is its Agent Channel event.
     const held = await employeeSuggestion('sf2held');
+    const heldEvent = await workItemEvent(held.ask, 'delivered');
     collabTestSeams.beforeWriteCommit = async (documentId: string) => {
       if (documentId !== held.doc.id) return;
       inCommit.resolve();
@@ -1994,6 +2009,8 @@ test('consult S-F2: a work item cancelled while the apply waits for the document
     await withHolder(async (client) => {
       assert.equal(await probeLock(client, 'SELECT 1 FROM agent_actions WHERE id = $1 FOR UPDATE', [held.ask.workItemId]), 'busy',
         'the work item is held until the write commits');
+      assert.equal(await probeLock(client, 'SELECT 1 FROM agent_channel_events WHERE id = $1 FOR UPDATE', [heldEvent]), 'busy',
+        'its channel event is held until the write commits');
     });
     releaseCommit.resolve();
     const heldApplied = await within(applying, 'the apply commits once released');
@@ -2031,4 +2048,77 @@ test('consult S-F3: a breaker tripped between the decision and the write makes t
     writeTools._setBeforeDirectEditWriteHookForTest(null);
     await fx.client.query('UPDATE agent_employees SET unhealthy = false WHERE id = $1', [employeeId]);
   });
+});
+
+// ---------------------------------------------------------------------------
+// Consult confirmation (consult-M8-confirm-settlement.md): S-F2 and C1.
+
+test('consult confirm S-F2: the apply\'s check inside its write reads the work item\'s event FOR SHARE: a cancellation of the event alone, in flight then, is waited for and refuses the apply', { skip }, async () => {
+  assert.equal(typeof suggestionsModule._setSuggestionApplyInWriteHookForTest, 'function', 'the in-write seam');
+  const gone = await employeeSuggestion('cfsf2');
+  const eventId = await workItemEvent(gone.ask, 'delivered');
+  const revision = await revisionOf(gone.doc.id);
+  const holder = new pg.Client({ connectionString: url! });
+  await holder.connect();
+  const holderPid = await backendPid(holder);
+  const inFlight = deferred();
+  const started: Array<Promise<unknown>> = [];
+  await withTeardown('confirm S-F2', async () => {
+    // Inside the apply's write, just before its check: the event (and only the event) is being cancelled, its row
+    // updated by another transaction that hasn't committed yet (as routes/agent-channel.ts's ack does first).
+    suggestionsModule._setSuggestionApplyInWriteHookForTest(async (actionId: string) => {
+      if (actionId !== gone.action.id) return;
+      await holder.query('BEGIN');
+      await holder.query(`UPDATE agent_channel_events SET status = 'cancelled', work_outcome = 'cancelled', updated_at = now() WHERE id = $1`, [eventId]);
+      inFlight.resolve();
+    });
+    const applying = applyAsSam(gone.doc.id, gone.suggestion.id);
+    started.push(applying);
+    const early = await within(Promise.race([inFlight.promise.then(() => null), applying]), 'the apply reaches its check');
+    assert.equal(early, null, 'the cancellation is in flight before the check');
+    // The check waits for the event's row (FOR SHARE), behind the cancellation; then the cancellation commits.
+    const [waiting] = await blockedBy(holderPid, 1);
+    assert.ok(waiting, 'the apply waits for the event');
+    await holder.query('COMMIT');
+    const refused = await within(applying, 'the apply answers once the cancellation committed') as Response;
+    assert.notEqual(refused.status, 200, await refused.clone().text());
+    const [action] = await editActions(gone.doc.id);
+    assert.equal(JSON.parse(action.error).error, suggestionsModule.SUGGESTION_WORK_ITEM_CANCELLED_REASON);
+    assert.equal((await suggestionsOf(gone.doc.id))[0].status, 'cancelled');
+    assert.deepEqual(await blocks(gone.doc.id), [[gone.doc.a, 'Alpha intro'], [gone.doc.b, 'Beta body']], 'nothing written');
+    assert.equal(await revisionOf(gone.doc.id), revision, 'nothing stored');
+    assert.equal((await agentVersions(gone.doc.id)).length, 0, 'no agent version');
+  }, async () => {
+    suggestionsModule._setSuggestionApplyInWriteHookForTest?.(null);
+    await holder.query('ROLLBACK').catch(() => undefined);
+    await Promise.allSettled(started);
+    await holder.end().catch(() => undefined);
+  });
+});
+
+test('consult confirm C1: the attention sweep\'s expiry of a work item is not a cancellation: the asker still applies its suggestion; an explicit cancellation still refuses', { skip }, async () => {
+  // A day later the real sweep expires the pending work item (its 24-hour TTL); Sam's approval still applies it.
+  const aged = await employeeSuggestion('c1aged');
+  await ageWorkItem(aged.ask.workItemId, 25);
+  await maintainAttentionSystem();
+  const { rows: [item] } = await fx.client.query('SELECT approval_status FROM agent_actions WHERE id = $1', [aged.ask.workItemId]);
+  assert.equal(item.approval_status, 'expired', 'the sweep expired the work item');
+  const applied = await applyAsSam(aged.doc.id, aged.suggestion.id);
+  assert.equal(applied.status, 200, await applied.clone().text());
+  assert.equal((await blocks(aged.doc.id))[1]![1], aged.body, 'applied');
+
+  // An explicit cancellation still refuses it, with nothing written.
+  for (const how of ['rejected', 'outcome', 'event'] as const) {
+    const gone = await employeeSuggestion(`c1${how}`);
+    const revision = await revisionOf(gone.doc.id);
+    if (how === 'rejected') await reject(gone.ask.workItemId);
+    else if (how === 'outcome') await cancelOutcome(gone.ask.workItemId);
+    else await workItemEvent(gone.ask, 'cancelled');
+    const refused = await applyAsSam(gone.doc.id, gone.suggestion.id);
+    assert.notEqual(refused.status, 200, `${how}: ${await refused.clone().text()}`);
+    const [action] = await editActions(gone.doc.id);
+    assert.equal(JSON.parse(action.error).error, suggestionsModule.SUGGESTION_WORK_ITEM_CANCELLED_REASON, how);
+    assert.deepEqual(await blocks(gone.doc.id), [[gone.doc.a, 'Alpha intro'], [gone.doc.b, 'Beta body']], how);
+    assert.equal(await revisionOf(gone.doc.id), revision, how);
+  }
 });
