@@ -5,16 +5,23 @@
 // (lib/document-access.ts; lib/agent-document-tools.ts). What it reads can
 // end up in its reply, and a reply in a chat is read by everyone there. So:
 //
-// - The audience of a conversation is every member of its chat who could
-//   hold document access: an active human member of the workspace, or an
-//   agent user whose own employee is active (canHoldDocumentAccessSql, the
-//   access check's actor rule). Defty's own user never counts, nor does a
-//   member who left, a paused employee or a system user. The asker counts.
+// - The audience of a conversation is its readers as #629 works them out
+//   (defty-audience.ts deftyConversationAudience), the one source for every
+//   Defty read: its members; for a public room that is not archived, also
+//   every active member of the workspace who is not a human guest, and every
+//   agent whose employee is active (agents read public rooms over MCP); an
+//   agent counts while its employee is active. Defty's own user never counts,
+//   nor does a member who left or a system user. The asker counts. (Before
+//   the #629 merge this module counted only the chat's members who could hold
+//   document access; the readers above include all of them, so a document is
+//   now shown to fewer conversations, never more.) A reader who can't hold
+//   document access opens nothing, so everything that reader reads is held.
 // - A conversation is shared when that audience has anyone but the asker. A
 //   DM with only the asker and Defty is private. No conversation (a run with
 //   no chat) is private: the answer goes back to the asker alone. A
-//   conversation id that is no chat of the workspace is shared with nobody
-//   known, so everything is withheld (fail closed).
+//   conversation id that is no chat of the workspace, or one with no reader
+//   at all, is shared with nobody known, so everything is withheld (fail
+//   closed).
 // - In a shared conversation, every document tool result is held to the
 //   audience before the model sees it (holdDocumentToolResponse): a document
 //   not everyone there can open, and a drive not everyone there can see,
@@ -57,8 +64,9 @@ import { and, eq, inArray, sql, type SQL } from 'drizzle-orm';
 import { documents, drives } from '@deft/db/documents';
 import { messages, spaces, users } from '@deft/db/schema';
 import { db } from './db.js';
+import { conversationReadersQuery, deftyConversationAudience, type DeftyAudience } from './defty-audience.js';
 import {
-  canHoldDocumentAccessSql, visibleDocumentCondition, visibleDocumentIdSql, visibleDriveCondition, visibleDriveIdSql,
+  visibleDocumentCondition, visibleDocumentIdSql, visibleDriveCondition, visibleDriveIdSql,
 } from './document-access.js';
 import { ensureDeftyDm, ensureDeftyMembership, DEFTY_NAME } from './ensure-defty-membership.js';
 
@@ -108,32 +116,39 @@ const isRecord = (value: unknown): value is Record<string, any> =>
 const withheldItem = (id: string) => ({ id, withheld: true as const });
 
 /**
- * The statement documentAudienceForConversation runs: the chat `spaceId` of
- * `orgId` (one row with a null user when it has nobody who counts), and each
- * member who could hold document access. Exported for its planning test.
+ * The statement documentAudienceForConversation runs: #629's readers of the
+ * conversation (defty-audience.ts conversationReadersQuery), the one source.
+ * Exported for its planning test.
  */
 export function documentAudienceQuery(orgId: string, spaceId: string): SQL {
-  return sql`SELECT audience_chat.id AS space_id, audience_seat.user_id
-    FROM spaces audience_chat
-    LEFT JOIN space_members audience_seat ON audience_seat.space_id = audience_chat.id
-      AND ${canHoldDocumentAccessSql(sql.raw('audience_seat.user_id'), orgId)}
-    WHERE audience_chat.id = ${spaceId} AND audience_chat.org_id = ${orgId}
-    ORDER BY audience_seat.user_id`;
+  return conversationReadersQuery(orgId, spaceId);
+}
+
+/** A conversation's readers (defty-audience.ts) as the document hold uses them. */
+export function documentAudienceOf(audience: DeftyAudience): DocumentAudience {
+  return {
+    shared: audience.shared,
+    // An unknown conversation has no readers: no chat to name in the notice.
+    spaceId: audience.readerIds.length > 0 ? audience.conversationId : null,
+    audienceUserIds: [...audience.readerIds],
+  };
 }
 
 /**
  * Who reads Defty's answer in the conversation `conversationId` (a chat of
  * `orgId`) asked by `askerId`, and whether that is anyone but the asker (the
- * header).
+ * header). `turn` is the turn's audience, when the caller worked it out
+ * (deftyConversationAudience); it is used only when it is this conversation's
+ * and this asker's, else the readers are worked out again here.
  */
 export async function documentAudienceForConversation(
-  orgId: string, conversationId: string | null, askerId: string, executor: Executor = db,
+  orgId: string, conversationId: string | null, askerId: string, executor: Executor = db, turn?: DeftyAudience | null,
 ): Promise<DocumentAudience> {
   if (!conversationId) return { shared: false, spaceId: null, audienceUserIds: [askerId] };
-  const rows = (await executor.execute(documentAudienceQuery(orgId, conversationId))).rows as Array<{ space_id: string; user_id: string | null }>;
-  if (rows.length === 0) return { shared: true, spaceId: null, audienceUserIds: [] };
-  const audienceUserIds = [...new Set(rows.flatMap((row) => (row.user_id ? [row.user_id] : [])))].sort();
-  return { shared: audienceUserIds.some((id) => id !== askerId), spaceId: rows[0]!.space_id, audienceUserIds };
+  const readers = turn && turn.orgId === orgId && turn.conversationId === conversationId && turn.askerId === askerId
+    ? turn
+    : await deftyConversationAudience(orgId, conversationId, askerId, executor);
+  return documentAudienceOf(readers);
 }
 
 /** The statement documentsOpenableByAll runs. Exported for its planning test. */
@@ -297,17 +312,22 @@ export async function documentsNoLongerShown(
  * A private conversation, an error result, or a tool that isn't held gets
  * the response back as it is, with nothing withheld. `shown` lists what the
  * result given back shows (shownRefs), for the reply's check at write time.
+ * `leftOut` is true when the hold took anything out: a withheld document or
+ * drive, or a drive's name removed from a document that is shown (review C1
+ * of the #629 merge: the reply then ends with LEFT_OUT_LINE).
  */
 export async function holdDocumentToolResponse<T extends { result: any; citations: Citation[] }>(input: {
   orgId: string; askerId: string; conversationId?: string | null; toolName: string; response: T;
-}): Promise<T & { withheld: WithheldRef[]; shown: DocumentRef[] }> {
+  /** The turn's readers (defty-audience.ts), when the caller has them: the same readers every other read is held to. */
+  audience?: DeftyAudience | null;
+}): Promise<T & { withheld: WithheldRef[]; shown: DocumentRef[]; leftOut: boolean }> {
   const { response, toolName } = input;
-  const unchanged = { ...response, withheld: [] as WithheldRef[], shown: shownRefs(toolName, response.result) };
+  const unchanged = { ...response, withheld: [] as WithheldRef[], shown: shownRefs(toolName, response.result), leftOut: false };
   const result = response.result;
   if (!AUDIENCE_HELD_TOOLS.has(toolName) || !isRecord(result) || 'error' in result || result.withheld === true) return unchanged;
   const refs = referencesOf(toolName, result);
   if (refs.documentIds.length === 0 && refs.driveIds.length === 0) return unchanged;
-  const audience = await documentAudienceForConversation(input.orgId, input.conversationId ?? null, input.askerId);
+  const audience = await documentAudienceForConversation(input.orgId, input.conversationId ?? null, input.askerId, db, input.audience);
   if (!audience.shared) return unchanged;
   const [openable, visibleDrives] = await Promise.all([
     documentsOpenableByAll(input.orgId, refs.documentIds, audience.audienceUserIds),
@@ -329,11 +349,19 @@ export async function holdDocumentToolResponse<T extends { result: any; citation
     return shape ? shape(row) : row;
   });
 
+  // A drive's name taken out of a document that is shown: nothing is withheld
+  // by reference, but something was still left out (review C1).
+  let driveNameRemoved = false;
+  const withoutDriveName = <R extends Record<string, any>>(row: R, key: 'drive' | 'drive_name'): R => {
+    if (row[key] !== null && row[key] !== undefined) driveNameRemoved = true;
+    return { ...row, [key]: null };
+  };
+
   let held: unknown = result;
   switch (toolName) {
     case 'read_document':
       held = !openable.has(result.id) ? holdDocument(result.id)
-        : isRecord(result.drive) && !visibleDrives.has(result.drive.id) ? { ...result, drive: null } : result;
+        : isRecord(result.drive) && !visibleDrives.has(result.drive.id) ? withoutDriveName(result, 'drive') : result;
       break;
     case 'read_note':
       held = openable.has(result.id) ? result : holdDocument(result.id);
@@ -345,7 +373,7 @@ export async function holdDocumentToolResponse<T extends { result: any; citation
       held = {
         ...result,
         documents: documentRows(result.documents, (row) => (typeof row.drive_id === 'string' && !visibleDrives.has(row.drive_id)
-          ? { ...row, drive_name: null } : row)),
+          ? withoutDriveName(row, 'drive_name') : row)),
       };
       break;
     case 'search_notes':
@@ -383,7 +411,8 @@ export async function holdDocumentToolResponse<T extends { result: any; citation
     citations: response.citations.filter((citation) => !(citation.type === 'document' && withheldDocuments.has(citation.id))),
     withheld,
     shown: shownRefs(toolName, held),
-  } as T & { withheld: WithheldRef[]; shown: DocumentRef[] };
+    leftOut: withheld.length > 0 || driveNameRemoved,
+  } as T & { withheld: WithheldRef[]; shown: DocumentRef[]; leftOut: boolean };
 }
 
 // ---------------------------------------------------------------------------
