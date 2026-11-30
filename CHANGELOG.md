@@ -25,9 +25,17 @@ env vars. Patch versions (`0.X.Y`) are non-breaking fixes only.
 - When Defty leaves something out because not everyone there can see it, its reply ends
   with "Some items were left out because not everyone here can see them."
 - In those conversations, lookups that aren't checked this way (team and people reports,
-  calendars, GitHub, memory, decisions and knowledge, Modules, Apps and connected tools)
-  aren't run. Defty says to ask it in a direct message instead.
+  calendars, GitHub, memory, decisions and knowledge, wiki update suggestions, Modules,
+  Apps and connected tools) aren't run. Defty says to ask it in a direct message instead.
 - A 1:1 DM with Defty works exactly as before.
+
+### An agent caught in a loop is stopped
+
+- The loop guard for agent employees now trips. When an agent's last five task creations
+  or chat posts repeat the same title or text, it's marked unhealthy and gets no more
+  heartbeat work until an owner or admin clears it. The guard used to look at the
+  heartbeat's own work item first, so it never fired, and it didn't count messages sent
+  with `send_message`.
 
 ## [0.3.0-preview.157] — 2026-11-27 (prerelease)
 
