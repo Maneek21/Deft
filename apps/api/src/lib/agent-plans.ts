@@ -322,13 +322,44 @@ export function documentStepParamsForStorage(tool: string, params: unknown, opti
 const STEP_STATUSES: ReadonlySet<string> = new Set(['pending', 'running', 'completed', 'failed', 'skipped', 'waiting_approval', 'skipped_due_to_failure']);
 const CONDITION_OPERATORS: ReadonlySet<string> = new Set(['eq', 'neq', 'gt', 'lt', 'contains', 'empty', 'not_empty']);
 
+/** A step id, and each id in a step's depends_on: a short plain token (consult confirm C5). */
+const PLAN_STEP_ID = /^[A-Za-z0-9_-]{1,64}$/u;
+export const PLAN_STEP_ID_ERROR = 'Each plan step id, and each id in depends_on, must be 1 to 64 letters, digits, dashes or underscores';
+/** The most characters a step condition's value keeps (consult confirm C5). */
+const CONDITION_VALUE_MAX_CHARS = 200;
+/** What anyone but its creator reads for a document-touching plan's step error (consult confirm C5). */
+export const NEUTRAL_STEP_ERROR = 'Step failed';
+
+/** True when every step is an object whose id, and each id it depends on, is id-shaped (consult confirm C5). */
+function planStepIdsWellFormed(steps: unknown[]): boolean {
+  return steps.every((step) => isPlainRecord(step)
+    && typeof step.id === 'string' && PLAN_STEP_ID.test(step.id)
+    && (step.depends_on == null || (Array.isArray(step.depends_on)
+      && step.depends_on.every((id) => typeof id === 'string' && PLAN_STEP_ID.test(id)))));
+}
+
+/**
+ * A condition's value as a step keeps it (consult confirm C5): text up to
+ * 200 characters, a finite number, a boolean or null. Anything else is
+ * dropped.
+ */
+function conditionValue(condition: Record<string, unknown>): { value?: unknown } {
+  if (!('value' in condition)) return {};
+  const { value } = condition;
+  if (typeof value === 'string') return { value: value.slice(0, CONDITION_VALUE_MAX_CHARS) };
+  if (value === null || typeof value === 'boolean' || (typeof value === 'number' && Number.isFinite(value))) return { value };
+  return {};
+}
+
 /**
  * A step rebuilt from a fixed key list (consult S-F2): the caller's `id`,
  * `description`, `tool`, `params`, `depends_on` and `condition`, each only in
- * its own type, and with `system`, the fields the executor and the routes
- * write (`status`, `result`, `error`, `content_omitted`,
- * `approved_by_user_id`). Every other key is dropped, so no text survives in
- * a field nothing reviews. A step that isn't an object is returned as it is.
+ * its own type (a condition's value capped, consult confirm C5), and only
+ * for a `stored` step, the fields the executor and the routes write
+ * (`status`, `result`, `error`, `content_omitted`, `approved_by_user_id`):
+ * a caller sets none of them (consult confirm C5). Every other key is
+ * dropped, so no text survives in a field nothing reviews. A step that isn't
+ * an object is returned as it is.
  */
 function allowlistedStep(step: unknown, system: 'caller' | 'stored'): unknown {
   if (!isPlainRecord(step)) return step;
@@ -339,11 +370,11 @@ function allowlistedStep(step: unknown, system: 'caller' | 'stored'): unknown {
   out.params = isPlainRecord(step.params) ? step.params : {};
   if (Array.isArray(step.depends_on)) out.depends_on = step.depends_on.filter((id): id is string => typeof id === 'string');
   if (isPlainRecord(step.condition) && typeof step.condition.field === 'string' && CONDITION_OPERATORS.has(step.condition.operator as string)) {
-    out.condition = { field: step.condition.field, operator: step.condition.operator, ...('value' in step.condition ? { value: step.condition.value } : {}) };
+    out.condition = { field: step.condition.field, operator: step.condition.operator, ...conditionValue(step.condition) };
   }
-  if (typeof step.status === 'string' && STEP_STATUSES.has(step.status)) out.status = step.status;
-  if (typeof step.error === 'string') out.error = step.error;
   if (system === 'stored') {
+    if (typeof step.status === 'string' && STEP_STATUSES.has(step.status)) out.status = step.status;
+    if (typeof step.error === 'string') out.error = step.error;
     if ('result' in step && step.result !== undefined) out.result = step.result;
     if (step.content_omitted === true) out.content_omitted = true;
     if (typeof step.approved_by_user_id === 'string') out.approved_by_user_id = step.approved_by_user_id;
@@ -469,7 +500,7 @@ function documentStepResultForStorage(tool: string, params: unknown, result: unk
  *   the executor) and only while the plan hasn't ended;
  * - each context entry of a document tool step: its result as references.
  */
-export function planWithDocumentReferences<T extends { steps: unknown; context?: unknown; status?: unknown; title?: unknown; description?: unknown }>(
+export function planWithDocumentReferences<T extends { steps: unknown; context?: unknown; status?: unknown; title?: unknown; description?: unknown; error?: unknown }>(
   plan: T, options: { literals?: boolean; freeText?: boolean } = {},
 ): T {
   if (!Array.isArray(plan.steps)) return plan;
@@ -483,7 +514,12 @@ export function planWithDocumentReferences<T extends { steps: unknown; context?:
   const steps = plan.steps.map((raw: unknown, index: number) => {
     // Consult S-F2: every step from the fixed key list, whatever was stored.
     const allowed = allowlistedStep(raw, 'stored');
-    const step = neutral && isPlainRecord(allowed) ? { ...allowed, description: neutralStepDescription(index, allowed.tool) } : allowed;
+    // Consult confirm C5: its error too (it may quote what a step read),
+    // whenever it was stored.
+    const step = neutral && isPlainRecord(allowed) ? {
+      ...allowed, description: neutralStepDescription(index, allowed.tool),
+      ...(typeof allowed.error === 'string' ? { error: NEUTRAL_STEP_ERROR } : {}),
+    } : allowed;
     if (!isPlainRecord(step) || typeof step.tool !== 'string' || !DOCUMENT_STEP_TOOLS.has(step.tool)) return step;
     const tool = step.tool;
     const { content_omitted: marked, result, params, ...rest } = step;
@@ -501,14 +537,20 @@ export function planWithDocumentReferences<T extends { steps: unknown; context?:
       ...(completed ? { content_omitted: true } : {}),
     };
   });
+  // Consult confirm C5: a plan error that repeats a step's error is that step's error.
+  const stepErrors = new Set(plan.steps.map((raw: unknown) => (isPlainRecord(raw) && typeof raw.error === 'string' ? raw.error : null)));
+  const copiesStepError = typeof plan.error === 'string' && stepErrors.has(plan.error);
   return {
     ...plan, steps, context,
     ...(neutral ? { title: neutralPlanTitle(plan.steps), description: null } : {}),
+    ...(neutral && copiesStepError ? { error: NEUTRAL_STEP_ERROR } : {}),
   };
 }
 
 /** Plans with connected steps are created and approved for workspace members. */
 export async function assertPlanStepsAllowedFor(orgId: string, userId: string, steps: unknown, agentEmployeeId?: string | null): Promise<void> {
+  // Consult confirm C5: a step id names a context entry and a $step reference, so it is a plain token.
+  if (Array.isArray(steps) && !planStepIdsWellFormed(steps)) throw new PlanAccessError(PLAN_STEP_ID_ERROR);
   if (Array.isArray(steps) && steps.some((step) => (step as { tool?: unknown } | null)?.tool === DOCUMENT_EDIT_ACTION)) {
     throw new PlanAccessError(PLAN_DOCUMENT_EDIT_ERROR);
   }

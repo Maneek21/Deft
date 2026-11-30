@@ -166,28 +166,68 @@ function normalizedMessage(text: string): string {
 const HTML_ENTITIES: Record<string, string> = { '&amp;': '&', '&lt;': '<', '&gt;': '>', '&quot;': '"', '&#39;': "'", '&apos;': "'", '&nbsp;': ' ' };
 
 /**
+ * The HTML without its blockquotes (confirm C4): one linear scan of the
+ * blockquote tags with a depth counter, keeping only what lies outside every
+ * quote. An unclosed quote runs to the end; a closing tag with no quote open
+ * is dropped. Each removed quote leaves a line break.
+ */
+function withoutHtmlBlockquotes(html: string): string {
+  const tag = /<(\/?)blockquote\b[^>]*>/giu;
+  let depth = 0;
+  let from = 0;
+  let out = '';
+  for (const match of html.matchAll(tag)) {
+    if (depth === 0) out += html.slice(from, match.index);
+    if (match[1] === '/') {
+      if (depth > 0) {
+        depth -= 1;
+        if (depth === 0) out += '\n';
+      }
+    } else {
+      depth += 1;
+    }
+    from = match.index + match[0].length;
+  }
+  return depth === 0 ? out + html.slice(from) : `${out}\n`;
+}
+
+/**
+ * The text without its Markdown quotes (confirm O-F11): a quote runs from a
+ * line that starts with `>` through every following line up to the next
+ * blank line (CommonMark's lazy continuation), and the whole block is left
+ * out.
+ */
+function withoutMarkdownQuotes(text: string): string {
+  let quoting = false;
+  const kept: string[] = [];
+  for (const line of text.split('\n')) {
+    if (/^[ \t]*>/u.test(line)) { quoting = true; continue; }
+    if (line.trim() === '') { quoting = false; kept.push(line); continue; }
+    if (!quoting) kept.push(line);
+  }
+  return kept.join('\n');
+}
+
+/**
  * The asker's own plain text of a stored message (consult O-F11): what they
  * quoted, pasted or forwarded is left out, so someone else's "just do it"
- * never asks. Removed: HTML blockquotes, preformatted and code elements,
- * Markdown fenced code blocks and inline code, Markdown quote lines (`>`),
+ * never asks. Removed: HTML blockquotes (one linear scan, confirm C4),
+ * preformatted and code elements, Markdown fenced code blocks and inline
+ * code, Markdown quotes with their lazy continuation lines (confirm O-F11),
  * and everything from a forwarded or quoted-reply marker on ("---------
- * Forwarded message ---------", "Begin forwarded message:", "On \u2026 wrote:").
+ * Forwarded message ---------", "Begin forwarded message:", "On … wrote:").
  * The remaining tags become spaces (a block or line break tag a line break).
  */
 export function askerOwnText(messageText: string): string {
   if (typeof messageText !== 'string') return '';
-  let text = messageText;
-  // Innermost blockquote first, until none is left.
-  const innermostQuote = /<blockquote\b[^>]*>(?:(?!<blockquote\b)[\s\S])*?<\/blockquote\s*>/giu;
-  for (let previous = ''; previous !== text;) { previous = text; text = text.replace(innermostQuote, '\n'); }
-  text = text.replace(/<blockquote\b[^>]*>[\s\S]*$/giu, '\n'); // an unclosed one runs to the end
+  let text = withoutHtmlBlockquotes(messageText);
   text = text.replace(/<(pre|code)\b[^>]*>[\s\S]*?<\/\1\s*>/giu, ' ').replace(/<(pre|code)\b[^>]*>[\s\S]*$/giu, ' ');
   text = text.replace(/<(?:br|\/?(?:p|div|li|ul|ol|h[1-6]|tr|table))\b[^>]*>/giu, '\n').replace(/<[^>]*>/gu, ' ');
   text = text.replace(/&(?:amp|lt|gt|quot|#39|apos|nbsp);/gu, (entity) => HTML_ENTITIES[entity] ?? ' ');
   // Markdown: fenced blocks (an unclosed fence runs to the end), inline code, quote lines.
   text = text.replace(/^[ \t]*(```|~~~)[^\n]*\n[\s\S]*?^[ \t]*\1[^\n]*$/gmu, ' ').replace(/^[ \t]*(```|~~~)[\s\S]*$/mu, ' ');
   text = text.replace(/`[^`\n]*`/gu, ' ');
-  text = text.replace(/^[ \t]*>.*$/gmu, '');
+  text = withoutMarkdownQuotes(text);
   // A forwarded or quoted reply: the asker's own words are what comes before it.
   const marker = /^[ \t]*(?:-{2,}[ \t]*(?:forwarded|original) message[ \t]*-{2,}|begin forwarded message:|on\b.{0,200}\bwrote:)[ \t]*$/imu.exec(text);
   if (marker) text = text.slice(0, marker.index);
@@ -204,16 +244,31 @@ export function askerOwnText(messageText: string): string {
  */
 export function askerRequestedDirect(messageText: string): boolean {
   if (typeof messageText !== 'string' || messageText.length === 0) return false;
+  // Confirm C4: a message over the cap is never read for a direct phrase.
+  if (messageText.length > MAX_ASKER_MESSAGE_CHARS) return false;
   const text = normalizedMessage(askerOwnText(messageText));
   return directPhraseMatches(text).some((match) => !match.negated);
 }
 
-/** Each DIRECT_EDIT_PHRASES match in normalized `text`, and whether a negating word cancels it (consult O-F1). */
+/** The longest message read for a direct phrase (confirm C4); a longer one fails closed to a suggestion. */
+export const MAX_ASKER_MESSAGE_CHARS = 20_000;
+
+/** The direct phrase whose own negating word asks for a direct edit ("don't suggest"). */
+const NEGATED_DIRECT_PHRASE = wholePhrase("don't suggest");
+
+/**
+ * Each DIRECT_EDIT_PHRASES match in normalized `text`, and whether a negating
+ * word cancels it (consult O-F1). The negating word inside a matched "don't
+ * suggest" never cancels a later phrase in its clause (confirm C2): "Don't
+ * suggest, just do it" asks for a direct edit, like "Don't suggest, rewrite it".
+ */
 function directPhraseMatches(text: string): Array<{ negated: boolean }> {
+  // "don't suggest" blanked out, same length, for the clause test only.
+  const masked = text.replace(NEGATED_DIRECT_PHRASE, (match) => ' '.repeat(match.length));
   const found: Array<{ negated: boolean }> = [];
   for (const phrase of DIRECT_EDIT_PHRASES) {
     for (const match of text.matchAll(wholePhrase(phrase))) {
-      found.push({ negated: NEGATED.test(text.slice(0, match.index)) || NEGATING_WORD.test(clauseBefore(text, match.index)) });
+      found.push({ negated: NEGATED.test(text.slice(0, match.index)) || NEGATING_WORD.test(clauseBefore(masked, match.index)) });
     }
   }
   return found;
@@ -229,6 +284,8 @@ function directPhraseMatches(text: string): Array<{ negated: boolean }> {
  */
 export function askerRequestedSuggest(messageText: string): boolean {
   if (typeof messageText !== 'string' || messageText.length === 0) return false;
+  // Confirm C4: a message over the cap fails closed to a suggestion.
+  if (messageText.length > MAX_ASKER_MESSAGE_CHARS) return true;
   const text = normalizedMessage(askerOwnText(messageText));
   for (const phrase of SUGGEST_EDIT_PHRASES) {
     for (const match of text.matchAll(wholePhrase(phrase))) {

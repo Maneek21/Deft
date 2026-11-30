@@ -10,6 +10,7 @@ import {
   createPlanRow,
   PLAN_DRAFT_STEP_EMPLOYEE_ERROR,
   PLAN_EMPLOYEE_UNAVAILABLE_ERROR,
+  PLAN_STEP_ID_ERROR,
   planCreatorKeepsRoomsSql,
   PlanAccessError,
   planStepsForStorage,
@@ -73,6 +74,8 @@ function planAccessRefusal(err: unknown) {
   if (err.message === PLAN_EMPLOYEE_UNAVAILABLE_ERROR) {
     return { body: { error: err.message, code: 'INVALID_AGENT_EMPLOYEE' }, status: 400 as const };
   }
+  // Consult confirm C5: a step id that isn't id-shaped.
+  if (err.message === PLAN_STEP_ID_ERROR) return { body: { error: err.message, code: 'VALIDATION_ERROR' }, status: 400 as const };
   // M7 fix round 5: a draft step is never handed to an agent employee.
   return { body: { error: err.message, code: err.message === PLAN_DRAFT_STEP_EMPLOYEE_ERROR ? 'DRAFT_STEP_NOT_FOR_EMPLOYEE' : 'FORBIDDEN' }, status: 403 as const };
 }
@@ -253,11 +256,19 @@ agentPlanRoutes.put('/:id', async (c) => {
     if (body.steps) {
       await assertPlanStepsAllowedFor(user.org_id, user.id, body.steps, existing.agent_employee_id);
       // M7 fix round 1 (I2): an edited plan stores no document text either.
-      updates.steps = planStepsForStorage(body.steps as any[]).map((step: any) => ({
-        ...step,
-        approved_by_user_id: (existing.steps as PlanStep[]).find((prior) => prior.id === step.id)?.approved_by_user_id,
-        status: step.status ?? 'pending',
-      }));
+      // Consult confirm C5: the caller sets none of the fields the executor
+      // writes; each step keeps the stored step's, matched by id.
+      updates.steps = planStepsForStorage(body.steps as any[]).map((step: any) => {
+        const prior = (existing.steps as PlanStep[]).find((stored) => stored.id === step.id);
+        return {
+          ...step,
+          approved_by_user_id: prior?.approved_by_user_id,
+          status: prior?.status ?? 'pending',
+          ...(typeof prior?.error === 'string' ? { error: prior.error } : {}),
+          ...(prior && prior.result !== undefined ? { result: prior.result } : {}),
+          ...(prior?.content_omitted === true ? { content_omitted: true } : {}),
+        };
+      });
     }
 
     // The room rule and the state are part of the update itself, read under

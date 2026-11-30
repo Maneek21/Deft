@@ -80,6 +80,8 @@ const { undoAgentEdit } = await import('../src/lib/document-edit.js');
 const { createPlanRow } = await import('../src/lib/agent-plans.js');
 const { ensureDeftyDm, ensureDeftyMembership } = await import('../src/lib/ensure-defty-membership.js');
 const { handleAgentReply } = await import('../src/workers/handlers/agent-reply.js');
+/** The reply worker itself, for test seams that may not exist yet (RED runs against older code). */
+const agentReplyModule = await import('../src/workers/handlers/agent-reply.js') as Record<string, any>;
 const { agentRoutes } = await import('../src/routes/agent.js');
 const { agentPlanRoutes } = await import('../src/routes/agent-plans.js');
 const { inboxRoutes } = await import('../src/routes/inbox.js');
@@ -1845,4 +1847,148 @@ test('consult O-F10: an edit\'s images follow the tool-image rule: the asker\'s 
   assert.ok(json.includes(own), 'its image is shown');
   assert.ok(!json.includes(other), 'someone else\'s upload is not stored');
   assert.ok(json.includes('Image not available: theirs'), `it is the placeholder: ${json}`);
+});
+
+// ---------------------------------------------------------------------------
+// The consult's confirmation round (27 Nov)
+
+/** Sessions on this test database that are idle inside an open transaction. */
+async function idleInTransaction(): Promise<number> {
+  const { rows: [row] } = await fx.client.query(`SELECT count(*)::int AS n FROM pg_stat_activity
+    WHERE datname = current_database() AND pid <> pg_backend_pid() AND state LIKE 'idle in transaction%'`);
+  return row.n as number;
+}
+
+test('confirm C1: an edit holds no connection in a transaction while it decides and writes; its action row is the claim', { skip }, async (t) => {
+  const { member } = fx.people;
+  await setTrust('standard');
+  await setMode(member, 'direct');
+  const doc = await twoBlocks(fx.workspaceDriveId, token('c1doc'), 'Claimed plan');
+  const dm = (await ensureDeftyDm(fx.orgId, member))!;
+  const triggerId = await postMessage(dm, member, 'Please add a closing line');
+  const appended = `Gamma ${token('c1body')}`;
+  const once = (toolUseId: string) => writeTools.runDocumentEditCall({
+    orgId: fx.orgId, askerId: member, background: false, input: appendCall(toolUseId, doc.id, appended).input,
+    askerMessageText: 'Please add a closing line', conversationId: dm, sourceMessageId: triggerId, toolUseId,
+    executeDirect: executeActionDirect, executeExisting: executeAction,
+  });
+  // During the write, nothing of this call waits idle in a transaction, and its action already exists as the claim.
+  const seen: Array<{ idle: number; actions: number }> = [];
+  t.after(() => writeTools._setBeforeDirectEditWriteHookForTest(null));
+  writeTools._setBeforeDirectEditWriteHookForTest(async () => {
+    seen.push({ idle: await idleInTransaction(), actions: (await editActions(doc.id)).length });
+  });
+  const first = await once(`toolu_m7_c1a_${run}`);
+  writeTools._setBeforeDirectEditWriteHookForTest(null);
+  assert.equal(first.reply.landing, 'direct', text(first));
+  assert.deepEqual(seen, [{ idle: 0, actions: 1 }], 'no connection idle in a transaction during the write; the claim is the action');
+  // A second caller with the same key finds the claim and reuses its outcome: one action, one write.
+  const second = await once(`toolu_m7_c1b_${run}`);
+  assert.equal(second.reply.landing, 'direct');
+  assert.deepEqual(second.reply.undo, first.reply.undo);
+  assert.equal((await editActions(doc.id)).length, 1, 'one action');
+  assert.equal((await blocks(doc.id)).filter(([, body]) => body === appended).length, 1, 'one write');
+  // A refusal after the claim leaves nothing stored: a block that isn't there.
+  const missing = await writeTools.runDocumentEditCall({
+    orgId: fx.orgId, askerId: member, background: false,
+    input: { document_id: doc.id, ops: [{ op: 'replace', block_id: 'no-such-block', markdown: 'x' }], summary: 'Fix' },
+    askerMessageText: 'Please fix it', conversationId: dm, sourceMessageId: triggerId, toolUseId: `toolu_m7_c1c_${run}`,
+    executeDirect: executeActionDirect, executeExisting: executeAction,
+  });
+  assert.equal(missing.reply.code, 'BLOCK_NOT_FOUND');
+  assert.equal((await editActions(doc.id)).length, 1, 'the refused call left no action behind');
+});
+
+test('confirm C3: on the timeout path, an edit that commits just after the abort is still reported', { skip }, async (t) => {
+  const { member } = fx.people;
+  await setTrust('standard');
+  await setMode(member, 'direct');
+  const setTimeoutMs = agentReplyModule._setAgentReplyTimeoutMsForTest;
+  assert.equal(typeof setTimeoutMs, 'function', 'agent-reply has a timeout seam');
+  t.after(() => setTimeoutMs?.(null));
+  setTimeoutMs(300);
+  const doc = await twoBlocks(fx.workspaceDriveId, token('c3doc'), 'Late plan');
+  const room = await insertChat([member], 'private');
+  const triggerId = await postMessage(room, member, 'Please add a closing line');
+  const appended = `Gamma ${token('c3body')}`;
+  // A runner whose write was in flight when the timeout fired: it commits 300 ms after the abort, then settles.
+  const lateRunner = async (params: any) => {
+    await new Promise<void>((resolve) => {
+      if (params.abortSignal?.aborted) resolve();
+      else params.abortSignal?.addEventListener('abort', () => resolve(), { once: true });
+    });
+    await new Promise((resolve) => setTimeout(resolve, 300));
+    await writeTools.runDocumentEditCall({
+      orgId: fx.orgId, askerId: member, background: false, input: appendCall(`toolu_m7_c3_${run}`, doc.id, appended).input,
+      askerMessageText: 'Please add a closing line', conversationId: room, sourceMessageId: params.sourceMessageId, toolUseId: `toolu_m7_c3_${run}`,
+      executeDirect: executeActionDirect, executeExisting: executeAction,
+    });
+    return { text: 'Done.', pendingActions: [], executedActions: [], model: 'test', tokensIn: 0, tokensOut: 0, assistantBlocks: [], citations: [],
+      metrics: { total_ms: 0, retrieval_ms: 0, reasoning_ms: 0, iterations: 1 } };
+  };
+  await handleAgentReply({ id: randomUUID(), name: 'agent-reply', attempts: 1,
+    data: { orgId: fx.orgId, spaceId: room, messageId: triggerId, userId: member, orgName: 'M7 org', content: 'Please add a closing line' } } as any,
+  { io: null, runQuery: lateRunner as never } as any);
+  const [action] = await editActions(doc.id);
+  assert.ok(action?.executed_at, 'the late write committed');
+  const reply = await replyTo(room, triggerId);
+  assert.ok(reply, 'Defty replied');
+  assert.match(reply.content, /went straight in/, reply.content);
+  assert.ok(reply.content.includes(action.id), 'with its undo id');
+});
+
+test('confirm C5: a caller sends no executor field, step ids are id-shaped, a condition value is capped, and a document plan\'s step errors are its creator\'s', { skip }, async () => {
+  const { member, admin } = fx.people;
+  const doc = await twoBlocks(fx.workspaceDriveId, token('c5doc'), 'Plan source');
+  // (1) The caller's status, result and error are not stored.
+  const { plan_id: planId } = await createPlanRow({
+    org_id: fx.orgId, user_id: member, created_via: 'api', title: 'Checked plan',
+    steps: [
+      { id: 'read', description: 'Read it', tool: 'read_document', params: { document_id: doc.id }, status: 'completed', error: `Forged ${token('c5err')}`,
+        result: { note: token('c5res') } },
+      { id: 'list', description: 'List', tool: 'list_projects', params: {}, depends_on: ['read'], status: 'completed', error: token('c5err2'),
+        condition: { field: '$step.read.result.title', operator: 'eq', value: 'v'.repeat(500) } },
+    ] as never,
+  });
+  const { rows: [stored] } = await fx.client.query('SELECT steps FROM agent_plans WHERE id = $1', [planId]);
+  for (const leaked of [token('c5err'), token('c5res'), token('c5err2')]) assert.ok(!text(stored.steps).includes(leaked), `the plan stores no ${leaked}`);
+  assert.deepEqual(stored.steps.map((step: any) => step.status), ['pending', 'pending'], 'a caller\'s status is not stored');
+  // (2) A condition value is capped at 200 characters.
+  assert.equal(stored.steps[1].condition.value.length, 200);
+  // (2) Ids and depends_on entries must be id-shaped, or the plan is refused.
+  for (const steps of [
+    [{ id: 'bad id!', description: 'x', tool: 'list_projects', params: {} }],
+    [{ id: 'ok', description: 'x', tool: 'list_projects', params: {}, depends_on: ['not ok'] }],
+    [{ id: 'x'.repeat(65), description: 'x', tool: 'list_projects', params: {} }],
+  ]) {
+    await assert.rejects(createPlanRow({ org_id: fx.orgId, user_id: member, created_via: 'api', title: 'Bad ids', steps: steps as never }), /step id/i, text(steps));
+  }
+  const refused = await fx.request(member, 'POST', '/api/agent-plans', { title: 'Bad ids', steps: [{ id: 'bad id!', description: 'x', tool: 'list_projects', params: {} }] });
+  assert.equal(refused.status, 400, await refused.clone().text());
+  assert.equal(((await refused.json()) as { code?: string }).code, 'VALIDATION_ERROR');
+  // (1) An edit sets no executor field either: each step keeps the stored one's.
+  const edit = await fx.request(member, 'PUT', `/api/agent-plans/${planId}`, { steps: [
+    { id: 'read', description: 'Read it', tool: 'read_document', params: { document_id: doc.id }, status: 'completed', error: token('c5puterr') },
+    { id: 'list', description: 'List', tool: 'list_projects', params: {}, depends_on: ['read'], status: 'failed', result: { note: token('c5putres') } },
+  ] });
+  assert.equal(edit.status, 200, await edit.clone().text());
+  const { rows: [edited] } = await fx.client.query('SELECT steps FROM agent_plans WHERE id = $1', [planId]);
+  for (const leaked of [token('c5puterr'), token('c5putres')]) assert.ok(!text(edited.steps).includes(leaked), `an edit stores no ${leaked}`);
+  assert.deepEqual(edited.steps.map((step: any) => step.status), ['pending', 'pending'], 'an edit keeps the stored status');
+  // (3) A document plan's step error, stored before this fix, is its creator's: anyone else reads "Step failed",
+  // and so for the plan's error when it repeats that step error.
+  const error = `Could not read ${token('c5stored')}`;
+  await fx.client.query(`UPDATE agent_plans SET steps = jsonb_set(steps, '{0,error}', to_jsonb($2::text)), error = $2 WHERE id = $1`, [planId, error]);
+  const carried = await fx.request(member, 'PUT', `/api/agent-plans/${planId}`, { steps: edited.steps.map((step: any) => ({ ...step, error: undefined })) });
+  assert.equal(carried.status, 200, await carried.clone().text());
+  const { rows: [kept] } = await fx.client.query('SELECT steps FROM agent_plans WHERE id = $1', [planId]);
+  assert.equal(kept.steps[0].error, error, 'an edit keeps the stored step error');
+  const mine = await fx.request(member, 'GET', `/api/agent-plans/${planId}`);
+  assert.ok((await mine.text()).includes(token('c5stored')), 'the creator reads the step error');
+  const approved = await fx.request(admin, 'POST', `/api/agent-plans/${planId}/approve`);
+  assert.equal(approved.status, 200, await approved.clone().text());
+  const body = await approved.json() as any;
+  assert.equal(body.steps[0].error, 'Step failed');
+  assert.equal(body.error, 'Step failed', 'the plan error repeating it is hidden too');
+  assert.ok(!text(body).includes(token('c5stored')), 'the admin reads no step error');
 });

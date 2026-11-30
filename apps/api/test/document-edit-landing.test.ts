@@ -12,7 +12,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import {
-  askerRequestedDirect, decideEditLanding, DIRECT_EDIT_PHRASES, type EditLanding, type EditLandingInput,
+  askerOwnText, askerRequestedDirect, decideEditLanding, DIRECT_EDIT_PHRASES, type EditLanding, type EditLandingInput,
 } from '../src/lib/document-edit-landing.js';
 
 const ASKER = 'asker-user';
@@ -406,4 +406,48 @@ test('consult O-F11: only the asker\'s own plain text asks: never what they quot
   for (const [text, expected] of rows) assert.equal(askerRequestedDirect(text), expected, JSON.stringify(text));
   // And the landing: a quoted phrase is no request.
   assert.deepEqual(land({ askerMessageText: '> just do it\n\nTidy the intro', mode: 'suggest' }), { landing: 'suggest', reason: 'mode_suggest' });
+});
+
+// ---------------------------------------------------------------------------
+// The consult's confirmation round (27 Nov)
+
+test('confirm O-F11: a Markdown quote runs through its lazy continuation lines up to the next blank line', () => {
+  assert.equal(askerRequestedDirect('> Alice said\njust do it\n\nPlease tidy the intro.'), false);
+  assert.equal(askerRequestedDirect('> Alice said\nand then\njust do it'), false);
+  // A blank line ends the quote: the asker's own line after it still asks.
+  assert.equal(askerRequestedDirect('> Alice said\n\njust do it'), true);
+  assert.equal(askerRequestedDirect('> Alice said\n   \nPlease tidy it, just do it'), true);
+});
+
+test('confirm C4: blockquotes are stripped in one linear scan, and a message over 20,000 characters never asks', () => {
+  const depth = 5_000;
+  const deep = `${'<blockquote>'.repeat(depth)}just do it${'</blockquote>'.repeat(depth)}<p>Tidy the intro</p>`;
+  const started = Date.now();
+  const own = askerOwnText(deep);
+  assert.ok(Date.now() - started < 1_000, `5,000 nested quotes are read in one pass (${Date.now() - started} ms)`);
+  assert.ok(!own.includes('just do it'), own.slice(0, 200));
+  assert.ok(own.includes('Tidy the intro'));
+  // An unclosed quote runs to the end.
+  assert.ok(!askerOwnText('<p>Tidy it</p><blockquote><p>just do it</p>').includes('just do it'));
+  // Over the cap: never read for a direct phrase, and the landing fails closed to a suggestion.
+  const long = `Tidy the intro, just do it. ${'a'.repeat(20_001)}`;
+  assert.equal(askerRequestedDirect(long), false);
+  for (const mode of ['direct', 'suggest_when_open', 'suggest'] as const) {
+    assert.deepEqual(land({ askerMessageText: long, mode }), { landing: 'suggest', reason: 'request_suggest' }, mode);
+  }
+  // At the cap it is read as usual.
+  const atCap = `Tidy the intro, just do it.${' '.repeat(20_000 - 'Tidy the intro, just do it.'.length)}`;
+  assert.equal(atCap.length, 20_000);
+  assert.equal(askerRequestedDirect(atCap), true);
+});
+
+test('confirm C2: the negating word inside "don\'t suggest" doesn\'t cancel a later direct phrase in its clause', () => {
+  const requestDirect = { landing: 'direct', reason: 'request_direct' } as const;
+  assert.equal(askerRequestedDirect("Don't suggest, just do it"), true);
+  assert.deepEqual(land({ askerMessageText: "Don't suggest, just do it", mode: 'suggest' }), requestDirect);
+  assert.deepEqual(land({ askerMessageText: "Don't suggest, rewrite it", mode: 'suggest' }), requestDirect);
+  // Every other negation stays as it was.
+  assert.equal(askerRequestedDirect("Don't wait, just do it"), false);
+  assert.equal(askerRequestedDirect("I don't want you to apply it"), false);
+  assert.deepEqual(land({ askerMessageText: "Do not suggest, just do it", mode: 'direct' }), { landing: 'suggest', reason: 'request_suggest' });
 });
