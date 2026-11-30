@@ -109,8 +109,13 @@ function docJson(phrase: string) {
 
 const token = (label: string) => `m3${label}${run}`;
 
-/** A chat of the workspace with these members (Defty is added where a test needs it). */
-async function insertChat(name: string, members: string[], type: 'public' | 'private' = 'public'): Promise<string> {
+/**
+ * A chat of the workspace with these members (Defty is added where a test needs it).
+ * Private by default: these tests are about a chat's members. Since the #629
+ * merge a public room is also read by every workspace member and every active
+ * agent (lib/defty-audience.ts); defty-shared-documents-db covers that.
+ */
+async function insertChat(name: string, members: string[], type: 'public' | 'private' = 'private'): Promise<string> {
   const id = randomUUID();
   await fx.client.query('INSERT INTO spaces (id, org_id, name, type, created_by) VALUES ($1, $2, $3, $4, $5)',
     [id, fx.orgId, name, type, fx.people.owner]);
@@ -383,7 +388,9 @@ test('list_drive in a shared room hides drives some members can\'t see', { skip 
   // The guest gets nothing through the open Workspace drive.
   assert.deepEqual(byId.get(fx.workspaceDriveId), { id: fx.workspaceDriveId, withheld: true });
   assert.ok(!text(inRoom).includes(privateName), 'a withheld drive carries no name');
-  assert.deepEqual(inRoom.withheld?.filter((ref: any) => ref.id === memberOnly), [{ type: 'drive', id: memberOnly }]);
+  // #629 merge: `withheld` is the left-out flag; the list is `withheldDocuments`.
+  assert.equal(inRoom.withheld, true);
+  assert.deepEqual(inRoom.withheldDocuments?.filter((ref: any) => ref.id === memberOnly), [{ type: 'drive', id: memberOnly }]);
 
   const listing = await executeToolCall('list_drive', { drive_id: memberOnly }, fx.orgId, member, room);
   assert.deepEqual(listing.result, { id: memberOnly, withheld: true });

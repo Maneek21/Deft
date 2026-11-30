@@ -187,8 +187,13 @@ async function postMessage(spaceId: string, userId: string, content: string): Pr
   return id;
 }
 
-/** A chat of the workspace with these members. */
-async function insertChat(members: string[], type: 'public' | 'private' = 'public'): Promise<string> {
+/**
+ * A chat of the workspace with these members. Private by default: these tests
+ * are about a chat's members. Since the #629 merge a public room is also read
+ * by every workspace member and every active agent (lib/defty-audience.ts);
+ * defty-shared-documents-db covers that.
+ */
+async function insertChat(members: string[], type: 'public' | 'private' = 'private'): Promise<string> {
   const id = randomUUID();
   await fx.client.query('INSERT INTO spaces (id, org_id, name, type, created_by) VALUES ($1, $2, $3, $4, $5)',
     [id, fx.orgId, `m7-room-${id.slice(0, 6)}`, type, fx.people.owner]);
@@ -549,8 +554,9 @@ test('carry-forward M6: edit_document is a registered quick-tier action and the 
   }), /Document edits are made from chat, not as plan steps/);
 });
 
-test('carry-forward M3: in a shared chat, an edit reply about a document not everyone there can open is withheld, and the asker is told privately', { skip }, async () => {
+test('carry-forward M3, since the #629 merge: in a shared chat, an edit of a document not everyone there can open is refused and leaves nothing', { skip }, async () => {
   const { member, member2, guest } = fx.people;
+  // Replies that name a document are still held to the room (an edit's, a created document's).
   assert.equal(AUDIENCE_HELD_TOOLS.has('edit_document'), true);
   assert.equal(AUDIENCE_HELD_TOOLS.has('create_document'), true);
   await setTrust('standard');
@@ -562,18 +568,19 @@ test('carry-forward M3: in a shared chat, an edit reply about a document not eve
   const call = { ...edit(doc, `${token('held')}-b`, 'Beta, tidied'), id: `toolu_m7_held_${run}` };
   const { triggerId, results } = await askDefty({ asker: member, spaceId: room, content: 'Tidy my draft, just do it', turns: [[call]] });
 
+  // #629 merge (M-R4): the edit runs in a shared chat only on a document every reader can open.
   const reply = results.get(call.id);
-  assert.ok(reply && !reply.isError);
-  const [action] = await editActions(doc);
-  // The edit is the asker's to make; the room sees only where it landed.
-  assert.deepEqual(reply.content, { document_id: doc, landing: 'direct', reason: 'request_direct', undo: { action_id: action.id }, withheld: true });
+  assert.equal(reply?.isError, true);
+  assert.deepEqual(reply?.content, {
+    error: 'Other people can read this conversation, and this lookup could show things not all of them can see. Ask me in a direct message.',
+    code: 'SHARED_CONVERSATION_READ_UNAVAILABLE',
+  });
+  assert.deepEqual(await editActions(doc), [], 'no action row');
+  assert.deepEqual(await suggestionsOf(doc), [], 'no suggestion');
   assert.ok(!text(providerCalls).includes(title), 'the model never had the title');
   const [message] = (await deftyMessages(room)).filter((m) => m.metadata?.reply_to_message_id === triggerId);
   assert.ok(message && !text(message).includes(title), 'the room reply names nothing');
-  const { rows: jobs } = await fx.client.query(`SELECT data FROM job_queue WHERE org_id = $1 AND name = 'defty-document-notice'
-    AND data->>'replyKey' = $2`, [fx.orgId, `${room}:${triggerId}`]);
-  assert.equal(jobs.length, 1, 'the asker\'s notice is queued');
-  assert.deepEqual(jobs[0].data.withheld, [{ type: 'document', id: doc }]);
+  assert.equal(message.metadata.pending_actions, undefined, 'no card');
 });
 
 test('carry-forward M5: a document containing "just do it" doesn\'t make an edit direct through M7\'s wiring', { skip }, async () => {
