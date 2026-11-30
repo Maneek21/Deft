@@ -60,7 +60,7 @@ import { applyOpsToJson, type DocumentEditOp } from './document-edit.js';
 import {
   agentEditModeFor, decideEditLanding, otherHumansOpen, type EditLanding, type EditLandingInput,
 } from './document-edit-landing.js';
-import { DIRECT_EDIT_CANCELLED, DIRECT_EDIT_SUGGESTED, DOCUMENT_EDIT_ACTION } from './document-suggestions.js';
+import { DIRECT_EDIT_CANCELLED, DIRECT_EDIT_NOT_OWNED, DIRECT_EDIT_SUGGESTED, DOCUMENT_EDIT_ACTION, suggestOwnedDirectEdit } from './document-suggestions.js';
 import { createDocumentInTx, DocumentRefusal } from './documents.js';
 import { deftyUserId } from './legacy-notes.js';
 import { linkToolImagesInTx, ToolImageChanged, toolImages } from './note-tool-images.js';
@@ -378,15 +378,18 @@ export function documentEditRequestKey(orgId: string, messageId: string | null |
 }
 
 type PriorEdit = {
-  id: string; approval_status: string; executed_at: Date | null; error: string | null; params: unknown; approved_by_user_id: string | null;
+  id: string; approval_status: string; executed_at: Date | null; error: string | null; params: unknown; result: unknown; approved_by_user_id: string | null;
+};
+
+/** The fields a claim and a prior edit are read with. */
+const PRIOR_EDIT_FIELDS = {
+  id: agentActions.id, approval_status: agentActions.approval_status, executed_at: agentActions.executed_at,
+  error: agentActions.error, params: agentActions.params, result: agentActions.result, approved_by_user_id: agentActions.approved_by_user_id,
 };
 
 /** The chat exception's own action for this request (source document_edit_exception, consult O-F6), if there is one. */
 async function priorDocumentEdit(orgId: string, agentEmployeeId: string | null, key: string, reader: Pick<typeof db, 'select'> = db): Promise<PriorEdit | null> {
-  const [row] = await reader.select({
-    id: agentActions.id, approval_status: agentActions.approval_status, executed_at: agentActions.executed_at,
-    error: agentActions.error, params: agentActions.params, approved_by_user_id: agentActions.approved_by_user_id,
-  }).from(agentActions).where(and(
+  const [row] = await reader.select(PRIOR_EDIT_FIELDS).from(agentActions).where(and(
     eq(agentActions.org_id, orgId),
     agentEmployeeId ? eq(agentActions.agent_employee_id, agentEmployeeId) : isNull(agentActions.agent_employee_id),
     eq(agentActions.runtime_request_key, key),
@@ -426,11 +429,13 @@ type DirectResult = { actionId: string; success: boolean; result?: unknown; erro
  * message, the document and the operations: consult O-F5, O-F8), the chat
  * exception's own action for this request is reused (fix round 1, I5: its
  * outcome answered again after the asker's access is checked, or an edit
- * that never finished written again through the same checks; one a person
- * approved is never touched, consult O-F6); otherwise the edit is decided,
- * and a direct one written through `executeDirect` with its landing decided
- * again inside the write (I4). The executors are passed in
- * (lib/agent-actions.ts imports this module).
+ * that never finished taken over and written again through the same checks;
+ * one a person approved is never touched, consult O-F6), or made as this
+ * call's claim; then the edit is decided, and a direct one written under the
+ * claim with its landing decided again inside the write (I4), only while
+ * this call still owns it (consult confirm 2, S-F3). With no request key, a
+ * direct edit is a new action through `executeDirect`. The executors are
+ * passed in (lib/agent-actions.ts imports this module).
  */
 export async function runDocumentEditCall(i: {
   orgId: string; askerId: string; agentEmployeeId?: string; background: boolean; input: unknown; askerMessageText: string | null;
@@ -457,25 +462,50 @@ export async function runDocumentEditCall(i: {
 
 const cancelledEdit = (): DocumentEditOutcome => ({ reply: { ...EDIT_CANCELLED }, failed: true, executed: { actionId: null, success: false } });
 
-/** What the claim found: the request's action from before, or the one this call just made (the claim). */
-type EditRequestClaim = { prior: PriorEdit | null; claimed: PriorEdit | null };
+/**
+ * What the claim found: an action of this request that is answered, or that
+ * a person approved (`prior`, replayed); or the claim this call owns now
+ * (`owned`: one it just made, or, `reused`, one an earlier call of the same
+ * request left unfinished and this call took over).
+ */
+type EditRequestClaim = { prior: PriorEdit | null; owned: PriorEdit | null; reused: boolean };
+
+/** An unfinished claim another call of the same request may take over: approved, unexecuted, and approved by no person (consult O-F6). */
+const takeable = (prior: PriorEdit): boolean => prior.approval_status === 'approved' && prior.executed_at === null && prior.approved_by_user_id === null;
+
+/** The claim while `toolUseId` owns it: the chat exception's, approved, unexecuted, approved by no person (consult confirm 2, S-F3). */
+const ownedClaim = (orgId: string, actionId: string, toolUseId: string) => and(
+  eq(agentActions.id, actionId), eq(agentActions.org_id, orgId), eq(agentActions.approval_status, 'approved'), isNull(agentActions.executed_at),
+  isNull(agentActions.approved_by_user_id), eq(agentActions.source, DOCUMENT_EDIT_EXCEPTION_SOURCE), eq(agentActions.tool_use_id, toolUseId),
+);
 
 /**
  * One request at a time per key (consult O-F8, confirm C1): a short
  * transaction on the ordinary pool, holding pg_advisory_xact_lock on the key
  * only around the check for this request's action and the insert of one.
  * The action row is the claim: it commits here, and the decision and the
- * write run after, with no transaction held. A second caller with the same
- * key finds it and reuses it (an edit that went in is answered again; one
- * still being written is written again under the same action, which the
- * writer's already-applied check makes one write).
+ * write run after, with no transaction held. The claim is owned (consult
+ * confirm 2, S-F3): its `tool_use_id` names the call that owns it, and each
+ * delivery of a request has its own (consult O-F5). A later call of the same
+ * request takes an unfinished claim over by writing its own id there; from
+ * then on the earlier call's write, suggestion and stamps find the claim
+ * isn't theirs and do nothing. An answered action is replayed.
  */
 async function claimEditRequest(i: Parameters<typeof runDocumentEditCall>[0], key: string): Promise<EditRequestClaim> {
   const call = parseEditDocumentInput(i.input)!;
   return db.transaction(async (tx) => {
     await tx.execute(sql`SELECT pg_advisory_xact_lock(hashtextextended(${`agent-document-edit:${key}`}, 0))`);
     const prior = await priorDocumentEdit(i.orgId, null, key, tx);
-    if (prior) return { prior, claimed: null };
+    if (prior && takeable(prior)) {
+      // Waits for a write of the earlier owner that holds the row, then takes the claim if it is still unfinished.
+      const [owned] = await tx.update(agentActions).set({ tool_use_id: i.toolUseId, updated_at: new Date() })
+        .where(and(eq(agentActions.id, prior.id), eq(agentActions.org_id, i.orgId), eq(agentActions.approval_status, 'approved'),
+          isNull(agentActions.executed_at), isNull(agentActions.approved_by_user_id), eq(agentActions.source, DOCUMENT_EDIT_EXCEPTION_SOURCE)))
+        .returning(PRIOR_EDIT_FIELDS);
+      if (owned) return { prior: null, owned, reused: true };
+      return { prior: (await priorDocumentEdit(i.orgId, null, key, tx)) ?? prior, owned: null, reused: false };
+    }
+    if (prior) return { prior, owned: null, reused: false };
     const [claimed] = await tx.insert(agentActions).values({
       org_id: i.orgId,
       user_id: i.askerId,
@@ -489,22 +519,40 @@ async function claimEditRequest(i: Parameters<typeof runDocumentEditCall>[0], ke
       ...(i.sourceMessageId ? { message_id: i.sourceMessageId } : {}),
       tool_use_id: i.toolUseId,
       runtime_request_key: key,
-    }).returning({
-      id: agentActions.id, approval_status: agentActions.approval_status, executed_at: agentActions.executed_at,
-      error: agentActions.error, params: agentActions.params, approved_by_user_id: agentActions.approved_by_user_id,
-    });
-    return { prior: null, claimed: claimed! };
+    }).returning(PRIOR_EDIT_FIELDS);
+    return { prior: null, owned: claimed!, reused: false };
   });
 }
 
-/** Removes this call's claim when nothing was proposed or written (a refusal, a request that ended, a suggestion persisted with the reply). */
-async function dropClaim(orgId: string, claim: PriorEdit | null): Promise<void> {
+/**
+ * A request that ended gives its claim up (consult confirm 2, S-F3): its
+ * owner mark cleared, the claim left approved and unwritten for a retry of
+ * the same request; only while this call still owns it. Never deleted.
+ */
+async function releaseClaim(i: Parameters<typeof runDocumentEditCall>[0], claim: PriorEdit | null): Promise<void> {
   if (!claim) return;
-  await db.delete(agentActions).where(and(
-    eq(agentActions.id, claim.id), eq(agentActions.org_id, orgId), eq(agentActions.approval_status, 'approved'),
-    isNull(agentActions.executed_at), isNull(agentActions.approved_by_user_id), eq(agentActions.source, DOCUMENT_EDIT_EXCEPTION_SOURCE),
-  ));
+  await db.update(agentActions).set({ tool_use_id: null, updated_at: new Date() }).where(ownedClaim(i.orgId, claim.id, i.toolUseId));
 }
+
+/**
+ * A refusal settles this call's claim with it (consult confirm 2, S-F3):
+ * executed, the refusal's copy as its error and the model's reply as its
+ * result (no document text: a code, block ids and fixed copy), so a retry of
+ * the same request replays it. Only while this call still owns the claim.
+ */
+async function settleRefusedClaim(i: Parameters<typeof runDocumentEditCall>[0], claim: PriorEdit | null, reply: Record<string, unknown>): Promise<void> {
+  if (!claim) return;
+  await db.update(agentActions).set({
+    executed_at: new Date(), error: (typeof reply.error === 'string' ? reply.error : 'The edit was refused').slice(0, 2_000),
+    result: { landing: 'refuse', reply }, updated_at: new Date(),
+  }).where(ownedClaim(i.orgId, claim.id, i.toolUseId));
+}
+
+/** What a call that lost its claim to a later call of the same request answers: nothing was written (consult confirm 2, S-F3). */
+const takenOverEdit = (): DocumentEditOutcome => ({
+  reply: { error: 'A newer request for this message is making this edit, so nothing was written here', code: 'EDIT_TAKEN_OVER' },
+  failed: true, executed: { actionId: null, success: false },
+});
 
 /**
  * What an action this request made already did (fix round 2, I5), whatever
@@ -561,39 +609,34 @@ async function settleAppliedPriorEdit(
 }
 
 async function decideAndRunEdit(i: Parameters<typeof runDocumentEditCall>[0], key: string | null, found: EditRequestClaim | null): Promise<DocumentEditOutcome> {
-  const claimed = found?.claimed ?? null;
-  if (i.abortSignal?.aborted) { await dropClaim(i.orgId, claimed); return cancelledEdit(); }
-  const prior = found?.prior ?? null;
-  // Consult O-F6: an action a person approved (its suggestion, accepted and
-  // being applied, or applied) is theirs: never settled, set back or told as
-  // a direct edit here.
-  if (prior && prior.approved_by_user_id !== null) return replayPriorEdit(i, prior);
-  if (prior && prior.approval_status === 'approved' && prior.executed_at === null) {
+  // Consult confirm 2 (S-F3): the claim this call owns (made now, or taken
+  // over from an earlier call of the same request), never deleted: a request
+  // that ends gives it up, a refusal settles it, a suggestion becomes it.
+  const own = found?.owned ?? null;
+  if (i.abortSignal?.aborted) { await releaseClaim(i, own); return cancelledEdit(); }
+  // A request already answered, or an action a person approved (its
+  // suggestion, accepted and being applied, or applied: consult O-F6): its
+  // outcome, never a second edit.
+  if (found?.prior) return replayPriorEdit(i, found.prior);
+  if (own && found?.reused) {
     // Fix round 2 (I5): an action this request made that already wrote (or
     // queued) its edit is answered and settled from that, before anything is
     // previewed or decided again: no second preview, landing or suggestion.
-    const applied = await priorEditApplied(i.orgId, prior.id);
-    if (applied) return replayPriorEdit(i, await settleAppliedPriorEdit(i, key!, prior, applied));
+    const applied = await priorEditApplied(i.orgId, own.id);
+    if (applied) return replayPriorEdit(i, await settleAppliedPriorEdit(i, key!, own, applied));
   }
-  // A request already answered: its outcome, never a second edit.
-  if (prior && !(prior.approval_status === 'approved' && prior.executed_at === null)) return replayPriorEdit(i, prior);
 
   const decision = await decideDocumentEdit({
     orgId: i.orgId, askerId: i.askerId, agentEmployeeId: i.agentEmployeeId, background: false, input: i.input, askerMessageText: i.askerMessageText,
   });
-  // Confirm C1: a refusal, or a request that has ended, leaves this call's claim behind as nothing at all.
-  if (decision.kind === 'refuse') { await dropClaim(i.orgId, claimed); return { reply: decision.reply, failed: true, executed: { actionId: null, success: false } }; }
-  if (i.abortSignal?.aborted) { await dropClaim(i.orgId, claimed); return cancelledEdit(); }
+  // Confirm 2 (S-F3): a refusal settles the claim with it, for a retry to replay.
+  if (decision.kind === 'refuse') { await settleRefusedClaim(i, own, decision.reply); return { reply: decision.reply, failed: true, executed: { actionId: null, success: false } }; }
+  if (i.abortSignal?.aborted) { await releaseClaim(i, own); return cancelledEdit(); }
   const queue = (landing: Exclude<ChatEditLanding, { landing: 'refuse' }>, existingActionId?: string): DocumentEditOutcome => ({
     reply: documentEditReply({ ...decision, kind: 'suggest', landing }),
     failed: false,
     pending: { params: { ...decision.actionParams, ops: decision.call.ops }, ...(existingActionId ? { existingActionId } : {}) },
   });
-  // An unapplied action this request made is never left behind for a new one:
-  // the write below decides again and, landing as a suggestion, makes that
-  // action the suggestion (fix round 2, I5).
-  // A suggestion decided now is made with the reply, as before (confirm C1: the claim gives way to it).
-  if (decision.kind === 'suggest' && !prior) { await dropClaim(i.orgId, claimed); return queue(decision.landing); }
 
   // Consult O-F2: inside the write too, a request that has ended writes nothing.
   const recheck = async (tx: Tx): Promise<ChatEditLanding | { landing: 'refuse'; reason: 'cancelled' }> => (i.abortSignal?.aborted
@@ -602,15 +645,27 @@ async function decideAndRunEdit(i: Parameters<typeof runDocumentEditCall>[0], ke
       orgId: i.orgId, askerId: i.askerId, agentEmployeeId: i.agentEmployeeId, documentId: decision.call.documentId, params: i.input,
       requestOverride: requestOverrideOf(decision.call.mode), askerMessageText: i.askerMessageText,
     }));
-  const documentEdit = { ops: decision.call.ops, recheck };
+  // Confirm 2 (S-F3): the writer goes on only while this call owns its action.
+  const documentEdit = { ops: decision.call.ops, recheck, owner: i.toolUseId };
+  if (decision.kind === 'suggest') {
+    // With no request key, the suggestion is made with the reply, as before.
+    if (!own) return queue(decision.landing);
+    // Confirm 2 (S-F3): the claim becomes the suggestion (its action, pending), never a second action.
+    const suggested = await suggestOwnedDirectEdit(i.orgId, own.id, documentEdit, decision.landing);
+    if (!suggested.success && suggested.error === DIRECT_EDIT_SUGGESTED) return queue(decision.landing, own.id);
+    if (!suggested.success && suggested.error === DIRECT_EDIT_NOT_OWNED) return takenOverEdit();
+    return {
+      reply: { error: suggested.success ? 'The edit could not be queued' : suggested.error, code: 'EDIT_FAILED' },
+      failed: true, executed: { actionId: own.id, success: false },
+    };
+  }
   if (beforeDirectWriteHookForTest) await beforeDirectWriteHookForTest(decision.call.documentId);
-  // This call's claim, or an edit this request started that never finished,
-  // is written under its action (the writer's already-applied check makes a
-  // second write of it none), with its direct-action receipt as
-  // executeActionDirect gives one; with no request key, a new action.
-  const target = claimed ?? prior;
-  const direct: DirectResult = target
-    ? await writeUnderAction(i, target.id, decision.actionParams, documentEdit)
+  // This call's claim is written under its action (the writer's
+  // already-applied check makes a second write of it none), with its
+  // direct-action receipt as executeActionDirect gives one; with no request
+  // key, a new action.
+  const direct: DirectResult = own
+    ? await writeUnderAction(i, own.id, decision.actionParams, documentEdit)
     : await i.executeDirect(DOCUMENT_EDIT_ACTION, decision.actionParams, i.orgId, i.askerId, i.conversationId, 'quick', {
       agentEmployeeId: i.agentEmployeeId,
       source: 'document_edit_exception',
@@ -629,6 +684,7 @@ async function decideAndRunEdit(i: Parameters<typeof runDocumentEditCall>[0], ke
     const written = decision.kind === 'direct' ? decision : { ...decision, kind: 'direct' as const, landing: { landing: 'direct', reason: 'mode_direct' } as const };
     return { reply: documentEditReply(written, direct.actionId), failed: false, executed: { actionId: direct.actionId, success: true } };
   }
+  if (direct.error === DIRECT_EDIT_NOT_OWNED) return takenOverEdit();
   if (direct.error === DIRECT_EDIT_CANCELLED) return { reply: { ...EDIT_CANCELLED }, failed: true, executed: { actionId: direct.actionId, success: false } };
   if (direct.error === DIRECT_EDIT_SUGGESTED) {
     // Decided again inside the write: no longer direct, so the same action now waits as a suggestion.
@@ -648,6 +704,8 @@ async function writeUnderAction(
 ): Promise<DirectResult> {
   const outcome = await i.executeExisting(actionId, DOCUMENT_EDIT_ACTION, params, i.orgId, i.askerId,
     { ...(i.agentEmployeeId ? { agentEmployeeId: i.agentEmployeeId } : {}), documentEdit } as never);
+  // Confirm 2 (S-F3): no receipt for an edit not made here: the claim was taken over, or given up for a retry.
+  if (outcome.error === DIRECT_EDIT_NOT_OWNED || outcome.error === DIRECT_EDIT_CANCELLED) return { actionId, ...outcome };
   const { recordDirectActionReceipt } = await import('./direct-action-receipt.js');
   await recordDirectActionReceipt({ actionId, orgId: i.orgId, userId: i.askerId, action: DOCUMENT_EDIT_ACTION, agentEmployeeId: i.agentEmployeeId ?? null, outcome });
   return { actionId, ...outcome };
@@ -668,6 +726,11 @@ async function replayPriorEdit(i: Parameters<typeof runDocumentEditCall>[0], pri
   const named = { document_id: params.document_id, title: doc.title, url: `/d/${params.document_id}` };
   // Consult O-F6: a suggestion the person accepted is theirs, never told as a direct edit.
   if (prior.approved_by_user_id !== null) return { reply: { ...named, landing: 'suggest', reason: 'already_suggested' }, failed: false };
+  // Confirm 2 (S-F3): a claim settled with its refusal is that refusal again.
+  const refused = isRecord(prior.result) && prior.result.landing === 'refuse' && isRecord(prior.result.reply) ? prior.result.reply : null;
+  if (prior.approval_status === 'approved' && prior.executed_at !== null && refused) {
+    return { reply: refused, failed: true, executed: { actionId: null, success: false } };
+  }
   if (prior.approval_status === 'approved' && !prior.error) {
     return { reply: { ...named, landing: 'direct', reason: 'already_applied', undo: { action_id: prior.id } }, failed: false,
       executed: { actionId: prior.id, success: true } };

@@ -330,6 +330,22 @@ const CONDITION_VALUE_MAX_CHARS = 200;
 /** What anyone but its creator reads for a document-touching plan's step error (consult confirm C5). */
 export const NEUTRAL_STEP_ERROR = 'Step failed';
 
+/**
+ * A step's context entry as anyone but a document plan's creator reads it
+ * (consult confirm 2, N2): its `error` and its result's `error` read "Step
+ * failed", and `recovery` (the model's account of the failure) is dropped
+ * from both. Everything else is kept.
+ */
+function neutralContextEntry(entry: Record<string, unknown>): Record<string, unknown> {
+  const neutral = (record: Record<string, unknown>): Record<string, unknown> => {
+    const rest: Record<string, unknown> = { ...record };
+    delete rest.recovery;
+    return typeof rest.error === 'string' ? { ...rest, error: NEUTRAL_STEP_ERROR } : rest;
+  };
+  const out = neutral(entry);
+  return isPlainRecord(out.result) ? { ...out, result: neutral(out.result) } : out;
+}
+
 /** True when every step is an object whose id, and each id it depends on, is id-shaped (consult confirm C5). */
 function planStepIdsWellFormed(steps: unknown[]): boolean {
   return steps.every((step) => isPlainRecord(step)
@@ -537,6 +553,14 @@ export function planWithDocumentReferences<T extends { steps: unknown; context?:
       ...(completed ? { content_omitted: true } : {}),
     };
   });
+  // Consult confirm 2 (N2): each step's context entry too, whatever its step's tool:
+  // its errors read "Step failed" and its recovery text is dropped.
+  if (neutral && isPlainRecord(context)) {
+    for (const raw of plan.steps) {
+      if (!isPlainRecord(raw) || typeof raw.id !== 'string' || !isPlainRecord(context[raw.id])) continue;
+      context[raw.id] = neutralContextEntry(context[raw.id] as Record<string, unknown>);
+    }
+  }
   // Consult confirm C5: a plan error that repeats a step's error is that step's error.
   const stepErrors = new Set(plan.steps.map((raw: unknown) => (isPlainRecord(raw) && typeof raw.error === 'string' ? raw.error : null)));
   const copiesStepError = typeof plan.error === 'string' && stepErrors.has(plan.error);

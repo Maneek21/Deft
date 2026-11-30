@@ -256,15 +256,24 @@ export const MAX_ASKER_MESSAGE_CHARS = 20_000;
 /** The direct phrase whose own negating word asks for a direct edit ("don't suggest"). */
 const NEGATED_DIRECT_PHRASE = wholePhrase("don't suggest");
 
+/** True when `index` starts a clause of `text`: only spaces after its start, a clause end or a comma (confirm 2, N1). */
+function startsClause(text: string, index: number): boolean {
+  let k = index - 1;
+  while (k >= 0 && text[k] === ' ') k -= 1;
+  return k < 0 || '.!?;\n,'.includes(text[k]!);
+}
+
 /**
  * Each DIRECT_EDIT_PHRASES match in normalized `text`, and whether a negating
- * word cancels it (consult O-F1). The negating word inside a matched "don't
- * suggest" never cancels a later phrase in its clause (confirm C2): "Don't
- * suggest, just do it" asks for a direct edit, like "Don't suggest, rewrite it".
+ * word cancels it (consult O-F1). The negating word inside a "don't suggest"
+ * that starts its clause never cancels a later phrase in that clause
+ * (confirm C2): "Don't suggest, just do it" asks for a direct edit, like
+ * "Don't suggest, rewrite it". Anywhere else it does (confirm 2, N1): "I
+ * don't suggest you apply it" asks for none.
  */
 function directPhraseMatches(text: string): Array<{ negated: boolean }> {
-  // "don't suggest" blanked out, same length, for the clause test only.
-  const masked = text.replace(NEGATED_DIRECT_PHRASE, (match) => ' '.repeat(match.length));
+  // A clause-starting "don't suggest" blanked out, same length, for the clause test only.
+  const masked = text.replace(NEGATED_DIRECT_PHRASE, (match: string, offset: number) => (startsClause(text, offset) ? ' '.repeat(match.length) : match));
   const found: Array<{ negated: boolean }> = [];
   for (const phrase of DIRECT_EDIT_PHRASES) {
     for (const match of text.matchAll(wholePhrase(phrase))) {
