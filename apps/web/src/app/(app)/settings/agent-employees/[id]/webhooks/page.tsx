@@ -2,8 +2,8 @@
  * UX sweep — webhook management page.
  *
  * Backend shipped in Block 3.3 but had no UI; this page lets users
- * list / create / revoke agent webhooks, shown the raw secret exactly
- * once at creation time (the API only stores a hash).
+ * list / create / revoke agent webhooks, shown the HMAC signing key exactly
+ * once at creation time.
  */
 'use client';
 import { useState, useEffect, useCallback } from 'react';
@@ -32,7 +32,7 @@ export default function WebhooksPage() {
   const [err, setErr] = useState<string | null>(null);
   const [newLabel, setNewLabel] = useState('');
   const [creating, setCreating] = useState(false);
-  const [createdSecret, setCreatedSecret] = useState<{ secret: string; slug: string; post_url: string } | null>(null);
+  const [createdSecret, setCreatedSecret] = useState<{ hmacKey: string; slug: string; post_url: string } | null>(null);
   const [copyHint, setCopyHint] = useState<string | null>(null);
   const [forbidden, setForbidden] = useState(false);
   // An agent that is or was an owner or admin: only the owner adds or revokes its webhooks.
@@ -77,7 +77,7 @@ export default function WebhooksPage() {
         throw new Error(body.error ?? `HTTP ${res.status}`);
       }
       const body = await res.json();
-      setCreatedSecret({ secret: body.secret, slug: body.webhook.slug, post_url: body.post_url });
+      setCreatedSecret({ hmacKey: body.hmac_key, slug: body.webhook.slug, post_url: body.post_url });
       setNewLabel('');
       load();
     } catch (e) {
@@ -124,9 +124,10 @@ export default function WebhooksPage() {
           <Webhook className="size-5" /> Webhooks
         </h1>
         <p className="text-sm text-muted-foreground">
-          Expose this agent to external systems. POSTing JSON to the webhook URL with the secret as
-          <code className="mx-1">Authorization: Bearer &lt;secret&gt;</code>
+          Expose this agent to external systems. POSTing JSON to the webhook URL, signed with the HMAC key as
+          <code className="mx-1">x-deft-webhook-signature: sha256=&lt;HMAC-SHA256 of the body&gt;</code>,
           fires the agent&apos;s <code>trigger_kind=&quot;webhook&quot;</code> playbook over the payload.
+          Requests without a valid signature are refused.
         </p>
       </div>
 
@@ -148,13 +149,13 @@ export default function WebhooksPage() {
         <div className="mb-4 rounded border border-amber-500/40 bg-amber-500/10 p-4">
           <div className="flex items-center gap-2 text-sm font-medium">
             <AlertCircle className="size-4 text-amber-500" />
-            Save this secret now — it won&apos;t be shown again.
+            Save this HMAC key now — it won&apos;t be shown again.
           </div>
           <div className="mt-2 space-y-2 text-xs">
             <KV label="Slug" value={createdSecret.slug} onCopy={() => copy('slug', createdSecret.slug)} />
             <KV label="POST URL" value={`${typeof window !== 'undefined' ? window.location.origin : ''}${createdSecret.post_url}`}
               onCopy={() => copy('URL', `${window.location.origin}${createdSecret.post_url}`)} />
-            <KV label="Secret" value={createdSecret.secret} onCopy={() => copy('secret', createdSecret.secret)} mono />
+            <KV label="HMAC key" value={createdSecret.hmacKey} onCopy={() => copy('HMAC key', createdSecret.hmacKey)} mono />
           </div>
           <button
             type="button"
