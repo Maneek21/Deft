@@ -66,6 +66,8 @@ const suggestionPath = (documentId: string, suggestionId: string) =>
 
 /** What the review says when the document moved on since it was read (409 REVISION_CHANGED); it is read again. */
 export const REVISION_CHANGED_NOTICE = 'The document changed since you opened this review, so the changes were loaded again. Check them and accept again.';
+/** What the review says when the document moved on and reading it again failed: nothing old is shown as current. */
+export const REVISION_REFRESH_FAILED_NOTICE = 'The document changed since you opened this review, and the changes couldn’t be loaded again. Try again.';
 
 const OFFLINE = 'Could not reach the server. Check your connection and try again.';
 
@@ -118,7 +120,8 @@ export async function applySuggestionBlocks(client: Poster, i: { documentId: str
  * why and the review stays as it is.
  */
 export async function handleApplyOutcome(outcome: ApplyOutcome, totalBlocks: number, then: {
-  reload: () => Promise<unknown>; settled: (message: string) => void; say: (message: string) => void;
+  /** Reads the review again; true once the new revision is shown, false when it couldn't be read (fix round 1, I5). */
+  reload: () => Promise<boolean>; settled: (message: string) => void; say: (message: string) => void;
 }): Promise<void> {
   if (outcome.kind === 'applied') {
     then.settled(outcome.status === 'accepted'
@@ -126,7 +129,10 @@ export async function handleApplyOutcome(outcome: ApplyOutcome, totalBlocks: num
       : `Accepted ${outcome.appliedBlockIds.length} of ${totalBlocks} changes.`);
     return;
   }
-  if (outcome.kind === 'changed') await then.reload();
+  if (outcome.kind === 'changed') {
+    then.say((await then.reload()) ? outcome.message : REVISION_REFRESH_FAILED_NOTICE);
+    return;
+  }
   then.say(outcome.message);
 }
 

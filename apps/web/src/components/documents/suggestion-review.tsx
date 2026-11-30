@@ -13,13 +13,14 @@
 // document has moved on (409 REVISION_CHANGED) the review is read again and
 // the person is told (carry-forward 2).
 
-import { useState } from 'react';
-import useSWR from 'swr';
+import { useEffect, useState } from 'react';
+import useSWR, { useSWRConfig } from 'swr';
 import { X } from 'lucide-react';
 import { api } from '@/lib/api';
 import { HttpError } from '@/lib/drive-actions';
 import {
-  applySuggestionBlocks, handleApplyOutcome, rejectSuggestionReview, reviewModel, type SuggestionReview,
+  applySuggestionBlocks, handleApplyOutcome, rejectSuggestionReview, reviewModel, REVISION_CHANGED_NOTICE, REVISION_REFRESH_FAILED_NOTICE,
+  type SuggestionReview,
 } from '@/lib/suggestion-review';
 import { BlockChange } from './document-edit-preview';
 import { documentSuggestionKey, fetchScopedJson, type SessionScope } from './document-keys';
@@ -33,6 +34,9 @@ const SETTLED: Record<string, string> = {
   expired: 'This suggestion expired without review.',
   cancelled: 'This suggestion was cancelled.',
 };
+
+/** A refusal from the review route: the person can't review it (403) or it isn't there for them (404). */
+export const isReviewRefusal = (error: unknown): error is HttpError => error instanceof HttpError && (error.status === 403 || error.status === 404);
 
 function refusalText(error: unknown): string {
   if (error instanceof HttpError && error.status === 403) return 'Only the person who asked for this edit can review it.';
@@ -48,14 +52,25 @@ export function SuggestionReviewPanel({ documentId, suggestionId, scope, onClose
   /** The suggestion was accepted or rejected: what to tell the person. */
   onSettled: (message: string) => void;
 }) {
-  const review = useSWR<{ suggestion: SuggestionReview }>(documentSuggestionKey(scope, documentId, suggestionId), fetchScopedJson, {
+  const key = documentSuggestionKey(scope, documentId, suggestionId);
+  const { mutate: mutateCache } = useSWRConfig();
+  const review = useSWR<{ suggestion: SuggestionReview }>(key, fetchScopedJson, {
     revalidateOnFocus: false, shouldRetryOnError: false,
   });
   // Every block starts chosen; the person unticks what they don't want.
   const [unticked, setUnticked] = useState<ReadonlySet<string>>(new Set());
-  const [busy, setBusy] = useState<'selected' | 'all' | 'reject' | null>(null);
+  const [busy, setBusy] = useState<'selected' | 'all' | 'reject' | 'reload' | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
-  const suggestion = review.data?.suggestion;
+  // Fix round 1 (I1): once the route refuses (403, 404), nothing of the review shows again, even what was cached (rule C4).
+  const [refusal, setRefusal] = useState<string | null>(null);
+  if (!refusal && isReviewRefusal(review.error)) setRefusal(refusalText(review.error));
+  useEffect(() => {
+    // The cached review leaves the cache too, so nothing else can draw it.
+    if (refusal && key) void mutateCache(key, undefined, { revalidate: false });
+  }, [refusal, key, mutateCache]);
+  // Fix round 1 (I5): the document moved on and the review couldn't be read again: the old revision isn't shown as current.
+  const [stale, setStale] = useState(false);
+  const suggestion = refusal || stale ? undefined : review.data?.suggestion;
   const blocks = suggestion?.blocks ?? [];
   const selected = new Set(blocks.map((block) => block.block_id).filter((id) => !unticked.has(id)));
   const rows = suggestion ? reviewModel(suggestion, selected) : [];
@@ -67,13 +82,41 @@ export function SuggestionReviewPanel({ documentId, suggestionId, scope, onClose
     return next;
   });
 
+  /**
+   * Reads the review again (a fresh GET, never the cache). True once the new
+   * revision is shown; false when it couldn't be read, and then the old one
+   * stays hidden (`stale`) until a reload works.
+   */
+  const reload = async (): Promise<boolean> => {
+    if (!key) return false;
+    setStale(true);
+    try {
+      const fresh = await fetchScopedJson<{ suggestion: SuggestionReview }>(key);
+      await review.mutate(fresh, { revalidate: false });
+      setStale(false);
+      return true;
+    } catch (error) {
+      if (isReviewRefusal(error)) setRefusal(refusalText(error));
+      return false;
+    }
+  };
+
   const apply = async (which: 'selected' | 'all') => {
     if (!suggestion || busy) return;
     setBusy(which);
     setNotice(null);
     const outcome = await applySuggestionBlocks(api, { documentId, review: suggestion, blockIds: which === 'all' ? 'all' : [...selected] });
-    // The document moved on: the review is read again, at the new revision, then the person is told (carry-forward 2).
-    await handleApplyOutcome(outcome, blocks.length, { reload: () => review.mutate(), settled: onSettled, say: setNotice });
+    // The document moved on: the review is read again, at the new revision, then the person is told (carry-forward 2);
+    // a reload that fails says so (fix round 1, I5).
+    await handleApplyOutcome(outcome, blocks.length, { reload, settled: onSettled, say: setNotice });
+    setBusy(null);
+  };
+
+  const loadAgain = async () => {
+    if (busy) return;
+    setBusy('reload');
+    setNotice(null);
+    setNotice((await reload()) ? REVISION_CHANGED_NOTICE : REVISION_REFRESH_FAILED_NOTICE);
     setBusy(null);
   };
 
@@ -110,7 +153,17 @@ export function SuggestionReviewPanel({ documentId, suggestionId, scope, onClose
         </p>
       )}
 
-      {review.error && !suggestion ? (
+      {refusal ? (
+        <p role="alert" className="mt-2 text-[13px]" style={{ color: 'var(--on-surface-variant)' }}>{refusal}</p>
+      ) : stale ? (
+        <div className="mt-2">
+          <button type="button" onClick={() => { void loadAgain(); }} disabled={busy !== null}
+            className="min-h-[36px] rounded-md px-3 text-[13px] font-medium disabled:opacity-50"
+            style={{ background: 'var(--surface)', color: 'var(--on-surface)', border: '1px solid var(--outline-variant)' }}>
+            {busy === 'reload' ? 'Loading…' : 'Load the changes again'}
+          </button>
+        </div>
+      ) : review.error && !suggestion ? (
         <p role="alert" className="mt-2 text-[13px]" style={{ color: 'var(--on-surface-variant)' }}>{refusalText(review.error)}</p>
       ) : !suggestion ? (
         <p className="mt-2 text-[13px]" style={{ color: 'var(--outline)' }}>Loading…</p>

@@ -5,7 +5,7 @@ import { Editor } from '@tiptap/core';
 import { EditorState } from '@tiptap/pm/state';
 import { ySyncPluginKey } from '@tiptap/y-tiptap';
 import { ensureBlockIds, jsonToYDoc, yDocToJson } from '@deft/doc-schema';
-import { collaboratorName } from '@/lib/collab-people';
+import { collaboratorName, namesWithDefty } from '@/lib/collab-people';
 import { createDocumentExtensions } from './document-extensions';
 import {
   activeHighlights, agentHighlightsKey, highlightLabel, highlightPlan, nextHighlightExpiry, AGENT_HIGHLIGHT_KEY, AGENT_HIGHLIGHT_MAP,
@@ -40,6 +40,9 @@ test('carry-forward 1: highlight names come from the ids, per viewer, never from
   const guestNames = new Map([['u-defty', 'Defty']]);
   assert.equal(highlightLabel(entry, (id) => collaboratorName(guestNames, id)), 'Defty · for A collaborator');
   assert.equal(highlightLabel(entry, (id) => collaboratorName(new Map(), id)), 'A collaborator · for A collaborator');
+  // Fix round 1 (I2): a guest whose members list hides Defty still reads "Defty" (its id from GET /api/auth/me).
+  const hiddenDefty = namesWithDefty(new Map([['u-ana', 'Ana']]), 'u-defty');
+  assert.equal(highlightLabel(entry, (id) => collaboratorName(hiddenDefty, id)), 'Defty · for A collaborator');
   // A name smuggled into the stored entry is never shown.
   const forged = { ...entry, agentName: 'Mallory', askerName: 'Eve' } as never;
   assert.equal(highlightLabel(forged, (id) => collaboratorName(guestNames, id)), 'Defty · for A collaborator');

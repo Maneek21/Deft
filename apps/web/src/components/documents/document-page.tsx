@@ -48,7 +48,7 @@ import { useAuth } from '@/lib/auth-context';
 import { getSocket } from '@/lib/socket';
 import { isNoAccess } from '@/lib/drive-actions';
 import { createDocumentProvider, READ_ONLY_RETRY_MS, READ_ONLY_STATUSES, type CollabStatus } from '@/lib/collab-provider';
-import { collaboratorName } from '@/lib/collab-people';
+import { collaboratorName, namesWithDefty } from '@/lib/collab-people';
 import { announceDocumentUpdated } from '@/lib/document-events';
 import type { DocumentUser } from '@/lib/editor/document-extensions';
 import { AppDialog } from '@/components/overlay-primitives';
@@ -225,7 +225,7 @@ export function DocumentPage({ documentId, reviewId = null }: {
   reviewId?: string | null;
 }) {
   const router = useRouter();
-  const { user, sessionCacheScope: scope } = useAuth();
+  const { user, org, sessionCacheScope: scope } = useAuth();
   const { mutate: mutateCache } = useSWRConfig();
   const docKey = documentKey(scope, documentId);
   const contentKey = documentContentKey(scope, documentId);
@@ -255,8 +255,10 @@ export function DocumentPage({ documentId, reviewId = null }: {
   const { collab, tooLarge, dismissTooLarge } = useCollab(live ? documentId : null, onStatus);
   const present = usePresence(collab?.session ?? null, user?.id ?? null);
   const members = useSWR<Array<{ id: string; name: string | null }>>(membersKey(scope), fetchScopedJson, { revalidateOnFocus: false });
-  const names = useMemo(() => new Map((Array.isArray(members.data) ? members.data : [])
-    .filter((m) => typeof m.name === 'string' && m.name.trim()).map((m) => [m.id, m.name!] as const)), [members.data]);
+  // Defty is "Defty" to every viewer, guests included (the M4 ruling; its id from GET /api/auth/me, M9 fix round 1).
+  const deftyUserId = org?.defty_user_id ?? null;
+  const names = useMemo(() => namesWithDefty(new Map((Array.isArray(members.data) ? members.data : [])
+    .filter((m) => typeof m.name === 'string' && m.name.trim()).map((m) => [m.id, m.name!] as const)), deftyUserId), [members.data, deftyUserId]);
   const presence = useMemo<PresenceUser[]>(() => present.map((person) => ({
     key: person.id, name: collaboratorName(names, person.id), color: person.color,
   })), [present, names]);

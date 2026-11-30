@@ -13,15 +13,13 @@
 // action, and shows nothing for a refusal, so no one else's card holds
 // document text (rule C4, as the card already keeps draft text to the asker).
 
+import { useEffect, useState } from 'react';
 import Link from 'next/link';
-import useSWR from 'swr';
+import useSWR, { useSWRConfig } from 'swr';
 import { ExternalLink } from 'lucide-react';
 import { HttpError } from '@/lib/drive-actions';
 import { blockText, reviewModel, suggestionReviewHref, type ReviewNode, type SuggestionReview } from '@/lib/suggestion-review';
 import { documentSuggestionKey, fetchScopedJson, type SessionScope } from './document-keys';
-
-/** How many changed blocks the card shows before "and N more". */
-const CARD_BLOCKS = 4;
 
 export function BlockChange({ before, after, conflict }: { before: ReviewNode | null; after: ReviewNode | null; conflict: boolean }) {
   const was = blockText(before).trim();
@@ -66,35 +64,39 @@ export function DocumentEditApprovalPreview({ action, scope, canReview }: {
   const documentId = isEdit && typeof action.params.document_id === 'string' ? action.params.document_id : null;
   const suggestionId = isEdit && typeof action.params.suggestion_id === 'string' ? action.params.suggestion_id : null;
   const key = documentId && suggestionId && canReview ? documentSuggestionKey(scope, documentId, suggestionId) : null;
+  const { mutate: mutateCache } = useSWRConfig();
   const review = useSWR<{ suggestion: SuggestionReview }>(key, fetchScopedJson, { revalidateOnFocus: false, shouldRetryOnError: false });
-  if (!key || !documentId || !suggestionId) return null;
-  // Someone the server doesn't let review it, or a document gone: nothing at all.
-  if (review.error instanceof HttpError && (review.error.status === 403 || review.error.status === 404)) return null;
+  // Someone the server doesn't let review it, or a document gone: nothing at all from then on, and the cached review
+  // leaves the cache (fix round 1, I1). Kept once seen: clearing the cache clears the error too.
+  const [refused, setRefused] = useState(false);
+  if (!refused && review.error instanceof HttpError && (review.error.status === 403 || review.error.status === 404)) setRefused(true);
+  useEffect(() => {
+    if (refused && key) void mutateCache(key, undefined, { revalidate: false });
+  }, [refused, key, mutateCache]);
+  if (!key || !documentId || !suggestionId || refused) return null;
   const suggestion = review.data?.suggestion;
   const rows = suggestion ? reviewModel(suggestion, new Set()) : [];
   const blocks = suggestion?.blocks ?? [];
   return (
     <section aria-label="Suggested changes" className="mt-3 min-w-0 rounded-md px-3 py-2"
       style={{ background: 'var(--surface)', border: '1px solid var(--border)' }}>
-      <p className="text-[10px] font-semibold uppercase tracking-[0.04em]" style={{ color: 'var(--muted)' }}>Before and after</p>
+      <p className="text-[10px] font-semibold uppercase tracking-[0.04em]" style={{ color: 'var(--muted)' }}>
+        Before and after{blocks.length > 1 ? ` · ${blocks.length} changes` : ''}
+      </p>
       {!suggestion ? (
         <p className="mt-1 text-[12px]" style={{ color: 'var(--foreground-secondary)' }}>
           {review.error ? 'Could not load the changes. Open the review in the document.' : 'Loading the changes…'}
         </p>
       ) : (
-        <ol className="mt-1.5 min-w-0 space-y-2">
-          {blocks.slice(0, CARD_BLOCKS).map((block, index) => (
+        // Every changed block (fix round 1, I3), in a list that scrolls rather than growing the card.
+        <ol className="mt-1.5 max-h-80 min-w-0 space-y-2 overflow-y-auto overscroll-contain pr-1" tabIndex={0} aria-label="Changed blocks">
+          {blocks.map((block, index) => (
             <li key={block.block_id} className="min-w-0">
               <p className="mb-0.5 text-[10px] font-medium uppercase tracking-[0.03em]" style={{ color: 'var(--muted)' }}>{STATE_LABEL[rows[index]!.state]}</p>
               <BlockChange before={block.before} after={block.after} conflict={block.conflict} />
             </li>
           ))}
         </ol>
-      )}
-      {blocks.length > CARD_BLOCKS && (
-        <p className="mt-1.5 text-[11px]" style={{ color: 'var(--muted)' }}>
-          And {blocks.length - CARD_BLOCKS} more change{blocks.length - CARD_BLOCKS === 1 ? '' : 's'}.
-        </p>
       )}
       <Link href={suggestionReviewHref(documentId, suggestionId)}
         className="mt-2 inline-flex min-h-[32px] items-center gap-1 text-[12px] font-medium underline underline-offset-2"

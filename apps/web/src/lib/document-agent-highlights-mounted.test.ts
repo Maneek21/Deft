@@ -1,0 +1,263 @@
+import assert from 'node:assert/strict';
+import test from 'node:test';
+import { createRequire } from 'node:module';
+import { fileURLToPath } from 'node:url';
+import path from 'node:path';
+import * as Y from 'yjs';
+
+// Agent-edit highlights in the real, mounted document editor (plan Task M9,
+// fix round 1: I4, T7 and I2). The real /d/[documentId] page runs inside the
+// real AuthProvider in Chromium, with the live editor bound to the provider's
+// Y.Doc (Collaboration, the Yjs binding, the live UniqueID filter and the
+// highlight plugin). The test plays F7's /collab server: it sends a document
+// whose blocks carry ids and whose `deft_meta.agent_highlights` names Defty
+// and the person who asked, then a remote change, while the viewer's names
+// change and the highlight's time runs out.
+// - I2: the viewer is a guest whose members list doesn't hold Defty; GET
+//   /api/auth/me names Defty's id (org.defty_user_id), so the label and the
+//   suggestion banner say "Defty". Someone hidden is still "A collaborator".
+// - T7: when the viewer's members list changes, the label is drawn again
+//   with the new name, and nothing in the document changes.
+// - I4: through all of it the blocks keep their ids, content and order, the
+//   server's copy of the document and its highlight list are unchanged, and
+//   the editor sends no update with any content.
+const web = fileURLToPath(new URL('../..', import.meta.url));
+const require = createRequire(path.join(web, 'package.json'));
+const { chromium } = require('playwright');
+const { build } = require('esbuild');
+
+const ORIGIN = 'http://127.0.0.1';
+const NEXT_STUBS: Record<string, string> = {
+  'next/navigation': 'export const usePathname = () => window.location.pathname; export const useParams = () => ({ documentId: "doc1" }); export const useRouter = () => ({ push() {}, replace() {}, refresh() {}, back() {}, prefetch() {} }); export const useSearchParams = () => new URLSearchParams(window.location.search);',
+  'next/link': "import { createElement } from 'react'; export default function Link({ href, children, prefetch, ...rest }) { return createElement('a', { href, ...rest }, children); }",
+  'next/dynamic': "import { createElement, lazy, Suspense } from 'react'; export default function dynamic(load, options = {}) { const Lazy = lazy(() => load().then((m) => ({ default: m && m.default ? m.default : m }))); return function Dynamic(props) { return createElement(Suspense, { fallback: options.loading ? createElement(options.loading) : null }, createElement(Lazy, props)); }; }",
+};
+
+const token = (claims: Record<string, string>) => `header.${Buffer.from(JSON.stringify(claims)).toString('base64url')}.signature`;
+
+let bundled: string | null = null;
+async function bundle(): Promise<string> {
+  if (bundled) return bundled;
+  const page = path.join(web, 'src/app/(app)/d/[documentId]/page.tsx');
+  const auth = path.join(web, 'src/lib/auth-context.tsx');
+  const result = await build({
+    stdin: {
+      contents: `import { createElement } from 'react';
+import { createRoot } from 'react-dom/client';
+import DocumentRoute from ${JSON.stringify(page)};
+import { AuthProvider } from ${JSON.stringify(auth)};
+createRoot(document.getElementById('root')).render(createElement(AuthProvider, null, createElement(DocumentRoute)));`,
+      resolveDir: web,
+      loader: 'tsx',
+    },
+    bundle: true,
+    write: false,
+    platform: 'browser',
+    format: 'iife',
+    banner: { js: 'var process = { env: {} };' },
+    jsx: 'automatic',
+    alias: { '@': path.join(web, 'src') },
+    define: {
+      'process.env.NODE_ENV': '"test"',
+      'process.env.NEXT_PUBLIC_API_URL': JSON.stringify(ORIGIN),
+      'process.env.NEXT_PUBLIC_WS_URL': JSON.stringify(ORIGIN),
+    },
+    plugins: [{
+      name: 'next-stubs',
+      setup(b: any) {
+        b.onResolve({ filter: /^next\/(navigation|link|dynamic)$/ }, (args: any) => ({ path: args.path, namespace: 'next-stub' }));
+        b.onLoad({ filter: /.*/, namespace: 'next-stub' }, (args: any) => ({ contents: NEXT_STUBS[args.path], loader: 'js', resolveDir: web }));
+      },
+    }],
+  });
+  bundled = result.outputFiles[0].text as string;
+  return bundled;
+}
+
+// --- Hocuspocus frames (lib0 encoding), for playing the /collab server (as document-page-mounted.test.ts) ---
+
+function varUint(n: number): number[] {
+  const out: number[] = [];
+  while (n > 0x7f) { out.push((n & 0x7f) | 0x80); n = Math.floor(n / 128); }
+  out.push(n);
+  return out;
+}
+const concat = (...parts: Array<number[] | Uint8Array>) => Buffer.concat(parts.map((part) => Buffer.from(part)));
+const varBytes = (bytes: Uint8Array) => concat(varUint(bytes.length), bytes);
+const varString = (s: string) => varBytes(new TextEncoder().encode(s));
+function readVarUint(bytes: Uint8Array, at: { pos: number }): number {
+  let value = 0;
+  let shift = 0;
+  for (;;) {
+    const byte = bytes[at.pos++]!;
+    value += (byte & 0x7f) * 2 ** shift;
+    if (byte < 0x80) return value;
+    shift += 7;
+  }
+}
+function readVarString(bytes: Uint8Array, at: { pos: number }): string {
+  const length = readVarUint(bytes, at);
+  const text = new TextDecoder().decode(bytes.subarray(at.pos, at.pos + length));
+  at.pos += length;
+  return text;
+}
+const frames = {
+  authenticated: (name: string) => concat(varString(name), [2], [2], varString('read-write')),
+  syncStep2: (name: string, update: Uint8Array) => concat(varString(name), [0], [1], varBytes(update)),
+  update: (name: string, update: Uint8Array) => concat(varString(name), [0], [2], varBytes(update)),
+};
+
+/** Whether a Yjs update changes anything (new items or deletions). */
+function hasContent(update: Uint8Array): boolean {
+  const decoded = Y.decodeUpdate(update);
+  return decoded.structs.length > 0 || decoded.ds.clients.size > 0;
+}
+
+/**
+ * Plays /collab with read-write scope: sends the document on the client's
+ * first sync step and every later server-side change. Every update the
+ * client sends with any content is recorded (and applied, as the server
+ * would), so a test can assert there were none.
+ */
+async function playCollab(tab: any, doc: Y.Doc, outbound: Uint8Array[]) {
+  await tab.routeWebSocket(/\/collab$/, (ws: any) => {
+    const name = 'doc:doc1';
+    const onUpdate = (update: Uint8Array, origin: unknown) => { if (origin !== ws) ws.send(frames.update(name, update)); };
+    doc.on('update', onUpdate);
+    ws.onClose(() => doc.off('update', onUpdate));
+    ws.onMessage((message: string | Buffer) => {
+      if (typeof message === 'string') return;
+      const bytes = new Uint8Array(message);
+      const at = { pos: 0 };
+      readVarString(bytes, at);
+      const type = readVarUint(bytes, at);
+      if (type === 2) ws.send(frames.authenticated(name));
+      if (type !== 0) return;
+      const step = readVarUint(bytes, at);
+      if (step === 0) {
+        ws.send(frames.syncStep2(name, Y.encodeStateAsUpdate(doc)));
+        return;
+      }
+      const length = readVarUint(bytes, at);
+      const update = bytes.slice(at.pos, at.pos + length);
+      if (hasContent(update)) outbound.push(update);
+      Y.applyUpdate(doc, update, ws);
+    });
+  });
+}
+
+const BLOCKS: Array<[string, string]> = [
+  ['b1', 'When a card payment fails, the sheet stays open.'],
+  ['b2', 'Retries stop after three attempts.'],
+  ['b3', 'Every failed attempt is logged.'],
+];
+
+/** The server's copy: a paragraph per block, each with its id, and the highlight M4 wrote on b2. */
+function serverDoc(until: string) {
+  const doc = new Y.Doc();
+  const fragment = doc.getXmlFragment('default');
+  const texts = new Map<string, Y.XmlText>();
+  for (const [id, text] of BLOCKS) {
+    const paragraph = new Y.XmlElement('paragraph');
+    paragraph.setAttribute('id', id);
+    const yText = new Y.XmlText();
+    yText.insert(0, text);
+    paragraph.insert(0, [yText]);
+    fragment.insert(fragment.length, [paragraph]);
+    texts.set(id, yText);
+  }
+  doc.getMap('deft_meta').set('agent_highlights', [{ blockIds: ['b2'], agentUserId: 'u-defty', askerUserId: 'u-sam', until }]);
+  return { doc, fragment, texts };
+}
+
+const DOCUMENT = {
+  id: 'doc1', title: 'Checkout redesign', icon: null, drive: { id: 'd1', name: 'Engineering', kind: 'open' }, folder_id: null, parent_document_id: null,
+  breadcrumb: [{ type: 'drive', id: 'd1', title: 'Engineering' }, { type: 'document', id: 'doc1', title: 'Checkout redesign' }],
+  role: 'edit', last_edited_by: null, last_edited_at: null, is_template: false, live: true,
+};
+
+test('mounted: the live editor draws the agent-edit highlight, names Defty for a guest, redraws on new names, fades, and never rewrites the blocks it receives', async () => {
+  const browser = await chromium.launch({ headless: true, ...(process.env.DEFT_TEST_BROWSER_EXECUTABLE ? { executablePath: process.env.DEFT_TEST_BROWSER_EXECUTABLE } : {}) });
+  try {
+    const until = new Date(Date.now() + 9000).toISOString();
+    const { doc, fragment, texts } = serverDoc(until);
+    const metaBefore = JSON.stringify(doc.getMap('deft_meta').toJSON());
+    // The guest's members list: themselves and someone they share a chat with. Never Defty.
+    let members: unknown[] = [{ id: 'viewer', name: 'Viewer', kind: 'human' }, { id: 'u-sam', name: 'Sam Lee', kind: 'human' }];
+    const outbound: Uint8Array[] = [];
+    const tab = await browser.newPage({ viewport: { width: 390, height: 800 } });
+    tab.setDefaultTimeout(8000);
+    const errors: string[] = [];
+    tab.on('pageerror', (error: Error) => errors.push(error.message));
+    await tab.route('**/*', async (route: any) => {
+      const request = route.request();
+      const url = new URL(request.url());
+      const method = request.method();
+      const send = (status: number, body: unknown) => route.fulfill({ status, contentType: 'application/json', body: JSON.stringify(body) });
+      if (url.origin !== ORIGIN) return route.abort();
+      if (url.pathname === '/d/doc1') return route.fulfill({ contentType: 'text/html', body: '<!doctype html><html><head><meta name="viewport" content="width=device-width, initial-scale=1"></head><body style="margin:0"><div id="root"></div></body></html>' });
+      if (url.pathname === '/api/auth/me') {
+        return send(200, { user: { id: 'viewer', name: 'Viewer', email: 'viewer@example.test', timezone: 'UTC', role: 'guest' },
+          org: { id: 'org', name: 'Org', slug: 'org', defty_user_id: 'u-defty' } });
+      }
+      if (url.pathname === '/api/documents/doc1' && method === 'GET') return send(200, { document: DOCUMENT });
+      if (url.pathname === '/api/members' && method === 'GET') return send(200, members);
+      if (url.pathname === '/api/documents/doc1/suggestions' && method === 'GET') {
+        return send(200, { mine: [{ id: 'sug1', status: 'pending', summary: 'Tighten the retry section', created_at: '2026-11-30T10:00:00.000Z',
+          expires_at: '2026-12-14T10:00:00.000Z', block_count: 2, agent_user_id: 'u-defty' }], others: [] });
+      }
+      if (url.pathname === '/api/spaces' && method === 'GET') return send(200, []);
+      return route.abort();
+    });
+    await playCollab(tab, doc, outbound);
+    await tab.goto(`${ORIGIN}/d/doc1`);
+    await tab.evaluate((access: string) => {
+      localStorage.setItem('deft-access-token', access);
+      localStorage.setItem('deft-refresh-token', access);
+    }, token({ id: 'viewer', org_id: 'org', sid: 'session', jti: 'v1' }));
+    await tab.addScriptTag({ content: await bundle() });
+    await tab.getByText(BLOCKS[1]![1]).waitFor();
+
+    const label = tab.locator('[data-agent-highlight-label]');
+    // I2: a guest who shares no chat with Defty reads "Defty", in the label and in the banner.
+    await tab.locator('[data-agent-highlight-label]', { hasText: 'Defty · for Sam Lee' }).waitFor();
+    await tab.getByText('Defty has 2 suggested changes for you').waitFor();
+    assert.deepEqual(await tab.locator('[data-agent-highlight]').evaluateAll((els: Element[]) => els.map((el) => el.getAttribute('data-id'))), ['b2'],
+      'the highlighted block');
+    assert.doesNotMatch(await tab.content(), /u-defty|u-sam/, 'no person\'s id reaches the page as text');
+
+    // A change from the server lands in the open editor.
+    texts.get('b3')!.insert(texts.get('b3')!.length, ' Twice.');
+    await tab.getByText('Every failed attempt is logged. Twice.').waitFor();
+    const serverAfterRemote = fragment.toString();
+
+    // T7: the viewer's members list changes (Sam is hidden now): the label is drawn again with the name it allows.
+    members = [{ id: 'viewer', name: 'Viewer', kind: 'human' }];
+    // SWR re-reads on reconnect, deduplicated within 2 s of the last read: come back online until the new list is read.
+    const relabelled = tab.locator('[data-agent-highlight-label]', { hasText: 'Defty · for A collaborator' });
+    for (let tries = 0; tries < 20 && (await relabelled.count()) === 0; tries += 1) {
+      await tab.evaluate(() => window.dispatchEvent(new Event('online')));
+      await tab.waitForTimeout(500);
+    }
+    await relabelled.waitFor();
+    assert.equal(await label.count(), 1);
+
+    // The highlight's time runs out: it fades.
+    await label.waitFor({ state: 'detached', timeout: 15000 });
+    assert.equal(await tab.locator('[data-agent-highlight]').count(), 0);
+    // Let rendering settle before reading what the editor holds and sent.
+    await tab.waitForTimeout(500);
+
+    // I4: the blocks are what was received (plus the remote change), in order, with their ids.
+    const shown = await tab.locator('.ProseMirror > [data-id]').evaluateAll((els: Element[]) => els.map((el) => [el.getAttribute('data-id'), el.textContent]));
+    assert.deepEqual(shown, [['b1', BLOCKS[0]![1]], ['b2', BLOCKS[1]![1]], ['b3', 'Every failed attempt is logged. Twice.']]);
+    // Nothing went back to the server: no update with content, the server's copy and its highlight list unchanged.
+    assert.equal(outbound.length, 0, `the editor sent ${outbound.length} update(s) with content`);
+    assert.equal(fragment.toString(), serverAfterRemote);
+    assert.equal(JSON.stringify(doc.getMap('deft_meta').toJSON()), metaBefore);
+    assert.deepEqual(errors, []);
+    await tab.close();
+  } finally {
+    await browser.close();
+  }
+});

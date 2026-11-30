@@ -4,10 +4,21 @@
 // their own members list, which the people rule has already filtered (a guest
 // sees only the people they share a chat with); anyone else is "A
 // collaborator", and their id is never shown.
+//
+// Defty is no person (the M4 ruling): it is "Defty" to every viewer, guests
+// included. GET /api/auth/me tells the web its user id (org.defty_user_id),
+// and namesWithDefty adds it to a viewer's names (M9 fix round 1, I2).
 
 export const HIDDEN_COLLABORATOR = 'A collaborator';
+export const DEFTY_NAME = 'Defty';
 
 /** The name `names` gives `userId`, or HIDDEN_COLLABORATOR. */
 export function collaboratorName(names: ReadonlyMap<string, string>, userId: unknown): string {
   return (typeof userId === 'string' ? names.get(userId) : undefined) ?? HIDDEN_COLLABORATOR;
+}
+
+/** `names` with Defty's id named "Defty" (a new map; an entry already there is kept). No id known: `names` as it is. */
+export function namesWithDefty(names: ReadonlyMap<string, string>, deftyUserId: string | null | undefined): ReadonlyMap<string, string> {
+  if (!deftyUserId || names.has(deftyUserId)) return names;
+  return new Map([...names, [deftyUserId, DEFTY_NAME]]);
 }

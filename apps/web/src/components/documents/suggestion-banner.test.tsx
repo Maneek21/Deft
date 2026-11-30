@@ -4,6 +4,7 @@ import { createElement } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { SuggestionBanner } from './suggestion-banner';
 import type { SuggestionList } from '@/lib/suggestion-review';
+import { namesWithDefty } from '@/lib/collab-people';
 
 // The document page's suggestion banner (spec 5.7, mockup 2; plan Task M9):
 // only the person who asked for the edit sees "{agent} has {N} suggested
@@ -46,4 +47,18 @@ test('the banner names the agent through the viewer\'s own members list, "A coll
   // An older server without agent_user_id still shows the banner, naming nobody.
   const { agent_user_id: _agent, ...legacy } = mine('s1', 'u-defty', 1);
   assert.match(text({ mine: [legacy as never], others: [] }), /A collaborator has 1 suggested change for you/);
+});
+
+test('fix round 1 (I2): a guest whose members list hides Defty still reads "Defty"; a hidden person stays "A collaborator"', () => {
+  // The guest's own members list: only someone they share a chat with. Defty's id comes from GET /api/auth/me (org.defty_user_id).
+  const guestNames = namesWithDefty(new Map([['u-ana', 'Ana']]), 'u-defty');
+  assert.match(text({ mine: [mine('s1', 'u-defty', 2)], others: [] }, guestNames), /Defty has 2 suggested changes for you/);
+  assert.match(text({ mine: [mine('s1', 'u-bot', 1)], others: [] }, guestNames), /A collaborator has 1 suggested change for you/);
+  // No Defty id known (an older server): nothing is guessed.
+  assert.match(text({ mine: [mine('s1', 'u-defty', 2)], others: [] }, namesWithDefty(new Map(), null)), /A collaborator has 2 suggested changes/);
+  // Defty's name never replaces someone else's entry, and the map passed in is left as it was.
+  const base = new Map([['u-ana', 'Ana']]);
+  assert.equal(namesWithDefty(base, 'u-ana').get('u-ana'), 'Ana');
+  assert.equal(namesWithDefty(base, 'u-defty').get('u-defty'), 'Defty');
+  assert.equal(base.has('u-defty'), false);
 });

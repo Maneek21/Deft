@@ -1,7 +1,8 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import {
-  applySuggestionBlocks, blockText, handleApplyOutcome, rejectSuggestionReview, reviewModel, REVISION_CHANGED_NOTICE, suggestionBannerText, suggestionReviewHref,
+  applySuggestionBlocks, blockText, handleApplyOutcome, rejectSuggestionReview, reviewModel, REVISION_CHANGED_NOTICE, REVISION_REFRESH_FAILED_NOTICE,
+  suggestionBannerText, suggestionReviewHref,
   type SuggestionReview,
 } from './suggestion-review';
 
@@ -82,9 +83,15 @@ test('carry-forward 2: applying sends the revision the review was read at; a doc
 
 test('carry-forward 2: on "changed" the review is read again before the person is told; applied settles; a refusal only says why', async () => {
   const log: string[] = [];
-  const then = { reload: async () => { log.push('reload'); }, settled: (m: string) => log.push(`settled: ${m}`), say: (m: string) => log.push(`say: ${m}`) };
+  const then = { reload: async () => { log.push('reload'); return true; }, settled: (m: string) => log.push(`settled: ${m}`), say: (m: string) => log.push(`say: ${m}`) };
   await handleApplyOutcome({ kind: 'changed', message: REVISION_CHANGED_NOTICE }, 4, then);
   assert.deepEqual(log, ['reload', `say: ${REVISION_CHANGED_NOTICE}`]);
+  log.length = 0;
+  // Fix round 1 (I5): a reload that failed never reads as refreshed; the person is told to try loading it again.
+  await handleApplyOutcome({ kind: 'changed', message: REVISION_CHANGED_NOTICE }, 4, { ...then, reload: async () => { log.push('reload'); return false; } });
+  assert.deepEqual(log, ['reload', `say: ${REVISION_REFRESH_FAILED_NOTICE}`]);
+  assert.doesNotMatch(REVISION_REFRESH_FAILED_NOTICE, /were loaded again/);
+  assert.match(REVISION_REFRESH_FAILED_NOTICE, /couldn’t be loaded again|Try again/);
   log.length = 0;
   await handleApplyOutcome({ kind: 'applied', status: 'accepted', appliedBlockIds: ['a', 'b'] }, 2, then);
   await handleApplyOutcome({ kind: 'applied', status: 'partially_accepted', appliedBlockIds: ['a'] }, 4, then);

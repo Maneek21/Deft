@@ -54,6 +54,8 @@ type Org = {
   id: string;
   name: string;
   slug: string;
+  /** Defty's user id (GET /api/auth/me, M9): the web names it "Defty" for every viewer (lib/collab-people.ts). */
+  defty_user_id?: string | null;
 };
 
 type AuthContextType = {

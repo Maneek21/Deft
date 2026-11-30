@@ -58,6 +58,24 @@ test('the approval card for an edit shows each block\'s before and after and lin
   }
 });
 
+test('fix round 1 (I3): the card shows every changed block\'s before and after, in a scrolling area, in both variants', () => {
+  const many: SuggestionReview = {
+    ...REVIEW,
+    blocks: Array.from({ length: 7 }, (_, i) => ({
+      block_id: `m${i}`, before: paragraph(`m${i}`, `Old line ${i + 1}`), after: paragraph(`m${i}`, `New line ${i + 1}`), conflict: false,
+    })),
+  };
+  for (const variant of ['review', 'compact'] as const) {
+    const markup = render(action(), variant, many);
+    for (let i = 1; i <= 7; i += 1) {
+      assert.match(markup, new RegExp(`<del[^>]*>Old line ${i}</del>`), `${variant}: block ${i} before`);
+      assert.match(markup, new RegExp(`<ins[^>]*>New line ${i}</ins>`), `${variant}: block ${i} after`);
+    }
+    assert.doesNotMatch(readable(markup), /more change/, `${variant}: nothing is hidden behind a count`);
+    assert.match(markup, /<ol[^>]*overflow-y-auto/, `${variant}: the list scrolls rather than growing the card`);
+  }
+});
+
 test('someone who may not review the edit gets no document text and no review link, and nothing is shown before the review loads', () => {
   const other = action({ viewer_can_approve: false, viewer_can_reject: false });
   for (const variant of ['review', 'compact'] as const) {
