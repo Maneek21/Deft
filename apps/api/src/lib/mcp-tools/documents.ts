@@ -23,9 +23,10 @@
 //   the asker and the call is their own instruction, so no phrase is needed,
 //   and their `mode: 'direct'` never goes above the setting. The workspace's
 //   Conservative trust and a drive set to suggestions only still make it a
-//   suggestion, which only they review. Retries of one request (the same
-//   idempotency_key, document and operations) reuse its claim and outcome
-//   (M4, M7).
+//   suggestion, which only they review. It needs an idempotency_key (fix
+//   round 1, I5): retries of one request (the same key, document and
+//   operations) reuse its claim and outcome (M4, M7), and a call without one
+//   is refused before anything is written.
 //
 // An agent employee (ToolContext) acts with its own user's grants, never an
 // open drive's default role (F3 grants agents nothing through an open drive):
@@ -46,15 +47,17 @@
 //   and its credential's (Conservative while the employee is unhealthy).
 //   The action records the work item (params.work_item_id, and its message
 //   or channel event), and the work item is checked again inside the write.
-import { createHash, randomUUID } from 'node:crypto';
+import { createHash } from 'node:crypto';
 import { and, eq, inArray, isNull, ne, sql } from 'drizzle-orm';
 import { agentActions, agentEmployees, messages } from '@deft/db/schema';
 import { db } from '../db.js';
 import { runDocumentReadTool, readDocumentForAgent } from '../agent-document-tools.js';
+import { jsonToMarkdown } from '@deft/doc-schema';
 import {
-  CREATE_DOCUMENT_ACTION, createDocumentFromParams, employeeEditPath, mcpDocumentEditRequestKey, parseEditDocumentInput, personEditPath,
-  runMcpDocumentEditCall, lowerTrustLevel, type DocumentEditOutcome, type EditPath,
+  CREATE_DOCUMENT_ACTION, createDocumentFromParams, employeeEditPath, liveDocumentBlockIds, mcpDocumentEditRequestKey, parseEditDocumentInput,
+  personEditPath, runMcpDocumentEditCall, lowerTrustLevel, type DocumentEditOutcome, type EditPath,
 } from '../agent-document-write-tools.js';
+import { noteContentJson, searchNoteDocuments } from '../legacy-notes.js';
 import { executeAction, executeActionDirect } from '../agent-actions.js';
 import { loadActionRequesterId, requesterActionColumns } from '../agent-action-requester.js';
 import { currentAgentActionSourceAuthoritySql } from '../agent-channel-authority.js';
@@ -193,25 +196,119 @@ export function documentCreateReplay(ctx: HumanToolContext): (stored: ToolResult
   };
 }
 
+/** Fix round 1 (I5): a person's document_edit without an idempotency_key. */
+export const IDEMPOTENCY_KEY_REQUIRED_COPY = 'document_edit needs an idempotency_key: send one with each edit, and reuse it when you retry the same edit.';
+
+/** The person's MCP client, as their request keys name it. */
+const clientOf = (ctx: HumanToolContext) => ctx.client_id ?? `personal-token:${ctx.token_id ?? 'unknown'}`;
+
+/** A trimmed idempotency_key from the call, or null. */
+function idempotencyKeyOf(args: unknown): string | null {
+  const record = isRecord(args) ? args : {};
+  return typeof record.idempotency_key === 'string' && record.idempotency_key.trim() ? record.idempotency_key.trim().slice(0, 300) : null;
+}
+
 /**
  * document_edit for a person: they are the asker, and the landing follows
  * their own setting (the header). One request is the same idempotency_key
- * (with the client), document and operations; without a key each call is its
- * own request.
+ * (with the client), document and operations; the key is required (fix
+ * round 1, I5), so a retry never applies an edit twice.
  */
 export async function humanDocumentEdit(args: unknown, ctx: HumanToolContext): Promise<ToolResult> {
   const refused = personScopeError(ctx, DOCUMENT_TOOL_SCOPES.document_edit);
   if (refused) return refused;
-  const record = isRecord(args) ? args : {};
-  const idempotencyKey = typeof record.idempotency_key === 'string' && record.idempotency_key.trim() ? record.idempotency_key.trim().slice(0, 300) : null;
-  const client = ctx.client_id ?? `personal-token:${ctx.token_id ?? 'unknown'}`;
-  const key = mcpDocumentEditRequestKey(ctx.org_id, ['person', ctx.user_id, client, idempotencyKey ?? `once:${randomUUID()}`], args);
+  const idempotencyKey = idempotencyKeyOf(args);
+  if (!idempotencyKey) return failure({ error: IDEMPOTENCY_KEY_REQUIRED_COPY, code: 'IDEMPOTENCY_KEY_REQUIRED' });
+  const key = mcpDocumentEditRequestKey(ctx.org_id, ['person', ctx.user_id, clientOf(ctx), idempotencyKey], args);
   if (!key) return invalidEdit();
   const outcome = await runMcpDocumentEditCall({
     orgId: ctx.org_id, askerId: ctx.user_id, input: args, askerMessageText: null, key, path: personEditPath(),
     executeDirect: executeActionDirect, executeExisting: executeAction,
   });
   return editAnswer(ctx.org_id, outcome);
+}
+
+// ---------------------------------------------------------------------------
+// The old note tools as adapters (fix round 1, I4)
+
+/** The longest note a note_update content change can replace through document_edit (its 200-operation cap). */
+const NOTE_UPDATE_MAX_BLOCKS = 200;
+
+/**
+ * note_update's content change, through document_edit's own path (fix round
+ * 1, I4): the note's whole content replaced (its first block replaced with
+ * the new content, the others deleted), as the person's own call, so it
+ * lands by their setting, the workspace trust and the drive, as
+ * document_edit does. One request is the note_update's idempotency_key, or
+ * else its content (with the blocks it replaces, which the key hashes).
+ */
+export async function editNoteContentAsPerson(ctx: HumanToolContext, documentId: string, content: string, idempotencyKey: string | null): Promise<
+  { ok: true; outcome: DocumentEditOutcome } | { ok: false; error: string; code: string }
+> {
+  const blockIds = await liveDocumentBlockIds(ctx.org_id, documentId);
+  if (!blockIds) return { ok: false, error: 'Note not found or not visible', code: 'DOCUMENT_NOT_FOUND' };
+  if (blockIds.length > NOTE_UPDATE_MAX_BLOCKS) {
+    return { ok: false, error: 'This note is too long to replace with note_update: use document_edit on the blocks that change.', code: 'TOO_MANY_BLOCKS' };
+  }
+  let markdown: string;
+  try {
+    markdown = jsonToMarkdown(noteContentJson(content));
+  } catch {
+    return { ok: false, error: 'The note content isn’t valid', code: 'VALIDATION_ERROR' };
+  }
+  const [first, ...rest] = blockIds;
+  const ops = first
+    ? [{ op: 'replace', block_id: first, markdown }, ...rest.map((id) => ({ op: 'delete', block_id: id }))]
+    : [{ op: 'append', markdown }];
+  const input = { document_id: documentId, ops, summary: 'Replace the note content (note_update)' };
+  const request = idempotencyKey ?? `content:${createHash('sha256').update(content).digest('hex')}`;
+  const key = mcpDocumentEditRequestKey(ctx.org_id, ['note_update', ctx.user_id, clientOf(ctx), request], input);
+  if (!key) return { ok: false, error: 'The note content isn’t valid', code: 'VALIDATION_ERROR' };
+  const outcome = await runMcpDocumentEditCall({
+    orgId: ctx.org_id, askerId: ctx.user_id, input, askerMessageText: null, key, path: personEditPath(),
+    executeDirect: executeActionDirect, executeExisting: executeAction,
+  });
+  if (outcome.pending?.existingActionId) await surfaceSuggestion(ctx.org_id, outcome.pending.existingActionId);
+  return { ok: true, outcome };
+}
+
+/** The block markers document_get's Markdown carries, which a note's content never showed. */
+const BLOCK_MARKER = /^<!-- block:[^\n]*? -->\n?/gm;
+
+/**
+ * note_list, through document_search when it has a query; with none, the
+ * documents the person can open (the same visible-documents read, F15's
+ * listing: document_search needs words).
+ */
+export async function noteListAdapter(args: unknown, ctx: HumanToolContext): Promise<ToolResult> {
+  logDeprecatedHumanNoteTool('note_list');
+  const refused = personScopeError(ctx, DOCUMENT_TOOL_SCOPES.document_search);
+  if (refused) return refused;
+  const record = isRecord(args) ? args : {};
+  const asked = Number(record.limit);
+  const limit = Number.isFinite(asked) ? Math.min(Math.max(1, Math.trunc(asked)), 100) : 50;
+  const query = typeof record.query === 'string' ? record.query.trim() : '';
+  if (query) {
+    const { result } = await runDocumentReadTool('search_documents', { query, limit: Math.min(limit, 20) }, ctx.org_id, ctx.user_id);
+    if (isRecord(result) && typeof result.error === 'string') return failure(result);
+    const hits = isRecord(result) && Array.isArray(result.documents) ? result.documents as Array<Record<string, unknown>> : [];
+    return textResult(hits.map((hit) => ({ id: hit.id, document_id: hit.id, title: hit.title, snippet: hit.snippet, url: hit.url, drive_name: hit.drive_name })));
+  }
+  const rows = await searchNoteDocuments({ orgId: ctx.org_id, userId: ctx.user_id, scope: 'all', limit, templates: false });
+  return textResult(rows.map((row) => ({ ...row, document_id: row.id })));
+}
+
+/** note_get, through document_get: the document's content as Markdown, without its block markers. */
+export async function noteGetAdapter(args: unknown, ctx: HumanToolContext): Promise<ToolResult> {
+  logDeprecatedHumanNoteTool('note_get');
+  const refused = personScopeError(ctx, DOCUMENT_TOOL_SCOPES.document_get);
+  if (refused) return refused;
+  const record = isRecord(args) ? args : {};
+  if (typeof record.note_id !== 'string' || !record.note_id) return errorResult('note_id is required');
+  const { result } = await runDocumentReadTool('read_document', { document_id: record.note_id }, ctx.org_id, ctx.user_id);
+  if (!isRecord(result) || typeof result.error === 'string') return errorResult('Note not found or not visible');
+  const markdown = typeof result.markdown === 'string' ? result.markdown.replace(BLOCK_MARKER, '') : '';
+  return textResult({ id: result.id, document_id: result.id, title: result.title, content: markdown, url: result.url, role: result.role });
 }
 
 const invalidEdit = () => failure({

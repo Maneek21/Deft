@@ -75,7 +75,7 @@ import {
   agentEditModeFor, decideEditLanding, otherHumansOpen, type EditLanding, type EditLandingInput,
 } from './document-edit-landing.js';
 import {
-  DIRECT_EDIT_CANCELLED, DIRECT_EDIT_NOT_OWNED, DIRECT_EDIT_SUGGESTED, DOCUMENT_EDIT_ACTION, MCP_EDIT_SOURCE, suggestOwnedDirectEdit,
+  DIRECT_EDIT_CANCELLED, DIRECT_EDIT_NOT_OWNED, DIRECT_EDIT_SUGGESTED, DOCUMENT_EDIT_ACTION, isRefusalResult, MCP_EDIT_SOURCE, suggestOwnedDirectEdit,
 } from './document-suggestions.js';
 import { createDocumentInTx, DocumentRefusal } from './documents.js';
 import { deftyUserId } from './legacy-notes.js';
@@ -199,6 +199,13 @@ export function documentEditActionParams(params: unknown): { document_id: string
     ...(suggestionId ? { suggestion_id: suggestionId } : {}),
     ...(workItemId ? { work_item_id: workItemId } : {}),
   };
+}
+
+/** M8 fix round 1 (I4): the document's top-level block ids now (pending live edits included), or null. */
+export async function liveDocumentBlockIds(orgId: string, documentId: string): Promise<string[] | null> {
+  const json = await liveDocumentJson(orgId, documentId);
+  if (!json) return null;
+  return (json.content ?? []).map((node) => (typeof node.attrs?.id === 'string' ? node.attrs.id : null)).filter((id): id is string => id !== null);
 }
 
 /** The document's current content with block ids (pending live edits included), or null. */
@@ -901,6 +908,8 @@ async function decideAndRunEdit(i: EditCall, key: string | null, found: EditRequ
     const suggested = await suggestOwnedDirectEdit(i.orgId, own.id, documentEdit, decision.landing);
     if (!suggested.success && suggested.error === DIRECT_EDIT_SUGGESTED) return queue(decision.landing, own.id);
     if (!suggested.success && suggested.error === DIRECT_EDIT_NOT_OWNED) return takenOverEdit();
+    // M8 fix round 1 (I3): refused in the suggestion's own transaction, recorded as a refusal (a retry decides again).
+    if (!suggested.success && isRefusalResult(suggested.result)) return { reply: suggested.result.reply, failed: true, executed: { actionId: null, success: false } };
     return {
       reply: { error: suggested.success ? 'The edit could not be queued' : suggested.error, code: 'EDIT_FAILED' },
       failed: true, executed: { actionId: own.id, success: false },
@@ -933,6 +942,8 @@ async function decideAndRunEdit(i: EditCall, key: string | null, found: EditRequ
   }
   if (direct.error === DIRECT_EDIT_NOT_OWNED) return takenOverEdit();
   if (direct.error === DIRECT_EDIT_CANCELLED) return { reply: { ...EDIT_CANCELLED }, failed: true, executed: { actionId: direct.actionId, success: false } };
+  // M8 fix round 1 (I3): refused inside the write, recorded as a refusal decided before it is (a retry decides again).
+  if (isRefusalResult(direct.result)) return { reply: direct.result.reply, failed: true, executed: { actionId: null, success: false } };
   if (direct.error === DIRECT_EDIT_SUGGESTED) {
     // Decided again inside the write: no longer direct, so the same action now waits as a suggestion.
     const reason = isRecord(direct.result) && typeof direct.result.reason === 'string' ? direct.result.reason : 'conservative_trust';
@@ -953,7 +964,8 @@ async function writeUnderAction(
   const outcome = await i.executeExisting(actionId, DOCUMENT_EDIT_ACTION, params, i.orgId, i.askerId,
     { ...(agentEmployeeId ? { agentEmployeeId } : {}), documentEdit } as never);
   // Confirm 2 (S-F3): no receipt for an edit not made here: the claim was taken over, or given up for a retry.
-  if (outcome.error === DIRECT_EDIT_NOT_OWNED || outcome.error === DIRECT_EDIT_CANCELLED) return { actionId, ...outcome };
+  // M8 fix round 1 (I3): nor for a refusal, which a retry may take over and decide again.
+  if (outcome.error === DIRECT_EDIT_NOT_OWNED || outcome.error === DIRECT_EDIT_CANCELLED || isRefusalResult(outcome.result)) return { actionId, ...outcome };
   const { recordDirectActionReceipt } = await import('./direct-action-receipt.js');
   await recordDirectActionReceipt({ actionId, orgId: i.orgId, userId: i.askerId, action: DOCUMENT_EDIT_ACTION, agentEmployeeId, outcome });
   return { actionId, ...outcome };
@@ -1078,7 +1090,11 @@ function markdownDocument(markdown: string): JSONContent {
  * refusal (a message for the caller: no SQL). Used by the action's executor
  * and by a person's own MCP document_create (M8).
  */
-export async function createDocumentFromParams(i: { orgId: string; creatorId: string; params: Record<string, any> }): Promise<
+export async function createDocumentFromParams(i: {
+  orgId: string; creatorId: string; params: Record<string, any>;
+  /** M8 fix round 1 (I4): the content as a document (note_create's HTML or Markdown), in place of params.markdown. */
+  json?: JSONContent;
+}): Promise<
   { ok: true; documentId: string } | { ok: false; error: string; code: string }
 > {
   const title = typeof i.params.title === 'string' ? i.params.title.trim() : '';
@@ -1090,7 +1106,7 @@ export async function createDocumentFromParams(i: { orgId: string; creatorId: st
   const folderId = optionalId(i.params.folder_id);
   const parentDocumentId = optionalId(i.params.parent_document_id);
   if (driveId === null || folderId === null || parentDocumentId === null) return { ok: false, error: 'Invalid action target', code: 'VALIDATION_ERROR' };
-  const json = markdownDocument(typeof i.params.markdown === 'string' ? i.params.markdown : '');
+  const json = i.json ?? markdownDocument(typeof i.params.markdown === 'string' ? i.params.markdown : '');
   try {
     const { document, finish } = await db.transaction(async (tx) => {
       // The images the creator may show, read first; linked once the document exists (F15's rule).

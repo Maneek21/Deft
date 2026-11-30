@@ -106,6 +106,7 @@ import { createVersionInTx, HIDDEN_PERSON_NAME } from './document-versions.js';
 import { DocumentRefusal } from './documents.js';
 import { DocumentWriteRefused } from './document-writer.js';
 import { requesterKeepsSourceRoomsSql } from './module-action-visibility.js';
+import { currentAgentActionSourceAuthoritySql } from './agent-channel-authority.js';
 import { canSeePerson, peopleViewer, visiblePersonIds } from './people-visibility.js';
 import { markWorkIntentsExpiredForActions } from './work-intents.js';
 
@@ -133,6 +134,14 @@ export const SUGGESTION_TTL_MS = 14 * 24 * 60 * 60 * 1000;
 export const SUGGESTION_EXPIRED_REASON = 'Expired: nobody reviewed this suggestion within 14 days';
 /** Recorded on an action cancelled because the person who asked can no longer edit the document. */
 export const SUGGESTION_ACCESS_LOST_REASON = 'Cancelled: the person who asked can no longer edit this document';
+/** M8 fix round 1 (I6): recorded when the agent employee that made the edit can no longer edit the document. */
+export const SUGGESTION_AGENT_ACCESS_LOST_REASON = 'Cancelled: the agent that made this edit can no longer edit this document';
+/** M8 fix round 1 (I6): a refusal at the write that neither the asker's nor the agent's role explains. Names nobody. */
+export const SUGGESTION_NO_LONGER_ALLOWED_REASON = 'Cancelled: this edit is no longer allowed on this document';
+/** M8 fix round 1 (I1 b): an agent employee's edit whose request (its work item) was cancelled. */
+export const SUGGESTION_WORK_ITEM_CANCELLED_REASON = 'Cancelled: the request this edit answered was cancelled';
+/** M8 fix round 1 (I1 b): an agent employee's edit whose source can no longer be read by the agent or the person who asked. */
+export const SUGGESTION_SOURCE_LOST_REASON = 'Cancelled: the conversation or task this edit answered can no longer be read';
 /**
  * A claim older than this whose approval never started was left by a request
  * that ended: the next approval of the action may take it over, and the daily
@@ -506,9 +515,14 @@ export async function executeDocumentEditAction(i: { orgId: string; actionId: st
   if (!roleAtLeast(await documentRoleFor(s.asker_user_id, i.orgId, s.document_id), 'edit')) {
     return cancelAfterFailure(i.actionId, token, SUGGESTION_ACCESS_LOST_REASON);
   }
-  const [action] = await db.select({ params: agentActions.params }).from(agentActions)
+  const [action] = await db.select({ params: agentActions.params, agent_employee_id: agentActions.agent_employee_id }).from(agentActions)
     .where(and(eq(agentActions.id, i.actionId), eq(agentActions.org_id, i.orgId), requesterKeepsSourceRoomsSql())).limit(1);
   if (!action) return cancelAfterFailure(i.actionId, token, 'Cancelled: the person who asked no longer has access to the conversation this came from');
+  // M8 fix round 1 (I1 b): an agent employee's edit, applied only while its source authorizes it and its work item isn't cancelled, and the employee still edits.
+  if (action.agent_employee_id) {
+    const refusal = await employeeSuggestionRefusal(i.orgId, i.actionId, action.agent_employee_id, action.params, s);
+    if (refusal) return cancelAfterFailure(i.actionId, token, refusal);
+  }
 
   try {
     const applied = await applyDocumentEditDirect({
@@ -543,11 +557,63 @@ export async function executeDocumentEditAction(i: { orgId: string; actionId: st
     if (error instanceof DocumentWriteRefused && error.code === 'BUSY') return retry('BUSY', 'Documents are busy right now. Try again in a moment.');
     if (error instanceof DocumentEditRefused) return retry('NOTHING_TO_APPLY', NOTHING_TO_APPLY_MESSAGE);
     if (error instanceof SuggestionNoLongerClaimed) return retry('SUGGESTION_ALREADY_RESOLVING', RESOLVING_MESSAGE);
-    if (error instanceof DocumentWriteRefused && error.code === 'FORBIDDEN') return cancelAfterFailure(i.actionId, token, SUGGESTION_ACCESS_LOST_REASON);
+    if (error instanceof DocumentWriteRefused && error.code === 'FORBIDDEN') {
+      return cancelAfterFailure(i.actionId, token, await forbiddenReason(i.orgId, s, action.agent_employee_id !== null));
+    }
     if (error instanceof DocumentWriteRefused) return cancelAfterFailure(i.actionId, token, error.message);
     await cancelAfterFailure(i.actionId, token, 'failed');
     throw error;
   }
+}
+
+/**
+ * M8 fix round 1 (I6): who lost the right the writer refused an applied
+ * suggestion for: the person who asked, else the agent employee that made it
+ * (`employeeEdit`), else nobody named.
+ */
+async function forbiddenReason(orgId: string, s: SuggestionRow, employeeEdit: boolean): Promise<string> {
+  if (!roleAtLeast(await documentRoleFor(s.asker_user_id, orgId, s.document_id), 'edit')) return SUGGESTION_ACCESS_LOST_REASON;
+  if (employeeEdit && !roleAtLeast(await documentRoleFor(s.agent_user_id, orgId, s.document_id), 'edit')) return SUGGESTION_AGENT_ACCESS_LOST_REASON;
+  return SUGGESTION_NO_LONGER_ALLOWED_REASON;
+}
+
+/**
+ * M8 fix round 1 (I1 b): why an agent employee's suggestion can't be applied
+ * now, or null. Its source must still authorize it (the source-authority
+ * check, for the employee and with the asker as reader); the work item it
+ * answers (`params.work_item_id`) must not have been cancelled: rejected or
+ * expired, closed with the outcome `cancelled`, or its channel event
+ * cancelled (one that completed, the employee's normal end of a turn, doesn't
+ * block: the asker's own approval is the authority to apply); and the
+ * employee must still edit the document (the writer checks it again).
+ */
+async function employeeSuggestionRefusal(orgId: string, actionId: string, employeeId: string, params: unknown, s: SuggestionRow): Promise<string | null> {
+  const [current] = await db.select({ id: agentActions.id }).from(agentActions).where(and(
+    eq(agentActions.id, actionId), eq(agentActions.org_id, orgId),
+    currentAgentActionSourceAuthoritySql('agent_actions', sql`${s.asker_user_id}`),
+  )).limit(1);
+  if (!current) return SUGGESTION_SOURCE_LOST_REASON;
+  const workItemId = isRecord(params) && typeof params.work_item_id === 'string' ? params.work_item_id : null;
+  if (!workItemId || await workItemCancelled(orgId, employeeId, workItemId)) return SUGGESTION_WORK_ITEM_CANCELLED_REASON;
+  if (!roleAtLeast(await documentRoleFor(s.agent_user_id, orgId, s.document_id), 'edit')) return SUGGESTION_AGENT_ACCESS_LOST_REASON;
+  return null;
+}
+
+/** True when the employee's work item is gone, isn't one, or was cancelled (employeeSuggestionRefusal). */
+async function workItemCancelled(orgId: string, employeeId: string, workItemId: string): Promise<boolean> {
+  const result = await db.execute(sql`SELECT
+      (work_item.approval_status IN ('rejected', 'expired')
+        OR coalesce(work_item.result->>'work_outcome', '') = 'cancelled'
+        OR EXISTS (SELECT 1 FROM agent_channel_events work_event
+          WHERE work_event.org_id = work_item.org_id AND work_event.agent_employee_id = work_item.agent_employee_id
+            AND (work_event.id = work_item.channel_event_id OR work_event.payload->>'pending_action_id' = work_item.id)
+            AND work_event.status = 'cancelled')) AS cancelled
+    FROM agent_actions work_item
+    WHERE work_item.id = ${workItemId} AND work_item.org_id = ${orgId} AND work_item.agent_employee_id = ${employeeId}
+      AND work_item.action IN ('chat_mention', 'task_assigned')
+    LIMIT 1`);
+  const row = result.rows[0] as { cancelled?: unknown } | undefined;
+  return !row || row.cancelled !== false;
 }
 
 /** Thrown inside the write when the suggestion stopped being claimed (it was cancelled meanwhile): the write rolls back. */
@@ -598,7 +664,25 @@ export const DIRECT_EDIT_CANCELLED = 'Cancelled: the request ended before this e
 
 /** The error a landing decided again inside the write gives when it refuses. */
 function recheckRefusal(landing: DirectEditLanding): string {
-  return landing.reason === 'cancelled' ? DIRECT_EDIT_CANCELLED : 'You can only comment on this document';
+  if (landing.reason === 'cancelled') return DIRECT_EDIT_CANCELLED;
+  return landing.reason === 'unprompted' ? 'Nobody asked for this edit, so I can only comment' : 'You can only comment on this document';
+}
+
+/**
+ * M8 fix round 1 (I3): a refusal decided inside the write (or in a
+ * suggestion's own transaction) as the action records it: the same
+ * `{ landing: 'refuse', reply }` result a refusal decided before the write
+ * records (agent-document-write-tools.ts settleRefusedClaim), so a retry of
+ * the same request may take the claim over and decide again, and its reply.
+ */
+function refusalOutcome(landing: DirectEditLanding): { success: false; result: Record<string, unknown>; error: string } {
+  const error = recheckRefusal(landing);
+  return { success: false, result: { landing: 'refuse', reply: { landing: 'refuse', reason: landing.reason, error } }, error };
+}
+
+/** True for a refusal outcome (refusalOutcome). */
+export function isRefusalResult(result: unknown): result is { landing: 'refuse'; reply: Record<string, unknown> } {
+  return isRecord(result) && result.landing === 'refuse' && isRecord(result.reply);
 }
 
 /**
@@ -647,7 +731,8 @@ async function executeDirectDocumentEdit(orgId: string, actionId: string, direct
   const settle = async (outcome: ExecutorOutcome): Promise<ExecutorOutcome> => {
     await db.update(agentActions).set(outcome.success
       ? { result: outcome.result, after_state: { document_id: outcome.result.document_id, version_id: outcome.result.version_id }, executed_at: new Date() }
-      : { error: outcome.error.slice(0, 2_000), executed_at: new Date() })
+      // M8 fix round 1 (I3): a refusal keeps its `{ landing: 'refuse', reply }` result, as one decided before the write does.
+      : { error: outcome.error.slice(0, 2_000), executed_at: new Date(), ...(isRefusalResult(outcome.result) ? { result: outcome.result } : {}) })
       .where(owned());
     return outcome;
   };
@@ -659,7 +744,7 @@ async function executeDirectDocumentEdit(orgId: string, actionId: string, direct
       .where(and(owned(), sql`${agentActions.runtime_request_key} IS NOT NULL`)).returning({ id: agentActions.id });
     return given ? { success: false, result: null, error: DIRECT_EDIT_CANCELLED } : failed(DIRECT_EDIT_CANCELLED);
   };
-  const refusedOrReleased = (landing: DirectEditLanding): Promise<ExecutorOutcome> => (landing.reason === 'cancelled' ? released() : failed(recheckRefusal(landing)));
+  const refusedOrReleased = (landing: DirectEditLanding): Promise<ExecutorOutcome> => (landing.reason === 'cancelled' ? released() : settle(refusalOutcome(landing)));
   const [action] = await db.select({
     user_id: agentActions.user_id, params: agentActions.params, agent_employee_id: agentActions.agent_employee_id, source: agentActions.source,
   }).from(agentActions).where(and(eq(agentActions.id, actionId), eq(agentActions.org_id, orgId), requesterKeepsSourceRoomsSql())).limit(1);
@@ -701,9 +786,11 @@ async function executeDirectDocumentEdit(orgId: string, actionId: string, direct
 
   /**
    * Nothing was written: the same action waits as a suggestion only its asker
-   * reviews, in one transaction with the action set back to pending. With no
-   * `known` landing (the writer refused), it is decided again in that
-   * transaction first, and anything but a suggestion is the refusal.
+   * reviews, in one transaction with the action set back to pending. The
+   * landing is decided again in that transaction first (M8 fix round 1, I1
+   * a: also when `known`, whose landing is kept unless it now refuses). With
+   * no `known` landing (the writer refused), anything but a suggestion is the
+   * refusal.
    */
   async function asSuggestion(known: DirectEditLanding | null): Promise<ExecutorOutcome> {
     const refused: { landing: DirectEditLanding | null; notOwned: boolean } = { landing: null, notOwned: false };
@@ -711,7 +798,12 @@ async function executeDirectDocumentEdit(orgId: string, actionId: string, direct
       const queued = await db.transaction(async (tx) => {
         // Consult confirm 2 (S-F3): the action locked, and still this call's, or nothing is queued.
         if (!(await lockOwned(tx))) { refused.notOwned = true; return null; }
-        const landing = known ?? await direct.recheck(tx);
+        // M8 fix round 1 (I1 a): everything is checked again in this transaction, also when the landing is
+        // already known (an employee's work item, its edit role, the asker's, the source); only a refusal
+        // changes a known landing, never a direct one.
+        const rechecked = await direct.recheck(tx);
+        if (rechecked.landing === 'refuse') { refused.landing = rechecked; return null; }
+        const landing = known ?? rechecked;
         if (landing.landing !== 'suggest') { refused.landing = landing; return null; }
         const [back] = await tx.update(agentActions)
           .set({ approval_status: 'pending', approved_at: null, approved_by_user_id: null, updated_at: new Date() })
@@ -722,7 +814,7 @@ async function executeDirectDocumentEdit(orgId: string, actionId: string, direct
         return { reason: landing.reason, suggestionId };
       });
       if (!queued && refused.notOwned) return notOwned;
-      if (!queued) return refused.landing ? refusedOrReleased(refused.landing) : failed('You can only comment on this document');
+      if (!queued) return refusedOrReleased(refused.landing ?? { landing: 'refuse', reason: 'asker_cannot_edit' });
       return { success: false, result: { landing: 'suggest', reason: queued.reason, suggestion_id: queued.suggestionId }, error: DIRECT_EDIT_SUGGESTED };
     } catch (proposeError) {
       if (proposeError instanceof DocumentEditRefused) return failed('Some blocks this edit names are not in the document');

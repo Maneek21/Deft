@@ -46,7 +46,7 @@ import { isTaskStatus, taskPriorityError, type TaskStatus } from '../task-priori
 import { queryCompactTasks, type CompactTaskQuery } from '../task-compact-query.js';
 import { docFavorites } from '@deft/db/documents';
 import {
-  createNoteDocument, documentIdForNoteRef, noteContentJson, noteToolError, readNoteDocument, replaceDocumentContent, searchNoteDocuments,
+  createNoteDocument, documentIdForNoteRef, noteContentJson, noteToolError, readNoteDocument, searchNoteDocuments,
 } from '../legacy-notes.js';
 import { DocumentRefusal, softDeleteDocument, updateDocument } from '../documents.js';
 import { liveHumanCalendarEventCondition } from '../calendar-event-visibility.js';
@@ -107,8 +107,10 @@ import { RUNTIME_WORKFLOW_NAMES, RUNTIME_WORKFLOW_SCOPES, isRuntimeWorkflowTool,
 import { deleteOwnNativeEvent } from '../native-event-delete.js';
 import {
   DEPRECATED_HUMAN_NOTE_TOOLS, DOCUMENT_TOOL_SCOPES, HUMAN_DOCUMENT_TOOL_DESCRIPTIONS, documentCreateReference, documentCreateReplay,
-  humanDocumentCreate, humanDocumentEdit, humanDocumentGet, humanDocumentSearch, humanDriveList, logDeprecatedHumanNoteTool,
+  editNoteContentAsPerson, humanDocumentCreate, humanDocumentEdit, humanDocumentGet, humanDocumentSearch, humanDriveList,
+  logDeprecatedHumanNoteTool, noteGetAdapter, noteListAdapter,
 } from './documents.js';
+import { createDocumentFromParams } from '../agent-document-write-tools.js';
 
 export type HumanToolContext = {
   org_id: string;
@@ -406,9 +408,11 @@ export const HUMAN_TOOLS: Record<string, HumanToolHandler> = {
   document_create: (args: Record<string, unknown>, ctx: HumanToolContext) => withIdempotency('document_create', args, ctx,
     () => humanDocumentCreate(args, ctx), { storedAs: documentCreateReference, replay: documentCreateReplay(ctx) }),
   document_edit: humanDocumentEdit,
-  // Deprecated aliases (M8): the old note tools, backed by documents since F15.
-  note_list: (args: any, ctx: HumanToolContext) => { logDeprecatedHumanNoteTool('note_list'); return humanNoteList(args, ctx); },
-  note_get: (args: any, ctx: HumanToolContext) => { logDeprecatedHumanNoteTool('note_get'); return humanNoteGet(args, ctx); },
+  // Deprecated aliases (M8; fix round 1, I4): adapters onto the document tools' own paths (mcp-tools/documents.ts):
+  // note_list onto document_search, note_get onto document_get, note_create onto document_create, note_update's
+  // content onto document_edit (its landing rules), note_archive onto the document trash.
+  note_list: noteListAdapter,
+  note_get: noteGetAdapter,
   note_create: (args: any, ctx: HumanToolContext) => { logDeprecatedHumanNoteTool('note_create'); return humanNoteCreate(args, ctx); },
   note_update: (args: any, ctx: HumanToolContext) => { logDeprecatedHumanNoteTool('note_update'); return humanNoteUpdate(args, ctx); },
   note_archive: (args: any, ctx: HumanToolContext) => { logDeprecatedHumanNoteTool('note_archive'); return humanNoteArchive(args, ctx); },
@@ -3448,14 +3452,24 @@ export async function humanNoteCreate(args: Record<string, unknown>, ctx: HumanT
     if (spaceError) return spaceError;
     let documentId: string;
     try {
-      const document = await createNoteDocument({
-        orgId: ctx.org_id, userId: ctx.user_id,
-        title: typeof args.title === 'string' ? args.title.trim() : '',
-        json: noteContentJson(typeof args.content === 'string' ? args.content : ''),
-        icon: typeof args.icon === 'string' ? args.icon : null,
-        visibility, spaceId,
-      });
-      documentId = document.id;
+      const title = typeof args.title === 'string' ? args.title.trim() : '';
+      const json = noteContentJson(typeof args.content === 'string' ? args.content : '');
+      if (visibility === 'private') {
+        // M8 fix round 1 (I4): a private note is document_create's document, in the person's My drive.
+        const created = await createDocumentFromParams({ orgId: ctx.org_id, creatorId: ctx.user_id, params: { title: title || 'Untitled' }, json });
+        if (!created.ok) return errorResult(created.error);
+        documentId = created.documentId;
+        if (typeof args.icon === 'string') await updateDocument({ orgId: ctx.org_id, userId: ctx.user_id, documentId, patch: { icon: args.icon } });
+      } else {
+        // An org or space note keeps F15's placement (the Shared notes drive, or a share to the room), which
+        // document_create has no argument for; it is created by the same creator (createDocumentInTx).
+        const document = await createNoteDocument({
+          orgId: ctx.org_id, userId: ctx.user_id, title, json,
+          icon: typeof args.icon === 'string' ? args.icon : null,
+          visibility, spaceId,
+        });
+        documentId = document.id;
+      }
     } catch (error) {
       const refusal = noteToolError(error);
       if (refusal) return errorResult(refusal);
@@ -3481,10 +3495,25 @@ export async function humanNoteUpdate(args: Record<string, unknown>, ctx: HumanT
     if (!current) return errorResult('Note not found or not visible');
     const changes = ['title', 'content', 'icon', 'is_pinned'].filter((field) => args[field] !== undefined);
     if (changes.length === 0) return textResult({ updated: false, note: { ...current, document_id: current.id }, url: current.url });
-    try {
-      if (typeof args.content === 'string') {
-        await replaceDocumentContent({ orgId: ctx.org_id, documentId, actor: { kind: 'user', userId: ctx.user_id }, json: noteContentJson(args.content) });
+    // M8 fix round 1 (I4): a content change goes through document_edit's own path, so it lands by the
+    // person's setting, the workspace trust and the drive: straight in, or a suggestion they review.
+    let landing: Record<string, unknown> | null = null;
+    if (typeof args.content === 'string') {
+      const idempotencyKey = typeof args.idempotency_key === 'string' && args.idempotency_key.trim() ? args.idempotency_key.trim() : null;
+      const edited = await editNoteContentAsPerson(ctx, documentId, args.content, idempotencyKey);
+      if (!edited.ok) return errorResult(edited.error);
+      if (edited.outcome.failed) {
+        const reply = edited.outcome.reply;
+        return errorResult(typeof reply.error === 'string' ? reply.error : 'The note could not be updated');
       }
+      const reply = edited.outcome.reply;
+      landing = {
+        landing: reply.landing, reason: reply.reason,
+        ...(isRecordValue(reply.undo) ? { undo: reply.undo } : {}),
+        ...(edited.outcome.pending?.existingActionId ? { action_id: edited.outcome.pending.existingActionId } : {}),
+      };
+    }
+    try {
       if (typeof args.title === 'string' || args.icon !== undefined) {
         await updateDocument({ orgId: ctx.org_id, userId: ctx.user_id, documentId, patch: {
           ...(typeof args.title === 'string' ? { title: args.title.trim() } : {}),
@@ -3498,7 +3527,9 @@ export async function humanNoteUpdate(args: Record<string, unknown>, ctx: HumanT
     }
     if (typeof args.is_pinned === 'boolean') await setNoteFavorite(ctx, documentId, args.is_pinned);
     const updated = await readNoteDocument(ctx.org_id, ctx.user_id, documentId);
-    return updated ? textResult({ updated: true, note: { ...updated, document_id: updated.id }, url: updated.url })
+    // A content change left as a suggestion changed nothing yet: `updated` says whether the note changed now.
+    const changedNow = landing === null || landing.landing === 'direct' || changes.some((field) => field !== 'content');
+    return updated ? textResult({ updated: changedNow, ...(landing ?? {}), note: { ...updated, document_id: updated.id }, url: updated.url })
       : errorResult('Note not found or not visible');
   }, { storedAs: noteAnswerReference, replay: noteAnswerReplay(ctx) });
 }
@@ -4625,8 +4656,16 @@ export function buildHumanToolSchemas(agentSchemas: Array<Record<string, unknown
       const documentDescription = HUMAN_DOCUMENT_TOOL_DESCRIPTIONS[String(next.name)];
       if (documentDescription) {
         next.description = documentDescription;
-        const documentInput = next.inputSchema as { properties?: Record<string, unknown> } | undefined;
+        const documentInput = next.inputSchema as { properties?: Record<string, unknown>; required?: string[] } | undefined;
         if (documentInput?.properties) delete documentInput.properties.work_item_id;
+        // Fix round 1 (I5): a person's edit is identified by its idempotency_key, so it is required.
+        if (String(next.name) === 'document_edit' && documentInput) {
+          documentInput.properties = {
+            ...(documentInput.properties ?? {}),
+            idempotency_key: { type: 'string', description: 'Required. Stable key for this edit: reuse it when you retry the same edit, so it is applied once.' },
+          };
+          documentInput.required = [...new Set([...(documentInput.required ?? []), 'idempotency_key'])];
+        }
       }
       if (HUMAN_WRITE_TOOLS.has(String(next.name))) {
         const operationName = String(next.name) as ModuleOperationName;
@@ -4701,4 +4740,9 @@ export function buildHumanToolSchemas(agentSchemas: Array<Record<string, unknown
     ...compatibilitySchemas.filter((schema) => !existingNames.has(String(schema.name ?? ''))),
     ...existing,
   ];
+}
+
+/** A plain object (an edit reply's undo). */
+function isRecordValue(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value);
 }
