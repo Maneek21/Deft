@@ -279,6 +279,9 @@ test('fix round 3: text copied from a private read into a plan\'s literal is sho
 test('an MCP note tool\'s replay never serves stored content: it reads the note again with the caller\'s access now', { skip }, async () => {
   const { member } = fx.people;
   const ctx: HumanToolContext = { org_id: fx.orgId, user_id: member, role: 'member', scopes: ['read:workspace', 'write:workspace'], client_id: `m7c4-${run}` };
+  // M8 fix round 1 (I4): note_update's content goes through document_edit's landing; on Standard, with nobody
+  // else in the note, the member's default setting puts it straight in.
+  await fx.client.query('UPDATE orgs SET trust_level = $1 WHERE id = $2', ['standard', fx.orgId]);
   const drive = await fx.insertDrive({ kind: 'private', name: 'M7 C4 MCP' });
   const title = `MCP note ${token('mcptitle')}`;
   const doc = await fx.insertDocument({ driveId: drive, title, json: { type: 'doc', content: [paragraph(`${run}-m`, 'Before')] } });
