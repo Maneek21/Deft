@@ -720,7 +720,14 @@ export async function compileDeftyActionDraft(params: CompileDeftyActionDraftPar
       projectVisibleToAudienceSql(params.audience)))
     .limit(50)
     .catch(() => []);
-  const roomProject = !params.projectNameHint
+  // In a shared conversation a project hint (worked out with the asker's
+  // access) counts only when it names a project in that list.
+  const requestedHint = params.projectNameHint?.trim() ?? '';
+  const projectHint = requestedHint && sharedAudience(params.audience)
+    && !knownProjects.some((project) => project.name.toLowerCase() === requestedHint.toLowerCase())
+    ? null
+    : params.projectNameHint;
+  const roomProject = !projectHint
     ? await resolveProjectTarget(params.orgId, { sourceSpaceId: params.sourceSpaceId, requesterId: params.requesterId }).catch(() => null)
     : null;
   const defaultProject = roomProject?.status === 'resolved' && sharedAudience(params.audience)
@@ -729,7 +736,7 @@ export async function compileDeftyActionDraft(params: CompileDeftyActionDraftPar
     : roomProject;
   params = {
     ...params,
-    projectNameHint: params.projectNameHint || (defaultProject?.status === 'resolved' ? defaultProject.project.name : null),
+    projectNameHint: projectHint || (defaultProject?.status === 'resolved' ? defaultProject.project.name : null),
     projectCandidates: knownProjects.map((project) => project.name).slice(0, 5),
   };
   const [orgClock] = await db

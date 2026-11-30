@@ -2129,7 +2129,7 @@ async function processAgentReply(job: JobData, agentUserId: string, dependencies
           targetClarificationMessage || null,
         ].filter(Boolean).join('\n\n')
         : writeIntentClarificationMessage || result.text,
-      result.withheld || roomContext?.withheld || approvalTasks.length < askerApprovalTasks.length);
+      result.withheld || roomContext?.withheld || originalRoomContext?.withheld || approvalTasks.length < askerApprovalTasks.length);
 
     // Insert the agent's reply as a message in the space.
     // Phase 2 — populate agent_blocks / model / tokens so <AgentMessageBlocks/>

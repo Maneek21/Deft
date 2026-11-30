@@ -360,6 +360,10 @@ describe('FIX158 Defty answers to its audience', { skip: !url }, () => {
       const audience = await deftyConversationAudience(org, agentRoom, owner);
       await compileDeftyActionDraft({ orgId: org, requesterId: owner, sourceSpaceId: agentRoom, audience,
         promptContent: 'create a task to review the budget', sourceMessageId: randomUUID() }).catch(() => undefined);
+      // A project hint worked out with the asker's access is dropped when it names a project out of scope.
+      await compileDeftyActionDraft({ orgId: org, requesterId: owner, sourceSpaceId: agentRoom, audience,
+        projectNameHint: `Launch pilot ${run}`,
+        promptContent: 'create a task to review the budget', sourceMessageId: randomUUID() }).catch(() => undefined);
     } finally {
       fetchMock.mock.restore();
       Object.assign(env, savedEnv);
