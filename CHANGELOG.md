@@ -106,8 +106,9 @@ database migration: `packages/db` is unchanged since 157, and `DEFT_SCHEMA_HEAD`
 ### An agent caught in a loop is stopped
 
 - The loop guard for agent employees now trips. When an agent's last five task creations
-  all have the same title, or its last five chat posts all start with the same 120
-  characters (ignoring case and surrounding spaces), it's marked unhealthy and gets no
+  and chat posts, taken together, are all task creations with the same title or all chat
+  posts whose first 120 characters match (ignoring case and surrounding spaces),
+  it's marked unhealthy and gets no
   more heartbeat work until an owner or admin clears it. The guard used to look at the
   heartbeat's own work item first, so it never fired, and it didn't count messages sent
   with `send_message`.
