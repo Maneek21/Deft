@@ -10,6 +10,20 @@ env vars. Patch versions (`0.X.Y`) are non-breaking fixes only.
 
 ## [Unreleased]
 
+### Calendar and MCP errors
+
+- **An event that got a meeting-prep brief can be cancelled.** Deleting it from the
+  calendar (`DELETE /api/events/:id`) or with the MCP tool `calendar_event_cancel` now
+  removes the event and its briefs. Until now it answered a server error (REST 500), and
+  the MCP tool showed the failed database query.
+- **No database error text reaches an MCP client.** A tool that hits a database error
+  now answers "The action could not be completed because of a server error." with a
+  reference id, which is also logged on the server, instead of the SQL and its values.
+- **A guest's MCP `search` leaves apps out.** With the `read:modules` scope, part of the
+  default "Read and answer" preset, a guest's search used to fail with "Guests cannot
+  access workspace apps"; it now returns the guest's other results, as it does without
+  that scope.
+
 ### An agent caught in a loop is stopped
 
 - The loop guard for agent employees now trips. When an agent's last five task creations

@@ -71,6 +71,7 @@ import { McpRequestBodyError, readMcpRequestJson } from '../lib/mcp-request-body
 import { dispatchPrivateMcpTool, isPrivateMcpTool, privateMcpCatalog } from '../lib/app-private-mcp-dispatch.js';
 import { isRuntimeWorkflowTool, runtimeWorkflowHasScopes, RUNTIME_WORKFLOW_SCOPES } from '../lib/app-runtime-workflow-tools.js';
 import { localDevelopmentWebOrigins } from '../lib/web-origins.js';
+import { clientSafeErrorMessage } from '../lib/client-safe-error.js';
 
 export const mcpServerV1Routes = new Hono();
 const requestBodies = new WeakMap<Request, Promise<unknown>>();
@@ -674,7 +675,8 @@ async function dispatchTool(
     });
     return result;
   } catch (err) {
-    const msg = err instanceof Error ? err.message : String(err);
+    // A database error's text (SQL, table names, bound values) never reaches the client.
+    const msg = clientSafeErrorMessage(err, `mcp tool ${toolName}`);
     await auditMcpCall({ ctx, toolName, success: false, error: msg, metadata: auditMetadata });
     return { isError: true, content: [{ type: 'text', text: `Tool "${toolName}" threw: ${msg}` }] } satisfies ToolResult;
   }
@@ -703,7 +705,8 @@ async function dispatchHumanTool(
   try {
     return await handler(args, ctx);
   } catch (err) {
-    const msg = err instanceof Error ? err.message : String(err);
+    // A database error's text (SQL, table names, bound values) never reaches the client.
+    const msg = clientSafeErrorMessage(err, `mcp tool ${toolName}`);
     return { isError: true, content: [{ type: 'text', text: `Tool "${toolName}" threw: ${msg}` }] };
   }
 }
@@ -785,7 +788,7 @@ mcpServerV1Routes.post('/', async (c) => {
           { status: err.status, code: err.code },
         );
       }
-      const msg = err instanceof Error ? err.message : String(err);
+      const msg = clientSafeErrorMessage(err, `mcp ${method}`);
       return jsonRpcErrorResponse(c, id, -32603, msg, 500);
     }
   };
