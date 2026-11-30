@@ -21,8 +21,10 @@ database migration: `packages/db` is unchanged since 157, and `DEFT_SCHEMA_HEAD`
 
 - **The page no longer creates service API keys.** A key made there (read-only or full
   access) could use no MCP tool: the deprecated `/mcp` gave it none and `/api/mcp/v1`
-  refused it. The page still lists existing keys, including those made with
-  an agent employee, and lets owners and admins turn them off or delete them. It now
+  refused it. The page still lists existing keys, including those made with an agent
+  employee, and lets owners and admins turn them off or delete them; a key made with an
+  agent employee that is or was an owner or admin shows "Owner only", and only the
+  workspace owner can turn it off or delete it. It now
   points to **Agent employees** for a program that works as a shared teammate and to
   **MCP Access** for an AI app that acts as you.
 
@@ -46,8 +48,9 @@ database migration: `packages/db` is unchanged since 157, and `DEFT_SCHEMA_HEAD`
   employee; other members and guests see the rest of the details. Only they can save an
   employee as a template (the template copies the prompt), and an organisation template's
   prompt is listed only to owners and admins.
-- **Guests can't create, edit or delete organisation skills** (`POST`, `PATCH` and
-  `DELETE /api/skills` answer 403 for a guest). Owners, admins and members can, as before.
+- **Guests can't create, edit or delete organisation skills**
+  (`POST /api/skills`, `PATCH /api/skills/:id` and `DELETE /api/skills/:id` answer 403
+  for a guest). Owners, admins and members can, as before.
 - **The built-in `deft-mcp-client` skill names the MCP tools as `/api/mcp/v1` lists
   them,** for example `platform_context` and `fetch_unread` instead of
   `deft_platform_context` and `deft_fetch_unread`. It no longer mentions
@@ -103,8 +106,9 @@ database migration: `packages/db` is unchanged since 157, and `DEFT_SCHEMA_HEAD`
 ### An agent caught in a loop is stopped
 
 - The loop guard for agent employees now trips. When an agent's last five task creations
-  or chat posts repeat the same title or text, it's marked unhealthy and gets no more
-  heartbeat work until an owner or admin clears it. The guard used to look at the
+  all have the same title, or its last five chat posts all start with the same 120
+  characters (ignoring case and surrounding spaces), it's marked unhealthy and gets no
+  more heartbeat work until an owner or admin clears it. The guard used to look at the
   heartbeat's own work item first, so it never fired, and it didn't count messages sent
   with `send_message`.
 
