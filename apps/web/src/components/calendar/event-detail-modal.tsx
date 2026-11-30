@@ -42,7 +42,8 @@ export function EventDetailModal({
   const [notesError, setNotesError] = useState<string | null>(null);
   // M9 (carry-forward 3): the drive the notes go in, from the drives where the person can create documents; My drive by default.
   const drivesList = useSWR<{ drives: DriveListItem[] }>(notes?.kind === 'create' ? DRIVES_KEY : null, fetchJson);
-  const notesDrives = meetingNotesDrives(Array.isArray(drivesList.data?.drives) ? drivesList.data.drives : []);
+  const listedDrives = drivesList.data?.drives;
+  const notesDrives = meetingNotesDrives(Array.isArray(listedDrives) ? listedDrives : []);
   const [pickedDrive, setPickedDrive] = useState<string | null>(null);
   // Nothing picked, or a drive no longer offered: My drive (the default, sent as no drive).
   const notesDrive = notesDrives.find((drive) => drive.id === pickedDrive && !drive.mine) ?? null;

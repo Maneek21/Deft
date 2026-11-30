@@ -18,8 +18,8 @@ export function SuggestionBanner({ suggestions, names, onReview }: {
   /** Opens the review of this suggestion (the oldest first). */
   onReview: (suggestionId: string) => void;
 }) {
-  const mine = Array.isArray(suggestions?.mine) ? suggestions.mine : [];
-  const others = Array.isArray(suggestions?.others) ? suggestions.others : [];
+  const mine = suggestions && Array.isArray(suggestions.mine) ? suggestions.mine : [];
+  const others = suggestions && Array.isArray(suggestions.others) ? suggestions.others : [];
   if (mine.length > 0) {
     const agents = new Set(mine.map((s) => s.agent_user_id ?? ''));
     const agent = agents.size === 1 ? collaboratorName(names, [...agents][0] || null) : null;

@@ -100,7 +100,8 @@ export async function applySuggestionBlocks(client: Poster, i: { documentId: str
   if (res.ok) {
     const body = await res.json().catch(() => null) as { status?: unknown; applied_block_ids?: unknown } | null;
     const status = body?.status === 'partially_accepted' ? 'partially_accepted' : 'accepted';
-    const applied = Array.isArray(body?.applied_block_ids) ? body.applied_block_ids.filter((id): id is string => typeof id === 'string') : [];
+    const ids = body?.applied_block_ids;
+    const applied = Array.isArray(ids) ? ids.filter((id): id is string => typeof id === 'string') : [];
     return { kind: 'applied', status, appliedBlockIds: applied };
   }
   const refusal = await refusalOf(res, 'Could not apply the changes.');

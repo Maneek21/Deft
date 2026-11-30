@@ -28,11 +28,13 @@ function refOf(value: unknown): DocumentEditUndoRef | null {
 export function documentEditUndoRefs(metadata: { document_edits?: unknown; agent_blocks?: unknown } | null | undefined): DocumentEditUndoRef[] {
   const found = new Map<string, DocumentEditUndoRef>();
   const add = (ref: DocumentEditUndoRef | null) => { if (ref && !found.has(ref.actionId)) found.set(ref.actionId, ref); };
-  if (Array.isArray(metadata?.document_edits)) {
-    for (const entry of metadata.document_edits) add(refOf(entry));
+  const edits = metadata?.document_edits;
+  if (Array.isArray(edits)) {
+    for (const entry of edits) add(refOf(entry));
   }
-  if (Array.isArray(metadata?.agent_blocks)) {
-    for (const block of metadata.agent_blocks) {
+  const blocks = metadata?.agent_blocks;
+  if (Array.isArray(blocks)) {
+    for (const block of blocks) {
       if (!isRecord(block) || block.type !== 'tool_result' || block.is_error === true || typeof block.content !== 'string') continue;
       let result: unknown;
       try { result = JSON.parse(block.content); } catch { continue; }
@@ -57,8 +59,10 @@ export async function undoDocumentEdit(client: { post: (path: string, body?: unk
   }
   const body = await res.json().catch(() => null) as { restored_block_ids?: unknown; conflicted_block_ids?: unknown; error?: unknown } | null;
   if (res.ok) {
-    const restored = Array.isArray(body?.restored_block_ids) ? body.restored_block_ids.length : 0;
-    const conflicted = Array.isArray(body?.conflicted_block_ids) ? body.conflicted_block_ids.length : 0;
+    const restoredIds = body?.restored_block_ids;
+    const conflictedIds = body?.conflicted_block_ids;
+    const restored = Array.isArray(restoredIds) ? restoredIds.length : 0;
+    const conflicted = Array.isArray(conflictedIds) ? conflictedIds.length : 0;
     if (restored === 0 && conflicted === 0) return { ok: true, message: 'Already undone.' };
     if (restored === 0) return { ok: false, message: `Not undone: someone has changed those ${plural(conflicted)} since.` };
     return { ok: true, message: conflicted === 0 ? 'Undone.' : `Undone, except ${plural(conflicted)} someone has changed since.` };
