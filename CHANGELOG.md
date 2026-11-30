@@ -10,6 +10,13 @@ env vars. Patch versions (`0.X.Y`) are non-breaking fixes only.
 
 ## [Unreleased]
 
+## [0.3.0-preview.159] — 2026-11-30 (prerelease)
+
+Changes since `v0.3.0-preview.158`: #642 only.
+Release scope `core` (no Hermes compatibility claim). Cut from master at `dd0042b5`.
+No database migration: `packages/db` is unchanged since 158, and `DEFT_SCHEMA_HEAD`
+stays `0.3.0-preview.154`.
+
 - In shared conversations, Defty now says to ask in a direct message when a lookup is refused for the conversation's audience. Real lookup failures keep the verification fallback; the records withheld are unchanged.
 
 ## [0.3.0-preview.158] — 2026-11-30 (prerelease)
