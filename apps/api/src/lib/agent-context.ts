@@ -139,7 +139,7 @@ export async function executeToolCall(
   /** Set only by the plan executor for a plan's own create_plan step (DFX3). */
   planOrigin?: { sourceMessageId?: string; createdVia?: 'api' },
   audience?: DeftyAudience | null,
-): Promise<{ result: any; citations: Citation[]; withheld?: boolean }> {
+): Promise<{ result: any; citations: Citation[]; withheld?: boolean; sharedConversationRefused?: true }> {
   const held = conversationId && await answersAsDefty(orgId, agentEmployeeId)
     ? sharedAudience(audience && audience.orgId === orgId && audience.conversationId === conversationId && audience.askerId === _userId
       ? audience
@@ -147,7 +147,7 @@ export async function executeToolCall(
     : null;
   if (!held) return executeToolCallFor(toolName, params, orgId, _userId, conversationId, agentEmployeeId, planOrigin, null);
   if (!SHARED_CONVERSATION_TOOLS.has(toolName)) {
-    return { result: { error: SHARED_CONVERSATION_REFUSAL, code: SHARED_CONVERSATION_READ_UNAVAILABLE }, citations: [] };
+    return { result: { error: SHARED_CONVERSATION_REFUSAL, code: SHARED_CONVERSATION_READ_UNAVAILABLE }, citations: [], sharedConversationRefused: true };
   }
   const response = await executeToolCallFor(toolName, params, orgId, _userId, conversationId, agentEmployeeId, planOrigin, held);
   if (!AUDIENCE_HELD_READS.has(toolName)) return response;
