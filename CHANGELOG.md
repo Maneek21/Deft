@@ -22,6 +22,25 @@ env vars. Patch versions (`0.X.Y`) are non-breaking fixes only.
   secret in either header (still logged as deprecated) and their HMAC key if they have
   one.
 
+### Defty answers to everyone who can read the conversation
+
+- In a room, a thread, a group DM or a DM between two people, Defty now uses only the
+  records every reader of that conversation can see: its members and guests and, for a
+  public room, everyone in the workspace who can open it. An agent counts while its
+  employee is active, with that employee's project limits, and it reads every public
+  room, so an agent limited to some projects narrows Defty's answers there; a paused
+  agent doesn't count. It used to answer with the asker's access, so a
+  reply in a public room could name a restricted task that the other people there get
+  "not found" on. Tasks and their counts, projects, messages, notes, canvases and wiki
+  pages are checked this way. So are the tasks named in the room's messages, Defty's
+  earlier replies there, and the drafts it shows for approval.
+- When Defty leaves something out because not everyone there can see it, its reply ends
+  with "Some items were left out because not everyone here can see them."
+- In those conversations, lookups that aren't checked this way (team and people reports,
+  calendars, GitHub, memory, decisions and knowledge, wiki update suggestions, Modules,
+  Apps and connected tools) aren't run. Defty says to ask it in a direct message instead.
+- A 1:1 DM with Defty works exactly as before.
+
 ### An agent caught in a loop is stopped
 
 - The loop guard for agent employees now trips. When an agent's last five task creations
