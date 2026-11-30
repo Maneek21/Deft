@@ -100,8 +100,8 @@ export function nativeNotificationAccessSql(
   const wikiSlug = sql`substring(${link} from '^/knowledge\\?slug=([a-z0-9-]+)$')`;
   const wikiAccess = sql`EXISTS (SELECT 1 FROM ${wikiPages}
     WHERE ${wikiPages.org_id} = ${orgId} AND ${wikiPages.is_deleted} = false
-      AND (CASE WHEN ${wikiId} IS NOT NULL THEN ${wikiPages.id} = ${wikiId}
-        ELSE ${wikiPages.slug} = ${wikiSlug} END)
+      AND ((${wikiId} IS NOT NULL AND ${wikiPages.id} = ${wikiId})
+        OR (${wikiId} IS NULL AND ${wikiPages.slug} = ${wikiSlug}))
       AND ${visibleWikiPageCondition(userId)}
       AND EXISTS (SELECT 1 FROM org_members wiki_member WHERE wiki_member.org_id = ${orgId}
         AND wiki_member.user_id = ${userId} AND wiki_member.is_active = true))`;
