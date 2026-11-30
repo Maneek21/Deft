@@ -4,7 +4,8 @@ import { useState, useEffect } from 'react';
 import { api } from '@/lib/api';
 import { canManageAgent, OWNER_ONLY_AGENT_NOTE, type AgentManagement } from '@/lib/agent-management';
 import Link from 'next/link';
-import { Trash2, X, Plus, Copy, Check, Key, Bot, Server, ShieldCheck } from 'lucide-react';
+import { Trash2, X, Key, Bot, Server, ShieldCheck } from 'lucide-react';
+import { ServiceApiAccessIntro } from './service-api-access-intro';
 
 type ApiKey = {
   id: string;
@@ -34,26 +35,8 @@ type AgentEmployee = {
 export default function ApiAccessPage() {
   const [keys, setKeys] = useState<ApiKey[]>([]);
   const [employees, setEmployees] = useState<AgentEmployee[]>([]);
-  const [showCreate, setShowCreate] = useState(false);
   const [confirmDelete, setConfirmDelete] = useState<string | null>(null);
-  const [createdKey, setCreatedKey] = useState<string | null>(null);
-  const [copied, setCopied] = useState(false);
   const [loading, setLoading] = useState(true);
-
-  // Create form state
-  const [name, setName] = useState('');
-  const [employeeId, setEmployeeId] = useState('');
-  const [scope, setScope] = useState<'mcp:full' | 'mcp:read'>('mcp:full');
-  const [ratePerMin, setRatePerMin] = useState(60);
-  const [ratePerDay, setRatePerDay] = useState(10000);
-  const [expiresAt, setExpiresAt] = useState('');
-  const [createLoading, setCreateLoading] = useState(false);
-  const [createError, setCreateError] = useState('');
-
-  const fetchKeys = async () => {
-    const res = await api.get('/api/api-keys');
-    if (res.ok) setKeys(await res.json());
-  };
 
   useEffect(() => {
     Promise.all([
@@ -65,40 +48,6 @@ export default function ApiAccessPage() {
       }),
     ]).finally(() => setLoading(false));
   }, []);
-
-  const handleCreate = async (e: React.FormEvent) => {
-    e.preventDefault();
-    setCreateError('');
-    setCreateLoading(true);
-    try {
-      const res = await api.post('/api/api-keys', {
-        name,
-        agent_employee_id: employeeId || null,
-        permissions: [scope],
-        rate_limit_per_minute: ratePerMin,
-        rate_limit_per_day: ratePerDay,
-        expires_at: expiresAt || null,
-      });
-      if (!res.ok) {
-        const data = await res.json();
-        throw new Error(data.error || 'Failed to create key');
-      }
-      const data = await res.json();
-      setCreatedKey(data.raw_key);
-      setShowCreate(false);
-      setName('');
-      setEmployeeId('');
-      setScope('mcp:full');
-      setRatePerMin(60);
-      setRatePerDay(10000);
-      setExpiresAt('');
-      fetchKeys();
-    } catch (err: any) {
-      setCreateError(err.message);
-    } finally {
-      setCreateLoading(false);
-    }
-  };
 
   const handleDelete = async (id: string) => {
     const res = await api.delete(`/api/api-keys/${id}`);
@@ -115,14 +64,6 @@ export default function ApiAccessPage() {
     });
     if (res.ok) {
       setKeys(prev => prev.map(k => k.id === key.id ? { ...k, is_active: !k.is_active } : k));
-    }
-  };
-
-  const handleCopy = () => {
-    if (createdKey) {
-      navigator.clipboard.writeText(createdKey);
-      setCopied(true);
-      setTimeout(() => setCopied(false), 2000);
     }
   };
 
@@ -153,22 +94,8 @@ export default function ApiAccessPage() {
           >
             Service API access
           </h2>
-          <p className="text-[12px] mt-1 max-w-[560px]" style={{ color: 'var(--muted)' }}>
-            Create service keys for API and MCP runtimes. Personal AI apps are usually easier from MCP Access.
-          </p>
+          <ServiceApiAccessIntro />
         </div>
-        <button
-          onClick={() => setShowCreate(!showCreate)}
-          className="flex min-h-10 shrink-0 items-center gap-1.5 whitespace-nowrap px-3 py-1.5 rounded-lg text-[12px] font-medium"
-          style={{
-            background: 'var(--accent)',
-            color: 'white',
-            fontFamily: 'var(--font-heading)',
-          }}
-        >
-          <Plus size={13} />
-          Create API Key
-        </button>
       </div>
 
       <div className="grid gap-3 md:grid-cols-3 mb-5">
@@ -182,172 +109,16 @@ export default function ApiAccessPage() {
         <AccessNote
           icon={Server}
           title="Service runtimes"
-          body="Use API keys for background services, custom runtimes, or automation bridges."
+          body="A program that runs on its own connects as an agent employee, with its own token, trust level and limits."
+          href="/settings/agent-employees"
+          cta="Manage agent employees"
         />
         <AccessNote
           icon={ShieldCheck}
           title="Rotate on exposure"
-          body="Keys are only shown once. Delete and recreate anything pasted into an unsafe place."
+          body="Turn off or delete any key that was pasted into an unsafe place."
         />
       </div>
-
-      {/* One-time key display modal */}
-      {createdKey && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center" style={{ background: 'rgba(0,0,0,0.5)' }}>
-          <div
-            className="w-full max-w-md rounded-xl p-6"
-            style={{ background: 'var(--card-bg)', border: '1px solid var(--border)' }}
-          >
-            <div className="flex items-center justify-between mb-4">
-              <h3
-                className="text-[15px] font-semibold"
-                style={{ color: 'var(--foreground)', fontFamily: 'var(--font-heading)' }}
-              >
-                API Key Created
-              </h3>
-              <button onClick={() => { setCreatedKey(null); setCopied(false); }}>
-                <X size={16} style={{ color: 'var(--muted)' }} />
-              </button>
-            </div>
-            <p className="text-[12px] mb-3" style={{ color: 'var(--muted)' }}>
-              Copy this key now. It will not be shown again.
-            </p>
-            <div
-              className="flex items-center gap-2 p-3 rounded-lg mb-4"
-              style={{ background: 'var(--surface)', border: '1px solid var(--border)' }}
-            >
-              <code
-                className="flex-1 text-[12px] break-all"
-                style={{ fontFamily: 'monospace', color: 'var(--foreground)' }}
-              >
-                {createdKey}
-              </code>
-              <button
-                onClick={handleCopy}
-                className="flex-shrink-0 p-1.5 rounded"
-                style={{ background: 'var(--surface-container)', color: copied ? 'var(--accent)' : 'var(--muted)' }}
-                title="Copy to clipboard"
-              >
-                {copied ? <Check size={14} /> : <Copy size={14} />}
-              </button>
-            </div>
-            <button
-              onClick={() => { setCreatedKey(null); setCopied(false); }}
-              className="w-full py-2 rounded-lg text-[13px] font-medium"
-              style={{ background: 'var(--accent)', color: 'white' }}
-            >
-              Done
-            </button>
-          </div>
-        </div>
-      )}
-
-      {/* Create form */}
-      {showCreate && (
-        <form
-          onSubmit={handleCreate}
-          className="mb-4 p-4 rounded-lg space-y-3"
-          style={{ background: 'var(--card-bg)', border: '1px solid var(--border)' }}
-        >
-          {createError && (
-            <div className="px-3 py-2 text-[12px] rounded" style={{ background: 'rgba(147,0,10,0.2)', color: 'var(--error)' }}>
-              {createError}
-            </div>
-          )}
-          <div>
-            <label className="block text-[11px] font-medium mb-1" style={{ color: 'var(--muted)' }}>Name</label>
-            <input
-              type="text"
-              value={name}
-              onChange={e => setName(e.target.value)}
-              placeholder="e.g. Production MCP Key"
-              className="w-full h-9 px-3 text-[13px] rounded-md outline-none"
-              style={{ background: 'var(--surface)', border: '1px solid var(--border)', color: 'var(--foreground)' }}
-              required
-            />
-          </div>
-          <div>
-            <label className="block text-[11px] font-medium mb-1" style={{ color: 'var(--muted)' }}>Link to Agent Employee</label>
-            <select
-              value={employeeId}
-              onChange={e => setEmployeeId(e.target.value)}
-              className="w-full h-9 px-2 text-[13px] rounded-md outline-none"
-              style={{ background: 'var(--surface)', border: '1px solid var(--border)', color: 'var(--foreground)' }}
-            >
-              <option value="">None</option>
-              {employees.map(emp => (
-                <option key={emp.id} value={emp.id} disabled={!canManageAgent(emp.management)}>
-                  {emp.name} ({emp.role}){canManageAgent(emp.management) ? '' : ' (owner only)'}
-                </option>
-              ))}
-            </select>
-          </div>
-          <div>
-            <label className="block text-[11px] font-medium mb-1" style={{ color: 'var(--muted)' }}>Access scope</label>
-            <select
-              value={scope}
-              onChange={e => setScope(e.target.value as 'mcp:full' | 'mcp:read')}
-              className="w-full h-9 px-2 text-[13px] rounded-md outline-none"
-              style={{ background: 'var(--surface)', border: '1px solid var(--border)', color: 'var(--foreground)' }}
-            >
-              <option value="mcp:full">Full access — read + write + execute tools</option>
-              <option value="mcp:read">Read-only — list tools and resources, no mutations</option>
-            </select>
-          </div>
-          <div className="flex gap-3">
-            <div className="flex-1">
-              <label className="block text-[11px] font-medium mb-1" style={{ color: 'var(--muted)' }}>Requests / minute</label>
-              <input
-                type="number"
-                value={ratePerMin}
-                onChange={e => setRatePerMin(Number(e.target.value))}
-                min={1}
-                className="w-full h-9 px-3 text-[13px] rounded-md outline-none"
-                style={{ background: 'var(--surface)', border: '1px solid var(--border)', color: 'var(--foreground)' }}
-              />
-            </div>
-            <div className="flex-1">
-              <label className="block text-[11px] font-medium mb-1" style={{ color: 'var(--muted)' }}>Requests / day</label>
-              <input
-                type="number"
-                value={ratePerDay}
-                onChange={e => setRatePerDay(Number(e.target.value))}
-                min={1}
-                className="w-full h-9 px-3 text-[13px] rounded-md outline-none"
-                style={{ background: 'var(--surface)', border: '1px solid var(--border)', color: 'var(--foreground)' }}
-              />
-            </div>
-          </div>
-          <div>
-            <label className="block text-[11px] font-medium mb-1" style={{ color: 'var(--muted)' }}>Expiration date (optional)</label>
-            <input
-              type="date"
-              value={expiresAt}
-              onChange={e => setExpiresAt(e.target.value)}
-              className="w-full h-9 px-3 text-[13px] rounded-md outline-none"
-              style={{ background: 'var(--surface)', border: '1px solid var(--border)', color: 'var(--foreground)' }}
-            />
-          </div>
-          <div className="flex justify-end gap-2 pt-1">
-            <button
-              type="button"
-              onClick={() => { setShowCreate(false); setCreateError(''); }}
-              className="px-3 py-1.5 text-[12px] rounded-md"
-              style={{ color: 'var(--muted)' }}
-            >
-              Cancel
-            </button>
-            <button
-              type="submit"
-              disabled={createLoading}
-              className="px-4 py-1.5 text-[12px] font-medium rounded-md disabled:opacity-50"
-              style={{ background: 'var(--accent)', color: 'white' }}
-            >
-              {createLoading ? 'Creating...' : 'Create Key'}
-            </button>
-          </div>
-        </form>
-      )}
 
       {/* Key list */}
       {keys.length === 0 ? (
@@ -360,7 +131,7 @@ export default function ApiAccessPage() {
             No service keys yet
           </p>
           <p className="text-[12px]" style={{ color: 'var(--muted)' }}>
-            Create one when a service or agent runtime needs long-lived access.
+            New service keys are not created on this page; see above.
           </p>
         </div>
       ) : (

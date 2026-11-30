@@ -10,6 +10,52 @@ env vars. Patch versions (`0.X.Y`) are non-breaking fixes only.
 
 ## [Unreleased]
 
+## [0.3.0-preview.158] — 2026-11-30 (prerelease)
+
+Changes since `v0.3.0-preview.157`: #629, #630, #632, #633, #634, #635 and #636.
+Release scope `core` (no Hermes compatibility claim). Cut from master at `bdbeda23`. No
+database migration: `packages/db` is unchanged since 157, and `DEFT_SCHEMA_HEAD` stays
+`0.3.0-preview.154`.
+
+### Settings → Service API access no longer makes keys that don't work
+
+- **The page no longer creates service API keys.** A key made there (read-only or full
+  access) could use no MCP tool: the deprecated `/mcp` gave it none and `/api/mcp/v1`
+  refused it. The page still lists existing keys, including those made with an agent
+  employee, and lets owners and admins turn them off or delete them; a key made with an
+  agent employee that is or was an owner or admin shows "Owner only", and only the
+  workspace owner can turn it off or delete it. It now
+  points to **Agent employees** for a program that works as a shared teammate and to
+  **MCP Access** for an AI app that acts as you.
+
+### Defty's room context keeps a message sent just before the mention
+
+- **A message posted in the same millisecond as, but before, the message that mentions
+  Defty is now part of what Defty reads from the room.** Defty compared message times at
+  millisecond precision, while they are stored to the microsecond, so such a message was
+  left out of the room context, and with it any "Some items were left out" line it
+  should have caused.
+
+### Agent employees: credentials end with the employee, and less is shown
+
+- **Deleting an agent employee revokes its credentials.** Its service API key, MCP
+  tokens and Agent Channel token, and any key its own account made, stop working at once
+  (they answer 401), and its webhooks are turned off. Until now the service API key made
+  with the employee stayed active in **Settings → Service API access** after the employee
+  was gone.
+- **Agent employee details no longer include the MCP token hash,** for anyone. The
+  employee's system prompt is shown only to owners, admins and the person who created the
+  employee; other members and guests see the rest of the details. Only they can save an
+  employee as a template (the template copies the prompt), and an organisation template's
+  prompt is listed only to owners and admins.
+- **Guests can't create, edit or delete organisation skills**
+  (`POST /api/skills`, `PATCH /api/skills/:id` and `DELETE /api/skills/:id` answer 403
+  for a guest). Owners, admins and members can, as before.
+- **The built-in `deft-mcp-client` skill names the MCP tools as `/api/mcp/v1` lists
+  them,** for example `platform_context` and `fetch_unread` instead of
+  `deft_platform_context` and `deft_fetch_unread`. It no longer mentions
+  `post_thread_reply`, which is not an MCP tool.
+
 ### Webhooks: a new webhook accepts only signed requests
 
 - **A webhook created from this release on accepts only requests signed with its HMAC
@@ -30,8 +76,9 @@ env vars. Patch versions (`0.X.Y`) are non-breaking fixes only.
   the MCP tool showed the failed database query.
 - **No database error text reaches an MCP client.** A tool that hits a database error,
   whether it fails or reports the error itself (for example `task_query` or
-  `module_record_search`), now answers "The action could not be completed because of a server error." with a
-  reference id, which is also logged on the server, instead of the SQL and its values.
+  `module_record_search`), now answers "The action could not be completed because of a
+  server error." with a reference id, which is also logged on the server, instead of the
+  SQL and its values.
 - **A guest's MCP `search` leaves apps out.** With the `read:modules` scope, part of the
   default "Read and answer" preset, a guest's search used to fail with "Guests cannot
   access workspace apps"; it now returns the guest's other results, as it does without
@@ -59,8 +106,10 @@ env vars. Patch versions (`0.X.Y`) are non-breaking fixes only.
 ### An agent caught in a loop is stopped
 
 - The loop guard for agent employees now trips. When an agent's last five task creations
-  or chat posts repeat the same title or text, it's marked unhealthy and gets no more
-  heartbeat work until an owner or admin clears it. The guard used to look at the
+  and chat posts, taken together, are all task creations with the same title or all chat
+  posts whose first 120 characters match (ignoring case and surrounding spaces),
+  it's marked unhealthy and gets no
+  more heartbeat work until an owner or admin clears it. The guard used to look at the
   heartbeat's own work item first, so it never fired, and it didn't count messages sent
   with `send_message`.
 
