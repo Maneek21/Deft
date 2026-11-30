@@ -10,6 +10,13 @@ env vars. Patch versions (`0.X.Y`) are non-breaking fixes only.
 
 ## [Unreleased]
 
+## [0.3.0-preview.158] — 2026-11-30 (prerelease)
+
+Changes since `v0.3.0-preview.157`: #629, #630, #632, #633, #634, #635 and #636.
+Release scope `core` (no Hermes compatibility claim). Cut from master at `bdbeda23`. No
+database migration: `packages/db` is unchanged since 157, and `DEFT_SCHEMA_HEAD` stays
+`0.3.0-preview.154`.
+
 ### Settings → Service API access no longer makes keys that don't work
 
 - **The page no longer creates service API keys.** A key made there (read-only or full
@@ -31,8 +38,9 @@ env vars. Patch versions (`0.X.Y`) are non-breaking fixes only.
 
 - **Deleting an agent employee revokes its credentials.** Its service API key, MCP
   tokens and Agent Channel token, and any key its own account made, stop working at once
-  (they answer 401), and its webhooks are turned off. Until now the service API key made with the employee stayed
-  active in **Settings → Service API access** after the employee was gone.
+  (they answer 401), and its webhooks are turned off. Until now the service API key made
+  with the employee stayed active in **Settings → Service API access** after the employee
+  was gone.
 - **Agent employee details no longer include the MCP token hash,** for anyone. The
   employee's system prompt is shown only to owners, admins and the person who created the
   employee; other members and guests see the rest of the details. Only they can save an
@@ -65,8 +73,9 @@ env vars. Patch versions (`0.X.Y`) are non-breaking fixes only.
   the MCP tool showed the failed database query.
 - **No database error text reaches an MCP client.** A tool that hits a database error,
   whether it fails or reports the error itself (for example `task_query` or
-  `module_record_search`), now answers "The action could not be completed because of a server error." with a
-  reference id, which is also logged on the server, instead of the SQL and its values.
+  `module_record_search`), now answers "The action could not be completed because of a
+  server error." with a reference id, which is also logged on the server, instead of the
+  SQL and its values.
 - **A guest's MCP `search` leaves apps out.** With the `read:modules` scope, part of the
   default "Read and answer" preset, a guest's search used to fail with "Guests cannot
   access workspace apps"; it now returns the guest's other results, as it does without
