@@ -1293,6 +1293,10 @@ test('OAuth tools/list read catalog only advertises callable tools', async () =>
     project_progress: { project_id: PROJECT_ID },
     team_workload: { days: 7 },
     workspace_capabilities: {},
+    // M8: the document tools read:workspace advertises (the operator note is a document in the user's My drive).
+    document_search: { query: 'operating', limit: 5 },
+    document_get: { document_id: NOTE_ID },
+    drive_list: {},
     note_list: { limit: 5 },
     note_get: { note_id: NOTE_ID },
     calendar_list: { limit: 5 },
@@ -1351,8 +1355,18 @@ test('OAuth operational profile can run reversible owner workflows with receipts
   assert.equal(replayedNote.note.id, firstNote.note.id, 'fallback dedupe replays an identical create intent');
   // Notes are documents since F15: the link is the document's.
   assert.match(firstNote.url, /^\/d\//);
-  const updatedNote = await call('note_update', { note_id: firstNote.note.id, content: '<p>Updated operating record</p>', idempotency_key: `note-update-${TEST_ID}` });
+  // M8 fix round 1 (I4): note_update's content goes through document_edit's landing rules. The workspace is
+  // Conservative by default, where it would wait as a suggestion; on Standard, with nobody else in the note, the
+  // owner's default setting puts it straight in.
+  await withClient((client) => client.query(`UPDATE orgs SET trust_level = 'standard' WHERE id = $1`, [ORG_ID]));
+  let updatedNote: any;
+  try {
+    updatedNote = await call('note_update', { note_id: firstNote.note.id, content: '<p>Updated operating record</p>', idempotency_key: `note-update-${TEST_ID}` });
+  } finally {
+    await withClient((client) => client.query(`UPDATE orgs SET trust_level = 'conservative' WHERE id = $1`, [ORG_ID]));
+  }
   assert.equal(updatedNote.updated, true);
+  assert.equal(updatedNote.landing, 'direct');
   assert.match(updatedNote.note.content, /Updated operating record/);
 
   const start = new Date(Date.now() + 5 * 24 * 60 * 60 * 1000);

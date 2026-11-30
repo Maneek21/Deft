@@ -72,7 +72,7 @@ after(async () => {
   if (fx) {
     const q = (text: string) => fx.client.query(text, [[fx.orgId, fx.otherOrgId]]);
     for (const table of ['attention_events', 'attention_items', 'document_suggestions', 'document_user_settings', 'action_receipts', 'agent_action_approvers',
-      'agent_actions', 'agent_channel_events', 'job_queue', 'messages']) {
+      'agent_actions', 'agent_channel_events', 'job_queue', 'messages', 'task_activity', 'tasks', 'projects', 'agent_mcp_call_audit', 'mcp_tokens']) {
       await q(`DELETE FROM ${table} WHERE org_id = ANY($1::text[])`).catch(() => undefined);
     }
     await fx.teardown();
@@ -114,7 +114,8 @@ async function setTrust(level: 'conservative' | 'standard' | 'autonomous'): Prom
 }
 
 async function setEmployeeTrust(level: 'conservative' | 'standard' | 'autonomous'): Promise<void> {
-  await fx.client.query('UPDATE agent_employees SET trust_level = $1 WHERE id = $2', [level, employeeId]);
+  // Its daily action count too: the file's direct edits are charged to it.
+  await fx.client.query('UPDATE agent_employees SET trust_level = $1, daily_action_count = 0 WHERE id = $2', [level, employeeId]);
 }
 
 async function setMode(userId: string, mode: 'direct' | 'suggest' | 'suggest_when_open' | null): Promise<void> {
@@ -182,7 +183,9 @@ async function agentVersions(documentId: string): Promise<any[]> {
 }
 
 const replaceB = (doc: { id: string; b: string }, body: string, extra: Record<string, unknown> = {}) => ({
-  document_id: doc.id, ops: [{ op: 'replace', block_id: doc.b, markdown: body }], summary: 'Tighten the second paragraph', ...extra,
+  document_id: doc.id, ops: [{ op: 'replace', block_id: doc.b, markdown: body }], summary: 'Tighten the second paragraph',
+  // A person's edit needs one (fix round 1, I5); an employee's ignores it.
+  idempotency_key: `m8-${randomUUID()}`, ...extra,
 });
 
 /** A private drive with these members. */
@@ -403,10 +406,26 @@ test('an employee with Conservative trust only suggests even when the org is Aut
   const doc = await twoBlocks(fx.workspaceDriveId, token('consemp'), 'Conservative employee');
   await fx.share(doc.id, { user: fx.people.agentUser }, 'edit');
   const ask = await mention(sam, 'Please tighten it, just do it');
-  const result = await employee('document_edit', replaceB(doc, 'Beta conservative', { work_item_id: ask.workItemId }), employeeCtx({ trust: 'conservative' }));
+  // T1: the org and the credential are Autonomous; only the employee's own level is Conservative.
+  const result = await employee('document_edit', replaceB(doc, 'Beta conservative', { work_item_id: ask.workItemId }), employeeCtx({ trust: 'autonomous' }));
   assert.equal(result.content.landing, 'suggest', result.text);
   assert.equal(result.content.reason, 'conservative_trust');
+  const [pending] = await editActions(doc.id);
+  assert.equal(pending?.approval_status, 'pending', 'the suggestion persisted as a pending action');
+  const [suggestion] = await suggestionsOf(doc.id);
+  assert.equal(suggestion?.action_id, pending.id, 'with its suggestion');
   assert.deepEqual(await blocks(doc.id), [[doc.a, 'Alpha intro'], [doc.b, 'Beta body']]);
+  assert.deepEqual(await agentVersions(doc.id), [], 'no agent version');
+  // The reverse ceiling: the org Conservative, the employee and its credential Autonomous.
+  await setTrust('conservative');
+  await setEmployeeTrust('autonomous');
+  const reverse = await twoBlocks(fx.workspaceDriveId, token('consorg'), 'Conservative workspace');
+  await fx.share(reverse.id, { user: fx.people.agentUser }, 'edit');
+  const ask3 = await mention(sam, 'Please tighten it, just do it');
+  const orgCapped = await employee('document_edit', replaceB(reverse, 'Beta org', { work_item_id: ask3.workItemId }), employeeCtx({ trust: 'autonomous' }));
+  assert.equal(orgCapped.content.reason, 'conservative_trust', orgCapped.text);
+  assert.deepEqual(await agentVersions(reverse.id), []);
+  await setTrust('autonomous');
   // The credential's level is a ceiling too: a Standard employee whose token carried Conservative.
   await setEmployeeTrust('standard');
   const other = await twoBlocks(fx.workspaceDriveId, token('consctx'), 'Conservative credential');
@@ -662,13 +681,7 @@ test('the old note tools are deprecated aliases; a person\'s schemas carry no wo
   // The executor charges a document write once, when it runs: the MCP call itself is not charged again.
   assert.equal(shouldConsumeAgentDailyActionBudget('document_edit'), false);
   assert.equal(shouldConsumeAgentDailyActionBudget('document_create'), false);
-  const warn = mock.method(console, 'warn', () => undefined);
-  try {
-    await HUMAN_TOOLS.note_list!({}, personCtx(fx.people.member));
-    assert.ok(warn.mock.calls.some((call) => call.arguments[0] === '[deprecated] note_list: use document_search'));
-  } finally {
-    warn.mock.restore();
-  }
+  // (The aliases' behaviour and every warning: the fix round 1 test T10.)
 
   // The one writer: an employee's own user writes for its asker only when both can edit, for an agent edit or a suggestion.
   const doc = await twoBlocks(fx.workspaceDriveId, token('writer'), 'Writer');
@@ -683,4 +696,607 @@ test('the old note tools are deprecated aliases; a person\'s schemas carry no wo
   await assert.rejects(write('import'), forbidden, 'only an agent edit or a suggestion');
   await fx.share(doc.id, { user: fx.people.agentUser }, 'view');
   await assert.rejects(write('agent_edit'), forbidden, 'view is not enough');
+});
+
+// ---------------------------------------------------------------------------
+// Fix round 1 (task review: I1-I7 and T1-T12)
+
+const { mcpServerV1Routes } = await import('../src/routes/mcp-server-v1.js');
+const { issuePersonalMcpToken, issueScopedEmployeeMcpToken } = await import('../src/lib/mcp-token.js');
+const { handleAgentEmployeeTask } = await import('../src/workers/handlers/agent-employee-task.js');
+const { Hono } = await import('hono');
+/** The modules themselves, for constants that may not exist yet (RED runs against older code). */
+const suggestionsModule = await import('../src/lib/document-suggestions.js') as Record<string, any>;
+const documentTools = await import('../src/lib/mcp-tools/documents.js') as Record<string, any>;
+
+const mcpApp = new Hono();
+mcpApp.route('/api/mcp/v1', mcpServerV1Routes);
+let rpcId = 0;
+
+/** One tools/call through /api/mcp/v1 with `bearer` (token auth and the real dispatch). */
+async function rpc(bearer: string, name: string, args: Record<string, unknown>): Promise<{ status: number; isError: boolean; text: string }> {
+  const res = await mcpApp.request('/api/mcp/v1', {
+    method: 'POST',
+    headers: { authorization: `Bearer ${bearer}`, 'content-type': 'application/json' },
+    body: JSON.stringify({ jsonrpc: '2.0', id: ++rpcId, method: 'tools/call', params: { name, arguments: args } }),
+  });
+  const body = await res.json() as any;
+  const out = Array.isArray(body?.result?.content) ? body.result.content.map((item: any) => item.text).join('\n') : JSON.stringify(body);
+  return { status: res.status, isError: body?.result?.isError === true || Boolean(body?.error), text: out };
+}
+
+function deferred<T = void>() {
+  let resolve!: (value: T) => void;
+  const promise = new Promise<T>((done) => { resolve = done; });
+  return { promise, resolve };
+}
+
+/** Another connection, its transaction rolled back and closed at the end. */
+async function withHolder<T>(fn: (client: pg.Client) => Promise<T>): Promise<T> {
+  const client = new pg.Client({ connectionString: url! });
+  await client.connect();
+  try {
+    return await fn(client);
+  } finally {
+    await client.query('ROLLBACK').catch(() => undefined);
+    await client.end();
+  }
+}
+
+/** Waits (at most 3 s) until a backend waits on a lock while running a statement that contains `fragment`. */
+async function untilLockWait(fragment: string): Promise<void> {
+  for (let i = 0; i < 60; i += 1) {
+    const { rows: [row] } = await fx.client.query(`SELECT count(*)::int AS n FROM pg_stat_activity
+      WHERE datname = current_database() AND wait_event_type = 'Lock' AND query LIKE $1`, [`%${fragment}%`]);
+    if (row.n > 0) return;
+    await new Promise((done) => setTimeout(done, 50));
+  }
+}
+
+const lockUnavailable = (error: unknown) => ['55P03', '40P01'].includes(String((error as any)?.code ?? (error as any)?.cause?.code))
+  || /lock timeout|could not obtain lock/i.test(String((error as any)?.message ?? '') + String((error as any)?.cause?.message ?? ''));
+
+async function revisionOf(documentId: string): Promise<number> {
+  const { rows: [row] } = await fx.client.query('SELECT revision FROM documents WHERE id = $1', [documentId]);
+  return row.revision;
+}
+
+async function privateRoom(members: string[]): Promise<string> {
+  const id = randomUUID();
+  await fx.client.query('INSERT INTO spaces (id, org_id, name, type, created_by) VALUES ($1, $2, $3, $4, $5)',
+    [id, fx.orgId, `m8-room-${id.slice(0, 6)}`, 'private', fx.people.owner]);
+  for (const user of members) await fx.client.query('INSERT INTO space_members (id, space_id, user_id) VALUES ($1, $2, $3)', [randomUUID(), id, user]);
+  return id;
+}
+
+/** A mention from `asker` in `spaceId` to `toEmployee`, queued as its work item. */
+async function mentionIn(spaceId: string, asker: string, content: string, toEmployee = employeeId): Promise<{ workItemId: string; messageId: string }> {
+  const messageId = await postMessage(spaceId, asker, content);
+  const workItemId = randomUUID();
+  await fx.client.query(`INSERT INTO agent_actions (id, org_id, user_id, agent_employee_id, message_id, source, action, params, approval_tier, approval_status)
+    VALUES ($1, $2, $3, $4, $5, 'mention', 'chat_mention', $6::jsonb, 'auto', 'pending')`,
+  [workItemId, fx.orgId, asker, toEmployee, messageId, JSON.stringify({ message_id: messageId, space_id: spaceId })]);
+  return { workItemId, messageId };
+}
+
+/** An employee's edit for Sam left as a suggestion (Sam's setting "always suggest first"). */
+async function employeeSuggestion(label: string) {
+  const sam = fx.people.member;
+  await setTrust('standard');
+  await setEmployeeTrust('standard');
+  await setMode(sam, 'suggest');
+  const doc = await twoBlocks(fx.workspaceDriveId, token(label), `Suggested ${label}`);
+  await fx.share(doc.id, { user: fx.people.agentUser }, 'edit');
+  const ask = await mention(sam, 'Please tighten the second paragraph');
+  const body = `Beta ${token(`${label}body`)}`;
+  const queued = await employee('document_edit', replaceB(doc, body, { work_item_id: ask.workItemId }));
+  assert.equal(queued.content.landing, 'suggest', queued.text);
+  const [action] = await editActions(doc.id);
+  const [suggestion] = await suggestionsOf(doc.id);
+  assert.ok(action && suggestion, 'an action and its suggestion');
+  return { doc, action, suggestion, ask, body };
+}
+
+/** Sam applies the whole suggestion through the document review. */
+async function applyAsSam(documentId: string, suggestionId: string): Promise<Response> {
+  const review = await fx.request(fx.people.member, 'GET', `/api/documents/${documentId}/suggestions/${suggestionId}`);
+  assert.equal(review.status, 200, await review.clone().text());
+  const revision = ((await review.json()) as any).suggestion.revision;
+  return fx.request(fx.people.member, 'POST', `/api/documents/${documentId}/suggestions/${suggestionId}/apply`, { block_ids: 'all', revision });
+}
+
+const complete = (workItemId: string) => fx.client.query(
+  `UPDATE agent_actions SET approval_status = 'approved', approved_at = now(), executed_at = now(), result = '{"work_outcome":"completed"}'::jsonb WHERE id = $1`, [workItemId]);
+const cancel = (workItemId: string) => fx.client.query(`UPDATE agent_actions SET approval_status = 'expired' WHERE id = $1`, [workItemId]);
+
+test('fix round 1 (I1 a): a work item completed or cancelled while the employee\'s suggestion is made leaves none', { skip }, async (t) => {
+  const sam = fx.people.member;
+  await setTrust('standard');
+  await setEmployeeTrust('standard');
+  await setMode(sam, 'suggest');
+  t.after(() => writeTools._setDirectEditRecheckHookForTest(null));
+  for (const [label, end] of [['done', complete], ['gone', cancel]] as const) {
+    const doc = await twoBlocks(fx.workspaceDriveId, token(`i1a${label}`), `Ends ${label}`);
+    await fx.share(doc.id, { user: fx.people.agentUser }, 'edit');
+    const ask = await mention(sam, 'Please tighten the second paragraph');
+    // Inside the suggestion's own transaction, before its checks: the work item ends.
+    writeTools._setDirectEditRecheckHookForTest(async () => { writeTools._setDirectEditRecheckHookForTest(null); await end(ask.workItemId); });
+    const result = await employee('document_edit', replaceB(doc, 'Beta', { work_item_id: ask.workItemId }));
+    writeTools._setDirectEditRecheckHookForTest(null);
+    assert.equal(result.isError, true, `${label}: ${result.text}`);
+    assert.equal(result.content.landing, 'refuse', `${label}: ${result.text}`);
+    assert.deepEqual(await suggestionsOf(doc.id), [], `${label}: no suggestion`);
+    const actions = await editActions(doc.id);
+    assert.ok(actions.every((action) => action.approval_status !== 'pending'), `${label}: nothing waits for review`);
+    assert.deepEqual(await blocks(doc.id), [[doc.a, 'Alpha intro'], [doc.b, 'Beta body']]);
+  }
+});
+
+test('fix round 1 (I1 b): an employee\'s suggestion applies after its work item completes, never after it is cancelled', { skip }, async () => {
+  // Completed: the employee's turn ended; Sam's own approval applies it.
+  const done = await employeeSuggestion('i1bdone');
+  await complete(done.ask.workItemId);
+  const applied = await applyAsSam(done.doc.id, done.suggestion.id);
+  assert.equal(applied.status, 200, await applied.clone().text());
+  assert.equal((await blocks(done.doc.id))[1]![1], done.body);
+
+  // Cancelled (expired, or its channel event cancelled): refused, the suggestion cancelled, nothing written.
+  for (const how of ['expired', 'event'] as const) {
+    const gone = await employeeSuggestion(`i1b${how}`);
+    const revision = await revisionOf(gone.doc.id);
+    if (how === 'expired') await cancel(gone.ask.workItemId);
+    else {
+      await fx.client.query(`INSERT INTO agent_channel_events (id, org_id, agent_employee_id, kind, source_kind, source_id, space_id, idempotency_key, payload, status)
+        VALUES ($1, $2, $3, 'message.created', 'message', $4, $5, $6, $7::jsonb, 'cancelled')`,
+      [randomUUID(), fx.orgId, employeeId, gone.ask.messageId, fx.spaces.team, `message:${gone.ask.messageId}:employee:${employeeId}`,
+        JSON.stringify({ pending_action_id: gone.ask.workItemId })]);
+    }
+    const refused = await applyAsSam(gone.doc.id, gone.suggestion.id);
+    assert.notEqual(refused.status, 200, `${how}: ${await refused.clone().text()}`);
+    const [action] = await editActions(gone.doc.id);
+    assert.equal(action.error, suggestionsModule.SUGGESTION_WORK_ITEM_CANCELLED_REASON ?? 'the work-item reason', how);
+    const [suggestion] = await suggestionsOf(gone.doc.id);
+    assert.equal(suggestion.status, 'cancelled', how);
+    assert.deepEqual(await blocks(gone.doc.id), [[gone.doc.a, 'Alpha intro'], [gone.doc.b, 'Beta body']], how);
+    assert.equal(await revisionOf(gone.doc.id), revision, how);
+  }
+});
+
+test('fix round 1 (I2): an employee creating in its My drive and its management take account, then membership: no deadlock', { skip }, async () => {
+  const agent = fx.people.agentUser;
+  await withHolder(async (holder) => {
+    // Agent management's order: the account, then the membership (lib/agent-management.ts).
+    await holder.query('BEGIN');
+    await holder.query('SELECT 1 FROM users WHERE id = $1 FOR NO KEY UPDATE', [agent]);
+    const creating = createDocumentFromParamsSafe(agent, `Cycle ${run}`);
+    await untilLockWait('FOR SHARE');
+    await holder.query(`SET LOCAL lock_timeout = '5s'`);
+    let managed: unknown = null;
+    try {
+      await holder.query('SELECT 1 FROM org_members WHERE org_id = $1 AND user_id = $2 FOR NO KEY UPDATE', [fx.orgId, agent]);
+    } catch (error) {
+      managed = error;
+    }
+    await holder.query(managed ? 'ROLLBACK' : 'COMMIT');
+    const created = await creating;
+    assert.equal(managed, null, `management got the membership: ${String((managed as any)?.message ?? '')}`);
+    assert.equal(created.error, null, `the create finished: ${created.error}`);
+  });
+});
+
+/** createDocumentFromParams as `creatorId`, its error (if any) kept rather than thrown. */
+async function createDocumentFromParamsSafe(creatorId: string, title: string): Promise<{ error: string | null }> {
+  try {
+    const created = await writeTools.createDocumentFromParams({ orgId: fx.orgId, creatorId, params: { title } });
+    return { error: created.ok ? null : created.error };
+  } catch (error) {
+    return { error: String((error as any)?.cause?.message ?? (error as any)?.message ?? error) };
+  }
+}
+
+test('fix round 1 (T11): the grant check share-locks account, membership and employee, the account before the employee join', { skip }, async () => {
+  const { agentUser, member } = fx.people;
+  const tryLock = async (client: pg.Client, statement: string, values: unknown[]) => {
+    try { await client.query(statement, values); return 'locked'; } catch (error) { if (lockUnavailable(error)) return 'busy'; throw error; }
+  };
+  const probe = async (client: pg.Client, mode: 'FOR SHARE' | 'FOR UPDATE', userId: string) => {
+    await client.query('BEGIN');
+    await client.query(`SET LOCAL lock_timeout = '200ms'`);
+    const result = {
+      account: await tryLock(client, `SELECT 1 FROM users WHERE id = $1 ${mode}`, [userId]),
+      membership: await tryLock(client, `SELECT 1 FROM org_members WHERE org_id = $1 AND user_id = $2 ${mode}`, [fx.orgId, userId]),
+    };
+    await client.query('ROLLBACK');
+    return result;
+  };
+  for (const userId of [agentUser, member]) {
+    const held = deferred();
+    const release = deferred();
+    const holding = db.transaction(async (tx) => {
+      assert.equal(await canHoldDocumentAccessLocked(tx, fx.orgId, userId), true);
+      held.resolve();
+      await release.promise;
+    });
+    await held.promise;
+    await withHolder(async (client) => {
+      // FOR SHARE lets another share-locker through, and holds off FOR UPDATE: a person's account too.
+      assert.deepEqual(await probe(client, 'FOR SHARE', userId), { account: 'locked', membership: 'locked' }, userId);
+      assert.deepEqual(await probe(client, 'FOR UPDATE', userId), { account: 'busy', membership: 'busy' }, userId);
+    });
+    release.resolve();
+    await holding;
+  }
+  // The order: with the employee row held, the check waits at the employee join having already locked account and membership.
+  await withHolder(async (holder) => {
+    await holder.query('BEGIN');
+    await holder.query('SELECT 1 FROM agent_employees WHERE id = $1 FOR UPDATE', [employeeId]);
+    const waiting = db.transaction((tx) => canHoldDocumentAccessLocked(tx, fx.orgId, agentUser));
+    await untilLockWait('held_employee');
+    await withHolder(async (client) => {
+      assert.deepEqual(await probe(client, 'FOR UPDATE', agentUser), { account: 'busy', membership: 'busy' }, 'both taken before the employee row');
+    });
+    await holder.query('ROLLBACK');
+    assert.equal(await waiting, true);
+  });
+});
+
+test('fix round 1 (I3): a refusal found inside the write is recorded as one, and a retry after access returns lands', { skip }, async (t) => {
+  const { member2 } = fx.people;
+  await setTrust('standard');
+  await setMode(member2, 'direct');
+  const driveId = await privateDrive([[member2, 'edit']]);
+  const doc = await twoBlocks(driveId, token('i3doc'), 'Write-time refusal');
+  const args = replaceB(doc, `Beta ${token('i3body')}`, { idempotency_key: `m8-i3-${run}` });
+  t.after(() => writeTools._setBeforeDirectEditWriteHookForTest(null));
+  // Decided direct; before the write, member2 drops to comment: the writer refuses, decided again: a refusal.
+  writeTools._setBeforeDirectEditWriteHookForTest(async () => {
+    writeTools._setBeforeDirectEditWriteHookForTest(null);
+    await fx.addDriveMember(driveId, { user: member2 }, 'comment');
+  });
+  const refused = await person('document_edit', args, personCtx(member2));
+  writeTools._setBeforeDirectEditWriteHookForTest(null);
+  assert.equal(refused.isError, true, refused.text);
+  assert.equal(refused.content.landing, 'refuse', refused.text);
+  assert.equal(refused.content.reason, 'asker_cannot_edit');
+  const [claim] = await editActions(doc.id);
+  assert.equal(claim.result?.landing, 'refuse', 'recorded as a refusal, as one decided before the write');
+  assert.deepEqual(await blocks(doc.id), [[doc.a, 'Alpha intro'], [doc.b, 'Beta body']]);
+  // Access back: the same request decides again and lands, under the same claim.
+  await fx.addDriveMember(driveId, { user: member2 }, 'edit');
+  const retried = await person('document_edit', args, personCtx(member2));
+  assert.equal(retried.content.landing, 'direct', retried.text);
+  assert.deepEqual(retried.content.undo, { action_id: claim.id });
+  assert.equal((await editActions(doc.id)).length, 1);
+  assert.equal((await blocks(doc.id))[1]![1], `Beta ${token('i3body')}`);
+});
+
+test('fix round 1 (I4): the deprecated note_update changes content through document_edit: on a suggest-only drive, a suggestion', { skip }, async () => {
+  const { member } = fx.people;
+  await setTrust('standard');
+  await setMode(member, 'direct');
+  const driveId = await privateDrive([[member, 'full']]);
+  await fx.client.query('UPDATE drives SET agent_suggest_only = true WHERE id = $1', [driveId]);
+  const doc = await twoBlocks(driveId, token('i4doc'), 'Suggest-only note');
+  const updated = await person('note_update', { note_id: doc.id, content: '<p>Rewritten by note_update</p>', idempotency_key: `m8-i4-${run}` });
+  assert.equal(updated.isError, false, updated.text);
+  assert.equal(updated.content.landing, 'suggest');
+  assert.equal(updated.content.reason, 'drive_suggest_only');
+  assert.equal(updated.content.updated, false, 'nothing changed yet');
+  const [suggestion] = await suggestionsOf(doc.id);
+  assert.equal(suggestion?.asker_user_id, member, 'a suggestion they review');
+  assert.deepEqual(await blocks(doc.id), [[doc.a, 'Alpha intro'], [doc.b, 'Beta body']]);
+});
+
+test('fix round 1 (I5): a person\'s document_edit needs an idempotency_key; an employee\'s retry is the same request', { skip }, async () => {
+  const { member } = fx.people;
+  await setTrust('standard');
+  await setMode(member, 'direct');
+  const doc = await twoBlocks(fx.workspaceDriveId, token('i5doc'), 'Keyed');
+  const { idempotency_key: _dropped, ...unkeyed } = replaceB(doc, 'Beta unkeyed');
+  const refused = await person('document_edit', unkeyed);
+  assert.equal(refused.isError, true);
+  assert.equal(refused.content.code, 'IDEMPOTENCY_KEY_REQUIRED', refused.text);
+  assert.ok(!/select|insert|agent_actions/i.test(refused.text), 'no SQL');
+  assert.deepEqual(await editActions(doc.id), [], 'nothing claimed or written');
+  const schema = buildHumanToolSchemas(toolSchemas as unknown as Array<Record<string, unknown>>).find((row) => row.name === 'document_edit') as any;
+  assert.ok(schema.inputSchema.required.includes('idempotency_key'), 'the schema requires it');
+
+  // An employee's request is its work item, document and operations: a retry answers the first edit.
+  await setEmployeeTrust('standard');
+  await fx.share(doc.id, { user: fx.people.agentUser }, 'edit');
+  const ask = await mention(member, 'Please add a closing line');
+  const call = { document_id: doc.id, ops: [{ op: 'append', markdown: `Gamma ${token('i5append')}` }], summary: 'Close it', work_item_id: ask.workItemId };
+  const first = await employee('document_edit', call);
+  const again = await employee('document_edit', call);
+  assert.equal(first.content.landing, 'direct', first.text);
+  assert.equal(again.content.reason, 'already_applied', again.text);
+  assert.deepEqual(again.content.undo, first.content.undo);
+  assert.equal((await editActions(doc.id)).length, 1);
+  assert.equal((await blocks(doc.id)).filter(([, body]) => body === `Gamma ${token('i5append')}`).length, 1, 'appended once');
+});
+
+test('fix round 1 (I6, T5): approving after the employee loses edit is refused, naming the agent; nothing changes', { skip }, async () => {
+  const lost = await employeeSuggestion('t5');
+  await fx.share(lost.doc.id, { user: fx.people.agentUser }, 'view');
+  const revision = await revisionOf(lost.doc.id);
+  const refused = await applyAsSam(lost.doc.id, lost.suggestion.id);
+  assert.notEqual(refused.status, 200, await refused.clone().text());
+  const [action] = await editActions(lost.doc.id);
+  assert.equal(action.error, suggestionsModule.SUGGESTION_AGENT_ACCESS_LOST_REASON ?? 'the agent-access reason');
+  assert.ok(!String(action.error).includes('person who asked'), 'it doesn\'t blame the asker');
+  assert.deepEqual(await blocks(lost.doc.id), [[lost.doc.a, 'Alpha intro'], [lost.doc.b, 'Beta body']]);
+  assert.equal(await revisionOf(lost.doc.id), revision);
+  assert.deepEqual(await agentVersions(lost.doc.id), []);
+});
+
+test('fix round 1 (T2): the source room must stay readable by the employee and by the asker', { skip }, async () => {
+  const sam = fx.people.member;
+  await setTrust('standard');
+  await setEmployeeTrust('standard');
+  await setMode(sam, 'direct');
+  for (const leaver of [fx.people.agentUser, sam]) {
+    const room = await privateRoom([sam, fx.people.agentUser]);
+    const doc = await twoBlocks(fx.workspaceDriveId, token(`t2${leaver.slice(0, 4)}`), 'Private ask');
+    await fx.share(doc.id, { user: fx.people.agentUser }, 'edit');
+    const ask = await mentionIn(room, sam, 'Please tighten it, just do it');
+    await fx.removeSpaceMember(room, leaver);
+    const refused = await employee('document_edit', replaceB(doc, 'Beta', { work_item_id: ask.workItemId }));
+    assert.equal(refused.content.code, 'WORK_ITEM_UNAVAILABLE', refused.text);
+    assert.deepEqual(await editActions(doc.id), []);
+    assert.deepEqual(await blocks(doc.id), [[doc.a, 'Alpha intro'], [doc.b, 'Beta body']]);
+  }
+});
+
+test('fix round 1 (T3): a work item addressed to another employee authorizes nothing', { skip }, async () => {
+  const sam = fx.people.member;
+  await setTrust('standard');
+  await setEmployeeTrust('standard');
+  await setMode(sam, 'direct');
+  const otherEmployee = randomUUID();
+  const otherUser = await fx.addPerson({ kind: 'agent', agentEmployeeId: otherEmployee });
+  await fx.client.query(`UPDATE agent_employees SET trust_level = 'standard' WHERE id = $1`, [otherEmployee]);
+  const doc = await twoBlocks(fx.workspaceDriveId, token('t3doc'), 'Someone else\'s ask');
+  await fx.share(doc.id, { user: fx.people.agentUser }, 'edit');
+  await fx.share(doc.id, { user: otherUser }, 'edit');
+  const theirs = await mentionIn(fx.spaces.team, sam, 'Please tighten it, just do it', otherEmployee);
+  const refused = await employee('document_edit', replaceB(doc, 'Beta', { work_item_id: theirs.workItemId }));
+  assert.equal(refused.content.code, 'WORK_ITEM_UNAVAILABLE', refused.text);
+  assert.deepEqual(await editActions(doc.id), []);
+  assert.deepEqual(await blocks(doc.id), [[doc.a, 'Alpha intro'], [doc.b, 'Beta body']]);
+});
+
+test('fix round 1 (T4): another workspace\'s document is not found, as a missing one is, and stays unchanged', { skip }, async () => {
+  const sam = fx.people.member;
+  await setTrust('standard');
+  await setEmployeeTrust('standard');
+  await setMode(sam, 'direct');
+  const foreignDrive = randomUUID();
+  await fx.client.query(`INSERT INTO drives (id, org_id, name, kind, default_role, created_by) VALUES ($1, $2, 'Foreign', 'open', 'edit', $3)`,
+    [foreignDrive, fx.otherOrgId, fx.people.outsider]);
+  const secret = token('foreignsecret');
+  const foreign = await fx.insertDocument({ driveId: foreignDrive, title: `Foreign ${secret}`, json: { type: 'doc', content: [paragraph('fx-a', `Body ${secret}`), paragraph('fx-b', 'Beta body')] } });
+  const missing = randomUUID();
+  const revision = await revisionOf(foreign);
+  assert.deepEqual((await person('document_get', { document_id: foreign })).content, (await person('document_get', { document_id: missing })).content);
+  const foreignGet = await employee('document_get', { document_id: foreign });
+  assert.deepEqual(foreignGet.content, (await employee('document_get', { document_id: missing })).content);
+  assert.ok(!foreignGet.text.includes(secret));
+  const ask = await mention(sam, 'Please tighten it, just do it');
+  const edit = (documentId: string) => employee('document_edit', { document_id: documentId, ops: [{ op: 'replace', block_id: 'fx-b', markdown: 'Changed' }], summary: 'Fix', work_item_id: ask.workItemId });
+  const foreignEdit = await edit(foreign);
+  const missingEdit = await edit(missing);
+  assert.equal(foreignEdit.isError, true);
+  assert.deepEqual(foreignEdit.content, missingEdit.content, 'the same not-found');
+  assert.ok(!foreignEdit.text.includes(secret));
+  const personEdit = await person('document_edit', { document_id: foreign, ops: [{ op: 'replace', block_id: 'fx-b', markdown: 'Changed' }], summary: 'Fix', idempotency_key: `m8-t4-${run}` });
+  assert.equal(personEdit.content.code, 'DOCUMENT_NOT_FOUND', personEdit.text);
+  const { rows: [after] } = await fx.client.query('SELECT revision, content_text FROM documents WHERE id = $1', [foreign]);
+  assert.equal(after.revision, revision);
+  assert.ok(String(after.content_text).includes('Beta body') && !String(after.content_text).includes('Changed'));
+});
+
+test('fix round 1 (T6): read-only tokens through /api/mcp/v1 are refused document_create and document_edit, writing nothing', { skip }, async () => {
+  const { member } = fx.people;
+  const doc = await twoBlocks(fx.workspaceDriveId, token('t6doc'), 'Read-only tokens');
+  await fx.share(doc.id, { user: fx.people.agentUser }, 'edit');
+  const personToken = await issuePersonalMcpToken({ orgId: fx.orgId, userId: member, name: 'M8 read-only', scopes: ['read:workspace'], createdBy: member });
+  const employeeToken = await issueScopedEmployeeMcpToken({ orgId: fx.orgId, employeeId, resourceScopes: ['read:workspace'], bcryptRounds: 4 });
+  const ask = await mention(member, 'Please tighten it');
+  const counts = async () => (await fx.client.query(`SELECT (SELECT count(*)::int FROM documents WHERE org_id = $1) AS documents,
+    (SELECT count(*)::int FROM agent_actions WHERE org_id = $1 AND action IN ('edit_document', 'create_document')) AS actions`, [fx.orgId])).rows[0];
+  const before = await counts();
+  for (const bearer of [personToken.raw, employeeToken.raw]) {
+    const read = await rpc(bearer, 'document_get', { document_id: doc.id });
+    assert.equal(read.isError, false, `the read scope reads: ${read.text}`);
+    const created = await rpc(bearer, 'document_create', { title: `Nope ${run}`, idempotency_key: `m8-t6c-${run}` });
+    assert.equal(created.isError, true);
+    assert.match(created.text, /Missing MCP scope: write:workspace/);
+    const edited = await rpc(bearer, 'document_edit', { ...replaceB(doc, 'Beta'), work_item_id: ask.workItemId });
+    assert.equal(edited.isError, true);
+    assert.match(edited.text, /Missing MCP scope: write:workspace/);
+  }
+  assert.deepEqual(await counts(), before, 'no document or action was made');
+});
+
+test('fix round 1 (T7): C2 under contention: a call behind a write in flight, or behind the claim lock, answers EDIT_TAKEN_OVER at once; one claim, one version', { skip }, async (t) => {
+  const { member } = fx.people;
+  await setTrust('standard');
+  await setMode(member, 'direct');
+  t.after(() => writeTools._setDirectEditRecheckHookForTest(null));
+  const ctx = personCtx(member);
+  const timeout = (ms: number) => new Promise<{ which: 'timeout' }>((done) => setTimeout(() => done({ which: 'timeout' }), ms));
+  for (const scenario of ['write', 'claim-lock'] as const) {
+    const doc = await twoBlocks(fx.workspaceDriveId, token(`t7${scenario}`), `Contended ${scenario}`);
+    const appended = `Gamma ${token(`t7${scenario}body`)}`;
+    const args = { document_id: doc.id, ops: [{ op: 'append', markdown: appended }], summary: 'Close it', idempotency_key: `m8-t7-${scenario}-${run}` };
+    // The first call to reach the write stops there, holding its claim row and the document.
+    const reached = deferred();
+    const release = deferred();
+    writeTools._setDirectEditRecheckHookForTest(async () => {
+      writeTools._setDirectEditRecheckHookForTest(null);
+      reached.resolve();
+      await release.promise;
+    });
+    let calls: Array<Promise<Answer>>;
+    if (scenario === 'write') {
+      const first = person('document_edit', args, ctx);
+      await reached.promise;
+      calls = [first, person('document_edit', args, ctx)];
+    } else {
+      // Both calls queue on the claim transaction's advisory lock, held here, then race.
+      const key = writeTools.mcpDocumentEditRequestKey(fx.orgId, ['person', member, `personal-token:${ctx.token_id}`, args.idempotency_key], args);
+      calls = await withHolder(async (holder) => {
+        await holder.query('BEGIN');
+        await holder.query('SELECT pg_advisory_xact_lock(hashtextextended($1, 0))', [`agent-document-edit:${key}`]);
+        const both = [person('document_edit', args, ctx), person('document_edit', args, ctx)];
+        await untilLockWait('pg_advisory_xact_lock');
+        await holder.query('COMMIT');
+        return both;
+      });
+    }
+    const started = Date.now();
+    const settled = await Promise.race([...calls.map((call, which) => call.then((answer) => ({ which, answer }))), timeout(5_000)]);
+    assert.notEqual((settled as any).which, 'timeout', `${scenario}: one call answered while the other writes`);
+    assert.ok(Date.now() - started < 5_000);
+    const { which, answer } = settled as { which: number; answer: Answer };
+    assert.equal(answer.content.code, 'EDIT_TAKEN_OVER', `${scenario}: ${answer.text}`);
+    release.resolve();
+    const other = await calls[1 - which]!;
+    assert.equal(other.content.landing, 'direct', `${scenario}: ${other.text}`);
+    assert.equal((await editActions(doc.id)).length, 1, `${scenario}: one claim`);
+    assert.equal((await agentVersions(doc.id)).length, 1, `${scenario}: one version`);
+    assert.equal((await blocks(doc.id)).filter(([, body]) => body === appended).length, 1, `${scenario}: applied once`);
+  }
+});
+
+test('fix round 1 (T8, #633): a database failure in a person\'s or an employee\'s document call reaches the client sanitized', { skip }, async (t) => {
+  const { member } = fx.people;
+  await setTrust('standard');
+  await setEmployeeTrust('standard');
+  await setMode(member, 'direct');
+  const personToken = await issuePersonalMcpToken({ orgId: fx.orgId, userId: member, name: 'M8 writer', scopes: ['read:workspace', 'write:workspace'], createdBy: member });
+  const employeeToken = await issueScopedEmployeeMcpToken({ orgId: fx.orgId, employeeId, resourceScopes: ['read:workspace', 'write:workspace'], bcryptRounds: 4 });
+  const faultTitle = `m8 fault ${run}`;
+  const documentsFault = `m8_documents_fault_${run}`;
+  const actionsFault = `m8_actions_fault_${run}`;
+  const drop = async () => {
+    await fx.client.query(`ALTER TABLE documents DROP CONSTRAINT IF EXISTS ${documentsFault}`);
+    await fx.client.query(`ALTER TABLE agent_actions DROP CONSTRAINT IF EXISTS ${actionsFault}`);
+  };
+  t.after(drop);
+  await fx.client.query(`ALTER TABLE documents ADD CONSTRAINT ${documentsFault} CHECK (title <> '${faultTitle}') NOT VALID`);
+  await fx.client.query(`ALTER TABLE agent_actions ADD CONSTRAINT ${actionsFault}
+    CHECK (org_id <> '${fx.orgId}' OR runtime_request_key IS NULL OR runtime_request_key NOT LIKE 'document-edit:%') NOT VALID`);
+  const doc = await twoBlocks(fx.workspaceDriveId, token('t8doc'), 'Faulty');
+  await fx.share(doc.id, { user: fx.people.agentUser }, 'edit');
+  const ask = await mention(member, 'Please tighten it, just do it');
+  const outcomes = [
+    await rpc(personToken.raw, 'document_create', { title: faultTitle, idempotency_key: `m8-t8c-${run}` }),
+    await rpc(personToken.raw, 'document_edit', replaceB(doc, 'Beta')),
+    await rpc(employeeToken.raw, 'document_edit', replaceB(doc, 'Beta', { work_item_id: ask.workItemId })),
+  ];
+  await drop();
+  for (const outcome of outcomes) {
+    assert.equal(outcome.isError, true, outcome.text);
+    assert.match(outcome.text, /server error/i, outcome.text);
+    for (const leak of [documentsFault, actionsFault, 'violates', 'constraint', 'agent_actions', '"documents"', 'insert into', 'params:', faultTitle, fx.orgId]) {
+      assert.ok(!outcome.text.toLowerCase().includes(leak.toLowerCase()), `no ${leak} in ${outcome.text}`);
+    }
+  }
+});
+
+test('fix round 1 (T9): a task assignment\'s assigner and a bound mention\'s author are the asker; a cancelled assignment authorizes nothing', { skip }, async () => {
+  const { member, member2 } = fx.people;
+  await setTrust('standard');
+  await setEmployeeTrust('standard');
+  await setMode(member, 'direct');
+  await setMode(member2, 'suggest');
+  // A real assignment event (agent-employee-task's handler), from member.
+  const projectId = randomUUID();
+  const taskId = randomUUID();
+  await fx.client.query('INSERT INTO projects (id, org_id, name, prefix, lead_id) VALUES ($1, $2, $3, $4, NULL)', [projectId, fx.orgId, `M8 ${run}`, `M8${run.slice(0, 3)}`.toUpperCase()]);
+  await fx.client.query(`INSERT INTO tasks (id, org_id, project_id, number, title, status, created_by) VALUES ($1, $2, $3, 1, 'Tidy the plan', 'todo', $4)`,
+    [taskId, fx.orgId, projectId, member]);
+  await handleAgentEmployeeTask({ id: randomUUID(), name: 'agent-employee-task', attempts: 1, data: { taskId, orgId: fx.orgId, employeeId, assignedBy: member } } as any);
+  const { rows: [work] } = await fx.client.query(`SELECT id, channel_event_id FROM agent_actions WHERE org_id = $1 AND agent_employee_id = $2
+    AND action = 'task_assigned' AND params->>'task_id' = $3`, [fx.orgId, employeeId, taskId]);
+  assert.ok(work?.channel_event_id, 'the assignment is bound to its event');
+  const doc = await twoBlocks(fx.workspaceDriveId, token('t9task'), 'Assigned plan');
+  await fx.share(doc.id, { user: fx.people.agentUser }, 'edit');
+  const assigned = await employee('document_edit', replaceB(doc, `Beta ${token('t9body')}`, { work_item_id: work.id }));
+  assert.equal(assigned.content.landing, 'direct', assigned.text);
+  assert.equal(assigned.content.reason, 'mode_direct', 'member\'s setting, not member2\'s');
+  const [action] = await editActions(doc.id);
+  assert.equal(action.user_id, member);
+  assert.equal(action.channel_event_id, work.channel_event_id);
+  assert.equal(action.message_id, null);
+  assert.equal(action.params.work_item_id, work.id);
+  const [version] = await agentVersions(doc.id);
+  assert.deepEqual([version.created_by, version.agent_user_id], [member, fx.people.agentUser]);
+  // Cancelled: authorizes nothing more.
+  await fx.client.query(`UPDATE agent_channel_events SET status = 'cancelled' WHERE id = $1`, [work.channel_event_id]);
+  const later = await twoBlocks(fx.workspaceDriveId, token('t9later'), 'Assigned later');
+  await fx.share(later.id, { user: fx.people.agentUser }, 'edit');
+  const refused = await employee('document_edit', replaceB(later, 'Beta', { work_item_id: work.id }));
+  assert.equal(refused.content.code, 'WORK_ITEM_UNAVAILABLE', refused.text);
+
+  // The requester rule's bound-author case: the row's user_id is member2, the delivery it cites is member's message.
+  const messageId = await postMessage(fx.spaces.team, member, 'Please tighten the second paragraph');
+  await fx.client.query(`INSERT INTO agent_channel_events (id, org_id, agent_employee_id, kind, source_kind, source_id, space_id, actor_user_id, idempotency_key, payload, status)
+    VALUES ($1, $2, $3, 'message.created', 'message', $4, $5, $6, $7, $8::jsonb, 'delivered')`,
+  [randomUUID(), fx.orgId, employeeId, messageId, fx.spaces.team, member, `message:${messageId}:employee:${employeeId}`, JSON.stringify({ author_role: 'member' })]);
+  const boundItem = randomUUID();
+  await fx.client.query(`INSERT INTO agent_actions (id, org_id, user_id, agent_employee_id, message_id, source, action, params, approval_tier, approval_status)
+    VALUES ($1, $2, $3, $4, $5, 'mcp', 'chat_mention', '{}'::jsonb, 'auto', 'pending')`, [boundItem, fx.orgId, member2, employeeId, messageId]);
+  const bound = await twoBlocks(fx.workspaceDriveId, token('t9bound'), 'Bound author');
+  await fx.share(bound.id, { user: fx.people.agentUser }, 'edit');
+  const byAuthor = await employee('document_edit', replaceB(bound, 'Beta bound', { work_item_id: boundItem }));
+  assert.equal(byAuthor.content.landing, 'direct', `member's setting decides: ${byAuthor.text}`);
+  const [boundAction] = await editActions(bound.id);
+  assert.equal(boundAction.user_id, member, 'the resolved asker');
+  assert.equal(boundAction.params.work_item_id, boundItem);
+  const [boundVersion] = await agentVersions(bound.id);
+  assert.equal(boundVersion.created_by, member, 'credited to the author');
+});
+
+test('fix round 1 (T10): every old note tool is a deprecated adapter onto its document tool', { skip }, async () => {
+  const { member } = fx.people;
+  await setTrust('standard');
+  await setMode(member, 'direct');
+  const schemas = new Map(buildHumanToolSchemas(toolSchemas as unknown as Array<Record<string, unknown>>).map((schema) => [String(schema.name), schema as any]));
+  const expected: Record<string, [string, string]> = {
+    note_list: ['Deprecated: use document_search. ', '[deprecated] note_list: use document_search'],
+    note_get: ['Deprecated: use document_get. ', '[deprecated] note_get: use document_get'],
+    note_create: ['Deprecated: use document_create. ', '[deprecated] note_create: use document_create'],
+    note_update: ['Deprecated: use document_edit. ', '[deprecated] note_update: use document_edit'],
+    note_archive: ['Deprecated: use the Deft app (move the document to the trash). ', '[deprecated] note_archive: move the document to the trash in the Deft app'],
+  };
+  for (const [name, [description]] of Object.entries(expected)) assert.ok(String(schemas.get(name)?.description).startsWith(description), name);
+  const warn = mock.method(console, 'warn', () => undefined);
+  const warned = (line: string) => warn.mock.calls.some((call) => call.arguments.length === 1 && call.arguments[0] === line);
+  try {
+    const word = token('aliasword');
+    const created = await person('note_create', { title: `Alias ${word}`, content: `<p>Hello from the alias ${word}</p>` });
+    assert.equal(created.isError, false, created.text);
+    const noteId = created.content.note.id as string;
+    const { rows: [placed] } = await fx.client.query('SELECT dr.kind, dr.owner_user_id, d.created_by FROM documents d JOIN drives dr ON dr.id = d.drive_id WHERE d.id = $1', [noteId]);
+    assert.deepEqual([placed.kind, placed.owner_user_id, placed.created_by], ['personal', member, member], 'document_create\'s My drive');
+    const got = await person('note_get', { note_id: noteId });
+    assert.match(got.content.content, /Hello from the alias/);
+    assert.ok(!String(got.content.content).includes('<!-- block:'), 'no block markers');
+    const listed = await person('note_list', { query: word });
+    assert.ok(listed.content.some((row: any) => row.id === noteId), listed.text);
+    const updated = await person('note_update', { note_id: noteId, content: '<p>Changed through document_edit</p>', idempotency_key: `m8-t10-${run}` });
+    assert.equal(updated.content.landing, 'direct', updated.text);
+    assert.equal(updated.content.updated, true);
+    assert.match(updated.content.note.content, /Changed through document_edit/);
+    assert.equal((await agentVersions(noteId)).length, 1, 'an edit through the edit engine, with its version');
+    const archived = await person('note_archive', { note_id: noteId });
+    assert.equal(archived.content.archived, true, archived.text);
+    const { rows: [trashed] } = await fx.client.query('SELECT is_deleted FROM documents WHERE id = $1', [noteId]);
+    assert.equal(trashed.is_deleted, true, 'in the trash');
+    for (const [name, [, line]] of Object.entries(expected)) assert.ok(warned(line), `${name} logs "${line}"`);
+  } finally {
+    warn.mock.restore();
+  }
 });
