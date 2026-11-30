@@ -72,7 +72,10 @@ const { executeToolCall } = await import('../src/lib/agent-context.js');
 const { readCurrentDocument } = await import('../src/collab/server.js');
 const { ensureDeftyDm, ensureDeftyMembership } = await import('../src/lib/ensure-defty-membership.js');
 const { handleAgentReply } = await import('../src/workers/handlers/agent-reply.js');
-const { LEFT_OUT_LINE, SHARED_CONVERSATION_READ_UNAVAILABLE, SHARED_CONVERSATION_REFUSAL } = await import('../src/lib/defty-audience.js');
+const {
+  deftyConversationAudience, LEFT_OUT_LINE, SHARED_CONVERSATION_EDIT_REFUSAL, SHARED_CONVERSATION_READ_UNAVAILABLE, SHARED_CONVERSATION_REFUSAL,
+} = await import('../src/lib/defty-audience.js');
+const { runDocumentEditCall } = await import('../src/lib/agent-document-write-tools.js');
 const { closeDb } = await import('../src/lib/db.js');
 
 const url = safeTestDatabaseUrl();
@@ -298,14 +301,27 @@ test('edit_document in a public room: refused with the shared code on a document
   const hidden = await workspaceDocument(token('eh'), `Edit held ${token('t')}`, token('heldbody'));
   const refusedCall = editCall(`toolu_m629_edit_held_${run}`, hidden.id, hidden.b, 'Beta, tidied');
   const refused = await askDefty({ asker: member, spaceId: room, content: '@Defty tidy the plan, just do it', calls: [refusedCall] });
-  const refusal = refused.results.get(refusedCall.id);
-  assert.equal(refusal?.isError, true);
   // M9 carry-forward 5: an edit's refusal has its own wording, with no SQL or "lookup"; the code is the shared one.
-  assert.deepEqual(refusal?.content, {
-    error: 'Other people can read this conversation, and not all of them can open this document. Ask me in a direct message to edit it.',
-    code: SHARED_CONVERSATION_READ_UNAVAILABLE,
+  // The gate's answer, and the marker (set by the gate alone) the runner ends the turn on.
+  const unreachable = async () => { throw new Error('a refused edit runs nothing'); };
+  const gate = await runDocumentEditCall({
+    orgId: fx.orgId, askerId: member, background: false, input: refusedCall.input, askerMessageText: '@Defty tidy the plan, just do it',
+    conversationId: room, toolUseId: `toolu_m629_edit_gate_${run}`, executeDirect: unreachable as any, executeExisting: unreachable as any,
+    audience: await deftyConversationAudience(fx.orgId, room, member),
   });
-  assert.notEqual(refusal?.content?.error, SHARED_CONVERSATION_REFUSAL, 'not the read tools\' generic refusal');
+  assert.deepEqual(gate, {
+    reply: {
+      error: 'Other people can read this conversation, and not all of them can open this document. Ask me in a direct message to edit it.',
+      code: SHARED_CONVERSATION_READ_UNAVAILABLE,
+    },
+    failed: true, executed: { actionId: null, success: false }, sharedConversationRefused: true,
+  });
+  // #642 merge: like a refused read, the refused edit is Defty's whole reply, in its own fixed words;
+  // the model is not asked to word it.
+  assert.equal(refused.reply?.content, SHARED_CONVERSATION_EDIT_REFUSAL);
+  assert.notEqual(refused.reply?.content, SHARED_CONVERSATION_REFUSAL, 'not the read tools\' generic refusal');
+  assert.equal(refused.results.get(refusedCall.id), undefined, 'the turn ended at the refusal: the model was not given it to word');
+  assert.equal(providerCalls.length, 1, 'one model call: the one that asked for the edit');
   assert.deepEqual(await editActions(hidden.id), [], 'no action row is kept, not even a settled claim');
   assert.deepEqual(await suggestionsOf(hidden.id), [], 'nothing suggested');
   assert.deepEqual(await blocks(hidden.id), [[hidden.a, 'Alpha intro'], [hidden.b, `Beta ${token('heldbody')}`]], 'nothing written');
@@ -329,6 +345,24 @@ test('edit_document in a public room: refused with the shared code on a document
   assert.ok(action.executed_at && !action.error);
   assert.deepEqual(await blocks(open.id), [[open.a, 'Alpha intro'], [open.b, `Beta ${token('tidied')}`]]);
   assert.ok(!applied.reply?.content.includes(LEFT_OUT_LINE), 'nothing was left out');
+});
+
+test('#642 merge: a refused lookup and a refused edit in one batch: the reply is both fixed refusals, in order, and nothing else', { skip }, async () => {
+  const { member, guest } = fx.people;
+  await setTrust('standard');
+  await setMode(member, 'suggest');
+  const room = await insertChat([member, guest], 'public');
+  const hidden = await workspaceDocument(token('mx'), `Mixed ${token('t')}`, token('mixedbody'));
+  const lookup: Call = { id: `toolu_m629_mixed_cal_${run}`, name: 'check_calendar', input: {} };
+  const edit = editCall(`toolu_m629_mixed_edit_${run}`, hidden.id, hidden.b, 'Beta, tidied');
+  const asked = await askDefty({ asker: member, spaceId: room, content: '@Defty check my calendar and tidy the plan, just do it',
+    calls: [lookup, edit], answer: 'CanaryAnswer from the model' });
+  assert.equal(asked.reply?.content, `${SHARED_CONVERSATION_REFUSAL}\n\n${SHARED_CONVERSATION_EDIT_REFUSAL}`);
+  assert.equal(providerCalls.length, 1, 'the model is not asked to word either refusal');
+  assert.deepEqual(await editActions(hidden.id), [], 'no action row');
+  assert.deepEqual(await suggestionsOf(hidden.id), [], 'nothing suggested');
+  assert.equal(asked.reply?.metadata?.pending_actions, undefined, 'no card');
+  assert.ok(!text(asked.reply).includes(token('mixedbody')) && !text(asked.reply).includes('CanaryAnswer'));
 });
 
 test('a 1:1 DM with Defty is unchanged: the asker\'s own document is read and edited as before', { skip }, async () => {

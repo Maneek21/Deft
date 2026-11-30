@@ -145,7 +145,9 @@ export async function executeToolCall(
   // left out of `result` in a shared conversation (lib/document-audience.ts),
   // for the asker's private notice; `shown`: what `result` shows of documents
   // and drives, re-checked when the reply is written.
-): Promise<ToolCallResponse & { withheld?: boolean }> {
+  // `sharedConversationRefused`: set only by the audience gate below (#642),
+  // never from a tool's result, so the runner answers with the fixed refusal.
+): Promise<ToolCallResponse & { withheld?: boolean; sharedConversationRefused?: true }> {
   const turnAudience = conversationId && await answersAsDefty(orgId, agentEmployeeId)
     ? (audience && audience.orgId === orgId && audience.conversationId === conversationId && audience.askerId === _userId
       ? audience
@@ -154,7 +156,7 @@ export async function executeToolCall(
   const held = sharedAudience(turnAudience);
   if (!held) return executeToolCallFor(toolName, params, orgId, _userId, conversationId, agentEmployeeId, planOrigin, null, turnAudience);
   if (!SHARED_CONVERSATION_TOOLS.has(toolName)) {
-    return { result: { error: SHARED_CONVERSATION_REFUSAL, code: SHARED_CONVERSATION_READ_UNAVAILABLE }, citations: [] };
+    return { result: { error: SHARED_CONVERSATION_REFUSAL, code: SHARED_CONVERSATION_READ_UNAVAILABLE }, citations: [], sharedConversationRefused: true };
   }
   const response = await executeToolCallFor(toolName, params, orgId, _userId, conversationId, agentEmployeeId, planOrigin, held, held);
   // A document read is held by the documents rule (lib/document-audience.ts:

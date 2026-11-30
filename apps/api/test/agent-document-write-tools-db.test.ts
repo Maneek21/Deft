@@ -571,18 +571,16 @@ test('carry-forward M3, since the #629 merge: in a shared chat, an edit of a doc
   const { triggerId, results } = await askDefty({ asker: member, spaceId: room, content: 'Tidy my draft, just do it', turns: [[call]] });
 
   // #629 merge (M-R4): the edit runs in a shared chat only on a document every reader can open.
-  // M9 carry-forward 5: the refusal has the edit's own wording (no "lookup"), with the same code.
-  const reply = results.get(call.id);
-  assert.equal(reply?.isError, true);
-  assert.deepEqual(reply?.content, {
-    error: 'Other people can read this conversation, and not all of them can open this document. Ask me in a direct message to edit it.',
-    code: 'SHARED_CONVERSATION_READ_UNAVAILABLE',
-  });
+  // M9 carry-forward 5: the refusal has the edit's own wording (no "lookup"), with the same code
+  // (the code: defty-shared-documents-db's edit test). #642 merge: like a refused read, it is
+  // Defty's whole reply, as fixed text; the turn ends there and the model is not asked to word it.
+  assert.equal(results.get(call.id), undefined, 'the model was not given the refusal to word');
   assert.deepEqual(await editActions(doc), [], 'no action row');
   assert.deepEqual(await suggestionsOf(doc), [], 'no suggestion');
   assert.ok(!text(providerCalls).includes(title), 'the model never had the title');
   const [message] = (await deftyMessages(room)).filter((m) => m.metadata?.reply_to_message_id === triggerId);
   assert.ok(message && !text(message).includes(title), 'the room reply names nothing');
+  assert.equal(message.content, 'Other people can read this conversation, and not all of them can open this document. Ask me in a direct message to edit it.');
   assert.equal(message.metadata.pending_actions, undefined, 'no card');
 });
 

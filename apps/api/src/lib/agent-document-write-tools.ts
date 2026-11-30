@@ -608,6 +608,12 @@ export type DocumentEditOutcome = {
   executed?: { actionId: string | null; success: boolean };
   /** A suggestion to queue: persist makes it from `params.ops`, or links `existingActionId`, whose suggestion exists. */
   pending?: { params: Record<string, unknown>; existingActionId?: string };
+  /**
+   * Set only by runDocumentEditCall's shared-conversation gate (M-R4): the
+   * runner then ends the turn with SHARED_CONVERSATION_EDIT_REFUSAL, as #642
+   * ends it for a read the audience gate refused.
+   */
+  sharedConversationRefused?: true;
 };
 
 type DirectResult = { actionId: string; success: boolean; result?: unknown; error?: string; requiresApproval?: boolean };
@@ -663,7 +669,7 @@ export async function runDocumentEditCall(i: {
     if (!documentId || !everyoneOpens.has(documentId)) {
       return {
         reply: { error: SHARED_CONVERSATION_EDIT_REFUSAL, code: SHARED_CONVERSATION_READ_UNAVAILABLE },
-        failed: true, executed: { actionId: null, success: false },
+        failed: true, executed: { actionId: null, success: false }, sharedConversationRefused: true,
       };
     }
   }

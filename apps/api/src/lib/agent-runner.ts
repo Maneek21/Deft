@@ -21,7 +21,10 @@ import { retrieveContext } from './retrieve-context.js';
 import { AGENT_TOOLS, ACTION_TOOLS, CALENDAR_READ_TOOLS } from './agent-tools.js';
 import { executeToolCall } from './agent-context.js';
 import { createPlanInputForStorage } from './agent-plans.js';
-import { answersAsDefty, deftyConversationAudience, sharedAudience, wikiPagesVisibleToAudience, type DeftyAudience } from './defty-audience.js';
+import {
+  answersAsDefty, deftyConversationAudience, sharedAudience, SHARED_CONVERSATION_EDIT_REFUSAL, SHARED_CONVERSATION_REFUSAL,
+  wikiPagesVisibleToAudience, type DeftyAudience,
+} from './defty-audience.js';
 import { isReadOnlyAgentRequest } from './agent-request-policy.js';
 import { agentToolFailure } from './agent-tool-result.js';
 import { hasUnverifiedNativeLinks, hasUnresolvedRecipient, requiresWorkspaceEvidence, hasUnverifiedApprovalRoles, containsLinkConstruct, decodedJsonText, decodeHtmlEntities, mentionsApproval, requiresRuntimeActionEvidence, hasRuntimeActionEvidence } from './agent-source-grounding.js';
@@ -654,6 +657,14 @@ export async function runAgentQuery(params: {
   const withheldDocuments: WithheldRef[] = [];
   /** What the document tools showed the model, for the reply's check at write time. */
   const shownDocuments = new Map<string, DocumentRef>();
+  // This marker comes from the audience gate, never from tool-result text.
+  // #642 merge: an edit_document call refused by its own shared-conversation
+  // gate (M-R4) joins these too, so it ends the turn the same way.
+  const sharedRefusedReads = new Set<unknown>();
+  // The fixed answer for each kind of refusal met, in order: the read gate's
+  // SHARED_CONVERSATION_REFUSAL, edit_document's own wording (M9).
+  const sharedRefusalTexts = new Set<string>();
+  let sharedRefusalReply = false;
   const moduleNextReads = createModuleNextReadsResolver({
     availableToolNames: tools.map((tool) => tool.name),
     executeRead: async (operation, input) => {
@@ -933,6 +944,13 @@ export async function runAgentQuery(params: {
           const stored = documentToolCallForStorage(DOCUMENT_EDIT_ACTION, tool.input, held.result);
           if (outcome.executed) {
             executedActions.push({ actionId: outcome.executed.actionId, action: DOCUMENT_EDIT_ACTION, params: stored.input, success: outcome.executed.success, result: stored.result });
+            // #642 merge: refused by the shared-conversation gate (M-R4, a
+            // marker the gate alone sets), the edit ends the turn as a refused
+            // read does, answered with the edit's own fixed wording (M9).
+            if (heldAudience && outcome.sharedConversationRefused) {
+              sharedRefusedReads.add(executedActions[executedActions.length - 1]);
+              sharedRefusalTexts.add(SHARED_CONVERSATION_EDIT_REFUSAL);
+            }
           }
           tool.input = stored.input as typeof tool.input;
           toolResults.push({
@@ -1057,7 +1075,7 @@ export async function runAgentQuery(params: {
             ? { ...(tool.input as Record<string, unknown>), query: 'blocked' }
             : tool.input as Record<string, unknown>, content, params.spaceContext, params.conversationId)
           : tool.input as any;
-        const { result: rawResult, citations, withheld: readWithheld, withheldDocuments: readWithheldDocuments, shown } = await executeToolCall(
+        const { result: rawResult, citations, withheld: readWithheld, withheldDocuments: readWithheldDocuments, shown, sharedConversationRefused } = await executeToolCall(
           readToolName,
           readInput,
           orgId,
@@ -1088,6 +1106,10 @@ export async function runAgentQuery(params: {
           result: stored.result,
           readOnly: !installedWrites.has(tool.name) && !['app_action_batch_propose', 'app_action_batch_cancel'].includes(tool.name),
         });
+        if (heldAudience && sharedConversationRefused) {
+          sharedRefusedReads.add(executedActions[executedActions.length - 1]);
+          sharedRefusalTexts.add(SHARED_CONVERSATION_REFUSAL);
+        }
 
         const formatted = await nativeAgentToolResult({
           resolver: moduleNextReads,
@@ -1114,6 +1136,20 @@ export async function runAgentQuery(params: {
           toolResults.push({ type: 'tool_result', tool_use_id: tool.id, content: JSON.stringify(result), is_error: true });
         }
       }
+    }
+
+    // Refusal is a complete, fixed answer. Discard preambles and citations;
+    // never ask the model to paraphrase it. A real failed read keeps the
+    // existing grounding/fallback path, including in a mixed tool batch.
+    if (sharedRefusedReads.size > 0 && !executedActions.some(action =>
+      action.readOnly && !action.success && !sharedRefusedReads.has(action))) {
+      sharedRefusalReply = true;
+      // One refused kind: its text alone (#642's reply for a refused read).
+      // A refused read and a refused edit in one batch: both texts, in order.
+      finalText = [...sharedRefusalTexts].join('\n\n');
+      allCitations = [];
+      lastResponseContent = [{ type: 'text', text: finalText, citations: null }];
+      break;
     }
 
     // Continue conversation with tool results
@@ -1162,7 +1198,7 @@ export async function runAgentQuery(params: {
     ? params.mode === 'background'
     : !params.skipVerification;
   // A no-tools run returns only text that passed its content checks.
-  if (shouldVerify && !noTools && responseText && responseText.length > 50) {
+  if (shouldVerify && !noTools && !sharedRefusalReply && responseText && responseText.length > 50) {
     verifiedText = await verifyResponse(content, responseText, allCitations, orgName, orgId);
   }
 

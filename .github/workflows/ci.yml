@@ -235,6 +235,8 @@ jobs:
         run: pnpm exec playwright install --with-deps chromium
       - name: Test public space preview reads
         run: node --test apps/web/test/public-space-preview-mounted.test.mjs
+      - name: Test thread composer Send hit target
+        run: node --test apps/web/test/thread-composer-layout-mounted.test.mjs
       - name: Test installed app session and review contracts
         run: >-
           pnpm --filter @deft/web exec tsx --test
