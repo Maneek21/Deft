@@ -37,6 +37,8 @@ import {
   agentChannelDeliveryAttempts,
   agentChannelEvents,
   agentChannelTokens,
+  agentWebhooks,
+  mcpTokens,
   projects,
   mcpConnections,
   moduleInstallations,
@@ -75,6 +77,22 @@ export const agentEmployeeRoutes = new Hono();
 /** A refusal from the agent-management choke point (lib/agent-management.ts). */
 function managementRefused(c: Context, refusal: AgentManagementRefusal) {
   return c.json({ error: refusal.error, code: refusal.code }, refusal.status);
+}
+
+type EmployeeRowView<T> = Omit<T, 'mcp_token_hash' | 'system_prompt'> & { system_prompt?: string };
+
+/**
+ * An agent employee row as this viewer may see it. The MCP token hash never
+ * leaves the server. The system prompt goes only to owners, admins and the
+ * person who created the employee; everyone else gets the rest of the row.
+ */
+function employeeForViewer<T extends object>(row: T, viewer: { id: string; role?: string | null }): EmployeeRowView<T> {
+  const visible: Record<string, unknown> = { ...row };
+  delete visible.mcp_token_hash;
+  const createdBy = (row as { created_by?: unknown }).created_by;
+  const seesPrompt = viewer.role === 'owner' || viewer.role === 'admin' || (typeof createdBy === 'string' && createdBy === viewer.id);
+  if (!seesPrompt) delete visible.system_prompt;
+  return visible as unknown as EmployeeRowView<T>;
 }
 
 // ═══ TEMPLATES ═══
@@ -136,7 +154,7 @@ agentEmployeeRoutes.get('/', async (c) => {
       // Whether the fleet page shows Pause, Resume and Delete to this viewer.
       .then(async (rows) => {
         const ownerOnly = rows.length > 0 ? await ownerOnlyAgentUsers(user.org_id) : new Set<string>();
-        return rows.map((row) => ({ ...row, management: managementFor(user.role, ownerOnly.has(row.user_id)) }));
+        return rows.map((row) => ({ ...employeeForViewer(row, user), management: managementFor(user.role, ownerOnly.has(row.user_id)) }));
       });
 
     if (!wantsStats || employees.length === 0) {
@@ -532,7 +550,7 @@ agentEmployeeRoutes.get('/:id', async (c) => {
 
     // Whether the settings page shows management controls to this viewer.
     const management = await agentManagementView({ userId: user.id, orgId: user.org_id, role: user.role }, employee.user_id);
-    return c.json({ ...employee, management });
+    return c.json({ ...employeeForViewer(employee, user), management });
   } catch (err) {
     console.error('Failed to get agent employee:');
     return c.json({ error: 'Failed to get agent employee', code: 'INTERNAL_ERROR' }, 500);
@@ -1870,7 +1888,7 @@ agentEmployeeRoutes.post('/', async (c) => {
 
     return c.json(
       {
-        employee: employee!,
+        employee: employeeForViewer(employee!, currentUser),
         user_id: agentUser!.id,
         api_key: issuedMcpToken.raw,
         mcp_token_id: issuedMcpToken.tokenId,
@@ -1969,7 +1987,7 @@ agentEmployeeRoutes.put('/:id', async (c) => {
     if (data.heartbeat_config !== undefined) updates.heartbeat_config = data.heartbeat_config;
 
     if (Object.keys(updates).length === 0) {
-      return c.json(existing);
+      return c.json(employeeForViewer(existing, user));
     }
 
     const managed = await manageAgent({ userId: user.id, orgId: user.org_id }, id, async (tx) => {
@@ -1991,7 +2009,7 @@ agentEmployeeRoutes.put('/:id', async (c) => {
     if (data.project_ids !== undefined) {
       invalidatePlatformContextCacheFor(id);
     }
-    return c.json(managed.value);
+    return c.json(employeeForViewer(managed.value!, user));
   } catch (err) {
     console.error('Failed to update agent employee:');
     return c.json({ error: 'Failed to update agent employee', code: 'INTERNAL_ERROR' }, 500);
@@ -2180,7 +2198,7 @@ agentEmployeeRoutes.patch('/:id', async (c) => {
     if (parsed.data.heartbeat_enabled !== undefined) updates.heartbeat_enabled = parsed.data.heartbeat_enabled;
 
     if (Object.keys(updates).length === 0 && !parsed.data.mark_healthy) {
-      return c.json(existing);
+      return c.json(employeeForViewer(existing, user));
     }
 
     const managed = await manageAgent({ userId: user.id, orgId: user.org_id }, id, async (tx) => {
@@ -2219,7 +2237,7 @@ agentEmployeeRoutes.patch('/:id', async (c) => {
       }
     }
 
-    return c.json(updated);
+    return c.json(employeeForViewer(updated, user));
   } catch (err) {
     console.error('Failed to patch agent employee:');
     return c.json({ error: 'Failed to update', code: 'INTERNAL_ERROR' }, 500);
@@ -2488,7 +2506,7 @@ agentEmployeeRoutes.post('/:id/reassign-trigger', async (c) => {
         const updatedTarget = managedTarget.value;
 
         return c.json({
-          employee: updatedTarget,
+          employee: employeeForViewer(updatedTarget, user),
           reassigned_trigger: trigger_kind,
           skill_id,
         });
@@ -2539,10 +2557,22 @@ agentEmployeeRoutes.delete('/:id', async (c) => {
     const managed = await manageAgent({ userId: user.id, orgId: user.org_id }, id, async (tx) => {
       const locked = await lockMembership(tx, { orgId: user.org_id, targetUserId: existing.user_id });
       await recordMembershipChange(tx, { orgId: user.org_id, targetUserId: existing.user_id, locked, change: { isActive: false } });
+      const removedAt = new Date();
       await tx
         .update(agentEmployees)
-        .set({ is_active: false, is_deleted: true, deleted_at: new Date() })
+        .set({ is_active: false, is_deleted: true, deleted_at: removedAt, mcp_token_hash: null })
         .where(eq(agentEmployees.id, id));
+      // Every credential tied to the employee ends with it: its service API
+      // keys, MCP tokens, Agent Channel tokens and webhooks. Its key then
+      // answers 401 everywhere, like any revoked key.
+      await tx.update(apiKeys).set({ is_active: false, updated_at: removedAt })
+        .where(and(eq(apiKeys.org_id, user.org_id), eq(apiKeys.agent_employee_id, id), eq(apiKeys.is_active, true)));
+      await tx.update(mcpTokens).set({ revoked_at: removedAt, updated_at: removedAt })
+        .where(and(eq(mcpTokens.org_id, user.org_id), eq(mcpTokens.agent_employee_id, id), isNull(mcpTokens.revoked_at)));
+      await tx.update(agentChannelTokens).set({ is_active: false, revoked_at: removedAt })
+        .where(and(eq(agentChannelTokens.org_id, user.org_id), eq(agentChannelTokens.agent_employee_id, id), eq(agentChannelTokens.is_active, true)));
+      await tx.update(agentWebhooks).set({ enabled: false, updated_at: removedAt })
+        .where(and(eq(agentWebhooks.org_id, user.org_id), eq(agentWebhooks.agent_employee_id, id)));
       await tx.update(users).set({ is_agent: false }).where(eq(users.id, existing.user_id));
       await tx
         .update(orgMembers)
@@ -2581,8 +2611,8 @@ agentEmployeeRoutes.delete('/:id', async (c) => {
     });
 
     // BYOA agents are long-running processes on the operator's own infra;
-    // deleting the employee record releases the MCP token and stops Defty
-    // from dispatching to it.
+    // deleting the employee record revoked its credentials (above) and stops
+    // Defty from dispatching to it.
 
     return c.json({ success: true });
   } catch (err) {
@@ -3770,7 +3800,7 @@ agentEmployeeRoutes.post('/:id/clone', async (c) => {
     });
     if (!managed.ok) return managementRefused(c, managed);
 
-    return c.json({ employee: managed.value, cloned_from: id }, 201);
+    return c.json({ employee: employeeForViewer(managed.value!, user), cloned_from: id }, 201);
   } catch (err) {
     console.error('Failed to clone agent employee:');
     return c.json({ error: 'Failed to clone', code: 'INTERNAL_ERROR' }, 500);
@@ -3825,7 +3855,7 @@ agentEmployeeRoutes.post('/:id/save-as-template', async (c) => {
           role: source.role,
           // Bootstrap markdown: minimal stubs so the wizard can instantiate.
           soul_md: `# ${parsed.data.name}\n\n${source.system_prompt ?? ''}`,
-          agents_md: '# AGENTS\nCall deft_platform_context first.',
+          agents_md: '# AGENTS\nCall platform_context first.',
           user_md_template: `# USER\nOrg: {{org_name}}`,
           tools_md: '# TOOLS',
           default_tools: [],

@@ -10,6 +10,22 @@ env vars. Patch versions (`0.X.Y`) are non-breaking fixes only.
 
 ## [Unreleased]
 
+### Agent employees: credentials end with the employee, and less is shown
+
+- **Deleting an agent employee revokes its credentials.** Its service API key, MCP
+  tokens and Agent Channel token stop working at once (they answer 401), and its
+  webhooks are turned off. Until now the service API key made with the employee stayed
+  active in **Settings → Service API access** after the employee was gone.
+- **Agent employee details no longer include the MCP token hash,** for anyone. The
+  employee's system prompt is shown only to owners, admins and the person who created the
+  employee; other members and guests see the rest of the details.
+- **Guests can't create, edit or delete organisation skills** (`POST`, `PATCH` and
+  `DELETE /api/skills` answer 403 for a guest). Owners, admins and members can, as before.
+- **The built-in `deft-mcp-client` skill names the MCP tools as `/api/mcp/v1` lists
+  them,** for example `platform_context` and `fetch_unread` instead of
+  `deft_platform_context` and `deft_fetch_unread`. It no longer mentions
+  `post_thread_reply`, which is not an MCP tool.
+
 ## [0.3.0-preview.157] — 2026-11-27 (prerelease)
 
 Changes since `v0.3.0-preview.156`: #624, #625, #626 and #627 (#624 changes only tests).
