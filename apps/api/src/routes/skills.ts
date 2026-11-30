@@ -17,7 +17,7 @@
  *   PATCH  /:id                 — edit org skill (by id; org skills only)
  *   DELETE /:id                 — soft delete org skill
  */
-import { Hono } from 'hono';
+import { Hono, type Context } from 'hono';
 import { z } from 'zod';
 import { eq, and, or, isNull, ne, desc, sql } from 'drizzle-orm';
 import { db } from '../lib/db.js';
@@ -28,6 +28,19 @@ import {
   agentEmployeeSkills,
 } from '@deft/db/schema';
 export const skillsRoutes = new Hono();
+
+/**
+ * Organisation skills are written by the workspace's own people. A guest may
+ * read them but cannot create, edit or delete one. `user.role` is the
+ * caller's live org role (lib/web-sessions.ts verifyWebAccess).
+ */
+function refuseGuestSkillWrite(c: Context): Response | null {
+  const user = c.get('user') as { role?: string } | undefined;
+  if (user?.role === 'guest') {
+    return c.json({ error: 'Guests cannot create, edit or delete skills', code: 'FORBIDDEN' }, 403);
+  }
+  return null;
+}
 
 // ─── Schemas ──────────────────────────────────────────────────────────
 const createSchema = z.object({
@@ -93,6 +106,8 @@ skillsRoutes.get('/', async (c) => {
 
 // ─── POST / — create org skill ────────────────────────────────────────
 skillsRoutes.post('/', async (c) => {
+  const refused = refuseGuestSkillWrite(c);
+  if (refused) return refused;
   try {
     const user = c.get('user');
     const body = await c.req.json().catch(() => ({}));
@@ -260,6 +275,8 @@ skillsRoutes.get('/:slug/stats', async (c) => {
 
 // ─── PATCH /:id — edit (org skills only, must be caller's org) ────────
 skillsRoutes.patch('/:id', async (c) => {
+  const refused = refuseGuestSkillWrite(c);
+  if (refused) return refused;
   try {
     const user = c.get('user');
     const id = c.req.param('id');
@@ -348,6 +365,8 @@ skillsRoutes.patch('/:id', async (c) => {
 
 // ─── DELETE /:id — soft delete (org skills only) ──────────────────────
 skillsRoutes.delete('/:id', async (c) => {
+  const refused = refuseGuestSkillWrite(c);
+  if (refused) return refused;
   try {
     const user = c.get('user');
     const id = c.req.param('id');
