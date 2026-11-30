@@ -303,7 +303,7 @@ test('edit_document in a public room: refused with the shared code on a document
   assert.equal(refused.reply?.metadata?.pending_actions, undefined, 'no card');
   assert.ok(!text(providerCalls).includes(token('heldbody')), 'no document text reached the model');
 
-  // On a document every reader of the room can open, the M5â€“M7 rules are unchanged: the asker's words make it direct.
+  // On a document every reader of the room can open, the M5-M7 rules are unchanged: the asker's words make it direct.
   const open = await workspaceDocument(token('eo'), `Edit open ${token('t')}`, token('openbody'));
   await fx.share(open.id, { user: guest }, 'view');
   const appliedCall = editCall(`toolu_m629_edit_open_${run}`, open.id, open.b, `Beta ${token('tidied')}`);
