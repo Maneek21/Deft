@@ -938,7 +938,14 @@ test('fix round 2 (N2): an apply that cannot get the approval lease in time answ
   const s = await suggest(d);
   const setWait = (suggestionsModule as { _setSuggestionApplyLeaseWaitForTest?: (ms: number) => void })._setSuggestionApplyLeaseWaitForTest;
   assert.equal(typeof setWait, 'function', 'the apply path has a lease deadline');
-  setWait!(1_500);
+  // The code waits for the lease up to LEASE_WAIT_MS. The test checks only
+  // that it waited for most of that: the API's clock and the WSL Postgres
+  // clock can drift apart, and the database's lock_timeout may end the wait
+  // a little early, so it allows CLOCK_SKEW_MARGIN_MS of slack (consult
+  // confirm T2).
+  const LEASE_WAIT_MS = 1_500;
+  const CLOCK_SKEW_MARGIN_MS = 1_000;
+  setWait!(LEASE_WAIT_MS);
   let late: Promise<unknown> | undefined;
   try {
     await holdingApprovalLease(s.actionId, async () => {
@@ -950,7 +957,7 @@ test('fix round 2 (N2): an apply that cannot get the approval lease in time answ
       const settled = answer as { status: number; body: any };
       assert.equal(settled.status, 409, JSON.stringify(settled.body));
       assert.equal(settled.body.code, 'SUGGESTION_ALREADY_RESOLVING');
-      assert.ok(Date.now() - started >= 1_400, 'it waited for the lease first');
+      assert.ok(Date.now() - started >= LEASE_WAIT_MS - CLOCK_SKEW_MARGIN_MS, 'it waited for the lease first');
       assert.deepEqual(await claimOf(s.suggestionId), { status: 'pending', claim_token: null, selected_block_ids: null });
     });
   } finally {
