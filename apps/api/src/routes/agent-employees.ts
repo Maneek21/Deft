@@ -3805,16 +3805,38 @@ agentEmployeeRoutes.post('/:id/clone', async (c) => {
 
     const newId = crypto.randomUUID();
     const newName = parsed.data.name ?? `${source.name} (copy)`;
-    // A clone acts as the same user (and so the same membership and role)
-    // as its source: cloning copies the source's authority, so it is
-    // managing the source (lib/agent-management.ts).
+    // Cloning copies the source's configuration, so it is managing the
+    // source (lib/agent-management.ts). Since M8 (the F4 consult's
+    // carry-forward) a new clone gets its own user and membership, as a new
+    // agent does (POST /, member role), never its source's: a document grant
+    // to one agent then never reaches the other. It joins the source's chat
+    // rooms (not its DMs). Clones made before share their source's user;
+    // document tools refuse them (lib/mcp-tools/documents.ts).
     const managed = await manageAgent({ userId: user.id, orgId: user.org_id }, id, async (tx) => {
+      const [cloneUser] = await tx.insert(users).values({
+        name: newName,
+        is_agent: true,
+        kind: 'agent',
+        title: source.job_title?.trim() || roleToTitle(source.role),
+        email_verified: true,
+      }).returning({ id: users.id });
+      await tx.insert(orgMembers).values({ org_id: source.org_id, user_id: cloneUser!.id, role: 'member' });
+      const rooms = await tx.select({ id: spaces.id }).from(spaceMembers)
+        .innerJoin(spaces, eq(spaces.id, spaceMembers.space_id))
+        .where(and(
+          eq(spaceMembers.user_id, source.user_id), eq(spaces.org_id, source.org_id),
+          inArray(spaces.type, ['public', 'private']), eq(spaces.is_archived, false),
+        ));
+      for (const room of rooms) {
+        await tx.insert(spaceMembers).values({ space_id: room.id, user_id: cloneUser!.id }).onConflictDoNothing();
+      }
       const [inserted] = await tx
         .insert(agentEmployees)
         .values({
           id: newId,
           org_id: source.org_id,
-          user_id: source.user_id,
+          user_id: cloneUser!.id,
+          space_ids: rooms.length > 0 ? rooms.map((room) => room.id) : null,
           name: newName,
           slug: candidate,
           role: source.role,
@@ -3841,6 +3863,7 @@ agentEmployeeRoutes.post('/:id/clone', async (c) => {
           // must be issued separately.
         })
         .returning();
+      await tx.update(users).set({ agent_employee_id: newId }).where(eq(users.id, cloneUser!.id));
 
       // Copy installed skills
       const sourceSkills = await tx

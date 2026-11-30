@@ -112,12 +112,21 @@ export class NotAPersonalDriveError extends Error {
 /**
  * canHoldDocumentAccess for someone about to be given a drive, with what it
  * reads locked until commit: their org_members row and, for an agent user,
- * the employee users.agent_employee_id names, both FOR SHARE (rows that don't
- * exist lock nothing). A deactivation or pause that commits first is seen; one
- * that comes later waits for this transaction, so the grant is never made to
- * someone who has already lost access.
+ * its users row and the employee users.agent_employee_id names, all FOR
+ * SHARE (rows that don't exist lock nothing). A deactivation or pause that
+ * commits first is seen; one that comes later waits for this transaction, so
+ * the grant is never made to someone who has already lost access.
+ *
+ * M8 (the F4 consult's carry-forward): an agent user's users row is locked
+ * before the employee join, so repointing a shared user to another employee
+ * (a clone's delete, under agent management) waits too, or is seen. It is
+ * locked first, in the order agent management and a role change take
+ * (account, then membership). A person's users row isn't locked: the
+ * employee join doesn't apply to them, and their own transactions (a
+ * document created after lockActorInTx) already hold the membership.
  */
 export async function canHoldDocumentAccessLocked(tx: Tx, orgId: string, userId: string): Promise<boolean> {
+  await tx.execute(sql`SELECT 1 FROM users held_account WHERE held_account.id = ${userId} AND held_account.kind = 'agent' FOR SHARE`);
   await tx.execute(sql`SELECT 1 FROM org_members held_member
     WHERE held_member.org_id = ${orgId} AND held_member.user_id = ${userId}
     FOR SHARE`);

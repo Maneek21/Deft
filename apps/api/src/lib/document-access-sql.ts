@@ -31,9 +31,11 @@
 // - Defty's own user never passes: it has no users.agent_employee_id, and its
 //   internal employee row is deleted (ensureDeftyEmployee). Defty's tools
 //   check access as the person asking;
-// - a cloned employee shares its source's user (routes/agent-employees.ts,
+// - a clone made before M8 shares its source's user (routes/agent-employees.ts,
 //   clone), so its access follows the source employee, the one
-//   users.agent_employee_id names.
+//   users.agent_employee_id names; MCP's document tools refuse an employee
+//   whose user another employee row names (lib/mcp-tools/documents.ts). A
+//   clone made since gets its own user.
 //
 // The conditions are OR'd EXISTS branches, never a computed maximum:
 // PostgreSQL plans every branch of a condition whatever the row, and the
