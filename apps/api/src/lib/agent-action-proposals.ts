@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto';
 import {collectCompilerReadFacts,validateCompilerGrounding} from './agent-compiler-read-facts.js';
-import { and, eq, inArray, or, sql } from 'drizzle-orm';
+import { and, eq, inArray, or, sql, type SQL } from 'drizzle-orm';
 import { agentActions, messages, orgs, projects, tasks } from '@deft/db/schema';
 import { getApprovalTier, mandatoryApprovalTier } from './agent-approval.js';
 import { isDatabaseError } from './defty-reply-guard.js';
@@ -9,6 +9,7 @@ import { getOrgAIConfig } from './org-ai-config.js';
 import { resolveProjectTarget } from './resolve-project-target.js';
 import { buildUntrustedWorkspaceContext } from './agent-untrusted-context.js';
 import { visibleTaskCondition } from './task-visibility.js';
+import { projectVisibleToAudienceSql, sharedAudience, taskVisibleToAudienceSql, type DeftyAudience } from './defty-audience.js';
 import { llm } from './llm.js';
 import { truncatePlainText } from './plain-text.js';
 import { ACTION_TOOLS, AGENT_TOOLS } from './agent-tools.js';
@@ -554,6 +555,8 @@ export type CompileDeftyActionDraftParams = {
   pendingDraft?: PendingDeftyActionDraft;
   projectCandidates?: string[];
   priorTaskCandidates?: DeftyTaskReference[];
+  /** The conversation's readers (defty-audience.ts): a task is named only when every reader can see it. */
+  audience?: DeftyAudience | null;
   agentReplyText?: string;
   sourceMessageId: string;
   projectNameHint?: string | null;
@@ -712,15 +715,38 @@ export async function compileDeftyActionDraft(params: CompileDeftyActionDraftPar
       is_deleted: projects.is_deleted,
     })
     .from(projects)
-    .where(and(eq(projects.org_id, params.orgId), eq(projects.is_archived, false), eq(projects.is_deleted, false)))
+    // In a shared conversation, only projects inside every agent reader's scope (defty-audience.ts).
+    .where(and(eq(projects.org_id, params.orgId), eq(projects.is_archived, false), eq(projects.is_deleted, false),
+      projectVisibleToAudienceSql(params.audience)))
     .limit(50)
     .catch(() => []);
-  const defaultProject = !params.projectNameHint
+  // When an agent reader of a shared conversation is limited to some
+  // projects, a project hint (worked out with the asker's access) and the
+  // room's default project count only inside every such scope. Each is
+  // checked by its own lookup, never against the capped list above.
+  const scopedAudience = (sharedAudience(params.audience)?.agentProjectScopes.length ?? 0) > 0 ? params.audience : null;
+  const projectInScope = async (target: SQL): Promise<boolean> => {
+    const [row] = await db.select({ id: projects.id }).from(projects)
+      .where(and(eq(projects.org_id, params.orgId), eq(projects.is_deleted, false), target, projectVisibleToAudienceSql(scopedAudience)))
+      .limit(1)
+      .catch(() => []);
+    return Boolean(row);
+  };
+  const requestedHint = params.projectNameHint?.trim() ?? '';
+  const projectHint = requestedHint && scopedAudience
+    && !(await projectInScope(sql`lower(${projects.name}) = ${requestedHint.toLowerCase()}`))
+    ? null
+    : params.projectNameHint;
+  const roomProject = !projectHint
     ? await resolveProjectTarget(params.orgId, { sourceSpaceId: params.sourceSpaceId, requesterId: params.requesterId }).catch(() => null)
     : null;
+  const defaultProject = roomProject?.status === 'resolved' && scopedAudience
+    && !(await projectInScope(eq(projects.id, roomProject.project.id)))
+    ? null
+    : roomProject;
   params = {
     ...params,
-    projectNameHint: params.projectNameHint || (defaultProject?.status === 'resolved' ? defaultProject.project.name : null),
+    projectNameHint: projectHint || (defaultProject?.status === 'resolved' ? defaultProject.project.name : null),
     projectCandidates: knownProjects.map((project) => project.name).slice(0, 5),
   };
   const [orgClock] = await db
@@ -813,6 +839,7 @@ export async function compileDeftyActionDraft(params: CompileDeftyActionDraftPar
       .from(tasks).innerJoin(projects, and(eq(projects.id, tasks.project_id), eq(projects.org_id, params.orgId)))
       .where(and(eq(tasks.org_id, params.orgId), eq(tasks.is_deleted, false),
         eq(projects.is_deleted, false), eq(projects.is_archived, false), visibleTaskCondition(params.requesterId),
+        taskVisibleToAudienceSql(params.audience),
         inArray(sql`${projects.prefix} || '-' || ${tasks.number}`, clarificationKeys))).limit(5).catch(() => []);
     params = { ...params, priorTaskCandidates: candidates };
   }
