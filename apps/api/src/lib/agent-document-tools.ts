@@ -109,7 +109,19 @@ export async function readDocumentForAgent(orgId: string, askerId: string, docum
   };
 }
 
-export type DocumentSearch = { orgId: string; askerId: string; query: string; driveId?: string | null; limit: number };
+export type DocumentSearch = {
+  orgId: string; askerId: string; query: string; driveId?: string | null; limit: number;
+  /**
+   * M8 fix round 2 (I4 b): the internal no-query mode, "recent documents the
+   * caller can open": `query` is ignored, and the documents come newest first
+   * with a snippet from the start of their text. Never reachable from the
+   * search_documents / document_search tools, which require words.
+   */
+  recent?: boolean;
+};
+
+/** The longest snippet the recent-documents mode gives (the start of the text). */
+const RECENT_SNIPPET_CHARS = 240;
 
 /**
  * The statement search_documents runs. The documents `askerId` can open
@@ -120,6 +132,7 @@ export type DocumentSearch = { orgId: string; askerId: string; query: string; dr
  * test.
  */
 export function searchDocumentsQuery(input: DocumentSearch): SQL {
+  if (input.recent) return recentDocumentsQuery(input);
   const tsQuery = sql`websearch_to_tsquery('simple', ${input.query})`;
   return sql`SELECT hit.id, hit.title, hit.drive_id,
       CASE WHEN ${visibleDriveIdSql(input.askerId, input.orgId, sql.raw('hit.drive_id'))} THEN hit_drive.name END AS drive_name,
@@ -138,6 +151,31 @@ export function searchDocumentsQuery(input: DocumentSearch): SQL {
     ) hit
     JOIN drives hit_drive ON hit_drive.id = hit.drive_id AND hit_drive.org_id = ${input.orgId}
     ORDER BY hit.rank DESC, hit.updated_at DESC, hit.id`;
+}
+
+/**
+ * The recent-documents mode of searchDocumentsQuery (M8 fix round 2, I4 b):
+ * the documents `askerId` can open (the same visible-documents condition),
+ * in `driveId` when given, newest first, at most `limit`; then, for those
+ * rows only, the drive's name where the asker can see it, and the start of
+ * the text as the snippet.
+ */
+function recentDocumentsQuery(input: DocumentSearch): SQL {
+  return sql`SELECT hit.id, hit.title, hit.drive_id,
+      CASE WHEN ${visibleDriveIdSql(input.askerId, input.orgId, sql.raw('hit.drive_id'))} THEN hit_drive.name END AS drive_name,
+      hit.snippet_source AS snippet
+    FROM (
+      SELECT ${documents.id} AS id, ${documents.title} AS title, ${documents.drive_id} AS drive_id,
+        left(${documents.content_text}, ${RECENT_SNIPPET_CHARS}) AS snippet_source, ${documents.updated_at} AS updated_at
+      FROM ${documents}
+      WHERE ${visibleDocumentCondition(input.askerId, input.orgId)}
+        AND ${documents.is_template} = false
+        ${input.driveId ? sql`AND ${documents.drive_id} = ${input.driveId}` : sql``}
+      ORDER BY ${documents.updated_at} DESC, ${documents.id}
+      LIMIT ${input.limit}
+    ) hit
+    JOIN drives hit_drive ON hit_drive.id = hit.drive_id AND hit_drive.org_id = ${input.orgId}
+    ORDER BY hit.updated_at DESC, hit.id`;
 }
 
 export type DocumentSearchHit = { id: string; title: string; drive_id: string; drive_name: string | null; snippet: string; url: string };

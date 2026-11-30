@@ -754,6 +754,10 @@ async function executeDirectDocumentEdit(orgId: string, actionId: string, direct
   // M8: a person's own MCP edit is written as themselves, at their own request.
   const agentUserId = isPersonOwnEdit(action) ? action.user_id : await editingAgentUserId(orgId, action.agent_employee_id);
   if (!documentId || !agentUserId) return failed('This edit has no document to apply to');
+  // M8 fix round 2 (CI on T7): a call whose claim another call of the request has taken over answers at once,
+  // before the write: it never waits for the document behind the new owner's write in flight (consult C2).
+  const [stillOwned] = await db.select({ id: agentActions.id }).from(agentActions).where(owned()).limit(1);
+  if (!stillOwned) return notOwned;
   // Decided a suggestion before any write (consult confirm 2, S-F3): the same action becomes it.
   if (suggestNow) return asSuggestion(suggestNow);
   try {

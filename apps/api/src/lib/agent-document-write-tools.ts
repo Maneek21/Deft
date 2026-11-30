@@ -78,7 +78,7 @@ import {
   DIRECT_EDIT_CANCELLED, DIRECT_EDIT_NOT_OWNED, DIRECT_EDIT_SUGGESTED, DOCUMENT_EDIT_ACTION, isRefusalResult, MCP_EDIT_SOURCE, suggestOwnedDirectEdit,
 } from './document-suggestions.js';
 import { createDocumentInTx, DocumentRefusal } from './documents.js';
-import { deftyUserId } from './legacy-notes.js';
+import { createNoteDocumentInTx, deftyUserId } from './legacy-notes.js';
 import { linkToolImagesInTx, ToolImageChanged, toolImages } from './note-tool-images.js';
 
 export { DOCUMENT_EDIT_ACTION, editDocumentInputForStorage, createDocumentInputForStorage };
@@ -1094,6 +1094,16 @@ export async function createDocumentFromParams(i: {
   orgId: string; creatorId: string; params: Record<string, any>;
   /** M8 fix round 1 (I4): the content as a document (note_create's HTML or Markdown), in place of params.markdown. */
   json?: JSONContent;
+  /**
+   * M8 fix round 2 (I4 a), internal only (no tool's schema has it): where a
+   * workspace or chat note goes, F15's placement in the same transaction:
+   * `org` in the Shared notes drive, in the creator's folder, shared with
+   * them to edit; `space` shared with that chat (view), the creator a member
+   * of it. Not with drive_id, folder_id or parent_document_id.
+   */
+  placement?: { kind: 'org' } | { kind: 'space'; spaceId: string };
+  /** M8 fix round 2 (I4 a), internal only: the document's icon, set in the same transaction. */
+  icon?: string | null;
 }): Promise<
   { ok: true; documentId: string } | { ok: false; error: string; code: string }
 > {
@@ -1107,14 +1117,28 @@ export async function createDocumentFromParams(i: {
   const parentDocumentId = optionalId(i.params.parent_document_id);
   if (driveId === null || folderId === null || parentDocumentId === null) return { ok: false, error: 'Invalid action target', code: 'VALIDATION_ERROR' };
   const json = i.json ?? markdownDocument(typeof i.params.markdown === 'string' ? i.params.markdown : '');
+  if (i.placement && (driveId || folderId || parentDocumentId)) {
+    return { ok: false, error: 'A placed document takes no drive, folder or parent page', code: 'VALIDATION_ERROR' };
+  }
   try {
     const { document, finish } = await db.transaction(async (tx) => {
+      // A workspace or chat placement: F15's placement code, which reads and links the images by the same rule and
+      // creates through the same creator (createDocumentInTx), in this transaction.
+      if (i.placement) {
+        return createNoteDocumentInTx(tx, {
+          orgId: i.orgId, userId: i.creatorId, title, json, icon: i.icon ?? null,
+          visibility: i.placement.kind, spaceId: i.placement.kind === 'space' ? i.placement.spaceId : null,
+        });
+      }
       // The images the creator may show, read first; linked once the document exists (F15's rule).
       const images = await toolImages(tx, { orgId: i.orgId, uploaderId: i.creatorId, documentId: null, json });
       const created = await createDocumentInTx(tx, {
         orgId: i.orgId, userId: i.creatorId, title, json: images.json, driveId, folderId, parentDocumentId,
       });
       await linkToolImagesInTx(tx, { orgId: i.orgId, uploaderId: i.creatorId, documentId: created.document.id, fileIds: images.link });
+      if (i.icon) {
+        await tx.update(documents).set({ icon: i.icon }).where(and(eq(documents.id, created.document.id), eq(documents.org_id, i.orgId)));
+      }
       return created;
     });
     await finish();

@@ -51,13 +51,14 @@ import { createHash } from 'node:crypto';
 import { and, eq, inArray, isNull, ne, sql } from 'drizzle-orm';
 import { agentActions, agentEmployees, messages } from '@deft/db/schema';
 import { db } from '../db.js';
-import { runDocumentReadTool, readDocumentForAgent } from '../agent-document-tools.js';
+import { ASKER_INACTIVE_ERROR, runDocumentReadTool, readDocumentForAgent, searchDocumentsForAgent } from '../agent-document-tools.js';
+import { canHoldDocumentAccess } from '../document-access.js';
 import { jsonToMarkdown } from '@deft/doc-schema';
 import {
   CREATE_DOCUMENT_ACTION, createDocumentFromParams, employeeEditPath, liveDocumentBlockIds, mcpDocumentEditRequestKey, parseEditDocumentInput,
   personEditPath, runMcpDocumentEditCall, lowerTrustLevel, type DocumentEditOutcome, type EditPath,
 } from '../agent-document-write-tools.js';
-import { noteContentJson, searchNoteDocuments } from '../legacy-notes.js';
+import { noteContentJson } from '../legacy-notes.js';
 import { executeAction, executeActionDirect } from '../agent-actions.js';
 import { loadActionRequesterId, requesterActionColumns } from '../agent-action-requester.js';
 import { currentAgentActionSourceAuthoritySql } from '../agent-channel-authority.js';
@@ -276,9 +277,9 @@ export async function editNoteContentAsPerson(ctx: HumanToolContext, documentId:
 const BLOCK_MARKER = /^<!-- block:[^\n]*? -->\n?/gm;
 
 /**
- * note_list, through document_search when it has a query; with none, the
- * documents the person can open (the same visible-documents read, F15's
- * listing: document_search needs words).
+ * note_list, through document_search's own helper (searchDocumentsForAgent):
+ * the words, when it has a query; with none, its internal no-query mode,
+ * "recent documents the caller can open" (M8 fix round 2, I4 b).
  */
 export async function noteListAdapter(args: unknown, ctx: HumanToolContext): Promise<ToolResult> {
   logDeprecatedHumanNoteTool('note_list');
@@ -294,8 +295,9 @@ export async function noteListAdapter(args: unknown, ctx: HumanToolContext): Pro
     const hits = isRecord(result) && Array.isArray(result.documents) ? result.documents as Array<Record<string, unknown>> : [];
     return textResult(hits.map((hit) => ({ id: hit.id, document_id: hit.id, title: hit.title, snippet: hit.snippet, url: hit.url, drive_name: hit.drive_name })));
   }
-  const rows = await searchNoteDocuments({ orgId: ctx.org_id, userId: ctx.user_id, scope: 'all', limit, templates: false });
-  return textResult(rows.map((row) => ({ ...row, document_id: row.id })));
+  if (!(await canHoldDocumentAccess(ctx.user_id, ctx.org_id))) return failure(ASKER_INACTIVE_ERROR);
+  const recent = await searchDocumentsForAgent({ orgId: ctx.org_id, askerId: ctx.user_id, query: '', limit, recent: true });
+  return textResult(recent.map((hit) => ({ id: hit.id, document_id: hit.id, title: hit.title, snippet: hit.snippet, url: hit.url, drive_name: hit.drive_name })));
 }
 
 /** note_get, through document_get: the document's content as Markdown, without its block markers. */

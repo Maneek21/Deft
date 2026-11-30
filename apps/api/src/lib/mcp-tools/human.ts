@@ -46,7 +46,7 @@ import { isTaskStatus, taskPriorityError, type TaskStatus } from '../task-priori
 import { queryCompactTasks, type CompactTaskQuery } from '../task-compact-query.js';
 import { docFavorites } from '@deft/db/documents';
 import {
-  createNoteDocument, documentIdForNoteRef, noteContentJson, noteToolError, readNoteDocument, searchNoteDocuments,
+  documentIdForNoteRef, noteContentJson, noteToolError, readNoteDocument, searchNoteDocuments,
 } from '../legacy-notes.js';
 import { DocumentRefusal, softDeleteDocument, updateDocument } from '../documents.js';
 import { liveHumanCalendarEventCondition } from '../calendar-event-visibility.js';
@@ -600,11 +600,29 @@ function noteAnswerDocumentId(result: ToolResult): string | null {
   }
 }
 
-/** The outcome a note tool's answer reports (created, updated, archived), and nothing else. */
-function noteAnswerOutcome(result: ToolResult): Record<string, boolean> {
+/** An id a note answer may keep (the same shape stored references are held to). */
+const NOTE_ANSWER_ID = /^[A-Za-z0-9_.:-]{1,128}$/;
+
+/**
+ * The outcome a note tool's answer reports, and nothing else: created,
+ * updated, archived and, for a note_update content change through
+ * document_edit's path (M8 fix round 2, N3), its landing, reason, the
+ * suggestion's action_id and the direct edit's undo, all SQL-free status
+ * values or ids, never text.
+ */
+function noteAnswerOutcome(result: ToolResult): Record<string, unknown> {
   try {
     const payload = JSON.parse(result.content[0]?.text ?? '') as Record<string, unknown>;
-    return Object.fromEntries(['created', 'updated', 'archived'].flatMap((key) => (typeof payload?.[key] === 'boolean' ? [[key, payload[key] as boolean]] : [])));
+    const outcome: Record<string, unknown> = Object.fromEntries(['created', 'updated', 'archived']
+      .flatMap((key) => (typeof payload?.[key] === 'boolean' ? [[key, payload[key] as boolean]] : [])));
+    if (payload?.landing === 'direct' || payload?.landing === 'suggest') outcome.landing = payload.landing;
+    if (typeof payload?.reason === 'string' && /^[a-z_]{1,40}$/.test(payload.reason)) outcome.reason = payload.reason;
+    if (typeof payload?.action_id === 'string' && NOTE_ANSWER_ID.test(payload.action_id)) outcome.action_id = payload.action_id;
+    const undo = payload?.undo as Record<string, unknown> | undefined;
+    if (undo && typeof undo === 'object' && typeof undo.action_id === 'string' && NOTE_ANSWER_ID.test(undo.action_id)) {
+      outcome.undo = { action_id: undo.action_id };
+    }
+    return outcome;
   } catch {
     return {};
   }
@@ -3454,22 +3472,17 @@ export async function humanNoteCreate(args: Record<string, unknown>, ctx: HumanT
     try {
       const title = typeof args.title === 'string' ? args.title.trim() : '';
       const json = noteContentJson(typeof args.content === 'string' ? args.content : '');
-      if (visibility === 'private') {
-        // M8 fix round 1 (I4): a private note is document_create's document, in the person's My drive.
-        const created = await createDocumentFromParams({ orgId: ctx.org_id, creatorId: ctx.user_id, params: { title: title || 'Untitled' }, json });
-        if (!created.ok) return errorResult(created.error);
-        documentId = created.documentId;
-        if (typeof args.icon === 'string') await updateDocument({ orgId: ctx.org_id, userId: ctx.user_id, documentId, patch: { icon: args.icon } });
-      } else {
-        // An org or space note keeps F15's placement (the Shared notes drive, or a share to the room), which
-        // document_create has no argument for; it is created by the same creator (createDocumentInTx).
-        const document = await createNoteDocument({
-          orgId: ctx.org_id, userId: ctx.user_id, title, json,
-          icon: typeof args.icon === 'string' ? args.icon : null,
-          visibility, spaceId,
-        });
-        documentId = document.id;
-      }
+      // M8 fix rounds 1 and 2 (I4): every note is document_create's document, made through its internal entry:
+      // a private one in the person's My drive; a workspace or chat one with its placement, an internal option
+      // of that entry (no tool's schema has it).
+      const placement = visibility === 'org' ? { kind: 'org' as const }
+        : visibility === 'space' && spaceId ? { kind: 'space' as const, spaceId } : undefined;
+      const created = await createDocumentFromParams({
+        orgId: ctx.org_id, creatorId: ctx.user_id, params: { title: title || 'Untitled' }, json, placement,
+        icon: typeof args.icon === 'string' ? args.icon : null,
+      });
+      if (!created.ok) return errorResult(created.error);
+      documentId = created.documentId;
     } catch (error) {
       const refusal = noteToolError(error);
       if (refusal) return errorResult(refusal);
