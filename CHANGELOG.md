@@ -10,6 +10,14 @@ env vars. Patch versions (`0.X.Y`) are non-breaking fixes only.
 
 ## [Unreleased]
 
+### Defty's room context keeps a message sent just before the mention
+
+- **A message posted in the same millisecond as, but before, the message that mentions
+  Defty is now part of what Defty reads from the room.** Defty compared message times at
+  millisecond precision, while they are stored to the microsecond, so such a message was
+  left out of the room context, and with it any "Some items were left out" line it
+  should have caused.
+
 ### Agent employees: credentials end with the employee, and less is shown
 
 - **Deleting an agent employee revokes its credentials.** Its service API key, MCP

@@ -1,4 +1,4 @@
-﻿import { and, asc, count, desc, eq, inArray, isNull, lt, or } from 'drizzle-orm';
+﻿import { and, asc, count, desc, eq, inArray, isNull, lt, or, sql } from 'drizzle-orm';
 import { messages, orgMembers, projects, projectSpaces, spaceMembers, spaces, tasks, users } from '@deft/db/schema';
 import { db } from './db.js';
 import { toPlainText } from './plain-text.js';
@@ -143,8 +143,12 @@ export async function buildRoomContextPackWithSources(input: RoomContextInput): 
     .from(messages).where(and(eq(messages.id, input.triggerMessageId), eq(messages.org_id, input.orgId),
       eq(messages.space_id, input.spaceId), eq(messages.is_deleted, false))).limit(1);
   if (!trigger || trigger.parentId !== input.threadParentId) return null;
-  const beforeTrigger = or(lt(messages.created_at, trigger.createdAt),
-    and(eq(messages.created_at, trigger.createdAt), lt(messages.id, trigger.id)));
+  // Compare with the trigger's time in SQL: created_at keeps microseconds,
+  // and trigger.createdAt (a JavaScript Date) only milliseconds, so a message
+  // posted earlier in the same millisecond would otherwise count as later.
+  const triggerAt = sql`(SELECT trigger_message.created_at FROM ${messages} AS trigger_message WHERE trigger_message.id = ${trigger.id})`;
+  const beforeTrigger = or(lt(messages.created_at, triggerAt),
+    and(eq(messages.created_at, triggerAt), lt(messages.id, trigger.id)));
   const atOrBeforeTrigger = or(beforeTrigger, eq(messages.id, trigger.id));
   const selection = { id: messages.id, author: users.name, content: messages.content,
     createdAt: messages.created_at, parentId: messages.parent_id, metadata: messages.metadata };
