@@ -158,6 +158,16 @@ export function _setSuggestionApplyLeaseWaitForTest(ms: number): void { applyLea
 /** Test seam: awaited inside preparation, after the lease check and just before the claim's write. */
 let claimPauseForTest: ((actionId: string) => Promise<void>) | null = null;
 export function _setSuggestionClaimPauseForTest(hook: ((actionId: string) => Promise<void>) | null): void { claimPauseForTest = hook; }
+/**
+ * Test seam (M8 fix round 3, R2): awaited in a chat-exception direct edit
+ * once its early ownership check has passed, before its write
+ * (`passed_early_check`), and when its ownership check inside the write
+ * refuses it (`refused_in_write`).
+ */
+let directEditOwnershipHookForTest: ((stage: 'passed_early_check' | 'refused_in_write', documentId: string) => Promise<void>) | null = null;
+export function _setDirectEditOwnershipHookForTest(
+  hook: ((stage: 'passed_early_check' | 'refused_in_write', documentId: string) => Promise<void>) | null,
+): void { directEditOwnershipHookForTest = hook; }
 /** Rows handled per transaction by the daily passes; the next day takes the rest. */
 const BATCH = 500;
 
@@ -754,26 +764,42 @@ async function executeDirectDocumentEdit(orgId: string, actionId: string, direct
   // M8: a person's own MCP edit is written as themselves, at their own request.
   const agentUserId = isPersonOwnEdit(action) ? action.user_id : await editingAgentUserId(orgId, action.agent_employee_id);
   if (!documentId || !agentUserId) return failed('This edit has no document to apply to');
-  // M8 fix round 2 (CI on T7): a call whose claim another call of the request has taken over answers at once,
-  // before the write: it never waits for the document behind the new owner's write in flight (consult C2).
+  // M8 fix round 2 (CI on T7), its claim corrected in fix round 3 (R2, the caller's ruling): the early
+  // ownership check. A call whose claim another call of the request has taken over refuses here when the
+  // takeover is already visible, before it queues for the document. Otherwise (taken over after this read)
+  // it goes on to the write, so it may wait for the document behind at most one write by the new owner
+  // (while that write holds the claim row no other call can take the claim over, consult C2), bounded by
+  // that write and the writer's own limits (the pool's statement_timeout and
+  // idle_in_transaction_session_timeout); then its ownership check inside its own write refuses it, with
+  // nothing written. Consult C2 promises no wait inside the claim transaction only. No lock is added for
+  // this: locking the action row before the document's in-process writer lock, while the writer takes
+  // that lock and then the row, would be a cycle Postgres can't detect.
   const [stillOwned] = await db.select({ id: agentActions.id }).from(agentActions).where(owned()).limit(1);
   if (!stillOwned) return notOwned;
+  if (directEditOwnershipHookForTest) await directEditOwnershipHookForTest('passed_early_check', documentId);
   // Decided a suggestion before any write (consult confirm 2, S-F3): the same action becomes it.
   if (suggestNow) return asSuggestion(suggestNow);
   try {
     const applied = await applyDocumentEditDirect({
       orgId, documentId, agentUserId, askerId: action.user_id, actionId, ops: checkedOps(ops), summary: summaryOf(params),
     }, {
-      beforeWrite: async (tx) => {
-        // Consult confirm 2 (S-F3): the action locked, and still this call's, or nothing is written.
+      // Consult confirm 2 (S-F3): the action locked, and still this call's, or nothing is written. Fix round 3
+      // (R2): checked before the already-applied check, so a call whose claim was taken over while it waited
+      // for the document (and written under by the new owner) refuses here rather than answering that write.
+      beforeAppliedCheck: async (tx) => {
         if (!(await lockOwned(tx))) throw new NoLongerOwned();
+      },
+      beforeWrite: async (tx) => {
         const landing = await direct.recheck(tx);
         if (landing.landing !== 'direct') throw new NoLongerDirect(landing);
       },
     });
     return settle({ success: true, result: { document_id: documentId, landing: 'direct', changed_block_ids: applied.changedBlockIds, version_id: applied.versionId } });
   } catch (error) {
-    if (error instanceof NoLongerOwned) return notOwned;
+    if (error instanceof NoLongerOwned) {
+      if (directEditOwnershipHookForTest) await directEditOwnershipHookForTest('refused_in_write', documentId);
+      return notOwned;
+    }
     if (error instanceof NoLongerDirect) {
       if (error.landing.landing === 'refuse') return refusedOrReleased(error.landing);
       return asSuggestion(error.landing);

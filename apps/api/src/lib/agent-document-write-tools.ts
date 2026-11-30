@@ -720,6 +720,14 @@ const ownedClaim = (orgId: string, actionId: string, toolUseId: string, source: 
  * writing under it holds that row (the executor locks it inside the write),
  * so a later call of the request finds it busy and answers EDIT_TAKEN_OVER
  * at once, never waiting inside this transaction for the write to end.
+ * That promise is the busy call's, in this transaction (M8 fix round 3, R2,
+ * the caller's ruling). The call a takeover displaces (its claim taken while
+ * it was deciding, or on its way to the write) refuses at the executor's
+ * early ownership check when the takeover is already visible there;
+ * otherwise it may wait for the document behind at most one write by the
+ * new owner, bounded by that write and the writer's own limits, and then
+ * its ownership check inside its own write refuses it, with nothing written
+ * (executeDirectDocumentEdit, lib/document-suggestions.ts).
  */
 async function claimEditRequest(i: EditCall, key: string): Promise<EditRequestClaim> {
   const call = parseEditDocumentInput(i.input)!;

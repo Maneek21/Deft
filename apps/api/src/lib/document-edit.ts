@@ -541,6 +541,15 @@ export type AgentEditWriteOptions = {
    * rethrown (M7 fix round 1, I4: the chat exception's landing, decided again).
    */
   beforeWrite?: (tx: Tx) => Promise<void>;
+  /**
+   * The caller's check in the write's transaction, with the document row
+   * locked and after every writer check, run first: before the
+   * already-applied check. Whatever it throws rolls the write back and is
+   * rethrown (M8 fix round 3, R2: the chat exception's claim ownership, so a
+   * call whose claim another call took over, and wrote under, while it waited
+   * for the document refuses instead of answering that write as its own).
+   */
+  beforeAppliedCheck?: (tx: Tx) => Promise<void>;
 };
 
 /**
@@ -566,6 +575,7 @@ opts: AgentEditWriteOptions = {}): Promise<{ versionId: string; changedBlockIds:
       expectedRevision: opts.expectedRevision,
       // After the writer's checks, with the row locked, before anything changes (the header).
       beforeMutate: async (tx) => {
+        await opts.beforeAppliedCheck?.(tx);
         const already = await appliedEdit(tx, i.orgId, i.documentId, i.actionId);
         if (already) throw new AlreadyApplied(already);
         await opts.beforeWrite?.(tx);
