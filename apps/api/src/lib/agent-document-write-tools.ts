@@ -54,6 +54,9 @@ import { isDestructiveAction, type TrustLevel } from './agent-approval.js';
 import { getActiveAgentToolPolicy } from './agent-tool-policy.js';
 import { logAuditEvent } from './audit.js';
 import { db } from './db.js';
+import {
+  documentsVisibleToAudience, sharedAudience, SHARED_CONVERSATION_READ_UNAVAILABLE, SHARED_CONVERSATION_REFUSAL, type DeftyAudience,
+} from './defty-audience.js';
 import { createDocumentInputForStorage, editDocumentInputForStorage, storableRef } from './document-audience.js';
 import { documentRoleFor } from './document-access.js';
 import { applyOpsToJson, type DocumentEditOp } from './document-edit.js';
@@ -443,6 +446,12 @@ export async function runDocumentEditCall(i: {
   executeDirect: typeof ExecuteActionDirectFn; executeExisting: typeof ExecuteActionFn;
   /** The request's own signal (agent-reply's timeout, or its job's lost lease): once it fires, nothing is written (consult O-F2). */
   abortSignal?: AbortSignal;
+  /**
+   * The conversation's readers, worked out once for the turn
+   * (defty-audience.ts). In a shared conversation the edit runs only on a
+   * document every reader can open (#629 merge, M-R4).
+   */
+  audience?: DeftyAudience | null;
 }): Promise<DocumentEditOutcome> {
   // Fix round 2: this path edits for an asker only as Defty. An agent employee
   // edits documents through its own MCP connection, with its own access (M8):
@@ -455,6 +464,21 @@ export async function runDocumentEditCall(i: {
     return { reply: refused.reply, failed: true, executed: { actionId: null, success: false } };
   }
   if (i.abortSignal?.aborted) return cancelledEdit();
+  // #629 merge (M-R4): an edit's preview and reply give the model the
+  // document's text, and everyone in a shared conversation reads the model's
+  // answer. So there it runs only on a document every reader can open;
+  // otherwise it is refused before anything is claimed, decided, written or
+  // suggested, and no action row is kept. A 1:1 DM with Defty isn't shared.
+  if (sharedAudience(i.audience)) {
+    const documentId = isRecord(i.input) ? storableRef(i.input.document_id) : null;
+    const everyoneOpens = documentId ? await documentsVisibleToAudience(i.audience, [documentId]) : new Set<string>();
+    if (!documentId || !everyoneOpens.has(documentId)) {
+      return {
+        reply: { error: SHARED_CONVERSATION_REFUSAL, code: SHARED_CONVERSATION_READ_UNAVAILABLE },
+        failed: true, executed: { actionId: null, success: false },
+      };
+    }
+  }
   const key = documentEditRequestKey(i.orgId, i.sourceMessageId, i.input);
   if (!key) return decideAndRunEdit(i, null, null);
   return decideAndRunEdit(i, key, await claimEditRequest(i, key));

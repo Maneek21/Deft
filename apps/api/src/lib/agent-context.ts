@@ -75,6 +75,11 @@ import { resolveNativeWikiReader, readNativeWiki, searchNativeWiki } from './nat
 import { liveHumanCalendarEventCondition, liveEmployeeCalendarEventCondition } from './calendar-event-visibility.js';
 import { deftyMessageCitation } from './defty-message-source.js';
 import { documentTextParamsForViewer } from './document-draft-params.js';
+import {
+  AUDIENCE_HELD_READS, DOCUMENT_HELD_READS, SHARED_CONVERSATION_READ_UNAVAILABLE, SHARED_CONVERSATION_REFUSAL, SHARED_CONVERSATION_TOOLS,
+  answersAsDefty, deftyConversationAudience, projectVisibleToAudienceSql, roomReadableByAudience, roomReadableByAudienceSql,
+  sharedAudience, taskVisibleToAudienceSql, type DeftyAudience,
+} from './defty-audience.js';
 
 // Workspace-wide views of people and of the agent roster: a guest sees only
 // the people who share a space with them, so Defty does not run these for one.
@@ -117,6 +122,14 @@ export async function buildModuleReadActor(
   });
 }
 
+/**
+ * Runs one of Defty's (or an employee's) tools. For Defty in a conversation
+ * other people can read, the read is held to every reader (defty-audience.ts):
+ * a tool outside SHARED_CONVERSATION_TOOLS is refused, and a held read
+ * returns only what every reader can see, with `withheld` set when that left
+ * something out. `audience` is the turn's readers, worked out once by the
+ * caller; without it they are worked out here.
+ */
 export async function executeToolCall(
   toolName: string,
   params: Record<string, any>,
@@ -126,13 +139,73 @@ export async function executeToolCall(
   agentEmployeeId?: string,
   /** Set only by the plan executor for a plan's own create_plan step (DFX3). */
   planOrigin?: { sourceMessageId?: string; createdVia?: 'api' },
-  // `withheld`: what a document tool left out of `result` in a shared
-  // conversation (lib/document-audience.ts), for the asker's private notice;
-  // `shown`: what `result` shows of documents and drives, re-checked when the
-  // reply is written.
-): Promise<{ result: any; citations: Citation[]; withheld?: WithheldRef[]; shown?: DocumentRef[] }> {
+  audience?: DeftyAudience | null,
+  // `withheld`: a check held to the readers left something out, so the reply
+  // ends with LEFT_OUT_LINE (#629). `withheldDocuments`: what a document tool
+  // left out of `result` in a shared conversation (lib/document-audience.ts),
+  // for the asker's private notice; `shown`: what `result` shows of documents
+  // and drives, re-checked when the reply is written.
+): Promise<ToolCallResponse & { withheld?: boolean }> {
+  const turnAudience = conversationId && await answersAsDefty(orgId, agentEmployeeId)
+    ? (audience && audience.orgId === orgId && audience.conversationId === conversationId && audience.askerId === _userId
+      ? audience
+      : await deftyConversationAudience(orgId, conversationId, _userId))
+    : null;
+  const held = sharedAudience(turnAudience);
+  if (!held) return executeToolCallFor(toolName, params, orgId, _userId, conversationId, agentEmployeeId, planOrigin, null, turnAudience);
+  if (!SHARED_CONVERSATION_TOOLS.has(toolName)) {
+    return { result: { error: SHARED_CONVERSATION_REFUSAL, code: SHARED_CONVERSATION_READ_UNAVAILABLE }, citations: [] };
+  }
+  const response = await executeToolCallFor(toolName, params, orgId, _userId, conversationId, agentEmployeeId, planOrigin, held, held);
+  // A document read is held by the documents rule (lib/document-audience.ts:
+  // shown only when every reader can open the document), which reports what
+  // it held back. That is the signal: the asker's own read is not run again.
+  if (DOCUMENT_HELD_READS.has(toolName)) return response.withheldDocuments?.length ? { ...response, withheld: true } : response;
+  if (!AUDIENCE_HELD_READS.has(toolName)) return response;
+  // Did the readers' check leave anything out? The asker's own read is run
+  // only to compare: its result never leaves this function.
+  let withheld = false;
+  try {
+    const asker = await executeToolCallFor(toolName, params, orgId, _userId, conversationId, agentEmployeeId, planOrigin, null, turnAudience);
+    withheld = JSON.stringify(asker.result) !== JSON.stringify(response.result);
+  } catch {
+    withheld = false;
+  }
+  return withheld ? { ...response, withheld: true } : response;
+}
+
+type ToolCallResponse = { result: any; citations: Citation[]; withheldDocuments?: WithheldRef[]; shown?: DocumentRef[] };
+
+async function executeToolCallFor(
+  toolName: string,
+  params: Record<string, any>,
+  orgId: string,
+  _userId: string,
+  conversationId: string | undefined,
+  agentEmployeeId: string | undefined,
+  planOrigin: { sourceMessageId?: string; createdVia?: 'api' } | undefined,
+  /** The readers of a shared conversation, or null: every read below is held to them. */
+  audience: DeftyAudience | null,
+  /**
+   * The readers the document tools hold their results to (#629 merge, M-R1:
+   * the same readers as every other read). The turn's audience for Defty,
+   * shared or not; null for a run that isn't Defty's, whose document results
+   * are still held, to the readers worked out by deftyConversationAudience.
+   */
+  documentAudience: DeftyAudience | null,
+): Promise<ToolCallResponse> {
   const policyError = await agentToolPolicyError(orgId, agentEmployeeId, toolName);
   if (policyError) return { result: { error: policyError }, citations: [] };
+
+  // A document tool's response, held to the conversation's readers before the
+  // model sees it (lib/document-audience.ts): what not every reader can open
+  // comes back as `{ id, withheld: true }` and is listed in `withheldDocuments`.
+  const holdDocuments = async (response: { result: any; citations: Citation[] }): Promise<ToolCallResponse> => {
+    const { withheld, ...held } = await holdDocumentToolResponse({
+      orgId, askerId: _userId, conversationId, toolName, response, audience: documentAudience,
+    });
+    return { ...held, withheldDocuments: withheld };
+  };
 
   const {AGENT_TOOLS,CALENDAR_READ_TOOLS}=await import('./agent-tools.js');
   if (!AGENT_TOOLS.some(tool=>tool.name===toolName) && !CALENDAR_READ_TOOLS.some(tool=>tool.name===toolName)) {
@@ -204,10 +277,13 @@ export async function executeToolCall(
     return employeeProjectAccessPromise;
   };
 
+  // The one task-read gate: every task row, title and count Defty reads here
+  // passes it, held to the readers in a shared conversation.
   const taskReadConditions = async (): Promise<any[]> => {
     const conditions: any[] = [
       eq(projects.is_deleted, false),
       visibleTaskCondition(_userId),
+      ...(audience ? [taskVisibleToAudienceSql(audience)] : []),
     ];
     const access = await employeeProjectAccess();
     if (!access) return conditions;
@@ -217,6 +293,13 @@ export async function executeToolCall(
   };
 
   const projectReadConditions = async (): Promise<any[]> => {
+    if (audience) {
+      const held = projectVisibleToAudienceSql(audience);
+      const access = await employeeProjectAccess();
+      if (!access || (access.resolved && access.unrestricted)) return [held];
+      if (!access.resolved) return [sql`false`];
+      return [held, inArray(projects.id, access.projectIds)];
+    }
     const access = await employeeProjectAccess();
     if (!access || (access.resolved && access.unrestricted)) return [];
     if (!access.resolved) return [sql`false`];
@@ -392,6 +475,8 @@ export async function executeToolCall(
           publicSpaceVisibleSql(spaces.type, spaces.org_id, _userId),
           sql`${spaceMembers.id} IS NOT NULL`,
         ),
+        // In a shared conversation, only rooms every reader can read.
+        ...(audience ? [roomReadableByAudienceSql(audience, messages.space_id, sql`${orgId}`)] : []),
       ];
 
       // Resolve only readable rooms, preferring exact names; never select an arbitrary partial match.
@@ -400,6 +485,7 @@ export async function executeToolCall(
           .leftJoin(spaceMembers, and(eq(spaceMembers.space_id, spaces.id), eq(spaceMembers.user_id, _userId)))
           .where(and(eq(spaces.org_id, orgId), eq(spaces.is_archived, false),
             or(publicSpaceVisibleSql(spaces.type, spaces.org_id, _userId), sql`${spaceMembers.id} IS NOT NULL`),
+            ...(audience ? [roomReadableByAudienceSql(audience, spaces.id, spaces.org_id)] : []),
             params.space_id ? eq(spaces.id, String(params.space_id)) : ilike(spaces.name, `%${escapeSearchLike(String(params.space_name))}%`)))
           .orderBy(desc(sql`lower(${spaces.name}) = ${String(params.space_name).toLowerCase()}`), spaces.name, spaces.id).limit(51);
         const exact = rows.filter(r => r.name.toLowerCase() === String(params.space_name).toLowerCase());
@@ -410,7 +496,8 @@ export async function executeToolCall(
       }
       if (params.author_name) {
         const author = await resolveAssigneeWithMatches(String(params.author_name), orgId, { visibleTo: _userId });
-        if (!author.ok) return { result: { error: 'Message author is missing or ambiguous.', code: author.ambiguous ? 'MEMBER_AMBIGUOUS' : 'MEMBER_NOT_FOUND', matches: author.matches.slice(0, 20) }, citations: [] };
+        // People the asker can see are not always people every reader can: a shared conversation lists none.
+        if (!author.ok) return { result: { error: 'Message author is missing or ambiguous.', code: author.ambiguous ? 'MEMBER_AMBIGUOUS' : 'MEMBER_NOT_FOUND', ...(audience ? {} : { matches: author.matches.slice(0, 20) }) }, citations: [] };
         conditions.push(eq(messages.user_id, author.value.id));
       }
 
@@ -523,7 +610,7 @@ export async function executeToolCall(
       }
       if (params.assignee_name) {
         const resolved = await resolveAssigneeWithMatches(String(params.assignee_name), orgId, { visibleTo: _userId });
-        if (!resolved.ok) return { result: { error: 'Assignee is missing or ambiguous.', code: resolved.ambiguous ? 'MEMBER_AMBIGUOUS' : 'MEMBER_NOT_FOUND', matches: resolved.matches.slice(0, 20) }, citations: [] };
+        if (!resolved.ok) return { result: { error: 'Assignee is missing or ambiguous.', code: resolved.ambiguous ? 'MEMBER_AMBIGUOUS' : 'MEMBER_NOT_FOUND', ...(audience ? {} : { matches: resolved.matches.slice(0, 20) }) }, citations: [] };
         conditions.push(eq(tasks.assignee_id, resolved.value.id));
       }
       if (params.project_name) {
@@ -2186,7 +2273,7 @@ export async function executeToolCall(
 
     case 'wiki_search': {
       const reader = await resolveNativeWikiReader({ orgId, userId: _userId,
-        agentEmployeeId, conversationId });
+        agentEmployeeId, conversationId, audience });
       const pages = reader ? await searchNativeWiki(reader, params) : [];
       const citations: Citation[] = pages.map((p) => ({
         type: 'wiki',
@@ -2199,7 +2286,7 @@ export async function executeToolCall(
     case 'wiki_read': {
       const { slug } = params;
       const reader = await resolveNativeWikiReader({ orgId, userId: _userId,
-        agentEmployeeId, conversationId });
+        agentEmployeeId, conversationId, audience });
       const read = reader && typeof slug === 'string' ? await readNativeWiki(reader, slug) : null;
       if (!read) {
         return { result: { error: `Wiki page "${slug}" not found` }, citations: [] };
@@ -2218,7 +2305,8 @@ export async function executeToolCall(
           updated_at: read.page.updated_at,
           linked_pages: read.linked_pages,
           backlinks: read.backlinks,
-          citations: read.citations,
+          // A page's sources are checked for the asker only: a shared conversation gets none.
+          citations: audience ? [] : read.citations,
         },
         citations: [{ type: 'wiki', id: read.page.id, title: read.page.title, url: `/knowledge?slug=${encodeURIComponent(read.page.slug)}` }],
       };
@@ -2572,12 +2660,18 @@ export async function executeToolCall(
         return { result: { error: resolvedRoom.error, code: resolvedRoom.code }, citations: [] };
       }
       const room = resolvedRoom.room;
+      // #629: in a shared conversation, a room not every reader can read is
+      // not named (the "no canvas" answer below names it). The canvas itself
+      // is a document, held by the documents rule like the others.
+      if (audience && !(await roomReadableByAudience(audience, room.id))) {
+        return { result: { error: 'Readable room not found.', code: 'SPACE_NOT_FOUND' }, citations: [] };
+      }
       const canvas = await readCanvasDocument(orgId, _userId, room.id);
       if (!canvas) return { result: { space: room.name, canvas: null, exists: false }, citations: [] };
-      return holdDocumentToolResponse({ orgId, askerId: _userId, conversationId, toolName, response: {
+      return holdDocuments({
         result: { space: room.name, canvas, exists: true },
         citations: [{ type: 'document', id: canvas.id, title: `${room.name} canvas`.slice(0, 80), url: canvas.url }],
-      } });
+      });
     }
 
     case 'search_notes': {
@@ -2588,10 +2682,10 @@ export async function executeToolCall(
       const scope = ['mine', 'org', 'all'].includes(params.scope) ? params.scope : 'all';
       const limit = Math.min(Math.max(Number(params.limit) || 10, 1), 50);
       const rows = await searchNoteDocuments({ orgId, userId: _userId, query: query.slice(0, 200), scope, limit });
-      return holdDocumentToolResponse({ orgId, askerId: _userId, conversationId, toolName, response: {
+      return holdDocuments({
         result: { notes: rows, count: rows.length },
         citations: rows.map((row) => ({ type: 'document', id: row.id, title: (row.title || 'Untitled').slice(0, 80), url: row.url })),
-      } });
+      });
     }
 
     case 'read_note': {
@@ -2601,11 +2695,11 @@ export async function executeToolCall(
       if (!noteId) return { result: { error: 'note_id is required', code: 'NOTE_REQUIRED' }, citations: [] };
       const row = await readNoteDocument(orgId, _userId, noteId);
       if (!row) return { result: { error: 'Note not found or not visible to caller', code: 'NOTE_NOT_FOUND' }, citations: [] };
-      return holdDocumentToolResponse({ orgId, askerId: _userId, conversationId, toolName, response: {
+      return holdDocuments({
         result: { id: row.id, document_id: row.id, title: row.title, content: row.content, content_format: row.content_format,
           updated_at: row.updated_at, url: row.url },
         citations: [{ type: 'document', id: row.id, title: (row.title || 'Untitled').slice(0, 80), url: row.url }],
-      } });
+      });
     }
 
     // Documents (M3): read with the asker's access (lib/agent-document-tools.ts),
@@ -2613,8 +2707,7 @@ export async function executeToolCall(
     case 'search_documents':
     case 'read_document':
     case 'list_drive':
-      return holdDocumentToolResponse({ orgId, askerId: _userId, conversationId, toolName,
-        response: await runDocumentReadTool(toolName, params, orgId, _userId) });
+      return holdDocuments(await runDocumentReadTool(toolName, params, orgId, _userId));
 
     default:
       return { result: { error: `Unknown tool: ${toolName}` }, citations: [] };

@@ -10,15 +10,78 @@ env vars. Patch versions (`0.X.Y`) are non-breaking fixes only.
 
 ## [Unreleased]
 
+### Webhooks: a new webhook accepts only signed requests
+
+- **A webhook created from this release on accepts only requests signed with its HMAC
+  key** (`x-deft-webhook-signature: sha256=<hex>`). Creating one now returns the
+  `hmac_key` and no raw `secret`, and the Webhooks page shows the HMAC key instead of a
+  secret. Until now a new webhook also accepted its raw secret sent unsigned in
+  `x-deft-webhook-secret` or `Authorization: Bearer <secret>`, as the docs said it
+  shouldn't.
+- **Webhooks created before this release work exactly as before,** including their raw
+  secret in either header (still logged as deprecated) and their HMAC key if they have
+  one.
+
+### Calendar and MCP errors
+
+- **An event that got a meeting-prep brief can be cancelled.** Deleting it from the
+  calendar (`DELETE /api/events/:id`) or with the MCP tool `calendar_event_cancel` now
+  removes the event and its briefs. Until now it answered a server error (REST 500), and
+  the MCP tool showed the failed database query.
+- **No database error text reaches an MCP client.** A tool that hits a database error,
+  whether it fails or reports the error itself (for example `task_query` or
+  `module_record_search`), now answers "The action could not be completed because of a server error." with a
+  reference id, which is also logged on the server, instead of the SQL and its values.
+- **A guest's MCP `search` leaves apps out.** With the `read:modules` scope, part of the
+  default "Read and answer" preset, a guest's search used to fail with "Guests cannot
+  access workspace apps"; it now returns the guest's other results, as it does without
+  that scope.
+
+### Defty answers to everyone who can read the conversation
+
+- In a room, a thread, a group DM or a DM between two people, Defty now uses only the
+  records every reader of that conversation can see: its members and guests and, for a
+  public room, everyone in the workspace who can open it. An agent counts while its
+  employee is active, with that employee's project limits, and it reads every public
+  room, so an agent limited to some projects narrows Defty's answers there; a paused
+  agent doesn't count. It used to answer with the asker's access, so a
+  reply in a public room could name a restricted task that the other people there get
+  "not found" on. Tasks and their counts, projects, messages, notes, canvases and wiki
+  pages are checked this way. So are the tasks named in the room's messages, Defty's
+  earlier replies there, and the drafts it shows for approval.
+- When Defty leaves something out because not everyone there can see it, its reply ends
+  with "Some items were left out because not everyone here can see them."
+- In those conversations, lookups that aren't checked this way (team and people reports,
+  calendars, GitHub, memory, decisions and knowledge, wiki update suggestions, Modules,
+  Apps and connected tools) aren't run. Defty says to ask it in a direct message instead.
+- A 1:1 DM with Defty works exactly as before.
+
+### An agent caught in a loop is stopped
+
+- The loop guard for agent employees now trips. When an agent's last five task creations
+  or chat posts repeat the same title or text, it's marked unhealthy and gets no more
+  heartbeat work until an owner or admin clears it. The guard used to look at the
+  heartbeat's own work item first, so it never fired, and it didn't count messages sent
+  with `send_message`.
+
+## [0.3.0-preview.157] — 2026-11-27 (prerelease)
+
+Changes since `v0.3.0-preview.156`: #624, #625, #626 and #627 (#624 changes only tests).
+Release scope `core` (no Hermes compatibility claim). Cut from master at `763fbccc`. No
+database migration: `packages/db` is unchanged since 156, and `DEFT_SCHEMA_HEAD` stays
+`0.3.0-preview.154`.
+
 ### The welcome "Say hello in #general" is posted
 
 - The last step of the welcome tour, **Say hello in #general**, now posts your hello to
-  #general. **Post and finish** used to send it to an address that doesn't exist, so the
-  hello was lost without a word. If the hello can't be posted, the step now says "Your
-  hello wasn't posted. Try again, or skip and say hello in #general later." and stays
-  open, so you can try again or skip; trying again can't post the hello twice. The hello
-  goes only to #general: with no #general, the step says so instead of posting it to
-  another space you're in.
+  the workspace's default space (#general, unless it was renamed) or, if you see no
+  default space, to a space named general. **Post and finish** used to send it to an
+  address that doesn't exist, so the hello was lost without a word. If the hello can't be
+  posted, the step now says "Your hello wasn't posted. Try again, or skip and say hello in
+  #general later." and stays open, so you can try again or skip; trying again can't post
+  the hello twice. With neither space, the step says "There's no #general to post in.
+  Skip, and say hello in a space later." instead of posting the hello to another space
+  you're in.
 
 ### Sharing a note with a person works
 

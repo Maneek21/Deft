@@ -104,6 +104,7 @@ import { manageAgent } from '../agent-management.js';
 import { emailFor, peopleViewer, personVisibleSql, withoutHiddenEmails } from '../people-visibility.js';
 import { leadChangeWriteCondition, projectLeadChangeRefusal } from '../project-lead.js';
 import { RUNTIME_WORKFLOW_NAMES, RUNTIME_WORKFLOW_SCOPES, isRuntimeWorkflowTool, runtimeWorkflowHasScopes, humanRuntimeWorkflowTool } from '../app-runtime-workflow-tools.js';
+import { deleteOwnNativeEvent } from '../native-event-delete.js';
 
 export type HumanToolContext = {
   org_id: string;
@@ -1465,7 +1466,9 @@ export async function humanSearch(args: { query?: string; limit?: number }, ctx:
   const limit = Math.min(Math.max(1, args.limit ?? 10), 20);
   const results: Array<Record<string, unknown>> = [];
 
-  if (hasScope(ctx, 'read:modules')) {
+  // Guests can't reach apps: their search leaves app records out, as it does
+  // without read:modules, instead of failing (docs: people-teams, Guests).
+  if (hasScope(ctx, 'read:modules') && ctx.role !== 'guest') {
     const actor = humanModuleActor({
       orgId: ctx.org_id,
       userId: ctx.user_id,
@@ -3578,7 +3581,8 @@ export async function humanCalendarEventCancel(args: Record<string, unknown>, ct
   if (scopeError) return scopeError;
   if (typeof args.event_id !== 'string') return errorResult('event_id is required');
   return withIdempotency('calendar_event_cancel', args, ctx, async () => {
-    const [deleted] = await db.delete(events).where(and(eq(events.id, args.event_id as string), eq(events.org_id, ctx.org_id), eq(events.user_id, ctx.user_id), eq(events.source, 'native'))).returning({ id: events.id, title: events.title });
+    // Its meeting-prep briefs go with it (lib/native-event-delete.ts).
+    const deleted = await deleteOwnNativeEvent(ctx.org_id, ctx.user_id, args.event_id as string);
     return deleted ? textResult({ cancelled: true, event: deleted }) : errorResult('Native event not found or not cancellable');
   });
 }

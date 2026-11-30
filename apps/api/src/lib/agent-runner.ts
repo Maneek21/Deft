@@ -21,6 +21,7 @@ import { retrieveContext } from './retrieve-context.js';
 import { AGENT_TOOLS, ACTION_TOOLS, CALENDAR_READ_TOOLS } from './agent-tools.js';
 import { executeToolCall } from './agent-context.js';
 import { createPlanInputForStorage } from './agent-plans.js';
+import { answersAsDefty, deftyConversationAudience, sharedAudience, wikiPagesVisibleToAudience, type DeftyAudience } from './defty-audience.js';
 import { isReadOnlyAgentRequest } from './agent-request-policy.js';
 import { agentToolFailure } from './agent-tool-result.js';
 import { hasUnverifiedNativeLinks, hasUnresolvedRecipient, requiresWorkspaceEvidence, hasUnverifiedApprovalRoles, containsLinkConstruct, decodedJsonText, decodeHtmlEntities, mentionsApproval, requiresRuntimeActionEvidence, hasRuntimeActionEvidence } from './agent-source-grounding.js';
@@ -217,6 +218,7 @@ export async function prepareAgentCurrentTurnMessages(params: {
   untrustedContextSections: string[];
   prefetchModuleDiscovery?: boolean;
   executeTool?: AgentToolExecutor;
+  audience?: DeftyAudience | null;
 }): Promise<Anthropic.MessageParam[]> {
   const sections = [...params.untrustedContextSections];
   const moduleListAllowed = params.prefetchModuleDiscovery !== false
@@ -231,6 +233,8 @@ export async function prepareAgentCurrentTurnMessages(params: {
         params.userId,
         params.conversationId,
         params.agentEmployeeId,
+        undefined,
+        params.audience,
       );
       catalog = compactModuleDiscovery(response.result);
     } catch {
@@ -328,6 +332,11 @@ export async function runAgentQuery(params: {
   /** Abort signal for worker-level cancellation/timeouts. */
   abortSignal?: AbortSignal;
   /**
+   * The readers of `conversationId`, worked out once for the turn
+   * (defty-audience.ts). Worked out here when not given.
+   */
+  audience?: DeftyAudience | null;
+  /**
    * Surface context — what kind of space the agent is replying in. Drives
    * tone (DM = 1:1 conversation, channel = many viewers) and is appended
    * to the system prompt. Optional; agent works without it.
@@ -370,6 +379,8 @@ export async function runAgentQuery(params: {
   providerFailed?: boolean;
   pendingActions: any[];
   executedActions: any[];
+  /** True when a read was held to the conversation's readers and left something out. */
+  withheld?: boolean;
   // Phase 2 — last assistant API response, exposed so agent-reply can
   // populate metadata.agent_blocks / model / tokens_* on the inserted
   // message (parity with agent-stream-loop).
@@ -395,6 +406,16 @@ export async function runAgentQuery(params: {
   }
 
   const noTools = params.toolPolicy === 'none';
+  // Defty answers to everyone who can read the conversation: worked out once
+  // for the turn and handed to every read (defty-audience.ts).
+  const audience: DeftyAudience | null = params.conversationId && await answersAsDefty(orgId, agentEmployeeId)
+    ? (params.audience && params.audience.conversationId === params.conversationId && params.audience.askerId === userId
+      && params.audience.orgId === orgId
+      ? params.audience
+      : await deftyConversationAudience(orgId, params.conversationId, userId))
+    : null;
+  const heldAudience = sharedAudience(audience);
+  let withheld = false;
 
   // Build dynamic tool list (read-only tools only — no write actions in chat mentions)
   let tools: Anthropic.Tool[] = noTools ? [] : [...AGENT_TOOLS, ...CALENDAR_READ_TOOLS];
@@ -464,6 +485,9 @@ export async function runAgentQuery(params: {
     ? buildNoToolsSystemPrompt({ orgName, spaceType: params.spaceContext?.type, followed: params.followed })
     : buildDeftySystemPrompt({ orgName, spaceType: params.spaceContext?.type, followed: params.followed }) + connectionInfo;
   systemPrompt += `\nCurrent time: ${nowIso}. User/workspace timezone: ${workspaceTimezone}. Resolve relative dates and times in this timezone unless the user explicitly supplies another one.`;
+  if (heldAudience) {
+    systemPrompt += '\nOther people can read this conversation. Your tools here return only records everyone in it can see. Use only what they return, never records you know of from elsewhere. If a tool says to ask in a direct message, tell the person to ask you in a direct message for that.';
+  }
 
   // A no-tools run keeps the platform policy without its tool-call bullet.
   const platformPolicy = noTools ? NO_TOOLS_DEFT_PLATFORM_POLICY : IMMUTABLE_DEFT_PLATFORM_POLICY;
@@ -493,9 +517,10 @@ export async function runAgentQuery(params: {
           'please', 'about', 'with', 'that', 'this', 'decision',
         ]).has(term))
         .slice(0, 8);
-      const exactWikiRows = terms.length > 0
+      const askerExactWikiRows = terms.length > 0
         ? await db
             .select({
+              id: wikiPages.id,
               title: wikiPages.title,
               slug: wikiPages.slug,
               type: wikiPages.type,
@@ -523,7 +548,7 @@ export async function runAgentQuery(params: {
             .orderBy(desc(wikiPages.updated_at))
             .limit(2)
         : [];
-      const allRelevantPages = await retrieveContext({
+      const retrievedPages = await retrieveContext({
         query: searchQuery,
         org_id: orgId,
         user_id: userId,
@@ -532,6 +557,16 @@ export async function runAgentQuery(params: {
         types: ['wiki'],
         limit: 3,
       });
+      // In a shared conversation, only pages every reader can see; leaving
+      // one out ends the reply with the left-out line.
+      const pagesEveryoneSees = heldAudience
+        ? await wikiPagesVisibleToAudience(heldAudience, [...askerExactWikiRows.map((page) => page.id), ...retrievedPages.map((page) => page.source_id)])
+        : null;
+      const exactWikiRows = pagesEveryoneSees ? askerExactWikiRows.filter((page) => pagesEveryoneSees.has(page.id)) : askerExactWikiRows;
+      const allRelevantPages = pagesEveryoneSees
+        ? retrievedPages.filter((page) => pagesEveryoneSees.has(page.source_id))
+        : retrievedPages;
+      if (exactWikiRows.length < askerExactWikiRows.length || allRelevantPages.length < retrievedPages.length) withheld = true;
 
       if (exactWikiRows.length > 0) {
         const exactWikiContext = exactWikiRows.map((p) => {
@@ -607,7 +642,9 @@ export async function runAgentQuery(params: {
     conversationId: params.conversationId,
     agentEmployeeId,
     untrustedContextSections,
-    prefetchModuleDiscovery: !systemPromptOverride && !noTools,
+    // Module discovery is not offered in a shared conversation (defty-audience.ts).
+    prefetchModuleDiscovery: !systemPromptOverride && !noTools && !heldAudience,
+    audience,
   });
 
   let allCitations: any[] = [];
@@ -627,7 +664,10 @@ export async function runAgentQuery(params: {
         userId,
         params.conversationId,
         agentEmployeeId,
+        undefined,
+        audience,
       );
+      if (read.withheld) withheld = true;
       return { result: read.result, sources: read.citations };
     },
   });
@@ -862,6 +902,10 @@ export async function runAgentQuery(params: {
             executeDirect: executeActionDirect, executeExisting: executeAction,
             // Consult O-F2: a request that has ended (agent-reply's timeout, a lost job lease) writes nothing.
             abortSignal: params.abortSignal,
+            // #629 merge (M-R4): in a shared conversation an edit runs only on a
+            // document every reader can open, since its reply reaches the model
+            // and everyone reads the model's answer.
+            audience,
           });
           if (outcome.pending) {
             // persistAgentReplyWithActions stores { document_id, summary } and makes the
@@ -880,8 +924,12 @@ export async function runAgentQuery(params: {
           // M3: the reply names the document, so it is held to the room's audience.
           const held = await holdDocumentToolResponse({
             orgId, askerId: userId, conversationId: params.conversationId, toolName: DOCUMENT_EDIT_ACTION, response: { result: outcome.reply, citations: [] },
+            audience,
           });
-          if (held.withheld.length) withheldDocuments.push(...held.withheld);
+          if (held.withheld.length) {
+            withheldDocuments.push(...held.withheld);
+            withheld = true;
+          }
           for (const ref of held.shown) shownDocuments.set(`${ref.type}:${ref.id}`, ref);
           // Rule C4: the call is kept without its operations wherever the run keeps it.
           const stored = documentToolCallForStorage(DOCUMENT_EDIT_ACTION, tool.input, held.result);
@@ -931,8 +979,12 @@ export async function runAgentQuery(params: {
             // M3: the created document is held to the conversation's audience.
             const held = await holdDocumentToolResponse({
               orgId, askerId: userId, conversationId: params.conversationId, toolName: tool.name, response: { result, citations: [] },
+              audience,
             });
-            if (held.withheld.length) withheldDocuments.push(...held.withheld);
+            if (held.withheld.length) {
+              withheldDocuments.push(...held.withheld);
+              withheld = true;
+            }
             for (const ref of held.shown) shownDocuments.set(`${ref.type}:${ref.id}`, ref);
             modelResult = held.result;
           }
@@ -1009,15 +1061,18 @@ export async function runAgentQuery(params: {
             ? { ...(tool.input as Record<string, unknown>), query: 'blocked' }
             : tool.input as Record<string, unknown>, content, params.spaceContext, params.conversationId)
           : tool.input as any;
-        const { result: rawResult, citations, withheld, shown } = await executeToolCall(
+        const { result: rawResult, citations, withheld: readWithheld, withheldDocuments: readWithheldDocuments, shown } = await executeToolCall(
           readToolName,
           readInput,
           orgId,
           userId,
           params.conversationId,
           agentEmployeeId,
+          undefined,
+          audience,
         );
-        if (withheld?.length) withheldDocuments.push(...withheld);
+        if (readWithheld) withheld = true;
+        if (readWithheldDocuments?.length) withheldDocuments.push(...readWithheldDocuments);
         for (const ref of shown ?? []) shownDocuments.set(`${ref.type}:${ref.id}`, ref);
         const result = mode === 'chat_mention' ? formatDeftyChatReadResult(readToolName, rawResult) : rawResult;
         // M3 (rule C4): a document read is recorded as references only, wherever
@@ -1123,6 +1178,7 @@ export async function runAgentQuery(params: {
     ...(providerFailed ? { providerFailed: true } : {}),
     pendingActions,
     executedActions,
+    ...(withheld ? { withheld: true } : {}),
     model: reasonModel,
     tokensIn: totalTokensIn,
     tokensOut: totalTokensOut,
