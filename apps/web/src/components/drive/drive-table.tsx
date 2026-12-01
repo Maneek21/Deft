@@ -65,9 +65,6 @@ export function DriveTable({ title, nodes, names, canEdit, sort, onSort, query, 
     return out;
   }, [searching, sorted, query, toggled]);
   const focusKey = rows.some((r) => r.key === active) ? active : rows[0]?.key ?? null;
-  // Polish2 P4: a leaf row keeps an empty chevron slot only to line up with an expandable row's chevron; with none in the
-  // table, there is nothing to line up with and the slot goes. Nested rows keep their tree indent (paddingLeft).
-  const chevronSlot = !searching && rows.some((r) => r.node.children.length > 0);
 
   const rowElements = () => Array.from(grid.current?.querySelectorAll<HTMLElement>('[data-row]') ?? []);
   const openDocument = (id: string) => {
@@ -178,7 +175,9 @@ export function DriveTable({ title, nodes, names, canEdit, sort, onSort, query, 
                   >
                     <ChevronRight size={14} aria-hidden="true" className={open ? 'rotate-90 transition-transform' : 'transition-transform'} />
                   </button>
-                ) : chevronSlot ? (
+                ) : !searching && depth > 0 ? (
+                  // Polish2 P4, fix round 1 (review M2): only a nested row keeps the chevron's width, as part of its tree indent,
+                  // so it lines up under its parent's children. A root leaf has no empty slot, beside a folder or not.
                   <span aria-hidden="true" className="w-8 shrink-0 max-md:w-11" />
                 ) : null}
                 <span aria-hidden="true" data-row-icon="" className="flex w-5 shrink-0 items-center justify-center text-[15px]" style={{ color: 'var(--on-surface-variant)' }}>

@@ -755,9 +755,9 @@ test('Drive page (polish2 D5): at 390 px the drive name is whole, the access lin
 });
 
 // DOCS-UI polish2 P4 (visual review, ui-V1-1280-dark-all.png): every row's icon sat after an empty ~40 px slot. The slot
-// is where an expandable row's chevron goes, so leaf rows line up with it; with no expandable row in the table there is
-// nothing to line up with, and the slot goes. Nested rows keep their tree indent.
-test('Drive page (polish2 P4): with no expandable row the icons start at the row\'s edge; with one, leaves line up with its icon', async () => {
+// is where an expandable row's chevron goes. Fix round 1 (review M2): a root leaf never keeps it, even beside an
+// expandable folder; only nested rows are indented.
+test('Drive page (polish2 P4, r1 M2): root leaves start at the row\'s edge, with or without an expandable folder; only nested rows indent', async () => {
   const browser = await launch();
   try {
     const iconOffsets = (tab: any) => tab.evaluate(() => Array.from(document.querySelectorAll<HTMLElement>('[role="treegrid"] [data-row]'))
@@ -773,15 +773,21 @@ test('Drive page (polish2 P4): with no expandable row the icons start at the row
       for (const row of offsets) assert.ok(row.offset <= 8, `${width}: ${row.name}'s icon is ${row.offset} px in`);
       await tab.close();
     }
-    // The default tree: Specs (a folder, expanded) has a chevron; the top-level documents' icons line up with Specs'.
-    const { tab } = await open(browser, still('full'));
-    const offsets = await iconOffsets(tab);
-    const specs = offsets.find((row: { name: string }) => row.name === 'Specs')!;
-    const launch = offsets.find((row: { name: string }) => row.name === 'Launch spec')!;
-    const nested = offsets.find((row: { name: string }) => row.name === 'Retry policy')!;
-    assert.ok(Math.abs(specs.offset - launch.offset) <= 0.5, `aligned (${JSON.stringify(offsets)})`);
-    assert.ok(nested.offset > specs.offset, 'the nested row keeps its indent');
-    await tab.close();
+    // Fix round 1 (review M2): in the default tree, Specs (an expanded folder) has its chevron, but the root documents
+    // beside it keep no empty slot: their icons start at the row's edge. Only the nested row is indented.
+    for (const width of [1280, 390]) {
+      const { tab } = await open(browser, still('full'), { width, height: 844, touch: width === 390 });
+      const offsets = await iconOffsets(tab);
+      const specs = offsets.find((row: { name: string }) => row.name === 'Specs')!;
+      const nested = offsets.find((row: { name: string }) => row.name === 'Retry policy')!;
+      for (const name of ['Launch spec', 'Budget', 'Agenda']) {
+        const leaf = offsets.find((row: { name: string }) => row.name === name)!;
+        assert.ok(leaf.offset <= 8, `${width}: ${name} (a root leaf) has no empty slot (${JSON.stringify(offsets)})`);
+      }
+      assert.ok(specs.offset > 8, `${width}: the folder's icon follows its chevron`);
+      assert.ok(nested.offset > specs.offset, `${width}: the nested row keeps its indent`);
+      await tab.close();
+    }
   } finally {
     await browser.close();
   }
