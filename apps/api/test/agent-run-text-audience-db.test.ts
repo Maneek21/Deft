@@ -130,10 +130,12 @@ test('W2a4-A: activity text goes to the audience of each entry\'s source; others
     return await response.json() as Array<{ id: string; kind: string; status: string; error: string | null; detail: string | null }>;
   };
   const admin = await read(ids.admin);
+  // W2-FIX-005 (release 162): an admin outside the private room no longer
+  // reads the session turn's text (CANARY-TURN); other run diagnostics are unchanged here.
   assert.deepEqual(canaries(JSON.stringify(admin)), [
     'CANARY-CALL', 'CANARY-COOP-LOOSE', 'CANARY-COOP-TURN', 'CANARY-EVENT-DETAIL', 'CANARY-EVENT-ERROR',
-    'CANARY-LOOSE-DETAIL', 'CANARY-LOOSE-ERROR', 'CANARY-TURN',
-  ], 'owners/admins keep every diagnostic');
+    'CANARY-LOOSE-DETAIL', 'CANARY-LOOSE-ERROR',
+  ], 'owners/admins keep the run diagnostics outside session turn text');
   const insider = await read(ids.insider);
   assert.deepEqual(canaries(JSON.stringify(insider)), ['CANARY-EVENT-DETAIL', 'CANARY-EVENT-ERROR', 'CANARY-TURN'],
     'a reader of the source receives the text of entries from that source only');
