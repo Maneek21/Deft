@@ -16,12 +16,14 @@ import { decorateEmailKnowledgeCitations } from '../lib/email-knowledge-citation
 import {getAppIntegrationCaptureRuntime} from '../lib/app-integration-capture-service.js';
 import {resourceSyncWebAuthority} from '../lib/app-resource-sync-web-authority.js';
 
-/** Notify all org members about a wiki change (except the actor) */
-async function notifyWikiChange(orgId: string, actorId: string, title: string, body: string, slug: string) {
+/** Notify current wiki readers (except the actor), using the GET/list rule. */
+async function notifyWikiChange(orgId: string, actorId: string, title: string, body: string, slug: string, pageId: string) {
   try {
     const members = await db.select({ user_id: orgMembers.user_id })
       .from(orgMembers)
-      .where(and(eq(orgMembers.org_id, orgId), eq(orgMembers.is_active, true), ne(orgMembers.user_id, actorId)))
+      .innerJoin(wikiPages, and(eq(wikiPages.id, pageId), eq(wikiPages.org_id, orgId)))
+      .where(and(eq(orgMembers.org_id, orgId), eq(orgMembers.is_active, true), ne(orgMembers.user_id, actorId),
+        eq(wikiPages.is_deleted, false), visibleWikiPageCondition(orgMembers.user_id)))
       .limit(50);
 
     if (members.length > 0) {
@@ -33,6 +35,7 @@ async function notifyWikiChange(orgId: string, actorId: string, title: string, b
           title,
           body,
           link: `/knowledge?slug=${slug}`,
+          metadata: { wiki_page_id: pageId },
         }))
       );
     }
@@ -950,7 +953,7 @@ wikiRoutes.post('/', async (c) => {
       performed_by: user.id,
     });
 
-    notifyWikiChange(user.org_id, user.id, `New wiki page: ${title}`, `A new ${type} page was created`, slug);
+    await notifyWikiChange(user.org_id, user.id, `New wiki page: ${title}`, `A new ${type} page was created`, slug, page!.id);
 
     return c.json(page, 201);
   } catch (err) {
@@ -1061,7 +1064,7 @@ wikiRoutes.patch('/:slug', async (c) => {
       performed_by: user.id,
     });
 
-    notifyWikiChange(user.org_id, user.id, `Wiki updated: ${existing.title}`, `Fields changed: ${Object.keys(updates).join(', ')}`, slug);
+    await notifyWikiChange(user.org_id, user.id, `Wiki updated: ${existing.title}`, `Fields changed: ${Object.keys(updates).join(', ')}`, slug, existing.id);
 
     return c.json({ success: true, slug });
   } catch (err) {
