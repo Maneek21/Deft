@@ -5,6 +5,7 @@ import { visibleWikiPageCondition } from './wiki-visibility.js';
 import { publicSpaceVisibleSql } from './space-visibility.js';
 import { readableSpaceSql } from './space-membership.js';
 import { guestTaskScopeSql, memberProjectOrNamedTaskSql, taskAliasColumns, taskHiddenFromGuestSql } from './task-visibility.js';
+import { guestVisibleProjectSql, projectAliasColumns } from './project-visibility.js';
 import { fullWorkspaceViewSql } from './people-visibility-sql.js';
 
 // Watchers are subscriptions, not sufficient authority for new mention
@@ -145,7 +146,12 @@ export function noticeNamesGuestHiddenTaskSql(userId: string | SQL, metadata: SQ
             AND ref_task.number = ${refNumber}::int
       ) noticed
       JOIN tasks noticed_task ON noticed_task.id = noticed.task_id AND noticed_task.org_id = ${orgId}
+      JOIN projects noticed_project ON noticed_project.id = noticed_task.project_id
     WHERE ${memberProjectOrNamedTaskSql(userId, taskAliasColumns('noticed_task'))} IS NOT TRUE
+      -- The notice also names the task's project (its key): hidden once that
+      -- project is no longer connected to what the guest can see, for
+      -- example after their only task in it was deleted (project-visibility.ts).
+      OR ${guestVisibleProjectSql(userId, projectAliasColumns('noticed_project'))} IS NOT TRUE
     LIMIT 1), false))`;
 }
 

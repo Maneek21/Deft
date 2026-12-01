@@ -21,7 +21,7 @@ import { visibleWikiPageCondition } from '../wiki-visibility.js';
 import { visibleNoteCondition } from '../note-visibility.js';
 import { publicSpaceVisibleSql } from '../space-visibility.js';
 import { canSeePerson, emailFor, peopleViewer, visiblePersonIds, type PeopleViewer } from '../people-visibility.js';
-import { visibleProjectSql } from '../project-visibility.js';
+import { projectHiddenFromGuestSql, visibleProjectSql } from '../project-visibility.js';
 import { errorResult, textResult, type ToolContext, type ToolResult } from './types.js';
 import {
   loadEmployeeProjectAccess,
@@ -151,6 +151,10 @@ async function resourceCounts(
       inArray(teamResources.team_id, teamIds),
       projectScopeCondition,
       activeProjectCondition,
+      // A linked project a guest may not see is not counted (lib/project-visibility.ts).
+      access.user_id
+        ? or(ne(teamResources.resource_type, 'project'), sql`NOT ${projectHiddenFromGuestSql(access.user_id, teamResources.resource_id, sql`${access.org_id}`)}`)
+        : undefined,
     ))
     .groupBy(teamResources.team_id, teamResources.resource_type);
   for (const row of rows) {

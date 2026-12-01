@@ -11,7 +11,7 @@ import { readFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { visibleTaskCondition } from '../lib/task-visibility.js';
-import { visibleProjectSql } from '../lib/project-visibility.js';
+import { projectHiddenFromGuestSql, visibleProjectSql } from '../lib/project-visibility.js';
 import { unjoinedPublicSpaceReadableSql } from '../lib/space-membership.js';
 import { WorkspaceLimitError, isDiskFullError, limitResponse, reserveStorage, storageFullError, storageLimitApplies } from '../lib/workspace-limits.js';
 
@@ -123,7 +123,8 @@ export function accessibleClipSql(orgId: string, userId: string, access: SpaceAc
       AND ${visibleTaskCondition(userId)!})`;
   const project = sql`EXISTS (SELECT 1 FROM ${projects}
     WHERE ${projects.id} = ${clips.context_id} AND ${projects.org_id} = ${orgId}
-      AND ${projects.is_deleted} = false AND ${projects.is_archived} = false)`;
+      AND ${projects.is_deleted} = false AND ${projects.is_archived} = false
+      AND ${visibleProjectSql(userId)})`;
   return sql`(${clips.org_id} = ${orgId} AND ${clips.is_deleted} = false AND CASE
     WHEN ${clips.message_id} IS NOT NULL THEN ${message(clips.message_id)}
     WHEN ${clips.space_id} IS NOT NULL THEN ${space(clips.space_id)}
@@ -148,14 +149,18 @@ async function serializeClipForViewer(
   orgId: string,
   userId: string,
 ) {
-  if (clip.context_type !== 'task' || await canAccessTask(clip.context_id, orgId, userId)) {
-    return clip;
+  if (clip.context_type === 'task' && !(await canAccessTask(clip.context_id, orgId, userId))) {
+    // A clip can be visible through its destination space even when its linked
+    // task is restricted. Keep the playable clip visible without exposing the
+    // restricted task's direct identifier.
+    return { ...clip, context_id: null };
   }
-
-  // A clip can be visible through its destination space even when its linked
-  // task is restricted. Keep the playable clip visible without exposing the
-  // restricted task's direct identifier.
-  return { ...clip, context_id: null };
+  // Likewise a project a guest may not see (lib/project-visibility.ts).
+  if (clip.context_type === 'project' && clip.context_id) {
+    const [hidden] = (await db.execute(sql`SELECT ${projectHiddenFromGuestSql(userId, sql`${clip.context_id}`, sql`${orgId}`)} AS hidden`) as any).rows ?? [];
+    if (hidden?.hidden === true) return { ...clip, context_id: null };
+  }
+  return clip;
 }
 
 // POST /api/clips — upload a clip recording

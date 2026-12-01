@@ -9,7 +9,7 @@ import { emitToUser, emitOrgTaskEvent } from '../socket.js';
 import { enqueue, QUEUE_NAMES } from '../lib/queues.js';
 import { taskAliasColumns, visibleTaskCondition, visibleTaskSql } from '../lib/task-visibility.js';
 import { peopleViewer } from '../lib/people-visibility.js';
-import { visibleProjectSql } from '../lib/project-visibility.js';
+import { projectHiddenFromGuestSql, visibleProjectSql } from '../lib/project-visibility.js';
 import { leadChangeWriteCondition, projectLeadChangeRefusal } from '../lib/project-lead.js';
 import { withoutHiddenParent } from '../lib/task-parent-projection.js';
 import {
@@ -261,6 +261,8 @@ projectRoutes.get('/:id/velocity', async (c) => {
         AND ta.new_value = 'done'
         AND ta.created_at > NOW() - make_interval(weeks => ${weeks})
         AND ${visibleTaskSql(user.id, taskAliasColumns('t'))}
+        -- A project a guest may not see counts nothing, like a missing one (lib/project-visibility.ts).
+        AND NOT ${projectHiddenFromGuestSql(user.id, sql`t.project_id`, sql`t.org_id`)}
       GROUP BY date_trunc('week', ta.created_at)
       ORDER BY week_start
     `);

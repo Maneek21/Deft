@@ -636,6 +636,22 @@ export async function executeWorkspacePlanImport(params: {
     }
   }
 
+  // The importer's project access is checked again now, not only at
+  // preview: a guest (perhaps demoted since) creates no project and writes
+  // only into projects still connected to what they can see
+  // (project-visibility.ts). The refusal names only the importer's own
+  // reviewed rows.
+  if ((await peopleViewer(params.orgId, params.userId)).guest) {
+    const existingIds = input.projects.filter((project) => !project.create_project).map((project) => project.id);
+    const visibleIds = new Set(existingIds.length === 0 ? [] : (await db.select({ id: projects.id }).from(projects)
+      .where(and(eq(projects.org_id, params.orgId), inArray(projects.id, existingIds), visibleProjectSql(params.userId))))
+      .map((project) => project.id));
+    for (const project of input.projects) {
+      if (project.create_project) throw new Error(`Project '${project.name}' was not found. Guests can't create projects; ask a member`);
+      if (!visibleIds.has(project.id)) throw new Error(`Existing project '${project.name}' no longer matches the reviewed preview`);
+    }
+  }
+
   const allTasks = input.projects.flatMap((project) => project.tasks.map((task) => ({ project, task })));
   const allTaskIds = allTasks.map(({ task }) => task.id);
   const newProjects = input.projects.filter((project) => project.create_project);

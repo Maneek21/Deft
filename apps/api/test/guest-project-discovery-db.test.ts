@@ -27,6 +27,10 @@ import { searchRoutes } from '../src/routes/search.js';
 import { dashboardRoutes } from '../src/routes/dashboard.js';
 import { taskTemplateRoutes } from '../src/routes/task-templates.js';
 import { memberRoutes } from '../src/routes/members.js';
+import { teamRoutes } from '../src/routes/teams.js';
+import { clipRoutes } from '../src/routes/clips.js';
+import { notificationRoutes } from '../src/routes/notifications.js';
+import { inboxRoutes } from '../src/routes/inbox.js';
 import { executeToolCall } from '../src/lib/agent-context.js';
 import {
   humanListMyTasks,
@@ -78,6 +82,9 @@ const UNCONNECTED = [P.secret, P.secretEmpty, P.secretArchived, P.secretDeleted]
 const nameOf = (p: ProjectRow) => `${CONNECTED.includes(p as never) ? SEEN : SECRET} ${p.key}`;
 const guestTask = randomUUID(), hiddenTaskInTasked = randomUUID(), secretTask = randomUUID();
 const templateId = randomUUID();
+// The guest's only tie to secretEmpty: an assigned task, since deleted.
+const deletedGuestTask = randomUUID();
+const teamId = randomUUID(), clipId = randomUUID(), staleNotice = randomUUID(), liveNotice = randomUUID();
 
 before(async () => {
   await c.connect();
@@ -104,6 +111,25 @@ before(async () => {
   await insertTask(guestTask, P.tasked.id, 1, `gpd-${run} guest task`, guest);
   await insertTask(hiddenTaskInTasked, P.tasked.id, 2, `gpd-${run} hidden task`, member);
   await insertTask(secretTask, P.secret.id, 1, `gpd-${run} ${SECRET} task`, member);
+  await insertTask(deletedGuestTask, P.secretEmpty.id, 5, `gpd-${run} deleted guest task`, guest);
+  await c.query(`UPDATE tasks SET is_deleted = true, status = 'done' WHERE id = $1`, [deletedGuestTask]);
+  await c.query(`INSERT INTO task_activity (id, org_id, task_id, user_id, action, field, old_value, new_value)
+    VALUES (gen_random_uuid()::text, $1, $2, $3, 'status_changed', 'status', 'todo', 'done')`, [org, deletedGuestTask, member]);
+  // Notices to the guest: one about the deleted task (its project is no
+  // longer connected), one about their live task.
+  for (const [id, taskId, key] of [[staleNotice, deletedGuestTask, `${P.secretEmpty.prefix}-5`], [liveNotice, guestTask, `${P.tasked.prefix}-1`]]) {
+    await c.query(`INSERT INTO notifications (id, org_id, user_id, type, title, link, metadata)
+      VALUES ($1, $2, $3, 'task_assigned', $4, $5, $6)`, [id, org, guest, `Mo assigned you ${key}`, `/tasks?task=${key}`, JSON.stringify({ task_id: taskId })]);
+  }
+  // An org-visible team linking a connected and an unconnected project.
+  await c.query(`INSERT INTO teams (id, org_id, name, handle, visibility, created_by) VALUES ($1, $2, 'gpd team', $3, 'org', $4)`, [teamId, org, `gpd-${run}`, owner]);
+  for (const [p, label] of [[P.linked, nameOf(P.linked)], [P.secret, nameOf(P.secret)]] as const) {
+    await c.query(`INSERT INTO team_resources (id, org_id, team_id, resource_type, resource_id, label) VALUES (gen_random_uuid()::text, $1, $2, 'project', $3, $4)`,
+      [org, teamId, p.id, label]);
+  }
+  // A clip recorded with an unconnected project as its context, into the guest's room.
+  await c.query(`INSERT INTO clips (id, org_id, space_id, context_type, context_id, created_by, file_key, status)
+    VALUES ($1, $2, $3, 'project', $4, $5, $6, 'ready')`, [clipId, org, guestRoom, P.secret.id, member, `gpd/${clipId}.webm`]);
   await c.query(`INSERT INTO task_templates (id, org_id, name, slug, source, tasks, created_by)
     VALUES ($1, $2, 'gpd template', $3, 'org', $4, $5)`, [templateId, org, `gpd-${run}`, JSON.stringify([{ title: `gpd-${run} templated` }]), owner]);
 });
@@ -114,6 +140,11 @@ after(async () => {
   await c.query(`DELETE FROM notifications WHERE org_id = $1`, [org]).catch(() => {});
   await c.query(`DELETE FROM task_activity WHERE org_id = $1`, [org]).catch(() => {});
   await c.query(`DELETE FROM task_templates WHERE org_id = $1`, [org]).catch(() => {});
+  await c.query(`DELETE FROM clips WHERE org_id = $1`, [org]).catch(() => {});
+  await c.query(`DELETE FROM team_resources WHERE org_id = $1`, [org]).catch(() => {});
+  await c.query(`DELETE FROM team_members WHERE org_id = $1`, [org]).catch(() => {});
+  await c.query(`DELETE FROM teams WHERE org_id = $1`, [org]).catch(() => {});
+  await c.query(`DELETE FROM attention_items WHERE org_id = $1`, [org]).catch(() => {});
   await c.query(`DELETE FROM task_assignees WHERE task_id IN (SELECT id FROM tasks WHERE org_id = $1)`, [org]).catch(() => {});
   await c.query(`DELETE FROM task_watchers WHERE task_id IN (SELECT id FROM tasks WHERE org_id = $1)`, [org]).catch(() => {});
   await c.query(`DELETE FROM tasks WHERE org_id = $1`, [org]);
@@ -182,6 +213,10 @@ function app(viewer: string) {
   hono.route('/api/search', searchRoutes);
   hono.route('/api/dashboard', dashboardRoutes);
   hono.route('/api/members', memberRoutes);
+  hono.route('/api/teams', teamRoutes);
+  hono.route('/api/clips', clipRoutes);
+  hono.route('/api/notifications', notificationRoutes);
+  hono.route('/api/inbox', inboxRoutes);
   return hono;
 }
 
@@ -283,6 +318,47 @@ test('REST dashboard, search and member profile: no unconnected project for a gu
   await call(guest, `/api/search?q=${P.secret.prefix}`);
   await call(guest, `/api/members/${owner}`);
   await call(guest, `/api/members/${member}`);
+});
+
+test('REST velocity: an unconnected project counts nothing, like a missing one, even through a deleted task', async () => {
+  const unknown = await call(guest, `/api/projects/${randomUUID()}/velocity`);
+  const hidden = await call(guest, `/api/projects/${P.secretEmpty.id}/velocity`);
+  assert.equal(hidden.status, unknown.status);
+  assert.deepEqual(hidden.body, unknown.body);
+});
+
+test('REST teams: a linked project a guest may not see is neither listed nor counted; members unchanged', async () => {
+  const detail = await call(guest, `/api/teams/${teamId}`);
+  assert.equal(detail.status, 200, detail.text);
+  assert.ok(detail.text.includes(P.linked.id), 'the connected project is listed');
+  const projectCount = (summary: any) => summary?.resources_by_type?.project;
+  assert.equal(projectCount(detail.body.summary), 1);
+  const summary = await call(guest, `/api/teams/${teamId}/summary`);
+  assert.equal(projectCount(summary.body), 1);
+  await call(guest, `/api/teams/${teamId}/dashboard`);
+  const list = await call(guest, '/api/teams');
+  const row = (list.body?.teams ?? list.body ?? []).find?.((team: any) => team.id === teamId);
+  if (row) assert.equal(row.resource_count, 1);
+  const forMember = await call(member, `/api/teams/${teamId}`);
+  assert.ok(forMember.text.includes(P.secret.id), 'a member still sees both');
+  assert.equal(projectCount(forMember.body.summary), 2);
+});
+
+test('notices: a guest no longer sees a notice naming a task of a project that is no longer connected', async () => {
+  const listed = await call(guest, '/api/notifications');
+  assert.equal(listed.status, 200, listed.text);
+  assert.ok(!listed.text.includes(staleNotice), 'the stale notice is hidden');
+  assert.ok(listed.text.includes(liveNotice), 'the live notice still shows');
+  const inbox = await call(guest, '/api/inbox');
+  assert.ok(!inbox.text.includes(P.secretEmpty.prefix), 'the inbox does not name the hidden prefix');
+});
+
+test('clips: a clip in a room of the guest keeps playing but does not name an unconnected project', async () => {
+  const res = await call(guest, `/api/clips/${clipId}`);
+  assert.equal(res.status, 200, res.text);
+  assert.equal(res.body.context_id ?? null, null);
+  const forMember = await call(member, `/api/clips/${clipId}`);
+  assert.equal(forMember.body.context_id, P.secret.id);
 });
 
 // ── MCP ───────────────────────────────────────────────────────────────────
