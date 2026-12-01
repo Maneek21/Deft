@@ -1,6 +1,7 @@
 'use client';
 
 import {
+  Fragment,
   ReactNode,
   RefObject,
   useCallback,
@@ -13,6 +14,7 @@ import {
   type KeyboardEvent as ReactKeyboardEvent,
 } from 'react';
 import { createPortal } from 'react-dom';
+import { Check } from 'lucide-react';
 import { placeChatMenu } from '@/lib/chat-menu-placement';
 
 function useMounted() {
@@ -425,6 +427,9 @@ export type AppMenuItem = {
   icon?: ReactNode;
   danger?: boolean;
   disabled?: boolean;
+  checked?: boolean;
+  description?: string;
+  separatorBefore?: boolean;
 };
 
 export function AppMenu({
@@ -444,6 +449,7 @@ export function AppMenu({
   width?: number;
   ariaLabel?: string;
 }) {
+  useReturnFocus(open, anchorRef);
   const itemRefs = useRef<Array<HTMLButtonElement | null>>([]);
   const [isMobile, setIsMobile] = useState(false);
 
@@ -466,10 +472,13 @@ export function AppMenu({
         </div>
       )}
       {items.map((item, index) => (
+        <Fragment key={index}>
+        {item.separatorBefore && <div role="separator" className="my-1 h-px" style={{ background: 'var(--outline-variant)' }}/>}
         <button
-          key={index}
+          type="button"
           ref={(node) => { itemRefs.current[index] = node; }}
-          role="menuitem"
+          role={item.checked === undefined ? 'menuitem' : 'menuitemradio'}
+          aria-checked={item.checked}
           disabled={item.disabled}
           onClick={async () => {
             if (item.disabled) return;
@@ -485,12 +494,16 @@ export function AppMenu({
             const next=event.key==='Home'?0:event.key==='End'?enabled.length-1:(current+step+enabled.length)%enabled.length;
             enabled[next]?.focus();
           }}
-          className="deft-menu-item mx-1 flex w-[calc(100%-0.5rem)] items-center gap-2.5 px-3 py-2 text-left text-[0.8125rem] outline-none disabled:cursor-not-allowed disabled:opacity-45"
+          className="deft-menu-item deft-control mx-1 flex w-[calc(100%-0.5rem)] items-center gap-2.5 px-3 py-2 text-left text-[0.8125rem] outline-none disabled:cursor-not-allowed disabled:opacity-45"
           style={item.danger ? { color: 'var(--danger)' } : undefined}
         >
-          {item.icon && <span className="flex-shrink-0">{item.icon}</span>}
-          <span className="min-w-0 flex-1 truncate">{item.label}</span>
+          {(item.checked !== undefined || item.icon) && <span className={item.checked !== undefined ? 'flex w-[14px] shrink-0 items-center justify-center' : 'flex-shrink-0'}>{item.checked ? <Check size={14} aria-hidden="true"/> : item.icon}</span>}
+          <span className="min-w-0 flex-1">
+            <span className="block truncate">{item.label}</span>
+            {item.description && <span className="block text-[12px]" style={{ color: 'var(--on-surface-variant)' }}>{item.description}</span>}
+          </span>
         </button>
+        </Fragment>
       ))}
     </div>
   ), [ariaLabel, focusMenu, header, isMobile, items, onClose]);

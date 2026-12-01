@@ -10,6 +10,19 @@
    ═══════════════════════════════════════════════════════════════ */
 
 :root {
+  --diff-ins-fg: #8FE3B4;
+  --diff-ins-bg: rgba(48,164,108,0.16);
+  --diff-del-fg: #FFB4AB;
+  --diff-del-bg: rgba(229,72,77,0.14);
+  --conflict-fg: #F9BD45;
+  --agent-edit-bg: rgba(200,191,255,0.16);
+  --agent-edit-bar: #C8BFFF;
+  --agent-edit-label-fg: #C8BFFF;
+  --agent-edit-label-bg: rgba(200,191,255,0.14);
+  --callout-info: var(--primary);
+  --callout-warn: var(--status-amber);
+  --callout-error: var(--danger);
+
   /* ── Surface Hierarchy ("No-Line Rule") ────────────────────── */
   --surface-lowest: #0E0E10;
   --surface-dim: #131315;
@@ -134,6 +147,16 @@
 
 /* ── Light mode — minimal override ───────────────────────────── */
 .light {
+  --diff-ins-fg: #0E6B42;
+  --diff-ins-bg: rgba(22,131,86,0.10);
+  --diff-del-fg: #A3221B;
+  --diff-del-bg: rgba(179,38,30,0.08);
+  --conflict-fg: #8A5A00;
+  --agent-edit-bg: rgba(106,89,224,0.10);
+  --agent-edit-bar: #6A59E0;
+  --agent-edit-label-fg: #5B49D6;
+  --agent-edit-label-bg: rgba(106,89,224,0.12);
+
   --surface-lowest: #FBFBFC;
   --surface-dim: #F6F6F8;
   --surface: #FFFFFF;
@@ -343,6 +366,35 @@ input:focus, textarea:focus {
 }
 
 @layer components {
+.deft-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: .375rem;
+  min-height: 36px;
+  padding: 0 .8rem;
+  border-radius: 10px;
+  font-size: 13px;
+  font-weight: 500;
+  border: 1px solid transparent;
+  white-space: nowrap;
+}
+.deft-btn-sm { min-height: 30px; }
+.deft-btn-primary { background: var(--primary-container); color: #fff; font-weight: 600; }
+.deft-btn-secondary { background: var(--surface-container-high); border-color: var(--outline-variant); color: var(--on-surface); }
+.deft-btn-ghost { background: transparent; color: var(--on-surface-variant); }
+.deft-btn-danger { color: var(--danger); }
+.deft-btn:disabled, .deft-btn[aria-disabled="true"] { opacity: .5; cursor: not-allowed; }
+.deft-control-sm { min-height: 32px; min-width: 32px; }
+.deft-control-md { min-height: 36px; min-width: 36px; }
+/* Accessibility floor must win over utilities and desktop size modifiers. */
+@media (pointer: coarse), (max-width: 720px) {
+  .deft-btn, .deft-control, .deft-icon-button {
+    min-height: 44px !important;
+    min-width: 44px !important;
+  }
+}
+
 .deft-icon-button {
   display: inline-flex;
   min-width: 2.5rem;
