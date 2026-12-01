@@ -2,7 +2,7 @@
 
 import { useEffect, useRef, useState } from 'react';
 import { CalEvent, DayBucket, HOURS, ITEM_COLORS, calNoteHref, formatHourLabel, toDateKey, getEventSourceColor } from '@/lib/calendar';
-import { layoutDayEventsCapped, maxDayColumns, moreEventsLabel } from '@/lib/day-event-layout';
+import { ALL_DAY_LIMIT, layoutDayEventsCapped, maxDayColumns, moreAllDayLabel, moreEventsLabel } from '@/lib/day-event-layout';
 import { dateKeyInUserTimezone, formatEventTime, timePartsInUserTimezone } from '@/lib/time';
 import { MapPin, ExternalLink, CheckCircle2, Circle } from 'lucide-react';
 import Link from 'next/link';
@@ -101,21 +101,31 @@ export function DayView({
   // opens the day's event list (lib/day-event-layout.ts).
   const { boxes: placements, more } = layoutDayEventsCapped(timedEvents, ROW_HEIGHT, touchFloor ? 44 : 28, maxDayColumns(columnWidth));
 
-  const hasAllDay = allDayEvents.length + allTasks.length + allNotes.length > 0;
+  const allDayCount = allDayEvents.length + allTasks.length + allNotes.length;
+  const hasAllDay = allDayCount > 0;
+  // DOCS-UI verify V19: the all-day section shows at most ALL_DAY_LIMIT items (events, then tasks, then
+  // documents), then "+N more", which opens the day's list. The time grid below always keeps the height.
+  const shownEvents = allDayEvents.slice(0, ALL_DAY_LIMIT);
+  const shownTasks = allTasks.slice(0, ALL_DAY_LIMIT - shownEvents.length);
+  const shownNotes = allNotes.slice(0, ALL_DAY_LIMIT - shownEvents.length - shownTasks.length);
+  const hiddenAllDay = allDayCount - shownEvents.length - shownTasks.length - shownNotes.length;
+  // Each all-day row is a target: 44 px tall on coarse pointers and narrow screens, as the event boxes are.
+  const allDayRowStyle = touchFloor ? { minHeight: 44 } : undefined;
 
   return (
     <div className="flex flex-col flex-1 min-h-0 overflow-hidden">
       {/* All-day section */}
       {hasAllDay && (
-        <div className="border-b p-3 space-y-1.5" style={{ borderColor: 'var(--border-default)' }}>
+        <div data-testid="day-all-day" className="flex-shrink-0 border-b p-3 space-y-1.5" style={{ borderColor: 'var(--border-default)' }}>
           <span className="text-[10px] font-semibold uppercase tracking-wider"
             style={{ color: 'var(--text-tertiary)' }}>All Day</span>
 
-          {allDayEvents.map((e) => (
-            <div key={e.id} className="flex items-center gap-2 py-1 cursor-pointer hover:opacity-80"
+          {shownEvents.map((e) => (
+            <div key={e.id} className="flex min-w-0 items-center gap-2 py-1 cursor-pointer hover:opacity-80"
+              style={allDayRowStyle}
               onClick={() => onEventClick?.(e)}>
-              <div className="w-2 h-2 rounded-full" style={{ background: getEventSourceColor(e.source) }} />
-              <span className="text-[12px] font-medium" style={{ color: 'var(--text-primary)' }}>{e.title}</span>
+              <div className="w-2 h-2 flex-shrink-0 rounded-full" style={{ background: getEventSourceColor(e.source) }} />
+              <span className="min-w-0 truncate text-[12px] font-medium" style={{ color: 'var(--text-primary)' }}>{e.title}</span>
               {e.url && (
                 <a href={e.url} target="_blank" rel="noopener noreferrer"
                   style={{ color: 'var(--text-tertiary)' }} onClick={(ev) => ev.stopPropagation()}>
@@ -125,13 +135,13 @@ export function DayView({
             </div>
           ))}
 
-          {allTasks.map((t) => (
+          {shownTasks.map((t) => (
             <Link key={t.id} href={`/tasks?task=${t.project_prefix}-${t.number}`}
-              className="flex items-center gap-2 py-1 hover:opacity-80">
+              className="flex min-w-0 items-center gap-2 py-1 hover:opacity-80" style={allDayRowStyle}>
               {t.status === 'done'
-                ? <CheckCircle2 size={12} style={{ color: 'var(--status-green)' }} />
-                : <Circle size={12} style={{ color: PRIORITY_COLORS[t.priority] || 'var(--text-tertiary)' }} />}
-              <span className="text-[12px]" style={{
+                ? <CheckCircle2 size={12} className="flex-shrink-0" style={{ color: 'var(--status-green)' }} />
+                : <Circle size={12} className="flex-shrink-0" style={{ color: PRIORITY_COLORS[t.priority] || 'var(--text-tertiary)' }} />}
+              <span className="min-w-0 truncate text-[12px]" style={{
                 color: 'var(--text-primary)',
                 textDecoration: t.status === 'done' ? 'line-through' : 'none',
               }}>{t.title}</span>
@@ -141,20 +151,30 @@ export function DayView({
             </Link>
           ))}
 
-          {allNotes.map((n) => (
+          {shownNotes.map((n) => (
             <Link key={n.id} href={calNoteHref(n)}
-              className="flex items-center gap-2 py-1 hover:opacity-80">
-              <span className="text-[11px]">{n.icon || '\uD83D\uDCC4'}</span>
-              <span className="text-[12px]" style={{ color: 'var(--text-primary)' }}>
+              className="flex min-w-0 items-center gap-2 py-1 hover:opacity-80" style={allDayRowStyle}>
+              <span className="flex-shrink-0 text-[11px]">{n.icon || '\uD83D\uDCC4'}</span>
+              <span className="min-w-0 truncate text-[12px]" style={{ color: 'var(--text-primary)' }}>
                 {n.title || 'Untitled'}
               </span>
             </Link>
           ))}
+
+          {hiddenAllDay > 0 && (
+            <button type="button" data-testid="day-all-day-more"
+              aria-label={moreAllDayLabel(hiddenAllDay)} title={moreAllDayLabel(hiddenAllDay)}
+              className="flex items-center rounded-lg px-2 py-1 text-[12px] font-semibold hover:opacity-80"
+              style={{ ...allDayRowStyle, minWidth: 44, color: 'var(--text-primary)', background: 'var(--surface-container-high)' }}
+              onClick={() => onShowDayList?.(dateKey)}>
+              +{hiddenAllDay} more
+            </button>
+          )}
         </div>
       )}
 
       {/* Time grid */}
-      <div ref={scrollRef} className="flex flex-1 min-h-0 overflow-y-auto">
+      <div ref={scrollRef} data-testid="day-time-grid" className="flex flex-1 min-h-0 overflow-y-auto">
         <div className="w-[64px] flex-shrink-0 relative" style={{ height: 24 * ROW_HEIGHT }}>
           {HOURS.map((h) => (
             <div key={h} className="absolute right-3 text-[10px]"

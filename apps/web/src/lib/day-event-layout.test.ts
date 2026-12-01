@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { layoutDayEvents, layoutDayEventsCapped, maxDayColumns, moreEventsLabel } from './day-event-layout';
+import { ALL_DAY_LIMIT, layoutDayEvents, layoutDayEventsCapped, maxDayColumns, moreAllDayLabel, moreEventsLabel } from './day-event-layout';
 
 // The Day view's event boxes (U15 fix round 1, O1): never shorter than the
 // floor (44 px on phones and coarse pointers), and boxes that would overlap
@@ -111,4 +111,10 @@ test('round 2: under the cap nothing changes; a cap of one leaves only the "+N m
 test('round 2: the "+N more" box is named for assistive technology', () => {
   assert.equal(moreEventsLabel(3, '10:00'), '3 more events at 10:00');
   assert.equal(moreEventsLabel(1, '9:30 AM'), '1 more event at 9:30 AM');
+});
+
+test('DOCS-UI verify V19: the all-day "+N more" button is named, after three items', () => {
+  assert.equal(ALL_DAY_LIMIT, 3);
+  assert.equal(moreAllDayLabel(17), '17 more all-day items');
+  assert.equal(moreAllDayLabel(1), '1 more all-day item');
 });

@@ -39,6 +39,14 @@ export function moreEventsLabel(count: number, time: string): string {
   return `${count} more ${count === 1 ? 'event' : 'events'} at ${time}`;
 }
 
+/** The Day view's all-day section shows this many items, then "+N more" (DOCS-UI verify V19). */
+export const ALL_DAY_LIMIT = 3;
+
+/** "17 more all-day items": the name of the all-day section's "+N more" button. */
+export function moreAllDayLabel(count: number): string {
+  return `${count} more all-day ${count === 1 ? 'item' : 'items'}`;
+}
+
 /**
  * Each event's box, in the order given (null for an event folded into a
  * "+N more" box), and the "+N more" boxes of the groups that need more than

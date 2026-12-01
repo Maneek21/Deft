@@ -298,3 +298,74 @@ test('U15 fix round 4: padding stays in the width basis; a padded, fractional co
     await browser.close();
   }
 });
+
+/** Twenty all-day documents and one timed event (DOCS-UI verify V19): the documents must not crowd out the time grid. */
+const CROWDED_ALL_DAY = {
+  tasks: [], reminders: [],
+  notes: Array.from({ length: 20 }, (_, i) => ({ id: `doc-${i + 1}`, title: `All-day doc ${i + 1}`, icon: null, legacy: false })),
+  events: [event('timed', 'Timed review', '2026-11-30T15:00:00.000Z', '2026-11-30T16:00:00.000Z')],
+};
+
+test('DOCS-UI verify V19: twenty all-day documents at 390 px with touch leave the timed event reachable; "+N more" lists every one', async () => {
+  const browser = await launch();
+  try {
+    const { context, tab, errors } = await mount(browser, CROWDED_ALL_DAY, true, '100%');
+    // The all-day section is capped: three rows, then "+17 more".
+    const section = tab.getByTestId('day-all-day');
+    const allDayMore = tab.getByTestId('day-all-day-more');
+    await allDayMore.waitFor();
+    // Every all-day target, the "+N more" included, is 44 px tall on touch (the floor follows the media query after mount).
+    await tab.waitForFunction(() => [...document.querySelectorAll('[data-testid="day-all-day"] a, [data-testid="day-all-day-more"]')]
+      .every((el) => el.getBoundingClientRect().height >= 44));
+    const sectionRect = (await section.boundingBox())!;
+    assert.ok(sectionRect.height <= 260, `the all-day section is capped (${JSON.stringify(sectionRect)})`);
+    assert.equal(await section.getByRole('link').count(), 3, 'three all-day items show');
+    assert.equal((await allDayMore.innerText()).replace(/\s+/g, ' ').trim(), '+17 more');
+    assert.equal(await allDayMore.getAttribute('aria-label'), '17 more all-day items');
+    const moreRect = (await allDayMore.boundingBox())!;
+    assert.ok(moreRect.width >= 44 && moreRect.height >= 44, `"+N more" is at least 44×44 (${JSON.stringify(moreRect)})`);
+
+    // The time grid keeps most of the height, and the timed event scrolls into view and takes a tap.
+    const grid = tab.getByTestId('day-time-grid');
+    const gridRect = (await grid.boundingBox())!;
+    assert.ok(gridRect.height >= 400, `the time grid stays visible (${JSON.stringify(gridRect)})`);
+    const timed = tab.getByTestId('day-event').filter({ hasText: 'Timed review' });
+    await timed.scrollIntoViewIfNeeded();
+    const timedRect = (await timed.boundingBox())!;
+    assert.ok(timedRect.y >= gridRect.y && timedRect.y + timedRect.height <= gridRect.y + gridRect.height + 1,
+      `the timed event is inside the visible grid (${JSON.stringify({ timedRect, gridRect })})`);
+    await timed.tap();
+    assert.equal(await tab.evaluate(() => (window as any).__clicked), 'timed', 'the timed event opens its detail');
+
+    // "+N more" opens the day's list, with every all-day document in it.
+    await allDayMore.tap();
+    assert.equal(await tab.evaluate(() => (window as any).__listed), '2026-11-30');
+    const list = tab.locator('aside');
+    await list.waitFor();
+    for (let i = 1; i <= 20; i += 1) {
+      assert.equal(await list.getByText(`All-day doc ${i}`, { exact: true }).count(), 1, `All-day doc ${i} is in the list`);
+    }
+    const overflow = await tab.evaluate(() => document.documentElement.scrollWidth - window.innerWidth);
+    assert.ok(overflow <= 0, `nothing past the viewport (overflow ${overflow}px)`);
+    assert.deepEqual(errors, []);
+    await context.close();
+  } finally {
+    await browser.close();
+  }
+});
+
+test('DOCS-UI verify V19: on a desktop pointer three or fewer all-day items all show, with no "+N more"', async () => {
+  const browser = await launch();
+  try {
+    const few = { ...CROWDED_ALL_DAY, notes: CROWDED_ALL_DAY.notes.slice(0, 3) };
+    const { context, tab, errors } = await mount(browser, few, false);
+    assert.equal(await tab.getByTestId('day-all-day').getByRole('link').count(), 3);
+    assert.equal(await tab.getByTestId('day-all-day-more').count(), 0);
+    await tab.getByTestId('day-event').filter({ hasText: 'Timed review' }).click();
+    assert.equal(await tab.evaluate(() => (window as any).__clicked), 'timed');
+    assert.deepEqual(errors, []);
+    await context.close();
+  } finally {
+    await browser.close();
+  }
+});
