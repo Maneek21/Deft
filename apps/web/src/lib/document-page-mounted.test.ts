@@ -1464,6 +1464,56 @@ test('U13 (f): at 390×844 with touch, presence shows 2 avatars and "+n", and Hi
   }
 });
 
+// DOCS-UI polish3 P13 (visual review 2, ui-P-long-scroll-390-dark.png): on a phone the sticky Format bar left a gap under
+// the header, with body text showing above it and cut behind it. It now sits flush under the header, edge to edge across
+// the document's scroll area, square at the top, on an opaque background.
+type StickyBar = {
+  top: number; mainTop: number; left: number; right: number; mainLeft: number; mainRight: number;
+  background: string; radius: string; corners: boolean[];
+};
+test('polish3 P13: on a phone the sticky Format bar sits flush under the header, edge to edge, on an opaque background', async () => {
+  const browser = await launch();
+  try {
+    const texts = Array.from({ length: 30 }, (_, i) => `Paragraph ${i + 1}: useful workspace context that wraps onto more than one line on a phone.`);
+    const { doc } = serverDoc(texts);
+    const { tab, errors } = await open(browser, 390, {
+      height: 844, touch: true,
+      document: { live: true, content_json: undefined },
+      collab: { mode: 'sync', doc },
+      ready: texts[29]!,
+    });
+    // The layout gives the page a definite height (as in the P6 case); the document scrolls in <main>.
+    await tab.addStyleTag({ content: '#root { height: 100vh; }' });
+    await tab.waitForFunction(() => { const main = document.querySelector('main')!; return main.scrollHeight > main.clientHeight + 200; });
+    await tab.locator('main').evaluate((el: HTMLElement) => { el.scrollTop = el.scrollHeight; });
+    await tab.waitForTimeout(150);
+    const bar: StickyBar = await tab.evaluate((): StickyBar => {
+      const main = document.querySelector('main')!;
+      const toolbar = document.querySelector('[data-testid="document-toolbar"]') as HTMLElement;
+      const m = main.getBoundingClientRect();
+      const b = toolbar.getBoundingClientRect();
+      const style = window.getComputedStyle(toolbar);
+      const corners = [[b.x + 1, b.y + 1], [b.x + b.width - 1, b.y + 1]]
+        .map(([x, y]) => toolbar.contains(document.elementFromPoint(x!, y!)));
+      return {
+        top: b.y, mainTop: m.y, left: b.x, right: b.x + b.width, mainLeft: m.x, mainRight: m.x + main.clientWidth,
+        background: style.backgroundColor, radius: style.borderTopLeftRadius, corners,
+      };
+    });
+    assert.ok(Math.abs(bar.top - bar.mainTop) <= 0.5, `flush under the header (${JSON.stringify(bar)})`);
+    assert.ok(bar.left <= bar.mainLeft + 0.5 && bar.right >= bar.mainRight - 0.5, `edge to edge (${JSON.stringify(bar)})`);
+    assert.ok(/^rgb\(/.test(bar.background), `an opaque background (${bar.background})`);
+    assert.equal(bar.radius, '0px', 'square at the top, so nothing shows in its corners');
+    assert.deepEqual(bar.corners, [true, true], 'its top corners are the bar, not text behind it');
+    const overflow = await tab.evaluate(() => document.documentElement.scrollWidth - window.innerWidth);
+    assert.ok(overflow <= 0, `nothing past the viewport (overflow ${overflow}px)`);
+    assert.deepEqual(errors, []);
+    await tab.close();
+  } finally {
+    await browser.close();
+  }
+});
+
 test('DOCS-UI verify V20: at 390×844 with touch the breadcrumb link, the title field, Format and every formatting button are at least 44 px', async () => {
   const browser = await launch();
   try {

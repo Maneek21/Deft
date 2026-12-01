@@ -60,13 +60,16 @@ function DocumentToolbar({ editor }: { editor: Editor }) {
   });
   const chain = () => editor.chain().focus();
   const divider = <span aria-hidden className="mx-1 hidden h-4 w-px md:block" style={{ background: 'var(--outline-variant)' }} />;
+  // Polish3 P13: on a phone the sticky bar runs edge to edge across the document's scroll area (out over the page's
+  // 16 px side padding), square, with only a bottom border, flush under the header on its opaque fill, so no text
+  // shows above, beside or in the corners of it. From md up it is the rounded card it was.
   return (
     <div
       data-testid="document-toolbar"
       role="toolbar"
       aria-label="Formatting"
-      className="sticky top-0 z-10 mb-3 flex min-w-0 flex-wrap items-center gap-0.5 rounded-lg p-1"
-      style={{ background: 'var(--surface-container)', border: '1px solid var(--outline-variant)' }}
+      className="sticky top-0 z-10 -mx-4 mb-3 flex min-w-0 flex-wrap items-center gap-0.5 border-b px-4 py-1 md:mx-0 md:rounded-lg md:border md:p-1"
+      style={{ background: 'var(--surface-container)', borderColor: 'var(--outline-variant)' }}
     >
       <button
         type="button"
