@@ -4,7 +4,7 @@ import { eq, and, desc, sql, lt, gte, inArray, count } from 'drizzle-orm';
 import { db } from '../lib/db.js';
 import { tasks, taskAssignees, projects, users, spaces, spaceMembers, messages, taskActivity, notifications, events, standups, peopleExpertise, peopleInteractions, peoplePatterns, agentActions, agentEmployees, wikiPages } from '@deft/db/schema';
 import { generateDailyStandup, standupReadableBy } from '../lib/standup-automation.js';
-import { visibleModuleActionSql } from '../lib/module-action-visibility.js';
+import { actionContentVisibleSql, redactActionContent, visibleModuleActionSql } from '../lib/module-action-visibility.js';
 import { viewerReviewAuthority } from '../lib/agent-approval-resolver.js';
 import {readEmailCalendarOccurrences} from '../lib/email-calendar-projection.js';
 import { liveHumanCalendarEventCondition } from '../lib/calendar-event-visibility.js';
@@ -300,6 +300,7 @@ dashboardRoutes.get('/', async (c) => {
       source_message_id: sql<string | null>`${agentActions.params}->>'source_message_id'`,
       employee_name: agentEmployees.name,
       employee_slug: agentEmployees.slug,
+      content_visible: actionContentVisibleSql(user.role, { userId: user.id, orgId: user.org_id }),
     })
       .from(agentActions)
       .leftJoin(agentEmployees, eq(agentActions.agent_employee_id, agentEmployees.id))
@@ -310,7 +311,7 @@ dashboardRoutes.get('/', async (c) => {
       ))
       .orderBy(desc(agentActions.created_at))
       .limit(12)
-      .then((rows) => withViewerCanReview(user, rows));
+      .then((rows) => withViewerCanReview(user, rows.map(redactActionContent)));
 
     const recentDecisions = await db.select({
       id: wikiPages.id,
@@ -661,6 +662,7 @@ dashboardRoutes.get('/agent-activity', async (c) => {
       created_at: agentActions.created_at,
       error: agentActions.error,
       agent_employee_id: agentActions.agent_employee_id,
+      content_visible: actionContentVisibleSql(user.role, { userId: user.id, orgId: user.org_id }),
     })
     .from(agentActions)
     .where(
@@ -674,7 +676,7 @@ dashboardRoutes.get('/agent-activity', async (c) => {
     .orderBy(desc(agentActions.created_at))
     .limit(20);
 
-  return c.json(await withViewerCanReview(user, recentActions));
+  return c.json(await withViewerCanReview(user, recentActions.map(redactActionContent)));
 });
 
 /**

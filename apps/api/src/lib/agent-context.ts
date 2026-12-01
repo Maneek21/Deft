@@ -59,7 +59,7 @@ import {
   employeeModuleActor,
 } from './module-service.js';
 import { requireActiveOrgMembership } from './org-membership.js';
-import { sourceMessageRoomSql, visibleModuleActionSql } from './module-action-visibility.js';
+import { actionContentVisibleSql, redactActionContent, sourceMessageRoomSql, visibleModuleActionSql } from './module-action-visibility.js';
 import { actionPlanRoomsReadableSql } from './plan-room-access.js';
 import { visibleCaptureActionSql } from './agent-action-visibility.js';
 import {
@@ -2512,6 +2512,10 @@ async function executeToolCallFor(
       // lost one of its rooms, as its queues do (DFX3): another member who
       // shares the employee does not read them either.
       if (agentEmployeeId) conditions.push(actionPlanRoomsReadableSql());
+      // D-003: the content rule of the person the result reaches. A read as
+      // an employee on a person's behalf takes that person's role; the
+      // employee's own read (no person) keeps its row rule.
+      let contentRole: string | undefined = agentEmployeeId ? undefined : callerRole;
       if (agentEmployeeId && _userId) {
         const [person] = await db.select({ kind: users.kind, role: orgMembers.role, active: orgMembers.is_active })
           .from(users)
@@ -2519,6 +2523,7 @@ async function executeToolCallFor(
           .where(eq(users.id, _userId))
           .limit(1);
         if (person?.kind === 'human') {
+          contentRole = person.role ?? undefined;
           if (!person.active) conditions.push(sql`false`);
           else if (person.role !== 'owner' && person.role !== 'admin') conditions.push(sourceMessageRoomSql(_userId, 'history'));
         }
@@ -2538,11 +2543,14 @@ async function executeToolCallFor(
           created_at: agentActions.created_at,
           executed_at: agentActions.executed_at,
           error: agentActions.error,
+          // D-003: an owner/admin asking reads no content of actions from rooms or targets they cannot read.
+          content_visible: actionContentVisibleSql(contentRole, contentRole ? { userId: _userId, orgId } : undefined),
         })
         .from(agentActions)
         .where(and(...conditions))
         .orderBy(desc(agentActions.created_at))
-        .limit(maxResults);
+        .limit(maxResults)
+        .then((rows) => rows.map(redactActionContent));
 
       return {
         result: {

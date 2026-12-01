@@ -1,4 +1,4 @@
-import { and, desc, eq, inArray, sql, type SQL } from 'drizzle-orm';
+import { and, desc, eq, getTableColumns, inArray, sql, type SQL } from 'drizzle-orm';
 import {
   agentActions,
   agentChannelEvents,
@@ -13,7 +13,7 @@ import { channelEventTextAudienceSql } from './agent-channel.js';
 import { currentEmployeeMessageAuthoritySql, currentEmployeeSpaceAuthoritySql, currentUserSpaceAuthoritySql } from './agent-channel-authority.js';
 import { isCanonicalDeftyEmployee } from './defty-identity.js';
 import { readableSpaceSql } from './space-membership.js';
-import { visibleModuleActionSql } from './module-action-visibility.js';
+import { actionContentVisibleSql, REDACTED_ACTION_ERROR, visibleModuleActionSql } from './module-action-visibility.js';
 import { visibleCaptureActionSql } from './agent-action-visibility.js';
 
 export type AgentActivityItem = {
@@ -61,6 +61,30 @@ export function sessionTurnContentAudienceSql(params: { orgId: string; employeeI
         ELSE false END`;
 }
 
+/**
+ * W2-FIX-005 (release 162, D-003 for turns): whether `readerId` with `role`
+ * reads a session turn's content. Every reader but an owner/admin: the
+ * audience above. An owner/admin also reads a Defty turn whose room (and the
+ * triggering message's room) they can read now; a Defty turn with no room
+ * fails closed, like a Defty action that names no room. An employee turn
+ * with a source follows the employee source rule for them too; one with no
+ * source (a heartbeat) stays readable to them.
+ */
+export function sessionTurnContentVisibleSql(params: { orgId: string; employeeId: string; readerId: string; defty: boolean; role?: string }): SQL {
+  const audience = sessionTurnContentAudienceSql(params);
+  if (params.role !== 'owner' && params.role !== 'admin') return audience;
+  const org = sql`${params.orgId}`;
+  if (!params.defty) {
+    return sql`(CASE WHEN ${agentSessionTurns.triggering_message_id} IS NULL AND ${agentSessionTurns.space_id} IS NULL
+      THEN true ELSE ${audience} END)`;
+  }
+  return sql`((${audience}) OR (${agentSessionTurns.space_id} IS NOT NULL
+    AND ${readableSpaceSql(params.readerId, sql`${agentSessionTurns.space_id}`, org)}
+    AND (${agentSessionTurns.triggering_message_id} IS NULL OR EXISTS (SELECT 1 FROM messages turn_trigger
+      WHERE turn_trigger.id = ${agentSessionTurns.triggering_message_id} AND turn_trigger.org_id = ${org}
+        AND ${readableSpaceSql(params.readerId, sql`turn_trigger.space_id`, org)}))))`;
+}
+
 function actionStatus(row: typeof agentActions.$inferSelect): AgentActivityItem['status'] {
   if (row.error || row.approval_status === 'rejected' || row.approval_status === 'expired') return 'failed';
   if (row.executed_at) return 'completed';
@@ -86,7 +110,10 @@ export async function loadAgentActivity(params: { orgId: string; employeeId: str
       eq(agentChannelEvents.org_id, params.orgId),
       eq(agentChannelEvents.agent_employee_id, params.employeeId),
     )).orderBy(desc(agentChannelEvents.created_at)).limit(perSource),
-    db.select().from(agentActions).where(and(
+    db.select({
+      ...getTableColumns(agentActions),
+      content_visible: actionContentVisibleSql(params.viewer.role, { userId: params.viewer.id, orgId: params.orgId }),
+    }).from(agentActions).where(and(
       eq(agentActions.org_id, params.orgId),
       eq(agentActions.agent_employee_id, params.employeeId),
       visibleCaptureActionSql({ id: params.viewer.id, org_id: params.orgId }),
@@ -110,14 +137,8 @@ export async function loadAgentActivity(params: { orgId: string; employeeId: str
   let textEvents = new Set<string>();
   let textTurns = new Set<string>();
   if (!canSeeAll) {
-    const [employee] = await db
-      .select({ slug: agentEmployees.slug, runtime_kind: agentEmployees.runtime_kind, is_byoa: agentEmployees.is_byoa })
-      .from(agentEmployees)
-      .where(and(eq(agentEmployees.id, params.employeeId), eq(agentEmployees.org_id, params.orgId)))
-      .limit(1);
     const eventIds = events.map((event) => event.id);
-    const turnIds = sessions.map((session) => session.id);
-    const [eventRows, turnRows] = await Promise.all([
+    const [eventRows] = await Promise.all([
       eventIds.length > 0
         ? db.select({ id: agentChannelEvents.id }).from(agentChannelEvents).where(and(
           inArray(agentChannelEvents.id, eventIds),
@@ -126,21 +147,28 @@ export async function loadAgentActivity(params: { orgId: string; employeeId: str
           channelEventTextAudienceSql(agentChannelEvents.id, sql`${params.viewer.id}`),
         ))
         : [],
-      employee && turnIds.length > 0
-        ? db.select({ id: agentSessionTurns.id }).from(agentSessionTurns).where(and(
-          inArray(agentSessionTurns.id, turnIds),
-          eq(agentSessionTurns.org_id, params.orgId),
-          eq(agentSessionTurns.employee_id, params.employeeId),
-          sessionTurnContentAudienceSql({
-            orgId: params.orgId,
-            employeeId: params.employeeId,
-            readerId: params.viewer.id,
-            defty: isCanonicalDeftyEmployee(employee),
-          }),
-        ))
-        : [],
     ]);
     textEvents = new Set(eventRows.map((row) => row.id));
+  }
+  // Session turn text: one rule for every reader, owners/admins included (W2-FIX-005).
+  if (sessions.length > 0) {
+    const [employee] = await db
+      .select({ slug: agentEmployees.slug, runtime_kind: agentEmployees.runtime_kind, is_byoa: agentEmployees.is_byoa })
+      .from(agentEmployees)
+      .where(and(eq(agentEmployees.id, params.employeeId), eq(agentEmployees.org_id, params.orgId)))
+      .limit(1);
+    const turnRows = !employee ? [] : await db.select({ id: agentSessionTurns.id }).from(agentSessionTurns).where(and(
+      inArray(agentSessionTurns.id, sessions.map((session) => session.id)),
+      eq(agentSessionTurns.org_id, params.orgId),
+      eq(agentSessionTurns.employee_id, params.employeeId),
+      sessionTurnContentVisibleSql({
+        orgId: params.orgId,
+        employeeId: params.employeeId,
+        readerId: params.viewer.id,
+        defty: isCanonicalDeftyEmployee(employee),
+        role: params.viewer.role,
+      }),
+    ));
     textTurns = new Set(turnRows.map((row) => row.id));
   }
 
@@ -188,7 +216,8 @@ export async function loadAgentActivity(params: { orgId: string; employeeId: str
       target_url: action.conversation_id
         ? `/chat?space=${encodeURIComponent(action.conversation_id)}${action.message_id ? `&message=${encodeURIComponent(action.message_id)}` : ''}`
         : null,
-      error: action.error,
+      // D-003: the error text follows the action content rule.
+      error: action.content_visible === false && action.error ? REDACTED_ACTION_ERROR : action.error,
     })),
     ...calls.map((call): AgentActivityItem => ({
       id: `tool:${call.id}`,
@@ -201,7 +230,7 @@ export async function loadAgentActivity(params: { orgId: string; employeeId: str
       error: canSeeAll ? call.error : null,
     })),
     ...sessions.map((session): AgentActivityItem => {
-      const withText = canSeeAll || textTurns.has(session.id);
+      const withText = textTurns.has(session.id);
       return {
         id: `session:${session.id}`,
         kind: 'session',

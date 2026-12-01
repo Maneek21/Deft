@@ -1,5 +1,10 @@
 import { inArray, notInArray, sql, type SQL, type SQLWrapper } from 'drizzle-orm';
-import { agentActionApprovers, agentActions, attentionItems } from '@deft/db/schema';
+import { agentActionApprovers, agentActions, attentionItems, notes, wikiPages } from '@deft/db/schema';
+import { visibleCaptureActionSql } from './agent-action-visibility.js';
+import { visibleNoteCondition } from './note-visibility.js';
+import { SPECIAL_APPROVAL_ACTIONS } from './pending-approval-audience.js';
+import { taskAliasColumns, visibleTaskSql } from './task-visibility.js';
+import { visibleWikiPageCondition } from './wiki-visibility.js';
 import { currentAgentActionSourceAuthoritySql, currentUserSpaceAuthoritySql } from './agent-channel-authority.js';
 import { actionRequesterIdSql, actionReviewerSql } from './agent-action-requester.js';
 import { DEFTY_SYSTEM_EMPLOYEE_SLUG, DEFTY_SYSTEM_RUNTIME_KIND } from './defty-identity.js';
@@ -146,6 +151,145 @@ export function visibleAgentActionSourceSql(options?: { userId?: string | SQL; o
   return sql`case when ${agentActions.agent_employee_id} is null or ${canonicalDeftyActionSql()}
     then true
     else ${currentAgentActionSourceAuthoritySql('agent_actions', reader)} end`;
+}
+
+/**
+ * D-003 (release 162): owners and admins see that an action happened (its
+ * type, actor, time and status: governance), but not its content when they
+ * cannot read where it came from or what it touches. This is the one rule,
+ * evaluated per row in the statement that lists the actions; every reader of
+ * action rows selects it as `content_visible` and passes each row through
+ * `redactActionContent`.
+ *
+ * True for every reader who is not an owner/admin: their row rule
+ * (`visibleModuleActionSql`) already limits private Defty actions to their
+ * requester and assigned approvers. For an owner/admin it is true when:
+ *  - they are the requester, or hold an approver assignment and review the
+ *    action (`requesterOrReviewerSql`): the approver rule comes first, so an
+ *    assigned admin keeps what it needs to decide;
+ *  - the action is an App Run release or record-mirror nomination, which
+ *    owners/admins approve by their own path;
+ *  - otherwise, every room it came from is readable to them (a capture's
+ *    room; a Defty action's conversation, message, source message and plan
+ *    rooms, `sourceMessageRoomSql` history rule; a Defty action that names no
+ *    room fails closed, its content may come from private notes or wiki), and
+ *    every target it names by id is readable (`actionTargetsReadableSql`).
+ *    An employee action's source is already required by its row rule.
+ */
+export function actionContentVisibleSql(
+  role: string | undefined,
+  options?: { userId?: string | SQL; orgId?: string | SQL },
+): SQL<boolean> {
+  if ((role !== 'owner' && role !== 'admin') || !options?.userId) return sql<boolean>`true`;
+  const userId = options.userId;
+  const isCapture = sql`COALESCE(${agentActions.source} = 'defty_capture', false)`;
+  const isDefty = sql`(${agentActions.agent_employee_id} IS NULL OR ${canonicalDeftyActionSql()})`;
+  const namesRoom = sql`(${agentActions.conversation_id} IS NOT NULL OR ${agentActions.message_id} IS NOT NULL
+    OR (${agentActions.params}->>'source_message_id') IS NOT NULL OR ${agentActions.plan_id} IS NOT NULL)`;
+  return sql<boolean>`COALESCE((
+    ${requesterOrReviewerSql(options)}
+    OR ${inArray(agentActions.action, [...SPECIAL_APPROVAL_ACTIONS])}
+    OR ((CASE
+        WHEN ${isCapture} THEN ${visibleCaptureActionSql({ id: userId, org_id: sql`${agentActions.org_id}` })}
+        WHEN ${isDefty} THEN ${namesRoom} AND ${sourceMessageRoomSql(userId, 'history')}
+        ELSE true
+      END) AND ${actionTargetsReadableSql(userId)})
+  ), false)`;
+}
+
+/**
+ * Every object an action names in its params, result or before/after state is
+ * readable to `userId`. Read fail-closed: any matching object the user cannot
+ * read hides the content.
+ *  - tasks: `task_id`;
+ *  - notes: `note_id`;
+ *  - wiki pages: `page_id`, the frozen proposal target
+ *    (`before_state.wiki_proposal_target.page_id` / `.slug`, wiki-proposal-target.ts)
+ *    and `slug` (completed writes keep only the slug; unique per workspace);
+ *  - rooms: `space_id`, `resolved_space_id`, a note's `visibility_space_id`,
+ *    and `space_name` matched as
+ *    execution matches it (resolve-space-target.ts: trimmed, `#` dropped,
+ *    lowercased, punctuation to `-`, exact or partial), archived rooms and
+ *    DMs included;
+ *  - the rooms of named messages: `message_id` and `parent_message_id` in
+ *    params, result or before/after state.
+ * A reference that resolves to nothing in the workspace adds nothing.
+ */
+function actionTargetsReadableSql(userId: string | SQL): SQL {
+  // Keys are constants of this function, written as SQL literals.
+  const ids = (key: 'task_id' | 'note_id' | 'page_id' | 'space_id' | 'resolved_space_id' | 'visibility_space_id' | 'slug' | 'message_id' | 'parent_message_id') => {
+    const k = sql.raw(`'${key}'`);
+    return sql`${agentActions.params}->>${k}, ${agentActions.result}->>${k},
+    ${agentActions.before_state}->>${k}, ${agentActions.after_state}->>${k}`;
+  };
+  const frozenWiki = (key: 'page_id' | 'slug') => sql`${agentActions.before_state}->'wiki_proposal_target'->>${sql.raw(`'${key}'`)}`;
+  const readableRoom = (id: string, org: string) => readableSpaceSql(userId, sql.raw(id), sql.raw(org));
+  // normalizeSpaceTargetName in SQL.
+  const normalized = (value: SQL) => sql`btrim(regexp_replace(lower(regexp_replace(btrim(${value}), '^#', '')), '[^a-z0-9]+', '-', 'g'), '-')`;
+  const requestedRoom = normalized(sql`${agentActions.params}->>'space_name'`);
+  return sql`(NOT EXISTS (SELECT 1 FROM tasks action_target_task
+      WHERE action_target_task.org_id = ${agentActions.org_id} AND action_target_task.id IN (${ids('task_id')})
+        AND NOT ${visibleTaskSql(userId, taskAliasColumns('action_target_task'))})
+    AND NOT EXISTS (SELECT 1 FROM ${notes}
+      WHERE ${notes.org_id} = ${agentActions.org_id} AND ${notes.id} IN (${ids('note_id')})
+        AND NOT COALESCE(${visibleNoteCondition(userId)}, false))
+    AND NOT EXISTS (SELECT 1 FROM ${wikiPages}
+      WHERE ${wikiPages.org_id} = ${agentActions.org_id}
+        AND (${wikiPages.id} IN (${ids('page_id')}, ${frozenWiki('page_id')})
+          OR ${wikiPages.slug} IN (${ids('slug')}, ${frozenWiki('slug')}))
+        AND NOT COALESCE(${visibleWikiPageCondition(userId) ?? sql`false`}, false))
+    AND NOT EXISTS (SELECT 1 FROM spaces action_target_space
+      WHERE action_target_space.org_id = ${agentActions.org_id}
+        AND (action_target_space.id IN (${ids('space_id')}, ${ids('resolved_space_id')}, ${ids('visibility_space_id')})
+          OR (COALESCE(${requestedRoom}, '') <> ''
+            AND strpos(${normalized(sql.raw('action_target_space.name'))}, ${requestedRoom}) > 0))
+        AND NOT ${readableRoom('action_target_space.id', 'action_target_space.org_id')})
+    AND NOT EXISTS (SELECT 1 FROM messages action_target_message
+      WHERE action_target_message.org_id = ${agentActions.org_id}
+        AND action_target_message.id IN (${ids('message_id')}, ${ids('parent_message_id')})
+        AND NOT ${readableRoom('action_target_message.space_id', 'action_target_message.org_id')}))`;
+}
+
+/** The placeholder for redacted params, result and before/after state. */
+export const REDACTED_ACTION_CONTENT = Object.freeze({ redacted: true as const });
+/** The placeholder for a redacted error text. */
+export const REDACTED_ACTION_ERROR = 'Details hidden';
+const ACTION_CONTENT_FIELDS = ['params', 'result', 'before_state', 'after_state', 'error'] as const;
+
+/**
+ * The serializer of `actionContentVisibleSql`: drops `content_visible` and,
+ * when it is false, replaces each content field present (params, result,
+ * before/after state, error) with the placeholder and marks the row
+ * `content_redacted: true`. Ids, type, actor, status and times are kept.
+ */
+export function redactActionContent<T extends { content_visible?: unknown }>(
+  row: T,
+): Omit<T, 'content_visible'> & { content_redacted?: true } {
+  const { content_visible: visible, ...rest } = row;
+  if (visible !== false) return rest;
+  const out = { ...rest } as Record<string, unknown>;
+  for (const field of ACTION_CONTENT_FIELDS) {
+    if (!(field in out) || out[field] == null) continue;
+    out[field] = field === 'error' ? REDACTED_ACTION_ERROR : { ...REDACTED_ACTION_CONTENT };
+  }
+  out.content_redacted = true;
+  return out as Omit<T, 'content_visible'> & { content_redacted?: true };
+}
+
+/**
+ * A receipt's copies of the action's content follow `actionContentVisibleSql`:
+ * its params and result, and its decision reason (which can carry the
+ * execution error, direct-action-receipt.ts, agent-approval-resolver.ts).
+ */
+export function redactReceiptContent<T extends { action_params_json?: unknown; result_json?: unknown; decision_reason?: unknown }>(receipt: T, contentVisible: unknown): T & { content_redacted?: true } {
+  if (contentVisible !== false) return receipt;
+  return {
+    ...receipt,
+    action_params_json: { ...REDACTED_ACTION_CONTENT },
+    result_json: receipt.result_json == null ? receipt.result_json : { ...REDACTED_ACTION_CONTENT },
+    decision_reason: receipt.decision_reason == null ? receipt.decision_reason : REDACTED_ACTION_ERROR,
+    content_redacted: true,
+  };
 }
 
 export const MODULE_WRITE_ACTION_NAMES = [
