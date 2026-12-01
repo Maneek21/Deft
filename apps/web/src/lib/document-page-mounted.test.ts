@@ -1297,6 +1297,27 @@ test('polish2 r1 (I3, M1; r2 M1): Restore follows ordered full-content equality;
   }
 });
 
+// DOCS-UI polish3 P18 (visual review 2, ui-P-history-same-390-light.png): the phone History sheet showed "History" twice,
+// as its title and as the selected tab right under it. The word shows once (the tab); the sheet keeps its name.
+test('polish3 P18: the phone History sheet shows "History" once, and is still named "History"', async () => {
+  const browser = await launch();
+  try {
+    const { tab, errors } = await open(browser, 390, { height: 844, touch: true });
+    await tab.getByRole('button', { name: 'History' }).click();
+    const sheet = tab.getByRole('dialog', { name: 'History' });
+    await sheet.waitFor();
+    await sheet.getByRole('tab', { name: 'History' }).waitFor();
+    const shown: number = await sheet.evaluate((el: HTMLElement) => Array.from(el.querySelectorAll<HTMLElement>('*'))
+      .filter((node) => Array.from(node.childNodes).some((child) => child.nodeType === Node.TEXT_NODE && (child.textContent ?? '').trim() === 'History'))
+      .filter((node) => { const r = node.getBoundingClientRect(); return r.width > 1 && r.height > 1; }).length);
+    assert.equal(shown, 1, '"History" shows once');
+    assert.deepEqual(errors, []);
+    await tab.close();
+  } finally {
+    await browser.close();
+  }
+});
+
 // DOCS-UI polish3 D7 (visual review 2, ui-P-history-different-1280-dark.png, the "Same current B" row): "Same as current"
 // holds in the list, not only in the open version. Each row checks its version against the document when the list
 // loads (the same ordered full-content equality), and its Restore is unavailable until that check has run.

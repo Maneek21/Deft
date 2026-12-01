@@ -370,6 +370,7 @@ export function AppBottomSheet({
   footer,
   mobileOnly = false,
   raised = false,
+  titleHidden = false,
 }: {
   open: boolean;
   onClose: () => void;
@@ -379,6 +380,11 @@ export function AppBottomSheet({
   mobileOnly?: boolean;
   /** Opened from inside a modal (a MenuSelect in an AppDialog on a phone): shows above it. */
   raised?: boolean;
+  /**
+   * The title names the sheet for assistive technology but isn't drawn, for a sheet whose content already shows it
+   * (DOCS-UI polish3 P18: the document panel's selected tab).
+   */
+  titleHidden?: boolean;
 }) {
   const mounted = useMounted();
   const panelRef = useRef<HTMLDivElement>(null);
@@ -414,7 +420,7 @@ export function AppBottomSheet({
       >
         <div className="mx-auto mt-2 h-1 w-10 rounded-full" style={{ background: 'var(--outline-variant)' }} />
         {title && (
-          <div id={titleId} className="px-4 pb-2 pt-3 text-[0.8125rem] font-semibold" style={{ color: 'var(--on-surface-variant)' }}>
+          <div id={titleId} className={titleHidden ? 'sr-only' : 'px-4 pb-2 pt-3 text-[0.8125rem] font-semibold'} style={{ color: 'var(--on-surface-variant)' }}>
             {title}
           </div>
         )}

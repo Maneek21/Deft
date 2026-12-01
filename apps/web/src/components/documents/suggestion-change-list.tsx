@@ -38,10 +38,11 @@ export function SuggestionChangeList({ blocks, selected, onToggle, onActivate, a
         // around it, so the list item stays a list item, ticking never scrolls or pulses, and Enter or Space shows it.
         // Its name says what it does; the change's text, presentational inside a button, stays its description.
         const contentId = `${idPrefix}-change-${index}`;
-        return <li key={block.block_id}
-          className={`flex min-w-0 gap-[10px] ${density === 'compact' ? 'px-0 py-[8px]' : 'px-[16px] py-[12px]'}`}
+        // Polish3 P18: on touch, deft-change-row and deft-change-check (globals.css) trim the gutter before the checkbox.
+        return <li key={block.block_id} data-density={density}
+          className={`deft-change-row flex min-w-0 gap-[10px] ${density === 'compact' ? 'px-0 py-[8px]' : 'px-[16px] py-[12px]'}`}
           style={{ background: activeIndex === index ? 'var(--bg-hover)' : undefined }}>
-          {onToggle && <span onClick={event => event.stopPropagation()}>
+          {onToggle && <span className="deft-change-check" onClick={event => event.stopPropagation()}>
             <Checkbox checked={selected.has(block.block_id)} onChange={() => onToggle(block.block_id)}
               ariaLabel={numbered ? `Include change ${index + 1}` : `Include change: ${changeName(block)}`} disabled={disabled}/>
           </span>}

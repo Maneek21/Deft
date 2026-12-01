@@ -98,8 +98,9 @@ export function DocumentRightPanel(props: {
   const phone = useIsPhone();
   if (phone) {
     return (
-      // Polish2 P6: the sheet is titled by its tab ("History"), not the generic "Document panel".
-      <AppBottomSheet open onClose={props.onClose} title={TAB_LABEL[shownTab(props.tab, props.canSeeHistory)]}>
+      // Polish2 P6: the sheet is named by its tab ("History"), not the generic "Document panel". Polish3 P18: the
+      // selected tab right under it already shows that word, so the title names the sheet without being drawn.
+      <AppBottomSheet open onClose={props.onClose} title={TAB_LABEL[shownTab(props.tab, props.canSeeHistory)]} titleHidden>
         <div className="flex max-h-[56vh] min-h-[40vh] min-w-0 flex-col">
           <PanelBody {...props} />
         </div>

@@ -201,3 +201,68 @@ test('polish3 P15: highlighted text is inset from the bar without moving; a head
     await browser.close();
   }
 });
+// DOCS-UI polish3 P18 (visual review 2, ui-P-review-sheet-partial-390-dark.png, ui-P-approval-card-chat-390-light.png):
+// on a phone the change list's checkboxes sat behind a ~40 px gutter: the review sheet's 16 px row padding plus the
+// 44 px target's 13 px of slack around the 18 px box. On touch the target reaches into that slack on the left, so the
+// box lines up with the text around it (the card's content edge; 8 px in on the sheet), with the 44 px target kept.
+const CHANGES_HARNESS = `
+import React, { useState } from 'react';
+import { createRoot } from 'react-dom/client';
+import { SuggestionChangeList } from './src/components/documents/suggestion-change-list';
+const para = (id, text) => ({ type: 'paragraph', attrs: { id }, content: [{ type: 'text', text }] });
+const blocks = [
+  { block_id: 'b1', before: para('b1', 'Old one.'), after: para('b1', 'New one.'), conflict: false },
+  { block_id: 'b2', before: null, after: para('b2', 'A new paragraph.'), conflict: false },
+];
+function Harness() {
+  const [selected, setSelected] = useState(new Set(['b1', 'b2']));
+  const toggle = (id) => setSelected((s) => { const n = new Set(s); if (n.has(id)) n.delete(id); else n.add(id); return n; });
+  return <div style={{ padding: '16px' }}><div data-list-box="">
+    <SuggestionChangeList blocks={blocks} selected={selected} onToggle={toggle} density={window.__density} numbered={window.__density === 'comfortable'} />
+  </div></div>;
+}
+createRoot(document.getElementById('root')).render(<Harness/>);`;
+
+type CheckLook = { listLeft: number; box: { x: number; width: number }; target: { x: number; width: number; height: number } };
+
+test('polish3 P18: on a phone a change list\'s checkbox box lines up with the text, its 44 px target kept; desktop unchanged', async () => {
+  const css = await appStyles(['src/components/documents/suggestion-change-list.tsx', 'src/components/controls']);
+  const js = await bundleOf(CHANGES_HARNESS);
+  const browser = await launch();
+  try {
+    for (const phone of [true, false]) {
+      for (const density of ['comfortable', 'compact'] as const) {
+        const context = await browser.newContext(phone
+          ? { viewport: { width: 390, height: 844 }, hasTouch: true, isMobile: true }
+          : { viewport: { width: 1280, height: 800 } });
+        const tab = await context.newPage();
+        const errors: string[] = [];
+        tab.on('pageerror', (e: Error) => errors.push(e.message));
+        await tab.setContent(appHtml({ theme: 'dark', css }));
+        await tab.evaluate((d: string) => { (window as any).__density = d; }, density);
+        await tab.addScriptTag({ content: js });
+        const first = tab.locator('label.deft-control').first();
+        await first.waitFor();
+        const look: CheckLook = await first.evaluate((label: HTMLElement): CheckLook => {
+          const list = document.querySelector('[data-list-box]')!.getBoundingClientRect();
+          const box = label.querySelector('span[aria-hidden="true"]')!.getBoundingClientRect();
+          const target = label.getBoundingClientRect();
+          return { listLeft: list.left, box: { x: box.x, width: box.width }, target: { x: target.x, width: target.width, height: target.height } };
+        });
+        const where = `${phone ? '390' : '1280'} ${density}`;
+        const inset = look.box.x - look.listLeft;
+        if (phone) {
+          assert.ok(look.target.width >= 44 - 0.5 && look.target.height >= 44 - 0.5, `${where}: the target stays 44 px (${JSON.stringify(look)})`);
+          assert.ok(look.target.x >= 0, `${where}: the target stays on screen`);
+          assert.ok(inset <= (density === 'comfortable' ? 8.5 : 0.5), `${where}: no gutter before the box (${inset} px in; ${JSON.stringify(look)})`);
+        } else {
+          assert.ok(inset >= (density === 'comfortable' ? 16 : 0) - 0.5, `${where}: the desktop layout is unchanged (${inset} px in)`);
+        }
+        assert.deepEqual(errors, []);
+        await context.close();
+      }
+    }
+  } finally {
+    await browser.close();
+  }
+});

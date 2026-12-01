@@ -381,6 +381,15 @@ input:focus, textarea:focus {
   background: var(--surface-container);
 }
 
+/* DOCS-UI polish3 P18: a change list (the phone review sheet, the approval card) on touch. The checkbox's 44 px target
+   has 13 px of slack each side of its 18 px box; the target reaches 13 px into the padding on its left, so the box lines
+   up with the text around it instead of sitting behind a gutter, and the comfortable row's left padding is 8 px. Unlayered,
+   so it wins over the row's padding utilities. A fine pointer above 720 px keeps the desktop layout. */
+@media (pointer: coarse), (max-width: 720px) {
+  .deft-change-check { margin-left: -13px; }
+  .deft-change-row[data-density="comfortable"] { padding-left: 8px; }
+}
+
 @layer components {
 .deft-btn {
   display: inline-flex;
