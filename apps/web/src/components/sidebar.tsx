@@ -216,7 +216,7 @@ function ChatSidebarContent({
             {canBrowsePublicSpaces(user?.role) && (
               <button
                 onClick={() => setBrowseSpacesOpen(true)}
-                className="p-0.5 rounded"
+                className="deft-control inline-flex items-center justify-center p-0.5 rounded"
                 style={{ color: 'var(--outline)' }}
                 title="Browse spaces"
                 aria-label="Browse spaces"
@@ -226,7 +226,7 @@ function ChatSidebarContent({
             )}
             <button
               onClick={onOpenCreateSpace}
-              className="p-0.5 rounded"
+              className="deft-control inline-flex items-center justify-center p-0.5 rounded"
               style={{ color: 'var(--outline)' }}
               title="Create space"
             >
@@ -246,7 +246,7 @@ function ChatSidebarContent({
               <Link
                 href={`/chat?space=${space.id}`}
                 onClick={(event) => handleSpaceLinkClick(event, space.id)}
-                className="w-full text-left px-2 flex items-center gap-1.5 relative min-h-[44px] md:min-h-0 md:h-8"
+                className="deft-control deft-control-sm w-full text-left px-2 flex items-center gap-1.5 relative"
                 style={{
                   background: active ? 'var(--bg-active)' : 'transparent',
                   color: active ? 'var(--on-surface)' : hasUnread ? 'var(--on-surface)' : 'var(--on-surface-variant)',
@@ -289,7 +289,7 @@ function ChatSidebarContent({
                   disabled={huddleBusy}
                   aria-busy={huddleBusy}
                   aria-label={`Join huddle in ${space.name} with ${activeHuddles.get(space.id)!.participants.length} participants`}
-                  className="absolute right-1 top-1/2 -translate-y-1/2 flex min-h-[32px] min-w-[44px] items-center justify-center gap-1 text-[9px] font-medium flex-shrink-0 px-1.5 py-0.5 rounded-full hover:opacity-80 disabled:cursor-wait disabled:opacity-60"
+                  className="deft-control deft-control-sm absolute right-1 top-1/2 -translate-y-1/2 flex min-w-[44px] items-center justify-center gap-1 text-[9px] font-medium flex-shrink-0 px-1.5 py-0.5 rounded-full hover:opacity-80 disabled:cursor-wait disabled:opacity-60"
                   style={{ background: 'rgba(34,197,94,0.15)', color: '#22c55e' }}
                   title="Join huddle"
                 >
@@ -313,7 +313,7 @@ function ChatSidebarContent({
           </span>
           <button
             onClick={() => setCreateDmOpen(true)}
-            className="p-0.5 rounded"
+            className="deft-control inline-flex items-center justify-center p-0.5 rounded"
             style={{ color: 'var(--outline)' }}
             title="New direct message"
           >
@@ -360,7 +360,7 @@ function ChatSidebarContent({
                 key={space.id}
                 href={`/chat?space=${space.id}`}
                 onClick={(event) => handleSpaceLinkClick(event, space.id)}
-                className="w-full text-left px-2 flex items-center gap-2 min-h-[44px] md:min-h-0 md:h-8"
+                className="deft-control deft-control-sm w-full text-left px-2 flex items-center gap-2"
                 style={{
                   background: active ? 'var(--bg-active)' : 'transparent',
                   color: active ? 'var(--on-surface)' : hasUnread ? 'var(--on-surface)' : 'var(--on-surface-variant)',
@@ -483,7 +483,7 @@ function ChatSidebarContent({
               <button
                 key={employee.id}
                 onClick={() => openDmWith(employee.user_id)}
-                className="w-full text-left px-2 flex items-center gap-2 min-h-[44px] md:min-h-0 md:h-8"
+                className="deft-control deft-control-sm w-full text-left px-2 flex items-center gap-2"
                 style={{
                   background: 'transparent',
                   color: 'var(--on-surface-variant)',
@@ -582,7 +582,7 @@ function TasksSidebarContent({ onNav }: { onNav?: () => void }) {
         <Link
           href="/tasks?view=my"
           onClick={onNav}
-          className="w-full text-left px-2 flex items-center gap-2"
+          className="deft-control w-full text-left px-2 flex items-center gap-2"
           style={{
             height: '36px',
             background: isMyTasksActive ? 'var(--bg-active)' : 'transparent',
@@ -608,7 +608,7 @@ function TasksSidebarContent({ onNav }: { onNav?: () => void }) {
           </span>
           <button
             onClick={() => setCreateProjectOpen(true)}
-            className="p-0.5 rounded"
+            className="deft-control inline-flex items-center justify-center p-0.5 rounded"
             style={{ color: 'var(--outline)' }}
             title="Create project"
           >
@@ -621,7 +621,7 @@ function TasksSidebarContent({ onNav }: { onNav?: () => void }) {
             <button
               key={project.id}
               onClick={() => { router.push(taskProjectHref(searchParams, project.id)); onNav?.(); }}
-              className="w-full text-left px-2 flex items-center gap-2 min-h-[44px] md:min-h-0 md:h-8"
+              className="deft-control deft-control-sm w-full text-left px-2 flex items-center gap-2"
               style={{
                 background: active ? 'var(--bg-active)' : 'transparent',
                 color: active ? 'var(--on-surface)' : 'var(--on-surface-variant)',
@@ -684,7 +684,7 @@ function AppSidebarContent({ app, groups, pathname, onNav }: {
         key={item.id} type="button" disabled={item.disabled}
         onClick={() => { experienceNavigation.select(item.id); onNav(); }}
         aria-current={item.selected ? 'page' : undefined}
-        className="flex min-h-[44px] w-full min-w-0 items-center gap-2 rounded-full px-3 text-left text-[0.8125rem] font-medium hover:bg-[var(--bg-hover)] disabled:cursor-default disabled:opacity-50 md:h-8 md:min-h-0"
+        className="deft-control deft-control-sm flex w-full min-w-0 items-center gap-2 rounded-full px-3 text-left text-[0.8125rem] font-medium hover:bg-[var(--bg-hover)] disabled:cursor-default disabled:opacity-50"
         style={{ background: item.selected ? 'var(--bg-active)' : undefined, color: item.selected ? 'var(--on-surface)' : 'var(--on-surface-variant)' }}
       ><span className="truncate flex-1">{item.label}</span></button>)}
       {app.links.filter(link => !experienceNavigation?.items.length || !isAppNavigationLinkActive(pathname, link)).map((link) => {
@@ -696,7 +696,7 @@ function AppSidebarContent({ app, groups, pathname, onNav }: {
             onClick={onNav}
             aria-current={active ? 'page' : undefined}
             title={link.label}
-            className="flex w-full min-w-0 items-center gap-2 rounded-full px-2 text-left text-[0.8125rem] font-medium min-h-[44px] md:min-h-0 md:h-8 hover:bg-[var(--bg-hover)]"
+            className="deft-control deft-control-sm flex w-full min-w-0 items-center gap-2 rounded-full px-2 text-left text-[0.8125rem] font-medium hover:bg-[var(--bg-hover)]"
             style={{
               background: active ? 'var(--bg-active)' : undefined,
               color: active ? 'var(--on-surface)' : 'var(--on-surface-variant)',
@@ -714,7 +714,7 @@ function AppSidebarContent({ app, groups, pathname, onNav }: {
           onClick={onNav}
           aria-current={followUpsActive ? 'page' : undefined}
           title="Linked tasks"
-          className="flex min-h-[44px] w-full min-w-0 items-center gap-2 rounded-full px-2 text-left text-[0.8125rem] font-medium hover:bg-[var(--bg-hover)] md:h-8 md:min-h-0"
+          className="deft-control deft-control-sm flex w-full min-w-0 items-center gap-2 rounded-full px-2 text-left text-[0.8125rem] font-medium hover:bg-[var(--bg-hover)]"
           style={{
             background: followUpsActive ? 'var(--bg-active)' : undefined,
             color: followUpsActive ? 'var(--on-surface)' : 'var(--on-surface-variant)',
@@ -766,7 +766,7 @@ function SettingsSidebarContent({ onNav }: { onNav?: () => void }) {
                     key={section.href}
                     href={section.href}
                     onClick={onNav}
-                    className="w-full text-left px-2 flex items-center gap-2 block"
+                    className="deft-control w-full text-left px-2 flex items-center gap-2 block"
                     style={{
                       height: '34px',
                       background: active ? 'var(--bg-active)' : 'transparent',
@@ -788,7 +788,7 @@ function SettingsSidebarContent({ onNav }: { onNav?: () => void }) {
             <button
               type="button"
               onClick={() => setAdvancedOpen((open) => !open)}
-              className="flex h-8 w-full items-center justify-between rounded-full px-2 text-left"
+              className="deft-control deft-control-sm flex w-full items-center justify-between rounded-full px-2 text-left"
               style={{
                 background: advancedActive ? 'var(--bg-active)' : 'transparent',
                 color: advancedActive ? 'var(--on-surface)' : 'var(--outline)',
@@ -807,7 +807,7 @@ function SettingsSidebarContent({ onNav }: { onNav?: () => void }) {
                       key={section.href}
                       href={section.href}
                       onClick={onNav}
-                      className="block flex h-[34px] w-full items-center gap-2 px-2 text-left"
+                      className="deft-control block flex h-[34px] w-full items-center gap-2 px-2 text-left"
                       style={{
                         background: active ? 'var(--bg-active)' : 'transparent',
                         color: active ? 'var(--on-surface)' : 'var(--on-surface-variant)',
@@ -1023,7 +1023,7 @@ export function Sidebar({
         <div className="flex items-center gap-1">
           <button
             onClick={toggleCollapsed}
-            className="hidden md:flex p-1 rounded-md items-center justify-center"
+            className="deft-control hidden md:flex p-1 rounded-md items-center justify-center"
             style={{ color: 'var(--outline)' }}
             title="Collapse sidebar"
           >
@@ -1042,7 +1042,7 @@ export function Sidebar({
 
       {/* Settings gets the full sidebar for its own navigation. */}
       {pathname.startsWith('/settings') ? (
-        <Link href="/dashboard" onClick={handleNav} className="deft-control mx-3 mb-2 flex min-h-10 items-center gap-2 rounded-lg px-3 text-sm hover:bg-[var(--bg-hover)]" style={{ color: 'var(--on-surface-variant)' }}>
+        <Link href="/dashboard" onClick={handleNav} className="deft-control deft-control-lg mx-3 mb-2 flex items-center gap-2 rounded-lg px-3 text-sm hover:bg-[var(--bg-hover)]" style={{ color: 'var(--on-surface-variant)' }}>
           <PanelLeftOpen size={16} /> Back to workspace
         </Link>
       ) : <div className="px-3 py-1 flex-1 min-h-0 overflow-y-auto">
@@ -1095,7 +1095,7 @@ export function Sidebar({
         {contextualContent}
       </div>}
 
-      {!pathname.startsWith('/settings') && <div className="flex-shrink-0 pt-2" style={{ borderTop: '1px solid var(--outline-variant)' }}><Link href="/settings" onClick={handleNav} className="deft-control mx-3 mb-2 flex min-h-10 items-center gap-2.5 rounded-lg px-2 text-[0.8125rem] hover:bg-[var(--bg-hover)]" style={{ color: 'var(--on-surface-variant)' }}><Settings size={18} strokeWidth={1.5} /> Settings</Link></div>}
+      {!pathname.startsWith('/settings') && <div className="flex-shrink-0 pt-2" style={{ borderTop: '1px solid var(--outline-variant)' }}><Link href="/settings" onClick={handleNav} className="deft-control deft-control-lg mx-3 mb-2 flex items-center gap-2.5 rounded-lg px-2 text-[0.8125rem] hover:bg-[var(--bg-hover)]" style={{ color: 'var(--on-surface-variant)' }}><Settings size={18} strokeWidth={1.5} /> Settings</Link></div>}
 
       {/* Bottom user section — no border, tonal separation */}
       <div
@@ -1167,7 +1167,7 @@ export function Sidebar({
                     await api.delete('/api/users/status');
                     setUserMenuOpen(false);
                   }}
-                  className="rounded px-1.5 py-0.5 text-[10px] hover:opacity-70"
+                  className="deft-control inline-flex items-center justify-center rounded px-1.5 py-0.5 text-[10px] hover:opacity-70"
                   style={{ color: 'var(--text-tertiary)' }}
                 >
                   Clear
@@ -1187,7 +1187,7 @@ export function Sidebar({
   const collapsedContent = (
     <div className="flex flex-col h-full items-center py-3 gap-1">
       {/* Logo (collapsed) */}
-      <Link href="/dashboard" title="Dashboard" className="hover:opacity-80 transition-opacity">
+      <Link href="/dashboard" title="Dashboard" className="deft-control inline-flex items-center justify-center hover:opacity-80 transition-opacity">
         <Logo variant="icon" className="w-8 h-8 mb-2 flex-shrink-0" />
       </Link>
 
@@ -1199,7 +1199,7 @@ export function Sidebar({
           : isPrimaryNavigationItemActive(pathname, item.href) || isDriveNavActive(pathname, item.href);
         return (
           <Link key={item.kind === 'app' ? item.installationId : item.href} href={item.href} title={item.name}
-            className="w-9 h-9 flex items-center justify-center rounded-full"
+            className="deft-control w-9 h-9 flex items-center justify-center rounded-full"
             style={{
               background: active ? 'var(--bg-active)' : 'transparent',
               color: active ? 'var(--primary)' : 'var(--outline)',
@@ -1211,11 +1211,11 @@ export function Sidebar({
 
       <div className="flex-1" />
 
-      <Link href="/settings" title="Settings" className="flex h-9 w-9 items-center justify-center rounded-lg" style={{ color: 'var(--outline)' }}><Settings size={18} /></Link>
+      <Link href="/settings" title="Settings" className="deft-control flex h-9 w-9 items-center justify-center rounded-lg" style={{ color: 'var(--outline)' }}><Settings size={18} /></Link>
 
       {/* Expand button */}
       <button onClick={toggleCollapsed} title="Expand sidebar"
-        className="w-9 h-9 flex items-center justify-center rounded-lg"
+        className="deft-control w-9 h-9 flex items-center justify-center rounded-lg"
         style={{ color: 'var(--outline)' }}>
         <PanelLeftOpen size={16} strokeWidth={1.5} />
       </button>

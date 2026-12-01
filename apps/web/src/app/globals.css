@@ -403,6 +403,7 @@ input:focus, textarea:focus {
 .deft-btn:disabled, .deft-btn[aria-disabled="true"] { opacity: .5; cursor: not-allowed; }
 .deft-control-sm { min-height: 32px; min-width: 32px; }
 .deft-control-md { min-height: 36px; min-width: 36px; }
+.deft-control-lg { min-height: 40px; min-width: 40px; }
 /* Accessibility floor must win over utilities and desktop size modifiers. */
 @media (pointer: coarse), (max-width: 720px) {
   .deft-btn, .deft-control, .deft-icon-button, .deft-pill {

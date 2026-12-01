@@ -20,7 +20,8 @@ export function useDriveTree(driveId: string | null) {
   return useSWR<{ folders: FolderDto[]; documents: DocumentDto[] }>(driveId ? driveTreeKey(driveId) : null, fetchJson);
 }
 
-const rowClass = 'w-full text-left px-2 flex items-center gap-1.5 relative min-h-[44px] md:min-h-0 md:h-8';
+/** A tree row: 32 px on a desktop pointer, the shared 44 px floor on touch and below 720 px (any width). */
+const rowClass = 'deft-control deft-control-sm w-full text-left px-2 flex items-center gap-1.5 relative';
 
 function rowStyle(active: boolean) {
   return {

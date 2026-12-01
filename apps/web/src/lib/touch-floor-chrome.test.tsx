@@ -87,3 +87,75 @@ test('DOCS-UI verify2 V20: the drive tree\'s Expand / Collapse buttons take the 
   const tag = openingTag(read('../components/drive/drive-sidebar.tsx'), "aria-label={`${open ? 'Collapse' : 'Expand'} ${label}`}");
   assert.ok(takesFloor(tag), tag);
 });
+
+// --- Verify2 fix round 1 (I1, M1): every target the sidebar renders, in every context, not a hand-picked list ---
+
+/** The shared floor classes, and the stretched row link (its ::after covers the row on touch). */
+const FLOOR_CLASS = /\bdeft-(?:control|btn|icon-button|pill|row-link)\b/;
+
+type Target = { line: number; region: string; tag: string; classes: string };
+
+/**
+ * Every interactive JSX opening tag in `source` (a button, Link, a, input, select or textarea, or any element with an
+ * onClick or role="button"), with its class string: a literal, a template, or a `const` string in the same file.
+ * `regions` names each function the line falls in, so a test can see each sidebar context was scanned.
+ */
+function interactiveTargets(source: string): Target[] {
+  const constants = new Map([...source.matchAll(/const (\w+) = '([^']*)';/g)].map((m) => [m[1]!, m[2]!]));
+  const regions = [...source.matchAll(/^(?:export )?function (\w+)/gm)].map((m) => ({ at: m.index!, name: m[1]! }));
+  const targets: Target[] = [];
+  for (const match of source.matchAll(/<(button|Link|a|input|select|textarea|div|span|li)\b/g)) {
+    const start = match.index!;
+    let depth = 0;
+    let end = start + 1;
+    for (; end < source.length; end += 1) {
+      const ch = source[end];
+      if (ch === '{') depth += 1;
+      else if (ch === '}') depth -= 1;
+      else if (ch === '>' && depth === 0 && source[end - 1] !== '=') break;
+    }
+    const tag = source.slice(start, end + 1);
+    const interactive = ['button', 'Link', 'a', 'input', 'select', 'textarea'].includes(match[1]!) || /\bonClick=|role="button"/.test(tag);
+    if (!interactive) continue;
+    const literal = /className=(?:"([^"]*)"|\{`([^`]*)`\}|\{(\w+)\})/.exec(tag);
+    const classes = literal ? (literal[1] ?? literal[2] ?? constants.get(literal[3]!) ?? '') : '';
+    const region = regions.filter((r) => r.at < start).pop()?.name ?? '(module)';
+    targets.push({ line: source.slice(0, start).split('\n').length, region, tag, classes });
+  }
+  return targets;
+}
+
+/** The sidebar's own targets: everything the Sidebar renders, up to the status modal (a dialog, not the aside). */
+const sidebarSource = () => { const s = read('../components/sidebar.tsx'); return s.slice(0, s.indexOf('function StatusModal')); };
+/** A full-screen backdrop (fixed inset-0) is the whole screen, not a small target. */
+const isBackdrop = (target: Target) => /\bfixed\b/.test(target.classes) && /\binset-0\b/.test(target.classes);
+
+test('DOCS-UI verify2 r1 (I1): every interactive element the sidebar renders takes the touch floor, in every context (Chat, Tasks, apps, Settings, the main nav, the rail)', () => {
+  const targets = interactiveTargets(sidebarSource()).filter((t) => !isBackdrop(t));
+  // The scan reaches each sidebar context, so a context can't slip by unscanned.
+  for (const region of ['ChatSidebarContent', 'TasksSidebarContent', 'AppSidebarContent', 'SettingsSidebarContent', 'Sidebar']) {
+    assert.ok(targets.some((t) => t.region === region), `targets found in ${region}`);
+  }
+  const bare = targets.filter((t) => !FLOOR_CLASS.test(t.classes)).map((t) => `${t.region}:${t.line}: ${t.tag.replace(/\s+/g, ' ').slice(0, 160)}`);
+  assert.deepEqual(bare, []);
+});
+
+test('DOCS-UI verify2 r1 (I1): every interactive element of the drive tree (branch links, expand buttons, All drives, + New drive) takes the touch floor', () => {
+  const targets = interactiveTargets(read('../components/drive/drive-sidebar.tsx'));
+  assert.ok(targets.length >= 6, `drive tree targets (${targets.length})`);
+  const bare = targets.filter((t) => !FLOOR_CLASS.test(t.classes)).map((t) => `${t.region}:${t.line}: ${t.tag.replace(/\s+/g, ' ').slice(0, 160)}`);
+  assert.deepEqual(bare, []);
+});
+
+test('DOCS-UI verify2 r1 (M1): no min-h-* utility on a floor-class element in the sidebar or the drive tree (desktop sizes come from deft-control-sm / -md / -lg)', () => {
+  const offenders = [...interactiveTargets(sidebarSource()), ...interactiveTargets(read('../components/drive/drive-sidebar.tsx'))]
+    .filter((t) => FLOOR_CLASS.test(t.classes) && /(?:^|\s)(?:[\w-]+:)?min-h-/.test(t.classes))
+    .map((t) => `${t.region}:${t.line}: ${t.classes}`);
+  assert.deepEqual(offenders, []);
+  const css = read('../app/globals.css');
+  assert.match(css, /\.deft-control-lg \{ min-height: 40px; min-width: 40px; \}/, 'the 40 px desktop size');
+  const sidebar = read('../components/sidebar.tsx');
+  for (const anchor of ['<Link href="/settings" onClick={handleNav}', '<Link href="/dashboard" onClick={handleNav}']) {
+    assert.match(openingTag(sidebar, anchor), /className="deft-control deft-control-lg /, anchor);
+  }
+});

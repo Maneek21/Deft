@@ -265,18 +265,32 @@ test('DOCS-UI verify2 V21: the re-check\'s components use the pairs measured her
   assert.match(css, /input:focus, textarea:focus \{[^}]*box-shadow: 0 0 0 2px var\(--primary-container\) !important;/);
   const chat = read('../components/space-chat.tsx');
   // The day divider ("Today") is --outline text, not the --outline-variant border colour (1.98 dark, 1.46 light).
-  assert.match(chat, /\{formatDayLabel\(msg\.created_at\)\}/);
+  // Pinned to the measured pair: the span's only colour is --outline, at full opacity, with nothing faded around it.
+  const divider = chat.slice(chat.indexOf('{showDaySeparator && ('), chat.indexOf('{formatDayLabel(msg.created_at)}'));
+  assert.ok(divider.length > 0 && divider.length < 600, 'the day divider');
+  assert.deepEqual([...divider.matchAll(/(?<![-\w])color\s*:\s*([^,}\n]+)/g)].map((m) => m[1]!.trim()), ["'var(--outline)'"], 'its only colour');
+  assert.doesNotMatch(divider, /opacity|text-\[(?:#|var|rgb|color)|text-(?:white|black|gray|slate|zinc|neutral)|\/\d{1,2}\b/, 'no opacity, colour utility or alpha modifier');
   assert.doesNotMatch(chat, /color: 'var\(--outline-variant\)'/, 'no text in the border colour');
   // The channel description is --outline at full opacity (was --on-surface-variant at .7: 3.52 light).
   assert.match(chat, /<p className="text-\[11px\] truncate" style=\{\{ color: 'var\(--outline\)' \}\}\s*title=\{spaceDescription\}>/);
   // The Chat / Docs tabs are the shared active pill (white on --primary-container) when selected.
   const tab = chat.slice(chat.indexOf("{(['chat', 'docs'] as const).map((tab) => ("), chat.indexOf("{tab === 'chat' ? 'Chat' : 'Docs'}"));
+  // The active-pill class does the styling: deft-pill plus data-active; nothing overrides it while active.
+  assert.match(tab, /className="deft-pill[ "]/, 'the tab is a deft-pill');
   assert.match(tab, /data-active=\{activeTab === tab\}/);
-  assert.doesNotMatch(tab, /var\(--accent-muted\)|color: activeTab === tab/, 'no inline colours over the active pill');
-  // The Inbox lane counts take the pill's own colour (no opacity fade).
+  assert.match(tab, /style=\{activeTab === tab \? undefined : \{ color: 'var\(--on-surface-variant\)' \}\}/, 'inline colour only while inactive');
+  assert.doesNotMatch(tab, /opacity|background|text-\[(?:#|var|rgb)|text-(?:white|black)|bg-/, 'no other colour, fill or opacity');
+  // The Inbox lane counts inherit the pill's colours: the span has no class but its margin, no style, no colour.
   const inbox = read('../app/(app)/inbox/page.tsx');
   const lanes = inbox.slice(inbox.indexOf('aria-label="Inbox lanes"'), inbox.indexOf('</nav>', inbox.indexOf('aria-label="Inbox lanes"')));
-  assert.doesNotMatch(lanes, /opacity-/, 'the lane counts');
+  for (const lane of ['needs_you', 'updates']) {
+    assert.match(lanes, new RegExp(`<button type="button" onClick=\\{\\(\\) => setTab\\('${lane}'\\)\\} className="deft-pill" data-active=\\{tab === '${lane}'\\}[^>]*>\\s*[^<{]+\\s*\\{counts\\.${lane}\\.count > 0 && <span className="ml-1">\\{counts\\.${lane}\\.count\\}</span>\\}`), `the ${lane} count inherits the pill`);
+  }
+  for (const lane of ['needs_you', 'updates']) {
+    const start = lanes.indexOf(`setTab('${lane}')`);
+    const button = lanes.slice(lanes.lastIndexOf('<button', start), lanes.indexOf('</button>', start));
+    assert.doesNotMatch(button, /opacity|style=|text-\[(?:#|var|rgb)|text-(?:white|black|gray)|bg-/, `no fade or colour override on the ${lane} lane`);
+  }
   // The composer sheet's section labels are --outline at full opacity.
   const composer = read('../components/rich-composer.tsx');
   for (const label of ['Work', 'Insert', 'Format']) {
