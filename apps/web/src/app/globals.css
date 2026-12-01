@@ -362,6 +362,11 @@ input:focus, textarea:focus {
   border-color: transparent;
 }
 
+/* V21 re-review: the hover fade (opacity .88) would composite the white text and the fill against the page and drop
+   the active pill below 4.5:1 (4.24 dark, 4.44 light), so the active pill keeps full opacity on hover. */
+.deft-pill[data-active="true"]:hover,
+.deft-pill-active:hover { opacity: 1; }
+
 .deft-pill-icon {
   width: 2.25rem;
   min-width: 2.25rem;

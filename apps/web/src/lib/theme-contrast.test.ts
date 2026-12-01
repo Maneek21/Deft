@@ -162,6 +162,22 @@ test('V21 review: no CSS rule fills with --accent, --danger, --status-red or --o
   assert.deepEqual(offenders, []);
 });
 
+test('V21 re-review: the active pill keeps full opacity on hover, so white on the fill stays at AA (the .88 fade would composite it to 4.24 dark, 4.44 light)', () => {
+  const plain = css.replace(/\/\*[\s\S]*?\*\//g, '');
+  const rule = /\.deft-pill\[data-active="true"\]:hover\s*,\s*\.deft-pill-active:hover\s*\{([^}]*)\}/.exec(plain);
+  assert.ok(rule, 'an active-pill :hover rule follows .deft-pill:hover');
+  assert.match(rule[1]!, /opacity\s*:\s*1\s*;?/);
+  assert.ok(plain.indexOf(rule[0]) > plain.indexOf('.deft-pill:hover'), 'it comes after the generic hover fade, so it wins');
+  // And the faded pair really would fail, which is why the override matters.
+  for (const theme of ['dark', 'light'] as const) {
+    const page = color(theme, 'var(--surface)');
+    const fill = over(color(theme, 'var(--primary-container)'), page, 0.88);
+    const ink = over(color(theme, '#fff'), page, 0.88);
+    assert.ok(ratio(ink, fill) < 4.5, `${theme}: the faded pair is below 4.5 (${ratio(ink, fill).toFixed(2)})`);
+    assert.ok(ratio(color(theme, '#fff'), color(theme, 'var(--primary-container)')) >= 4.5, `${theme}: the opaque pair passes`);
+  }
+});
+
 test('V21 review: --primary-container is never a foreground (text or icon colour) on the web app; it is a fill and an indicator', () => {
   const root = fileURLToPath(new URL('..', import.meta.url));
   const offenders: string[] = [];
