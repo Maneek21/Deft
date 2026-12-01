@@ -24,7 +24,8 @@ const TEMPLATES: TemplateList = {
   personal: [],
 };
 
-const decode = (text: string) => text.replace(/&#x27;|&#39;/g, "'").replace(/&amp;/g, '&').replace(/&quot;/g, '"');
+// &amp; is unescaped last, so "&amp;quot;" decodes once to "&quot;" (never twice to '"').
+const decode = (text: string) => text.replace(/&#x27;|&#39;/g, "'").replace(/&quot;/g, '"').replace(/&amp;/g, '&');
 const readable = (html: string) => decode(html.replace(/<[^>]+>/g, ' ')).replace(/\s+/g, ' ').trim();
 /** The accessible names of the gallery's buttons, in order. */
 const buttonNames = (html: string) => [...html.matchAll(/<button[^>]*aria-label="([^"]*)"/g)].map((m) => decode(m[1]!));
