@@ -106,7 +106,7 @@ before(async () => {
 
 after(async () => {
   if (seeded && client) {
-    for (const table of ['attention_events', 'attention_items', 'action_receipts', 'agent_action_approvers', 'agent_actions', 'agent_session_turns', 'tasks', 'projects', 'notifications', 'messages']) {
+    for (const table of ['attention_events', 'attention_items', 'action_receipts', 'agent_action_approvers', 'agent_actions', 'agent_session_turns', 'tasks', 'projects', 'notifications', 'messages', 'wiki_pages']) {
       await client.query(`DELETE FROM ${table} WHERE org_id=$1`, [orgId]);
     }
     await client.query('DELETE FROM space_members WHERE space_id IN (SELECT id FROM spaces WHERE org_id=$1)', [orgId]);
@@ -129,7 +129,7 @@ function assertRedacted(rows: Array<Record<string, any>>, actionId: string, key:
   const text = JSON.stringify(row);
   for (const part of REDACTED) assert.equal(text.includes(`${canary(key)}-${part}`), false, `${label}: ${part} redacted`);
   assert.equal(row.content_redacted, true, `${label}: marked redacted`);
-  assert.equal(row.action, 'create_task', `${label}: type kept`);
+  assert.ok(['create_task', 'wiki_write'].includes(row.action), `${label}: type kept`);
 }
 
 function assertFull(rows: Array<Record<string, any>>, actionId: string, key: string, label: string) {
@@ -246,4 +246,61 @@ test('W2-FIX-005: Defty turn text from a room an owner/admin cannot read stays h
   }
   const requesterTurns = await turnsAs(ids.requester);
   for (const part of ['INPUT', 'REPLY', 'ERROR']) assert.ok(requesterTurns.includes(`CANARY-TURN-HIDDEN-${part}`), `requester keeps ${part}`);
+});
+
+test('review fixes: wiki targets, room-name targets, receipts and employee-backed reads follow the rule', async (t) => {
+  if (unavailable) return t.skip(unavailable);
+  const q = (text: string, values: unknown[]) => client!.query(text, values);
+  const tag = randomUUID().slice(0, 8);
+  const add = async (key: string, fields: { params?: unknown; result?: unknown; before?: unknown; conversation?: string; employee?: string | null; error?: string | null }) => {
+    const id = randomUUID();
+    await q(`INSERT INTO agent_actions(id,org_id,user_id,conversation_id,agent_employee_id,action,params,result,before_state,error,approval_tier,approval_status,executed_at,source)
+      VALUES($1,$2,$3,$4,$5,'wiki_write',$6,$7,$8,$9,'quick','approved',now(),'mention')`, [
+      id, orgId, ids.requester, fields.conversation ?? room.readable, fields.employee ?? null,
+      JSON.stringify({ content: `${canary(key)}-PARAMS`, ...(fields.params as object ?? {}) }),
+      fields.result === undefined ? null : JSON.stringify(fields.result),
+      fields.before === undefined ? null : JSON.stringify(fields.before), fields.error ?? null,
+    ]);
+    return id;
+  };
+  // A wiki page private to the requester.
+  const page = randomUUID(), slug = `private-page-${tag}`;
+  await q(`INSERT INTO wiki_pages(id,org_id,scope,user_id,type,title,slug,content) VALUES($1,$2,'user',$3,'fact','Private',$4,'x')`, [page, orgId, ids.requester, slug]);
+  const frozen = await add('frozen', { before: { wiki_proposal_target: { v: 1, mode: 'update', slug, page_id: page, revision: null } } });
+  const slugOnly = await add('slugonly', { result: { slug, action: 'updated' } });
+  // A private room the admins are not in, named so that a partial name resolves to it.
+  const secret = randomUUID();
+  await q('INSERT INTO spaces(id,org_id,name,type,created_by) VALUES($1,$2,$3,\'private\',$4)', [secret, orgId, `Secret ${tag} Room`, ids.requester]);
+  await q('INSERT INTO space_members(id,space_id,user_id) VALUES($1,$2,$3)', [randomUUID(), secret, ids.requester]);
+  const byName = await add('byname', { params: { space_name: `  #secret ${tag}` } });
+  const byResolved = await add('byresolved', { params: { resolved_space_id: secret } });
+  for (const viewer of [ids.owner, ids.admin]) {
+    const rows = await request(viewer, '/api/agent', '/actions');
+    assertRedacted(rows, frozen, 'frozen', `${roles[viewer]} frozen wiki target`);
+    assertRedacted(rows, slugOnly, 'slugonly', `${roles[viewer]} slug-only wiki target`);
+    assertRedacted(rows, byName, 'byname', `${roles[viewer]} partial space_name target`);
+    assertRedacted(rows, byResolved, 'byresolved', `${roles[viewer]} resolved_space_id target`);
+  }
+  assertFull(await request(ids.requester, '/api/agent', '/actions'), frozen, 'frozen', 'requester keeps the wiki action');
+
+  // A receipt's decision reason carries the execution error.
+  await q(`INSERT INTO action_receipts(id,org_id,action_id,proposer,decision,decision_reason,action_name,action_params_json,result_json,signature_hmac)
+    VALUES($1,$2,$3,'defty','approved',$4,'create_task',$5,$6,'sig')`,
+    [randomUUID(), orgId, actions.hidden, 'CANARY-RECEIPT-REASON', JSON.stringify({ title: 'CANARY-RECEIPT-PARAMS' }), JSON.stringify({ x: 'CANARY-RECEIPT-RESULT' })]);
+  for (const viewer of [ids.owner, ids.admin]) {
+    const body = JSON.stringify(await request(viewer, '/api/agent', `/actions/${actions.hidden}/receipt`));
+    for (const part of ['REASON', 'PARAMS', 'RESULT']) assert.equal(body.includes(`CANARY-RECEIPT-${part}`), false, `${roles[viewer]} receipt ${part}`);
+  }
+  assert.ok(JSON.stringify(await request(ids.requester, '/api/agent', `/actions/${actions.hidden}/receipt`)).includes('CANARY-RECEIPT-REASON'), 'requester keeps the receipt');
+
+  // An employee-backed read (Defty envelope) on an admin's behalf.
+  const { ensureDeftyEmployee } = await import('../src/lib/ensure-defty-membership.js');
+  const defty = (await ensureDeftyEmployee(orgId)).employeeId;
+  const envelope = await add('envelope', { conversation: room.hidden, employee: defty, error: `${canary('envelope')}-ERROR` });
+  const { executeToolCall } = await import('../src/lib/agent-context.js');
+  for (const viewer of [ids.owner, ids.admin]) {
+    const read = (await executeToolCall('get_agent_activity', { limit: 100 }, orgId, viewer, undefined, defty)).result as { actions?: any[] };
+    assert.ok(Array.isArray(read.actions), JSON.stringify(read));
+    assertRedacted(read.actions!, envelope, 'envelope', `${roles[viewer]} employee-backed read`);
+  }
 });

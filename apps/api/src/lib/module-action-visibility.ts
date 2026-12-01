@@ -198,21 +198,33 @@ export function actionContentVisibleSql(
 }
 
 /**
- * Every object an action names by id in its params, result or before/after
- * state is readable to `userId`: tasks (`task_id`), notes (`note_id`), wiki
- * pages (`page_id`), rooms (`space_id`, or `space_name` resolved in the
- * workspace: any room of that name the user cannot read fails it) and the
- * rooms of named messages (`parent_message_id`, `message_id` in the result).
- * An id that resolves to nothing in the workspace adds nothing.
+ * Every object an action names in its params, result or before/after state is
+ * readable to `userId`. Read fail-closed: any matching object the user cannot
+ * read hides the content.
+ *  - tasks: `task_id`;
+ *  - notes: `note_id`;
+ *  - wiki pages: `page_id`, the frozen proposal target
+ *    (`before_state.wiki_proposal_target.page_id` / `.slug`, wiki-proposal-target.ts)
+ *    and `slug` (completed writes keep only the slug; unique per workspace);
+ *  - rooms: `space_id`, `resolved_space_id`, and `space_name` matched as
+ *    execution matches it (resolve-space-target.ts: trimmed, `#` dropped,
+ *    lowercased, punctuation to `-`, exact or partial), archived rooms and
+ *    DMs included;
+ *  - the rooms of named messages: `parent_message_id`, `message_id` in the result.
+ * A reference that resolves to nothing in the workspace adds nothing.
  */
 function actionTargetsReadableSql(userId: string | SQL): SQL {
   // Keys are constants of this function, written as SQL literals.
-  const ids = (key: 'task_id' | 'note_id' | 'page_id' | 'space_id') => {
+  const ids = (key: 'task_id' | 'note_id' | 'page_id' | 'space_id' | 'resolved_space_id' | 'slug') => {
     const k = sql.raw(`'${key}'`);
     return sql`${agentActions.params}->>${k}, ${agentActions.result}->>${k},
     ${agentActions.before_state}->>${k}, ${agentActions.after_state}->>${k}`;
   };
+  const frozenWiki = (key: 'page_id' | 'slug') => sql`${agentActions.before_state}->'wiki_proposal_target'->>${sql.raw(`'${key}'`)}`;
   const readableRoom = (id: string, org: string) => readableSpaceSql(userId, sql.raw(id), sql.raw(org));
+  // normalizeSpaceTargetName in SQL.
+  const normalized = (value: SQL) => sql`btrim(regexp_replace(lower(regexp_replace(btrim(${value}), '^#', '')), '[^a-z0-9]+', '-', 'g'), '-')`;
+  const requestedRoom = normalized(sql`${agentActions.params}->>'space_name'`);
   return sql`(NOT EXISTS (SELECT 1 FROM tasks action_target_task
       WHERE action_target_task.org_id = ${agentActions.org_id} AND action_target_task.id IN (${ids('task_id')})
         AND NOT ${visibleTaskSql(userId, taskAliasColumns('action_target_task'))})
@@ -220,12 +232,15 @@ function actionTargetsReadableSql(userId: string | SQL): SQL {
       WHERE ${notes.org_id} = ${agentActions.org_id} AND ${notes.id} IN (${ids('note_id')})
         AND NOT COALESCE(${visibleNoteCondition(userId)}, false))
     AND NOT EXISTS (SELECT 1 FROM ${wikiPages}
-      WHERE ${wikiPages.org_id} = ${agentActions.org_id} AND ${wikiPages.id} IN (${ids('page_id')})
+      WHERE ${wikiPages.org_id} = ${agentActions.org_id}
+        AND (${wikiPages.id} IN (${ids('page_id')}, ${frozenWiki('page_id')})
+          OR ${wikiPages.slug} IN (${ids('slug')}, ${frozenWiki('slug')}))
         AND NOT COALESCE(${visibleWikiPageCondition(userId) ?? sql`false`}, false))
     AND NOT EXISTS (SELECT 1 FROM spaces action_target_space
       WHERE action_target_space.org_id = ${agentActions.org_id}
-        AND (action_target_space.id IN (${ids('space_id')})
-          OR lower(action_target_space.name) = lower(ltrim(${agentActions.params}->>'space_name', '#')))
+        AND (action_target_space.id IN (${ids('space_id')}, ${ids('resolved_space_id')})
+          OR (COALESCE(${requestedRoom}, '') <> ''
+            AND strpos(${normalized(sql.raw('action_target_space.name'))}, ${requestedRoom}) > 0))
         AND NOT ${readableRoom('action_target_space.id', 'action_target_space.org_id')})
     AND NOT EXISTS (SELECT 1 FROM messages action_target_message
       WHERE action_target_message.org_id = ${agentActions.org_id}
@@ -260,11 +275,20 @@ export function redactActionContent<T extends { content_visible?: unknown }>(
   return out as Omit<T, 'content_visible'> & { content_redacted?: true };
 }
 
-/** A receipt's copies of the action's params and result follow `actionContentVisibleSql`. */
-export function redactReceiptContent<T extends { action_params_json?: unknown; result_json?: unknown }>(receipt: T, contentVisible: unknown): T & { content_redacted?: true } {
+/**
+ * A receipt's copies of the action's content follow `actionContentVisibleSql`:
+ * its params and result, and its decision reason (which can carry the
+ * execution error, direct-action-receipt.ts, agent-approval-resolver.ts).
+ */
+export function redactReceiptContent<T extends { action_params_json?: unknown; result_json?: unknown; decision_reason?: unknown }>(receipt: T, contentVisible: unknown): T & { content_redacted?: true } {
   if (contentVisible !== false) return receipt;
-  const redacted = redactActionContent({ params: receipt.action_params_json, result: receipt.result_json, content_visible: false });
-  return { ...receipt, action_params_json: redacted.params, result_json: receipt.result_json == null ? receipt.result_json : redacted.result, content_redacted: true };
+  return {
+    ...receipt,
+    action_params_json: { ...REDACTED_ACTION_CONTENT },
+    result_json: receipt.result_json == null ? receipt.result_json : { ...REDACTED_ACTION_CONTENT },
+    decision_reason: receipt.decision_reason == null ? receipt.decision_reason : REDACTED_ACTION_ERROR,
+    content_redacted: true,
+  };
 }
 
 export const MODULE_WRITE_ACTION_NAMES = [
