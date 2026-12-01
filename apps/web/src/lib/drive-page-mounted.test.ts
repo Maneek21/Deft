@@ -598,6 +598,41 @@ test('Drive page (U12b): the empty drive\'s "Start from a template" opens the Ne
   }
 });
 
+// DOCS-UI polish2 P8 (visual review, ui-V18-1280-light.png): the gallery sat right of centre (x 497–1255 at 1280) and
+// a lone Blank card sat in the 3-column grid. Now the dialog is centred on a desktop (full screen on a phone, as before)
+// and "Start blank" is one full-width row of its own.
+test('Drive page (polish2 P8): the New document gallery is centred at 1280 and full screen at 390; Start blank is a full-width row', async () => {
+  const browser = await launch();
+  try {
+    for (const width of [1280, 390]) {
+      const { tab } = await open(browser, still('full'), { width, height: 844, touch: width === 390 });
+      await tab.getByRole('button', { name: 'More ways to start' }).click();
+      const dialog = tab.getByRole('dialog', { name: 'New document' });
+      await dialog.waitFor();
+      const meeting = dialog.getByRole('button', { name: 'Meeting notes. Attendees, agenda, notes, decisions and action items.', exact: true });
+      await meeting.waitFor();
+      const box = (await dialog.boundingBox())!;
+      if (width === 1280) {
+        assert.ok(Math.abs((box.x + box.width / 2) - 640) <= 1, `centred (${JSON.stringify(box)})`);
+        assert.ok(Math.abs((box.y + box.height / 2) - 422) <= 1, `centred vertically (${JSON.stringify(box)})`);
+      } else {
+        assert.ok(box.x <= 0.5 && box.width >= 389.5, `full screen on a phone (${JSON.stringify(box)})`);
+      }
+      const blank = (await dialog.getByRole('button', { name: 'Blank document. An empty page.', exact: true }).boundingBox())!;
+      const builtin = (await meeting.boundingBox())!;
+      const grid = (await meeting.locator('..').boundingBox())!;
+      assert.ok(Math.abs(blank.width - grid.width) <= 1, `${width}: the blank card spans the row (${blank.width} of ${grid.width})`);
+      if (width === 1280) {
+        assert.ok(blank.width > builtin.width * 2, `${width}: wider than a template card`);
+        assert.ok(blank.height < builtin.height, `${width}: a row, not a tall card (${blank.height} vs ${builtin.height})`);
+      }
+      await tab.close();
+    }
+  } finally {
+    await browser.close();
+  }
+});
+
 test('Drive page (g): at 1280×800 the header and the table share one right edge', async () => {
   const browser = await launch();
   try {

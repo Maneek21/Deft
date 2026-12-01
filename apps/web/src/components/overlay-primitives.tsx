@@ -256,6 +256,7 @@ export function AppDialog({
   footer,
   width = 420,
   presentation = 'dialog',
+  placement = 'side',
   danger = false,
   initialFocusRef,
   returnFocusRef,
@@ -272,6 +273,8 @@ export function AppDialog({
   footer?: ReactNode;
   width?: number;
   presentation?: 'dialog' | 'editor';
+  /** An editor's place above sm: docked at the bottom right (the default), or centred (polish2 P8: the template gallery). */
+  placement?: 'side' | 'center';
   danger?: boolean;
   initialFocusRef?: RefObject<HTMLElement | null>;
   returnFocusRef?: RefObject<HTMLElement | null>;
@@ -310,7 +313,7 @@ export function AppDialog({
 
   return createPortal(
     <OverlayParentContext.Provider value={layer}>
-    <div className={`fixed inset-0 z-[100] flex ${presentation === 'editor' ? 'items-stretch justify-center sm:items-end sm:justify-end sm:p-6' : 'items-center justify-center px-4 py-6'}`}>
+    <div className={`fixed inset-0 z-[100] flex ${presentation === 'editor' ? `items-stretch justify-center sm:p-6 ${placement === 'center' ? 'sm:items-center' : 'sm:items-end sm:justify-end'}` : 'items-center justify-center px-4 py-6'}`}>
       <AppBackdrop onClose={onClose} subtle={presentation === 'editor'} />
       <div
         ref={panelRef}

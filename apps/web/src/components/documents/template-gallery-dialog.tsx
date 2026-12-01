@@ -56,13 +56,17 @@ function Bar({ width, strong = false, tint }: { width: number; strong?: boolean;
  * The card's preview: a bar per heading (the first darker), a checkbox row for a task list, and a short
  * primary bar first for a table of contents. 72×52 at phone width, the card's width × 84 px above it.
  */
-function Thumbnail({ headings, actionItems = false, contents = false }: { headings: string[]; actionItems?: boolean; contents?: boolean }) {
+function Thumbnail({ headings, actionItems = false, contents = false, compact = false }: {
+  headings: string[]; actionItems?: boolean; contents?: boolean;
+  /** 72×52 at every width (polish2 P8: the Start blank row). */
+  compact?: boolean;
+}) {
   // "Action items" is the task list: it draws as the checkbox row, not as a bar.
   const bars = actionItems ? headings.filter((heading) => heading.trim().toLowerCase() !== 'action items') : headings;
   return (
     <span
       aria-hidden="true"
-      className="flex h-[52px] w-[72px] shrink-0 flex-col gap-[3px] overflow-hidden rounded-lg border p-1.5 sm:h-[84px] sm:w-full sm:gap-[5px] sm:px-2.5 sm:py-2"
+      className={`flex h-[52px] w-[72px] shrink-0 flex-col gap-[3px] overflow-hidden rounded-lg border p-1.5 ${compact ? '' : 'sm:h-[84px] sm:w-full sm:gap-[5px] sm:px-2.5 sm:py-2'}`}
       style={{ background: 'var(--surface)', borderColor: 'var(--outline-variant)' }}
     >
       {contents && <Bar width={30} tint="var(--primary)" />}
@@ -80,8 +84,10 @@ function Thumbnail({ headings, actionItems = false, contents = false }: { headin
 /** The preview for a blank page, or for a template whose headings aren't known here (workspace, personal). */
 const GENERIC_HEADINGS = ['Title', 'Some text', 'Text'];
 
-function Card({ title, description, thumbnail, creating, disabled, onPick }: {
+function Card({ title, description, thumbnail, creating, disabled, onPick, wide = false }: {
   title: string; description: string | null; thumbnail: ReactNode; creating: boolean; disabled: boolean; onPick: () => void;
+  /** One full-width row at every width (polish2 P8: Start blank, its own treatment rather than a lone grid card). */
+  wide?: boolean;
 }) {
   const name = title.trim() || 'Untitled';
   return (
@@ -92,18 +98,18 @@ function Card({ title, description, thumbnail, creating, disabled, onPick }: {
       aria-disabled={creating || undefined}
       disabled={disabled}
       onClick={() => { if (!creating) onPick(); }}
-      className="flex h-16 w-full min-w-0 items-center gap-3 rounded-xl border p-1.5 pr-3 text-left disabled:cursor-not-allowed disabled:opacity-50 sm:h-auto sm:flex-col sm:items-stretch sm:gap-0 sm:p-2.5"
+      className={`flex h-16 w-full min-w-0 items-center gap-3 rounded-xl border p-1.5 pr-3 text-left disabled:cursor-not-allowed disabled:opacity-50 ${wide ? '' : 'sm:h-auto sm:flex-col sm:items-stretch sm:gap-0 sm:p-2.5'}`}
       style={{ borderColor: 'var(--outline-variant)', background: 'var(--surface-container-low)', color: 'var(--on-surface)' }}
     >
       {thumbnail}
-      <span className="block min-w-0 flex-1 sm:mt-2">
-        <span className="block truncate text-[13px] font-semibold sm:whitespace-normal">{name}</span>
+      <span className={`block min-w-0 flex-1 ${wide ? '' : 'sm:mt-2'}`}>
+        <span className={`block truncate text-[13px] font-semibold ${wide ? '' : 'sm:whitespace-normal'}`}>{name}</span>
         {creating ? (
           <span className="mt-px flex items-center gap-1 text-[12px]" style={{ color: 'var(--on-surface-variant)' }}>
             <Loader2 size={12} className="shrink-0 animate-spin" aria-hidden="true" />Creating…
           </span>
         ) : description && (
-          <span className="mt-px block truncate text-[12px] leading-snug sm:whitespace-normal" style={{ color: 'var(--on-surface-variant)' }}>{description}</span>
+          <span className={`mt-px block truncate text-[12px] leading-snug ${wide ? '' : 'sm:whitespace-normal'}`} style={{ color: 'var(--on-surface-variant)' }}>{description}</span>
         )}
       </span>
     </button>
@@ -139,10 +145,10 @@ export function TemplateGallery({ templates, error = false, creating = null, ref
   refusal?: string | null;
   onPick: (choice: TemplateChoice) => void;
 }): JSX.Element {
-  const card = (choice: TemplateChoice, title: string, description: string | null, thumbnail: ReactNode) => {
+  const card = (choice: TemplateChoice, title: string, description: string | null, thumbnail: ReactNode, wide = false) => {
     const key = templateChoiceKey(choice);
     return (
-      <Card key={key} title={title} description={description} thumbnail={thumbnail}
+      <Card key={key} title={title} description={description} thumbnail={thumbnail} wide={wide}
         creating={creating === key} disabled={creating !== null && creating !== key} onPick={() => onPick(choice)} />
     );
   };
@@ -151,7 +157,7 @@ export function TemplateGallery({ templates, error = false, creating = null, ref
     <div className="flex min-w-0 flex-col gap-4">
       {refusal && <Callout tone="error" urgent>{refusal}</Callout>}
       <Section label="Start blank">
-        <div className={GRID}>{card(null, 'Blank document', 'An empty page.', <Thumbnail headings={['Title']} />)}</div>
+        {card(null, 'Blank document', 'An empty page.', <Thumbnail headings={['Title']} compact />, true)}
       </Section>
       {error ? (
         <Callout tone="warn">{LOAD_ERROR}</Callout>
@@ -193,7 +199,7 @@ export function TemplateGallery({ templates, error = false, creating = null, ref
 }
 
 /**
- * The gallery in an `AppDialog` titled "New document" (760 wide; full screen on a phone). It reads the
+ * The gallery in an `AppDialog` titled "New document" (760 wide and centred, polish2 P8; full screen on a phone). It reads the
  * templates only while open. Closing is held while a card is creating, so a refusal isn't lost.
  */
 export function TemplateGalleryDialog({ open, onClose, scope, creating, refusal, onPick }: {
@@ -213,6 +219,7 @@ export function TemplateGalleryDialog({ open, onClose, scope, creating, refusal,
       title="New document"
       width={760}
       presentation="editor"
+      placement="center"
       headerActions={(
         <button type="button" aria-label="Close" onClick={close}
           className="deft-control deft-control-sm inline-flex items-center justify-center rounded-lg" style={{ color: 'var(--on-surface-variant)' }}>
