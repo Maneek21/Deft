@@ -34,7 +34,7 @@ import { api } from '@/lib/api';
 import { READ_ONLY_RETRY_MS } from '@/lib/collab-provider';
 import type { LiveContent } from '@/lib/document-live-content';
 import { formatDateTime, formatRelative } from '@/lib/time';
-import { compareVersions } from '@/lib/version-compare';
+import { compareVersions, sameDocument } from '@/lib/version-compare';
 import { versionCredit, versionDisplayLabel, type VersionKind } from '@/lib/version-labels';
 import { Callout } from '@/components/controls/callout';
 import { LazyDocumentReadOnly } from './document-lazy';
@@ -104,9 +104,12 @@ function useComparison(scope: SessionScope, documentId: string, versionId: strin
   const stored = useSWR<{ document: { content_json?: JSONContent | null } }>(liveContent ? null : documentContentKey(scope, documentId), fetchScopedJson,
     { refreshInterval: READ_ONLY_RETRY_MS, revalidateOnFocus: true });
   const current = liveContent ? live : stored.data ? (stored.data.document.content_json ?? null) : undefined;
-  if (version.error || (!liveContent && stored.error && !stored.data)) return { state: 'error' as const, rows: null };
-  if (!version.data || current === undefined || (liveContent && current === null)) return { state: 'loading' as const, rows: null };
-  return { state: 'ready' as const, rows: compareVersions(version.data.version.content_json ?? null, current ?? null) };
+  if (version.error || (!liveContent && stored.error && !stored.data)) return { state: 'error' as const, rows: null, same: null };
+  if (!version.data || current === undefined || (liveContent && current === null)) return { state: 'loading' as const, rows: null, same: null };
+  const saved = version.data.version.content_json ?? null;
+  // Polish2 r1 (review I3): `rows` is the display diff (by block id); whether there is anything to restore is ordered,
+  // full-content equality (`same`), so a reordering or a block without an id still counts.
+  return { state: 'ready' as const, rows: compareVersions(saved, current ?? null), same: sameDocument(saved, current ?? null) };
 }
 
 /**
@@ -160,7 +163,7 @@ function VersionView({ scope, documentId, versionId, liveContent, onSame }: {
   const [mode, setMode] = useState<ViewMode>('changes');
   // The comparison runs while the version is open, on either tab, so the panel knows whether it is the same as now.
   const comparison = useComparison(scope, documentId, versionId, liveContent);
-  useReportSame(versionId, comparison.rows ? comparison.rows.length === 0 : null, onSame);
+  useReportSame(versionId, comparison.same, onSame);
   const ids = useId();
   const tabs = useRef<Array<HTMLButtonElement | null>>([]);
   const onKeyDown = (event: KeyboardEvent<HTMLButtonElement>, index: number) => {
@@ -206,25 +209,28 @@ function VersionView({ scope, documentId, versionId, liveContent, onSame }: {
 }
 
 /**
- * Restore's confirmation (polish2 P6). It compares the version with the document now first: the same text has nothing
- * to restore, so it says "Same as current" with only Cancel. While the comparison loads, or if it fails, it asks as
- * before.
+ * Restore's confirmation (polish2 P6, fix round 1). It compares the version with the document now first (ordered,
+ * full-content equality, review I3): the same text has nothing to restore, so it says "Same as current" with only
+ * Cancel. While the check runs, Restore is unavailable ("Checking…", review M1). If the check fails, it says so and
+ * Restore asks as before.
  */
 function RestoreConfirm({ scope, documentId, versionId, liveContent, busy, onRestore, onCancel }: {
   scope: SessionScope; documentId: string; versionId: string; liveContent: LiveContent | null; busy: boolean;
   onRestore: () => void; onCancel: () => void;
 }) {
-  const { rows } = useComparison(scope, documentId, versionId, liveContent);
-  const same = rows !== null && rows.length === 0;
+  const { state, same } = useComparison(scope, documentId, versionId, liveContent);
+  const checking = state === 'loading';
   return (
     <div data-restore-confirm="" className="ml-6 min-w-0">
       <Callout tone={same ? 'info' : 'warn'}>
         <div className="flex min-w-0 flex-col gap-2">
+          {state === 'error' && <span role="alert">Could not open this version.</span>}
           <span>{same ? 'Same as current' : 'Restore this version? The current text is saved as a version first.'}</span>
           <div className="flex flex-wrap gap-2">
             {!same && (
-              <button type="button" disabled={busy} onClick={onRestore} className="deft-btn deft-btn-sm deft-btn-primary">
-                {busy ? 'Restoring…' : 'Restore'}
+              <button type="button" disabled={busy || checking} aria-busy={checking || undefined} onClick={onRestore}
+                className="deft-btn deft-btn-sm deft-btn-primary">
+                {busy ? 'Restoring…' : checking ? 'Checking…' : 'Restore'}
               </button>
             )}
             <button type="button" disabled={busy} onClick={onCancel} className="deft-btn deft-btn-sm deft-btn-ghost">

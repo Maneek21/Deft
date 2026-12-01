@@ -40,6 +40,35 @@ function same(a: unknown, b: unknown): boolean {
   return left.length === rightKeys.length && left.every(([key, value]) => key in right && same(value, right[key]));
 }
 
+/** A node as compared for equality: no block ids (at any depth), no empty attribute values or empty lists. */
+function canonical(value: unknown): unknown {
+  if (Array.isArray(value)) return value.map(canonical);
+  if (typeof value !== 'object' || value === null) return value;
+  const out: Record<string, unknown> = {};
+  for (const [key, entry] of Object.entries(value as Record<string, unknown>)) {
+    if (entry === undefined || entry === null) continue;
+    if (key === 'attrs' && typeof entry === 'object' && !Array.isArray(entry)) {
+      const attrs = canonical(Object.fromEntries(Object.entries(entry as Record<string, unknown>).filter(([name]) => name !== 'id'))) as Record<string, unknown>;
+      if (Object.keys(attrs).length > 0) out.attrs = attrs;
+      continue;
+    }
+    if (Array.isArray(entry) && entry.length === 0) continue;
+    out[key] = canonical(entry);
+  }
+  return out;
+}
+
+/**
+ * Whether a version's content is the document's now (polish2 r1, review I3): the whole content, in order, blocks
+ * without an id included. Unlike compareVersions (the display diff, which matches blocks by id and ignores order and
+ * blocks without one), a reordering or a changed block without an id makes them differ. Block ids themselves don't
+ * count: content that differs only in its ids reads the same, and restoring it would change nothing on screen.
+ */
+export function sameDocument(version: JSONContent | null, current: JSONContent | null): boolean {
+  const blocks = (content: JSONContent | null) => (Array.isArray(content?.content) ? content!.content : []);
+  return same(canonical(blocks(version)), canonical(blocks(current)));
+}
+
 export function compareVersions(version: JSONContent | null, current: JSONContent | null): VersionChange[] {
   const before = blocksById(version);
   const after = blocksById(current);

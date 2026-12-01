@@ -261,6 +261,10 @@ type Options = {
   restore?: (versionId: string) => Reply;
   /** GET /api/documents/doc1/versions/:id's content_json (CONTENT when not given). */
   versionContent?: unknown;
+  /** GET /api/documents/doc1/versions/:id answers only once this settles (polish2 r1: the check before Restore). */
+  versionGate?: Promise<void>;
+  /** GET /api/documents/doc1/versions/:id's status (200 when not given): anything else answers an error. */
+  versionStatus?: number;
   /** GET /api/documents/doc1/shares. */
   shares?: unknown[];
   /** GET /api/drives's drives. */
@@ -364,6 +368,8 @@ async function open(browser: any, width: number, options: Options = {}) {
     if (url.pathname === '/api/documents/doc1/versions' && method === 'GET') return send(200, { versions, next_before: null });
     const versionRead = /^\/api\/documents\/doc1\/versions\/([^/]+)$/.exec(url.pathname);
     if (versionRead && method === 'GET') {
+      if (options.versionGate) await options.versionGate;
+      if (options.versionStatus && options.versionStatus !== 200) return send(options.versionStatus, { error: 'Failed to read the version', code: 'INTERNAL_ERROR' });
       const version = versions.find((v) => v.id === decodeURIComponent(versionRead[1]!));
       return version ? send(200, { version: { ...version, content_json: options.versionContent ?? CONTENT } }) : send(404, { error: 'Version not found', code: 'NOT_FOUND' });
     }
@@ -1183,6 +1189,88 @@ test('polish2 P6: no Restore on a version the same as now; the panel fills the h
       const sheet = tab.getByRole('dialog', { name: 'History' });
       await sheet.waitFor();
       assert.equal(await tab.getByRole('dialog', { name: 'Document panel' }).count(), 0);
+      assert.deepEqual(errors, []);
+      await tab.close();
+    }
+  } finally {
+    await browser.close();
+  }
+});
+
+// Polish2 fix round 1 (review I3, M1): whether a version is the same as now is ordered, full-content equality, apart from
+// the block-by-block display diff: a reordering, or a block without an id, still differs. While that check runs,
+// Restore is unavailable ("Checking…"); if it fails, the confirm says so and Restore asks as before.
+test('polish2 r1 (I3, M1): Restore follows ordered full-content equality; it waits for the check, and a failed check still lets Restore ask', async () => {
+  const browser = await launch();
+  const [goals, ship] = CONTENT.content;
+  const withoutIds = (block: any) => ({ ...block, attrs: Object.fromEntries(Object.entries(block.attrs).filter(([key]) => key !== 'id')) });
+  try {
+    // A reordering: the display diff has nothing to show, but the version differs, so it can be restored.
+    {
+      const { tab, errors } = await open(browser, 1280, { versionContent: { type: 'doc', content: [ship, goals] } });
+      const panel = await openHistory(tab);
+      await panel.getByRole('button', { name: 'View Sent to client, v2' }).click();
+      await panel.getByRole('tab', { name: 'Changes' }).waitFor();
+      await tab.waitForTimeout(300);
+      assert.equal(await panel.getByRole('button', { name: /^Same as current/ }).count(), 0, 'reordered: not the same');
+      await panel.getByRole('button', { name: 'Restore Sent to client, v2' }).click();
+      const confirm = panel.locator('[data-restore-confirm]');
+      await confirm.getByText('Restore this version? The current text is saved as a version first.').waitFor();
+      const restore = confirm.getByRole('button', { name: 'Restore', exact: true });
+      await restore.waitFor();
+      assert.equal(await restore.isDisabled(), false);
+      assert.deepEqual(errors, []);
+      await tab.close();
+    }
+    // Blocks without ids: the same content without ids is the same; an extra block without an id is not.
+    {
+      const { tab, errors } = await open(browser, 1280, { versionContent: { type: 'doc', content: [withoutIds(goals), withoutIds(ship)] } });
+      const panel = await openHistory(tab);
+      await panel.getByRole('button', { name: 'Restore Sent to client, v2' }).click();
+      await panel.locator('[data-restore-confirm]').getByText('Same as current', { exact: true }).waitFor();
+      assert.deepEqual(errors, []);
+      await tab.close();
+    }
+    {
+      const extra = { type: 'paragraph', content: [{ type: 'text', text: 'A paragraph with no id.' }] };
+      const { tab, errors } = await open(browser, 1280, { versionContent: { type: 'doc', content: [goals, ship, extra] } });
+      const panel = await openHistory(tab);
+      await panel.getByRole('button', { name: 'Restore Sent to client, v2' }).click();
+      await panel.locator('[data-restore-confirm]').getByRole('button', { name: 'Restore', exact: true }).waitFor();
+      assert.deepEqual(errors, []);
+      await tab.close();
+    }
+    // M1: while the version is read, Restore is unavailable; then the same text says so.
+    {
+      let release = () => {};
+      const gate = new Promise<void>((resolve) => { release = resolve; });
+      const { tab, errors, restores } = await open(browser, 1280, { versionGate: gate });
+      const panel = await openHistory(tab);
+      await panel.getByRole('button', { name: 'Restore Sent to client, v2' }).click();
+      const confirm = panel.locator('[data-restore-confirm]');
+      const checking = confirm.getByRole('button', { name: 'Checking…' });
+      await checking.waitFor();
+      assert.equal(await checking.isDisabled(), true, 'unavailable while checking');
+      assert.equal(await confirm.getByRole('button', { name: 'Restore', exact: true }).count(), 0);
+      await tab.waitForTimeout(300);
+      assert.equal(await checking.isDisabled(), true, 'still unavailable');
+      release();
+      await confirm.getByText('Same as current', { exact: true }).waitFor();
+      assert.deepEqual(restores, [], 'nothing restored');
+      assert.deepEqual(errors, []);
+      await tab.close();
+    }
+    // M1: a failed check says so, and Restore asks as before.
+    {
+      const { tab, errors } = await open(browser, 1280, { versionStatus: 500 });
+      const panel = await openHistory(tab);
+      await panel.getByRole('button', { name: 'Restore Sent to client, v2' }).click();
+      const confirm = panel.locator('[data-restore-confirm]');
+      await confirm.getByText('Could not open this version.').waitFor();
+      const restore = confirm.getByRole('button', { name: 'Restore', exact: true });
+      await restore.waitFor();
+      assert.equal(await restore.isDisabled(), false);
+      await confirm.getByText('Restore this version? The current text is saved as a version first.').waitFor();
       assert.deepEqual(errors, []);
       await tab.close();
     }
