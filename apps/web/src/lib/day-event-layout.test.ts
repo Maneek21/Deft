@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { layoutDayEvents } from './day-event-layout';
+import { layoutDayEvents, layoutDayEventsCapped, maxDayColumns, moreEventsLabel } from './day-event-layout';
 
 // The Day view's event boxes (U15 fix round 1, O1): never shorter than the
 // floor (44 px on phones and coarse pointers), and boxes that would overlap
@@ -48,4 +48,63 @@ test('events at the same time share the width, the longer on the left; a later s
     { top: 720, height: 30, column: 0, columns: 1 },
   ]);
   assert.deepEqual(layoutDayEvents([], ROW, 44), []);
+});
+
+// Fix round 2: the column count is capped by what fits at 44 px wide (each
+// box is 100%/columns − 8 px), and the events past the cap in a group
+// collapse into one "+N more" box in the last column.
+
+test('round 2: the columns that fit the width, each box at least 44 px wide after its 8 px gap', () => {
+  assert.equal(maxDayColumns(293), 5, 'the Day view column at 390 px');
+  assert.equal(maxDayColumns(326), 6);
+  assert.equal(maxDayColumns(1100), 21);
+  assert.equal(maxDayColumns(52), 1);
+  assert.equal(maxDayColumns(30), 1, 'never fewer than one');
+  assert.equal(maxDayColumns(0), Infinity, 'not measured yet: no cap');
+  assert.equal(maxDayColumns(Number.NaN), Infinity);
+  for (let width = 52; width <= 1400; width += 1) {
+    const columns = maxDayColumns(width);
+    assert.ok(width / columns - 8 >= 44, `${width} px: ${columns} columns`);
+  }
+});
+
+test('round 2: seven simultaneous events with room for five columns show four boxes and "+3 more" in the last column', () => {
+  const seven = Array.from({ length: 7 }, () => ({ startMin: 600, durationMin: 30 }));
+  const { boxes, more } = layoutDayEventsCapped(seven, ROW, 44, 5);
+  assert.deepEqual(boxes, [
+    { top: 600, height: 44, column: 0, columns: 5 },
+    { top: 600, height: 44, column: 1, columns: 5 },
+    { top: 600, height: 44, column: 2, columns: 5 },
+    { top: 600, height: 44, column: 3, columns: 5 },
+    null, null, null,
+  ]);
+  assert.deepEqual(more, [{ top: 600, height: 44, column: 4, columns: 5, indices: [4, 5, 6] }]);
+});
+
+test('round 2: the "+N more" box spans the hidden events, and only the dense group is capped', () => {
+  const events = [
+    { startMin: 600, durationMin: 60 }, { startMin: 600, durationMin: 30 }, { startMin: 615, durationMin: 30 }, { startMin: 630, durationMin: 60 },
+    { startMin: 900, durationMin: 30 }, { startMin: 900, durationMin: 30 },
+  ];
+  const { boxes, more } = layoutDayEventsCapped(events, ROW, 44, 2);
+  // The 10:00 group needs 3 columns: one box shows (column 0), the rest collapse into column 1.
+  assert.deepEqual(boxes.slice(0, 4), [{ top: 600, height: 60, column: 0, columns: 2 }, null, null, null]);
+  assert.deepEqual(more, [{ top: 600, height: 90, column: 1, columns: 2, indices: [1, 2, 3] }]);
+  // The 15:00 pair fits in two columns: both show.
+  assert.deepEqual(boxes.slice(4), [{ top: 900, height: 44, column: 0, columns: 2 }, { top: 900, height: 44, column: 1, columns: 2 }]);
+});
+
+test('round 2: under the cap nothing changes; a cap of one leaves only the "+N more" box', () => {
+  const events = [{ startMin: 600, durationMin: 30 }, { startMin: 630, durationMin: 30 }];
+  assert.deepEqual(layoutDayEventsCapped(events, ROW, 44, 5), { boxes: layoutDayEvents(events, ROW, 44), more: [] });
+  assert.deepEqual(layoutDayEventsCapped(events, ROW, 44, Infinity), { boxes: layoutDayEvents(events, ROW, 44), more: [] });
+  assert.deepEqual(layoutDayEventsCapped(events, ROW, 44, 1), {
+    boxes: [null, null], more: [{ top: 600, height: 74, column: 0, columns: 1, indices: [0, 1] }],
+  });
+  assert.deepEqual(layoutDayEventsCapped([{ startMin: 600, durationMin: 30 }], ROW, 44, 1).more, [], 'a lone event always shows');
+});
+
+test('round 2: the "+N more" box is named for assistive technology', () => {
+  assert.equal(moreEventsLabel(3, '10:00'), '3 more events at 10:00');
+  assert.equal(moreEventsLabel(1, '9:30 AM'), '1 more event at 9:30 AM');
 });

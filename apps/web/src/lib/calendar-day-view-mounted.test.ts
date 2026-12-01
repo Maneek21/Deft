@@ -5,8 +5,9 @@ import { fileURLToPath } from 'node:url';
 import path from 'node:path';
 import { appHtml, appStyles } from '../../test/mounted/app-styles';
 
-// The Day view's event boxes, mounted in Chromium (U15 fix round 1, O1).
-// Component harness: the real DayView alone, on U1's appHtml page with the
+// The Day view's event boxes, mounted in Chromium (U15 fix rounds 1 and 2, O1).
+// Component harness: the real DayView (with the real DayDetailPanel that
+// "+N more" opens, as the calendar page does), on U1's appHtml page with the
 // app styles of the calendar components. The click handler is on each event's
 // box, so the box is the tap target: at 390 px with touch it is at least 44 px
 // tall even for a 30-minute event, and back-to-back short events sit side by
@@ -34,18 +35,36 @@ const BUCKET = {
   ],
 };
 
+/** Seven events at the same time (fix round 2): more than fit side by side at 390 px. */
+const SEVEN = {
+  tasks: [], notes: [], reminders: [],
+  events: Array.from({ length: 7 }, (_, i) => event(`crowd-${i + 1}`, `Crowd ${i + 1}`, '2026-11-30T10:00:00.000Z', '2026-11-30T10:30:00.000Z')),
+};
+
+let bundled: string | null = null;
+/** The harness: the real DayView, and the real DayDetailPanel (the day's list) when "+N more" asks for it, as the calendar page does. The bucket is window.__bucket. */
 async function bundle(): Promise<string> {
+  if (bundled) return bundled;
   const dayView = path.join(web, 'src/components/calendar/day-view.tsx');
+  const panel = path.join(web, 'src/components/calendar/day-detail-panel.tsx');
   const time = path.join(web, 'src/lib/time.ts');
   const result = await build({
     stdin: {
-      contents: `import { createElement } from 'react';
+      contents: `import { createElement, useState } from 'react';
 import { createRoot } from 'react-dom/client';
 import { DayView } from ${JSON.stringify(dayView)};
+import { DayDetailPanel } from ${JSON.stringify(panel)};
 import { setUserTimezone } from ${JSON.stringify(time)};
 setUserTimezone('UTC');
-createRoot(document.getElementById('root')).render(createElement('div', { style: { height: '800px', display: 'flex', flexDirection: 'column' } },
-  createElement(DayView, { anchor: new Date('2026-11-30T12:00:00.000Z'), bucket: ${JSON.stringify(BUCKET)}, onEventClick(e) { window.__clicked = e.id; } })));`,
+function Harness() {
+  const [day, setDay] = useState(null);
+  const bucket = window.__bucket;
+  const onEventClick = (e) => { window.__clicked = e.id; };
+  return createElement('div', { style: { height: '800px', display: 'flex', flexDirection: 'column' } },
+    createElement(DayView, { anchor: new Date('2026-11-30T12:00:00.000Z'), bucket, onEventClick, onShowDayList(key) { window.__listed = key; setDay(key); } }),
+    day ? createElement(DayDetailPanel, { dateKey: day, bucket, onClose() { setDay(null); }, onEventClick }) : null);
+}
+createRoot(document.getElementById('root')).render(createElement(Harness));`,
       resolveDir: web,
       loader: 'tsx',
     },
@@ -66,28 +85,38 @@ createRoot(document.getElementById('root')).render(createElement('div', { style:
       },
     }],
   });
-  return result.outputFiles[0].text as string;
+  bundled = result.outputFiles[0].text as string;
+  return bundled;
+}
+
+let styles: string | null = null;
+const css = async () => (styles ??= await appStyles(['src/components/calendar']));
+
+/** A page with the harness mounted on `bucket`. */
+async function mount(browser: any, bucket: unknown, touch: boolean) {
+  const context = await browser.newContext({
+    viewport: touch ? { width: 390, height: 844 } : { width: 1280, height: 800 },
+    timezoneId: 'UTC',
+    ...(touch ? { hasTouch: true, isMobile: true } : {}),
+  });
+  const tab = await context.newPage();
+  tab.setDefaultTimeout(6000);
+  const errors: string[] = [];
+  tab.on('pageerror', (error: Error) => errors.push(error.message));
+  await tab.setContent(appHtml({ theme: 'dark', css: await css() }));
+  await tab.evaluate((value: unknown) => { (window as any).__bucket = value; }, bucket);
+  await tab.addScriptTag({ content: await bundle() });
+  await tab.getByTestId('day-event').first().waitFor();
+  return { context, tab, errors };
 }
 
 const launch = () => chromium.launch({ headless: true, ...(process.env.DEFT_TEST_BROWSER_EXECUTABLE ? { executablePath: process.env.DEFT_TEST_BROWSER_EXECUTABLE } : {}) });
 
 test('U15 fix round 1: at 390 px with touch a 30-minute event\'s clickable box is 44 px tall, and back-to-back events stay reachable side by side', async () => {
-  const [js, css] = await Promise.all([bundle(), appStyles(['src/components/calendar'])]);
   const browser = await launch();
   try {
     for (const touch of [true, false]) {
-      const context = await browser.newContext({
-        viewport: touch ? { width: 390, height: 844 } : { width: 1280, height: 800 },
-        timezoneId: 'UTC',
-        ...(touch ? { hasTouch: true, isMobile: true } : {}),
-      });
-      const tab = await context.newPage();
-      tab.setDefaultTimeout(6000);
-      const errors: string[] = [];
-      tab.on('pageerror', (error: Error) => errors.push(error.message));
-      await tab.setContent(appHtml({ theme: 'dark', css }));
-      await tab.addScriptTag({ content: js });
-      await tab.getByTestId('day-event').first().waitFor();
+      const { context, tab, errors } = await mount(browser, BUCKET, touch);
       // The floor follows the media query after mount: wait for the layout it gives.
       if (touch) await tab.waitForFunction(() => [...document.querySelectorAll('[data-testid="day-event"]')].every((el) => el.getBoundingClientRect().height >= 44));
       const boxOf = async (title: string) => {
@@ -122,6 +151,69 @@ test('U15 fix round 1: at 390 px with touch a 30-minute event\'s clickable box i
       assert.deepEqual(errors, []);
       await context.close();
     }
+  } finally {
+    await browser.close();
+  }
+});
+
+test('U15 fix round 2: seven simultaneous events at 390 px with touch: every visible box is 44×44 and opens its event; "+N more" opens the day\'s list', async () => {
+  const browser = await launch();
+  try {
+    const { context, tab, errors } = await mount(browser, SEVEN, true);
+    const more = tab.getByTestId('day-event-more');
+    await more.waitFor();
+    await more.scrollIntoViewIfNeeded();
+    await tab.waitForFunction(() => [...document.querySelectorAll('[data-testid="day-event"], [data-testid="day-event-more"]')]
+      .every((el) => el.getBoundingClientRect().height >= 44));
+
+    const boxes = tab.getByTestId('day-event');
+    const visible = await boxes.count();
+    const label = (await more.getAttribute('aria-label'))!;
+    const folded = Number(/^(\d+) more events at 10:00( AM)?$/.exec(label)?.[1]);
+    assert.ok(folded >= 1, `"+N more" is named for assistive technology (${label})`);
+    assert.equal(visible + folded, 7, `every event is either a box or counted in "+${folded} more"`);
+    assert.ok(visible >= 1, 'at least one event shows as its own box');
+    assert.equal((await more.innerText()).replace(/\s+/g, ' ').trim(), `+${folded} more`);
+
+    const rects: Array<{ x: number; y: number; width: number; height: number }> = [];
+    for (let i = 0; i < visible; i += 1) {
+      const rect = (await boxes.nth(i).boundingBox())!;
+      assert.ok(rect.width >= 44 && rect.height >= 44, `box ${i} is at least 44×44 (${JSON.stringify(rect)})`);
+      rects.push(rect);
+    }
+    const moreRect = (await more.boundingBox())!;
+    assert.ok(moreRect.width >= 44 && moreRect.height >= 44, `"+N more" is at least 44×44 (${JSON.stringify(moreRect)})`);
+    // No two targets overlap, so each takes its own tap.
+    const all = [...rects, moreRect];
+    for (let i = 0; i < all.length; i += 1) for (let j = i + 1; j < all.length; j += 1) {
+      const [a, b] = [all[i]!, all[j]!];
+      const overlapX = Math.min(a.x + a.width, b.x + b.width) - Math.max(a.x, b.x);
+      assert.ok(overlapX <= 0, `targets ${i} and ${j} sit side by side (${JSON.stringify([a, b])})`);
+    }
+    // Each visible box opens its own event: as many different events as boxes.
+    const opened = new Set<string>();
+    for (let i = 0; i < visible; i += 1) {
+      await tab.evaluate(() => { (window as any).__clicked = null; });
+      await boxes.nth(i).tap();
+      const id = await tab.evaluate(() => (window as any).__clicked);
+      assert.match(String(id), /^crowd-[1-7]$/, `box ${i} opens an event`);
+      opened.add(id);
+    }
+    assert.equal(opened.size, visible, 'each box opens a different event');
+    const overflow = await tab.evaluate(() => document.documentElement.scrollWidth - window.innerWidth);
+    assert.ok(overflow <= 0, `nothing past the viewport (overflow ${overflow}px)`);
+
+    // "+N more" opens the day's event list, with every event in it, the folded ones included.
+    await more.tap();
+    assert.equal(await tab.evaluate(() => (window as any).__listed), '2026-11-30');
+    const list = tab.locator('aside');
+    await list.waitFor();
+    for (let i = 1; i <= 7; i += 1) assert.equal(await list.getByText(`Crowd ${i}`, { exact: true }).count(), 1, `Crowd ${i} is in the list`);
+    // A folded event opens from the list.
+    await list.getByText('Crowd 7', { exact: true }).click();
+    assert.equal(await tab.evaluate(() => (window as any).__clicked), 'crowd-7');
+    assert.deepEqual(errors, []);
+    await context.close();
   } finally {
     await browser.close();
   }

@@ -2,7 +2,7 @@
 
 import { useEffect, useRef, useState } from 'react';
 import { CalEvent, DayBucket, HOURS, ITEM_COLORS, calNoteHref, formatHourLabel, toDateKey, getEventSourceColor } from '@/lib/calendar';
-import { layoutDayEvents } from '@/lib/day-event-layout';
+import { layoutDayEventsCapped, maxDayColumns, moreEventsLabel } from '@/lib/day-event-layout';
 import { dateKeyInUserTimezone, formatEventTime, timePartsInUserTimezone } from '@/lib/time';
 import { MapPin, ExternalLink, CheckCircle2, Circle } from 'lucide-react';
 import Link from 'next/link';
@@ -30,15 +30,33 @@ const PRIORITY_COLORS: Record<string, string> = {
 };
 
 export function DayView({
-  anchor, bucket, onSlotClick, onEventClick,
+  anchor, bucket, onSlotClick, onEventClick, onShowDayList,
 }: {
   anchor: Date;
   bucket: DayBucket | undefined;
   onSlotClick?: (dateKey: string, hour: number) => void;
   onEventClick?: (event: CalEvent) => void;
+  /** Opens the day's event list (the calendar's day detail panel), for a "+N more" box. */
+  onShowDayList?: (dateKey: string) => void;
 }) {
   const scrollRef = useRef<HTMLDivElement>(null);
   const touchFloor = useTouchFloor();
+  // The events column's width, which caps how many columns of boxes fit (0 until measured: no cap).
+  const columnRef = useRef<HTMLDivElement>(null);
+  const [columnWidth, setColumnWidth] = useState(0);
+  useEffect(() => {
+    const column = columnRef.current;
+    if (!column) return;
+    const measure = () => setColumnWidth(column.getBoundingClientRect().width);
+    measure();
+    if (typeof ResizeObserver === 'undefined') {
+      window.addEventListener('resize', measure);
+      return () => window.removeEventListener('resize', measure);
+    }
+    const observer = new ResizeObserver(measure);
+    observer.observe(column);
+    return () => observer.disconnect();
+  }, []);
   const now = new Date();
   const isToday = toDateKey(anchor) === dateKeyInUserTimezone(now);
   const dateKey = toDateKey(anchor);
@@ -69,10 +87,12 @@ export function DayView({
     }
   }
 
-  // U15 fix round 1 (O1): on phones and coarse pointers each event box is at
-  // least 44 px tall (the tap-target floor); boxes that then overlap share the
-  // width in columns, so each stays reachable (lib/day-event-layout.ts).
-  const placements = layoutDayEvents(timedEvents, ROW_HEIGHT, touchFloor ? 44 : 28);
+  // U15 fix rounds 1 and 2 (O1): on phones and coarse pointers each event box
+  // is at least 44 px tall (the tap-target floor); boxes that then overlap
+  // share the width in columns, so each stays reachable; and no more columns
+  // than fit at 44 px wide, the rest of a group in one "+N more" box that
+  // opens the day's event list (lib/day-event-layout.ts).
+  const { boxes: placements, more } = layoutDayEventsCapped(timedEvents, ROW_HEIGHT, touchFloor ? 44 : 28, maxDayColumns(columnWidth));
 
   const hasAllDay = allDayEvents.length + allTasks.length + allNotes.length > 0;
 
@@ -137,7 +157,7 @@ export function DayView({
           ))}
         </div>
 
-        <div className="flex-1 relative border-l"
+        <div ref={columnRef} className="flex-1 min-w-0 relative border-l"
           style={{ borderColor: 'var(--border-default)', height: 24 * ROW_HEIGHT }}>
           {HOURS.map((h) => (
             <div key={h} className="absolute w-full cursor-pointer hover:bg-[rgba(99,102,241,0.03)]"
@@ -163,10 +183,12 @@ export function DayView({
             const startTime = formatEventTime(e.metadata.start);
             const endTime = e.metadata.end ? formatEventTime(e.metadata.end) : null;
             const eventColor = getEventSourceColor(e.source);
-            const place = placements[index]!;
+            const place = placements[index];
+            // Folded into a "+N more" box (a group with more events than fit side by side).
+            if (!place) return null;
             return (
               <div key={e.id} data-testid="day-event"
-                className="absolute rounded-lg px-3 py-1.5 overflow-hidden cursor-pointer hover:opacity-90 z-[1]"
+                className={`absolute rounded-lg ${place.columns > 2 ? 'px-1.5' : 'px-3'} py-1.5 overflow-hidden cursor-pointer hover:opacity-90 z-[1]`}
                 style={{
                   top: place.top,
                   height: place.height,
@@ -195,6 +217,28 @@ export function DayView({
                   </div>
                 )}
               </div>
+            );
+          })}
+
+          {more.map((box) => {
+            const first = timedEvents[box.indices[0]!]!.event;
+            const label = moreEventsLabel(box.indices.length, formatEventTime(first.metadata.start));
+            return (
+              <button key={`more-${box.indices.join('-')}`} type="button" data-testid="day-event-more"
+                aria-label={label} title={label}
+                className="absolute z-[1] flex items-start justify-center overflow-hidden rounded-lg border px-1 py-1.5 text-center text-[11px] font-semibold leading-tight hover:opacity-90"
+                style={{
+                  top: box.top,
+                  height: box.height,
+                  left: `calc(${(box.column * 100) / box.columns}% + 4px)`,
+                  width: `calc(${100 / box.columns}% - 8px)`,
+                  color: 'var(--text-primary)',
+                  background: 'var(--surface-container-high)',
+                  borderColor: 'var(--border-default)',
+                }}
+                onClick={() => onShowDayList?.(dateKey)}>
+                +{box.indices.length} more
+              </button>
             );
           })}
         </div>
