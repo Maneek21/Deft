@@ -3,6 +3,7 @@ import test from 'node:test';
 import { Editor } from '@tiptap/core';
 import { EditorState, type Transaction } from '@tiptap/pm/state';
 import { documentSchemaExtensions, getDocumentSchema } from '@deft/doc-schema';
+import { proposalOrder } from '@deft/doc-schema/proposal-order';
 import {
   NEW_PLACED_AT_END, SuggestionPreview, setSuggestionPreview, suggestionPreviewKey, suggestionPreviewPlan, type SuggestionPreviewModel,
 } from './suggestion-preview';
@@ -109,6 +110,72 @@ test('review fix round 1: blocks sharing a position keep one proposed order, A, 
   for (const selected of [[], ['A'], ['Z'], ['X', 'Z'], ['A', 'X'], ['A', 'Z'], ['X', 'A', 'Z']]) {
     const order = suggestionPreviewPlan(doc, model(AZX, selected)).widgets.filter((w) => w.pos === a.to && w.kind === 'new').map((w) => w.index);
     assert.deepEqual(order, [2, 3, 1], `ticked: ${selected.join(', ') || 'none'}`);
+  }
+});
+
+// Review fix round 2: Y (previous B, which has gone) and Z (previous Y) make X's and Y's missing predecessors fall
+// back to review order when only X and Y are ticked.
+const XYZ = [
+  { block_id: 'X', before: null, after: paragraph('X', 'Ex'), conflict: false, previous_block_id: 'Z' },
+  { block_id: 'Y', before: null, after: paragraph('Y', 'Why'), conflict: false, previous_block_id: 'B' },
+  { block_id: 'Z', before: null, after: paragraph('Z', 'Zed'), conflict: false, previous_block_id: 'Y' },
+];
+
+test('review fix round 2: with X and Y ticked over [A] (B gone), the ticked proposals read X, Y as accepting gives', () => {
+  const doc = docOf(paragraph('A', 'Ay'));
+  const plan = suggestionPreviewPlan(doc, model(XYZ, ['X', 'Y']));
+  assert.deepEqual(proposalOrder(['A'], XYZ.map((b) => ({ block_id: b.block_id, removed: false, previous_block_id: b.previous_block_id })), ['X', 'Y']),
+    ['A', 'X', 'Y']);
+  assert.deepEqual(plan.widgets.filter((w) => w.kind === 'new').map((w) => [w.index, w.selected]), [[1, true], [2, true], [3, false]]);
+});
+
+/** The fixtures for the property test: a document's blocks and a review over it. */
+const FIXTURES: Array<{ name: string; doc: Array<[string, string]>; blocks: SuggestionPreviewModel['blocks'] }> = [
+  { name: 'A/Z/X over [A, B]', doc: [['A', 'Ay'], ['B', 'Bee']], blocks: AZX },
+  { name: 'A/Z/X over [A]', doc: [['A', 'Ay']], blocks: AZX },
+  { name: 'X/Y/Z over [A], B gone', doc: [['A', 'Ay']], blocks: XYZ },
+  { name: 'changed b, new n after c', doc: [['a', 'Alpha'], ['b', 'Bravo'], ['c', 'Charlie']], blocks: [
+    { block_id: 'b', before: paragraph('b', 'Bravo'), after: paragraph('b', 'Bravo!'), conflict: false },
+    { block_id: 'n', before: null, after: paragraph('n', 'New'), conflict: false, previous_block_id: 'c' },
+  ] },
+  { name: 'removals, a chain, and blocks gone since', doc: [['a', 'Alpha'], ['r', 'Romeo'], ['c', 'Charlie']], blocks: [
+    { block_id: 'm', before: null, after: paragraph('m', 'Mike'), conflict: false, previous_block_id: 'n' },
+    { block_id: 'r', before: paragraph('r', 'Romeo'), after: null, conflict: false, previous_block_id: null },
+    { block_id: 'n', before: null, after: paragraph('n', 'November'), conflict: false, previous_block_id: 'a' },
+    { block_id: 'g', before: paragraph('g', 'Golf'), after: null, conflict: false, previous_block_id: null },
+    { block_id: 'h', before: paragraph('h', 'Hotel'), after: paragraph('h', 'Hotel!'), conflict: true, previous_block_id: 'c' },
+  ] },
+  { name: 'a new first block, a removal', doc: [['a', 'Alpha'], ['b', 'Bravo']], blocks: [
+    { block_id: 'b', before: paragraph('b', 'Bravo'), after: null, conflict: false, previous_block_id: null },
+    { block_id: 'f', before: null, after: paragraph('f', 'First'), conflict: false, previous_block_id: null },
+    { block_id: 'q', before: null, after: paragraph('q', 'Quebec'), conflict: false, previous_block_id: 'f' },
+  ] },
+];
+
+test('review fix round 2, property: for every fixture and every set of ticked changes, the ticked proposals are drawn in accept order and each unticked one once', () => {
+  for (const fixture of FIXTURES) {
+    const doc = docOf(...fixture.doc.map(([id, text]) => paragraph(id, text)));
+    const docIds = fixture.doc.map(([id]) => id);
+    const ids = fixture.blocks.map((b) => b.block_id);
+    const changes = fixture.blocks.map((b) => ({ block_id: b.block_id, removed: b.after === null, previous_block_id: b.previous_block_id ?? null }));
+    const placed = fixture.blocks.filter((b) => b.after !== null && !docIds.includes(b.block_id)).map((b) => b.block_id);
+    for (let mask = 0; mask < 2 ** ids.length; mask += 1) {
+      const ticked = ids.filter((_, i) => mask & (1 << i));
+      const what = `${fixture.name}, ticked: ${ticked.join(', ') || 'none'}`;
+      const plan = suggestionPreviewPlan(doc, model(fixture.blocks, ticked));
+      // Drawing order is document order.
+      assert.deepEqual(plan.widgets.map((w) => w.pos), [...plan.widgets.map((w) => w.pos)].sort((p, q) => p - q), what);
+      const drawnNew = plan.widgets.filter((w) => w.kind === 'new').map((w) => ids[w.index - 1]!);
+      // (a) The ticked proposals of placed blocks, in drawing order, are exactly where accepting puts them.
+      const expected = proposalOrder(docIds, changes, ticked).filter((id) => !docIds.includes(id));
+      assert.deepEqual(drawnNew.filter((id) => ticked.includes(id) && placed.includes(id)), expected, `${what}: accept order`);
+      // (b) Every unticked placed block is drawn once: one marker, one proposal.
+      for (const id of placed.filter((p) => !ticked.includes(p))) {
+        const index = ids.indexOf(id) + 1;
+        assert.equal(plan.widgets.filter((w) => w.index === index && w.kind === 'new').length, 1, `${what}: ${id}'s proposal`);
+        assert.equal(plan.widgets.filter((w) => w.index === index && w.kind === 'marker').length, 1, `${what}: ${id}'s marker`);
+      }
+    }
   }
 });
 

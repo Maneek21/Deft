@@ -306,11 +306,23 @@ test('mounted: a suggested edit is drawn in place, and never changes the documen
         return { background: style.backgroundColor, bar: style.boxShadow };
       });
     };
-    const AGENT = { background: await computed('background-color: var(--agent-edit-bg)', 'backgroundColor'), bar: await computed('box-shadow: -3px 0 0 var(--agent-edit-bar)', 'boxShadow') };
-    const OLD = { background: await computed('background-color: var(--diff-del-bg)', 'backgroundColor'), bar: await computed('box-shadow: -3px 0 0 var(--diff-del-fg)', 'boxShadow') };
-    const CONFLICT_BAR = await computed('box-shadow: -3px 0 0 var(--conflict-fg)', 'boxShadow');
-    assert.notEqual(AGENT.background, OLD.background);
-    assert.notEqual(AGENT.bar, CONFLICT_BAR);
+    /** The highlight's, a suggestion's and a conflict's tint and bar in the theme on the page now. */
+    const tokens = async () => {
+      const AGENT = { background: await computed('background-color: var(--agent-edit-bg)', 'backgroundColor'), bar: await computed('box-shadow: -3px 0 0 var(--agent-edit-bar)', 'boxShadow') };
+      const OLD = { background: await computed('background-color: var(--diff-del-bg)', 'backgroundColor'), bar: await computed('box-shadow: -3px 0 0 var(--diff-del-fg)', 'boxShadow') };
+      const CONFLICT_BAR = await computed('box-shadow: -3px 0 0 var(--conflict-fg)', 'boxShadow');
+      assert.notEqual(AGENT.background, OLD.background);
+      assert.notEqual(AGENT.bar, CONFLICT_BAR);
+      return { AGENT, OLD, CONFLICT_BAR };
+    };
+    /** Fix round 2: each overlap check runs in the dark theme and the light one (as appHtml sets them), then dark again. */
+    const inBothThemes = async (check: (t: Awaited<ReturnType<typeof tokens>>, theme: string) => Promise<void>) => {
+      for (const theme of ['dark', 'light']) {
+        await tab.evaluate((name: string) => { document.documentElement.className = name; }, theme);
+        await check(await tokens(), theme);
+      }
+      await tab.evaluate(() => { document.documentElement.className = 'dark'; });
+    };
 
     const initial = yDocToJson(doc) as Json;
     assert.deepEqual(topIds(initial), ['a', 'b', 'c', 'd', 'e', 'f']);
@@ -318,7 +330,9 @@ test('mounted: a suggested edit is drawn in place, and never changes the documen
     assert.equal(await tab.locator('[class*="deft-sg-"]').count(), 0, 'no review: nothing drawn');
     // Fix round 1: b and f carry the agent-edit highlight before any review opens.
     await tab.locator('.ProseMirror > [data-id="f"][data-agent-highlight]').waitFor();
-    assert.deepEqual(await look('b'), AGENT, 'b: the agent-edit tint and bar');
+    await inBothThemes(async ({ AGENT }, theme) => {
+      assert.deepEqual(await look('b'), AGENT, `${theme}: b has the agent-edit tint and bar`);
+    });
 
     // (a) Open: changed b, removed d, new n1 after e: 3 markers, 2 proposals, 1 removed block, in document order.
     await preview(MODEL_A);
@@ -330,7 +344,9 @@ test('mounted: a suggested edit is drawn in place, and never changes the documen
     assert.match(await classOf('.ProseMirror > [data-id="b"]'), /\bdeft-sg-old\b/);
     // Fix round 1: b keeps its highlight, and the suggestion draws over it.
     assert.match(await classOf('.ProseMirror > [data-id="b"]'), /\bdeft-agent-edit\b/);
-    assert.deepEqual(await look('b'), OLD, 'b: the suggestion\'s tint and bar, over the highlight');
+    await inBothThemes(async ({ OLD }, theme) => {
+      assert.deepEqual(await look('b'), OLD, `${theme}: b has the suggestion's tint and bar, over the highlight`);
+    });
     const shownText = (el: Element) => Array.from(el.childNodes)
       .filter((node) => !(node instanceof Element && node.classList.contains('sr-only'))).map((node) => node.textContent).join('');
     assert.equal(await tab.locator('.deft-sg-marker[data-suggestion-index="2"]').evaluate(shownText), '2Removed');
@@ -361,8 +377,10 @@ test('mounted: a suggested edit is drawn in place, and never changes the documen
     assert.match(await classOf('.ProseMirror > [data-id="f"]'), /\bdeft-sg-conflict\b/);
     // Fix round 1: f is highlighted and changed since the suggestion: the conflict bar shows, not the highlight's.
     assert.match(await classOf('.ProseMirror > [data-id="f"]'), /\bdeft-agent-edit\b/);
-    assert.deepEqual(await look('f'), { background: OLD.background, bar: CONFLICT_BAR }, 'f: the conflict bar, over the highlight');
-    assert.deepEqual(await look('b'), AGENT, 'b: out of this review, the highlight again');
+    await inBothThemes(async ({ AGENT, OLD, CONFLICT_BAR }, theme) => {
+      assert.deepEqual(await look('f'), { background: OLD.background, bar: CONFLICT_BAR }, `${theme}: f has the conflict bar, over the highlight`);
+      assert.deepEqual(await look('b'), AGENT, `${theme}: b, out of this review, has the highlight again`);
+    });
     assert.match(await tab.locator('.deft-sg-marker').innerText(), /Changed since the suggestion/);
     assert.match(await classOf('.deft-sg-marker'), /\bdeft-sg-marker--pulse\b/);
     await same('switch', 0, initial);
@@ -371,7 +389,9 @@ test('mounted: a suggested edit is drawn in place, and never changes the documen
     await preview(null);
     await tab.locator('.deft-sg-marker').waitFor({ state: 'detached' });
     assert.equal(await tab.locator('[class*="deft-sg-"]').count(), 0);
-    assert.deepEqual(await look('f'), AGENT, 'f: the review closed, the highlight again');
+    await inBothThemes(async ({ AGENT }, theme) => {
+      assert.deepEqual(await look('f'), AGENT, `${theme}: f, the review closed, has the highlight again`);
+    });
     await same('close', 0, initial);
 
     // (e) Local typing while the preview shows: only the typed "Q" goes out.

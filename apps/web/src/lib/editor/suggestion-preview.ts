@@ -70,21 +70,53 @@ export function suggestionPreviewPlan(doc: ProseMirrorNode, model: SuggestionPre
   const changes: ProposalChange[] = model.blocks.map((block) => ({
     block_id: block.block_id, removed: block.after === null, previous_block_id: block.previous_block_id ?? null,
   }));
-  const selectedInOrder = model.blocks.map((block) => block.block_id).filter((id) => model.selected.has(id));
-  const placed = (block: SuggestionPreviewModel['blocks'][number]) => block.after !== null && !positions.has(block.block_id);
+  const reviewIds = model.blocks.map((block) => block.block_id);
+  const selectedInOrder = reviewIds.filter((id) => model.selected.has(id));
 
-  // One order for every widget that shares a position (review fix round 1): the ticked changes plus every block
-  // drawn as placed, ticked or not. Each block's own position still comes from its own order below; this only
-  // decides which of several blocks drawn at one position comes first, the same way for all of them.
-  const displayOrder = proposalOrder(currentIds, changes,
-    model.blocks.filter((block) => model.selected.has(block.block_id) || placed(block)).map((block) => block.block_id));
-  const displayRank = new Map(displayOrder.map((id, at) => [id, at]));
+  // Where the placed blocks (new, or changed but since deleted) are drawn (review fix rounds 1 and 2): one display
+  // sequence of ids, `shown`.
+  // - It starts as the accept order, proposalOrder over the ticked changes, so the ticked proposals are drawn exactly
+  //   in the order accepting puts them.
+  // - Each unticked placed block u goes in right after the block just before it in the order accepting would give
+  //   with u ticked too (or first), so it shows where it would go; it never moves a ticked one.
+  // - Unticked blocks that land in the same slot keep the order of every change applied.
+  // Each placed block is then drawn at the end of the nearest block before it in `shown` that is in the document.
+  const accepted = proposalOrder(currentIds, changes, selectedInOrder);
+  const acceptedSet = new Set(accepted);
+  const everything = new Map(proposalOrder(currentIds, changes, reviewIds).map((id, at) => [id, at]));
+  const START = '\u0000start';
+  const slots = new Map<string, string[]>();
+  const ownOrder = new Map<string, string[]>();
+  for (const id of selectedInOrder) ownOrder.set(id, accepted);
+  for (const block of model.blocks) {
+    const id = block.block_id;
+    if (block.after === null || positions.has(id) || model.selected.has(id) || ownOrder.has(id)) continue;
+    const withIt = proposalOrder(currentIds, changes, reviewIds.filter((other) => other === id || model.selected.has(other)));
+    ownOrder.set(id, withIt);
+    let before = START;
+    for (let j = withIt.indexOf(id) - 1; j >= 0; j -= 1) {
+      if (acceptedSet.has(withIt[j]!)) { before = withIt[j]!; break; }
+    }
+    slots.set(before, [...(slots.get(before) ?? []), id]);
+  }
+  const bySlot = (slot: string) => (slots.get(slot) ?? [])
+    .sort((p, q) => (everything.get(p) ?? Infinity) - (everything.get(q) ?? Infinity) || reviewIds.indexOf(p) - reviewIds.indexOf(q));
+  const shown = [...bySlot(START), ...accepted.flatMap((id) => [id, ...bySlot(id)])];
+  const shownRank = new Map(shown.map((id, at) => [id, at]));
+  /** Where a placed block is drawn: the end of the nearest block before it in `shown` that is in the document, else 0. */
+  const anchorPos = (id: string) => {
+    for (let j = (shownRank.get(id) ?? 0) - 1; j >= 0; j -= 1) {
+      const at = positions.get(shown[j]!);
+      if (at) return at.to;
+    }
+    return 0;
+  };
 
-  // Each widget's place among those at its position: [tier, own proposal (0) or placed (1), place in the one order,
+  // Each widget's place among those at its position: [tier, own proposal (0) or placed (1), place in `shown`,
   // marker first].
   const ranked: Array<{ widget: Widget; rank: [number, number, number, number] }> = [];
   const push = (widget: Widget, tier: number, sub: number, blockId: string) => {
-    const rank = displayRank.get(blockId) ?? displayOrder.length + widget.index;
+    const rank = shownRank.get(blockId) ?? shown.length + widget.index;
     ranked.push({ widget, rank: [tier, sub, rank, widget.kind === 'marker' ? 0 : 1] });
   };
 
@@ -115,14 +147,10 @@ export function suggestionPreviewPlan(doc: ProseMirrorNode, model: SuggestionPre
       return;
     }
     // New, or changed but since deleted: where accepting the ticked changes (and this one) would put it.
-    const order = proposalOrder(currentIds, changes, selected ? selectedInOrder
-      : model.blocks.map((b) => b.block_id).filter((id) => id === block.block_id || model.selected.has(id)));
+    if (!shownRank.has(block.block_id)) return;
+    const order = ownOrder.get(block.block_id) ?? accepted;
     const k = order.indexOf(block.block_id);
-    let anchor = -1;
-    for (let j = k - 1; j >= 0; j -= 1) {
-      if (positions.has(order[j]!)) { anchor = j; break; }
-    }
-    const pos = anchor >= 0 ? positions.get(order[anchor]!)!.to : 0;
+    const pos = anchorPos(block.block_id);
     const previous = block.previous_block_id ?? null;
     const atEnd = previous !== null && (k <= 0 || order[k - 1] !== previous);
     push(marker(pos, atEnd ? NEW_PLACED_AT_END : CHANGE_NEW), 1, 1, block.block_id);
