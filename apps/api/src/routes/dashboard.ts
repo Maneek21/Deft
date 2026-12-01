@@ -10,6 +10,7 @@ import {readEmailCalendarOccurrences} from '../lib/email-calendar-projection.js'
 import { liveHumanCalendarEventCondition } from '../lib/calendar-event-visibility.js';
 import { getDayBoundaries, resolveViewerTimezone } from '../lib/task-dates.js';
 import { visibleTaskCondition, visibleTaskSql } from '../lib/task-visibility.js';
+import { visibleProjectSql } from '../lib/project-visibility.js';
 import { nativeNotificationAccessSql } from '../lib/native-mention-visibility.js';
 import { peopleViewer } from '../lib/people-visibility.js';
 
@@ -259,6 +260,8 @@ dashboardRoutes.get('/', async (c) => {
         eq(projects.org_id, user.org_id),
         eq(projects.is_archived, false),
         eq(projects.is_deleted, false),
+        // A guest sees only connected projects (lib/project-visibility.ts).
+        visibleProjectSql(user.id),
       ));
 
     const projectStats = [];

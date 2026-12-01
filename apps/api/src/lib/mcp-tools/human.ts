@@ -34,6 +34,7 @@ import {
 } from '@deft/db/schema';
 import { retrieveContext, type ContextResult } from '../retrieve-context.js';
 import { taskAliasColumns, visibleTaskCondition, visibleTaskSql } from '../task-visibility.js';
+import { projectAliasColumns, visibleProjectSql } from '../project-visibility.js';
 import { withoutHiddenParent, withoutHiddenParents } from '../task-parent-projection.js';
 import { visibleWikiPageCondition } from '../wiki-visibility.js';
 import { errorResult, textResult, type ToolResult } from './types.js';
@@ -161,7 +162,9 @@ async function userCanSeeProject(ctx: HumanToolContext, projectId: string): Prom
   const [row] = await db
     .select({ id: projects.id })
     .from(projects)
-    .where(and(eq(projects.id, projectId), eq(projects.org_id, ctx.org_id), eq(projects.is_archived, false), eq(projects.is_deleted, false)))
+    .where(and(eq(projects.id, projectId), eq(projects.org_id, ctx.org_id), eq(projects.is_archived, false), eq(projects.is_deleted, false),
+      // A guest sees only the projects connected to what they can see (lib/project-visibility.ts).
+      visibleProjectSql(ctx.user_id)))
     .limit(1);
   return Boolean(row);
 }
@@ -863,7 +866,7 @@ async function resolveProjectForHumanTask(
     const [project] = await db
       .select({ id: projects.id, name: projects.name, prefix: projects.prefix })
       .from(projects)
-      .where(and(eq(projects.id, projectId), eq(projects.org_id, ctx.org_id), eq(projects.is_deleted, false)))
+      .where(and(eq(projects.id, projectId), eq(projects.org_id, ctx.org_id), eq(projects.is_deleted, false), visibleProjectSql(ctx.user_id)))
       .limit(1);
     return { project: project ?? null };
   }
@@ -877,6 +880,7 @@ async function resolveProjectForHumanTask(
       WHERE org_id = ${ctx.org_id}
         AND is_archived = false
         AND is_deleted = false
+        AND ${visibleProjectSql(ctx.user_id)}
       ORDER BY updated_at DESC
       LIMIT 200
     `);
@@ -896,7 +900,7 @@ async function resolveProjectForHumanTask(
   const [fallback] = await db
     .select({ id: projects.id, name: projects.name, prefix: projects.prefix })
     .from(projects)
-    .where(and(eq(projects.org_id, ctx.org_id), eq(projects.is_archived, false), eq(projects.is_deleted, false)))
+    .where(and(eq(projects.org_id, ctx.org_id), eq(projects.is_archived, false), eq(projects.is_deleted, false), visibleProjectSql(ctx.user_id)))
     .orderBy(desc(projects.updated_at))
     .limit(1);
   return fallback ? { project: fallback } : { project: null, error: errorResult('task_create: no project available') };
@@ -1164,7 +1168,7 @@ export async function humanPlatformContext(args: { trigger?: HumanTriggerDescrip
   const activeProjects = await db
     .select({ id: projects.id, name: projects.name, prefix: projects.prefix })
     .from(projects)
-    .where(and(eq(projects.org_id, ctx.org_id), eq(projects.is_archived, false), eq(projects.is_deleted, false)))
+    .where(and(eq(projects.org_id, ctx.org_id), eq(projects.is_archived, false), eq(projects.is_deleted, false), visibleProjectSql(ctx.user_id)))
     .orderBy(desc(projects.updated_at))
     .limit(25);
 
@@ -2024,6 +2028,7 @@ export async function humanProjectList(args: { query?: string; include_archived?
       AND ${visibleTaskSql(ctx.user_id, taskAliasColumns('t'))}
     WHERE p.org_id = ${ctx.org_id}
       AND p.is_deleted = false
+      AND ${visibleProjectSql(ctx.user_id, projectAliasColumns('p'))}
       AND (${args.include_archived ? sql`true` : sql`p.is_archived = false`})
       AND (${query ? sql`lower(p.name) LIKE ${`%${query}%`} OR lower(p.prefix) LIKE ${`%${query}%`}` : sql`true`})
     GROUP BY p.id, p.name, p.prefix, p.lead_id, lead.name, p.is_archived, p.created_at, p.updated_at
@@ -2046,6 +2051,7 @@ export async function humanResolveProject(args: { query?: string; limit?: number
     WHERE p.org_id = ${ctx.org_id}
       AND p.is_deleted = false
       AND p.is_archived = false
+      AND ${visibleProjectSql(ctx.user_id, projectAliasColumns('p'))}
     ORDER BY p.updated_at DESC
     LIMIT 200
   `);
@@ -2088,6 +2094,7 @@ export async function humanProjectGet(args: { project_id?: string }, ctx: HumanT
     WHERE p.org_id = ${ctx.org_id}
       AND p.id = ${args.project_id}
       AND p.is_deleted = false
+      AND ${visibleProjectSql(ctx.user_id, projectAliasColumns('p'))}
     GROUP BY p.id, p.name, p.prefix, p.description, p.lead_id, lead.name, p.is_archived, p.created_at, p.updated_at
     LIMIT 1
   `);
@@ -3132,6 +3139,7 @@ export async function humanProjectProgress(args: ProjectProgressArgs, ctx: Human
       AND ${visibleTaskSql(ctx.user_id, taskAliasColumns('t'))}
     WHERE p.org_id = ${ctx.org_id}
       AND p.is_deleted = false
+      AND ${visibleProjectSql(ctx.user_id, projectAliasColumns('p'))}
       AND ${projectWhere}
     GROUP BY p.id, p.name, p.prefix, p.updated_at, t.status
     ORDER BY p.updated_at DESC
@@ -3875,8 +3883,15 @@ export async function humanProjectCreate(args: Record<string, unknown>, ctx: Hum
     if (!name || !/^[A-Z0-9]{2,6}$/.test(prefix)) return errorResult('name and a unique 2-6 character alphanumeric prefix are required');
     // As in project_update and POST /api/projects: a guest cannot set who
     // leads a project (a lead reads all of its tasks, task-visibility.ts).
-    if (args.lead_id !== undefined && args.lead_id !== null && (await peopleViewer(ctx.org_id, ctx.user_id)).guest) {
+    const guestCreator = (await peopleViewer(ctx.org_id, ctx.user_id)).guest;
+    if (args.lead_id !== undefined && args.lead_id !== null && guestCreator) {
       return errorResult('project_create: a guest cannot set a project lead');
+    }
+    // As on POST /api/projects: a guest cannot create a project. A new one is
+    // connected to nothing they can see (lib/project-visibility.ts), and the
+    // prefix check would tell them which prefixes other projects use.
+    if (guestCreator) {
+      return textResult({ error: "project_create: Guests can't create projects; ask a member", code: 'FORBIDDEN' }, true);
     }
     const leadResult = await resolveActiveMember(ctx, { user_id: args.lead_id, label: 'project_create lead' });
     if (leadResult.error) return leadResult.error;
@@ -3950,7 +3965,7 @@ export async function humanProjectArchive(args: Record<string, unknown>, ctx: Hu
   const scopeError = requireScope(ctx, 'write:workspace'); if (scopeError) return scopeError;
   if (typeof args.project_id !== 'string') return errorResult('project_id is required');
   return withIdempotency('project_archive', args, ctx, async () => {
-    const [updated] = await db.update(projects).set({ is_archived: args.archived !== false }).where(and(eq(projects.id, args.project_id as string), eq(projects.org_id, ctx.org_id), eq(projects.is_deleted, false))).returning();
+    const [updated] = await db.update(projects).set({ is_archived: args.archived !== false }).where(and(eq(projects.id, args.project_id as string), eq(projects.org_id, ctx.org_id), eq(projects.is_deleted, false), visibleProjectSql(ctx.user_id))).returning();
     return updated ? textResult({ archived: updated.is_archived, project: await projectForViewer(ctx, updated), url: `/tasks?project=${updated.id}` }) : errorResult('Project not found');
   });
 }

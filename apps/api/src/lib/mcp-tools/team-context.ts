@@ -21,6 +21,7 @@ import { visibleWikiPageCondition } from '../wiki-visibility.js';
 import { visibleNoteCondition } from '../note-visibility.js';
 import { publicSpaceVisibleSql } from '../space-visibility.js';
 import { canSeePerson, emailFor, peopleViewer, visiblePersonIds, type PeopleViewer } from '../people-visibility.js';
+import { visibleProjectSql } from '../project-visibility.js';
 import { errorResult, textResult, type ToolContext, type ToolResult } from './types.js';
 import {
   loadEmployeeProjectAccess,
@@ -360,6 +361,8 @@ async function enrichResources(access: TeamAccessContext, teamId: string) {
         eq(projects.org_id, access.org_id),
         inArray(projects.id, scopedProjectIds),
         eq(projects.is_deleted, false),
+        // A guest sees only connected projects (lib/project-visibility.ts).
+        access.user_id ? visibleProjectSql(access.user_id) : undefined,
       ))
     : [];
   const visibleProjectIds = new Set(activeProjectRows.map((project) => project.id));
@@ -427,7 +430,8 @@ async function enrichResources(access: TeamAccessContext, teamId: string) {
       description: projects.description,
       is_archived: projects.is_archived,
       is_deleted: projects.is_deleted,
-    }).from(projects).where(and(eq(projects.org_id, access.org_id), inArray(projects.id, projectIds), eq(projects.is_deleted, false)));
+    }).from(projects).where(and(eq(projects.org_id, access.org_id), inArray(projects.id, projectIds), eq(projects.is_deleted, false),
+      access.user_id ? visibleProjectSql(access.user_id) : undefined));
     rows.forEach((row) => put('project', row.id, row));
   }
 

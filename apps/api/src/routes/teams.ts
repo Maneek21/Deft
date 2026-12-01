@@ -28,6 +28,7 @@ import { OrgMembershipError, requireOrgAdminOrOwner } from '../lib/org-membershi
 import type { AuthUser } from '../middleware/auth.js';
 import { canSeePerson, emailFor, peopleViewer, visiblePersonIds } from '../lib/people-visibility.js';
 import { visibleTaskSql } from '../lib/task-visibility.js';
+import { visibleProjectSql } from '../lib/project-visibility.js';
 import { visibleNoteCondition } from '../lib/note-visibility.js';
 
 export const teamRoutes = new Hono();
@@ -189,7 +190,8 @@ async function resourceBelongsToOrg(orgId: string, type: ResourceType, id: strin
       const [row] = await db
         .select({ id: projects.id })
         .from(projects)
-        .where(and(eq(projects.org_id, orgId), eq(projects.id, id), eq(projects.is_deleted, false)))
+        .where(and(eq(projects.org_id, orgId), eq(projects.id, id), eq(projects.is_deleted, false),
+          viewerId ? visibleProjectSql(viewerId) : undefined))
         .limit(1);
       return Boolean(row);
     }

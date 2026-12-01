@@ -11,6 +11,7 @@ import { readFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { visibleTaskCondition } from '../lib/task-visibility.js';
+import { visibleProjectSql } from '../lib/project-visibility.js';
 import { unjoinedPublicSpaceReadableSql } from '../lib/space-membership.js';
 import { WorkspaceLimitError, isDiskFullError, limitResponse, reserveStorage, storageFullError, storageLimitApplies } from '../lib/workspace-limits.js';
 
@@ -85,12 +86,14 @@ async function canAccessSpace(spaceId: string, orgId: string, userId: string, ac
   return Boolean(row);
 }
 
-async function projectExists(projectId: string, orgId: string) {
+async function projectExists(projectId: string, orgId: string, userId: string) {
   const [row] = await db.select({ id: projects.id })
     .from(projects)
     .where(and(
       eq(projects.id, projectId),
       eq(projects.org_id, orgId),
+      // A guest sees only connected projects (lib/project-visibility.ts).
+      visibleProjectSql(userId),
       eq(projects.is_deleted, false),
       eq(projects.is_archived, false),
     ))
@@ -202,7 +205,7 @@ clipRoutes.post('/', async (c) => {
     if (contextType === 'task' && !(await canAccessTask(contextId, user.org_id, user.id))) {
       return c.json({ error: 'Task not found', code: 'NOT_FOUND' }, 404);
     }
-    if (contextType === 'project' && !(await projectExists(contextId, user.org_id))) {
+    if (contextType === 'project' && !(await projectExists(contextId, user.org_id, user.id))) {
       return c.json({ error: 'Project not found', code: 'NOT_FOUND' }, 404);
     }
     if (parentId) {

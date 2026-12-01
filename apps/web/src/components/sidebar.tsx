@@ -604,14 +604,17 @@ function TasksSidebarContent({ onNav }: { onNav?: () => void }) {
           >
             Projects
           </span>
-          <button
-            onClick={() => setCreateProjectOpen(true)}
-            className="p-0.5 rounded"
-            style={{ color: 'var(--outline)' }}
-            title="Create project"
-          >
-            <Plus size={13} strokeWidth={1.5} />
-          </button>
+          {/* Guests can't create projects (the API refuses with 403). */}
+          {user?.role !== 'guest' && (
+            <button
+              onClick={() => setCreateProjectOpen(true)}
+              className="p-0.5 rounded"
+              style={{ color: 'var(--outline)' }}
+              title="Create project"
+            >
+              <Plus size={13} strokeWidth={1.5} />
+            </button>
+          )}
         </div>
         {projects.map((project) => {
           const active = activeProjectId === project.id;

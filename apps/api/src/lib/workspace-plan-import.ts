@@ -26,6 +26,8 @@ import { parseCsv, type ParsedCsv } from './module-csv-import.js';
 import { reserveTaskNumberRange } from './task-numbering.js';
 import { taskPrioritySchema } from './task-priority.js';
 import { resolveAssigneeWithMatches } from './resolve-assignee.js';
+import { visibleProjectSql } from './project-visibility.js';
+import { peopleViewer } from './people-visibility.js';
 import {
   employeeCanAccessSpace,
 } from './mcp-tools/employee-space-access.js';
@@ -377,7 +379,11 @@ async function resolveWorkspacePlan(params: {
     prefix: projects.prefix,
     is_archived: projects.is_archived,
     is_deleted: projects.is_deleted,
+    // A guest importer matches only the projects connected to what they can
+    // see (project-visibility.ts), and cannot create one.
+    visible: sql<boolean>`${visibleProjectSql(params.actorUserId)}`,
   }).from(projects).where(eq(projects.org_id, params.orgId));
+  const guestImporter = (await peopleViewer(params.orgId, params.actorUserId)).guest;
   const access = params.employeeId
     ? await loadEmployeeProjectAccess({ org_id: params.orgId, employee_id: params.employeeId })
     : null;
@@ -413,7 +419,7 @@ async function resolveWorkspacePlan(params: {
     if (suppliedPrefixes.length > 1) throw new Error(`Project '${first.projectName}' has conflicting prefixes`);
     const descriptions = [...new Set(rows.map((row) => row.projectDescription).filter((value): value is string => Boolean(value)))];
     if (descriptions.length > 1) throw new Error(`Project '${first.projectName}' has conflicting descriptions`);
-    const named = currentProjects.filter((project) => normalizeIdentity(project.name) === projectKey);
+    const named = currentProjects.filter((project) => project.visible && normalizeIdentity(project.name) === projectKey);
     const active = named.filter((project) => !project.is_archived && !project.is_deleted);
     const suppliedPrefix = suppliedPrefixes[0];
     const matched = active.length === 1
@@ -437,6 +443,9 @@ async function resolveWorkspacePlan(params: {
         throw new Error(`Project '${first.projectName}' is outside this employee's project boundary`);
       }
     } else {
+      if (guestImporter) {
+        throw new Error(`Project '${first.projectName}' was not found. Guests can't create projects; ask a member`);
+      }
       if (access && !access.unrestricted) {
         throw new Error(`Project '${first.projectName}' does not exist and this employee cannot create projects outside its boundary`);
       }

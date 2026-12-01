@@ -8,6 +8,7 @@ import { ensureDeftyEmployee } from './ensure-defty-membership.js';
 import { toPlainText, truncatePlainText } from './plain-text.js';
 import { resolveAssigneeWithMatches } from './resolve-assignee.js';
 import { visibleTaskCondition } from './task-visibility.js';
+import { visibleProjectSql } from './project-visibility.js';
 import { visibleWikiPageCondition } from './wiki-visibility.js';
 import { wikiCreateProposalTarget, wikiUpdateProposalTarget } from './mcp-tools/wiki-create.js';
 import { captureEvidenceIds, lockCaptureEvidence } from './capture-evidence.js';
@@ -76,8 +77,12 @@ async function isSettledBatchEvidenceAlreadyCaptured(params: {
 async function resolveProjectForCapture(
   orgId: string,
   spaceId: string,
-  projectName?: string | null,
+  projectName: string | null | undefined,
+  sourceUserId: string,
 ): Promise<ResolvedProject | null> {
+  // The capture card names the project to its source user: a guest is offered
+  // only projects connected to what they can see (project-visibility.ts).
+  const visible = visibleProjectSql(sourceUserId);
   const normalizedProjectName = projectName?.trim();
   if (normalizedProjectName) {
     const [proj] = await db
@@ -88,6 +93,7 @@ async function resolveProjectForCapture(
         eq(projects.name, normalizedProjectName),
         eq(projects.is_archived, false),
         eq(projects.is_deleted, false),
+        visible,
       ))
       .limit(1);
     if (proj) return proj;
@@ -104,6 +110,7 @@ async function resolveProjectForCapture(
       eq(projectSpaces.space_id, spaceId),
       eq(projects.is_archived, false),
       eq(projects.is_deleted, false),
+      visible,
     ))
     .limit(1);
   if (linked) return linked;
@@ -115,6 +122,7 @@ async function resolveProjectForCapture(
       eq(projects.org_id, orgId),
       eq(projects.is_archived, false),
       eq(projects.is_deleted, false),
+      visible,
     ))
     .limit(1);
   return anyProj ?? null;
@@ -1472,7 +1480,7 @@ export async function queueDeftyCreateTaskCapture(params: {
     });
   }
 
-  const project = await resolveProjectForCapture(orgId, spaceId, projectName);
+  const project = await resolveProjectForCapture(orgId, spaceId, projectName, sourceUserId);
   if (!project) return { queued: false, skippedReason: 'project_missing' };
 
   const defty = await ensureDeftyEmployee(orgId);

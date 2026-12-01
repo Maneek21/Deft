@@ -42,6 +42,7 @@ import { userTwoStep } from '@deft/db/two-step';
 import { closeLostRoomActionsInTx, finishLostRoomCancellations } from '../lib/lost-room-action-cancellation.js';
 import { lockRoomAccessChange } from '../lib/room-access-lock.js';
 import { visibleTaskSql } from '../lib/task-visibility.js';
+import { visibleProjectSql } from '../lib/project-visibility.js';
 import { readableSpaceSql } from '../lib/space-membership.js';
 import { visibleWikiPageCondition } from '../lib/wiki-visibility.js';
 import {
@@ -610,7 +611,8 @@ async function loadPeopleStats(orgId: string, userIds: string[], viewerId: strin
       count: sql<number>`count(*) filter (where ${projects.is_deleted} = false)::int`,
     })
       .from(projects)
-      .where(and(eq(projects.org_id, orgId), inArray(projects.lead_id, userIds)))
+      // A guest counts only the projects connected to what they can see (lib/project-visibility.ts).
+      .where(and(eq(projects.org_id, orgId), inArray(projects.lead_id, userIds), visibleProjectSql(viewerId)))
       .groupBy(projects.lead_id),
     db.select({
       user_id: wikiPages.user_id,
@@ -985,7 +987,8 @@ memberRoutes.get('/:id/detail', async (c) => {
         is_archived: projects.is_archived,
       })
         .from(projects)
-        .where(and(eq(projects.org_id, user.org_id), eq(projects.lead_id, memberId), eq(projects.is_deleted, false)))
+        // A guest sees only connected projects (lib/project-visibility.ts).
+        .where(and(eq(projects.org_id, user.org_id), eq(projects.lead_id, memberId), eq(projects.is_deleted, false), visibleProjectSql(user.id)))
         .orderBy(desc(projects.updated_at))
         .limit(8),
       isAdmin ? db.select({
