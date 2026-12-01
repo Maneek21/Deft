@@ -220,6 +220,7 @@ jobs:
           src/lib/drive-actions.test.ts
           src/components/drive/drive-sidebar.test.tsx
           src/components/drive/drive-table.test.tsx
+          src/components/drive/drives-without-manager.test.tsx
           src/components/documents/posting-prompt.test.tsx
           src/lib/collab-status.test.ts
           src/lib/legacy-notes-redirect.test.ts
@@ -281,6 +282,7 @@ jobs:
           src/lib/chat-documents-mounted.test.ts
           src/lib/thread-slash-commands-mounted.test.ts
           src/lib/drive-page-mounted.test.ts
+          src/lib/settings-drives-mounted.test.ts
           src/lib/document-page-mounted.test.ts
           src/lib/document-agent-highlights-mounted.test.ts
           src/lib/document-suggestion-preview-mounted.test.ts

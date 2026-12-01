@@ -33,6 +33,8 @@ export const documentTemplatesKey = (scope: SessionScope) => scoped(scope, '/api
 export const spacesKey = (scope: SessionScope) => scoped(scope, '/api/spaces');
 export const drivesListKey = (scope: SessionScope) => scoped(scope, '/api/drives');
 export const driveTreeListKey = (scope: SessionScope, driveId: string) => scoped(scope, `/api/drives/${enc(driveId)}/tree`);
+/** Owners and admins only: the private drives with no manager (U11's Settings → Drives). Callers pass null for anyone else. */
+export const withoutManagerKey = (scope: SessionScope) => scoped(scope, '/api/drives/without-manager');
 
 /** useSWRInfinite's key function for the version list: newest first, each page after the last one's `next_before`. */
 export function documentVersionPages(scope: SessionScope, documentId: string) {
