@@ -587,7 +587,7 @@ input:focus, textarea:focus {
   100% { box-shadow: 0 0 0 8px color-mix(in srgb, var(--primary-container) 0%, transparent); }
 }
 
-/* Remote caret labels fade three seconds after the caret's last move (design 3.2); a move draws it again. */
+/* Remote caret labels fade three seconds after the caret's last move (design 3.2); each move restarts it (CaretLabelRefresh in lib/editor/document-extensions.ts). */
 .deft-caret-label { animation: deft-caret-label-fade 3.4s forwards; }
 @keyframes deft-caret-label-fade {
   0%, 85% { opacity: 1; }

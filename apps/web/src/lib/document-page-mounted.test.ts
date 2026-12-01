@@ -491,6 +491,54 @@ test('mounted: a guest sees "A collaborator" in carets and avatars for someone t
   }
 });
 
+test('mounted (final review I1): a faded caret label shows again when its person moves within the same paragraph', async () => {
+  const browser = await launch();
+  try {
+    // The caret sits in the second paragraph and stays in it: ProseMirror keeps the same widget node for a move
+    // inside one block (y-tiptap keys it by client id), so only a restart of the fade shows the label again.
+    const { doc, yTexts } = serverDoc(['Shared spec for the launch', 'Where the caret is: one, two, three, four, five']);
+    const at = (index: number) => Y.relativePositionToJSON(Y.createRelativePositionFromTypeIndex(yTexts[1]!, index));
+    let clock = 0;
+    let index = 4;
+    const states = () => [{ clientId: 501, clock, state: { user: { id: 'u-shared', color: '#2563eb' }, cursor: { anchor: at(index), head: at(index) } } }];
+    const { tab, errors, sockets } = await open(browser, 1280, {
+      document: { live: true, content_json: undefined },
+      members: [{ id: 'viewer', name: 'Viewer', kind: 'human' }, { id: 'u-shared', name: 'Sam Lee', kind: 'human' }],
+      // The harness re-sends this a few times as the editor comes up: the same place each time, so no move.
+      collab: { mode: 'sync', doc, awareness: () => { clock += 1; return states(); } },
+      ready: 'Shared spec for the launch',
+    });
+    const opacity = () => tab.evaluate(() => {
+      const label = document.querySelector('[data-document-caret] .deft-caret-label');
+      return label ? getComputedStyle(label).opacity : null;
+    });
+    await tab.locator('[data-document-caret]', { hasText: 'Sam Lee' }).waitFor();
+    // The label fades 3.4 s after the caret's last move.
+    await tab.waitForFunction(() => {
+      const label = document.querySelector('[data-document-caret] .deft-caret-label');
+      return label !== null && getComputedStyle(label).opacity === '0';
+    }, null, { timeout: 9000 });
+    const before = await tab.locator('[data-document-caret]').evaluate((el: Element) => el.closest('p')?.textContent ?? '');
+    assert.match(before, /four, five$/, 'the caret is in the second paragraph');
+
+    // Sam moves within the same paragraph: the label shows again at once.
+    clock += 1;
+    index = 12;
+    sockets[0].send(frames.awareness('doc:doc1', states()));
+    await tab.waitForFunction(() => {
+      const label = document.querySelector('[data-document-caret] .deft-caret-label');
+      return label !== null && getComputedStyle(label).opacity === '1';
+    }, null, { timeout: 1500 });
+    const after = await tab.locator('[data-document-caret]').evaluate((el: Element) => el.closest('p')?.textContent ?? '');
+    assert.match(after, /four, five$/, 'still the same paragraph');
+    assert.equal(await opacity(), '1');
+    assert.deepEqual(errors, []);
+    await tab.close();
+  } finally {
+    await browser.close();
+  }
+});
+
 test('mounted: a 403 or 404 on the read-only copy ends the page: nothing cached stays and the live session closes', async () => {
   const browser = await launch();
   try {
