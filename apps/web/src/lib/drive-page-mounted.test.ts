@@ -435,8 +435,12 @@ test('Drive page (c, d): search shows only matching rows with their path; Last e
     assert.equal(await tab.locator('[role="columnheader"]', { hasText: 'Last edited' }).getAttribute('aria-sort'), 'descending');
     assert.deepEqual(await topLevel(tab), ['Specs', 'Budget', 'Launch spec', 'Agenda'], 'newest first, folders first, never edited last');
     // The hidden editor's cell is empty; a named one shows the name, never an id.
+    // At desktop width that is the visible Edited by cell (the phone-only line 2 is hidden here; case h covers it at 390 px).
     assert.equal(await tab.getByText('u-hidden').count(), 0);
-    await tab.getByText('Ana Rao').first().waitFor();
+    const editedBy = (title: string) => tab.locator('[data-row]', { has: tab.getByRole('link', { name: title, exact: true }) }).locator('[data-col="edited-by"]');
+    await editedBy('Launch spec').getByText('Ana Rao').waitFor();
+    assert.equal(await editedBy('Launch spec').isVisible(), true);
+    assert.equal((await editedBy('Budget').innerText()).trim(), '', 'the hidden editor leaves the cell empty');
     await tab.close();
   } finally {
     await browser.close();

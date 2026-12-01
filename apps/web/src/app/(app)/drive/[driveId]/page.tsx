@@ -8,7 +8,7 @@
 // from Trash; every write re-reads the drive, and a refusal shows above the
 // table.
 
-import { useEffect, useMemo, useState, type KeyboardEvent } from 'react';
+import { useCallback, useEffect, useMemo, useState, type KeyboardEvent } from 'react';
 import { useParams, useRouter, useSearchParams } from 'next/navigation';
 import useSWR, { useSWRConfig } from 'swr';
 import { FolderPlus, HardDrive, Lock, Search, X } from 'lucide-react';
@@ -130,10 +130,13 @@ export default function DriveDetailPage() {
 
   const tree = useDriveTree(drive.data && !drive.error ? driveId : null);
   const trash = useSWR<{ items: TrashItem[] }>(canEdit ? driveTrashKey(driveId) : null, fetchJson);
-  // The members tab's count reads what its panel loaded and never fetches itself: the
-  // members request fires only from the panel, which mounts only while the tab is shown.
+  // The members tab's count is what its panel last loaded, reported up: the members request
+  // fires only from the panel, which mounts only while the tab is shown. The page holds no
+  // hook on the members key: SWR's mutate(key) revalidates only the first hook on a key, and a
+  // fetcher-less one there turned every members re-read after a change into a no-op.
   const membersAllowed = canManage || adminPath;
-  const members = useSWR<{ members: unknown[] }>(membersAllowed ? driveMembersKey(driveId) : null, null);
+  const [loadedMembers, setLoadedMembers] = useState<{ driveId: string; count: number } | null>(null);
+  const onMembersCount = useCallback((count: number) => setLoadedMembers({ driveId, count }), [driveId]);
   const people = useSWR<Array<{ id: string; name: string | null }>>(tree.data ? membersKey(sessionCacheScope) : null, fetchScopedJson, { revalidateOnFocus: false });
   const deftyUserId = org?.defty_user_id ?? null;
   const names = useMemo(() => namesWithDefty(new Map((Array.isArray(people.data) ? people.data : [])
@@ -233,7 +236,7 @@ export default function DriveDetailPage() {
   const title = listed ? driveLabel(listed) : drive.data && drive.data.drive.kind !== 'personal' ? drive.data.drive.name : 'Drive';
   const icon = listed?.icon ?? drive.data?.drive.icon ?? null;
   const accessLine = driveAccessLine(listed, org?.name ?? '');
-  const membersCount = members.data && Array.isArray(members.data.members) ? members.data.members.length : undefined;
+  const membersCount = membersAllowed && loadedMembers?.driveId === driveId ? loadedMembers.count : undefined;
   const tabs: Array<{ id: DriveTab; count?: number }> = adminPath
     ? [{ id: 'members', count: membersCount }]
     : [
@@ -348,7 +351,9 @@ export default function DriveDetailPage() {
             />
           )}
           {tab === 'members' && (
-            <DriveMembersPanel driveId={driveId} selfId={user?.id ?? null} ownDrive={listed?.is_mine === true} scope={sessionCacheScope} />
+            <DriveMembersPanel
+              driveId={driveId} selfId={user?.id ?? null} ownDrive={listed?.is_mine === true} scope={sessionCacheScope} onCount={onMembersCount}
+            />
           )}
         </div>
       </div>

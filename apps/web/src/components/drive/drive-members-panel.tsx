@@ -12,7 +12,7 @@
 // - After any change, success or not, everything is re-read: access may have
 //   changed under us (our own included), and stale content must not outlive it.
 
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import useSWR from 'swr';
 import { Hash } from 'lucide-react';
 import { api } from '@/lib/api';
@@ -59,7 +59,7 @@ function HashTile() {
 }
 
 /** Members of a drive, for people with full access (or an owner or admin opening the admin path). */
-export function DriveMembersPanel({ driveId, selfId, ownDrive, scope }: {
+export function DriveMembersPanel({ driveId, selfId, ownDrive, scope, onCount }: {
   driveId: string;
   /** The signed-in person: their row says "(you)". */
   selfId: string | null;
@@ -67,8 +67,13 @@ export function DriveMembersPanel({ driveId, selfId, ownDrive, scope }: {
   ownDrive: boolean;
   /** The signed-in session's cache scope, for the picker's people and chats. */
   scope: SessionScope;
+  /** Told how many members each load returned (the tab's count). The page holds no hook on the members key. */
+  onCount?: (count: number) => void;
 }) {
+  // The only hook on the members key, so mutate() below really re-reads it.
   const { data, error, mutate } = useSWR<MembersResponse>(driveMembersKey(driveId), fetchJson);
+  const count = data && Array.isArray(data.members) ? data.members.length : null;
+  useEffect(() => { if (count !== null) onCount?.(count); }, [count, onCount]);
   const refreshDrive = useRefreshDrive(driveId);
   const [pending, setPending] = useState(false);
   const [message, setMessage] = useState<string | null>(null);
