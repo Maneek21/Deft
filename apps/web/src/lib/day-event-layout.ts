@@ -47,6 +47,11 @@ export function moreAllDayLabel(count: number): string {
   return `${count} more all-day ${count === 1 ? 'item' : 'items'}`;
 }
 
+/** Polish3 D8: the Day view's documents section, "+N more" (documents have their own section, apart from all-day events). */
+export function moreDocumentsLabel(count: number): string {
+  return `${count} more ${count === 1 ? 'document' : 'documents'}`;
+}
+
 /**
  * Each event's box, in the order given (null for an event folded into a
  * "+N more" box), and the "+N more" boxes of the groups that need more than

@@ -310,18 +310,18 @@ test('DOCS-UI verify V19: twenty all-day documents at 390 px with touch leave th
   const browser = await launch();
   try {
     const { context, tab, errors } = await mount(browser, CROWDED_ALL_DAY, true, '100%');
-    // The all-day section is capped: three rows, then "+17 more".
-    const section = tab.getByTestId('day-all-day');
-    const allDayMore = tab.getByTestId('day-all-day-more');
+    // The documents section (polish3 D8: documents have their own section, not "All day") is capped: three rows, then "+17 more".
+    const section = tab.getByTestId('day-documents');
+    const allDayMore = tab.getByTestId('day-documents-more');
     await allDayMore.waitFor();
-    // Every all-day target, the "+N more" included, is 44 px tall on touch (the floor follows the media query after mount).
-    await tab.waitForFunction(() => [...document.querySelectorAll('[data-testid="day-all-day"] a, [data-testid="day-all-day-more"]')]
+    // Every documents target, the "+N more" included, is 44 px tall on touch (the floor follows the media query after mount).
+    await tab.waitForFunction(() => [...document.querySelectorAll('[data-testid="day-documents"] a, [data-testid="day-documents-more"]')]
       .every((el) => el.getBoundingClientRect().height >= 44));
     const sectionRect = (await section.boundingBox())!;
-    assert.ok(sectionRect.height <= 260, `the all-day section is capped (${JSON.stringify(sectionRect)})`);
-    assert.equal(await section.getByRole('link').count(), 3, 'three all-day items show');
+    assert.ok(sectionRect.height <= 260, `the documents section is capped (${JSON.stringify(sectionRect)})`);
+    assert.equal(await section.getByRole('link').count(), 3, 'three documents show');
     assert.equal((await allDayMore.innerText()).replace(/\s+/g, ' ').trim(), '+17 more');
-    assert.equal(await allDayMore.getAttribute('aria-label'), '17 more all-day items');
+    assert.equal(await allDayMore.getAttribute('aria-label'), '17 more documents');
     const moreRect = (await allDayMore.boundingBox())!;
     assert.ok(moreRect.width >= 44 && moreRect.height >= 44, `"+N more" is at least 44×44 (${JSON.stringify(moreRect)})`);
 
@@ -381,12 +381,112 @@ test('DOCS-UI verify V19: on a desktop pointer three or fewer all-day items all 
   try {
     const few = { ...CROWDED_ALL_DAY, notes: CROWDED_ALL_DAY.notes.slice(0, 3) };
     const { context, tab, errors } = await mount(browser, few, false);
-    assert.equal(await tab.getByTestId('day-all-day').getByRole('link').count(), 3);
-    assert.equal(await tab.getByTestId('day-all-day-more').count(), 0);
+    assert.equal(await tab.getByTestId('day-documents').getByRole('link').count(), 3);
+    assert.equal(await tab.getByTestId('day-documents-more').count(), 0);
+    // Polish3 D8: with no all-day events or tasks there is no "All day" section.
+    assert.equal(await tab.getByTestId('day-all-day').count(), 0);
     await tab.getByTestId('day-event').filter({ hasText: 'Timed review' }).click();
     assert.equal(await tab.evaluate(() => (window as any).__clicked), 'timed');
     assert.deepEqual(errors, []);
     await context.close();
+  } finally {
+    await browser.close();
+  }
+});
+
+// DOCS-UI polish3 D8 (visual review 2, ui-P-calendar-day-1280-light.png, ui-V21-recheck2-1280-dark-calendar.png):
+// (a) documents have their own "Documents" section with their count and "+N more", apart from "All day", which holds
+// only all-day events (and tasks); each section shows only when it has items. (b) A 30-minute event too short for two
+// lines reads on one (title · time), with nothing clipped. (c) Events sit on an opaque fill above the hour lines.
+const MIXED = {
+  tasks: [], reminders: [],
+  notes: Array.from({ length: 5 }, (_, i) => ({ id: `mdoc-${i + 1}`, title: `Meeting doc ${i + 1}`, icon: null, legacy: false })),
+  events: [
+    { ...event('offsite', 'Company offsite', '2026-11-30T00:00:00.000Z', '2026-12-01T00:00:00.000Z'),
+      metadata: { start: '2026-11-30T00:00:00.000Z', end: '2026-12-01T00:00:00.000Z', allDay: true, attendees: [], status: 'confirmed' } },
+    event('sync', 'Weekly sync', '2026-11-30T12:30:00.000Z', '2026-11-30T13:30:00.000Z'),
+    event('review', 'Design review', '2026-11-30T14:30:00.000Z', '2026-11-30T15:00:00.000Z'),
+  ],
+};
+
+type Rect = { x: number; y: number; width: number; height: number };
+type EventLayout = { box: Rect; title: Rect; time: Rect; scroll: number; client: number; background: string };
+
+test('polish3 D8: documents get their own section; a 30-minute event reads on one line; events sit on an opaque fill above the hour lines', async () => {
+  const browser = await launch();
+  try {
+    for (const touch of [false, true]) {
+      const where = touch ? '390 touch' : '1280';
+      const { context, tab, errors } = await mount(browser, MIXED, touch, '100%');
+      if (touch) await tab.waitForFunction(() => [...document.querySelectorAll('[data-testid="day-event"]')].every((el) => el.getBoundingClientRect().height >= 44));
+      // (a) Two sections: "All day" with the all-day event only, "Documents" with the count, three rows and "+2 more".
+      const allDay = tab.getByTestId('day-all-day');
+      const docs = tab.getByTestId('day-documents');
+      await docs.waitFor();
+      assert.match(await allDay.innerText(), /All day/i, `${where}: the all-day section keeps its heading`);
+      assert.match(await allDay.innerText(), /Company offsite/);
+      assert.doesNotMatch(await allDay.innerText(), /Meeting doc/, `${where}: no document under "All day"`);
+      const docsText = await docs.innerText();
+      assert.match(docsText, /Documents/i, `${where}: the documents section has its own heading`);
+      assert.match(docsText, /\b5\b/, `${where}: with the count`);
+      assert.equal(await docs.getByRole('link').count(), 3, `${where}: three documents`);
+      const more = tab.getByTestId('day-documents-more');
+      assert.equal((await more.innerText()).replace(/\s+/g, ' ').trim(), '+2 more');
+      assert.equal(await more.getAttribute('aria-label'), '2 more documents');
+      const moreRect = (await more.boundingBox())!;
+      if (touch) assert.ok(moreRect.width >= 44 && moreRect.height >= 44, `${where}: "+N more" is 44×44 (${JSON.stringify(moreRect)})`);
+
+      const layoutOf = async (title: string): Promise<EventLayout> => {
+        const box = tab.getByTestId('day-event').filter({ hasText: title });
+        await box.scrollIntoViewIfNeeded();
+        return box.evaluate((el: HTMLElement): EventLayout => {
+          // No named inner function: the bundler's name helper isn't defined in the page.
+          const [box, title, time] = [el, el.querySelector('[data-event-title]')!, el.querySelector('[data-event-time]')!]
+            .map((node): Rect => { const r = node.getBoundingClientRect(); return { x: r.x, y: r.y, width: r.width, height: r.height }; });
+          return {
+            box: box!,
+            title: title!,
+            time: time!,
+            scroll: el.scrollHeight,
+            client: el.clientHeight,
+            background: window.getComputedStyle(el).backgroundColor,
+          };
+        });
+      };
+      // (b) The 30-minute event: title and time on one line, both inside the box.
+      const short = await layoutOf('Design review');
+      assert.ok(Math.abs((short.title.y + short.title.height / 2) - (short.time.y + short.time.height / 2)) <= 3,
+        `${where}: a 30-minute event reads on one line (${JSON.stringify(short)})`);
+      assert.ok(short.time.x >= short.title.x + short.title.width - 0.5, `${where}: the time follows the title`);
+      for (const part of [short.title, short.time]) {
+        assert.ok(part.y >= short.box.y - 0.5 && part.y + part.height <= short.box.y + short.box.height + 0.5,
+          `${where}: nothing clipped in the 30-minute box (${JSON.stringify(short)})`);
+      }
+      assert.ok(short.time.width > 0 && short.time.x + short.time.width <= short.box.x + short.box.width + 0.5, `${where}: the time shows`);
+      // A one-hour event keeps two lines: the time under the title.
+      const long = await layoutOf('Weekly sync');
+      if (!touch) assert.ok(long.time.y >= long.title.y + long.title.height - 1, `${where}: a one-hour event keeps the time under the title (${JSON.stringify(long)})`);
+      // (c) An opaque fill: the hour line under the box doesn't show through its text.
+      for (const layout of [short, long]) {
+        const alpha = /rgba\([^)]*,\s*([\d.]+)\)/.exec(layout.background)?.[1];
+        assert.ok(alpha === undefined && /^rgb\(/.test(layout.background), `${where}: the event's fill is opaque (${layout.background})`);
+      }
+      // The 1 PM line runs under the one-hour box: a point on it, inside the box, is the box.
+      const onLine = await tab.getByTestId('day-event').filter({ hasText: 'Weekly sync' }).evaluate((el: HTMLElement) => {
+        const r = el.getBoundingClientRect();
+        const lines = [...el.parentElement!.children].filter((c) => c !== el && (c as HTMLElement).style.borderTop);
+        const line = lines.map((c) => c.getBoundingClientRect().y).find((y) => y > r.y + 2 && y < r.y + r.height - 2);
+        if (line === undefined) return 'no line under the box';
+        const hit = document.elementFromPoint(r.x + r.width / 2, line);
+        return hit && el.contains(hit) ? 'box' : `other: ${hit?.tagName}`;
+      });
+      assert.equal(onLine, 'box', `${where}: the event sits above the hour line`);
+      // "+N more" opens the day's list.
+      await (touch ? more.tap() : more.click());
+      assert.equal(await tab.evaluate(() => (window as any).__listed), '2026-11-30');
+      assert.deepEqual(errors, []);
+      await context.close();
+    }
   } finally {
     await browser.close();
   }
