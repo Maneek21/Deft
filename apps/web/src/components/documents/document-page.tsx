@@ -194,23 +194,57 @@ function usePresence(session: Session | null, selfId: string | null): Present[] 
 
 const NO_PRESENT: Present[] = [];
 
+/** A title is one line: pasted line breaks become spaces. */
+const oneLine = (value: string) => value.replace(/\s*[\r\n]+\s*/g, ' ');
+
+/**
+ * The document's title. Polish2 P2: a long unbroken title wraps (overflow-wrap: anywhere) rather than being clipped
+ * mid-glyph, so the editable field is a one-line-at-a-time textarea that grows with its text (Enter saves, as before).
+ * Polish2 P3: `deft-doc-title` keeps it 1.75rem on a phone, where globals.css sets every field to 16 px (iOS zoom).
+ */
 function TitleField({ title, editable, onSave }: { title: string; editable: boolean; onSave: (next: string) => void }) {
-  const className = 'w-full min-w-0 bg-transparent text-[1.75rem] font-bold leading-tight outline-none md:text-[2rem]';
-  if (!editable) return <h1 className={`${className} break-words`} style={{ color: 'var(--on-surface)' }}>{title.trim() || 'Untitled'}</h1>;
+  const className = 'deft-doc-title block w-full min-w-0 bg-transparent text-[1.75rem] font-bold leading-tight outline-none [overflow-wrap:anywhere] md:text-[2rem]';
+  const field = useRef<HTMLTextAreaElement>(null);
+  /** The field's height follows its wrapped text. */
+  const fit = useCallback(() => {
+    const element = field.current;
+    if (!element) return;
+    element.style.height = 'auto';
+    element.style.height = `${element.scrollHeight}px`;
+  }, []);
+  useEffect(() => {
+    if (!editable) return;
+    fit();
+    window.addEventListener('resize', fit);
+    return () => window.removeEventListener('resize', fit);
+  }, [editable, title, fit]);
+  if (!editable) return <h1 className={className} style={{ color: 'var(--on-surface)' }}>{title.trim() || 'Untitled'}</h1>;
   const commit = (value: string) => {
-    if (value.trim() !== title.trim()) onSave(value.trim());
+    const next = oneLine(value).trim();
+    if (next !== title.trim()) onSave(next);
   };
   return (
-    <input
+    <textarea
+      ref={field}
       key={title}
       defaultValue={title}
+      rows={1}
       placeholder="Untitled"
       aria-label="Document title"
       maxLength={500}
+      onInput={(event) => {
+        const element = event.currentTarget;
+        if (/[\r\n]/.test(element.value)) element.value = oneLine(element.value);
+        fit();
+      }}
       onBlur={(event) => commit(event.target.value)}
-      onKeyDown={(event: KeyboardEvent<HTMLInputElement>) => { if (event.key === 'Enter') event.currentTarget.blur(); }}
+      onKeyDown={(event: KeyboardEvent<HTMLTextAreaElement>) => {
+        if (event.key !== 'Enter') return;
+        event.preventDefault();
+        event.currentTarget.blur();
+      }}
       // The shared touch floor (DOCS-UI verify V20): 44 px tall on touch and below 720 px.
-      className={`deft-control ${className}`}
+      className={`deft-control resize-none overflow-hidden ${className}`}
       style={{ color: 'var(--on-surface)' }}
     />
   );

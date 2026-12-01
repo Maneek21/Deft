@@ -790,6 +790,10 @@ input:focus, textarea:focus {
   .ProseMirror {
     font-size: 16px !important;
   }
+  /* DOCS-UI polish2 P3: the document title stays a title on a phone (at least an H2; it is above the 16 px zoom line). */
+  .deft-doc-title {
+    font-size: 1.75rem !important;
+  }
 }
 
 /* Slash menu popup positioning fix — tippy renders into body */

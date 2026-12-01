@@ -1315,6 +1315,69 @@ test('DOCS-UI verify V20: at 1280 px the breadcrumb, the title field and the for
   }
 });
 
+// DOCS-UI polish2 P2 and P3 (visual review: ui-V12-390-light.png, ui-V12-1280-light.png, ui-V11-390-dark.png). A long
+// unbroken title wraps (overflow-wrap: anywhere) instead of being clipped mid-glyph, in the editable field and in the
+// read-only heading. On a phone the title is at least the size of an H2 in the document (the iOS no-zoom rule set every
+// field to 16 px, the title too).
+test('polish2 P2, P3: a long unbroken title wraps at 390 and 1280, and on a phone it is at least an H2', async () => {
+  const browser = await launch();
+  try {
+    const long = `Retry ${'a'.repeat(90)}`;
+    const h2Size = (tab: any) => tab.evaluate(() => {
+      const probe = document.createElement('div');
+      probe.className = 'deft-editor';
+      probe.innerHTML = '<h2>Heading</h2>';
+      document.body.append(probe);
+      const size = parseFloat(getComputedStyle(probe.firstElementChild!).fontSize);
+      probe.remove();
+      return size;
+    });
+    const measure = (field: any) => field.evaluate((el: HTMLElement) => {
+      const style = getComputedStyle(el);
+      return { scroll: el.scrollWidth, client: el.clientWidth, scrollH: el.scrollHeight, clientH: el.clientHeight, size: parseFloat(style.fontSize) };
+    });
+    for (const width of [390, 1280]) {
+      const { doc } = serverDoc('Body text');
+      const { tab, errors } = await open(browser, width, {
+        height: 844, touch: width === 390,
+        document: { live: true, content_json: undefined, title: long },
+        collab: { mode: 'sync', doc },
+        ready: 'Body text',
+      });
+      const field = tab.getByRole('textbox', { name: 'Document title' });
+      assert.equal(await field.inputValue(), long);
+      const box = (await field.boundingBox())!;
+      const fits = await measure(field);
+      assert.ok(fits.scroll <= fits.client, `${width}: the title doesn't run past its box (${JSON.stringify(fits)})`);
+      assert.ok(fits.scrollH <= fits.clientH + 1, `${width}: every line shows (${JSON.stringify(fits)})`);
+      assert.ok(box.height >= fits.size * 2, `${width}: it wraps onto more lines (${box.height} px at ${fits.size} px)`);
+      assert.ok(box.x >= 0 && box.x + box.width <= width + 0.5, `${width}: inside the viewport`);
+      const h2 = await h2Size(tab);
+      if (width === 390) assert.ok(fits.size >= h2, `390: the title (${fits.size} px) is at least an H2 (${h2} px)`);
+      // Enter still saves rather than adding a line.
+      await field.click();
+      await tab.keyboard.press('End');
+      await tab.keyboard.press('Enter');
+      assert.equal(await field.inputValue(), long, `${width}: Enter adds no line`);
+      const overflow = await tab.evaluate(() => document.documentElement.scrollWidth - window.innerWidth);
+      assert.ok(overflow <= 0, `${width}: nothing past the viewport (${overflow}px)`);
+      assert.deepEqual(errors, []);
+      await tab.close();
+
+      // The read-only heading (live editing off) wraps too.
+      const readOnly = await open(browser, width, { height: 844, touch: width === 390, document: { live: false, title: long }, ready: null });
+      const heading = readOnly.tab.getByRole('heading', { level: 1, name: long });
+      await heading.waitFor();
+      const shown = await measure(heading);
+      assert.ok(shown.scroll <= shown.client, `${width}: the read-only heading wraps (${JSON.stringify(shown)})`);
+      if (width === 390) assert.ok(shown.size >= h2, `390: the read-only heading is at least an H2 (${shown.size} px)`);
+      await readOnly.tab.close();
+    }
+  } finally {
+    await browser.close();
+  }
+});
+
 // --- DOCS-UI U13 fix round 1: the comparison follows the document while it is open; its tabs work by keyboard ---
 
 /** The server's copy with block ids (paragraphs), as the live editor and the stored versions carry them. */
