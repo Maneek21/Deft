@@ -10,6 +10,8 @@ env vars. Patch versions (`0.X.Y`) are non-breaking fixes only.
 
 ## [Unreleased]
 
+- Keep member-detail space names and directory/profile space and wiki counts within the viewer's read access.
+
 ## [0.3.0-preview.160] — 2026-11-30 (prerelease)
 
 Changes since `v0.3.0-preview.159`: #644 only.

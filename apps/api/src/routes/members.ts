@@ -42,6 +42,8 @@ import { userTwoStep } from '@deft/db/two-step';
 import { closeLostRoomActionsInTx, finishLostRoomCancellations } from '../lib/lost-room-action-cancellation.js';
 import { lockRoomAccessChange } from '../lib/room-access-lock.js';
 import { visibleTaskSql } from '../lib/task-visibility.js';
+import { readableSpaceSql } from '../lib/space-membership.js';
+import { visibleWikiPageCondition } from '../lib/wiki-visibility.js';
 import {
   authorizeMembershipOperation, checkMembershipOperation, isProtectedMembership, lockMembership, MembershipGuardError, recordMembershipChange, recordPrivilege, type MembershipActor,
 } from '../lib/membership-guard.js';
@@ -564,8 +566,7 @@ function mapTaskRows(rows: Array<Record<string, unknown>>) {
   return out;
 }
 
-// `viewerId`: who reads the stats. A guest counts only the tasks they may
-// see (lib/task-visibility.ts).
+// Count only spaces, tasks and wiki pages the viewer may read.
 async function loadPeopleStats(orgId: string, userIds: string[], viewerId: string) {
   if (userIds.length === 0) {
     return {
@@ -594,7 +595,7 @@ async function loadPeopleStats(orgId: string, userIds: string[], viewerId: strin
     })
       .from(spaceMembers)
       .innerJoin(spaces, eq(spaces.id, spaceMembers.space_id))
-      .where(and(eq(spaces.org_id, orgId), inArray(spaceMembers.user_id, userIds)))
+      .where(and(eq(spaces.org_id, orgId), inArray(spaceMembers.user_id, userIds), readableSpaceSql(viewerId, spaceMembers.space_id, sql`${orgId}`)))
       .groupBy(spaceMembers.user_id),
     db.select({
       user_id: tasks.assignee_id,
@@ -616,7 +617,7 @@ async function loadPeopleStats(orgId: string, userIds: string[], viewerId: strin
       count: sql<number>`count(*) filter (where ${wikiPages.is_deleted} = false)::int`,
     })
       .from(wikiPages)
-      .where(and(eq(wikiPages.org_id, orgId), inArray(wikiPages.user_id, userIds)))
+      .where(and(eq(wikiPages.org_id, orgId), inArray(wikiPages.user_id, userIds), visibleWikiPageCondition(viewerId, orgId)))
       .groupBy(wikiPages.user_id),
     db.select({
       user_id: mcpTokens.user_id,
@@ -953,11 +954,8 @@ memberRoutes.get('/:id/detail', async (c) => {
         .where(and(
           eq(spaces.org_id, user.org_id),
           eq(spaceMembers.user_id, memberId),
-          // A guest is shown only the spaces they share with this person.
-          viewer.guest
-            ? sql`EXISTS (SELECT 1 FROM ${spaceMembers} viewer_membership
-                WHERE viewer_membership.space_id = ${spaces.id} AND viewer_membership.user_id = ${user.id})`
-            : sql`true`,
+          // Use the outer membership key so the helper's spaces subquery stays correlated.
+          readableSpaceSql(user.id, spaceMembers.space_id, sql`${user.org_id}`),
         ))
         .orderBy(desc(spaceMembers.joined_at))
         .limit(12),
