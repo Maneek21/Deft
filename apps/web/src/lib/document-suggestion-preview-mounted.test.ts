@@ -730,6 +730,23 @@ test('mounted page (U6): the review beside the document shares its selection wit
     await tab.waitForFunction(() => window.location.search === '');
     await same('close', 0, initial);
 
+    // Fix round 1: following a review link opens it; going Back to /d/doc1 (the same page component) closes it: the
+    // decorations go, and the right panel is back as it was.
+    await tab.evaluate(() => (window as any).__deftRouter.push('/d/doc1?review=s1'));
+    await review.waitFor();
+    await tab.locator('.deft-sg-marker').nth(2).waitFor();
+    assert.equal(await tab.locator('aside[aria-label="Document panel"]').count(), 0);
+    await same('open by link', 0, initial);
+    await tab.evaluate(() => window.history.back());
+    await tab.waitForFunction(() => window.location.pathname === '/d/doc1' && window.location.search === '');
+    await review.waitFor({ state: 'detached' });
+    await tab.locator('[class*="deft-sg-"]').first().waitFor({ state: 'detached' });
+    assert.equal(await tab.locator('[class*="deft-sg-"]').count(), 0, 'Back: nothing drawn');
+    await tab.locator('aside[aria-label="Document panel"]').waitFor();
+    assert.equal(await tab.getByRole('tab', { name: 'Changes' }).getAttribute('aria-selected'), 'true', 'Back: the right panel as it was');
+    await tab.getByRole('button', { name: 'Review changes' }).waitFor();
+    await same('back', 0, initial);
+
     // (n) Refusal (I1): reopen s1 (drawn from the cache at first); the next read of it answers 403. The refusal shows,
     // nothing of the review stays on screen or drawn, and its cache entry is gone.
     server.review = (id) => (id === 's1' ? { status: 403, body: { error: 'Only the asker', code: 'NOT_REQUESTER' } } : { status: 200, body: reviewOf('s2') });
@@ -829,26 +846,77 @@ test('mounted page (U6 e): on a phone, a bar with "{n} of {m} changes", "List" i
     assert.equal(await tab.locator('aside[aria-label="Suggested changes"]').count(), 0);
     assert.match(await bar.innerText(), /3 of 3 changes/);
     assert.match((await tab.locator('main').getAttribute('class')) ?? '', /\bpb-24\b/, 'the page leaves room for the bar');
+    await same('phone: open', 0, initial);
+
+    /**
+     * The bar's layout: nothing sideways; the count wholly shown (not cut short) and on screen; the primary, List and
+     * Close review each at least 44×44, on screen, and not overlapping the count or each other.
+     */
+    const checkBar = async (step: string, primaryName: string) => {
+      const width = await tab.evaluate(() => document.documentElement.scrollWidth);
+      assert.ok(width <= 390, `${step}: nothing past the viewport (scrollWidth ${width})`);
+      const count = bar.locator('[data-suggestion-count]');
+      const shown = await count.evaluate((el: HTMLElement) => ({ fits: el.scrollWidth <= el.clientWidth, visibility: getComputedStyle(el).visibility }));
+      assert.ok(shown.fits && shown.visibility === 'visible', `${step}: the count is shown whole (${JSON.stringify(shown)})`);
+      const boxes = [{ name: 'count', box: await count.boundingBox() }];
+      for (const name of ['List', primaryName, 'Close review']) {
+        const box = await bar.getByRole('button', { name }).boundingBox();
+        assert.ok(box && box.width >= 44 && box.height >= 44, `${step}: ${name} is at least 44×44 (${JSON.stringify(box)})`);
+        boxes.push({ name, box });
+      }
+      for (const { name, box } of boxes) {
+        assert.ok(box && box.width > 0 && box.x >= 0 && box.x + box.width <= 390 && box.y >= 0 && box.y + box.height <= 844, `${step}: ${name} is on screen (${JSON.stringify(box)})`);
+      }
+      for (let i = 0; i < boxes.length; i += 1) {
+        for (let j = i + 1; j < boxes.length; j += 1) {
+          const a = boxes[i]!.box!;
+          const b = boxes[j]!.box!;
+          const apart = a.x + a.width <= b.x + 0.5 || b.x + b.width <= a.x + 0.5 || a.y + a.height <= b.y + 0.5 || b.y + b.height <= a.y + 0.5;
+          assert.ok(apart, `${step}: ${boxes[i]!.name} and ${boxes[j]!.name} don't overlap`);
+        }
+      }
+    };
 
     await bar.getByRole('button', { name: 'List' }).click();
     const sheet = tab.getByRole('dialog', { name: 'Suggested changes' });
     await sheet.waitFor();
     assert.equal(await sheet.getByRole('button', { name: 'Reject' }).count(), 1);
+    await same('phone: list open', 0, initial);
     await toggleChange(sheet, 1);
     await tab.locator('.deft-sg-new--off[data-suggestion-index="1"]').waitFor();
+    await same('phone: toggle', 0, initial);
     await tab.keyboard.press('Escape');
     await sheet.waitFor({ state: 'detached' });
-    assert.match(await bar.innerText(), /2 of 3 changes/);
+    await same('phone: list closed', 0, initial);
+    assert.match(await bar.locator('[data-suggestion-count]').innerText(), /^2 of 3 changes$/);
     await bar.getByRole('button', { name: 'Accept 2 of 3' }).waitFor();
+    await checkBar('2 of 3', 'Accept 2 of 3');
 
-    const overflow = await tab.evaluate(() => document.documentElement.scrollWidth);
-    assert.ok(overflow <= 390, `nothing past the viewport (scrollWidth ${overflow})`);
-    for (const name of ['List', 'Accept 2 of 3', 'Close review']) {
-      const box = await bar.getByRole('button', { name }).boundingBox();
-      assert.ok(box && box.width >= 44 && box.height >= 44, `${name} is at least 44×44 (${JSON.stringify(box)})`);
-      assert.ok(box.x >= 0 && box.x + box.width <= 390, `${name} is on screen`);
-    }
-    await same('phone review', 0, initial);
+    // Nothing ticked: the longer "Choose a change to accept" still leaves the count whole and visible.
+    await bar.getByRole('button', { name: 'List' }).click();
+    await sheet.waitFor();
+    await toggleChange(sheet, 2);
+    await toggleChange(sheet, 3);
+    await tab.locator('.deft-sg-new--off[data-suggestion-index="3"]').waitFor();
+    await same('phone: none ticked', 0, initial);
+    await tab.keyboard.press('Escape');
+    await sheet.waitFor({ state: 'detached' });
+    assert.match(await bar.locator('[data-suggestion-count]').innerText(), /^0 of 3 changes$/);
+    const none = bar.getByRole('button', { name: 'Choose a change to accept' });
+    await none.waitFor();
+    assert.equal(await none.isDisabled(), true);
+    await checkBar('0 of 3', 'Choose a change to accept');
+    await same('phone: list closed again', 0, initial);
+
+    // Close review: the bar and every decoration go, the link is left behind, the page's room for the bar goes too.
+    await bar.getByRole('button', { name: 'Close review' }).click();
+    await bar.waitFor({ state: 'detached' });
+    await tab.locator('[class*="deft-sg-"]').first().waitFor({ state: 'detached' });
+    assert.equal(await tab.locator('[class*="deft-sg-"]').count(), 0);
+    await tab.waitForFunction(() => window.location.search === '');
+    assert.doesNotMatch((await tab.locator('main').getAttribute('class')) ?? '', /\bpb-24\b/);
+    await tab.getByRole('button', { name: 'Review changes' }).waitFor();
+    await same('phone: close', 0, initial);
     assert.deepEqual(errors, []);
     await context.close();
   } finally {

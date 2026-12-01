@@ -287,9 +287,11 @@ export function DocumentPage({ documentId, reviewId = null }: {
   const [reviewing, setReviewing] = useState<string | null>(reviewId);
   // A review link followed while the page is open opens that review.
   const [linkedReview, setLinkedReview] = useState(reviewId);
+  // Fix round 1 (U6 review): the link going away (Back, or any navigation to /d/<id>) closes the review too, so its
+  // preview goes and the right panel comes back. The route keeps this component, so nothing unmounts to do it.
   if (reviewId !== linkedReview) {
     setLinkedReview(reviewId);
-    if (reviewId) setReviewing(reviewId);
+    setReviewing(reviewId);
   }
   // The review's selection and the change last activated (DOCS-UI U6), shared by the review and the editor's in-place
   // preview (U5). The review reports what it shows; nothing once it is refused, can't be read again, or closes.

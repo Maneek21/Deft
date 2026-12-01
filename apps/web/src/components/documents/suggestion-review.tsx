@@ -283,16 +283,20 @@ export function SuggestionReviewBar(props: SuggestionReviewProps) {
         style={{ background: 'var(--surface-container)', borderTop: '1px solid var(--outline-variant)', paddingBottom: 'max(env(safe-area-inset-bottom), 10px)' }}>
         {notice && <div className="mb-2"><Callout tone="warn">{notice}</Callout></div>}
         {pending && !state ? (
-          <div className="flex min-w-0 items-center gap-2">
-            <p className="min-w-0 flex-1 truncate text-[13px]" style={{ color: 'var(--on-surface)' }}>
+          // Fix round 1 (U6 review): the count is never cut short. When it and the buttons don't fit on one line (the
+          // longer "Choose a change to accept"), the buttons wrap below it, right-aligned.
+          <div className="flex min-w-0 flex-wrap items-center gap-2">
+            <p data-suggestion-count="" className="flex-shrink-0 whitespace-nowrap text-[13px]" style={{ color: 'var(--on-surface)' }}>
               <b>{selected.size} of {blocks.length}</b> changes
             </p>
-            <button type="button" onClick={() => setListOpen(true)} className="deft-btn deft-btn-secondary flex-shrink-0">
-              <List size={15} aria-hidden="true" />
-              List
-            </button>
-            {primary}
-            {close}
+            <div className="ml-auto flex min-w-0 flex-wrap items-center justify-end gap-2">
+              <button type="button" onClick={() => setListOpen(true)} className="deft-btn deft-btn-secondary flex-shrink-0">
+                <List size={15} aria-hidden="true" />
+                List
+              </button>
+              {primary}
+              {close}
+            </div>
           </div>
         ) : (
           <div className="flex min-w-0 items-center gap-2">
