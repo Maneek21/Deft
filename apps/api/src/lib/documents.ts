@@ -811,7 +811,8 @@ export async function viewerDocumentInTx(tx: Tx, userId: string, orgId: string, 
  * edit (`last_edited_at`, `last_edited_by`), the same columns
  * viewerDocumentColumns gives this viewer for the same documents (GET
  * /api/documents/:id, recent, favourites): the editor is an id the web names
- * only through /api/members. Exported for its planning test (`.toSQL()`).
+ * through /api/members for ordinary people, and through org.defty_user_id for
+ * Defty. Exported for its planning test (`.toSQL()`).
  */
 export function driveTreeDocumentsQuery(userId: string, orgId: string, driveId: string, reader: Reader = db) {
   return reader.select({

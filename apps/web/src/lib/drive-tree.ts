@@ -9,7 +9,7 @@ export type DocumentDto = {
   position: number; updated_at: string;
   /** ISO UTC time of the last edit, as GET /api/documents/:id gives it. */
   last_edited_at?: string | null;
-  /** The last editor's user id: name it only through /api/members (a hidden person is "Someone"). */
+  /** The last editor's user id: name ordinary people through /api/members (a hidden person is "Someone"), and Defty through org.defty_user_id. */
   last_edited_by?: string | null;
 };
 export type DriveTreeNode = {

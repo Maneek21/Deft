@@ -28,7 +28,7 @@ export type SpaceDocumentsPage = {
     shared_at: string;
     /** ISO UTC time of the last edit, or null. */
     last_edited_at: string | null;
-    /** The last editor's user id, or null: name it only through /api/members. */
+    /** The last editor's user id, or null: name ordinary people through /api/members, and Defty through org.defty_user_id. */
     last_edited_by: string | null;
   }>;
   next_cursor: string | null;
