@@ -744,13 +744,11 @@ function SettingsSidebarContent({ onNav }: { onNav?: () => void }) {
 
   return (
     <div className="px-3 pt-5 pb-6 overflow-y-auto">
-      <div className="flex items-center px-2 mb-2">
-        <span
-          className="text-[0.6875rem] font-semibold uppercase tracking-[0.05em]"
-          style={{ color: 'var(--outline)' }}
-        >
+      {/* Polish2 P10: the sidebar's title, not a second eyebrow over the first group's ("YOUR ACCOUNT"). */}
+      <div className="flex items-center px-2 mb-3">
+        <h2 className="text-[0.9375rem] font-semibold" style={{ color: 'var(--on-surface)' }}>
           Settings
-        </span>
+        </h2>
       </div>
       <div className="space-y-4">
         {primaryGroups.map((group) => (

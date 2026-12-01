@@ -52,6 +52,21 @@ test('V20: the chat header\'s pills (Mute, Catch up, the knowledge panel) are 44
   }
 });
 
+// DOCS-UI polish2 P10 (visual review, ui-V16-1280-dark.png): the settings sidebar stacked two eyebrows, "SETTINGS" over
+// "YOUR ACCOUNT". "Settings" is now the sidebar's title (a heading in sentence case), so each group shows one eyebrow.
+test('polish2 P10: the settings sidebar has one eyebrow per group; "Settings" is its title, not a second eyebrow', () => {
+  const source = read('../components/sidebar.tsx');
+  const start = source.indexOf('function SettingsSidebarContent(');
+  const settings = source.slice(start, source.indexOf('{primaryGroups.map(', start));
+  assert.ok(start > 0 && settings.length > 0, 'the settings sidebar');
+  assert.doesNotMatch(settings, /uppercase/, 'nothing above the groups is an uppercase eyebrow');
+  assert.match(settings, /<h2 className="[^"]*font-semibold[^"]*" style=\{\{ color: 'var\(--on-surface\)' \}\}>\s*Settings\s*<\/h2>/);
+  const groupStart = source.indexOf('{primaryGroups.map(', start);
+  // The label's text, after the group's `key={group.label}`.
+  const group = source.slice(groupStart, source.indexOf('{group.label}', source.indexOf('key={group.label}', groupStart) + 'key='.length + 1));
+  assert.match(group, /uppercase/, 'the group label is the one eyebrow');
+});
+
 /** The JSX opening tag (`<button …>` or `<Link …>`) around the first `anchor` in `source`, brace-aware. */
 function openingTag(source: string, anchor: string): string {
   const at = source.indexOf(anchor);
