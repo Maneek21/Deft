@@ -59,7 +59,7 @@ import {
   employeeModuleActor,
 } from './module-service.js';
 import { requireActiveOrgMembership } from './org-membership.js';
-import { sourceMessageRoomSql, visibleModuleActionSql } from './module-action-visibility.js';
+import { actionContentVisibleSql, redactActionContent, sourceMessageRoomSql, visibleModuleActionSql } from './module-action-visibility.js';
 import { actionPlanRoomsReadableSql } from './plan-room-access.js';
 import { visibleCaptureActionSql } from './agent-action-visibility.js';
 import {
@@ -2538,11 +2538,14 @@ async function executeToolCallFor(
           created_at: agentActions.created_at,
           executed_at: agentActions.executed_at,
           error: agentActions.error,
+          // D-003: an owner/admin asking reads no content of actions from rooms or targets they cannot read.
+          content_visible: actionContentVisibleSql(callerRole, agentEmployeeId ? undefined : { userId: _userId, orgId }),
         })
         .from(agentActions)
         .where(and(...conditions))
         .orderBy(desc(agentActions.created_at))
-        .limit(maxResults);
+        .limit(maxResults)
+        .then((rows) => rows.map(redactActionContent));
 
       return {
         result: {

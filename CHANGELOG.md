@@ -10,6 +10,10 @@ env vars. Patch versions (`0.X.Y`) are non-breaking fixes only.
 
 ## [Unreleased]
 
+### Security
+
+- Owners and admins now see room names and agent action content only for rooms they can read. The member offboarding preview names only the leaver's rooms and open tasks the viewer can read, and shows the rest as counts by type. The hand-over still moves every open task, led project and led team. Agent action history (web lists, recent, dashboard, Inbox, receipts, MCP approvals, Defty's `get_agent_activity`) still shows that an action happened, with its type, actor, time and status. When the viewer can't read the action's source room or target, its params, result, before/after state and error are replaced by a placeholder, and the row is marked `content_redacted`. The requester and an assigned approver keep the full action. Defty turn text from a room an owner or admin can't read (`/api/agent-employees/:id/turns`, activity) is hidden the same way (W1-MEMBERS-004, D-003, W2-FIX-005). No migration.
+
 ## [0.3.0-preview.161] — 2026-12-01 (prerelease)
 
 Changes since `v0.3.0-preview.160`: #650, #646, #647, #648 and #651, integrated in #652.

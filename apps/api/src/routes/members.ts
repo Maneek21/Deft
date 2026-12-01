@@ -346,7 +346,20 @@ async function reassignMemberOwnership(tx: Tx, orgId: string, memberId: string, 
   };
 }
 
-async function buildOffboardingPreview(orgId: string, memberId: string) {
+/**
+ * W1-MEMBERS-004: the preview names only the rooms and open tasks `viewerId`
+ * can read; the rest are counts (rooms by type). The totals in `counts` still
+ * cover everything, because the hand-over moves every open primary task, led
+ * project and led team to one replacement and needs no room's identity.
+ */
+async function buildOffboardingPreview(orgId: string, memberId: string, viewerId: string) {
+  const readableRoom = readableSpaceSql(viewerId, spaceMembers.space_id, sql`${orgId}`);
+  const openPrimaryTask = and(
+    eq(tasks.org_id, orgId),
+    eq(tasks.assignee_id, memberId),
+    eq(tasks.is_deleted, false),
+    sql`${tasks.status} NOT IN ('done', 'cancelled')`,
+  );
   const [
     spaceRows,
     teamRows,
@@ -364,6 +377,8 @@ async function buildOffboardingPreview(orgId: string, memberId: string) {
     primaryTaskCountRows,
     ledProjectCountRows,
     ledTeamCountRows,
+    hiddenSpaceRows,
+    visiblePrimaryTaskCountRows,
   ] = await Promise.all([
     db.select({
       id: spaces.id,
@@ -372,7 +387,7 @@ async function buildOffboardingPreview(orgId: string, memberId: string) {
     })
       .from(spaceMembers)
       .innerJoin(spaces, eq(spaces.id, spaceMembers.space_id))
-      .where(and(eq(spaces.org_id, orgId), eq(spaceMembers.user_id, memberId)))
+      .where(and(eq(spaces.org_id, orgId), eq(spaceMembers.user_id, memberId), readableRoom))
       .orderBy(spaces.name)
       .limit(12),
     db.select({
@@ -404,12 +419,7 @@ async function buildOffboardingPreview(orgId: string, memberId: string) {
       project_id: tasks.project_id,
     })
       .from(tasks)
-      .where(and(
-        eq(tasks.org_id, orgId),
-        eq(tasks.assignee_id, memberId),
-        eq(tasks.is_deleted, false),
-        sql`${tasks.status} NOT IN ('done', 'cancelled')`,
-      ))
+      .where(and(openPrimaryTask, visibleTaskSql(viewerId)))
       .orderBy(desc(tasks.updated_at))
       .limit(12),
     db.select({
@@ -476,11 +486,26 @@ async function buildOffboardingPreview(orgId: string, memberId: string) {
     db.select({ count: sql<number>`count(*)::int` })
       .from(teams)
       .where(and(eq(teams.org_id, orgId), eq(teams.lead_user_id, memberId), eq(teams.is_archived, false))),
+    db.select({ type: spaces.type, count: sql<number>`count(*)::int` })
+      .from(spaceMembers)
+      .innerJoin(spaces, eq(spaces.id, spaceMembers.space_id))
+      .where(and(eq(spaces.org_id, orgId), eq(spaceMembers.user_id, memberId), sql`NOT ${readableRoom}`))
+      .groupBy(spaces.type),
+    db.select({ count: sql<number>`count(*)::int` })
+      .from(tasks)
+      .where(and(openPrimaryTask, visibleTaskSql(viewerId))),
   ]);
+  const hiddenSpaces: Record<string, number> = {};
+  for (const row of hiddenSpaceRows) hiddenSpaces[row.type] = Number(row.count ?? 0);
+  const hiddenSpaceCount = Object.values(hiddenSpaces).reduce((sum, n) => sum + n, 0);
+  const primaryOpenTaskCount = Number(primaryTaskCountRows[0]?.count ?? 0);
+  const hiddenPrimaryOpenTasks = Math.max(0, primaryOpenTaskCount - Number(visiblePrimaryTaskCountRows[0]?.count ?? 0));
 
   return {
     revoke_now: {
       spaces: spaceRows,
+      // Rooms the viewer cannot read: counts by type, never names or ids.
+      hidden_spaces: hiddenSpaces,
       teams: teamRows,
       groups: groupRows,
       secondary_task_assignments: Number(secondaryTaskRows[0]?.count ?? 0),
@@ -490,14 +515,16 @@ async function buildOffboardingPreview(orgId: string, memberId: string) {
     },
     needs_reassignment: {
       primary_open_tasks: primaryTasks,
+      hidden_primary_open_tasks: hiddenPrimaryOpenTasks,
       led_projects: ledProjects,
       led_teams: ledTeams,
     },
     counts: {
       spaces: Number(spaceCountRows[0]?.count ?? 0),
+      hidden_spaces: hiddenSpaceCount,
       teams: Number(teamCountRows[0]?.count ?? 0),
       groups: Number(groupCountRows[0]?.count ?? 0),
-      primary_open_tasks: Number(primaryTaskCountRows[0]?.count ?? 0),
+      primary_open_tasks: primaryOpenTaskCount,
       secondary_task_assignments: Number(secondaryTaskRows[0]?.count ?? 0),
       led_projects: Number(ledProjectCountRows[0]?.count ?? 0),
       led_teams: Number(ledTeamCountRows[0]?.count ?? 0),
@@ -1122,7 +1149,7 @@ memberRoutes.get('/:id/offboarding-preview', async (c) => {
       return c.json({ error: 'Cannot remove the org owner', code: 'FORBIDDEN' }, 403);
     }
 
-    return c.json(await buildOffboardingPreview(currentUser.org_id, memberId));
+    return c.json(await buildOffboardingPreview(currentUser.org_id, memberId, currentUser.id));
   } catch (err) {
     console.error('Failed to build offboarding preview:');
     return c.json({ error: 'Failed to build offboarding preview', code: 'INTERNAL_ERROR' }, 500);
@@ -1667,7 +1694,7 @@ memberRoutes.delete('/:id', async (c) => {
     const notRemovable = await checkMembershipOperation(db, { orgId: currentUser.org_id, targetUserId: memberId, actor: { userId: currentUser.id } });
     if (notRemovable) return c.json({ error: notRemovable, code: 'FORBIDDEN' }, 403);
 
-    const preview = await buildOffboardingPreview(currentUser.org_id, memberId);
+    const preview = await buildOffboardingPreview(currentUser.org_id, memberId, currentUser.id);
     let reassigned: Reassigned;
     try {
       reassigned = await revokeMemberWorkspaceAccess(currentUser.org_id, memberId, { userId: currentUser.id }, replacementUserId);
@@ -1676,7 +1703,7 @@ memberRoutes.delete('/:id', async (c) => {
       if (err instanceof ReassignmentError) return c.json({ error: err.message, code: 'VALIDATION_ERROR' }, 400);
       throw err;
     }
-    const remaining = await buildOffboardingPreview(currentUser.org_id, memberId);
+    const remaining = await buildOffboardingPreview(currentUser.org_id, memberId, currentUser.id);
 
     return c.json({
       success: true,

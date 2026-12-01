@@ -45,7 +45,7 @@ import {
   wikiMemorySyncs,
   wikiPages,
 } from '@deft/db/schema';
-import { visibleModuleActionSql } from '../lib/module-action-visibility.js';
+import { actionContentVisibleSql, redactReceiptContent, visibleModuleActionSql } from '../lib/module-action-visibility.js';
 import { visibleCaptureActionSql } from '../lib/agent-action-visibility.js';
 import type { SkillAgentConfig } from '../lib/skill-config.js';
 import {
@@ -60,7 +60,7 @@ import { markWorkIntentsExpiredForActions } from '../lib/work-intents.js';
 import { terminalizePendingModuleActions } from '../lib/module-action-terminalization.js';
 import { MODULE_WRITE_ACTION_NAMES } from '../lib/module-action-visibility.js';
 import { summarizeAgentChannelLifecycle, summarizeAgentChannelMetrics } from '../lib/agent-channel-lifecycle.js';
-import { loadAgentActivity, sessionTurnContentAudienceSql } from '../lib/agent-activity.js';
+import { loadAgentActivity, sessionTurnContentVisibleSql } from '../lib/agent-activity.js';
 import { describeAgentRuntimeRecovery } from '../lib/agent-runtime-recovery.js';
 import { ensureAgentConversationSpace } from '../lib/ensure-agent-conversation-space.js';
 import { evaluateAgentOnboardingPreflight } from '../lib/agent-onboarding-preflight.js';
@@ -347,21 +347,22 @@ agentEmployeeRoutes.get('/:id/turns', async (c) => {
       .limit(limit);
 
     // Any org member sees that a turn happened. Its content (input messages,
-    // tool calls, reply, error) follows the action rule: owners/admins; for a
-    // Defty turn, the requester only (the author of the triggering message:
-    // the one link to the request that the server itself records), while
-    // they can still read the space the request was made in; for
-    // an employee turn, the employee source rule (current employee access to
-    // the source and the reader's access to it). A turn whose requester or
-    // source cannot be established keeps its content for owners/admins.
-    const canSeeAll = user.role === 'owner' || user.role === 'admin';
+    // tool calls, reply, error): for a Defty turn, the requester (the author
+    // of the triggering message: the one link to the request that the server
+    // itself records) while they can still read the space the request was
+    // made in; for an employee turn, the employee source rule (current
+    // employee access to the source and the reader's access to it). An
+    // owner/admin also reads a Defty turn whose room they can read now, and
+    // an employee turn with no source; never a Defty turn's text from a room
+    // they cannot read (W2-FIX-005, lib/agent-activity.ts).
     let contentIds = new Set<string>();
-    if (!canSeeAll && turns.length > 0) {
-      const audience = sessionTurnContentAudienceSql({
+    if (turns.length > 0) {
+      const audience = sessionTurnContentVisibleSql({
         orgId: user.org_id,
         employeeId: id,
         readerId: user.id,
         defty: isCanonicalDeftyEmployee(existing),
+        role: user.role,
       });
       contentIds = new Set((await db.select({ id: agentSessionTurns.id }).from(agentSessionTurns).where(and(
         inArray(agentSessionTurns.id, turns.map((turn) => turn.id)),
@@ -369,7 +370,7 @@ agentEmployeeRoutes.get('/:id/turns', async (c) => {
         audience,
       ))).map((row) => row.id));
     }
-    const visibleTurns = turns.map((turn) => canSeeAll || contentIds.has(turn.id)
+    const visibleTurns = turns.map((turn) => contentIds.has(turn.id)
       ? turn
       : { ...turn, input_messages_json: null, tool_calls_json: null, raw_reply_text: null, error: null });
 
@@ -510,7 +511,7 @@ agentEmployeeRoutes.get('/:id/turns/:turn_id/receipt', async (c) => {
     // Only receipts of actions in the caller's current action audience (shared
     // rule), filtered before LIMIT so a newer hidden receipt never shadows one.
     const rows = await db.execute(sql`
-      SELECT r.*
+      SELECT r.*, ${actionContentVisibleSql(user.role, { userId: user.id, orgId: user.org_id })} AS content_visible
       FROM action_receipts r
       JOIN agent_actions ON agent_actions.id = r.action_id
       WHERE agent_actions.agent_employee_id = ${id}
@@ -529,8 +530,9 @@ agentEmployeeRoutes.get('/:id/turns/:turn_id/receipt', async (c) => {
 
     // Reuse the existing verify helper from Phase 7.
     const { verifyReceipt } = await import('../lib/receipts.js');
-    const verified = await verifyReceipt(row as any);
-    return c.json({ receipt: row, verified, action_id: row.action_id });
+    const { content_visible: contentVisible, ...receipt } = row;
+    const verified = await verifyReceipt(receipt as any);
+    return c.json({ receipt: redactReceiptContent(receipt, contentVisible), verified, action_id: row.action_id });
   } catch (err) {
     console.error('Failed to fetch turn receipt:');
     return c.json({ error: 'Failed to fetch turn receipt', code: 'INTERNAL_ERROR' }, 500);

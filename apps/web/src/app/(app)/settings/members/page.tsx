@@ -123,6 +123,8 @@ type ShareLink = {
 type OffboardingPreview = {
   revoke_now: {
     spaces: Array<{ id: string; name: string; type: string }>;
+    /** Rooms the viewer cannot read, counted by type (no names). */
+    hidden_spaces?: Record<string, number>;
     teams: Array<{ id: string; name: string; handle: string; role: string }>;
     groups: Array<{ id: string; name: string; handle: string }>;
     secondary_task_assignments: number;
@@ -132,11 +134,13 @@ type OffboardingPreview = {
   };
   needs_reassignment: {
     primary_open_tasks: Array<{ id: string; title: string; status: string; priority: string; project_id: string | null }>;
+    hidden_primary_open_tasks?: number;
     led_projects: Array<{ id: string; name: string; prefix: string }>;
     led_teams: Array<{ id: string; name: string; handle: string }>;
   };
   counts: {
     spaces: number;
+    hidden_spaces?: number;
     teams: number;
     groups: number;
     primary_open_tasks: number;
@@ -148,6 +152,31 @@ type OffboardingPreview = {
     active_oauth_grants: number;
   };
 };
+
+const HIDDEN_ROOM_LABELS: Record<string, [string, string]> = {
+  private: ['private room', 'private rooms'],
+  dm: ['direct message', 'direct messages'],
+  group_dm: ['group message', 'group messages'],
+  agent_conversation: ['agent conversation', 'agent conversations'],
+  public: ['archived room', 'archived rooms'],
+};
+
+/** Counts of what the viewer cannot open: the preview never names those rooms or tasks. */
+function hiddenOffboardingSummary(preview: OffboardingPreview): string | null {
+  const rooms = Object.entries(preview.revoke_now.hidden_spaces ?? {})
+    .filter(([, count]) => count > 0)
+    .map(([type, count]) => {
+      const [one, many] = HIDDEN_ROOM_LABELS[type] ?? ['room', 'rooms'];
+      return `${count} ${count === 1 ? one : many}`;
+    });
+  const tasks = preview.needs_reassignment.hidden_primary_open_tasks ?? 0;
+  const parts = [
+    rooms.length ? `${rooms.join(', ')} you're not in` : null,
+    tasks > 0 ? `${tasks} open task${tasks === 1 ? '' : 's'} you can't see` : null,
+  ].filter(Boolean);
+  return parts.length ? `Includes ${parts.join(' and ')}.` : null;
+}
+
 
 function formatExpiry(iso: string | null): string {
   if (!iso) return '';
@@ -942,6 +971,11 @@ export default function MembersPage() {
                                   <StatCard icon={Briefcase} label="Teams" value={offboardingPreview.counts.teams} />
                                   <StatCard icon={Activity} label="Groups" value={offboardingPreview.counts.groups} />
                                 </div>
+                                {hiddenOffboardingSummary(offboardingPreview) && (
+                                  <p data-testid="offboarding-hidden-summary" className="text-[11px]" style={{ color: 'var(--muted)' }}>
+                                    {hiddenOffboardingSummary(offboardingPreview)}
+                                  </p>
+                                )}
                                 <div className="rounded-md px-2 py-2 text-[11px]" style={{ background: 'var(--card-bg)', color: 'var(--muted)' }}>
                                   Also revokes {offboardingPreview.counts.active_mcp_tokens} MCP token(s), {offboardingPreview.counts.active_api_keys} API key(s), {offboardingPreview.counts.active_oauth_grants} app grant(s), and {offboardingPreview.counts.secondary_task_assignments} secondary task assignment(s).
                                 </div>
