@@ -3,7 +3,7 @@
 import { CalBrief, CalEvent, DayBucket, ITEM_COLORS, calNoteHref, getEventSourceColor, getEventSourceLabel } from '@/lib/calendar';
 import { formatCalendarDateLong, formatEventTime } from '@/lib/time';
 import { plainAutomationText } from '@/components/automation-text';
-import { meetingPrepText } from '@/lib/meeting-notes';
+import { meetingPrepText } from '@/lib/meeting-prep-text';
 import { X, ExternalLink, MapPin, Users, CheckCircle2, Circle, FileText, Bell } from 'lucide-react';
 import Link from 'next/link';
 

@@ -12,7 +12,6 @@
 import type { api as ApiClient } from './api';
 import { driveWrite } from './drive-actions';
 import { driveLabel, type DriveListItem } from './drive-tree';
-import { stripHtml } from './strip-html';
 
 export type LinkedDocument = { id: string; title: string };
 
@@ -93,11 +92,5 @@ export async function createMeetingNotes(
 /** "1 attendee", "2 attendees" (polish2 D4: was "1 Attendees"). */
 export const attendeeCountLabel = (count: number) => `${count} ${count === 1 ? 'attendee' : 'attendees'}`;
 
-/**
- * The meeting prep brief as plain text, line by line (polish2 D4): its chat lines go through chat's plain-text
- * formatter (stripHtml), so a mention "<@id|name>" reads "@name" and tags are stripped. The brief's own "**heading**"
- * and "- " markers stay for AutomationText. Nothing is drawn as HTML.
- */
-export function meetingPrepText(text: string): string {
-  return text.split('\n').map((line) => stripHtml(line)).join('\n');
-}
+/** Polish2 D4: the meeting prep as plain text (its own module, so the day list doesn't pull in the API client). */
+export { meetingPrepText } from './meeting-prep-text';
