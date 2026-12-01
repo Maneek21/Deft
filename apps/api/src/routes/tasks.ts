@@ -37,6 +37,7 @@ import {
 import { bulkTaskUpdateSchema, bulkUpdateTasks, BulkTaskUpdateError } from '../lib/task-bulk-update.js';
 import { taskPrioritySchema, taskStatusSchema } from '../lib/task-priority.js';
 import { reconcileAgentChannelRuntimeAttempt } from '../lib/agent-channel-reconciliation.js';
+import { readableRecordIds } from '../lib/agent-activity.js';
 
 export const taskRoutes = new Hono();
 
@@ -1188,8 +1189,10 @@ taskRoutes.get('/:id', async (c) => {
 
     const [latestMilestone] = latestAgentEvent
       ? await db.select({
+        id: agentCooperativeLog.id,
         summary: agentCooperativeLog.summary,
         metadata: agentCooperativeLog.metadata,
+        session_turn_id: agentCooperativeLog.session_turn_id,
         updated_at: agentCooperativeLog.created_at,
       }).from(agentCooperativeLog).where(and(
         eq(agentCooperativeLog.org_id, user.org_id),
@@ -1198,6 +1201,12 @@ taskRoutes.get('/:id', async (c) => {
         sql`${agentCooperativeLog.metadata}->>'channel_event_id' = ${latestAgentEvent.id}`,
       )).orderBy(desc(agentCooperativeLog.created_at)).limit(1)
       : [];
+    // W2-FIX-006: the milestone's text goes out only when every source it
+    // names (turn, events, task, room, message) is readable to this reader.
+    const milestoneText = latestMilestone && latestAgentEvent
+      && (await readableRecordIds({ orgId: user.org_id, employeeId: latestAgentEvent.agent_employee_id, viewer: user }, [latestMilestone])).has(latestMilestone.id)
+      ? latestMilestone.summary
+      : null;
     const milestoneStatus = latestMilestone
       && typeof latestMilestone.metadata === 'object'
       && latestMilestone.metadata !== null
@@ -1348,7 +1357,7 @@ taskRoutes.get('/:id', async (c) => {
           latestAgentEvent.status === 'running' ? 'started' : latestAgentEvent.status
         ),
         step_description: latestAgentEvent.outcome_detail
-          ?? latestMilestone?.summary
+          ?? milestoneText
           ?? latestAgentEvent.error
           ?? `Agent work is ${latestAgentEvent.status.replaceAll('_', ' ')}`,
         error: latestAgentEvent.error ?? undefined,

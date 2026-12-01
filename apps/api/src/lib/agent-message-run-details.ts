@@ -178,7 +178,17 @@ export async function agentRunDetailAudience(viewer: MessageDetailViewer, rows: 
         AND run_room.id IN (${sql.join(roomIds.map((id) => sql`${id}`), sql`, `)})
         AND ${readableSpaceSql(viewer.id, sql.raw('run_room.id'), sql.raw('run_room.org_id'))}`);
     const readableRooms = new Set((readable.rows as Array<{ id: string }>).map((row) => row.id));
-    for (const row of candidates) if (row.space_id && readableRooms.has(row.space_id)) granted.add(row.id);
+    // A result row follows its action's audience below, never the room alone;
+    // a row an action is anchored to also needs that action's content
+    // (actionContentVisibleSql): its details can carry the action's content.
+    const inRoom = candidates.filter((row) => row.space_id && readableRooms.has(row.space_id) && resultActionId(row.metadata) === null);
+    const hiddenAnchors = inRoom.length === 0 ? [] : await db.selectDistinct({ message_id: agentActions.message_id }).from(agentActions).where(and(
+      eq(agentActions.org_id, viewer.org_id),
+      inArray(agentActions.message_id, inRoom.map((row) => row.id)),
+      sql`NOT ${actionContentVisibleSql(viewer.role ?? undefined, { userId: viewer.id, orgId: viewer.org_id })}`,
+    ));
+    const hidden = new Set(hiddenAnchors.map((row) => row.message_id));
+    for (const row of inRoom) if (!hidden.has(row.id)) granted.add(row.id);
     if (granted.size === candidates.length) return granted;
   }
 

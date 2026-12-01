@@ -1,8 +1,8 @@
 /**
  * W2-FIX-006 (release 162): owners/admins read an agent's run text (channel
- * event details and errors, cooperative records, message run details) only
- * where they can read the room, task or turn it comes from. Entries with no
- * source keep their text for them.
+ * event details and errors, cooperative records, message run details,
+ * connection and tool-call errors) only with a source they can read: the
+ * room, task or turn it comes from. Text with no source fails closed.
  */
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
@@ -20,6 +20,7 @@ const employeeId = randomUUID();
 const privateRoom = randomUUID(), publicRoom = randomUUID();
 const privateMessage = randomUUID(), publicMessage = randomUUID();
 const privateEvent = randomUUID(), publicEvent = randomUUID(), looseEvent = randomUUID();
+const projectId = randomUUID(), restrictedTask = randomUUID(), privateTurn = randomUUID();
 let client: pg.Client | undefined;
 let unavailable = url ? '' : 'Set DEFT_TEST_DATABASE_URL to a disposable test database';
 let seeded = false;
@@ -73,14 +74,27 @@ before(async () => {
   await record('CANARY-PRIVATE-RECORD', { channel_event_id: privateEvent });
   await record('CANARY-PUBLIC-RECORD', { channel_event_id: publicEvent });
   await record('CANARY-LOOSE-RECORD', null);
+  await record('CANARY-UNKNOWN-REF-RECORD', { channel_event_id: publicEvent, document_id: randomUUID() });
+  await q('INSERT INTO projects(id,org_id,name,prefix) VALUES($1,$2,$3,$4)', [projectId, orgId, 'Run text', `W6${projectId.slice(0, 5).toUpperCase().replace(/[^A-Z0-9]/g, 'X')}`]);
+  await q(`INSERT INTO tasks(id,org_id,project_id,number,title,status,assignee_id,created_by,metadata)
+    VALUES($1,$2,$3,1,'Restricted work','in_progress',$4,$5,'{"visibility":"restricted"}')`, [restrictedTask, orgId, projectId, ids.agent, ids.insider]);
+  await record('CANARY-TASK-RECORD', { task_id: restrictedTask });
+  await q(`INSERT INTO agent_session_turns(id,org_id,employee_id,trigger_kind,triggering_message_id,space_id,input_messages_json,latency_ms,result)
+    VALUES($1,$2,$3,'mention',$4,$5,'[]',5,'success')`, [privateTurn, orgId, employeeId, privateMessage, privateRoom]);
+  await q(`INSERT INTO agent_cooperative_log(id,org_id,employee_id,kind,summary,metadata,session_turn_id) VALUES($1,$2,$3,'decision','CANARY-TURN-RECORD',$4,$5)`,
+    [randomUUID(), orgId, employeeId, JSON.stringify({ channel_event_id: publicEvent }), privateTurn]);
+  await q(`INSERT INTO agent_channel_connections(id,org_id,agent_employee_id,runtime_kind,status,last_error) VALUES($1,$2,$3,'custom_mcp','degraded','CANARY-CONNECTION-ERROR')`, [randomUUID(), orgId, employeeId]);
+  await q(`INSERT INTO agent_mcp_call_audit(id,org_id,employee_id,tool_name,success,error) VALUES($1,$2,$3,'task_update',false,'CANARY-CALL-ERROR')`, [randomUUID(), orgId, employeeId]);
   routes = (await import('../src/routes/agent-employees.js')).agentEmployeeRoutes;
   seeded = true;
 });
 
 after(async () => {
   if (seeded && client) {
-    for (const table of ['agent_cooperative_log', 'agent_channel_events', 'agent_session_turns', 'agent_mcp_call_audit', 'agent_actions', 'messages']) {
-      await client.query(`DELETE FROM ${table} WHERE org_id=$1`, [orgId]);
+    for (const table of ['attention_events', 'attention_items', 'agent_cooperative_log', 'agent_channel_connections', 'agent_channel_events', 'agent_session_turns',
+      'agent_mcp_call_audit', 'agent_actions', 'task_watchers', 'task_activity', 'tasks', 'projects', 'messages']) {
+      if (table === 'task_watchers') await client.query('DELETE FROM task_watchers WHERE task_id=$1', [restrictedTask]);
+      else await client.query(`DELETE FROM ${table} WHERE org_id=$1`, [orgId]);
     }
     await client.query('UPDATE users SET agent_employee_id=NULL WHERE id=$1', [ids.agent]);
     await client.query('DELETE FROM agent_employees WHERE org_id=$1', [orgId]);
@@ -95,23 +109,19 @@ after(async () => {
 });
 
 const canaries = (body: string) => [...new Set(body.match(/CANARY-[A-Z-]+/g) ?? [])].sort();
-const PUBLIC_AND_LOOSE = [
-  'CANARY-LOOSE-EVENT-DETAIL', 'CANARY-LOOSE-EVENT-ERROR', 'CANARY-LOOSE-RECORD',
-  'CANARY-PUBLIC-EVENT-DETAIL', 'CANARY-PUBLIC-EVENT-ERROR', 'CANARY-PUBLIC-RECORD',
-];
+const PUBLIC_ONLY = ['CANARY-PUBLIC-EVENT-DETAIL', 'CANARY-PUBLIC-EVENT-ERROR', 'CANARY-PUBLIC-RECORD'];
 
 for (const role of ['owner', 'admin'] as const) {
   test(`${role}: the activity feed withholds run text from a private room it is not in`, async (t) => {
     if (unavailable) return t.skip(unavailable);
-    const found = canaries(await asViewer(ids[role], `/${employeeId}/activity`));
-    for (const canary of found) assert.equal(canary.startsWith('CANARY-PRIVATE'), false, canary);
-    assert.ok(found.includes('CANARY-PUBLIC-EVENT-DETAIL') && found.includes('CANARY-LOOSE-EVENT-ERROR'), JSON.stringify(found));
+    assert.deepEqual(canaries(await asViewer(ids[role], `/${employeeId}/activity`)), PUBLIC_ONLY,
+      'public sources only: no private-room text, no text without a source');
   });
 
   test(`${role}: the developer page withholds channel event and cooperative text from a private room it is not in`, async (t) => {
     if (unavailable) return t.skip(unavailable);
     const body = await asViewer(ids[role], `/${employeeId}/developer`);
-    assert.deepEqual(canaries(body), PUBLIC_AND_LOOSE);
+    assert.deepEqual(canaries(body), PUBLIC_ONLY);
     assert.ok(body.includes(privateEvent), 'the private event is still listed (status, timing)');
   });
 
@@ -146,4 +156,86 @@ test('member reader of the private room keeps the event text, never cooperative 
   const found = canaries(await asViewer(ids.insider, `/${employeeId}/activity`));
   assert.ok(found.includes('CANARY-PRIVATE-EVENT-DETAIL'));
   for (const canary of found) assert.equal(canary.endsWith('-RECORD'), false, canary);
+});
+
+test('admin: a result row in a room it can read follows its action, not the room', async (t) => {
+  if (unavailable) return t.skip(unavailable);
+  const { agentRunDetailAudience } = await import('../src/lib/agent-message-run-details.js');
+  const action = randomUUID();
+  // A Defty action from the private room the admin is not in.
+  await client!.query(`INSERT INTO agent_actions(id,org_id,user_id,conversation_id,action,params,approval_tier,approval_status,source)
+    VALUES($1,$2,$3,$4,'create_task','{"title":"x"}','quick','approved','mention')`, [action, orgId, ids.insider, privateRoom]);
+  const row = { id: randomUUID(), user_id: ids.agent, space_id: publicRoom,
+    metadata: { is_agent_reply: true, approval_execution_result_for_action_id: action, citations: [{ type: 'task', id: 'x' }] } };
+  assert.equal((await agentRunDetailAudience({ id: ids.admin, org_id: orgId, role: 'admin' }, [row])).has(row.id), false);
+  assert.equal((await agentRunDetailAudience({ id: ids.insider, org_id: orgId, role: 'member' }, [row])).has(row.id), true, 'the requester keeps it');
+});
+
+test('admin: records naming an unknown reference, a restricted task or a private-room turn stay hidden; connection and tool errors too', async (t) => {
+  if (unavailable) return t.skip(unavailable);
+  for (const path of [`/${employeeId}/activity`, `/${employeeId}/developer`, '?expand=stats']) {
+    const found = canaries(await asViewer(ids.admin, path));
+    for (const canary of ['CANARY-UNKNOWN-REF-RECORD', 'CANARY-TASK-RECORD', 'CANARY-TURN-RECORD', 'CANARY-CONNECTION-ERROR', 'CANARY-CALL-ERROR']) {
+      assert.equal(found.includes(canary), false, `${path}: ${canary}`);
+    }
+  }
+  const watcher = randomUUID();
+  await client!.query('INSERT INTO task_watchers(id,task_id,user_id) VALUES($1,$2,$3)', [watcher, restrictedTask, ids.admin]);
+  try {
+    assert.ok(canaries(await asViewer(ids.admin, `/${employeeId}/activity`)).includes('CANARY-TASK-RECORD'), 'readable once the admin can see the task');
+  } finally {
+    await client!.query('DELETE FROM task_watchers WHERE id=$1', [watcher]);
+  }
+});
+
+test('admin: an assistance Inbox item about a task it cannot see is not served', async (t) => {
+  if (unavailable) return t.skip(unavailable);
+  const attentionRoutes = (await import('../src/routes/attention.js')).attentionRoutes;
+  await client!.query(`INSERT INTO attention_items(id,org_id,user_id,lane,kind,dedupe_key,source_type,source_id,title,body,state,last_event_at,metadata)
+    VALUES($1,$2,$3,'needs_you','agent_assistance',$4,'agent_channel_event',$5,'Runner needs help','CANARY-ASSIST-BODY','open_unseen',now(),$6)`,
+    [randomUUID(), orgId, ids.admin, `agent-assistance:${privateEvent}`, privateEvent, JSON.stringify({ task_id: restrictedTask, channel_event_id: privateEvent })]);
+  const read = async () => {
+    const hono = new Hono();
+    hono.use('*', async (c, next) => { c.set('user', { id: ids.admin, org_id: orgId, email: 'a@example.test', role: 'admin' } as any); await next(); });
+    hono.route('/api/attention', attentionRoutes);
+    const response = await hono.request('/api/attention?lane=needs_you');
+    const text = await response.text();
+    assert.equal(response.status, 200, text);
+    return text;
+  };
+  assert.equal((await read()).includes('CANARY-ASSIST-BODY'), false);
+  const watcher = randomUUID();
+  await client!.query('INSERT INTO task_watchers(id,task_id,user_id) VALUES($1,$2,$3)', [watcher, restrictedTask, ids.admin]);
+  try {
+    assert.equal((await read()).includes('CANARY-ASSIST-BODY'), true, 'served while the admin can see the task');
+  } finally {
+    await client!.query('DELETE FROM task_watchers WHERE id=$1', [watcher]);
+  }
+});
+
+test('task read: a milestone also tied to a private-room turn keeps its text from a task reader outside that room', async (t) => {
+  if (unavailable) return t.skip(unavailable);
+  const taskEvent = randomUUID();
+  await client!.query(`INSERT INTO agent_channel_events(id,org_id,agent_employee_id,kind,source_kind,source_id,idempotency_key,status)
+    VALUES($1,$2,$3,'task.assigned','task',$4,$5,'acknowledged')`, [taskEvent, orgId, employeeId, restrictedTask, `w2fix006:${taskEvent}`]);
+  await client!.query(`INSERT INTO agent_cooperative_log(id,org_id,employee_id,kind,summary,metadata,session_turn_id) VALUES($1,$2,$3,'milestone','CANARY-MILESTONE-TURN',$4,$5)`,
+    [randomUUID(), orgId, employeeId, JSON.stringify({ status: 'working', task_id: restrictedTask, channel_event_id: taskEvent }), privateTurn]);
+  const taskRoutes = (await import('../src/routes/tasks.js')).taskRoutes;
+  const readTask = async (viewer: string) => {
+    const hono = new Hono();
+    hono.use('*', async (c, next) => { c.set('user', { id: viewer, org_id: orgId, email: `${viewer}@example.test`, role: roles[viewer] } as any); await next(); });
+    hono.route('/api/tasks', taskRoutes);
+    const response = await hono.request(`/api/tasks/${restrictedTask}`);
+    const text = await response.text();
+    assert.equal(response.status, 200, text);
+    return text;
+  };
+  const watcher = randomUUID();
+  await client!.query('INSERT INTO task_watchers(id,task_id,user_id) VALUES($1,$2,$3)', [watcher, restrictedTask, ids.owner]);
+  try {
+    assert.equal((await readTask(ids.owner)).includes('CANARY-MILESTONE-TURN'), false, 'an owner who reads the task but not the turn\'s room');
+    assert.equal((await readTask(ids.insider)).includes('CANARY-MILESTONE-TURN'), true, 'a reader of the task and the room');
+  } finally {
+    await client!.query('DELETE FROM task_watchers WHERE id=$1', [watcher]);
+  }
 });

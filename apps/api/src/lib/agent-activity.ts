@@ -1,4 +1,4 @@
-import { and, desc, eq, getTableColumns, inArray, or, sql, type SQL } from 'drizzle-orm';
+import { and, desc, eq, getTableColumns, inArray, sql, type SQL } from 'drizzle-orm';
 import {
   agentActions,
   agentChannelEvents,
@@ -13,6 +13,7 @@ import { channelEventTextAudienceSql } from './agent-channel.js';
 import { currentEmployeeMessageAuthoritySql, currentEmployeeSpaceAuthoritySql, currentUserSpaceAuthoritySql } from './agent-channel-authority.js';
 import { isCanonicalDeftyEmployee } from './defty-identity.js';
 import { readableSpaceSql } from './space-membership.js';
+import { taskAliasColumns, visibleTaskSql } from './task-visibility.js';
 import { actionContentVisibleSql, REDACTED_ACTION_ERROR, visibleModuleActionSql } from './module-action-visibility.js';
 import { visibleCaptureActionSql } from './agent-action-visibility.js';
 
@@ -96,59 +97,135 @@ export type ActivityReader = { orgId: string; employeeId: string; viewer: { id: 
 
 /**
  * Ids of the channel events whose text the reader may receive: the event's
- * source audience (`channelEventTextAudienceSql`), and for an owner/admin
- * also an event with no source room or task (an approval resolution always
- * counts as sourced: its text can come from its action's room).
+ * source audience (`channelEventTextAudienceSql`), for every reader, owners
+ * and admins included (W2-FIX-006). An event with no source room or task
+ * fails closed: its text is agent-written and may come from anywhere.
  */
-export async function readableEventTextIds(params: ActivityReader, eventIds: string[], ownerOrAdmin: boolean): Promise<Set<string>> {
+export async function readableEventTextIds(params: ActivityReader, eventIds: string[]): Promise<Set<string>> {
   if (eventIds.length === 0) return new Set();
-  const sourceless = sql`(${agentChannelEvents.space_id} IS NULL
-    AND NOT (${agentChannelEvents.source_kind} = 'task' AND ${agentChannelEvents.source_id} IS NOT NULL)
-    AND ${agentChannelEvents.kind} <> 'approval.resolved')`;
-  const audience = channelEventTextAudienceSql(agentChannelEvents.id, sql`${params.viewer.id}`);
   const rows = await db.select({ id: agentChannelEvents.id }).from(agentChannelEvents).where(and(
     inArray(agentChannelEvents.id, eventIds),
     eq(agentChannelEvents.org_id, params.orgId),
     eq(agentChannelEvents.agent_employee_id, params.employeeId),
-    ownerOrAdmin ? or(sourceless, audience) : audience,
+    channelEventTextAudienceSql(agentChannelEvents.id, sql`${params.viewer.id}`),
   ));
   return new Set(rows.map((row) => row.id));
 }
 
-function recordEventIds(metadata: unknown): string[] {
-  if (!metadata || typeof metadata !== 'object' || Array.isArray(metadata)) return [];
-  const value = metadata as Record<string, unknown>;
-  return [value.channel_event_id, value.bound_channel_event_id].filter((id): id is string => typeof id === 'string' && id.length > 0);
+/** The references a cooperative record's metadata may carry, by kind. */
+const RECORD_REFERENCE_KEYS = {
+  event: ['channel_event_id', 'bound_channel_event_id'],
+  task: ['task_id'],
+  room: ['space_id'],
+  message: ['message_id', 'source_message_id'],
+  turn: ['session_turn_id'],
+} as const;
+type ReferenceKind = keyof typeof RECORD_REFERENCE_KEYS;
+const KNOWN_REFERENCE_KEYS = new Set<string>(Object.values(RECORD_REFERENCE_KEYS).flat());
+
+type RecordReferences = Record<ReferenceKind, string[]> & { unknown: boolean };
+
+function recordReferences(record: { session_turn_id: string | null; metadata: unknown }): RecordReferences {
+  const refs: RecordReferences = { event: [], task: [], room: [], message: [], turn: [], unknown: false };
+  if (record.session_turn_id) refs.turn.push(record.session_turn_id);
+  const metadata = record.metadata;
+  if (metadata && typeof metadata === 'object' && !Array.isArray(metadata)) {
+    for (const [key, value] of Object.entries(metadata as Record<string, unknown>)) {
+      if (!key.endsWith('_id')) continue;
+      // A reference this rule does not know fails closed.
+      if (!KNOWN_REFERENCE_KEYS.has(key)) {
+        if (value != null && value !== '') refs.unknown = true;
+        continue;
+      }
+      if (typeof value !== 'string' || value.length === 0) continue;
+      for (const [kind, keys] of Object.entries(RECORD_REFERENCE_KEYS) as Array<[ReferenceKind, readonly string[]]>) {
+        if (keys.includes(key)) refs[kind].push(value);
+      }
+    }
+  }
+  return refs;
 }
 
-/** Cooperative records an owner/admin may read: every turn and event each names has readable text. */
+type Resolution = { exists: Set<string>; readable: Set<string> };
+
+/**
+ * Cooperative records whose text the reader may receive (W2-FIX-006). A
+ * record is agent-written free text, so it needs a source: it names at least
+ * one turn, channel event, task, room or message of this workspace (and of
+ * this employee, for turns and events) that exists; every one that exists is
+ * readable to the reader (turn: `sessionTurnContentVisibleSql`; event:
+ * `readableEventTextIds`; task: `visibleTaskSql`; room and message room:
+ * `readableSpaceSql`); and it names no reference of an unknown kind. A
+ * reference that resolves to nothing (for example a runtime request key
+ * stored as `session_turn_id`) adds nothing. Who may open record text at all
+ * is the caller's rule (the activity feed: owners/admins; the task read:
+ * readers of the task).
+ */
 export async function readableRecordIds(
   params: ActivityReader,
   records: Array<{ id: string; session_turn_id: string | null; metadata: unknown }>,
 ): Promise<Set<string>> {
-  const turnIds = [...new Set(records.map((record) => record.session_turn_id).filter((id): id is string => Boolean(id)))];
-  const eventIds = [...new Set(records.flatMap((record) => recordEventIds(record.metadata)))];
-  let readableTurns = new Set<string>();
+  if (records.length === 0) return new Set();
+  const refs = new Map(records.map((record) => [record.id, recordReferences(record)]));
+  const all = (kind: ReferenceKind) => [...new Set([...refs.values()].flatMap((ref) => ref[kind]))];
+  const org = params.orgId;
+  const reader = params.viewer.id;
+  const idsOf = (rows: Array<{ id: string }>) => new Set(rows.map((row) => row.id));
+  const list = (ids: string[]) => sql.join(ids.map((id) => sql`${id}`), sql`, `);
+  const resolve = async (ids: string[], query: (ids: SQL) => SQL): Promise<Resolution> => {
+    if (ids.length === 0) return { exists: new Set(), readable: new Set() };
+    const rows = (await db.execute(query(list(ids)))).rows as Array<{ id: string; readable: boolean }>;
+    return { exists: idsOf(rows), readable: idsOf(rows.filter((row) => row.readable === true)) };
+  };
+
+  const turnIds = all('turn');
+  let turns: Resolution = { exists: new Set(), readable: new Set() };
   if (turnIds.length > 0) {
     const [employee] = await db
       .select({ slug: agentEmployees.slug, runtime_kind: agentEmployees.runtime_kind, is_byoa: agentEmployees.is_byoa })
       .from(agentEmployees)
-      .where(and(eq(agentEmployees.id, params.employeeId), eq(agentEmployees.org_id, params.orgId)))
+      .where(and(eq(agentEmployees.id, params.employeeId), eq(agentEmployees.org_id, org)))
       .limit(1);
-    if (employee) {
-      readableTurns = new Set((await db.select({ id: agentSessionTurns.id }).from(agentSessionTurns).where(and(
-        inArray(agentSessionTurns.id, turnIds),
-        eq(agentSessionTurns.org_id, params.orgId),
-        eq(agentSessionTurns.employee_id, params.employeeId),
-        sessionTurnContentVisibleSql({ orgId: params.orgId, employeeId: params.employeeId, readerId: params.viewer.id, defty: isCanonicalDeftyEmployee(employee), role: params.viewer.role }),
-      ))).map((row) => row.id));
-    }
+    const ofEmployee = and(inArray(agentSessionTurns.id, turnIds), eq(agentSessionTurns.org_id, org), eq(agentSessionTurns.employee_id, params.employeeId));
+    const existing = await db.select({ id: agentSessionTurns.id }).from(agentSessionTurns).where(ofEmployee);
+    const readable = !employee || existing.length === 0 ? [] : await db.select({ id: agentSessionTurns.id }).from(agentSessionTurns).where(and(
+      ofEmployee,
+      sessionTurnContentVisibleSql({ orgId: org, employeeId: params.employeeId, readerId: reader, defty: isCanonicalDeftyEmployee(employee), role: params.viewer.role }),
+    ));
+    turns = { exists: idsOf(existing), readable: idsOf(readable) };
   }
-  // An event id the record names that is not this employee's event resolves to no text.
-  const readableEvents = await readableEventTextIds(params, eventIds, true);
-  return new Set(records.filter((record) =>
-    (!record.session_turn_id || readableTurns.has(record.session_turn_id))
-    && recordEventIds(record.metadata).every((id) => readableEvents.has(id))).map((record) => record.id));
+  const eventIds = all('event');
+  const events: Resolution = {
+    exists: eventIds.length === 0 ? new Set() : idsOf(await db.select({ id: agentChannelEvents.id }).from(agentChannelEvents).where(and(
+      inArray(agentChannelEvents.id, eventIds), eq(agentChannelEvents.org_id, org), eq(agentChannelEvents.agent_employee_id, params.employeeId)))),
+    readable: await readableEventTextIds(params, eventIds),
+  };
+  const tasksRead = await resolve(all('task'), (ids) => sql`SELECT record_task.id,
+      ${visibleTaskSql(reader, taskAliasColumns('record_task'))} AS readable
+    FROM tasks record_task WHERE record_task.org_id = ${org} AND record_task.id IN (${ids})`);
+  const roomsRead = await resolve(all('room'), (ids) => sql`SELECT record_room.id,
+      ${readableSpaceSql(reader, sql.raw('record_room.id'), sql.raw('record_room.org_id'))} AS readable
+    FROM spaces record_room WHERE record_room.org_id = ${org} AND record_room.id IN (${ids})`);
+  const messagesRead = await resolve(all('message'), (ids) => sql`SELECT record_message.id,
+      ${readableSpaceSql(reader, sql.raw('record_message.space_id'), sql.raw('record_message.org_id'))} AS readable
+    FROM messages record_message WHERE record_message.org_id = ${org} AND record_message.id IN (${ids})`);
+
+  const checks: Array<[ReferenceKind, Resolution]> = [
+    ['turn', turns], ['event', events], ['task', tasksRead], ['room', roomsRead], ['message', messagesRead],
+  ];
+  return new Set(records.filter((record) => {
+    const ref = refs.get(record.id)!;
+    if (ref.unknown) return false;
+    let sources = 0;
+    for (const [kind, known] of checks) {
+      for (const id of ref[kind]) {
+        if (!known.exists.has(id)) continue;
+        sources += 1;
+        if (!known.readable.has(id)) return false;
+      }
+    }
+    return sources > 0;
+  }).map((record) => record.id));
 }
 
 /**
@@ -200,7 +277,7 @@ export async function loadAgentActivity(params: { orgId: string; employeeId: str
   // (no room, no task). Never, for anyone, the text of an event from a room
   // or task they cannot read.
   const eventIds = events.map((event) => event.id);
-  const textEvents = await readableEventTextIds(params, eventIds, canSeeAll);
+  const textEvents = await readableEventTextIds(params, eventIds);
   // Session turn text: one rule for every reader, owners/admins included (W2-FIX-005).
   if (sessions.length > 0) {
     const [employee] = await db
@@ -283,7 +360,8 @@ export async function loadAgentActivity(params: { orgId: string; employeeId: str
       detail: 'MCP tool call',
       occurred_at: call.created_at,
       target_url: null,
-      error: canSeeAll ? call.error : null,
+      // W2-FIX-006: a tool-call error names no source and can echo its arguments: nobody.
+      error: null,
     })),
     ...sessions.map((session): AgentActivityItem => {
       const withText = textTurns.has(session.id);

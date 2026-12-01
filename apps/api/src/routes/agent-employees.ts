@@ -242,10 +242,8 @@ agentEmployeeRoutes.get('/', async (c) => {
       });
     }
 
-    // Runtime error text is an operator diagnostic: owners/admins receive it;
-    // every other member receives the neutral channel state and whether an
-    // error is recorded.
-    const canSeeDiagnostics = user.role === 'owner' || user.role === 'admin';
+    // Runtime error text names no source (W2-FIX-006): every reader receives
+    // the neutral channel state and whether an error is recorded.
     const enriched = employees.map((emp) => {
       const turn = turnMap.get(emp.id);
       const channel = channelMap.get(emp.id);
@@ -258,7 +256,9 @@ agentEmployeeRoutes.get('/', async (c) => {
         avg_latency_ms_24h: turn?.avg_latency ?? null,
         channel_status: channel?.status ?? null,
         channel_last_seen_at: channel?.last_seen_at ?? null,
-        channel_last_error: canSeeDiagnostics ? channel?.last_error ?? null : null,
+        // W2-FIX-006: the connection error copies a failed event's text and names
+        // no source, so nobody receives it; whether one is recorded stays.
+        channel_last_error: null,
         channel_has_error: Boolean(channel?.last_error),
         installed_skill_count: skill?.count ?? 0,
         required_workspace_skill_installed: skill?.hasWorkspaceSkill ?? false,
@@ -3036,15 +3036,15 @@ agentEmployeeRoutes.get('/:id/developer', async (c) => {
       .orderBy(desc(agentChannelEvents.created_at))
       .limit(100);
     const activity = await loadAgentActivity({ orgId: user.org_id, employeeId: id, viewer: user, limit: 30 });
-    // W2-FIX-006: even here (owners/admins), run text from a room, task or
-    // turn the viewer cannot read is withheld; sourceless entries keep it.
+    // W2-FIX-006: even here (owners/admins), agent run text goes out only
+    // with a source the viewer can read (lib/agent-activity.ts).
     const reader = { orgId: user.org_id, employeeId: id, viewer: user };
     const [eventText, recordText] = await Promise.all([
-      readableEventTextIds(reader, recentChannelEvents.map((event) => event.id), true),
+      readableEventTextIds(reader, recentChannelEvents.map((event) => event.id)),
       readableRecordIds(reader, recentCooperativeLog),
     ]);
     const visibleChannelEvents = recentChannelEvents.map((event) => eventText.has(event.id) ? event : { ...event, outcome_detail: null, error: null });
-    const visibleCooperativeLog = recentCooperativeLog.map((record) => recordText.has(record.id) ? record : { ...record, summary: null });
+    const visibleCooperativeLog = recentCooperativeLog.map((record) => recordText.has(record.id) ? record : { ...record, summary: null, metadata: null });
 
     const challengeEvidence = latestChallenge
       ? await loadCertificationChallengeEvidence({
@@ -3117,7 +3117,8 @@ agentEmployeeRoutes.get('/:id/developer', async (c) => {
       runtime_setup: buildRuntimeSetup(employee, latestChallenge?.nonce ?? null),
       onboarding_preflight: onboardingPreflight,
       diagnostics: {
-        recent_mcp_calls: recentMcpCalls,
+        // A tool-call error names no source and can echo its arguments (W2-FIX-006).
+        recent_mcp_calls: recentMcpCalls.map((call) => ({ ...call, error: null, has_error: Boolean(call.error) })),
         recent_cooperative_log: visibleCooperativeLog,
         recent_channel_events: visibleChannelEvents.slice(0, 15).map((event) => ({
           ...event,
@@ -3133,7 +3134,7 @@ agentEmployeeRoutes.get('/:id/developer', async (c) => {
       channel_token: null,
       channel: {
         protocol_version: AGENT_CHANNEL_PROTOCOL_VERSION,
-        connection: channelConnection ?? null,
+        connection: channelConnection ? { ...channelConnection, last_error: null, has_error: Boolean(channelConnection.last_error) } : null,
         token: activeChannelToken ?? null,
         queue: {
           pending: channelQueue.pending ?? 0,

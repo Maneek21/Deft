@@ -86,6 +86,7 @@ type DeveloperPayload = {
       tool_name: string;
       success: boolean;
       error?: string | null;
+      has_error?: boolean;
       created_at: string;
     }>;
     recent_cooperative_log: Array<{
@@ -797,7 +798,7 @@ export default function DeveloperPage() {
           rows={data.diagnostics.recent_mcp_calls.map((call) => ({
             id: call.id,
             main: `${call.success ? 'OK' : 'ERR'} ${call.tool_name}`,
-            sub: `${new Date(call.created_at).toLocaleString()}${call.error ? ` - ${call.error}` : ''}`,
+            sub: `${new Date(call.created_at).toLocaleString()}${call.error ? ` - ${call.error}` : call.has_error ? ' - error (details hidden)' : ''}`,
           }))}
         />
         <LogPanel
