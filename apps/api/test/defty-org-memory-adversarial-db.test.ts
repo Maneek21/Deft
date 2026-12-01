@@ -26,7 +26,7 @@ mock.module(new URL('../src/lib/org-ai-config.ts', import.meta.url).href, { name
 } });
 
 const { and, eq, inArray } = await import('drizzle-orm');
-const { mcpTokens, notifications, wikiOpsLog, wikiPageVersions, wikiLinks, wikiCitations, agentMemory, orgMembers, orgs, spaceMembers, spaces, users, wikiPages } = await import('@deft/db/schema');
+const { mcpTokens, notifications, oauthAuditEvents, wikiOpsLog, wikiPageVersions, wikiLinks, wikiCitations, agentMemory, orgMembers, orgs, spaceMembers, spaces, users, wikiPages } = await import('@deft/db/schema');
 const { db, closeDb } = await import('../src/lib/db.js');
 const { executeToolCall } = await import('../src/lib/agent-context.js');
 const { retrieveContext } = await import('../src/lib/retrieve-context.js');
@@ -91,6 +91,8 @@ describe('adversarial Defty memory boundaries', { skip: !canRun }, () => {
   });
 
   after(async () => {
+    // MCP calls write OAuth audit rows; they do not cascade from the org.
+    await db.delete(oauthAuditEvents).where(eq(oauthAuditEvents.org_id, org)).catch(() => undefined);
     await db.delete(mcpTokens).where(eq(mcpTokens.org_id, org));
     await db.delete(notifications).where(eq(notifications.org_id, org));
     await db.delete(wikiOpsLog).where(eq(wikiOpsLog.org_id, org));
