@@ -29,7 +29,7 @@ export function SuggestionChangeList({ blocks, selected, onToggle, onActivate, a
         return <li key={block.block_id}
           className={`flex min-w-0 gap-[10px] ${density === 'compact' ? 'px-0 py-[8px]' : 'px-[16px] py-[12px]'}`}
           style={{ background: activeIndex === index ? 'var(--bg-hover)' : undefined }}>
-          {onToggle && <span onClick={event => event.stopPropagation()} onKeyDown={event => event.stopPropagation()}>
+          {onToggle && <span onClick={event => event.stopPropagation()}>
             <Checkbox checked={selected.has(block.block_id)} onChange={() => onToggle(block.block_id)}
               ariaLabel={`Include change ${index + 1}`} disabled={disabled}/>
           </span>}

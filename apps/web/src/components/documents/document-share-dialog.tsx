@@ -135,7 +135,8 @@ export function DocumentShareDialog({ documentId, title, drive, orgName, scope, 
   const whoSectionRef = useRef<HTMLElement>(null);
   const whoHeadingRef = useRef<HTMLHeadingElement>(null);
   // The share row whose role picker started a change or removal, and where it stood in the list.
-  const [focusAfter, setFocusAfter] = useState<{ shareId: string; index: number } | null>(null);
+  // A ref, not state (U8 r2 lint, final review): the effect below reads and clears it, so no setState runs in the effect.
+  const focusAfter = useRef<{ shareId: string; index: number } | null>(null);
   const base = `/api/documents/${encodeURIComponent(documentId)}/shares`;
 
   useEffect(() => () => { if (copiedTimer.current) clearTimeout(copiedTimer.current); }, []);
@@ -147,22 +148,23 @@ export function DocumentShareDialog({ documentId, title, drive, orgName, scope, 
   // to keeps it): the same row's picker, or after a removal the next row's
   // picker, else the previous row's, else the "Who has access" heading.
   useEffect(() => {
-    if (busy || !focusAfter) return;
-    setFocusAfter(null);
+    const target = focusAfter.current;
+    if (busy || !target) return;
+    focusAfter.current = null;
     const active = document.activeElement;
     if (active && active !== document.body && active !== document.documentElement) return;
     const pickerOf = (shareId: string) => whoSectionRef.current
       ?.querySelector<HTMLElement>(`[data-share-id="${CSS.escape(shareId)}"] [aria-haspopup="menu"]`) ?? null;
-    const own = pickerOf(focusAfter.shareId);
+    const own = pickerOf(target.shareId);
     if (own) { own.focus(); return; }
     const rows = shares.data?.shares ?? [];
-    const at = Math.min(focusAfter.index, rows.length);
+    const at = Math.min(target.index, rows.length);
     for (const row of [...rows.slice(at), ...rows.slice(0, at).reverse()]) {
       const picker = pickerOf(row.id);
       if (picker) { picker.focus(); return; }
     }
     whoHeadingRef.current?.focus();
-  }, [busy, focusAfter, shares.data]);
+  }, [busy, shares.data]);
 
   const listed = useMemo(() => (drives.data?.drives ?? []).find((item) => item.id === drive.id) ?? null, [drives.data, drive.id]);
   const access = generalAccess({ orgName, drive, listed });
@@ -360,12 +362,12 @@ export function DocumentShareDialog({ documentId, title, drive, orgName, scope, 
                       <MenuSelect<ShareRole>
                         value={item.role}
                         options={ROLE_OPTIONS}
-                        onChange={(next) => { setFocusAfter({ shareId: item.id, index }); void changeRole(item, next); }}
+                        onChange={(next) => { focusAfter.current = { shareId: item.id, index }; void changeRole(item, next); }}
                         ariaLabel={`Role for ${label}`}
                         variant="flat"
                         size="sm"
                         disabled={busy}
-                        trailing={{ label: REMOVE_ACCESS, danger: true, onSelect: () => { setFocusAfter({ shareId: item.id, index }); void remove(item); } }}
+                        trailing={{ label: REMOVE_ACCESS, danger: true, onSelect: () => { focusAfter.current = { shareId: item.id, index }; void remove(item); } }}
                       />
                     )}
                   </li>
