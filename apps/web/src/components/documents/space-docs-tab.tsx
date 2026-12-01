@@ -259,17 +259,19 @@ export function SpaceDocsTab({ sessionScope, spaceId, spaceName, isDm }: { sessi
               )}
             </div>
           )}
-          {/* Below 768 px a long title wraps and the role pill sits under the detail line (design 3.5, 390 px);
-              from 768 px the title is cut short and the pill is on the right. */}
+          {/* Below 768 px a long title wraps and the role pill sits under the detail line (design 3.5, 390 px).
+              From 768 px (polish3 P16) the pill sits right after the title, on its line: the title's column is as
+              wide as the title (cut short when it must), the pill's follows, and the rest of the row is empty. The
+              detail line spans under them, aligned with the title. */}
           {shared.map((doc) => (
             <Link key={doc.id} href={`/d/${doc.id}`} data-testid="space-docs-row"
-              className="grid min-h-[52px] w-full min-w-0 grid-cols-[auto_minmax(0,1fr)] items-center gap-x-3 gap-y-1 rounded-lg px-2 py-1.5 text-left hover:bg-[var(--surface-container)] md:grid-cols-[auto_minmax(0,1fr)_auto] md:gap-y-0">
-              <FileText size={14} strokeWidth={1.5} className="mt-[3px] flex-shrink-0 self-start md:mt-0 md:self-center" style={{ color: 'var(--outline)' }} />
-              <span className="flex min-w-0 flex-col">
-                <span data-testid="space-docs-row-title" className="break-words text-[13px] font-medium md:truncate" style={{ color: 'var(--on-surface)' }}>
+              className="grid min-h-[52px] w-full min-w-0 grid-cols-[auto_minmax(0,1fr)] items-center gap-x-3 gap-y-1 rounded-lg px-2 py-1.5 text-left hover:bg-[var(--surface-container)] md:grid-cols-[auto_minmax(0,max-content)_auto_minmax(0,1fr)] md:gap-y-0">
+              <FileText size={14} strokeWidth={1.5} className="mt-[3px] flex-shrink-0 self-start md:row-span-2 md:mt-0 md:self-center" style={{ color: 'var(--outline)' }} />
+              <span className="flex min-w-0 flex-col md:contents">
+                <span data-testid="space-docs-row-title" className="break-words text-[13px] font-medium md:col-start-2 md:row-start-1 md:truncate" style={{ color: 'var(--on-surface)' }}>
                   {doc.title.trim() || 'Untitled'}
                 </span>
-                <span data-testid="space-docs-row-detail" className="truncate text-[12px]" style={{ color: 'var(--on-surface-variant)' }}>{sharedRowDetail(doc, names)}</span>
+                <span data-testid="space-docs-row-detail" className="truncate text-[12px] md:col-[2/-1] md:row-start-2" style={{ color: 'var(--on-surface-variant)' }}>{sharedRowDetail(doc, names)}</span>
               </span>
               <span data-testid="space-docs-row-role" className="col-start-2 flex-shrink-0 justify-self-start rounded-full px-2 py-0.5 text-[11px] font-medium md:col-start-3 md:row-start-1"
                 style={{ background: 'var(--surface-container-high)', color: 'var(--on-surface-variant)' }}>

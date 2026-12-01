@@ -855,6 +855,46 @@ test('Polish (U14 b): the Docs tab names Defty as the last editor through org.de
   }
 });
 
+// DOCS-UI polish3 P16 (visual review 2, ui-V9-1280-dark.png): on a desktop the Docs tab's access chip floated about
+// 650 px from a short title, at the row's right edge. It now sits right after the title, on the title's line; the
+// detail line stays under the title, aligned with it. A long title still cuts short with the chip after it.
+test('polish3 P16: at 1280 px the Docs tab\'s access chip sits next to the title; the detail line stays aligned under it', async () => {
+  const browser = await launch();
+  try {
+    const desktop = await mountDocsTab(browser, [{ id: 'user-ana', name: 'Ana Ruiz' }]);
+    const parts = async (text: string) => {
+      const row = desktop.tab.getByTestId('space-docs-row').filter({ hasText: text });
+      const box = async (locator: any) => (await locator.boundingBox()) as { x: number; y: number; width: number; height: number };
+      // The title's text (not its box, which can be wider than the text).
+      const textRight: number = await row.getByTestId('space-docs-row-title').evaluate((el: HTMLElement) => {
+        const range = document.createRange();
+        range.selectNodeContents(el);
+        return Math.min(range.getBoundingClientRect().right, el.getBoundingClientRect().right);
+      });
+      return {
+        row: await box(row),
+        title: await box(row.getByTestId('space-docs-row-title')),
+        textRight,
+        detail: await box(row.getByTestId('space-docs-row-detail')),
+        role: await box(row.getByTestId('space-docs-row-role')),
+      };
+    };
+    const short = await parts('Checkout spec');
+    const gap = short.role.x - short.textRight;
+    assert.ok(gap >= 0 && gap <= 16, `the chip sits next to the title (${gap} px; ${JSON.stringify(short)})`);
+    assert.ok(Math.abs((short.role.y + short.role.height / 2) - (short.title.y + short.title.height / 2)) <= 3, 'on the title\'s line');
+    assert.ok(Math.abs(short.detail.x - short.title.x) <= 0.5, 'the detail line lines up with the title');
+    assert.ok(short.detail.y >= short.title.y + short.title.height - 0.5, 'the detail line is under the title');
+    const long = await parts('Checkout redesign');
+    assert.ok(long.role.x >= long.title.x + long.title.width - 0.5, 'a long title: the chip follows it');
+    assert.ok(long.role.x + long.role.width <= long.row.x + long.row.width + 0.5, 'and stays in the row');
+    assert.ok(Math.abs(long.detail.x - long.title.x) <= 0.5, 'a long title: the detail line lines up with it');
+    await desktop.context.close();
+  } finally {
+    await browser.close();
+  }
+});
+
 /** The long-title row's title, detail line and role pill: their boxes, and whether the title is cut short. */
 async function docsRowParts(tab: any) {
   const row = tab.getByTestId('space-docs-row').filter({ hasText: 'Checkout redesign' });
