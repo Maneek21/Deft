@@ -3881,16 +3881,11 @@ export async function humanProjectCreate(args: Record<string, unknown>, ctx: Hum
     const name = typeof args.name === 'string' ? args.name.trim() : '';
     const prefix = typeof args.prefix === 'string' ? args.prefix.trim().toUpperCase() : '';
     if (!name || !/^[A-Z0-9]{2,6}$/.test(prefix)) return errorResult('name and a unique 2-6 character alphanumeric prefix are required');
-    // As in project_update and POST /api/projects: a guest cannot set who
-    // leads a project (a lead reads all of its tasks, task-visibility.ts).
-    const guestCreator = (await peopleViewer(ctx.org_id, ctx.user_id)).guest;
-    if (args.lead_id !== undefined && args.lead_id !== null && guestCreator) {
-      return errorResult('project_create: a guest cannot set a project lead');
-    }
-    // As on POST /api/projects: a guest cannot create a project. A new one is
-    // connected to nothing they can see (lib/project-visibility.ts), and the
-    // prefix check would tell them which prefixes other projects use.
-    if (guestCreator) {
+    // As on POST /api/projects: a guest cannot create a project, with or
+    // without a lead. A new one is connected to nothing they can see
+    // (lib/project-visibility.ts), and the prefix check would tell them which
+    // prefixes other projects use.
+    if ((await peopleViewer(ctx.org_id, ctx.user_id)).guest) {
       return textResult({ error: "project_create: Guests can't create projects; ask a member", code: 'FORBIDDEN' }, true);
     }
     const leadResult = await resolveActiveMember(ctx, { user_id: args.lead_id, label: 'project_create lead' });

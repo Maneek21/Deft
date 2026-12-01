@@ -135,18 +135,12 @@ projectRoutes.post('/', async (c) => {
 
     const { name, prefix, description, icon, color, lead_id } = parsed.data;
 
-    // A guest cannot set who leads a project, at creation as on an edit
-    // (PATCH /:id): a project's lead reads all of its tasks. The role is read
-    // from org_members, not the session.
-    const guestCreator = (await peopleViewer(user.org_id, user.id)).guest;
-    if (lead_id && guestCreator) {
-      return c.json({ error: 'A guest cannot change a project lead', code: 'FORBIDDEN' }, 403);
-    }
-    // A guest cannot create a project: they see only the projects connected
-    // to what they can see (lib/project-visibility.ts), which a new project
-    // with no room, task or lead is not, and the prefix check below would
-    // tell them which prefixes other projects use.
-    if (guestCreator) {
+    // A guest cannot create a project, with or without a lead: they see only
+    // the projects connected to what they can see (lib/project-visibility.ts),
+    // which a new project with no room, task or lead is not, and the prefix
+    // check below would tell them which prefixes other projects use. The
+    // role is read from org_members, not the session.
+    if ((await peopleViewer(user.org_id, user.id)).guest) {
       return c.json({ error: "Guests can't create projects; ask a member", code: 'FORBIDDEN' }, 403);
     }
 

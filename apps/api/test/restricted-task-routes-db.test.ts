@@ -441,7 +441,7 @@ test('MCP project_create: a guest cannot set a project lead', async () => {
   const guestCtx = { ...mcp(guest), scopes: ['write:workspace'] };
   const refused = await humanProjectCreate({ name: 'rtr mcp guest', prefix: `H${run.slice(0, 3).toUpperCase()}A`, lead_id: guest }, guestCtx) as any;
   assert.equal(refused.isError, true);
-  assert.match(refused.content[0].text, /guest cannot set a project lead/);
+  assert.match(refused.content[0].text, /Guests can't create projects; ask a member/);
   const { rows } = await c.query(`SELECT count(*)::int AS n FROM projects WHERE org_id = $1 AND name = 'rtr mcp guest'`, [org]);
   assert.equal(rows[0].n, 0);
   // Release 162: a guest cannot create a project at all (lib/project-visibility.ts).

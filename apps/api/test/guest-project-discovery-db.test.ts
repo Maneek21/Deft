@@ -85,6 +85,7 @@ const templateId = randomUUID();
 // The guest's only tie to secretEmpty: an assigned task, since deleted.
 const deletedGuestTask = randomUUID();
 const teamId = randomUUID(), clipId = randomUUID(), staleNotice = randomUUID(), liveNotice = randomUUID();
+const projectNotice = randomUUID(), memberProjectNotice = randomUUID();
 
 before(async () => {
   await c.connect();
@@ -120,6 +121,11 @@ before(async () => {
   for (const [id, taskId, key] of [[staleNotice, deletedGuestTask, `${P.secretEmpty.prefix}-5`], [liveNotice, guestTask, `${P.tasked.prefix}-1`]]) {
     await c.query(`INSERT INTO notifications (id, org_id, user_id, type, title, link, metadata)
       VALUES ($1, $2, $3, 'task_assigned', $4, $5, $6)`, [id, org, guest, `Mo assigned you ${key}`, `/tasks?task=${key}`, JSON.stringify({ task_id: taskId })]);
+  }
+  // Notices naming a project directly (metadata project_id and a project link).
+  for (const [id, user] of [[projectNotice, guest], [memberProjectNotice, member]]) {
+    await c.query(`INSERT INTO notifications (id, org_id, user_id, type, title, link, metadata)
+      VALUES ($1, $2, $3, 'system', 'A project changed', $4, $5)`, [id, org, user, `/tasks?project=${P.secret.id}`, JSON.stringify({ project_id: P.secret.id })]);
   }
   // An org-visible team linking a connected and an unconnected project.
   await c.query(`INSERT INTO teams (id, org_id, name, handle, visibility, created_by) VALUES ($1, $2, 'gpd team', $3, 'org', $4)`, [teamId, org, `gpd-${run}`, owner]);
@@ -349,6 +355,9 @@ test('notices: a guest no longer sees a notice naming a task of a project that i
   assert.equal(listed.status, 200, listed.text);
   assert.ok(!listed.text.includes(staleNotice), 'the stale notice is hidden');
   assert.ok(listed.text.includes(liveNotice), 'the live notice still shows');
+  assert.ok(!listed.text.includes(projectNotice), 'a notice naming an unconnected project is hidden');
+  const forMember = await call(member, '/api/notifications');
+  assert.ok(forMember.text.includes(memberProjectNotice), 'a member still sees a notice naming the project');
   const inbox = await call(guest, '/api/inbox');
   assert.ok(!inbox.text.includes(P.secretEmpty.prefix), 'the inbox does not name the hidden prefix');
 });
