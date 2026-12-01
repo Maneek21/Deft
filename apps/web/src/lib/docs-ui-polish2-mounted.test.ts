@@ -11,6 +11,7 @@ import { appStyles, appHtml } from '../../test/mounted/app-styles';
 // - D1: the chat header. At 390 nothing clips: the name and three 44 px icon actions (Catch up, Knowledge, More) on
 //   the first row, the Chat and Docs tabs on their own row; Members and Mute are in More. At 1280 one 48 px row, as
 //   before.
+// - r2 I1: an agent edit's run of blocks in the editor: one label, a continuous tint, a gap before the next run.
 // - P12: the sidebar's scroll area (ScrollFadeArea) fades its bottom edge while more is below, its top once scrolled,
 //   and neither when everything fits.
 
@@ -238,6 +239,84 @@ test('polish2 r1 (M3, M4): a long channel name truncates with the whole name in 
     }
     assert.ok(await small.evaluate(() => document.documentElement.scrollWidth <= 390), 'no sideways scroll');
     await phone.close();
+  } finally {
+    await browser.close();
+  }
+});
+// Polish2 fix round 2 (review I1): an agent edit's run of adjacent blocks reads as one group in the real editor: the
+// tint and bar run on with no gap between its blocks, under its one label; the next run (another edit) has its own
+// label, and a visible gap sets it apart. A real TipTap editor with the document schema and AgentHighlights, styled
+// by globals.css.
+const RUN_HARNESS = `
+import * as Y from 'yjs';
+import { Editor } from '@tiptap/core';
+import { documentSchemaExtensions } from '@deft/doc-schema/extensions';
+import { AgentHighlights, AGENT_HIGHLIGHT_MAP, AGENT_HIGHLIGHT_KEY } from './src/lib/editor/agent-highlights';
+const ydoc = new Y.Doc();
+ydoc.getMap(AGENT_HIGHLIGHT_MAP).set(AGENT_HIGHLIGHT_KEY, window.__highlights);
+const names = { 'u-old': 'Old agent', 'u-new': 'New agent', 'u-sam': 'Sam' };
+const paragraph = (id, text) => ({ type: 'paragraph', attrs: { id }, content: [{ type: 'text', text }] });
+new Editor({
+  element: document.getElementById('root'),
+  content: { type: 'doc', content: [paragraph('p1', 'First paragraph'), paragraph('p2', 'Second paragraph'), paragraph('p3', 'Third paragraph'), paragraph('p4', 'Fourth paragraph')] },
+  editorProps: { attributes: { class: 'deft-editor deft-document-editor' } },
+  extensions: [...documentSchemaExtensions(), AgentHighlights.configure({ ydoc, nameFor: (id) => names[id] ?? 'A collaborator', now: () => Date.parse('2026-12-01T10:00:00Z') })],
+});`;
+
+test('polish2 r2 (I1): in the editor a run of blocks has one label and a continuous tint; a neighbouring run is set apart', async () => {
+  const css = await appStyles(['src/lib/editor']);
+  const js = await bundleOf(RUN_HARNESS);
+  const browser = await launch();
+  const until = (minutes: number) => new Date(Date.parse('2026-12-01T10:00:00Z') + minutes * 60_000).toISOString();
+  try {
+    for (const theme of ['dark', 'light'] as const) {
+      const mount = async (highlights: unknown[]) => {
+        const context = await browser.newContext({ viewport: { width: 1280, height: 800 } });
+        const tab = await context.newPage();
+        const errors: string[] = [];
+        tab.on('pageerror', (e: Error) => errors.push(e.message));
+        await tab.setContent(appHtml({ theme, css }));
+        await tab.evaluate((h: unknown) => { (window as any).__highlights = h; }, highlights);
+        await tab.addScriptTag({ content: js });
+        await tab.locator('[data-agent-highlight-label]').first().waitFor();
+        const blocks = await tab.evaluate(() => Array.from(document.querySelectorAll<HTMLElement>('.ProseMirror > p')).map((el) => {
+          const box = el.getBoundingClientRect();
+          return { id: el.getAttribute('data-id'), run: el.getAttribute('data-agent-run'), top: box.top, bottom: box.bottom,
+            background: getComputedStyle(el).backgroundColor };
+        }));
+        const labels = await tab.locator('[data-agent-highlight-label]').evaluateAll((els: HTMLElement[]) => els.map((el) => ({
+          text: el.textContent, top: el.getBoundingClientRect().top, bottom: el.getBoundingClientRect().bottom,
+        })));
+        return { context, errors, blocks, labels };
+      };
+
+      // A lone edit on p1 and p2: one label, marked as a 2-paragraph run; p1 and p2 touch (no gap in the tint).
+      const lone = await mount([{ blockIds: ['p1', 'p2'], agentUserId: 'u-new', askerUserId: 'u-sam', until: until(10) }]);
+      assert.equal(lone.labels.length, 1, `${theme}: one label`);
+      assert.equal(lone.labels[0]!.text, 'New agent · for Sam · applies to 2 paragraphs below');
+      assert.deepEqual(lone.blocks.slice(0, 2).map((b) => b.run), ['start', 'end']);
+      assert.ok(Math.abs(lone.blocks[1]!.top - lone.blocks[0]!.bottom) <= 0.5, `${theme}: no gap inside the run (${JSON.stringify(lone.blocks)})`);
+      assert.equal(lone.blocks[0]!.background, lone.blocks[1]!.background, `${theme}: one tint`);
+      assert.notEqual(lone.blocks[0]!.background, 'rgba(0, 0, 0, 0)', `${theme}: tinted`);
+      assert.equal(lone.blocks[2]!.run, null, `${theme}: p3 is not highlighted`);
+      assert.deepEqual(lone.errors, []);
+      await lone.context.close();
+
+      // Two adjacent runs with different latest edits: two labels; the second run's label sits between them, a gap.
+      const two = await mount([
+        { blockIds: ['p1', 'p2'], agentUserId: 'u-old', askerUserId: 'u-sam', until: until(5) },
+        { blockIds: ['p3', 'p4'], agentUserId: 'u-new', askerUserId: 'u-sam', until: until(10) },
+      ]);
+      assert.deepEqual(two.labels.map((l) => l.text), ['Old agent · for Sam · applies to 2 paragraphs below', 'New agent · for Sam · applies to 2 paragraphs below']);
+      assert.deepEqual(two.blocks.map((b) => b.run), ['start', 'end', 'start', 'end']);
+      assert.ok(Math.abs(two.blocks[1]!.top - two.blocks[0]!.bottom) <= 0.5 && Math.abs(two.blocks[3]!.top - two.blocks[2]!.bottom) <= 0.5,
+        `${theme}: each run is continuous`);
+      const boundary = two.blocks[2]!.top - two.blocks[1]!.bottom;
+      assert.ok(boundary >= 12, `${theme}: a visible gap between the runs (${boundary} px)`);
+      assert.ok(two.labels[1]!.top >= two.blocks[1]!.bottom - 0.5 && two.labels[1]!.bottom <= two.blocks[2]!.top + 0.5, `${theme}: the second label sits in the gap`);
+      assert.deepEqual(two.errors, []);
+      await two.context.close();
+    }
   } finally {
     await browser.close();
   }

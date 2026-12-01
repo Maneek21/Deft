@@ -66,9 +66,15 @@ export function highlightLabel(h: Pick<AgentHighlight, 'agentUserId' | 'askerUse
   return edits > 1 ? `${label} · ${edits} edits` : label;
 }
 
+/** A highlighted block's place in its run (fix round 2): alone, or the first, a middle or the last of two or more. */
+export type RunPlace = 'single' | 'start' | 'middle' | 'end';
+
 export type HighlightPlan = {
-  /** Each highlighted top-level block, once, in document order. */
-  blocks: Array<{ blockId: string; from: number; to: number }>;
+  /**
+   * Each highlighted top-level block, once, in document order, with its place in its label's run (fix round 2, review
+   * I1): drawn as data-agent-run, so a run's tint and bar join up (globals.css) and the next run stands apart.
+   */
+  blocks: Array<{ blockId: string; from: number; to: number; run: RunPlace }>;
   /**
    * The labels, in document order (polish2 D2, fix round 1 I1). Every affected block is worked out on its own: each
    * edit counts once on every block it lists, and the block's latest edit (the latest `until`, then the later entry)
@@ -76,8 +82,14 @@ export type HighlightPlan = {
    * same share one label, at the first of them (`blockIds`), so a lone edit over several blocks reads once. The
    * per-edit detail is in History.
    */
-  labels: Array<{ pos: number; text: string; blockIds: string[] }>;
+  labels: Array<{ pos: number; text: string; blockIds: string[]; extent?: string }>;
 };
+
+/** What a run of two or more blocks covers, for assistive tech: "applies to 2 paragraphs below" ("blocks" when mixed). */
+export function runExtent(types: readonly string[]): string | undefined {
+  if (types.length < 2) return undefined;
+  return `applies to ${types.length} ${types.every((type) => type === 'paragraph') ? 'paragraphs' : 'blocks'} below`;
+}
 
 /** What to draw for `highlights` in `doc`: top-level blocks by their `id` attribute. */
 export function highlightPlan(doc: ProseMirrorNode, highlights: readonly AgentHighlight[], nameFor: HighlightNameFor): HighlightPlan {
@@ -101,7 +113,7 @@ export function highlightPlan(doc: ProseMirrorNode, highlights: readonly AgentHi
       else perBlock.set(id, until >= seen.until ? { latest: h, entry, until, edits: seen.edits + 1 } : { ...seen, edits: seen.edits + 1 });
     }
   });
-  plan.blocks = [...perBlock.keys()].map((blockId) => ({ blockId, ...positions.get(blockId)! })).sort((a, b) => a.from - b.from);
+  plan.blocks = [...perBlock.keys()].map((blockId) => ({ blockId, ...positions.get(blockId)!, run: 'single' as RunPlace })).sort((a, b) => a.from - b.from);
   let run: { key: string; to: number; label: HighlightPlan['labels'][number] } | null = null;
   for (const block of plan.blocks) {
     const { latest, entry, edits } = perBlock.get(block.blockId)!;
@@ -113,6 +125,16 @@ export function highlightPlan(doc: ProseMirrorNode, highlights: readonly AgentHi
     }
     run = { key, to: block.to, label: { pos: block.from, text: highlightLabel(latest, nameFor, edits), blockIds: [block.blockId] } };
     plan.labels.push(run.label);
+  }
+  // Each block's place in its run, and each run's extent.
+  const byId = new Map(plan.blocks.map((block) => [block.blockId, block]));
+  for (const label of plan.labels) {
+    const ids = label.blockIds;
+    ids.forEach((id, index) => {
+      byId.get(id)!.run = ids.length === 1 ? 'single' : index === 0 ? 'start' : index === ids.length - 1 ? 'end' : 'middle';
+    });
+    const extent = runExtent(ids.map((id) => doc.nodeAt(byId.get(id)!.from)?.type.name ?? ''));
+    if (extent) label.extent = extent;
   }
   return plan;
 }
@@ -141,17 +163,27 @@ function penIcon(): SVGSVGElement {
   return svg;
 }
 
-function labelElement(text: string): HTMLElement {
+/** The visually hidden text a screen reader hears after the label (fix round 2: a run's extent). */
+const VISUALLY_HIDDEN = 'position:absolute;width:1px;height:1px;padding:0;margin:-1px;overflow:hidden;clip:rect(0,0,0,0);white-space:nowrap;border:0;';
+
+function labelElement(text: string, extent?: string): HTMLElement {
   const label = document.createElement('span');
   label.setAttribute('data-agent-highlight-label', '');
   label.setAttribute('contenteditable', 'false');
-  label.style.cssText = 'display:inline-flex;align-items:center;gap:5px;width:fit-content;max-width:100%;margin:0.5em 0 0.15em;'
+  label.style.cssText = 'position:relative;display:inline-flex;align-items:center;gap:5px;width:fit-content;max-width:100%;margin:0.5em 0 0.15em;'
     + 'padding:1px 6px;border-radius:6px;font-size:12px;font-weight:600;line-height:1.6;white-space:nowrap;overflow:hidden;'
     + 'user-select:none;pointer-events:none;color:var(--agent-edit-label-fg);background:var(--agent-edit-label-bg);';
   const name = document.createElement('span');
   name.style.cssText = 'min-width:0;overflow:hidden;text-overflow:ellipsis;';
   name.textContent = text;
   label.append(penIcon(), name);
+  if (extent) {
+    const scope = document.createElement('span');
+    scope.setAttribute('data-agent-run-extent', '');
+    scope.style.cssText = VISUALLY_HIDDEN;
+    scope.textContent = ` · ${extent}`;
+    label.append(scope);
+  }
   return label;
 }
 
@@ -159,9 +191,11 @@ function decorationsFor(doc: ProseMirrorNode, highlights: readonly AgentHighligh
   const plan = highlightPlan(doc, highlights, nameFor);
   if (plan.blocks.length === 0) return DecorationSet.empty;
   return DecorationSet.create(doc, [
-    ...plan.blocks.map((block) => Decoration.node(block.from, block.to, { class: AGENT_EDIT_BLOCK_CLASS, 'data-agent-highlight': 'true' })),
-    ...plan.labels.map((label, index) => Decoration.widget(label.pos, () => labelElement(label.text), {
-      side: -1, ignoreSelection: true, key: `agent-highlight:${index}:${label.text}`,
+    ...plan.blocks.map((block) => Decoration.node(block.from, block.to, {
+      class: AGENT_EDIT_BLOCK_CLASS, 'data-agent-highlight': 'true', 'data-agent-run': block.run,
+    })),
+    ...plan.labels.map((label, index) => Decoration.widget(label.pos, () => labelElement(label.text, label.extent), {
+      side: -1, ignoreSelection: true, key: `agent-highlight:${index}:${label.text}:${label.extent ?? ''}`,
     })),
   ]);
 }

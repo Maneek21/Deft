@@ -288,3 +288,54 @@ test('polish2 r1 (I1): an edit counts on every block it touches; overlapping edi
 });
 
 type AgentHighlightLike = { blockIds: string[]; agentUserId: string; askerUserId: string; until: string };
+// Polish2 fix round 2 (review I1, the coordinator's ruling): a run of adjacent blocks with the same latest edit and count
+// keeps one label, and now reads as one group. Each highlighted block's decoration says where it sits in its run
+// (data-agent-run: single, start, middle, end), so the tint and bar run on with no gap (globals.css); a run of two or
+// more says its extent to assistive tech ("applies to 2 paragraphs below"). A neighbouring run has its own label.
+test('polish2 r2 (I1): runs carry their place, one label with its extent, and a boundary between runs', () => {
+  const at = (minutes: number) => new Date(NOW + minutes * 60_000).toISOString();
+  const draw = (stored: unknown[]) => {
+    const ydoc = jsonToYDoc(CONTENT);
+    ydoc.getMap(AGENT_HIGHLIGHT_MAP).set(AGENT_HIGHLIGHT_KEY, stored);
+    const { editor, state } = liveState(ydoc, yDocToJson(ydoc), () => NOW);
+    try {
+      const drawn = agentHighlightsKey.getState(state)!.find() as unknown as Array<Drawn & { from: number }>;
+      const runs = drawn.filter((d) => d.type.attrs?.['data-agent-highlight']).sort((a, b) => a.from - b.from)
+        .map((d) => d.type.attrs!['data-agent-run']);
+      const labels = withDom(() => drawn.filter((d) => typeof d.type.toDOM === 'function').sort((a, b) => a.from - b.from).map((d) => {
+        const label = d.type.toDOM!();
+        const extent = label.querySelector('[data-agent-run-extent]');
+        return { text: label.textContent, extent: extent?.textContent ?? null };
+      }));
+      const plan = highlightPlan(state.doc, activeHighlights(stored, NOW), nameFor);
+      return { runs, labels, extents: plan.labels.map((l) => l.extent ?? null) };
+    } finally {
+      editor.destroy();
+    }
+  };
+  // A lone edit on A and B: one label, marked as a 2-block run; A starts the run and B ends it.
+  const lone = draw([{ blockIds: ['blk-a', 'blk-b'], agentUserId: 'u-defty', askerUserId: 'u-sam', until: at(10) }]);
+  assert.deepEqual(lone.runs, ['start', 'end']);
+  assert.deepEqual(lone.labels, [{ text: 'Defty · for Sam · applies to 2 paragraphs below', extent: ' · applies to 2 paragraphs below' }]);
+  assert.deepEqual(lone.extents, ['applies to 2 paragraphs below']);
+  // Three blocks (the list among them): start, middle, end; "blocks", since not all are paragraphs.
+  const three = draw([{ blockIds: ['blk-a', 'blk-b', 'blk-c'], agentUserId: 'u-defty', askerUserId: 'u-sam', until: at(10) }]);
+  assert.deepEqual(three.runs, ['start', 'middle', 'end']);
+  assert.deepEqual(three.extents, ['applies to 3 blocks below']);
+  // Two adjacent runs with different latest edits: two labels, each run with its own start and end (the boundary).
+  const two = draw([
+    { blockIds: ['blk-a', 'blk-b'], agentUserId: 'u-defty', askerUserId: 'u-sam', until: at(5) },
+    { blockIds: ['blk-c', 'blk-d'], agentUserId: 'u-defty', askerUserId: 'u-sam', until: at(10) },
+  ]);
+  assert.deepEqual(two.runs, ['start', 'end', 'start', 'end']);
+  assert.equal(two.labels.length, 2);
+  assert.deepEqual(two.extents, ['applies to 2 paragraphs below', 'applies to 2 blocks below']);
+  // A block of its own: "single", and no extent.
+  const single = draw([{ blockIds: ['blk-b'], agentUserId: 'u-defty', askerUserId: 'u-sam', until: at(10) }]);
+  assert.deepEqual(single.runs, ['single']);
+  assert.deepEqual(single.labels, [{ text: 'Defty · for Sam', extent: null }]);
+  // The stylesheet joins a run: no margin inside it (padding keeps the spacing), so the tint and bar have no gap.
+  const css = readFileSync(fileURLToPath(new URL('../../app/globals.css', import.meta.url)), 'utf8');
+  assert.match(css, /\.deft-agent-edit\[data-agent-run="start"\],\s*\.deft-agent-edit\[data-agent-run="middle"\] \{[^}]*margin-bottom: 0;/);
+  assert.match(css, /\.deft-agent-edit\[data-agent-run="middle"\],\s*\.deft-agent-edit\[data-agent-run="end"\] \{[^}]*margin-top: 0;[^}]*padding-top: 4px;/);
+});

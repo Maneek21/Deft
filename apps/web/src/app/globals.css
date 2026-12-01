@@ -556,6 +556,22 @@ input:focus, textarea:focus {
   border-radius: 2px;
   transition: background-color 0.6s ease;
 }
+/* DOCS-UI polish2 r2 (review I1): the blocks of one run (one label: the same latest edit and count) read as one group.
+   No margin inside the run, so the tint and bar have no gap; padding keeps the text's spacing. The run's own label and
+   margins set the next run apart. */
+.deft-agent-edit[data-agent-run="start"],
+.deft-agent-edit[data-agent-run="middle"] {
+  margin-bottom: 0;
+  border-bottom-left-radius: 0;
+  border-bottom-right-radius: 0;
+}
+.deft-agent-edit[data-agent-run="middle"],
+.deft-agent-edit[data-agent-run="end"] {
+  margin-top: 0;
+  padding-top: 4px;
+  border-top-left-radius: 0;
+  border-top-right-radius: 0;
+}
 
 /* ── Suggested edit shown in place (DOCS-UI U5, design 3.8; lib/editor/suggestion-preview.ts) ── */
 .deft-sg-old,
