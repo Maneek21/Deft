@@ -413,6 +413,68 @@ test('mounted I1: a review shown once and then refused (403, 404) leaves no summ
   }
 });
 
+test('mounted U7 review M1: the document read refused (403, 404) after the card was shown leaves no summary, title or block text, nothing cached, and no further reads, in both variants', async () => {
+  const browser = await launch();
+  try {
+    for (const status of [403, 404]) {
+      for (const variant of ['compact', 'review']) {
+        const label = `${variant} ${status}`;
+        let lost = false;
+        const { tab, errors, calls } = await mount(browser, {
+          get: () => ({ status: 200, body: review(4) }),
+          document: () => (lost
+            ? { status, body: { error: 'Refused', code: status === 403 ? 'FORBIDDEN' : 'NOT_FOUND' } }
+            : { status: 200, body: { document: { id: 'doc1', title: DOC_TITLE } } }),
+        }, { kind: 'card', userId: 'u-sam', variant, action: { id: 'a1', action: 'edit_document', status: 'pending', approval_status: 'pending', approval_tier: 'quick',
+          created_at: new Date().toISOString(), params: { document_id: 'doc1', suggestion_id: 'sug1', summary: SUMMARY } } });
+        await tab.getByText(TEXTS[1]!).waitFor();
+        await tab.getByText(`In ${DOC_TITLE} · `, { exact: false }).waitFor();
+        // Before the refusal the requester reads the summary, the title and the changes, and both are cached.
+        const before = await tab.evaluate(() => JSON.stringify([...(((window as any).__swrCache as Map<string, unknown> | undefined)?.entries() ?? [])]));
+        assert.ok(before.includes(DOC_TITLE), `${label}: the document is cached before the refusal`);
+        assert.ok(before.includes(TEXTS[1]!), `${label}: the review is cached before the refusal`);
+
+        // The document read now refuses; the review read still answers.
+        lost = true;
+        const docGetsBefore = calls.docGets;
+        await backOnline(tab);
+        for (let waited = 0; calls.docGets === docGetsBefore && waited < 5000; waited += 50) await tab.waitForTimeout(50);
+        assert.ok(calls.docGets > docGetsBefore, `${label}: the document was read again and refused`);
+        await tab.getByText('Waiting for review').waitFor();
+        for (const gone of [...TEXTS, SUMMARY, DOC_TITLE]) {
+          await tab.waitForFunction((t: string) => !document.body.innerText.includes(t), gone);
+        }
+        const text = await bodyText(tab);
+        for (const hidden of [...TEXTS, 'An outdated note', SUMMARY, DOC_TITLE]) assert.ok(!text.includes(hidden), `${label}: no ${hidden}`);
+        assert.match(text, /Document edit/, `${label}: the neutral name`);
+        assert.equal(await tab.getByRole('checkbox').count(), 0, `${label}: no checkbox`);
+        assert.equal(await tab.getByRole('button').count(), 0, `${label}: no button`);
+        assert.equal(await tab.locator('a[href*="?review="]').count(), 0, `${label}: no review link`);
+
+        // Both cache entries are evicted, not just hidden.
+        await tab.waitForFunction(() => {
+          const cache = (window as any).__swrCache as Map<string, any> | undefined;
+          return [...(cache?.entries() ?? [])].every(([key, value]) =>
+            !(String(key).includes('/suggestions/sug1') || /\/api\/documents\/doc1$/.test(String(key))) || value?.data === undefined);
+        });
+        const cached = await tab.evaluate(() => JSON.stringify([...(((window as any).__swrCache as Map<string, unknown> | undefined)?.entries() ?? [])]));
+        for (const kept of [...TEXTS, 'An outdated note', SUMMARY, DOC_TITLE]) assert.ok(!cached.includes(kept), `${label}: the cache holds no ${kept}`);
+
+        // No further reads of either: another reconnect asks nothing.
+        const settled = { gets: calls.gets, docGets: calls.docGets };
+        await backOnline(tab);
+        await tab.waitForTimeout(500);
+        assert.equal(calls.gets, settled.gets, `${label}: the review is not read again`);
+        assert.equal(calls.docGets, settled.docGets, `${label}: the document is not read again`);
+        assert.deepEqual(errors, []);
+        await tab.close();
+      }
+    }
+  } finally {
+    await browser.close();
+  }
+});
+
 test('mounted T2: another person\'s card, in both variants, holds no document text and no private summary; the route answers them 403 or 404', async () => {
   const browser = await launch();
   try {
