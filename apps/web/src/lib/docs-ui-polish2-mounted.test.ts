@@ -42,9 +42,9 @@ import { SpaceChatHeader } from './src/components/space-chat-header';
 function Harness() {
   const [tab, setTab] = useState('chat');
   const [muted, setMuted] = useState(false);
-  return <div className="px-3 md:px-5 border-b" style={{ borderColor: 'var(--outline-variant)' }}>
+  return <div className="px-3 md:px-5 border-b" style={{ borderColor: 'var(--outline-variant)', width: window.__width }}>
     <SpaceChatHeader isDm={false}
-      title={<h2 className="min-w-0 truncate text-[14px] font-semibold">docs-room</h2>}
+      name={window.__name || 'docs-room'} onStartRename={() => { window.__rename = true; }}
       topic="Where the docs live" spaceDescription="Olive, Mia and the Scribe agent"
       activeTab={tab} onTab={setTab} pinCount={2} memberCount={3}
       onMembers={() => { window.__members = (window.__members || 0) + 1; }}
@@ -179,4 +179,66 @@ test('polish2 P12: the sidebar scroll area fades the edge where more is hidden, 
   // The sidebar's contextual area (the drive tree, the chat lists) is that scroll area.
   const sidebar = readFileSync(fileURLToPath(new URL('../components/sidebar.tsx', import.meta.url)), 'utf8');
   assert.match(sidebar, /<ScrollFadeArea className="flex-1 overflow-y-auto min-h-0">\s*\{contextualContent\}\s*<\/ScrollFadeArea>/);
+});
+// Polish2 fix round 1. M3: a name too long for the row is cut short, and its tooltip carries the whole name and the
+// rename hint. M4: the header's deft pills take their sizes from the shared classes (no min-h utilities on them): 30 px
+// on a desktop pointer, as before, and the 44 px floor on touch.
+test('polish2 r1 (M3, M4): a long channel name truncates with the whole name in its tooltip; the pills keep their sizes with no min-h utilities', async () => {
+  const source = readFileSync(fileURLToPath(new URL('../components/space-chat-header.tsx', import.meta.url)), 'utf8');
+  const deftClasses = [...source.matchAll(/className="([^"]*\bdeft-[^"]*)"/g)].map((m) => m[1]!);
+  assert.ok(deftClasses.length >= 6, 'the header\'s deft controls');
+  for (const classes of deftClasses) assert.doesNotMatch(classes, /(^|\s)(md:|sm:)?min-h-/, `no min-h utility on "${classes}"`);
+  const chat = readFileSync(fileURLToPath(new URL('../components/space-chat.tsx', import.meta.url)), 'utf8');
+  const huddle = chat.slice(chat.indexOf('huddle={HUDDLES_ENABLED'), chat.indexOf('recapLoading={recapLoading}'));
+  assert.ok(huddle.length > 0, 'the huddle slot');
+  assert.doesNotMatch(huddle, /deft-pill[^"]*min-h-/, 'the huddle pills too');
+
+  const long = 'product-design-review-and-planning-for-the-first-quarter-launch-and-everything-after-it';
+  const css = await appStyles(['src/components/space-chat-header.tsx']);
+  const js = await bundleOf(HEADER_HARNESS);
+  const browser = await launch();
+  try {
+    // A desktop with the sidebar open: 1280 less the 240 px sidebar.
+    const desktop = await browser.newContext({ viewport: { width: 1280, height: 800 } });
+    const tab = await desktop.newPage();
+    const errors: string[] = [];
+    tab.on('pageerror', (e: Error) => errors.push(e.message));
+    await tab.setContent(appHtml({ theme: 'dark', css }));
+    await tab.evaluate((name: string) => { (window as any).__name = name; (window as any).__width = '1040px'; }, long);
+    await tab.addScriptTag({ content: js });
+    const heading = tab.getByRole('heading', { name: long });
+    await heading.waitFor();
+    const fit = await heading.evaluate((el: HTMLElement) => ({ scroll: el.scrollWidth, client: el.clientWidth, title: el.getAttribute('title') }));
+    assert.ok(fit.scroll > fit.client, `the name is cut short (${JSON.stringify(fit)})`);
+    assert.equal(fit.title, `${long}\nDouble-click to rename`, 'the tooltip has the whole name and the hint');
+    const row = await tab.locator('[data-chat-header]').evaluate((el: HTMLElement) => ({ scroll: el.scrollWidth, client: el.clientWidth }));
+    assert.ok(row.scroll <= row.client, `the row clips nothing (${JSON.stringify(row)})`);
+    for (const name of ['Catch up on this space', 'Open knowledge panel']) {
+      const box = (await tab.getByRole('button', { name }).boundingBox())!;
+      assert.ok(box.x + box.width <= 1040 + 0.5, `${name} is inside the header`);
+      assert.equal(Math.round(box.height), 30, `${name} keeps its 30 px desktop height`);
+    }
+    assert.equal(Math.round((await tab.getByRole('tab', { name: 'Chat' }).boundingBox())!.height), 30, 'the Chat tab keeps 30 px');
+    assert.equal(Math.round((await tab.locator('button[title="View members"]').boundingBox())!.height), 30, 'the members pill keeps 30 px');
+    await heading.dblclick();
+    assert.equal(await tab.evaluate(() => (window as any).__rename), true, 'double-click starts a rename');
+    assert.deepEqual(errors, []);
+    await desktop.close();
+
+    // On touch the same pills take the 44 px floor.
+    const phone = await browser.newContext({ viewport: { width: 390, height: 844 }, hasTouch: true, isMobile: true });
+    const small = await phone.newPage();
+    await small.setContent(appHtml({ theme: 'dark', css }));
+    await small.evaluate((name: string) => { (window as any).__name = name; }, long);
+    await small.addScriptTag({ content: js });
+    await small.getByRole('heading', { name: long }).waitFor();
+    for (const name of ['Catch up on this space', 'Open knowledge panel', 'More channel actions']) {
+      const box = (await small.getByRole('button', { name }).boundingBox())!;
+      assert.ok(box.width >= 44 && box.height >= 44 && box.x + box.width <= 390.5, `${name}: ${JSON.stringify(box)}`);
+    }
+    assert.ok(await small.evaluate(() => document.documentElement.scrollWidth <= 390), 'no sideways scroll');
+    await phone.close();
+  } finally {
+    await browser.close();
+  }
 });

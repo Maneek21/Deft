@@ -19,8 +19,12 @@ export type ChatTab = 'chat' | 'docs';
 
 export type SpaceChatHeaderProps = {
   isDm: boolean;
-  /** The name, or the rename input while renaming: drawn by the chat. */
-  title: ReactNode;
+  /** The channel's (or the DM's) name. */
+  name: string;
+  /** The rename input, drawn by the chat, while renaming; the name otherwise. */
+  renameInput?: ReactNode;
+  /** Starts a rename (a double-click on the name); absent for a DM. */
+  onStartRename?: () => void;
   topic?: string | null;
   spaceDescription?: string | null;
   activeTab: ChatTab;
@@ -39,7 +43,7 @@ export type SpaceChatHeaderProps = {
 };
 
 export function SpaceChatHeader({
-  isDm, title, topic, spaceDescription, activeTab, onTab, pinCount, memberCount, onMembers, isMuted, onToggleMute, huddle,
+  isDm, name, renameInput, onStartRename, topic, spaceDescription, activeTab, onTab, pinCount, memberCount, onMembers, isMuted, onToggleMute, huddle,
   recapLoading, onCatchUp, showKnowledge, onToggleKnowledge,
 }: SpaceChatHeaderProps) {
   const moreRef = useRef<HTMLButtonElement>(null);
@@ -51,7 +55,18 @@ export function SpaceChatHeader({
         {!isDm && <Hash size={15} strokeWidth={1.5} className="flex-shrink-0" style={{ color: 'var(--on-surface-variant)' }} />}
         {/* The name takes what is left of the first row on a phone, and its own width on a desktop. */}
         <div className="flex min-w-0 flex-1 basis-0 items-center md:flex-initial md:basis-auto">
-          {title}
+          {renameInput ?? (
+            // Polish2 r1 (review M3): a name too long for the row is cut short, so its tooltip carries the whole name, then
+            // the rename hint.
+            <h2
+              className="min-w-0 truncate text-[14px] font-semibold cursor-pointer"
+              style={{ color: 'var(--on-surface)' }}
+              onDoubleClick={onStartRename}
+              title={onStartRename ? `${name}\nDouble-click to rename` : name}
+            >
+              {name}
+            </h2>
+          )}
         </div>
 
         {/* Topic (truncated) */}
@@ -77,7 +92,7 @@ export function SpaceChatHeader({
               aria-selected={activeTab === tab}
               data-active={activeTab === tab}
               onClick={() => onTab(tab)}
-              className="deft-pill ml-1 min-h-[38px] flex-shrink-0 md:min-h-[30px]"
+              className="deft-pill ml-1 flex-shrink-0"
               // The selected tab is the shared active pill (white on --primary-container); the other keeps its colour.
               style={activeTab === tab ? undefined : { color: 'var(--on-surface-variant)' }}
             >
@@ -92,7 +107,7 @@ export function SpaceChatHeader({
         {/* Pins, members and mute: desktop only; on a phone they are in "More". */}
         <div data-desktop-actions="" className="hidden flex-shrink-0 items-center gap-1.5 md:flex">
           {pinCount > 0 && (
-            <button className="deft-pill min-h-[30px] items-center gap-1"
+            <button className="deft-pill items-center gap-1"
               style={{ color: 'var(--on-surface-variant)' }}
               title={`${pinCount} pinned messages`}>
               <Pin size={12} strokeWidth={1.5} />
@@ -103,7 +118,7 @@ export function SpaceChatHeader({
           {/* Member count */}
           <button
             onClick={onMembers}
-            className="deft-pill min-h-[30px] items-center gap-1"
+            className="deft-pill items-center gap-1"
             style={{ color: 'var(--on-surface-variant)' }}
             title="View members"
           >
@@ -114,7 +129,7 @@ export function SpaceChatHeader({
           {/* Mute toggle */}
           <button
             onClick={onToggleMute}
-            className="deft-pill deft-pill-icon min-h-[30px] items-center justify-center"
+            className="deft-pill deft-pill-icon items-center justify-center"
             style={{ color: isMuted ? 'var(--status-red)' : 'var(--on-surface-variant)' }}
             title={isMuted ? 'Unmute channel' : 'Mute channel'}
           >
@@ -130,7 +145,7 @@ export function SpaceChatHeader({
             onClick={onCatchUp}
             aria-label="Catch up on this space"
             title="Catch Up"
-            className="deft-pill min-h-[38px] md:min-h-[30px]"
+            className="deft-pill"
             style={{ background: 'var(--accent-muted)', color: 'var(--primary)' }}
             disabled={recapLoading}
           >
@@ -142,7 +157,7 @@ export function SpaceChatHeader({
           <button
             onClick={onToggleKnowledge}
             aria-label={showKnowledge ? 'Close knowledge panel' : 'Open knowledge panel'}
-            className="deft-pill deft-pill-icon min-h-[38px] md:min-h-[30px]"
+            className="deft-pill deft-pill-icon"
             style={{
               color: showKnowledge ? 'var(--primary)' : 'var(--on-surface-variant)',
               background: showKnowledge ? 'var(--accent-muted)' : undefined,

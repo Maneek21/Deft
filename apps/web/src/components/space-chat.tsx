@@ -1475,7 +1475,9 @@ export function SpaceChat({
         >
           <SpaceChatHeader
             isDm={isDm}
-            title={renamingSpace ? (
+            name={displayName}
+            onStartRename={isDm ? undefined : () => { setRenamingSpace(true); setRenameValue(displayName); }}
+            renameInput={renamingSpace ? (
               <input
                 autoFocus
                 value={renameValue}
@@ -1494,16 +1496,7 @@ export function SpaceChat({
                 className="min-w-0 text-[14px] font-semibold bg-transparent outline-none px-1 rounded"
                 style={{ color: 'var(--on-surface)', border: '1px solid var(--primary-container)', minWidth: '80px' }}
               />
-            ) : (
-              <h2
-                className="min-w-0 truncate text-[14px] font-semibold cursor-pointer"
-                style={{ color: 'var(--on-surface)' }}
-                onDoubleClick={() => { if (!isDm) { setRenamingSpace(true); setRenameValue(displayName); } }}
-                title={isDm ? displayName : 'Double-click to rename'}
-              >
-                {displayName}
-              </h2>
-            )}
+            ) : undefined}
             topic={spaceTopic}
             spaceDescription={spaceDescription}
             activeTab={activeTab}
@@ -1525,7 +1518,7 @@ export function SpaceChat({
               if (inThisHuddle) {
                 return (
                   <button type="button" disabled aria-label={`You are in the huddle in ${displayName}`}
-                    className="deft-pill min-h-[44px] md:min-h-[30px]"
+                    className="deft-pill"
                     style={{ background: '#22c55e', color: 'white' }} title="You're in this huddle">
                     <Mic size={13} strokeWidth={1.5} />
                     <span className="hidden md:inline">In Huddle</span>
@@ -1538,7 +1531,7 @@ export function SpaceChat({
                     disabled={huddleBusy}
                     aria-label={`Join huddle in ${displayName} with ${huddleHere!.participants.length} participants`}
                     aria-busy={huddleBusy}
-                    className="deft-pill min-h-[44px] animate-pulse disabled:cursor-wait disabled:opacity-60 md:min-h-[30px]"
+                    className="deft-pill animate-pulse disabled:cursor-wait disabled:opacity-60"
                     style={{ background: 'rgba(34,197,94,0.15)', color: '#22c55e' }}
                     title={`${huddleHere!.participants.length} in huddle — click to join`}>
                     <Mic size={13} strokeWidth={1.5} />
@@ -1551,7 +1544,7 @@ export function SpaceChat({
                   disabled={huddleBusy}
                   aria-label={`Start a huddle in ${displayName}`}
                   aria-busy={huddleBusy}
-                  className="deft-pill min-h-[44px] disabled:cursor-wait disabled:opacity-60 md:min-h-[30px]"
+                  className="deft-pill disabled:cursor-wait disabled:opacity-60"
                   style={{ color: 'var(--on-surface-variant)' }}
                   title="Start a huddle">
                   <Mic size={13} strokeWidth={1.5} />
