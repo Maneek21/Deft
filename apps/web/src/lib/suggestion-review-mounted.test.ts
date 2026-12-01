@@ -24,7 +24,15 @@ import { appHtml, appStyles } from '../../test/mounted/app-styles';
 //   and no block text on screen, in the panel and on the card (rule C4).
 // - T2: another person's card, in both variants, holds no document text and
 //   no private summary; the review route answers them 403 or 404.
-// - I3: the requester's card lists every changed block.
+// - I3 (U7 f): the requester's card lists the first three changes, then
+//   "Show {k} more", at 390 px, with its buttons 44 px and side by side.
+// - U7 (a)–(e): the approval card for a suggested edit (DocumentSuggestionCard
+//   inside AgentActionCard, with real onApprove/onReject that call the
+//   mocked approval and rejection routes): its words, partial accept through
+//   the requester-only apply route, a 409, "Accept all" through the approval
+//   route, and another person's card fetching nothing.
+// - U7 (g)–(j), P5: a failed Accept all, a failed Reject, a retryable answer,
+//   and a retry that recovers, each in both variants.
 const web = fileURLToPath(new URL('../..', import.meta.url));
 const require = createRequire(path.join(web, 'package.json'));
 const { chromium } = require('playwright');
@@ -52,6 +60,14 @@ import { SWRConfig } from 'swr';
 import { AuthContext } from ${file('src/lib/auth-context.tsx')};
 import { SuggestionReviewPanel } from ${file('src/components/documents/suggestion-review.tsx')};
 import { AgentActionCard } from ${file('src/components/agent-action-card.tsx')};
+import { api } from ${file('src/lib/api.ts')};
+// The card's approve and reject, as chat and the Inbox pass them (U7): the route, its error thrown on a refusal.
+async function decide(id, verb) {
+  const res = await api.post('/api/agent/actions/' + encodeURIComponent(id) + '/' + verb, {});
+  const body = await res.json().catch(() => null);
+  if (!res.ok) throw new Error((body && typeof body.error === 'string' && body.error) || 'Request failed (' + res.status + ')');
+  return body;
+}
 // The panel with its selection held here, as the document page holds it (U6).
 function Panel(props) {
   const [unticked, setUnticked] = useState(new Set());
@@ -64,7 +80,8 @@ window.__mount = (config) => {
   const inner = config.kind === 'panel'
     ? createElement(Panel, { documentId: 'doc1', suggestionId: 'sug1', scope: auth.sessionCacheScope, agentName: 'Defty',
         onClose() { window.__closed = true; }, onSettled(message) { window.__settled = message; } })
-    : createElement(AgentActionCard, { action: config.action, variant: config.variant, onApprove() {}, onReject() {} });
+    : createElement(AgentActionCard, { action: config.action, variant: config.variant,
+        onApprove: () => decide(config.action.id, 'approve'), onReject: () => decide(config.action.id, 'reject') });
   // The SWR cache is kept on window so a test can read what it still holds (fix round 2, N3).
   createRoot(document.getElementById('root')).render(createElement(AuthContext.Provider, { value: auth },
     createElement(SWRConfig, { value: { provider: () => { window.__swrCache = new Map(); return window.__swrCache; }, dedupingInterval: 0 } }, inner)));
@@ -122,17 +139,24 @@ type Server = {
   apply?: (body: any) => Reply;
   /** GET /api/document-settings (the viewer's own); "suggest_when_open" when not given. */
   settings?: () => Reply;
+  /** GET /api/documents/doc1 (the card's document title, U7); the document "Retry policy" when not given. */
+  document?: () => Reply;
+  /** POST /api/agent/actions/a1/approve and …/reject (U7); approved and rejected when not given. May wait. */
+  approve?: () => Reply | Promise<Reply>;
+  reject?: () => Reply | Promise<Reply>;
 };
+
+const DOC_TITLE = 'Retry policy';
 
 let css: string | null = null;
 
 async function mount(browser: any, server: Server, config: Record<string, unknown>, width = 390) {
-  css ??= await appStyles(['src/components/documents']);
+  css ??= await appStyles(['src/components', 'src/components/documents']);
   const tab = await browser.newPage({ viewport: { width, height: 900 } });
   tab.setDefaultTimeout(8000);
   const errors: string[] = [];
   tab.on('pageerror', (error: Error) => errors.push(error.message));
-  const calls = { gets: 0, applies: [] as any[] };
+  const calls = { gets: 0, docGets: 0, applies: [] as any[], approves: 0, rejects: 0 };
   await tab.route('**/*', async (route: any) => {
     const request = route.request();
     const url = new URL(request.url());
@@ -148,6 +172,18 @@ async function mount(browser: any, server: Server, config: Record<string, unknow
       const body = JSON.parse(request.postData() ?? '{}');
       calls.applies.push(body);
       return send(server.apply(body));
+    }
+    if (url.pathname === '/api/documents/doc1' && method === 'GET') {
+      calls.docGets += 1;
+      return send(server.document ? server.document() : { status: 200, body: { document: { id: 'doc1', title: DOC_TITLE } } });
+    }
+    if (url.pathname === '/api/agent/actions/a1/approve' && method === 'POST') {
+      calls.approves += 1;
+      return send(server.approve ? await server.approve() : { status: 200, body: { status: 'approved', success: true } });
+    }
+    if (url.pathname === '/api/agent/actions/a1/reject' && method === 'POST') {
+      calls.rejects += 1;
+      return send(server.reject ? await server.reject() : { status: 200, body: { status: 'rejected' } });
     }
     return route.fulfill({ status: 404, contentType: 'application/json', body: JSON.stringify({ error: 'Not found', code: 'NOT_FOUND' }) });
   });
@@ -341,14 +377,25 @@ test('mounted I1: a review shown once and then refused (403, 404) leaves no summ
         await backOnline(tab);
         await tab.waitForFunction((t: string) => !document.body.innerText.includes(t), TEXTS[1]!);
         await tab.waitForFunction((s: string) => !document.body.innerText.includes(s), SUMMARY);
+        if (kind === 'card') await tab.waitForFunction((t: string) => !document.body.innerText.includes(t), DOC_TITLE);
         const text = await bodyText(tab);
-        for (const shown of [...TEXTS, 'An outdated note', SUMMARY]) assert.ok(!text.includes(shown), `${label}: no ${shown}`);
+        for (const shown of [...TEXTS, 'An outdated note', SUMMARY, DOC_TITLE]) assert.ok(!text.includes(shown), `${label}: no ${shown}`);
         if (kind === 'panel') {
           assert.match(text, status === 403 ? /Only the person who asked/ : /isn’t available any more/);
         } else {
-          // Fix round 2 (I1): the card itself falls back to the neutral name, in both variants.
+          // Fix round 2 (I1): the card itself falls back to the neutral name, in both variants; U7: and waits, with no controls.
           assert.match(text, /Document edit/, `${label}: the neutral "Document edit"`);
+          assert.match(text, /Waiting for review/, `${label}: waiting for review`);
           assert.equal(await tab.locator('a[href*="?review="]').count(), 0, `${label}: no review link`);
+          assert.equal(await tab.getByRole('checkbox').count(), 0, `${label}: no checkbox`);
+          assert.equal(await tab.getByRole('button').count(), 0, `${label}: no button`);
+          // The document's title left the cache too.
+          await tab.waitForFunction(() => {
+            const cache = (window as any).__swrCache as Map<string, any> | undefined;
+            return [...(cache?.entries() ?? [])].every(([key, value]) => !/\/api\/documents\/doc1$/.test(String(key)) || value?.data === undefined);
+          });
+          const cachedDoc = await tab.evaluate(() => JSON.stringify([...(((window as any).__swrCache as Map<string, unknown> | undefined)?.entries() ?? [])]));
+          assert.ok(!cachedDoc.includes(DOC_TITLE), `${label}: the cache holds no document title`);
         }
         // Fix round 2 (N3): the cached review was evicted, not just hidden.
         await tab.waitForFunction(() => {
@@ -382,9 +429,12 @@ test('mounted T2: another person\'s card, in both variants, holds no document te
         // The refusal has landed and rendered.
         await tab.waitForTimeout(300);
         assert.ok(calls.gets >= 1, `${variant} ${status}: the card asked the review route`);
+        await tab.getByText('Waiting for review').waitFor();
         const text = await bodyText(tab);
-        for (const hidden of [...TEXTS, 'An outdated note', SUMMARY, 'Before and after']) assert.ok(!text.includes(hidden), `${variant} ${status}: no ${hidden}`);
+        for (const hidden of [...TEXTS, 'An outdated note', SUMMARY, 'Before and after', DOC_TITLE]) assert.ok(!text.includes(hidden), `${variant} ${status}: no ${hidden}`);
         assert.equal(await tab.locator('a[href*="?review="]').count(), 0, `${variant} ${status}: no review link`);
+        assert.equal(await tab.getByRole('checkbox').count(), 0, `${variant} ${status}: no checkbox`);
+        assert.equal(await tab.getByRole('button').count(), 0, `${variant} ${status}: no button`);
         assert.deepEqual(errors, []);
         await tab.close();
       }
@@ -394,19 +444,40 @@ test('mounted T2: another person\'s card, in both variants, holds no document te
   }
 });
 
-test('mounted I3: the requester\'s card lists every changed block, at 390 px, with nothing past the viewport', async () => {
+/** An edit_document action for the card (U7): the requester's, unless `extra` says otherwise. */
+const editAction = (extra: Record<string, unknown> = {}) => ({
+  id: 'a1', action: 'edit_document', status: 'pending', approval_status: 'pending', approval_tier: 'quick', created_at: new Date().toISOString(),
+  params: { document_id: 'doc1', suggestion_id: 'sug1', summary: SUMMARY }, ...extra,
+});
+const VARIANTS = ['compact', 'review'] as const;
+const box = async (locator: any) => {
+  const b = await locator.boundingBox();
+  assert.ok(b, 'laid out');
+  return b as { x: number; y: number; width: number; height: number };
+};
+
+test('mounted I3 (U7 f): at 390 px the requester\'s card shows three changes then "Show 3 more", its two buttons 44 px and side by side, and nothing past the viewport', async () => {
   const browser = await launch();
   try {
-    for (const variant of ['review', 'compact']) {
-      const action = { id: 'a1', action: 'edit_document', status: 'pending', approval_status: 'pending', approval_tier: 'quick', created_at: new Date().toISOString(),
-        params: { document_id: 'doc1', suggestion_id: 'sug1', summary: SUMMARY } };
-      const { tab, errors } = await mount(browser, { get: () => ({ status: 200, body: review(4, 8) }) }, { kind: 'card', userId: 'u-sam', variant, action });
-      await tab.getByText('New extra 5').waitFor();
-      for (let i = 1; i <= 5; i += 1) {
+    for (const variant of VARIANTS) {
+      const { tab, errors } = await mount(browser, { get: () => ({ status: 200, body: review(4, 6) }) }, { kind: 'card', userId: 'u-sam', variant, action: editAction() });
+      await tab.getByText(TEXTS[1]!).waitFor();
+      assert.equal(await tab.getByRole('checkbox').count(), 3, `${variant}: three rows`);
+      assert.equal(await tab.locator('del', { hasText: 'Old extra 1' }).count(), 0, `${variant}: the fourth waits`);
+      await tab.getByRole('button', { name: 'Show 3 more' }).click();
+      for (let i = 1; i <= 3; i += 1) {
         assert.equal(await tab.locator('del', { hasText: `Old extra ${i}` }).count(), 1, `${variant}: extra block ${i} before`);
         assert.equal(await tab.locator('ins', { hasText: `New extra ${i}` }).count(), 1, `${variant}: extra block ${i} after`);
       }
-      assert.equal(await tab.locator('a[href="/d/doc1?review=sug1"]').count(), 1);
+      const accept = await box(tab.getByRole('button', { name: 'Accept all' }));
+      const reject = await box(tab.getByRole('button', { name: 'Reject' }));
+      assert.ok(accept.height >= 44 && reject.height >= 44, `${variant}: 44 px buttons (${accept.height}, ${reject.height})`);
+      assert.ok(Math.abs(accept.y - reject.y) < 1 && reject.x > accept.x + accept.width - 1, `${variant}: side by side, Accept first`);
+      const link = tab.locator('a[href="/d/doc1?review=sug1"]');
+      assert.equal(await link.count(), 1);
+      const linkBox = await box(link);
+      assert.ok(linkBox.height >= 44, `${variant}: the link is 44 px tall`);
+      assert.ok(linkBox.y >= accept.y + accept.height - 1, `${variant}: the link sits on its own line`);
       const overflow = await tab.evaluate(() => document.documentElement.scrollWidth - window.innerWidth);
       assert.ok(overflow <= 0, `${variant}: nothing past the viewport (overflow ${overflow}px)`);
       assert.deepEqual(errors, []);
@@ -416,3 +487,175 @@ test('mounted I3: the requester\'s card lists every changed block, at 390 px, wi
     await browser.close();
   }
 });
+
+test('mounted U7 (a): the requester\'s card says "Suggested edit", the summary, "In {title} · …", one checkbox per change and one time, and no "Action draft", "Source:" or "Dismiss"', async () => {
+  const browser = await launch();
+  try {
+    for (const variant of VARIANTS) {
+      const { tab, errors } = await mount(browser, { get: () => ({ status: 200, body: review(4) }) }, { kind: 'card', userId: 'u-sam', variant, action: editAction() });
+      await tab.getByText(TEXTS[1]!).waitFor();
+      await tab.getByText(`In ${DOC_TITLE} · `, { exact: false }).waitFor();
+      const text = await bodyText(tab);
+      assert.match(text, /Suggested edit/i, `${variant}: the eyebrow`);
+      assert.ok(text.includes(SUMMARY), `${variant}: the summary`);
+      assert.match(text, new RegExp(`In ${DOC_TITLE} · Defty for you`), `${variant}: where and from whom`);
+      assert.equal(await tab.getByRole('checkbox').count(), 3, `${variant}: three checkboxes`);
+      assert.equal(await tab.locator('time').count(), 1, `${variant}: exactly one time`);
+      for (const gone of [/Action draft/i, /Source:/, /Dismiss/]) assert.doesNotMatch(text, gone, `${variant}: no ${gone}`);
+      assert.deepEqual(errors, []);
+      await tab.close();
+    }
+  } finally {
+    await browser.close();
+  }
+});
+
+test('mounted U7 (b, c, d): "Accept 2 of 3" goes to the apply route with the two and the revision; a 409 there says so with the link; "Accept all" goes to the approval route', async () => {
+  const browser = await launch();
+  try {
+    // (b)
+    const partial = await mount(browser, {
+      get: () => ({ status: 200, body: review(4) }),
+      apply: () => ({ status: 200, body: { status: 'partially_accepted', applied_block_ids: ['b1', 'b3'], version_id: 'v1' } }),
+    }, { kind: 'card', userId: 'u-sam', variant: 'compact', action: editAction() });
+    await partial.tab.getByText(TEXTS[1]!).waitFor();
+    await toggle(partial.tab, 2);
+    await partial.tab.getByRole('button', { name: 'Accept 2 of 3' }).click();
+    await partial.tab.getByText('Accepted 2 of 3 changes').waitFor();
+    assert.equal(partial.calls.applies.length, 1);
+    assert.deepEqual(partial.calls.applies[0].block_ids, ['b1', 'b3']);
+    assert.equal(partial.calls.applies[0].revision, 4);
+    assert.equal(partial.calls.approves, 0, '(b) not the approval route');
+    assert.deepEqual(partial.errors, []);
+    await partial.tab.close();
+
+    // (c)
+    const changed = await mount(browser, {
+      get: () => ({ status: 200, body: review(4) }),
+      apply: () => ({ status: 409, body: { error: 'x', code: 'REVISION_CHANGED' } }),
+    }, { kind: 'card', userId: 'u-sam', variant: 'review', action: editAction() });
+    await changed.tab.getByText(TEXTS[1]!).waitFor();
+    await toggle(changed.tab, 2);
+    await changed.tab.getByRole('button', { name: 'Accept 2 of 3' }).click();
+    await changed.tab.getByText('The document changed since this was suggested. Review it in the document.').waitFor();
+    assert.equal(await changed.tab.getByRole('link', { name: 'Review in document' }).getAttribute('href'), '/d/doc1?review=sug1');
+    assert.doesNotMatch(await bodyText(changed.tab), /Suggested edit accepted|Accepted 2 of 3/, '(c) still pending');
+    assert.deepEqual(changed.errors, []);
+    await changed.tab.close();
+
+    // (d)
+    const all = await mount(browser, {
+      get: () => ({ status: 200, body: review(4) }),
+      apply: () => ({ status: 200, body: { status: 'accepted', applied_block_ids: ['b1', 'b2', 'b3'], version_id: 'v1' } }),
+    }, { kind: 'card', userId: 'u-sam', variant: 'compact', action: editAction() });
+    await all.tab.getByText(TEXTS[1]!).waitFor();
+    await all.tab.getByRole('button', { name: 'Accept all' }).click();
+    await all.tab.getByText('Suggested edit accepted').waitFor();
+    assert.equal(all.calls.approves, 1, '(d) the approval route');
+    assert.equal(all.calls.applies.length, 0, '(d) not the apply route');
+    assert.deepEqual(all.errors, []);
+    await all.tab.close();
+  } finally {
+    await browser.close();
+  }
+});
+
+test('mounted U7 (e): another person\'s card, in both variants, says "Document edit" and "Waiting for review", and never reads the review or the document', async () => {
+  const browser = await launch();
+  try {
+    for (const variant of VARIANTS) {
+      const { tab, errors, calls } = await mount(browser, { get: () => ({ status: 200, body: review(4) }) }, {
+        kind: 'card', userId: 'u-admin', variant,
+        action: editAction({ viewer_can_approve: false, viewer_can_reject: false, params: { document_id: 'doc1', suggestion_id: 'sug1', summary: 'Document edit' } }),
+      });
+      await tab.getByText('Waiting for review').waitFor();
+      await tab.waitForTimeout(400);
+      const text = await bodyText(tab);
+      assert.match(text, /Document edit/, `${variant}: the neutral name`);
+      for (const hidden of [...TEXTS, 'An outdated note', SUMMARY, DOC_TITLE]) assert.ok(!text.includes(hidden), `${variant}: no ${hidden}`);
+      assert.equal(await tab.getByRole('checkbox').count(), 0, `${variant}: no checkbox`);
+      assert.equal(await tab.getByRole('button').count(), 0, `${variant}: no button`);
+      assert.equal(await tab.locator('a[href*="?review="]').count(), 0, `${variant}: no review link`);
+      assert.equal(calls.gets, 0, `${variant}: the review is never read`);
+      assert.equal(calls.docGets, 0, `${variant}: the document is never read`);
+      assert.deepEqual(errors, []);
+      await tab.close();
+    }
+  } finally {
+    await browser.close();
+  }
+});
+
+/** The retryable answer retryableApprovalMessage recognizes (agent-action-failed-state.test.ts). */
+const RETRYABLE = { status: 'pending', retryable: true, message: 'approved, but it did not complete', error: 'Project not found' };
+const RETRYABLE_TEXT = 'This did not complete. It is still waiting for approval, so you can approve it again.';
+
+/** The card is still pending, with the alert: the summary, both buttons enabled, nothing settled. */
+async function assertPendingWithAlert(tab: any, label: string, alert: string) {
+  const shown = tab.getByRole('alert');
+  await shown.waitFor();
+  const text = await shown.innerText();
+  assert.ok(text.includes(alert), `${label}: the alert says ${alert} (got ${text})`);
+  assert.equal(await tab.getByRole('button', { name: 'Accept all' }).isDisabled(), false, `${label}: Accept all enabled`);
+  assert.equal(await tab.getByRole('button', { name: 'Reject' }).isDisabled(), false, `${label}: Reject enabled`);
+  const body = await bodyText(tab);
+  assert.ok(body.includes(SUMMARY), `${label}: still the pending card`);
+  assert.doesNotMatch(body, /Suggested edit accepted|Suggested edit rejected/, `${label}: not settled`);
+}
+
+test('mounted U7 (g, h, i, j; P5): a failed Accept all, a failed Reject and a retryable answer show on the pending card; a retry clears the alert while busy and recovers', async () => {
+  const browser = await launch();
+  try {
+    for (const variant of VARIANTS) {
+      // (g) a failed Accept all.
+      const g = await mount(browser, { get: () => ({ status: 200, body: review(4) }), approve: () => ({ status: 500, body: { error: 'Approval failed.', code: 'INTERNAL_ERROR' } }) },
+        { kind: 'card', userId: 'u-sam', variant, action: editAction() });
+      await g.tab.getByText(TEXTS[1]!).waitFor();
+      await g.tab.getByRole('button', { name: 'Accept all' }).click();
+      await assertPendingWithAlert(g.tab, `${variant} (g)`, 'Approval failed.');
+      assert.equal(g.calls.approves, 1);
+      assert.deepEqual(g.errors, []);
+      await g.tab.close();
+
+      // (h) a failed Reject.
+      const h = await mount(browser, { get: () => ({ status: 200, body: review(4) }), reject: () => ({ status: 500, body: { error: 'Rejection failed on the server.', code: 'INTERNAL_ERROR' } }) },
+        { kind: 'card', userId: 'u-sam', variant, action: editAction() });
+      await h.tab.getByText(TEXTS[1]!).waitFor();
+      await h.tab.getByRole('button', { name: 'Reject' }).click();
+      await assertPendingWithAlert(h.tab, `${variant} (h)`, 'Rejection failed on the server.');
+      assert.equal(h.calls.rejects, 1);
+      assert.deepEqual(h.errors, []);
+      await h.tab.close();
+
+      // (i) a retryable answer, then (j) a retry that recovers.
+      let release: () => void = () => undefined;
+      let attempt = 0;
+      const i = await mount(browser, {
+        get: () => ({ status: 200, body: review(4) }),
+        approve: async () => {
+          attempt += 1;
+          if (attempt === 1) return { status: 200, body: RETRYABLE };
+          await new Promise<void>((resolve) => { release = resolve; });
+          return { status: 200, body: { status: 'approved', success: true } };
+        },
+      }, { kind: 'card', userId: 'u-sam', variant, action: editAction() });
+      await i.tab.getByText(TEXTS[1]!).waitFor();
+      await i.tab.getByRole('button', { name: 'Accept all' }).click();
+      await assertPendingWithAlert(i.tab, `${variant} (i)`, RETRYABLE_TEXT);
+
+      await i.tab.getByRole('button', { name: 'Accept all' }).click();
+      for (let waited = 0; attempt < 2 && waited < 5000; waited += 50) await i.tab.waitForTimeout(50);
+      assert.equal(attempt, 2, `${variant} (j): the retry reached the route`);
+      assert.equal(await i.tab.getByRole('alert').count(), 0, `${variant} (j): the alert clears while busy`);
+      assert.equal(await i.tab.getByRole('button', { name: 'Accept all' }).isDisabled(), true, `${variant} (j): busy`);
+      release();
+      await i.tab.getByText('Suggested edit accepted').waitFor();
+      assert.equal(await i.tab.getByRole('alert').count(), 0, `${variant} (j): no alert remains`);
+      assert.deepEqual(i.errors, []);
+      await i.tab.close();
+    }
+  } finally {
+    await browser.close();
+  }
+});
+

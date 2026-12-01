@@ -230,6 +230,7 @@ jobs:
           src/lib/document-copy.test.ts
           src/components/documents/suggestion-change-list.test.tsx
           src/components/documents/document-edit-preview.test.tsx
+          src/components/documents/document-suggestion-card.test.tsx
           src/lib/editor/agent-highlights.test.ts
           src/lib/editor/suggestion-preview.test.ts
           src/lib/agent-edit-undo.test.ts
