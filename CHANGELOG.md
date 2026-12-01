@@ -10,7 +10,7 @@ env vars. Patch versions (`0.X.Y`) are non-breaking fixes only.
 
 ## [Unreleased]
 
-- Defty's `remember` stores only the asker's own memory (user or conversation scope); it no longer writes team-wide (org) memory for any role, guests included, and text inside Defty's workspace-context wrapper can no longer close or forge the wrapper.
+- Defty's `remember` stores only the asker's own memory (user or conversation scope); it no longer writes team-wide (org) memory for any role. Guests can no longer create, edit or delete org-scope wiki pages or decisions through the web API, personal MCP `memory_write` / `wiki_upsert`, or an approved Defty `wiki_write` / `note_to_wiki`. Text inside Defty's workspace-context wrapper can no longer close or forge the wrapper.
 
 ## [0.3.0-preview.160] — 2026-11-30 (prerelease)
 
