@@ -59,6 +59,10 @@ test('round 2: the columns that fit the width, each box at least 44 px wide afte
   assert.equal(maxDayColumns(326), 6);
   assert.equal(maxDayColumns(1100), 21);
   assert.equal(maxDayColumns(52), 1);
+  // Round 3: the threshold. The width is the column's inner width (what the percentages resolve against).
+  assert.equal(maxDayColumns(312), 6, '312 / 6 − 8 = 44 exactly');
+  assert.equal(maxDayColumns(311), 5, '311 / 6 − 8 ≈ 43.83 would be under 44');
+  assert.ok(311 / maxDayColumns(311) - 8 >= 44);
   assert.equal(maxDayColumns(30), 1, 'never fewer than one');
   assert.equal(maxDayColumns(0), Infinity, 'not measured yet: no cap');
   assert.equal(maxDayColumns(Number.NaN), Infinity);

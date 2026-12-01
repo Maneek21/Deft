@@ -41,13 +41,21 @@ export function DayView({
 }) {
   const scrollRef = useRef<HTMLDivElement>(null);
   const touchFloor = useTouchFloor();
-  // The events column's width, which caps how many columns of boxes fit (0 until measured: no cap).
+  // The events column's inner width, which caps how many columns of boxes fit (0 until measured: no cap).
+  // Round 3: the boxes' percentage widths resolve against the padding box, so the border (border-l) and any
+  // padding come off the border-box width; fractional (not clientWidth, which rounds and could round up).
   const columnRef = useRef<HTMLDivElement>(null);
   const [columnWidth, setColumnWidth] = useState(0);
   useEffect(() => {
     const column = columnRef.current;
     if (!column) return;
-    const measure = () => setColumnWidth(column.getBoundingClientRect().width);
+    const measure = () => {
+      const style = window.getComputedStyle(column);
+      const px = (value: string) => Number.parseFloat(value) || 0;
+      const inner = column.getBoundingClientRect().width
+        - px(style.borderLeftWidth) - px(style.borderRightWidth) - px(style.paddingLeft) - px(style.paddingRight);
+      setColumnWidth(Math.max(0, inner));
+    };
     measure();
     if (typeof ResizeObserver === 'undefined') {
       window.addEventListener('resize', measure);
@@ -223,6 +231,9 @@ export function DayView({
           {more.map((box) => {
             const first = timedEvents[box.indices[0]!]!.event;
             const label = moreEventsLabel(box.indices.length, formatEventTime(first.metadata.start));
+            // Its size follows the plan's 44 px target rule: at least 44 px wide everywhere (the column cap,
+            // and minWidth below), and 44 px tall on coarse pointers and narrow screens (the layout's touch
+            // floor). On a fine pointer its height follows the event boxes' desktop floor, like every other target.
             return (
               <button key={`more-${box.indices.join('-')}`} type="button" data-testid="day-event-more"
                 aria-label={label} title={label}
@@ -232,6 +243,7 @@ export function DayView({
                   height: box.height,
                   left: `calc(${(box.column * 100) / box.columns}% + 4px)`,
                   width: `calc(${100 / box.columns}% - 8px)`,
+                  minWidth: 44,
                   color: 'var(--text-primary)',
                   background: 'var(--surface-container-high)',
                   borderColor: 'var(--border-default)',

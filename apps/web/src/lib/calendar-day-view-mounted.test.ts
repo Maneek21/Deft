@@ -60,7 +60,7 @@ function Harness() {
   const [day, setDay] = useState(null);
   const bucket = window.__bucket;
   const onEventClick = (e) => { window.__clicked = e.id; };
-  return createElement('div', { style: { height: '800px', display: 'flex', flexDirection: 'column' } },
+  return createElement('div', { style: { height: '800px', width: window.__width, display: 'flex', flexDirection: 'column' } },
     createElement(DayView, { anchor: new Date('2026-11-30T12:00:00.000Z'), bucket, onEventClick, onShowDayList(key) { window.__listed = key; setDay(key); } }),
     day ? createElement(DayDetailPanel, { dateKey: day, bucket, onClose() { setDay(null); }, onEventClick }) : null);
 }
@@ -93,7 +93,7 @@ let styles: string | null = null;
 const css = async () => (styles ??= await appStyles(['src/components/calendar']));
 
 /** A page with the harness mounted on `bucket`. */
-async function mount(browser: any, bucket: unknown, touch: boolean) {
+async function mount(browser: any, bucket: unknown, touch: boolean, width?: string) {
   const context = await browser.newContext({
     viewport: touch ? { width: 390, height: 844 } : { width: 1280, height: 800 },
     timezoneId: 'UTC',
@@ -104,7 +104,10 @@ async function mount(browser: any, bucket: unknown, touch: boolean) {
   const errors: string[] = [];
   tab.on('pageerror', (error: Error) => errors.push(error.message));
   await tab.setContent(appHtml({ theme: 'dark', css: await css() }));
-  await tab.evaluate((value: unknown) => { (window as any).__bucket = value; }, bucket);
+  await tab.evaluate(({ value, size }: { value: unknown; size: string | null }) => {
+    (window as any).__bucket = value;
+    (window as any).__width = size ?? undefined;
+  }, { value: bucket, size: width ?? null });
   await tab.addScriptTag({ content: await bundle() });
   await tab.getByTestId('day-event').first().waitFor();
   return { context, tab, errors };
@@ -212,6 +215,33 @@ test('U15 fix round 2: seven simultaneous events at 390 px with touch: every vis
     // A folded event opens from the list.
     await list.getByText('Crowd 7', { exact: true }).click();
     assert.equal(await tab.evaluate(() => (window as any).__clicked), 'crowd-7');
+    assert.deepEqual(errors, []);
+    await context.close();
+  } finally {
+    await browser.close();
+  }
+});
+
+test('U15 fix round 3: at the border threshold (a 312 px column with its 1 px border, 311 px inside) no box comes out under 44 px wide', async () => {
+  const browser = await launch();
+  try {
+    // 64 px time gutter + a 312 px column: six columns fit 312 px but not the 311 px the percentages resolve against.
+    const { context, tab, errors } = await mount(browser, SEVEN, true, '376px');
+    const more = tab.getByTestId('day-event-more');
+    await more.waitFor();
+    const column = await tab.getByTestId('day-event').first().evaluate((el: HTMLElement) => {
+      const parent = el.parentElement!;
+      return { outer: parent.getBoundingClientRect().width, inner: parent.clientWidth };
+    });
+    assert.deepEqual(column, { outer: 312, inner: 311 }, 'the harness sits on the boundary');
+    const targets = [...await tab.getByTestId('day-event').all(), more];
+    for (const target of targets) {
+      const rect = (await target.boundingBox())!;
+      assert.ok(rect.width >= 44, `every target is at least 44 px wide (${JSON.stringify(rect)})`);
+    }
+    // Five columns (311 / 5 − 8 ≈ 54 px): four boxes and "+3 more".
+    assert.equal(targets.length, 5);
+    assert.equal(await more.getAttribute('aria-label'), '3 more events at 10:00 AM');
     assert.deepEqual(errors, []);
     await context.close();
   } finally {

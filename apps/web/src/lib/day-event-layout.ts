@@ -21,10 +21,17 @@ export type DayEventMore = DayEventPlacement & { indices: number[] };
 const MIN_BOX_WIDTH = 44;
 const BOX_GAP = 8;
 
-/** How many columns fit `width` px with every box at least 44 px wide; no cap while the width isn't measured. */
+/**
+ * How many columns fit the events column's inner `width` px (the padding box
+ * the boxes' percentages resolve against, without the border) with every box
+ * at least 44 px wide; no cap while the width isn't measured. The check is the
+ * width the CSS gives each box: `width / columns − 8`.
+ */
 export function maxDayColumns(width: number): number {
   if (!Number.isFinite(width) || width <= 0) return Infinity;
-  return Math.max(1, Math.floor(width / (MIN_BOX_WIDTH + BOX_GAP)));
+  let columns = Math.max(1, Math.floor(width / (MIN_BOX_WIDTH + BOX_GAP)));
+  while (columns > 1 && width / columns - BOX_GAP < MIN_BOX_WIDTH) columns -= 1;
+  return columns;
 }
 
 /** "3 more events at 10:00": the name of the "+N more" box. */
