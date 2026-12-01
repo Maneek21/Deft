@@ -4,12 +4,14 @@
 // folders and documents with Name, Last edited and Edited by, sortable by
 // name and by last edit, searchable by title. Names come only from `names`
 // (the viewer's /api/members, plus Defty): an editor it doesn't name leaves an
-// empty cell, never an id (rule C4). Read-only here; U9b fills Move and Delete.
+// empty cell, never an id (rule C4). For editors the row menu adds Move… and
+// Delete (U9b); the page owns those writes, and DeleteDocumentDialog is the
+// document page's own confirmation.
 
 import { useMemo, useRef, useState, type JSX, type KeyboardEvent } from 'react';
 import Link from 'next/link';
 import { ArrowDown, ArrowUp, ChevronRight, FileText, Folder, MoreHorizontal } from 'lucide-react';
-import { AppMenu, type AppMenuItem } from '@/components/overlay-primitives';
+import { AppDialog, AppMenu, type AppMenuItem } from '@/components/overlay-primitives';
 import { EmptyState } from '@/components/empty-state';
 import { PersonAvatar } from '@/components/person-avatar';
 import { searchDriveTree, sortDriveTree, type DriveSort, type DriveTreeNode } from '@/lib/drive-tree';
@@ -34,7 +36,7 @@ export function DriveTable({ title, nodes, names, canEdit, sort, onSort, query, 
   title: string;
   nodes: DriveTreeNode[]; names: ReadonlyMap<string, string>; canEdit: boolean;
   sort: DriveSort; onSort: (s: DriveSort) => void; query: string;
-  /** Filled by U9b; until then the menu shows Open and Copy link only. */
+  /** For editors: the row menu's "Move…" and "Delete" (without them it shows Open and Copy link only). */
   onMove?: (id: string) => void; onDelete?: (id: string) => void;
 }): JSX.Element {
   const sorted = useMemo(() => sortDriveTree(nodes, sort), [nodes, sort]);
@@ -257,5 +259,29 @@ export function DriveEmptyState({ canEdit, onNewDocument, onStartFromTemplate }:
         <button type="button" onClick={onStartFromTemplate} className="deft-btn deft-btn-ghost -mt-16 mb-8">Start from a template</button>
       )}
     </div>
+  );
+}
+
+/** Deleting a document from its row menu: the document page's dialog and copy. */
+export function DeleteDocumentDialog({ busy, onConfirm, onClose }: {
+  busy: boolean; onConfirm: () => void; onClose: () => void;
+}): JSX.Element {
+  return (
+    <AppDialog
+      onClose={onClose}
+      title="Delete this document?"
+      description="It moves to the drive’s trash with its sub-pages. Someone with edit access can restore it from there for 30 days."
+      danger
+      footer={(
+        <div className="flex justify-end gap-2">
+          <button type="button" onClick={onClose} disabled={busy} className="deft-btn deft-btn-ghost">Cancel</button>
+          <button type="button" onClick={onConfirm} disabled={busy} className="deft-btn font-semibold text-white" style={{ background: 'var(--danger)' }}>
+            {busy ? 'Deleting…' : 'Delete'}
+          </button>
+        </div>
+      )}
+    >
+      <span />
+    </AppDialog>
   );
 }

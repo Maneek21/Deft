@@ -4,6 +4,9 @@
 // open the drive and the caller's role, then Documents, Trash and Members as
 // tabs kept in ?tab=. A tab the viewer may not see is never shown and its
 // request never fires; a deep link to one shows Documents and drops the param.
+// U9b: editors move and delete documents from the row menu and restore them
+// from Trash; every write re-reads the drive, and a refusal shows above the
+// table.
 
 import { useEffect, useMemo, useState, type KeyboardEvent } from 'react';
 import { useParams, useRouter, useSearchParams } from 'next/navigation';
@@ -14,21 +17,22 @@ import { useAuth } from '@/lib/auth-context';
 import {
   driveKey, driveMembersKey, driveTrashKey, driveTreeKey, driveWrite, fetchJson, isNoAccess, pageAccess, useRefreshDrive, type MemberRole,
 } from '@/lib/drive-actions';
-import { formatRelative } from '@/lib/time';
 import { ROLE_LABEL } from '@/lib/document-copy';
 import { namesWithDefty } from '@/lib/collab-people';
 import { allowedDriveTab, buildDriveTree, driveAccessLine, driveLabel, searchDriveTree, type DriveSort, type DriveTab } from '@/lib/drive-tree';
 import { EmptyState } from '@/components/empty-state';
 import { TabStrip } from '@/components/tab-strip';
 import { MenuSelect } from '@/components/controls/menu-select';
+import { Callout } from '@/components/controls/callout';
 import { useDrives, useDriveTree } from '@/components/drive/drive-sidebar';
 import { DriveMembersPanel } from '@/components/drive/drive-members-panel';
-import { DriveEmptyState, DriveTable, DriveTableSkeleton } from '@/components/drive/drive-table';
+import { DeleteDocumentDialog, DriveEmptyState, DriveTable, DriveTableSkeleton } from '@/components/drive/drive-table';
+import { DriveTrashList, type TrashItem } from '@/components/drive/drive-trash-list';
 import { createDocumentFromTemplate, NewDocumentMenu } from '@/components/documents/new-document-menu';
+import { DocumentMoveDialog } from '@/components/documents/document-move-dialog';
 import { fetchScopedJson, membersKey } from '@/components/documents/document-keys';
 
 type DriveDetail = { id: string; name: string; icon: string | null; kind: string; role: MemberRole | null };
-type TrashItem = { id: string; title: string; icon: string | null; deleted_at: string };
 
 const CONTAINER = 'mx-auto w-full max-w-[1120px] px-4 md:px-8';
 const TAB_LABEL: Record<DriveTab, string> = { documents: 'Documents', trash: 'Trash', members: 'Members' };
@@ -140,6 +144,9 @@ export default function DriveDetailPage() {
   const [busy, setBusy] = useState(false);
   const [sort, setSort] = useState<DriveSort>('drive');
   const [query, setQuery] = useState('');
+  /** The document whose Move or Delete dialog is open, from its row menu. */
+  const [moving, setMoving] = useState<string | null>(null);
+  const [deleting, setDeleting] = useState<string | null>(null);
   const nodes = useMemo(() => (tree.data ? buildDriveTree(tree.data) : []), [tree.data]);
 
   // No access: what was cached for this drive leaves the cache (the admin path keeps its members list).
@@ -189,8 +196,16 @@ export default function DriveDetailPage() {
     });
   };
 
+  // Restore and delete re-read the drive whatever the answer: access may have changed under us.
   const restore = (id: string) => run(async () => {
-    const outcome = await driveWrite(() => api.post(`/api/documents/${id}/restore`), 'Could not restore that document');
+    const outcome = await driveWrite(() => api.post(`/api/documents/${encodeURIComponent(id)}/restore`), 'Could not restore that document');
+    await refreshDrive();
+    return outcome;
+  });
+
+  const remove = (id: string) => run(async () => {
+    const outcome = await driveWrite(() => api.delete(`/api/documents/${encodeURIComponent(id)}`), 'Could not delete the document');
+    setDeleting(null);
     await refreshDrive();
     return outcome;
   });
@@ -260,7 +275,7 @@ export default function DriveDetailPage() {
         {adminPath && <NoAccess admin />}
         <Tabs tabs={tabs} current={tab} onSelect={selectTab} />
         <div role="tabpanel" id={`drive-panel-${tab}`} aria-labelledby={`drive-tab-${tab}`} className="flex flex-col gap-4 pt-3">
-          {message && <p role="alert" className="text-[13px]" style={{ color: 'var(--danger)' }}>{message}</p>}
+          {message && <Callout tone="error" onClose={() => setMessage(null)}>{message}</Callout>}
           {tab === 'documents' && (
             <>
               {folderName !== null && (
@@ -314,39 +329,41 @@ export default function DriveDetailPage() {
                       <button type="button" className="deft-btn deft-btn-secondary" onClick={() => setQuery('')}>Clear search</button>
                     </div>
                   ) : (
-                    <DriveTable title={title} nodes={nodes} names={names} canEdit={canEdit} sort={sort} onSort={setSort} query={query} />
+                    <DriveTable
+                      title={title} nodes={nodes} names={names} canEdit={canEdit} sort={sort} onSort={setSort} query={query}
+                      onMove={canEdit ? setMoving : undefined} onDelete={canEdit ? setDeleting : undefined}
+                    />
                   )}
                 </>
               )}
             </>
           )}
           {tab === 'trash' && (
-            <section aria-label="Trash" className="flex flex-col gap-2">
-              <h2 className="text-[0.9375rem] font-semibold" style={{ color: 'var(--on-surface)' }}>Trash</h2>
-              {trash.error ? (
-                <p role="alert" className="text-[0.8125rem]" style={{ color: 'var(--on-surface-variant)' }}>Could not load the trash.</p>
-              ) : !trash.data ? (
-                <p className="text-[0.8125rem]" style={{ color: 'var(--outline)' }}>Loading...</p>
-              ) : trash.data.items.length === 0 ? (
-                <p className="text-[0.8125rem]" style={{ color: 'var(--outline)' }}>Deleted documents stay here for 30 days.</p>
-              ) : (
-                <ul className="flex flex-col">
-                  {trash.data.items.map((item) => (
-                    <li key={item.id} className="flex items-center gap-2 min-h-[40px] text-[0.875rem]" style={{ color: 'var(--on-surface)' }}>
-                      <span className="flex-1 truncate">{item.title || 'Untitled'}</span>
-                      <span className="text-[0.75rem]" style={{ color: 'var(--outline)' }}>{formatRelative(item.deleted_at)}</span>
-                      <button type="button" disabled={busy} onClick={() => { void restore(item.id); }} className="px-2 py-1 rounded-md text-[0.8125rem] disabled:opacity-50" style={{ color: 'var(--primary)' }}>
-                        Restore
-                      </button>
-                    </li>
-                  ))}
-                </ul>
-              )}
-            </section>
+            <DriveTrashList
+              items={trash.data?.items}
+              error={trash.error !== undefined}
+              busy={busy}
+              onRetry={() => { void trash.mutate(); }}
+              onRestore={(id) => { void restore(id); }}
+            />
           )}
-          {tab === 'members' && <DriveMembersPanel driveId={driveId} />}
+          {tab === 'members' && (
+            <DriveMembersPanel driveId={driveId} selfId={user?.id ?? null} ownDrive={listed?.is_mine === true} scope={sessionCacheScope} />
+          )}
         </div>
       </div>
+      {moving !== null && canEdit && (
+        <DocumentMoveDialog
+          documentId={moving}
+          scope={sessionCacheScope}
+          currentDriveId={driveId}
+          onMoved={() => { void refreshDrive(); }}
+          onClose={() => setMoving(null)}
+        />
+      )}
+      {deleting !== null && canEdit && (
+        <DeleteDocumentDialog busy={busy} onConfirm={() => { void remove(deleting); }} onClose={() => setDeleting(null)} />
+      )}
     </div>
   );
 }

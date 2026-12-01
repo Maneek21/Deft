@@ -1,10 +1,31 @@
 'use client';
 
-import { useState } from 'react';
+// The Drive page's Members tab (plan U9b, design 3.1). Mounted only for people
+// with full access, or an owner or admin on the admin path, so the members
+// request never fires for anyone else (rule C4).
+// - An add row: the shared PrincipalPicker with excludeSelf={false} (P7: an
+//   owner or admin may add themselves to a private drive, spec 5.2), a role
+//   and "Add", through the existing POST /api/drives/:id/members.
+// - Each row: avatar or #, the name ("(you)" for the caller), and a role
+//   MenuSelect whose last item is "Remove from drive". The owner's own row on
+//   their personal drive is plain "Owner", with no controls.
+// - After any change, success or not, everything is re-read: access may have
+//   changed under us (our own included), and stale content must not outlive it.
+
+import { useMemo, useState } from 'react';
 import useSWR from 'swr';
+import { Hash } from 'lucide-react';
 import { api } from '@/lib/api';
-import { changeMemberRole, driveMembersKey, fetchJson, removeMember, useRefreshDrive, type MemberRole } from '@/lib/drive-actions';
+import {
+  changeMemberRole, driveMembersKey, driveWrite, fetchJson, removeMember, useRefreshDrive, type MemberRole, type WriteOutcome,
+} from '@/lib/drive-actions';
+import { REMOVE_FROM_DRIVE, ROLE_LABEL } from '@/lib/document-copy';
 import { formatRelative } from '@/lib/time';
+import { Callout } from '@/components/controls/callout';
+import { MenuSelect } from '@/components/controls/menu-select';
+import { PersonAvatar } from '@/components/person-avatar';
+import { PrincipalPicker, type PrincipalCandidate } from '@/components/documents/principal-picker';
+import type { SessionScope } from '@/components/documents/document-keys';
 
 type Role = MemberRole;
 type Member = {
@@ -15,8 +36,7 @@ type AdminChange = {
 };
 type MembersResponse = { members: Member[]; admin_changes: AdminChange[]; admin_path: boolean };
 
-const ROLES: Role[] = ['full', 'edit', 'comment', 'view'];
-const ROLE_LABEL: Record<Role, string> = { full: 'Full access', edit: 'Can edit', comment: 'Can comment', view: 'Can view' };
+const ROLE_OPTIONS = (['full', 'edit', 'comment', 'view'] as const).map((value) => ({ value, label: ROLE_LABEL[value] }));
 
 /** Hidden names come back null: show a neutral label, never an id (rule C4). */
 const memberLabel = (m: Member) => m.name ?? (m.principal_type === 'space' ? 'A chat' : 'Someone');
@@ -29,15 +49,34 @@ function describeChange(change: AdminChange): string {
   return `An admin changed access for ${who}${role ? ` to ${role}` : ''}.`;
 }
 
-/** Members of a drive, for people with full access (or an admin opening the admin path). */
-export function DriveMembersPanel({ driveId }: { driveId: string }) {
+function HashTile() {
+  return (
+    <span aria-hidden="true" className="flex h-6 w-6 shrink-0 items-center justify-center rounded-[7px]"
+      style={{ background: 'var(--surface-container-high)', color: 'var(--on-surface-variant)' }}>
+      <Hash size={12} />
+    </span>
+  );
+}
+
+/** Members of a drive, for people with full access (or an owner or admin opening the admin path). */
+export function DriveMembersPanel({ driveId, selfId, ownDrive, scope }: {
+  driveId: string;
+  /** The signed-in person: their row says "(you)". */
+  selfId: string | null;
+  /** The drive is the caller's own personal drive (the drive list's is_mine): their row is "Owner", with no controls. */
+  ownDrive: boolean;
+  /** The signed-in session's cache scope, for the picker's people and chats. */
+  scope: SessionScope;
+}) {
   const { data, error, mutate } = useSWR<MembersResponse>(driveMembersKey(driveId), fetchJson);
   const refreshDrive = useRefreshDrive(driveId);
   const [pending, setPending] = useState(false);
   const [message, setMessage] = useState<string | null>(null);
+  const [picked, setPicked] = useState<PrincipalCandidate | null>(null);
+  const [newRole, setNewRole] = useState<Role>('edit');
 
-  const run = async (write: () => ReturnType<typeof removeMember>) => {
-    if (pending) return;
+  const run = async (write: () => Promise<WriteOutcome>) => {
+    if (pending) return false;
     setPending(true);
     setMessage(null);
     const outcome = await write();
@@ -45,61 +84,93 @@ export function DriveMembersPanel({ driveId }: { driveId: string }) {
     // Success or not, re-read: access may have changed under us (our own included).
     await Promise.allSettled([mutate(), refreshDrive()]);
     setPending(false);
+    return outcome.ok;
   };
+
+  const add = async () => {
+    if (!picked) return;
+    const body = { principal_type: picked.type, principal_id: picked.id, role: newRole };
+    const ok = await run(() => driveWrite(() => api.post(driveMembersKey(driveId), body), 'Could not add that member'));
+    if (ok) { setPicked(null); setNewRole('edit'); }
+  };
+
+  // Whoever already holds a row is never offered again.
+  const exclude = useMemo(() => new Set((data?.members ?? []).map((m) => `${m.principal_type}:${m.principal_id}`)), [data]);
+
+  const refusal = message && <Callout tone="error">{message}</Callout>;
 
   // The refusal (`message`) and a failed read (`error`) are kept apart, so both can show.
   if (!data) {
     return (
       <section aria-label="Members" className="flex flex-col gap-2">
-        {message && <p role="alert" className="text-[0.8125rem]" style={{ color: 'var(--error, #b3261e)' }}>{message}</p>}
+        {refusal}
         {error
-          ? <p role="alert" className="text-[0.8125rem]" style={{ color: 'var(--outline)' }}>Could not load the members.</p>
-          : <p className="text-[0.8125rem]" style={{ color: 'var(--outline)' }}>Loading members...</p>}
+          ? <p role="alert" className="text-[13px]" style={{ color: 'var(--on-surface-variant)' }}>Could not load the members.</p>
+          : <p className="text-[13px]" style={{ color: 'var(--outline)' }}>Loading members...</p>}
       </section>
     );
   }
   return (
-    <section aria-label="Members" className="flex flex-col gap-2">
+    <section aria-label="Members" className="flex flex-col gap-3">
       <h2 className="text-[0.9375rem] font-semibold" style={{ color: 'var(--on-surface)' }}>Members</h2>
-      {data.admin_path && (
-        <p className="text-[0.8125rem]" style={{ color: 'var(--on-surface-variant)' }}>
-          You are managing this drive as a workspace admin. You can change who has access, but you can&apos;t open it until you are a member.
-        </p>
+      {(data.admin_path || data.admin_changes.length > 0) && (
+        <Callout tone="info">
+          <div className="flex flex-col gap-1.5">
+            {data.admin_path && (
+              <p>You are managing this drive as a workspace admin. You can change who has access, but you can&apos;t open it until you are a member.</p>
+            )}
+            {data.admin_changes.length > 0 && (
+              <ul className="flex flex-col gap-1" style={{ color: 'var(--on-surface-variant)' }}>
+                {data.admin_changes.map((change) => (
+                  <li key={change.id}>{describeChange(change)} <span style={{ color: 'var(--outline)' }}>{formatRelative(change.created_at)}</span></li>
+                ))}
+              </ul>
+            )}
+          </div>
+        </Callout>
       )}
-      {data.admin_changes.length > 0 && (
-        <ul className="flex flex-col gap-1 text-[0.8125rem]" style={{ color: 'var(--on-surface-variant)' }}>
-          {data.admin_changes.map((change) => (
-            <li key={change.id}>{describeChange(change)} <span style={{ color: 'var(--outline)' }}>{formatRelative(change.created_at)}</span></li>
-          ))}
-        </ul>
-      )}
-      {message && <p role="alert" className="text-[0.8125rem]" style={{ color: 'var(--error, #b3261e)' }}>{message}</p>}
-      {error && <p role="alert" className="text-[0.8125rem]" style={{ color: 'var(--outline)' }}>Could not load the members. What you see may be out of date.</p>}
+      <form
+        className="flex flex-col gap-2 md:flex-row md:items-start"
+        onSubmit={(event) => { event.preventDefault(); void add(); }}
+      >
+        <div className="min-w-0 flex-1">
+          <PrincipalPicker scope={scope} selfId={selfId} excludeSelf={false} exclude={exclude} picked={picked} onPick={setPicked} />
+        </div>
+        <div className="flex items-center gap-2">
+          <MenuSelect ariaLabel="Role for the new member" value={newRole} options={ROLE_OPTIONS} onChange={setNewRole} disabled={pending} />
+          <button type="submit" disabled={pending || !picked} className="deft-btn deft-btn-primary">Add</button>
+        </div>
+      </form>
+      {refusal}
+      {error && <p role="alert" className="text-[13px]" style={{ color: 'var(--on-surface-variant)' }}>Could not load the members. What you see may be out of date.</p>}
       <ul className="flex flex-col">
-        {data.members.map((member) => (
-          <li key={member.id} className="flex items-center gap-2 py-1.5 text-[0.875rem]" style={{ color: 'var(--on-surface)' }}>
-            <span className="flex-1 truncate">{memberLabel(member)}{member.is_link ? ' (linked chat)' : ''}</span>
-            <select
-              aria-label={`Role for ${memberLabel(member)}`}
-              value={member.role}
-              disabled={pending}
-              onChange={(e) => { const role = e.target.value as Role; void run(() => changeMemberRole(api, driveId, member.id, role)); }}
-              className="rounded-md px-2 py-1 text-[0.8125rem] disabled:opacity-50"
-              style={{ background: 'var(--surface)', border: '1px solid var(--border)', color: 'var(--on-surface)' }}
-            >
-              {ROLES.map((r) => <option key={r} value={r}>{ROLE_LABEL[r]}</option>)}
-            </select>
-            <button
-              type="button"
-              disabled={pending}
-              onClick={() => { void run(() => removeMember(api, driveId, member.id)); }}
-              className="text-[0.8125rem] px-2 py-1 rounded-md disabled:opacity-50"
-              style={{ color: 'var(--outline)' }}
-            >
-              Remove
-            </button>
-          </li>
-        ))}
+        {data.members.map((member) => {
+          const label = memberLabel(member);
+          const isSelf = member.principal_type === 'user' && selfId !== null && member.principal_id === selfId;
+          const owner = ownDrive && isSelf;
+          return (
+            <li key={member.id} className="flex min-h-[44px] min-w-0 items-center gap-2.5 text-[13.5px]" style={{ color: 'var(--on-surface)' }}>
+              {member.principal_type === 'space' ? <HashTile /> : <PersonAvatar name={label} size={24} />}
+              <span title={label} className="min-w-0 flex-1 truncate">
+                {label}{isSelf ? ' (you)' : ''}{member.is_link ? ' (linked chat)' : ''}
+              </span>
+              {owner ? (
+                <span className="shrink-0 px-2 text-[12.5px]" style={{ color: 'var(--on-surface-variant)' }}>Owner</span>
+              ) : (
+                <MenuSelect
+                  ariaLabel={`Role for ${label}`}
+                  value={member.role}
+                  options={ROLE_OPTIONS}
+                  size="sm"
+                  variant="flat"
+                  disabled={pending}
+                  onChange={(role) => { void run(() => changeMemberRole(api, driveId, member.id, role)); }}
+                  trailing={{ label: REMOVE_FROM_DRIVE, danger: true, onSelect: () => { void run(() => removeMember(api, driveId, member.id)); } }}
+                />
+              )}
+            </li>
+          );
+        })}
       </ul>
     </section>
   );

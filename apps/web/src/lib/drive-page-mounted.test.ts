@@ -20,6 +20,12 @@ import { appHtml, appStyles } from '../../test/mounted/app-styles';
 //   Copy link by keyboard; the empty and no-access copy; one content width at
 //   1280 px; at 390 px with touch no sideways scroll, two-line rows and 44×44
 //   targets.
+// - U9b (design 3.1, review focus C4): the Members tab and its add row only
+//   for full access or the admin path (and no members request otherwise); an
+//   admin on the admin path adds themselves (P7) and the drive re-reads;
+//   self-removal and self-downgrade through the role MenuSelect; Restore,
+//   Move… and Delete each re-read the drive; the owner's row on My drive is
+//   plain "Owner".
 // The page harness: the navigable next/navigation stub (test/mounted/next-navigation.tsx,
 // route params through window.__deftTestParams) and U1's appStyles in appHtml({ theme: 'dark' }).
 const web = fileURLToPath(new URL('../..', import.meta.url));
@@ -74,7 +80,7 @@ createRoot(document.getElementById('root')).render(createElement(AuthProvider, n
   });
   const css = await appStyles([
     'src/app/(app)/drive', 'src/components/drive', 'src/components/documents', 'src/components/page-header.tsx',
-    'src/components/tab-strip.tsx', 'src/components/empty-state.tsx', 'src/components/person-avatar.tsx',
+    'src/components/tab-strip.tsx', 'src/components/empty-state.tsx', 'src/components/person-avatar.tsx', 'src/components/controls',
   ]);
   bundled = { js: result.outputFiles[0].text as string, css };
   return bundled;
@@ -90,8 +96,20 @@ type Mode = {
   membersDown: () => boolean;
   onPatch: () => { status: number; body: unknown };
   onDelete: () => { status: number; body: unknown };
-  /** The drive's tree (TREE when not given). */
+  /** The drive's tree (TREE when not given). Restore, delete and move change it as the server would. */
   tree?: { folders: unknown[]; documents: unknown[] };
+  /** The signed-in person's workspace role ('member' when not given). */
+  userRole?: 'owner' | 'admin' | 'member';
+  /** True while the drive answers 403 to the caller but its members answer the admin path. */
+  adminPath?: () => boolean;
+  /** The drive is the caller's own personal drive (My drive). */
+  personal?: boolean;
+  /** The drive's members (MEMBERS when not given). */
+  members?: () => unknown[];
+  /** More drives in the caller's list (move targets). */
+  extraDrives?: unknown[];
+  /** POST /api/drives/d1/members (201 when not given). */
+  onAdd?: (body: any) => { status: number; body: unknown };
 };
 
 type Options = {
@@ -139,6 +157,14 @@ async function open(browser: any, mode: Mode, options: Options = {}) {
     const url = new URL(request.url());
     if (url.pathname.startsWith('/api/')) requests.push(url.pathname);
   });
+  // The drive's documents and trash as the server holds them: restore, delete and move change them.
+  const source = mode.tree ?? TREE;
+  const store = {
+    folders: [...source.folders],
+    documents: [...source.documents] as Array<Record<string, unknown>>,
+    trash: [{ id: 'old1', title: 'Old draft', icon: null, deleted_at: '2026-11-25T00:00:00Z' }] as Array<Record<string, unknown>>,
+  };
+  const personal = mode.personal === true;
   await tab.route('**/*', (route: any) => {
     const request = route.request();
     const url = new URL(request.url());
@@ -146,26 +172,67 @@ async function open(browser: any, mode: Mode, options: Options = {}) {
     if (url.origin !== ORIGIN) return route.abort();
     if (url.pathname === '/drive/d1') return route.fulfill({ contentType: 'text/html', body: appHtml({ theme: 'dark', css }) });
     if (url.pathname === '/api/auth/me') {
-      return send(200, { user: { id: 'viewer', name: 'Viewer', email: 'viewer@example.test', timezone: 'UTC', role: 'member' }, org: { id: 'org', name: 'Org', slug: 'org' } });
+      return send(200, { user: { id: 'viewer', name: 'Viewer', email: 'viewer@example.test', timezone: 'UTC', role: mode.userRole ?? 'member' }, org: { id: 'org', name: 'Org', slug: 'org' } });
     }
     const method = request.method();
+    const adminPath = mode.adminPath?.() === true;
     if (url.pathname === '/api/members' && method === 'GET') return send(200, PEOPLE);
+    if (url.pathname === '/api/spaces' && method === 'GET') return send(200, []);
     if (url.pathname === '/api/drives' && method === 'GET') {
-      return send(200, { drives: [{ id: 'd1', name: 'Plans', icon: null, kind: 'private', system_key: null, role: mode.role(), default_role: null, frozen: false, pinned: false, admin_listed: false, is_member: true, is_mine: false, owner_name: null }] });
+      return send(200, { drives: [
+        {
+          id: 'd1', name: personal ? 'My drive' : 'Plans', icon: null, kind: personal ? 'personal' : 'private', system_key: null,
+          role: adminPath ? null : mode.role(), default_role: null, frozen: false, pinned: false, admin_listed: adminPath,
+          is_member: !adminPath, is_mine: personal, owner_name: personal ? 'Viewer' : null,
+        },
+        ...(mode.extraDrives ?? []),
+      ] });
+    }
+    if (url.pathname === '/api/drives/d1/members' && method === 'POST') {
+      const r = mode.onAdd ? mode.onAdd(request.postDataJSON()) : { status: 201, body: { member: {} } };
+      return send(r.status, r.body);
     }
     if (/^\/api\/drives\/d1\/members\/[^/]+$/.test(url.pathname)) {
       const r = method === 'PATCH' ? mode.onPatch() : mode.onDelete();
       return send(r.status, r.body);
     }
+    const restoreMatch = /^\/api\/documents\/([^/]+)\/restore$/.exec(url.pathname);
+    if (restoreMatch && method === 'POST') {
+      const item = store.trash.find((t) => t.id === restoreMatch[1]);
+      store.trash = store.trash.filter((t) => t.id !== restoreMatch[1]);
+      if (item) {
+        store.documents.push({
+          id: item.id, title: item.title, icon: null, folder_id: null, parent_document_id: null, position: 9,
+          updated_at: '2026-11-26T00:00:00Z', last_edited_at: null, last_edited_by: null,
+        });
+      }
+      return send(200, { success: true });
+    }
+    const moveMatch = /^\/api\/documents\/([^/]+)\/move$/.exec(url.pathname);
+    if (moveMatch && method === 'POST') {
+      store.documents = store.documents.filter((d) => d.id !== moveMatch[1]);
+      return send(200, { success: true });
+    }
+    const documentMatch = /^\/api\/documents\/([^/]+)$/.exec(url.pathname);
+    if (documentMatch && method === 'DELETE') {
+      const doc = store.documents.find((d) => d.id === documentMatch[1]);
+      store.documents = store.documents.filter((d) => d.id !== documentMatch[1]);
+      if (doc) store.trash.push({ id: doc.id, title: doc.title, icon: null, deleted_at: new Date().toISOString() });
+      return send(200, { success: true });
+    }
+    if (/^\/api\/drives\/d[2-9]\/tree$/.test(url.pathname) && method === 'GET') return send(200, { folders: [], documents: [] });
     if (url.pathname.startsWith('/api/drives/d1') && method === 'GET') {
       if (mode.gone()) return send(404, { error: 'Drive not found', code: 'NOT_FOUND' });
-      if (url.pathname === '/api/drives/d1') return send(200, { drive: { id: 'd1', name: 'Plans', icon: null, kind: 'private', role: mode.role() } });
-      if (url.pathname === '/api/drives/d1/tree') return send(200, mode.tree ?? TREE);
-      if (url.pathname === '/api/drives/d1/trash') return send(200, { items: [{ id: 'old1', title: 'Old draft', icon: null, deleted_at: '2026-11-25T00:00:00Z' }] });
       if (url.pathname === '/api/drives/d1/members') {
         if (mode.membersDown()) return send(500, { error: 'Failed to list the drive’s members', code: 'INTERNAL_ERROR' });
-        return send(200, { members: MEMBERS, admin_changes: [], admin_path: false });
+        return send(200, { members: mode.members ? mode.members() : MEMBERS, admin_changes: [], admin_path: adminPath });
       }
+      if (adminPath) return send(403, { error: 'You don’t have access to this drive', code: 'FORBIDDEN' });
+      if (url.pathname === '/api/drives/d1') {
+        return send(200, { drive: { id: 'd1', name: personal ? 'My drive' : 'Plans', icon: null, kind: personal ? 'personal' : 'private', role: mode.role() } });
+      }
+      if (url.pathname === '/api/drives/d1/tree') return send(200, { folders: store.folders, documents: store.documents });
+      if (url.pathname === '/api/drives/d1/trash') return send(200, { items: store.trash });
     }
     return route.abort();
   });
@@ -184,6 +251,11 @@ const still = (role: Role): Mode => ({
   role: () => role, gone: () => false, membersDown: () => false,
   onPatch: () => ({ status: 200, body: {} }), onDelete: () => ({ status: 200, body: {} }),
 });
+/** Picks an item from a role MenuSelect ("Role for {name}"): a role, or "Remove from drive". */
+const chooseRole = async (tab: any, picker: string, item: string) => {
+  await tab.getByRole('button', { name: picker, exact: true }).click();
+  await tab.getByRole(item === 'Remove from drive' ? 'menuitem' : 'menuitemradio', { name: item }).click();
+};
 const search = (tab: any) => tab.evaluate(() => window.location.search);
 const waitForSearch = (tab: any, value: string) => tab.waitForFunction((v: string) => window.location.search === v, value);
 const openTab = async (tab: any, name: 'Documents' | 'Trash' | 'Members') => tab.getByRole('tab', { name: new RegExp(`^${name}`) }).click();
@@ -191,7 +263,7 @@ const openTab = async (tab: any, name: 'Documents' | 'Trash' | 'Members') => tab
 const topLevel = (tab: any) => tab.evaluate(() => Array.from(document.querySelectorAll('[role="treegrid"] [data-row][aria-level="1"]'))
   .map((row) => row.querySelector('[title]')?.getAttribute('title')));
 
-test('Drive page: a refused role change or removal keeps the server message even when the re-read fails', async () => {
+test('Drive page (U9b e): a refused role change or removal keeps the server message even when the re-read fails, and no outdated role', async () => {
   const browser = await launch();
   try {
     let mutated = false;
@@ -202,20 +274,23 @@ test('Drive page: a refused role change or removal keeps the server message even
     });
     await openTab(tab, 'Members');
     await tab.getByRole('heading', { name: 'Members' }).waitFor();
-    await tab.getByLabel('Role for Pat').selectOption('view');
+    await chooseRole(tab, 'Role for Pat', 'Can view');
     await tab.getByText('You need full access to this drive').waitFor();
     await tab.getByText('Could not load the members').waitFor();
     assert.equal(await tab.getByText('You need full access to this drive').isVisible(), true, 'the refusal stays beside the load error');
-    await tab.getByRole('button', { name: 'Remove' }).first().click();
+    // Nothing optimistic: the refused role never shows.
+    assert.equal((await tab.getByRole('button', { name: 'Role for Pat', exact: true }).innerText()).trim(), 'Can edit');
+    await chooseRole(tab, 'Role for Pat', 'Remove from drive');
     await tab.getByText('The owner of a personal drive keeps full access to it').waitFor();
     await tab.getByText('Could not load the members').waitFor();
+    assert.equal(await tab.getByText('Pat', { exact: true }).count(), 1, 'the refused removal leaves the row');
     await tab.close();
   } finally {
     await browser.close();
   }
 });
 
-test('Drive page: after removing themselves the caller sees no access and no cached tree, trash or edit controls', async () => {
+test('Drive page (U9b c): after removing themselves the caller sees no access and no cached tree, trash or edit controls', async () => {
   const browser = await launch();
   try {
     let removed = false;
@@ -230,19 +305,22 @@ test('Drive page: after removing themselves the caller sees no access and no cac
     assert.equal(await tab.getByText('Old draft').count(), 1, 'trash before');
     await openTab(tab, 'Members');
     await tab.getByRole('heading', { name: 'Members' }).waitFor();
-    await tab.getByRole('button', { name: 'Remove' }).first().click();
+    await tab.getByText('Viewer (you)').waitFor();
+    await chooseRole(tab, 'Role for Viewer', 'Remove from drive');
     await tab.getByText('You don\'t have access to this drive').waitFor();
     assert.equal(await tab.getByText('Launch spec').count(), 0, 'the cached tree is gone');
     assert.equal(await tab.getByText('Old draft').count(), 0, 'the cached trash is gone');
     assert.equal(await tab.getByRole('button', { name: 'New document' }).count(), 0, 'the edit controls are gone');
     assert.equal(await tab.getByRole('heading', { name: 'Members' }).count(), 0, 'and the members panel');
+    assert.equal(await tab.getByRole('tab', { name: /^Trash/ }).count(), 0, 'and the Trash tab');
+    assert.equal(await tab.getByRole('button', { name: /^Actions for/ }).count(), 0, 'and every row menu');
     await tab.close();
   } finally {
     await browser.close();
   }
 });
 
-test('Drive page: after lowering themselves to view the caller keeps the tree and loses the edit controls, trash and members', async () => {
+test('Drive page (U9b d): after lowering themselves to view the caller keeps the tree and loses the edit controls, trash and members', async () => {
   const browser = await launch();
   try {
     let lowered = false;
@@ -251,8 +329,13 @@ test('Drive page: after lowering themselves to view the caller keeps the tree an
       onPatch: () => { lowered = true; return { status: 200, body: {} }; },
       onDelete: () => ({ status: 200, body: {} }),
     });
+    await openTab(tab, 'Trash');
+    await waitForSearch(tab, '?tab=trash');
+    await tab.getByText('Old draft').waitFor();
     await openTab(tab, 'Members');
-    await tab.getByLabel('Role for Viewer').selectOption('view');
+    await waitForSearch(tab, '?tab=members');
+    await tab.getByRole('heading', { name: 'Members' }).waitFor();
+    await chooseRole(tab, 'Role for Viewer', 'Can view');
     await tab.getByRole('heading', { name: 'Members' }).waitFor({ state: 'detached' });
     await tab.getByRole('link', { name: 'Launch spec' }).waitFor();
     assert.equal(await tab.getByText('Launch spec').count(), 1, 'a viewer still reads the tree');
@@ -261,6 +344,16 @@ test('Drive page: after lowering themselves to view the caller keeps the tree an
     assert.equal(await tab.getByRole('tab', { name: /^Trash/ }).count(), 0, 'no Trash tab');
     assert.equal(await tab.getByRole('tab', { name: /^Members/ }).count(), 0, 'no Members tab');
     await waitForSearch(tab, '');
+    // Back to the Trash tab that was open before: a viewer may not see it, so it falls back to Documents.
+    const landedOn = await tab.evaluate(() => new Promise<string>((resolve) => {
+      window.addEventListener('popstate', () => resolve(window.location.search), { once: true });
+      history.back();
+    }));
+    assert.equal(landedOn, '?tab=trash');
+    await waitForSearch(tab, '');
+    assert.equal(await tab.getByRole('tab', { name: /^Documents/ }).getAttribute('aria-selected'), 'true');
+    assert.equal(await tab.getByText('Old draft').count(), 0, 'no cached trash');
+    await tab.getByRole('link', { name: 'Launch spec' }).waitFor();
     await tab.close();
   } finally {
     await browser.close();
@@ -428,6 +521,165 @@ test('Drive page (h): at 390×844 with touch nothing scrolls sideways, rows show
     }));
     assert.ok(sizes.length >= 8);
     for (const size of sizes) assert.ok(size.width >= 44 && size.height >= 44, `${size.name} is ${size.width}×${size.height}`);
+    await tab.close();
+  } finally {
+    await browser.close();
+  }
+});
+
+/** The admin path: the drive refuses the caller (403), who is a workspace admin, and its members answer admin_path. */
+const ADMIN_NOTE = 'You are managing this drive as a workspace admin. You can change who has access, but you can\'t open it until you are a member.';
+
+test('Drive page (U9b a): only full access, or an admin on the admin path, sees the Members tab, its add row and the members request', async () => {
+  const browser = await launch();
+  try {
+    const full = await open(browser, still('full'));
+    await openTab(full.tab, 'Members');
+    await full.tab.getByRole('heading', { name: 'Members' }).waitFor();
+    await full.tab.getByRole('combobox', { name: 'Add people or chats' }).waitFor();
+    await full.tab.getByRole('button', { name: 'Role for the new member' }).waitFor();
+    assert.equal(await full.tab.getByRole('button', { name: 'Add', exact: true }).isDisabled(), true, 'nothing picked yet');
+    assert.equal(await full.tab.getByText(ADMIN_NOTE).count(), 0, 'no admin note for a member with full access');
+    assert.equal(await full.tab.locator('select').count(), 0, 'no native select');
+    await full.tab.close();
+
+    const editor = await open(browser, still('edit'));
+    await editor.tab.getByRole('tab', { name: /^Trash\s*1$/ }).waitFor();
+    await editor.tab.waitForTimeout(300);
+    assert.equal(await editor.tab.getByRole('tab', { name: /^Members/ }).count(), 0, 'no Members tab for can edit');
+    assert.equal(await editor.tab.getByRole('combobox', { name: 'Add people or chats' }).count(), 0, 'no add row');
+    assert.deepEqual(editor.requests.filter((p) => p === '/api/drives/d1/members'), [], 'and no members request');
+    await editor.tab.close();
+
+    const admin = await open(browser, { ...still('edit'), userRole: 'admin', adminPath: () => true, members: () => [MEMBERS[1]] }, {
+      ready: (t) => t.getByRole('heading', { name: 'Members' }).waitFor(),
+    });
+    await admin.tab.getByText(ADMIN_NOTE).waitFor();
+    await admin.tab.getByText('You can\'t open this drive\'s documents. As a workspace admin you can manage who has access.').waitFor();
+    assert.equal(await admin.tab.getByRole('tab').count(), 1, 'only the Members tab');
+    assert.equal(await admin.tab.getByRole('tab', { name: /^Members/ }).getAttribute('aria-selected'), 'true');
+    assert.equal(await admin.tab.getByRole('treegrid').count(), 0, 'no documents');
+    assert.deepEqual(admin.requests.filter((p) => p === '/api/drives/d1/trash'), [], 'no trash request');
+    await admin.tab.close();
+  } finally {
+    await browser.close();
+  }
+});
+
+test('Drive page (U9b b): an admin on the admin path adds themselves, and the drive re-reads to show its documents', async () => {
+  const browser = await launch();
+  try {
+    let added = false;
+    const { tab } = await open(browser, {
+      ...still('edit'), userRole: 'admin', adminPath: () => !added, members: () => [MEMBERS[1]],
+      onAdd: () => { added = true; return { status: 201, body: { member: {} } }; },
+    }, { ready: (t) => t.getByRole('heading', { name: 'Members' }).waitFor() });
+    await tab.getByText(ADMIN_NOTE).waitFor();
+    // The picker offers the admin's own name (excludeSelf={false}, P7).
+    await tab.getByRole('combobox', { name: 'Add people or chats' }).fill('View');
+    await tab.getByRole('option', { name: /Viewer/ }).click();
+    await chooseRole(tab, 'Role for the new member', 'Can edit');
+    const posted = tab.waitForRequest((r: any) => new URL(r.url()).pathname === '/api/drives/d1/members' && r.method() === 'POST');
+    await tab.getByRole('button', { name: 'Add', exact: true }).click();
+    assert.deepEqual((await posted).postDataJSON(), { principal_type: 'user', principal_id: 'viewer', role: 'edit' });
+    // The drive now answers can edit: Documents appears with the tree, and Members goes.
+    await tab.getByRole('link', { name: 'Launch spec' }).waitFor();
+    assert.equal(await tab.getByRole('tab', { name: /^Documents/ }).getAttribute('aria-selected'), 'true');
+    assert.equal(await tab.getByRole('tab', { name: /^Members/ }).count(), 0, 'can edit does not manage');
+    assert.equal(await tab.getByText(ADMIN_NOTE).count(), 0);
+    await tab.getByRole('tab', { name: /^Trash\s*1$/ }).waitFor();
+    await tab.close();
+  } finally {
+    await browser.close();
+  }
+});
+
+test('Drive page (U9b f): Restore posts, the document leaves Trash and shows in the tree', async () => {
+  const browser = await launch();
+  try {
+    const { tab } = await open(browser, still('edit'));
+    await openTab(tab, 'Trash');
+    await tab.getByText('Old draft').waitFor();
+    await tab.getByText('Deleted documents stay here for 30 days, then they\'re gone for good.').waitFor();
+    assert.match(await tab.locator('section[aria-label="Trash"] li').first().innerText(), /Deleted /);
+    const posted = tab.waitForRequest((r: any) => new URL(r.url()).pathname === '/api/documents/old1/restore' && r.method() === 'POST');
+    await tab.getByRole('button', { name: /^Restore/ }).click();
+    await posted;
+    await tab.getByText('Trash is empty.').waitFor();
+    assert.equal(await tab.getByText('Old draft').count(), 0, 'gone from Trash');
+    await tab.getByRole('tab', { name: /^Trash\s*0$/ }).waitFor();
+    await openTab(tab, 'Documents');
+    await tab.getByRole('link', { name: 'Old draft' }).waitFor();
+    await tab.close();
+  } finally {
+    await browser.close();
+  }
+});
+
+test('Drive page (U9b g): Move… from the row menu moves the document to another drive and it leaves this tree', async () => {
+  const browser = await launch();
+  try {
+    const archive = {
+      id: 'd2', name: 'Archive', icon: null, kind: 'open', system_key: null, role: 'edit', default_role: 'edit', frozen: false,
+      pinned: false, admin_listed: false, is_member: true, is_mine: false, owner_name: null,
+    };
+    const { tab } = await open(browser, { ...still('edit'), extraDrives: [archive] });
+    await tab.getByRole('button', { name: 'Actions for Budget' }).click();
+    await tab.getByRole('menuitem', { name: 'Move…' }).click();
+    const dialog = tab.getByRole('dialog', { name: 'Move document' });
+    await dialog.waitFor();
+    // The move dialog's own Drive picker (DocumentMoveDialog, outside this task) is still a native select.
+    await dialog.locator('select').first().selectOption('d2');
+    const posted = tab.waitForRequest((r: any) => new URL(r.url()).pathname === '/api/documents/doc2/move' && r.method() === 'POST');
+    await dialog.getByRole('button', { name: 'Move', exact: true }).click();
+    assert.equal((await posted).postDataJSON().drive_id, 'd2');
+    await dialog.waitFor({ state: 'detached' });
+    await tab.getByRole('link', { name: 'Budget' }).waitFor({ state: 'detached' });
+    await tab.getByRole('link', { name: 'Launch spec' }).waitFor();
+    await tab.close();
+  } finally {
+    await browser.close();
+  }
+});
+
+test('Drive page (U9b h): Delete from the row menu asks first, deletes, and Trash counts one more', async () => {
+  const browser = await launch();
+  try {
+    const { tab } = await open(browser, still('edit'));
+    await tab.getByRole('tab', { name: /^Trash\s*1$/ }).waitFor();
+    await tab.getByRole('button', { name: 'Actions for Agenda' }).click();
+    await tab.getByRole('menuitem', { name: 'Delete' }).click();
+    const dialog = tab.getByRole('dialog', { name: 'Delete this document?' });
+    await dialog.waitFor();
+    await dialog.getByText('It moves to the drive’s trash with its sub-pages. Someone with edit access can restore it from there for 30 days.').waitFor();
+    const deleted = tab.waitForRequest((r: any) => new URL(r.url()).pathname === '/api/documents/doc3' && r.method() === 'DELETE');
+    await dialog.getByRole('button', { name: 'Delete', exact: true }).click();
+    await deleted;
+    await tab.getByRole('link', { name: 'Agenda' }).waitFor({ state: 'detached' });
+    await tab.getByRole('tab', { name: /^Trash\s*2$/ }).waitFor();
+    assert.equal(await tab.getByRole('dialog').count(), 0, 'the dialog closed');
+    await tab.close();
+  } finally {
+    await browser.close();
+  }
+});
+
+test('Drive page (U9b i): on My drive the owner\'s own row says "Owner", with no role picker and no Remove from drive', async () => {
+  const browser = await launch();
+  try {
+    const { tab } = await open(browser, { ...still('full'), personal: true });
+    await openTab(tab, 'Members');
+    await tab.getByRole('heading', { name: 'Members' }).waitFor();
+    const own = tab.locator('section[aria-label="Members"] li', { hasText: 'Viewer (you)' });
+    await own.waitFor();
+    assert.match(await own.innerText(), /Owner/);
+    assert.equal(await own.getByRole('button').count(), 0, 'no controls on the owner row');
+    assert.equal(await tab.getByRole('button', { name: 'Role for Viewer', exact: true }).count(), 0, 'no role picker');
+    assert.equal(await tab.getByRole('button', { name: /^Remove/ }).count(), 0, 'no separate Remove button anywhere');
+    // Another member keeps the role picker, whose last item is Remove from drive.
+    await tab.getByRole('button', { name: 'Role for Pat', exact: true }).click();
+    await tab.getByRole('menuitem', { name: 'Remove from drive' }).waitFor();
+    await tab.keyboard.press('Escape');
     await tab.close();
   } finally {
     await browser.close();
