@@ -25,7 +25,7 @@ export function ChoiceList<T extends string>({ name, ariaLabel, value, options, 
           </span>
           <span className="min-w-0 flex-1">
             <span className="flex flex-wrap items-center gap-2 text-[13.5px] font-semibold text-[var(--on-surface)]">{option.label}
-              {option.badge && <span className="rounded-full bg-[color-mix(in_srgb,var(--primary)_12%,transparent)] px-2 py-0.5 text-[11px] font-medium text-[var(--primary)]">{option.badge}</span>}
+              {option.badge && <span className="rounded-full bg-[color-mix(in_srgb,var(--primary)_10%,var(--surface))] px-2 py-0.5 text-[11px] font-medium text-[var(--primary)]">{option.badge}</span>}
             </span>
             <span className="block text-[12.5px] text-[var(--on-surface-variant)]">{option.description}</span>
           </span>

@@ -1,0 +1,107 @@
+import assert from 'node:assert/strict';
+import test from 'node:test';
+import { readFileSync } from 'node:fs';
+import { fileURLToPath } from 'node:url';
+
+// DOCS-UI verify V21: WCAG AA contrast of the key token pairs in globals.css,
+// in both themes (`:root` is dark; `.light` overrides it). Normal text needs
+// 4.5:1. Each pair names where it shows. Pure: no browser.
+const read = (relative: string) => readFileSync(fileURLToPath(new URL(relative, import.meta.url)), 'utf8');
+const css = read('../app/globals.css');
+
+/** The custom properties declared in the first `selector {…}` block of globals.css. */
+function block(selector: string): Record<string, string> {
+  const start = css.indexOf(`\n${selector} {`);
+  assert.ok(start >= 0, `${selector} block`);
+  const body = css.slice(css.indexOf('{', start) + 1, css.indexOf('\n}', start));
+  const tokens: Record<string, string> = {};
+  for (const match of body.replace(/\/\*[\s\S]*?\*\//g, '').matchAll(/(--[\w-]+)\s*:\s*([^;]+);/g)) tokens[match[1]!] = match[2]!.trim();
+  return tokens;
+}
+
+const ROOT = block(':root');
+const THEMES = { dark: ROOT, light: { ...ROOT, ...block('.light') } } as const;
+type Theme = keyof typeof THEMES;
+type Rgba = [number, number, number, number];
+
+/** A token's colour in a theme, through var() aliases. */
+function color(theme: Theme, value: string): Rgba {
+  const v = value.trim();
+  const ref = /^var\((--[\w-]+)(?:\s*,\s*(.+))?\)$/.exec(v);
+  if (ref) {
+    const next = THEMES[theme][ref[1]!] ?? ref[2];
+    assert.ok(next, `${ref[1]} in ${theme}`);
+    return color(theme, next);
+  }
+  if (v.startsWith('--')) return color(theme, `var(${v})`);
+  const hex = /^#([0-9a-f]{3}|[0-9a-f]{6})$/i.exec(v);
+  if (hex) {
+    const h = hex[1]!.length === 3 ? [...hex[1]!].map((c) => c + c).join('') : hex[1]!;
+    return [parseInt(h.slice(0, 2), 16), parseInt(h.slice(2, 4), 16), parseInt(h.slice(4, 6), 16), 1];
+  }
+  const rgba = /^rgba?\(\s*([\d.]+)\s*,\s*([\d.]+)\s*,\s*([\d.]+)\s*(?:,\s*([\d.]+)\s*)?\)$/.exec(v);
+  if (rgba) return [Number(rgba[1]), Number(rgba[2]), Number(rgba[3]), rgba[4] === undefined ? 1 : Number(rgba[4])];
+  throw new Error(`unparsed colour ${v} (${theme})`);
+}
+
+/** `top` (with its alpha, or `share` of it as in color-mix) over an opaque `bottom`. */
+function over(top: Rgba, bottom: Rgba, share = top[3]): Rgba {
+  return [0, 1, 2].map((i) => top[i]! * share + bottom[i]! * (1 - share)).concat(1) as Rgba;
+}
+
+function luminance([r, g, b]: Rgba): number {
+  const lin = (c: number) => { const s = c / 255; return s <= 0.04045 ? s / 12.92 : ((s + 0.055) / 1.055) ** 2.4; };
+  return 0.2126 * lin(r) + 0.7152 * lin(g) + 0.0722 * lin(b);
+}
+
+function ratio(a: Rgba, b: Rgba): number {
+  const [hi, lo] = [luminance(a), luminance(b)].sort((x, y) => y - x) as [number, number];
+  return (hi + 0.05) / (lo + 0.05);
+}
+
+const WHITE: Rgba = [255, 255, 255, 1];
+const BLACK_08: Rgba = [0, 0, 0, 0.08];
+
+/** The pairs every theme must pass: [where, text, background]. */
+function pairs(t: Theme): Array<[string, Rgba, Rgba]> {
+  const c = (token: string) => color(t, `var(${token})`);
+  const chosen = over(c('--primary-container'), c('--surface-container-low'), 0.09);
+  return [
+    ['.deft-btn-primary text (Done, Accept all, Share, New document) and the jump pill', c('--on-primary-container'), c('--primary-container')],
+    ['--outline on --surface (timestamps)', c('--outline'), c('--surface')],
+    ['--outline on --surface-container-low (sidebar section labels, search placeholder)', c('--outline'), c('--surface-container-low')],
+    ['--outline on --surface-container (the "Who has access" eyebrow)', c('--outline'), c('--surface-container')],
+    ['--outline on --surface-container-high', c('--outline'), c('--surface-container-high')],
+    ['--primary on --bg-active over the sidebar (selected nav "Drive", "Chat")', c('--primary'), over(c('--bg-active'), c('--surface-container-low'))],
+    ['--primary on --accent-muted over --surface (chat tab, Catch up, @mention)', c('--primary'), over(c('--accent-muted'), c('--surface'))],
+    ['--accent on --accent-subtle over the sidebar (the agent "AI" badge)', c('--accent'), over(c('--accent-subtle'), c('--surface-container-low'))],
+    ['--status-green on the sidebar footer ("Online")', c('--status-green'), over(BLACK_08, c('--surface-container-low'))],
+    ['ChoiceList selected label (--on-surface on the chosen card)', c('--on-surface'), chosen],
+    ['ChoiceList description (--on-surface-variant on the chosen card)', c('--on-surface-variant'), chosen],
+    ['ChoiceList "Recommended" pill (--primary on 10% --primary over --surface)', c('--primary'), over(c('--primary'), c('--surface'), 0.10)],
+  ];
+}
+
+for (const theme of ['dark', 'light'] as const) {
+  test(`V21 (${theme}): the key token pairs reach 4.5:1`, () => {
+    const failures = pairs(theme)
+      .map(([where, fg, bg]) => ({ where, ratio: Math.round(ratio(fg, bg) * 100) / 100 }))
+      .filter((pair) => pair.ratio < 4.5);
+    assert.deepEqual(failures, [], `below 4.5:1 in ${theme}: ${JSON.stringify(failures)}`);
+  });
+}
+
+test('V21 (light): white on the primary fill and on the danger fill reaches 4.5:1 (avatars and count badges set white text)', () => {
+  assert.ok(ratio(WHITE, color('light', 'var(--primary-container)')) >= 4.5, 'white on --primary-container');
+  assert.ok(ratio(WHITE, color('light', 'var(--status-red)')) >= 4.5, 'white on --status-red');
+});
+
+test('V21: the components use the pairs measured here', () => {
+  assert.match(css, /\.deft-btn-primary \{ background: var\(--primary-container\); color: var\(--on-primary-container\);/);
+  assert.match(read('../components/jump-to-latest-pill.tsx'), /background: 'var\(--primary-container\)', color: 'var\(--on-primary-container\)'/);
+  const choice = read('../components/controls/choice-list.tsx');
+  assert.match(choice, /bg-\[color-mix\(in_srgb,var\(--primary\)_10%,var\(--surface\)\)\][^"]*text-\[var\(--primary\)\]/, 'the Recommended pill');
+  assert.match(choice, /color-mix\(in srgb, var\(--primary-container\) 9%, var\(--surface-container-low\)\)/, 'the chosen card');
+  assert.match(choice, /text-\[var\(--on-surface-variant\)\]/, 'the description');
+  assert.match(css, /\.eyebrow \{[^}]*color: var\(--outline\);/);
+});

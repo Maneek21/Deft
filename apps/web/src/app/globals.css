@@ -47,7 +47,8 @@
   --primary-fixed: #E5DEFF;
   --primary-fixed-dim: #C8BFFF;
   --on-primary: #2D0E94;
-  --on-primary-container: #FFFFFF;
+  /* DOCS-UI verify V21: white on #9080FA is 3.16:1; this ink is 5.64:1. */
+  --on-primary-container: #170D45;
 
   /* ── Secondary ─────────────────────────────────────────────── */
   --secondary: #C8C0F6;
@@ -109,7 +110,7 @@
   --accent-light: var(--accent-subtle);
   --accent-hover: #9D8FF7;
   --accent-muted: rgba(144, 128, 250, 0.15);
-  --accent-subtle: rgba(144, 128, 250, 0.15);
+  --accent-subtle: rgba(144, 128, 250, 0.12); /* V21: the accent text on it 4.39 -> 4.60:1 */
   --muted: var(--outline);
   --card-bg: var(--surface-container);
   --surface-alias: var(--surface-container-low);
@@ -169,10 +170,11 @@
   --on-surface: #1C1C1E;
   --on-surface-variant: #555560;
   --error: #B3261E;
-  --outline: #7E7E8A;
+  --outline: #686873; /* V21: was #7E7E8A (3.56-4.01:1) */
   --outline-variant: #D5D5DD;
-  --primary: #6A59E0;
-  --primary-container: #7C6BF0;
+  /* V21: was #6A59E0 and #7C6BF0 (selected nav 4.16:1, white on the fill 4.02:1). */
+  --primary: #5F4EDB;
+  --primary-container: #6250E0;
   --on-primary-container: #FFFFFF;
   --ghost-border: rgba(20,20,30,0.08);
   --border-strong: rgba(20,20,30,0.14);
@@ -186,8 +188,9 @@
   --bg-hover: rgba(20,20,30,0.045);
   --bg-active: rgba(124, 107, 240, 0.12);
   --hover-tint: var(--bg-hover);
+  --status-red: #D93036; /* V21: white on #E5484D is 3.91:1 */
   --status-amber: #B77900;
-  --status-green: #168356;
+  --status-green: #12704A; /* V21: was #168356 ("Online" 3.72:1) */
   --status-orange: #C45A08;
   --status-purple: #6B4EDB;
   --status-yellow: #A16207;
