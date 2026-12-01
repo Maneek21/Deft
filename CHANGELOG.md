@@ -10,6 +10,8 @@ env vars. Patch versions (`0.X.Y`) are non-breaking fixes only.
 
 ## [Unreleased]
 
+- Defty's `remember` stores only the asker's own memory (user or conversation scope); it no longer writes team-wide (org) memory for any role, guests included, and text inside Defty's workspace-context wrapper can no longer close or forge the wrapper.
+
 ## [0.3.0-preview.160] — 2026-11-30 (prerelease)
 
 Changes since `v0.3.0-preview.159`: #644 only.
