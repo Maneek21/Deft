@@ -7,8 +7,18 @@ export type FolderDto = { id: string; parent_folder_id: string | null; name: str
 export type DocumentDto = {
   id: string; title: string; icon: string | null; folder_id: string | null; parent_document_id: string | null;
   position: number; updated_at: string;
+  /** ISO UTC time of the last edit, as GET /api/documents/:id gives it. */
+  last_edited_at?: string | null;
+  /** The last editor's user id: name it only through /api/members (a hidden person is "Someone"). */
+  last_edited_by?: string | null;
 };
-export type DriveTreeNode = { type: 'folder' | 'document'; id: string; title: string; icon: string | null; children: DriveTreeNode[] };
+export type DriveTreeNode = {
+  type: 'folder' | 'document'; id: string; title: string; icon: string | null; children: DriveTreeNode[];
+  /** A document's own last edit; for a folder, the newest among everything under it. Null when there is none. */
+  lastEditedAt: string | null;
+  /** Who made that edit (a user id), or null. */
+  lastEditedBy: string | null;
+};
 
 export type DriveListItem = {
   id: string; name: string; icon: string | null; kind: 'open' | 'private' | 'personal'; system_key: string | null;
@@ -51,10 +61,19 @@ export function buildDriveTree(tree: { folders: FolderDto[]; documents: Document
   const folders = new Map<string, Sortable>();
   const documents = new Map<string, Sortable>();
   for (const f of tree.folders) {
-    folders.set(f.id, { node: { type: 'folder', id: f.id, title: f.name, icon: null, children: [] }, position: f.position, title: f.name, id: f.id });
+    folders.set(f.id, {
+      node: { type: 'folder', id: f.id, title: f.name, icon: null, children: [], lastEditedAt: null, lastEditedBy: null },
+      position: f.position, title: f.name, id: f.id,
+    });
   }
   for (const d of tree.documents) {
-    documents.set(d.id, { node: { type: 'document', id: d.id, title: d.title, icon: d.icon, children: [] }, position: d.position, title: d.title, id: d.id });
+    documents.set(d.id, {
+      node: {
+        type: 'document', id: d.id, title: d.title, icon: d.icon, children: [],
+        lastEditedAt: d.last_edited_at ?? null, lastEditedBy: d.last_edited_by ?? null,
+      },
+      position: d.position, title: d.title, id: d.id,
+    });
   }
   const childFolders = new Map<string | null, Sortable[]>();
   const childDocs = new Map<string | null, Sortable[]>();
@@ -73,8 +92,16 @@ export function buildDriveTree(tree: { folders: FolderDto[]; documents: Document
       add(childDocs, d.folder_id && folderIds.has(d.folder_id) ? `f:${d.folder_id}` : null, item);
     }
   }
-  const fill = (node: DriveTreeNode, seen: Set<string>): void => {
-    if (seen.has(node.id)) return;
+  type LastEdit = { at: string; time: number; by: string | null };
+  const newer = (a: LastEdit | null, b: LastEdit | null) => (b && (!a || b.time > a.time) ? b : a);
+  const ownEdit = (node: DriveTreeNode): LastEdit | null => {
+    const time = node.lastEditedAt ? Date.parse(node.lastEditedAt) : NaN;
+    return node.lastEditedAt && !Number.isNaN(time) ? { at: node.lastEditedAt, time, by: node.lastEditedBy } : null;
+  };
+  // Fills a node's children and answers the newest edit in its subtree (its own included, for a document). A folder
+  // takes that newest edit of its descendants, with its editor; on a tie the first in display order wins.
+  const fill = (node: DriveTreeNode, seen: Set<string>): LastEdit | null => {
+    if (seen.has(node.id)) return null;
     seen.add(node.id);
     if (node.type === 'folder') {
       node.children = [
@@ -84,7 +111,14 @@ export function buildDriveTree(tree: { folders: FolderDto[]; documents: Document
     } else {
       node.children = (childDocs.get(`d:${node.id}`) ?? []).sort(byPositionThenTitle).map((s) => s.node);
     }
-    for (const child of node.children) fill(child, seen);
+    let newest: LastEdit | null = null;
+    for (const child of node.children) newest = newer(newest, fill(child, seen));
+    if (node.type === 'folder') {
+      node.lastEditedAt = newest?.at ?? null;
+      node.lastEditedBy = newest?.by ?? null;
+      return newest;
+    }
+    return newer(ownEdit(node), newest);
   };
   const roots = [
     ...(childFolders.get(null) ?? []).sort(byPositionThenTitle),

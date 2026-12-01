@@ -52,7 +52,15 @@ export type SpaceDocuments = {
   linked_drive: { id: string; name: string; role: DocRole } | null;
   /** True when the chat has no link at all and the viewer holds full on some drive. */
   can_link: boolean;
-  shared: Array<{ id: string; title: string; home: { drive_name: string | null; folder_name: string | null }; role: DocRole }>;
+  shared: Array<{
+    id: string; title: string; home: { drive_name: string | null; folder_name: string | null }; role: DocRole;
+    /** When the document was shared into this chat: the share's `created_at`, ISO UTC. Never who shared it. */
+    shared_at: string;
+    /** The document's last edit, ISO UTC, or null (as GET /api/documents/:id). */
+    last_edited_at: string | null;
+    /** The last editor's user id, or null: the web names it only through /api/members. */
+    last_edited_by: string | null;
+  }>;
   /** The cursor of the next page of `shared`, or null on the last page. */
   next_cursor: string | null;
 };
@@ -146,7 +154,20 @@ export async function canPostDocuments(reader: Selector, userId: string, orgId: 
  * share's id breaks a tie), after `cursor` when given, at most `limit`, each
  * with the viewer's role and its home's names where they can view its
  * drive. Each row carries its share's position (`share_at`, `share_id`) for
- * the next cursor. Exported for its planning test.
+ * the next cursor, and its times for the tab (ISO UTC, to the millisecond, as
+ * GET /api/documents/:id serializes them): `shared_at` and the document's
+ * last edit. Exported for its planning test.
+ *
+ * `shared_at` is share metadata this list newly exposes (rule C4), and a
+ * row's reader may see it: a row is listed only to a seat-holder of the chat
+ * who can open that document (visibleDocumentCondition), and the share it
+ * times is a grant to their own chat. It says nothing about who shared it
+ * (no `shared_by` is selected), about any other principal's access, or about
+ * documents they can't open. It is the same order of fact as the list's own
+ * sort order (newest share first), which already shows the order of shares;
+ * and a share into a chat is usually made from the posting prompt, whose
+ * message, with its time, every seat-holder (guests included) already sees.
+ * The last edit is the pair viewerDocumentColumns gives the same viewer.
  */
 export function spaceSharedDocumentsQuery(userId: string, orgId: string, spaceId: string, cursor: SharedCursor | null = null,
   limit = SHARED_PAGE_SIZE + 1): SQL {
@@ -155,7 +176,10 @@ export function spaceSharedDocumentsQuery(userId: string, orgId: string, spaceId
       CASE WHEN shared_drive_seen.visible THEN shared_drive.name END AS drive_name,
       CASE WHEN shared_drive_seen.visible THEN shared_folder.name END AS folder_name,
       ${viewerRoleSql(userId, orgId)} AS role,
-      to_char(shared_into.created_at, 'YYYY-MM-DD"T"HH24:MI:SS.US') AS share_at, shared_into.id AS share_id
+      to_char(shared_into.created_at, 'YYYY-MM-DD"T"HH24:MI:SS.US') AS share_at, shared_into.id AS share_id,
+      to_char(shared_into.created_at, 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"') AS shared_at,
+      to_char(${documents.last_edited_at}, 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"') AS last_edited_at,
+      ${documents.last_edited_by} AS last_edited_by
     FROM document_shares shared_into
     JOIN ${documents} ON ${documents.id} = shared_into.document_id AND ${documents.org_id} = shared_into.org_id
     JOIN drives shared_drive ON shared_drive.id = ${documents.drive_id} AND shared_drive.org_id = ${documents.org_id}
@@ -197,13 +221,17 @@ export async function spaceDocuments(reader: Reader, userId: string, orgId: stri
   const canLink = !link && (await fullDriveQuery(userId, orgId, reader)).length > 0;
   const rows = (await reader.execute(spaceSharedDocumentsQuery(userId, orgId, spaceId, cursor))).rows as Array<{
     id: string; title: string; drive_name: string | null; folder_name: string | null; role: DocRole; share_at: string; share_id: string;
+    shared_at: string; last_edited_at: string | null; last_edited_by: string | null;
   }>;
   const page = rows.slice(0, SHARED_PAGE_SIZE);
   const last = page[page.length - 1];
   return {
     linked_drive: link && linkRole ? { id: link.id, name: link.name, role: linkRole } : null,
     can_link: canLink,
-    shared: page.map((row) => ({ id: row.id, title: row.title, home: { drive_name: row.drive_name, folder_name: row.folder_name }, role: row.role })),
+    shared: page.map((row) => ({
+      id: row.id, title: row.title, home: { drive_name: row.drive_name, folder_name: row.folder_name }, role: row.role,
+      shared_at: row.shared_at, last_edited_at: row.last_edited_at, last_edited_by: row.last_edited_by,
+    })),
     next_cursor: rows.length > SHARED_PAGE_SIZE && last ? `${last.share_at}|${last.share_id}` : null,
   };
 }

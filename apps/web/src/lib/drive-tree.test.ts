@@ -67,3 +67,49 @@ test('buildDriveTree puts an orphan at the root instead of dropping it', () => {
   const tree = buildDriveTree({ folders: [], documents: [doc('d1', 'Lost', 0, { parent: 'hidden' }), doc('d2', 'Lost too', 1, { folder: 'gone' })] });
   assert.deepEqual(tree.map((n) => n.id), ['d1', 'd2']);
 });
+
+const edited = (d: DocumentDto, at: string | null, by: string | null): DocumentDto => ({ ...d, last_edited_at: at, last_edited_by: by });
+
+test('buildDriveTree: each document node carries its own last edit', () => {
+  const tree = buildDriveTree({
+    folders: [],
+    documents: [
+      edited(doc('d1', 'Edited', 0), '2026-11-30T09:15:00.123Z', 'u-sam'),
+      edited(doc('d2', 'Sub-page', 0, { parent: 'd1' }), '2026-11-30T10:00:00.000Z', 'u-ana'),
+    ],
+  });
+  assert.equal(tree[0]!.lastEditedAt, '2026-11-30T09:15:00.123Z');
+  assert.equal(tree[0]!.lastEditedBy, 'u-sam', 'a document keeps its own edit, not its sub-page’s');
+  assert.equal(tree[0]!.children[0]!.lastEditedAt, '2026-11-30T10:00:00.000Z');
+  assert.equal(tree[0]!.children[0]!.lastEditedBy, 'u-ana');
+});
+
+test('buildDriveTree: a folder takes the newest last edit among its descendants, with that editor', () => {
+  const tree = buildDriveTree({
+    folders: [folder('f1', 'Outer', 0), folder('f2', 'Inner', 0, 'f1'), folder('f3', 'Empty', 1)],
+    documents: [
+      edited(doc('d1', 'Direct', 0, { folder: 'f1' }), '2026-11-28T08:00:00.000Z', 'u-old'),
+      edited(doc('d2', 'Deep', 0, { folder: 'f2' }), '2026-11-29T08:00:00.000Z', 'u-deep'),
+      edited(doc('d3', 'Sub-page', 0, { parent: 'd1' }), '2026-11-30T08:00:00.000Z', 'u-newest'),
+      edited(doc('d4', 'Never edited', 1, { folder: 'f1' }), null, null),
+      edited(doc('d5', 'Outside', 0), '2026-12-01T08:00:00.000Z', 'u-outside'),
+    ],
+  });
+  const outer = tree.find((n) => n.id === 'f1')!;
+  assert.equal(outer.lastEditedAt, '2026-11-30T08:00:00.000Z', 'a sub-page of a document in the folder counts');
+  assert.equal(outer.lastEditedBy, 'u-newest');
+  const inner = outer.children.find((n) => n.id === 'f2')!;
+  assert.equal(inner.lastEditedAt, '2026-11-29T08:00:00.000Z');
+  assert.equal(inner.lastEditedBy, 'u-deep');
+  const empty = tree.find((n) => n.id === 'f3')!;
+  assert.equal(empty.lastEditedAt, null, 'a folder with nothing edited in it has no last edit');
+  assert.equal(empty.lastEditedBy, null);
+});
+
+test('buildDriveTree: a document without the last-edit fields gets nulls, and so does its folder', () => {
+  const tree = buildDriveTree({ folders: [folder('f1', 'Folder', 0)], documents: [doc('d1', 'Old answer', 0, { folder: 'f1' })] });
+  assert.equal(tree[0]!.lastEditedAt, null);
+  assert.equal(tree[0]!.lastEditedBy, null);
+  assert.equal(tree[0]!.children[0]!.lastEditedAt, null);
+  assert.equal(tree[0]!.children[0]!.lastEditedBy, null);
+});

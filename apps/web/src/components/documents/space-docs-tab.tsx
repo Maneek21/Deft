@@ -22,7 +22,15 @@ import { driveTreeKey, drivesKey, fetchScoped, spaceDocumentsPages, type Session
 export type SpaceDocumentsPage = {
   linked_drive: { id: string; name: string; role: DocRole } | null;
   can_link: boolean;
-  shared: Array<{ id: string; title: string; home: { drive_name: string | null; folder_name: string | null }; role: DocRole }>;
+  shared: Array<{
+    id: string; title: string; home: { drive_name: string | null; folder_name: string | null }; role: DocRole;
+    /** When the document was shared into this chat (ISO UTC). */
+    shared_at: string;
+    /** ISO UTC time of the last edit, or null. */
+    last_edited_at: string | null;
+    /** The last editor's user id, or null: name it only through /api/members. */
+    last_edited_by: string | null;
+  }>;
   next_cursor: string | null;
 };
 

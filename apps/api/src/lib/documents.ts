@@ -807,13 +807,17 @@ export async function viewerDocumentInTx(tx: Tx, userId: string, orgId: string, 
 /**
  * GET /api/drives/:id/tree's documents: those of the drive the caller can
  * see, by position, then title. The caller has checked they can view the
- * drive, so its folders and pages are theirs to see. Exported for its
- * planning test (`.toSQL()`).
+ * drive, so its folders and pages are theirs to see. Each carries its last
+ * edit (`last_edited_at`, `last_edited_by`), the same columns
+ * viewerDocumentColumns gives this viewer for the same documents (GET
+ * /api/documents/:id, recent, favourites): the editor is an id the web names
+ * only through /api/members. Exported for its planning test (`.toSQL()`).
  */
 export function driveTreeDocumentsQuery(userId: string, orgId: string, driveId: string, reader: Reader = db) {
   return reader.select({
     id: documents.id, title: documents.title, icon: documents.icon, folder_id: documents.folder_id,
     parent_document_id: documents.parent_document_id, position: documents.position, updated_at: documents.updated_at,
+    last_edited_at: documents.last_edited_at, last_edited_by: documents.last_edited_by,
   }).from(documents)
     .where(and(eq(documents.drive_id, driveId), visibleDocumentCondition(userId, orgId)))
     .orderBy(asc(documents.position), asc(documents.title), asc(documents.id));
