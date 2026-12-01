@@ -576,7 +576,9 @@ export function DocumentPage({ documentId, reviewId = null }: {
   } : null;
 
   return (
-    <div className="flex min-h-0 min-w-0 flex-1 flex-col">
+    // Polish2 P6: h-full, since the app layout's content box is a block (flex-1 alone gave the page its content's height,
+    // so the side panel ended mid-height); the document scrolls in <main>.
+    <div className="flex h-full min-h-0 min-w-0 flex-1 flex-col">
       <DocumentHeader
         title={document.title}
         breadcrumb={document.breadcrumb}

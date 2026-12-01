@@ -428,7 +428,10 @@ test('mounted: History lists the versions (side panel on a desktop, bottom sheet
   const browser = await launch();
   try {
     for (const width of [1280, 390]) {
-      const { tab, errors, restores } = await open(browser, width);
+      // The versions differ from the document now (polish2 P6: a version the same as now has nothing to restore).
+      const { tab, errors, restores } = await open(browser, width, {
+        versionContent: { type: 'doc', content: [{ type: 'paragraph', attrs: { id: 'b2' }, content: [{ type: 'text', text: 'Ship the old checkout.' }] }] },
+      });
       await tab.getByRole('button', { name: 'History' }).click();
       const panel = width < 768 ? tab.getByRole('dialog') : tab.getByRole('complementary', { name: 'Document panel' });
       await panel.getByText('Sent to client, v2').waitFor();
@@ -1122,6 +1125,64 @@ test('U13 (b): View opens "Changes" (selected): "No changes since this version."
       await panel.getByText('Ship the old checkout.').waitFor();
       await panel.getByText('Removed', { exact: true }).waitFor();
       assert.equal(await panel.getByText('No changes since this version.').count(), 0);
+      assert.deepEqual(errors, []);
+      await tab.close();
+    }
+  } finally {
+    await browser.close();
+  }
+});
+
+// DOCS-UI polish2 P6 (visual review, ui-V10-1280-dark.png, ui-V10-390-light.png): Restore isn't offered on a version
+// the same as the current text (the open comparison says so; a closed one is checked when Restore is pressed); the
+// desktop panel fills the height; the phone sheet is titled "History", not "Document panel".
+test('polish2 P6: no Restore on a version the same as now; the panel fills the height; the phone sheet reads "History"', async () => {
+  const browser = await launch();
+  try {
+    {
+      // The layout gives the page a definite height (app layout: a block of flex-1 height); the harness stands in for it.
+      const { tab, errors } = await open(browser, 1280);
+      await tab.addStyleTag({ content: '#root { height: 100vh; }' });
+      const panel = await openHistory(tab);
+      await panel.getByRole('tab', { name: 'History' }).waitFor();
+      const box = (await panel.boundingBox())!;
+      assert.ok(box.y + box.height >= 800 - 1, `the panel reaches the bottom (${JSON.stringify(box)})`);
+      // The versions all match the document (the harness's default): the open one offers no Restore.
+      await panel.getByRole('button', { name: 'View Sent to client, v2' }).click();
+      await panel.getByText('No changes since this version.').waitFor();
+      const same = panel.getByRole('button', { name: 'Same as current: Sent to client, v2' });
+      await same.waitFor();
+      assert.equal(await same.isDisabled(), true);
+      assert.equal(await panel.getByRole('button', { name: 'Restore Sent to client, v2' }).count(), 0);
+      // A closed version: pressing Restore checks first, and says it is the same, with nothing to confirm.
+      const others = panel.getByRole('button', { name: /^Restore / });
+      assert.equal(await others.count(), 1);
+      await others.click();
+      const confirm = panel.locator('[data-restore-confirm]');
+      await confirm.getByText('Same as current', { exact: true }).waitFor();
+      assert.equal(await confirm.getByRole('button', { name: 'Restore', exact: true }).count(), 0);
+      assert.deepEqual(errors, []);
+      await tab.close();
+    }
+    {
+      // A version that differs still asks to restore it.
+      const { tab, errors } = await open(browser, 1280, {
+        versionContent: { type: 'doc', content: [{ type: 'paragraph', attrs: { id: 'b2' }, content: [{ type: 'text', text: 'Ship the old checkout.' }] }] },
+      });
+      const panel = await openHistory(tab);
+      await panel.getByRole('button', { name: 'Restore Sent to client, v2' }).click();
+      const confirm = panel.locator('[data-restore-confirm]');
+      await confirm.getByRole('button', { name: 'Restore', exact: true }).waitFor();
+      await confirm.getByText('Restore this version? The current text is saved as a version first.').waitFor();
+      assert.deepEqual(errors, []);
+      await tab.close();
+    }
+    {
+      const { tab, errors } = await open(browser, 390, { height: 844, touch: true });
+      await tab.getByRole('button', { name: 'History' }).click();
+      const sheet = tab.getByRole('dialog', { name: 'History' });
+      await sheet.waitFor();
+      assert.equal(await tab.getByRole('dialog', { name: 'Document panel' }).count(), 0);
       assert.deepEqual(errors, []);
       await tab.close();
     }

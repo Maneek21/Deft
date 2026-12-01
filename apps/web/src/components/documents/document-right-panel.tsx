@@ -33,12 +33,16 @@ export function useIsPhone(): boolean {
 // The `changes` tab reads "History" (DOCS-UI U13, design 3.6, ruling R2); its value stays `changes` for links and tests.
 const TAB_LABEL: Record<PanelTab, string> = { comments: 'Comments', changes: 'History', mentions: 'Mentions' };
 
+const panelTabs = (canSeeHistory: boolean): PanelTab[] => (canSeeHistory ? ['comments', 'changes', 'mentions'] : ['comments', 'mentions']);
+/** The tab shown: the one asked for when the viewer may see it, else Comments. */
+const shownTab = (tab: PanelTab, canSeeHistory: boolean): PanelTab => (panelTabs(canSeeHistory).includes(tab) ? tab : 'comments');
+
 function PanelBody({ tab, onTab, canSeeHistory, documentId, scope, names, onClose, liveContent }: {
   tab: PanelTab; onTab: (tab: PanelTab) => void; canSeeHistory: boolean; documentId: string; scope: SessionScope;
   names: ReadonlyMap<string, string>; onClose: () => void; liveContent?: LiveContent | null;
 }) {
-  const tabs: PanelTab[] = canSeeHistory ? ['comments', 'changes', 'mentions'] : ['comments', 'mentions'];
-  const shown = tabs.includes(tab) ? tab : 'comments';
+  const tabs = panelTabs(canSeeHistory);
+  const shown = shownTab(tab, canSeeHistory);
   return (
     <div className="flex min-h-0 min-w-0 flex-1 flex-col">
       <div className="flex min-w-0 items-end gap-1 px-2" style={{ borderBottom: '1px solid var(--outline-variant)' }}>
@@ -94,7 +98,8 @@ export function DocumentRightPanel(props: {
   const phone = useIsPhone();
   if (phone) {
     return (
-      <AppBottomSheet open onClose={props.onClose} title="Document panel">
+      // Polish2 P6: the sheet is titled by its tab ("History"), not the generic "Document panel".
+      <AppBottomSheet open onClose={props.onClose} title={TAB_LABEL[shownTab(props.tab, props.canSeeHistory)]}>
         <div className="flex max-h-[56vh] min-h-[40vh] min-w-0 flex-col">
           <PanelBody {...props} />
         </div>

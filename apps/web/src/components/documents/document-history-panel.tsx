@@ -25,7 +25,7 @@
 // Who made a version shows only when the viewer may see that person (the
 // members list follows the people rule); otherwise nothing is said.
 
-import { useId, useRef, useState, useSyncExternalStore, type FormEvent, type KeyboardEvent } from 'react';
+import { useCallback, useEffect, useId, useRef, useState, useSyncExternalStore, type FormEvent, type KeyboardEvent } from 'react';
 import useSWR, { useSWRConfig } from 'swr';
 import useSWRInfinite from 'swr/infinite';
 import { History } from 'lucide-react';
@@ -98,19 +98,35 @@ const NOTHING = () => null;
  * (every local, remote, agent or restored change); without it (read-only), GET ?content=1, read again on the read-only
  * interval, on focus, and after a Restore. The version side is read once.
  */
-function VersionChanges({ scope, documentId, versionId, liveContent }: {
-  scope: SessionScope; documentId: string; versionId: string; liveContent: LiveContent | null;
-}) {
+function useComparison(scope: SessionScope, documentId: string, versionId: string, liveContent: LiveContent | null) {
   const version = useVersion(scope, documentId, versionId);
   const live = useSyncExternalStore(liveContent?.subscribe ?? NO_LIVE, liveContent?.read ?? NOTHING, NOTHING);
   const stored = useSWR<{ document: { content_json?: JSONContent | null } }>(liveContent ? null : documentContentKey(scope, documentId), fetchScopedJson,
     { refreshInterval: READ_ONLY_RETRY_MS, revalidateOnFocus: true });
   const current = liveContent ? live : stored.data ? (stored.data.document.content_json ?? null) : undefined;
-  if (version.error || (!liveContent && stored.error && !stored.data)) {
+  if (version.error || (!liveContent && stored.error && !stored.data)) return { state: 'error' as const, rows: null };
+  if (!version.data || current === undefined || (liveContent && current === null)) return { state: 'loading' as const, rows: null };
+  return { state: 'ready' as const, rows: compareVersions(version.data.version.content_json ?? null, current ?? null) };
+}
+
+/**
+ * Polish2 P6: tells the panel whether the version is the same as the document now (or null while unknown), for as long
+ * as the comparison is on screen.
+ */
+function useReportSame(versionId: string, same: boolean | null, onSame?: (versionId: string, same: boolean | null) => void) {
+  useEffect(() => {
+    onSame?.(versionId, same);
+  }, [versionId, same, onSame]);
+  useEffect(() => () => onSame?.(versionId, null), [versionId, onSame]);
+}
+
+type Comparison = ReturnType<typeof useComparison>;
+
+function VersionChanges({ comparison: { state, rows } }: { comparison: Comparison }) {
+  if (state === 'error') {
     return <p role="alert" className="text-[12px]" style={{ color: 'var(--on-surface-variant)' }}>Could not open this version.</p>;
   }
-  if (!version.data || current === undefined || (liveContent && current === null)) return <SkeletonRows rows={2} />;
-  const rows = compareVersions(version.data.version.content_json ?? null, current ?? null);
+  if (!rows) return <SkeletonRows rows={2} />;
   if (rows.length === 0) return <p className="text-[12px]" style={{ color: 'var(--on-surface-variant)' }}>No changes since this version.</p>;
   return (
     <div className="max-h-[40vh] min-w-0 overflow-y-auto">
@@ -137,10 +153,14 @@ export function nextTabIndex(key: string, index: number, count: number): number 
  * An open version: "Changes" (the default) and "Full text", as segmented tabs, full width. Fix round 1: the tabs
  * pattern by keyboard: one tab stop (the selected tab, roving tabIndex), arrows and Home/End select and focus.
  */
-function VersionView({ scope, documentId, versionId, liveContent }: {
+function VersionView({ scope, documentId, versionId, liveContent, onSame }: {
   scope: SessionScope; documentId: string; versionId: string; liveContent: LiveContent | null;
+  onSame?: (versionId: string, same: boolean | null) => void;
 }) {
   const [mode, setMode] = useState<ViewMode>('changes');
+  // The comparison runs while the version is open, on either tab, so the panel knows whether it is the same as now.
+  const comparison = useComparison(scope, documentId, versionId, liveContent);
+  useReportSame(versionId, comparison.rows ? comparison.rows.length === 0 : null, onSame);
   const ids = useId();
   const tabs = useRef<Array<HTMLButtonElement | null>>([]);
   const onKeyDown = (event: KeyboardEvent<HTMLButtonElement>, index: number) => {
@@ -178,9 +198,41 @@ function VersionView({ scope, documentId, versionId, liveContent }: {
       </div>
       <div role="tabpanel" id={`${ids}-view`} aria-labelledby={`${ids}-${mode}-tab`} className="min-w-0">
         {mode === 'changes'
-          ? <VersionChanges scope={scope} documentId={documentId} versionId={versionId} liveContent={liveContent} />
+          ? <VersionChanges comparison={comparison} />
           : <VersionPreview scope={scope} documentId={documentId} versionId={versionId} />}
       </div>
+    </div>
+  );
+}
+
+/**
+ * Restore's confirmation (polish2 P6). It compares the version with the document now first: the same text has nothing
+ * to restore, so it says "Same as current" with only Cancel. While the comparison loads, or if it fails, it asks as
+ * before.
+ */
+function RestoreConfirm({ scope, documentId, versionId, liveContent, busy, onRestore, onCancel }: {
+  scope: SessionScope; documentId: string; versionId: string; liveContent: LiveContent | null; busy: boolean;
+  onRestore: () => void; onCancel: () => void;
+}) {
+  const { rows } = useComparison(scope, documentId, versionId, liveContent);
+  const same = rows !== null && rows.length === 0;
+  return (
+    <div data-restore-confirm="" className="ml-6 min-w-0">
+      <Callout tone={same ? 'info' : 'warn'}>
+        <div className="flex min-w-0 flex-col gap-2">
+          <span>{same ? 'Same as current' : 'Restore this version? The current text is saved as a version first.'}</span>
+          <div className="flex flex-wrap gap-2">
+            {!same && (
+              <button type="button" disabled={busy} onClick={onRestore} className="deft-btn deft-btn-sm deft-btn-primary">
+                {busy ? 'Restoring…' : 'Restore'}
+              </button>
+            )}
+            <button type="button" disabled={busy} onClick={onCancel} className="deft-btn deft-btn-sm deft-btn-ghost">
+              Cancel
+            </button>
+          </div>
+        </div>
+      </Callout>
     </div>
   );
 }
@@ -203,6 +255,14 @@ export function DocumentHistoryPanel({ documentId, scope, names, liveContent = n
   const [busy, setBusy] = useState(false);
   const [note, setNote] = useState<{ tone: 'error' | 'done'; text: string } | null>(null);
   const [name, setName] = useState('');
+  // Polish2 P6: the open version's comparison says whether it is the same as the document now.
+  const [openSame, setOpenSame] = useState<{ id: string; same: boolean } | null>(null);
+  const onSame = useCallback((versionId: string, same: boolean | null) => {
+    setOpenSame((current) => {
+      if (same === null) return current?.id === versionId ? null : current;
+      return current?.id === versionId && current.same === same ? current : { id: versionId, same };
+    });
+  }, []);
   const base = `/api/documents/${encodeURIComponent(documentId)}/versions`;
 
   const restore = async (version: VersionSummary) => {
@@ -276,6 +336,7 @@ export function DocumentHistoryPanel({ documentId, scope, names, liveContent = n
           {versions.map((version) => {
             const label = versionDisplayLabel(version, names);
             const open = viewing === version.id;
+            const sameAsNow = open && openSame?.id === version.id && openSame.same;
             return (
               <li key={version.id} className="flex min-w-0 flex-col gap-1.5 rounded-lg px-2 py-2" style={{ background: open ? 'var(--surface-container)' : 'transparent' }}>
                 <div className="flex min-w-0 items-start gap-2">
@@ -292,29 +353,24 @@ export function DocumentHistoryPanel({ documentId, scope, names, liveContent = n
                     className="deft-btn deft-btn-sm deft-btn-ghost px-2 text-[12px]" style={{ color: 'var(--primary)' }}>
                     {open ? 'Hide' : 'View'}
                   </button>
-                  <button type="button" disabled={busy} onClick={() => { setNote(null); setConfirming(version.id); }} aria-label={`Restore ${label}`}
-                    className="deft-btn deft-btn-sm deft-btn-ghost px-2 text-[12px]" style={{ color: 'var(--primary)' }}>
-                    Restore
-                  </button>
+                  {sameAsNow ? (
+                    // Polish2 P6: nothing to restore; the open comparison says "No changes since this version."
+                    <button type="button" disabled aria-label={`Same as current: ${label}`}
+                      className="deft-btn deft-btn-sm deft-btn-ghost px-2 text-[12px]" style={{ color: 'var(--on-surface-variant)' }}>
+                      Same as current
+                    </button>
+                  ) : (
+                    <button type="button" disabled={busy} onClick={() => { setNote(null); setConfirming(version.id); }} aria-label={`Restore ${label}`}
+                      className="deft-btn deft-btn-sm deft-btn-ghost px-2 text-[12px]" style={{ color: 'var(--primary)' }}>
+                      Restore
+                    </button>
+                  )}
                 </div>
-                {confirming === version.id && (
-                  <div className="ml-6 min-w-0">
-                    <Callout tone="warn">
-                      <div className="flex min-w-0 flex-col gap-2">
-                        <span>Restore this version? The current text is saved as a version first.</span>
-                        <div className="flex flex-wrap gap-2">
-                          <button type="button" disabled={busy} onClick={() => { void restore(version); }} className="deft-btn deft-btn-sm deft-btn-primary">
-                            {busy ? 'Restoring…' : 'Restore'}
-                          </button>
-                          <button type="button" disabled={busy} onClick={() => setConfirming(null)} className="deft-btn deft-btn-sm deft-btn-ghost">
-                            Cancel
-                          </button>
-                        </div>
-                      </div>
-                    </Callout>
-                  </div>
+                {confirming === version.id && !sameAsNow && (
+                  <RestoreConfirm scope={scope} documentId={documentId} versionId={version.id} liveContent={liveContent} busy={busy}
+                    onRestore={() => { void restore(version); }} onCancel={() => setConfirming(null)} />
                 )}
-                {open && <div className="min-w-0 pl-6"><VersionView key={version.id} scope={scope} documentId={documentId} versionId={version.id} liveContent={liveContent} /></div>}
+                {open && <div className="min-w-0 pl-6"><VersionView key={version.id} scope={scope} documentId={documentId} versionId={version.id} liveContent={liveContent} onSame={onSame} /></div>}
               </li>
             );
           })}
