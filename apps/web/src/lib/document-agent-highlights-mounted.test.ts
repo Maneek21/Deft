@@ -243,6 +243,9 @@ test('mounted: the live editor draws the agent-edit highlight, names Defty for a
     // U5: the label is 12 px on its own tinted background, in both themes.
     for (const theme of ['dark', 'light']) {
       await tab.evaluate((name: string) => { document.documentElement.className = name; }, theme);
+      // CI fix: every element eases colour changes (globals.css `*`: 150 ms; the block's tint 0.6 s), so the colours
+      // are read once the theme switch has finished, never midway between the two themes.
+      await tab.waitForTimeout(800);
       const look = await label.evaluate((el: Element) => {
         const style = getComputedStyle(el);
         return { fontSize: style.fontSize, background: style.backgroundColor, icon: el.querySelector('svg') !== null };
@@ -252,7 +255,6 @@ test('mounted: the live editor draws the agent-edit highlight, names Defty for a
       assert.ok(look.icon, `${theme}: the pen icon`);
       // Fix round 1: the label's and the block's colours are this theme's --agent-edit-* tokens (through the
       // stylesheet's .deft-agent-edit class for the block, which the old inline style didn't need).
-      await tab.waitForTimeout(800);
       const expected = await tab.evaluate(() => {
         const probe = document.createElement('div');
         probe.style.cssText = 'background-color: var(--agent-edit-label-bg); box-shadow: -3px 0 0 var(--agent-edit-bar)';
