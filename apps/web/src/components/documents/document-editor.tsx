@@ -40,7 +40,7 @@ function ToolButton({ label, active, onClick, children }: { label: string; activ
       aria-pressed={active}
       onMouseDown={(event) => event.preventDefault()}
       onClick={onClick}
-      className="flex h-9 w-9 flex-shrink-0 items-center justify-center rounded-md md:h-8 md:w-8"
+      className="deft-control flex h-9 w-9 flex-shrink-0 items-center justify-center rounded-md md:h-8 md:w-8"
       style={{ background: active ? 'var(--surface-container-high, var(--surface-container))' : 'transparent', color: active ? 'var(--on-surface)' : 'var(--on-surface-variant)' }}
     >
       {children}
@@ -72,7 +72,7 @@ function DocumentToolbar({ editor }: { editor: Editor }) {
         type="button"
         aria-expanded={open}
         onClick={() => setOpen((value) => !value)}
-        className="flex h-9 items-center gap-1.5 rounded-md px-2 text-[13px] md:hidden"
+        className="deft-control flex h-9 items-center gap-1.5 rounded-md px-2 text-[13px] md:hidden"
         style={{ color: 'var(--on-surface-variant)' }}
       >
         <Type size={15} /> Format

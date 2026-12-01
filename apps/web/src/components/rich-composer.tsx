@@ -888,7 +888,7 @@ export function RichComposer({
             type="button"
             onClick={() => setFormatSheetOpen(true)}
             aria-label="Open composer actions"
-            className="md:hidden flex items-center justify-center w-9 h-9 flex-shrink-0 rounded-full transition-colors active:scale-95 self-center"
+            className="deft-control md:hidden flex items-center justify-center w-9 h-9 flex-shrink-0 rounded-full transition-colors active:scale-95 self-center"
             style={{
               color: 'var(--on-surface-variant)',
               background: 'var(--surface-container-high)',
@@ -914,7 +914,7 @@ export function RichComposer({
             onClick={hasContent ? handleSend : onClipRecord}
             disabled={sending || disabled || (!hasContent && !onClipRecord)}
             aria-label={hasContent ? 'Send message' : 'Record voice memo'}
-            className="md:hidden flex items-center justify-center w-9 h-9 flex-shrink-0 rounded-full text-white disabled:opacity-40 transition-transform active:scale-95 self-center"
+            className="deft-control md:hidden flex items-center justify-center w-9 h-9 flex-shrink-0 rounded-full text-white disabled:opacity-40 transition-transform active:scale-95 self-center"
             style={{
               background: hasContent ? 'var(--primary-container)' : 'var(--surface-container-high)',
               color: hasContent ? 'white' : 'var(--on-surface-variant)',

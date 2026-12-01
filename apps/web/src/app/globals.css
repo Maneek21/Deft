@@ -389,9 +389,16 @@ input:focus, textarea:focus {
 .deft-control-md { min-height: 36px; min-width: 36px; }
 /* Accessibility floor must win over utilities and desktop size modifiers. */
 @media (pointer: coarse), (max-width: 720px) {
-  .deft-btn, .deft-control, .deft-icon-button {
+  .deft-btn, .deft-control, .deft-icon-button, .deft-pill {
     min-height: 44px !important;
     min-width: 44px !important;
+  }
+  /* A row's main link (DOCS-UI verify V20): on touch the whole row (position: relative) is its target. The row's
+     other buttons sit above it (position: relative; z-index: 1). On a fine pointer only the link's text is. */
+  .deft-row-link::after {
+    content: '';
+    position: absolute;
+    inset: 0;
   }
 }
 

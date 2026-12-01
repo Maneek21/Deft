@@ -208,7 +208,8 @@ function TitleField({ title, editable, onSave }: { title: string; editable: bool
       maxLength={500}
       onBlur={(event) => commit(event.target.value)}
       onKeyDown={(event: KeyboardEvent<HTMLInputElement>) => { if (event.key === 'Enter') event.currentTarget.blur(); }}
-      className={className}
+      // The shared touch floor (DOCS-UI verify V20): 44 px tall on touch and below 720 px.
+      className={`deft-control ${className}`}
       style={{ color: 'var(--on-surface)' }}
     />
   );

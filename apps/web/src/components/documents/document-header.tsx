@@ -53,6 +53,12 @@ function statusWord(status: CollabStatus | null): string | null {
   }
 }
 
+/**
+ * A breadcrumb link (DOCS-UI verify V20): its text on the header's line, and on touch a 44 px tall target
+ * through the shared floor (`deft-control`), centred on that line. The text truncates inside it.
+ */
+const CRUMB_LINK = 'deft-control inline-flex max-w-full items-center align-middle hover:underline';
+
 function Crumbs({ items, title }: { items: BreadcrumbItem[]; title: string }) {
   // The last crumb is the document itself.
   const path = items.length > 0 && items[items.length - 1]!.type === 'document' ? items.slice(0, -1) : items;
@@ -63,9 +69,9 @@ function Crumbs({ items, title }: { items: BreadcrumbItem[]; title: string }) {
           {/* At phone width only the nearest ancestor shows. */}
           <span className={`${index < path.length - 1 ? 'hidden md:inline' : 'inline'} min-w-0 max-w-[40%] truncate md:max-w-[200px]`}>
             {item.type === 'drive' ? (
-              <Link href={`/drive/${item.id}`} className="hover:underline">{item.title || 'Drive'}</Link>
+              <Link href={`/drive/${item.id}`} className={CRUMB_LINK}><span className="truncate">{item.title || 'Drive'}</span></Link>
             ) : item.type === 'document' ? (
-              <Link href={`/d/${item.id}`} className="hover:underline">{item.title.trim() || 'Untitled'}</Link>
+              <Link href={`/d/${item.id}`} className={CRUMB_LINK}><span className="truncate">{item.title.trim() || 'Untitled'}</span></Link>
             ) : (
               <span>{item.title}</span>
             )}

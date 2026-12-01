@@ -160,7 +160,7 @@ export function DriveTable({ title, nodes, names, canEdit, sort, onSort, query, 
               tabIndex={row.key === focusKey ? 0 : -1}
               onFocus={() => setActive(row.key)}
               onKeyDown={(event) => onRowKey(event, row)}
-              className={`grid min-h-[44px] ${COLUMNS} items-center gap-x-2 rounded-lg px-1 hover:bg-[var(--bg-hover)]`}
+              className={`relative grid min-h-[44px] ${COLUMNS} items-center gap-x-2 rounded-lg px-1 hover:bg-[var(--bg-hover)]`}
             >
               <div role="gridcell" className="flex min-w-0 items-center gap-1.5" style={{ paddingLeft: Math.min(depth, MAX_INDENT_DEPTH) * INDENT }}>
                 {expandable ? (
@@ -170,7 +170,7 @@ export function DriveTable({ title, nodes, names, canEdit, sort, onSort, query, 
                     aria-expanded={open}
                     aria-label={`${open ? 'Collapse' : 'Expand'} ${label(node)}`}
                     onClick={() => setOpen(node.id, !open)}
-                    className="deft-control deft-control-sm inline-flex shrink-0 items-center justify-center rounded-md"
+                    className="deft-control deft-control-sm relative z-[1] inline-flex shrink-0 items-center justify-center rounded-md"
                     style={{ color: 'var(--on-surface-variant)' }}
                   >
                     <ChevronRight size={14} aria-hidden="true" className={open ? 'rotate-90 transition-transform' : 'transition-transform'} />
@@ -184,7 +184,7 @@ export function DriveTable({ title, nodes, names, canEdit, sort, onSort, query, 
                 <div className="min-w-0 flex-1 py-1">
                   <div className="flex min-w-0 items-baseline gap-2">
                     {node.type === 'document' ? (
-                      <Link href={`/d/${node.id}`} data-open={node.id} tabIndex={-1} title={label(node)} className="truncate text-[13.5px]" style={{ color: 'var(--on-surface)' }}>
+                      <Link href={`/d/${node.id}`} data-open={node.id} tabIndex={-1} title={label(node)} className="deft-row-link truncate text-[13.5px]" style={{ color: 'var(--on-surface)' }}>
                         {label(node)}
                       </Link>
                     ) : (
@@ -218,7 +218,7 @@ export function DriveTable({ title, nodes, names, canEdit, sort, onSort, query, 
                       event.preventDefault();
                       event.currentTarget.closest<HTMLElement>('[data-row]')?.focus();
                     }}
-                    className="deft-icon-button"
+                    className="deft-icon-button relative z-[1]"
                     aria-label={`Actions for ${label(node)}`}
                     aria-haspopup="menu"
                     aria-expanded={menu?.id === node.id}

@@ -27,11 +27,11 @@ export function CalendarHeader({
     <div className="flex flex-col gap-3 px-1 pb-4 md:flex-row md:items-center md:justify-between">
       {/* Left: navigation */}
       <div className="flex w-full min-w-0 items-center gap-2 md:w-auto">
-        <button onClick={onPrev} aria-label="Previous calendar period" title="Previous calendar period" className="flex h-9 w-9 flex-shrink-0 items-center justify-center rounded-full transition-colors hover:opacity-80"
+        <button onClick={onPrev} aria-label="Previous calendar period" title="Previous calendar period" className="deft-control flex h-9 w-9 flex-shrink-0 items-center justify-center rounded-full transition-colors hover:opacity-80"
           style={{ color: 'var(--text-secondary)', background: 'var(--surface-container-low)' }}>
           <ChevronLeft size={16} />
         </button>
-        <button onClick={onNext} aria-label="Next calendar period" title="Next calendar period" className="flex h-9 w-9 flex-shrink-0 items-center justify-center rounded-full transition-colors hover:opacity-80"
+        <button onClick={onNext} aria-label="Next calendar period" title="Next calendar period" className="deft-control flex h-9 w-9 flex-shrink-0 items-center justify-center rounded-full transition-colors hover:opacity-80"
           style={{ color: 'var(--text-secondary)', background: 'var(--surface-container-low)' }}>
           <ChevronRight size={16} />
         </button>
@@ -39,7 +39,7 @@ export function CalendarHeader({
           {title}
         </h1>
         <button onClick={onToday}
-          className="h-9 flex-shrink-0 rounded-full px-3 text-[12px] font-semibold transition-colors hover:opacity-80 md:h-8"
+          className="deft-control h-9 flex-shrink-0 rounded-full px-3 text-[12px] font-semibold transition-colors hover:opacity-80 md:h-8"
           style={{ background: 'var(--accent)', color: 'white' }}>
           Today
         </button>
@@ -50,7 +50,7 @@ export function CalendarHeader({
         {/* New event button */}
         {onNewEvent && (
           <button onClick={onNewEvent}
-            className="flex h-9 flex-shrink-0 items-center gap-1.5 rounded-full px-3 text-[12px] font-semibold transition-colors hover:opacity-80 md:h-8"
+            className="deft-control flex h-9 flex-shrink-0 items-center gap-1.5 rounded-full px-3 text-[12px] font-semibold transition-colors hover:opacity-80 md:h-8"
             style={{ background: 'var(--accent)', color: 'white' }}>
             <Plus size={13} />
             <span className="hidden sm:inline">New event</span>
@@ -67,7 +67,7 @@ export function CalendarHeader({
         <div className="flex flex-shrink-0 items-center gap-1">
           {VIEW_LABELS.map(({ value, label }) => (
             <button key={value} onClick={() => onViewChange(value)}
-              className="h-9 rounded-full px-4 text-[12px] font-semibold transition-colors hover:opacity-80 md:h-8 md:px-3.5"
+              className="deft-control h-9 rounded-full px-4 text-[12px] font-semibold transition-colors hover:opacity-80 md:h-8 md:px-3.5"
               style={{
                 background: view === value ? 'var(--accent)' : 'var(--surface-container-low)',
                 color: view === value ? 'white' : 'var(--text-secondary)',

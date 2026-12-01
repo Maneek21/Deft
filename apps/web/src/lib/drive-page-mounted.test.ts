@@ -631,6 +631,61 @@ test('Drive page (h): at 390×844 with touch nothing scrolls sideways, rows show
     }));
     assert.ok(sizes.length >= 8);
     for (const size of sizes) assert.ok(size.width >= 44 && size.height >= 44, `${size.name} is ${size.width}×${size.height}`);
+
+    // DOCS-UI verify V20: a document's title link takes a tap anywhere in its row's height, not only on its
+    // 20 px line of text; the row's expand and actions buttons still take their own taps.
+    const hits = await tab.evaluate(() => Array.from(document.querySelectorAll<HTMLElement>('[role="treegrid"] [data-row]'))
+      .filter((row) => row.querySelector('a[data-open]'))
+      .map((row) => {
+        const link = row.querySelector<HTMLAnchorElement>('a[data-open]')!;
+        const rowBox = row.getBoundingClientRect();
+        const linkBox = link.getBoundingClientRect();
+        const x = linkBox.x + Math.min(10, linkBox.width / 2);
+        // (No helper functions here: the bundler would name them with a helper the page doesn't have.)
+        const [top, middle, bottom] = [rowBox.top + 1, rowBox.top + rowBox.height / 2, rowBox.bottom - 1]
+          .map((y) => document.elementFromPoint(x, y)?.closest('a[data-open]') === link);
+        const actions = row.querySelector<HTMLElement>('button[aria-haspopup="menu"]')!.getBoundingClientRect();
+        const expand = row.querySelector<HTMLElement>('button[aria-expanded]')?.getBoundingClientRect();
+        return {
+          name: link.textContent,
+          rowHeight: rowBox.height,
+          top, middle, bottom,
+          actionsOwnTap: document.elementFromPoint(actions.x + actions.width / 2, actions.y + actions.height / 2)?.closest('button[aria-haspopup="menu"]') != null,
+          expandOwnTap: expand ? document.elementFromPoint(expand.x + expand.width / 2, expand.y + expand.height / 2)?.closest('button[aria-expanded]') != null : true,
+        };
+      }));
+    assert.ok(hits.length >= 2, 'document rows measured');
+    for (const hit of hits) {
+      assert.ok(hit.rowHeight >= 44, `${hit.name}: row ${hit.rowHeight} px`);
+      assert.ok(hit.top && hit.middle && hit.bottom, `${hit.name}: the link takes a tap across the row's height (${JSON.stringify(hit)})`);
+      assert.ok(hit.actionsOwnTap && hit.expandOwnTap, `${hit.name}: the row's buttons keep their taps (${JSON.stringify(hit)})`);
+    }
+    await tab.close();
+
+    // The empty drive's "New document" (the shared EmptyState action) is 44 px tall on touch.
+    const empty = await open(browser, { ...still('edit'), tree: { folders: [], documents: [] } }, {
+      width: 390, height: 844, touch: true, ready: (t) => t.getByText('This drive is empty').waitFor(),
+    });
+    const action = (await empty.tab.locator('button', { hasText: /^New document$/ }).boundingBox())!;
+    assert.ok(action.width >= 44 && action.height >= 44, `the empty drive's New document is ${action.width}×${action.height}`);
+    await empty.tab.close();
+  } finally {
+    await browser.close();
+  }
+});
+
+test('Drive page (DOCS-UI verify V20): at 1280 px a document row takes clicks only on its title, as before', async () => {
+  const browser = await launch();
+  try {
+    const { tab } = await open(browser, still('full'));
+    const row = tab.locator('[data-row]', { has: tab.getByRole('link', { name: 'Launch spec' }) });
+    const off = await row.evaluate((el: HTMLElement) => {
+      const box = el.getBoundingClientRect();
+      // The Last edited cell is not part of the link on a desktop pointer.
+      const cell = el.querySelector<HTMLElement>('[data-col="last-edited"]')!.getBoundingClientRect();
+      return document.elementFromPoint(cell.x + cell.width / 2, box.y + box.height / 2)?.closest('a[data-open]') ?? null;
+    });
+    assert.equal(off, null);
     await tab.close();
   } finally {
     await browser.close();

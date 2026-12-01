@@ -1246,6 +1246,75 @@ test('U13 (f): at 390×844 with touch, presence shows 2 avatars and "+n", and Hi
   }
 });
 
+test('DOCS-UI verify V20: at 390×844 with touch the breadcrumb link, the title field, Format and every formatting button are at least 44 px', async () => {
+  const browser = await launch();
+  try {
+    const { doc } = serverDoc('A spec to format on a phone');
+    const { tab, errors } = await open(browser, 390, {
+      height: 844, touch: true,
+      document: { live: true, content_json: undefined },
+      collab: { mode: 'sync', doc },
+      ready: 'A spec to format on a phone',
+    });
+    const nav = tab.getByRole('navigation', { name: 'Breadcrumb' });
+    const crumb = nav.getByRole('link', { name: 'Engineering', exact: true });
+    const crumbBox = (await crumb.boundingBox())!;
+    assert.ok(crumbBox.width >= 44 - 0.5 && crumbBox.height >= 44 - 0.5, `the breadcrumb link is ${crumbBox.width}×${crumbBox.height}`);
+    // The visual line stays: the link's text and the current page's name share one centre line.
+    const centres = await nav.evaluate((el: HTMLElement) => {
+      const link = el.querySelector('a')!;
+      const range = document.createRange();
+      range.selectNodeContents(link);
+      const text = range.getBoundingClientRect();
+      const current = el.querySelector('[aria-current="page"]')!.getBoundingClientRect();
+      return { link: text.y + text.height / 2, current: current.y + current.height / 2 };
+    });
+    assert.ok(Math.abs(centres.link - centres.current) <= 1, `one line (${JSON.stringify(centres)})`);
+
+    const title = (await tab.getByRole('textbox', { name: 'Document title' }).boundingBox())!;
+    assert.ok(title.height >= 44 - 0.5, `the title field is ${title.width}×${title.height}`);
+
+    const format = tab.getByRole('button', { name: 'Format', exact: true });
+    const formatBox = (await format.boundingBox())!;
+    assert.ok(formatBox.width >= 44 - 0.5 && formatBox.height >= 44 - 0.5, `Format is ${formatBox.width}×${formatBox.height}`);
+    await format.tap();
+    const names = ['Bold', 'Italic', 'Underline', 'Strikethrough', 'Code', 'Highlight', 'Heading', 'Subheading',
+      'Bullet list', 'Numbered list', 'Checkbox list', 'Quote', 'Divider', 'Table', 'Image'];
+    for (const name of names) {
+      const box = (await tab.getByRole('toolbar', { name: 'Formatting' }).getByRole('button', { name, exact: true }).boundingBox())!;
+      assert.ok(box.width >= 44 - 0.5 && box.height >= 44 - 0.5, `${name} is ${box.width}×${box.height}`);
+      assert.ok(box.x >= 0 && box.x + box.width <= 390.5, `${name}: inside the viewport`);
+    }
+    const overflow = await tab.evaluate(() => document.documentElement.scrollWidth - window.innerWidth);
+    assert.ok(overflow <= 0, `nothing past the viewport (overflow ${overflow}px)`);
+    assert.deepEqual(errors, []);
+    await tab.close();
+  } finally {
+    await browser.close();
+  }
+});
+
+test('DOCS-UI verify V20: at 1280 px the breadcrumb, the title field and the formatting buttons keep their desktop sizes', async () => {
+  const browser = await launch();
+  try {
+    const { doc } = serverDoc('A spec on a desktop');
+    const { tab, errors } = await open(browser, 1280, {
+      document: { live: true, content_json: undefined },
+      collab: { mode: 'sync', doc },
+      ready: 'A spec on a desktop',
+    });
+    const crumb = (await tab.getByRole('navigation', { name: 'Breadcrumb' }).getByRole('link', { name: 'Engineering', exact: true }).boundingBox())!;
+    assert.ok(crumb.height < 30, `the breadcrumb link keeps its line height (${crumb.height})`);
+    const bold = (await tab.getByRole('toolbar', { name: 'Formatting' }).getByRole('button', { name: 'Bold', exact: true }).boundingBox())!;
+    assert.equal(Math.round(bold.height), 32, 'a formatting button stays 32 px');
+    assert.equal(Math.round(bold.width), 32);
+    assert.deepEqual(errors, []);
+    await tab.close();
+  } finally {
+    await browser.close();
+  }
+});
+
 // --- DOCS-UI U13 fix round 1: the comparison follows the document while it is open; its tabs work by keyboard ---
 
 /** The server's copy with block ids (paragraphs), as the live editor and the stored versions carry them. */
