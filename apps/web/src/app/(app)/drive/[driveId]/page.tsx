@@ -84,7 +84,8 @@ function Tabs({ tabs, current, onSelect }: { tabs: Array<{ id: DriveTab; count?:
             role="tab"
             id={`drive-tab-${id}`}
             aria-selected={selected}
-            aria-controls={`drive-panel-${id}`}
+            // Only the selected tab's panel exists, so only it names one (final review M4).
+            aria-controls={selected ? `drive-panel-${id}` : undefined}
             tabIndex={selected ? 0 : -1}
             onKeyDown={onKey}
             onClick={() => { if (!selected) onSelect(id); }}
@@ -269,7 +270,13 @@ export default function DriveDetailPage() {
             <h1 title={title} className="truncate text-[1.5rem] font-semibold leading-tight" style={{ color: 'var(--on-surface)' }}>{title}</h1>
             <div className="mt-1 flex flex-wrap items-center gap-x-2 gap-y-1">
               {accessLine && <span className="min-w-0 text-[13px]" style={{ color: 'var(--on-surface-variant)' }}>{accessLine}</span>}
-              {role && !adminPath && <span className="deft-pill">You: {ROLE_LABEL[role]}</span>}
+              {/* A static badge, not the interactive .deft-pill (final review M5): no hover, no 44 px touch target. */}
+              {role && !adminPath && (
+                <span data-role-badge="" className="inline-flex shrink-0 items-center rounded-full px-2 py-0.5 text-[11px] font-medium"
+                  style={{ background: 'var(--surface-container-high)', color: 'var(--on-surface-variant)' }}>
+                  You: {ROLE_LABEL[role]}
+                </span>
+              )}
             </div>
           </div>
           {canEdit && (
@@ -293,7 +300,7 @@ export default function DriveDetailPage() {
         {adminPath && <NoAccess admin />}
         <Tabs tabs={tabs} current={tab} onSelect={selectTab} />
         <div role="tabpanel" id={`drive-panel-${tab}`} aria-labelledby={`drive-tab-${tab}`} className="flex flex-col gap-4 pt-3">
-          {message && <Callout tone="error" onClose={() => setMessage(null)}>{message}</Callout>}
+          {message && <Callout tone="error" urgent onClose={() => setMessage(null)}>{message}</Callout>}
           {tab === 'documents' && (
             <>
               {folderName !== null && (

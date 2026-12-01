@@ -56,6 +56,23 @@ test('activatable rows have keyboard names and an active background', () => {
   for (let i = 1; i <= 3; i++) assert.ok(markup.includes(`aria-label="Show change ${i} in the document"`));
   assert.equal((markup.match(/tabindex="0"/g) ?? []).length, 3);
   assert.ok(markup.includes('var(--bg-hover)'));
+  // Final review M3: each change is a role="button" (Enter and Space), beside the checkbox, never around it; the list
+  // items stay list items, and the change's text is the button's description.
+  assert.equal((markup.match(/role="button"/g) ?? []).length, 3);
+  for (const item of markup.match(/<li\b[^>]*>/g) ?? []) {
+    assert.doesNotMatch(item, /role=|tabindex=|aria-label=/, 'the list item is a plain list item');
+  }
+  for (const button of markup.match(/<div[^>]*role="button"[^>]*>/g) ?? []) {
+    const described = /aria-describedby="([^"]+)"/.exec(button)?.[1];
+    assert.ok(described && markup.includes(`id="${described}"`), 'described by its change');
+  }
+  const rows = markup.match(/<li\b[\s\S]*?<\/li>/g) ?? [];
+  for (const row of rows) {
+    const button = row.indexOf('role="button"');
+    const checkbox = row.indexOf('type="checkbox"');
+    assert.ok(checkbox >= 0 && checkbox < button, 'the checkbox comes before the button');
+    assert.doesNotMatch(row.slice(button), /type="checkbox"/, 'the checkbox is not inside the button');
+  }
 });
 
 test('empty blocks and diff semantics survive both densities', () => {

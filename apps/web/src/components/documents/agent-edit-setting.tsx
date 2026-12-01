@@ -80,9 +80,9 @@ export function AgentEditSetting({ scope }: { scope: SessionScope }) {
   };
 
   const status = phase === 'saving' ? (
-    <span role="status" className="shrink-0 text-[12px]" style={{ color: 'var(--on-surface-variant)' }}>Saving…</span>
+    <span className="shrink-0 text-[12px]" style={{ color: 'var(--on-surface-variant)' }}>Saving…</span>
   ) : phase === 'saved' ? (
-    <span role="status" className="inline-flex shrink-0 items-center gap-1 text-[12px] font-medium" style={{ color: 'var(--status-green)' }}>
+    <span className="inline-flex shrink-0 items-center gap-1 text-[12px] font-medium" style={{ color: 'var(--status-green)' }}>
       <Check size={14} aria-hidden="true" /> Saved
     </span>
   ) : null;
@@ -115,7 +115,7 @@ export function AgentEditSetting({ scope }: { scope: SessionScope }) {
             {[0, 1, 2].map((i) => <div key={i} className="skeleton h-16 rounded-xl" />)}
           </div>
         )}
-        {failed && <Callout tone="error">{failed}</Callout>}
+        {failed && <Callout tone="error" urgent>{failed}</Callout>}
       </div>
       <p className="mt-3 text-[12px] leading-5" style={{ color: 'var(--on-surface-variant)' }}>
         Saying &ldquo;just do it&rdquo; or &ldquo;suggest it&rdquo; in a request overrides this for that request. Drives that require suggestions, and workspaces on Conservative trust, always suggest.

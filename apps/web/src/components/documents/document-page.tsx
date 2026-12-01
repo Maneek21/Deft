@@ -218,7 +218,7 @@ function TitleField({ title, editable, onSave }: { title: string; editable: bool
 function Banner({ text, tone, onClose }: { text: string; tone: 'info' | 'warn'; onClose?: () => void }) {
   return (
     <div className="mb-3 min-w-0">
-      <Callout tone={tone} onClose={onClose}><span className="break-words">{text}</span></Callout>
+      <Callout tone={tone} urgent={tone === 'warn'} onClose={onClose}><span className="break-words">{text}</span></Callout>
     </div>
   );
 }
@@ -516,7 +516,16 @@ export function DocumentPage({ documentId, reviewId = null }: {
         presence={presence}
         status={status}
         isTemplate={document.is_template}
-        onHistory={() => setPanel((open) => (open === 'changes' ? null : 'changes'))}
+        onHistory={() => {
+          // While a review hides the right panel, History closes the review and shows History (final review M7), so
+          // the click always does something visible. Otherwise it toggles History.
+          if (review) {
+            closeReview();
+            setPanel('changes');
+            return;
+          }
+          setPanel((open) => (open === 'changes' ? null : 'changes'));
+        }}
         onShare={() => setDialog('share')}
         onCopyLink={() => { void copyLink(); }}
         onMove={() => setDialog('move')}

@@ -7,11 +7,7 @@
 // - NEUTRAL_DOCUMENT_EDIT, the name an edit gets for anyone but its asker
 //   (rule C4, as the server's document-draft-params.ts gives it);
 // - neutralDocumentEditParams, the ids-only params AgentActionCard falls back
-//   to once the review route refuses the viewer (fix round 2, I1);
-// - BlockChange, a compatibility name for ChangeRow.
-
-// Compatibility name for callers until the review surfaces migrate.
-export { ChangeRow as BlockChange } from './change-row';
+//   to once the review route refuses the viewer (fix round 2, I1).
 
 /** The neutral name of an edit, as the server gives anyone but the asker (C4, document-draft-params.ts). */
 export const NEUTRAL_DOCUMENT_EDIT = 'Document edit';

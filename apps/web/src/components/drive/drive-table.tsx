@@ -82,6 +82,13 @@ export function DriveTable({ title, nodes, names, canEdit, sort, onSort, query, 
     } else if (event.key === 'ArrowRight' && expandable && !open) {
       event.preventDefault();
       setOpen(row.node.id, true);
+    } else if (event.key === 'ArrowRight') {
+      // The row's ⋯ is not a tab stop (final review M4, the treegrid pattern): ArrowRight reaches it, ArrowLeft returns.
+      const actions = event.currentTarget.querySelector<HTMLElement>('[data-row-actions]');
+      if (actions) {
+        event.preventDefault();
+        actions.focus();
+      }
     } else if (event.key === 'ArrowLeft' && expandable && open) {
       event.preventDefault();
       setOpen(row.node.id, false);
@@ -204,6 +211,13 @@ export function DriveTable({ title, nodes, names, canEdit, sort, onSort, query, 
                 {node.type === 'document' && (
                   <button
                     type="button"
+                    data-row-actions=""
+                    tabIndex={-1}
+                    onKeyDown={(event) => {
+                      if (event.key !== 'ArrowLeft') return;
+                      event.preventDefault();
+                      event.currentTarget.closest<HTMLElement>('[data-row]')?.focus();
+                    }}
                     className="deft-icon-button"
                     aria-label={`Actions for ${label(node)}`}
                     aria-haspopup="menu"

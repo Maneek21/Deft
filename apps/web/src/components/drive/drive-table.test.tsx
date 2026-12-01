@@ -69,6 +69,10 @@ test('every document row has a row menu button named for it, folders none, and n
   const menus = markup.match(/aria-label="Actions for [^"]*"/g) ?? [];
   assert.deepEqual(menus.sort(), ['aria-label="Actions for Launch spec"', 'aria-label="Actions for Retry policy"', 'aria-label="Actions for Untitled"']);
   assert.match(markup, /aria-haspopup="menu"/);
+  // Final review M4: no row menu is a tab stop (the treegrid pattern); the row's keys reach it.
+  const buttons = markup.match(/<button[^>]*aria-label="Actions for [^"]*"[^>]*>/g) ?? [];
+  assert.equal(buttons.length, 3);
+  for (const button of buttons) assert.match(button, /tabindex="-1"/, button);
   assert.doesNotMatch(markup, /Actions for Specs/);
   assert.doesNotMatch(markup, /<select/);
   assert.match(markup, /aria-expanded="true"[^>]*aria-label="Collapse Specs"|aria-label="Collapse Specs"[^>]*aria-expanded="true"/, 'a top-level folder starts open');

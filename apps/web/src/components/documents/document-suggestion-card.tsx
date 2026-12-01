@@ -202,8 +202,8 @@ export function DocumentSuggestionCard({
             {(notice || shownError) && (
               <div className="mt-2 min-w-0 break-words [overflow-wrap:anywhere]">
                 {notice
-                  ? <Callout tone={notice.tone}>{truncate(notice.text)}</Callout>
-                  : <Callout tone="error">{truncate(shownError!)}</Callout>}
+                  ? <Callout tone={notice.tone} urgent>{truncate(notice.text)}</Callout>
+                  : <Callout tone="error" urgent>{truncate(shownError!)}</Callout>}
               </div>
             )}
 

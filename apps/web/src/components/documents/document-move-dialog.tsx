@@ -116,7 +116,7 @@ export function DocumentMoveDialog({ documentId, scope, currentDriveId, onMoved,
             )}
           </>
         )}
-        {error && <p role="alert" className="text-[12px]" style={{ color: 'var(--error, #b3261e)' }}>{error}</p>}
+        {error && <p role="alert" className="text-[12px]" style={{ color: 'var(--error)' }}>{error}</p>}
       </div>
     </AppDialog>
   );

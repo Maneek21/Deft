@@ -258,7 +258,7 @@ export function DocumentHistoryPanel({ documentId, scope, names, liveContent = n
       </form>
       {note && (
         <p role={note.tone === 'error' ? 'alert' : 'status'} className="text-[12px]"
-          style={{ color: note.tone === 'error' ? 'var(--error, #b3261e)' : 'var(--on-surface-variant)' }}>
+          style={{ color: note.tone === 'error' ? 'var(--error)' : 'var(--on-surface-variant)' }}>
           {note.text}
         </p>
       )}

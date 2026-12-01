@@ -105,7 +105,7 @@ export function DriveMembersPanel({ driveId, selfId, ownDrive, scope, onCount }:
   // Whoever already holds a row is never offered again.
   const exclude = useMemo(() => new Set((data?.members ?? []).map((m) => `${m.principal_type}:${m.principal_id}`)), [data]);
 
-  const refusal = message && <Callout tone="error">{message}</Callout>;
+  const refusal = message && <Callout tone="error" urgent>{message}</Callout>;
 
   // The refusal (`message`) and a failed read (`error`) are kept apart, so both can show.
   if (!data) {

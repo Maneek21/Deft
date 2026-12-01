@@ -34,9 +34,24 @@ test('ChoiceList exposes named native radios, details and badge', () => {
   assert.equal((html.match(/checked=""/g) ?? []).length, 1);
   for (const text of ['Alpha', 'Beta', 'First', 'Second', 'Default']) assert.ok(html.includes(text));
 });
+test('ChoiceList keeps its status out of the radio\'s label, in a persistent live region (final review M6)', () => {
+  const html = render(createElement(ChoiceList, { name: 'setting', ariaLabel: 'Edit setting', value: 'a', options, onChange() {}, status: 'Saved' }));
+  const labels = html.match(/<label[\s\S]*?<\/label>/g) ?? [];
+  assert.equal(labels.length, 2);
+  for (const label of labels) assert.doesNotMatch(label, /Saved/, 'the status is not part of a radio\'s name');
+  // One live region per card, present before anything is said; only the chosen card's says it.
+  assert.equal((html.match(/role="status" aria-live="polite"/g) ?? []).length, 2);
+  assert.match(html, /data-choice-status="a"[^>]*>Saved</);
+  assert.match(html, /data-choice-status="b"[^>]*><\/span>/);
+});
 test('Callout announces its tone and names dismissal', () => {
   assert.match(render(<Callout tone="info" onClose={() => {}} closeLabel="Close notice">Info</Callout>), /role="status"/);
-  assert.match(render(<Callout tone="warn">Warning</Callout>), /role="alert"/);
+  // A static warning or error is polite (final review M2); only an urgent one interrupts.
+  assert.match(render(<Callout tone="warn">Warning</Callout>), /role="status"/);
+  assert.match(render(<Callout tone="error">Error</Callout>), /role="status"/);
+  assert.match(render(<Callout tone="warn" urgent>Refused</Callout>), /role="alert"/);
+  assert.match(render(<Callout tone="error" urgent>Failed</Callout>), /role="alert"/);
+  assert.doesNotMatch(render(<Callout tone="warn">Warning</Callout>), /role="alert"/);
   assert.match(render(<Callout tone="error" onClose={() => {}}>Error</Callout>), /aria-label="Dismiss"/);
   assert.match(render(<Callout tone="info" onClose={() => {}} closeLabel="Close notice">Info</Callout>), /aria-label="Close notice"/);
 });
@@ -59,6 +74,23 @@ test('shared control desktop sizes come from CSS modifiers, never min-size utili
     }
   }
   for (const folder of ['controls', 'documents', 'drive']) scan(path.join(components, folder));
+});
+test('final review M1: colours are tokens: no white literal on the primary pair, no hex fallback on always-defined tokens', () => {
+  const components = fileURLToPath(new URL('..', import.meta.url));
+  const read = (file: string) => readFileSync(path.join(components, file), 'utf8');
+  for (const file of ['controls/checkbox.tsx', 'documents/new-document-menu.tsx']) {
+    assert.doesNotMatch(read(file), /text-white|'white'|srgb, white/, file);
+  }
+  for (const file of ['documents/document-history-panel.tsx', 'documents/document-move-dialog.tsx', 'documents/posting-prompt.tsx', 'documents/space-docs-tab.tsx']) {
+    assert.doesNotMatch(read(file), /var\(--(?:error|status-red), #/, file);
+  }
+  const css = readFileSync(path.join(components, '..', 'app', 'globals.css'), 'utf8');
+  assert.match(css, /\.deft-btn-primary \{[^}]*color: var\(--on-primary-container\)/);
+  assert.doesNotMatch(/\.deft-btn-primary \{[^}]*\}/.exec(css)![0], /#fff/i);
+  // The tokens these rely on exist in both themes.
+  for (const token of ['--on-primary-container', '--error']) {
+    assert.ok((css.match(new RegExp(`^\\s*${token}:`, 'gm')) ?? []).length >= 2, `${token} in both theme blocks`);
+  }
 });
 test('final review I5: no native select on the drive and document surfaces (the attach picker uses MenuSelect)', () => {
   const components = fileURLToPath(new URL('..', import.meta.url));

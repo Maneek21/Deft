@@ -114,7 +114,7 @@ export function PostingPrompt({
           Don&apos;t share
         </button>
       </div>
-      {error && <p role="alert" className="text-[12px]" style={{ color: 'var(--status-red, #ef4444)' }}>{error}</p>}
+      {error && <p role="alert" className="text-[12px]" style={{ color: 'var(--status-red)' }}>{error}</p>}
     </div>
   );
 }

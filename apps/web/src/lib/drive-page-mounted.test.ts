@@ -427,7 +427,15 @@ test('Drive page (a): the tabs switch, ?tab= follows each pick, and Back returns
     const { tab } = await open(browser, still('full'));
     assert.equal(await tab.getByRole('tab', { name: /^Documents/ }).getAttribute('aria-selected'), 'true');
     assert.equal(await tab.getByRole('tab', { name: /^Documents/ }).getAttribute('aria-controls'), 'drive-panel-documents');
+    // Final review M4: only the selected tab names a panel, the one that exists.
     await tab.getByRole('tab', { name: /^Trash\s*1$/ }).waitFor();
+    assert.equal(await tab.getByRole('tab', { name: /^Trash/ }).getAttribute('aria-controls'), null);
+    assert.equal(await tab.locator('#drive-panel-documents[role="tabpanel"]').count(), 1);
+    // Final review M5: the static "You: {role}" is a badge, not the interactive pill.
+    const badge = tab.locator('[data-role-badge]');
+    assert.match(await badge.innerText(), /^You: /);
+    assert.doesNotMatch((await badge.getAttribute('class')) ?? '', /deft-pill/);
+    assert.equal(await tab.locator('header .deft-pill').count(), 0);
     await openTab(tab, 'Trash');
     await waitForSearch(tab, '?tab=trash');
     await tab.getByText('Old draft').waitFor();
@@ -512,8 +520,19 @@ test('Drive page (e): the row menu by keyboard copies the document link', async 
   const browser = await launch();
   try {
     const { tab } = await open(browser, still('edit'), { permissions: ['clipboard-read', 'clipboard-write'] });
-    await tab.locator('[data-row]', { has: tab.getByRole('link', { name: 'Launch spec' }) }).focus();
+    const row = tab.locator('[data-row]', { has: tab.getByRole('link', { name: 'Launch spec' }) });
+    // Final review M4: the row menu is no tab stop (the treegrid pattern). Tab leaves the grid; ArrowRight reaches the
+    // menu, and ArrowLeft returns to the row.
+    await row.focus();
     await tab.keyboard.press('Tab');
+    assert.notEqual(await tab.evaluate(() => document.activeElement?.getAttribute('aria-label')), 'Actions for Launch spec');
+    assert.equal(await tab.evaluate(() => Boolean(document.activeElement?.closest('[role="treegrid"]'))), false, 'Tab leaves the grid');
+    await row.focus();
+    await tab.keyboard.press('ArrowRight');
+    assert.equal(await tab.evaluate(() => document.activeElement?.getAttribute('aria-label')), 'Actions for Launch spec');
+    await tab.keyboard.press('ArrowLeft');
+    assert.equal(await row.evaluate((el: Element) => el === document.activeElement), true, 'ArrowLeft returns to the row');
+    await tab.keyboard.press('ArrowRight');
     assert.equal(await tab.evaluate(() => document.activeElement?.getAttribute('aria-label')), 'Actions for Launch spec');
     await tab.keyboard.press('Enter');
     await tab.getByRole('menuitem', { name: 'Copy link' }).waitFor();

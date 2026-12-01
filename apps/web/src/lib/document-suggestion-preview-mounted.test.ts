@@ -712,7 +712,8 @@ test('mounted page (U6): the review beside the document shares its selection wit
         if (!/past/i.test(String(error)) || lead >= 32_000) throw error;
       }
     }
-    await review.locator('li[aria-label="Show change 2 in the document"]').click();
+    // The change is a named button (final review M3), beside its checkbox.
+    await review.getByRole('button', { name: 'Show change 2 in the document', exact: true }).click();
     const pulse = tab.locator('.deft-sg-marker.deft-sg-marker--pulse[data-suggestion-index="2"]');
     await pulse.waitFor();
     const scrolled = await tab.evaluate(() => (window as any).__scrolled);
@@ -724,6 +725,21 @@ test('mounted page (U6): the review beside the document shares its selection wit
     await pulse.waitFor({ state: 'detached' });
     await tab.clock.resume();
     await same('activate', 0, initial);
+
+    // (k2, final review M3) Ticking a change never shows it: no scroll, no pulse. Space on the change's button does.
+    await tab.evaluate(() => { (window as any).__scrolled.length = 0; });
+    await toggleChange(review, 3);
+    await tab.locator('.deft-sg-new--off').waitFor();
+    await toggleChange(review, 3);
+    await tab.locator('.deft-sg-new--off').waitFor({ state: 'detached' });
+    assert.deepEqual(await tab.evaluate(() => (window as any).__scrolled), [], 'ticking a change scrolls nothing');
+    assert.equal(await tab.locator('.deft-sg-marker--pulse').count(), 0, 'ticking a change pulses nothing');
+    const third = review.getByRole('button', { name: 'Show change 3 in the document', exact: true });
+    await third.focus();
+    await tab.keyboard.press('Space');
+    await tab.waitForFunction(() => (window as any).__scrolled.some((call: any) => call.index === '3'));
+    assert.equal(await review.getByRole('list', { name: 'Suggested changes' }).getByRole('listitem').count(), 3, 'each change is still a list item');
+    await same('activate by Space', 0, initial);
 
     // (l) Switch to another suggestion by its link: only s2's markers, every change ticked again.
     await toggleChange(review, 1);
@@ -816,6 +832,19 @@ test('mounted page (U6): the review beside the document shares its selection wit
     assert.deepEqual(yDocToJson(replay), withQ, 'the updates sent carry exactly the "Q"');
     assert.deepEqual(await pageEditorJson(tab), withQ);
     assert.equal(await tab.locator('.deft-sg-marker').count(), 3, 'the preview is still drawn');
+
+    // (o2, final review M7) History while a review is open closes the review and shows History: the click always
+    // does something visible. Then reopen the review for (p).
+    const sentBeforeHistory = outbound.length;
+    await tab.getByRole('button', { name: 'History', exact: true }).click();
+    await review.waitFor({ state: 'detached' });
+    await tab.locator('aside[aria-label="Document panel"]').waitFor();
+    assert.equal(await tab.getByRole('tab', { name: 'History' }).getAttribute('aria-selected'), 'true', 'History shows');
+    await tab.locator('[class*="deft-sg-"]').first().waitFor({ state: 'detached' });
+    assert.equal(outbound.length, sentBeforeHistory, 'closing the review sent nothing');
+    await tab.getByRole('button', { name: 'Review changes' }).click();
+    await review.waitFor();
+    await tab.locator('.deft-sg-marker').nth(2).waitFor();
 
     // (p) Accept 2 of 3: the two ticked ids and the review's revision. The server applies them (b's new text, d gone);
     // the review closes, nothing is drawn, and the editor holds the server's document.

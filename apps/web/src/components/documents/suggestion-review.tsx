@@ -170,7 +170,7 @@ function useSuggestionReview({ documentId, suggestionId, scope, unticked, onShow
   // What shows in place of the list when there is no pending review to act on.
   let state: ReactNode = null;
   if (refusal) {
-    state = <Callout tone="warn">{refusal}</Callout>;
+    state = <Callout tone="warn" urgent>{refusal}</Callout>;
   } else if (stale) {
     state = (
       <button type="button" onClick={() => { void loadAgain(); }} disabled={busy !== null} className="deft-btn deft-btn-secondary">
@@ -241,7 +241,7 @@ export function SuggestionReviewPanel(props: SuggestionReviewProps) {
             </p>
           </div>
         )}
-        {notice && <div className="px-4 pb-2"><Callout tone="warn">{notice}</Callout></div>}
+        {notice && <div className="px-4 pb-2"><Callout tone="warn" urgent>{notice}</Callout></div>}
         {state ? (
           <div className="px-4 py-2">{state}</div>
         ) : (
@@ -281,7 +281,7 @@ export function SuggestionReviewBar(props: SuggestionReviewProps) {
     <>
       <div role="region" aria-label={SUGGESTED_CHANGES} className="fixed inset-x-0 bottom-0 z-40 min-w-0 px-4 pt-2.5"
         style={{ background: 'var(--surface-container)', borderTop: '1px solid var(--outline-variant)', paddingBottom: 'max(env(safe-area-inset-bottom), 10px)' }}>
-        {notice && <div className="mb-2"><Callout tone="warn">{notice}</Callout></div>}
+        {notice && <div className="mb-2"><Callout tone="warn" urgent>{notice}</Callout></div>}
         {pending && !state ? (
           // Fix round 1 (U6 review): the count is never cut short. When it and the buttons don't fit on one line (the
           // longer "Choose a change to accept"), the buttons wrap below it, right-aligned.

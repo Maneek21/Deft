@@ -738,6 +738,11 @@ async function docsRowParts(tab: any) {
     detail: await box(row.getByTestId('space-docs-row-detail')),
     role: await box(row.getByTestId('space-docs-row-role')),
     cut: await title.evaluate((el: HTMLElement) => el.scrollWidth > el.clientWidth) as boolean,
+    /** How the title is set to be cut short: true for one line with an ellipsis, whatever the font's width. */
+    truncates: await title.evaluate((el: HTMLElement) => {
+      const style = getComputedStyle(el);
+      return style.whiteSpace === 'nowrap' && style.textOverflow === 'ellipsis' && style.overflowX === 'hidden';
+    }) as boolean,
   };
 }
 
@@ -758,7 +763,10 @@ test('Polish (U14 c): at 390 px a long Docs-tab title wraps and the role pill mo
 
     const desktop = await mountDocsTab(browser, [{ id: 'user-ana', name: 'Ana Ruiz' }]);
     const d = await docsRowParts(desktop.tab);
-    assert.equal(d.cut, true, 'the title is cut short');
+    // Final review M10: font-robust. The title is set to cut short on one line (nowrap, ellipsis, hidden overflow),
+    // which holds whatever the fallback font's width; whether this title overflows 760 px depends on that font.
+    assert.equal(d.truncates, true, 'the title is cut short with an ellipsis on one line');
+    assert.equal(p.truncates, false, 'at 390 px the title is not set to cut short');
     assert.ok(d.title.height < d.detail.height * 1.8, 'one line');
     assert.ok(d.role.x >= d.title.x + d.title.width, 'the pill is to the right of the text');
     assert.ok(d.role.y < d.detail.y + d.detail.height, 'the pill is not under the detail line');

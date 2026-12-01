@@ -177,7 +177,7 @@ function LinkDrive({ manageable, spaceId, open, onOpenChange, trigger, onLinked 
           options={manageable.map((drive) => ({ value: drive.id, label: drive.name }))} />
         <MenuSelect ariaLabel="Role" value={role} onChange={setRole} disabled={busy} options={LINK_ROLE_OPTIONS} />
       </div>
-      {error && <p role="alert" className="text-[12px]" style={{ color: 'var(--status-red, #ef4444)' }}>{error}</p>}
+      {error && <p role="alert" className="text-[12px]" style={{ color: 'var(--status-red)' }}>{error}</p>}
       <div className="flex items-center gap-2">
         <button type="button" disabled={busy} onClick={() => { void link(); }} className="deft-btn deft-btn-primary">
           {busy ? 'Linking…' : 'Link'}
@@ -283,7 +283,7 @@ export function SpaceDocsTab({ sessionScope, spaceId, spaceName, isDm }: { sessi
               {loadingMore ? 'Loading…' : 'Load more'}
             </button>
           )}
-          {error && first && <p role="alert" className="px-2 py-1 text-[12px]" style={{ color: 'var(--status-red, #ef4444)' }}>Couldn&apos;t load more documents.</p>}
+          {error && first && <p role="alert" className="px-2 py-1 text-[12px]" style={{ color: 'var(--status-red)' }}>Couldn&apos;t load more documents.</p>}
           {canLink && (
             <LinkDrive manageable={manageable} spaceId={spaceId} open={linkOpen} onOpenChange={setLinkOpen} trigger={!empty}
               onLinked={() => mutate()} />

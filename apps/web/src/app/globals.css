@@ -380,7 +380,7 @@ input:focus, textarea:focus {
   white-space: nowrap;
 }
 .deft-btn-sm { min-height: 30px; }
-.deft-btn-primary { background: var(--primary-container); color: #fff; font-weight: 600; }
+.deft-btn-primary { background: var(--primary-container); color: var(--on-primary-container); font-weight: 600; }
 .deft-btn-secondary { background: var(--surface-container-high); border-color: var(--outline-variant); color: var(--on-surface); }
 .deft-btn-ghost { background: transparent; color: var(--on-surface-variant); }
 .deft-btn-danger { color: var(--danger); }

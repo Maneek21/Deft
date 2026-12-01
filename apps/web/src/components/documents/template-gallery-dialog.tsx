@@ -149,7 +149,7 @@ export function TemplateGallery({ templates, error = false, creating = null, ref
   const generic = <Thumbnail headings={GENERIC_HEADINGS} />;
   return (
     <div className="flex min-w-0 flex-col gap-4">
-      {refusal && <Callout tone="error">{refusal}</Callout>}
+      {refusal && <Callout tone="error" urgent>{refusal}</Callout>}
       <Section label="Start blank">
         <div className={GRID}>{card(null, 'Blank document', 'An empty page.', <Thumbnail headings={['Title']} />)}</div>
       </Section>

@@ -298,7 +298,7 @@ export function EventDetailModal({
                 )}
               </div>
             )}
-            {notesError && <Callout tone="error">{notesError}</Callout>}
+            {notesError && <Callout tone="error" urgent>{notesError}</Callout>}
           </section>
         )}
 
