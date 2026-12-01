@@ -50,7 +50,9 @@ test('mounted controls: keyboard menus, native inputs, themes and target sizes',
       page.on('pageerror', (e: Error) => errors.push(e.message));
       await page.setContent(appHtml({ theme: 'dark', css }));
       await page.addScriptTag({ content: js });
-      const trigger = page.getByRole('button', { name: 'Sort', exact: true });
+      const trigger = page.getByRole('button', { name: /^Sort: / });
+      // The trigger's name carries the chosen value (final review I2, WCAG 2.5.3).
+      assert.equal(await trigger.getAttribute('aria-label'), 'Sort: Alpha');
       await trigger.focus();
       await page.keyboard.press('Enter');
       await page.getByRole('menu').waitFor();
@@ -63,7 +65,7 @@ test('mounted controls: keyboard menus, native inputs, themes and target sizes',
       if (mobile) for (const item of await page.getByRole('menu').locator('button').all()) assert.ok((await item.boundingBox())!.height >= 44);
       await page.keyboard.press('Enter');
       await page.waitForFunction(() => (window as any).__changes?.join() === 'b');
-      await page.waitForFunction(() => document.activeElement?.getAttribute('aria-label') === 'Sort');
+      await page.waitForFunction(() => document.activeElement?.getAttribute('aria-label') === 'Sort: Beta');
       await page.keyboard.press('Enter');
       await page.getByRole('menu').waitFor();
       await page.getByRole('menuitemradio', { name: /Beta/ }).click();
@@ -147,13 +149,13 @@ test('mounted controls: a MenuSelect inside an AppDialog: Escape and clicks clos
       await page.setContent(appHtml({ theme: 'dark', css }));
       await page.addScriptTag({ content: js });
       const dialog = page.getByRole('dialog', { name: 'Nested' });
-      const trigger = dialog.getByRole('button', { name: 'Role', exact: true });
+      const trigger = dialog.getByRole('button', { name: /^Role: / });
       const menu = page.getByRole('menu');
       const closedCount = () => page.evaluate(() => (window as any).__dialogClosed ?? 0);
 
       // (0) A lone menu: focus that moved on before the menu's return-focus frame stays where it went.
       // Choose an option and focus another control in the same task; the trigger doesn't take focus back.
-      const lone = page.getByRole('button', { name: 'Lone', exact: true });
+      const lone = page.getByRole('button', { name: /^Lone: / });
       await lone.click();
       await menu.waitFor();
       await page.locator('[role="menuitemradio"]:focus').waitFor();
@@ -169,7 +171,7 @@ test('mounted controls: a MenuSelect inside an AppDialog: Escape and clicks clos
       await menu.waitFor();
       await page.keyboard.press('Escape');
       await menu.waitFor({ state: 'hidden' });
-      await page.waitForFunction(() => document.activeElement?.getAttribute('aria-label') === 'Lone');
+      await page.waitForFunction(() => document.activeElement?.getAttribute('aria-label') === 'Lone: Can comment');
       assert.equal(await lone.textContent(), 'Can comment');
 
       // (1) Escape with the menu open closes only the menu, and focus returns to its trigger. A second Escape closes the dialog.
@@ -181,7 +183,7 @@ test('mounted controls: a MenuSelect inside an AppDialog: Escape and clicks clos
       await menu.waitFor({ state: 'hidden' });
       assert.equal(await dialog.count(), 1, `${mobile}: the dialog stays open`);
       assert.equal(await closedCount(), 0);
-      await page.waitForFunction(() => document.activeElement?.getAttribute('aria-label') === 'Role');
+      await page.waitForFunction(() => document.activeElement?.getAttribute('aria-label')?.startsWith('Role: '));
       await page.keyboard.press('Escape');
       await dialog.waitFor({ state: 'detached' });
       assert.equal(await closedCount(), 1, `${mobile}: the second Escape closed the dialog, once`);

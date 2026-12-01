@@ -52,7 +52,8 @@ async function errorText(res: Response, fallback: string): Promise<string> {
   return typeof body?.error === 'string' && body.error.trim() ? body.error : fallback;
 }
 
-const rowClass = 'flex min-h-[40px] w-full min-w-0 items-center gap-2 rounded-lg px-2 text-left md:min-h-[32px]';
+// 32 px on desktop (deft-control-sm); the deft-control floor makes it 44 px on coarse pointers and phones (final review I5).
+const rowClass = 'deft-control deft-control-sm flex w-full min-w-0 items-center gap-2 rounded-lg px-2 text-left';
 
 /** A shared row's second line: "{home} · Edited {relative} by {name}", without "by" for someone `names` doesn't name, without "Edited" before an edit. */
 export function sharedRowDetail(
@@ -102,7 +103,7 @@ function LinkedDrive({ scope, drive }: { scope: SessionScope; drive: NonNullable
           onClick={() => setOpen((value) => !value)}
           aria-expanded={open}
           aria-label={open ? `Collapse ${drive.name}` : `Expand ${drive.name}`}
-          className="flex h-10 w-10 flex-shrink-0 items-center justify-center rounded-lg md:h-8 md:w-8"
+          className="deft-control deft-control-sm flex flex-shrink-0 items-center justify-center rounded-lg"
           style={{ color: 'var(--outline)' }}
         >
           {open ? <ChevronDown size={14} /> : <ChevronRight size={14} />}

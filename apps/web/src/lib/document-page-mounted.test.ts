@@ -814,7 +814,7 @@ test('mounted: the Share dialog shows general access, changes a role by keyboard
     await tab.keyboard.press('Escape');
     await tab.getByRole('menu').waitFor({ state: 'hidden' });
     assert.equal(await tab.getByRole('dialog').count(), 1, 'Escape in the menu leaves the Share dialog open');
-    await tab.waitForFunction(() => document.activeElement?.getAttribute('aria-label') === 'Role for Ana Rao');
+    await tab.waitForFunction(() => document.activeElement?.getAttribute('aria-label')?.startsWith('Role for Ana Rao: '));
 
     // (d) The trailing "Remove access" in the role menu removes the share.
     await anaRole.click();
@@ -868,7 +868,7 @@ test('mounted: keyboard focus survives slow share changes: the same picker after
     await until(() => requests.some((r) => r.method === 'PATCH'), 'the PATCH');
     assert.equal(await anaRole.isDisabled(), true, 'the picker waits while the change is sent');
     await dialog.getByText('Ana Rao now has “Can edit” here.').waitFor();
-    await tab.waitForFunction(() => document.activeElement?.getAttribute('aria-label') === 'Role for Ana Rao');
+    await tab.waitForFunction(() => document.activeElement?.getAttribute('aria-label') === 'Role for Ana Rao: Can edit');
     assert.equal((await anaRole.textContent()).trim(), 'Can edit', 'the re-read shows the new role');
 
     // A slow DELETE whose re-read drops the row: focus moves to the next row's picker.
@@ -876,7 +876,7 @@ test('mounted: keyboard focus survives slow share changes: the same picker after
     await until(() => requests.some((r) => r.method === 'DELETE'), 'the DELETE');
     await dialog.getByText('Removed Ana Rao.').waitFor();
     await anaRole.waitFor({ state: 'detached' });
-    await tab.waitForFunction(() => document.activeElement?.getAttribute('aria-label') === 'Role for A chat');
+    await tab.waitForFunction(() => document.activeElement?.getAttribute('aria-label')?.startsWith('Role for A chat: '));
 
     // Removing the last share: focus goes to the "Who has access" heading, inside the dialog.
     await chooseByKeyboard(tab, dialog.getByRole('button', { name: 'Role for A chat' }), 'Remove access');

@@ -14,7 +14,12 @@ import { Callout } from './callout';
 const options = [{ value: 'a', label: 'Alpha', description: 'First', badge: 'Default' }, { value: 'b', label: 'Beta', description: 'Second' }];
 test('MenuSelect names its collapsed menu trigger and chosen value', () => {
   const html = render(createElement(MenuSelect, { value: 'a', options, onChange() {}, ariaLabel: 'Sort' }));
-  for (const text of ['Alpha', 'aria-haspopup="menu"', 'aria-expanded="false"', 'aria-label="Sort"']) assert.ok(html.includes(text));
+  for (const text of ['Alpha', 'aria-haspopup="menu"', 'aria-expanded="false"']) assert.ok(html.includes(text));
+  // The accessible name carries the chosen value (final review I2, WCAG 2.5.3), not only the field.
+  assert.match(html, /aria-label="Sort: Alpha"/);
+  assert.doesNotMatch(html, /aria-label="Sort"/);
+  // With no chosen option, the name is the field alone.
+  assert.match(render(createElement(MenuSelect, { value: 'z', options, onChange() {}, ariaLabel: 'Sort' })), /aria-label="Sort"/);
 });
 test('Checkbox keeps a native checked input, visible label or aria-label', () => {
   const html = render(createElement(Checkbox, { checked: true, onChange() {}, label: 'Select change' }));
@@ -54,4 +59,21 @@ test('shared control desktop sizes come from CSS modifiers, never min-size utili
     }
   }
   for (const folder of ['controls', 'documents', 'drive']) scan(path.join(components, folder));
+});
+test('final review I5: no native select on the drive and document surfaces (the attach picker uses MenuSelect)', () => {
+  const components = fileURLToPath(new URL('..', import.meta.url));
+  const found: string[] = [];
+  function scan(dir: string) {
+    for (const entry of readdirSync(dir, { withFileTypes: true })) {
+      const file = path.join(dir, entry.name);
+      if (entry.isDirectory()) { scan(file); continue; }
+      if (!file.endsWith('.tsx') || file.endsWith('.test.tsx')) continue;
+      if (/<select\b/.test(readFileSync(file, 'utf8'))) found.push(path.relative(components, file));
+    }
+  }
+  for (const folder of ['controls', 'documents', 'drive']) scan(path.join(components, folder));
+  assert.deepEqual(found, []);
+  const picker = readFileSync(path.join(components, 'documents', 'document-picker.tsx'), 'utf8');
+  assert.match(picker, /<MenuSelect ariaLabel="Where to look"/);
+  for (const name of ['deft-btn deft-btn-ghost', 'deft-btn deft-btn-primary']) assert.ok(picker.includes(`className="${name}"`), name);
 });

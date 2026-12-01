@@ -36,7 +36,7 @@ test('the posting prompt shows the counts and offers to share with the chat', ()
   assert.match(text, /Only visible to you/);
   assert.match(text, /8 people in #design can't open this, including 1 guest\./);
   assert.match(text, /Give #design/);
-  assert.match(markup({ cannot_open: 8, guests: 1, can_share: true }), /aria-label="Role for #design"[^>]*>(?:(?!<\/button>).)*Can comment/,
+  assert.match(markup({ cannot_open: 8, guests: 1, can_share: true }), /aria-label="Role for #design: Can comment"[^>]*>(?:(?!<\/button>).)*Can comment/,
     'the role picker starts at comment');
   assert.match(text, /\bShare\b/);
   assert.match(text, /Don't share/);
@@ -48,8 +48,8 @@ test('the role picker is the shared MenuSelect, named for the chat, and the butt
   const html = markup({ cannot_open: 4, guests: 0, can_share: true }, { spaceName: 'general' });
   assert.doesNotMatch(html, /<select/, 'no native select');
   assert.doesNotMatch(html, /<option/);
-  const trigger = /<button[^>]*aria-label="Role for #general"[^>]*>/.exec(html);
-  assert.ok(trigger, 'the role trigger is named "Role for #general"');
+  const trigger = /<button[^>]*aria-label="Role for #general: Can comment"[^>]*>/.exec(html);
+  assert.ok(trigger, 'the role trigger is named "Role for #general", with its value');
   assert.match(trigger[0], /aria-haspopup="menu"/);
   assert.match(trigger[0], /deft-control/);
   const button = (label: string) => new RegExp(`<button[^>]*class="([^"]*)"[^>]*>${label}</button>`).exec(html)?.[1] ?? '';

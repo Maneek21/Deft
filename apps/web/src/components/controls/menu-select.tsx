@@ -20,8 +20,10 @@ export function MenuSelect<T extends string>({ value, options, onChange, ariaLab
     onSelect: () => { if (!option.disabled && option.value !== value) onChange(option.value); },
   }));
   if (trailing) items.push({ ...trailing, separatorBefore: true });
+  // The name carries the chosen value too (WCAG 2.5.3): "Role for Sam Lee: Can edit", not just "Role for Sam Lee".
+  const name = chosen?.label ? `${ariaLabel}: ${chosen.label}` : ariaLabel;
   return <>
-    <button ref={anchorRef} type="button" aria-haspopup="menu" aria-expanded={open && !disabled} aria-label={ariaLabel}
+    <button ref={anchorRef} type="button" aria-haspopup="menu" aria-expanded={open && !disabled} aria-label={name}
       disabled={disabled} onClick={() => setOpen(!open)}
       className={`deft-control ${size === 'sm' ? 'deft-control-sm text-[12.5px]' : 'deft-control-md text-[13px]'} inline-flex items-center justify-between gap-2 rounded-[10px] border py-0 pl-[10px] pr-2 disabled:cursor-not-allowed disabled:opacity-50`}
       style={{ color: 'var(--on-surface)', borderColor: variant === 'field' ? 'var(--outline-variant)' : 'transparent', background: variant === 'field' ? 'var(--surface-container-low)' : 'transparent' }}>

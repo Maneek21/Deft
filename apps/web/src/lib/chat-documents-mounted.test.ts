@@ -548,10 +548,11 @@ const HOUR = 60 * 60 * 1000;
 /**
  * Mounts the Docs tab; `/api/members` answers `members`. Resolves `membersRead` once the members list was served.
  * `entry` picks the harness (docsTabDefty adds an AuthContext with Defty's id); `editor` is doc-1's last editor.
+ * With `linked`, the chat has a linked drive (Design, one document in its tree) and nothing more to link.
  */
 async function mountDocsTab(
   browser: any, members: Array<{ id: string; name: string }>,
-  options: { touch?: boolean; entry?: 'docsTab' | 'docsTabDefty'; editor?: string } = {},
+  options: { touch?: boolean; entry?: 'docsTab' | 'docsTabDefty'; editor?: string; linked?: boolean } = {},
 ) {
   const context = await browser.newContext({
     viewport: options.touch ? { width: 390, height: 844 } : { width: 1280, height: 800 },
@@ -570,8 +571,8 @@ async function mountDocsTab(
     if (url.pathname === '/chat') return route.fulfill({ contentType: 'text/html', body: PAGE });
     if (url.pathname === '/api/spaces/space-1/documents') {
       return json({
-        linked_drive: null,
-        can_link: true,
+        linked_drive: options.linked ? { id: 'drive-9', name: 'Design', role: 'edit' } : null,
+        can_link: !options.linked,
         shared: [
           { id: 'doc-1', title: 'Checkout spec', home: { drive_name: 'Engineering', folder_name: null }, role: 'edit',
             last_edited_at: editedAt, last_edited_by: options.editor ?? 'user-ana' },
@@ -583,6 +584,10 @@ async function mountDocsTab(
     }
     if (url.pathname === '/api/members') { served(); return json(members); }
     if (url.pathname === '/api/drives') return json({ drives: [{ id: 'drive-1', name: 'Engineering', role: 'full', frozen: false }] });
+    if (url.pathname === '/api/drives/drive-9/tree') {
+      return json({ folders: [], documents: [{ id: 'doc-t', title: 'Tree doc', icon: null, folder_id: null, parent_document_id: null,
+        position: 0, updated_at: editedAt }] });
+    }
     return route.abort();
   });
   await mount(tab, options.entry ?? 'docsTab', null);
@@ -627,7 +632,11 @@ test('U14 (e): the Docs tab at 390×844 with touch: rows at least 52 px, the lin
       assert.ok(box && box.height >= 52, `row ${i} is at least 52 px tall: ${JSON.stringify(box)}`);
       assert.ok(box.x >= 0 && box.x + box.width <= 390, `row ${i} stays on screen`);
     }
-    await tab.getByRole('button', { name: 'Link a drive' }).click();
+    // The "Link a drive" trigger meets the 44 px floor too (final review I5).
+    const trigger = tab.getByRole('button', { name: 'Link a drive' });
+    const triggerBox = await trigger.boundingBox();
+    assert.ok(triggerBox && triggerBox.height >= 44, `the Link a drive trigger is at least 44 px tall: ${JSON.stringify(triggerBox)}`);
+    await trigger.click();
     const form = tab.getByTestId('link-drive-form');
     await form.waitFor();
     assert.equal(await form.locator('select').count(), 0, 'no native select');
@@ -644,6 +653,31 @@ test('U14 (e): the Docs tab at 390×844 with touch: rows at least 52 px, the lin
     }
     const width = await tab.evaluate('document.documentElement.scrollWidth') as number;
     assert.ok(width <= 390, `no sideways scroll: ${width}`);
+  } finally {
+    await browser.close();
+  }
+});
+
+test('Final review I5: the linked drive\'s toggle and tree rows are 44 px on touch and 32 px on desktop', async () => {
+  const browser = await launch();
+  try {
+    for (const touch of [true, false]) {
+      const { context, tab } = await mountDocsTab(browser, [{ id: 'user-ana', name: 'Ana Ruiz' }], { touch, linked: true });
+      const toggle = tab.getByRole('button', { name: 'Collapse Design' });
+      const row = tab.getByRole('link', { name: 'Tree doc' });
+      await row.waitFor();
+      const toggleBox = (await toggle.boundingBox())!;
+      const rowBox = (await row.boundingBox())!;
+      if (touch) {
+        assert.ok(toggleBox.width >= 44 && toggleBox.height >= 44, `the toggle is at least 44×44: ${JSON.stringify(toggleBox)}`);
+        assert.ok(rowBox.height >= 44, `a tree row is at least 44 px tall: ${JSON.stringify(rowBox)}`);
+      } else {
+        assert.equal(Math.round(toggleBox.width), 32, `the toggle is 32 px on desktop: ${JSON.stringify(toggleBox)}`);
+        assert.equal(Math.round(toggleBox.height), 32);
+        assert.equal(Math.round(rowBox.height), 32, `a tree row is 32 px on desktop: ${JSON.stringify(rowBox)}`);
+      }
+      await context.close();
+    }
   } finally {
     await browser.close();
   }

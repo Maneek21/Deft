@@ -304,9 +304,17 @@ const still = (role: Role): Mode => ({
   role: () => role, gone: () => false, membersDown: () => false,
   onPatch: () => ({ status: 200, body: {} }), onDelete: () => ({ status: 200, body: {} }),
 });
+/**
+ * A MenuSelect trigger's name: its field, then ": {chosen value}" (final review I2, WCAG 2.5.3). Matches "Role for Pat:
+ * Can edit" for "Role for Pat", never "Role for Patricia: …".
+ */
+const picker = (field: string) => {
+  const escaped = field.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  return { name: new RegExp(`^${escaped}(?:: |$)`) };
+};
 /** Picks an item from a role MenuSelect ("Role for {name}"): a role, or "Remove from drive". */
-const chooseRole = async (tab: any, picker: string, item: string) => {
-  await tab.getByRole('button', { name: picker, exact: true }).click();
+const chooseRole = async (tab: any, field: string, item: string) => {
+  await tab.getByRole('button', picker(field)).click();
   await tab.getByRole(item === 'Remove from drive' ? 'menuitem' : 'menuitemradio', { name: item }).click();
 };
 const search = (tab: any) => tab.evaluate(() => window.location.search);
@@ -332,7 +340,7 @@ test('Drive page (U9b e): a refused role change or removal keeps the server mess
     await tab.getByText('Could not load the members').waitFor();
     assert.equal(await tab.getByText('You need full access to this drive').isVisible(), true, 'the refusal stays beside the load error');
     // Nothing optimistic: the refused role never shows.
-    assert.equal((await tab.getByRole('button', { name: 'Role for Pat', exact: true }).innerText()).trim(), 'Can edit');
+    assert.equal((await tab.getByRole('button', picker('Role for Pat')).innerText()).trim(), 'Can edit');
     await chooseRole(tab, 'Role for Pat', 'Remove from drive');
     await tab.getByText('The owner of a personal drive keeps full access to it').waitFor();
     await tab.getByText('Could not load the members').waitFor();
@@ -712,7 +720,7 @@ test('Drive page (U9b g): Move… from the row menu moves the document to anothe
     const dialog = tab.getByRole('dialog', { name: 'Move document' });
     await dialog.waitFor();
     // The move dialog's Drive picker is a MenuSelect (DOCS-UI U13): open it and choose Archive.
-    await dialog.getByRole('button', { name: 'Drive', exact: true }).click();
+    await dialog.getByRole('button', picker('Drive')).click();
     await tab.getByRole('menuitemradio', { name: 'Archive' }).click();
     const posted = tab.waitForRequest((r: any) => new URL(r.url()).pathname === '/api/documents/doc2/move' && r.method() === 'POST');
     await dialog.getByRole('button', { name: 'Move', exact: true }).click();
@@ -758,10 +766,10 @@ test('Drive page (U9b i): on My drive the owner\'s own row says "Owner", with no
     await own.waitFor();
     assert.match(await own.innerText(), /Owner/);
     assert.equal(await own.getByRole('button').count(), 0, 'no controls on the owner row');
-    assert.equal(await tab.getByRole('button', { name: 'Role for Viewer', exact: true }).count(), 0, 'no role picker');
+    assert.equal(await tab.getByRole('button', picker('Role for Viewer')).count(), 0, 'no role picker');
     assert.equal(await tab.getByRole('button', { name: /^Remove/ }).count(), 0, 'no separate Remove button anywhere');
     // Another member keeps the role picker, whose last item is Remove from drive.
-    await tab.getByRole('button', { name: 'Role for Pat', exact: true }).click();
+    await tab.getByRole('button', picker('Role for Pat')).click();
     await tab.getByRole('menuitem', { name: 'Remove from drive' }).waitFor();
     await tab.keyboard.press('Escape');
     await tab.close();

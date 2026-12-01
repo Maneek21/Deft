@@ -10,6 +10,7 @@ import { useMemo, useState } from 'react';
 import useSWR from 'swr';
 import { Check, FileText, X } from 'lucide-react';
 import { AppDialog } from '../overlay-primitives';
+import { MenuSelect, type MenuSelectOption } from '../controls/menu-select';
 import { driveTreeKey, drivesKey, fetchScoped, recentDocumentsKey, type SessionScope } from './keys';
 
 export type PickedDocument = { id: string; title: string };
@@ -38,6 +39,10 @@ export function DocumentPicker({
   const drives = useSWR<{ drives: ListedDrive[] }>(drivesKey(sessionScope), fetchScoped);
   const tree = useSWR<{ documents: ListedDocument[] }>(source !== 'recent' ? driveTreeKey(sessionScope, source) : null, fetchScoped);
   const openable = (drives.data?.drives ?? []).filter((drive) => drive.role !== null && !drive.frozen);
+  const sources: ReadonlyArray<MenuSelectOption<string>> = [
+    { value: 'recent', label: 'Recent documents' },
+    ...openable.map((drive) => ({ value: drive.id, label: drive.name })),
+  ];
   const active = source === 'recent' ? recent : tree;
 
   const listed = useMemo(() => {
@@ -65,15 +70,14 @@ export function DocumentPicker({
       width={480}
       footer={(
         <div className="flex items-center justify-end gap-2">
-          <button type="button" onClick={onClose} className="min-h-[36px] rounded-md px-3 text-[13px]" style={{ color: 'var(--on-surface-variant)' }}>
+          <button type="button" onClick={onClose} className="deft-btn deft-btn-ghost">
             Cancel
           </button>
           <button
             type="button"
             disabled={picked.length === 0}
             onClick={() => { onPick(picked); onClose(); }}
-            className="min-h-[36px] rounded-md px-3 text-[13px] font-semibold text-white disabled:opacity-50"
-            style={{ background: 'var(--primary-container)' }}
+            className="deft-btn deft-btn-primary"
           >
             {picked.length > 1 ? `Attach ${picked.length} documents` : 'Attach'}
           </button>
@@ -82,17 +86,14 @@ export function DocumentPicker({
     >
       <div className="flex min-w-0 flex-col gap-2">
         <div className="flex min-w-0 flex-wrap gap-2">
-          <select aria-label="Where to look" value={source} onChange={(e) => setSource(e.target.value)}
-            className="min-h-[36px] min-w-0 max-w-full rounded-md px-2 text-[13px]" style={fieldStyle}>
-            <option value="recent">Recent documents</option>
-            {openable.map((drive) => <option key={drive.id} value={drive.id}>{drive.name}</option>)}
-          </select>
+          {/* The shared MenuSelect, not a native select (final review I5). */}
+          <MenuSelect ariaLabel="Where to look" value={source} onChange={setSource} options={sources} />
           <input
             value={query}
             onChange={(e) => setQuery(e.target.value)}
             placeholder="Filter by title"
             aria-label="Filter by title"
-            className="min-h-[36px] min-w-0 flex-1 rounded-md px-2 text-[13px]"
+            className="deft-control deft-control-md min-w-0 flex-1 rounded-md px-2 text-[13px]"
             style={fieldStyle}
           />
         </div>
@@ -113,7 +114,7 @@ export function DocumentPicker({
                 aria-selected={selected}
                 disabled={full}
                 onClick={() => toggle(doc)}
-                className="flex min-h-[40px] w-full min-w-0 items-center gap-2 rounded-lg px-2 text-left disabled:opacity-50"
+                className="deft-control deft-control-md flex w-full min-w-0 items-center gap-2 rounded-lg px-2 text-left disabled:opacity-50"
                 style={{ background: selected ? 'var(--accent-muted)' : 'transparent' }}
               >
                 <span className="flex-shrink-0 text-[13px] leading-none">{doc.icon ?? <FileText size={14} strokeWidth={1.5} style={{ color: 'var(--outline)' }} />}</span>
