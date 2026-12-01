@@ -1,6 +1,10 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { attendeeLabel, createMeetingNotes, meetingNotesAction, meetingNotesDrives, RESPONSE_LABEL } from './meeting-notes';
+import { readFileSync } from 'node:fs';
+import { fileURLToPath } from 'node:url';
+import {
+  attendeeCountLabel, attendeeLabel, createMeetingNotes, meetingNotesAction, meetingNotesDrives, meetingPrepText, RESPONSE_LABEL,
+} from './meeting-notes';
 import type { DriveListItem } from './drive-tree';
 
 // The event detail's Meeting notes row (plan Task M2; U15): "Open meeting
@@ -97,4 +101,42 @@ test('U15: an attendee shows the member name for a matching email in any case, e
 
 test('U15: the response pill reads Going, Declined, Maybe or No reply', () => {
   assert.deepEqual(RESPONSE_LABEL, { accepted: 'Going', declined: 'Declined', tentative: 'Maybe', needsAction: 'No reply' });
+});
+
+// DOCS-UI polish2 D4: the event panel's Meeting prep shows chat lines as chat's plain-text formatter does: a mention
+// "<@id|name>" reads "@name" and tags are stripped, line by line, keeping the brief's "**heading**" and "- " markers.
+// The attendee count is pluralised.
+test('polish2 D4: meeting prep lines are plain text (mentions as @name, no tags); the attendee count is pluralised', () => {
+  const brief = [
+    '**Meeting prep: CP2b Weekly sync**',
+    '**Share**',
+    '- Olive Owner in #docs-room: <@7d5c2221-b070-4527-8d49-b09172908b85|Scribe> please polish the agenda once more',
+    '- Olive Owner in #general: <p>CP2b desktop real-click send 74999</p>',
+    '- Olive Owner in #general: CP2b thread root: does the <b>thread</b> Send button work?',
+    '',
+    'Plain line &amp; more',
+  ].join('\n');
+  assert.equal(meetingPrepText(brief), [
+    '**Meeting prep: CP2b Weekly sync**',
+    '**Share**',
+    '- Olive Owner in #docs-room: @Scribe please polish the agenda once more',
+    '- Olive Owner in #general: CP2b desktop real-click send 74999',
+    '- Olive Owner in #general: CP2b thread root: does the thread Send button work?',
+    '',
+    'Plain line & more',
+  ].join('\n'));
+  assert.doesNotMatch(meetingPrepText(brief), /<@|<\/?p>|7d5c2221/);
+  assert.equal(attendeeCountLabel(1), '1 attendee');
+  assert.equal(attendeeCountLabel(2), '2 attendees');
+  assert.equal(attendeeCountLabel(0), '0 attendees');
+});
+test('polish2 D4: the event panel and the day list draw the prep through meetingPrepText, and the count through attendeeCountLabel', () => {
+  const read = (file: string) => readFileSync(fileURLToPath(new URL(file, import.meta.url)), 'utf8');
+  const modal = read('../components/calendar/event-detail-modal.tsx');
+  assert.match(modal, /<AutomationText text=\{meetingPrepText\(briefText\)\} \/>/);
+  assert.match(modal, /\{attendeeCountLabel\(attendees\.length\)\}/);
+  assert.doesNotMatch(modal, /\{attendees\.length\} Attendees/);
+  assert.doesNotMatch(modal, /dangerouslySetInnerHTML/, 'no new raw HTML');
+  const day = read('../components/calendar/day-detail-panel.tsx');
+  assert.doesNotMatch(day, /plainAutomationText\(briefText\)/, 'the day list strips the markup too');
 });

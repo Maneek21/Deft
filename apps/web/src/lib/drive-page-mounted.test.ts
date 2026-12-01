@@ -123,6 +123,8 @@ type Mode = {
   trashStatus?: () => number;
   /** POST /api/documents (201 with document new1 when not given). */
   onCreate?: (body: any) => { status: number; body: unknown };
+  /** The drive's name, kind and default role, and the workspace's name (polish2 D5: a shared drive's access line). */
+  shared?: { name: string; defaultRole: 'view' | 'comment' | 'edit'; orgName: string };
 };
 
 /** GET /api/document-templates: the six built-in templates, one workspace template, no personal ones. */
@@ -204,7 +206,7 @@ async function open(browser: any, mode: Mode, options: Options = {}) {
     if (url.origin !== ORIGIN) return route.abort();
     if (url.pathname === '/drive/d1') return route.fulfill({ contentType: 'text/html', body: appHtml({ theme: 'dark', css }) });
     if (url.pathname === '/api/auth/me') {
-      return send(200, { user: { id: 'viewer', name: 'Viewer', email: 'viewer@example.test', timezone: 'UTC', role: mode.userRole ?? 'member' }, org: { id: 'org', name: 'Org', slug: 'org' } });
+      return send(200, { user: { id: 'viewer', name: 'Viewer', email: 'viewer@example.test', timezone: 'UTC', role: mode.userRole ?? 'member' }, org: { id: 'org', name: mode.shared?.orgName ?? 'Org', slug: 'org' } });
     }
     const method = request.method();
     const adminPath = mode.adminPath?.() === true;
@@ -218,8 +220,8 @@ async function open(browser: any, mode: Mode, options: Options = {}) {
     if (url.pathname === '/api/drives' && method === 'GET') {
       return send(200, { drives: [
         {
-          id: 'd1', name: personal ? 'My drive' : 'Plans', icon: null, kind: personal ? 'personal' : 'private', system_key: null,
-          role: adminPath ? null : mode.role(), default_role: null, frozen: false, pinned: false, admin_listed: adminPath,
+          id: 'd1', name: personal ? 'My drive' : mode.shared?.name ?? 'Plans', icon: null, kind: personal ? 'personal' : mode.shared ? 'workspace' : 'private', system_key: null,
+          role: adminPath ? null : mode.role(), default_role: mode.shared?.defaultRole ?? null, frozen: false, pinned: false, admin_listed: adminPath,
           is_member: !adminPath, is_mine: personal, owner_name: personal ? 'Viewer' : null,
         },
         ...(mode.extraDrives ?? []),
@@ -266,7 +268,7 @@ async function open(browser: any, mode: Mode, options: Options = {}) {
       }
       if (adminPath) return send(403, { error: 'You don’t have access to this drive', code: 'FORBIDDEN' });
       if (url.pathname === '/api/drives/d1') {
-        return send(200, { drive: { id: 'd1', name: personal ? 'My drive' : 'Plans', icon: null, kind: personal ? 'personal' : 'private', role: mode.role() } });
+        return send(200, { drive: { id: 'd1', name: personal ? 'My drive' : mode.shared?.name ?? 'Plans', icon: null, kind: personal ? 'personal' : mode.shared ? 'workspace' : 'private', role: mode.role() } });
       }
       if (url.pathname === '/api/drives/d1/tree') return send(200, { folders: store.folders, documents: store.documents });
       if (url.pathname === '/api/drives/d1/trash') {
@@ -669,6 +671,49 @@ test('Drive page (h): at 390×844 with touch nothing scrolls sideways, rows show
     const action = (await empty.tab.locator('button', { hasText: /^New document$/ }).boundingBox())!;
     assert.ok(action.width >= 44 && action.height >= 44, `the empty drive's New document is ${action.width}×${action.height}`);
     await empty.tab.close();
+  } finally {
+    await browser.close();
+  }
+});
+
+// DOCS-UI polish2 D5 (visual review, ui-V1-390-dark-all.png): at 390 px the header crushed the drive name to
+// "Enginee…" and wrapped the access line to 3 lines beside the two action buttons. Now the name takes the row beside
+// the icon, the access line and the role chip share the next line at full width, and the actions form a row below
+// them. At 1280 px the header is as before: the access line under the name, the actions on the name's row.
+test('Drive page (polish2 D5): at 390 px the drive name is whole, the access line and role chip share one line, the actions sit below; 1280 unchanged', async () => {
+  const browser = await launch();
+  try {
+    const mode: Mode = { ...still('full'), shared: { name: 'Engineering', defaultRole: 'edit', orgName: 'CP1 Workspace' } };
+    for (const theme of ['dark'] as const) {
+      const { tab } = await open(browser, mode, { width: 390, height: 844, touch: true });
+      const heading = tab.getByRole('heading', { level: 1, name: 'Engineering' });
+      assert.equal(await heading.evaluate((el: HTMLElement) => el.scrollWidth <= el.clientWidth), true, `${theme}: the name is whole, not "Enginee…"`);
+      const title = (await heading.boundingBox())!;
+      const access = (await tab.locator('[data-access-line]').boundingBox())!;
+      const chip = (await tab.locator('[data-role-badge]').boundingBox())!;
+      assert.equal(await tab.locator('[data-access-line]').innerText(), 'Everyone in CP1 Workspace · Can edit');
+      assert.ok(access.height < 26, `the access line is one line (${access.height} px)`);
+      assert.ok(Math.abs((access.y + access.height / 2) - (chip.y + chip.height / 2)) <= 4 && chip.x >= access.x + access.width,
+        `the chip is beside the access line (${JSON.stringify({ access, chip })})`);
+      assert.ok(access.y >= title.y + title.height, 'the access line is below the name');
+      assert.ok(access.x < title.x, 'the access line starts at the content edge, under the icon');
+      for (const name of ['New folder', 'New document']) {
+        const box = (await tab.getByRole('button', { name, exact: true }).boundingBox())!;
+        assert.ok(box.y >= chip.y + chip.height, `${name} is below the access line (${JSON.stringify(box)})`);
+        assert.ok(box.x >= 0 && box.x + box.width <= 390 && box.height >= 44, `${name} is on screen and 44 px`);
+      }
+      assert.ok(await tab.evaluate(() => document.documentElement.scrollWidth <= 390), 'no sideways scroll');
+      await tab.close();
+
+      const wide = (await open(browser, mode, { width: 1280, height: 800 })).tab;
+      const wideTitle = (await wide.getByRole('heading', { level: 1, name: 'Engineering' }).boundingBox())!;
+      const wideAccess = (await wide.locator('[data-access-line]').boundingBox())!;
+      const folder = (await wide.getByRole('button', { name: 'New folder', exact: true }).boundingBox())!;
+      assert.ok(Math.abs(wideAccess.x - wideTitle.x) <= 1, 'desktop: the access line sits under the name');
+      assert.ok(folder.y < wideAccess.y, 'desktop: the actions are on the name\'s row');
+      assert.ok(folder.x > wideTitle.x + wideTitle.width, 'desktop: the actions are right of the name');
+      await wide.close();
+    }
   } finally {
     await browser.close();
   }

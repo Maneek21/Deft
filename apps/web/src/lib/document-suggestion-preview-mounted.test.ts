@@ -933,9 +933,24 @@ test('mounted page (U6 e): on a phone, a bar with "{n} of {m} changes", "List" i
     const sheet = tab.getByRole('dialog', { name: 'Suggested changes' });
     await sheet.waitFor();
     assert.equal(await sheet.getByRole('button', { name: 'Reject' }).count(), 1);
+    // Polish2 D3: the sheet's footer has the desktop panel's pair, the primary first and then Reject, both on screen
+    // and 44 px, so Accept isn't left on the bar behind the open sheet.
+    const sheetPair = async (step: string, primaryName: string) => {
+      const accept = await sheet.getByRole('button', { name: primaryName, exact: true }).boundingBox();
+      const reject = await sheet.getByRole('button', { name: 'Reject', exact: true }).boundingBox();
+      assert.ok(accept && reject, `${step}: ${primaryName} and Reject are in the sheet`);
+      for (const [name, box] of [[primaryName, accept], ['Reject', reject]] as const) {
+        assert.ok(box.width >= 44 && box.height >= 44 && box.x >= 0 && box.x + box.width <= 390 && box.y >= 0 && box.y + box.height <= 844,
+          `${step}: ${name} is on screen and 44 px (${JSON.stringify(box)})`);
+      }
+      assert.ok(accept.x + accept.width <= reject.x + 0.5 && Math.abs(accept.y - reject.y) <= 1, `${step}: ${primaryName} comes first, beside Reject`);
+    };
+    await sheetPair('phone: list open', 'Accept all');
     await same('phone: list open', 0, initial);
     await toggleChange(sheet, 1);
     await tab.locator('.deft-sg-new--off[data-suggestion-index="1"]').waitFor();
+    await sheet.getByRole('button', { name: 'Accept 2 of 3', exact: true }).waitFor();
+    await sheetPair('phone: one unticked', 'Accept 2 of 3');
     await same('phone: toggle', 0, initial);
     await tab.keyboard.press('Escape');
     await sheet.waitFor({ state: 'detached' });

@@ -262,14 +262,17 @@ export default function DriveDetailPage() {
   return (
     <div className="flex-1 overflow-y-auto">
       <div className={`${CONTAINER} pb-8`}>
-        <header className="flex items-start gap-3 pb-4 pt-6 md:pt-8">
-          <div aria-hidden="true" className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl text-[20px]" style={{ background: 'var(--surface-container-high)', color: 'var(--on-surface-variant)' }}>
+        {/* Polish2 D5: a grid, so a phone stacks it (the icon and the name; the access line and role chip at full
+            width; the actions as a row) while a desktop keeps one row (the icon, the name over the access line, the
+            actions on the right), as before. */}
+        <header className="grid grid-cols-[auto_minmax(0,1fr)] items-center gap-x-3 gap-y-2 pb-4 pt-6 md:grid-cols-[auto_minmax(0,1fr)_auto] md:items-start md:gap-y-0 md:pt-8">
+          <div aria-hidden="true" className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl text-[20px] md:row-span-2" style={{ background: 'var(--surface-container-high)', color: 'var(--on-surface-variant)' }}>
             {icon ?? <HardDrive size={20} strokeWidth={1.5} />}
           </div>
-          <div className="min-w-0 flex-1">
-            <h1 title={title} className="truncate text-[1.5rem] font-semibold leading-tight" style={{ color: 'var(--on-surface)' }}>{title}</h1>
-            <div className="mt-1 flex flex-wrap items-center gap-x-2 gap-y-1">
-              {accessLine && <span className="min-w-0 text-[13px]" style={{ color: 'var(--on-surface-variant)' }}>{accessLine}</span>}
+          <h1 title={title} className="min-w-0 truncate text-[1.5rem] font-semibold leading-tight md:col-start-2 md:row-start-1" style={{ color: 'var(--on-surface)' }}>{title}</h1>
+          {(accessLine || (role && !adminPath)) && (
+            <div className="col-span-2 flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1 md:col-span-1 md:col-start-2 md:row-start-2 md:mt-1">
+              {accessLine && <span data-access-line="" className="min-w-0 text-[13px]" style={{ color: 'var(--on-surface-variant)' }}>{accessLine}</span>}
               {/* A static badge, not the interactive .deft-pill (final review M5): no hover, no 44 px touch target. */}
               {role && !adminPath && (
                 <span data-role-badge="" className="inline-flex shrink-0 items-center rounded-full px-2 py-0.5 text-[11px] font-medium"
@@ -278,9 +281,9 @@ export default function DriveDetailPage() {
                 </span>
               )}
             </div>
-          </div>
+          )}
           {canEdit && (
-            <div className="flex shrink-0 items-start gap-2">
+            <div className="col-span-2 flex shrink-0 items-start gap-2 md:col-span-1 md:col-start-3 md:row-span-2 md:row-start-1">
               <button
                 type="button"
                 aria-label="New folder"

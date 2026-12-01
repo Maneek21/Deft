@@ -11,8 +11,8 @@
 //   accept"), "Reject", and the line saying how agent edits land for the
 //   viewer (their own GET /api/document-settings).
 // - On a phone it is `SuggestionReviewBar`: a bar fixed to the bottom with
-//   "{n} of {m} changes", "List" (a bottom sheet with the same list and
-//   "Reject") and the same primary button.
+//   "{n} of {m} changes", "List" (a bottom sheet with the same list, the same
+//   primary button and "Reject") and the same primary button.
 // The page holds which changes are ticked and which one was last activated,
 // so the live editor draws the same selection in place (U5's preview); each
 // component tells the page what it shows through `onShown`, null whenever
@@ -305,8 +305,10 @@ export function SuggestionReviewBar(props: SuggestionReviewProps) {
           </div>
         )}
       </div>
+      {/* Polish2 D3: the sheet's footer has the desktop panel's pair (the primary, then Reject), so Accept isn't left on
+          the bar behind the open sheet. */}
       <AppBottomSheet open={listOpen && pending && !state} onClose={() => setListOpen(false)} title={SUGGESTED_CHANGES}
-        footer={<div className="flex justify-end">{rejectButton}</div>}>
+        footer={<div className="flex flex-wrap items-center gap-2">{primary}{rejectButton}</div>}>
         <div className="min-w-0">
           {readOnly && <ReadOnlyLine />}
           <SuggestionChangeList blocks={blocks} selected={selected} density="comfortable" disabled={busy !== null}

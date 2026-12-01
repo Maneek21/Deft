@@ -13,7 +13,8 @@ import { DRIVES_KEY, fetchJson } from '@/lib/drive-actions';
 import type { DriveListItem } from '@/lib/drive-tree';
 import { MY_DRIVE } from '@/lib/document-copy';
 import {
-  attendeeEmailKey, attendeeLabel, createMeetingNotes, meetingNotesAction, meetingNotesDrives, meetingNotesHref, RESPONSE_LABEL,
+  attendeeCountLabel, attendeeEmailKey, attendeeLabel, createMeetingNotes, meetingNotesAction, meetingNotesDrives, meetingNotesHref,
+  meetingPrepText, RESPONSE_LABEL,
 } from '@/lib/meeting-notes';
 import { fetchScopedJson, membersKey } from '@/components/documents/document-keys';
 import { MenuSelect } from '@/components/controls/menu-select';
@@ -201,7 +202,7 @@ export function EventDetailModal({
               <div className="flex items-center gap-2 mb-2">
                 <Users size={14} style={{ color: 'var(--text-tertiary)' }} />
                 <span className="text-[11px] font-semibold" style={{ color: 'var(--text-secondary)' }}>
-                  {attendees.length} Attendees
+                  {attendeeCountLabel(attendees.length)}
                 </span>
               </div>
               <ul className="ml-6 space-y-1.5" aria-label="Attendees">
@@ -238,7 +239,8 @@ export function EventDetailModal({
                   {briefGenerator === 'fallback' ? 'Basic summary' : 'AI synthesis'}
                 </span>
               </div>
-              <AutomationText text={briefText} />
+              {/* Polish2 D4: chat lines as plain text (mentions as @name, no tags), never raw markup. */}
+              <AutomationText text={meetingPrepText(briefText)} />
             </div>
           )}
 

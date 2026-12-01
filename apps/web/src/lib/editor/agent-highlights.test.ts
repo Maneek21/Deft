@@ -201,3 +201,44 @@ test('U5: onChange fires once after an agent edit changes the highlight list', a
     editor.destroy();
   }
 });
+
+// DOCS-UI polish2 D2: an agent that edits the same block again doesn't stack a second label on it. Each block shows
+// one label, for its latest edit, with the repeats folded into a count ("Scribe · for Olive Owner · 3 edits"); the
+// per-edit detail stays in History. Names still come only from the viewer's own list (C4).
+test('polish2 D2: one label per block, for the latest edit, with repeats folded into a count', () => {
+  const ydoc = jsonToYDoc(CONTENT);
+  const at = (minutes: number) => new Date(NOW + minutes * 60_000).toISOString();
+  const stored = [
+    { blockIds: ['blk-b'], agentUserId: 'u-defty', askerUserId: 'u-sam', until: PAST },
+    { blockIds: ['blk-b'], agentUserId: 'u-defty', askerUserId: 'u-sam', until: at(10) },
+    { blockIds: ['blk-d'], agentUserId: 'u-defty', askerUserId: 'u-sam', until: at(15) },
+    { blockIds: ['blk-b'], agentUserId: 'u-defty', askerUserId: 'u-sam', until: at(20) },
+    { blockIds: ['blk-b', 'blk-c'], agentUserId: 'u-scribe', askerUserId: 'u-olive', until: at(25) },
+  ];
+  ydoc.getMap(AGENT_HIGHLIGHT_MAP).set(AGENT_HIGHLIGHT_KEY, stored);
+  const { editor, state } = liveState(ydoc, yDocToJson(ydoc), () => NOW);
+  try {
+    const people = new Map([['u-defty', 'Defty'], ['u-sam', 'Sam'], ['u-scribe', 'Scribe'], ['u-olive', 'Olive Owner']]);
+    const plan = highlightPlan(state.doc, activeHighlights(stored, NOW), (id) => collaboratorName(people, id));
+    // blk-b: three edits still in time (the expired one isn't counted); the latest is Scribe's for Olive Owner.
+    assert.deepEqual(plan.labels.map((l) => l.text), ['Scribe · for Olive Owner · 3 edits', 'Defty · for Sam']);
+    assert.deepEqual(plan.blocks.map((b) => b.blockId), ['blk-b', 'blk-c', 'blk-d']);
+    // A tie on time goes to the later entry.
+    const tie = [
+      { blockIds: ['blk-a'], agentUserId: 'u-defty', askerUserId: 'u-sam', until: at(5) },
+      { blockIds: ['blk-a'], agentUserId: 'u-scribe', askerUserId: 'u-sam', until: at(5) },
+    ];
+    assert.deepEqual(highlightPlan(state.doc, tie, (id) => collaboratorName(people, id)).labels.map((l) => l.text), ['Scribe · for Sam · 2 edits']);
+    // A viewer whose list hides the asker still sees only "A collaborator", with the count.
+    const guest = new Map([['u-scribe', 'Scribe']]);
+    assert.deepEqual(highlightPlan(state.doc, activeHighlights(stored, NOW), (id) => collaboratorName(guest, id)).labels.map((l) => l.text),
+      ['Scribe · for A collaborator · 3 edits', 'A collaborator · for A collaborator']);
+    // The plugin draws two labels, not four.
+    const widgets = agentHighlightsKey.getState(state)!.find().filter((d) => typeof (d as unknown as Drawn).type.toDOM === 'function');
+    assert.equal(widgets.length, 2);
+    assert.equal(highlightLabel({ agentUserId: 'u-scribe', askerUserId: 'u-olive' }, (id) => collaboratorName(people, id), 3), 'Scribe · for Olive Owner · 3 edits');
+    assert.equal(highlightLabel({ agentUserId: 'u-scribe', askerUserId: 'u-olive' }, (id) => collaboratorName(people, id), 1), 'Scribe · for Olive Owner');
+  } finally {
+    editor.destroy();
+  }
+});

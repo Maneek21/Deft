@@ -57,15 +57,22 @@ export function nextHighlightExpiry(highlights: readonly AgentHighlight[]): numb
   return next;
 }
 
-/** "Defty · for Sam": the agent and the person who asked, each named for this viewer from their id. */
-export function highlightLabel(h: Pick<AgentHighlight, 'agentUserId' | 'askerUserId'>, nameFor: HighlightNameFor): string {
-  return `${nameFor(h.agentUserId)} · for ${nameFor(h.askerUserId)}`;
+/**
+ * "Defty · for Sam": the agent and the person who asked, each named for this viewer from their id. With more than one
+ * edit labelled on the same block (polish2 D2), the count follows: "Scribe · for Olive Owner · 3 edits".
+ */
+export function highlightLabel(h: Pick<AgentHighlight, 'agentUserId' | 'askerUserId'>, nameFor: HighlightNameFor, edits = 1): string {
+  const label = `${nameFor(h.agentUserId)} · for ${nameFor(h.askerUserId)}`;
+  return edits > 1 ? `${label} · ${edits} edits` : label;
 }
 
 export type HighlightPlan = {
   /** Each highlighted top-level block, once, in document order. */
   blocks: Array<{ blockId: string; from: number; to: number }>;
-  /** One label per highlight, at the start of its first block. */
+  /**
+   * One label per block that starts a highlight (polish2 D2): the latest of the edits labelled there (the latest
+   * `until`, then the later entry), with the others folded into its count. The per-edit detail is in History.
+   */
   labels: Array<{ pos: number; text: string }>;
 };
 
@@ -79,17 +86,23 @@ export function highlightPlan(doc: ProseMirrorNode, highlights: readonly AgentHi
     if (typeof id === 'string' && id && !positions.has(id)) positions.set(id, { from: offset, to: offset + node.nodeSize });
   });
   const drawn = new Set<string>();
+  /** Per label position: the latest edit labelled there and how many are. */
+  const byPos = new Map<number, { latest: AgentHighlight; until: number; edits: number }>();
   for (const h of highlights) {
     const present = h.blockIds.map((id) => ({ id, at: positions.get(id) })).filter((b): b is { id: string; at: { from: number; to: number } } => !!b.at);
     if (present.length === 0) continue;
     const first = present.reduce((a, b) => (b.at.from < a.at.from ? b : a));
-    plan.labels.push({ pos: first.at.from, text: highlightLabel(h, nameFor) });
+    const until = Date.parse(h.until);
+    const seen = byPos.get(first.at.from);
+    if (!seen) byPos.set(first.at.from, { latest: h, until, edits: 1 });
+    else byPos.set(first.at.from, until >= seen.until ? { latest: h, until, edits: seen.edits + 1 } : { ...seen, edits: seen.edits + 1 });
     for (const block of present) {
       if (drawn.has(block.id)) continue;
       drawn.add(block.id);
       plan.blocks.push({ blockId: block.id, ...block.at });
     }
   }
+  for (const [pos, { latest, edits }] of byPos) plan.labels.push({ pos, text: highlightLabel(latest, nameFor, edits) });
   plan.blocks.sort((a, b) => a.from - b.from);
   plan.labels.sort((a, b) => a.pos - b.pos);
   return plan;
