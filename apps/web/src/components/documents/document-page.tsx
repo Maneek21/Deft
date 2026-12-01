@@ -61,6 +61,7 @@ import { collaboratorName, namesWithDefty } from '@/lib/collab-people';
 import { announceDocumentUpdated } from '@/lib/document-events';
 import { liveContentOf } from '@/lib/document-live-content';
 import type { DocumentUser } from '@/lib/editor/document-extensions';
+import type { SuggestionPreviewModel } from '@/lib/editor/suggestion-preview';
 import { AppDialog } from '@/components/overlay-primitives';
 import { Callout } from '@/components/controls/callout';
 import { EmptyState } from '@/components/empty-state';
@@ -246,6 +247,35 @@ const NO_IDS: ReadonlySet<string> = new Set();
 /** How often the page reads the suggestion list again (an agent's suggestion sends no document event). */
 const SUGGESTIONS_REFRESH_MS = 30_000;
 
+/**
+ * The review's change ids in the order the live editor draws them (polish2 P1: suggestionDisplayOrder), read again
+ * when the document changes. Null with no live editor or no review: the review keeps its own order. The preview
+ * module is the editor's own lazy chunk, loaded by then, so the page doesn't pull the editor in.
+ */
+function useDisplayOrder(editor: Editor | null, model: SuggestionPreviewModel | null): string[] | null {
+  const [order, setOrder] = useState<string[] | null>(null);
+  useEffect(() => {
+    if (!editor || !model) return;
+    let cancelled = false;
+    let read: (() => void) | null = null;
+    void import('@/lib/editor/suggestion-preview').then(({ suggestionDisplayOrder }) => {
+      if (cancelled || editor.isDestroyed) return;
+      read = () => {
+        if (editor.isDestroyed) return;
+        const next = suggestionDisplayOrder(editor.state.doc, model);
+        setOrder((previous) => (previous && previous.join('\u0000') === next.join('\u0000') ? previous : next));
+      };
+      read();
+      editor.on('update', read);
+    });
+    return () => {
+      cancelled = true;
+      if (read) editor.off('update', read);
+    };
+  }, [editor, model]);
+  return editor && model ? order : null;
+}
+
 export function DocumentPage({ documentId, reviewId = null }: {
   documentId: string;
   /** `?review=<suggestion id>`: open that suggestion's review (the approval card's "Review in document"). */
@@ -364,6 +394,8 @@ export function DocumentPage({ documentId, reviewId = null }: {
   // The live editor once it exists, as a content store for History's comparison (DOCS-UI U13, fix round 1).
   const [liveEditor, setLiveEditor] = useState<Editor | null>(null);
   const liveContent = useMemo(() => (liveEditor ? liveContentOf(liveEditor) : null), [liveEditor]);
+  // Polish2 P1: the review lists and numbers its changes as the live editor draws them (document order).
+  const displayOrder = useDisplayOrder(liveEditor, preview);
   const revalidateSuggestions = suggestions.mutate;
   const closeReview = useCallback(() => {
     setReviewing(null);
@@ -500,6 +532,7 @@ export function DocumentPage({ documentId, reviewId = null }: {
     onShown: setShownReview,
     // No live editor: nothing is drawn in place, so the review says the changes show only there.
     readOnly: fallback,
+    displayOrder: fallback ? null : displayOrder,
     onClose: closeReview,
     onSettled: (text) => {
       closeReview();

@@ -43,6 +43,18 @@ export type SuggestionSummary = {
 
 export type SuggestionList = { mine: SuggestionSummary[]; others: Array<{ pending: number; asker_name: string }> };
 
+/**
+ * The review's blocks in the order the document shows them (polish2 P1): `order` is suggestionDisplayOrder's ids, from
+ * the live editor. Blocks it doesn't list follow in review order; with no order (no live editor) it is the review order.
+ */
+export function inDisplayOrder<T extends { block_id: string }>(blocks: readonly T[], order: readonly string[] | null | undefined): T[] {
+  if (!order || order.length === 0) return [...blocks];
+  const rank = new Map(order.map((id, at) => [id, at]));
+  return blocks.map((block, at) => ({ block, at }))
+    .sort((p, q) => (rank.get(p.block.block_id) ?? order.length + p.at) - (rank.get(q.block.block_id) ?? order.length + q.at))
+    .map(({ block }) => block);
+}
+
 export type ReviewRow = { blockId: string; state: 'added' | 'removed' | 'changed'; conflict: boolean; selected: boolean };
 
 /** Each changed block of the review, in its order: added (no before), removed (no after) or changed, its conflict, and whether it is chosen. */

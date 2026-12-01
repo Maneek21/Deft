@@ -1,12 +1,16 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
+import { createRequire } from 'node:module';
+import { fileURLToPath } from 'node:url';
 import { Editor } from '@tiptap/core';
 import { EditorState, type Transaction } from '@tiptap/pm/state';
 import { documentSchemaExtensions, getDocumentSchema } from '@deft/doc-schema';
 import { proposalOrder } from '@deft/doc-schema/proposal-order';
 import {
-  NEW_PLACED_AT_END, SuggestionPreview, setSuggestionPreview, suggestionPreviewKey, suggestionPreviewPlan, type SuggestionPreviewModel,
+  NEW_PLACED_AT_END, SuggestionPreview, setSuggestionPreview, suggestionDisplayOrder, suggestionPreviewKey, suggestionPreviewPlan,
+  type SuggestionPreviewModel,
 } from './suggestion-preview';
+import { inDisplayOrder } from '@/lib/suggestion-review';
 
 // An agent's suggested edit shown in place (DOCS-UI U5; design 3.8). The
 // preview is decorations only: numbered markers, the old text struck through,
@@ -262,4 +266,62 @@ test('the extension draws decorations by meta only: no document change, out of t
   // A destroyed editor is left alone.
   assert.doesNotThrow(() => setSuggestionPreview(editor, null));
   assert.doesNotThrow(() => setSuggestionPreview(null, null));
+});
+
+/** A DOM for drawing widgets: happy-dom, which @deft/doc-schema already depends on (as agent-highlights.test.ts does). */
+function withDom<T>(run: () => T): T {
+  const docSchema = createRequire(fileURLToPath(new URL('../../../../../packages/doc-schema/package.json', import.meta.url)));
+  const { Window } = docSchema('happy-dom') as { Window: new () => { document: Document; close(): void } };
+  const window = new Window();
+  const previous = (globalThis as { document?: Document }).document;
+  (globalThis as { document?: Document }).document = window.document;
+  try {
+    return run();
+  } finally {
+    (globalThis as { document?: Document }).document = previous;
+    window.close();
+  }
+}
+
+// DOCS-UI polish2 P1 (visual review: the numbers read 1, 3, 2 top to bottom). The numbers shown follow the document:
+// suggestionDisplayOrder lists the changes' ids where each is drawn (as if every change were ticked, so unticking one
+// never renumbers the rest; a removed block already gone from the document goes last). The review's own order stays
+// for everything else: `index`, data-suggestion-index, activation, and what Accept sends.
+test('polish2 P1: the changes are numbered by document position; the review order stays the identity', () => {
+  const doc = docOf(paragraph('a', 'Alpha'), paragraph('b', 'Bravo'), paragraph('c', 'Charlie'));
+  const blocks: SuggestionPreviewModel['blocks'] = [
+    { block_id: 'c', before: paragraph('c', 'Charlie'), after: paragraph('c', 'Charlie!'), conflict: false, previous_block_id: 'b' },
+    { block_id: 'n', before: null, after: paragraph('n', 'November'), conflict: false, previous_block_id: 'a' },
+    { block_id: 'a', before: paragraph('a', 'Alpha'), after: paragraph('a', 'Alpha!'), conflict: false, previous_block_id: null },
+    { block_id: 'gone', before: paragraph('gone', 'Gone'), after: null, conflict: false, previous_block_id: null },
+  ];
+  assert.deepEqual(suggestionDisplayOrder(doc, model(blocks, ['c', 'n', 'a', 'gone'])), ['a', 'n', 'c', 'gone']);
+  assert.deepEqual(suggestionDisplayOrder(doc, model(blocks, ['c'])), ['a', 'n', 'c', 'gone'], 'unticking never renumbers');
+  assert.deepEqual(suggestionDisplayOrder(doc, null), []);
+  // The panel's rows in that order; with no order (no live editor), the review's.
+  assert.deepEqual(inDisplayOrder(blocks, ['a', 'n', 'c', 'gone']).map((b) => b.block_id), ['a', 'n', 'c', 'gone']);
+  assert.deepEqual(inDisplayOrder(blocks, null).map((b) => b.block_id), ['c', 'n', 'a', 'gone']);
+  assert.deepEqual(inDisplayOrder(blocks, ['a']).map((b) => b.block_id), ['a', 'c', 'n', 'gone'], 'ids it doesn\'t list keep the review order, after');
+
+  // The markers drawn read 1, 2, 3 top to bottom; each keeps its review index as data-suggestion-index.
+  const content = { type: 'doc', content: [paragraph('a', 'Alpha'), paragraph('b', 'Bravo'), paragraph('c', 'Charlie')] };
+  const editor = new Editor({ element: null, content: content as never, extensions: [...documentSchemaExtensions(), SuggestionPreview] });
+  let live = EditorState.create({ schema: editor.schema, doc: editor.state.doc, plugins: editor.extensionManager.plugins });
+  const mounted = {
+    schema: editor.schema, storage: editor.storage,
+    get state() { return live; },
+    view: { dispatch: (tr: Transaction) => { live = live.apply(tr); } },
+  } as unknown as Editor;
+  try {
+    setSuggestionPreview(mounted, model(blocks, ['c', 'n', 'a', 'gone']));
+    type Drawn = { from: number; type: { toDOM?: () => HTMLElement; spec?: { side?: number } } };
+    const widgets = (suggestionPreviewKey.getState(live)!.decorations.find() as unknown as Drawn[])
+      .filter((d) => typeof d.type.toDOM === 'function')
+      .sort((p, q) => p.from - q.from || (p.type.spec?.side ?? 0) - (q.type.spec?.side ?? 0));
+    const markers = withDom(() => widgets.map((d) => d.type.toDOM!()).filter((el) => el.classList.contains('deft-sg-marker'))
+      .map((el) => [el.getAttribute('data-suggestion-index'), el.querySelector('.deft-sg-n')!.textContent, el.querySelector('.sr-only')!.textContent]));
+    assert.deepEqual(markers, [['3', '1', 'Suggested change 1 of 4'], ['2', '2', 'Suggested change 2 of 4'], ['1', '3', 'Suggested change 3 of 4']]);
+  } finally {
+    editor.destroy();
+  }
 });

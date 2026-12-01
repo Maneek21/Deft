@@ -528,13 +528,23 @@ const PAGE_DOCUMENT = {
   breadcrumb: [{ type: 'drive', id: 'd1', title: 'Engineering' }, { type: 'document', id: 'doc1', title: 'Retry policy' }],
   role: 'edit', last_edited_by: null, last_edited_at: null, is_template: false, live: true,
 };
-const SUMMARY: Record<string, string> = { s1: 'Tighten the retry section', s2: 'Reword the last line' };
-/** What GET …/suggestions/:sid answers the asker: s1 is MODEL_A's changes, s2 MODEL_C's. */
-const reviewOf = (id: 's1' | 's2') => ({
+const SUMMARY: Record<string, string> = { s1: 'Tighten the retry section', s2: 'Reword the last line', s3: 'Out of order' };
+/**
+ * Polish2 P1: a review whose order isn't the document's. Review order f, n1, b; drawn top to bottom n1 (after a), b, f.
+ */
+const MODEL_P1 = {
+  blocks: [
+    { block_id: 'f', before: paragraph('f', TEXT.f!), after: paragraph('f', 'Foxtrot proposed'), conflict: false, previous_block_id: 'e' },
+    { block_id: 'n1', before: null, after: paragraph('n1', 'November proposed'), conflict: false, previous_block_id: 'a' },
+    { block_id: 'b', before: paragraph('b', TEXT.b!), after: paragraph('b', 'Bravo proposed'), conflict: false, previous_block_id: 'n1' },
+  ],
+};
+/** What GET …/suggestions/:sid answers the asker: s1 is MODEL_A's changes, s2 MODEL_C's, s3 MODEL_P1's. */
+const reviewOf = (id: 's1' | 's2' | 's3') => ({
   suggestion: {
     id, status: 'pending', asker: { id: 'viewer', name: 'Viewer' }, revision: 4, summary: SUMMARY[id],
     created_at: '2026-12-01T09:55:00.000Z', expires_at: '2026-12-15T10:00:00.000Z',
-    blocks: (id === 's1' ? MODEL_A : MODEL_C).blocks,
+    blocks: (id === 's1' ? MODEL_A : id === 's3' ? MODEL_P1 : MODEL_C).blocks,
   },
 });
 const MINE_S1 = { id: 's1', status: 'pending', summary: SUMMARY.s1, created_at: '2026-12-01T09:55:00.000Z', expires_at: '2026-12-15T10:00:00.000Z',
@@ -556,7 +566,7 @@ async function openPage(browser: any, css: string, js: string, url: string, view
   const doc = serverDoc();
   const outbound: Uint8Array[] = [];
   const server: PageServer = {
-    mine: [MINE_S1], review: (id) => (id === 's1' || id === 's2' ? { status: 200, body: reviewOf(id) } : { status: 404, body: { error: 'Not found', code: 'NOT_FOUND' } }),
+    mine: [MINE_S1], review: (id) => (id === 's1' || id === 's2' || id === 's3' ? { status: 200, body: reviewOf(id) } : { status: 404, body: { error: 'Not found', code: 'NOT_FOUND' } }),
     apply: () => ({ status: 500, body: { error: 'Not expected', code: 'INTERNAL_ERROR' } }),
     reviewGets: {}, applies: [], rejects: 0,
   };
@@ -989,6 +999,46 @@ test('mounted page (U6 e): on a phone, a bar with "{n} of {m} changes", "List" i
     assert.doesNotMatch((await tab.locator('main').getAttribute('class')) ?? '', /\bpb-24\b/);
     await tab.getByRole('button', { name: 'Review changes' }).waitFor();
     await same('phone: close', 0, initial);
+    assert.deepEqual(errors, []);
+    await context.close();
+  } finally {
+    await browser.close();
+  }
+});
+
+// DOCS-UI polish2 P1 (visual review: the in-document numbers read 1, 3, 2): a review whose order isn't the document's
+// is numbered by document position, in the document and in the panel alike. The review's order stays the identity:
+// the markers' data-suggestion-index, activation and what is unticked.
+test('mounted page (polish2 P1): the document and the panel number the changes top to bottom, the same way', async () => {
+  const css = await pageStyles();
+  const js = await pageBundle();
+  const browser = await launchBrowser();
+  try {
+    const { context, tab, errors, doc, outbound } = await openPage(browser, css, js, '/d/doc1?review=s3', { width: 1280, height: 800 });
+    const same = invariants(tab, doc, outbound);
+    const initial = yDocToJson(doc) as Json;
+    const review = tab.locator('aside[aria-label="Suggested changes"]');
+    await tab.locator('.deft-sg-marker').nth(2).waitFor();
+    // The document: n1 (review 2), b (review 3), f (review 1), numbered 1, 2, 3 top to bottom.
+    const markers = () => tab.locator('.ProseMirror .deft-sg-marker').evaluateAll((els: Element[]) => els
+      .map((el) => [el.getAttribute('data-suggestion-index'), el.querySelector('.deft-sg-n')?.textContent ?? '']));
+    await tab.waitForFunction(() => Array.from(document.querySelectorAll('.ProseMirror .deft-sg-marker .deft-sg-n')).map((el) => el.textContent).join() === '1,2,3');
+    assert.deepEqual(await markers(), [['2', '1'], ['3', '2'], ['1', '3']]);
+    // The panel: the same order and numbers.
+    const rows = await review.locator('ol > li').evaluateAll((els: Element[]) => els.map((li) => [
+      li.querySelector('[role="button"] > span[aria-hidden="true"]')?.textContent ?? '', /November|Bravo|Foxtrot/.exec(li.textContent ?? '')?.[0] ?? '',
+    ]));
+    assert.deepEqual(rows, [['1', 'November'], ['2', 'Bravo'], ['3', 'Foxtrot']]);
+    await same('P1: open', 0, initial);
+    // "Include change 1" is the first row (n1): its proposal dims.
+    await toggleChange(review, 1);
+    await tab.locator('.deft-sg-new--off[data-suggestion-index="2"]').waitFor();
+    assert.deepEqual(await markers(), [['2', '1'], ['3', '2'], ['1', '3']], 'unticking never renumbers');
+    await same('P1: untick', 0, initial);
+    // "Show change 3 in the document" pulses f's marker (review 1).
+    await review.getByRole('button', { name: 'Show change 3 in the document' }).click();
+    await tab.locator('.deft-sg-marker--pulse[data-suggestion-index="1"]').waitFor();
+    await same('P1: activate', 0, initial);
     assert.deepEqual(errors, []);
     await context.close();
   } finally {

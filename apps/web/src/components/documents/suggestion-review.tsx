@@ -37,7 +37,7 @@ import { AppBottomSheet } from '@/components/overlay-primitives';
 import { Callout } from '@/components/controls/callout';
 import { acceptLabel, AGENT_EDIT_MODE_LABEL, REJECT, SUGGESTED_CHANGES, type AgentEditMode } from '@/lib/document-copy';
 import {
-  applySuggestionBlocks, handleApplyOutcome, rejectSuggestionReview, REVISION_CHANGED_NOTICE, REVISION_REFRESH_FAILED_NOTICE,
+  applySuggestionBlocks, handleApplyOutcome, inDisplayOrder, rejectSuggestionReview, REVISION_CHANGED_NOTICE, REVISION_REFRESH_FAILED_NOTICE,
   type SuggestionReview,
 } from '@/lib/suggestion-review';
 import { SuggestionChangeList } from './suggestion-change-list';
@@ -80,6 +80,11 @@ export type SuggestionReviewProps = {
   onShown?: (review: SuggestionReview | null) => void;
   /** No live editor (live editing off, busy, paused): the changes show only here. */
   readOnly?: boolean;
+  /**
+   * The changes' ids in document order, from the live editor (polish2 P1: suggestionDisplayOrder): the rows are listed and
+   * numbered in it, as the document's markers are. Null or absent: review order. Activation still names the review's number.
+   */
+  displayOrder?: readonly string[] | null;
   onClose: () => void;
   /** The suggestion was accepted or rejected: what to tell the person. */
   onSettled: (message: string) => void;
@@ -200,6 +205,24 @@ function useSuggestionReview({ documentId, suggestionId, scope, unticked, onShow
   return { suggestion, blocks, selected, pending, busy, notice, state, primary, rejectButton };
 }
 
+/**
+ * The change list in document order (polish2 P1). The rows' numbers are their places in that order, as the markers in
+ * the document are; activating one still tells the page the change's review number, the identity the editor uses.
+ */
+function OrderedChangeList({ blocks, displayOrder, selected, busy, onToggle, activeIndex, onActivate }: {
+  blocks: SuggestionReview['blocks']; displayOrder?: readonly string[] | null; selected: ReadonlySet<string>; busy: boolean;
+  onToggle: (blockId: string) => void; activeIndex?: number | null; onActivate?: (index: number) => void;
+}) {
+  const shown = inDisplayOrder(blocks, displayOrder);
+  const reviewNumber = (blockId: string) => blocks.findIndex((block) => block.block_id === blockId) + 1;
+  const activeId = activeIndex ? blocks[activeIndex - 1]?.block_id : undefined;
+  const shownActive = activeId === undefined ? -1 : shown.findIndex((block) => block.block_id === activeId);
+  return (
+    <SuggestionChangeList blocks={shown} selected={selected} density="comfortable" disabled={busy}
+      onToggle={onToggle} onActivate={onActivate ? (_index, blockId) => onActivate(reviewNumber(blockId)) : undefined}
+      activeIndex={shownActive >= 0 ? shownActive : null} />
+  );
+}
 /** "Agent edits land for you as “{mode}”. Change": the viewer's own setting; nothing while it loads or on an error. */
 function ModeLine({ scope }: { scope: SessionScope }) {
   const settings = useSWR<{ agent_edit_mode?: unknown }>(documentSettingsKey(scope), fetchScopedJson, {
@@ -221,7 +244,7 @@ function ReadOnlyLine() {
 
 /** The desktop review: the body of the page's 380 px column. */
 export function SuggestionReviewPanel(props: SuggestionReviewProps) {
-  const { scope, agentName, onToggle, activeIndex, onActivate, readOnly, onClose } = props;
+  const { scope, agentName, onToggle, activeIndex, onActivate, readOnly, onClose, displayOrder } = props;
   const { suggestion, blocks, selected, pending, busy, notice, state, primary, rejectButton } = useSuggestionReview(props);
   return (
     <div className="flex min-h-0 min-w-0 flex-1 flex-col">
@@ -247,9 +270,8 @@ export function SuggestionReviewPanel(props: SuggestionReviewProps) {
         ) : (
           <>
             {readOnly && <ReadOnlyLine />}
-            <SuggestionChangeList blocks={blocks} selected={selected} density="comfortable" disabled={busy !== null}
-              onToggle={onToggle} onActivate={onActivate ? (index) => onActivate(index + 1) : undefined}
-              activeIndex={activeIndex ? activeIndex - 1 : null} />
+            <OrderedChangeList blocks={blocks} displayOrder={displayOrder} selected={selected} busy={busy !== null}
+              onToggle={onToggle} onActivate={onActivate} activeIndex={activeIndex} />
           </>
         )}
       </div>
@@ -268,7 +290,7 @@ export function SuggestionReviewPanel(props: SuggestionReviewProps) {
 
 /** The phone review: a bar fixed to the bottom, and "List" for the changes in a bottom sheet. */
 export function SuggestionReviewBar(props: SuggestionReviewProps) {
-  const { onToggle, activeIndex, onActivate, readOnly, onClose } = props;
+  const { onToggle, activeIndex, onActivate, readOnly, onClose, displayOrder } = props;
   const { blocks, selected, pending, busy, notice, state, primary, rejectButton } = useSuggestionReview(props);
   const [listOpen, setListOpen] = useState(false);
   const close = (
@@ -311,10 +333,10 @@ export function SuggestionReviewBar(props: SuggestionReviewProps) {
         footer={<div className="flex flex-wrap items-center gap-2">{primary}{rejectButton}</div>}>
         <div className="min-w-0">
           {readOnly && <ReadOnlyLine />}
-          <SuggestionChangeList blocks={blocks} selected={selected} density="comfortable" disabled={busy !== null}
+          <OrderedChangeList blocks={blocks} displayOrder={displayOrder} selected={selected} busy={busy !== null}
             onToggle={onToggle}
-            onActivate={onActivate ? (index) => { setListOpen(false); onActivate(index + 1); } : undefined}
-            activeIndex={activeIndex ? activeIndex - 1 : null} />
+            onActivate={onActivate ? (index) => { setListOpen(false); onActivate(index); } : undefined}
+            activeIndex={activeIndex} />
         </div>
       </AppBottomSheet>
     </>

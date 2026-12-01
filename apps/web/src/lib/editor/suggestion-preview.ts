@@ -9,7 +9,9 @@
 //   proposalOrder (@deft/doc-schema/proposal-order, the id-level twin of the
 //   server's applyProposalToJson). An unticked one is drawn, dimmed, where it
 //   would go if ticked.
-// Each change has a numbered marker before it, in the review's block order.
+// Each change has a numbered marker before it, numbered in document order
+// (polish2 P1, suggestionDisplayOrder); the review's block order stays the
+// changes' identity (data-suggestion-index, activation, what is applied).
 //
 // It is decorations only (plan review P2): the plugin never writes the
 // document, so it never produces a Yjs update with content, and the
@@ -164,9 +166,29 @@ export function suggestionPreviewPlan(doc: ProseMirrorNode, model: SuggestionPre
   return plan;
 }
 
+/**
+ * The changes' block ids in the order they are drawn in the document (DOCS-UI polish2 P1): the number each change shows,
+ * here and in the review panel, is its place in this list. It is read as if every change were ticked, so unticking one
+ * never renumbers the rest; a change with no marker (a removed block already gone from the document) goes last, in
+ * review order. The review's own order stays the changes' identity: `index`, data-suggestion-index, activation and
+ * what Accept sends.
+ */
+export function suggestionDisplayOrder(doc: ProseMirrorNode, model: SuggestionPreviewModel | null): string[] {
+  if (!model || model.blocks.length === 0) return [];
+  const everyChange = { blocks: model.blocks, selected: new Set(model.blocks.map((block) => block.block_id)), activeIndex: null };
+  const order: string[] = [];
+  for (const widget of suggestionPreviewPlan(doc, everyChange).widgets) {
+    const id = widget.kind === 'marker' ? model.blocks[widget.index - 1]?.block_id : undefined;
+    if (id !== undefined && !order.includes(id)) order.push(id);
+  }
+  for (const block of model.blocks) if (!order.includes(block.block_id)) order.push(block.block_id);
+  return order;
+}
+
 const LIST_TYPES = new Set(['bulletList', 'orderedList', 'taskList']);
 
-function markerElement(w: Widget, total: number, pulse: boolean): HTMLElement {
+/** A change's marker: its review index as data-suggestion-index, and `shown`, its number in document order. */
+function markerElement(w: Widget, total: number, pulse: boolean, shown: number): HTMLElement {
   const marker = document.createElement('span');
   marker.className = pulse ? 'deft-sg-marker deft-sg-marker--pulse' : 'deft-sg-marker';
   marker.setAttribute('data-suggestion-index', String(w.index));
@@ -175,12 +197,12 @@ function markerElement(w: Widget, total: number, pulse: boolean): HTMLElement {
   const n = document.createElement('span');
   n.className = 'deft-sg-n';
   n.setAttribute('aria-hidden', 'true');
-  n.textContent = String(w.index);
+  n.textContent = String(shown);
   marker.append(n);
   if (w.label) marker.append(document.createTextNode(w.label));
   const sr = document.createElement('span');
   sr.className = 'sr-only';
-  sr.textContent = suggestedChangeOf(w.index, total);
+  sr.textContent = suggestedChangeOf(shown, total);
   marker.append(sr);
   return marker;
 }
@@ -203,6 +225,9 @@ function decorationsFor(doc: ProseMirrorNode, model: SuggestionPreviewModel | nu
   if (!model || (plan.nodes.length === 0 && plan.widgets.length === 0)) return DecorationSet.empty;
   const total = model.blocks.length;
   const active = model.activeIndex ?? null;
+  // Polish2 P1: the number shown is the change's place in document order.
+  const order = suggestionDisplayOrder(doc, model);
+  const shownOf = (index: number) => order.indexOf(model.blocks[index - 1]?.block_id ?? '') + 1 || index;
   // The plan's order is the drawing order. Widgets at one position are drawn in order of their `side`, so each gets
   // its own, increasing, side there (all before the position: they are rebuilt on every change, never mapped).
   const seenAt = new Map<number, number>();
@@ -210,9 +235,10 @@ function decorationsFor(doc: ProseMirrorNode, model: SuggestionPreviewModel | nu
     const rank = seenAt.get(w.pos) ?? 0;
     seenAt.set(w.pos, rank + 1);
     const pulse = w.kind === 'marker' && active === w.index;
-    const key = ['sg', w.kind, w.index, total, w.selected ? 1 : 0, w.conflict ? 1 : 0, pulse ? 1 : 0, w.label ?? '', w.nodeType ?? '', w.text]
+    const shown = shownOf(w.index);
+    const key = ['sg', w.kind, w.index, shown, total, w.selected ? 1 : 0, w.conflict ? 1 : 0, pulse ? 1 : 0, w.label ?? '', w.nodeType ?? '', w.text]
       .join('\u0000');
-    return Decoration.widget(w.pos, () => (w.kind === 'marker' ? markerElement(w, total, pulse) : proposalElement(w)), {
+    return Decoration.widget(w.pos, () => (w.kind === 'marker' ? markerElement(w, total, pulse, shown) : proposalElement(w)), {
       side: -1000 + rank, ignoreSelection: true, key,
     });
   });
