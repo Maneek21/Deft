@@ -25,7 +25,7 @@ import { FileText, Lock } from 'lucide-react';
 import { api } from '@/lib/api';
 import { useChatContext } from '@/lib/chat-context';
 import { roleInSentence } from '@/lib/document-copy';
-import { documentIdsInText } from '@/lib/document-links';
+import { documentIdsInText, withoutDocumentCardPreviews } from '@/lib/document-links';
 import { getActiveSessionCacheScope } from '@/lib/session-cache';
 import { getSocket } from '@/lib/socket';
 import { cardKey, CARDS_PATH, isCardKeyOf, type SessionScope } from './keys';
@@ -236,6 +236,18 @@ function MessageDocumentCard({ scope, id, author, selfId }: { scope: SessionScop
 /** The window's origin, or '' outside a browser (then only relative links count). */
 function currentOrigin(): string {
   return typeof window === 'undefined' ? '' : window.location.origin;
+}
+
+/**
+ * The link previews to draw under a message: without the ones for a document
+ * that MessageDocuments already shows as a card (final review I4), so a
+ * pasted absolute `/d/<id>` link shows its card only, not also a generic
+ * "Deft" preview.
+ */
+export function messageLinkPreviews<T extends { url: string }>(previews: readonly T[] | undefined, metadata: unknown, text: string | undefined): T[] {
+  if (!previews || previews.length === 0) return [];
+  const origin = currentOrigin();
+  return withoutDocumentCardPreviews(previews, messageDocumentCardIds(metadata, text, origin), origin);
 }
 
 /**

@@ -32,3 +32,21 @@ export function documentIdsInText(text: string, origin: string, max = 3): string
   }
   return ids;
 }
+
+/**
+ * A message's link previews without the ones its document cards already
+ * show (DOCS-UI final review I4): a same-origin `/d/<id>` URL whose id is in
+ * `cardIds` (the cards drawn under the message) gets only the card, not also
+ * the server's generic "Deft" preview. Other previews, another origin's
+ * included, are kept as they are, in order.
+ */
+export function withoutDocumentCardPreviews<T extends { url: string }>(previews: readonly T[], cardIds: readonly string[], origin: string): T[] {
+  if (cardIds.length === 0 || !origin) return [...previews];
+  const base = origin.replace(/\/+$/, '').toLowerCase();
+  return previews.filter((preview) => {
+    const url = typeof preview.url === 'string' ? preview.url.trim() : '';
+    if (!url.toLowerCase().startsWith(`${base}/d/`)) return true;
+    const [id] = documentIdsInText(url, origin, 1);
+    return !(id && cardIds.includes(id));
+  });
+}

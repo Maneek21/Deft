@@ -120,9 +120,17 @@ createRoot(document.getElementById('root')).render(createElement(Harness));`,
 import { createRoot } from 'react-dom/client';
 import { setActiveSessionCacheScope } from ${src('lib/session-cache.ts')};
 import { ChatContext, useChatContext } from ${src('lib/chat-context.tsx')};
-import { MessageDocuments, messageAuthor } from ${src('components/documents/document-card.tsx')};
+import { MessageDocuments, messageAuthor, messageLinkPreviews } from ${src('components/documents/document-card.tsx')};
 setActiveSessionCacheScope('scope-a');
 window.__dmCalls = [];
+// The link previews the server sent for each message (message:link_previews), drawn as SpaceChat draws them:
+// through messageLinkPreviews (final review I4), one preview element each.
+const previews = {
+  'm-link': [
+    { url: 'http://127.0.0.1/d/doc-9', title: 'Deft', description: null, image: null, favicon: null, siteName: 'Deft' },
+    { url: 'https://example.com/post', title: 'An outside post', description: null, image: null, favicon: null, siteName: 'Example' },
+  ],
+};
 const members = [
   { id: 'user-a', name: 'Ana Ruiz', email: 'a@example.test', avatar_url: null, kind: 'human' },
   { id: 'user-sam', name: 'Sam Lee', email: 'sam@example.test', avatar_url: null, kind: 'human' },
@@ -143,7 +151,9 @@ function Harness() {
   return createElement(ChatContext.Provider, { value },
     createElement('div', { style: { padding: '16px' } }, messages.map((msg) => createElement('div', { key: msg.id, 'data-testid': 'message-' + msg.id },
       createElement('p', null, msg.user_name + ': ' + msg.id),
-      createElement(MessageDocuments, { metadata: msg.metadata, sessionScope: 'scope-a', text: msg.content, author: messageAuthor(msg, members), selfId: 'user-a' })))));
+      ...messageLinkPreviews(previews[msg.id], msg.metadata, msg.content).map((preview, index) =>
+        createElement('a', { key: 'lp-' + index, href: preview.url, 'data-testid': 'link-preview' }, preview.title)),
+      createElement(MessageDocuments,{ metadata: msg.metadata, sessionScope: 'scope-a', text: msg.content, author: messageAuthor(msg, members), selfId: 'user-a' })))));
 }
 createRoot(document.getElementById('root')).render(createElement(Harness));`,
   // A chat's Docs tab, read under a session scope as AuthProvider sets it (no AuthProvider: Defty's id is unknown).
@@ -528,6 +538,11 @@ test('U14 (c): a pasted /d/<id> link unfurls through the viewer-scoped cards end
     assert.equal(await linked.locator('a[data-testid="document-card"]').getAttribute('href'), '/d/doc-9');
     assert.equal(await linked.locator('[data-testid="document-card"], [data-testid="document-card-hidden"]').count(), 1, 'one card for the link');
     assert.ok(shown.asked.includes('doc-9'), `POST /api/documents/cards asked for doc-9: ${JSON.stringify(shown.asked)}`);
+    // Final review I4: the server's generic "Deft" preview of the same /d/ link is not drawn too; only the card shows.
+    // A preview of another site stays.
+    const linkPreviews = linked.getByTestId('link-preview');
+    assert.deepEqual(await linkPreviews.allInnerTexts(), ['An outside post']);
+    assert.equal(await linked.locator('[data-testid="link-preview"][href*="/d/"]').count(), 0, 'no preview for the document link');
     await shown.context.close();
 
     const hidden = await mountMessages(browser, 'null');
@@ -535,6 +550,7 @@ test('U14 (c): a pasted /d/<id> link unfurls through the viewer-scoped cards end
     await locked.getByText("You can't open this document.").waitFor();
     assert.equal(await hidden.tab.getByText('Linked spec').count(), 0, 'no title');
     assert.equal(await locked.locator('[data-testid="document-card"]').count(), 0, 'no link to the document');
+    assert.deepEqual(await locked.getByTestId('link-preview').allInnerTexts(), ['An outside post'], 'the locked card, and no "Deft" preview');
     assert.ok(hidden.asked.includes('doc-9'));
     // Only the viewer-scoped cards endpoint was asked: nothing read the document itself.
     assert.deepEqual(hidden.paths.filter((entry) => entry.includes('/api/') && entry !== 'POST /api/documents/cards'), []);

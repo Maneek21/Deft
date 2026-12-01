@@ -86,7 +86,7 @@ import {
   readHistoryPage,
 } from '@/lib/chat-history-merge';
 import { ChatLoadError } from './chat-load-error';
-import { MessageDocuments, messageAuthor, useDocumentCardsRefresh } from './documents/document-card';
+import { MessageDocuments, messageAuthor, messageLinkPreviews, useDocumentCardsRefresh } from './documents/document-card';
 import { JumpToLatestPill } from './jump-to-latest-pill';
 import { DocumentPicker, PendingDocuments, type PickedDocument } from './documents/document-picker';
 import { SpaceDocsTab } from './documents/space-docs-tab';
@@ -2168,7 +2168,7 @@ export function SpaceChat({
                                     {msg.edited_at && <EditedIndicator messageId={msg.id} />}
                                   </div>
                                   <MessageFiles files={[...(msg.files || []), ...getEmbeddedFiles(msg.content)]} onImageClick={setLightboxSrc} />
-                                  {linkPreviews.get(msg.id)?.map((preview, pi) => (
+                                  {messageLinkPreviews(linkPreviews.get(msg.id), meta, msg.content).map((preview, pi) => (
                                     <LinkPreviewCard key={`lp-${pi}`} preview={preview} />
                                   ))}
                                   <MessageDocuments
@@ -2349,7 +2349,7 @@ export function SpaceChat({
                                     {msg.edited_at && <EditedIndicator messageId={msg.id} />}
                                   </div>
                                   <MessageFiles files={[...(msg.files || []), ...getEmbeddedFiles(msg.content)]} onImageClick={setLightboxSrc} />
-                                  {linkPreviews.get(msg.id)?.map((preview, pi) => (
+                                  {messageLinkPreviews(linkPreviews.get(msg.id), meta, msg.content).map((preview, pi) => (
                                     <LinkPreviewCard key={`lp-${pi}`} preview={preview} />
                                   ))}
                                   <MessageDocuments

@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { documentIdsInText } from './document-links';
+import { documentIdsInText, withoutDocumentCardPreviews } from './document-links';
 
 // Pasted document links in a message (plan Task U14; design 3.5): this
 // workspace's `/d/<id>` URLs, absolute on the same origin or relative, in
@@ -54,4 +54,22 @@ test('a drive link, or a path that only starts with /d, is not a document link',
 
 test('with no origin known, only relative links count', () => {
   assert.deepEqual(documentIdsInText(`${ORIGIN}/d/doc-1 and /d/doc-2`, ''), ['doc-2']);
+});
+
+test('final review I4: a link preview for a document shown as a card is dropped; every other preview stays, in order', () => {
+  const previews = [
+    { url: `${ORIGIN}/d/doc-1`, title: 'Deft' },
+    { url: 'https://example.com/post', title: 'A post' },
+    { url: `${ORIGIN.toUpperCase()}/d/doc-2?version=3`, title: 'Deft' },
+    { url: 'https://other.example/d/doc-1', title: 'Another origin' },
+    { url: `${ORIGIN}/d/not-a-card`, title: 'Deft' },
+    { url: `${ORIGIN}/settings`, title: 'Deft settings' },
+  ];
+  assert.deepEqual(withoutDocumentCardPreviews(previews, ['doc-1', 'doc-2'], ORIGIN).map((p) => p.title),
+    ['A post', 'Another origin', 'Deft', 'Deft settings']);
+  assert.deepEqual(withoutDocumentCardPreviews(previews, ['doc-1', 'doc-2'], ORIGIN).map((p) => p.url).at(2), `${ORIGIN}/d/not-a-card`,
+    'a document link with no card keeps its preview');
+  // No cards, or no origin known: nothing is dropped.
+  assert.equal(withoutDocumentCardPreviews(previews, [], ORIGIN).length, previews.length);
+  assert.equal(withoutDocumentCardPreviews(previews, ['doc-1'], '').length, previews.length);
 });
