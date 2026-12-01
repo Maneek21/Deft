@@ -129,7 +129,9 @@ export default function DriveDetailPage() {
   const settled = (drive.data !== undefined && !drive.error) || adminPath;
 
   const tree = useDriveTree(drive.data && !drive.error ? driveId : null);
-  const trash = useSWR<{ items: TrashItem[] }>(canEdit ? driveTrashKey(driveId) : null, fetchJson);
+  // A refused Trash read (403 or 404) isn't retried: it means access changed, so the drive re-reads instead (below).
+  const trash = useSWR<{ items: TrashItem[] }>(canEdit ? driveTrashKey(driveId) : null, fetchJson, { shouldRetryOnError: (err) => !isNoAccess(err) });
+  const trashRefused = trash.error !== undefined && isNoAccess(trash.error);
   // The members tab's count is what its panel last loaded, reported up: the members request
   // fires only from the panel, which mounts only while the tab is shown. The page holds no
   // hook on the members key: SWR's mutate(key) revalidates only the first hook on a key, and a
@@ -159,6 +161,14 @@ export default function DriveDetailPage() {
     void mutateCache(driveTrashKey(driveId), undefined, { revalidate: false });
     if (user && !adminCanManage) void mutateCache(driveMembersKey(driveId), undefined, { revalidate: false });
   }, [noAccess, user, adminCanManage, driveId, mutateCache]);
+
+  // Trash refused (403 or 404) while the drive still said can edit: access changed under us.
+  // The list already hides its rows; re-read the drive so the page catches up (the Trash tab
+  // goes, or the no-access state shows and the effect above drops the cache).
+  const reloadDrive = drive.mutate;
+  useEffect(() => {
+    if (trashRefused) void reloadDrive();
+  }, [trashRefused, trash.error, reloadDrive]);
 
   // A deep link to a tab the viewer may not see shows Documents; the param is dropped (replace, not push).
   const base = `/drive/${encodeURIComponent(driveId)}`;
@@ -241,7 +251,7 @@ export default function DriveDetailPage() {
     ? [{ id: 'members', count: membersCount }]
     : [
       { id: 'documents' },
-      ...(canEdit ? [{ id: 'trash' as const, count: trash.data?.items.length }] : []),
+      ...(canEdit ? [{ id: 'trash' as const, count: trash.error ? undefined : trash.data?.items.length }] : []),
       ...(canManage ? [{ id: 'members' as const, count: membersCount }] : []),
     ];
   const hits = query.trim() ? searchDriveTree(nodes, query) : null;

@@ -110,6 +110,10 @@ type Mode = {
   extraDrives?: unknown[];
   /** POST /api/drives/d1/members (201 when not given). */
   onAdd?: (body: any) => { status: number; body: unknown };
+  /** The drive's trash ("Old draft" when not given). */
+  trash?: Array<Record<string, unknown>>;
+  /** The trash GET's status (200 when not given); anything else answers an error. */
+  trashStatus?: () => number;
 };
 
 type Options = {
@@ -162,7 +166,7 @@ async function open(browser: any, mode: Mode, options: Options = {}) {
   const store = {
     folders: [...source.folders],
     documents: [...source.documents] as Array<Record<string, unknown>>,
-    trash: [{ id: 'old1', title: 'Old draft', icon: null, deleted_at: '2026-11-25T00:00:00Z' }] as Array<Record<string, unknown>>,
+    trash: [...(mode.trash ?? [{ id: 'old1', title: 'Old draft', icon: null, deleted_at: '2026-11-25T00:00:00Z' }])],
   };
   const personal = mode.personal === true;
   await tab.route('**/*', (route: any) => {
@@ -232,7 +236,13 @@ async function open(browser: any, mode: Mode, options: Options = {}) {
         return send(200, { drive: { id: 'd1', name: personal ? 'My drive' : 'Plans', icon: null, kind: personal ? 'personal' : 'private', role: mode.role() } });
       }
       if (url.pathname === '/api/drives/d1/tree') return send(200, { folders: store.folders, documents: store.documents });
-      if (url.pathname === '/api/drives/d1/trash') return send(200, { items: store.trash });
+      if (url.pathname === '/api/drives/d1/trash') {
+        const status = mode.trashStatus?.() ?? 200;
+        if (status === 403) return send(403, { error: 'You need edit access to this drive', code: 'FORBIDDEN_ROLE' });
+        if (status === 404) return send(404, { error: 'Drive not found', code: 'NOT_FOUND' });
+        if (status !== 200) return send(status, { error: 'Failed to list the trash', code: 'INTERNAL_ERROR' });
+        return send(200, { items: store.trash });
+      }
     }
     return route.abort();
   });
@@ -685,6 +695,50 @@ test('Drive page (U9b i): on My drive the owner\'s own row says "Owner", with no
     await tab.getByRole('menuitem', { name: 'Remove from drive' }).waitFor();
     await tab.keyboard.press('Escape');
     await tab.close();
+  } finally {
+    await browser.close();
+  }
+});
+
+test('Drive page (U9b r1): a failed Trash re-read never leaves the cached titles or Restore on screen (403, 404, 500)', async () => {
+  const browser = await launch();
+  try {
+    for (const status of [403, 404, 500]) {
+      // The trash fails after the first read, while the drive itself still says can edit.
+      let failing = false;
+      const { tab, requests } = await open(browser, {
+        ...still('edit'),
+        trash: [
+          { id: 'old1', title: 'Old draft', icon: null, deleted_at: '2026-11-25T00:00:00Z' },
+          { id: 'old2', title: 'Spare notes', icon: null, deleted_at: '2026-11-24T00:00:00Z' },
+        ],
+        trashStatus: () => (failing ? status : 200),
+      });
+      await openTab(tab, 'Trash');
+      await tab.getByText('Spare notes').waitFor();
+      failing = true;
+      // Restoring one re-reads the trash, which now fails: the other row was cached.
+      await tab.getByRole('button', { name: 'Restore Old draft' }).click();
+      await tab.getByText('Couldn\'t load the trash.').waitFor();
+      assert.equal(await tab.getByText('Spare notes').count(), 0, `${status}: no cached title`);
+      assert.equal(await tab.getByRole('button', { name: /^Restore/ }).count(), 0, `${status}: no Restore`);
+      assert.equal(await tab.getByRole('tab', { name: /^Trash$/ }).count(), 1, `${status}: no cached count on the tab`);
+      await tab.getByRole('button', { name: 'Try again' }).waitFor();
+      if (status === 500) {
+        // A plain failure: Try again reads the trash again and the rows come back.
+        failing = false;
+        await tab.getByRole('button', { name: 'Try again' }).click();
+        await tab.getByText('Spare notes').waitFor();
+        await tab.getByRole('button', { name: 'Restore Spare notes' }).waitFor();
+      } else {
+        // A refusal is not retried by itself; the drive is re-read instead.
+        const reads = requests.filter((p) => p === '/api/drives/d1/trash').length;
+        await tab.waitForTimeout(500);
+        assert.equal(requests.filter((p) => p === '/api/drives/d1/trash').length, reads, `${status}: the refusal is not retried`);
+        assert.equal(await tab.getByText('Spare notes').count(), 0, `${status}: still no cached title`);
+      }
+      await tab.close();
+    }
   } finally {
     await browser.close();
   }

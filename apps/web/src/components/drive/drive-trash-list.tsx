@@ -14,13 +14,16 @@ export type TrashItem = { id: string; title: string; icon: string | null; delete
 export function DriveTrashList({ items, error, busy, onRetry, onRestore }: {
   /** undefined while loading. */
   items: TrashItem[] | undefined;
+  /** The last read failed: the rows (possibly cached from before) are hidden. */
   error: boolean;
   busy: boolean;
   onRetry: () => void;
   onRestore: (id: string) => void;
 }): JSX.Element {
   let body: JSX.Element;
-  if (error && !items) {
+  // Error first: SWR keeps the last rows when a re-read fails, and those may be ones the
+  // viewer can no longer see (a 403 or 404), so a failed read never shows titles or Restore.
+  if (error) {
     body = (
       <div className="flex flex-col items-center gap-3 py-16">
         <p role="alert" className="text-[13px]" style={{ color: 'var(--on-surface-variant)' }}>Couldn&apos;t load the trash.</p>
