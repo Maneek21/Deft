@@ -103,7 +103,8 @@ test('polish3 D6: with a long title the parent crumb keeps a readable width (who
           assert.ok(measure.shown + 0.5 >= measure.sixAndEllipsis, `${where}: at least six characters and "…" (${JSON.stringify(measure)})`);
           if (phone) assert.ok(measure.link.width >= 44 - 0.5 && measure.link.height >= 44 - 0.5, `${where}: a 44 px target (${JSON.stringify(measure.link)})`);
           // The title still gets the rest of the line and truncates; nothing scrolls sideways.
-          const current = await nav.locator('[aria-current="page"]').evaluate((el: HTMLElement) => ({ shown: el.clientWidth, needed: el.scrollWidth }));
+          const current: { shown: number; needed: number } = await nav.locator('[aria-current="page"]')
+            .evaluate((el: HTMLElement): { shown: number; needed: number } => ({ shown: el.clientWidth, needed: el.scrollWidth }));
           assert.ok(current.shown >= 40, `${where}: the title keeps room (${JSON.stringify(current)})`);
           assert.ok(await tab.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth), `${where}: no sideways scroll`);
           assert.deepEqual(errors, []);

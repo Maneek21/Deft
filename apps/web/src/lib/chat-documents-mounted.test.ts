@@ -566,7 +566,7 @@ test('polish3 P14: at 390 px a long composer placeholder stays on one line with 
     assert.equal(look.textOverflow, 'ellipsis', 'ends in an ellipsis');
     assert.ok(look.paragraph <= look.lineHeight + 1, `the empty line stays one line tall (${JSON.stringify(look)})`);
     assert.ok(look.box.scroll <= look.box.client + 1, `nothing is cut in the composer box (${JSON.stringify(look)})`);
-    const overflow = await tab.evaluate(() => document.documentElement.scrollWidth - window.innerWidth);
+    const overflow: number = await tab.evaluate((): number => document.documentElement.scrollWidth - window.innerWidth);
     assert.ok(overflow <= 0, `nothing past the viewport (overflow ${overflow}px)`);
   } finally {
     await browser.close();

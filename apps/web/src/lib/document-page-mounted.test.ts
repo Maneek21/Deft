@@ -1526,7 +1526,7 @@ test('polish3 P13: on a phone the sticky Format bar sits flush under the header,
     assert.ok(/^rgb\(/.test(bar.background), `an opaque background (${bar.background})`);
     assert.equal(bar.radius, '0px', 'square at the top, so nothing shows in its corners');
     assert.deepEqual(bar.corners, [true, true], 'its top corners are the bar, not text behind it');
-    const overflow = await tab.evaluate(() => document.documentElement.scrollWidth - window.innerWidth);
+    const overflow: number = await tab.evaluate((): number => document.documentElement.scrollWidth - window.innerWidth);
     assert.ok(overflow <= 0, `nothing past the viewport (overflow ${overflow}px)`);
     assert.deepEqual(errors, []);
     await tab.close();
