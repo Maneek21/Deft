@@ -34,6 +34,13 @@ test('the menu keeps one "New document" button and adds the templates', () => {
   assert.equal((html.match(/>\s*(<svg[\s\S]*?<\/svg>)?\s*New document\s*</g) ?? []).length, 1);
   assert.match(html, /aria-label="New from a template"/);
   assert.match(html, /aria-expanded="false"/);
+  // U9a review I2: both halves carry the shared control classes, so the coarse-pointer 44 px floor applies at every
+  // width, and no min-h utility undercuts it.
+  for (const name of ['New document', 'New from a template']) {
+    const tag = html.match(new RegExp(`<button[^>]*aria-label="${name}"[^>]*>`))?.[0] ?? '';
+    assert.match(tag, /class="[^"]*\bdeft-control\b[^"]*\bdeft-control-md\b/, `${name} uses deft-control deft-control-md`);
+    assert.doesNotMatch(tag, /min-h-\[/, `${name} has no min-h utility`);
+  }
 });
 
 test('creating from a template posts the drive and the template, and answers the new id or a message', async () => {

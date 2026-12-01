@@ -73,6 +73,12 @@ test('every document row has a row menu button named for it, folders none, and n
   assert.doesNotMatch(markup, /<select/);
   assert.match(markup, /aria-expanded="true"[^>]*aria-label="Collapse Specs"|aria-label="Collapse Specs"[^>]*aria-expanded="true"/, 'a top-level folder starts open');
   assert.match(markup, /aria-label="Expand Launch spec"/, 'a page with sub-pages starts closed');
+  // U9a review I1: the focused row itself carries its expanded state (WAI treegrid), not only its disclosure button.
+  assert.match(markup, /role="row"[^>]*aria-expanded="true"[^>]*>(?:(?!role="row")[\s\S])*Collapse Specs/, 'an open folder row is aria-expanded="true"');
+  assert.match(markup, /role="row"[^>]*aria-expanded="false"[^>]*>(?:(?!role="row")[\s\S])*Expand Launch spec/, 'a closed parent row is aria-expanded="false"');
+  const leafRow = markup.match(/<div role="row"[^>]*>(?:(?!role="row")[\s\S])*?href="\/d\/d-retry"/)?.[0] ?? '';
+  assert.ok(leafRow.length > 0, 'the leaf row is found');
+  assert.doesNotMatch(leafRow.slice(0, leafRow.indexOf('>') + 1), /aria-expanded/, 'a leaf row has no aria-expanded');
   assert.doesNotMatch(markup, />Sub-page</, 'so its sub-page is not drawn');
   assert.match(markup, /href="\/d\/d-launch"/, 'document rows link to the document');
 });

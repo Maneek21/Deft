@@ -149,6 +149,7 @@ export function DriveTable({ title, nodes, names, canEdit, sort, onSort, query, 
               role="row"
               data-row=""
               aria-level={depth + 1}
+              aria-expanded={expandable ? open : undefined}
               tabIndex={row.key === focusKey ? 0 : -1}
               onFocus={() => setActive(row.key)}
               onKeyDown={(event) => onRowKey(event, row)}
