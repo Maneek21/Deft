@@ -220,8 +220,10 @@ test('polish2 D2: one label per block, for the latest edit, with repeats folded 
   try {
     const people = new Map([['u-defty', 'Defty'], ['u-sam', 'Sam'], ['u-scribe', 'Scribe'], ['u-olive', 'Olive Owner']]);
     const plan = highlightPlan(state.doc, activeHighlights(stored, NOW), (id) => collaboratorName(people, id));
-    // blk-b: three edits still in time (the expired one isn't counted); the latest is Scribe's for Olive Owner.
-    assert.deepEqual(plan.labels.map((l) => l.text), ['Scribe · for Olive Owner · 3 edits', 'Defty · for Sam']);
+    // Fix round 1 (review I1): each affected block counts on its own. blk-b: three edits still in time (the expired one
+    // isn't counted), the latest Scribe's for Olive Owner; blk-c: only Scribe's (the second block of that edit); blk-d.
+    assert.deepEqual(plan.labels.map((l) => l.text), ['Scribe · for Olive Owner · 3 edits', 'Scribe · for Olive Owner', 'Defty · for Sam']);
+    assert.deepEqual(plan.labels.map((l) => l.blockIds), [['blk-b'], ['blk-c'], ['blk-d']]);
     assert.deepEqual(plan.blocks.map((b) => b.blockId), ['blk-b', 'blk-c', 'blk-d']);
     // A tie on time goes to the later entry.
     const tie = [
@@ -232,13 +234,57 @@ test('polish2 D2: one label per block, for the latest edit, with repeats folded 
     // A viewer whose list hides the asker still sees only "A collaborator", with the count.
     const guest = new Map([['u-scribe', 'Scribe']]);
     assert.deepEqual(highlightPlan(state.doc, activeHighlights(stored, NOW), (id) => collaboratorName(guest, id)).labels.map((l) => l.text),
-      ['Scribe · for A collaborator · 3 edits', 'A collaborator · for A collaborator']);
-    // The plugin draws two labels, not four.
+      ['Scribe · for A collaborator · 3 edits', 'Scribe · for A collaborator', 'A collaborator · for A collaborator']);
+    // The plugin draws three labels (one per block), not five.
     const widgets = agentHighlightsKey.getState(state)!.find().filter((d) => typeof (d as unknown as Drawn).type.toDOM === 'function');
-    assert.equal(widgets.length, 2);
+    assert.equal(widgets.length, 3);
     assert.equal(highlightLabel({ agentUserId: 'u-scribe', askerUserId: 'u-olive' }, (id) => collaboratorName(people, id), 3), 'Scribe · for Olive Owner · 3 edits');
     assert.equal(highlightLabel({ agentUserId: 'u-scribe', askerUserId: 'u-olive' }, (id) => collaboratorName(people, id), 1), 'Scribe · for Olive Owner');
   } finally {
     editor.destroy();
   }
 });
+// Polish2 fix round 1 (review I1): the latest edit and the count are worked out per affected block, each block once per
+// edit. Consecutive blocks whose latest edit and count are the same share one label, at the first of them (a lone edit
+// over several blocks reads once, as the mockup's label does); `blockIds` says which blocks a label is for.
+test('polish2 r1 (I1): an edit counts on every block it touches; overlapping edits attribute each block to its own latest', () => {
+  const ydoc = jsonToYDoc(CONTENT);
+  const at = (minutes: number) => new Date(NOW + minutes * 60_000).toISOString();
+  const { editor, state } = liveState(ydoc, yDocToJson(ydoc), () => NOW);
+  try {
+    const people = new Map([['u-old', 'Old agent'], ['u-new', 'New agent'], ['u-sam', 'Sam']]);
+    const plan = (stored: AgentHighlightLike[]) => {
+      const drawn = highlightPlan(state.doc, activeHighlights(stored, NOW), (id) => collaboratorName(people, id));
+      return drawn.labels.map((l) => [l.text, l.blockIds]);
+    };
+    // An older edit on B, then a later one on A and B: B's latest is the later one, and B has 2 edits.
+    assert.deepEqual(plan([
+      { blockIds: ['blk-b'], agentUserId: 'u-old', askerUserId: 'u-sam', until: at(5) },
+      { blockIds: ['blk-a', 'blk-b'], agentUserId: 'u-new', askerUserId: 'u-sam', until: at(10) },
+    ]), [['New agent · for Sam', ['blk-a']], ['New agent · for Sam · 2 edits', ['blk-b']]]);
+    // The same, listed the other way round (time decides, not the list).
+    assert.deepEqual(plan([
+      { blockIds: ['blk-a', 'blk-b'], agentUserId: 'u-new', askerUserId: 'u-sam', until: at(10) },
+      { blockIds: ['blk-b'], agentUserId: 'u-old', askerUserId: 'u-sam', until: at(5) },
+    ]), [['New agent · for Sam', ['blk-a']], ['New agent · for Sam · 2 edits', ['blk-b']]]);
+    // A lone edit over A and B: both blocks are its, under one label.
+    assert.deepEqual(plan([{ blockIds: ['blk-a', 'blk-b'], agentUserId: 'u-new', askerUserId: 'u-sam', until: at(10) }]),
+      [['New agent · for Sam', ['blk-a', 'blk-b']]]);
+    // A lone edit over A and C, with B untouched between: each has its own label.
+    assert.deepEqual(plan([{ blockIds: ['blk-a', 'blk-c'], agentUserId: 'u-new', askerUserId: 'u-sam', until: at(10) }]),
+      [['New agent · for Sam', ['blk-a']], ['New agent · for Sam', ['blk-c']]]);
+    // A block listed twice in one edit counts once.
+    assert.deepEqual(plan([{ blockIds: ['blk-b', 'blk-b'], agentUserId: 'u-old', askerUserId: 'u-sam', until: at(5) }]),
+      [['Old agent · for Sam', ['blk-b']]]);
+    // Names still come only from the viewer's list: a hidden agent is "A collaborator", the count unchanged.
+    const hidden = highlightPlan(state.doc, activeHighlights([
+      { blockIds: ['blk-b'], agentUserId: 'u-old', askerUserId: 'u-sam', until: at(5) },
+      { blockIds: ['blk-a', 'blk-b'], agentUserId: 'u-new', askerUserId: 'u-sam', until: at(10) },
+    ], NOW), (id) => collaboratorName(new Map([['u-sam', 'Sam']]), id));
+    assert.deepEqual(hidden.labels.map((l) => l.text), ['A collaborator · for Sam', 'A collaborator · for Sam · 2 edits']);
+  } finally {
+    editor.destroy();
+  }
+});
+
+type AgentHighlightLike = { blockIds: string[]; agentUserId: string; askerUserId: string; until: string };

@@ -70,10 +70,13 @@ export type HighlightPlan = {
   /** Each highlighted top-level block, once, in document order. */
   blocks: Array<{ blockId: string; from: number; to: number }>;
   /**
-   * One label per block that starts a highlight (polish2 D2): the latest of the edits labelled there (the latest
-   * `until`, then the later entry), with the others folded into its count. The per-edit detail is in History.
+   * The labels, in document order (polish2 D2, fix round 1 I1). Every affected block is worked out on its own: each
+   * edit counts once on every block it lists, and the block's latest edit (the latest `until`, then the later entry)
+   * names the label, with the others folded into its count. Consecutive blocks whose latest edit and count are the
+   * same share one label, at the first of them (`blockIds`), so a lone edit over several blocks reads once. The
+   * per-edit detail is in History.
    */
-  labels: Array<{ pos: number; text: string }>;
+  labels: Array<{ pos: number; text: string; blockIds: string[] }>;
 };
 
 /** What to draw for `highlights` in `doc`: top-level blocks by their `id` attribute. */
@@ -85,29 +88,34 @@ export function highlightPlan(doc: ProseMirrorNode, highlights: readonly AgentHi
     const id = node.attrs?.id;
     if (typeof id === 'string' && id && !positions.has(id)) positions.set(id, { from: offset, to: offset + node.nodeSize });
   });
-  const drawn = new Set<string>();
-  /** Per label position: the latest edit labelled there and how many are. */
-  const byPos = new Map<number, { latest: AgentHighlight; until: number; edits: number }>();
-  for (const h of highlights) {
-    const present = h.blockIds.map((id) => ({ id, at: positions.get(id) })).filter((b): b is { id: string; at: { from: number; to: number } } => !!b.at);
-    if (present.length === 0) continue;
-    const first = present.reduce((a, b) => (b.at.from < a.at.from ? b : a));
-    const until = Date.parse(h.until);
-    const seen = byPos.get(first.at.from);
-    if (!seen) byPos.set(first.at.from, { latest: h, until, edits: 1 });
-    else byPos.set(first.at.from, until >= seen.until ? { latest: h, until, edits: seen.edits + 1 } : { ...seen, edits: seen.edits + 1 });
-    for (const block of present) {
-      if (drawn.has(block.id)) continue;
-      drawn.add(block.id);
-      plan.blocks.push({ blockId: block.id, ...block.at });
+  /** Per block: its latest edit (and that edit's place in the list) and how many edits touched it. */
+  const perBlock = new Map<string, { latest: AgentHighlight; entry: number; until: number; edits: number }>();
+  highlights.forEach((h, entry) => {
+    const parsed = Date.parse(h.until);
+    const until = Number.isFinite(parsed) ? parsed : -Infinity;
+    // A block listed twice in one edit counts once.
+    for (const id of new Set(h.blockIds)) {
+      if (!positions.has(id)) continue;
+      const seen = perBlock.get(id);
+      if (!seen) perBlock.set(id, { latest: h, entry, until, edits: 1 });
+      else perBlock.set(id, until >= seen.until ? { latest: h, entry, until, edits: seen.edits + 1 } : { ...seen, edits: seen.edits + 1 });
     }
+  });
+  plan.blocks = [...perBlock.keys()].map((blockId) => ({ blockId, ...positions.get(blockId)! })).sort((a, b) => a.from - b.from);
+  let run: { key: string; to: number; label: HighlightPlan['labels'][number] } | null = null;
+  for (const block of plan.blocks) {
+    const { latest, entry, edits } = perBlock.get(block.blockId)!;
+    const key = `${entry}:${edits}`;
+    if (run && run.key === key && run.to === block.from) {
+      run.label.blockIds.push(block.blockId);
+      run.to = block.to;
+      continue;
+    }
+    run = { key, to: block.to, label: { pos: block.from, text: highlightLabel(latest, nameFor, edits), blockIds: [block.blockId] } };
+    plan.labels.push(run.label);
   }
-  for (const [pos, { latest, edits }] of byPos) plan.labels.push({ pos, text: highlightLabel(latest, nameFor, edits) });
-  plan.blocks.sort((a, b) => a.from - b.from);
-  plan.labels.sort((a, b) => a.pos - b.pos);
   return plan;
 }
-
 /**
  * The highlighted block's class (globals.css: the --agent-edit-bg tint and --agent-edit-bar bar). A class, not an
  * inline style, so a suggestion under review (.deft-sg-old, .deft-sg-removed, .deft-sg-conflict, declared after it)
