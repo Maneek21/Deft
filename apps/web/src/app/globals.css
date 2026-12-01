@@ -607,6 +607,9 @@ input:focus, textarea:focus {
 .deft-editor h2.deft-agent-edit:is([data-agent-run="start"], [data-agent-run="middle"]) { padding-bottom: 6px; }
 .deft-editor h3.deft-agent-edit:is([data-agent-run="start"], [data-agent-run="middle"]) { padding-bottom: 4px; }
 .deft-editor :is(h1, h2, h3).deft-agent-edit:is([data-agent-run="start"], [data-agent-run="middle"]) + p.deft-agent-edit { padding-top: 0; }
+/* Polish3 r1 (review M2): heading after heading. Outside a run their margins collapse to the larger, which is always the
+   next heading's top margin; padding doesn't collapse, so the first heading drops its bottom padding there. */
+.deft-editor :is(h1, h2, h3).deft-agent-edit:is([data-agent-run="start"], [data-agent-run="middle"]):has(+ :is(h1, h2, h3).deft-agent-edit) { padding-bottom: 0; }
 
 /* ── Suggested edit shown in place (DOCS-UI U5, design 3.8; lib/editor/suggestion-preview.ts) ── */
 .deft-sg-old,
