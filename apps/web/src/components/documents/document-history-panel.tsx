@@ -104,12 +104,18 @@ function useComparison(scope: SessionScope, documentId: string, versionId: strin
   const stored = useSWR<{ document: { content_json?: JSONContent | null } }>(liveContent ? null : documentContentKey(scope, documentId), fetchScopedJson,
     { refreshInterval: READ_ONLY_RETRY_MS, revalidateOnFocus: true });
   const current = liveContent ? live : stored.data ? (stored.data.document.content_json ?? null) : undefined;
-  if (version.error || (!liveContent && stored.error && !stored.data)) return { state: 'error' as const, rows: null, same: null };
-  if (!version.data || current === undefined || (liveContent && current === null)) return { state: 'loading' as const, rows: null, same: null };
+  // Polish2 r2 (review M1): reads both sides again after a failure ("Try again").
+  const retry = () => {
+    void version.mutate();
+    if (!liveContent) void stored.mutate();
+  };
+  const retrying = version.isValidating || (!liveContent && stored.isValidating);
+  if (version.error || (!liveContent && stored.error && !stored.data)) return { state: 'error' as const, rows: null, same: null, retry, retrying };
+  if (!version.data || current === undefined || (liveContent && current === null)) return { state: 'loading' as const, rows: null, same: null, retry, retrying };
   const saved = version.data.version.content_json ?? null;
   // Polish2 r1 (review I3): `rows` is the display diff (by block id); whether there is anything to restore is ordered,
   // full-content equality (`same`), so a reordering or a block without an id still counts.
-  return { state: 'ready' as const, rows: compareVersions(saved, current ?? null), same: sameDocument(saved, current ?? null) };
+  return { state: 'ready' as const, rows: compareVersions(saved, current ?? null), same: sameDocument(saved, current ?? null), retry, retrying };
 }
 
 /**
@@ -211,14 +217,14 @@ function VersionView({ scope, documentId, versionId, liveContent, onSame }: {
 /**
  * Restore's confirmation (polish2 P6, fix round 1). It compares the version with the document now first (ordered,
  * full-content equality, review I3): the same text has nothing to restore, so it says "Same as current" with only
- * Cancel. While the check runs, Restore is unavailable ("Checking…", review M1). If the check fails, it says so and
- * Restore asks as before.
+ * Cancel. While the check runs, Restore is unavailable ("Checking…", review M1). Fix round 2: if the check fails, it
+ * says so with "Try again", and Restore stays unavailable until a check succeeds.
  */
 function RestoreConfirm({ scope, documentId, versionId, liveContent, busy, onRestore, onCancel }: {
   scope: SessionScope; documentId: string; versionId: string; liveContent: LiveContent | null; busy: boolean;
   onRestore: () => void; onCancel: () => void;
 }) {
-  const { state, same } = useComparison(scope, documentId, versionId, liveContent);
+  const { state, same, retry, retrying } = useComparison(scope, documentId, versionId, liveContent);
   const checking = state === 'loading';
   return (
     <div data-restore-confirm="" className="ml-6 min-w-0">
@@ -228,9 +234,15 @@ function RestoreConfirm({ scope, documentId, versionId, liveContent, busy, onRes
           <span>{same ? 'Same as current' : 'Restore this version? The current text is saved as a version first.'}</span>
           <div className="flex flex-wrap gap-2">
             {!same && (
-              <button type="button" disabled={busy || checking} aria-busy={checking || undefined} onClick={onRestore}
+              // Only a successful check makes Restore available (review M1): not while checking, not after a failure.
+              <button type="button" disabled={busy || state !== 'ready'} aria-busy={checking || undefined} onClick={onRestore}
                 className="deft-btn deft-btn-sm deft-btn-primary">
                 {busy ? 'Restoring…' : checking ? 'Checking…' : 'Restore'}
+              </button>
+            )}
+            {state === 'error' && (
+              <button type="button" disabled={retrying} onClick={retry} className="deft-btn deft-btn-sm deft-btn-secondary">
+                Try again
               </button>
             )}
             <button type="button" disabled={busy} onClick={onCancel} className="deft-btn deft-btn-sm deft-btn-ghost">
