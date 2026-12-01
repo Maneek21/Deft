@@ -26,8 +26,14 @@ export type AgentActivityItem = {
   occurred_at: Date;
   target_url: string | null;
   error: string | null;
+  /** A server-generated, room-free code (an enum value), kept when the text is withheld. */
+  error_code?: string | null;
+  /** True when free text existed but was withheld from this reader (W2-FIX-006). */
+  details_hidden?: true;
   timing?: ReturnType<typeof summarizeAgentChannelLifecycle>;
 };
+
+const hiddenFlag = (withheld: boolean): { details_hidden?: true } => (withheld ? { details_hidden: true } : {});
 
 /**
  * Who may read a session turn's content (input messages, tool calls, reply,
@@ -336,6 +342,8 @@ export async function loadAgentActivity(params: { orgId: string; employeeId: str
         occurred_at: event.updated_at,
         target_url: withText && event.space_id ? `/chat${query}` : null,
         error: withText ? event.error : null,
+        error_code: event.work_outcome ?? null,
+        ...hiddenFlag(!withText && Boolean(event.outcome_detail || event.error)),
         timing: lifecycle,
       };
     }),
@@ -351,6 +359,7 @@ export async function loadAgentActivity(params: { orgId: string; employeeId: str
         : null,
       // D-003: the error text follows the action content rule.
       error: action.content_visible === false && action.error ? REDACTED_ACTION_ERROR : action.error,
+      ...hiddenFlag(action.content_visible === false && Boolean(action.error)),
     })),
     ...calls.map((call): AgentActivityItem => ({
       id: `tool:${call.id}`,
@@ -362,6 +371,7 @@ export async function loadAgentActivity(params: { orgId: string; employeeId: str
       target_url: null,
       // W2-FIX-006: a tool-call error names no source and can echo its arguments: nobody.
       error: null,
+      ...hiddenFlag(Boolean(call.error)),
     })),
     ...sessions.map((session): AgentActivityItem => {
       const withText = textTurns.has(session.id);
@@ -374,6 +384,8 @@ export async function loadAgentActivity(params: { orgId: string; employeeId: str
         occurred_at: session.created_at,
         target_url: withText && session.space_id ? `/chat?space=${encodeURIComponent(session.space_id)}` : null,
         error: withText ? session.error : null,
+        error_code: session.result === 'success' ? null : session.result,
+        ...hiddenFlag(!withText && Boolean(session.error)),
       };
     }),
     ...records.map((record): AgentActivityItem => ({
@@ -385,6 +397,7 @@ export async function loadAgentActivity(params: { orgId: string; employeeId: str
       occurred_at: record.created_at,
       target_url: null,
       error: null,
+      ...hiddenFlag(!textRecords.has(record.id) && Boolean(record.summary)),
     })),
   ];
 

@@ -7,6 +7,7 @@
  */
 'use client';
 import { useState, useEffect, useCallback } from 'react';
+import { HIDDEN_DETAILS_TEXT } from '@/lib/hidden-details';
 import { useParams, useRouter } from 'next/navigation';
 import { api } from '@/lib/api';
 import { canManageAgent, OWNER_ONLY_AGENT_NOTE, type AgentManagement } from '@/lib/agent-management';
@@ -87,13 +88,17 @@ type DeveloperPayload = {
       success: boolean;
       error?: string | null;
       has_error?: boolean;
+      details_hidden?: boolean;
       created_at: string;
     }>;
     recent_cooperative_log: Array<{
       id: string;
       kind: string;
-      /** Null when the record names a room, task or turn the viewer cannot read. */
+      /** Null when the record names no source, or one the viewer cannot read. */
       summary: string | null;
+      /** A milestone's status code, kept when the summary is hidden. */
+      status?: string | null;
+      details_hidden?: boolean;
       created_at: string;
     }>;
     recent_channel_events: Array<{
@@ -107,6 +112,7 @@ type DeveloperPayload = {
       lease_expires_at?: string | null;
       work_outcome?: string | null;
       outcome_detail?: string | null;
+      details_hidden?: boolean;
       outcome_at?: string | null;
       error?: string | null;
       created_at: string;
@@ -121,6 +127,8 @@ type DeveloperPayload = {
       occurred_at: string;
       target_url?: string | null;
       error?: string | null;
+      error_code?: string | null;
+      details_hidden?: boolean;
     }>;
   };
   mcp_endpoint_url: string;
@@ -788,7 +796,7 @@ export default function DeveloperPage() {
             rows={data.diagnostics.activity.map((row) => ({
               id: row.id,
               main: `${row.status.replaceAll('_', ' ')} · ${row.label}`,
-              sub: `${new Date(row.occurred_at).toLocaleString()}${row.detail ? ` · ${row.detail}` : ''}${row.error ? ` · ${row.error}` : ''}`,
+              sub: `${new Date(row.occurred_at).toLocaleString()}${row.error_code ? ` · ${row.error_code}` : ''}${row.detail ? ` · ${row.detail}` : ''}${row.error ? ` · ${row.error}` : ''}${row.details_hidden ? ` · ${HIDDEN_DETAILS_TEXT}` : ''}`,
             }))}
           />
         </div>
@@ -798,7 +806,7 @@ export default function DeveloperPage() {
           rows={data.diagnostics.recent_mcp_calls.map((call) => ({
             id: call.id,
             main: `${call.success ? 'OK' : 'ERR'} ${call.tool_name}`,
-            sub: `${new Date(call.created_at).toLocaleString()}${call.error ? ` - ${call.error}` : call.has_error ? ' - error (details hidden)' : ''}`,
+            sub: `${new Date(call.created_at).toLocaleString()}${call.error ? ` - ${call.error}` : call.has_error ? ` - error. ${HIDDEN_DETAILS_TEXT}` : ''}`,
           }))}
         />
         <LogPanel
@@ -807,7 +815,7 @@ export default function DeveloperPage() {
           rows={data.diagnostics.recent_cooperative_log.map((row) => ({
             id: row.id,
             main: row.kind,
-            sub: `${new Date(row.created_at).toLocaleString()} - ${row.summary ?? 'Details hidden: from a room you are not in'}`,
+            sub: `${new Date(row.created_at).toLocaleString()}${row.status ? ` - ${row.status}` : ''} - ${row.summary ?? HIDDEN_DETAILS_TEXT}`,
           }))}
         />
         <LogPanel
@@ -816,7 +824,7 @@ export default function DeveloperPage() {
           rows={data.diagnostics.recent_channel_events.map((row) => ({
             id: row.id,
             main: `${row.status}${row.work_outcome ? ` / ${row.work_outcome}` : ''} ${row.kind}`,
-            sub: `${new Date(row.created_at).toLocaleString()} - delivery count ${row.delivery_count}${row.outcome_detail ? ` - ${row.outcome_detail}` : ''}${row.error ? ` - ${row.error}` : ''}`,
+            sub: `${new Date(row.created_at).toLocaleString()} - delivery count ${row.delivery_count}${row.outcome_detail ? ` - ${row.outcome_detail}` : ''}${row.error ? ` - ${row.error}` : ''}${row.details_hidden ? ` - ${HIDDEN_DETAILS_TEXT}` : ''}`,
             actions: row.status === 'failed' || row.status === 'cancelled' ? (
               <button type="button" onClick={() => controlDelivery(row.id, 'retry')} disabled={locked || queueBusy === row.id} className="inline-flex items-center gap-1 rounded border border-border px-2 py-1 text-[11px] hover:bg-accent disabled:opacity-50">
                 <RotateCcw className="size-3" /> Retry

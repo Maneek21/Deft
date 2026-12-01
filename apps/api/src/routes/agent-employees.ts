@@ -66,6 +66,7 @@ import { ensureAgentConversationSpace } from '../lib/ensure-agent-conversation-s
 import { evaluateAgentOnboardingPreflight } from '../lib/agent-onboarding-preflight.js';
 import { generateReceipt } from '../lib/receipts.js';
 import { invalidatePlatformContextCacheFor } from '../lib/mcp-tools/context.js';
+import { PROGRESS_STATUSES } from '../lib/mcp-tools/cooperative.js';
 import {
   isCanonicalDeftyEmployee,
   isReservedDeftyEmployeeSlug,
@@ -372,7 +373,7 @@ agentEmployeeRoutes.get('/:id/turns', async (c) => {
     }
     const visibleTurns = turns.map((turn) => contentIds.has(turn.id)
       ? turn
-      : { ...turn, input_messages_json: null, tool_calls_json: null, raw_reply_text: null, error: null });
+      : { ...turn, input_messages_json: null, tool_calls_json: null, raw_reply_text: null, error: null, content_hidden: true as const });
 
     return c.json({ turns: visibleTurns, limit });
   } catch (err) {
@@ -456,7 +457,10 @@ agentEmployeeRoutes.get('/:id/heartbeats', async (c) => {
     // viewer may not read, and names no room, so nobody receives it here.
     const canSeeDiagnostics = user.role === 'owner' || user.role === 'admin';
     return c.json({
-      turns: turns.map((turn) => ({ ...turn, summary: null, outcome_reason: canSeeDiagnostics ? turn.outcome_reason : null })),
+      turns: turns.map((turn) => ({
+        ...turn, summary: null, outcome_reason: canSeeDiagnostics ? turn.outcome_reason : null,
+        ...(turn.summary ? { summary_hidden: true as const } : {}),
+      })),
       limit,
       cost_summary_24h: costSummary ?? { total_cents: 0, total_actions: 0, turn_count: 0 },
     });
@@ -2929,6 +2933,13 @@ agentEmployeeRoutes.post('/:id/onboarding-preflight', async (c) => {
 // is shown exactly once at issuance (POST / and POST
 // /:id/regenerate-token). `mcp_token` is therefore always null; if a
 // caller needs a fresh token, regenerate.
+/** A milestone's status code: one of the fixed set cooperative.ts validates, or null. */
+function recordStatusCode(metadata: unknown): string | null {
+  if (!metadata || typeof metadata !== 'object' || Array.isArray(metadata)) return null;
+  const status = (metadata as Record<string, unknown>).status;
+  return typeof status === 'string' && PROGRESS_STATUSES.has(status) ? status : null;
+}
+
 agentEmployeeRoutes.get('/:id/developer', async (c) => {
   try {
     const authorizationError = await requireOwnerOrAdmin(c);
@@ -3043,8 +3054,13 @@ agentEmployeeRoutes.get('/:id/developer', async (c) => {
       readableEventTextIds(reader, recentChannelEvents.map((event) => event.id)),
       readableRecordIds(reader, recentCooperativeLog),
     ]);
-    const visibleChannelEvents = recentChannelEvents.map((event) => eventText.has(event.id) ? event : { ...event, outcome_detail: null, error: null });
-    const visibleCooperativeLog = recentCooperativeLog.map((record) => recordText.has(record.id) ? record : { ...record, summary: null, metadata: null });
+    const visibleChannelEvents = recentChannelEvents.map((event) => eventText.has(event.id) ? event
+      : { ...event, outcome_detail: null, error: null, ...(event.outcome_detail || event.error ? { details_hidden: true as const } : {}) });
+    // A hidden record keeps its kind and, for a milestone, its status code
+    // (one of a fixed set the server validates, cooperative.ts).
+    const visibleCooperativeLog = recentCooperativeLog.map((record) => recordText.has(record.id) ? record : {
+      ...record, summary: null, metadata: null, status: recordStatusCode(record.metadata), details_hidden: true as const,
+    });
 
     const challengeEvidence = latestChallenge
       ? await loadCertificationChallengeEvidence({
@@ -3118,7 +3134,7 @@ agentEmployeeRoutes.get('/:id/developer', async (c) => {
       onboarding_preflight: onboardingPreflight,
       diagnostics: {
         // A tool-call error names no source and can echo its arguments (W2-FIX-006).
-        recent_mcp_calls: recentMcpCalls.map((call) => ({ ...call, error: null, has_error: Boolean(call.error) })),
+        recent_mcp_calls: recentMcpCalls.map((call) => ({ ...call, error: null, has_error: Boolean(call.error), ...(call.error ? { details_hidden: true as const } : {}) })),
         recent_cooperative_log: visibleCooperativeLog,
         recent_channel_events: visibleChannelEvents.slice(0, 15).map((event) => ({
           ...event,

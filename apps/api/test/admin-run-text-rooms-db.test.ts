@@ -239,3 +239,25 @@ test('task read: a milestone also tied to a private-room turn keeps its text fro
     await client!.query('DELETE FROM task_watchers WHERE id=$1', [watcher]);
   }
 });
+
+test('admin: hidden text keeps its server-generated codes and says it is hidden', async (t) => {
+  if (unavailable) return t.skip(unavailable);
+  const milestone = randomUUID();
+  await client!.query(`INSERT INTO agent_cooperative_log(id,org_id,employee_id,kind,summary,metadata) VALUES($1,$2,$3,'milestone','CANARY-BLOCKED-MILESTONE',$4)`,
+    [milestone, orgId, employeeId, JSON.stringify({ status: 'blocked', task_id: restrictedTask })]);
+  const developer = JSON.parse(await asViewer(ids.admin, `/${employeeId}/developer`));
+  const record = developer.diagnostics.recent_cooperative_log.find((row: any) => row.id === milestone);
+  assert.deepEqual([record.summary, record.metadata, record.status, record.details_hidden], [null, null, 'blocked', true]);
+  const privateEventRow = developer.diagnostics.recent_channel_events.find((row: any) => row.id === privateEvent);
+  assert.equal(privateEventRow.work_outcome, 'needs_human', 'the outcome code stays');
+  assert.equal(privateEventRow.details_hidden, true);
+  const call = developer.diagnostics.recent_mcp_calls[0];
+  assert.deepEqual([call.success, call.has_error, call.error, call.details_hidden], [false, true, null, true]);
+  assert.equal(developer.channel.connection.status, 'degraded');
+  assert.equal(developer.channel.connection.has_error, true);
+  const turns = JSON.parse(await asViewer(ids.admin, `/${employeeId}/turns?limit=100`)).turns;
+  assert.equal(turns.find((turn: any) => turn.id === privateTurn).content_hidden, true);
+  const activity = JSON.parse(await asViewer(ids.admin, `/${employeeId}/activity`));
+  const delivery = activity.find((item: any) => item.id === `delivery:${privateEvent}`);
+  assert.deepEqual([delivery.error_code, delivery.details_hidden], ['needs_human', true]);
+});
