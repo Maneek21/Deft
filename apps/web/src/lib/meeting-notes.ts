@@ -1,7 +1,7 @@
-// Meeting notes on a calendar event (plan Task M2). The event detail footer
-// offers "Open meeting notes" when the event has a linked document the viewer
-// can open (GET /api/calendar gives each event only those), and "Notes for
-// this meeting" otherwise, which creates the notes (POST
+// Meeting notes on a calendar event (plan Task M2; U15). The event detail's
+// Meeting notes row offers the linked document the viewer can open (GET
+// /api/calendar gives each event only those), and "Start meeting notes"
+// otherwise, which creates the notes (POST
 // /api/calendar/events/:id/document { drive_id? }) and opens them. A refusal
 // comes back as a message to show, as createDocumentAndOpen's do
 // (quick-actions.ts).
@@ -19,16 +19,41 @@ type EventWithNotes = { event_type: string; documents?: LinkedDocument[] | null 
 
 export type MeetingNotesAction =
   | { kind: 'open'; label: 'Open meeting notes'; href: string; title: string }
-  | { kind: 'create'; label: 'Notes for this meeting' };
+  | { kind: 'create'; label: 'Start meeting notes' };
 
 export const meetingNotesHref = (documentId: string) => `/d/${encodeURIComponent(documentId)}`;
 
-/** What the footer offers: the first linked notes, else creating them (calendar events only); null for anything else. */
+/** What the Meeting notes row offers: the first linked notes, else starting them (calendar events only); null for anything else. */
 export function meetingNotesAction(event: EventWithNotes): MeetingNotesAction | null {
   const linked = event.documents?.[0];
   if (linked) return { kind: 'open', label: 'Open meeting notes', href: meetingNotesHref(linked.id), title: linked.title };
-  return event.event_type === 'calendar_event' ? { kind: 'create', label: 'Notes for this meeting' } : null;
+  return event.event_type === 'calendar_event' ? { kind: 'create', label: 'Start meeting notes' } : null;
 }
+
+/** The key an attendee's email matches a member's under: trimmed and lower-cased. */
+export const attendeeEmailKey = (email: string) => email.trim().toLowerCase();
+
+/**
+ * U15: how an attendee is shown. Their workspace name when their email matches
+ * a member in `nameByEmail` (built only from GET /api/members, which lists the
+ * people the viewer may see and masks the emails a guest may not see, so a
+ * guest gets no match for a hidden person); else the calendar's display name;
+ * else the email.
+ */
+export function attendeeLabel(a: { email?: string; displayName?: string }, nameByEmail: ReadonlyMap<string, string>): string {
+  const email = a.email?.trim() || '';
+  const named = email ? nameByEmail.get(attendeeEmailKey(email)) : undefined;
+  if (named) return named;
+  return a.displayName?.trim() || email;
+}
+
+/** The attendee's response, as plain words on a small pill. */
+export const RESPONSE_LABEL: Record<'accepted' | 'declined' | 'tentative' | 'needsAction', string> = {
+  accepted: 'Going',
+  declined: 'Declined',
+  tentative: 'Maybe',
+  needsAction: 'No reply',
+};
 
 export type MeetingNotesDrive = { id: string; label: string; mine: boolean };
 

@@ -187,7 +187,7 @@ export function DayDetailPanel({
           )}
 
           {notes.length > 0 && (
-            <Section title="Notes" color={ITEM_COLORS.note}>
+            <Section title="Documents" color={ITEM_COLORS.note}>
               {notes.map((n) => (
                 <Link
                   key={n.id}

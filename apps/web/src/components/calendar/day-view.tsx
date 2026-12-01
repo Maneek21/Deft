@@ -150,11 +150,14 @@ export function DayView({
                   borderLeft: `4px solid ${eventColor}`,
                 }}
                 onClick={() => onEventClick?.(e)}>
-                <div className="text-[12px] font-medium" style={{ color: 'var(--text-primary)' }}>
-                  {e.title}
-                </div>
-                <div className="text-[10px]" style={{ color: 'var(--text-secondary)' }}>
-                  {startTime}{endTime ? ` – ${endTime}` : ''}
+                {/* U15 (O1): the event title row is the tap target, at least 44 px tall; it holds the time line, so short events keep their time. */}
+                <div className="min-h-[44px]">
+                  <div className="text-[12px] font-medium" style={{ color: 'var(--text-primary)' }}>
+                    {e.title}
+                  </div>
+                  <div className="text-[10px]" style={{ color: 'var(--text-secondary)' }}>
+                    {startTime}{endTime ? ` – ${endTime}` : ''}
+                  </div>
                 </div>
                 {e.metadata?.location && (
                   <div className="flex items-center gap-1 text-[10px] mt-0.5"

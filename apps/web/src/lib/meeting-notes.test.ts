@@ -1,16 +1,17 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { createMeetingNotes, meetingNotesAction, meetingNotesDrives } from './meeting-notes';
+import { attendeeLabel, createMeetingNotes, meetingNotesAction, meetingNotesDrives, RESPONSE_LABEL } from './meeting-notes';
 import type { DriveListItem } from './drive-tree';
 
-// The event detail footer (plan Task M2): "Open meeting notes" when the event
-// has notes the viewer can open, "Notes for this meeting" otherwise.
+// The event detail's Meeting notes row (plan Task M2; U15): "Open meeting
+// notes" when the event has notes the viewer can open, "Start meeting notes"
+// otherwise.
 
-test('the footer opens the first linked notes, or offers to create them on a calendar event', () => {
+test('the row opens the first linked notes, or offers to start them on a calendar event', () => {
   assert.deepEqual(meetingNotesAction({ event_type: 'calendar_event', documents: [{ id: 'd 1', title: 'Sync — 4 Dec 2026' }, { id: 'd2', title: 'Other' }] }),
     { kind: 'open', label: 'Open meeting notes', href: '/d/d%201', title: 'Sync — 4 Dec 2026' });
-  assert.deepEqual(meetingNotesAction({ event_type: 'calendar_event', documents: [] }), { kind: 'create', label: 'Notes for this meeting' });
-  assert.deepEqual(meetingNotesAction({ event_type: 'calendar_event' }), { kind: 'create', label: 'Notes for this meeting' },
+  assert.deepEqual(meetingNotesAction({ event_type: 'calendar_event', documents: [] }), { kind: 'create', label: 'Start meeting notes' });
+  assert.deepEqual(meetingNotesAction({ event_type: 'calendar_event' }), { kind: 'create', label: 'Start meeting notes' },
     'an older API without documents');
   assert.equal(meetingNotesAction({ event_type: 'pr_merged', documents: [] }), null, 'not a meeting');
 });
@@ -77,4 +78,23 @@ test('carry-forward 3: the notes go to the drive picked; My drive (the default) 
   // A refusal in a drive that isn't the person's own names no drive.
   const refused = { post: async () => respond(403, { error: 'x', code: 'FORBIDDEN_ROLE' })() } as any;
   assert.deepEqual(await createMeetingNotes(refused, 'e', 'eng'), { ok: false, message: "You can't create documents in that drive." });
+});
+
+// U15: an attendee shows their workspace name when their email matches a
+// member the viewer may see (GET /api/members, which masks the emails a guest
+// may not see), else the calendar's display name, else the email.
+
+test('U15: an attendee shows the member name for a matching email in any case, else the display name, else the email', () => {
+  const nameByEmail: ReadonlyMap<string, string> = new Map([['olive@deft.test', 'Olive Owner']]);
+  assert.equal(attendeeLabel({ email: 'Olive@Deft.TEST', displayName: 'olive (Google)' }, nameByEmail), 'Olive Owner');
+  assert.equal(attendeeLabel({ email: ' olive@deft.test ' }, nameByEmail), 'Olive Owner');
+  assert.equal(attendeeLabel({ email: 'raj@example.test', displayName: 'Raj' }, nameByEmail), 'Raj', 'no member match: the display name');
+  assert.equal(attendeeLabel({ email: 'raj@example.test' }, nameByEmail), 'raj@example.test', 'no match and no display name: the email');
+  assert.equal(attendeeLabel({ email: 'raj@example.test', displayName: '  ' }, nameByEmail), 'raj@example.test', 'a blank display name is no name');
+  assert.equal(attendeeLabel({ email: 'olive@deft.test' }, new Map()), 'olive@deft.test', 'no visible members (a guest, emails masked): the email, no name');
+  assert.equal(attendeeLabel({ displayName: 'Ana' }, nameByEmail), 'Ana');
+});
+
+test('U15: the response pill reads Going, Declined, Maybe or No reply', () => {
+  assert.deepEqual(RESPONSE_LABEL, { accepted: 'Going', declined: 'Declined', tentative: 'Maybe', needsAction: 'No reply' });
 });
