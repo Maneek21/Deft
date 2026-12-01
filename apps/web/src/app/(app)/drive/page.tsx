@@ -28,11 +28,11 @@ function DriveCard({ drive }: { drive: DriveListItem }) {
   const label = driveLabel(drive);
   const KindIcon = drive.kind === 'private' ? Lock : drive.kind === 'personal' ? HardDrive : FolderOpen;
   return (
-    <li>
+    <li className="min-w-0">
       <Link
         href={`/drive/${drive.id}`}
         data-drive-card=""
-        className="flex h-16 items-center gap-3 rounded-xl border px-3 hover:bg-[var(--bg-hover)]"
+        className="flex h-16 min-w-0 items-center gap-3 rounded-xl border px-3 hover:bg-[var(--bg-hover)]"
         style={{ background: 'var(--surface-container)', borderColor: 'var(--outline-variant)', color: 'var(--on-surface)' }}
       >
         <span
@@ -66,7 +66,8 @@ function DriveSection({ title, drives }: { title: string; drives: DriveListItem[
   return (
     <section aria-label={title} className="flex flex-col gap-2">
       <h2 className="text-[0.9375rem] font-semibold" style={{ color: 'var(--on-surface)' }}>{title}</h2>
-      <ul className="grid gap-3 lg:grid-cols-2">
+      {/* grid-cols-1 is minmax(0, 1fr): an implicit auto column grows to a long name's unwrapped width (CI: 585 px at 390). */}
+      <ul className="grid grid-cols-1 gap-3 lg:grid-cols-2">
         {drives.map((drive) => <DriveCard key={drive.id} drive={drive} />)}
       </ul>
     </section>
@@ -114,7 +115,7 @@ export default function DrivePage() {
               <button type="button" className="deft-btn deft-btn-secondary" onClick={() => { void mutate(); }}>Try again</button>
             </div>
           ) : isLoading || !data ? (
-            <ul aria-busy="true" aria-label="Loading" className="grid gap-3 lg:grid-cols-2">
+            <ul aria-busy="true" aria-label="Loading" className="grid grid-cols-1 gap-3 lg:grid-cols-2">
               {[0, 1, 2, 3].map((i) => <li key={i} className="skeleton h-16 rounded-xl" />)}
             </ul>
           ) : yours.length === 0 && other.length === 0 ? (
