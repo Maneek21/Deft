@@ -21,10 +21,12 @@ export function neutraliseWrapperTags(value: string): string {
 }
 
 export function buildUntrustedWorkspaceContext(sections: Array<string | null | undefined>): string | null {
-  const body = sections
+  // Neutralise after joining too: a tag split across two sections
+  // ('</' + 'workspace_context>') re-forms only once they are joined.
+  const body = neutraliseWrapperTags(sections
     .map((section) => (typeof section === 'string' ? neutraliseWrapperTags(section).trim() : ''))
     .filter((section) => section.length > 0)
-    .join('\n\n');
+    .join('\n\n'));
   if (!body) return null;
   return `<workspace_context>\n${body}\n</workspace_context>`;
 }
