@@ -29,6 +29,10 @@ import { appHtml, appStyles } from '../../test/mounted/app-styles';
 //   agent's message; (c) a pasted /d/<id> link unfurls only through the
 //   viewer-scoped POST /api/documents/cards (rule C4); (d)/(e) the Docs tab's
 //   two-line rows, named only through /api/members, and its 390 px targets.
+// - DOCS-UI polish: a locked card whose author isn't in the members list
+//   offers no DM; the Docs tab names Defty through org.defty_user_id (an
+//   AuthContext harness, docsTabDefty); at 390 px a long Docs-tab title wraps
+//   and the role pill sits under the detail line, at 1280 px it's cut short.
 const web = fileURLToPath(new URL('../..', import.meta.url));
 const require = createRequire(path.join(web, 'package.json'));
 const { chromium } = require('playwright');
@@ -130,6 +134,8 @@ const messages = [
   { id: 'm-self', user_id: 'user-a', user_name: 'Ana Ruiz', content: 'Mine', metadata: { documents: [{ id: 'doc-locked-self' }] } },
   { id: 'm-agent', user_id: 'user-defty', user_name: 'Defty', content: 'From the agent', metadata: { is_agent_reply: true, documents: [{ id: 'doc-locked-agent' }] } },
   { id: 'm-link', user_id: 'user-ben', user_name: 'Ben Ode', content: '<p>Spec: <a href="http://127.0.0.1/d/doc-9">http://127.0.0.1/d/doc-9</a></p>', metadata: null },
+  // Polish: someone the viewer's members list doesn't hold (left, or hidden from this viewer).
+  { id: 'm-absent', user_id: 'user-gone', user_name: 'Gale Moss', content: 'Old one', metadata: { documents: [{ id: 'doc-locked-absent' }] } },
 ];
 function Harness() {
   const chat = useChatContext();
@@ -148,6 +154,21 @@ import { SpaceDocsTab } from ${src('components/documents/space-docs-tab.tsx')};
 setActiveSessionCacheScope('scope-a');
 createRoot(document.getElementById('root')).render(createElement('div', { style: { display: 'flex', flexDirection: 'column', height: '100vh' } },
   createElement(SpaceDocsTab, { sessionScope: 'scope-a', spaceId: 'space-1', spaceName: 'design', isDm: false })));`,
+  // The same Docs tab inside an AuthContext whose org carries Defty's id (as GET /api/auth/me gives it, M9).
+  docsTabDefty: `import { createElement } from 'react';
+import { createRoot } from 'react-dom/client';
+import { setActiveSessionCacheScope } from ${src('lib/session-cache.ts')};
+import { AuthContext } from ${src('lib/auth-context.tsx')};
+import { SpaceDocsTab } from ${src('components/documents/space-docs-tab.tsx')};
+setActiveSessionCacheScope('scope-a');
+const auth = {
+  user: { id: 'user-a', name: 'Ana', email: 'user-a@example.test', timezone: 'UTC', role: 'member' },
+  org: { id: 'org', name: 'Org', slug: 'org', defty_user_id: 'user-defty' },
+  paused: null, loading: false, sessionCacheScope: 'scope-a',
+};
+createRoot(document.getElementById('root')).render(createElement(AuthContext.Provider, { value: auth },
+  createElement('div', { style: { display: 'flex', flexDirection: 'column', height: '100vh' } },
+    createElement(SpaceDocsTab, { sessionScope: 'scope-a', spaceId: 'space-1', spaceName: 'design', isDm: false }))));`,
 };
 
 const bundled = new Map<string, string>();
@@ -524,8 +545,14 @@ test('U14 (c): a pasted /d/<id> link unfurls through the viewer-scoped cards end
 
 const HOUR = 60 * 60 * 1000;
 
-/** Mounts the Docs tab; `/api/members` answers `members`. Resolves `membersRead` once the members list was served. */
-async function mountDocsTab(browser: any, members: Array<{ id: string; name: string }>, options: { touch?: boolean } = {}) {
+/**
+ * Mounts the Docs tab; `/api/members` answers `members`. Resolves `membersRead` once the members list was served.
+ * `entry` picks the harness (docsTabDefty adds an AuthContext with Defty's id); `editor` is doc-1's last editor.
+ */
+async function mountDocsTab(
+  browser: any, members: Array<{ id: string; name: string }>,
+  options: { touch?: boolean; entry?: 'docsTab' | 'docsTabDefty'; editor?: string } = {},
+) {
   const context = await browser.newContext({
     viewport: options.touch ? { width: 390, height: 844 } : { width: 1280, height: 800 },
     ...(options.touch ? { hasTouch: true, isMobile: true } : {}),
@@ -547,7 +574,7 @@ async function mountDocsTab(browser: any, members: Array<{ id: string; name: str
         can_link: true,
         shared: [
           { id: 'doc-1', title: 'Checkout spec', home: { drive_name: 'Engineering', folder_name: null }, role: 'edit',
-            shared_at: editedAt, last_edited_at: editedAt, last_edited_by: 'user-ana' },
+            shared_at: editedAt, last_edited_at: editedAt, last_edited_by: options.editor ?? 'user-ana' },
           { id: 'doc-2', title: LONG_TITLE, home: { drive_name: null, folder_name: null }, role: 'view',
             shared_at: editedAt, last_edited_at: null, last_edited_by: null },
         ],
@@ -558,7 +585,7 @@ async function mountDocsTab(browser: any, members: Array<{ id: string; name: str
     if (url.pathname === '/api/drives') return json({ drives: [{ id: 'drive-1', name: 'Engineering', role: 'full', frozen: false }] });
     return route.abort();
   });
-  await mount(tab, 'docsTab', null);
+  await mount(tab, options.entry ?? 'docsTab', null);
   await tab.getByText('Checkout spec').waitFor();
   return { context, tab, membersRead };
 }
@@ -617,6 +644,90 @@ test('U14 (e): the Docs tab at 390×844 with touch: rows at least 52 px, the lin
     }
     const width = await tab.evaluate('document.documentElement.scrollWidth') as number;
     assert.ok(width <= 390, `no sideways scroll: ${width}`);
+  } finally {
+    await browser.close();
+  }
+});
+
+// ── DOCS-UI polish batch ────────────────────────────────────────────────────
+
+test('Polish (U14 a): a locked card whose author is absent from /api/members offers no "Ask … for access", only the plain line', async () => {
+  const browser = await launch();
+  try {
+    const { tab } = await mountMessages(browser, 'card');
+    const message = tab.getByTestId('message-m-absent');
+    await message.getByText("You can't open this document.").waitFor();
+    await message.getByText('Ask whoever posted it to share it with you.').waitFor();
+    assert.equal(await message.getByRole('button').count(), 0, 'no button');
+    assert.equal(await message.getByText(/for access/).count(), 0, 'no "Ask … for access"');
+    assert.deepEqual(await tab.evaluate('window.__dmCalls'), [], 'no DM opened');
+  } finally {
+    await browser.close();
+  }
+});
+
+test('Polish (U14 b): the Docs tab names Defty as the last editor through org.defty_user_id, not through /api/members', async () => {
+  const browser = await launch();
+  try {
+    // The members list doesn't hold Defty: the name comes from the org's defty_user_id.
+    const named = await mountDocsTab(browser, [{ id: 'user-ana', name: 'Ana Ruiz' }], { entry: 'docsTabDefty', editor: 'user-defty' });
+    await named.membersRead;
+    await named.tab.getByText('Engineering · Edited 2h ago by Defty').waitFor();
+    assert.doesNotMatch(await named.tab.getByTestId('space-docs-row').nth(0).innerText(), /user-defty/, 'never the id');
+    await named.context.close();
+
+    // The control: without Defty's id (no AuthContext), the same row has no "by".
+    const unnamed = await mountDocsTab(browser, [{ id: 'user-ana', name: 'Ana Ruiz' }], { editor: 'user-defty' });
+    await unnamed.membersRead;
+    await unnamed.tab.getByText('Engineering · Edited 2h ago').waitFor();
+    await unnamed.tab.waitForTimeout(250);
+    const first = await unnamed.tab.getByTestId('space-docs-row').nth(0).innerText();
+    assert.doesNotMatch(first, / by /, 'no "by" when Defty’s id is unknown');
+    assert.doesNotMatch(first, /user-defty/, 'never the id');
+  } finally {
+    await browser.close();
+  }
+});
+
+/** The long-title row's title, detail line and role pill: their boxes, and whether the title is cut short. */
+async function docsRowParts(tab: any) {
+  const row = tab.getByTestId('space-docs-row').filter({ hasText: 'Checkout redesign' });
+  const title = row.getByTestId('space-docs-row-title');
+  const box = async (locator: any) => {
+    const b = await locator.boundingBox();
+    assert.ok(b, 'drawn');
+    return b as { x: number; y: number; width: number; height: number };
+  };
+  return {
+    row: await box(row),
+    title: await box(title),
+    detail: await box(row.getByTestId('space-docs-row-detail')),
+    role: await box(row.getByTestId('space-docs-row-role')),
+    cut: await title.evaluate((el: HTMLElement) => el.scrollWidth > el.clientWidth) as boolean,
+  };
+}
+
+test('Polish (U14 c): at 390 px a long Docs-tab title wraps and the role pill moves under the detail line; at 1280 px the title is cut short with the pill on the right', async () => {
+  const browser = await launch();
+  try {
+    const phone = await mountDocsTab(browser, [{ id: 'user-ana', name: 'Ana Ruiz' }], { touch: true });
+    const p = await docsRowParts(phone.tab);
+    assert.equal(p.cut, false, 'the title is not cut short');
+    assert.ok(p.title.height >= p.detail.height * 1.8, `the title wraps onto more than one line: ${p.title.height} vs ${p.detail.height}`);
+    assert.ok(p.role.y >= p.detail.y + p.detail.height - 0.5, `the pill is under the detail line: ${JSON.stringify(p)}`);
+    assert.ok(Math.abs(p.role.x - p.title.x) <= 1, 'the pill lines up with the text');
+    assert.ok(p.row.x >= 0 && p.row.x + p.row.width <= 390, 'the row stays on screen');
+    assert.ok(p.role.x + p.role.width <= p.row.x + p.row.width, 'the pill stays in its row');
+    const width = await phone.tab.evaluate('document.documentElement.scrollWidth') as number;
+    assert.ok(width <= 390, `no sideways scroll: ${width}`);
+    await phone.context.close();
+
+    const desktop = await mountDocsTab(browser, [{ id: 'user-ana', name: 'Ana Ruiz' }]);
+    const d = await docsRowParts(desktop.tab);
+    assert.equal(d.cut, true, 'the title is cut short');
+    assert.ok(d.title.height < d.detail.height * 1.8, 'one line');
+    assert.ok(d.role.x >= d.title.x + d.title.width, 'the pill is to the right of the text');
+    assert.ok(d.role.y < d.detail.y + d.detail.height, 'the pill is not under the detail line');
   } finally {
     await browser.close();
   }

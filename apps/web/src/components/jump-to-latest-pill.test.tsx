@@ -26,6 +26,14 @@ test('the pill sits at the right below md, and is centred from md up', () => {
   assert.ok(!list.includes('-translate-x-1/2'), 'no bare -translate-x-1/2');
 });
 
+test('DOCS-UI polish (U14): the text colour is the primary-container token pair, never a hex colour', () => {
+  const html = renderToStaticMarkup(createElement(JumpToLatestPill, { onClick: () => {} }));
+  const style = /style="([^"]*)"/.exec(html)?.[1] ?? '';
+  assert.match(style, /background:var\(--primary-container\)/);
+  assert.match(style, /(^|;)color:var\(--on-primary-container\)/);
+  assert.doesNotMatch(style, /#[0-9a-fA-F]{3,8}\b/, 'no hex colour');
+});
+
 test('the pill says where it goes', () => {
   const html = renderToStaticMarkup(createElement(JumpToLatestPill, { onClick: () => {} }));
   assert.match(html, /Jump to latest/);

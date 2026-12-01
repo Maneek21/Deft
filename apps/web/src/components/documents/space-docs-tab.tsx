@@ -260,15 +260,19 @@ export function SpaceDocsTab({ sessionScope, spaceId, spaceName, isDm }: { sessi
               )}
             </div>
           )}
+          {/* Below 768 px a long title wraps and the role pill sits under the detail line (design 3.5, 390 px);
+              from 768 px the title is cut short and the pill is on the right. */}
           {shared.map((doc) => (
             <Link key={doc.id} href={`/d/${doc.id}`} data-testid="space-docs-row"
-              className="flex min-h-[52px] w-full min-w-0 items-center gap-3 rounded-lg px-2 py-1.5 text-left hover:bg-[var(--surface-container)]">
-              <FileText size={14} strokeWidth={1.5} className="flex-shrink-0" style={{ color: 'var(--outline)' }} />
-              <span className="flex min-w-0 flex-1 flex-col">
-                <span className="truncate text-[13px] font-medium" style={{ color: 'var(--on-surface)' }}>{doc.title.trim() || 'Untitled'}</span>
-                <span className="truncate text-[12px]" style={{ color: 'var(--on-surface-variant)' }}>{sharedRowDetail(doc, names)}</span>
+              className="grid min-h-[52px] w-full min-w-0 grid-cols-[auto_minmax(0,1fr)] items-center gap-x-3 gap-y-1 rounded-lg px-2 py-1.5 text-left hover:bg-[var(--surface-container)] md:grid-cols-[auto_minmax(0,1fr)_auto] md:gap-y-0">
+              <FileText size={14} strokeWidth={1.5} className="mt-[3px] flex-shrink-0 self-start md:mt-0 md:self-center" style={{ color: 'var(--outline)' }} />
+              <span className="flex min-w-0 flex-col">
+                <span data-testid="space-docs-row-title" className="break-words text-[13px] font-medium md:truncate" style={{ color: 'var(--on-surface)' }}>
+                  {doc.title.trim() || 'Untitled'}
+                </span>
+                <span data-testid="space-docs-row-detail" className="truncate text-[12px]" style={{ color: 'var(--on-surface-variant)' }}>{sharedRowDetail(doc, names)}</span>
               </span>
-              <span className="flex-shrink-0 rounded-full px-2 py-0.5 text-[11px] font-medium"
+              <span data-testid="space-docs-row-role" className="col-start-2 flex-shrink-0 justify-self-start rounded-full px-2 py-0.5 text-[11px] font-medium md:col-start-3 md:row-start-1"
                 style={{ background: 'var(--surface-container-high)', color: 'var(--on-surface-variant)' }}>
                 {ROLE_LABEL[doc.role]}
               </span>

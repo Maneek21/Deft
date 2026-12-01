@@ -16,6 +16,7 @@ import { useEffect, useMemo, useState } from 'react';
 import useSWR from 'swr';
 import { Hash } from 'lucide-react';
 import { api } from '@/lib/api';
+import { useAuth } from '@/lib/auth-context';
 import {
   changeMemberRole, driveMembersKey, driveWrite, fetchJson, removeMember, useRefreshDrive, type MemberRole, type WriteOutcome,
 } from '@/lib/drive-actions';
@@ -74,7 +75,9 @@ export function DriveMembersPanel({ driveId, selfId, ownDrive, scope, onCount }:
   const { data, error, mutate } = useSWR<MembersResponse>(driveMembersKey(driveId), fetchJson);
   const count = data && Array.isArray(data.members) ? data.members.length : null;
   useEffect(() => { if (count !== null) onCount?.(count); }, [count, onCount]);
-  const refreshDrive = useRefreshDrive(driveId);
+  // The unmanaged list is refreshed only for an owner or admin (drive-actions' driveKeys, rule C4).
+  const { user } = useAuth();
+  const refreshDrive = useRefreshDrive(driveId, { role: user?.role, scope });
   const [pending, setPending] = useState(false);
   const [message, setMessage] = useState<string | null>(null);
   const [picked, setPicked] = useState<PrincipalCandidate | null>(null);

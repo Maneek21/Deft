@@ -1226,6 +1226,9 @@ test('U13 fix 1 (live): an open comparison follows an agent\'s edit, then a Rest
     const original = 'Ship the checkout redesign.';
     const { tab, errors, restores } = await open(browser, 1280, {
       document: { live: true, content_json: undefined },
+      // DOCS-UI polish (U13 review): ?content=1 answers the stored JSON as it is before the edit, the same as the
+      // version, so a comparison read from the stored copy starts at "No changes" too and can only fail on going stale.
+      content: () => ({ status: 200, body: { document: { ...DOCUMENT, live: true, content_json: versionContent } } }),
       collab: { mode: 'sync', doc },
       versionContent,
       ready: 'Goals for the launch',

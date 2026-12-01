@@ -31,6 +31,8 @@ import { appHtml, appStyles } from '../../test/mounted/app-styles';
 //   template.
 // The page harness: the navigable next/navigation stub (test/mounted/next-navigation.tsx,
 // route params through window.__deftTestParams) and U1's appStyles in appHtml({ theme: 'dark' }).
+// A test may set SWR's retry timing through window.__deftTestSwr (options.swr): SWRConfig wraps
+// the page, empty (the defaults) unless a test sets it, so a retry can be seen within the test.
 const web = fileURLToPath(new URL('../..', import.meta.url));
 const require = createRequire(path.join(web, 'package.json'));
 const { chromium } = require('playwright');
@@ -56,9 +58,11 @@ async function bundle(): Promise<{ js: string; css: string }> {
       contents: `import { createElement } from 'react';
 import { createRoot } from 'react-dom/client';
 import DriveDetailPage from ${JSON.stringify(page)};
+import { SWRConfig } from 'swr';
 import { AuthProvider } from ${JSON.stringify(auth)};
 window.__deftTestParams = { driveId: 'd1' };
-createRoot(document.getElementById('root')).render(createElement(AuthProvider, null, createElement(DriveDetailPage)));`,
+createRoot(document.getElementById('root')).render(createElement(SWRConfig, { value: window.__deftTestSwr ?? {} },
+  createElement(AuthProvider, null, createElement(DriveDetailPage))));`,
       resolveDir: web,
       loader: 'tsx',
     },
@@ -140,6 +144,8 @@ type Options = {
   permissions?: string[];
   /** What to wait for once the page is mounted (the "Launch spec" row by default). */
   ready?: (tab: any) => Promise<unknown>;
+  /** SWR's error-retry timing for this tab (SWR's defaults when not given), e.g. a short errorRetryInterval. */
+  swr?: { errorRetryInterval?: number; errorRetryCount?: number };
 };
 
 const daysAgo = (n: number) => new Date(Date.now() - n * 86_400_000).toISOString();
@@ -172,9 +178,16 @@ async function open(browser: any, mode: Mode, options: Options = {}) {
   tab.setDefaultTimeout(6000);
   /** Every API request's path. */
   const requests: string[] = [];
+  /** Every API GET and every API answer, in order: "GET <path>" and "<status> <path>". */
+  const events: string[] = [];
   tab.on('request', (request: any) => {
     const url = new URL(request.url());
     if (url.pathname.startsWith('/api/')) requests.push(url.pathname);
+    if (url.pathname.startsWith('/api/') && request.method() === 'GET') events.push(`GET ${url.pathname}`);
+  });
+  tab.on('response', (response: any) => {
+    const url = new URL(response.url());
+    if (url.pathname.startsWith('/api/')) events.push(`${response.status()} ${url.pathname}`);
   });
   // The drive's documents and trash as the server holds them: restore, delete and move change them.
   const source = mode.tree ?? TREE;
@@ -271,9 +284,19 @@ async function open(browser: any, mode: Mode, options: Options = {}) {
     localStorage.setItem('deft-access-token', access);
     localStorage.setItem('deft-refresh-token', access);
   }, token({ id: 'viewer', org_id: 'org', sid: 'session', jti: 'v1' }));
+  if (options.swr) await tab.evaluate((swr: unknown) => { (window as any).__deftTestSwr = swr; }, options.swr);
   await tab.addScriptTag({ content: js });
   await (options.ready ? options.ready(tab) : tab.getByRole('link', { name: 'Launch spec' }).waitFor());
-  return { tab, requests };
+  return { tab, requests, events };
+}
+
+/** Polls a condition on the Node side (real time), failing after `ms`. */
+async function waitUntil(condition: () => boolean, message: string, ms = 3000) {
+  const end = Date.now() + ms;
+  while (!condition()) {
+    if (Date.now() > end) assert.fail(message);
+    await new Promise((resolve) => setTimeout(resolve, 25));
+  }
 }
 
 const launch = () => chromium.launch({ headless: true, ...(process.env.DEFT_TEST_BROWSER_EXECUTABLE ? { executablePath: process.env.DEFT_TEST_BROWSER_EXECUTABLE } : {}) });
@@ -753,17 +776,22 @@ test('Drive page (U9b r1): a failed Trash re-read never leaves the cached titles
     for (const status of [403, 404, 500]) {
       // The trash fails after the first read, while the drive itself still says can edit.
       let failing = false;
-      const { tab, requests } = await open(browser, {
+      // Polish (U9b review): SWR's default first retry comes 5 s or more after a failure, later than any wait
+      // here would see. In this tab a failed read is retried after 100 or 200 ms, and only once: the 500 below
+      // shows that retry is seen within the wait, so the refusals' unchanged count means they aren't retried.
+      const { tab, requests, events } = await open(browser, {
         ...still('edit'),
         trash: [
           { id: 'old1', title: 'Old draft', icon: null, deleted_at: '2026-11-25T00:00:00Z' },
           { id: 'old2', title: 'Spare notes', icon: null, deleted_at: '2026-11-24T00:00:00Z' },
         ],
         trashStatus: () => (failing ? status : 200),
-      });
+      }, { swr: { errorRetryInterval: 100, errorRetryCount: 1 } });
+      const trashReads = () => requests.filter((p) => p === '/api/drives/d1/trash').length;
       await openTab(tab, 'Trash');
       await tab.getByText('Spare notes').waitFor();
       failing = true;
+      const readsBefore = trashReads();
       // Restoring one re-reads the trash, which now fails: the other row was cached.
       await tab.getByRole('button', { name: 'Restore Old draft' }).click();
       await tab.getByText('Couldn\'t load the trash.').waitFor();
@@ -772,16 +800,23 @@ test('Drive page (U9b r1): a failed Trash re-read never leaves the cached titles
       assert.equal(await tab.getByRole('tab', { name: /^Trash$/ }).count(), 1, `${status}: no cached count on the tab`);
       await tab.getByRole('button', { name: 'Try again' }).waitFor();
       if (status === 500) {
-        // A plain failure: Try again reads the trash again and the rows come back.
+        // The control: a plain failure is retried by itself within the wait (the Restore's re-read, then one retry).
+        await waitUntil(() => trashReads() >= readsBefore + 2, `${status}: the failure is retried`);
+        await tab.waitForTimeout(500);
+        assert.equal(trashReads(), readsBefore + 2, `${status}: one retry only (errorRetryCount 1)`);
+        await tab.getByRole('button', { name: 'Try again' }).waitFor();
+        // Try again reads the trash again and the rows come back.
         failing = false;
         await tab.getByRole('button', { name: 'Try again' }).click();
         await tab.getByText('Spare notes').waitFor();
         await tab.getByRole('button', { name: 'Restore Spare notes' }).waitFor();
       } else {
-        // A refusal is not retried by itself; the drive is re-read instead.
-        const reads = requests.filter((p) => p === '/api/drives/d1/trash').length;
-        await tab.waitForTimeout(500);
-        assert.equal(requests.filter((p) => p === '/api/drives/d1/trash').length, reads, `${status}: the refusal is not retried`);
+        // A refusal is not retried by itself (well past the 100–200 ms the 500's retry takes); the drive is re-read instead.
+        await tab.waitForTimeout(1500);
+        assert.equal(trashReads(), readsBefore + 1, `${status}: the refusal is not retried (only the Restore's re-read)`);
+        const refusedAt = events.lastIndexOf(`${status} /api/drives/d1/trash`);
+        assert.ok(refusedAt >= 0, `${status}: the trash read was refused`);
+        assert.ok(events.slice(refusedAt + 1).includes('GET /api/drives/d1'), `${status}: the drive is read again after the refusal`);
         assert.equal(await tab.getByText('Spare notes').count(), 0, `${status}: still no cached title`);
       }
       await tab.close();

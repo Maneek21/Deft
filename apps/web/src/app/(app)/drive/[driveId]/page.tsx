@@ -113,7 +113,7 @@ export default function DriveDetailPage() {
   const searchParams = useSearchParams();
   const { user, org, sessionCacheScope } = useAuth();
   const { mutate: mutateCache } = useSWRConfig();
-  const refreshDrive = useRefreshDrive(driveId);
+  const refreshDrive = useRefreshDrive(driveId, { role: user?.role, scope: sessionCacheScope });
   const drive = useSWR<{ drive: DriveDetail }>(driveKey(driveId), fetchJson);
   const drives = useDrives();
   const role = drive.data?.drive.role ?? null;

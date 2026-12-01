@@ -4,6 +4,7 @@ import {
   changeMemberRole, driveKeys, driveWrite, ensureMyDrive, HttpError, isNoAccess, pageAccess, removeMember, type DriveClient,
 } from './drive-actions';
 import type { DriveListItem } from './drive-tree';
+import { withoutManagerKey } from '../components/documents/document-keys';
 
 const reply = (status: number, body: unknown) => new Response(JSON.stringify(body), { status, headers: { 'content-type': 'application/json' } });
 const drive = (over: Partial<DriveListItem>): DriveListItem => ({
@@ -38,9 +39,25 @@ test('a write with no readable error body falls back to a plain message, and a t
 });
 
 test('a member or access change revalidates the list, the drive, its tree, trash and members, and without-manager', () => {
-  assert.deepEqual(driveKeys('d1').sort(), [
+  assert.deepEqual(driveKeys('d1', { role: 'owner', scope: null }).sort(), [
     '/api/drives', '/api/drives/d1', '/api/drives/d1/members', '/api/drives/d1/trash', '/api/drives/d1/tree', '/api/drives/without-manager',
   ]);
+});
+
+test('DOCS-UI polish (U11): an owner or admin also refreshes the session-scoped without-manager key; a member or guest refreshes neither', () => {
+  const scope = 'org:viewer:session:1';
+  for (const role of ['owner', 'admin'] as const) {
+    const keys = driveKeys('d1', { role, scope });
+    assert.ok(keys.includes('/api/drives/without-manager'), `${role}: the old unscoped key`);
+    assert.ok(keys.includes(withoutManagerKey(scope)!), `${role}: Settings → Drives' scoped key`);
+    // No scope yet (signed out or still loading): no scoped key, never a scope-less one.
+    assert.deepEqual(driveKeys('d1', { role, scope: null }).filter((k) => k !== '/api/drives/without-manager' && k.includes('without-manager')), []);
+  }
+  for (const role of ['member', 'guest', null, undefined]) {
+    const keys = driveKeys('d1', { role, scope });
+    assert.deepEqual(keys.filter((k) => k.includes('without-manager')), [], `${role}: never the without-manager list, scoped or not`);
+    assert.deepEqual([...keys].sort(), ['/api/drives', '/api/drives/d1', '/api/drives/d1/members', '/api/drives/d1/trash', '/api/drives/d1/tree']);
+  }
 });
 
 test('losing access (self-removal) shows no access; a self-downgrade drops the controls', () => {
