@@ -1174,7 +1174,7 @@ test('U13 (f): at 390×844 with touch, presence shows 2 avatars and "+n", and Hi
     });
     const group = tab.locator('[aria-label="People here now"]');
     await group.locator('[aria-label="Mia Moss"]').waitFor({ state: 'attached' });
-    const shown = await group.locator('[role="img"]').evaluateAll((els: HTMLElement[]) => els
+    const shown: Array<{ name: string | null; size: number; text: string | null }> = await group.locator('[role="img"]').evaluateAll((els: HTMLElement[]) => els
       .filter((el) => el.getBoundingClientRect().width > 0)
       .map((el) => ({ name: el.getAttribute('aria-label'), size: el.getBoundingClientRect().width, text: el.textContent })));
     assert.equal(shown.length, 2, 'two avatars at phone width');
