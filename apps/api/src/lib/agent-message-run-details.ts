@@ -229,10 +229,12 @@ export async function agentRunDetailAudience(viewer: MessageDetailViewer, rows: 
     }
   }
   if (replyTargets.size > 0) {
+    // ...while they can still read the room they asked in (W2-FIX-006).
     const asked = await db.select({ id: messages.id, space_id: messages.space_id }).from(messages).where(and(
       inArray(messages.id, [...replyTargets.keys()]),
       eq(messages.org_id, viewer.org_id),
       eq(messages.user_id, viewer.id),
+      readableSpaceSql(viewer.id, messages.space_id, messages.org_id),
     ));
     for (const request of asked) {
       for (const row of replyTargets.get(request.id) ?? []) {
