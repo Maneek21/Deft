@@ -101,6 +101,7 @@ import { emailFor, peopleViewer, personVisibleSql, withoutHiddenEmails } from '.
 import { leadChangeWriteCondition, projectLeadChangeRefusal } from '../project-lead.js';
 import { RUNTIME_WORKFLOW_NAMES, RUNTIME_WORKFLOW_SCOPES, isRuntimeWorkflowTool, runtimeWorkflowHasScopes, humanRuntimeWorkflowTool } from '../app-runtime-workflow-tools.js';
 import { deleteOwnNativeEvent } from '../native-event-delete.js';
+import { GUEST_ORG_MEMORY_ERROR, isGuestRole } from '../guest-org-memory.js';
 
 export type HumanToolContext = {
   org_id: string;
@@ -1644,6 +1645,8 @@ export async function humanMemoryList(args: { type?: string; limit?: number }, c
 export async function humanMemoryWrite(args: { title?: string; body?: string; type?: string; confidence?: number }, ctx: HumanToolContext): Promise<ToolResult> {
   const scopeError = requireScope(ctx, 'write:wiki');
   if (scopeError) return scopeError;
+  // W2-AI-001: memory_write always writes org scope; a guest never does.
+  if (isGuestRole(ctx.role)) return errorResult(`memory_write: ${GUEST_ORG_MEMORY_ERROR}`);
   if (!args.title?.trim()) return errorResult('memory_write requires title');
   if (!args.body?.trim()) return errorResult('memory_write requires body');
   const type = args.type ?? 'fact';
@@ -1684,6 +1687,8 @@ export async function humanWikiUpsert(args: HumanWikiUpsertArgs, ctx: HumanToolC
   if (!content) return errorResult('wiki_upsert requires content');
   const type = validWikiType(args.type) ? args.type : 'fact';
   const scope = validWikiScope(args.scope) ? args.scope : 'org';
+  // W2-AI-001: a guest never writes team-wide (org) memory.
+  if (scope === 'org' && isGuestRole(ctx.role)) return errorResult(`wiki_upsert: ${GUEST_ORG_MEMORY_ERROR}`);
   const confidence = typeof args.confidence === 'number' && Number.isFinite(args.confidence)
     ? Math.max(0, Math.min(1, args.confidence))
     : 0.85;
