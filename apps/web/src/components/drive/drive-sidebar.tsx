@@ -75,7 +75,7 @@ function DriveBranch({ drive, label, pathname, onNav }: { drive: DriveListItem; 
           onClick={() => setOpen((v) => !v)}
           aria-expanded={open}
           aria-label={`${open ? 'Collapse' : 'Expand'} ${label}`}
-          className="p-1 rounded flex-shrink-0"
+          className="deft-control inline-flex items-center justify-center p-1 rounded flex-shrink-0"
           style={{ color: 'var(--outline)' }}
         >
           <ChevronRight size={12} strokeWidth={1.5} style={{ transform: open ? 'rotate(90deg)' : undefined }} />

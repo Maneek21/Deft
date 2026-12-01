@@ -1016,7 +1016,7 @@ export function Sidebar({
         style={{ height: '56px' }}
       >
         <div className="flex items-center gap-2.5">
-          <Link href="/dashboard" title="Dashboard" className="hover:opacity-80 transition-opacity">
+          <Link href="/dashboard" title="Dashboard" className="deft-control inline-flex items-center hover:opacity-80 transition-opacity">
             <Logo variant="wordmark" className="h-7 w-auto flex-shrink-0" priority />
           </Link>
         </div>
@@ -1032,7 +1032,7 @@ export function Sidebar({
           <button
             onClick={() => setMobileOpen(false)}
             aria-label="Close navigation"
-            className="md:hidden p-1 rounded"
+            className="deft-control md:hidden p-1 rounded items-center justify-center"
             style={{ color: 'var(--outline)' }}
           >
             <X size={16} />
@@ -1042,7 +1042,7 @@ export function Sidebar({
 
       {/* Settings gets the full sidebar for its own navigation. */}
       {pathname.startsWith('/settings') ? (
-        <Link href="/dashboard" onClick={handleNav} className="mx-3 mb-2 flex min-h-10 items-center gap-2 rounded-lg px-3 text-sm hover:bg-[var(--bg-hover)]" style={{ color: 'var(--on-surface-variant)' }}>
+        <Link href="/dashboard" onClick={handleNav} className="deft-control mx-3 mb-2 flex min-h-10 items-center gap-2 rounded-lg px-3 text-sm hover:bg-[var(--bg-hover)]" style={{ color: 'var(--on-surface-variant)' }}>
           <PanelLeftOpen size={16} /> Back to workspace
         </Link>
       ) : <div className="px-3 py-1 flex-1 min-h-0 overflow-y-auto">
@@ -1055,7 +1055,7 @@ export function Sidebar({
               <Link
               href={item.href}
               onClick={() => setMobileOpen(false)}
-              className="relative flex items-center gap-2.5 px-2"
+              className="deft-control relative flex items-center gap-2.5 px-2"
               style={{
                 height: '36px',
                 color: active ? 'var(--primary)' : 'var(--on-surface-variant)',
@@ -1095,7 +1095,7 @@ export function Sidebar({
         {contextualContent}
       </div>}
 
-      {!pathname.startsWith('/settings') && <div className="flex-shrink-0 pt-2" style={{ borderTop: '1px solid var(--outline-variant)' }}><Link href="/settings" onClick={handleNav} className="mx-3 mb-2 flex min-h-10 items-center gap-2.5 rounded-lg px-2 text-[0.8125rem] hover:bg-[var(--bg-hover)]" style={{ color: 'var(--on-surface-variant)' }}><Settings size={18} strokeWidth={1.5} /> Settings</Link></div>}
+      {!pathname.startsWith('/settings') && <div className="flex-shrink-0 pt-2" style={{ borderTop: '1px solid var(--outline-variant)' }}><Link href="/settings" onClick={handleNav} className="deft-control mx-3 mb-2 flex min-h-10 items-center gap-2.5 rounded-lg px-2 text-[0.8125rem] hover:bg-[var(--bg-hover)]" style={{ color: 'var(--on-surface-variant)' }}><Settings size={18} strokeWidth={1.5} /> Settings</Link></div>}
 
       {/* Bottom user section — no border, tonal separation */}
       <div
@@ -1121,7 +1121,7 @@ export function Sidebar({
             style={{ background: 'var(--status-green)', border: '2px solid var(--surface-container-low)' }}
           />
         </div>
-        <button onClick={() => setStatusModalOpen(true)} className="flex-1 min-w-0 text-left">
+        <button onClick={() => setStatusModalOpen(true)} className="deft-control flex-1 min-w-0 text-left">
           <span
             className="text-[0.8125rem] font-medium truncate block"
             style={{ color: 'var(--on-surface)' }}
@@ -1142,7 +1142,7 @@ export function Sidebar({
         <div>
           <button
             ref={userMenuBtnRef}
-            className="p-1.5 rounded-md"
+            className="deft-control inline-flex items-center justify-center p-1.5 rounded-md"
             style={{ color: 'var(--outline)' }}
             title="More options"
             onClick={(e) => { e.stopPropagation(); setUserMenuOpen(!userMenuOpen); }}

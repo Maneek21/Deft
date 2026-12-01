@@ -50,3 +50,40 @@ test('V20: the chat header\'s pills (Mute, Catch up, the knowledge panel) are 44
     assert.match(element, /className="[^"]*\bdeft-pill\b/, `${label} is a deft-pill`);
   }
 });
+
+/** The JSX opening tag (`<button …>` or `<Link …>`) around the first `anchor` in `source`, brace-aware. */
+function openingTag(source: string, anchor: string): string {
+  const at = source.indexOf(anchor);
+  assert.ok(at > 0, `found: ${anchor}`);
+  const start = source.lastIndexOf('<', at);
+  let depth = 0;
+  let end = start + 1;
+  for (; end < source.length; end += 1) {
+    const ch = source[end];
+    if (ch === '{') depth += 1;
+    else if (ch === '}') depth -= 1;
+    else if (ch === '>' && depth === 0 && source[end - 1] !== '=') break;
+  }
+  return source.slice(start, end + 1);
+}
+
+const takesFloor = (tag: string) => /className=(?:"[^"]*|\{`[^`]*)\bdeft-control\b/.test(tag);
+
+test('DOCS-UI verify2 V20: the open phone sidebar\'s targets take the touch floor (Dashboard, Close, the nav rows, Settings, the user button, More options)', () => {
+  const sidebar = read('../components/sidebar.tsx');
+  const anchors = {
+    'Dashboard (the logo link)': '<Link href="/dashboard" title="Dashboard"',
+    'Close navigation': 'aria-label="Close navigation"',
+    'a nav row (Chat, Tasks, Knowledge, Calendar, Drive, Notifications)': '              href={item.href}',
+    'Settings': '<Link href="/settings" onClick={handleNav}',
+    'Back to workspace (on settings pages)': '<Link href="/dashboard" onClick={handleNav}',
+    'the user button (name and status)': '<button onClick={() => setStatusModalOpen(true)}',
+    'More options': 'title="More options"',
+  };
+  for (const [name, anchor] of Object.entries(anchors)) assert.ok(takesFloor(openingTag(sidebar, anchor)), `${name}: ${openingTag(sidebar, anchor)}`);
+});
+
+test('DOCS-UI verify2 V20: the drive tree\'s Expand / Collapse buttons take the touch floor around their 12 px chevron', () => {
+  const tag = openingTag(read('../components/drive/drive-sidebar.tsx'), "aria-label={`${open ? 'Collapse' : 'Expand'} ${label}`}");
+  assert.ok(takesFloor(tag), tag);
+});
