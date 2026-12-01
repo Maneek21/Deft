@@ -248,3 +248,53 @@ test('U15 fix round 3: at the border threshold (a 312 px column with its 1 px bo
     await browser.close();
   }
 });
+
+test('U15 fix round 4: padding stays in the width basis; a padded, fractional column re-measures across the threshold', async () => {
+  const browser = await launch();
+  try {
+    const { context, tab, errors } = await mount(browser, SEVEN, true, '376px');
+    await tab.getByTestId('day-event-more').waitFor();
+    // Give the events column 8 px padding each side and a fractional width. The boxes' percentage widths resolve
+    // against the padding box (border-box minus the 1 px border), padding included.
+    const setWidth = (width: string) => tab.getByTestId('day-event').first().evaluate((el: HTMLElement, w: string) => {
+      const column = el.parentElement!;
+      column.style.paddingLeft = '8px';
+      column.style.paddingRight = '8px';
+      column.style.boxSizing = 'border-box';
+      column.style.flex = 'none';
+      column.style.width = w;
+    }, width);
+    const settle = async (expected: number) => {
+      for (let i = 0; i < 100; i += 1) {
+        const count = await tab.locator('[data-testid="day-event"], [data-testid="day-event-more"]').count();
+        if (count === expected) return;
+        await tab.waitForTimeout(20);
+      }
+    };
+    const measureTargets = async () => {
+      const targets = [...await tab.getByTestId('day-event').all(), ...await tab.getByTestId('day-event-more').all()];
+      const rects = [];
+      for (const target of targets) rects.push((await target.boundingBox())!);
+      return rects;
+    };
+
+    // 313.5 px border box: padding box 312.5 px fits six columns (312.5 / 6 − 8 ≈ 44.08 px): five boxes and "+2 more".
+    await setWidth('313.5px');
+    await settle(6);
+    let rects = await measureTargets();
+    assert.equal(rects.length, 6, 'six columns fit a 312.5 px padding box; padding is not subtracted');
+    for (const rect of rects) assert.ok(rect.width >= 44, `every target is at least 44 px wide (${JSON.stringify(rect)})`);
+    assert.equal(await tab.getByTestId('day-event-more').getAttribute('aria-label'), '2 more events at 10:00 AM');
+
+    // Shrink across the threshold: a 312.5 px border box (311.5 px padding box) fits only five (≈ 54.3 px each).
+    await setWidth('312.5px');
+    await settle(5);
+    rects = await measureTargets();
+    assert.equal(rects.length, 5, 'the column re-measures on resize and drops to five columns');
+    for (const rect of rects) assert.ok(rect.width >= 44, `every target is at least 44 px wide (${JSON.stringify(rect)})`);
+    assert.deepEqual(errors, []);
+    await context.close();
+  } finally {
+    await browser.close();
+  }
+});

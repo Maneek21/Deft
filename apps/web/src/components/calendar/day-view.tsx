@@ -42,8 +42,8 @@ export function DayView({
   const scrollRef = useRef<HTMLDivElement>(null);
   const touchFloor = useTouchFloor();
   // The events column's inner width, which caps how many columns of boxes fit (0 until measured: no cap).
-  // Round 3: the boxes' percentage widths resolve against the padding box, so the border (border-l) and any
-  // padding come off the border-box width; fractional (not clientWidth, which rounds and could round up).
+  // The absolutely positioned boxes' percentage widths resolve against the column's padding box, so only the
+  // borders (border-l) come off the border-box width; padding stays in. Fractional (not clientWidth, which rounds).
   const columnRef = useRef<HTMLDivElement>(null);
   const [columnWidth, setColumnWidth] = useState(0);
   useEffect(() => {
@@ -52,8 +52,7 @@ export function DayView({
     const measure = () => {
       const style = window.getComputedStyle(column);
       const px = (value: string) => Number.parseFloat(value) || 0;
-      const inner = column.getBoundingClientRect().width
-        - px(style.borderLeftWidth) - px(style.borderRightWidth) - px(style.paddingLeft) - px(style.paddingRight);
+      const inner = column.getBoundingClientRect().width - px(style.borderLeftWidth) - px(style.borderRightWidth);
       setColumnWidth(Math.max(0, inner));
     };
     measure();
