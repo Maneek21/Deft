@@ -269,7 +269,8 @@ export default function DriveDetailPage() {
           <div aria-hidden="true" className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl text-[20px] md:row-span-2" style={{ background: 'var(--surface-container-high)', color: 'var(--on-surface-variant)' }}>
             {icon ?? <HardDrive size={20} strokeWidth={1.5} />}
           </div>
-          <h1 title={title} className="min-w-0 truncate text-[1.5rem] font-semibold leading-tight md:col-start-2 md:row-start-1" style={{ color: 'var(--on-surface)' }}>{title}</h1>
+          {/* Polish3 P17: on a phone a long name gets two lines before it is cut short; one line from md, as before. */}
+          <h1 title={title} className="line-clamp-2 min-w-0 text-[1.5rem] font-semibold leading-tight [overflow-wrap:anywhere] md:col-start-2 md:row-start-1 md:block md:truncate" style={{ color: 'var(--on-surface)' }}>{title}</h1>
           {(accessLine || (role && !adminPath)) && (
             <div className="col-span-2 flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1 md:col-span-1 md:col-start-2 md:row-start-2 md:mt-1">
               {accessLine && <span data-access-line="" className="min-w-0 text-[13px]" style={{ color: 'var(--on-surface-variant)' }}>{accessLine}</span>}

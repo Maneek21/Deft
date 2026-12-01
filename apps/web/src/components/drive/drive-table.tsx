@@ -200,15 +200,20 @@ export function DriveTable({ title, nodes, names, canEdit, sort, onSort, query, 
                   {lineTwo && <div data-l2="" className="truncate text-[12px] md:hidden" style={{ color: 'var(--on-surface-variant)' }}>{lineTwo}</div>}
                 </div>
               </div>
+              {/* Polish3 P17: a folder fills both columns like a document (its newest edit and editor, from the tree),
+                  with "—" where there is nothing, so folders and documents read as one table. A document's unnamed
+                  editor still leaves the cell empty (rule C4). */}
               <div role="gridcell" data-col="last-edited" className="hidden truncate text-[12.5px] md:block" style={{ color: 'var(--on-surface-variant)' }} title={node.lastEditedAt ? formatDateTime(node.lastEditedAt) : undefined}>
-                {relative}
+                {relative ?? (node.type === 'folder' ? '—' : null)}
               </div>
-              <div role="gridcell" data-col="edited-by" className="hidden min-w-0 items-center gap-2 md:flex">{editor && (
+              <div role="gridcell" data-col="edited-by" className="hidden min-w-0 items-center gap-2 md:flex">{editor ? (
                 <>
                   <PersonAvatar name={editor} size={24} />
                   <span className="truncate text-[12.5px]" style={{ color: 'var(--on-surface-variant)' }}>{editor}</span>
                 </>
-              )}</div>
+              ) : node.type === 'folder' ? (
+                <span className="text-[12.5px]" style={{ color: 'var(--on-surface-variant)' }}>—</span>
+              ) : null}</div>
               <div role="gridcell" className="flex justify-end">
                 {node.type === 'document' && (
                   <button

@@ -32,7 +32,7 @@ function DriveCard({ drive }: { drive: DriveListItem }) {
       <Link
         href={`/drive/${drive.id}`}
         data-drive-card=""
-        className="flex h-16 min-w-0 items-center gap-3 rounded-xl border px-3 hover:bg-[var(--bg-hover)]"
+        className="flex min-h-16 min-w-0 items-center gap-3 rounded-xl border px-3 py-2 hover:bg-[var(--bg-hover)]"
         style={{ background: 'var(--surface-container)', borderColor: 'var(--outline-variant)', color: 'var(--on-surface)' }}
       >
         <span
@@ -44,7 +44,8 @@ function DriveCard({ drive }: { drive: DriveListItem }) {
         </span>
         <span className="flex min-w-0 flex-1 flex-col gap-0.5">
           <span className="flex min-w-0 items-center gap-2">
-            <span title={label} className="truncate text-[14px] font-medium">{label}</span>
+            {/* Polish3 P17: on a phone a long name gets two lines before it is cut short; one line from md. */}
+            <span title={label} data-drive-name="" className="line-clamp-2 text-[14px] font-medium leading-5 [overflow-wrap:anywhere] md:block md:truncate">{label}</span>
             <span
               className="shrink-0 rounded-full border px-2 py-px text-[11px] font-medium"
               style={{ borderColor: 'var(--outline-variant)', color: 'var(--on-surface-variant)' }}
@@ -54,7 +55,8 @@ function DriveCard({ drive }: { drive: DriveListItem }) {
           </span>
           <span className="truncate text-[12px]" style={{ color: 'var(--on-surface-variant)' }}>{accessText(drive)}</span>
         </span>
-        {drive.role && (
+        {/* Polish3 P17: your access only when it is less than full (most tiles are yours in full; repeating it is noise). */}
+        {drive.role && drive.role !== 'full' && (
           <span className="shrink-0 text-[12px]" style={{ color: 'var(--outline)' }}>You: {ROLE_LABEL[drive.role]}</span>
         )}
       </Link>

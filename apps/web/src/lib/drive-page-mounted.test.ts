@@ -757,6 +757,47 @@ test('Drive page (polish2 D5): at 390 px the drive name is whole, the access lin
 // DOCS-UI polish2 P4 (visual review, ui-V1-1280-dark-all.png): every row's icon sat after an empty ~40 px slot. The slot
 // is where an expandable row's chevron goes. Fix round 1 (review M2): a root leaf never keeps it, even beside an
 // expandable folder; only nested rows are indented.
+// DOCS-UI polish3 P17 (visual review 2, ui-V21-recheck2-1280-dark-drive.png): folder rows lacked Last edited and Edited
+// by, so they read as a different table. A folder shows its newest edit and editor where they exist, and "—" where
+// they don't. (No folder actions exist, so a folder has no ⋯ menu.) On a phone a long drive name gets two lines.
+type CellText = { name: string; edited: string; by: string };
+test('Drive page (polish3 P17): folder rows fill Last edited and Edited by, with "—" where there is nothing; a long drive name gets two lines on a phone', async () => {
+  const browser = await launch();
+  try {
+    const tree = { folders: [...TREE.folders, { id: 'f-archive', parent_folder_id: null, name: 'Archive', position: 1 }], documents: TREE.documents };
+    const { tab } = await open(browser, { ...still('full'), tree });
+    const cells: CellText[] = await tab.evaluate((): CellText[] => Array.from(document.querySelectorAll<HTMLElement>('[role="treegrid"] [data-row]')).map((row): CellText => ({
+      name: row.querySelector('[title]')?.getAttribute('title') ?? '',
+      edited: (row.querySelector('[data-col="last-edited"]')?.textContent ?? '').trim(),
+      by: (row.querySelector('[data-col="edited-by"]')?.textContent ?? '').trim(),
+    })));
+    const row = (name: string) => cells.find((c) => c.name === name)!;
+    assert.ok(row('Specs').edited !== '' && row('Specs').edited !== '—', `a folder shows its newest edit (${JSON.stringify(row('Specs'))})`);
+    // The cell holds the editor's avatar (its initial) and name.
+    assert.match(row('Specs').by, /Viewer$/, 'and who made it');
+    assert.deepEqual([row('Archive').edited, row('Archive').by], ['—', '—'], 'an empty folder shows "—"');
+    assert.match(row('Launch spec').by, /Ana Rao$/, 'document rows are unchanged');
+    await tab.close();
+
+    const long = 'Engineering architecture reviews';
+    for (const phone of [true, false]) {
+      const { tab: page } = await open(browser, { ...still('full'), shared: { name: long, defaultRole: 'edit', orgName: 'CP1 Workspace' } },
+        phone ? { width: 390, height: 844, touch: true } : {});
+      const heading = page.getByRole('heading', { level: 1, name: long });
+      await heading.waitFor();
+      const look: { lines: number; cut: boolean } = await heading.evaluate((el: HTMLElement) => {
+        const lineHeight = Number.parseFloat(window.getComputedStyle(el).lineHeight);
+        return { lines: Math.round(el.getBoundingClientRect().height / lineHeight), cut: el.scrollHeight > el.clientHeight + 1 || el.scrollWidth > el.clientWidth + 1 };
+      });
+      if (phone) assert.deepEqual(look, { lines: 2, cut: false }, `390: the long name shows whole on two lines (${JSON.stringify(look)})`);
+      else assert.equal(look.lines, 1, '1280: one line');
+      await page.close();
+    }
+  } finally {
+    await browser.close();
+  }
+});
+
 test('Drive page (polish2 P4, r1 M2): root leaves start at the row\'s edge, with or without an expandable folder; only nested rows indent', async () => {
   const browser = await launch();
   try {
@@ -1144,7 +1185,9 @@ test('Drives page (U10 a): an admin with no unmanaged drives sees no callout and
     assert.equal(await tab.getByRole('link', { name: 'Review in Settings' }).count(), 0);
     // The sections: My drive first in Your drives; the open drive not joined in Other drives.
     const yours = tab.getByRole('region', { name: 'Your drives' });
-    assert.match(await yours.locator('[data-drive-card]').first().innerText(), /My drive[\s\S]*Personal[\s\S]*Members only[\s\S]*You: Full access/);
+    // Polish3 P17: your access shows only when it is less than full, so My drive has no "You: Full access".
+    assert.match(await yours.locator('[data-drive-card]').first().innerText(), /My drive[\s\S]*Personal[\s\S]*Members only/);
+    assert.doesNotMatch(await yours.locator('[data-drive-card]').first().innerText(), /You: /);
     const other = tab.getByRole('region', { name: 'Other drives' });
     assert.match(await other.innerText(), /Workspace[\s\S]*Open[\s\S]*Everyone · Can edit[\s\S]*You: Can edit/);
     assert.equal(await other.locator('[data-drive-card]').first().getAttribute('href'), '/drive/ws');
@@ -1182,6 +1225,39 @@ test('Drives page (U10 c): a member and a guest make zero requests to /api/drive
       assert.equal(counts.withoutManager, 0, `${userRole}: no request`);
       assert.equal(await tab.getByText(/no manager/).count(), 0, `${userRole}: no callout`);
       assert.equal(await tab.getByRole('button', { name: 'New drive' }).count(), userRole === 'guest' ? 0 : 1, `${userRole}: New drive`);
+      await tab.close();
+    }
+  } finally {
+    await browser.close();
+  }
+});
+
+// DOCS-UI polish3 P17 (visual review 2, ui-V20-recheck2-390-dark-driveindex.png): every drive tile repeated "You: Full
+// access". A tile shows your access only when it is less than full. On a phone a long drive name gets two lines before
+// it truncates.
+type TileLook = { name: string; you: string | null; lines: number; cut: boolean };
+test('polish3 P17: drive tiles show your access only when it is less than full; on a phone a long name gets two lines', async () => {
+  const browser = await launch();
+  try {
+    for (const phone of [false, true]) {
+      const { tab } = await openIndex(browser, phone
+        ? { userRole: 'member', width: 390, height: 844, touch: true }
+        : { userRole: 'member' });
+      const tiles: TileLook[] = await tab.evaluate((): TileLook[] => Array.from(document.querySelectorAll<HTMLElement>('[data-drive-card]')).map((card): TileLook => {
+        const name = card.querySelector<HTMLElement>('[data-drive-name]')!;
+        const lineHeight = Number.parseFloat(window.getComputedStyle(name).lineHeight);
+        const you = Array.from(card.querySelectorAll('span')).find((s) => (s.textContent ?? '').startsWith('You: '));
+        return { name: name.textContent ?? '', you: you?.textContent ?? null, lines: Math.round(name.getBoundingClientRect().height / lineHeight),
+          cut: name.scrollHeight > name.clientHeight + 1 || name.scrollWidth > name.clientWidth + 1 };
+      }));
+      const where = phone ? '390' : '1280';
+      const byName = (text: string) => tiles.find((t) => t.name.startsWith(text))!;
+      assert.equal(byName('My drive').you, null, `${where}: no "You: Full access" on a drive you have full access to`);
+      assert.equal(byName('Workspace').you, 'You: Can edit', `${where}: less than full still shows`);
+      assert.equal(byName('Engineering with').you, 'You: Can edit');
+      const long = byName('Engineering with');
+      if (phone) assert.equal(long.lines, 2, `${where}: a long name takes two lines on a phone (${JSON.stringify(long)})`);
+      else assert.equal(long.lines, 1, `${where}: one line on a desktop`);
       await tab.close();
     }
   } finally {
