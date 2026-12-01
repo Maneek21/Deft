@@ -574,9 +574,9 @@ async function mountDocsTab(
         can_link: true,
         shared: [
           { id: 'doc-1', title: 'Checkout spec', home: { drive_name: 'Engineering', folder_name: null }, role: 'edit',
-            shared_at: editedAt, last_edited_at: editedAt, last_edited_by: options.editor ?? 'user-ana' },
+            last_edited_at: editedAt, last_edited_by: options.editor ?? 'user-ana' },
           { id: 'doc-2', title: LONG_TITLE, home: { drive_name: null, folder_name: null }, role: 'view',
-            shared_at: editedAt, last_edited_at: null, last_edited_by: null },
+            last_edited_at: null, last_edited_by: null },
         ],
         next_cursor: null,
       });

@@ -34,8 +34,6 @@ export type SpaceDocumentsPage = {
   can_link: boolean;
   shared: Array<{
     id: string; title: string; home: { drive_name: string | null; folder_name: string | null }; role: DocRole;
-    /** When the document was shared into this chat (ISO UTC). */
-    shared_at: string;
     /** ISO UTC time of the last edit, or null. */
     last_edited_at: string | null;
     /** The last editor's user id, or null: name ordinary people through /api/members, and Defty through org.defty_user_id. */

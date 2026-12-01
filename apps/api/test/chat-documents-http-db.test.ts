@@ -136,17 +136,6 @@ async function newChat(members: string[], name = 'chat'): Promise<string> {
   return id;
 }
 
-/**
- * The time `documentId` was shared into `spaceId`, read from the share's own
- * `created_at` and written as GET /api/documents/:id writes a time: ISO UTC,
- * to the millisecond (truncated, as a JavaScript Date reads microseconds).
- */
-async function shareTime(documentId: string, spaceId: string): Promise<string> {
-  const { rows: [row] } = await fx!.client.query(`SELECT created_at::text AS at FROM document_shares
-    WHERE document_id = $1 AND principal_type = 'space' AND principal_id = $2`, [documentId, spaceId]);
-  const [, day, time, fraction = ''] = /^(\S+) (\d\d:\d\d:\d\d)(?:\.(\d+))?$/.exec(row.at as string)!;
-  return `${day}T${time}.${fraction.padEnd(3, '0').slice(0, 3)}Z`;
-}
 
 /** Links `spaceId` to `driveId` at `role`, as POST /api/drives/:id/link-space writes it. */
 async function linkChat(driveId: string, spaceId: string, role = 'edit') {
@@ -363,8 +352,8 @@ test('the Docs tab lists the linked drive and the documents shared into the chat
   await fx.client.query('UPDATE documents SET is_deleted = true, deleted_at = now() WHERE id = $1', [gone]);
 
   const byId = (body: any) => Object.fromEntries(body.shared.map((row: any) => [row.id, row]));
-  // Each row's share time and last edit (U4): none of these was ever edited.
-  const times = async (id: string) => ({ shared_at: await shareTime(id, team), last_edited_at: null, last_edited_by: null });
+  // Each row's last edit (U4): none of these was ever edited. No share time (final review I3).
+  const NEVER_EDITED = { last_edited_at: null, last_edited_by: null };
 
   direct.length = 0;
   opened.length = 0;
@@ -377,25 +366,25 @@ test('the Docs tab lists the linked drive and the documents shared into the chat
   assert.deepEqual(Object.keys(byId(forMember)).sort(), [checkout, planning].sort());
   // The member can't see Engineering: its drive and folder stay unnamed.
   assert.deepEqual(byId(forMember)[checkout], {
-    id: checkout, title: 'Checkout redesign', home: { drive_name: null, folder_name: null }, role: 'comment', ...await times(checkout),
+    id: checkout, title: 'Checkout redesign', home: { drive_name: null, folder_name: null }, role: 'comment', ...NEVER_EDITED,
   });
   // On the Workspace drive the member's own edit beats the chat's view.
   assert.deepEqual(byId(forMember)[planning], {
-    id: planning, title: 'Q1 planning', home: { drive_name: 'Workspace', folder_name: null }, role: 'edit', ...await times(planning),
+    id: planning, title: 'Q1 planning', home: { drive_name: 'Workspace', folder_name: null }, role: 'edit', ...NEVER_EDITED,
   });
   assert.doesNotMatch(JSON.stringify(forMember), /F13-CANARY/);
 
   const forMember2 = await call(member2, 'GET', `/api/spaces/${team}/documents`, undefined, 200);
   assert.deepEqual(byId(forMember2)[checkout], {
     id: checkout, title: 'Checkout redesign', home: { drive_name: 'Engineering F13-CANARY-ENG', folder_name: 'Folder' }, role: 'full',
-    ...await times(checkout),
+    ...NEVER_EDITED,
   });
 
   // A guest gets only what the chat was given.
   const forGuest = await call(guest, 'GET', `/api/spaces/${team}/documents`, undefined, 200);
   assert.deepEqual(forGuest.linked_drive, { id: linked, name: 'Design', role: 'edit' });
   assert.deepEqual(byId(forGuest)[planning], {
-    id: planning, title: 'Q1 planning', home: { drive_name: null, folder_name: null }, role: 'view', ...await times(planning),
+    id: planning, title: 'Q1 planning', home: { drive_name: null, folder_name: null }, role: 'view', ...NEVER_EDITED,
   });
   assert.equal(byId(forGuest)[checkout].role, 'comment');
 
@@ -418,7 +407,7 @@ test('the Docs tab lists the linked drive and the documents shared into the chat
   assert.equal((await call(member, 'GET', `/api/spaces/${team}/documents`, undefined, 200)).linked_drive, null);
 });
 
-test('the Docs tab gives each row its share time and last edit, to seat-holders who can open it, and never who shared it', async (t) => {
+test('the Docs tab gives each row its last edit, to seat-holders who can open it, and never who shared it or when', async (t) => {
   if (!fx) return t.skip(SKIP);
   const { member, member2, guest, owner, outsider } = fx.people;
   const chat = await newChat([member, member2, guest], 'times');
@@ -452,37 +441,41 @@ test('the Docs tab gives each row its share time and last edit, to seat-holders 
   await at(elsewhere, elsewhereChat, '2026-11-26 10:00:00.555555');
   await fx.client.query(`UPDATE documents SET last_edited_by = $2, last_edited_at = '2026-11-30 12:00:00.999999' WHERE id = $1`, [editable, member2]);
 
-  const KEYS = ['home', 'id', 'last_edited_at', 'last_edited_by', 'role', 'shared_at', 'title'];
+  // Exactly these keys (final review I3 dropped `shared_at`: nothing on the web showed it).
+  const KEYS = ['home', 'id', 'last_edited_at', 'last_edited_by', 'role', 'title'];
   const listFor = async (who: string) => {
     const body = await call(who, 'GET', `/api/spaces/${chat}/documents`, undefined, 200);
     for (const row of body.shared) assert.deepEqual(Object.keys(row).sort(), KEYS, `exactly these keys: ${JSON.stringify(row)}`);
-    // (d) Never who shared it.
-    assert.doesNotMatch(JSON.stringify(body), /shared_by/);
-    return body.shared as Array<{ id: string; role: string; shared_at: string; last_edited_at: string | null; last_edited_by: string | null }>;
+    // (d) Never who shared it, nor when: no share time on any row (one page, so no cursor either).
+    const json = JSON.stringify(body);
+    assert.doesNotMatch(json, /shared_by|shared_at/);
+    assert.equal(body.next_cursor, null);
+    for (const time of ['2026-11-27T10:00:00', '2026-11-28T10:00:00', '2026-11-29T10:00:00']) {
+      assert.ok(!json.includes(time), `no share time: ${time}`);
+    }
+    return body.shared as Array<{ id: string; role: string; last_edited_at: string | null; last_edited_by: string | null }>;
   };
-  const view = (rows: Awaited<ReturnType<typeof listFor>>) => rows.map((row) => [row.id, row.role, row.shared_at, row.last_edited_at, row.last_edited_by]);
+  const view = (rows: Awaited<ReturnType<typeof listFor>>) => rows.map((row) => [row.id, row.role, row.last_edited_at, row.last_edited_by]);
 
-  // (a) A full member gets the three rows, newest share first, each with its share time and last edit.
+  // (a) A full member gets the three rows, newest share first, each with its last edit.
   assert.deepEqual(view(await listFor(member)), [
-    [privateDoc, 'comment', '2026-11-29T10:00:00.333Z', null, null],
-    [viewOnly, 'view', '2026-11-28T10:00:00.222Z', null, null],
-    [editable, 'edit', '2026-11-27T10:00:00.111Z', '2026-11-30T12:00:00.999Z', member2],
+    [privateDoc, 'comment', null, null],
+    [viewOnly, 'view', null, null],
+    [editable, 'edit', '2026-11-30T12:00:00.999Z', member2],
   ]);
 
-  // (b) A member with only view access to a document gets it at view, with that share's created_at.
+  // (b) A member with only view access to a document gets it at view.
   const forMember2 = await listFor(member2);
   const viewRow = forMember2.find((row) => row.id === viewOnly)!;
   assert.equal(viewRow.role, 'view');
-  assert.equal(viewRow.shared_at, await shareTime(viewOnly, chat));
-  assert.equal(viewRow.shared_at, '2026-11-28T10:00:00.222Z');
 
   // (c) The guest seat-holder gets what the chat's shares let them open, the private-drive document included, and
-  // nothing for the document shared only to another chat, or the trashed one: no row and no share time.
+  // nothing for the document shared only to another chat, or the trashed one: no row.
   const forGuest = await listFor(guest);
   assert.deepEqual(view(forGuest), [
-    [privateDoc, 'comment', '2026-11-29T10:00:00.333Z', null, null],
-    [viewOnly, 'view', '2026-11-28T10:00:00.222Z', null, null],
-    [editable, 'view', '2026-11-27T10:00:00.111Z', '2026-11-30T12:00:00.999Z', member2],
+    [privateDoc, 'comment', null, null],
+    [viewOnly, 'view', null, null],
+    [editable, 'view', '2026-11-30T12:00:00.999Z', member2],
   ]);
   const guestJson = JSON.stringify(forGuest);
   for (const absent of [elsewhere, trashed, '2026-11-26T10:00:00.555', '2026-11-30T10:00:00.444', 'U4 elsewhere', 'U4 trashed']) {
