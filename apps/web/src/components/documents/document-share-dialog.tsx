@@ -128,7 +128,8 @@ export function DocumentShareDialog({ documentId, title, drive, orgName, scope, 
   const [copied, setCopied] = useState(false);
   const copiedTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const [busy, setBusy] = useState(false);
-  const [note, setNote] = useState<{ tone: 'error' | 'done'; text: string } | null>(null);
+  /** A line under the list; quiet is for screen readers only (polish2 P5: the button already says "Link copied"). */
+  const [note, setNote] = useState<{ tone: 'error' | 'done'; text: string; quiet?: boolean } | null>(null);
   const howId = useId();
   const membersListId = useId();
   const whoId = useId();
@@ -218,7 +219,7 @@ export function DocumentShareDialog({ documentId, title, drive, orgName, scope, 
     try {
       await navigator.clipboard.writeText(`${window.location.origin}/d/${encodeURIComponent(documentId)}`);
       setCopied(true);
-      setNote({ tone: 'done', text: 'Link copied.' });
+      setNote({ tone: 'done', text: 'Link copied.', quiet: true });
       if (copiedTimer.current) clearTimeout(copiedTimer.current);
       copiedTimer.current = setTimeout(() => setCopied(false), COPIED_FOR_MS);
     } catch {
@@ -233,7 +234,7 @@ export function DocumentShareDialog({ documentId, title, drive, orgName, scope, 
   const footer = (
     <div className="flex min-w-0 flex-col gap-2">
       {note && (
-        <p role={note.tone === 'error' ? 'alert' : 'status'} className="text-[12px]"
+        <p role={note.tone === 'error' ? 'alert' : 'status'} className={note.quiet ? 'sr-only' : 'text-[12px]'}
           style={{ color: note.tone === 'error' ? 'var(--danger)' : 'var(--on-surface-variant)' }}>
           {note.text}
         </p>

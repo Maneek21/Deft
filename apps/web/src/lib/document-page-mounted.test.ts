@@ -876,6 +876,17 @@ test('mounted: the Share dialog shows general access, changes a role by keyboard
     await dialog.getByRole('button', { name: 'Link copied' }).waitFor();
     await dialog.getByRole('status').getByText('Link copied.').waitFor();
     assert.equal(await tab.evaluate(() => navigator.clipboard.readText()), `${ORIGIN}/d/doc1`);
+    // Polish2 P5: one visible confirmation (the button); the status line is for screen readers only, so "Link copied"
+    // shows once on screen.
+    const status = dialog.getByRole('status');
+    assert.equal(await status.evaluate((el: HTMLElement) => {
+      const box = el.getBoundingClientRect();
+      return box.width <= 1 && box.height <= 1;
+    }), true, 'the status line takes no space on screen');
+    assert.equal(await dialog.evaluate((el: HTMLElement) => Array.from(el.querySelectorAll<HTMLElement>('*'))
+      .filter((node) => /Link copied/.test(Array.from(node.childNodes).filter((child) => child.nodeType === 3).map((child) => child.textContent).join(''))
+        && node.getBoundingClientRect().width > 1).length), 1,
+    '"Link copied" shows once');
 
     // (f) Done closes the dialog, and focus goes back to the Share button.
     await dialog.getByRole('button', { name: 'Done' }).click();
