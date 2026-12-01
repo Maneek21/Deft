@@ -75,7 +75,8 @@ test('the template previews and the gallery bundle for the browser without serve
 
   const inputs = Object.keys(result.metafile.inputs);
   assert.deepEqual(inputs.filter((input) => SERVER_ONLY.test(input)), []);
-  assert.ok(inputs.some((input) => /[\\/]src[\\/]lib[\\/]template-previews\.ts$/.test(input)), `inputs: ${inputs.join(', ')}`);
+  // esbuild reports stdin-relative inputs without a leading separator ("src/lib/template-previews.ts").
+  assert.ok(inputs.some((input) => /(^|[\\/])src[\\/]lib[\\/]template-previews\.ts$/.test(input)), `inputs: ${inputs.join(', ')}`);
   assert.ok(inputs.some((input) => /[\\/]template-gallery-dialog\.tsx$/.test(input)), `inputs: ${inputs.join(', ')}`);
   assert.ok(
     inputs.some((input) => /[\\/]packages[\\/]doc-schema[\\/]src[\\/]templates-data\.ts$/.test(input)),
