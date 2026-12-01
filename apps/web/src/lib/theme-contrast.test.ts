@@ -86,17 +86,107 @@ function pairs(t: Theme): Array<[string, Rgba, Rgba]> {
     ['--accent as text on --surface (links, labels)', c('--accent'), c('--surface')],
     ['--accent as text on --surface-container-low', c('--accent'), c('--surface-container-low')],
     ['--danger as text on --surface (error text)', c('--danger'), c('--surface')],
+    // Review fixes: the composer's active formatting controls (--primary on --accent-subtle), in the phone sheet
+    // (--surface-container) and the desktop toolbar.
+    ['composer active format label in the sheet (--primary on --accent-subtle over --surface-container)', c('--primary'), over(c('--accent-subtle'), c('--surface-container'))],
+    ['composer active toolbar button (--primary on --accent-subtle over --surface-container-low)', c('--primary'), over(c('--accent-subtle'), c('--surface-container-low'))],
+    ['composer active toolbar button (--primary on --accent-subtle over --surface)', c('--primary'), over(c('--accent-subtle'), c('--surface'))],
   ];
 }
 
+/** Non-text pairs that need 3:1 (WCAG 1.4.11): focus indicators and selected borders, against what they sit on. */
+function nonTextPairs(t: Theme): Array<[string, Rgba, Rgba]> {
+  const c = (token: string) => color(t, `var(${token})`);
+  const ring = c('--primary-container');
+  const chosen = over(c('--primary-container'), c('--surface-container-low'), 0.09);
+  return [
+    ...(['--surface', '--surface-container-low', '--surface-container', '--surface-container-high'] as const)
+      .map((surface): [string, Rgba, Rgba] => [`focus ring (--primary-container) on ${surface}`, ring, c(surface)]),
+    ['ChoiceList chosen border and radio (--primary-container) on the chosen card', ring, chosen],
+    ['ChoiceList chosen border against the page (--surface-container-low)', ring, c('--surface-container-low')],
+    ['trust level selected border (--primary-container) on --bg-active over --surface', ring, over(c('--bg-active'), c('--surface'))],
+    ['checked Checkbox fill (--primary-container) on --surface-container-low', ring, c('--surface-container-low')],
+    ['active pill fill (--primary-container) on --surface', ring, c('--surface')],
+  ];
+}
+
+const twoDecimals = (value: number) => Math.round(value * 100) / 100;
+
 for (const theme of ['dark', 'light'] as const) {
   test(`V21 (${theme}): the key token pairs reach 4.5:1`, () => {
+    // Compared unrounded; rounded only for the message.
     const failures = pairs(theme)
-      .map(([where, fg, bg]) => ({ where, ratio: Math.round(ratio(fg, bg) * 100) / 100 }))
-      .filter((pair) => pair.ratio < 4.5);
+      .map(([where, fg, bg]) => ({ where, ratio: ratio(fg, bg) }))
+      .filter((pair) => pair.ratio < 4.5)
+      .map((pair) => ({ ...pair, ratio: twoDecimals(pair.ratio) }));
     assert.deepEqual(failures, [], `below 4.5:1 in ${theme}: ${JSON.stringify(failures)}`);
   });
+
+  test(`V21 review (${theme}): focus indicators and selected borders reach 3:1`, () => {
+    const failures = nonTextPairs(theme)
+      .map(([where, fg, bg]) => ({ where, ratio: ratio(fg, bg) }))
+      .filter((pair) => pair.ratio < 3)
+      .map((pair) => ({ ...pair, ratio: twoDecimals(pair.ratio) }));
+    assert.deepEqual(failures, [], `below 3:1 in ${theme}: ${JSON.stringify(failures)}`);
+  });
 }
+
+/** The CSS files of the web app (globals.css and the CSS modules). */
+function cssFiles(): Array<{ file: string; text: string }> {
+  const root = fileURLToPath(new URL('..', import.meta.url));
+  const files: Array<{ file: string; text: string }> = [];
+  const walk = (dir: string) => {
+    for (const entry of readdirSync(dir, { withFileTypes: true })) {
+      const file = path.join(dir, entry.name);
+      if (entry.isDirectory()) walk(file);
+      else if (entry.name.endsWith('.css')) files.push({ file: path.relative(root, file), text: readFileSync(file, 'utf8') });
+    }
+  };
+  walk(root);
+  return files;
+}
+
+test('V21 review: no CSS rule fills with --accent, --danger, --status-red or --outline-variant under white or inherited text', () => {
+  const offenders: string[] = [];
+  for (const { file, text } of cssFiles()) {
+    const plain = text.replace(/\/\*[\s\S]*?\*\//g, '');
+    for (const rule of plain.matchAll(/([^{}]+)\{([^{}]*)\}/g)) {
+      const body = rule[2]!;
+      const fill = /(?:^|[;\s])background(?:-color)?\s*:\s*var\(--(accent|danger|status-red|outline-variant)(?:\s*,[^)]*)?\)/.exec(body);
+      if (!fill) continue;
+      const ink = /(?:^|[;\s])color\s*:\s*([^;]+)/.exec(body)?.[1]?.trim();
+      // White text, or no colour of its own (it inherits the page's light or dark text: unsafe on a solid fill).
+      if (!ink || /^(?:#fff(?:fff)?|white|var\(--on-primary-container\))$/i.test(ink)) offenders.push(`${file}: ${rule[1]!.trim()} (${fill[0].trim()}; color ${ink ?? 'inherited'})`);
+    }
+  }
+  assert.deepEqual(offenders, []);
+});
+
+test('V21 review: --primary-container is never a foreground (text or icon colour) on the web app; it is a fill and an indicator', () => {
+  const root = fileURLToPath(new URL('..', import.meta.url));
+  const offenders: string[] = [];
+  const foreground = /(?<![-\w])color\s*:[^;,}\n]*var\(--primary-container\)|text-\[var\(--primary-container\)\]/g;
+  const walk = (dir: string) => {
+    for (const entry of readdirSync(dir, { withFileTypes: true })) {
+      const file = path.join(dir, entry.name);
+      if (entry.isDirectory()) walk(file);
+      else if (/\.(tsx|ts|css)$/.test(entry.name) && !entry.name.includes('.test.')) {
+        const source = readFileSync(file, 'utf8');
+        for (const match of source.matchAll(foreground)) offenders.push(`${path.relative(root, file)}:${source.slice(0, match.index).split('\n').length}: ${match[0]}`);
+      }
+    }
+  };
+  walk(root);
+  assert.deepEqual(offenders, []);
+  // The composer's active controls use the pair measured above.
+  const composer = read('../components/rich-composer.tsx');
+  assert.equal((composer.match(/editor\.isActive\('[A-Za-z]+'\) \? 'var\(--primary\)'/g) ?? []).length, 9, 'the sheet\'s active labels');
+  assert.equal((composer.match(/editor\.isActive\('[A-Za-z]+'\) \? 'var\(--accent-subtle\)'/g) ?? []).length, 9, 'the sheet\'s active tint');
+  assert.match(composer, /color: active \? 'var\(--primary\)' : 'var\(--outline\)',\s*background: active \? 'var\(--accent-subtle\)'/, 'the toolbar button');
+  // Focus rings: solid --primary-container, the pair measured above.
+  assert.match(css, /:focus-visible \{\s*outline: 2px solid var\(--primary-container\);/);
+  assert.doesNotMatch(css, /outline: 2px solid color-mix\(in srgb, var\(--accent\) 55%, transparent\)/, 'the task table ring is solid');
+});
 
 test('V21 follow-up: primary buttons keep white text in both themes', () => {
   for (const theme of ['dark', 'light'] as const) assert.deepEqual(color(theme, 'var(--on-primary-container)'), WHITE, theme);

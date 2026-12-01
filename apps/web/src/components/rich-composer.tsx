@@ -745,8 +745,8 @@ export function RichComposer({
               aria-label="Bold"
               className="flex flex-col items-center justify-center gap-1 min-h-[44px] p-2 rounded-md"
               style={{
-                color: editor.isActive('bold') ? 'var(--primary-container)' : 'var(--on-surface-variant)',
-                background: editor.isActive('bold') ? 'rgba(144,128,250,0.15)' : 'transparent',
+                color: editor.isActive('bold') ? 'var(--primary)' : 'var(--on-surface-variant)',
+                background: editor.isActive('bold') ? 'var(--accent-subtle)' : 'transparent',
               }}
             >
               <Bold size={18} strokeWidth={1.5} />
@@ -758,8 +758,8 @@ export function RichComposer({
               aria-label="Italic"
               className="flex flex-col items-center justify-center gap-1 min-h-[44px] p-2 rounded-md"
               style={{
-                color: editor.isActive('italic') ? 'var(--primary-container)' : 'var(--on-surface-variant)',
-                background: editor.isActive('italic') ? 'rgba(144,128,250,0.15)' : 'transparent',
+                color: editor.isActive('italic') ? 'var(--primary)' : 'var(--on-surface-variant)',
+                background: editor.isActive('italic') ? 'var(--accent-subtle)' : 'transparent',
               }}
             >
               <Italic size={18} strokeWidth={1.5} />
@@ -771,8 +771,8 @@ export function RichComposer({
               aria-label="Strikethrough"
               className="flex flex-col items-center justify-center gap-1 min-h-[44px] p-2 rounded-md"
               style={{
-                color: editor.isActive('strike') ? 'var(--primary-container)' : 'var(--on-surface-variant)',
-                background: editor.isActive('strike') ? 'rgba(144,128,250,0.15)' : 'transparent',
+                color: editor.isActive('strike') ? 'var(--primary)' : 'var(--on-surface-variant)',
+                background: editor.isActive('strike') ? 'var(--accent-subtle)' : 'transparent',
               }}
             >
               <Strikethrough size={18} strokeWidth={1.5} />
@@ -784,8 +784,8 @@ export function RichComposer({
               aria-label="Inline code"
               className="flex flex-col items-center justify-center gap-1 min-h-[44px] p-2 rounded-md"
               style={{
-                color: editor.isActive('code') ? 'var(--primary-container)' : 'var(--on-surface-variant)',
-                background: editor.isActive('code') ? 'rgba(144,128,250,0.15)' : 'transparent',
+                color: editor.isActive('code') ? 'var(--primary)' : 'var(--on-surface-variant)',
+                background: editor.isActive('code') ? 'var(--accent-subtle)' : 'transparent',
               }}
             >
               <Code size={18} strokeWidth={1.5} />
@@ -797,8 +797,8 @@ export function RichComposer({
               aria-label="Code block"
               className="flex flex-col items-center justify-center gap-1 min-h-[44px] p-2 rounded-md"
               style={{
-                color: editor.isActive('codeBlock') ? 'var(--primary-container)' : 'var(--on-surface-variant)',
-                background: editor.isActive('codeBlock') ? 'rgba(144,128,250,0.15)' : 'transparent',
+                color: editor.isActive('codeBlock') ? 'var(--primary)' : 'var(--on-surface-variant)',
+                background: editor.isActive('codeBlock') ? 'var(--accent-subtle)' : 'transparent',
               }}
             >
               <CodeSquare size={18} strokeWidth={1.5} />
@@ -810,8 +810,8 @@ export function RichComposer({
               aria-label="Bullet list"
               className="flex flex-col items-center justify-center gap-1 min-h-[44px] p-2 rounded-md"
               style={{
-                color: editor.isActive('bulletList') ? 'var(--primary-container)' : 'var(--on-surface-variant)',
-                background: editor.isActive('bulletList') ? 'rgba(144,128,250,0.15)' : 'transparent',
+                color: editor.isActive('bulletList') ? 'var(--primary)' : 'var(--on-surface-variant)',
+                background: editor.isActive('bulletList') ? 'var(--accent-subtle)' : 'transparent',
               }}
             >
               <List size={18} strokeWidth={1.5} />
@@ -823,8 +823,8 @@ export function RichComposer({
               aria-label="Numbered list"
               className="flex flex-col items-center justify-center gap-1 min-h-[44px] p-2 rounded-md"
               style={{
-                color: editor.isActive('orderedList') ? 'var(--primary-container)' : 'var(--on-surface-variant)',
-                background: editor.isActive('orderedList') ? 'rgba(144,128,250,0.15)' : 'transparent',
+                color: editor.isActive('orderedList') ? 'var(--primary)' : 'var(--on-surface-variant)',
+                background: editor.isActive('orderedList') ? 'var(--accent-subtle)' : 'transparent',
               }}
             >
               <ListOrdered size={18} strokeWidth={1.5} />
@@ -836,8 +836,8 @@ export function RichComposer({
               aria-label="Blockquote"
               className="flex flex-col items-center justify-center gap-1 min-h-[44px] p-2 rounded-md"
               style={{
-                color: editor.isActive('blockquote') ? 'var(--primary-container)' : 'var(--on-surface-variant)',
-                background: editor.isActive('blockquote') ? 'rgba(144,128,250,0.15)' : 'transparent',
+                color: editor.isActive('blockquote') ? 'var(--primary)' : 'var(--on-surface-variant)',
+                background: editor.isActive('blockquote') ? 'var(--accent-subtle)' : 'transparent',
               }}
             >
               <Quote size={18} strokeWidth={1.5} />
@@ -854,8 +854,8 @@ export function RichComposer({
               aria-label="Link"
               className="flex flex-col items-center justify-center gap-1 min-h-[44px] p-2 rounded-md"
               style={{
-                color: editor.isActive('link') ? 'var(--primary-container)' : 'var(--on-surface-variant)',
-                background: editor.isActive('link') ? 'rgba(144,128,250,0.15)' : 'transparent',
+                color: editor.isActive('link') ? 'var(--primary)' : 'var(--on-surface-variant)',
+                background: editor.isActive('link') ? 'var(--accent-subtle)' : 'transparent',
               }}
             >
               <LinkIcon size={18} strokeWidth={1.5} />
@@ -1309,8 +1309,8 @@ function ToolbarBtn({ active, onClick, title, children }: { active: boolean; onC
       title={title}
       className="p-1 rounded-md"
       style={{
-        color: active ? 'var(--primary-container)' : 'var(--outline)',
-        background: active ? 'rgba(144, 128, 250, 0.15)' : 'transparent',
+        color: active ? 'var(--primary)' : 'var(--outline)',
+        background: active ? 'var(--accent-subtle)' : 'transparent',
         transition: '150ms cubic-bezier(0.16, 1, 0.3, 1)',
       }}
     >

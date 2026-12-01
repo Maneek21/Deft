@@ -357,7 +357,8 @@ input:focus, textarea:focus {
 .deft-pill[data-active="true"],
 .deft-pill-active {
   color: #fff;
-  background: var(--accent);
+  /* V21 review: a fill under white text is --primary-container (--accent is the text violet). */
+  background: var(--primary-container);
   border-color: transparent;
 }
 
@@ -874,7 +875,8 @@ input:focus, textarea:focus {
 .task-table-select:focus-visible,
 .task-table-grid input:focus-visible,
 .task-table-grid button:focus-visible {
-  outline: 2px solid color-mix(in srgb, var(--accent) 55%, transparent);
+  /* V21 review: was 55% --accent over the page (2.2-2.6:1); a focus ring needs 3:1, as the global one has. */
+  outline: 2px solid var(--primary-container);
   outline-offset: 2px;
 }
 
