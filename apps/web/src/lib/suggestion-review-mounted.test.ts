@@ -207,6 +207,8 @@ const cachedReview = (tab: any): Promise<string> => tab.evaluate(() => {
   return JSON.stringify([...(cache?.entries() ?? [])].filter(([key]) => String(key).includes('/suggestions/sug1')));
 });
 
+/** On the approval card (polish2 r1, review I2): ticks or unticks the change named by its text. */
+const toggleText = (tab: any, text: string) => tab.getByRole('checkbox', { name: `Include change: ${text}`, exact: true }).locator('..').click();
 /** Ticks or unticks change n (1..m) through its Checkbox's label, as a person does. */
 const toggle = (tab: any, n: number) => tab.getByRole('checkbox', { name: `Include change ${n}` }).locator('..').click();
 
@@ -563,6 +565,14 @@ test('mounted U7 (a): the requester\'s card says "Suggested edit", the summary, 
       assert.match(text, new RegExp(`In ${DOC_TITLE} · Defty for you`), `${variant}: where and from whom`);
       assert.equal(await tab.getByRole('checkbox').count(), 3, `${variant}: three checkboxes`);
       assert.equal(await tab.locator('time').count(), 1, `${variant}: exactly one time`);
+      // Polish2 fix round 1 (review I2): no change numbers on the card (they could disagree with the document's); each
+      // change is named by its text.
+      assert.equal(await tab.locator('[data-change-number]').count(), 0, `${variant}: no change numbers`);
+      assert.equal(await tab.getByRole('checkbox', { name: /^Include change \d/ }).count(), 0, `${variant}: no numbered names`);
+      for (const name of [TEXTS[1]!, TEXTS[2]!, 'An outdated note']) {
+        assert.equal(await tab.getByRole('checkbox', { name: `Include change: ${name}`, exact: true }).count(), 1, `${variant}: ${name}`);
+      }
+      assert.doesNotMatch(text, /(^|\n)\s*[123]\s*(\n|$)/, `${variant}: no bare ordinal`);
       for (const gone of [/Action draft/i, /Source:/, /Dismiss/]) assert.doesNotMatch(text, gone, `${variant}: no ${gone}`);
       assert.deepEqual(errors, []);
       await tab.close();
@@ -581,7 +591,7 @@ test('mounted U7 (b, c, d): "Accept 2 of 3" goes to the apply route with the two
       apply: () => ({ status: 200, body: { status: 'partially_accepted', applied_block_ids: ['b1', 'b3'], version_id: 'v1' } }),
     }, { kind: 'card', userId: 'u-sam', variant: 'compact', action: editAction() });
     await partial.tab.getByText(TEXTS[1]!).waitFor();
-    await toggle(partial.tab, 2);
+    await toggleText(partial.tab, TEXTS[2]!);
     await partial.tab.getByRole('button', { name: 'Accept 2 of 3' }).click();
     await partial.tab.getByText('Accepted 2 of 3 changes').waitFor();
     assert.equal(partial.calls.applies.length, 1);
@@ -597,7 +607,7 @@ test('mounted U7 (b, c, d): "Accept 2 of 3" goes to the apply route with the two
       apply: () => ({ status: 409, body: { error: 'x', code: 'REVISION_CHANGED' } }),
     }, { kind: 'card', userId: 'u-sam', variant: 'review', action: editAction() });
     await changed.tab.getByText(TEXTS[1]!).waitFor();
-    await toggle(changed.tab, 2);
+    await toggleText(changed.tab, TEXTS[2]!);
     await changed.tab.getByRole('button', { name: 'Accept 2 of 3' }).click();
     await changed.tab.getByText('The document changed since this was suggested. Review it in the document.').waitFor();
     assert.equal(await changed.tab.getByRole('link', { name: 'Review in document' }).getAttribute('href'), '/d/doc1?review=sug1');

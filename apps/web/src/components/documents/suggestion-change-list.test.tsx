@@ -86,3 +86,24 @@ test('empty blocks and diff semantics survive both densities', () => {
     assert.ok(markup.includes(density === 'compact' ? 'text-[12px]' : 'text-[12.5px]'));
   }
 });
+
+// Polish2 fix round 1 (review I2): the approval card has no document to place its changes in, so it shows no ordinal
+// that could disagree with the document's numbers: each change is named by its text, and the list keeps its order.
+test('polish2 r1 (I2): an unnumbered list shows no change numbers and names each checkbox by its change', () => {
+  const markup = render({ numbered: false, selected: new Set(['one', 'two', 'three']) });
+  assert.doesNotMatch(markup, /data-change-number/);
+  assert.doesNotMatch(markup, /Include change \d/);
+  const inputs = markup.match(/<input\b[^>]*>/g) ?? [];
+  assert.deepEqual(inputs.map((input) => /aria-label="([^"]*)"/.exec(input)?.[1]),
+    ['Include change: After', 'Include change: Inserted', 'Include change: Deleted']);
+  // Numbered (the document's review panel) is unchanged.
+  assert.equal((render().match(/data-change-number=""/g) ?? []).length, 3);
+  // A long change is cut short in its name.
+  const long = 'x'.repeat(200);
+  const one = renderToStaticMarkup(createElement(SuggestionChangeList, {
+    blocks: [{ block_id: 'l', before: null, after: paragraph(long), conflict: false }], selected: new Set(['l']), density: 'compact',
+    onToggle: () => {}, numbered: false,
+  }));
+  const name = /aria-label="([^"]*)"/.exec(one.match(/<input\b[^>]*>/)![0])![1]!;
+  assert.ok(name.length < 100 && name.endsWith('…'), name);
+});

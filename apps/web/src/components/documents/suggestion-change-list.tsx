@@ -3,14 +3,26 @@
 import { useId, useState, type JSX } from 'react';
 import { Checkbox } from '@/components/controls/checkbox';
 import { CHANGE_NEW, CHANGE_REMOVED, SUGGESTED_CHANGES } from '@/lib/document-copy';
-import { reviewModel, type SuggestionReview } from '@/lib/suggestion-review';
+import { blockText, reviewModel, type SuggestionReview } from '@/lib/suggestion-review';
 import { ChangeRow } from './change-row';
 
-export function SuggestionChangeList({ blocks, selected, onToggle, onActivate, activeIndex, density, limit, disabled }: {
+/** A change named by its text (the proposed text, or the removed one), cut short for a control's name. */
+function changeName(block: SuggestionReview['blocks'][number]): string {
+  const text = blockText(block.after ?? block.before).replace(/\s+/g, ' ').trim() || 'An empty block';
+  return text.length > 80 ? `${text.slice(0, 79).trimEnd()}…` : text;
+}
+
+export function SuggestionChangeList({ blocks, selected, onToggle, onActivate, activeIndex, density, limit, disabled, numbered = true }: {
   blocks: SuggestionReview['blocks']; selected: ReadonlySet<string>;
   onToggle?: (blockId: string) => void;
   onActivate?: (index: number, blockId: string) => void;
   activeIndex?: number | null; density: 'comfortable' | 'compact'; limit?: number; disabled?: boolean;
+  /**
+   * Show each change's number (the document's review panel and sheet). False on the approval card (polish2 r1, review
+   * I2): it has no document to place its changes in, so a number there could disagree with the document's; each
+   * change is named by its text instead.
+   */
+  numbered?: boolean;
 }): JSX.Element {
   const [expanded, setExpanded] = useState(false);
   const idPrefix = useId();
@@ -31,7 +43,7 @@ export function SuggestionChangeList({ blocks, selected, onToggle, onActivate, a
           style={{ background: activeIndex === index ? 'var(--bg-hover)' : undefined }}>
           {onToggle && <span onClick={event => event.stopPropagation()}>
             <Checkbox checked={selected.has(block.block_id)} onChange={() => onToggle(block.block_id)}
-              ariaLabel={`Include change ${index + 1}`} disabled={disabled}/>
+              ariaLabel={numbered ? `Include change ${index + 1}` : `Include change: ${changeName(block)}`} disabled={disabled}/>
           </span>}
           <div className={`flex min-w-0 flex-1 gap-[10px] ${activate ? 'cursor-pointer' : ''}`}
             role={onActivate ? 'button' : undefined}
@@ -46,7 +58,7 @@ export function SuggestionChangeList({ blocks, selected, onToggle, onActivate, a
                 activate();
               }
             } : undefined}>
-            <span aria-hidden="true" className="flex h-[19px] w-[19px] shrink-0 items-center justify-center rounded-[6px] bg-[var(--surface-container-high)] text-[11px]">{index + 1}</span>
+            {numbered && <span aria-hidden="true" data-change-number="" className="flex h-[19px] w-[19px] shrink-0 items-center justify-center rounded-[6px] bg-[var(--surface-container-high)] text-[11px]">{index + 1}</span>}
             <div id={contentId} className="min-w-0 flex-1">
               {rows[index]!.state !== 'changed' && <p className="mb-1 text-[11px] font-semibold text-[var(--on-surface-variant)]">
                 {rows[index]!.state === 'added' ? CHANGE_NEW : CHANGE_REMOVED}

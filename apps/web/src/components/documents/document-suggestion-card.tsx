@@ -190,7 +190,10 @@ export function DocumentSuggestionCard({
                 // The first three changes, then "Show {k} more"; past that the list scrolls inside the card.
                 <div role="region" aria-label="Changes in this suggestion" tabIndex={0}
                   className="max-h-80 min-w-0 overflow-y-auto overscroll-contain pr-1">
-                  <SuggestionChangeList blocks={blocks} selected={selected} onToggle={toggle} density="compact" limit={3} disabled={disabled} />
+                  {/* Polish2 r1 (review I2): no change numbers here; the card can't place the changes in the document, so a
+                      number could disagree with the document's. Each change is named by its text. */}
+                  <SuggestionChangeList blocks={blocks} selected={selected} onToggle={toggle} density="compact" limit={3} disabled={disabled}
+                    numbered={false} />
                 </div>
               ) : (
                 <p className="py-2 text-[12px]" style={{ color: 'var(--on-surface-variant)' }}>
