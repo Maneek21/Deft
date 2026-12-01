@@ -34,25 +34,21 @@ import {
   Pin,
   MoreHorizontal,
   Copy,
-  Hash,
   Image as ImageIcon,
   BookOpen,
   FileText,
-  Users,
   CheckSquare,
   Clock,
   Bookmark,
   Mic,
   ChevronDown,
   ChevronRight,
-  Bell,
-  BellOff,
   MailOpen,
   Forward,
   Sparkles,
 } from 'lucide-react';
 import { formatMessageTime, formatDayLabel, isSameDay, formatTimeWithSenderZone } from '@/lib/time';
-import { TabStrip } from './tab-strip';
+import { SpaceChatHeader } from './space-chat-header';
 import { EmojiPicker } from './emoji-picker';
 import { FileDropZone, useFileUpload, UploadProgress } from './file-upload';
 import { Lightbox } from './lightbox';
@@ -1477,10 +1473,9 @@ export function SpaceChat({
           className="px-3 md:px-5 flex-shrink-0 border-b"
           style={{ borderColor: 'var(--border-default, var(--outline-variant))' }}
         >
-          {/* Row 1: channel name + topic + actions */}
-          <TabStrip className="h-[48px] items-center relative">
-            {!isDm && <Hash size={15} strokeWidth={1.5} style={{ color: 'var(--on-surface-variant)' }} />}
-            {renamingSpace ? (
+          <SpaceChatHeader
+            isDm={isDm}
+            title={renamingSpace ? (
               <input
                 autoFocus
                 value={renameValue}
@@ -1496,89 +1491,33 @@ export function SpaceChat({
                   if (e.key === 'Escape') { setRenamingSpace(false); setRenameValue(displayName); }
                 }}
                 onBlur={() => { setRenamingSpace(false); setRenameValue(displayName); }}
-                className="text-[14px] font-semibold bg-transparent outline-none px-1 rounded"
+                className="min-w-0 text-[14px] font-semibold bg-transparent outline-none px-1 rounded"
                 style={{ color: 'var(--on-surface)', border: '1px solid var(--primary-container)', minWidth: '80px' }}
               />
             ) : (
               <h2
-                className="text-[14px] font-semibold cursor-pointer flex-shrink-0"
+                className="min-w-0 truncate text-[14px] font-semibold cursor-pointer"
                 style={{ color: 'var(--on-surface)' }}
                 onDoubleClick={() => { if (!isDm) { setRenamingSpace(true); setRenameValue(displayName); } }}
-                title={isDm ? undefined : 'Double-click to rename'}
+                title={isDm ? displayName : 'Double-click to rename'}
               >
                 {displayName}
               </h2>
             )}
-
-            {/* Topic (truncated) */}
-            {spaceTopic && !isDm && (
-              <>
-                <span className="text-[11px] mx-1" style={{ color: 'var(--outline)' }}>|</span>
-                <span className="text-[12px] truncate max-w-[200px] md:max-w-[300px]"
-                  style={{ color: 'var(--on-surface-variant)' }}
-                  title={spaceTopic}>
-                  {spaceTopic}
-                </span>
-              </>
-            )}
-
-            {/* Chat and Docs tabs (F13) */}
-            {(['chat', 'docs'] as const).map((tab) => (
-              <button
-                key={tab}
-                type="button"
-                role="tab"
-                aria-selected={activeTab === tab}
-                data-active={activeTab === tab}
-                onClick={() => setActiveTab(tab)}
-                className="deft-pill ml-1 min-h-[38px] flex-shrink-0 md:min-h-[30px]"
-                // The selected tab is the shared active pill (white on --primary-container); the other keeps its colour.
-                style={activeTab === tab ? undefined : { color: 'var(--on-surface-variant)' }}
-              >
-                {tab === 'chat' ? 'Chat' : 'Docs'}
-              </button>
-            ))}
-
-            {/* Spacer */}
-            <div className="flex-1" />
-
-            {/* Pin count */}
-            {pinCount > 0 && (
-              <button className="deft-pill hidden min-h-[30px] items-center gap-1 md:flex"
-                style={{ color: 'var(--on-surface-variant)' }}
-                title={`${pinCount} pinned messages`}>
-                <Pin size={12} strokeWidth={1.5} />
-                <span>{pinCount}</span>
-              </button>
-            )}
-
-            {/* Member count */}
-            <button
-              onClick={() => setShowMembers(true)}
-              className="deft-pill hidden min-h-[30px] items-center gap-1 md:flex"
-              style={{ color: 'var(--on-surface-variant)' }}
-              title="View members"
-            >
-              <Users size={13} strokeWidth={1.5} />
-              <span>{memberCount}</span>
-            </button>
-
-            {/* Mute toggle */}
-            <button
-              onClick={async () => {
-                const newMuted = !isMuted;
-                setIsMuted(newMuted);
-                await api.patch(`/api/spaces/${spaceId}/mute`, { muted: newMuted });
-              }}
-              className="deft-pill deft-pill-icon hidden min-h-[30px] items-center justify-center md:flex"
-              style={{ color: isMuted ? 'var(--status-red)' : 'var(--on-surface-variant)' }}
-              title={isMuted ? 'Unmute channel' : 'Mute channel'}
-            >
-              {isMuted ? <BellOff size={14} strokeWidth={1.5} /> : <Bell size={14} strokeWidth={1.5} />}
-            </button>
-
-            {/* Huddle button */}
-            {HUDDLES_ENABLED && (() => {
+            topic={spaceTopic}
+            spaceDescription={spaceDescription}
+            activeTab={activeTab}
+            onTab={setActiveTab}
+            pinCount={pinCount}
+            memberCount={memberCount}
+            onMembers={() => setShowMembers(true)}
+            isMuted={isMuted}
+            onToggleMute={() => {
+              const newMuted = !isMuted;
+              setIsMuted(newMuted);
+              void api.patch(`/api/spaces/${spaceId}/mute`, { muted: newMuted });
+            }}
+            huddle={HUDDLES_ENABLED ? (() => {
               const inThisHuddle = huddleSpaceId === spaceId;
               const huddleHere = activeHuddles.get(spaceId);
               const othersInHuddle = !inThisHuddle && huddleHere && huddleHere.participants.length > 0;
@@ -1619,54 +1558,21 @@ export function SpaceChat({
                   <span className="hidden md:inline">{huddleBusy ? 'Connecting…' : 'Huddle'}</span>
                 </button>
               );
-            })()}
-
-            {/* Catch Up */}
-            <button
-              onClick={async () => {
-                setRecapLoading(true);
-                try {
-                  const res = await api.post(`/api/spaces/${spaceId}/recap`);
-                  const data = await res.json();
-                  if (res.ok) setRecapSummary(data.summary);
-                  else setRecapSummary(`Failed to generate summary: ${data.error || 'Unknown error'}`);
-                } catch { setRecapSummary('Failed to connect to the server.'); }
-                setRecapLoading(false);
-              }}
-              aria-label="Catch up on this space"
-              title="Catch Up"
-              className="deft-pill min-h-[38px] md:min-h-[30px]"
-              style={{ background: 'var(--accent-muted)', color: 'var(--primary)' }}
-              disabled={recapLoading}
-            >
-              <Sparkles size={14} strokeWidth={1.7} className={recapLoading ? 'animate-pulse' : ''} />
-              <span className="hidden md:inline">{recapLoading ? 'Reading...' : 'Catch Up'}</span>
-            </button>
-
-            {/* Knowledge */}
-            <button
-              onClick={() => setShowKnowledge(!showKnowledge)}
-              aria-label={showKnowledge ? 'Close knowledge panel' : 'Open knowledge panel'}
-              className="deft-pill deft-pill-icon min-h-[38px] md:min-h-[30px]"
-              style={{
-                color: showKnowledge ? 'var(--primary)' : 'var(--on-surface-variant)',
-                background: showKnowledge ? 'var(--accent-muted)' : undefined,
-              }}
-              title="Knowledge"
-            >
-              <BookOpen size={14} strokeWidth={1.5} />
-            </button>
-          </TabStrip>
-
-          {/* Row 2: Description (collapsible, only if exists) */}
-          {spaceDescription && !isDm && (
-            <div className="pb-2 -mt-1">
-              <p className="text-[11px] truncate" style={{ color: 'var(--outline)' }}
-                title={spaceDescription}>
-                {spaceDescription}
-              </p>
-            </div>
-          )}
+            })() : null}
+            recapLoading={recapLoading}
+            onCatchUp={async () => {
+              setRecapLoading(true);
+              try {
+                const res = await api.post(`/api/spaces/${spaceId}/recap`);
+                const data = await res.json();
+                if (res.ok) setRecapSummary(data.summary);
+                else setRecapSummary(`Failed to generate summary: ${data.error || 'Unknown error'}`);
+              } catch { setRecapSummary('Failed to connect to the server.'); }
+              setRecapLoading(false);
+            }}
+            showKnowledge={showKnowledge}
+            onToggleKnowledge={() => setShowKnowledge(!showKnowledge)}
+          />
         </div>
         {showMembers && (
           <SpaceMembersPanel

@@ -296,6 +296,7 @@ jobs:
           src/lib/document-page-mounted.test.ts
           src/lib/document-agent-highlights-mounted.test.ts
           src/lib/document-suggestion-preview-mounted.test.ts
+          src/lib/docs-ui-polish2-mounted.test.ts
           src/lib/controls-mounted.test.ts
           src/lib/suggestion-review-mounted.test.ts
           src/lib/meeting-notes-drive-mounted.test.ts

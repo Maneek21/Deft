@@ -271,10 +271,11 @@ test('DOCS-UI verify2 V21: the re-check\'s components use the pairs measured her
   assert.deepEqual([...divider.matchAll(/(?<![-\w])color\s*:\s*([^,}\n]+)/g)].map((m) => m[1]!.trim()), ["'var(--outline)'"], 'its only colour');
   assert.doesNotMatch(divider, /opacity|text-\[(?:#|var|rgb|color)|text-(?:white|black|gray|slate|zinc|neutral)|\/\d{1,2}\b/, 'no opacity, colour utility or alpha modifier');
   assert.doesNotMatch(chat, /color: 'var\(--outline-variant\)'/, 'no text in the border colour');
-  // The channel description is --outline at full opacity (was --on-surface-variant at .7: 3.52 light).
-  assert.match(chat, /<p className="text-\[11px\] truncate" style=\{\{ color: 'var\(--outline\)' \}\}\s*title=\{spaceDescription\}>/);
+  // The channel description is --outline at full opacity (was --on-surface-variant at .7: 3.52 light). Polish2 D1: the header is its own component.
+  const header = read('../components/space-chat-header.tsx');
+  assert.match(header, /<p className="text-\[11px\] truncate" style=\{\{ color: 'var\(--outline\)' \}\}\s*title=\{spaceDescription\}>/);
   // The Chat / Docs tabs are the shared active pill (white on --primary-container) when selected.
-  const tab = chat.slice(chat.indexOf("{(['chat', 'docs'] as const).map((tab) => ("), chat.indexOf("{tab === 'chat' ? 'Chat' : 'Docs'}"));
+  const tab = header.slice(header.indexOf("{(['chat', 'docs'] as const).map((tab) => ("), header.indexOf("{tab === 'chat' ? 'Chat' : 'Docs'}"));
   // The active-pill class does the styling: deft-pill plus data-active; nothing overrides it while active.
   assert.match(tab, /className="deft-pill[ "]/, 'the tab is a deft-pill');
   assert.match(tab, /data-active=\{activeTab === tab\}/);

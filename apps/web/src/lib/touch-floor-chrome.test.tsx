@@ -42,7 +42,8 @@ test('V20: the chat header\'s pills (Mute, Catch up, the knowledge panel) are 44
   assert.ok(floor, 'the floor rule');
   const selectors = floor[1]!.split(',').map((s) => s.trim());
   for (const selector of ['.deft-btn', '.deft-control', '.deft-icon-button', '.deft-pill']) assert.ok(selectors.includes(selector), `${selector} in the floor`);
-  const chat = read('../components/space-chat.tsx');
+  // Polish2 D1: the header is its own component.
+  const chat = read('../components/space-chat-header.tsx');
   for (const label of ["title={isMuted ? 'Unmute channel' : 'Mute channel'}", 'aria-label="Catch up on this space"', "aria-label={showKnowledge ? 'Close knowledge panel' : 'Open knowledge panel'}"]) {
     const at = chat.indexOf(label);
     assert.ok(at > 0, label);

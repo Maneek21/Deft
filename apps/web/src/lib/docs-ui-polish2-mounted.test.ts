@@ -1,0 +1,124 @@
+import assert from 'node:assert/strict';
+import test from 'node:test';
+import { createRequire } from 'node:module';
+import { fileURLToPath } from 'node:url';
+import path from 'node:path';
+import { appStyles, appHtml } from '../../test/mounted/app-styles';
+
+// DOCS-UI polish wave 2 (visual review, 2 Dec): layout checks at 390 px with touch and at 1280 px, on component
+// harnesses (the component alone, with U1's appStyles in appHtml({ theme })).
+// - D1: the chat header. At 390 nothing clips: the name and three 44 px icon actions (Catch up, Knowledge, More) on
+//   the first row, the Chat and Docs tabs on their own row; Members and Mute are in More. At 1280 one 48 px row, as
+//   before.
+
+const web = fileURLToPath(new URL('../..', import.meta.url));
+const require = createRequire(path.join(web, 'package.json'));
+const { chromium } = require('playwright');
+const { build } = require('esbuild');
+
+const launch = () => chromium.launch({ headless: true, ...(process.env.DEFT_TEST_BROWSER_EXECUTABLE ? { executablePath: process.env.DEFT_TEST_BROWSER_EXECUTABLE } : {}) });
+
+async function bundleOf(contents: string): Promise<string> {
+  const result = await build({
+    stdin: { resolveDir: web, loader: 'tsx', contents },
+    bundle: true, write: false, platform: 'browser', format: 'iife', jsx: 'automatic',
+    banner: { js: 'var process = { env: {} };' },
+    alias: { '@': path.join(web, 'src') }, define: { 'process.env.NODE_ENV': '"test"' },
+    loader: { '.css': 'empty' },
+  });
+  return result.outputFiles[0].text as string;
+}
+
+type Box = { x: number; y: number; width: number; height: number };
+const inside = (box: Box | null, width: number) => !!box && box.width > 0 && box.x >= -0.5 && box.x + box.width <= width + 0.5;
+
+const HEADER_HARNESS = `
+import React, { useState } from 'react';
+import { createRoot } from 'react-dom/client';
+import { SpaceChatHeader } from './src/components/space-chat-header';
+function Harness() {
+  const [tab, setTab] = useState('chat');
+  const [muted, setMuted] = useState(false);
+  return <div className="px-3 md:px-5 border-b" style={{ borderColor: 'var(--outline-variant)' }}>
+    <SpaceChatHeader isDm={false}
+      title={<h2 className="min-w-0 truncate text-[14px] font-semibold">docs-room</h2>}
+      topic="Where the docs live" spaceDescription="Olive, Mia and the Scribe agent"
+      activeTab={tab} onTab={setTab} pinCount={2} memberCount={3}
+      onMembers={() => { window.__members = (window.__members || 0) + 1; }}
+      isMuted={muted} onToggleMute={() => setMuted(!muted)}
+      recapLoading={false} onCatchUp={() => { window.__catchUp = true; }}
+      showKnowledge={false} onToggleKnowledge={() => {}} />
+  </div>;
+}
+createRoot(document.getElementById('root')).render(<Harness/>);`;
+
+test('polish2 D1: at 390 px the chat header clips nothing (tabs on their own row, 44 px icon actions, Members and Mute in More); at 1280 px one row as before', async () => {
+  const css = await appStyles(['src/components/space-chat-header.tsx']);
+  const js = await bundleOf(HEADER_HARNESS);
+  const browser = await launch();
+  try {
+    for (const theme of ['dark', 'light'] as const) {
+      // Phone.
+      const phone = await browser.newContext({ viewport: { width: 390, height: 844 }, hasTouch: true, isMobile: true });
+      const tab = await phone.newPage();
+      const errors: string[] = [];
+      tab.on('pageerror', (e: Error) => errors.push(e.message));
+      await tab.setContent(appHtml({ theme, css }));
+      await tab.addScriptTag({ content: js });
+      const header = tab.locator('[data-chat-header]');
+      await header.waitFor();
+      assert.ok(await tab.evaluate(() => document.documentElement.scrollWidth <= 390), `${theme}: no sideways scroll`);
+      const clip = await header.evaluate((el: HTMLElement) => ({ scroll: el.scrollWidth, client: el.clientWidth }));
+      assert.ok(clip.scroll <= clip.client, `${theme}: the header row clips nothing (${JSON.stringify(clip)})`);
+      const name = (await tab.getByRole('heading', { name: 'docs-room' }).boundingBox())!;
+      const names = ['Catch up on this space', 'Open knowledge panel', 'More channel actions'];
+      for (const label of names) {
+        const box = await tab.getByRole('button', { name: label }).boundingBox();
+        assert.ok(inside(box, 390), `${theme}: ${label} is wholly on screen (${JSON.stringify(box)})`);
+        assert.ok(box!.width >= 44 && box!.height >= 44, `${theme}: ${label} is at least 44×44 (${JSON.stringify(box)})`);
+        assert.ok(Math.abs((box!.y + box!.height / 2) - (name.y + name.height / 2)) <= 2, `${theme}: ${label} is on the name's row`);
+      }
+      // The name is shown whole ("docs-room" fits) and isn't overlapped by the actions.
+      assert.equal(await tab.getByRole('heading', { name: 'docs-room' }).evaluate((el: HTMLElement) => el.scrollWidth <= el.clientWidth), true, `${theme}: the name is whole`);
+      const catchUp = (await tab.getByRole('button', { name: 'Catch up on this space' }).boundingBox())!;
+      assert.ok(name.x + name.width <= catchUp.x, `${theme}: the name ends before the actions`);
+      // The tabs: their own row, under the name, each 44 px and on screen.
+      for (const label of ['Chat', 'Docs']) {
+        const box = await tab.getByRole('tab', { name: label }).boundingBox();
+        assert.ok(inside(box, 390) && box!.height >= 44, `${theme}: the ${label} tab (${JSON.stringify(box)})`);
+        assert.ok(box!.y >= name.y + name.height, `${theme}: the ${label} tab is below the name`);
+      }
+      // Members and Mute are not on the bar; More holds them.
+      assert.equal(await tab.locator('button[title="View members"]').isVisible(), false, `${theme}: no members pill`);
+      assert.equal(await tab.locator('button[title="Mute channel"]').isVisible(), false, `${theme}: no mute pill`);
+      await tab.getByRole('button', { name: 'More channel actions' }).click();
+      await tab.getByRole('dialog', { name: 'Channel actions' }).waitFor();
+      await tab.getByRole('menuitem', { name: 'Mute channel' }).waitFor();
+      await tab.getByRole('menuitem', { name: 'Members (3)' }).click();
+      assert.equal(await tab.evaluate(() => (window as any).__members), 1);
+      assert.deepEqual(errors, []);
+      await phone.close();
+
+      // Desktop: one 48 px row, the tabs beside the name, the members and mute pills shown, More hidden.
+      const desktop = await browser.newContext({ viewport: { width: 1280, height: 800 } });
+      const wide = await desktop.newPage();
+      await wide.setContent(appHtml({ theme, css }));
+      await wide.addScriptTag({ content: js });
+      const row = wide.locator('[data-chat-header]');
+      await row.waitFor();
+      assert.equal(Math.round((await row.boundingBox())!.height), 48, `${theme}: the desktop row is 48 px`);
+      const title = (await wide.getByRole('heading', { name: 'docs-room' }).boundingBox())!;
+      const chat = (await wide.getByRole('tab', { name: 'Chat' }).boundingBox())!;
+      assert.ok(Math.abs((chat.y + chat.height / 2) - (title.y + title.height / 2)) <= 2 && chat.x > title.x + title.width, `${theme}: the tabs follow the name on one row`);
+      assert.equal(await wide.locator('button[title="View members"]').isVisible(), true);
+      assert.match(await wide.locator('button[title="View members"]').innerText(), /3/);
+      assert.equal(await wide.locator('button[title="Mute channel"]').isVisible(), true);
+      assert.equal(await wide.getByText('Where the docs live').isVisible(), true, `${theme}: the topic shows on a desktop`);
+      assert.match(await wide.getByRole('button', { name: 'Catch up on this space' }).innerText(), /Catch Up/);
+      assert.equal(await wide.getByRole('button', { name: 'More channel actions' }).isVisible(), false);
+      await desktop.close();
+    }
+  } finally {
+    await browser.close();
+  }
+});
