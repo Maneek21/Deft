@@ -18,36 +18,14 @@ import Link from 'next/link';
 import useSWR, { useSWRConfig } from 'swr';
 import { ExternalLink } from 'lucide-react';
 import { HttpError } from '@/lib/drive-actions';
-import { blockText, reviewModel, suggestionReviewHref, type ReviewNode, type SuggestionReview } from '@/lib/suggestion-review';
+import { suggestionReviewHref, type SuggestionReview } from '@/lib/suggestion-review';
 import { documentSuggestionKey, fetchScopedJson, type SessionScope } from './document-keys';
 
-export function BlockChange({ before, after, conflict }: { before: ReviewNode | null; after: ReviewNode | null; conflict: boolean }) {
-  const was = blockText(before).trim();
-  const now = blockText(after).trim();
-  return (
-    <div className="min-w-0 space-y-1 text-[12px] leading-relaxed">
-      {conflict && (
-        <p className="text-[11px] font-medium" style={{ color: 'var(--status-amber, #b45309)' }}>
-          Changed since the suggestion was made. Accepting replaces that change.
-        </p>
-      )}
-      {before && (
-        <del className="block whitespace-pre-wrap break-words rounded px-1.5 py-0.5 [overflow-wrap:anywhere]"
-          style={{ color: 'var(--danger)', background: 'var(--danger-subtle)' }}>
-          {was || 'An empty block'}
-        </del>
-      )}
-      {after && (
-        <ins className="block whitespace-pre-wrap break-words rounded px-1.5 py-0.5 no-underline [overflow-wrap:anywhere]"
-          style={{ color: 'var(--success)', background: 'color-mix(in srgb, var(--success) 12%, transparent)' }}>
-          {now || 'An empty block'}
-        </ins>
-      )}
-    </div>
-  );
-}
+import { ChangeRow as BlockChange } from './change-row';
+import { REVIEW_IN_DOCUMENT, SUGGESTED_CHANGES } from '@/lib/document-copy';
 
-const STATE_LABEL = { added: 'Added', removed: 'Removed', changed: 'Changed' } as const;
+// Compatibility name for callers until the review surfaces migrate.
+export { ChangeRow as BlockChange } from './change-row';
 
 /** The neutral name of an edit, as the server gives anyone but the asker (C4, document-draft-params.ts). */
 export const NEUTRAL_DOCUMENT_EDIT = 'Document edit';
@@ -93,10 +71,9 @@ export function DocumentEditApprovalPreview({ action, scope, canReview, onRefuse
   }, [refused, key, mutateCache]);
   if (!key || !documentId || !suggestionId || refused) return null;
   const suggestion = review.data?.suggestion;
-  const rows = suggestion ? reviewModel(suggestion, new Set()) : [];
   const blocks = suggestion?.blocks ?? [];
   return (
-    <section aria-label="Suggested changes" className="mt-3 min-w-0 rounded-md px-3 py-2"
+    <section aria-label={SUGGESTED_CHANGES} className="mt-3 min-w-0 rounded-md px-3 py-2"
       style={{ background: 'var(--surface)', border: '1px solid var(--border)' }}>
       <p className="text-[10px] font-semibold uppercase tracking-[0.04em]" style={{ color: 'var(--muted)' }}>
         Before and after{blocks.length > 1 ? ` · ${blocks.length} changes` : ''}
@@ -108,10 +85,9 @@ export function DocumentEditApprovalPreview({ action, scope, canReview, onRefuse
       ) : (
         // Every changed block (fix round 1, I3), in a list that scrolls rather than growing the card.
         <ol className="mt-1.5 max-h-80 min-w-0 space-y-2 overflow-y-auto overscroll-contain pr-1" tabIndex={0} aria-label="Changed blocks">
-          {blocks.map((block, index) => (
+          {blocks.map((block) => (
             <li key={block.block_id} className="min-w-0">
-              <p className="mb-0.5 text-[10px] font-medium uppercase tracking-[0.03em]" style={{ color: 'var(--muted)' }}>{STATE_LABEL[rows[index]!.state]}</p>
-              <BlockChange before={block.before} after={block.after} conflict={block.conflict} />
+              <BlockChange before={block.before} after={block.after} conflict={block.conflict} density="comfortable" />
             </li>
           ))}
         </ol>
@@ -119,7 +95,7 @@ export function DocumentEditApprovalPreview({ action, scope, canReview, onRefuse
       <Link href={suggestionReviewHref(documentId, suggestionId)}
         className="mt-2 inline-flex min-h-[32px] items-center gap-1 text-[12px] font-medium underline underline-offset-2"
         style={{ color: 'var(--primary)' }}>
-        Review in document
+        {REVIEW_IN_DOCUMENT}
         <ExternalLink size={12} strokeWidth={1.7} />
       </Link>
     </section>

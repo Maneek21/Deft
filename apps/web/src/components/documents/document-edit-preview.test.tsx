@@ -53,8 +53,8 @@ test('the approval card for an edit shows each block\'s before and after and lin
     assert.match(text, /Changed since/, `${variant}: a conflict is marked`);
     assert.match(markup, /<a [^>]*href="\/d\/doc-1\?review=sug-1"[^>]*>[^<]*Review in document/, `${variant}: the review link`);
     // Before is struck through and after is marked as inserted.
-    assert.match(markup, /<del[^>]*>[^<]*Retries stop after five attempts or two minutes/);
-    assert.match(markup, /<ins[^>]*>[^<]*Retries stop after three attempts/);
+    assert.match(markup, /<del[^>]*>[\s\S]*?Retries stop after five attempts or two minutes[\s\S]*?<\/del>/);
+    assert.match(markup, /<ins[^>]*>[\s\S]*?Retries stop after three attempts[\s\S]*?<\/ins>/);
   }
 });
 
@@ -68,8 +68,8 @@ test('fix round 1 (I3): the card shows every changed block\'s before and after, 
   for (const variant of ['review', 'compact'] as const) {
     const markup = render(action(), variant, many);
     for (let i = 1; i <= 7; i += 1) {
-      assert.match(markup, new RegExp(`<del[^>]*>Old line ${i}</del>`), `${variant}: block ${i} before`);
-      assert.match(markup, new RegExp(`<ins[^>]*>New line ${i}</ins>`), `${variant}: block ${i} after`);
+      assert.match(markup, new RegExp(`<del[^>]*>[\\s\\S]*?Old line ${i}</span></del>`), `${variant}: block ${i} before`);
+      assert.match(markup, new RegExp(`<ins[^>]*>[\\s\\S]*?New line ${i}</span></ins>`), `${variant}: block ${i} after`);
     }
     assert.doesNotMatch(readable(markup), /more change/, `${variant}: nothing is hidden behind a count`);
     assert.match(markup, /<ol[^>]*overflow-y-auto/, `${variant}: the list scrolls rather than growing the card`);

@@ -1,0 +1,71 @@
+import assert from 'node:assert/strict';
+import test from 'node:test';
+import { createElement } from 'react';
+import { renderToStaticMarkup } from 'react-dom/server';
+import { CHANGED_SINCE_LONG } from '@/lib/document-copy';
+import type { SuggestionReview } from '@/lib/suggestion-review';
+import { SuggestionChangeList } from './suggestion-change-list';
+import { ChangeRow } from './change-row';
+
+const paragraph = (text: string) => ({ type: 'paragraph', content: [{ type: 'text', text }] });
+const blocks: SuggestionReview['blocks'] = [
+  { block_id: 'one', before: paragraph('Before'), after: paragraph('After'), conflict: true },
+  { block_id: 'two', before: null, after: paragraph('Inserted'), conflict: false },
+  { block_id: 'three', before: paragraph('Deleted'), after: null, conflict: false },
+];
+const render = (props = {}) => renderToStaticMarkup(createElement(SuggestionChangeList, {
+  blocks, selected: new Set(['one']), density: 'comfortable', onToggle: () => {}, ...props,
+}));
+
+test('the ordered list shows changes with labels only for new and removed blocks', () => {
+  const markup = render();
+  assert.match(markup, /<ol[^>]*aria-label="Suggested changes"/);
+  assert.equal((markup.match(/<li\b/g) ?? []).length, 3);
+  assert.equal((markup.match(/>New</g) ?? []).length, 1);
+  assert.equal((markup.match(/>Removed</g) ?? []).length, 1);
+  assert.doesNotMatch(markup, />Changed</);
+  assert.match(markup, /class="sr-only">Removed: <\/span>/);
+  assert.match(markup, /class="sr-only">Added: <\/span>/);
+  assert.ok(markup.includes(CHANGED_SINCE_LONG));
+});
+
+test('checkbox names and selection match each change', () => {
+  const inputs = render().match(/<input\b[^>]*>/g) ?? [];
+  assert.equal(inputs.length, 3);
+  inputs.forEach((input, i) => {
+    assert.ok(input.includes(`aria-label="Include change ${i + 1}"`));
+    assert.equal(/\bchecked=""/.test(input), i === 0);
+  });
+});
+
+test('a limited list shows the initial rows and reveal control', () => {
+  const five = [...blocks, { ...blocks[0]!, block_id: 'four' }, { ...blocks[0]!, block_id: 'five' }];
+  const markup = render({ blocks: five, limit: 2 });
+  assert.equal((markup.match(/<li\b/g) ?? []).length, 2);
+  assert.match(markup, />Show 3 more<\/button>/);
+});
+
+test('read-only lists omit checkboxes; disabled lists disable controls', () => {
+  assert.doesNotMatch(render({ onToggle: undefined }), /type="checkbox"/);
+  const markup = render({ disabled: true });
+  for (const input of markup.match(/<input\b[^>]*>/g) ?? []) assert.match(input, /disabled=""/);
+});
+
+test('activatable rows have keyboard names and an active background', () => {
+  const markup = render({ onActivate: () => {}, activeIndex: 1 });
+  for (let i = 1; i <= 3; i++) assert.ok(markup.includes(`aria-label="Show change ${i} in the document"`));
+  assert.equal((markup.match(/tabindex="0"/g) ?? []).length, 3);
+  assert.ok(markup.includes('var(--bg-hover)'));
+});
+
+test('empty blocks and diff semantics survive both densities', () => {
+  for (const density of ['compact', 'comfortable'] as const) {
+    const markup = renderToStaticMarkup(createElement(ChangeRow, { before: paragraph(''), after: paragraph(''), conflict: false, density }));
+    assert.equal((markup.match(/An empty block/g) ?? []).length, 2);
+    assert.match(markup, /<del\b/);
+    assert.match(markup, /<ins\b/);
+    assert.ok(markup.includes('var(--diff-del-fg)'));
+    assert.ok(markup.includes('var(--diff-ins-fg)'));
+    assert.ok(markup.includes(density === 'compact' ? 'text-[12px]' : 'text-[12.5px]'));
+  }
+});

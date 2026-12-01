@@ -227,6 +227,8 @@ jobs:
           src/lib/meeting-notes.test.ts
           src/lib/suggestion-review.test.ts
           src/components/documents/suggestion-banner.test.tsx
+          src/lib/document-copy.test.ts
+          src/components/documents/suggestion-change-list.test.tsx
           src/components/documents/document-edit-preview.test.tsx
           src/lib/editor/agent-highlights.test.ts
           src/lib/agent-edit-undo.test.ts
