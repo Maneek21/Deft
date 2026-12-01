@@ -1165,6 +1165,24 @@ async function executeToolCallFor(
         return { result: { error: 'key, value, and scope are required' }, citations: [] };
       }
 
+      // W2-AI-001: Defty stores only the asker's own memory. Org memory is
+      // readable by every member, and text Defty reads (a wiki page, a
+      // message) can ask it to copy the asker's private context there, so no
+      // role (guests included) writes org memory through Defty. Team-wide
+      // knowledge goes to the wiki, which is reviewed before it is written.
+      if (scope === 'org') {
+        return {
+          result: {
+            error: 'Defty does not save team-wide memory. Save it to your own memory (scope "user"), or propose a wiki page for the team.',
+            code: 'ORG_MEMORY_NOT_ALLOWED',
+          },
+          citations: [],
+        };
+      }
+      if (scope !== 'user' && scope !== 'conversation') {
+        return { result: { error: 'scope must be "user" or "conversation"', code: 'INVALID_SCOPE' }, citations: [] };
+      }
+
       // B07: a conversation memory without its conversation would be stored
       // with conversation_id NULL and leak into every later conversation.
       if (scope === 'conversation' && !conversationId) {

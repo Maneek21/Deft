@@ -10,7 +10,7 @@ import {readEmailCalendarOccurrences} from '../lib/email-calendar-projection.js'
 import { liveHumanCalendarEventCondition } from '../lib/calendar-event-visibility.js';
 import { getDayBoundaries, resolveViewerTimezone } from '../lib/task-dates.js';
 import { visibleTaskCondition, visibleTaskSql } from '../lib/task-visibility.js';
-import { noticeNamesGuestHiddenTaskSql } from '../lib/native-mention-visibility.js';
+import { nativeNotificationAccessSql } from '../lib/native-mention-visibility.js';
 import { peopleViewer } from '../lib/people-visibility.js';
 
 /** Full workspace members; guests and unresolved roles are excluded from org-wide standups. */
@@ -279,12 +279,11 @@ dashboardRoutes.get('/', async (c) => {
     }
 
     // 8. Unread notification count
-    // A guest's count leaves out notices of tasks hidden from them, as their
-    // notification list does (lib/native-mention-visibility.ts).
+    // Count only notifications whose current source the reader can still see.
     const [notifCount] = await db.select({ count: sql<number>`count(*)::int` })
       .from(notifications)
       .where(and(eq(notifications.org_id, user.org_id), eq(notifications.user_id, user.id), eq(notifications.is_read, false),
-        sql`NOT ${noticeNamesGuestHiddenTaskSql(user.id, sql`${notifications.metadata}`, sql`${notifications.org_id}`, sql`${notifications.link}`)}`));
+        nativeNotificationAccessSql(user.id, sql`${notifications.metadata}`, sql`${notifications.org_id}`)));
 
     // 8b. Recent/pending agent activity for the cockpit surface. This keeps
     // the dashboard useful even when the frontend only renders a subset.

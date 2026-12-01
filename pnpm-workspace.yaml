@@ -14,7 +14,8 @@ overrides:
   braces: npm:@dieub/braces-depth-guard@3.0.3-pn.3
   'brace-expansion@<2.0.0': ^1.1.18
   'brace-expansion@>=4.0.0 <6.0.0': ^5.0.9
-  engine.io: ^6.6.7
+  cross-spawn: 7.1.0
+  engine.io: 6.6.12
   esbuild: ^0.28.1
   fast-uri: ^3.1.5
   hono: ^4.13.16
