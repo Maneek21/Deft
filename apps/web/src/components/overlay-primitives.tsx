@@ -165,9 +165,14 @@ function useReturnFocus(open: boolean, anchorRef?: RefObject<HTMLElement | null>
     if (!lastOpen.current) return;
     lastOpen.current = false;
     requestAnimationFrame(() => {
+      const active = document.activeElement;
       // A menu can open a modal while closing. Its return-focus callback must
       // not move focus back out of that newly opened dialog.
-      if (document.activeElement?.closest('[aria-modal="true"]')) return;
+      if (active?.closest('[aria-modal="true"]')) return;
+      // Return focus only when it was lost with the overlay (its focused item
+      // was removed, leaving the body). If focus already moved on, to a
+      // control the user clicked or tabbed to before this frame, leave it.
+      if (active && active !== document.body && active !== document.documentElement) return;
       anchorRef?.current?.focus?.();
     });
   }, [anchorRef, open]);

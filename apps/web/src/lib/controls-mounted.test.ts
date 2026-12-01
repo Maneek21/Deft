@@ -111,13 +111,15 @@ import { createRoot } from 'react-dom/client';
 import { MenuSelect } from './src/components/controls/menu-select';
 import { AppDialog } from './src/components/overlay-primitives';
 function Harness() {
- const [open, setOpen] = useState(false), [value, setValue] = useState('view');
+ const [open, setOpen] = useState(false), [value, setValue] = useState('view'), [lone, setLone] = useState('view');
  const options = [{value:'view',label:'Can view'},{value:'comment',label:'Can comment'},{value:'edit',label:'Can edit'}];
  return <><button type="button" onClick={() => setOpen(true)}>Open dialog</button>
  {open && <AppDialog title="Nested" onClose={() => { window.__dialogClosed = (window.__dialogClosed || 0) + 1; setOpen(false); }}>
    <p>Dialog body</p>
    <MenuSelect value={value} options={options} onChange={v => { window.__nestedChanges = [...(window.__nestedChanges || []), v]; setValue(v); }} ariaLabel="Role"/>
- </AppDialog>}</>;
+ </AppDialog>}
+ <MenuSelect value={lone} options={options} onChange={setLone} ariaLabel="Lone"/>
+ <button type="button">Elsewhere</button></>;
 }
 createRoot(document.getElementById('root')).render(<Harness/>);` },
     bundle: true, write: false, platform: 'browser', format: 'iife', jsx: 'automatic',
@@ -142,6 +144,27 @@ test('mounted controls: a MenuSelect inside an AppDialog: Escape and clicks clos
       const trigger = dialog.getByRole('button', { name: 'Role', exact: true });
       const menu = page.getByRole('menu');
       const closedCount = () => page.evaluate(() => (window as any).__dialogClosed ?? 0);
+
+      // (0) A lone menu: focus that moved on before the menu's return-focus frame stays where it went.
+      // Choose an option and focus another control in the same task; the trigger doesn't take focus back.
+      const lone = page.getByRole('button', { name: 'Lone', exact: true });
+      await lone.click();
+      await menu.waitFor();
+      await page.locator('[role="menuitemradio"]:focus').waitFor();
+      await page.evaluate(() => {
+        [...document.querySelectorAll<HTMLElement>('[role="menuitemradio"]')].find((el) => el.textContent?.trim() === 'Can comment')!.click();
+        [...document.querySelectorAll<HTMLElement>('button')].find((el) => el.textContent?.trim() === 'Elsewhere')!.focus();
+      });
+      await menu.waitFor({ state: 'hidden' });
+      await page.waitForTimeout(250);
+      assert.equal(await page.evaluate(() => document.activeElement?.textContent?.trim()), 'Elsewhere', `${mobile}: focus stays on the control it moved to`);
+      // ...and with focus lost along with the menu (Escape), it does return to the trigger.
+      await lone.click();
+      await menu.waitFor();
+      await page.keyboard.press('Escape');
+      await menu.waitFor({ state: 'hidden' });
+      await page.waitForFunction(() => document.activeElement?.getAttribute('aria-label') === 'Lone');
+      assert.equal(await lone.textContent(), 'Can comment');
 
       // (1) Escape with the menu open closes only the menu, and focus returns to its trigger. A second Escape closes the dialog.
       await page.getByRole('button', { name: 'Open dialog' }).click();
