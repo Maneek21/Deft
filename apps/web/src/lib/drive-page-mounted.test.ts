@@ -719,6 +719,38 @@ test('Drive page (polish2 D5): at 390 px the drive name is whole, the access lin
   }
 });
 
+// DOCS-UI polish2 P4 (visual review, ui-V1-1280-dark-all.png): every row's icon sat after an empty ~40 px slot. The slot
+// is where an expandable row's chevron goes, so leaf rows line up with it; with no expandable row in the table there is
+// nothing to line up with, and the slot goes. Nested rows keep their tree indent.
+test('Drive page (polish2 P4): with no expandable row the icons start at the row\'s edge; with one, leaves line up with its icon', async () => {
+  const browser = await launch();
+  try {
+    const iconOffsets = (tab: any) => tab.evaluate(() => Array.from(document.querySelectorAll<HTMLElement>('[role="treegrid"] [data-row]'))
+      .map((row) => ({
+        name: row.querySelector('[title]')?.getAttribute('title'),
+        offset: row.querySelector<HTMLElement>('[data-row-icon]')!.getBoundingClientRect().x - row.getBoundingClientRect().x,
+      })));
+    const flat = { folders: [], documents: TREE.documents.filter((d) => d.folder_id === null) };
+    for (const width of [1280, 390]) {
+      const { tab } = await open(browser, { ...still('full'), tree: flat }, { width, height: 844, touch: width === 390 });
+      const offsets = await iconOffsets(tab);
+      assert.ok(offsets.length === 3, JSON.stringify(offsets));
+      for (const row of offsets) assert.ok(row.offset <= 8, `${width}: ${row.name}'s icon is ${row.offset} px in`);
+      await tab.close();
+    }
+    // The default tree: Specs (a folder, expanded) has a chevron; the top-level documents' icons line up with Specs'.
+    const { tab } = await open(browser, still('full'));
+    const offsets = await iconOffsets(tab);
+    const specs = offsets.find((row: { name: string }) => row.name === 'Specs')!;
+    const launch = offsets.find((row: { name: string }) => row.name === 'Launch spec')!;
+    const nested = offsets.find((row: { name: string }) => row.name === 'Retry policy')!;
+    assert.ok(Math.abs(specs.offset - launch.offset) <= 0.5, `aligned (${JSON.stringify(offsets)})`);
+    assert.ok(nested.offset > specs.offset, 'the nested row keeps its indent');
+    await tab.close();
+  } finally {
+    await browser.close();
+  }
+});
 test('Drive page (DOCS-UI verify V20): at 1280 px a document row takes clicks only on its title, as before', async () => {
   const browser = await launch();
   try {

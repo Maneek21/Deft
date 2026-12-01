@@ -65,6 +65,9 @@ export function DriveTable({ title, nodes, names, canEdit, sort, onSort, query, 
     return out;
   }, [searching, sorted, query, toggled]);
   const focusKey = rows.some((r) => r.key === active) ? active : rows[0]?.key ?? null;
+  // Polish2 P4: a leaf row keeps an empty chevron slot only to line up with an expandable row's chevron; with none in the
+  // table, there is nothing to line up with and the slot goes. Nested rows keep their tree indent (paddingLeft).
+  const chevronSlot = !searching && rows.some((r) => r.node.children.length > 0);
 
   const rowElements = () => Array.from(grid.current?.querySelectorAll<HTMLElement>('[data-row]') ?? []);
   const openDocument = (id: string) => {
@@ -175,10 +178,10 @@ export function DriveTable({ title, nodes, names, canEdit, sort, onSort, query, 
                   >
                     <ChevronRight size={14} aria-hidden="true" className={open ? 'rotate-90 transition-transform' : 'transition-transform'} />
                   </button>
-                ) : (
+                ) : chevronSlot ? (
                   <span aria-hidden="true" className="w-8 shrink-0 max-md:w-11" />
-                )}
-                <span aria-hidden="true" className="flex w-5 shrink-0 items-center justify-center text-[15px]" style={{ color: 'var(--on-surface-variant)' }}>
+                ) : null}
+                <span aria-hidden="true" data-row-icon="" className="flex w-5 shrink-0 items-center justify-center text-[15px]" style={{ color: 'var(--on-surface-variant)' }}>
                   {node.type === 'folder' ? <Folder size={15} strokeWidth={1.5} /> : node.icon ?? <FileText size={15} strokeWidth={1.5} />}
                 </span>
                 <div className="min-w-0 flex-1 py-1">
