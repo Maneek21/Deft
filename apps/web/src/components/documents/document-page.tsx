@@ -405,6 +405,17 @@ export function DocumentPage({ documentId, reviewId = null }: {
     }
   };
 
+  // ⋯ › Save as template / Remove from templates (design 3.2, 3.11): the existing is_template field (M1).
+  const toggleTemplate = async () => {
+    const next = !document.is_template;
+    const outcome = await sendWrite(() => api.patch(`/api/documents/${encodedId}`, { is_template: next }),
+      next ? 'Could not save it as a template' : 'Could not remove it from templates');
+    setMessage(outcome.ok
+      ? { tone: 'info', text: next ? "Saved as a template. It's in the New document gallery." : 'Removed from templates.' }
+      : { tone: 'warn', text: outcome.refusal.message });
+    await revalidate();
+  };
+
   const remove = async () => {
     if (deleting) return;
     setDeleting(true);
@@ -461,10 +472,12 @@ export function DocumentPage({ documentId, reviewId = null }: {
         role={document.role}
         presence={presence}
         status={status}
+        isTemplate={document.is_template}
         onHistory={() => setPanel((open) => (open === 'changes' ? null : 'changes'))}
         onShare={() => setDialog('share')}
         onCopyLink={() => { void copyLink(); }}
         onMove={() => setDialog('move')}
+        onToggleTemplate={() => { void toggleTemplate(); }}
         onDelete={() => setDialog('delete')}
       />
       <div className="flex min-h-0 min-w-0 flex-1">

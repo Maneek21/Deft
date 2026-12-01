@@ -242,6 +242,7 @@ jobs:
           src/components/documents/principal-picker.test.tsx
           src/components/overlay-stack.test.ts
           src/lib/template-data-bundle.test.ts
+          src/lib/template-previews.test.ts
       - name: Install locked browser for mounted App contracts
         run: pnpm exec playwright install --with-deps chromium
       - name: Test public space preview reads

@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { createElement } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
-import { DocumentHeader, EditedLine, type DocRole } from './document-header';
+import { DocumentHeader, documentMenuItems, EditedLine, type DocRole } from './document-header';
 
 const noop = () => {};
 const render = (role: DocRole, over: Record<string, unknown> = {}) => renderToStaticMarkup(createElement(DocumentHeader, {
@@ -15,13 +15,44 @@ const render = (role: DocRole, over: Record<string, unknown> = {}) => renderToSt
   role,
   presence: [{ key: '7', name: 'Sam Lee', color: '#2563eb' }, { key: '9', name: 'Ana', color: '#db2777' }],
   status: null,
+  isTemplate: false,
   onHistory: noop,
   onShare: noop,
   onCopyLink: noop,
   onMove: noop,
+  onToggleTemplate: noop,
   onDelete: noop,
   ...over,
 }));
+
+const menu = (canEdit: boolean, isTemplate: boolean) => documentMenuItems({
+  canEdit, isTemplate, onCopyLink: noop, onMove: noop, onToggleTemplate: noop, onDelete: noop,
+});
+
+test('the ⋯ menu: Copy link for a viewer; Move…, Save as template and a separate, danger Delete for an editor', () => {
+  assert.deepEqual(menu(false, false).map((item) => item.label), ['Copy link']);
+  assert.deepEqual(menu(false, true).map((item) => item.label), ['Copy link'], 'a viewer never toggles templates');
+  const editor = menu(true, false);
+  assert.deepEqual(editor.map((item) => item.label), ['Copy link', 'Move…', 'Save as template', 'Delete']);
+  const remove = editor.find((item) => item.label === 'Delete')!;
+  assert.equal(remove.separatorBefore, true);
+  assert.equal(remove.danger, true);
+  for (const item of editor.filter((entry) => entry.label !== 'Delete')) {
+    assert.ok(!item.separatorBefore && !item.danger, `${item.label} is a plain item`);
+  }
+  assert.deepEqual(menu(true, true).map((item) => item.label), ['Copy link', 'Move…', 'Remove from templates', 'Delete']);
+});
+
+test('each ⋯ menu item calls its own handler', () => {
+  const called: string[] = [];
+  const items = documentMenuItems({
+    canEdit: true, isTemplate: false,
+    onCopyLink: () => called.push('copy'), onMove: () => called.push('move'),
+    onToggleTemplate: () => called.push('template'), onDelete: () => called.push('delete'),
+  });
+  for (const item of items) void item.onSelect();
+  assert.deepEqual(called, ['copy', 'move', 'template', 'delete']);
+});
 
 const has = (markup: string, label: string) => new RegExp(`>\\s*(?:<[^>]+>\\s*)*${label}\\s*<`).test(markup);
 

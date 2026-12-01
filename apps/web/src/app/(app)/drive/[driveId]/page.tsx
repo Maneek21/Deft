@@ -152,6 +152,8 @@ export default function DriveDetailPage() {
   /** The document whose Move or Delete dialog is open, from its row menu. */
   const [moving, setMoving] = useState<string | null>(null);
   const [deleting, setDeleting] = useState<string | null>(null);
+  /** The "New document" gallery: the header's "More ways to start" and the empty state's "Start from a template" (U12b). */
+  const [galleryOpen, setGalleryOpen] = useState(false);
   const nodes = useMemo(() => (tree.data ? buildDriveTree(tree.data) : []), [tree.data]);
 
   // No access: what was cached for this drive leaves the cache (the admin path keeps its members list).
@@ -281,7 +283,10 @@ export default function DriveDetailPage() {
               >
                 <FolderPlus size={14} strokeWidth={1.5} aria-hidden="true" /><span className="hidden md:inline">New folder</span>
               </button>
-              <NewDocumentMenu driveId={driveId} scope={sessionCacheScope} disabled={busy} onCreated={openCreated} />
+              <NewDocumentMenu
+                driveId={driveId} scope={sessionCacheScope} disabled={busy} onCreated={openCreated}
+                galleryOpen={galleryOpen} onGalleryOpenChange={setGalleryOpen}
+              />
             </div>
           )}
         </header>
@@ -311,7 +316,11 @@ export default function DriveDetailPage() {
               ) : !tree.data ? (
                 <DriveTableSkeleton />
               ) : nodes.length === 0 ? (
-                <DriveEmptyState canEdit={canEdit} onNewDocument={canEdit ? () => { void newBlankDocument(); } : undefined} />
+                <DriveEmptyState
+                  canEdit={canEdit}
+                  onNewDocument={canEdit ? () => { void newBlankDocument(); } : undefined}
+                  onStartFromTemplate={() => setGalleryOpen(true)}
+                />
               ) : (
                 <>
                   <div className="flex items-center gap-2">

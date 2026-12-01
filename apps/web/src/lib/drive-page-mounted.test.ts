@@ -26,6 +26,9 @@ import { appHtml, appStyles } from '../../test/mounted/app-styles';
 //   self-removal and self-downgrade through the role MenuSelect; Restore,
 //   Move… and Delete each re-read the drive; the owner's row on My drive is
 //   plain "Owner".
+// - U12b (design 3.11): the empty drive's "Start from a template" opens the
+//   "New document" gallery, and picking Meeting notes posts the built-in
+//   template.
 // The page harness: the navigable next/navigation stub (test/mounted/next-navigation.tsx,
 // route params through window.__deftTestParams) and U1's appStyles in appHtml({ theme: 'dark' }).
 const web = fileURLToPath(new URL('../..', import.meta.url));
@@ -114,6 +117,18 @@ type Mode = {
   trash?: Array<Record<string, unknown>>;
   /** The trash GET's status (200 when not given); anything else answers an error. */
   trashStatus?: () => number;
+  /** POST /api/documents (201 with document new1 when not given). */
+  onCreate?: (body: any) => { status: number; body: unknown };
+};
+
+/** GET /api/document-templates: the six built-in templates, one workspace template, no personal ones. */
+const TEMPLATE_LIST = {
+  builtin: [
+    { key: 'meeting_notes', title: 'Meeting notes' }, { key: 'spec', title: 'Spec' }, { key: 'one_on_one', title: '1:1' },
+    { key: 'retro', title: 'Retro' }, { key: 'proposal', title: 'Proposal' }, { key: 'handbook_page', title: 'Handbook page' },
+  ],
+  workspace: [{ id: 'tpl-1', title: 'Incident review', drive_name: 'Engineering' }],
+  personal: [],
 };
 
 type Options = {
@@ -182,6 +197,11 @@ async function open(browser: any, mode: Mode, options: Options = {}) {
     const adminPath = mode.adminPath?.() === true;
     if (url.pathname === '/api/members' && method === 'GET') return send(200, PEOPLE);
     if (url.pathname === '/api/spaces' && method === 'GET') return send(200, []);
+    if (url.pathname === '/api/document-templates' && method === 'GET') return send(200, TEMPLATE_LIST);
+    if (url.pathname === '/api/documents' && method === 'POST') {
+      const r = mode.onCreate ? mode.onCreate(request.postDataJSON()) : { status: 201, body: { document: { id: 'new1' } } };
+      return send(r.status, r.body);
+    }
     if (url.pathname === '/api/drives' && method === 'GET') {
       return send(200, { drives: [
         {
@@ -483,7 +503,8 @@ test('Drive page (f): the empty copy for an editor and a viewer, and the no-acce
     const empty = { folders: [], documents: [] };
     const editor = await open(browser, { ...still('edit'), tree: empty }, { ready: (t) => t.getByText('This drive is empty').waitFor() });
     await editor.tab.getByText('Documents and folders you add here are shared with everyone who has access to the drive.').waitFor();
-    assert.equal(await editor.tab.getByRole('button', { name: 'Start from a template' }).count(), 0, 'only once U12b wires it');
+    // U12b wires the empty state's second action to the New document gallery.
+    assert.equal(await editor.tab.getByRole('button', { name: 'Start from a template' }).count(), 1);
     await editor.tab.close();
 
     const viewer = await open(browser, { ...still('view'), tree: empty }, { ready: (t) => t.getByText('Nothing here yet').waitFor() });
@@ -495,6 +516,31 @@ test('Drive page (f): the empty copy for an editor and a viewer, and the no-acce
     await outside.tab.getByText('Ask someone with full access to add you.').waitFor();
     assert.equal(await outside.tab.getByRole('link', { name: 'All drives' }).getAttribute('href'), '/drive');
     await outside.tab.close();
+  } finally {
+    await browser.close();
+  }
+});
+
+test('Drive page (U12b): the empty drive\'s "Start from a template" opens the New document gallery; Meeting notes creates from it', async () => {
+  const browser = await launch();
+  try {
+    const empty = { folders: [], documents: [] };
+    const { tab } = await open(browser, { ...still('edit'), tree: empty }, { ready: (t) => t.getByText('This drive is empty').waitFor() });
+    await tab.getByRole('button', { name: 'Start from a template' }).click();
+    const dialog = tab.getByRole('dialog', { name: 'New document' });
+    await dialog.waitFor();
+    const meeting = dialog.getByRole('button', { name: 'Meeting notes. Attendees, agenda, notes, decisions and action items.', exact: true });
+    await meeting.waitFor();
+    await dialog.getByRole('button', { name: 'Incident review. From Engineering', exact: true }).waitFor();
+    await dialog.getByText('Save one of your own documents as a template to reuse it here.').waitFor();
+    const posted = tab.waitForRequest((r: any) => new URL(r.url()).pathname === '/api/documents' && r.method() === 'POST');
+    await meeting.click();
+    const request = await posted;
+    assert.deepEqual(request.postDataJSON(), { drive_id: 'd1', template: { builtin: 'meeting_notes' } });
+    // The new document opens, and the gallery is gone.
+    await tab.waitForFunction(() => window.location.pathname === '/d/new1');
+    await tab.getByRole('dialog', { name: 'New document' }).waitFor({ state: 'detached' });
+    await tab.close();
   } finally {
     await browser.close();
   }

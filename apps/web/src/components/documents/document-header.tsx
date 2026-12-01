@@ -3,14 +3,15 @@
 // The document page's header (spec 5.3, mockup 2; plan Task F12): where the
 // document lives (breadcrumb), who has it open (presence from the live
 // connection's awareness), History and Share for someone who can edit, and a
-// ⋯ menu (copy link for everyone; move and delete for editors). Ancestors the
+// ⋯ menu (copy link for everyone; for editors move, save as or remove from
+// templates, and delete: DOCS-UI U12b, design 3.2). Ancestors the
 // viewer can't see arrive from the API as one "Shared with you", which is
 // never a link (rule C4). Under the title: "Edited {time} by {name}"
 // (EditedLine), naming the editor only when the viewer may see them.
 
 import { Fragment, useRef, useState } from 'react';
 import Link from 'next/link';
-import { History, Link2, MoreHorizontal, MoveRight, Share2, Trash2 } from 'lucide-react';
+import { History, LayoutTemplate, Link2, MoreHorizontal, MoveRight, Share2, Trash2 } from 'lucide-react';
 import { AppMenu, type AppMenuItem } from '@/components/overlay-primitives';
 import { formatDateTime, formatRelative } from '@/lib/time';
 import type { CollabStatus } from '@/lib/collab-provider';
@@ -97,31 +98,46 @@ function Presence({ people }: { people: PresenceUser[] }) {
   );
 }
 
+/**
+ * The ⋯ menu (design 3.2): "Copy link" for everyone; for editors "Move…", then "Save as template" or
+ * "Remove from templates" (`PATCH { is_template }`), then, after a separator, "Delete".
+ */
+export function documentMenuItems(i: {
+  canEdit: boolean; isTemplate: boolean;
+  onCopyLink(): void; onMove(): void; onToggleTemplate(): void; onDelete(): void;
+}): AppMenuItem[] {
+  return [
+    { label: 'Copy link', icon: <Link2 size={14} />, onSelect: i.onCopyLink },
+    ...(i.canEdit ? [
+      { label: 'Move…', icon: <MoveRight size={14} />, onSelect: i.onMove },
+      { label: i.isTemplate ? 'Remove from templates' : 'Save as template', icon: <LayoutTemplate size={14} />, onSelect: i.onToggleTemplate },
+      { label: 'Delete', icon: <Trash2 size={14} />, onSelect: i.onDelete, danger: true, separatorBefore: true },
+    ] : []),
+  ];
+}
+
 export function DocumentHeader({
-  title, breadcrumb, role, presence, status, onHistory, onShare, onCopyLink, onMove, onDelete,
+  title, breadcrumb, role, presence, status, isTemplate, onHistory, onShare, onCopyLink, onMove, onToggleTemplate, onDelete,
 }: {
   title: string;
   breadcrumb: BreadcrumbItem[];
   role: DocRole;
   presence: PresenceUser[];
   status: CollabStatus | null;
+  /** The document is marked as a template (`is_template`): the menu offers "Remove from templates". */
+  isTemplate: boolean;
   onHistory: () => void;
   onShare: () => void;
   onCopyLink: () => void;
   onMove: () => void;
+  onToggleTemplate: () => void;
   onDelete: () => void;
 }) {
   const moreRef = useRef<HTMLButtonElement>(null);
   const [menuOpen, setMenuOpen] = useState(false);
   const canEdit = canEditRole(role);
   const word = statusWord(status);
-  const items: AppMenuItem[] = [
-    { label: 'Copy link', icon: <Link2 size={14} />, onSelect: onCopyLink },
-    ...(canEdit ? [
-      { label: 'Move', icon: <MoveRight size={14} />, onSelect: onMove },
-      { label: 'Delete', icon: <Trash2 size={14} />, onSelect: onDelete, danger: true },
-    ] : []),
-  ];
+  const items = documentMenuItems({ canEdit, isTemplate, onCopyLink, onMove, onToggleTemplate, onDelete });
   const button = 'flex min-h-[36px] flex-shrink-0 items-center gap-1.5 rounded-lg px-2.5 text-[13px] md:min-h-[32px]';
   return (
     <header className="flex min-w-0 flex-shrink-0 items-center gap-2 px-4 py-2" style={{ borderBottom: '1px solid var(--outline-variant)' }}>
