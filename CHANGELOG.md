@@ -10,6 +10,10 @@ env vars. Patch versions (`0.X.Y`) are non-breaking fixes only.
 
 ## [Unreleased]
 
+### Security
+
+- Guests see only the projects connected to what they can already see: a project they lead, a project linked to one of their rooms, or the project of a task they can see. Every other project is hidden from them (name, prefix, description, counts) in REST project lists and reads, the recovery list, the dashboard, search, member profiles, personal MCP (`project_list`, `project_get`, `resolve_project`, `resolve_targets`, `project_progress`, `platform_context`), Defty's project tools and room context (held to every reader of a shared room), and member-scope exports; reading one by id answers 404 like a missing project, and a guest cannot change, archive, delete, restore or add tasks to one. Guests can no longer create projects (`403 FORBIDDEN`, "Guests can't create projects; ask a member"); the web app hides "Create project" for them. Owners, admins, members and agents are unchanged. No database migration.
+
 ## [0.3.0-preview.161] — 2026-12-01 (prerelease)
 
 Changes since `v0.3.0-preview.160`: #650, #646, #647, #648 and #651, integrated in #652.

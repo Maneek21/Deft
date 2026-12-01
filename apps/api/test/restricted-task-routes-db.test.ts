@@ -346,9 +346,10 @@ test('POST /api/projects: a guest cannot set a lead when creating a project; oth
   }
   const { rows } = await c.query(`SELECT count(*)::int AS n FROM projects WHERE org_id = $1 AND name LIKE 'rtr guest%'`, [org]);
   assert.equal(rows[0].n, 0, 'no project was created');
+  // Release 162: a guest cannot create a project at all (lib/project-visibility.ts).
   const plain = await call(guest, '/api/projects', { method: 'POST', body: { name: 'rtr guest plain', prefix: `G${run.slice(0, 3).toUpperCase()}C` } });
-  assert.equal(plain.status, 201, 'a guest may still create a project without a lead');
-  assert.equal(plain.body.lead_id, null);
+  assert.equal(plain.status, 403, 'a guest cannot create a project, even without a lead');
+  assert.equal(plain.body.code, 'FORBIDDEN');
   const byMember = await call(member, '/api/projects', { method: 'POST', body: { name: 'rtr member led', prefix: `M${run.slice(0, 3).toUpperCase()}D`, lead_id: owner } });
   assert.equal(byMember.status, 201, 'a member may set a lead');
   assert.equal(byMember.body.lead_id, owner);
@@ -443,8 +444,10 @@ test('MCP project_create: a guest cannot set a project lead', async () => {
   assert.match(refused.content[0].text, /guest cannot set a project lead/);
   const { rows } = await c.query(`SELECT count(*)::int AS n FROM projects WHERE org_id = $1 AND name = 'rtr mcp guest'`, [org]);
   assert.equal(rows[0].n, 0);
+  // Release 162: a guest cannot create a project at all (lib/project-visibility.ts).
   const plain = await humanProjectCreate({ name: 'rtr mcp guest plain', prefix: `H${run.slice(0, 3).toUpperCase()}B` }, guestCtx) as any;
-  assert.notEqual(plain.isError, true, 'a guest may still create a project without a lead');
+  assert.equal(plain.isError, true, 'a guest cannot create a project, even without a lead');
+  assert.match(plain.content[0].text, /Guests can't create projects/);
 });
 
 test('an @mention on a restricted task notifies only people it names', async () => {
