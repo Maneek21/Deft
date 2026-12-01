@@ -115,3 +115,89 @@ test('polish3 D6: with a long title the parent crumb keeps a readable width (who
     await browser.close();
   }
 });
+
+// DOCS-UI polish3 P15 (visual review 2, ui-P-agent-labels-1280-light.png): highlighted text sat flush against the bar.
+// Highlighted paragraphs and headings get 10 px of inline padding, the tint reaching out into the margin, so the text
+// doesn't move when a highlight comes or goes. Polish2's deferred minor: a heading inside a run lost its top margin. The
+// block's own spacing now sits inside the run's continuous tint, so the run stays gapless and the heading keeps its
+// spacing. A real TipTap editor with the document schema and AgentHighlights, styled by globals.css.
+const INSET_HARNESS = `
+import * as Y from 'yjs';
+import { Editor } from '@tiptap/core';
+import { documentSchemaExtensions } from '@deft/doc-schema/extensions';
+import { AgentHighlights, AGENT_HIGHLIGHT_MAP, AGENT_HIGHLIGHT_KEY } from './src/lib/editor/agent-highlights';
+const ydoc = new Y.Doc();
+ydoc.getMap(AGENT_HIGHLIGHT_MAP).set(AGENT_HIGHLIGHT_KEY, window.__highlights);
+const paragraph = (id, text) => ({ type: 'paragraph', attrs: { id }, content: [{ type: 'text', text }] });
+const heading = (id, text) => ({ type: 'heading', attrs: { id, level: 2 }, content: [{ type: 'text', text }] });
+const root = document.getElementById('root');
+root.style.padding = '0 32px';
+new Editor({
+  element: root,
+  content: { type: 'doc', content: [paragraph('p1', 'First block'), heading('h1', 'A heading in the run'), paragraph('p2', 'Second block'), paragraph('p3', 'Not highlighted')] },
+  editorProps: { attributes: { class: 'deft-editor deft-document-editor' } },
+  extensions: [...documentSchemaExtensions(), AgentHighlights.configure({ ydoc, nameFor: () => 'Scribe', now: () => Date.parse('2026-12-01T10:00:00Z') })],
+});`;
+
+type InsetBlock = { id: string | null; run: string | null; top: number; bottom: number; left: number; textLeft: number; textTop: number; textBottom: number };
+
+test('polish3 P15: highlighted text is inset from the bar without moving; a heading in a run keeps its spacing inside a gapless tint', async () => {
+  const css = await appStyles(['src/lib/editor']);
+  const js = await bundleOf(INSET_HARNESS);
+  const browser = await launch();
+  const until = new Date(Date.parse('2026-12-01T10:00:00Z') + 10 * 60_000).toISOString();
+  try {
+    for (const theme of ['dark', 'light'] as const) {
+      for (const width of [1280, 390]) {
+        const mount = async (highlights: unknown[]) => {
+          const context = await browser.newContext(width === 390
+            ? { viewport: { width: 390, height: 844 }, hasTouch: true, isMobile: true }
+            : { viewport: { width: 1280, height: 800 } });
+          const tab = await context.newPage();
+          const errors: string[] = [];
+          tab.on('pageerror', (e: Error) => errors.push(e.message));
+          await tab.setContent(appHtml({ theme, css }));
+          await tab.evaluate((h: unknown) => { (window as any).__highlights = h; }, highlights);
+          await tab.addScriptTag({ content: js });
+          await tab.locator('.ProseMirror p').first().waitFor();
+          if (highlights.length > 0) await tab.locator('[data-agent-highlight-label]').first().waitFor();
+          const blocks: InsetBlock[] = await tab.evaluate((): InsetBlock[] => Array.from(document.querySelectorAll<HTMLElement>('.ProseMirror > p, .ProseMirror > h2')).map((el): InsetBlock => {
+            const box = el.getBoundingClientRect();
+            const range = document.createRange();
+            range.selectNodeContents(el);
+            const text = range.getBoundingClientRect();
+            return { id: el.getAttribute('data-id'), run: el.getAttribute('data-agent-run'), top: box.top, bottom: box.bottom, left: box.left,
+              textLeft: text.left, textTop: text.top, textBottom: text.bottom };
+          }));
+          await context.close();
+          assert.deepEqual(errors, []);
+          return blocks;
+        };
+        const where = `${theme} ${width}`;
+        const plain = await mount([]);
+        const lit = await mount([{ blockIds: ['p1', 'h1', 'p2'], agentUserId: 'u-scribe', askerUserId: 'u-olive', until }]);
+        assert.deepEqual(lit.map((b) => b.run), ['start', 'middle', 'end', null], `${where}: one run of three blocks`);
+        const [p1, h, p2, p3] = lit;
+        // The inset: 8–12 px between the block's edge (the bar) and its text.
+        for (const block of [p1!, h!, p2!]) {
+          const inset = block.textLeft - block.left;
+          assert.ok(inset >= 8 && inset <= 12.5, `${where}: ${block.id}'s text is inset from the bar (${inset} px)`);
+        }
+        // The text doesn't move: it starts where the unhighlighted paragraph's does, and where it did without a highlight.
+        for (const block of [p1!, h!, p2!]) assert.ok(Math.abs(block.textLeft - p3!.textLeft) <= 0.5, `${where}: ${block.id} keeps its text's place`);
+        assert.ok(Math.abs(p1!.textLeft - plain[0]!.textLeft) <= 0.5, `${where}: the same place as without a highlight`);
+        // A gapless run.
+        assert.ok(Math.abs(h!.top - p1!.bottom) <= 0.5 && Math.abs(p2!.top - h!.bottom) <= 0.5, `${where}: no gap inside the run (${JSON.stringify(lit)})`);
+        // The heading keeps its spacing: the gaps between the texts are as without a highlight.
+        const gaps = (b: InsetBlock[]) => [b[1]!.textTop - b[0]!.textBottom, b[2]!.textTop - b[1]!.textBottom];
+        const [before, after] = [gaps(plain), gaps(lit)];
+        assert.ok(Math.abs(after[0]! - before[0]!) <= 1 && Math.abs(after[1]! - before[1]!) <= 1,
+          `${where}: the heading keeps its spacing (plain ${JSON.stringify(before)}, highlighted ${JSON.stringify(after)})`);
+        const overflow = width === 390 ? lit.every((b) => b.left >= 0) : true;
+        assert.ok(overflow, `${where}: the tint stays on screen`);
+      }
+    }
+  } finally {
+    await browser.close();
+  }
+});
