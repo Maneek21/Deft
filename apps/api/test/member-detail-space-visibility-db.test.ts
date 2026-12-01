@@ -73,7 +73,7 @@ after(async () => {
   if (!client) return;
   try {
     await client.query(`DELETE FROM wiki_pages WHERE org_id=$1`, [org]);
-    await client.query(`DELETE FROM space_members WHERE space_id = ANY($1::text[])`, [Object.values(rooms)]);
+    await client.query(`DELETE FROM space_members WHERE space_id IN (SELECT id FROM spaces WHERE org_id = ANY($1::text[]))`, [[org, otherOrg]]);
     await client.query(`DELETE FROM spaces WHERE org_id = ANY($1::text[])`, [[org, otherOrg]]);
     await client.query(`DELETE FROM org_members WHERE org_id = ANY($1::text[])`, [[org, otherOrg]]);
     await client.query(`DELETE FROM users WHERE id = ANY($1::text[])`, [allUsers]);
@@ -96,6 +96,74 @@ async function get(viewer: string, path: string) {
   const body = await response.json() as any;
   assert.equal(response.status, 200, `${path}: ${JSON.stringify(body)}`);
   return body;
+}
+
+for (const [role, viewer] of Object.entries(viewers)) {
+  test(`${role}: thirteen newer unreadable memberships cannot crowd out an older readable space`, { skip: !url }, async () => {
+    const db = client!;
+    const olderReadable = randomUUID();
+    const newerHidden = Array.from({ length: 13 }, () => randomUUID());
+    const fixtureRooms = [olderReadable, ...newerHidden];
+    const hiddenTypes = ['private', 'dm', 'group_dm', 'agent_conversation'];
+    try {
+      for (const [index, id] of fixtureRooms.entries()) {
+        await db.query(`INSERT INTO spaces (id, org_id, name, type, created_by) VALUES ($1, $2, $3, $4, $5)`,
+          [id, org, nameOf(id), index === 0 ? 'private' : hiddenTypes[(index - 1) % hiddenTypes.length], viewers.owner]);
+        for (const target of Object.values(targets)) {
+          await db.query(`INSERT INTO space_members (id, space_id, user_id, joined_at) VALUES ($1, $2, $3, $4)`,
+            [randomUUID(), id, target, index === 0 ? '2000-01-01T00:00:00Z' : '2100-01-01T00:00:00Z']);
+        }
+      }
+      await db.query(`INSERT INTO space_members (id, space_id, user_id) VALUES ($1, $2, $3)`,
+        [randomUUID(), olderReadable, viewer]);
+      const readable = [...shared, ...(role === 'guest' ? [] : [rooms.publicUnjoined]), olderReadable];
+      for (const target of Object.values(targets)) {
+        const detail = await get(viewer, `/api/members/${target}/detail`);
+        const actual = detail.spaces.map((space: { id: string }) => space.id);
+        assert.deepEqual(sorted(actual), sorted(readable), 'visibility must be applied before LIMIT 12');
+        assert.equal(actual.at(-1), olderReadable, 'oldest readable membership survives thirteen newer hidden ones');
+        for (const id of newerHidden) {
+          assert.equal(JSON.stringify(detail.spaces).includes(nameOf(id)), false, 'hidden names stay absent');
+        }
+        assert.equal(detail.member.stats.spaces, readable.length);
+        const directory = await get(viewer, '/api/members/directory');
+        assert.equal(directory.members.find((m: { id: string }) => m.id === target).stats.spaces, readable.length);
+      }
+    } finally {
+      await db.query(`DELETE FROM space_members WHERE space_id = ANY($1::text[])`, [fixtureRooms]);
+      await db.query(`DELETE FROM spaces WHERE id = ANY($1::text[]) AND org_id = $2`, [fixtureRooms, org]);
+    }
+  });
+
+  test(`${role}: revoked memberships immediately remove private room names and wiki counts`, { skip: !url }, async () => {
+    const db = client!;
+    const revoked = [rooms.privateShared, rooms.dmShared, rooms.groupDmShared, rooms.archivedJoined];
+    const original = await db.query(`DELETE FROM space_members WHERE user_id = $1 AND space_id = ANY($2::text[])
+      RETURNING id, space_id, joined_at`, [viewer, revoked]);
+    try {
+      assert.equal(original.rowCount, revoked.length);
+      const readable = role === 'guest' ? [rooms.publicJoined] : [rooms.publicJoined, rooms.publicUnjoined];
+      for (const target of Object.values(targets)) {
+        const detail = await get(viewer, `/api/members/${target}/detail`);
+        assert.deepEqual(sorted(detail.spaces.map((space: { id: string }) => space.id)), sorted(readable));
+        for (const id of revoked) {
+          assert.equal(JSON.stringify(detail.spaces).includes(nameOf(id)), false, 'revoked names stay absent');
+        }
+        assert.equal(detail.member.stats.spaces, readable.length);
+        assert.equal(detail.member.stats.wiki_pages, 1, 'only org wiki page remains readable after private membership revocation');
+        const directory = await get(viewer, '/api/members/directory');
+        const entry = directory.members.find((m: { id: string }) => m.id === target);
+        assert.ok(entry, 'remaining shared public membership keeps the person visible to a guest');
+        assert.equal(entry.stats.spaces, readable.length);
+        assert.equal(entry.stats.wiki_pages, 1);
+      }
+    } finally {
+      for (const row of original.rows) {
+        await db.query(`INSERT INTO space_members (id, space_id, user_id, joined_at) VALUES ($1, $2, $3, $4)`,
+          [row.id, row.space_id, viewer, row.joined_at]);
+      }
+    }
+  });
 }
 
 for (const [role, viewer] of Object.entries(viewers)) {
