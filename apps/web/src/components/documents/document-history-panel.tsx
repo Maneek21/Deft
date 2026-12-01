@@ -25,7 +25,7 @@
 // Who made a version shows only when the viewer may see that person (the
 // members list follows the people rule); otherwise nothing is said.
 
-import { useCallback, useEffect, useId, useRef, useState, useSyncExternalStore, type FormEvent, type KeyboardEvent } from 'react';
+import { useId, useRef, useState, useSyncExternalStore, type FormEvent, type KeyboardEvent } from 'react';
 import useSWR, { useSWRConfig } from 'swr';
 import useSWRInfinite from 'swr/infinite';
 import { History } from 'lucide-react';
@@ -118,18 +118,46 @@ function useComparison(scope: SessionScope, documentId: string, versionId: strin
   return { state: 'ready' as const, rows: compareVersions(saved, current ?? null), same: sameDocument(saved, current ?? null), retry, retrying };
 }
 
-/**
- * Polish2 P6: tells the panel whether the version is the same as the document now (or null while unknown), for as long
- * as the comparison is on screen.
- */
-function useReportSame(versionId: string, same: boolean | null, onSame?: (versionId: string, same: boolean | null) => void) {
-  useEffect(() => {
-    onSame?.(versionId, same);
-  }, [versionId, same, onSame]);
-  useEffect(() => () => onSame?.(versionId, null), [versionId, onSame]);
-}
-
 type Comparison = ReturnType<typeof useComparison>;
+
+/**
+ * A row's Restore (polish3 D7): the row checks its version against the document now as soon as the list shows it
+ * (the same reads and the same ordered, full-content equality as View and the confirm; SWR shares the version read
+ * with them). "Same as current" (disabled) when there is nothing to restore; Restore only once the check has found a
+ * difference. While it runs, a disabled "Checking…"; after a failure, a disabled Restore, the error and "Try again".
+ */
+function RowRestore({ scope, documentId, versionId, label, liveContent, busy, onRestore }: {
+  scope: SessionScope; documentId: string; versionId: string; label: string; liveContent: LiveContent | null; busy: boolean;
+  onRestore: () => void;
+}) {
+  const { state, same, retry, retrying } = useComparison(scope, documentId, versionId, liveContent);
+  const button = 'deft-btn deft-btn-sm deft-btn-ghost px-2 text-[12px]';
+  if (state === 'ready' && same) {
+    // Polish2 P6: nothing to restore.
+    return (
+      <button type="button" disabled aria-label={`Same as current: ${label}`} className={button} style={{ color: 'var(--on-surface-variant)' }}>
+        Same as current
+      </button>
+    );
+  }
+  const checking = state === 'loading';
+  return (
+    <>
+      <button type="button" disabled={busy || state !== 'ready'} aria-busy={checking || undefined} onClick={onRestore} aria-label={`Restore ${label}`}
+        className={button} style={{ color: state === 'ready' ? 'var(--primary)' : 'var(--on-surface-variant)' }}>
+        {checking ? 'Checking…' : 'Restore'}
+      </button>
+      {state === 'error' && (
+        <>
+          <button type="button" disabled={retrying} onClick={retry} aria-label={`Try again: ${label}`} className={button} style={{ color: 'var(--primary)' }}>
+            Try again
+          </button>
+          <p role="alert" className="w-full text-[12px]" style={{ color: 'var(--on-surface-variant)' }}>Could not open this version.</p>
+        </>
+      )}
+    </>
+  );
+}
 
 function VersionChanges({ comparison: { state, rows } }: { comparison: Comparison }) {
   if (state === 'error') {
@@ -162,14 +190,11 @@ export function nextTabIndex(key: string, index: number, count: number): number 
  * An open version: "Changes" (the default) and "Full text", as segmented tabs, full width. Fix round 1: the tabs
  * pattern by keyboard: one tab stop (the selected tab, roving tabIndex), arrows and Home/End select and focus.
  */
-function VersionView({ scope, documentId, versionId, liveContent, onSame }: {
+function VersionView({ scope, documentId, versionId, liveContent }: {
   scope: SessionScope; documentId: string; versionId: string; liveContent: LiveContent | null;
-  onSame?: (versionId: string, same: boolean | null) => void;
 }) {
   const [mode, setMode] = useState<ViewMode>('changes');
-  // The comparison runs while the version is open, on either tab, so the panel knows whether it is the same as now.
   const comparison = useComparison(scope, documentId, versionId, liveContent);
-  useReportSame(versionId, comparison.same, onSame);
   const ids = useId();
   const tabs = useRef<Array<HTMLButtonElement | null>>([]);
   const onKeyDown = (event: KeyboardEvent<HTMLButtonElement>, index: number) => {
@@ -273,14 +298,6 @@ export function DocumentHistoryPanel({ documentId, scope, names, liveContent = n
   const [busy, setBusy] = useState(false);
   const [note, setNote] = useState<{ tone: 'error' | 'done'; text: string } | null>(null);
   const [name, setName] = useState('');
-  // Polish2 P6: the open version's comparison says whether it is the same as the document now.
-  const [openSame, setOpenSame] = useState<{ id: string; same: boolean } | null>(null);
-  const onSame = useCallback((versionId: string, same: boolean | null) => {
-    setOpenSame((current) => {
-      if (same === null) return current?.id === versionId ? null : current;
-      return current?.id === versionId && current.same === same ? current : { id: versionId, same };
-    });
-  }, []);
   const base = `/api/documents/${encodeURIComponent(documentId)}/versions`;
 
   const restore = async (version: VersionSummary) => {
@@ -354,7 +371,6 @@ export function DocumentHistoryPanel({ documentId, scope, names, liveContent = n
           {versions.map((version) => {
             const label = versionDisplayLabel(version, names);
             const open = viewing === version.id;
-            const sameAsNow = open && openSame?.id === version.id && openSame.same;
             return (
               <li key={version.id} className="flex min-w-0 flex-col gap-1.5 rounded-lg px-2 py-2" style={{ background: open ? 'var(--surface-container)' : 'transparent' }}>
                 <div className="flex min-w-0 items-start gap-2">
@@ -371,24 +387,14 @@ export function DocumentHistoryPanel({ documentId, scope, names, liveContent = n
                     className="deft-btn deft-btn-sm deft-btn-ghost px-2 text-[12px]" style={{ color: 'var(--primary)' }}>
                     {open ? 'Hide' : 'View'}
                   </button>
-                  {sameAsNow ? (
-                    // Polish2 P6: nothing to restore; the open comparison says "No changes since this version."
-                    <button type="button" disabled aria-label={`Same as current: ${label}`}
-                      className="deft-btn deft-btn-sm deft-btn-ghost px-2 text-[12px]" style={{ color: 'var(--on-surface-variant)' }}>
-                      Same as current
-                    </button>
-                  ) : (
-                    <button type="button" disabled={busy} onClick={() => { setNote(null); setConfirming(version.id); }} aria-label={`Restore ${label}`}
-                      className="deft-btn deft-btn-sm deft-btn-ghost px-2 text-[12px]" style={{ color: 'var(--primary)' }}>
-                      Restore
-                    </button>
-                  )}
+                  <RowRestore scope={scope} documentId={documentId} versionId={version.id} label={label} liveContent={liveContent} busy={busy}
+                    onRestore={() => { setNote(null); setConfirming(version.id); }} />
                 </div>
-                {confirming === version.id && !sameAsNow && (
+                {confirming === version.id && (
                   <RestoreConfirm scope={scope} documentId={documentId} versionId={version.id} liveContent={liveContent} busy={busy}
                     onRestore={() => { void restore(version); }} onCancel={() => setConfirming(null)} />
                 )}
-                {open && <div className="min-w-0 pl-6"><VersionView key={version.id} scope={scope} documentId={documentId} versionId={version.id} liveContent={liveContent} onSame={onSame} /></div>}
+                {open && <div className="min-w-0 pl-6"><VersionView key={version.id} scope={scope} documentId={documentId} versionId={version.id} liveContent={liveContent} /></div>}
               </li>
             );
           })}
