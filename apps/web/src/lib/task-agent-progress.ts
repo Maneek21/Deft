@@ -20,6 +20,8 @@ export type TaskAgentProgress = {
   status: TaskAgentProgressStatus;
   total_steps: number;
   error?: string;
+  /** The task read withheld the milestone text from this reader (W2-FIX-006). */
+  details_hidden?: boolean;
 };
 
 export type TaskAgentProgressEvent = TaskAgentProgress & { task_id: string };

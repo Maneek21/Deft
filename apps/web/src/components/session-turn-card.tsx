@@ -16,6 +16,7 @@
  * future surfaces (e.g. a per-employee detail page).
  */
 import { useState } from 'react';
+import { HIDDEN_DETAILS_TEXT } from '@/lib/hidden-details';
 
 export type SessionTurn = {
   id: string;
@@ -32,6 +33,8 @@ export type SessionTurn = {
   result: 'success' | 'timeout' | 'error' | 'rejected_approval' | string;
   error: string | null;
   created_at: string;
+  /** The server withheld this turn's text from the viewer. */
+  content_hidden?: boolean;
 };
 
 type Tab = 'messages' | 'tools' | 'reply' | 'metrics';
@@ -201,6 +204,11 @@ export function SessionTurnCard({
           style={{ borderColor: 'var(--border)' }}
           data-testid={`turn-expanded-${turn.id}`}
         >
+          {turn.content_hidden && (
+            <p className="mb-2 text-[11px]" style={{ color: 'var(--muted)' }} data-testid={`turn-hidden-${turn.id}`}>
+              {HIDDEN_DETAILS_TEXT}
+            </p>
+          )}
           {/* Tabs */}
           <div className="flex gap-1 mb-2">
             {(['messages', 'tools', 'reply', 'metrics'] as Tab[]).map((t) => {

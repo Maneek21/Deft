@@ -48,6 +48,7 @@ import { createPlanRow } from './agent-plans.js';
 import { resolveAssigneeWithMatches } from './resolve-assignee.js';
 import { peopleViewer } from './people-visibility.js';
 import { visibleTaskCondition } from './task-visibility.js';
+import { visibleProjectSql } from './project-visibility.js';
 import { allowedNextStatuses } from './task-status-machine.js';
 import { getProjectResolvedConfig } from './project-resolved-config.js';
 import {
@@ -59,7 +60,7 @@ import {
   employeeModuleActor,
 } from './module-service.js';
 import { requireActiveOrgMembership } from './org-membership.js';
-import { sourceMessageRoomSql, visibleModuleActionSql } from './module-action-visibility.js';
+import { actionContentVisibleSql, redactActionContent, sourceMessageRoomSql, visibleModuleActionSql } from './module-action-visibility.js';
 import { actionPlanRoomsReadableSql } from './plan-room-access.js';
 import { visibleCaptureActionSql } from './agent-action-visibility.js';
 import {
@@ -262,18 +263,22 @@ async function executeToolCallFor(
     return conditions;
   };
 
+  // The one project-read gate: a guest asker sees only the projects
+  // connected to what they can see (project-visibility.ts), held to every
+  // reader in a shared conversation.
   const projectReadConditions = async (): Promise<any[]> => {
+    const asker = visibleProjectSql(_userId);
     if (audience) {
       const held = projectVisibleToAudienceSql(audience);
       const access = await employeeProjectAccess();
-      if (!access || (access.resolved && access.unrestricted)) return [held];
+      if (!access || (access.resolved && access.unrestricted)) return [asker, held];
       if (!access.resolved) return [sql`false`];
-      return [held, inArray(projects.id, access.projectIds)];
+      return [asker, held, inArray(projects.id, access.projectIds)];
     }
     const access = await employeeProjectAccess();
-    if (!access || (access.resolved && access.unrestricted)) return [];
+    if (!access || (access.resolved && access.unrestricted)) return [asker];
     if (!access.resolved) return [sql`false`];
-    return [inArray(projects.id, access.projectIds)];
+    return [asker, inArray(projects.id, access.projectIds)];
   };
 
   // Check daily action limit for agent employees
@@ -964,7 +969,7 @@ async function executeToolCallFor(
           .select({ id: projects.id })
           .from(projects)
           .where(
-            and(eq(projects.org_id, orgId), ilike(projects.name, `%${params.project_name}%`)),
+            and(eq(projects.org_id, orgId), visibleProjectSql(_userId), ilike(projects.name, `%${params.project_name}%`)),
           )
           .limit(1);
         if (proj) conditions.push(eq(tasks.project_id, proj.id));
@@ -2040,6 +2045,7 @@ async function executeToolCallFor(
           .where(and(
             eq(projects.org_id, orgId),
             eq(projects.is_deleted, false),
+            visibleProjectSql(_userId),
             ilike(projects.name, `%${projectName}%`),
           ))
           .limit(1);
@@ -2512,6 +2518,10 @@ async function executeToolCallFor(
       // lost one of its rooms, as its queues do (DFX3): another member who
       // shares the employee does not read them either.
       if (agentEmployeeId) conditions.push(actionPlanRoomsReadableSql());
+      // D-003: the content rule of the person the result reaches. A read as
+      // an employee on a person's behalf takes that person's role; the
+      // employee's own read (no person) keeps its row rule.
+      let contentRole: string | undefined = agentEmployeeId ? undefined : callerRole;
       if (agentEmployeeId && _userId) {
         const [person] = await db.select({ kind: users.kind, role: orgMembers.role, active: orgMembers.is_active })
           .from(users)
@@ -2519,6 +2529,7 @@ async function executeToolCallFor(
           .where(eq(users.id, _userId))
           .limit(1);
         if (person?.kind === 'human') {
+          contentRole = person.role ?? undefined;
           if (!person.active) conditions.push(sql`false`);
           else if (person.role !== 'owner' && person.role !== 'admin') conditions.push(sourceMessageRoomSql(_userId, 'history'));
         }
@@ -2538,11 +2549,14 @@ async function executeToolCallFor(
           created_at: agentActions.created_at,
           executed_at: agentActions.executed_at,
           error: agentActions.error,
+          // D-003: an owner/admin asking reads no content of actions from rooms or targets they cannot read.
+          content_visible: actionContentVisibleSql(contentRole, contentRole ? { userId: _userId, orgId } : undefined),
         })
         .from(agentActions)
         .where(and(...conditions))
         .orderBy(desc(agentActions.created_at))
-        .limit(maxResults);
+        .limit(maxResults)
+        .then((rows) => rows.map(redactActionContent));
 
       return {
         result: {

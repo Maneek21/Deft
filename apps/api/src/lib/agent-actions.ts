@@ -92,6 +92,7 @@ import {
 import { requireActiveOrgMembership } from './org-membership.js';
 import { generateReceipt } from './receipts.js';
 import { visibleTaskCondition } from './task-visibility.js';
+import { visibleProjectSql } from './project-visibility.js';
 import { visibleWikiPageCondition } from './wiki-visibility.js';
 import { resolveReadableRoom } from './retrieve-context.js';
 import {
@@ -1891,12 +1892,14 @@ export async function executeAction(
           ? db
             .select()
             .from(projects)
-            .where(and(eq(projects.org_id, orgId), eq(projects.id, params.resolved_project_id)))
+            .where(and(eq(projects.org_id, orgId), eq(projects.id, params.resolved_project_id),
+              // A guest requester cannot create a task in a project they cannot see (project-visibility.ts).
+              visibleProjectSql(userId)))
             .limit(1)
           : db
             .select()
             .from(projects)
-            .where(and(eq(projects.org_id, orgId), ilike(projects.name, `%${params.project_name}%`)))
+            .where(and(eq(projects.org_id, orgId), visibleProjectSql(userId), ilike(projects.name, `%${params.project_name}%`)))
             .limit(1);
         const [project] = await projectQuery;
         if (!project) return { success: false, result: null, error: 'Project not found' };

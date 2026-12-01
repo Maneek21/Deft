@@ -297,10 +297,12 @@ test('W2a3-R3-1: employee turn receipts and turn payloads follow the action and 
   const peerTurn = await turnsAs(ids.peer);
   assert.equal(has(peerTurn, turnId), true, 'members still see that the turn happened');
   for (const canary of ['CANARY-INPUT', 'CANARY-TOOL', 'CANARY-REPLY']) assert.equal(has(peerTurn, canary), false, canary);
-  for (const viewer of [ids.requester, ids.admin]) {
-    const body = await turnsAs(viewer);
-    for (const canary of ['CANARY-INPUT', 'CANARY-TOOL', 'CANARY-REPLY']) assert.equal(has(body, canary), true, `${roles[viewer]} ${canary}`);
-  }
+  const requesterTurn = await turnsAs(ids.requester);
+  for (const canary of ['CANARY-INPUT', 'CANARY-TOOL', 'CANARY-REPLY']) assert.equal(has(requesterTurn, canary), true, `requester ${canary}`);
+  // W2-FIX-005: an admin not in the private room sees that the turn happened, not its text.
+  const adminTurn = await turnsAs(ids.admin);
+  assert.equal(has(adminTurn, turnId), true);
+  for (const canary of ['CANARY-INPUT', 'CANARY-TOOL', 'CANARY-REPLY']) assert.equal(has(adminTurn, canary), false, `admin ${canary}`);
 });
 
 test('W2a3-R4-B: turn content follows the requester or source audience, never bare space membership', async (t) => {
@@ -345,10 +347,10 @@ test('W2a3-R4-B: turn content follows the requester or source audience, never ba
   for (const viewer of [ids.requester, ids.admin]) assert.equal(await sees(viewer, deftyEmployeeId, deftyTurn, 'CANARY-DEFTY-TURN'), true, `defty turn: ${viewer}`);
   for (const viewer of [ids.peer, ids.approver, ids.guestApprover]) assert.equal(await sees(viewer, deftyEmployeeId, deftyTurn, 'CANARY-DEFTY-TURN'), false, `defty turn: ${viewer}`);
 
-  // Defty turn with no resolvable requester: owners/admins only.
+  // Defty turn with no resolvable requester and no room: nobody reads its
+  // text (W2-FIX-005: fails closed for owners/admins too).
   const orphan = await turn(deftyEmployeeId, 'CANARY-ORPHAN-TURN', null, null);
-  assert.equal(await sees(ids.admin, deftyEmployeeId, orphan, 'CANARY-ORPHAN-TURN'), true);
-  for (const viewer of [ids.requester, ids.peer]) assert.equal(await sees(viewer, deftyEmployeeId, orphan, 'CANARY-ORPHAN-TURN'), false);
+  for (const viewer of [ids.admin, ids.requester, ids.peer]) assert.equal(await sees(viewer, deftyEmployeeId, orphan, 'CANARY-ORPHAN-TURN'), false);
 
   // BYOA turn: the employee source rule (current employee access and reader access to the source).
   const agentUser = randomUUID();
@@ -364,7 +366,7 @@ test('W2a3-R4-B: turn content follows the requester or source audience, never ba
   assert.equal(await sees(ids.approver, byoa, byoaTurn, 'CANARY-BYOA-TURN'), false, 'a non-reader of the source does not');
   await q('DELETE FROM space_members WHERE space_id=$1 AND user_id=$2', [room, agentUser]);
   assert.equal(await sees(ids.peer, byoa, byoaTurn, 'CANARY-BYOA-TURN'), false, 'revoked employee access closes the content');
-  assert.equal(await sees(ids.admin, byoa, byoaTurn, 'CANARY-BYOA-TURN'), true);
+  assert.equal(await sees(ids.admin, byoa, byoaTurn, 'CANARY-BYOA-TURN'), false, 'W2-FIX-005: an admin outside the room does not read it');
   const byoaOrphan = await turn(byoa, 'CANARY-BYOA-ORPHAN', null, null);
   assert.equal(await sees(ids.peer, byoa, byoaOrphan, 'CANARY-BYOA-ORPHAN'), false);
 });
