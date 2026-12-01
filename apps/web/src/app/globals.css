@@ -524,6 +524,72 @@ input:focus, textarea:focus {
 .deft-notes-editor { font-size: 0.9375rem; line-height: 1.75; min-height: 160px; }
 .deft-notes-editor p + p { margin-top: 8px; }
 
+/* ── Suggested edit shown in place (DOCS-UI U5, design 3.8; lib/editor/suggestion-preview.ts) ── */
+.deft-sg-old,
+.deft-sg-removed {
+  color: var(--diff-del-fg);
+  background: var(--diff-del-bg);
+  text-decoration: line-through;
+  text-decoration-color: var(--diff-del-fg);
+  box-shadow: -3px 0 0 var(--diff-del-fg);
+}
+.deft-sg-old--keep { text-decoration: none; }
+.deft-sg-conflict { box-shadow: -3px 0 0 var(--conflict-fg); }
+.deft-sg-new {
+  color: var(--diff-ins-fg);
+  background: var(--diff-ins-bg);
+  box-shadow: -3px 0 0 var(--diff-ins-fg);
+  padding: 3px 6px 3px 22px;
+  position: relative;
+  margin: 0 0 .75em;
+  white-space: pre-wrap;
+  pointer-events: none;
+  user-select: none;
+}
+.deft-sg-new::before { content: "+"; position: absolute; left: 7px; font-weight: 700; }
+.deft-sg-new--off { opacity: .45; box-shadow: none; outline: 1px dashed var(--diff-ins-fg); outline-offset: -1px; }
+.deft-sg-new--heading { font-size: 1.15em; font-weight: 600; }
+.deft-sg-marker {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  margin: .5em 0 .2em;
+  font-size: 11.5px;
+  font-weight: 600;
+  line-height: 19px;
+  color: var(--on-surface-variant);
+  pointer-events: none;
+  user-select: none;
+}
+.deft-sg-n {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 19px;
+  height: 19px;
+  border-radius: 6px;
+  background: var(--primary-container);
+  color: var(--on-primary-container);
+  font-size: 11px;
+}
+.deft-sg-marker--pulse .deft-sg-n { animation: deft-sg-pulse 1.2s ease-out; }
+@keyframes deft-sg-pulse {
+  0% { box-shadow: 0 0 0 0 color-mix(in srgb, var(--primary-container) 70%, transparent); }
+  100% { box-shadow: 0 0 0 8px color-mix(in srgb, var(--primary-container) 0%, transparent); }
+}
+
+/* Remote caret labels fade three seconds after the caret's last move (design 3.2); a move draws it again. */
+.deft-caret-label { animation: deft-caret-label-fade 3.4s forwards; }
+@keyframes deft-caret-label-fade {
+  0%, 85% { opacity: 1; }
+  100% { opacity: 0; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .deft-sg-marker--pulse .deft-sg-n { animation: none; }
+  .deft-caret-label { animation: none; }
+}
+
 
 /* ── Message Content (sent messages) ─────────────────────────── */
 .message-content { font-family: var(--font-sans); font-size: 0.875rem; line-height: 1.5; }

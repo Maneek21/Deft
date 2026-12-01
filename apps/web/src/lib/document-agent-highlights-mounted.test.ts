@@ -4,6 +4,7 @@ import { createRequire } from 'node:module';
 import { fileURLToPath } from 'node:url';
 import path from 'node:path';
 import * as Y from 'yjs';
+import { appHtml, appStyles } from '../../test/mounted/app-styles';
 
 // Agent-edit highlights in the real, mounted document editor (plan Task M9,
 // fix round 1: I4, T7 and I2). The real /d/[documentId] page runs inside the
@@ -24,6 +25,8 @@ import * as Y from 'yjs';
 // - I4: through all of it the blocks keep their ids, content and order, the
 //   server's copy of the document and its highlight list are unchanged, and
 //   the editor sends no update with any content.
+// - DOCS-UI U5 (design 3.7): with the app's styles, the label is 12 px on its
+//   --agent-edit-label-bg, in the dark theme and the light one.
 const web = fileURLToPath(new URL('../..', import.meta.url));
 const require = createRequire(path.join(web, 'package.json'));
 const { chromium } = require('playwright');
@@ -183,6 +186,7 @@ const DOCUMENT = {
 };
 
 test('mounted: the live editor draws the agent-edit highlight, names Defty for a guest, redraws on new names, fades, and never rewrites the blocks it receives', async () => {
+  const css = await appStyles(['src/components/documents', 'src/lib/editor', 'src/app/(app)/d']);
   const browser = await chromium.launch({ headless: true, ...(process.env.DEFT_TEST_BROWSER_EXECUTABLE ? { executablePath: process.env.DEFT_TEST_BROWSER_EXECUTABLE } : {}) });
   try {
     // M4's highlight lasts 30 minutes from the edit; the page's clock starts at CLOCK_START.
@@ -206,7 +210,7 @@ test('mounted: the live editor draws the agent-edit highlight, names Defty for a
       const method = request.method();
       const send = (status: number, body: unknown) => route.fulfill({ status, contentType: 'application/json', body: JSON.stringify(body) });
       if (url.origin !== ORIGIN) return route.abort();
-      if (url.pathname === '/d/doc1') return route.fulfill({ contentType: 'text/html', body: '<!doctype html><html><head><meta name="viewport" content="width=device-width, initial-scale=1"></head><body style="margin:0"><div id="root"></div></body></html>' });
+      if (url.pathname === '/d/doc1') return route.fulfill({ contentType: 'text/html', body: appHtml({ theme: 'dark', css }) });
       if (url.pathname === '/api/auth/me') {
         return send(200, { user: { id: 'viewer', name: 'Viewer', email: 'viewer@example.test', timezone: 'UTC', role: 'guest' },
           org: { id: 'org', name: 'Org', slug: 'org', defty_user_id: 'u-defty' } });
@@ -236,6 +240,18 @@ test('mounted: the live editor draws the agent-edit highlight, names Defty for a
     assert.deepEqual(await tab.locator('[data-agent-highlight]').evaluateAll((els: Element[]) => els.map((el) => el.getAttribute('data-id'))), ['b2'],
       'the highlighted block');
     assert.doesNotMatch(await tab.content(), /u-defty|u-sam/, 'no person\'s id reaches the page as text');
+    // U5: the label is 12 px on its own tinted background, in both themes.
+    for (const theme of ['dark', 'light']) {
+      await tab.evaluate((name: string) => { document.documentElement.className = name; }, theme);
+      const look = await label.evaluate((el: Element) => {
+        const style = getComputedStyle(el);
+        return { fontSize: style.fontSize, background: style.backgroundColor, icon: el.querySelector('svg') !== null };
+      });
+      assert.equal(look.fontSize, '12px', `${theme}: the label's size`);
+      assert.notEqual(look.background, 'rgba(0, 0, 0, 0)', `${theme}: the label's background`);
+      assert.ok(look.icon, `${theme}: the pen icon`);
+    }
+    await tab.evaluate(() => { document.documentElement.className = 'dark'; });
 
     // A change from the server lands in the open editor.
     texts.get('b3')!.insert(texts.get('b3')!.length, ' Twice.');

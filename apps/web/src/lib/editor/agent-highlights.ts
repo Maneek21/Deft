@@ -13,7 +13,10 @@
 // expires, and when the names change (refreshAgentHighlights).
 //
 // Drawing is decorations only. The plugin reads the Y map and never writes
-// it, and never changes a block, its id or its content.
+// it, and never changes a block, its id or its content. The tint, bar and
+// label use the --agent-edit-* tokens (globals.css; DOCS-UI U5, design 3.7);
+// `onChange` tells the page when the list changes, so its "Edited" line is
+// read again.
 
 import { Extension, type Editor } from '@tiptap/core';
 import type { Node as ProseMirrorNode } from '@tiptap/pm/model';
@@ -92,17 +95,37 @@ export function highlightPlan(doc: ProseMirrorNode, highlights: readonly AgentHi
   return plan;
 }
 
-const BLOCK_STYLE = 'background-color: color-mix(in srgb, var(--primary, #6A59E0) 10%, transparent); '
-  + 'box-shadow: -3px 0 0 color-mix(in srgb, var(--primary, #6A59E0) 55%, transparent); border-radius: 2px; transition: background-color 0.6s ease;';
+const BLOCK_STYLE = 'background-color: var(--agent-edit-bg); box-shadow: -3px 0 0 var(--agent-edit-bar); border-radius: 2px; transition: background-color 0.6s ease;';
+
+const SVG_NS = 'http://www.w3.org/2000/svg';
+
+/** A 12 px pen, drawn in the label's colour. */
+function penIcon(): SVGSVGElement {
+  const svg = document.createElementNS(SVG_NS, 'svg');
+  const attributes: Array<[string, string]> = [
+    ['width', '12'], ['height', '12'], ['viewBox', '0 0 24 24'], ['fill', 'none'], ['stroke', 'currentColor'], ['stroke-width', '2'],
+    ['stroke-linecap', 'round'], ['stroke-linejoin', 'round'], ['aria-hidden', 'true'], ['focusable', 'false'],
+  ];
+  for (const [name, value] of attributes) svg.setAttribute(name, value);
+  for (const d of ['M12 20h9', 'M16.5 3.5a2.12 2.12 0 0 1 3 3L7 19l-4 1 1-4Z']) {
+    const path = document.createElementNS(SVG_NS, 'path');
+    path.setAttribute('d', d);
+    svg.append(path);
+  }
+  return svg;
+}
 
 function labelElement(text: string): HTMLElement {
   const label = document.createElement('span');
   label.setAttribute('data-agent-highlight-label', '');
   label.setAttribute('contenteditable', 'false');
-  label.style.cssText = 'display:block;width:fit-content;max-width:100%;margin:0.5em 0 0.15em;padding:0 6px;border-radius:4px;'
-    + 'font-size:11px;font-weight:600;line-height:1.6;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;user-select:none;pointer-events:none;'
-    + 'color:var(--primary, #6A59E0);background:color-mix(in srgb, var(--primary, #6A59E0) 12%, transparent);';
-  label.textContent = text;
+  label.style.cssText = 'display:inline-flex;align-items:center;gap:5px;width:fit-content;max-width:100%;margin:0.5em 0 0.15em;'
+    + 'padding:1px 6px;border-radius:6px;font-size:12px;font-weight:600;line-height:1.6;white-space:nowrap;overflow:hidden;'
+    + 'user-select:none;pointer-events:none;color:var(--agent-edit-label-fg);background:var(--agent-edit-label-bg);';
+  const name = document.createElement('span');
+  name.style.cssText = 'min-width:0;overflow:hidden;text-overflow:ellipsis;';
+  name.textContent = text;
+  label.append(penIcon(), name);
   return label;
 }
 
@@ -135,6 +158,8 @@ export type AgentHighlightsOptions = {
   nameFor: HighlightNameFor;
   /** The clock (a test seam). */
   now: () => number;
+  /** Called after the live document's highlight list changes (an agent edited it), so the page reads the document again. */
+  onChange?: () => void;
 };
 
 export const AgentHighlights = Extension.create<AgentHighlightsOptions>({
@@ -145,7 +170,7 @@ export const AgentHighlights = Extension.create<AgentHighlightsOptions>({
   },
 
   addProseMirrorPlugins() {
-    const { ydoc, nameFor, now } = this.options;
+    const { ydoc, nameFor, now, onChange } = this.options;
     const read = (doc: ProseMirrorNode) => (ydoc
       ? decorationsFor(doc, activeHighlights(ydoc.getMap(AGENT_HIGHLIGHT_MAP).get(AGENT_HIGHLIGHT_KEY), now()), nameFor)
       : DecorationSet.empty);
@@ -164,6 +189,8 @@ export const AgentHighlights = Extension.create<AgentHighlightsOptions>({
         let expiry: ReturnType<typeof setTimeout> | undefined;
         let pending: ReturnType<typeof setTimeout> | undefined;
         let destroyed = false;
+        /** The highlight list changed since the last redraw: the page is told once it is drawn. */
+        let changed = false;
         function schedule() {
           clearTimeout(expiry);
           const next = nextHighlightExpiry(activeHighlights(meta.get(AGENT_HIGHLIGHT_KEY), now()));
@@ -176,9 +203,17 @@ export const AgentHighlights = Extension.create<AgentHighlightsOptions>({
             if (destroyed || view.isDestroyed) return;
             view.dispatch(view.state.tr.setMeta(agentHighlightsKey, 'refresh'));
             schedule();
+            if (changed) {
+              changed = false;
+              onChange?.();
+            }
           }, 0);
         }
-        const observer = (event: Y.YMapEvent<unknown>) => { if (event.keysChanged.has(AGENT_HIGHLIGHT_KEY)) redraw(); };
+        const observer = (event: Y.YMapEvent<unknown>) => {
+          if (!event.keysChanged.has(AGENT_HIGHLIGHT_KEY)) return;
+          changed = true;
+          redraw();
+        };
         meta.observe(observer);
         schedule();
         return {

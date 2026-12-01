@@ -1,0 +1,243 @@
+// An agent's suggested edit shown in place in the live document editor
+// (DOCS-UI U5; design 3.8). While the asker reviews a suggestion, each change
+// is drawn where it would land:
+// - a changed block keeps its text, struck through (or not, while unticked),
+//   with the proposed text in a widget right after it;
+// - a removed block is struck through, with a "Removed" marker;
+// - a new block (or a changed one someone has since deleted) is drawn as a
+//   widget exactly where accepting the ticked changes would put it, through
+//   proposalOrder (@deft/doc-schema/proposal-order, the id-level twin of the
+//   server's applyProposalToJson). An unticked one is drawn, dimmed, where it
+//   would go if ticked.
+// Each change has a numbered marker before it, in the review's block order.
+//
+// It is decorations only (plan review P2): the plugin never writes the
+// document, so it never produces a Yjs update with content, and the
+// transaction that sets the preview is kept out of the undo history.
+// Widgets are contenteditable=false, ignore pointer events and selection, and
+// nothing is drawn while no review is open.
+
+import { Extension, type Editor } from '@tiptap/core';
+import type { Node as ProseMirrorNode } from '@tiptap/pm/model';
+import { Plugin, PluginKey } from '@tiptap/pm/state';
+import { Decoration, DecorationSet } from '@tiptap/pm/view';
+import { proposalOrder, type ProposalChange } from '@deft/doc-schema/proposal-order';
+import { blockText, type ReviewNode } from '@/lib/suggestion-review';
+import { CHANGED_SINCE, CHANGE_NEW, CHANGE_REMOVED } from '@/lib/document-copy';
+
+/** The marker of a new block that accepting would put at the end (its proposed neighbour isn't going in, or has gone). */
+export const NEW_PLACED_AT_END = `${CHANGE_NEW} · placed at the end`;
+
+/** What a screen reader hears for each marker. */
+export const suggestedChangeOf = (n: number, m: number) => `Suggested change ${n} of ${m}`;
+
+export type SuggestionPreviewModel = {
+  /** In review order (the server's changed_block_ids order, as applyProposalToJson iterates). */
+  blocks: Array<{ block_id: string; before: ReviewNode | null; after: ReviewNode | null; conflict: boolean; previous_block_id?: string | null }>;
+  selected: ReadonlySet<string>;
+  /** The change the panel last activated (its number, 1..m): its marker pulses. */
+  activeIndex?: number | null;
+};
+
+/**
+ * What the preview draws. `index` is the change's number, 1..m in the review's order. Widgets are listed in the order
+ * they are drawn: by position, then, at one position, the proposals that follow the block ending there (a changed
+ * block's own proposal first, then new blocks in proposed order), then the marker of the block starting there.
+ */
+export type SuggestionPreviewPlan = {
+  nodes: Array<{ from: number; to: number; index: number; kind: 'old' | 'removed'; selected: boolean; conflict: boolean }>;
+  widgets: Array<{ pos: number; side: -1 | 1; index: number; kind: 'marker' | 'new'; label: string | null;
+    text: string; nodeType: string | null; selected: boolean; conflict: boolean }>;
+};
+
+type Widget = SuggestionPreviewPlan['widgets'][number];
+
+/** What to draw for `model` over `doc`: top-level blocks found by their `id` attribute, as highlightPlan does. */
+export function suggestionPreviewPlan(doc: ProseMirrorNode, model: SuggestionPreviewModel | null): SuggestionPreviewPlan {
+  const plan: SuggestionPreviewPlan = { nodes: [], widgets: [] };
+  if (!model || model.blocks.length === 0) return plan;
+
+  const positions = new Map<string, { from: number; to: number }>();
+  const currentIds: string[] = [];
+  doc.forEach((node, offset) => {
+    const id = node.attrs?.id;
+    if (typeof id === 'string' && id && !positions.has(id)) {
+      positions.set(id, { from: offset, to: offset + node.nodeSize });
+      currentIds.push(id);
+    }
+  });
+
+  const changes: ProposalChange[] = model.blocks.map((block) => ({
+    block_id: block.block_id, removed: block.after === null, previous_block_id: block.previous_block_id ?? null,
+  }));
+  const selectedInOrder = model.blocks.map((block) => block.block_id).filter((id) => model.selected.has(id));
+
+  // Each widget's place among those at its position: [tier, offset after its anchor, change number, marker first].
+  const ranked: Array<{ widget: Widget; rank: [number, number, number, number] }> = [];
+  const push = (widget: Widget, tier: number, offset: number) => {
+    ranked.push({ widget, rank: [tier, offset, widget.index, widget.kind === 'marker' ? 0 : 1] });
+  };
+
+  model.blocks.forEach((block, i) => {
+    const index = i + 1;
+    const selected = model.selected.has(block.block_id);
+    const conflict = block.conflict === true;
+    const at = positions.get(block.block_id);
+    const proposal = (pos: number, side: -1 | 1): Widget => ({
+      pos, side, index, kind: 'new', label: null, text: blockText(block.after), nodeType: block.after?.type ?? null, selected, conflict,
+    });
+    const marker = (pos: number, label: string | null): Widget => ({
+      pos, side: -1, index, kind: 'marker', label, text: '', nodeType: null, selected, conflict,
+    });
+
+    if (block.after === null) {
+      // Removed: struck through in place; one already gone from the document is listed only in the panel.
+      if (!at) return;
+      plan.nodes.push({ ...at, index, kind: 'removed', selected, conflict });
+      push(marker(at.from, CHANGE_REMOVED), 2, 0);
+      return;
+    }
+    if (at) {
+      // Changed: the old text in place, the proposal right after it.
+      plan.nodes.push({ ...at, index, kind: 'old', selected, conflict });
+      push(marker(at.from, conflict ? CHANGED_SINCE : null), 2, 0);
+      push(proposal(at.to, 1), 1, 0);
+      return;
+    }
+    // New, or changed but since deleted: where accepting the ticked changes (and this one) would put it.
+    const order = proposalOrder(currentIds, changes, selected ? selectedInOrder
+      : model.blocks.map((b) => b.block_id).filter((id) => id === block.block_id || model.selected.has(id)));
+    const k = order.indexOf(block.block_id);
+    let anchor = -1;
+    for (let j = k - 1; j >= 0; j -= 1) {
+      if (positions.has(order[j]!)) { anchor = j; break; }
+    }
+    const pos = anchor >= 0 ? positions.get(order[anchor]!)!.to : 0;
+    const previous = block.previous_block_id ?? null;
+    const atEnd = previous !== null && (k <= 0 || order[k - 1] !== previous);
+    push(marker(pos, atEnd ? NEW_PLACED_AT_END : CHANGE_NEW), 1, k - anchor);
+    push(proposal(pos, 1), 1, k - anchor);
+  });
+
+  ranked.sort((a, b) => a.widget.pos - b.widget.pos
+    || a.rank[0] - b.rank[0] || a.rank[1] - b.rank[1] || a.rank[2] - b.rank[2] || a.rank[3] - b.rank[3]);
+  plan.widgets = ranked.map((entry) => entry.widget);
+  plan.nodes.sort((a, b) => a.from - b.from);
+  return plan;
+}
+
+const LIST_TYPES = new Set(['bulletList', 'orderedList', 'taskList']);
+
+function markerElement(w: Widget, total: number, pulse: boolean): HTMLElement {
+  const marker = document.createElement('span');
+  marker.className = pulse ? 'deft-sg-marker deft-sg-marker--pulse' : 'deft-sg-marker';
+  marker.setAttribute('data-suggestion-index', String(w.index));
+  marker.setAttribute('contenteditable', 'false');
+  marker.style.cssText = 'pointer-events:none;user-select:none;';
+  const n = document.createElement('span');
+  n.className = 'deft-sg-n';
+  n.setAttribute('aria-hidden', 'true');
+  n.textContent = String(w.index);
+  marker.append(n);
+  if (w.label) marker.append(document.createTextNode(w.label));
+  const sr = document.createElement('span');
+  sr.className = 'sr-only';
+  sr.textContent = suggestedChangeOf(w.index, total);
+  marker.append(sr);
+  return marker;
+}
+
+function proposalElement(w: Widget): HTMLElement {
+  const proposal = document.createElement('div');
+  proposal.className = ['deft-sg-new', w.selected ? '' : 'deft-sg-new--off', w.nodeType === 'heading' ? 'deft-sg-new--heading' : '']
+    .filter(Boolean).join(' ');
+  proposal.setAttribute('data-suggestion-index', String(w.index));
+  proposal.setAttribute('contenteditable', 'false');
+  proposal.style.cssText = 'pointer-events:none;user-select:none;';
+  proposal.textContent = w.nodeType && LIST_TYPES.has(w.nodeType)
+    ? w.text.split('\n').map((line) => `• ${line}`).join('\n')
+    : w.text;
+  return proposal;
+}
+
+function decorationsFor(doc: ProseMirrorNode, model: SuggestionPreviewModel | null): DecorationSet {
+  const plan = suggestionPreviewPlan(doc, model);
+  if (!model || (plan.nodes.length === 0 && plan.widgets.length === 0)) return DecorationSet.empty;
+  const total = model.blocks.length;
+  const active = model.activeIndex ?? null;
+  // The plan's order is the drawing order. Widgets at one position are drawn in order of their `side`, so each gets
+  // its own, increasing, side there (all before the position: they are rebuilt on every change, never mapped).
+  const seenAt = new Map<number, number>();
+  const widgets = plan.widgets.map((w) => {
+    const rank = seenAt.get(w.pos) ?? 0;
+    seenAt.set(w.pos, rank + 1);
+    const pulse = w.kind === 'marker' && active === w.index;
+    const key = ['sg', w.kind, w.index, total, w.selected ? 1 : 0, w.conflict ? 1 : 0, pulse ? 1 : 0, w.label ?? '', w.nodeType ?? '', w.text]
+      .join('\u0000');
+    return Decoration.widget(w.pos, () => (w.kind === 'marker' ? markerElement(w, total, pulse) : proposalElement(w)), {
+      side: -1000 + rank, ignoreSelection: true, key,
+    });
+  });
+  const nodes = plan.nodes.map((node) => Decoration.node(node.from, node.to, {
+    class: [node.kind === 'old' ? 'deft-sg-old' : 'deft-sg-removed', node.selected ? '' : 'deft-sg-old--keep', node.conflict ? 'deft-sg-conflict' : '']
+      .filter(Boolean).join(' '),
+    'data-suggestion-index': String(node.index),
+  }));
+  return DecorationSet.create(doc, [...nodes, ...widgets]);
+}
+
+type PreviewState = { model: SuggestionPreviewModel | null; decorations: DecorationSet };
+
+export const suggestionPreviewKey = new PluginKey<PreviewState>('suggestionPreview');
+
+/**
+ * Shows `model` in the editor, or nothing for null. One transaction with only a meta: no step, so no document change
+ * and no Yjs update, and kept out of the undo history.
+ */
+export function setSuggestionPreview(editor: Editor | null, model: SuggestionPreviewModel | null): void {
+  // A destroyed editor has no schema left.
+  if (!editor || !editor.schema) return;
+  try {
+    // Kept for the plugin's first state: TipTap adds the plugins only when the editor mounts.
+    const storage = (editor.storage as unknown as Record<string, PreviewStorage | undefined>).suggestionPreview;
+    const current = suggestionPreviewKey.getState(editor.state);
+    // Already showing exactly this (no review stays no review): no transaction at all.
+    if (current ? current.model === model : storage?.model === model) return;
+    if (storage) storage.model = model;
+    // Not mounted yet: the plugin starts from the stored model when it is.
+    if (!current) return;
+    const tr = editor.state.tr.setMeta(suggestionPreviewKey, { model }).setMeta('addToHistory', false);
+    editor.view.dispatch(tr);
+  } catch {
+    // Destroyed meanwhile: there is nothing left to draw on.
+  }
+}
+
+type PreviewStorage = { model: SuggestionPreviewModel | null };
+
+export const SuggestionPreview = Extension.create<Record<string, never>, PreviewStorage>({
+  name: 'suggestionPreview',
+
+  addStorage() {
+    return { model: null };
+  },
+
+  addProseMirrorPlugins() {
+    const storage = this.storage;
+    return [new Plugin<PreviewState>({
+      key: suggestionPreviewKey,
+      state: {
+        init: (_config, state) => ({ model: storage.model, decorations: decorationsFor(state.doc, storage.model) }),
+        apply: (tr, previous, _old, state) => {
+          const meta = tr.getMeta(suggestionPreviewKey) as { model: SuggestionPreviewModel | null } | undefined;
+          if (meta) return { model: meta.model, decorations: decorationsFor(state.doc, meta.model) };
+          if (tr.docChanged && previous.model) return { model: previous.model, decorations: decorationsFor(state.doc, previous.model) };
+          return previous;
+        },
+      },
+      props: {
+        decorations: (state) => suggestionPreviewKey.getState(state)?.decorations,
+      },
+    })];
+  },
+});

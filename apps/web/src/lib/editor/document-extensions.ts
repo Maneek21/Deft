@@ -28,6 +28,7 @@ import { documentSchemaExtensions } from '@deft/doc-schema/extensions';
 import { SlashMenu } from './slash-menu-extension';
 import { DocumentImageWithView } from './blocks/document-image';
 import { AgentHighlights } from './agent-highlights';
+import { SuggestionPreview } from './suggestion-preview';
 
 /** What this person publishes in awareness. */
 export type DocumentUser = { id: string; color: string };
@@ -133,7 +134,10 @@ function documentViewExtensions(mode: 'live' | 'read-only'): Extensions {
   });
 }
 
-/** A caret drawn with inline styles (Tailwind only, no stylesheet); the name is looked up by id and set as text. */
+/**
+ * A caret drawn with inline styles in the person's colour; its label has the class `deft-caret-label` (the fade in
+ * globals.css). The name is looked up by id and set as text.
+ */
 function caretRenderer(nameFor: NameFor) {
   return (user: Record<string, unknown>): HTMLElement => {
     const color = typeof user.color === 'string' ? user.color : 'transparent';
@@ -141,6 +145,8 @@ function caretRenderer(nameFor: NameFor) {
     caret.setAttribute('data-document-caret', '');
     caret.style.cssText = `position:relative;margin:0 -1px;border-left:2px solid ${color};word-break:normal;pointer-events:none;`;
     const label = document.createElement('span');
+    // Fades three seconds after the caret's last move (globals.css); a move draws the caret again, so it shows again.
+    label.className = 'deft-caret-label';
     label.style.cssText = `position:absolute;top:-1.35em;left:-1px;padding:0 4px;border-radius:3px 3px 3px 0;background:${color};color:#fff;font-size:11px;font-weight:600;line-height:1.35;white-space:nowrap;user-select:none;`;
     label.textContent = nameFor(user.id);
     caret.append(label);
@@ -163,13 +169,17 @@ export function refreshCarets(editor: Editor | null): void {
  * content (Collaboration, the fragment the API stores), other people's carets
  * from the provider's awareness (CollaborationCaret, publishing `user` as id
  * and colour only), a placeholder, the slash menu for the 'document' surface,
- * image upload, and agent-edit highlights (agent-highlights.ts, M9: read from
- * the document's `deft_meta`, named through `nameFor`, decorations only).
+ * image upload, agent-edit highlights (agent-highlights.ts, M9: read from
+ * the document's `deft_meta`, named through `nameFor`, decorations only), and
+ * the suggestion preview (suggestion-preview.ts, DOCS-UI U5: decorations only,
+ * set with setSuggestionPreview).
  */
 export function createDocumentExtensions(i: {
   ydoc: Y.Doc; provider: HocuspocusProvider; user: DocumentUser; nameFor: NameFor; upload: ImageUpload | null;
   /** The highlights' clock (a test seam); Date.now by default. */
   now?: () => number;
+  /** Called after an agent's edit changes the highlight list (AgentHighlights' onChange). */
+  onAgentEdit?: () => void;
 }): Extensions {
   return [
     ...documentViewExtensions('live'),
@@ -179,7 +189,8 @@ export function createDocumentExtensions(i: {
     CollaborationCaret.configure({ provider: i.provider, user: { id: i.user.id, color: i.user.color }, render: caretRenderer(i.nameFor) }),
     SlashMenu.configure({ surface: 'document' }),
     DocumentImageUpload.configure({ upload: i.upload }),
-    AgentHighlights.configure({ ydoc: i.ydoc, nameFor: i.nameFor, now: i.now ?? (() => Date.now()) }),
+    AgentHighlights.configure({ ydoc: i.ydoc, nameFor: i.nameFor, now: i.now ?? (() => Date.now()), onChange: i.onAgentEdit }),
+    SuggestionPreview,
   ];
 }
 

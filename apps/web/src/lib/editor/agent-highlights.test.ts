@@ -1,5 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
+import { createRequire } from 'node:module';
+import { fileURLToPath } from 'node:url';
 import * as Y from 'yjs';
 import { Editor } from '@tiptap/core';
 import { EditorState } from '@tiptap/pm/state';
@@ -111,6 +113,82 @@ test('carry-forward 1: the live editor draws the highlight and doesn\'t rewrite 
     assert.deepEqual(Y.encodeStateAsUpdate(ydoc), before);
     assert.deepEqual(yDocToJson(ydoc), received);
   } finally {
+    editor.destroy();
+  }
+});
+
+// DOCS-UI U5 (design 3.7): a stronger tint and bar from the --agent-edit-* tokens, a 12 px label with a pen icon, and
+// `onChange` (createDocumentExtensions' onAgentEdit) when an agent's edit changes the highlight list, so the page reads
+// its "Edited" line again.
+
+/** A DOM for drawing widgets: happy-dom, which @deft/doc-schema already depends on (no new package here). */
+function withDom<T>(run: () => T): T {
+  const docSchema = createRequire(fileURLToPath(new URL('../../../../../packages/doc-schema/package.json', import.meta.url)));
+  const { Window } = docSchema('happy-dom') as { Window: new () => { document: Document; close(): void } };
+  const window = new Window();
+  const previous = (globalThis as { document?: Document }).document;
+  (globalThis as { document?: Document }).document = window.document;
+  try {
+    return run();
+  } finally {
+    (globalThis as { document?: Document }).document = previous;
+    window.close();
+  }
+}
+
+type Drawn = { type: { attrs?: Record<string, string>; toDOM?: (...args: unknown[]) => HTMLElement } };
+
+test('U5: the highlight uses the agent-edit tokens; its label is 12 px with a pen icon', () => {
+  const ydoc = jsonToYDoc(CONTENT);
+  ydoc.getMap(AGENT_HIGHLIGHT_MAP).set(AGENT_HIGHLIGHT_KEY, [{ blockIds: ['blk-b'], agentUserId: 'u-defty', askerUserId: 'u-sam', until: LATER }]);
+  const { editor, state } = liveState(ydoc, yDocToJson(ydoc), () => NOW);
+  try {
+    const drawn = agentHighlightsKey.getState(state)!.find().map((d) => d as unknown as Drawn);
+    const block = drawn.find((d) => d.type.attrs?.['data-agent-highlight']);
+    assert.match(block!.type.attrs!.style!, /background-color: var\(--agent-edit-bg\)/);
+    assert.match(block!.type.attrs!.style!, /box-shadow: -3px 0 0 var\(--agent-edit-bar\)/);
+    const widget = drawn.find((d) => typeof d.type.toDOM === 'function');
+    withDom(() => {
+      const label = widget!.type.toDOM!();
+      assert.equal(label.style.fontSize, '12px');
+      assert.ok(label.querySelector('svg'), 'the pen icon');
+      assert.equal(label.querySelector('svg')!.getAttribute('stroke'), 'currentColor');
+      assert.equal(label.textContent, 'Defty · for Sam');
+    });
+  } finally {
+    editor.destroy();
+  }
+});
+
+test('U5: onChange fires once after an agent edit changes the highlight list', async () => {
+  const ydoc = jsonToYDoc(CONTENT);
+  let calls = 0;
+  const provider = { awareness: { clientID: 1, doc: ydoc, getStates: () => new Map(), getLocalState: () => ({}), setLocalState() {}, setLocalStateField() {}, on() {}, off() {} } };
+  const editor = new Editor({
+    element: null,
+    content: yDocToJson(ydoc) as never,
+    extensions: createDocumentExtensions({
+      ydoc, provider: provider as never, user: { id: 'u-viewer', color: '#2563eb' }, nameFor, upload: null, now: () => NOW,
+      onAgentEdit: () => { calls += 1; },
+    }),
+  });
+  const plugin = editor.extensionManager.plugins.find((p) => (p.spec as { key?: unknown }).key === agentHighlightsKey)!;
+  let state = EditorState.create({ schema: editor.schema, doc: editor.schema.nodeFromJSON(yDocToJson(ydoc) as never), plugins: [plugin] });
+  const view = { get state() { return state; }, dispatch: (tr: never) => { state = state.apply(tr); }, isDestroyed: false };
+  const hook = plugin.spec.view!(view as never);
+  const settle = () => new Promise((resolve) => setTimeout(resolve, 20));
+  try {
+    await settle();
+    assert.equal(calls, 0, 'nothing yet');
+    ydoc.getMap(AGENT_HIGHLIGHT_MAP).set(AGENT_HIGHLIGHT_KEY, [{ blockIds: ['blk-b'], agentUserId: 'u-defty', askerUserId: 'u-sam', until: LATER }]);
+    await settle();
+    assert.equal(calls, 1);
+    assert.ok(agentHighlightsKey.getState(state)!.find().length > 0, 'and it is drawn');
+    ydoc.getMap(AGENT_HIGHLIGHT_MAP).set('other', 1);
+    await settle();
+    assert.equal(calls, 1, 'another key in deft_meta is not an agent edit');
+  } finally {
+    hook.destroy?.();
     editor.destroy();
   }
 });

@@ -25,6 +25,7 @@ import {
 } from '@/lib/editor/document-extensions';
 import { registerBuiltInCommands } from '@/lib/editor/built-in-commands';
 import { refreshAgentHighlights } from '@/lib/editor/agent-highlights';
+import { setSuggestionPreview, type SuggestionPreviewModel } from '@/lib/editor/suggestion-preview';
 
 registerBuiltInCommands();
 
@@ -113,7 +114,7 @@ async function uploadRefusal(res: Response): Promise<string> {
  * highlights (M9) name people through `names` (the viewer's members list),
  * else "A collaborator".
  */
-export function DocumentEditor({ documentId, provider, ydoc, user, names, editable, onNotice }: {
+export function DocumentEditor({ documentId, provider, ydoc, user, names, editable, onNotice, suggestionPreview, onAgentEdit, onEditor }: {
   documentId: string;
   provider: HocuspocusProvider;
   ydoc: Y.Doc;
@@ -123,14 +124,25 @@ export function DocumentEditor({ documentId, provider, ydoc, user, names, editab
   editable: boolean;
   /** Says something to the person (an upload refused). */
   onNotice: (text: string) => void;
+  /** A suggested edit under review, drawn in place (DOCS-UI U5): decorations only, never a change to the document. */
+  suggestionPreview?: SuggestionPreviewModel | null;
+  /** Called after an agent's edit changes the document's highlight list: the page reads its "Edited" line again. */
+  onAgentEdit?: () => void;
+  /** The editor once it exists (a test seam; harmless in production). */
+  onEditor?: (editor: Editor) => void;
 }) {
   const namesRef = useRef(names);
   const noticeRef = useRef(onNotice);
+  const agentEditRef = useRef(onAgentEdit);
+  const onEditorRef = useRef(onEditor);
   useEffect(() => {
     namesRef.current = names;
     noticeRef.current = onNotice;
+    agentEditRef.current = onAgentEdit;
+    onEditorRef.current = onEditor;
   });
   const nameFor = useCallback((id: unknown) => collaboratorName(namesRef.current, id), []);
+  const agentEdited = useCallback(() => agentEditRef.current?.(), []);
   const upload = useCallback<ImageUpload>(async (file) => {
     try {
       const res = await api.upload(`/api/upload?document_id=${encodeURIComponent(documentId)}`, file);
@@ -146,7 +158,10 @@ export function DocumentEditor({ documentId, provider, ydoc, user, names, editab
       return null;
     }
   }, [documentId]);
-  const extensions = useMemo(() => createDocumentExtensions({ ydoc, provider, user, nameFor, upload }), [ydoc, provider, user, nameFor, upload]);
+  const extensions = useMemo(
+    () => createDocumentExtensions({ ydoc, provider, user, nameFor, upload, onAgentEdit: agentEdited }),
+    [ydoc, provider, user, nameFor, upload, agentEdited],
+  );
   const editor = useEditor({
     immediatelyRender: false,
     editable,
@@ -165,6 +180,14 @@ export function DocumentEditor({ documentId, provider, ydoc, user, names, editab
     const again = setTimeout(() => { refreshCarets(editor); refreshAgentHighlights(editor); }, 100);
     return () => clearTimeout(again);
   }, [editor, names]);
+  useEffect(() => {
+    if (editor) onEditorRef.current?.(editor);
+  }, [editor]);
+  // The suggestion under review, drawn in place (a meta transaction: no document change, not in the undo history).
+  useEffect(() => {
+    setSuggestionPreview(editor, suggestionPreview ?? null);
+  }, [editor, suggestionPreview]);
+  useEffect(() => () => setSuggestionPreview(editor, null), [editor]);
   return (
     <div className="min-w-0">
       {editor && editable && <DocumentToolbar editor={editor} />}

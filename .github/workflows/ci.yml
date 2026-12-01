@@ -231,6 +231,7 @@ jobs:
           src/components/documents/suggestion-change-list.test.tsx
           src/components/documents/document-edit-preview.test.tsx
           src/lib/editor/agent-highlights.test.ts
+          src/lib/editor/suggestion-preview.test.ts
           src/lib/agent-edit-undo.test.ts
           src/components/documents/agent-edit-setting.test.tsx
           src/components/documents/new-document-menu.test.tsx
@@ -277,6 +278,7 @@ jobs:
           src/lib/drive-page-mounted.test.ts
           src/lib/document-page-mounted.test.ts
           src/lib/document-agent-highlights-mounted.test.ts
+          src/lib/document-suggestion-preview-mounted.test.ts
           src/lib/controls-mounted.test.ts
           src/lib/suggestion-review-mounted.test.ts
           src/lib/meeting-notes-drive-mounted.test.ts
