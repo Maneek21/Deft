@@ -127,7 +127,7 @@ function Harness() {
   return createElement('div', { style: { padding: '16px' } },
     createElement('button', { type: 'button', 'data-testid': 'clear-documents', onClick: () => setCount(0) }, 'Clear documents'),
     createElement(RichComposer, {
-      placeholder: 'Message #design', onSend: async () => {}, onScheduleSend: async () => {}, pendingFiles: [], onRemovePendingFile: () => {},
+      placeholder: window.__placeholder || 'Message #design', onSend: async () => {}, onScheduleSend: async () => {}, pendingFiles: [], onRemovePendingFile: () => {},
       onFileSelect: () => {}, onPaste: () => {}, uploading: false, uploadProgress: 0, onAttachDocument: () => {}, pendingDocumentCount: count,
     }));
 }
@@ -529,6 +529,45 @@ test('the composer can’t schedule a message while documents are attached', asy
     await tab.getByTestId('clear-documents').click();
     assert.equal(await schedule.isDisabled(), false);
     assert.equal(await schedule.getAttribute('title'), 'Schedule send');
+  } finally {
+    await browser.close();
+  }
+});
+
+// DOCS-UI polish3 P14 (visual review 2, ui-P-chat-header-390-dark.png): with a long channel name the phone composer's
+// placeholder wrapped and its second line was cut in half. It stays on one line, ending in an ellipsis.
+type PlaceholderLook = { whiteSpace: string; textOverflow: string; position: string; lineHeight: number; paragraph: number; box: { scroll: number; client: number } };
+test('polish3 P14: at 390 px a long composer placeholder stays on one line with an ellipsis', async () => {
+  const browser = await launch();
+  try {
+    const tab = await browser.newPage({ viewport: { width: 390, height: 844 }, hasTouch: true, isMobile: true });
+    tab.setDefaultTimeout(6000);
+    await tab.route('**/*', (route: any) => {
+      const url = new URL(route.request().url());
+      if (url.origin === 'http://127.0.0.1' && url.pathname === '/chat') return route.fulfill({ contentType: 'text/html', body: PAGE });
+      return route.abort();
+    });
+    await tab.goto('http://127.0.0.1/chat');
+    await tab.evaluate(() => { (window as any).__placeholder = 'Message #docs-ui-long-channel-name-for-release-planning-and-engineering-discussions'; });
+    await tab.addScriptTag({ content: await bundle('composer') });
+    const paragraph = tab.locator('.ProseMirror p.is-empty');
+    await paragraph.waitFor();
+    const look: PlaceholderLook = await paragraph.evaluate((p: HTMLElement): PlaceholderLook => {
+      const before = window.getComputedStyle(p, '::before');
+      const box = p.closest('.ProseMirror')!.parentElement!.parentElement as HTMLElement;
+      return {
+        whiteSpace: before.whiteSpace, textOverflow: before.textOverflow, position: before.position,
+        lineHeight: Number.parseFloat(window.getComputedStyle(p).lineHeight),
+        paragraph: p.getBoundingClientRect().height,
+        box: { scroll: box.scrollHeight, client: box.clientHeight },
+      };
+    });
+    assert.equal(look.whiteSpace, 'nowrap', `one line (${JSON.stringify(look)})`);
+    assert.equal(look.textOverflow, 'ellipsis', 'ends in an ellipsis');
+    assert.ok(look.paragraph <= look.lineHeight + 1, `the empty line stays one line tall (${JSON.stringify(look)})`);
+    assert.ok(look.box.scroll <= look.box.client + 1, `nothing is cut in the composer box (${JSON.stringify(look)})`);
+    const overflow = await tab.evaluate(() => document.documentElement.scrollWidth - window.innerWidth);
+    assert.ok(overflow <= 0, `nothing past the viewport (overflow ${overflow}px)`);
   } finally {
     await browser.close();
   }

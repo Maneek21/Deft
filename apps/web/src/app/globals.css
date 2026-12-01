@@ -508,6 +508,13 @@ input:focus, textarea:focus {
   content: attr(data-placeholder);
   float: left; color: var(--outline); pointer-events: none; height: 0;
 }
+/* DOCS-UI polish3 P14: the chat composer's placeholder stays on one line and ends in an ellipsis (with a long channel
+   name it wrapped, and the composer box cut its second line in half). Out of flow, so the caret keeps its place. */
+.deft-composer-editor { position: relative; }
+.deft-composer-editor p.is-empty::before {
+  position: absolute; left: 0; right: 0; float: none; height: auto;
+  white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+}
 .deft-editor strong { font-weight: 600; }
 .deft-editor em { font-style: italic; }
 .deft-editor s { text-decoration: line-through; }

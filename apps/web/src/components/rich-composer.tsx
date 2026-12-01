@@ -265,7 +265,8 @@ export function RichComposer({
     ],
     editorProps: {
       attributes: {
-        class: 'deft-editor',
+        // Polish3 P14: deft-composer-editor keeps the placeholder on one line (globals.css).
+        class: 'deft-editor deft-composer-editor',
       },
       handleKeyDown(view, event) {
         // Escape with a popup showing closes only the popup: it does not
