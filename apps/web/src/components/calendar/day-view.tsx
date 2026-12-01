@@ -203,7 +203,7 @@ export function DayView({
       {hasNotes && (
         <div data-testid="day-documents" className="min-w-0 p-3 space-y-1.5">
           <span className={eyebrow} style={{ color: 'var(--text-tertiary)' }}>
-            Documents <span aria-hidden>\u00B7</span> {allNotes.length}
+            Documents <span aria-hidden>{'\u00B7'}</span> {allNotes.length}
           </span>
 
           {shownNotes.map((n) => (

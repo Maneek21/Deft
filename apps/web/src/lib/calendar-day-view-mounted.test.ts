@@ -428,7 +428,9 @@ test('polish3 D8: documents get their own section; a 30-minute event reads on on
       assert.doesNotMatch(await allDay.innerText(), /Meeting doc/, `${where}: no document under "All day"`);
       const docsText = await docs.innerText();
       assert.match(docsText, /Documents/i, `${where}: the documents section has its own heading`);
-      assert.match(docsText, /\b5\b/, `${where}: with the count`);
+      // Fix round 1 (review M1): the exact heading, with its middle dot drawn, not an escape sequence.
+      const heading: string = (await docs.locator('span').first().textContent()) ?? '';
+      assert.equal(heading.replace(/\s+/g, ' ').trim(), 'Documents · 5', `${where}: the heading reads "Documents · 5" with the count`);
       assert.equal(await docs.getByRole('link').count(), 3, `${where}: three documents`);
       const more = tab.getByTestId('day-documents-more');
       assert.equal((await more.innerText()).replace(/\s+/g, ' ').trim(), '+2 more');
@@ -472,7 +474,7 @@ test('polish3 D8: documents get their own section; a 30-minute event reads on on
         assert.ok(alpha === undefined && /^rgb\(/.test(layout.background), `${where}: the event's fill is opaque (${layout.background})`);
       }
       // The 1 PM line runs under the one-hour box: a point on it, inside the box, is the box.
-      const onLine = await tab.getByTestId('day-event').filter({ hasText: 'Weekly sync' }).evaluate((el: HTMLElement) => {
+      const onLine: string = await tab.getByTestId('day-event').filter({ hasText: 'Weekly sync' }).evaluate((el: HTMLElement): string => {
         const r = el.getBoundingClientRect();
         const lines = [...el.parentElement!.children].filter((c) => c !== el && (c as HTMLElement).style.borderTop);
         const line = lines.map((c) => c.getBoundingClientRect().y).find((y) => y > r.y + 2 && y < r.y + r.height - 2);
