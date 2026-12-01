@@ -70,6 +70,9 @@ window.__deftEditorJson = () => (editor ? editor.getJSON() : null);function Harn
   useEffect(() => {
     const listener = (next) => { if (next === 'live') setLive(true); };
     listeners.add(listener);
+    // Polish3 r1: subscribe first, then read the status again. A sync between the first render's read and this
+    // effect would otherwise be missed, and the harness would render nothing.
+    if (status === 'live') setLive(true);
     window.__deftPreview = (next) => setModel(next ? { ...next, selected: new Set(next.selected) } : null);
     window.__deftUnmount = () => setMounted(false);
     return () => { listeners.delete(listener); };
