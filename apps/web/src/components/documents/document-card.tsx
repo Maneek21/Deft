@@ -24,7 +24,7 @@ import useSWR, { mutate as swrMutate } from 'swr';
 import { FileText, Lock } from 'lucide-react';
 import { api } from '@/lib/api';
 import { useChatContext } from '@/lib/chat-context';
-import { roleInSentence } from '@/lib/document-copy';
+import { ROLE_LABEL as ROLE_NAME } from '@/lib/document-copy';
 import { documentIdsInText, withoutDocumentCardPreviews } from '@/lib/document-links';
 import { getActiveSessionCacheScope } from '@/lib/session-cache';
 import { getSocket } from '@/lib/socket';
@@ -36,7 +36,8 @@ export type DocumentCardData = { id: string; title: string; icon: string | null;
 
 const MAX_BATCH = 50;
 
-export const ROLE_LABEL: Record<DocRole, string> = { full: 'full access', edit: 'can edit', comment: 'can comment', view: 'can view' };
+/** Polish2 P7: the role names as everywhere else ("Full access", "Can edit"), not in lower case. */
+export const ROLE_LABEL: Record<DocRole, string> = ROLE_NAME;
 
 /** Who posted a message, as the locked card needs it: the name already on the message, and the kind /api/members gives (null when unknown). */
 export type MessageAuthor = { id: string; name: string | null; kind: 'human' | 'agent' | 'system' | null };
@@ -217,7 +218,7 @@ export function DocumentCard({ card, author, selfId }: { card: DocumentCardData 
       </span>
       <span className="flex min-w-0 flex-1 flex-col">
         <span className="truncate text-[13px] font-semibold" style={{ color: 'var(--on-surface)' }}>{card.title.trim() || 'Untitled'}</span>
-        <span className="truncate text-[12px]" style={{ color: 'var(--on-surface-variant)' }}>{home} · {roleInSentence(card.role)}</span>
+        <span className="truncate text-[12px]" style={{ color: 'var(--on-surface-variant)' }}>{home} · {ROLE_LABEL[card.role]}</span>
       </span>
     </Link>
   );

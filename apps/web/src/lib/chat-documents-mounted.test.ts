@@ -611,6 +611,8 @@ test('U14 (c): a pasted /d/<id> link unfurls through the viewer-scoped cards end
     const linked = shown.tab.getByTestId('message-m-link');
     await linked.getByText('Linked spec').waitFor();
     assert.equal(await linked.locator('a[data-testid="document-card"]').getAttribute('href'), '/d/doc-9');
+    // Polish2 P7: the role reads as it does everywhere else ("Can comment", "Full access"), not in lower case.
+    await linked.getByText('Engineering · Can comment', { exact: true }).waitFor();
     assert.equal(await linked.locator('[data-testid="document-card"], [data-testid="document-card-hidden"]').count(), 1, 'one card for the link');
     assert.ok(shown.asked.includes('doc-9'), `POST /api/documents/cards asked for doc-9: ${JSON.stringify(shown.asked)}`);
     // Final review I4: the server's generic "Deft" preview of the same /d/ link is not drawn too; only the card shows.
