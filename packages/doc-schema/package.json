@@ -11,6 +11,7 @@
   "exports": {
     ".": "./src/index.ts",
     "./extensions": "./src/extensions.ts",
+    "./block-id-types": "./src/block-id-types.ts",
     "./proposal-order": "./src/proposal-order.ts",
     "./templates-data": "./src/templates-data.ts",
     "./nodes/*": "./src/nodes/*.ts"

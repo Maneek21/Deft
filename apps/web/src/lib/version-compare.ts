@@ -7,6 +7,7 @@
 // credited to anyone per block.
 
 import type { JSONContent } from '@tiptap/core';
+import { BLOCK_ID_TYPES } from '@deft/doc-schema/block-id-types';
 import type { ReviewNode } from '@/lib/suggestion-review';
 
 export type VersionChange = { block_id: string; before: ReviewNode | null; after: ReviewNode | null };
@@ -40,19 +41,30 @@ function same(a: unknown, b: unknown): boolean {
   return left.length === rightKeys.length && left.every(([key, value]) => key in right && same(value, right[key]));
 }
 
-/** A node as compared for equality: no block ids (at any depth), no empty attribute values or empty lists. */
+const blockIdTypes = new Set<string>(BLOCK_ID_TYPES);
+
+/**
+ * A node as compared for equality, by @deft/doc-schema's blockHash rule (fix round 2, review N1): `attrs.id` is left
+ * out only on block-id node types (BLOCK_ID_TYPES, at any depth), which is a block's identity, not its content. Every
+ * other id is content and is kept: a native mention's `id` is its target (the person, task or document it points to).
+ * Null attributes and empty `attrs`, `content` and `marks` are dropped, so sparse and complete JSON compare the same.
+ */
 function canonical(value: unknown): unknown {
   if (Array.isArray(value)) return value.map(canonical);
   if (typeof value !== 'object' || value === null) return value;
+  const node = value as Record<string, unknown>;
+  const blockIdentity = typeof node.type === 'string' && blockIdTypes.has(node.type);
   const out: Record<string, unknown> = {};
-  for (const [key, entry] of Object.entries(value as Record<string, unknown>)) {
+  for (const [key, entry] of Object.entries(node)) {
     if (entry === undefined || entry === null) continue;
     if (key === 'attrs' && typeof entry === 'object' && !Array.isArray(entry)) {
-      const attrs = canonical(Object.fromEntries(Object.entries(entry as Record<string, unknown>).filter(([name]) => name !== 'id'))) as Record<string, unknown>;
+      const attrs = Object.fromEntries(Object.entries(entry as Record<string, unknown>)
+        .filter(([name, attr]) => attr !== undefined && attr !== null && !(blockIdentity && name === 'id'))
+        .map(([name, attr]) => [name, canonical(attr)]));
       if (Object.keys(attrs).length > 0) out.attrs = attrs;
       continue;
     }
-    if (Array.isArray(entry) && entry.length === 0) continue;
+    if ((key === 'content' || key === 'marks') && Array.isArray(entry) && entry.length === 0) continue;
     out[key] = canonical(entry);
   }
   return out;
@@ -62,7 +74,8 @@ function canonical(value: unknown): unknown {
  * Whether a version's content is the document's now (polish2 r1, review I3): the whole content, in order, blocks
  * without an id included. Unlike compareVersions (the display diff, which matches blocks by id and ignores order and
  * blocks without one), a reordering or a changed block without an id makes them differ. Block ids themselves don't
- * count: content that differs only in its ids reads the same, and restoring it would change nothing on screen.
+ * count (review N1: only block ids; a mention's target does): content that differs only in its block ids reads the
+ * same, and restoring it would change nothing on screen.
  */
 export function sameDocument(version: JSONContent | null, current: JSONContent | null): boolean {
   const blocks = (content: JSONContent | null) => (Array.isArray(content?.content) ? content!.content : []);

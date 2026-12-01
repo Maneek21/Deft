@@ -11,15 +11,13 @@ import { NativeMention } from './nodes/native-mention';
 import { TableOfContents } from './nodes/table-of-contents';
 import { TaskView } from './nodes/task-view';
 import { Toggle, ToggleContent, ToggleSummary } from './nodes/toggle';
+import { BLOCK_ID_TYPES } from './block-id-types';
 
 /** The heading levels a document has; imports fold deeper headings into the last one. */
 export const HEADING_LEVELS = [1, 2, 3] as const;
 
-/** The node types that carry a block id (`attrs.id`): every top-level block type. */
-export const BLOCK_ID_TYPES = [
-  'paragraph', 'heading', 'bulletList', 'orderedList', 'taskList', 'blockquote', 'codeBlock', 'table',
-  'callout', 'details', 'image', 'taskView', 'horizontalRule', 'tableOfContents',
-] as const;
+/** The node types that carry a block id (`attrs.id`): every top-level block type (its own module, for browser code). */
+export { BLOCK_ID_TYPES };
 
 /**
  * Every extension that shapes a document: its nodes, marks and attributes.
