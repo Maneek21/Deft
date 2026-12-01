@@ -4,6 +4,7 @@ import { createRequire } from 'node:module';
 import { fileURLToPath } from 'node:url';
 import path from 'node:path';
 import * as Y from 'yjs';
+import { appHtml, appStyles } from '../../test/mounted/app-styles';
 
 // The real /d/[documentId] page inside the real AuthProvider, mounted in
 // Chromium with the API mocked and the app's Tailwind utilities, at a phone
@@ -26,13 +27,19 @@ import * as Y from 'yjs';
 //   once the document updates and the file answers; changes every 300 ms
 //   never make it fetch more often than its backoff steps allow.
 // - While the workspace is paused the title can't be edited; the share
-//   dialog says which later pages need a fresh share.
+//   dialog says which later pages need a fresh share, behind "How this works".
+// - The Share dialog (plan U8, design 3.3): the general-access row, the role
+//   pickers by keyboard, Remove access, Copy link and Done; a private drive's
+//   member names are read (GET /api/drives/:id/members) only by someone with
+//   full access on the drive, and only once "Show members" is opened (C4);
+//   at 390 px with touch every target is at least 44×44.
+// The page loads the app styles (U1's appStyles: globals.css with its tokens
+// and component classes, plus the Tailwind utilities for the files under test)
+// in appHtml({ theme: 'dark' }).
 const web = fileURLToPath(new URL('../..', import.meta.url));
 const require = createRequire(path.join(web, 'package.json'));
 const { chromium } = require('playwright');
 const { build } = require('esbuild');
-const postcss = require('postcss');
-const tailwind = require('@tailwindcss/postcss');
 
 const ORIGIN = 'http://127.0.0.1';
 
@@ -82,12 +89,10 @@ createRoot(document.getElementById('root')).render(createElement(AuthProvider, n
       },
     }],
   });
-  // The app's Tailwind utilities, generated for the document page's own files.
-  const sources = ['src/components/documents', 'src/app/(app)/d', 'src/lib/editor', 'src/components/overlay-primitives.tsx']
-    .map((source) => `@source "${path.join(web, source).replace(/\\/g, '/')}";`).join('\n');
-  const css = await postcss([tailwind({ base: web })]).process(`@import "tailwindcss" source(none);\n${sources}\n`,
-    { from: path.join(web, 'src/app/document-page-test.css') });
-  bundled = { js: result.outputFiles[0].text as string, css: css.css as string };
+  // The app styles (U1): globals.css (tokens, .deft-btn, .deft-control, .sr-only) and the
+  // Tailwind utilities for the document page's own files, the controls and the overlay primitives.
+  const css = await appStyles(['src/components/documents', 'src/app/(app)/d', 'src/lib/editor']);
+  bundled = { js: result.outputFiles[0].text as string, css };
   return bundled;
 }
 
@@ -242,10 +247,44 @@ type Options = {
   file?: (id: string) => Reply;
   /** Text to wait for before the test starts. */
   ready?: string;
+  /** GET /api/documents/doc1/shares. */
+  shares?: unknown[];
+  /** GET /api/drives's drives. */
+  drives?: unknown[];
+  /** GET /api/drives/:id/members's members. */
+  driveMembers?: unknown[];
+  /** The viewport's height (800 by default). */
+  height?: number;
+  /** A touch screen. */
+  touch?: boolean;
+  /** Browser permissions (the clipboard). */
+  permissions?: string[];
 };
 
+/** A share row as GET /api/documents/:id/shares answers it. */
+const SHARES = [
+  { id: 's-ana', principal_type: 'user', principal_id: 'u-ana', role: 'comment', name: 'Ana Rao', shared_by: 'viewer', created_at: new Date(Date.now() - 2 * 86_400_000).toISOString() },
+  { id: 's-hidden', principal_type: 'space', principal_id: null, role: 'view', name: null, shared_by: null, created_at: new Date(Date.now() - 5 * 3_600_000).toISOString() },
+];
+
+/** The viewer's row for a drive in GET /api/drives. */
+const driveRow = (over: Record<string, unknown>) => ({
+  id: 'd1', name: 'Engineering', icon: null, kind: 'open', system_key: null, role: 'edit', default_role: 'edit', frozen: false,
+  pinned: false, admin_listed: false, is_member: false, is_mine: false, owner_name: null, ...over,
+});
+
+/** A private drive's members, with names someone without full access must never see. */
+const DRIVE_MEMBERS = [
+  { id: 'm1', principal_type: 'user', principal_id: 'u-priya', role: 'full', is_link: false, name: 'Priya Kaur', added_by: null, created_at: '2026-11-01T00:00:00Z' },
+  { id: 'm2', principal_type: 'user', principal_id: 'u-omar', role: 'edit', is_link: false, name: 'Omar Haddad', added_by: null, created_at: '2026-11-01T00:00:00Z' },
+];
+
 async function open(browser: any, width: number, options: Options = {}) {
-  const tab = await browser.newPage({ viewport: { width, height: 800 } });
+  const tab = await browser.newPage({
+    viewport: { width, height: options.height ?? 800 },
+    ...(options.touch ? { hasTouch: true } : {}),
+    ...(options.permissions ? { permissions: options.permissions } : {}),
+  });
   tab.setDefaultTimeout(8000);
   const errors: string[] = [];
   tab.on('pageerror', (error: Error) => errors.push(error.message));
@@ -255,7 +294,17 @@ async function open(browser: any, width: number, options: Options = {}) {
     tab.on('request', (request: any) => console.log('[request]', request.method(), request.url()));
   }
   const restores: string[] = [];
+  /** Every API request, as "METHOD /path", with its JSON body when it has one. */
+  const requests: Array<{ method: string; path: string; body: unknown }> = [];
+  tab.on('request', (request: any) => {
+    const url = new URL(request.url());
+    if (!url.pathname.startsWith('/api/')) return;
+    let body: unknown = null;
+    try { body = request.postDataJSON(); } catch { body = null; }
+    requests.push({ method: request.method(), path: url.pathname, body });
+  });
   const document = { ...DOCUMENT, ...options.document };
+  const { js, css } = await bundle();
   await tab.route('**/*', async (route: any) => {
     const request = route.request();
     const url = new URL(request.url());
@@ -266,9 +315,9 @@ async function open(browser: any, width: number, options: Options = {}) {
     const send = (status: number, body: unknown, headers: Record<string, string> = {}) =>
       route.fulfill({ status, contentType: 'application/json', headers, body: JSON.stringify(body) });
     if (url.origin !== ORIGIN) return route.abort();
-    if (url.pathname === '/d/doc1') return route.fulfill({ contentType: 'text/html', body: '<!doctype html><html><head><meta name="viewport" content="width=device-width, initial-scale=1"></head><body style="margin:0"><div id="root"></div></body></html>' });
+    if (url.pathname === '/d/doc1') return route.fulfill({ contentType: 'text/html', body: appHtml({ theme: 'dark', css }) });
     if (url.pathname === '/api/auth/me') {
-      return send(200, { user: { id: 'viewer', name: 'Viewer', email: 'viewer@example.test', timezone: 'UTC', role: 'member' }, org: { id: 'org', name: 'Org', slug: 'org' } });
+      return send(200, { user: { id: 'viewer', name: 'Viewer', email: 'viewer@example.test', timezone: 'UTC', role: 'member' }, org: { id: 'org', name: 'Acme', slug: 'acme' } });
     }
     if (url.pathname === '/api/documents/doc1' && method === 'GET') {
       if (url.searchParams.get('content') === '1' && options.content) return reply(options.content());
@@ -276,7 +325,10 @@ async function open(browser: any, width: number, options: Options = {}) {
     }
     if (url.pathname === '/api/members' && method === 'GET') return send(200, options.members ?? MEMBERS);
     if (url.pathname === '/api/spaces' && method === 'GET') return send(200, []);
-    if (url.pathname === '/api/documents/doc1/shares' && method === 'GET') return send(200, { shares: [] });
+    if (url.pathname === '/api/documents/doc1/shares' && method === 'GET') return send(200, { shares: options.shares ?? [] });
+    if (/^\/api\/documents\/doc1\/shares\/[^/]+$/.test(url.pathname) && (method === 'PATCH' || method === 'DELETE')) return send(200, { success: true });
+    if (url.pathname === '/api/drives' && method === 'GET') return send(200, { notes_move_pending: false, drives: options.drives ?? [driveRow({})] });
+    if (/^\/api\/drives\/[^/]+\/members$/.test(url.pathname) && method === 'GET') return send(200, { members: options.driveMembers ?? DRIVE_MEMBERS, admin_changes: [], admin_path: false });
     if (url.pathname === '/api/documents/doc1/versions' && method === 'GET') return send(200, { versions: VERSIONS, next_before: null });
     const restore = /^\/api\/documents\/doc1\/versions\/([^/]+)\/restore$/.exec(url.pathname);
     if (restore && method === 'POST') {
@@ -294,11 +346,9 @@ async function open(browser: any, width: number, options: Options = {}) {
     localStorage.setItem('deft-access-token', access);
     localStorage.setItem('deft-refresh-token', access);
   }, token({ id: 'viewer', org_id: 'org', sid: 'session', jti: 'v1' }));
-  const { js, css } = await bundle();
-  await tab.addStyleTag({ content: css });
   await tab.addScriptTag({ content: js });
   await tab.getByText(options.ready ?? 'Ship the checkout redesign.').waitFor();
-  return { tab, errors, restores, sockets };
+  return { tab, errors, restores, sockets, requests };
 }
 
 const launch = () => chromium.launch({ headless: true, ...(process.env.DEFT_TEST_BROWSER_EXECUTABLE ? { executablePath: process.env.DEFT_TEST_BROWSER_EXECUTABLE } : {}) });
@@ -651,8 +701,180 @@ test('mounted: while the workspace is paused the title can\'t be edited, and the
     assert.equal(await tab.getByLabel('Document title').count(), 0, 'no title field while paused');
     await tab.getByRole('heading', { name: 'Launch spec' }).waitFor();
     await tab.getByRole('button', { name: 'Share' }).click();
+    const dialog = tab.getByRole('dialog');
+    // The note sits behind "How this works" (U8): act first, read after.
+    const how = dialog.getByRole('button', { name: 'How this works' });
+    await how.waitFor();
+    assert.equal(await how.getAttribute('aria-expanded'), 'false');
+    assert.equal(await dialog.getByText(/A page moved under this one later doesn’t get them/).count(), 0, 'the note is closed at first');
+    await how.click();
+    assert.equal(await how.getAttribute('aria-expanded'), 'true');
     // Created sub-pages copy the page's shares (F5/F9, tested in document-shares-http-db); pages moved in later don't.
-    await tab.getByRole('dialog').getByText(/A page moved under this one later doesn’t get them/).waitFor();
+    await dialog.getByText(/A page moved under this one later doesn’t get them/).waitFor();
+    assert.deepEqual(errors, []);
+    await tab.close();
+  } finally {
+    await browser.close();
+  }
+});
+
+/** Opens the Share dialog from the header and waits for its general-access row. */
+async function openShare(tab: any, line1: string) {
+  await tab.getByRole('button', { name: 'Share', exact: true }).click();
+  const dialog = tab.getByRole('dialog');
+  await dialog.getByText(line1, { exact: true }).waitFor();
+  return dialog;
+}
+
+/** Waits until `check` holds, polling the test's own state. */
+async function until(check: () => boolean, what: string, timeout = 4000) {
+  for (let waited = 0; !check(); waited += 50) {
+    if (waited >= timeout) throw new Error(`timed out waiting for ${what}`);
+    await new Promise((resolve) => setTimeout(resolve, 50));
+  }
+}
+
+test('mounted: the Share dialog shows general access, changes a role by keyboard, removes access, copies the link and closes with Done', async () => {
+  const browser = await launch();
+  try {
+    const { tab, errors, requests } = await open(browser, 1280, { shares: SHARES, permissions: ['clipboard-read', 'clipboard-write'] });
+    const dialog = await openShare(tab, 'Everyone in Acme');
+    // (a) The open drive's general access, from the redacted document.drive and the viewer's /api/drives row.
+    await dialog.getByText('Through the Engineering drive · guests aren\'t included', { exact: true }).waitFor();
+    await dialog.getByRole('heading', { name: 'Who has access' }).waitFor();
+    await dialog.getByText('Shared by Viewer · 2d ago').waitFor();
+    await dialog.getByText('A chat', { exact: true }).waitFor();
+    // (b) No native select, and no checkbox that isn't the visually hidden input behind Checkbox.
+    assert.equal(await dialog.locator('select').count(), 0, 'no native select');
+    assert.equal(await dialog.locator('input[type=checkbox]:not(.sr-only)').count(), 0, 'no unstyled checkbox');
+    assert.equal(await dialog.locator('input[type=checkbox].sr-only').count(), 1, 'the "Include sub-pages" checkbox is there');
+
+    // (c) Keyboard: focus Ana's role picker, Enter, ArrowDown to "Can edit", Enter.
+    const anaRole = dialog.getByRole('button', { name: 'Role for Ana Rao' });
+    await anaRole.focus();
+    await tab.keyboard.press('Enter');
+    await tab.locator('[role="menuitemradio"]:focus').waitFor();
+    for (let i = 0; i < 6; i += 1) {
+      const focused = await tab.evaluate(() => document.activeElement?.textContent?.trim() ?? '');
+      if (focused === 'Can edit') break;
+      await tab.keyboard.press('ArrowDown');
+    }
+    assert.equal(await tab.evaluate(() => document.activeElement?.textContent?.trim()), 'Can edit');
+    await tab.keyboard.press('Enter');
+    await until(() => requests.some((r) => r.method === 'PATCH'), 'the PATCH');
+    const patch = requests.find((r) => r.method === 'PATCH')!;
+    assert.equal(patch.path, '/api/documents/doc1/shares/s-ana');
+    assert.equal((patch.body as { role?: string }).role, 'edit');
+    await dialog.getByText(/Ana Rao now has “Can edit” here\./).waitFor();
+
+    // (d) The trailing "Remove access" in the role menu removes the share.
+    await anaRole.click();
+    await tab.getByRole('menuitem', { name: 'Remove access' }).click();
+    await until(() => requests.some((r) => r.method === 'DELETE'), 'the DELETE');
+    assert.equal(requests.find((r) => r.method === 'DELETE')!.path, '/api/documents/doc1/shares/s-ana');
+    await dialog.getByText('Removed Ana Rao.').waitFor();
+
+    // (e) Copy link writes the document's URL; the button says so for a moment, and the status line too.
+    await dialog.getByRole('button', { name: 'Copy link' }).click();
+    await dialog.getByRole('button', { name: 'Link copied' }).waitFor();
+    await dialog.getByRole('status').getByText('Link copied.').waitFor();
+    assert.equal(await tab.evaluate(() => navigator.clipboard.readText()), `${ORIGIN}/d/doc1`);
+
+    // (f) Done closes the dialog, and focus goes back to the Share button.
+    await dialog.getByRole('button', { name: 'Done' }).click();
+    await tab.getByRole('dialog').waitFor({ state: 'detached' });
+    assert.equal(await tab.getByRole('button', { name: 'Share', exact: true }).evaluate((el: Element) => el === document.activeElement), true, 'focus is back on Share');
+    assert.deepEqual(errors, []);
+    await tab.close();
+  } finally {
+    await browser.close();
+  }
+});
+
+test('mounted: a private drive\'s member names reach only someone with full access, and only after "Show members" (C4)', async () => {
+  const browser = await launch();
+  const PRIVATE = { id: 'd2', name: 'Design', kind: 'private' };
+  const membersRead = (requests: Array<{ path: string }>) => requests.filter((r) => r.path === '/api/drives/d2/members').length;
+  try {
+    // (g) The viewer can edit the drive: no names, no Manage, and no request to /members all test long.
+    {
+      const { tab, errors, requests } = await open(browser, 1280, {
+        document: { drive: PRIVATE }, shares: SHARES, drives: [driveRow({ id: 'd2', name: 'Design', kind: 'private', role: 'edit', default_role: null })],
+      });
+      const dialog = await openShare(tab, 'Members of Design');
+      await dialog.getByText('Through the drive', { exact: true }).waitFor();
+      await until(() => requests.some((r) => r.path === '/api/drives'), 'the drives list');
+      await tab.waitForTimeout(600);
+      assert.equal(await dialog.getByRole('button', { name: /Show members/ }).count(), 0, 'no members disclosure');
+      assert.equal(await dialog.getByRole('link', { name: 'Manage' }).count(), 0, 'no Manage link');
+      const text = await dialog.textContent();
+      for (const name of ['Priya Kaur', 'Omar Haddad']) assert.ok(!text.includes(name), `no "${name}"`);
+      await dialog.getByRole('button', { name: 'Done' }).click();
+      await tab.waitForTimeout(300);
+      assert.equal(membersRead(requests), 0, 'GET /api/drives/d2/members is never called');
+      assert.doesNotMatch(await tab.content(), /Priya Kaur|Omar Haddad/);
+      assert.deepEqual(errors, []);
+      await tab.close();
+    }
+    // (h) Full access: the request happens only once "Show members" is opened, then the names show.
+    {
+      const { tab, errors, requests } = await open(browser, 1280, {
+        document: { drive: PRIVATE }, shares: SHARES, drives: [driveRow({ id: 'd2', name: 'Design', kind: 'private', role: 'full', default_role: null, is_member: true })],
+      });
+      const dialog = await openShare(tab, 'Members of Design');
+      const show = dialog.getByRole('button', { name: /^Show members/ });
+      await show.waitFor();
+      assert.equal(await dialog.getByRole('link', { name: 'Manage' }).getAttribute('href'), '/drive/d2?tab=members');
+      await tab.waitForTimeout(600);
+      assert.equal(membersRead(requests), 0, 'not read before the disclosure opens');
+      assert.ok(!(await dialog.textContent()).includes('Priya Kaur'));
+      assert.equal(await show.getAttribute('aria-expanded'), 'false');
+      await show.click();
+      await dialog.getByText('Priya Kaur').waitFor();
+      await dialog.getByText('Omar Haddad').waitFor();
+      await dialog.getByRole('button', { name: 'Show members (2)' }).waitFor();
+      assert.equal(await show.getAttribute('aria-expanded'), 'true');
+      assert.equal(membersRead(requests), 1, 'read once, after the click');
+      assert.deepEqual(errors, []);
+      await tab.close();
+    }
+  } finally {
+    await browser.close();
+  }
+});
+
+test('mounted: at 390×844 with touch the Share dialog has no sideways scroll and every target is at least 44×44', async () => {
+  const browser = await launch();
+  try {
+    // A private drive with full access, so the members disclosure and the Manage link are measured too.
+    const { tab, errors } = await open(browser, 390, {
+      height: 844, touch: true, shares: SHARES,
+      document: { drive: { id: 'd2', name: 'Design', kind: 'private' } },
+      drives: [driveRow({ id: 'd2', name: 'Design', kind: 'private', role: 'full', default_role: null })],
+    });
+    const dialog = await openShare(tab, 'Members of Design');
+    await dialog.getByRole('button', { name: /^Show members/ }).waitFor();
+    await dialog.getByRole('button', { name: 'Role for Ana Rao' }).waitFor();
+    const overflow = await tab.evaluate(() => document.documentElement.scrollWidth - window.innerWidth);
+    assert.ok(overflow <= 0, `nothing past the viewport (overflow ${overflow}px)`);
+    const panel = await dialog.boundingBox();
+    assert.ok(panel && panel.x >= 0 && panel.x + panel.width <= 390.5, 'the dialog is inside the viewport');
+    // Nor does anything inside the dialog scroll sideways.
+    const sideways = await dialog.evaluate((el: Element) => [el, ...el.querySelectorAll('*')]
+      .filter((node) => ['auto', 'scroll'].includes(getComputedStyle(node).overflowX) && node.scrollWidth > node.clientWidth + 1)
+      .map((node) => `${node.tagName.toLowerCase()}.${(node.getAttribute('class') ?? '').split(' ').slice(0, 3).join('.')}`));
+    assert.deepEqual(sideways, [], 'no sideways scroll inside the dialog');
+    const targets = [
+      ...(await dialog.locator('button, a[href]').all()),
+      dialog.locator('label', { hasText: 'Include sub-pages' }),
+    ];
+    assert.ok(targets.length >= 8, `targets measured: ${targets.length}`);
+    for (const target of targets) {
+      const box = await target.boundingBox();
+      const name = ((await target.getAttribute('aria-label')) ?? (await target.textContent()) ?? '').trim();
+      assert.ok(box, `${name}: on screen`);
+      assert.ok(box.width >= 44 - 0.5 && box.height >= 44 - 0.5, `${name}: ${box.width}×${box.height}`);
+    }
     assert.deepEqual(errors, []);
     await tab.close();
   } finally {

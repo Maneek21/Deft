@@ -501,7 +501,8 @@ export function DocumentPage({ documentId, reviewId = null }: {
       </div>
       {review && phone && <SuggestionReviewBar key={review.suggestionId} {...review} />}
       {dialog === 'share' && canEdit && (
-        <DocumentShareDialog documentId={documentId} scope={scope} selfId={user?.id ?? null} onClose={() => setDialog(null)} />
+        <DocumentShareDialog documentId={documentId} title={document.title} drive={document.drive} orgName={org?.name ?? ''}
+          scope={scope} selfId={user?.id ?? null} onClose={() => setDialog(null)} />
       )}
       {dialog === 'move' && canEdit && (
         <DocumentMoveDialog documentId={documentId} scope={scope} currentDriveId={document.drive.id}

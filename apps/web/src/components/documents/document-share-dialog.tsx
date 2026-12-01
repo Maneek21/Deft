@@ -1,7 +1,7 @@
 'use client';
 
-// Sharing a document (spec 5.2; plan Tasks F9 and F12). Opens for someone
-// who can edit; a share gives at most "Can edit".
+// Sharing a document (spec 5.2; plan Tasks F9, F12 and U8; design 3.3). Opens
+// for someone who can edit; a share gives at most "Can edit".
 // - GET /api/documents/:id/shares lists the shares. Someone the viewer may not
 //   see comes back with a null name and id (rule C4): the row says "Someone"
 //   or "A chat", never an id, and can still be changed or removed.
@@ -16,28 +16,47 @@
 // keeps only its own. Reaching that page, raising across sub-pages, or adding
 // sub-pages to a share made without them takes a fresh share: POST answers
 // 409 ALREADY_SHARED for someone already on the page, so the dialog says to
-// remove the share and share again.
+// remove the share and share again. That note sits behind "How this works".
+//
+// "Who has access" starts with the general-access row (lib/share-access.ts),
+// drawn only from the redacted `document.drive` and the viewer's own row in
+// GET /api/drives. The drive's member names come from
+// GET /api/drives/:id/members, which answers full access only: the dialog
+// offers "Show members" only when the viewer's drive role is `full`, and reads
+// the list only once that is opened (rule C4).
 
-import { useMemo, useState } from 'react';
+import { useEffect, useId, useMemo, useRef, useState, type ReactNode } from 'react';
+import Link from 'next/link';
 import useSWR from 'swr';
-import { Hash, User, X } from 'lucide-react';
+import { Building, Hash, Link2, Lock, User } from 'lucide-react';
 import { api } from '@/lib/api';
 import { AppDialog } from '@/components/overlay-primitives';
-import { documentSharesKey, fetchScopedJson, membersKey, sendWrite, spacesKey, type Refusal, type SessionScope } from './document-keys';
+import { PersonAvatar } from '@/components/person-avatar';
+import { MenuSelect } from '@/components/controls/menu-select';
+import { Checkbox } from '@/components/controls/checkbox';
+import { Callout } from '@/components/controls/callout';
+import { ROLE_LABEL, REMOVE_ACCESS } from '@/lib/document-copy';
+import type { DriveListItem } from '@/lib/drive-tree';
+import { generalAccess } from '@/lib/share-access';
+import { sessionSWRKey } from '@/lib/session-cache';
+import { formatRelative } from '@/lib/time';
+import { documentSharesKey, drivesListKey, fetchScopedJson, membersKey, sendWrite, type Refusal, type SessionScope } from './document-keys';
+import { PrincipalPicker, type PrincipalCandidate } from './principal-picker';
 
 export type ShareRole = 'view' | 'comment' | 'edit';
 type Share = {
   id: string; principal_type: 'user' | 'space'; principal_id: string | null; role: ShareRole | 'full';
   name: string | null; shared_by: string | null; created_at: string;
 };
-type Member = { id: string; name: string | null; kind?: string };
-type Space = { id: string; name: string | null; type: string };
-type Candidate = { type: 'user' | 'space'; id: string; label: string };
+type Member = { id: string; name: string | null; kind?: string; avatar_url?: string | null };
+type DriveMember = { id: string; principal_type: 'user' | 'space'; principal_id: string; role: string; name: string | null };
 
-const ROLES: ShareRole[] = ['view', 'comment', 'edit'];
-const ROLE_LABEL: Record<ShareRole, string> = { view: 'Can view', comment: 'Can comment', edit: 'Can edit' };
+const ROLE_OPTIONS: Array<{ value: ShareRole; label: string }> = (['view', 'comment', 'edit'] as const).map((value) => ({ value, label: ROLE_LABEL[value] }));
+const TITLE_LIMIT = 48;
+const COPIED_FOR_MS = 2000;
+const LOAD_FAILED = "Couldn't load who has access.";
 
-/** The note the dialog always carries about sub-pages (F9's rules). */
+/** The note behind "How this works" about sub-pages (F9's rules). */
 export const SUBPAGES_NOTE = 'Sub-pages created later start with this page’s shares. A page moved under this one later doesn’t get them, and raising a role changes this page only. To reach those pages, or to add sub-pages to a share made without them, remove the share and share again with “Include sub-pages” on.';
 
 /** What a refused share, change or removal says. */
@@ -58,6 +77,16 @@ const shareLabel = (share: Share) => share.name
   ? (share.principal_type === 'space' ? `#${share.name}` : share.name)
   : (share.principal_type === 'space' ? 'A chat' : 'Someone');
 
+const driveMemberLabel = (member: DriveMember) => member.name
+  ? (member.principal_type === 'space' ? `#${member.name}` : member.name)
+  : (member.principal_type === 'space' ? 'A chat' : 'Someone');
+
+/** "Share “{title}”", the title cut at 48 characters with "…". */
+export function shareDialogTitle(title: string): string {
+  const name = title.trim() || 'Untitled';
+  return `Share “${name.length > TITLE_LIMIT ? `${name.slice(0, TITLE_LIMIT).trimEnd()}…` : name}”`;
+}
+
 /** Sub-page counts from a write's answer, said plainly; '' when there are none. */
 function subpageSummary(body: Record<string, unknown>, verb: string): string {
   const done = Number(body.shared_subpages ?? body.lowered_subpages ?? body.removed_subpages ?? 0) || 0;
@@ -68,8 +97,21 @@ function subpageSummary(body: Record<string, unknown>, verb: string): string {
   return parts.join(' ');
 }
 
-export function DocumentShareDialog({ documentId, scope, selfId, onClose }: {
+function Tile({ size, children }: { size: number; children: ReactNode }) {
+  return (
+    <span aria-hidden="true" className="flex flex-shrink-0 items-center justify-center rounded-[8px]"
+      style={{ width: size, height: size, background: 'var(--surface-container-high)', color: 'var(--on-surface-variant)' }}>
+      {children}
+    </span>
+  );
+}
+
+export function DocumentShareDialog({ documentId, title, drive, orgName, scope, selfId, onClose }: {
   documentId: string;
+  title: string;
+  /** GET /api/documents/:id's drive: name and kind are null when the viewer can't see the drive. */
+  drive: { id: string; name: string | null; kind: string | null };
+  orgName: string;
   /** The signed-in session's cache scope: every read here is cached under it. */
   scope: SessionScope;
   selfId: string | null;
@@ -77,27 +119,35 @@ export function DocumentShareDialog({ documentId, scope, selfId, onClose }: {
 }) {
   const shares = useSWR<{ shares: Share[] }>(documentSharesKey(scope, documentId), fetchScopedJson);
   const members = useSWR<Member[]>(membersKey(scope), fetchScopedJson);
-  const spaces = useSWR<Space[]>(spacesKey(scope), fetchScopedJson);
-  const [query, setQuery] = useState('');
-  const [picked, setPicked] = useState<Candidate | null>(null);
+  const drives = useSWR<{ drives: DriveListItem[] }>(drivesListKey(scope), fetchScopedJson);
+  const [picked, setPicked] = useState<PrincipalCandidate | null>(null);
   const [role, setRole] = useState<ShareRole>('view');
   const [subpages, setSubpages] = useState(true);
+  const [howOpen, setHowOpen] = useState(false);
+  const [showMembers, setShowMembers] = useState(false);
+  const [copied, setCopied] = useState(false);
+  const copiedTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const [busy, setBusy] = useState(false);
   const [note, setNote] = useState<{ tone: 'error' | 'done'; text: string } | null>(null);
+  const howId = useId();
+  const membersListId = useId();
+  const whoId = useId();
   const base = `/api/documents/${encodeURIComponent(documentId)}/shares`;
 
-  const candidates = useMemo(() => {
-    const taken = new Set((shares.data?.shares ?? []).map((share) => `${share.principal_type}:${share.principal_id ?? ''}`));
-    const q = query.trim().toLowerCase();
-    if (!q) return [];
-    const people: Candidate[] = (Array.isArray(members.data) ? members.data : [])
-      .filter((m) => m.id !== selfId && m.kind !== 'system' && m.name && !taken.has(`user:${m.id}`))
-      .map((m) => ({ type: 'user' as const, id: m.id, label: m.name! }));
-    const chats: Candidate[] = (Array.isArray(spaces.data) ? spaces.data : [])
-      .filter((s) => s.type !== 'dm' && s.type !== 'agent_conversation' && s.name && !taken.has(`space:${s.id}`))
-      .map((s) => ({ type: 'space' as const, id: s.id, label: `#${s.name}` }));
-    return [...people, ...chats].filter((c) => c.label.toLowerCase().includes(q)).slice(0, 8);
-  }, [members.data, spaces.data, shares.data, query, selfId]);
+  useEffect(() => () => { if (copiedTimer.current) clearTimeout(copiedTimer.current); }, []);
+
+  const listed = useMemo(() => (drives.data?.drives ?? []).find((item) => item.id === drive.id) ?? null, [drives.data, drive.id]);
+  const access = generalAccess({ orgName, drive, listed });
+  // Read only for full access on the drive, and only once "Show members" is opened (C4).
+  const driveMembers = useSWR<{ members: DriveMember[] }>(
+    access.listMembers && showMembers ? sessionSWRKey(scope ?? null, `/api/drives/${encodeURIComponent(drive.id)}/members`) : null,
+    fetchScopedJson,
+  );
+
+  const people = useMemo(() => new Map((Array.isArray(members.data) ? members.data : []).map((m) => [m.id, m])), [members.data]);
+  const taken = useMemo(() => new Set((shares.data?.shares ?? [])
+    .filter((share) => share.principal_id !== null)
+    .map((share) => `${share.principal_type}:${share.principal_id}`)), [shares.data]);
 
   const run = async (write: () => Promise<Response>, fallback: string, done: (body: Record<string, unknown>) => string) => {
     if (busy) return false;
@@ -119,7 +169,7 @@ export function DocumentShareDialog({ documentId, scope, selfId, onClose }: {
       'Could not share the document',
       (body) => [`Shared with ${who}.`, subpageSummary(body, 'Shared')].filter(Boolean).join(' '),
     );
-    if (ok) { setPicked(null); setQuery(''); }
+    if (ok) setPicked(null);
   };
 
   const changeRole = (target: Share, next: ShareRole) => run(
@@ -134,92 +184,165 @@ export function DocumentShareDialog({ documentId, scope, selfId, onClose }: {
     (body) => [`Removed ${shareLabel(target)}.`, subpageSummary(body, 'Removed from')].filter(Boolean).join(' '),
   );
 
-  const field = { background: 'var(--surface)', border: '1px solid var(--outline-variant)', color: 'var(--on-surface)' } as const;
+  const copyLink = async () => {
+    try {
+      await navigator.clipboard.writeText(`${window.location.origin}/d/${encodeURIComponent(documentId)}`);
+      setCopied(true);
+      setNote({ tone: 'done', text: 'Link copied.' });
+      if (copiedTimer.current) clearTimeout(copiedTimer.current);
+      copiedTimer.current = setTimeout(() => setCopied(false), COPIED_FOR_MS);
+    } catch {
+      setNote({ tone: 'error', text: 'Could not copy the link.' });
+    }
+  };
+
+  const muted = { color: 'var(--on-surface-variant)' } as const;
+  const AccessIcon = access.icon === 'building' ? Building : access.icon === 'lock' ? Lock : User;
+  const memberCount = driveMembers.data?.members.length;
+
+  const footer = (
+    <div className="flex min-w-0 flex-col gap-2">
+      {note && (
+        <p role={note.tone === 'error' ? 'alert' : 'status'} className="text-[12px]"
+          style={{ color: note.tone === 'error' ? 'var(--danger)' : 'var(--on-surface-variant)' }}>
+          {note.text}
+        </p>
+      )}
+      <div className="flex min-w-0 items-center justify-between gap-2">
+        <button type="button" onClick={() => { void copyLink(); }} className="deft-btn deft-btn-ghost">
+          <Link2 size={14} aria-hidden="true" />
+          {copied ? 'Link copied' : 'Copy link'}
+        </button>
+        <button type="button" onClick={onClose} className="deft-btn deft-btn-primary">Done</button>
+      </div>
+    </div>
+  );
+
   return (
-    <AppDialog onClose={onClose} title="Share" width={480}>
+    <AppDialog onClose={onClose} title={shareDialogTitle(title)} width={520} footer={footer}>
       <div className="flex min-w-0 flex-col gap-4">
-        <div className="flex min-w-0 flex-col gap-2">
-          {picked ? (
-            <div className="flex min-w-0 items-center gap-2 rounded-lg px-2.5 py-2 text-[13px]" style={field}>
-              {picked.type === 'space' ? <Hash size={14} className="flex-shrink-0" /> : <User size={14} className="flex-shrink-0" />}
-              <span className="min-w-0 flex-1 truncate">{picked.label}</span>
-              <button type="button" onClick={() => setPicked(null)} aria-label="Choose someone else" className="flex h-7 w-7 items-center justify-center rounded-md">
-                <X size={14} />
+        <div className="flex min-w-0 flex-col gap-1">
+          <div className="flex min-w-0 flex-wrap items-start gap-2">
+            <div className="min-w-0 flex-[1_1_240px]">
+              <PrincipalPicker scope={scope} selfId={selfId} excludeSelf={true} exclude={taken} picked={picked} onPick={setPicked} />
+            </div>
+            <div className="flex flex-shrink-0 items-center gap-2">
+              <MenuSelect<ShareRole> value={role} options={ROLE_OPTIONS} onChange={setRole} ariaLabel="Role for the new share" disabled={busy} />
+              <button type="button" onClick={() => { void share(); }} disabled={busy || !picked} className="deft-btn deft-btn-primary">
+                {busy ? 'Saving…' : 'Share'}
               </button>
             </div>
-          ) : (
-            <input
-              value={query}
-              onChange={(event) => setQuery(event.target.value)}
-              placeholder="Add people or chats"
-              aria-label="Add people or chats"
-              className="w-full min-w-0 rounded-lg px-2.5 py-2 text-[13px]"
-              style={field}
-            />
-          )}
-          {!picked && candidates.length > 0 && (
-            <ul role="listbox" aria-label="Matches" className="flex max-h-48 min-w-0 flex-col overflow-y-auto rounded-lg py-1" style={field}>
-              {candidates.map((candidate) => (
-                <li key={`${candidate.type}:${candidate.id}`} role="option" aria-selected={false}>
-                  <button type="button" onClick={() => setPicked(candidate)} className="flex min-h-[36px] w-full min-w-0 items-center gap-2 px-2.5 text-left text-[13px]">
-                    {candidate.type === 'space' ? <Hash size={14} className="flex-shrink-0" /> : <User size={14} className="flex-shrink-0" />}
-                    <span className="truncate">{candidate.label}</span>
-                  </button>
-                </li>
-              ))}
-            </ul>
-          )}
-          {!picked && query.trim() && candidates.length === 0 && members.data && spaces.data && (
-            <p className="text-[12px]" style={{ color: 'var(--on-surface-variant)' }}>No one matches.</p>
-          )}
-          <div className="flex min-w-0 flex-wrap items-center gap-2">
-            <select aria-label="Role for the new share" value={role} onChange={(event) => setRole(event.target.value as ShareRole)} disabled={busy}
-              className="min-h-[36px] rounded-md px-2 text-[13px]" style={field}>
-              {ROLES.map((r) => <option key={r} value={r}>{ROLE_LABEL[r]}</option>)}
-            </select>
-            <label className="flex min-h-[36px] items-center gap-1.5 text-[13px]" style={{ color: 'var(--on-surface)' }}>
-              <input type="checkbox" checked={subpages} onChange={(event) => setSubpages(event.target.checked)} disabled={busy} />
-              Include sub-pages
-            </label>
-            <button type="button" onClick={() => { void share(); }} disabled={busy || !picked}
-              className="ml-auto min-h-[36px] rounded-md px-4 text-[13px] font-semibold text-white disabled:opacity-50" style={{ background: 'var(--primary-container)' }}>
-              {busy ? 'Saving…' : 'Share'}
+          </div>
+          <div className="flex min-w-0 flex-wrap items-center gap-1">
+            <Checkbox checked={subpages} onChange={setSubpages} disabled={busy}
+              label={<span className="text-[13px]" style={{ color: 'var(--on-surface)' }}>Include sub-pages</span>} className="pr-1" />
+            <button type="button" aria-expanded={howOpen} aria-controls={howId} onClick={() => setHowOpen((open) => !open)}
+              className="deft-btn deft-btn-ghost deft-btn-sm">
+              How this works
             </button>
           </div>
-          <p className="text-[12px] leading-relaxed" style={{ color: 'var(--on-surface-variant)' }}>{SUBPAGES_NOTE}</p>
+          {howOpen && (
+            <div id={howId}>
+              <Callout tone="info"><span className="text-[12px] leading-relaxed">{SUBPAGES_NOTE}</span></Callout>
+            </div>
+          )}
         </div>
-        {note && (
-          <p role={note.tone === 'error' ? 'alert' : 'status'} className="text-[12px]"
-            style={{ color: note.tone === 'error' ? 'var(--error, #b3261e)' : 'var(--on-surface-variant)' }}>
-            {note.text}
-          </p>
-        )}
-        <section aria-label="Shared with" className="flex min-w-0 flex-col gap-1">
-          <h3 className="text-[12px] font-semibold uppercase tracking-wide" style={{ color: 'var(--outline)' }}>Shared with</h3>
+
+        <section aria-labelledby={whoId} className="flex min-w-0 flex-col gap-1">
+          <h3 id={whoId} className="eyebrow">Who has access</h3>
+          <div className="flex min-w-0 items-center gap-3 py-1.5" data-general-access="true">
+            <Tile size={32}><AccessIcon size={16} /></Tile>
+            <div className="min-w-0 flex-1">
+              <div className="truncate text-[13px]" style={{ color: 'var(--on-surface)' }}>{access.line1}</div>
+              {(access.line2 || access.listMembers) && (
+                <div className="flex min-w-0 flex-wrap items-center gap-x-1 text-[12px]" style={muted}>
+                  {access.line2 && <span className="min-w-0">{access.line2}</span>}
+                  {access.listMembers && (
+                    <>
+                      <span aria-hidden="true">·</span>
+                      <button type="button" aria-expanded={showMembers} aria-controls={membersListId} onClick={() => setShowMembers((open) => !open)}
+                        className="deft-control deft-control-sm inline-flex items-center text-[12px] underline-offset-2 hover:underline" style={{ color: 'var(--primary)' }}>
+                        {memberCount === undefined ? 'Show members' : `Show members (${memberCount})`}
+                      </button>
+                    </>
+                  )}
+                </div>
+              )}
+            </div>
+            {access.roleText
+              ? <span className="flex-shrink-0 text-[12.5px]" style={muted}>{access.roleText}</span>
+              : access.manageHref && (
+                <Link href={access.manageHref} className="deft-control deft-control-sm inline-flex flex-shrink-0 items-center justify-center rounded-[10px] px-2 text-[12.5px]" style={{ color: 'var(--primary)' }}>
+                  Manage
+                </Link>
+              )}
+          </div>
+          {access.listMembers && showMembers && (
+            <div id={membersListId} className="ml-11 min-w-0">
+              {driveMembers.error && !driveMembers.data ? (
+                <p role="alert" className="text-[12px]" style={muted}>{LOAD_FAILED}</p>
+              ) : !driveMembers.data ? (
+                <div aria-hidden="true" className="skeleton h-5 w-40" />
+              ) : (
+                <ul aria-label="Drive members" className="flex min-w-0 flex-col">
+                  {driveMembers.data.members.map((member) => (
+                    <li key={member.id} className="flex min-w-0 items-center gap-2 py-1 text-[12.5px]">
+                      <span className="min-w-0 flex-1 truncate" style={{ color: member.name ? 'var(--on-surface)' : 'var(--on-surface-variant)' }}>{driveMemberLabel(member)}</span>
+                      {member.role in ROLE_LABEL && <span className="flex-shrink-0 text-[12px]" style={muted}>{ROLE_LABEL[member.role as keyof typeof ROLE_LABEL]}</span>}
+                    </li>
+                  ))}
+                </ul>
+              )}
+            </div>
+          )}
+
           {shares.error && !shares.data ? (
-            <p role="alert" className="text-[13px]" style={{ color: 'var(--on-surface-variant)' }}>Could not load the shares.</p>
+            <div role="alert" className="flex min-w-0 flex-wrap items-center gap-2 text-[13px]" style={muted}>
+              <span>{LOAD_FAILED}</span>
+              <button type="button" onClick={() => { void shares.mutate(); }} className="deft-btn deft-btn-ghost deft-btn-sm">Try again</button>
+            </div>
           ) : !shares.data ? (
-            <p className="text-[13px]" style={{ color: 'var(--outline)' }}>Loading…</p>
+            <div aria-busy="true" className="flex min-w-0 flex-col gap-2 py-1.5">
+              <div className="skeleton h-9 w-full" />
+              <div className="skeleton h-9 w-full" />
+            </div>
           ) : shares.data.shares.length === 0 ? (
-            <p className="text-[13px]" style={{ color: 'var(--on-surface-variant)' }}>Not shared beyond the drive yet.</p>
+            <p className="text-[13px]" style={muted}>Not shared beyond the drive yet.</p>
           ) : (
-            <ul className="flex min-w-0 flex-col">
-              {shares.data.shares.map((item) => (
-                <li key={item.id} className="flex min-w-0 flex-wrap items-center gap-2 py-1.5 text-[13px]" style={{ color: 'var(--on-surface)' }}>
-                  {item.principal_type === 'space' ? <Hash size={14} className="flex-shrink-0" /> : <User size={14} className="flex-shrink-0" />}
-                  <span className="min-w-0 flex-1 truncate">{shareLabel(item)}</span>
-                  <select aria-label={`Role for ${shareLabel(item)}`} value={item.role} disabled={busy}
-                    onChange={(event) => { void changeRole(item, event.target.value as ShareRole); }}
-                    className="min-h-[32px] rounded-md px-2 text-[12px]" style={field}>
-                    {item.role === 'full' && <option value="full" disabled>Full access</option>}
-                    {ROLES.map((r) => <option key={r} value={r}>{ROLE_LABEL[r]}</option>)}
-                  </select>
-                  <button type="button" disabled={busy} onClick={() => { void remove(item); }} aria-label={`Remove ${shareLabel(item)}`}
-                    className="min-h-[32px] rounded-md px-2 text-[12px] disabled:opacity-50" style={{ color: 'var(--on-surface-variant)' }}>
-                    Remove
-                  </button>
-                </li>
-              ))}
+            <ul aria-label="Shares" className="flex min-w-0 flex-col">
+              {shares.data.shares.map((item) => {
+                const label = shareLabel(item);
+                const person = item.principal_type === 'user' && item.principal_id ? people.get(item.principal_id) : undefined;
+                const sharer = item.shared_by ? people.get(item.shared_by)?.name ?? null : null;
+                const when = formatRelative(item.created_at);
+                return (
+                  <li key={item.id} className="flex min-w-0 items-center gap-3 py-1.5">
+                    {item.principal_type === 'space'
+                      ? <Tile size={28}><Hash size={14} /></Tile>
+                      : item.name
+                        ? <PersonAvatar name={item.name} avatarUrl={person?.avatar_url ?? null} kind={person?.kind ?? null} size={28} />
+                        : <Tile size={28}><User size={14} /></Tile>}
+                    <div className="min-w-0 flex-1">
+                      <div className="truncate text-[13px]" style={{ color: item.name ? 'var(--on-surface)' : 'var(--on-surface-variant)' }}>{label}</div>
+                      <div className="truncate text-[12px]" style={muted}>{sharer ? `Shared by ${sharer} · ${when}` : `Shared ${when}`}</div>
+                    </div>
+                    {item.role === 'full' ? (
+                      <span className="flex-shrink-0 text-[12.5px]" style={muted}>{ROLE_LABEL.full}</span>
+                    ) : (
+                      <MenuSelect<ShareRole>
+                        value={item.role}
+                        options={ROLE_OPTIONS}
+                        onChange={(next) => { void changeRole(item, next); }}
+                        ariaLabel={`Role for ${label}`}
+                        variant="flat"
+                        size="sm"
+                        disabled={busy}
+                        trailing={{ label: REMOVE_ACCESS, danger: true, onSelect: () => { void remove(item); } }}
+                      />
+                    )}
+                  </li>
+                );
+              })}
             </ul>
           )}
         </section>
