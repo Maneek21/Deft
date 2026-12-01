@@ -62,12 +62,16 @@ const CRUMB_LINK = 'deft-control inline-flex max-w-full items-center align-middl
 function Crumbs({ items, title }: { items: BreadcrumbItem[]; title: string }) {
   // The last crumb is the document itself.
   const path = items.length > 0 && items[items.length - 1]!.type === 'document' ? items.slice(0, -1) : items;
+  // Polish3 D6: an ancestor crumb never shrinks below its own text up to a cap (40% of the line on a phone, 200 px on
+  // a desktop, 120 px each when three or more show), so a long title can't squeeze it to a sliver; the title takes
+  // what is left and truncates. A capped crumb ends in an ellipsis with at least six characters.
+  const desktopCap = path.length > 2 ? 'md:max-w-[120px]' : 'md:max-w-[200px]';
   return (
     <nav aria-label="Breadcrumb" className="flex min-w-0 flex-1 items-center gap-1 overflow-hidden whitespace-nowrap text-[13px]" style={{ color: 'var(--on-surface-variant)' }}>
       {path.map((item, index) => (
         <Fragment key={item.type === 'shared' ? `shared-${index}` : `${item.type}:${item.id}`}>
           {/* At phone width only the nearest ancestor shows. */}
-          <span className={`${index < path.length - 1 ? 'hidden md:inline' : 'inline'} min-w-0 max-w-[40%] truncate md:max-w-[200px]`}>
+          <span data-crumb="" className={`${index < path.length - 1 ? 'hidden md:inline' : 'inline'} max-w-[40%] flex-shrink-0 truncate ${desktopCap}`}>
             {item.type === 'drive' ? (
               <Link href={`/drive/${item.id}`} className={CRUMB_LINK}><span className="truncate">{item.title || 'Drive'}</span></Link>
             ) : item.type === 'document' ? (
