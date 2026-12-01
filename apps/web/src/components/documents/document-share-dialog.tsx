@@ -132,9 +132,37 @@ export function DocumentShareDialog({ documentId, title, drive, orgName, scope, 
   const howId = useId();
   const membersListId = useId();
   const whoId = useId();
+  const whoSectionRef = useRef<HTMLElement>(null);
+  const whoHeadingRef = useRef<HTMLHeadingElement>(null);
+  // The share row whose role picker started a change or removal, and where it stood in the list.
+  const [focusAfter, setFocusAfter] = useState<{ shareId: string; index: number } | null>(null);
   const base = `/api/documents/${encodeURIComponent(documentId)}/shares`;
 
   useEffect(() => () => { if (copiedTimer.current) clearTimeout(copiedTimer.current); }, []);
+
+  // Keyboard focus after a role change or removal. While the write runs, the
+  // row's role picker is disabled, so the menu's own return-focus can't land on
+  // it, and a removal takes the row away. Once the write and the re-read are
+  // done, and only if focus was lost (the body has it; a control the user moved
+  // to keeps it): the same row's picker, or after a removal the next row's
+  // picker, else the previous row's, else the "Who has access" heading.
+  useEffect(() => {
+    if (busy || !focusAfter) return;
+    setFocusAfter(null);
+    const active = document.activeElement;
+    if (active && active !== document.body && active !== document.documentElement) return;
+    const pickerOf = (shareId: string) => whoSectionRef.current
+      ?.querySelector<HTMLElement>(`[data-share-id="${CSS.escape(shareId)}"] [aria-haspopup="menu"]`) ?? null;
+    const own = pickerOf(focusAfter.shareId);
+    if (own) { own.focus(); return; }
+    const rows = shares.data?.shares ?? [];
+    const at = Math.min(focusAfter.index, rows.length);
+    for (const row of [...rows.slice(at), ...rows.slice(0, at).reverse()]) {
+      const picker = pickerOf(row.id);
+      if (picker) { picker.focus(); return; }
+    }
+    whoHeadingRef.current?.focus();
+  }, [busy, focusAfter, shares.data]);
 
   const listed = useMemo(() => (drives.data?.drives ?? []).find((item) => item.id === drive.id) ?? null, [drives.data, drive.id]);
   const access = generalAccess({ orgName, drive, listed });
@@ -219,7 +247,7 @@ export function DocumentShareDialog({ documentId, title, drive, orgName, scope, 
   );
 
   return (
-    <AppDialog onClose={onClose} title={shareDialogTitle(title)} width={520} footer={footer}>
+    <AppDialog onClose={onClose} title={shareDialogTitle(title)} titleHint={title.trim() || 'Untitled'} width={520} footer={footer}>
       <div className="flex min-w-0 flex-col gap-4">
         <div className="flex min-w-0 flex-col gap-1">
           <div className="flex min-w-0 flex-wrap items-start gap-2">
@@ -248,8 +276,8 @@ export function DocumentShareDialog({ documentId, title, drive, orgName, scope, 
           )}
         </div>
 
-        <section aria-labelledby={whoId} className="flex min-w-0 flex-col gap-1">
-          <h3 id={whoId} className="eyebrow">Who has access</h3>
+        <section ref={whoSectionRef} aria-labelledby={whoId} className="flex min-w-0 flex-col gap-1">
+          <h3 id={whoId} ref={whoHeadingRef} tabIndex={-1} className="eyebrow">Who has access</h3>
           <div className="flex min-w-0 items-center gap-3 py-1.5" data-general-access="true">
             <Tile size={32}><AccessIcon size={16} /></Tile>
             <div className="min-w-0 flex-1">
@@ -310,13 +338,13 @@ export function DocumentShareDialog({ documentId, title, drive, orgName, scope, 
             <p className="text-[13px]" style={muted}>Not shared beyond the drive yet.</p>
           ) : (
             <ul aria-label="Shares" className="flex min-w-0 flex-col">
-              {shares.data.shares.map((item) => {
+              {shares.data.shares.map((item, index) => {
                 const label = shareLabel(item);
                 const person = item.principal_type === 'user' && item.principal_id ? people.get(item.principal_id) : undefined;
                 const sharer = item.shared_by ? people.get(item.shared_by)?.name ?? null : null;
                 const when = formatRelative(item.created_at);
                 return (
-                  <li key={item.id} className="flex min-w-0 items-center gap-3 py-1.5">
+                  <li key={item.id} data-share-id={item.id} className="flex min-w-0 items-center gap-3 py-1.5">
                     {item.principal_type === 'space'
                       ? <Tile size={28}><Hash size={14} /></Tile>
                       : item.name
@@ -332,12 +360,12 @@ export function DocumentShareDialog({ documentId, title, drive, orgName, scope, 
                       <MenuSelect<ShareRole>
                         value={item.role}
                         options={ROLE_OPTIONS}
-                        onChange={(next) => { void changeRole(item, next); }}
+                        onChange={(next) => { setFocusAfter({ shareId: item.id, index }); void changeRole(item, next); }}
                         ariaLabel={`Role for ${label}`}
                         variant="flat"
                         size="sm"
                         disabled={busy}
-                        trailing={{ label: REMOVE_ACCESS, danger: true, onSelect: () => { void remove(item); } }}
+                        trailing={{ label: REMOVE_ACCESS, danger: true, onSelect: () => { setFocusAfter({ shareId: item.id, index }); void remove(item); } }}
                       />
                     )}
                   </li>

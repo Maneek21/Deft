@@ -259,6 +259,8 @@ type Options = {
   touch?: boolean;
   /** Browser permissions (the clipboard). */
   permissions?: string[];
+  /** Milliseconds a share PATCH or DELETE takes to answer. */
+  writeDelay?: number;
 };
 
 /** A share row as GET /api/documents/:id/shares answers it. */
@@ -304,6 +306,8 @@ async function open(browser: any, width: number, options: Options = {}) {
     requests.push({ method: request.method(), path: url.pathname, body });
   });
   const document = { ...DOCUMENT, ...options.document };
+  /** The server's shares: PATCH and DELETE change them. */
+  let shares: unknown[] = [...(options.shares ?? [])];
   const { js, css } = await bundle();
   await tab.route('**/*', async (route: any) => {
     const request = route.request();
@@ -325,8 +329,19 @@ async function open(browser: any, width: number, options: Options = {}) {
     }
     if (url.pathname === '/api/members' && method === 'GET') return send(200, options.members ?? MEMBERS);
     if (url.pathname === '/api/spaces' && method === 'GET') return send(200, []);
-    if (url.pathname === '/api/documents/doc1/shares' && method === 'GET') return send(200, { shares: options.shares ?? [] });
-    if (/^\/api\/documents\/doc1\/shares\/[^/]+$/.test(url.pathname) && (method === 'PATCH' || method === 'DELETE')) return send(200, { success: true });
+    if (url.pathname === '/api/documents/doc1/shares' && method === 'GET') return send(200, { shares });
+    const shareWrite = /^\/api\/documents\/doc1\/shares\/([^/]+)$/.exec(url.pathname);
+    if (shareWrite && (method === 'PATCH' || method === 'DELETE')) {
+      // The server's copy changes as the write says, so the re-read shows it.
+      if (options.writeDelay) await new Promise((resolve) => setTimeout(resolve, options.writeDelay));
+      const id = decodeURIComponent(shareWrite[1]!);
+      if (method === 'DELETE') shares = shares.filter((s) => (s as { id: string }).id !== id);
+      else {
+        const role = (request.postDataJSON() as { role?: string } | null)?.role;
+        shares = shares.map((s) => ((s as { id: string }).id === id && role ? { ...(s as object), role } : s));
+      }
+      return send(200, { success: true });
+    }
     if (url.pathname === '/api/drives' && method === 'GET') return send(200, { notes_move_pending: false, drives: options.drives ?? [driveRow({})] });
     if (/^\/api\/drives\/[^/]+\/members$/.test(url.pathname) && method === 'GET') return send(200, { members: options.driveMembers ?? DRIVE_MEMBERS, admin_changes: [], admin_path: false });
     if (url.pathname === '/api/documents/doc1/versions' && method === 'GET') return send(200, { versions: VERSIONS, next_before: null });
@@ -742,6 +757,8 @@ test('mounted: the Share dialog shows general access, changes a role by keyboard
     // (a) The open drive's general access, from the redacted document.drive and the viewer's /api/drives row.
     await dialog.getByText('Through the Engineering drive · guests aren\'t included', { exact: true }).waitFor();
     await dialog.getByRole('heading', { name: 'Who has access' }).waitFor();
+    // The dialog's heading carries the full title as its tooltip.
+    assert.equal(await dialog.getByRole('heading', { level: 2 }).getAttribute('title'), 'Launch spec');
     await dialog.getByText('Shared by Viewer · 2d ago').waitFor();
     await dialog.getByText('A chat', { exact: true }).waitFor();
     // (b) No native select, and no checkbox that isn't the visually hidden input behind Checkbox.
@@ -792,6 +809,75 @@ test('mounted: the Share dialog shows general access, changes a role by keyboard
     await dialog.getByRole('button', { name: 'Done' }).click();
     await tab.getByRole('dialog').waitFor({ state: 'detached' });
     assert.equal(await tab.getByRole('button', { name: 'Share', exact: true }).evaluate((el: Element) => el === document.activeElement), true, 'focus is back on Share');
+    assert.deepEqual(errors, []);
+    await tab.close();
+  } finally {
+    await browser.close();
+  }
+});
+
+/** Opens a share's role menu by keyboard and presses Enter on the item named `item`. */
+async function chooseByKeyboard(tab: any, picker: any, item: string) {
+  await picker.focus();
+  await tab.keyboard.press('Enter');
+  await tab.locator('[role="menu"] button:focus').waitFor();
+  for (let i = 0; i < 8; i += 1) {
+    if (await tab.evaluate(() => document.activeElement?.textContent?.trim() ?? '') === item) break;
+    await tab.keyboard.press('ArrowDown');
+  }
+  assert.equal(await tab.evaluate(() => document.activeElement?.textContent?.trim()), item);
+  await tab.keyboard.press('Enter');
+}
+
+const focusedLabel = (tab: any) => tab.evaluate(() => document.activeElement?.getAttribute('aria-label') ?? document.activeElement?.textContent?.trim() ?? '');
+
+test('mounted: keyboard focus survives slow share changes: the same picker after a role change, the next row after a removal, the heading after the last', async () => {
+  const browser = await launch();
+  try {
+    const { tab, errors, requests } = await open(browser, 1280, { shares: SHARES, writeDelay: 900 });
+    const dialog = await openShare(tab, 'Everyone in Acme');
+    const anaRole = dialog.getByRole('button', { name: 'Role for Ana Rao' });
+    await anaRole.waitFor();
+
+    // A slow PATCH: the picker is disabled meanwhile; once it answers, focus is back on it.
+    await chooseByKeyboard(tab, anaRole, 'Can edit');
+    await until(() => requests.some((r) => r.method === 'PATCH'), 'the PATCH');
+    assert.equal(await anaRole.isDisabled(), true, 'the picker waits while the change is sent');
+    await dialog.getByText('Ana Rao now has “Can edit” here.').waitFor();
+    await tab.waitForFunction(() => document.activeElement?.getAttribute('aria-label') === 'Role for Ana Rao');
+    assert.equal((await anaRole.textContent()).trim(), 'Can edit', 'the re-read shows the new role');
+
+    // A slow DELETE whose re-read drops the row: focus moves to the next row's picker.
+    await chooseByKeyboard(tab, anaRole, 'Remove access');
+    await until(() => requests.some((r) => r.method === 'DELETE'), 'the DELETE');
+    await dialog.getByText('Removed Ana Rao.').waitFor();
+    await anaRole.waitFor({ state: 'detached' });
+    await tab.waitForFunction(() => document.activeElement?.getAttribute('aria-label') === 'Role for A chat');
+
+    // Removing the last share: focus goes to the "Who has access" heading, inside the dialog.
+    await chooseByKeyboard(tab, dialog.getByRole('button', { name: 'Role for A chat' }), 'Remove access');
+    await dialog.getByText('Not shared beyond the drive yet.').waitFor();
+    await tab.waitForFunction(() => document.activeElement?.textContent?.trim() === 'Who has access');
+    assert.equal(await dialog.evaluate((el: Element) => el.contains(document.activeElement)), true, 'focus stays in the dialog');
+    assert.deepEqual(errors, []);
+    await tab.close();
+  } finally {
+    await browser.close();
+  }
+});
+
+test('mounted: a share change leaves focus alone when the user moved it during the write', async () => {
+  const browser = await launch();
+  try {
+    const { tab, errors, requests } = await open(browser, 1280, { shares: SHARES, writeDelay: 900 });
+    const dialog = await openShare(tab, 'Everyone in Acme');
+    const anaRole = dialog.getByRole('button', { name: 'Role for Ana Rao' });
+    await chooseByKeyboard(tab, anaRole, 'Can edit');
+    await until(() => requests.some((r) => r.method === 'PATCH'), 'the PATCH');
+    await dialog.getByRole('button', { name: 'How this works' }).focus();
+    await dialog.getByText('Ana Rao now has “Can edit” here.').waitFor();
+    await tab.waitForTimeout(300);
+    assert.equal(await focusedLabel(tab), 'How this works');
     assert.deepEqual(errors, []);
     await tab.close();
   } finally {

@@ -1,10 +1,12 @@
 'use client';
 
 import {
+  createContext,
   Fragment,
   ReactNode,
   RefObject,
   useCallback,
+  useContext,
   useEffect,
   useId,
   useMemo,
@@ -49,23 +51,45 @@ export function useBodyScrollLock(open: boolean) {
 // outside that layer and outside every layer above it (those are its children,
 // often portaled outside its DOM). One document listener of each kind serves
 // the whole stack.
+// A child always sits above its parent, whatever order they register in: each
+// overlay gives its layer to the overlays rendered inside it through
+// OverlayParentContext (context crosses portals), and a layer that registers
+// after one of its descendants (a dialog opening with a menu inside it already
+// open: React runs the child's effects first) goes in below that descendant.
 export type OverlayLayerConfig = {
   onClose: () => void;
   refs: RefObject<HTMLElement | null>[];
   closeOnOutside: boolean;
   closeOnEscape: boolean;
 };
-export type OverlayLayer = { config: OverlayLayerConfig };
+export type OverlayLayer = { config: OverlayLayerConfig; parent?: OverlayLayer | null };
+
+const OverlayParentContext = createContext<OverlayLayer | null>(null);
+
+/** Whether `ancestor` is `layer`'s parent, or its parent's parent, and so on. */
+function descendsFrom(layer: OverlayLayer, ancestor: OverlayLayer): boolean {
+  const seen = new Set<OverlayLayer>();
+  for (let current = layer.parent ?? null; current && !seen.has(current); current = current.parent ?? null) {
+    if (current === ancestor) return true;
+    seen.add(current);
+  }
+  return false;
+}
 
 export function createOverlayStack() {
   const layers: OverlayLayer[] = [];
   const contains = (layer: OverlayLayer, target: Node) => layer.config.refs.some((ref) => ref.current?.contains(target));
   return {
+    /** Adds a layer on top, or below the lowest of its descendants already open. */
     push(layer: OverlayLayer) {
       const at = layers.indexOf(layer);
       if (at >= 0) layers.splice(at, 1);
-      layers.push(layer);
+      const firstDescendant = layers.findIndex((open) => descendsFrom(open, layer));
+      if (firstDescendant >= 0) layers.splice(firstDescendant, 0, layer);
+      else layers.push(layer);
     },
+    /** The open layers, bottom first (for tests). */
+    order: (): readonly OverlayLayer[] => [...layers],
     remove(layer: OverlayLayer) {
       const at = layers.indexOf(layer);
       if (at >= 0) layers.splice(at, 1);
@@ -134,20 +158,24 @@ export function useOverlayDismiss({
   refs: RefObject<HTMLElement | null>[];
   closeOnOutside?: boolean;
   closeOnEscape?: boolean;
-}) {
-  const layer = useRef<OverlayLayer>({ config: { onClose, refs, closeOnOutside, closeOnEscape } });
-  // The latest handlers and refs, kept after each render (declared before the
-  // push below, so a layer opening in this commit is pushed with them).
+}): OverlayLayer {
+  const parent = useContext(OverlayParentContext);
+  // One stable object per overlay: its identity is the layer on the stack and its children's parent.
+  const [layer] = useState<OverlayLayer>(() => ({ config: { onClose, refs, closeOnOutside, closeOnEscape }, parent }));
+  // The latest handlers, refs and parent, kept after each render (declared
+  // before the push below, so a layer opening in this commit is pushed with them).
   useEffect(() => {
-    layer.current.config = { onClose, refs, closeOnOutside, closeOnEscape };
+    layer.config = { onClose, refs, closeOnOutside, closeOnEscape };
+    layer.parent = parent;
   });
   // Keyed only on `open`: a re-render never moves a layer to the top.
   useEffect(() => {
     if (!open) return;
-    const entry = layer.current;
-    pushOverlayLayer(entry);
-    return () => popOverlayLayer(entry);
-  }, [open]);
+    pushOverlayLayer(layer);
+    return () => popOverlayLayer(layer);
+  }, [layer, open]);
+  // The overlay renders its content inside <OverlayParentContext.Provider value={layer}>.
+  return layer;
 }
 
 /** z-index for an overlay opened from inside a modal (AppDialog is z-100), so it shows above it. */
@@ -231,10 +259,13 @@ export function AppDialog({
   danger = false,
   initialFocusRef,
   returnFocusRef,
+  titleHint,
 }: {
   open?: boolean;
   onClose: () => void;
   title?: string;
+  /** The heading's `title` attribute: the full text when `title` is shortened. */
+  titleHint?: string;
   description?: string;
   children: ReactNode;
   headerActions?: ReactNode;
@@ -251,7 +282,7 @@ export function AppDialog({
   const descriptionId = useId();
 
   useBodyScrollLock(open);
-  useOverlayDismiss({ open, onClose, refs: [panelRef], closeOnOutside: false });
+  const layer = useOverlayDismiss({ open, onClose, refs: [panelRef], closeOnOutside: false });
 
   useEffect(() => {
     if (!mounted || !open) return;
@@ -278,6 +309,7 @@ export function AppDialog({
   if (!mounted || !open) return null;
 
   return createPortal(
+    <OverlayParentContext.Provider value={layer}>
     <div className={`fixed inset-0 z-[100] flex ${presentation === 'editor' ? 'items-stretch justify-center sm:items-end sm:justify-end sm:p-6' : 'items-center justify-center px-4 py-6'}`}>
       <AppBackdrop onClose={onClose} subtle={presentation === 'editor'} />
       <div
@@ -301,7 +333,7 @@ export function AppDialog({
           <div className="relative flex-shrink-0 px-5 pt-5">
             <div className="flex min-w-0 flex-wrap items-center justify-between gap-x-3 gap-y-1">
             {title && (
-              <h2 id={titleId} className="min-w-0 text-[0.9375rem] font-semibold" style={{ color: danger ? 'var(--danger)' : 'var(--on-surface)' }}>
+              <h2 id={titleId} title={titleHint} className="min-w-0 text-[0.9375rem] font-semibold" style={{ color: danger ? 'var(--danger)' : 'var(--on-surface)' }}>
                 {title}
               </h2>
             )}
@@ -321,7 +353,8 @@ export function AppDialog({
           </div>
         )}
       </div>
-    </div>,
+    </div>
+    </OverlayParentContext.Provider>,
     document.body,
   );
 }
@@ -349,7 +382,7 @@ export function AppBottomSheet({
   const titleId = useId();
 
   useBodyScrollLock(open);
-  useOverlayDismiss({ open, onClose, refs: [panelRef], closeOnOutside: false });
+  const layer = useOverlayDismiss({ open, onClose, refs: [panelRef], closeOnOutside: false });
 
   useEffect(() => {
     if (!open) return;
@@ -359,6 +392,7 @@ export function AppBottomSheet({
   if (!mounted || !open) return null;
 
   return createPortal(
+    <OverlayParentContext.Provider value={layer}>
     <div className={`fixed inset-0 ${raised ? 'z-[110]' : 'z-[90]'} flex items-end ${mobileOnly ? 'md:hidden' : ''}`}>
       <AppBackdrop onClose={onClose} subtle />
       <div
@@ -384,7 +418,8 @@ export function AppBottomSheet({
         <div className="max-h-[60vh] overflow-y-auto px-2 pb-2">{children}</div>
         {footer && <div className="px-4 pb-2 pt-2">{footer}</div>}
       </div>
-    </div>,
+    </div>
+    </OverlayParentContext.Provider>,
     document.body,
   );
 }
@@ -461,7 +496,7 @@ export function AnchoredOverlay({
   }, [align, anchorRef, side, width, viewportRef]);
 
   useReturnFocus(open, anchorRef);
-  useOverlayDismiss({ open, onClose, refs: [panelRef, anchorRef], closeOnOutside: true });
+  const layer = useOverlayDismiss({ open, onClose, refs: [panelRef, anchorRef], closeOnOutside: true });
 
   useEffect(() => {
     if (!open) return;
@@ -496,7 +531,7 @@ export function AnchoredOverlay({
         ...style,
       }}
     >
-      {children}
+      <OverlayParentContext.Provider value={layer}>{children}</OverlayParentContext.Provider>
     </div>,
     document.body,
   );

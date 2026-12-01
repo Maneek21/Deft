@@ -109,9 +109,10 @@ async function nestedBundle() {
 import React, { useState } from 'react';
 import { createRoot } from 'react-dom/client';
 import { MenuSelect } from './src/components/controls/menu-select';
-import { AppDialog } from './src/components/overlay-primitives';
+import { AppDialog, AppMenu } from './src/components/overlay-primitives';
 function Harness() {
  const [open, setOpen] = useState(false), [value, setValue] = useState('view'), [lone, setLone] = useState('view');
+ const [both, setBoth] = useState(false), [bothMenu, setBothMenu] = useState(false), bothAnchor = React.useRef(null);
  const options = [{value:'view',label:'Can view'},{value:'comment',label:'Can comment'},{value:'edit',label:'Can edit'}];
  return <><button type="button" onClick={() => setOpen(true)}>Open dialog</button>
  {open && <AppDialog title="Nested" onClose={() => { window.__dialogClosed = (window.__dialogClosed || 0) + 1; setOpen(false); }}>
@@ -119,7 +120,12 @@ function Harness() {
    <MenuSelect value={value} options={options} onChange={v => { window.__nestedChanges = [...(window.__nestedChanges || []), v]; setValue(v); }} ariaLabel="Role"/>
  </AppDialog>}
  <MenuSelect value={lone} options={options} onChange={setLone} ariaLabel="Lone"/>
- <button type="button">Elsewhere</button></>;
+ <button type="button">Elsewhere</button>
+ <button type="button" onClick={() => { setBoth(true); setBothMenu(true); }}>Open both</button>
+ <AppDialog open={both} title="Both" onClose={() => setBoth(false)}>
+   <button ref={bothAnchor} type="button">Both anchor</button>
+   <AppMenu open={bothMenu} onClose={() => setBothMenu(false)} anchorRef={bothAnchor} ariaLabel="Both menu" items={[{ label: 'First', onSelect() {} }, { label: 'Second', onSelect() {} }]}/>
+ </AppDialog></>;
 }
 createRoot(document.getElementById('root')).render(<Harness/>);` },
     bundle: true, write: false, platform: 'browser', format: 'iife', jsx: 'automatic',
@@ -198,7 +204,24 @@ test('mounted controls: a MenuSelect inside an AppDialog: Escape and clicks clos
         await dialog.waitFor({ state: 'detached' });
         assert.equal(await closedCount(), 2);
         assert.deepEqual(await page.evaluate(() => (window as any).__nestedChanges), ['edit']);
+      } else {
+        await page.keyboard.press('Escape');
+        await dialog.waitFor({ state: 'detached' });
       }
+
+      // (5) A retained dialog (mounted closed) opens with its menu already open: both register in
+      // the same commit, the menu's effects first. The menu still sits above the dialog: Escape closes
+      // only the menu, then the dialog.
+      const bothDialog = page.getByRole('dialog', { name: 'Both', exact: true });
+      await page.getByRole('button', { name: 'Open both' }).click();
+      await bothDialog.waitFor();
+      await menu.waitFor();
+      await page.getByRole('menuitem', { name: 'First' }).waitFor();
+      await page.keyboard.press('Escape');
+      await menu.waitFor({ state: 'hidden' });
+      assert.equal(await bothDialog.count(), 1, `${mobile}: Escape closed the menu, not the dialog it is in`);
+      await page.keyboard.press('Escape');
+      await bothDialog.waitFor({ state: 'detached' });
       assert.deepEqual(errors, []);
       await context.close();
     }

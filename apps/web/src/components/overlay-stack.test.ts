@@ -56,6 +56,28 @@ test('pushing a layer again moves it, without duplicating it; removing an absent
   assert.equal(stack.size(), 2);
 });
 
+test('a parent that registers after its child (React runs child effects first) goes in below it', () => {
+  const stack = createOverlayStack();
+  const page = layer('page-menu', ['page-menu-panel']);
+  const dialog = layer('dialog', ['dialog-panel'], { closeOnOutside: false });
+  const menu = layer('menu', ['menu-panel']);
+  const submenu = layer('submenu', ['submenu-panel']);
+  menu.entry.parent = dialog.entry;
+  submenu.entry.parent = menu.entry;
+  const all = [page, dialog, menu, submenu];
+  stack.push(page.entry);
+  // The dialog opens with its menu (and that menu's submenu) already open: the children register first.
+  stack.push(submenu.entry);
+  stack.push(menu.entry);
+  stack.push(dialog.entry);
+  assert.deepEqual(names([...stack.order()], all), ['page-menu', 'dialog', 'menu', 'submenu']);
+  assert.equal(stack.escapeTarget(), submenu.entry, 'Escape goes to the innermost open overlay');
+  // A layer with no relation to the others still goes on top.
+  const toast = layer('toast', []);
+  stack.push(toast.entry);
+  assert.deepEqual(names([...stack.order()], [...all, toast]), ['page-menu', 'dialog', 'menu', 'submenu', 'toast']);
+});
+
 test('a pointerdown closes a layer only outside it and outside every layer above it', () => {
   const stack = createOverlayStack();
   const dialog = layer('dialog', ['dialog-panel', 'trigger'], { closeOnOutside: false });
