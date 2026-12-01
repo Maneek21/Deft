@@ -10,6 +10,10 @@ env vars. Patch versions (`0.X.Y`) are non-breaking fixes only.
 
 ## [Unreleased]
 
+### Security
+
+- Pin Engine.IO to 6.6.12 to prevent unhandled WebSocket upgrade errors from crashing the API (GHSA-v775-f652-7rv6), and cross-spawn to 7.1.0 to fix Windows command injection (GHSA-ghv9-86vm-4v8m).
+
 ## [0.3.0-preview.160] — 2026-11-30 (prerelease)
 
 Changes since `v0.3.0-preview.159`: #644 only.
