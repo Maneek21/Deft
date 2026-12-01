@@ -295,6 +295,8 @@ jobs:
         run: pnpm --filter @deft/web exec tsx --test src/lib/no-outside-requests-next-browser.test.mjs
       - name: Test bounded resource observation claim deadlines
         run: pnpm --filter @deft/api exec tsx --test src/lib/app-resource-sync-claim-budget.test.ts
+      - name: Test that the suggestion preview places new blocks as applying does
+        run: pnpm --filter @deft/api exec tsx --test src/lib/proposal-order-equivalence.test.ts
       - name: Type check API
         run: pnpm --filter @deft/api typecheck
       - name: Type check Web

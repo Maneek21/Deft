@@ -5,12 +5,13 @@
   "license": "AGPL-3.0-only",
   "type": "module",
   "scripts": {
-    "test": "tsx --test test/convert.test.ts test/html.test.ts test/markdown.test.ts test/templates.test.ts",
+    "test": "tsx --test test/convert.test.ts test/html.test.ts test/markdown.test.ts test/templates.test.ts test/proposal-order.test.ts",
     "typecheck": "node ../../node_modules/ts7/bin/tsc --noEmit"
   },
   "exports": {
     ".": "./src/index.ts",
     "./extensions": "./src/extensions.ts",
+    "./proposal-order": "./src/proposal-order.ts",
     "./nodes/*": "./src/nodes/*.ts"
   },
   "dependencies": {

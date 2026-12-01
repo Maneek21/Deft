@@ -19,7 +19,14 @@ export type SuggestionReview = {
   id: string;
   status: string;
   asker: { id: string; name: string };
-  blocks: Array<{ block_id: string; before: ReviewNode | null; after: ReviewNode | null; conflict: boolean }>;
+  blocks: Array<{
+    block_id: string; before: ReviewNode | null; after: ReviewNode | null; conflict: boolean;
+    /**
+     * The block just before it in the proposed document, by id only (null when it is first, or for a removed block):
+     * where the preview puts a new block, through proposalOrder. Absent from older servers.
+     */
+    previous_block_id?: string | null;
+  }>;
   revision: number;
   summary: string;
   created_at: string;

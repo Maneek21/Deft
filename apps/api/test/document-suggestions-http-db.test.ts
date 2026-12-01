@@ -267,9 +267,10 @@ test('a proposed edit stores base, ops and proposed content and shows as pending
   assert.deepEqual(review.body.suggestion.asker, { id: fx!.people.member, name: 'member' });
   assert.equal(review.body.suggestion.revision, at);
   assert.deepEqual(review.body.suggestion.blocks, plain([
-    { block_id: d.a, before: blocksById.get(d.a), after: proposedById.get(d.a), conflict: false },
-    { block_id: added, before: null, after: proposedById.get(added), conflict: false },
-    { block_id: d.c, before: blocksById.get(d.c), after: null, conflict: false },
+    // DOCS-UI U3 (A3): each block's previous sibling in the proposed document, by id (null first, or removed).
+    { block_id: d.a, before: blocksById.get(d.a), after: proposedById.get(d.a), conflict: false, previous_block_id: null },
+    { block_id: added, before: null, after: proposedById.get(added), conflict: false, previous_block_id: d.b },
+    { block_id: d.c, before: blocksById.get(d.c), after: null, conflict: false, previous_block_id: null },
   ]));
   assert.equal(proposedById.get(added)?.type, 'paragraph');
   for (const viewer of [fx!.people.member2, fx!.people.owner, guest]) {
@@ -282,6 +283,46 @@ test('a proposed edit stores base, ops and proposed content and shows as pending
   assert.equal((await call(fx!.people.outsider, 'GET', reviewPath(d, s))).status, 404);
   assert.equal((await call(fx!.people.member, 'GET', `/api/documents/${(await threeBlocks()).id}/suggestions/${s.suggestionId}`)).status, 404,
     'a suggestion is read on its own document only');
+});
+
+test('DOCS-UI U3: the review gives each block its previous sibling in the proposed document, to the asker only', { skip: !url && SKIP }, async () => {
+  // Insert X after A, then replace A with "A + Z", and delete C: proposed A, Z, X, B; the review lists X, A, Z, C.
+  const d = await threeBlocks();
+  const s = await suggest(d, { ops: [
+    { op: 'insert_after', block_id: d.a, markdown: 'Xray' },
+    { op: 'replace', block_id: d.a, markdown: 'Alpha again\n\nZulu' },
+    { op: 'delete', block_id: d.c },
+  ] });
+  const { rows: [row] } = await fx!.client.query('SELECT proposed_json, changed_block_ids FROM document_suggestions WHERE id = $1', [s.suggestionId]);
+  const proposedIds = ((row.proposed_json as JSONContent).content ?? []).map((node) => String(node.attrs?.id));
+  const [x, a, z, c] = row.changed_block_ids as [string, string, string, string];
+  assert.equal(a, d.a);
+  assert.equal(c, d.c);
+  assert.deepEqual(proposedIds, [d.a, z, x, d.b], 'the proposed order is A, Z, X, B');
+
+  const review = await call(fx!.people.member, 'GET', reviewPath(d, s));
+  assert.equal(review.status, 200);
+  const shown = review.body.suggestion.blocks as Array<{ block_id: string; previous_block_id: string | null }>;
+  assert.deepEqual(shown.map((block) => [block.block_id, block.previous_block_id]), [[x, z], [d.a, null], [z, d.a], [d.c, null]]);
+  // It matches the proposed document: the id just before each block there, and null for the removed block.
+  for (const block of shown) {
+    const at = proposedIds.indexOf(block.block_id);
+    assert.equal(block.previous_block_id, at <= 0 ? null : proposedIds[at - 1], block.block_id);
+  }
+  // Rule C4: an id, never text.
+  for (const block of shown) assert.ok(block.previous_block_id === null || proposedIds.includes(block.previous_block_id));
+
+  // Anyone else: still 403 NOT_REQUESTER, with no blocks and none of their ids.
+  for (const viewer of [fx!.people.member2, fx!.people.owner]) {
+    const refused = await call(viewer, 'GET', reviewPath(d, s));
+    assert.equal(refused.status, 403);
+    assert.equal(refused.body.code, 'NOT_REQUESTER');
+    assert.equal(refused.body.blocks, undefined);
+    assert.equal(refused.body.suggestion, undefined);
+    const text = JSON.stringify(refused.body);
+    assert.doesNotMatch(text, /previous_block_id|Xray|Zulu|Alpha/);
+    for (const id of [x, z]) assert.ok(!text.includes(id), 'no proposed block id');
+  }
 });
 
 test('only the asker may apply or reject; anyone else gets 403 NOT_REQUESTER', { skip: !url && SKIP }, async () => {
