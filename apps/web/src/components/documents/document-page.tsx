@@ -51,7 +51,7 @@ import { useCallback, useEffect, useMemo, useRef, useState, type KeyboardEvent }
 import { useRouter } from 'next/navigation';
 import useSWR, { useSWRConfig } from 'swr';
 import { FileText, Lock } from 'lucide-react';
-import type { JSONContent } from '@tiptap/core';
+import type { Editor, JSONContent } from '@tiptap/core';
 import { api } from '@/lib/api';
 import { useAuth } from '@/lib/auth-context';
 import { getSocket } from '@/lib/socket';
@@ -59,6 +59,7 @@ import { isNoAccess } from '@/lib/drive-actions';
 import { createDocumentProvider, READ_ONLY_RETRY_MS, READ_ONLY_STATUSES, type CollabStatus } from '@/lib/collab-provider';
 import { collaboratorName, namesWithDefty } from '@/lib/collab-people';
 import { announceDocumentUpdated } from '@/lib/document-events';
+import { liveContentOf } from '@/lib/document-live-content';
 import type { DocumentUser } from '@/lib/editor/document-extensions';
 import { AppDialog } from '@/components/overlay-primitives';
 import { Callout } from '@/components/controls/callout';
@@ -359,6 +360,9 @@ export function DocumentPage({ documentId, reviewId = null }: {
   const preview = useMemo(() => (reviewing && shownReview?.id === reviewing ? suggestionPreviewModel(shownReview, selectedIds, activeIndex) : null),
     [reviewing, shownReview, selectedIds, activeIndex]);
   const phone = useIsPhone();
+  // The live editor once it exists, as a content store for History's comparison (DOCS-UI U13, fix round 1).
+  const [liveEditor, setLiveEditor] = useState<Editor | null>(null);
+  const liveContent = useMemo(() => (liveEditor ? liveContentOf(liveEditor) : null), [liveEditor]);
   const revalidateSuggestions = suggestions.mutate;
   const closeReview = useCallback(() => {
     setReviewing(null);
@@ -376,12 +380,14 @@ export function DocumentPage({ documentId, reviewId = null }: {
       if (!payload || typeof payload !== 'object' || (payload as { id?: unknown }).id !== documentId) return;
       void revalidate();
       void revalidateSuggestions();
+      // A read-only History comparison reads the stored content again (the live editor's follows Yjs by itself).
+      if (contentKey) void mutateCache(contentKey);
       // Images waiting on the server's confirmation try again (lib/editor/blocks/document-image.tsx).
       announceDocumentUpdated(documentId);
     };
     socket.on('document:updated', onUpdated);
     return () => { socket.off('document:updated', onUpdated); };
-  }, [scope, documentId, revalidate, revalidateSuggestions]);
+  }, [scope, documentId, revalidate, revalidateSuggestions, contentKey, mutateCache]);
 
   // Awareness carries only the id (the server sets it again) and the caret colour.
   const me = useMemo<DocumentUser | null>(() => (user ? { id: user.id, color: caretColor(user.id) } : null), [user]);
@@ -461,6 +467,8 @@ export function DocumentPage({ documentId, reviewId = null }: {
     router.push(document.drive.name !== null ? `/drive/${encodeURIComponent(document.drive.id)}` : '/drive');
   };
 
+  // History compares with the live editor only while it is the one on screen (not the read-only copy).
+  const showsLiveEditor = !fallback && !!collab && everLive && !!me;
   let body;
   if (fallback) {
     body = readOnlyJson ? <LazyDocumentReadOnly content={readOnlyJson} /> : <p className="text-[13px]" style={{ color: 'var(--outline)' }}>Loading…</p>;
@@ -469,7 +477,8 @@ export function DocumentPage({ documentId, reviewId = null }: {
     // "Edited" line names the agent without a reload.
     body = (
       <LazyDocumentEditor documentId={documentId} provider={collab.session.provider} ydoc={collab.session.ydoc} user={me}
-        names={names} editable={editable} onNotice={say} suggestionPreview={preview} onAgentEdit={() => { void revalidate(); }} />
+        names={names} editable={editable} onNotice={say} suggestionPreview={preview} onAgentEdit={() => { void revalidate(); }}
+        onEditor={setLiveEditor} />
     );
   } else {
     body = <p className="text-[13px]" style={{ color: 'var(--outline)' }}>Loading…</p>;
@@ -543,6 +552,7 @@ export function DocumentPage({ documentId, reviewId = null }: {
             documentId={documentId}
             scope={scope}
             names={names}
+            liveContent={showsLiveEditor ? liveContent : null}
           />
         )}
       </div>

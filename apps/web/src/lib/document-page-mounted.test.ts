@@ -4,6 +4,7 @@ import { createRequire } from 'node:module';
 import { fileURLToPath } from 'node:url';
 import path from 'node:path';
 import * as Y from 'yjs';
+import { yDocToJson } from '@deft/doc-schema';
 import { appHtml, appStyles } from '../../test/mounted/app-styles';
 
 // The real /d/[documentId] page inside the real AuthProvider, mounted in
@@ -256,6 +257,8 @@ type Options = {
   documentGate?: Promise<void>;
   /** GET /api/documents/doc1/versions's versions (VERSIONS when not given). */
   versions?: unknown[];
+  /** POST /api/documents/doc1/versions/:id/restore (503 BUSY when not given). */
+  restore?: (versionId: string) => Reply;
   /** GET /api/documents/doc1/versions/:id's content_json (CONTENT when not given). */
   versionContent?: unknown;
   /** GET /api/documents/doc1/shares. */
@@ -367,6 +370,7 @@ async function open(browser: any, width: number, options: Options = {}) {
     const restore = /^\/api\/documents\/doc1\/versions\/([^/]+)\/restore$/.exec(url.pathname);
     if (restore && method === 'POST') {
       restores.push(restore[1]!);
+      if (options.restore) return reply(options.restore(restore[1]!));
       return send(503, { error: 'Live editing can’t take this change right now', code: 'BUSY' }, { 'Retry-After': '5' });
     }
     if (url.pathname === '/api/upload' && method === 'POST' && options.upload) return reply(options.upload(url));
@@ -1187,6 +1191,142 @@ test('U13 (f): at 390×844 with touch, presence shows 2 avatars and "+n", and Hi
     }
     const overflow = await tab.evaluate(() => document.documentElement.scrollWidth - window.innerWidth);
     assert.ok(overflow <= 0, `nothing past the viewport (overflow ${overflow}px)`);
+    assert.deepEqual(errors, []);
+    await tab.close();
+  } finally {
+    await browser.close();
+  }
+});
+
+// --- DOCS-UI U13 fix round 1: the comparison follows the document while it is open; its tabs work by keyboard ---
+
+/** The server's copy with block ids (paragraphs), as the live editor and the stored versions carry them. */
+function idDoc(blocks: Array<[string, string]>) {
+  const doc = new Y.Doc();
+  const fragment = doc.getXmlFragment('default');
+  const texts = new Map<string, Y.XmlText>();
+  for (const [id, text] of blocks) {
+    const paragraph = new Y.XmlElement('paragraph');
+    paragraph.setAttribute('id', id);
+    const yText = new Y.XmlText();
+    yText.insert(0, text);
+    paragraph.insert(0, [yText]);
+    fragment.insert(fragment.length, [paragraph]);
+    texts.set(id, yText);
+  }
+  return { doc, texts };
+}
+
+test('U13 fix 1 (live): an open comparison follows an agent\'s edit, then a Restore, without being reopened', async () => {
+  const browser = await launch();
+  try {
+    const { doc, texts } = idDoc([['b1', 'Goals for the launch'], ['b2', 'Ship the checkout redesign.']]);
+    // The version is the document as it is now, in the stored (canonical) form.
+    const versionContent = yDocToJson(doc);
+    const original = 'Ship the checkout redesign.';
+    const { tab, errors, restores } = await open(browser, 1280, {
+      document: { live: true, content_json: undefined },
+      collab: { mode: 'sync', doc },
+      versionContent,
+      ready: 'Goals for the launch',
+      // The restore, as the writer does it: the document goes back to the version, and live clients get the update.
+      restore: () => {
+        const b2 = texts.get('b2')!;
+        b2.delete(original.length, b2.length - original.length);
+        return { status: 200, body: { success: true } };
+      },
+    });
+    const panel = await openHistory(tab);
+    await panel.getByRole('button', { name: 'View Sent to client, v2' }).click();
+    await panel.getByText('No changes since this version.').waitFor();
+
+    // An agent's edit lands while the comparison stays open (a Yjs update from the server).
+    texts.get('b2')!.insert(original.length, ' Then measure the drop-off.');
+    await tab.locator('.ProseMirror').getByText('Ship the checkout redesign. Then measure the drop-off.').waitFor();
+    await panel.getByText('Ship the checkout redesign. Then measure the drop-off.').waitFor();
+    assert.equal(await panel.getByText('No changes since this version.').count(), 0, 'the comparison shows the edit');
+
+    // Restore: the comparison is back to no changes, still open.
+    await panel.getByRole('button', { name: 'Restore Sent to client, v2' }).click();
+    await panel.getByRole('button', { name: 'Restore', exact: true }).click();
+    await panel.getByText('Restored “Sent to client, v2”. Everyone with the document open sees it now.').waitFor();
+    await panel.getByText('No changes since this version.').waitFor();
+    assert.equal(await panel.getByText('Ship the checkout redesign. Then measure the drop-off.').count(), 0);
+    assert.deepEqual(restores, ['v-named']);
+    assert.deepEqual(errors, []);
+    await tab.close();
+  } finally {
+    await browser.close();
+  }
+});
+
+test('U13 fix 1 (read-only): after a Restore the comparison reads the stored content again', async () => {
+  const browser = await launch();
+  try {
+    const older = {
+      type: 'doc',
+      content: [
+        { type: 'heading', attrs: { id: 'b1', level: 2 }, content: [{ type: 'text', text: 'Goals' }] },
+        { type: 'paragraph', attrs: { id: 'b2' }, content: [{ type: 'text', text: 'Ship the old checkout.' }] },
+      ],
+    };
+    let restored = false;
+    let contentReads = 0;
+    const { tab, errors } = await open(browser, 1280, {
+      versionContent: older,
+      content: () => {
+        contentReads += 1;
+        return { status: 200, body: { document: { ...DOCUMENT, content_json: restored ? older : CONTENT } } };
+      },
+      restore: () => { restored = true; return { status: 200, body: { success: true } }; },
+    });
+    const panel = await openHistory(tab);
+    await panel.getByRole('button', { name: 'View Sent to client, v2' }).click();
+    await panel.getByText('Ship the old checkout.').waitFor();
+    const readsBefore = contentReads;
+    await panel.getByRole('button', { name: 'Restore Sent to client, v2' }).click();
+    await panel.getByRole('button', { name: 'Restore', exact: true }).click();
+    await panel.getByText('No changes since this version.').waitFor();
+    assert.ok(contentReads > readsBefore, 'the stored content was read again');
+    assert.deepEqual(errors, []);
+    await tab.close();
+  } finally {
+    await browser.close();
+  }
+});
+
+test('U13 fix 1: the comparison tabs work by keyboard: one tab stop, Left/Right and Home/End select and focus', async () => {
+  const browser = await launch();
+  try {
+    const { tab, errors } = await open(browser, 1280);
+    const panel = await openHistory(tab);
+    await panel.getByRole('button', { name: 'View Sent to client, v2' }).click();
+    const changes = panel.getByRole('tab', { name: 'Changes' });
+    const full = panel.getByRole('tab', { name: 'Full text' });
+    await changes.waitFor();
+    const state = async () => ({
+      changes: [await changes.getAttribute('aria-selected'), await changes.getAttribute('tabindex')],
+      full: [await full.getAttribute('aria-selected'), await full.getAttribute('tabindex')],
+      focused: await tab.evaluate(() => document.activeElement?.textContent ?? null),
+    });
+    await changes.focus();
+    assert.deepEqual(await state(), { changes: ['true', '0'], full: ['false', '-1'], focused: 'Changes' }, 'roving tabIndex');
+    await tab.keyboard.press('ArrowRight');
+    assert.deepEqual(await state(), { changes: ['false', '-1'], full: ['true', '0'], focused: 'Full text' }, 'ArrowRight');
+    await panel.getByText('Ship the checkout redesign.').waitFor();
+    await tab.keyboard.press('ArrowRight');
+    assert.deepEqual(await state(), { changes: ['true', '0'], full: ['false', '-1'], focused: 'Changes' }, 'ArrowRight wraps');
+    await tab.keyboard.press('ArrowLeft');
+    assert.equal((await state()).focused, 'Full text', 'ArrowLeft wraps');
+    await tab.keyboard.press('Home');
+    assert.deepEqual(await state(), { changes: ['true', '0'], full: ['false', '-1'], focused: 'Changes' }, 'Home');
+    await tab.keyboard.press('End');
+    assert.deepEqual(await state(), { changes: ['false', '-1'], full: ['true', '0'], focused: 'Full text' }, 'End');
+    // The tab panel is labelled by the selected tab.
+    assert.equal(await panel.getByRole('tabpanel', { name: 'Full text' }).count(), 1);
+    // Tab leaves the tab list (one tab stop): it never lands on the other tab.
+    await tab.keyboard.press('Tab');
+    assert.notEqual((await state()).focused, 'Changes');
     assert.deepEqual(errors, []);
     await tab.close();
   } finally {

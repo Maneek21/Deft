@@ -10,10 +10,12 @@
 //   lib/version-labels.ts). Line 2: "{relative} · by {name}", or
 //   "{relative} · {Agent} for {Asker}" for an agent's version.
 // - View opens a version (GET …/versions/:vid) with two tabs: "Changes" (the
-//   default) compares it with the document as it is now (GET ?content=1,
-//   which an editor can already read), block by block (lib/version-compare.ts,
-//   client-side), in the suggestion list's look; "Full text" is the
-//   read-only preview.
+//   default) compares it with the document as it is now, block by block
+//   (lib/version-compare.ts, client-side), in the suggestion list's look:
+//   the live editor's content while the page has one (fix round 1: it
+//   follows every edit while open), else GET ?content=1 (which an editor can
+//   already read), read again on the read-only interval and after a Restore.
+//   "Full text" is the read-only preview. The two are tabs by keyboard too.
 // - Restore (POST …/versions/:vid/restore) goes through the one writer, which
 //   first saves the content just before as an automatic version, then saves
 //   a "Restored from …" version, so history keeps both. A restore the writer
@@ -23,12 +25,14 @@
 // Who made a version shows only when the viewer may see that person (the
 // members list follows the people rule); otherwise nothing is said.
 
-import { useState, type FormEvent } from 'react';
-import useSWR from 'swr';
+import { useId, useRef, useState, useSyncExternalStore, type FormEvent, type KeyboardEvent } from 'react';
+import useSWR, { useSWRConfig } from 'swr';
 import useSWRInfinite from 'swr/infinite';
 import { History } from 'lucide-react';
 import type { JSONContent } from '@tiptap/core';
 import { api } from '@/lib/api';
+import { READ_ONLY_RETRY_MS } from '@/lib/collab-provider';
+import type { LiveContent } from '@/lib/document-live-content';
 import { formatDateTime, formatRelative } from '@/lib/time';
 import { compareVersions } from '@/lib/version-compare';
 import { versionCredit, versionDisplayLabel, type VersionKind } from '@/lib/version-labels';
@@ -85,16 +89,28 @@ function VersionPreview({ scope, documentId, versionId }: { scope: SessionScope;
   );
 }
 
-/** "Changes": the version against the document as it is now, block by block (no one credited per block). */
-function VersionChanges({ scope, documentId, versionId }: { scope: SessionScope; documentId: string; versionId: string }) {
+const NO_LIVE = () => () => {};
+const NOTHING = () => null;
+
+/**
+ * "Changes": the version against the document as it is now, block by block (no one credited per block). Fix round 1:
+ * the "now" side follows the document while the comparison is open. With the live editor, it is the editor's content
+ * (every local, remote, agent or restored change); without it (read-only), GET ?content=1, read again on the read-only
+ * interval, on focus, and after a Restore. The version side is read once.
+ */
+function VersionChanges({ scope, documentId, versionId, liveContent }: {
+  scope: SessionScope; documentId: string; versionId: string; liveContent: LiveContent | null;
+}) {
   const version = useVersion(scope, documentId, versionId);
-  const current = useSWR<{ document: { content_json?: JSONContent | null } }>(documentContentKey(scope, documentId), fetchScopedJson,
-    { revalidateOnFocus: false });
-  if (version.error || current.error) {
+  const live = useSyncExternalStore(liveContent?.subscribe ?? NO_LIVE, liveContent?.read ?? NOTHING, NOTHING);
+  const stored = useSWR<{ document: { content_json?: JSONContent | null } }>(liveContent ? null : documentContentKey(scope, documentId), fetchScopedJson,
+    { refreshInterval: READ_ONLY_RETRY_MS, revalidateOnFocus: true });
+  const current = liveContent ? live : stored.data ? (stored.data.document.content_json ?? null) : undefined;
+  if (version.error || (!liveContent && stored.error && !stored.data)) {
     return <p role="alert" className="text-[12px]" style={{ color: 'var(--on-surface-variant)' }}>Could not open this version.</p>;
   }
-  if (!version.data || !current.data) return <SkeletonRows rows={2} />;
-  const rows = compareVersions(version.data.version.content_json ?? null, current.data.document.content_json ?? null);
+  if (!version.data || current === undefined || (liveContent && current === null)) return <SkeletonRows rows={2} />;
+  const rows = compareVersions(version.data.version.content_json ?? null, current ?? null);
   if (rows.length === 0) return <p className="text-[12px]" style={{ color: 'var(--on-surface-variant)' }}>No changes since this version.</p>;
   return (
     <div className="max-h-[40vh] min-w-0 overflow-y-auto">
@@ -106,18 +122,48 @@ function VersionChanges({ scope, documentId, versionId }: { scope: SessionScope;
 type ViewMode = 'changes' | 'full';
 const VIEW_LABEL: Record<ViewMode, string> = { changes: 'Changes', full: 'Full text' };
 
-/** An open version: "Changes" (the default) and "Full text", as segmented tabs, full width. */
-function VersionView({ scope, documentId, versionId }: { scope: SessionScope; documentId: string; versionId: string }) {
+const VIEW_MODES: readonly ViewMode[] = ['changes', 'full'];
+
+/** The tab a key moves to (the WAI-ARIA tabs pattern): Left and Right wrap around, Home and End go to the ends. */
+export function nextTabIndex(key: string, index: number, count: number): number | null {
+  if (key === 'ArrowRight') return (index + 1) % count;
+  if (key === 'ArrowLeft') return (index - 1 + count) % count;
+  if (key === 'Home') return 0;
+  if (key === 'End') return count - 1;
+  return null;
+}
+
+/**
+ * An open version: "Changes" (the default) and "Full text", as segmented tabs, full width. Fix round 1: the tabs
+ * pattern by keyboard: one tab stop (the selected tab, roving tabIndex), arrows and Home/End select and focus.
+ */
+function VersionView({ scope, documentId, versionId, liveContent }: {
+  scope: SessionScope; documentId: string; versionId: string; liveContent: LiveContent | null;
+}) {
   const [mode, setMode] = useState<ViewMode>('changes');
+  const ids = useId();
+  const tabs = useRef<Array<HTMLButtonElement | null>>([]);
+  const onKeyDown = (event: KeyboardEvent<HTMLButtonElement>, index: number) => {
+    const next = nextTabIndex(event.key, index, VIEW_MODES.length);
+    if (next === null) return;
+    event.preventDefault();
+    setMode(VIEW_MODES[next]!);
+    tabs.current[next]?.focus();
+  };
   return (
     <div className="flex min-w-0 flex-col gap-2">
       <div role="tablist" aria-label="Compare with current" className="flex min-w-0 gap-1 rounded-[10px] p-0.5" style={{ background: 'var(--surface-container-high)' }}>
-        {(['changes', 'full'] as const).map((value) => (
+        {VIEW_MODES.map((value, index) => (
           <button
             key={value}
+            ref={(element) => { tabs.current[index] = element; }}
             type="button"
             role="tab"
+            id={`${ids}-${value}-tab`}
             aria-selected={mode === value}
+            aria-controls={`${ids}-view`}
+            tabIndex={mode === value ? 0 : -1}
+            onKeyDown={(event) => onKeyDown(event, index)}
             onClick={() => setMode(value)}
             className="deft-control deft-control-sm min-w-0 flex-1 rounded-lg px-2 text-[12px]"
             style={{
@@ -130,22 +176,25 @@ function VersionView({ scope, documentId, versionId }: { scope: SessionScope; do
           </button>
         ))}
       </div>
-      <div role="tabpanel" aria-label={VIEW_LABEL[mode]} className="min-w-0">
+      <div role="tabpanel" id={`${ids}-view`} aria-labelledby={`${ids}-${mode}-tab`} className="min-w-0">
         {mode === 'changes'
-          ? <VersionChanges scope={scope} documentId={documentId} versionId={versionId} />
+          ? <VersionChanges scope={scope} documentId={documentId} versionId={versionId} liveContent={liveContent} />
           : <VersionPreview scope={scope} documentId={documentId} versionId={versionId} />}
       </div>
     </div>
   );
 }
 
-export function DocumentHistoryPanel({ documentId, scope, names }: {
+export function DocumentHistoryPanel({ documentId, scope, names, liveContent = null }: {
   documentId: string;
   /** The signed-in session's cache scope: every read here is cached under it. */
   scope: SessionScope;
   /** People the viewer may see, by id (the members list). */
   names: ReadonlyMap<string, string>;
+  /** The live editor's content while the page shows it (lib/document-live-content.ts); null when read-only. */
+  liveContent?: LiveContent | null;
 }) {
+  const { mutate: mutateCache } = useSWRConfig();
   const pages = useSWRInfinite<VersionPage>(documentVersionPages(scope, documentId), fetchScopedJson, { revalidateFirstPage: true });
   const versions = pages.data?.flatMap((page) => page.versions) ?? [];
   const last = pages.data?.[pages.data.length - 1];
@@ -169,6 +218,9 @@ export function DocumentHistoryPanel({ documentId, scope, names }: {
     }
     setNote({ tone: 'done', text: `Restored “${versionDisplayLabel(version, names)}”. Everyone with the document open sees it now.` });
     void pages.mutate();
+    // An open comparison reads the document again (the live editor gets the restore as an update by itself).
+    const contentKey = documentContentKey(scope, documentId);
+    if (contentKey) void mutateCache(contentKey);
   };
 
   const saveName = async (event: FormEvent) => {
@@ -262,7 +314,7 @@ export function DocumentHistoryPanel({ documentId, scope, names }: {
                     </Callout>
                   </div>
                 )}
-                {open && <div className="min-w-0 pl-6"><VersionView key={version.id} scope={scope} documentId={documentId} versionId={version.id} /></div>}
+                {open && <div className="min-w-0 pl-6"><VersionView key={version.id} scope={scope} documentId={documentId} versionId={version.id} liveContent={liveContent} /></div>}
               </li>
             );
           })}

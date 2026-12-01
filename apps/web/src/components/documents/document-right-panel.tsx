@@ -11,6 +11,7 @@ import { X } from 'lucide-react';
 import { AppBottomSheet } from '@/components/overlay-primitives';
 import { DocumentHistoryPanel } from './document-history-panel';
 import type { SessionScope } from './document-keys';
+import type { LiveContent } from '@/lib/document-live-content';
 
 export type PanelTab = 'comments' | 'changes' | 'mentions';
 
@@ -32,9 +33,9 @@ export function useIsPhone(): boolean {
 // The `changes` tab reads "History" (DOCS-UI U13, design 3.6, ruling R2); its value stays `changes` for links and tests.
 const TAB_LABEL: Record<PanelTab, string> = { comments: 'Comments', changes: 'History', mentions: 'Mentions' };
 
-function PanelBody({ tab, onTab, canSeeHistory, documentId, scope, names, onClose }: {
+function PanelBody({ tab, onTab, canSeeHistory, documentId, scope, names, onClose, liveContent }: {
   tab: PanelTab; onTab: (tab: PanelTab) => void; canSeeHistory: boolean; documentId: string; scope: SessionScope;
-  names: ReadonlyMap<string, string>; onClose: () => void;
+  names: ReadonlyMap<string, string>; onClose: () => void; liveContent?: LiveContent | null;
 }) {
   const tabs: PanelTab[] = canSeeHistory ? ['comments', 'changes', 'mentions'] : ['comments', 'mentions'];
   const shown = tabs.includes(tab) ? tab : 'comments';
@@ -67,7 +68,7 @@ function PanelBody({ tab, onTab, canSeeHistory, documentId, scope, names, onClos
       </div>
       <div role="tabpanel" aria-label={TAB_LABEL[shown]} className="min-h-0 min-w-0 flex-1 overflow-y-auto">
         {shown === 'changes' ? (
-          <DocumentHistoryPanel documentId={documentId} scope={scope} names={names} />
+          <DocumentHistoryPanel documentId={documentId} scope={scope} names={names} liveContent={liveContent} />
         ) : (
           <p className="p-4 text-[13px]" style={{ color: 'var(--on-surface-variant)' }}>
             {shown === 'comments' ? 'Comments are coming soon.' : 'Mentions of this document are coming soon.'}
@@ -87,6 +88,8 @@ export function DocumentRightPanel(props: {
   documentId: string;
   scope: SessionScope;
   names: ReadonlyMap<string, string>;
+  /** The live editor's content, for History's comparison (null while the page is read-only). */
+  liveContent?: LiveContent | null;
 }) {
   const phone = useIsPhone();
   if (phone) {

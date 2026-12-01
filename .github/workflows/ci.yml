@@ -228,6 +228,7 @@ jobs:
           src/components/documents/document-header.test.tsx
           src/lib/version-compare.test.ts
           src/lib/version-labels.test.ts
+          src/lib/document-live-content.test.ts
           src/lib/meeting-notes.test.ts
           src/lib/suggestion-review.test.ts
           src/components/documents/suggestion-banner.test.tsx
