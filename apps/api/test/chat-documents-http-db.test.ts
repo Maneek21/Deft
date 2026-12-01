@@ -424,13 +424,15 @@ test('the Docs tab gives each row its share time and last edit, to seat-holders 
   const chat = await newChat([member, member2, guest], 'times');
   const elsewhereChat = await newChat([member, guest], 'elsewhere');
   // Shared into the chat: one the members can edit (the Workspace drive), one only viewable (a private drive with no
-  // members), and one in member's private drive. A share to a chat grants its guest seat-holder access too.
+  // members), and one in a private drive managed by someone outside the chat. A share to a chat grants its guest
+  // seat-holder access too. The manager is a fresh person: this file keeps `member` and `guest` holding full on no
+  // drive, which the "Link a drive" test relies on.
   const editable = await fx.insertDocument({ driveId: fx.workspaceDriveId, title: 'U4 editable' });
   await fx.share(editable, { space: chat }, 'view');
   const viewOnlyDrive = await fx.insertDrive({ kind: 'private', name: 'U4 nobody' });
   const viewOnly = await fx.insertDocument({ driveId: viewOnlyDrive, title: 'U4 view only' });
   await fx.share(viewOnly, { space: chat }, 'view');
-  const { document: privateDoc } = await privateDocument(member, 'U4 private');
+  const { document: privateDoc } = await privateDocument(await fx.addPerson(), 'U4 private');
   await fx.share(privateDoc, { space: chat }, 'comment');
   // Not listed: shared only to another chat (which the guest is in), or trashed after it was shared.
   const elsewhere = await fx.insertDocument({ driveId: fx.workspaceDriveId, title: 'U4 elsewhere' });
@@ -462,7 +464,7 @@ test('the Docs tab gives each row its share time and last edit, to seat-holders 
 
   // (a) A full member gets the three rows, newest share first, each with its share time and last edit.
   assert.deepEqual(view(await listFor(member)), [
-    [privateDoc, 'full', '2026-11-29T10:00:00.333Z', null, null],
+    [privateDoc, 'comment', '2026-11-29T10:00:00.333Z', null, null],
     [viewOnly, 'view', '2026-11-28T10:00:00.222Z', null, null],
     [editable, 'edit', '2026-11-27T10:00:00.111Z', '2026-11-30T12:00:00.999Z', member2],
   ]);
