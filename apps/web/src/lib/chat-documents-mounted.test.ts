@@ -1,8 +1,9 @@
 import assert from 'node:assert/strict';
-import test from 'node:test';
+import test, { before } from 'node:test';
 import { createRequire } from 'node:module';
 import { fileURLToPath } from 'node:url';
 import path from 'node:path';
+import { appHtml, appStyles } from '../../test/mounted/app-styles';
 
 // Documents in chat (plan Task F13), mounted in Chromium.
 // - With the app's Tailwind utilities, at a phone width (375 px) and a
@@ -18,12 +19,20 @@ import path from 'node:path';
 //   its replies (I3).
 // - The composer can't schedule a message while documents are attached
 //   (scheduled messages don't carry them yet).
+// - Plan Task U14 (component harnesses, never the whole chat; every page is
+//   U1's appHtml({ theme: 'dark' }) with appStyles: globals.css, its tokens and
+//   component classes, the controls):
+//   (a)/(b) a locked card's next step: "Ask {author} for access" under a
+//   person's message, which opens a DM with them (the messages harness stubs
+//   ChatContext's openDmWith onto window.__dmCalls; the real provider needs
+//   the whole layout), and the plain line under the viewer's own or an
+//   agent's message; (c) a pasted /d/<id> link unfurls only through the
+//   viewer-scoped POST /api/documents/cards (rule C4); (d)/(e) the Docs tab's
+//   two-line rows, named only through /api/members, and its 390 px targets.
 const web = fileURLToPath(new URL('../..', import.meta.url));
 const require = createRequire(path.join(web, 'package.json'));
 const { chromium } = require('playwright');
 const { build } = require('esbuild');
-const postcss = require('postcss');
-const tailwind = require('@tailwindcss/postcss');
 
 const NEXT_STUBS: Record<string, string> = {
   'next/navigation': 'export const usePathname = () => window.location.pathname; export const useRouter = () => ({ push() {}, replace() {}, refresh() {}, back() {}, prefetch() {} }); export const useSearchParams = () => new URLSearchParams(window.location.search);',
@@ -100,6 +109,45 @@ function Harness() {
     }));
 }
 createRoot(document.getElementById('root')).render(createElement(Harness));`,
+  // Messages with documents, each rendered as the chat renders them (MessageDocuments with the message's text, its
+  // author through messageAuthor and the members list, and the viewer's id). ChatContext is the default one with
+  // the members, and an openDmWith that records its arguments on window.__dmCalls.
+  messages: `import { createElement } from 'react';
+import { createRoot } from 'react-dom/client';
+import { setActiveSessionCacheScope } from ${src('lib/session-cache.ts')};
+import { ChatContext, useChatContext } from ${src('lib/chat-context.tsx')};
+import { MessageDocuments, messageAuthor } from ${src('components/documents/document-card.tsx')};
+setActiveSessionCacheScope('scope-a');
+window.__dmCalls = [];
+const members = [
+  { id: 'user-a', name: 'Ana Ruiz', email: 'a@example.test', avatar_url: null, kind: 'human' },
+  { id: 'user-sam', name: 'Sam Lee', email: 'sam@example.test', avatar_url: null, kind: 'human' },
+  { id: 'user-defty', name: 'Defty', email: 'deft-agent@system.local', avatar_url: null, kind: 'agent' },
+  { id: 'user-ben', name: 'Ben Ode', email: 'ben@example.test', avatar_url: null, kind: 'human' },
+];
+const messages = [
+  { id: 'm-sam', user_id: 'user-sam', user_name: 'Sam Lee', content: 'Have a look', metadata: { documents: [{ id: 'doc-locked-sam' }] } },
+  { id: 'm-self', user_id: 'user-a', user_name: 'Ana Ruiz', content: 'Mine', metadata: { documents: [{ id: 'doc-locked-self' }] } },
+  { id: 'm-agent', user_id: 'user-defty', user_name: 'Defty', content: 'From the agent', metadata: { is_agent_reply: true, documents: [{ id: 'doc-locked-agent' }] } },
+  { id: 'm-link', user_id: 'user-ben', user_name: 'Ben Ode', content: '<p>Spec: <a href="http://127.0.0.1/d/doc-9">http://127.0.0.1/d/doc-9</a></p>', metadata: null },
+];
+function Harness() {
+  const chat = useChatContext();
+  const value = { ...chat, orgMembers: members, openDmWith: async (id, name) => { window.__dmCalls.push([id, name]); return true; } };
+  return createElement(ChatContext.Provider, { value },
+    createElement('div', { style: { padding: '16px' } }, messages.map((msg) => createElement('div', { key: msg.id, 'data-testid': 'message-' + msg.id },
+      createElement('p', null, msg.user_name + ': ' + msg.id),
+      createElement(MessageDocuments, { metadata: msg.metadata, sessionScope: 'scope-a', text: msg.content, author: messageAuthor(msg, members), selfId: 'user-a' })))));
+}
+createRoot(document.getElementById('root')).render(createElement(Harness));`,
+  // A chat's Docs tab, read under a session scope as AuthProvider sets it (no AuthProvider: Defty's id is unknown).
+  docsTab: `import { createElement } from 'react';
+import { createRoot } from 'react-dom/client';
+import { setActiveSessionCacheScope } from ${src('lib/session-cache.ts')};
+import { SpaceDocsTab } from ${src('components/documents/space-docs-tab.tsx')};
+setActiveSessionCacheScope('scope-a');
+createRoot(document.getElementById('root')).render(createElement('div', { style: { display: 'flex', flexDirection: 'column', height: '100vh' } },
+  createElement(SpaceDocsTab, { sessionScope: 'scope-a', spaceId: 'space-1', spaceName: 'design', isDm: false })));`,
 };
 
 const bundled = new Map<string, string>();
@@ -133,19 +181,17 @@ async function bundle(name: keyof typeof ENTRIES): Promise<string> {
   return js;
 }
 
-let compiledCss: string | null = null;
-/** The app's Tailwind utilities, generated for the components these tests mount. */
-async function css(): Promise<string> {
-  if (compiledCss) return compiledCss;
-  const sources = ['src/components/documents', 'src/components/rich-composer.tsx', 'src/components/thread-panel.tsx']
-    .map((source) => `@source "${path.join(web, source).replace(/\\/g, '/')}";`).join('\n');
-  const result = await postcss([tailwind({ base: web })]).process(`@import "tailwindcss" source(none);\n${sources}\n`,
-    { from: path.join(web, 'src/app/chat-documents-test.css') });
-  compiledCss = result.css as string;
-  return compiledCss;
-}
-
-const PAGE = '<!doctype html><html><head></head><body style="margin:0"><div id="root"></div></body></html>';
+/**
+ * The page every test mounts into: U1's appHtml in the dark theme, with the app styles (globals.css with its
+ * tokens and component classes, and the Tailwind utilities for the components these tests mount and the controls).
+ */
+let PAGE = '';
+before(async () => {
+  PAGE = appHtml({
+    theme: 'dark',
+    css: await appStyles(['src/components/documents', 'src/components/rich-composer.tsx', 'src/components/thread-panel.tsx', 'src/components/controls']),
+  });
+});
 
 async function launch() {
   return chromium.launch({ headless: true, ...(process.env.DEFT_TEST_BROWSER_EXECUTABLE ? { executablePath: process.env.DEFT_TEST_BROWSER_EXECUTABLE } : {}) });
@@ -157,7 +203,6 @@ async function mount(tab: any, name: keyof typeof ENTRIES, access: string | null
   if (access) {
     await tab.evaluate(`localStorage.setItem('deft-access-token', ${JSON.stringify(access)}); localStorage.setItem('deft-refresh-token', ${JSON.stringify(access)});`);
   }
-  await tab.addStyleTag({ content: await css() });
   await tab.addScriptTag({ content: await bundle(name) });
 }
 
@@ -180,7 +225,8 @@ const MEASURE = `(() => {
     title: box(title),
     hidden: box(document.querySelector('[data-testid="document-card-hidden"]')),
     prompt: box(prompt),
-    controls: { role: box(prompt ? prompt.querySelector('select') : null), share: box(button('Share')), dontShare: box(button("Don't share")) },
+    controls: { role: box(prompt ? prompt.querySelector('button[aria-haspopup="menu"]') : null), share: box(button('Share')), dontShare: box(button("Don't share")) },
+    noSelect: !prompt || prompt.querySelector('select') === null,
     titleTruncated: !!title && title.scrollWidth > title.clientWidth,
     sentence: prompt ? prompt.textContent || '' : '',
   };
@@ -190,7 +236,7 @@ type Box = { left: number; right: number; top: number; bottom: number; width: nu
 type Seen = {
   overflow: number; viewport: number;
   card: Box; title: Box; hidden: Box; prompt: Box; controls: Record<string, Box>;
-  titleTruncated: boolean; sentence: string;
+  titleTruncated: boolean; sentence: string; noSelect: boolean;
 };
 
 async function mountAt(browser: any, width: number): Promise<{ seen: Seen; shares: unknown[]; closed: boolean }> {
@@ -218,12 +264,13 @@ async function mountAt(browser: any, width: number): Promise<{ seen: Seen; share
   // Plain JavaScript, sent as text: tsx's helpers (`__name`) don't exist in the page.
   const seen: Seen = await tab.evaluate(MEASURE);
 
-  await tab.locator('[data-testid="posting-prompt"] select').selectOption('edit');
+  // The role picker is the shared MenuSelect (U14): open it and pick "Can edit".
+  await tab.getByRole('button', { name: 'Role for #design-and-research' }).click();
+  await tab.getByRole('menuitemradio', { name: 'Can edit' }).click();
   await tab.getByRole('button', { name: 'Share', exact: true }).click();
   await tab.getByText(/Shared with #design-and-research/).waitFor();
   // A second prompt run: "Don't share" closes it and sends nothing.
   await tab.reload();
-  await tab.addStyleTag({ content: await css() });
   await tab.addScriptTag({ content: await bundle('layout') });
   await tab.getByRole('button', { name: "Don't share" }).click();
   await tab.getByTestId('prompt-closed').waitFor();
@@ -251,6 +298,7 @@ for (const width of [375, 1280]) {
         assert.ok(box.bottom - box.top >= 32, `${name} is big enough to tap: ${box.bottom - box.top} px`);
       }
       assert.match(seen.sentence, /8 people in #design-and-research can't open this, including 1 guest\./);
+      assert.equal(seen.noSelect, true, 'the prompt has no native select');
       assert.deepEqual(shares, [{ principal_type: 'space', principal_id: 'space-1', role: 'edit' }]);
       assert.equal(closed, true, "Don't share closes the prompt");
     } finally {
@@ -375,6 +423,200 @@ test('the composer can’t schedule a message while documents are attached', asy
     await tab.getByTestId('clear-documents').click();
     assert.equal(await schedule.isDisabled(), false);
     assert.equal(await schedule.getAttribute('title'), 'Schedule send');
+  } finally {
+    await browser.close();
+  }
+});
+
+// ── Plan Task U14 ───────────────────────────────────────────────────────────
+
+/** Mounts the messages harness. `doc9` is what the cards endpoint answers for the linked doc-9. Every request path is kept. */
+async function mountMessages(browser: any, doc9: 'card' | 'null', options: { touch?: boolean } = {}) {
+  const context = await browser.newContext({
+    viewport: options.touch ? { width: 390, height: 844 } : { width: 1280, height: 800 },
+    ...(options.touch ? { hasTouch: true, isMobile: true } : {}),
+  });
+  const tab = await context.newPage();
+  tab.setDefaultTimeout(6000);
+  const asked: string[] = [];
+  const paths: string[] = [];
+  await tab.route('**/*', (route: any) => {
+    const request = route.request();
+    const url = new URL(request.url());
+    if (url.origin !== 'http://127.0.0.1') return route.abort();
+    paths.push(`${request.method()} ${url.pathname}`);
+    if (url.pathname === '/chat') return route.fulfill({ contentType: 'text/html', body: PAGE });
+    if (url.pathname === '/api/documents/cards' && request.method() === 'POST') {
+      const ids = (JSON.parse(request.postData() ?? '{}').ids ?? []) as string[];
+      asked.push(...ids);
+      const cards: Record<string, unknown> = {};
+      for (const id of ids) {
+        cards[id] = id === 'doc-9' && doc9 === 'card' ? { id, title: 'Linked spec', icon: null, drive_name: 'Engineering', role: 'comment' } : null;
+      }
+      return route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ cards }) });
+    }
+    return route.abort();
+  });
+  await mount(tab, 'messages', null);
+  return { context, tab, asked, paths };
+}
+
+test('U14 (a): a locked card under Sam’s message offers "Ask Sam Lee for access", which opens a DM with Sam; 44×44 at 390 px with touch', async () => {
+  const browser = await launch();
+  try {
+    const { tab } = await mountMessages(browser, 'card', { touch: true });
+    const sam = tab.getByTestId('message-m-sam');
+    await sam.getByText("You can't open this document.").waitFor();
+    const ask = sam.getByRole('button', { name: 'Ask Sam Lee for access' });
+    await ask.waitFor();
+    const box = await ask.boundingBox();
+    assert.ok(box && box.width >= 44 && box.height >= 44, `the button is at least 44×44: ${JSON.stringify(box)}`);
+    assert.equal(await sam.getByText('Ask whoever posted it to share it with you.').count(), 0);
+    await ask.click();
+    assert.deepEqual(await tab.evaluate('window.__dmCalls'), [['user-sam', 'Sam Lee']], 'openDmWith gets Sam’s id and name');
+    const width = await tab.evaluate('document.documentElement.scrollWidth') as number;
+    assert.ok(width <= 390, `no sideways scroll: ${width}`);
+  } finally {
+    await browser.close();
+  }
+});
+
+test('U14 (b): under the viewer’s own message, or an agent’s, a locked card offers no DM, only the "whoever posted it" line', async () => {
+  const browser = await launch();
+  try {
+    const { tab } = await mountMessages(browser, 'card');
+    for (const id of ['m-self', 'm-agent']) {
+      const message = tab.getByTestId(`message-${id}`);
+      await message.getByText("You can't open this document.").waitFor();
+      await message.getByText('Ask whoever posted it to share it with you.').waitFor();
+      assert.equal(await message.getByRole('button').count(), 0, `${id}: no button`);
+      assert.equal(await message.getByText(/for access/).count(), 0, `${id}: no "Ask … for access"`);
+    }
+    assert.deepEqual(await tab.evaluate('window.__dmCalls'), []);
+  } finally {
+    await browser.close();
+  }
+});
+
+test('U14 (c): a pasted /d/<id> link unfurls through the viewer-scoped cards endpoint; with null, the locked card and no title', async () => {
+  const browser = await launch();
+  try {
+    const shown = await mountMessages(browser, 'card');
+    const linked = shown.tab.getByTestId('message-m-link');
+    await linked.getByText('Linked spec').waitFor();
+    assert.equal(await linked.locator('a[data-testid="document-card"]').getAttribute('href'), '/d/doc-9');
+    assert.equal(await linked.locator('[data-testid="document-card"], [data-testid="document-card-hidden"]').count(), 1, 'one card for the link');
+    assert.ok(shown.asked.includes('doc-9'), `POST /api/documents/cards asked for doc-9: ${JSON.stringify(shown.asked)}`);
+    await shown.context.close();
+
+    const hidden = await mountMessages(browser, 'null');
+    const locked = hidden.tab.getByTestId('message-m-link');
+    await locked.getByText("You can't open this document.").waitFor();
+    assert.equal(await hidden.tab.getByText('Linked spec').count(), 0, 'no title');
+    assert.equal(await locked.locator('[data-testid="document-card"]').count(), 0, 'no link to the document');
+    assert.ok(hidden.asked.includes('doc-9'));
+    // Only the viewer-scoped cards endpoint was asked: nothing read the document itself.
+    assert.deepEqual(hidden.paths.filter((entry) => entry.includes('/api/') && entry !== 'POST /api/documents/cards'), []);
+  } finally {
+    await browser.close();
+  }
+});
+
+const HOUR = 60 * 60 * 1000;
+
+/** Mounts the Docs tab; `/api/members` answers `members`. Resolves `membersRead` once the members list was served. */
+async function mountDocsTab(browser: any, members: Array<{ id: string; name: string }>, options: { touch?: boolean } = {}) {
+  const context = await browser.newContext({
+    viewport: options.touch ? { width: 390, height: 844 } : { width: 1280, height: 800 },
+    ...(options.touch ? { hasTouch: true, isMobile: true } : {}),
+  });
+  const tab = await context.newPage();
+  tab.setDefaultTimeout(6000);
+  let served: () => void = () => {};
+  const membersRead = new Promise<void>((resolve) => { served = resolve; });
+  const editedAt = new Date(Date.now() - 2 * HOUR - 5 * 60 * 1000).toISOString();
+  await tab.route('**/*', (route: any) => {
+    const request = route.request();
+    const url = new URL(request.url());
+    const json = (body: unknown) => route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify(body) });
+    if (url.origin !== 'http://127.0.0.1') return route.abort();
+    if (url.pathname === '/chat') return route.fulfill({ contentType: 'text/html', body: PAGE });
+    if (url.pathname === '/api/spaces/space-1/documents') {
+      return json({
+        linked_drive: null,
+        can_link: true,
+        shared: [
+          { id: 'doc-1', title: 'Checkout spec', home: { drive_name: 'Engineering', folder_name: null }, role: 'edit',
+            shared_at: editedAt, last_edited_at: editedAt, last_edited_by: 'user-ana' },
+          { id: 'doc-2', title: LONG_TITLE, home: { drive_name: null, folder_name: null }, role: 'view',
+            shared_at: editedAt, last_edited_at: null, last_edited_by: null },
+        ],
+        next_cursor: null,
+      });
+    }
+    if (url.pathname === '/api/members') { served(); return json(members); }
+    if (url.pathname === '/api/drives') return json({ drives: [{ id: 'drive-1', name: 'Engineering', role: 'full', frozen: false }] });
+    return route.abort();
+  });
+  await mount(tab, 'docsTab', null);
+  await tab.getByText('Checkout spec').waitFor();
+  return { context, tab, membersRead };
+}
+
+test('U14 (d): Docs tab rows read "Edited {relative} by {name}" with the name from /api/members, and drop "by" when it doesn’t name them', async () => {
+  const browser = await launch();
+  try {
+    const named = await mountDocsTab(browser, [{ id: 'user-ana', name: 'Ana Ruiz' }]);
+    await named.tab.getByText('Engineering · Edited 2h ago by Ana Ruiz').waitFor();
+    const rows = named.tab.getByTestId('space-docs-row');
+    assert.equal(await rows.count(), 2);
+    assert.match(await rows.nth(0).innerText(), /Can edit/, 'the role pill');
+    const second = await rows.nth(1).innerText();
+    assert.match(second, /Shared with you/);
+    assert.doesNotMatch(second, /Edited/, 'no "Edited" before the first edit');
+    assert.match(second, /Can view/);
+    await named.context.close();
+
+    const absent = await mountDocsTab(browser, [{ id: 'user-sam', name: 'Sam Lee' }]);
+    await absent.membersRead;
+    await absent.tab.getByText('Engineering · Edited 2h ago').waitFor();
+    await absent.tab.waitForTimeout(250);
+    const first = await absent.tab.getByTestId('space-docs-row').nth(0).innerText();
+    assert.match(first, /Edited 2h ago/);
+    assert.doesNotMatch(first, / by /, 'no "by" for someone the members list doesn’t name');
+    assert.doesNotMatch(first, /user-ana/, 'never the id');
+  } finally {
+    await browser.close();
+  }
+});
+
+test('U14 (e): the Docs tab at 390×844 with touch: rows at least 52 px, the link-drive pickers and buttons at least 44×44, no sideways scroll', async () => {
+  const browser = await launch();
+  try {
+    const { tab } = await mountDocsTab(browser, [{ id: 'user-ana', name: 'Ana Ruiz' }], { touch: true });
+    const rows = tab.getByTestId('space-docs-row');
+    for (let i = 0; i < await rows.count(); i += 1) {
+      const box = await rows.nth(i).boundingBox();
+      assert.ok(box && box.height >= 52, `row ${i} is at least 52 px tall: ${JSON.stringify(box)}`);
+      assert.ok(box.x >= 0 && box.x + box.width <= 390, `row ${i} stays on screen`);
+    }
+    await tab.getByRole('button', { name: 'Link a drive' }).click();
+    const form = tab.getByTestId('link-drive-form');
+    await form.waitFor();
+    assert.equal(await form.locator('select').count(), 0, 'no native select');
+    const targets = {
+      drive: form.getByRole('button', { name: 'Drive' }),
+      role: form.getByRole('button', { name: 'Role' }),
+      link: form.getByRole('button', { name: 'Link', exact: true }),
+      cancel: form.getByRole('button', { name: 'Cancel' }),
+    };
+    for (const [name, target] of Object.entries(targets)) {
+      const box = await target.boundingBox();
+      assert.ok(box && box.width >= 44 && box.height >= 44, `${name} is at least 44×44: ${JSON.stringify(box)}`);
+      assert.ok(box.x >= 0 && box.x + box.width <= 390, `${name} stays on screen`);
+    }
+    const width = await tab.evaluate('document.documentElement.scrollWidth') as number;
+    assert.ok(width <= 390, `no sideways scroll: ${width}`);
   } finally {
     await browser.close();
   }

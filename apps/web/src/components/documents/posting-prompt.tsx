@@ -17,11 +17,15 @@ import { useState } from 'react';
 import useSWR, { mutate as swrMutate } from 'swr';
 import { X } from 'lucide-react';
 import { api } from '@/lib/api';
+import { ROLE_LABEL } from '@/lib/document-copy';
+import { MenuSelect, type MenuSelectOption } from '../controls/menu-select';
 import { audienceKey, fetchScoped, revalidateSpaceDocuments, type SessionScope } from './keys';
 
 export { audienceKey };
 export type Audience = { cannot_open: number; guests: number; can_share: boolean };
 type ShareRole = 'view' | 'comment' | 'edit';
+const SHARE_ROLE_OPTIONS: ReadonlyArray<MenuSelectOption<ShareRole>> = (['view', 'comment', 'edit'] as const)
+  .map((value) => ({ value, label: ROLE_LABEL[value] }));
 
 /** Where the prompt says the document went: `#chat`, or "this conversation" in a DM. */
 export function promptPlace(spaceName: string, isDm: boolean): string {
@@ -92,7 +96,6 @@ export function PostingPrompt({
     }
   };
 
-  const control = 'min-h-[36px] rounded-md px-3 text-[12px]';
   return (
     <div className="mt-1.5 flex w-full max-w-[520px] min-w-0 flex-col gap-2 rounded-lg px-3 py-2.5"
       style={{ background: 'var(--surface-container)', border: '1px dashed var(--outline-variant)' }}
@@ -103,17 +106,11 @@ export function PostingPrompt({
       </p>
       <div className="flex min-w-0 flex-wrap items-center gap-2">
         <span className="text-[12px]" style={{ color: 'var(--on-surface-variant)' }}>Give {place}</span>
-        <select aria-label={`Role for ${place}`} value={role} onChange={(e) => setRole(e.target.value as ShareRole)} disabled={busy}
-          className={control} style={{ background: 'var(--surface)', border: '1px solid var(--outline-variant)', color: 'var(--on-surface)' }}>
-          <option value="view">Can view</option>
-          <option value="comment">Can comment</option>
-          <option value="edit">Can edit</option>
-        </select>
-        <button type="button" onClick={() => { void share(); }} disabled={busy}
-          className={`${control} font-semibold text-white disabled:opacity-60`} style={{ background: 'var(--primary-container)' }}>
+        <MenuSelect ariaLabel={`Role for ${place}`} value={role} onChange={setRole} disabled={busy} options={SHARE_ROLE_OPTIONS} />
+        <button type="button" onClick={() => { void share(); }} disabled={busy} className="deft-btn deft-btn-primary">
           {busy ? 'Sharing…' : 'Share'}
         </button>
-        <button type="button" onClick={onClose} disabled={busy} className={control} style={{ color: 'var(--on-surface-variant)' }}>
+        <button type="button" onClick={onClose} disabled={busy} className="deft-btn deft-btn-ghost">
           Don&apos;t share
         </button>
       </div>

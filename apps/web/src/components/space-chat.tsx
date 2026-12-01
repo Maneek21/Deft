@@ -86,7 +86,8 @@ import {
   readHistoryPage,
 } from '@/lib/chat-history-merge';
 import { ChatLoadError } from './chat-load-error';
-import { MessageDocuments, useDocumentCardsRefresh } from './documents/document-card';
+import { MessageDocuments, messageAuthor, useDocumentCardsRefresh } from './documents/document-card';
+import { JumpToLatestPill } from './jump-to-latest-pill';
 import { DocumentPicker, PendingDocuments, type PickedDocument } from './documents/document-picker';
 import { SpaceDocsTab } from './documents/space-docs-tab';
 import {
@@ -2177,6 +2178,9 @@ export function SpaceChat({
                                     spaceName={spaceName}
                                     isDm={isDm}
                                     promptIds={msg.user_id === user?.id ? postingPrompts[msg.id] : undefined}
+                                    text={msg.content}
+                                    author={messageAuthor(msg, orgMembers)}
+                                    selfId={user?.id ?? null}
                                     onPromptClosed={(documentId) => setPostingPrompts((current) => {
                                       const left = (current[msg.id] ?? []).filter((id) => id !== documentId);
                                       const next = { ...current };
@@ -2355,6 +2359,9 @@ export function SpaceChat({
                                     spaceName={spaceName}
                                     isDm={isDm}
                                     promptIds={msg.user_id === user?.id ? postingPrompts[msg.id] : undefined}
+                                    text={msg.content}
+                                    author={messageAuthor(msg, orgMembers)}
+                                    selfId={user?.id ?? null}
                                     onPromptClosed={(documentId) => setPostingPrompts((current) => {
                                       const left = (current[msg.id] ?? []).filter((id) => id !== documentId);
                                       const next = { ...current };
@@ -2439,13 +2446,7 @@ export function SpaceChat({
             );
           })}
           <div ref={messagesEndRef} />
-          {showJumpToLatest && (
-            <button onClick={scrollToBottom}
-              className="sticky bottom-4 left-1/2 -translate-x-1/2 px-3 py-1.5 rounded-full text-[0.75rem] font-medium z-10"
-              style={{ background: 'var(--primary-container)', color: '#fff', boxShadow: 'var(--glass-shadow)' }}>
-              ↓ Jump to latest
-            </button>
-          )}
+          {showJumpToLatest && <JumpToLatestPill onClick={scrollToBottom} />}
         </div>
 
         {visibleDeftyWork(deftyWork, spaceId, null, messages.filter(message => !message.is_deleted).map(message => message.id)).length > 0 && <DeftyWorkingIndicator />}
