@@ -43,6 +43,85 @@ export function useBodyScrollLock(open: boolean) {
   }, [open]);
 }
 
+// Open overlays form a stack, newest on top (U8): a menu opened inside a
+// dialog sits above it. Only the top layer handles Escape (if it doesn't close
+// on Escape, nothing does), and a pointerdown closes a layer only when it lands
+// outside that layer and outside every layer above it (those are its children,
+// often portaled outside its DOM). One document listener of each kind serves
+// the whole stack.
+export type OverlayLayerConfig = {
+  onClose: () => void;
+  refs: RefObject<HTMLElement | null>[];
+  closeOnOutside: boolean;
+  closeOnEscape: boolean;
+};
+export type OverlayLayer = { config: OverlayLayerConfig };
+
+export function createOverlayStack() {
+  const layers: OverlayLayer[] = [];
+  const contains = (layer: OverlayLayer, target: Node) => layer.config.refs.some((ref) => ref.current?.contains(target));
+  return {
+    push(layer: OverlayLayer) {
+      const at = layers.indexOf(layer);
+      if (at >= 0) layers.splice(at, 1);
+      layers.push(layer);
+    },
+    remove(layer: OverlayLayer) {
+      const at = layers.indexOf(layer);
+      if (at >= 0) layers.splice(at, 1);
+    },
+    size: () => layers.length,
+    /** The layer Escape closes: the top one, or none when the top one ignores Escape. */
+    escapeTarget(): OverlayLayer | null {
+      const top = layers[layers.length - 1];
+      return top && top.config.closeOnEscape ? top : null;
+    },
+    /** The layers a pointerdown on `target` closes, top first. */
+    outsideTargets(target: Node): OverlayLayer[] {
+      const closing: OverlayLayer[] = [];
+      for (let i = layers.length - 1; i >= 0; i -= 1) {
+        const layer = layers[i]!;
+        // Inside this layer: neither it nor any layer below it (its parents) closes.
+        if (contains(layer, target)) break;
+        if (layer.config.closeOnOutside) closing.push(layer);
+      }
+      return closing;
+    },
+  };
+}
+
+const overlayStack = createOverlayStack();
+
+function handleStackPointerDown(event: PointerEvent) {
+  const target = event.target as Node | null;
+  if (!target) return;
+  for (const layer of overlayStack.outsideTargets(target)) layer.config.onClose();
+}
+
+function handleStackKeyDown(event: KeyboardEvent) {
+  if (event.key !== 'Escape') return;
+  const layer = overlayStack.escapeTarget();
+  if (!layer) return;
+  event.preventDefault();
+  layer.config.onClose();
+}
+
+function pushOverlayLayer(layer: OverlayLayer) {
+  if (overlayStack.size() === 0) {
+    document.addEventListener('pointerdown', handleStackPointerDown);
+    document.addEventListener('keydown', handleStackKeyDown);
+  }
+  overlayStack.push(layer);
+}
+
+function popOverlayLayer(layer: OverlayLayer) {
+  overlayStack.remove(layer);
+  if (overlayStack.size() === 0) {
+    document.removeEventListener('pointerdown', handleStackPointerDown);
+    document.removeEventListener('keydown', handleStackKeyDown);
+  }
+}
+
 export function useOverlayDismiss({
   open,
   onClose,
@@ -56,31 +135,24 @@ export function useOverlayDismiss({
   closeOnOutside?: boolean;
   closeOnEscape?: boolean;
 }) {
+  const layer = useRef<OverlayLayer>({ config: { onClose, refs, closeOnOutside, closeOnEscape } });
+  // The latest handlers and refs, kept after each render (declared before the
+  // push below, so a layer opening in this commit is pushed with them).
+  useEffect(() => {
+    layer.current.config = { onClose, refs, closeOnOutside, closeOnEscape };
+  });
+  // Keyed only on `open`: a re-render never moves a layer to the top.
   useEffect(() => {
     if (!open) return;
-
-    const handlePointerDown = (event: PointerEvent) => {
-      if (!closeOnOutside) return;
-      const target = event.target as Node;
-      if (refs.some((ref) => ref.current?.contains(target))) return;
-      onClose();
-    };
-
-    const handleKeyDown = (event: KeyboardEvent) => {
-      if (closeOnEscape && event.key === 'Escape') {
-        event.preventDefault();
-        onClose();
-      }
-    };
-
-    document.addEventListener('pointerdown', handlePointerDown);
-    document.addEventListener('keydown', handleKeyDown);
-    return () => {
-      document.removeEventListener('pointerdown', handlePointerDown);
-      document.removeEventListener('keydown', handleKeyDown);
-    };
-  }, [closeOnEscape, closeOnOutside, onClose, open, refs]);
+    const entry = layer.current;
+    pushOverlayLayer(entry);
+    return () => popOverlayLayer(entry);
+  }, [open]);
 }
+
+/** z-index for an overlay opened from inside a modal (AppDialog is z-100), so it shows above it. */
+const NESTED_OVERLAY_Z = 110;
+const insideModal = (element: HTMLElement | null | undefined) => !!element?.closest('[aria-modal="true"]');
 
 function useReturnFocus(open: boolean, anchorRef?: RefObject<HTMLElement | null>) {
   const lastOpen = useRef(false);
@@ -256,6 +328,7 @@ export function AppBottomSheet({
   children,
   footer,
   mobileOnly = false,
+  raised = false,
 }: {
   open: boolean;
   onClose: () => void;
@@ -263,6 +336,8 @@ export function AppBottomSheet({
   children: ReactNode;
   footer?: ReactNode;
   mobileOnly?: boolean;
+  /** Opened from inside a modal (a MenuSelect in an AppDialog on a phone): shows above it. */
+  raised?: boolean;
 }) {
   const mounted = useMounted();
   const panelRef = useRef<HTMLDivElement>(null);
@@ -279,7 +354,7 @@ export function AppBottomSheet({
   if (!mounted || !open) return null;
 
   return createPortal(
-    <div className={`fixed inset-0 z-[90] flex items-end ${mobileOnly ? 'md:hidden' : ''}`}>
+    <div className={`fixed inset-0 ${raised ? 'z-[110]' : 'z-[90]'} flex items-end ${mobileOnly ? 'md:hidden' : ''}`}>
       <AppBackdrop onClose={onClose} subtle />
       <div
         ref={panelRef}
@@ -365,7 +440,7 @@ export function AnchoredOverlay({
         bottom: (visual?.offsetTop ?? 0) + (visual?.height ?? window.innerHeight),
         right: (visual?.offsetLeft ?? 0) + (visual?.width ?? window.innerWidth) };
       const measured = placeChatMenu(anchorRef.current.getBoundingClientRect(), viewportRef.current.getBoundingClientRect(), viewport, width, panelRef.current?.scrollHeight ?? 0);
-      setStyle({ position: 'fixed', ...measured, overscrollBehavior: 'contain' });
+      setStyle({ position: 'fixed', ...measured, overscrollBehavior: 'contain', ...(insideModal(anchorRef.current) ? { zIndex: NESTED_OVERLAY_Z } : {}) });
       return;
     }
     const next = getAnchoredPosition(anchorRef.current, width, side, align);
@@ -376,6 +451,7 @@ export function AnchoredOverlay({
       top: next.top,
       transform: next.transform,
       maxHeight: next.maxHeight,
+      ...(insideModal(anchorRef.current) ? { zIndex: NESTED_OVERLAY_Z } : {}),
     });
   }, [align, anchorRef, side, width, viewportRef]);
 
@@ -452,6 +528,9 @@ export function AppMenu({
   useReturnFocus(open, anchorRef);
   const itemRefs = useRef<Array<HTMLButtonElement | null>>([]);
   const [isMobile, setIsMobile] = useState(false);
+  const [raised, setRaised] = useState(false);
+  // A menu opened from inside a dialog shows above it.
+  useEffect(() => { if (open) setRaised(insideModal(anchorRef.current)); }, [anchorRef, open]);
 
   useEffect(() => {
     const check = () => setIsMobile(window.innerWidth < 768);
@@ -510,7 +589,7 @@ export function AppMenu({
 
   if (isMobile) {
     return (
-      <AppBottomSheet open={open} onClose={onClose} title={ariaLabel}>
+      <AppBottomSheet open={open} onClose={onClose} title={ariaLabel} raised={raised}>
         {content}
       </AppBottomSheet>
     );

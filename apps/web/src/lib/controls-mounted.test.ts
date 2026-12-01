@@ -99,3 +99,85 @@ test('mounted controls: keyboard menus, native inputs, themes and target sizes',
     }
   } finally { await browser.close(); }
 });
+
+// Nested overlays (U8): a MenuSelect inside an AppDialog. The menu shows above
+// the dialog; only the top overlay handles Escape, and a pointerdown closes a
+// layer only outside it and every layer above it.
+async function nestedBundle() {
+  const result = await build({
+    stdin: { resolveDir: web, loader: 'tsx', contents: `
+import React, { useState } from 'react';
+import { createRoot } from 'react-dom/client';
+import { MenuSelect } from './src/components/controls/menu-select';
+import { AppDialog } from './src/components/overlay-primitives';
+function Harness() {
+ const [open, setOpen] = useState(false), [value, setValue] = useState('view');
+ const options = [{value:'view',label:'Can view'},{value:'comment',label:'Can comment'},{value:'edit',label:'Can edit'}];
+ return <><button type="button" onClick={() => setOpen(true)}>Open dialog</button>
+ {open && <AppDialog title="Nested" onClose={() => { window.__dialogClosed = (window.__dialogClosed || 0) + 1; setOpen(false); }}>
+   <p>Dialog body</p>
+   <MenuSelect value={value} options={options} onChange={v => { window.__nestedChanges = [...(window.__nestedChanges || []), v]; setValue(v); }} ariaLabel="Role"/>
+ </AppDialog>}</>;
+}
+createRoot(document.getElementById('root')).render(<Harness/>);` },
+    bundle: true, write: false, platform: 'browser', format: 'iife', jsx: 'automatic',
+    banner: { js: 'var process = { env: {} };' },
+    alias: { '@': path.join(web, 'src') }, define: { 'process.env.NODE_ENV': '"test"' },
+  });
+  return result.outputFiles[0].text;
+}
+test('mounted controls: a MenuSelect inside an AppDialog: Escape and clicks close only the top overlay', async () => {
+  const css = await appStyles(['src/components/controls']);
+  const js = await nestedBundle();
+  const browser = await chromium.launch({ headless: true, ...(process.env.DEFT_TEST_BROWSER_EXECUTABLE ? { executablePath: process.env.DEFT_TEST_BROWSER_EXECUTABLE } : {}) });
+  try {
+    for (const mobile of [false, true]) {
+      const context = await browser.newContext({ viewport: mobile ? { width: 390, height: 844 } : { width: 1280, height: 800 }, hasTouch: mobile, isMobile: mobile });
+      const page = await context.newPage();
+      const errors: string[] = [];
+      page.on('pageerror', (e: Error) => errors.push(e.message));
+      await page.setContent(appHtml({ theme: 'dark', css }));
+      await page.addScriptTag({ content: js });
+      const dialog = page.getByRole('dialog', { name: 'Nested' });
+      const trigger = dialog.getByRole('button', { name: 'Role', exact: true });
+      const menu = page.getByRole('menu');
+      const closedCount = () => page.evaluate(() => (window as any).__dialogClosed ?? 0);
+
+      // (1) Escape with the menu open closes only the menu, and focus returns to its trigger. A second Escape closes the dialog.
+      await page.getByRole('button', { name: 'Open dialog' }).click();
+      await dialog.waitFor();
+      await trigger.click();
+      await menu.waitFor();
+      await page.keyboard.press('Escape');
+      await menu.waitFor({ state: 'hidden' });
+      assert.equal(await dialog.count(), 1, `${mobile}: the dialog stays open`);
+      assert.equal(await closedCount(), 0);
+      await page.waitForFunction(() => document.activeElement?.getAttribute('aria-label') === 'Role');
+      await page.keyboard.press('Escape');
+      await dialog.waitFor({ state: 'detached' });
+      assert.equal(await closedCount(), 1, `${mobile}: the second Escape closed the dialog, once`);
+
+      // (2) Choosing an option doesn't close the dialog: the menu shows above it and takes the click.
+      await page.getByRole('button', { name: 'Open dialog' }).click();
+      await trigger.click();
+      await page.getByRole('menuitemradio', { name: 'Can edit' }).click();
+      await menu.waitFor({ state: 'hidden' });
+      assert.deepEqual(await page.evaluate(() => (window as any).__nestedChanges), ['edit']);
+      assert.equal(await dialog.count(), 1, `${mobile}: choosing an option leaves the dialog open`);
+      assert.equal(await closedCount(), 1);
+
+      // (3) A click on the backdrop outside both closes both. Desktop only: on a phone the menu's sheet covers the dialog's backdrop.
+      if (!mobile) {
+        await trigger.click();
+        await menu.waitFor();
+        await page.mouse.click(8, 8);
+        await menu.waitFor({ state: 'hidden' });
+        await dialog.waitFor({ state: 'detached' });
+        assert.equal(await closedCount(), 2);
+        assert.deepEqual(await page.evaluate(() => (window as any).__nestedChanges), ['edit']);
+      }
+      assert.deepEqual(errors, []);
+      await context.close();
+    }
+  } finally { await browser.close(); }
+});

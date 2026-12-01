@@ -767,6 +767,14 @@ test('mounted: the Share dialog shows general access, changes a role by keyboard
     assert.equal((patch.body as { role?: string }).role, 'edit');
     await dialog.getByText(/Ana Rao now has “Can edit” here\./).waitFor();
 
+    // Escape with a role menu open closes only the menu (nested overlays): the dialog stays, focus is back on the picker.
+    await anaRole.click();
+    await tab.getByRole('menu').waitFor();
+    await tab.keyboard.press('Escape');
+    await tab.getByRole('menu').waitFor({ state: 'hidden' });
+    assert.equal(await tab.getByRole('dialog').count(), 1, 'Escape in the menu leaves the Share dialog open');
+    await tab.waitForFunction(() => document.activeElement?.getAttribute('aria-label') === 'Role for Ana Rao');
+
     // (d) The trailing "Remove access" in the role menu removes the share.
     await anaRole.click();
     await tab.getByRole('menuitem', { name: 'Remove access' }).click();
