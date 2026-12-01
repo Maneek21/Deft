@@ -1095,7 +1095,7 @@ export function Sidebar({
         {contextualContent}
       </div>}
 
-      {!pathname.startsWith('/settings') && <Link href="/settings" onClick={handleNav} className="mx-3 mb-2 flex min-h-10 items-center gap-2.5 rounded-lg px-2 text-[0.8125rem] hover:bg-[var(--bg-hover)]" style={{ color: 'var(--on-surface-variant)' }}><Settings size={18} strokeWidth={1.5} /> Settings</Link>}
+      {!pathname.startsWith('/settings') && <div className="flex-shrink-0 pt-2" style={{ borderTop: '1px solid var(--outline-variant)' }}><Link href="/settings" onClick={handleNav} className="mx-3 mb-2 flex min-h-10 items-center gap-2.5 rounded-lg px-2 text-[0.8125rem] hover:bg-[var(--bg-hover)]" style={{ color: 'var(--on-surface-variant)' }}><Settings size={18} strokeWidth={1.5} /> Settings</Link></div>}
 
       {/* Bottom user section — no border, tonal separation */}
       <div

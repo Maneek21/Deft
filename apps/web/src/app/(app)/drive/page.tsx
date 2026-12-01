@@ -3,107 +3,138 @@
 import { useState } from 'react';
 import Link from 'next/link';
 import useSWR from 'swr';
-import { FolderOpen, Plus } from 'lucide-react';
+import { FolderOpen, HardDrive, Lock, Plus } from 'lucide-react';
 import { useAuth } from '@/lib/auth-context';
-import { driveLabel } from '@/lib/drive-tree';
+import { driveLabel, drivesIndexSections, type DriveListItem } from '@/lib/drive-tree';
 import { fetchJson, WITHOUT_MANAGER_KEY } from '@/lib/drive-actions';
+import { DRIVES, ROLE_LABEL, type Role } from '@/lib/document-copy';
 import { PageHeader } from '@/components/page-header';
+import { EmptyState } from '@/components/empty-state';
+import { Callout } from '@/components/controls/callout';
 import { useDrives } from '@/components/drive/drive-sidebar';
 import { NewDriveDialog } from '@/components/drive/new-drive-dialog';
 
 type WithoutManager = { id: string; name: string; icon: string | null; member_count: number; created_at: string };
 
-const ROLE_LABEL: Record<string, string> = { full: 'Full access', edit: 'Can edit', comment: 'Can comment', view: 'Can view' };
+const KIND_LABEL: Record<DriveListItem['kind'], string> = { open: 'Open', private: 'Private', personal: 'Personal' };
+
+function accessText(drive: DriveListItem): string {
+  if (drive.kind !== 'open') return 'Members only';
+  const role = drive.default_role ? ROLE_LABEL[drive.default_role as Role] : undefined;
+  return role ? `Everyone · ${role}` : 'Everyone';
+}
+
+function DriveCard({ drive }: { drive: DriveListItem }) {
+  const label = driveLabel(drive);
+  const KindIcon = drive.kind === 'private' ? Lock : drive.kind === 'personal' ? HardDrive : FolderOpen;
+  return (
+    <li>
+      <Link
+        href={`/drive/${drive.id}`}
+        data-drive-card=""
+        className="flex h-16 items-center gap-3 rounded-xl border px-3 hover:bg-[var(--bg-hover)]"
+        style={{ background: 'var(--surface-container)', borderColor: 'var(--outline-variant)', color: 'var(--on-surface)' }}
+      >
+        <span
+          aria-hidden="true"
+          className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg text-[16px] leading-none"
+          style={{ background: 'var(--surface-container-high)', color: 'var(--on-surface-variant)' }}
+        >
+          {drive.icon ?? <KindIcon size={16} strokeWidth={1.5} />}
+        </span>
+        <span className="flex min-w-0 flex-1 flex-col gap-0.5">
+          <span className="flex min-w-0 items-center gap-2">
+            <span title={label} className="truncate text-[14px] font-medium">{label}</span>
+            <span
+              className="shrink-0 rounded-full border px-2 py-px text-[11px] font-medium"
+              style={{ borderColor: 'var(--outline-variant)', color: 'var(--on-surface-variant)' }}
+            >
+              {KIND_LABEL[drive.kind]}
+            </span>
+          </span>
+          <span className="truncate text-[12px]" style={{ color: 'var(--on-surface-variant)' }}>{accessText(drive)}</span>
+        </span>
+        {drive.role && (
+          <span className="shrink-0 text-[12px]" style={{ color: 'var(--outline)' }}>You: {ROLE_LABEL[drive.role]}</span>
+        )}
+      </Link>
+    </li>
+  );
+}
+
+function DriveSection({ title, drives }: { title: string; drives: DriveListItem[] }) {
+  return (
+    <section aria-label={title} className="flex flex-col gap-2">
+      <h2 className="text-[0.9375rem] font-semibold" style={{ color: 'var(--on-surface)' }}>{title}</h2>
+      <ul className="grid gap-3 lg:grid-cols-2">
+        {drives.map((drive) => <DriveCard key={drive.id} drive={drive} />)}
+      </ul>
+    </section>
+  );
+}
 
 export default function DrivePage() {
   const { user } = useAuth();
   const isGuest = user?.role === 'guest';
   const canSeeUnmanaged = user?.role === 'owner' || user?.role === 'admin';
   const { data, error, isLoading, mutate } = useDrives();
+  // Owners and admins only: members and guests never request the list (design 3.1; the list itself is in Settings → Drives).
   const unmanaged = useSWR<{ drives: WithoutManager[] }>(canSeeUnmanaged ? WITHOUT_MANAGER_KEY : null, fetchJson);
   const [creating, setCreating] = useState(false);
-  const visible = (data?.drives ?? []).filter((d) => d.role !== null && !d.frozen);
+  const { yours, other } = drivesIndexSections(data?.drives ?? []);
+  // Nothing shows for 0 or on error.
+  const unmanagedList = canSeeUnmanaged && !unmanaged.error ? unmanaged.data?.drives : undefined;
+  const unmanagedCount = Array.isArray(unmanagedList) ? unmanagedList.length : 0;
 
   return (
     <div className="flex-1 overflow-y-auto">
-      <PageHeader
-        title="Drives"
-        description="Documents and folders, organised by drive."
-        primary={!isGuest ? (
-          <button
-            type="button"
-            onClick={() => setCreating(true)}
-            className="flex items-center gap-1.5 px-3 py-1.5 rounded-full text-[0.8125rem] font-medium text-white"
-            style={{ background: 'var(--primary-container)' }}
-          >
-            <Plus size={14} strokeWidth={1.5} /> New drive
-          </button>
-        ) : undefined}
-      />
-      <div className="px-4 pb-8 flex flex-col gap-6 max-w-3xl">
-        {data?.notes_move_pending ? (
-          <p role="status" className="text-[0.875rem]" style={{ color: "var(--on-surface-variant)" }}>Notes move when the workspace resumes.</p>
-        ) : null}
-        {error ? (
-          <p role="alert" className="text-[0.875rem]" style={{ color: 'var(--on-surface-variant)' }}>Could not load drives.</p>
-        ) : isLoading ? (
-          <p className="text-[0.875rem]" style={{ color: 'var(--outline)' }}>Loading...</p>
-        ) : visible.length === 0 ? (
-          <p className="text-[0.875rem]" style={{ color: 'var(--on-surface-variant)' }}>You don&apos;t have access to any drives yet.</p>
-        ) : (
-          <ul className="flex flex-col gap-1">
-            {visible.map((drive) => (
-              <li key={drive.id}>
-                <Link
-                  href={`/drive/${drive.id}`}
-                  className="flex items-center gap-3 px-3 min-h-[44px] rounded-xl"
-                  style={{ background: 'var(--surface)', color: 'var(--on-surface)' }}
-                >
-                  <span className="text-[1rem]">{drive.icon ?? <FolderOpen size={16} strokeWidth={1.5} />}</span>
-                  <span className="flex-1 truncate text-[0.875rem] font-medium">{driveLabel(drive)}</span>
-                  <span className="text-[0.75rem]" style={{ color: 'var(--outline)' }}>
-                    {drive.kind === 'open' ? 'Everyone' : drive.is_mine ? 'Personal' : 'Private'}
-                    {drive.role ? ` · ${ROLE_LABEL[drive.role]}` : ''}
-                  </span>
-                </Link>
-              </li>
-            ))}
-          </ul>
-        )}
-        {canSeeUnmanaged && (
-          <section aria-label="Drives without a manager" className="flex flex-col gap-2">
-            <h2 className="text-[0.9375rem] font-semibold" style={{ color: 'var(--on-surface)' }}>Drives without a manager</h2>
-            {unmanaged.error ? (
-              <p role="alert" className="text-[0.8125rem]" style={{ color: 'var(--on-surface-variant)' }}>Could not load the drives without a manager.</p>
-            ) : !unmanaged.data ? (
-              <p className="text-[0.8125rem]" style={{ color: 'var(--outline)' }}>Loading...</p>
-            ) : unmanaged.data.drives.length === 0 ? (
-              <p className="text-[0.8125rem]" style={{ color: 'var(--on-surface-variant)' }}>Every private drive has a manager.</p>
+      <div className="mx-auto w-full max-w-[1120px] pt-4 md:px-4 md:pt-6">
+        <PageHeader
+          title={DRIVES}
+          description="Every drive you can open. Each document lives in one drive."
+          primary={!isGuest ? (
+            <button type="button" onClick={() => setCreating(true)} className="deft-btn deft-btn-primary">
+              <Plus size={14} strokeWidth={1.5} aria-hidden="true" /> New drive
+            </button>
+          ) : undefined}
+        />
+        <div className="flex flex-col gap-6 px-4 pb-8">
+          {unmanagedCount >= 1 && (
+            <Callout tone="warn">
+              {unmanagedCount} private drive{unmanagedCount === 1 ? '' : 's'} {unmanagedCount === 1 ? 'has' : 'have'} no manager.{' '}
+              <Link href="/settings/drives" className="font-medium underline" style={{ color: 'var(--primary)' }}>Review in Settings</Link>
+            </Callout>
+          )}
+          {data?.notes_move_pending ? (
+            <p role="status" className="text-[0.875rem]" style={{ color: 'var(--on-surface-variant)' }}>Notes move when the workspace resumes.</p>
+          ) : null}
+          {error && !data ? (
+            <div role="alert" className="flex flex-wrap items-center gap-3 text-[0.875rem]" style={{ color: 'var(--on-surface-variant)' }}>
+              <span>Could not load drives.</span>
+              <button type="button" className="deft-btn deft-btn-secondary" onClick={() => { void mutate(); }}>Try again</button>
+            </div>
+          ) : isLoading || !data ? (
+            <ul aria-busy="true" aria-label="Loading" className="grid gap-3 lg:grid-cols-2">
+              {[0, 1, 2, 3].map((i) => <li key={i} className="skeleton h-16 rounded-xl" />)}
+            </ul>
+          ) : yours.length === 0 && other.length === 0 ? (
+            isGuest ? (
+              <EmptyState icon={<HardDrive size={20} strokeWidth={1.5} />} title="No drives yet" description="Nothing has been shared with you yet." />
             ) : (
-              <>
-                <p className="text-[0.8125rem]" style={{ color: 'var(--on-surface-variant)' }}>
-                  Nobody in these private drives has full access. Open one to choose who manages it.
-                </p>
-                <ul className="flex flex-col gap-1">
-                  {unmanaged.data.drives.map((drive) => (
-                    <li key={drive.id}>
-                      <Link
-                        href={`/drive/${drive.id}`}
-                        className="flex items-center gap-3 px-3 min-h-[44px] rounded-xl"
-                        style={{ background: 'var(--surface)', color: 'var(--on-surface)' }}
-                      >
-                        <span className="flex-1 truncate text-[0.875rem] font-medium">{drive.name}</span>
-                        <span className="text-[0.75rem]" style={{ color: 'var(--outline)' }}>
-                          {drive.member_count} {drive.member_count === 1 ? 'member' : 'members'}
-                        </span>
-                      </Link>
-                    </li>
-                  ))}
-                </ul>
-              </>
-            )}
-          </section>
-        )}
+              <EmptyState
+                icon={<HardDrive size={20} strokeWidth={1.5} />}
+                title="No drives yet"
+                description="Create a drive to start writing with your team."
+                action={{ label: 'New drive', onClick: () => setCreating(true) }}
+              />
+            )
+          ) : (
+            <>
+              {yours.length > 0 && <DriveSection title="Your drives" drives={yours} />}
+              {other.length > 0 && <DriveSection title="Other drives" drives={other} />}
+            </>
+          )}
+        </div>
       </div>
       {creating && <NewDriveDialog onClose={() => setCreating(false)} onCreated={() => { void mutate(); }} />}
     </div>

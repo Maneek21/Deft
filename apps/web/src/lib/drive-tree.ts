@@ -108,6 +108,27 @@ export function sidebarDrives(drives: DriveListItem[]): { mine: DriveListItem | 
   return { mine, others };
 }
 
+/** The most top-level rows a sidebar drive branch shows before "Show all {n}" (design 3.1: keeps the tree clear of Settings at 390 px). */
+export const SIDEBAR_BRANCH_LIMIT = 12;
+
+const byLabel = (a: DriveListItem, b: DriveListItem) =>
+  driveLabel(a).localeCompare(driveLabel(b), undefined, { sensitivity: 'base' }) || a.id.localeCompare(b.id);
+
+/**
+ * The two sections of /drive (design 3.1). yours: My drive first, then drives you belong to or pinned, by label;
+ * other: open drives you can open but haven't joined, by label. Frozen drives and admin-only listings (no role) are left out.
+ */
+export function drivesIndexSections(drives: DriveListItem[]): { yours: DriveListItem[]; other: DriveListItem[] } {
+  const openable = drives.filter((d) => d.role !== null && !d.frozen);
+  const yours = [
+    ...openable.filter((d) => d.is_mine),
+    ...openable.filter((d) => !d.is_mine && (d.is_member || d.pinned)).sort(byLabel),
+  ];
+  const inYours = new Set(yours.map((d) => d.id));
+  const other = openable.filter((d) => d.kind === 'open' && !inYours.has(d.id)).sort(byLabel);
+  return { yours, other };
+}
+
 /** The Drive nav item also stays active on document pages (/d/…); /drive/… is covered by the generic check. */
 export function isDriveNavActive(pathname: string, href: string): boolean {
   return href === '/drive' && pathname.startsWith('/d/');

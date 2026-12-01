@@ -1,7 +1,8 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import {
-  allowedDriveTab, buildDriveTree, driveAccessLine, driveLabel, isDriveNavActive, searchDriveTree, sidebarDrives, sortDriveTree,
+  allowedDriveTab, buildDriveTree, driveAccessLine, driveLabel, drivesIndexSections, isDriveNavActive, searchDriveTree, sidebarDrives,
+  SIDEBAR_BRANCH_LIMIT, sortDriveTree,
   type DocumentDto, type DriveListItem, type DriveTab, type FolderDto,
 } from './drive-tree';
 
@@ -204,4 +205,36 @@ test('allowedDriveTab for every role and request', () => {
   for (const requested of [null, 'documents', 'trash', 'members']) {
     assert.equal(allowedDriveTab(requested, { canEdit: false, canManage: false, adminPath: true }), 'members');
   }
+});
+
+test('drivesIndexSections: My drive first, then joined or pinned drives by label; other is open drives not joined', () => {
+  const { yours, other } = drivesIndexSections([
+    item({ id: 'zed', name: 'Zed team', kind: 'private', is_member: true }),
+    item({ id: 'sam', name: 'My drive', kind: 'personal', is_member: true, owner_name: 'Sam' }),
+    item({ id: 'pin', name: 'Pinned open', kind: 'open', role: 'edit', default_role: 'edit', pinned: true }),
+    item({ id: 'me', name: 'My drive', kind: 'personal', is_mine: true, is_member: true }),
+    item({ id: 'ws', name: 'Workspace', kind: 'open', system_key: 'workspace', role: 'edit', default_role: 'edit' }),
+    item({ id: 'adm', name: 'Archive', kind: 'open', role: 'full', default_role: 'edit' }),
+    item({ id: 'alpha', name: 'alpha', kind: 'private', is_member: true }),
+  ]);
+  // My drive leads even though "Pinned open" and "alpha" sort before it; the rest go by label, ignoring case.
+  assert.deepEqual(yours.map((d) => d.id), ['me', 'alpha', 'pin', 'sam', 'zed']);
+  // Open but not joined: an admin's implicit full access included.
+  assert.deepEqual(other.map((d) => d.id), ['adm', 'ws']);
+});
+
+test('drivesIndexSections leaves out frozen drives, admin-only listings and private drives the caller has not joined', () => {
+  const { yours, other } = drivesIndexSections([
+    item({ id: 'frz', name: 'Frozen member', is_member: true, frozen: true }),
+    item({ id: 'frzo', name: 'Frozen open', kind: 'open', role: 'edit', default_role: 'edit', frozen: true }),
+    item({ id: 'lst', name: 'Listed only', role: null, admin_listed: true }),
+    item({ id: 'nul', name: 'No role open', kind: 'open', role: null }),
+    item({ id: 'prv', name: 'Private implicit', kind: 'private', role: 'full' }),
+  ]);
+  assert.deepEqual(yours, []);
+  assert.deepEqual(other, []);
+});
+
+test('the sidebar caps a drive branch at 12 top-level rows', () => {
+  assert.equal(SIDEBAR_BRANCH_LIMIT, 12);
 });

@@ -685,3 +685,186 @@ test('Drive page (U9b i): on My drive the owner\'s own row says "Owner", with no
     await browser.close();
   }
 });
+
+// ---------------------------------------------------------------------------
+// The /drive page (plan U10, design 3.1), a second page harness: the real
+// app/(app)/drive/page.tsx in the real AuthProvider, with the navigable
+// next/navigation stub, U1's appStyles and appHtml({ theme: 'dark' }).
+// "Drives without a manager" is no longer a section here: owners and admins
+// see a callout only when the count is at least 1 (the list is in Settings →
+// Drives), and members and guests never request /api/drives/without-manager.
+
+let indexBundled: { js: string; css: string } | null = null;
+async function indexBundle(): Promise<{ js: string; css: string }> {
+  if (indexBundled) return indexBundled;
+  const page = path.join(web, 'src/app/(app)/drive/page.tsx');
+  const auth = path.join(web, 'src/lib/auth-context.tsx');
+  const result = await build({
+    stdin: {
+      contents: `import { createElement } from 'react';
+import { createRoot } from 'react-dom/client';
+import DrivesPage from ${JSON.stringify(page)};
+import { AuthProvider } from ${JSON.stringify(auth)};
+window.__deftTestParams = {};
+createRoot(document.getElementById('root')).render(createElement(AuthProvider, null, createElement(DrivesPage)));`,
+      resolveDir: web,
+      loader: 'tsx',
+    },
+    bundle: true,
+    write: false,
+    platform: 'browser',
+    format: 'iife',
+    banner: { js: 'var process = { env: {} };' },
+    jsx: 'automatic',
+    alias: { '@': path.join(web, 'src') },
+    loader: { '.css': 'empty' },
+    define: { 'process.env.NODE_ENV': '"test"', 'process.env.NEXT_PUBLIC_API_URL': JSON.stringify(ORIGIN) },
+    plugins: [{
+      name: 'next-stubs',
+      setup(b: any) {
+        // New drive's dialog routes with useRouter: the navigable stub, not a one-line one.
+        b.onResolve({ filter: /^next\/navigation$/ }, () => ({ path: path.join(web, 'test/mounted/next-navigation.tsx') }));
+        b.onResolve({ filter: /^next\/link$/ }, (args: any) => ({ path: args.path, namespace: 'next-stub' }));
+        b.onLoad({ filter: /.*/, namespace: 'next-stub' }, (args: any) => ({ contents: NEXT_STUBS[args.path], loader: 'js', resolveDir: web }));
+      },
+    }],
+  });
+  const css = await appStyles(['src/app/(app)/drive', 'src/components/drive', 'src/components/page-header.tsx', 'src/components/empty-state.tsx']);
+  indexBundled = { js: result.outputFiles[0].text as string, css };
+  return indexBundled;
+}
+
+const listed = (over: Record<string, unknown>) => ({
+  id: 'x', name: 'X', icon: null, kind: 'private', system_key: null, role: 'full', default_role: null, frozen: false, pinned: false,
+  admin_listed: false, is_member: false, is_mine: false, owner_name: null, ...over,
+});
+const INDEX_DRIVES = [
+  listed({ id: 'mine', name: 'My drive', kind: 'personal', is_mine: true, is_member: true }),
+  listed({ id: 'eng', name: 'Engineering with a long name that has to truncate at phone width', kind: 'private', role: 'edit', is_member: true }),
+  listed({ id: 'ws', name: 'Workspace', kind: 'open', system_key: 'workspace', role: 'edit', default_role: 'edit' }),
+];
+const UNMANAGED = [
+  { id: 'u1', name: 'Old project', icon: null, member_count: 2, created_at: '2026-11-26T00:00:00Z' },
+  { id: 'u2', name: 'Hiring', icon: null, member_count: 1, created_at: '2026-11-26T00:00:00Z' },
+];
+
+type IndexOptions = { userRole: 'owner' | 'admin' | 'member' | 'guest'; unmanaged?: number; width?: number; height?: number; touch?: boolean };
+
+async function openIndex(browser: any, options: IndexOptions) {
+  const { js, css } = await indexBundle();
+  const tab = await browser.newPage({
+    viewport: { width: options.width ?? 1280, height: options.height ?? 800 },
+    ...(options.touch ? { hasTouch: true, isMobile: true } : {}),
+  });
+  tab.setDefaultTimeout(6000);
+  /** Requests counted in the route handler. */
+  const counts = { withoutManager: 0, me: 0 };
+  await tab.route('**/*', (route: any) => {
+    const request = route.request();
+    const url = new URL(request.url());
+    const send = (status: number, body: unknown) => route.fulfill({ status, contentType: 'application/json', body: JSON.stringify(body) });
+    if (url.origin !== ORIGIN) return route.abort();
+    if (url.pathname === '/drive') return route.fulfill({ contentType: 'text/html', body: appHtml({ theme: 'dark', css }) });
+    if (url.pathname === '/api/auth/me') {
+      counts.me += 1;
+      return send(200, { user: { id: 'viewer', name: 'Viewer', email: 'viewer@example.test', timezone: 'UTC', role: options.userRole }, org: { id: 'org', name: 'Org', slug: 'org' } });
+    }
+    if (url.pathname === '/api/drives/without-manager') {
+      counts.withoutManager += 1;
+      return send(200, { drives: UNMANAGED.slice(0, options.unmanaged ?? 0) });
+    }
+    const method = request.method();
+    if (url.pathname === '/api/drives' && method === 'GET') return send(200, { drives: INDEX_DRIVES });
+    if (url.pathname === '/api/members' && method === 'GET') return send(200, PEOPLE);
+    if (url.pathname === '/api/spaces' && method === 'GET') return send(200, []);
+    return route.abort();
+  });
+  await tab.goto(`${ORIGIN}/drive`);
+  await tab.evaluate((access: string) => {
+    localStorage.setItem('deft-access-token', access);
+    localStorage.setItem('deft-refresh-token', access);
+  }, token({ id: 'viewer', org_id: 'org', sid: 'session', jti: 'v1' }));
+  await tab.addScriptTag({ content: js });
+  await tab.getByRole('region', { name: 'Your drives' }).waitFor();
+  // The role is known once /api/auth/me has answered; give any request it sets off time to land before counting.
+  const deadline = Date.now() + 6000;
+  while (counts.me < 1 && Date.now() < deadline) await tab.waitForTimeout(50);
+  await tab.waitForTimeout(400);
+  return { tab, counts };
+}
+
+test('Drives page (U10 a): an admin with no unmanaged drives sees no callout and no "Drives without a manager"', async () => {
+  const browser = await launch();
+  try {
+    const { tab, counts } = await openIndex(browser, { userRole: 'admin', unmanaged: 0 });
+    assert.equal(counts.withoutManager, 1, 'an admin asks once');
+    assert.equal(await tab.getByText(/no manager/).count(), 0, 'no callout');
+    assert.equal(await tab.getByText('Drives without a manager').count(), 0, 'no old section');
+    assert.equal(await tab.getByText('Every private drive has a manager.').count(), 0, 'no old empty copy');
+    assert.equal(await tab.getByRole('link', { name: 'Review in Settings' }).count(), 0);
+    // The sections: My drive first in Your drives; the open drive not joined in Other drives.
+    const yours = tab.getByRole('region', { name: 'Your drives' });
+    assert.match(await yours.locator('[data-drive-card]').first().innerText(), /My drive[\s\S]*Personal[\s\S]*Members only[\s\S]*You: Full access/);
+    const other = tab.getByRole('region', { name: 'Other drives' });
+    assert.match(await other.innerText(), /Workspace[\s\S]*Open[\s\S]*Everyone · Can edit[\s\S]*You: Can edit/);
+    assert.equal(await other.locator('[data-drive-card]').first().getAttribute('href'), '/drive/ws');
+    await tab.close();
+  } finally {
+    await browser.close();
+  }
+});
+
+test('Drives page (U10 b): an admin with 2 unmanaged drives sees the count and the link to Settings', async () => {
+  const browser = await launch();
+  try {
+    const { tab, counts } = await openIndex(browser, { userRole: 'admin', unmanaged: 2 });
+    await tab.getByText('2 private drives have no manager.').waitFor();
+    assert.equal(await tab.getByRole('link', { name: 'Review in Settings' }).getAttribute('href'), '/settings/drives');
+    assert.equal(counts.withoutManager, 1);
+    // The list itself lives in Settings now: the drives are not named here.
+    assert.equal(await tab.getByText('Old project').count(), 0);
+    assert.equal(await tab.getByText('Hiring').count(), 0);
+    await tab.close();
+    const owner = await openIndex(browser, { userRole: 'owner', unmanaged: 1 });
+    await owner.tab.getByText('1 private drive has no manager.').waitFor();
+    await owner.tab.close();
+  } finally {
+    await browser.close();
+  }
+});
+
+test('Drives page (U10 c): a member and a guest make zero requests to /api/drives/without-manager', async () => {
+  const browser = await launch();
+  try {
+    for (const userRole of ['member', 'guest'] as const) {
+      const { tab, counts } = await openIndex(browser, { userRole, unmanaged: 2 });
+      assert.ok(counts.me >= 1, `${userRole}: signed in`);
+      assert.equal(counts.withoutManager, 0, `${userRole}: no request`);
+      assert.equal(await tab.getByText(/no manager/).count(), 0, `${userRole}: no callout`);
+      assert.equal(await tab.getByRole('button', { name: 'New drive' }).count(), userRole === 'guest' ? 0 : 1, `${userRole}: New drive`);
+      await tab.close();
+    }
+  } finally {
+    await browser.close();
+  }
+});
+
+test('Drives page (U10 d): at 390×844 every card is at least 44 px tall and nothing scrolls sideways', async () => {
+  const browser = await launch();
+  try {
+    const { tab } = await openIndex(browser, { userRole: 'admin', unmanaged: 2, width: 390, height: 844, touch: true });
+    const cards: Array<{ height: number; right: number }> = await tab.evaluate(() => Array.from(document.querySelectorAll('[data-drive-card]'))
+      .map((el) => { const r = el.getBoundingClientRect(); return { height: r.height, right: r.right }; }));
+    assert.equal(cards.length, INDEX_DRIVES.length);
+    for (const card of cards) {
+      assert.ok(card.height >= 44, `card height ${card.height}`);
+      assert.ok(card.right <= 390, `card ends inside the viewport (${card.right})`);
+    }
+    const widths = await tab.evaluate(() => ({ doc: document.documentElement.scrollWidth, body: document.body.scrollWidth }));
+    assert.ok(widths.doc <= 390, `documentElement.scrollWidth ${widths.doc}`);
+    assert.ok(widths.body <= 390, `body.scrollWidth ${widths.body}`);
+    await tab.close();
+  } finally {
+    await browser.close();
+  }
+});
