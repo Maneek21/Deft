@@ -15,6 +15,7 @@ import { buildKnowledgeAnswerContext } from '../lib/knowledge-answer-context.js'
 import { decorateEmailKnowledgeCitations } from '../lib/email-knowledge-citations.js';
 import {getAppIntegrationCaptureRuntime} from '../lib/app-integration-capture-service.js';
 import {resourceSyncWebAuthority} from '../lib/app-resource-sync-web-authority.js';
+import { GUEST_ORG_MEMORY_CODE, GUEST_ORG_MEMORY_ERROR, isGuestRole } from '../lib/guest-org-memory.js';
 
 /** Notify current wiki readers (except the actor), using the GET/list rule. */
 async function notifyWikiChange(orgId: string, actorId: string, title: string, body: string, slug: string, pageId: string) {
@@ -877,6 +878,11 @@ wikiRoutes.post('/', async (c) => {
 
     const { title, content, type, scope, space_id, summary, confidence, tags, metadata, related_slugs } = parsed.data;
 
+    // W2-AI-001: a guest never writes team-wide (org) memory.
+    if (scope === 'org' && isGuestRole(user.role)) {
+      return c.json({ error: GUEST_ORG_MEMORY_ERROR, code: GUEST_ORG_MEMORY_CODE }, 403);
+    }
+
     // Validate space_id belongs to org when scope is 'space'
     if (scope === 'space') {
       if (!space_id) {
@@ -992,6 +998,9 @@ wikiRoutes.patch('/:slug', async (c) => {
     if (!existing) {
       return c.json({ error: 'Page not found', code: 'NOT_FOUND' }, 404);
     }
+    if (existing.scope === 'org' && isGuestRole(user.role)) {
+      return c.json({ error: GUEST_ORG_MEMORY_ERROR, code: GUEST_ORG_MEMORY_CODE }, 403);
+    }
 
     // Snapshot current state before any update
     await db.insert(wikiPageVersions).values({
@@ -1079,13 +1088,16 @@ wikiRoutes.delete('/:slug', async (c) => {
     const user = c.get('user');
     const slug = c.req.param('slug');
 
-    const [page] = await db.select({ id: wikiPages.id })
+    const [page] = await db.select({ id: wikiPages.id, scope: wikiPages.scope })
       .from(wikiPages)
       .where(and(eq(wikiPages.org_id, user.org_id), eq(wikiPages.slug, slug), eq(wikiPages.is_deleted, false), visibleWikiPageCondition(user.id)))
       .limit(1);
 
     if (!page) {
       return c.json({ error: 'Page not found', code: 'NOT_FOUND' }, 404);
+    }
+    if (page.scope === 'org' && isGuestRole(user.role)) {
+      return c.json({ error: GUEST_ORG_MEMORY_ERROR, code: GUEST_ORG_MEMORY_CODE }, 403);
     }
 
     await db.update(wikiPages).set({ is_deleted: true }).where(eq(wikiPages.id, page.id));
