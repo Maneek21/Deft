@@ -3,13 +3,21 @@ import test from 'node:test';
 import { createRequire } from 'node:module';
 import { fileURLToPath } from 'node:url';
 import path from 'node:path';
+import { appHtml, appStyles } from '../../test/mounted/app-styles';
 
 // The suggestion review panel and the approval card's before and after,
 // mounted in Chromium with M6's review and apply routes mocked (plan Task M9,
-// fix round 1):
-// - T4: a 409 REVISION_CHANGED on Accept selected or Accept all reads the
-//   review again (a fresh GET), says so, and the next apply sends the
-//   refreshed revision.
+// fix round 1). This is the component harness (DOCS-UI U6): the panel alone,
+// holding its own selection, with the app's styles; the page's layout cases
+// are in document-suggestion-preview-mounted.test.ts.
+// - U6 (b), (c): one primary button. Unticking one of three changes makes it
+//   "Accept 2 of 3", which sends the two; unticking all disables it, with
+//   "Choose a change to accept".
+// - U6 (g): the footer says how agent edits land for the viewer, from their
+//   own GET /api/document-settings, and nothing when that read fails.
+// - T4 (U6 d): a 409 REVISION_CHANGED on "Accept all" or "Accept 2 of 3"
+//   reads the review again (a fresh GET), says so, and the next apply sends
+//   the refreshed revision.
 // - I5: when that reload fails, the panel says so, shows nothing of the old
 //   revision as if refreshed, and loads again on request.
 // - I1: a review shown once and then refused (403 or 404) leaves no summary
@@ -38,16 +46,23 @@ async function bundle(): Promise<string> {
   const file = (relative: string) => JSON.stringify(path.join(web, relative));
   const result = await build({
     stdin: {
-      contents: `import { createElement } from 'react';
+      contents: `import { createElement, useState } from 'react';
 import { createRoot } from 'react-dom/client';
 import { SWRConfig } from 'swr';
 import { AuthContext } from ${file('src/lib/auth-context.tsx')};
 import { SuggestionReviewPanel } from ${file('src/components/documents/suggestion-review.tsx')};
 import { AgentActionCard } from ${file('src/components/agent-action-card.tsx')};
+// The panel with its selection held here, as the document page holds it (U6).
+function Panel(props) {
+  const [unticked, setUnticked] = useState(new Set());
+  return createElement(SuggestionReviewPanel, { ...props, unticked, onToggle(id) {
+    setUnticked((current) => { const next = new Set(current); if (next.has(id)) next.delete(id); else next.add(id); return next; });
+  } });
+}
 window.__mount = (config) => {
   const auth = { user: { id: config.userId, name: 'Viewer' }, org: { id: 'org' }, sessionCacheScope: 'org:' + config.userId + ':s:0' };
   const inner = config.kind === 'panel'
-    ? createElement(SuggestionReviewPanel, { documentId: 'doc1', suggestionId: 'sug1', scope: auth.sessionCacheScope,
+    ? createElement(Panel, { documentId: 'doc1', suggestionId: 'sug1', scope: auth.sessionCacheScope, agentName: 'Defty',
         onClose() { window.__closed = true; }, onSettled(message) { window.__settled = message; } })
     : createElement(AgentActionCard, { action: config.action, variant: config.variant, onApprove() {}, onReject() {} });
   // The SWR cache is kept on window so a test can read what it still holds (fix round 2, N3).
@@ -105,9 +120,14 @@ type Server = {
   get: () => Reply;
   /** POST …/apply. */
   apply?: (body: any) => Reply;
+  /** GET /api/document-settings (the viewer's own); "suggest_when_open" when not given. */
+  settings?: () => Reply;
 };
 
+let css: string | null = null;
+
 async function mount(browser: any, server: Server, config: Record<string, unknown>, width = 390) {
+  css ??= await appStyles(['src/components/documents']);
   const tab = await browser.newPage({ viewport: { width, height: 900 } });
   tab.setDefaultTimeout(8000);
   const errors: string[] = [];
@@ -119,8 +139,11 @@ async function mount(browser: any, server: Server, config: Record<string, unknow
     const method = request.method();
     const send = (r: Reply) => route.fulfill({ status: r.status, contentType: 'application/json', body: JSON.stringify(r.body ?? {}) });
     if (url.origin !== ORIGIN) return route.abort();
-    if (url.pathname === '/page') return route.fulfill({ contentType: 'text/html', body: '<!doctype html><html><head><meta name="viewport" content="width=device-width, initial-scale=1"></head><body><div id="root"></div></body></html>' });
+    if (url.pathname === '/page') return route.fulfill({ contentType: 'text/html', body: appHtml({ theme: 'dark', css: css! }) });
     if (url.pathname === '/api/documents/doc1/suggestions/sug1' && method === 'GET') { calls.gets += 1; return send(server.get()); }
+    if (url.pathname === '/api/document-settings' && method === 'GET') {
+      return send(server.settings ? server.settings() : { status: 200, body: { agent_edit_mode: 'suggest_when_open' } });
+    }
     if (url.pathname === '/api/documents/doc1/suggestions/sug1/apply' && method === 'POST' && server.apply) {
       const body = JSON.parse(request.postData() ?? '{}');
       calls.applies.push(body);
@@ -148,10 +171,83 @@ const cachedReview = (tab: any): Promise<string> => tab.evaluate(() => {
   return JSON.stringify([...(cache?.entries() ?? [])].filter(([key]) => String(key).includes('/suggestions/sug1')));
 });
 
-test('mounted T4: a 409 on Accept selected or Accept all reads the review again, says so, and the next apply sends the refreshed revision', async () => {
+/** Ticks or unticks change n (1..m) through its Checkbox's label, as a person does. */
+const toggle = (tab: any, n: number) => tab.getByRole('checkbox', { name: `Include change ${n}` }).locator('..').click();
+
+test('mounted U6 (b, c): one primary button: "Accept 2 of 3" sends the two ticked changes; with none ticked it is disabled, "Choose a change to accept"', async () => {
   const browser = await launch();
   try {
-    for (const button of ['Accept selected', 'Accept all']) {
+    const { tab, errors, calls } = await mount(browser, {
+      get: () => ({ status: 200, body: review(4) }),
+      apply: () => ({ status: 200, body: { status: 'partially_accepted', applied_block_ids: ['b1', 'b3'], version_id: 'v1' } }),
+    }, { kind: 'panel', userId: 'u-sam' }, 1280);
+    await tab.getByText(TEXTS[1]!).waitFor();
+    // Every change starts ticked: one primary, "Accept all", and no other accept button.
+    assert.equal(await tab.getByRole('button', { name: 'Accept all' }).count(), 1);
+    assert.equal(await tab.getByRole('button', { name: /^Accept/ }).count(), 1);
+    assert.equal(await tab.getByRole('button', { name: 'Reject' }).count(), 1);
+    assert.match(await bodyText(tab), /From Defty · /, 'who it is from');
+
+    // (c) Untick all three: disabled, saying why.
+    for (const n of [1, 2, 3]) await toggle(tab, n);
+    const none = tab.getByRole('button', { name: 'Choose a change to accept' });
+    await none.waitFor();
+    assert.equal(await none.isDisabled(), true);
+    assert.equal(await tab.getByRole('button', { name: /^Accept/ }).count(), 0);
+
+    // (b) Tick 1 and 3 again: "Accept 2 of 3", sending those two at the revision reviewed.
+    await toggle(tab, 1);
+    await toggle(tab, 3);
+    const two = tab.getByRole('button', { name: 'Accept 2 of 3' });
+    await two.waitFor();
+    assert.equal(await two.isDisabled(), false);
+    await two.click();
+    await tab.waitForFunction(() => typeof (window as any).__settled === 'string');
+    assert.equal(calls.applies.length, 1);
+    assert.deepEqual(calls.applies[0].block_ids, ['b1', 'b3']);
+    assert.equal(calls.applies[0].revision, 4);
+    assert.equal(await tab.evaluate(() => (window as any).__settled), 'Accepted 2 of 3 changes.');
+    assert.deepEqual(errors, []);
+    await tab.close();
+  } finally {
+    await browser.close();
+  }
+});
+
+test('mounted U6 (g): the footer says how agent edits land for the viewer, links to the setting, and says nothing when the setting can\'t be read', async () => {
+  const browser = await launch();
+  try {
+    const line = 'Agent edits land for you as “Suggest when someone else is in the document”.';
+    const shown = await mount(browser, { get: () => ({ status: 200, body: review(4) }) }, { kind: 'panel', userId: 'u-sam' }, 1280);
+    await shown.tab.getByText(TEXTS[1]!).waitFor();
+    await shown.tab.getByText(line, { exact: false }).waitFor();
+    assert.equal(await shown.tab.getByRole('link', { name: 'Change' }).getAttribute('href'), '/settings/documents#agent-edits');
+    assert.deepEqual(shown.errors, []);
+    await shown.tab.close();
+
+    let settingsReads = 0;
+    const failed = await mount(browser, {
+      get: () => ({ status: 200, body: review(4) }),
+      settings: () => { settingsReads += 1; return { status: 500, body: { error: 'Failed', code: 'INTERNAL_ERROR' } }; },
+    }, { kind: 'panel', userId: 'u-sam' }, 1280);
+    await failed.tab.getByText(TEXTS[1]!).waitFor();
+    for (let waited = 0; settingsReads === 0 && waited < 5000; waited += 50) await failed.tab.waitForTimeout(50);
+    await failed.tab.waitForTimeout(300);
+    assert.ok(settingsReads >= 1, 'the setting was asked for');
+    assert.doesNotMatch(await bodyText(failed.tab), /Agent edits land/);
+    assert.equal(await failed.tab.getByRole('link', { name: 'Change' }).count(), 0);
+    assert.equal(await failed.tab.getByRole('button', { name: 'Accept all' }).count(), 1, 'the review itself still works');
+    assert.deepEqual(failed.errors, []);
+    await failed.tab.close();
+  } finally {
+    await browser.close();
+  }
+});
+
+test('mounted T4 (U6 d): a 409 on "Accept all" or "Accept 2 of 3" reads the review again, says so, and the next apply sends the refreshed revision', async () => {
+  const browser = await launch();
+  try {
+    for (const button of ['Accept 2 of 3', 'Accept all']) {
       let revision = 4;
       let conflictOnce = true;
       const { tab, errors, calls } = await mount(browser, {
@@ -167,15 +263,18 @@ test('mounted T4: a 409 on Accept selected or Accept all reads the review again,
       }, { kind: 'panel', userId: 'u-sam' });
       await tab.getByText(TEXTS[1]!).waitFor();
       assert.equal(calls.gets, 1);
+      if (button === 'Accept 2 of 3') await toggle(tab, 2);
       await tab.getByRole('button', { name: button }).click();
       await tab.getByText(/changed since you opened this review/).waitFor();
       assert.equal(calls.gets, 2, `${button}: a fresh GET after the 409`);
       assert.equal(calls.applies[0].revision, 4, `${button}: the first apply sent the revision it reviewed`);
+      // The selection survives the reload: the same button, the same changes.
       await tab.getByRole('button', { name: button }).click();
       await tab.waitForFunction(() => typeof (window as any).__settled === 'string');
       assert.equal(calls.applies.length, 2);
       assert.equal(calls.applies[1].revision, 5, `${button}: the next apply sends the refreshed revision`);
-      assert.deepEqual(calls.applies[1].block_ids, button === 'Accept all' ? 'all' : ['b1', 'b2', 'b3']);
+      assert.deepEqual(calls.applies[0].block_ids, button === 'Accept all' ? 'all' : ['b1', 'b3']);
+      assert.deepEqual(calls.applies[1].block_ids, button === 'Accept all' ? 'all' : ['b1', 'b3']);
       assert.deepEqual(errors, []);
       await tab.close();
     }
@@ -201,17 +300,17 @@ test('mounted I5: when the reload after a 409 fails, the panel says so, hides th
       },
     }, { kind: 'panel', userId: 'u-sam' });
     await tab.getByText(TEXTS[1]!).waitFor();
-    await tab.getByRole('button', { name: 'Accept selected' }).click();
+    await tab.getByRole('button', { name: 'Accept all' }).click();
     await tab.getByText(/couldn’t be loaded again/).waitFor();
     const text = await bodyText(tab);
     assert.doesNotMatch(text, /were loaded again/, 'it never says it refreshed');
     for (const old of TEXTS) assert.ok(!text.includes(old), `the old revision isn't shown as current: ${old}`);
-    assert.equal(await tab.getByRole('button', { name: 'Accept selected' }).count(), 0, 'nothing can be accepted from the old revision');
-    assert.equal(await tab.getByRole('button', { name: 'Accept all' }).count(), 0);
+    assert.equal(await tab.getByRole('button', { name: /^Accept/ }).count(), 0, 'nothing can be accepted from the old revision');
+    assert.equal(await tab.getByRole('button', { name: 'Reject' }).count(), 0);
     failReload = false;
     await tab.getByRole('button', { name: 'Load the changes again' }).click();
     await tab.getByText(TEXTS[1]!).waitFor();
-    await tab.getByRole('button', { name: 'Accept selected' }).click();
+    await tab.getByRole('button', { name: 'Accept all' }).click();
     await tab.waitForFunction(() => typeof (window as any).__settled === 'string');
     assert.equal(calls.applies.at(-1).revision, 5, 'the apply after the reload sends the new revision');
     assert.deepEqual(errors, []);

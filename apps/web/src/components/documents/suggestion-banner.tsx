@@ -1,14 +1,18 @@
 'use client';
 
 // The suggestion banner on the document page (spec 5.7, mockup 2; plan Task
-// M9). Only the person who asked for an agent's edit sees "{agent} has {N}
-// suggested changes for you · Review": M6's list gives each viewer their own
-// pending suggestions in `mine`, and everyone else's only as a count and a
-// name (`others`), so another person sees just that the edit is pending. The
-// agent is named by id through the viewer's own members list, "A
-// collaborator" when it is hidden from them.
+// M9; DOCS-UI U6, design 3.8). Only the person who asked for an agent's edit
+// sees "{agent} has {N} suggested changes for you", in an info Callout with
+// the button "Review changes": M6's list gives each viewer their own pending
+// suggestions in `mine`, and everyone else's only as a count and a name
+// (`others`), so another person sees just that the edit is pending. The agent
+// is named by id through the viewer's own members list, "A collaborator" when
+// it is hidden from them.
 
+import { FilePen } from 'lucide-react';
+import { Callout } from '@/components/controls/callout';
 import { collaboratorName } from '@/lib/collab-people';
+import { REVIEW_CHANGES } from '@/lib/document-copy';
 import { suggestionBannerText, type SuggestionList } from '@/lib/suggestion-review';
 
 export function SuggestionBanner({ suggestions, names, onReview }: {
@@ -25,20 +29,16 @@ export function SuggestionBanner({ suggestions, names, onReview }: {
     const agent = agents.size === 1 ? collaboratorName(names, [...agents][0] || null) : null;
     const count = mine.reduce((sum, s) => sum + (Number.isFinite(s.block_count) && s.block_count > 0 ? s.block_count : 1), 0);
     return (
-      <div role="status" data-testid="suggestion-banner"
-        className="mb-3 flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1 rounded-lg px-3 py-2 text-[13px]"
-        style={{
-          background: 'color-mix(in srgb, var(--primary) 11%, transparent)',
-          border: '1px solid color-mix(in srgb, var(--primary) 35%, transparent)',
-          color: 'var(--on-surface)',
-        }}>
-        <span className="min-w-0 break-words">{suggestionBannerText(agent, count)}</span>
-        <span aria-hidden="true" style={{ color: 'var(--on-surface-variant)' }}>·</span>
-        <button type="button" onClick={() => onReview(mine[0]!.id)}
-          className="-mx-1 min-h-[32px] flex-shrink-0 whitespace-nowrap rounded-md px-1 text-[13px] font-semibold"
-          style={{ color: 'var(--primary)' }}>
-          Review
-        </button>
+      <div className="mb-3 min-w-0">
+        <Callout tone="info" icon={<FilePen size={16} />}
+          action={(
+            <button type="button" onClick={() => onReview(mine[0]!.id)}
+              className="deft-btn deft-btn-primary deft-btn-sm flex-shrink-0 px-2.5 text-[12.5px]">
+              {REVIEW_CHANGES}
+            </button>
+          )}>
+          <span className="block min-w-0 break-words">{suggestionBannerText(agent, count)}</span>
+        </Callout>
       </div>
     );
   }

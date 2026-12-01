@@ -12,6 +12,8 @@
 // Nothing here reads a person's name from an id: the page does that through
 // the viewer's own members list (lib/collab-people.ts).
 
+import type { SuggestionPreviewModel } from '@/lib/editor/suggestion-preview';
+
 /** A TipTap block, as the review route sends it. */
 export type ReviewNode = { type?: string; text?: string; attrs?: Record<string, unknown> | null; content?: ReviewNode[] | null };
 
@@ -51,6 +53,16 @@ export function reviewModel(r: SuggestionReview, selected: Set<string>): ReviewR
     conflict: block.conflict === true,
     selected: selected.has(block.block_id),
   }));
+}
+
+/**
+ * What the live editor draws in place for the review (DOCS-UI U6, through U5's SuggestionPreview): its blocks in
+ * review order, the ticked ones, and the change last activated in the panel (its number, 1..m). Null when there is
+ * nothing to draw: no review open, not loaded, refused (the panel then reports none) or no longer pending.
+ */
+export function suggestionPreviewModel(review: SuggestionReview | null | undefined, selected: ReadonlySet<string>, activeIndex: number | null): SuggestionPreviewModel | null {
+  if (!review || review.status !== 'pending') return null;
+  return { blocks: review.blocks, selected, activeIndex };
 }
 
 /** A block as plain text, for the tracked-changes view: lines for list items and rows, an image's alt. */

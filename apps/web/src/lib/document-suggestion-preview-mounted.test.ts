@@ -24,6 +24,14 @@ import { appHtml, appStyles } from '../../test/mounted/app-styles';
 // It also types (in a plain block and a decorated one), takes a remote edit,
 // undoes and redoes (the preview never enters the undo history), and unmounts
 // with a preview open.
+//
+// U6 adds the page harness: the real /d/[documentId] route, its review and
+// the editor sharing one selection. At 1280 px: (a) open from the banner's
+// "Review changes", (j) toggle, (k) activate a row (scroll and a 1.2 s pulse),
+// (l) switch to ?review=s2, (m) close (the right panel is back), (n) a refusal
+// that drops everything, cache included, (o) typing during review, and (p)
+// accepting two of three. At 390 px with touch: (e) the bar and its list.
+// `same()` holds after every preview action.
 const web = fileURLToPath(new URL('../..', import.meta.url));
 const require = createRequire(path.join(web, 'package.json'));
 const { chromium } = require('playwright');
@@ -74,8 +82,20 @@ window.__deftEditorJson = () => (editor ? editor.getJSON() : null);function Harn
 }
 createRoot(document.getElementById('root')).render(createElement(Harness));`;
 
+/**
+ * The page harness (U6): the real /d/[documentId] route inside the real AuthProvider, with the navigable
+ * next/navigation stub (test/mounted/next-navigation.tsx; route params through window.__deftTestParams, the URL
+ * changed through window.__deftRouter).
+ */
+const PAGE_HARNESS = (page: string, auth: string) => `import { createElement } from 'react';
+import { createRoot } from 'react-dom/client';
+import DocumentRoute from ${JSON.stringify(page)};
+import { AuthProvider } from ${JSON.stringify(auth)};
+window.__deftTestParams = { documentId: 'doc1' };
+createRoot(document.getElementById('root')).render(createElement(AuthProvider, null, createElement(DocumentRoute)));`;
+
 const bundled = new Map<string, string>();
-async function bundle(contents: string): Promise<string> {
+async function bundle(contents: string, navigable = false): Promise<string> {
   const hit = bundled.get(contents);
   if (hit) return hit;
   const result = await build({
@@ -95,6 +115,8 @@ async function bundle(contents: string): Promise<string> {
     plugins: [{
       name: 'next-stubs',
       setup(b: any) {
+        // The page harness reads and changes the URL: the navigable stub, not the one-line one.
+        if (navigable) b.onResolve({ filter: /^next\/navigation$/ }, () => ({ path: path.join(web, 'test/mounted/next-navigation.tsx') }));
         b.onResolve({ filter: /^next\/(navigation|link|dynamic)$/ }, (args: any) => ({ path: args.path, namespace: 'next-stub' }));
         b.onLoad({ filter: /.*/, namespace: 'next-stub' }, (args: any) => ({ contents: NEXT_STUBS[args.path], loader: 'js', resolveDir: web }));
       },
@@ -427,6 +449,364 @@ test('mounted: a suggested edit is drawn in place, and never changes the documen
     assert.equal(outbound.length, sent, 'unmounting sends no update with content');
     assert.deepEqual(yDocToJson(doc), beforeUnmount);
 
+    assert.deepEqual(errors, []);
+    await context.close();
+  } finally {
+    await browser.close();
+  }
+});
+
+// --- The page harness (U6) ---
+
+type Reply = { status: number; body?: unknown };
+
+const PAGE_DOCUMENT = {
+  id: 'doc1', title: 'Retry policy', icon: null, drive: { id: 'd1', name: 'Engineering', kind: 'open' }, folder_id: null,
+  parent_document_id: null,
+  breadcrumb: [{ type: 'drive', id: 'd1', title: 'Engineering' }, { type: 'document', id: 'doc1', title: 'Retry policy' }],
+  role: 'edit', last_edited_by: null, last_edited_at: null, is_template: false, live: true,
+};
+const SUMMARY: Record<string, string> = { s1: 'Tighten the retry section', s2: 'Reword the last line' };
+/** What GET …/suggestions/:sid answers the asker: s1 is MODEL_A's changes, s2 MODEL_C's. */
+const reviewOf = (id: 's1' | 's2') => ({
+  suggestion: {
+    id, status: 'pending', asker: { id: 'viewer', name: 'Viewer' }, revision: 4, summary: SUMMARY[id],
+    created_at: '2026-12-01T09:55:00.000Z', expires_at: '2026-12-15T10:00:00.000Z',
+    blocks: (id === 's1' ? MODEL_A : MODEL_C).blocks,
+  },
+});
+const MINE_S1 = { id: 's1', status: 'pending', summary: SUMMARY.s1, created_at: '2026-12-01T09:55:00.000Z', expires_at: '2026-12-15T10:00:00.000Z',
+  block_count: 3, agent_user_id: 'u-defty' };
+
+type PageServer = {
+  /** The viewer's own pending suggestions (GET …/suggestions `mine`). */
+  mine: unknown[];
+  /** GET …/suggestions/:sid; may wait. */
+  review: (id: string) => Reply | Promise<Reply>;
+  /** POST …/s1/apply: what the server does, then answers. */
+  apply: (body: any) => Reply;
+  reviewGets: Record<string, number>;
+  applies: any[];
+  rejects: number;
+};
+
+async function openPage(browser: any, css: string, js: string, url: string, viewport: { width: number; height: number }, mobile = false) {
+  const doc = serverDoc();
+  const outbound: Uint8Array[] = [];
+  const server: PageServer = {
+    mine: [MINE_S1], review: (id) => (id === 's1' || id === 's2' ? { status: 200, body: reviewOf(id) } : { status: 404, body: { error: 'Not found', code: 'NOT_FOUND' } }),
+    apply: () => ({ status: 500, body: { error: 'Not expected', code: 'INTERNAL_ERROR' } }),
+    reviewGets: {}, applies: [], rejects: 0,
+  };
+  const context = await browser.newContext({ viewport, ...(mobile ? { hasTouch: true, isMobile: true } : {}) });
+  await context.clock.install({ time: CLOCK_START });
+  const tab = await context.newPage();
+  tab.setDefaultTimeout(8000);
+  const errors: string[] = [];
+  tab.on('pageerror', (error: Error) => errors.push(error.message));
+  await tab.route('**/*', async (route: any) => {
+    const request = route.request();
+    const target = new URL(request.url());
+    const method = request.method();
+    const send = (r: Reply) => route.fulfill({ status: r.status, contentType: 'application/json', body: JSON.stringify(r.body ?? {}) });
+    if (target.origin !== ORIGIN) return route.abort();
+    if (target.pathname === '/d/doc1') return route.fulfill({ contentType: 'text/html', body: appHtml({ theme: 'dark', css }) });
+    if (target.pathname === '/api/auth/me') {
+      return send({ status: 200, body: { user: { id: 'viewer', name: 'Viewer', email: 'viewer@example.test', timezone: 'UTC', role: 'member' },
+        org: { id: 'org', name: 'Org', slug: 'org', defty_user_id: 'u-defty' } } });
+    }
+    if (target.pathname === '/api/documents/doc1' && method === 'GET') return send({ status: 200, body: { document: PAGE_DOCUMENT } });
+    if (target.pathname === '/api/members' && method === 'GET') {
+      return send({ status: 200, body: [{ id: 'viewer', name: 'Viewer', kind: 'human' }, { id: 'u-defty', name: 'Defty', kind: 'agent' }] });
+    }
+    if (target.pathname === '/api/documents/doc1/suggestions' && method === 'GET') return send({ status: 200, body: { mine: server.mine, others: [] } });
+    const one = /^\/api\/documents\/doc1\/suggestions\/([^/]+)$/.exec(target.pathname);
+    if (one && method === 'GET') {
+      server.reviewGets[one[1]!] = (server.reviewGets[one[1]!] ?? 0) + 1;
+      return send(await server.review(one[1]!));
+    }
+    if (target.pathname === '/api/documents/doc1/suggestions/s1/apply' && method === 'POST') {
+      const body = JSON.parse(request.postData() ?? '{}');
+      server.applies.push(body);
+      return send(server.apply(body));
+    }
+    if (/^\/api\/documents\/doc1\/suggestions\/[^/]+\/reject$/.test(target.pathname) && method === 'POST') {
+      server.rejects += 1;
+      return send({ status: 200, body: { status: 'rejected' } });
+    }
+    if (target.pathname === '/api/document-settings' && method === 'GET') return send({ status: 200, body: { agent_edit_mode: 'suggest_when_open' } });
+    if (target.pathname === '/api/documents/doc1/versions' && method === 'GET') return send({ status: 200, body: { versions: [], next_before: null } });
+    if (target.pathname === '/api/spaces' && method === 'GET') return send({ status: 200, body: [] });
+    return route.abort();
+  });
+  await playCollab(tab, doc, outbound);
+  await tab.goto(`${ORIGIN}${url}`);
+  await tab.evaluate((access: string) => {
+    localStorage.setItem('deft-access-token', access);
+    localStorage.setItem('deft-refresh-token', access);
+  }, token({ id: 'viewer', org_id: 'org', sid: 'session', jti: 'v1' }));
+  await tab.addScriptTag({ content: js });
+  await tab.locator('.ProseMirror').getByText(TEXT.f!).waitFor();
+  return { context, tab, errors, doc, outbound, server };
+}
+
+/** The editor's JSON on the page, read from TipTap's editor on its view's DOM. */
+const pageEditorJson = (tab: any): Promise<Json> => tab.evaluate(() => (document.querySelector('.ProseMirror') as any).editor.getJSON());
+
+/** The P2 invariant on the page (as `same()` above): nothing sent, the server's document unchanged, the editor equal to it. */
+function invariants(tab: any, doc: Y.Doc, outbound: Uint8Array[]) {
+  return async function same(step: string, since: number, server: Json) {
+    await tab.waitForTimeout(400);
+    assert.equal(outbound.length, since, `${step}: the editor sent ${outbound.length - since} update(s) with content`);
+    const now = yDocToJson(doc) as Json;
+    assert.deepEqual(now, server, `${step}: the server's document is unchanged`);
+    const shown = await pageEditorJson(tab);
+    assert.deepEqual(shown, now, `${step}: the editor holds the server's document`);
+    assert.deepEqual(topIds(shown), topIds(server), `${step}: the block ids are unchanged`);
+    assert.doesNotMatch(JSON.stringify(now), WIDGET_TEXT, `${step}: no widget text in the server's document`);
+    assert.doesNotMatch(JSON.stringify(shown), WIDGET_TEXT, `${step}: no widget text in the editor's document`);
+  };
+}
+
+/** What is drawn at the top level of the document, in order (as `drawn()` above). */
+const pageDrawn = (tab: any): Promise<string[]> => tab.locator('.ProseMirror').evaluate((root: Element) => Array.from(root.children)
+  .map((el) => {
+    const index = el.getAttribute('data-suggestion-index');
+    if (el.classList.contains('deft-sg-marker')) return `marker${index}`;
+    if (el.classList.contains('deft-sg-new')) return `new${index}`;
+    return el.getAttribute('data-id') ?? '';
+  }).filter(Boolean));
+
+/** Ticks or unticks change n (1..m) through its Checkbox's label, inside `scope`. */
+const toggleChange = (scope: any, n: number) => scope.getByRole('checkbox', { name: `Include change ${n}` }).locator('..').click();
+
+const launchBrowser = () => chromium.launch({ headless: true, ...(process.env.DEFT_TEST_BROWSER_EXECUTABLE ? { executablePath: process.env.DEFT_TEST_BROWSER_EXECUTABLE } : {}) });
+const pageBundle = () => bundle(PAGE_HARNESS(path.join(web, 'src/app/(app)/d/[documentId]/page.tsx'), path.join(web, 'src/lib/auth-context.tsx')), true);
+const pageStyles = () => appStyles(['src/components/documents', 'src/lib/editor', 'src/app/(app)/d']);
+
+test('mounted page (U6): the review beside the document shares its selection with the in-place preview, and never changes the document', async () => {
+  const css = await pageStyles();
+  const js = await pageBundle();
+  const browser = await launchBrowser();
+  try {
+    const { context, tab, errors, doc, outbound, server } = await openPage(browser, css, js, '/d/doc1', { width: 1280, height: 800 });
+    const same = invariants(tab, doc, outbound);
+    const review = tab.locator('aside[aria-label="Suggested changes"]');
+    const initial = yDocToJson(doc) as Json;
+    assert.deepEqual(await pageEditorJson(tab), initial);
+    assert.equal(await tab.locator('[class*="deft-sg-"]').count(), 0, 'no review: nothing drawn');
+
+    // The right panel open on History before the review, to see it come back (m).
+    await tab.getByRole('button', { name: 'History' }).click();
+    await tab.locator('aside[aria-label="Document panel"]').waitFor();
+
+    // (a) Open from the banner: the review is a column on the right, in the right panel's place, and the editor
+    // shows one marker per changed, removed or new block.
+    await tab.getByText('Defty has 3 suggested changes for you').waitFor();
+    await tab.getByRole('button', { name: 'Review changes' }).click();
+    await review.waitFor();
+    await tab.locator('.deft-sg-marker').nth(2).waitFor();
+    assert.equal(await tab.locator('aside[aria-label="Document panel"]').count(), 0, 'the review takes the right panel\'s place');
+    const asideBox = await review.boundingBox();
+    const mainBox = await tab.locator('main').boundingBox();
+    assert.ok(asideBox && mainBox && asideBox.x - mainBox.x > 600, `the review sits right of the document (${asideBox?.x} vs ${mainBox?.x})`);
+    assert.equal(Math.round(asideBox!.width), 380);
+    assert.equal(await tab.locator('.deft-sg-marker').count(), 3);
+    assert.deepEqual(await pageDrawn(tab), ['a', 'marker1', 'b', 'new1', 'c', 'marker2', 'd', 'e', 'marker3', 'new3', 'f']);
+    const reviewText = await review.innerText();
+    assert.match(reviewText, /Suggested changes/);
+    assert.match(reviewText, /Tighten the retry section/);
+    assert.match(reviewText, /From Defty · \d+m ago/);
+    assert.match(reviewText, /Agent edits land for you as “Suggest when someone else is in the document”\./);
+    assert.equal(await review.getByRole('button', { name: 'Accept all' }).count(), 1);
+    assert.equal(await tab.getByText('Defty has 3 suggested changes for you').count(), 0, 'the banner gives way to the review');
+    await same('open', 0, initial);
+
+    // (j) Toggle: unticking change 3 dims its proposal in the document; the primary counts it.
+    await toggleChange(review, 3);
+    await tab.locator('.deft-sg-new.deft-sg-new--off[data-suggestion-index="3"]').waitFor();
+    await review.getByRole('button', { name: 'Accept 2 of 3' }).waitFor();
+    await same('toggle', 0, initial);
+    await toggleChange(review, 3);
+    await tab.locator('.deft-sg-new--off').waitFor({ state: 'detached' });
+    await same('toggle back', 0, initial);
+
+    // (k) Activate a row: its block scrolls into view, and its marker pulses for 1.2 s on the page's clock.
+    await tab.evaluate(() => {
+      const calls: Array<{ index: string | null; options: unknown }> = [];
+      (window as any).__scrolled = calls;
+      const original = Element.prototype.scrollIntoView;
+      Element.prototype.scrollIntoView = function (this: Element, options?: any) {
+        calls.push({ index: this.getAttribute('data-suggestion-index'), options });
+        return original.call(this, options);
+      };
+    });
+    for (let lead = 250; ; lead *= 2) {
+      const now = await tab.evaluate(() => Date.now());
+      try {
+        await tab.clock.pauseAt(now + lead);
+        break;
+      } catch (error) {
+        if (!/past/i.test(String(error)) || lead >= 32_000) throw error;
+      }
+    }
+    await review.locator('li[aria-label="Show change 2 in the document"]').click();
+    const pulse = tab.locator('.deft-sg-marker.deft-sg-marker--pulse[data-suggestion-index="2"]');
+    await pulse.waitFor();
+    const scrolled = await tab.evaluate(() => (window as any).__scrolled);
+    assert.deepEqual(scrolled.map((call: any) => call.index), ['2'], 'change 2\'s block was scrolled to');
+    assert.equal(scrolled[0].options.block, 'center');
+    await tab.clock.runFor(1100);
+    assert.equal(await pulse.count(), 1, 'still pulsing at 1.1 s');
+    await tab.clock.runFor(200);
+    await pulse.waitFor({ state: 'detached' });
+    await tab.clock.resume();
+    await same('activate', 0, initial);
+
+    // (l) Switch to another suggestion by its link: only s2's markers, every change ticked again.
+    await toggleChange(review, 1);
+    await tab.locator('.deft-sg-new--off[data-suggestion-index="1"]').waitFor();
+    await tab.evaluate(() => (window as any).__deftRouter.push('/d/doc1?review=s2'));
+    await tab.locator('.deft-sg-removed').waitFor({ state: 'detached' });
+    await review.getByText(SUMMARY.s2!).waitFor();
+    await tab.locator('.ProseMirror > [data-id="f"].deft-sg-conflict').waitFor();
+    assert.deepEqual(await pageDrawn(tab), ['a', 'b', 'c', 'd', 'e', 'marker1', 'f', 'new1']);
+    assert.equal(await tab.locator('.deft-sg-new--off').count(), 0);
+    const boxes = review.getByRole('checkbox');
+    assert.equal(await boxes.count(), 1);
+    for (const box of await boxes.all()) assert.equal(await box.isChecked(), true);
+    assert.equal(await review.getByRole('button', { name: 'Accept all' }).count(), 1);
+    await same('switch', 0, initial);
+
+    // (m) Close: nothing drawn, the link left behind, and the right panel back as it was (History).
+    await review.getByRole('button', { name: 'Close review' }).click();
+    await review.waitFor({ state: 'detached' });
+    await tab.locator('[class*="deft-sg-"]').first().waitFor({ state: 'detached' });
+    assert.equal(await tab.locator('[class*="deft-sg-"]').count(), 0);
+    await tab.locator('aside[aria-label="Document panel"]').waitFor();
+    assert.equal(await tab.getByRole('tab', { name: 'Changes' }).getAttribute('aria-selected'), 'true');
+    await tab.waitForFunction(() => window.location.search === '');
+    await same('close', 0, initial);
+
+    // (n) Refusal (I1): reopen s1 (drawn from the cache at first); the next read of it answers 403. The refusal shows,
+    // nothing of the review stays on screen or drawn, and its cache entry is gone.
+    server.review = (id) => (id === 's1' ? { status: 403, body: { error: 'Only the asker', code: 'NOT_REQUESTER' } } : { status: 200, body: reviewOf('s2') });
+    const getsBefore = server.reviewGets.s1 ?? 0;
+    await tab.getByRole('button', { name: 'Review changes' }).click();
+    await review.getByText('Only the person who asked for this edit can review it.').waitFor();
+    assert.equal(server.reviewGets.s1, getsBefore + 1);
+    await tab.locator('[class*="deft-sg-"]').first().waitFor({ state: 'detached' });
+    const refusedText = await tab.evaluate(() => document.body.innerText);
+    for (const hidden of [SUMMARY.s1!, 'Bravo proposed', 'November proposed', 'From Defty']) assert.ok(!refusedText.includes(hidden), `refused: no ${hidden}`);
+    assert.equal(await review.getByRole('checkbox').count(), 0);
+    await same('refusal', 0, initial);
+    // Re-mounting the review asks again (a fresh GET), and shows nothing until it answers: nothing was cached.
+    await review.getByRole('button', { name: 'Close review' }).click();
+    await review.waitFor({ state: 'detached' });
+    let release: () => void = () => {};
+    const held = new Promise<void>((resolve) => { release = resolve; });
+    server.review = async (id) => { await held; return { status: 200, body: reviewOf(id === 's2' ? 's2' : 's1') }; };
+    await tab.getByRole('button', { name: 'Review changes' }).click();
+    await review.waitFor();
+    for (let waited = 0; server.reviewGets.s1 === getsBefore + 1 && waited < 5000; waited += 50) await tab.waitForTimeout(50);
+    assert.equal(server.reviewGets.s1, getsBefore + 2, 'a fresh GET');
+    assert.match(await review.innerText(), /Loading…/);
+    assert.equal(await tab.locator('[class*="deft-sg-"]').count(), 0, 'nothing cached to draw');
+    assert.ok(!(await tab.evaluate(() => document.body.innerText)).includes(SUMMARY.s1!));
+    release();
+    await tab.locator('.deft-sg-marker').nth(2).waitFor();
+    await same('reopen', 0, initial);
+
+    // (o) Typing during review: "Q" in the undecorated block a; only that goes out, and the markers stay.
+    const beforeTyping = Y.encodeStateAsUpdate(doc);
+    await tab.locator('.ProseMirror > [data-id="a"]').click();
+    await tab.keyboard.press('End');
+    await tab.keyboard.type('Q');
+    await tab.locator('.ProseMirror').getByText(`${TEXT.a}Q`).waitFor();
+    await tab.waitForTimeout(400);
+    const withQ = structuredClone(initial);
+    withQ.content![0]!.content![0]!.text = `${TEXT.a}Q`;
+    assert.ok(outbound.length > 0, 'the typing went out');
+    assert.deepEqual(yDocToJson(doc), withQ, 'the server has exactly the typed "Q"');
+    const replay = new Y.Doc();
+    Y.applyUpdate(replay, beforeTyping);
+    for (const update of outbound) Y.applyUpdate(replay, update);
+    assert.deepEqual(yDocToJson(replay), withQ, 'the updates sent carry exactly the "Q"');
+    assert.deepEqual(await pageEditorJson(tab), withQ);
+    assert.equal(await tab.locator('.deft-sg-marker').count(), 3, 'the preview is still drawn');
+
+    // (p) Accept 2 of 3: the two ticked ids and the review's revision. The server applies them (b's new text, d gone);
+    // the review closes, nothing is drawn, and the editor holds the server's document.
+    const sent = outbound.length;
+    server.apply = (body) => {
+      const fragment = doc.getXmlFragment('default');
+      const indexOf = (id: string) => fragment.toArray().findIndex((el) => el instanceof Y.XmlElement && el.getAttribute('id') === id);
+      doc.transact(() => {
+        const b = (fragment.get(indexOf('b')) as Y.XmlElement).get(0) as Y.XmlText;
+        b.delete(0, b.length);
+        b.insert(0, 'Bravo proposed');
+        fragment.delete(indexOf('d'), 1);
+      });
+      server.mine = [];
+      return { status: 200, body: { status: 'partially_accepted', applied_block_ids: body.block_ids, version_id: 'v1' } };
+    };
+    await toggleChange(review, 3);
+    await review.getByRole('button', { name: 'Accept 2 of 3' }).click();
+    await review.waitFor({ state: 'detached' });
+    await tab.getByText('Accepted 2 of 3 changes.').waitFor();
+    assert.deepEqual(server.applies.at(-1), { block_ids: ['b', 'd'], revision: 4 });
+    await tab.locator('[class*="deft-sg-"]').first().waitFor({ state: 'detached' });
+    await tab.locator('.ProseMirror > [data-id="b"]', { hasText: 'Bravo proposed' }).waitFor();
+    await tab.waitForTimeout(400);
+    assert.equal(await tab.locator('[class*="deft-sg-"]').count(), 0, 'the decorations went');
+    assert.equal(outbound.length, sent, 'accepting sent nothing from the editor');
+    const accepted = yDocToJson(doc) as Json;
+    assert.deepEqual(topIds(accepted), ['a', 'b', 'c', 'e', 'f']);
+    assert.deepEqual(await pageEditorJson(tab), accepted, 'the editor holds the server\'s document');
+    assert.equal(server.rejects, 0);
+
+    assert.deepEqual(errors, []);
+    await context.close();
+  } finally {
+    await browser.close();
+  }
+});
+
+test('mounted page (U6 e): on a phone, a bar with "{n} of {m} changes", "List" in a bottom sheet, 44 px targets and nothing sideways', async () => {
+  const css = await pageStyles();
+  const js = await pageBundle();
+  const browser = await launchBrowser();
+  try {
+    const { context, tab, errors, doc, outbound } = await openPage(browser, css, js, '/d/doc1?review=s1', { width: 390, height: 844 }, true);
+    const same = invariants(tab, doc, outbound);
+    const initial = yDocToJson(doc) as Json;
+    const bar = tab.getByRole('region', { name: 'Suggested changes' });
+    await bar.waitFor();
+    // The inline decorations stay on a phone; there is no review column.
+    await tab.locator('.deft-sg-marker').nth(2).waitFor();
+    assert.equal(await tab.locator('aside[aria-label="Suggested changes"]').count(), 0);
+    assert.match(await bar.innerText(), /3 of 3 changes/);
+    assert.match((await tab.locator('main').getAttribute('class')) ?? '', /\bpb-24\b/, 'the page leaves room for the bar');
+
+    await bar.getByRole('button', { name: 'List' }).click();
+    const sheet = tab.getByRole('dialog', { name: 'Suggested changes' });
+    await sheet.waitFor();
+    assert.equal(await sheet.getByRole('button', { name: 'Reject' }).count(), 1);
+    await toggleChange(sheet, 1);
+    await tab.locator('.deft-sg-new--off[data-suggestion-index="1"]').waitFor();
+    await tab.keyboard.press('Escape');
+    await sheet.waitFor({ state: 'detached' });
+    assert.match(await bar.innerText(), /2 of 3 changes/);
+    await bar.getByRole('button', { name: 'Accept 2 of 3' }).waitFor();
+
+    const overflow = await tab.evaluate(() => document.documentElement.scrollWidth);
+    assert.ok(overflow <= 390, `nothing past the viewport (scrollWidth ${overflow})`);
+    for (const name of ['List', 'Accept 2 of 3', 'Close review']) {
+      const box = await bar.getByRole('button', { name }).boundingBox();
+      assert.ok(box && box.width >= 44 && box.height >= 44, `${name} is at least 44×44 (${JSON.stringify(box)})`);
+      assert.ok(box.x >= 0 && box.x + box.width <= 390, `${name} is on screen`);
+    }
+    await same('phone review', 0, initial);
     assert.deepEqual(errors, []);
     await context.close();
   } finally {

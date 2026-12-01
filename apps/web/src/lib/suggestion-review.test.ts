@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import {
   applySuggestionBlocks, blockText, handleApplyOutcome, rejectSuggestionReview, reviewModel, REVISION_CHANGED_NOTICE, REVISION_REFRESH_FAILED_NOTICE,
-  suggestionBannerText, suggestionReviewHref,
+  suggestionBannerText, suggestionPreviewModel, suggestionReviewHref,
   type SuggestionReview,
 } from './suggestion-review';
 
@@ -111,4 +111,20 @@ test('the banner reads "{agent} has {N} suggested changes for you"', () => {
   assert.equal(suggestionBannerText('Defty', 2), 'Defty has 2 suggested changes for you');
   assert.equal(suggestionBannerText('Defty', 1), 'Defty has 1 suggested change for you');
   assert.equal(suggestionBannerText(null, 3), 'Agents have 3 suggested changes for you', 'more than one agent');
+});
+
+test('DOCS-UI U6: suggestionPreviewModel gives the editor the review\'s blocks, the selection and the active change; null unless pending', () => {
+  const selected = new Set(['b-changed', 'b-removed']);
+  const model = suggestionPreviewModel(REVIEW, selected, 2);
+  assert.ok(model);
+  assert.equal(model.blocks, REVIEW.blocks, 'the blocks in review order');
+  assert.deepEqual([...model.selected], ['b-changed', 'b-removed']);
+  assert.equal(model.activeIndex, 2);
+  assert.equal(suggestionPreviewModel(REVIEW, selected, null)!.activeIndex, null);
+  // No review open, not loaded, refused (the panel then reports none) or no longer pending: nothing is drawn.
+  assert.equal(suggestionPreviewModel(null, selected, null), null);
+  assert.equal(suggestionPreviewModel(undefined, selected, 1), null);
+  for (const status of ['accepted', 'partially_accepted', 'rejected', 'expired', 'cancelled']) {
+    assert.equal(suggestionPreviewModel({ ...REVIEW, status }, selected, null), null, status);
+  }
 });

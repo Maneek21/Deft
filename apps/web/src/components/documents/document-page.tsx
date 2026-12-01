@@ -32,17 +32,20 @@
 // through next/dynamic (document-lazy.tsx).
 //
 // Agents' suggested edits (M9; M6's routes): above the title, the person who
-// asked sees "{agent} has {N} suggested changes for you · Review"
-// (suggestion-banner.tsx); everyone else sees only that one is pending.
-// Review, or /d/<id>?review=<sid>, opens the tracked-changes review in place
-// of the banner (suggestion-review.tsx). Agent-edit highlights are the
-// editor's (lib/editor/agent-highlights.ts).
+// asked sees "{agent} has {N} suggested changes for you" with "Review
+// changes" (suggestion-banner.tsx); everyone else sees only that one is
+// pending. "Review changes", or /d/<id>?review=<sid>, opens the review
+// (suggestion-review.tsx, DOCS-UI U6): a 380 px column in the right panel's
+// place on a desktop, a bar fixed to the bottom on a phone. The page holds
+// the review's selection and active change, so the live editor draws the
+// same changes in place (lib/editor/suggestion-preview.ts); a read-only page
+// draws nothing. Agent-edit highlights are the editor's
+// (lib/editor/agent-highlights.ts).
 
 import { useCallback, useEffect, useMemo, useRef, useState, type KeyboardEvent } from 'react';
 import { useRouter } from 'next/navigation';
 import useSWR, { useSWRConfig } from 'swr';
 import type { JSONContent } from '@tiptap/core';
-import { X } from 'lucide-react';
 import { api } from '@/lib/api';
 import { useAuth } from '@/lib/auth-context';
 import { getSocket } from '@/lib/socket';
@@ -52,14 +55,15 @@ import { collaboratorName, namesWithDefty } from '@/lib/collab-people';
 import { announceDocumentUpdated } from '@/lib/document-events';
 import type { DocumentUser } from '@/lib/editor/document-extensions';
 import { AppDialog } from '@/components/overlay-primitives';
+import { Callout } from '@/components/controls/callout';
 import { canEditRole, DocumentHeader, EditedLine, type BreadcrumbItem, type DocRole, type PresenceUser } from './document-header';
 import { LazyDocumentEditor, LazyDocumentReadOnly } from './document-lazy';
-import { DocumentRightPanel, type PanelTab } from './document-right-panel';
+import { DocumentRightPanel, useIsPhone, type PanelTab } from './document-right-panel';
 import { DocumentShareDialog } from './document-share-dialog';
 import { DocumentMoveDialog } from './document-move-dialog';
 import { SuggestionBanner } from './suggestion-banner';
-import { SuggestionReviewPanel } from './suggestion-review';
-import type { SuggestionList } from '@/lib/suggestion-review';
+import { SuggestionReviewBar, SuggestionReviewPanel, type SuggestionReviewProps } from './suggestion-review';
+import { suggestionPreviewModel, type SuggestionList, type SuggestionReview } from '@/lib/suggestion-review';
 import { documentContentKey, documentKey, documentSuggestionsKey, fetchScopedJson, membersKey, sendWrite } from './document-keys';
 
 export type DocumentView = {
@@ -202,19 +206,19 @@ function TitleField({ title, editable, onSave }: { title: string; editable: bool
   );
 }
 
+/** A page notice, in the Callout look (DOCS-UI U6): warn for problems, info for the rest (a settled suggestion too). */
 function Banner({ text, tone, onClose }: { text: string; tone: 'info' | 'warn'; onClose?: () => void }) {
   return (
-    <div role={tone === 'warn' ? 'alert' : 'status'} className="mb-3 flex min-w-0 items-start gap-2 rounded-lg px-3 py-2 text-[13px]"
-      style={{ background: tone === 'warn' ? 'var(--error-container, #fde8e7)' : 'var(--surface-container)', color: 'var(--on-surface)', border: '1px solid var(--outline-variant)' }}>
-      <span className="min-w-0 flex-1 break-words">{text}</span>
-      {onClose && (
-        <button type="button" onClick={onClose} aria-label="Dismiss" className="flex h-6 w-6 flex-shrink-0 items-center justify-center rounded-md">
-          <X size={14} />
-        </button>
-      )}
+    <div className="mb-3 min-w-0">
+      <Callout tone={tone} onClose={onClose}><span className="break-words">{text}</span></Callout>
     </div>
   );
 }
+
+/** How long an activated change's marker pulses (design 3.8). */
+const PULSE_MS = 1200;
+
+const NO_IDS: ReadonlySet<string> = new Set();
 
 /** How often the page reads the suggestion list again (an agent's suggestion sends no document event). */
 const SUGGESTIONS_REFRESH_MS = 30_000;
@@ -287,6 +291,51 @@ export function DocumentPage({ documentId, reviewId = null }: {
     setLinkedReview(reviewId);
     if (reviewId) setReviewing(reviewId);
   }
+  // The review's selection and the change last activated (DOCS-UI U6), shared by the review and the editor's in-place
+  // preview (U5). The review reports what it shows; nothing once it is refused, can't be read again, or closes.
+  const [unticked, setUnticked] = useState<ReadonlySet<string>>(NO_IDS);
+  const [activeIndex, setActiveIndex] = useState<number | null>(null);
+  const [shownReview, setShownReview] = useState<SuggestionReview | null>(null);
+  // Another suggestion (a new ?review= while one is open): every change starts ticked again.
+  const [selectionFor, setSelectionFor] = useState(reviewing);
+  if (reviewing !== selectionFor) {
+    setSelectionFor(reviewing);
+    setUnticked(NO_IDS);
+    setActiveIndex(null);
+    setShownReview(null);
+  }
+  const toggleChange = useCallback((blockId: string) => setUnticked((current) => {
+    const next = new Set(current);
+    if (next.has(blockId)) next.delete(blockId); else next.add(blockId);
+    return next;
+  }), []);
+  const pulseTimer = useRef<number | null>(null);
+  const activeRef = useRef<number | null>(null);
+  useEffect(() => { activeRef.current = activeIndex; });
+  useEffect(() => () => { if (pulseTimer.current !== null) window.clearTimeout(pulseTimer.current); }, []);
+  /** A row was activated (its change's number, 1..m): its block scrolls into view and its marker pulses for 1.2 s. */
+  const activate = useCallback((index: number) => {
+    if (pulseTimer.current !== null) window.clearTimeout(pulseTimer.current);
+    const pulse = () => {
+      setActiveIndex(index);
+      pulseTimer.current = window.setTimeout(() => { pulseTimer.current = null; setActiveIndex(null); }, PULSE_MS);
+    };
+    // The same change again while it still pulses: cleared first, so the marker pulses again (U5's ruling).
+    if (activeRef.current === index) {
+      setActiveIndex(null);
+      pulseTimer.current = window.setTimeout(pulse, 0);
+    } else {
+      pulse();
+    }
+    const reducedMotion = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+    window.document.querySelector(`[data-suggestion-index="${index}"]`)?.scrollIntoView({ block: 'center', behavior: reducedMotion ? 'auto' : 'smooth' });
+  }, []);
+  const selectedIds = useMemo(() => new Set((shownReview?.blocks ?? []).map((block) => block.block_id).filter((id) => !unticked.has(id))),
+    [shownReview, unticked]);
+  // Null when no review is open, it isn't loaded, it was refused or it isn't pending (suggestionPreviewModel).
+  const preview = useMemo(() => (reviewing && shownReview?.id === reviewing ? suggestionPreviewModel(shownReview, selectedIds, activeIndex) : null),
+    [reviewing, shownReview, selectedIds, activeIndex]);
+  const phone = useIsPhone();
   const revalidateSuggestions = suggestions.mutate;
   const closeReview = useCallback(() => {
     setReviewing(null);
@@ -373,11 +422,34 @@ export function DocumentPage({ documentId, reviewId = null }: {
   } else if (collab && everLive && me) {
     body = (
       <LazyDocumentEditor documentId={documentId} provider={collab.session.provider} ydoc={collab.session.ydoc} user={me}
-        names={names} editable={editable} onNotice={say} />
+        names={names} editable={editable} onNotice={say} suggestionPreview={preview} />
     );
   } else {
     body = <p className="text-[13px]" style={{ color: 'var(--outline)' }}>Loading…</p>;
   }
+
+  // The agent that made the suggestion under review, named through the viewer's members list (unknown: omitted).
+  const reviewAgent = reviewing && suggestions.data && Array.isArray(suggestions.data.mine)
+    ? suggestions.data.mine.find((s) => s.id === reviewing)?.agent_user_id ?? null : null;
+  const review: SuggestionReviewProps | null = reviewing ? {
+    documentId,
+    suggestionId: reviewing,
+    scope,
+    agentName: reviewAgent ? collaboratorName(names, reviewAgent) : null,
+    unticked,
+    onToggle: toggleChange,
+    activeIndex,
+    onActivate: activate,
+    onShown: setShownReview,
+    // No live editor: nothing is drawn in place, so the review says the changes show only there.
+    readOnly: fallback,
+    onClose: closeReview,
+    onSettled: (text) => {
+      closeReview();
+      setMessage({ tone: 'info', text });
+      void revalidateSuggestions();
+    },
+  } : null;
 
   return (
     <div className="flex min-h-0 min-w-0 flex-1 flex-col">
@@ -394,27 +466,12 @@ export function DocumentPage({ documentId, reviewId = null }: {
         onDelete={() => setDialog('delete')}
       />
       <div className="flex min-h-0 min-w-0 flex-1">
-        <main className="min-w-0 flex-1 overflow-y-auto">
+        <main className={`min-w-0 flex-1 overflow-y-auto ${review && phone ? 'pb-24' : ''}`}>
           <div className="mx-auto w-full min-w-0 max-w-3xl px-4 pb-16 pt-6 md:px-8">
             {tooLarge && <Banner tone="warn" text="This document is too large. Split it into sub-pages." onClose={dismissTooLarge} />}
             {notice && <Banner tone="info" text={notice} />}
             {message && <Banner tone={message.tone} text={message.text} onClose={() => setMessage(null)} />}
-            {reviewing ? (
-              <SuggestionReviewPanel
-                key={reviewing}
-                documentId={documentId}
-                suggestionId={reviewing}
-                scope={scope}
-                onClose={closeReview}
-                onSettled={(text) => {
-                  closeReview();
-                  setMessage({ tone: 'info', text });
-                  void revalidateSuggestions();
-                }}
-              />
-            ) : (
-              <SuggestionBanner suggestions={suggestions.data} names={names} onReview={setReviewing} />
-            )}
+            {!review && <SuggestionBanner suggestions={suggestions.data} names={names} onReview={setReviewing} />}
             <TitleField title={document.title} editable={titleEditable} onSave={(next) => { void saveTitle(next); }} />
             <div className="mb-6 mt-1">
               <EditedLine at={document.last_edited_at} by={document.last_edited_by ? names.get(document.last_edited_by) ?? null : null} />
@@ -422,7 +479,13 @@ export function DocumentPage({ documentId, reviewId = null }: {
             {body}
           </div>
         </main>
-        {panel && (
+        {review && !phone && (
+          <aside aria-label="Suggested changes" className="w-[380px] flex-shrink-0 flex flex-col" style={{ borderLeft: '1px solid var(--outline-variant)' }}>
+            <SuggestionReviewPanel key={review.suggestionId} {...review} />
+          </aside>
+        )}
+        {/* The right panel keeps its state while a review is open, and is back as it was once it closes. */}
+        {!review && panel && (
           <DocumentRightPanel
             tab={panel}
             onTab={setPanel}
@@ -434,6 +497,7 @@ export function DocumentPage({ documentId, reviewId = null }: {
           />
         )}
       </div>
+      {review && phone && <SuggestionReviewBar key={review.suggestionId} {...review} />}
       {dialog === 'share' && canEdit && (
         <DocumentShareDialog documentId={documentId} scope={scope} selfId={user?.id ?? null} onClose={() => setDialog(null)} />
       )}
