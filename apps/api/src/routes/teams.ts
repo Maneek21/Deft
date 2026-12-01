@@ -369,7 +369,10 @@ async function buildTeamSummary(orgId: string, teamId: string, viewerId: string)
     member_count: memberCount?.count ?? 0,
     agent_count: agentCount?.count ?? 0,
     resources_by_type: Object.fromEntries(resourceRows.map((row) => [row.type, row.count])),
-    latest_snapshot: latestSnapshot ?? null,
+    // A stored snapshot is a summary written for the whole team (project
+    // keys included) and is not re-checked per reader, so a guest is not
+    // shown it (lib/project-visibility.ts).
+    latest_snapshot: (await peopleViewer(orgId, viewerId)).guest ? null : latestSnapshot ?? null,
   };
 }
 

@@ -80,6 +80,18 @@ export function visibleProjectSql(userId: string | SQLWrapper, project: ProjectV
 }
 
 /**
+ * True when the task `taskId` of `orgId` exists and `userId`, as a guest of
+ * that workspace, may not see its project (`projectHiddenFromGuestSql`): a
+ * surface that names the task by id also names its project's key. False for
+ * an owner, admin, member or agent, and for an id that names no task.
+ */
+export function taskProjectHiddenFromGuestSql(userId: string | SQLWrapper, taskId: SQLWrapper, orgId: SQLWrapper): SQL {
+  return sql`COALESCE((SELECT ${projectHiddenFromGuestSql(userId, sql.raw('project_hidden_task.project_id'), orgId)}
+    FROM ${tasks} project_hidden_task
+    WHERE project_hidden_task.id = ${taskId} AND project_hidden_task.org_id = ${orgId}), false)`;
+}
+
+/**
  * True when the project `projectId` of `orgId` exists and `userId`, as a
  * guest of that workspace, may not see it. Always false for an owner, admin,
  * member or agent, and for an id that names no project. For a surface that

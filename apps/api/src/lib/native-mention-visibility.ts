@@ -170,11 +170,12 @@ export function noticeNamesGuestHiddenTaskSql(userId: string | SQL, metadata: SQ
       LIMIT 1), false)))`;
 }
 
-/** True when a notification about to be created may name a task (cheap pre-check before `noticeNamesGuestHiddenTaskSql`). */
+/** True when a notification about to be created may name a task or a project (cheap pre-check before `noticeNamesGuestHiddenTaskSql`). */
 export function noticeMayNameTask(metadata: unknown, link: string | null | undefined): boolean {
   if (typeof link === 'string' && link.startsWith('/tasks?')) return true;
   if (!metadata || typeof metadata !== 'object' || Array.isArray(metadata)) return false;
-  return Object.keys(metadata).some((key) => key.endsWith('task_id') || key === 'taskId' || key === 'task_ids' || key === 'blocking_deps');
+  return Object.keys(metadata).some((key) => key.endsWith('task_id') || key === 'taskId' || key === 'task_ids' || key === 'blocking_deps'
+    || key.endsWith('project_id') || key === 'projectId');
 }
 
 /**

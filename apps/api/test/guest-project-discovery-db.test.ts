@@ -21,6 +21,9 @@ import { visibleProjectSql, projectAliasColumns, projectHiddenFromGuestSql } fro
 import { projectVisibleToAudienceSql, type DeftyAudience } from '../src/lib/defty-audience.js';
 import { DATASETS } from '../src/lib/workspace-export/export.js';
 import { resolveProjectTarget } from '../src/lib/resolve-project-target.js';
+import { visibleAttentionCondition } from '../src/lib/attention.js';
+import { createNotificationIfAllowed } from '../src/lib/notification-policy.js';
+import { attentionItems } from '@deft/db/schema';
 import { projectRoutes } from '../src/routes/projects.js';
 import { taskRoutes } from '../src/routes/tasks.js';
 import { searchRoutes } from '../src/routes/search.js';
@@ -133,6 +136,9 @@ before(async () => {
     await c.query(`INSERT INTO team_resources (id, org_id, team_id, resource_type, resource_id, label) VALUES (gen_random_uuid()::text, $1, $2, 'project', $3, $4)`,
       [org, teamId, p.id, label]);
   }
+  // A stored team snapshot naming project keys.
+  await c.query(`INSERT INTO team_dashboard_snapshots (id, org_id, team_id, snapshot_type, payload_json) VALUES (gen_random_uuid()::text, $1, $2, 'weekly', $3)`,
+    [org, teamId, JSON.stringify({ activeProjects: [P.secret.prefix, P.linked.prefix] })]);
   // A clip recorded with an unconnected project as its context, into the guest's room.
   await c.query(`INSERT INTO clips (id, org_id, space_id, context_type, context_id, created_by, file_key, status)
     VALUES ($1, $2, $3, 'project', $4, $5, $6, 'ready')`, [clipId, org, guestRoom, P.secret.id, member, `gpd/${clipId}.webm`]);
@@ -147,6 +153,7 @@ after(async () => {
   await c.query(`DELETE FROM task_activity WHERE org_id = $1`, [org]).catch(() => {});
   await c.query(`DELETE FROM task_templates WHERE org_id = $1`, [org]).catch(() => {});
   await c.query(`DELETE FROM clips WHERE org_id = $1`, [org]).catch(() => {});
+  await c.query(`DELETE FROM team_dashboard_snapshots WHERE org_id = $1`, [org]).catch(() => {});
   await c.query(`DELETE FROM team_resources WHERE org_id = $1`, [org]).catch(() => {});
   await c.query(`DELETE FROM team_members WHERE org_id = $1`, [org]).catch(() => {});
   await c.query(`DELETE FROM teams WHERE org_id = $1`, [org]).catch(() => {});
@@ -345,8 +352,11 @@ test('REST teams: a linked project a guest may not see is neither listed nor cou
   const list = await call(guest, '/api/teams');
   const row = (list.body?.teams ?? list.body ?? []).find?.((team: any) => team.id === teamId);
   if (row) assert.equal(row.resource_count, 1);
+  assert.equal(detail.body.summary.latest_snapshot, null, 'a stored snapshot is not shown to a guest');
+  assert.equal(summary.body.latest_snapshot, null);
   const forMember = await call(member, `/api/teams/${teamId}`);
   assert.ok(forMember.text.includes(P.secret.id), 'a member still sees both');
+  assert.ok(forMember.body.summary.latest_snapshot, 'a member still sees the snapshot');
   assert.equal(projectCount(forMember.body.summary), 2);
 });
 
@@ -360,6 +370,32 @@ test('notices: a guest no longer sees a notice naming a task of a project that i
   assert.ok(forMember.text.includes(memberProjectNotice), 'a member still sees a notice naming the project');
   const inbox = await call(guest, '/api/inbox');
   assert.ok(!inbox.text.includes(P.secretEmpty.prefix), 'the inbox does not name the hidden prefix');
+});
+
+test('attention and new notices: nothing about a task of a no-longer-connected project reaches a guest', async () => {
+  const item = async (userId: string, sourceType: 'task' | 'agent_channel_event', sourceId: string, metadata: unknown = null) => {
+    const id = randomUUID();
+    await c.query(`INSERT INTO attention_items (id, org_id, user_id, kind, lane, dedupe_key, source_type, source_id, title, metadata)
+      VALUES ($1, $2, $3, 'task_update', 'needs_you', $1, $4, $5, $6, $7)`,
+    [id, org, userId, sourceType, sourceId, `about ${P.secretEmpty.prefix}-5`, JSON.stringify(metadata ?? {})]);
+    return id;
+  };
+  const stale = await item(guest, 'task', deletedGuestTask);
+  const help = await item(guest, 'agent_channel_event', randomUUID(), { task_id: deletedGuestTask });
+  const live = await item(guest, 'task', guestTask);
+  const memberItem = await item(member, 'task', deletedGuestTask);
+  const visible = async (userId: string) => (await db.select({ id: attentionItems.id }).from(attentionItems)
+    .where(and(eq(attentionItems.org_id, org), eq(attentionItems.user_id, userId), visibleAttentionCondition(userId, 'all'))))
+    .map((row) => row.id);
+  const forGuest = await visible(guest);
+  assert.equal(forGuest.includes(stale), false, 'a task item');
+  assert.equal(forGuest.includes(help), false, 'an agent help request');
+  assert.equal(forGuest.includes(live), true, 'the live task item still shows');
+  assert.equal((await visible(member)).includes(memberItem), true, 'members unchanged');
+  // A new notice naming an unconnected project only in metadata is not created for a guest.
+  const notice = (userId: string) => ({ org_id: org, user_id: userId, type: 'system' as const, title: 'A project changed', link: null, metadata: { project_id: P.secret.id } });
+  assert.equal(await createNotificationIfAllowed(notice(guest), { bypassUserPreferences: true }), null);
+  assert.ok(await createNotificationIfAllowed(notice(member), { bypassUserPreferences: true }), 'a member still gets it');
 });
 
 test('clips: a clip in a room of the guest keeps playing but does not name an unconnected project', async () => {

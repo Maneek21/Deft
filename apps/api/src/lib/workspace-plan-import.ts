@@ -28,6 +28,7 @@ import { taskPrioritySchema } from './task-priority.js';
 import { resolveAssigneeWithMatches } from './resolve-assignee.js';
 import { visibleProjectSql } from './project-visibility.js';
 import { peopleViewer } from './people-visibility.js';
+import { fullWorkspaceViewSql } from './people-visibility-sql.js';
 import {
   employeeCanAccessSpace,
 } from './mcp-tools/employee-space-access.js';
@@ -636,22 +637,6 @@ export async function executeWorkspacePlanImport(params: {
     }
   }
 
-  // The importer's project access is checked again now, not only at
-  // preview: a guest (perhaps demoted since) creates no project and writes
-  // only into projects still connected to what they can see
-  // (project-visibility.ts). The refusal names only the importer's own
-  // reviewed rows.
-  if ((await peopleViewer(params.orgId, params.userId)).guest) {
-    const existingIds = input.projects.filter((project) => !project.create_project).map((project) => project.id);
-    const visibleIds = new Set(existingIds.length === 0 ? [] : (await db.select({ id: projects.id }).from(projects)
-      .where(and(eq(projects.org_id, params.orgId), inArray(projects.id, existingIds), visibleProjectSql(params.userId))))
-      .map((project) => project.id));
-    for (const project of input.projects) {
-      if (project.create_project) throw new Error(`Project '${project.name}' was not found. Guests can't create projects; ask a member`);
-      if (!visibleIds.has(project.id)) throw new Error(`Existing project '${project.name}' no longer matches the reviewed preview`);
-    }
-  }
-
   const allTasks = input.projects.flatMap((project) => project.tasks.map((task) => ({ project, task })));
   const allTaskIds = allTasks.map(({ task }) => task.id);
   const newProjects = input.projects.filter((project) => project.create_project);
@@ -659,6 +644,22 @@ export async function executeWorkspacePlanImport(params: {
 
   return db.transaction(async (tx) => {
     await tx.execute(sql`SELECT pg_advisory_xact_lock(hashtextextended(${`${params.orgId}:${input.idempotency_key}`}, 0))`);
+    // The importer's project access is checked again here, under the lock and
+    // before any replay or write, not only at preview: a guest (perhaps
+    // demoted since) creates no project and writes only into projects still
+    // connected to what they can see (project-visibility.ts). The refusal
+    // names only the importer's own reviewed rows.
+    const [viewer] = (await tx.execute(sql`SELECT ${fullWorkspaceViewSql(params.userId, sql`${params.orgId}`)} AS full_view`) as any).rows ?? [];
+    if (viewer?.full_view !== true) {
+      const existingIds = input.projects.filter((project) => !project.create_project).map((project) => project.id);
+      const visibleIds = new Set(existingIds.length === 0 ? [] : (await tx.select({ id: projects.id }).from(projects)
+        .where(and(eq(projects.org_id, params.orgId), inArray(projects.id, existingIds), visibleProjectSql(params.userId))))
+        .map((project) => project.id));
+      for (const project of input.projects) {
+        if (project.create_project) throw new Error(`Project '${project.name}' was not found. Guests can't create projects; ask a member`);
+        if (!visibleIds.has(project.id)) throw new Error(`Existing project '${project.name}' no longer matches the reviewed preview`);
+      }
+    }
     const existingTasks = await tx.select({
       id: tasks.id,
       project_id: tasks.project_id,
