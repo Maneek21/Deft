@@ -130,12 +130,10 @@ test('W2a4-A: activity text goes to the audience of each entry\'s source; others
     return await response.json() as Array<{ id: string; kind: string; status: string; error: string | null; detail: string | null }>;
   };
   const admin = await read(ids.admin);
-  // W2-FIX-005 (release 162): an admin outside the private room no longer
-  // reads the session turn's text (CANARY-TURN); other run diagnostics are unchanged here.
-  assert.deepEqual(canaries(JSON.stringify(admin)), [
-    'CANARY-CALL', 'CANARY-COOP-LOOSE', 'CANARY-COOP-TURN', 'CANARY-EVENT-DETAIL', 'CANARY-EVENT-ERROR',
-    'CANARY-LOOSE-DETAIL', 'CANARY-LOOSE-ERROR',
-  ], 'owners/admins keep the run diagnostics outside session turn text');
+  // W2-FIX-005/006 (release 162): agent run text reaches an owner/admin only
+  // with a source they can read. Here the admin is outside the private room,
+  // and the loose event, loose record and tool-call error name no source.
+  assert.deepEqual(canaries(JSON.stringify(admin)), [], 'no run text without a readable source');
   const insider = await read(ids.insider);
   assert.deepEqual(canaries(JSON.stringify(insider)), ['CANARY-EVENT-DETAIL', 'CANARY-EVENT-ERROR', 'CANARY-TURN'],
     'a reader of the source receives the text of entries from that source only');
@@ -149,7 +147,7 @@ test('W2a4-A: activity text goes to the audience of each entry\'s source; others
 });
 
 // ── B. Org-wide diagnostics ──────────────────────────────────────────────
-test('W2a4-B1: employee statistics return the channel error text to owners/admins only', async (t) => {
+test('W2a4-B1: employee statistics return no channel error text (it names no source), only that one is recorded', async (t) => {
   if (unavailable) return t.skip(unavailable);
   const read = async (viewer: string) => {
     const response = await asViewer(viewer, '?expand=stats');
@@ -157,9 +155,8 @@ test('W2a4-B1: employee statistics return the channel error text to owners/admin
     const rows = await response.json() as Array<Record<string, unknown>>;
     return rows.find((row) => row.id === employeeId);
   };
-  const admin = (await read(ids.admin))!;
-  assert.equal(admin.channel_last_error, 'CANARY-CONNECTION');
-  for (const viewer of [ids.insider, ids.peer]) {
+  // W2-FIX-006: the connection error names no source: nobody receives its text.
+  for (const viewer of [ids.admin, ids.insider, ids.peer]) {
     const row = (await read(viewer))!;
     assert.deepEqual(canaries(JSON.stringify(row)), []);
     assert.equal(row.channel_status, 'degraded', 'the neutral status stays');
@@ -305,7 +302,7 @@ test('W2a4-C: references from an earlier reply\'s audience-only citations reach 
 });
 
 // ── E. Result markers fail closed ───────────────────────────────────────
-test('W2a4-E: a run row with malformed or conflicting result markers gives details to owners/admins only', async (t) => {
+test('W2a4-E: a run row with malformed or conflicting result markers gives details to nobody; a consistent one follows its action', async (t) => {
   if (unavailable) return t.skip(unavailable);
   const { agentRunDetailAudience } = await import('../src/lib/agent-message-run-details.js');
   const ownAction = randomUUID();
@@ -328,8 +325,10 @@ test('W2a4-E: a run row with malformed or conflicting result markers gives detai
   assert.equal(insider.has(conflicting.id), false, 'conflicting markers resolve to no action');
   assert.equal(insider.has(malformed.id), false, 'a malformed marker does not fall through to authorship');
   assert.equal(insider.has(blankThenValid.id), false, 'a malformed marker beside a valid one resolves to no action');
+  // W2-FIX-006: a result row follows its action's audience for owners/admins
+  // too; these actions name no room, so their content fails closed for them.
   const admin = await agentRunDetailAudience({ id: ids.admin, org_id: orgId, role: 'admin' }, rows);
-  for (const entry of rows) assert.equal(admin.has(entry.id), true);
+  for (const entry of rows) assert.equal(admin.has(entry.id), false);
 });
 
 // ── D. Same pattern on the remaining carriers ───────────────────────────
@@ -363,20 +362,27 @@ test('W2a4-D1: a progress milestone reaches readers of the task through the task
   assert.equal(readerView.status, 200, await readerView.clone().text());
   assert.match((await readerView.json() as any).agent_progress?.step_description ?? '', /CANARY-MILESTONE/);
   assert.equal((await readTask(ids.peer)).status, 404, 'a member who cannot read the task gets no task read');
-  // The activity feed keeps cooperative text for owners/admins.
+  // The activity feed gives cooperative text to owners/admins only, and only
+  // while they can read the task the milestone is bound to (W2-FIX-006).
   const feed = async (viewer: string) => canaries(JSON.stringify(await (await asViewer(viewer, `/${employeeId}/activity`)).json()));
-  assert.equal((await feed(ids.admin)).includes('CANARY-MILESTONE'), true);
-  for (const viewer of [ids.insider, ids.peer]) assert.equal((await feed(viewer)).includes('CANARY-MILESTONE'), false);
+  for (const viewer of [ids.admin, ids.insider, ids.peer]) assert.equal((await feed(viewer)).includes('CANARY-MILESTONE'), false);
+  const watcher = randomUUID();
+  await client!.query('INSERT INTO task_watchers(id,task_id,user_id) VALUES($1,$2,$3)', [watcher, taskId, ids.admin]);
+  try {
+    assert.equal((await feed(ids.admin)).includes('CANARY-MILESTONE'), true, 'an admin who can read the task reads the milestone');
+  } finally {
+    await client!.query('DELETE FROM task_watchers WHERE id=$1', [watcher]);
+  }
 });
 
-test('W2a4-D2: heartbeat summaries and outcome reasons go to owners/admins only', async (t) => {
+test('W2a4-D2: heartbeat outcome reasons go to owners/admins only; summaries (room messages, no room named) to nobody', async (t) => {
   if (unavailable) return t.skip(unavailable);
   const read = async (viewer: string) => {
     const response = await asViewer(viewer, `/${employeeId}/heartbeats`);
     assert.equal(response.status, 200, await response.clone().text());
     return await response.json() as { turns: Array<{ outcome: string }> };
   };
-  assert.deepEqual(canaries(JSON.stringify(await read(ids.admin))), ['CANARY-HEARTBEAT-REASON', 'CANARY-HEARTBEAT-SUMMARY']);
+  assert.deepEqual(canaries(JSON.stringify(await read(ids.admin))), ['CANARY-HEARTBEAT-REASON']);
   for (const viewer of [ids.insider, ids.peer, ids.guest]) {
     const body = await read(viewer);
     assert.deepEqual(canaries(JSON.stringify(body)), []);
@@ -399,6 +405,9 @@ test('W2a4-R1: a cooperative record\'s text reaches owners/admins only, whatever
     [randomUUID(), orgId, employeeId, JSON.stringify({ bound_channel_event_id: publicEvent, channel_event_id: publicEvent })]);
   const feed = async (viewer: string) => canaries(JSON.stringify(await (await asViewer(viewer, `/${employeeId}/activity`)).json()))
     .filter((canary) => canary.endsWith('-RECORD'));
-  assert.deepEqual(await feed(ids.admin), ['CANARY-PUBLIC-RECORD', 'CANARY-RESTRICTED-RECORD', 'CANARY-STORED-RECORD']);
+  // W2-FIX-006: a record needs a source the admin can read. The stored one is
+  // bound to the public event; the restricted one names a private-room turn
+  // and a restricted task; the public one names no source.
+  assert.deepEqual(await feed(ids.admin), ['CANARY-STORED-RECORD']);
   for (const viewer of [ids.insider, ids.peer, ids.guest]) assert.deepEqual(await feed(viewer), [], `${roles[viewer]} receives no record text`);
 });
