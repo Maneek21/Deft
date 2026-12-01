@@ -91,6 +91,25 @@ function Harness() {
     createElement(MessageDocuments, { metadata: { documents: [{ id: 'doc-1' }] }, sessionScope: sessionCacheScope, spaceId: 'space-1', spaceName: 'design', isDm: false }));
 }
 createRoot(document.getElementById('root')).render(createElement(AuthProvider, null, createElement(Harness)));`,
+  // The Drive sidebar's own list (useDrives: the unscoped /api/drives key) inside the real AuthProvider, shown only
+  // while someone is signed in (as the app's shell gates it), with Sign out and Sign in as Ben (final review I6).
+  driveSwitch: `import { createElement } from 'react';
+import { createRoot } from 'react-dom/client';
+import { AuthProvider, useAuth } from ${src('lib/auth-context.tsx')};
+import { useDrives } from ${src('components/drive/drive-sidebar.tsx')};
+function Drives() {
+  const { data } = useDrives();
+  return createElement('ul', { 'data-testid': 'drives' }, (data?.drives ?? []).map((drive) => createElement('li', { key: drive.id }, drive.name)));
+}
+function Harness() {
+  const { user, login, logout } = useAuth();
+  return createElement('div', null,
+    createElement('p', { 'data-testid': 'who' }, user ? user.id : 'nobody'),
+    createElement('button', { type: 'button', onClick: () => { void logout(); } }, 'Sign out'),
+    createElement('button', { type: 'button', onClick: () => { void login('ben@example.test', 'password').catch(() => {}); } }, 'Sign in as Ben'),
+    user ? createElement(Drives) : null);
+}
+createRoot(document.getElementById('root')).render(createElement(AuthProvider, null, createElement(Harness)));`,
   // The real thread panel, inside the real AuthProvider.
   thread: `import { createElement } from 'react';
 import { createRoot } from 'react-dom/client';
@@ -383,6 +402,62 @@ test('signing in as someone else in the same tab never shows them the previous p
     await heldForB.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ cards: { 'doc-1': null } }) });
     await tab.getByText("You can't open this document.").waitFor();
     assert.equal(await tab.getByText('Only Ana may read this title').count(), 0);
+  } finally {
+    await browser.close();
+  }
+});
+
+test('final review I6: after a sign-out, the next person signed in in the same tab never sees the previous person\'s cached drives', async () => {
+  const browser = await launch();
+  try {
+    const tab = await browser.newPage({ viewport: { width: 1280, height: 800 } });
+    tab.setDefaultTimeout(6000);
+    let heldForB: any = null;
+    let releaseB: (() => void) | null = null;
+    const bAsked = new Promise<void>((resolve) => { releaseB = resolve; });
+    await tab.route('**/*', (route: any) => {
+      const request = route.request();
+      const url = new URL(request.url());
+      const auth = request.headers()['authorization'] ?? '';
+      const json = (body: unknown) => route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify(body) });
+      if (url.origin !== 'http://127.0.0.1') return route.abort();
+      if (url.pathname === '/chat') return route.fulfill({ contentType: 'text/html', body: PAGE });
+      if (url.pathname === '/api/auth/me') return json(me(auth.endsWith(TOKEN_B) ? 'user-b' : 'user-a'));
+      if (url.pathname === '/api/auth/login') return json({ accessToken: TOKEN_B, refreshToken: TOKEN_B });
+      if (url.pathname === '/api/auth/logout') return json({ success: true });
+      if (url.pathname === '/api/drives') {
+        if (auth.endsWith(TOKEN_B)) {
+          if (!heldForB) { heldForB = route; releaseB!(); return undefined; }
+          return json({ drives: [{ id: 'drive-b', name: 'Ben’s own drive', kind: 'private', role: 'full', frozen: false }] });
+        }
+        return json({ drives: [{ id: 'drive-a', name: 'Only Ana may see this drive', kind: 'private', role: 'full', frozen: false }] });
+      }
+      return route.abort();
+    });
+    await mount(tab, 'driveSwitch', TOKEN_A);
+    await tab.getByText('Only Ana may see this drive').waitFor();
+
+    await tab.getByRole('button', { name: 'Sign out' }).click();
+    await tab.waitForFunction(() => document.querySelector('[data-testid="who"]')?.textContent === 'nobody');
+    await tab.getByRole('button', { name: 'Sign in as Ben' }).click();
+    // Watch the page until Ben's own drives request arrives, and a little after while it is held.
+    const sightings: string[] = [];
+    const watchUntil = Date.now() + 4000;
+    const watch = { askedAt: null as number | null };
+    void bAsked.then(() => { watch.askedAt = Date.now(); });
+    while (Date.now() < watchUntil && (watch.askedAt === null || Date.now() - watch.askedAt < 400)) {
+      const text = await tab.evaluate('document.body.innerText') as string;
+      if (text.includes('Only Ana may see this drive')) sightings.push(text.replace(/\s+/g, ' ').slice(0, 120));
+      await new Promise((resolve) => setTimeout(resolve, 25));
+    }
+    assert.deepEqual(sightings, [], 'Ben never saw Ana’s drive');
+    assert.ok(heldForB, 'Ben’s own drives were asked for');
+    assert.equal(await tab.getByTestId('who').textContent(), 'user-b');
+
+    await heldForB.fulfill({ status: 200, contentType: 'application/json',
+      body: JSON.stringify({ drives: [{ id: 'drive-b', name: 'Ben’s own drive', kind: 'private', role: 'full', frozen: false }] }) });
+    await tab.getByText('Ben’s own drive').waitFor();
+    assert.equal(await tab.getByText('Only Ana may see this drive').count(), 0);
   } finally {
     await browser.close();
   }
