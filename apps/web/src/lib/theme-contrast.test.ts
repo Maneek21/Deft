@@ -91,6 +91,12 @@ function pairs(t: Theme): Array<[string, Rgba, Rgba]> {
     ['composer active format label in the sheet (--primary on --accent-subtle over --surface-container)', c('--primary'), over(c('--accent-subtle'), c('--surface-container'))],
     ['composer active toolbar button (--primary on --accent-subtle over --surface-container-low)', c('--primary'), over(c('--accent-subtle'), c('--surface-container-low'))],
     ['composer active toolbar button (--primary on --accent-subtle over --surface)', c('--primary'), over(c('--accent-subtle'), c('--surface'))],
+    // Verify wave 2.
+    ['chat day divider ("Today": --outline on --surface)', c('--outline'), c('--surface')],
+    ['chat header channel description (--outline on --surface)', c('--outline'), c('--surface')],
+    ['selected Chat / Docs tab and selected Inbox lane count (white on the active pill fill, --primary-container)', WHITE, c('--primary-container')],
+    ['unselected Inbox lane count (the pill\'s --text-secondary on --surface-container-low)', c('--text-secondary'), c('--surface-container-low')],
+    ['composer sheet section labels ("Work", "Insert", "Format": --outline on --surface-container)', c('--outline'), c('--surface-container')],
   ];
 }
 
@@ -107,6 +113,10 @@ function nonTextPairs(t: Theme): Array<[string, Rgba, Rgba]> {
     ['trust level selected border (--primary-container) on --bg-active over --surface', ring, over(c('--bg-active'), c('--surface'))],
     ['checked Checkbox fill (--primary-container) on --surface-container-low', ring, c('--surface-container-low')],
     ['active pill fill (--primary-container) on --surface', ring, c('--surface')],
+    // Verify wave 2: the text input focus ring (the Share dialog's "Add people or chats" sits on --surface-container),
+    // and the selected Chat / Docs tab (the active pill fill) on the chat header (--surface).
+    ['text input focus ring (--primary-container) on the dialog (--surface-container)', ring, c('--surface-container')],
+    ['selected Chat / Docs tab fill (--primary-container) on the chat header (--surface)', ring, c('--surface')],
   ];
 }
 
@@ -248,6 +258,30 @@ test('V21 follow-up: no white text sits on --accent (a text colour), --danger or
   assert.equal((sidebar.match(/font-medium text-white px-1 flex-shrink-0"\s*style=\{\{ background: 'var\(--primary-container\)' \}\}/g) ?? []).length, 2, 'the unread badges');
   assert.match(sidebar, /background: 'var\(--danger-fill\)'/, 'the Inbox badge');
   assert.match(read('../components/app-header.tsx'), /background: 'var\(--danger-fill\)'/, 'the bell badge');
+});
+
+test('DOCS-UI verify2 V21: the re-check\'s components use the pairs measured here', () => {
+  // The text input focus ring is solid --primary-container (was rgba(144,128,250,.3): 1.61 dark, 1.33 light).
+  assert.match(css, /input:focus, textarea:focus \{[^}]*box-shadow: 0 0 0 2px var\(--primary-container\) !important;/);
+  const chat = read('../components/space-chat.tsx');
+  // The day divider ("Today") is --outline text, not the --outline-variant border colour (1.98 dark, 1.46 light).
+  assert.match(chat, /\{formatDayLabel\(msg\.created_at\)\}/);
+  assert.doesNotMatch(chat, /color: 'var\(--outline-variant\)'/, 'no text in the border colour');
+  // The channel description is --outline at full opacity (was --on-surface-variant at .7: 3.52 light).
+  assert.match(chat, /<p className="text-\[11px\] truncate" style=\{\{ color: 'var\(--outline\)' \}\}\s*title=\{spaceDescription\}>/);
+  // The Chat / Docs tabs are the shared active pill (white on --primary-container) when selected.
+  const tab = chat.slice(chat.indexOf("{(['chat', 'docs'] as const).map((tab) => ("), chat.indexOf("{tab === 'chat' ? 'Chat' : 'Docs'}"));
+  assert.match(tab, /data-active=\{activeTab === tab\}/);
+  assert.doesNotMatch(tab, /var\(--accent-muted\)|color: activeTab === tab/, 'no inline colours over the active pill');
+  // The Inbox lane counts take the pill's own colour (no opacity fade).
+  const inbox = read('../app/(app)/inbox/page.tsx');
+  const lanes = inbox.slice(inbox.indexOf('aria-label="Inbox lanes"'), inbox.indexOf('</nav>', inbox.indexOf('aria-label="Inbox lanes"')));
+  assert.doesNotMatch(lanes, /opacity-/, 'the lane counts');
+  // The composer sheet's section labels are --outline at full opacity.
+  const composer = read('../components/rich-composer.tsx');
+  for (const label of ['Work', 'Insert', 'Format']) {
+    assert.match(composer, new RegExp(`className="px-1 pb-2 text-\\[0\\.6875rem\\] font-semibold uppercase tracking-wider" style=\\{\\{ color: 'var\\(--outline\\)' \\}\\}>${label}</div>`), label);
+  }
 });
 
 test('V21: the components use the pairs measured here', () => {

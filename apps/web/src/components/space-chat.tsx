@@ -1529,12 +1529,11 @@ export function SpaceChat({
                 type="button"
                 role="tab"
                 aria-selected={activeTab === tab}
+                data-active={activeTab === tab}
                 onClick={() => setActiveTab(tab)}
                 className="deft-pill ml-1 min-h-[38px] flex-shrink-0 md:min-h-[30px]"
-                style={{
-                  color: activeTab === tab ? 'var(--primary)' : 'var(--on-surface-variant)',
-                  background: activeTab === tab ? 'var(--accent-muted)' : undefined,
-                }}
+                // The selected tab is the shared active pill (white on --primary-container); the other keeps its colour.
+                style={activeTab === tab ? undefined : { color: 'var(--on-surface-variant)' }}
               >
                 {tab === 'chat' ? 'Chat' : 'Docs'}
               </button>
@@ -1662,7 +1661,7 @@ export function SpaceChat({
           {/* Row 2: Description (collapsible, only if exists) */}
           {spaceDescription && !isDm && (
             <div className="pb-2 -mt-1">
-              <p className="text-[11px] truncate" style={{ color: 'var(--on-surface-variant)', opacity: 0.7 }}
+              <p className="text-[11px] truncate" style={{ color: 'var(--outline)' }}
                 title={spaceDescription}>
                 {spaceDescription}
               </p>
@@ -1773,7 +1772,7 @@ export function SpaceChat({
                     <span
                       className="text-[11px] font-semibold uppercase"
                       style={{
-                        color: 'var(--outline-variant)',
+                        color: 'var(--outline)',
                         letterSpacing: '0.05em',
                         fontFamily: 'var(--font-mono)',
                       }}

@@ -655,7 +655,7 @@ export function RichComposer({
           onClose={() => setFormatSheetOpen(false)}
           title="Compose actions"
         >
-          <div className="px-1 pb-2 text-[0.6875rem] font-semibold uppercase tracking-wider opacity-50">Work</div>
+          <div className="px-1 pb-2 text-[0.6875rem] font-semibold uppercase tracking-wider" style={{ color: 'var(--outline)' }}>Work</div>
           <div className="grid grid-cols-1 gap-2 mb-4">
             {onAskDefty && (
               <SheetActionButton
@@ -688,7 +688,7 @@ export function RichComposer({
           </div>
 
           {/* Insert section */}
-          <div className="px-1 pb-2 text-[0.6875rem] font-semibold uppercase tracking-wider opacity-50">Insert</div>
+          <div className="px-1 pb-2 text-[0.6875rem] font-semibold uppercase tracking-wider" style={{ color: 'var(--outline)' }}>Insert</div>
           <div className="grid grid-cols-4 gap-2 mb-3">
             <button
               type="button"
@@ -737,7 +737,7 @@ export function RichComposer({
           </div>
 
           {/* Format section */}
-          <div className="px-1 pb-2 text-[0.6875rem] font-semibold uppercase tracking-wider opacity-50">Format</div>
+          <div className="px-1 pb-2 text-[0.6875rem] font-semibold uppercase tracking-wider" style={{ color: 'var(--outline)' }}>Format</div>
           <div className="grid grid-cols-4 gap-2">
             <button
               type="button"
