@@ -3,6 +3,8 @@
 // see come back null, so an item whose folder or parent page is hidden is
 // shown at the top level rather than dropped (rule C4).
 
+import { ROLE_LABEL } from './document-copy';
+
 export type FolderDto = { id: string; parent_folder_id: string | null; name: string; position: number };
 export type DocumentDto = {
   id: string; title: string; icon: string | null; folder_id: string | null; parent_document_id: string | null;
@@ -36,6 +38,66 @@ export function driveLabel(drive: Pick<DriveListItem, 'name' | 'kind' | 'is_mine
   if (drive.is_mine) return 'My drive';
   if (drive.kind === 'personal') return drive.owner_name ? `${drive.owner_name}'s drive` : 'A shared personal drive';
   return drive.name;
+}
+
+const DEFAULT_ROLE_LABEL: Readonly<Record<string, string>> = ROLE_LABEL;
+
+/** Who can open a drive, said under its title on the drive page (design 3.1). Empty until the drive list has the drive. */
+export function driveAccessLine(drive: DriveListItem | undefined, orgName: string): string {
+  if (!drive) return '';
+  if (drive.kind === 'personal') return drive.is_mine ? 'Only you, and people you share with' : driveLabel(drive);
+  if (drive.kind === 'private') return 'Private drive';
+  const role = drive.default_role ? DEFAULT_ROLE_LABEL[drive.default_role] : undefined;
+  return role ? `Everyone in ${orgName} · ${role}` : `Everyone in ${orgName}`;
+}
+
+export type DriveTab = 'documents' | 'trash' | 'members';
+
+/** The tab to show: the requested one when the viewer may see it, else 'documents'. The admin path shows only Members. */
+export function allowedDriveTab(requested: string | null, access: { canEdit: boolean; canManage: boolean; adminPath: boolean }): DriveTab {
+  if (access.adminPath) return 'members';
+  if (requested === 'trash' && access.canEdit) return 'trash';
+  if (requested === 'members' && access.canManage) return 'members';
+  return 'documents';
+}
+
+export type DriveSort = 'drive' | 'name-asc' | 'name-desc' | 'edited-desc';
+
+const byName = (a: DriveTreeNode, b: DriveTreeNode) =>
+  a.title.localeCompare(b.title, undefined, { sensitivity: 'base' }) || a.title.localeCompare(b.title) || a.id.localeCompare(b.id);
+const editedTime = (node: DriveTreeNode) => {
+  const time = node.lastEditedAt ? Date.parse(node.lastEditedAt) : NaN;
+  return Number.isNaN(time) ? -Infinity : time;
+};
+const SORTS: Record<Exclude<DriveSort, 'drive'>, (a: DriveTreeNode, b: DriveTreeNode) => number> = {
+  'name-asc': byName,
+  'name-desc': (a, b) => byName(b, a),
+  'edited-desc': (a, b) => editedTime(b) - editedTime(a) || byName(a, b),
+};
+
+/** A sorted copy of the tree. Folders come before documents at every level; 'drive' keeps the drive's own order. */
+export function sortDriveTree(nodes: DriveTreeNode[], sort: DriveSort): DriveTreeNode[] {
+  const order = (list: DriveTreeNode[]) => (sort === 'drive' ? [...list] : [...list].sort(SORTS[sort]));
+  const level = (list: DriveTreeNode[]): DriveTreeNode[] => [
+    ...order(list.filter((n) => n.type === 'folder')),
+    ...order(list.filter((n) => n.type === 'document')),
+  ].map((node) => ({ ...node, children: level(node.children) }));
+  return level(nodes);
+}
+
+/** Documents whose title holds `query` (any case), depth-first, each with the titles of the folders and pages above it. */
+export function searchDriveTree(nodes: DriveTreeNode[], query: string): Array<{ node: DriveTreeNode; path: string[] }> {
+  const needle = query.trim().toLocaleLowerCase();
+  if (!needle) return [];
+  const hits: Array<{ node: DriveTreeNode; path: string[] }> = [];
+  const walk = (list: DriveTreeNode[], path: string[]) => {
+    for (const node of list) {
+      if (node.type === 'document' && node.title.toLocaleLowerCase().includes(needle)) hits.push({ node, path });
+      walk(node.children, [...path, node.title || 'Untitled']);
+    }
+  };
+  walk(nodes, []);
+  return hits;
 }
 
 /** The drives the sidebar lists: your own, then those you belong to or pinned. Others are found through Browse. */

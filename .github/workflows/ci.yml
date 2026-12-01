@@ -219,6 +219,7 @@ jobs:
           src/lib/drive-tree.test.ts
           src/lib/drive-actions.test.ts
           src/components/drive/drive-sidebar.test.tsx
+          src/components/drive/drive-table.test.tsx
           src/components/documents/posting-prompt.test.tsx
           src/lib/collab-status.test.ts
           src/lib/legacy-notes-redirect.test.ts

@@ -134,10 +134,12 @@ export function NewDocumentMenu({ driveId, scope, disabled, onCreated }: {
           type="button"
           disabled={disabled || busy}
           onClick={() => { void create(null); }}
-          className="flex min-h-[36px] items-center gap-1.5 rounded-l-full py-1.5 pl-3 pr-2.5 text-[0.8125rem] font-medium text-white disabled:opacity-50"
+          aria-label="New document"
+          className="flex min-h-[44px] items-center gap-1.5 rounded-l-full py-1.5 pl-3 pr-2.5 text-[0.8125rem] font-medium text-white disabled:opacity-50 md:min-h-[36px]"
           style={{ background: 'var(--primary-container)' }}
         >
-          <Plus size={14} strokeWidth={1.5} /> New document
+          {/* At 390 px the split button shows "New" (design 3.1); its name stays "New document". */}
+          <Plus size={14} strokeWidth={1.5} /><span className="md:hidden">New</span><span className="hidden md:inline">New document</span>
         </button>
         <button
           type="button"
@@ -146,7 +148,7 @@ export function NewDocumentMenu({ driveId, scope, disabled, onCreated }: {
           aria-haspopup="dialog"
           aria-expanded={open}
           onClick={() => setOpen((value) => !value)}
-          className="flex min-h-[36px] items-center gap-1 rounded-r-full py-1.5 pl-2 pr-2.5 text-white disabled:opacity-50"
+          className="flex min-h-[44px] items-center gap-1 rounded-r-full py-1.5 pl-2 pr-2.5 text-white disabled:opacity-50 md:min-h-[36px]"
           style={{ background: 'var(--primary-container)', borderLeft: '1px solid color-mix(in srgb, white 35%, transparent)' }}
         >
           <LayoutTemplate size={14} strokeWidth={1.5} />

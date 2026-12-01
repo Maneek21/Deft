@@ -1,6 +1,9 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { buildDriveTree, driveLabel, isDriveNavActive, sidebarDrives, type DocumentDto, type DriveListItem, type FolderDto } from './drive-tree';
+import {
+  allowedDriveTab, buildDriveTree, driveAccessLine, driveLabel, isDriveNavActive, searchDriveTree, sidebarDrives, sortDriveTree,
+  type DocumentDto, type DriveListItem, type DriveTab, type FolderDto,
+} from './drive-tree';
 
 const folder = (id: string, name: string, position: number, parent: string | null = null): FolderDto => ({
   id, name, position, parent_folder_id: parent,
@@ -112,4 +115,93 @@ test('buildDriveTree: a document without the last-edit fields gets nulls, and so
   assert.equal(tree[0]!.lastEditedBy, null);
   assert.equal(tree[0]!.children[0]!.lastEditedAt, null);
   assert.equal(tree[0]!.children[0]!.lastEditedBy, null);
+});
+
+// --- U9a: sort, search, the access line and the tab a viewer may see ---
+
+const titles = (nodes: Array<{ title: string }>) => nodes.map((n) => n.title);
+
+const sortable = () => buildDriveTree({
+  folders: [folder('fz', 'Zulu', 0), folder('fa', 'Alpha', 1), folder('fi', 'Inner', 0, 'fz')],
+  documents: [
+    edited(doc('d1', 'banana', 0), '2026-11-20T08:00:00.000Z', 'u1'),
+    edited(doc('d2', 'Apple', 1), '2026-11-29T08:00:00.000Z', 'u2'),
+    edited(doc('d3', 'cherry', 2), null, null),
+    edited(doc('d4', 'Yak', 0, { folder: 'fz' }), '2026-11-01T08:00:00.000Z', 'u3'),
+    edited(doc('d5', 'Moose', 1, { folder: 'fz' }), '2026-11-25T08:00:00.000Z', 'u4'),
+    edited(doc('d6', 'Deep', 0, { folder: 'fa' }), '2026-11-30T08:00:00.000Z', 'u5'),
+  ],
+});
+
+test('sortDriveTree keeps folders first at every level and orders by name, both ways', () => {
+  const tree = sortable();
+  assert.deepEqual(titles(sortDriveTree(tree, 'drive')), ['Zulu', 'Alpha', 'banana', 'Apple', 'cherry'], 'drive order is position, then title');
+  const asc = sortDriveTree(tree, 'name-asc');
+  assert.deepEqual(titles(asc), ['Alpha', 'Zulu', 'Apple', 'banana', 'cherry'], 'A–Z ignores case, folders first');
+  assert.deepEqual(titles(asc.find((n) => n.id === 'fz')!.children), ['Inner', 'Moose', 'Yak'], 'and at every level');
+  const desc = sortDriveTree(tree, 'name-desc');
+  assert.deepEqual(titles(desc), ['Zulu', 'Alpha', 'cherry', 'banana', 'Apple']);
+  assert.deepEqual(titles(desc.find((n) => n.id === 'fz')!.children), ['Inner', 'Yak', 'Moose'], 'a folder stays before documents');
+  assert.deepEqual(titles(tree), ['Zulu', 'Alpha', 'banana', 'Apple', 'cherry'], 'the input is not changed');
+  assert.deepEqual(titles(tree.find((n) => n.id === 'fz')!.children), ['Inner', 'Yak', 'Moose'], 'nor its children');
+});
+
+test('sortDriveTree by last edited puts the newest first, never-edited last, folders still first', () => {
+  const sorted = sortDriveTree(sortable(), 'edited-desc');
+  assert.deepEqual(titles(sorted), ['Alpha', 'Zulu', 'Apple', 'banana', 'cherry'], 'Alpha holds the newest edit (Deep)');
+  assert.deepEqual(titles(sorted.find((n) => n.id === 'fz')!.children), ['Inner', 'Moose', 'Yak']);
+});
+
+test('searchDriveTree finds nested titles with their paths, ignoring case, depth-first', () => {
+  const tree = buildDriveTree({
+    folders: [folder('f1', 'Specs', 0), folder('f2', 'Retries', 0, 'f1')],
+    documents: [
+      doc('a', 'Retry policy', 0, { folder: 'f2' }),
+      doc('b', 'Launch spec', 0),
+      doc('c', 'Why we RETRY', 0, { parent: 'b' }),
+      doc('d', 'Budget', 1, { folder: 'f1' }),
+    ],
+  });
+  const hits = searchDriveTree(tree, '  retr ');
+  assert.deepEqual(hits.map((h) => [h.node.title, h.path]), [
+    ['Retry policy', ['Specs', 'Retries']],
+    ['Why we RETRY', ['Launch spec']],
+  ], 'documents only, with the titles of everything above them');
+  assert.deepEqual(searchDriveTree(tree, ''), [], 'an empty query finds nothing');
+  assert.deepEqual(searchDriveTree(tree, '   '), []);
+  assert.deepEqual(searchDriveTree(tree, 'nothing like it'), []);
+});
+
+test('driveAccessLine returns the four strings', () => {
+  assert.equal(driveAccessLine(item({ kind: 'open', default_role: 'edit' }), 'Acme'), 'Everyone in Acme · Can edit');
+  assert.equal(driveAccessLine(item({ kind: 'open', default_role: 'view' }), 'Acme'), 'Everyone in Acme · Can view');
+  assert.equal(driveAccessLine(item({ kind: 'private' }), 'Acme'), 'Private drive');
+  assert.equal(driveAccessLine(item({ kind: 'personal', is_mine: true }), 'Acme'), 'Only you, and people you share with');
+  assert.equal(driveAccessLine(item({ kind: 'personal', owner_name: 'Sam' }), 'Acme'), 'Sam\'s drive');
+  assert.equal(driveAccessLine(item({ kind: 'personal', owner_name: null }), 'Acme'), 'A shared personal drive', 'a hidden owner is never named');
+  assert.equal(driveAccessLine(undefined, 'Acme'), '', 'nothing until the list has loaded');
+});
+
+test('allowedDriveTab for every role and request', () => {
+  const roles: Array<[string, { canEdit: boolean; canManage: boolean; adminPath: boolean }]> = [
+    ['full', { canEdit: true, canManage: true, adminPath: false }],
+    ['edit', { canEdit: true, canManage: false, adminPath: false }],
+    ['comment', { canEdit: false, canManage: false, adminPath: false }],
+    ['view', { canEdit: false, canManage: false, adminPath: false }],
+  ];
+  const expected: Record<string, Record<string, DriveTab>> = {
+    full: { null: 'documents', documents: 'documents', trash: 'trash', members: 'members', bogus: 'documents' },
+    edit: { null: 'documents', documents: 'documents', trash: 'trash', members: 'documents', bogus: 'documents' },
+    comment: { null: 'documents', documents: 'documents', trash: 'documents', members: 'documents', bogus: 'documents' },
+    view: { null: 'documents', documents: 'documents', trash: 'documents', members: 'documents', bogus: 'documents' },
+  };
+  for (const [role, access] of roles) {
+    for (const requested of [null, 'documents', 'trash', 'members', 'bogus']) {
+      assert.equal(allowedDriveTab(requested, access), expected[role]![String(requested)], `${role} asking for ${requested}`);
+    }
+  }
+  // The admin path (no access, an admin) shows only Members, whatever was asked.
+  for (const requested of [null, 'documents', 'trash', 'members']) {
+    assert.equal(allowedDriveTab(requested, { canEdit: false, canManage: false, adminPath: true }), 'members');
+  }
 });
