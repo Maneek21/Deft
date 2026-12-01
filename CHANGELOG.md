@@ -10,6 +10,13 @@ env vars. Patch versions (`0.X.Y`) are non-breaking fixes only.
 
 ## [Unreleased]
 
+## [0.3.0-preview.161] — 2026-12-01 (prerelease)
+
+Changes since `v0.3.0-preview.160`: #650, #646, #647, #648 and #651, integrated in #652.
+Release scope `core` (no Hermes compatibility claim). Cut from master at `0ab5bd0b`.
+No database migration: `packages/db` is unchanged since 160, and `DEFT_SCHEMA_HEAD`
+stays `0.3.0-preview.154`.
+
 ### Security
 
 - Pin Engine.IO to 6.6.12 to prevent unhandled WebSocket upgrade errors from crashing the API (GHSA-v775-f652-7rv6), and cross-spawn to 7.1.0 to fix Windows command injection (GHSA-ghv9-86vm-4v8m).
