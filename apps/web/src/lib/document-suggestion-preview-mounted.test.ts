@@ -915,7 +915,12 @@ test('mounted page (U6 e): on a phone, a bar with "{n} of {m} changes", "List" i
     // Nothing ticked: the longer "Choose a change to accept" still leaves the count whole and visible.
     await bar.getByRole('button', { name: 'List' }).click();
     await sheet.waitFor();
+    await same('phone: list open again', 0, initial);
     await toggleChange(sheet, 2);
+    const change2 = sheet.getByRole('checkbox', { name: 'Include change 2' });
+    for (let i = 0; i < 100 && (await change2.isChecked()); i++) await tab.waitForTimeout(20);
+    assert.equal(await change2.isChecked(), false);
+    await same('phone: toggle change 2', 0, initial);
     await toggleChange(sheet, 3);
     await tab.locator('.deft-sg-new--off[data-suggestion-index="3"]').waitFor();
     await same('phone: none ticked', 0, initial);
