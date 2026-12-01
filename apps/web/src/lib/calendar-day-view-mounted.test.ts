@@ -354,6 +354,28 @@ test('DOCS-UI verify V19: twenty all-day documents at 390 px with touch leave th
   }
 });
 
+// DOCS-UI polish2 P9 (visual review, ui-V19-recheck-1280-light.png): the day opens scrolled to 8 AM, and the 8 AM label
+// (drawn 6 px above its hour line) was cut off under the all-day section. It shows whole, at 390 and at 1280.
+test('polish2 P9: the day view opens with the "8 AM" label whole under the all-day section', async () => {
+  const browser = await launch();
+  try {
+    for (const touch of [false, true]) {
+      const { context, tab, errors } = await mount(browser, CROWDED_ALL_DAY, touch, '100%');
+      const grid = tab.getByTestId('day-time-grid');
+      const label = grid.getByText('8 AM', { exact: true });
+      await label.waitFor();
+      await tab.waitForFunction(() => (document.querySelector('[data-testid="day-time-grid"]') as HTMLElement).scrollTop > 0);
+      const [gridRect, labelRect] = [(await grid.boundingBox())!, (await label.boundingBox())!];
+      assert.ok(labelRect.y >= gridRect.y - 0.5 && labelRect.y + labelRect.height <= gridRect.y + gridRect.height,
+        `${touch ? 'touch' : 'desktop'}: "8 AM" is whole in the grid (${JSON.stringify({ gridRect, labelRect })})`);
+      assert.deepEqual(errors, []);
+      await context.close();
+    }
+  } finally {
+    await browser.close();
+  }
+});
+
 test('DOCS-UI verify V19: on a desktop pointer three or fewer all-day items all show, with no "+N more"', async () => {
   const browser = await launch();
   try {

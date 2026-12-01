@@ -8,6 +8,8 @@ import { MapPin, ExternalLink, CheckCircle2, Circle } from 'lucide-react';
 import Link from 'next/link';
 
 const ROW_HEIGHT = 60;
+/** Room above the first hour shown for its label, which sits 6 px above the hour line and is 15 px tall. */
+const HOUR_LABEL_ROOM = 12;
 
 /** The app's 44 px target rule applies: the same media query as the shared control classes in globals.css. */
 const TOUCH_FLOOR_QUERY = '(pointer: coarse), (max-width: 720px)';
@@ -70,7 +72,8 @@ export function DayView({
 
   useEffect(() => {
     if (scrollRef.current) {
-      scrollRef.current.scrollTop = 8 * ROW_HEIGHT;
+      // Polish2 P9: a little above 8 AM, so its label (drawn above the hour line) isn't cut off under the all-day section.
+      scrollRef.current.scrollTop = 8 * ROW_HEIGHT - HOUR_LABEL_ROOM;
     }
   }, [anchor.getTime()]);
 
@@ -178,7 +181,7 @@ export function DayView({
         <div className="w-[64px] flex-shrink-0 relative" style={{ height: 24 * ROW_HEIGHT }}>
           {HOURS.map((h) => (
             <div key={h} className="absolute right-3 text-[10px]"
-              style={{ top: h * ROW_HEIGHT - 6, color: 'var(--text-tertiary)' }}>
+              style={{ top: Math.max(0, h * ROW_HEIGHT - 6), color: 'var(--text-tertiary)' }}>
               {formatHourLabel(h)}
             </div>
           ))}

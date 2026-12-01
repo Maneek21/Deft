@@ -3,6 +3,9 @@ import test from 'node:test';
 import { readdirSync, readFileSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { createElement } from 'react';
+import { renderToStaticMarkup } from 'react-dom/server';
+import { CalendarHeader } from '@/components/calendar/calendar-header';
 
 // DOCS-UI verify V21: WCAG AA contrast of the key token pairs in globals.css,
 // in both themes (`:root` is dark; `.light` overrides it). Normal text needs
@@ -97,6 +100,10 @@ function pairs(t: Theme): Array<[string, Rgba, Rgba]> {
     ['selected Chat / Docs tab and selected Inbox lane count (white on the active pill fill, --primary-container)', WHITE, c('--primary-container')],
     ['unselected Inbox lane count (the pill\'s --text-secondary on --surface-container-low)', c('--text-secondary'), c('--surface-container-low')],
     ['composer sheet section labels ("Work", "Insert", "Format": --outline on --surface-container)', c('--outline'), c('--surface-container')],
+    // Polish2 P9: the calendar header's quiet controls.
+    ['calendar Today (--on-surface on --surface-container-high)', c('--on-surface'), c('--surface-container-high')],
+    ['calendar chosen view (--on-surface on --surface)', c('--on-surface'), c('--surface')],
+    ['calendar other views (--text-secondary on the switcher, --surface-container-low)', c('--text-secondary'), c('--surface-container-low')],
   ];
 }
 
@@ -117,6 +124,8 @@ function nonTextPairs(t: Theme): Array<[string, Rgba, Rgba]> {
     // and the selected Chat / Docs tab (the active pill fill) on the chat header (--surface).
     ['text input focus ring (--primary-container) on the dialog (--surface-container)', ring, c('--surface-container')],
     ['selected Chat / Docs tab fill (--primary-container) on the chat header (--surface)', ring, c('--surface')],
+    // Polish2 P9: the calendar's chosen view is marked by its border (--outline) against the switcher.
+    ['calendar chosen view border (--outline) on the switcher (--surface-container-low)', c('--outline'), c('--surface-container-low')],
   ];
 }
 
@@ -307,4 +316,30 @@ test('V21: the components use the pairs measured here', () => {
   assert.match(choice, /color-mix\(in srgb, var\(--primary-container\) 9%, var\(--surface-container-low\)\)/, 'the chosen card');
   assert.match(choice, /text-\[var\(--on-surface-variant\)\]/, 'the description');
   assert.match(css, /\.eyebrow \{[^}]*color: var\(--outline\);/);
+});
+
+// DOCS-UI polish2 P9 (visual review: three filled violet pills compete in the calendar header). New event is the one
+// filled primary; Today is a quiet secondary; the view switcher is a segmented control whose chosen view is marked by
+// aria-pressed and an --outline border (3:1 against the switcher, above), not a violet fill.
+test('polish2 P9: in the calendar header only New event is filled; Today and the views are quiet; the chosen view is marked', () => {
+  const html = renderToStaticMarkup(createElement(CalendarHeader, {
+    view: 'day', anchor: new Date('2026-12-01T12:00:00Z'),
+    onPrev() {}, onNext() {}, onToday() {}, onViewChange() {}, onNewEvent() {},
+  }));
+  const buttons = [...html.matchAll(/<button\b[^>]*>[\s\S]*?<\/button>/g)].map((m) => m[0]);
+  const named = (text: string) => {
+    const found = buttons.find((b) => b.replace(/<[^>]+>/g, '').trim() === text);
+    assert.ok(found, `the ${text} button`);
+    return found;
+  };
+  const filled = buttons.filter((b) => /background:\s*var\(--primary-container\)/.test(b));
+  assert.equal(filled.length, 1, 'one filled primary');
+  assert.match(filled[0]!, /New event/);
+  for (const label of ['Today', 'Month', 'Week', 'Day']) {
+    assert.doesNotMatch(named(label), /var\(--primary-container\)|color:\s*white/, `${label} isn't a violet pill`);
+  }
+  assert.match(named('Day'), /aria-pressed="true"/);
+  assert.match(named('Day'), /border:\s*1px solid var\(--outline\)/);
+  assert.match(named('Week'), /aria-pressed="false"/);
+  assert.match(named('Today'), /color:\s*var\(--on-surface\)/);
 });
