@@ -60,7 +60,7 @@ import { markWorkIntentsExpiredForActions } from '../lib/work-intents.js';
 import { terminalizePendingModuleActions } from '../lib/module-action-terminalization.js';
 import { MODULE_WRITE_ACTION_NAMES } from '../lib/module-action-visibility.js';
 import { summarizeAgentChannelLifecycle, summarizeAgentChannelMetrics } from '../lib/agent-channel-lifecycle.js';
-import { loadAgentActivity, sessionTurnContentVisibleSql } from '../lib/agent-activity.js';
+import { loadAgentActivity, readableEventTextIds, readableRecordIds, sessionTurnContentVisibleSql } from '../lib/agent-activity.js';
 import { describeAgentRuntimeRecovery } from '../lib/agent-runtime-recovery.js';
 import { ensureAgentConversationSpace } from '../lib/ensure-agent-conversation-space.js';
 import { evaluateAgentOnboardingPreflight } from '../lib/agent-onboarding-preflight.js';
@@ -452,9 +452,11 @@ agentEmployeeRoutes.get('/:id/heartbeats', async (c) => {
     // The summary (a slice of the heartbeat prompt, which carries the
     // employee's tasks and room messages) and the outcome reason (dispatcher
     // errors, health reasons) are operator diagnostics for owners/admins.
+    // W2-FIX-006: the summary carries room messages and tasks of rooms the
+    // viewer may not read, and names no room, so nobody receives it here.
     const canSeeDiagnostics = user.role === 'owner' || user.role === 'admin';
     return c.json({
-      turns: canSeeDiagnostics ? turns : turns.map((turn) => ({ ...turn, summary: null, outcome_reason: null })),
+      turns: turns.map((turn) => ({ ...turn, summary: null, outcome_reason: canSeeDiagnostics ? turn.outcome_reason : null })),
       limit,
       cost_summary_24h: costSummary ?? { total_cents: 0, total_actions: 0, turn_count: 0 },
     });
@@ -2969,6 +2971,7 @@ agentEmployeeRoutes.get('/:id/developer', async (c) => {
         kind: agentCooperativeLog.kind,
         summary: agentCooperativeLog.summary,
         metadata: agentCooperativeLog.metadata,
+        session_turn_id: agentCooperativeLog.session_turn_id,
         created_at: agentCooperativeLog.created_at,
       })
       .from(agentCooperativeLog)
@@ -3033,6 +3036,15 @@ agentEmployeeRoutes.get('/:id/developer', async (c) => {
       .orderBy(desc(agentChannelEvents.created_at))
       .limit(100);
     const activity = await loadAgentActivity({ orgId: user.org_id, employeeId: id, viewer: user, limit: 30 });
+    // W2-FIX-006: even here (owners/admins), run text from a room, task or
+    // turn the viewer cannot read is withheld; sourceless entries keep it.
+    const reader = { orgId: user.org_id, employeeId: id, viewer: user };
+    const [eventText, recordText] = await Promise.all([
+      readableEventTextIds(reader, recentChannelEvents.map((event) => event.id), true),
+      readableRecordIds(reader, recentCooperativeLog),
+    ]);
+    const visibleChannelEvents = recentChannelEvents.map((event) => eventText.has(event.id) ? event : { ...event, outcome_detail: null, error: null });
+    const visibleCooperativeLog = recentCooperativeLog.map((record) => recordText.has(record.id) ? record : { ...record, summary: null });
 
     const challengeEvidence = latestChallenge
       ? await loadCertificationChallengeEvidence({
@@ -3106,8 +3118,8 @@ agentEmployeeRoutes.get('/:id/developer', async (c) => {
       onboarding_preflight: onboardingPreflight,
       diagnostics: {
         recent_mcp_calls: recentMcpCalls,
-        recent_cooperative_log: recentCooperativeLog,
-        recent_channel_events: recentChannelEvents.slice(0, 15).map((event) => ({
+        recent_cooperative_log: visibleCooperativeLog,
+        recent_channel_events: visibleChannelEvents.slice(0, 15).map((event) => ({
           ...event,
           lifecycle: summarizeAgentChannelLifecycle(event),
         })),

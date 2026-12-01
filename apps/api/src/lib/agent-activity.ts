@@ -1,4 +1,4 @@
-import { and, desc, eq, getTableColumns, inArray, sql, type SQL } from 'drizzle-orm';
+import { and, desc, eq, getTableColumns, inArray, or, sql, type SQL } from 'drizzle-orm';
 import {
   agentActions,
   agentChannelEvents,
@@ -92,6 +92,65 @@ function actionStatus(row: typeof agentActions.$inferSelect): AgentActivityItem[
   return 'running';
 }
 
+export type ActivityReader = { orgId: string; employeeId: string; viewer: { id: string; role?: string } };
+
+/**
+ * Ids of the channel events whose text the reader may receive: the event's
+ * source audience (`channelEventTextAudienceSql`), and for an owner/admin
+ * also an event with no source room or task (an approval resolution always
+ * counts as sourced: its text can come from its action's room).
+ */
+export async function readableEventTextIds(params: ActivityReader, eventIds: string[], ownerOrAdmin: boolean): Promise<Set<string>> {
+  if (eventIds.length === 0) return new Set();
+  const sourceless = sql`(${agentChannelEvents.space_id} IS NULL
+    AND NOT (${agentChannelEvents.source_kind} = 'task' AND ${agentChannelEvents.source_id} IS NOT NULL)
+    AND ${agentChannelEvents.kind} <> 'approval.resolved')`;
+  const audience = channelEventTextAudienceSql(agentChannelEvents.id, sql`${params.viewer.id}`);
+  const rows = await db.select({ id: agentChannelEvents.id }).from(agentChannelEvents).where(and(
+    inArray(agentChannelEvents.id, eventIds),
+    eq(agentChannelEvents.org_id, params.orgId),
+    eq(agentChannelEvents.agent_employee_id, params.employeeId),
+    ownerOrAdmin ? or(sourceless, audience) : audience,
+  ));
+  return new Set(rows.map((row) => row.id));
+}
+
+function recordEventIds(metadata: unknown): string[] {
+  if (!metadata || typeof metadata !== 'object' || Array.isArray(metadata)) return [];
+  const value = metadata as Record<string, unknown>;
+  return [value.channel_event_id, value.bound_channel_event_id].filter((id): id is string => typeof id === 'string' && id.length > 0);
+}
+
+/** Cooperative records an owner/admin may read: every turn and event each names has readable text. */
+export async function readableRecordIds(
+  params: ActivityReader,
+  records: Array<{ id: string; session_turn_id: string | null; metadata: unknown }>,
+): Promise<Set<string>> {
+  const turnIds = [...new Set(records.map((record) => record.session_turn_id).filter((id): id is string => Boolean(id)))];
+  const eventIds = [...new Set(records.flatMap((record) => recordEventIds(record.metadata)))];
+  let readableTurns = new Set<string>();
+  if (turnIds.length > 0) {
+    const [employee] = await db
+      .select({ slug: agentEmployees.slug, runtime_kind: agentEmployees.runtime_kind, is_byoa: agentEmployees.is_byoa })
+      .from(agentEmployees)
+      .where(and(eq(agentEmployees.id, params.employeeId), eq(agentEmployees.org_id, params.orgId)))
+      .limit(1);
+    if (employee) {
+      readableTurns = new Set((await db.select({ id: agentSessionTurns.id }).from(agentSessionTurns).where(and(
+        inArray(agentSessionTurns.id, turnIds),
+        eq(agentSessionTurns.org_id, params.orgId),
+        eq(agentSessionTurns.employee_id, params.employeeId),
+        sessionTurnContentVisibleSql({ orgId: params.orgId, employeeId: params.employeeId, readerId: params.viewer.id, defty: isCanonicalDeftyEmployee(employee), role: params.viewer.role }),
+      ))).map((row) => row.id));
+    }
+  }
+  // An event id the record names that is not this employee's event resolves to no text.
+  const readableEvents = await readableEventTextIds(params, eventIds, true);
+  return new Set(records.filter((record) =>
+    (!record.session_turn_id || readableTurns.has(record.session_turn_id))
+    && recordEventIds(record.metadata).every((id) => readableEvents.has(id))).map((record) => record.id));
+}
+
 /**
  * Every org member who may open the feed sees every entry's kind, label,
  * status and time. Free text a run produced (event outcome details and
@@ -100,8 +159,9 @@ function actionStatus(row: typeof agentActions.$inferSelect): AgentActivityItem[
  * source: the action audience for action rows (module-action-visibility.ts,
  * which also scopes which action rows are listed), the channel event's source
  * under the employee source rule, and the session turn's content audience.
- * Tool calls and cooperative records (whatever ids they carry) keep their
- * text for owners/admins.
+ * Owners/admins also read the text of tool calls and of entries with no
+ * source; never the text of an entry from a room, task or turn they cannot
+ * read (W2-FIX-006): cooperative records follow every turn and event they name.
  */
 export async function loadAgentActivity(params: { orgId: string; employeeId: string; viewer: { id: string; role?: string }; limit?: number }) {
   const perSource = Math.min(Math.max(params.limit ?? 50, 1), 100);
@@ -134,22 +194,13 @@ export async function loadAgentActivity(params: { orgId: string; employeeId: str
   ]);
 
   const canSeeAll = params.viewer.role === 'owner' || params.viewer.role === 'admin';
-  let textEvents = new Set<string>();
   let textTurns = new Set<string>();
-  if (!canSeeAll) {
-    const eventIds = events.map((event) => event.id);
-    const [eventRows] = await Promise.all([
-      eventIds.length > 0
-        ? db.select({ id: agentChannelEvents.id }).from(agentChannelEvents).where(and(
-          inArray(agentChannelEvents.id, eventIds),
-          eq(agentChannelEvents.org_id, params.orgId),
-          eq(agentChannelEvents.agent_employee_id, params.employeeId),
-          channelEventTextAudienceSql(agentChannelEvents.id, sql`${params.viewer.id}`),
-        ))
-        : [],
-    ]);
-    textEvents = new Set(eventRows.map((row) => row.id));
-  }
+  // Channel event text (W2-FIX-006): the event's source audience for every
+  // reader; an owner/admin also reads the text of an event with no source
+  // (no room, no task). Never, for anyone, the text of an event from a room
+  // or task they cannot read.
+  const eventIds = events.map((event) => event.id);
+  const textEvents = await readableEventTextIds(params, eventIds, canSeeAll);
   // Session turn text: one rule for every reader, owners/admins included (W2-FIX-005).
   if (sessions.length > 0) {
     const [employee] = await db
@@ -172,9 +223,14 @@ export async function loadAgentActivity(params: { orgId: string; employeeId: str
     textTurns = new Set(turnRows.map((row) => row.id));
   }
 
+  // Cooperative record text (W2-FIX-006): owners/admins only, as before, and
+  // only when every turn and channel event the record names has text they
+  // may read; a record that names none keeps its text for them.
+  const textRecords = canSeeAll ? await readableRecordIds(params, records) : new Set<string>();
+
   const items: AgentActivityItem[] = [
     ...events.map((event): AgentActivityItem => {
-      const withText = canSeeAll || textEvents.has(event.id);
+      const withText = textEvents.has(event.id);
       const lifecycle = summarizeAgentChannelLifecycle(event);
       const status = lifecycle.phase === 'queued' || lifecycle.phase === 'approval_pending'
         ? lifecycle.phase
@@ -247,7 +303,7 @@ export async function loadAgentActivity(params: { orgId: string; employeeId: str
       kind: 'record',
       label: record.kind.replaceAll('_', ' '),
       status: record.kind === 'action_attempt' ? 'running' : 'completed',
-      detail: canSeeAll ? record.summary : null,
+      detail: textRecords.has(record.id) ? record.summary : null,
       occurred_at: record.created_at,
       target_url: null,
       error: null,

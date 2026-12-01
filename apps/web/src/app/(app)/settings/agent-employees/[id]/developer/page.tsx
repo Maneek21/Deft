@@ -91,7 +91,8 @@ type DeveloperPayload = {
     recent_cooperative_log: Array<{
       id: string;
       kind: string;
-      summary: string;
+      /** Null when the record names a room, task or turn the viewer cannot read. */
+      summary: string | null;
       created_at: string;
     }>;
     recent_channel_events: Array<{
@@ -805,7 +806,7 @@ export default function DeveloperPage() {
           rows={data.diagnostics.recent_cooperative_log.map((row) => ({
             id: row.id,
             main: row.kind,
-            sub: `${new Date(row.created_at).toLocaleString()} - ${row.summary}`,
+            sub: `${new Date(row.created_at).toLocaleString()} - ${row.summary ?? 'Details hidden: from a room you are not in'}`,
           }))}
         />
         <LogPanel
