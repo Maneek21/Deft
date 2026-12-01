@@ -14,6 +14,7 @@ import {
 import { eq, and, gte, sql, lt, desc } from 'drizzle-orm';
 import { velocityCalculator, workloadAnalyzer } from './team-analytics.js';
 import { unrestrictedTaskCondition } from '../lib/task-visibility.js';
+import { visibleWikiPageCondition } from '../lib/wiki-visibility.js';
 
 export async function generateWeeklyDigest(
   managerId: string,
@@ -89,6 +90,8 @@ export async function generateWeeklyDigest(
         eq(wikiPages.org_id, orgId),
         eq(wikiPages.type, 'decision'),
         eq(wikiPages.is_deleted, false),
+        // The worker generates once per recipient; filter before either AI or fallback.
+        visibleWikiPageCondition(managerId, orgId),
         gte(wikiPages.created_at, oneWeekAgo),
       ),
     )
