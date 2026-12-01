@@ -206,16 +206,18 @@ export function actionContentVisibleSql(
  *  - wiki pages: `page_id`, the frozen proposal target
  *    (`before_state.wiki_proposal_target.page_id` / `.slug`, wiki-proposal-target.ts)
  *    and `slug` (completed writes keep only the slug; unique per workspace);
- *  - rooms: `space_id`, `resolved_space_id`, and `space_name` matched as
+ *  - rooms: `space_id`, `resolved_space_id`, a note's `visibility_space_id`,
+ *    and `space_name` matched as
  *    execution matches it (resolve-space-target.ts: trimmed, `#` dropped,
  *    lowercased, punctuation to `-`, exact or partial), archived rooms and
  *    DMs included;
- *  - the rooms of named messages: `parent_message_id`, `message_id` in the result.
+ *  - the rooms of named messages: `message_id` and `parent_message_id` in
+ *    params, result or before/after state.
  * A reference that resolves to nothing in the workspace adds nothing.
  */
 function actionTargetsReadableSql(userId: string | SQL): SQL {
   // Keys are constants of this function, written as SQL literals.
-  const ids = (key: 'task_id' | 'note_id' | 'page_id' | 'space_id' | 'resolved_space_id' | 'slug') => {
+  const ids = (key: 'task_id' | 'note_id' | 'page_id' | 'space_id' | 'resolved_space_id' | 'visibility_space_id' | 'slug' | 'message_id' | 'parent_message_id') => {
     const k = sql.raw(`'${key}'`);
     return sql`${agentActions.params}->>${k}, ${agentActions.result}->>${k},
     ${agentActions.before_state}->>${k}, ${agentActions.after_state}->>${k}`;
@@ -238,14 +240,13 @@ function actionTargetsReadableSql(userId: string | SQL): SQL {
         AND NOT COALESCE(${visibleWikiPageCondition(userId) ?? sql`false`}, false))
     AND NOT EXISTS (SELECT 1 FROM spaces action_target_space
       WHERE action_target_space.org_id = ${agentActions.org_id}
-        AND (action_target_space.id IN (${ids('space_id')}, ${ids('resolved_space_id')})
+        AND (action_target_space.id IN (${ids('space_id')}, ${ids('resolved_space_id')}, ${ids('visibility_space_id')})
           OR (COALESCE(${requestedRoom}, '') <> ''
             AND strpos(${normalized(sql.raw('action_target_space.name'))}, ${requestedRoom}) > 0))
         AND NOT ${readableRoom('action_target_space.id', 'action_target_space.org_id')})
     AND NOT EXISTS (SELECT 1 FROM messages action_target_message
       WHERE action_target_message.org_id = ${agentActions.org_id}
-        AND action_target_message.id IN (${agentActions.params}->>'parent_message_id',
-          ${agentActions.result}->>'message_id', ${agentActions.result}->>'parent_message_id')
+        AND action_target_message.id IN (${ids('message_id')}, ${ids('parent_message_id')})
         AND NOT ${readableRoom('action_target_message.space_id', 'action_target_message.org_id')}))`;
 }
 
