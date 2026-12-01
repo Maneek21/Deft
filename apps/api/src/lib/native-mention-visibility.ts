@@ -5,6 +5,7 @@ import { visibleWikiPageCondition } from './wiki-visibility.js';
 import { publicSpaceVisibleSql } from './space-visibility.js';
 import { readableSpaceSql } from './space-membership.js';
 import { guestTaskScopeSql, memberProjectOrNamedTaskSql, taskAliasColumns, taskHiddenFromGuestSql } from './task-visibility.js';
+import { guestVisibleProjectSql, projectAliasColumns } from './project-visibility.js';
 import { fullWorkspaceViewSql } from './people-visibility-sql.js';
 
 // Watchers are subscriptions, not sufficient authority for new mention
@@ -119,7 +120,10 @@ export function nativeNotificationAccessSql(
  * `userId`, as a guest of `orgId`, may not see (task-visibility.ts). A task
  * is named by a metadata key ending in `task_id` (or `taskId`), by the
  * `task_ids` or `blocking_deps` arrays, or by a `/tasks?task=` link holding a key (`PREFIX-N`,
- * any prefix) or a task id. Always false for an owner, admin or member.
+ * any prefix) or a task id. Also true when it names a project the guest may
+ * not see (project-visibility.ts): the project of a named task, a metadata
+ * key ending in `project_id`, or a `/tasks?project=` link. Always false for
+ * an owner, admin or member.
  *
  * One lookup (a scalar subquery), no IN or EXISTS: PostgreSQL plans this on
  * every Inbox read (lib/attention.ts), and plans an IN or EXISTS twice.
@@ -132,7 +136,7 @@ export function noticeNamesGuestHiddenTaskSql(userId: string | SQL, metadata: SQ
   const ref = sql`replace(substring(${link} from '^/tasks\\?(?:[^#]*&)?task=([^&#]+)'), '%2D', '-')`;
   const refNumber = sql`substring(${ref} from '-([0-9]{1,9})$')`;
   const refPrefix = sql`left(${ref}, length(${ref}) - length(${refNumber}) - 1)`;
-  return sql`(NOT ${fullWorkspaceViewSql(userId, orgId)} AND COALESCE((
+  return sql`(NOT ${fullWorkspaceViewSql(userId, orgId)} AND (COALESCE((
     SELECT true FROM (
         SELECT named.value AS task_id FROM jsonb_each_text(${object}) named
           WHERE right(named.key, 7) = 'task_id' OR named.key = 'taskId'
@@ -145,15 +149,33 @@ export function noticeNamesGuestHiddenTaskSql(userId: string | SQL, metadata: SQ
             AND ref_task.number = ${refNumber}::int
       ) noticed
       JOIN tasks noticed_task ON noticed_task.id = noticed.task_id AND noticed_task.org_id = ${orgId}
+      JOIN projects noticed_project ON noticed_project.id = noticed_task.project_id
     WHERE ${memberProjectOrNamedTaskSql(userId, taskAliasColumns('noticed_task'))} IS NOT TRUE
-    LIMIT 1), false))`;
+      -- The notice also names the task's project (its key): hidden once that
+      -- project is no longer connected to what the guest can see, for
+      -- example after their only task in it was deleted (project-visibility.ts).
+      OR ${guestVisibleProjectSql(userId, projectAliasColumns('noticed_project'))} IS NOT TRUE
+    LIMIT 1), false)
+    -- A notice may also name a project directly: a metadata key ending in
+    -- project_id (or projectId), or a /tasks?project= link. Hidden when the
+    -- guest may not see that project (project-visibility.ts).
+    OR COALESCE((
+      SELECT true FROM (
+          SELECT named_project.value AS project_id FROM jsonb_each_text(${object}) named_project
+            WHERE right(named_project.key, 10) = 'project_id' OR named_project.key = 'projectId'
+          UNION ALL SELECT substring(${link} from '^/tasks\\?(?:[^#]*&)?project=([^&#]+)')
+        ) noticed_ref
+        JOIN projects noticed_named_project ON noticed_named_project.id = noticed_ref.project_id AND noticed_named_project.org_id = ${orgId}
+      WHERE ${guestVisibleProjectSql(userId, projectAliasColumns('noticed_named_project'))} IS NOT TRUE
+      LIMIT 1), false)))`;
 }
 
-/** True when a notification about to be created may name a task (cheap pre-check before `noticeNamesGuestHiddenTaskSql`). */
+/** True when a notification about to be created may name a task or a project (cheap pre-check before `noticeNamesGuestHiddenTaskSql`). */
 export function noticeMayNameTask(metadata: unknown, link: string | null | undefined): boolean {
   if (typeof link === 'string' && link.startsWith('/tasks?')) return true;
   if (!metadata || typeof metadata !== 'object' || Array.isArray(metadata)) return false;
-  return Object.keys(metadata).some((key) => key.endsWith('task_id') || key === 'taskId' || key === 'task_ids' || key === 'blocking_deps');
+  return Object.keys(metadata).some((key) => key.endsWith('task_id') || key === 'taskId' || key === 'task_ids' || key === 'blocking_deps'
+    || key.endsWith('project_id') || key === 'projectId');
 }
 
 /**

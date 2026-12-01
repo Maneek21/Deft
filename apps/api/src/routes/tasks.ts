@@ -14,6 +14,7 @@ import { getIO, emitToUser, emitOrgTaskEvent } from '../socket.js';
 import { enqueue, QUEUE_NAMES } from '../lib/queues.js';
 import { canDeleteTask } from '../lib/task-permissions.js';
 import { taskAliasColumns, taskRestrictionMetadata, visibleTaskCondition, visibleTaskSql } from '../lib/task-visibility.js';
+import { visibleProjectSql } from '../lib/project-visibility.js';
 import { taskKeyMatch } from '../lib/task-key.js';
 import { peopleViewer } from '../lib/people-visibility.js';
 import { withoutHiddenParent, withoutHiddenParents } from '../lib/task-parent-projection.js';
@@ -675,6 +676,8 @@ taskRoutes.get('/table', async (c) => {
       const [project] = await db.select({ id: projects.id }).from(projects).where(and(
         eq(projects.id, query.projectId),
         eq(projects.org_id, user.org_id),
+        // A guest sees only connected projects (lib/project-visibility.ts).
+        visibleProjectSql(user.id),
       )).limit(1);
       if (!project) return c.json({ error: 'Project not found', code: 'NOT_FOUND' }, 404);
     }
@@ -1716,6 +1719,7 @@ taskRoutes.get('/project/:projectId', async (c) => {
         and(
           eq(projects.id, projectId),
           eq(projects.org_id, user.org_id),
+          visibleProjectSql(user.id),
         )
       )
       .limit(1);
@@ -1833,6 +1837,9 @@ async function createTaskForProject(
       and(
         eq(projects.id, projectId),
         eq(projects.org_id, orgId),
+        // A guest cannot create a task in a project they cannot see
+        // (lib/project-visibility.ts): it answers like a missing project.
+        visibleProjectSql(userId),
       )
     )
     .limit(1);

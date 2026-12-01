@@ -48,6 +48,7 @@ import { createPlanRow } from './agent-plans.js';
 import { resolveAssigneeWithMatches } from './resolve-assignee.js';
 import { peopleViewer } from './people-visibility.js';
 import { visibleTaskCondition } from './task-visibility.js';
+import { visibleProjectSql } from './project-visibility.js';
 import { allowedNextStatuses } from './task-status-machine.js';
 import { getProjectResolvedConfig } from './project-resolved-config.js';
 import {
@@ -262,18 +263,22 @@ async function executeToolCallFor(
     return conditions;
   };
 
+  // The one project-read gate: a guest asker sees only the projects
+  // connected to what they can see (project-visibility.ts), held to every
+  // reader in a shared conversation.
   const projectReadConditions = async (): Promise<any[]> => {
+    const asker = visibleProjectSql(_userId);
     if (audience) {
       const held = projectVisibleToAudienceSql(audience);
       const access = await employeeProjectAccess();
-      if (!access || (access.resolved && access.unrestricted)) return [held];
+      if (!access || (access.resolved && access.unrestricted)) return [asker, held];
       if (!access.resolved) return [sql`false`];
-      return [held, inArray(projects.id, access.projectIds)];
+      return [asker, held, inArray(projects.id, access.projectIds)];
     }
     const access = await employeeProjectAccess();
-    if (!access || (access.resolved && access.unrestricted)) return [];
+    if (!access || (access.resolved && access.unrestricted)) return [asker];
     if (!access.resolved) return [sql`false`];
-    return [inArray(projects.id, access.projectIds)];
+    return [asker, inArray(projects.id, access.projectIds)];
   };
 
   // Check daily action limit for agent employees
@@ -964,7 +969,7 @@ async function executeToolCallFor(
           .select({ id: projects.id })
           .from(projects)
           .where(
-            and(eq(projects.org_id, orgId), ilike(projects.name, `%${params.project_name}%`)),
+            and(eq(projects.org_id, orgId), visibleProjectSql(_userId), ilike(projects.name, `%${params.project_name}%`)),
           )
           .limit(1);
         if (proj) conditions.push(eq(tasks.project_id, proj.id));
@@ -2040,6 +2045,7 @@ async function executeToolCallFor(
           .where(and(
             eq(projects.org_id, orgId),
             eq(projects.is_deleted, false),
+            visibleProjectSql(_userId),
             ilike(projects.name, `%${projectName}%`),
           ))
           .limit(1);

@@ -1,7 +1,7 @@
 import { Hono } from 'hono';
 import type { Context } from 'hono';
 import { z } from 'zod';
-import { and, count, desc, eq, gte, inArray, isNull, lt, or, sql } from 'drizzle-orm';
+import { and, count, desc, eq, gte, inArray, isNull, lt, or, sql, type SQLWrapper } from 'drizzle-orm';
 import { publicSpaceVisibleSql } from '../lib/space-visibility.js';
 import {
   agentActions,
@@ -28,6 +28,7 @@ import { OrgMembershipError, requireOrgAdminOrOwner } from '../lib/org-membershi
 import type { AuthUser } from '../middleware/auth.js';
 import { canSeePerson, emailFor, peopleViewer, visiblePersonIds } from '../lib/people-visibility.js';
 import { visibleTaskSql } from '../lib/task-visibility.js';
+import { projectHiddenFromGuestSql, visibleProjectSql } from '../lib/project-visibility.js';
 import { visibleNoteCondition } from '../lib/note-visibility.js';
 
 export const teamRoutes = new Hono();
@@ -189,7 +190,8 @@ async function resourceBelongsToOrg(orgId: string, type: ResourceType, id: strin
       const [row] = await db
         .select({ id: projects.id })
         .from(projects)
-        .where(and(eq(projects.org_id, orgId), eq(projects.id, id), eq(projects.is_deleted, false)))
+        .where(and(eq(projects.org_id, orgId), eq(projects.id, id), eq(projects.is_deleted, false),
+          viewerId ? visibleProjectSql(viewerId) : undefined))
         .limit(1);
       return Boolean(row);
     }
@@ -241,11 +243,30 @@ async function resourceBelongsToOrg(orgId: string, type: ResourceType, id: strin
   }
 }
 
+/**
+ * False for a linked project the viewer, as a guest, may not see
+ * (lib/project-visibility.ts): it is left out of resource lists and counts,
+ * as if it were not linked. True for every other resource and every
+ * non-guest.
+ */
+function teamResourceVisibleSql(viewerId: string, orgId: SQLWrapper | string) {
+  return sql`(${teamResources.resource_type} <> 'project'
+    OR NOT ${projectHiddenFromGuestSql(viewerId, teamResources.resource_id, typeof orgId === 'string' ? sql`${orgId}` : orgId)})`;
+}
+
 async function decorateResourcesForUser(
   orgId: string,
   userId: string,
-  resources: Array<typeof teamResources.$inferSelect>,
+  allResources: Array<typeof teamResources.$inferSelect>,
 ) {
+  // A linked project a guest may not see is not listed at all.
+  const linkedProjectIds = [...new Set(allResources.filter((resource) => resource.resource_type === 'project').map((resource) => resource.resource_id))];
+  const hiddenProjectIds = new Set(linkedProjectIds.length === 0 ? [] : (await db
+    .select({ id: projects.id })
+    .from(projects)
+    .where(and(eq(projects.org_id, orgId), inArray(projects.id, linkedProjectIds), sql`NOT ${visibleProjectSql(userId)}`)))
+    .map((project) => project.id));
+  const resources = allResources.filter((resource) => resource.resource_type !== 'project' || !hiddenProjectIds.has(resource.resource_id));
   const spaceIds = resources
     .filter((resource) => resource.resource_type === 'space')
     .map((resource) => resource.resource_id);
@@ -303,7 +324,7 @@ async function decorateResourcesForUser(
   });
 }
 
-async function buildTeamSummary(orgId: string, teamId: string) {
+async function buildTeamSummary(orgId: string, teamId: string, viewerId: string) {
   const [memberCount] = await db
     .select({ count: count(teamMembers.id) })
     .from(teamMembers)
@@ -329,7 +350,7 @@ async function buildTeamSummary(orgId: string, teamId: string) {
   const resourceRows = await db
     .select({ type: teamResources.resource_type, count: count(teamResources.id) })
     .from(teamResources)
-    .where(and(eq(teamResources.org_id, orgId), eq(teamResources.team_id, teamId)))
+    .where(and(eq(teamResources.org_id, orgId), eq(teamResources.team_id, teamId), teamResourceVisibleSql(viewerId, orgId)))
     .groupBy(teamResources.resource_type);
 
   const [latestSnapshot] = await db
@@ -348,7 +369,10 @@ async function buildTeamSummary(orgId: string, teamId: string) {
     member_count: memberCount?.count ?? 0,
     agent_count: agentCount?.count ?? 0,
     resources_by_type: Object.fromEntries(resourceRows.map((row) => [row.type, row.count])),
-    latest_snapshot: latestSnapshot ?? null,
+    // A stored snapshot is a summary written for the whole team (project
+    // keys included) and is not re-checked per reader, so a guest is not
+    // shown it (lib/project-visibility.ts).
+    latest_snapshot: (await peopleViewer(orgId, viewerId)).guest ? null : latestSnapshot ?? null,
   };
 }
 
@@ -377,8 +401,8 @@ async function buildTeamDashboard(viewer: AuthUser, teamId: string) {
     db
       .select()
       .from(teamResources)
-      .where(and(eq(teamResources.org_id, orgId), eq(teamResources.team_id, teamId))),
-    buildTeamSummary(orgId, teamId),
+      .where(and(eq(teamResources.org_id, orgId), eq(teamResources.team_id, teamId), teamResourceVisibleSql(viewer.id, orgId))),
+    buildTeamSummary(orgId, teamId, viewer.id),
   ]);
 
   const projectIds = resources.filter((row) => row.resource_type === 'project').map((row) => row.resource_id);
@@ -545,7 +569,9 @@ teamRoutes.get('/', async (c) => {
       created_at: teams.created_at,
       updated_at: teams.updated_at,
       member_count: sql<number>`(select count(*)::int from team_members where team_members.team_id = teams.id)`,
-      resource_count: sql<number>`(select count(*)::int from team_resources where team_resources.team_id = teams.id)`,
+      // A linked project a guest may not see is not counted (lib/project-visibility.ts).
+      resource_count: sql<number>`(select count(*)::int from team_resources where team_resources.team_id = teams.id
+        and ${teamResourceVisibleSql(user.id, sql`teams.org_id`)})`,
       current_user_role: sql<string | null>`(
         select role::text from team_members
         where team_members.team_id = teams.id
@@ -644,7 +670,7 @@ teamRoutes.get('/:id/summary', async (c) => {
   const user = c.get('user');
   const visible = await requireVisibleTeam(c, user, c.req.param('id'));
   if ('response' in visible) return visible.response;
-  return c.json(await buildTeamSummary(user.org_id, visible.team.id));
+  return c.json(await buildTeamSummary(user.org_id, visible.team.id, user.id));
 });
 
 teamRoutes.get('/:id', async (c) => {
@@ -701,7 +727,7 @@ teamRoutes.get('/:id', async (c) => {
       kind: member.kind === 'agent' || member.agent_employee_id ? 'agent' : member.kind,
     })),
     resources: decoratedResources,
-    summary: await buildTeamSummary(user.org_id, visible.team.id),
+    summary: await buildTeamSummary(user.org_id, visible.team.id, user.id),
   });
 });
 

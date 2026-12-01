@@ -20,6 +20,7 @@ import { isModuleGovernedWriteActionName } from './module-action-visibility.js';
 import { scheduleAttentionDeliveries, scheduleAttentionDelivery } from './web-push.js';
 import { nativeDeliveryAccessSql, nativeNotificationAccessSql } from './native-mention-visibility.js';
 import { taskAliasColumns, taskHiddenFromGuestSql, visibleTaskSql } from './task-visibility.js';
+import { taskProjectHiddenFromGuestSql } from './project-visibility.js';
 import { publicSpaceVisibleSql } from './space-visibility.js';
 import { actionReviewerCandidateSql, loadActionReviewers } from './agent-action-requester.js';
 import {
@@ -92,13 +93,18 @@ function approvalGateScope(scope: AttentionSourceScope): ReviewGateScope {
 const SOURCE_TYPE_ACCESS: Partial<Record<AttentionSourceType, (userId: string, sourceTypes: AttentionSourceScope) => SQL>> = {
   // A guest sees a task item only while they may see the task (task-visibility.ts);
   // for an owner, admin or member, and for an id naming no task, always true.
-  task: (userId) => sql`NOT ${taskHiddenFromGuestSql(userId, sql`${attentionItems.source_id}`, sql`${attentionItems.org_id}`)}`,
+  task: (userId) => sql`(NOT ${taskHiddenFromGuestSql(userId, sql`${attentionItems.source_id}`, sql`${attentionItems.org_id}`)}
+    AND NOT ${taskProjectHiddenFromGuestSql(userId, sql`${attentionItems.source_id}`, sql`${attentionItems.org_id}`)})`,
   // An agent's request for help on a task (cooperative.ts) names the task in
   // its metadata and carries the agent's text about it: only while the reader
-  // may see that task now, owners and admins included (W2-FIX-006).
-  agent_channel_event: (userId) => sql`NOT EXISTS (SELECT 1 FROM tasks assist_task
+  // may see that task now, owners and admins included (W2-FIX-006). For a
+  // guest it is also hidden once the task's project is not connected to what
+  // the guest can see (project-visibility.ts).
+  agent_channel_event: (userId) => sql`(NOT EXISTS (SELECT 1 FROM tasks assist_task
     WHERE assist_task.id = ${attentionItems.metadata}->>'task_id' AND assist_task.org_id = ${attentionItems.org_id}
-      AND NOT ${visibleTaskSql(userId, taskAliasColumns('assist_task'))})`,
+      AND NOT ${visibleTaskSql(userId, taskAliasColumns('assist_task'))})
+    AND NOT ${taskHiddenFromGuestSql(userId, sql`${attentionItems.metadata}->>'task_id'`, sql`${attentionItems.org_id}`)}
+    AND NOT ${taskProjectHiddenFromGuestSql(userId, sql`${attentionItems.metadata}->>'task_id'`, sql`${attentionItems.org_id}`)})`,
   native_mention: (userId) => nativeDeliveryAccessSql(userId, sql`${attentionItems.source_id}`, sql`${attentionItems.org_id}`),
   message: (userId) => sql`EXISTS (
         SELECT 1
