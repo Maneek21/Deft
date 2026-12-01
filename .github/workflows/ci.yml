@@ -230,6 +230,7 @@ jobs:
           src/lib/version-labels.test.ts
           src/lib/document-live-content.test.ts
           src/lib/meeting-notes.test.ts
+          src/lib/day-event-layout.test.ts
           src/lib/suggestion-review.test.ts
           src/components/documents/suggestion-banner.test.tsx
           src/lib/document-copy.test.ts
@@ -296,6 +297,7 @@ jobs:
           src/lib/controls-mounted.test.ts
           src/lib/suggestion-review-mounted.test.ts
           src/lib/meeting-notes-drive-mounted.test.ts
+          src/lib/calendar-day-view-mounted.test.ts
           src/lib/error-telemetry-mounted.test.ts
           src/lib/report-problem-mounted.test.ts
           src/lib/report-problem-reopen-mounted.test.ts

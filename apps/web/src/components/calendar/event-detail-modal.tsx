@@ -156,9 +156,8 @@ export function EventDetailModal({
               </p>
             </div>
           </div>
-          <button type="button" onClick={onClose} aria-label="Close" className="p-1 rounded hover:opacity-70 flex-shrink-0"
-            style={{ color: 'var(--text-tertiary)' }}>
-            <X size={16} />
+          <button type="button" onClick={onClose} aria-label="Close" className="deft-icon-button -mr-2 -mt-2 flex-shrink-0">
+            <X size={16} aria-hidden="true" />
           </button>
         </div>
 

@@ -1,12 +1,29 @@
 'use client';
 
-import { useEffect, useRef } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { CalEvent, DayBucket, HOURS, ITEM_COLORS, calNoteHref, formatHourLabel, toDateKey, getEventSourceColor } from '@/lib/calendar';
+import { layoutDayEvents } from '@/lib/day-event-layout';
 import { dateKeyInUserTimezone, formatEventTime, timePartsInUserTimezone } from '@/lib/time';
 import { MapPin, ExternalLink, CheckCircle2, Circle } from 'lucide-react';
 import Link from 'next/link';
 
 const ROW_HEIGHT = 60;
+
+/** The app's 44 px target rule applies: the same media query as the shared control classes in globals.css. */
+const TOUCH_FLOOR_QUERY = '(pointer: coarse), (max-width: 720px)';
+
+function useTouchFloor(): boolean {
+  const [matches, setMatches] = useState(false);
+  useEffect(() => {
+    const query = window.matchMedia?.(TOUCH_FLOOR_QUERY);
+    if (!query) return;
+    const update = () => setMatches(query.matches);
+    update();
+    query.addEventListener?.('change', update);
+    return () => query.removeEventListener?.('change', update);
+  }, []);
+  return matches;
+}
 
 const PRIORITY_COLORS: Record<string, string> = {
   p0: 'var(--status-red)', p1: 'var(--status-amber)', p2: 'var(--status-blue)', p3: 'var(--status-gray)',
@@ -21,6 +38,7 @@ export function DayView({
   onEventClick?: (event: CalEvent) => void;
 }) {
   const scrollRef = useRef<HTMLDivElement>(null);
+  const touchFloor = useTouchFloor();
   const now = new Date();
   const isToday = toDateKey(anchor) === dateKeyInUserTimezone(now);
   const dateKey = toDateKey(anchor);
@@ -50,6 +68,11 @@ export function DayView({
       }
     }
   }
+
+  // U15 fix round 1 (O1): on phones and coarse pointers each event box is at
+  // least 44 px tall (the tap-target floor); boxes that then overlap share the
+  // width in columns, so each stays reachable (lib/day-event-layout.ts).
+  const placements = layoutDayEvents(timedEvents, ROW_HEIGHT, touchFloor ? 44 : 28);
 
   const hasAllDay = allDayEvents.length + allTasks.length + allNotes.length > 0;
 
@@ -136,28 +159,28 @@ export function DayView({
             </div>
           )}
 
-          {timedEvents.map(({ event: e, startMin, durationMin }) => {
+          {timedEvents.map(({ event: e }, index) => {
             const startTime = formatEventTime(e.metadata.start);
             const endTime = e.metadata.end ? formatEventTime(e.metadata.end) : null;
             const eventColor = getEventSourceColor(e.source);
+            const place = placements[index]!;
             return (
-              <div key={e.id}
-                className="absolute left-1 right-1 rounded-lg px-3 py-1.5 overflow-hidden cursor-pointer hover:opacity-90 z-[1]"
+              <div key={e.id} data-testid="day-event"
+                className="absolute rounded-lg px-3 py-1.5 overflow-hidden cursor-pointer hover:opacity-90 z-[1]"
                 style={{
-                  top: startMin * (ROW_HEIGHT / 60),
-                  height: Math.max(28, durationMin * (ROW_HEIGHT / 60)),
+                  top: place.top,
+                  height: place.height,
+                  left: `calc(${(place.column * 100) / place.columns}% + 4px)`,
+                  width: `calc(${100 / place.columns}% - 8px)`,
                   background: `${eventColor}20`,
                   borderLeft: `4px solid ${eventColor}`,
                 }}
                 onClick={() => onEventClick?.(e)}>
-                {/* U15 (O1): the event title row is the tap target, at least 44 px tall; it holds the time line, so short events keep their time. */}
-                <div className="min-h-[44px]">
-                  <div className="text-[12px] font-medium" style={{ color: 'var(--text-primary)' }}>
-                    {e.title}
-                  </div>
-                  <div className="text-[10px]" style={{ color: 'var(--text-secondary)' }}>
-                    {startTime}{endTime ? ` – ${endTime}` : ''}
-                  </div>
+                <div className="text-[12px] font-medium" style={{ color: 'var(--text-primary)' }}>
+                  {e.title}
+                </div>
+                <div className="text-[10px]" style={{ color: 'var(--text-secondary)' }}>
+                  {startTime}{endTime ? ` – ${endTime}` : ''}
                 </div>
                 {e.metadata?.location && (
                   <div className="flex items-center gap-1 text-[10px] mt-0.5"

@@ -26,7 +26,6 @@ const { build } = require('esbuild');
 
 const ORIGIN = 'http://127.0.0.1';
 const NEXT_STUBS: Record<string, string> = {
-  'next/navigation': 'export const usePathname = () => window.location.pathname; export const useParams = () => ({}); export const useSearchParams = () => new URLSearchParams(window.location.search); export const useRouter = () => ({ push(href) { window.__pushed = href; }, replace() {}, refresh() {}, back() {}, prefetch() {} });',
   'next/link': "import { createElement } from 'react'; export default function Link({ href, children, prefetch, ...rest }) { return createElement('a', { href, ...rest }, children); }",
   'next/image': "import { createElement } from 'react'; export default function Image({ priority, ...rest }) { return createElement('img', rest); }",
 };
@@ -86,7 +85,9 @@ createRoot(document.getElementById('root')).render(createElement(AuthContext.Pro
     plugins: [{
       name: 'next-stubs',
       setup(b: any) {
-        b.onResolve({ filter: /^next\/(navigation|link|image)$/ }, (args: any) => ({ path: args.path, namespace: 'next-stub' }));
+        // Creating the notes routes with useRouter: the navigable stub (U1), which changes the page's URL.
+        b.onResolve({ filter: /^next\/navigation$/ }, () => ({ path: path.join(web, 'test/mounted/next-navigation.tsx') }));
+        b.onResolve({ filter: /^next\/(link|image)$/ }, (args: any) => ({ path: args.path, namespace: 'next-stub' }));
         b.onLoad({ filter: /.*/, namespace: 'next-stub' }, (args: any) => ({ contents: NEXT_STUBS[args.path], loader: 'js', resolveDir: web }));
       },
     }],
@@ -165,7 +166,8 @@ test('mounted T5: the picker offers My drive (the default) and the editable driv
     await tab.getByRole('menuitemradio', { name: 'Engineering' }).click();
     assert.equal((await picker.innerText()).trim(), 'Engineering');
     await tab.getByRole('button', { name: 'Start meeting notes', exact: true }).click();
-    await tab.waitForFunction(() => (window as any).__pushed === '/d/doc-1');
+    await tab.waitForFunction(() => window.location.pathname === '/d/doc-1');
+    assert.equal(await tab.evaluate(() => window.location.pathname), '/d/doc-1', 'the new notes open');
     assert.deepEqual(created, [{ drive_id: 'eng' }], 'created in the drive picked');
     const overflow = await tab.evaluate(() => document.documentElement.scrollWidth - window.innerWidth);
     assert.ok(overflow <= 0, `nothing past the viewport at 390 px (overflow ${overflow}px)`);
@@ -176,7 +178,7 @@ test('mounted T5: the picker offers My drive (the default) and the editable driv
     const again = await open(browser);
     await again.tab.getByRole('button', PICKER).waitFor();
     await again.tab.getByRole('button', { name: 'Start meeting notes', exact: true }).click();
-    await again.tab.waitForFunction(() => (window as any).__pushed === '/d/doc-1');
+    await again.tab.waitForFunction(() => window.location.pathname === '/d/doc-1');
     assert.deepEqual(again.created, [null]);
     assert.deepEqual(again.errors, []);
     await again.context.close();
@@ -203,6 +205,9 @@ test('U15 (a, b): no native select in the dialog; at 390×844 with touch the but
     const pickerBox = (await row.getByRole('button', PICKER).boundingBox())!;
     assert.ok(pickerBox.width >= 44 && pickerBox.height >= 44, `the picker is at least 44×44 (${JSON.stringify(pickerBox)})`);
     assert.ok(pickerBox.y >= buttonBox.y + buttonBox.height, '"in [drive]" sits under the button');
+    // Fix round 1: the close button is the shared icon button, 44×44 here.
+    const closeBox = (await dialog.getByRole('button', { name: 'Close', exact: true }).boundingBox())!;
+    assert.ok(closeBox.width >= 44 && closeBox.height >= 44, `the close button is at least 44×44 (${JSON.stringify(closeBox)})`);
     const overflow = await tab.evaluate(() => document.documentElement.scrollWidth - window.innerWidth);
     assert.ok(overflow <= 0, `nothing past the viewport (overflow ${overflow}px)`);
     assert.deepEqual(errors, []);
