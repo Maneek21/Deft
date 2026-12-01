@@ -1361,6 +1361,8 @@ taskRoutes.get('/:id', async (c) => {
           ?? latestAgentEvent.error
           ?? `Agent work is ${latestAgentEvent.status.replaceAll('_', ' ')}`,
         error: latestAgentEvent.error ?? undefined,
+        // W2-FIX-006: the milestone's text was withheld from this reader; its status stays.
+        ...(!latestAgentEvent.outcome_detail && latestMilestone?.summary && !milestoneText ? { details_hidden: true } : {}),
         updated_at: latestMilestone?.updated_at ?? latestAgentEvent.updated_at,
       } : null,
       agent_outcome: latestAgentEvent?.work_outcome ? {

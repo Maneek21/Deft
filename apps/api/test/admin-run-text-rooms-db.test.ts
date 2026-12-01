@@ -233,7 +233,9 @@ test('task read: a milestone also tied to a private-room turn keeps its text fro
   const watcher = randomUUID();
   await client!.query('INSERT INTO task_watchers(id,task_id,user_id) VALUES($1,$2,$3)', [watcher, restrictedTask, ids.owner]);
   try {
-    assert.equal((await readTask(ids.owner)).includes('CANARY-MILESTONE-TURN'), false, 'an owner who reads the task but not the turn\'s room');
+    const ownerView = await readTask(ids.owner);
+    assert.equal(ownerView.includes('CANARY-MILESTONE-TURN'), false, 'an owner who reads the task but not the turn\'s room');
+    assert.equal(JSON.parse(ownerView).agent_progress.details_hidden, true, 'and is told the text is hidden');
     assert.equal((await readTask(ids.insider)).includes('CANARY-MILESTONE-TURN'), true, 'a reader of the task and the room');
   } finally {
     await client!.query('DELETE FROM task_watchers WHERE id=$1', [watcher]);
@@ -260,4 +262,19 @@ test('admin: hidden text keeps its server-generated codes and says it is hidden'
   const activity = JSON.parse(await asViewer(ids.admin, `/${employeeId}/activity`));
   const delivery = activity.find((item: any) => item.id === `delivery:${privateEvent}`);
   assert.deepEqual([delivery.error_code, delivery.details_hidden], ['needs_human', true]);
+});
+
+test('owner/admin: an employee turn with no source keeps its text from them (fails closed)', async (t) => {
+  if (unavailable) return t.skip(unavailable);
+  const loose = randomUUID();
+  await client!.query(`INSERT INTO agent_session_turns(id,org_id,employee_id,trigger_kind,input_messages_json,raw_reply_text,latency_ms,result,error)
+    VALUES($1,$2,$3,'cron',$4,'CANARY-LOOSE-TURN-REPLY',5,'error','CANARY-LOOSE-TURN-ERROR')`,
+    [loose, orgId, employeeId, JSON.stringify([{ role: 'user', content: 'CANARY-LOOSE-TURN-INPUT' }])]);
+  for (const role of ['owner', 'admin'] as const) {
+    const body = await asViewer(ids[role], `/${employeeId}/turns?limit=100`);
+    const turn = JSON.parse(body).turns.find((row: any) => row.id === loose);
+    assert.deepEqual([turn.content_hidden, turn.result], [true, 'error'], `${role}: hidden, result code kept`);
+    assert.equal(body.includes('CANARY-LOOSE-TURN'), false, `${role}: /turns`);
+    assert.equal((await asViewer(ids[role], `/${employeeId}/activity`)).includes('CANARY-LOOSE-TURN'), false, `${role}: activity`);
+  }
 });

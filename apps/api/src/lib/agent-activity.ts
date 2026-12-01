@@ -74,17 +74,14 @@ export function sessionTurnContentAudienceSql(params: { orgId: string; employeeI
  * audience above. An owner/admin also reads a Defty turn whose room (and the
  * triggering message's room) they can read now; a Defty turn with no room
  * fails closed, like a Defty action that names no room. An employee turn
- * with a source follows the employee source rule for them too; one with no
- * source (a heartbeat) stays readable to them.
+ * follows the employee source rule for them too, and one with no source
+ * fails closed (W2-FIX-006): its text may come from anywhere.
  */
 export function sessionTurnContentVisibleSql(params: { orgId: string; employeeId: string; readerId: string; defty: boolean; role?: string }): SQL {
   const audience = sessionTurnContentAudienceSql(params);
   if (params.role !== 'owner' && params.role !== 'admin') return audience;
   const org = sql`${params.orgId}`;
-  if (!params.defty) {
-    return sql`(CASE WHEN ${agentSessionTurns.triggering_message_id} IS NULL AND ${agentSessionTurns.space_id} IS NULL
-      THEN true ELSE ${audience} END)`;
-  }
+  if (!params.defty) return audience;
   return sql`((${audience}) OR (${agentSessionTurns.space_id} IS NOT NULL
     AND ${readableSpaceSql(params.readerId, sql`${agentSessionTurns.space_id}`, org)}
     AND (${agentSessionTurns.triggering_message_id} IS NULL OR EXISTS (SELECT 1 FROM messages turn_trigger
