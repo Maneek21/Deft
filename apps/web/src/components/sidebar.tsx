@@ -66,6 +66,7 @@ import { canBrowsePublicSpaces } from '@/lib/public-spaces';
 import { SavedMessages } from './saved-messages';
 import { CreateProjectModal } from './create-project-modal';
 import { DriveSidebarContent } from './drive/drive-sidebar';
+import { ScrollFadeArea } from './scroll-fade-area';
 import { isDriveNavActive } from '@/lib/drive-tree';
 import { useInboxCount } from '@/hooks/use-inbox-count';
 import { AppMenu, type AppMenuItem } from './overlay-primitives';
@@ -1089,9 +1090,10 @@ export function Sidebar({
       </div>}
 
       {/* Scrollable content area — contextual based on pathname */}
-      {contextualContent && <div className="flex-1 overflow-y-auto min-h-0">
+      {/* Polish2 P12: the edge fades where more of the list is hidden (it was cut off mid-row above Settings). */}
+      {contextualContent && <ScrollFadeArea className="flex-1 overflow-y-auto min-h-0">
         {contextualContent}
-      </div>}
+      </ScrollFadeArea>}
 
       {!pathname.startsWith('/settings') && <div className="flex-shrink-0 pt-2" style={{ borderTop: '1px solid var(--outline-variant)' }}><Link href="/settings" onClick={handleNav} className="deft-control deft-control-lg mx-3 mb-2 flex items-center gap-2.5 rounded-lg px-2 text-[0.8125rem] hover:bg-[var(--bg-hover)]" style={{ color: 'var(--on-surface-variant)' }}><Settings size={18} strokeWidth={1.5} /> Settings</Link></div>}
 

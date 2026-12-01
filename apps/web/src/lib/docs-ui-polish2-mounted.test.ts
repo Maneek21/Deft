@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { createRequire } from 'node:module';
+import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import path from 'node:path';
 import { appStyles, appHtml } from '../../test/mounted/app-styles';
@@ -10,6 +11,8 @@ import { appStyles, appHtml } from '../../test/mounted/app-styles';
 // - D1: the chat header. At 390 nothing clips: the name and three 44 px icon actions (Catch up, Knowledge, More) on
 //   the first row, the Chat and Docs tabs on their own row; Members and Mute are in More. At 1280 one 48 px row, as
 //   before.
+// - P12: the sidebar's scroll area (ScrollFadeArea) fades its bottom edge while more is below, its top once scrolled,
+//   and neither when everything fits.
 
 const web = fileURLToPath(new URL('../..', import.meta.url));
 const require = createRequire(path.join(web, 'package.json'));
@@ -121,4 +124,59 @@ test('polish2 D1: at 390 px the chat header clips nothing (tabs on their own row
   } finally {
     await browser.close();
   }
+});
+
+const FADE_HARNESS = `
+import React, { useState } from 'react';
+import { createRoot } from 'react-dom/client';
+import { ScrollFadeArea } from './src/components/scroll-fade-area';
+function Harness() {
+  const [rows, setRows] = useState(20);
+  window.__setRows = setRows;
+  return <div style={{ height: '200px', display: 'flex', flexDirection: 'column' }}>
+    <ScrollFadeArea className="flex-1 overflow-y-auto min-h-0">
+      {Array.from({ length: rows }, (_, i) => <div key={i} style={{ height: '36px' }}>Row {i + 1}</div>)}
+    </ScrollFadeArea>
+  </div>;
+}
+createRoot(document.getElementById('root')).render(<Harness/>);`;
+
+test('polish2 P12: the sidebar scroll area fades the edge where more is hidden, and not when everything fits', async () => {
+  const css = await appStyles(['src/components/scroll-fade-area.tsx', 'src/components/sidebar.tsx']);
+  const js = await bundleOf(FADE_HARNESS);
+  const browser = await launch();
+  try {
+    const context = await browser.newContext({ viewport: { width: 390, height: 844 } });
+    const tab = await context.newPage();
+    const errors: string[] = [];
+    tab.on('pageerror', (e: Error) => errors.push(e.message));
+    await tab.setContent(appHtml({ theme: 'dark', css }));
+    await tab.addScriptTag({ content: js });
+    const area = tab.locator('[data-fade-bottom], .overflow-y-auto').first();
+    await tab.getByText('Row 1', { exact: true }).waitFor();
+    const state = () => area.evaluate((el: HTMLElement) => ({
+      top: el.hasAttribute('data-fade-top'), bottom: el.hasAttribute('data-fade-bottom'),
+      mask: getComputedStyle(el).maskImage || getComputedStyle(el).webkitMaskImage,
+    }));
+    await tab.waitForFunction(() => document.querySelector('[data-fade-bottom]') !== null);
+    let now = await state();
+    assert.deepEqual([now.top, now.bottom], [false, true], 'at the top: the bottom fades');
+    assert.match(now.mask, /linear-gradient/);
+    await area.evaluate((el: HTMLElement) => { el.scrollTop = 100; });
+    await tab.waitForFunction(() => document.querySelector('[data-fade-top][data-fade-bottom]') !== null);
+    await area.evaluate((el: HTMLElement) => { el.scrollTop = el.scrollHeight; });
+    await tab.waitForFunction(() => document.querySelector('[data-fade-top]:not([data-fade-bottom])') !== null);
+    // Everything fits: no fade at all.
+    await tab.evaluate(() => (window as any).__setRows(3));
+    await tab.waitForFunction(() => document.querySelector('[data-fade-top], [data-fade-bottom]') === null);
+    now = await state();
+    assert.equal(now.mask === 'none' || now.mask === '' || now.mask === undefined, true, `no mask (${now.mask})`);
+    assert.deepEqual(errors, []);
+    await context.close();
+  } finally {
+    await browser.close();
+  }
+  // The sidebar's contextual area (the drive tree, the chat lists) is that scroll area.
+  const sidebar = readFileSync(fileURLToPath(new URL('../components/sidebar.tsx', import.meta.url)), 'utf8');
+  assert.match(sidebar, /<ScrollFadeArea className="flex-1 overflow-y-auto min-h-0">\s*\{contextualContent\}\s*<\/ScrollFadeArea>/);
 });
