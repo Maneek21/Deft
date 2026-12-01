@@ -279,12 +279,12 @@ test('polish2 r2 (I1): in the editor a run of blocks has one label and a continu
         await tab.evaluate((h: unknown) => { (window as any).__highlights = h; }, highlights);
         await tab.addScriptTag({ content: js });
         await tab.locator('[data-agent-highlight-label]').first().waitFor();
-        const blocks = await tab.evaluate(() => Array.from(document.querySelectorAll<HTMLElement>('.ProseMirror > p')).map((el) => {
+        const blocks: Array<{ id: string | null; run: string | null; top: number; bottom: number; background: string }> = await tab.evaluate(() => Array.from(document.querySelectorAll<HTMLElement>('.ProseMirror > p')).map((el) => {
           const box = el.getBoundingClientRect();
           return { id: el.getAttribute('data-id'), run: el.getAttribute('data-agent-run'), top: box.top, bottom: box.bottom,
             background: getComputedStyle(el).backgroundColor };
         }));
-        const labels = await tab.locator('[data-agent-highlight-label]').evaluateAll((els: HTMLElement[]) => els.map((el) => ({
+        const labels: Array<{ text: string | null; top: number; bottom: number }> = await tab.locator('[data-agent-highlight-label]').evaluateAll((els: HTMLElement[]) => els.map((el) => ({
           text: el.textContent, top: el.getBoundingClientRect().top, bottom: el.getBoundingClientRect().bottom,
         })));
         return { context, errors, blocks, labels };

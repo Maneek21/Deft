@@ -328,7 +328,9 @@ test('polish2 P9: in the calendar header only New event is filled; Today and the
   }));
   const buttons = [...html.matchAll(/<button\b[^>]*>[\s\S]*?<\/button>/g)].map((m) => m[0]);
   const named = (text: string) => {
-    const found = buttons.find((b) => b.replace(/<[^>]+>/g, '').trim() === text);
+    // The button's text is its text nodes joined (extracted, not tag-stripped, so no partial-tag remainder is possible).
+    const textOf = (b: string) => [...b.matchAll(/>([^<>]*)</g)].map((m) => m[1]).join('').trim();
+    const found = buttons.find((b) => textOf(b) === text);
     assert.ok(found, `the ${text} button`);
     return found;
   };
