@@ -250,6 +250,27 @@ test('mounted: the live editor draws the agent-edit highlight, names Defty for a
       assert.equal(look.fontSize, '12px', `${theme}: the label's size`);
       assert.notEqual(look.background, 'rgba(0, 0, 0, 0)', `${theme}: the label's background`);
       assert.ok(look.icon, `${theme}: the pen icon`);
+      // Fix round 1: the label's and the block's colours are this theme's --agent-edit-* tokens (through the
+      // stylesheet's .deft-agent-edit class for the block, which the old inline style didn't need).
+      await tab.waitForTimeout(800);
+      const expected = await tab.evaluate(() => {
+        const probe = document.createElement('div');
+        probe.style.cssText = 'background-color: var(--agent-edit-label-bg); box-shadow: -3px 0 0 var(--agent-edit-bar)';
+        const tint = document.createElement('div');
+        tint.style.cssText = 'background-color: var(--agent-edit-bg)';
+        document.body.append(probe, tint);
+        const out = { label: getComputedStyle(probe).backgroundColor, bar: getComputedStyle(probe).boxShadow, tint: getComputedStyle(tint).backgroundColor };
+        probe.remove();
+        tint.remove();
+        return out;
+      });
+      const block = await tab.locator('[data-agent-highlight]').evaluate((el: Element) => ({
+        tint: getComputedStyle(el).backgroundColor, bar: getComputedStyle(el).boxShadow, className: el.className,
+      }));
+      assert.equal(look.background, expected.label, `${theme}: the label's --agent-edit-label-bg`);
+      assert.equal(block.tint, expected.tint, `${theme}: the block's --agent-edit-bg`);
+      assert.equal(block.bar, expected.bar, `${theme}: the block's --agent-edit-bar`);
+      assert.match(block.className, /\bdeft-agent-edit\b/);
     }
     await tab.evaluate(() => { document.documentElement.className = 'dark'; });
 

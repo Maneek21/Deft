@@ -524,6 +524,15 @@ input:focus, textarea:focus {
 .deft-notes-editor { font-size: 0.9375rem; line-height: 1.75; min-height: 160px; }
 .deft-notes-editor p + p { margin-top: 8px; }
 
+/* ── Agent-edit highlight (design 3.7; lib/editor/agent-highlights.ts). Declared before the suggestion classes, which
+   have the same specificity, so a suggestion under review draws over it on the same block. ── */
+.deft-agent-edit {
+  background-color: var(--agent-edit-bg);
+  box-shadow: -3px 0 0 var(--agent-edit-bar);
+  border-radius: 2px;
+  transition: background-color 0.6s ease;
+}
+
 /* ── Suggested edit shown in place (DOCS-UI U5, design 3.8; lib/editor/suggestion-preview.ts) ── */
 .deft-sg-old,
 .deft-sg-removed {

@@ -97,6 +97,21 @@ test('P3: with only X ticked, X goes at the end ("New · placed at the end"); Z 
   assert.deepEqual(plan.widgets.map((w) => w.pos), [...plan.widgets.map((w) => w.pos)].sort((p, q) => p - q));
 });
 
+test('review fix round 1: blocks sharing a position keep one proposed order, A, Z, X, whatever is ticked', () => {
+  // The document is [A]; only X is ticked. X goes after A (at the end); the unticked Z would go after A, before X.
+  const doc = docOf(paragraph('A', 'Ay'));
+  const a = rangeOf(doc, 'A');
+  const plan = suggestionPreviewPlan(doc, model(AZX, ['X']));
+  assert.ok(plan.widgets.every((w) => w.pos === a.from || w.pos === a.to));
+  assert.deepEqual(plan.widgets.filter((w) => w.pos === a.to).map((w) => [w.kind, w.index, w.label]),
+    [['new', 2, null], ['marker', 3, 'New'], ['new', 3, null], ['marker', 1, 'New · placed at the end'], ['new', 1, null]]);
+  // Every selection gives the same relative order at A's end.
+  for (const selected of [[], ['A'], ['Z'], ['X', 'Z'], ['A', 'X'], ['A', 'Z'], ['X', 'A', 'Z']]) {
+    const order = suggestionPreviewPlan(doc, model(AZX, selected)).widgets.filter((w) => w.pos === a.to && w.kind === 'new').map((w) => w.index);
+    assert.deepEqual(order, [2, 3, 1], `ticked: ${selected.join(', ') || 'none'}`);
+  }
+});
+
 test('an unticked change: selected false on its node and its widgets', () => {
   const doc = docOf(paragraph('a', 'Alpha'), paragraph('b', 'Bravo'));
   const plan = suggestionPreviewPlan(doc, model([{ block_id: 'b', before: paragraph('b', 'Bravo'), after: paragraph('b', 'Bravo!'), conflict: false }], []));

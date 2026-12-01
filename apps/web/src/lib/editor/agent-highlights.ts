@@ -95,7 +95,12 @@ export function highlightPlan(doc: ProseMirrorNode, highlights: readonly AgentHi
   return plan;
 }
 
-const BLOCK_STYLE = 'background-color: var(--agent-edit-bg); box-shadow: -3px 0 0 var(--agent-edit-bar); border-radius: 2px; transition: background-color 0.6s ease;';
+/**
+ * The highlighted block's class (globals.css: the --agent-edit-bg tint and --agent-edit-bar bar). A class, not an
+ * inline style, so a suggestion under review (.deft-sg-old, .deft-sg-removed, .deft-sg-conflict, declared after it)
+ * draws over it on the same block (U5 review fix round 1).
+ */
+export const AGENT_EDIT_BLOCK_CLASS = 'deft-agent-edit';
 
 const SVG_NS = 'http://www.w3.org/2000/svg';
 
@@ -133,7 +138,7 @@ function decorationsFor(doc: ProseMirrorNode, highlights: readonly AgentHighligh
   const plan = highlightPlan(doc, highlights, nameFor);
   if (plan.blocks.length === 0) return DecorationSet.empty;
   return DecorationSet.create(doc, [
-    ...plan.blocks.map((block) => Decoration.node(block.from, block.to, { style: BLOCK_STYLE, 'data-agent-highlight': 'true' })),
+    ...plan.blocks.map((block) => Decoration.node(block.from, block.to, { class: AGENT_EDIT_BLOCK_CLASS, 'data-agent-highlight': 'true' })),
     ...plan.labels.map((label, index) => Decoration.widget(label.pos, () => labelElement(label.text), {
       side: -1, ignoreSelection: true, key: `agent-highlight:${index}:${label.text}`,
     })),

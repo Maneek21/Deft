@@ -71,11 +71,21 @@ export function suggestionPreviewPlan(doc: ProseMirrorNode, model: SuggestionPre
     block_id: block.block_id, removed: block.after === null, previous_block_id: block.previous_block_id ?? null,
   }));
   const selectedInOrder = model.blocks.map((block) => block.block_id).filter((id) => model.selected.has(id));
+  const placed = (block: SuggestionPreviewModel['blocks'][number]) => block.after !== null && !positions.has(block.block_id);
 
-  // Each widget's place among those at its position: [tier, offset after its anchor, change number, marker first].
+  // One order for every widget that shares a position (review fix round 1): the ticked changes plus every block
+  // drawn as placed, ticked or not. Each block's own position still comes from its own order below; this only
+  // decides which of several blocks drawn at one position comes first, the same way for all of them.
+  const displayOrder = proposalOrder(currentIds, changes,
+    model.blocks.filter((block) => model.selected.has(block.block_id) || placed(block)).map((block) => block.block_id));
+  const displayRank = new Map(displayOrder.map((id, at) => [id, at]));
+
+  // Each widget's place among those at its position: [tier, own proposal (0) or placed (1), place in the one order,
+  // marker first].
   const ranked: Array<{ widget: Widget; rank: [number, number, number, number] }> = [];
-  const push = (widget: Widget, tier: number, offset: number) => {
-    ranked.push({ widget, rank: [tier, offset, widget.index, widget.kind === 'marker' ? 0 : 1] });
+  const push = (widget: Widget, tier: number, sub: number, blockId: string) => {
+    const rank = displayRank.get(blockId) ?? displayOrder.length + widget.index;
+    ranked.push({ widget, rank: [tier, sub, rank, widget.kind === 'marker' ? 0 : 1] });
   };
 
   model.blocks.forEach((block, i) => {
@@ -94,14 +104,14 @@ export function suggestionPreviewPlan(doc: ProseMirrorNode, model: SuggestionPre
       // Removed: struck through in place; one already gone from the document is listed only in the panel.
       if (!at) return;
       plan.nodes.push({ ...at, index, kind: 'removed', selected, conflict });
-      push(marker(at.from, CHANGE_REMOVED), 2, 0);
+      push(marker(at.from, CHANGE_REMOVED), 2, 0, block.block_id);
       return;
     }
     if (at) {
       // Changed: the old text in place, the proposal right after it.
       plan.nodes.push({ ...at, index, kind: 'old', selected, conflict });
-      push(marker(at.from, conflict ? CHANGED_SINCE : null), 2, 0);
-      push(proposal(at.to, 1), 1, 0);
+      push(marker(at.from, conflict ? CHANGED_SINCE : null), 2, 0, block.block_id);
+      push(proposal(at.to, 1), 1, 0, block.block_id);
       return;
     }
     // New, or changed but since deleted: where accepting the ticked changes (and this one) would put it.
@@ -115,8 +125,8 @@ export function suggestionPreviewPlan(doc: ProseMirrorNode, model: SuggestionPre
     const pos = anchor >= 0 ? positions.get(order[anchor]!)!.to : 0;
     const previous = block.previous_block_id ?? null;
     const atEnd = previous !== null && (k <= 0 || order[k - 1] !== previous);
-    push(marker(pos, atEnd ? NEW_PLACED_AT_END : CHANGE_NEW), 1, k - anchor);
-    push(proposal(pos, 1), 1, k - anchor);
+    push(marker(pos, atEnd ? NEW_PLACED_AT_END : CHANGE_NEW), 1, 1, block.block_id);
+    push(proposal(pos, 1), 1, 1, block.block_id);
   });
 
   ranked.sort((a, b) => a.widget.pos - b.widget.pos

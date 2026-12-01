@@ -204,10 +204,10 @@ type Json = { type: string; attrs?: Record<string, unknown>; content?: Json[]; t
 const paragraph = (id: string, text: string): Json => ({ type: 'paragraph', attrs: { id }, content: [{ type: 'text', text }] });
 const TEXT: Record<string, string> = { a: 'Alpha line', b: 'Bravo line', c: 'Charlie line', d: 'Delta line', e: 'Echo line', f: 'Foxtrot line' };
 
-/** The server's copy: six paragraphs, a to f, each with its id, and the document's deft_meta map. */
-function serverDoc(): Y.Doc {
+/** The server's copy: six paragraphs, a to f, each with its id, and the document's deft_meta map (no highlights unless given). */
+function serverDoc(highlights: unknown[] = []): Y.Doc {
   const doc = jsonToYDoc({ type: 'doc', content: Object.entries(TEXT).map(([id, text]) => paragraph(id, text)) } as never);
-  doc.getMap('deft_meta').set('agent_highlights', []);
+  doc.getMap('deft_meta').set('agent_highlights', highlights);
   return doc;
 }
 
@@ -236,7 +236,10 @@ test('mounted: a suggested edit is drawn in place, and never changes the documen
   const harness = await bundle(EDITOR_HARNESS(path.join(web, 'src/components/documents/document-lazy.tsx'), path.join(web, 'src/lib/collab-provider.ts')));
   const browser = await chromium.launch({ headless: true, ...(process.env.DEFT_TEST_BROWSER_EXECUTABLE ? { executablePath: process.env.DEFT_TEST_BROWSER_EXECUTABLE } : {}) });
   try {
-    const doc = serverDoc();
+    // Fix round 1: an agent edited b and f a moment ago (their highlights last 30 minutes), so both carry the
+    // agent-edit highlight and a suggestion at once.
+    const until = new Date(CLOCK_START.getTime() + 30 * 60_000).toISOString();
+    const doc = serverDoc([{ blockIds: ['b', 'f'], agentUserId: 'u-defty', askerUserId: 'u-sam', until }]);
     const outbound: Uint8Array[] = [];
     const context = await browser.newContext({ viewport: { width: 1280, height: 900 } });
     await context.clock.install({ time: CLOCK_START });
@@ -286,10 +289,36 @@ test('mounted: a suggested edit is drawn in place, and never changes the documen
       assert.doesNotMatch(JSON.stringify(shown), WIDGET_TEXT, `${step}: no widget text in the editor's document`);
     }
 
+    /** A token's computed value, through a probe element given `declaration`. */
+    const computed = (declaration: string, property: 'backgroundColor' | 'boxShadow') => tab.evaluate(([value, name]: [string, string]) => {
+      const probe = document.createElement('div');
+      probe.style.cssText = value;
+      document.body.append(probe);
+      const out = (getComputedStyle(probe) as unknown as Record<string, string>)[name];
+      probe.remove();
+      return out;
+    }, [declaration, property]);
+    /** A block's tint and left bar, once any transition (the highlight's 0.6 s) has ended. */
+    const look = async (id: string) => {
+      await tab.waitForTimeout(800);
+      return tab.locator(`.ProseMirror > [data-id="${id}"]`).evaluate((el: Element) => {
+        const style = getComputedStyle(el);
+        return { background: style.backgroundColor, bar: style.boxShadow };
+      });
+    };
+    const AGENT = { background: await computed('background-color: var(--agent-edit-bg)', 'backgroundColor'), bar: await computed('box-shadow: -3px 0 0 var(--agent-edit-bar)', 'boxShadow') };
+    const OLD = { background: await computed('background-color: var(--diff-del-bg)', 'backgroundColor'), bar: await computed('box-shadow: -3px 0 0 var(--diff-del-fg)', 'boxShadow') };
+    const CONFLICT_BAR = await computed('box-shadow: -3px 0 0 var(--conflict-fg)', 'boxShadow');
+    assert.notEqual(AGENT.background, OLD.background);
+    assert.notEqual(AGENT.bar, CONFLICT_BAR);
+
     const initial = yDocToJson(doc) as Json;
     assert.deepEqual(topIds(initial), ['a', 'b', 'c', 'd', 'e', 'f']);
     assert.deepEqual(await editorJson(), initial);
     assert.equal(await tab.locator('[class*="deft-sg-"]').count(), 0, 'no review: nothing drawn');
+    // Fix round 1: b and f carry the agent-edit highlight before any review opens.
+    await tab.locator('.ProseMirror > [data-id="f"][data-agent-highlight]').waitFor();
+    assert.deepEqual(await look('b'), AGENT, 'b: the agent-edit tint and bar');
 
     // (a) Open: changed b, removed d, new n1 after e: 3 markers, 2 proposals, 1 removed block, in document order.
     await preview(MODEL_A);
@@ -299,6 +328,9 @@ test('mounted: a suggested edit is drawn in place, and never changes the documen
     assert.equal(await tab.locator('.deft-sg-removed').count(), 1);
     assert.deepEqual(await drawn(), ['a', 'marker1', 'b', 'new1', 'c', 'marker2', 'd', 'e', 'marker3', 'new3', 'f']);
     assert.match(await classOf('.ProseMirror > [data-id="b"]'), /\bdeft-sg-old\b/);
+    // Fix round 1: b keeps its highlight, and the suggestion draws over it.
+    assert.match(await classOf('.ProseMirror > [data-id="b"]'), /\bdeft-agent-edit\b/);
+    assert.deepEqual(await look('b'), OLD, 'b: the suggestion\'s tint and bar, over the highlight');
     const shownText = (el: Element) => Array.from(el.childNodes)
       .filter((node) => !(node instanceof Element && node.classList.contains('sr-only'))).map((node) => node.textContent).join('');
     assert.equal(await tab.locator('.deft-sg-marker[data-suggestion-index="2"]').evaluate(shownText), '2Removed');
@@ -327,6 +359,10 @@ test('mounted: a suggested edit is drawn in place, and never changes the documen
     assert.deepEqual(await drawn(), ['a', 'b', 'c', 'd', 'e', 'marker1', 'f', 'new1']);
     assert.equal(await tab.locator('.deft-sg-old').count(), 1);
     assert.match(await classOf('.ProseMirror > [data-id="f"]'), /\bdeft-sg-conflict\b/);
+    // Fix round 1: f is highlighted and changed since the suggestion: the conflict bar shows, not the highlight's.
+    assert.match(await classOf('.ProseMirror > [data-id="f"]'), /\bdeft-agent-edit\b/);
+    assert.deepEqual(await look('f'), { background: OLD.background, bar: CONFLICT_BAR }, 'f: the conflict bar, over the highlight');
+    assert.deepEqual(await look('b'), AGENT, 'b: out of this review, the highlight again');
     assert.match(await tab.locator('.deft-sg-marker').innerText(), /Changed since the suggestion/);
     assert.match(await classOf('.deft-sg-marker'), /\bdeft-sg-marker--pulse\b/);
     await same('switch', 0, initial);
@@ -335,6 +371,7 @@ test('mounted: a suggested edit is drawn in place, and never changes the documen
     await preview(null);
     await tab.locator('.deft-sg-marker').waitFor({ state: 'detached' });
     assert.equal(await tab.locator('[class*="deft-sg-"]').count(), 0);
+    assert.deepEqual(await look('f'), AGENT, 'f: the review closed, the highlight again');
     await same('close', 0, initial);
 
     // (e) Local typing while the preview shows: only the typed "Q" goes out.
@@ -373,7 +410,12 @@ test('mounted: a suggested edit is drawn in place, and never changes the documen
     assert.deepEqual(yDocToJson(doc), withQR);
     assert.deepEqual(await editorJson(), withQR);
     assert.match(await classOf('.ProseMirror > [data-id="b"]'), /\bdeft-sg-old\b/);
-    assert.equal(await tab.locator('.ProseMirror > [data-id="b"]').evaluate((el: Element) => el.previousElementSibling?.getAttribute('data-suggestion-index')), '1');
+    // b's marker comes just before it (its agent-edit label, drawn by the other plugin, may sit between them).
+    assert.equal(await tab.locator('.ProseMirror > [data-id="b"]').evaluate((el: Element) => {
+      let previous = el.previousElementSibling;
+      while (previous?.hasAttribute('data-agent-highlight-label')) previous = previous.previousElementSibling;
+      return previous?.getAttribute('data-suggestion-index');
+    }), '1');
     assert.doesNotMatch(JSON.stringify(yDocToJson(doc)), WIDGET_TEXT);
 
     // (g) A remote edit while the preview shows: z goes in before b, c's text changes.

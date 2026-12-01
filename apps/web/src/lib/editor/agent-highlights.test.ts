@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
+import { readFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { fileURLToPath } from 'node:url';
 import * as Y from 'yjs';
@@ -145,8 +146,16 @@ test('U5: the highlight uses the agent-edit tokens; its label is 12 px with a pe
   try {
     const drawn = agentHighlightsKey.getState(state)!.find().map((d) => d as unknown as Drawn);
     const block = drawn.find((d) => d.type.attrs?.['data-agent-highlight']);
-    assert.match(block!.type.attrs!.style!, /background-color: var\(--agent-edit-bg\)/);
-    assert.match(block!.type.attrs!.style!, /box-shadow: -3px 0 0 var\(--agent-edit-bar\)/);
+    // Fix round 1: a class (globals.css draws the --agent-edit-bg tint and bar), with no inline style, so a suggestion
+    // under review on the same block draws over it.
+    assert.equal(block!.type.attrs!.class, 'deft-agent-edit');
+    assert.equal(block!.type.attrs!.style, undefined);
+    const css = readFileSync(fileURLToPath(new URL('../../app/globals.css', import.meta.url)), 'utf8');
+    const rule = (selector: string) => css.indexOf(`${selector} {`) >= 0 ? css.indexOf(`${selector} {`) : css.indexOf(`${selector},`);
+    assert.match(css, /\.deft-agent-edit \{[^}]*background-color: var\(--agent-edit-bg\);[^}]*box-shadow: -3px 0 0 var\(--agent-edit-bar\);/);
+    for (const selector of ['.deft-sg-old', '.deft-sg-removed', '.deft-sg-conflict']) {
+      assert.ok(rule(selector) > rule('.deft-agent-edit') && rule('.deft-agent-edit') >= 0, `${selector} comes after .deft-agent-edit, so it wins`);
+    }
     const widget = drawn.find((d) => typeof d.type.toDOM === 'function');
     withDom(() => {
       const label = widget!.type.toDOM!();
