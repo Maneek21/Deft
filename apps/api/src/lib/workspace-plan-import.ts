@@ -649,7 +649,15 @@ export async function executeWorkspacePlanImport(params: {
     // demoted since) creates no project and writes only into projects still
     // connected to what they can see (project-visibility.ts). The refusal
     // names only the importer's own reviewed rows.
-    const [viewer] = (await tx.execute(sql`SELECT ${fullWorkspaceViewSql(params.userId, sql`${params.orgId}`)} AS full_view`) as any).rows ?? [];
+    const [viewer] = (await tx.execute(sql`SELECT ${fullWorkspaceViewSql(params.userId, sql`${params.orgId}`)} AS full_view,
+      (SELECT importer_member.is_active FROM org_members importer_member
+        WHERE importer_member.org_id = ${params.orgId} AND importer_member.user_id = ${params.userId}) AS active_member,
+      (SELECT importer_user.kind FROM users importer_user WHERE importer_user.id = ${params.userId}) AS kind`) as any).rows ?? [];
+    // A person removed from the workspace (perhaps while this waited on the
+    // lock) imports nothing, not even into a project where they still have tasks.
+    if (viewer?.full_view !== true && viewer?.kind !== 'agent' && viewer?.active_member !== true) {
+      throw new Error('The importer is no longer a member of this workspace');
+    }
     if (viewer?.full_view !== true) {
       const existingIds = input.projects.filter((project) => !project.create_project).map((project) => project.id);
       const visibleIds = new Set(existingIds.length === 0 ? [] : (await tx.select({ id: projects.id }).from(projects)
