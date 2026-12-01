@@ -751,10 +751,12 @@ test('mounted page (U6): the review beside the document shares its selection wit
     await same('close', 0, initial);
 
     // Fix round 1: following a review link opens it; going Back to /d/doc1 (the same page component) closes it: the
-    // decorations go, and the right panel is back as it was.
-    await tab.evaluate(() => (window as any).__deftRouter.push('/d/doc1?review=s1'));
+    // decorations go, and the right panel is back as it was. (CI fix: by s2's link, not s1's. SWR dedupes a key read in
+    // the last 2 s, so reading s1 here made (n)'s reopen use the cache without asking again, and its 403 never came.)
+    await tab.evaluate(() => (window as any).__deftRouter.push('/d/doc1?review=s2'));
     await review.waitFor();
-    await tab.locator('.deft-sg-marker').nth(2).waitFor();
+    await tab.locator('.ProseMirror > [data-id="f"].deft-sg-conflict').waitFor();
+    assert.equal(await tab.locator('.deft-sg-marker').count(), 1);
     assert.equal(await tab.locator('aside[aria-label="Document panel"]').count(), 0);
     await same('open by link', 0, initial);
     await tab.evaluate(() => window.history.back());
@@ -768,7 +770,8 @@ test('mounted page (U6): the review beside the document shares its selection wit
     await same('back', 0, initial);
 
     // (n) Refusal (I1): reopen s1 (drawn from the cache at first); the next read of it answers 403. The refusal shows,
-    // nothing of the review stays on screen or drawn, and its cache entry is gone.
+    // nothing of the review stays on screen or drawn, and its cache entry is gone. s1 was last read in (a), well over
+    // SWR's 2 s dedupe window ago, so mounting the review reads it again.
     server.review = (id) => (id === 's1' ? { status: 403, body: { error: 'Only the asker', code: 'NOT_REQUESTER' } } : { status: 200, body: reviewOf('s2') });
     const getsBefore = server.reviewGets.s1 ?? 0;
     await tab.getByRole('button', { name: 'Review changes' }).click();
