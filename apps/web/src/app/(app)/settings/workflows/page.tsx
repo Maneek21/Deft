@@ -152,7 +152,7 @@ export default function TaskRulesPage() {
           {!creating && (
             <button onClick={() => setCreating(true)}
               className="flex min-h-10 shrink-0 items-center gap-1.5 whitespace-nowrap px-3 py-1.5 rounded-lg text-[13px] font-medium text-white"
-              style={{ background: 'var(--accent)' }}>
+              style={{ background: 'var(--primary-container)' }}>
               <Plus size={14} /> New task rule
             </button>
           )}
@@ -252,7 +252,7 @@ export default function TaskRulesPage() {
               <button onClick={handleCreate}
                 disabled={!name.trim() || selectedActions.size === 0}
                 className="px-4 h-9 rounded-lg text-[13px] font-medium text-white disabled:opacity-40"
-                style={{ background: 'var(--accent)' }}>
+                style={{ background: 'var(--primary-container)' }}>
                 Create task rule
               </button>
             </div>

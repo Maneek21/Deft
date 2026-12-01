@@ -361,7 +361,7 @@ export function ProjectSettingsModal({ project, onClose, onUpdated }: Props) {
                 disabled={busy || !name.trim() || !hasChanges}
                 className="flex-1 py-2 rounded-lg text-[13px] font-medium text-white transition-opacity"
                 style={{
-                  background: 'var(--accent)',
+                  background: 'var(--primary-container)',
                   opacity: busy || !name.trim() || !hasChanges ? 0.5 : 1,
                   fontFamily: 'var(--font-heading)',
                 }}

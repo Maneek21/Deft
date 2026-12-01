@@ -227,7 +227,7 @@ export default function IntegrationsPage() {
           <button
             onClick={() => { setEditingMcp(null); setMcpPrefill(null); setShowMcpForm(true); }}
             className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-[12px] font-medium"
-            style={{ background: 'var(--accent)', color: 'white', fontFamily: 'var(--font-heading)' }}
+            style={{ background: 'var(--primary-container)', color: 'white', fontFamily: 'var(--font-heading)' }}
           >
             <Plug size={13} />
             Add tool server

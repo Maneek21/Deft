@@ -123,7 +123,7 @@ function LinksWidget({ config, onConfigChange }: WidgetProps<LinksConfig>) {
               }}>Cancel</button>
             <button onClick={add} onMouseDown={e => e.stopPropagation()} style={{
               fontSize: 11, padding: '4px 10px', borderRadius: 5,
-              background: 'var(--accent)', color: 'white', border: 'none', cursor: 'pointer',
+              background: 'var(--primary-container)', color: 'white', border: 'none', cursor: 'pointer',
             }}>Add</button>
           </div>
         </div>

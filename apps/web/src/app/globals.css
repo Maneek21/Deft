@@ -43,12 +43,12 @@
 
   /* ── Primary — Muted Violet ────────────────────────────────── */
   --primary: #C8BFFF;
-  --primary-container: #9080FA;
+  /* DOCS-UI verify V21 follow-up: was #9080FA (white text 3.16:1); white on it is now 4.58:1. */
+  --primary-container: #715CF8;
   --primary-fixed: #E5DEFF;
   --primary-fixed-dim: #C8BFFF;
   --on-primary: #2D0E94;
-  /* DOCS-UI verify V21: white on #9080FA is 3.16:1; this ink is 5.64:1. */
-  --on-primary-container: #170D45;
+  --on-primary-container: #FFFFFF;
 
   /* ── Secondary ─────────────────────────────────────────────── */
   --secondary: #C8C0F6;
@@ -106,7 +106,9 @@
   --text-secondary: var(--on-surface-variant);
   --text-tertiary: var(--outline);
   --text-inverse: var(--on-primary-container);
-  --accent: var(--primary-container);
+  /* V21 follow-up: the accent stays #9080FA as a text colour on dark surfaces (5.88:1 on --surface); a fill
+     under white text uses --primary-container. The light theme keeps --accent = --primary-container. */
+  --accent: #9080FA;
   --accent-light: var(--accent-subtle);
   --accent-hover: #9D8FF7;
   --accent-muted: rgba(144, 128, 250, 0.15);
@@ -132,6 +134,9 @@
   --sidebar-active: var(--bg-active);
   --hover-tint: var(--bg-hover);
   --danger: var(--status-red);
+  /* V21 follow-up: a red fill under white text (count badges, delete buttons): 4.74:1. --danger stays the
+     red for text, which needs the lighter #E5484D on dark surfaces. */
+  --danger-fill: #D93036;
   --danger-subtle: rgba(229,72,77,0.12);
   --warning: var(--status-amber);
   --warning-subtle: rgba(245,166,35,0.14);
@@ -176,6 +181,7 @@
   --primary: #5F4EDB;
   --primary-container: #6250E0;
   --on-primary-container: #FFFFFF;
+  --accent: var(--primary-container);
   --ghost-border: rgba(20,20,30,0.08);
   --border-strong: rgba(20,20,30,0.14);
   --glass-bg: rgba(255, 255, 255, 0.84);

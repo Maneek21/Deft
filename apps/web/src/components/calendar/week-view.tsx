@@ -84,7 +84,7 @@ export function WeekView({
               <div className={`text-[16px] font-semibold mx-auto w-8 h-8 flex items-center justify-center rounded-full`}
                 style={{
                   color: isToday ? 'white' : 'var(--text-primary)',
-                  background: isToday ? 'var(--accent)' : 'transparent',
+                  background: isToday ? 'var(--primary-container)' : 'transparent',
                 }}>
                 {date.getDate()}
               </div>

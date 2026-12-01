@@ -2882,7 +2882,7 @@ function ThreadIndicator({
     <button
       onClick={onClick}
       className="flex items-center gap-1.5 mt-1.5 text-[12px] font-medium group"
-      style={{ color: 'var(--primary-container)', fontWeight: 500, transition: '150ms cubic-bezier(0.16, 1, 0.3, 1)' }}
+      style={{ color: 'var(--accent)', fontWeight: 500, transition: '150ms cubic-bezier(0.16, 1, 0.3, 1)' }}
     >
       {hasUnread && (
         <div className="w-2 h-2 rounded-full flex-shrink-0" style={{ background: 'var(--primary, #6366f1)' }} />

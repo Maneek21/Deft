@@ -276,7 +276,7 @@ function ChatSidebarContent({
                 ) : hasUnread ? (
                   <div
                     className="min-w-[18px] h-[18px] rounded-full flex items-center justify-center text-[10px] font-medium text-white px-1 flex-shrink-0"
-                    style={{ background: 'var(--outline-variant)' }}
+                    style={{ background: 'var(--primary-container)' }}
                   >
                     {unread > 99 ? '99+' : unread}
                   </div>
@@ -456,7 +456,7 @@ function ChatSidebarContent({
                 ) : hasUnread ? (
                   <div
                     className="min-w-[18px] h-[18px] rounded-full flex items-center justify-center text-[10px] font-medium text-white px-1 flex-shrink-0"
-                    style={{ background: 'var(--outline-variant)' }}
+                    style={{ background: 'var(--primary-container)' }}
                   >
                     {unread > 99 ? '99+' : unread}
                   </div>
@@ -1078,7 +1078,7 @@ export function Sidebar({
               {item.kind === 'core' && item.href === '/inbox' && inboxCount > 0 && (
                 <div
                   className="ml-auto min-w-[18px] h-[18px] rounded-full flex items-center justify-center text-[10px] font-bold text-white px-1"
-                  style={{ background: 'var(--danger, #ef4444)' }}
+                  style={{ background: 'var(--danger-fill)' }}
                   title={`${inboxCount} unread item${inboxCount === 1 ? '' : 's'}`}
                 >
                   {inboxCount > 99 ? '99+' : inboxCount}

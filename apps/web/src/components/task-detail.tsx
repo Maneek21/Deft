@@ -1763,7 +1763,7 @@ export function TaskDetail({ taskId, projectPrefix, onClose, onUpdated, onDuplic
                     <button key={size} onClick={() => handleFieldUpdate('estimation', size.toLowerCase())}
                       className="px-2 py-0.5 rounded text-[10px] font-medium transition-colors"
                       style={{
-                        background: task.estimation === size.toLowerCase() ? 'var(--accent)' : 'var(--surface-container-low)',
+                        background: task.estimation === size.toLowerCase() ? 'var(--primary-container)' : 'var(--surface-container-low)',
                         color: task.estimation === size.toLowerCase() ? 'white' : 'var(--muted)',
                         fontFamily: 'var(--font-heading)',
                       }}>
@@ -1939,7 +1939,7 @@ export function TaskDetail({ taskId, projectPrefix, onClose, onUpdated, onDuplic
                   disabled={agentHandoffBusy || assignedAgent.unhealthy}
                   className="px-2.5 py-1.5 rounded-md text-[11px] font-medium flex items-center gap-1.5 flex-shrink-0 disabled:opacity-60"
                   style={{
-                    background: 'var(--accent)',
+                    background: 'var(--primary-container)',
                     color: 'white',
                     fontFamily: 'var(--font-heading)',
                   }}
@@ -2257,7 +2257,7 @@ export function TaskDetail({ taskId, projectPrefix, onClose, onUpdated, onDuplic
                 <button
                   onClick={retryUpload}
                   className="px-2 py-0.5 rounded font-medium"
-                  style={{ background: 'var(--accent)', color: 'white', fontFamily: 'var(--font-heading)' }}
+                  style={{ background: 'var(--primary-container)', color: 'white', fontFamily: 'var(--font-heading)' }}
                 >
                   Retry
                 </button>
@@ -2950,7 +2950,7 @@ export function TaskDetail({ taskId, projectPrefix, onClose, onUpdated, onDuplic
                           disabled={!newComment.trim() || submittingComment}
                           className="text-[12px] font-medium px-3 py-1 rounded-md text-white disabled:opacity-50"
                           style={{
-                            background: 'var(--accent)',
+                            background: 'var(--primary-container)',
                             fontFamily: 'var(--font-heading)',
                             transition: 'opacity 150ms',
                           }}

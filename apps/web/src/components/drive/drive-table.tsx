@@ -290,7 +290,7 @@ export function DeleteDocumentDialog({ busy, onConfirm, onClose }: {
       footer={(
         <div className="flex justify-end gap-2">
           <button type="button" onClick={onClose} disabled={busy} className="deft-btn deft-btn-ghost">Cancel</button>
-          <button type="button" onClick={onConfirm} disabled={busy} className="deft-btn font-semibold text-white" style={{ background: 'var(--danger)' }}>
+          <button type="button" onClick={onConfirm} disabled={busy} className="deft-btn font-semibold text-white" style={{ background: 'var(--danger-fill)' }}>
             {busy ? 'Deleting…' : 'Delete'}
           </button>
         </div>

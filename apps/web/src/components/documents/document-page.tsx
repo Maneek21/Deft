@@ -585,7 +585,7 @@ export function DocumentPage({ documentId, reviewId = null }: {
             <div className="flex justify-end gap-2">
               <button type="button" onClick={() => setDialog(null)} disabled={deleting} className="deft-btn deft-btn-ghost">Cancel</button>
               <button type="button" onClick={() => { void remove(); }} disabled={deleting}
-                className="deft-btn font-semibold text-white" style={{ background: 'var(--danger)' }}>
+                className="deft-btn font-semibold text-white" style={{ background: 'var(--danger-fill)' }}>
                 {deleting ? 'Deleting…' : 'Delete'}
               </button>
             </div>

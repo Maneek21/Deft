@@ -282,7 +282,7 @@ function CreatePageModal({ onClose, onCreated }: { onClose: () => void; onCreate
               <button key={s} onClick={() => setScope(s)}
                 className="px-3 py-1 rounded-md text-[11px] font-medium capitalize transition-colors"
                 style={{
-                  background: scope === s ? 'var(--accent)' : 'var(--surface-container-low)',
+                  background: scope === s ? 'var(--primary-container)' : 'var(--surface-container-low)',
                   color: scope === s ? 'white' : 'var(--text-tertiary)',
                   border: `1px solid ${scope === s ? 'var(--accent)' : 'var(--border-default)'}`,
                 }}>
@@ -336,7 +336,7 @@ function CreatePageModal({ onClose, onCreated }: { onClose: () => void; onCreate
           </button>
           <button onClick={handleSubmit} disabled={saving || !title.trim() || !content.trim()}
             className="px-4 py-2 rounded-lg text-[12px] font-medium disabled:opacity-40"
-            style={{ background: 'var(--accent)', color: 'white' }}>
+            style={{ background: 'var(--primary-container)', color: 'white' }}>
             {saving ? <Loader2 size={14} className="animate-spin" /> : 'Create'}
           </button>
         </div>
@@ -860,7 +860,7 @@ export default function KnowledgePage() {
               </button>
               <button onClick={saveEdit} disabled={saving}
                 className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-[12px] font-medium disabled:opacity-40"
-                style={{ background: 'var(--accent)', color: 'white' }}>
+                style={{ background: 'var(--primary-container)', color: 'white' }}>
                 {saving ? <Loader2 size={12} className="animate-spin" /> : <><Check size={12} /> Save</>}
               </button>
             </div>
@@ -1181,7 +1181,7 @@ export default function KnowledgePage() {
             <button
               onClick={() => setShowCreate(true)}
               className="hidden md:flex items-center gap-1 px-2.5 py-1 rounded-lg text-[11px] font-medium transition-colors"
-              style={{ background: 'var(--accent)', color: 'white' }}
+              style={{ background: 'var(--primary-container)', color: 'white' }}
             >
               <Plus size={12} /> New
             </button>
@@ -1287,7 +1287,7 @@ export default function KnowledgePage() {
                     onClick={() => openKnowledgeView(f.value)}
                     className="flex-shrink-0 rounded-full px-3 py-1.5 text-[12px] font-medium transition-colors"
                     style={{
-                      background: active ? 'var(--accent)' : 'var(--surface-container-low)',
+                      background: active ? 'var(--primary-container)' : 'var(--surface-container-low)',
                       color: active ? 'white' : 'var(--text-secondary)',
                     }}
                   >
@@ -1298,7 +1298,7 @@ export default function KnowledgePage() {
               <button
                 onClick={() => setShowCreate(true)}
                 className="flex-shrink-0 rounded-full px-3 py-1.5 text-[12px] font-medium"
-                style={{ background: 'var(--accent)', color: 'white' }}
+                style={{ background: 'var(--primary-container)', color: 'white' }}
               >
                 New
               </button>
@@ -1313,7 +1313,7 @@ export default function KnowledgePage() {
                     onClick={() => { setScopeFilter(f.value); setPage(1); }}
                     className="flex-shrink-0 rounded-full px-3 py-1.5 text-[12px] font-medium transition-colors"
                     style={{
-                      background: scopeFilter === f.value ? 'var(--accent)' : 'var(--surface-container-low)',
+                      background: scopeFilter === f.value ? 'var(--primary-container)' : 'var(--surface-container-low)',
                       color: scopeFilter === f.value ? 'white' : 'var(--text-secondary)',
                     }}
                   >
@@ -1347,7 +1347,7 @@ export default function KnowledgePage() {
                   onClick={() => { setFilter(f.value); setPage(1); }}
                   className="px-3 py-1.5 rounded-full text-[12px] font-medium transition-colors flex-shrink-0"
                   style={{
-                    background: filter === f.value ? 'var(--accent)' : 'var(--surface-container-low)',
+                    background: filter === f.value ? 'var(--primary-container)' : 'var(--surface-container-low)',
                     color: filter === f.value ? 'white' : 'var(--text-secondary)',
                   }}
                 >
@@ -1426,7 +1426,7 @@ export default function KnowledgePage() {
                 onClick={() => void askKnowledge()}
                 disabled={askLoading || !askQuery.trim() || (askScope === 'channel' && !graphSpaceId)}
                 className="px-3 py-1.5 rounded-lg text-[12px] font-medium disabled:opacity-40 flex items-center gap-1.5 md:py-2"
-                style={{ background: 'var(--accent)', color: 'white' }}
+                style={{ background: 'var(--primary-container)', color: 'white' }}
               >
                 {askLoading ? <Loader2 size={13} className="animate-spin" /> : <Sparkles size={13} />}
                 Ask
@@ -1517,7 +1517,7 @@ export default function KnowledgePage() {
                 onClick={() => setGraphMode('org')}
                 className="px-2.5 py-1 rounded-md text-[11px] font-medium transition-colors"
                 style={{
-                  background: graphMode === 'org' ? 'var(--accent)' : 'transparent',
+                  background: graphMode === 'org' ? 'var(--primary-container)' : 'transparent',
                   color: graphMode === 'org' ? 'white' : 'var(--text-secondary)',
                 }}
               >
@@ -1527,7 +1527,7 @@ export default function KnowledgePage() {
                 onClick={() => setGraphMode('space')}
                 className="px-2.5 py-1 rounded-md text-[11px] font-medium transition-colors"
                 style={{
-                  background: graphMode === 'space' ? 'var(--accent)' : 'transparent',
+                  background: graphMode === 'space' ? 'var(--primary-container)' : 'transparent',
                   color: graphMode === 'space' ? 'white' : 'var(--text-secondary)',
                 }}
               >
@@ -1886,7 +1886,7 @@ export default function KnowledgePage() {
             {!debouncedSearchQuery && (
               <button onClick={() => setShowCreate(true)}
                 className="mt-3 px-4 py-2 rounded-lg text-[12px] font-medium"
-                style={{ background: 'var(--accent)', color: 'white' }}>
+                style={{ background: 'var(--primary-container)', color: 'white' }}>
                 Create First Page
               </button>
             )}

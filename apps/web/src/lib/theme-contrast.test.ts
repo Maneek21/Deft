@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { readFileSync } from 'node:fs';
+import { readdirSync, readFileSync } from 'node:fs';
+import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 // DOCS-UI verify V21: WCAG AA contrast of the key token pairs in globals.css,
@@ -79,6 +80,12 @@ function pairs(t: Theme): Array<[string, Rgba, Rgba]> {
     ['ChoiceList selected label (--on-surface on the chosen card)', c('--on-surface'), chosen],
     ['ChoiceList description (--on-surface-variant on the chosen card)', c('--on-surface-variant'), chosen],
     ['ChoiceList "Recommended" pill (--primary on 10% --primary over --surface)', c('--primary'), over(c('--primary'), c('--surface'), 0.10)],
+    // Follow-up: white text keeps the brand fill; the fill tokens are dark enough in both themes.
+    ['white on --primary-container (primary buttons, avatars, Chat and mention badges, the unread badge, calendar pills)', WHITE, c('--primary-container')],
+    ['white on --danger-fill (the Inbox and bell count badges, delete buttons)', WHITE, c('--danger-fill')],
+    ['--accent as text on --surface (links, labels)', c('--accent'), c('--surface')],
+    ['--accent as text on --surface-container-low', c('--accent'), c('--surface-container-low')],
+    ['--danger as text on --surface (error text)', c('--danger'), c('--surface')],
   ];
 }
 
@@ -91,9 +98,50 @@ for (const theme of ['dark', 'light'] as const) {
   });
 }
 
-test('V21 (light): white on the primary fill and on the danger fill reaches 4.5:1 (avatars and count badges set white text)', () => {
-  assert.ok(ratio(WHITE, color('light', 'var(--primary-container)')) >= 4.5, 'white on --primary-container');
-  assert.ok(ratio(WHITE, color('light', 'var(--status-red)')) >= 4.5, 'white on --status-red');
+test('V21 follow-up: primary buttons keep white text in both themes', () => {
+  for (const theme of ['dark', 'light'] as const) assert.deepEqual(color(theme, 'var(--on-primary-container)'), WHITE, theme);
+});
+
+const FILL_TOKEN = String.raw`(?:accent|danger|status-red|outline-variant)`;
+const FILL = new RegExp(String.raw`background(?:Color)?\s*:[^,}]*?'var\(--${FILL_TOKEN}(?:, *#[0-9a-fA-F]+)?\)'|bg-\[var\(--${FILL_TOKEN}\)\]`, 'g');
+
+/** Each JSX opening tag in `src` that sets white text and fills with --accent, --danger, --status-red or --outline-variant. */
+function whiteOnTextTokens(src: string): string[] {
+  const found: string[] = [];
+  for (const match of src.matchAll(FILL)) {
+    const start = src.lastIndexOf('<', match.index);
+    let depth = 0;
+    let end = start + 1;
+    for (; end < src.length; end += 1) {
+      const ch = src[end];
+      if (ch === '{') depth += 1;
+      else if (ch === '}') depth -= 1;
+      else if (ch === '>' && depth === 0 && src[end - 1] !== '=') break;
+    }
+    if (/text-white|'white'|'#fff(?:fff)?'/i.test(src.slice(start, end))) found.push(`${src.slice(0, match.index).split('\n').length}: ${match[0]}`);
+  }
+  return found;
+}
+
+test('V21 follow-up: no white text sits on --accent (a text colour), --danger or --status-red (text reds) or --outline-variant (a border)', () => {
+  const root = fileURLToPath(new URL('..', import.meta.url));
+  const offenders: string[] = [];
+  const walk = (dir: string) => {
+    for (const entry of readdirSync(dir, { withFileTypes: true })) {
+      const file = path.join(dir, entry.name);
+      if (entry.isDirectory()) walk(file);
+      else if (entry.name.endsWith('.tsx') && !entry.name.includes('.test.')) {
+        for (const hit of whiteOnTextTokens(readFileSync(file, 'utf8'))) offenders.push(`${path.relative(root, file)}:${hit}`);
+      }
+    }
+  };
+  walk(root);
+  assert.deepEqual(offenders, []);
+  // The badges the verification pass named.
+  const sidebar = read('../components/sidebar.tsx');
+  assert.equal((sidebar.match(/font-medium text-white px-1 flex-shrink-0"\s*style=\{\{ background: 'var\(--primary-container\)' \}\}/g) ?? []).length, 2, 'the unread badges');
+  assert.match(sidebar, /background: 'var\(--danger-fill\)'/, 'the Inbox badge');
+  assert.match(read('../components/app-header.tsx'), /background: 'var\(--danger-fill\)'/, 'the bell badge');
 });
 
 test('V21: the components use the pairs measured here', () => {

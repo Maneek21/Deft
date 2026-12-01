@@ -1293,7 +1293,7 @@ export function RichComposer({
             />
             <div className="flex justify-end gap-2 mt-3">
               <button className="px-3 py-1.5 rounded-lg text-[12px]" style={{ color: 'var(--muted)' }} onClick={() => setLinkDialogOpen(false)}>Cancel</button>
-              <button className="px-3 py-1.5 rounded-lg text-[12px] text-white" style={{ background: 'var(--accent)' }} onClick={applyLink}>Apply</button>
+              <button className="px-3 py-1.5 rounded-lg text-[12px] text-white" style={{ background: 'var(--primary-container)' }} onClick={applyLink}>Apply</button>
             </div>
           </div>
         </div>
