@@ -44,7 +44,6 @@ const { build } = require('esbuild');
 const ORIGIN = 'http://127.0.0.1';
 
 const NEXT_STUBS: Record<string, string> = {
-  'next/navigation': 'export const usePathname = () => window.location.pathname; export const useParams = () => ({ documentId: "doc1" }); export const useRouter = () => ({ push() {}, replace() {}, refresh() {}, back() {}, prefetch() {} }); export const useSearchParams = () => new URLSearchParams(window.location.search);',
   'next/link': "import { createElement } from 'react'; export default function Link({ href, children, prefetch, ...rest }) { return createElement('a', { href, ...rest }, children); }",
   // next/dynamic is React.lazy with Suspense (Next's own description); the stub is that.
   'next/dynamic': "import { createElement, lazy, Suspense } from 'react'; export default function dynamic(load, options = {}) { const Lazy = lazy(() => load().then((m) => ({ default: m && m.default ? m.default : m }))); return function Dynamic(props) { return createElement(Suspense, { fallback: options.loading ? createElement(options.loading) : null }, createElement(Lazy, props)); }; }",
@@ -65,6 +64,7 @@ async function bundle(): Promise<{ js: string; css: string }> {
 import { createRoot } from 'react-dom/client';
 import DocumentRoute from ${JSON.stringify(page)};
 import { AuthProvider } from ${JSON.stringify(auth)};
+window.__deftTestParams = { documentId: 'doc1' };
 createRoot(document.getElementById('root')).render(createElement(AuthProvider, null, createElement(DocumentRoute)));`,
       resolveDir: web,
       loader: 'tsx',
@@ -84,6 +84,8 @@ createRoot(document.getElementById('root')).render(createElement(AuthProvider, n
     plugins: [{
       name: 'next-stubs',
       setup(b: any) {
+        // The page harness (DOCS-UI U13): the navigable next/navigation stub, route params through window.__deftTestParams.
+        b.onResolve({ filter: /^next\/navigation$/ }, () => ({ path: path.join(web, 'test/mounted/next-navigation.tsx') }));
         b.onResolve({ filter: /^next\/(navigation|link|dynamic)$/ }, (args: any) => ({ path: args.path, namespace: 'next-stub' }));
         b.onLoad({ filter: /.*/, namespace: 'next-stub' }, (args: any) => ({ contents: NEXT_STUBS[args.path], loader: 'js', resolveDir: web }));
       },
@@ -91,7 +93,8 @@ createRoot(document.getElementById('root')).render(createElement(AuthProvider, n
   });
   // The app styles (U1): globals.css (tokens, .deft-btn, .deft-control, .sr-only) and the
   // Tailwind utilities for the document page's own files, the controls and the overlay primitives.
-  const css = await appStyles(['src/components/documents', 'src/app/(app)/d', 'src/lib/editor']);
+  // U13: the presence avatars (person-avatar.tsx) and the page's states (empty-state.tsx) too.
+  const css = await appStyles(['src/components/documents', 'src/app/(app)/d', 'src/lib/editor', 'src/components/person-avatar.tsx', 'src/components/empty-state.tsx']);
   bundled = { js: result.outputFiles[0].text as string, css };
   return bundled;
 }
@@ -245,8 +248,16 @@ type Options = {
   upload?: (url: URL) => Reply;
   /** GET /api/files/:id. */
   file?: (id: string) => Reply;
-  /** Text to wait for before the test starts. */
-  ready?: string;
+  /** Text to wait for before the test starts; null waits for nothing. */
+  ready?: string | null;
+  /** GET /api/documents/doc1 (without ?content=1): another answer than the document (DOCS-UI U13). */
+  documentReply?: () => Reply;
+  /** GET /api/documents/doc1 (without ?content=1) answers only once this settles (DOCS-UI U13). */
+  documentGate?: Promise<void>;
+  /** GET /api/documents/doc1/versions's versions (VERSIONS when not given). */
+  versions?: unknown[];
+  /** GET /api/documents/doc1/versions/:id's content_json (CONTENT when not given). */
+  versionContent?: unknown;
   /** GET /api/documents/doc1/shares. */
   shares?: unknown[];
   /** GET /api/drives's drives. */
@@ -324,7 +335,9 @@ async function open(browser: any, width: number, options: Options = {}) {
       return send(200, { user: { id: 'viewer', name: 'Viewer', email: 'viewer@example.test', timezone: 'UTC', role: 'member' }, org: { id: 'org', name: 'Acme', slug: 'acme' } });
     }
     if (url.pathname === '/api/documents/doc1' && method === 'GET') {
-      if (url.searchParams.get('content') === '1' && options.content) return reply(options.content());
+      if (url.searchParams.get('content') === '1') return options.content ? reply(options.content()) : send(200, { document });
+      if (options.documentGate) await options.documentGate;
+      if (options.documentReply) return reply(options.documentReply());
       return send(200, { document });
     }
     if (url.pathname === '/api/members' && method === 'GET') return send(200, options.members ?? MEMBERS);
@@ -344,7 +357,13 @@ async function open(browser: any, width: number, options: Options = {}) {
     }
     if (url.pathname === '/api/drives' && method === 'GET') return send(200, { notes_move_pending: false, drives: options.drives ?? [driveRow({})] });
     if (/^\/api\/drives\/[^/]+\/members$/.test(url.pathname) && method === 'GET') return send(200, { members: options.driveMembers ?? DRIVE_MEMBERS, admin_changes: [], admin_path: false });
-    if (url.pathname === '/api/documents/doc1/versions' && method === 'GET') return send(200, { versions: VERSIONS, next_before: null });
+    const versions = (options.versions ?? VERSIONS) as Array<{ id: string }>;
+    if (url.pathname === '/api/documents/doc1/versions' && method === 'GET') return send(200, { versions, next_before: null });
+    const versionRead = /^\/api\/documents\/doc1\/versions\/([^/]+)$/.exec(url.pathname);
+    if (versionRead && method === 'GET') {
+      const version = versions.find((v) => v.id === decodeURIComponent(versionRead[1]!));
+      return version ? send(200, { version: { ...version, content_json: options.versionContent ?? CONTENT } }) : send(404, { error: 'Version not found', code: 'NOT_FOUND' });
+    }
     const restore = /^\/api\/documents\/doc1\/versions\/([^/]+)\/restore$/.exec(url.pathname);
     if (restore && method === 'POST') {
       restores.push(restore[1]!);
@@ -362,7 +381,7 @@ async function open(browser: any, width: number, options: Options = {}) {
     localStorage.setItem('deft-refresh-token', access);
   }, token({ id: 'viewer', org_id: 'org', sid: 'session', jti: 'v1' }));
   await tab.addScriptTag({ content: js });
-  await tab.getByText(options.ready ?? 'Ship the checkout redesign.').waitFor();
+  if (options.ready !== null) await tab.getByText(options.ready ?? 'Ship the checkout redesign.').waitFor();
   return { tab, errors, restores, sockets, requests };
 }
 
@@ -413,7 +432,8 @@ test('mounted: History lists the versions (side panel on a desktop, bottom sheet
       assert.equal(await panel.getByText(/by Ana Rao/).count(), 2, `${width}: each version names who made it`);
       assert.equal(await inside(tab, panel), true, `${width}: the panel is on screen`);
       await panel.getByRole('button', { name: 'Restore Automatic save' }).click();
-      await panel.getByRole('button', { name: 'Yes, restore' }).click();
+      // DOCS-UI U13: the confirm is a Callout with "Restore" and "Cancel".
+      await panel.getByRole('button', { name: 'Restore', exact: true }).click();
       await panel.getByText('Busy, try again').waitFor();
       assert.deepEqual(restores, ['v-auto'], `${width}: one restore of the version chosen`);
       const overflow = await tab.evaluate(() => document.documentElement.scrollWidth - window.innerWidth);
@@ -482,7 +502,7 @@ test('mounted: a 403 or 404 on the read-only copy ends the page: nothing cached 
       // SWR 2.5 re-reads on focus only 5 s after a key mounts (focusThrottleInterval).
       await tab.waitForTimeout(5500);
       await tab.evaluate(() => window.dispatchEvent(new Event('focus')));
-      await tab.getByText('You no longer have access to this document.').waitFor();
+      await tab.getByText('You don\'t have access to this document').waitFor();
       assert.equal(await tab.getByText('Ship the checkout redesign.').count(), 0, `${status}: the cached copy is gone`);
       assert.equal(await tab.locator('.ProseMirror').count(), 0, `${status}: no document body`);
       assert.equal(await tab.getByRole('button', { name: 'History' }).count(), 0, `${status}: no header actions`);
@@ -969,6 +989,204 @@ test('mounted: at 390×844 with touch the Share dialog has no sideways scroll an
       assert.ok(box, `${name}: on screen`);
       assert.ok(box.width >= 44 - 0.5 && box.height >= 44 - 0.5, `${name}: ${box.width}×${box.height}`);
     }
+    assert.deepEqual(errors, []);
+    await tab.close();
+  } finally {
+    await browser.close();
+  }
+});
+
+// --- DOCS-UI U13 (design 3.2 and 3.6): the History panel, the page's states and the phone header ---
+
+/** The History panel, opened from the header: a side panel at 1280 px. */
+async function openHistory(tab: any) {
+  await tab.getByRole('button', { name: 'History' }).click();
+  return tab.getByRole('complementary', { name: 'Document panel' });
+}
+
+test('U13 (a): the panel\'s tab reads "History"', async () => {
+  const browser = await launch();
+  try {
+    const { tab, errors } = await open(browser, 1280);
+    const panel = await openHistory(tab);
+    const history = panel.getByRole('tab', { name: 'History' });
+    await history.waitFor();
+    assert.equal(await history.getAttribute('aria-selected'), 'true');
+    assert.equal(await panel.getByRole('tab', { name: 'Changes' }).count(), 0, 'no "Changes" panel tab');
+    assert.equal(await panel.getByRole('tabpanel', { name: 'History' }).count(), 1);
+    assert.deepEqual(errors, []);
+    await tab.close();
+  } finally {
+    await browser.close();
+  }
+});
+
+test('U13 (b): View opens "Changes" (selected): "No changes since this version." when equal; changed blocks otherwise; "Full text" is the preview', async () => {
+  const browser = await launch();
+  try {
+    {
+      const { tab, errors, requests } = await open(browser, 1280);
+      const panel = await openHistory(tab);
+      await panel.getByRole('button', { name: 'View Sent to client, v2' }).click();
+      const changes = panel.getByRole('tab', { name: 'Changes' });
+      await changes.waitFor();
+      assert.equal(await changes.getAttribute('aria-selected'), 'true', 'Changes is the default');
+      assert.equal(await panel.getByRole('tab', { name: 'Full text' }).getAttribute('aria-selected'), 'false');
+      await panel.getByText('No changes since this version.').waitFor();
+      assert.ok(requests.some((r) => r.method === 'GET' && r.path === '/api/documents/doc1/versions/v-named'), 'the version is read');
+      await panel.getByRole('tab', { name: 'Full text' }).click();
+      assert.equal(await panel.getByRole('tab', { name: 'Full text' }).getAttribute('aria-selected'), 'true');
+      await panel.getByText('Ship the checkout redesign.').waitFor();
+      assert.equal(await panel.getByText('No changes since this version.').count(), 0);
+      assert.deepEqual(errors, []);
+      await tab.close();
+    }
+    {
+      // The version said something else in b2 and had a block since removed.
+      const { tab, errors } = await open(browser, 1280, {
+        versionContent: {
+          type: 'doc',
+          content: [
+            { type: 'heading', attrs: { id: 'b1', level: 2 }, content: [{ type: 'text', text: 'Goals' }] },
+            { type: 'paragraph', attrs: { id: 'b0' }, content: [{ type: 'text', text: 'A paragraph since removed.' }] },
+            { type: 'paragraph', attrs: { id: 'b2' }, content: [{ type: 'text', text: 'Ship the old checkout.' }] },
+          ],
+        },
+      });
+      const panel = await openHistory(tab);
+      await panel.getByRole('button', { name: 'View Sent to client, v2' }).click();
+      await panel.getByText('A paragraph since removed.').waitFor();
+      await panel.getByText('Ship the old checkout.').waitFor();
+      await panel.getByText('Removed', { exact: true }).waitFor();
+      assert.equal(await panel.getByText('No changes since this version.').count(), 0);
+      assert.deepEqual(errors, []);
+      await tab.close();
+    }
+  } finally {
+    await browser.close();
+  }
+});
+
+test('U13 (c): a long agent version name is clamped to two lines with the whole name as its title; an undo reads "Undid an agent edit: …"', async () => {
+  const browser = await launch();
+  try {
+    const long = 'Agent edit: Rewrite the retry section so a failed card payment keeps the sheet open, logs every attempt, stops after three tries and tells the buyer what to do next';
+    const at = new Date(Date.now() - 10 * 60_000).toISOString();
+    const { tab, errors } = await open(browser, 1280, {
+      members: [...MEMBERS, { id: 'u-bot', name: 'Defty', kind: 'agent', avatar_url: null }],
+      versions: [
+        { id: 'v-undo', kind: 'restore', name: 'Undo of Agent edit: Tighten the retry section', title: 'Launch spec', created_by: 'u-ana', agent_user_id: null, created_at: at, size_bytes: 700 },
+        { id: 'v-agent', kind: 'agent', name: long, title: 'Launch spec', created_by: 'u-ana', agent_user_id: 'u-bot', created_at: at, size_bytes: 900 },
+      ],
+    });
+    const panel = await openHistory(tab);
+    const label = panel.locator(`[title="${long}"]`);
+    await label.waitFor();
+    const look = await label.evaluate((el: HTMLElement) => {
+      const style = getComputedStyle(el);
+      // A line-height of "normal" has no number: bound it at 1.5 × the font size (two such lines are still under three real ones).
+      const lineHeight = Number.isFinite(parseFloat(style.lineHeight)) ? parseFloat(style.lineHeight) : parseFloat(style.fontSize) * 1.5;
+      return { clamp: style.webkitLineClamp, lineHeight, height: el.clientHeight, full: el.scrollHeight, text: el.textContent };
+    });
+    assert.equal(look.text, long, 'the whole name is in the row');
+    assert.equal(look.clamp, '2', 'a two-line clamp');
+    assert.ok(look.height <= look.lineHeight * 2 + 1, `two lines at most (${look.height}px, line ${look.lineHeight}px)`);
+    assert.ok(look.full > look.height, 'the rest is clamped');
+    await panel.getByText(/· Defty for Ana Rao$/).waitFor();
+    await panel.getByText('Undid an agent edit: Tighten the retry section').waitFor();
+    assert.equal(await panel.getByText(/Undo of Agent edit/).count(), 0, 'not the stored name');
+    assert.deepEqual(errors, []);
+    await tab.close();
+  } finally {
+    await browser.close();
+  }
+});
+
+test('U13 (d): no access shows "You don\'t have access to this document" with "Go to Drives", naming no one', async () => {
+  const browser = await launch();
+  try {
+    for (const status of [403, 404]) {
+      const { tab, errors } = await open(browser, 1280, {
+        documentReply: () => ({ status, body: { error: 'Document not found', code: 'NOT_FOUND' } }),
+        ready: 'You don\'t have access to this document',
+      });
+      await tab.getByText('It may have been moved, deleted or unshared. Ask the person who shared it with you.').waitFor();
+      assert.equal(await tab.getByRole('link', { name: 'Go to Drives' }).getAttribute('href'), '/drive');
+      const text = await tab.evaluate(() => document.body.innerText);
+      assert.doesNotMatch(text, /Ana Rao|Viewer|Engineering|Launch spec/, `${status}: no person, drive or title is named`);
+      assert.equal(await tab.getByRole('button', { name: 'History' }).count(), 0, `${status}: no header`);
+      assert.deepEqual(errors, []);
+      await tab.close();
+    }
+    // Another failure: "Couldn't load this document", and "Try again" reads it again.
+    let failing = true;
+    const { tab, errors } = await open(browser, 1280, {
+      documentReply: () => (failing ? { status: 500, body: { error: 'Internal error', code: 'INTERNAL' } } : { status: 200, body: { document: DOCUMENT } }),
+      ready: 'Couldn\'t load this document',
+    });
+    await tab.getByText('Check your connection and try again.').waitFor();
+    failing = false;
+    await tab.getByRole('button', { name: 'Try again' }).click();
+    await tab.getByText('Ship the checkout redesign.').waitFor();
+    assert.deepEqual(errors, []);
+    await tab.close();
+  } finally {
+    await browser.close();
+  }
+});
+
+test('U13 (e): the loading skeleton shows before the document answers', async () => {
+  const browser = await launch();
+  try {
+    let answer!: () => void;
+    const gate = new Promise<void>((resolve) => { answer = resolve; });
+    const { tab, errors } = await open(browser, 1280, { documentGate: gate, ready: null });
+    const title = tab.locator('.skeleton.h-8');
+    await title.waitFor();
+    assert.ok((await title.boundingBox())!.height >= 31, 'the title bar is 32 px');
+    assert.ok(await tab.locator('.skeleton').count() >= 4, 'the title and three lines');
+    assert.equal(await tab.getByText('Loading…').count(), 0, 'not "Loading…"');
+    answer();
+    await tab.getByText('Ship the checkout redesign.').waitFor();
+    assert.equal(await tab.locator('.skeleton.h-8').count(), 0);
+    assert.deepEqual(errors, []);
+    await tab.close();
+  } finally {
+    await browser.close();
+  }
+});
+
+test('U13 (f): at 390×844 with touch, presence shows 2 avatars and "+n", and History, Share and ⋯ are each at least 44×44', async () => {
+  const browser = await launch();
+  try {
+    const { doc } = serverDoc('A spec three people have open');
+    const people = ['u-ana', 'u-sam', 'u-mia'].map((id, index) => ({ clientId: 601 + index, clock: 1, state: { user: { id, color: ['#2563eb', '#db2777', '#059669'][index] } } }));
+    const { tab, errors } = await open(browser, 390, {
+      height: 844, touch: true,
+      document: { live: true, content_json: undefined },
+      members: [...MEMBERS, { id: 'u-sam', name: 'Sam Lee', kind: 'human' }, { id: 'u-mia', name: 'Mia Moss', kind: 'human' }],
+      collab: { mode: 'sync', doc, awareness: () => people },
+      ready: 'A spec three people have open',
+    });
+    const group = tab.locator('[aria-label="People here now"]');
+    await group.locator('[aria-label="Mia Moss"]').waitFor({ state: 'attached' });
+    const shown = await group.locator('[role="img"]').evaluateAll((els: HTMLElement[]) => els
+      .filter((el) => el.getBoundingClientRect().width > 0)
+      .map((el) => ({ name: el.getAttribute('aria-label'), size: el.getBoundingClientRect().width, text: el.textContent })));
+    assert.equal(shown.length, 2, 'two avatars at phone width');
+    for (const avatar of shown) assert.equal(Math.round(avatar.size), 28, `${avatar.name}: 28 px`);
+    assert.ok(shown.some((avatar) => avatar.text === 'AR'), 'two-letter initials');
+    const more = await group.evaluate((el: HTMLElement) => [...el.querySelectorAll('span')]
+      .filter((node) => node.getBoundingClientRect().width > 0 && /^\+\d+$/.test(node.textContent ?? '')).map((node) => node.textContent));
+    assert.deepEqual(more, ['+1']);
+    for (const name of ['History', 'Share', 'More actions']) {
+      const box = await tab.getByRole('button', { name, exact: true }).boundingBox();
+      assert.ok(box, `${name}: on screen`);
+      assert.ok(box.width >= 44 - 0.5 && box.height >= 44 - 0.5, `${name}: ${box.width}×${box.height}`);
+      assert.ok(box.x >= 0 && box.x + box.width <= 390.5, `${name}: inside the viewport`);
+    }
+    const overflow = await tab.evaluate(() => document.documentElement.scrollWidth - window.innerWidth);
+    assert.ok(overflow <= 0, `nothing past the viewport (overflow ${overflow}px)`);
     assert.deepEqual(errors, []);
     await tab.close();
   } finally {

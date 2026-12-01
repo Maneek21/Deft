@@ -19,17 +19,22 @@
 //   again from the server, with "This document is too large. Split it into
 //   sub-pages.";
 // - no access (4403/4404 on the live connection, or 403/404 from either the
-//   document's read or the read-only copy's): "You no longer have access to
-//   this document.", the live connection closes, the cached copies are
-//   dropped and nothing of the document stays on screen (rule C4).
+//   document's read or the read-only copy's): "You don't have access to this
+//   document" (DOCS-UI U13: an EmptyState with "Go to Drives", naming no
+//   one), the live connection closes, the cached copies are dropped and
+//   nothing of the document stays on screen (rule C4).
+// - loading: a skeleton title and three lines; another failure to read it:
+//   "Couldn't load this document" with "Try again" (DOCS-UI U13).
 // The title can be edited only by an editor while the page isn't read-only.
 //
 // Header: breadcrumb, presence, History and Share (edit and up), ⋯ (copy
 // link; move and delete for editors). Presence and carets name people by user
 // id through the members list (the people rule), else "A collaborator"
-// (lib/collab-people.ts). The right panel's Changes tab is the version list
+// (lib/collab-people.ts). The right panel's History tab is the version list
 // (edit and up); on a phone the panel is a bottom sheet. The editors load
-// through next/dynamic (document-lazy.tsx).
+// through next/dynamic (document-lazy.tsx). The "Edited" line under the
+// title is live: the live editor reports an agent's edit (onAgentEdit) and
+// the page reads the document again (O5, DOCS-UI U13).
 //
 // Agents' suggested edits (M9; M6's routes): above the title, the person who
 // asked sees "{agent} has {N} suggested changes for you" with "Review
@@ -45,6 +50,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type KeyboardEvent } from 'react';
 import { useRouter } from 'next/navigation';
 import useSWR, { useSWRConfig } from 'swr';
+import { FileText, Lock } from 'lucide-react';
 import type { JSONContent } from '@tiptap/core';
 import { api } from '@/lib/api';
 import { useAuth } from '@/lib/auth-context';
@@ -56,6 +62,7 @@ import { announceDocumentUpdated } from '@/lib/document-events';
 import type { DocumentUser } from '@/lib/editor/document-extensions';
 import { AppDialog } from '@/components/overlay-primitives';
 import { Callout } from '@/components/controls/callout';
+import { EmptyState } from '@/components/empty-state';
 import { canEditRole, DocumentHeader, EditedLine, type BreadcrumbItem, type DocRole, type PresenceUser } from './document-header';
 import { LazyDocumentEditor, LazyDocumentReadOnly } from './document-lazy';
 import { DocumentRightPanel, useIsPhone, type PanelTab } from './document-right-panel';
@@ -215,6 +222,20 @@ function Banner({ text, tone, onClose }: { text: string; tone: 'info' | 'warn'; 
   );
 }
 
+/** Loading (DOCS-UI U13, design 3.2): a skeleton title bar (60%, 32 px) and three lines, not "Loading…". */
+function PageSkeleton() {
+  return (
+    <div className="min-w-0 flex-1 overflow-y-auto">
+      <div aria-busy="true" className="mx-auto flex w-full min-w-0 max-w-3xl flex-col gap-3 px-4 pb-16 pt-6 md:px-8">
+        <div aria-hidden className="skeleton h-8 w-3/5" />
+        <div aria-hidden className="skeleton mt-4 h-3.5 w-full" />
+        <div aria-hidden className="skeleton h-3.5 w-11/12" />
+        <div aria-hidden className="skeleton h-3.5 w-4/5" />
+      </div>
+    </div>
+  );
+}
+
 /** How long an activated change's marker pulses (design 3.8). */
 const PULSE_MS = 1200;
 
@@ -366,22 +387,33 @@ export function DocumentPage({ documentId, reviewId = null }: {
   const me = useMemo<DocumentUser | null>(() => (user ? { id: user.id, color: caretColor(user.id) } : null), [user]);
   const say = useCallback((text: string) => setMessage({ tone: 'warn', text }), []);
 
-  if (!scope) return <div className="flex-1 p-4 text-[0.875rem]" style={{ color: 'var(--outline)' }}>Loading…</div>;
+  if (!scope) return <PageSkeleton />;
   if (lostAccess || (content.error !== undefined && isNoAccess(content.error)) || status === 'no_access') {
+    // Names no one: the viewer can't see who owns or shared it (C4).
     return (
-      <div className="flex-1 overflow-y-auto p-6">
-        <p role="alert" className="text-[0.875rem]" style={{ color: 'var(--on-surface-variant)' }}>You no longer have access to this document.</p>
+      <div role="alert" className="flex-1 overflow-y-auto p-6">
+        <EmptyState
+          icon={<Lock size={18} strokeWidth={1.75} style={{ color: 'var(--on-surface-variant)' }} />}
+          title="You don't have access to this document"
+          description="It may have been moved, deleted or unshared. Ask the person who shared it with you."
+          action={{ label: 'Go to Drives', href: '/drive' }}
+        />
       </div>
     );
   }
   if (doc.error && !document) {
     return (
-      <div className="flex-1 overflow-y-auto p-6">
-        <p role="alert" className="text-[0.875rem]" style={{ color: 'var(--on-surface-variant)' }}>Could not load this document. Check your connection and try again.</p>
+      <div role="alert" className="flex-1 overflow-y-auto p-6">
+        <EmptyState
+          icon={<FileText size={18} strokeWidth={1.75} style={{ color: 'var(--on-surface-variant)' }} />}
+          title="Couldn't load this document"
+          description="Check your connection and try again."
+          action={{ label: 'Try again', onClick: () => { void doc.mutate(); } }}
+        />
       </div>
     );
   }
-  if (!document) return <div className="flex-1 p-4 text-[0.875rem]" style={{ color: 'var(--outline)' }}>Loading…</div>;
+  if (!document) return <PageSkeleton />;
 
   const canEdit = canEditRole(document.role);
   const editable = canEdit && !!collab && !collab.readOnlyScope && (status === 'live' || status === 'offline');
@@ -433,9 +465,11 @@ export function DocumentPage({ documentId, reviewId = null }: {
   if (fallback) {
     body = readOnlyJson ? <LazyDocumentReadOnly content={readOnlyJson} /> : <p className="text-[13px]" style={{ color: 'var(--outline)' }}>Loading…</p>;
   } else if (collab && everLive && me) {
+    // O5 (DOCS-UI U13): an agent's edit changed the highlight list, so the page reads the document again and the
+    // "Edited" line names the agent without a reload.
     body = (
       <LazyDocumentEditor documentId={documentId} provider={collab.session.provider} ydoc={collab.session.ydoc} user={me}
-        names={names} editable={editable} onNotice={say} suggestionPreview={preview} />
+        names={names} editable={editable} onNotice={say} suggestionPreview={preview} onAgentEdit={() => { void revalidate(); }} />
     );
   } else {
     body = <p className="text-[13px]" style={{ color: 'var(--outline)' }}>Loading…</p>;
@@ -529,9 +563,9 @@ export function DocumentPage({ documentId, reviewId = null }: {
           danger
           footer={(
             <div className="flex justify-end gap-2">
-              <button type="button" onClick={() => setDialog(null)} disabled={deleting} className="min-h-[36px] rounded-md px-3 text-[13px]" style={{ color: 'var(--on-surface-variant)' }}>Cancel</button>
+              <button type="button" onClick={() => setDialog(null)} disabled={deleting} className="deft-btn deft-btn-ghost">Cancel</button>
               <button type="button" onClick={() => { void remove(); }} disabled={deleting}
-                className="min-h-[36px] rounded-md px-4 text-[13px] font-semibold text-white disabled:opacity-50" style={{ background: 'var(--danger, #b3261e)' }}>
+                className="deft-btn font-semibold text-white" style={{ background: 'var(--danger)' }}>
                 {deleting ? 'Deleting…' : 'Delete'}
               </button>
             </div>

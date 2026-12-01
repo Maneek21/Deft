@@ -4,13 +4,15 @@
 // POST /api/documents/:id/move { drive_id, folder_id }. The move needs edit on
 // the document and on both drives, so only drives the viewer can edit are
 // offered; its sub-pages go with it. Moving into a private drive can take
-// access away from people who had it through the old drive.
+// access away from people who had it through the old drive. The Drive and
+// Folder pickers are the shared MenuSelect (DOCS-UI U13).
 
 import { useMemo, useState } from 'react';
 import useSWR from 'swr';
 import { api } from '@/lib/api';
 import { driveLabel, type DriveListItem, type FolderDto } from '@/lib/drive-tree';
 import { AppDialog } from '@/components/overlay-primitives';
+import { MenuSelect } from '@/components/controls/menu-select';
 import { driveTreeListKey, drivesListKey, fetchScopedJson, sendWrite, type SessionScope } from './document-keys';
 
 /** The drives a document can move into: ones the viewer can edit that aren't frozen. */
@@ -68,7 +70,9 @@ export function DocumentMoveDialog({ documentId, scope, currentDriveId, onMoved,
     onClose();
   };
 
-  const field = { background: 'var(--surface)', border: '1px solid var(--outline-variant)', color: 'var(--on-surface)' } as const;
+  const driveOptions = targets.map((drive) => ({ value: drive.id, label: driveLabel(drive) }));
+  const folderOptions = [{ value: '', label: 'Top of the drive' }, ...folders.map((folder) => ({ value: folder.id, label: folder.path }))];
+  const label = 'flex min-w-0 flex-col gap-1 text-[12px] [&>button]:w-full [&>button]:min-w-0';
   return (
     <AppDialog
       onClose={onClose}
@@ -76,9 +80,8 @@ export function DocumentMoveDialog({ documentId, scope, currentDriveId, onMoved,
       description="Its sub-pages move with it. People who could open it only through the old drive may lose access."
       footer={(
         <div className="flex justify-end gap-2">
-          <button type="button" onClick={onClose} disabled={busy} className="min-h-[36px] rounded-md px-3 text-[13px]" style={{ color: 'var(--on-surface-variant)' }}>Cancel</button>
-          <button type="button" onClick={() => { void move(); }} disabled={busy || !chosen}
-            className="min-h-[36px] rounded-md px-4 text-[13px] font-semibold text-white disabled:opacity-50" style={{ background: 'var(--primary-container)' }}>
+          <button type="button" onClick={onClose} disabled={busy} className="deft-btn deft-btn-ghost">Cancel</button>
+          <button type="button" onClick={() => { void move(); }} disabled={busy || !chosen} className="deft-btn deft-btn-primary">
             {busy ? 'Moving…' : 'Move'}
           </button>
         </div>
@@ -93,23 +96,23 @@ export function DocumentMoveDialog({ documentId, scope, currentDriveId, onMoved,
           <p className="text-[13px]" style={{ color: 'var(--on-surface-variant)' }}>There is no drive you can move this document into.</p>
         ) : (
           <>
-            <label className="flex min-w-0 flex-col gap-1 text-[12px]" style={{ color: 'var(--on-surface-variant)' }}>
-              Drive
-              <select value={chosen ? chosen.id : ''} onChange={(event) => { setDriveId(event.target.value); setFolderId(''); }} disabled={busy}
-                className="min-h-[36px] w-full min-w-0 rounded-md px-2 text-[13px]" style={field}>
-                {!chosen && <option value="" disabled>Choose a drive</option>}
-                {targets.map((drive) => <option key={drive.id} value={drive.id}>{driveLabel(drive)}</option>)}
-              </select>
-            </label>
+            {/* The shared MenuSelect (DOCS-UI U13), not a native select; each is named for its field. */}
+            <div className={label} style={{ color: 'var(--on-surface-variant)' }}>
+              <span aria-hidden>Drive</span>
+              <MenuSelect
+                value={chosen ? chosen.id : ''}
+                options={driveOptions}
+                onChange={(next) => { setDriveId(next); setFolderId(''); }}
+                ariaLabel="Drive"
+                disabled={busy}
+                renderValue={(option) => option?.label ?? 'Choose a drive'}
+              />
+            </div>
             {chosen && (
-              <label className="flex min-w-0 flex-col gap-1 text-[12px]" style={{ color: 'var(--on-surface-variant)' }}>
-                Folder
-                <select value={folderId} onChange={(event) => setFolderId(event.target.value)} disabled={busy || !tree.data}
-                  className="min-h-[36px] w-full min-w-0 rounded-md px-2 text-[13px]" style={field}>
-                  <option value="">Top of the drive</option>
-                  {folders.map((folder) => <option key={folder.id} value={folder.id}>{folder.path}</option>)}
-                </select>
-              </label>
+              <div className={label} style={{ color: 'var(--on-surface-variant)' }}>
+                <span aria-hidden>Folder</span>
+                <MenuSelect value={folderId} options={folderOptions} onChange={setFolderId} ariaLabel="Folder" disabled={busy || !tree.data} />
+              </div>
             )}
           </>
         )}

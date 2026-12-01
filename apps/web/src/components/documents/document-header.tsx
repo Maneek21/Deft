@@ -8,11 +8,16 @@
 // viewer can't see arrive from the API as one "Shared with you", which is
 // never a link (rule C4). Under the title: "Edited {time} by {name}"
 // (EditedLine), naming the editor only when the viewer may see them.
+// Presence (DOCS-UI U13, design 3.2): 28 px PersonAvatars with up to two
+// letters, a 2 px ring in the person's caret colour behind a 2 px --surface
+// gap, each named by aria-label and title; at most 4 (2 below 640 px), then
+// "+n". History, Share and ⋯ use the shared button classes (44 px on touch).
 
 import { Fragment, useRef, useState } from 'react';
 import Link from 'next/link';
 import { History, LayoutTemplate, Link2, MoreHorizontal, MoveRight, Share2, Trash2 } from 'lucide-react';
 import { AppMenu, type AppMenuItem } from '@/components/overlay-primitives';
+import { PersonAvatar } from '@/components/person-avatar';
 import { formatDateTime, formatRelative } from '@/lib/time';
 import type { CollabStatus } from '@/lib/collab-provider';
 
@@ -26,6 +31,8 @@ export type PresenceUser = { key: string; name: string; color: string };
 export const canEditRole = (role: DocRole | null | undefined) => role === 'edit' || role === 'full';
 
 const MAX_AVATARS = 4;
+/** Below 640 px (Tailwind's `sm`). */
+const MAX_AVATARS_PHONE = 2;
 
 function initials(name: string): string {
   const parts = name.trim().split(/\s+/).filter(Boolean);
@@ -75,25 +82,28 @@ function Presence({ people }: { people: PresenceUser[] }) {
   if (people.length === 0) return null;
   const shown = people.slice(0, MAX_AVATARS);
   const more = people.length - shown.length;
+  const morePhone = people.length - Math.min(people.length, MAX_AVATARS_PHONE);
+  const chip = 'h-7 min-w-7 items-center justify-center rounded-full px-1 text-[10.5px] font-semibold';
+  const chipStyle = { background: 'var(--surface-container)', color: 'var(--on-surface-variant)', boxShadow: '0 0 0 2px var(--surface)' };
   return (
-    <div role="group" aria-label="People here now" className="flex flex-shrink-0 items-center -space-x-1.5">
-      {shown.map((person) => (
-        <span
-          key={person.key}
-          title={person.name}
-          aria-label={person.name}
-          className="flex h-7 w-7 items-center justify-center rounded-full text-[11px] font-semibold text-white"
-          style={{ background: person.color, boxShadow: '0 0 0 2px var(--surface, #fff)' }}
-        >
-          {initials(person.name)}
+    <div role="group" aria-label="People here now" className="flex flex-shrink-0 items-center -space-x-1.5 px-1">
+      {shown.map((person, index) => (
+        // Past the second, an avatar shows only from 640 px; below that it counts in the phone's "+n".
+        <span key={person.key} className={index < MAX_AVATARS_PHONE ? 'inline-flex' : 'hidden sm:inline-flex'}>
+          <PersonAvatar
+            name={person.name}
+            initials={initials(person.name)}
+            size={28}
+            fontSize={10.5}
+            title={person.name}
+            ariaLabel={person.name}
+            className="font-semibold"
+            style={{ boxShadow: `0 0 0 2px var(--surface), 0 0 0 4px ${person.color}` }}
+          />
         </span>
       ))}
-      {more > 0 && (
-        <span className="flex h-7 min-w-7 items-center justify-center rounded-full px-1 text-[11px] font-semibold"
-          style={{ background: 'var(--surface-container)', color: 'var(--on-surface-variant)', boxShadow: '0 0 0 2px var(--surface, #fff)' }}>
-          +{more}
-        </span>
-      )}
+      {morePhone > 0 && <span className={`inline-flex sm:hidden ${chip}`} style={chipStyle}>{`+${morePhone}`}</span>}
+      {more > 0 && <span className={`hidden sm:inline-flex ${chip}`} style={chipStyle}>{`+${more}`}</span>}
     </div>
   );
 }
@@ -138,7 +148,8 @@ export function DocumentHeader({
   const canEdit = canEditRole(role);
   const word = statusWord(status);
   const items = documentMenuItems({ canEdit, isTemplate, onCopyLink, onMove, onToggleTemplate, onDelete });
-  const button = 'flex min-h-[36px] flex-shrink-0 items-center gap-1.5 rounded-lg px-2.5 text-[13px] md:min-h-[32px]';
+  // The shared buttons (U1): 30 px on a desktop, at least 44×44 on touch and below 720 px.
+  const button = 'deft-btn deft-btn-sm flex-shrink-0 px-2.5';
   return (
     <header className="flex min-w-0 flex-shrink-0 items-center gap-2 px-4 py-2" style={{ borderBottom: '1px solid var(--outline-variant)' }}>
       <Crumbs items={breadcrumb} title={title} />
@@ -149,13 +160,13 @@ export function DocumentHeader({
       )}
       <Presence people={presence} />
       {canEdit && (
-        <button type="button" onClick={onHistory} aria-label="History" className={button} style={{ border: '1px solid var(--outline-variant)', color: 'var(--on-surface)' }}>
+        <button type="button" onClick={onHistory} aria-label="History" className={`${button} deft-btn-secondary`}>
           <History size={14} strokeWidth={1.75} />
           <span className="hidden sm:inline">History</span>
         </button>
       )}
       {canEdit && (
-        <button type="button" onClick={onShare} aria-label="Share" className={`${button} font-semibold text-white`} style={{ background: 'var(--primary-container)' }}>
+        <button type="button" onClick={onShare} aria-label="Share" className={`${button} deft-btn-primary`}>
           <Share2 size={14} strokeWidth={1.75} className="sm:hidden" />
           <span className="hidden sm:inline">Share</span>
         </button>
@@ -167,7 +178,7 @@ export function DocumentHeader({
         aria-label="More actions"
         aria-haspopup="menu"
         aria-expanded={menuOpen}
-        className="flex h-9 w-9 flex-shrink-0 items-center justify-center rounded-lg md:h-8 md:w-8"
+        className="deft-control deft-control-sm flex flex-shrink-0 items-center justify-center rounded-lg"
         style={{ color: 'var(--on-surface-variant)' }}
       >
         <MoreHorizontal size={16} />

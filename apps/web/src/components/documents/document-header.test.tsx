@@ -101,3 +101,21 @@ test('"Edited {time} by {name}" names the editor only when the viewer may see th
   assert.doesNotMatch(hidden, / by /);
   assert.equal(renderToStaticMarkup(createElement(EditedLine, { at: null, by: 'Ana' })), '');
 });
+
+test('presence (DOCS-UI U13): two-letter initials, each avatar named, the ring in the caret colour, at most 4 and then "+n"', () => {
+  const people = [
+    { key: '1', name: 'Mira Mehta', color: '#2563eb' }, { key: '2', name: 'Ana', color: '#db2777' },
+    { key: '3', name: 'Sam Lee', color: '#059669' }, { key: '4', name: 'Omar Haddad', color: '#d97706' },
+    { key: '5', name: 'Priya Kaur', color: '#7c3aed' }, { key: '6', name: 'Lee Wong', color: '#0891b2' },
+  ];
+  const markup = render('edit', { presence: people });
+  assert.match(markup, />MM</, 'two-letter initials, unclipped');
+  assert.match(markup, />A</, 'a one-word name: one letter');
+  for (const person of people.slice(0, 4)) {
+    assert.match(markup, new RegExp(`aria-label="${person.name}"`), `${person.name}: aria-label`);
+    assert.match(markup, new RegExp(`title="${person.name}"`), `${person.name}: title`);
+    assert.match(markup, new RegExp(`box-shadow:0 0 0 2px var\\(--surface\\), 0 0 0 4px ${person.color}`), `${person.name}: the ring colour`);
+  }
+  for (const person of people.slice(4)) assert.doesNotMatch(markup, new RegExp(`aria-label="${person.name}"`), `${person.name} is in "+n"`);
+  assert.match(markup, />\+2</, '6 people: 4 and "+2"');
+});

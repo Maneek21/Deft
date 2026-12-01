@@ -688,8 +688,9 @@ test('Drive page (U9b g): Move… from the row menu moves the document to anothe
     await tab.getByRole('menuitem', { name: 'Move…' }).click();
     const dialog = tab.getByRole('dialog', { name: 'Move document' });
     await dialog.waitFor();
-    // The move dialog's own Drive picker (DocumentMoveDialog, outside this task) is still a native select.
-    await dialog.locator('select').first().selectOption('d2');
+    // The move dialog's Drive picker is a MenuSelect (DOCS-UI U13): open it and choose Archive.
+    await dialog.getByRole('button', { name: 'Drive', exact: true }).click();
+    await tab.getByRole('menuitemradio', { name: 'Archive' }).click();
     const posted = tab.waitForRequest((r: any) => new URL(r.url()).pathname === '/api/documents/doc2/move' && r.method() === 'POST');
     await dialog.getByRole('button', { name: 'Move', exact: true }).click();
     assert.equal((await posted).postDataJSON().drive_id, 'd2');

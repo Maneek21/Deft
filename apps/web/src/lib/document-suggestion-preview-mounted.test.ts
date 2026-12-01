@@ -746,7 +746,7 @@ test('mounted page (U6): the review beside the document shares its selection wit
     await tab.locator('[class*="deft-sg-"]').first().waitFor({ state: 'detached' });
     assert.equal(await tab.locator('[class*="deft-sg-"]').count(), 0);
     await tab.locator('aside[aria-label="Document panel"]').waitFor();
-    assert.equal(await tab.getByRole('tab', { name: 'Changes' }).getAttribute('aria-selected'), 'true');
+    assert.equal(await tab.getByRole('tab', { name: 'History' }).getAttribute('aria-selected'), 'true');
     await tab.waitForFunction(() => window.location.search === '');
     await same('close', 0, initial);
 
@@ -765,7 +765,7 @@ test('mounted page (U6): the review beside the document shares its selection wit
     await tab.locator('[class*="deft-sg-"]').first().waitFor({ state: 'detached' });
     assert.equal(await tab.locator('[class*="deft-sg-"]').count(), 0, 'Back: nothing drawn');
     await tab.locator('aside[aria-label="Document panel"]').waitFor();
-    assert.equal(await tab.getByRole('tab', { name: 'Changes' }).getAttribute('aria-selected'), 'true', 'Back: the right panel as it was');
+    assert.equal(await tab.getByRole('tab', { name: 'History' }).getAttribute('aria-selected'), 'true', 'Back: the right panel as it was');
     await tab.getByRole('button', { name: 'Review changes' }).waitFor();
     await same('back', 0, initial);
 

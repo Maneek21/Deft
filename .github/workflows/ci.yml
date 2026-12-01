@@ -226,6 +226,8 @@ jobs:
           src/lib/legacy-notes-redirect.test.ts
           src/components/controls/controls.test.tsx
           src/components/documents/document-header.test.tsx
+          src/lib/version-compare.test.ts
+          src/lib/version-labels.test.ts
           src/lib/meeting-notes.test.ts
           src/lib/suggestion-review.test.ts
           src/components/documents/suggestion-banner.test.tsx

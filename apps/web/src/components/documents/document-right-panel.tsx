@@ -1,7 +1,7 @@
 'use client';
 
 // The document page's right panel (spec 5.3, mockup 2; plan Task F12): three
-// tabs, Comments, Changes and Mentions. Changes is the version list and shows
+// tabs, Comments, History and Mentions. History is the version list and shows
 // only to someone who can edit (spec 5.6). Comments and Mentions come with
 // S6. On a desktop the panel is a column beside the document; at phone width
 // (below 768 px) it is a bottom sheet.
@@ -29,7 +29,8 @@ export function useIsPhone(): boolean {
   );
 }
 
-const TAB_LABEL: Record<PanelTab, string> = { comments: 'Comments', changes: 'Changes', mentions: 'Mentions' };
+// The `changes` tab reads "History" (DOCS-UI U13, design 3.6, ruling R2); its value stays `changes` for links and tests.
+const TAB_LABEL: Record<PanelTab, string> = { comments: 'Comments', changes: 'History', mentions: 'Mentions' };
 
 function PanelBody({ tab, onTab, canSeeHistory, documentId, scope, names, onClose }: {
   tab: PanelTab; onTab: (tab: PanelTab) => void; canSeeHistory: boolean; documentId: string; scope: SessionScope;
@@ -48,7 +49,7 @@ function PanelBody({ tab, onTab, canSeeHistory, documentId, scope, names, onClos
               role="tab"
               aria-selected={shown === t}
               onClick={() => onTab(t)}
-              className="min-h-[40px] flex-shrink-0 whitespace-nowrap text-[13px]"
+              className="deft-control deft-control-md flex-shrink-0 whitespace-nowrap text-[13px]"
               style={{
                 color: shown === t ? 'var(--on-surface)' : 'var(--on-surface-variant)',
                 fontWeight: shown === t ? 600 : 400,
@@ -59,7 +60,7 @@ function PanelBody({ tab, onTab, canSeeHistory, documentId, scope, names, onClos
             </button>
           ))}
         </div>
-        <button type="button" onClick={onClose} aria-label="Close panel" className="mb-1 flex h-9 w-9 flex-shrink-0 items-center justify-center rounded-md"
+        <button type="button" onClick={onClose} aria-label="Close panel" className="deft-control deft-control-md mb-1 flex flex-shrink-0 items-center justify-center rounded-md"
           style={{ color: 'var(--on-surface-variant)' }}>
           <X size={15} />
         </button>
