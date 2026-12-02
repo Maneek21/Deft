@@ -1167,12 +1167,15 @@ test('polish2 P6: no Restore on a version the same as now; the panel fills the h
       // The versions all match the document (the harness's default): the open one offers no Restore.
       await panel.getByRole('button', { name: 'View Sent to client, v2' }).click();
       await panel.getByText('No changes since this version.').waitFor();
-      const same = panel.getByRole('button', { name: 'Same as current: Sent to client, v2' });
+      // Polish3 r2: readable status text, not a (faded) disabled button.
+      const same = panel.locator('[data-same-as-current="Sent to client, v2"]');
       await same.waitFor();
-      assert.equal(await same.isDisabled(), true);
+      assert.equal(await same.evaluate((el: HTMLElement): string => el.tagName), 'SPAN');
+      assert.equal((await same.textContent())?.replace(/\s+/g, ' ').trim(), 'Same as current');
+      await panel.getByRole('note', { name: 'Same as current: Sent to client, v2' }).waitFor();
       assert.equal(await panel.getByRole('button', { name: 'Restore Sent to client, v2' }).count(), 0);
       // A closed version (polish3 D7: checked when the list loads) says it is the same too, with no Restore.
-      await tab.waitForFunction(() => document.querySelectorAll('button[aria-label^="Same as current: "]').length === 2);
+      await tab.waitForFunction(() => document.querySelectorAll('[data-same-as-current]').length === 2);
       assert.equal(await panel.getByRole('button', { name: /^Restore / }).count(), 0);
       assert.deepEqual(errors, []);
       await tab.close();
@@ -1220,7 +1223,7 @@ test('polish2 r1 (I3, M1; r2 M1): Restore follows ordered full-content equality;
       await panel.getByRole('button', { name: 'View Sent to client, v2' }).click();
       await panel.getByRole('tab', { name: 'Changes' }).waitFor();
       await tab.waitForTimeout(300);
-      assert.equal(await panel.getByRole('button', { name: /^Same as current/ }).count(), 0, 'reordered: not the same');
+      assert.equal(await panel.locator('[data-same-as-current]').count(), 0, 'reordered: not the same');
       await panel.getByRole('button', { name: 'Restore Sent to client, v2' }).click();
       const confirm = panel.locator('[data-restore-confirm]');
       await confirm.getByText('Restore this version? The current text is saved as a version first.').waitFor();
@@ -1235,7 +1238,7 @@ test('polish2 r1 (I3, M1; r2 M1): Restore follows ordered full-content equality;
       const { tab, errors } = await open(browser, 1280, { versionContent: { type: 'doc', content: [withoutIds(goals), withoutIds(ship)] } });
       const panel = await openHistory(tab);
       // Polish3 D7: the row itself says so once its check has run.
-      await panel.getByRole('button', { name: 'Same as current: Sent to client, v2' }).waitFor();
+      await panel.locator('[data-same-as-current="Sent to client, v2"]').waitFor();
       assert.equal(await panel.getByRole('button', { name: 'Restore Sent to client, v2' }).count(), 0);
       assert.deepEqual(errors, []);
       await tab.close();
@@ -1260,13 +1263,15 @@ test('polish2 r1 (I3, M1; r2 M1): Restore follows ordered full-content equality;
       await checking.waitFor();
       assert.equal(await checking.isDisabled(), true, 'unavailable while checking');
       assert.equal((await checking.innerText()).trim(), 'Checking…');
+      // Polish3 r2: its text is readable (full opacity, not the disabled fade).
+      assert.equal(await checking.evaluate((el: HTMLElement): string => window.getComputedStyle(el).opacity), '1');
       assert.equal(await checking.getAttribute('aria-busy'), 'true');
       await tab.waitForTimeout(300);
       assert.equal(await checking.isDisabled(), true, 'still unavailable');
       await checking.click({ force: true });
       assert.equal(await panel.locator('[data-restore-confirm]').count(), 0, 'nothing to confirm while checking');
       release();
-      await panel.getByRole('button', { name: 'Same as current: Sent to client, v2' }).waitFor();
+      await panel.locator('[data-same-as-current="Sent to client, v2"]').waitFor();
       assert.deepEqual(restores, [], 'nothing restored');
       assert.deepEqual(errors, []);
       await tab.close();
@@ -1338,11 +1343,14 @@ test('polish3 D7: each History row is checked when the list loads; a version the
       // Every version matches the document (the harness's default): no row offers Restore, and none was opened.
       const { tab, errors } = await open(browser, 1280);
       const panel = await openHistory(tab);
-      await panel.getByRole('button', { name: 'Same as current: Sent to client, v2' }).waitFor();
-      await tab.waitForFunction(() => document.querySelectorAll('button[aria-label^="Same as current: "]').length === 2);
-      for (const button of await panel.getByRole('button', { name: /^Same as current: / }).all()) {
-        assert.equal(await button.isDisabled(), true);
+      await panel.locator('[data-same-as-current="Sent to client, v2"]').waitFor();
+      await tab.waitForFunction(() => document.querySelectorAll('[data-same-as-current]').length === 2);
+      // Polish3 r2: each is status text, not a button, and holds no button.
+      for (const status of await panel.locator('[data-same-as-current]').all()) {
+        assert.equal(await status.evaluate((el: HTMLElement): string => el.tagName), 'SPAN');
+        assert.equal(await status.locator('button').count(), 0);
       }
+      assert.equal(await panel.getByRole('button', { name: /^Same as current/ }).count(), 0, 'no "Same as current" button');
       assert.equal(await panel.getByRole('button', { name: /^Restore / }).count(), 0, 'no Restore on a version the same as now');
       assert.equal(await panel.getByRole('button', { name: /^Hide / }).count(), 0, 'no version was opened');
       assert.equal(await panel.getByRole('tab', { name: 'Changes' }).count(), 0);
@@ -1359,7 +1367,7 @@ test('polish3 D7: each History row is checked when the list loads; a version the
         const button = document.querySelector('button[aria-label="Restore Sent to client, v2"]');
         return button instanceof HTMLButtonElement && !button.disabled && button.textContent === 'Restore';
       });
-      assert.equal(await panel.getByRole('button', { name: /^Same as current/ }).count(), 0);
+      assert.equal(await panel.locator('[data-same-as-current]').count(), 0);
       assert.deepEqual(errors, []);
       await tab.close();
     }
@@ -1380,7 +1388,7 @@ test('polish3 r1 (I2): with 100 versions History reads only rows in or near view
     const { tab, errors, versionReads } = await open(browser, 1280, { versions, versionDelay: 150 });
     await tab.addStyleTag({ content: '#root { height: 100vh; }' });
     const panel = await openHistory(tab);
-    await panel.getByRole('button', { name: 'Same as current: Version 1' }).waitFor();
+    await panel.locator('[data-same-as-current="Version 1"]').waitFor();
     await tab.waitForTimeout(1500);
     assert.ok(versionReads.max <= 4, `at most 4 reads at once (${JSON.stringify(versionReads)})`);
     assert.ok(versionReads.total >= 4 && versionReads.total < 40, `only rows in or near view are read (${JSON.stringify(versionReads)})`);
@@ -1389,7 +1397,7 @@ test('polish3 r1 (I2): with 100 versions History reads only rows in or near view
     assert.equal(await last.isDisabled(), true, 'an unchecked row offers no Restore');
     // Scrolled into view, it is checked.
     await last.scrollIntoViewIfNeeded();
-    await panel.getByRole('button', { name: 'Same as current: Version 100' }).waitFor();
+    await panel.locator('[data-same-as-current="Version 100"]').waitFor();
     assert.ok(versionReads.max <= 4, `still at most 4 at once (${JSON.stringify(versionReads)})`);
     assert.deepEqual(errors, []);
     await tab.close();

@@ -104,6 +104,11 @@ function pairs(t: Theme): Array<[string, Rgba, Rgba]> {
     ['calendar Today (--on-surface on --surface-container-high)', c('--on-surface'), c('--surface-container-high')],
     ['calendar chosen view (--on-surface on --surface)', c('--on-surface'), c('--surface')],
     ['calendar other views (--text-secondary on the switcher, --surface-container-low)', c('--text-secondary'), c('--surface-container-low')],
+    // Polish3 r2: History's "Same as current" and "Checking…" row status, full opacity, on the row's backgrounds: the
+    // desktop panel (--surface, --background) and an open row or the phone sheet (--surface-container).
+    ['History row status (--on-surface-variant on --surface)', c('--on-surface-variant'), c('--surface')],
+    ['History row status (--on-surface-variant on --background)', c('--on-surface-variant'), c('--background')],
+    ['History row status (--on-surface-variant on --surface-container, an open row and the phone sheet)', c('--on-surface-variant'), c('--surface-container')],
   ];
 }
 

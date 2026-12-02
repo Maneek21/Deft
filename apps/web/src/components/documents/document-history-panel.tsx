@@ -28,7 +28,7 @@
 import { useEffect, useId, useMemo, useRef, useState, useSyncExternalStore, type FormEvent, type KeyboardEvent, type RefObject } from 'react';
 import useSWR, { useSWRConfig } from 'swr';
 import useSWRInfinite from 'swr/infinite';
-import { History } from 'lucide-react';
+import { Check, History } from 'lucide-react';
 import type { JSONContent } from '@tiptap/core';
 import { api } from '@/lib/api';
 import { READ_ONLY_RETRY_MS } from '@/lib/collab-provider';
@@ -185,17 +185,24 @@ function RowRestore({ scope, documentId, versionId, label, liveContent, busy, on
   if (state === 'ready' && same) {
     // Polish2 P6: nothing to restore.
     return (
-      <button type="button" disabled aria-label={`Same as current: ${label}`} className={button} style={{ color: 'var(--on-surface-variant)' }}>
+      // Polish3 r2: readable status text, not a (faded) disabled button: --on-surface-variant at full opacity, AA on the
+      // row in both themes. Named "Same as current: {label}" for assistive technology (a note, so it can carry a name
+      // without repeating the label's text in the row).
+      <span role="note" aria-label={`Same as current: ${label}`} data-same-as-current={label}
+        className="inline-flex min-h-[30px] items-center gap-1 px-2 text-[12px]" style={{ color: 'var(--on-surface-variant)' }}>
+        <Check size={13} strokeWidth={2} aria-hidden="true" />
         Same as current
-      </button>
+      </span>
     );
   }
   const checking = state === 'loading';
   return (
     <>
       <span ref={anchor} aria-hidden className="-mr-1 w-0 self-stretch" />
+      {/* Polish3 r2: while checking or after a failure its text ("Checking…", "Restore") is readable, at full opacity in
+          --on-surface-variant (AA on the row), not the disabled fade. */}
       <button type="button" disabled={busy || state !== 'ready'} aria-busy={checking || undefined} onClick={onRestore} aria-label={`Restore ${label}`}
-        className={button} style={{ color: state === 'ready' ? 'var(--primary)' : 'var(--on-surface-variant)' }}>
+        className={button} style={{ color: state === 'ready' ? 'var(--primary)' : 'var(--on-surface-variant)', ...(state !== 'ready' ? { opacity: 1 } : {}) }}>
         {checking ? 'Checking…' : 'Restore'}
       </button>
       {state === 'error' && (
