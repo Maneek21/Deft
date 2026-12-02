@@ -47,7 +47,7 @@ import { createRoot } from 'react-dom/client';
 import { DocumentHeader } from './src/components/documents/document-header';
 const noop = () => {};
 createRoot(document.getElementById('root')).render(
-  <div style={{ width: '100%' }}>
+  <div style={{ width: window.__width || '100%' }}>
     <DocumentHeader title={window.__title} breadcrumb={window.__crumbs} role="edit" presence={[]} status={null} isTemplate={false}
       onHistory={noop} onShare={noop} onCopyLink={noop} onMove={noop} onToggleTemplate={noop} onDelete={noop} />
   </div>);`;
@@ -268,6 +268,67 @@ test('polish3 P18: on a phone a change list\'s checkbox box lines up with the te
         assert.deepEqual(errors, []);
         await context.close();
       }
+    }
+  } finally {
+    await browser.close();
+  }
+});
+// Polish3 fix round 1 (review I1): a deep or long path at 1280 with the app's navigation reserved (a 1024 px header).
+// The title keeps at least 160 px; the shown ancestors (the first and the nearest) keep six characters and "…"; the
+// ones between collapse into one "…" menu, which lists them and opens a document from them.
+type DeepMeasure = { nav: { client: number; scroll: number }; title: number; crumbs: Array<{ text: string; shown: number; needed: number; six: number }> };
+test('polish3 r1 (I1): a deep path at 1280 keeps the title readable and collapses the middle ancestors into one "…" menu', async () => {
+  const css = await appStyles(['src/components/documents/document-header.tsx']);
+  const js = await bundleOf(CRUMB_HARNESS);
+  const browser = await launch();
+  try {
+    for (const depth of [5, 8]) {
+      const crumbs = [
+        { type: 'drive', id: 'd1', title: 'Engineering architecture reviews' },
+        ...Array.from({ length: depth - 1 }, (_, i) => ({ type: i % 2 ? 'document' : 'folder', id: `a${i}`, title: `Long ancestor number ${i + 1} with a name` })),
+        { type: 'document', id: 'doc1', title: 'Checkout redesign retry policy' },
+      ];
+      const context = await browser.newContext({ viewport: { width: 1280, height: 800 } });
+      const tab = await context.newPage();
+      const errors: string[] = [];
+      tab.on('pageerror', (e: Error) => errors.push(e.message));
+      await tab.setContent(appHtml({ theme: 'dark', css }));
+      await tab.evaluate(({ title, list }: { title: string; list: unknown }) => {
+        (window as any).__title = title;
+        (window as any).__crumbs = list;
+        (window as any).__width = '1024px';
+      }, { title: 'Checkout redesign retry policy', list: crumbs });
+      await tab.addScriptTag({ content: js });
+      const nav = tab.getByRole('navigation', { name: 'Breadcrumb' });
+      await nav.waitFor();
+      const measure: DeepMeasure = await nav.evaluate((el: HTMLElement): DeepMeasure => {
+        const context2d = document.createElement('canvas').getContext('2d')!;
+        const visible = Array.from(el.querySelectorAll<HTMLElement>('[data-crumb]')).filter((c) => c.getBoundingClientRect().width > 0);
+        return {
+          nav: { client: el.clientWidth, scroll: el.scrollWidth },
+          title: (el.querySelector('[aria-current="page"]') as HTMLElement).clientWidth,
+          crumbs: visible.map((c) => {
+            const text = (c.querySelector('a span, span') as HTMLElement);
+            context2d.font = window.getComputedStyle(text).font;
+            const content = text.textContent ?? '';
+            return { text: content, shown: text.clientWidth, needed: text.scrollWidth, six: context2d.measureText(`${content.slice(0, 6)}…`).width };
+          }),
+        };
+      });
+      const where = `${depth} ancestors`;
+      assert.ok(measure.title >= 160, `${where}: the title keeps at least 160 px (${JSON.stringify(measure)})`);
+      assert.ok(measure.nav.scroll <= measure.nav.client + 0.5, `${where}: nothing is clipped at the bar's end (${JSON.stringify(measure.nav)})`);
+      assert.equal(measure.crumbs.length, 2, `${where}: the first and the nearest ancestors show`);
+      for (const crumb of measure.crumbs) assert.ok(crumb.shown + 0.5 >= Math.min(crumb.needed, crumb.six), `${where}: no sliver (${JSON.stringify(crumb)})`);
+      // The "…" menu: a button with a name, which lists every hidden ancestor.
+      const more = nav.getByRole('button', { name: `Show ${depth - 2} more locations` });
+      await more.focus();
+      await tab.keyboard.press('Enter');
+      const menu = tab.getByRole('menu', { name: 'Path' });
+      await menu.waitFor();
+      assert.equal(await menu.getByRole('menuitem').count(), depth - 2, `${where}: the menu lists the hidden ancestors`);
+      assert.deepEqual(errors, []);
+      await context.close();
     }
   } finally {
     await browser.close();

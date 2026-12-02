@@ -59,30 +59,59 @@ function statusWord(status: CollabStatus | null): string | null {
  */
 const CRUMB_LINK = 'deft-control inline-flex max-w-full items-center align-middle hover:underline';
 
+const crumbHref = (item: BreadcrumbItem): string | null =>
+  item.type === 'drive' ? `/drive/${item.id}` : item.type === 'document' ? `/d/${item.id}` : null;
+const crumbLabel = (item: BreadcrumbItem): string =>
+  item.type === 'drive' ? item.title || 'Drive' : item.type === 'document' ? item.title.trim() || 'Untitled' : item.title;
+
 function Crumbs({ items, title }: { items: BreadcrumbItem[]; title: string }) {
+  const moreRef = useRef<HTMLButtonElement>(null);
+  const [moreOpen, setMoreOpen] = useState(false);
   // The last crumb is the document itself.
   const path = items.length > 0 && items[items.length - 1]!.type === 'document' ? items.slice(0, -1) : items;
-  // Polish3 D6: an ancestor crumb never shrinks below its own text up to a cap (40% of the line on a phone, 200 px on
-  // a desktop, 120 px each when three or more show), so a long title can't squeeze it to a sliver; the title takes
-  // what is left and truncates. A capped crumb ends in an ellipsis with at least six characters.
-  const desktopCap = path.length > 2 ? 'md:max-w-[120px]' : 'md:max-w-[200px]';
+  // Polish3 D6: an ancestor crumb never shrinks below its own text up to a cap (40% of the line on a phone, where only
+  // the nearest shows), so a long title can't squeeze it to a sliver. A capped crumb ends in an ellipsis.
+  // Fix round 1 (review I1): on a desktop at most the first and the nearest ancestors show, each capped at
+  // min(160 px, 20% of the line); the ones between collapse into one "…" menu. So the title always keeps at least
+  // about 60% of the line, however deep or long the path.
+  const middle = path.length > 2 ? path.slice(1, -1) : [];
+  const shown = path.length > 2 ? [path[0]!, path[path.length - 1]!] : path;
+  const moreLabel = `Show ${middle.length} more ${middle.length === 1 ? 'location' : 'locations'}`;
+  const moreItems: AppMenuItem[] = middle.map((item) => {
+    const href = crumbHref(item);
+    return { label: crumbLabel(item), disabled: href === null, onSelect: () => { if (href) window.location.assign(href); } };
+  });
+  const slash = (className: string) => <span aria-hidden className={className} style={{ color: 'var(--outline)' }}>/</span>;
   return (
     <nav aria-label="Breadcrumb" className="flex min-w-0 flex-1 items-center gap-1 overflow-hidden whitespace-nowrap text-[13px]" style={{ color: 'var(--on-surface-variant)' }}>
-      {path.map((item, index) => (
-        <Fragment key={item.type === 'shared' ? `shared-${index}` : `${item.type}:${item.id}`}>
-          {/* At phone width only the nearest ancestor shows. */}
-          <span data-crumb="" className={`${index < path.length - 1 ? 'hidden md:inline' : 'inline'} max-w-[40%] flex-shrink-0 truncate ${desktopCap}`}>
-            {item.type === 'drive' ? (
-              <Link href={`/drive/${item.id}`} className={CRUMB_LINK}><span className="truncate">{item.title || 'Drive'}</span></Link>
-            ) : item.type === 'document' ? (
-              <Link href={`/d/${item.id}`} className={CRUMB_LINK}><span className="truncate">{item.title.trim() || 'Untitled'}</span></Link>
-            ) : (
-              <span>{item.title}</span>
+      {shown.map((item, index) => {
+        const href = crumbHref(item);
+        const nearest = index === shown.length - 1;
+        return (
+          <Fragment key={item.type === 'shared' ? `shared-${index}` : `${item.type}:${item.id}`}>
+            {/* At phone width only the nearest ancestor shows. */}
+            <span data-crumb="" className={`${nearest ? 'inline' : 'hidden md:inline'} max-w-[40%] flex-shrink-0 truncate md:max-w-[min(160px,20%)]`}>
+              {href ? (
+                <Link href={href} className={CRUMB_LINK}><span className="truncate">{crumbLabel(item)}</span></Link>
+              ) : (
+                <span>{item.title}</span>
+              )}
+            </span>
+            {slash(nearest ? 'inline' : 'hidden md:inline')}
+            {index === 0 && middle.length > 0 && (
+              <>
+                <button ref={moreRef} type="button" aria-label={moreLabel} title={moreLabel} aria-haspopup="menu" aria-expanded={moreOpen}
+                  onClick={() => setMoreOpen((value) => !value)}
+                  className="deft-control deft-control-sm hidden flex-shrink-0 items-center justify-center rounded-md hover:bg-[var(--bg-hover)] md:inline-flex">
+                  <MoreHorizontal size={14} aria-hidden="true" />
+                </button>
+                {slash('hidden md:inline')}
+                <AppMenu open={moreOpen} onClose={() => setMoreOpen(false)} anchorRef={moreRef} items={moreItems} ariaLabel="Path" />
+              </>
             )}
-          </span>
-          <span aria-hidden className={index < path.length - 1 ? 'hidden md:inline' : 'inline'} style={{ color: 'var(--outline)' }}>/</span>
-        </Fragment>
-      ))}
+          </Fragment>
+        );
+      })}
       <span aria-current="page" className="min-w-0 truncate font-semibold" style={{ color: 'var(--on-surface)' }}>{title.trim() || 'Untitled'}</span>
     </nav>
   );
