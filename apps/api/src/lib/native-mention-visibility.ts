@@ -149,12 +149,15 @@ export function noticeNamesGuestHiddenTaskSql(userId: string | SQL, metadata: SQ
             AND ref_task.number = ${refNumber}::int
       ) noticed
       JOIN tasks noticed_task ON noticed_task.id = noticed.task_id AND noticed_task.org_id = ${orgId}
-      JOIN projects noticed_project ON noticed_project.id = noticed_task.project_id
     WHERE ${memberProjectOrNamedTaskSql(userId, taskAliasColumns('noticed_task'))} IS NOT TRUE
       -- The notice also names the task's project (its key): hidden once that
       -- project is no longer connected to what the guest can see, for
       -- example after their only task in it was deleted (project-visibility.ts).
-      OR ${guestVisibleProjectSql(userId, projectAliasColumns('noticed_project'))} IS NOT TRUE
+      -- A lookup by the project's key, not a join: a join let the planner
+      -- hash every task of the workspace once per notice. tasks.project_id is
+      -- NOT NULL with a foreign key, so the lookup always finds one row.
+      OR COALESCE((SELECT ${guestVisibleProjectSql(userId, projectAliasColumns('noticed_project'))} IS NOT TRUE
+        FROM projects noticed_project WHERE noticed_project.id = noticed_task.project_id), false)
     LIMIT 1), false)
     -- A notice may also name a project directly: a metadata key ending in
     -- project_id (or projectId), or a /tasks?project= link. Hidden when the
@@ -165,8 +168,11 @@ export function noticeNamesGuestHiddenTaskSql(userId: string | SQL, metadata: SQ
             WHERE right(named_project.key, 10) = 'project_id' OR named_project.key = 'projectId'
           UNION ALL SELECT substring(${link} from '^/tasks\\?(?:[^#]*&)?project=([^&#]+)')
         ) noticed_ref
-        JOIN projects noticed_named_project ON noticed_named_project.id = noticed_ref.project_id AND noticed_named_project.org_id = ${orgId}
-      WHERE ${guestVisibleProjectSql(userId, projectAliasColumns('noticed_named_project'))} IS NOT TRUE
+      -- A lookup by the project's key, not a join: a join let the planner
+      -- test every project of the workspace (and scan its tasks) per notice.
+      WHERE COALESCE((SELECT ${guestVisibleProjectSql(userId, projectAliasColumns('noticed_named_project'))} IS NOT TRUE
+        FROM projects noticed_named_project
+        WHERE noticed_named_project.id = noticed_ref.project_id AND noticed_named_project.org_id = ${orgId}), false)
       LIMIT 1), false)))`;
 }
 
