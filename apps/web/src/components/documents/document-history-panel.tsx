@@ -25,7 +25,7 @@
 // Who made a version shows only when the viewer may see that person (the
 // members list follows the people rule); otherwise nothing is said.
 
-import { useId, useRef, useState, useSyncExternalStore, type FormEvent, type KeyboardEvent } from 'react';
+import { useEffect, useId, useMemo, useRef, useState, useSyncExternalStore, type FormEvent, type KeyboardEvent, type RefObject } from 'react';
 import useSWR, { useSWRConfig } from 'swr';
 import useSWRInfinite from 'swr/infinite';
 import { History } from 'lucide-react';
@@ -34,7 +34,7 @@ import { api } from '@/lib/api';
 import { READ_ONLY_RETRY_MS } from '@/lib/collab-provider';
 import type { LiveContent } from '@/lib/document-live-content';
 import { formatDateTime, formatRelative } from '@/lib/time';
-import { compareVersions, sameDocument } from '@/lib/version-compare';
+import { compareVersions, documentFingerprint } from '@/lib/version-compare';
 import { versionCredit, versionDisplayLabel, type VersionKind } from '@/lib/version-labels';
 import { Callout } from '@/components/controls/callout';
 import { LazyDocumentReadOnly } from './document-lazy';
@@ -73,8 +73,28 @@ function SkeletonRows({ rows = 3 }: { rows?: number }) {
   );
 }
 
-function useVersion(scope: SessionScope, documentId: string, versionId: string) {
-  return useSWR<VersionRead>(documentVersionKey(scope, documentId, versionId), fetchScopedJson, { revalidateOnFocus: false });
+/** Polish3 fix round 1 (review I2): at most this many History row checks read a version at once. */
+export const MAX_ROW_CHECKS = 4;
+let checksRunning = 0;
+const checksWaiting: Array<() => void> = [];
+/** Runs `read` when one of the MAX_ROW_CHECKS slots is free; a finished read hands its slot straight to the next. */
+async function inCheckSlot<T>(read: () => Promise<T>): Promise<T> {
+  if (checksRunning >= MAX_ROW_CHECKS) await new Promise<void>((resolve) => { checksWaiting.push(resolve); });
+  else checksRunning += 1;
+  try {
+    return await read();
+  } finally {
+    const next = checksWaiting.shift();
+    if (next) next();
+    else checksRunning -= 1;
+  }
+}
+const fetchInCheckSlot = <T,>(key: string) => inCheckSlot(() => fetchScopedJson<T>(key));
+
+/** A version's content; `slot` reads it through the row checks' bounded slots; a null-key `enabled: false` reads nothing. */
+function useVersion(scope: SessionScope, documentId: string, versionId: string, { enabled = true, slot = false } = {}) {
+  return useSWR<VersionRead>(enabled ? documentVersionKey(scope, documentId, versionId) : null, slot ? fetchInCheckSlot : fetchScopedJson,
+    { revalidateOnFocus: false });
 }
 
 /** "Full text": the version, read-only. */
@@ -98,11 +118,18 @@ const NOTHING = () => null;
  * (every local, remote, agent or restored change); without it (read-only), GET ?content=1, read again on the read-only
  * interval, on focus, and after a Restore. The version side is read once.
  */
-function useComparison(scope: SessionScope, documentId: string, versionId: string, liveContent: LiveContent | null) {
-  const version = useVersion(scope, documentId, versionId);
+function useComparison(scope: SessionScope, documentId: string, versionId: string, liveContent: LiveContent | null,
+  { withRows = true, enabled = true, slot = false }: { withRows?: boolean; enabled?: boolean; slot?: boolean } = {}) {
+  const version = useVersion(scope, documentId, versionId, { enabled, slot });
   const live = useSyncExternalStore(liveContent?.subscribe ?? NO_LIVE, liveContent?.read ?? NOTHING, NOTHING);
-  const stored = useSWR<{ document: { content_json?: JSONContent | null } }>(liveContent ? null : documentContentKey(scope, documentId), fetchScopedJson,
+  const stored = useSWR<{ document: { content_json?: JSONContent | null } }>(liveContent || !enabled ? null : documentContentKey(scope, documentId), fetchScopedJson,
     { refreshInterval: READ_ONLY_RETRY_MS, revalidateOnFocus: true });
+  const saved = version.data ? version.data.version.content_json ?? null : null;
+  const currentContent = liveContent ? live : stored.data ? (stored.data.document.content_json ?? null) : null;
+  // Polish3 fix round 1 (review I2): the display diff only where it is shown (an open version); equality by cached
+  // fingerprints, so a live change costs one traversal of the document, not one per row.
+  const rows = useMemo(() => (withRows && version.data ? compareVersions(saved, currentContent) : null), [withRows, version.data, saved, currentContent]);
+  const same = version.data ? documentFingerprint(saved) === documentFingerprint(currentContent) : null;
   const current = liveContent ? live : stored.data ? (stored.data.document.content_json ?? null) : undefined;
   // Polish2 r2 (review M1): reads both sides again after a failure ("Try again").
   const retry = () => {
@@ -112,10 +139,30 @@ function useComparison(scope: SessionScope, documentId: string, versionId: strin
   const retrying = version.isValidating || (!liveContent && stored.isValidating);
   if (version.error || (!liveContent && stored.error && !stored.data)) return { state: 'error' as const, rows: null, same: null, retry, retrying };
   if (!version.data || current === undefined || (liveContent && current === null)) return { state: 'loading' as const, rows: null, same: null, retry, retrying };
-  const saved = version.data.version.content_json ?? null;
   // Polish2 r1 (review I3): `rows` is the display diff (by block id); whether there is anything to restore is ordered,
-  // full-content equality (`same`), so a reordering or a block without an id still counts.
-  return { state: 'ready' as const, rows: compareVersions(saved, current ?? null), same: sameDocument(saved, current ?? null), retry, retrying };
+  // full-content equality (`same`, sameDocument's rule as a fingerprint), so a reordering or a block without an id
+  // still counts.
+  return { state: 'ready' as const, rows, same, retry, retrying };
+}
+
+/**
+ * Polish3 fix round 1 (review I2): true once the element is in or near the viewport (within 300 px), and from then on.
+ * Without IntersectionObserver, at once.
+ */
+function useNearView<T extends Element>(): [RefObject<T>, boolean] {
+  const ref = useRef<T>(null);
+  const [near, setNear] = useState(false);
+  useEffect(() => {
+    const element = ref.current;
+    if (near || !element) return;
+    if (typeof IntersectionObserver === 'undefined') { setNear(true); return; }
+    const observer = new IntersectionObserver((entries) => {
+      if (entries.some((entry) => entry.isIntersecting)) setNear(true);
+    }, { rootMargin: '300px 0px' });
+    observer.observe(element);
+    return () => observer.disconnect();
+  }, [near]);
+  return [ref, near];
 }
 
 type Comparison = ReturnType<typeof useComparison>;
@@ -130,7 +177,10 @@ function RowRestore({ scope, documentId, versionId, label, liveContent, busy, on
   scope: SessionScope; documentId: string; versionId: string; label: string; liveContent: LiveContent | null; busy: boolean;
   onRestore: () => void;
 }) {
-  const { state, same, retry, retrying } = useComparison(scope, documentId, versionId, liveContent);
+  // Polish3 fix round 1 (review I2): a row checks only once it is in or near view, through the bounded slots, and
+  // computes no display diff. Until its own check succeeds its Restore stays unavailable.
+  const [anchor, near] = useNearView<HTMLSpanElement>();
+  const { state, same, retry, retrying } = useComparison(scope, documentId, versionId, liveContent, { withRows: false, enabled: near, slot: true });
   const button = 'deft-btn deft-btn-sm deft-btn-ghost px-2 text-[12px]';
   if (state === 'ready' && same) {
     // Polish2 P6: nothing to restore.
@@ -143,6 +193,7 @@ function RowRestore({ scope, documentId, versionId, label, liveContent, busy, on
   const checking = state === 'loading';
   return (
     <>
+      <span ref={anchor} aria-hidden className="-mr-1 w-0 self-stretch" />
       <button type="button" disabled={busy || state !== 'ready'} aria-busy={checking || undefined} onClick={onRestore} aria-label={`Restore ${label}`}
         className={button} style={{ color: state === 'ready' ? 'var(--primary)' : 'var(--on-surface-variant)' }}>
         {checking ? 'Checking…' : 'Restore'}
@@ -249,7 +300,7 @@ function RestoreConfirm({ scope, documentId, versionId, liveContent, busy, onRes
   scope: SessionScope; documentId: string; versionId: string; liveContent: LiveContent | null; busy: boolean;
   onRestore: () => void; onCancel: () => void;
 }) {
-  const { state, same, retry, retrying } = useComparison(scope, documentId, versionId, liveContent);
+  const { state, same, retry, retrying } = useComparison(scope, documentId, versionId, liveContent, { withRows: false });
   const checking = state === 'loading';
   return (
     <div data-restore-confirm="" className="ml-6 min-w-0">

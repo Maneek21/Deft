@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import type { JSONContent } from '@tiptap/core';
-import { compareVersions, sameDocument } from './version-compare';
+import { compareVersions, documentFingerprint, sameDocument } from './version-compare';
 
 // History's "Changes" (DOCS-UI U13, design 3.6): a version against the document as it is now, top-level block by
 // block id. Changed, new and removed blocks, in the current order, a removed block at its old place.
@@ -73,4 +73,24 @@ test('polish2 r2 (N1): sameDocument keeps reference ids and ignores only block i
   // Sparse and complete JSON for the same content: the same.
   assert.equal(sameDocument(doc({ type: 'paragraph', attrs: { id: 'a', textAlign: null }, content: [{ type: 'text', text: 'One', marks: [] }] }), doc(p('a', 'One'))), true);
   assert.equal(sameDocument(null, doc()), true);
+});
+// Polish3 fix round 1 (review I2): History rows compare cached fingerprints; equal fingerprints exactly when sameDocument.
+test('polish3 r1 (I2): documentFingerprint agrees with sameDocument, and is cached per content object', () => {
+  const para = (id: string | undefined, text: string, extra: Record<string, unknown> = {}): JSONContent =>
+    ({ type: 'paragraph', attrs: { ...(id ? { id } : {}), ...extra }, content: [{ type: 'text', text }] });
+  const doc = (...blocks: JSONContent[]): JSONContent => ({ type: 'doc', content: blocks });
+  const pairs: Array<[JSONContent | null, JSONContent | null]> = [
+    [doc(para('a', 'One'), para('b', 'Two')), doc(para('x', 'One'), para('y', 'Two'))],
+    [doc(para('a', 'One'), para('b', 'Two')), doc(para('b', 'Two'), para('a', 'One'))],
+    [doc(para('a', 'One', { align: null })), doc(para('a', 'One'))],
+    [doc(para('a', 'One')), doc(para('a', 'One'), para(undefined, 'Extra'))],
+    [{ type: 'doc', content: [{ type: 'paragraph', content: [{ type: 'text', text: 'k', marks: [] }], attrs: { b: 1, a: 2 } }] },
+      { type: 'doc', content: [{ attrs: { a: 2, b: 1 }, type: 'paragraph', content: [{ text: 'k', type: 'text' }] }] }],
+    [null, doc()],
+  ];
+  for (const [left, right] of pairs) {
+    assert.equal(documentFingerprint(left) === documentFingerprint(right), sameDocument(left, right), JSON.stringify([left, right]));
+  }
+  const content = doc(para('a', 'One'));
+  assert.equal(documentFingerprint(content), documentFingerprint(content));
 });

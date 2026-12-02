@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { createRequire } from 'node:module';
+import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import path from 'node:path';
 import * as Y from 'yjs';
@@ -265,6 +266,8 @@ type Options = {
   versionGate?: Promise<void>;
   /** GET /api/documents/doc1/versions/:id's status (200 when not given; read on each request): anything else answers an error. */
   versionStatus?: number | (() => number);
+  /** Milliseconds each GET /api/documents/doc1/versions/:id takes to answer (polish3 r1: bounded row checks). */
+  versionDelay?: number;
   /** GET /api/documents/doc1/shares. */
   shares?: unknown[];
   /** GET /api/drives's drives. */
@@ -314,6 +317,8 @@ async function open(browser: any, width: number, options: Options = {}) {
     tab.on('request', (request: any) => console.log('[request]', request.method(), request.url()));
   }
   const restores: string[] = [];
+  /** GET /api/documents/doc1/versions/:id: how many, and the most answered at once. */
+  const versionReads = { total: 0, inFlight: 0, max: 0 };
   /** Every API request, as "METHOD /path", with its JSON body when it has one. */
   const requests: Array<{ method: string; path: string; body: unknown }> = [];
   tab.on('request', (request: any) => {
@@ -368,6 +373,11 @@ async function open(browser: any, width: number, options: Options = {}) {
     if (url.pathname === '/api/documents/doc1/versions' && method === 'GET') return send(200, { versions, next_before: null });
     const versionRead = /^\/api\/documents\/doc1\/versions\/([^/]+)$/.exec(url.pathname);
     if (versionRead && method === 'GET') {
+      versionReads.total += 1;
+      versionReads.inFlight += 1;
+      versionReads.max = Math.max(versionReads.max, versionReads.inFlight);
+      if (options.versionDelay) await new Promise((resolve) => setTimeout(resolve, options.versionDelay));
+      versionReads.inFlight -= 1;
       if (options.versionGate) await options.versionGate;
       const versionStatus = typeof options.versionStatus === 'function' ? options.versionStatus() : options.versionStatus;
       if (versionStatus && versionStatus !== 200) return send(versionStatus, { error: 'Failed to read the version', code: 'INTERNAL_ERROR' });
@@ -393,7 +403,7 @@ async function open(browser: any, width: number, options: Options = {}) {
   }, token({ id: 'viewer', org_id: 'org', sid: 'session', jti: 'v1' }));
   await tab.addScriptTag({ content: js });
   if (options.ready !== null) await tab.getByText(options.ready ?? 'Ship the checkout redesign.').waitFor();
-  return { tab, errors, restores, sockets, requests };
+  return { tab, errors, restores, sockets, requests, versionReads };
 }
 
 const launch = () => chromium.launch({ headless: true, ...(process.env.DEFT_TEST_BROWSER_EXECUTABLE ? { executablePath: process.env.DEFT_TEST_BROWSER_EXECUTABLE } : {}) });
@@ -1356,6 +1366,41 @@ test('polish3 D7: each History row is checked when the list loads; a version the
   } finally {
     await browser.close();
   }
+});
+
+// Polish3 fix round 1 (review I2): with 100 versions, rows check only in or near view, at most 4 reads at once, and
+// computing no display diff (the version-compare source is called for rows only from the open version's view).
+test('polish3 r1 (I2): with 100 versions History reads only rows in or near view, at most 4 at once', async () => {
+  const browser = await launch();
+  try {
+    const versions = Array.from({ length: 100 }, (_, i) => ({
+      id: `v-${i}`, kind: 'named', name: `Version ${i + 1}`, title: 'Launch spec', created_by: 'u-ana', agent_user_id: null,
+      created_at: new Date(Date.now() - (i + 1) * 60 * 60_000).toISOString(), size_bytes: 640,
+    }));
+    const { tab, errors, versionReads } = await open(browser, 1280, { versions, versionDelay: 150 });
+    await tab.addStyleTag({ content: '#root { height: 100vh; }' });
+    const panel = await openHistory(tab);
+    await panel.getByRole('button', { name: 'Same as current: Version 1' }).waitFor();
+    await tab.waitForTimeout(1500);
+    assert.ok(versionReads.max <= 4, `at most 4 reads at once (${JSON.stringify(versionReads)})`);
+    assert.ok(versionReads.total >= 4 && versionReads.total < 40, `only rows in or near view are read (${JSON.stringify(versionReads)})`);
+    // A row far below is not checked yet: its Restore is unavailable ("Checking…").
+    const last = panel.getByRole('button', { name: 'Restore Version 100' });
+    assert.equal(await last.isDisabled(), true, 'an unchecked row offers no Restore');
+    // Scrolled into view, it is checked.
+    await last.scrollIntoViewIfNeeded();
+    await panel.getByRole('button', { name: 'Same as current: Version 100' }).waitFor();
+    assert.ok(versionReads.max <= 4, `still at most 4 at once (${JSON.stringify(versionReads)})`);
+    assert.deepEqual(errors, []);
+    await tab.close();
+  } finally {
+    await browser.close();
+  }
+  // The display diff is computed only where it is shown: RowRestore asks for no rows.
+  const source = readFileSync(path.join(web, 'src/components/documents/document-history-panel.tsx'), 'utf8');
+  const row = source.slice(source.indexOf('function RowRestore'), source.indexOf('function VersionChanges'));
+  assert.match(row, /withRows: false/, 'a row computes no display diff');
+  assert.doesNotMatch(row, /compareVersions/);
 });
 
 test('U13 (c): a long agent version name is clamped to two lines with the whole name as its title; an undo reads "Undid an agent edit: …"', async () => {

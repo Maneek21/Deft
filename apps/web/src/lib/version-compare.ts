@@ -82,6 +82,34 @@ export function sameDocument(version: JSONContent | null, current: JSONContent |
   return same(canonical(blocks(version)), canonical(blocks(current)));
 }
 
+/** A JSON value as one string, its object keys sorted, so equal values give equal strings whatever their key order. */
+function stableString(value: unknown): string {
+  if (Array.isArray(value)) return `[${value.map(stableString).join(',')}]`;
+  if (typeof value !== 'object' || value === null) return JSON.stringify(value) ?? 'null';
+  const entries = Object.entries(value as Record<string, unknown>).filter(([, entry]) => entry !== undefined)
+    .sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0));
+  return `{${entries.map(([key, entry]) => `${JSON.stringify(key)}:${stableString(entry)}`).join(',')}}`;
+}
+
+const fingerprints = new WeakMap<object, string>();
+
+/**
+ * Polish3 fix round 1 (review I2): a document's content as one string, by sameDocument's rule (its top-level blocks in
+ * order, canonical: block ids, null attributes and empty lists left out). Two contents are sameDocument exactly when
+ * their fingerprints are equal. Cached per content object, so the live document (one object until it changes) and each
+ * version (one SWR object) are traversed once, however many History rows compare against them.
+ */
+export function documentFingerprint(content: JSONContent | null): string {
+  if (content && typeof content === 'object') {
+    const cached = fingerprints.get(content);
+    if (cached !== undefined) return cached;
+  }
+  const blocks = Array.isArray(content?.content) ? content!.content : [];
+  const print = stableString(canonical(blocks));
+  if (content && typeof content === 'object') fingerprints.set(content, print);
+  return print;
+}
+
 export function compareVersions(version: JSONContent | null, current: JSONContent | null): VersionChange[] {
   const before = blocksById(version);
   const after = blocksById(current);
