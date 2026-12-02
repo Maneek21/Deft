@@ -125,7 +125,7 @@ type Notice = { name: string; metadata: unknown; link: string | null; hiddenFrom
 const NOTICES: Notice[] = [
   { name: 'visible task by id', metadata: { task_id: T.visible.id }, link: null, hiddenFromGuest: false },
   { name: 'visible task by key link', metadata: {}, link: `/tasks?task=${key(T.visible)}`, hiddenFromGuest: false },
-  { name: 'visible task by encoded key link', metadata: {}, link: `/tasks?task=${key(T.visible).replace('-', '%2D')}`, hiddenFromGuest: false },
+  { name: 'visible task by encoded key link', metadata: {}, link: `/tasks?task=${key(T.visible).replaceAll('-', '%2D')}`, hiddenFromGuest: false },
   { name: 'visible task by id link', metadata: {}, link: `/tasks?task=${T.visible.id}`, hiddenFromGuest: false },
   { name: 'visible task, read', metadata: { task_id: T.visible.id }, link: null, hiddenFromGuest: false, read: true },
   { name: 'linked project task', metadata: { parent_task_id: T.linkedVisible.id }, link: null, hiddenFromGuest: false },
