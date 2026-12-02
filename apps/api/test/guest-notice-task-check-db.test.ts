@@ -66,26 +66,41 @@ function release162Check(userId: string | SQL, metadata: SQL, orgId: SQL, link: 
 const c = new pg.Client({ connectionString: process.env.DATABASE_URL });
 const run = randomUUID().slice(0, 8);
 const letters = run.replace(/[^a-f]/g, '').toUpperCase().padEnd(3, 'Q').slice(0, 3);
-const org = randomUUID(), bulkOrg = randomUUID();
-const owner = randomUUID(), member = randomUUID(), guest = randomUUID(), bulkGuest = randomUUID(), bulkMember = randomUUID();
-const people: Array<[string, string, string, string]> = [
-  [owner, 'Olive Owner', 'owner', org],
-  [member, 'Mo Member', 'member', org],
-  [guest, 'Gus Guest', 'guest', org],
-  [bulkMember, 'Bo Member', 'member', bulkOrg],
-  [bulkGuest, 'Bea Guest', 'guest', bulkOrg],
+const org = randomUUID(), bulkOrg = randomUUID(), otherOrg = randomUUID();
+const owner = randomUUID(), admin = randomUUID(), member = randomUUID(), guest = randomUUID(), agent = randomUUID();
+const bulkGuest = randomUUID(), bulkMember = randomUUID();
+// [id, name, role (none: an agent with no membership row), workspace, kind]
+const people: Array<[string, string, string | null, string, 'human' | 'agent']> = [
+  [owner, 'Olive Owner', 'owner', org, 'human'],
+  [admin, 'Ada Admin', 'admin', org, 'human'],
+  [member, 'Mo Member', 'member', org, 'human'],
+  [guest, 'Gus Guest', 'guest', org, 'human'],
+  [agent, 'Lou Agent', null, org, 'agent'],
+  [bulkMember, 'Bo Member', 'member', bulkOrg, 'human'],
+  [bulkGuest, 'Bea Guest', 'guest', bulkOrg, 'human'],
 ];
+const VIEWERS = [owner, admin, member, guest, agent];
+const nameOf = (user: string) => people.find(([id]) => id === user)![1];
 const guestRoom = randomUUID(), memberRoom = randomUUID(), bulkRoom = randomUUID();
 
 // Projects. PL: linked to the guest's room. PT: connected only by the guest's
 // live task. PS: linked to a room the guest is not in. PE: its only tie to the
-// guest is a deleted task assigned to them.
-const P = {
+// guest is a deleted task assigned to them. AL/DL: archived/deleted, linked
+// to the guest's room. AH/DH: archived/deleted, not connected to the guest.
+type ProjectRow = { id: string; prefix: string; archived?: boolean; deleted?: boolean };
+const P: Record<'PL' | 'PT' | 'PS' | 'PE' | 'AL' | 'AH' | 'DL' | 'DH', ProjectRow> = {
   PL: { id: randomUUID(), prefix: `L${letters}` },
   PT: { id: randomUUID(), prefix: `T${letters}` },
   PS: { id: randomUUID(), prefix: `S${letters}` },
   PE: { id: randomUUID(), prefix: `E${letters}` },
+  AL: { id: randomUUID(), prefix: `AL${letters}`, archived: true },
+  AH: { id: randomUUID(), prefix: `AH${letters}`, archived: true },
+  DL: { id: randomUUID(), prefix: `DL${letters}`, deleted: true },
+  DH: { id: randomUUID(), prefix: `DH${letters}`, deleted: true },
 };
+// A project and a task of another workspace (the guest is in a room linked to
+// that project there), with a prefix this workspace also has.
+const foreignProject = { id: randomUUID(), prefix: P.PL.prefix }, foreignTask = randomUUID();
 type TaskRow = { id: string; project: keyof typeof P; number: number; assignee: string; deleted?: boolean; restricted?: boolean };
 const T = {
   visible: { id: randomUUID(), project: 'PT', number: 1, assignee: guest },
@@ -97,11 +112,15 @@ const T = {
   deletedHidden: { id: randomUUID(), project: 'PS', number: 2, assignee: member, deleted: true },
   restrictedInLinkedProject: { id: randomUUID(), project: 'PL', number: 2, assignee: member, restricted: true },
   linkedVisible: { id: randomUUID(), project: 'PL', number: 3, assignee: member },
+  inArchivedLinked: { id: randomUUID(), project: 'AL', number: 1, assignee: member },
+  inArchivedHidden: { id: randomUUID(), project: 'AH', number: 1, assignee: member },
+  inDeletedLinked: { id: randomUUID(), project: 'DL', number: 1, assignee: member },
+  inDeletedHidden: { id: randomUUID(), project: 'DH', number: 1, assignee: member },
 } satisfies Record<string, TaskRow>;
 const key = (t: TaskRow) => `${P[t.project].prefix}-${t.number}`;
 
 // Every way a notice names a task or a project, and whether it is hidden from
-// the guest. Owners and members see every one.
+// the guest. Owners, admins, members and agents see every one.
 type Notice = { name: string; metadata: unknown; link: string | null; hiddenFromGuest: boolean; read?: boolean };
 const NOTICES: Notice[] = [
   { name: 'visible task by id', metadata: { task_id: T.visible.id }, link: null, hiddenFromGuest: false },
@@ -133,19 +152,36 @@ const NOTICES: Notice[] = [
   { name: 'unknown key', metadata: {}, link: `/tasks?task=${P.PS.prefix}-999`, hiddenFromGuest: false },
   { name: 'names nothing', metadata: { reminder: 'x' }, link: null, hiddenFromGuest: false },
   { name: 'metadata not an object', metadata: ['task_id'], link: null, hiddenFromGuest: false },
+  // Project and task references that resolve to nothing in this workspace name nothing.
+  { name: 'project directly: no such project', metadata: { project_id: randomUUID() }, link: null, hiddenFromGuest: false },
+  { name: 'project link: no such project', metadata: {}, link: `/tasks?project=${randomUUID()}`, hiddenFromGuest: false },
+  { name: 'project directly: another workspace', metadata: { project_id: foreignProject.id }, link: null, hiddenFromGuest: false },
+  { name: 'project link: another workspace', metadata: {}, link: `/tasks?project=${foreignProject.id}`, hiddenFromGuest: false },
+  { name: 'task of another workspace by id', metadata: { task_id: foreignTask }, link: null, hiddenFromGuest: false },
+  { name: 'task of another workspace by id link', metadata: {}, link: `/tasks?task=${foreignTask}`, hiddenFromGuest: false },
+  // Archived and deleted projects follow the same connection rule.
+  { name: 'task of an archived linked project', metadata: { task_id: T.inArchivedLinked.id }, link: null, hiddenFromGuest: false },
+  { name: 'task of an archived hidden project', metadata: { task_id: T.inArchivedHidden.id }, link: null, hiddenFromGuest: true },
+  { name: 'task of an archived hidden project by key link', metadata: {}, link: `/tasks?task=${key(T.inArchivedHidden)}`, hiddenFromGuest: true },
+  { name: 'project directly: archived linked', metadata: { project_id: P.AL.id }, link: null, hiddenFromGuest: false },
+  { name: 'project link: archived hidden', metadata: {}, link: `/tasks?project=${P.AH.id}`, hiddenFromGuest: true },
+  { name: 'task of a deleted linked project', metadata: { task_id: T.inDeletedLinked.id }, link: null, hiddenFromGuest: false },
+  { name: 'task of a deleted hidden project', metadata: { task_id: T.inDeletedHidden.id }, link: null, hiddenFromGuest: true },
+  { name: 'project directly: deleted hidden', metadata: { project_id: P.DH.id }, link: null, hiddenFromGuest: true },
+  { name: 'project link: deleted linked', metadata: {}, link: `/tasks?project=${P.DL.id}`, hiddenFromGuest: false },
 ];
 // notice id -> [user, notice]
 const rows = new Map<string, [string, Notice]>();
 
 before(async () => {
   await c.connect();
-  for (const [id, name] of [[org, 'Guest Notices'], [bulkOrg, 'Guest Notices Bulk']]) {
+  for (const [id, name] of [[org, 'Guest Notices'], [bulkOrg, 'Guest Notices Bulk'], [otherOrg, 'Guest Notices Other']]) {
     await c.query(`INSERT INTO orgs (id, name, slug) VALUES ($1, $2, $3)`, [id, name, `gntc-${run}-${id.slice(0, 6)}`]);
   }
-  for (const [id, name, role, userOrg] of people) {
-    await c.query(`INSERT INTO users (id, email, name, kind, is_agent, password_hash) VALUES ($1, $2, $3, 'human', false, 'hash')`,
-      [id, `gntc-${run}-${id}@test.local`, `${name} ${run}`]);
-    await c.query(`INSERT INTO org_members (id, org_id, user_id, role, is_active) VALUES (gen_random_uuid()::text, $1, $2, $3, true)`, [userOrg, id, role]);
+  for (const [id, name, role, userOrg, kind] of people) {
+    await c.query(`INSERT INTO users (id, email, name, kind, is_agent, password_hash) VALUES ($1, $2, $3, $4, $5, 'hash')`,
+      [id, `gntc-${run}-${id}@test.local`, `${name} ${run}`, kind, kind === 'agent']);
+    if (role) await c.query(`INSERT INTO org_members (id, org_id, user_id, role, is_active) VALUES (gen_random_uuid()::text, $1, $2, $3, true)`, [userOrg, id, role]);
   }
   await c.query(`INSERT INTO spaces (id, org_id, name, type, created_by) VALUES ($1, $3, 'gntc guest room', 'private', $4), ($2, $3, 'gntc member room', 'public', $4)`,
     [guestRoom, memberRoom, org, owner]);
@@ -153,17 +189,27 @@ before(async () => {
     await c.query(`INSERT INTO space_members (id, space_id, user_id) VALUES (gen_random_uuid()::text, $1, $2)`, [room, user]);
   }
   for (const [k, p] of Object.entries(P)) {
-    await c.query(`INSERT INTO projects (id, org_id, name, prefix, task_counter) VALUES ($1, $2, $3, $4, 100)`, [p.id, org, `gntc ${k} ${run}`, p.prefix]);
+    await c.query(`INSERT INTO projects (id, org_id, name, prefix, task_counter, is_archived, is_deleted, deleted_at) VALUES ($1, $2, $3, $4, 100, $5, $6, $7)`,
+      [p.id, org, `gntc ${k} ${run}`, p.prefix, p.archived ?? false, p.deleted ?? false, p.deleted ? new Date() : null]);
   }
-  await c.query(`INSERT INTO project_spaces (id, project_id, space_id) VALUES (gen_random_uuid()::text, $1, $2), (gen_random_uuid()::text, $3, $4)`,
-    [P.PL.id, guestRoom, P.PS.id, memberRoom]);
+  for (const [project, room] of [[P.PL.id, guestRoom], [P.PS.id, memberRoom], [P.AL.id, guestRoom], [P.DL.id, guestRoom]]) {
+    await c.query(`INSERT INTO project_spaces (id, project_id, space_id) VALUES (gen_random_uuid()::text, $1, $2)`, [project, room]);
+  }
+  const foreignRoom = randomUUID();
+  await c.query(`INSERT INTO spaces (id, org_id, name, type, created_by) VALUES ($1, $2, 'gntc foreign room', 'private', $3)`, [foreignRoom, otherOrg, owner]);
+  await c.query(`INSERT INTO space_members (id, space_id, user_id) VALUES (gen_random_uuid()::text, $1, $2)`, [foreignRoom, guest]);
+  await c.query(`INSERT INTO projects (id, org_id, name, prefix, task_counter) VALUES ($1, $2, $3, $4, 100)`,
+    [foreignProject.id, otherOrg, `gntc foreign ${run}`, foreignProject.prefix]);
+  await c.query(`INSERT INTO project_spaces (id, project_id, space_id) VALUES (gen_random_uuid()::text, $1, $2)`, [foreignProject.id, foreignRoom]);
+  await c.query(`INSERT INTO tasks (id, org_id, project_id, number, title, created_by, assignee_id, status) VALUES ($1, $2, $3, 1, $4, $5, $5, 'todo')`,
+    [foreignTask, otherOrg, foreignProject.id, `gntc-${run} foreign`, owner]);
   for (const t of Object.values(T) as TaskRow[]) {
     await c.query(`INSERT INTO tasks (id, org_id, project_id, number, title, created_by, assignee_id, status, is_deleted, metadata)
       VALUES ($1, $2, $3, $4, $5, $6, $7, 'todo', $8, $9)`,
     [t.id, org, P[t.project].id, t.number, `gntc-${run} ${key(t)}`, member, t.assignee, t.deleted ?? false,
       JSON.stringify(t.restricted ? { visibility: 'restricted' } : {})]);
   }
-  for (const user of [owner, member, guest]) {
+  for (const user of VIEWERS) {
     for (const notice of NOTICES) {
       const id = randomUUID();
       rows.set(id, [user, notice]);
@@ -174,7 +220,7 @@ before(async () => {
 });
 
 after(async () => {
-  for (const o of [org, bulkOrg]) {
+  for (const o of [org, bulkOrg, otherOrg]) {
     await c.query(`DELETE FROM notifications WHERE org_id = $1`, [o]).catch(() => {});
     await c.query(`DELETE FROM tasks WHERE org_id = $1`, [o]);
     await c.query(`DELETE FROM project_spaces WHERE project_id IN (SELECT id FROM projects WHERE org_id = $1)`, [o]);
@@ -184,7 +230,7 @@ after(async () => {
     await c.query(`DELETE FROM org_members WHERE org_id = $1`, [o]);
   }
   await c.query(`DELETE FROM users WHERE id = ANY($1::text[])`, [people.map(([id]) => id)]);
-  await c.query(`DELETE FROM orgs WHERE id = ANY($1::text[])`, [[org, bulkOrg]]);
+  await c.query(`DELETE FROM orgs WHERE id = ANY($1::text[])`, [[org, bulkOrg, otherOrg]]);
   await c.end();
 });
 
@@ -193,7 +239,7 @@ function app(viewer: string) {
   hono.use('*', async (ctx, next) => {
     // A guest's session claims role 'member': only org_members makes them a guest.
     const role = people.find(([id]) => id === viewer)![2];
-    ctx.set('user', { id: viewer, org_id: org, email: `gntc-${run}-${viewer}@test.local`, sid: 's', role: role === 'guest' ? 'member' : role } as never);
+    ctx.set('user', { id: viewer, org_id: org, email: `gntc-${run}-${viewer}@test.local`, sid: 's', role: !role || role === 'guest' ? 'member' : role } as never);
     await next();
   });
   hono.route('/api/notifications', notificationRoutes);
@@ -209,7 +255,7 @@ async function getJson(viewer: string, path: string) {
 }
 
 test('the check answers exactly as the 162 check for every notice and every role', async () => {
-  for (const user of [owner, member, guest]) {
+  for (const user of VIEWERS) {
     const result = await db.execute(sql`SELECT n.id,
         ${release162Check(user, sql`n.metadata`, sql`n.org_id`, sql`n.link`)} AS before,
         ${noticeNamesGuestHiddenTaskSql(user, sql`n.metadata`, sql`n.org_id`, sql`n.link`)} AS after
@@ -219,21 +265,22 @@ test('the check answers exactly as the 162 check for every notice and every role
     for (const row of answers) {
       const [, notice] = rows.get(row.id)!;
       const expected = user === guest && notice.hiddenFromGuest;
-      assert.equal(row.before, expected, `162 check, ${notice.name}, ${people.find(([id]) => id === user)![1]}`);
-      assert.equal(row.after, row.before, `rewrite differs from 162: ${notice.name}, ${people.find(([id]) => id === user)![1]}`);
+      assert.equal(row.before, expected, `162 check, ${notice.name}, ${nameOf(user)}`);
+      assert.equal(row.after, row.before, `rewrite differs from 162: ${notice.name}, ${nameOf(user)}`);
     }
   }
 });
 
 test('notifications list, unread count and Inbox count match the expected visibility for every role', async () => {
-  for (const user of [owner, member, guest]) {
+  assert.ok(NOTICES.length <= 50, 'every notice fits on the first page of the list');
+  for (const user of VIEWERS) {
     const expected = [...rows].filter(([, [u, n]]) => u === user && !(user === guest && n.hiddenFromGuest));
     const listed = await getJson(user, '/api/notifications');
-    assert.deepEqual(listed.notifications.map((n: { id: string }) => n.id).sort(), expected.map(([id]) => id).sort(), `list for ${user}`);
+    assert.deepEqual(listed.notifications.map((n: { id: string }) => n.id).sort(), expected.map(([id]) => id).sort(), `list for ${nameOf(user)}`);
     const unread = expected.filter(([, [, n]]) => !n.read).length;
-    assert.equal(listed.unread_count, unread, `unread count for ${user}`);
+    assert.equal(listed.unread_count, unread, `unread count for ${nameOf(user)}`);
     const inbox = await getJson(user, '/api/inbox?count_only=1');
-    assert.equal(inbox.unread_count, unread, `Inbox count for ${user}`);
+    assert.equal(inbox.unread_count, unread, `Inbox count for ${nameOf(user)}`);
   }
   // Sanity: the fixture hides something from the guest and leaves something visible.
   assert.ok(NOTICES.some((n) => n.hiddenFromGuest) && NOTICES.some((n) => !n.hiddenFromGuest));
