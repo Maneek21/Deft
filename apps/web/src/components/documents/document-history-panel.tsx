@@ -149,7 +149,7 @@ function useComparison(scope: SessionScope, documentId: string, versionId: strin
  * Polish3 fix round 1 (review I2): true once the element is in or near the viewport (within 300 px), and from then on.
  * Without IntersectionObserver, at once.
  */
-function useNearView<T extends Element>(): [RefObject<T>, boolean] {
+function useNearView<T extends Element>(): [RefObject<T | null>, boolean] {
   const ref = useRef<T>(null);
   const [near, setNear] = useState(false);
   useEffect(() => {
