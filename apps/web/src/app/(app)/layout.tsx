@@ -21,6 +21,7 @@ import {
   dropSpaceFromList,
   dropSpaceThread,
   isSpaceCacheKey,
+  LostSpaceLedger,
   isSpaceOpen,
   mustLeaveLostSpace,
   onSpaceAccessLost,
@@ -91,11 +92,8 @@ export default function AppLayout({ children }: { children: React.ReactNode }) {
   activeSpaceIdRef.current = activeSpaceId;
   const accessLostSpaceIdRef = useRef<string | null>(null);
   accessLostSpaceIdRef.current = accessLostSpaceId;
-  // Bumped by every membership event of this person, so a slower reaction to an
-  // older event (a re-add whose list read finishes after a later removal) is dropped.
-  const membershipEventSeq = useRef(0);
-  // List reads started by a member-joined event that have not finished yet.
-  const pendingJoinReads = useRef(0);
+  // Spaces this screen lost, so an older list read cannot bring one back (W2-LIFE-003).
+  const lostSpaces = useRef(new LostSpaceLedger());
   // Preserve hook ordering while keeping disabled builds free of huddle socket work.
   const huddleState = useHuddle(HUDDLES_ENABLED);
   const huddleStreams = huddleState.getStreams();
@@ -147,11 +145,12 @@ export default function AppLayout({ children }: { children: React.ReactNode }) {
   const loadSpaces = useCallback(async (): Promise<Space[] | null> => {
     if (!user) return null;
     const loadGeneration = ++spacesLoadGeneration.current;
+    const lossMark = lostSpaces.current.mark();
     const unreadVersionsAtStart = new Map(unreadMutationVersions.current);
     const pendingReadsAtStart = new Map(pendingReadRequests.current);
     const res = await api.get('/api/spaces');
     if (!res.ok || loadGeneration !== spacesLoadGeneration.current) return null;
-    const loadedSpaces: Space[] = await res.json();
+    const loadedSpaces = lostSpaces.current.filterRead<Space>(await res.json(), lossMark);
     if (loadGeneration !== spacesLoadGeneration.current) return null;
 
     const loadedSpaceIds = new Set(loadedSpaces.map((space) => space.id));
@@ -341,10 +340,10 @@ export default function AppLayout({ children }: { children: React.ReactNode }) {
     const token = localStorage.getItem('deft-access-token');
     if (!token || !user?.id) return;
     return onMemberJoined(getSocket(token), (event) => event.user_id === user.id, (event) => {
-      const seq = ++membershipEventSeq.current;
-      pendingJoinReads.current += 1;
-      void loadSpaces().finally(() => { pendingJoinReads.current -= 1; }).then((loaded) => {
-        if (seq !== membershipEventSeq.current) return;
+      lostSpaces.current.regain(event.space_id);
+      void loadSpaces().then((loaded) => {
+        // Lost again while the list was being read: stay out.
+        if (lostSpaces.current.isLost(event.space_id)) return;
         if (!loaded?.some((space) => space.id === event.space_id)) return;
         if (accessLostSpaceIdRef.current !== event.space_id) return;
         setAccessLostSpaceId(null);
@@ -367,17 +366,12 @@ export default function AppLayout({ children }: { children: React.ReactNode }) {
       const lost = spacesRef.current.find((space) => space.id === spaceId);
       const open = isSpaceOpen(window.location.pathname, window.location.search, activeSpaceIdRef.current, spaceId);
       const wasActive = open || activeSpaceIdRef.current === spaceId;
-      // Any reaction to an earlier member-joined event is now out of date.
-      membershipEventSeq.current += 1;
+      // Recorded first, so no list read already in flight can bring it back.
+      lostSpaces.current.lose(spaceId);
       // An archive is announced to the whole workspace; most people never had
-      // the room. An access-lost event is always this person's own, and is
-      // handled even when the room is not listed. Either way, a list read
-      // started by a re-add and still in flight must not bring the room back,
-      // so it is superseded by a fresh one.
-      if (reason === 'archived' && !lost && !open) {
-        if (pendingJoinReads.current > 0) void loadSpaces();
-        return;
-      }
+      // the room, and the record above is all they need. An access-lost event
+      // is always this person's own and is handled in full.
+      if (reason === 'archived' && !lost && !open) return;
       setSpaces((previous) => dropSpaceFromList(previous, spaceId));
       setActiveSpaceId((previous) => dropActiveSpace(previous, spaceId));
       setUnreadCounts((previous) => dropSpaceCount(previous, spaceId));

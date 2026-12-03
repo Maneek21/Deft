@@ -91,6 +91,46 @@ export function withoutSpace<S extends { id: string }, T extends { space_id?: st
   };
 }
 
+/**
+ * Remembers which spaces this screen lost and when, so a space-list read that
+ * started before a loss cannot bring the space back. A re-add (or a list read
+ * that started after the loss and still lists the space) forgets the loss.
+ */
+export class LostSpaceLedger {
+  private clock = 0;
+  private readonly lostAt = new Map<string, number>();
+
+  /** Taken when a list read starts; pass it to {@link filterRead}. */
+  mark(): number {
+    return this.clock;
+  }
+
+  lose(spaceId: string): void {
+    this.clock += 1;
+    this.lostAt.set(spaceId, this.clock);
+  }
+
+  regain(spaceId: string): void {
+    this.lostAt.delete(spaceId);
+  }
+
+  isLost(spaceId: string): boolean {
+    return this.lostAt.has(spaceId);
+  }
+
+  /** The spaces of a list read started at `mark`, without those lost after it started. */
+  filterRead<S extends { id: string }>(spaces: S[], mark: number): S[] {
+    return spaces.filter((space) => {
+      const lostAt = this.lostAt.get(space.id);
+      if (lostAt === undefined) return true;
+      if (lostAt > mark) return false;
+      // The read started after the loss and the server still lists it: re-added.
+      this.lostAt.delete(space.id);
+      return true;
+    });
+  }
+}
+
 /** Whether the chat screen currently shows `spaceId` (named in the URL, or the active space when none is). */
 export function isSpaceOpen(pathname: string, search: string, activeSpaceId: string | null, spaceId: string): boolean {
   if (!pathname.startsWith('/chat')) return false;

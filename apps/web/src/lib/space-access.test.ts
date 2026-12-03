@@ -7,6 +7,7 @@ import {
   mustLeaveLostSpace,
   onSpaceAccessLost,
   dropSpaceThread,
+  LostSpaceLedger,
   showsNoAccessNotice,
   withoutSpace,
 } from './space-access';
@@ -102,6 +103,29 @@ test('W2-LIFE-003: the chat page shows the no-access notice instead of the lost 
   // After the drop the lost room is not joined, so without the notice it would
   // fall to the read-only preview; with the notice the page shows the message.
   assert.equal(chatViewFor('room-a', ['room-b'], 'room-a'), 'preview');
+});
+
+test('W2-LIFE-003: a list read started before a loss cannot bring the space back; a re-add can', () => {
+  const ledger = new LostSpaceLedger();
+  const rooms = [{ id: 'room-a' }, { id: 'room-b' }];
+  const before = ledger.mark();
+  ledger.lose('room-a');
+  assert.deepEqual(ledger.filterRead(rooms, before).map((r) => r.id), ['room-b'], 'stale read (e.g. the first load) drops the lost room');
+  assert.equal(ledger.isLost('room-a'), true);
+  // A loss of an unrelated room does not touch another room's re-add.
+  ledger.regain('room-a');
+  const afterReadd = ledger.mark();
+  ledger.lose('room-z');
+  assert.equal(ledger.isLost('room-a'), false);
+  assert.deepEqual(ledger.filterRead(rooms, afterReadd).map((r) => r.id), ['room-a', 'room-b']);
+  // Removed again while the re-add's read is in flight: that read drops it.
+  ledger.lose('room-a');
+  assert.deepEqual(ledger.filterRead(rooms, afterReadd).map((r) => r.id), ['room-b']);
+  assert.equal(ledger.isLost('room-a'), true);
+  // A read started after the loss that still lists the room means it was re-added.
+  const fresh = ledger.mark();
+  assert.deepEqual(ledger.filterRead(rooms, fresh).map((r) => r.id), ['room-a', 'room-b']);
+  assert.equal(ledger.isLost('room-a'), false);
 });
 
 test('W2-LIFE-003: re-adding the person brings the room back as chat', () => {
