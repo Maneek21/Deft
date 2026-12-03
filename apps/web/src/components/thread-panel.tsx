@@ -244,10 +244,13 @@ export function ThreadMessageContent({ content, metadata }: Pick<Message, 'conte
 type Props = {
   parentMessage: Message;
   spaceId: string;
+  /** The chat's name and whether it is a DM, for the posting prompt under a document card the viewer posts here. */
+  spaceName: string;
+  isDm: boolean;
   onClose: () => void;
 };
 
-export function ThreadPanel({ parentMessage, spaceId, onClose }: Props) {
+export function ThreadPanel({ parentMessage, spaceId, spaceName, isDm, onClose }: Props) {
   const messageId = parentMessage.id;
   // The shown parent follows live edits, deletes and reactions, each thread
   // read and each new copy the caller passes; another thread replaces it.
@@ -272,6 +275,13 @@ export function ThreadPanel({ parentMessage, spaceId, onClose }: Props) {
   const fileInputRef = useRef<HTMLInputElement>(null);
   const replyIntentRef = useRef<{ scope: string; intent: ReturnType<typeof createNativeCreateIntent> } | null>(null);
   const { uploadFile, uploadFiles, uploading, progress: uploadProgress, error: uploadError, setError: setUploadError } = useFileUpload();
+  // The poster's prompts (reply id -> documents) under a card `/note` posted here, as in the chat (F13), and the
+  // notice that says it was posted. Keyed by reply, so a prompt shows only under its own card.
+  const [postingPrompts, setPostingPrompts] = useState<Record<string, string[]>>({});
+  const [noteToast, setNoteToast] = useState<string | null>(null);
+  useEffect(() => {
+    if (noteToast) { const t = setTimeout(() => setNoteToast(null), 3000); return () => clearTimeout(t); }
+  }, [noteToast]);
 
   const { retain: retainFailure, retainedFor: retainedFailures } = useRetainedApprovalFailures();
   const pendingBySpaceKey = spaceId
@@ -683,7 +693,15 @@ export function ThreadPanel({ parentMessage, spaceId, onClose }: Props) {
               <ThreadMessageFiles files={messageFiles} />
 
               <MessageDocuments metadata={msg.metadata} sessionScope={sessionCacheScope} text={msg.content}
-                author={messageAuthor(msg, orgMembers)} selfId={user?.id ?? null} />
+                author={messageAuthor(msg, orgMembers)} selfId={user?.id ?? null}
+                spaceId={spaceId} spaceName={spaceName} isDm={isDm}
+                promptIds={msg.user_id === user?.id ? postingPrompts[msg.id] : undefined}
+                onPromptClosed={(documentId) => setPostingPrompts((current) => {
+                  const left = (current[msg.id] ?? []).filter((id) => id !== documentId);
+                  const next = { ...current };
+                  if (left.length > 0) next[msg.id] = left; else delete next[msg.id];
+                  return next;
+                })} />
 
               {renderPendingActions(msg.id)}
 
@@ -857,10 +875,29 @@ export function ThreadPanel({ parentMessage, spaceId, onClose }: Props) {
           uploading={uploading}
           uploadProgress={uploadProgress}
           spaceId={spaceId}
-          onSlashCommand={(command, args) => runThreadSlashCommand(command, args, { api, router })}
+          onSlashCommand={(command, args) => {
+            // `/note` posts its document's card as a reply here (CONN-A4); a failure is thrown and shown by the composer.
+            const requestParentId = messageId;
+            return runThreadSlashCommand(command, args, {
+              api,
+              spaceId,
+              parentId: requestParentId,
+              onPosted: ({ messageId: replyId, documentId }) => {
+                if (activeMessageIdRef.current !== requestParentId) return;
+                setPostingPrompts((current) => ({ ...current, [replyId]: [documentId] }));
+                setNoteToast(`Document "${args.trim() || 'Untitled'}" posted`);
+              },
+            });
+          }}
           slashCommandsOnly={THREAD_SLASH_COMMANDS}
         />
       </div>
+      {noteToast && (
+        <div className="fixed bottom-6 left-1/2 -translate-x-1/2 z-50 px-4 py-2.5 rounded-lg text-[12px] font-medium" role="status"
+          style={{ background: 'var(--foreground)', color: 'var(--background)' }}>
+          {noteToast}
+        </div>
+      )}
     </div>
   );
 }

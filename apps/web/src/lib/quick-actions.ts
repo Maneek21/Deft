@@ -66,10 +66,11 @@ export function openCreateSpace() {
 
 /**
  * Create a document in the caller's My drive and open it at /d/<id>. The one
- * path the `g n` shortcut, the palette, quick actions and the chat and thread
- * `note` commands share. A failure comes back as a message every caller shows.
- * One creation runs at a time: a second call while one is in flight gets the
- * same promise, so a repeated Enter or `g n` makes one document.
+ * path the `g n` shortcut, the palette and quick actions share (the chat and
+ * thread `note` commands post the document's card instead: createNoteInChat).
+ * A failure comes back as a message every caller shows. One creation runs at
+ * a time: a second call while one is in flight gets the same promise, so a
+ * repeated Enter or `g n` makes one document.
  */
 export type CreateDocumentOutcome = { ok: true; id: string } | { ok: false; message: string };
 
@@ -81,7 +82,8 @@ function createFailure(outcome: { status: number | null; message: string }): Cre
   return { ok: false, message: outcome.message };
 }
 
-async function createDocument(api: Pick<Api, 'post'>, router: Pick<Router, 'push'>, title?: string): Promise<CreateDocumentOutcome> {
+/** Makes a document in the caller's My drive and goes nowhere: what createDocumentAndOpen and createNoteInChat share. */
+async function createInMyDrive(api: Pick<Api, 'post'>, title?: string): Promise<CreateDocumentOutcome> {
   const mine = await driveWrite<{ drive?: { id?: string } }>(() => api.post('/api/drives/mine'), 'Could not open your drive');
   if (!mine.ok) return createFailure(mine);
   const driveId = mine.body.drive?.id;
@@ -94,8 +96,13 @@ async function createDocument(api: Pick<Api, 'post'>, router: Pick<Router, 'push
   if (!created.ok) return createFailure(created);
   const id = created.body.document?.id;
   if (!id) return { ok: false, message: 'Could not create the document' };
-  router.push(`/d/${id}`);
   return { ok: true, id };
+}
+
+async function createDocument(api: Pick<Api, 'post'>, router: Pick<Router, 'push'>, title?: string): Promise<CreateDocumentOutcome> {
+  const outcome = await createInMyDrive(api, title);
+  if (outcome.ok) router.push(`/d/${outcome.id}`);
+  return outcome;
 }
 
 export function createDocumentAndOpen(
@@ -109,18 +116,79 @@ export function createDocumentAndOpen(
   return run;
 }
 
+/**
+ * The text of the message `/note` posts with the document's card. Never the
+ * title: a member who can't open the document sees only its locked card (the
+ * 13 Nov audience rule), and each reader's card is read for them.
+ */
+export const NOTE_CARD_TEXT = 'Started a document';
+/** What `/note` says when the document was made but its card couldn't be posted. */
+export const NOTE_NOT_POSTED = "The document is in My drive, but it couldn't be posted here.";
+
+export type NoteInChatOutcome = { ok: true; documentId: string; messageId: string } | { ok: false; message: string; documentId?: string };
+
+/** The `/note` in flight for each place (a chat, or one thread in it). */
+const notesInFlight = new Map<string, Promise<NoteInChatOutcome>>();
+
+async function postNoteInChat(api: Pick<Api, 'post'>, target: { spaceId: string; parentId?: string }, title?: string): Promise<NoteInChatOutcome> {
+  const created = await createInMyDrive(api, title);
+  if (!created.ok) return { ok: false, message: created.message };
+  const documentId = created.id;
+  const body = { content: NOTE_CARD_TEXT, document_ids: [documentId], ...(target.parentId ? { parent_id: target.parentId } : {}) };
+  // One document, one card: a retry of this post replays it rather than posting the card twice.
+  const posted = await driveWrite<{ id?: unknown }>(
+    () => api.post(`/api/messages/${encodeURIComponent(target.spaceId)}`, body, { headers: { 'Idempotency-Key': `note-card:${documentId}` } }),
+    NOTE_NOT_POSTED,
+  );
+  const messageId = posted.ok ? posted.body.id : undefined;
+  if (typeof messageId !== 'string' || !messageId) return { ok: false, message: NOTE_NOT_POSTED, documentId };
+  return { ok: true, documentId, messageId };
+}
+
+/**
+ * `/note` in a chat or a thread (CONN-A4): makes the document in My drive,
+ * then posts its card where `/note` was typed, as a reply when `parentId` is
+ * given. It navigates nowhere; the card opens the document. If the post
+ * fails, the document stays in My drive and the outcome says so. One `/note`
+ * runs at a time in each place: a second call there while one is in flight
+ * gets the same promise, so a repeated Enter makes one document and one card.
+ */
+export function createNoteInChat(
+  deps: { api: Pick<Api, 'post'> },
+  target: { spaceId: string; parentId?: string },
+  title?: string,
+): Promise<NoteInChatOutcome> {
+  const key = JSON.stringify([target.spaceId, target.parentId ?? null]);
+  const inFlight = notesInFlight.get(key);
+  if (inFlight) return inFlight;
+  const run = postNoteInChat(deps.api, target, title).finally(() => { if (notesInFlight.get(key) === run) notesInFlight.delete(key); });
+  notesInFlight.set(key, run);
+  return run;
+}
+
 /** The only slash command a thread composer acts on; every other one behaves as it did before (posted as text, or ignored). */
 export const THREAD_SLASH_COMMANDS = ['note'] as const;
 
-/** A thread composer's `/note` makes a document. Any other command is left alone: no request, no rejection. */
+/**
+ * A thread composer's `/note` makes a document and posts its card as a reply
+ * in the thread (createNoteInChat); `onPosted` names the reply and the
+ * document, so the posting prompt can show under the card. A failure throws
+ * its message. Any other command is left alone: no request, no rejection.
+ */
 export async function runThreadSlashCommand(
   command: string,
   args: string,
-  deps: { api: Pick<Api, 'post'>; router: Pick<Router, 'push'> },
+  deps: {
+    api: Pick<Api, 'post'>;
+    spaceId: string;
+    parentId: string;
+    onPosted: (posted: { messageId: string; documentId: string }) => void;
+  },
 ): Promise<void> {
   if (command !== 'note') return;
-  const outcome = await createDocumentAndOpen(deps.api, deps.router, args || undefined);
+  const outcome = await createNoteInChat({ api: deps.api }, { spaceId: deps.spaceId, parentId: deps.parentId }, args || undefined);
   if (!outcome.ok) throw new Error(outcome.message);
+  deps.onPosted({ messageId: outcome.messageId, documentId: outcome.documentId });
 }
 
 /**

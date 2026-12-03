@@ -36,7 +36,8 @@ export type DrivesFixture = {
   people: { owner: string; admin: string; member: string; member2: string; guest: string; agentUser: string; outsider: string };
   spaces: { team: string /* member, member2, guest, agentUser */; other: string /* member2 */ };
   workspaceDriveId: string;
-  request(userId: string, method: string, path: string, body?: unknown): Promise<Response>;
+  /** Runs a request as `userId`; `headers` are sent alongside (e.g. an Idempotency-Key). */
+  request(userId: string, method: string, path: string, body?: unknown, headers?: Record<string, string>): Promise<Response>;
   /** `request` with `rawBody` sent as it is, labelled JSON (malformed-JSON tests). */
   requestRaw(userId: string, method: string, path: string, rawBody: string): Promise<Response>;
   insertDrive(i: { kind: 'open' | 'private' | 'personal'; defaultRole?: DocRole; ownerUserId?: string; frozen?: boolean; name?: string }): Promise<string>;
@@ -161,14 +162,14 @@ export async function setupDrivesFixture(label: string, options: DrivesFixtureOp
   };
 
   /** Runs a request as `userId`, with their workspace and current role; `body` is sent as JSON text. */
-  const send = async (userId: string, method: string, path: string, body: string | undefined) => {
+  const send = async (userId: string, method: string, path: string, body: string | undefined, extraHeaders?: Record<string, string>) => {
     const { rows: [membership] } = await q(`SELECT m.org_id, m.role, u.email FROM org_members m JOIN users u ON u.id = m.user_id
       WHERE m.user_id = $1 AND m.org_id = ANY($2::text[]) ORDER BY m.org_id = $3 DESC LIMIT 1`, [userId, [orgId, otherOrgId], orgId]);
     const user: AuthUser = {
       id: userId, email: membership?.email ?? `${userId}@drives.test`, org_id: membership?.org_id ?? orgId,
       sid: `drives-test-${userId}`, role: membership?.role,
     };
-    const headers: Record<string, string> = { [TEST_USER_HEADER]: JSON.stringify(user) };
+    const headers: Record<string, string> = { ...extraHeaders, [TEST_USER_HEADER]: JSON.stringify(user) };
     if (body !== undefined) headers['content-type'] = 'application/json';
     return app.request(path, { method, headers, body });
   };
@@ -176,8 +177,8 @@ export async function setupDrivesFixture(label: string, options: DrivesFixtureOp
   const fixture: DrivesFixture = {
     client, orgId, otherOrgId, people, spaces, workspaceDriveId,
 
-    async request(userId, method, path, body) {
-      return send(userId, method, path, body === undefined ? undefined : JSON.stringify(body));
+    async request(userId, method, path, body, headers) {
+      return send(userId, method, path, body === undefined ? undefined : JSON.stringify(body), headers);
     },
 
     async requestRaw(userId, method, path, rawBody) {

@@ -13,7 +13,7 @@ import { createPortal } from 'react-dom';
 import { useRouter } from 'next/navigation';
 import { api } from '@/lib/api';
 import { createNativeCreateIntent } from '@/lib/native-create-intent';
-import { createDocumentAndOpen, openDeftyDm } from '@/lib/quick-actions';
+import { createNoteInChat, openDeftyDm } from '@/lib/quick-actions';
 import { sanitizeHtml } from '@/lib/sanitize';
 import { getSocket } from '@/lib/socket';
 import { ROOM_PENDING_APPROVALS_REFRESH_MS, roomPendingApprovalsRequest, useRoomPendingApprovalsRefresh } from '@/hooks/use-room-pending-approvals-refresh';
@@ -2494,9 +2494,19 @@ export function SpaceChat({
                 break;
 
               case 'note': {
-                // A document in My drive, opened at /d/<id> (F16).
-                const outcome = await createDocumentAndOpen(api, router, args || undefined);
-                setCmdToast(outcome.ok ? `Document "${args || 'Untitled'}" created` : outcome.message);
+                // A document in My drive, its card posted here (CONN-A4): nothing navigates, the card opens it, and
+                // the poster gets the posting prompt under it. A failed post leaves the document in My drive.
+                const requestSpaceId = spaceId;
+                const title = args.trim();
+                const outcome = await createNoteInChat({ api }, { spaceId: requestSpaceId }, title || undefined);
+                if (!outcome.ok) {
+                  setCmdToast(outcome.message);
+                  break;
+                }
+                if (activeSpaceIdRef.current === requestSpaceId) {
+                  setPostingPrompts((current) => ({ ...current, [outcome.messageId]: [outcome.documentId] }));
+                }
+                setCmdToast(`Document "${title || 'Untitled'}" posted`);
                 break;
               }
             }

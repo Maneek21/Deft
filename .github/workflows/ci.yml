@@ -252,6 +252,7 @@ jobs:
           src/lib/document-links.test.ts
           src/components/jump-to-latest-pill.test.tsx
           src/lib/palette-documents.test.ts
+          src/lib/note-command.test.ts
       - name: Install locked browser for mounted App contracts
         run: pnpm exec playwright install --with-deps chromium
       - name: Test public space preview reads
