@@ -2247,6 +2247,9 @@ async function executeToolCallFor(
         .where(and(
           eq(burnoutAlerts.org_id, orgId),
           eq(burnoutAlerts.status, 'active'),
+          // Each alert is built from what its one recipient can read
+          // (services/burnout-detector.ts): only that recipient sees it.
+          eq(burnoutAlerts.alerted_to, _userId),
         ));
 
       // Return alerts WITHOUT message content or detailed signals — only patterns
