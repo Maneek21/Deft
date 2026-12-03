@@ -40,7 +40,7 @@ import { visibleNoteCondition } from './note-visibility.js';
 import { capabilityService } from './capability-service.js';
 import { eq, and, ilike, desc, sql, lt, gte, inArray, or } from 'drizzle-orm';
 import { resolveReadableRoom, retrieveContext, retrievedWikiAudienceCondition } from './retrieve-context.js';
-import { publicSpaceVisibleSql } from './space-visibility.js';
+import { publicSpaceVisibleSql, readableSpaceSql } from './space-visibility.js';
 import { isManager } from '../middleware/privacy-guard.js';
 import { velocityCalculator, workloadAnalyzer, skillsGapAnalyzer } from '../services/team-analytics.js';
 import { generateOneOnePrep } from '../services/oneone-prep.js';
@@ -246,6 +246,16 @@ async function executeToolCallFor(
       employee_id: agentEmployeeId,
     });
     return employeeProjectAccessPromise;
+  };
+
+  // The People Graph (services/people-graph.ts) is built from tasks in every
+  // project, so an employee limited to some projects cannot be given it.
+  const peopleGraphRefusal = async (): Promise<{ result: any; citations: Citation[] } | null> => {
+    const access = await employeeProjectAccess();
+    if (access && (!access.resolved || !access.unrestricted)) {
+      return { result: { error: 'The People Graph is unavailable for project-scoped employees' }, citations: [] };
+    }
+    return null;
   };
 
   // The one task-read gate: every task row, title and count Defty reads here
@@ -896,6 +906,8 @@ async function executeToolCallFor(
         stats.tasks_created = Number(row?.count ?? 0);
       }
 
+      // Message totals count only rooms the asker can read: a private room,
+      // DM or group DM they are not in adds nothing.
       if (metric === 'messages_sent' || metric === 'all') {
         const [row] = await db
           .select({ count: sql<number>`count(*)` })
@@ -903,6 +915,7 @@ async function executeToolCallFor(
           .where(
             and(
               eq(messages.org_id, orgId),
+              readableSpaceSql(_userId, messages.space_id, messages.org_id),
               eq(messages.is_deleted, false),
               gte(messages.created_at, since),
             ),
@@ -917,6 +930,7 @@ async function executeToolCallFor(
           .where(
             and(
               eq(messages.org_id, orgId),
+              readableSpaceSql(_userId, messages.space_id, messages.org_id),
               eq(messages.is_deleted, false),
               gte(messages.created_at, since),
             ),
@@ -1423,7 +1437,8 @@ async function executeToolCallFor(
         .orderBy(desc(taskActivity.created_at))
         .limit(20);
 
-      // Message counts by space
+      // Message counts by space, in rooms the asker can read only: a private
+      // room, DM or group DM they are not in is neither counted nor named.
       const messageCounts = await db
         .select({
           space_name: spaces.name,
@@ -1435,6 +1450,7 @@ async function executeToolCallFor(
           and(
             eq(messages.user_id, targetUser.id),
             eq(messages.org_id, orgId),
+            readableSpaceSql(_userId, messages.space_id, messages.org_id),
             eq(messages.is_deleted, false),
             gte(messages.created_at, since),
           ),
@@ -1896,6 +1912,8 @@ async function executeToolCallFor(
     // ─── Manager / Team Tools ───
 
     case 'get_team_health': {
+      // A project-scoped employee gets the cards without the People Graph trend.
+      const graphAllowed = !(await peopleGraphRefusal());
       const userIsManager = await isManager(_userId, orgId);
 
       // Get all org members
@@ -1946,20 +1964,23 @@ async function executeToolCallFor(
           ));
         const overdueTasks = Number(overdueRow?.count ?? 0);
 
-        // Recent messages
+        // Recent messages, in rooms the asker can read: a private room, DM or
+        // group DM they are not in counts for nothing.
         const [msgRow] = await db
           .select({ count: sql<number>`count(*)::int` })
           .from(messages)
           .where(and(
             eq(messages.org_id, orgId),
             eq(messages.user_id, member.userId),
+            readableSpaceSql(_userId, messages.space_id, messages.org_id),
             eq(messages.is_deleted, false),
             gte(messages.created_at, oneWeekAgo),
           ));
         const messageCount = Number(msgRow?.count ?? 0);
 
-        // Activity trend from peoplePatterns
-        const [activityTrend] = await db
+        // Activity trend from peoplePatterns, built only from rooms every
+        // member can read (services/people-graph.ts).
+        const [activityTrend] = !graphAllowed ? [] : await db
           .select({ pattern_data: peoplePatterns.pattern_data })
           .from(peoplePatterns)
           .where(and(
@@ -2090,13 +2111,15 @@ async function executeToolCallFor(
         };
       }
 
-      // Resolve person by name
+      // Resolve person by name, among active members only (as the manager
+      // route does): a removed member's People Graph rows are no longer
+      // rebuilt, so they may predate the graph's public-rooms-only rule.
       const personName = params.person as string;
       const [targetUser] = await db
         .select({ id: users.id, name: users.name })
         .from(users)
         .innerJoin(orgMembers, eq(users.id, orgMembers.user_id))
-        .where(and(eq(orgMembers.org_id, orgId), ilike(users.name, `%${personName}%`)))
+        .where(and(eq(orgMembers.org_id, orgId), eq(orgMembers.is_active, true), ilike(users.name, `%${personName}%`)))
         .limit(1);
 
       if (!targetUser) {
@@ -2109,6 +2132,8 @@ async function executeToolCallFor(
     }
 
     case 'find_expert': {
+      const graphRefused = await peopleGraphRefusal();
+      if (graphRefused) return graphRefused;
       const topic = params.topic as string;
       const experts = await db
         .select({
@@ -2139,6 +2164,8 @@ async function executeToolCallFor(
     }
 
     case 'get_team_dynamics': {
+      const graphRefused = await peopleGraphRefusal();
+      if (graphRefused) return graphRefused;
       // Get relationships
       const relationships = await db
         .select({
@@ -2221,6 +2248,8 @@ async function executeToolCallFor(
     }
 
     case 'analyze_skills_gap': {
+      const graphRefused = await peopleGraphRefusal();
+      if (graphRefused) return graphRefused;
       const gaps = await skillsGapAnalyzer(orgId);
       return { result: gaps, citations: [] };
     }
