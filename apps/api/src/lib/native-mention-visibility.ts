@@ -159,16 +159,18 @@ export function noticeMayNameTask(metadata: unknown, link: string | null | undef
 /**
  * True when a notification about to be created for `userId` in `orgId` names
  * a task that they, as a guest, may not see: such a notification is not
- * created, so neither its row nor its live event reaches them.
+ * created, so neither its row nor its live event reaches them. `executor`:
+ * the caller's transaction, when it creates the notification in one.
  */
 export async function noticeHidesTaskFrom(
   values: { user_id: string; org_id: string; metadata?: unknown; link?: string | null },
+  executor: Pick<typeof db, 'select'> = db,
 ): Promise<boolean> {
   if (!noticeMayNameTask(values.metadata, values.link)) return false;
   const metadata = values.metadata && typeof values.metadata === 'object' ? JSON.stringify(values.metadata) : '{}';
   // Read as a value on the recipient's user row: a recipient that does not
   // exist gets no notification anyway (notification-policy.ts).
-  const [row] = await db.select({
+  const [row] = await executor.select({
     hidden: sql<boolean>`${noticeNamesGuestHiddenTaskSql(
       values.user_id, sql`${metadata}::jsonb`, sql`${values.org_id}::text`, sql`${values.link ?? null}::text`,
     )}`,

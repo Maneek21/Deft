@@ -98,7 +98,9 @@
 // titled with the document's current title, and only while the asker can
 // open the document. lib/attention.ts makes it a `document` item, so it leaves
 // their list, their count and the Inbox once they can't. Each notice has its
-// own dedupe key, so a job that runs again tells nobody twice.
+// own dedupe key and is written under an advisory lock on it, so a job that
+// runs again, or twice at once, tells nobody twice. A database failure fails
+// the job, and its retry delivers the notices already stored too.
 import { randomUUID } from 'node:crypto';
 import { and, asc, eq, inArray, lte, sql, type SQL } from 'drizzle-orm';
 import * as Y from 'yjs';
@@ -108,7 +110,7 @@ import { blockHash, topLevelBlocks } from '@deft/doc-schema';
 import { deriveContent, type JSONContent } from '../collab/persistence.js';
 import { readCurrentDocument } from '../collab/server.js';
 import { loadActionRequesterIds, requesterActionColumns, type RequesterActionRow } from './agent-action-requester.js';
-import { resolveAttentionBySource } from './attention.js';
+import { resolveAttentionBySource, syncNotificationToAttention } from './attention.js';
 import { db, writeUnderDbAdvisoryLease, type DbAdvisoryLease } from './db.js';
 import { DEFTY_EMAIL } from './defty-identity.js';
 import { documentRoleFor, roleAtLeast, visibleDocumentCondition } from './document-access.js';
@@ -1377,27 +1379,39 @@ export async function expireStaleSuggestions(now: Date): Promise<number> {
  * Tells each asker in `notices` that their suggestion expired (the job the
  * expiry queues; the header): one `system` notification, subtype
  * EXPIRED_SUGGESTION_SUBTYPE, through createNotificationIfAllowed, linking
- * the document, then the live event for those stored. A notice whose dedupe
- * key already has a notification was sent by an earlier run and is skipped.
- * The title is the document's current one, read only where the asker can
- * open the live document; otherwise nothing is sent. Throws on a database
- * failure, so the queue runs the job again; the live event is best-effort.
+ * the document.
+ *
+ * Each notice is written in its own transaction, under an advisory lock on
+ * its dedupe key: a delivery of the job running alongside this one waits,
+ * then finds the notice stored, so an asker never gets two. The title is the
+ * document's current one, read only where the asker can open the live
+ * document; otherwise nothing is sent. Each stored notice is then projected
+ * to attention, and all of them get their live event.
+ *
+ * Throws on a database failure, the projection's and the live event's
+ * included, so the queue runs the job again. That run finds the notices
+ * already stored and doesn't write them again, but projects and delivers them
+ * again with the rest. Both are safe to repeat: the projection keeps one
+ * attention event per notification, and a client gets the same notification
+ * id again.
  */
 export async function tellAskersSuggestionsExpired(orgId: string, notices: readonly ExpiredSuggestionNotice[]): Promise<void> {
-  const told: Array<{ id: string; org_id: string; user_id: string }> = [];
-  try {
-    for (const notice of notices) {
-      const key = expiredSuggestionNoticeKey(notice);
-      const [sent] = await db.select({ id: notifications.id }).from(notifications).where(and(
+  const stored: Array<typeof notifications.$inferSelect> = [];
+  for (const notice of notices) {
+    const key = expiredSuggestionNoticeKey(notice);
+    const notification = await db.transaction(async (tx) => {
+      await tx.execute(sql`SELECT pg_advisory_xact_lock(hashtextextended(${key}, 0))`);
+      const [sent] = await tx.select().from(notifications).where(and(
         eq(notifications.org_id, orgId), eq(notifications.user_id, notice.askerId),
         sql`${notifications.metadata}->>'attention_dedupe_key' = ${key}`,
       )).limit(1);
-      if (sent) continue;
-      const [doc] = await db.select({ title: documents.title }).from(documents)
+      if (sent) return sent;
+      const [doc] = await tx.select({ title: documents.title }).from(documents)
         .where(and(eq(documents.id, notice.documentId), visibleDocumentCondition(notice.askerId, orgId))).limit(1);
-      if (!doc) continue;
+      if (!doc) return null;
       const text = expiredSuggestionNotice(doc.title, notice.byDefty);
-      const notification = await createNotificationIfAllowed({
+      // On this transaction's connection: the projection follows the commit.
+      return createNotificationIfAllowed({
         org_id: orgId,
         user_id: notice.askerId,
         type: asStoredNotificationType('system'),
@@ -1408,17 +1422,14 @@ export async function tellAskersSuggestionsExpired(orgId: string, notices: reado
           subtype: EXPIRED_SUGGESTION_SUBTYPE, document_id: notice.documentId, action_id: notice.actionId,
           suggestion_id: notice.suggestionId, attention_dedupe_key: key,
         },
-      });
-      if (notification) told.push({ id: notification.id, org_id: notification.org_id, user_id: notification.user_id });
-    }
-  } finally {
-    // Also when a later notice failed: those stored are delivered now, and a retry finds them sent.
-    if (told.length > 0) {
-      await emitVisibleNotifications(told).catch(() => {
-        console.warn('[document-suggestions] an expired suggestion\'s notice was stored but its live event failed');
-      });
-    }
+      }, {}, tx);
+    });
+    if (!notification) continue;
+    await syncNotificationToAttention(notification);
+    stored.push(notification);
   }
+  if (stored.length === 0) return;
+  await emitVisibleNotifications(stored.map((row) => ({ id: row.id, org_id: row.org_id, user_id: row.user_id })));
 }
 
 /** The sweep behind the access-loss hook: open suggestions whose asker lost edit by a path no hook covers. Returns the actions closed. */

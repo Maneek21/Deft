@@ -9,6 +9,12 @@
  * `document_suggestion_expired`) that becomes a `document` Inbox item, shown
  * only while the asker can open the document.
  *
+ * The failure tests inject their failure into the real functions the job
+ * calls (createNotificationIfAllowed inside the notice's transaction, and
+ * emitVisibleNotifications, through module mocks), so the job's own error
+ * handling is what they check; the overlap test runs two deliveries of one
+ * job at once.
+ *
  * The expiry passes run at a fixed time in 2001, with this file's actions
  * made that old, so they close only this file's actions, never another
  * test's rows in the shared test database.
@@ -18,18 +24,49 @@
  */
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
-import test, { after, before } from 'node:test';
+import test, { after, before, mock } from 'node:test';
 import { closeDb, db } from '../src/lib/db.js';
-import { setVersionClockForTest } from '../src/lib/document-versions.js';
-import * as suggestions from '../src/lib/document-suggestions.js';
-import { ensureDeftyMembership } from '../src/lib/ensure-defty-membership.js';
-import { dequeueJob, QUEUE_NAMES } from '../src/lib/queues.js';
-import { attentionRoutes } from '../src/routes/attention.js';
-import { inboxRoutes } from '../src/routes/inbox.js';
-import { notificationRoutes } from '../src/routes/notifications.js';
-import { _getScheduledJobHandlerForTest, _processDequeuedJobForTest, type WorkerProcessOverrides } from '../src/workers/index.js';
+import type { ExpiredSuggestionNotice } from '../src/lib/document-suggestions.js';
 import { setupDrivesFixture, type DrivesFixture } from './fixtures/drives-fixture.js';
 import { safeTestDatabaseUrl } from './fixtures/safe-test-database.js';
+
+/**
+ * Set by a test to hold or fail the job's own steps, through the real
+ * functions it calls: `hold` runs in a notice's transaction, under its lock,
+ * before the real insert; `write` runs in it after the real insert, so a throw
+ * rolls the insert back as a database error would; `emit` runs in place of the
+ * live event, so a throw fails it. Each gets the notice's action id.
+ */
+const inject: { hold?: (actionId: string) => Promise<void>; write?: (actionId: string) => Promise<void>; emit?: () => Promise<void> } = {};
+const actualPolicy = await import('../src/lib/notification-policy.js');
+mock.module(new URL('../src/lib/notification-policy.ts', import.meta.url).href, { namedExports: {
+  ...actualPolicy,
+  createNotificationIfAllowed: async (...args: Parameters<typeof actualPolicy.createNotificationIfAllowed>) => {
+    const metadata = (args[0].metadata ?? {}) as Record<string, unknown>;
+    const actionId = metadata.subtype === 'document_suggestion_expired' ? String(metadata.action_id) : null;
+    if (actionId && inject.hold) await inject.hold(actionId);
+    const row = await actualPolicy.createNotificationIfAllowed(...args);
+    if (actionId && inject.write) await inject.write(actionId);
+    return row;
+  },
+} });
+const actualDelivery = await import('../src/lib/notification-delivery.js');
+mock.module(new URL('../src/lib/notification-delivery.ts', import.meta.url).href, { namedExports: {
+  ...actualDelivery,
+  emitVisibleNotifications: async (...args: Parameters<typeof actualDelivery.emitVisibleNotifications>) => {
+    if (inject.emit) await inject.emit();
+    return actualDelivery.emitVisibleNotifications(...args);
+  },
+} });
+const { setVersionClockForTest } = await import('../src/lib/document-versions.js');
+const suggestions = await import('../src/lib/document-suggestions.js');
+const { ensureDeftyMembership } = await import('../src/lib/ensure-defty-membership.js');
+const { dequeueJob, QUEUE_NAMES } = await import('../src/lib/queues.js');
+const { attentionRoutes } = await import('../src/routes/attention.js');
+const { inboxRoutes } = await import('../src/routes/inbox.js');
+const { notificationRoutes } = await import('../src/routes/notifications.js');
+const { _getScheduledJobHandlerForTest, _processDequeuedJobForTest } = await import('../src/workers/index.js');
+const { socketHarness, waitFor } = await import('./fixtures/drives-socket.js');
 
 const url = safeTestDatabaseUrl();
 const SKIP = 'Set DEFT_TEST_DATABASE_URL to a disposable test database';
@@ -60,6 +97,9 @@ before(async () => {
 });
 
 after(async () => {
+  delete inject.hold;
+  delete inject.write;
+  delete inject.emit;
   if (fx) {
     for (const table of ['document_suggestions', 'agent_actions', 'job_queue']) {
       await fx.client.query(`DELETE FROM ${table} WHERE org_id = $1`, [fx.orgId]);
@@ -142,17 +182,36 @@ async function quietly(fn: () => Promise<void>): Promise<string[]> {
 }
 
 /** Claims and runs, through the worker, every notice job of this workspace that is due. Returns how many ran. */
-async function runNoticeJobs(overrides?: WorkerProcessOverrides): Promise<number> {
+async function runNoticeJobs(): Promise<number> {
   let ran = 0;
   await quietly(async () => {
     for (;;) {
       const job = await dequeueJob(QUEUE_NAMES.SCHEDULED_JOBS, { orgId: fx!.orgId, jobName: NOTICE_JOB });
       if (!job) return;
-      await _processDequeuedJobForTest(QUEUE_NAMES.SCHEDULED_JOBS, job, overrides);
+      await _processDequeuedJobForTest(QUEUE_NAMES.SCHEDULED_JOBS, job);
       ran++;
     }
   });
   return ran;
+}
+
+/** Makes a job the worker put back after a failure due now, instead of after its backoff. */
+async function dueNow(jobId: string): Promise<void> {
+  await fx!.client.query('UPDATE job_queue SET run_at = now() WHERE id = $1', [jobId]);
+}
+
+/** How many sessions of this database wait for an advisory lock now. */
+async function advisoryWaiters(): Promise<number> {
+  const { rows: [{ waiting }] } = await fx!.client.query(`SELECT count(*)::int AS waiting FROM pg_locks
+    WHERE locktype = 'advisory' AND NOT granted AND database = (SELECT oid FROM pg_database WHERE datname = current_database())`);
+  return waiting;
+}
+
+/** The registered handler, run on a queued job's data as a delivery of that job would be. */
+async function deliver(queued: Job, attempts = 1): Promise<void> {
+  const handler = await _getScheduledJobHandlerForTest(NOTICE_JOB);
+  assert.ok(handler, 'the notice job is registered');
+  await handler({ id: queued.id, name: NOTICE_JOB, data: queued.data, attempts, orgId: fx!.orgId });
 }
 
 const call = async (userId: string, path: string) => {
@@ -329,34 +388,64 @@ test('a person who can\'t open a document never sees its title: once the asker l
   assert.deepEqual(await noticesOf(later.actionId), [], 'no notice, so no title, for someone who can no longer open it');
 });
 
-test('a failure to create the notice doesn\'t stop the expiry: the action closes and the named version is made, and the queued job tells the asker on its retry', { skip: !url && SKIP }, async () => {
-  const doc = await documentTitled('Retry plan');
-  const s = await suggest(doc);
+test('a failure to store a notice doesn\'t stop the expiry, and fails the job: the retry stores the missing notice, and one stored before the failure stays single', { skip: !url && SKIP }, async () => {
+  const member = fx!.people.member;
+  const member2 = fx!.people.member2;
+  const docs = { [member]: await documentTitled('Retry plan'), [member2]: await documentTitled('Retry list') };
+  const byAsker = { [member]: await suggest(docs[member]!), [member2]: await suggest(docs[member2]!, { asker: member2 }) };
   await suggestions.expireStaleSuggestions(NOW);
 
-  const { rows: [action] } = await fx!.client.query('SELECT approval_status, error FROM agent_actions WHERE id = $1', [s.actionId]);
-  assert.deepEqual(action, { approval_status: 'expired', error: suggestions.SUGGESTION_EXPIRED_REASON });
-  const { rows: [suggestion] } = await fx!.client.query('SELECT status FROM document_suggestions WHERE id = $1', [s.suggestionId]);
-  assert.equal(suggestion.status, 'expired');
-  const { rows: versions } = await fx!.client.query("SELECT name FROM document_versions WHERE document_id = $1 AND kind = 'named'", [doc]);
-  assert.deepEqual(versions, [{ name: 'Defty\'s suggestion from 1 Jan 2001 expired without review' }]);
+  // The expiry itself is done: both actions closed, each document's named version made.
+  for (const [asker, s] of Object.entries(byAsker)) {
+    const { rows: [action] } = await fx!.client.query('SELECT approval_status, error FROM agent_actions WHERE id = $1', [s.actionId]);
+    assert.deepEqual(action, { approval_status: 'expired', error: suggestions.SUGGESTION_EXPIRED_REASON });
+    const { rows: [suggestion] } = await fx!.client.query('SELECT status FROM document_suggestions WHERE id = $1', [s.suggestionId]);
+    assert.equal(suggestion.status, 'expired');
+    const { rows: versions } = await fx!.client.query("SELECT name FROM document_versions WHERE document_id = $1 AND kind = 'named'", [docs[asker]]);
+    assert.deepEqual(versions, [{ name: 'Defty\'s suggestion from 1 Jan 2001 expired without review' }]);
+  }
 
-  // The first run fails, as a failure to store the notice would: the job goes back to the queue, nobody is told yet.
-  assert.equal(await runNoticeJobs({ resolveHandler: async () => async () => { throw new Error('the notice could not be stored'); } }), 1);
-  const [failed] = await jobsOf(s.actionId);
-  assert.equal(failed?.status, 'pending', 'queued again');
-  assert.equal(failed?.attempts, 1);
-  assert.equal(failed?.error, 'the notice could not be stored');
-  assert.equal((await noticesOf(s.actionId)).length, 0);
+  // One job carries both notices. The second it writes fails in its own transaction, after the real insert, as a
+  // database error would: after the first is stored.
+  const [queued] = await jobsOf(byAsker[member]!.actionId);
+  assert.ok(queued, 'the job is queued');
+  assert.equal((await jobsOf(byAsker[member2]!.actionId))[0]?.id, queued.id, 'one job carries both');
+  const ours = new Set(Object.values(byAsker).map((s) => s.actionId));
+  const [storedFirst, failing] = queued.data.notices.map((notice) => String(notice.actionId)).filter((id) => ours.has(id));
+  let failures = 0;
+  inject.write = async (actionId) => {
+    if (actionId === failing && failures === 0) {
+      failures++;
+      throw new Error('the notice could not be stored');
+    }
+  };
+  try {
+    assert.equal(await runNoticeJobs(), 1);
+    const [failed] = await jobsOf(storedFirst!);
+    assert.equal(failed?.status, 'pending', 'the error reached the queue, which put the job back');
+    assert.equal(failed?.attempts, 1);
+    assert.equal(failed?.error, 'the notice could not be stored');
+    assert.equal((await noticesOf(storedFirst!)).length, 1, 'the notice before the failure is stored');
+    assert.equal((await noticesOf(failing!)).length, 0, 'the failed one isn\'t');
 
-  // The retry tells the asker.
-  await fx!.client.query('UPDATE job_queue SET run_at = now() WHERE id = $1', [failed!.id]);
-  assert.equal(await runNoticeJobs(), 1);
-  const [retried] = await jobsOf(s.actionId);
+    // The retry stores the missing notice and leaves the stored one single.
+    await dueNow(failed!.id);
+    assert.equal(await runNoticeJobs(), 1);
+  } finally {
+    delete inject.write;
+  }
+  assert.equal(failures, 1);
+  const [retried] = await jobsOf(storedFirst!);
   assert.equal(retried?.status, 'completed');
-  const notices = await noticesOf(s.actionId);
-  assert.equal(notices.length, 1);
-  assert.equal(notices[0]!.title, 'Suggested edit expired: Retry plan');
+  for (const [asker, s] of Object.entries(byAsker)) {
+    const notices = await noticesOf(s.actionId);
+    assert.equal(notices.length, 1, 'one notice each');
+    assert.equal(notices[0]!.user_id, asker);
+    const { rows: items } = await fx!.client.query('SELECT id FROM attention_items WHERE org_id = $1 AND dedupe_key = $2',
+      [fx!.orgId, `document_suggestion_expired:${s.actionId}:${asker}`]);
+    assert.equal(items.length, 1, 'one Inbox item each');
+  }
+  assert.equal((await noticesOf(byAsker[member]!.actionId))[0]!.title, 'Suggested edit expired: Retry plan');
 });
 
 test('the notice job is committed with the expiry: when the expiry transaction rolls back, no job is queued; when it commits, the job exists before any notice is sent', { skip: !url && SKIP }, async () => {
@@ -413,7 +502,7 @@ test('running the notice job twice sends one notice', { skip: !url && SKIP }, as
   const job = { id: queued.id, name: NOTICE_JOB, data: queued.data, attempts: 1, orgId: fx!.orgId };
   await handler(job);
   await handler({ ...job, attempts: 2 });
-  await suggestions.tellAskersSuggestionsExpired(fx!.orgId, queued.data.notices as unknown as suggestions.ExpiredSuggestionNotice[]);
+  await suggestions.tellAskersSuggestionsExpired(fx!.orgId, queued.data.notices as unknown as ExpiredSuggestionNotice[]);
 
   assert.equal((await noticesOf(s.actionId)).length, 1, 'one notice');
   const { rows: items } = await fx!.client.query('SELECT id FROM attention_items WHERE org_id = $1 AND dedupe_key = $2',
@@ -423,4 +512,108 @@ test('running the notice job twice sends one notice', { skip: !url && SKIP }, as
   await handler({ ...job, orgId: fx!.otherOrgId });
   assert.equal((await noticesOf(s.actionId)).length, 1);
   await fx!.client.query("UPDATE job_queue SET status = 'completed' WHERE id = $1", [queued.id]);
+});
+
+test('two deliveries of the notice job running at once send each asker one notice', { skip: !url && SKIP }, async () => {
+  const member = fx!.people.member;
+  const member2 = fx!.people.member2;
+  const byAsker = {
+    [member]: await suggest(await documentTitled('Overlap one')),
+    [member2]: await suggest(await documentTitled('Overlap two'), { asker: member2 }),
+  };
+  await suggestions.expireStaleSuggestions(NOW);
+  const [queued] = await jobsOf(byAsker[member]!.actionId);
+  assert.ok(queued, 'the job is queued');
+  assert.equal((await jobsOf(byAsker[member2]!.actionId))[0]?.id, queued.id, 'one job carries both');
+
+  // The first delivery to reach a write holds there, inside its locked transaction, until the other waits on that lock.
+  let held = false;
+  let sawWaiter = false;
+  inject.hold = async () => {
+    if (held) return;
+    held = true;
+    const deadline = Date.now() + 3_000;
+    while (Date.now() < deadline) {
+      if (await advisoryWaiters() > 0) {
+        sawWaiter = true;
+        return;
+      }
+      await new Promise((resolve) => setTimeout(resolve, 20));
+    }
+  };
+  try {
+    // A delivery after a lost lease: the queue lets the same job run twice at once (queues.ts).
+    await Promise.all([deliver(queued, 1), deliver(queued, 2)]);
+  } finally {
+    delete inject.hold;
+  }
+  for (const [asker, s] of Object.entries(byAsker)) {
+    const notices = await noticesOf(s.actionId);
+    assert.equal(notices.length, 1, 'one notice each');
+    assert.equal(notices[0]!.user_id, asker);
+    const { rows: items } = await fx!.client.query('SELECT id FROM attention_items WHERE org_id = $1 AND dedupe_key = $2',
+      [fx!.orgId, `document_suggestion_expired:${s.actionId}:${asker}`]);
+    assert.equal(items.length, 1, 'one Inbox item each');
+  }
+  assert.equal(sawWaiter, true, 'the deliveries overlapped: one waited on the other\'s lock');
+  await fx!.client.query("UPDATE job_queue SET status = 'completed' WHERE id = $1", [queued.id]);
+});
+
+test('a failure to deliver the notice live fails the job: the retry delivers the stored notice without storing it again, and delivering it again changes no list or count', { skip: !url && SKIP }, async () => {
+  const member = fx!.people.member;
+  const harness = await socketHarness(fx!.orgId, [member]);
+  try {
+    const doc = await documentTitled('Deliver plan');
+    const s = await suggest(doc);
+    await suggestions.expireStaleSuggestions(NOW);
+    const liveOf = (id: string) => harness.received(member, 'notification:new').filter((row) => row.id === id);
+
+    let failures = 0;
+    inject.emit = async () => {
+      if (failures === 0) {
+        failures++;
+        throw new Error('the live event could not be sent');
+      }
+    };
+    let storedId = '';
+    try {
+      assert.equal(await runNoticeJobs(), 1);
+      const [failed] = await jobsOf(s.actionId);
+      assert.equal(failed?.status, 'pending', 'the error reached the queue, which put the job back');
+      assert.equal(failed?.attempts, 1);
+      assert.equal(failed?.error, 'the live event could not be sent');
+      const stored = await noticesOf(s.actionId);
+      assert.equal(stored.length, 1, 'the notice is stored');
+      storedId = stored[0]!.id;
+      assert.equal(liveOf(storedId).length, 0, 'not delivered yet');
+
+      // The retry finds the notice stored and delivers it.
+      await dueNow(failed!.id);
+      assert.equal(await runNoticeJobs(), 1);
+    } finally {
+      delete inject.emit;
+    }
+    assert.equal(failures, 1);
+    await waitFor(() => liveOf(storedId).length === 1, 'the retry delivers the stored notice');
+    const [retried] = await jobsOf(s.actionId);
+    assert.equal(retried?.status, 'completed');
+    assert.deepEqual((await noticesOf(s.actionId)).map((row) => row.id), [storedId], 'not stored again');
+
+    const shownOnce = async () => {
+      const list = await call(member, '/api/notifications');
+      const inbox = await call(member, '/api/inbox?kind=system');
+      assert.equal((list.notifications as Notice[]).filter((row) => row.id === storedId).length, 1, 'once in the list');
+      assert.equal((inbox.items as Array<{ id: string }>).filter((item) => item.id === `notif:${storedId}`).length, 1, 'once in the Inbox');
+      return { unread: list.unread_count as number, inboxUnread: (await call(member, '/api/inbox?kind=system&count_only=1')).unread_count as number };
+    };
+    const counts = await shownOnce();
+
+    // Delivered again, as a later redelivery would: the same id again, and nothing changes on the server.
+    await deliver(retried!, 3);
+    await waitFor(() => liveOf(storedId).length === 2, 'delivered again, with the same id');
+    assert.deepEqual((await noticesOf(s.actionId)).map((row) => row.id), [storedId]);
+    assert.deepEqual(await shownOnce(), counts, 'the counts are unchanged');
+  } finally {
+    await harness.close();
+  }
 });
