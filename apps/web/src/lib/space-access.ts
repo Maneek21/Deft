@@ -1,0 +1,127 @@
+/**
+ * A person can lose a space while it is on their screen: a room admin removes
+ * them, they leave it from another tab, or the room is archived. The server
+ * then says so over the person's own realtime channel (`space:access_lost`,
+ * or `space:deleted` for an archive), with the space id only. The screen
+ * drops the space from its lists and caches and, when the space is open,
+ * leaves it with {@link NO_ROOM_ACCESS_MESSAGE} instead of showing old content.
+ */
+
+export const SPACE_ACCESS_LOST_EVENT = 'space:access_lost';
+export const SPACE_ARCHIVED_EVENT = 'space:deleted';
+export const NO_ROOM_ACCESS_MESSAGE = 'You no longer have access to this room';
+
+export type SpaceAccessLossReason = 'removed' | 'archived';
+
+type Listener = (data: unknown) => void;
+type SocketLike = {
+  on(event: string, listener: Listener): unknown;
+  off(event: string, listener: Listener): unknown;
+};
+
+/**
+ * Calls `onLost` with the space id for each access-lost or archive event;
+ * returns the unsubscribe. Malformed events are ignored.
+ */
+export function onSpaceAccessLost(
+  socket: SocketLike,
+  onLost: (spaceId: string, reason: SpaceAccessLossReason) => void,
+): () => void {
+  const removed: Listener = (data) => {
+    const id = (data as { space_id?: unknown } | null)?.space_id;
+    if (typeof id === 'string' && id) onLost(id, 'removed');
+  };
+  const archived: Listener = (data) => {
+    const id = (data as { id?: unknown } | null)?.id;
+    if (typeof id === 'string' && id) onLost(id, 'archived');
+  };
+  socket.on(SPACE_ACCESS_LOST_EVENT, removed);
+  socket.on(SPACE_ARCHIVED_EVENT, archived);
+  return () => {
+    socket.off(SPACE_ACCESS_LOST_EVENT, removed);
+    socket.off(SPACE_ARCHIVED_EVENT, archived);
+  };
+}
+
+export type ChatSpacesState<S extends { id: string }, T extends { space_id?: string } | null> = {
+  spaces: S[];
+  activeSpaceId: string | null;
+  unreadCounts: Map<string, number>;
+  mentionCounts: Map<string, number>;
+  threadMessage: T;
+};
+
+export function dropSpaceFromList<S extends { id: string }>(spaces: S[], spaceId: string): S[] {
+  return spaces.some((space) => space.id === spaceId) ? spaces.filter((space) => space.id !== spaceId) : spaces;
+}
+
+export function dropSpaceCount(counts: Map<string, number>, spaceId: string): Map<string, number> {
+  if (!counts.has(spaceId)) return counts;
+  const next = new Map(counts);
+  next.delete(spaceId);
+  return next;
+}
+
+export function dropActiveSpace(activeSpaceId: string | null, spaceId: string): string | null {
+  return activeSpaceId === spaceId ? null : activeSpaceId;
+}
+
+export function dropSpaceThread<T extends { space_id?: string } | null>(threadMessage: T, spaceId: string): T | null {
+  return threadMessage?.space_id === spaceId ? null : threadMessage;
+}
+
+/** The chat state with every trace of `spaceId` removed. */
+export function withoutSpace<S extends { id: string }, T extends { space_id?: string } | null>(
+  state: ChatSpacesState<S, T>,
+  spaceId: string,
+): ChatSpacesState<S, T | null> {
+  return {
+    spaces: dropSpaceFromList(state.spaces, spaceId),
+    activeSpaceId: dropActiveSpace(state.activeSpaceId, spaceId),
+    unreadCounts: dropSpaceCount(state.unreadCounts, spaceId),
+    mentionCounts: dropSpaceCount(state.mentionCounts, spaceId),
+    threadMessage: dropSpaceThread(state.threadMessage, spaceId),
+  };
+}
+
+/** Whether the chat screen currently shows `spaceId` (named in the URL, or the active space when none is). */
+export function isSpaceOpen(pathname: string, search: string, activeSpaceId: string | null, spaceId: string): boolean {
+  if (!pathname.startsWith('/chat')) return false;
+  const urlSpaceId = new URLSearchParams(search).get('space');
+  return urlSpaceId ? urlSpaceId === spaceId : activeSpaceId === spaceId;
+}
+
+/**
+ * Whether the screen must leave the lost space. A workspace member who leaves
+ * a public room may still read it read-only, so that room turns into the
+ * preview (fetched afresh, with its own access check) instead.
+ */
+export function mustLeaveLostSpace(
+  reason: SpaceAccessLossReason,
+  lostSpace: { type?: string | null } | undefined,
+  canBrowsePublic: boolean,
+): boolean {
+  if (reason === 'archived') return true;
+  return !(lostSpace?.type === 'public' && canBrowsePublic);
+}
+
+/** Whether a cached SWR key holds content of `spaceId`. */
+export function isSpaceCacheKey(key: unknown, spaceId: string): boolean {
+  if (typeof key !== 'string' || !spaceId) return false;
+  const encoded = encodeURIComponent(spaceId);
+  return [spaceId, encoded].some((id) =>
+    key.includes(`space_id=${id}&`)
+    || key.endsWith(`space_id=${id}`)
+    || key.includes(`/api/spaces/${id}/`)
+    || key.endsWith(`/api/spaces/${id}`)
+    || key.includes(`/api/messages/${id}?`)
+    || key.endsWith(`/api/messages/${id}`));
+}
+
+/**
+ * Whether the chat page shows the no-access notice: the URL names the lost
+ * space, or names none after the screen left it.
+ */
+export function showsNoAccessNotice(urlSpaceId: string | null, lostSpaceId: string | null): boolean {
+  return !!lostSpaceId && (!urlSpaceId || urlSpaceId === lostSpaceId);
+}

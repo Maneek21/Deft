@@ -1,0 +1,104 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {
+  NO_ROOM_ACCESS_MESSAGE,
+  isSpaceCacheKey,
+  isSpaceOpen,
+  mustLeaveLostSpace,
+  onSpaceAccessLost,
+  showsNoAccessNotice,
+  withoutSpace,
+} from './space-access';
+import { chatViewFor } from './public-spaces';
+
+function fakeSocket() {
+  const listeners = new Map<string, Set<(data: unknown) => void>>();
+  return {
+    on: (event: string, l: (data: unknown) => void) => { (listeners.get(event) ?? listeners.set(event, new Set()).get(event)!).add(l); },
+    off: (event: string, l: (data: unknown) => void) => { listeners.get(event)?.delete(l); },
+    deliver: (event: string, data: unknown) => { for (const l of [...(listeners.get(event) ?? [])]) l(data); },
+    count: () => [...listeners.values()].reduce((n, set) => n + set.size, 0),
+  };
+}
+
+test('W2-LIFE-003: access-lost and archive events reach the handler with the space id only', () => {
+  const socket = fakeSocket();
+  const seen: Array<[string, string]> = [];
+  const stop = onSpaceAccessLost(socket, (id, reason) => seen.push([id, reason]));
+  socket.deliver('space:access_lost', { space_id: 'room-a' });
+  socket.deliver('space:deleted', { id: 'room-b' });
+  socket.deliver('space:access_lost', { id: 'wrong-shape' });
+  socket.deliver('space:access_lost', null);
+  socket.deliver('space:deleted', { space_id: 'wrong-shape' });
+  assert.deepEqual(seen, [['room-a', 'removed'], ['room-b', 'archived']]);
+  stop();
+  assert.equal(socket.count(), 0);
+  socket.deliver('space:access_lost', { space_id: 'room-c' });
+  assert.equal(seen.length, 2);
+});
+
+test('W2-LIFE-003: losing a space drops it from the list, badges, active space and open thread', () => {
+  const state = {
+    spaces: [{ id: 'room-a', name: 'Secret' }, { id: 'room-b', name: 'Kept' }],
+    activeSpaceId: 'room-a',
+    unreadCounts: new Map([['room-a', 3], ['room-b', 1]]),
+    mentionCounts: new Map([['room-a', 1]]),
+    threadMessage: { id: 'm1', space_id: 'room-a', content: 'CANARY-OLD' },
+  };
+  const next = withoutSpace(state, 'room-a');
+  assert.deepEqual(next.spaces.map((s) => s.id), ['room-b']);
+  assert.equal(next.activeSpaceId, null);
+  assert.deepEqual([...next.unreadCounts], [['room-b', 1]]);
+  assert.deepEqual([...next.mentionCounts], []);
+  assert.equal(next.threadMessage, null);
+  assert.doesNotMatch(JSON.stringify({ ...next, unreadCounts: [...next.unreadCounts] }), /room-a|CANARY-OLD/);
+  // The original state is not mutated; another space's thread is kept.
+  assert.equal(state.unreadCounts.get('room-a'), 3);
+  const other = withoutSpace({ ...state, activeSpaceId: 'room-b', threadMessage: { id: 'm2', space_id: 'room-b', content: 'kept' } }, 'room-a');
+  assert.equal(other.activeSpaceId, 'room-b');
+  assert.equal(other.threadMessage?.id, 'm2');
+});
+
+test('W2-LIFE-003: the lost space is open when the chat URL names it, or it is active with none named', () => {
+  assert.equal(isSpaceOpen('/chat', '?space=room-a', 'room-b', 'room-a'), true);
+  assert.equal(isSpaceOpen('/chat', '?space=room-b&thread=t', 'room-a', 'room-a'), false);
+  assert.equal(isSpaceOpen('/chat', '', 'room-a', 'room-a'), true);
+  assert.equal(isSpaceOpen('/tasks', '?space=room-a', 'room-a', 'room-a'), false);
+});
+
+test('W2-LIFE-003: the screen leaves a lost private room or archive; a member keeps a public room as preview', () => {
+  assert.equal(mustLeaveLostSpace('removed', { type: 'private' }, true), true);
+  assert.equal(mustLeaveLostSpace('removed', { type: 'dm' }, true), true);
+  assert.equal(mustLeaveLostSpace('removed', { type: 'public' }, false), true, 'a guest cannot read a public room it left');
+  assert.equal(mustLeaveLostSpace('removed', undefined, true), true);
+  assert.equal(mustLeaveLostSpace('removed', { type: 'public' }, true), false);
+  assert.equal(mustLeaveLostSpace('archived', { type: 'public' }, true), true);
+});
+
+test('W2-LIFE-003: cached content keys of the lost space are found, other spaces are kept', () => {
+  assert.equal(isSpaceCacheKey('/api/agent/actions/pending-by-space?space_id=room-a', 'room-a'), true);
+  assert.equal(isSpaceCacheKey('/api/work-intents?space_id=room-a&limit=100', 'room-a'), true);
+  assert.equal(isSpaceCacheKey('/api/spaces/room-a/canvas', 'room-a'), true);
+  assert.equal(isSpaceCacheKey('/api/messages/room-a?cursor=x', 'room-a'), true);
+  assert.equal(isSpaceCacheKey('/api/work-intents?space_id=room-ab&limit=100', 'room-a'), false);
+  assert.equal(isSpaceCacheKey('/api/spaces/room-ab/canvas', 'room-a'), false);
+  assert.equal(isSpaceCacheKey(['/api/spaces/room-a'], 'room-a'), false);
+  assert.equal(isSpaceCacheKey('/api/spaces/room-a', ''), false);
+});
+
+test('W2-LIFE-003: the chat page shows the no-access notice instead of the lost room, until another room is opened', () => {
+  assert.equal(NO_ROOM_ACCESS_MESSAGE, 'You no longer have access to this room');
+  assert.equal(showsNoAccessNotice('room-a', 'room-a'), true);
+  assert.equal(showsNoAccessNotice(null, 'room-a'), true);
+  assert.equal(showsNoAccessNotice('room-b', 'room-a'), false);
+  assert.equal(showsNoAccessNotice('room-a', null), false);
+  // After the drop the lost room is not joined, so without the notice it would
+  // fall to the read-only preview; with the notice the page shows the message.
+  assert.equal(chatViewFor('room-a', ['room-b'], 'room-a'), 'preview');
+});
+
+test('W2-LIFE-003: re-adding the person brings the room back as chat', () => {
+  const state = { spaces: [{ id: 'room-b' }], activeSpaceId: null, unreadCounts: new Map(), mentionCounts: new Map(), threadMessage: null };
+  const reloaded = { ...state, spaces: [...state.spaces, { id: 'room-a' }] };
+  assert.equal(chatViewFor('room-a', reloaded.spaces.map((s) => s.id), 'room-a'), 'chat');
+});
