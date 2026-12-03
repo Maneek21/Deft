@@ -234,7 +234,38 @@ export async function evictActiveHuddleParticipants(scope: HuddleEvictionScope):
   // Do this after huddle teardown so direct huddle:ended/user_left events can
   // be delivered before an org socket is disconnected or a space room emptied.
   revokeRealtimeAccess(scope);
+  // W2-LIFE-003: every tab of the person who lost the space drops it now.
+  if (scope.reason === 'space_membership_revoked') emitSpaceAccessLost(scope.orgId, scope.userId, scope.spaceId);
   return evicted;
+}
+
+/**
+ * Tell one person's clients in `orgId` that they no longer have `spaceId`, so
+ * an open screen drops the room, its messages and its composer at once. The
+ * event carries the space id only, never content, and reaches nobody else.
+ * Sent after the person's sockets left the space room, so no later message of
+ * the space follows it.
+ */
+export function emitSpaceAccessLost(orgId: string, userId: string, spaceId: string): void {
+  try {
+    emitToUser(orgId, userId, 'space:access_lost', { space_id: spaceId });
+  } catch {
+    // Membership already ended in the database; this notice is best effort.
+    console.error('Failed to send space access-lost notice:');
+  }
+}
+
+/**
+ * Tell one person's clients in `orgId` that they were added to `spaceId`, so
+ * the room appears without a reload. Same event and shape as a self-join
+ * (`space:member_joined`); only the added person receives it.
+ */
+export function emitSpaceMemberAdded(orgId: string, userId: string, spaceId: string): void {
+  try {
+    emitToUser(orgId, userId, 'space:member_joined', { space_id: spaceId, user_id: userId });
+  } catch {
+    console.error('Failed to send space member-added notice:');
+  }
 }
 
 // Presence is tracked per (org, user) from the sockets actually authenticated

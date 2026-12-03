@@ -54,6 +54,7 @@ import {
 import { statusLabel } from '@/lib/task-status-labels';
 import { createCoalescedRefresh, createSnapshotGuard, progressAfterRead, progressFromEvent, TERMINAL_AGENT_PROGRESS_STATUSES, type TaskAgentProgressEvent } from '@/lib/task-agent-progress';
 import { useProjectResolvedConfig, priorityLabel, priorityFullLabel, type CanonicalPriority } from '@/hooks/use-project-resolved-config';
+import { HIDDEN_DETAILS_TEXT } from '@/lib/hidden-details';
 
 // Register built-in slash menu commands (idempotent).
 registerBuiltInCommands();
@@ -723,6 +724,8 @@ export function TaskDetail({ taskId, projectPrefix, onClose, onUpdated, onDuplic
     status: 'queued' | 'pending' | 'delivered' | 'acknowledged' | 'started' | 'approval_pending' | 'needs_human' | 'blocked' | 'completed' | 'failed' | 'cancelled';
     total_steps: number;
     error?: string;
+    /** The server withheld the milestone text from this reader (W2-FIX-006). */
+    details_hidden?: boolean;
   } | null>(null);
   const [agentOutcome, setAgentOutcome] = useState<AgentOutcome | null>(null);
 
@@ -2016,6 +2019,11 @@ export function TaskDetail({ taskId, projectPrefix, onClose, onUpdated, onDuplic
                       <strong>{agentLabel}</strong> is on step {stepNum} of {total}:{' '}
                       {agentProgress.step_description}
                     </>
+                  )}
+                  {agentProgress.details_hidden && (
+                    <span className="ml-1" style={{ color: 'var(--muted)' }} data-testid="agent-progress-hidden">
+                      {HIDDEN_DETAILS_TEXT}
+                    </span>
                   )}
                 </span>
               </div>

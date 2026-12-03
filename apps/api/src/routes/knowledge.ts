@@ -1,11 +1,12 @@
 import { Hono } from 'hono';
-import { eq, and, desc, ilike, or, sql } from 'drizzle-orm';
+import { eq, and, desc, ilike, ne, or, sql } from 'drizzle-orm';
 import { db } from '../lib/db.js';
 import { wikiPages, wikiCitations, messages, users, spaces } from '@deft/db/schema';
 import { getIO } from '../socket.js';
 import { enqueue, QUEUE_NAMES } from '../lib/queues.js';
 import { canReadSpace, requireSpaceMembership } from '../lib/space-membership.js';
 import { visibleWikiPageCondition, wikiPageRelevantToSpaceCondition } from '../lib/wiki-visibility.js';
+import { isGuestRole } from '../lib/guest-org-memory.js';
 import { toPlainText } from '../lib/plain-text.js';
 import { createNativeKnowledge } from '../lib/native-context-create.js';
 
@@ -408,6 +409,8 @@ knowledgeRoutes.patch('/:spaceId/knowledge/:id', async (c) => {
         eq(wikiPages.space_id, spaceId),
         visibleWikiPageCondition(user.id),
         eq(wikiPages.is_deleted, false),
+        // W2-AI-001: a guest never writes team-wide (org) memory.
+        ...(isGuestRole(user.role) ? [ne(wikiPages.scope, 'org')] : []),
       ))
       .returning();
 
@@ -464,6 +467,8 @@ knowledgeRoutes.delete('/:spaceId/knowledge/:id', async (c) => {
         eq(wikiPages.org_id, user.org_id),
         eq(wikiPages.space_id, spaceId),
         visibleWikiPageCondition(user.id),
+        // W2-AI-001: a guest never writes team-wide (org) memory.
+        ...(isGuestRole(user.role) ? [ne(wikiPages.scope, 'org')] : []),
       ))
       .returning();
 
