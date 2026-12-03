@@ -40,7 +40,7 @@ import { visibleNoteCondition } from './note-visibility.js';
 import { capabilityService } from './capability-service.js';
 import { eq, and, ilike, desc, sql, lt, gte, inArray, or } from 'drizzle-orm';
 import { resolveReadableRoom, retrieveContext, retrievedWikiAudienceCondition } from './retrieve-context.js';
-import { publicSpaceVisibleSql } from './space-visibility.js';
+import { publicSpaceVisibleSql, readableSpaceSql } from './space-visibility.js';
 import { isManager } from '../middleware/privacy-guard.js';
 import { velocityCalculator, workloadAnalyzer, skillsGapAnalyzer } from '../services/team-analytics.js';
 import { generateOneOnePrep } from '../services/oneone-prep.js';
@@ -896,6 +896,8 @@ async function executeToolCallFor(
         stats.tasks_created = Number(row?.count ?? 0);
       }
 
+      // Message totals count only rooms the asker can read: a private room,
+      // DM or group DM they are not in adds nothing.
       if (metric === 'messages_sent' || metric === 'all') {
         const [row] = await db
           .select({ count: sql<number>`count(*)` })
@@ -903,6 +905,7 @@ async function executeToolCallFor(
           .where(
             and(
               eq(messages.org_id, orgId),
+              readableSpaceSql(_userId, messages.space_id, messages.org_id),
               eq(messages.is_deleted, false),
               gte(messages.created_at, since),
             ),
@@ -917,6 +920,7 @@ async function executeToolCallFor(
           .where(
             and(
               eq(messages.org_id, orgId),
+              readableSpaceSql(_userId, messages.space_id, messages.org_id),
               eq(messages.is_deleted, false),
               gte(messages.created_at, since),
             ),
@@ -1423,7 +1427,8 @@ async function executeToolCallFor(
         .orderBy(desc(taskActivity.created_at))
         .limit(20);
 
-      // Message counts by space
+      // Message counts by space, in rooms the asker can read only: a private
+      // room, DM or group DM they are not in is neither counted nor named.
       const messageCounts = await db
         .select({
           space_name: spaces.name,
@@ -1435,6 +1440,7 @@ async function executeToolCallFor(
           and(
             eq(messages.user_id, targetUser.id),
             eq(messages.org_id, orgId),
+            readableSpaceSql(_userId, messages.space_id, messages.org_id),
             eq(messages.is_deleted, false),
             gte(messages.created_at, since),
           ),
@@ -1946,19 +1952,22 @@ async function executeToolCallFor(
           ));
         const overdueTasks = Number(overdueRow?.count ?? 0);
 
-        // Recent messages
+        // Recent messages, in rooms the asker can read: a private room, DM or
+        // group DM they are not in counts for nothing.
         const [msgRow] = await db
           .select({ count: sql<number>`count(*)::int` })
           .from(messages)
           .where(and(
             eq(messages.org_id, orgId),
             eq(messages.user_id, member.userId),
+            readableSpaceSql(_userId, messages.space_id, messages.org_id),
             eq(messages.is_deleted, false),
             gte(messages.created_at, oneWeekAgo),
           ));
         const messageCount = Number(msgRow?.count ?? 0);
 
-        // Activity trend from peoplePatterns
+        // Activity trend from peoplePatterns, built only from rooms every
+        // member can read (services/people-graph.ts).
         const [activityTrend] = await db
           .select({ pattern_data: peoplePatterns.pattern_data })
           .from(peoplePatterns)

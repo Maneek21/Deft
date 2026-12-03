@@ -36,6 +36,20 @@ export function unjoinedPublicSpaceReadableSql(userId: string | SQL): SQL {
 }
 
 /**
+ * True when the space `spaceId` of `orgId` is one every active member of its
+ * workspace who is not a guest can read, whoever they are: public and not
+ * archived (the reader-independent part of unjoinedPublicSpaceReadableSql).
+ * For data built once and shared with the whole workspace (the People
+ * Graph), as unrestrictedTaskCondition is for tasks. Its own alias, so
+ * `spaceId` may be a column of an outer `spaces`.
+ */
+export function workspaceReadableSpaceSql(spaceId: SQLWrapper, orgId: SQLWrapper): SQL {
+  return sql`EXISTS (SELECT 1 FROM spaces workspace_space
+    WHERE workspace_space.id = ${spaceId} AND workspace_space.org_id = ${orgId}
+      AND workspace_space.type = 'public' AND workspace_space.is_archived = false)`;
+}
+
+/**
  * `canReadSpace` as a condition for any query: the space `spaceId` of `orgId`
  * is one `userId` can read today. They are in it (archived or not), or it is
  * a public, unarchived space and they are a member of the workspace who is

@@ -23,20 +23,36 @@ import {
 } from '@deft/db/schema';
 import { eq, and, gte, sql, inArray, ne, desc } from 'drizzle-orm';
 import { unrestrictedTaskCondition } from '../lib/task-visibility.js';
+import { workspaceReadableSpaceSql } from '../lib/space-visibility.js';
+import { workspaceWikiPageSql } from '../lib/wiki-visibility.js';
+
+// The People Graph is shared by the whole workspace: Defty's find_expert,
+// get_team_dynamics, analyze_skills_gap and get_team_health, and the 1:1
+// prep, read it for people other than its subjects. So it is built only from
+// content every member can read: messages in public, unarchived rooms
+// (workspaceReadableSpaceSql), unrestricted tasks (unrestrictedTaskCondition)
+// and org wiki pages (workspaceWikiPageSql). A private room, a DM, a group DM
+// or an archived room adds nothing to it.
+
+/** Messages of `orgId` in a room every member can read. */
+function workspaceReadableMessage(orgId: string) {
+  return and(eq(messages.org_id, orgId), workspaceReadableSpaceSql(messages.space_id, messages.org_id));
+}
 
 // ═══ INTERACTION MATRIX ═══
 
 /**
- * Build/update the interaction matrix for an org based on last 24h of messages.
+ * Build/update the interaction matrix for an org based on last 24h of messages
+ * in rooms every member can read (no DMs, group DMs, private or archived
+ * rooms, so dm_count no longer grows).
  * For channel messages: interaction between sender and each other space member.
- * For DMs: increment dm_count only (never read content).
  * For @mentions: +2 interaction_count, +1 mention_count.
  * For thread replies: increment thread_co_participation between replier and parent author.
  */
 export async function buildInteractionMatrix(orgId: string): Promise<void> {
   const cutoff = new Date(Date.now() - 24 * 60 * 60 * 1000);
 
-  // Fetch all messages in this org from the last 24 hours
+  // Messages from the last 24 hours in rooms every member can read
   const recentMessages = await db
     .select({
       id: messages.id,
@@ -49,7 +65,7 @@ export async function buildInteractionMatrix(orgId: string): Promise<void> {
     .from(messages)
     .where(
       and(
-        eq(messages.org_id, orgId),
+        workspaceReadableMessage(orgId),
         eq(messages.is_deleted, false),
         gte(messages.created_at, cutoff),
       ),
@@ -59,13 +75,6 @@ export async function buildInteractionMatrix(orgId: string): Promise<void> {
 
   // Collect all unique space IDs
   const spaceIds = [...new Set(recentMessages.map((m) => m.space_id))];
-
-  // Fetch space types for all relevant spaces
-  const spaceRows = await db
-    .select({ id: spaces.id, type: spaces.type })
-    .from(spaces)
-    .where(inArray(spaces.id, spaceIds));
-  const spaceTypeMap = new Map(spaceRows.map((s) => [s.id, s.type]));
 
   // Fetch space members for all relevant spaces
   const memberRows = await db
@@ -92,7 +101,7 @@ export async function buildInteractionMatrix(orgId: string): Promise<void> {
     const parentMessages = await db
       .select({ id: messages.id, user_id: messages.user_id })
       .from(messages)
-      .where(inArray(messages.id, uniqueParentIds));
+      .where(and(workspaceReadableMessage(orgId), inArray(messages.id, uniqueParentIds)));
     for (const pm of parentMessages) {
       parentAuthorMap.set(pm.id, pm.user_id);
     }
@@ -125,22 +134,12 @@ export async function buildInteractionMatrix(orgId: string): Promise<void> {
   }
 
   for (const msg of recentMessages) {
-    const spaceType = spaceTypeMap.get(msg.space_id);
     const members = spaceMembersMap.get(msg.space_id) || [];
 
-    if (spaceType === 'dm' || spaceType === 'group_dm') {
-      // DMs: increment dm_count only between sender and each other member
-      for (const memberId of members) {
-        if (memberId !== msg.user_id) {
-          addDelta(msg.user_id, memberId, 'dm_count', 1);
-        }
-      }
-    } else {
-      // Channel message: interaction between sender and each other space member
-      for (const memberId of members) {
-        if (memberId !== msg.user_id) {
-          addDelta(msg.user_id, memberId, 'interaction_count', 1);
-        }
+    // Channel message: interaction between sender and each other space member
+    for (const memberId of members) {
+      if (memberId !== msg.user_id) {
+        addDelta(msg.user_id, memberId, 'interaction_count', 1);
       }
     }
 
@@ -225,7 +224,8 @@ export async function extractExpertise(orgId: string): Promise<void> {
   // BYOK — resolve once, reuse across all batches below.
   const orgConfig = await getOrgAIConfig(orgId);
 
-  // Fetch recent messages (exclude DMs for privacy)
+  // Recent messages in rooms every member can read (no DMs, group DMs,
+  // private or archived rooms): only these reach the model.
   const recentMessages = await db
     .select({
       id: messages.id,
@@ -234,14 +234,11 @@ export async function extractExpertise(orgId: string): Promise<void> {
       space_id: messages.space_id,
     })
     .from(messages)
-    .innerJoin(spaces, eq(messages.space_id, spaces.id))
     .where(
       and(
-        eq(messages.org_id, orgId),
+        workspaceReadableMessage(orgId),
         eq(messages.is_deleted, false),
         gte(messages.created_at, cutoff),
-        ne(spaces.type, 'dm'),
-        ne(spaces.type, 'group_dm'),
       ),
     );
 
@@ -441,6 +438,8 @@ Respond ONLY with valid JSON array. Each element: { "idx": number, "topics": str
     .where(
       and(
         eq(wikiPages.org_id, orgId),
+        // Org pages only: a private or space page is not every member's to read.
+        workspaceWikiPageSql(),
         eq(wikiPages.is_deleted, false),
         sql`${wikiPages.created_at} > NOW() - INTERVAL '24 hours'`,
       ),
@@ -550,7 +549,9 @@ Respond ONLY with valid JSON array. Each element: { "idx": number, "topics": str
 // ═══ PATTERN ANALYSIS ═══
 
 /**
- * Analyze communication and activity patterns for each user in the org.
+ * Analyze communication and activity patterns for each user in the org, from
+ * messages in rooms every member can read only (the patterns are read for
+ * people other than their subject: get_team_health, the 1:1 prep).
  * Patterns: active_hours, response_time, activity_trend, collaboration_preference.
  */
 export async function analyzePatterns(orgId: string): Promise<void> {
@@ -580,7 +581,7 @@ export async function analyzePatterns(orgId: string): Promise<void> {
         .from(messages)
         .where(
           and(
-            eq(messages.org_id, orgId),
+            workspaceReadableMessage(orgId),
             eq(messages.user_id, userId),
             eq(messages.is_deleted, false),
             gte(messages.created_at, sevenDaysAgo),
@@ -647,7 +648,7 @@ export async function analyzePatterns(orgId: string): Promise<void> {
         .from(messages)
         .where(
           and(
-            eq(messages.org_id, orgId),
+            workspaceReadableMessage(orgId),
             eq(messages.is_deleted, false),
             gte(messages.created_at, sevenDaysAgo),
             sql`${messages.content} LIKE ${'%' + userId + '%'}`,
@@ -726,7 +727,7 @@ export async function analyzePatterns(orgId: string): Promise<void> {
         .from(messages)
         .where(
           and(
-            eq(messages.org_id, orgId),
+            workspaceReadableMessage(orgId),
             eq(messages.user_id, userId),
             eq(messages.is_deleted, false),
             gte(messages.created_at, sevenDaysAgo),
@@ -738,7 +739,7 @@ export async function analyzePatterns(orgId: string): Promise<void> {
         .from(messages)
         .where(
           and(
-            eq(messages.org_id, orgId),
+            workspaceReadableMessage(orgId),
             eq(messages.user_id, userId),
             eq(messages.is_deleted, false),
             gte(messages.created_at, fourteenDaysAgo),
@@ -828,41 +829,16 @@ export async function analyzePatterns(orgId: string): Promise<void> {
           },
         });
 
-      // ── collaboration_preference: DM vs public ratio, thread usage, channels active ──
-      const [dmMessageCount] = await db
-        .select({ count: sql<number>`count(*)` })
-        .from(messages)
-        .innerJoin(spaces, eq(messages.space_id, spaces.id))
-        .where(
-          and(
-            eq(messages.org_id, orgId),
-            eq(messages.user_id, userId),
-            eq(messages.is_deleted, false),
-            gte(messages.created_at, sevenDaysAgo),
-            sql`${spaces.type} IN ('dm', 'group_dm')`,
-          ),
-        );
-
-      const [publicMessageCount] = await db
-        .select({ count: sql<number>`count(*)` })
-        .from(messages)
-        .innerJoin(spaces, eq(messages.space_id, spaces.id))
-        .where(
-          and(
-            eq(messages.org_id, orgId),
-            eq(messages.user_id, userId),
-            eq(messages.is_deleted, false),
-            gte(messages.created_at, sevenDaysAgo),
-            sql`${spaces.type} NOT IN ('dm', 'group_dm')`,
-          ),
-        );
+      // ── collaboration_preference: thread usage, channels active ──
+      // Public rooms only, so there is no DM share to measure: DMs and group
+      // DMs are not every member's to read.
 
       const [threadCount] = await db
         .select({ count: sql<number>`count(*)` })
         .from(messages)
         .where(
           and(
-            eq(messages.org_id, orgId),
+            workspaceReadableMessage(orgId),
             eq(messages.user_id, userId),
             eq(messages.is_deleted, false),
             gte(messages.created_at, sevenDaysAgo),
@@ -875,17 +851,15 @@ export async function analyzePatterns(orgId: string): Promise<void> {
         .from(messages)
         .where(
           and(
-            eq(messages.org_id, orgId),
+            workspaceReadableMessage(orgId),
             eq(messages.user_id, userId),
             eq(messages.is_deleted, false),
             gte(messages.created_at, sevenDaysAgo),
           ),
         );
 
-      const dmCount = Number(dmMessageCount?.count ?? 0);
-      const publicCount = Number(publicMessageCount?.count ?? 0);
-      const totalMsgs = dmCount + publicCount;
-      const dmRatio = totalMsgs > 0 ? dmCount / totalMsgs : 0;
+      const publicCount = recentMsgCount;
+      const totalMsgs = publicCount;
       const threadUsageRate = recentMsgCount > 0 ? Number(threadCount?.count ?? 0) / recentMsgCount : 0;
 
       await db
@@ -895,9 +869,7 @@ export async function analyzePatterns(orgId: string): Promise<void> {
           user_id: userId,
           pattern_type: 'collaboration_preference',
           pattern_data: {
-            dm_count: dmCount,
             public_count: publicCount,
-            dm_ratio: Math.round(dmRatio * 100) / 100,
             thread_usage_rate: Math.round(threadUsageRate * 100) / 100,
             channels_active: Number(channelsActive?.count ?? 0),
           },
@@ -908,9 +880,7 @@ export async function analyzePatterns(orgId: string): Promise<void> {
           target: [peoplePatterns.org_id, peoplePatterns.user_id, peoplePatterns.pattern_type],
           set: {
             pattern_data: {
-              dm_count: dmCount,
               public_count: publicCount,
-              dm_ratio: Math.round(dmRatio * 100) / 100,
               thread_usage_rate: Math.round(threadUsageRate * 100) / 100,
               channels_active: Number(channelsActive?.count ?? 0),
             },
@@ -1085,6 +1055,9 @@ export async function detectRelationships(orgId: string): Promise<void> {
         sql`${wikiPages.user_id} != cited.user_id`,
         eq(wikiPages.is_deleted, false),
         sql`cited.is_deleted = false`,
+        // Both pages are org pages every member can read.
+        workspaceWikiPageSql(),
+        workspaceWikiPageSql({ scope: sql`cited.scope`, createdVia: sql`cited.created_via` }),
       ),
     )
     .groupBy(wikiPages.user_id, sql`cited.user_id`)
@@ -1199,7 +1172,8 @@ export async function detectRelationships(orgId: string): Promise<void> {
   // A user who belongs to ≥3 distinct spaces AND has ≥2 distinct expertise topics
   // is a "bridge". We link them to their highest-scoring interaction partner.
 
-  // Find all users with ≥3 space memberships in this org
+  // Find all users with ≥3 memberships in rooms every member can read (a
+  // private room, DM or group DM membership is not every member's to see)
   const spaceMemberCounts = await db
     .select({
       user_id: spaceMembers.user_id,
@@ -1210,6 +1184,7 @@ export async function detectRelationships(orgId: string): Promise<void> {
     .where(
       and(
         eq(spaces.org_id, orgId),
+        workspaceReadableSpaceSql(spaces.id, spaces.org_id),
       ),
     )
     .groupBy(spaceMembers.user_id)

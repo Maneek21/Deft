@@ -16,7 +16,17 @@ import {
 import { eq, and, gte, sql, desc, lt } from 'drizzle-orm';
 import { getDayBoundaries, getOrgTimezone } from '../lib/task-dates.js';
 import { visibleTaskSql } from '../lib/task-visibility.js';
+import { readableSpaceSql } from '../lib/space-visibility.js';
+import { visibleWikiPageCondition } from '../lib/wiki-visibility.js';
 
+/**
+ * The prep is written for one manager (`managerId`, an owner or admin). Every
+ * number, name and line in it, and everything sent to the model, comes only
+ * from content that manager can read: messages in rooms they can read
+ * (readableSpaceSql), tasks they can see (visibleTaskSql), wiki pages they
+ * can read (visibleWikiPageCondition), and the People Graph, which is built
+ * only from content every member can read (services/people-graph.ts).
+ */
 export async function generateOneOnePrep(
   managerId: string,
   reportId: string,
@@ -120,7 +130,8 @@ export async function generateOneOnePrep(
       ),
     );
 
-  // Messages sent (count and top spaces)
+  // Messages sent (count and top spaces), in rooms the manager can read: a
+  // private room, DM or group DM they are not in is neither counted nor named.
   const messagesBySpace = await db
     .select({
       spaceName: spaces.name,
@@ -133,6 +144,7 @@ export async function generateOneOnePrep(
       and(
         eq(messages.org_id, orgId),
         eq(messages.user_id, reportId),
+        readableSpaceSql(managerId, messages.space_id, messages.org_id),
         eq(messages.is_deleted, false),
         gte(messages.created_at, sinceDate),
       ),
@@ -205,7 +217,8 @@ export async function generateOneOnePrep(
       ),
     );
 
-  // Commitments — read from wiki_pages tagged 'commitment' that reference the report
+  // Commitments — read from wiki_pages tagged 'commitment' that reference the
+  // report, among the pages the manager can read
   const commitmentPages = await db
     .select({
       id: wikiPages.id,
@@ -218,6 +231,7 @@ export async function generateOneOnePrep(
     .where(
       and(
         eq(wikiPages.org_id, orgId),
+        visibleWikiPageCondition(managerId, orgId),
         eq(wikiPages.is_deleted, false),
         sql`${wikiPages.tags} @> ARRAY['commitment']::text[]`,
         sql`${wikiPages.referenced_user_ids} @> ARRAY[${reportId}]::text[]`,
