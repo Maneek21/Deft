@@ -1,6 +1,7 @@
 'use client';
 
 import { useState, useEffect, useCallback } from 'react';
+import { HIDDEN_DETAILS_TEXT } from '@/lib/hidden-details';
 import Link from 'next/link';
 import { useParams } from 'next/navigation';
 import { api } from '@/lib/api';
@@ -20,6 +21,8 @@ type HeartbeatTurn = {
   outcome: string;
   outcome_reason: string | null;
   summary: string | null;
+  /** The server withheld the summary (W2-FIX-006). */
+  summary_hidden?: boolean;
 };
 
 type CostSummary = HeartbeatCostSummary;
@@ -287,6 +290,9 @@ export default function HeartbeatsPage() {
                     <div className="text-xs text-slate-600">
                       <span className="text-slate-500">reason:</span> {t.outcome_reason}
                     </div>
+                  )}
+                  {t.summary_hidden && !t.summary && (
+                    <div className="text-xs text-slate-500">{HIDDEN_DETAILS_TEXT}</div>
                   )}
                   {t.summary && (
                     <div className="text-xs">

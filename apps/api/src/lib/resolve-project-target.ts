@@ -1,6 +1,7 @@
 import { and, eq } from 'drizzle-orm';
 import { projectSpaces, projects, spaceMembers, spaces } from '@deft/db/schema';
 import { db } from './db.js';
+import { visibleProjectSql } from './project-visibility.js';
 
 export type ProjectTargetRow = {
   id: string;
@@ -204,12 +205,14 @@ export async function resolveProjectTarget(
       is_deleted: projects.is_deleted,
     })
     .from(projects)
-    .where(and(eq(projects.org_id, orgId), eq(projects.is_archived, false), eq(projects.is_deleted, false)));
+    .where(and(eq(projects.org_id, orgId), eq(projects.is_archived, false), eq(projects.is_deleted, false),
+      // A guest requester resolves only connected projects (project-visibility.ts).
+      args.requesterId ? visibleProjectSql(args.requesterId) : undefined));
 
   const sourceSpaceId = typeof args.sourceSpaceId === 'string' ? args.sourceSpaceId.trim() : '';
   const linkedProjectIds = new Set<string>();
   // A source-space hint may only affect resolution when the requester can
-  // read that conversation. Active projects themselves are org-readable.
+  // read that conversation. Active projects are org-readable, except to a guest.
   const sourceMembership = sourceSpaceId && args.requesterId
     ? await db.select({ spaceId: spaceMembers.space_id }).from(spaceMembers)
       .innerJoin(spaces, and(eq(spaces.id, spaceMembers.space_id), eq(spaces.org_id, orgId), eq(spaces.is_archived, false))).where(and(

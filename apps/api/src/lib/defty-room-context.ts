@@ -5,6 +5,7 @@ import { toPlainText } from './plain-text.js';
 import { visibleTaskCondition } from './task-visibility.js';
 import { deftyMessageCitation, type DeftyMessageCitation } from './defty-message-source.js';
 import { projectVisibleToAudienceSql, tasksVisibleToAudience, type DeftyAudience } from './defty-audience.js';
+import { visibleProjectSql } from './project-visibility.js';
 
 const MAX_MESSAGES = 30;
 const MAX_BODY_CHARS = 400;
@@ -164,10 +165,11 @@ export async function buildRoomContextPackWithSources(input: RoomContextInput): 
     db.select({ name: users.name }).from(spaceMembers).innerJoin(users, eq(users.id, spaceMembers.user_id))
       .innerJoin(orgMembers, and(eq(orgMembers.user_id, users.id), eq(orgMembers.org_id, input.orgId), eq(orgMembers.is_active, true)))
       .where(eq(spaceMembers.space_id, input.spaceId)).orderBy(asc(users.name)),
-    // Projects have org-wide read visibility in the native project routes.
+    // The projects the asker, and every reader of a shared room, may see
+    // (project-visibility.ts: a guest sees only connected projects).
     db.select({ id: projects.id, name: projects.name, prefix: projects.prefix }).from(projects)
       .where(and(eq(projects.org_id, input.orgId), eq(projects.is_deleted, false), eq(projects.is_archived, false),
-        projectVisibleToAudienceSql(input.audience)))
+        visibleProjectSql(input.requesterId), projectVisibleToAudienceSql(input.audience)))
       .orderBy(asc(projects.name)),
     db.select({ id: projectSpaces.project_id }).from(projectSpaces)
       .innerJoin(projects, and(eq(projects.id, projectSpaces.project_id), eq(projects.org_id, input.orgId)))

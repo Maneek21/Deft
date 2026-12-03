@@ -7,13 +7,13 @@ import {
   users,
   tasks,
   messages,
-  peoplePatterns,
   agentNudges,
   managerSettings,
   teamHealthSnapshots,
 } from '@deft/db/schema';
 import { eq, and, gte, sql, ne, count as drizzleCount, lt } from 'drizzle-orm';
 import { visibleTaskSql } from '../lib/task-visibility.js';
+import { readableSpaceSql } from '../lib/space-visibility.js';
 import { getDayBoundaries, getOrgTimezone } from '../lib/task-dates.js';
 
 type HealthStatus = 'green' | 'yellow' | 'red';
@@ -36,6 +36,14 @@ interface ActionItem {
   urgency: 'high' | 'medium' | 'low';
 }
 
+/**
+ * The pulse is written for one owner or admin (`managerId`). Every number in
+ * it, and everything sent to the model, comes only from content that person
+ * can read: messages in spaces they can read (readableSpaceSql), tasks they
+ * can see (visibleTaskSql). The shared people_patterns rows are not read:
+ * they are built from every message a person sent, private rooms and DMs
+ * included, so they cannot be narrowed to one reader.
+ */
 export async function generateManagerPulse(
   managerId: string,
   orgId: string,
@@ -113,7 +121,8 @@ export async function generateManagerPulse(
       );
     const overdueTasks = Number(overdueRow?.count ?? 0);
 
-    // 3. Messages sent yesterday
+    // 3. Messages sent yesterday, in spaces the manager can read: a private
+    // room, DM or group DM they are not in counts for nothing.
     const [msgRow] = await db
       .select({ count: sql<number>`count(*)::int` })
       .from(messages)
@@ -123,25 +132,12 @@ export async function generateManagerPulse(
           eq(messages.user_id, member.userId),
           eq(messages.is_deleted, false),
           gte(messages.created_at, yesterday),
+          readableSpaceSql(managerId, messages.space_id, messages.org_id),
         ),
       );
     const messageCount = Number(msgRow?.count ?? 0);
 
-    // 4. People patterns: activity_trend and response_time
-    const patterns = await db
-      .select()
-      .from(peoplePatterns)
-      .where(
-        and(
-          eq(peoplePatterns.org_id, orgId),
-          eq(peoplePatterns.user_id, member.userId),
-        ),
-      );
-
-    const activityTrend = patterns.find((p) => p.pattern_type === 'activity_trend');
-    const responseTime = patterns.find((p) => p.pattern_type === 'response_time');
-
-    // 5. Blocked signals — check for stalled nudges in last 24h
+    // 4. Blocked signals — check for stalled nudges in last 24h
     const blockerNudges = await db
       .select({ message: agentNudges.message })
       .from(agentNudges)
@@ -159,26 +155,8 @@ export async function generateManagerPulse(
       );
     const blockers = blockerNudges.map((n) => n.message);
 
-    // 6. Classify health
+    // 5. Classify health
     let yellowSignals = 0;
-
-    // Response time >2x baseline
-    const currentResponseTime = (responseTime?.pattern_data as any)?.current_avg_seconds;
-    const baselineResponseTime = (responseTime?.baseline_data as any)?.avg_seconds;
-    if (currentResponseTime && baselineResponseTime && currentResponseTime > 2 * baselineResponseTime) {
-      yellowSignals++;
-    }
-
-    // Activity declining >30%
-    const activityCurrent = (activityTrend?.pattern_data as any)?.current_score;
-    const activityBaseline = (activityTrend?.baseline_data as any)?.score;
-    const activityDeclinePercent =
-      activityCurrent != null && activityBaseline != null && activityBaseline > 0
-        ? ((activityBaseline - activityCurrent) / activityBaseline) * 100
-        : 0;
-    if (activityDeclinePercent > 30) {
-      yellowSignals++;
-    }
 
     // Overdue tasks
     if (overdueTasks > 0) {
@@ -209,10 +187,6 @@ export async function generateManagerPulse(
     if (blockers.length > 0) insights.push(`Blocked: ${blockers.length} stalled item(s)`);
     if (overdueTasks > 0) insights.push(`${overdueTasks} overdue task(s)`);
     if (activeTasks > overloadThreshold) insights.push(`High workload: ${activeTasks} active tasks`);
-    if (activityDeclinePercent > 30) insights.push(`Activity declined ${Math.round(activityDeclinePercent)}% this week`);
-    if (currentResponseTime && baselineResponseTime && currentResponseTime > 2 * baselineResponseTime) {
-      insights.push('Response time significantly slower than usual');
-    }
     if (insights.length === 0) {
       insights.push('On track — normal activity levels');
     }
@@ -275,15 +249,6 @@ export async function generateManagerPulse(
         userId: card.userId,
         name: card.name,
         action: `${card.name}'s workload (${card.activeTasks} tasks) is above threshold. Redistribute?`,
-        urgency: 'medium',
-      });
-    }
-
-    if (card.insight.includes('Activity declined')) {
-      actionItems.push({
-        userId: card.userId,
-        name: card.name,
-        action: `${card.name}'s activity dropped this week. Schedule a check-in?`,
         urgency: 'medium',
       });
     }

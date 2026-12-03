@@ -1,6 +1,7 @@
 import {hasHumanMcpBulkProvenance, viewerReviewAuthority} from '../lib/agent-approval-resolver.js';
 import { Hono } from 'hono';
 import { and, desc, eq, inArray, sql } from 'drizzle-orm';
+import { actionContentVisibleSql, redactActionContent } from '../lib/module-action-visibility.js';
 import {
   agentActions,
   agentEmployees,
@@ -114,13 +115,14 @@ async function hydrateApprovals(
       employee_name: agentEmployees.name,
       employee_slug: agentEmployees.slug,
       employee_avatar: agentEmployees.avatar_url,
+      content_visible: actionContentVisibleSql(viewer.role, { userId: viewer.id, orgId: viewer.org_id }),
     })
     .from(agentActions)
     .leftJoin(agentEmployees, eq(agentEmployees.id, agentActions.agent_employee_id))
     .where(and(
       theseActions,
       currentApprovalRecipientSql(viewer.id, await readReviewGateScope(tx, sql`FROM ${agentActions} WHERE ${theseActions}`)),
-    )), { isolationLevel: 'repeatable read', accessMode: 'read only' });
+    )).then((rows) => rows.map(redactActionContent)), { isolationLevel: 'repeatable read', accessMode: 'read only' });
   // Whether this viewer may approve or reject, as the approve and reject routes
   // answer; `viewer_can_approve` is absent when only the App Run approval path
   // can tell. The ids keep the page's order.

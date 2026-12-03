@@ -38,7 +38,7 @@ import { readCanvasDocument, readNoteDocument, searchNoteDocuments } from './leg
 import { capabilityService } from './capability-service.js';
 import { eq, and, ilike, desc, sql, lt, gte, inArray, or } from 'drizzle-orm';
 import { resolveReadableRoom, retrieveContext, retrievedWikiAudienceCondition } from './retrieve-context.js';
-import { publicSpaceVisibleSql } from './space-visibility.js';
+import { publicSpaceVisibleSql, readableSpaceSql } from './space-visibility.js';
 import { isManager } from '../middleware/privacy-guard.js';
 import { velocityCalculator, workloadAnalyzer, skillsGapAnalyzer } from '../services/team-analytics.js';
 import { generateOneOnePrep } from '../services/oneone-prep.js';
@@ -46,6 +46,7 @@ import { createPlanRow } from './agent-plans.js';
 import { resolveAssigneeWithMatches } from './resolve-assignee.js';
 import { peopleViewer } from './people-visibility.js';
 import { visibleTaskCondition } from './task-visibility.js';
+import { visibleProjectSql } from './project-visibility.js';
 import { allowedNextStatuses } from './task-status-machine.js';
 import { getProjectResolvedConfig } from './project-resolved-config.js';
 import {
@@ -57,7 +58,7 @@ import {
   employeeModuleActor,
 } from './module-service.js';
 import { requireActiveOrgMembership } from './org-membership.js';
-import { sourceMessageRoomSql, visibleModuleActionSql } from './module-action-visibility.js';
+import { actionContentVisibleSql, redactActionContent, sourceMessageRoomSql, visibleModuleActionSql } from './module-action-visibility.js';
 import { actionPlanRoomsReadableSql } from './plan-room-access.js';
 import { visibleCaptureActionSql } from './agent-action-visibility.js';
 import {
@@ -245,6 +246,16 @@ async function executeToolCallFor(
     return employeeProjectAccessPromise;
   };
 
+  // The People Graph (services/people-graph.ts) is built from tasks in every
+  // project, so an employee limited to some projects cannot be given it.
+  const peopleGraphRefusal = async (): Promise<{ result: any; citations: Citation[] } | null> => {
+    const access = await employeeProjectAccess();
+    if (access && (!access.resolved || !access.unrestricted)) {
+      return { result: { error: 'The People Graph is unavailable for project-scoped employees' }, citations: [] };
+    }
+    return null;
+  };
+
   // The one task-read gate: every task row, title and count Defty reads here
   // passes it, held to the readers in a shared conversation.
   const taskReadConditions = async (): Promise<any[]> => {
@@ -260,18 +271,22 @@ async function executeToolCallFor(
     return conditions;
   };
 
+  // The one project-read gate: a guest asker sees only the projects
+  // connected to what they can see (project-visibility.ts), held to every
+  // reader in a shared conversation.
   const projectReadConditions = async (): Promise<any[]> => {
+    const asker = visibleProjectSql(_userId);
     if (audience) {
       const held = projectVisibleToAudienceSql(audience);
       const access = await employeeProjectAccess();
-      if (!access || (access.resolved && access.unrestricted)) return [held];
+      if (!access || (access.resolved && access.unrestricted)) return [asker, held];
       if (!access.resolved) return [sql`false`];
-      return [held, inArray(projects.id, access.projectIds)];
+      return [asker, held, inArray(projects.id, access.projectIds)];
     }
     const access = await employeeProjectAccess();
-    if (!access || (access.resolved && access.unrestricted)) return [];
+    if (!access || (access.resolved && access.unrestricted)) return [asker];
     if (!access.resolved) return [sql`false`];
-    return [inArray(projects.id, access.projectIds)];
+    return [asker, inArray(projects.id, access.projectIds)];
   };
 
   // Check daily action limit for agent employees
@@ -889,6 +904,8 @@ async function executeToolCallFor(
         stats.tasks_created = Number(row?.count ?? 0);
       }
 
+      // Message totals count only rooms the asker can read: a private room,
+      // DM or group DM they are not in adds nothing.
       if (metric === 'messages_sent' || metric === 'all') {
         const [row] = await db
           .select({ count: sql<number>`count(*)` })
@@ -896,6 +913,7 @@ async function executeToolCallFor(
           .where(
             and(
               eq(messages.org_id, orgId),
+              readableSpaceSql(_userId, messages.space_id, messages.org_id),
               eq(messages.is_deleted, false),
               gte(messages.created_at, since),
             ),
@@ -910,6 +928,7 @@ async function executeToolCallFor(
           .where(
             and(
               eq(messages.org_id, orgId),
+              readableSpaceSql(_userId, messages.space_id, messages.org_id),
               eq(messages.is_deleted, false),
               gte(messages.created_at, since),
             ),
@@ -962,7 +981,7 @@ async function executeToolCallFor(
           .select({ id: projects.id })
           .from(projects)
           .where(
-            and(eq(projects.org_id, orgId), ilike(projects.name, `%${params.project_name}%`)),
+            and(eq(projects.org_id, orgId), visibleProjectSql(_userId), ilike(projects.name, `%${params.project_name}%`)),
           )
           .limit(1);
         if (proj) conditions.push(eq(tasks.project_id, proj.id));
@@ -1161,6 +1180,24 @@ async function executeToolCallFor(
       const { key, value, scope } = params;
       if (!key || !value || !scope) {
         return { result: { error: 'key, value, and scope are required' }, citations: [] };
+      }
+
+      // W2-AI-001: Defty stores only the asker's own memory. Org memory is
+      // readable by every member, and text Defty reads (a wiki page, a
+      // message) can ask it to copy the asker's private context there, so no
+      // role (guests included) writes org memory through Defty. Team-wide
+      // knowledge goes to the wiki, which is reviewed before it is written.
+      if (scope === 'org') {
+        return {
+          result: {
+            error: 'Defty does not save team-wide memory. Save it to your own memory (scope "user"), or propose a wiki page for the team.',
+            code: 'ORG_MEMORY_NOT_ALLOWED',
+          },
+          citations: [],
+        };
+      }
+      if (scope !== 'user' && scope !== 'conversation') {
+        return { result: { error: 'scope must be "user" or "conversation"', code: 'INVALID_SCOPE' }, citations: [] };
       }
 
       // B07: a conversation memory without its conversation would be stored
@@ -1398,7 +1435,8 @@ async function executeToolCallFor(
         .orderBy(desc(taskActivity.created_at))
         .limit(20);
 
-      // Message counts by space
+      // Message counts by space, in rooms the asker can read only: a private
+      // room, DM or group DM they are not in is neither counted nor named.
       const messageCounts = await db
         .select({
           space_name: spaces.name,
@@ -1410,6 +1448,7 @@ async function executeToolCallFor(
           and(
             eq(messages.user_id, targetUser.id),
             eq(messages.org_id, orgId),
+            readableSpaceSql(_userId, messages.space_id, messages.org_id),
             eq(messages.is_deleted, false),
             gte(messages.created_at, since),
           ),
@@ -1871,6 +1910,8 @@ async function executeToolCallFor(
     // ─── Manager / Team Tools ───
 
     case 'get_team_health': {
+      // A project-scoped employee gets the cards without the People Graph trend.
+      const graphAllowed = !(await peopleGraphRefusal());
       const userIsManager = await isManager(_userId, orgId);
 
       // Get all org members
@@ -1921,20 +1962,23 @@ async function executeToolCallFor(
           ));
         const overdueTasks = Number(overdueRow?.count ?? 0);
 
-        // Recent messages
+        // Recent messages, in rooms the asker can read: a private room, DM or
+        // group DM they are not in counts for nothing.
         const [msgRow] = await db
           .select({ count: sql<number>`count(*)::int` })
           .from(messages)
           .where(and(
             eq(messages.org_id, orgId),
             eq(messages.user_id, member.userId),
+            readableSpaceSql(_userId, messages.space_id, messages.org_id),
             eq(messages.is_deleted, false),
             gte(messages.created_at, oneWeekAgo),
           ));
         const messageCount = Number(msgRow?.count ?? 0);
 
-        // Activity trend from peoplePatterns
-        const [activityTrend] = await db
+        // Activity trend from peoplePatterns, built only from rooms every
+        // member can read (services/people-graph.ts).
+        const [activityTrend] = !graphAllowed ? [] : await db
           .select({ pattern_data: peoplePatterns.pattern_data })
           .from(peoplePatterns)
           .where(and(
@@ -2020,6 +2064,7 @@ async function executeToolCallFor(
           .where(and(
             eq(projects.org_id, orgId),
             eq(projects.is_deleted, false),
+            visibleProjectSql(_userId),
             ilike(projects.name, `%${projectName}%`),
           ))
           .limit(1);
@@ -2064,13 +2109,15 @@ async function executeToolCallFor(
         };
       }
 
-      // Resolve person by name
+      // Resolve person by name, among active members only (as the manager
+      // route does): a removed member's People Graph rows are no longer
+      // rebuilt, so they may predate the graph's public-rooms-only rule.
       const personName = params.person as string;
       const [targetUser] = await db
         .select({ id: users.id, name: users.name })
         .from(users)
         .innerJoin(orgMembers, eq(users.id, orgMembers.user_id))
-        .where(and(eq(orgMembers.org_id, orgId), ilike(users.name, `%${personName}%`)))
+        .where(and(eq(orgMembers.org_id, orgId), eq(orgMembers.is_active, true), ilike(users.name, `%${personName}%`)))
         .limit(1);
 
       if (!targetUser) {
@@ -2083,6 +2130,8 @@ async function executeToolCallFor(
     }
 
     case 'find_expert': {
+      const graphRefused = await peopleGraphRefusal();
+      if (graphRefused) return graphRefused;
       const topic = params.topic as string;
       const experts = await db
         .select({
@@ -2113,6 +2162,8 @@ async function executeToolCallFor(
     }
 
     case 'get_team_dynamics': {
+      const graphRefused = await peopleGraphRefusal();
+      if (graphRefused) return graphRefused;
       // Get relationships
       const relationships = await db
         .select({
@@ -2195,6 +2246,8 @@ async function executeToolCallFor(
     }
 
     case 'analyze_skills_gap': {
+      const graphRefused = await peopleGraphRefusal();
+      if (graphRefused) return graphRefused;
       const gaps = await skillsGapAnalyzer(orgId);
       return { result: gaps, citations: [] };
     }
@@ -2221,6 +2274,9 @@ async function executeToolCallFor(
         .where(and(
           eq(burnoutAlerts.org_id, orgId),
           eq(burnoutAlerts.status, 'active'),
+          // Each alert is built from what its one recipient can read
+          // (services/burnout-detector.ts): only that recipient sees it.
+          eq(burnoutAlerts.alerted_to, _userId),
         ));
 
       // Return alerts WITHOUT message content or detailed signals — only patterns
@@ -2492,6 +2548,10 @@ async function executeToolCallFor(
       // lost one of its rooms, as its queues do (DFX3): another member who
       // shares the employee does not read them either.
       if (agentEmployeeId) conditions.push(actionPlanRoomsReadableSql());
+      // D-003: the content rule of the person the result reaches. A read as
+      // an employee on a person's behalf takes that person's role; the
+      // employee's own read (no person) keeps its row rule.
+      let contentRole: string | undefined = agentEmployeeId ? undefined : callerRole;
       if (agentEmployeeId && _userId) {
         const [person] = await db.select({ kind: users.kind, role: orgMembers.role, active: orgMembers.is_active })
           .from(users)
@@ -2499,6 +2559,7 @@ async function executeToolCallFor(
           .where(eq(users.id, _userId))
           .limit(1);
         if (person?.kind === 'human') {
+          contentRole = person.role ?? undefined;
           if (!person.active) conditions.push(sql`false`);
           else if (person.role !== 'owner' && person.role !== 'admin') conditions.push(sourceMessageRoomSql(_userId, 'history'));
         }
@@ -2518,11 +2579,14 @@ async function executeToolCallFor(
           created_at: agentActions.created_at,
           executed_at: agentActions.executed_at,
           error: agentActions.error,
+          // D-003: an owner/admin asking reads no content of actions from rooms or targets they cannot read.
+          content_visible: actionContentVisibleSql(contentRole, contentRole ? { userId: _userId, orgId } : undefined),
         })
         .from(agentActions)
         .where(and(...conditions))
         .orderBy(desc(agentActions.created_at))
-        .limit(maxResults);
+        .limit(maxResults)
+        .then((rows) => rows.map(redactActionContent));
 
       return {
         result: {
