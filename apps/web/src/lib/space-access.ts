@@ -131,6 +131,21 @@ export class LostSpaceLedger {
   }
 }
 
+/**
+ * After a re-add of the room this screen left, what to do once a space list
+ * is in: wait for a list that includes the room, then reopen it only if the
+ * screen still shows that room's no-access notice.
+ */
+export function readdReopen(
+  pendingSpaceId: string | null,
+  listedSpaceIds: readonly string[],
+  noticeSpaceId: string | null,
+): 'none' | 'wait' | 'reopen' | 'drop' {
+  if (!pendingSpaceId) return 'none';
+  if (!listedSpaceIds.includes(pendingSpaceId)) return 'wait';
+  return noticeSpaceId === pendingSpaceId ? 'reopen' : 'drop';
+}
+
 /** Whether the chat screen currently shows `spaceId` (named in the URL, or the active space when none is). */
 export function isSpaceOpen(pathname: string, search: string, activeSpaceId: string | null, spaceId: string): boolean {
   if (!pathname.startsWith('/chat')) return false;

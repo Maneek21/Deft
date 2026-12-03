@@ -8,6 +8,7 @@ import {
   onSpaceAccessLost,
   dropSpaceThread,
   LostSpaceLedger,
+  readdReopen,
   showsNoAccessNotice,
   withoutSpace,
 } from './space-access';
@@ -126,6 +127,17 @@ test('W2-LIFE-003: a list read started before a loss cannot bring the space back
   const fresh = ledger.mark();
   assert.deepEqual(ledger.filterRead(rooms, fresh).map((r) => r.id), ['room-a', 'room-b']);
   assert.equal(ledger.isLost('room-a'), false);
+});
+
+test('W2-LIFE-003: a re-added room reopens once any list read shows it, whichever read that is', () => {
+  assert.equal(readdReopen(null, ['room-a'], 'room-a'), 'none');
+  // The re-add's own read was superseded (e.g. by an unrelated archive's read) and returned nothing.
+  assert.equal(readdReopen('room-a', ['room-b'], 'room-a'), 'wait');
+  // The superseding read lists the room: reopen.
+  assert.equal(readdReopen('room-a', ['room-b', 'room-a'], 'room-a'), 'reopen');
+  // The person moved on (notice cleared or another room's notice): forget it.
+  assert.equal(readdReopen('room-a', ['room-a'], null), 'drop');
+  assert.equal(readdReopen('room-a', ['room-a'], 'room-z'), 'drop');
 });
 
 test('W2-LIFE-003: re-adding the person brings the room back as chat', () => {

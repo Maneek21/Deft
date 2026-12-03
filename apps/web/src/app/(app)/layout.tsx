@@ -23,6 +23,7 @@ import {
   isSpaceCacheKey,
   LostSpaceLedger,
   isSpaceOpen,
+  readdReopen,
   mustLeaveLostSpace,
   onSpaceAccessLost,
 } from '@/lib/space-access';
@@ -94,6 +95,8 @@ export default function AppLayout({ children }: { children: React.ReactNode }) {
   accessLostSpaceIdRef.current = accessLostSpaceId;
   // Spaces this screen lost, so an older list read cannot bring one back (W2-LIFE-003).
   const lostSpaces = useRef(new LostSpaceLedger());
+  // The room this screen left, re-added since: reopened once any list read shows it.
+  const reopenAfterReadd = useRef<string | null>(null);
   // Preserve hook ordering while keeping disabled builds free of huddle socket work.
   const huddleState = useHuddle(HUDDLES_ENABLED);
   const huddleStreams = huddleState.getStreams();
@@ -341,19 +344,25 @@ export default function AppLayout({ children }: { children: React.ReactNode }) {
     if (!token || !user?.id) return;
     return onMemberJoined(getSocket(token), (event) => event.user_id === user.id, (event) => {
       lostSpaces.current.regain(event.space_id);
-      void loadSpaces().then((loaded) => {
-        // Lost again while the list was being read: stay out.
-        if (lostSpaces.current.isLost(event.space_id)) return;
-        if (!loaded?.some((space) => space.id === event.space_id)) return;
-        if (accessLostSpaceIdRef.current !== event.space_id) return;
-        setAccessLostSpaceId(null);
-        const { pathname: path, search } = window.location;
-        if (path.startsWith('/chat') && !new URLSearchParams(search).get('space')) {
-          router.replace(`/chat?space=${encodeURIComponent(event.space_id)}`);
-        }
-      }).catch(() => undefined);
+      if (accessLostSpaceIdRef.current === event.space_id) reopenAfterReadd.current = event.space_id;
+      // Whichever list read brings the room back (this one, or a later one
+      // that supersedes it) triggers the reopen in the effect below.
+      void loadSpaces().catch(() => undefined);
     });
-  }, [user?.id, loadSpaces, router]);
+  }, [user?.id, loadSpaces]);
+
+  useEffect(() => {
+    const decision = readdReopen(reopenAfterReadd.current, spaces.map((space) => space.id), accessLostSpaceIdRef.current);
+    if (decision === 'none' || decision === 'wait') return;
+    const spaceId = reopenAfterReadd.current!;
+    reopenAfterReadd.current = null;
+    if (decision !== 'reopen') return;
+    setAccessLostSpaceId(null);
+    const { pathname: path, search } = window.location;
+    if (path.startsWith('/chat') && !new URLSearchParams(search).get('space')) {
+      router.replace(`/chat?space=${encodeURIComponent(spaceId)}`);
+    }
+  }, [spaces, router]);
 
   // W2-LIFE-003: this person lost a space (removed, left it elsewhere, or it
   // was archived). Drop it from every list and cache at once; when it is open,
@@ -368,6 +377,7 @@ export default function AppLayout({ children }: { children: React.ReactNode }) {
       const wasActive = open || activeSpaceIdRef.current === spaceId;
       // Recorded first, so no list read already in flight can bring it back.
       lostSpaces.current.lose(spaceId);
+      if (reopenAfterReadd.current === spaceId) reopenAfterReadd.current = null;
       // An archive is announced to the whole workspace; most people never had
       // the room, and the record above is all they need. An access-lost event
       // is always this person's own and is handled in full.
