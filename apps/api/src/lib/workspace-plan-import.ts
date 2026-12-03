@@ -26,6 +26,9 @@ import { parseCsv, type ParsedCsv } from './module-csv-import.js';
 import { reserveTaskNumberRange } from './task-numbering.js';
 import { taskPrioritySchema } from './task-priority.js';
 import { resolveAssigneeWithMatches } from './resolve-assignee.js';
+import { visibleProjectSql } from './project-visibility.js';
+import { peopleViewer } from './people-visibility.js';
+import { fullWorkspaceViewSql } from './people-visibility-sql.js';
 import {
   employeeCanAccessSpace,
 } from './mcp-tools/employee-space-access.js';
@@ -377,7 +380,11 @@ async function resolveWorkspacePlan(params: {
     prefix: projects.prefix,
     is_archived: projects.is_archived,
     is_deleted: projects.is_deleted,
+    // A guest importer matches only the projects connected to what they can
+    // see (project-visibility.ts), and cannot create one.
+    visible: sql<boolean>`${visibleProjectSql(params.actorUserId)}`,
   }).from(projects).where(eq(projects.org_id, params.orgId));
+  const guestImporter = (await peopleViewer(params.orgId, params.actorUserId)).guest;
   const access = params.employeeId
     ? await loadEmployeeProjectAccess({ org_id: params.orgId, employee_id: params.employeeId })
     : null;
@@ -413,7 +420,7 @@ async function resolveWorkspacePlan(params: {
     if (suppliedPrefixes.length > 1) throw new Error(`Project '${first.projectName}' has conflicting prefixes`);
     const descriptions = [...new Set(rows.map((row) => row.projectDescription).filter((value): value is string => Boolean(value)))];
     if (descriptions.length > 1) throw new Error(`Project '${first.projectName}' has conflicting descriptions`);
-    const named = currentProjects.filter((project) => normalizeIdentity(project.name) === projectKey);
+    const named = currentProjects.filter((project) => project.visible && normalizeIdentity(project.name) === projectKey);
     const active = named.filter((project) => !project.is_archived && !project.is_deleted);
     const suppliedPrefix = suppliedPrefixes[0];
     const matched = active.length === 1
@@ -437,6 +444,9 @@ async function resolveWorkspacePlan(params: {
         throw new Error(`Project '${first.projectName}' is outside this employee's project boundary`);
       }
     } else {
+      if (guestImporter) {
+        throw new Error(`Project '${first.projectName}' was not found. Guests can't create projects; ask a member`);
+      }
       if (access && !access.unrestricted) {
         throw new Error(`Project '${first.projectName}' does not exist and this employee cannot create projects outside its boundary`);
       }
@@ -634,6 +644,30 @@ export async function executeWorkspacePlanImport(params: {
 
   return db.transaction(async (tx) => {
     await tx.execute(sql`SELECT pg_advisory_xact_lock(hashtextextended(${`${params.orgId}:${input.idempotency_key}`}, 0))`);
+    // The importer's project access is checked again here, under the lock and
+    // before any replay or write, not only at preview: a guest (perhaps
+    // demoted since) creates no project and writes only into projects still
+    // connected to what they can see (project-visibility.ts). The refusal
+    // names only the importer's own reviewed rows.
+    const [viewer] = (await tx.execute(sql`SELECT ${fullWorkspaceViewSql(params.userId, sql`${params.orgId}`)} AS full_view,
+      (SELECT importer_member.is_active FROM org_members importer_member
+        WHERE importer_member.org_id = ${params.orgId} AND importer_member.user_id = ${params.userId}) AS active_member,
+      (SELECT importer_user.kind FROM users importer_user WHERE importer_user.id = ${params.userId}) AS kind`) as any).rows ?? [];
+    // A person removed from the workspace (perhaps while this waited on the
+    // lock) imports nothing, not even into a project where they still have tasks.
+    if (viewer?.full_view !== true && viewer?.kind !== 'agent' && viewer?.active_member !== true) {
+      throw new Error('The importer is no longer a member of this workspace');
+    }
+    if (viewer?.full_view !== true) {
+      const existingIds = input.projects.filter((project) => !project.create_project).map((project) => project.id);
+      const visibleIds = new Set(existingIds.length === 0 ? [] : (await tx.select({ id: projects.id }).from(projects)
+        .where(and(eq(projects.org_id, params.orgId), inArray(projects.id, existingIds), visibleProjectSql(params.userId))))
+        .map((project) => project.id));
+      for (const project of input.projects) {
+        if (project.create_project) throw new Error(`Project '${project.name}' was not found. Guests can't create projects; ask a member`);
+        if (!visibleIds.has(project.id)) throw new Error(`Existing project '${project.name}' no longer matches the reviewed preview`);
+      }
+    }
     const existingTasks = await tx.select({
       id: tasks.id,
       project_id: tasks.project_id,

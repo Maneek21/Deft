@@ -466,7 +466,7 @@ export const AGENT_TOOLS: Anthropic.Tool[] = [
   {
     name: 'remember',
     description:
-      "Store a fact or preference for future reference. Use 'conversation' scope for this chat, 'user' scope for all future conversations with this user, 'org' scope for team-wide knowledge visible to everyone in the org.",
+      "Store a fact or preference for the user who asked. Use 'conversation' scope for this chat, 'user' scope for all future conversations with this user. Only that user can recall it. Team-wide knowledge is not stored here: propose a wiki page instead.",
     input_schema: {
       type: 'object' as const,
       properties: {
@@ -474,8 +474,8 @@ export const AGENT_TOOLS: Anthropic.Tool[] = [
         value: { type: 'string', description: 'The fact or preference to remember' },
         scope: {
           type: 'string',
-          enum: ['conversation', 'user', 'org'],
-          description: "'conversation' = this chat only, 'user' = all future conversations with this user, 'org' = team-wide knowledge for the whole organization",
+          enum: ['conversation', 'user'],
+          description: "'conversation' = this chat only, 'user' = all future conversations with this user",
         },
       },
       required: ['key', 'value', 'scope'],

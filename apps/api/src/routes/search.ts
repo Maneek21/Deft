@@ -7,6 +7,7 @@ import { retrieveContext, type ContextResult } from '../lib/retrieve-context.js'
 import { visibleTaskCondition } from '../lib/task-visibility.js';
 import { visibleDocumentCondition } from '../lib/document-access.js';
 import { escapeSearchLike } from '../lib/search-like.js';
+import { visibleProjectSql } from '../lib/project-visibility.js';
 import { visibleLiveMemberForOrg } from '../lib/member-visibility.js';
 import { emailFor, peopleViewer, personVisibleSql } from '../lib/people-visibility.js';
 import { unjoinedPublicSpaceReadableSql } from '../lib/space-membership.js';
@@ -90,7 +91,9 @@ searchRoutes.get('/', async (c) => {
       const prefix = prefixMatch[1]!.toUpperCase();
       const num = prefixMatch[2] ? parseInt(prefixMatch[2]) : null;
       const [proj] = await db.select({ id: projects.id }).from(projects)
-        .where(and(eq(projects.org_id, user.org_id), eq(projects.prefix, prefix))).limit(1);
+        .where(and(eq(projects.org_id, user.org_id), eq(projects.prefix, prefix),
+          // A guest's prefix lookup finds only connected projects (lib/project-visibility.ts).
+          visibleProjectSql(user.id))).limit(1);
       if (proj) {
         if (num) {
           taskConditions.push(and(eq(tasks.project_id, proj.id), eq(tasks.number, num)));

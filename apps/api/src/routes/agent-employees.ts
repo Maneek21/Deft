@@ -48,7 +48,7 @@ import {
   wikiMemorySyncs,
   wikiPages,
 } from '@deft/db/schema';
-import { visibleModuleActionSql } from '../lib/module-action-visibility.js';
+import { actionContentVisibleSql, redactReceiptContent, visibleModuleActionSql } from '../lib/module-action-visibility.js';
 import { visibleCaptureActionSql } from '../lib/agent-action-visibility.js';
 import type { SkillAgentConfig } from '../lib/skill-config.js';
 import {
@@ -63,13 +63,14 @@ import { markWorkIntentsExpiredForActions } from '../lib/work-intents.js';
 import { terminalizePendingModuleActions } from '../lib/module-action-terminalization.js';
 import { MODULE_WRITE_ACTION_NAMES } from '../lib/module-action-visibility.js';
 import { summarizeAgentChannelLifecycle, summarizeAgentChannelMetrics } from '../lib/agent-channel-lifecycle.js';
-import { loadAgentActivity, sessionTurnContentAudienceSql } from '../lib/agent-activity.js';
+import { loadAgentActivity, readableEventTextIds, readableRecordIds, sessionTurnContentVisibleSql } from '../lib/agent-activity.js';
 import { describeAgentRuntimeRecovery } from '../lib/agent-runtime-recovery.js';
 import { ensureAgentConversationSpace } from '../lib/ensure-agent-conversation-space.js';
 import { evaluateAgentOnboardingPreflight } from '../lib/agent-onboarding-preflight.js';
 import { generateReceipt } from '../lib/receipts.js';
 import { invalidatePlatformContextCacheFor } from '../lib/mcp-tools/context.js';
 import { isDraftTextAction, receiptForViewer, scrubDocumentDraftItems, settledDocumentDraftParamsSql } from '../lib/document-draft-params.js';
+import { PROGRESS_STATUSES } from '../lib/mcp-tools/cooperative.js';
 import {
   isCanonicalDeftyEmployee,
   isReservedDeftyEmployeeSlug,
@@ -246,10 +247,8 @@ agentEmployeeRoutes.get('/', async (c) => {
       });
     }
 
-    // Runtime error text is an operator diagnostic: owners/admins receive it;
-    // every other member receives the neutral channel state and whether an
-    // error is recorded.
-    const canSeeDiagnostics = user.role === 'owner' || user.role === 'admin';
+    // Runtime error text names no source (W2-FIX-006): every reader receives
+    // the neutral channel state and whether an error is recorded.
     const enriched = employees.map((emp) => {
       const turn = turnMap.get(emp.id);
       const channel = channelMap.get(emp.id);
@@ -262,7 +261,9 @@ agentEmployeeRoutes.get('/', async (c) => {
         avg_latency_ms_24h: turn?.avg_latency ?? null,
         channel_status: channel?.status ?? null,
         channel_last_seen_at: channel?.last_seen_at ?? null,
-        channel_last_error: canSeeDiagnostics ? channel?.last_error ?? null : null,
+        // W2-FIX-006: the connection error copies a failed event's text and names
+        // no source, so nobody receives it; whether one is recorded stays.
+        channel_last_error: null,
         channel_has_error: Boolean(channel?.last_error),
         installed_skill_count: skill?.count ?? 0,
         required_workspace_skill_installed: skill?.hasWorkspaceSkill ?? false,
@@ -351,21 +352,22 @@ agentEmployeeRoutes.get('/:id/turns', async (c) => {
       .limit(limit);
 
     // Any org member sees that a turn happened. Its content (input messages,
-    // tool calls, reply, error) follows the action rule: owners/admins; for a
-    // Defty turn, the requester only (the author of the triggering message:
-    // the one link to the request that the server itself records), while
-    // they can still read the space the request was made in; for
-    // an employee turn, the employee source rule (current employee access to
-    // the source and the reader's access to it). A turn whose requester or
-    // source cannot be established keeps its content for owners/admins.
-    const canSeeAll = user.role === 'owner' || user.role === 'admin';
+    // tool calls, reply, error): for a Defty turn, the requester (the author
+    // of the triggering message: the one link to the request that the server
+    // itself records) while they can still read the space the request was
+    // made in; for an employee turn, the employee source rule (current
+    // employee access to the source and the reader's access to it). An
+    // owner/admin also reads a Defty turn whose room they can read now, and
+    // an employee turn with no source; never a Defty turn's text from a room
+    // they cannot read (W2-FIX-005, lib/agent-activity.ts).
     let contentIds = new Set<string>();
-    if (!canSeeAll && turns.length > 0) {
-      const audience = sessionTurnContentAudienceSql({
+    if (turns.length > 0) {
+      const audience = sessionTurnContentVisibleSql({
         orgId: user.org_id,
         employeeId: id,
         readerId: user.id,
         defty: isCanonicalDeftyEmployee(existing),
+        role: user.role,
       });
       contentIds = new Set((await db.select({ id: agentSessionTurns.id }).from(agentSessionTurns).where(and(
         inArray(agentSessionTurns.id, turns.map((turn) => turn.id)),
@@ -373,9 +375,9 @@ agentEmployeeRoutes.get('/:id/turns', async (c) => {
         audience,
       ))).map((row) => row.id));
     }
-    const visibleTurns = turns.map((turn) => canSeeAll || contentIds.has(turn.id)
+    const visibleTurns = turns.map((turn) => contentIds.has(turn.id)
       ? turn
-      : { ...turn, input_messages_json: null, tool_calls_json: null, raw_reply_text: null, error: null });
+      : { ...turn, input_messages_json: null, tool_calls_json: null, raw_reply_text: null, error: null, content_hidden: true as const });
 
     return c.json({ turns: visibleTurns, limit });
   } catch (err) {
@@ -455,9 +457,14 @@ agentEmployeeRoutes.get('/:id/heartbeats', async (c) => {
     // The summary (a slice of the heartbeat prompt, which carries the
     // employee's tasks and room messages) and the outcome reason (dispatcher
     // errors, health reasons) are operator diagnostics for owners/admins.
+    // W2-FIX-006: the summary carries room messages and tasks of rooms the
+    // viewer may not read, and names no room, so nobody receives it here.
     const canSeeDiagnostics = user.role === 'owner' || user.role === 'admin';
     return c.json({
-      turns: canSeeDiagnostics ? turns : turns.map((turn) => ({ ...turn, summary: null, outcome_reason: null })),
+      turns: turns.map((turn) => ({
+        ...turn, summary: null, outcome_reason: canSeeDiagnostics ? turn.outcome_reason : null,
+        ...(turn.summary ? { summary_hidden: true as const } : {}),
+      })),
       limit,
       cost_summary_24h: costSummary ?? { total_cents: 0, total_actions: 0, turn_count: 0 },
     });
@@ -514,7 +521,7 @@ agentEmployeeRoutes.get('/:id/turns/:turn_id/receipt', async (c) => {
     // Only receipts of actions in the caller's current action audience (shared
     // rule), filtered before LIMIT so a newer hidden receipt never shadows one.
     const rows = await db.execute(sql`
-      SELECT r.*
+      SELECT r.*, ${actionContentVisibleSql(user.role, { userId: user.id, orgId: user.org_id })} AS content_visible
       FROM action_receipts r
       JOIN agent_actions ON agent_actions.id = r.action_id
       WHERE agent_actions.agent_employee_id = ${id}
@@ -533,9 +540,11 @@ agentEmployeeRoutes.get('/:id/turns/:turn_id/receipt', async (c) => {
 
     // Reuse the existing verify helper from Phase 7.
     const { verifyReceipt } = await import('../lib/receipts.js');
-    const verified = await verifyReceipt(row as any);
+    const { content_visible: contentVisible, ...receipt } = row;
+    const verified = await verifyReceipt(receipt as any);
     // M7 fix round 5: a draft tool's receipt names the document and sizes, whenever it was signed.
-    return c.json({ receipt: receiptForViewer(row), verified, action_id: row.action_id });
+    // D-003 last, so it always wins: content the reader may not read is redacted.
+    return c.json({ receipt: redactReceiptContent(receiptForViewer(receipt), contentVisible), verified, action_id: row.action_id });
   } catch (err) {
     console.error('Failed to fetch turn receipt:');
     return c.json({ error: 'Failed to fetch turn receipt', code: 'INTERNAL_ERROR' }, 500);
@@ -2976,6 +2985,13 @@ agentEmployeeRoutes.post('/:id/onboarding-preflight', async (c) => {
 // is shown exactly once at issuance (POST / and POST
 // /:id/regenerate-token). `mcp_token` is therefore always null; if a
 // caller needs a fresh token, regenerate.
+/** A milestone's status code: one of the fixed set cooperative.ts validates, or null. */
+function recordStatusCode(metadata: unknown): string | null {
+  if (!metadata || typeof metadata !== 'object' || Array.isArray(metadata)) return null;
+  const status = (metadata as Record<string, unknown>).status;
+  return typeof status === 'string' && PROGRESS_STATUSES.has(status) ? status : null;
+}
+
 agentEmployeeRoutes.get('/:id/developer', async (c) => {
   try {
     const authorizationError = await requireOwnerOrAdmin(c);
@@ -3018,6 +3034,7 @@ agentEmployeeRoutes.get('/:id/developer', async (c) => {
         kind: agentCooperativeLog.kind,
         summary: agentCooperativeLog.summary,
         metadata: agentCooperativeLog.metadata,
+        session_turn_id: agentCooperativeLog.session_turn_id,
         created_at: agentCooperativeLog.created_at,
       })
       .from(agentCooperativeLog)
@@ -3082,6 +3099,20 @@ agentEmployeeRoutes.get('/:id/developer', async (c) => {
       .orderBy(desc(agentChannelEvents.created_at))
       .limit(100);
     const activity = await loadAgentActivity({ orgId: user.org_id, employeeId: id, viewer: user, limit: 30 });
+    // W2-FIX-006: even here (owners/admins), agent run text goes out only
+    // with a source the viewer can read (lib/agent-activity.ts).
+    const reader = { orgId: user.org_id, employeeId: id, viewer: user };
+    const [eventText, recordText] = await Promise.all([
+      readableEventTextIds(reader, recentChannelEvents.map((event) => event.id)),
+      readableRecordIds(reader, recentCooperativeLog),
+    ]);
+    const visibleChannelEvents = recentChannelEvents.map((event) => eventText.has(event.id) ? event
+      : { ...event, outcome_detail: null, error: null, ...(event.outcome_detail || event.error ? { details_hidden: true as const } : {}) });
+    // A hidden record keeps its kind and, for a milestone, its status code
+    // (one of a fixed set the server validates, cooperative.ts).
+    const visibleCooperativeLog = recentCooperativeLog.map((record) => recordText.has(record.id) ? record : {
+      ...record, summary: null, metadata: null, status: recordStatusCode(record.metadata), details_hidden: true as const,
+    });
 
     const challengeEvidence = latestChallenge
       ? await loadCertificationChallengeEvidence({
@@ -3154,9 +3185,10 @@ agentEmployeeRoutes.get('/:id/developer', async (c) => {
       runtime_setup: buildRuntimeSetup(employee, latestChallenge?.nonce ?? null),
       onboarding_preflight: onboardingPreflight,
       diagnostics: {
-        recent_mcp_calls: recentMcpCalls,
-        recent_cooperative_log: recentCooperativeLog,
-        recent_channel_events: recentChannelEvents.slice(0, 15).map((event) => ({
+        // A tool-call error names no source and can echo its arguments (W2-FIX-006).
+        recent_mcp_calls: recentMcpCalls.map((call) => ({ ...call, error: null, has_error: Boolean(call.error), ...(call.error ? { details_hidden: true as const } : {}) })),
+        recent_cooperative_log: visibleCooperativeLog,
+        recent_channel_events: visibleChannelEvents.slice(0, 15).map((event) => ({
           ...event,
           lifecycle: summarizeAgentChannelLifecycle(event),
         })),
@@ -3170,7 +3202,7 @@ agentEmployeeRoutes.get('/:id/developer', async (c) => {
       channel_token: null,
       channel: {
         protocol_version: AGENT_CHANNEL_PROTOCOL_VERSION,
-        connection: channelConnection ?? null,
+        connection: channelConnection ? { ...channelConnection, last_error: null, has_error: Boolean(channelConnection.last_error) } : null,
         token: activeChannelToken ?? null,
         queue: {
           pending: channelQueue.pending ?? 0,

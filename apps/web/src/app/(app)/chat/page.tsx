@@ -6,6 +6,7 @@ import { SpaceChat } from '@/components/space-chat';
 import { ThreadPanel } from '@/components/thread-panel';
 import { PublicSpacePreview } from '@/components/public-space-preview';
 import { chatViewFor } from '@/lib/public-spaces';
+import { NO_ROOM_ACCESS_MESSAGE, showsNoAccessNotice } from '@/lib/space-access';
 import { threadParamId } from '@/components/message-link-navigation';
 import { api, isSameWebSession } from '@/lib/api';
 import { messageDeepLinkDestination } from '@/lib/message-deep-link';
@@ -15,13 +16,14 @@ export default function ChatPage() {
   const searchParams = useSearchParams();
   const router=useRouter();
   const currentSearch=useRef(searchParams.toString());currentSearch.current=searchParams.toString();
-  const { activeSpaceId, syncActiveSpaceIdFromUrl, spaces, threadMessage, setThreadMessage } = useChatContext();
+  const { activeSpaceId, syncActiveSpaceIdFromUrl, spaces, threadMessage, setThreadMessage, accessLostSpaceId = null, clearAccessLost } = useChatContext();
 
   const urlSpaceId = searchParams.get('space');
   const urlMessageId = searchParams.get('message');
   // An empty or whitespace `thread` is the same as no thread at all.
   const urlThreadId = threadParamId(searchParams.get('thread'));
   const previousUrlThreadId = useRef(urlThreadId);
+  const previousUrlSpaceId = useRef(urlSpaceId);
   const resolvedThreadId = useRef<string | null>(null);
   const [messageLinkUnavailable, setMessageLinkUnavailable] = useState(false);
 
@@ -48,6 +50,14 @@ export default function ChatPage() {
     }).catch(() => { if (current()) setMessageLinkUnavailable(true); });
     return () => controller.abort();
   }, [urlMessageId, urlSpaceId, urlThreadId, spaces, router, setThreadMessage]);
+
+  // W2-LIFE-003: the no-access notice lasts until the person opens a space
+  // again; the layout first takes the URL off the lost space.
+  useEffect(() => {
+    const previous = previousUrlSpaceId.current;
+    previousUrlSpaceId.current = urlSpaceId;
+    if (accessLostSpaceId && urlSpaceId && urlSpaceId !== previous) clearAccessLost?.();
+  }, [urlSpaceId, accessLostSpaceId, clearAccessLost]);
 
   // Sync layout's activeSpaceId state from the URL (back/forward, deep links).
   // MUST use the state-only setter — calling the navigating setActiveSpaceId
@@ -115,6 +125,11 @@ export default function ChatPage() {
     return () => clearTimeout(timer);
   }, []);
   const view = chatViewFor(urlSpaceId, spaces.map((space) => space.id), effectiveSpaceId ?? null);
+
+  // A space lost while open: never its old messages, composer or a preview.
+  if (showsNoAccessNotice(urlSpaceId, accessLostSpaceId)) return <div className="flex h-full items-center justify-center px-4 text-center" role="status" data-testid="space-access-lost" style={{ color: 'var(--muted)' }}>
+    {NO_ROOM_ACCESS_MESSAGE}
+  </div>;
 
   if (urlMessageId && !urlSpaceId) return <div className="flex h-full items-center justify-center" role="status" style={{ color: 'var(--muted)' }}>
     {messageLinkUnavailable ? 'This message is unavailable.' : 'Opening message…'}

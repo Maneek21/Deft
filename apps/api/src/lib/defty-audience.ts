@@ -38,6 +38,7 @@ import { db } from './db.js';
 import { DEFTY_EMAIL, isCanonicalDeftyEmployee } from './defty-identity.js';
 import { visibleTaskSql, type TaskVisibilityColumns } from './task-visibility.js';
 import { visibleDocumentIdSql } from './document-access-sql.js';
+import { visibleProjectSql, type ProjectVisibilityColumns } from './project-visibility.js';
 import { visibleWikiPageCondition } from './wiki-visibility.js';
 
 export const SHARED_CONVERSATION_READ_UNAVAILABLE = 'SHARED_CONVERSATION_READ_UNAVAILABLE';
@@ -102,6 +103,7 @@ type Executor = Pick<typeof db, 'execute'>;
 
 const textArray = (values: readonly string[]) => sql`${sql.param([...values])}::text[]`;
 const READER = sql.raw('audience_reader.user_id');
+const PROJECT_TABLE_COLUMNS: ProjectVisibilityColumns = { id: projects.id, orgId: projects.org_id, leadId: projects.lead_id };
 
 /** The statement deftyConversationAudience runs. Exported for its test. */
 export function conversationReadersQuery(orgId: string, conversationId: string): SQL {
@@ -203,12 +205,17 @@ export function taskVisibleToAudienceSql(audience: DeftyAudience | null | undefi
 }
 
 /** True for a project inside every agent reader's project scope (project names are visible to every member). */
-export function projectVisibleToAudienceSql(audience: DeftyAudience | null | undefined, projectId: SQLWrapper = projects.id): SQL {
+export function projectVisibleToAudienceSql(
+  audience: DeftyAudience | null | undefined,
+  project: ProjectVisibilityColumns = PROJECT_TABLE_COLUMNS,
+): SQL {
   const held = sharedAudience(audience);
   if (!held) return sql`true`;
   if (held.readerIds.length === 0) return sql`false`;
-  const scopes = held.agentProjectScopes.map((ids) => sql` AND ${projectId} = ANY(${textArray(ids)})`);
-  return sql`(true${sql.join(scopes, sql``)})`;
+  const scopes = held.agentProjectScopes.map((ids) => sql` AND ${project.id} = ANY(${textArray(ids)})`);
+  // A guest reader sees only the projects connected to what they can see
+  // (project-visibility.ts); every owner, admin and member sees every project.
+  return sql`(${everyReader(held.narrowReaderIds, visibleProjectSql(READER, project))}${sql.join(scopes, sql``)})`;
 }
 
 /**

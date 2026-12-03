@@ -18,6 +18,7 @@ import { db } from '../lib/db.js';
 import { projects, tasks, taskActivity, taskTemplates } from '@deft/db/schema';
 import { emitOrgTaskEvent } from '../socket.js';
 import { reserveTaskNumberRange } from '../lib/task-numbering.js';
+import { visibleProjectSql } from '../lib/project-visibility.js';
 
 export const taskTemplateRoutes = new Hono();
 
@@ -91,7 +92,9 @@ taskTemplateRoutes.post('/:id/apply-template', async (c) => {
     const [project] = await db
       .select()
       .from(projects)
-      .where(and(eq(projects.id, projectId), eq(projects.org_id, user.org_id)))
+      .where(and(eq(projects.id, projectId), eq(projects.org_id, user.org_id),
+        // A guest cannot add tasks to a project they cannot see (lib/project-visibility.ts).
+        visibleProjectSql(user.id)))
       .limit(1);
     if (!project) {
       return c.json({ error: 'Project not found', code: 'NOT_FOUND' }, 404);

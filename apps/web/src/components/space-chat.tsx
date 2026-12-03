@@ -1147,6 +1147,8 @@ export function SpaceChat({
       openThread: (parent) => {
         setThreadMessage({
           id: parent.id,
+          // Lets the layout close this thread if the room is lost (W2-LIFE-003).
+          space_id: spaceId,
           content: parent.content,
           user_id: parent.user_id,
           user_name: parent.user_name,

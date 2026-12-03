@@ -19,7 +19,8 @@ import { emitToUser } from '../socket.js';
 import { isModuleGovernedWriteActionName } from './module-action-visibility.js';
 import { scheduleAttentionDeliveries, scheduleAttentionDelivery } from './web-push.js';
 import { nativeDeliveryAccessSql, nativeNotificationAccessSql } from './native-mention-visibility.js';
-import { taskHiddenFromGuestSql } from './task-visibility.js';
+import { taskAliasColumns, taskHiddenFromGuestSql, visibleTaskSql } from './task-visibility.js';
+import { taskProjectHiddenFromGuestSql } from './project-visibility.js';
 import { publicSpaceVisibleSql } from './space-visibility.js';
 import { visibleDocumentIdSql } from './document-access.js';
 import { DOCUMENT_DRAFT_ACTION, DOCUMENT_DRAFT_ITEM_BODY, documentTextHiddenFrom, draftItemBodySql, EDIT_SUMMARY_HIDDEN, isDraftTextAction } from './document-draft-params.js';
@@ -95,9 +96,18 @@ function approvalGateScope(scope: AttentionSourceScope): ReviewGateScope {
 const SOURCE_TYPE_ACCESS: Partial<Record<AttentionSourceType, (userId: string, sourceTypes: AttentionSourceScope) => SQL>> = {
   // A guest sees a task item only while they may see the task (task-visibility.ts);
   // for an owner, admin or member, and for an id naming no task, always true.
-  task: (userId) => sql`NOT ${taskHiddenFromGuestSql(userId, sql`${attentionItems.source_id}`, sql`${attentionItems.org_id}`)}`,
-  // An agent's request for help on a task (cooperative.ts) names the task in its metadata.
-  agent_channel_event: (userId) => sql`NOT ${taskHiddenFromGuestSql(userId, sql`${attentionItems.metadata}->>'task_id'`, sql`${attentionItems.org_id}`)}`,
+  task: (userId) => sql`(NOT ${taskHiddenFromGuestSql(userId, sql`${attentionItems.source_id}`, sql`${attentionItems.org_id}`)}
+    AND NOT ${taskProjectHiddenFromGuestSql(userId, sql`${attentionItems.source_id}`, sql`${attentionItems.org_id}`)})`,
+  // An agent's request for help on a task (cooperative.ts) names the task in
+  // its metadata and carries the agent's text about it: only while the reader
+  // may see that task now, owners and admins included (W2-FIX-006). For a
+  // guest it is also hidden once the task's project is not connected to what
+  // the guest can see (project-visibility.ts).
+  agent_channel_event: (userId) => sql`(NOT EXISTS (SELECT 1 FROM tasks assist_task
+    WHERE assist_task.id = ${attentionItems.metadata}->>'task_id' AND assist_task.org_id = ${attentionItems.org_id}
+      AND NOT ${visibleTaskSql(userId, taskAliasColumns('assist_task'))})
+    AND NOT ${taskHiddenFromGuestSql(userId, sql`${attentionItems.metadata}->>'task_id'`, sql`${attentionItems.org_id}`)}
+    AND NOT ${taskProjectHiddenFromGuestSql(userId, sql`${attentionItems.metadata}->>'task_id'`, sql`${attentionItems.org_id}`)})`,
   native_mention: (userId) => nativeDeliveryAccessSql(userId, sql`${attentionItems.source_id}`, sql`${attentionItems.org_id}`),
   // A document shared with the reader (F9): shown only while they can open it (lib/document-access.ts).
   document: (userId) => visibleDocumentIdSql(userId, sql`${attentionItems.org_id}`, sql`${attentionItems.source_id}`),
@@ -174,7 +184,7 @@ export function visibleAttentionCondition(userId: string, sourceTypes: Attention
   const planned = types === 'all' ? ruled : ruled.filter((type) => types.includes(type));
   return sql<boolean>`(
     (${attentionItems.metadata}->>'legacy_notification_id' IS NULL OR
-      ${nativeNotificationAccessSql(userId, sql`${attentionItems.metadata}`, sql`${attentionItems.org_id}`, sql`${attentionItems.link}`)})
+      ${nativeNotificationAccessSql(userId, sql`${attentionItems.metadata}`, sql`${attentionItems.org_id}`, sql`${attentionItems.link}`, sql`${attentionItems.kind}`)})
     AND (
     ${attentionItems.source_type} NOT IN (${sql.join(ruled.map((type) => sql.raw(`'${type}'`)), sql`, `)})
     ${sql.join(planned.map((type) => sql`OR (${attentionItems.source_type} = ${sql.raw(`'${type}'`)} AND ${SOURCE_TYPE_ACCESS[type]!(userId, sourceTypes)})`), sql` `)}

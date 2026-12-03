@@ -50,6 +50,9 @@ import {
 import { documents, drives } from '@deft/db/documents';
 import { canHoldDocumentAccessSql } from '../lib/document-access.js';
 import { visibleTaskSql } from '../lib/task-visibility.js';
+import { visibleProjectSql } from '../lib/project-visibility.js';
+import { readableSpaceSql } from '../lib/space-membership.js';
+import { visibleWikiPageCondition } from '../lib/wiki-visibility.js';
 import {
   authorizeMembershipOperation, checkMembershipOperation, isProtectedMembership, lockMembership, MembershipGuardError, recordMembershipChange, recordPrivilege,
 } from '../lib/membership-guard.js';
@@ -474,7 +477,20 @@ async function reassignMemberOwnership(tx: Tx, orgId: string, memberId: string, 
   };
 }
 
-async function buildOffboardingPreview(orgId: string, memberId: string) {
+/**
+ * W1-MEMBERS-004: the preview names only the rooms and open tasks `viewerId`
+ * can read; the rest are counts (rooms by type). The totals in `counts` still
+ * cover everything, because the hand-over moves every open primary task, led
+ * project and led team to one replacement and needs no room's identity.
+ */
+async function buildOffboardingPreview(orgId: string, memberId: string, viewerId: string) {
+  const readableRoom = readableSpaceSql(viewerId, spaceMembers.space_id, sql`${orgId}`);
+  const openPrimaryTask = and(
+    eq(tasks.org_id, orgId),
+    eq(tasks.assignee_id, memberId),
+    eq(tasks.is_deleted, false),
+    sql`${tasks.status} NOT IN ('done', 'cancelled')`,
+  );
   const [
     spaceRows,
     teamRows,
@@ -494,6 +510,8 @@ async function buildOffboardingPreview(orgId: string, memberId: string) {
     ledTeamCountRows,
     personalDriveDocumentRows,
     cannotHoldDriveRows,
+    hiddenSpaceRows,
+    visiblePrimaryTaskCountRows,
   ] = await Promise.all([
     db.select({
       id: spaces.id,
@@ -502,7 +520,7 @@ async function buildOffboardingPreview(orgId: string, memberId: string) {
     })
       .from(spaceMembers)
       .innerJoin(spaces, eq(spaces.id, spaceMembers.space_id))
-      .where(and(eq(spaces.org_id, orgId), eq(spaceMembers.user_id, memberId)))
+      .where(and(eq(spaces.org_id, orgId), eq(spaceMembers.user_id, memberId), readableRoom))
       .orderBy(spaces.name)
       .limit(12),
     db.select({
@@ -534,12 +552,7 @@ async function buildOffboardingPreview(orgId: string, memberId: string) {
       project_id: tasks.project_id,
     })
       .from(tasks)
-      .where(and(
-        eq(tasks.org_id, orgId),
-        eq(tasks.assignee_id, memberId),
-        eq(tasks.is_deleted, false),
-        sql`${tasks.status} NOT IN ('done', 'cancelled')`,
-      ))
+      .where(and(openPrimaryTask, visibleTaskSql(viewerId)))
       .orderBy(desc(tasks.updated_at))
       .limit(12),
     db.select({
@@ -622,13 +635,28 @@ async function buildOffboardingPreview(orgId: string, memberId: string) {
       WHERE preview_member.org_id = ${orgId} AND preview_member.is_active = true AND preview_member.user_id <> ${memberId}
         AND NOT ${canHoldDocumentAccessSql(sql.raw('preview_member.user_id'), orgId)}
       ORDER BY preview_member.user_id`),
+    db.select({ type: spaces.type, count: sql<number>`count(*)::int` })
+      .from(spaceMembers)
+      .innerJoin(spaces, eq(spaces.id, spaceMembers.space_id))
+      .where(and(eq(spaces.org_id, orgId), eq(spaceMembers.user_id, memberId), sql`NOT ${readableRoom}`))
+      .groupBy(spaces.type),
+    db.select({ count: sql<number>`count(*)::int` })
+      .from(tasks)
+      .where(and(openPrimaryTask, visibleTaskSql(viewerId))),
   ]);
+  const hiddenSpaces: Record<string, number> = {};
+  for (const row of hiddenSpaceRows) hiddenSpaces[row.type] = Number(row.count ?? 0);
+  const hiddenSpaceCount = Object.values(hiddenSpaces).reduce((sum, n) => sum + n, 0);
+  const primaryOpenTaskCount = Number(primaryTaskCountRows[0]?.count ?? 0);
+  const hiddenPrimaryOpenTasks = Math.max(0, primaryOpenTaskCount - Number(visiblePrimaryTaskCountRows[0]?.count ?? 0));
 
   return {
     personal_drive_with_documents: personalDriveDocumentRows.length > 0,
     cannot_hold_drive_ids: (cannotHoldDriveRows.rows as Array<{ user_id: string }>).map((row) => row.user_id),
     revoke_now: {
       spaces: spaceRows,
+      // Rooms the viewer cannot read: counts by type, never names or ids.
+      hidden_spaces: hiddenSpaces,
       teams: teamRows,
       groups: groupRows,
       secondary_task_assignments: Number(secondaryTaskRows[0]?.count ?? 0),
@@ -638,14 +666,16 @@ async function buildOffboardingPreview(orgId: string, memberId: string) {
     },
     needs_reassignment: {
       primary_open_tasks: primaryTasks,
+      hidden_primary_open_tasks: hiddenPrimaryOpenTasks,
       led_projects: ledProjects,
       led_teams: ledTeams,
     },
     counts: {
       spaces: Number(spaceCountRows[0]?.count ?? 0),
+      hidden_spaces: hiddenSpaceCount,
       teams: Number(teamCountRows[0]?.count ?? 0),
       groups: Number(groupCountRows[0]?.count ?? 0),
-      primary_open_tasks: Number(primaryTaskCountRows[0]?.count ?? 0),
+      primary_open_tasks: primaryOpenTaskCount,
       secondary_task_assignments: Number(secondaryTaskRows[0]?.count ?? 0),
       led_projects: Number(ledProjectCountRows[0]?.count ?? 0),
       led_teams: Number(ledTeamCountRows[0]?.count ?? 0),
@@ -714,8 +744,7 @@ function mapTaskRows(rows: Array<Record<string, unknown>>) {
   return out;
 }
 
-// `viewerId`: who reads the stats. A guest counts only the tasks they may
-// see (lib/task-visibility.ts).
+// Count only spaces, tasks and wiki pages the viewer may read.
 async function loadPeopleStats(orgId: string, userIds: string[], viewerId: string) {
   if (userIds.length === 0) {
     return {
@@ -744,7 +773,7 @@ async function loadPeopleStats(orgId: string, userIds: string[], viewerId: strin
     })
       .from(spaceMembers)
       .innerJoin(spaces, eq(spaces.id, spaceMembers.space_id))
-      .where(and(eq(spaces.org_id, orgId), inArray(spaceMembers.user_id, userIds)))
+      .where(and(eq(spaces.org_id, orgId), inArray(spaceMembers.user_id, userIds), readableSpaceSql(viewerId, spaceMembers.space_id, sql`${orgId}`)))
       .groupBy(spaceMembers.user_id),
     db.select({
       user_id: tasks.assignee_id,
@@ -759,14 +788,15 @@ async function loadPeopleStats(orgId: string, userIds: string[], viewerId: strin
       count: sql<number>`count(*) filter (where ${projects.is_deleted} = false)::int`,
     })
       .from(projects)
-      .where(and(eq(projects.org_id, orgId), inArray(projects.lead_id, userIds)))
+      // A guest counts only the projects connected to what they can see (lib/project-visibility.ts).
+      .where(and(eq(projects.org_id, orgId), inArray(projects.lead_id, userIds), visibleProjectSql(viewerId)))
       .groupBy(projects.lead_id),
     db.select({
       user_id: wikiPages.user_id,
       count: sql<number>`count(*) filter (where ${wikiPages.is_deleted} = false)::int`,
     })
       .from(wikiPages)
-      .where(and(eq(wikiPages.org_id, orgId), inArray(wikiPages.user_id, userIds)))
+      .where(and(eq(wikiPages.org_id, orgId), inArray(wikiPages.user_id, userIds), visibleWikiPageCondition(viewerId, orgId)))
       .groupBy(wikiPages.user_id),
     db.select({
       user_id: mcpTokens.user_id,
@@ -1103,11 +1133,8 @@ memberRoutes.get('/:id/detail', async (c) => {
         .where(and(
           eq(spaces.org_id, user.org_id),
           eq(spaceMembers.user_id, memberId),
-          // A guest is shown only the spaces they share with this person.
-          viewer.guest
-            ? sql`EXISTS (SELECT 1 FROM ${spaceMembers} viewer_membership
-                WHERE viewer_membership.space_id = ${spaces.id} AND viewer_membership.user_id = ${user.id})`
-            : sql`true`,
+          // Use the outer membership key so the helper's spaces subquery stays correlated.
+          readableSpaceSql(user.id, spaceMembers.space_id, sql`${user.org_id}`),
         ))
         .orderBy(desc(spaceMembers.joined_at))
         .limit(12),
@@ -1137,7 +1164,8 @@ memberRoutes.get('/:id/detail', async (c) => {
         is_archived: projects.is_archived,
       })
         .from(projects)
-        .where(and(eq(projects.org_id, user.org_id), eq(projects.lead_id, memberId), eq(projects.is_deleted, false)))
+        // A guest sees only connected projects (lib/project-visibility.ts).
+        .where(and(eq(projects.org_id, user.org_id), eq(projects.lead_id, memberId), eq(projects.is_deleted, false), visibleProjectSql(user.id)))
         .orderBy(desc(projects.updated_at))
         .limit(8),
       isAdmin ? db.select({
@@ -1274,7 +1302,7 @@ memberRoutes.get('/:id/offboarding-preview', async (c) => {
       return c.json({ error: 'Cannot remove the org owner', code: 'FORBIDDEN' }, 403);
     }
 
-    return c.json(await buildOffboardingPreview(currentUser.org_id, memberId));
+    return c.json(await buildOffboardingPreview(currentUser.org_id, memberId, currentUser.id));
   } catch (err) {
     console.error('Failed to build offboarding preview:');
     return c.json({ error: 'Failed to build offboarding preview', code: 'INTERNAL_ERROR' }, 500);
@@ -1842,7 +1870,7 @@ memberRoutes.delete('/:id', async (c) => {
     const notRemovable = await checkMembershipOperation(db, { orgId: currentUser.org_id, targetUserId: memberId, actor: { userId: currentUser.id } });
     if (notRemovable) return c.json({ error: notRemovable, code: 'FORBIDDEN' }, 403);
 
-    const preview = await buildOffboardingPreview(currentUser.org_id, memberId);
+    const preview = await buildOffboardingPreview(currentUser.org_id, memberId, currentUser.id);
     let reassigned: Reassigned;
     try {
       reassigned = await revokeMemberWorkspaceAccess(
@@ -1857,7 +1885,7 @@ memberRoutes.delete('/:id', async (c) => {
       }
       throw err;
     }
-    const remaining = await buildOffboardingPreview(currentUser.org_id, memberId);
+    const remaining = await buildOffboardingPreview(currentUser.org_id, memberId, currentUser.id);
 
     return c.json({
       success: true,

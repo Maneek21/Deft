@@ -72,7 +72,7 @@ type ProgressArgs = {
   }>;
 };
 
-const PROGRESS_STATUSES = new Set([
+export const PROGRESS_STATUSES = new Set([
   'working',
   'retrying',
   'waiting_human',

@@ -25,6 +25,7 @@ import { enqueue, QUEUE_NAMES } from './queues.js';
 import { eq, and, sql, ilike, desc, inArray, or } from 'drizzle-orm';
 import { getIO } from '../socket.js';
 import { logAuditEvent } from './audit.js';
+import { GUEST_ORG_MEMORY_CODE, GUEST_ORG_MEMORY_ERROR, isGuestMember } from './guest-org-memory.js';
 import {
   getMCPToolsForAgent,
   parseMCPToolName,
@@ -94,6 +95,7 @@ import {
 import { requireActiveOrgMembership } from './org-membership.js';
 import { generateReceipt } from './receipts.js';
 import { visibleTaskCondition } from './task-visibility.js';
+import { visibleProjectSql } from './project-visibility.js';
 import { visibleWikiPageCondition } from './wiki-visibility.js';
 import { resolveReadableRoom } from './retrieve-context.js';
 import {
@@ -1919,12 +1921,14 @@ export async function executeAction(
           ? db
             .select()
             .from(projects)
-            .where(and(eq(projects.org_id, orgId), eq(projects.id, params.resolved_project_id)))
+            .where(and(eq(projects.org_id, orgId), eq(projects.id, params.resolved_project_id),
+              // A guest requester cannot create a task in a project they cannot see (project-visibility.ts).
+              visibleProjectSql(userId)))
             .limit(1)
           : db
             .select()
             .from(projects)
-            .where(and(eq(projects.org_id, orgId), ilike(projects.name, `%${params.project_name}%`)))
+            .where(and(eq(projects.org_id, orgId), visibleProjectSql(userId), ilike(projects.name, `%${params.project_name}%`)))
             .limit(1);
         const [project] = await projectQuery;
         if (!project) return { success: false, result: null, error: 'Project not found' };
@@ -3097,7 +3101,7 @@ export async function executeAction(
         if (!decisionId) return { success: false, result: null, error: 'decision_id is required' };
 
         const [decision] = await db
-          .select({ id: wikiPages.id, tags: wikiPages.tags, updated_at: wikiPages.updated_at })
+          .select({ id: wikiPages.id, tags: wikiPages.tags, updated_at: wikiPages.updated_at, scope: wikiPages.scope })
           .from(wikiPages)
           .where(and(
             eq(wikiPages.id, decisionId),
@@ -3107,6 +3111,10 @@ export async function executeAction(
           ))
           .limit(1);
         if (!decision) return { success: false, result: null, error: 'Decision not found' };
+        // W2-AI-001: a guest's request never writes team-wide (org) memory.
+        if (decision.scope === 'org' && await isGuestMember(orgId, userId)) {
+          return { success: false, result: { code: GUEST_ORG_MEMORY_CODE }, error: GUEST_ORG_MEMORY_ERROR };
+        }
 
         const currentTags: string[] = decision.tags ?? [];
         if (currentTags.includes('implemented')) {
@@ -3342,6 +3350,10 @@ export async function executeAction(
         // Until H3 ("Use in Knowledge"): a copy of the document's Markdown as
         // a workspace wiki page, for a document the caller may publish
         // (promotableDocumentSql, lib/legacy-notes.ts).
+        // W2-AI-001: note_to_wiki always writes an org page; never for a guest's request.
+        if (await isGuestMember(orgId, userId)) {
+          return { success: false, result: { code: GUEST_ORG_MEMORY_CODE }, error: GUEST_ORG_MEMORY_ERROR };
+        }
         const noteId = typeof params.note_id === 'string' ? params.note_id : '';
         const pageType = ['concept', 'entity', 'decision', 'resource', 'procedure', 'preference', 'fact'].includes(
           params.type,
