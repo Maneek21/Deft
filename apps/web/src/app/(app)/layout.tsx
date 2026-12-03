@@ -91,6 +91,9 @@ export default function AppLayout({ children }: { children: React.ReactNode }) {
   activeSpaceIdRef.current = activeSpaceId;
   const accessLostSpaceIdRef = useRef<string | null>(null);
   accessLostSpaceIdRef.current = accessLostSpaceId;
+  // Bumped by every membership event of this person, so a slower reaction to an
+  // older event (a re-add whose list read finishes after a later removal) is dropped.
+  const membershipEventSeq = useRef(0);
   // Preserve hook ordering while keeping disabled builds free of huddle socket work.
   const huddleState = useHuddle(HUDDLES_ENABLED);
   const huddleStreams = huddleState.getStreams();
@@ -336,7 +339,9 @@ export default function AppLayout({ children }: { children: React.ReactNode }) {
     const token = localStorage.getItem('deft-access-token');
     if (!token || !user?.id) return;
     return onMemberJoined(getSocket(token), (event) => event.user_id === user.id, (event) => {
+      const seq = ++membershipEventSeq.current;
       void loadSpaces().then((loaded) => {
+        if (seq !== membershipEventSeq.current) return;
         if (!loaded?.some((space) => space.id === event.space_id)) return;
         if (accessLostSpaceIdRef.current !== event.space_id) return;
         setAccessLostSpaceId(null);
@@ -358,13 +363,15 @@ export default function AppLayout({ children }: { children: React.ReactNode }) {
     return onSpaceAccessLost(getSocket(token), (spaceId, reason) => {
       const lost = spacesRef.current.find((space) => space.id === spaceId);
       const open = isSpaceOpen(window.location.pathname, window.location.search, activeSpaceIdRef.current, spaceId);
+      const wasActive = open || activeSpaceIdRef.current === spaceId;
       // An archive is announced to the whole workspace; most people never had the room.
       if (!lost && !open) return;
+      membershipEventSeq.current += 1;
       setSpaces((previous) => dropSpaceFromList(previous, spaceId));
       setActiveSpaceId((previous) => dropActiveSpace(previous, spaceId));
       setUnreadCounts((previous) => dropSpaceCount(previous, spaceId));
       setMentionCounts((previous) => dropSpaceCount(previous, spaceId));
-      setThreadMessage((previous) => dropSpaceThread(previous, spaceId));
+      setThreadMessage((previous) => dropSpaceThread(previous, spaceId, wasActive));
       void swrMutate((key) => isSpaceCacheKey(key, spaceId), undefined, { revalidate: false }).catch(() => undefined);
       if (open && mustLeaveLostSpace(reason, lost, canBrowsePublicSpaces(userRole))) {
         setAccessLostSpaceId(spaceId);

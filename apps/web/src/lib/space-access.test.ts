@@ -6,6 +6,7 @@ import {
   isSpaceOpen,
   mustLeaveLostSpace,
   onSpaceAccessLost,
+  dropSpaceThread,
   showsNoAccessNotice,
   withoutSpace,
 } from './space-access';
@@ -57,6 +58,12 @@ test('W2-LIFE-003: losing a space drops it from the list, badges, active space a
   const other = withoutSpace({ ...state, activeSpaceId: 'room-b', threadMessage: { id: 'm2', space_id: 'room-b', content: 'kept' } }, 'room-a');
   assert.equal(other.activeSpaceId, 'room-b');
   assert.equal(other.threadMessage?.id, 'm2');
+  // A thread opened without its space recorded goes with the room that was open.
+  const unlabelled = { id: 'm3', content: 'CANARY-OLD' } as { id: string; space_id?: string; content: string };
+  assert.equal(withoutSpace({ ...state, threadMessage: unlabelled }, 'room-a').threadMessage, null);
+  assert.equal(withoutSpace({ ...state, activeSpaceId: 'room-b', threadMessage: unlabelled }, 'room-a').threadMessage?.id, 'm3');
+  assert.equal(dropSpaceThread(unlabelled, 'room-a', true), null);
+  assert.equal(dropSpaceThread(unlabelled, 'room-a', false), unlabelled);
 });
 
 test('W2-LIFE-003: the lost space is open when the chat URL names it, or it is active with none named', () => {

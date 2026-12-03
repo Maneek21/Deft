@@ -66,8 +66,15 @@ export function dropActiveSpace(activeSpaceId: string | null, spaceId: string): 
   return activeSpaceId === spaceId ? null : activeSpaceId;
 }
 
-export function dropSpaceThread<T extends { space_id?: string } | null>(threadMessage: T, spaceId: string): T | null {
-  return threadMessage?.space_id === spaceId ? null : threadMessage;
+/**
+ * The open thread, unless it belongs to the lost space. A thread with no
+ * recorded space is assumed to belong to the space that was open, so it is
+ * dropped when that space is the lost one.
+ */
+export function dropSpaceThread<T extends { space_id?: string } | null>(threadMessage: T, spaceId: string, lostSpaceWasOpen = false): T | null {
+  if (!threadMessage) return threadMessage;
+  if (threadMessage.space_id === spaceId) return null;
+  return !threadMessage.space_id && lostSpaceWasOpen ? null : threadMessage;
 }
 
 /** The chat state with every trace of `spaceId` removed. */
@@ -80,7 +87,7 @@ export function withoutSpace<S extends { id: string }, T extends { space_id?: st
     activeSpaceId: dropActiveSpace(state.activeSpaceId, spaceId),
     unreadCounts: dropSpaceCount(state.unreadCounts, spaceId),
     mentionCounts: dropSpaceCount(state.mentionCounts, spaceId),
-    threadMessage: dropSpaceThread(state.threadMessage, spaceId),
+    threadMessage: dropSpaceThread(state.threadMessage, spaceId, state.activeSpaceId === spaceId),
   };
 }
 
