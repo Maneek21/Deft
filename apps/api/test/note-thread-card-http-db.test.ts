@@ -12,10 +12,11 @@
  * read. A retry under the same key replays the reply rather than posting the
  * card twice.
  *
- * The card records what someone did; it asks no agent anything (CONN-A4 r1).
- * A `note_card` post wakes no agent: not Defty in its DM, not Defty in a
- * thread it follows, not a BYOA employee in its DM. The same post without the
- * notice still wakes each of them, as before.
+ * The card records what someone did; it asks no agent anything (CONN-A4 r1,
+ * r2). A `note_card` post wakes no agent: not Defty in its DM, by mention or
+ * in a thread it follows; not a BYOA employee in its DM or by mention (no
+ * `chat_mention` row). The same post without the notice still wakes each of
+ * them, as before.
  *
  * Run:
  *   DATABASE_URL=... DEFT_TEST_DATABASE_URL=... pnpm --filter @deft/api test test/note-thread-card-http-db.test.ts
@@ -58,6 +59,9 @@ after(async () => {
       for (const org of [fx.orgId, fx.otherOrgId]) {
         await fx.client.query("DELETE FROM job_queue WHERE org_id = $1 OR data->>'orgId' = $1", [org]);
         await fx.client.query('DELETE FROM native_create_requests WHERE org_id = $1', [org]);
+        // What the employee message worker writes for a woken BYOA employee (the mention tests run it).
+        await fx.client.query('DELETE FROM agent_channel_events WHERE org_id = $1', [org]);
+        await fx.client.query('DELETE FROM agent_actions WHERE org_id = $1', [org]);
         await fx.client.query('DELETE FROM messages WHERE org_id = $1', [org]);
       }
     }
@@ -215,13 +219,15 @@ async function chat(type: 'dm' | 'public', memberIds: string[]): Promise<string>
 /**
  * `poster`'s `/note` card in `spaceId` (in the thread `parentId` when given),
  * as the web posts it, or (`withNotice: false`) the same post without the
- * notice. Each call makes its own document. Returns the posted message's id.
+ * notice. `content` replaces the card's fixed text (the mention tests). Each
+ * call makes its own document. Returns the posted message's id.
  */
-async function postCard(poster: string, spaceId: string, { parentId, withNotice }: { parentId?: string; withNotice: boolean }): Promise<string> {
+async function postCard(poster: string, spaceId: string,
+  { parentId, withNotice, content = NOTE_CARD_TEXT }: { parentId?: string; withNotice: boolean; content?: string }): Promise<string> {
   const drive = (await call(poster, 'POST', '/api/drives/mine', undefined, 200)).drive.id as string;
   const document = (await call(poster, 'POST', '/api/documents', { drive_id: drive, title: `Wake check ${randomUUID()}` }, 201)).document.id as string;
   const body = {
-    content: NOTE_CARD_TEXT, document_ids: [document],
+    content, document_ids: [document],
     ...(withNotice ? { notice: NOTE_CARD_NOTICE } : {}), ...(parentId ? { parent_id: parentId } : {}),
   };
   const posted = await call(poster, 'POST', `/api/messages/${spaceId}`, body, 201, { 'Idempotency-Key': `note-card:${document}` });
@@ -289,4 +295,53 @@ test("a note card in a BYOA employee's DM queues nothing for the employee; the s
   const jobs = await jobsFor('agent-employee-message', plain);
   assert.equal(jobs.length, 1, 'a plain post in the DM wakes the employee');
   assert.equal(jobs[0]!.data.isDM, true);
+});
+
+/**
+ * Runs the employee message worker on each `agent-employee-message` job the
+ * message queued, as the worker would, and returns the `chat_mention` rows the
+ * message now has.
+ */
+async function chatMentionsAfterDelivery(messageId: string): Promise<number> {
+  const { handleAgentEmployeeMessage } = await import('../src/workers/handlers/agent-employee-message.js');
+  for (const job of await jobsFor('agent-employee-message', messageId)) {
+    await handleAgentEmployeeMessage({ id: randomUUID(), name: 'agent-employee-message', data: job.data, attempts: 1 });
+  }
+  const { rows } = await fx!.client.query("SELECT count(*)::int AS n FROM agent_actions WHERE org_id = $1 AND message_id = $2 AND action = 'chat_mention'",
+    [fx!.orgId, messageId]);
+  return rows[0].n;
+}
+
+// A real `/note` card never names anyone: its text is fixed. These send the
+// notice on a post that @mentions an agent, to show the mention paths skip it too.
+
+test('a note card that @mentions Defty queues no reply from Defty; the same post without the notice does', async (t) => {
+  if (!fx) return t.skip(SKIP);
+  const { member2 } = fx.people;
+  const deftyId = await deftyReady();
+  const content = `<@${deftyId}|Defty> ${NOTE_CARD_TEXT}`;
+
+  const card = await postCard(member2, fx.spaces.team, { withNotice: true, content });
+  assert.deepEqual(await jobsFor('agent-reply', card), [], 'the note card woke Defty');
+
+  // Control: the same mention without the notice wakes Defty.
+  const plain = await postCard(member2, fx.spaces.team, { withNotice: false, content });
+  assert.equal((await jobsFor('agent-reply', plain)).length, 1, 'a plain post that mentions Defty wakes it');
+});
+
+test('a note card that @mentions a BYOA employee queues no chat_mention for it; the same post without the notice does', async (t) => {
+  if (!fx) return t.skip(SKIP);
+  const { member2, agentUser } = fx.people;
+  const content = `<@${agentUser}|Agent> ${NOTE_CARD_TEXT}`;
+
+  const card = await postCard(member2, fx.spaces.team, { withNotice: true, content });
+  assert.deepEqual(await jobsFor('agent-employee-message', card), [], 'the note card woke the employee');
+  assert.equal(await chatMentionsAfterDelivery(card), 0, 'no chat_mention for the note card');
+
+  // Control: the same mention without the notice wakes the employee, and its worker queues the chat_mention.
+  const plain = await postCard(member2, fx.spaces.team, { withNotice: false, content });
+  const jobs = await jobsFor('agent-employee-message', plain);
+  assert.equal(jobs.length, 1, 'a plain post that mentions the employee wakes it');
+  assert.equal(jobs[0]!.data.isDM, false);
+  assert.equal(await chatMentionsAfterDelivery(plain), 1, 'its chat_mention is queued');
 });
