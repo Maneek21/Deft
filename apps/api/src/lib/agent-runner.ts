@@ -20,7 +20,7 @@ import { selectVerifiedResponse } from './agent-response-verification.js';
 import { retrieveContext } from './retrieve-context.js';
 import { AGENT_TOOLS, ACTION_TOOLS, CALENDAR_READ_TOOLS } from './agent-tools.js';
 import { executeToolCall } from './agent-context.js';
-import { createPlanInputForStorage } from './agent-plans.js';
+import { createPlanInputForStorage, retiredPlanToolRefusal } from './agent-plans.js';
 import {
   answersAsDefty, deftyConversationAudience, sharedAudience, SHARED_CONVERSATION_EDIT_REFUSAL, SHARED_CONVERSATION_REFUSAL,
   wikiPagesVisibleToAudience, type DeftyAudience,
@@ -1137,7 +1137,10 @@ export async function runAgentQuery(params: {
           ...(result && typeof result === 'object' && 'error' in result ? { is_error: true } : {}),
         });
         } catch (error) {
-          const result = agentToolFailure(error);
+          // CONN-A final review (I1): a plan naming write_canvas is refused as
+          // retired, with its fixed pointer to edit_document; that refusal alone
+          // reaches the model as is, and every other failure stays generic.
+          const result = (tool.name === 'create_plan' ? retiredPlanToolRefusal(error) : null) ?? agentToolFailure(error);
           // A failed document read keeps its references only too (M3), and a failed plan or draft its literals' sizes.
           tool.input = (tool.name === 'create_plan'
             ? createPlanInputForStorage(tool.input)

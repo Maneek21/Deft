@@ -899,8 +899,7 @@ export function ThreadPanel({ parentMessage, spaceId, spaceName, isDm, onClose }
         />
       </div>
       {noteToast && (
-        <div className="fixed bottom-6 left-1/2 -translate-x-1/2 z-50 px-4 py-2.5 rounded-lg text-[12px] font-medium" role="status"
-          style={{ background: 'var(--foreground)', color: 'var(--background)' }}>
+        <div className="fixed bottom-6 left-1/2 -translate-x-1/2 z-50 px-4 py-2.5 rounded-lg text-[12px] font-medium bg-[var(--foreground)] text-[var(--background)]" role="status">
           {noteToast}
         </div>
       )}

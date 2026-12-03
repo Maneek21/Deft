@@ -2352,9 +2352,10 @@ test('A1: a plan with a write_canvas step is refused when created; a stored one 
     createPlanRow({ org_id: fx.orgId, user_id: member, created_via: 'api', title: 'Canvas plan', steps: [step] as never }),
     (error: unknown) => error instanceof Error && error.message === WRITE_CANVAS_RETIRED_ERROR,
   );
+  // A retired tool is not an access refusal (final review O-F2): 400 TOOL_RETIRED, with the same message.
   const posted = await fx.request(member, 'POST', '/api/agent-plans', { title: 'Canvas plan', steps: [step] });
-  assert.equal(posted.status, 403, await posted.clone().text());
-  assert.equal(((await posted.json()) as { error?: string }).error, WRITE_CANVAS_RETIRED_ERROR);
+  assert.equal(posted.status, 400, await posted.clone().text());
+  assert.deepEqual(await posted.json(), { error: WRITE_CANVAS_RETIRED_ERROR, code: 'TOOL_RETIRED' });
 
   // A plan stored before A1 runs its first step, then stops at the canvas step.
   const before = await canvasWrites(canvas.id);
@@ -2372,6 +2373,33 @@ test('A1: a plan with a write_canvas step is refused when created; a stored one 
   const { rows: handed } = await fx.client.query('SELECT id FROM agent_actions WHERE org_id = $1 AND plan_id = $2', [fx.orgId, planId]);
   assert.deepEqual(handed, [], 'nothing is queued');
   assert.deepEqual(await canvasWrites(canvas.id), before, 'no write, no version');
+});
+
+test('A1 final review (I1): Defty\'s create_plan with a write_canvas step gets the retired tool result naming edit_document, and no plan is saved', { skip }, async () => {
+  const { member, member2 } = fx.people;
+  await setTrust('standard');
+  const room = await insertChat([member, member2]);
+  const canvas = await chatCanvas(room, token('a1fplan'));
+  const before = await canvasWrites(canvas.id);
+  const phrase = token('a1fplanbody');
+  const planTitle = `Canvas plan ${run}`;
+  const callId = `toolu_m7_a1fplan_${run}`;
+  const { triggerId, results } = await askDefty({ asker: member, spaceId: room, content: 'Plan a rewrite of the canvas', turns: [[{ id: callId, name: 'create_plan', input: {
+    title: planTitle,
+    steps: [{ id: 'canvas', description: 'Rewrite the canvas', tool: 'write_canvas', params: { space_name: await spaceName(room), content: `Plan ${phrase}` } }],
+  } }]] });
+
+  // The model is told the tool is retired and where to go instead, not that a lookup failed.
+  const reply = results.get(callId);
+  assert.ok(reply?.isError, text(reply));
+  assert.deepEqual(reply.content, { error: WRITE_CANVAS_RETIRED_ERROR, code: 'TOOL_RETIRED' }, text(reply));
+  assert.match(reply.content.error, /edit_document/);
+  const { rows: [saved] } = await fx.client.query('SELECT count(*)::int AS n FROM agent_plans WHERE org_id = $1 AND title = $2', [fx.orgId, planTitle]);
+  assert.equal(saved.n, 0, 'no plan is saved');
+  assert.deepEqual(await canvasWrites(canvas.id), before, 'nothing queued, written or suggested');
+  const [message] = (await deftyMessages(room)).filter((m) => m.metadata?.reply_to_message_id === triggerId);
+  assert.ok(message, 'Defty replied');
+  assert.ok(!text(message).includes(phrase), 'the reply keeps no step text');
 });
 
 /** A plan stored before A1, approved, whose run starts at `currentStep` (the steps before it ran in an earlier run). */

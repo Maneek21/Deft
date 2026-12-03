@@ -110,6 +110,19 @@ class PlanApprovalBoundaryError extends Error {}
 /** A plan request the caller may not make; the message is safe to show. */
 export class PlanAccessError extends Error {}
 
+/**
+ * CONN-A final review (I1, O-F2): a plan naming write_canvas is refused
+ * because the tool is retired, not because of who asks. Only that fixed
+ * refusal is recognized, by class and exact message, so the plan route and
+ * Defty's create_plan can answer it as TOOL_RETIRED with its pointer to
+ * edit_document; anything else stays as it was.
+ */
+export function retiredPlanToolRefusal(err: unknown): { error: string; code: 'TOOL_RETIRED' } | null {
+  return err instanceof PlanAccessError && err.message === WRITE_CANVAS_RETIRED_ERROR
+    ? { error: WRITE_CANVAS_RETIRED_ERROR, code: 'TOOL_RETIRED' }
+    : null;
+}
+
 export const PLAN_EMPLOYEE_UNAVAILABLE_ERROR = 'Agent employee is not available';
 
 /** Recorded on a plan stopped because its creator lost its conversation. Names no room. */

@@ -32,7 +32,7 @@ import {
   toMessageAttachment,
 } from '../lib/message-attachments.js';
 import { canPostDocuments, MAX_MESSAGE_DOCUMENTS } from '../lib/chat-documents.js';
-import { MESSAGE_NOTICES } from '../lib/message-notice.js';
+import { isAgentSilentNotice, MESSAGE_NOTICES } from '../lib/message-notice.js';
 
 export const messageRoutes = new Hono();
 
@@ -789,15 +789,20 @@ messageRoutes.post('/:spaceId', async (c) => {
       }
     }
 
-    try {
-      await enqueueChatObservation({
-        orgId: user.org_id,
-        messageId: message!.id,
-        spaceId,
-        userId: user.id,
-      });
-    } catch (err) {
-      console.error('Failed to enqueue chat observation:');
+    // A notice (lib/message-notice.ts) records what someone did and asks
+    // nothing: it is not observed, so the passive classifier never reads it
+    // (CONN-A final review M1; the backfill leaves it out too).
+    if (!isAgentSilentNotice(notice)) {
+      try {
+        await enqueueChatObservation({
+          orgId: user.org_id,
+          messageId: message!.id,
+          spaceId,
+          userId: user.id,
+        });
+      } catch (err) {
+        console.error('Failed to enqueue chat observation:');
+      }
     }
 
         // Blocked detection — enqueue alert if someone is blocked

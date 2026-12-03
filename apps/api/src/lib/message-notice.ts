@@ -5,8 +5,10 @@
  *
  * The message keeps it as `metadata.notice`, and no agent wakes for it:
  * neither Defty's mention or DM wake, nor its thread follow, nor a BYOA
- * employee's mention or DM dispatch. The client sets it; that is safe,
- * because it can only ever take a wake away, never add one.
+ * employee's mention or DM dispatch. Nor is it observed: no chat
+ * observation is queued for it, when posted or by the backfill, so the
+ * passive classifier never reads it. The client sets it; that is safe,
+ * because it can only ever take a wake or an observation away, never add one.
  */
 export const MESSAGE_NOTICES = ['note_card'] as const;
 export type MessageNotice = (typeof MESSAGE_NOTICES)[number];

@@ -16,7 +16,9 @@
  * r2). A `note_card` post wakes no agent: not Defty in its DM, by mention or
  * in a thread it follows; not a BYOA employee in its DM or by mention (no
  * `chat_mention` row). The same post without the notice still wakes each of
- * them, as before.
+ * them, as before. Nor is it observed (CONN-A final review M1): no chat
+ * observation is queued for it, when posted or by the backfill, so the
+ * passive classifier never reads it.
  *
  * Run:
  *   DATABASE_URL=... DEFT_TEST_DATABASE_URL=... pnpm --filter @deft/api test test/note-thread-card-http-db.test.ts
@@ -295,6 +297,38 @@ test("a note card in a BYOA employee's DM queues nothing for the employee; the s
   const jobs = await jobsFor('agent-employee-message', plain);
   assert.equal(jobs.length, 1, 'a plain post in the DM wakes the employee');
   assert.equal(jobs[0]!.data.isDM, true);
+});
+
+/** The chat observation rows (the passive classifier's queue entries) the message `messageId` has. */
+async function observationsFor(messageId: string): Promise<number> {
+  const { rows } = await fx!.client.query('SELECT count(*)::int AS n FROM message_observations WHERE org_id = $1 AND message_id = $2', [fx!.orgId, messageId]);
+  return rows[0].n;
+}
+
+test('a note card is never queued for chat observation, when posted or by the backfill; a plain post still is', async (t) => {
+  if (!fx) return t.skip(SKIP);
+  const { member2 } = fx.people;
+  const { enqueueMissingChatObservations } = await import('../src/lib/chat-observation.js');
+  const team = fx.spaces.team;
+
+  const card = await postCard(member2, team, { withNotice: true });
+  assert.deepEqual(await jobsFor('observe-chat-message', card), [], 'the note card was queued for the classifier');
+  assert.equal(await observationsFor(card), 0, 'the note card has no observation row');
+
+  // Control: the same text and document, without the notice, is observed as any post is.
+  const plain = await postCard(member2, team, { withNotice: false });
+  assert.equal((await jobsFor('observe-chat-message', plain)).length, 1, 'a plain post is queued for observation');
+  assert.equal(await observationsFor(plain), 1);
+
+  // The backfill (the chat-observation-backfill cron) queues every message that has no observation.
+  // It leaves the card out; a plain message that missed its observation is still caught up.
+  const missed = randomUUID();
+  await fx.client.query('INSERT INTO messages (id, org_id, space_id, user_id, content) VALUES ($1, $2, $3, $4, $5)',
+    [missed, fx.orgId, team, member2, `Missed while the worker was down ${missed}`]);
+  await enqueueMissingChatObservations({ orgId: fx.orgId, limit: 2000 });
+  assert.deepEqual(await jobsFor('observe-chat-message', card), [], 'the backfill queued the note card');
+  assert.equal(await observationsFor(card), 0);
+  assert.equal((await jobsFor('observe-chat-message', missed)).length, 1, 'the backfill still catches up a plain message');
 });
 
 /**
