@@ -94,6 +94,8 @@ export default function AppLayout({ children }: { children: React.ReactNode }) {
   // Bumped by every membership event of this person, so a slower reaction to an
   // older event (a re-add whose list read finishes after a later removal) is dropped.
   const membershipEventSeq = useRef(0);
+  // List reads started by a member-joined event that have not finished yet.
+  const pendingJoinReads = useRef(0);
   // Preserve hook ordering while keeping disabled builds free of huddle socket work.
   const huddleState = useHuddle(HUDDLES_ENABLED);
   const huddleStreams = huddleState.getStreams();
@@ -340,7 +342,8 @@ export default function AppLayout({ children }: { children: React.ReactNode }) {
     if (!token || !user?.id) return;
     return onMemberJoined(getSocket(token), (event) => event.user_id === user.id, (event) => {
       const seq = ++membershipEventSeq.current;
-      void loadSpaces().then((loaded) => {
+      pendingJoinReads.current += 1;
+      void loadSpaces().finally(() => { pendingJoinReads.current -= 1; }).then((loaded) => {
         if (seq !== membershipEventSeq.current) return;
         if (!loaded?.some((space) => space.id === event.space_id)) return;
         if (accessLostSpaceIdRef.current !== event.space_id) return;
@@ -349,7 +352,7 @@ export default function AppLayout({ children }: { children: React.ReactNode }) {
         if (path.startsWith('/chat') && !new URLSearchParams(search).get('space')) {
           router.replace(`/chat?space=${encodeURIComponent(event.space_id)}`);
         }
-      });
+      }).catch(() => undefined);
     });
   }, [user?.id, loadSpaces, router]);
 
@@ -364,12 +367,17 @@ export default function AppLayout({ children }: { children: React.ReactNode }) {
       const lost = spacesRef.current.find((space) => space.id === spaceId);
       const open = isSpaceOpen(window.location.pathname, window.location.search, activeSpaceIdRef.current, spaceId);
       const wasActive = open || activeSpaceIdRef.current === spaceId;
+      // Any reaction to an earlier member-joined event is now out of date.
+      membershipEventSeq.current += 1;
       // An archive is announced to the whole workspace; most people never had
       // the room. An access-lost event is always this person's own, and is
-      // handled even when the room is not listed: a re-add whose list read is
-      // still in flight must not bring it back.
-      if (reason === 'archived' && !lost && !open) return;
-      membershipEventSeq.current += 1;
+      // handled even when the room is not listed. Either way, a list read
+      // started by a re-add and still in flight must not bring the room back,
+      // so it is superseded by a fresh one.
+      if (reason === 'archived' && !lost && !open) {
+        if (pendingJoinReads.current > 0) void loadSpaces();
+        return;
+      }
       setSpaces((previous) => dropSpaceFromList(previous, spaceId));
       setActiveSpaceId((previous) => dropActiveSpace(previous, spaceId));
       setUnreadCounts((previous) => dropSpaceCount(previous, spaceId));
