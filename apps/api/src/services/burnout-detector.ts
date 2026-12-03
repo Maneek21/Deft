@@ -15,7 +15,6 @@ import {
   orgs,
   messages,
   spaces,
-  peoplePatterns,
   burnoutAlerts,
   managerSettings,
   notifications,
@@ -437,31 +436,11 @@ export async function detectBurnout(orgId: string): Promise<void> {
         0,
       );
 
-      if (burnoutScore < 0.3) {
-        // Ignore — no significant signals
-        continue;
-      }
-
-      if (burnoutScore >= 0.3 && burnoutScore < 0.5) {
-        // Log in peoplePatterns for tracking but don't alert
-        await db
-          .insert(peoplePatterns)
-          .values({
-            org_id: orgId,
-            user_id: member.userId,
-            pattern_type: 'activity_trend',
-            pattern_data: {
-              burnout_score: burnoutScore,
-              signals: signals.filter((s) => s.detected).map((s) => s.name),
-              recorded_at: now.toISOString(),
-            },
-          })
-          .onConflictDoUpdate({
-            target: [peoplePatterns.org_id, peoplePatterns.user_id, peoplePatterns.pattern_type],
-            set: {
-              pattern_data: sql`jsonb_set(COALESCE(${peoplePatterns.pattern_data}::jsonb, '{}'::jsonb), '{burnout_score}', ${sql.raw(`'${burnoutScore}'::jsonb`)})`,
-            },
-          });
+      if (burnoutScore < 0.5) {
+        // Below the alert threshold: nothing is stored. (The score used to be
+        // written into the member's shared activity_trend pattern, which the
+        // member's own dashboard returns; it is computed from the recipient's
+        // view, which may include content the member cannot read.)
         continue;
       }
 

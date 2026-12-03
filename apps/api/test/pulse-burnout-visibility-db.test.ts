@@ -62,6 +62,8 @@ mock.module(new URL('../src/lib/org-ai-config.ts', import.meta.url).href, { name
 
 const { generateManagerPulse } = await import('../src/services/manager-pulse.js');
 const { detectBurnout } = await import('../src/services/burnout-detector.js');
+const { generateWeeklyDigest } = await import('../src/services/weekly-digest.js');
+const { executeToolCall } = await import('../src/lib/agent-context.js');
 const { closeDb } = await import('../src/lib/db.js');
 after(closeDb);
 
@@ -221,6 +223,24 @@ function card(p: Pulse, userId: string) {
   return found;
 }
 
+/**
+ * Strain every owner and admin can read (score 0.505): late nights on five
+ * days (in the public room, or alternating with the owner's joined room),
+ * 16 unrestricted tasks due soon, five stalled org commitments and an
+ * org-page authorship spike.
+ */
+async function seedReadableStrain(f: Fixture, opts: { publicOnly: boolean }) {
+  for (let day = 1; day <= 5; day++) {
+    await message(f, opts.publicOnly || day % 2 ? f.pub : f.joined, f.subject, 'VISIBLE late night', lateNight(day));
+  }
+  for (let i = 0; i < 16; i++) await task(f, { dueInDays: 5 });
+  for (let i = 0; i < 5; i++) {
+    await wiki(f, { scope: 'org', author: f.peer1, createdDaysAgo: 70, updatedDaysAgo: 35, commitmentFor: f.subject });
+  }
+  for (let i = 0; i < 4; i++) await wiki(f, { scope: 'org', author: f.subject, createdDaysAgo: 2 });
+  await wiki(f, { scope: 'org', author: f.subject, createdDaysAgo: 45 });
+}
+
 async function seedReadablePulse(f: Fixture) {
   await message(f, f.pub, f.subject, 'VISIBLE public room update', ago(60 * 60 * 1000));
   await message(f, f.joined, f.subject, 'VISIBLE joined room update', ago(2 * 60 * 60 * 1000));
@@ -311,18 +331,8 @@ for (const path of ['ai', 'throw', 'empty'] as const) {
   });
 
   check('burnout: readable strain alerts the owner, unreadable content changes nothing', { admin: false }, async (f) => {
-    // Readable: late nights on five days in the public room and the owner's room,
-    // 16 unrestricted tasks due soon, five stalled org commitments and an
-    // org-page authorship spike. Score 0.225 + 0.10 + 0.09 + 0.09 = 0.505.
-    for (let day = 1; day <= 5; day++) {
-      await message(f, day % 2 ? f.pub : f.joined, f.subject, 'VISIBLE late night', lateNight(day));
-    }
-    for (let i = 0; i < 16; i++) await task(f, { dueInDays: 5 });
-    for (let i = 0; i < 5; i++) {
-      await wiki(f, { scope: 'org', author: f.peer1, createdDaysAgo: 70, updatedDaysAgo: 35, commitmentFor: f.subject });
-    }
-    for (let i = 0; i < 4; i++) await wiki(f, { scope: 'org', author: f.subject, createdDaysAgo: 2 });
-    await wiki(f, { scope: 'org', author: f.subject, createdDaysAgo: 45 });
+    // Readable: score 0.225 + 0.10 + 0.09 + 0.09 = 0.505.
+    await seedReadableStrain(f, { publicOnly: false });
 
     const run = async () => {
       const before = calls.length;
@@ -391,3 +401,55 @@ for (const path of ['ai', 'throw', 'empty'] as const) {
     assert.deepEqual(second.emitted, first.emitted, `${path}: the emitted alert is unchanged`);
   });
 }
+
+test('pulse/burnout visibility: a score below the alert threshold is stored nowhere', { concurrency: false }, async () => {
+  mode = 'ai';
+  await withFixture({ admin: false }, async (f) => {
+    // 0.225 (late nights in the public room) + 0.09 (stalled commitments the
+    // owner wrote privately about the subject, which the subject cannot read)
+    // = 0.315: tracked before this fix in the subject's own activity_trend
+    // pattern, which their dashboard returns.
+    for (let day = 1; day <= 5; day++) await message(f, f.pub, f.subject, 'VISIBLE late night', lateNight(day));
+    for (let i = 0; i < 5; i++) {
+      await wiki(f, { scope: 'user', author: f.owner, createdDaysAgo: 70, updatedDaysAgo: 35, commitmentFor: f.subject });
+    }
+    await detectBurnout(f.org);
+    const patterns = await f.c.query('SELECT pattern_type FROM people_patterns WHERE org_id = $1', [f.org]);
+    assert.equal(patterns.rowCount, 0, 'no strain score written into any shared pattern');
+    const alerts = await f.c.query('SELECT 1 FROM burnout_alerts WHERE org_id = $1', [f.org]);
+    assert.equal(alerts.rowCount, 0, 'below the threshold: no alert');
+  });
+});
+
+test('pulse/burnout visibility: a stored alert reaches only its own recipient', { concurrency: false }, async () => {
+  mode = 'ai';
+  await withFixture({ admin: true }, async (f) => {
+    await seedReadableStrain(f, { publicOnly: true });
+    await detectBurnout(f.org);
+    const alerts = await f.c.query('SELECT user_id, alerted_to FROM burnout_alerts WHERE org_id = $1', [f.org]);
+    assert.equal(alerts.rowCount, 1, 'one alert, for one owner or admin');
+    const recipient = alerts.rows[0]!.alerted_to as string;
+    assert.ok([f.owner, f.admin].includes(recipient));
+    const other = recipient === f.owner ? f.admin! : f.owner;
+
+    // The Defty tool: only the recipient's own alerts.
+    const risks = async (user: string) =>
+      (await executeToolCall('get_burnout_risks', {}, f.org, user)).result as { count: number; alerts: Array<{ person: string }> };
+    assert.equal((await risks(recipient)).count, 1, 'the recipient sees their alert');
+    assert.deepEqual((await risks(recipient)).alerts.map((a) => a.person), ['Pulse Subject']);
+    assert.equal((await risks(other)).count, 0, 'the other manager sees no alert built from the recipient's view');
+
+    // The weekly digest's model input: only the recipient's own alerts.
+    const digestAlerts = async (user: string) => {
+      const before = calls.length;
+      await generateWeeklyDigest(user, f.org);
+      const made = calls.slice(before);
+      assert.equal(made.length, 1, 'the digest reached the mocked model once');
+      const content = made[0]!.content;
+      const data = JSON.parse(content.slice(content.indexOf('{'))) as { risks: { burnout_alerts: Array<{ person: string }> } };
+      return data.risks.burnout_alerts.map((a) => a.person);
+    };
+    assert.deepEqual(await digestAlerts(recipient), ['Pulse Subject']);
+    assert.deepEqual(await digestAlerts(other), [], 'the other manager's digest carries no alert');
+  });
+});
