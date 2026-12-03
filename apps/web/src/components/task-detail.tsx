@@ -5,7 +5,9 @@ import { NativeMentionBacklinks } from '@/components/native-mention-backlinks';
 
 import { useState, useEffect, useCallback, useMemo, useRef } from 'react';
 import { appIntegrationTaskSourceHref } from '@/lib/app-integration-task-source';
+import Link from 'next/link';
 import { useRouter } from 'next/navigation';
+import { taskReferenceRow, type TaskReference } from '@/lib/task-references';
 import { useAuth } from '@/lib/auth-context';
 import { sanitizeHtml } from '@/lib/sanitize';
 import { htmlToText, stripHtml } from '@/lib/strip-html';
@@ -50,6 +52,7 @@ import {
   Upload,
   Trash2,
   Repeat,
+  FileText,
 } from 'lucide-react';
 import { statusLabel } from '@/lib/task-status-labels';
 import { createCoalescedRefresh, createSnapshotGuard, progressAfterRead, progressFromEvent, TERMINAL_AGENT_PROGRESS_STATUSES, type TaskAgentProgressEvent } from '@/lib/task-agent-progress';
@@ -763,11 +766,7 @@ export function TaskDetail({ taskId, projectPrefix, onClose, onUpdated, onDuplic
   const uploadXhrRef = useRef<XMLHttpRequest | null>(null);
 
   // References state (backlinks)
-  const [references, setReferences] = useState<{
-    id: string; source_type: string; source_id: string; context: string | null;
-    message_preview: string | null; message_space_id: string | null; space_name: string | null;
-    author_name: string | null; author_avatar: string | null; created_at: string;
-  }[]>([]);
+  const [references, setReferences] = useState<TaskReference[]>([]);
   const [moduleReferenceCount, setModuleReferenceCount] = useState(0);
   const sourceMessage = task?.source_message ?? null;
   const appSourceHref = appIntegrationTaskSourceHref(task?.metadata);
@@ -2858,12 +2857,41 @@ export function TaskDetail({ taskId, projectPrefix, onClose, onUpdated, onDuplic
                       </div>
                     </div>
                   )}
-                  {references.map(ref => (
+                  {references.map(ref => {
+                    const row = taskReferenceRow(ref);
+                    if (row.kind === 'document') {
+                      return (
+                        <Link key={ref.id} href={row.href}
+                          className="flex items-start gap-2.5 px-3 py-2 rounded-lg hover:bg-[var(--bg-hover)] transition-colors"
+                          style={{ background: 'var(--surface-container)' }}>
+                          <span className="mt-0.5 w-6 shrink-0 text-center text-[15px] leading-6" style={{ color: 'var(--muted)' }}>
+                            {row.icon ?? <FileText size={16} className="inline" />}
+                          </span>
+                          <div className="flex-1 min-w-0">
+                            <span className="block text-[12px] font-medium truncate" style={{ color: 'var(--foreground)' }}>
+                              {row.title}
+                            </span>
+                            {row.preview && (
+                              <p className="text-[11px] truncate" style={{ color: 'var(--muted)', lineHeight: '1.4' }}>
+                                {row.preview}
+                              </p>
+                            )}
+                          </div>
+                        </Link>
+                      );
+                    }
+                    if (row.kind === 'other') {
+                      return (
+                        <div key={ref.id} className="px-3 py-2 rounded-lg text-[12px]"
+                          style={{ background: 'var(--surface-container)', color: 'var(--muted)' }}>
+                          {ref.author_name || 'Unknown'}
+                        </div>
+                      );
+                    }
+                    return (
                     <div key={ref.id}
                       onClick={() => {
-                        if (ref.message_space_id) {
-                          router.push(`/chat?space=${ref.message_space_id}&message=${ref.source_id}`);
-                        }
+                        if (row.href) router.push(row.href);
                       }}
                       className="flex items-start gap-2.5 px-3 py-2 rounded-lg cursor-pointer hover:bg-[var(--bg-hover)] transition-colors"
                       style={{ background: 'var(--surface-container)' }}>
@@ -2887,7 +2915,8 @@ export function TaskDetail({ taskId, projectPrefix, onClose, onUpdated, onDuplic
                         )}
                       </div>
                     </div>
-                  ))}
+                    );
+                  })}
                 </div>
               )}
             </div>
