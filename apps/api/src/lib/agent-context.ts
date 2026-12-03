@@ -41,6 +41,7 @@ import { capabilityService } from './capability-service.js';
 import { eq, and, ilike, desc, sql, lt, gte, inArray, or } from 'drizzle-orm';
 import { resolveReadableRoom, retrieveContext, retrievedWikiAudienceCondition } from './retrieve-context.js';
 import { publicSpaceVisibleSql } from './space-visibility.js';
+import { escapeSearchLike } from './search-like.js';
 import { isManager } from '../middleware/privacy-guard.js';
 import { velocityCalculator, workloadAnalyzer, skillsGapAnalyzer } from '../services/team-analytics.js';
 import { generateOneOnePrep } from '../services/oneone-prep.js';
@@ -2728,8 +2729,4 @@ async function executeToolCallFor(
     default:
       return { result: { error: `Unknown tool: ${toolName}` }, citations: [] };
   }
-}
-
-function escapeSearchLike(value: string): string {
-  return value.replace(/[\\%_]/g, '\\$&');
 }
