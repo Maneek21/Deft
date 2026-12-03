@@ -119,8 +119,8 @@ importers:
         specifier: ^3.6.7
         version: 3.6.7
       ws:
-        specifier: ^8.21.0
-        version: 8.21.3
+        specifier: ^8.23.0
+        version: 8.23.1
       yjs:
         specifier: 13.6.33
         version: 13.6.33
@@ -6303,7 +6303,7 @@ snapshots:
       buffer-image-size: 0.6.4
       entities: 7.0.1
       whatwg-mimetype: 3.0.0
-      ws: 8.21.3
+      ws: 8.23.1
     transitivePeerDependencies:
       - bufferutil
       - utf-8-validate
