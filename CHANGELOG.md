@@ -10,6 +10,10 @@ env vars. Patch versions (`0.X.Y`) are non-breaking fixes only.
 
 ## [Unreleased]
 
+### Fixed
+
+- The daily team pulse and the strain (burnout) alert an owner or admin receives are now built only from what that person can read. Message counts and late-night and social-room activity count only spaces the recipient can read, so a private room, DM or group DM they are not in adds nothing; wiki signals count only wiki pages they can read, and the task-load signal only tasks they can see. This holds for the AI summary, its prompt, and the plain-text fallback. Each owner or admin's pulse uses their own view. The pulse and the alert no longer read the shared activity patterns, which are built from every message a person sent; the fields they read were never filled, so no live result changes. A strain alert with an empty AI reply now falls back to the plain-text summary. No migration.
+
 ## [0.3.0-preview.163] — 2026-12-03 (prerelease)
 
 Changes since `v0.3.0-preview.162`: #660, #661 and a minimatch dev-tooling bump, integrated in #662.
