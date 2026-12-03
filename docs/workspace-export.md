@@ -195,6 +195,9 @@ An attachment is left out, with its reason in `omissions.jsonl` and
 `--member` uses the same rules Deft uses for that person:
 - spaces they belong to, and public spaces (not for guests);
 - tasks they may see;
+- projects: every project for owners, admins and members; for a guest, only
+  projects they lead, projects linked to one of their rooms, and projects of
+  tasks they may see;
 - notes they own, notes shared with them or with their spaces, and notes
   visible to the whole workspace;
 - wiki pages they may read;

@@ -1,0 +1,212 @@
+/**
+ * W2-LIFE-003: a person who loses a space is told so at once over their own
+ * realtime channel, so an open screen drops the room instead of keeping its
+ * title, old messages and composer until a reload.
+ *
+ *   - removal by the room's creator and leaving send `space:access_lost`
+ *     `{ space_id }` to every socket of that person in that org, and to nobody
+ *     else; the event carries no content;
+ *   - adding the person back sends them `space:member_joined`, the event a
+ *     self-join already sends, so the room returns without a reload; the other
+ *     members get no new event;
+ *   - archiving keeps announcing `space:deleted` `{ id }` (the client treats it
+ *     the same way).
+ *
+ * Run:
+ *   DATABASE_URL=... DEFT_TEST_DATABASE_URL=... pnpm --filter @deft/api test test/space-access-lost-event-db.test.ts
+ */
+import assert from 'node:assert/strict';
+import { randomUUID } from 'node:crypto';
+import { createServer } from 'node:http';
+import { createRequire } from 'node:module';
+import test, { after, before } from 'node:test';
+import { Hono } from 'hono';
+import pg from 'pg';
+import { closeDb } from '../src/lib/db.js';
+import { setupSocket } from '../src/socket.js';
+import { safeTestDatabaseUrl } from './fixtures/safe-test-database.js';
+
+const { io: connectSocket } = createRequire(new URL('../../web/package.json', import.meta.url))('socket.io-client');
+
+const url = safeTestDatabaseUrl();
+const ORG = randomUUID();
+const OTHER_ORG = randomUUID();
+const U = { creator: randomUUID(), guest: randomUUID(), member: randomUUID(), leaver: randomUUID() };
+const roles: Record<string, 'member' | 'guest'> = { [U.creator]: 'member', [U.guest]: 'guest', [U.member]: 'member', [U.leaver]: 'member' };
+const S = { priv: randomUUID(), other: randomUUID(), doomed: randomUUID() };
+const CANARY = `CANARY-ROOM-${randomUUID().slice(0, 8)}`;
+let client: pg.Client | undefined;
+let unavailable = url ? '' : 'Set DEFT_TEST_DATABASE_URL to a disposable test database';
+
+async function call(actor: string, method: string, path: string, body?: unknown) {
+  const app = new Hono();
+  app.use('*', async (c, next) => {
+    c.set('user', { id: actor, org_id: ORG, email: `${actor}@example.test`, sid: `lost-${actor}`, role: roles[actor] } as any);
+    await next();
+  });
+  app.route('/api/spaces', (await import('../src/routes/spaces.js')).spaceRoutes);
+  const response = await app.request(path, body === undefined
+    ? { method }
+    : { method, body: JSON.stringify(body), headers: { 'content-type': 'application/json' } });
+  const text = await response.text();
+  let json: any = text;
+  try { json = JSON.parse(text); } catch { /* keep text */ }
+  return { status: response.status, json, text };
+}
+
+before(async () => {
+  if (unavailable) return;
+  client = new pg.Client({ connectionString: url, connectionTimeoutMillis: 3000 });
+  try { await client.connect(); } catch (error) { unavailable = String(error); return; }
+  const q = (text: string, values: unknown[]) => client!.query(text, values);
+  await q('INSERT INTO orgs(id,name,slug) VALUES($1,$2,$3)', [ORG, 'Access lost', `access-lost-${ORG}`]);
+  await q('INSERT INTO orgs(id,name,slug) VALUES($1,$2,$3)', [OTHER_ORG, 'Access lost other', `access-lost-${OTHER_ORG}`]);
+  for (const [name, id] of Object.entries(U)) {
+    await q('INSERT INTO users(id,email,name,kind,is_agent) VALUES($1,$2,$3,$4,false)', [id, `${id}@example.test`, `Lost ${name}`, 'human']);
+    await q('INSERT INTO org_members(id,org_id,user_id,role) VALUES($1,$2,$3,$4)', [randomUUID(), ORG, id, roles[id]]);
+  }
+  // The guest also belongs to another org: that session must hear nothing.
+  await q('INSERT INTO org_members(id,org_id,user_id,role) VALUES($1,$2,$3,$4)', [randomUUID(), OTHER_ORG, U.guest, 'member']);
+  const rooms: Array<[string, string[]]> = [
+    [S.priv, [U.creator, U.guest, U.member]],
+    [S.other, [U.creator, U.leaver, U.member]],
+    [S.doomed, [U.creator, U.member]],
+  ];
+  for (const [id, members] of rooms) {
+    await q('INSERT INTO spaces(id,org_id,name,type,created_by) VALUES($1,$2,$3,$4,$5)', [id, ORG, `${CANARY} ${id}`, 'private', U.creator]);
+    for (const member of members) await q('INSERT INTO space_members(id,space_id,user_id) VALUES($1,$2,$3)', [randomUUID(), id, member]);
+    await q('INSERT INTO messages(id,org_id,space_id,user_id,content) VALUES($1,$2,$3,$4,$5)', [randomUUID(), ORG, id, U.creator, `${CANARY} message`]);
+  }
+});
+
+after(async () => {
+  if (client) {
+    const q = (text: string, values: unknown[]) => client!.query(text, values).catch(() => undefined);
+    await q('DELETE FROM messages WHERE org_id = $1', [ORG]);
+    await q('DELETE FROM space_members WHERE space_id = ANY($1)', [Object.values(S)]);
+    await q('DELETE FROM spaces WHERE org_id = $1', [ORG]);
+    await q('DELETE FROM org_members WHERE org_id = ANY($1)', [[ORG, OTHER_ORG]]);
+    await q('DELETE FROM users WHERE id = ANY($1)', [Object.values(U)]);
+    await q('DELETE FROM orgs WHERE id = ANY($1)', [[ORG, OTHER_ORG]]);
+    await client.end();
+  }
+  await closeDb();
+});
+
+async function harness() {
+  const server = createServer();
+  const sockets = setupSocket(server, {
+    verifyAccess: async (token: string) => {
+      const [, uid, org] = token.split('|');
+      return { id: uid, org_id: org || ORG, email: `${uid}@example.test`, sid: `ws-${token}`, exp: Math.floor(Date.now() / 1000) + 600 } as any;
+    },
+    requireMembership: async () => ({ role: 'member' }) as any,
+    getSpaceAccess: async () => undefined,
+    recordLastSeen: () => {},
+  });
+  await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+  const port = (server.address() as { port: number }).port;
+  const clients: any[] = [];
+  const open = async (uid: string, org = ORG, tab = 'a') => {
+    const socket = connectSocket(`http://127.0.0.1:${port}`, { auth: { token: `${tab}|${uid}|${org}` }, transports: ['websocket'], reconnection: false });
+    clients.push(socket);
+    const events: Array<{ event: string; data: any }> = [];
+    socket.onAny((event: string, data: unknown) => events.push({ event, data }));
+    await new Promise<void>((resolve, reject) => {
+      const timer = setTimeout(() => reject(new Error(`presence:init timed out for ${uid}`)), 5_000);
+      socket.once('presence:init', () => { clearTimeout(timer); resolve(); });
+    });
+    return { socket, events };
+  };
+  return {
+    open,
+    close: async () => {
+      for (const socket of clients) socket.close();
+      await new Promise<void>((resolve) => sockets.close(() => resolve()));
+    },
+  };
+}
+
+const named = (events: Array<{ event: string; data: any }>, name: string) => events.filter((e) => e.event === name).map((e) => e.data);
+const spaceEvents = (events: Array<{ event: string; data: any }>) => events.filter((e) => e.event.startsWith('space:'));
+
+async function waitFor(cond: () => boolean, label: string) {
+  const deadline = Date.now() + 5_000;
+  while (!cond() && Date.now() < deadline) await new Promise((r) => setTimeout(r, 10));
+  assert.ok(cond(), `timed out: ${label}`);
+}
+
+test('W2-LIFE-003: a removed guest hears space:access_lost on every tab, with the space id only; nobody else does', async (t) => {
+  if (unavailable) return t.skip(unavailable);
+  const realtime = await harness();
+  try {
+    const guestTab = await realtime.open(U.guest);
+    const guestOtherTab = await realtime.open(U.guest, ORG, 'b');
+    const guestOtherOrg = await realtime.open(U.guest, OTHER_ORG);
+    const creator = await realtime.open(U.creator);
+    const member = await realtime.open(U.member);
+    for (const tab of [guestTab, creator, member]) tab.socket.emit('space:join', S.priv);
+    await new Promise((r) => setTimeout(r, 100));
+
+    const removed = await call(U.creator, 'DELETE', `/api/spaces/${S.priv}/members/${U.guest}`);
+    assert.equal(removed.status, 200, removed.text);
+    await waitFor(() => named(guestTab.events, 'space:access_lost').length > 0 && named(guestOtherTab.events, 'space:access_lost').length > 0, 'guest access_lost');
+    await new Promise((r) => setTimeout(r, 150));
+
+    for (const tab of [guestTab, guestOtherTab]) {
+      assert.deepEqual(named(tab.events, 'space:access_lost'), [{ space_id: S.priv }]);
+      assert.doesNotMatch(JSON.stringify(spaceEvents(tab.events)), new RegExp(CANARY));
+    }
+    assert.deepEqual(named(guestOtherOrg.events, 'space:access_lost'), [], 'the guest session for another org hears nothing');
+    assert.deepEqual(named(creator.events, 'space:access_lost'), [], 'the remover gets no access-lost event');
+    assert.deepEqual(named(member.events, 'space:access_lost'), [], 'a remaining member gets no access-lost event');
+    assert.equal((await call(U.guest, 'GET', `/api/spaces/${S.priv}`)).status, 403);
+
+    // Re-adding: the guest hears the existing added event, and nobody else hears a new one.
+    const before = { creator: spaceEvents(creator.events).length, member: spaceEvents(member.events).length };
+    const added = await call(U.creator, 'POST', `/api/spaces/${S.priv}/members`, { user_id: U.guest });
+    assert.equal(added.status, 201, added.text);
+    await waitFor(() => named(guestTab.events, 'space:member_joined').length > 0, 'guest member_joined');
+    await new Promise((r) => setTimeout(r, 150));
+    assert.deepEqual(named(guestTab.events, 'space:member_joined'), [{ space_id: S.priv, user_id: U.guest }]);
+    assert.deepEqual(named(guestOtherTab.events, 'space:member_joined'), [{ space_id: S.priv, user_id: U.guest }]);
+    assert.deepEqual(named(guestOtherOrg.events, 'space:member_joined'), []);
+    assert.equal(spaceEvents(creator.events).length, before.creator, 'the adder gets no new space event');
+    assert.equal(spaceEvents(member.events).length, before.member, 'a remaining member gets no new space event');
+    assert.equal((await call(U.guest, 'GET', `/api/spaces/${S.priv}`)).status, 200);
+  } finally {
+    await realtime.close();
+  }
+});
+
+test('W2-LIFE-003: leaving a room sends space:access_lost to the leaver only', async (t) => {
+  if (unavailable) return t.skip(unavailable);
+  const realtime = await harness();
+  try {
+    const leaver = await realtime.open(U.leaver);
+    const member = await realtime.open(U.member);
+    const left = await call(U.leaver, 'DELETE', `/api/spaces/${S.other}/members/me`);
+    assert.equal(left.status, 200, left.text);
+    await waitFor(() => named(leaver.events, 'space:access_lost').length > 0, 'leaver access_lost');
+    await new Promise((r) => setTimeout(r, 150));
+    assert.deepEqual(named(leaver.events, 'space:access_lost'), [{ space_id: S.other }]);
+    assert.deepEqual(named(member.events, 'space:access_lost'), []);
+  } finally {
+    await realtime.close();
+  }
+});
+
+test('W2-LIFE-003: archiving announces space:deleted with the id only', async (t) => {
+  if (unavailable) return t.skip(unavailable);
+  const realtime = await harness();
+  try {
+    const member = await realtime.open(U.member);
+    const archived = await call(U.creator, 'DELETE', `/api/spaces/${S.doomed}`);
+    assert.equal(archived.status, 200, archived.text);
+    await waitFor(() => named(member.events, 'space:deleted').length > 0, 'member space:deleted');
+    assert.deepEqual(named(member.events, 'space:deleted'), [{ id: S.doomed }]);
+    assert.doesNotMatch(JSON.stringify(spaceEvents(member.events)), new RegExp(CANARY));
+  } finally {
+    await realtime.close();
+  }
+});

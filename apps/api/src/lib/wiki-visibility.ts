@@ -39,6 +39,18 @@ export function visibleWikiPageCondition(userId: string | SQLWrapper, orgId?: st
   );
 }
 
+/**
+ * True for a wiki page every member of its workspace can read, whoever they
+ * are: visibleWikiPageCondition for a reader who is no one in particular (no
+ * user id, no space membership, no workspace membership), which leaves the
+ * org pages that are not routed to a destination audience. For data built
+ * once and shared with the whole workspace (the People Graph), as
+ * unrestrictedTaskCondition is for tasks.
+ */
+export function workspaceWikiPageCondition() {
+  return visibleWikiPageCondition(sql`NULL::text`);
+}
+
 export function wikiPageRelevantToSpaceCondition(
   spaceId: string,
   orgId: string,

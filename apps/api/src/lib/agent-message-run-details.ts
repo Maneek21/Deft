@@ -4,7 +4,8 @@ import { documents } from '@deft/db/documents';
 import { db } from './db.js';
 import { captureRealtimeAccessGeneration, isRealtimeAccessGenerationCurrent } from '../socket.js';
 import { projectPendingDeftyMetadataForOutbound } from './defty-pending-action.js';
-import { canonicalDeftyActionSql, visibleModuleActionSql } from './module-action-visibility.js';
+import { actionContentVisibleSql, canonicalDeftyActionSql, visibleModuleActionSql } from './module-action-visibility.js';
+import { readableSpaceSql } from './space-visibility.js';
 import { visibleDocumentCondition } from './document-access.js';
 import { draftTextOmittedFromMetadata } from './document-draft-params.js';
 
@@ -178,8 +179,30 @@ function resultActionId(metadata: unknown): string | typeof UNRESOLVABLE_ACTION 
 export async function agentRunDetailAudience(viewer: MessageDetailViewer, rows: readonly DetailMessage[]): Promise<Set<string>> {
   const candidates = rows.filter((row) => hasAgentRunDetails(row.metadata));
   if (candidates.length === 0) return new Set();
-  if (viewer.role === 'owner' || viewer.role === 'admin') return new Set(candidates.map((row) => row.id));
   const granted = new Set<string>();
+  // Owners/admins read a run's details where they can read its room now
+  // (W2-FIX-006); anywhere else only by the rules below, like everyone.
+  if (viewer.role === 'owner' || viewer.role === 'admin') {
+    const roomIds = [...new Set(candidates.map((row) => row.space_id).filter((id): id is string => typeof id === 'string' && id.length > 0))];
+    // An alias: readableSpaceSql reads `spaces` itself.
+    const readable = roomIds.length === 0 ? { rows: [] } : await db.execute(sql`SELECT run_room.id FROM spaces run_room
+      WHERE run_room.org_id = ${viewer.org_id}
+        AND run_room.id IN (${sql.join(roomIds.map((id) => sql`${id}`), sql`, `)})
+        AND ${readableSpaceSql(viewer.id, sql.raw('run_room.id'), sql.raw('run_room.org_id'))}`);
+    const readableRooms = new Set((readable.rows as Array<{ id: string }>).map((row) => row.id));
+    // A result row follows its action's audience below, never the room alone;
+    // a row an action is anchored to also needs that action's content
+    // (actionContentVisibleSql): its details can carry the action's content.
+    const inRoom = candidates.filter((row) => row.space_id && readableRooms.has(row.space_id) && resultActionId(row.metadata) === null);
+    const hiddenAnchors = inRoom.length === 0 ? [] : await db.selectDistinct({ message_id: agentActions.message_id }).from(agentActions).where(and(
+      eq(agentActions.org_id, viewer.org_id),
+      inArray(agentActions.message_id, inRoom.map((row) => row.id)),
+      sql`NOT ${actionContentVisibleSql(viewer.role ?? undefined, { userId: viewer.id, orgId: viewer.org_id })}`,
+    ));
+    const hidden = new Set(hiddenAnchors.map((row) => row.message_id));
+    for (const row of inRoom) if (!hidden.has(row.id)) granted.add(row.id);
+    if (granted.size === candidates.length) return granted;
+  }
 
   // A row that records the outcome of one action (an approval execution or
   // rejection result, an agent document) has exactly that action's audience
@@ -196,6 +219,8 @@ export async function agentRunDetailAudience(viewer: MessageDetailViewer, rows: 
       eq(agentActions.org_id, viewer.org_id),
       inArray(agentActions.id, namedActions),
       visibleModuleActionSql(viewer.role ?? undefined, { userId: viewer.id, orgId: viewer.org_id }),
+      // A result row carries the action's content: D-003's content rule too.
+      actionContentVisibleSql(viewer.role ?? undefined, { userId: viewer.id, orgId: viewer.org_id }),
     ));
     const visibleIds = new Set(visible.map((row) => row.id));
     for (const [messageId, actionId] of resultRows) if (typeof actionId === 'string' && visibleIds.has(actionId)) granted.add(messageId);
@@ -216,10 +241,12 @@ export async function agentRunDetailAudience(viewer: MessageDetailViewer, rows: 
     }
   }
   if (replyTargets.size > 0) {
+    // ...while they can still read the room they asked in (W2-FIX-006).
     const asked = await db.select({ id: messages.id, space_id: messages.space_id }).from(messages).where(and(
       inArray(messages.id, [...replyTargets.keys()]),
       eq(messages.org_id, viewer.org_id),
       eq(messages.user_id, viewer.id),
+      readableSpaceSql(viewer.id, messages.space_id, messages.org_id),
     ));
     for (const request of asked) {
       for (const row of replyTargets.get(request.id) ?? []) {
@@ -236,6 +263,7 @@ export async function agentRunDetailAudience(viewer: MessageDetailViewer, rows: 
       inArray(agentActions.message_id, remaining),
       sql`(${agentActions.agent_employee_id} IS NULL OR ${canonicalDeftyActionSql()})`,
       visibleModuleActionSql(viewer.role ?? undefined, { userId: viewer.id, orgId: viewer.org_id }),
+      actionContentVisibleSql(viewer.role ?? undefined, { userId: viewer.id, orgId: viewer.org_id }),
     ));
     for (const row of anchored) if (row.message_id) granted.add(row.message_id);
   }

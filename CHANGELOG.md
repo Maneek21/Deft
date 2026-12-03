@@ -10,6 +10,56 @@ env vars. Patch versions (`0.X.Y`) are non-breaking fixes only.
 
 ## [Unreleased]
 
+### Fixed
+
+- The daily team pulse and the strain (burnout) alert an owner or admin receives are now built only from what that person can read. Message counts and late-night and social-room activity count only spaces the recipient can read, so a private room, DM or group DM they are not in adds nothing; wiki signals count only wiki pages they can read, and the task-load signal only tasks they can see. This holds for the AI summary, its prompt, and the plain-text fallback. Each owner or admin's pulse uses their own view. The pulse and the alert no longer read the shared activity patterns, which are built from every message a person sent; the fields they read were never filled, so no live result changes. A stored strain alert now reaches only the owner or admin it was built for: Defty's burnout-risk tool and the weekly digest show each reader only their own alerts. A score below the alert threshold is no longer written into the member's shared activity pattern, which their own dashboard returns. A strain alert with an empty AI reply now falls back to the plain-text summary. No migration.
+- A person removed from a room, or who leaves it from another tab, loses it on every open screen at once: the API sends their own sockets `space:access_lost` with the space id only, and the web app drops the room from the sidebar, unread badges and cached approvals, closes its thread and composer, and shows "You no longer have access to this room" instead of the old messages. An archived room (`space:deleted`) goes the same way. A workspace member who leaves a public room sees its read-only preview instead. Adding the person back sends them `space:member_joined`, so the room returns without a reload (W2-LIFE-003). No migration.
+- Team health, 1:1 prep and the People Graph are now built only from what their reader can read. Defty's team-health, user-activity and workspace-stats tools count messages only in rooms the asker can read, so a private room, DM or group DM they are not in is neither counted nor named. The 1:1 prep counts and names only rooms the manager can read and lists only commitments on wiki pages they can read, in the AI prompt and in both fallbacks. The People Graph (collaborators, expertise, work patterns, relationships), which Defty's expert, team-dynamics and skills-gap tools, team health and the 1:1 prep read for other people, is now built only from content every member can read: public, unarchived rooms, unrestricted tasks and org wiki pages; only those messages reach the expertise model. It no longer counts DMs, so its collaboration pattern drops the DM share, and it no longer counts deleted tasks. An agent employee limited to some projects no longer gets the People Graph: Defty's expert, team-dynamics and skills-gap tools refuse it, and its team-health cards leave out the activity trend. A person's own dashboard still counts all of their own activity. No migration: stored patterns, including their baselines, are rebuilt at the graph's next nightly run, but the collaborator and expertise counts add up over time, so what they gathered from private rooms and DMs before this fix stays until those rows are cleared.
+
+## [0.3.0-preview.163] — 2026-12-03 (prerelease)
+
+Changes since `v0.3.0-preview.162`: #660, #661 and a minimatch dev-tooling bump, integrated in #662.
+Release scope `core` (no Hermes compatibility claim). Cut from master at `0b171292`.
+No database migration: `packages/db` is unchanged since 162, and `DEFT_SCHEMA_HEAD`
+stays `0.3.0-preview.154`.
+
+### Fixed
+
+- A guest's dashboard, Inbox and notifications load quickly again. The check that hides a notice naming a task or project the guest can no longer see now looks up each project by its key instead of joining. The join let the query planner scan every task of the workspace once per unread notice. Who sees which notice is unchanged (#660).
+
+### Security
+
+- Upgrade `ws` to 8.23.1 (override `^8.23.0`), fixing a memory-exhaustion denial of service a client can trigger through socket.io before signing in (GHSA-37g9-w4hg-h9qr) (#661).
+- Pin `minimatch` to 11.0.9 for the web app's ESLint tooling, clearing GHSA-cf2h-pxjq-68xw, GHSA-c859-jr93-m5j4 and GHSA-hqmv-qgp3-jx75. Only development tooling reaches it; no runtime dependency path does.
+
+## [0.3.0-preview.162] — 2026-12-02 (prerelease)
+
+Changes since `v0.3.0-preview.161`: #655, #656 and #657, integrated in #658.
+Release scope `core` (no Hermes compatibility claim). Cut from master at `3e139fed`.
+No database migration: `packages/db` is unchanged since 161, and `DEFT_SCHEMA_HEAD`
+stays `0.3.0-preview.154`.
+
+### Security
+
+- Owners and admins now see room names and agent action content only for rooms they can read. The member offboarding preview names only the leaver's rooms and open tasks the viewer can read, and shows the rest as counts by type. The hand-over still moves every open task, led project and led team. Agent action history (web lists, recent, dashboard, Inbox, receipts, MCP approvals, Defty's `get_agent_activity`) still shows that an action happened, with its type, actor, time and status. When the viewer can't read the action's source room or target, its params, result, before/after state and error are replaced by a placeholder, and the row is marked `content_redacted`. The requester and an assigned approver keep the full action. Defty turn text from a room an owner or admin can't read (`/api/agent-employees/:id/turns`, activity) is hidden the same way (W1-MEMBERS-004, D-003, W2-FIX-005). No migration.
+- An agent's other run text follows the same rule (W2-FIX-006). Agent-written text reaches owners and admins only with a source they can read (the room, task or session it came from), and text with no source is hidden from everyone. This covers channel-event details and errors, cooperative-log summaries, message run details, task-progress milestones and the Inbox assistance item. Connection errors, MCP tool-call errors and heartbeat summaries are no longer returned as text to anyone. Server-generated codes stay visible: statuses, outcomes, results and has-error flags. Hidden text says "Details hidden: this came from a conversation you can't read." No migration.
+- Guests see only the projects connected to what they can already see: a project they lead, a project linked to one of their rooms, or the project of a task they can see. Every other project is hidden from them (name, prefix, description, counts) in REST project lists and reads, the recovery list, the dashboard, search, member profiles, personal MCP (`project_list`, `project_get`, `resolve_project`, `resolve_targets`, `project_progress`, `platform_context`), Defty's project tools and room context (held to every reader of a shared room), and member-scope exports; reading one by id answers 404 like a missing project, and a guest cannot change, archive, delete, restore or add tasks to one. Guests can no longer create projects (`403 FORBIDDEN`, "Guests can't create projects; ask a member"); the web app hides "Create project" for them. Owners, admins, members and agents are unchanged. No database migration.
+
+## [0.3.0-preview.161] — 2026-12-01 (prerelease)
+
+Changes since `v0.3.0-preview.160`: #650, #646, #647, #648 and #651, integrated in #652.
+Release scope `core` (no Hermes compatibility claim). Cut from master at `0ab5bd0b`.
+No database migration: `packages/db` is unchanged since 160, and `DEFT_SCHEMA_HEAD`
+stays `0.3.0-preview.154`.
+
+### Security
+
+- Pin Engine.IO to 6.6.12 to prevent unhandled WebSocket upgrade errors from crashing the API (GHSA-v775-f652-7rv6), and cross-spawn to 7.1.0 to fix Windows command injection (GHSA-ghv9-86vm-4v8m).
+- Keep wiki change notifications within the page's current reader audience, including previously sent notices after access changes or deletion.
+- Include wiki decisions in weekly digests only when the recipient can currently read the page.
+- Keep member-detail space names and directory/profile space and wiki counts within the viewer's read access.
+- Defty's `remember` stores only the asker's own memory (user or conversation scope); it no longer writes team-wide (org) memory for any role. Guests can no longer create, edit or delete org-scope wiki pages or decisions through the web API, personal MCP `memory_write` / `wiki_upsert`, or an approved Defty `wiki_write` / `note_to_wiki`. Text inside Defty's workspace-context wrapper can no longer close or forge the wrapper.
+
 ## [0.3.0-preview.160] — 2026-11-30 (prerelease)
 
 Changes since `v0.3.0-preview.159`: #644 only.

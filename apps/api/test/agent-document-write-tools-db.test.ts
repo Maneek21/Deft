@@ -1197,8 +1197,10 @@ test('fix round 4: Defty\'s get_agent_activity gives an admin a pending draft\'s
   // An admin reads every action in the workspace, and the model would repeat what it is given.
   const theirs = await read(admin);
   assert.ok(theirs.entry, 'the admin reads the action');
-  assert.match(String(theirs.entry.params?.summary), /^Document draft, \d+ bytes$/);
-  assert.equal(theirs.entry.params?.title?.content_omitted, true);
+  // Master's D-003 (release 162): the admin isn't in the room it came from,
+  // so its whole content is redacted, which is stricter than the draft's size.
+  assert.equal(theirs.entry.content_redacted, true, text(theirs.entry));
+  assert.equal(theirs.entry.params?.summary, undefined);
   for (const leaked of [token('actitle'), token('acbody')]) {
     assert.ok(!text(theirs.result).includes(leaked), `the admin's activity read shows no ${leaked}`);
   }
@@ -1717,7 +1719,9 @@ test('consult O-F4: an edit\'s summary reaches only its asker; an admin who can\
   }
   const activity = await executeToolCall('get_agent_activity', { limit: 100 }, fx.orgId, admin);
   const entry = ((activity.result?.actions ?? []) as any[]).find((row) => row.id === action.id);
-  assert.equal(entry?.params?.summary, 'Document edit', text(entry));
+  // Master's D-003 (release 162): the admin isn't in the DM it came from, so
+  // its whole content is redacted, which is stricter than "Document edit".
+  assert.equal(entry?.content_redacted, true, text(entry));
   assert.ok(!text(activity.result).includes(leak), 'get_agent_activity gives the admin no summary');
   // Receipts and run details keep its size.
   const { rows: receipts } = await fx.client.query('SELECT action_params_json FROM action_receipts WHERE action_id = $1', [action.id]);

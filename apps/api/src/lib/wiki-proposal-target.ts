@@ -27,6 +27,7 @@ import {
 import { db } from './db.js';
 import { logAuditEvent } from './audit.js';
 import { visibleWikiPageCondition } from './wiki-visibility.js';
+import { GUEST_ORG_MEMORY_CODE, GUEST_ORG_MEMORY_ERROR, isGuestMember } from './guest-org-memory.js';
 
 type Executor = Pick<typeof db, 'select'>;
 type Params = Record<string, any>;
@@ -228,6 +229,18 @@ export async function executeWikiWriteAction(input: {
   if ((target.mode === 'update') !== Boolean(existingSlug)) return refusedWith('WIKI_PROPOSAL_UNVERIFIABLE');
 
   const { title, content, type: pageType, summary, related_slugs } = params;
+
+  // W2-AI-001: a guest's request never writes team-wide (org) memory. A
+  // creation always writes an org page; an update is refused on an org page.
+  if (await isGuestMember(orgId, userId)) {
+    const [targetPage] = target.mode === 'update' && target.page_id
+      ? await db.select({ scope: wikiPages.scope }).from(wikiPages)
+        .where(and(eq(wikiPages.id, target.page_id), eq(wikiPages.org_id, orgId))).limit(1)
+      : [];
+    if (target.mode !== 'update' || !targetPage || targetPage.scope === 'org') {
+      return { success: false, result: { ...TERMINAL_REFUSAL_RESULT, code: GUEST_ORG_MEMORY_CODE }, error: GUEST_ORG_MEMORY_ERROR };
+    }
+  }
 
   if (target.mode === 'update') {
     if (existingSlug !== target.slug) return refusedWith('WIKI_PROPOSAL_UNVERIFIABLE');
