@@ -150,12 +150,13 @@ test('after the move, creating a note through the old route answers 410 and inse
     assert.deepEqual(await response.json(), { error: 'Notes are documents now. Open it in Drive.', code: 'NOTES_MOVED' });
   }
   assert.equal((await fx.request(member, 'POST', '/api/daily-notes/folders', { name: 'after the move' })).status, 410);
-  // The tools create documents, and a chat with no canvas gets none.
+  // The note tool creates a document; write_canvas is retired (A1), refuses, and creates nothing.
+  const { WRITE_CANVAS_RETIRED_ERROR } = await import('../src/lib/legacy-notes.js');
   assert.equal((await executeAction(randomUUID(), 'create_note', { title: 'tool after the move' }, fx.orgId, member)).success, true);
   const { rows: [team] } = await fx.client.query('SELECT name FROM spaces WHERE id = $1', [fx.spaces.team]);
   const canvas = await executeAction(randomUUID(), 'write_canvas', { space_name: team.name, content: 'words' }, fx.orgId, member);
-  assert.equal(canvas.success, false);
-  assert.match(canvas.error ?? '', /no canvas/);
+  assert.deepEqual(canvas, { success: false, result: null, error: WRITE_CANVAS_RETIRED_ERROR });
+  assert.match(WRITE_CANVAS_RETIRED_ERROR, /edit_document/);
   assert.deepEqual({ notes: await count('notes'), canvases: await count('canvases'), folders: await count('note_folders') }, before);
 });
 

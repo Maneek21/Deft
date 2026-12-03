@@ -123,6 +123,7 @@ import {
   type ModuleRecordBulkCreateParams,
 } from './module-record-bulk-create.js';
 import { ACTION_TOOLS } from './agent-tools.js';
+import { WRITE_CANVAS_RETIRED_ERROR } from './legacy-notes.js';
 import {
   DOCUMENT_EDIT_ACTION,
   NOT_REQUESTER_MESSAGE,
@@ -1390,6 +1391,8 @@ async function approveActionLocked(
 
   // Retained native proposals remain audit records, never replacement sends.
   if(row.source==='native_email'||row.action==='email_send')return {status:'error',code:'UNSUPPORTED_ACTION',message:'The built-in mailbox action is retired'};
+  // write_canvas is retired (CONN-A1): a row queued before it was is refused, and nothing is written.
+  if (row.action === 'write_canvas') return { status: 'error', code: 'UNSUPPORTED_ACTION', message: WRITE_CANVAS_RETIRED_ERROR };
   // An edit suggestion's executor is executeAction's: edit_document is a registered action tool (M7).
   const isNativeAction = ACTION_TOOLS.has(row.action);
   if (!MCP_ACTION_KINDS.has(row.action) && !row.action.startsWith('mcp__') && !isNativeAction) {

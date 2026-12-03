@@ -29,6 +29,7 @@ import {
 import { ACTION_TOOLS } from './agent-tools.js';
 import { runAgentQuery } from './agent-runner.js';
 import { DOCUMENT_EDIT_ACTION } from './document-suggestions.js';
+import { WRITE_CANVAS_RETIRED_ERROR } from './legacy-notes.js';
 import { documentToolCallForStorage, editDocumentInputForStorage, omittedText, storableRef, type OmittedText } from './document-audience.js';
 import { isDraftTextAction, scrubDocumentDraftItems, settledDocumentDraftParamsSql } from './document-draft-params.js';
 import { isCanonicalDeftyEmployee } from './defty-identity.js';
@@ -578,6 +579,10 @@ export async function assertPlanStepsAllowedFor(orgId: string, userId: string, s
   if (Array.isArray(steps) && steps.some((step) => (step as { tool?: unknown } | null)?.tool === DOCUMENT_EDIT_ACTION)) {
     throw new PlanAccessError(PLAN_DOCUMENT_EDIT_ERROR);
   }
+  // CONN-A1: write_canvas is retired; a canvas is changed with edit_document, from chat.
+  if (Array.isArray(steps) && steps.some((step) => (step as { tool?: unknown } | null)?.tool === 'write_canvas')) {
+    throw new PlanAccessError(WRITE_CANVAS_RETIRED_ERROR);
+  }
   // M7 fix round 5: a draft step never goes to an employee that isn't the creator's own agent.
   if (Array.isArray(steps) && steps.some((step) => isDraftTextAction((step as { tool?: unknown } | null)?.tool))
     && await draftStepsWouldReachEmployee(orgId, userId, agentEmployeeId)) {
@@ -1111,6 +1116,9 @@ async function executePlanUnlocked(
     await updatePlanProgress(planId, steps, context, i);
 
     try {
+      // CONN-A1: a plan stored before write_canvas was retired stops at that
+      // step, before anything it names is read again or written.
+      if (step.tool === 'write_canvas') throw new PlanApprovalBoundaryError(WRITE_CANVAS_RETIRED_ERROR);
       if (draftStepsRefused && isDraftTextAction(step.tool)) throw new PlanApprovalBoundaryError(PLAN_DRAFT_STEP_EMPLOYEE_ERROR);
       await readAgainFor(step.params);
       const resolvedParams = resolveStepReferences(step.params, readableContext());

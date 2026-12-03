@@ -42,14 +42,14 @@ import * as Y from 'yjs';
 import { documents, drives, noteDocumentMap, type DocumentRow, type NoteMoveSourceType } from '@deft/db/documents';
 import { agentActions, canvases, messages, noteFolders, notes, users } from '@deft/db/schema';
 import {
-  applyJsonToYDoc, EMPTY_DOCUMENT, htmlToJson, jsonToHtml, jsonToMarkdown, jsonToText, markdownToJson, yDocToJson,
+  EMPTY_DOCUMENT, htmlToJson, jsonToHtml, jsonToMarkdown, jsonToText, markdownToJson, yDocToJson,
 } from '@deft/doc-schema';
-import { readCurrentDocument, type CollabActor } from '../collab/server.js';
+import { readCurrentDocument } from '../collab/server.js';
 import { db } from './db.js';
 import { DEFTY_EMAIL } from './defty-identity.js';
 import { documentRoleFor, visibleDocumentCondition, type DocRole } from './document-access.js';
 import { omittedText, storableRef } from './document-audience.js';
-import { DocumentWriteRefused, writeDocument } from './document-writer.js';
+import { DocumentWriteRefused } from './document-writer.js';
 import { emitDocumentAccessChanged, emitDocumentUpdated } from './document-access-events.js';
 import { emitDocumentEvent } from './document-events.js';
 import { createDocumentInTx, DocumentRefusal } from './documents.js';
@@ -282,14 +282,24 @@ export async function createNoteDocument(input: CreateNoteDocumentInput): Promis
  * The old note and canvas tools Defty still offers, each an alias now of the
  * document tool that replaces it (M7): their descriptions begin
  * "Deprecated:", and each use is logged. note_to_wiki stays until H3.
+ * write_canvas is retired, not an alias (WRITE_CANVAS_RETIRED_ERROR).
  */
 export const DEPRECATED_NOTE_TOOLS = {
   search_notes: 'search_documents',
   read_note: 'read_document',
   create_note: 'create_document',
   read_canvas: 'read_document',
-  write_canvas: 'edit_document',
 } as const;
+
+/**
+ * What every write_canvas path answers (CONN-A1): the model's call
+ * (agent-context.ts executeToolCall, code TOOL_RETIRED), a row queued before
+ * the tool was retired (agent-approval-resolver.ts, agent-actions.ts
+ * executeAction and executeActionDirect) and a plan step (agent-plans.ts).
+ * A canvas is a document: edit_document writes it as the asker's agent edit
+ * setting says, which write_canvas never asked.
+ */
+export const WRITE_CANVAS_RETIRED_ERROR = "write_canvas is retired. To change a chat's canvas, read it with read_canvas and edit its document with edit_document.";
 
 /**
  * Logs a use of an old note or canvas tool: `[deprecated] <old>: use <new>`.
@@ -301,7 +311,6 @@ export function logDeprecatedNoteTool(name: keyof typeof DEPRECATED_NOTE_TOOLS):
     case 'read_note': console.warn('[deprecated] read_note: use read_document'); break;
     case 'create_note': console.warn('[deprecated] create_note: use create_document'); break;
     case 'read_canvas': console.warn('[deprecated] read_canvas: use read_document'); break;
-    case 'write_canvas': console.warn('[deprecated] write_canvas: use edit_document'); break;
   }
 }
 
@@ -414,59 +423,9 @@ export async function deftyUserId(): Promise<string | null> {
 }
 
 /**
- * Who an executed note or canvas tool writes as (writeDocument's actor): a
- * person through their own MCP client as themselves; an agent employee as
- * its own user; Defty as itself, for the person who asked (`userId`, the
- * action's requester).
+ * The tools whose executed content is a document's (B-I1). write_canvas
+ * stays for the rows it executed before it was retired (CONN-A1).
  */
-export async function noteToolActor(userId: string, options: { agentEmployeeId?: string | null; humanPrincipal?: boolean }): Promise<CollabActor> {
-  if (options.humanPrincipal) return { kind: 'user', userId };
-  if (options.agentEmployeeId) return { kind: 'agent', userId };
-  const defty = await deftyUserId();
-  if (!defty) throw new DocumentWriteRefused('FORBIDDEN');
-  return { kind: 'agent', userId: defty, askerId: userId };
-}
-
-/**
- * Replaces a document's content through the one writer (rule C2), as an
- * agent edit: the actor's role is checked at write time, and a drive that
- * takes only suggestions refuses an agent. Content outside the schema is
- * INVALID_CONTENT. Images the content names are linked in the write's
- * transaction (`inTransaction`) as the person acting (Defty's asker, an
- * agent's own user) may link them, or shown as the placeholder
- * (lib/note-tool-images.ts).
- */
-export async function replaceDocumentContent(input: { orgId: string; documentId: string; actor: CollabActor; json: JSONContent }): Promise<{ revision: number }> {
-  const uploaderId = input.actor.askerId ?? input.actor.userId;
-  const images = await toolImages(db, { orgId: input.orgId, uploaderId, documentId: input.documentId, json: input.json });
-  return writeDocument({
-    orgId: input.orgId,
-    documentId: input.documentId,
-    actor: input.actor,
-    reason: 'agent_edit',
-    mutate: (doc) => {
-      try {
-        applyJsonToYDoc(doc, images.json);
-      } catch {
-        throw new DocumentWriteRefused('INVALID_CONTENT');
-      }
-    },
-    inTransaction: images.link.length === 0 ? undefined : (tx) => linkToolImagesInTx(tx, {
-      orgId: input.orgId, uploaderId, documentId: input.documentId, fileIds: images.link,
-    }),
-  });
-}
-
-/** write_canvas: the chat's moved canvas document, or why there is none to write. */
-export async function canvasDocumentToWrite(orgId: string, spaceId: string): Promise<{ documentId: string } | { error: string }> {
-  const canvas = await canvasDocumentFor(orgId, spaceId);
-  if (!canvas?.documentId) {
-    return { error: 'This space has no canvas. Canvases are documents now: create a document and share it with the space.' };
-  }
-  return { documentId: canvas.documentId };
-}
-
-/** The tools whose executed content is a document's (B-I1). */
 const DOCUMENT_CONTENT_TOOLS: ReadonlySet<string> = new Set(['create_note', 'write_canvas']);
 
 /** What an executed tool's content is recorded as: the document it is now, and its size. */

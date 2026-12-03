@@ -45,7 +45,7 @@ before(async () => {
   });
   await fx.client.query(`INSERT INTO drives (id, org_id, name, kind, system_key, default_role, created_by)
     VALUES ($1, $2, 'Shared notes', 'open', 'shared_notes', 'view', $3)`, [sharedNotesId, fx.orgId, fx.people.owner]);
-  // write_canvas writes as Defty for the person who asked.
+  // create_note writes as Defty for the person who asked.
   await ensureDeftyMembership(fx.orgId);
 });
 
@@ -398,8 +398,9 @@ test('an executed create_note keeps no copy of its content in its history, recei
   }
 });
 
-test('an executed write_canvas keeps no copy of its content; a pending one keeps its proposal', { skip }, async () => {
+test('a write_canvas row queued before A1 is refused when run: both rows keep their proposal and the canvas document is unchanged', { skip }, async () => {
   const { executeAction } = await import('../src/lib/agent-actions.js');
+  const { WRITE_CANVAS_RETIRED_ERROR } = await import('../src/lib/legacy-notes.js');
   const { member } = fx.people;
   const canvasId = randomUUID();
   await fx.client.query(`INSERT INTO canvases (id, org_id, space_id, title, content) VALUES ($1, $2, $3, 'Canvas', $4::jsonb)`,
@@ -418,14 +419,14 @@ test('an executed write_canvas keeps no copy of its content; a pending one keeps
     return id;
   };
   const pending = await insertAction('pending');
-  const executed = await insertAction('approved');
-  const result = await executeAction(executed, 'write_canvas', { ...params }, fx.orgId, member);
-  assert.equal(result.success, true, result.error);
-  const paramsOf = async (id: string) => (await fx.client.query('SELECT params FROM agent_actions WHERE id = $1', [id])).rows[0].params;
-  assert.deepEqual(await paramsOf(executed), {
-    space_name: team.name, content: { document_id: documentId, content_omitted: true, content_bytes: Buffer.byteLength(params.content) },
-  });
-  assert.deepEqual(await paramsOf(pending), params, 'a pending proposal is not a document yet');
+  const approved = await insertAction('approved');
+  const result = await executeAction(approved, 'write_canvas', { ...params }, fx.orgId, member);
+  assert.deepEqual(result, { success: false, result: null, error: WRITE_CANVAS_RETIRED_ERROR });
+  const rowOf = async (id: string) => (await fx.client.query('SELECT params, result, executed_at FROM agent_actions WHERE id = $1', [id])).rows[0];
+  assert.deepEqual(await rowOf(approved), { params, result: null, executed_at: null }, 'nothing ran, so nothing was recorded');
+  assert.deepEqual((await rowOf(pending)).params, params, 'a pending proposal is not a document yet');
+  const { rows: [canvas] } = await fx.client.query('SELECT content_text FROM documents WHERE id = $1', [documentId]);
+  assert.equal(canvas.content_text.trim(), 'team canvas');
 });
 
 // ---------------------------------------------------------------------------
@@ -460,7 +461,8 @@ test('images a tool writes are linked to the document when the acting person upl
   assert.ok(await getVisibleAttachment(mine, fx.orgId, member2), 'a collaborator can load the image');
   assert.equal(await getVisibleAttachment(theirs, fx.orgId, guest), null);
 
-  // write_canvas: through the writer's transaction, on a chat of member2's own.
+  // write_canvas is retired (A1): on a chat of member2's own, it refuses, writes no image and links none.
+  const { WRITE_CANVAS_RETIRED_ERROR } = await import('../src/lib/legacy-notes.js');
   const room = randomUUID();
   const roomName = `${marker}-images`;
   await fx.client.query(`INSERT INTO spaces (id, org_id, name, type, created_by) VALUES ($1, $2, $3, 'private', $4)`, [room, fx.orgId, roomName, member2]);
@@ -477,13 +479,14 @@ test('images a tool writes are linked to the document when the acting person upl
   const written = await executeAction(randomUUID(), 'write_canvas', {
     space_name: other.name, content: `<p>canvas</p>${img(canvasImage)}${img(mine)}`,
   }, fx.orgId, member2);
-  assert.equal(written.success, true, written.error);
-  const { rows: [canvasDoc] } = await fx.client.query('SELECT content_json FROM documents WHERE id = $1', [canvasDocument]);
-  assert.deepEqual(imageIdsOf(canvasDoc.content_json), [canvasImage], 'another document\'s image is a placeholder');
-  assert.deepEqual(await links(canvasDocument), [{ file_id: canvasImage, in_current: true }]);
-  assert.equal(await expiry(canvasImage), null);
+  assert.deepEqual(written, { success: false, result: null, error: WRITE_CANVAS_RETIRED_ERROR });
+  const { rows: [canvasDoc] } = await fx.client.query('SELECT content_json, content_text FROM documents WHERE id = $1', [canvasDocument]);
+  assert.deepEqual(imageIdsOf(canvasDoc.content_json), [], 'no image was written');
+  assert.equal(canvasDoc.content_text.trim(), 'room canvas');
+  assert.deepEqual(await links(canvasDocument), []);
+  assert.notEqual(await expiry(canvasImage), null, 'the canvas image was never claimed');
 
-  // Both survive the staged sweep; an unclaimed upload doesn't.
+  // The note image survives the staged sweep; an unclaimed upload, the refused canvas's included, doesn't.
   const control = await insertFile({ uploadedBy: member });
   await fx.client.query(`UPDATE files SET staged_expires_at = now() - interval '1 hour' WHERE id = $1`, [control]);
   const store = { delete: async () => undefined } as any;
@@ -491,17 +494,19 @@ test('images a tool writes are linked to the document when the acting person upl
   const exists = async (id: string) => (await fx.client.query('SELECT 1 FROM files WHERE id = $1', [id])).rowCount === 1;
   assert.equal(await exists(control), false, 'the sweep ran');
   assert.equal(await exists(mine), true, 'the note image is kept');
-  assert.equal(await exists(canvasImage), true, 'the canvas image is kept');
+  assert.equal(await exists(canvasImage), false, 'the refused canvas\'s image is swept');
 });
 
 test('an image named only by its /api/files source is linked when it qualifies, else a placeholder; another site\'s image always is', { skip }, async () => {
   const { executeAction } = await import('../src/lib/agent-actions.js');
+  const { createNoteDocument, WRITE_CANVAS_RETIRED_ERROR } = await import('../src/lib/legacy-notes.js');
   const { member, member2 } = fx.people;
   const links = async (id: string) => (await fx.client.query(`SELECT file_id, in_current FROM document_attachments
     WHERE document_id = $1 ORDER BY file_id`, [id])).rows;
   const textOf = async (id: string) => (await fx.client.query('SELECT content_json, content_text FROM documents WHERE id = $1', [id])).rows[0];
 
-  // write_canvas with structured content: images named by fileId, by a relative source only, and from another site.
+  // Structured content: images named by fileId, by a relative source only, and from another site.
+  // write_canvas is retired (A1): on member2's own canvas it refuses and the canvas document is unchanged.
   const room = randomUUID();
   const roomName = `${marker}-sources`;
   await fx.client.query(`INSERT INTO spaces (id, org_id, name, type, created_by) VALUES ($1, $2, $3, 'private', $4)`, [room, fx.orgId, roomName, member2]);
@@ -516,25 +521,28 @@ test('an image named only by its /api/files source is linked when it qualifies, 
   const srcMine = await insertFile({ uploadedBy: member2 });
   const srcTheirs = await insertFile({ uploadedBy: member });
   const named = await insertFile({ uploadedBy: member2 });
-  const written = await executeAction(randomUUID(), 'write_canvas', {
-    space_name: roomName,
-    content: { type: 'doc', content: [
-      paragraph('mixed'),
-      { type: 'image', attrs: { src: `/api/files/${srcMine}` } },
-      { type: 'image', attrs: { src: `/api/files/${srcTheirs}`, alt: 'theirs' } },
-      { type: 'image', attrs: { fileId: named } },
-      { type: 'image', attrs: { src: 'https://example.com/tracker.png', alt: 'remote' } },
-    ] },
-  }, fx.orgId, member2);
-  assert.equal(written.success, true, written.error);
-  const canvas = await textOf(canvasDocument);
-  assert.deepEqual(imageIdsOf(canvas.content_json).sort(), [srcMine, named].sort());
-  assert.match(canvas.content_text, /Image not available: theirs/);
-  assert.match(canvas.content_text, /Image not available: remote/);
+  const structured = { type: 'doc', content: [
+    paragraph('mixed'),
+    { type: 'image', attrs: { src: `/api/files/${srcMine}` } },
+    { type: 'image', attrs: { src: `/api/files/${srcTheirs}`, alt: 'theirs' } },
+    { type: 'image', attrs: { fileId: named } },
+    { type: 'image', attrs: { src: 'https://example.com/tracker.png', alt: 'remote' } },
+  ] };
+  const written = await executeAction(randomUUID(), 'write_canvas', { space_name: roomName, content: structured }, fx.orgId, member2);
+  assert.deepEqual(written, { success: false, result: null, error: WRITE_CANVAS_RETIRED_ERROR });
+  assert.equal((await textOf(canvasDocument)).content_text.trim(), 'sources canvas');
+  assert.deepEqual(await links(canvasDocument), []);
+
+  // The same content through the note tool's writer (one image rule for every tool, lib/note-tool-images.ts).
+  const sourced = await createNoteDocument({ orgId: fx.orgId, userId: member2, title: `${marker} sourced images`, json: structured as any, visibility: 'private' });
+  const sourcedText = await textOf(sourced.id);
+  assert.deepEqual(imageIdsOf(sourcedText.content_json).sort(), [srcMine, named].sort());
+  assert.match(sourcedText.content_text, /Image not available: theirs/);
+  assert.match(sourcedText.content_text, /Image not available: remote/);
   // No image from another site is stored: every image left is a linked file, none points off this site.
-  assert.deepEqual(imagesOf(canvas.content_json).filter((image) => image.remoteHost !== null || image.fileId === null), [],
+  assert.deepEqual(imagesOf(sourcedText.content_json).filter((image) => image.remoteHost !== null || image.fileId === null), [],
     'no image from another site, or with no file, is stored');
-  assert.deepEqual(await links(canvasDocument), [srcMine, named].sort().map((fileId) => ({ file_id: fileId, in_current: true })));
+  assert.deepEqual(await links(sourced.id), [srcMine, named].sort().map((fileId) => ({ file_id: fileId, in_current: true })));
 
   // create_note, mixed: every named file qualifies, and another site's image is still a placeholder.
   const own = await insertFile({ uploadedBy: member });

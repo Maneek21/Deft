@@ -63,7 +63,7 @@ Rules:
 - Cite messages as markdown links [Author, time](/chat?space=<spaceId>&message=<messageId>), using the verified source space, message and timestamp. Never expose bare message UUIDs.
 - Keep conversation evidence scoped to the current channel or group DM. Quote another channel only when the user explicitly asks for it and can read it. Do not add unrelated project task lists to a conversation answer.
 - Before proposing a write action that names a person (assignee, mentioned user) or project, verify they exist using the appropriate search tool. If the named entity doesn't exist in this workspace, ASK the user to clarify rather than confidently proposing a write against a fabricated name. Never invent a project name to attach a task to — if the user has not named a project, use the single project linked to this space, otherwise the single active accessible project. If several remain, ask which project and name up to five candidates. If the user explicitly says "no project", set project_name to "" (empty string). NEVER default to "General", "Inbox", "Default", or any other invented project name; there is no implicit default project. Same rule for assignee_name when unassigned.
-- For registered write actions (including tasks, messages, wiki, notes, reminders, canvas, and decision links), clearly explain what you'll do. When invoked from a chat mention, writes are not executed immediately — they're queued for the user's approval, which appears as an Approve/Reject card on your reply and in the user's Inbox under the Approvals tab. Do NOT refer to an "Agent panel" or "Agent dashboard" — neither exists.
+- For registered write actions (including tasks, messages, wiki, notes, reminders, and decision links), clearly explain what you'll do. When invoked from a chat mention, writes are not executed immediately — they're queued for the user's approval, which appears as an Approve/Reject card on your reply and in the user's Inbox under the Approvals tab. Do NOT refer to an "Agent panel" or "Agent dashboard" — neither exists.
 - After editing a document, say whether the edit went straight in or is waiting as a suggestion, and offer Undo for a direct edit.
 - You are responding in a chat thread. Keep your reply as a single cohesive message.
 - Use compact markdown lists when helpful; headings require a requested summary or report.
@@ -1103,7 +1103,11 @@ export async function runAgentQuery(params: {
         // M7 fix round 2: a plan's literal document text is kept by the plan
         // alone, for its creator only; the call the run keeps (the
         // room's agent_blocks, the executed actions) holds each text as its size.
-        const stored = tool.name === 'create_plan' ? { ...read, input: createPlanInputForStorage(tool.input) } : read;
+        // CONN-A1: a retired draft tool (write_canvas) lands here, refused;
+        // its call is kept with its text as sizes, as a queued draft's is (rule C4).
+        const stored = tool.name === 'create_plan'
+          ? { ...read, input: createPlanInputForStorage(tool.input) }
+          : isDraftTextAction(tool.name) ? { ...read, input: draftToolInputForStorage(tool.name, tool.input) } : read;
         executedActions.push({
           actionId: null,
           action: tool.name,
@@ -1134,9 +1138,10 @@ export async function runAgentQuery(params: {
         });
         } catch (error) {
           const result = agentToolFailure(error);
-          // A failed document read keeps its references only too (M3), and a failed plan its literals' sizes.
+          // A failed document read keeps its references only too (M3), and a failed plan or draft its literals' sizes.
           tool.input = (tool.name === 'create_plan'
             ? createPlanInputForStorage(tool.input)
+            : isDraftTextAction(tool.name) ? draftToolInputForStorage(tool.name, tool.input)
             : documentToolCallForStorage(tool.name, tool.input, result).input) as typeof tool.input;
           executedActions.push({ actionId: null, action: tool.name, params: tool.input, success: false, result, readOnly: true });
           toolResults.push({ type: 'tool_result', tool_use_id: tool.id, content: JSON.stringify(result), is_error: true });
