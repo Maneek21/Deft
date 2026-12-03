@@ -307,8 +307,9 @@ If a message has no clear expertise topic, use an empty topics array.`;
     .where(
       and(
         eq(tasks.org_id, orgId),
-        // The graph is shared by the whole workspace: no restricted task (lib/task-visibility.ts).
+        // The graph is shared by the whole workspace: no restricted or deleted task (lib/task-visibility.ts).
         unrestrictedTaskCondition(),
+        eq(tasks.is_deleted, false),
         eq(taskActivity.action, 'status_changed'),
         eq(taskActivity.new_value, 'done'),
         gte(taskActivity.created_at, cutoff),
@@ -602,20 +603,29 @@ export async function analyzePatterns(orgId: string): Promise<void> {
         .slice(0, 3)
         .map(([h]) => Number(h));
 
-      // Get 30-day baseline for comparison
-      const existingActiveHours = await db
-        .select({ baseline_data: peoplePatterns.baseline_data })
-        .from(peoplePatterns)
+      // 30-day baseline for comparison, recomputed every run from the same
+      // rooms (a stored baseline is never carried over, so one built before
+      // the graph read only public rooms does not survive).
+      const baselineBuckets = await db
+        .select({
+          hour: sql<number>`extract(hour from ${messages.created_at})`.as('hour'),
+          count: sql<number>`count(*)`.as('count'),
+        })
+        .from(messages)
         .where(
           and(
-            eq(peoplePatterns.org_id, orgId),
-            eq(peoplePatterns.user_id, userId),
-            eq(peoplePatterns.pattern_type, 'active_hours'),
+            workspaceReadableMessage(orgId),
+            eq(messages.user_id, userId),
+            eq(messages.is_deleted, false),
+            gte(messages.created_at, thirtyDaysAgo),
           ),
         )
-        .limit(1);
-
-      const activeHoursBaseline = existingActiveHours[0]?.baseline_data || hourDistribution;
+        .groupBy(sql`extract(hour from ${messages.created_at})`);
+      const activeHoursBaseline: Record<number, number> = {};
+      for (let h = 0; h < 24; h++) activeHoursBaseline[h] = 0;
+      for (const bucket of baselineBuckets) {
+        activeHoursBaseline[Number(bucket.hour)] = Number(bucket.count);
+      }
 
       await db
         .insert(peoplePatterns)
@@ -716,6 +726,7 @@ export async function analyzePatterns(orgId: string): Promise<void> {
               p95_ms: p95ResponseTime,
               sample_count: responseTimes.length,
             },
+            baseline_data: null,
             confidence: responseTimes.length >= 5 ? 0.8 : responseTimes.length > 0 ? 0.4 : 0,
             updated_at: now,
           },
@@ -754,8 +765,9 @@ export async function analyzePatterns(orgId: string): Promise<void> {
         .where(
           and(
             eq(tasks.org_id, orgId),
-            // The graph is shared by the whole workspace: no restricted task (lib/task-visibility.ts).
+            // The graph is shared by the whole workspace: no restricted or deleted task (lib/task-visibility.ts).
             unrestrictedTaskCondition(),
+            eq(tasks.is_deleted, false),
             eq(taskActivity.user_id, userId),
             eq(taskActivity.action, 'status_changed'),
             eq(taskActivity.new_value, 'done'),
@@ -770,8 +782,9 @@ export async function analyzePatterns(orgId: string): Promise<void> {
         .where(
           and(
             eq(tasks.org_id, orgId),
-            // The graph is shared by the whole workspace: no restricted task (lib/task-visibility.ts).
+            // The graph is shared by the whole workspace: no restricted or deleted task (lib/task-visibility.ts).
             unrestrictedTaskCondition(),
+            eq(tasks.is_deleted, false),
             eq(taskActivity.user_id, userId),
             eq(taskActivity.action, 'status_changed'),
             eq(taskActivity.new_value, 'done'),
@@ -884,6 +897,7 @@ export async function analyzePatterns(orgId: string): Promise<void> {
               thread_usage_rate: Math.round(threadUsageRate * 100) / 100,
               channels_active: Number(channelsActive?.count ?? 0),
             },
+            baseline_data: null,
             confidence: totalMsgs > 10 ? 0.7 : totalMsgs > 0 ? 0.3 : 0,
             updated_at: now,
           },

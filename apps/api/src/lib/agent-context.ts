@@ -248,6 +248,16 @@ async function executeToolCallFor(
     return employeeProjectAccessPromise;
   };
 
+  // The People Graph (services/people-graph.ts) is built from tasks in every
+  // project, so an employee limited to some projects cannot be given it.
+  const peopleGraphRefusal = async (): Promise<{ result: any; citations: Citation[] } | null> => {
+    const access = await employeeProjectAccess();
+    if (access && (!access.resolved || !access.unrestricted)) {
+      return { result: { error: 'The People Graph is unavailable for project-scoped employees' }, citations: [] };
+    }
+    return null;
+  };
+
   // The one task-read gate: every task row, title and count Defty reads here
   // passes it, held to the readers in a shared conversation.
   const taskReadConditions = async (): Promise<any[]> => {
@@ -1902,6 +1912,8 @@ async function executeToolCallFor(
     // ─── Manager / Team Tools ───
 
     case 'get_team_health': {
+      // A project-scoped employee gets the cards without the People Graph trend.
+      const graphAllowed = !(await peopleGraphRefusal());
       const userIsManager = await isManager(_userId, orgId);
 
       // Get all org members
@@ -1968,7 +1980,7 @@ async function executeToolCallFor(
 
         // Activity trend from peoplePatterns, built only from rooms every
         // member can read (services/people-graph.ts).
-        const [activityTrend] = await db
+        const [activityTrend] = !graphAllowed ? [] : await db
           .select({ pattern_data: peoplePatterns.pattern_data })
           .from(peoplePatterns)
           .where(and(
@@ -2118,6 +2130,8 @@ async function executeToolCallFor(
     }
 
     case 'find_expert': {
+      const graphRefused = await peopleGraphRefusal();
+      if (graphRefused) return graphRefused;
       const topic = params.topic as string;
       const experts = await db
         .select({
@@ -2148,6 +2162,8 @@ async function executeToolCallFor(
     }
 
     case 'get_team_dynamics': {
+      const graphRefused = await peopleGraphRefusal();
+      if (graphRefused) return graphRefused;
       // Get relationships
       const relationships = await db
         .select({
@@ -2230,6 +2246,8 @@ async function executeToolCallFor(
     }
 
     case 'analyze_skills_gap': {
+      const graphRefused = await peopleGraphRefusal();
+      if (graphRefused) return graphRefused;
       const gaps = await skillsGapAnalyzer(orgId);
       return { result: gaps, citations: [] };
     }
