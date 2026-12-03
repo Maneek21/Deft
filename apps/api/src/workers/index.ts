@@ -443,6 +443,10 @@ async function getScheduledJobHandler(jobName: string): Promise<JobHandler | nul
       const mod = await import('./handlers/document-suggestion-expiry.js');
       return mod.handleDocumentSuggestionExpiry;
     }
+    case 'document-suggestion-expired-notice': {
+      const mod = await import('./handlers/document-suggestion-expired-notice.js');
+      return mod.handleDocumentSuggestionExpiredNotice;
+    }
     case 'app-integration-notification': {
       const mod = await import('../lib/app-integration-notification-service.js');
       return mod.handleAppIntegrationNotification;

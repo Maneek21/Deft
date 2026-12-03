@@ -88,18 +88,34 @@
 // changing the content. It also sweeps suggestions whose asker lost edit by a
 // path no hook covers, and puts back in step a suggestion whose action ended
 // some other way.
+//
+// The asker is told (Connected Documents A5). The transaction that closes a
+// workspace's expired actions also queues one `document-suggestion-expired-
+// notice` job (workers/handlers/document-suggestion-expired-notice.ts) with
+// a reference to each asker's notice: a rollback queues nothing, and a commit
+// always has its job. The expiry never sends a notice itself. The job sends
+// each asker a `system` notification (subtype EXPIRED_SUGGESTION_SUBTYPE),
+// titled with the document's current title, and only while the asker can
+// open the document. lib/attention.ts makes it a `document` item, so it leaves
+// their list, their count and the Inbox once they can't. Each notice has its
+// own dedupe key, so a job that runs again tells nobody twice.
 import { randomUUID } from 'node:crypto';
 import { and, asc, eq, inArray, lte, sql, type SQL } from 'drizzle-orm';
 import * as Y from 'yjs';
-import { agentActions, agentEmployees, users } from '@deft/db/schema';
+import { agentActions, agentEmployees, notifications, users } from '@deft/db/schema';
 import { documents, documentSuggestions, documentVersions, type DocumentSuggestionStatus } from '@deft/db/documents';
 import { blockHash, topLevelBlocks } from '@deft/doc-schema';
 import { deriveContent, type JSONContent } from '../collab/persistence.js';
 import { readCurrentDocument } from '../collab/server.js';
+import { loadActionRequesterIds, requesterActionColumns, type RequesterActionRow } from './agent-action-requester.js';
 import { resolveAttentionBySource } from './attention.js';
 import { db, writeUnderDbAdvisoryLease, type DbAdvisoryLease } from './db.js';
 import { DEFTY_EMAIL } from './defty-identity.js';
-import { documentRoleFor, roleAtLeast } from './document-access.js';
+import { documentRoleFor, roleAtLeast, visibleDocumentCondition } from './document-access.js';
+import { emitVisibleNotifications } from './notification-delivery.js';
+import { createNotificationIfAllowed } from './notification-policy.js';
+import { asStoredNotificationType, EXPIRED_SUGGESTION_SUBTYPE } from './notification-types.js';
+import { enqueue, QUEUE_NAMES } from './queues.js';
 import { DOCUMENT_ACCESS_LOST_RESOLUTION, onAccessLossInTx, type DocumentAccessChange } from './document-access-change.js';
 import { applyDocumentEditDirect, applyOpsToJson, DocumentEditRefused, type DocumentEditOp } from './document-edit.js';
 import { createVersionInTx, HIDDEN_PERSON_NAME } from './document-versions.js';
@@ -1240,11 +1256,68 @@ export function expiredSuggestionNote(createdAt: Date, byDefty: boolean): string
   return `${byDefty ? 'Defty\'s' : 'An agent\'s'} suggestion from ${date} expired without review`;
 }
 
+export { EXPIRED_SUGGESTION_SUBTYPE };
+
+/** The job that tells a workspace's askers their suggestions expired (workers/handlers/document-suggestion-expired-notice.ts). */
+export const EXPIRED_NOTICE_JOB = 'document-suggestion-expired-notice';
+
+/**
+ * One asker to tell that an agent's suggestion expired, as references only:
+ * the job's data never carries a title or text.
+ */
+export type ExpiredSuggestionNotice = { actionId: string; suggestionId: string | null; documentId: string; askerId: string; byDefty: boolean };
+
+/** The notice's title and body: the document's title, or "Untitled". */
+export function expiredSuggestionNotice(title: string, byDefty: boolean): { title: string; body: string } {
+  return {
+    title: `Suggested edit expired: ${title.trim() || 'Untitled'}`,
+    body: `${byDefty ? 'Defty\'s' : 'An agent\'s'} suggestion wasn't reviewed within 14 days. The document is unchanged.`,
+  };
+}
+
+/** The notice's dedupe key, for its attention item and its own resend check: one per action and asker. */
+export function expiredSuggestionNoticeKey(notice: Pick<ExpiredSuggestionNotice, 'actionId' | 'askerId'>): string {
+  return `document_suggestion_expired:${notice.actionId}:${notice.askerId}`;
+}
+
+type ExpiredRow = {
+  actionId: string; params: unknown; suggestionId: string | null; documentId: string | null; askerId: string | null;
+  agentEmail: string | null; agentKind: string | null; requester: RequesterActionRow;
+};
+
+/**
+ * The notices for the actions `rows` closed, in `tx`. With a suggestion: its
+ * asker and document, and Defty's when its agent is Defty (as the version
+ * note says). Without one: the action's requester (loadActionRequesterIds,
+ * on `tx`), `params.document_id`, and Defty's when no employee made it and it
+ * isn't an MCP call. No document, no notice.
+ */
+async function expiredNoticesInTx(tx: Tx, rows: readonly ExpiredRow[]): Promise<ExpiredSuggestionNotice[]> {
+  const requesters = await loadActionRequesterIds(rows.filter((row) => row.suggestionId === null).map((row) => row.requester), tx);
+  return rows.flatMap((row): ExpiredSuggestionNotice[] => {
+    if (row.suggestionId !== null) {
+      if (!row.documentId || !row.askerId) return [];
+      return [{
+        actionId: row.actionId, suggestionId: row.suggestionId, documentId: row.documentId, askerId: row.askerId,
+        byDefty: row.agentEmail === DEFTY_EMAIL && row.agentKind === 'agent',
+      }];
+    }
+    const documentId = isRecord(row.params) && typeof row.params.document_id === 'string' && row.params.document_id.length > 0
+      ? row.params.document_id : null;
+    if (!documentId) return [];
+    return [{
+      actionId: row.actionId, suggestionId: null, documentId, askerId: requesters.get(row.actionId) ?? row.requester.user_id,
+      byDefty: row.requester.agent_employee_id === null && row.requester.source !== MCP_EDIT_SOURCE,
+    }];
+  });
+}
+
 /**
  * Expires the suggestions pending for 14 days at `now` (the header): each
  * action is closed (SUGGESTION_EXPIRED_REASON), the suggestion marked
  * 'expired', and a `named` version holding the current content records it.
- * A pending `edit_document` action that has no suggestion expires too.
+ * A pending `edit_document` action that has no suggestion expires too. Each
+ * workspace's transaction queues the job that tells the askers (the header).
  * Returns how many actions closed.
  */
 export async function expireStaleSuggestions(now: Date): Promise<number> {
@@ -1257,7 +1330,8 @@ export async function expireStaleSuggestions(now: Date): Promise<number> {
     const closed = await db.transaction(async (tx) => {
       const rows = await tx.select({
         actionId: agentActions.id, params: agentActions.params, suggestionId: documentSuggestions.id, documentId: documentSuggestions.document_id,
-        suggestedAt: documentSuggestions.created_at, status: documentSuggestions.status, agentEmail: users.email, agentKind: users.kind,
+        askerId: documentSuggestions.asker_user_id, suggestedAt: documentSuggestions.created_at, status: documentSuggestions.status,
+        agentEmail: users.email, agentKind: users.kind, requester: requesterActionColumns,
       }).from(agentActions)
         .leftJoin(documentSuggestions, and(eq(documentSuggestions.action_id, agentActions.id), eq(documentSuggestions.org_id, agentActions.org_id)))
         .leftJoin(users, eq(users.id, documentSuggestions.agent_user_id))
@@ -1269,8 +1343,17 @@ export async function expireStaleSuggestions(now: Date): Promise<number> {
       const due = rows.filter((row) => row.status === null || row.status === 'pending');
       const ids = await closeActionsInTx(tx, orgId, due, SUGGESTION_EXPIRED_REASON, 'expired');
       const expired = new Set(ids);
-      for (const row of due) {
-        if (!expired.has(row.actionId) || !row.documentId || !row.suggestedAt) continue;
+      const closedRows = due.filter((row) => expired.has(row.actionId));
+      // Queued with the closing, before the versions: it commits or rolls back with them. Keyed by this
+      // transaction's first action, which closes only once, so the key is never used for a second run (rule C1).
+      const notices = await expiredNoticesInTx(tx, closedRows);
+      if (notices.length > 0) {
+        await enqueue(QUEUE_NAMES.SCHEDULED_JOBS, EXPIRED_NOTICE_JOB, { orgId, notices }, {
+          orgId, dedupeKey: `${EXPIRED_NOTICE_JOB}:${orgId}:${notices[0]!.actionId}`, executor: tx,
+        });
+      }
+      for (const row of closedRows) {
+        if (!row.documentId || !row.suggestedAt) continue;
         await createVersionInTx(tx, {
           orgId, documentId: row.documentId, kind: 'named', createdBy: null,
           name: expiredSuggestionNote(row.suggestedAt, row.agentEmail === DEFTY_EMAIL && row.agentKind === 'agent'),
@@ -1288,6 +1371,54 @@ export async function expireStaleSuggestions(now: Date): Promise<number> {
     count += closed.length;
   }
   return count;
+}
+
+/**
+ * Tells each asker in `notices` that their suggestion expired (the job the
+ * expiry queues; the header): one `system` notification, subtype
+ * EXPIRED_SUGGESTION_SUBTYPE, through createNotificationIfAllowed, linking
+ * the document, then the live event for those stored. A notice whose dedupe
+ * key already has a notification was sent by an earlier run and is skipped.
+ * The title is the document's current one, read only where the asker can
+ * open the live document; otherwise nothing is sent. Throws on a database
+ * failure, so the queue runs the job again; the live event is best-effort.
+ */
+export async function tellAskersSuggestionsExpired(orgId: string, notices: readonly ExpiredSuggestionNotice[]): Promise<void> {
+  const told: Array<{ id: string; org_id: string; user_id: string }> = [];
+  try {
+    for (const notice of notices) {
+      const key = expiredSuggestionNoticeKey(notice);
+      const [sent] = await db.select({ id: notifications.id }).from(notifications).where(and(
+        eq(notifications.org_id, orgId), eq(notifications.user_id, notice.askerId),
+        sql`${notifications.metadata}->>'attention_dedupe_key' = ${key}`,
+      )).limit(1);
+      if (sent) continue;
+      const [doc] = await db.select({ title: documents.title }).from(documents)
+        .where(and(eq(documents.id, notice.documentId), visibleDocumentCondition(notice.askerId, orgId))).limit(1);
+      if (!doc) continue;
+      const text = expiredSuggestionNotice(doc.title, notice.byDefty);
+      const notification = await createNotificationIfAllowed({
+        org_id: orgId,
+        user_id: notice.askerId,
+        type: asStoredNotificationType('system'),
+        title: text.title,
+        body: text.body,
+        link: `/d/${notice.documentId}`,
+        metadata: {
+          subtype: EXPIRED_SUGGESTION_SUBTYPE, document_id: notice.documentId, action_id: notice.actionId,
+          suggestion_id: notice.suggestionId, attention_dedupe_key: key,
+        },
+      });
+      if (notification) told.push({ id: notification.id, org_id: notification.org_id, user_id: notification.user_id });
+    }
+  } finally {
+    // Also when a later notice failed: those stored are delivered now, and a retry finds them sent.
+    if (told.length > 0) {
+      await emitVisibleNotifications(told).catch(() => {
+        console.warn('[document-suggestions] an expired suggestion\'s notice was stored but its live event failed');
+      });
+    }
+  }
 }
 
 /** The sweep behind the access-loss hook: open suggestions whose asker lost edit by a path no hook covers. Returns the actions closed. */

@@ -23,7 +23,7 @@ import { taskHiddenFromGuestSql } from './task-visibility.js';
 import { publicSpaceVisibleSql } from './space-visibility.js';
 import { visibleDocumentIdSql } from './document-access.js';
 import { DOCUMENT_DRAFT_ACTION, DOCUMENT_DRAFT_ITEM_BODY, documentTextHiddenFrom, draftItemBodySql, EDIT_SUMMARY_HIDDEN, isDraftTextAction } from './document-draft-params.js';
-import type { AnyNotificationType } from './notification-types.js';
+import { EXPIRED_SUGGESTION_SUBTYPE, type AnyNotificationType } from './notification-types.js';
 import { actionReviewerCandidateSql, loadActionReviewers } from './agent-action-requester.js';
 import {
   currentRoleReviewableActionSql, EVERY_REVIEW_GATE_ACTION, readReviewGateScope, type ReviewGateScope,
@@ -461,9 +461,19 @@ export function notificationToAttentionDraft(notification: LegacyNotification): 
       sourceId = wikiPageId ?? notification.id;
       dedupeKey = explicitDedupe ?? `wiki-update:${sourceId}`;
       break;
-    case 'system':
+    case 'system': {
       lane = metadata.action_required === true ? 'needs_you' : 'updates';
+      // An agent's edit suggestion that expired (lib/document-suggestions.ts)
+      // is a document item, shown only while the reader can open the
+      // document: its title names it.
+      const expiredDocumentId = metadata.subtype === EXPIRED_SUGGESTION_SUBTYPE ? metadataString(metadata, 'document_id') : null;
+      if (expiredDocumentId) {
+        lane = 'updates';
+        sourceType = 'document';
+        sourceId = expiredDocumentId;
+      }
       break;
+    }
     case 'document_shared': {
       // A document shared with the reader (F9) is a document item, shown only
       // while they can open it. A drive shared with them (F4, F6: drive_id and
