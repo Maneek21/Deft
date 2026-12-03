@@ -86,7 +86,7 @@ const DAY = 24 * 60 * MINUTE;
 
 type Fixture = {
   c: pg.Client; org: string; project: string; taskNumber: number;
-  owner: string; admin: string; subject: string; peer1: string; peer2: string;
+  owner: string; admin: string; subject: string; peer1: string; peer2: string; bystander: string;
   pub: string; pub2: string; joined: string; priv: string; dm: string; gdm: string; arch: string;
 };
 
@@ -98,17 +98,19 @@ async function withFixture(run: (f: Fixture) => Promise<void>) {
   await c.connect();
   const f: Fixture = {
     c, org: randomUUID(), project: randomUUID(), taskNumber: 0,
-    owner: randomUUID(), admin: randomUUID(), subject: randomUUID(), peer1: randomUUID(), peer2: randomUUID(),
+    owner: randomUUID(), admin: randomUUID(), subject: randomUUID(), peer1: randomUUID(), peer2: randomUUID(), bystander: randomUUID(),
     pub: randomUUID(), pub2: randomUUID(), joined: randomUUID(), priv: randomUUID(), dm: randomUUID(),
     gdm: randomUUID(), arch: randomUUID(),
   };
-  const people = [f.owner, f.admin, f.subject, f.peer1, f.peer2];
+  const people = [f.owner, f.admin, f.subject, f.peer1, f.peer2, f.bystander];
   const roomIds = [f.pub, f.pub2, f.joined, f.priv, f.dm, f.gdm, f.arch];
   try {
     await c.query('INSERT INTO orgs(id,name,slug) VALUES($1,$1,$1)', [f.org]);
     const roles: Array<[string, string, string]> = [
       [f.owner, 'owner', 'Signals Owner'], [f.admin, 'admin', 'Signals Admin'],
       [f.subject, 'member', 'Signals Subject'], [f.peer1, 'member', 'Signals Peer One'], [f.peer2, 'member', 'Signals Peer Two'],
+      // A member in none of the rooms, for the member's view.
+      [f.bystander, 'member', 'Signals Bystander'],
     ];
     for (const [id, role, name] of roles) {
       await c.query("INSERT INTO users(id,email,name,timezone) VALUES($1,$1||'@people-signals.test',$2,'UTC')", [id, name]);
@@ -388,7 +390,7 @@ test("get_user_activity and get_workspace_stats: count only the asker's readable
       { user_name: 'Signals Subject', days: 7 }, f.org, user)).result as Record<string, any>;
     const stats = async (user: string) => (await executeToolCall('get_workspace_stats',
       { time_range: '7d', metric: 'all' }, f.org, user)).result as Record<string, any>;
-    const readers = [f.owner, f.admin, f.peer2];
+    const readers = [f.owner, f.admin, f.bystander];
     const first = await Promise.all(readers.map(async (user) => ({ activity: await activity(user), stats: await stats(user) })));
 
     // Positive controls: rooms each asker can read still count.
