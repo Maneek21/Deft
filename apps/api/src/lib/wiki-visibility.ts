@@ -1,23 +1,5 @@
-import { and, eq, or, sql, type SQL, type SQLWrapper } from 'drizzle-orm';
+import { and, eq, or, sql, type SQLWrapper } from 'drizzle-orm';
 import { spaceMembers, spaces, wikiPages } from '@deft/db/schema';
-
-/** Pages routed to a destination audience (visibleWikiPageCondition's emailDestination branch). */
-function routedWikiPageSql(createdVia: SQLWrapper): SQL {
-  return sql`COALESCE(${createdVia} IN ('email_knowledge_auto', 'app_integration_capture', 'app_integration_transfer'), false)`;
-}
-
-/**
- * True for a wiki page every member of its workspace can read: an org page
- * that is not a routed capture (those reach only their destination audience,
- * and never through the org scope). For data built once and shared with the
- * whole workspace (the People Graph). On `wiki_pages` by default, or on the
- * columns of an alias.
- */
-export function workspaceWikiPageSql(page: { scope: SQLWrapper; createdVia: SQLWrapper } = {
-  scope: wikiPages.scope, createdVia: wikiPages.created_via,
-}): SQL {
-  return sql`(${page.scope} = 'org' AND NOT ${routedWikiPageSql(page.createdVia)})`;
-}
 
 /** `userId` may be a column, for a check over several people (defty-audience.ts). */
 export function visibleWikiPageCondition(userId: string | SQLWrapper, orgId?: string) {
@@ -52,9 +34,21 @@ export function visibleWikiPageCondition(userId: string | SQLWrapper, orgId?: st
     ),
   );
   return or(
-    and(sql`NOT ${routedWikiPageSql(wikiPages.created_via)}`, ordinary),
-    and(routedWikiPageSql(wikiPages.created_via), emailDestination),
+    and(sql`${wikiPages.created_via} IS DISTINCT FROM 'email_knowledge_auto' AND ${wikiPages.created_via} IS DISTINCT FROM 'app_integration_capture' AND ${wikiPages.created_via} IS DISTINCT FROM 'app_integration_transfer'`, ordinary),
+    and(or(eq(wikiPages.created_via, 'email_knowledge_auto'), eq(wikiPages.created_via, 'app_integration_capture'), eq(wikiPages.created_via, 'app_integration_transfer')), emailDestination),
   );
+}
+
+/**
+ * True for a wiki page every member of its workspace can read, whoever they
+ * are: visibleWikiPageCondition for a reader who is no one in particular (no
+ * user id, no space membership, no workspace membership), which leaves the
+ * org pages that are not routed to a destination audience. For data built
+ * once and shared with the whole workspace (the People Graph), as
+ * unrestrictedTaskCondition is for tasks.
+ */
+export function workspaceWikiPageCondition() {
+  return visibleWikiPageCondition(sql`NULL::text`);
 }
 
 export function wikiPageRelevantToSpaceCondition(

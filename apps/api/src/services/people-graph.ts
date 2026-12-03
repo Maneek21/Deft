@@ -24,14 +24,14 @@ import {
 import { eq, and, gte, sql, inArray, ne, desc } from 'drizzle-orm';
 import { unrestrictedTaskCondition } from '../lib/task-visibility.js';
 import { workspaceReadableSpaceSql } from '../lib/space-visibility.js';
-import { workspaceWikiPageSql } from '../lib/wiki-visibility.js';
+import { workspaceWikiPageCondition } from '../lib/wiki-visibility.js';
 
 // The People Graph is shared by the whole workspace: Defty's find_expert,
 // get_team_dynamics, analyze_skills_gap and get_team_health, and the 1:1
 // prep, read it for people other than its subjects. So it is built only from
 // content every member can read: messages in public, unarchived rooms
 // (workspaceReadableSpaceSql), unrestricted tasks (unrestrictedTaskCondition)
-// and org wiki pages (workspaceWikiPageSql). A private room, a DM, a group DM
+// and org wiki pages (workspaceWikiPageCondition). A private room, a DM, a group DM
 // or an archived room adds nothing to it.
 
 /** Messages of `orgId` in a room every member can read. */
@@ -439,7 +439,7 @@ Respond ONLY with valid JSON array. Each element: { "idx": number, "topics": str
       and(
         eq(wikiPages.org_id, orgId),
         // Org pages only: a private or space page is not every member's to read.
-        workspaceWikiPageSql(),
+        workspaceWikiPageCondition(),
         eq(wikiPages.is_deleted, false),
         sql`${wikiPages.created_at} > NOW() - INTERVAL '24 hours'`,
       ),
@@ -1056,8 +1056,8 @@ export async function detectRelationships(orgId: string): Promise<void> {
         eq(wikiPages.is_deleted, false),
         sql`cited.is_deleted = false`,
         // Both pages are org pages every member can read.
-        workspaceWikiPageSql(),
-        workspaceWikiPageSql({ scope: sql`cited.scope`, createdVia: sql`cited.created_via` }),
+        workspaceWikiPageCondition(),
+        sql`cited.id IN (SELECT ${wikiPages.id} FROM ${wikiPages} WHERE ${workspaceWikiPageCondition()})`,
       ),
     )
     .groupBy(wikiPages.user_id, sql`cited.user_id`)
