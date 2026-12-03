@@ -2111,13 +2111,15 @@ async function executeToolCallFor(
         };
       }
 
-      // Resolve person by name
+      // Resolve person by name, among active members only (as the manager
+      // route does): a removed member's People Graph rows are no longer
+      // rebuilt, so they may predate the graph's public-rooms-only rule.
       const personName = params.person as string;
       const [targetUser] = await db
         .select({ id: users.id, name: users.name })
         .from(users)
         .innerJoin(orgMembers, eq(users.id, orgMembers.user_id))
-        .where(and(eq(orgMembers.org_id, orgId), ilike(users.name, `%${personName}%`)))
+        .where(and(eq(orgMembers.org_id, orgId), eq(orgMembers.is_active, true), ilike(users.name, `%${personName}%`)))
         .limit(1);
 
       if (!targetUser) {
