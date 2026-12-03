@@ -10,6 +10,22 @@ env vars. Patch versions (`0.X.Y`) are non-breaking fixes only.
 
 ## [Unreleased]
 
+## [0.3.0-preview.163] — 2026-12-03 (prerelease)
+
+Changes since `v0.3.0-preview.162`: #660, #661 and a minimatch dev-tooling bump, integrated in #662.
+Release scope `core` (no Hermes compatibility claim). Cut from master at `0b171292`.
+No database migration: `packages/db` is unchanged since 162, and `DEFT_SCHEMA_HEAD`
+stays `0.3.0-preview.154`.
+
+### Fixed
+
+- A guest's dashboard, Inbox and notifications load quickly again. The check that hides a notice naming a task or project the guest can no longer see now looks up each project by its key instead of joining. The join let the query planner scan every task of the workspace once per unread notice. Who sees which notice is unchanged (#660).
+
+### Security
+
+- Upgrade `ws` to 8.23.1 (override `^8.23.0`), fixing a memory-exhaustion denial of service a client can trigger through socket.io before signing in (GHSA-37g9-w4hg-h9qr) (#661).
+- Pin `minimatch` to 11.0.9 for the web app's ESLint tooling, clearing GHSA-cf2h-pxjq-68xw, GHSA-c859-jr93-m5j4 and GHSA-hqmv-qgp3-jx75. Only development tooling reaches it; no runtime dependency path does.
+
 ## [0.3.0-preview.162] — 2026-12-02 (prerelease)
 
 Changes since `v0.3.0-preview.161`: #655, #656 and #657, integrated in #658.
