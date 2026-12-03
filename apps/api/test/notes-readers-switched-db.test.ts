@@ -28,7 +28,7 @@ import { calendarRoutes } from '../src/routes/calendar.js';
 import { canvasRoutes } from '../src/routes/canvas.js';
 import { dailyNoteRoutes } from '../src/routes/daily-notes.js';
 import { documentRoutes } from '../src/routes/documents.js';
-import { searchRoutes } from '../src/routes/search.js';
+import { searchRouteDocumentsQuery, searchRoutes } from '../src/routes/search.js';
 import { tagRoutes } from '../src/routes/tags.js';
 import { setupDrivesFixture, type DrivesFixture } from './fixtures/drives-fixture.js';
 import { planningGrowth, type Growth } from './fixtures/planning-growth.js';
@@ -409,10 +409,8 @@ test('the notes readers\' document list forms plan within budget', { skip }, asy
               FROM note_document_map exported_note_map WHERE exported_note_map.org_id = notes.org_id
                 AND exported_note_map.source_type = 'note' AND exported_note_map.source_id = notes.id)`)})
           ORDER BY export_note.created_at, export_note.id`)],
-        ['search documents group', db.select({ id: documents.id }).from(documents).where(and(
-          eq(documents.org_id, orgId), visibleDocumentCondition(member, orgId),
-          sql`${documents.search_vector} @@ websearch_to_tsquery('simple', ${'seed'})`,
-        )).orderBy(sql`ts_rank(${documents.search_vector}, websearch_to_tsquery('simple', ${'seed'})) DESC`).limit(5).toSQL()],
+        // GET /api/search's documents group, the route's own query (A2): full text or a title substring.
+        ['search documents group', searchRouteDocumentsQuery({ orgId, userId: member, q: 'seed' }).toSQL()],
         ['retrieval documents', db.select({ id: documents.id }).from(documents).where(and(
           eq(documents.org_id, orgId), eq(documents.is_deleted, false), visibleDocumentCondition(member, orgId),
           or(ilike(documents.title, '%seed%'), ilike(documents.content_text, '%seed%')),
