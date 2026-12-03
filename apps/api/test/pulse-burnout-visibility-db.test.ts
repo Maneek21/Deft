@@ -437,7 +437,7 @@ test('pulse/burnout visibility: a stored alert reaches only its own recipient', 
       (await executeToolCall('get_burnout_risks', {}, f.org, user)).result as { count: number; alerts: Array<{ person: string }> };
     assert.equal((await risks(recipient)).count, 1, 'the recipient sees their alert');
     assert.deepEqual((await risks(recipient)).alerts.map((a) => a.person), ['Pulse Subject']);
-    assert.equal((await risks(other)).count, 0, 'the other manager sees no alert built from the recipient's view');
+    assert.equal((await risks(other)).count, 0, "the other manager sees no alert built from the recipient's view");
 
     // The weekly digest's model input: only the recipient's own alerts.
     const digestAlerts = async (user: string) => {
@@ -450,6 +450,6 @@ test('pulse/burnout visibility: a stored alert reaches only its own recipient', 
       return data.risks.burnout_alerts.map((a) => a.person);
     };
     assert.deepEqual(await digestAlerts(recipient), ['Pulse Subject']);
-    assert.deepEqual(await digestAlerts(other), [], 'the other manager's digest carries no alert');
+    assert.deepEqual(await digestAlerts(other), [], "the other manager's digest carries no alert");
   });
 });
