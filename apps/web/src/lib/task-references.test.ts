@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { taskReferenceRow, type TaskReference } from './task-references.ts';
+import { taskReferenceRow, type TaskReference } from './task-references';
 
 const base: TaskReference = {
   id: 'r1', source_type: 'document', source_id: 'doc1', context: null,

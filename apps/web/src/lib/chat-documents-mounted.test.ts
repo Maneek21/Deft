@@ -957,7 +957,9 @@ test('Polish (U14 c): at 390 px a long Docs-tab title wraps and the role pill mo
 const MOUNTED = path.join(web, 'test/mounted');
 let chatBundle: Promise<string> | null = null;
 function bundleChat(): Promise<string> {
-  chatBundle ??= build({
+  if (chatBundle) return chatBundle;
+  // `build` comes from require() untyped: the promise is typed here, once, as bundle()'s result is.
+  const built: Promise<string> = build({
     stdin: { contents: `import ${JSON.stringify(path.join(MOUNTED, 'scoped-chat-harness.tsx'))};`, resolveDir: web, loader: 'ts' },
     bundle: true,
     write: false,
@@ -974,7 +976,8 @@ function bundleChat(): Promise<string> {
       '@': path.join(web, 'src'),
     },
   }).then((result: any) => (result.outputFiles.find((file: any) => file.path.endsWith('.js')) ?? result.outputFiles[0]).text as string);
-  return chatBundle;
+  chatBundle = built;
+  return built;
 }
 
 // Only the layout the chat page needs to show; no `md:` styles, so the composer's own Send button is the one shown.
