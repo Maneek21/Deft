@@ -340,6 +340,14 @@ test('task-derived aggregates cannot infer denied, restricted, or deleted task d
   assert.equal(cards.find((card) => card.name === 'Scope Owner')?.active_tasks, 0);
   assertNoSecrets(health);
 
+  // The People Graph is built from tasks in every project: refused, and left
+  // out of the health cards, for a project-scoped employee.
+  for (const card of cards as Array<{ activity_trend?: unknown }>) assert.equal(card.activity_trend, null);
+  for (const tool of ['find_expert', 'get_team_dynamics', 'analyze_skills_gap']) {
+    const refused = await call(tool, { topic: 'scope' }, options);
+    assert.match(String(refused.result.error), /project-scoped/i, `${tool} is refused`);
+  }
+
   const performanceWithoutProject = await call('get_team_performance', {}, options);
   assert.match(String(performanceWithoutProject.result.error), /project_name/i);
   const performanceDenied = await call(

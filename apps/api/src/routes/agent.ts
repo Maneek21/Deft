@@ -11,7 +11,7 @@ import { getModuleInstallation, getModuleRecord, humanModuleActor, listModuleRec
 import { parseModuleRecordResourceId } from '@deft/shared/modules';
 import { appHttpFailure } from './app-http-errors.js';
 import { randomUUID } from 'node:crypto';
-import { eq, and, asc, desc, sql, inArray, isNull, notInArray } from 'drizzle-orm';
+import { eq, and, asc, desc, sql, inArray, isNull, notInArray, getTableColumns } from 'drizzle-orm';
 import { peopleViewer, personVisibleSql } from '../lib/people-visibility.js';
 import { ADVISORY_LEASE_ACQUIRE_TIMEOUT_MS, db, type DbAdvisoryLease } from '../lib/db.js';
 import {
@@ -70,7 +70,10 @@ import {
 } from '../lib/agent-action-execution-lease.js';
 import { WIKI_PROPOSAL_REFUSALS, wikiProposalRefusal, wikiProposalRefusalCode } from '../lib/wiki-proposal-target.js';
 import {
+  actionContentVisibleSql,
   isModuleWriteActionName,
+  redactActionContent,
+  redactReceiptContent,
   visibleModuleActionSql,
 } from '../lib/module-action-visibility.js';
 import { visibleTaskCondition } from '../lib/task-visibility.js';
@@ -314,6 +317,11 @@ function visibleActionSql(user: { id: string; org_id: string; role?: string }) {
     visibleCaptureActionSql(user),
     visibleModuleActionSql(user.role, { userId: user.id, orgId: user.org_id }),
   );
+}
+
+/** D-003: whether the user sees an action's content (lib/module-action-visibility.ts). */
+function actionContentSql(user: { id: string; org_id: string; role?: string }) {
+  return actionContentVisibleSql(user.role, { userId: user.id, orgId: user.org_id });
 }
 
 function actionParamString(params: unknown, key: string): string | null {
@@ -786,14 +794,14 @@ agentRoutes.get('/conversations/:id/messages', async (c) => {
   });
 
   // Fetch all actions for this conversation
-  const actionList = await db
-    .select()
+  const actionList = (await db
+    .select({ ...getTableColumns(agentActions), content_visible: actionContentSql(user) })
     .from(agentActions)
     .where(and(
       eq(agentActions.conversation_id, id),
       eq(agentActions.org_id, user.org_id),
       visibleActionSql(user),
-    ));
+    ))).map(redactActionContent);
 
   // Map to the shape AgentChat expects and attach pending_actions.
   const visibleToolNames = new Map<string, string>();
@@ -824,6 +832,7 @@ agentRoutes.get('/conversations/:id/messages', async (c) => {
           result: a.result,
           executed_at: a.executed_at,
           error: a.error,
+          ...(a.content_redacted ? { content_redacted: true as const } : {}),
         })),
     };
   });
@@ -851,6 +860,7 @@ agentRoutes.get('/actions/pending', async (c) => {
       employee_name: agentEmployees.name,
       employee_slug: agentEmployees.slug,
       employee_avatar: agentEmployees.avatar_url,
+      content_visible: actionContentSql(user),
     })
     .from(agentActions)
     .leftJoin(
@@ -874,7 +884,9 @@ agentRoutes.get('/actions/pending', async (c) => {
     .orderBy(desc(agentActions.created_at))
     .limit(50);
 
-  const rowsWithSources = await attachSourceMessagePreviews(user, rows);
+  // The pending queue is reviewer-gated (the gate's room check included), so
+  // this redacts nothing in practice; it keeps the one rule on every list.
+  const rowsWithSources = (await attachSourceMessagePreviews(user, rows)).map(redactActionContent);
   const actions = rowsWithSources.map((r) => ({
     ...r,
     proposer: hasHumanMcpBulkProvenance(r) ? 'user' : r.source === 'defty_capture' || !r.agent_employee_id ? 'defty' : 'employee',
@@ -1038,6 +1050,7 @@ agentRoutes.get('/conversations/:id/trace.json', async (c) => {
       approval_status: agentActions.approval_status,
       executed_at: agentActions.executed_at,
       created_at: agentActions.created_at,
+      content_visible: actionContentSql(user),
     })
     .from(agentActions)
     .where(and(
@@ -1045,7 +1058,8 @@ agentRoutes.get('/conversations/:id/trace.json', async (c) => {
       eq(agentActions.org_id, user.org_id),
       visibleActionSql(user),
     ))
-    .orderBy(agentActions.created_at);
+    .orderBy(agentActions.created_at)
+    .then((rows) => rows.map(redactActionContent));
 
   const trace = {
     format: 'deft.agent_trace.v1',
@@ -1100,6 +1114,7 @@ agentRoutes.get('/actions/recent', async (c) => {
       employee_name: agentEmployees.name,
       employee_slug: agentEmployees.slug,
       employee_avatar: agentEmployees.avatar_url,
+      content_visible: actionContentSql(user),
     })
     .from(agentActions)
     .leftJoin(agentEmployees, and(
@@ -1111,7 +1126,7 @@ agentRoutes.get('/actions/recent', async (c) => {
     .limit(limit);
 
   return c.json({
-    actions: rows.map((r) => ({
+    actions: rows.map(redactActionContent).map((r) => ({
       ...r,
       proposer: hasHumanMcpBulkProvenance(r) ? 'user' : r.source === 'defty_capture' || !r.agent_employee_id ? 'defty' : 'employee',
     })),
@@ -2021,15 +2036,16 @@ agentRoutes.get('/actions', async (c) => {
   // of how many receipts are attached (future-proofing for re-execution).
   const rows = await db.execute(sql`
     SELECT agent_actions.*,
-           EXISTS (SELECT 1 FROM action_receipts r WHERE r.action_id = agent_actions.id) AS has_receipt
+           EXISTS (SELECT 1 FROM action_receipts r WHERE r.action_id = agent_actions.id) AS has_receipt,
+           ${actionContentSql(user)} AS content_visible
     FROM agent_actions
     WHERE agent_actions.org_id = ${user.org_id}
       AND ${visibleActionSql(user)}
     ORDER BY agent_actions.created_at DESC
     LIMIT 100
   `);
-  const rawRows = (rows as { rows?: unknown[] }).rows ?? (rows as unknown as unknown[]);
-  return c.json(rawRows);
+  const rawRows = ((rows as { rows?: unknown[] }).rows ?? (rows as unknown as unknown[])) as Array<{ content_visible?: unknown }>;
+  return c.json(rawRows.map(redactActionContent));
 });
 
 // Phase 7 — fetch the most-recent receipt for an action and report whether
@@ -2057,7 +2073,7 @@ agentRoutes.get('/actions/:id/receipt', async (c) => {
   }
 
   const [visibleAction] = await db
-    .select({ id: agentActions.id })
+    .select({ id: agentActions.id, content_visible: actionContentSql(user) })
     .from(agentActions)
     .where(and(eq(agentActions.id, actionId), visibleActionSql(user)))
     .limit(1);
@@ -2100,11 +2116,12 @@ agentRoutes.get('/actions/:id/receipt', async (c) => {
   const verified = await verifyReceipt(receipt);
 
   return c.json({
-    receipt: {
+    // The receipt carries the action's params and result: the same rule.
+    receipt: redactReceiptContent({
       ...receipt,
       approver_name,
       proposer_name,
-    },
+    }, visibleAction.content_visible),
     verified,
   });
 });

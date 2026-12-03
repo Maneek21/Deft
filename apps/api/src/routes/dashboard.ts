@@ -4,12 +4,13 @@ import { eq, and, desc, sql, lt, gte, inArray, count } from 'drizzle-orm';
 import { db } from '../lib/db.js';
 import { tasks, taskAssignees, projects, users, spaces, spaceMembers, messages, taskActivity, notifications, events, standups, peopleExpertise, peopleInteractions, peoplePatterns, agentActions, agentEmployees, wikiPages } from '@deft/db/schema';
 import { generateDailyStandup, standupReadableBy } from '../lib/standup-automation.js';
-import { visibleModuleActionSql } from '../lib/module-action-visibility.js';
+import { actionContentVisibleSql, redactActionContent, visibleModuleActionSql } from '../lib/module-action-visibility.js';
 import { viewerReviewAuthority } from '../lib/agent-approval-resolver.js';
 import {readEmailCalendarOccurrences} from '../lib/email-calendar-projection.js';
 import { liveHumanCalendarEventCondition } from '../lib/calendar-event-visibility.js';
 import { getDayBoundaries, resolveViewerTimezone } from '../lib/task-dates.js';
 import { visibleTaskCondition, visibleTaskSql } from '../lib/task-visibility.js';
+import { visibleProjectSql } from '../lib/project-visibility.js';
 import { nativeNotificationAccessSql } from '../lib/native-mention-visibility.js';
 import { peopleViewer } from '../lib/people-visibility.js';
 
@@ -259,6 +260,8 @@ dashboardRoutes.get('/', async (c) => {
         eq(projects.org_id, user.org_id),
         eq(projects.is_archived, false),
         eq(projects.is_deleted, false),
+        // A guest sees only connected projects (lib/project-visibility.ts).
+        visibleProjectSql(user.id),
       ));
 
     const projectStats = [];
@@ -279,9 +282,11 @@ dashboardRoutes.get('/', async (c) => {
     }
 
     // 8. Unread notification count
-    // The notification list's own rule (lib/native-mention-visibility.ts): a
-    // guest's count leaves out notices of tasks hidden from them, and nobody's
-    // counts a notice of a chat, message or drive they can no longer read.
+    // Count only notifications whose current source the reader can still see,
+    // by the notification list's own rule (lib/native-mention-visibility.ts):
+    // a guest's count leaves out notices of tasks hidden from them, and
+    // nobody's counts a notice of a chat, message, wiki page or drive they can
+    // no longer read.
     const [notifCount] = await db.select({ count: sql<number>`count(*)::int` })
       .from(notifications)
       .where(and(eq(notifications.org_id, user.org_id), eq(notifications.user_id, user.id), eq(notifications.is_read, false),
@@ -302,6 +307,7 @@ dashboardRoutes.get('/', async (c) => {
       source_message_id: sql<string | null>`${agentActions.params}->>'source_message_id'`,
       employee_name: agentEmployees.name,
       employee_slug: agentEmployees.slug,
+      content_visible: actionContentVisibleSql(user.role, { userId: user.id, orgId: user.org_id }),
     })
       .from(agentActions)
       .leftJoin(agentEmployees, eq(agentActions.agent_employee_id, agentEmployees.id))
@@ -312,7 +318,7 @@ dashboardRoutes.get('/', async (c) => {
       ))
       .orderBy(desc(agentActions.created_at))
       .limit(12)
-      .then((rows) => withViewerCanReview(user, rows));
+      .then((rows) => withViewerCanReview(user, rows.map(redactActionContent)));
 
     const recentDecisions = await db.select({
       id: wikiPages.id,
@@ -663,6 +669,7 @@ dashboardRoutes.get('/agent-activity', async (c) => {
       created_at: agentActions.created_at,
       error: agentActions.error,
       agent_employee_id: agentActions.agent_employee_id,
+      content_visible: actionContentVisibleSql(user.role, { userId: user.id, orgId: user.org_id }),
     })
     .from(agentActions)
     .where(
@@ -676,7 +683,7 @@ dashboardRoutes.get('/agent-activity', async (c) => {
     .orderBy(desc(agentActions.created_at))
     .limit(20);
 
-  return c.json(await withViewerCanReview(user, recentActions));
+  return c.json(await withViewerCanReview(user, recentActions.map(redactActionContent)));
 });
 
 /**

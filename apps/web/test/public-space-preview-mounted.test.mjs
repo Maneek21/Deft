@@ -41,7 +41,7 @@ const bundled = build({
       build.onResolve({ filter: /^(?:next\/navigation|@\/components\/(?:space-chat|thread-panel)|@\/lib\/(?:api|chat-context)|\.\/(?:api|thread-panel))$/ }, (args) => ({ path: args.path, namespace: 'preview-boundaries' }));
       build.onLoad({ filter: /.*/, namespace: 'preview-boundaries' }, () => ({
         contents: `import React from 'react';
-          const context = {spaces: [], refreshSpaces: () => {}, setThreadMessage: () => {}, syncActiveSpaceIdFromUrl: () => {}};
+          const context = {spaces: [], refreshSpaces: () => {}, setThreadMessage: () => {}, syncActiveSpaceIdFromUrl: () => {}, ...(window.chatContextOverrides || {})};
           const router = {replace: value => {window.destination = value;}};
           const search = new URLSearchParams(window.location.search);
           export const useRouter = () => router, useSearchParams = () => search;
@@ -79,10 +79,12 @@ async function open(browser, props = {}) {
     await route.fulfill({ contentType: 'application/json', body: JSON.stringify(body) });
   });
   await page.goto(`http://127.0.0.1/${props.search ?? ''}`);
+  if (props.context) await page.evaluate(context => { window.chatContextOverrides = context; }, props.context);
   await page.addScriptTag({ content: await bundled });
   assert.deepEqual(errors, []);
   await page.evaluate(props => window.mount(props), props);
-  if (!props.chatPage || props.search?.includes('space=')) await page.getByTestId('public-space-preview').waitFor();
+  if (props.expectLost) await page.getByTestId('space-access-lost').waitFor();
+  else if (!props.chatPage || props.search?.includes('space=')) await page.getByTestId('public-space-preview').waitFor();
   return { page, calls, errors };
 }
 
@@ -180,5 +182,25 @@ test('a message-only reply link resolves its authorized parent thread', async ()
     const { page, errors } = await open(browser, { chatPage: true, search: '?message=reply' });
     await page.waitForFunction(() => window.destination === '/chat?message=reply&space=public&thread=parent');
     assert.deepEqual(errors, []);
+  } finally { await browser.close(); }
+});
+
+test('W2-LIFE-003: ChatPage leaves a room lost while open with a plain notice and reads nothing from it', async () => {
+  const browser = await chromium.launch({ headless: true });
+  try {
+    for (const search of ['?space=public&thread=parent', '']) {
+      const { page, calls, errors } = await open(browser, { chatPage: true, search, expectLost: true, context: { accessLostSpaceId: 'public' } });
+      assert.equal(await page.getByTestId('space-access-lost').textContent(), 'You no longer have access to this room');
+      assert.equal(await page.getByTestId('public-space-preview').count(), 0);
+      assert.equal(await page.getByText('Public parent').count(), 0);
+      assert.equal(await page.getByRole('region', { name: 'Thread' }).count(), 0);
+      assert.equal(await page.locator('textarea, [contenteditable="true"]').count(), 0);
+      await new Promise(resolve => setTimeout(resolve, 200));
+      assert.ok(!calls.some(call => call.pathname.startsWith('/api/spaces/public') || call.pathname.startsWith('/api/messages/public')), JSON.stringify(calls));
+      assert.deepEqual(errors, []);
+    }
+    // Another room named in the URL is shown as usual.
+    const other = await open(browser, { chatPage: true, search: '?space=public', context: { accessLostSpaceId: 'gone' } });
+    assert.equal(await other.page.getByTestId('space-access-lost').count(), 0);
   } finally { await browser.close(); }
 });

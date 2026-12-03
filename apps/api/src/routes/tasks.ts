@@ -14,6 +14,7 @@ import { getIO, emitToUser, emitOrgTaskEvent } from '../socket.js';
 import { enqueue, QUEUE_NAMES } from '../lib/queues.js';
 import { canDeleteTask } from '../lib/task-permissions.js';
 import { taskAliasColumns, taskRestrictionMetadata, visibleTaskCondition, visibleTaskSql } from '../lib/task-visibility.js';
+import { visibleProjectSql } from '../lib/project-visibility.js';
 import { taskKeyMatch } from '../lib/task-key.js';
 import { peopleViewer } from '../lib/people-visibility.js';
 import { withoutHiddenParent, withoutHiddenParents } from '../lib/task-parent-projection.js';
@@ -37,6 +38,7 @@ import {
 import { bulkTaskUpdateSchema, bulkUpdateTasks, BulkTaskUpdateError } from '../lib/task-bulk-update.js';
 import { taskPrioritySchema, taskStatusSchema } from '../lib/task-priority.js';
 import { reconcileAgentChannelRuntimeAttempt } from '../lib/agent-channel-reconciliation.js';
+import { readableRecordIds } from '../lib/agent-activity.js';
 
 export const taskRoutes = new Hono();
 
@@ -674,6 +676,8 @@ taskRoutes.get('/table', async (c) => {
       const [project] = await db.select({ id: projects.id }).from(projects).where(and(
         eq(projects.id, query.projectId),
         eq(projects.org_id, user.org_id),
+        // A guest sees only connected projects (lib/project-visibility.ts).
+        visibleProjectSql(user.id),
       )).limit(1);
       if (!project) return c.json({ error: 'Project not found', code: 'NOT_FOUND' }, 404);
     }
@@ -1188,8 +1192,10 @@ taskRoutes.get('/:id', async (c) => {
 
     const [latestMilestone] = latestAgentEvent
       ? await db.select({
+        id: agentCooperativeLog.id,
         summary: agentCooperativeLog.summary,
         metadata: agentCooperativeLog.metadata,
+        session_turn_id: agentCooperativeLog.session_turn_id,
         updated_at: agentCooperativeLog.created_at,
       }).from(agentCooperativeLog).where(and(
         eq(agentCooperativeLog.org_id, user.org_id),
@@ -1198,6 +1204,12 @@ taskRoutes.get('/:id', async (c) => {
         sql`${agentCooperativeLog.metadata}->>'channel_event_id' = ${latestAgentEvent.id}`,
       )).orderBy(desc(agentCooperativeLog.created_at)).limit(1)
       : [];
+    // W2-FIX-006: the milestone's text goes out only when every source it
+    // names (turn, events, task, room, message) is readable to this reader.
+    const milestoneText = latestMilestone && latestAgentEvent
+      && (await readableRecordIds({ orgId: user.org_id, employeeId: latestAgentEvent.agent_employee_id, viewer: user }, [latestMilestone])).has(latestMilestone.id)
+      ? latestMilestone.summary
+      : null;
     const milestoneStatus = latestMilestone
       && typeof latestMilestone.metadata === 'object'
       && latestMilestone.metadata !== null
@@ -1348,10 +1360,12 @@ taskRoutes.get('/:id', async (c) => {
           latestAgentEvent.status === 'running' ? 'started' : latestAgentEvent.status
         ),
         step_description: latestAgentEvent.outcome_detail
-          ?? latestMilestone?.summary
+          ?? milestoneText
           ?? latestAgentEvent.error
           ?? `Agent work is ${latestAgentEvent.status.replaceAll('_', ' ')}`,
         error: latestAgentEvent.error ?? undefined,
+        // W2-FIX-006: the milestone's text was withheld from this reader; its status stays.
+        ...(!latestAgentEvent.outcome_detail && latestMilestone?.summary && !milestoneText ? { details_hidden: true } : {}),
         updated_at: latestMilestone?.updated_at ?? latestAgentEvent.updated_at,
       } : null,
       agent_outcome: latestAgentEvent?.work_outcome ? {
@@ -1705,6 +1719,7 @@ taskRoutes.get('/project/:projectId', async (c) => {
         and(
           eq(projects.id, projectId),
           eq(projects.org_id, user.org_id),
+          visibleProjectSql(user.id),
         )
       )
       .limit(1);
@@ -1822,6 +1837,9 @@ async function createTaskForProject(
       and(
         eq(projects.id, projectId),
         eq(projects.org_id, orgId),
+        // A guest cannot create a task in a project they cannot see
+        // (lib/project-visibility.ts): it answers like a missing project.
+        visibleProjectSql(userId),
       )
     )
     .limit(1);

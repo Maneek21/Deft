@@ -1,6 +1,7 @@
 import { sql, type SQL } from 'drizzle-orm';
 import { readableSpaceSql } from '../space-visibility.js';
 import { visibleTaskCondition } from '../task-visibility.js';
+import { projectAliasColumns, visibleProjectSql } from '../project-visibility.js';
 import { col, type Dataset } from './datasets.js';
 import { legacySourceLiveSql } from './datasets-documents.js';
 import { memberId, spaceReadable, workspaceAuthor, type ExportContext } from './scope.js';
@@ -28,6 +29,12 @@ export function exportableTask(ctx: ExportContext, ref: SQL): SQL {
   return sql`EXISTS (SELECT 1 FROM tasks JOIN projects ON projects.id = tasks.project_id AND projects.org_id = ${ctx.orgId}
     WHERE tasks.id = ${ref} AND tasks.org_id = ${ctx.orgId} AND tasks.is_deleted = false
       AND ${userId ? visibleTaskCondition(userId) : sql`true`})`;
+}
+
+/** The member scope exports only the projects that member may see: for a guest, the connected ones (lib/project-visibility.ts). */
+function exportableProject(ctx: ExportContext): SQL {
+  const userId = memberId(ctx);
+  return userId ? visibleProjectSql(userId, projectAliasColumns('export_project')) : sql`true`;
 }
 
 export const MESSAGES_AND_TASKS: readonly Dataset[] = [
@@ -74,7 +81,8 @@ export const MESSAGES_AND_TASKS: readonly Dataset[] = [
       ORDER BY export_canvas.space_id`,
   },
   {
-    // Every live project, and a deleted one only when an exported task is in it.
+    // Every live project, and a deleted one only when an exported task is in
+    // it; for a guest member, only connected projects.
     path: 'data/projects.jsonl',
     query: (ctx) => sql`SELECT export_project.id, export_project.name, export_project.description, export_project.prefix,
         export_project.icon, export_project.color, ${workspaceAuthor(ctx, col('export_project.lead_id'))} AS lead_id,
@@ -83,6 +91,7 @@ export const MESSAGES_AND_TASKS: readonly Dataset[] = [
       WHERE export_project.org_id = ${ctx.orgId}
         AND (export_project.is_deleted = false OR EXISTS (SELECT 1 FROM tasks project_task
           WHERE project_task.project_id = export_project.id AND ${exportableTask(ctx, col('project_task.id'))}))
+        AND ${exportableProject(ctx)}
       ORDER BY export_project.created_at, export_project.id`,
   },
   {

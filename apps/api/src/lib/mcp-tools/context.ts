@@ -37,6 +37,7 @@ import { employeeCanAccessSpace } from './employee-space-access.js';
 import { readEmployeeModuleDiscovery } from '../module-discovery.js';
 import { loadEmployeeProjectAccess } from './employee-project-access.js';
 import { peopleViewer, personVisibleSql, withoutHiddenEmails } from '../people-visibility.js';
+import { visibleProjectSql } from '../project-visibility.js';
 
 type TriggerDescriptor = {
   kind: string;
@@ -447,6 +448,8 @@ export async function platformContext(
           projectAccess.unrestricted
             ? undefined
             : inArray(projects.id, projectAccess.projectIds),
+          // A guest-role agent sees only connected projects (lib/project-visibility.ts).
+          visibleProjectSql(projectAccess.userId),
         ))
         .orderBy(desc(projects.updated_at))
         .limit(25);

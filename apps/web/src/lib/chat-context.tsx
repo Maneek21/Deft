@@ -66,6 +66,10 @@ type ChatContextType = {
   huddleError: HuddleClientError | null;
   clearHuddleError: () => void;
   activeHuddles: Map<string, ActiveHuddleInfo>;
+  /** The space this person just lost while it was open (lib/space-access.ts); the chat page says so instead of showing it. */
+  accessLostSpaceId?: string | null;
+  /** Forgets {@link accessLostSpaceId} once another space is opened. */
+  clearAccessLost?: () => void;
 };
 
 export const ChatContext = createContext<ChatContextType>({

@@ -1,9 +1,11 @@
 import { and, eq, inArray, sql, type SQL } from 'drizzle-orm';
 import { db } from './db.js';
-import { notifications, users } from '@deft/db/schema';
+import { notifications, users, wikiPages } from '@deft/db/schema';
+import { visibleWikiPageCondition } from './wiki-visibility.js';
 import { publicSpaceVisibleSql } from './space-visibility.js';
 import { readableSpaceSql } from './space-membership.js';
 import { guestTaskScopeSql, memberProjectOrNamedTaskSql, taskAliasColumns, taskHiddenFromGuestSql } from './task-visibility.js';
+import { guestVisibleProjectSql, projectAliasColumns } from './project-visibility.js';
 import { fullWorkspaceViewSql } from './people-visibility-sql.js';
 import { visibleDocumentIdSql, visibleDriveIdSql } from './document-access.js';
 
@@ -78,6 +80,8 @@ export function nativeDeliveryAccessSql(userId: string | SQL, deliveryId: SQL, o
  * exist, not be deleted and sit in a readable space. The space and message
  * are read from `metadata.space_id` / `metadata.message_id`, else from the
  * notification's link (`/chat?space=…&message=…`, or the old `/spaces/…`).
+ * Wiki updates follow the current wiki GET/list rule, by stable page id or
+ * the exact legacy knowledge link; absent and deleted pages fail closed.
  * A notification that names a task is hidden from a guest who may not see
  * that task (noticeNamesGuestHiddenTaskSql). A notification that names a
  * document (`metadata.document_id`) is shown only while the reader can open
@@ -93,6 +97,7 @@ export function nativeDeliveryAccessSql(userId: string | SQL, deliveryId: SQL, o
  */
 export function nativeNotificationAccessSql(
   userId: string | SQL, metadata: SQL, orgId: SQL, link: SQL = sql`${notifications.link}`,
+  type: SQL = sql`${notifications.type}`,
 ): SQL {
   const spaceId = sql`coalesce(${metadata}->>'space_id',
     substring(${link} from '^/chat\\?(?:[^#]*&)?space=([^&#]+)'),
@@ -101,7 +106,19 @@ export function nativeNotificationAccessSql(
     substring(${link} from '^/chat\\?(?:[^#]*&)?message=([^&#]+)'))`;
   const driveId = sql`(${metadata}->>'drive_id')`;
   const documentId = sql`(${metadata}->>'document_id')`;
-  return sql`((CASE WHEN ${metadata}->>'native_mention_delivery_id' IS NOT NULL
+  // Old wiki notices hold only the route-generated ASCII slug. Accept that
+  // exact local link shape; malformed/missing targets fail closed. A stable id
+  // takes precedence, so a deleted page can never fall through to a new slug.
+  const wikiId = sql`${metadata}->>'wiki_page_id'`;
+  const wikiSlug = sql`substring(${link} from '^/knowledge\\?slug=([a-z0-9-]+)$')`;
+  const wikiAccess = sql`EXISTS (SELECT 1 FROM ${wikiPages}
+    WHERE ${wikiPages.org_id} = ${orgId} AND ${wikiPages.is_deleted} = false
+      AND ((${wikiId} IS NOT NULL AND ${wikiPages.id} = ${wikiId})
+        OR (${wikiId} IS NULL AND ${wikiPages.slug} = ${wikiSlug}))
+      AND ${visibleWikiPageCondition(userId)}
+      AND EXISTS (SELECT 1 FROM org_members wiki_member WHERE wiki_member.org_id = ${orgId}
+        AND wiki_member.user_id = ${userId} AND wiki_member.is_active = true))`;
+  return sql`((${type} IS DISTINCT FROM 'wiki_update' OR ${wikiAccess}) AND (CASE WHEN ${metadata}->>'native_mention_delivery_id' IS NOT NULL
     THEN ${nativeDeliveryAccessSql(userId, sql`${metadata}->>'native_mention_delivery_id'`, orgId)}
     ELSE (${spaceId} IS NULL OR ${readableSpaceSql(userId, spaceId, orgId)})
       AND (${messageId} IS NULL OR EXISTS (
@@ -119,7 +136,10 @@ export function nativeNotificationAccessSql(
  * `userId`, as a guest of `orgId`, may not see (task-visibility.ts). A task
  * is named by a metadata key ending in `task_id` (or `taskId`), by the
  * `task_ids` or `blocking_deps` arrays, or by a `/tasks?task=` link holding a key (`PREFIX-N`,
- * any prefix) or a task id. Always false for an owner, admin or member.
+ * any prefix) or a task id. Also true when it names a project the guest may
+ * not see (project-visibility.ts): the project of a named task, a metadata
+ * key ending in `project_id`, or a `/tasks?project=` link. Always false for
+ * an owner, admin or member.
  *
  * One lookup (a scalar subquery), no IN or EXISTS: PostgreSQL plans this on
  * every Inbox read (lib/attention.ts), and plans an IN or EXISTS twice.
@@ -132,7 +152,7 @@ export function noticeNamesGuestHiddenTaskSql(userId: string | SQL, metadata: SQ
   const ref = sql`replace(substring(${link} from '^/tasks\\?(?:[^#]*&)?task=([^&#]+)'), '%2D', '-')`;
   const refNumber = sql`substring(${ref} from '-([0-9]{1,9})$')`;
   const refPrefix = sql`left(${ref}, length(${ref}) - length(${refNumber}) - 1)`;
-  return sql`(NOT ${fullWorkspaceViewSql(userId, orgId)} AND COALESCE((
+  return sql`(NOT ${fullWorkspaceViewSql(userId, orgId)} AND (COALESCE((
     SELECT true FROM (
         SELECT named.value AS task_id FROM jsonb_each_text(${object}) named
           WHERE right(named.key, 7) = 'task_id' OR named.key = 'taskId'
@@ -146,14 +166,38 @@ export function noticeNamesGuestHiddenTaskSql(userId: string | SQL, metadata: SQ
       ) noticed
       JOIN tasks noticed_task ON noticed_task.id = noticed.task_id AND noticed_task.org_id = ${orgId}
     WHERE ${memberProjectOrNamedTaskSql(userId, taskAliasColumns('noticed_task'))} IS NOT TRUE
-    LIMIT 1), false))`;
+      -- The notice also names the task's project (its key): hidden once that
+      -- project is no longer connected to what the guest can see, for
+      -- example after their only task in it was deleted (project-visibility.ts).
+      -- A lookup by the project's key, not a join: a join let the planner
+      -- hash every task of the workspace once per notice. tasks.project_id is
+      -- NOT NULL with a foreign key, so the lookup always finds one row.
+      OR COALESCE((SELECT ${guestVisibleProjectSql(userId, projectAliasColumns('noticed_project'))} IS NOT TRUE
+        FROM projects noticed_project WHERE noticed_project.id = noticed_task.project_id), false)
+    LIMIT 1), false)
+    -- A notice may also name a project directly: a metadata key ending in
+    -- project_id (or projectId), or a /tasks?project= link. Hidden when the
+    -- guest may not see that project (project-visibility.ts).
+    OR COALESCE((
+      SELECT true FROM (
+          SELECT named_project.value AS project_id FROM jsonb_each_text(${object}) named_project
+            WHERE right(named_project.key, 10) = 'project_id' OR named_project.key = 'projectId'
+          UNION ALL SELECT substring(${link} from '^/tasks\\?(?:[^#]*&)?project=([^&#]+)')
+        ) noticed_ref
+      -- A lookup by the project's key, not a join: a join let the planner
+      -- test every project of the workspace (and scan its tasks) per notice.
+      WHERE COALESCE((SELECT ${guestVisibleProjectSql(userId, projectAliasColumns('noticed_named_project'))} IS NOT TRUE
+        FROM projects noticed_named_project
+        WHERE noticed_named_project.id = noticed_ref.project_id AND noticed_named_project.org_id = ${orgId}), false)
+      LIMIT 1), false)))`;
 }
 
-/** True when a notification about to be created may name a task (cheap pre-check before `noticeNamesGuestHiddenTaskSql`). */
+/** True when a notification about to be created may name a task or a project (cheap pre-check before `noticeNamesGuestHiddenTaskSql`). */
 export function noticeMayNameTask(metadata: unknown, link: string | null | undefined): boolean {
   if (typeof link === 'string' && link.startsWith('/tasks?')) return true;
   if (!metadata || typeof metadata !== 'object' || Array.isArray(metadata)) return false;
-  return Object.keys(metadata).some((key) => key.endsWith('task_id') || key === 'taskId' || key === 'task_ids' || key === 'blocking_deps');
+  return Object.keys(metadata).some((key) => key.endsWith('task_id') || key === 'taskId' || key === 'task_ids' || key === 'blocking_deps'
+    || key.endsWith('project_id') || key === 'projectId');
 }
 
 /**

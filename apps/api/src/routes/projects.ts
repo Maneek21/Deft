@@ -9,6 +9,7 @@ import { emitToUser, emitOrgTaskEvent } from '../socket.js';
 import { enqueue, QUEUE_NAMES } from '../lib/queues.js';
 import { taskAliasColumns, visibleTaskCondition, visibleTaskSql } from '../lib/task-visibility.js';
 import { peopleViewer } from '../lib/people-visibility.js';
+import { projectHiddenFromGuestSql, visibleProjectSql } from '../lib/project-visibility.js';
 import { leadChangeWriteCondition, projectLeadChangeRefusal } from '../lib/project-lead.js';
 import { withoutHiddenParent } from '../lib/task-parent-projection.js';
 import {
@@ -37,6 +38,8 @@ projectRoutes.get('/', async (c) => {
 
     const conditions = [
       eq(projects.org_id, user.org_id),
+      // A guest sees only the projects connected to what they can see (lib/project-visibility.ts).
+      visibleProjectSql(user.id),
       eq(projects.is_deleted, false),
     ];
     if (!includeArchived) {
@@ -96,6 +99,7 @@ projectRoutes.get('/recently-deleted', async (c) => {
       .where(
         and(
           eq(projects.org_id, user.org_id),
+          visibleProjectSql(user.id),
           eq(projects.is_deleted, true),
           // Postgres: deleted_at > NOW() - interval '7 days'
           gt(projects.deleted_at, sql`NOW() - INTERVAL '7 days'`),
@@ -131,11 +135,13 @@ projectRoutes.post('/', async (c) => {
 
     const { name, prefix, description, icon, color, lead_id } = parsed.data;
 
-    // A guest cannot set who leads a project, at creation as on an edit
-    // (PATCH /:id): a project's lead reads all of its tasks. The role is read
-    // from org_members, not the session.
-    if (lead_id && (await peopleViewer(user.org_id, user.id)).guest) {
-      return c.json({ error: 'A guest cannot change a project lead', code: 'FORBIDDEN' }, 403);
+    // A guest cannot create a project, with or without a lead: they see only
+    // the projects connected to what they can see (lib/project-visibility.ts),
+    // which a new project with no room, task or lead is not, and the prefix
+    // check below would tell them which prefixes other projects use. The
+    // role is read from org_members, not the session.
+    if ((await peopleViewer(user.org_id, user.id)).guest) {
+      return c.json({ error: "Guests can't create projects; ask a member", code: 'FORBIDDEN' }, 403);
     }
 
     // Ensure prefix is uppercase
@@ -183,6 +189,7 @@ projectRoutes.get('/:id', async (c) => {
         and(
           eq(projects.id, projectId),
           eq(projects.org_id, user.org_id),
+          visibleProjectSql(user.id),
         )
       )
       .limit(1);
@@ -248,6 +255,8 @@ projectRoutes.get('/:id/velocity', async (c) => {
         AND ta.new_value = 'done'
         AND ta.created_at > NOW() - make_interval(weeks => ${weeks})
         AND ${visibleTaskSql(user.id, taskAliasColumns('t'))}
+        -- A project a guest may not see counts nothing, like a missing one (lib/project-visibility.ts).
+        AND NOT ${projectHiddenFromGuestSql(user.id, sql`t.project_id`, sql`t.org_id`)}
       GROUP BY date_trunc('week', ta.created_at)
       ORDER BY week_start
     `);
@@ -305,6 +314,7 @@ projectRoutes.patch('/:id', async (c) => {
         and(
           eq(projects.id, projectId),
           eq(projects.org_id, user.org_id),
+          visibleProjectSql(user.id),
           eq(projects.is_deleted, false),
         )
       )
@@ -376,6 +386,7 @@ projectRoutes.delete('/:id', async (c) => {
         and(
           eq(projects.id, projectId),
           eq(projects.org_id, user.org_id),
+          visibleProjectSql(user.id),
           eq(projects.is_deleted, false),
         )
       )
@@ -410,6 +421,7 @@ projectRoutes.post('/:id/restore', async (c) => {
         and(
           eq(projects.id, projectId),
           eq(projects.org_id, user.org_id),
+          visibleProjectSql(user.id),
         )
       )
       .limit(1);
@@ -508,6 +520,7 @@ async function listProjectTasks(c: any) {
         and(
           eq(projects.id, projectId),
           eq(projects.org_id, user.org_id),
+          visibleProjectSql(user.id),
         )
       )
       .limit(1);
@@ -624,6 +637,7 @@ projectRoutes.post('/:id/tasks', async (c) => {
         and(
           eq(projects.id, projectId),
           eq(projects.org_id, user.org_id),
+          visibleProjectSql(user.id),
         )
       )
       .limit(1);
@@ -755,10 +769,10 @@ projectRoutes.post('/:id/tasks', async (c) => {
 
 // Helper: verify a project belongs to the caller's org. Returns project row
 // or null. Keeps each handler short.
-async function verifyProjectForOrg(projectId: string, orgId: string) {
+async function verifyProjectForOrg(projectId: string, orgId: string, userId: string) {
   const [row] = await db.select({ id: projects.id })
     .from(projects)
-    .where(and(eq(projects.id, projectId), eq(projects.org_id, orgId)))
+    .where(and(eq(projects.id, projectId), eq(projects.org_id, orgId), visibleProjectSql(userId)))
     .limit(1);
   return row ?? null;
 }
@@ -768,7 +782,7 @@ projectRoutes.get('/:id/resolved-config', async (c) => {
   try {
     const user = c.get('user');
     const projectId = c.req.param('id');
-    const project = await verifyProjectForOrg(projectId, user.org_id);
+    const project = await verifyProjectForOrg(projectId, user.org_id, user.id);
     if (!project) {
       return c.json({ error: 'Project not found', code: 'NOT_FOUND' }, 404);
     }

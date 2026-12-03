@@ -620,7 +620,7 @@ test('an approval item is shown exactly when the rule it replaced showed it, pen
     const former = await db.select({ id: attentionItems.id, source_id: attentionItems.source_id }).from(attentionItems).where(and(
       eq(attentionItems.org_id, orgId), eq(attentionItems.user_id, person), eq(attentionItems.source_type, 'agent_action'),
       sql`(${attentionItems.metadata}->>'legacy_notification_id' IS NULL OR
-        ${nativeNotificationAccessSql(person, sql`${attentionItems.metadata}`, sql`${attentionItems.org_id}`, sql`${attentionItems.link}`)})`,
+        ${nativeNotificationAccessSql(person, sql`${attentionItems.metadata}`, sql`${attentionItems.org_id}`, sql`${attentionItems.link}`, sql`${attentionItems.kind}`)})`,
       sql`EXISTS (SELECT 1 FROM ${agentActions} WHERE ${agentActions.id} = ${attentionItems.source_id}
         AND ${agentActions.org_id} = ${attentionItems.org_id} AND ${formerCurrentRoleReviewableActionSql(person)})`,
     ));

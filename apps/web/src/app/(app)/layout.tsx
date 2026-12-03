@@ -14,7 +14,20 @@ import { ExperienceNavigationProvider } from '@/components/apps/experience-navig
 import { api } from '@/lib/api';
 import { signedOutDestination } from '@/lib/two-step';
 import { getSocket } from '@/lib/socket';
-import { onMemberJoined } from '@/lib/public-spaces';
+import { canBrowsePublicSpaces, onMemberJoined } from '@/lib/public-spaces';
+import {
+  dropActiveSpace,
+  dropSpaceCount,
+  dropSpaceFromList,
+  dropSpaceThread,
+  isSpaceCacheKey,
+  LostSpaceLedger,
+  isSpaceOpen,
+  readdReopen,
+  mustLeaveLostSpace,
+  onSpaceAccessLost,
+} from '@/lib/space-access';
+import { mutate as swrMutate } from 'swr';
 import { applyPresenceSnapshot, applyPresenceUpdate } from '@/lib/presence-state';
 import { openDirectMessage } from '@/lib/quick-actions';
 import { useHuddle } from '@/hooks/use-huddle';
@@ -47,10 +60,13 @@ export default function AppLayout({ children }: { children: React.ReactNode }) {
   const pathname = usePathname();
   const [spaces, setSpaces] = useState<Space[]>([]);
   const [activeSpaceId, setActiveSpaceId] = useState<string | null>(null);
+  // A space this person lost while it was open; the chat page says so (W2-LIFE-003).
+  const [accessLostSpaceId, setAccessLostSpaceId] = useState<string | null>(null);
   const [presence, setPresence] = useState<Map<string, 'online' | 'idle' | 'offline'>>(new Map());
   const [threadMessage, setThreadMessage] = useState<{
     id: string;
     content: string;
+    space_id?: string;
     user_id: string;
     user_name: string;
     user_avatar: string | null;
@@ -70,6 +86,17 @@ export default function AppLayout({ children }: { children: React.ReactNode }) {
   const unreadMutationVersions = useRef<Map<string, number>>(new Map());
   const pendingReadRequests = useRef<Map<string, number>>(new Map());
   const spacesLoadGeneration = useRef(0);
+  // Read by the realtime handlers below without re-subscribing on every change.
+  const spacesRef = useRef<Space[]>([]);
+  spacesRef.current = spaces;
+  const activeSpaceIdRef = useRef<string | null>(null);
+  activeSpaceIdRef.current = activeSpaceId;
+  const accessLostSpaceIdRef = useRef<string | null>(null);
+  accessLostSpaceIdRef.current = accessLostSpaceId;
+  // Spaces this screen lost, so an older list read cannot bring one back (W2-LIFE-003).
+  const lostSpaces = useRef(new LostSpaceLedger());
+  // The room this screen left, re-added since: reopened once any list read shows it.
+  const reopenAfterReadd = useRef<string | null>(null);
   // Preserve hook ordering while keeping disabled builds free of huddle socket work.
   const huddleState = useHuddle(HUDDLES_ENABLED);
   const huddleStreams = huddleState.getStreams();
@@ -121,11 +148,12 @@ export default function AppLayout({ children }: { children: React.ReactNode }) {
   const loadSpaces = useCallback(async (): Promise<Space[] | null> => {
     if (!user) return null;
     const loadGeneration = ++spacesLoadGeneration.current;
+    const lossMark = lostSpaces.current.mark();
     const unreadVersionsAtStart = new Map(unreadMutationVersions.current);
     const pendingReadsAtStart = new Map(pendingReadRequests.current);
     const res = await api.get('/api/spaces');
     if (!res.ok || loadGeneration !== spacesLoadGeneration.current) return null;
-    const loadedSpaces: Space[] = await res.json();
+    const loadedSpaces = lostSpaces.current.filterRead<Space>(await res.json(), lossMark);
     if (loadGeneration !== spacesLoadGeneration.current) return null;
 
     const loadedSpaceIds = new Set(loadedSpaces.map((space) => space.id));
@@ -308,12 +336,72 @@ export default function AppLayout({ children }: { children: React.ReactNode }) {
     };
   }, [user?.id, pathname]);
 
-  // Another tab or device of this user joined a public space: show it here too.
+  // This person joined a space, or was added (back) to one, from another tab,
+  // device or person: show it here too. A room this screen just left because
+  // access was lost opens again (W2-LIFE-003).
   useEffect(() => {
     const token = localStorage.getItem('deft-access-token');
     if (!token || !user?.id) return;
-    return onMemberJoined(getSocket(token), (event) => event.user_id === user.id, () => { void loadSpaces(); });
+    return onMemberJoined(getSocket(token), (event) => event.user_id === user.id, (event) => {
+      lostSpaces.current.regain(event.space_id);
+      if (accessLostSpaceIdRef.current === event.space_id) reopenAfterReadd.current = event.space_id;
+      // Whichever list read brings the room back (this one, or a later one
+      // that supersedes it) triggers the reopen in the effect below.
+      void loadSpaces().catch(() => undefined);
+    });
   }, [user?.id, loadSpaces]);
+
+  useEffect(() => {
+    const decision = readdReopen(reopenAfterReadd.current, spaces.map((space) => space.id), accessLostSpaceIdRef.current);
+    if (decision === 'none' || decision === 'wait') return;
+    const spaceId = reopenAfterReadd.current!;
+    reopenAfterReadd.current = null;
+    if (decision !== 'reopen') return;
+    setAccessLostSpaceId(null);
+    const { pathname: path, search } = window.location;
+    if (path.startsWith('/chat') && !new URLSearchParams(search).get('space')) {
+      router.replace(`/chat?space=${encodeURIComponent(spaceId)}`);
+    }
+  }, [spaces, router]);
+
+  // W2-LIFE-003: this person lost a space (removed, left it elsewhere, or it
+  // was archived). Drop it from every list and cache at once; when it is open,
+  // leave it with a plain notice instead of its old messages and composer.
+  const userRole = (user as { role?: string } | null)?.role;
+  useEffect(() => {
+    const token = localStorage.getItem('deft-access-token');
+    if (!token || !user?.id) return;
+    return onSpaceAccessLost(getSocket(token), (spaceId, reason) => {
+      const lost = spacesRef.current.find((space) => space.id === spaceId);
+      const open = isSpaceOpen(window.location.pathname, window.location.search, activeSpaceIdRef.current, spaceId);
+      const wasActive = open || activeSpaceIdRef.current === spaceId;
+      // Recorded first, so no list read already in flight can bring it back.
+      lostSpaces.current.lose(spaceId);
+      if (reopenAfterReadd.current === spaceId) reopenAfterReadd.current = null;
+      // An archive is announced to the whole workspace; most people never had
+      // the room, and the record above is all they need. An access-lost event
+      // is always this person's own and is handled in full.
+      if (reason === 'archived' && !lost && !open) return;
+      setSpaces((previous) => dropSpaceFromList(previous, spaceId));
+      setActiveSpaceId((previous) => dropActiveSpace(previous, spaceId));
+      setUnreadCounts((previous) => dropSpaceCount(previous, spaceId));
+      setMentionCounts((previous) => dropSpaceCount(previous, spaceId));
+      setThreadMessage((previous) => dropSpaceThread(previous, spaceId, wasActive));
+      void swrMutate((key) => isSpaceCacheKey(key, spaceId), undefined, { revalidate: false }).catch(() => undefined);
+      if (open && mustLeaveLostSpace(reason, lost, canBrowsePublicSpaces(userRole))) {
+        setAccessLostSpaceId(spaceId);
+        router.replace('/chat');
+      }
+      // Also supersedes a list read that started before the loss.
+      void loadSpaces();
+    });
+  }, [user?.id, userRole, loadSpaces, router]);
+
+  const clearAccessLost = useCallback(() => setAccessLostSpaceId(null), []);
+  // The notice belongs to the chat screen it replaced; elsewhere it is forgotten.
+  useEffect(() => {
+    if (!pathname.startsWith('/chat')) setAccessLostSpaceId(null);
+  }, [pathname]);
 
   // Global keyboard shortcuts: ? for help, G then X for navigation, Shift+Esc mark all read
   useEffect(() => {
@@ -400,6 +488,7 @@ export default function AppLayout({ children }: { children: React.ReactNode }) {
     (id: string, options?: { navigate?: boolean }) => {
       pendingSpaceIdRef.current = id;
       setActiveSpaceId(id);
+      setAccessLostSpaceId(null);
       setThreadMessage(null);
       if (options?.navigate === false) return;
       if (pathname.startsWith('/chat')) {
@@ -494,6 +583,8 @@ export default function AppLayout({ children }: { children: React.ReactNode }) {
         huddleError: huddleState.error,
         clearHuddleError: huddleState.clearError,
         activeHuddles: huddleState.activeHuddles,
+        accessLostSpaceId,
+        clearAccessLost,
       }}
     >
       <AppHeaderProvider>
