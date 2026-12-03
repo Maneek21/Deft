@@ -36,7 +36,11 @@ const AI_ALERT = 'AI-ALERT-TEXT';
 const HIDDEN = 'HIDDEN-CONTENT';
 
 const deliveries: Array<{ orgId: string; userId: string; event: string; payload: unknown }> = [];
+// Keep the real socket exports (other services import getIO and more); only
+// capture emitToUser.
+const actualSocket = await import('../src/socket.js');
 mock.module(new URL('../src/socket.ts', import.meta.url).href, { namedExports: {
+  ...actualSocket,
   emitToUser: (orgId: string, userId: string, event: string, payload: unknown) => {
     deliveries.push({ orgId, userId, event, payload });
   },
