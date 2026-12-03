@@ -13,7 +13,7 @@ import {
   agentActions,
   agentEmployees,
 } from '@deft/db/schema';
-import { visibleModuleActionSql } from '../lib/module-action-visibility.js';
+import { actionContentVisibleSql, redactActionContent, visibleModuleActionSql } from '../lib/module-action-visibility.js';
 import { viewerReviewAuthority } from '../lib/agent-approval-resolver.js';
 import { actionRequesterIdSql } from '../lib/agent-action-requester.js';
 import { visibleCaptureActionSql } from '../lib/agent-action-visibility.js';
@@ -53,6 +53,8 @@ export type InboxItem = {
     employee_slug: string | null;
     employee_avatar: string | null;
     proposer: 'employee' | 'defty';
+    /** D-003: params replaced by a placeholder (lib/module-action-visibility.ts). */
+    content_redacted?: true;
     /**
      * Whether this viewer may approve or reject it, as the approve and reject
      * routes answer. Absent when only the action's own path can tell.
@@ -273,6 +275,7 @@ inboxRoutes.get('/', async (c) => {
       employee_name: agentEmployees.name,
       employee_slug: agentEmployees.slug,
       employee_avatar: agentEmployees.avatar_url,
+      content_visible: actionContentVisibleSql(user.role, { userId: user.id, orgId: user.org_id }),
     })
       .from(agentActions)
       .leftJoin(agentEmployees, and(
@@ -280,7 +283,8 @@ inboxRoutes.get('/', async (c) => {
         eq(agentEmployees.org_id, user.org_id),
       ))
       .where(approvalWhere)
-      .orderBy(desc(agentActions.created_at));
+      .orderBy(desc(agentActions.created_at))
+      .then((rows) => rows.map(redactActionContent));
 
     const approvalKind = (r: { action_source: string | null }): InboxItemKind =>
       r.action_source === 'defty_capture' ? 'work_capture' : 'pending_approval';
@@ -312,6 +316,7 @@ inboxRoutes.get('/', async (c) => {
           employee_slug: r.employee_slug,
           employee_avatar: r.employee_avatar,
           proposer: isCapture || !r.agent_employee_id ? 'defty' : 'employee',
+          ...(r.content_redacted ? { content_redacted: true as const } : {}),
         },
       };
     });

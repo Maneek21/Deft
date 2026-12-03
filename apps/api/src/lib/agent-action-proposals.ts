@@ -10,6 +10,7 @@ import { resolveProjectTarget } from './resolve-project-target.js';
 import { buildUntrustedWorkspaceContext } from './agent-untrusted-context.js';
 import { visibleTaskCondition } from './task-visibility.js';
 import { projectVisibleToAudienceSql, sharedAudience, taskVisibleToAudienceSql, type DeftyAudience } from './defty-audience.js';
+import { visibleProjectSql } from './project-visibility.js';
 import { llm } from './llm.js';
 import { truncatePlainText } from './plain-text.js';
 import { ACTION_TOOLS, AGENT_TOOLS } from './agent-tools.js';
@@ -781,7 +782,8 @@ export async function compileDeftyActionDraft(params: CompileDeftyActionDraftPar
     .from(projects)
     // In a shared conversation, only projects inside every agent reader's scope (defty-audience.ts).
     .where(and(eq(projects.org_id, params.orgId), eq(projects.is_archived, false), eq(projects.is_deleted, false),
-      projectVisibleToAudienceSql(params.audience)))
+      // A guest asker sees only connected projects (project-visibility.ts).
+      params.requesterId ? visibleProjectSql(params.requesterId) : undefined, projectVisibleToAudienceSql(params.audience)))
     .limit(50)
     .catch(() => []);
   // When an agent reader of a shared conversation is limited to some
@@ -791,7 +793,7 @@ export async function compileDeftyActionDraft(params: CompileDeftyActionDraftPar
   const scopedAudience = (sharedAudience(params.audience)?.agentProjectScopes.length ?? 0) > 0 ? params.audience : null;
   const projectInScope = async (target: SQL): Promise<boolean> => {
     const [row] = await db.select({ id: projects.id }).from(projects)
-      .where(and(eq(projects.org_id, params.orgId), eq(projects.is_deleted, false), target, projectVisibleToAudienceSql(scopedAudience)))
+      .where(and(eq(projects.org_id, params.orgId), eq(projects.is_deleted, false), target, params.requesterId ? visibleProjectSql(params.requesterId) : undefined, projectVisibleToAudienceSql(scopedAudience)))
       .limit(1)
       .catch(() => []);
     return Boolean(row);

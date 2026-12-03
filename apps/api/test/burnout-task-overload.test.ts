@@ -114,7 +114,7 @@ async function seedTaskWithAdditionalAssignee(
 
 // ─── Service import ───────────────────────────────────────────────────────────
 
-let detectTaskOverload: (userId: string, orgId: string) => Promise<{
+let detectTaskOverload: (userId: string, orgId: string, viewerId: string) => Promise<{
   name: string;
   weight: number;
   detected: boolean;
@@ -180,7 +180,7 @@ test('1. detectTaskOverload: detected:true when user has 16 active tasks due wit
   });
 
   try {
-    const signal = await detectTaskOverload(USER_A, ORG_ID);
+    const signal = await detectTaskOverload(USER_A, ORG_ID, USER_A);
 
     assert.equal(signal.name, 'task_overload', 'signal name should be task_overload');
     assert.equal(signal.weight, 0.10, 'signal weight should be 0.10');
@@ -211,7 +211,7 @@ test('2. detectTaskOverload: detected:false when user has 10 active-due-soon tas
   });
 
   try {
-    const signal = await detectTaskOverload(USER_B, ORG_ID);
+    const signal = await detectTaskOverload(USER_B, ORG_ID, USER_B);
 
     assert.equal(signal.name, 'task_overload');
     assert.equal(signal.weight, 0.10);
@@ -247,7 +247,7 @@ test('3. detectTaskOverload: counts tasks where user is an additional assignee (
   });
 
   try {
-    const signal = await detectTaskOverload(USER_C, ORG_ID);
+    const signal = await detectTaskOverload(USER_C, ORG_ID, USER_C);
 
     assert.equal(signal.name, 'task_overload');
     assert.equal(

@@ -15,13 +15,16 @@ import { buildKnowledgeAnswerContext } from '../lib/knowledge-answer-context.js'
 import { decorateEmailKnowledgeCitations } from '../lib/email-knowledge-citations.js';
 import {getAppIntegrationCaptureRuntime} from '../lib/app-integration-capture-service.js';
 import {resourceSyncWebAuthority} from '../lib/app-resource-sync-web-authority.js';
+import { GUEST_ORG_MEMORY_CODE, GUEST_ORG_MEMORY_ERROR, isGuestRole } from '../lib/guest-org-memory.js';
 
-/** Notify all org members about a wiki change (except the actor) */
-async function notifyWikiChange(orgId: string, actorId: string, title: string, body: string, slug: string) {
+/** Notify current wiki readers (except the actor), using the GET/list rule. */
+async function notifyWikiChange(orgId: string, actorId: string, title: string, body: string, slug: string, pageId: string) {
   try {
     const members = await db.select({ user_id: orgMembers.user_id })
       .from(orgMembers)
-      .where(and(eq(orgMembers.org_id, orgId), eq(orgMembers.is_active, true), ne(orgMembers.user_id, actorId)))
+      .innerJoin(wikiPages, and(eq(wikiPages.id, pageId), eq(wikiPages.org_id, orgId)))
+      .where(and(eq(orgMembers.org_id, orgId), eq(orgMembers.is_active, true), ne(orgMembers.user_id, actorId),
+        eq(wikiPages.is_deleted, false), visibleWikiPageCondition(orgMembers.user_id)))
       .limit(50);
 
     if (members.length > 0) {
@@ -33,6 +36,7 @@ async function notifyWikiChange(orgId: string, actorId: string, title: string, b
           title,
           body,
           link: `/knowledge?slug=${slug}`,
+          metadata: { wiki_page_id: pageId },
         }))
       );
     }
@@ -874,6 +878,11 @@ wikiRoutes.post('/', async (c) => {
 
     const { title, content, type, scope, space_id, summary, confidence, tags, metadata, related_slugs } = parsed.data;
 
+    // W2-AI-001: a guest never writes team-wide (org) memory.
+    if (scope === 'org' && isGuestRole(user.role)) {
+      return c.json({ error: GUEST_ORG_MEMORY_ERROR, code: GUEST_ORG_MEMORY_CODE }, 403);
+    }
+
     // Validate space_id belongs to org when scope is 'space'
     if (scope === 'space') {
       if (!space_id) {
@@ -950,7 +959,7 @@ wikiRoutes.post('/', async (c) => {
       performed_by: user.id,
     });
 
-    notifyWikiChange(user.org_id, user.id, `New wiki page: ${title}`, `A new ${type} page was created`, slug);
+    await notifyWikiChange(user.org_id, user.id, `New wiki page: ${title}`, `A new ${type} page was created`, slug, page!.id);
 
     return c.json(page, 201);
   } catch (err) {
@@ -988,6 +997,9 @@ wikiRoutes.patch('/:slug', async (c) => {
 
     if (!existing) {
       return c.json({ error: 'Page not found', code: 'NOT_FOUND' }, 404);
+    }
+    if (existing.scope === 'org' && isGuestRole(user.role)) {
+      return c.json({ error: GUEST_ORG_MEMORY_ERROR, code: GUEST_ORG_MEMORY_CODE }, 403);
     }
 
     // Snapshot current state before any update
@@ -1061,7 +1073,7 @@ wikiRoutes.patch('/:slug', async (c) => {
       performed_by: user.id,
     });
 
-    notifyWikiChange(user.org_id, user.id, `Wiki updated: ${existing.title}`, `Fields changed: ${Object.keys(updates).join(', ')}`, slug);
+    await notifyWikiChange(user.org_id, user.id, `Wiki updated: ${existing.title}`, `Fields changed: ${Object.keys(updates).join(', ')}`, slug, existing.id);
 
     return c.json({ success: true, slug });
   } catch (err) {
@@ -1076,13 +1088,16 @@ wikiRoutes.delete('/:slug', async (c) => {
     const user = c.get('user');
     const slug = c.req.param('slug');
 
-    const [page] = await db.select({ id: wikiPages.id })
+    const [page] = await db.select({ id: wikiPages.id, scope: wikiPages.scope })
       .from(wikiPages)
       .where(and(eq(wikiPages.org_id, user.org_id), eq(wikiPages.slug, slug), eq(wikiPages.is_deleted, false), visibleWikiPageCondition(user.id)))
       .limit(1);
 
     if (!page) {
       return c.json({ error: 'Page not found', code: 'NOT_FOUND' }, 404);
+    }
+    if (page.scope === 'org' && isGuestRole(user.role)) {
+      return c.json({ error: GUEST_ORG_MEMORY_ERROR, code: GUEST_ORG_MEMORY_CODE }, 403);
     }
 
     await db.update(wikiPages).set({ is_deleted: true }).where(eq(wikiPages.id, page.id));
