@@ -315,9 +315,12 @@ for (const path of ['ai', 'throw', 'unparseable'] as const) test(`people graph $
     await seedWorkspaceReadable(f);
     await rebuildGraph(f);
     const first = await graph(f);
+    // Both tools order by score only; sort ties so the comparison is stable.
+    const sorted = (result: Record<string, unknown>) => Object.fromEntries(Object.entries(result).map(([key, value]) =>
+      [key, Array.isArray(value) ? value.map((v) => JSON.stringify(v)).sort() : value]));
     const experts = async (topic: string, user: string) =>
-      (await executeToolCall('find_expert', { topic }, f.org, user)).result;
-    const dynamics = async (user: string) => (await executeToolCall('get_team_dynamics', {}, f.org, user)).result;
+      sorted((await executeToolCall('find_expert', { topic }, f.org, user)).result);
+    const dynamics = async (user: string) => sorted((await executeToolCall('get_team_dynamics', {}, f.org, user)).result);
     const firstTools = {
       visible: await experts('visible-topic', f.peer2), secret: await experts('secret-topic', f.peer2), dynamics: await dynamics(f.peer2),
     };
@@ -365,6 +368,18 @@ test('people graph: patterns stored before the fix are replaced at the next run'
     for (const row of rows.rows) {
       assert.ok(!JSON.stringify(row).includes(HIDDEN), `${row.pattern_type}: no stored data or baseline survives the rebuild`);
     }
+
+    // A removed member is not rebuilt, so their old rows are never served:
+    // Defty's 1:1 prep finds only active members, as the manager route does.
+    await f.c.query('UPDATE org_members SET is_active = false WHERE org_id = $1 AND user_id = $2', [f.org, f.peer2]);
+    await f.c.query('UPDATE people_patterns SET pattern_data = $3, baseline_data = $3 WHERE org_id = $1 AND user_id = $2',
+      [f.org, f.peer2, { stale: HIDDEN }]);
+    await runFullPeopleGraph(f.org);
+    const before = calls.length;
+    const prep = await executeToolCall('prep_oneone', { person: 'Signals Peer Two' }, f.org, f.owner);
+    assertNoHiddenInPrompts(before);
+    assert.ok(!JSON.stringify(prep.result).includes(HIDDEN), 'no prep of a removed member');
+    assert.match(String((prep.result as { error?: string }).error), /not found/);
   });
 });
 
