@@ -62,8 +62,8 @@ mock.module(new URL('../src/lib/llm.ts', import.meta.url).href, { namedExports: 
     assert.equal(params.orgConfig, config, 'the service uses the mocked org config');
     const content = params.messages[0]!.content;
     calls.push({ task: params.task, content });
-    if (params.task === 'extract') return { text: topicsFor(content) };
     if (mode === 'throw') throw new Error('deliberate offline model');
+    if (params.task === 'extract') return { text: mode === 'unparseable' ? 'not json' : topicsFor(content) };
     if (mode === 'unparseable') return { text: 'not json' };
     return { text: JSON.stringify(AI_PREP) };
   },
@@ -184,15 +184,15 @@ async function conversation(f: Fixture, room: string, text: string, startMinutes
   await message(f, room, f.subject, `${text} update two`, ago((startMinutesAgo - 30) * MINUTE));
 }
 
-async function task(f: Fixture, shape: { restricted?: boolean; status?: string; dueInDays?: number }) {
+async function task(f: Fixture, shape: { restricted?: boolean; deleted?: boolean; status?: string; dueInDays?: number }) {
   f.taskNumber += 1;
   const id = randomUUID();
   const due = shape.dueInDays === undefined ? null : new Date(Date.now() + shape.dueInDays * DAY).toISOString();
   await f.c.query(
-    `INSERT INTO tasks(id,org_id,project_id,number,title,status,assignee_id,created_by,due_date,metadata)
-     VALUES($1,$2,$3,$4,$5,$6,$7,$7,$8,$9)`,
-    [id, f.org, f.project, f.taskNumber, `${shape.restricted ? HIDDEN : 'VISIBLE'} task ${f.taskNumber}`,
-      shape.status ?? 'todo', f.subject, due, shape.restricted ? { visibility: 'restricted' } : {}],
+    `INSERT INTO tasks(id,org_id,project_id,number,title,status,assignee_id,created_by,due_date,metadata,is_deleted)
+     VALUES($1,$2,$3,$4,$5,$6,$7,$7,$8,$9,$10)`,
+    [id, f.org, f.project, f.taskNumber, `${shape.restricted || shape.deleted ? HIDDEN : 'VISIBLE'} task ${f.taskNumber}`,
+      shape.status ?? 'todo', f.subject, due, shape.restricted ? { visibility: 'restricted' } : {}, shape.deleted ?? false],
   );
   if (shape.status === 'done') {
     await f.c.query(
@@ -260,6 +260,8 @@ async function seedUnreadable(f: Fixture) {
     new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate() - 2, 23, 30)).toISOString());
   for (let i = 0; i < 3; i++) await task(f, { restricted: true, status: 'in_progress', dueInDays: -3 });
   await task(f, { restricted: true, status: 'done' });
+  // Completed, then deleted: no longer anyone's to read.
+  await task(f, { deleted: true, status: 'done' });
   await wiki(f, { scope: 'user', author: f.peer1, commitmentFor: f.subject });
   await wiki(f, { scope: 'user', author: f.subject, tags: ['secret-wiki'] });
   const cited = [await wiki(f, { scope: 'org', author: f.peer2 }), await wiki(f, { scope: 'org', author: f.peer2 })];
@@ -307,8 +309,8 @@ function pattern(g: Graph, type: string) {
 
 // ─── The People Graph (shared with every member) ─────────────────────────────
 
-test('people graph: built only from content every member can read', { concurrency: false }, async () => {
-  mode = 'ai';
+for (const path of ['ai', 'throw', 'unparseable'] as const) test(`people graph ${path}: built only from content every member can read`, { concurrency: false }, async () => {
+  mode = path;
   await withFixture(async (f) => {
     await seedWorkspaceReadable(f);
     await rebuildGraph(f);
@@ -317,7 +319,7 @@ test('people graph: built only from content every member can read', { concurrenc
       (await executeToolCall('find_expert', { topic }, f.org, user)).result;
     const dynamics = async (user: string) => (await executeToolCall('get_team_dynamics', {}, f.org, user)).result;
     const firstTools = {
-      visible: await experts('visible', f.peer2), secret: await experts('secret', f.peer2), dynamics: await dynamics(f.peer2),
+      visible: await experts('visible-topic', f.peer2), secret: await experts('secret-topic', f.peer2), dynamics: await dynamics(f.peer2),
     };
 
     // Positive controls: public rooms, unrestricted tasks and org pages count.
@@ -325,12 +327,12 @@ test('people graph: built only from content every member can read', { concurrenc
     assert.equal(pattern(first, 'response_time').sample_count, 1, 'one public mention answered');
     assert.equal(pattern(first, 'collaboration_preference').channels_active, 1);
     assert.deepEqual(first.expertise.filter((e) => e.who === 'Signals Subject').map((e) => e.topic).sort(),
-      ['visible-topic', 'visible-wiki']);
+      path === 'ai' ? ['visible-topic', 'visible-wiki'] : ['visible-wiki'], 'extracted topics only when the model answers');
     assert.ok(first.interactions.some((i) => [i.a, i.b].includes('Signals Subject') && [i.a, i.b].includes('Signals Peer One')
       && i.thread_co_participation === 1 && i.mention_count === 1), 'the public thread and mention count');
     assert.ok(first.relationships.some((r) => r.relationship_type === 'knowledge_dependency'
       && r.a === 'Signals Subject' && r.b === 'Signals Peer One'), 'org-page citations count');
-    assert.ok(JSON.stringify(firstTools.visible).includes('Signals Subject'), 'find_expert finds the public topic');
+    assert.equal(JSON.stringify(firstTools.visible).includes('Signals Subject'), path === 'ai', 'find_expert finds the public topic');
     assert.ok(calls.some((c) => c.task === 'extract' && c.content.includes('VISIBLE public')), 'public messages reach extraction');
 
     await seedUnreadable(f);
@@ -341,8 +343,28 @@ test('people graph: built only from content every member can read', { concurrenc
     assert.deepEqual(second.patterns, first.patterns, 'unreadable messages change no stored pattern');
     assert.deepEqual(second.relationships, first.relationships, 'unreadable rooms and private pages add no relationship');
     assert.deepEqual({
-      visible: await experts('visible', f.peer2), secret: await experts('secret', f.peer2), dynamics: await dynamics(f.peer2),
+      visible: await experts('visible-topic', f.peer2), secret: await experts('secret-topic', f.peer2), dynamics: await dynamics(f.peer2),
     }, firstTools, 'find_expert and get_team_dynamics are unchanged');
+  });
+});
+
+test('people graph: patterns stored before the fix are replaced at the next run', { concurrency: false }, async () => {
+  mode = 'ai';
+  await withFixture(async (f) => {
+    await seedWorkspaceReadable(f);
+    // Rows as an earlier graph run wrote them from private rooms and DMs.
+    for (const type of ['active_hours', 'response_time', 'activity_trend', 'collaboration_preference']) {
+      await f.c.query(
+        'INSERT INTO people_patterns(id,org_id,user_id,pattern_type,pattern_data,baseline_data) VALUES($1,$2,$3,$4,$5,$6)',
+        [randomUUID(), f.org, f.subject, type, { stale: HIDDEN }, { stale: HIDDEN }]);
+    }
+    await runFullPeopleGraph(f.org);
+    const rows = await f.c.query('SELECT pattern_type, pattern_data, baseline_data FROM people_patterns WHERE org_id = $1 AND user_id = $2',
+      [f.org, f.subject]);
+    assert.equal(rows.rowCount, 4);
+    for (const row of rows.rows) {
+      assert.ok(!JSON.stringify(row).includes(HIDDEN), `${row.pattern_type}: no stored data or baseline survives the rebuild`);
+    }
   });
 });
 
