@@ -364,8 +364,11 @@ export default function AppLayout({ children }: { children: React.ReactNode }) {
       const lost = spacesRef.current.find((space) => space.id === spaceId);
       const open = isSpaceOpen(window.location.pathname, window.location.search, activeSpaceIdRef.current, spaceId);
       const wasActive = open || activeSpaceIdRef.current === spaceId;
-      // An archive is announced to the whole workspace; most people never had the room.
-      if (!lost && !open) return;
+      // An archive is announced to the whole workspace; most people never had
+      // the room. An access-lost event is always this person's own, and is
+      // handled even when the room is not listed: a re-add whose list read is
+      // still in flight must not bring it back.
+      if (reason === 'archived' && !lost && !open) return;
       membershipEventSeq.current += 1;
       setSpaces((previous) => dropSpaceFromList(previous, spaceId));
       setActiveSpaceId((previous) => dropActiveSpace(previous, spaceId));
