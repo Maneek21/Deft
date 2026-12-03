@@ -1084,8 +1084,16 @@ async function executePlanUnlocked(
       return;
     }
 
+    // CONN-A1 (fix round 1): a plan stored before write_canvas was retired
+    // stops at that step whatever gates it. Its dependencies and condition
+    // are not looked at: a condition would read again the documents it names,
+    // and a false one (or an unmet dependency) would let the plan go on past
+    // the step. It goes straight to the step's refusal in the try block below,
+    // which pauses the plan as any approval boundary does.
+    const retiredStep = step.tool === 'write_canvas';
+
     // Check dependencies
-    if (step.depends_on?.length) {
+    if (!retiredStep && step.depends_on?.length) {
       const allDepsCompleted = step.depends_on.every((depId) => {
         const depStep = steps.find((s) => s.id === depId);
         return depStep?.status === 'completed' || depStep?.status === 'skipped';
@@ -1100,7 +1108,7 @@ async function executePlanUnlocked(
     }
 
     // Evaluate condition
-    if (step.condition) {
+    if (!retiredStep && step.condition) {
       await readAgainFor(step.condition.field);
       const shouldRun = evaluateCondition(step.condition, readableContext());
       if (!shouldRun) {
@@ -1117,8 +1125,8 @@ async function executePlanUnlocked(
 
     try {
       // CONN-A1: a plan stored before write_canvas was retired stops at that
-      // step, before anything it names is read again or written.
-      if (step.tool === 'write_canvas') throw new PlanApprovalBoundaryError(WRITE_CANVAS_RETIRED_ERROR);
+      // step (`retiredStep` above), before anything it names is read again or written.
+      if (retiredStep) throw new PlanApprovalBoundaryError(WRITE_CANVAS_RETIRED_ERROR);
       if (draftStepsRefused && isDraftTextAction(step.tool)) throw new PlanApprovalBoundaryError(PLAN_DRAFT_STEP_EMPLOYEE_ERROR);
       await readAgainFor(step.params);
       const resolvedParams = resolveStepReferences(step.params, readableContext());

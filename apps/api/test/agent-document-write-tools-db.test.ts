@@ -2374,6 +2374,78 @@ test('A1: a plan with a write_canvas step is refused when created; a stored one 
   assert.deepEqual(await canvasWrites(canvas.id), before, 'no write, no version');
 });
 
+/** A plan stored before A1, approved, whose run starts at `currentStep` (the steps before it ran in an earlier run). */
+async function storedPlan(steps: Array<Record<string, unknown>>, currentStep: number): Promise<string> {
+  const planId = randomUUID();
+  await fx.client.query(`INSERT INTO agent_plans (id, org_id, user_id, title, steps, status, current_step, context)
+    VALUES ($1, $2, $3, 'Stored before', $4::jsonb, 'approved', $5, '{"created_via":"api"}'::jsonb)`,
+  [planId, fx.orgId, fx.people.member, JSON.stringify(steps), currentStep]);
+  return planId;
+}
+
+/** Where a stored plan stopped, and whether anything of it was queued. */
+async function storedPlanOutcome(planId: string) {
+  const { rows: [plan] } = await fx.client.query('SELECT status, error, current_step, steps FROM agent_plans WHERE id = $1', [planId]);
+  const { rows: handed } = await fx.client.query('SELECT id FROM agent_actions WHERE org_id = $1 AND plan_id = $2', [fx.orgId, planId]);
+  return { status: plan.status, error: plan.error, current_step: plan.current_step, steps: plan.steps.map((s: { status: string }) => s.status), queued: handed.length };
+}
+
+/** A read_canvas step that completed in an earlier run: the plan kept its ids only, so a reference to it reads the canvas again. */
+const completedCanvasRead = (spaceName: string, documentId: string) => ({
+  id: 'look', description: 'Read the canvas', tool: 'read_canvas', params: { space_name: spaceName }, status: 'completed', result: { exists: true, document_id: documentId },
+});
+
+test('A1 r1: a stored plan stops at its write_canvas step before the step\'s condition reads again the document an earlier step read', { skip }, async (t) => {
+  const { member, member2 } = fx.people;
+  const room = await insertChat([member, member2]);
+  const canvas = await chatCanvas(room, token('a1cond'));
+  const name = await spaceName(room);
+  const before = await canvasWrites(canvas.id);
+  const planId = await storedPlan([
+    completedCanvasRead(name, canvas.id),
+    { id: 'canvas', description: 'Rewrite the canvas', tool: 'write_canvas', params: { space_name: name, content: `Plan ${token('a1condbody')}` },
+      condition: { field: '$step.look.result.exists', operator: 'eq', value: true }, status: 'pending' },
+  ], 1);
+
+  // read_canvas logs its deprecation each time it runs: a read again would say so.
+  const warn = t.mock.method(console, 'warn', () => undefined);
+  await executePlan(planId, fx.orgId, member);
+  const readsAgain = warn.mock.calls.filter((call) => call.arguments[0] === '[deprecated] read_canvas: use read_document').length;
+  warn.mock.restore();
+
+  assert.equal(readsAgain, 0, 'the condition\'s document is not read again');
+  assert.deepEqual(await storedPlanOutcome(planId),
+    { status: 'paused', error: WRITE_CANVAS_RETIRED_ERROR, current_step: 1, steps: ['completed', 'failed'], queued: 0 });
+  assert.deepEqual(await canvasWrites(canvas.id), before, 'no write, no version');
+});
+
+test('A1 r1: a false condition or unmet dependencies don\'t turn a stored write_canvas step\'s refusal into a skip; the next step never runs', { skip }, async () => {
+  const { member, member2 } = fx.people;
+  const room = await insertChat([member, member2]);
+  const canvas = await chatCanvas(room, token('a1skip'));
+  const name = await spaceName(room);
+  const gates: Array<Record<string, unknown>> = [
+    { condition: { field: '$step.look.result.exists', operator: 'eq', value: false } },
+    { depends_on: ['missing'] },
+  ];
+  for (const gate of gates) {
+    const before = await canvasWrites(canvas.id);
+    const later = token('a1later');
+    const planId = await storedPlan([
+      completedCanvasRead(name, canvas.id),
+      { id: 'canvas', description: 'Rewrite the canvas', tool: 'write_canvas', params: { space_name: name, content: `Plan ${token('a1skipbody')}` }, ...gate, status: 'pending' },
+      { id: 'later', description: 'Track the rewrite', tool: 'create_task', params: { title: `Task ${later}` }, status: 'pending' },
+    ], 1);
+    await executePlan(planId, fx.orgId, member);
+
+    assert.deepEqual(await storedPlanOutcome(planId),
+      { status: 'paused', error: WRITE_CANVAS_RETIRED_ERROR, current_step: 1, steps: ['completed', 'failed', 'pending'], queued: 0 }, text(gate));
+    const { rows: [made] } = await fx.client.query('SELECT count(*)::int AS n FROM tasks WHERE org_id = $1 AND title = $2', [fx.orgId, `Task ${later}`]);
+    assert.equal(made.n, 0, `the later step never ran (${text(gate)})`);
+    assert.deepEqual(await canvasWrites(canvas.id), before, `no write, no version (${text(gate)})`);
+  }
+});
+
 test('A1: edit_document on the canvas document follows the asker\'s setting: with "Always suggest first" it lands as a suggestion', { skip }, async () => {
   const { member, member2 } = fx.people;
   await setTrust('standard');
