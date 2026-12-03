@@ -27,7 +27,7 @@ export type TaskReferenceRow =
 
 /** How the task page shows a reference, and where it opens (null: nowhere). */
 export function taskReferenceRow(ref: TaskReference): TaskReferenceRow {
-  if (ref.url?.startsWith('/d/')) {
+  if (ref.source_type === 'document' && ref.url?.startsWith('/d/')) {
     return {
       kind: 'document',
       title: ref.document_title?.trim() || 'Untitled',

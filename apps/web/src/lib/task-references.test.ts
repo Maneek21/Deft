@@ -31,4 +31,5 @@ test("a document row with no url, or a row of another type, doesn't open", () =>
   assert.deepEqual(taskReferenceRow({ ...base, document_title: 'No link' }), { kind: 'other', href: null });
   assert.deepEqual(taskReferenceRow(base), { kind: 'other', href: null });
   assert.deepEqual(taskReferenceRow({ ...base, source_type: 'note' }), { kind: 'other', href: null });
+  assert.deepEqual(taskReferenceRow({ ...base, source_type: 'note', url: '/d/doc1', document_title: 'Sneaky' }), { kind: 'other', href: null });
 });

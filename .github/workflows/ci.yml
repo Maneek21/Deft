@@ -312,6 +312,7 @@ jobs:
           src/lib/two-step-recovery-mounted.test.ts
           src/lib/agent-management-mounted.test.ts
           src/lib/task-references.test.ts
+          src/components/task-reference-item.test.tsx
       - name: Test that signup and setup pages request nothing from a third party
         # Its own step: it starts next dev in apps/web, like
         # link-token-next-browser above, and two dev servers cannot share
