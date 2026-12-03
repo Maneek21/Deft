@@ -2,8 +2,8 @@
  * `/note` in a thread (CONN-A4), over HTTP: the web makes the document in the
  * poster's My drive (POST /api/drives/mine, POST /api/documents), then posts
  * its card as a reply in the thread (POST /api/messages/:spaceId with
- * `parent_id`, `document_ids` and the text "Started a document", under the
- * Idempotency-Key `note-card:<documentId>`).
+ * `parent_id`, `document_ids`, the text "Started a document" and the notice
+ * `note_card`, under the Idempotency-Key `note-card:<documentId>`).
  *
  * This pins what the API already does for that reply (F13, rule C4): the
  * reply keeps its card; it stores the document's id only, never its title; a
@@ -11,6 +11,11 @@
  * locked (null) card and never sees the title in any field of what they
  * read. A retry under the same key replays the reply rather than posting the
  * card twice.
+ *
+ * The card records what someone did; it asks no agent anything (CONN-A4 r1).
+ * A `note_card` post wakes no agent: not Defty in its DM, not Defty in a
+ * thread it follows, not a BYOA employee in its DM. The same post without the
+ * notice still wakes each of them, as before.
  *
  * Run:
  *   DATABASE_URL=... DEFT_TEST_DATABASE_URL=... pnpm --filter @deft/api test test/note-thread-card-http-db.test.ts
@@ -20,6 +25,8 @@ import { randomUUID } from 'node:crypto';
 import { after, before, test } from 'node:test';
 
 const { closeDb } = await import('../src/lib/db.js');
+const { ensureDeftyMembership } = await import('../src/lib/ensure-defty-membership.js');
+const { setOrgAPIKey } = await import('../src/lib/org-ai-config.js');
 const { documentRoutes } = await import('../src/routes/documents.js');
 const { driveRoutes } = await import('../src/routes/drives.js');
 const { messageRoutes } = await import('../src/routes/messages.js');
@@ -28,8 +35,9 @@ const { safeTestDatabaseUrl } = await import('./fixtures/safe-test-database.js')
 
 const url = safeTestDatabaseUrl();
 const SKIP = 'Set DEFT_TEST_DATABASE_URL to a disposable test database';
-/** The web's NOTE_CARD_TEXT (apps/web/src/lib/quick-actions.ts). */
+/** The web's NOTE_CARD_TEXT and NOTE_CARD_NOTICE (apps/web/src/lib/quick-actions.ts). */
 const NOTE_CARD_TEXT = 'Started a document';
+const NOTE_CARD_NOTICE = 'note_card';
 let fx: Awaited<ReturnType<typeof setupDrivesFixture>> | undefined;
 
 before(async () => {
@@ -48,7 +56,7 @@ after(async () => {
     if (fx) {
       // Posting writes messages, their jobs and their idempotency records, which the fixture doesn't know about.
       for (const org of [fx.orgId, fx.otherOrgId]) {
-        await fx.client.query('DELETE FROM job_queue WHERE org_id = $1', [org]);
+        await fx.client.query("DELETE FROM job_queue WHERE org_id = $1 OR data->>'orgId' = $1", [org]);
         await fx.client.query('DELETE FROM native_create_requests WHERE org_id = $1', [org]);
         await fx.client.query('DELETE FROM messages WHERE org_id = $1', [org]);
       }
@@ -92,7 +100,7 @@ async function noteInThread(poster: string, author: string, title: string) {
   const parent = await call(author, 'POST', `/api/messages/${team}`, { content: `Retro thread ${randomUUID()}` }, 201);
   const drive = (await call(poster, 'POST', '/api/drives/mine', undefined, 200)).drive.id as string;
   const document = (await call(poster, 'POST', '/api/documents', { drive_id: drive, title }, 201)).document.id as string;
-  const body = { content: NOTE_CARD_TEXT, document_ids: [document], parent_id: parent.id };
+  const body = { content: NOTE_CARD_TEXT, document_ids: [document], notice: NOTE_CARD_NOTICE, parent_id: parent.id };
   const key = { 'Idempotency-Key': `note-card:${document}` };
   const reply = await call(poster, 'POST', `/api/messages/${team}`, body, 201, key);
   return { parent: parent.id as string, document, reply, body, key };
@@ -114,10 +122,10 @@ test('a thread reply that /note posts keeps its card, and its metadata holds the
   assert.equal(reply.parent_id, parent);
   assert.equal(reply.space_id, fx.spaces.team);
   assert.equal(reply.content, NOTE_CARD_TEXT);
-  assert.deepEqual(reply.metadata, { documents: [{ id: document }] });
+  assert.deepEqual(reply.metadata, { documents: [{ id: document }], notice: NOTE_CARD_NOTICE });
   assert.doesNotMatch(JSON.stringify(reply), /A4-CANARY-TITLE/);
   // As stored.
-  assert.deepEqual(await repliesTo(parent), [{ id: reply.id, metadata: { documents: [{ id: document }] } }]);
+  assert.deepEqual(await repliesTo(parent), [{ id: reply.id, metadata: { documents: [{ id: document }], notice: NOTE_CARD_NOTICE } }]);
 
   // A retry under the same key replays the reply: one document, one card.
   const retried = await call(member2, 'POST', `/api/messages/${fx.spaces.team}`, body, 201, key);
@@ -128,7 +136,7 @@ test('a thread reply that /note posts keeps its card, and its metadata holds the
   const thread = await call(member2, 'GET', `/api/messages/${parent}/thread`, undefined, 200);
   const listed = thread.replies.find((row: any) => row.id === reply.id);
   assert.equal(listed.content, NOTE_CARD_TEXT);
-  assert.deepEqual(listed.metadata, { documents: [{ id: document }] });
+  assert.deepEqual(listed.metadata, { documents: [{ id: document }], notice: NOTE_CARD_NOTICE });
   const cards = await call(member2, 'POST', '/api/documents/cards', { ids: [document] }, 200);
   assert.equal(cards.cards[document]?.id, document);
   assert.equal(cards.cards[document]?.title, title);
@@ -147,7 +155,7 @@ test('a member who can open the document gets its card; a member who can\'t gets
 
   // The member who can open it reads the reply with its document id, and gets its card.
   const forMember = await call(member, 'GET', `/api/messages/${parent}/thread`, undefined, 200);
-  assert.deepEqual(forMember.replies.find((row: any) => row.id === reply.id).metadata, { documents: [{ id: document }] });
+  assert.deepEqual(forMember.replies.find((row: any) => row.id === reply.id).metadata, { documents: [{ id: document }], notice: NOTE_CARD_NOTICE });
   const memberCards = await call(member, 'POST', '/api/documents/cards', { ids: [document] }, 200);
   assert.equal(memberCards.cards[document]?.title, title);
   assert.equal(memberCards.cards[document]?.role, 'comment');
@@ -158,7 +166,7 @@ test('a member who can open the document gets its card; a member who can\'t gets
     const listed = thread.replies.find((row: any) => row.id === reply.id);
     assert.ok(listed, `${viewer} reads the reply`);
     assert.equal(listed.content, NOTE_CARD_TEXT);
-    assert.deepEqual(listed.metadata, { documents: [{ id: document }] });
+    assert.deepEqual(listed.metadata, { documents: [{ id: document }], notice: NOTE_CARD_NOTICE });
     assert.doesNotMatch(JSON.stringify(thread), /A4-CANARY-LOCKED|Pricing review/, 'no field of the thread carries the title');
     const history = await call(viewer, 'GET', `/api/messages/${fx.spaces.team}`, undefined, 200);
     assert.doesNotMatch(JSON.stringify(history), /A4-CANARY-LOCKED|Pricing review/, 'nor the chat');
@@ -172,4 +180,113 @@ test('a member who can open the document gets its card; a member who can\'t gets
   assert.equal(notices.length, 1, 'the author was notified of the reply');
   assert.equal(notices[0].body, NOTE_CARD_TEXT);
   assert.doesNotMatch(JSON.stringify(notices), /A4-CANARY-LOCKED|Pricing review/);
+});
+
+test('a note card names its document: the notice alone, or one the API does not know, is refused', async (t) => {
+  if (!fx) return t.skip(SKIP);
+  const { member2 } = fx.people;
+  const team = fx.spaces.team;
+  const postedBefore = (await fx.client.query('SELECT count(*)::int AS n FROM messages WHERE org_id = $1', [fx.orgId])).rows[0].n;
+  const bare = await call(member2, 'POST', `/api/messages/${team}`, { content: NOTE_CARD_TEXT, notice: NOTE_CARD_NOTICE }, 400);
+  assert.equal(bare.code, 'VALIDATION_ERROR');
+  const unknown = await call(member2, 'POST', `/api/messages/${team}`, { content: 'Hello', notice: 'something_else' }, 400);
+  assert.equal(unknown.code, 'VALIDATION_ERROR');
+  const postedAfter = (await fx.client.query('SELECT count(*)::int AS n FROM messages WHERE org_id = $1', [fx.orgId])).rows[0].n;
+  assert.equal(postedAfter, postedBefore, 'nothing was posted');
+});
+
+/** The jobs named `name` that the message `messageId` queued. */
+async function jobsFor(name: string, messageId: string): Promise<Array<{ data: Record<string, unknown> }>> {
+  const { rows } = await fx!.client.query("SELECT data FROM job_queue WHERE name = $1 AND data->>'messageId' = $2", [name, messageId]);
+  return rows;
+}
+
+/** A chat of `type` in the workspace whose members are `memberIds`. */
+async function chat(type: 'dm' | 'public', memberIds: string[]): Promise<string> {
+  const id = randomUUID();
+  await fx!.client.query('INSERT INTO spaces (id, org_id, name, type, created_by) VALUES ($1, $2, $3, $4, $5)',
+    [id, fx!.orgId, `${type}-${id.slice(0, 8)}`, type, memberIds[0]]);
+  for (const userId of memberIds) {
+    await fx!.client.query('INSERT INTO space_members (id, space_id, user_id) VALUES ($1, $2, $3)', [randomUUID(), id, userId]);
+  }
+  return id;
+}
+
+/**
+ * `poster`'s `/note` card in `spaceId` (in the thread `parentId` when given),
+ * as the web posts it, or (`withNotice: false`) the same post without the
+ * notice. Each call makes its own document. Returns the posted message's id.
+ */
+async function postCard(poster: string, spaceId: string, { parentId, withNotice }: { parentId?: string; withNotice: boolean }): Promise<string> {
+  const drive = (await call(poster, 'POST', '/api/drives/mine', undefined, 200)).drive.id as string;
+  const document = (await call(poster, 'POST', '/api/documents', { drive_id: drive, title: `Wake check ${randomUUID()}` }, 201)).document.id as string;
+  const body = {
+    content: NOTE_CARD_TEXT, document_ids: [document],
+    ...(withNotice ? { notice: NOTE_CARD_NOTICE } : {}), ...(parentId ? { parent_id: parentId } : {}),
+  };
+  const posted = await call(poster, 'POST', `/api/messages/${spaceId}`, body, 201, { 'Idempotency-Key': `note-card:${document}` });
+  assert.deepEqual(posted.metadata, { documents: [{ id: document }], ...(withNotice ? { notice: NOTE_CARD_NOTICE } : {}) });
+  return posted.id as string;
+}
+
+/** Defty in the workspace, with a (fake) Anthropic key, so a wake queues its reply. */
+async function deftyReady(): Promise<string> {
+  const deftyId = await ensureDeftyMembership(fx!.orgId);
+  await setOrgAPIKey(fx!.orgId, 'anthropic', 'sk-ant-note-card-wake-not-real');
+  return deftyId;
+}
+
+test("a note card in Defty's DM queues no reply from Defty; the same post without the notice does", async (t) => {
+  if (!fx) return t.skip(SKIP);
+  const { member2 } = fx.people;
+  const deftyId = await deftyReady();
+  const dm = await chat('dm', [member2, deftyId]);
+
+  const card = await postCard(member2, dm, { withNotice: true });
+  assert.deepEqual(await jobsFor('agent-reply', card), [], 'the note card woke Defty');
+
+  // Control: the same text and document, without the notice, wakes Defty as any post in its DM does.
+  const plain = await postCard(member2, dm, { withNotice: false });
+  assert.equal((await jobsFor('agent-reply', plain)).length, 1, 'a plain post in the DM wakes Defty');
+});
+
+test('a note card in a thread Defty follows queues no reply from Defty; the same post without the notice does', async (t) => {
+  if (!fx) return t.skip(SKIP);
+  const { member2 } = fx.people;
+  const deftyId = await deftyReady();
+  const author = await teamMember();
+  const team = fx.spaces.team;
+  /** A thread `author` started in the team chat that Defty answered a moment ago, so Defty follows its next reply. */
+  const followedThread = async () => {
+    const parent = randomUUID();
+    const insert = `INSERT INTO messages (id, org_id, space_id, user_id, parent_id, content, created_at) VALUES ($1, $2, $3, $4, $5, $6, $7)`;
+    // UTC ISO strings, as the API writes these (timestamp without time zone) columns; a Date would be sent in local time.
+    await fx!.client.query(insert, [parent, fx!.orgId, team, author, null, `Question ${parent}`, new Date(Date.now() - 60_000).toISOString()]);
+    await fx!.client.query(insert, [randomUUID(), fx!.orgId, team, deftyId, parent, 'Here is the answer.', new Date(Date.now() - 5000).toISOString()]);
+    return parent;
+  };
+
+  const card = await postCard(member2, team, { parentId: await followedThread(), withNotice: true });
+  assert.deepEqual(await jobsFor('agent-reply', card), [], 'the note card woke Defty');
+
+  // Control: in a fresh thread Defty just answered, the same reply without the notice is followed.
+  const plain = await postCard(member2, team, { parentId: await followedThread(), withNotice: false });
+  const jobs = await jobsFor('agent-reply', plain);
+  assert.equal(jobs.length, 1, 'a plain reply in the followed thread wakes Defty');
+  assert.equal(jobs[0]!.data.followed, true);
+});
+
+test("a note card in a BYOA employee's DM queues nothing for the employee; the same post without the notice does", async (t) => {
+  if (!fx) return t.skip(SKIP);
+  const { member2, agentUser } = fx.people;
+  const dm = await chat('dm', [member2, agentUser]);
+
+  const card = await postCard(member2, dm, { withNotice: true });
+  assert.deepEqual(await jobsFor('agent-employee-message', card), [], 'the note card woke the employee');
+
+  // Control: a plain post in the DM wakes the employee, as before.
+  const plain = await postCard(member2, dm, { withNotice: false });
+  const jobs = await jobsFor('agent-employee-message', plain);
+  assert.equal(jobs.length, 1, 'a plain post in the DM wakes the employee');
+  assert.equal(jobs[0]!.data.isDM, true);
 });

@@ -4,11 +4,13 @@ import { createRequire } from 'node:module';
 import { fileURLToPath } from 'node:url';
 import path from 'node:path';
 
-// A thread's composer (plan Task F16, fix round 3), the real ThreadPanel
-// mounted in Chromium with the API stubbed. In a thread only `/note` is a
-// command: it creates a document in My drive and sends no reply. Every other
-// slash command (`/task x`) is posted as the reply it always was, and no
-// document is created.
+// A thread's composer (plan Task F16, fix round 3; CONN-A4), the real
+// ThreadPanel mounted in Chromium with the API stubbed and no socket server.
+// In a thread only `/note` is a command: it creates a document in My drive and
+// posts its card back as a reply ("Started a document", marked as a note card
+// so no agent wakes), navigates nowhere, and shows the card and the posting
+// prompt from the post's answer alone. Every other slash command (`/task x`)
+// is posted as the reply it always was, and no document is created.
 const web = fileURLToPath(new URL('../..', import.meta.url));
 const require = createRequire(path.join(web, 'package.json'));
 const { chromium } = require('playwright');
@@ -29,7 +31,7 @@ import { AuthProvider } from ${src('lib/auth-context.tsx')};
 import { ThreadPanel } from ${src('components/thread-panel.tsx')};
 const parent = { id: 'parent-1', content: 'The parent message', space_id: 'space-1', user_id: 'user-a', user_name: 'Ana', user_avatar: null,
   is_deleted: false, edited_at: null, created_at: '2026-11-26T10:00:00.000Z', reactions: [], metadata: {} };
-createRoot(document.getElementById('root')).render(createElement(AuthProvider, null, createElement(ThreadPanel, { parentMessage: parent, spaceId: 'space-1', onClose: () => {} })));`;
+createRoot(document.getElementById('root')).render(createElement(AuthProvider, null, createElement(ThreadPanel, { parentMessage: parent, spaceId: 'space-1', spaceName: 'team', isDm: false, onClose: () => {} })));`;
 
 function token(claims: Record<string, string>): string {
   return `header.${Buffer.from(JSON.stringify(claims)).toString('base64url')}.signature`;
@@ -79,10 +81,14 @@ async function css(): Promise<string> {
 
 const PAGE = '<!doctype html><html><head></head><body style="margin:0"><div id="root"></div></body></html>';
 
-type Calls = { replies: Array<{ content?: string }>; mine: number; documents: unknown[]; pushed: string[] };
+type Calls = {
+  replies: Array<Record<string, unknown>>; mine: number; documents: unknown[]; pushed: string[]; audience: string[];
+  /** What the thread shows once it settles: the card's title, the posting prompt, the toast, and how often the card's text appears. */
+  seen: { cardTitle: number; prompt: string | null; toast: number; cardText: number };
+};
 
-/** Types `text` into the thread's composer, presses Send, and reports what the page asked the API for. */
-async function submit(text: string, expectation: 'reply' | 'document'): Promise<Calls> {
+/** Types `text` into the thread's composer, presses Send, and reports what the page asked the API for and shows. */
+async function submit(text: string, expectation: 'reply' | 'card'): Promise<Calls> {
   const browser = await chromium.launch({
     headless: true,
     ...(process.env.DEFT_TEST_BROWSER_EXECUTABLE ? { executablePath: process.env.DEFT_TEST_BROWSER_EXECUTABLE } : {}),
@@ -90,7 +96,7 @@ async function submit(text: string, expectation: 'reply' | 'document'): Promise<
   try {
     const tab = await browser.newPage({ viewport: { width: 1280, height: 800 } });
     tab.setDefaultTimeout(6000);
-    const calls: Calls = { replies: [], mine: 0, documents: [], pushed: [] };
+    const calls: Calls = { replies: [], mine: 0, documents: [], pushed: [], audience: [], seen: { cardTitle: 0, prompt: null, toast: 0, cardText: 0 } };
     await tab.route('**/*', (route: any) => {
       const request = route.request();
       const url = new URL(request.url());
@@ -108,10 +114,21 @@ async function submit(text: string, expectation: 'reply' | 'document'): Promise<
       if (url.pathname === '/api/messages/parent-1/thread-read') return json(200, { success: true });
       if (url.pathname === '/api/agent/actions/pending-by-space') return json(200, []);
       if (url.pathname === '/api/messages/space-1' && request.method() === 'POST') {
-        const body = JSON.parse(request.postData() ?? '{}') as { content?: string };
+        const body = JSON.parse(request.postData() ?? '{}') as { content?: string; document_ids?: string[]; notice?: string };
         calls.replies.push(body);
+        // As the API answers: the documents' ids (and a note card's notice) in the metadata, never a title.
+        const metadata = body.document_ids ? { documents: body.document_ids.map((id) => ({ id })), ...(body.notice ? { notice: body.notice } : {}) } : {};
         return json(201, { id: 'reply-1', content: body.content ?? '', space_id: 'space-1', parent_id: 'parent-1', user_id: 'user-a', user_name: 'Ana',
-          user_avatar: null, is_deleted: false, edited_at: null, created_at: '2026-11-26T10:02:00.000Z', reactions: [], metadata: {} });
+          user_avatar: null, is_deleted: false, edited_at: null, created_at: '2026-11-26T10:02:00.000Z', reactions: [], metadata });
+      }
+      if (url.pathname === '/api/documents/cards' && request.method() === 'POST') {
+        const ids = (JSON.parse(request.postData() ?? '{}').ids ?? []) as string[];
+        return json(200, { cards: Object.fromEntries(ids.map((id) => [id, id === 'doc-new'
+          ? { id, title: 'Title', icon: null, drive_name: 'My drive', role: 'edit' } : null])) });
+      }
+      if (url.pathname === '/api/documents/doc-new/audience') {
+        calls.audience.push(url.searchParams.get('space_id') ?? '');
+        return json(200, { cannot_open: 3, guests: 0, can_share: true });
       }
       if (url.pathname === '/api/drives/mine' && request.method() === 'POST') { calls.mine += 1; return json(200, { drive: { id: 'drive-1' } }); }
       if (url.pathname === '/api/documents' && request.method() === 'POST') {
@@ -131,10 +148,16 @@ async function submit(text: string, expectation: 'reply' | 'document'): Promise<
     await tab.keyboard.type(text);
     await tab.getByRole('button', { name: 'Send message from composer toolbar', exact: true }).dispatchEvent('click');
     if (expectation === 'reply') await tab.getByText(text).last().waitFor();
-    else await tab.waitForFunction('(window.__pushed || []).length > 0');
-    // Let any request that should not happen arrive before looking.
+    else await tab.getByTestId('posting-prompt').waitFor();
+    // Let any request or navigation that should not happen arrive before looking.
     await new Promise((resolve) => setTimeout(resolve, 300));
     calls.pushed = await tab.evaluate('window.__pushed || []') as string[];
+    calls.seen = {
+      cardTitle: await tab.getByTestId('document-card').filter({ hasText: 'Title' }).count(),
+      prompt: await tab.getByTestId('posting-prompt').count() > 0 ? await tab.getByTestId('posting-prompt').innerText() : null,
+      toast: await tab.getByText('Document "Title" posted').count(),
+      cardText: await tab.getByText('Started a document', { exact: true }).count(),
+    };
     return calls;
   } finally {
     await browser.close();
@@ -144,15 +167,22 @@ async function submit(text: string, expectation: 'reply' | 'document'): Promise<
 test('/task x in a thread is posted as the reply it always was and creates no document', async () => {
   const calls = await submit('/task x', 'reply');
   assert.equal(calls.replies.length, 1, 'onSend posted one reply');
-  assert.match(calls.replies[0]!.content ?? '', /\/task x/);
+  assert.match(String(calls.replies[0]!.content ?? ''), /\/task x/);
   assert.equal(calls.mine, 0);
   assert.deepEqual(calls.documents, []);
   assert.deepEqual(calls.pushed, []);
 });
 
-test('/note Title in a thread creates a document in My drive, opens it, and posts no reply', async () => {
-  const calls = await submit('/note Title', 'document');
+test('/note Title in a thread creates a document in My drive, posts its card as a reply, navigates nowhere, and shows the card and the posting prompt with no socket event', async () => {
+  const calls = await submit('/note Title', 'card');
   assert.deepEqual(calls.documents, [{ drive_id: 'drive-1', title: 'Title' }]);
-  assert.deepEqual(calls.pushed, ['/d/doc-new']);
-  assert.deepEqual(calls.replies, []);
+  // One reply: the card text, the document, the note-card notice and the thread's parent; never the title.
+  assert.deepEqual(calls.replies, [{ content: 'Started a document', document_ids: ['doc-new'], notice: 'note_card', parent_id: 'parent-1' }]);
+  assert.deepEqual(calls.pushed, [], 'nothing navigated');
+  // No socket server answers here: the reply, its card and the prompt come from the post's answer.
+  assert.equal(calls.seen.cardText, 1, 'the reply shows once');
+  assert.equal(calls.seen.cardTitle, 1, 'its card shows the document');
+  assert.match(calls.seen.prompt ?? '', /3 people in #team can't open this/);
+  assert.deepEqual([...new Set(calls.audience)], ['space-1'], 'the prompt asked about this chat');
+  assert.equal(calls.seen.toast, 1, 'the poster is told it was posted');
 });

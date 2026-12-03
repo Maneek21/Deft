@@ -147,6 +147,11 @@ type Message = {
   metadata?: Record<string, unknown> | null;
 };
 
+/** A new message as the live list holds it, whether it came from a socket `message:new` or a post's answer. */
+function normalizeLiveMessage(msg: Message): Message {
+  return { ...msg, reactions: msg.reactions ?? [], reply_count: msg.reply_count ?? 0, latest_reply_at: msg.latest_reply_at ?? null, file_ids: msg.file_ids ?? [] };
+}
+
 type WorkIntentReceipt = {
   id: string;
   kind: string;
@@ -1135,7 +1140,6 @@ export function SpaceChat({
     const unsubscribeFromSpace = subscribeToSpace(socket, spaceId);
 
     const visit = messageEventScopeRef.current.capture(spaceId, sessionCacheScope);
-    const normalizeLiveMessage = (msg: Message): Message => ({ ...msg, reactions: msg.reactions ?? [], reply_count: msg.reply_count ?? 0, latest_reply_at: msg.latest_reply_at ?? null, file_ids: msg.file_ids ?? [] });
     const onNew = createChatMessageNewHandler<Message>({
       visit,
       update: setMessages,
@@ -2498,13 +2502,19 @@ export function SpaceChat({
                 // the poster gets the posting prompt under it. A failed post leaves the document in My drive.
                 const requestSpaceId = spaceId;
                 const title = args.trim();
-                const outcome = await createNoteInChat({ api }, { spaceId: requestSpaceId }, title || undefined);
+                const outcome = await createNoteInChat<Message>({ api }, { spaceId: requestSpaceId }, title || undefined);
                 if (!outcome.ok) {
                   setCmdToast(outcome.message);
                   break;
                 }
                 if (activeSpaceIdRef.current === requestSpaceId) {
+                  // The card shows from the post's answer, added as a socket `message:new` adds it (once per id, and
+                  // kept by a history read in flight), so it appears even while the socket is down.
+                  const posted = normalizeLiveMessage(outcome.message);
+                  historyReadsRef.current.record({ type: 'new', message: posted });
+                  setMessages((prev) => (prev.some((message) => message.id === posted.id) ? prev : [...prev, posted]));
                   setPostingPrompts((current) => ({ ...current, [outcome.messageId]: [outcome.documentId] }));
+                  setTimeout(scrollToBottom, 50);
                 }
                 setCmdToast(`Document "${title || 'Untitled'}" posted`);
                 break;

@@ -122,10 +122,20 @@ export function createDocumentAndOpen(
  * 13 Nov audience rule), and each reader's card is read for them.
  */
 export const NOTE_CARD_TEXT = 'Started a document';
+/**
+ * The notice the card's post records (the API's lib/message-notice.ts): it says what someone did and asks no
+ * agent anything, so neither Defty nor a BYOA employee wakes for it.
+ */
+export const NOTE_CARD_NOTICE = 'note_card';
 /** What `/note` says when the document was made but its card couldn't be posted. */
 export const NOTE_NOT_POSTED = "The document is in My drive, but it couldn't be posted here.";
 
-export type NoteInChatOutcome = { ok: true; documentId: string; messageId: string } | { ok: false; message: string; documentId?: string };
+/** A message as POST /api/messages/:spaceId answers it; each caller reads it as its own message list's type. */
+export type PostedMessage = { id: string } & Record<string, unknown>;
+
+export type NoteInChatOutcome<M extends { id: string } = PostedMessage> =
+  | { ok: true; documentId: string; messageId: string; message: M }
+  | { ok: false; message: string; documentId?: string };
 
 /** The `/note` in flight for each place (a chat, or one thread in it). */
 const notesInFlight = new Map<string, Promise<NoteInChatOutcome>>();
@@ -134,36 +144,43 @@ async function postNoteInChat(api: Pick<Api, 'post'>, target: { spaceId: string;
   const created = await createInMyDrive(api, title);
   if (!created.ok) return { ok: false, message: created.message };
   const documentId = created.id;
-  const body = { content: NOTE_CARD_TEXT, document_ids: [documentId], ...(target.parentId ? { parent_id: target.parentId } : {}) };
+  const body = {
+    content: NOTE_CARD_TEXT,
+    document_ids: [documentId],
+    notice: NOTE_CARD_NOTICE,
+    ...(target.parentId ? { parent_id: target.parentId } : {}),
+  };
   // One document, one card: a retry of this post replays it rather than posting the card twice.
-  const posted = await driveWrite<{ id?: unknown }>(
+  const posted = await driveWrite<Record<string, unknown>>(
     () => api.post(`/api/messages/${encodeURIComponent(target.spaceId)}`, body, { headers: { 'Idempotency-Key': `note-card:${documentId}` } }),
     NOTE_NOT_POSTED,
   );
-  const messageId = posted.ok ? posted.body.id : undefined;
-  if (typeof messageId !== 'string' || !messageId) return { ok: false, message: NOTE_NOT_POSTED, documentId };
-  return { ok: true, documentId, messageId };
+  const message = posted.ok ? posted.body : null;
+  if (!message || typeof message.id !== 'string' || !message.id) return { ok: false, message: NOTE_NOT_POSTED, documentId };
+  // The posted message itself, so the caller shows its card at once, whether or not the socket delivers it.
+  return { ok: true, documentId, messageId: message.id, message: message as PostedMessage };
 }
 
 /**
  * `/note` in a chat or a thread (CONN-A4): makes the document in My drive,
  * then posts its card where `/note` was typed, as a reply when `parentId` is
- * given. It navigates nowhere; the card opens the document. If the post
- * fails, the document stays in My drive and the outcome says so. One `/note`
- * runs at a time in each place: a second call there while one is in flight
- * gets the same promise, so a repeated Enter makes one document and one card.
+ * given, and answers with the posted message. It navigates nowhere; the card
+ * opens the document. If the post fails, the document stays in My drive and
+ * the outcome says so. One `/note` runs at a time in each place: a second
+ * call there while one is in flight gets the same promise, so a repeated
+ * Enter makes one document and one card. `M` is the caller's message type.
  */
-export function createNoteInChat(
+export function createNoteInChat<M extends { id: string } = PostedMessage>(
   deps: { api: Pick<Api, 'post'> },
   target: { spaceId: string; parentId?: string },
   title?: string,
-): Promise<NoteInChatOutcome> {
+): Promise<NoteInChatOutcome<M>> {
   const key = JSON.stringify([target.spaceId, target.parentId ?? null]);
   const inFlight = notesInFlight.get(key);
-  if (inFlight) return inFlight;
+  if (inFlight) return inFlight as unknown as Promise<NoteInChatOutcome<M>>;
   const run = postNoteInChat(deps.api, target, title).finally(() => { if (notesInFlight.get(key) === run) notesInFlight.delete(key); });
   notesInFlight.set(key, run);
-  return run;
+  return run as unknown as Promise<NoteInChatOutcome<M>>;
 }
 
 /** The only slash command a thread composer acts on; every other one behaves as it did before (posted as text, or ignored). */
@@ -171,24 +188,25 @@ export const THREAD_SLASH_COMMANDS = ['note'] as const;
 
 /**
  * A thread composer's `/note` makes a document and posts its card as a reply
- * in the thread (createNoteInChat); `onPosted` names the reply and the
- * document, so the posting prompt can show under the card. A failure throws
- * its message. Any other command is left alone: no request, no rejection.
+ * in the thread (createNoteInChat); `onPosted` gets the reply, its id and the
+ * document, so the thread shows the card and the posting prompt under it. A
+ * failure throws its message. Any other command is left alone: no request, no
+ * rejection.
  */
-export async function runThreadSlashCommand(
+export async function runThreadSlashCommand<M extends { id: string } = PostedMessage>(
   command: string,
   args: string,
   deps: {
     api: Pick<Api, 'post'>;
     spaceId: string;
     parentId: string;
-    onPosted: (posted: { messageId: string; documentId: string }) => void;
+    onPosted: (posted: { messageId: string; documentId: string; message: M }) => void;
   },
 ): Promise<void> {
   if (command !== 'note') return;
-  const outcome = await createNoteInChat({ api: deps.api }, { spaceId: deps.spaceId, parentId: deps.parentId }, args || undefined);
+  const outcome = await createNoteInChat<M>({ api: deps.api }, { spaceId: deps.spaceId, parentId: deps.parentId }, args || undefined);
   if (!outcome.ok) throw new Error(outcome.message);
-  deps.onPosted({ messageId: outcome.messageId, documentId: outcome.documentId });
+  deps.onPosted({ messageId: outcome.messageId, documentId: outcome.documentId, message: outcome.message });
 }
 
 /**

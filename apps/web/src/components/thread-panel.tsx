@@ -442,20 +442,22 @@ export function ThreadPanel({ parentMessage, spaceId, spaceName, isDm, onClose }
     }
   }, [messageId, failLatestRead]);
 
+  // Every live change goes through the same pure reducer that replays it onto
+  // a read that was in flight when it arrived: the socket's events, and a reply
+  // this panel posted itself (`/note`'s card), once per id.
+  const applyLive = useCallback((event: ScopedMessageEvent<Message>) => {
+    threadReadsRef.current.record(event);
+    setReplies((prev) => applyMessageEvent(prev, event));
+    const eventSpaceId = spaceIdRef.current;
+    setParent((current) => applyThreadParentEvent(current, event, eventSpaceId));
+  }, []);
+
   // Socket listeners
   useEffect(() => {
     const token = localStorage.getItem('deft-access-token');
     if (!token) return;
     const socket = getSocket(token);
-
-    // Every live change goes through the same pure reducer that replays it
-    // onto a read that was in flight when it arrived.
-    const live = (event: ScopedMessageEvent<Message>) => {
-      threadReadsRef.current.record(event);
-      setReplies((prev) => applyMessageEvent(prev, event));
-      const eventSpaceId = spaceIdRef.current;
-      setParent((current) => applyThreadParentEvent(current, event, eventSpaceId));
-    };
+    const live = applyLive;
     const onNewMessage = (msg: Message & { parent_id?: string }) => {
       if (msg.parent_id === messageId) {
         live({ type: 'new', message: msg });
@@ -536,7 +538,7 @@ export function ThreadPanel({ parentMessage, spaceId, spaceName, isDm, onClose }
       socket.off('reaction:added', onReactionAdded);
       socket.off('reaction:removed', onReactionRemoved);
     };
-  }, [messageId, pendingBySpaceKey, scrollToBottom, failLatestRead]);
+  }, [messageId, pendingBySpaceKey, scrollToBottom, failLatestRead, applyLive]);
 
   // Escape to close
   useEffect(() => {
@@ -878,14 +880,18 @@ export function ThreadPanel({ parentMessage, spaceId, spaceName, isDm, onClose }
           onSlashCommand={(command, args) => {
             // `/note` posts its document's card as a reply here (CONN-A4); a failure is thrown and shown by the composer.
             const requestParentId = messageId;
-            return runThreadSlashCommand(command, args, {
+            return runThreadSlashCommand<Message>(command, args, {
               api,
               spaceId,
               parentId: requestParentId,
-              onPosted: ({ messageId: replyId, documentId }) => {
+              onPosted: ({ messageId: replyId, documentId, message }) => {
                 if (activeMessageIdRef.current !== requestParentId) return;
+                // The card shows from the post's answer, as a socket `message:new` would add it, so it appears even
+                // while the socket is down; the later socket event adds nothing.
+                applyLive({ type: 'new', message });
                 setPostingPrompts((current) => ({ ...current, [replyId]: [documentId] }));
                 setNoteToast(`Document "${args.trim() || 'Untitled'}" posted`);
+                setTimeout(scrollToBottom, 50);
               },
             });
           }}

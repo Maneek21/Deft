@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { createNoteInChat, NOTE_CARD_TEXT, NOTE_NOT_POSTED, runThreadSlashCommand } from './quick-actions';
+import { createNoteInChat, NOTE_CARD_NOTICE, NOTE_CARD_TEXT, NOTE_NOT_POSTED, runThreadSlashCommand } from './quick-actions';
 
 // `/note` stays linked to where it was typed (CONN-A4): it makes the document
 // in My drive, then posts its card back into the thread or the chat. It never
@@ -26,39 +26,46 @@ function fakeApi(answers: Record<string, () => Promise<Response> | Response>) {
 }
 const router = () => { const pushed: string[] = []; return { pushed, push: (to: string) => { pushed.push(to); }, replace: (to: string) => { pushed.push(to); } }; };
 
+/** The message the fake API answers a card's post with. */
+const card = (messageId: string, documentId: string) => ({
+  id: messageId, content: NOTE_CARD_TEXT, created_at: '2026-12-03T10:00:00.000Z', metadata: { documents: [{ id: documentId }], notice: 'note_card' },
+});
 const created = (documentId: string, messageId: string, spaceId = 's1') => ({
   '/api/drives/mine': () => reply(200, { drive: { id: 'my-drive' } }),
   '/api/documents': () => reply(201, { document: { id: documentId, title: 'ignored' } }),
-  [`/api/messages/${encodeURIComponent(spaceId)}`]: () => reply(201, { id: messageId, content: NOTE_CARD_TEXT }),
+  [`/api/messages/${encodeURIComponent(spaceId)}`]: () => reply(201, card(messageId, documentId)),
 });
 
-test('the card text and the not-posted message are fixed', () => {
+test('the card text, its notice and the not-posted message are fixed', () => {
   assert.equal(NOTE_CARD_TEXT, 'Started a document');
+  assert.equal(NOTE_CARD_NOTICE, 'note_card');
   assert.equal(NOTE_NOT_POSTED, "The document is in My drive, but it couldn't be posted here.");
 });
 
 test('/note in a thread creates the document in My drive and posts a reply: parent_id, document_ids [id], text "Started a document"', async () => {
   const api = fakeApi(created('doc-7', 'msg-7'));
-  const posted: Array<{ messageId: string; documentId: string }> = [];
+  const posted: unknown[] = [];
   await runThreadSlashCommand('note', 'Retro', { api: api as never, spaceId: 's1', parentId: 'parent-1', onPosted: (p) => { posted.push(p); } });
   assert.deepEqual(api.calls, [
     { path: '/api/drives/mine', body: undefined },
     { path: '/api/documents', body: { drive_id: 'my-drive', title: 'Retro' } },
     {
       path: '/api/messages/s1',
-      body: { content: 'Started a document', document_ids: ['doc-7'], parent_id: 'parent-1' },
+      // The notice tells the API no agent wakes for this post.
+      body: { content: 'Started a document', document_ids: ['doc-7'], notice: 'note_card', parent_id: 'parent-1' },
       headers: { 'Idempotency-Key': 'note-card:doc-7' },
     },
   ]);
-  // onPosted gets the message id and the document id, so the posting prompt shows under the card.
-  assert.deepEqual(posted, [{ messageId: 'msg-7', documentId: 'doc-7' }]);
+  // onPosted gets the posted reply, its id and the document id, so the thread shows the card and the posting prompt
+  // under it without waiting for the socket.
+  assert.deepEqual(posted, [{ messageId: 'msg-7', documentId: 'doc-7', message: card('msg-7', 'doc-7') }]);
 });
 
 test('the title is the document\'s and never in the message text', async () => {
   const api = fakeApi(created('doc-8', 'msg-8'));
   const title = 'Acquisition plan A4-CANARY-TITLE';
   const outcome = await createNoteInChat({ api: api as never }, { spaceId: 's1', parentId: 'parent-1' }, `  ${title}  `);
-  assert.deepEqual(outcome, { ok: true, documentId: 'doc-8', messageId: 'msg-8' });
+  assert.deepEqual(outcome, { ok: true, documentId: 'doc-8', messageId: 'msg-8', message: card('msg-8', 'doc-8') });
   assert.deepEqual(api.calls[1], { path: '/api/documents', body: { drive_id: 'my-drive', title } });
   const post = api.calls[2]!;
   assert.equal((post.body as { content: string }).content, NOTE_CARD_TEXT);
@@ -68,7 +75,7 @@ test('the title is the document\'s and never in the message text', async () => {
   const untitled = fakeApi(created('doc-9', 'msg-9'));
   await createNoteInChat({ api: untitled as never }, { spaceId: 's1' });
   assert.deepEqual(untitled.calls[1], { path: '/api/documents', body: { drive_id: 'my-drive' } });
-  assert.deepEqual(untitled.calls[2]!.body, { content: NOTE_CARD_TEXT, document_ids: ['doc-9'] });
+  assert.deepEqual(untitled.calls[2]!.body, { content: NOTE_CARD_TEXT, document_ids: ['doc-9'], notice: 'note_card' });
 });
 
 test('/note in the chat posts the card with no parent_id; nothing navigates', async () => {
@@ -76,10 +83,11 @@ test('/note in the chat posts the card with no parent_id; nothing navigates', as
   const r = router();
   // A router handed in by mistake is never used: the card opens the document, /note doesn't.
   const outcome = await createNoteInChat({ api: api as never, router: r } as never, { spaceId: 'space 2' }, 'Plan');
-  assert.deepEqual(outcome, { ok: true, documentId: 'doc-1', messageId: 'msg-1' });
+  // The outcome carries the posted message, so the chat shows its card at once, socket or not.
+  assert.deepEqual(outcome, { ok: true, documentId: 'doc-1', messageId: 'msg-1', message: card('msg-1', 'doc-1') });
   const post = api.calls[2]!;
   assert.equal(post.path, '/api/messages/space%202');
-  assert.deepEqual(post.body, { content: NOTE_CARD_TEXT, document_ids: ['doc-1'] });
+  assert.deepEqual(post.body, { content: NOTE_CARD_TEXT, document_ids: ['doc-1'], notice: 'note_card' });
   assert.equal(Object.hasOwn(post.body as object, 'parent_id'), false);
   assert.deepEqual(r.pushed, []);
 });
@@ -93,8 +101,8 @@ test('the post carries Idempotency-Key note-card:<documentId>; a second /note wh
     '/api/documents': () => { documents += 1; return reply(201, { document: { id: `doc-${documents}` } }); },
     '/api/messages/s1': () => reply(201, { id: `msg-${documents}` }),
   });
-  const posted: Array<{ messageId: string; documentId: string }> = [];
-  const deps = { api: api as never, spaceId: 's1', parentId: 'parent-1', onPosted: (p: { messageId: string; documentId: string }) => { posted.push(p); } };
+  const posted: unknown[] = [];
+  const deps = { api: api as never, spaceId: 's1', parentId: 'parent-1', onPosted: (p: unknown) => { posted.push(p); } };
   const first = createNoteInChat({ api: api as never }, { spaceId: 's1', parentId: 'parent-1' }, 'One');
   const second = createNoteInChat({ api: api as never }, { spaceId: 's1', parentId: 'parent-1' }, 'Two');
   assert.equal(first, second, 'the second call gets the same promise');
@@ -102,17 +110,18 @@ test('the post carries Idempotency-Key note-card:<documentId>; a second /note wh
   release();
   await third;
   assert.deepEqual(await Promise.all([first, second]), [
-    { ok: true, documentId: 'doc-1', messageId: 'msg-1' },
-    { ok: true, documentId: 'doc-1', messageId: 'msg-1' },
+    { ok: true, documentId: 'doc-1', messageId: 'msg-1', message: { id: 'msg-1' } },
+    { ok: true, documentId: 'doc-1', messageId: 'msg-1', message: { id: 'msg-1' } },
   ]);
   assert.equal(api.calls.filter((call) => call.path === '/api/documents').length, 1, 'one document');
   const posts = api.calls.filter((call) => call.path === '/api/messages/s1');
   assert.equal(posts.length, 1, 'one card');
   assert.deepEqual(posts[0]!.headers, { 'Idempotency-Key': 'note-card:doc-1' });
-  assert.deepEqual(posted, [{ messageId: 'msg-1', documentId: 'doc-1' }]);
+  assert.deepEqual(posted, [{ messageId: 'msg-1', documentId: 'doc-1', message: { id: 'msg-1' } }]);
 
   // Once it settles, the next /note makes a new document with its own key.
-  assert.deepEqual(await createNoteInChat({ api: api as never }, { spaceId: 's1', parentId: 'parent-1' }), { ok: true, documentId: 'doc-2', messageId: 'msg-2' });
+  assert.deepEqual(await createNoteInChat({ api: api as never }, { spaceId: 's1', parentId: 'parent-1' }),
+    { ok: true, documentId: 'doc-2', messageId: 'msg-2', message: { id: 'msg-2' } });
   assert.deepEqual(api.calls.at(-1)!.headers, { 'Idempotency-Key': 'note-card:doc-2' });
 });
 
@@ -182,7 +191,7 @@ test('a failed post leaves the document in My drive and says NOTE_NOT_POSTED; a 
 
   // A failure clears the in-flight guard, so the next /note runs.
   const api = fakeApi(created('doc-5', 'msg-5'));
-  assert.deepEqual(await createNoteInChat({ api: api as never }, { spaceId: 's1' }), { ok: true, documentId: 'doc-5', messageId: 'msg-5' });
+  assert.deepEqual(await createNoteInChat({ api: api as never }, { spaceId: 's1' }), { ok: true, documentId: 'doc-5', messageId: 'msg-5', message: card('msg-5', 'doc-5') });
 });
 
 test('a thread composer leaves every other command alone: no request, no prompt', async () => {

@@ -149,17 +149,17 @@ test('a thread composer\'s /note creates a document and posts its card as a repl
     '/api/messages/s1': () => reply(201, { id: 'msg-7' }),
   });
   const r = router();
-  const posted: Array<{ messageId: string; documentId: string }> = [];
+  const posted: unknown[] = [];
   // A router handed in by an old caller is never used: the card opens the document (CONN-A4).
-  const deps = { api: api as never, spaceId: 's1', parentId: 'm1', onPosted: (p: { messageId: string; documentId: string }) => { posted.push(p); } };
+  const deps = { api: api as never, spaceId: 's1', parentId: 'm1', onPosted: (p: unknown) => { posted.push(p); } };
   await runThreadSlashCommand('note', 'Retro', { ...deps, router: r } as never);
   assert.deepEqual(api.calls[1], { path: '/api/documents', body: { drive_id: 'd1', title: 'Retro' } });
   assert.deepEqual(api.calls[2], {
     path: '/api/messages/s1',
-    body: { content: 'Started a document', document_ids: ['doc-7'], parent_id: 'm1' },
+    body: { content: 'Started a document', document_ids: ['doc-7'], notice: 'note_card', parent_id: 'm1' },
     headers: { 'Idempotency-Key': 'note-card:doc-7' },
   });
-  assert.deepEqual(posted, [{ messageId: 'msg-7', documentId: 'doc-7' }]);
+  assert.deepEqual(posted, [{ messageId: 'msg-7', documentId: 'doc-7', message: { id: 'msg-7' } }]);
   assert.deepEqual(r.pushed, [], 'nothing navigates');
 
   // Any other command is left alone, as before F16: no rejection, no request.
