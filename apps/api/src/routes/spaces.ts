@@ -3,7 +3,7 @@ import { z } from 'zod';
 import { eq, and, asc, desc, sql, inArray } from 'drizzle-orm';
 import { db } from '../lib/db.js';
 import { spaces, spaceMembers, users, messages, agentEmployees, orgMembers } from '@deft/db/schema';
-import { evictActiveHuddleParticipants, getIO } from '../socket.js';
+import { emitSpaceMemberAdded, evictActiveHuddleParticipants, getIO } from '../socket.js';
 import { canReadSpace, canSelfJoinPublicSpaces, requireSpaceMembership } from '../lib/space-membership.js';
 import { DEFTY_EMAIL } from '../lib/ensure-defty-membership.js';
 import { peopleViewer, personVisibleSql, withoutHiddenEmails } from '../lib/people-visibility.js';
@@ -596,6 +596,9 @@ spaceRoutes.post('/:id/members', async (c) => {
       space_id: spaceId,
       user_id,
     }).returning();
+
+    // W2-LIFE-003: the added person's open screens show the room at once.
+    emitSpaceMemberAdded(user.org_id, user_id, spaceId);
 
     return c.json(member, 201);
   } catch (err) {
