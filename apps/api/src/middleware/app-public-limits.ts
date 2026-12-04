@@ -1,6 +1,5 @@
-import { isIP } from 'node:net';
 import type { Context, MiddlewareHandler } from 'hono';
-import { createInviteClientKey } from '../lib/invite-client-ip.js';
+import { createInviteClientKey, rateLimitAddressKey } from '../lib/invite-client-ip.js';
 
 const WINDOW_MS = 60_000;
 const UNKNOWN_PEER = 'unknown';
@@ -24,10 +23,7 @@ function positiveInt(value: number | undefined, fallback: number): number {
 }
 
 function peerKey(value: string | null | undefined): string {
-  const candidate = value?.trim();
-  return candidate && candidate.length <= 45 && isIP(candidate) !== 0
-    ? candidate
-    : UNKNOWN_PEER;
+  return rateLimitAddressKey(value?.trim() ?? '');
 }
 
 function tick(bucket: Bucket, now: number): void {
