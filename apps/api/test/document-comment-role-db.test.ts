@@ -7,9 +7,14 @@
  * - starts and replies to comment threads, where a viewer gets 403;
  * - can't rename the document, list or change its shares, or share it, and
  *   the posting prompt's audience reports can_share false;
- * - connects to the live-editing server read-only.
+ * - is read-only to the live-editing server's auth hook.
  * Lowering an editor to Can comment refuses their very next write. Someone
  * with no access gets the locked card, and never the title (rule C4).
+ *
+ * The live proof, over real /collab connections, is in
+ * collab-server-http-db.test.ts ("CONN-B2: …"): a commenter's update is never
+ * stored, and an editor lowered to Can comment through the share route has
+ * their open connection closed and its next update dropped.
  *
  * Run against a disposable test database:
  *   DATABASE_URL=... DEFT_TEST_DATABASE_URL=... pnpm --filter @deft/api test test/document-comment-role-db.test.ts
@@ -173,7 +178,7 @@ test('they can\'t rename the document, list or change its shares, or share it; t
   assert.equal((await audience.json()).can_share, false);
 });
 
-test('the collab server connects them read-only', { skip }, async () => {
+test('the collab server’s auth hook gives them a read-only connection (live proof: collab-server-http-db.test.ts)', { skip }, async () => {
   const { member, member2 } = fx.people;
   const doc = await privateDocument('collab', 'Live plan');
   await fx.share(doc.id, { user: member2 }, 'comment');
