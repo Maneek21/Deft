@@ -22,7 +22,8 @@ import type { ToolContext, ToolResult } from './types.js';
 import { errorResult, textResult } from './types.js';
 import { invalidatePlatformContextCacheFor } from './context.js';
 import { retrieveContext } from '../retrieve-context.js';
-import { employeeVisibleWikiPageCondition, wikiPageRelevantToSpaceCondition } from '../wiki-visibility.js';
+import { wikiPageRelevantToSpaceCondition } from '../wiki-visibility.js';
+import { employeeMcpWikiVisibilityCondition, employeeOwnMemoryCondition } from './employee-wiki-visibility.js';
 import { visibleTaskCondition } from '../task-visibility.js';
 
 const VALID_TYPES = new Set([
@@ -163,7 +164,7 @@ export async function memoryRecall(
           .where(and(
             eq(wikiPages.org_id, ctx.org_id),
             eq(wikiPages.is_deleted, false),
-            employeeVisibleWikiPageCondition(ctx.employee_id, employee.user_id, ctx.org_id),
+            employeeMcpWikiVisibilityCondition(ctx.employee_id, employee.user_id, ctx.org_id),
             wikiScopeCondition(scope, ctx.employee_id),
             ...(retrievalScope ? [retrievalScope] : []),
             ...terms.map((term) => {
@@ -192,6 +193,39 @@ export async function memoryRecall(
       hybrid: false, // FTS-only; pgvector is a separate phase
     });
 
+    // FTS matches on the employee's own memory_write pages (user_id IS NULL),
+    // which retrieveContext intentionally omits when user_id is supplied.
+    const ownMemoryFtsMatches = scope !== 'org'
+      ? await db
+          .select({
+            slug: wikiPages.slug,
+            id: wikiPages.id,
+            title: wikiPages.title,
+            summary: wikiPages.summary,
+            content: wikiPages.content,
+            type: wikiPages.type,
+            agent_employee_id: wikiPages.agent_employee_id,
+            space_id: wikiPages.space_id,
+            origin_space_id: wikiPages.origin_space_id,
+            origin_message_id: wikiPages.origin_message_id,
+            created_via: wikiPages.created_via,
+            version: wikiPages.version,
+            matched_space_id: wikiMatchedSpaceIdExpr(ctx.org_id, spaceId),
+            updated_at: wikiPages.updated_at,
+          })
+          .from(wikiPages)
+          .where(and(
+            eq(wikiPages.org_id, ctx.org_id),
+            eq(wikiPages.is_deleted, false),
+            sql`${wikiPages.type} != 'decision'`,
+            employeeOwnMemoryCondition(ctx.employee_id),
+            ...(retrievalScope ? [retrievalScope] : []),
+            sql`search_vector @@ plainto_tsquery('english', ${query})`,
+          ))
+          .orderBy(desc(wikiPages.confidence), desc(wikiPages.updated_at))
+          .limit(limit)
+      : [];
+
     // Post-filter by explicit wiki scope. Org pages can retain an
     // agent_employee_id for audit, so employee ownership is not the tier.
     const filtered = contextResults.filter((r) => {
@@ -206,7 +240,7 @@ export async function memoryRecall(
     // exceeded the cap with `truncated: true`.
     const CONTENT_CAP = 2000;
     const seenSlugs = new Set<string>();
-    const exactResults = exactTermMatches.map((row) => {
+    const mapDirectRow = (row: (typeof exactTermMatches)[number]) => {
       seenSlugs.add(row.slug);
       const fullContent = row.content ?? '';
       const truncated = fullContent.length > CONTENT_CAP;
@@ -228,8 +262,12 @@ export async function memoryRecall(
         updated_at: row.updated_at,
         authority: 'deft_canonical',
       };
-    });
-    const result = [...exactResults, ...filtered.filter((r) => {
+    };
+    const exactResults = exactTermMatches.map(mapDirectRow);
+    const ownFtsResults = ownMemoryFtsMatches
+      .filter((row) => !seenSlugs.has(row.slug))
+      .map(mapDirectRow);
+    const result = [...exactResults, ...ownFtsResults, ...filtered.filter((r) => {
       const slug = (r.metadata?.slug as string) ?? '';
       if (!slug || seenSlugs.has(slug)) return false;
       seenSlugs.add(slug);
@@ -649,7 +687,7 @@ export async function memoryList(
     const conditions = [
       eq(wikiPages.org_id, ctx.org_id),
       eq(wikiPages.is_deleted, false),
-      employeeVisibleWikiPageCondition(ctx.employee_id, employee.user_id, ctx.org_id),
+      employeeMcpWikiVisibilityCondition(ctx.employee_id, employee.user_id, ctx.org_id),
       wikiScopeCondition('all', ctx.employee_id),
     ];
     if (args.type && VALID_TYPES.has(args.type)) {

@@ -740,6 +740,28 @@ test('MCP platform_context, memory_recall and memory_list enforce employee wiki 
     assertNoHidden('memoryList', listText);
     assert.ok(listText.includes(visibleOrgPage.slug), 'memoryList keeps visible org page');
     assert.ok(listText.includes(empOwnMemoryPage.slug), 'memoryList keeps employee own memory');
+
+    // 5. Non-widening guard: a human asking retrieveContext through an agent employee
+    //    must NOT gain access to the employee's private memory_write page (user_id IS NULL).
+    const { retrieveContext } = await import('../src/lib/retrieve-context.js');
+    const humanRetrieved = await retrieveContext({
+      query: queryTerm,
+      org_id: org,
+      user_id: owner,
+      agent_employee_id: empId,
+      types: ['wiki'],
+      limit: 10,
+      hybrid: false,
+    });
+    const humanRetrievedText = JSON.stringify(humanRetrieved);
+    assert.ok(
+      !humanRetrievedText.includes(empOwnMemoryPage.slug),
+      'human calling retrieveContext through agent_employee_id must not read employee-only memory page',
+    );
+    assert.ok(
+      humanRetrievedText.includes(visibleOrgPage.slug),
+      'human calling retrieveContext still gets visible org page',
+    );
   } finally {
     _clearPlatformContextCache();
     try {

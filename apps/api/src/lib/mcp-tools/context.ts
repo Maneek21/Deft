@@ -38,7 +38,7 @@ import { readEmployeeModuleDiscovery } from '../module-discovery.js';
 import { loadEmployeeProjectAccess } from './employee-project-access.js';
 import { peopleViewer, personVisibleSql, withoutHiddenEmails } from '../people-visibility.js';
 import { visibleProjectSql } from '../project-visibility.js';
-import { employeeVisibleWikiPageCondition } from '../wiki-visibility.js';
+import { employeeMcpWikiVisibilityCondition, employeeOwnMemoryCondition } from './employee-wiki-visibility.js';
 
 type TriggerDescriptor = {
   kind: string;
@@ -499,6 +499,56 @@ export async function platformContext(
           limit: 5,
         });
         wikiSnippets = results.map(snippetFromContextResult);
+        // Also merge the employee's own memory_write rows (user_id IS NULL),
+        // which retrieveContext intentionally omits when user_id is supplied.
+        const cleanedQuery = queryText.replace(/\s+/g, ' ').trim();
+        if (cleanedQuery.length >= 2) {
+          const ownMemoryRows = await db
+            .select({
+              id: wikiPages.id,
+              slug: wikiPages.slug,
+              title: wikiPages.title,
+              summary: wikiPages.summary,
+              type: wikiPages.type,
+              confidence: wikiPages.confidence,
+              scope: wikiPages.scope,
+              space_id: wikiPages.space_id,
+              origin_space_id: wikiPages.origin_space_id,
+              origin_message_id: wikiPages.origin_message_id,
+              created_via: wikiPages.created_via,
+              matched_space_id: wikiMatchedSpaceIdExpr(ctx.org_id, trigger?.space_id),
+              agent_employee_id: wikiPages.agent_employee_id,
+            })
+            .from(wikiPages)
+            .where(and(
+              eq(wikiPages.org_id, ctx.org_id),
+              eq(wikiPages.is_deleted, false),
+              sql`${wikiPages.type} != 'decision'`,
+              employeeOwnMemoryCondition(ctx.employee_id),
+              sql`search_vector @@ plainto_tsquery('english', ${cleanedQuery})`,
+            ))
+            .orderBy(desc(wikiPages.confidence), desc(wikiPages.updated_at))
+            .limit(2);
+          wikiSnippets = mergeWikiSnippets(
+            wikiSnippets,
+            ownMemoryRows.map((r) => ({
+              source_id: r.id,
+              slug: r.slug,
+              title: r.title,
+              summary: r.summary,
+              type: r.type as string,
+              confidence: r.confidence,
+              scope: r.scope,
+              tier: 'employee',
+              space_id: r.space_id,
+              origin_space_id: r.origin_space_id,
+              origin_message_id: r.origin_message_id,
+              created_via: r.created_via,
+              matched_space_id: r.matched_space_id,
+              agent_employee_id: r.agent_employee_id,
+            })),
+          );
+        }
         if (trigger?.space_id) {
           const employeeResults = await retrieveContext({
             query: queryText,
@@ -543,7 +593,7 @@ export async function platformContext(
             and(
               eq(wikiPages.org_id, ctx.org_id),
               eq(wikiPages.is_deleted, false),
-              employeeVisibleWikiPageCondition(ctx.employee_id, projectAccess.userId, ctx.org_id),
+              employeeMcpWikiVisibilityCondition(ctx.employee_id, projectAccess.userId, ctx.org_id),
               or(
                 eq(wikiPages.scope, 'org'),
                 trigger?.space_id
