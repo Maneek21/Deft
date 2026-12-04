@@ -1,7 +1,5 @@
 'use client';
 
-import { CustomEmoji } from './custom-emoji';
-
 /**
  * TaskCardUnified
  *
@@ -959,7 +957,7 @@ export function TaskReactionBar({
           }}
           title={r.mine ? 'Remove reaction' : 'Add reaction'}
         >
-          <span><CustomEmoji value={r.emoji} /></span>
+          <span>{r.emoji}</span>
           <span>{r.count}</span>
         </button>
       ))}

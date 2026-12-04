@@ -1,6 +1,4 @@
 'use client';
-
-import { CustomEmoji } from './custom-emoji';
 import { NativeMentionMarkdown } from './native-mention-markdown';
 import { isThreadlessChannelMessageDestination, navigateMessageLink } from './message-link-navigation';
 import { DeftyWorkingIndicator, useDeftyWorking, visibleDeftyWork } from './defty-working-indicator';
@@ -523,7 +521,7 @@ function renderContent(content: string) {
       /@(here|all|channel)\b/g,
       '<span style="background:rgba(234,179,8,0.2);color:var(--accent);font-weight:600;padding:1px 4px;border-radius:3px">@$1</span>'
     );
-    return <span className="message-content"><NativeMentionContent html={processed} /></span>;
+    return <span className="message-content" dangerouslySetInnerHTML={{ __html: sanitizeHtml(processed) }} />;
   }
 
   return <div className="message-content"><NativeMentionMarkdown content={text} chat linkifyTasks /></div>;
@@ -2759,7 +2757,7 @@ function MessageReactions({
               transition: '150ms cubic-bezier(0.16, 1, 0.3, 1)',
             }}
           >
-            <span>{<CustomEmoji value={displayEmoji(reaction.emoji)} />}</span>
+            <span>{displayEmoji(reaction.emoji)}</span>
             <span className="text-[11px]" style={{ color: userReacted ? 'rgba(255,255,255,0.7)' : 'var(--outline)' }}>
               {reaction.count}
             </span>

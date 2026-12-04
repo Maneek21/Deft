@@ -200,11 +200,6 @@ export function safePostLoginDestination(value: unknown): string | null {
   }
 }
 
-/** Optional session scope for content that also renders in signed-out previews. */
-export function useSessionCacheScope(): string | null {
-  return useContext(AuthContext)?.sessionCacheScope ?? null;
-}
-
 export function useAuth() {
   const ctx = useContext(AuthContext);
   if (!ctx) throw new Error('useAuth must be used within AuthProvider');

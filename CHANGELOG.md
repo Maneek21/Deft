@@ -11,7 +11,7 @@ env vars. Patch versions (`0.X.Y`) are non-breaking fixes only.
 ## [Unreleased]
 
 ### Fixed
-- Count MCP and two-step requests once, group IPv6 rate limits by /64, and validate and privately serve custom emoji images with safe headers and file cleanup.
+- Count MCP and two-step requests once, group IPv6 rate limits by /64, and make custom emoji image_url resolve through a safe workspace-member route with raster validation, safe headers, and file cleanup. Web display moves to after launch; it needs an upload UI, a shared image cache, and render tests.
 
 ### Added
 
