@@ -53,6 +53,9 @@ import { DOCUMENT_EDIT_ACTION, documentEditActionParams } from './agent-document
 import { draftTextOmittedFromMetadata, draftToolInputForStorage, editParamsWithSummarySize, isDraftTextAction } from './document-draft-params.js';
 import { DocumentEditRefused } from './document-edit.js';
 import { proposeDocumentEdit } from './document-suggestions.js';
+import {
+  agentCommentActionParams, COMMENT_ON_DOCUMENT_ACTION, CommentRefusal, preparePendingComment, storePendingCommentInTx,
+} from './document-comments.js';
 import { DocumentRefusal } from './documents.js';
 import { DocumentWriteRefused } from './document-writer.js';
 
@@ -486,7 +489,9 @@ export async function persistAgentReplyWithActions(params: PersistReplyWithActio
           message_id: agentMessage.id,
           action: p.action,
           // M7 (rule C4): an edit's params are { document_id, summary }; its operations become the suggestion below.
-          params: p.action === DOCUMENT_EDIT_ACTION ? documentEditActionParams(p.params) : p.params,
+          // S1 (rule C4): a comment's params are its document and block; its text becomes the hidden thread below.
+          params: p.action === DOCUMENT_EDIT_ACTION ? documentEditActionParams(p.params)
+            : p.action === COMMENT_ON_DOCUMENT_ACTION ? commentProposalRefs(p.params) : p.params,
           approval_tier: normalizeApprovalTier(p),
           approval_status: 'pending' as const,
           source: p.source ?? 'mention',
@@ -498,8 +503,10 @@ export async function persistAgentReplyWithActions(params: PersistReplyWithActio
       .returning();
     const proposedEdits = await proposeDocumentEditsInTx(tx, params, novelActions, actions);
     rejectedOtherActions.push(...proposedEdits.refused);
+    const proposedComments = await proposeDocumentCommentsInTx(tx, params, novelActions, actions, proposedEdits.kept);
+    rejectedOtherActions.push(...proposedComments.refused);
 
-    const persistedActions = [...linkedActions, ...proposedEdits.kept];
+    const persistedActions = [...linkedActions, ...proposedComments.kept];
     // Message metadata reaches every space member; it anchors each action by
     // id only. Params stay on the audience-checked agent_actions row.
     const inlineActions = persistedActions.map((action) => ({
@@ -579,6 +586,59 @@ async function proposeDocumentEditsInTx(tx: ProposalTx, params: PersistReplyWith
     }
   }
   return { kept, refused };
+}
+
+/** A comment proposal's references, kept on its row until its thread is stored (S1, rule C4). */
+function commentProposalRefs(proposal: Record<string, unknown>): Record<string, string> {
+  return typeof proposal.document_id === 'string' ? { document_id: proposal.document_id } : {};
+}
+
+/**
+ * S1: stores each inserted comment_on_document action's thread, hidden until
+ * the action runs (lib/document-comments.ts), from its proposal, in the
+ * transaction that stores the action, each in its own savepoint, and keeps
+ * only references on the row. A comment that can't be prepared (the author
+ * can't comment, the block is gone) is removed with its row and reported as
+ * not prepared. `rows` are `proposals` inserted, in order; `kept` are the
+ * rows still stored.
+ */
+async function proposeDocumentCommentsInTx(tx: ProposalTx, params: PersistReplyWithActionsParams,
+  proposals: ProposedAgentAction[], rows: ActionRow[], kept: ActionRow[]): Promise<{ kept: ActionRow[]; refused: string[] }> {
+  const out: ActionRow[] = [];
+  const refused: string[] = [];
+  const keptIds = new Set(kept.map((row) => row.id));
+  for (const [index, row] of rows.entries()) {
+    if (!keptIds.has(row.id)) continue;
+    const current = kept.find((candidate) => candidate.id === row.id)!;
+    if (row.action !== COMMENT_ON_DOCUMENT_ACTION) {
+      out.push(current);
+      continue;
+    }
+    const proposal = proposals[index];
+    try {
+      if (!proposal || proposal.action !== COMMENT_ON_DOCUMENT_ACTION || proposal.params.document_id !== (row.params as Record<string, unknown>).document_id) {
+        throw new CommentRefusal(400, 'VALIDATION_ERROR', 'The comment does not match its proposal');
+      }
+      const stored = await tx.transaction(async (savepoint) => {
+        const pending = await preparePendingComment({
+          orgId: params.orgId, askerId: params.userId, agentEmployeeId: proposal.agent_employee_id ?? null,
+          params: proposal.params, executor: savepoint,
+        });
+        await storePendingCommentInTx(savepoint, params.orgId, row.id, pending);
+        const refs = agentCommentActionParams(pending);
+        await savepoint.update(agentActions).set({ params: refs })
+          .where(and(eq(agentActions.id, row.id), eq(agentActions.org_id, params.orgId)));
+        return refs;
+      });
+      out.push({ ...current, params: stored });
+    } catch (error) {
+      if (!(error instanceof CommentRefusal)) throw error;
+      await tx.delete(agentActions).where(and(eq(agentActions.id, row.id), eq(agentActions.org_id, params.orgId)));
+      refused.push(COMMENT_ON_DOCUMENT_ACTION);
+      console.warn('[agent-action-proposals] A comment could not be prepared; its action was not stored');
+    }
+  }
+  return { kept: out, refused };
 }
 
 function normalizeApprovalTier(action: ProposedAgentAction): ApprovalTier {

@@ -809,6 +809,31 @@ jobs:
               THEN
                 RAISE EXCEPTION 'document suggestions table missing or different after upgrade';
               END IF;
+              -- Same definitions as apps/api/test/documents-schema-db.test.ts (fresh install): comments, replies and block authors (.157).
+              IF (SELECT string_agg(conname || ': ' || pg_get_constraintdef(oid), ' | ' ORDER BY conname)
+                  FROM pg_constraint WHERE conrelid = 'public.document_comments'::regclass AND contype IN ('c', 'f'))
+                IS DISTINCT FROM 'document_comments_agent_user_id_fkey: FOREIGN KEY (agent_user_id) REFERENCES users(id) | document_comments_author_user_id_fkey: FOREIGN KEY (author_user_id) REFERENCES users(id) | document_comments_document_fk: FOREIGN KEY (org_id, document_id) REFERENCES documents(org_id, id) | document_comments_org_id_fkey: FOREIGN KEY (org_id) REFERENCES orgs(id)'
+                OR (SELECT string_agg(pg_get_indexdef(i.indexrelid), ' | ' ORDER BY c.relname)
+                  FROM pg_index i JOIN pg_class c ON c.oid = i.indexrelid
+                  WHERE i.indrelid = 'public.document_comments'::regclass AND NOT i.indisprimary)
+                IS DISTINCT FROM 'CREATE INDEX document_comments_document_resolved_idx ON public.document_comments USING btree (document_id, resolved_at) | CREATE UNIQUE INDEX document_comments_org_id_id_key ON public.document_comments USING btree (org_id, id)'
+                OR (SELECT string_agg(conname || ': ' || pg_get_constraintdef(oid), ' | ' ORDER BY conname)
+                  FROM pg_constraint WHERE conrelid = 'public.document_comment_replies'::regclass AND contype IN ('c', 'f'))
+                IS DISTINCT FROM 'document_comment_replies_agent_user_id_fkey: FOREIGN KEY (agent_user_id) REFERENCES users(id) | document_comment_replies_author_user_id_fkey: FOREIGN KEY (author_user_id) REFERENCES users(id) | document_comment_replies_comment_fk: FOREIGN KEY (org_id, comment_id) REFERENCES document_comments(org_id, id) | document_comment_replies_org_id_fkey: FOREIGN KEY (org_id) REFERENCES orgs(id)'
+                OR (SELECT string_agg(pg_get_indexdef(i.indexrelid), ' | ' ORDER BY c.relname)
+                  FROM pg_index i JOIN pg_class c ON c.oid = i.indexrelid
+                  WHERE i.indrelid = 'public.document_comment_replies'::regclass AND NOT i.indisprimary)
+                IS DISTINCT FROM 'CREATE INDEX document_comment_replies_comment_idx ON public.document_comment_replies USING btree (comment_id)'
+                OR (SELECT string_agg(conname || ': ' || pg_get_constraintdef(oid), ' | ' ORDER BY conname)
+                  FROM pg_constraint WHERE conrelid = 'public.document_block_authors'::regclass AND contype IN ('c', 'f'))
+                IS DISTINCT FROM 'document_block_authors_document_fk: FOREIGN KEY (org_id, document_id) REFERENCES documents(org_id, id) | document_block_authors_org_id_fkey: FOREIGN KEY (org_id) REFERENCES orgs(id)'
+                OR (SELECT string_agg(pg_get_indexdef(i.indexrelid), ' | ' ORDER BY c.relname)
+                  FROM pg_index i JOIN pg_class c ON c.oid = i.indexrelid
+                  WHERE i.indrelid = 'public.document_block_authors'::regclass AND NOT i.indisprimary)
+                IS DISTINCT FROM 'CREATE UNIQUE INDEX document_block_authors_document_block_key ON public.document_block_authors USING btree (document_id, block_id)'
+              THEN
+                RAISE EXCEPTION 'document comment tables missing or different after upgrade';
+              END IF;
             END \$\$;
           "
           bash scripts/ci/snapshot-upgrade-data.sh "$RUNNER_TEMP/upgrade-after"
@@ -817,7 +842,8 @@ jobs:
         # db:push-full (fresh installs, dev and test databases) and db:upgrade
         # (every existing install) must build the same set of tables, including
         # those that only upgrades create (ics_publish_tokens, user_two_step,
-        # note_files, drives, documents, document_event_links, document_user_settings, document_suggestions), and the same enum labels, functions,
+        # note_files, drives, documents, document_event_links, document_user_settings, document_suggestions, document_comments,
+        # document_comment_replies, document_block_authors), and the same enum labels, functions,
         # triggers and columns: enum labels and trigger functions also come only
         # from upgrades.
         run: |
@@ -828,7 +854,7 @@ jobs:
           tables_sql="SELECT table_name FROM information_schema.tables WHERE table_schema = 'public' AND table_type = 'BASE TABLE' ORDER BY 1"
           psql "$fresh_url" -v ON_ERROR_STOP=1 -Atc "$tables_sql" > "$RUNNER_TEMP/tables-fresh.txt"
           psql "$DATABASE_URL" -v ON_ERROR_STOP=1 -Atc "$tables_sql" > "$RUNNER_TEMP/tables-upgraded.txt"
-          for table in ics_publish_tokens seat_statements user_two_step note_files drives documents document_event_links document_user_settings document_suggestions deft_schema_migrations; do
+          for table in ics_publish_tokens seat_statements user_two_step note_files drives documents document_event_links document_user_settings document_suggestions document_comments document_comment_replies document_block_authors deft_schema_migrations; do
             grep -qx "$table" "$RUNNER_TEMP/tables-fresh.txt" || { echo "fresh install is missing $table" >&2; exit 1; }
           done
           diff --unified --label fresh-install --label upgraded "$RUNNER_TEMP/tables-fresh.txt" "$RUNNER_TEMP/tables-upgraded.txt"

@@ -59,6 +59,10 @@ import {
 import { DOCUMENT_EDIT_ACTION, executeDocumentEditAction } from './document-suggestions.js';
 import type { DirectDocumentEdit } from './document-suggestions.js';
 import { CREATE_DOCUMENT_ACTION, createAgentDocument, documentEditActionParams } from './agent-document-write-tools.js';
+import {
+  agentCommentActionParams, COMMENT_ON_DOCUMENT_ACTION, preparePendingComment, publishAgentComment,
+  storePendingCommentInTx, type PendingAgentComment,
+} from './document-comments.js';
 import { executeWikiWriteAction, TERMINAL_REFUSAL_RESULT, wikiProposalTargetValues } from './wiki-proposal-target.js';
 import {
   MODULE_OPERATION_REQUEST_SCHEMAS,
@@ -1729,6 +1733,11 @@ export async function executeAction(
       // as the person who asked (Defty) or the agent itself; only references are kept.
       case CREATE_DOCUMENT_ACTION:
         return createAgentDocument({ orgId, actionId, creatorId: userId, agentEmployeeId, params });
+
+      // An agent's comment (S1, lib/document-comments.ts): its thread was
+      // stored hidden with the action; running the action shows it.
+      case COMMENT_ON_DOCUMENT_ACTION:
+        return publishAgentComment({ orgId, actionId, params });
 
       case DOCUMENT_SEND_ACTION: {
         let documentActorUserId = userId;
@@ -3604,6 +3613,14 @@ async function executeActionDirectLocked(
   const humanPrincipal = humanMcpPrincipal(params);
   // An edit_document action stores only { document_id, summary, suggestion_id? } (M7, rule C4).
   if (action === DOCUMENT_EDIT_ACTION) params = documentEditActionParams(params);
+  // A comment_on_document action stores { document_id, block_id?, comment_id }
+  // (S1, rule C4): its thread is checked now and stored hidden with the action.
+  // A refusal (a CommentRefusal: fixed text) is thrown before any row is written.
+  let pendingComment: PendingAgentComment | null = null;
+  if (action === COMMENT_ON_DOCUMENT_ACTION) {
+    pendingComment = await preparePendingComment({ orgId, askerId: userId, agentEmployeeId: options?.agentEmployeeId ?? null, params });
+    params = agentCommentActionParams(pendingComment);
+  }
   params = normalizeAgentModuleActionParams(action, params) as Record<string, any>;
   params = normalizeAgentModuleBulkCreateParams(action, params) as Record<string, any>;
   params = normalizeAgentModuleTaskLinkParams(action, params) as Record<string, any>;
@@ -3716,6 +3733,14 @@ async function executeActionDirectLocked(
     actionRecord = claimed.action;
     reusedModuleBulkCreateAction = claimed.reused;
     retryModuleBulkCreateAction = claimed.retry === true;
+  } else if (pendingComment) {
+    const comment = pendingComment;
+    actionRecord = await db.transaction(async (tx) => {
+      const [inserted] = await tx.insert(agentActions).values(actionValues).returning();
+      if (!inserted) throw new Error('Failed to create action log');
+      await storePendingCommentInTx(tx, orgId, inserted.id, comment);
+      return inserted;
+    });
   } else {
     const [inserted] = await db.insert(agentActions).values({ ...actionValues, ...await wikiProposalTargetValues(action, params, orgId, userId) }).returning();
     if (!inserted) throw new Error('Failed to create action log');

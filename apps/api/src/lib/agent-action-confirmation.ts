@@ -74,6 +74,9 @@ export function summarizeConfirmedAction(action: ConfirmedAction) {
     case 'create_note':
     case 'create_document':
       return `Created a document.${documentLink(result)}`;
+    // S1: never the comment's text or the document's title.
+    case 'comment_on_document':
+      return `Added the comment.${documentLink(result)}`;
     case 'edit_document':
       return result.status === 'partially_accepted' ? 'Applied part of the suggested edit.' : 'Applied the suggested edit.';
     case 'note_to_wiki':

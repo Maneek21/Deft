@@ -807,6 +807,21 @@ export const AGENT_TOOLS: Anthropic.Tool[] = [
     },
   },
   {
+    name: 'comment_on_document',
+    description:
+      'Comment on a document: start a comment thread on one of its blocks (block_id, from the <!-- block:<id> --> ids read_document shows; else it is on the whole document), optionally quoting the text it is about. The comment is posted under your name for the person who asked, who must be able to comment on the document. From chat it waits for their one-click approval. Use it when you may not edit, or to raise a question rather than change the text.',
+    input_schema: {
+      type: 'object' as const,
+      properties: {
+        document_id: { type: 'string', description: 'The document to comment on' },
+        block_id: { type: 'string', description: 'Optional: the block the comment is about' },
+        quote: { type: 'string', description: 'Optional: the text in that block the comment is about' },
+        body_markdown: { type: 'string', description: 'The comment, as Markdown' },
+      },
+      required: ['document_id', 'body_markdown'],
+    },
+  },
+  {
     name: 'edit_document',
     description:
       'Edit an existing document by its blocks: read_document first and use the <!-- block:<id> --> ids it shows. Each op is replace (block_id, markdown), insert_after (block_id, markdown), append (markdown) or delete (block_id). Depending on the workspace trust level, the drive, the person\'s setting and their request, the edit goes straight in (the result says landing "direct" and carries an undo action id) or waits as a suggestion only they review (landing "suggest"). A refusal means you can only comment. In a shared chat, a document not everyone there can open comes back withheld: never name or describe it.',
@@ -971,6 +986,9 @@ export const ACTION_TOOLS = new Set([
   // in under the chat exception (lib/agent-document-write-tools.ts) ──────
   'create_document',
   'edit_document',
+  // S1: a comment waits for its card from chat; background work comments
+  // under the usual trust tiers.
+  'comment_on_document',
   // ─── Block 2.2 — thread reply ────────────────────────────────────────
   'post_thread_reply',
   // ─── Block 2.6 — decision writes ────────────────────────────────────

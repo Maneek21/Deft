@@ -50,6 +50,7 @@ import {
   chatEditsOfTrigger, CREATE_DOCUMENT_ACTION, directDocumentEditRefs, DOCUMENT_EDIT_ACTION, documentEditActionParams, EDIT_REFUSAL_COPY,
 } from '../../lib/agent-document-write-tools.js';
 import { documentRoleFor, driveRoleFor, roleAtLeast } from '../../lib/document-access.js';
+import { COMMENT_ON_DOCUMENT_ACTION } from '../../lib/document-comments.js';
 import { syncApprovalToAttention } from '../../lib/attention.js';
 import { loadActionReviewers } from '../../lib/agent-action-requester.js';
 
@@ -579,6 +580,23 @@ export async function resolvePendingActionTargets(
         continue;
       }
       resolvedActions.push({ ...action, params: { ...documentEditActionParams(action.params), ops: action.params.ops } });
+      continue;
+    }
+
+    if (action.action === COMMENT_ON_DOCUMENT_ACTION && !action.agent_employee_id) {
+      // S1: Defty comments for its asker, who must be able to comment on the
+      // document; persisting the proposal checks again and stores its thread.
+      const documentId = typeof action.params.document_id === 'string' ? action.params.document_id : '';
+      const role = documentId ? await documentRoleFor(userId, orgId, documentId) : null;
+      if (!role) {
+        warnings.push('I could not find that document.');
+        continue;
+      }
+      if (!roleAtLeast(role, 'comment')) {
+        warnings.push('You can\'t comment on that document.');
+        continue;
+      }
+      resolvedActions.push(action);
       continue;
     }
 

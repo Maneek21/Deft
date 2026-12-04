@@ -131,6 +131,9 @@ export const TOOL_APPROVAL_TIERS: Record<string, ApprovalTier> = {
   // suggestion only its asker reviews. Background work never edits.
   create_document: 'quick',
   edit_document: 'quick',
+  // S1: a comment as the asker (or the employee itself), who needs comment
+  // access or above. Conservative trust asks; Standard and Autonomous run it.
+  comment_on_document: 'quick',
 
   // ─── Block 2.2 — thread reply ───────────────────────────────────────
   // Same tier as post_message (full) — it posts as the agent's shadow

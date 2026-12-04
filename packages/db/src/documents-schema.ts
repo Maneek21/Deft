@@ -315,6 +315,71 @@ export const documentSuggestions = pgTable('document_suggestions', {
   index('document_suggestions_open_created_idx').on(t.created_at).where(sql`status IN ('pending', 'applying')`),
 ]);
 
+/** Where a comment thread sits in its block: Yjs relative positions (base64) and the text quoted. */
+export type DocumentCommentAnchor = { from?: string; to?: string; quote?: string };
+
+/** A comment thread on a document (S1; upgrade 0.3.0-preview.157). The
+ * upgrade holds what this mirror leaves out: the org-qualified document key
+ * and the trigger (`document_comment_member_check`) refusing a person or an
+ * action of another workspace. `author_user_id` is who it is from (for
+ * Defty, the person who asked); `agent_user_id` the agent that wrote it and
+ * `action_id` its agent action. An agent's comment waiting for approval is
+ * stored deleted until its action runs (lib/document-comments.ts). */
+export const documentComments = pgTable('document_comments', {
+  id: id(),
+  org_id: text('org_id').notNull(),
+  document_id: text('document_id').notNull(),
+  block_id: text('block_id'),
+  anchor: jsonb('anchor').$type<DocumentCommentAnchor>(),
+  body_json: jsonb('body_json').notNull(),
+  body_text: text('body_text').notNull(),
+  author_user_id: text('author_user_id').notNull(),
+  agent_user_id: text('agent_user_id'),
+  action_id: text('action_id'),
+  resolved_at: timestamp('resolved_at'),
+  resolved_by: text('resolved_by'),
+  is_deleted: boolean('is_deleted').default(false).notNull(),
+  created_at: createdAt(),
+  updated_at: updatedAt(),
+}, (t) => [
+  unique('document_comments_org_id_id_key').on(t.org_id, t.id),
+  index('document_comments_document_resolved_idx').on(t.document_id, t.resolved_at),
+]);
+
+/** A reply in a comment thread; the thread key is org-qualified in the upgrade. */
+export const documentCommentReplies = pgTable('document_comment_replies', {
+  id: id(),
+  org_id: text('org_id').notNull(),
+  comment_id: text('comment_id').notNull(),
+  body_json: jsonb('body_json').notNull(),
+  body_text: text('body_text').notNull(),
+  author_user_id: text('author_user_id').notNull(),
+  agent_user_id: text('agent_user_id'),
+  is_deleted: boolean('is_deleted').default(false).notNull(),
+  created_at: createdAt(),
+  updated_at: updatedAt(),
+}, (t) => [
+  index('document_comment_replies_comment_idx').on(t.comment_id),
+]);
+
+/** Who wrote each block of a document (S5 writes it): who created it and who
+ * wrote it last, a person or an agent (by its user). One row per block. */
+export const documentBlockAuthors = pgTable('document_block_authors', {
+  id: id(),
+  org_id: text('org_id').notNull(),
+  document_id: text('document_id').notNull(),
+  block_id: text('block_id').notNull(),
+  created_by_user_id: text('created_by_user_id'),
+  created_by_agent_id: text('created_by_agent_id'),
+  last_user_id: text('last_user_id'),
+  last_agent_id: text('last_agent_id'),
+  last_written_at: timestamp('last_written_at').notNull(),
+  created_at: createdAt(),
+  updated_at: updatedAt(),
+}, (t) => [
+  unique('document_block_authors_document_block_key').on(t.document_id, t.block_id),
+]);
+
 export type DriveRow = typeof drives.$inferSelect;
 export type DriveMemberRow = typeof driveMembers.$inferSelect;
 export type DocFolderRow = typeof docFolders.$inferSelect;
@@ -327,3 +392,6 @@ export type NoteDocumentMapRow = typeof noteDocumentMap.$inferSelect;
 export type DocumentEventLinkRow = typeof documentEventLinks.$inferSelect;
 export type DocumentUserSettingsRow = typeof documentUserSettings.$inferSelect;
 export type DocumentSuggestionRow = typeof documentSuggestions.$inferSelect;
+export type DocumentCommentRow = typeof documentComments.$inferSelect;
+export type DocumentCommentReplyRow = typeof documentCommentReplies.$inferSelect;
+export type DocumentBlockAuthorRow = typeof documentBlockAuthors.$inferSelect;

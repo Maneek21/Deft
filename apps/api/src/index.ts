@@ -60,6 +60,7 @@ import { dailyNoteRoutes } from './routes/daily-notes.js';
 import { driveRoutes } from './routes/drives.js';
 import { docFolderRoutes } from './routes/doc-folders.js';
 import { documentRoutes, documentSettingsRoutes, documentTemplateRoutes } from './routes/documents.js';
+import { documentCommentRoutes } from './routes/document-comments.js';
 import { tagRoutes } from './routes/tags.js';
 import { calendarRoutes } from './routes/calendar.js';
 import { eventRoutes } from './routes/events.js';
@@ -349,6 +350,8 @@ app.route('/api/clips', clipRoutes);
 app.route('/api/daily-notes', dailyNoteRoutes);
 app.route('/api/drives', driveRoutes);
 app.route('/api/doc-folders', docFolderRoutes);
+// S1: a document's comments, before the document routes so /:id/comments is theirs.
+app.route('/api/documents/:id/comments', documentCommentRoutes);
 app.route('/api/documents', documentRoutes);
 app.route('/api/document-templates', documentTemplateRoutes);
 app.route('/api/document-settings', documentSettingsRoutes);

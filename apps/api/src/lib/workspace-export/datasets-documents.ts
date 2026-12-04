@@ -1,7 +1,7 @@
 // Drives and documents in the workspace export (spec 5.11 step 6; plan Task
 // F17). The DRIVES_DOCUMENTS group sits next to NOTES_WIKI_EVENTS
-// (datasets-knowledge.ts); later tasks add comments (S1) and drive files
-// (P1) to it.
+// (datasets-knowledge.ts); S1 adds comments and their replies, and a later
+// task drive files (P1).
 //
 // What the datasets hold:
 // - the whole workspace: every live drive with its folders and members, and
@@ -19,6 +19,11 @@
 //   (spec 5.6; the 25 Nov consult; F17 fix round 1). Who created a drive or
 //   folder, added a drive member or made a share only where Deft shows it
 //   to them (actorSql; rule C4).
+// - comments: the live threads, and their live replies, on the documents the
+//   export holds, as GET /api/documents/:id/comments shows them to everyone
+//   who can open the document; the people they name as the people rule
+//   decides (workspaceUser). An agent's comment still waiting for approval is
+//   stored deleted (lib/document-comments.ts), so it is never exported.
 // Nothing deleted is in either: not a document in a drive's trash, a deleted
 // folder or drive, or a document in a deleted drive. Deleting a folder moves
 // its documents up to its parent folder or the drive root (deleteFolder,
@@ -282,6 +287,34 @@ export const DRIVES_DOCUMENTS: readonly Dataset[] = [
       FROM document_versions export_version
       WHERE export_version.org_id = ${ctx.orgId} AND export_version.document_id IN (SELECT history_documents.id FROM history_documents)
       ORDER BY export_version.document_id, export_version.created_at, export_version.id`,
+  },
+  {
+    // Comment threads on the exported documents (S1), live ones only, with who wrote and resolved them.
+    path: 'data/document_comments.jsonl',
+    query: (ctx) => sql`WITH exported_documents AS MATERIALIZED (${exportedDocumentIdsSql(ctx)})
+      SELECT export_comment.id, export_comment.document_id, export_comment.block_id, export_comment.anchor, export_comment.body_json,
+        ${workspaceUser(ctx, col('export_comment.author_user_id'))} AS author_user_id,
+        ${workspaceUser(ctx, col('export_comment.agent_user_id'))} AS agent_user_id,
+        export_comment.resolved_at, ${workspaceUser(ctx, col('export_comment.resolved_by'))} AS resolved_by,
+        export_comment.created_at, export_comment.updated_at
+      FROM document_comments export_comment
+      WHERE export_comment.org_id = ${ctx.orgId} AND export_comment.is_deleted = false
+        AND export_comment.document_id IN (SELECT exported_documents.id FROM exported_documents)
+      ORDER BY export_comment.document_id, export_comment.created_at, export_comment.id`,
+  },
+  {
+    // The live replies in those threads.
+    path: 'data/document_comment_replies.jsonl',
+    query: (ctx) => sql`WITH exported_documents AS MATERIALIZED (${exportedDocumentIdsSql(ctx)})
+      SELECT export_reply.id, export_reply.comment_id, export_reply.body_json,
+        ${workspaceUser(ctx, col('export_reply.author_user_id'))} AS author_user_id,
+        ${workspaceUser(ctx, col('export_reply.agent_user_id'))} AS agent_user_id,
+        export_reply.created_at, export_reply.updated_at
+      FROM document_comment_replies export_reply
+      JOIN document_comments reply_thread ON reply_thread.id = export_reply.comment_id AND reply_thread.org_id = export_reply.org_id
+      WHERE export_reply.org_id = ${ctx.orgId} AND export_reply.is_deleted = false AND reply_thread.is_deleted = false
+        AND reply_thread.document_id IN (SELECT exported_documents.id FROM exported_documents)
+      ORDER BY export_reply.comment_id, export_reply.created_at, export_reply.id`,
   },
   {
     // The files a document uses (each listed in files.jsonl, with its bytes in attachments/). `in_current` is

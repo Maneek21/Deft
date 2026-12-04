@@ -28,7 +28,7 @@ import { attachmentList, attachmentRead } from './attachments.js';
 import { workspacePlanImport } from './workspace-plan-import.js';
 import { documentSend } from './document-send.js';
 import {
-  documentToolSchemas, employeeDocumentCreate, employeeDocumentEdit, employeeDocumentGet, employeeDocumentSearch, employeeDriveList,
+  documentToolSchemas, employeeDocumentComment, employeeDocumentCreate, employeeDocumentEdit, employeeDocumentGet, employeeDocumentSearch, employeeDriveList,
   employeeWorkItemClose, workItemCloseSchema,
 } from './documents.js';
 import { taskCreate, taskUpdate, messagePost, sendMessage } from './writes.js';
@@ -178,6 +178,8 @@ const unguardedWriteTools: Record<string, ToolHandler> = {
   // M8: a document as the employee, and an edit for the person its work item came from.
   document_create: employeeDocumentCreate as ToolHandler,
   document_edit: employeeDocumentEdit as ToolHandler,
+  // S1: a comment as the employee, through its own grants, no work item.
+  document_comment: employeeDocumentComment as ToolHandler,
   // M8 consult O-F1: the employee closes its own finished work item, which then authorizes no more edits.
   work_item_close: employeeWorkItemClose as ToolHandler,
   space_memory_set: spaceMemorySet as ToolHandler,

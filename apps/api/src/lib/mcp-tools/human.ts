@@ -110,7 +110,7 @@ import { RUNTIME_WORKFLOW_NAMES, RUNTIME_WORKFLOW_SCOPES, isRuntimeWorkflowTool,
 import { deleteOwnNativeEvent } from '../native-event-delete.js';
 import {
   DEPRECATED_HUMAN_NOTE_TOOLS, DOCUMENT_TOOL_SCOPES, HUMAN_DOCUMENT_TOOL_DESCRIPTIONS, documentCreateReference, documentCreateReplay,
-  editNoteContentAsPerson, humanDocumentCreate, humanDocumentEdit, humanDocumentGet, humanDocumentSearch, humanDriveList,
+  editNoteContentAsPerson, humanDocumentComment, humanDocumentCreate, humanDocumentEdit, humanDocumentGet, humanDocumentSearch, humanDriveList,
   logDeprecatedHumanNoteTool, noteGetAdapter, noteListAdapter,
 } from './documents.js';
 import { createDocumentFromParams } from '../agent-document-write-tools.js';
@@ -293,6 +293,7 @@ export const HUMAN_WRITE_TOOLS = new Set([
   'send_message',
   'document_create',
   'document_edit',
+  'document_comment',
   'note_create',
   'note_update',
   'note_archive',
@@ -414,6 +415,8 @@ export const HUMAN_TOOLS: Record<string, HumanToolHandler> = {
   document_create: (args: Record<string, unknown>, ctx: HumanToolContext) => withIdempotency('document_create', args, ctx,
     () => humanDocumentCreate(args, ctx), { storedAs: documentCreateReference, replay: documentCreateReplay(ctx) }),
   document_edit: humanDocumentEdit,
+  // S1: a comment, made now, as the person.
+  document_comment: humanDocumentComment,
   // Deprecated aliases (M8; fix round 1, I4): adapters onto the document tools' own paths (mcp-tools/documents.ts):
   // note_list onto document_search, note_get onto document_get, note_create onto document_create, note_update's
   // content onto document_edit (its landing rules), note_archive onto the document trash.

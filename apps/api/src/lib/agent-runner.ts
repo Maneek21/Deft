@@ -36,6 +36,7 @@ import { executeAction, executeActionDirect, isModuleWriteAction } from './agent
 import { draftToolInputForStorage, isDraftTextAction } from './document-draft-params.js';
 import { citationForStorage, documentToolCallForStorage, holdDocumentToolResponse, type DocumentRef, type WithheldRef } from './document-audience.js';
 import { CREATE_DOCUMENT_ACTION, DOCUMENT_EDIT_ACTION, runDocumentEditCall } from './agent-document-write-tools.js';
+import { COMMENT_ON_DOCUMENT_ACTION, CommentRefusal, commentToolInputForStorage } from './document-comments.js';
 import { shouldAutoExecute, getApprovalTier, isDestructiveAction, type ApprovalTier, type TrustLevel } from './agent-approval.js';
 import { getMCPToolsForAgent, mcpToolToAnthropicFormat } from './mcp-tools.js';
 import { getIO } from '../socket.js';
@@ -985,7 +986,12 @@ export async function runAgentQuery(params: {
             null, // no conversation_id for background actions
             approvalTier,
             { agentEmployeeId, source: 'background' },
-          );
+          ).catch((refusal: unknown) => {
+            // S1: a comment the agent may not make (no access, a missing block)
+            // is refused before any action is written; the model is told why.
+            if (!(refusal instanceof CommentRefusal)) throw refusal;
+            return { actionId: null, success: false, result: null, error: refusal.message, requiresApproval: false, approvalTier: undefined };
+          });
           // F15 B-I1 and M7 (rule C4; fix round 5 for the note and canvas
           // titles): a draft tool's call is recorded with each text as its size
           // wherever this run keeps it (the assistant blocks callers store as
@@ -996,6 +1002,8 @@ export async function runAgentQuery(params: {
             const documentId = [written.document_id, written.canvas_document_id].find((value): value is string => typeof value === 'string') ?? null;
             tool.input = draftToolInputForStorage(tool.name, tool.input, documentId) as typeof tool.input;
           }
+          // S1 (rule C4): a comment's call is kept as its document and block, its text as sizes.
+          if (tool.name === COMMENT_ON_DOCUMENT_ACTION) tool.input = commentToolInputForStorage(tool.input) as typeof tool.input;
           let modelResult = result;
           if (success && tool.name === CREATE_DOCUMENT_ACTION) {
             // M3: the created document is held to the conversation's audience.
@@ -1009,10 +1017,11 @@ export async function runAgentQuery(params: {
             modelResult = held.result;
           }
           executedActions.push({ actionId, action: tool.name, params: tool.input, success, result, error });
-          if (requiresApproval) {
+          if (requiresApproval && actionId) {
             pendingActions.push({
               action: tool.name,
-              params: toolInput,
+              // S1: a waiting comment's action and hidden thread are stored already; it is linked by id.
+              params: tool.name === COMMENT_ON_DOCUMENT_ACTION ? commentToolInputForStorage(toolInput) : toolInput,
               tool_use_id: tool.id,
               approval_tier: currentTier ?? approvalTier,
               agent_employee_id: agentEmployeeId ?? null,
@@ -1057,6 +1066,8 @@ export async function runAgentQuery(params: {
           // (agent_blocks) never does: a document draft's title and Markdown,
           // and since fix round 5 a note's or canvas's title and content.
           if (isDraftTextAction(tool.name)) tool.input = draftToolInputForStorage(tool.name, tool.input) as typeof tool.input;
+          // S1 (rule C4): a comment's text waits on its hidden thread, never in the run.
+          if (tool.name === COMMENT_ON_DOCUMENT_ACTION) tool.input = commentToolInputForStorage(tool.input) as typeof tool.input;
           toolResults.push({
             type: 'tool_result' as const,
             tool_use_id: tool.id,

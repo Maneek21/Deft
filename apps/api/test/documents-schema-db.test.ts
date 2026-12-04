@@ -7,13 +7,17 @@ import { UPGRADE_NOTIFICATION_TYPES, asStoredNotificationType } from '../src/lib
 
 // Drives and documents are created by upgrade 0.3.0-preview.155, and meeting
 // notes links, each person's agent edit setting and agent edit suggestions
-// by 0.3.0-preview.156 (db:push-full and db:upgrade both apply them), not by
+// by 0.3.0-preview.156, and comments, their replies and who wrote each block
+// by 0.3.0-preview.157 (db:push-full and db:upgrade both apply them), not by
 // schema.ts.
 
 const DRIVE_TABLES = [
   'doc_favorites',
   'doc_folders',
   'document_attachments',
+  'document_block_authors',
+  'document_comment_replies',
+  'document_comments',
   'document_event_links',
   'document_shares',
   'document_suggestions',
@@ -87,7 +91,7 @@ before(async () => {
 
 after(async () => {
   const orgIds = [orgA, orgB];
-  for (const table of ['document_suggestions', 'agent_actions', 'document_user_settings', 'document_event_links', 'document_shares', 'drive_members',
+  for (const table of ['document_comment_replies', 'document_comments', 'document_block_authors', 'document_suggestions', 'agent_actions', 'document_user_settings', 'document_event_links', 'document_shares', 'drive_members',
     'document_versions', 'document_attachments', 'doc_favorites', 'note_document_map', 'documents', 'doc_folders', 'drives', 'events', 'spaces', 'org_members']) {
     await client.query(`DELETE FROM ${table} WHERE org_id = ANY($1)`, [orgIds]);
   }
@@ -106,7 +110,8 @@ test('the Drizzle mirror matches every column the upgrade creates', async () => 
   const mirrors = [documentsSchema.drives, documentsSchema.driveMembers, documentsSchema.docFolders,
     documentsSchema.documents, documentsSchema.documentShares, documentsSchema.documentVersions,
     documentsSchema.documentAttachments, documentsSchema.docFavorites, documentsSchema.noteDocumentMap, documentsSchema.drivesMoveRuns,
-    documentsSchema.documentEventLinks, documentsSchema.documentUserSettings, documentsSchema.documentSuggestions];
+    documentsSchema.documentEventLinks, documentsSchema.documentUserSettings, documentsSchema.documentSuggestions,
+    documentsSchema.documentComments, documentsSchema.documentCommentReplies, documentsSchema.documentBlockAuthors];
   const sqlType = (type: string) => (type === 'timestamp' ? 'timestamp without time zone' : type);
   const mirrored = mirrors.map(getTableConfig);
   assert.deepEqual(mirrored.map((table) => table.name).sort(), DRIVE_TABLES);
@@ -213,6 +218,7 @@ test('notification_type has document_shared; entity_tag_type has document', asyn
     .map((row) => row.label);
   for (const type of UPGRADE_NOTIFICATION_TYPES) assert.ok(labels.includes(type), type);
   assert.equal(asStoredNotificationType('document_shared'), 'document_shared');
+  assert.ok(labels.includes('document_comment') && labels.includes('document_mention'), 'the .157 labels');
 });
 
 test('team_resource_type has document', async () => {
@@ -367,6 +373,35 @@ test("a suggestion names its own workspace's action, asker and agent, once per a
   assert.equal((await client.query('SELECT 1 FROM document_suggestions WHERE id = $1', [id])).rowCount, 0);
 });
 
+test("a comment, reply or block author naming another workspace's person or action is refused by the member trigger", async () => {
+  const doc = await document(orgA, await drive(orgA));
+  const actionB = newId();
+  await client.query(`INSERT INTO agent_actions (id, org_id, user_id, action, params, approval_tier)
+    VALUES ($1, $2, $3, 'comment_on_document', '{}', 'quick')`, [actionB, orgB, bob]);
+  const body = '{"type":"doc","content":[]}';
+  const comment = `INSERT INTO document_comments (id, org_id, document_id, block_id, body_json, body_text, author_user_id, agent_user_id, action_id)
+    VALUES ($1, $2, $3, 'b1', $4, '', $5, $6, $7)`;
+  await rejectsWith('23503', comment, [newId(), orgA, doc, body, bob, null, null]);
+  await rejectsWith('23503', comment, [newId(), orgA, doc, body, alice, bob, null]);
+  await rejectsWith('23503', comment, [newId(), orgA, doc, body, alice, null, actionB]);
+  await rejectsWith('23503', comment, [newId(), orgB, doc, body, bob, null, null]);
+  const id = newId();
+  await client.query(comment, [id, orgA, doc, body, alice, carol, null]);
+  await rejectsWith('23503', 'UPDATE document_comments SET resolved_by = $1, resolved_at = now() WHERE id = $2', [bob, id]);
+  await client.query('UPDATE document_comments SET resolved_by = $1, resolved_at = now() WHERE id = $2', [carol, id]);
+  const reply = `INSERT INTO document_comment_replies (id, org_id, comment_id, body_json, body_text, author_user_id, agent_user_id)
+    VALUES ($1, $2, $3, $4, '', $5, $6)`;
+  await rejectsWith('23503', reply, [newId(), orgA, id, body, bob, null]);
+  await rejectsWith('23503', reply, [newId(), orgB, id, body, bob, null]);
+  await client.query(reply, [newId(), orgA, id, body, carol, alice]);
+  const author = `INSERT INTO document_block_authors (id, org_id, document_id, block_id, created_by_user_id, last_agent_id, last_written_at)
+    VALUES ($1, $2, $3, $4, $5, $6, now())`;
+  await rejectsWith('23503', author, [newId(), orgA, doc, 'b1', bob, null]);
+  await rejectsWith('23503', author, [newId(), orgA, doc, 'b1', alice, bob]);
+  await client.query(author, [newId(), orgA, doc, 'b1', alice, carol]);
+  await rejectsWith('23505', author, [newId(), orgA, doc, 'b1', alice, null]);
+});
+
 test('a retried agent edit stores one version', async () => {
   const doc = await document(orgA, await drive(orgA));
   const version = `INSERT INTO document_versions (id, org_id, document_id, kind, action_id, content_json, size_bytes)
@@ -448,6 +483,34 @@ const DEFINITIONS: Record<string, { constraints: string; indexes: string }> = {
       "CREATE INDEX document_suggestions_open_created_idx ON public.document_suggestions USING btree (created_at) WHERE (status = ANY (ARRAY['pending'::text, 'applying'::text]))",
     ].join(' | '),
   },
+  document_comments: {
+    constraints: [
+      'document_comments_agent_user_id_fkey: FOREIGN KEY (agent_user_id) REFERENCES users(id)',
+      'document_comments_author_user_id_fkey: FOREIGN KEY (author_user_id) REFERENCES users(id)',
+      'document_comments_document_fk: FOREIGN KEY (org_id, document_id) REFERENCES documents(org_id, id)',
+      'document_comments_org_id_fkey: FOREIGN KEY (org_id) REFERENCES orgs(id)',
+    ].join(' | '),
+    indexes: [
+      'CREATE INDEX document_comments_document_resolved_idx ON public.document_comments USING btree (document_id, resolved_at)',
+      'CREATE UNIQUE INDEX document_comments_org_id_id_key ON public.document_comments USING btree (org_id, id)',
+    ].join(' | '),
+  },
+  document_comment_replies: {
+    constraints: [
+      'document_comment_replies_agent_user_id_fkey: FOREIGN KEY (agent_user_id) REFERENCES users(id)',
+      'document_comment_replies_author_user_id_fkey: FOREIGN KEY (author_user_id) REFERENCES users(id)',
+      'document_comment_replies_comment_fk: FOREIGN KEY (org_id, comment_id) REFERENCES document_comments(org_id, id)',
+      'document_comment_replies_org_id_fkey: FOREIGN KEY (org_id) REFERENCES orgs(id)',
+    ].join(' | '),
+    indexes: 'CREATE INDEX document_comment_replies_comment_idx ON public.document_comment_replies USING btree (comment_id)',
+  },
+  document_block_authors: {
+    constraints: [
+      'document_block_authors_document_fk: FOREIGN KEY (org_id, document_id) REFERENCES documents(org_id, id)',
+      'document_block_authors_org_id_fkey: FOREIGN KEY (org_id) REFERENCES orgs(id)',
+    ].join(' | '),
+    indexes: 'CREATE UNIQUE INDEX document_block_authors_document_block_key ON public.document_block_authors USING btree (document_id, block_id)',
+  },
   document_shares: {
     constraints: [
       'document_shares_document_fk: FOREIGN KEY (org_id, document_id) REFERENCES documents(org_id, id)',
@@ -462,7 +525,7 @@ const DEFINITIONS: Record<string, { constraints: string; indexes: string }> = {
   },
 };
 
-test('documents, drive_members, document_shares, document_event_links, document_user_settings and document_suggestions have the definitions the upgrade job checks', async () => {
+test('documents, drive_members, document_shares, document_event_links, document_user_settings, document_suggestions and the comment tables have the definitions the upgrade job checks', async () => {
   for (const [table, expected] of Object.entries(DEFINITIONS)) {
     const constraints = await client.query<{ v: string }>(constraintsSql, [`public.${table}`]);
     const indexes = await client.query<{ v: string }>(indexesSql, [`public.${table}`]);
