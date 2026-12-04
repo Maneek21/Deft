@@ -22,7 +22,7 @@ import { Hono } from 'hono';
 import { z } from 'zod';
 import { and, eq, inArray } from 'drizzle-orm';
 import { labels, projects } from '@deft/db/schema';
-import { TaskViewConfigV1Schema, type TaskViewRow } from '@deft/shared';
+import { TASK_VIEW_STATUSES, TaskViewConfigV1Schema, type TaskViewRow } from '@deft/shared';
 import { db } from '../lib/db.js';
 import { canSeePerson, peopleViewer, visiblePersonIds } from '../lib/people-visibility.js';
 import { visibleProjectSql } from '../lib/project-visibility.js';
@@ -31,6 +31,11 @@ import { queryCompactTasks } from '../lib/task-compact-query.js';
 export const taskViewRoutes = new Hono();
 
 const rowsSchema = z.object({ config: TaskViewConfigV1Schema });
+
+type TaskViewStatus = (typeof TASK_VIEW_STATUSES)[number];
+const taskViewStatuses = new Set<string>(TASK_VIEW_STATUSES);
+/** True for one of the six task statuses a task view shows (every engineering-default status is one). */
+const isTaskViewStatus = (status: string): status is TaskViewStatus => taskViewStatuses.has(status);
 
 function isoDate(value: Date | string | null): string | null {
   if (value === null) return null;
@@ -89,7 +94,7 @@ taskViewRoutes.post('/rows', async (c) => {
         priority: task.priority,
         due_date: isoDate(task.due_date),
         project: { id: task.project_id, name: task.project_name },
-        allowed_next_statuses: task.allowed_next_statuses,
+        allowed_next_statuses: task.allowed_next_statuses.filter(isTaskViewStatus),
       };
     });
     return c.json({ rows });
