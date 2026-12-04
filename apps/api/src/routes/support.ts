@@ -18,7 +18,7 @@ import { eq } from 'drizzle-orm';
 import { z } from 'zod';
 import { users } from '@deft/db/schema';
 import { db } from '../lib/db.js';
-import { createInviteClientKey } from '../lib/invite-client-ip.js';
+import { createRateLimitClientKey } from '../lib/invite-client-ip.js';
 import { isPausedStart } from '../lib/paused-start.js';
 import { browserFamily, scrubRequestIds } from '../lib/telemetry/scrub.js';
 import { webPageTemplate } from '../lib/telemetry/route-templates.js';
@@ -62,7 +62,7 @@ const limited = (c: Context) => c.json({ error: 'Too many reports. Try again in 
 
 export function createSupportRoutes(limits: { perPerson?: number; perAddress?: number; windowMs?: number } = {}) {
   const windowMs = limits.windowMs ?? 10 * 60 * 1000;
-  const addressKey = createInviteClientKey();
+  const addressKey = createRateLimitClientKey();
   const perPerson = rateLimiter({
     windowMs,
     limit: limits.perPerson ?? 5,

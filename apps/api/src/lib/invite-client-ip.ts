@@ -41,3 +41,23 @@ export function createInviteClientKey(
     return peer;
   };
 }
+
+
+/** Rate-limit identity only. Never use this prefix in audit or invite records. */
+export function rateLimitAddressKey(value: string): string {
+  const address = canonicalIp(value);
+  if (!address) return 'unknown';
+  if (isIP(address) === 4) return address;
+  const [left, right = ''] = address.split('::');
+  const head = left ? left.split(':') : [];
+  const tail = right ? right.split(':') : [];
+  const groups = address.includes('::') ? [...head, ...Array(8 - head.length - tail.length).fill('0'), ...tail] : head;
+  return groups.slice(0, 4).map(group => Number.parseInt(group, 16).toString(16)).join(':') + '::/64';
+}
+
+export function createRateLimitClientKey(
+  ...options: Parameters<typeof createInviteClientKey>
+): (c: Context) => Promise<string> {
+  const address = createInviteClientKey(...options);
+  return async c => rateLimitAddressKey(await address(c));
+}

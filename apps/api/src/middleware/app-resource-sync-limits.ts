@@ -1,6 +1,5 @@
-import { isIP } from 'node:net';
 import type { Context, MiddlewareHandler } from 'hono';
-import { createInviteClientKey } from '../lib/invite-client-ip.js';
+import { createInviteClientKey, rateLimitAddressKey } from '../lib/invite-client-ip.js';
 
 type Bucket = { window_start: number; generation: number; count: number; in_flight: number };
 const authenticatedHeartbeats = new WeakSet<Context>();
@@ -28,8 +27,7 @@ function positive(value: number | undefined, fallback: number) {
   return value !== undefined && Number.isSafeInteger(value) && value > 0 ? value : fallback;
 }
 function peerKey(value: string | null | undefined) {
-  const candidate = value?.trim();
-  return candidate && candidate.length <= 45 && isIP(candidate) !== 0 ? candidate : 'unknown';
+  return rateLimitAddressKey(value?.trim() ?? '');
 }
 function tick(bucket: Bucket, now: number) {
   if (now < bucket.window_start || now - bucket.window_start >= 60_000) {
