@@ -575,6 +575,7 @@ export function AppMenu({
   ariaLabel?: string;
 }) {
   useReturnFocus(open, anchorRef);
+  const menuId = useId();
   const itemRefs = useRef<Array<HTMLButtonElement | null>>([]);
   const [isMobile, setIsMobile] = useState(false);
   const [raised, setRaised] = useState(false);
@@ -599,14 +600,24 @@ export function AppMenu({
           {header}
         </div>
       )}
-      {items.map((item, index) => (
+      {items.map((item, index) => {
+        // An item's description describes it and never names it (CONN-B2 fix round 3): the button is
+        // labelled by its label alone and described by a hidden copy of the description outside it, so its
+        // accessible name and its text are the label. The description shows as the label's second line,
+        // drawn from a data attribute, so nothing changes on screen.
+        const labelId = `${menuId}-item-${index}-label`;
+        const descriptionId = `${menuId}-item-${index}-description`;
+        return (
         <Fragment key={index}>
         {item.separatorBefore && <div role="separator" className="my-1 h-px" style={{ background: 'var(--outline-variant)' }}/>}
+        {item.description && <span id={descriptionId} hidden>{item.description}</span>}
         <button
           type="button"
           ref={(node) => { itemRefs.current[index] = node; }}
           role={item.checked === undefined ? 'menuitem' : 'menuitemradio'}
           aria-checked={item.checked}
+          aria-labelledby={item.description ? labelId : undefined}
+          aria-describedby={item.description ? descriptionId : undefined}
           disabled={item.disabled}
           onClick={async () => {
             if (item.disabled) return;
@@ -627,14 +638,16 @@ export function AppMenu({
         >
           {(item.checked !== undefined || item.icon) && <span className={item.checked !== undefined ? 'flex w-[14px] shrink-0 items-center justify-center' : 'flex-shrink-0'}>{item.checked ? <Check size={14} aria-hidden="true"/> : item.icon}</span>}
           <span className="min-w-0 flex-1">
-            <span className="block truncate">{item.label}</span>
-            {item.description && <span className="block text-[12px]" style={{ color: 'var(--on-surface-variant)' }}>{item.description}</span>}
+            <span id={item.description ? labelId : undefined} className="block truncate">{item.label}</span>
+            {item.description && <span aria-hidden="true" data-description={item.description}
+              className="block text-[12px] after:content-[attr(data-description)]" style={{ color: 'var(--on-surface-variant)' }}/>}
           </span>
         </button>
         </Fragment>
-      ))}
+        );
+      })}
     </div>
-  ), [ariaLabel, focusMenu, header, isMobile, items, onClose]);
+  ), [ariaLabel, focusMenu, header, isMobile, items, menuId, onClose]);
 
   if (isMobile) {
     return (
