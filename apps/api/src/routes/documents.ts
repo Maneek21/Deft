@@ -37,9 +37,11 @@
 // unless `include_subpages` is false (DELETE takes it as an optional body).
 //
 // Versions (F8; the rules are in lib/document-versions.ts): every route needs
-// edit. A document the caller can't open is 404, checked first; then a role
-// below edit is 403 FORBIDDEN_ROLE; then a version that isn't the document's
-// is 404 VERSION_NOT_FOUND. GET /:id/versions[?limit=&before=] lists newest
+// edit. A document the caller can't open is 404, checked first; then the two
+// reads, GET /:id/versions and GET /:id/versions/:vid, refuse a guest at any
+// role, edit included, with 403 FORBIDDEN_ROLE (G2: a guest sees only the
+// current document); then a role below edit is 403 FORBIDDEN_ROLE; then a
+// version that isn't the document's is 404 VERSION_NOT_FOUND. GET /:id/versions[?limit=&before=] lists newest
 // first, at most 200 a page (default 100), `next_before` continuing;
 // GET /:id/versions/:vid adds `content_json`; POST /:id/versions { name }
 // names the current content; POST /:id/versions/:vid/restore takes no body.

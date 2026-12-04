@@ -343,11 +343,57 @@ test('history needs can edit: a commenter and a guest get 403', { skip: !url && 
   }
   assert.deepEqual((await versionRows(doc)).map((r) => r.id), [version.id], 'nothing was saved or restored');
 
-  // It is the role that counts: a guest who can edit sees history.
+  // A guest sees only the current document, even with edit (G2): the list and a version read stay 403.
   await fx!.share(doc, { user: people.guest }, 'edit');
-  const listed = await call(people.guest, 'GET', listPath(doc));
+  for (const path of [listPath(doc), `${listPath(doc)}/${version.id}`]) {
+    const res = await call(people.guest, 'GET', path);
+    assert.equal(res.status, 403, `GET ${path.replace(doc, ':id')} as the guest with edit`);
+    assert.equal(res.body.code, 'FORBIDDEN_ROLE');
+  }
+});
+
+// ---------------------------------------------------------------------------
+// G2 (owner's ruling, 4 Dec 2026): guests can't list or open old versions
+
+test('guests can’t list or open old versions: a guest with edit gets 403, a guest who can’t open the document 404, a member with edit lists and reads as today', { skip: !url && SKIP }, async () => {
+  const { people } = fx!;
+  const drive = await fx!.insertDrive({ kind: 'private', name: 'Guest history' });
+  await fx!.addDriveMember(drive, { user: people.member }, 'edit');
+  const doc = await fx!.insertDocument({ driveId: drive, title: 'Shared with a guest', json: canonical(paragraphs('Current')) });
+  const version = { id: await insertVersion(doc, canonical(paragraphs('Earlier')), 'v1') };
+  await fx!.share(doc, { user: people.guest }, 'edit');
+  await fx!.share(doc, { user: people.member2 }, 'edit');
+  const strangerGuest = await fx!.addPerson({ role: 'guest' });
+
+  const reads = (versionId: string) => [listPath(doc), `${listPath(doc)}/${versionId}`];
+
+  // A guest with edit: 403 FORBIDDEN_ROLE on the list and on a version read, a real version or a made-up one alike.
+  for (const versionId of [version.id, randomUUID()]) {
+    for (const path of reads(versionId)) {
+      const res = await call(people.guest, 'GET', path);
+      assert.equal(res.status, 403, `GET ${path.replace(doc, ':id')} as a guest with edit`);
+      assert.equal(res.body.code, 'FORBIDDEN_ROLE');
+      assert.equal(res.body.error, 'Guests see only the current document');
+    }
+  }
+
+  // A guest who can't open the document: 404 NOT_FOUND, as before, so nothing says the document exists.
+  for (const versionId of [version.id, randomUUID()]) {
+    for (const path of reads(versionId)) {
+      const res = await call(strangerGuest, 'GET', path);
+      assert.equal(res.status, 404, `GET ${path.replace(doc, ':id')} as a guest who can't open the document`);
+      assert.equal(res.body.code, 'NOT_FOUND');
+    }
+  }
+
+  // A member with edit lists and reads versions as today.
+  const listed = await call(people.member2, 'GET', listPath(doc));
   assert.equal(listed.status, 200, JSON.stringify(listed.body));
   assert.deepEqual(listed.body.versions.map((v: { id: string }) => v.id), [version.id]);
+  const read = await call(people.member2, 'GET', `${listPath(doc)}/${version.id}`);
+  assert.equal(read.status, 200, JSON.stringify(read.body));
+  assert.equal(read.body.version.id, version.id);
+  assert.equal(jsonToText(read.body.version.content_json), 'Earlier');
 });
 
 test('versions list newest first with kind, name and author', { skip: !url && SKIP }, async () => {
