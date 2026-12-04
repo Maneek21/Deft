@@ -26,6 +26,7 @@
  */
 import { Hono } from 'hono';
 import { z } from 'zod';
+import { boundedTextIdSchema } from '../lib/input-text.js';
 import crypto from 'node:crypto';
 import { eq, and, desc } from 'drizzle-orm';
 import { db } from '../lib/db.js';
@@ -67,7 +68,7 @@ function verifySecret(secret: string, hash: string): boolean {
 
 // ─── Authenticated surface ─────────────────────────────────────────────
 const createSchema = z.object({
-  agent_employee_id: z.string().min(1),
+  agent_employee_id: boundedTextIdSchema,
   label: z.string().max(200).optional(),
 });
 

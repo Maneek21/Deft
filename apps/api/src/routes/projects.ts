@@ -1,5 +1,6 @@
 import { Hono } from 'hono';
 import { z } from 'zod';
+import { boundedTextIdSchema, projectNameSchema } from '../lib/input-text.js';
 import { eq, and, desc, gt, sql, inArray, isNull } from 'drizzle-orm';
 import { loadMessageForMember } from '../lib/space-membership.js';
 import { db } from '../lib/db.js';
@@ -114,13 +115,19 @@ projectRoutes.get('/recently-deleted', async (c) => {
   }
 });
 
+async function isActiveProjectLead(orgId: string, userId: string): Promise<boolean> {
+  const [newLead] = await db.select({ id: orgMembers.id }).from(orgMembers)
+    .where(and(eq(orgMembers.org_id, orgId), eq(orgMembers.user_id, userId), eq(orgMembers.is_active, true))).limit(1);
+  return !!newLead;
+}
+
 const createProjectSchema = z.object({
   name: z.string().min(1),
   prefix: z.string().min(2).max(6),
   description: z.string().optional(),
   icon: z.string().optional(),
   color: z.string().optional(),
-  lead_id: z.string().optional(),
+  lead_id: boundedTextIdSchema.or(z.literal('')).transform(value => value.trim() ? value : null).optional(),
 });
 
 // POST /api/projects — create project
@@ -142,6 +149,10 @@ projectRoutes.post('/', async (c) => {
     // role is read from org_members, not the session.
     if ((await peopleViewer(user.org_id, user.id)).guest) {
       return c.json({ error: "Guests can't create projects; ask a member", code: 'FORBIDDEN' }, 403);
+    }
+
+    if (lead_id && !(await isActiveProjectLead(user.org_id, lead_id))) {
+      return c.json({ error: 'The lead must be an active member of this workspace', code: 'VALIDATION_ERROR' }, 400);
     }
 
     // Ensure prefix is uppercase
@@ -281,7 +292,7 @@ projectRoutes.get('/:id/velocity', async (c) => {
 // ═══ UPDATE / ARCHIVE / SOFT-DELETE / RESTORE (Task 5.8) ═══
 
 const updateProjectSchema = z.object({
-  name: z.string().min(1).optional(),
+  name: projectNameSchema.optional(),
   description: z.string().nullable().optional(),
   icon: z.string().nullable().optional(),
   color: z.string().nullable().optional(),
@@ -345,9 +356,7 @@ projectRoutes.patch('/:id', async (c) => {
       if (refusal) return c.json(refusal, 403);
       // The new lead is an active member of this workspace.
       if (updates.lead_id) {
-        const [newLead] = await db.select({ id: orgMembers.id }).from(orgMembers)
-          .where(and(eq(orgMembers.org_id, user.org_id), eq(orgMembers.user_id, updates.lead_id), eq(orgMembers.is_active, true))).limit(1);
-        if (!newLead) return c.json({ error: 'The lead must be an active member of this workspace', code: 'VALIDATION_ERROR' }, 400);
+        if (!(await isActiveProjectLead(user.org_id, updates.lead_id))) return c.json({ error: 'The lead must be an active member of this workspace', code: 'VALIDATION_ERROR' }, 400);
       }
     }
     if (Object.keys(updates).length === 0) {

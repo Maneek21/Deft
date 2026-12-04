@@ -70,7 +70,7 @@ const createNoteSchema = z.object({
 
 const shareNoteSchema = z.object({
   user_id: z.string().min(1),
-  permission: z.string().optional().default('view'),
+  permission: z.enum(['view']).optional().default('view'),
 });
 
 const updateNoteSchema = z.object({
@@ -141,6 +141,10 @@ dailyNoteRoutes.patch('/folders/:id', async (c) => {
     updates.parent_folder_id = body.parent_folder_id;
   }
   if (body.sort_order !== undefined) updates.sort_order = body.sort_order;
+
+  if (Object.keys(updates).length === 0) {
+    return c.json({ error: 'No fields to update', code: 'VALIDATION_ERROR' }, 400);
+  }
 
   const [updated] = await db.update(noteFolders)
     .set(updates)
@@ -235,10 +239,11 @@ dailyNoteRoutes.get('/', async (c) => {
 // POST / — create a new note (optionally from template)
 dailyNoteRoutes.post('/', async (c) => {
   const user = c.get('user');
-  const body = await c.req.json().catch(() => ({}));
+  const body = await c.req.json().catch(() => null);
   const parsed = createNoteSchema.safeParse(body);
-  const visibility = parsed.success && parsed.data.visibility ? parsed.data.visibility : 'private';
-  const visibilitySpaceId = parsed.success && parsed.data.visibility_space_id ? parsed.data.visibility_space_id : null;
+  if (!parsed.success) return c.json({ error: 'Invalid input', code: 'VALIDATION_ERROR' }, 400);
+  const visibility = parsed.data.visibility;
+  const visibilitySpaceId = parsed.data.visibility_space_id ?? null;
 
   if (visibility === 'space') {
     if (!visibilitySpaceId) {
@@ -250,13 +255,13 @@ dailyNoteRoutes.post('/', async (c) => {
     }
   }
 
-  if (parsed.success && parsed.data.folder_id && !(await ownsFolder(parsed.data.folder_id, user))) {
+  if (parsed.data.folder_id && !(await ownsFolder(parsed.data.folder_id, user))) {
     return c.json(FOLDER_NOT_FOUND, 404);
   }
 
   // One transaction: the note and the links to its images (note-file-claims.ts).
   const note = await db.transaction((tx) => createNativeNote(tx, user, {
-    ...(parsed.success ? parsed.data : {}),
+    ...parsed.data,
     visibility,
     visibility_space_id: visibility === 'space' ? visibilitySpaceId : null,
   }));

@@ -1,5 +1,6 @@
 import { Hono } from 'hono';
 import { z } from 'zod';
+import { postgresTextSchema } from '../lib/input-text.js';
 import { eq, and, asc, desc, sql, inArray } from 'drizzle-orm';
 import { db } from '../lib/db.js';
 import { spaces, spaceMembers, users, messages, agentEmployees, orgMembers } from '@deft/db/schema';
@@ -76,9 +77,9 @@ function visibleLiveSpaceMemberForOrg(orgId: string) {
 }
 
 const createSpaceSchema = z.object({
-  name: z.string().min(1),
+  name: postgresTextSchema.min(1),
   type: z.string().optional().default('public'),
-  description: z.string().nullable().optional(),
+  description: postgresTextSchema.nullable().optional(),
   user_ids: z.array(z.string()).optional(), // For DMs: array of user IDs to include
 });
 
@@ -99,7 +100,8 @@ spaceRoutes.post('/', async (c) => {
       return c.json({ error: 'Invalid input', code: 'VALIDATION_ERROR' }, 400);
     }
 
-    const { name, description, user_ids } = parsed.data;
+    const { name, description } = parsed.data;
+    const user_ids = parsed.data.user_ids ? [...new Set(parsed.data.user_ids)] : undefined;
     const type = (VALID_SPACE_TYPES as readonly string[]).includes(parsed.data.type)
       ? (parsed.data.type as typeof VALID_SPACE_TYPES[number])
       : 'public';
@@ -164,33 +166,37 @@ spaceRoutes.post('/', async (c) => {
       }
     }
 
-    const [space] = await db.insert(spaces).values({
-      org_id: user.org_id,
-      name,
-      type,
-      description,
-      created_by: user.id,
-    }).returning();
+    const space = await db.transaction(async (tx) => {
+      const [space] = await tx.insert(spaces).values({
+        org_id: user.org_id,
+        name,
+        type,
+        description,
+        created_by: user.id,
+      }).returning();
 
-    // Add creator as member
-    await db.insert(spaceMembers).values({
-      space_id: space!.id,
-      user_id: user.id,
-    });
+      // Add creator as member
+      await tx.insert(spaceMembers).values({
+        space_id: space!.id,
+        user_id: user.id,
+      });
 
-    // For DMs: add all specified users as members
-    if ((type === 'dm' || type === 'group_dm') && user_ids && user_ids.length > 0) {
-      const memberValues = user_ids
-        .filter((uid) => uid !== user.id) // Don't duplicate creator
-        .map((uid) => ({
-          space_id: space!.id,
-          user_id: uid,
-        }));
+      // For DMs: add all specified users as members
+      if ((type === 'dm' || type === 'group_dm') && user_ids && user_ids.length > 0) {
+        const memberValues = user_ids
+          .filter((uid) => uid !== user.id) // Don't duplicate creator
+          .map((uid) => ({
+            space_id: space!.id,
+            user_id: uid,
+          }));
 
-      if (memberValues.length > 0) {
-        await db.insert(spaceMembers).values(memberValues);
+        if (memberValues.length > 0) {
+          await tx.insert(spaceMembers).values(memberValues);
+        }
       }
-    }
+
+      return space;
+    });
 
     // The org room receives the new space's id only; clients read names,
     // types and members through the membership-checked GET /api/spaces.
