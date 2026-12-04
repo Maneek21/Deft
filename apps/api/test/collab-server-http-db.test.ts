@@ -25,6 +25,7 @@ import { collabStateForTest, collabTestSeams, getCollabServer } from '../src/col
 import { closeDb, db } from '../src/lib/db.js';
 import * as accessChange from '../src/lib/document-access-change.js';
 import { applyAccessLossInTx, currentAccessGeneration, finishAccessLoss } from '../src/lib/document-access-change.js';
+import { _setAfterShareLoweredCommitHookForTest } from '../src/lib/document-shares.js';
 import { DocumentWriteRefused, writeDocument } from '../src/lib/document-writer.js';
 import { ensureDeftyMembership } from '../src/lib/ensure-defty-membership.js';
 import { _setPausedStartForTest } from '../src/lib/paused-start.js';
@@ -566,31 +567,67 @@ test('a role downgrade from edit to view turns open connections read-only within
   assert.ok(!(await stored(doc)).content_text.includes('Written after the downgrade'));
 });
 
-test('CONN-B2: lowering an editor’s share to Can comment through the share route turns their open connection read-only within 5 s, and its next update is never stored', { skip: !url && SKIP }, async (t) => {
+test('CONN-B2: lowering an editor’s share to Can comment through the share route: an update the server receives on the still-open connection after the change commits is refused and never stored, and the connection closes within 5 s', { skip: !url && SKIP }, async (t) => {
   const { people } = fx!;
+  t.after(() => _setAfterShareLoweredCommitHookForTest(null));
   const drive = await fx!.insertDrive({ kind: 'private', name: 'Lowered to comment' });
   await fx!.addDriveMember(drive, { user: people.owner }, 'full');
   const doc = await fx!.insertDocument({ driveId: drive, title: 'Lowered to comment', json: ensureBlockIds(paragraphs('Before the share changed')) });
   await fx!.share(doc, { user: people.member2 }, 'edit');
+
+  // While an editor, their edit is stored. Then every connection goes and the
+  // document is stored and unloaded, so the snapshot below is final.
+  const first = await open(t, doc, people.member2);
+  assert.equal(first.readOnly, false);
+  first.typeText('Written as an editor');
+  await pollUntil(async () => (await stored(doc)).content_text.includes('Written as an editor'), 'the editor’s edit is stored', 10_000);
+  first.destroy();
+  await allUnloaded();
+  const before = await stored(doc);
+
   const owner = await open(t, doc, people.owner);
   const editor = await open(t, doc, people.member2);
   assert.equal(editor.readOnly, false);
-  // While an editor, their edit is stored.
-  editor.typeText('Written as an editor');
-  await pollUntil(async () => (await stored(doc)).content_text.includes('Written as an editor'), 'the editor’s edit is stored', 10_000);
-  await pollUntil(() => owner.text().includes('Written as an editor'), 'the owner sees it');
-
   const { rows: [share] } = await fx!.client.query(
     'SELECT id FROM document_shares WHERE document_id = $1 AND principal_type = $2 AND principal_id = $3', [doc, 'user', people.member2]);
+
+  // The update the editor sends after the change: one paragraph, as a raw frame on the editor's own socket.
+  const draft = new Y.Doc();
+  Y.applyUpdate(draft, Y.encodeStateAsUpdate(editor.ydoc));
+  const vector = Y.encodeStateVector(draft);
+  appendParagraph(draft, 'Written after lowering');
+  const frame = Y.encodeStateAsUpdate(draft, vector);
+  draft.destroy();
+
+  // The window: the share route has committed the lowered share, and finishAccessLoss (the generation bump and
+  // the event that closes connections) hasn't run. The hook never throws, so the route always finishes the loss.
+  const generationAtStart = currentAccessGeneration();
+  const seen: { openBefore?: boolean; generationMoved?: boolean; closeCode?: number | null; error?: unknown } = {};
+  _setAfterShareLoweredCommitHookForTest(async (change) => {
+    if (!change.documentIds?.includes(doc)) return;
+    _setAfterShareLoweredCommitHookForTest(null);
+    try {
+      seen.openBefore = editor.closes.length === 0 && getCollabServer().connectedUserIds(doc).includes(people.member2);
+      seen.generationMoved = currentAccessGeneration() !== generationAtStart;
+      // Sent, then handled: the owner sees a later probe from the editor, or the server closed the socket on it.
+      await sendHandled(doc, editor, owner, [frame], 'the post-downgrade update is handled');
+      seen.closeCode = editor.closes[0]?.code ?? null;
+    } catch (error) {
+      seen.error = error;
+    }
+  });
   const started = Date.now();
   const res = await fx!.request(people.owner, 'PATCH', `/api/documents/${doc}/shares/${(share as { id: string }).id}`, { role: 'comment' });
   assert.equal(res.status, 200, await res.clone().text());
-  // The next update, on the same connection, straight after the change commits.
-  editor.typeText('Written after lowering');
-  assert.equal((await editor.waitClosed(5_000)).code, 4409, 'the connection is closed as changed');
+  assert.equal(seen.error, undefined, 'the window ran cleanly');
+  assert.equal(seen.openBefore, true, 'the update was sent on the original connection while it was still open');
+  assert.equal(seen.generationMoved, false, 'finishAccessLoss had not run when the update was sent');
+  assert.equal(seen.closeCode, 4409, 'the server received the update and closed the connection on it as changed, before finishAccessLoss');
   assert.ok(Date.now() - started < 5_000);
+  assert.ok(!owner.text().includes('Written after lowering'), 'the live state never had it');
 
   // A reconnect is read-only, and its write attempt is never applied either.
+  editor.destroy();
   const again = await open(t, doc, people.member2);
   assert.equal(again.readOnly, true, 'the reconnect is read-only');
   assert.equal(await attemptReached(again, owner, 'Written on the reconnect'), false);
@@ -598,14 +635,14 @@ test('CONN-B2: lowering an editor’s share to Can comment through the share rou
 
   // Past the store window: nothing written after the change was stored.
   owner.destroy();
-  editor.destroy();
   again.destroy();
   await allUnloaded();
   const after = await stored(doc);
+  assert.deepEqual(after.content_json, before.content_json, 'content_json is unchanged');
+  assert.equal(after.revision, before.revision, 'the revision is unchanged');
+  assert.equal(after.content_text, before.content_text);
   assert.ok(after.content_text.includes('Written as an editor'));
   for (const text of ['Written after lowering', 'Written on the reconnect']) {
-    assert.ok(!after.content_text.includes(text), `${text} isn't in content_text`);
-    assert.ok(!JSON.stringify(after.content_json).includes(text), `${text} isn't in content_json`);
     assert.ok(!storedStateText(after).includes(text), `${text} isn't in the stored live state`);
   }
 });

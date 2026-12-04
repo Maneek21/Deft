@@ -342,6 +342,16 @@ async function listedSharesInTx(tx: Tx, orgId: string, userId: string, rows: Doc
 }
 
 /** finishAccessLoss after a commit, on its own. */
+/**
+ * Test seam (collab-server-http-db.test.ts, CONN-B2): runs after a lowered
+ * share's access loss commits and before finishAccessLoss, so a test can send
+ * a frame on a connection the change hasn't closed yet. Null in production.
+ */
+let afterShareLoweredCommitHookForTest: ((change: DocumentAccessChange) => Promise<void>) | null = null;
+export function _setAfterShareLoweredCommitHookForTest(hook: ((change: DocumentAccessChange) => Promise<void>) | null): void {
+  afterShareLoweredCommitHookForTest = hook;
+}
+
 async function finishLoss(loss: PendingAccessLoss): Promise<void> {
   try {
     await finishAccessLoss(loss.change, loss.result);
@@ -478,8 +488,10 @@ export async function changeShareRole(input: { orgId: string; userId: string; do
     const loss = await accessLossInTx(tx, shareChange(orgId, [documentId, ...lowered], row.principal_type, row.principal_id));
     return { share: await answer(updated!), loss, gained: null, lowered, skipped };
   });
-  if (outcome.loss) await finishLoss(outcome.loss);
-  else if (outcome.gained) emitDocumentAccessChanged(outcome.gained);
+  if (outcome.loss) {
+    if (afterShareLoweredCommitHookForTest) await afterShareLoweredCommitHookForTest(outcome.loss.change);
+    await finishLoss(outcome.loss);
+  } else if (outcome.gained) emitDocumentAccessChanged(outcome.gained);
   return { share: outcome.share, loweredSubpages: outcome.lowered.length, skippedSubpages: outcome.skipped };
 }
 
