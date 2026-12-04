@@ -21,7 +21,7 @@ import { Hono, type Context, type MiddlewareHandler } from 'hono';
 import { bodyLimit } from 'hono/body-limit';
 import { rateLimiter } from 'hono-rate-limiter';
 import { z } from 'zod';
-import { createInviteClientKey } from '../lib/invite-client-ip.js';
+import { createInviteClientKey, rateLimitAddressKey } from '../lib/invite-client-ip.js';
 import { corsAllowedWebOrigins } from '../lib/web-origins.js';
 import { captureClientError, isErrorTelemetryEnabled } from '../lib/telemetry/error-reporter.js';
 import { apiRouteTemplateFor, webPageTemplate } from '../lib/telemetry/route-templates.js';
@@ -64,7 +64,8 @@ export function createTelemetryRoutes(options: {
   const webOrigins = options.webOrigins ?? (() => corsAllowedWebOrigins().flatMap((value) => {
     try { return [new URL(value).origin]; } catch { return []; }
   }));
-  const addressKey = options.addressOf ?? createInviteClientKey();
+  const resolveAddress = options.addressOf ?? createInviteClientKey();
+  const addressKey = async (c: Context) => rateLimitAddressKey(await resolveAddress(c));
   const sessionOf = options.sessionOf ?? verifiedSession;
   const sessionKey = async (c: Context) => {
     const sid = await sessionOf(c.req.raw);
