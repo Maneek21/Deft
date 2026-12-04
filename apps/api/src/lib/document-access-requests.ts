@@ -2,18 +2,22 @@
 // upgrade 0.3.0-preview.158). Routes: routes/document-access-requests.ts.
 //
 // Asking. Someone who can't open a document asks for Can view or Can edit.
-// They can't hold access (canHoldDocumentAccess): 403 CANNOT_HOLD_ACCESS,
-// checked before the document is looked up, so it says nothing about it.
-// Then the cap: with 20 requests pending already, the answer is the same 202
-// and nothing is stored, whatever the id (ruling 12: a refusal there would
-// tell someone at 19 pending whether their last request was stored, and so
-// whether that document exists). Someone who can open it gets 409
-// ALREADY_HAS_ACCESS (they know it exists). Every other answer is the same
-// 202: a missing, deleted or other workspace's document, a request within 24
-// hours of a decline of theirs for it, and a request while one is pending
-// (the first, with its role, stands) store nothing, and nobody is told. The
-// count, the checks and the insert run under a lock on the asker, so two
-// requests at once can't pass 20 together.
+// The checks run in this order (ruling 12a), so that no answer depends on how
+// many requests are pending:
+// 1. someone who can't hold access (canHoldDocumentAccess) gets 403
+//    CANNOT_HOLD_ACCESS: it depends on the caller alone;
+// 2. someone who can open the document gets 409 ALREADY_HAS_ACCESS: it
+//    depends on their own access, and they know it exists;
+// 3. with 20 requests pending already, the answer is the same 202 and nothing
+//    is stored, whatever the id (ruling 12). A refusal here, or a cap checked
+//    before step 2, would tell someone at 19 pending whether their last
+//    request was stored, and so whether that document exists;
+// 4. a missing, deleted or other workspace's document, a request within 24
+//    hours of a decline of theirs for it, and a request while one is pending
+//    (the first, with its role, stands) store nothing; the answer is the same
+//    202, and nobody is told.
+// The checks and the insert run under a lock on the asker, so two requests at
+// once can't pass 20 together.
 //
 // Who is asked (accessRequestReviewers), in steps, the first that finds
 // anyone:
@@ -28,8 +32,10 @@
 // Each is an active human of the workspace who can edit the document now,
 // never the requester, and never someone who can't see the requester (the
 // people rule: a guest sees only the people they share a chat with). At most
-// 10: the creator first, then Full access before Can edit (by the role of the
-// grant that reaches them, their best), then by name.
+// 10, in every step: the creator first, then whoever has Full access on the
+// document (their effective role, by the same check as edit:
+// visibleDocumentIdSql at 'full'), then Can edit, then by name and id
+// (ruling 14a). Ruling 13 narrows who is eligible, not how they rank.
 // Nobody found: the request waits, and the Share dialog lists it
 // (listAccessRequests) to whoever next has edit.
 //
@@ -88,7 +94,7 @@ const actorOf = (orgId: string, userId: string): DriveActor => ({ id: userId, or
 /** Which people a step of accessRequestReviewers asks (the header). */
 export type ReviewerStep = 'named' | 'grants' | 'admins';
 
-/** The candidates of a step, as `(user_id, rank)` rows: 0 the creator, 1 Full access, 2 Can edit (or unranked). */
+/** The candidates of a step, as `(user_id, rank)` rows: 0 the creator, 2 anyone else (the role is ranked in the statement). */
 function reviewerCandidatesSql(orgId: string, documentId: string, step: ReviewerStep): SQL {
   if (step === 'admins') {
     return sql`SELECT ask_admin.user_id, 2 AS rank FROM org_members ask_admin
@@ -104,17 +110,14 @@ function reviewerCandidatesSql(orgId: string, documentId: string, step: Reviewer
         WHERE ask_share.document_id = ${documentId} AND ask_share.org_id = ${orgId}
           AND ask_share.principal_type = 'user' AND ask_share.role = 'edit'
       UNION ALL
-      SELECT ask_member.principal_id, CASE ask_member.role WHEN 'full' THEN 1 ELSE 2 END FROM drive_members ask_member
+      SELECT ask_member.principal_id, 2 FROM drive_members ask_member
         WHERE ask_member.drive_id = ${driveOf} AND ask_member.org_id = ${orgId}
           AND ask_member.principal_type = 'user' AND ask_member.role IN ('full', 'edit')`;
   }
-  // Each grant ranks by the role it gives (I3 b): a drive membership, a person's or a chat's, at Full access
-  // ranks 1, anything else 2 (a share gives at most Can edit). A person reached by several keeps their best.
-  const memberRank = sql`CASE ask_member.role WHEN 'full' THEN 1 ELSE 2 END`;
-  return sql`SELECT ask_member.principal_id AS user_id, ${memberRank} AS rank FROM drive_members ask_member
+  return sql`SELECT ask_member.principal_id AS user_id, 2 AS rank FROM drive_members ask_member
       WHERE ask_member.drive_id = ${driveOf} AND ask_member.org_id = ${orgId} AND ask_member.principal_type = 'user'
     UNION ALL
-    SELECT ask_seat.user_id, ${memberRank} FROM drive_members ask_member
+    SELECT ask_seat.user_id, 2 FROM drive_members ask_member
       JOIN space_members ask_seat ON ask_seat.space_id = ask_member.principal_id
       WHERE ask_member.drive_id = ${driveOf} AND ask_member.org_id = ${orgId} AND ask_member.principal_type = 'space'
     UNION ALL
@@ -147,7 +150,11 @@ export function accessRequestReviewersQuery(orgId: string, documentId: string, r
         JOIN space_members seen_requester ON seen_requester.space_id = seen_by.space_id AND seen_requester.user_id = ${requesterId}
         WHERE seen_by.user_id = reviewer.user_id))
       AND ${visibleDocumentIdSql(sql`reviewer.user_id`, orgId, sql`${documentId}`, 'edit')}
-    ORDER BY reviewer.rank, reviewer_user.name, reviewer.user_id
+    -- The effective role (ruling 14a): the creator, then Full access on the document, then Can edit.
+    ORDER BY CASE WHEN reviewer.rank = 0 THEN 0
+        WHEN ${visibleDocumentIdSql(sql`reviewer.user_id`, orgId, sql`${documentId}`, 'full')} THEN 1
+        ELSE 2 END,
+      reviewer_user.name, reviewer.user_id
     LIMIT ${MAX_ACCESS_REQUEST_REVIEWERS}`;
 }
 
@@ -178,14 +185,15 @@ export async function requestDocumentAccess(i: { orgId: string; userId: string; 
   const created = await db.transaction(async (tx) => {
     // One decision at a time per asker: the count, the checks and the insert.
     await tx.execute(sql`SELECT pg_advisory_xact_lock(hashtext(${`document_access_requests:${i.orgId}:${i.userId}`}))`);
-    // Before the document is looked up, so neither says anything about it.
+    // The order is ruling 12a's: no answer depends on the pending count. First what depends on the caller alone,
+    // then on their own access to this document, then the cap, then whether the document exists.
     if (!(await canHoldDocumentAccessLocked(tx, i.orgId, i.userId))) throw cannotHoldAccess();
+    if (await documentRoleFor(i.userId, i.orgId, i.documentId, tx)) throw alreadyHasAccess();
     const [pending] = await tx.select({ n: sql<number>`count(*)::int` }).from(documentAccessRequests).where(and(
       eq(documentAccessRequests.org_id, i.orgId), eq(documentAccessRequests.requester_user_id, i.userId), eq(documentAccessRequests.status, 'pending'),
     ));
     // At the cap: the same 202, nothing stored (ruling 12).
     if ((pending?.n ?? 0) >= MAX_PENDING_ACCESS_REQUESTS) return null;
-    if (await documentRoleFor(i.userId, i.orgId, i.documentId, tx)) throw alreadyHasAccess();
     const [document] = await tx.select({ id: documents.id, title: documents.title }).from(documents)
       .innerJoin(drives, and(eq(drives.id, documents.drive_id), eq(drives.org_id, documents.org_id)))
       .where(and(eq(documents.id, i.documentId), eq(documents.org_id, i.orgId), eq(documents.is_deleted, false), eq(drives.is_deleted, false)))
