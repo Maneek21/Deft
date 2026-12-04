@@ -115,6 +115,38 @@ test('W1-MCP-003/004 every legacy required parameter is checked before execution
   }
   assert.equal((await request('/mcp/call', { tool: 'deft_get_team_workload', params: {} })).status, 200);
 });
+test('legacy MCP keeps handler-supported project and resolved target aliases', async () => {
+  for (const params of [{ project_id: project }, { project_identifier: 'CLN' }]) {
+    const counts = await snapshot();
+    const res = await request('/mcp/call', { tool: 'deft_get_project_progress', params });
+    assert.equal(res.status, 200, await res.clone().text());
+    assert.equal((await res.json()).result.project_name, 'Project');
+    assert.deepEqual(await snapshot(), counts);
+  }
+  const room = await (await request('/spaces', { name: 'Knowledge target' })).json();
+  for (const [tool, params] of [
+    ['deft_create_task', { title: 'Resolved project target', resolved_project_id: project }],
+    ['deft_add_knowledge', { title: 'Resolved room target', type: 'note', resolved_space_id: room.id }],
+  ] as const) {
+    const before = await snapshot();
+    const res = await request('/mcp/call', { tool, params });
+    assert.equal(res.status, 200, await res.clone().text());
+    const body = await res.json(); assert.equal(body.status, 'pending_approval');
+    const action = (await client.query('SELECT params FROM agent_actions WHERE id=$1 AND org_id=$2', [body.action_id, org])).rows[0];
+    assert.deepEqual(action.params, params, 'resolved targets forwarded intact');
+    assert.deepEqual(await snapshot(), { ...before, agent_actions: before.agent_actions + 1 });
+  }
+  // A resolved task substitutes only the identifier. Other required fields
+  // still reject before an auto-executed status or assignee update can write.
+  for (const [tool, missing] of [['deft_update_task_status', 'new_status'], ['deft_assign_task', 'assignee_name']]) {
+    const counts = await snapshot();
+    const res = await request('/mcp/call', { tool, params: { resolved_task_id: 'resolved-task' } });
+    assert.equal(res.status, 400);
+    assert.match((await res.json()).error.message, new RegExp(missing));
+    assert.deepEqual(await snapshot(), counts);
+  }
+});
+
 test('W1-MCP-010 rejects invalid project names and note titles without writes', async () => {
   for (const name of ['', true, 42, null]) {
     const before = (await client.query('SELECT name FROM projects WHERE id=$1', [project])).rows;

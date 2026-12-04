@@ -339,12 +339,20 @@ mcpServerRoutes.post('/call', async (c) => {
   if (!params || typeof params !== 'object' || Array.isArray(params)) {
     return c.json({ error: { code: 'bad_request', message: 'params must be an object' } }, 400);
   }
+  // The legacy handlers accept resolved targets in addition to the names
+  // advertised to the model. Validate those alternatives without rewriting
+  // the forwarded params or bypassing the handlers' access checks.
+  const targetAlternatives: Record<string, unknown[]> = {
+    'post_message.space_name': [params.space_id ?? params.resolved_space_id],
+    'get_project_progress.project_name': [params.project_id, params.project_identifier],
+    'create_task.project_name': [params.resolved_project_id],
+    'update_task_status.task_identifier': [params.resolved_task_id],
+    'assign_task.task_identifier': [params.resolved_task_id],
+    'add_knowledge.space_name': [params.resolved_space_id],
+  };
   for (const field of inputSchema.required ?? []) {
-    // Both legacy post paths also resolve an explicit id. Keep that target
-    // intact; the handler still applies its membership/visibility checks.
-    const postTargetId = params.space_id ?? params.resolved_space_id;
-    if (internalToolName === 'post_message' && field === 'space_name'
-      && typeof postTargetId === 'string' && postTargetId.trim()) continue;
+    const alternatives = targetAlternatives[`${internalToolName}.${field}`] ?? [];
+    if (alternatives.some(value => typeof value === 'string' && value.trim())) continue;
     if (params[field] === undefined || params[field] === null) {
       return c.json({ error: { code: 'bad_request', message: `Missing required parameter: ${field}` } }, 400);
     }
