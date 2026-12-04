@@ -4,16 +4,19 @@ import { getTableConfig } from 'drizzle-orm/pg-core';
 import pg from 'pg';
 import * as documentsSchema from '@deft/db/documents';
 import { UPGRADE_NOTIFICATION_TYPES, asStoredNotificationType } from '../src/lib/notification-types.js';
+import { buildChecks } from '../src/scripts/audit-mixed-org-rows.js';
 
 // Drives and documents are created by upgrade 0.3.0-preview.155, and meeting
 // notes links, each person's agent edit setting and agent edit suggestions
 // by 0.3.0-preview.156, and comments, their replies and who wrote each block
-// by 0.3.0-preview.157 (db:push-full and db:upgrade both apply them), not by
+// by 0.3.0-preview.157, and requests for access to a document by
+// 0.3.0-preview.158 (db:push-full and db:upgrade both apply them), not by
 // schema.ts.
 
 const DRIVE_TABLES = [
   'doc_favorites',
   'doc_folders',
+  'document_access_requests',
   'document_attachments',
   'document_block_authors',
   'document_comment_replies',
@@ -91,7 +94,7 @@ before(async () => {
 
 after(async () => {
   const orgIds = [orgA, orgB];
-  for (const table of ['document_comment_replies', 'document_comments', 'document_block_authors', 'document_suggestions', 'agent_actions', 'document_user_settings', 'document_event_links', 'document_shares', 'drive_members',
+  for (const table of ['document_access_requests', 'document_comment_replies', 'document_comments', 'document_block_authors', 'document_suggestions', 'agent_actions', 'document_user_settings', 'document_event_links', 'document_shares', 'drive_members',
     'document_versions', 'document_attachments', 'doc_favorites', 'note_document_map', 'documents', 'doc_folders', 'drives', 'events', 'spaces', 'org_members']) {
     await client.query(`DELETE FROM ${table} WHERE org_id = ANY($1)`, [orgIds]);
   }
@@ -111,7 +114,8 @@ test('the Drizzle mirror matches every column the upgrade creates', async () => 
     documentsSchema.documents, documentsSchema.documentShares, documentsSchema.documentVersions,
     documentsSchema.documentAttachments, documentsSchema.docFavorites, documentsSchema.noteDocumentMap, documentsSchema.drivesMoveRuns,
     documentsSchema.documentEventLinks, documentsSchema.documentUserSettings, documentsSchema.documentSuggestions,
-    documentsSchema.documentComments, documentsSchema.documentCommentReplies, documentsSchema.documentBlockAuthors];
+    documentsSchema.documentComments, documentsSchema.documentCommentReplies, documentsSchema.documentBlockAuthors,
+    documentsSchema.documentAccessRequests];
   const sqlType = (type: string) => (type === 'timestamp' ? 'timestamp without time zone' : type);
   const mirrored = mirrors.map(getTableConfig);
   assert.deepEqual(mirrored.map((table) => table.name).sort(), DRIVE_TABLES);
@@ -126,6 +130,8 @@ test('the Drizzle mirror matches every column the upgrade creates', async () => 
     assert.deepEqual(mirror, live, table.name);
   }
   assert.deepEqual(documentsSchema.DOC_ROLES, ['full', 'edit', 'comment', 'view']);
+  assert.deepEqual(documentsSchema.DOCUMENT_ACCESS_REQUEST_STATUSES, ['pending', 'granted', 'declined']);
+  assert.deepEqual(documentsSchema.DOCUMENT_ACCESS_REQUEST_ROLES, ['view', 'edit']);
 });
 
 test("a document's folder must be in the document's drive", async () => {
@@ -512,6 +518,21 @@ const DEFINITIONS: Record<string, { constraints: string; indexes: string }> = {
     ].join(' | '),
     indexes: 'CREATE UNIQUE INDEX document_block_authors_document_block_key ON public.document_block_authors USING btree (document_id, block_id)',
   },
+  document_access_requests: {
+    constraints: [
+      'document_access_requests_decided_by_fkey: FOREIGN KEY (decided_by) REFERENCES users(id)',
+      "document_access_requests_decision_check: CHECK (((status = 'pending'::text) = (decided_at IS NULL)))",
+      'document_access_requests_document_fk: FOREIGN KEY (org_id, document_id) REFERENCES documents(org_id, id)',
+      'document_access_requests_org_id_fkey: FOREIGN KEY (org_id) REFERENCES orgs(id)',
+      'document_access_requests_requester_user_id_fkey: FOREIGN KEY (requester_user_id) REFERENCES users(id)',
+      "document_access_requests_role_requested_check: CHECK ((role_requested = ANY (ARRAY['view'::text, 'edit'::text])))",
+      "document_access_requests_status_check: CHECK ((status = ANY (ARRAY['pending'::text, 'granted'::text, 'declined'::text])))",
+    ].join(' | '),
+    indexes: [
+      "CREATE UNIQUE INDEX document_access_requests_pending_key ON public.document_access_requests USING btree (org_id, document_id, requester_user_id) WHERE (status = 'pending'::text)",
+      'CREATE INDEX document_access_requests_requester_idx ON public.document_access_requests USING btree (org_id, requester_user_id, created_at)',
+    ].join(' | '),
+  },
   document_shares: {
     constraints: [
       'document_shares_document_fk: FOREIGN KEY (org_id, document_id) REFERENCES documents(org_id, id)',
@@ -526,11 +547,122 @@ const DEFINITIONS: Record<string, { constraints: string; indexes: string }> = {
   },
 };
 
-test('documents, drive_members, document_shares, document_event_links, document_user_settings, document_suggestions and the comment tables have the definitions the upgrade job checks', async () => {
+test('documents, drive_members, document_shares, document_event_links, document_user_settings, document_suggestions, the comment tables and document_access_requests have the definitions the upgrade job checks', async () => {
   for (const [table, expected] of Object.entries(DEFINITIONS)) {
     const constraints = await client.query<{ v: string }>(constraintsSql, [`public.${table}`]);
     const indexes = await client.query<{ v: string }>(indexesSql, [`public.${table}`]);
     assert.equal(constraints.rows[0]?.v, expected.constraints, `${table} foreign keys and checks`);
     assert.equal(indexes.rows[0]?.v, expected.indexes, `${table} indexes`);
   }
+});
+
+// Requests for access to a document (B1, upgrade 0.3.0-preview.158).
+const accessRequest = `INSERT INTO document_access_requests (id, org_id, document_id, requester_user_id, role_requested, status, decided_by, decided_at)
+  VALUES ($1, $2, $3, $4, $5, $6, $7, $8)`;
+type AccessRequestFields = { role?: string; status?: string; decidedBy?: string | null; decided?: boolean };
+const accessRequestValues = (id: string, orgId: string, doc: string, requester: string, fields: AccessRequestFields = {}) => {
+  const status = fields.status ?? 'pending';
+  const decided = fields.decided ?? status !== 'pending';
+  return [id, orgId, doc, requester, fields.role ?? 'view', status, fields.decidedBy ?? null, decided ? new Date() : null];
+};
+
+test('the access requests upgrade adds its member trigger, with a fixed search_path, and the three notification labels', async () => {
+  const trigger = await client.query<{ def: string; config: string[] | null }>(`SELECT pg_get_triggerdef(t.oid) AS def, p.proconfig AS config
+    FROM pg_trigger t JOIN pg_proc p ON p.oid = t.tgfoid
+    WHERE t.tgrelid = 'public.document_access_requests'::regclass AND NOT t.tgisinternal`);
+  assert.equal(trigger.rowCount, 1, 'one trigger on document_access_requests');
+  assert.match(trigger.rows[0]!.def, /^CREATE TRIGGER document_access_requests_member_check BEFORE INSERT OR UPDATE OF org_id, requester_user_id, decided_by ON public\.document_access_requests FOR EACH ROW EXECUTE FUNCTION (public\.)?document_access_request_member_check\(\)$/);
+  assert.deepEqual(trigger.rows[0]!.config, ['search_path=pg_catalog, public, pg_temp']);
+  const columns = await client.query<{ column_name: string }>(`SELECT column_name FROM information_schema.columns
+    WHERE table_schema = 'public' AND table_name = 'document_access_requests' AND column_name = 'is_deleted'`);
+  assert.equal(columns.rowCount, 0, 'a request is closed by its status, never deleted');
+});
+
+test('notification_type has document_suggestion, document_access_request and document_suggestion_expired; every upgrade label is in the enum', async () => {
+  const labels = (await client.query<{ label: string }>('SELECT unnest(enum_range(NULL::notification_type))::text AS label')).rows
+    .map((row) => row.label);
+  const widened: readonly string[] = UPGRADE_NOTIFICATION_TYPES;
+  for (const label of ['document_suggestion', 'document_access_request', 'document_suggestion_expired']) {
+    assert.ok(labels.includes(label), `${label} is a notification_type label`);
+    assert.ok(widened.includes(label), `${label} is in UPGRADE_NOTIFICATION_TYPES`);
+  }
+  for (const type of UPGRADE_NOTIFICATION_TYPES) assert.ok(labels.includes(type), type);
+  assert.deepEqual(widened.slice(0, 3), ['document_shared', 'document_comment', 'document_mention'], "the new labels come after S1's");
+});
+
+test('one pending access request per person and document; once granted or declined, a new pending one is allowed', async () => {
+  const doc = await document(orgA, await drive(orgA));
+  const first = newId();
+  await client.query(accessRequest, accessRequestValues(first, orgA, doc, carol));
+  await rejectsWith('23505', accessRequest, accessRequestValues(newId(), orgA, doc, carol, { role: 'edit' }));
+  // Another person, or the same person on another document, has a pending request of their own.
+  await client.query(accessRequest, accessRequestValues(newId(), orgA, doc, alice));
+  await client.query(accessRequest, accessRequestValues(newId(), orgA, await document(orgA, await drive(orgA)), carol));
+  await client.query("UPDATE document_access_requests SET status = 'granted', decided_by = $1, decided_at = now() WHERE id = $2", [alice, first]);
+  const second = newId();
+  await client.query(accessRequest, accessRequestValues(second, orgA, doc, carol, { role: 'edit' }));
+  await client.query("UPDATE document_access_requests SET status = 'declined', decided_by = $1, decided_at = now() WHERE id = $2", [alice, second]);
+  await client.query(accessRequest, accessRequestValues(newId(), orgA, doc, carol));
+  const stored = await client.query<{ status: string; n: number }>(`SELECT status, count(*)::int AS n FROM document_access_requests
+    WHERE document_id = $1 AND requester_user_id = $2 GROUP BY status ORDER BY status`, [doc, carol]);
+  assert.deepEqual(stored.rows, [{ status: 'declined', n: 1 }, { status: 'granted', n: 1 }, { status: 'pending', n: 1 }]);
+  // The defaults: a view request, pending.
+  const id = newId();
+  await client.query('INSERT INTO document_access_requests (id, org_id, document_id, requester_user_id) VALUES ($1, $2, $3, $4)',
+    [id, orgA, await document(orgA, await drive(orgA)), carol]);
+  const row = await client.query<{ role_requested: string; status: string }>('SELECT role_requested, status FROM document_access_requests WHERE id = $1', [id]);
+  assert.deepEqual(row.rows[0], { role_requested: 'view', status: 'pending' });
+});
+
+test("an access request's role must be view or edit, and its status pending, granted or declined", async () => {
+  const doc = await document(orgA, await drive(orgA));
+  await rejectsWith('23514', accessRequest, accessRequestValues(newId(), orgA, doc, carol, { role: 'comment' }));
+  await rejectsWith('23514', accessRequest, accessRequestValues(newId(), orgA, doc, carol, { role: 'full' }));
+  await rejectsWith('23514', accessRequest, accessRequestValues(newId(), orgA, doc, carol, { status: 'expired', decidedBy: alice }));
+  const id = newId();
+  await client.query(accessRequest, accessRequestValues(id, orgA, doc, carol, { role: 'edit' }));
+  await rejectsWith('23514', "UPDATE document_access_requests SET role_requested = 'comment' WHERE id = $1", [id]);
+});
+
+test('a pending access request has no decided_at, and a decided one has it', async () => {
+  const doc = await document(orgA, await drive(orgA));
+  await rejectsWith('23514', accessRequest, accessRequestValues(newId(), orgA, doc, carol, { status: 'pending', decided: true }));
+  await rejectsWith('23514', accessRequest, accessRequestValues(newId(), orgA, doc, carol, { status: 'granted', decidedBy: alice, decided: false }));
+  await rejectsWith('23514', accessRequest, accessRequestValues(newId(), orgA, doc, carol, { status: 'declined', decidedBy: alice, decided: false }));
+  const id = newId();
+  await client.query(accessRequest, accessRequestValues(id, orgA, doc, carol));
+  await rejectsWith('23514', "UPDATE document_access_requests SET status = 'granted', decided_by = $1 WHERE id = $2", [alice, id]);
+  // A decided request may name no decider (a decider who has left).
+  await client.query("UPDATE document_access_requests SET status = 'declined', decided_at = now() WHERE id = $1", [id]);
+});
+
+test("an access request naming a requester or decider outside its workspace, or another workspace's document, is refused", async () => {
+  const docA = await document(orgA, await drive(orgA));
+  const docB = await document(orgB, await drive(orgB));
+  // Bob belongs to the other workspace; a made-up id is nobody.
+  await rejectsWith('23503', accessRequest, accessRequestValues(newId(), orgA, docA, bob));
+  await rejectsWith('23503', accessRequest, accessRequestValues(newId(), orgA, docA, newId()));
+  await rejectsWith('23503', accessRequest, accessRequestValues(newId(), orgA, docA, carol, { status: 'granted', decidedBy: bob }));
+  // A document of another workspace (the org-qualified key).
+  await rejectsWith('23503', accessRequest, accessRequestValues(newId(), orgA, docB, carol));
+  await rejectsWith('23503', accessRequest, accessRequestValues(newId(), orgB, docA, bob));
+  const id = newId();
+  await client.query(accessRequest, accessRequestValues(id, orgA, docA, carol));
+  await rejectsWith('23503', 'UPDATE document_access_requests SET requester_user_id = $1 WHERE id = $2', [bob, id]);
+  await rejectsWith('23503', "UPDATE document_access_requests SET status = 'granted', decided_by = $1, decided_at = now() WHERE id = $2", [bob, id]);
+  // Closing a departed requester's request without naming anyone doesn't depend on their membership row; naming them again does.
+  await client.query('BEGIN');
+  try {
+    await client.query('DELETE FROM org_members WHERE org_id = $1 AND user_id = $2', [orgA, carol]);
+    await client.query("UPDATE document_access_requests SET status = 'declined', decided_at = now() WHERE id = $1", [id]);
+    await rejectsWith('23503', 'UPDATE document_access_requests SET requester_user_id = requester_user_id WHERE id = $1', [id]);
+  } finally {
+    await client.query('ROLLBACK');
+  }
+});
+
+test("the mixed-org audit checks an access request's requester and decider", () => {
+  const registered = new Set(buildChecks().filter((c) => c.orgB === null && c.severity === 'mismatch').map((c) => c.columns[0]));
+  assert.ok(registered.has('document_access_requests.requester_user_id'), 'requester_user_id');
+  assert.ok(registered.has('document_access_requests.decided_by'), 'decided_by');
 });

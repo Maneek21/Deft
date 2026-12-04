@@ -315,6 +315,39 @@ export const documentSuggestions = pgTable('document_suggestions', {
   index('document_suggestions_open_created_idx').on(t.created_at).where(sql`status IN ('pending', 'applying')`),
 ]);
 
+/** Where a request for access to a document stands (B1): open while
+ * 'pending', then granted or declined. A request is never deleted. */
+export const DOCUMENT_ACCESS_REQUEST_STATUSES = ['pending', 'granted', 'declined'] as const;
+export type DocumentAccessRequestStatus = (typeof DOCUMENT_ACCESS_REQUEST_STATUSES)[number];
+
+/** The access a person asks for on a document (B1). */
+export const DOCUMENT_ACCESS_REQUEST_ROLES = ['view', 'edit'] as const;
+export type DocumentAccessRequestRole = (typeof DOCUMENT_ACCESS_REQUEST_ROLES)[number];
+
+/** A person's request for access to a document (B1; upgrade
+ * 0.3.0-preview.158). One pending request per person and document; once it
+ * is granted or declined, `decided_at` is set (and `decided_by`, unless the
+ * decider has since left). The upgrade holds what this mirror leaves out:
+ * the org-qualified document key, the CHECKs on `role_requested`, `status`
+ * and the decision, and the trigger `document_access_request_member_check`:
+ * the requester and the decider need an `org_members` row in the row's
+ * workspace. No `is_deleted`: a request is closed by its status. */
+export const documentAccessRequests = pgTable('document_access_requests', {
+  id: id(),
+  org_id: text('org_id').notNull(),
+  document_id: text('document_id').notNull(),
+  requester_user_id: text('requester_user_id').notNull(),
+  role_requested: text('role_requested').$type<DocumentAccessRequestRole>().default('view').notNull(),
+  status: text('status').$type<DocumentAccessRequestStatus>().default('pending').notNull(),
+  decided_by: text('decided_by'),
+  decided_at: timestamp('decided_at'),
+  created_at: createdAt(),
+  updated_at: updatedAt(),
+}, (t) => [
+  uniqueIndex('document_access_requests_pending_key').on(t.org_id, t.document_id, t.requester_user_id).where(sql`status = 'pending'`),
+  index('document_access_requests_requester_idx').on(t.org_id, t.requester_user_id, t.created_at),
+]);
+
 /** Where a comment thread sits in its block: Yjs relative positions (base64) and the text quoted. */
 export type DocumentCommentAnchor = { from?: string; to?: string; quote?: string };
 
@@ -395,6 +428,7 @@ export type NoteDocumentMapRow = typeof noteDocumentMap.$inferSelect;
 export type DocumentEventLinkRow = typeof documentEventLinks.$inferSelect;
 export type DocumentUserSettingsRow = typeof documentUserSettings.$inferSelect;
 export type DocumentSuggestionRow = typeof documentSuggestions.$inferSelect;
+export type DocumentAccessRequestRow = typeof documentAccessRequests.$inferSelect;
 export type DocumentCommentRow = typeof documentComments.$inferSelect;
 export type DocumentCommentReplyRow = typeof documentCommentReplies.$inferSelect;
 export type DocumentBlockAuthorRow = typeof documentBlockAuthors.$inferSelect;
