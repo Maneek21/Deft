@@ -98,8 +98,8 @@ taskViewRoutes.post('/rows', async (c) => {
       };
     });
     return c.json({ rows });
-  } catch (error) {
-    console.error('Failed to read task view rows:', error instanceof Error ? error.message : 'unknown error');
+  } catch {
+    console.error('[task-views] Failed to read task view rows');
     return c.json({ error: 'Failed to load the tasks', code: 'INTERNAL_ERROR' }, 500);
   }
 });
