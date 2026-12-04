@@ -21,6 +21,7 @@ import { onDocumentStored, type DocumentStoredEvent } from '../src/collab/persis
 import { collabTestSeams } from '../src/collab/server.js';
 import { closeDb } from '../src/lib/db.js';
 import { startDocumentAuthorship } from '../src/lib/document-authors.js';
+import { setComparePageHookForTest } from '../src/lib/document-diff.js';
 import { writeDocument } from '../src/lib/document-writer.js';
 import { documentRoutes } from '../src/routes/documents.js';
 import { HISTORY_MAX_BYTES, thinHistory } from '../src/workers/handlers/document-history-retention.js';
@@ -247,6 +248,41 @@ test('agents_only keeps only changes from agent versions ("what did agents chang
   assert.deepEqual(none.body.changes, []);
 });
 
+test('a comparison reads one snapshot: a version thinned between its pages leaves the comparison whole', { skip: !url && SKIP }, async (t) => {
+  const { people } = fx!;
+  // 25 versions, each adding one block: the comparison reads them 10 at a time.
+  const blocks: JSONContent[] = [p('b0', 'Version 0')];
+  for (let k = 1; k < 25; k += 1) blocks.push(p(`b${k}`, `Version ${k}`));
+  const documentId = await fx!.insertDocument({ driveId: fx!.workspaceDriveId, title: 'Paged compare', json: doc(...blocks) });
+  const ids: string[] = [];
+  for (let k = 0; k < 25; k += 1) {
+    ids.push(await insertVersion(documentId, {
+      kind: 'auto', at: `2026-10-01T09:${String(k).padStart(2, '0')}:00`, json: doc(...blocks.slice(0, k + 1)), createdBy: people.member,
+    }));
+  }
+  // The first page is ids[1..10], so ids[10] is the cursor for the next: thinning deletes it between the pages.
+  let deleted = false;
+  setComparePageHookForTest(async (page) => {
+    if (page !== 0) return;
+    await fx!.client.query('DELETE FROM document_versions WHERE id = $1', [ids[10]]);
+    deleted = true;
+  });
+  t.after(() => setComparePageHookForTest(null));
+
+  const res = await call(people.member, 'GET', comparePath(documentId, ids[0]!, ids[24]!));
+  assert.ok(deleted, 'the cursor version was deleted mid-comparison');
+  assert.equal(res.status, 200, JSON.stringify(res.body));
+  const changes = byBlock(res.body.changes);
+  assert.equal(changes.size, 24);
+  for (let k = 1; k < 25; k += 1) {
+    const change = changes.get(`b${k}`)!;
+    assert.equal(change.change, 'added', `b${k}`);
+    assert.deepEqual(change.credited.map((c) => c.version_id), [ids[k]], `b${k} is credited to its version, past the deleted cursor too`);
+  }
+  const { rows } = await fx!.client.query('SELECT 1 FROM document_versions WHERE id = $1', [ids[10]]);
+  assert.equal(rows.length, 0, 'the deleted version is gone for later reads');
+});
+
 test('history, compare and authors need can edit; a guest gets 403', { skip: !url && SKIP }, async () => {
   const { people } = fx!;
   const drive = await fx!.insertDrive({ kind: 'private', name: 'Client work' });
@@ -353,7 +389,7 @@ test('authors records who created and last changed each block, crediting "asker 
   assert.deepEqual(written[bravo]!.created_by, { user_id: people.member, agent_user_id: null });
   assert.deepEqual(written[bravo]!.last_by, { user_id: people.member2, agent_user_id: null });
 
-  // A removed block drops out; ids only, never names or text.
+  // A removed block drops out of the list; ids only, never names or text.
   await writeDocument({
     orgId: fx!.orgId, documentId, actor: { kind: 'user', userId: people.member }, reason: 'import',
     mutate: (d) => { const fragment = d.getXmlFragment('default'); fragment.delete(fragment.toArray().indexOf(blockElement(d, bravo)), 1); },
@@ -362,6 +398,24 @@ test('authors records who created and last changed each block, crediting "asker 
   assert.deepEqual(Object.keys(written), ['a']);
   const raw = JSON.stringify(written);
   assert.equal(raw.includes('Alpha') || raw.includes('member2-'), false, 'ids only');
+
+  // Its record is kept (nothing is hard deleted), so when the block comes back (an undo, a restore) it keeps its creator.
+  const { rows: kept } = await fx!.client.query(
+    'SELECT created_by_user_id, last_user_id FROM document_block_authors WHERE document_id = $1 AND block_id = $2', [documentId, bravo]);
+  assert.deepEqual(kept, [{ created_by_user_id: people.member, last_user_id: people.member2 }], 'the removed block keeps its row');
+  await writeDocument({
+    orgId: fx!.orgId, documentId, actor: { kind: 'user', userId: people.member2 }, reason: 'import',
+    mutate: (d) => {
+      const back = new Y.XmlElement('paragraph');
+      back.setAttribute('id', bravo);
+      back.insert(0, [new Y.XmlText('Bravo again')]);
+      d.getXmlFragment('default').push([back]);
+    },
+  });
+  written = await authors(documentId);
+  assert.deepEqual(Object.keys(written).sort(), ['a', bravo].sort());
+  assert.deepEqual(written[bravo]!.created_by, { user_id: people.member, agent_user_id: null }, 'the block that came back keeps who created it');
+  assert.deepEqual(written[bravo]!.last_by, { user_id: people.member2, agent_user_id: null }, 'and is last written by whoever brought it back');
 });
 
 test('two people typing in different blocks in the same save window are each credited for their own block', { skip: !url && SKIP }, async (t) => {
@@ -394,6 +448,66 @@ test('two people typing in different blocks in the same save window are each cre
   const newBlock = blockIds(await currentJson(documentId)).find((id) => id !== 'a' && id !== 'b')!;
   const after = await authors(documentId);
   assert.deepEqual(after[newBlock]!.created_by, { user_id: people.member2, agent_user_id: null });
+});
+
+test('a write after live edits it stores is the last writer of the blocks it changed itself', { skip: !url && SKIP }, async (t) => {
+  const { people } = fx!;
+  const documentId = await fx!.insertDocument({ driveId: fx!.workspaceDriveId, title: 'Live then agent', json: doc(p('a', 'Alpha'), p('b', 'Bravo')) });
+  await fx!.share(documentId, { user: people.agentUser }, 'edit');
+  const events = storedEvents(t, documentId);
+  await open(t, documentId, people.member); // the document is live, so the write goes through the live path
+  // Between the write's flush and its copy of the live state, member2 changes a and b live: the writer lock keeps
+  // sockets out of that gap, so the seam makes the edit.
+  collabTestSeams.afterWriteFlush = ({ edit }) => {
+    collabTestSeams.afterWriteFlush = null;
+    edit(people.member2, (d) => { appendToBlock(d, 'a', ' live'); appendToBlock(d, 'b', ' live'); });
+  };
+  t.after(() => { collabTestSeams.afterWriteFlush = null; });
+
+  // Then an agent, for member, changes a.
+  await writeDocument({
+    orgId: fx!.orgId, documentId, actor: { kind: 'agent', userId: people.agentUser, askerId: people.member }, reason: 'agent_edit',
+    mutate: (d) => appendToBlock(d, 'a', ' (tidied)'),
+  });
+  const stored = events.find((e) => jsonToText(e.json).includes('(tidied)'));
+  assert.ok(stored, 'the write was stored');
+  assert.ok(jsonToText(stored.json).includes('Bravo live') && !jsonToText(stored.previousJson).includes('live'), 'the write\'s store holds the live edits too');
+  assert.deepEqual(stored.writeBlockIds, ['a'], 'the write names the block it changed itself');
+
+  const written = await authors(documentId);
+  assert.deepEqual(written.a!.last_by, { user_id: people.member, agent_user_id: people.agentUser }, 'the agent\'s edit came after the live one');
+  assert.deepEqual(written.b!.last_by, { user_id: people.member2, agent_user_id: null }, 'the block only the live edit changed is its typist\'s');
+});
+
+test('a live edit made while a write runs is credited by the next store, not taken by the write', { skip: !url && SKIP }, async (t) => {
+  const { people } = fx!;
+  const documentId = await fx!.insertDocument({ driveId: fx!.workspaceDriveId, title: 'Typed meanwhile', json: doc(p('a', 'Alpha'), p('b', 'Bravo')) });
+  collabTestSeams.derivedEveryMs = 300;
+  t.after(() => { collabTestSeams.derivedEveryMs = 60_000; });
+  const events = storedEvents(t, documentId);
+  await open(t, documentId, people.member);
+  let liveEdit: ((userId: string, change: (d: Y.Doc) => void) => void) | null = null;
+  collabTestSeams.afterWriteFlush = ({ edit }) => {
+    collabTestSeams.afterWriteFlush = null;
+    liveEdit = edit;
+  };
+  t.after(() => { collabTestSeams.afterWriteFlush = null; });
+
+  await writeDocument({
+    orgId: fx!.orgId, documentId, actor: { kind: 'user', userId: people.member }, reason: 'import',
+    mutate: (d) => appendToBlock(d, 'a', ' by the write'),
+    // The write's transaction is open and its copy of the live state taken: member2 types in b now.
+    inTransaction: async () => { liveEdit!(people.member2, (d) => appendToBlock(d, 'b', ' typed meanwhile')); },
+  });
+  const writeStore = events.find((e) => jsonToText(e.json).includes('by the write'));
+  assert.ok(writeStore, 'the write was stored');
+  assert.ok(!jsonToText(writeStore.json).includes('typed meanwhile'), 'the write\'s store doesn\'t hold the later edit');
+  assert.equal(Object.hasOwn(writeStore.blockCredits ?? {}, 'b'), false, 'nor its credit');
+
+  await pollUntil(() => events.some((e) => jsonToText(e.json).includes('typed meanwhile')), 'the later edit is stored', 10_000);
+  const written = await authors(documentId);
+  assert.deepEqual(written.a!.last_by, { user_id: people.member, agent_user_id: null });
+  assert.deepEqual(written.b!.last_by, { user_id: people.member2, agent_user_id: null }, 'the next store credits the later edit to its typist');
 });
 
 // ---------------------------------------------------------------------------

@@ -37,12 +37,14 @@
 // current edit) are kept, credited to those alone. A range of more than
 // COMPARE_MAX_VERSIONS versions is refused, 400 COMPARE_RANGE_TOO_LARGE, and
 // versions are read a page at a time, so a comparison holds two versions'
-// block hashes and the two ends' content, never the whole history.
+// block hashes and the two ends' content, never the whole history. All of
+// it reads one repeatable-read snapshot, so history thinning that runs
+// meanwhile can't take a page's cursor or an end away.
 //
 // Access is the caller's (routes/documents.ts): can edit, never a guest
 // (assertHistoryDetailAccess). The text returned is version content, so it
 // goes to that caller alone; nothing here logs or stores it (rule C4).
-import { and, asc, eq, inArray, sql } from 'drizzle-orm';
+import { and, asc, eq, inArray, sql, type SQL } from 'drizzle-orm';
 import { documentBlockAuthors, documentVersions } from '@deft/db/documents';
 import { blockHash, jsonToText } from '@deft/doc-schema';
 import type { JSONContent } from '../collab/persistence.js';
@@ -247,6 +249,11 @@ const contentRemoved = () => new DocumentRefusal(409, 'VERSION_CONTENT_REMOVED',
 
 type VersionEnd = { id: string; content_removed_at: Date | null };
 
+/** A version as a comparison's page reads it. */
+type PageVersion = {
+  id: string; kind: VersionKind; created_by: string | null; agent_user_id: string | null; content_removed_at: Date | null; content_json: unknown;
+};
+
 /** `(created_at, id)` of the version `id`, compared in SQL, so a stored time's microseconds never round through JavaScript. */
 const positionOf = (orgId: string, documentId: string, id: string) => sql`(SELECT compare_end.created_at, compare_end.id
   FROM document_versions compare_end WHERE compare_end.id = ${id} AND compare_end.org_id = ${orgId} AND compare_end.document_id = ${documentId})`;
@@ -259,6 +266,13 @@ function stepKeys(before: KeyedBlock[], after: KeyedBlock[]): string[] {
 
 const light = (json: JSONContent): KeyedBlock[] => keyedBlocks(json).map(({ key, hash }) => ({ key, hash }));
 
+let comparePageHook: ((page: number) => Promise<void>) | null = null;
+
+/** Tests only: awaited after each page of versions a comparison reads (0 first), inside its snapshot. */
+export function setComparePageHookForTest(hook: ((page: number) => Promise<void>) | null): void {
+  comparePageHook = hook;
+}
+
 /**
  * The changes from version `fromVersionId` to `toVersionId` (or the current
  * content), each credited to the versions that made it (the header). Checks
@@ -268,84 +282,91 @@ const light = (json: JSONContent): KeyedBlock[] => keyedBlocks(json).map(({ key,
 export async function compareVersions(i: {
   orgId: string; documentId: string; fromVersionId: string; toVersionId: string | 'current'; agentsOnly: boolean;
 }): Promise<BlockChange[]> {
-  const toCurrent = i.toVersionId === 'current';
-  const wanted = toCurrent ? [i.fromVersionId] : [i.fromVersionId, i.toVersionId];
-  const ofDocument = and(eq(documentVersions.org_id, i.orgId), eq(documentVersions.document_id, i.documentId));
-  // Oldest first, so two versions given newest first are compared oldest first.
-  const ends: VersionEnd[] = await db.select({ id: documentVersions.id, content_removed_at: documentVersions.content_removed_at })
-    .from(documentVersions).where(and(ofDocument, inArray(documentVersions.id, wanted)))
-    .orderBy(asc(documentVersions.created_at), asc(documentVersions.id));
-  const from = ends.find((e) => e.id === i.fromVersionId);
-  const to = toCurrent ? null : ends.find((e) => e.id === i.toVersionId);
-  if (!from || to === undefined) throw versionNotFound();
-  if (from.content_removed_at || to?.content_removed_at) throw contentRemoved();
-  if (to && to.id === from.id) return [];
-  const [start, end] = to ? [ends[0]!, ends[1]!] : [from, null];
+  // One repeatable-read snapshot for the ends, the count, every page and the current content: a version deleted
+  // meanwhile (history thinning, S5) is still there for this read, so a page's cursor and the ends stay valid.
+  return db.transaction(async (tx): Promise<BlockChange[]> => {
+    const toCurrent = i.toVersionId === 'current';
+    const wanted = toCurrent ? [i.fromVersionId] : [i.fromVersionId, i.toVersionId];
+    const ofDocument = and(eq(documentVersions.org_id, i.orgId), eq(documentVersions.document_id, i.documentId));
+    // Oldest first, so two versions given newest first are compared oldest first.
+    const ends: VersionEnd[] = await tx.select({ id: documentVersions.id, content_removed_at: documentVersions.content_removed_at })
+      .from(documentVersions).where(and(ofDocument, inArray(documentVersions.id, wanted)))
+      .orderBy(asc(documentVersions.created_at), asc(documentVersions.id));
+    const from = ends.find((e) => e.id === i.fromVersionId);
+    const to = toCurrent ? null : ends.find((e) => e.id === i.toVersionId);
+    if (!from || to === undefined) throw versionNotFound();
+    if (from.content_removed_at || to?.content_removed_at) throw contentRemoved();
+    if (to && to.id === from.id) return [];
+    const [start, end] = to ? [ends[0]!, ends[1]!] : [from, null];
 
-  const afterStart = sql`${position} > ${positionOf(i.orgId, i.documentId, start.id)}`;
-  const upToEnd = end ? sql`${position} <= ${positionOf(i.orgId, i.documentId, end.id)}` : undefined;
-  const [counted] = await db.select({ n: sql<number>`count(*)::int` }).from(documentVersions).where(and(ofDocument, afterStart, upToEnd));
-  if ((counted?.n ?? 0) > COMPARE_MAX_VERSIONS) {
-    throw new DocumentRefusal(400, 'COMPARE_RANGE_TOO_LARGE', 'Those versions are too far apart to compare. Pick two closer together.');
-  }
-
-  const [startRow] = await db.select({ content_json: documentVersions.content_json }).from(documentVersions)
-    .where(and(ofDocument, eq(documentVersions.id, start.id))).limit(1);
-  if (!startRow) throw versionNotFound();
-  const startJson = startRow.content_json as JSONContent;
-
-  const credits = new Map<string, Credit[]>();
-  const credit = (key: string, c: Credit) => {
-    const list = credits.get(key);
-    if (list) list.push(c);
-    else credits.set(key, [c]);
-  };
-  let previous = light(startJson);
-  let endJson: JSONContent | null = null;
-  let cursor: string | null = null;
-  for (;;) {
-    const after = cursor ? sql`${position} > ${positionOf(i.orgId, i.documentId, cursor)}` : afterStart;
-    const page = await db.select({
-      id: documentVersions.id, kind: documentVersions.kind, created_by: documentVersions.created_by, agent_user_id: documentVersions.agent_user_id,
-      content_removed_at: documentVersions.content_removed_at, content_json: documentVersions.content_json,
-    }).from(documentVersions).where(and(ofDocument, after, upToEnd))
-      .orderBy(asc(documentVersions.created_at), asc(documentVersions.id)).limit(COMPARE_PAGE);
-    for (const version of page) {
-      if (version.content_removed_at) continue;
-      const json = version.content_json as JSONContent;
-      const next = light(json);
-      for (const key of stepKeys(previous, next)) {
-        credit(key, { user_id: version.created_by, agent_user_id: version.agent_user_id, version_id: version.id, kind: version.kind });
-      }
-      previous = next;
-      if (end && version.id === end.id) endJson = json;
+    const afterStart = sql`${position} > ${positionOf(i.orgId, i.documentId, start.id)}`;
+    const upToEnd = end ? sql`${position} <= ${positionOf(i.orgId, i.documentId, end.id)}` : undefined;
+    const [counted] = await tx.select({ n: sql<number>`count(*)::int` }).from(documentVersions).where(and(ofDocument, afterStart, upToEnd));
+    if ((counted?.n ?? 0) > COMPARE_MAX_VERSIONS) {
+      throw new DocumentRefusal(400, 'COMPARE_RANGE_TOO_LARGE', 'Those versions are too far apart to compare. Pick two closer together.');
     }
-    if (page.length < COMPARE_PAGE) break;
-    cursor = page[page.length - 1]!.id;
-  }
 
-  if (!end) {
-    endJson = await currentDocumentJson(i.orgId, i.documentId);
-    const changedSince = stepKeys(previous, light(endJson));
-    if (changedSince.length > 0) {
-      const written = await db.select({
-        block_id: documentBlockAuthors.block_id, user_id: documentBlockAuthors.last_user_id, agent_user_id: documentBlockAuthors.last_agent_id,
-      }).from(documentBlockAuthors).where(and(
-        eq(documentBlockAuthors.org_id, i.orgId), eq(documentBlockAuthors.document_id, i.documentId), inArray(documentBlockAuthors.block_id, changedSince),
-      ));
-      for (const row of written) {
-        credit(row.block_id, { user_id: row.user_id, agent_user_id: row.agent_user_id, version_id: 'current', kind: row.agent_user_id ? 'agent' : 'auto' });
+    const [startRow] = await tx.select({ content_json: documentVersions.content_json }).from(documentVersions)
+      .where(and(ofDocument, eq(documentVersions.id, start.id))).limit(1);
+    if (!startRow) throw versionNotFound();
+    const startJson = startRow.content_json as JSONContent;
+
+    const credits = new Map<string, Credit[]>();
+    const credit = (key: string, c: Credit) => {
+      const list = credits.get(key);
+      if (list) list.push(c);
+      else credits.set(key, [c]);
+    };
+    let previous = light(startJson);
+    let endJson: JSONContent | null = null;
+    let cursor: string | null = null;
+    let pages = 0;
+    for (;;) {
+      const after: SQL = cursor ? sql`${position} > ${positionOf(i.orgId, i.documentId, cursor)}` : afterStart;
+      const page: PageVersion[] = await tx.select({
+        id: documentVersions.id, kind: documentVersions.kind, created_by: documentVersions.created_by, agent_user_id: documentVersions.agent_user_id,
+        content_removed_at: documentVersions.content_removed_at, content_json: documentVersions.content_json,
+      }).from(documentVersions).where(and(ofDocument, after, upToEnd))
+        .orderBy(asc(documentVersions.created_at), asc(documentVersions.id)).limit(COMPARE_PAGE);
+      for (const version of page) {
+        if (version.content_removed_at) continue;
+        const json = version.content_json as JSONContent;
+        const next = light(json);
+        for (const key of stepKeys(previous, next)) {
+          credit(key, { user_id: version.created_by, agent_user_id: version.agent_user_id, version_id: version.id, kind: version.kind });
+        }
+        previous = next;
+        if (end && version.id === end.id) endJson = json;
+      }
+      await comparePageHook?.(pages);
+      pages += 1;
+      if (page.length < COMPARE_PAGE) break;
+      cursor = page[page.length - 1]!.id;
+    }
+
+    if (!end) {
+      endJson = await currentDocumentJson(i.orgId, i.documentId, tx);
+      const changedSince = stepKeys(previous, light(endJson));
+      if (changedSince.length > 0) {
+        const written = await tx.select({
+          block_id: documentBlockAuthors.block_id, user_id: documentBlockAuthors.last_user_id, agent_user_id: documentBlockAuthors.last_agent_id,
+        }).from(documentBlockAuthors).where(and(
+          eq(documentBlockAuthors.org_id, i.orgId), eq(documentBlockAuthors.document_id, i.documentId), inArray(documentBlockAuthors.block_id, changedSince),
+        ));
+        for (const row of written) {
+          credit(row.block_id, { user_id: row.user_id, agent_user_id: row.agent_user_id, version_id: 'current', kind: row.agent_user_id ? 'agent' : 'auto' });
+        }
       }
     }
-  }
-  if (!endJson) throw versionNotFound();
+    if (!endJson) throw versionNotFound();
 
-  const changes: BlockChange[] = [];
-  for (const change of diffJson(startJson, endJson)) {
-    const all = credits.get(change.block_id) ?? [];
-    const credited = i.agentsOnly ? all.filter((c) => c.kind === 'agent') : all;
-    if (i.agentsOnly && credited.length === 0) continue;
-    changes.push({ ...change, credited });
-  }
-  return changes;
+    const changes: BlockChange[] = [];
+    for (const change of diffJson(startJson, endJson)) {
+      const all = credits.get(change.block_id) ?? [];
+      const credited = i.agentsOnly ? all.filter((c) => c.kind === 'agent') : all;
+      if (i.agentsOnly && credited.length === 0) continue;
+      changes.push({ ...change, credited });
+    }
+    return changes;
+  }, { isolationLevel: 'repeatable read', accessMode: 'read only' });
 }

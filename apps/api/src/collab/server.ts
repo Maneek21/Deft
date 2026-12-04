@@ -853,7 +853,7 @@ function createCollabServer(): CollabServer {
   function trackBlocks(slot: DocSlot, transaction: Y.Transaction): void {
     if (isOwnOrigin(transaction.origin)) return;
     const key = socketKeyOfOrigin(transaction.origin);
-    const userId = key ? sockets.get(key)?.ctx?.userId : undefined;
+    const userId = key ? sockets.get(key)?.ctx?.userId : testEditOrigins.get(transaction.origin as object);
     if (!userId) return;
     trackTransactionBlocks(slot.blockCredits, transaction, transaction.doc.getXmlFragment(DOCUMENT_FRAGMENT), userId);
   }
@@ -1443,7 +1443,7 @@ function createCollabServer(): CollabServer {
    * state, plus the writer.
    */
   function storedEventOf(i: WriteInput, accumulated: Map<string, number>, accumulatedBlocks: DocumentStoredEvent['blockCredits'],
-    previousJson: JSONContent, json: JSONContent, sizeBytes: number, revision: number): DocumentStoredEvent {
+    writeBlockIds: string[], previousJson: JSONContent, json: JSONContent, sizeBytes: number, revision: number): DocumentStoredEvent {
     const editors = new Map(accumulated);
     if (i.actor.kind === 'user') editors.set(i.actor.userId, (editors.get(i.actor.userId) ?? 0) + 1);
     return {
@@ -1451,6 +1451,7 @@ function createCollabServer(): CollabServer {
       editorIds: byCount(editors),
       blockCredits: accumulatedBlocks ?? {},
       writeCredit: writeCreditOf(i.actor),
+      writeBlockIds,
       agentUserIds: i.actor.kind === 'agent' ? [i.actor.userId] : [],
       actionIds: i.actor.actionId ? [i.actor.actionId] : [],
       // Only Defty's write gets this far naming someone else (writeDocument's check).
@@ -1490,13 +1491,24 @@ function createCollabServer(): CollabServer {
     const vector = Y.encodeStateVector(doc);
     const beforeBytes = normalizedBytes(doc).bytes;
     const beforeJson = i.inTransaction ? jsonOrNull(doc) : null;
-    i.mutate(doc);
+    // The blocks the write itself changes (S5): its transactions on the copy, while mutate runs.
+    const fragment = doc.getXmlFragment(DOCUMENT_FRAGMENT);
+    const writerBlocks: TrackedBlockCredits = new Map();
+    const trackWriter = (transaction: Y.Transaction) => trackTransactionBlocks(writerBlocks, transaction, fragment, i.actor.userId);
+    doc.on('afterTransaction', trackWriter);
+    try {
+      i.mutate(doc);
+    } finally {
+      doc.off('afterTransaction', trackWriter);
+    }
     let derived: ReturnType<typeof deriveContent>;
     try {
       derived = deriveContent(doc);
     } catch {
       throw new DocumentWriteRefused('INVALID_CONTENT');
     }
+    // Resolved after the derive wrote block ids back, so a block the write made has its id.
+    const writeBlockIds = Object.keys(resolveBlockCredits(writerBlocks, fragment));
     markSizeWarning(doc, encodedStateBytes(doc));
     const state = Y.encodeStateAsUpdate(doc);
     if (!withinSizeCap(beforeBytes, state.byteLength)) throw new DocumentWriteRefused('TOO_LARGE');
@@ -1510,7 +1522,7 @@ function createCollabServer(): CollabServer {
     // A failure here rolls the store back too, and the live copy never takes the change (applied only after commit).
     await i.inTransaction?.(tx, { beforeJson, afterJson: derived.json });
     await i.beforeCommit(tx);
-    return { row, derived, state, revision, delta, bound };
+    return { row, derived, state, revision, delta, bound, writeBlockIds };
   }
 
   /**
@@ -1527,6 +1539,14 @@ function createCollabServer(): CollabServer {
     try {
       const result = await document.saveMutex.runExclusive(async () => {
         if ((await storeLocked(slot, document, 'flush')) === 'failed') throw new Error('the live changes could not be stored');
+        await collabTestSeams.afterWriteFlush?.({
+          documentId: slot.documentId,
+          edit: (userId, change) => {
+            const origin = {};
+            testEditOrigins.set(origin, userId);
+            document.transact(() => change(document), origin);
+          },
+        });
         const previousJson = slot.lastDerivedJson;
         const counter = slot.changeCounter;
         const account = slot.size;
@@ -1538,11 +1558,15 @@ function createCollabServer(): CollabServer {
         // its store is awaited; a write that then fails gives it back.
         // Sequence numbers start at 1, so 0 is none yet.
         const reservation = { seq: 0, covered: 0 };
+        // Who changed which block in the live copy, taken with the scratch copy (S5): the credits for exactly what
+        // the write's store holds. Changes made after it stay for the next store; a failed write puts these back.
+        const snapshot: { credits: TrackedBlockCredits | null } = { credits: null };
         try {
           let written: Awaited<ReturnType<typeof changeInTx>>;
           try {
             written = await db.transaction((tx) => changeInTx(tx, i, () => {
               Y.applyUpdate(scratch, Y.encodeStateAsUpdate(document));
+              snapshot.credits = takeBlockCredits(slot);
               return scratch;
             }, (delta) => {
               reservation.seq = account.admit(chargeFor(delta, document));
@@ -1550,6 +1574,7 @@ function createCollabServer(): CollabServer {
             }));
           } catch (error) {
             if (reservation.seq > 0) account.settle(reservation.seq, false);
+            if (snapshot.credits) mergeBlockCreditsBack(slot.blockCredits, snapshot.credits);
             throw error;
           }
           document.transact(() => Y.applyUpdate(document, written.delta), WRITER_ORIGIN);
@@ -1568,7 +1593,8 @@ function createCollabServer(): CollabServer {
           }
           return {
             written, accumulated: takeEditors(slot), previousJson: previousJson ?? written.row.json,
-            accumulatedBlocks: resolveBlockCredits(takeBlockCredits(slot), document.getXmlFragment(DOCUMENT_FRAGMENT)),
+            // Resolved after the write applied live, so a block typed before the snapshot has the id the write gave it.
+            accumulatedBlocks: resolveBlockCredits(snapshot.credits ?? new Map(), document.getXmlFragment(DOCUMENT_FRAGMENT)),
           };
         } finally {
           scratch.destroy();
@@ -1579,8 +1605,8 @@ function createCollabServer(): CollabServer {
       scheduleDerive(slot);
       return {
         result: { revision: written.revision, sizeBytes: written.state.byteLength },
-        listeners: queueListeners(i.documentId, storedEventOf(i, result.accumulated, result.accumulatedBlocks, result.previousJson, written.derived.json,
-          written.state.byteLength, written.revision)),
+        listeners: queueListeners(i.documentId, storedEventOf(i, result.accumulated, result.accumulatedBlocks, written.writeBlockIds, result.previousJson,
+          written.derived.json, written.state.byteLength, written.revision)),
       };
     } finally {
       slot.writers -= 1;
@@ -1598,8 +1624,8 @@ function createCollabServer(): CollabServer {
       }));
       return {
         result: { revision: written.revision, sizeBytes: written.state.byteLength },
-        listeners: queueListeners(i.documentId, storedEventOf(i, new Map(), {}, written.row.json, written.derived.json, written.state.byteLength,
-          written.revision)),
+        listeners: queueListeners(i.documentId, storedEventOf(i, new Map(), {}, written.writeBlockIds, written.row.json, written.derived.json,
+          written.state.byteLength, written.revision)),
       };
     } finally {
       working.destroy();
@@ -2028,13 +2054,25 @@ export const collabTestSeams: {
   afterSizeCheck: (() => void) | null;
   liveDocumentWaitMs: number;
   beforeWriteCommit: ((documentId: string) => Promise<void>) | null;
+  /**
+   * S5: awaited in a live write right after it stored pending live changes,
+   * before it copies the live state. `edit` changes the live document as if
+   * `userId` had typed it over a socket (credited to them), at once or later
+   * while the write runs: the interleavings the writer lock otherwise keeps
+   * sockets from producing.
+   */
+  afterWriteFlush: ((i: { documentId: string; edit: (userId: string, change: (doc: Y.Doc) => void) => void }) => Promise<void> | void) | null;
 } = {
   afterAuthenticate: null,
   derivedEveryMs: 60_000,
   afterSizeCheck: null,
   liveDocumentWaitMs: 5_000,
   beforeWriteCommit: null,
+  afterWriteFlush: null,
 };
+
+/** The origins of collabTestSeams.afterWriteFlush's edits, and who each is credited to. */
+const testEditOrigins = new WeakMap<object, string>();
 
 /** How each document held stands (no ids). */
 function describeSlots(docs: Map<string, DocSlot>): string {

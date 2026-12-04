@@ -73,6 +73,12 @@ export type DocumentStoredEvent = {
   blockCredits?: Record<string, { first: BlockCredit; last: BlockCredit }>;
   /** A non-socket write's credit for each block it changed: the person, or the agent and the person who asked. Null or absent for a live store. */
   writeCredit?: BlockCredit | null;
+  /**
+   * The blocks the write itself changed (its own transactions), by id: these
+   * take `writeCredit` as their last writer, since the write came after any
+   * live change the same store holds. Absent for a live store.
+   */
+  writeBlockIds?: string[];
   /** Agent users whose writes this store holds. */
   agentUserIds: string[];
   /** The agent actions whose writes this store holds. */

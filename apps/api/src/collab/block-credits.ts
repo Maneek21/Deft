@@ -36,7 +36,9 @@ function topLevelOf(type: Y.AbstractType<unknown>, fragment: Y.XmlFragment): Y.X
 export function changedTopLevelBlocks(transaction: Y.Transaction, fragment: Y.XmlFragment): Set<Y.XmlElement> {
   const blocks = new Set<Y.XmlElement>();
   for (const type of transaction.changed.keys()) {
-    if (type === fragment) {
+    // Through unknown: Yjs types the changed keys as AbstractType<YEvent>, which a fragment's type doesn't overlap.
+    const changedType: unknown = type;
+    if (changedType === fragment) {
       // Yjs lists only types that existed before the transaction, so a new block shows as a change to the fragment.
       for (const child of fragment.toArray()) {
         if (child instanceof Y.XmlElement && child._item && !child._item.deleted && createdIn(transaction, child._item)) blocks.add(child);
