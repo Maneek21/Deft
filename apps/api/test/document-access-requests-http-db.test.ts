@@ -19,6 +19,7 @@ import { shareDocument } from '../src/lib/document-shares.js';
 import { attentionRoutes } from '../src/routes/attention.js';
 import { documentAccessRequestRoutes } from '../src/routes/document-access-requests.js';
 import { documentRoutes } from '../src/routes/documents.js';
+import { inboxRoutes } from '../src/routes/inbox.js';
 import { notificationRoutes } from '../src/routes/notifications.js';
 import { setupDrivesFixture, type DrivesFixture } from './fixtures/drives-fixture.js';
 import { safeTestDatabaseUrl } from './fixtures/safe-test-database.js';
@@ -31,6 +32,7 @@ const ROUTES = [
   { path: '/api/documents', app: documentRoutes },
   { path: '/api/notifications', app: notificationRoutes },
   { path: '/api/attention', app: attentionRoutes },
+  { path: '/api/inbox', app: inboxRoutes },
 ];
 let fx: DrivesFixture | undefined;
 
@@ -104,6 +106,13 @@ async function onlyRequest(document: string): Promise<Record<string, any>> {
 async function noticesOf(requestId: string): Promise<Array<Record<string, any>>> {
   const { rows } = await fx!.client.query(`SELECT id, user_id, type, title, body, link, metadata FROM notifications
     WHERE org_id = $1 AND metadata->>'access_request_id' = $2 ORDER BY user_id`, [fx!.orgId, requestId]);
+  return rows;
+}
+
+/** The access-request notices sent about any request for `documentId`. */
+async function noticesOfDocument(documentId: string): Promise<Array<Record<string, any>>> {
+  const { rows } = await fx!.client.query(`SELECT id, user_id FROM notifications
+    WHERE org_id = $1 AND type::text = 'document_access_request' AND metadata->>'document_id' = $2`, [fx!.orgId, documentId]);
   return rows;
 }
 
@@ -368,7 +377,7 @@ test('someone who can open it gets 409 ALREADY_HAS_ACCESS; someone who can\'t ho
   assert.equal(invalid.code, 'VALIDATION_ERROR');
 });
 
-test('asking again while pending tells no one again; within 24 hours of a decline nothing is stored; the 21st pending request gets 409 TOO_MANY_PENDING', async (t) => {
+test('asking again while pending tells no one again; within 24 hours of a decline nothing is stored; the 21st pending request gets the same 202 and stores nothing', async (t) => {
   if (!fx) return t.skip(SKIP);
   const { member } = fx.people;
   const requester = await person('Persistent asker');
@@ -398,11 +407,52 @@ test('asking again while pending tells no one again; within 24 hours of a declin
   for (const id of documents.slice(0, MAX_PENDING_ACCESS_REQUESTS - 1)) await ask(requester, id);
   const { rows: [pending] } = await fx.client.query("SELECT count(*)::int AS n FROM document_access_requests WHERE requester_user_id = $1 AND status = 'pending'", [requester]);
   assert.equal(pending.n, MAX_PENDING_ACCESS_REQUESTS);
-  const refused = await ask(requester, documents[MAX_PENDING_ACCESS_REQUESTS - 1]!, 'view', 409);
-  assert.equal(refused.code, 'TOO_MANY_PENDING');
-  assert.deepEqual(await requestRows(documents[MAX_PENDING_ACCESS_REQUESTS - 1]!), []);
-  // Checked before the document is looked up: a missing one is refused the same way.
-  assert.equal((await ask(requester, randomUUID(), 'view', 409)).code, 'TOO_MANY_PENDING');
+  // Ruling 12: at the cap the answer is the same 202, and nothing is stored, for every id.
+  const last = documents[MAX_PENDING_ACCESS_REQUESTS - 1]!;
+  assert.deepEqual(await ask(requester, last, 'view'), { status: 'requested' });
+  assert.deepEqual(await requestRows(last), [], 'nothing stored past the cap');
+  assert.deepEqual(await noticesOfDocument(last), [], 'and nobody told');
+  assert.deepEqual(await ask(requester, randomUUID(), 'view'), { status: 'requested' });
+  const { rows: [still] } = await fx.client.query("SELECT count(*)::int AS n FROM document_access_requests WHERE requester_user_id = $1 AND status = 'pending'", [requester]);
+  assert.equal(still.n, MAX_PENDING_ACCESS_REQUESTS);
+});
+
+test('at 19 pending, asking for an unknown id or for a real document leaves the requester unable to tell which: every later answer and everything they can read is the same (ruling 12)', async (t) => {
+  if (!fx) return t.skip(SKIP);
+  const { member } = fx.people;
+  /** One run: 19 pending, then `probe` (an unknown id, or a real document they can't open), then a further real document. */
+  const run = async (label: string, probeIsReal: boolean) => {
+    const requester = await person(`Prober ${label}`);
+    const { drive } = await documentOf(member, `Probe drive ${label}`);
+    for (let at = 0; at < MAX_PENDING_ACCESS_REQUESTS - 1; at += 1) await ask(requester, await fx!.insertDocument({ driveId: drive, title: `Probe ${label} ${at}` }));
+    const probe = probeIsReal ? await fx!.insertDocument({ driveId: drive, title: `Probe ${label} real` }) : randomUUID();
+    const further = await fx!.insertDocument({ driveId: drive, title: `Probe ${label} further` });
+    const replace = (text: string) => text.split(requester).join('<requester>').split(probe).join('<probe>').split(further).join('<further>');
+    const answers: string[] = [];
+    for (const id of [probe, further, randomUUID(), further]) {
+      const res = await fx!.request(requester, 'POST', base(id), { role: 'view' });
+      answers.push(`${res.status} ${res.headers.get('content-type')} ${await res.text()}`);
+    }
+    // Everything the requester can read afterwards, with their own ids masked.
+    const read = async (method: string, path: string, body?: unknown) => {
+      const res = await fx!.request(requester, method, path, body);
+      const parsed = await json(res);
+      if (parsed && typeof parsed === 'object') delete (parsed as Record<string, unknown>).session_scope;
+      return `${res.status} ${replace(JSON.stringify(parsed))}`;
+    };
+    return {
+      answers,
+      notifications: await read('GET', '/api/notifications'),
+      inbox: await read('GET', '/api/inbox'),
+      needsYou: await read('GET', '/api/attention?lane=needs_you'),
+      updates: await read('GET', '/api/attention?lane=updates'),
+      cards: await read('POST', '/api/documents/cards', { ids: [probe, further] }),
+    };
+  };
+  const unknown = await run('unknown', false);
+  const real = await run('real', true);
+  assert.ok(unknown.answers.every((answer) => /^202 /.test(answer)), `every answer is 202: ${JSON.stringify(unknown.answers)}`);
+  assert.deepEqual(real, unknown, 'the two runs read the same');
 });
 
 // ── Grant and Decline ───────────────────────────────────────────────────────
@@ -563,6 +613,90 @@ test('a requester who left: Grant gets 409 REQUESTER_GONE, the request closes as
   assert.equal(rows.length, 0, 'the requester is not told');
   assert.deepEqual((await itemsOf(request.id)).map((item) => item.state), ['resolved'], 'the reviewer\'s item is cleared');
   assert.equal((await grant(member, document, request.id, 'edit', 409)).code, 'ALREADY_DECIDED');
+});
+
+test('a requester who left, and a decider who loses edit while waiting on the request: nothing closes, and the decider is refused (I2)', async (t) => {
+  if (!fx) return t.skip(SKIP);
+  const { member } = fx.people;
+  const decider = await person('Demoted while waiting');
+  const requester = await person('Left while asked');
+  const { drive, document } = await documentOf(member, 'Closing under a lock');
+  await fx.addDriveMember(drive, { user: decider }, 'full');
+  await ask(requester, document, 'edit');
+  const request = await onlyRequest(document);
+  await fx.client.query('UPDATE org_members SET is_active = false WHERE org_id = $1 AND user_id = $2', [fx.orgId, requester]);
+
+  // Hold the request row; the decider's Grant passes its first check, then waits on the row. Meanwhile they lose edit.
+  const holder = await lockHolder();
+  try {
+    await holder.query('BEGIN');
+    await holder.query('SELECT id FROM document_access_requests WHERE id = $1 FOR UPDATE', [request.id]);
+    const granting = fx.request(decider, 'POST', `${base(document)}/${request.id}/grant`, { role: 'edit' });
+    await waitForLockWaiters(1, 'the grant waits on the request');
+    await holder.query("UPDATE drive_members SET role = 'view', updated_at = now() WHERE drive_id = $1 AND principal_type = 'user' AND principal_id = $2",
+      [drive, decider]);
+    await holder.query('COMMIT');
+    const res = await granting;
+    const body = await json(res);
+    assert.equal(res.status, 403, `the decider is refused: ${JSON.stringify(body)}`);
+    assert.equal(body.code, 'FORBIDDEN_ROLE');
+  } finally {
+    await holder.query('ROLLBACK').catch(() => undefined);
+    await holder.end();
+  }
+  const still = await onlyRequest(document);
+  assert.equal(still.status, 'pending', 'nothing closed');
+  assert.equal(still.decided_at, null);
+  assert.equal(still.decided_by, null);
+  assert.deepEqual((await itemsOf(request.id)).map((item) => item.state).filter((state) => state === 'resolved'), [], 'no item cleared');
+  // Someone who can still edit closes it.
+  assert.equal((await grant(member, document, request.id, 'edit', 409)).code, 'REQUESTER_GONE');
+});
+
+test('through a grant, Full access comes before Can edit, then by name, past the cap of 10: no full-access reviewer is dropped for an editor (I3 b)', async (t) => {
+  if (!fx) return t.skip(SKIP);
+  const requester = await person('Asks the chats');
+  const { drive, document } = await documentOf(null, 'Mixed chat grants', fx.people.owner);
+  /** A chat of `names`, a member of the drive at `role`. */
+  const chat = async (role: 'full' | 'edit', names: string[]) => {
+    const space = randomUUID();
+    await fx!.client.query("INSERT INTO spaces (id, org_id, name, type, created_by) VALUES ($1, $2, $3, 'private', $4)",
+      [space, fx!.orgId, `chat-${space}`, fx!.people.owner]);
+    const ids: string[] = [];
+    for (const name of names) {
+      const id = await person(name);
+      await fx!.client.query('INSERT INTO space_members (id, space_id, user_id) VALUES ($1, $2, $3)', [randomUUID(), space, id]);
+      ids.push(id);
+    }
+    await fx!.addDriveMember(drive, { space }, role);
+    return ids;
+  };
+  // Editors whose names sort first, and more full-access reviewers than editors' places would leave.
+  const editors = await chat('edit', ['Aa Editor 1', 'Aa Editor 2', 'Aa Editor 3', 'Aa Editor 4', 'Aa Editor 5', 'Aa Editor 6']);
+  const full = await chat('full', ['Zz Full 1', 'Zz Full 2', 'Zz Full 3', 'Zz Full 4', 'Zz Full 5', 'Zz Full 6']);
+  const expected = [...full, ...editors].slice(0, MAX_ACCESS_REQUEST_REVIEWERS);
+  assert.deepEqual(await accessRequestReviewers(fx.orgId, document, requester), expected);
+  await ask(requester, document);
+  assert.deepEqual(await toldAbout((await onlyRequest(document)).id), [...expected].sort());
+});
+
+test('an open drive whose members edit by its default role: with no explicit grant and a creator who can\'t edit, the owners and admins are asked, and no member is named or told (ruling 13)', async (t) => {
+  if (!fx) return t.skip(SKIP);
+  const { owner, admin, member, member2, guest } = fx.people;
+  // A guest can't open an open drive, so they may ask; the creator (a guest too) can't edit it.
+  const requester = await person('Open drive guest', { role: 'guest' });
+  const open = await fx.insertDrive({ kind: 'open', defaultRole: 'edit', name: 'Edit-by-default drive' });
+  const document = await fx.insertDocument({ driveId: open, title: 'Everyone edits' });
+  await fx.client.query('UPDATE documents SET created_by = $1 WHERE id = $2', [guest, document]);
+  assert.deepEqual(await accessRequestReviewers(fx.orgId, document, requester), [admin, owner]);
+  await ask(requester, document, 'edit');
+  const request = await onlyRequest(document);
+  const told = await toldAbout(request.id);
+  assert.deepEqual(told, [admin, owner].sort());
+  for (const editor of [member, member2]) assert.ok(!told.includes(editor), 'a member who edits only by the default role is not told');
+  const { rows } = await fx.client.query("SELECT count(*)::int AS n FROM notifications WHERE metadata->>'access_request_id' = $1 AND user_id = ANY($2::text[])",
+    [request.id, [member, member2]]);
+  assert.equal(rows[0].n, 0);
 });
 
 test('a requester who already holds a direct share is granted with no new share', async (t) => {
