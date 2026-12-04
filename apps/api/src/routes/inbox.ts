@@ -91,6 +91,11 @@ const NOTIF_KIND_MAP: Record<AnyNotificationType, InboxItemKind> = {
   // A comment on a document, and an @-mention in one (S1, S2): both in the Mentions tab.
   document_comment: 'mention',
   document_mention: 'mention',
+  // A person's suggested edit (Phase E) and a request for access (B3): both in the Mentions tab.
+  document_suggestion: 'mention',
+  document_access_request: 'mention',
+  // An agent's edit suggestion that expired (B4).
+  document_suggestion_expired: 'system',
 };
 
 const ATTENTION_INBOX_KINDS = new Set<InboxItemKind>([

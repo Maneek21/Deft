@@ -428,6 +428,8 @@ const MEMBER_COLUMNS: Array<[table: string, col: string]> = [
   ['document_block_authors', 'created_by_agent_id'],
   ['document_block_authors', 'last_user_id'],
   ['document_block_authors', 'last_agent_id'],
+  ['document_access_requests', 'requester_user_id'],
+  ['document_access_requests', 'decided_by'],
   ['wiki_citations', 'source_user_id'],
   ['work_intents', 'converted_by'],
   ['work_intents', 'dismissed_by'],

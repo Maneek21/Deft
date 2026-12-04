@@ -8,7 +8,8 @@ export type NotificationType = (typeof notificationTypeEnum.enumValues)[number];
  * part of the fresh-install fingerprint, so it stays as it is and Drizzle
  * doesn't know these labels, but every install's database has them. Add a
  * label here in the same change as its `ALTER TYPE notification_type ADD VALUE`. */
-export const UPGRADE_NOTIFICATION_TYPES = ['document_shared', 'document_comment', 'document_mention'] as const;
+export const UPGRADE_NOTIFICATION_TYPES = ['document_shared', 'document_comment', 'document_mention',
+  'document_suggestion', 'document_access_request', 'document_suggestion_expired'] as const;
 
 export type AnyNotificationType = NotificationType | (typeof UPGRADE_NOTIFICATION_TYPES)[number];
 
