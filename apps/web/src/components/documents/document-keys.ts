@@ -21,6 +21,15 @@ export const documentSharesKey = (scope: SessionScope, documentId: string) => sc
 export const documentVersionKey = (scope: SessionScope, documentId: string, versionId: string) =>
   scoped(scope, `/api/documents/${enc(documentId)}/versions/${enc(versionId)}`);
 export const membersKey = (scope: SessionScope) => scoped(scope, '/api/members');
+/** S1's comment threads (open and resolved), for anyone who can view the document. */
+export const documentCommentsKey = (scope: SessionScope, documentId: string) => scoped(scope, `/api/documents/${enc(documentId)}/comments`);
+/** S3's "mentioned in": the places the viewer can see that mention the document. */
+export const documentMentionedInKey = (scope: SessionScope, documentId: string) => scoped(scope, `/api/documents/${enc(documentId)}/mentioned-in`);
+/** S5's who wrote each block, as ids (edit and up, never a guest: callers pass null for anyone else). */
+export const documentAuthorsKey = (scope: SessionScope, documentId: string) => scoped(scope, `/api/documents/${enc(documentId)}/authors`);
+/** S5's changes between two versions (`to` a version id or `current`), each credited. */
+export const documentCompareKey = (scope: SessionScope, documentId: string, from: string, to: string, agentsOnly: boolean) =>
+  scoped(scope, `/api/documents/${enc(documentId)}/compare?from=${enc(from)}&to=${enc(to)}${agentsOnly ? '&agents_only=1' : ''}`);
 /** M6's suggestion list: the viewer's own pending suggestions, and how many wait for whom (M9). */
 export const documentSuggestionsKey = (scope: SessionScope, documentId: string) => scoped(scope, `/api/documents/${enc(documentId)}/suggestions`);
 /** One suggestion's review, for its asker only (M9). */

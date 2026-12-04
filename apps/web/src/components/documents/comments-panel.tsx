@@ -1,0 +1,275 @@
+'use client';
+
+// The Comments tab (S6) over S1's /api/documents/:id/comments: the
+// document's threads, Open or Resolved, each with its quoted text, replies,
+// and Resolve or Reopen. Everyone who can open the document reads them;
+// commenting, replying, resolving and reopening are offered from comment
+// access up, and deleting to a thread's author and to full access. The
+// server stays the authority on every one of them: a refusal is shown as it
+// says.
+// - A new thread starts in the editor: selecting text and pressing Comment
+//   makes a draft (its block and anchor, lib/comment-anchors.ts), which this
+//   panel finishes with the text typed.
+// - Choosing a thread highlights its text in the document; clicking
+//   highlighted text opens its thread here.
+// - The list is read again every few seconds, so two people commenting see
+//   each other's comments without a reload.
+
+import { useState, type FormEvent } from 'react';
+import useSWR from 'swr';
+import { api } from '@/lib/api';
+import { formatDateTime, formatRelative } from '@/lib/time';
+import {
+  commentBodyFromText, commentBodyText, commentByline, MAX_COMMENT_CHARS, type CommentDraft, type CommentPerson, type CommentThread,
+} from '@/lib/document-comments';
+import { AIBadge } from '@/components/ai-badge';
+import type { DocRole } from './document-header';
+import { documentCommentsKey, fetchScopedJson, sendWrite, type Refusal, type SessionScope } from './document-keys';
+
+/** How often the list is read again while it is shown (two people commenting). */
+export const COMMENTS_REFRESH_MS = 10_000;
+
+/** The document's threads, open and resolved, shared by the panel and the editor's highlights. */
+export function useDocumentComments(scope: SessionScope, documentId: string, enabled: boolean) {
+  return useSWR<CommentThread[]>(enabled ? documentCommentsKey(scope, documentId) : null, fetchScopedJson, {
+    refreshInterval: COMMENTS_REFRESH_MS, revalidateOnFocus: true, shouldRetryOnError: false,
+  });
+}
+
+/** Comment access and up may comment (the server checks again). */
+export const canCommentRole = (role: DocRole | null | undefined) => role === 'comment' || role === 'edit' || role === 'full';
+
+/** What a refused comment write says. */
+export function commentRefusalText(refusal: Refusal): string {
+  if (refusal.code === 'BLOCK_NOT_FOUND') return 'That text is no longer in the document.';
+  if (refusal.code === 'COMMENT_NOT_FOUND') return 'That comment is no longer available.';
+  if (refusal.status === 403 && refusal.code === 'NOT_AUTHOR') return 'Only the person who wrote it can change it.';
+  if (refusal.status === 403) return 'You need comment access to do that.';
+  return refusal.message;
+}
+
+function Byline({ who, at }: { who: { author: CommentPerson; agent: CommentPerson }; at: string }) {
+  const byline = commentByline(who);
+  return (
+    <p className="flex min-w-0 flex-wrap items-center gap-1 text-[12px]" style={{ color: 'var(--on-surface-variant)' }}>
+      <span className="font-medium" style={{ color: 'var(--on-surface)' }}>{byline.text}</span>
+      {byline.agent && <AIBadge />}
+      <span title={formatDateTime(at)}>{`· ${formatRelative(at)}`}</span>
+    </p>
+  );
+}
+
+function Composer({ label, submitLabel, busy, onSubmit, onCancel, autoFocus }: {
+  label: string; submitLabel: string; busy: boolean; onSubmit: (text: string) => Promise<boolean>; onCancel?: () => void; autoFocus?: boolean;
+}) {
+  const [text, setText] = useState('');
+  const submit = async (event: FormEvent) => {
+    event.preventDefault();
+    if (!text.trim() || busy) return;
+    if (await onSubmit(text)) setText('');
+  };
+  return (
+    <form onSubmit={(event) => { void submit(event); }} className="flex min-w-0 flex-col gap-2">
+      <textarea
+        value={text}
+        onChange={(event) => setText(event.target.value)}
+        aria-label={label}
+        placeholder={label}
+        maxLength={MAX_COMMENT_CHARS}
+        rows={2}
+        autoFocus={autoFocus}
+        className="min-w-0 resize-y rounded-lg px-2.5 py-1.5 text-[13px]"
+        style={{ background: 'var(--surface)', border: '1px solid var(--outline-variant)', color: 'var(--on-surface)' }}
+      />
+      <div className="flex flex-wrap justify-end gap-2">
+        {onCancel && <button type="button" disabled={busy} onClick={onCancel} className="deft-btn deft-btn-sm deft-btn-ghost">Cancel</button>}
+        <button type="submit" disabled={busy || !text.trim()} className="deft-btn deft-btn-sm deft-btn-primary">{submitLabel}</button>
+      </div>
+    </form>
+  );
+}
+
+function Quote({ text }: { text: string }) {
+  return (
+    <p className="line-clamp-2 break-words border-l-2 pl-2 text-[12px] italic" style={{ borderColor: 'var(--warning)', color: 'var(--on-surface-variant)' }} title={text}>
+      {text}
+    </p>
+  );
+}
+
+function Thread({ thread, active, canComment, canDelete, busy, onActivate, onReply, onResolve, onDelete }: {
+  thread: CommentThread; active: boolean; canComment: boolean; canDelete: boolean; busy: boolean;
+  onActivate: () => void; onReply: (text: string) => Promise<boolean>; onResolve: (resolved: boolean) => void; onDelete: () => void;
+}) {
+  const [replying, setReplying] = useState(false);
+  const [confirmingDelete, setConfirmingDelete] = useState(false);
+  const quote = thread.anchor?.quote?.trim();
+  const button = 'deft-btn deft-btn-sm deft-btn-ghost px-2 text-[12px]';
+  return (
+    <li data-comment-thread={thread.id} aria-current={active || undefined} className="flex min-w-0 flex-col gap-1.5 rounded-lg p-2"
+      style={{ background: active ? 'var(--surface-container)' : 'transparent', border: '1px solid var(--outline-variant)' }}>
+      {/* Choosing the thread shows its text in the document. */}
+      <button type="button" onClick={onActivate} aria-label={`Show in the document${quote ? `: ${quote}` : ''}`}
+        className="flex min-w-0 flex-col gap-1 rounded-md text-left">
+        {quote && <Quote text={quote} />}
+        {thread.orphaned && <span className="text-[12px]" style={{ color: 'var(--on-surface-variant)' }}>The text this was on was removed.</span>}
+      </button>
+      <Byline who={thread} at={thread.created_at} />
+      <p className="whitespace-pre-wrap break-words text-[13px] [overflow-wrap:anywhere]" style={{ color: 'var(--on-surface)' }}>{commentBodyText(thread.body_json)}</p>
+      {thread.replies.length > 0 && (
+        <ol aria-label="Replies" className="ml-2 flex min-w-0 flex-col gap-1.5 border-l pl-2" style={{ borderColor: 'var(--outline-variant)' }}>
+          {thread.replies.map((reply) => (
+            <li key={reply.id} className="flex min-w-0 flex-col gap-0.5">
+              <Byline who={reply} at={reply.created_at} />
+              <p className="whitespace-pre-wrap break-words text-[13px] [overflow-wrap:anywhere]" style={{ color: 'var(--on-surface)' }}>{commentBodyText(reply.body_json)}</p>
+            </li>
+          ))}
+        </ol>
+      )}
+      {thread.resolved_at && (
+        <p className="text-[12px]" style={{ color: 'var(--on-surface-variant)' }} title={formatDateTime(thread.resolved_at)}>
+          {`Resolved ${formatRelative(thread.resolved_at)}${thread.resolved_by ? ` by ${thread.resolved_by.name}` : ''}`}
+        </p>
+      )}
+      {(canComment || canDelete) && (
+        <div className="flex flex-wrap gap-1">
+          {canComment && !thread.resolved_at && !replying && (
+            <button type="button" disabled={busy} onClick={() => setReplying(true)} className={button} style={{ color: 'var(--primary)' }}>Reply</button>
+          )}
+          {canComment && (
+            <button type="button" disabled={busy} onClick={() => onResolve(!thread.resolved_at)} className={button} style={{ color: 'var(--primary)' }}>
+              {thread.resolved_at ? 'Reopen' : 'Resolve'}
+            </button>
+          )}
+          {canDelete && !confirmingDelete && (
+            <button type="button" disabled={busy} onClick={() => setConfirmingDelete(true)} className={button} style={{ color: 'var(--on-surface-variant)' }}>Delete</button>
+          )}
+          {canDelete && confirmingDelete && (
+            <span className="inline-flex flex-wrap items-center gap-1 text-[12px]" style={{ color: 'var(--on-surface-variant)' }}>
+              Delete this thread?
+              <button type="button" disabled={busy} onClick={onDelete} className="deft-btn deft-btn-sm px-2 text-[12px] font-semibold text-white"
+                style={{ background: 'var(--danger-fill)' }}>Delete</button>
+              <button type="button" disabled={busy} onClick={() => setConfirmingDelete(false)} className={button}>Cancel</button>
+            </span>
+          )}
+        </div>
+      )}
+      {replying && canComment && (
+        <Composer label="Reply" submitLabel="Reply" busy={busy} autoFocus onCancel={() => setReplying(false)}
+          onSubmit={async (text) => {
+            const done = await onReply(text);
+            if (done) setReplying(false);
+            return done;
+          }} />
+      )}
+    </li>
+  );
+}
+
+type Filter = 'open' | 'resolved';
+
+export function CommentsPanel({ documentId, scope, role, selfId, draft, onDraftDone, activeId, onActivate }: {
+  documentId: string;
+  scope: SessionScope;
+  role: DocRole;
+  /** The signed-in person, for "Delete" on their own threads. */
+  selfId: string | null;
+  /** A new thread on the selection, waiting for its text (from the editor's Comment button). */
+  draft: CommentDraft | null;
+  onDraftDone: () => void;
+  /** The thread highlighted in the document. */
+  activeId: string | null;
+  onActivate: (commentId: string | null) => void;
+}) {
+  const comments = useDocumentComments(scope, documentId, true);
+  const [filter, setFilter] = useState<Filter>('open');
+  const [busy, setBusy] = useState(false);
+  const [note, setNote] = useState<string | null>(null);
+  const canComment = canCommentRole(role);
+  const base = `/api/documents/${encodeURIComponent(documentId)}/comments`;
+  const threads = Array.isArray(comments.data) ? comments.data : [];
+  const open = threads.filter((thread) => !thread.resolved_at);
+  const resolved = threads.filter((thread) => thread.resolved_at);
+  const shown = filter === 'open' ? open : resolved;
+
+  const write = async (request: () => Promise<Response>, fallback: string): Promise<boolean> => {
+    if (busy) return false;
+    setBusy(true);
+    setNote(null);
+    const outcome = await sendWrite(request, fallback);
+    setBusy(false);
+    if (!outcome.ok) {
+      setNote(commentRefusalText(outcome.refusal));
+      return false;
+    }
+    void comments.mutate();
+    return true;
+  };
+
+  const startThread = async (text: string) => {
+    if (!draft) return false;
+    const done = await write(() => api.post(base, { block_id: draft.block_id, anchor: draft.anchor, body_json: commentBodyFromText(text) }),
+      'Could not add the comment');
+    if (done) {
+      setFilter('open');
+      onDraftDone();
+    }
+    return done;
+  };
+
+  return (
+    <div className="flex min-w-0 flex-col gap-3 p-3">
+      {draft && canComment && (
+        <section aria-label="New comment" className="flex min-w-0 flex-col gap-2 rounded-lg p-2" style={{ background: 'var(--surface-container)' }}>
+          {draft.anchor.quote.trim() && <Quote text={draft.anchor.quote.trim()} />}
+          <Composer label="Add a comment" submitLabel="Comment" busy={busy} autoFocus onSubmit={startThread} onCancel={onDraftDone} />
+        </section>
+      )}
+      {note && <p role="alert" className="text-[12px]" style={{ color: 'var(--error)' }}>{note}</p>}
+      <div role="group" aria-label="Show comments" className="flex min-w-0 gap-1 rounded-[10px] p-0.5" style={{ background: 'var(--surface-container-high)' }}>
+        {(['open', 'resolved'] as const).map((value) => (
+          <button key={value} type="button" aria-pressed={filter === value} onClick={() => setFilter(value)}
+            className="deft-control deft-control-sm min-w-0 flex-1 rounded-lg px-2 text-[12px]"
+            style={{
+              background: filter === value ? 'var(--surface)' : 'transparent',
+              color: filter === value ? 'var(--on-surface)' : 'var(--on-surface-variant)',
+              fontWeight: filter === value ? 600 : 400,
+            }}>
+            {value === 'open' ? `Open (${open.length})` : `Resolved (${resolved.length})`}
+          </button>
+        ))}
+      </div>
+      {comments.error && !comments.data ? (
+        <div className="flex flex-col items-start gap-2">
+          <p role="alert" className="text-[13px]" style={{ color: 'var(--on-surface-variant)' }}>Could not load the comments.</p>
+          <button type="button" onClick={() => { void comments.mutate(); }} className="deft-btn deft-btn-sm deft-btn-secondary">Try again</button>
+        </div>
+      ) : !comments.data ? (
+        <div aria-busy="true" className="flex flex-col gap-2">
+          {[0, 1].map((index) => <div key={index} aria-hidden className="skeleton h-16 w-full" />)}
+        </div>
+      ) : shown.length === 0 ? (
+        <p className="text-[13px]" style={{ color: 'var(--on-surface-variant)' }}>
+          {filter === 'resolved' ? 'No resolved comments.' : canComment ? 'No comments yet. Select text in the document and choose Comment.' : 'No comments yet.'}
+        </p>
+      ) : (
+        <ol aria-label={filter === 'open' ? 'Open comments' : 'Resolved comments'} className="flex min-w-0 flex-col gap-2">
+          {shown.map((thread) => (
+            <Thread
+              key={thread.id}
+              thread={thread}
+              active={activeId === thread.id}
+              canComment={canComment}
+              canDelete={canComment && (role === 'full' || (!!selfId && thread.author?.id === selfId))}
+              busy={busy}
+              onActivate={() => onActivate(activeId === thread.id ? null : thread.id)}
+              onReply={(text) => write(() => api.post(`${base}/${encodeURIComponent(thread.id)}/replies`, { body_json: commentBodyFromText(text) }), 'Could not add the reply')}
+              onResolve={(next) => { void write(() => api.patch(`${base}/${encodeURIComponent(thread.id)}`, { resolved: next }), next ? 'Could not resolve the comment' : 'Could not reopen the comment'); }}
+              onDelete={() => { void write(() => api.delete(`${base}/${encodeURIComponent(thread.id)}`), 'Could not delete the comment'); }}
+            />
+          ))}
+        </ol>
+      )}
+    </div>
+  );
+}

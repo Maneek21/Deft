@@ -46,6 +46,11 @@
 // same changes in place (lib/editor/suggestion-preview.ts); a read-only page
 // draws nothing. Agent-edit highlights are the editor's
 // (lib/editor/agent-highlights.ts).
+// S6: the Comments tab (comments-panel.tsx) and the editor share the
+// document's threads; open ones are highlighted in the text, and a Comment
+// button by selected text starts one (comment access and up). Hovering a
+// block names who wrote it, from GET /:id/authors, which is read only for
+// edit and up and never for a guest (S5 refuses both).
 
 import { useCallback, useEffect, useMemo, useRef, useState, type KeyboardEvent } from 'react';
 import { useRouter } from 'next/navigation';
@@ -73,7 +78,12 @@ import { DocumentMoveDialog } from './document-move-dialog';
 import { SuggestionBanner } from './suggestion-banner';
 import { SuggestionReviewBar, SuggestionReviewPanel, type SuggestionReviewProps } from './suggestion-review';
 import { suggestionPreviewModel, type SuggestionList, type SuggestionReview } from '@/lib/suggestion-review';
-import { documentContentKey, documentKey, documentSuggestionsKey, fetchScopedJson, membersKey, sendWrite } from './document-keys';
+import {
+  documentAuthorsKey, documentContentKey, documentKey, documentSuggestionsKey, fetchScopedJson, membersKey, sendWrite,
+} from './document-keys';
+import { canCommentRole, useDocumentComments } from './comments-panel';
+import { commentHighlights, type CommentDraft } from '@/lib/document-comments';
+import type { BlockAuthor } from '@/lib/document-authorship';
 
 export type DocumentView = {
   id: string;
@@ -280,6 +290,8 @@ const NO_IDS: ReadonlySet<string> = new Set();
 
 /** How often the page reads the suggestion list again (an agent's suggestion sends no document event). */
 const SUGGESTIONS_REFRESH_MS = 30_000;
+/** How often who-wrote-what is read again (S6): it changes as the document is stored. */
+const AUTHORS_REFRESH_MS = 30_000;
 
 /**
  * The review's change ids in the order the live editor draws them (polish2 P1: suggestionDisplayOrder), read again
@@ -460,6 +472,27 @@ export function DocumentPage({ documentId, reviewId = null }: {
   const me = useMemo<DocumentUser | null>(() => (user ? { id: user.id, color: caretColor(user.id) } : null), [user]);
   const say = useCallback((text: string) => setMessage({ tone: 'warn', text }), []);
 
+  // Comments (S6): the panel and the editor's highlights read the same threads.
+  const threads = useDocumentComments(scope, documentId, !!document && !lostAccess);
+  const highlights = useMemo(() => commentHighlights(threads.data), [threads.data]);
+  const [commentDraft, setCommentDraft] = useState<CommentDraft | null>(null);
+  const [activeComment, setActiveComment] = useState<string | null>(null);
+  const startComment = useCallback((draft: CommentDraft) => {
+    setCommentDraft(draft);
+    setActiveComment(null);
+    setPanel('comments');
+  }, []);
+  const openComment = useCallback((commentId: string) => {
+    setActiveComment(commentId);
+    setPanel('comments');
+  }, []);
+  // Who wrote what (S5): edit and up, never a guest, and only while the live editor shows the text it describes.
+  const editorShown = !fallback && !!collab && everLive && !!me;
+  const seesAuthorship = canEditRole(document?.role) && user?.role !== 'guest' && editorShown && !lostAccess;
+  const authors = useSWR<{ authors: Record<string, BlockAuthor> }>(seesAuthorship ? documentAuthorsKey(scope, documentId) : null, fetchScopedJson, {
+    refreshInterval: AUTHORS_REFRESH_MS, revalidateOnFocus: true, shouldRetryOnError: false,
+  });
+
   if (!scope) return <PageSkeleton />;
   if (lostAccess || (content.error !== undefined && isNoAccess(content.error)) || status === 'no_access') {
     // Names no one: the viewer can't see who owns or shared it (C4).
@@ -535,7 +568,8 @@ export function DocumentPage({ documentId, reviewId = null }: {
   };
 
   // History compares with the live editor only while it is the one on screen (not the read-only copy).
-  const showsLiveEditor = !fallback && !!collab && everLive && !!me;
+  const showsLiveEditor = editorShown;
+  const canComment = canCommentRole(document.role);
   let body;
   if (fallback) {
     body = readOnlyJson ? <LazyDocumentReadOnly content={readOnlyJson} /> : <p className="text-[13px]" style={{ color: 'var(--outline)' }}>Loading…</p>;
@@ -545,7 +579,8 @@ export function DocumentPage({ documentId, reviewId = null }: {
     body = (
       <LazyDocumentEditor documentId={documentId} provider={collab.session.provider} ydoc={collab.session.ydoc} user={me}
         names={names} editable={editable} onNotice={say} suggestionPreview={preview} onAgentEdit={() => { void revalidate(); }}
-        onEditor={setLiveEditor} />
+        onEditor={setLiveEditor} comments={highlights} activeComment={activeComment} onOpenComment={openComment}
+        onComment={canComment ? startComment : undefined} authors={seesAuthorship ? authors.data?.authors ?? null : null} />
     );
   } else {
     body = <p className="text-[13px]" style={{ color: 'var(--outline)' }}>Loading…</p>;
@@ -596,6 +631,14 @@ export function DocumentPage({ documentId, reviewId = null }: {
           }
           setPanel((open) => (open === 'changes' ? null : 'changes'));
         }}
+        onComments={() => {
+          if (review) {
+            closeReview();
+            setPanel('comments');
+            return;
+          }
+          setPanel((open) => (open === 'comments' ? null : 'comments'));
+        }}
         onShare={() => setDialog('share')}
         onCopyLink={() => { void copyLink(); }}
         onMove={() => setDialog('move')}
@@ -632,6 +675,10 @@ export function DocumentPage({ documentId, reviewId = null }: {
             scope={scope}
             names={names}
             liveContent={showsLiveEditor ? liveContent : null}
+            comments={{
+              role: document.role, selfId: user?.id ?? null, draft: commentDraft, onDraftDone: () => setCommentDraft(null),
+              activeId: activeComment, onActivate: setActiveComment,
+            }}
           />
         )}
       </div>

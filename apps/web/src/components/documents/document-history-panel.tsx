@@ -24,6 +24,10 @@
 // - "Name this version" (POST …/versions { name }) names the current content.
 // Who made a version shows only when the viewer may see that person (the
 // members list follows the people rule); otherwise nothing is said.
+// S6: "Show changes" (changes-panel.tsx) compares any two listed versions
+// through S5's server compare, and a full-access viewer whose history is
+// over its size limit (`history_over_limit`, sent to full access only) is
+// told so.
 
 import { useEffect, useId, useMemo, useRef, useState, useSyncExternalStore, type FormEvent, type KeyboardEvent, type RefObject } from 'react';
 import useSWR, { useSWRConfig } from 'swr';
@@ -37,6 +41,7 @@ import { formatDateTime, formatRelative } from '@/lib/time';
 import { compareVersions, documentFingerprint } from '@/lib/version-compare';
 import { versionCredit, versionDisplayLabel, type VersionKind } from '@/lib/version-labels';
 import { Callout } from '@/components/controls/callout';
+import { ChangesPanel } from './changes-panel';
 import { LazyDocumentReadOnly } from './document-lazy';
 import { SuggestionChangeList } from './suggestion-change-list';
 import { documentContentKey, documentVersionKey, documentVersionPages, fetchScopedJson, sendWrite, type Refusal, type SessionScope } from './document-keys';
@@ -48,7 +53,7 @@ export type VersionSummary = {
   id: string; kind: VersionKind; name: string | null; title: string | null; created_by: string | null; agent_user_id: string | null;
   created_at: string; size_bytes: number;
 };
-type VersionPage = { versions: VersionSummary[]; next_before: string | null };
+type VersionPage = { versions: VersionSummary[]; next_before: string | null; history_over_limit?: boolean };
 
 /** What a refused restore says (F8's writer refusals). */
 export function restoreRefusalText(refusal: Refusal): string {
@@ -351,6 +356,7 @@ export function DocumentHistoryPanel({ documentId, scope, names, liveContent = n
   const pages = useSWRInfinite<VersionPage>(documentVersionPages(scope, documentId), fetchScopedJson, { revalidateFirstPage: true });
   const versions = pages.data?.flatMap((page) => page.versions) ?? [];
   const last = pages.data?.[pages.data.length - 1];
+  const overLimit = pages.data?.[0]?.history_over_limit === true;
   const [viewing, setViewing] = useState<string | null>(null);
   const [confirming, setConfirming] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
@@ -415,6 +421,8 @@ export function DocumentHistoryPanel({ documentId, scope, names, liveContent = n
           {note.text}
         </p>
       )}
+      {overLimit && <Callout tone="warn">History is over its size limit</Callout>}
+      <ChangesPanel documentId={documentId} scope={scope} names={names} versions={versions} />
       {pages.error && !pages.data ? (
         <div className="flex flex-col items-start gap-2">
           <p role="alert" className="text-[13px]" style={{ color: 'var(--on-surface-variant)' }}>Could not load the history.</p>

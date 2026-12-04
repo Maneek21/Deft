@@ -2,16 +2,21 @@
 
 // The document page's right panel (spec 5.3, mockup 2; plan Task F12): three
 // tabs, Comments, History and Mentions. History is the version list and shows
-// only to someone who can edit (spec 5.6). Comments and Mentions come with
-// S6. On a desktop the panel is a column beside the document; at phone width
-// (below 768 px) it is a bottom sheet.
+// only to someone who can edit (spec 5.6). Comments (comments-panel.tsx) and
+// Mentions (mentions-panel.tsx) came with S6, as did History's "Show
+// changes". On a desktop the panel is a column beside the document; at phone
+// width (below 768 px) it is a bottom sheet.
 
 import { useSyncExternalStore } from 'react';
 import { X } from 'lucide-react';
 import { AppBottomSheet } from '@/components/overlay-primitives';
 import { DocumentHistoryPanel } from './document-history-panel';
+import { CommentsPanel } from './comments-panel';
+import { MentionsPanel } from './mentions-panel';
+import type { DocRole } from './document-header';
 import type { SessionScope } from './document-keys';
 import type { LiveContent } from '@/lib/document-live-content';
+import type { CommentDraft } from '@/lib/document-comments';
 
 export type PanelTab = 'comments' | 'changes' | 'mentions';
 
@@ -37,9 +42,15 @@ const panelTabs = (canSeeHistory: boolean): PanelTab[] => (canSeeHistory ? ['com
 /** The tab shown: the one asked for when the viewer may see it, else Comments. */
 const shownTab = (tab: PanelTab, canSeeHistory: boolean): PanelTab => (panelTabs(canSeeHistory).includes(tab) ? tab : 'comments');
 
-function PanelBody({ tab, onTab, canSeeHistory, documentId, scope, names, onClose, liveContent }: {
+/** What the Comments tab needs from the page (S6). */
+export type PanelComments = {
+  role: DocRole; selfId: string | null; draft: CommentDraft | null; onDraftDone: () => void;
+  activeId: string | null; onActivate: (commentId: string | null) => void;
+};
+
+function PanelBody({ tab, onTab, canSeeHistory, documentId, scope, names, onClose, liveContent, comments }: {
   tab: PanelTab; onTab: (tab: PanelTab) => void; canSeeHistory: boolean; documentId: string; scope: SessionScope;
-  names: ReadonlyMap<string, string>; onClose: () => void; liveContent?: LiveContent | null;
+  names: ReadonlyMap<string, string>; onClose: () => void; liveContent?: LiveContent | null; comments: PanelComments;
 }) {
   const tabs = panelTabs(canSeeHistory);
   const shown = shownTab(tab, canSeeHistory);
@@ -73,10 +84,10 @@ function PanelBody({ tab, onTab, canSeeHistory, documentId, scope, names, onClos
       <div role="tabpanel" aria-label={TAB_LABEL[shown]} className="min-h-0 min-w-0 flex-1 overflow-y-auto">
         {shown === 'changes' ? (
           <DocumentHistoryPanel documentId={documentId} scope={scope} names={names} liveContent={liveContent} />
+        ) : shown === 'comments' ? (
+          <CommentsPanel documentId={documentId} scope={scope} {...comments} />
         ) : (
-          <p className="p-4 text-[13px]" style={{ color: 'var(--on-surface-variant)' }}>
-            {shown === 'comments' ? 'Comments are coming soon.' : 'Mentions of this document are coming soon.'}
-          </p>
+          <MentionsPanel documentId={documentId} scope={scope} />
         )}
       </div>
     </div>
@@ -94,6 +105,7 @@ export function DocumentRightPanel(props: {
   names: ReadonlyMap<string, string>;
   /** The live editor's content, for History's comparison (null while the page is read-only). */
   liveContent?: LiveContent | null;
+  comments: PanelComments;
 }) {
   const phone = useIsPhone();
   if (phone) {
