@@ -30,13 +30,11 @@ import {
   wikiOpsLog,
   agentEmployees,
   agentActions,
-  canvases,
-  notes,
 } from '@deft/db/schema';
 import { getMCPToolsForAgent, parseMCPToolName } from './mcp-tools.js';
 import { isDestructiveAction } from './agent-approval.js';
 import { visibleWikiPageCondition } from './wiki-visibility.js';
-import { visibleNoteCondition } from './note-visibility.js';
+import { readCanvasDocument, readNoteDocument, searchNoteDocuments } from './legacy-notes.js';
 import { capabilityService } from './capability-service.js';
 import { eq, and, ilike, desc, sql, lt, gte, inArray, or } from 'drizzle-orm';
 import { resolveReadableRoom, retrieveContext, retrievedWikiAudienceCondition } from './retrieve-context.js';
@@ -77,7 +75,7 @@ import { liveHumanCalendarEventCondition, liveEmployeeCalendarEventCondition } f
 import { deftyMessageCitation } from './defty-message-source.js';
 import {
   AUDIENCE_HELD_READS, SHARED_CONVERSATION_READ_UNAVAILABLE, SHARED_CONVERSATION_REFUSAL, SHARED_CONVERSATION_TOOLS,
-  answersAsDefty, deftyConversationAudience, noteVisibleToAudienceSql, projectVisibleToAudienceSql, roomReadableByAudience, roomReadableByAudienceSql,
+  answersAsDefty, deftyConversationAudience, documentsVisibleToAudience, projectVisibleToAudienceSql, roomReadableByAudience, roomReadableByAudienceSql,
   sharedAudience, taskVisibleToAudienceSql, type DeftyAudience,
 } from './defty-audience.js';
 
@@ -2668,9 +2666,10 @@ async function executeToolCallFor(
     }
 
     // B06/C12: advertised read tools that previously fell through to
-    // "Unknown tool". Each read answers with the asker's visibility: a canvas
-    // only for a room the asker belongs to, notes only when owned, shared,
-    // org-visible, or space-visible in a room the asker belongs to.
+    // "Unknown tool". Notes and canvases are documents now (F15,
+    // lib/legacy-notes.ts): each read answers with the asker's access to the
+    // document (lib/document-access.ts), and a canvas only for a room the
+    // asker belongs to. Content comes back as Markdown.
     case 'read_canvas': {
       await requireActiveOrgMembership(orgId, _userId);
       const spaceName = typeof params.space_name === 'string' ? params.space_name : '';
@@ -2685,15 +2684,17 @@ async function executeToolCallFor(
       if (audience && !(await roomReadableByAudience(audience, room.id))) {
         return { result: { error: 'Readable room not found.', code: 'SPACE_NOT_FOUND' }, citations: [] };
       }
-      const [canvas] = await db
-        .select({ id: canvases.id, title: canvases.title, content: canvases.content, updated_at: canvases.updated_at })
-        .from(canvases)
-        .where(and(eq(canvases.space_id, room.id), eq(canvases.org_id, orgId)))
-        .limit(1);
+      const canvas = await readCanvasDocument(orgId, _userId, room.id);
       if (!canvas) return { result: { space: room.name, canvas: null, exists: false }, citations: [] };
+      // The canvas is a document: in a shared conversation it is shown only
+      // when every reader can open it (defty-audience.ts, the one document
+      // access check asked for each reader).
+      if (audience && !(await documentsVisibleToAudience(audience, [canvas.id])).has(canvas.id)) {
+        return { result: { error: 'Readable canvas not found.', code: 'CANVAS_NOT_FOUND' }, citations: [] };
+      }
       return {
         result: { space: room.name, canvas, exists: true },
-        citations: [{ type: 'canvas', id: canvas.id, title: `${room.name} canvas`.slice(0, 80) }],
+        citations: [{ type: 'document', id: canvas.id, title: `${room.name} canvas`.slice(0, 80), url: canvas.url }],
       };
     }
 
@@ -2703,29 +2704,14 @@ async function executeToolCallFor(
       if (!query) return { result: { error: 'query is required', code: 'QUERY_REQUIRED' }, citations: [] };
       const scope = ['mine', 'org', 'all'].includes(params.scope) ? params.scope : 'all';
       const limit = Math.min(Math.max(Number(params.limit) || 10, 1), 50);
-      const pattern = `%${escapeSearchLike(query.slice(0, 200))}%`;
-      const rows = await db
-        .select({
-          id: notes.id,
-          title: notes.title,
-          visibility: notes.visibility,
-          updated_at: notes.updated_at,
-          snippet: sql<string>`substring(coalesce(${notes.content}, '') from 1 for 240)`,
-        })
-        .from(notes)
-        .where(and(
-          eq(notes.org_id, orgId),
-          eq(notes.is_deleted, false),
-          visibleNoteCondition(_userId),
-          ...(audience ? [noteVisibleToAudienceSql(audience)] : []),
-          scope === 'mine' ? eq(notes.user_id, _userId) : scope === 'org' ? eq(notes.visibility, 'org') : undefined,
-          or(ilike(notes.title, pattern), sql`coalesce(${notes.content}, '') ILIKE ${pattern}`),
-        ))
-        .orderBy(desc(notes.updated_at))
-        .limit(limit);
+      const found = await searchNoteDocuments({ orgId, userId: _userId, query: query.slice(0, 200), scope, limit });
+      // Each note is a document: in a shared conversation only the ones every
+      // reader can open are shown (defty-audience.ts).
+      const shown = audience ? await documentsVisibleToAudience(audience, found.map((row) => row.id)) : null;
+      const rows = shown ? found.filter((row) => shown.has(row.id)) : found;
       return {
         result: { notes: rows, count: rows.length },
-        citations: rows.map((row) => ({ type: 'note', id: row.id, title: (row.title || 'Untitled note').slice(0, 80) })),
+        citations: rows.map((row) => ({ type: 'document', id: row.id, title: (row.title || 'Untitled').slice(0, 80), url: row.url })),
       };
     }
 
@@ -2733,21 +2719,14 @@ async function executeToolCallFor(
       await requireActiveOrgMembership(orgId, _userId);
       const noteId = typeof params.note_id === 'string' ? params.note_id : '';
       if (!noteId) return { result: { error: 'note_id is required', code: 'NOTE_REQUIRED' }, citations: [] };
-      const [row] = await db
-        .select({ id: notes.id, title: notes.title, content: notes.content, visibility: notes.visibility, updated_at: notes.updated_at })
-        .from(notes)
-        .where(and(
-          eq(notes.id, noteId),
-          eq(notes.org_id, orgId),
-          eq(notes.is_deleted, false),
-          visibleNoteCondition(_userId),
-          ...(audience ? [noteVisibleToAudienceSql(audience)] : []),
-        ))
-        .limit(1);
+      const found = await readNoteDocument(orgId, _userId, noteId);
+      // In a shared conversation, only a note (a document) every reader can open.
+      const row = found && audience && !(await documentsVisibleToAudience(audience, [found.id])).has(found.id) ? null : found;
       if (!row) return { result: { error: 'Note not found or not visible to caller', code: 'NOTE_NOT_FOUND' }, citations: [] };
       return {
-        result: { id: row.id, title: row.title, content: row.content ?? '', visibility: row.visibility, updated_at: row.updated_at },
-        citations: [{ type: 'note', id: row.id, title: (row.title || 'Untitled note').slice(0, 80) }],
+        result: { id: row.id, document_id: row.id, title: row.title, content: row.content, content_format: row.content_format,
+          updated_at: row.updated_at, url: row.url },
+        citations: [{ type: 'document', id: row.id, title: (row.title || 'Untitled').slice(0, 80), url: row.url }],
       };
     }
 

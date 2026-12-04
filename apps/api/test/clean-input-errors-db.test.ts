@@ -35,8 +35,15 @@ before(async () => {
   }
   await client.query('INSERT INTO users(id,email,name) VALUES($1,$2,$1)', [outsider, `${outsider}@test.local`]);
   await client.query("INSERT INTO api_keys(id,org_id,name,key_hash,key_prefix,permissions,created_by,rate_limit_per_minute) VALUES($1,$2,'clean',$3,$4,ARRAY['read','write'],$5,1000)", [randomUUID(), org, await bcrypt.hash(key, 4), key.slice(0, 12), owner]);
-  folder = (await (await request('/notes/folders', { name: 'Folder' })).json()).id;
-  note = (await (await request('/notes', { title: 'Note' })).json()).id;
+  // Notes are documents on this stack (F15): the notes write routes answer
+  // 410 NOTES_MOVED, so the folder is a legacy row written directly and the
+  // note is created the way the note tools create one now, as a document.
+  // Its document id is what humanNoteUpdate and the notes routes take.
+  folder = randomUUID();
+  await client.query("INSERT INTO note_folders(id,org_id,user_id,name) VALUES($1,$2,$3,'Folder')", [folder, org, owner]);
+  const created = await humanNoteCreate({ title: 'Note' }, ctx);
+  assert.ok(!created.isError, created.content[0]?.text);
+  note = JSON.parse(created.content[0]!.text).document_id;
   project = (await (await request('/projects', { name: 'Project', prefix: 'CLN' })).json()).id;
   await client.query("INSERT INTO tasks(id,org_id,project_id,number,title,created_by) VALUES($1,$2,$3,1,'Lookup target',$4)", [task, org, project, owner]);
 });
@@ -49,6 +56,13 @@ after(async () => {
     await client.query('DELETE FROM agent_action_approvers WHERE action_id IN (SELECT id FROM agent_actions WHERE org_id=$1)', [org]);
     await client.query('DELETE FROM task_activity WHERE org_id=$1', [org]);
     await client.query('DELETE FROM space_members WHERE space_id IN (SELECT id FROM spaces WHERE org_id=$1)', [org]);
+    // The note tools create documents in the creator's My drive (F15). The
+    // document side goes first, children before documents before drives, in
+    // the drives fixture's order (test/fixtures/drives-fixture.ts).
+    for (const table of ['attention_events','attention_items','notifications','audit_log','doc_favorites','note_document_map','drives_move_runs',
+      'document_attachments','document_versions','document_shares','documents','doc_folders','drive_members','drives']) {
+      await client.query(`DELETE FROM ${table} WHERE org_id=$1`, [org]);
+    }
     // Notes cascade to note_shares/note_versions. Tasks precede projects;
     // notes precede folders; webhooks and memberships precede users/org.
     for (const table of ['oauth_audit_events','agent_webhooks','agent_actions','api_keys','tasks','projects','notes','note_folders','spaces','org_members']) {
@@ -63,7 +77,9 @@ after(async () => {
 
 async function snapshot() {
   const result: Record<string, number> = {};
-  for (const table of ['tasks','spaces','notes','note_folders','projects','agent_actions','agent_webhooks','oauth_audit_events']) {
+  // Master's tables, then the document side, where a notes write lands on this stack (F15).
+  for (const table of ['tasks','spaces','notes','note_folders','projects','agent_actions','agent_webhooks','oauth_audit_events',
+    'documents','document_shares','doc_folders','drives','note_document_map']) {
     result[table] = Number((await client.query(`SELECT count(*) FROM ${table} WHERE org_id=$1`, [org])).rows[0].count);
   }
   result.shares = Number((await client.query('SELECT count(*) FROM note_shares WHERE note_id=$1', [note])).rows[0].count);
@@ -89,17 +105,31 @@ test('W1-API-006 NUL description is rejected before insert; multiline text stays
   const res = await request('/spaces', { name: 'Good', description: 'line 1\nline 2' });
   assert.equal(res.status, 201);
 });
-test('W1-API-002 empty folder PATCH is a 400 and preserves row', async () => {
+// The drives stack's adaptation of #674: F15 (notes moved into documents)
+// retired every notes write route, which answers 410 NOTES_MOVED and writes
+// nothing, so it supersedes #674's W1-API-002, 008 and 009 validations, which
+// lived in those routes' bodies. Each test sends master's invalid input and a
+// valid one, and both must get the 410 with no write on either side.
+async function retired(path: string, data: unknown, method = 'POST') {
+  const counts = await snapshot();
+  const res = await request(path, data, method);
+  assert.equal(res.status, 410, await res.clone().text());
+  assert.equal((await res.json()).code, 'NOTES_MOVED');
+  assert.deepEqual(await snapshot(), counts);
+}
+test('W1-API-002 folder PATCH is a retired notes write: 410 NOTES_MOVED and no write, for an empty body and a valid one', async () => {
   const before = (await client.query('SELECT * FROM note_folders WHERE id=$1', [folder])).rows;
-  await rejects(`/notes/folders/${folder}`, {}, 'PATCH');
+  await retired(`/notes/folders/${folder}`, {}, 'PATCH');
+  await retired(`/notes/folders/${folder}`, { name: 'Renamed' }, 'PATCH');
   assert.deepEqual((await client.query('SELECT * FROM note_folders WHERE id=$1', [folder])).rows, before);
-  assert.equal((await request(`/notes/folders/${folder}`, { name: 'Renamed' }, 'PATCH')).status, 200);
 });
-test('W1-API-008 invalid note body creates no default note', async () => { await rejects('/notes', { title: true }); });
-test('W1-API-009 unsupported share permission writes no share', async () => {
-  await rejects(`/notes/${note}/shares`, { user_id: other, permission: 'admin' });
-  const res = await request(`/notes/${note}/shares`, { user_id: other });
-  assert.equal(res.status, 201); assert.equal((await res.json()).permission, 'view');
+test('W1-API-008 note POST is a retired notes write: 410 NOTES_MOVED and no write, for an invalid body and a valid one', async () => {
+  await retired('/notes', { title: true });
+  await retired('/notes', { title: 'Note' });
+});
+test('W1-API-009 note share POST is a retired notes write: 410 NOTES_MOVED and no share, for an unsupported permission and a valid share', async () => {
+  await retired(`/notes/${note}/shares`, { user_id: other, permission: 'admin' });
+  await retired(`/notes/${note}/shares`, { user_id: other });
 });
 test('W1-API-007 lead accepts text ids, blank clears, invalid and nonmembers reject', async () => {
   for (const lead_id of [true, 'x'.repeat(10000), 'bad\u0000id', 'missing-member', outsider]) await rejects('/projects', { name: 'Bad', prefix: 'BAD', lead_id });
@@ -206,7 +236,8 @@ test('W1-MCP-010 rejects invalid project names and note titles without writes', 
     assert.equal((await humanNoteCreate({ title }, ctx)).isError, true);
     assert.equal((await humanNoteUpdate({ note_id: note, title }, ctx)).isError, true);
     assert.deepEqual(await snapshot(), counts);
-    assert.equal((await client.query('SELECT title FROM notes WHERE id=$1', [note])).rows[0].title, 'Note');
+    // The note is a document on this stack (F15): its title lives there.
+    assert.equal((await client.query('SELECT title FROM documents WHERE id=$1 AND org_id=$2', [note, org])).rows[0].title, 'Note');
   }
   assert.ok(!(await humanProjectUpdate({ project_id: project, name: 'Renamed' }, ctx)).isError);
   assert.ok(!(await humanNoteCreate({ title: 'Valid title' }, ctx)).isError);

@@ -201,9 +201,6 @@ jobs:
           src/lib/calendar-event-form.test.ts
           src/lib/app-experience-connection-action.test.ts
           src/lib/app-connection-reconnect.test.ts
-          'src/app/(app)/notes/note-save-coordinator.test.ts'
-          'src/app/(app)/notes/protected-note-image.test.ts'
-          'src/app/(app)/notes/note-load-state.test.ts'
           'src/app/(app)/settings/api-access/service-api-access-intro.test.tsx'
           src/lib/approval-failure-retention.test.ts
           src/lib/thread-parent.test.ts
@@ -225,6 +222,7 @@ jobs:
           src/components/drive/drive-sidebar.test.tsx
           src/components/documents/posting-prompt.test.tsx
           src/lib/collab-status.test.ts
+          src/lib/legacy-notes-redirect.test.ts
           src/components/documents/document-header.test.tsx
       - name: Install locked browser for mounted App contracts
         run: pnpm exec playwright install --with-deps chromium
@@ -265,6 +263,7 @@ jobs:
           src/lib/members-buy-seats-mounted.test.ts
           src/lib/members-remove-personal-drive-mounted.test.ts
           src/lib/chat-documents-mounted.test.ts
+          src/lib/thread-slash-commands-mounted.test.ts
           src/lib/drive-page-mounted.test.ts
           src/lib/document-page-mounted.test.ts
           src/lib/error-telemetry-mounted.test.ts
@@ -272,7 +271,6 @@ jobs:
           src/lib/report-problem-reopen-mounted.test.ts
           src/lib/signup-install-ping-mounted.test.ts
           src/lib/welcome-first-message-mounted.test.ts
-          src/lib/note-share-dialog-mounted.test.ts
           src/lib/calendar-event-readonly-mounted.test.ts
           src/lib/two-step-recovery-mounted.test.ts
           src/lib/agent-management-mounted.test.ts

@@ -18,10 +18,13 @@
 //   nobody known, so every record is held back (fail closed).
 // - In a shared conversation Defty's read tools run with two checks: the
 //   asker's own access, as before, and "every reader can see this" under the
-//   same visibility rules (tasks, rooms and messages, notes, wiki pages, and
-//   an agent reader's own project scope). Only the tools in
+//   same visibility rules (tasks, rooms and messages, documents, wiki pages,
+//   and an agent reader's own project scope). Only the tools in
 //   SHARED_CONVERSATION_TOOLS run there; every other tool is refused with
 //   SHARED_CONVERSATION_REFUSAL, so a tool nobody checked fails closed.
+// - Notes and canvases are documents since the notes move: the note and
+//   canvas tools show a document only when every reader can open it, by the
+//   one document access check (document-access-sql.ts), asked per reader.
 // - When a check held something back, Defty's reply ends with LEFT_OUT_LINE.
 // - The readers are worked out once per turn. Someone who joins after the
 //   answer can read it, the same as a person's message quoting a record.
@@ -30,8 +33,8 @@ import { agentEmployees, tasks, projects, wikiPages } from '@deft/db/schema';
 import { db } from './db.js';
 import { DEFTY_EMAIL, isCanonicalDeftyEmployee } from './defty-identity.js';
 import { visibleTaskSql, type TaskVisibilityColumns } from './task-visibility.js';
+import { visibleDocumentIdSql } from './document-access-sql.js';
 import { visibleProjectSql, type ProjectVisibilityColumns } from './project-visibility.js';
-import { visibleNoteCondition } from './note-visibility.js';
 import { visibleWikiPageCondition } from './wiki-visibility.js';
 
 export const SHARED_CONVERSATION_READ_UNAVAILABLE = 'SHARED_CONVERSATION_READ_UNAVAILABLE';
@@ -43,7 +46,8 @@ export const LEFT_OUT_LINE = 'Some items were left out because not everyone here
 /**
  * The read tools that run in a shared conversation, each held to the
  * readers: task reads (one gate, agent-context.ts taskReadConditions),
- * projects, messages, notes and canvas, wiki. Plus two of Defty's
+ * projects, messages, notes and canvas (documents, held by the documents
+ * rule), wiki. Plus two of Defty's
  * housekeeping writes, whose results carry only what the model gave them.
  * Every other tool is refused there.
  */
@@ -222,12 +226,31 @@ export function roomReadableByAudienceSql(audience: DeftyAudience | null | undef
     ELSE ${everyReader(held.readerIds, roomReadableBySql(READER, spaceId, orgId))} END)`;
 }
 
-/** True for a note every reader can see (note-visibility.ts). */
-export function noteVisibleToAudienceSql(audience: DeftyAudience | null | undefined): SQL {
+/**
+ * True for a document every reader can open (notes and canvases are
+ * documents since the notes move, so this replaces the old note rule). The
+ * one document access check (document-access-sql.ts visibleDocumentIdSql) is
+ * asked for each reader; it already holds an agent reader to its own grants.
+ * `documentId` may be a column of the statement.
+ */
+export function documentVisibleToAudienceSql(audience: DeftyAudience | null | undefined, documentId: SQLWrapper): SQL {
   const held = sharedAudience(audience);
   if (!held) return sql`true`;
   if (held.readerIds.length === 0) return sql`false`;
-  return everyReader(held.readerIds, visibleNoteCondition(READER));
+  return everyReader(held.readerIds, visibleDocumentIdSql(READER, held.orgId, sql`${documentId}`));
+}
+
+/** Which of the documents `documentIds` (of the audience's workspace) every reader can open. */
+export async function documentsVisibleToAudience(audience: DeftyAudience | null | undefined, documentIds: readonly string[]): Promise<Set<string>> {
+  const ids = [...new Set(documentIds)];
+  const held = sharedAudience(audience);
+  if (!held) return new Set(ids);
+  if (ids.length === 0) return new Set();
+  const rows = (await db.execute(sql`SELECT audience_document.id FROM documents audience_document
+    WHERE audience_document.org_id = ${held.orgId} AND audience_document.id = ANY(${textArray(ids)})
+      AND audience_document.is_deleted = false
+      AND ${documentVisibleToAudienceSql(held, sql.raw('audience_document.id'))}`)).rows as Array<{ id: string }>;
+  return new Set(rows.map((row) => row.id));
 }
 
 /** True for a wiki page every reader can see (wiki-visibility.ts). */
