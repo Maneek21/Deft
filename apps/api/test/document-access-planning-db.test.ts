@@ -44,6 +44,8 @@ import { driveFolderDocumentsQuery, searchDocumentsQuery } from '../src/lib/agen
 import { documentAudienceQuery, documentsOpenableByAllQuery, drivesVisibleToAllQuery } from '../src/lib/document-audience.js';
 import { openableDocumentTitlesQuery } from '../src/lib/agent-message-run-details.js';
 import { searchRouteDocumentsQuery } from '../src/routes/search.js';
+import { documentMentionSearchQuery, mentionedInQuery } from '../src/lib/native-mentions.js';
+import { nativeSourceAccessSql } from '../src/lib/native-mention-visibility.js';
 import { setupDrivesFixture, type DrivesFixture } from './fixtures/drives-fixture.js';
 import { planningGrowth, type Growth } from './fixtures/planning-growth.js';
 import { safeTestDatabaseUrl } from './fixtures/safe-test-database.js';
@@ -230,6 +232,23 @@ test('the chat document forms plan within budget (F13)', async (t) => {
       ['can_link: full on some drive', fullDriveQuery(member, fx.orgId).toSQL()],
       // Posting a message with documents: the poster can open each one (at most five).
       ['posting check (5 ids)', postableDocumentsQuery(member, fx.orgId, ids.slice(0, 5)).toSQL()],
+    ];
+  });
+});
+
+test('the document mention forms plan within budget (S3)', async (t) => {
+  if (unavailable) return t.skip(unavailable);
+  await withinBudget(t, async (fx) => {
+    const { member } = fx.people;
+    const [document] = await db.select({ id: documents.id }).from(documents).where(eq(documents.org_id, fx.orgId)).limit(1);
+    return [
+      // GET /api/documents/:id/mentioned-in: the sources naming the document, each held to the viewer's access to it
+      // (every source kind's rule, the document one included).
+      ['mentioned in', query(mentionedInQuery(member, fx.orgId, document!.id))],
+      // The @ menu's documents: the ones the viewer can open whose title matches.
+      ['mention search, documents', documentMentionSearchQuery(member, fx.orgId, '%seed%').toSQL()],
+      // A document source read as a person (publication, delivery, the chip): the source rule's document branch.
+      ['native source access, a document', query(sql`SELECT ${nativeSourceAccessSql(member, sql`'document'`, sql`${document!.id}`, sql`${fx.orgId}`)} AS visible`)],
     ];
   });
 });

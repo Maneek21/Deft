@@ -1,0 +1,334 @@
+/**
+ * S3: mentions in documents, "Mentioned in", and task keys (spec 5.5, 5.10;
+ * plan Task S3).
+ *
+ * - A document mentioned in a chat message (or another document) lists that
+ *   source in its "Mentioned in" list, only for people who can see the
+ *   source: a message for members of its chat, a document for people who can
+ *   open it. No source's text is ever returned.
+ * - A person mentioned in a document body gets one document_mention, not one
+ *   per save; never the author, an agent, or someone who can't open it. Its
+ *   Inbox item is keyed on the document and shown only while they can open it.
+ * - A task key in a document records the cross reference and writes no task
+ *   comment, in an open drive or a private one; a public-space message still
+ *   leaves its generic comment. A guest on the task never sees a reference to
+ *   an open-drive document they can't open.
+ * - A document chip shows its title only to someone who can open it.
+ * - With DEFT_NATIVE_MENTIONS_ENABLED off, nothing is scanned or delivered.
+ *
+ *   DATABASE_URL=... DEFT_TEST_DATABASE_URL=... pnpm --filter @deft/api test test/document-mentions-db.test.ts
+ */
+import assert from 'node:assert/strict';
+import { randomUUID } from 'node:crypto';
+import { after, before, test } from 'node:test';
+import { and, eq, sql } from 'drizzle-orm';
+import { jsonToText } from '@deft/doc-schema';
+import { nativeMentionRef, nativeMentionToken, NativeMentionSourceSchema } from '@deft/shared';
+import { attentionItems } from '@deft/db/schema';
+import { closeDb, db } from '../src/lib/db.js';
+import {
+  deliverNativeMention, handleNativeMentionPublication, loadNativeSource, nativeContentHash, publishNativeMentions,
+  reconcileNativeMentions, resolveNativeMentions, searchNativeMentions,
+} from '../src/lib/native-mentions.js';
+import { nativeSourceAccessSql } from '../src/lib/native-mention-visibility.js';
+import { visibleAttentionCondition } from '../src/lib/attention.js';
+import { documentRoutes } from '../src/routes/documents.js';
+import { crossReferenceRoutes } from '../src/routes/cross-references.js';
+import { handleCrossReference } from '../src/workers/handlers/cross-reference.js';
+import { setupDrivesFixture, type DrivesFixture } from './fixtures/drives-fixture.js';
+import { safeTestDatabaseUrl } from './fixtures/safe-test-database.js';
+
+/** The store listeners; null before S3 (a RED run). */
+const mentions = await import('../src/lib/document-mentions.js').catch(() => null) as null | {
+  scanStoredDocumentMentions(e: unknown): Promise<void>;
+  reconcileDocumentLifecycle(e: unknown): Promise<void>;
+};
+
+const skip = !safeTestDatabaseUrl();
+const flagBefore = process.env.DEFT_NATIVE_MENTIONS_ENABLED;
+let fx: DrivesFixture;
+let projectId: string;
+let taskId: string;
+let prefix: string;
+
+type Json = Parameters<typeof jsonToText>[0];
+const text = (value: string) => ({ type: 'text', text: value });
+const mention = (kind: 'person' | 'document', id: string) => ({ type: 'nativeMention', attrs: { kind, id } });
+const doc = (...inline: unknown[]): Json => ({ type: 'doc', content: [{ type: 'paragraph', content: inline }] }) as Json;
+
+before(async () => {
+  if (skip) return;
+  process.env.DEFT_NATIVE_MENTIONS_ENABLED = 'true';
+  fx = await setupDrivesFixture('doc-mentions', {
+    routes: [{ path: '/api/documents', app: documentRoutes }, { path: '/api', app: crossReferenceRoutes }],
+  });
+  prefix = `DM${randomUUID().replace(/[^a-f]/g, '').slice(0, 4).toUpperCase()}`;
+  projectId = randomUUID();
+  taskId = randomUUID();
+  await fx.client.query(`INSERT INTO projects (id, org_id, name, prefix, lead_id, task_counter) VALUES ($1, $2, $3, $4, $5, 1)`,
+    [projectId, fx.orgId, `Mentions ${prefix}`, prefix, fx.people.owner]);
+  // The guest is in the team chat, so the guest sees this project's task.
+  await fx.client.query(`INSERT INTO project_spaces (id, project_id, space_id) VALUES ($1, $2, $3)`, [randomUUID(), projectId, fx.spaces.team]);
+  await fx.client.query(`INSERT INTO tasks (id, org_id, project_id, number, title, status, priority, created_by)
+    VALUES ($1, $2, $3, 1, 'Mentions target', 'todo', 'p2', $4)`, [taskId, fx.orgId, projectId, fx.people.owner]);
+});
+
+after(async () => {
+  if (flagBefore === undefined) delete process.env.DEFT_NATIVE_MENTIONS_ENABLED;
+  else process.env.DEFT_NATIVE_MENTIONS_ENABLED = flagBefore;
+  if (skip) return;
+  if (fx) {
+    const q = (statement: string) => fx.client.query(statement, [fx.orgId]);
+    await q('DELETE FROM cross_references WHERE org_id = $1');
+    await q('DELETE FROM task_comments WHERE org_id = $1');
+    await q('DELETE FROM task_activity WHERE task_id IN (SELECT id FROM tasks WHERE org_id = $1)');
+    await q('DELETE FROM tasks WHERE org_id = $1');
+    await q('DELETE FROM project_spaces WHERE project_id IN (SELECT id FROM projects WHERE org_id = $1)');
+    await q('DELETE FROM projects WHERE org_id = $1');
+    await q('DELETE FROM messages WHERE org_id = $1');
+    await q('DELETE FROM native_reference_states WHERE org_id = $1');
+    await q('DELETE FROM job_queue WHERE org_id = $1');
+    await fx.teardown();
+  }
+  await closeDb();
+});
+
+/** A person's own drive (one each), made on first use. */
+const personalDrives = new Map<string, string>();
+async function personalDrive(ownerUserId: string): Promise<string> {
+  if (!personalDrives.has(ownerUserId)) personalDrives.set(ownerUserId, await fx.insertDrive({ kind: 'personal', ownerUserId, name: 'My drive' }));
+  return personalDrives.get(ownerUserId)!;
+}
+
+let revision = 0;
+/** A derived store of `json` by `editorId`: the row is written, then the stored listener runs, as F7 does. */
+async function store(documentId: string, json: Json, editorId: string): Promise<void> {
+  const { rows: [row] } = await fx.client.query('SELECT content_json FROM documents WHERE id = $1', [documentId]);
+  revision += 1;
+  await fx.client.query('UPDATE documents SET content_json = $2::jsonb, content_text = $3, revision = $4 WHERE id = $1',
+    [documentId, JSON.stringify(json), jsonToText(json), revision]);
+  assert.ok(mentions, 'lib/document-mentions.ts exists');
+  await mentions.scanStoredDocumentMentions({
+    orgId: fx.orgId, documentId, editorIds: [editorId], agentUserIds: [], actionIds: [], askerIds: [],
+    previousJson: row.content_json, json, sizeBytes: 0, at: new Date(), revision,
+  });
+}
+
+/** Runs the queued publications and deliveries, as the worker would. */
+async function drain(): Promise<void> {
+  for (let round = 0; round < 5; round++) {
+    const { rows } = await fx.client.query(`SELECT id, name, data FROM job_queue WHERE org_id = $1 AND status = 'pending'
+      AND name IN ('native-mention-publish', 'native-mention-deliver') ORDER BY created_at, id`, [fx.orgId]);
+    if (rows.length === 0) return;
+    for (const job of rows) {
+      await fx.client.query(`UPDATE job_queue SET status = 'completed', completed_at = now() WHERE id = $1`, [job.id]);
+      if (job.name === 'native-mention-publish') await handleNativeMentionPublication(job.data);
+      else await deliverNativeMention(job.data.orgId, job.data.deliveryId);
+    }
+  }
+}
+
+async function documentMentions(userId?: string): Promise<any[]> {
+  const { rows } = await fx.client.query(`SELECT user_id, title, body, link, metadata FROM notifications
+    WHERE org_id = $1 AND type = 'document_mention' ${userId ? 'AND user_id = $2' : ''} ORDER BY created_at`,
+  userId ? [fx.orgId, userId] : [fx.orgId]);
+  return rows;
+}
+
+async function mentionedIn(userId: string, documentId: string): Promise<{ status: number; body: string; rows: any[] }> {
+  const res = await fx.request(userId, 'GET', `/api/documents/${documentId}/mentioned-in`);
+  const body = await res.text();
+  return { status: res.status, body, rows: res.status === 200 ? JSON.parse(body).mentioned_in : [] };
+}
+
+async function insertMessage(spaceId: string, userId: string, content: string): Promise<string> {
+  const id = randomUUID();
+  await fx.client.query('INSERT INTO messages (id, org_id, space_id, user_id, content) VALUES ($1, $2, $3, $4, $5)',
+    [id, fx.orgId, spaceId, userId, content]);
+  return id;
+}
+
+test("mentioning a document in a chat message lists that message in the document's Mentions panel for chat members only", { skip }, async () => {
+  const { member, member2, owner, guest } = fx.people;
+  const target = await fx.insertDocument({ driveId: fx.workspaceDriveId, title: 'Target doc' });
+  const token = nativeMentionToken(nativeMentionRef('document', target));
+  // `other` is private to member2; `team` is public (member, member2, guest and the agent).
+  const inOther = await insertMessage(fx.spaces.other, member2, `Look at ${token} secret-chat-words`);
+  const inTeam = await insertMessage(fx.spaces.team, member, `Team, see ${token} team-chat-words`);
+  for (const id of [inOther, inTeam]) await reconcileNativeMentions(fx.orgId, { kind: 'message', id });
+  // A document in member2's own drive mentions it too.
+  const myDrive = await personalDrive(member2);
+  const notes = await fx.insertDocument({ driveId: myDrive, title: 'Member2 notes' });
+  await store(notes, doc(text('private-doc-words '), mention('document', target)), member2);
+
+  const asMember2 = await mentionedIn(member2, target);
+  assert.equal(asMember2.status, 200, asMember2.body);
+  assert.deepEqual(asMember2.rows.map((row) => row.source_id).sort(), [inOther, inTeam, notes].sort());
+  const fromOther = asMember2.rows.find((row) => row.source_id === inOther);
+  assert.deepEqual(Object.keys(fromOther).sort(), ['at', 'link', 'source_id', 'source_kind', 'title']);
+  assert.equal(fromOther.source_kind, 'message');
+  assert.equal(fromOther.title, 'Chat message');
+  assert.equal(fromOther.link, `/chat?space=${fx.spaces.other}&message=${inOther}`);
+  const fromNotes = asMember2.rows.find((row) => row.source_id === notes);
+  assert.deepEqual([fromNotes.source_kind, fromNotes.title, fromNotes.link], ['document', 'Member2 notes', `/d/${notes}`]);
+  for (const words of ['secret-chat-words', 'team-chat-words', 'private-doc-words']) assert.equal(asMember2.body.includes(words), false, words);
+
+  // member is in `team` only, and can't open member2's drive.
+  const asMember = await mentionedIn(member, target);
+  assert.deepEqual(asMember.rows.map((row) => row.source_id), [inTeam]);
+  assert.equal(asMember.body.includes('Member2 notes'), false);
+  // The owner can open the document but is in neither chat: a public chat they haven't joined isn't listed.
+  assert.deepEqual((await mentionedIn(owner, target)).rows, []);
+  // A guest can't open the document at all.
+  assert.equal((await mentionedIn(guest, target)).status, 404);
+  // Leaving the chat takes the message off the list.
+  await fx.removeSpaceMember(fx.spaces.other, member2);
+  assert.equal((await mentionedIn(member2, target)).rows.some((row) => row.source_id === inOther), false);
+});
+
+test('mentioning a person in a document sends document_mention once, not on every save', { skip }, async () => {
+  const { member, member2, admin, guest, agentUser } = fx.people;
+  const plan = await fx.insertDocument({ driveId: fx.workspaceDriveId, title: 'Launch plan' });
+  const body = (...more: unknown[]) => doc(text('Secret body words '), mention('person', member2), mention('person', member),
+    mention('person', agentUser), mention('person', guest), ...more);
+  await store(plan, body(), member);
+  await drain();
+  // member2 only: not the author, not the agent, not the guest (who can't open an open drive's document).
+  const told = await documentMentions();
+  assert.equal(told.length, 1, JSON.stringify(told));
+  assert.equal(told[0].user_id, member2);
+  assert.equal(told[0].link, `/d/${plan}`);
+  assert.equal(told[0].metadata.document_id, plan);
+  assert.equal(Object.hasOwn(told[0].metadata, 'comment_id'), false);
+  assert.match(told[0].title, /Launch plan/);
+  assert.equal(`${told[0].title} ${told[0].body}`.includes('Secret body words'), false);
+
+  // Saving again, with more text and the same people, tells nobody again.
+  await store(plan, body(text(' and more words')), member);
+  await drain();
+  assert.equal((await documentMentions()).length, 1);
+  // A newly mentioned person is told once; member2 still once.
+  await store(plan, body(text(' and more words'), mention('person', admin)), member);
+  await drain();
+  await store(plan, body(text(' and even more'), mention('person', admin)), member);
+  await drain();
+  assert.equal((await documentMentions(admin)).length, 1);
+  assert.equal((await documentMentions(member2)).length, 1);
+
+  // Its Inbox item is S2's, keyed on the document, and shown only while member2 can open it.
+  const key = `document_mention:${plan}:${member2}`;
+  const visible = async () => (await db.select({ id: attentionItems.id }).from(attentionItems).where(and(
+    eq(attentionItems.org_id, fx.orgId), eq(attentionItems.user_id, member2), eq(attentionItems.dedupe_key, key),
+    visibleAttentionCondition(member2, ['document']),
+  ))).length;
+  const [item] = await db.select().from(attentionItems).where(and(eq(attentionItems.user_id, member2), eq(attentionItems.dedupe_key, key)));
+  assert.equal(item?.source_type, 'document');
+  assert.equal(await visible(), 1);
+  await fx.client.query('UPDATE documents SET is_deleted = true, deleted_at = now() WHERE id = $1', [plan]);
+  assert.equal(await visible(), 0);
+  await fx.client.query('UPDATE documents SET is_deleted = false, deleted_at = NULL WHERE id = $1', [plan]);
+
+  // Someone who can't open the document isn't told; once it is shared with them, the next save tells them.
+  const myDrive = await personalDrive(member);
+  const mine = await fx.insertDocument({ driveId: myDrive, title: 'Private plan' });
+  await store(mine, doc(mention('person', member2)), member);
+  await drain();
+  assert.equal((await documentMentions(member2)).length, 1);
+  await fx.share(mine, { user: member2 }, 'view');
+  await store(mine, doc(mention('person', member2), text(' shared now')), member);
+  await drain();
+  assert.equal((await documentMentions(member2)).length, 2);
+
+  // A reader can't publish a document's mentions; only an editor can.
+  const source = { kind: 'document' as const, id: mine };
+  const current = await loadNativeSource({ orgId: fx.orgId, userId: member2 }, source);
+  assert.ok(current);
+  await assert.rejects(publishNativeMentions({ orgId: fx.orgId, userId: member2 }, source, nativeContentHash(current.content)), /Only an editor/);
+});
+
+test('a task key in a document creates a cross reference and no task comment, in an open drive or a private one', { skip }, async () => {
+  const { member } = fx.people;
+  const job = (data: Record<string, unknown>) => handleCrossReference({ id: randomUUID(), name: 'cross-reference',
+    data: { content: '', orgId: fx.orgId, userId: member, ...data } } as never);
+  const open = await fx.insertDocument({ driveId: fx.workspaceDriveId, title: 'Open spec', json: doc(text(`${prefix}-1 is next`)) });
+  const myDrive = await personalDrive(member);
+  const hidden = await fx.insertDocument({ driveId: myDrive, title: 'Private spec', json: doc(text(`and ${prefix}-1 again`)) });
+  for (const id of [open, hidden]) await job({ sourceType: 'document', sourceId: id });
+  const { rows: refs } = await fx.client.query(`SELECT source_type, source_id, context FROM cross_references
+    WHERE org_id = $1 AND target_id = $2 ORDER BY source_id`, [fx.orgId, taskId]);
+  assert.deepEqual(refs.filter((row) => row.source_type === 'document').map((row) => row.source_id).sort(), [open, hidden].sort());
+  assert.ok(refs.every((row) => row.context === null));
+  const comments = async () => (await fx.client.query('SELECT content FROM task_comments WHERE task_id = $1', [taskId])).rows;
+  assert.deepEqual(await comments(), []);
+  // A public-space message still leaves its generic comment, as before.
+  const message = await insertMessage(fx.spaces.team, member, `Working on ${prefix}-1`);
+  await job({ sourceType: 'message', sourceId: message, messageId: message, spaceId: fx.spaces.team });
+  assert.deepEqual(await comments(), [{ content: 'Referenced from a public-space message' }]);
+});
+
+test("a guest on the task doesn't see a reference to an open-drive document", { skip }, async () => {
+  const { rows: [ref] } = await fx.client.query(`SELECT d.id, d.title FROM cross_references x JOIN documents d ON d.id = x.source_id
+    JOIN drives dr ON dr.id = d.drive_id WHERE x.org_id = $1 AND x.target_id = $2 AND dr.kind = 'open'`, [fx.orgId, taskId]);
+  assert.ok(ref, 'the open-drive document references the task');
+  const references = async (userId: string) => {
+    const res = await fx.request(userId, 'GET', `/api/tasks/${taskId}/references`);
+    const body = await res.text();
+    assert.equal(res.status, 200, body);
+    return { body, rows: JSON.parse(body).references as any[] };
+  };
+  const asGuest = await references(fx.people.guest);
+  assert.equal(asGuest.rows.some((row) => row.source_id === ref.id), false);
+  assert.equal(asGuest.body.includes(ref.title), false);
+  // A member who can open it sees it.
+  const asMember = await references(fx.people.member);
+  assert.equal(asMember.rows.find((row) => row.source_id === ref.id)?.document_title, ref.title);
+});
+
+test('a document chip shows its title only to someone who can open it; document_comment sources fail closed', { skip }, async () => {
+  const { member, member2, owner } = fx.people;
+  const myDrive = await personalDrive(member2);
+  const secret = await fx.insertDocument({ driveId: myDrive, title: 'Chip secret' });
+  const ref = nativeMentionRef('document', secret);
+  const [forOwner] = await resolveNativeMentions({ orgId: fx.orgId, userId: member2 }, [ref]);
+  assert.deepEqual([forOwner?.state, forOwner?.label, forOwner?.href, forOwner?.group], ['available', 'Chip secret', `/d/${secret}`, 'Documents']);
+  const [forMember] = await resolveNativeMentions({ orgId: fx.orgId, userId: member }, [ref]);
+  assert.deepEqual(forMember, { ref, state: 'unavailable' });
+  // The @ menu offers it to the people who can open it, and to no one else.
+  assert.deepEqual((await searchNativeMentions({ orgId: fx.orgId, userId: member2 }, 'Chip secret')).map((item) => item.ref), [ref]);
+  assert.deepEqual(await searchNativeMentions({ orgId: fx.orgId, userId: member }, 'Chip secret'), []);
+
+  assert.equal(NativeMentionSourceSchema.safeParse({ kind: 'document_comment', id: 'comment-1' }).success, true);
+  assert.equal(await loadNativeSource({ orgId: fx.orgId, userId: owner }, { kind: 'document_comment', id: secret }), null);
+  const [row] = (await db.execute(sql`SELECT ${nativeSourceAccessSql(owner, sql`'document_comment'`, sql`${secret}`, sql`${fx.orgId}`)} AS visible`)).rows;
+  assert.equal(row?.visible, false);
+});
+
+test('with the flag off, nothing is scanned or delivered', { skip }, async () => {
+  const { member, member2 } = fx.people;
+  const target = await fx.insertDocument({ driveId: fx.workspaceDriveId, title: 'Flag target' });
+  const quiet = await fx.insertDocument({ driveId: fx.workspaceDriveId, title: 'Quiet doc' });
+  // With the flag on, the target is listed as mentioned and its chip resolves.
+  const message = await insertMessage(fx.spaces.team, member, `See ${nativeMentionToken(nativeMentionRef('document', target))}`);
+  await reconcileNativeMentions(fx.orgId, { kind: 'message', id: message });
+  assert.equal((await mentionedIn(member2, target)).rows.length, 1);
+  assert.equal((await resolveNativeMentions({ orgId: fx.orgId, userId: member2 }, [nativeMentionRef('document', target)]))[0]?.state, 'available');
+  process.env.DEFT_NATIVE_MENTIONS_ENABLED = 'false';
+  try {
+    await store(quiet, doc(mention('person', member2), mention('document', target)), member);
+    assert.ok(mentions);
+    await mentions.reconcileDocumentLifecycle({ type: 'created', orgId: fx.orgId, documentIds: [quiet], actorId: member });
+    const { rows: states } = await fx.client.query(`SELECT id FROM native_reference_states WHERE org_id = $1 AND source_id = $2`, [fx.orgId, quiet]);
+    assert.deepEqual(states, []);
+    const { rows: jobs } = await fx.client.query(`SELECT id FROM job_queue WHERE org_id = $1 AND data->'source'->>'id' = $2`, [fx.orgId, quiet]);
+    assert.deepEqual(jobs, []);
+    const listed = await mentionedIn(member2, target);
+    assert.equal(listed.status, 200, listed.body);
+    assert.deepEqual(listed.rows, []);
+    const [chip] = await resolveNativeMentions({ orgId: fx.orgId, userId: member2 }, [nativeMentionRef('document', target)]);
+    assert.equal(chip?.state, 'unavailable');
+  } finally {
+    process.env.DEFT_NATIVE_MENTIONS_ENABLED = 'true';
+  }
+  await drain();
+  assert.equal((await documentMentions(member2)).filter((row) => row.metadata.document_id === quiet).length, 0);
+});

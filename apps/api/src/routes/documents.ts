@@ -69,6 +69,13 @@
 // at `revision` (REVIEW_IN_DOCUMENT without it), 409 NOTHING_TO_APPLY, 409
 // SUGGESTION_NOT_APPLIED when it was closed instead, and 503 BUSY.
 //
+// Mentioned in (S3; lib/native-mentions.ts documentMentionedIn): GET
+// /:id/mentioned-in needs view (a document the caller can't open is 404) and
+// answers { mentioned_in: [{ source_kind, source_id, title, link, at }] }:
+// the places that mention the document, each only where the caller can see
+// it, with a title and a link but never the source's text. Empty while
+// DEFT_NATIVE_MENTIONS_ENABLED is off.
+//
 // Settings (M5; the rules are in lib/document-edit-landing.ts), mounted at
 // /api/document-settings: GET answers { agent_edit_mode }, the caller's own
 // setting in their workspace, `suggest_when_open` when they have saved none;
@@ -99,6 +106,7 @@ import { undoAgentEdit } from '../lib/document-edit.js';
 import { applySuggestion, listDocumentSuggestions, rejectSuggestion, reviewSuggestion } from '../lib/document-suggestions.js';
 import { AGENT_EDIT_MODES, agentEditModeFor, setAgentEditMode } from '../lib/document-edit-landing.js';
 import { getActiveOrgMembership } from '../lib/org-membership.js';
+import { documentMentionedIn } from '../lib/native-mentions.js';
 import {
   getVersion, listVersions, nameVersion, restoreVersion, VERSION_PAGE_DEFAULT, VERSION_PAGE_MAX,
 } from '../lib/document-versions.js';
@@ -487,6 +495,18 @@ documentRoutes.get('/:id/audience', async (c) => {
     return c.json(await documentAudience(user.org_id, user.id, c.req.param('id'), spaceId.data));
   } catch (error) {
     return failed(c, error, 'count the chat’s audience');
+  }
+});
+
+// GET /api/documents/:id/mentioned-in (needs view): where the document is mentioned (the header).
+documentRoutes.get('/:id/mentioned-in', async (c) => {
+  try {
+    const user = c.get('user');
+    const documentId = c.req.param('id');
+    if (!(await documentRoleFor(user.id, user.org_id, documentId))) return c.json(NOT_FOUND, 404);
+    return c.json({ mentioned_in: await documentMentionedIn({ orgId: user.org_id, userId: user.id }, documentId) });
+  } catch (error) {
+    return failed(c, error, 'list where the document is mentioned');
   }
 });
 

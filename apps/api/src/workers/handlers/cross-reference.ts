@@ -1,6 +1,10 @@
 import { logId } from '../../lib/log-metadata.js';
 // Handler: cross-reference — scans messages or documents for task identifiers
-// (e.g. PROJ-42) and creates cross_references + task comments linking them.
+// (e.g. PROJ-42) and creates cross_references linking them. A public-space
+// message also leaves a generic task comment; a document never does, in any
+// drive (drives S3): the task's references panel lists the document to the
+// people who can open it (routes/cross-references.ts), and a task comment
+// would show it to everyone who can see the task.
 // Notes are documents now (F15): a queued note job reads the document the
 // note moved to, and records the reference from that document.
 // A scan of Defty's write names Defty and the person who asked (`askerId`,
@@ -23,7 +27,7 @@ import {
   users,
 } from '@deft/db/schema';
 import { eq, and } from 'drizzle-orm';
-import { documents, drives } from '@deft/db/documents';
+import { documents } from '@deft/db/documents';
 import { DEFTY_EMAIL } from '../../lib/defty-identity.js';
 import { visibleDocumentCondition } from '../../lib/document-access.js';
 import { mappedTargetId } from '../../lib/legacy-notes.js';
@@ -110,20 +114,14 @@ export async function handleCrossReference(job: JobData): Promise<void> {
   let sourceMayCreateComment = false;
   if (sourceType === 'document') {
     const [document] = await db
-      .select({
-        text: documents.content_text,
-        drive_kind: drives.kind,
-      })
+      .select({ text: documents.content_text })
       .from(documents)
-      .innerJoin(drives, and(eq(drives.id, documents.drive_id), eq(drives.org_id, documents.org_id)))
       .where(and(eq(documents.id, sourceId), visibleDocumentCondition(accessUserId, orgId)))
       .limit(1);
     if (!document) return;
 
     plainContent = document.text;
-    // Only a document in an open drive (every full member can read it) leaves
-    // the org-wide comment, as only an org-visible note did.
-    sourceMayCreateComment = document.drive_kind === 'open';
+    // No task comment for a document, whatever its drive (the header).
   } else {
     const [message] = await db
       .select({
@@ -209,17 +207,14 @@ export async function handleCrossReference(job: JobData): Promise<void> {
       if (inserted.length === 0) continue;
 
       // A task comment is visible to every viewer of the target. Only leave a
-      // generic pointer for org-wide sources; never copy private or shared
-      // document text, or private/DM message text, into the target.
+      // generic pointer for a public-space message; never copy private or
+      // DM message text into the target, and never comment for a document.
       if (!sourceMayCreateComment) continue;
-      const commentLabel = sourceType === 'document'
-        ? 'Referenced from a document in an open drive'
-        : 'Referenced from a public-space message';
       await db.insert(taskComments).values({
         org_id: orgId,
         task_id: task.id,
         user_id: userId,
-        content: commentLabel,
+        content: 'Referenced from a public-space message',
       });
 
       console.log(`[cross-reference] Linked <redacted> ${logId(sourceId)} -> task <redacted> (${logId(task.id)})`);

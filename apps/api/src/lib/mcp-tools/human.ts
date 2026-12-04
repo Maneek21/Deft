@@ -348,14 +348,16 @@ export const HUMAN_TOOLS: Record<string, HumanToolHandler> = {
     if (!parsed.success) return errorResult('Invalid mention search');
     const scopeError = requireScope(ctx, 'read:workspace'); if (scopeError) return scopeError;
     const items = await searchNativeMentions({ orgId: ctx.org_id, userId: ctx.user_id }, parsed.data.query);
-    return textResult({ items: items.filter(item => item.ref.resource_type === 'person'
+    // Documents need read:workspace, as the document tools do (mcp-tools/documents.ts), which this tool already requires.
+    return textResult({ items: items.filter(item => item.ref.resource_type === 'person' || item.ref.resource_type === 'document'
       || ctx.scopes.includes(item.ref.resource_type === 'task' ? 'read:tasks' : 'read:wiki')).map(item => ({ ...item, token: nativeMentionToken(item.ref) })) });
   },
   native_mentions_publish: async (args, ctx) => {
     const parsed = z.object({ source: NativeMentionSourceSchema, content_hash: z.string().regex(/^[a-f0-9]{64}$/) }).strict().safeParse(args);
     if (!parsed.success) return errorResult('Invalid mention publication');
     const source = parsed.data.source;
-    const scope = source.kind === 'message' ? 'write:messages' : source.kind === 'wiki_page' ? 'write:wiki' : 'write:tasks';
+    const scope = source.kind === 'message' ? 'write:messages' : source.kind === 'wiki_page' ? 'write:wiki'
+      : source.kind === 'document' || source.kind === 'document_comment' ? 'write:workspace' : 'write:tasks';
     const scopeError = requireScope(ctx, scope); if (scopeError) return scopeError;
     return textResult(await publishNativeMentions({ orgId: ctx.org_id, userId: ctx.user_id }, source, parsed.data.content_hash));
   },
