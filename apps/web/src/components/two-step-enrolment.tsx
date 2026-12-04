@@ -5,6 +5,7 @@ import { Loader2 } from 'lucide-react';
 import { useAuth } from '@/lib/auth-context';
 import { clearEnrolToken, takeEnrolToken, TwoStepError, twoStepApi } from '@/lib/two-step';
 import { oauthMarkerQuery } from '@/lib/oauth-popup-marker';
+import { QrCode } from '@/components/qr-code';
 
 const inputStyle = {
   background: 'var(--surface-container)',
@@ -65,8 +66,8 @@ type Props = {
 };
 
 /**
- * Sets up two-step verification: shows the secret as text and as an
- * otpauth:// link, checks one code, then shows the recovery codes once.
+ * Sets up two-step verification: shows the secret as a QR code, as text and
+ * as an otpauth:// link, checks one code, then shows the recovery codes once.
  */
 export function TwoStepEnrolment({ enrolToken = null, replacing = false, onFinished, doneLabel }: Props) {
   const [step, setStep] = useState<'intro' | 'secret' | 'codes'>('intro');
@@ -177,9 +178,14 @@ export function TwoStepEnrolment({ enrolToken = null, replacing = false, onFinis
       {step === 'secret' && (
         <form onSubmit={confirm} className="flex flex-col gap-4">
           <p className="text-[0.875rem]" style={mutedText}>
-            Add this key to your authenticator app (time-based, 6 digits), then enter the code it shows.
+            Scan this QR code with your authenticator app, then enter the 6-digit code it shows.
           </p>
+          {/* Drawn here from the URL; the secret is never sent anywhere to make it. */}
+          <div className="self-center rounded-lg overflow-hidden" style={{ border: '1px solid var(--outline-variant)' }}>
+            <QrCode value={otpauthUrl} label="QR code for your authenticator app" />
+          </div>
           <div className="flex flex-col gap-2">
+            <span className="text-[0.8125rem]" style={mutedText}>Can&apos;t scan it? Enter this key instead:</span>
             <span className="text-[0.6875rem] font-semibold uppercase" style={{ ...mutedText, letterSpacing: '0.05em' }}>Setup key</span>
             <code className="p-3 text-[0.875rem] break-all select-all" data-testid="two-step-secret"
               style={{ ...inputStyle, fontFamily: 'var(--font-mono, monospace)' }}>{secret.replace(/(.{4})/g, '$1 ').trim()}</code>

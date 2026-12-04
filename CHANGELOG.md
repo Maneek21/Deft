@@ -10,6 +10,10 @@ env vars. Patch versions (`0.X.Y`) are non-breaking fixes only.
 
 ## [Unreleased]
 
+### Added
+
+- Two-step setup shows a QR code to scan. It is drawn in the browser from the setup URL (the `uqr` encoder, MIT, no dependencies); the setup key and the "Open in an authenticator app on this device" link stay as the fallback. No API change, no migration.
+
 ### Security
 
 - The web app's HTML sanitizer, DOMPurify, is updated from 3.4.17 to 3.5.0 (pinned), which fixes two `SAFE_FOR_TEMPLATES` bypasses (GHSA-hrxw-jjj6-2g2j, GHSA-qm7q-q8h9-jg8q). Deft never sets `SAFE_FOR_TEMPLATES`, so neither was reachable; the bump keeps the dependency audit clean. No migration.
