@@ -14,6 +14,8 @@ import test, { after, before } from 'node:test';
 import { sql } from 'drizzle-orm';
 import pg from 'pg';
 import { closeDb } from '../src/lib/db.js';
+import { documentRoleFor } from '../src/lib/document-access.js';
+import * as accessRequestsLib from '../src/lib/document-access-requests.js';
 import { accessRequestReviewers, MAX_ACCESS_REQUEST_REVIEWERS, MAX_PENDING_ACCESS_REQUESTS } from '../src/lib/document-access-requests.js';
 import { shareDocument } from '../src/lib/document-shares.js';
 import { attentionRoutes } from '../src/routes/attention.js';
@@ -66,9 +68,37 @@ async function call(userId: string, method: string, path: string, body: unknown,
   return parsed;
 }
 
+// The round 3 hooks and the cap window, read loosely so a missing one fails only the tests that need it.
+const lib: Partial<typeof accessRequestsLib> = accessRequestsLib;
+
+/** Rejects after `ms` with `label`, for a race; `clear` stops the timer. */
+function deadline(ms: number, label: string): { timedOut: Promise<never>; clear: () => void } {
+  let timer: NodeJS.Timeout | undefined;
+  const timedOut = new Promise<never>((_, reject) => { timer = setTimeout(() => reject(new Error(`timed out: ${label}`)), ms); });
+  return { timedOut, clear: () => clearTimeout(timer) };
+}
+
+/**
+ * Waits, at most 10 s, for the reviewer notices requests started after their
+ * 202 (ruling 17: the answer doesn't wait for them). Never a fixed sleep.
+ */
+async function noticesSettled(): Promise<void> {
+  const settled = lib._accessRequestNoticesSettledForTest?.();
+  if (!settled) return;
+  const limit = deadline(10_000, 'the reviewer notices settle');
+  try {
+    await Promise.race([settled, limit.timedOut]);
+  } finally {
+    limit.clear();
+  }
+}
+
 const base = (document: string) => `/api/documents/${document}/access-requests`;
-const ask = (userId: string, document: string, role?: 'view' | 'edit', status = 202) =>
-  call(userId, 'POST', base(document), role ? { role } : {}, status);
+async function ask(userId: string, document: string, role?: 'view' | 'edit', status = 202): Promise<any> {
+  const body = await call(userId, 'POST', base(document), role ? { role } : {}, status);
+  await noticesSettled();
+  return body;
+}
 const grant = (userId: string, document: string, requestId: string, role: string, status = 200) =>
   call(userId, 'POST', `${base(document)}/${requestId}/grant`, { role }, status);
 const decline = (userId: string, document: string, requestId: string, status = 200) =>
@@ -171,7 +201,7 @@ test('someone who can\'t open a document asks: 202, one pending row, and each re
   assert.deepEqual(notices.map((row) => row.user_id), [member], 'the drive manager is told, never the requester');
   const [notice] = notices;
   assert.equal(notice!.type, 'document_access_request');
-  assert.equal(notice!.title, 'member2 asked to open Board deck');
+  assert.equal(notice!.title, 'Request to open Board deck', 'no name stored (ruling 19): the Inbox composes it for its reader');
   assert.equal(notice!.body, 'Wants to view');
   assert.equal(notice!.link, `/d/${document}`);
   const { delivery_policy: _policy, ...metadata } = notice!.metadata;
@@ -270,7 +300,7 @@ test('with none of those able to edit, everyone who can edit through a linked ch
   const request = await onlyRequest(openDocument);
   assert.deepEqual(await toldAbout(request.id), [admin, owner].sort());
   const [notice] = (await noticesOf(request.id)).filter((row) => row.user_id === owner);
-  assert.equal(notice!.title, 'guest asked to open Handbook');
+  assert.equal(notice!.title, 'Request to open Handbook');
   assert.equal(notice!.metadata.requester_is_guest, true);
 });
 
@@ -341,6 +371,7 @@ test('a missing, deleted or other workspace\'s document also gets 202 and stores
       const res = await fx.request(requester, 'POST', base(id), { role: 'view' });
       answers.push(`${res.status} ${res.headers.get('content-type')} ${await res.text()}`);
     }
+    await noticesSettled();
     assert.equal(new Set(answers).size, 1, `the same answer every time: ${JSON.stringify(answers)}`);
     assert.match(answers[0]!, /^202 /);
     assert.equal((await requestRows(real.document)).length, 1);
@@ -443,6 +474,7 @@ test('at 19 pending, asking for an unknown id or for a real document leaves the 
       const res = await fx!.request(requester, 'POST', base(id), { role: 'view' });
       answers.push(`${res.status} ${res.headers.get('content-type')} ${await res.text()}`);
     }
+    await noticesSettled();
     // Everything the requester can read afterwards, with their own ids masked.
     const read = async (method: string, path: string, body?: unknown) => {
       const res = await fx!.request(requester, method, path, body);
@@ -465,6 +497,126 @@ test('at 19 pending, asking for an unknown id or for a real document leaves the 
     `202, but 409 for the openable document: ${JSON.stringify(unknown.answers)}`);
   assert.match(unknown.answers[1]!, /ALREADY_HAS_ACCESS/);
   assert.deepEqual(real, unknown, 'the two runs read the same');
+});
+
+/** `requester`'s pending requests, all made `daysAgo` days ago (null: every one of them). */
+async function agePending(requester: string, daysAgo: number, ids?: string[]): Promise<void> {
+  await fx!.client.query(`UPDATE document_access_requests SET created_at = now() - make_interval(days => $2)
+    WHERE requester_user_id = $1 AND status = 'pending' AND ($3::text[] IS NULL OR id::text = ANY($3::text[]))`, [requester, daysAgo, ids ?? null]);
+}
+
+/** `count` real documents `requester` asks for, in a drive `member` manages; their request ids, oldest first. */
+async function pendingFor(requester: string, label: string, count: number): Promise<string[]> {
+  const { drive } = await documentOf(fx!.people.member, `${label} drive`);
+  for (let at = 0; at < count; at += 1) await ask(requester, await fx!.insertDocument({ driveId: drive, title: `${label} ${at}` }));
+  const { rows } = await fx!.client.query("SELECT id FROM document_access_requests WHERE requester_user_id = $1 AND status = 'pending' ORDER BY created_at, id",
+    [requester]);
+  assert.equal(rows.length, count);
+  return rows.map((row) => row.id as string);
+}
+
+test('the cap counts pending requests younger than 30 days: 20 older ones don\'t block a new request, which is stored and its reviewers told (ruling 18)', async (t) => {
+  if (!fx) return t.skip(SKIP);
+  assert.equal(lib.ACCESS_REQUEST_CAP_WINDOW_DAYS, 30);
+  const requester = await person('Stale asker');
+  await pendingFor(requester, 'Stale', MAX_PENDING_ACCESS_REQUESTS);
+  await agePending(requester, 31);
+  const { document } = await documentOf(fx.people.member, 'After the stale ones');
+  assert.deepEqual(await ask(requester, document), { status: 'requested' });
+  const request = await onlyRequest(document);
+  assert.deepEqual(await toldAbout(request.id), [fx.people.member], 'its reviewer is told');
+});
+
+test('the cap window\'s boundary: a pending request 31 days old doesn\'t count, one 29 days old does (ruling 18 a)', async (t) => {
+  if (!fx) return t.skip(SKIP);
+  const { member } = fx.people;
+  for (const [daysAgo, stored] of [[31, true], [29, false]] as const) {
+    const requester = await person(`Boundary asker ${daysAgo}`);
+    const [oldest] = await pendingFor(requester, `Boundary ${daysAgo}`, MAX_PENDING_ACCESS_REQUESTS);
+    // 19 recent, and one `daysAgo` days old.
+    await agePending(requester, daysAgo, [oldest!]);
+    const { document } = await documentOf(member, `Past the boundary ${daysAgo}`);
+    assert.deepEqual(await ask(requester, document), { status: 'requested' });
+    if (stored) {
+      const request = await onlyRequest(document);
+      assert.deepEqual(await toldAbout(request.id), [member], `${daysAgo} days: stored and its reviewer told`);
+    } else {
+      assert.deepEqual(await requestRows(document), [], `${daysAgo} days: still at the cap, nothing stored`);
+      assert.deepEqual(await noticesOfDocument(document), []);
+    }
+  }
+});
+
+test('either side of the cap window the answers are the same: 202, then 409 ALREADY_HAS_ACCESS; only the store differs (ruling 18 b)', async (t) => {
+  if (!fx) return t.skip(SKIP);
+  const { member } = fx.people;
+  /** 20 pending, the oldest made `oldestDaysAgo` days ago; then a further real document, then one they can open. */
+  const run = async (label: string, oldestDaysAgo: number | null) => {
+    const requester = await person(`Window asker ${label}`);
+    const [oldest] = await pendingFor(requester, `Window ${label}`, MAX_PENDING_ACCESS_REQUESTS);
+    if (oldestDaysAgo !== null) await agePending(requester, oldestDaysAgo, [oldest!]);
+    const { document: further } = await documentOf(member, `Window further ${label}`);
+    const { drive: theirs, document: openable } = await documentOf(member, `Window openable ${label}`);
+    await fx!.addDriveMember(theirs, { user: requester }, 'view');
+    const answers: string[] = [];
+    for (const id of [further, openable]) {
+      const res = await fx!.request(requester, 'POST', base(id), { role: 'view' });
+      answers.push(`${res.status} ${await res.text()}`);
+    }
+    await noticesSettled();
+    return { answers, stored: (await requestRows(further)).length };
+  };
+  const recent = await run('recent', null);
+  const across = await run('across', 31);
+  assert.equal(recent.answers[0], `202 ${JSON.stringify({ status: 'requested' })}`);
+  assert.match(recent.answers[1]!, /^409 /);
+  assert.match(recent.answers[1]!, /ALREADY_HAS_ACCESS/);
+  assert.deepEqual(across.answers, recent.answers, 'the same status and body either side of the window');
+  assert.equal(recent.stored, 0, '20 recent: nothing stored');
+  assert.equal(across.stored, 1, '19 recent and one 31 days old: stored');
+});
+
+test('the 202 doesn\'t wait for the reviewers to be told: held back, the request is answered and stored, and the notices come after (ruling 17)', async (t) => {
+  if (!fx) return t.skip(SKIP);
+  const { member } = fx.people;
+  assert.equal(typeof lib._setBeforeTellReviewersHookForTest, 'function', 'the test hook exists');
+  const requester = await person('Answered first');
+  const { document } = await documentOf(member, 'Answered before telling');
+  let release!: () => void;
+  const gate = new Promise<void>((resolve) => { release = resolve; });
+  lib._setBeforeTellReviewersHookForTest!(() => gate);
+  let requestId: string;
+  try {
+    const limit = deadline(5_000, 'the 202 while the notices are held back');
+    try {
+      const res = await Promise.race([fx.request(requester, 'POST', base(document), { role: 'view' }), limit.timedOut]);
+      assert.equal(res.status, 202);
+      assert.deepEqual(await json(res), { status: 'requested' });
+    } finally {
+      limit.clear();
+    }
+    requestId = (await onlyRequest(document)).id as string;
+    assert.deepEqual(await noticesOf(requestId), [], 'nobody is told yet');
+  } finally {
+    release();
+    lib._setBeforeTellReviewersHookForTest!(null);
+  }
+  await noticesSettled();
+  assert.deepEqual(await toldAbout(requestId), [member], 'told after the answer');
+});
+
+test('a reviewer\'s stored notice doesn\'t name the requester (ruling 19)', async (t) => {
+  if (!fx) return t.skip(SKIP);
+  const requester = await person('Quentin Distinctname');
+  const { document } = await documentOf(fx.people.member, 'Nameless notice');
+  await ask(requester, document, 'edit');
+  const [notice, ...more] = await noticesOf((await onlyRequest(document)).id);
+  assert.equal(more.length, 0);
+  assert.equal(notice!.title, 'Request to open Nameless notice');
+  assert.equal(notice!.body, 'Wants to edit');
+  for (const part of ['Quentin', 'Distinctname']) {
+    assert.ok(!`${notice!.title} ${notice!.body}`.includes(part), `the stored title and body never name the requester (${part})`);
+  }
 });
 
 // ── Grant and Decline ───────────────────────────────────────────────────────
@@ -806,4 +958,153 @@ test('a reviewer who loses edit stops seeing the item; a deleted document\'s ite
   assert.equal(await shown(member), false, 'a deleted document\'s item is hidden');
   const listed = await call(member, 'GET', '/api/notifications', undefined, 200);
   assert.ok(!(listed.notifications as any[]).some((row) => row.metadata?.access_request_id === request.id), 'and its notice');
+});
+
+// ── Decisions under shareDocument's lock order (rulings 15 and 16) ──────────
+
+const ACTIVE_SQL = 'UPDATE org_members SET is_active = $3 WHERE org_id = $1 AND user_id = $2';
+
+/**
+ * Runs `decide` while a second transaction holds the request row FOR UPDATE
+ * and makes `meanwhile` (uncommitted until the decision waits on a lock):
+ * the interleaving is real. Returns the decision's status and body.
+ */
+async function decideWhile(requestId: string, decide: () => Promise<Response>, meanwhile: (holder: pg.Client) => Promise<void>,
+  label: string): Promise<{ status: number; body: any }> {
+  const holder = await lockHolder();
+  try {
+    await holder.query('BEGIN');
+    await holder.query('SELECT id FROM document_access_requests WHERE id = $1 FOR UPDATE', [requestId]);
+    await meanwhile(holder);
+    const deciding = decide();
+    await waitForLockWaiters(1, label);
+    await holder.query('COMMIT');
+    const res = await deciding;
+    return { status: res.status, body: await json(res) };
+  } finally {
+    await holder.query('ROLLBACK').catch(() => undefined);
+    await holder.end();
+  }
+}
+
+/** `requestId` closed for a requester who left: declined, no decider, items cleared, the requester told nothing. */
+async function assertClosedGone(requestId: string, document: string, requester: string): Promise<void> {
+  const closed = await onlyRequest(document);
+  assert.equal(closed.id, requestId);
+  assert.equal(closed.status, 'declined');
+  assert.equal(closed.decided_by, null, 'no decider');
+  assert.ok(closed.decided_at);
+  const { rows } = await fx!.client.query('SELECT id FROM notifications WHERE user_id = $1', [requester]);
+  assert.equal(rows.length, 0, 'the requester is told nothing');
+  assert.deepEqual((await itemsOf(requestId)).map((item) => item.state), ['resolved'], 'the reviewer\'s item is cleared');
+}
+
+test('Grant with no share to write, and a decider who loses edit (their share removed) while it waits on the request: refused, still pending (ruling 15 a)', async (t) => {
+  if (!fx) return t.skip(SKIP);
+  const { member } = fx.people;
+  const decider = await person('Edits through a share');
+  const requester = await person('Shared before the grant');
+  const { document } = await documentOf(member, 'The decider loses their share');
+  await fx.share(document, { user: decider }, 'edit');
+  await ask(requester, document);
+  const request = await onlyRequest(document);
+  await fx.share(document, { user: requester }, 'view');
+  const answer = await decideWhile(request.id, () => fx!.request(decider, 'POST', `${base(document)}/${request.id}/grant`, { role: 'edit' }),
+    (holder) => holder.query("DELETE FROM document_shares WHERE document_id = $1 AND principal_type = 'user' AND principal_id = $2", [document, decider])
+      .then(() => undefined),
+    'the grant waits on the request');
+  assert.equal(answer.status, 403, `the decider is refused: ${JSON.stringify(answer.body)}`);
+  assert.equal(answer.body.code, 'FORBIDDEN_ROLE');
+  const still = await onlyRequest(document);
+  assert.equal(still.status, 'pending');
+  assert.equal(still.decided_by, null);
+  assert.deepEqual(await shareRows(document), [['user', requester, 'view']]);
+});
+
+test('Grant with no share to write, and a requester who leaves after the first reads: 409 REQUESTER_GONE, no decider (ruling 15 b)', async (t) => {
+  if (!fx) return t.skip(SKIP);
+  const { member } = fx.people;
+  const requester = await person('Leaves during the grant');
+  const { document } = await documentOf(member, 'The requester leaves');
+  await ask(requester, document);
+  const request = await onlyRequest(document);
+  await fx.share(document, { user: requester }, 'view');
+  const answer = await decideWhile(request.id, () => fx!.request(member, 'POST', `${base(document)}/${request.id}/grant`, { role: 'edit' }),
+    (holder) => holder.query(ACTIVE_SQL, [fx!.orgId, requester, false]).then(() => undefined),
+    'the grant waits on the requester or the request');
+  assert.equal(answer.status, 409, JSON.stringify(answer.body));
+  assert.equal(answer.body.code, 'REQUESTER_GONE');
+  await assertClosedGone(request.id, document, requester);
+  assert.deepEqual(await shareRows(document), [['user', requester, 'view']], 'their share is left as it was');
+});
+
+test('a requester whose only direct share is removed while the Grant waits: the Grant shares and decides together, and they can open the page (ruling 15 c)', async (t) => {
+  if (!fx) return t.skip(SKIP);
+  const { member } = fx.people;
+  const requester = await person('Loses the share');
+  const { document } = await documentOf(member, 'The share goes');
+  await ask(requester, document);
+  const request = await onlyRequest(document);
+  await fx.share(document, { user: requester }, 'view');
+  // As removeShare does: the page FOR UPDATE, then the share deleted.
+  const answer = await decideWhile(request.id, () => fx!.request(member, 'POST', `${base(document)}/${request.id}/grant`, { role: 'edit' }),
+    async (holder) => {
+      await holder.query('SELECT id FROM documents WHERE id = $1 FOR UPDATE', [document]);
+      await holder.query("DELETE FROM document_shares WHERE document_id = $1 AND principal_type = 'user' AND principal_id = $2", [document, requester]);
+    },
+    'the grant waits on the page or the request');
+  assert.equal(answer.status, 200, JSON.stringify(answer.body));
+  assert.deepEqual(answer.body, { status: 'granted' });
+  assert.deepEqual(await shareRows(document), [['user', requester, 'edit']], 'shared at the role granted');
+  const granted = await onlyRequest(document);
+  assert.equal(granted.status, 'granted');
+  assert.equal(granted.decided_by, member);
+  assert.equal(await documentRoleFor(requester, fx.orgId, document), 'edit', 'the requester can open the page');
+});
+
+test('a requester reactivated while a requester-gone close waits: a normal Grant, not REQUESTER_GONE (ruling 15 d)', async (t) => {
+  if (!fx) return t.skip(SKIP);
+  const { member } = fx.people;
+  const requester = await person('Comes back');
+  const { document } = await documentOf(member, 'The requester returns');
+  await ask(requester, document);
+  const request = await onlyRequest(document);
+  await fx.client.query(ACTIVE_SQL, [fx.orgId, requester, false]);
+  const answer = await decideWhile(request.id, () => fx!.request(member, 'POST', `${base(document)}/${request.id}/grant`, { role: 'view' }),
+    (holder) => holder.query(ACTIVE_SQL, [fx!.orgId, requester, true]).then(() => undefined),
+    'the grant waits on the requester or the request');
+  assert.equal(answer.status, 200, JSON.stringify(answer.body));
+  assert.deepEqual(answer.body, { status: 'granted' });
+  assert.deepEqual(await shareRows(document), [['user', requester, 'view']]);
+  const granted = await onlyRequest(document);
+  assert.equal(granted.status, 'granted');
+  assert.equal(granted.decided_by, member);
+});
+
+test('Decline of a requester who left: 409 REQUESTER_GONE, closed with no decider and no decline notice (ruling 16)', async (t) => {
+  if (!fx) return t.skip(SKIP);
+  const { member } = fx.people;
+  const requester = await person('Left before the decline');
+  const { document } = await documentOf(member, 'Declined after leaving');
+  await ask(requester, document);
+  const request = await onlyRequest(document);
+  await fx.client.query(ACTIVE_SQL, [fx.orgId, requester, false]);
+  assert.equal((await decline(member, document, request.id, 409)).code, 'REQUESTER_GONE');
+  await assertClosedGone(request.id, document, requester);
+  assert.equal((await decline(member, document, request.id, 409)).code, 'ALREADY_DECIDED');
+});
+
+test('a requester who leaves while Decline waits: 409 REQUESTER_GONE, closed with no decider and no decline notice (ruling 16)', async (t) => {
+  if (!fx) return t.skip(SKIP);
+  const { member } = fx.people;
+  const requester = await person('Leaves during the decline');
+  const { document } = await documentOf(member, 'Declined while leaving');
+  await ask(requester, document);
+  const request = await onlyRequest(document);
+  const answer = await decideWhile(request.id, () => fx!.request(member, 'POST', `${base(document)}/${request.id}/decline`, {}),
+    (holder) => holder.query(ACTIVE_SQL, [fx!.orgId, requester, false]).then(() => undefined),
+    'the decline waits on the requester or the request');
+  assert.equal(answer.status, 409, JSON.stringify(answer.body));
+  assert.equal(answer.body.code, 'REQUESTER_GONE');
+  await assertClosedGone(request.id, document, requester);
 });

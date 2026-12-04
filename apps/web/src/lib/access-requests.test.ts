@@ -22,7 +22,8 @@ function fakeApi(status: number, body: unknown) {
 }
 
 const item = (metadata: Record<string, unknown>, title = stored) => ({ title, metadata });
-const stored = 'Sam Lee asked to open Board deck';
+// As the API stores it (ruling 19): no name. The row composes the name for its reader.
+const stored = 'Request to open Board deck';
 const names = new Map([['user-sam', 'Sam Lee'], ['user-gia', 'Gia Park']]);
 
 test('the role menus offer Can view and Can edit only, never Can comment or Full access', () => {
@@ -71,7 +72,8 @@ test('the Inbox row reads "<name> asked to open <title>" and "Wants to edit"; a 
   assert.deepEqual(accessRequestRow(item(metadata), names), { title: 'Sam Lee asked to open Board deck', body: 'Wants to edit' });
   assert.deepEqual(accessRequestRow(item({ ...metadata, role_requested: 'view' }), names).body, 'Wants to view');
   assert.equal(accessRequestRow(item({ ...metadata, requester_is_guest: true }), names).title, 'Sam Lee (guest) asked to open Board deck');
-  // Someone the reader's members list doesn't hold is never named, even though the stored title names them.
+  // Someone the reader's members list doesn't hold is never named, even where an older stored title names them.
+  assert.equal(accessRequestRow(item(metadata, 'Sam Lee asked to open Board deck'), new Map()).title, 'A collaborator asked to open Board deck');
   const hidden = accessRequestRow(item({ ...metadata, requester_user_id: 'user-hidden', requester_is_guest: true }), names);
   assert.equal(hidden.title, 'A collaborator asked to open Board deck');
   assert.ok(!hidden.title.includes('Sam'));
