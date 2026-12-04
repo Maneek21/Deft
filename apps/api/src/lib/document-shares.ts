@@ -44,10 +44,10 @@
 //
 // Lock order (lib/drive-locks.ts; routes/drives.ts's header holds the whole
 // argument against departures):
-// 1. the actor's room-access lock, then their org_members row FOR SHARE
-//    (lockActorInTx);
-// 2. for a share made or changed, the recipient: a person's org_members row
-//    and an agent's employee row FOR SHARE (canHoldDocumentAccessLocked), or
+// 1. the actor's room-access lock, then their users and org_members rows
+//    FOR SHARE (lockActorInTx);
+// 2. for a share made or changed, the recipient: their users row, their
+//    org_members row and an agent's employee row FOR SHARE (canHoldDocumentAccessLocked), or
 //    a chat's spaces row FOR SHARE, with the sharer's right to share with it
 //    (canReadSpace) checked under that lock;
 // 3. the document's drive FOR SHARE;

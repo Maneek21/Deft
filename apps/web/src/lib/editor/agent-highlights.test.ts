@@ -1,0 +1,116 @@
+import assert from 'node:assert/strict';
+import test from 'node:test';
+import * as Y from 'yjs';
+import { Editor } from '@tiptap/core';
+import { EditorState } from '@tiptap/pm/state';
+import { ySyncPluginKey } from '@tiptap/y-tiptap';
+import { ensureBlockIds, jsonToYDoc, yDocToJson } from '@deft/doc-schema';
+import { collaboratorName, namesWithDefty } from '@/lib/collab-people';
+import { createDocumentExtensions } from './document-extensions';
+import {
+  activeHighlights, agentHighlightsKey, highlightLabel, highlightPlan, nextHighlightExpiry, AGENT_HIGHLIGHT_KEY, AGENT_HIGHLIGHT_MAP,
+} from './agent-highlights';
+
+// Agent-edit highlights (spec 5.7; M4 stores them, M9 draws them). An agent's
+// direct edit puts { blockIds, agentUserId, askerUserId, until } in the live
+// document's Y map `deft_meta`, key `agent_highlights`: people by id only.
+// Each viewer names them through their own members list (the people rule),
+// "A collaborator" for anyone hidden from them, as F12's presence does. The
+// highlight goes when `until` has passed. Drawing it is decoration only: the
+// editor never writes the blocks it receives, or the highlight list.
+
+const NOW = Date.parse('2026-11-30T10:00:00.000Z');
+const LATER = '2026-11-30T10:30:00.000Z';
+const PAST = '2026-11-30T09:59:00.000Z';
+const names = new Map([['u-defty', 'Defty'], ['u-sam', 'Sam']]);
+const nameFor = (id: unknown) => collaboratorName(names, id);
+
+const paragraph = (id: string, text: string) => ({ type: 'paragraph', attrs: { id }, content: [{ type: 'text', text }] });
+const CONTENT = ensureBlockIds({ type: 'doc', content: [
+  paragraph('blk-a', 'When a card payment fails, the sheet stays open.'),
+  paragraph('blk-b', 'Retries stop after three attempts.'),
+  { type: 'bulletList', attrs: { id: 'blk-c' }, content: [{ type: 'listItem', content: [paragraph('blk-c1', 'Every failed attempt is logged')] }] },
+  paragraph('blk-d', 'Open work'),
+] });
+
+test('carry-forward 1: highlight names come from the ids, per viewer, never from the stored entry', () => {
+  const entry = { blockIds: ['blk-b'], agentUserId: 'u-defty', askerUserId: 'u-sam', until: LATER };
+  assert.equal(highlightLabel(entry, nameFor), 'Defty · for Sam', 'the mockup\'s "Defty · for Sam"');
+  // A viewer whose members list hides the asker (a guest who shares no chat with them).
+  const guestNames = new Map([['u-defty', 'Defty']]);
+  assert.equal(highlightLabel(entry, (id) => collaboratorName(guestNames, id)), 'Defty · for A collaborator');
+  assert.equal(highlightLabel(entry, (id) => collaboratorName(new Map(), id)), 'A collaborator · for A collaborator');
+  // Fix round 1 (I2): a guest whose members list hides Defty still reads "Defty" (its id from GET /api/auth/me).
+  const hiddenDefty = namesWithDefty(new Map([['u-ana', 'Ana']]), 'u-defty');
+  assert.equal(highlightLabel(entry, (id) => collaboratorName(hiddenDefty, id)), 'Defty · for A collaborator');
+  // Fix round 2 (I2): a conflicting members-list name for Defty's id ("Deft") never wins; the asker keeps theirs.
+  const conflicting = namesWithDefty(new Map([['u-defty', 'Deft'], ['u-sam', 'Sam']]), 'u-defty');
+  assert.equal(highlightLabel(entry, (id) => collaboratorName(conflicting, id)), 'Defty · for Sam');
+  // A name smuggled into the stored entry is never shown.
+  const forged = { ...entry, agentName: 'Mallory', askerName: 'Eve' } as never;
+  assert.equal(highlightLabel(forged, (id) => collaboratorName(guestNames, id)), 'Defty · for A collaborator');
+});
+
+test('a highlight fades once its time has passed; malformed entries are ignored', () => {
+  const stored = [
+    { blockIds: ['blk-a'], agentUserId: 'u-defty', askerUserId: 'u-sam', until: PAST },
+    { blockIds: ['blk-b'], agentUserId: 'u-defty', askerUserId: 'u-sam', until: LATER },
+    { blockIds: 'blk-c', agentUserId: 'u-defty', askerUserId: 'u-sam', until: LATER },
+    { blockIds: ['blk-d'], agentUserId: 'u-defty', until: LATER },
+    null,
+  ];
+  assert.deepEqual(activeHighlights(stored, NOW).map((h) => h.blockIds), [['blk-b']]);
+  assert.deepEqual(activeHighlights(stored, Date.parse(LATER) + 1), [], 'gone after its time');
+  assert.deepEqual(activeHighlights('nonsense', NOW), []);
+  assert.equal(nextHighlightExpiry(activeHighlights(stored, NOW)), Date.parse(LATER));
+  assert.equal(nextHighlightExpiry([]), null);
+});
+
+/** The live editor's state over `json`, with every plugin the live editor has (no view: decorations and transactions only). */
+function liveState(ydoc: Y.Doc, json: unknown, now: () => number) {
+  const provider = { awareness: { clientID: 1, doc: ydoc, getStates: () => new Map(), getLocalState: () => ({}), setLocalState() {}, setLocalStateField() {}, on() {}, off() {} } };
+  const editor = new Editor({
+    element: null,
+    content: json as never,
+    extensions: createDocumentExtensions({ ydoc, provider: provider as never, user: { id: 'u-viewer', color: '#2563eb' }, nameFor, upload: null, now }),
+  });
+  const state = EditorState.create({ schema: editor.schema, doc: editor.schema.nodeFromJSON(json as never), plugins: editor.extensionManager.plugins });
+  return { editor, state };
+}
+
+test('carry-forward 1: the live editor draws the highlight and doesn\'t rewrite the blocks it receives', () => {
+  // The document as the server stores it, with the highlight M4 wrote.
+  const ydoc = jsonToYDoc(CONTENT);
+  ydoc.getMap(AGENT_HIGHLIGHT_MAP).set(AGENT_HIGHLIGHT_KEY, [
+    { blockIds: ['blk-b', 'blk-c'], agentUserId: 'u-defty', askerUserId: 'u-sam', until: LATER },
+    { blockIds: ['blk-a'], agentUserId: 'u-defty', askerUserId: 'u-sam', until: PAST },
+  ]);
+  const received = yDocToJson(ydoc);
+  const before = Y.encodeStateAsUpdate(ydoc);
+  let clock = NOW;
+  const { editor, state: initial } = liveState(ydoc, received, () => clock);
+  try {
+    // The highlight: its blocks, and one label before the first of them.
+    const plan = highlightPlan(initial.doc, activeHighlights(ydoc.getMap(AGENT_HIGHLIGHT_MAP).get(AGENT_HIGHLIGHT_KEY), clock), nameFor);
+    assert.deepEqual(plan.blocks.map((b) => b.blockId), ['blk-b', 'blk-c']);
+    assert.deepEqual(plan.labels.map((l) => l.text), ['Defty · for Sam']);
+    assert.ok(agentHighlightsKey.getState(initial)!.find().length > 0, 'the plugin draws it');
+
+    // A refresh (names loaded, the map changed), a remote update applied as the Yjs binding applies it, and the clock passing the highlight's time.
+    let state = initial.apply(initial.tr.setMeta(agentHighlightsKey, 'refresh'));
+    const remote = state.tr.replaceWith(0, state.doc.content.size, editor.schema.nodeFromJSON(received as never).content);
+    remote.setMeta(ySyncPluginKey, { isChangeOrigin: true });
+    state = state.apply(remote);
+    clock = Date.parse(LATER) + 1;
+    state = state.apply(state.tr.setMeta(agentHighlightsKey, 'refresh'));
+    assert.equal(agentHighlightsKey.getState(state)!.find().length, 0, 'the highlight has faded');
+
+    // The blocks are exactly what was received: same ids, same content, in the same order.
+    assert.deepEqual(JSON.parse(JSON.stringify(state.doc.toJSON())), received);
+    // The highlight list and the document's Yjs state are untouched: drawing reads, never writes.
+    assert.deepEqual(Y.encodeStateAsUpdate(ydoc), before);
+    assert.deepEqual(yDocToJson(ydoc), received);
+  } finally {
+    editor.destroy();
+  }
+});

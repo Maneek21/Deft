@@ -21,6 +21,15 @@ export const documentSharesKey = (scope: SessionScope, documentId: string) => sc
 export const documentVersionKey = (scope: SessionScope, documentId: string, versionId: string) =>
   scoped(scope, `/api/documents/${enc(documentId)}/versions/${enc(versionId)}`);
 export const membersKey = (scope: SessionScope) => scoped(scope, '/api/members');
+/** M6's suggestion list: the viewer's own pending suggestions, and how many wait for whom (M9). */
+export const documentSuggestionsKey = (scope: SessionScope, documentId: string) => scoped(scope, `/api/documents/${enc(documentId)}/suggestions`);
+/** One suggestion's review, for its asker only (M9). */
+export const documentSuggestionKey = (scope: SessionScope, documentId: string, suggestionId: string) =>
+  scoped(scope, `/api/documents/${enc(documentId)}/suggestions/${enc(suggestionId)}`);
+/** The viewer's own document settings: agent_edit_mode (M5; M9's setting). */
+export const documentSettingsKey = (scope: SessionScope) => scoped(scope, '/api/document-settings');
+/** The templates a new document can start from (M1; M9's gallery). */
+export const documentTemplatesKey = (scope: SessionScope) => scoped(scope, '/api/document-templates');
 export const spacesKey = (scope: SessionScope) => scoped(scope, '/api/spaces');
 export const drivesListKey = (scope: SessionScope) => scoped(scope, '/api/drives');
 export const driveTreeListKey = (scope: SessionScope, driveId: string) => scoped(scope, `/api/drives/${enc(driveId)}/tree`);

@@ -2204,6 +2204,7 @@ export function SpaceChat({
                                   model={model ?? null}
                                   tokens_in={tokensIn ?? null}
                                   tokens_out={tokensOut ?? null}
+                                  document_edits={meta.document_edits}
                                 />
                               );
                             })()}
@@ -2381,6 +2382,7 @@ export function SpaceChat({
                                   model={model ?? null}
                                   tokens_in={tokensIn ?? null}
                                   tokens_out={tokensOut ?? null}
+                                  document_edits={meta.document_edits}
                                 />
                               );
                             })()}

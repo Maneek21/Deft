@@ -53,11 +53,14 @@ import { validateNativeAgentMentionWrite } from './native-mention-agent-writes.j
 import { clientSafeErrorMessage } from './client-safe-error.js';
 import { authorizeNativeActionTarget } from './agent-action-visibility.js';
 import {
-  canvasDocumentToWrite, createNoteDocument, noteContentJson, noteToolActor, noteToolError, omitExecutedToolContent,
+  canvasDocumentToWrite, createNoteDocument, logDeprecatedNoteTool, noteContentJson, noteToolActor, noteToolError, omitExecutedToolContent,
   promotableNoteDocument, readCanvasDocument, readNoteDocument, replaceDocumentContent, searchNoteDocuments,
   type JSONContent as NoteJSONContent,
 } from './legacy-notes.js';
 import { updateDocument } from './documents.js';
+import { DOCUMENT_EDIT_ACTION, executeDocumentEditAction } from './document-suggestions.js';
+import type { DirectDocumentEdit } from './document-suggestions.js';
+import { CREATE_DOCUMENT_ACTION, createAgentDocument, documentEditActionParams } from './agent-document-write-tools.js';
 import { executeWikiWriteAction, TERMINAL_REFUSAL_RESULT, wikiProposalTargetValues } from './wiki-proposal-target.js';
 import {
   MODULE_OPERATION_REQUEST_SCHEMAS,
@@ -1560,6 +1563,15 @@ export async function executeAction(
     agentEmployeeId?: string;
     /** Set only by the approval resolver after it validates persisted MCP provenance. */
     trustedHumanMcpPrincipal?: boolean;
+    /** Set only by the approval resolver: the claim token of the edit suggestion this approval claimed. */
+    suggestionClaimToken?: string;
+    /**
+     * Set only by the chat exception's direct edit (M7, executeActionDirect
+     * from lib/agent-runner.ts): the call's operations, which the action's
+     * params never hold (rule C4), and the landing decided again inside the
+     * write (fix round 1, I4).
+     */
+    documentEdit?: DirectDocumentEdit;
   },
 ): Promise<{ success: boolean; result: any; error?: string }> {
   const agentEmployeeId = options?.agentEmployeeId ?? null;
@@ -1703,6 +1715,19 @@ export async function executeAction(
     }
 
     switch (action) {
+      // An agent's document edit, approved by its asker: the claimed suggestion's
+      // blocks, through the one writer (lib/document-suggestions.ts, M6); or the
+      // chat exception's direct edit with the call's own operations (M7).
+      case DOCUMENT_EDIT_ACTION:
+        return executeDocumentEditAction({
+          orgId, actionId, claimToken: options?.suggestionClaimToken, direct: options?.documentEdit,
+        });
+
+      // A document Defty or an agent creates (M7, lib/agent-document-write-tools.ts):
+      // as the person who asked (Defty) or the agent itself; only references are kept.
+      case CREATE_DOCUMENT_ACTION:
+        return createAgentDocument({ orgId, actionId, creatorId: userId, agentEmployeeId, params });
+
       case DOCUMENT_SEND_ACTION: {
         let documentActorUserId = userId;
         if (!agentEmployeeId) {
@@ -3155,6 +3180,7 @@ export async function executeAction(
       }
 
       case 'write_canvas': {
+        logDeprecatedNoteTool('write_canvas');
         // Block 2.3 — replace a space's canvas content. The canvas is its
         // document since the notes move (F15): written through the one writer
         // (rule C2) as the agent (Defty for the person who asked), so the
@@ -3194,7 +3220,8 @@ export async function executeAction(
         await db
           .update(agentActions)
           .set({
-            result: { canvas_document_id: target.documentId, space: space.name } as any,
+            // M7 fix round 5: references only (the canvas is its document).
+            result: { canvas_document_id: target.documentId, document_id: target.documentId, space_id: space.id, url: `/d/${target.documentId}` } as any,
             after_state: { document_id: target.documentId, space_id: space.id, revision } as any,
             executed_at: new Date(),
           })
@@ -3214,7 +3241,7 @@ export async function executeAction(
           metadata: { action_id: actionId, space_name: space.name },
         });
 
-        return { success: true, result: { canvas_document_id: target.documentId, document_id: target.documentId, space: space.name, url: `/d/${target.documentId}` } };
+        return { success: true, result: { canvas_document_id: target.documentId, document_id: target.documentId, space_id: space.id, url: `/d/${target.documentId}` } };
       }
 
       case 'post_thread_reply': {
@@ -3322,6 +3349,7 @@ export async function executeAction(
       }
 
       case 'create_note': {
+        logDeprecatedNoteTool('create_note');
         // A document since the notes move (F15, lib/legacy-notes.ts): in the
         // creator's My drive, shared with the space (can view) for a space
         // note, or in Shared notes for an org note, as the move places notes.
@@ -3349,11 +3377,14 @@ export async function executeAction(
           throw error;
         }
 
+        // M7 fix round 5: references only. The title was draft text; the
+        // document is named by its id, and each reader reads its title
+        // through their own access to it (rule C4).
         await db
           .update(agentActions)
           .set({
-            result: { note_id: document.id, document_id: document.id, title: document.title } as any,
-            after_state: { document_id: document.id, title, visibility } as any,
+            result: { note_id: document.id, document_id: document.id, url: `/d/${document.id}` } as any,
+            after_state: { document_id: document.id, visibility } as any,
             executed_at: new Date(),
           })
           .where(eq(agentActions.id, actionId));
@@ -3368,11 +3399,11 @@ export async function executeAction(
           entityType: 'document',
           entityId: document.id,
           beforeState: null,
-          afterState: { title, visibility } as any,
+          afterState: { visibility } as any,
           metadata: { action_id: actionId },
         });
 
-        return { success: true, result: { note_id: document.id, document_id: document.id, title: document.title, url: `/d/${document.id}` } };
+        return { success: true, result: { note_id: document.id, document_id: document.id, url: `/d/${document.id}` } };
       }
 
       case 'note_to_wiki': {
@@ -3509,6 +3540,8 @@ type ExecuteActionDirectOptions = {
   humanMcpClientId?: string;
   /** Internal plan rail that can only add a human checkpoint. */
   forceApproval?: boolean;
+  /** The chat exception's direct edit only (M7): edit_document's operations (never stored in params) and its recheck. */
+  documentEdit?: DirectDocumentEdit;
 };
 
 type ExecuteActionDirectResult = {
@@ -3626,6 +3659,8 @@ async function executeActionDirectLocked(
   // background runner, plans, and MCP). Invalid/disabled module writes must not
   // create even a pending agent_actions row containing record values.
   const humanPrincipal = humanMcpPrincipal(params);
+  // An edit_document action stores only { document_id, summary, suggestion_id? } (M7, rule C4).
+  if (action === DOCUMENT_EDIT_ACTION) params = documentEditActionParams(params);
   params = normalizeAgentModuleActionParams(action, params) as Record<string, any>;
   params = normalizeAgentModuleBulkCreateParams(action, params) as Record<string, any>;
   params = normalizeAgentModuleTaskLinkParams(action, params) as Record<string, any>;
@@ -3990,6 +4025,7 @@ async function executeActionDirectLocked(
 
   const result = await executeAction(actionRecord.id, action, params, orgId, userId, {
     agentEmployeeId: options?.agentEmployeeId,
+    ...(action === DOCUMENT_EDIT_ACTION && options?.documentEdit ? { documentEdit: options.documentEdit } : {}),
     trustedHumanMcpPrincipal: Boolean(
       isModuleRecordBulkCreateAction(action)
       && humanPrincipal

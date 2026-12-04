@@ -368,8 +368,8 @@ describe('FIX158 Defty answers to its audience', { skip: !url }, () => {
     assert.ok(text(dmMessages).includes(secretMessage), 'in the asker\'s own DM it is found');
     const notes = await tool('search_notes', { query: noteCanary }, publicRoom);
     assert.ok(!text(notes).includes(noteCanary), 'the asker\'s private note is held back');
-    // The note is a document: held by the documents rule, with the left-out signal.
-    assert.deepEqual((notes.result as any).notes, []);
+    // The documents rule holds it (the #629 merge): a reference, and the left-out signal.
+    assert.deepEqual((notes.result as any).notes, [{ id: privateNote, withheld: true }]);
     assert.equal(notes.withheld, true);
     const note = await tool('read_note', { note_id: privateNote }, publicRoom);
     assert.ok(!text(note).includes(noteCanary));

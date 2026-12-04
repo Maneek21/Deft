@@ -24,6 +24,7 @@ import {
   createDocumentExtensions, createDocumentReadOnlyExtensions, refreshCarets, type DocumentUser, type ImageUpload,
 } from '@/lib/editor/document-extensions';
 import { registerBuiltInCommands } from '@/lib/editor/built-in-commands';
+import { refreshAgentHighlights } from '@/lib/editor/agent-highlights';
 
 registerBuiltInCommands();
 
@@ -108,8 +109,9 @@ async function uploadRefusal(res: Response): Promise<string> {
 /**
  * The live editor. `editable` follows the caller's role, the server's scope
  * for this connection and the connection's state; the toolbar and every
- * upload path work only while it is editable. Carets name people through
- * `names` (the viewer's members list), else "A collaborator".
+ * upload path work only while it is editable. Carets and agent-edit
+ * highlights (M9) name people through `names` (the viewer's members list),
+ * else "A collaborator".
  */
 export function DocumentEditor({ documentId, provider, ydoc, user, names, editable, onNotice }: {
   documentId: string;
@@ -154,11 +156,13 @@ export function DocumentEditor({ documentId, provider, ydoc, user, names, editab
   useEffect(() => {
     if (editor && editor.isEditable !== editable) editor.setEditable(editable, false);
   }, [editor, editable]);
-  // Carets drawn before the names arrived (or after they changed) are drawn again, and once
-  // more just after mounting, when the Yjs binding has rendered the document.
+  // Carets and agent-edit highlight labels (M9) drawn before the names arrived (or after they
+  // changed) are drawn again, and once more just after mounting, when the Yjs binding has rendered
+  // the document.
   useEffect(() => {
     refreshCarets(editor);
-    const again = setTimeout(() => refreshCarets(editor), 100);
+    refreshAgentHighlights(editor);
+    const again = setTimeout(() => { refreshCarets(editor); refreshAgentHighlights(editor); }, 100);
     return () => clearTimeout(again);
   }, [editor, names]);
   return (

@@ -4,10 +4,18 @@
 // and why it can't cycle against a departure.
 //
 // The order: the actor's room-access lock (lib/room-access-lock.ts), then
-// their org_members row FOR SHARE (lockActorInTx), then the drive row FOR
-// UPDATE (driveAccess with `lock`; two drives in id order), then anything
-// under the drive.
-import { and, eq } from 'drizzle-orm';
+// their users row and their org_members row FOR SHARE (lockActorInTx), then
+// the drive row FOR UPDATE (driveAccess with `lock`; two drives in id order),
+// then anything under the drive.
+//
+// M8 (fix round 1, I2): one lock order on every document and drive path,
+// for a person or an agent: the account (users), then the membership
+// (org_members), then an agent's agent_employees row
+// (canHoldDocumentAccessLocked). It is the order a role change, a removal
+// (membership-guard lockMembership) and agent management (manageAgent) take
+// their rows in, so none of them can wait on a document write that waits on
+// them.
+import { and, eq, sql } from 'drizzle-orm';
 import { drives, type DocRole, type DriveRow } from '@deft/db/documents';
 import { orgMembers } from '@deft/db/schema';
 import { db } from './db.js';
@@ -47,14 +55,20 @@ export async function driveAccess(reader: Reader, user: DriveActor, driveId: str
 
 /**
  * A drive write's first locks, in the order above: the actor's room-access
- * lock, then their active org_members row FOR SHARE. Returns their
- * workspace role, or null when they have no active membership.
+ * lock, then their users row and their active org_members row, FOR SHARE.
+ * Returns their workspace role, or null when they have no active membership.
  */
 export async function lockActorInTx(tx: Tx, user: DriveActor): Promise<string | null> {
   await lockRoomAccessChange(tx, user.org_id, user.id);
+  await lockAccountInTx(tx, user.id);
   const [membership] = await tx.select({ role: orgMembers.role }).from(orgMembers)
     .where(and(eq(orgMembers.org_id, user.org_id), eq(orgMembers.user_id, user.id), eq(orgMembers.is_active, true)))
     .limit(1)
     .for('share');
   return membership?.role ?? null;
+}
+
+/** The account row (users) FOR SHARE: the first row lock of the document paths' order (the header). */
+export async function lockAccountInTx(tx: Pick<typeof db, 'execute'>, userId: string): Promise<void> {
+  await tx.execute(sql`SELECT 1 FROM users locked_account WHERE locked_account.id = ${userId} FOR SHARE`);
 }

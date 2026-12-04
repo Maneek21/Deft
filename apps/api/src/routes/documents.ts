@@ -47,17 +47,46 @@
 // 403, TOO_LARGE 413, BUSY 503 with Retry-After (live editing can't take
 // the write now; nothing changed, so the client tries again), and
 // INVALID_CONTENT or REVISION_CHANGED 409.
+//
+// Agent edits (M4; the rules are in lib/document-edit.ts): POST
+// /agent-edits/:actionId/undo takes no body and needs edit on the document
+// the action edited. An action that isn't there, or whose document the
+// caller can't open, is 404; below edit is 403 FORBIDDEN_ROLE; the writer's
+// refusals answer as for a restore. It answers { restored_block_ids,
+// conflicted_block_ids }; undoing again restores nothing.
+//
+// Suggestions (M6; the rules are in lib/document-suggestions.ts): GET
+// /:id/suggestions needs view and answers { mine, others }: the caller's own
+// pending suggestions (each with the agent's `agent_user_id`, an id only, M9),
+// and everyone else's only as { pending, asker_name }.
+// Only the person who asked reviews (GET /:id/suggestions/:sid), applies
+// (POST .../apply { block_ids: string[] | 'all', revision? }) or rejects (POST
+// .../reject, no body) a suggestion: anyone else who can open the document
+// is 403 NOT_REQUESTER, anyone who can't (or a suggestion not on this
+// document) is 404. Applying answers { status, applied_block_ids, version_id };
+// 409 SUGGESTION_ALREADY_RESOLVING when another apply or a decision came
+// first, 409 REVISION_CHANGED when the document moved since the review read
+// at `revision` (REVIEW_IN_DOCUMENT without it), 409 NOTHING_TO_APPLY, 409
+// SUGGESTION_NOT_APPLIED when it was closed instead, and 503 BUSY.
+//
+// Settings (M5; the rules are in lib/document-edit-landing.ts), mounted at
+// /api/document-settings: GET answers { agent_edit_mode }, the caller's own
+// setting in their workspace, `suggest_when_open` when they have saved none;
+// PATCH { agent_edit_mode } saves it ('direct', 'suggest' or
+// 'suggest_when_open'; any other body is 400). Both need an active
+// membership: an inactive member is 403 ORG_MEMBERSHIP_INACTIVE.
 import { Hono, type Context } from 'hono';
 import { z } from 'zod';
 import { and, eq } from 'drizzle-orm';
 import type { PgTransactionConfig } from 'drizzle-orm/pg-core';
 import { docFavorites, documents, drives } from '@deft/db/documents';
+import { BUILT_IN_TEMPLATES, type BuiltInTemplateKey } from '@deft/doc-schema';
 import { liveEditingEnabled } from '../collab/limits.js';
 import { db } from '../lib/db.js';
 import { documentRoleFor, driveRoleFor } from '../lib/document-access.js';
 import {
-  createDocumentInTx, documentBreadcrumb, DocumentRefusal, favoriteDocumentsQuery, moveDocument, recentDocumentsQuery, restoreDocument,
-  softDeleteDocument, updateDocument, viewerDocumentColumns, viewerDocumentInTx,
+  createDocumentInTx, documentBreadcrumb, DocumentRefusal, favoriteDocumentsQuery, linkTemplateFilesInTx, listTemplates, moveDocument, recentDocumentsQuery, restoreDocument,
+  softDeleteDocument, templateContentInTx, updateDocument, viewerDocumentColumns, viewerDocumentInTx,
 } from '../lib/documents.js';
 import {
   changeShareRole, documentAudience, listDocumentShares, removeShare, shareDocument, shareShape,
@@ -66,11 +95,30 @@ import { couldSeeLegacySource, mappedTargetId } from '../lib/legacy-notes.js';
 import { jsonBody, noBodyOrJson } from '../lib/request-body.js';
 import { documentCards, MAX_DOCUMENT_CARDS } from '../lib/chat-documents.js';
 import { DocumentWriteRefused, type DocumentWriteRefusalCode } from '../lib/document-writer.js';
+import { undoAgentEdit } from '../lib/document-edit.js';
+import { applySuggestion, listDocumentSuggestions, rejectSuggestion, reviewSuggestion } from '../lib/document-suggestions.js';
+import { AGENT_EDIT_MODES, agentEditModeFor, setAgentEditMode } from '../lib/document-edit-landing.js';
+import { getActiveOrgMembership } from '../lib/org-membership.js';
 import {
   getVersion, listVersions, nameVersion, restoreVersion, VERSION_PAGE_DEFAULT, VERSION_PAGE_MAX,
 } from '../lib/document-versions.js';
 
 export const documentRoutes = new Hono();
+/** Mounted at /api/document-templates (M1). */
+export const documentTemplateRoutes = new Hono();
+/** Mounted at /api/document-settings (M5): the caller's own settings in their workspace. */
+export const documentSettingsRoutes = new Hono();
+
+// GET /api/document-templates: the built-in, workspace and personal templates
+// the caller can use. POST /api/documents takes `template` (see lib/documents.ts).
+documentTemplateRoutes.get('/', async (c) => {
+  try {
+    const user = c.get('user');
+    return c.json(await listTemplates(user.id, user.org_id));
+  } catch (error) {
+    return failed(c, error, 'list templates');
+  }
+});
 
 const idSchema = z.string().trim().min(1).max(200);
 const titleSchema = z.string().trim().max(500);
@@ -80,7 +128,12 @@ const createSchema = z.object({
   parent_document_id: idSchema.nullable().optional(),
   title: titleSchema.optional(),
   json: z.looseObject({ type: z.literal('doc') }).optional(),
-});
+  /** A built-in template, or a template document the caller can open; its content and title are the defaults. */
+  template: z.union([
+    z.object({ builtin: z.enum(BUILT_IN_TEMPLATES.map((t) => t.key) as [BuiltInTemplateKey, ...BuiltInTemplateKey[]]) }).strict(),
+    z.object({ document_id: idSchema }).strict(),
+  ]).optional(),
+}).refine((body) => !(body.template && body.json), { message: 'Give a template or content, not both' });
 /** Content never changes here (rule C2): an unknown key, `json` included, is refused. */
 const updateSchema = z.object({
   title: titleSchema.optional(),
@@ -110,11 +163,25 @@ const versionPageSchema = z.object({
   limit: z.string().regex(/^\d{1,4}$/).transform(Number).pipe(z.number().int().min(1).max(VERSION_PAGE_MAX)).optional(),
   before: idSchema.optional(),
 });
+const settingsSchema = z.object({ agent_edit_mode: z.enum(AGENT_EDIT_MODES) }).strict();
+/** The blocks of a suggestion to apply (each one it changes, or every one), and the document revision the review was read at. */
+const applySuggestionSchema = z.object({
+  block_ids: z.union([z.literal('all'), z.array(idSchema).min(1).max(1000)]),
+  revision: z.number().int().min(0).optional(),
+}).strict();
 
 /** One snapshot for GET /:id's role, document, drive and breadcrumb. */
 const READ_SNAPSHOT: PgTransactionConfig = { isolationLevel: 'repeatable read', accessMode: 'read only' };
 
+let documentGetHookForTest: ((documentId: string) => Promise<void>) | null = null;
+/** Test seam (M8 consult S-F1): awaited in GET /:id's snapshot, after the document is read. */
+export function _setDocumentGetHookForTest(hook: ((documentId: string) => Promise<void>) | null): void {
+  documentGetHookForTest = hook;
+}
+
 const NOT_FOUND = { error: 'Document not found', code: 'NOT_FOUND' } as const;
+/** The auth middleware's code for a membership that has ended; the settings routes check it themselves too. */
+const INACTIVE = { error: 'You are no longer an active member of this workspace', code: 'ORG_MEMBERSHIP_INACTIVE' } as const;
 
 function invalid(c: Context) {
   return c.json({ error: 'Invalid input', code: 'VALIDATION_ERROR' }, 400);
@@ -136,6 +203,31 @@ function failed(c: Context, error: unknown, what: string) {
   return c.json({ error: `Failed to ${what}`, code: 'INTERNAL_ERROR' }, 500);
 }
 
+// GET /api/document-settings: the caller's own setting in their workspace (the header).
+documentSettingsRoutes.get('/', async (c) => {
+  try {
+    const user = c.get('user');
+    if (!(await getActiveOrgMembership(user.org_id, user.id))) return c.json(INACTIVE, 403);
+    return c.json({ agent_edit_mode: await agentEditModeFor(user.org_id, user.id) });
+  } catch (error) {
+    return failed(c, error, 'load the document settings');
+  }
+});
+
+// PATCH /api/document-settings { agent_edit_mode }: saves the caller's own setting; null from the save means no active membership.
+documentSettingsRoutes.patch('/', async (c) => {
+  try {
+    const user = c.get('user');
+    const parsed = settingsSchema.safeParse(await jsonBody(c));
+    if (!parsed.success) return invalid(c);
+    const saved = await setAgentEditMode(user.org_id, user.id, parsed.data.agent_edit_mode);
+    if (!saved) return c.json(INACTIVE, 403);
+    return c.json({ agent_edit_mode: saved });
+  } catch (error) {
+    return failed(c, error, 'save the document settings');
+  }
+});
+
 // POST /api/documents { drive_id?, folder_id?, parent_document_id?, title?, json? }:
 // needs edit on the drive; no drive and no parent page means My drive.
 documentRoutes.post('/', async (c) => {
@@ -146,10 +238,13 @@ documentRoutes.post('/', async (c) => {
     const body = parsed.data;
     // The answer is read in the create's own transaction; events follow the commit.
     const { view, finish } = await db.transaction(async (tx) => {
+      // A template supplies the content and the default title; the content is stored by the create path (rule C2).
+      const fromTemplate = body.template ? await templateContentInTx(tx, user.id, user.org_id, body.template) : null;
       const { document, finish: afterCommit } = await createDocumentInTx(tx, {
         orgId: user.org_id, userId: user.id, driveId: body.drive_id, folderId: body.folder_id, parentDocumentId: body.parent_document_id,
-        title: body.title, json: body.json,
+        title: body.title ?? fromTemplate?.title, json: fromTemplate?.json ?? body.json,
       });
+      if (fromTemplate) await linkTemplateFilesInTx(tx, user.org_id, user.id, document.id, fromTemplate.linkFileIds);
       return { view: await viewerDocumentInTx(tx, user.id, user.org_id, document.id), finish: afterCommit };
     });
     await finish();
@@ -231,6 +326,7 @@ documentRoutes.get('/:id', async (c) => {
         .where(and(eq(documents.id, documentId), eq(documents.org_id, user.org_id), eq(documents.is_deleted, false)))
         .limit(1);
       if (!row) return null;
+      if (documentGetHookForTest) await documentGetHookForTest(documentId);
       const driveVisible = (await driveRoleFor(user.id, user.org_id, row.drive.id, tx)) !== null;
       const breadcrumb = await documentBreadcrumb(documentId, { orgId: user.org_id, userId: user.id }, tx);
       const document = row.document;
@@ -251,7 +347,11 @@ documentRoutes.get('/:id', async (c) => {
       };
     }, READ_SNAPSHOT);
     if (!body) return c.json(NOT_FOUND, 404);
-    return c.json({ document: body });
+    // M8 consult S-F1: access checked again after the read, outside its snapshot: access lost while the request
+    // read the document (committed after the snapshot began) answers not found, as a missing document does.
+    const roleNow = await documentRoleFor(user.id, user.org_id, documentId);
+    if (!roleNow) return c.json(NOT_FOUND, 404);
+    return c.json({ document: { ...body, role: roleNow } });
   } catch (error) {
     return failed(c, error, 'load the document');
   }
@@ -440,6 +540,71 @@ documentRoutes.post('/:id/versions/:vid/restore', async (c) => {
     return c.json({ version_id: versionId });
   } catch (error) {
     return failed(c, error, 'restore the version');
+  }
+});
+
+// POST /api/documents/agent-edits/:actionId/undo (needs edit): puts back the blocks an agent's direct edit changed.
+documentRoutes.post('/agent-edits/:actionId/undo', async (c) => {
+  try {
+    const user = c.get('user');
+    if (!(await noBodyOrJson(c))) return invalid(c);
+    const actionId = idSchema.safeParse(c.req.param('actionId'));
+    if (!actionId.success) return invalid(c);
+    const undone = await undoAgentEdit({ orgId: user.org_id, actionId: actionId.data, userId: user.id });
+    return c.json({ restored_block_ids: undone.restoredBlockIds, conflicted_block_ids: undone.conflictedBlockIds });
+  } catch (error) {
+    return failed(c, error, 'undo the edit');
+  }
+});
+
+// GET /api/documents/:id/suggestions (needs view): the caller's own pending suggestions, and how many wait for whom.
+documentRoutes.get('/:id/suggestions', async (c) => {
+  try {
+    const user = c.get('user');
+    return c.json(await listDocumentSuggestions({ orgId: user.org_id, documentId: c.req.param('id'), userId: user.id }));
+  } catch (error) {
+    return failed(c, error, 'list the suggestions');
+  }
+});
+
+// GET /api/documents/:id/suggestions/:sid (the asker only): the suggestion in full, with conflicts and the revision read at.
+documentRoutes.get('/:id/suggestions/:sid', async (c) => {
+  try {
+    const user = c.get('user');
+    const suggestion = await reviewSuggestion({
+      orgId: user.org_id, suggestionId: c.req.param('sid'), userId: user.id, documentId: c.req.param('id'),
+    });
+    return c.json({ suggestion });
+  } catch (error) {
+    return failed(c, error, 'load the suggestion');
+  }
+});
+
+// POST /api/documents/:id/suggestions/:sid/apply { block_ids, revision? } (the asker only): applies the blocks chosen.
+documentRoutes.post('/:id/suggestions/:sid/apply', async (c) => {
+  try {
+    const user = c.get('user');
+    const parsed = applySuggestionSchema.safeParse(await jsonBody(c));
+    if (!parsed.success) return invalid(c);
+    const applied = await applySuggestion({
+      orgId: user.org_id, suggestionId: c.req.param('sid'), userId: user.id, documentId: c.req.param('id'),
+      blockIds: parsed.data.block_ids, revision: parsed.data.revision,
+    });
+    return c.json({ status: applied.status, applied_block_ids: applied.appliedBlockIds, version_id: applied.versionId });
+  } catch (error) {
+    return failed(c, error, 'apply the suggestion');
+  }
+});
+
+// POST /api/documents/:id/suggestions/:sid/reject (the asker only): takes no body.
+documentRoutes.post('/:id/suggestions/:sid/reject', async (c) => {
+  try {
+    const user = c.get('user');
+    if (!(await noBodyOrJson(c))) return invalid(c);
+    await rejectSuggestion({ orgId: user.org_id, suggestionId: c.req.param('sid'), userId: user.id, documentId: c.req.param('id') });
+    return c.json({ status: 'rejected' });
+  } catch (error) {
+    return failed(c, error, 'reject the suggestion');
   }
 });
 

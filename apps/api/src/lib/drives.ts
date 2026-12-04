@@ -33,6 +33,7 @@ import { asStoredNotificationType } from './notification-types.js';
 import { adminListedDriveCondition, canHoldDocumentAccess, driveWithoutManagerCondition, visibleDriveCondition } from './document-access.js';
 import { accessLossInTx, finishAccessLoss, type PendingAccessLoss } from './document-access-change.js';
 import { emitDocumentUpdated } from './document-access-events.js';
+import { lockAccountInTx } from './drive-locks.js';
 
 /** The pool by default, or a caller's transaction. */
 type Executor = Pick<typeof db, 'select' | 'insert' | 'execute'>;
@@ -111,13 +112,18 @@ export class NotAPersonalDriveError extends Error {
 
 /**
  * canHoldDocumentAccess for someone about to be given a drive, with what it
- * reads locked until commit: their org_members row and, for an agent user,
- * the employee users.agent_employee_id names, both FOR SHARE (rows that don't
- * exist lock nothing). A deactivation or pause that commits first is seen; one
- * that comes later waits for this transaction, so the grant is never made to
- * someone who has already lost access.
+ * reads locked until commit, all FOR SHARE (rows that don't exist lock
+ * nothing), in the document paths' one order (lib/drive-locks.ts, M8 fix
+ * round 1, I2): their users row, then their org_members row, then, for an
+ * agent user, the employee users.agent_employee_id names. A deactivation or
+ * pause that commits first is seen; one that comes later waits for this
+ * transaction, so the grant is never made to someone who has already lost
+ * access. The users row is locked before the employee join (the F4 consult's
+ * carry-forward), so repointing a shared user to another employee (a clone's
+ * delete, under agent management) waits too, or is seen.
  */
 export async function canHoldDocumentAccessLocked(tx: Tx, orgId: string, userId: string): Promise<boolean> {
+  await lockAccountInTx(tx, userId);
   await tx.execute(sql`SELECT 1 FROM org_members held_member
     WHERE held_member.org_id = ${orgId} AND held_member.user_id = ${userId}
     FOR SHARE`);

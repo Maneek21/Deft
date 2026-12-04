@@ -7,6 +7,7 @@ import { Clock, KeyRound, Loader2, Save, X } from 'lucide-react';
 import { SettingsSectionNav } from '@/components/settings-section-nav';
 import { BrowserNotificationSettings } from '@/components/browser-notification-settings';
 import { TwoStepSettings } from '@/components/two-step-settings';
+import { AgentEditSetting } from '@/components/documents/agent-edit-setting';
 
 const COMMON_TIMEZONES = [
   'UTC',
@@ -83,7 +84,7 @@ function joinList(value: string[] | null | undefined): string {
 
 export default function ProfileSettingsPage() {
   const [section, setSection] = useState<'identity' | 'preferences' | 'security'>('identity');
-  const { user, refreshUser, replaceUser, logout } = useAuth();
+  const { user, refreshUser, replaceUser, logout, sessionCacheScope } = useAuth();
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const [name, setName] = useState('');
   const [title, setTitle] = useState('');
@@ -408,6 +409,9 @@ export default function ProfileSettingsPage() {
                     <span className="block text-[11px]" style={{ color: 'var(--muted)' }}>Comma separated. These add attention, they do not replace mentions or assignments.</span>
                   </label>
                   <BrowserNotificationSettings />
+                </div>
+                <div className="min-w-0 md:col-span-2">
+                  <AgentEditSetting scope={sessionCacheScope} />
                 </div>
                 <label className="flex items-center justify-between gap-3 rounded-lg px-3 py-3 md:col-span-2" style={{ background: 'var(--surface-container-low)', border: '1px solid var(--border)' }}>
                   <span>

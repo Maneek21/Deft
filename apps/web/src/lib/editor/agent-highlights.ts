@@ -1,0 +1,195 @@
+// Agent-edit highlights in the document editor (spec 5.7: "the text stays
+// highlighted for a while"; plan Task M9, carry-forward 1).
+//
+// An agent's direct edit (M4, apps/api/src/lib/document-edit.ts) appends
+// { blockIds, agentUserId, askerUserId, until } to the live document's Y map
+// `deft_meta`, key `agent_highlights`: people by id only, `until` 30 minutes
+// on. The editor draws each listed top-level block with a tint and, before
+// the first of them, a small "{agent} · for {asker}" label (mockup 2). Names
+// come from the ids through the viewer's own members list (nameFor,
+// lib/collab-people.ts), "A collaborator" for anyone hidden from them: never
+// from the stored entry. A highlight whose `until` has passed is no longer
+// drawn; the plugin redraws when the list changes, when the next highlight
+// expires, and when the names change (refreshAgentHighlights).
+//
+// Drawing is decorations only. The plugin reads the Y map and never writes
+// it, and never changes a block, its id or its content.
+
+import { Extension, type Editor } from '@tiptap/core';
+import type { Node as ProseMirrorNode } from '@tiptap/pm/model';
+import { Plugin, PluginKey } from '@tiptap/pm/state';
+import { Decoration, DecorationSet } from '@tiptap/pm/view';
+import type * as Y from 'yjs';
+
+export const AGENT_HIGHLIGHT_MAP = 'deft_meta';
+export const AGENT_HIGHLIGHT_KEY = 'agent_highlights';
+
+export type AgentHighlight = { blockIds: string[]; agentUserId: string; askerUserId: string; until: string };
+
+/** The name a viewer may see for a user id. */
+export type HighlightNameFor = (userId: unknown) => string;
+
+function isHighlight(value: unknown): value is AgentHighlight {
+  const h = value as AgentHighlight | null;
+  return typeof h === 'object' && h !== null && Array.isArray(h.blockIds) && h.blockIds.every((id) => typeof id === 'string')
+    && typeof h.agentUserId === 'string' && typeof h.askerUserId === 'string' && typeof h.until === 'string';
+}
+
+/** The stored highlights still in time at `now`; anything malformed is ignored. */
+export function activeHighlights(stored: unknown, now: number): AgentHighlight[] {
+  if (!Array.isArray(stored)) return [];
+  return stored.filter(isHighlight).filter((h) => {
+    const until = Date.parse(h.until);
+    return Number.isFinite(until) && until > now;
+  });
+}
+
+/** When the next of these highlights expires (ms since the epoch), or null. */
+export function nextHighlightExpiry(highlights: readonly AgentHighlight[]): number | null {
+  let next: number | null = null;
+  for (const h of highlights) {
+    const until = Date.parse(h.until);
+    if (Number.isFinite(until) && (next === null || until < next)) next = until;
+  }
+  return next;
+}
+
+/** "Defty · for Sam": the agent and the person who asked, each named for this viewer from their id. */
+export function highlightLabel(h: Pick<AgentHighlight, 'agentUserId' | 'askerUserId'>, nameFor: HighlightNameFor): string {
+  return `${nameFor(h.agentUserId)} · for ${nameFor(h.askerUserId)}`;
+}
+
+export type HighlightPlan = {
+  /** Each highlighted top-level block, once, in document order. */
+  blocks: Array<{ blockId: string; from: number; to: number }>;
+  /** One label per highlight, at the start of its first block. */
+  labels: Array<{ pos: number; text: string }>;
+};
+
+/** What to draw for `highlights` in `doc`: top-level blocks by their `id` attribute. */
+export function highlightPlan(doc: ProseMirrorNode, highlights: readonly AgentHighlight[], nameFor: HighlightNameFor): HighlightPlan {
+  const plan: HighlightPlan = { blocks: [], labels: [] };
+  if (highlights.length === 0) return plan;
+  const positions = new Map<string, { from: number; to: number }>();
+  doc.forEach((node, offset) => {
+    const id = node.attrs?.id;
+    if (typeof id === 'string' && id && !positions.has(id)) positions.set(id, { from: offset, to: offset + node.nodeSize });
+  });
+  const drawn = new Set<string>();
+  for (const h of highlights) {
+    const present = h.blockIds.map((id) => ({ id, at: positions.get(id) })).filter((b): b is { id: string; at: { from: number; to: number } } => !!b.at);
+    if (present.length === 0) continue;
+    const first = present.reduce((a, b) => (b.at.from < a.at.from ? b : a));
+    plan.labels.push({ pos: first.at.from, text: highlightLabel(h, nameFor) });
+    for (const block of present) {
+      if (drawn.has(block.id)) continue;
+      drawn.add(block.id);
+      plan.blocks.push({ blockId: block.id, ...block.at });
+    }
+  }
+  plan.blocks.sort((a, b) => a.from - b.from);
+  plan.labels.sort((a, b) => a.pos - b.pos);
+  return plan;
+}
+
+const BLOCK_STYLE = 'background-color: color-mix(in srgb, var(--primary, #6A59E0) 10%, transparent); '
+  + 'box-shadow: -3px 0 0 color-mix(in srgb, var(--primary, #6A59E0) 55%, transparent); border-radius: 2px; transition: background-color 0.6s ease;';
+
+function labelElement(text: string): HTMLElement {
+  const label = document.createElement('span');
+  label.setAttribute('data-agent-highlight-label', '');
+  label.setAttribute('contenteditable', 'false');
+  label.style.cssText = 'display:block;width:fit-content;max-width:100%;margin:0.5em 0 0.15em;padding:0 6px;border-radius:4px;'
+    + 'font-size:11px;font-weight:600;line-height:1.6;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;user-select:none;pointer-events:none;'
+    + 'color:var(--primary, #6A59E0);background:color-mix(in srgb, var(--primary, #6A59E0) 12%, transparent);';
+  label.textContent = text;
+  return label;
+}
+
+function decorationsFor(doc: ProseMirrorNode, highlights: readonly AgentHighlight[], nameFor: HighlightNameFor): DecorationSet {
+  const plan = highlightPlan(doc, highlights, nameFor);
+  if (plan.blocks.length === 0) return DecorationSet.empty;
+  return DecorationSet.create(doc, [
+    ...plan.blocks.map((block) => Decoration.node(block.from, block.to, { style: BLOCK_STYLE, 'data-agent-highlight': 'true' })),
+    ...plan.labels.map((label, index) => Decoration.widget(label.pos, () => labelElement(label.text), {
+      side: -1, ignoreSelection: true, key: `agent-highlight:${index}:${label.text}`,
+    })),
+  ]);
+}
+
+export const agentHighlightsKey = new PluginKey<DecorationSet>('agentHighlights');
+
+/** Draws the highlights again: after the viewer's names load or change. */
+export function refreshAgentHighlights(editor: Editor | null): void {
+  if (!editor || editor.isDestroyed) return;
+  try {
+    editor.view.dispatch(editor.state.tr.setMeta(agentHighlightsKey, 'refresh'));
+  } catch {
+    // Not mounted yet: its first render reads the highlights with the names as they are then.
+  }
+}
+
+export type AgentHighlightsOptions = {
+  /** The live document, whose `deft_meta` map holds the highlights; none draws nothing. */
+  ydoc: Y.Doc | null;
+  nameFor: HighlightNameFor;
+  /** The clock (a test seam). */
+  now: () => number;
+};
+
+export const AgentHighlights = Extension.create<AgentHighlightsOptions>({
+  name: 'agentHighlights',
+
+  addOptions() {
+    return { ydoc: null, nameFor: () => 'A collaborator', now: () => Date.now() };
+  },
+
+  addProseMirrorPlugins() {
+    const { ydoc, nameFor, now } = this.options;
+    const read = (doc: ProseMirrorNode) => (ydoc
+      ? decorationsFor(doc, activeHighlights(ydoc.getMap(AGENT_HIGHLIGHT_MAP).get(AGENT_HIGHLIGHT_KEY), now()), nameFor)
+      : DecorationSet.empty);
+    return [new Plugin<DecorationSet>({
+      key: agentHighlightsKey,
+      state: {
+        init: (_config, state) => read(state.doc),
+        apply: (tr, previous, _old, state) => (tr.docChanged || tr.getMeta(agentHighlightsKey) ? read(state.doc) : previous),
+      },
+      props: {
+        decorations: (state) => agentHighlightsKey.getState(state),
+      },
+      view: (view) => {
+        if (!ydoc) return {};
+        const meta = ydoc.getMap(AGENT_HIGHLIGHT_MAP);
+        let expiry: ReturnType<typeof setTimeout> | undefined;
+        let pending: ReturnType<typeof setTimeout> | undefined;
+        let destroyed = false;
+        function schedule() {
+          clearTimeout(expiry);
+          const next = nextHighlightExpiry(activeHighlights(meta.get(AGENT_HIGHLIGHT_KEY), now()));
+          if (next !== null) expiry = setTimeout(redraw, Math.min(Math.max(next - now(), 0) + 50, 2 ** 31 - 1));
+        }
+        // Never inside another dispatch (a Yjs update can arrive while the binding applies one).
+        function redraw() {
+          clearTimeout(pending);
+          pending = setTimeout(() => {
+            if (destroyed || view.isDestroyed) return;
+            view.dispatch(view.state.tr.setMeta(agentHighlightsKey, 'refresh'));
+            schedule();
+          }, 0);
+        }
+        const observer = (event: Y.YMapEvent<unknown>) => { if (event.keysChanged.has(AGENT_HIGHLIGHT_KEY)) redraw(); };
+        meta.observe(observer);
+        schedule();
+        return {
+          destroy: () => {
+            destroyed = true;
+            meta.unobserve(observer);
+            clearTimeout(expiry);
+            clearTimeout(pending);
+          },
+        };
+      },
+    })];
+  },
+});

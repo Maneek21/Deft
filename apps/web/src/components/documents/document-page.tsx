@@ -30,6 +30,13 @@
 // (lib/collab-people.ts). The right panel's Changes tab is the version list
 // (edit and up); on a phone the panel is a bottom sheet. The editors load
 // through next/dynamic (document-lazy.tsx).
+//
+// Agents' suggested edits (M9; M6's routes): above the title, the person who
+// asked sees "{agent} has {N} suggested changes for you · Review"
+// (suggestion-banner.tsx); everyone else sees only that one is pending.
+// Review, or /d/<id>?review=<sid>, opens the tracked-changes review in place
+// of the banner (suggestion-review.tsx). Agent-edit highlights are the
+// editor's (lib/editor/agent-highlights.ts).
 
 import { useCallback, useEffect, useMemo, useRef, useState, type KeyboardEvent } from 'react';
 import { useRouter } from 'next/navigation';
@@ -41,7 +48,7 @@ import { useAuth } from '@/lib/auth-context';
 import { getSocket } from '@/lib/socket';
 import { isNoAccess } from '@/lib/drive-actions';
 import { createDocumentProvider, READ_ONLY_RETRY_MS, READ_ONLY_STATUSES, type CollabStatus } from '@/lib/collab-provider';
-import { collaboratorName } from '@/lib/collab-people';
+import { collaboratorName, namesWithDefty } from '@/lib/collab-people';
 import { announceDocumentUpdated } from '@/lib/document-events';
 import type { DocumentUser } from '@/lib/editor/document-extensions';
 import { AppDialog } from '@/components/overlay-primitives';
@@ -50,7 +57,10 @@ import { LazyDocumentEditor, LazyDocumentReadOnly } from './document-lazy';
 import { DocumentRightPanel, type PanelTab } from './document-right-panel';
 import { DocumentShareDialog } from './document-share-dialog';
 import { DocumentMoveDialog } from './document-move-dialog';
-import { documentContentKey, documentKey, fetchScopedJson, membersKey, sendWrite } from './document-keys';
+import { SuggestionBanner } from './suggestion-banner';
+import { SuggestionReviewPanel } from './suggestion-review';
+import type { SuggestionList } from '@/lib/suggestion-review';
+import { documentContentKey, documentKey, documentSuggestionsKey, fetchScopedJson, membersKey, sendWrite } from './document-keys';
 
 export type DocumentView = {
   id: string;
@@ -206,9 +216,16 @@ function Banner({ text, tone, onClose }: { text: string; tone: 'info' | 'warn'; 
   );
 }
 
-export function DocumentPage({ documentId }: { documentId: string }) {
+/** How often the page reads the suggestion list again (an agent's suggestion sends no document event). */
+const SUGGESTIONS_REFRESH_MS = 30_000;
+
+export function DocumentPage({ documentId, reviewId = null }: {
+  documentId: string;
+  /** `?review=<suggestion id>`: open that suggestion's review (the approval card's "Review in document"). */
+  reviewId?: string | null;
+}) {
   const router = useRouter();
-  const { user, sessionCacheScope: scope } = useAuth();
+  const { user, org, sessionCacheScope: scope } = useAuth();
   const { mutate: mutateCache } = useSWRConfig();
   const docKey = documentKey(scope, documentId);
   const contentKey = documentContentKey(scope, documentId);
@@ -238,8 +255,10 @@ export function DocumentPage({ documentId }: { documentId: string }) {
   const { collab, tooLarge, dismissTooLarge } = useCollab(live ? documentId : null, onStatus);
   const present = usePresence(collab?.session ?? null, user?.id ?? null);
   const members = useSWR<Array<{ id: string; name: string | null }>>(membersKey(scope), fetchScopedJson, { revalidateOnFocus: false });
-  const names = useMemo(() => new Map((Array.isArray(members.data) ? members.data : [])
-    .filter((m) => typeof m.name === 'string' && m.name.trim()).map((m) => [m.id, m.name!] as const)), [members.data]);
+  // Defty is "Defty" to every viewer, guests included (the M4 ruling; its id from GET /api/auth/me, M9 fix round 1).
+  const deftyUserId = org?.defty_user_id ?? null;
+  const names = useMemo(() => namesWithDefty(new Map((Array.isArray(members.data) ? members.data : [])
+    .filter((m) => typeof m.name === 'string' && m.name.trim()).map((m) => [m.id, m.name!] as const)), deftyUserId), [members.data, deftyUserId]);
   const presence = useMemo<PresenceUser[]>(() => present.map((person) => ({
     key: person.id, name: collaboratorName(names, person.id), color: person.color,
   })), [present, names]);
@@ -257,6 +276,23 @@ export function DocumentPage({ documentId }: { documentId: string }) {
   const [dialog, setDialog] = useState<'share' | 'move' | 'delete' | null>(null);
   const [message, setMessage] = useState<{ tone: 'info' | 'warn'; text: string } | null>(null);
   const [deleting, setDeleting] = useState(false);
+  // Agents' suggested edits (M9): the viewer's own pending ones and how many wait for others; the one under review.
+  const suggestions = useSWR<SuggestionList>(document && !lostAccess ? documentSuggestionsKey(scope, documentId) : null, fetchScopedJson, {
+    refreshInterval: SUGGESTIONS_REFRESH_MS, revalidateOnFocus: true, shouldRetryOnError: false,
+  });
+  const [reviewing, setReviewing] = useState<string | null>(reviewId);
+  // A review link followed while the page is open opens that review.
+  const [linkedReview, setLinkedReview] = useState(reviewId);
+  if (reviewId !== linkedReview) {
+    setLinkedReview(reviewId);
+    if (reviewId) setReviewing(reviewId);
+  }
+  const revalidateSuggestions = suggestions.mutate;
+  const closeReview = useCallback(() => {
+    setReviewing(null);
+    // A review opened by its link leaves the link behind.
+    if (reviewId) router.replace(`/d/${encodeURIComponent(documentId)}`);
+  }, [reviewId, router, documentId]);
 
   // `document:updated` (ids only, sent only to people who can view it): title, place or editor changed.
   useEffect(() => {
@@ -267,12 +303,13 @@ export function DocumentPage({ documentId }: { documentId: string }) {
     const onUpdated = (payload: unknown) => {
       if (!payload || typeof payload !== 'object' || (payload as { id?: unknown }).id !== documentId) return;
       void revalidate();
+      void revalidateSuggestions();
       // Images waiting on the server's confirmation try again (lib/editor/blocks/document-image.tsx).
       announceDocumentUpdated(documentId);
     };
     socket.on('document:updated', onUpdated);
     return () => { socket.off('document:updated', onUpdated); };
-  }, [scope, documentId, revalidate]);
+  }, [scope, documentId, revalidate, revalidateSuggestions]);
 
   // Awareness carries only the id (the server sets it again) and the caret colour.
   const me = useMemo<DocumentUser | null>(() => (user ? { id: user.id, color: caretColor(user.id) } : null), [user]);
@@ -362,6 +399,22 @@ export function DocumentPage({ documentId }: { documentId: string }) {
             {tooLarge && <Banner tone="warn" text="This document is too large. Split it into sub-pages." onClose={dismissTooLarge} />}
             {notice && <Banner tone="info" text={notice} />}
             {message && <Banner tone={message.tone} text={message.text} onClose={() => setMessage(null)} />}
+            {reviewing ? (
+              <SuggestionReviewPanel
+                key={reviewing}
+                documentId={documentId}
+                suggestionId={reviewing}
+                scope={scope}
+                onClose={closeReview}
+                onSettled={(text) => {
+                  closeReview();
+                  setMessage({ tone: 'info', text });
+                  void revalidateSuggestions();
+                }}
+              />
+            ) : (
+              <SuggestionBanner suggestions={suggestions.data} names={names} onReview={setReviewing} />
+            )}
             <TitleField title={document.title} editable={titleEditable} onSave={(next) => { void saveTitle(next); }} />
             <div className="mb-6 mt-1">
               <EditedLine at={document.last_edited_at} by={document.last_edited_by ? names.get(document.last_edited_by) ?? null : null} />

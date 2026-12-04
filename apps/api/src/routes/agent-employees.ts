@@ -69,6 +69,7 @@ import { ensureAgentConversationSpace } from '../lib/ensure-agent-conversation-s
 import { evaluateAgentOnboardingPreflight } from '../lib/agent-onboarding-preflight.js';
 import { generateReceipt } from '../lib/receipts.js';
 import { invalidatePlatformContextCacheFor } from '../lib/mcp-tools/context.js';
+import { isDraftTextAction, receiptForViewer, scrubDocumentDraftItems, settledDocumentDraftParamsSql } from '../lib/document-draft-params.js';
 import { PROGRESS_STATUSES } from '../lib/mcp-tools/cooperative.js';
 import {
   isCanonicalDeftyEmployee,
@@ -541,7 +542,9 @@ agentEmployeeRoutes.get('/:id/turns/:turn_id/receipt', async (c) => {
     const { verifyReceipt } = await import('../lib/receipts.js');
     const { content_visible: contentVisible, ...receipt } = row;
     const verified = await verifyReceipt(receipt as any);
-    return c.json({ receipt: redactReceiptContent(receipt, contentVisible), verified, action_id: row.action_id });
+    // M7 fix round 5: a draft tool's receipt names the document and sizes, whenever it was signed.
+    // D-003 last, so it always wins: content the reader may not read is redacted.
+    return c.json({ receipt: redactReceiptContent(receiptForViewer(receipt), contentVisible), verified, action_id: row.action_id });
   } catch (err) {
     console.error('Failed to fetch turn receipt:');
     return c.json({ error: 'Failed to fetch turn receipt', code: 'INTERNAL_ERROR' }, 500);
@@ -2644,19 +2647,25 @@ agentEmployeeRoutes.delete('/:id', async (c) => {
       attentionResolution: 'employee_removed',
     });
 
-    // Preserve the existing status-only lifecycle for non-module actions.
-    const expiredActions = await db
-      .update(agentActions)
-      .set({ approval_status: 'expired' })
-      .where(
-        and(
-          eq(agentActions.org_id, user.org_id),
-          eq(agentActions.agent_employee_id, id),
-          eq(agentActions.approval_status, 'pending'),
-          notInArray(agentActions.action, [...MODULE_WRITE_ACTION_NAMES]),
-        ),
-      )
-      .returning({ id: agentActions.id, params: agentActions.params });
+    // Preserve the existing status-only lifecycle for non-module actions
+    // (a document draft keeps no title or Markdown: M7 fix round 1, I3).
+    const expiredActions = await db.transaction(async (tx) => {
+      const rows = await tx
+        .update(agentActions)
+        .set({ approval_status: 'expired', params: settledDocumentDraftParamsSql() })
+        .where(
+          and(
+            eq(agentActions.org_id, user.org_id),
+            eq(agentActions.agent_employee_id, id),
+            eq(agentActions.approval_status, 'pending'),
+            notInArray(agentActions.action, [...MODULE_WRITE_ACTION_NAMES]),
+          ),
+        )
+        .returning({ id: agentActions.id, action: agentActions.action, params: agentActions.params });
+      // M7 fix round 3 (I3): an expired document draft's approval items name nothing, in this commit.
+      await scrubDocumentDraftItems(tx, rows.filter((row) => isDraftTextAction(row.action)).map((row) => row.id));
+      return rows.map(({ id: actionId, params }) => ({ id: actionId, params }));
+    });
     await markWorkIntentsExpiredForActions({
       orgId: user.org_id,
       actions: expiredActions,
@@ -3828,16 +3837,38 @@ agentEmployeeRoutes.post('/:id/clone', async (c) => {
 
     const newId = crypto.randomUUID();
     const newName = parsed.data.name ?? `${source.name} (copy)`;
-    // A clone acts as the same user (and so the same membership and role)
-    // as its source: cloning copies the source's authority, so it is
-    // managing the source (lib/agent-management.ts).
+    // Cloning copies the source's configuration, so it is managing the
+    // source (lib/agent-management.ts). Since M8 (the F4 consult's
+    // carry-forward) a new clone gets its own user and membership, as a new
+    // agent does (POST /, member role), never its source's: a document grant
+    // to one agent then never reaches the other. It joins the source's chat
+    // rooms (not its DMs). Clones made before share their source's user;
+    // document tools refuse them (lib/mcp-tools/documents.ts).
     const managed = await manageAgent({ userId: user.id, orgId: user.org_id }, id, async (tx) => {
+      const [cloneUser] = await tx.insert(users).values({
+        name: newName,
+        is_agent: true,
+        kind: 'agent',
+        title: source.job_title?.trim() || roleToTitle(source.role),
+        email_verified: true,
+      }).returning({ id: users.id });
+      await tx.insert(orgMembers).values({ org_id: source.org_id, user_id: cloneUser!.id, role: 'member' });
+      const rooms = await tx.select({ id: spaces.id }).from(spaceMembers)
+        .innerJoin(spaces, eq(spaces.id, spaceMembers.space_id))
+        .where(and(
+          eq(spaceMembers.user_id, source.user_id), eq(spaces.org_id, source.org_id),
+          inArray(spaces.type, ['public', 'private']), eq(spaces.is_archived, false),
+        ));
+      for (const room of rooms) {
+        await tx.insert(spaceMembers).values({ space_id: room.id, user_id: cloneUser!.id }).onConflictDoNothing();
+      }
       const [inserted] = await tx
         .insert(agentEmployees)
         .values({
           id: newId,
           org_id: source.org_id,
-          user_id: source.user_id,
+          user_id: cloneUser!.id,
+          space_ids: rooms.length > 0 ? rooms.map((room) => room.id) : null,
           name: newName,
           slug: candidate,
           role: source.role,
@@ -3864,6 +3895,7 @@ agentEmployeeRoutes.post('/:id/clone', async (c) => {
           // must be issued separately.
         })
         .returning();
+      await tx.update(users).set({ agent_employee_id: newId }).where(eq(users.id, cloneUser!.id));
 
       // Copy installed skills
       const sourceSkills = await tx

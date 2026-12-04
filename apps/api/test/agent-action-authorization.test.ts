@@ -670,7 +670,11 @@ test('PLAN: plan payload marks destructive steps from the server classifier', { 
   const approvedBody = await approved.json() as any;
   assert.equal(approvedBody.steps.find((s: any) => s.id === 's2').destructive, true);
   const stored = await client.query('SELECT steps FROM agent_plans WHERE id = $1', [plan_id]);
-  assert.equal(stored.rows[0].steps.find((s: any) => s.id === 's6').destructive, true, 'stored step is untouched; marking is response-only');
+  // Marking is response-only: the step allowlist (consult S-F2) drops the
+  // client's flag on storage, and the server's marking is never written back.
+  const storedSteps = stored.rows[0].steps as Array<Record<string, unknown>>;
+  assert.equal('destructive' in storedSteps.find((s) => s.id === 's6')!, false, 'the allowlist dropped the client-sent flag');
+  assert.equal('destructive' in storedSteps.find((s) => s.id === 's2')!, false, 'the server marking is not stored');
 });
 
 test('PLAN: a destructive leaf step of an approved plan waits for its own approval', { skip: !canRun }, async () => {
