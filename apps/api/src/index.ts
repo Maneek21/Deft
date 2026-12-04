@@ -62,6 +62,7 @@ import { docFolderRoutes } from './routes/doc-folders.js';
 import { documentRoutes, documentSettingsRoutes, documentTemplateRoutes } from './routes/documents.js';
 import { taskViewRoutes } from './routes/task-views.js';
 import { documentCommentRoutes } from './routes/document-comments.js';
+import { documentAccessRequestRoutes } from './routes/document-access-requests.js';
 import { tagRoutes } from './routes/tags.js';
 import { calendarRoutes } from './routes/calendar.js';
 import { eventRoutes } from './routes/events.js';
@@ -351,6 +352,8 @@ app.route('/api/drives', driveRoutes);
 app.route('/api/doc-folders', docFolderRoutes);
 // S1: a document's comments, before the document routes so /:id/comments is theirs.
 app.route('/api/documents/:id/comments', documentCommentRoutes);
+// B3: requests for access to a document, before the document routes too.
+app.route('/api/documents/:id/access-requests', documentAccessRequestRoutes);
 app.route('/api/documents', documentRoutes);
 // Drives S4: a document's live task view, its rows read for each viewer.
 app.route('/api/task-views', taskViewRoutes);

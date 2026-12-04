@@ -18,6 +18,11 @@
 // 409 ALREADY_SHARED for someone already on the page, so the dialog says to
 // remove the share and share again. That note sits behind "How this works".
 //
+// Above it, requests for access waiting on an editor (Connected Docs B3, GET
+// /access-requests): "{n} people asked for access", each with Grant (Can view
+// or Can edit) and Decline. A requester the viewer can't see reads "A
+// collaborator". A failed read shows nothing.
+//
 // "Who has access" starts with the general-access row (lib/share-access.ts),
 // drawn only from the redacted `document.drive` and the viewer's own row in
 // GET /api/drives. The drive's member names come from
@@ -40,7 +45,11 @@ import type { DriveListItem } from '@/lib/drive-tree';
 import { generalAccess } from '@/lib/share-access';
 import { sessionSWRKey } from '@/lib/session-cache';
 import { formatRelative } from '@/lib/time';
-import { documentSharesKey, drivesListKey, fetchScopedJson, membersKey, sendWrite, type Refusal, type SessionScope } from './document-keys';
+import { AccessRequestDecision } from '@/components/access-request-actions';
+import { HIDDEN_COLLABORATOR } from '@/lib/collab-people';
+import {
+  documentAccessRequestsKey, documentSharesKey, drivesListKey, fetchScopedJson, membersKey, sendWrite, type Refusal, type SessionScope,
+} from './document-keys';
 import { PrincipalPicker, type PrincipalCandidate } from './principal-picker';
 
 export type { ShareRole };
@@ -54,6 +63,14 @@ type DriveMember = { id: string; principal_type: 'user' | 'space'; principal_id:
 const TITLE_LIMIT = 48;
 const COPIED_FOR_MS = 2000;
 const LOAD_FAILED = "Couldn't load who has access.";
+
+/** A pending request for access (B3, GET /access-requests): `requester` is null for someone the viewer can't see. */
+type AccessRequestRow = { id: string; requester: { id: string; name: string } | null; role_requested: string; created_at: string };
+
+/** "1 person asked for access", "{n} people asked for access". */
+export function accessRequestsHeading(count: number): string {
+  return count === 1 ? '1 person asked for access' : `${count} people asked for access`;
+}
 
 /** The note behind "How this works" about sub-pages (F9's rules). */
 export const SUBPAGES_NOTE = 'Sub-pages created later start with this page’s shares. A page moved under this one later doesn’t get them, and raising a role changes this page only. To reach those pages, or to add sub-pages to a share made without them, remove the share and share again with “Include sub-pages” on.';
@@ -119,6 +136,8 @@ export function DocumentShareDialog({ documentId, title, drive, orgName, scope, 
   const shares = useSWR<{ shares: Share[] }>(documentSharesKey(scope, documentId), fetchScopedJson);
   const members = useSWR<Member[]>(membersKey(scope), fetchScopedJson);
   const drives = useSWR<{ drives: DriveListItem[] }>(drivesListKey(scope), fetchScopedJson);
+  // B3: requests for access waiting on someone with edit. A failed read shows nothing.
+  const requests = useSWR<{ requests: AccessRequestRow[] }>(documentAccessRequestsKey(scope, documentId), fetchScopedJson);
   const [picked, setPicked] = useState<PrincipalCandidate | null>(null);
   const [role, setRole] = useState<ShareRole>('view');
   const [subpages, setSubpages] = useState(true);
@@ -132,6 +151,7 @@ export function DocumentShareDialog({ documentId, title, drive, orgName, scope, 
   const howId = useId();
   const membersListId = useId();
   const whoId = useId();
+  const requestsId = useId();
   const whoSectionRef = useRef<HTMLElement>(null);
   const whoHeadingRef = useRef<HTMLHeadingElement>(null);
   // The share row whose role picker started a change or removal, and where it stood in the list.
@@ -277,6 +297,22 @@ export function DocumentShareDialog({ documentId, title, drive, orgName, scope, 
             </div>
           )}
         </div>
+
+        {(requests.data?.requests?.length ?? 0) > 0 && (
+          <section aria-labelledby={requestsId} className="flex min-w-0 flex-col gap-1">
+            <h3 id={requestsId} className="eyebrow">{accessRequestsHeading(requests.data!.requests.length)}</h3>
+            {requests.data!.requests.map((request) => (
+              <div key={request.id} className="flex min-w-0 flex-col gap-1.5 py-1.5">
+                <div className="min-w-0">
+                  <div className="truncate text-[13px]" style={{ color: 'var(--on-surface)' }}>{request.requester?.name ?? HIDDEN_COLLABORATOR}</div>
+                  <div className="text-[12px]" style={muted}>{request.role_requested === 'edit' ? 'Wants to edit' : 'Wants to view'}</div>
+                </div>
+                <AccessRequestDecision documentId={documentId} requestId={request.id} requested={request.role_requested === 'edit' ? 'edit' : 'view'}
+                  onDone={() => { void requests.mutate(); void shares.mutate(); }} />
+              </div>
+            ))}
+          </section>
+        )}
 
         <section ref={whoSectionRef} aria-labelledby={whoId} className="flex min-w-0 flex-col gap-1">
           <h3 id={whoId} ref={whoHeadingRef} tabIndex={-1} className="eyebrow">Who has access</h3>

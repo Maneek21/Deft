@@ -315,7 +315,9 @@ test('GET /api/documents/:id/access-requests is 403 below edit and 404 for someo
 
 test('a missing, deleted or other workspace\'s document also gets 202 and stores nothing; the answers can\'t be told apart', async (t) => {
   if (!fx) return t.skip(SKIP);
-  const { member, member2, outsider } = fx.people;
+  const { member, outsider } = fx.people;
+  // A requester of their own, so "nothing else" counts this test's requests only.
+  const requester = await person('Asks into nothing');
   const real = await documentOf(member, 'Real one');
   const deleted = await fx.insertDocument({ driveId: real.drive, title: 'Gone', deleted: true });
   const otherDrive = randomUUID();
@@ -327,7 +329,7 @@ test('a missing, deleted or other workspace\'s document also gets 202 and stores
   try {
     const answers: string[] = [];
     for (const id of [real.document, randomUUID(), deleted, otherDocument]) {
-      const res = await fx.request(member2, 'POST', base(id), { role: 'view' });
+      const res = await fx.request(requester, 'POST', base(id), { role: 'view' });
       answers.push(`${res.status} ${res.headers.get('content-type')} ${await res.text()}`);
     }
     assert.equal(new Set(answers).size, 1, `the same answer every time: ${JSON.stringify(answers)}`);
@@ -336,7 +338,7 @@ test('a missing, deleted or other workspace\'s document also gets 202 and stores
     assert.deepEqual(await requestRows(deleted), []);
     assert.deepEqual(await requestRows(otherDocument), []);
     const { rows: [count] } = await fx.client.query('SELECT count(*)::int AS n FROM document_access_requests WHERE requester_user_id = $1 AND document_id <> $2',
-      [member2, real.document]);
+      [requester, real.document]);
     assert.equal(count.n, 0, 'nothing else is stored for the requester');
   } finally {
     await fx.client.query('DELETE FROM document_access_requests WHERE document_id = $1', [otherDocument]);

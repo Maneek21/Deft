@@ -5,10 +5,15 @@ import { usePathname, useRouter, useSearchParams } from 'next/navigation';
 import useSWR from 'swr';
 import { CheckCircle2, History, Inbox as InboxIcon } from 'lucide-react';
 import { AgentActionCard, type AgentAction } from '@/components/agent-action-card';
+import { AccessRequestActions } from '@/components/access-request-actions';
 import { AttentionRow } from '@/components/attention-row';
+import { fetchScopedJson, membersKey } from '@/components/documents/document-keys';
 import { useAttention, type AttentionLane } from '@/hooks/use-attention';
 import { useRetainedApprovalFailures } from '@/hooks/use-retained-approval-failures';
+import { accessRequestRow } from '@/lib/access-requests';
 import { api } from '@/lib/api';
+import { useAuth } from '@/lib/auth-context';
+import { namesWithDefty } from '@/lib/collab-people';
 import { stripHtml } from '@/lib/strip-html';
 import { formatRelative } from '@/lib/time';
 
@@ -66,6 +71,14 @@ export default function InboxPage() {
     loadMore,
     isLoadingMore,
   } = useAttention({ lane, state });
+  // The reader's members list (the people rule), to name people in rows composed for this reader (B3; B4 reuses it).
+  const { org, sessionCacheScope } = useAuth();
+  const members = useSWR<Array<{ id: string; name: string | null }>>(sessionCacheScope ? membersKey(sessionCacheScope) : null, fetchScopedJson, {
+    revalidateOnFocus: false,
+  });
+  const deftyUserId = org?.defty_user_id ?? null;
+  const names: ReadonlyMap<string, string> = useMemo(() => namesWithDefty(new Map((Array.isArray(members.data) ? members.data : [])
+    .filter((m) => typeof m.name === 'string' && m.name.trim()).map((m) => [m.id, m.name!] as const)), deftyUserId), [members.data, deftyUserId]);
   const seenLaneRef = useRef<string | null>(null);
   const { data: activityData, error: activityError, isLoading: activityLoading } = useSWR(
     tab === 'activity' ? '/api/work-intents?limit=40' : null,
@@ -208,6 +221,10 @@ export default function InboxPage() {
                 <AttentionRow
                   key={item.id}
                   item={item}
+                  {...(item.source_type === 'document_access_request' ? {
+                    display: accessRequestRow(item, names),
+                    actions: <AccessRequestActions item={item} onDone={() => { void refresh(); }} />,
+                  } : {})}
                   onSeen={() => { void markSeen(item.id); }}
                   onAcknowledge={() => { void acknowledge(item.id); }}
                   onResolve={() => { void resolve(item.id); }}

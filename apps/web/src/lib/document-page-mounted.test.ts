@@ -1454,7 +1454,8 @@ test('U13 (d): no access shows "You don\'t have access to this document" with "G
         documentReply: () => ({ status, body: { error: 'Document not found', code: 'NOT_FOUND' } }),
         ready: 'You don\'t have access to this document',
       });
-      await tab.getByText('It may have been moved, deleted or unshared. Ask the person who shared it with you.').waitFor();
+      await tab.getByText('Ask for access, or go back to your drives.').waitFor();
+      assert.equal(await tab.getByRole('button', { name: 'Request access' }).count(), 1, `${status}: Request access (B3)`);
       assert.equal(await tab.getByRole('link', { name: 'Go to Drives' }).getAttribute('href'), '/drive');
       const text = await tab.evaluate(() => document.body.innerText);
       assert.doesNotMatch(text, /Ana Rao|Viewer|Engineering|Launch spec/, `${status}: no person, drive or title is named`);

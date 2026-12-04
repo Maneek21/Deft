@@ -73,7 +73,8 @@ export type AttentionDraft = {
  */
 export const ATTENTION_SOURCE_TYPES = [
   'agent', 'agent_action', 'agent_channel_event', 'app_integration_source', 'app_run', 'calendar',
-  'cross_reference', 'document', 'message', 'native_mention', 'note', 'notification', 'space', 'task', 'wiki_page',
+  'cross_reference', 'document', 'document_access_request', 'message', 'native_mention', 'note', 'notification', 'space', 'task',
+  'wiki_page',
 ] as const;
 
 export type AttentionSourceType = typeof ATTENTION_SOURCE_TYPES[number];
@@ -111,6 +112,16 @@ const SOURCE_TYPE_ACCESS: Partial<Record<AttentionSourceType, (userId: string, s
   native_mention: (userId) => nativeDeliveryAccessSql(userId, sql`${attentionItems.source_id}`, sql`${attentionItems.org_id}`),
   // A document shared with the reader (F9): shown only while they can open it (lib/document-access.ts).
   document: (userId) => visibleDocumentIdSql(userId, sql`${attentionItems.org_id}`, sql`${attentionItems.source_id}`),
+  // A request for access to a document (B3), on a reviewer's item: shown only
+  // while the request is pending and the reader can edit its document. A
+  // lookup by primary key, like the approval gate below, not EXISTS.
+  document_access_request: (userId) => sql`COALESCE((
+        SELECT ${visibleDocumentIdSql(userId, sql`access_request_item.org_id`, sql`access_request_item.document_id`, 'edit')}
+        FROM document_access_requests access_request_item
+        WHERE access_request_item.id = ${attentionItems.source_id}
+          AND access_request_item.org_id = ${attentionItems.org_id}
+          AND access_request_item.status = 'pending'
+      ), false)`,
   message: (userId) => sql`EXISTS (
         SELECT 1
         FROM ${messages}
@@ -493,6 +504,21 @@ export function notificationToAttentionDraft(notification: LegacyNotification): 
         sourceType = 'document';
         sourceId = documentId;
         dedupeKey = explicitDedupe ?? `document_shared:${documentId}:${notification.user_id}`;
+      }
+      break;
+    }
+    case 'document_access_request': {
+      // A request for access (B3). A reviewer's notice is a
+      // document_access_request item in Needs you, one per request and
+      // reviewer, shown only while the request is pending and they can edit
+      // the document. The key is always computed. The requester's decline
+      // notice names no document: it stays a notification item, in Updates.
+      const requestId = metadataString(metadata, 'access_request_id');
+      if (metadata.subtype === 'access_request' && requestId) {
+        lane = 'needs_you';
+        sourceType = 'document_access_request';
+        sourceId = requestId;
+        dedupeKey = `document_access_request:${requestId}:${notification.user_id}`;
       }
       break;
     }

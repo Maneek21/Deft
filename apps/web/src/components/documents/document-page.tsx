@@ -20,8 +20,8 @@
 //   sub-pages.";
 // - no access (4403/4404 on the live connection, or 403/404 from either the
 //   document's read or the read-only copy's): "You don't have access to this
-//   document" (DOCS-UI U13: an EmptyState with "Go to Drives", naming no
-//   one), the live connection closes, the cached copies are dropped and
+//   document" (DOCS-UI U13, NoAccessState: Request access (B3) and "Go to
+//   Drives", naming no one), the live connection closes, the cached copies are dropped and
 //   nothing of the document stays on screen (rule C4).
 // - loading: a skeleton title and three lines; another failure to read it:
 //   "Couldn't load this document" with "Try again" (DOCS-UI U13).
@@ -55,7 +55,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type KeyboardEvent } from 'react';
 import { useRouter } from 'next/navigation';
 import useSWR, { useSWRConfig } from 'swr';
-import { FileText, Lock } from 'lucide-react';
+import { FileText } from 'lucide-react';
 import type { Editor, JSONContent } from '@tiptap/core';
 import { api } from '@/lib/api';
 import { useAuth } from '@/lib/auth-context';
@@ -70,6 +70,7 @@ import type { SuggestionPreviewModel } from '@/lib/editor/suggestion-preview';
 import { AppDialog } from '@/components/overlay-primitives';
 import { Callout } from '@/components/controls/callout';
 import { EmptyState } from '@/components/empty-state';
+import { NoAccessState } from './no-access-state';
 import { canEditRole, DocumentHeader, EditedLine, type BreadcrumbItem, type DocRole, type PresenceUser } from './document-header';
 import { LazyDocumentEditor, LazyDocumentReadOnly } from './document-lazy';
 import { DocumentRightPanel, useIsPhone, type PanelTab } from './document-right-panel';
@@ -495,17 +496,8 @@ export function DocumentPage({ documentId, reviewId = null }: {
 
   if (!scope) return <PageSkeleton />;
   if (lostAccess || (content.error !== undefined && isNoAccess(content.error)) || status === 'no_access') {
-    // Names no one: the viewer can't see who owns or shared it (C4).
-    return (
-      <div role="alert" className="flex-1 overflow-y-auto p-6">
-        <EmptyState
-          icon={<Lock size={18} strokeWidth={1.75} style={{ color: 'var(--on-surface-variant)' }} />}
-          title="You don't have access to this document"
-          description="It may have been moved, deleted or unshared. Ask the person who shared it with you."
-          action={{ label: 'Go to Drives', href: '/drive' }}
-        />
-      </div>
-    );
+    // Names no one: the viewer can't see who owns or shared it (C4). Request access (B3) or go back.
+    return <NoAccessState documentId={documentId} />;
   }
   if (doc.error && !document) {
     return (

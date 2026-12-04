@@ -420,6 +420,8 @@ export async function shareDocument(input: ShareDocumentInput): Promise<{ share:
           setWhere: sql`${rankSql(sql`${documentShares.role}`)} < ${DOC_ROLE_RANK[role]}`,
         })
         .returning({ document_id: documentShares.document_id });
+      // The caller's own write, committed with the share or rolling it back (B3).
+      if (input.inTransaction) await input.inTransaction(tx);
       return { share: share!, title: root.title, written: written.map((row) => row.document_id).sort(), skipped, reach };
     });
   } catch (error) {

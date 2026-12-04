@@ -14,9 +14,10 @@
 // A message's text may also link documents (`/d/<id>`, plan Task U14): those
 // cards come through the same viewer-scoped batcher, so a link to a document
 // the viewer can't open shows only the locked card, never its title. The
-// locked card offers "Ask {author} for access" (a DM with the message's
-// author, under the name already on the message) when the author is a person
-// other than the viewer.
+// locked card offers Request access (Connected Docs B3; the answer never says
+// whether the document exists), then "Ask {author} for access" (a DM with the
+// message's author, under the name already on the message) when the author is
+// a person other than the viewer.
 
 import { useEffect } from 'react';
 import Link from 'next/link';
@@ -28,6 +29,7 @@ import { ROLE_LABEL as ROLE_NAME } from '@/lib/document-copy';
 import { documentIdsInText, withoutDocumentCardPreviews } from '@/lib/document-links';
 import { getActiveSessionCacheScope } from '@/lib/session-cache';
 import { getSocket } from '@/lib/socket';
+import { RequestAccessButton } from './request-access-button';
 import { cardKey, CARDS_PATH, isCardKeyOf, type SessionScope } from './keys';
 import { PostingPrompt } from './posting-prompt';
 
@@ -186,7 +188,7 @@ const CARD_TILE_STYLE = { background: 'var(--surface-container-high)' } as const
  * document.") when `card` is null, a placeholder while undefined. The locked
  * card's next step is about the message's `author` (LockedCardNextStep).
  */
-export function DocumentCard({ card, author, selfId }: {
+export function DocumentCard({ card, documentId, author, selfId }: {
   card: DocumentCardData | null | undefined; documentId: string; author?: MessageAuthor | null; selfId?: string | null;
 }) {
   if (card === undefined) {
@@ -207,6 +209,7 @@ export function DocumentCard({ card, author, selfId }: {
         </span>
         <span className="flex min-w-0 flex-1 flex-col items-start">
           <span className="text-[13px] font-semibold" style={{ color: 'var(--on-surface)' }}>You can&apos;t open this document.</span>
+          <RequestAccessButton documentId={documentId} />
           <LockedCardNextStep author={author} selfId={selfId} />
         </span>
       </div>

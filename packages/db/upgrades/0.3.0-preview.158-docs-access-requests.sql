@@ -6,8 +6,9 @@
 -- A person's request for access to a document (B1; B3 grants and declines
 -- it): the access asked for (role_requested, 'view' or 'edit') and where it
 -- stands ('pending', then 'granted' or 'declined'). A decided request has
--- decided_at; decided_by names who decided, or nobody once they have left. A
--- pending request names no decider.
+-- decided_at; decided_by names who decided, or nobody when the request was
+-- closed without a decider (a requester who has left). A pending request
+-- names no decider.
 -- One pending request per person and document. A request is closed by its
 -- status and never deleted, so there is no is_deleted. The document key is
 -- org-qualified.

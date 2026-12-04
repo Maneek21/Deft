@@ -633,7 +633,7 @@ test('a pending access request has no decided_at, and a decided one has it', asy
   const id = newId();
   await client.query(accessRequest, accessRequestValues(id, orgA, doc, carol));
   await rejectsWith('23514', "UPDATE document_access_requests SET status = 'granted', decided_by = $1 WHERE id = $2", [alice, id]);
-  // A decided request may name no decider (a decider who has left).
+  // A decided request may name no decider (closed without one: a requester who has left).
   await client.query("UPDATE document_access_requests SET status = 'declined', decided_at = now() WHERE id = $1", [id]);
 });
 

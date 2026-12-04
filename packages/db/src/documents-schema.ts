@@ -326,8 +326,9 @@ export type DocumentAccessRequestRole = (typeof DOCUMENT_ACCESS_REQUEST_ROLES)[n
 
 /** A person's request for access to a document (B1; upgrade
  * 0.3.0-preview.158). One pending request per person and document; once it
- * is granted or declined, `decided_at` is set (and `decided_by`, unless the
- * decider has since left). The upgrade holds what this mirror leaves out:
+ * is granted or declined, `decided_at` is set, and `decided_by` names who
+ * decided; it stays null when the request was closed without a decider (a
+ * requester who has left). The upgrade holds what this mirror leaves out:
  * the org-qualified document key, the CHECKs on `role_requested`, `status`
  * and the decision, and the trigger `document_access_request_member_check`:
  * the requester and the decider need an `org_members` row in the row's

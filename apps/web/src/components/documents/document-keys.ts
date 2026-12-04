@@ -21,6 +21,9 @@ export const documentSharesKey = (scope: SessionScope, documentId: string) => sc
 export const documentVersionKey = (scope: SessionScope, documentId: string, versionId: string) =>
   scoped(scope, `/api/documents/${enc(documentId)}/versions/${enc(versionId)}`);
 export const membersKey = (scope: SessionScope) => scoped(scope, '/api/members');
+/** B3's pending requests for access (edit and up: the Share dialog). */
+export const documentAccessRequestsKey = (scope: SessionScope, documentId: string) =>
+  scoped(scope, `/api/documents/${enc(documentId)}/access-requests`);
 /** S1's comment threads (open and resolved), for anyone who can view the document. */
 export const documentCommentsKey = (scope: SessionScope, documentId: string) => scoped(scope, `/api/documents/${enc(documentId)}/comments`);
 /** S3's "mentioned in": the places the viewer can see that mention the document. */
