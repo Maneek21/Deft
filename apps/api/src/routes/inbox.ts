@@ -88,8 +88,8 @@ const NOTIF_KIND_MAP: Record<AnyNotificationType, InboxItemKind> = {
   skill_update_available: 'system',
   // A document or drive shared with the reader (F4, F6, F9).
   document_shared: 'system',
-  // A comment on a document, and an @-mention in one (S1). S2 gives them their own kinds.
-  document_comment: 'system',
+  // A comment on a document, and an @-mention in one (S1, S2): both in the Mentions tab.
+  document_comment: 'mention',
   document_mention: 'mention',
 };
 
