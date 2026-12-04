@@ -107,7 +107,7 @@ export async function setupDrivesFixture(label: string, options: DrivesFixtureOp
     try {
       const orgs = [orgId, otherOrgId];
       for (const table of ['attention_events', 'attention_items', 'notifications', 'audit_log', 'oauth_audit_events', 'doc_favorites', 'note_document_map', 'drives_move_runs', 'document_attachments',
-        'document_comment_replies', 'document_comments', 'document_block_authors', 'document_versions', 'document_shares', 'documents', 'doc_folders', 'drive_members', 'drives']) {
+        'document_comment_replies', 'document_comments', 'document_block_authors', 'document_versions', 'document_shares', 'document_access_requests', 'documents', 'doc_folders', 'drive_members', 'drives']) {
         await q(`DELETE FROM ${table} WHERE org_id = ANY($1::text[])`, [orgs]);
       }
       await q('DELETE FROM space_members WHERE space_id IN (SELECT id FROM spaces WHERE org_id = ANY($1::text[]))', [orgs]);

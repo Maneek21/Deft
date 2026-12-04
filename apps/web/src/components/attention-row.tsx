@@ -15,6 +15,7 @@ import {
   Sparkles,
   X,
 } from 'lucide-react';
+import type { ReactNode } from 'react';
 import { formatRelative } from '@/lib/time';
 import type { AttentionItem } from '@/hooks/use-attention';
 
@@ -56,6 +57,10 @@ export function AttentionRow({
   onResolve: () => void;
   onSnooze: () => void;
   onFeedback?: (feedback: 'not_for_me' | 'not_urgent') => void;
+  /** Controls under the body (B3: an access request's Grant and Decline). */
+  actions?: ReactNode;
+  /** The row as composed for this reader, over the stored title and body (B3). */
+  display?: { title: string; body?: string | null; cta?: string };
 }) {
   const Icon = ICONS[item.kind] ?? Bell;
   const unseen = item.state === 'open_unseen';

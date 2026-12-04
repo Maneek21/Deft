@@ -253,6 +253,9 @@ jobs:
           src/components/documents/new-document-menu.test.tsx
           src/lib/share-access.test.ts
           src/components/documents/principal-picker.test.tsx
+          src/lib/access-requests.test.ts
+          src/components/documents/request-access-button.test.tsx
+          src/components/access-request-actions.test.tsx
           src/components/overlay-stack.test.ts
           src/lib/template-data-bundle.test.ts
           src/lib/template-previews.test.ts

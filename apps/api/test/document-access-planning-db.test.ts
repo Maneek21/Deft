@@ -35,6 +35,7 @@ import {
 import { breadcrumbChainQuery, driveTreeDocumentsQuery, favoriteDocumentsQuery, recentDocumentsQuery, templateDocumentsQuery } from '../src/lib/documents.js';
 import { documentCardsQuery, fullDriveQuery, postableDocumentsQuery, spaceSharedDocumentsQuery } from '../src/lib/chat-documents.js';
 import { newlyReachedQuery } from '../src/lib/document-shares.js';
+import { accessRequestReviewersQuery } from '../src/lib/document-access-requests.js';
 import { visibleFilesSql } from '../src/lib/workspace-export/attachments.js';
 import { DRIVES_DOCUMENTS, documentMarkdownQuery } from '../src/lib/workspace-export/datasets-documents.js';
 import type { ExportContext } from '../src/lib/workspace-export/scope.js';
@@ -315,6 +316,37 @@ test('the attention, export and retrieval forms plan within budget', async (t) =
       )).limit(10).toSQL()],
       // GET /api/search's documents group, the route's own query (A2): full text or a title substring.
       ['search', searchRouteDocumentsQuery({ orgId: fx.orgId, userId: member, q: words }).toSQL()],
+    ];
+  });
+});
+
+test('the access request forms plan within budget (B3)', async (t) => {
+  if (unavailable) return t.skip(unavailable);
+  await withinBudget(t, async (fx) => {
+    const { member, guest } = fx.people;
+    // A pending request by the guest for every document, and the member's Inbox item for each, as a reviewer's.
+    await fx.client.query(`INSERT INTO document_access_requests (id, org_id, document_id, requester_user_id)
+      SELECT gen_random_uuid()::text, org_id, id, $2 FROM documents WHERE org_id = $1`, [fx.orgId, guest]);
+    await fx.client.query(`INSERT INTO attention_items (id, org_id, user_id, kind, lane, dedupe_key, source_type, source_id, title)
+      SELECT gen_random_uuid()::text, org_id, $2, 'document_access_request', 'needs_you', 'document_access_request:' || id || ':' || $2,
+        'document_access_request', id, 'guest asked to open a document'
+      FROM document_access_requests WHERE org_id = $1`, [fx.orgId, member]);
+    await fx.client.query('ANALYZE document_access_requests, attention_items');
+    const [document] = await db.select({ id: documents.id }).from(documents).where(eq(documents.org_id, fx.orgId)).limit(1);
+    const mine = and(eq(attentionItems.org_id, fx.orgId), eq(attentionItems.user_id, member));
+    return [
+      // Who is asked (lib/document-access-requests.ts): the people named on the document, then anyone a grant
+      // gives edit (chats linked to the drive included), then the owners and admins; each held to the edit check.
+      ['access request reviewers, named', query(accessRequestReviewersQuery(fx.orgId, document!.id, guest, 'named'))],
+      ['access request reviewers, through any grant', query(accessRequestReviewersQuery(fx.orgId, document!.id, guest, 'grants'))],
+      ['access request reviewers, owners and admins', query(accessRequestReviewersQuery(fx.orgId, document!.id, guest, 'admins'))],
+      // The Inbox rule for access request items (lib/attention.ts): pending, and the reader can edit the document.
+      ['Inbox rule, access request items', db.select({ id: attentionItems.id }).from(attentionItems)
+        .where(and(mine, visibleAttentionCondition(member, ['document_access_request'])))
+        .orderBy(desc(attentionItems.last_event_at), desc(attentionItems.id)).limit(51).toSQL()],
+      ['Inbox rule, access request and document items', db.select({ id: attentionItems.id }).from(attentionItems)
+        .where(and(mine, visibleAttentionCondition(member, ['document_access_request', 'document'])))
+        .orderBy(desc(attentionItems.last_event_at), desc(attentionItems.id)).limit(51).toSQL()],
     ];
   });
 });

@@ -34,6 +34,9 @@
  *   `document_mention`, from a thread or a document's body) are document
  *   items, shown exactly while the reader can open the document, under the
  *   whole rule and narrowed; one naming no document stays a notification item.
+ * - An access request's item (B3: `document_access_request`) is shown only
+ *   while the request is pending and the reader can edit its document; the
+ *   notice telling a requester of a decline stays a notification item.
  */
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
@@ -99,6 +102,11 @@ const deliveries: string[] = [];
  */
 const docs = { open: randomUUID(), private: randomUUID(), guestShared: randomUUID() };
 const docDrives = { open: randomUUID(), private: randomUUID() };
+/**
+ * Requests for access (B3), all by the guest: pending for the open-drive document (its owners and admins can
+ * edit it; members only view it), decided for it, and pending for the private one (nobody can edit it).
+ */
+const accessRequests = { pendingOpen: randomUUID(), decidedOpen: randomUUID(), pendingPrivate: randomUUID() };
 /**
  * `${person}|${type}|${source}|${metadata variant}` → item id; variant 0 has empty metadata. The items of the
  * comment and mention notices (S2) have the variant `document_comment`, `document_mention` (a thread's) or
@@ -298,6 +306,9 @@ before(async () => {
   }
   await q(`INSERT INTO document_shares(id,org_id,document_id,principal_type,principal_id,role,shared_by) VALUES($1,$2,$3,'user',$4,'view',$5)`,
     [randomUUID(), orgId, docs.guestShared, people.guest, people.owner]);
+  await q(`INSERT INTO document_access_requests(id,org_id,document_id,requester_user_id,role_requested,status,decided_by,decided_at)
+    VALUES($1,$4,$5,$7,'view','pending',NULL,NULL),($2,$4,$5,$7,'edit','granted',$8,now()),($3,$4,$6,$7,'view','pending',NULL,NULL)`,
+  [accessRequests.pendingOpen, accessRequests.decidedOpen, accessRequests.pendingPrivate, orgId, docs.open, docs.private, people.guest, people.owner]);
 
   // Each person gets items of every source type: every source of the ruled types, and for every
   // type a set of legacy-notification metadata (none, a room, a message, a mention delivery, a document).
@@ -320,6 +331,7 @@ before(async () => {
     if (type === 'agent_action') return [...actions, randomUUID()];
     if (type === 'native_mention') return [...deliveries, randomUUID()];
     if (type === 'document') return [...Object.values(docs), randomUUID()];
+    if (type === 'document_access_request') return [...Object.values(accessRequests), randomUUID()];
     return [randomUUID()];
   };
   const rows: unknown[][] = [];
@@ -365,6 +377,30 @@ before(async () => {
       }
     }
   }
+
+  // B3: the items the access-request notices make, as notificationToAttentionDraft makes them, for every person:
+  // a reviewer's notice of each request, and a requester's notice of a decline (it names no document).
+  for (const person of Object.values(people)) {
+    const notices: Array<[string, Record<string, unknown>]> = [
+      ...([[accessRequests.pendingOpen, docs.open], [accessRequests.decidedOpen, docs.open], [accessRequests.pendingPrivate, docs.private]] as const)
+        .map(([request, document]): [string, Record<string, unknown>] => [request, {
+          subtype: 'access_request', document_id: document, access_request_id: request, requester_user_id: people.guest,
+          role_requested: 'view', requester_is_guest: true,
+        }]),
+      ['access_request_declined', { subtype: 'access_request_declined', access_request_id: accessRequests.decidedOpen }],
+    ];
+    for (const [variant, metadata] of notices) {
+      const draft = notificationToAttentionDraft({
+        id: randomUUID(), org_id: orgId, user_id: person, type: 'document_access_request',
+        title: 'item', body: null, link: null, metadata, is_read: false, created_at: new Date(),
+      } as unknown as Parameters<typeof notificationToAttentionDraft>[0]);
+      const id = randomUUID();
+      itemIds.set(`${person}|${draft.sourceType}|${draft.sourceId}|access:${variant}`, id);
+      await q(`INSERT INTO attention_items(id,org_id,user_id,kind,lane,dedupe_key,source_type,source_id,title,metadata)
+        VALUES($1,$2,$3,$4,'updates',$5,$6,$7,$8,$9::jsonb)`,
+      [id, orgId, person, draft.kind, draft.dedupeKey, draft.sourceType, draft.sourceId, draft.title, JSON.stringify(draft.metadata)]);
+    }
+  }
 });
 
 after(async () => {
@@ -375,7 +411,7 @@ after(async () => {
       await q('DELETE FROM agent_employees WHERE org_id=$1', [otherOrgId]);
       for (const table of ['attention_events', 'attention_items', 'native_mention_deliveries', 'native_reference_states',
         'agent_action_approvers', 'agent_actions', 'agent_channel_events', 'agent_plans', 'agent_employees', 'messages',
-        'document_shares', 'documents', 'drive_members', 'drives']) {
+        'document_shares', 'document_access_requests', 'documents', 'drive_members', 'drives']) {
         await q(`DELETE FROM ${table} WHERE org_id=$1`, [orgId]);
       }
       await q('DELETE FROM space_members WHERE space_id IN (SELECT id FROM spaces WHERE org_id=$1)', [orgId]);
@@ -485,6 +521,19 @@ test('each access rule shows and hides the items it should, under the whole rule
     ['owner, a mention in the body of a private document', owner, item(owner, 'document', docs.private, 'document_mention_body'), false],
     // Naming no document, they stay notification items, under the notification rule.
     ['member, a comment notice naming no document', member, item(member, 'notification', null, 'document_comment'), true],
+    // Access requests (B3): shown while the request is pending and the reader can edit the document.
+    ['owner, a pending request for an open-drive document', owner, item(owner, 'document_access_request', accessRequests.pendingOpen), true],
+    ['admin, a pending request for an open-drive document', people.admin, item(people.admin, 'document_access_request', accessRequests.pendingOpen), true],
+    ['member (view only), a pending request for an open-drive document', member, item(member, 'document_access_request', accessRequests.pendingOpen), false],
+    ['guest, a pending request for an open-drive document', guest, item(guest, 'document_access_request', accessRequests.pendingOpen), false],
+    ['removed member, a pending request for an open-drive document', removed, item(removed, 'document_access_request', accessRequests.pendingOpen), false],
+    ['owner, a decided request', owner, item(owner, 'document_access_request', accessRequests.decidedOpen), false],
+    ['owner, a pending request for a private document', owner, item(owner, 'document_access_request', accessRequests.pendingPrivate), false],
+    // The same, as the reviewers' notices make them; a decline's notice is a notification item and names no document.
+    ['owner, the notice of a pending request', owner, item(owner, 'document_access_request', accessRequests.pendingOpen, `access:${accessRequests.pendingOpen}`), true],
+    ['member, the notice of a pending request', member, item(member, 'document_access_request', accessRequests.pendingOpen, `access:${accessRequests.pendingOpen}`), false],
+    ['owner, the notice of a decided request', owner, item(owner, 'document_access_request', accessRequests.decidedOpen, `access:${accessRequests.decidedOpen}`), false],
+    ['guest, the notice of a decline', guest, item(guest, 'notification', null, 'access:access_request_declined'), true],
     ['guest, a mention notice naming no document', guest, item(guest, 'notification', null, 'document_mention'), true],
     ['member, message in their private room', member, item(member, 'message', messagesByRoom[rooms.priv]!), true],
     ['member, message in the admin-only room', member, item(member, 'message', messagesByRoom[rooms.adminOnly]!), false],

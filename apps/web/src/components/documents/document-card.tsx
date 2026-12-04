@@ -186,7 +186,9 @@ const CARD_TILE_STYLE = { background: 'var(--surface-container-high)' } as const
  * document.") when `card` is null, a placeholder while undefined. The locked
  * card's next step is about the message's `author` (LockedCardNextStep).
  */
-export function DocumentCard({ card, author, selfId }: { card: DocumentCardData | null | undefined; author?: MessageAuthor | null; selfId?: string | null }) {
+export function DocumentCard({ card, author, selfId }: {
+  card: DocumentCardData | null | undefined; documentId: string; author?: MessageAuthor | null; selfId?: string | null;
+}) {
   if (card === undefined) {
     return (
       <div className={CARD_FRAME} style={CARD_FRAME_STYLE} aria-busy="true">
@@ -231,7 +233,7 @@ function MessageDocumentCard({ scope, id, author, selfId }: { scope: SessionScop
       <div className="mt-1.5 text-[12px]" style={{ color: 'var(--on-surface-variant)' }}>Couldn&apos;t load this document.</div>
     );
   }
-  return <DocumentCard card={data} author={author} selfId={selfId} />;
+  return <DocumentCard card={data} documentId={id} author={author} selfId={selfId} />;
 }
 
 /** The window's origin, or '' outside a browser (then only relative links count). */

@@ -365,6 +365,12 @@ export type ShareDocumentInput = {
   /** `full` is refused with 400 ROLE_TOO_HIGH, after the access check (consult S-F1). */
   role: DocRole;
   includeSubpages: boolean;
+  /**
+   * Runs inside the share's transaction, after the share is written (B3: an
+   * access request's decision commits with the share it grants). A throw
+   * rolls the share back and reaches the caller.
+   */
+  inTransaction?: (tx: Tx) => Promise<void>;
 };
 
 /**
