@@ -1,3 +1,5 @@
+import type { MenuSelectOption } from '@/components/controls/menu-select';
+
 export const SUGGESTED_EDIT = 'Suggested edit';
 export const SUGGESTED_CHANGES = 'Suggested changes';
 export const ACCEPT_ALL = 'Accept all';
@@ -26,6 +28,10 @@ export const changesCount = (n: number) => `${n} change${n === 1 ? '' : 's'}`;
 export type Role = 'full' | 'edit' | 'comment' | 'view';
 export const ROLE_LABEL: Record<Role, string> = { full: 'Full access', edit: 'Can edit', comment: 'Can comment', view: 'Can view' };
 export const roleInSentence = (role: Role) => ROLE_LABEL[role].toLowerCase();
+/** The roles a share gives: at most Can edit, never Full access. */
+export type ShareRole = 'view' | 'comment' | 'edit';
+export const ROLE_DESCRIPTION: Record<Role, string> = { full: '', edit: '', comment: '', view: '' };
+export const SHARE_ROLE_OPTIONS: ReadonlyArray<MenuSelectOption<ShareRole>> = [];
 export const REMOVE_ACCESS = 'Remove access';
 export const REMOVE_FROM_DRIVE = 'Remove from drive';
 export const MY_DRIVE = 'My drive';
