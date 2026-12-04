@@ -89,8 +89,13 @@ function stripMentionSyntax(content: string): string {
     .trim();
 }
 
-function hasExplicitCreateTaskIntent(content: string): boolean {
+export function hasExplicitCreateTaskIntent(content: string): boolean {
   const plain = stripMentionSyntax(content);
+  // Questions about a task are reads even when they contain "task ... for me".
+  // An explicit later create clause still wins for a mixed request.
+  const laterCreate = /(?:\band\b|\bthen\b|[.;!?])\s*(?:please\s+)?(?:create|add|make|open|track)\b.{0,80}\b(?:task|todo|ticket)\b/i.test(plain);
+  const readRequest = /^(?:(?:can|could|would|will)\s+you\s+|please\s+|for me[, ]+)*(?:summari[sz]e|show|explain|what\s+is|list|find|tell\s+me\s+about|read|describe|give\s+me|look\s+up)\b/i.test(plain);
+  if (readRequest && !laterCreate) return false;
   const positive =
     /\b(?:create|add|make|open|track)\b.{0,80}\b(?:task|todo|ticket)\b/i.test(plain) ||
     /\b(?:task|todo|ticket)\b.{0,40}\b(?:needs? to|should|for)\b/i.test(plain);

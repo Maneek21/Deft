@@ -3,7 +3,7 @@
 import { rateLimiter } from 'hono-rate-limiter';
 import { createHash, timingSafeEqual } from 'node:crypto';
 import type { Context, MiddlewareHandler } from 'hono';
-import { createInviteClientKey } from '../lib/invite-client-ip.js';
+import { createRateLimitClientKey } from '../lib/invite-client-ip.js';
 
 const isProduction = process.env.NODE_ENV === 'production';
 
@@ -64,7 +64,7 @@ const OAUTH_PUBLIC_LIMIT_PER_MINUTE = positiveIntFromEnv(
 );
 
 // General limiters use the same trusted-peer policy as invites.
-const ipKey = createInviteClientKey();
+const ipKey = createRateLimitClientKey();
 
 async function userOrIpKey(c: Context): Promise<string> {
   const user = c.get('user') as { id?: string } | undefined;
