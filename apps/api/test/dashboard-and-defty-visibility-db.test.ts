@@ -716,10 +716,10 @@ test('MCP platform_context, memory_recall and memory_list enforce employee wiki 
     assert.ok(queryText.includes(visibleOrgPage.slug), 'platformContext(query) keeps visible org page');
     assert.ok(queryText.includes(empOwnMemoryPage.slug), 'platformContext(query) keeps employee own memory');
 
-    // 3. memoryRecall across scopes
+    // 3. memoryRecall across scopes (org-wide + own memory, and space-scoped recall)
     for (const scope of ['all', 'org', 'own'] as const) {
       const recallRes = await memoryRecall(
-        { caller_employee_slug: ctx.employee_slug, query: queryTerm, scope, space_id: publicRoom, include_org: true, limit: 20 },
+        { caller_employee_slug: ctx.employee_slug, query: queryTerm, scope, include_org: true, limit: 20 },
         ctx,
       );
       assert.ok(!recallRes.isError, recallRes.content[0]?.text);
@@ -732,6 +732,15 @@ test('MCP platform_context, memory_recall and memory_list enforce employee wiki 
         assert.ok(recallText.includes(empOwnMemoryPage.slug), `memoryRecall(${scope}) keeps employee own memory`);
       }
     }
+
+    const spaceRecallRes = await memoryRecall(
+      { caller_employee_slug: ctx.employee_slug, query: queryTerm, scope: 'all', space_id: publicRoom, include_org: true, limit: 20 },
+      ctx,
+    );
+    assert.ok(!spaceRecallRes.isError, spaceRecallRes.content[0]?.text);
+    const spaceRecallText = spaceRecallRes.content[0]!.text;
+    assertNoHidden('memoryRecall(space_id)', spaceRecallText);
+    assert.ok(spaceRecallText.includes(visibleOrgPage.slug), 'memoryRecall(space_id) keeps visible org page');
 
     // 4. memoryList
     const listRes = await memoryList({ caller_employee_slug: ctx.employee_slug, limit: 50 }, ctx);
