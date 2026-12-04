@@ -974,7 +974,10 @@ agentRoutes.get('/actions/pending-by-space', async (c) => {
         a.*,
         -- The action stays listed when its source message was deleted; the text does not.
         CASE WHEN msg.is_deleted THEN NULL ELSE msg.content END AS source_message_content,
-        msg.space_id AS source_message_space_id
+        msg.space_id AS source_message_space_id,
+        -- DOCS-UI polish2 P11: the proposing agent's name, as GET /api/inbox and /actions/pending already give the same
+        -- reviewer (the room card read "Connected agent" where the Inbox read the agent's name).
+        (SELECT ae.name FROM agent_employees ae WHERE ae.id = a.agent_employee_id AND ae.org_id = ${user.org_id}) AS employee_name
       ${pendingInRoom}
         AND COALESCE((SELECT ${reviewsActionSql(user.id, scope)} FROM agent_actions WHERE agent_actions.id = a.id), false)
       ORDER BY a.created_at DESC

@@ -12,6 +12,8 @@
 // Nothing here reads a person's name from an id: the page does that through
 // the viewer's own members list (lib/collab-people.ts).
 
+import type { SuggestionPreviewModel } from '@/lib/editor/suggestion-preview';
+
 /** A TipTap block, as the review route sends it. */
 export type ReviewNode = { type?: string; text?: string; attrs?: Record<string, unknown> | null; content?: ReviewNode[] | null };
 
@@ -19,7 +21,14 @@ export type SuggestionReview = {
   id: string;
   status: string;
   asker: { id: string; name: string };
-  blocks: Array<{ block_id: string; before: ReviewNode | null; after: ReviewNode | null; conflict: boolean }>;
+  blocks: Array<{
+    block_id: string; before: ReviewNode | null; after: ReviewNode | null; conflict: boolean;
+    /**
+     * The block just before it in the proposed document, by id only (null when it is first, or for a removed block):
+     * where the preview puts a new block, through proposalOrder. Absent from older servers.
+     */
+    previous_block_id?: string | null;
+  }>;
   revision: number;
   summary: string;
   created_at: string;
@@ -34,6 +43,18 @@ export type SuggestionSummary = {
 
 export type SuggestionList = { mine: SuggestionSummary[]; others: Array<{ pending: number; asker_name: string }> };
 
+/**
+ * The review's blocks in the order the document shows them (polish2 P1): `order` is suggestionDisplayOrder's ids, from
+ * the live editor. Blocks it doesn't list follow in review order; with no order (no live editor) it is the review order.
+ */
+export function inDisplayOrder<T extends { block_id: string }>(blocks: readonly T[], order: readonly string[] | null | undefined): T[] {
+  if (!order || order.length === 0) return [...blocks];
+  const rank = new Map(order.map((id, at) => [id, at]));
+  return blocks.map((block, at) => ({ block, at }))
+    .sort((p, q) => (rank.get(p.block.block_id) ?? order.length + p.at) - (rank.get(q.block.block_id) ?? order.length + q.at))
+    .map(({ block }) => block);
+}
+
 export type ReviewRow = { blockId: string; state: 'added' | 'removed' | 'changed'; conflict: boolean; selected: boolean };
 
 /** Each changed block of the review, in its order: added (no before), removed (no after) or changed, its conflict, and whether it is chosen. */
@@ -44,6 +65,16 @@ export function reviewModel(r: SuggestionReview, selected: Set<string>): ReviewR
     conflict: block.conflict === true,
     selected: selected.has(block.block_id),
   }));
+}
+
+/**
+ * What the live editor draws in place for the review (DOCS-UI U6, through U5's SuggestionPreview): its blocks in
+ * review order, the ticked ones, and the change last activated in the panel (its number, 1..m). Null when there is
+ * nothing to draw: no review open, not loaded, refused (the panel then reports none) or no longer pending.
+ */
+export function suggestionPreviewModel(review: SuggestionReview | null | undefined, selected: ReadonlySet<string>, activeIndex: number | null): SuggestionPreviewModel | null {
+  if (!review || review.status !== 'pending') return null;
+  return { blocks: review.blocks, selected, activeIndex };
 }
 
 /** A block as plain text, for the tracked-changes view: lines for list items and rows, an image's alt. */

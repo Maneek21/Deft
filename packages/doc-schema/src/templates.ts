@@ -2,25 +2,9 @@ import type { JSONContent } from '@tiptap/core';
 import { BLOCK_ID_TYPES } from './extensions';
 import { ensureBlockIds } from './blocks';
 import { markdownToJson } from './markdown';
+import { BUILT_IN_TEMPLATES, type BuiltInTemplateKey } from './templates-data';
 
-export type BuiltInTemplateKey = 'meeting_notes' | 'spec' | 'one_on_one' | 'retro' | 'proposal' | 'handbook_page';
-
-const sections = (...headings: string[]) => headings.map((heading) => `## ${heading}\n\n`).join('');
-const actionItems = '## Action items\n\n- [ ] \n';
-
-/** The built-in templates. Each one's headings are the sections people fill in; "Action items" is a task list. */
-export const BUILT_IN_TEMPLATES: ReadonlyArray<{ key: BuiltInTemplateKey; title: string; markdown: string }> = [
-  { key: 'meeting_notes', title: 'Meeting notes', markdown: `${sections('Attendees', 'Agenda', 'Notes', 'Decisions')}${actionItems}` },
-  { key: 'spec', title: 'Spec', markdown: sections('Summary', 'Problem', 'Goals', 'Non-goals', 'Design', 'Open questions') },
-  { key: 'one_on_one', title: '1:1', markdown: `${sections('Check-in', 'Topics', 'Feedback')}${actionItems}` },
-  { key: 'retro', title: 'Retro', markdown: `${sections('What went well', "What didn't", 'Ideas')}${actionItems}` },
-  { key: 'proposal', title: 'Proposal', markdown: sections('Overview', 'Scope', 'Timeline', 'Pricing', 'Next steps') },
-  {
-    key: 'handbook_page',
-    title: 'Handbook page',
-    markdown: `<div data-table-of-contents></div>\n\n${sections('Purpose', 'How it works', 'Who to ask', 'Related pages')}`,
-  },
-];
+export { BUILT_IN_TEMPLATES, type BuiltInTemplateKey } from './templates-data';
 
 const blockIdTypes = new Set<string>(BLOCK_ID_TYPES);
 

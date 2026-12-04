@@ -1,5 +1,8 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
+import { readFileSync } from 'node:fs';
+import { createRequire } from 'node:module';
+import { fileURLToPath } from 'node:url';
 import * as Y from 'yjs';
 import { Editor } from '@tiptap/core';
 import { EditorState } from '@tiptap/pm/state';
@@ -113,4 +116,226 @@ test('carry-forward 1: the live editor draws the highlight and doesn\'t rewrite 
   } finally {
     editor.destroy();
   }
+});
+
+// DOCS-UI U5 (design 3.7): a stronger tint and bar from the --agent-edit-* tokens, a 12 px label with a pen icon, and
+// `onChange` (createDocumentExtensions' onAgentEdit) when an agent's edit changes the highlight list, so the page reads
+// its "Edited" line again.
+
+/** A DOM for drawing widgets: happy-dom, which @deft/doc-schema already depends on (no new package here). */
+function withDom<T>(run: () => T): T {
+  const docSchema = createRequire(fileURLToPath(new URL('../../../../../packages/doc-schema/package.json', import.meta.url)));
+  const { Window } = docSchema('happy-dom') as { Window: new () => { document: Document; close(): void } };
+  const window = new Window();
+  const previous = (globalThis as { document?: Document }).document;
+  (globalThis as { document?: Document }).document = window.document;
+  try {
+    return run();
+  } finally {
+    (globalThis as { document?: Document }).document = previous;
+    window.close();
+  }
+}
+
+type Drawn = { type: { attrs?: Record<string, string>; toDOM?: (...args: unknown[]) => HTMLElement } };
+
+test('U5: the highlight uses the agent-edit tokens; its label is 12 px with a pen icon', () => {
+  const ydoc = jsonToYDoc(CONTENT);
+  ydoc.getMap(AGENT_HIGHLIGHT_MAP).set(AGENT_HIGHLIGHT_KEY, [{ blockIds: ['blk-b'], agentUserId: 'u-defty', askerUserId: 'u-sam', until: LATER }]);
+  const { editor, state } = liveState(ydoc, yDocToJson(ydoc), () => NOW);
+  try {
+    const drawn = agentHighlightsKey.getState(state)!.find().map((d) => d as unknown as Drawn);
+    const block = drawn.find((d) => d.type.attrs?.['data-agent-highlight']);
+    // Fix round 1: a class (globals.css draws the --agent-edit-bg tint and bar), with no inline style, so a suggestion
+    // under review on the same block draws over it.
+    assert.equal(block!.type.attrs!.class, 'deft-agent-edit');
+    assert.equal(block!.type.attrs!.style, undefined);
+    const css = readFileSync(fileURLToPath(new URL('../../app/globals.css', import.meta.url)), 'utf8');
+    const rule = (selector: string) => css.indexOf(`${selector} {`) >= 0 ? css.indexOf(`${selector} {`) : css.indexOf(`${selector},`);
+    assert.match(css, /\.deft-agent-edit \{[^}]*background-color: var\(--agent-edit-bg\);[^}]*box-shadow: -3px 0 0 var\(--agent-edit-bar\);/);
+    for (const selector of ['.deft-sg-old', '.deft-sg-removed', '.deft-sg-conflict']) {
+      assert.ok(rule(selector) > rule('.deft-agent-edit') && rule('.deft-agent-edit') >= 0, `${selector} comes after .deft-agent-edit, so it wins`);
+    }
+    const widget = drawn.find((d) => typeof d.type.toDOM === 'function');
+    withDom(() => {
+      const label = widget!.type.toDOM!();
+      assert.equal(label.style.fontSize, '12px');
+      assert.ok(label.querySelector('svg'), 'the pen icon');
+      assert.equal(label.querySelector('svg')!.getAttribute('stroke'), 'currentColor');
+      assert.equal(label.textContent, 'Defty · for Sam');
+    });
+  } finally {
+    editor.destroy();
+  }
+});
+
+test('U5: onChange fires once after an agent edit changes the highlight list', async () => {
+  const ydoc = jsonToYDoc(CONTENT);
+  let calls = 0;
+  const provider = { awareness: { clientID: 1, doc: ydoc, getStates: () => new Map(), getLocalState: () => ({}), setLocalState() {}, setLocalStateField() {}, on() {}, off() {} } };
+  const editor = new Editor({
+    element: null,
+    content: yDocToJson(ydoc) as never,
+    extensions: createDocumentExtensions({
+      ydoc, provider: provider as never, user: { id: 'u-viewer', color: '#2563eb' }, nameFor, upload: null, now: () => NOW,
+      onAgentEdit: () => { calls += 1; },
+    }),
+  });
+  const plugin = editor.extensionManager.plugins.find((p) => (p.spec as { key?: unknown }).key === agentHighlightsKey)!;
+  let state = EditorState.create({ schema: editor.schema, doc: editor.schema.nodeFromJSON(yDocToJson(ydoc) as never), plugins: [plugin] });
+  const view = { get state() { return state; }, dispatch: (tr: never) => { state = state.apply(tr); }, isDestroyed: false };
+  const hook = plugin.spec.view!(view as never);
+  const settle = () => new Promise((resolve) => setTimeout(resolve, 20));
+  try {
+    await settle();
+    assert.equal(calls, 0, 'nothing yet');
+    ydoc.getMap(AGENT_HIGHLIGHT_MAP).set(AGENT_HIGHLIGHT_KEY, [{ blockIds: ['blk-b'], agentUserId: 'u-defty', askerUserId: 'u-sam', until: LATER }]);
+    await settle();
+    assert.equal(calls, 1);
+    assert.ok(agentHighlightsKey.getState(state)!.find().length > 0, 'and it is drawn');
+    ydoc.getMap(AGENT_HIGHLIGHT_MAP).set('other', 1);
+    await settle();
+    assert.equal(calls, 1, 'another key in deft_meta is not an agent edit');
+  } finally {
+    hook.destroy?.();
+    editor.destroy();
+  }
+});
+
+// DOCS-UI polish2 D2: an agent that edits the same block again doesn't stack a second label on it. Each block shows
+// one label, for its latest edit, with the repeats folded into a count ("Scribe · for Olive Owner · 3 edits"); the
+// per-edit detail stays in History. Names still come only from the viewer's own list (C4).
+test('polish2 D2: one label per block, for the latest edit, with repeats folded into a count', () => {
+  const ydoc = jsonToYDoc(CONTENT);
+  const at = (minutes: number) => new Date(NOW + minutes * 60_000).toISOString();
+  const stored = [
+    { blockIds: ['blk-b'], agentUserId: 'u-defty', askerUserId: 'u-sam', until: PAST },
+    { blockIds: ['blk-b'], agentUserId: 'u-defty', askerUserId: 'u-sam', until: at(10) },
+    { blockIds: ['blk-d'], agentUserId: 'u-defty', askerUserId: 'u-sam', until: at(15) },
+    { blockIds: ['blk-b'], agentUserId: 'u-defty', askerUserId: 'u-sam', until: at(20) },
+    { blockIds: ['blk-b', 'blk-c'], agentUserId: 'u-scribe', askerUserId: 'u-olive', until: at(25) },
+  ];
+  ydoc.getMap(AGENT_HIGHLIGHT_MAP).set(AGENT_HIGHLIGHT_KEY, stored);
+  const { editor, state } = liveState(ydoc, yDocToJson(ydoc), () => NOW);
+  try {
+    const people = new Map([['u-defty', 'Defty'], ['u-sam', 'Sam'], ['u-scribe', 'Scribe'], ['u-olive', 'Olive Owner']]);
+    const plan = highlightPlan(state.doc, activeHighlights(stored, NOW), (id) => collaboratorName(people, id));
+    // Fix round 1 (review I1): each affected block counts on its own. blk-b: three edits still in time (the expired one
+    // isn't counted), the latest Scribe's for Olive Owner; blk-c: only Scribe's (the second block of that edit); blk-d.
+    assert.deepEqual(plan.labels.map((l) => l.text), ['Scribe · for Olive Owner · 3 edits', 'Scribe · for Olive Owner', 'Defty · for Sam']);
+    assert.deepEqual(plan.labels.map((l) => l.blockIds), [['blk-b'], ['blk-c'], ['blk-d']]);
+    assert.deepEqual(plan.blocks.map((b) => b.blockId), ['blk-b', 'blk-c', 'blk-d']);
+    // A tie on time goes to the later entry.
+    const tie = [
+      { blockIds: ['blk-a'], agentUserId: 'u-defty', askerUserId: 'u-sam', until: at(5) },
+      { blockIds: ['blk-a'], agentUserId: 'u-scribe', askerUserId: 'u-sam', until: at(5) },
+    ];
+    assert.deepEqual(highlightPlan(state.doc, tie, (id) => collaboratorName(people, id)).labels.map((l) => l.text), ['Scribe · for Sam · 2 edits']);
+    // A viewer whose list hides the asker still sees only "A collaborator", with the count.
+    const guest = new Map([['u-scribe', 'Scribe']]);
+    assert.deepEqual(highlightPlan(state.doc, activeHighlights(stored, NOW), (id) => collaboratorName(guest, id)).labels.map((l) => l.text),
+      ['Scribe · for A collaborator · 3 edits', 'Scribe · for A collaborator', 'A collaborator · for A collaborator']);
+    // The plugin draws three labels (one per block), not five.
+    const widgets = agentHighlightsKey.getState(state)!.find().filter((d) => typeof (d as unknown as Drawn).type.toDOM === 'function');
+    assert.equal(widgets.length, 3);
+    assert.equal(highlightLabel({ agentUserId: 'u-scribe', askerUserId: 'u-olive' }, (id) => collaboratorName(people, id), 3), 'Scribe · for Olive Owner · 3 edits');
+    assert.equal(highlightLabel({ agentUserId: 'u-scribe', askerUserId: 'u-olive' }, (id) => collaboratorName(people, id), 1), 'Scribe · for Olive Owner');
+  } finally {
+    editor.destroy();
+  }
+});
+// Polish2 fix round 1 (review I1): the latest edit and the count are worked out per affected block, each block once per
+// edit. Consecutive blocks whose latest edit and count are the same share one label, at the first of them (a lone edit
+// over several blocks reads once, as the mockup's label does); `blockIds` says which blocks a label is for.
+test('polish2 r1 (I1): an edit counts on every block it touches; overlapping edits attribute each block to its own latest', () => {
+  const ydoc = jsonToYDoc(CONTENT);
+  const at = (minutes: number) => new Date(NOW + minutes * 60_000).toISOString();
+  const { editor, state } = liveState(ydoc, yDocToJson(ydoc), () => NOW);
+  try {
+    const people = new Map([['u-old', 'Old agent'], ['u-new', 'New agent'], ['u-sam', 'Sam']]);
+    const plan = (stored: AgentHighlightLike[]) => {
+      const drawn = highlightPlan(state.doc, activeHighlights(stored, NOW), (id) => collaboratorName(people, id));
+      return drawn.labels.map((l) => [l.text, l.blockIds]);
+    };
+    // An older edit on B, then a later one on A and B: B's latest is the later one, and B has 2 edits.
+    assert.deepEqual(plan([
+      { blockIds: ['blk-b'], agentUserId: 'u-old', askerUserId: 'u-sam', until: at(5) },
+      { blockIds: ['blk-a', 'blk-b'], agentUserId: 'u-new', askerUserId: 'u-sam', until: at(10) },
+    ]), [['New agent · for Sam', ['blk-a']], ['New agent · for Sam · 2 edits', ['blk-b']]]);
+    // The same, listed the other way round (time decides, not the list).
+    assert.deepEqual(plan([
+      { blockIds: ['blk-a', 'blk-b'], agentUserId: 'u-new', askerUserId: 'u-sam', until: at(10) },
+      { blockIds: ['blk-b'], agentUserId: 'u-old', askerUserId: 'u-sam', until: at(5) },
+    ]), [['New agent · for Sam', ['blk-a']], ['New agent · for Sam · 2 edits', ['blk-b']]]);
+    // A lone edit over A and B: both blocks are its, under one label.
+    assert.deepEqual(plan([{ blockIds: ['blk-a', 'blk-b'], agentUserId: 'u-new', askerUserId: 'u-sam', until: at(10) }]),
+      [['New agent · for Sam', ['blk-a', 'blk-b']]]);
+    // A lone edit over A and C, with B untouched between: each has its own label.
+    assert.deepEqual(plan([{ blockIds: ['blk-a', 'blk-c'], agentUserId: 'u-new', askerUserId: 'u-sam', until: at(10) }]),
+      [['New agent · for Sam', ['blk-a']], ['New agent · for Sam', ['blk-c']]]);
+    // A block listed twice in one edit counts once.
+    assert.deepEqual(plan([{ blockIds: ['blk-b', 'blk-b'], agentUserId: 'u-old', askerUserId: 'u-sam', until: at(5) }]),
+      [['Old agent · for Sam', ['blk-b']]]);
+    // Names still come only from the viewer's list: a hidden agent is "A collaborator", the count unchanged.
+    const hidden = highlightPlan(state.doc, activeHighlights([
+      { blockIds: ['blk-b'], agentUserId: 'u-old', askerUserId: 'u-sam', until: at(5) },
+      { blockIds: ['blk-a', 'blk-b'], agentUserId: 'u-new', askerUserId: 'u-sam', until: at(10) },
+    ], NOW), (id) => collaboratorName(new Map([['u-sam', 'Sam']]), id));
+    assert.deepEqual(hidden.labels.map((l) => l.text), ['A collaborator · for Sam', 'A collaborator · for Sam · 2 edits']);
+  } finally {
+    editor.destroy();
+  }
+});
+
+type AgentHighlightLike = { blockIds: string[]; agentUserId: string; askerUserId: string; until: string };
+// Polish2 fix round 2 (review I1, the coordinator's ruling): a run of adjacent blocks with the same latest edit and count
+// keeps one label, and now reads as one group. Each highlighted block's decoration says where it sits in its run
+// (data-agent-run: single, start, middle, end), so the tint and bar run on with no gap (globals.css); a run of two or
+// more says its extent to assistive tech ("applies to 2 paragraphs below"). A neighbouring run has its own label.
+test('polish2 r2 (I1): runs carry their place, one label with its extent, and a boundary between runs', () => {
+  const at = (minutes: number) => new Date(NOW + minutes * 60_000).toISOString();
+  const draw = (stored: unknown[]) => {
+    const ydoc = jsonToYDoc(CONTENT);
+    ydoc.getMap(AGENT_HIGHLIGHT_MAP).set(AGENT_HIGHLIGHT_KEY, stored);
+    const { editor, state } = liveState(ydoc, yDocToJson(ydoc), () => NOW);
+    try {
+      const drawn = agentHighlightsKey.getState(state)!.find() as unknown as Array<Drawn & { from: number }>;
+      const runs = drawn.filter((d) => d.type.attrs?.['data-agent-highlight']).sort((a, b) => a.from - b.from)
+        .map((d) => d.type.attrs!['data-agent-run']);
+      const labels = withDom(() => drawn.filter((d) => typeof d.type.toDOM === 'function').sort((a, b) => a.from - b.from).map((d) => {
+        const label = d.type.toDOM!();
+        const extent = label.querySelector('[data-agent-run-extent]');
+        return { text: label.textContent, extent: extent?.textContent ?? null };
+      }));
+      const plan = highlightPlan(state.doc, activeHighlights(stored, NOW), nameFor);
+      return { runs, labels, extents: plan.labels.map((l) => l.extent ?? null) };
+    } finally {
+      editor.destroy();
+    }
+  };
+  // A lone edit on A and B: one label, marked as a 2-block run; A starts the run and B ends it.
+  const lone = draw([{ blockIds: ['blk-a', 'blk-b'], agentUserId: 'u-defty', askerUserId: 'u-sam', until: at(10) }]);
+  assert.deepEqual(lone.runs, ['start', 'end']);
+  assert.deepEqual(lone.labels, [{ text: 'Defty · for Sam · applies to 2 paragraphs below', extent: ' · applies to 2 paragraphs below' }]);
+  assert.deepEqual(lone.extents, ['applies to 2 paragraphs below']);
+  // Three blocks (the list among them): start, middle, end; "blocks", since not all are paragraphs.
+  const three = draw([{ blockIds: ['blk-a', 'blk-b', 'blk-c'], agentUserId: 'u-defty', askerUserId: 'u-sam', until: at(10) }]);
+  assert.deepEqual(three.runs, ['start', 'middle', 'end']);
+  assert.deepEqual(three.extents, ['applies to 3 blocks below']);
+  // Two adjacent runs with different latest edits: two labels, each run with its own start and end (the boundary).
+  const two = draw([
+    { blockIds: ['blk-a', 'blk-b'], agentUserId: 'u-defty', askerUserId: 'u-sam', until: at(5) },
+    { blockIds: ['blk-c', 'blk-d'], agentUserId: 'u-defty', askerUserId: 'u-sam', until: at(10) },
+  ]);
+  assert.deepEqual(two.runs, ['start', 'end', 'start', 'end']);
+  assert.equal(two.labels.length, 2);
+  assert.deepEqual(two.extents, ['applies to 2 paragraphs below', 'applies to 2 blocks below']);
+  // A block of its own: "single", and no extent.
+  const single = draw([{ blockIds: ['blk-b'], agentUserId: 'u-defty', askerUserId: 'u-sam', until: at(10) }]);
+  assert.deepEqual(single.runs, ['single']);
+  assert.deepEqual(single.labels, [{ text: 'Defty · for Sam', extent: null }]);
+  // The stylesheet joins a run: no margin inside it (padding keeps the spacing), so the tint and bar have no gap.
+  const css = readFileSync(fileURLToPath(new URL('../../app/globals.css', import.meta.url)), 'utf8');
+  assert.match(css, /\.deft-agent-edit\[data-agent-run="start"\],\s*\.deft-agent-edit\[data-agent-run="middle"\] \{[^}]*margin-bottom: 0;/);
+  assert.match(css, /\.deft-agent-edit\[data-agent-run="middle"\],\s*\.deft-agent-edit\[data-agent-run="end"\] \{[^}]*margin-top: 0;[^}]*padding-top: 4px;/);
 });

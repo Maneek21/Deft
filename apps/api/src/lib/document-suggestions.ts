@@ -1013,14 +1013,40 @@ export async function listDocumentSuggestions(i: { orgId: string; documentId: st
 }
 
 export type SuggestionReview = { id: string; status: string; asker: { id: string; name: string };
-  blocks: Array<{ block_id: string; before: JSONContent | null; after: JSONContent | null; conflict: boolean }> };
+  blocks: Array<{ block_id: string; before: JSONContent | null; after: JSONContent | null; conflict: boolean;
+    /** The block just before it in the proposed document, by id only; null when it is first, or for a removed block. */
+    previous_block_id: string | null }> };
+
+/**
+ * The block before each block in the proposed document, by id, as
+ * applyProposalToJson reads it: a block's first place, and null for the
+ * first block (or one before it with no id).
+ */
+function previousInProposed(proposed: unknown): Map<string, string | null> {
+  const content: unknown = isRecord(proposed) ? proposed.content : undefined;
+  const nodes = Array.isArray(content) ? content : [];
+  const idAt = (at: number): string | null => {
+    const node: unknown = nodes[at];
+    const attrs: unknown = isRecord(node) ? node.attrs : undefined;
+    return isRecord(attrs) && typeof attrs.id === 'string' ? attrs.id : null;
+  };
+  const previous = new Map<string, string | null>();
+  nodes.forEach((_, at) => {
+    const id = idAt(at);
+    if (id !== null && !previous.has(id)) previous.set(id, at > 0 ? idAt(at - 1) : null);
+  });
+  return previous;
+}
 
 /**
  * The suggestion in full, for the person who asked (404 and 403 as
  * askersSuggestion): each changed block as it was when proposed (`before`,
  * null for an added one) and as the edit makes it (`after`, null for a
- * deleted one), and whether it changed since (`conflict`), with the document
- * revision the review was read at: applying passes it back.
+ * deleted one), whether it changed since (`conflict`) and the block before
+ * it in the proposed document (`previous_block_id`, an id only: applying puts
+ * a block the document doesn't have after it, and the review's preview does
+ * the same through proposalOrder), with the document revision the review was
+ * read at: applying passes it back.
  */
 export async function reviewSuggestion(i: { orgId: string; suggestionId: string; userId: string; documentId?: string }): Promise<SuggestionReview & {
   revision: number; summary: string; created_at: Date; expires_at: Date;
@@ -1035,14 +1061,17 @@ export async function reviewSuggestion(i: { orgId: string; suggestionId: string;
   const current = blocksById(await currentContent(db, i.orgId, row.document_id));
   const base = blocksById(row.base_json);
   const proposed = blocksById(row.proposed_json);
+  const previous = previousInProposed(row.proposed_json);
   const blocks = row.changed_block_ids.map((id) => {
     const before = base.get(id) ?? null;
     const now = current.get(id);
+    const after = proposed.get(id) ?? null;
     return {
       block_id: id,
       before,
-      after: proposed.get(id) ?? null,
+      after,
       conflict: before !== null && (now ? blockHash(now) : null) !== blockHash(before),
+      previous_block_id: after === null ? null : previous.get(id) ?? null,
     };
   });
   return {

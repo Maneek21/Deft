@@ -34,25 +34,21 @@ import {
   Pin,
   MoreHorizontal,
   Copy,
-  Hash,
   Image as ImageIcon,
   BookOpen,
   FileText,
-  Users,
   CheckSquare,
   Clock,
   Bookmark,
   Mic,
   ChevronDown,
   ChevronRight,
-  Bell,
-  BellOff,
   MailOpen,
   Forward,
   Sparkles,
 } from 'lucide-react';
 import { formatMessageTime, formatDayLabel, isSameDay, formatTimeWithSenderZone } from '@/lib/time';
-import { TabStrip } from './tab-strip';
+import { SpaceChatHeader } from './space-chat-header';
 import { EmojiPicker } from './emoji-picker';
 import { FileDropZone, useFileUpload, UploadProgress } from './file-upload';
 import { Lightbox } from './lightbox';
@@ -86,7 +82,8 @@ import {
   readHistoryPage,
 } from '@/lib/chat-history-merge';
 import { ChatLoadError } from './chat-load-error';
-import { MessageDocuments, useDocumentCardsRefresh } from './documents/document-card';
+import { MessageDocuments, messageAuthor, messageLinkPreviews, useDocumentCardsRefresh } from './documents/document-card';
+import { JumpToLatestPill } from './jump-to-latest-pill';
 import { DocumentPicker, PendingDocuments, type PickedDocument } from './documents/document-picker';
 import { SpaceDocsTab } from './documents/space-docs-tab';
 import {
@@ -1478,10 +1475,11 @@ export function SpaceChat({
           className="px-3 md:px-5 flex-shrink-0 border-b"
           style={{ borderColor: 'var(--border-default, var(--outline-variant))' }}
         >
-          {/* Row 1: channel name + topic + actions */}
-          <TabStrip className="h-[48px] items-center relative">
-            {!isDm && <Hash size={15} strokeWidth={1.5} style={{ color: 'var(--on-surface-variant)' }} />}
-            {renamingSpace ? (
+          <SpaceChatHeader
+            isDm={isDm}
+            name={displayName}
+            onStartRename={isDm ? undefined : () => { setRenamingSpace(true); setRenameValue(displayName); }}
+            renameInput={renamingSpace ? (
               <input
                 autoFocus
                 value={renameValue}
@@ -1497,90 +1495,24 @@ export function SpaceChat({
                   if (e.key === 'Escape') { setRenamingSpace(false); setRenameValue(displayName); }
                 }}
                 onBlur={() => { setRenamingSpace(false); setRenameValue(displayName); }}
-                className="text-[14px] font-semibold bg-transparent outline-none px-1 rounded"
+                className="min-w-0 text-[14px] font-semibold bg-transparent outline-none px-1 rounded"
                 style={{ color: 'var(--on-surface)', border: '1px solid var(--primary-container)', minWidth: '80px' }}
               />
-            ) : (
-              <h2
-                className="text-[14px] font-semibold cursor-pointer flex-shrink-0"
-                style={{ color: 'var(--on-surface)' }}
-                onDoubleClick={() => { if (!isDm) { setRenamingSpace(true); setRenameValue(displayName); } }}
-                title={isDm ? undefined : 'Double-click to rename'}
-              >
-                {displayName}
-              </h2>
-            )}
-
-            {/* Topic (truncated) */}
-            {spaceTopic && !isDm && (
-              <>
-                <span className="text-[11px] mx-1" style={{ color: 'var(--outline)' }}>|</span>
-                <span className="text-[12px] truncate max-w-[200px] md:max-w-[300px]"
-                  style={{ color: 'var(--on-surface-variant)' }}
-                  title={spaceTopic}>
-                  {spaceTopic}
-                </span>
-              </>
-            )}
-
-            {/* Chat and Docs tabs (F13) */}
-            {(['chat', 'docs'] as const).map((tab) => (
-              <button
-                key={tab}
-                type="button"
-                role="tab"
-                aria-selected={activeTab === tab}
-                onClick={() => setActiveTab(tab)}
-                className="deft-pill ml-1 min-h-[38px] flex-shrink-0 md:min-h-[30px]"
-                style={{
-                  color: activeTab === tab ? 'var(--primary)' : 'var(--on-surface-variant)',
-                  background: activeTab === tab ? 'var(--accent-muted)' : undefined,
-                }}
-              >
-                {tab === 'chat' ? 'Chat' : 'Docs'}
-              </button>
-            ))}
-
-            {/* Spacer */}
-            <div className="flex-1" />
-
-            {/* Pin count */}
-            {pinCount > 0 && (
-              <button className="deft-pill hidden min-h-[30px] items-center gap-1 md:flex"
-                style={{ color: 'var(--on-surface-variant)' }}
-                title={`${pinCount} pinned messages`}>
-                <Pin size={12} strokeWidth={1.5} />
-                <span>{pinCount}</span>
-              </button>
-            )}
-
-            {/* Member count */}
-            <button
-              onClick={() => setShowMembers(true)}
-              className="deft-pill hidden min-h-[30px] items-center gap-1 md:flex"
-              style={{ color: 'var(--on-surface-variant)' }}
-              title="View members"
-            >
-              <Users size={13} strokeWidth={1.5} />
-              <span>{memberCount}</span>
-            </button>
-
-            {/* Mute toggle */}
-            <button
-              onClick={async () => {
-                const newMuted = !isMuted;
-                setIsMuted(newMuted);
-                await api.patch(`/api/spaces/${spaceId}/mute`, { muted: newMuted });
-              }}
-              className="deft-pill deft-pill-icon hidden min-h-[30px] items-center justify-center md:flex"
-              style={{ color: isMuted ? 'var(--status-red)' : 'var(--on-surface-variant)' }}
-              title={isMuted ? 'Unmute channel' : 'Mute channel'}
-            >
-              {isMuted ? <BellOff size={14} strokeWidth={1.5} /> : <Bell size={14} strokeWidth={1.5} />}
-            </button>
-
-            {/* Huddle button */}
-            {HUDDLES_ENABLED && (() => {
+            ) : undefined}
+            topic={spaceTopic}
+            spaceDescription={spaceDescription}
+            activeTab={activeTab}
+            onTab={setActiveTab}
+            pinCount={pinCount}
+            memberCount={memberCount}
+            onMembers={() => setShowMembers(true)}
+            isMuted={isMuted}
+            onToggleMute={() => {
+              const newMuted = !isMuted;
+              setIsMuted(newMuted);
+              void api.patch(`/api/spaces/${spaceId}/mute`, { muted: newMuted });
+            }}
+            huddle={HUDDLES_ENABLED ? (() => {
               const inThisHuddle = huddleSpaceId === spaceId;
               const huddleHere = activeHuddles.get(spaceId);
               const othersInHuddle = !inThisHuddle && huddleHere && huddleHere.participants.length > 0;
@@ -1588,7 +1520,7 @@ export function SpaceChat({
               if (inThisHuddle) {
                 return (
                   <button type="button" disabled aria-label={`You are in the huddle in ${displayName}`}
-                    className="deft-pill min-h-[44px] md:min-h-[30px]"
+                    className="deft-pill"
                     style={{ background: '#22c55e', color: 'white' }} title="You're in this huddle">
                     <Mic size={13} strokeWidth={1.5} />
                     <span className="hidden md:inline">In Huddle</span>
@@ -1601,7 +1533,7 @@ export function SpaceChat({
                     disabled={huddleBusy}
                     aria-label={`Join huddle in ${displayName} with ${huddleHere!.participants.length} participants`}
                     aria-busy={huddleBusy}
-                    className="deft-pill min-h-[44px] animate-pulse disabled:cursor-wait disabled:opacity-60 md:min-h-[30px]"
+                    className="deft-pill animate-pulse disabled:cursor-wait disabled:opacity-60"
                     style={{ background: 'rgba(34,197,94,0.15)', color: '#22c55e' }}
                     title={`${huddleHere!.participants.length} in huddle — click to join`}>
                     <Mic size={13} strokeWidth={1.5} />
@@ -1614,61 +1546,28 @@ export function SpaceChat({
                   disabled={huddleBusy}
                   aria-label={`Start a huddle in ${displayName}`}
                   aria-busy={huddleBusy}
-                  className="deft-pill min-h-[44px] disabled:cursor-wait disabled:opacity-60 md:min-h-[30px]"
+                  className="deft-pill disabled:cursor-wait disabled:opacity-60"
                   style={{ color: 'var(--on-surface-variant)' }}
                   title="Start a huddle">
                   <Mic size={13} strokeWidth={1.5} />
                   <span className="hidden md:inline">{huddleBusy ? 'Connecting…' : 'Huddle'}</span>
                 </button>
               );
-            })()}
-
-            {/* Catch Up */}
-            <button
-              onClick={async () => {
-                setRecapLoading(true);
-                try {
-                  const res = await api.post(`/api/spaces/${spaceId}/recap`);
-                  const data = await res.json();
-                  if (res.ok) setRecapSummary(data.summary);
-                  else setRecapSummary(`Failed to generate summary: ${data.error || 'Unknown error'}`);
-                } catch { setRecapSummary('Failed to connect to the server.'); }
-                setRecapLoading(false);
-              }}
-              aria-label="Catch up on this space"
-              title="Catch Up"
-              className="deft-pill min-h-[38px] md:min-h-[30px]"
-              style={{ background: 'var(--accent-muted)', color: 'var(--primary)' }}
-              disabled={recapLoading}
-            >
-              <Sparkles size={14} strokeWidth={1.7} className={recapLoading ? 'animate-pulse' : ''} />
-              <span className="hidden md:inline">{recapLoading ? 'Reading...' : 'Catch Up'}</span>
-            </button>
-
-            {/* Knowledge */}
-            <button
-              onClick={() => setShowKnowledge(!showKnowledge)}
-              aria-label={showKnowledge ? 'Close knowledge panel' : 'Open knowledge panel'}
-              className="deft-pill deft-pill-icon min-h-[38px] md:min-h-[30px]"
-              style={{
-                color: showKnowledge ? 'var(--primary)' : 'var(--on-surface-variant)',
-                background: showKnowledge ? 'var(--accent-muted)' : undefined,
-              }}
-              title="Knowledge"
-            >
-              <BookOpen size={14} strokeWidth={1.5} />
-            </button>
-          </TabStrip>
-
-          {/* Row 2: Description (collapsible, only if exists) */}
-          {spaceDescription && !isDm && (
-            <div className="pb-2 -mt-1">
-              <p className="text-[11px] truncate" style={{ color: 'var(--on-surface-variant)', opacity: 0.7 }}
-                title={spaceDescription}>
-                {spaceDescription}
-              </p>
-            </div>
-          )}
+            })() : null}
+            recapLoading={recapLoading}
+            onCatchUp={async () => {
+              setRecapLoading(true);
+              try {
+                const res = await api.post(`/api/spaces/${spaceId}/recap`);
+                const data = await res.json();
+                if (res.ok) setRecapSummary(data.summary);
+                else setRecapSummary(`Failed to generate summary: ${data.error || 'Unknown error'}`);
+              } catch { setRecapSummary('Failed to connect to the server.'); }
+              setRecapLoading(false);
+            }}
+            showKnowledge={showKnowledge}
+            onToggleKnowledge={() => setShowKnowledge(!showKnowledge)}
+          />
         </div>
         {showMembers && (
           <SpaceMembersPanel
@@ -1774,7 +1673,7 @@ export function SpaceChat({
                     <span
                       className="text-[11px] font-semibold uppercase"
                       style={{
-                        color: 'var(--outline-variant)',
+                        color: 'var(--outline)',
                         letterSpacing: '0.05em',
                         fontFamily: 'var(--font-mono)',
                       }}
@@ -2169,7 +2068,7 @@ export function SpaceChat({
                                     {msg.edited_at && <EditedIndicator messageId={msg.id} />}
                                   </div>
                                   <MessageFiles files={[...(msg.files || []), ...getEmbeddedFiles(msg.content)]} onImageClick={setLightboxSrc} />
-                                  {linkPreviews.get(msg.id)?.map((preview, pi) => (
+                                  {messageLinkPreviews(linkPreviews.get(msg.id), meta, msg.content).map((preview, pi) => (
                                     <LinkPreviewCard key={`lp-${pi}`} preview={preview} />
                                   ))}
                                   <MessageDocuments
@@ -2179,6 +2078,9 @@ export function SpaceChat({
                                     spaceName={spaceName}
                                     isDm={isDm}
                                     promptIds={msg.user_id === user?.id ? postingPrompts[msg.id] : undefined}
+                                    text={msg.content}
+                                    author={messageAuthor(msg, orgMembers)}
+                                    selfId={user?.id ?? null}
                                     onPromptClosed={(documentId) => setPostingPrompts((current) => {
                                       const left = (current[msg.id] ?? []).filter((id) => id !== documentId);
                                       const next = { ...current };
@@ -2347,7 +2249,7 @@ export function SpaceChat({
                                     {msg.edited_at && <EditedIndicator messageId={msg.id} />}
                                   </div>
                                   <MessageFiles files={[...(msg.files || []), ...getEmbeddedFiles(msg.content)]} onImageClick={setLightboxSrc} />
-                                  {linkPreviews.get(msg.id)?.map((preview, pi) => (
+                                  {messageLinkPreviews(linkPreviews.get(msg.id), meta, msg.content).map((preview, pi) => (
                                     <LinkPreviewCard key={`lp-${pi}`} preview={preview} />
                                   ))}
                                   <MessageDocuments
@@ -2357,6 +2259,9 @@ export function SpaceChat({
                                     spaceName={spaceName}
                                     isDm={isDm}
                                     promptIds={msg.user_id === user?.id ? postingPrompts[msg.id] : undefined}
+                                    text={msg.content}
+                                    author={messageAuthor(msg, orgMembers)}
+                                    selfId={user?.id ?? null}
                                     onPromptClosed={(documentId) => setPostingPrompts((current) => {
                                       const left = (current[msg.id] ?? []).filter((id) => id !== documentId);
                                       const next = { ...current };
@@ -2441,13 +2346,7 @@ export function SpaceChat({
             );
           })}
           <div ref={messagesEndRef} />
-          {showJumpToLatest && (
-            <button onClick={scrollToBottom}
-              className="sticky bottom-4 left-1/2 -translate-x-1/2 px-3 py-1.5 rounded-full text-[0.75rem] font-medium z-10"
-              style={{ background: 'var(--primary-container)', color: '#fff', boxShadow: 'var(--glass-shadow)' }}>
-              ↓ Jump to latest
-            </button>
-          )}
+          {showJumpToLatest && <JumpToLatestPill onClick={scrollToBottom} />}
         </div>
 
         {visibleDeftyWork(deftyWork, spaceId, null, messages.filter(message => !message.is_deleted).map(message => message.id)).length > 0 && <DeftyWorkingIndicator />}
@@ -2883,7 +2782,7 @@ function ThreadIndicator({
     <button
       onClick={onClick}
       className="flex items-center gap-1.5 mt-1.5 text-[12px] font-medium group"
-      style={{ color: 'var(--primary-container)', fontWeight: 500, transition: '150ms cubic-bezier(0.16, 1, 0.3, 1)' }}
+      style={{ color: 'var(--accent)', fontWeight: 500, transition: '150ms cubic-bezier(0.16, 1, 0.3, 1)' }}
     >
       {hasUnread && (
         <div className="w-2 h-2 rounded-full flex-shrink-0" style={{ background: 'var(--primary, #6366f1)' }} />

@@ -1,7 +1,7 @@
 'use client';
 
 // The document page's right panel (spec 5.3, mockup 2; plan Task F12): three
-// tabs, Comments, Changes and Mentions. Changes is the version list and shows
+// tabs, Comments, History and Mentions. History is the version list and shows
 // only to someone who can edit (spec 5.6). Comments and Mentions come with
 // S6. On a desktop the panel is a column beside the document; at phone width
 // (below 768 px) it is a bottom sheet.
@@ -11,6 +11,7 @@ import { X } from 'lucide-react';
 import { AppBottomSheet } from '@/components/overlay-primitives';
 import { DocumentHistoryPanel } from './document-history-panel';
 import type { SessionScope } from './document-keys';
+import type { LiveContent } from '@/lib/document-live-content';
 
 export type PanelTab = 'comments' | 'changes' | 'mentions';
 
@@ -29,14 +30,19 @@ export function useIsPhone(): boolean {
   );
 }
 
-const TAB_LABEL: Record<PanelTab, string> = { comments: 'Comments', changes: 'Changes', mentions: 'Mentions' };
+// The `changes` tab reads "History" (DOCS-UI U13, design 3.6, ruling R2); its value stays `changes` for links and tests.
+const TAB_LABEL: Record<PanelTab, string> = { comments: 'Comments', changes: 'History', mentions: 'Mentions' };
 
-function PanelBody({ tab, onTab, canSeeHistory, documentId, scope, names, onClose }: {
+const panelTabs = (canSeeHistory: boolean): PanelTab[] => (canSeeHistory ? ['comments', 'changes', 'mentions'] : ['comments', 'mentions']);
+/** The tab shown: the one asked for when the viewer may see it, else Comments. */
+const shownTab = (tab: PanelTab, canSeeHistory: boolean): PanelTab => (panelTabs(canSeeHistory).includes(tab) ? tab : 'comments');
+
+function PanelBody({ tab, onTab, canSeeHistory, documentId, scope, names, onClose, liveContent }: {
   tab: PanelTab; onTab: (tab: PanelTab) => void; canSeeHistory: boolean; documentId: string; scope: SessionScope;
-  names: ReadonlyMap<string, string>; onClose: () => void;
+  names: ReadonlyMap<string, string>; onClose: () => void; liveContent?: LiveContent | null;
 }) {
-  const tabs: PanelTab[] = canSeeHistory ? ['comments', 'changes', 'mentions'] : ['comments', 'mentions'];
-  const shown = tabs.includes(tab) ? tab : 'comments';
+  const tabs = panelTabs(canSeeHistory);
+  const shown = shownTab(tab, canSeeHistory);
   return (
     <div className="flex min-h-0 min-w-0 flex-1 flex-col">
       <div className="flex min-w-0 items-end gap-1 px-2" style={{ borderBottom: '1px solid var(--outline-variant)' }}>
@@ -48,7 +54,7 @@ function PanelBody({ tab, onTab, canSeeHistory, documentId, scope, names, onClos
               role="tab"
               aria-selected={shown === t}
               onClick={() => onTab(t)}
-              className="min-h-[40px] flex-shrink-0 whitespace-nowrap text-[13px]"
+              className="deft-control deft-control-md flex-shrink-0 whitespace-nowrap text-[13px]"
               style={{
                 color: shown === t ? 'var(--on-surface)' : 'var(--on-surface-variant)',
                 fontWeight: shown === t ? 600 : 400,
@@ -59,14 +65,14 @@ function PanelBody({ tab, onTab, canSeeHistory, documentId, scope, names, onClos
             </button>
           ))}
         </div>
-        <button type="button" onClick={onClose} aria-label="Close panel" className="mb-1 flex h-9 w-9 flex-shrink-0 items-center justify-center rounded-md"
+        <button type="button" onClick={onClose} aria-label="Close panel" className="deft-control deft-control-md mb-1 flex flex-shrink-0 items-center justify-center rounded-md"
           style={{ color: 'var(--on-surface-variant)' }}>
           <X size={15} />
         </button>
       </div>
       <div role="tabpanel" aria-label={TAB_LABEL[shown]} className="min-h-0 min-w-0 flex-1 overflow-y-auto">
         {shown === 'changes' ? (
-          <DocumentHistoryPanel documentId={documentId} scope={scope} names={names} />
+          <DocumentHistoryPanel documentId={documentId} scope={scope} names={names} liveContent={liveContent} />
         ) : (
           <p className="p-4 text-[13px]" style={{ color: 'var(--on-surface-variant)' }}>
             {shown === 'comments' ? 'Comments are coming soon.' : 'Mentions of this document are coming soon.'}
@@ -86,11 +92,15 @@ export function DocumentRightPanel(props: {
   documentId: string;
   scope: SessionScope;
   names: ReadonlyMap<string, string>;
+  /** The live editor's content, for History's comparison (null while the page is read-only). */
+  liveContent?: LiveContent | null;
 }) {
   const phone = useIsPhone();
   if (phone) {
     return (
-      <AppBottomSheet open onClose={props.onClose} title="Document panel">
+      // Polish2 P6: the sheet is named by its tab ("History"), not the generic "Document panel". Polish3 P18: the
+      // selected tab right under it already shows that word, so the title names the sheet without being drawn.
+      <AppBottomSheet open onClose={props.onClose} title={TAB_LABEL[shownTab(props.tab, props.canSeeHistory)]} titleHidden>
         <div className="flex max-h-[56vh] min-h-[40vh] min-w-0 flex-col">
           <PanelBody {...props} />
         </div>

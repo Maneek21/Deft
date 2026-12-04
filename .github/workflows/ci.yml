@@ -220,18 +220,38 @@ jobs:
           src/lib/drive-tree.test.ts
           src/lib/drive-actions.test.ts
           src/components/drive/drive-sidebar.test.tsx
+          src/components/drive/drive-table.test.tsx
+          src/components/drive/drives-without-manager.test.tsx
           src/components/documents/posting-prompt.test.tsx
           src/lib/collab-status.test.ts
           src/lib/legacy-notes-redirect.test.ts
+          src/components/controls/controls.test.tsx
           src/components/documents/document-header.test.tsx
+          src/lib/version-compare.test.ts
+          src/lib/version-labels.test.ts
+          src/lib/document-live-content.test.ts
           src/lib/meeting-notes.test.ts
+          src/lib/day-event-layout.test.ts
+          src/lib/touch-floor-chrome.test.tsx
+          src/lib/theme-contrast.test.ts
           src/lib/suggestion-review.test.ts
           src/components/documents/suggestion-banner.test.tsx
+          src/lib/document-copy.test.ts
+          src/components/documents/suggestion-change-list.test.tsx
           src/components/documents/document-edit-preview.test.tsx
+          src/components/documents/document-suggestion-card.test.tsx
           src/lib/editor/agent-highlights.test.ts
+          src/lib/editor/suggestion-preview.test.ts
           src/lib/agent-edit-undo.test.ts
           src/components/documents/agent-edit-setting.test.tsx
           src/components/documents/new-document-menu.test.tsx
+          src/lib/share-access.test.ts
+          src/components/documents/principal-picker.test.tsx
+          src/components/overlay-stack.test.ts
+          src/lib/template-data-bundle.test.ts
+          src/lib/template-previews.test.ts
+          src/lib/document-links.test.ts
+          src/components/jump-to-latest-pill.test.tsx
       - name: Install locked browser for mounted App contracts
         run: pnpm exec playwright install --with-deps chromium
       - name: Test public space preview reads
@@ -273,10 +293,16 @@ jobs:
           src/lib/chat-documents-mounted.test.ts
           src/lib/thread-slash-commands-mounted.test.ts
           src/lib/drive-page-mounted.test.ts
+          src/lib/settings-drives-mounted.test.ts
           src/lib/document-page-mounted.test.ts
           src/lib/document-agent-highlights-mounted.test.ts
+          src/lib/document-suggestion-preview-mounted.test.ts
+          src/lib/docs-ui-polish2-mounted.test.ts
+          src/lib/docs-ui-polish3-mounted.test.ts
+          src/lib/controls-mounted.test.ts
           src/lib/suggestion-review-mounted.test.ts
           src/lib/meeting-notes-drive-mounted.test.ts
+          src/lib/calendar-day-view-mounted.test.ts
           src/lib/error-telemetry-mounted.test.ts
           src/lib/report-problem-mounted.test.ts
           src/lib/report-problem-reopen-mounted.test.ts
@@ -292,6 +318,8 @@ jobs:
         run: pnpm --filter @deft/web exec tsx --test src/lib/no-outside-requests-next-browser.test.mjs
       - name: Test bounded resource observation claim deadlines
         run: pnpm --filter @deft/api exec tsx --test src/lib/app-resource-sync-claim-budget.test.ts
+      - name: Test that the suggestion preview places new blocks as applying does
+        run: pnpm --filter @deft/api exec tsx --test src/lib/proposal-order-equivalence.test.ts
       - name: Type check API
         run: pnpm --filter @deft/api typecheck
       - name: Type check Web

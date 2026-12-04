@@ -19,30 +19,39 @@
 //   again from the server, with "This document is too large. Split it into
 //   sub-pages.";
 // - no access (4403/4404 on the live connection, or 403/404 from either the
-//   document's read or the read-only copy's): "You no longer have access to
-//   this document.", the live connection closes, the cached copies are
-//   dropped and nothing of the document stays on screen (rule C4).
+//   document's read or the read-only copy's): "You don't have access to this
+//   document" (DOCS-UI U13: an EmptyState with "Go to Drives", naming no
+//   one), the live connection closes, the cached copies are dropped and
+//   nothing of the document stays on screen (rule C4).
+// - loading: a skeleton title and three lines; another failure to read it:
+//   "Couldn't load this document" with "Try again" (DOCS-UI U13).
 // The title can be edited only by an editor while the page isn't read-only.
 //
 // Header: breadcrumb, presence, History and Share (edit and up), ⋯ (copy
 // link; move and delete for editors). Presence and carets name people by user
 // id through the members list (the people rule), else "A collaborator"
-// (lib/collab-people.ts). The right panel's Changes tab is the version list
+// (lib/collab-people.ts). The right panel's History tab is the version list
 // (edit and up); on a phone the panel is a bottom sheet. The editors load
-// through next/dynamic (document-lazy.tsx).
+// through next/dynamic (document-lazy.tsx). The "Edited" line under the
+// title is live: the live editor reports an agent's edit (onAgentEdit) and
+// the page reads the document again (O5, DOCS-UI U13).
 //
 // Agents' suggested edits (M9; M6's routes): above the title, the person who
-// asked sees "{agent} has {N} suggested changes for you · Review"
-// (suggestion-banner.tsx); everyone else sees only that one is pending.
-// Review, or /d/<id>?review=<sid>, opens the tracked-changes review in place
-// of the banner (suggestion-review.tsx). Agent-edit highlights are the
-// editor's (lib/editor/agent-highlights.ts).
+// asked sees "{agent} has {N} suggested changes for you" with "Review
+// changes" (suggestion-banner.tsx); everyone else sees only that one is
+// pending. "Review changes", or /d/<id>?review=<sid>, opens the review
+// (suggestion-review.tsx, DOCS-UI U6): a 380 px column in the right panel's
+// place on a desktop, a bar fixed to the bottom on a phone. The page holds
+// the review's selection and active change, so the live editor draws the
+// same changes in place (lib/editor/suggestion-preview.ts); a read-only page
+// draws nothing. Agent-edit highlights are the editor's
+// (lib/editor/agent-highlights.ts).
 
 import { useCallback, useEffect, useMemo, useRef, useState, type KeyboardEvent } from 'react';
 import { useRouter } from 'next/navigation';
 import useSWR, { useSWRConfig } from 'swr';
-import type { JSONContent } from '@tiptap/core';
-import { X } from 'lucide-react';
+import { FileText, Lock } from 'lucide-react';
+import type { Editor, JSONContent } from '@tiptap/core';
 import { api } from '@/lib/api';
 import { useAuth } from '@/lib/auth-context';
 import { getSocket } from '@/lib/socket';
@@ -50,16 +59,20 @@ import { isNoAccess } from '@/lib/drive-actions';
 import { createDocumentProvider, READ_ONLY_RETRY_MS, READ_ONLY_STATUSES, type CollabStatus } from '@/lib/collab-provider';
 import { collaboratorName, namesWithDefty } from '@/lib/collab-people';
 import { announceDocumentUpdated } from '@/lib/document-events';
+import { liveContentOf } from '@/lib/document-live-content';
 import type { DocumentUser } from '@/lib/editor/document-extensions';
+import type { SuggestionPreviewModel } from '@/lib/editor/suggestion-preview';
 import { AppDialog } from '@/components/overlay-primitives';
+import { Callout } from '@/components/controls/callout';
+import { EmptyState } from '@/components/empty-state';
 import { canEditRole, DocumentHeader, EditedLine, type BreadcrumbItem, type DocRole, type PresenceUser } from './document-header';
 import { LazyDocumentEditor, LazyDocumentReadOnly } from './document-lazy';
-import { DocumentRightPanel, type PanelTab } from './document-right-panel';
+import { DocumentRightPanel, useIsPhone, type PanelTab } from './document-right-panel';
 import { DocumentShareDialog } from './document-share-dialog';
 import { DocumentMoveDialog } from './document-move-dialog';
 import { SuggestionBanner } from './suggestion-banner';
-import { SuggestionReviewPanel } from './suggestion-review';
-import type { SuggestionList } from '@/lib/suggestion-review';
+import { SuggestionReviewBar, SuggestionReviewPanel, type SuggestionReviewProps } from './suggestion-review';
+import { suggestionPreviewModel, type SuggestionList, type SuggestionReview } from '@/lib/suggestion-review';
 import { documentContentKey, documentKey, documentSuggestionsKey, fetchScopedJson, membersKey, sendWrite } from './document-keys';
 
 export type DocumentView = {
@@ -181,43 +194,121 @@ function usePresence(session: Session | null, selfId: string | null): Present[] 
 
 const NO_PRESENT: Present[] = [];
 
+/** A title is one line: pasted line breaks become spaces. */
+const oneLine = (value: string) => value.replace(/\s*[\r\n]+\s*/g, ' ');
+
+/**
+ * The document's title. Polish2 P2: a long unbroken title wraps (overflow-wrap: anywhere) rather than being clipped
+ * mid-glyph, so the editable field is a one-line-at-a-time textarea that grows with its text (Enter saves, as before).
+ * Polish2 P3: `deft-doc-title` keeps it 1.75rem on a phone, where globals.css sets every field to 16 px (iOS zoom).
+ */
 function TitleField({ title, editable, onSave }: { title: string; editable: boolean; onSave: (next: string) => void }) {
-  const className = 'w-full min-w-0 bg-transparent text-[1.75rem] font-bold leading-tight outline-none md:text-[2rem]';
-  if (!editable) return <h1 className={`${className} break-words`} style={{ color: 'var(--on-surface)' }}>{title.trim() || 'Untitled'}</h1>;
+  const className = 'deft-doc-title block w-full min-w-0 bg-transparent text-[1.75rem] font-bold leading-tight outline-none [overflow-wrap:anywhere] md:text-[2rem]';
+  const field = useRef<HTMLTextAreaElement>(null);
+  /** The field's height follows its wrapped text. */
+  const fit = useCallback(() => {
+    const element = field.current;
+    if (!element) return;
+    element.style.height = 'auto';
+    element.style.height = `${element.scrollHeight}px`;
+  }, []);
+  useEffect(() => {
+    if (!editable) return;
+    fit();
+    window.addEventListener('resize', fit);
+    return () => window.removeEventListener('resize', fit);
+  }, [editable, title, fit]);
+  if (!editable) return <h1 className={className} style={{ color: 'var(--on-surface)' }}>{title.trim() || 'Untitled'}</h1>;
   const commit = (value: string) => {
-    if (value.trim() !== title.trim()) onSave(value.trim());
+    const next = oneLine(value).trim();
+    if (next !== title.trim()) onSave(next);
   };
   return (
-    <input
+    <textarea
+      ref={field}
       key={title}
       defaultValue={title}
+      rows={1}
       placeholder="Untitled"
       aria-label="Document title"
       maxLength={500}
+      onInput={(event) => {
+        const element = event.currentTarget;
+        if (/[\r\n]/.test(element.value)) element.value = oneLine(element.value);
+        fit();
+      }}
       onBlur={(event) => commit(event.target.value)}
-      onKeyDown={(event: KeyboardEvent<HTMLInputElement>) => { if (event.key === 'Enter') event.currentTarget.blur(); }}
-      className={className}
+      onKeyDown={(event: KeyboardEvent<HTMLTextAreaElement>) => {
+        if (event.key !== 'Enter') return;
+        event.preventDefault();
+        event.currentTarget.blur();
+      }}
+      // The shared touch floor (DOCS-UI verify V20): 44 px tall on touch and below 720 px.
+      className={`deft-control resize-none overflow-hidden ${className}`}
       style={{ color: 'var(--on-surface)' }}
     />
   );
 }
 
+/** A page notice, in the Callout look (DOCS-UI U6): warn for problems, info for the rest (a settled suggestion too). */
 function Banner({ text, tone, onClose }: { text: string; tone: 'info' | 'warn'; onClose?: () => void }) {
   return (
-    <div role={tone === 'warn' ? 'alert' : 'status'} className="mb-3 flex min-w-0 items-start gap-2 rounded-lg px-3 py-2 text-[13px]"
-      style={{ background: tone === 'warn' ? 'var(--error-container, #fde8e7)' : 'var(--surface-container)', color: 'var(--on-surface)', border: '1px solid var(--outline-variant)' }}>
-      <span className="min-w-0 flex-1 break-words">{text}</span>
-      {onClose && (
-        <button type="button" onClick={onClose} aria-label="Dismiss" className="flex h-6 w-6 flex-shrink-0 items-center justify-center rounded-md">
-          <X size={14} />
-        </button>
-      )}
+    <div className="mb-3 min-w-0">
+      <Callout tone={tone} urgent={tone === 'warn'} onClose={onClose}><span className="break-words">{text}</span></Callout>
     </div>
   );
 }
 
+/** Loading (DOCS-UI U13, design 3.2): a skeleton title bar (60%, 32 px) and three lines, not "Loading…". */
+function PageSkeleton() {
+  return (
+    <div className="min-w-0 flex-1 overflow-y-auto">
+      <div aria-busy="true" className="mx-auto flex w-full min-w-0 max-w-3xl flex-col gap-3 px-4 pb-16 pt-6 md:px-8">
+        <div aria-hidden className="skeleton h-8 w-3/5" />
+        <div aria-hidden className="skeleton mt-4 h-3.5 w-full" />
+        <div aria-hidden className="skeleton h-3.5 w-11/12" />
+        <div aria-hidden className="skeleton h-3.5 w-4/5" />
+      </div>
+    </div>
+  );
+}
+
+/** How long an activated change's marker pulses (design 3.8). */
+const PULSE_MS = 1200;
+
+const NO_IDS: ReadonlySet<string> = new Set();
+
 /** How often the page reads the suggestion list again (an agent's suggestion sends no document event). */
 const SUGGESTIONS_REFRESH_MS = 30_000;
+
+/**
+ * The review's change ids in the order the live editor draws them (polish2 P1: suggestionDisplayOrder), read again
+ * when the document changes. Null with no live editor or no review: the review keeps its own order. The preview
+ * module is the editor's own lazy chunk, loaded by then, so the page doesn't pull the editor in.
+ */
+function useDisplayOrder(editor: Editor | null, model: SuggestionPreviewModel | null): string[] | null {
+  const [order, setOrder] = useState<string[] | null>(null);
+  useEffect(() => {
+    if (!editor || !model) return;
+    let cancelled = false;
+    let read: (() => void) | null = null;
+    void import('@/lib/editor/suggestion-preview').then(({ suggestionDisplayOrder }) => {
+      if (cancelled || editor.isDestroyed) return;
+      read = () => {
+        if (editor.isDestroyed) return;
+        const next = suggestionDisplayOrder(editor.state.doc, model);
+        setOrder((previous) => (previous && previous.join('\u0000') === next.join('\u0000') ? previous : next));
+      };
+      read();
+      editor.on('update', read);
+    });
+    return () => {
+      cancelled = true;
+      if (read) editor.off('update', read);
+    };
+  }, [editor, model]);
+  return editor && model ? order : null;
+}
 
 export function DocumentPage({ documentId, reviewId = null }: {
   documentId: string;
@@ -283,10 +374,62 @@ export function DocumentPage({ documentId, reviewId = null }: {
   const [reviewing, setReviewing] = useState<string | null>(reviewId);
   // A review link followed while the page is open opens that review.
   const [linkedReview, setLinkedReview] = useState(reviewId);
+  // Fix round 1 (U6 review): the link going away (Back, or any navigation to /d/<id>) closes the review too, so its
+  // preview goes and the right panel comes back. The route keeps this component, so nothing unmounts to do it.
   if (reviewId !== linkedReview) {
     setLinkedReview(reviewId);
-    if (reviewId) setReviewing(reviewId);
+    setReviewing(reviewId);
   }
+  // The review's selection and the change last activated (DOCS-UI U6), shared by the review and the editor's in-place
+  // preview (U5). The review reports what it shows; nothing once it is refused, can't be read again, or closes.
+  const [unticked, setUnticked] = useState<ReadonlySet<string>>(NO_IDS);
+  const [activeIndex, setActiveIndex] = useState<number | null>(null);
+  const [shownReview, setShownReview] = useState<SuggestionReview | null>(null);
+  // Another suggestion (a new ?review= while one is open): every change starts ticked again.
+  const [selectionFor, setSelectionFor] = useState(reviewing);
+  if (reviewing !== selectionFor) {
+    setSelectionFor(reviewing);
+    setUnticked(NO_IDS);
+    setActiveIndex(null);
+    setShownReview(null);
+  }
+  const toggleChange = useCallback((blockId: string) => setUnticked((current) => {
+    const next = new Set(current);
+    if (next.has(blockId)) next.delete(blockId); else next.add(blockId);
+    return next;
+  }), []);
+  const pulseTimer = useRef<number | null>(null);
+  const activeRef = useRef<number | null>(null);
+  useEffect(() => { activeRef.current = activeIndex; });
+  useEffect(() => () => { if (pulseTimer.current !== null) window.clearTimeout(pulseTimer.current); }, []);
+  /** A row was activated (its change's number, 1..m): its block scrolls into view and its marker pulses for 1.2 s. */
+  const activate = useCallback((index: number) => {
+    if (pulseTimer.current !== null) window.clearTimeout(pulseTimer.current);
+    const pulse = () => {
+      setActiveIndex(index);
+      pulseTimer.current = window.setTimeout(() => { pulseTimer.current = null; setActiveIndex(null); }, PULSE_MS);
+    };
+    // The same change again while it still pulses: cleared first, so the marker pulses again (U5's ruling).
+    if (activeRef.current === index) {
+      setActiveIndex(null);
+      pulseTimer.current = window.setTimeout(pulse, 0);
+    } else {
+      pulse();
+    }
+    const reducedMotion = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+    window.document.querySelector(`[data-suggestion-index="${index}"]`)?.scrollIntoView({ block: 'center', behavior: reducedMotion ? 'auto' : 'smooth' });
+  }, []);
+  const selectedIds = useMemo(() => new Set((shownReview?.blocks ?? []).map((block) => block.block_id).filter((id) => !unticked.has(id))),
+    [shownReview, unticked]);
+  // Null when no review is open, it isn't loaded, it was refused or it isn't pending (suggestionPreviewModel).
+  const preview = useMemo(() => (reviewing && shownReview?.id === reviewing ? suggestionPreviewModel(shownReview, selectedIds, activeIndex) : null),
+    [reviewing, shownReview, selectedIds, activeIndex]);
+  const phone = useIsPhone();
+  // The live editor once it exists, as a content store for History's comparison (DOCS-UI U13, fix round 1).
+  const [liveEditor, setLiveEditor] = useState<Editor | null>(null);
+  const liveContent = useMemo(() => (liveEditor ? liveContentOf(liveEditor) : null), [liveEditor]);
+  // Polish2 P1: the review lists and numbers its changes as the live editor draws them (document order).
+  const displayOrder = useDisplayOrder(liveEditor, preview);
   const revalidateSuggestions = suggestions.mutate;
   const closeReview = useCallback(() => {
     setReviewing(null);
@@ -304,33 +447,46 @@ export function DocumentPage({ documentId, reviewId = null }: {
       if (!payload || typeof payload !== 'object' || (payload as { id?: unknown }).id !== documentId) return;
       void revalidate();
       void revalidateSuggestions();
+      // A read-only History comparison reads the stored content again (the live editor's follows Yjs by itself).
+      if (contentKey) void mutateCache(contentKey);
       // Images waiting on the server's confirmation try again (lib/editor/blocks/document-image.tsx).
       announceDocumentUpdated(documentId);
     };
     socket.on('document:updated', onUpdated);
     return () => { socket.off('document:updated', onUpdated); };
-  }, [scope, documentId, revalidate, revalidateSuggestions]);
+  }, [scope, documentId, revalidate, revalidateSuggestions, contentKey, mutateCache]);
 
   // Awareness carries only the id (the server sets it again) and the caret colour.
   const me = useMemo<DocumentUser | null>(() => (user ? { id: user.id, color: caretColor(user.id) } : null), [user]);
   const say = useCallback((text: string) => setMessage({ tone: 'warn', text }), []);
 
-  if (!scope) return <div className="flex-1 p-4 text-[0.875rem]" style={{ color: 'var(--outline)' }}>Loading…</div>;
+  if (!scope) return <PageSkeleton />;
   if (lostAccess || (content.error !== undefined && isNoAccess(content.error)) || status === 'no_access') {
+    // Names no one: the viewer can't see who owns or shared it (C4).
     return (
-      <div className="flex-1 overflow-y-auto p-6">
-        <p role="alert" className="text-[0.875rem]" style={{ color: 'var(--on-surface-variant)' }}>You no longer have access to this document.</p>
+      <div role="alert" className="flex-1 overflow-y-auto p-6">
+        <EmptyState
+          icon={<Lock size={18} strokeWidth={1.75} style={{ color: 'var(--on-surface-variant)' }} />}
+          title="You don't have access to this document"
+          description="It may have been moved, deleted or unshared. Ask the person who shared it with you."
+          action={{ label: 'Go to Drives', href: '/drive' }}
+        />
       </div>
     );
   }
   if (doc.error && !document) {
     return (
-      <div className="flex-1 overflow-y-auto p-6">
-        <p role="alert" className="text-[0.875rem]" style={{ color: 'var(--on-surface-variant)' }}>Could not load this document. Check your connection and try again.</p>
+      <div role="alert" className="flex-1 overflow-y-auto p-6">
+        <EmptyState
+          icon={<FileText size={18} strokeWidth={1.75} style={{ color: 'var(--on-surface-variant)' }} />}
+          title="Couldn't load this document"
+          description="Check your connection and try again."
+          action={{ label: 'Try again', onClick: () => { void doc.mutate(); } }}
+        />
       </div>
     );
   }
-  if (!document) return <div className="flex-1 p-4 text-[0.875rem]" style={{ color: 'var(--outline)' }}>Loading…</div>;
+  if (!document) return <PageSkeleton />;
 
   const canEdit = canEditRole(document.role);
   const editable = canEdit && !!collab && !collab.readOnlyScope && (status === 'live' || status === 'offline');
@@ -354,6 +510,17 @@ export function DocumentPage({ documentId, reviewId = null }: {
     }
   };
 
+  // ⋯ › Save as template / Remove from templates (design 3.2, 3.11): the existing is_template field (M1).
+  const toggleTemplate = async () => {
+    const next = !document.is_template;
+    const outcome = await sendWrite(() => api.patch(`/api/documents/${encodedId}`, { is_template: next }),
+      next ? 'Could not save it as a template' : 'Could not remove it from templates');
+    setMessage(outcome.ok
+      ? { tone: 'info', text: next ? "Saved as a template. It's in the New document gallery." : 'Removed from templates.' }
+      : { tone: 'warn', text: outcome.refusal.message });
+    await revalidate();
+  };
+
   const remove = async () => {
     if (deleting) return;
     setDeleting(true);
@@ -367,54 +534,81 @@ export function DocumentPage({ documentId, reviewId = null }: {
     router.push(document.drive.name !== null ? `/drive/${encodeURIComponent(document.drive.id)}` : '/drive');
   };
 
+  // History compares with the live editor only while it is the one on screen (not the read-only copy).
+  const showsLiveEditor = !fallback && !!collab && everLive && !!me;
   let body;
   if (fallback) {
     body = readOnlyJson ? <LazyDocumentReadOnly content={readOnlyJson} /> : <p className="text-[13px]" style={{ color: 'var(--outline)' }}>Loading…</p>;
   } else if (collab && everLive && me) {
+    // O5 (DOCS-UI U13): an agent's edit changed the highlight list, so the page reads the document again and the
+    // "Edited" line names the agent without a reload.
     body = (
       <LazyDocumentEditor documentId={documentId} provider={collab.session.provider} ydoc={collab.session.ydoc} user={me}
-        names={names} editable={editable} onNotice={say} />
+        names={names} editable={editable} onNotice={say} suggestionPreview={preview} onAgentEdit={() => { void revalidate(); }}
+        onEditor={setLiveEditor} />
     );
   } else {
     body = <p className="text-[13px]" style={{ color: 'var(--outline)' }}>Loading…</p>;
   }
 
+  // The agent that made the suggestion under review, named through the viewer's members list (unknown: omitted).
+  const reviewAgent = reviewing && suggestions.data && Array.isArray(suggestions.data.mine)
+    ? suggestions.data.mine.find((s) => s.id === reviewing)?.agent_user_id ?? null : null;
+  const review: SuggestionReviewProps | null = reviewing ? {
+    documentId,
+    suggestionId: reviewing,
+    scope,
+    agentName: reviewAgent ? collaboratorName(names, reviewAgent) : null,
+    unticked,
+    onToggle: toggleChange,
+    activeIndex,
+    onActivate: activate,
+    onShown: setShownReview,
+    // No live editor: nothing is drawn in place, so the review says the changes show only there.
+    readOnly: fallback,
+    displayOrder: fallback ? null : displayOrder,
+    onClose: closeReview,
+    onSettled: (text) => {
+      closeReview();
+      setMessage({ tone: 'info', text });
+      void revalidateSuggestions();
+    },
+  } : null;
+
   return (
-    <div className="flex min-h-0 min-w-0 flex-1 flex-col">
+    // Polish2 P6: h-full, since the app layout's content box is a block (flex-1 alone gave the page its content's height,
+    // so the side panel ended mid-height); the document scrolls in <main>.
+    <div className="flex h-full min-h-0 min-w-0 flex-1 flex-col">
       <DocumentHeader
         title={document.title}
         breadcrumb={document.breadcrumb}
         role={document.role}
         presence={presence}
         status={status}
-        onHistory={() => setPanel((open) => (open === 'changes' ? null : 'changes'))}
+        isTemplate={document.is_template}
+        onHistory={() => {
+          // While a review hides the right panel, History closes the review and shows History (final review M7), so
+          // the click always does something visible. Otherwise it toggles History.
+          if (review) {
+            closeReview();
+            setPanel('changes');
+            return;
+          }
+          setPanel((open) => (open === 'changes' ? null : 'changes'));
+        }}
         onShare={() => setDialog('share')}
         onCopyLink={() => { void copyLink(); }}
         onMove={() => setDialog('move')}
+        onToggleTemplate={() => { void toggleTemplate(); }}
         onDelete={() => setDialog('delete')}
       />
       <div className="flex min-h-0 min-w-0 flex-1">
-        <main className="min-w-0 flex-1 overflow-y-auto">
+        <main className={`min-w-0 flex-1 overflow-y-auto ${review && phone ? 'pb-24' : ''}`}>
           <div className="mx-auto w-full min-w-0 max-w-3xl px-4 pb-16 pt-6 md:px-8">
             {tooLarge && <Banner tone="warn" text="This document is too large. Split it into sub-pages." onClose={dismissTooLarge} />}
             {notice && <Banner tone="info" text={notice} />}
             {message && <Banner tone={message.tone} text={message.text} onClose={() => setMessage(null)} />}
-            {reviewing ? (
-              <SuggestionReviewPanel
-                key={reviewing}
-                documentId={documentId}
-                suggestionId={reviewing}
-                scope={scope}
-                onClose={closeReview}
-                onSettled={(text) => {
-                  closeReview();
-                  setMessage({ tone: 'info', text });
-                  void revalidateSuggestions();
-                }}
-              />
-            ) : (
-              <SuggestionBanner suggestions={suggestions.data} names={names} onReview={setReviewing} />
-            )}
+            {!review && <SuggestionBanner suggestions={suggestions.data} names={names} onReview={setReviewing} />}
             <TitleField title={document.title} editable={titleEditable} onSave={(next) => { void saveTitle(next); }} />
             <div className="mb-6 mt-1">
               <EditedLine at={document.last_edited_at} by={document.last_edited_by ? names.get(document.last_edited_by) ?? null : null} />
@@ -422,7 +616,13 @@ export function DocumentPage({ documentId, reviewId = null }: {
             {body}
           </div>
         </main>
-        {panel && (
+        {review && !phone && (
+          <aside aria-label="Suggested changes" className="w-[380px] flex-shrink-0 flex flex-col" style={{ borderLeft: '1px solid var(--outline-variant)' }}>
+            <SuggestionReviewPanel key={review.suggestionId} {...review} />
+          </aside>
+        )}
+        {/* The right panel keeps its state while a review is open, and is back as it was once it closes. */}
+        {!review && panel && (
           <DocumentRightPanel
             tab={panel}
             onTab={setPanel}
@@ -431,11 +631,14 @@ export function DocumentPage({ documentId, reviewId = null }: {
             documentId={documentId}
             scope={scope}
             names={names}
+            liveContent={showsLiveEditor ? liveContent : null}
           />
         )}
       </div>
+      {review && phone && <SuggestionReviewBar key={review.suggestionId} {...review} />}
       {dialog === 'share' && canEdit && (
-        <DocumentShareDialog documentId={documentId} scope={scope} selfId={user?.id ?? null} onClose={() => setDialog(null)} />
+        <DocumentShareDialog documentId={documentId} title={document.title} drive={document.drive} orgName={org?.name ?? ''}
+          scope={scope} selfId={user?.id ?? null} onClose={() => setDialog(null)} />
       )}
       {dialog === 'move' && canEdit && (
         <DocumentMoveDialog documentId={documentId} scope={scope} currentDriveId={document.drive.id}
@@ -449,9 +652,9 @@ export function DocumentPage({ documentId, reviewId = null }: {
           danger
           footer={(
             <div className="flex justify-end gap-2">
-              <button type="button" onClick={() => setDialog(null)} disabled={deleting} className="min-h-[36px] rounded-md px-3 text-[13px]" style={{ color: 'var(--on-surface-variant)' }}>Cancel</button>
+              <button type="button" onClick={() => setDialog(null)} disabled={deleting} className="deft-btn deft-btn-ghost">Cancel</button>
               <button type="button" onClick={() => { void remove(); }} disabled={deleting}
-                className="min-h-[36px] rounded-md px-4 text-[13px] font-semibold text-white disabled:opacity-50" style={{ background: 'var(--danger, #b3261e)' }}>
+                className="deft-btn font-semibold text-white" style={{ background: 'var(--danger-fill)' }}>
                 {deleting ? 'Deleting…' : 'Delete'}
               </button>
             </div>

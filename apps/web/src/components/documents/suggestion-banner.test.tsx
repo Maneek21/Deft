@@ -72,3 +72,20 @@ test('fix round 2 (I2): a members list holding another name for Defty\'s id stil
   assert.doesNotMatch(text({ mine: [mine('s1', 'u-defty', 3)], others: [] }, conflicting), /Deft has/);
   assert.match(text({ mine: [mine('s1', 'u-bot', 1)], others: [] }, conflicting), /Release bot has 1 suggested change for you/);
 });
+
+test('DOCS-UI U6: the asker\'s banner is an info Callout with a "Review changes" button and no "· Review"; the others\' line is unchanged', () => {
+  const html = renderToStaticMarkup(createElement(SuggestionBanner, {
+    suggestions: { mine: [mine('s1', 'u-defty', 2)], others: [] }, names: NAMES, onReview: () => {},
+  }));
+  assert.match(html, /<button[^>]*class="deft-btn deft-btn-primary deft-btn-sm[^"]*"[^>]*>Review changes<\/button>/);
+  assert.doesNotMatch(html, /min-h-/, 'no min-h-* utility: the 44 px floor comes from deft-btn on coarse pointers');
+  assert.match(html, /role="status"/, 'the info Callout');
+  assert.match(html, /<svg/, 'the icon');
+  const asker = text({ mine: [mine('s1', 'u-defty', 2)], others: [] });
+  assert.match(asker, /Defty has 2 suggested changes for you/);
+  assert.doesNotMatch(asker, /·\s*Review/);
+  // The others' line, as before, with no button.
+  const others = { mine: [], others: [{ pending: 1, asker_name: 'Sam' }] };
+  assert.equal(text(others), "1 suggested edit is waiting for Sam's review");
+  assert.doesNotMatch(renderToStaticMarkup(createElement(SuggestionBanner, { suggestions: others, names: NAMES, onReview: () => {} })), /<button/);
+});

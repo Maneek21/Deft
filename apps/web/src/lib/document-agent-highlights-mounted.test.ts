@@ -4,6 +4,7 @@ import { createRequire } from 'node:module';
 import { fileURLToPath } from 'node:url';
 import path from 'node:path';
 import * as Y from 'yjs';
+import { appHtml, appStyles } from '../../test/mounted/app-styles';
 
 // Agent-edit highlights in the real, mounted document editor (plan Task M9,
 // fix round 1: I4, T7 and I2). The real /d/[documentId] page runs inside the
@@ -24,6 +25,8 @@ import * as Y from 'yjs';
 // - I4: through all of it the blocks keep their ids, content and order, the
 //   server's copy of the document and its highlight list are unchanged, and
 //   the editor sends no update with any content.
+// - DOCS-UI U5 (design 3.7): with the app's styles, the label is 12 px on its
+//   --agent-edit-label-bg, in the dark theme and the light one.
 const web = fileURLToPath(new URL('../..', import.meta.url));
 const require = createRequire(path.join(web, 'package.json'));
 const { chromium } = require('playwright');
@@ -183,6 +186,7 @@ const DOCUMENT = {
 };
 
 test('mounted: the live editor draws the agent-edit highlight, names Defty for a guest, redraws on new names, fades, and never rewrites the blocks it receives', async () => {
+  const css = await appStyles(['src/components/documents', 'src/lib/editor', 'src/app/(app)/d']);
   const browser = await chromium.launch({ headless: true, ...(process.env.DEFT_TEST_BROWSER_EXECUTABLE ? { executablePath: process.env.DEFT_TEST_BROWSER_EXECUTABLE } : {}) });
   try {
     // M4's highlight lasts 30 minutes from the edit; the page's clock starts at CLOCK_START.
@@ -206,7 +210,7 @@ test('mounted: the live editor draws the agent-edit highlight, names Defty for a
       const method = request.method();
       const send = (status: number, body: unknown) => route.fulfill({ status, contentType: 'application/json', body: JSON.stringify(body) });
       if (url.origin !== ORIGIN) return route.abort();
-      if (url.pathname === '/d/doc1') return route.fulfill({ contentType: 'text/html', body: '<!doctype html><html><head><meta name="viewport" content="width=device-width, initial-scale=1"></head><body style="margin:0"><div id="root"></div></body></html>' });
+      if (url.pathname === '/d/doc1') return route.fulfill({ contentType: 'text/html', body: appHtml({ theme: 'dark', css }) });
       if (url.pathname === '/api/auth/me') {
         return send(200, { user: { id: 'viewer', name: 'Viewer', email: 'viewer@example.test', timezone: 'UTC', role: 'guest' },
           org: { id: 'org', name: 'Org', slug: 'org', defty_user_id: 'u-defty' } });
@@ -236,6 +240,41 @@ test('mounted: the live editor draws the agent-edit highlight, names Defty for a
     assert.deepEqual(await tab.locator('[data-agent-highlight]').evaluateAll((els: Element[]) => els.map((el) => el.getAttribute('data-id'))), ['b2'],
       'the highlighted block');
     assert.doesNotMatch(await tab.content(), /u-defty|u-sam/, 'no person\'s id reaches the page as text');
+    // U5: the label is 12 px on its own tinted background, in both themes.
+    for (const theme of ['dark', 'light']) {
+      await tab.evaluate((name: string) => { document.documentElement.className = name; }, theme);
+      // CI fix: every element eases colour changes (globals.css `*`: 150 ms; the block's tint 0.6 s), so the colours
+      // are read once the theme switch has finished, never midway between the two themes.
+      await tab.waitForTimeout(800);
+      const look = await label.evaluate((el: Element) => {
+        const style = getComputedStyle(el);
+        return { fontSize: style.fontSize, background: style.backgroundColor, icon: el.querySelector('svg') !== null };
+      });
+      assert.equal(look.fontSize, '12px', `${theme}: the label's size`);
+      assert.notEqual(look.background, 'rgba(0, 0, 0, 0)', `${theme}: the label's background`);
+      assert.ok(look.icon, `${theme}: the pen icon`);
+      // Fix round 1: the label's and the block's colours are this theme's --agent-edit-* tokens (through the
+      // stylesheet's .deft-agent-edit class for the block, which the old inline style didn't need).
+      const expected = await tab.evaluate(() => {
+        const probe = document.createElement('div');
+        probe.style.cssText = 'background-color: var(--agent-edit-label-bg); box-shadow: -3px 0 0 var(--agent-edit-bar)';
+        const tint = document.createElement('div');
+        tint.style.cssText = 'background-color: var(--agent-edit-bg)';
+        document.body.append(probe, tint);
+        const out = { label: getComputedStyle(probe).backgroundColor, bar: getComputedStyle(probe).boxShadow, tint: getComputedStyle(tint).backgroundColor };
+        probe.remove();
+        tint.remove();
+        return out;
+      });
+      const block = await tab.locator('[data-agent-highlight]').evaluate((el: Element) => ({
+        tint: getComputedStyle(el).backgroundColor, bar: getComputedStyle(el).boxShadow, className: el.className,
+      }));
+      assert.equal(look.background, expected.label, `${theme}: the label's --agent-edit-label-bg`);
+      assert.equal(block.tint, expected.tint, `${theme}: the block's --agent-edit-bg`);
+      assert.equal(block.bar, expected.bar, `${theme}: the block's --agent-edit-bar`);
+      assert.match(block.className, /\bdeft-agent-edit\b/);
+    }
+    await tab.evaluate(() => { document.documentElement.className = 'dark'; });
 
     // A change from the server lands in the open editor.
     texts.get('b3')!.insert(texts.get('b3')!.length, ' Twice.');
@@ -287,6 +326,77 @@ test('mounted: the live editor draws the agent-edit highlight, names Defty for a
     assert.equal(outbound.length, 0, `the editor sent ${outbound.length} update(s) with content`);
     assert.equal(fragment.toString(), serverAfterRemote);
     assert.equal(JSON.stringify(doc.getMap('deft_meta').toJSON()), metaBefore);
+    assert.deepEqual(errors, []);
+    await context.close();
+  } finally {
+    await browser.close();
+  }
+});
+
+// DOCS-UI U13 (O5, design 3.2): the "Edited" line under the title is live. When an agent's edit adds an entry to
+// `deft_meta.agent_highlights`, the page reads the document again (the editor's onAgentEdit), and the line names the
+// agent the API now answers as `last_edited_by`, without a reload.
+test('mounted (U13, O5): after an agent edit adds a highlight, the Edited line reads "Edited just now by Defty" without a reload', async () => {
+  const css = await appStyles(['src/components/documents', 'src/lib/editor', 'src/app/(app)/d']);
+  const browser = await chromium.launch({ headless: true, ...(process.env.DEFT_TEST_BROWSER_EXECUTABLE ? { executablePath: process.env.DEFT_TEST_BROWSER_EXECUTABLE } : {}) });
+  try {
+    const { doc, texts } = serverDoc(new Date(Date.now() + 30 * 60_000).toISOString());
+    // Before the agent's edit: no highlight, and Sam edited it two hours ago.
+    doc.getMap('deft_meta').set('agent_highlights', []);
+    let agentEdited: string | null = null;
+    let documentReads = 0;
+    const outbound: Uint8Array[] = [];
+    const context = await browser.newContext({ viewport: { width: 1280, height: 800 } });
+    const tab = await context.newPage();
+    tab.setDefaultTimeout(8000);
+    const errors: string[] = [];
+    tab.on('pageerror', (error: Error) => errors.push(error.message));
+    await tab.route('**/*', async (route: any) => {
+      const request = route.request();
+      const url = new URL(request.url());
+      const method = request.method();
+      const send = (status: number, body: unknown) => route.fulfill({ status, contentType: 'application/json', body: JSON.stringify(body) });
+      if (url.origin !== ORIGIN) return route.abort();
+      if (url.pathname === '/d/doc1') return route.fulfill({ contentType: 'text/html', body: appHtml({ theme: 'dark', css }) });
+      if (url.pathname === '/api/auth/me') {
+        return send(200, { user: { id: 'viewer', name: 'Viewer', email: 'viewer@example.test', timezone: 'UTC', role: 'member' },
+          org: { id: 'org', name: 'Org', slug: 'org', defty_user_id: 'u-defty' } });
+      }
+      if (url.pathname === '/api/documents/doc1' && method === 'GET') {
+        documentReads += 1;
+        return send(200, { document: agentEdited
+          ? { ...DOCUMENT, last_edited_by: 'u-defty', last_edited_at: agentEdited }
+          : { ...DOCUMENT, last_edited_by: 'u-sam', last_edited_at: new Date(Date.now() - 2 * 3_600_000).toISOString() } });
+      }
+      if (url.pathname === '/api/members' && method === 'GET') return send(200, [{ id: 'viewer', name: 'Viewer', kind: 'human' }, { id: 'u-sam', name: 'Sam Lee', kind: 'human' }]);
+      if (url.pathname === '/api/documents/doc1/suggestions' && method === 'GET') return send(200, { mine: [], others: [] });
+      if (url.pathname === '/api/spaces' && method === 'GET') return send(200, []);
+      return route.abort();
+    });
+    await playCollab(tab, doc, outbound);
+    await tab.goto(`${ORIGIN}/d/doc1`);
+    await tab.evaluate((access: string) => {
+      localStorage.setItem('deft-access-token', access);
+      localStorage.setItem('deft-refresh-token', access);
+    }, token({ id: 'viewer', org_id: 'org', sid: 'session', jti: 'v1' }));
+    await tab.addScriptTag({ content: await bundle() });
+    await tab.getByText(BLOCKS[1]![1]).waitFor();
+    await tab.getByText('Edited 2h ago by Sam Lee').waitFor();
+    // Past SWR's 2 s deduping of the reads the page made while connecting.
+    await tab.waitForTimeout(2_200);
+    const readsBefore = documentReads;
+
+    // The agent's edit, as the server writes it: b3 changes and its highlight is added, in one transaction.
+    agentEdited = new Date().toISOString();
+    doc.transact(() => {
+      texts.get('b3')!.insert(texts.get('b3')!.length, ' Defty added this.');
+      doc.getMap('deft_meta').set('agent_highlights', [{ blockIds: ['b3'], agentUserId: 'u-defty', askerUserId: 'u-sam', until: new Date(Date.now() + 30 * 60_000).toISOString() }]);
+    });
+    await tab.locator('[data-agent-highlight-label]', { hasText: 'Defty · for Sam Lee' }).waitFor();
+    await tab.getByText('Edited just now by Defty').waitFor();
+    assert.ok(documentReads > readsBefore, 'the document was read again');
+    assert.equal(await tab.getByText(/by Sam Lee$/).count(), 0, 'the old line is gone');
+    assert.equal(outbound.length, 0, 'the editor sent nothing back');
     assert.deepEqual(errors, []);
     await context.close();
   } finally {

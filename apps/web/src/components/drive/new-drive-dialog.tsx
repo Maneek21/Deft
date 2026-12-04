@@ -59,7 +59,7 @@ export function NewDriveDialog({ onClose, onCreated }: { onClose: () => void; on
             Everyone in the workspace
           </label>
         </fieldset>
-        {error && <p role="alert" className="text-[0.8125rem]" style={{ color: 'var(--error, #b3261e)' }}>{error}</p>}
+        {error && <p role="alert" className="text-[0.8125rem]" style={{ color: 'var(--error)' }}>{error}</p>}
         <div className="flex justify-end gap-2">
           <button type="button" onClick={onClose} className="px-3 py-1.5 rounded-lg text-[0.8125rem]" style={{ color: 'var(--on-surface-variant)' }}>
             Cancel

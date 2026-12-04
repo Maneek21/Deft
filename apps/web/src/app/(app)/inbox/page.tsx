@@ -146,11 +146,11 @@ export default function InboxPage() {
         <nav className="mb-5 flex items-center gap-1.5 overflow-x-auto whitespace-nowrap" role="tablist" aria-label="Inbox lanes">
           <button type="button" onClick={() => setTab('needs_you')} className="deft-pill" data-active={tab === 'needs_you'} role="tab" aria-selected={tab === 'needs_you'}>
             Needs you
-            {counts.needs_you.count > 0 && <span className="ml-1 opacity-70">{counts.needs_you.count}</span>}
+            {counts.needs_you.count > 0 && <span className="ml-1">{counts.needs_you.count}</span>}
           </button>
           <button type="button" onClick={() => setTab('updates')} className="deft-pill" data-active={tab === 'updates'} role="tab" aria-selected={tab === 'updates'}>
             Updates
-            {counts.updates.count > 0 && <span className="ml-1 opacity-70">{counts.updates.count}</span>}
+            {counts.updates.count > 0 && <span className="ml-1">{counts.updates.count}</span>}
           </button>
           <span className="mx-0.5 h-5 w-px shrink-0" style={{ background: 'var(--border)' }} />
           <button type="button" onClick={() => setTab('activity')} className="deft-pill inline-flex items-center gap-1.5" data-active={tab === 'activity'} role="tab" aria-selected={tab === 'activity'}>

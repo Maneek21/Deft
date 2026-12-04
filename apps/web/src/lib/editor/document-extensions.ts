@@ -28,6 +28,7 @@ import { documentSchemaExtensions } from '@deft/doc-schema/extensions';
 import { SlashMenu } from './slash-menu-extension';
 import { DocumentImageWithView } from './blocks/document-image';
 import { AgentHighlights } from './agent-highlights';
+import { SuggestionPreview } from './suggestion-preview';
 
 /** What this person publishes in awareness. */
 export type DocumentUser = { id: string; color: string };
@@ -133,7 +134,72 @@ function documentViewExtensions(mode: 'live' | 'read-only'): Extensions {
   });
 }
 
-/** A caret drawn with inline styles (Tailwind only, no stylesheet); the name is looked up by id and set as text. */
+/**
+ * Each drawn caret label's user id, kept off the page: a hidden person's id never reaches the DOM (rule C4), so the
+ * fade restart below finds its labels through this map instead of an attribute.
+ */
+const caretLabelUser = new WeakMap<HTMLElement, unknown>();
+
+/** Starts a caret label's fade again from the top (full opacity), as a fresh label would. */
+function restartFade(label: HTMLElement): void {
+  label.style.animation = 'none';
+  void label.offsetWidth;
+  label.style.animation = '';
+}
+
+/**
+ * Shows a remote caret's label again whenever its person's caret moves (DOCS-UI final review I1). y-tiptap keys a
+ * caret's widget by client id, and ProseMirror keeps that widget's node for a move inside the same block, so the
+ * label's one-shot CSS fade would never run again for someone typing steadily in one paragraph. On each awareness
+ * change, the labels of the people whose state changed restart their fade, after y-tiptap's redraw (it redraws on
+ * the next task too).
+ */
+const CaretLabelRefresh = Extension.create<{ provider: HocuspocusProvider | null }>({
+  name: 'caretLabelRefresh',
+  addOptions() {
+    return { provider: null };
+  },
+  addProseMirrorPlugins() {
+    const awareness = this.options.provider?.awareness ?? null;
+    if (!awareness) return [];
+    return [new Plugin({
+      key: new PluginKey('caretLabelRefresh'),
+      view(view) {
+        let timer: ReturnType<typeof setTimeout> | null = null;
+        const moved = new Set<unknown>();
+        const onChange = ({ added, updated }: { added: number[]; updated: number[] }) => {
+          const states = awareness.getStates();
+          for (const clientId of [...added, ...updated]) {
+            if (clientId === awareness.clientID) continue;
+            const user = (states.get(clientId) as { user?: { id?: unknown } } | undefined)?.user;
+            if (user?.id !== undefined) moved.add(user.id);
+          }
+          if (moved.size === 0 || timer !== null) return;
+          timer = setTimeout(() => {
+            timer = null;
+            if (view.isDestroyed) return;
+            for (const label of view.dom.querySelectorAll<HTMLElement>('.deft-caret-label')) {
+              if (moved.has(caretLabelUser.get(label))) restartFade(label);
+            }
+            moved.clear();
+          }, 0);
+        };
+        awareness.on('change', onChange);
+        return {
+          destroy() {
+            awareness.off('change', onChange);
+            if (timer !== null) clearTimeout(timer);
+          },
+        };
+      },
+    })];
+  },
+});
+
+/**
+ * A caret drawn with inline styles in the person's colour; its label has the class `deft-caret-label` (the fade in
+ * globals.css). The name is looked up by id and set as text.
+ */
 function caretRenderer(nameFor: NameFor) {
   return (user: Record<string, unknown>): HTMLElement => {
     const color = typeof user.color === 'string' ? user.color : 'transparent';
@@ -141,8 +207,11 @@ function caretRenderer(nameFor: NameFor) {
     caret.setAttribute('data-document-caret', '');
     caret.style.cssText = `position:relative;margin:0 -1px;border-left:2px solid ${color};word-break:normal;pointer-events:none;`;
     const label = document.createElement('span');
+    // Fades three seconds after the caret's last move (globals.css); each move restarts the fade (CaretLabelRefresh), so it shows again.
+    label.className = 'deft-caret-label';
     label.style.cssText = `position:absolute;top:-1.35em;left:-1px;padding:0 4px;border-radius:3px 3px 3px 0;background:${color};color:#fff;font-size:11px;font-weight:600;line-height:1.35;white-space:nowrap;user-select:none;`;
     label.textContent = nameFor(user.id);
+    caretLabelUser.set(label, user.id);
     caret.append(label);
     return caret;
   };
@@ -163,13 +232,17 @@ export function refreshCarets(editor: Editor | null): void {
  * content (Collaboration, the fragment the API stores), other people's carets
  * from the provider's awareness (CollaborationCaret, publishing `user` as id
  * and colour only), a placeholder, the slash menu for the 'document' surface,
- * image upload, and agent-edit highlights (agent-highlights.ts, M9: read from
- * the document's `deft_meta`, named through `nameFor`, decorations only).
+ * image upload, agent-edit highlights (agent-highlights.ts, M9: read from
+ * the document's `deft_meta`, named through `nameFor`, decorations only), and
+ * the suggestion preview (suggestion-preview.ts, DOCS-UI U5: decorations only,
+ * set with setSuggestionPreview).
  */
 export function createDocumentExtensions(i: {
   ydoc: Y.Doc; provider: HocuspocusProvider; user: DocumentUser; nameFor: NameFor; upload: ImageUpload | null;
   /** The highlights' clock (a test seam); Date.now by default. */
   now?: () => number;
+  /** Called after an agent's edit changes the highlight list (AgentHighlights' onChange). */
+  onAgentEdit?: () => void;
 }): Extensions {
   return [
     ...documentViewExtensions('live'),
@@ -177,9 +250,11 @@ export function createDocumentExtensions(i: {
     // The fragment the API stores and reads (@deft/doc-schema's DOCUMENT_FRAGMENT).
     Collaboration.configure({ document: i.ydoc, field: 'default' }),
     CollaborationCaret.configure({ provider: i.provider, user: { id: i.user.id, color: i.user.color }, render: caretRenderer(i.nameFor) }),
+    CaretLabelRefresh.configure({ provider: i.provider }),
     SlashMenu.configure({ surface: 'document' }),
     DocumentImageUpload.configure({ upload: i.upload }),
-    AgentHighlights.configure({ ydoc: i.ydoc, nameFor: i.nameFor, now: i.now ?? (() => Date.now()) }),
+    AgentHighlights.configure({ ydoc: i.ydoc, nameFor: i.nameFor, now: i.now ?? (() => Date.now()), onChange: i.onAgentEdit }),
+    SuggestionPreview,
   ];
 }
 

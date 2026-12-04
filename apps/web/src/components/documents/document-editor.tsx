@@ -25,6 +25,7 @@ import {
 } from '@/lib/editor/document-extensions';
 import { registerBuiltInCommands } from '@/lib/editor/built-in-commands';
 import { refreshAgentHighlights } from '@/lib/editor/agent-highlights';
+import { setSuggestionPreview, type SuggestionPreviewModel } from '@/lib/editor/suggestion-preview';
 
 registerBuiltInCommands();
 
@@ -39,7 +40,7 @@ function ToolButton({ label, active, onClick, children }: { label: string; activ
       aria-pressed={active}
       onMouseDown={(event) => event.preventDefault()}
       onClick={onClick}
-      className="flex h-9 w-9 flex-shrink-0 items-center justify-center rounded-md md:h-8 md:w-8"
+      className="deft-control flex h-9 w-9 flex-shrink-0 items-center justify-center rounded-md md:h-8 md:w-8"
       style={{ background: active ? 'var(--surface-container-high, var(--surface-container))' : 'transparent', color: active ? 'var(--on-surface)' : 'var(--on-surface-variant)' }}
     >
       {children}
@@ -59,19 +60,22 @@ function DocumentToolbar({ editor }: { editor: Editor }) {
   });
   const chain = () => editor.chain().focus();
   const divider = <span aria-hidden className="mx-1 hidden h-4 w-px md:block" style={{ background: 'var(--outline-variant)' }} />;
+  // Polish3 P13: on a phone the sticky bar runs edge to edge across the document's scroll area (out over the page's
+  // 16 px side padding), square, with only a bottom border, flush under the header on its opaque fill, so no text
+  // shows above, beside or in the corners of it. From md up it is the rounded card it was.
   return (
     <div
       data-testid="document-toolbar"
       role="toolbar"
       aria-label="Formatting"
-      className="sticky top-0 z-10 mb-3 flex min-w-0 flex-wrap items-center gap-0.5 rounded-lg p-1"
-      style={{ background: 'var(--surface-container)', border: '1px solid var(--outline-variant)' }}
+      className="sticky top-0 z-10 -mx-4 mb-3 flex min-w-0 flex-wrap items-center gap-0.5 border-b px-4 py-1 md:mx-0 md:rounded-lg md:border md:p-1"
+      style={{ background: 'var(--surface-container)', borderColor: 'var(--outline-variant)' }}
     >
       <button
         type="button"
         aria-expanded={open}
         onClick={() => setOpen((value) => !value)}
-        className="flex h-9 items-center gap-1.5 rounded-md px-2 text-[13px] md:hidden"
+        className="deft-control flex h-9 items-center gap-1.5 rounded-md px-2 text-[13px] md:hidden"
         style={{ color: 'var(--on-surface-variant)' }}
       >
         <Type size={15} /> Format
@@ -113,7 +117,7 @@ async function uploadRefusal(res: Response): Promise<string> {
  * highlights (M9) name people through `names` (the viewer's members list),
  * else "A collaborator".
  */
-export function DocumentEditor({ documentId, provider, ydoc, user, names, editable, onNotice }: {
+export function DocumentEditor({ documentId, provider, ydoc, user, names, editable, onNotice, suggestionPreview, onAgentEdit, onEditor }: {
   documentId: string;
   provider: HocuspocusProvider;
   ydoc: Y.Doc;
@@ -123,14 +127,25 @@ export function DocumentEditor({ documentId, provider, ydoc, user, names, editab
   editable: boolean;
   /** Says something to the person (an upload refused). */
   onNotice: (text: string) => void;
+  /** A suggested edit under review, drawn in place (DOCS-UI U5): decorations only, never a change to the document. */
+  suggestionPreview?: SuggestionPreviewModel | null;
+  /** Called after an agent's edit changes the document's highlight list: the page reads its "Edited" line again. */
+  onAgentEdit?: () => void;
+  /** The editor once it exists (a test seam; harmless in production). */
+  onEditor?: (editor: Editor) => void;
 }) {
   const namesRef = useRef(names);
   const noticeRef = useRef(onNotice);
+  const agentEditRef = useRef(onAgentEdit);
+  const onEditorRef = useRef(onEditor);
   useEffect(() => {
     namesRef.current = names;
     noticeRef.current = onNotice;
+    agentEditRef.current = onAgentEdit;
+    onEditorRef.current = onEditor;
   });
   const nameFor = useCallback((id: unknown) => collaboratorName(namesRef.current, id), []);
+  const agentEdited = useCallback(() => agentEditRef.current?.(), []);
   const upload = useCallback<ImageUpload>(async (file) => {
     try {
       const res = await api.upload(`/api/upload?document_id=${encodeURIComponent(documentId)}`, file);
@@ -146,7 +161,10 @@ export function DocumentEditor({ documentId, provider, ydoc, user, names, editab
       return null;
     }
   }, [documentId]);
-  const extensions = useMemo(() => createDocumentExtensions({ ydoc, provider, user, nameFor, upload }), [ydoc, provider, user, nameFor, upload]);
+  const extensions = useMemo(
+    () => createDocumentExtensions({ ydoc, provider, user, nameFor, upload, onAgentEdit: agentEdited }),
+    [ydoc, provider, user, nameFor, upload, agentEdited],
+  );
   const editor = useEditor({
     immediatelyRender: false,
     editable,
@@ -165,6 +183,14 @@ export function DocumentEditor({ documentId, provider, ydoc, user, names, editab
     const again = setTimeout(() => { refreshCarets(editor); refreshAgentHighlights(editor); }, 100);
     return () => clearTimeout(again);
   }, [editor, names]);
+  useEffect(() => {
+    if (editor) onEditorRef.current?.(editor);
+  }, [editor]);
+  // The suggestion under review, drawn in place (a meta transaction: no document change, not in the undo history).
+  useEffect(() => {
+    setSuggestionPreview(editor, suggestionPreview ?? null);
+  }, [editor, suggestionPreview]);
+  useEffect(() => () => setSuggestionPreview(editor, null), [editor]);
   return (
     <div className="min-w-0">
       {editor && editable && <DocumentToolbar editor={editor} />}

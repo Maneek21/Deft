@@ -36,12 +36,30 @@ test('the posting prompt shows the counts and offers to share with the chat', ()
   assert.match(text, /Only visible to you/);
   assert.match(text, /8 people in #design can't open this, including 1 guest\./);
   assert.match(text, /Give #design/);
-  assert.match(markup({ cannot_open: 8, guests: 1, can_share: true }), /<option value="comment" selected="">Can comment<\/option>/,
+  assert.match(markup({ cannot_open: 8, guests: 1, can_share: true }), /aria-label="Role for #design: Can comment"[^>]*>(?:(?!<\/button>).)*Can comment/,
     'the role picker starts at comment');
   assert.match(text, /\bShare\b/);
   assert.match(text, /Don't share/);
   assert.match(render({ cannot_open: 5, guests: 2, can_share: true }), /5 people in #design can't open this, including 2 guests\./);
   assert.match(render({ cannot_open: 1, guests: 0, can_share: true }), /1 person in #design can't open this\./);
+});
+
+test('the role picker is the shared MenuSelect, named for the chat, and the buttons are app buttons (U14)', () => {
+  const html = markup({ cannot_open: 4, guests: 0, can_share: true }, { spaceName: 'general' });
+  assert.doesNotMatch(html, /<select/, 'no native select');
+  assert.doesNotMatch(html, /<option/);
+  const trigger = /<button[^>]*aria-label="Role for #general: Can comment"[^>]*>/.exec(html);
+  assert.ok(trigger, 'the role trigger is named "Role for #general", with its value');
+  assert.match(trigger[0], /aria-haspopup="menu"/);
+  assert.match(trigger[0], /deft-control/);
+  const button = (label: string) => new RegExp(`<button[^>]*class="([^"]*)"[^>]*>${label}</button>`).exec(html)?.[1] ?? '';
+  assert.match(button('Share'), /\bdeft-btn\b/);
+  assert.match(button('Share'), /\bdeft-btn-primary\b/);
+  assert.match(button('Don&#x27;t share'), /\bdeft-btn\b/);
+  assert.match(button('Don&#x27;t share'), /\bdeft-btn-ghost\b/);
+  // The words are unchanged.
+  const text = render({ cannot_open: 4, guests: 0, can_share: true }, { spaceName: 'general' });
+  assert.equal(text, "Only visible to you 4 people in #general can't open this. Give #general Can comment Share Don't share");
 });
 
 test('the posting prompt drops the guest clause when no guest is left out', () => {

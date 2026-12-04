@@ -3,15 +3,21 @@
 // The document page's header (spec 5.3, mockup 2; plan Task F12): where the
 // document lives (breadcrumb), who has it open (presence from the live
 // connection's awareness), History and Share for someone who can edit, and a
-// ⋯ menu (copy link for everyone; move and delete for editors). Ancestors the
+// ⋯ menu (copy link for everyone; for editors move, save as or remove from
+// templates, and delete: DOCS-UI U12b, design 3.2). Ancestors the
 // viewer can't see arrive from the API as one "Shared with you", which is
 // never a link (rule C4). Under the title: "Edited {time} by {name}"
 // (EditedLine), naming the editor only when the viewer may see them.
+// Presence (DOCS-UI U13, design 3.2): 28 px PersonAvatars with up to two
+// letters, a 2 px ring in the person's caret colour behind a 2 px --surface
+// gap, each named by aria-label and title; at most 4 (2 below 640 px), then
+// "+n". History, Share and ⋯ use the shared button classes (44 px on touch).
 
 import { Fragment, useRef, useState } from 'react';
 import Link from 'next/link';
-import { History, Link2, MoreHorizontal, MoveRight, Share2, Trash2 } from 'lucide-react';
+import { History, LayoutTemplate, Link2, MoreHorizontal, MoveRight, Share2, Trash2 } from 'lucide-react';
 import { AppMenu, type AppMenuItem } from '@/components/overlay-primitives';
+import { PersonAvatar } from '@/components/person-avatar';
 import { formatDateTime, formatRelative } from '@/lib/time';
 import type { CollabStatus } from '@/lib/collab-provider';
 
@@ -25,6 +31,8 @@ export type PresenceUser = { key: string; name: string; color: string };
 export const canEditRole = (role: DocRole | null | undefined) => role === 'edit' || role === 'full';
 
 const MAX_AVATARS = 4;
+/** Below 640 px (Tailwind's `sm`). */
+const MAX_AVATARS_PHONE = 2;
 
 function initials(name: string): string {
   const parts = name.trim().split(/\s+/).filter(Boolean);
@@ -45,26 +53,65 @@ function statusWord(status: CollabStatus | null): string | null {
   }
 }
 
+/**
+ * A breadcrumb link (DOCS-UI verify V20): its text on the header's line, and on touch a 44 px tall target
+ * through the shared floor (`deft-control`), centred on that line. The text truncates inside it.
+ */
+const CRUMB_LINK = 'deft-control inline-flex max-w-full items-center align-middle hover:underline';
+
+const crumbHref = (item: BreadcrumbItem): string | null =>
+  item.type === 'drive' ? `/drive/${item.id}` : item.type === 'document' ? `/d/${item.id}` : null;
+const crumbLabel = (item: BreadcrumbItem): string =>
+  item.type === 'drive' ? item.title || 'Drive' : item.type === 'document' ? item.title.trim() || 'Untitled' : item.title;
+
 function Crumbs({ items, title }: { items: BreadcrumbItem[]; title: string }) {
+  const moreRef = useRef<HTMLButtonElement>(null);
+  const [moreOpen, setMoreOpen] = useState(false);
   // The last crumb is the document itself.
   const path = items.length > 0 && items[items.length - 1]!.type === 'document' ? items.slice(0, -1) : items;
+  // Polish3 D6: an ancestor crumb never shrinks below its own text up to a cap (40% of the line on a phone, where only
+  // the nearest shows), so a long title can't squeeze it to a sliver. A capped crumb ends in an ellipsis.
+  // Fix round 1 (review I1): on a desktop at most the first and the nearest ancestors show, each capped at
+  // min(160 px, 20% of the line); the ones between collapse into one "…" menu. So the title always keeps at least
+  // about 60% of the line, however deep or long the path.
+  const middle = path.length > 2 ? path.slice(1, -1) : [];
+  const shown = path.length > 2 ? [path[0]!, path[path.length - 1]!] : path;
+  const moreLabel = `Show ${middle.length} more ${middle.length === 1 ? 'location' : 'locations'}`;
+  const moreItems: AppMenuItem[] = middle.map((item) => {
+    const href = crumbHref(item);
+    return { label: crumbLabel(item), disabled: href === null, onSelect: () => { if (href) window.location.assign(href); } };
+  });
+  const slash = (className: string) => <span aria-hidden className={className} style={{ color: 'var(--outline)' }}>/</span>;
   return (
     <nav aria-label="Breadcrumb" className="flex min-w-0 flex-1 items-center gap-1 overflow-hidden whitespace-nowrap text-[13px]" style={{ color: 'var(--on-surface-variant)' }}>
-      {path.map((item, index) => (
-        <Fragment key={item.type === 'shared' ? `shared-${index}` : `${item.type}:${item.id}`}>
-          {/* At phone width only the nearest ancestor shows. */}
-          <span className={`${index < path.length - 1 ? 'hidden md:inline' : 'inline'} min-w-0 max-w-[40%] truncate md:max-w-[200px]`}>
-            {item.type === 'drive' ? (
-              <Link href={`/drive/${item.id}`} className="hover:underline">{item.title || 'Drive'}</Link>
-            ) : item.type === 'document' ? (
-              <Link href={`/d/${item.id}`} className="hover:underline">{item.title.trim() || 'Untitled'}</Link>
-            ) : (
-              <span>{item.title}</span>
+      {shown.map((item, index) => {
+        const href = crumbHref(item);
+        const nearest = index === shown.length - 1;
+        return (
+          <Fragment key={item.type === 'shared' ? `shared-${index}` : `${item.type}:${item.id}`}>
+            {/* At phone width only the nearest ancestor shows. */}
+            <span data-crumb="" className={`${nearest ? 'inline' : 'hidden md:inline'} max-w-[40%] flex-shrink-0 truncate md:max-w-[min(160px,20%)]`}>
+              {href ? (
+                <Link href={href} className={CRUMB_LINK}><span className="truncate">{crumbLabel(item)}</span></Link>
+              ) : (
+                <span>{item.title}</span>
+              )}
+            </span>
+            {slash(nearest ? 'inline' : 'hidden md:inline')}
+            {index === 0 && middle.length > 0 && (
+              <>
+                <button ref={moreRef} type="button" aria-label={moreLabel} title={moreLabel} aria-haspopup="menu" aria-expanded={moreOpen}
+                  onClick={() => setMoreOpen((value) => !value)}
+                  className="deft-control deft-control-sm hidden flex-shrink-0 items-center justify-center rounded-md hover:bg-[var(--bg-hover)] md:inline-flex">
+                  <MoreHorizontal size={14} aria-hidden="true" />
+                </button>
+                {slash('hidden md:inline')}
+                <AppMenu open={moreOpen} onClose={() => setMoreOpen(false)} anchorRef={moreRef} items={moreItems} ariaLabel="Path" />
+              </>
             )}
-          </span>
-          <span aria-hidden className={index < path.length - 1 ? 'hidden md:inline' : 'inline'} style={{ color: 'var(--outline)' }}>/</span>
-        </Fragment>
-      ))}
+          </Fragment>
+        );
+      })}
       <span aria-current="page" className="min-w-0 truncate font-semibold" style={{ color: 'var(--on-surface)' }}>{title.trim() || 'Untitled'}</span>
     </nav>
   );
@@ -74,55 +121,74 @@ function Presence({ people }: { people: PresenceUser[] }) {
   if (people.length === 0) return null;
   const shown = people.slice(0, MAX_AVATARS);
   const more = people.length - shown.length;
+  const morePhone = people.length - Math.min(people.length, MAX_AVATARS_PHONE);
+  const chip = 'h-7 min-w-7 items-center justify-center rounded-full px-1 text-[10.5px] font-semibold';
+  const chipStyle = { background: 'var(--surface-container)', color: 'var(--on-surface-variant)', boxShadow: '0 0 0 2px var(--surface)' };
   return (
-    <div role="group" aria-label="People here now" className="flex flex-shrink-0 items-center -space-x-1.5">
-      {shown.map((person) => (
-        <span
-          key={person.key}
-          title={person.name}
-          aria-label={person.name}
-          className="flex h-7 w-7 items-center justify-center rounded-full text-[11px] font-semibold text-white"
-          style={{ background: person.color, boxShadow: '0 0 0 2px var(--surface, #fff)' }}
-        >
-          {initials(person.name)}
+    <div role="group" aria-label="People here now" className="flex flex-shrink-0 items-center -space-x-1.5 px-1">
+      {shown.map((person, index) => (
+        // Past the second, an avatar shows only from 640 px; below that it counts in the phone's "+n".
+        <span key={person.key} className={index < MAX_AVATARS_PHONE ? 'inline-flex' : 'hidden sm:inline-flex'}>
+          <PersonAvatar
+            name={person.name}
+            initials={initials(person.name)}
+            size={28}
+            fontSize={10.5}
+            title={person.name}
+            ariaLabel={person.name}
+            className="font-semibold"
+            style={{ boxShadow: `0 0 0 2px var(--surface), 0 0 0 4px ${person.color}` }}
+          />
         </span>
       ))}
-      {more > 0 && (
-        <span className="flex h-7 min-w-7 items-center justify-center rounded-full px-1 text-[11px] font-semibold"
-          style={{ background: 'var(--surface-container)', color: 'var(--on-surface-variant)', boxShadow: '0 0 0 2px var(--surface, #fff)' }}>
-          +{more}
-        </span>
-      )}
+      {morePhone > 0 && <span className={`inline-flex sm:hidden ${chip}`} style={chipStyle}>{`+${morePhone}`}</span>}
+      {more > 0 && <span className={`hidden sm:inline-flex ${chip}`} style={chipStyle}>{`+${more}`}</span>}
     </div>
   );
 }
 
+/**
+ * The ⋯ menu (design 3.2): "Copy link" for everyone; for editors "Move…", then "Save as template" or
+ * "Remove from templates" (`PATCH { is_template }`), then, after a separator, "Delete".
+ */
+export function documentMenuItems(i: {
+  canEdit: boolean; isTemplate: boolean;
+  onCopyLink(): void; onMove(): void; onToggleTemplate(): void; onDelete(): void;
+}): AppMenuItem[] {
+  return [
+    { label: 'Copy link', icon: <Link2 size={14} />, onSelect: i.onCopyLink },
+    ...(i.canEdit ? [
+      { label: 'Move…', icon: <MoveRight size={14} />, onSelect: i.onMove },
+      { label: i.isTemplate ? 'Remove from templates' : 'Save as template', icon: <LayoutTemplate size={14} />, onSelect: i.onToggleTemplate },
+      { label: 'Delete', icon: <Trash2 size={14} />, onSelect: i.onDelete, danger: true, separatorBefore: true },
+    ] : []),
+  ];
+}
+
 export function DocumentHeader({
-  title, breadcrumb, role, presence, status, onHistory, onShare, onCopyLink, onMove, onDelete,
+  title, breadcrumb, role, presence, status, isTemplate, onHistory, onShare, onCopyLink, onMove, onToggleTemplate, onDelete,
 }: {
   title: string;
   breadcrumb: BreadcrumbItem[];
   role: DocRole;
   presence: PresenceUser[];
   status: CollabStatus | null;
+  /** The document is marked as a template (`is_template`): the menu offers "Remove from templates". */
+  isTemplate: boolean;
   onHistory: () => void;
   onShare: () => void;
   onCopyLink: () => void;
   onMove: () => void;
+  onToggleTemplate: () => void;
   onDelete: () => void;
 }) {
   const moreRef = useRef<HTMLButtonElement>(null);
   const [menuOpen, setMenuOpen] = useState(false);
   const canEdit = canEditRole(role);
   const word = statusWord(status);
-  const items: AppMenuItem[] = [
-    { label: 'Copy link', icon: <Link2 size={14} />, onSelect: onCopyLink },
-    ...(canEdit ? [
-      { label: 'Move', icon: <MoveRight size={14} />, onSelect: onMove },
-      { label: 'Delete', icon: <Trash2 size={14} />, onSelect: onDelete, danger: true },
-    ] : []),
-  ];
-  const button = 'flex min-h-[36px] flex-shrink-0 items-center gap-1.5 rounded-lg px-2.5 text-[13px] md:min-h-[32px]';
+  const items = documentMenuItems({ canEdit, isTemplate, onCopyLink, onMove, onToggleTemplate, onDelete });
+  // The shared buttons (U1): 30 px on a desktop, at least 44×44 on touch and below 720 px.
+  const button = 'deft-btn deft-btn-sm flex-shrink-0 px-2.5';
   return (
     <header className="flex min-w-0 flex-shrink-0 items-center gap-2 px-4 py-2" style={{ borderBottom: '1px solid var(--outline-variant)' }}>
       <Crumbs items={breadcrumb} title={title} />
@@ -133,13 +199,13 @@ export function DocumentHeader({
       )}
       <Presence people={presence} />
       {canEdit && (
-        <button type="button" onClick={onHistory} aria-label="History" className={button} style={{ border: '1px solid var(--outline-variant)', color: 'var(--on-surface)' }}>
+        <button type="button" onClick={onHistory} aria-label="History" className={`${button} deft-btn-secondary`}>
           <History size={14} strokeWidth={1.75} />
           <span className="hidden sm:inline">History</span>
         </button>
       )}
       {canEdit && (
-        <button type="button" onClick={onShare} aria-label="Share" className={`${button} font-semibold text-white`} style={{ background: 'var(--primary-container)' }}>
+        <button type="button" onClick={onShare} aria-label="Share" className={`${button} deft-btn-primary`}>
           <Share2 size={14} strokeWidth={1.75} className="sm:hidden" />
           <span className="hidden sm:inline">Share</span>
         </button>
@@ -151,7 +217,7 @@ export function DocumentHeader({
         aria-label="More actions"
         aria-haspopup="menu"
         aria-expanded={menuOpen}
-        className="flex h-9 w-9 flex-shrink-0 items-center justify-center rounded-lg md:h-8 md:w-8"
+        className="deft-control deft-control-sm flex flex-shrink-0 items-center justify-center rounded-lg"
         style={{ color: 'var(--on-surface-variant)' }}
       >
         <MoreHorizontal size={16} />

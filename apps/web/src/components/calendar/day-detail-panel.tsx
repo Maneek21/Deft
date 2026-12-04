@@ -3,6 +3,7 @@
 import { CalBrief, CalEvent, DayBucket, ITEM_COLORS, calNoteHref, getEventSourceColor, getEventSourceLabel } from '@/lib/calendar';
 import { formatCalendarDateLong, formatEventTime } from '@/lib/time';
 import { plainAutomationText } from '@/components/automation-text';
+import { meetingPrepText } from '@/lib/meeting-prep-text';
 import { X, ExternalLink, MapPin, Users, CheckCircle2, Circle, FileText, Bell } from 'lucide-react';
 import Link from 'next/link';
 
@@ -150,7 +151,7 @@ export function DayDetailPanel({
                             {brief?.generator === 'fallback' ? 'Basic summary' : 'AI synthesis'}
                           </span>
                         </div>
-                        {plainAutomationText(briefText).slice(0, 200)}{plainAutomationText(briefText).length > 200 ? '...' : ''}
+                        {plainAutomationText(meetingPrepText(briefText)).slice(0, 200)}{plainAutomationText(meetingPrepText(briefText)).length > 200 ? '...' : ''}
                       </div>
                     )}
                   </div>
@@ -187,7 +188,7 @@ export function DayDetailPanel({
           )}
 
           {notes.length > 0 && (
-            <Section title="Notes" color={ITEM_COLORS.note}>
+            <Section title="Documents" color={ITEM_COLORS.note}>
               {notes.map((n) => (
                 <Link
                   key={n.id}

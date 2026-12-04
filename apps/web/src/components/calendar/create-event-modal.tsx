@@ -266,7 +266,7 @@ export function CreateEventModal({
             </button>
             <button type="submit" disabled={!title.trim() || submitting}
               className="px-4 py-2 rounded-lg text-[12px] font-medium transition-opacity"
-              style={{ background: 'var(--accent)', color: 'white', opacity: !title.trim() || submitting ? 0.5 : 1 }}>
+              style={{ background: 'var(--primary-container)', color: 'white', opacity: !title.trim() || submitting ? 0.5 : 1 }}>
               {submitting ? (editEvent ? 'Saving...' : 'Creating...') : (editEvent ? 'Save changes' : 'Create event')}
             </button>
           </div>

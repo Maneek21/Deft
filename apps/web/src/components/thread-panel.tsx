@@ -32,7 +32,8 @@ import { inlineApprovalDisplayContent } from '@/lib/agent-approval-copy';
 import { ConversationReads, mergeMessagesById } from '@/lib/chat-history-merge';
 import { applyMessageEvent, replayMessageEvents, type MessageEvent } from '@/lib/chat-message-events';
 import { ChatLoadError } from './chat-load-error';
-import { MessageDocuments } from './documents/document-card';
+import { MessageDocuments, messageAuthor } from './documents/document-card';
+import { useChatContext } from '@/lib/chat-context';
 import { adoptFetchedThreadParent, applyThreadParentEvent, refreshThreadParent, type ScopedMessageEvent } from '@/lib/thread-parent';
 
 type Reaction = {
@@ -257,6 +258,7 @@ export function ThreadPanel({ parentMessage, spaceId, onClose }: Props) {
   const spaceIdRef = useRef(spaceId);
   useEffect(() => { spaceIdRef.current = spaceId; }, [spaceId]);
   const { user, sessionCacheScope } = useAuth();
+  const { orgMembers } = useChatContext();
   const deftyWork = useDeftyWorking(spaceId, sessionCacheScope);
   const router = useRouter();
   const [replies, setReplies] = useState<Message[]>([]);
@@ -680,7 +682,8 @@ export function ThreadPanel({ parentMessage, spaceId, onClose }: Props) {
 
               <ThreadMessageFiles files={messageFiles} />
 
-              <MessageDocuments metadata={msg.metadata} sessionScope={sessionCacheScope} />
+              <MessageDocuments metadata={msg.metadata} sessionScope={sessionCacheScope} text={msg.content}
+                author={messageAuthor(msg, orgMembers)} selfId={user?.id ?? null} />
 
               {renderPendingActions(msg.id)}
 

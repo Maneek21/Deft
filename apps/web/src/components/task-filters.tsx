@@ -560,7 +560,7 @@ export function TaskFilters({ filters, onChange, projects, statuses, priorityVoc
             <User size={12} />
             Assignee
             {filters.assigneeIds.length > 0 && (
-              <span className="text-[10px] px-1 rounded-full" style={{ background: 'var(--accent)', color: 'white' }}>
+              <span className="text-[10px] px-1 rounded-full" style={{ background: 'var(--primary-container)', color: 'white' }}>
                 {filters.assigneeIds.length}
               </span>
             )}
@@ -649,7 +649,7 @@ export function TaskFilters({ filters, onChange, projects, statuses, priorityVoc
             <AlertTriangle size={12} />
             Priority
             {filters.priorities.length > 0 && (
-              <span className="text-[10px] px-1 rounded-full" style={{ background: 'var(--accent)', color: 'white' }}>
+              <span className="text-[10px] px-1 rounded-full" style={{ background: 'var(--primary-container)', color: 'white' }}>
                 {filters.priorities.length}
               </span>
             )}
@@ -709,7 +709,7 @@ export function TaskFilters({ filters, onChange, projects, statuses, priorityVoc
             <CircleDashed size={12} />
             Status
             {filters.status.length > 0 && (
-              <span className="text-[10px] px-1 rounded-full" style={{ background: 'var(--accent)', color: 'white' }}>
+              <span className="text-[10px] px-1 rounded-full" style={{ background: 'var(--primary-container)', color: 'white' }}>
                 {filters.status.length}
               </span>
             )}
@@ -768,7 +768,7 @@ export function TaskFilters({ filters, onChange, projects, statuses, priorityVoc
             <Tag size={12} />
             Labels
             {filters.labels.length > 0 && (
-              <span className="text-[10px] px-1 rounded-full" style={{ background: 'var(--accent)', color: 'white' }}>
+              <span className="text-[10px] px-1 rounded-full" style={{ background: 'var(--primary-container)', color: 'white' }}>
                 {filters.labels.length}
               </span>
             )}
@@ -1112,7 +1112,7 @@ export function TaskFilters({ filters, onChange, projects, statuses, priorityVoc
                           key={density}
                           onClick={() => onApplyViewConfig({ ...viewConfig, density })}
                           className="rounded-full px-2 py-1 text-[10px] font-medium capitalize"
-                          style={{ background: viewConfig.density === density ? 'var(--accent)' : 'transparent', color: viewConfig.density === density ? 'white' : 'var(--muted)' }}
+                          style={{ background: viewConfig.density === density ? 'var(--primary-container)' : 'transparent', color: viewConfig.density === density ? 'white' : 'var(--muted)' }}
                         >
                           {density}
                         </button>

@@ -206,7 +206,7 @@ export default function SkillsPage() {
             <Link
               href="/skills/new"
               className="flex items-center gap-2 px-3 py-1.5 rounded-md text-sm font-medium"
-              style={{ background: 'var(--accent)', color: 'white' }}
+              style={{ background: 'var(--primary-container)', color: 'white' }}
             >
               <Plus className="w-4 h-4" />
               New skill
@@ -354,7 +354,7 @@ export default function SkillsPage() {
                       }}
                       className="flex items-center gap-1 px-2.5 py-1.5 rounded text-xs font-medium"
                       style={{
-                        background: 'var(--accent)',
+                        background: 'var(--primary-container)',
                         color: 'white',
                       }}
                     >
@@ -386,7 +386,7 @@ export default function SkillsPage() {
           <div
             className="fixed bottom-6 right-6 px-4 py-3 rounded-lg text-sm"
             style={{
-              background: 'var(--status-red)',
+              background: 'var(--danger-fill)',
               color: 'white',
             }}
           >
@@ -547,7 +547,7 @@ function InstallModal({
             disabled={!agentId || !accepted || busy}
             className="px-3 py-1.5 rounded text-sm font-medium"
             style={{
-              background: 'var(--accent)',
+              background: 'var(--primary-container)',
               color: 'white',
               opacity: !agentId || !accepted || busy ? 0.6 : 1,
             }}

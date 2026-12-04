@@ -136,6 +136,7 @@ async function newChat(members: string[], name = 'chat'): Promise<string> {
   return id;
 }
 
+
 /** Links `spaceId` to `driveId` at `role`, as POST /api/drives/:id/link-space writes it. */
 async function linkChat(driveId: string, spaceId: string, role = 'edit') {
   await fx!.client.query(`INSERT INTO drive_members (id, org_id, drive_id, principal_type, principal_id, role, is_link, added_by)
@@ -351,6 +352,8 @@ test('the Docs tab lists the linked drive and the documents shared into the chat
   await fx.client.query('UPDATE documents SET is_deleted = true, deleted_at = now() WHERE id = $1', [gone]);
 
   const byId = (body: any) => Object.fromEntries(body.shared.map((row: any) => [row.id, row]));
+  // Each row's last edit (U4): none of these was ever edited. No share time (final review I3).
+  const NEVER_EDITED = { last_edited_at: null, last_edited_by: null };
 
   direct.length = 0;
   opened.length = 0;
@@ -362,20 +365,27 @@ test('the Docs tab lists the linked drive and the documents shared into the chat
   assert.deepEqual(forMember.linked_drive, { id: linked, name: 'Design', role: 'edit' });
   assert.deepEqual(Object.keys(byId(forMember)).sort(), [checkout, planning].sort());
   // The member can't see Engineering: its drive and folder stay unnamed.
-  assert.deepEqual(byId(forMember)[checkout], { id: checkout, title: 'Checkout redesign', home: { drive_name: null, folder_name: null }, role: 'comment' });
+  assert.deepEqual(byId(forMember)[checkout], {
+    id: checkout, title: 'Checkout redesign', home: { drive_name: null, folder_name: null }, role: 'comment', ...NEVER_EDITED,
+  });
   // On the Workspace drive the member's own edit beats the chat's view.
-  assert.deepEqual(byId(forMember)[planning], { id: planning, title: 'Q1 planning', home: { drive_name: 'Workspace', folder_name: null }, role: 'edit' });
+  assert.deepEqual(byId(forMember)[planning], {
+    id: planning, title: 'Q1 planning', home: { drive_name: 'Workspace', folder_name: null }, role: 'edit', ...NEVER_EDITED,
+  });
   assert.doesNotMatch(JSON.stringify(forMember), /F13-CANARY/);
 
   const forMember2 = await call(member2, 'GET', `/api/spaces/${team}/documents`, undefined, 200);
   assert.deepEqual(byId(forMember2)[checkout], {
     id: checkout, title: 'Checkout redesign', home: { drive_name: 'Engineering F13-CANARY-ENG', folder_name: 'Folder' }, role: 'full',
+    ...NEVER_EDITED,
   });
 
   // A guest gets only what the chat was given.
   const forGuest = await call(guest, 'GET', `/api/spaces/${team}/documents`, undefined, 200);
   assert.deepEqual(forGuest.linked_drive, { id: linked, name: 'Design', role: 'edit' });
-  assert.deepEqual(byId(forGuest)[planning], { id: planning, title: 'Q1 planning', home: { drive_name: null, folder_name: null }, role: 'view' });
+  assert.deepEqual(byId(forGuest)[planning], {
+    id: planning, title: 'Q1 planning', home: { drive_name: null, folder_name: null }, role: 'view', ...NEVER_EDITED,
+  });
   assert.equal(byId(forGuest)[checkout].role, 'comment');
 
   // Another chat lists only what it was given, and has no linked drive.
@@ -395,6 +405,89 @@ test('the Docs tab lists the linked drive and the documents shared into the chat
   // A linked drive the viewer can't open (frozen) isn't named.
   await fx.client.query('UPDATE drives SET frozen_at = now() WHERE id = $1', [linked]);
   assert.equal((await call(member, 'GET', `/api/spaces/${team}/documents`, undefined, 200)).linked_drive, null);
+});
+
+test('the Docs tab gives each row its last edit, to seat-holders who can open it, and never who shared it or when', async (t) => {
+  if (!fx) return t.skip(SKIP);
+  const { member, member2, guest, owner, outsider } = fx.people;
+  const chat = await newChat([member, member2, guest], 'times');
+  const elsewhereChat = await newChat([member, guest], 'elsewhere');
+  // Shared into the chat: one the members can edit (the Workspace drive), one only viewable (a private drive with no
+  // members), and one in a private drive managed by someone outside the chat. A share to a chat grants its guest
+  // seat-holder access too. The manager is a fresh person: this file keeps `member` and `guest` holding full on no
+  // drive, which the "Link a drive" test relies on.
+  const editable = await fx.insertDocument({ driveId: fx.workspaceDriveId, title: 'U4 editable' });
+  await fx.share(editable, { space: chat }, 'view');
+  const viewOnlyDrive = await fx.insertDrive({ kind: 'private', name: 'U4 nobody' });
+  const viewOnly = await fx.insertDocument({ driveId: viewOnlyDrive, title: 'U4 view only' });
+  await fx.share(viewOnly, { space: chat }, 'view');
+  const { document: privateDoc } = await privateDocument(await fx.addPerson(), 'U4 private');
+  await fx.share(privateDoc, { space: chat }, 'comment');
+  // Not listed: shared only to another chat (which the guest is in), or trashed after it was shared.
+  const elsewhere = await fx.insertDocument({ driveId: fx.workspaceDriveId, title: 'U4 elsewhere' });
+  await fx.share(elsewhere, { space: elsewhereChat }, 'view');
+  const trashed = await fx.insertDocument({ driveId: fx.workspaceDriveId, title: 'U4 trashed' });
+  await fx.share(trashed, { space: chat }, 'view');
+  await fx.client.query('UPDATE documents SET is_deleted = true, deleted_at = now() WHERE id = $1', [trashed]);
+  // Known share times (microseconds included) and one last edit.
+  const at = async (documentId: string, spaceId: string, time: string) => {
+    await fx!.client.query(`UPDATE document_shares SET created_at = $3::timestamp
+      WHERE document_id = $1 AND principal_type = 'space' AND principal_id = $2`, [documentId, spaceId, time]);
+  };
+  await at(editable, chat, '2026-11-27 10:00:00.111111');
+  await at(viewOnly, chat, '2026-11-28 10:00:00.222222');
+  await at(privateDoc, chat, '2026-11-29 10:00:00.333333');
+  await at(trashed, chat, '2026-11-30 10:00:00.444444');
+  await at(elsewhere, elsewhereChat, '2026-11-26 10:00:00.555555');
+  await fx.client.query(`UPDATE documents SET last_edited_by = $2, last_edited_at = '2026-11-30 12:00:00.999999' WHERE id = $1`, [editable, member2]);
+
+  // Exactly these keys (final review I3 dropped `shared_at`: nothing on the web showed it).
+  const KEYS = ['home', 'id', 'last_edited_at', 'last_edited_by', 'role', 'title'];
+  const listFor = async (who: string) => {
+    const body = await call(who, 'GET', `/api/spaces/${chat}/documents`, undefined, 200);
+    for (const row of body.shared) assert.deepEqual(Object.keys(row).sort(), KEYS, `exactly these keys: ${JSON.stringify(row)}`);
+    // (d) Never who shared it, nor when: no share time on any row (one page, so no cursor either).
+    const json = JSON.stringify(body);
+    assert.doesNotMatch(json, /shared_by|shared_at/);
+    assert.equal(body.next_cursor, null);
+    for (const time of ['2026-11-27T10:00:00', '2026-11-28T10:00:00', '2026-11-29T10:00:00']) {
+      assert.ok(!json.includes(time), `no share time: ${time}`);
+    }
+    return body.shared as Array<{ id: string; role: string; last_edited_at: string | null; last_edited_by: string | null }>;
+  };
+  const view = (rows: Awaited<ReturnType<typeof listFor>>) => rows.map((row) => [row.id, row.role, row.last_edited_at, row.last_edited_by]);
+
+  // (a) A full member gets the three rows, newest share first, each with its last edit.
+  assert.deepEqual(view(await listFor(member)), [
+    [privateDoc, 'comment', null, null],
+    [viewOnly, 'view', null, null],
+    [editable, 'edit', '2026-11-30T12:00:00.999Z', member2],
+  ]);
+
+  // (b) A member with only view access to a document gets it at view.
+  const forMember2 = await listFor(member2);
+  const viewRow = forMember2.find((row) => row.id === viewOnly)!;
+  assert.equal(viewRow.role, 'view');
+
+  // (c) The guest seat-holder gets what the chat's shares let them open, the private-drive document included, and
+  // nothing for the document shared only to another chat, or the trashed one: no row.
+  const forGuest = await listFor(guest);
+  assert.deepEqual(view(forGuest), [
+    [privateDoc, 'comment', null, null],
+    [viewOnly, 'view', null, null],
+    [editable, 'view', '2026-11-30T12:00:00.999Z', member2],
+  ]);
+  const guestJson = JSON.stringify(forGuest);
+  for (const absent of [elsewhere, trashed, '2026-11-26T10:00:00.555', '2026-11-30T10:00:00.444', 'U4 elsewhere', 'U4 trashed']) {
+    assert.ok(!guestJson.includes(absent), `the guest's list carries nothing of ${absent}`);
+  }
+
+  // (e) A non-member of the chat gets the existing refusal, unchanged.
+  for (const who of [owner, outsider]) {
+    const res = await fx.request(who, 'GET', `/api/spaces/${chat}/documents`);
+    assert.equal(res.status, 403);
+    assert.deepEqual(await json(res), { error: 'Not a member of this space', code: 'FORBIDDEN' });
+  }
 });
 
 test('link previews keep the documents a message carries', async (t) => {

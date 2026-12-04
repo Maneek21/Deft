@@ -5,6 +5,7 @@ import { renderToStaticMarkup } from 'react-dom/server';
 import { SWRConfig } from 'swr';
 import { AGENT_EDIT_MODE_OPTIONS, AgentEditSetting, saveAgentEditMode } from './agent-edit-setting';
 import { documentSettingsKey } from './document-keys';
+import { AGENT_EDIT_MODE_DESCRIPTION, AGENT_EDIT_MODE_LABEL } from '@/lib/document-copy';
 
 // "Agent edits to shared documents" (spec 5.7; plan Task M9): each person's
 // own setting, M5's GET/PATCH /api/document-settings { agent_edit_mode }.
@@ -17,24 +18,48 @@ function markup(mode: string | undefined): string {
     createElement(AgentEditSetting, { scope: SCOPE })));
 }
 
-test('the setting\'s options read as the brief gives them, the default marked', () => {
-  assert.deepEqual(AGENT_EDIT_MODE_OPTIONS.map((option) => [option.value, option.label]), [
-    ['direct', 'Apply straight in'],
-    ['suggest', 'Always suggest first'],
-    ['suggest_when_open', 'Suggest only when someone else has the document open (default)'],
-  ]);
+const ORDER = ['suggest_when_open', 'suggest', 'direct'] as const;
+
+test('the setting is a radiogroup of three cards in the design\'s order, labels and descriptions from document-copy (U11)', () => {
+  assert.deepEqual(AGENT_EDIT_MODE_OPTIONS.map((option) => [option.value, option.label]), ORDER.map((mode) => [mode, AGENT_EDIT_MODE_LABEL[mode]]));
+  assert.deepEqual(ORDER.map((mode) => AGENT_EDIT_MODE_LABEL[mode]), ['Suggest when someone else is in the document', 'Always suggest first', 'Apply straight in']);
   const html = markup('suggest_when_open');
-  assert.match(html, /Agent edits to shared documents/);
-  for (const option of AGENT_EDIT_MODE_OPTIONS) assert.ok(html.includes(option.label.replace(/'/g, '&#x27;')), option.label);
+  assert.match(html, /<section[^>]*id="agent-edits"/);
+  assert.match(html, /<h2[^>]*>Agent edits to shared documents<\/h2>/);
+  assert.match(html, /When you ask Defty or another agent to change a document\./);
+  assert.match(html, /Saying “just do it” or “suggest it” in a request overrides this for that request\. Drives that require suggestions, and workspaces on Conservative trust, always suggest\./);
+  assert.match(html, /<div role="radiogroup" aria-label="Agent edits to shared documents"/);
+  // The three labels and descriptions, in order.
+  let at = 0;
+  for (const mode of ORDER) {
+    for (const text of [AGENT_EDIT_MODE_LABEL[mode], AGENT_EDIT_MODE_DESCRIPTION[mode]]) {
+      const found = html.indexOf(text, at);
+      assert.ok(found >= at, `${mode}: "${text}" in order`);
+      at = found + text.length;
+    }
+  }
+  assert.equal(html.match(/Recommended/g)?.length, 1, '"Recommended" once');
+  const badge = html.indexOf('Recommended');
+  assert.ok(badge > html.indexOf(AGENT_EDIT_MODE_LABEL.suggest_when_open) && badge < html.indexOf(AGENT_EDIT_MODE_DESCRIPTION.suggest_when_open), 'on the first card');
+  assert.doesNotMatch(html, /\(default\)/);
+  assert.doesNotMatch(html, /<fieldset/);
   /** The radio inputs that are checked, by value. */
   const checked = (source: string) => (source.match(/<input[^>]*>/g) ?? []).filter((tag) => tag.includes('checked=""'))
     .map((tag) => /value="([^"]+)"/.exec(tag)?.[1]);
   assert.deepEqual(checked(html), ['suggest_when_open']);
   assert.deepEqual(checked(markup('direct')), ['direct']);
-  // Not loaded yet: nothing is checked and the choices wait.
+  const inputs = html.match(/<input[^>]*>/g) ?? [];
+  assert.equal(inputs.length, 3);
+  for (const tag of inputs) assert.match(tag, /name="agent_edit_mode"/);
+});
+
+test('while the setting loads: three 64 px skeleton cards and no choices', () => {
   const loading = markup(undefined);
-  assert.deepEqual(checked(loading), []);
-  assert.match(loading, /<fieldset[^>]*disabled=""/);
+  const skeletons = loading.match(/class="[^"]*\bskeleton\b[^"]*"/g) ?? [];
+  assert.equal(skeletons.length, 3);
+  for (const tag of skeletons) assert.match(tag, /\bh-16\b/);
+  assert.doesNotMatch(loading, /role="radiogroup"/);
+  assert.doesNotMatch(loading, /<input/);
 });
 
 test('choosing an option saves it with PATCH and answers the saved mode, or a message', async () => {

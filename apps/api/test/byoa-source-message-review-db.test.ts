@@ -396,6 +396,10 @@ test('room cards follow the source audience, and approval adds no extra confirma
   };
   await as('bob', async () => {
     assert.ok((await roomCards()).includes(documentId));
+    // DOCS-UI polish2 P11: the room card names the agent, as the Inbox does for the same reviewer.
+    const res = await app.request(`/api/agent/actions/pending-by-space?space_id=${roomId}`);
+    const card = ((await res.json()) as Array<{ id: string; employee_name?: string | null }>).find((row) => row.id === documentId);
+    assert.equal(card?.employee_name, 'Source Agent');
   });
   await withClient((client) => client.query(
     'DELETE FROM space_members WHERE space_id = $1 AND user_id = $2', [roomId, agentUser],

@@ -5,6 +5,7 @@
 import { useSWRConfig } from 'swr';
 import { api } from '@/lib/api';
 import type { DriveListItem } from '@/lib/drive-tree';
+import { sessionSWRKey } from '@/lib/session-cache';
 
 export const DRIVES_KEY = '/api/drives';
 export const WITHOUT_MANAGER_KEY = '/api/drives/without-manager';
@@ -13,15 +14,29 @@ export const driveTreeKey = (driveId: string) => `/api/drives/${driveId}/tree`;
 export const driveTrashKey = (driveId: string) => `/api/drives/${driveId}/trash`;
 export const driveMembersKey = (driveId: string) => `/api/drives/${driveId}/members`;
 
-/** Everything a member or access change can make stale: the sidebar's list, the drive, its tree, trash and members, and the unmanaged list. */
-export const driveKeys = (driveId: string) => [
-  DRIVES_KEY, driveKey(driveId), driveTreeKey(driveId), driveTrashKey(driveId), driveMembersKey(driveId), WITHOUT_MANAGER_KEY,
-];
+/** Who makes the change: their workspace role and the signed-in session's cache scope (lib/session-cache.ts). */
+export type RefreshViewer = { role: string | null | undefined; scope: string | null | undefined };
 
-/** Revalidates everything an access change can make stale (driveKeys). */
-export function useRefreshDrive(driveId: string) {
+/**
+ * Everything a member or access change can make stale: the sidebar's list, the drive, its tree, trash and members.
+ * For an owner or admin, also the unmanaged list, under its old key (/drive) and under the session's scoped key
+ * (Settings → Drives; the same key as document-keys' withoutManagerKey). A member or guest gets neither, so a
+ * change of theirs never asks for /api/drives/without-manager (rule C4).
+ */
+export const driveKeys = (driveId: string, viewer: RefreshViewer) => {
+  const keys = [DRIVES_KEY, driveKey(driveId), driveTreeKey(driveId), driveTrashKey(driveId), driveMembersKey(driveId)];
+  if (viewer.role === 'owner' || viewer.role === 'admin') {
+    keys.push(WITHOUT_MANAGER_KEY);
+    const scoped = sessionSWRKey(viewer.scope ?? null, WITHOUT_MANAGER_KEY);
+    if (scoped) keys.push(scoped);
+  }
+  return keys;
+};
+
+/** Revalidates everything an access change can make stale (driveKeys) for this viewer. */
+export function useRefreshDrive(driveId: string, viewer: RefreshViewer) {
   const { mutate } = useSWRConfig();
-  return () => Promise.allSettled(driveKeys(driveId).map((key) => mutate(key)));
+  return () => Promise.allSettled(driveKeys(driveId, viewer).map((key) => mutate(key)));
 }
 
 export class HttpError extends Error {

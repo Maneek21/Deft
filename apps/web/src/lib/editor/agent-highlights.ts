@@ -13,7 +13,10 @@
 // expires, and when the names change (refreshAgentHighlights).
 //
 // Drawing is decorations only. The plugin reads the Y map and never writes
-// it, and never changes a block, its id or its content.
+// it, and never changes a block, its id or its content. The tint, bar and
+// label use the --agent-edit-* tokens (globals.css; DOCS-UI U5, design 3.7);
+// `onChange` tells the page when the list changes, so its "Edited" line is
+// read again.
 
 import { Extension, type Editor } from '@tiptap/core';
 import type { Node as ProseMirrorNode } from '@tiptap/pm/model';
@@ -54,17 +57,39 @@ export function nextHighlightExpiry(highlights: readonly AgentHighlight[]): numb
   return next;
 }
 
-/** "Defty · for Sam": the agent and the person who asked, each named for this viewer from their id. */
-export function highlightLabel(h: Pick<AgentHighlight, 'agentUserId' | 'askerUserId'>, nameFor: HighlightNameFor): string {
-  return `${nameFor(h.agentUserId)} · for ${nameFor(h.askerUserId)}`;
+/**
+ * "Defty · for Sam": the agent and the person who asked, each named for this viewer from their id. With more than one
+ * edit labelled on the same block (polish2 D2), the count follows: "Scribe · for Olive Owner · 3 edits".
+ */
+export function highlightLabel(h: Pick<AgentHighlight, 'agentUserId' | 'askerUserId'>, nameFor: HighlightNameFor, edits = 1): string {
+  const label = `${nameFor(h.agentUserId)} · for ${nameFor(h.askerUserId)}`;
+  return edits > 1 ? `${label} · ${edits} edits` : label;
 }
 
+/** A highlighted block's place in its run (fix round 2): alone, or the first, a middle or the last of two or more. */
+export type RunPlace = 'single' | 'start' | 'middle' | 'end';
+
 export type HighlightPlan = {
-  /** Each highlighted top-level block, once, in document order. */
-  blocks: Array<{ blockId: string; from: number; to: number }>;
-  /** One label per highlight, at the start of its first block. */
-  labels: Array<{ pos: number; text: string }>;
+  /**
+   * Each highlighted top-level block, once, in document order, with its place in its label's run (fix round 2, review
+   * I1): drawn as data-agent-run, so a run's tint and bar join up (globals.css) and the next run stands apart.
+   */
+  blocks: Array<{ blockId: string; from: number; to: number; run: RunPlace }>;
+  /**
+   * The labels, in document order (polish2 D2, fix round 1 I1). Every affected block is worked out on its own: each
+   * edit counts once on every block it lists, and the block's latest edit (the latest `until`, then the later entry)
+   * names the label, with the others folded into its count. Consecutive blocks whose latest edit and count are the
+   * same share one label, at the first of them (`blockIds`), so a lone edit over several blocks reads once. The
+   * per-edit detail is in History.
+   */
+  labels: Array<{ pos: number; text: string; blockIds: string[]; extent?: string }>;
 };
+
+/** What a run of two or more blocks covers, for assistive tech: "applies to 2 paragraphs below" ("blocks" when mixed). */
+export function runExtent(types: readonly string[]): string | undefined {
+  if (types.length < 2) return undefined;
+  return `applies to ${types.length} ${types.every((type) => type === 'paragraph') ? 'paragraphs' : 'blocks'} below`;
+}
 
 /** What to draw for `highlights` in `doc`: top-level blocks by their `id` attribute. */
 export function highlightPlan(doc: ProseMirrorNode, highlights: readonly AgentHighlight[], nameFor: HighlightNameFor): HighlightPlan {
@@ -75,34 +100,90 @@ export function highlightPlan(doc: ProseMirrorNode, highlights: readonly AgentHi
     const id = node.attrs?.id;
     if (typeof id === 'string' && id && !positions.has(id)) positions.set(id, { from: offset, to: offset + node.nodeSize });
   });
-  const drawn = new Set<string>();
-  for (const h of highlights) {
-    const present = h.blockIds.map((id) => ({ id, at: positions.get(id) })).filter((b): b is { id: string; at: { from: number; to: number } } => !!b.at);
-    if (present.length === 0) continue;
-    const first = present.reduce((a, b) => (b.at.from < a.at.from ? b : a));
-    plan.labels.push({ pos: first.at.from, text: highlightLabel(h, nameFor) });
-    for (const block of present) {
-      if (drawn.has(block.id)) continue;
-      drawn.add(block.id);
-      plan.blocks.push({ blockId: block.id, ...block.at });
+  /** Per block: its latest edit (and that edit's place in the list) and how many edits touched it. */
+  const perBlock = new Map<string, { latest: AgentHighlight; entry: number; until: number; edits: number }>();
+  highlights.forEach((h, entry) => {
+    const parsed = Date.parse(h.until);
+    const until = Number.isFinite(parsed) ? parsed : -Infinity;
+    // A block listed twice in one edit counts once.
+    for (const id of new Set(h.blockIds)) {
+      if (!positions.has(id)) continue;
+      const seen = perBlock.get(id);
+      if (!seen) perBlock.set(id, { latest: h, entry, until, edits: 1 });
+      else perBlock.set(id, until >= seen.until ? { latest: h, entry, until, edits: seen.edits + 1 } : { ...seen, edits: seen.edits + 1 });
     }
+  });
+  plan.blocks = [...perBlock.keys()].map((blockId) => ({ blockId, ...positions.get(blockId)!, run: 'single' as RunPlace })).sort((a, b) => a.from - b.from);
+  let run: { key: string; to: number; label: HighlightPlan['labels'][number] } | null = null;
+  for (const block of plan.blocks) {
+    const { latest, entry, edits } = perBlock.get(block.blockId)!;
+    const key = `${entry}:${edits}`;
+    if (run && run.key === key && run.to === block.from) {
+      run.label.blockIds.push(block.blockId);
+      run.to = block.to;
+      continue;
+    }
+    run = { key, to: block.to, label: { pos: block.from, text: highlightLabel(latest, nameFor, edits), blockIds: [block.blockId] } };
+    plan.labels.push(run.label);
   }
-  plan.blocks.sort((a, b) => a.from - b.from);
-  plan.labels.sort((a, b) => a.pos - b.pos);
+  // Each block's place in its run, and each run's extent.
+  const byId = new Map(plan.blocks.map((block) => [block.blockId, block]));
+  for (const label of plan.labels) {
+    const ids = label.blockIds;
+    ids.forEach((id, index) => {
+      byId.get(id)!.run = ids.length === 1 ? 'single' : index === 0 ? 'start' : index === ids.length - 1 ? 'end' : 'middle';
+    });
+    const extent = runExtent(ids.map((id) => doc.nodeAt(byId.get(id)!.from)?.type.name ?? ''));
+    if (extent) label.extent = extent;
+  }
   return plan;
 }
+/**
+ * The highlighted block's class (globals.css: the --agent-edit-bg tint and --agent-edit-bar bar). A class, not an
+ * inline style, so a suggestion under review (.deft-sg-old, .deft-sg-removed, .deft-sg-conflict, declared after it)
+ * draws over it on the same block (U5 review fix round 1).
+ */
+export const AGENT_EDIT_BLOCK_CLASS = 'deft-agent-edit';
 
-const BLOCK_STYLE = 'background-color: color-mix(in srgb, var(--primary, #6A59E0) 10%, transparent); '
-  + 'box-shadow: -3px 0 0 color-mix(in srgb, var(--primary, #6A59E0) 55%, transparent); border-radius: 2px; transition: background-color 0.6s ease;';
+const SVG_NS = 'http://www.w3.org/2000/svg';
 
-function labelElement(text: string): HTMLElement {
+/** A 12 px pen, drawn in the label's colour. */
+function penIcon(): SVGSVGElement {
+  const svg = document.createElementNS(SVG_NS, 'svg');
+  const attributes: Array<[string, string]> = [
+    ['width', '12'], ['height', '12'], ['viewBox', '0 0 24 24'], ['fill', 'none'], ['stroke', 'currentColor'], ['stroke-width', '2'],
+    ['stroke-linecap', 'round'], ['stroke-linejoin', 'round'], ['aria-hidden', 'true'], ['focusable', 'false'],
+  ];
+  for (const [name, value] of attributes) svg.setAttribute(name, value);
+  for (const d of ['M12 20h9', 'M16.5 3.5a2.12 2.12 0 0 1 3 3L7 19l-4 1 1-4Z']) {
+    const path = document.createElementNS(SVG_NS, 'path');
+    path.setAttribute('d', d);
+    svg.append(path);
+  }
+  return svg;
+}
+
+/** The visually hidden text a screen reader hears after the label (fix round 2: a run's extent). */
+const VISUALLY_HIDDEN = 'position:absolute;width:1px;height:1px;padding:0;margin:-1px;overflow:hidden;clip:rect(0,0,0,0);white-space:nowrap;border:0;';
+
+function labelElement(text: string, extent?: string): HTMLElement {
   const label = document.createElement('span');
   label.setAttribute('data-agent-highlight-label', '');
   label.setAttribute('contenteditable', 'false');
-  label.style.cssText = 'display:block;width:fit-content;max-width:100%;margin:0.5em 0 0.15em;padding:0 6px;border-radius:4px;'
-    + 'font-size:11px;font-weight:600;line-height:1.6;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;user-select:none;pointer-events:none;'
-    + 'color:var(--primary, #6A59E0);background:color-mix(in srgb, var(--primary, #6A59E0) 12%, transparent);';
-  label.textContent = text;
+  label.style.cssText = 'position:relative;display:inline-flex;align-items:center;gap:5px;width:fit-content;max-width:100%;margin:0.5em 0 0.15em;'
+    + 'padding:1px 6px;border-radius:6px;font-size:12px;font-weight:600;line-height:1.6;white-space:nowrap;overflow:hidden;'
+    + 'user-select:none;pointer-events:none;color:var(--agent-edit-label-fg);background:var(--agent-edit-label-bg);';
+  const name = document.createElement('span');
+  name.style.cssText = 'min-width:0;overflow:hidden;text-overflow:ellipsis;';
+  name.textContent = text;
+  label.append(penIcon(), name);
+  if (extent) {
+    const scope = document.createElement('span');
+    scope.setAttribute('data-agent-run-extent', '');
+    scope.style.cssText = VISUALLY_HIDDEN;
+    scope.textContent = ` · ${extent}`;
+    label.append(scope);
+  }
   return label;
 }
 
@@ -110,9 +191,11 @@ function decorationsFor(doc: ProseMirrorNode, highlights: readonly AgentHighligh
   const plan = highlightPlan(doc, highlights, nameFor);
   if (plan.blocks.length === 0) return DecorationSet.empty;
   return DecorationSet.create(doc, [
-    ...plan.blocks.map((block) => Decoration.node(block.from, block.to, { style: BLOCK_STYLE, 'data-agent-highlight': 'true' })),
-    ...plan.labels.map((label, index) => Decoration.widget(label.pos, () => labelElement(label.text), {
-      side: -1, ignoreSelection: true, key: `agent-highlight:${index}:${label.text}`,
+    ...plan.blocks.map((block) => Decoration.node(block.from, block.to, {
+      class: AGENT_EDIT_BLOCK_CLASS, 'data-agent-highlight': 'true', 'data-agent-run': block.run,
+    })),
+    ...plan.labels.map((label, index) => Decoration.widget(label.pos, () => labelElement(label.text, label.extent), {
+      side: -1, ignoreSelection: true, key: `agent-highlight:${index}:${label.text}:${label.extent ?? ''}`,
     })),
   ]);
 }
@@ -135,6 +218,8 @@ export type AgentHighlightsOptions = {
   nameFor: HighlightNameFor;
   /** The clock (a test seam). */
   now: () => number;
+  /** Called after the live document's highlight list changes (an agent edited it), so the page reads the document again. */
+  onChange?: () => void;
 };
 
 export const AgentHighlights = Extension.create<AgentHighlightsOptions>({
@@ -145,7 +230,7 @@ export const AgentHighlights = Extension.create<AgentHighlightsOptions>({
   },
 
   addProseMirrorPlugins() {
-    const { ydoc, nameFor, now } = this.options;
+    const { ydoc, nameFor, now, onChange } = this.options;
     const read = (doc: ProseMirrorNode) => (ydoc
       ? decorationsFor(doc, activeHighlights(ydoc.getMap(AGENT_HIGHLIGHT_MAP).get(AGENT_HIGHLIGHT_KEY), now()), nameFor)
       : DecorationSet.empty);
@@ -164,6 +249,8 @@ export const AgentHighlights = Extension.create<AgentHighlightsOptions>({
         let expiry: ReturnType<typeof setTimeout> | undefined;
         let pending: ReturnType<typeof setTimeout> | undefined;
         let destroyed = false;
+        /** The highlight list changed since the last redraw: the page is told once it is drawn. */
+        let changed = false;
         function schedule() {
           clearTimeout(expiry);
           const next = nextHighlightExpiry(activeHighlights(meta.get(AGENT_HIGHLIGHT_KEY), now()));
@@ -176,9 +263,17 @@ export const AgentHighlights = Extension.create<AgentHighlightsOptions>({
             if (destroyed || view.isDestroyed) return;
             view.dispatch(view.state.tr.setMeta(agentHighlightsKey, 'refresh'));
             schedule();
+            if (changed) {
+              changed = false;
+              onChange?.();
+            }
           }, 0);
         }
-        const observer = (event: Y.YMapEvent<unknown>) => { if (event.keysChanged.has(AGENT_HIGHLIGHT_KEY)) redraw(); };
+        const observer = (event: Y.YMapEvent<unknown>) => {
+          if (!event.keysChanged.has(AGENT_HIGHLIGHT_KEY)) return;
+          changed = true;
+          redraw();
+        };
         meta.observe(observer);
         schedule();
         return {

@@ -506,7 +506,7 @@ export function TaskQuickCreate({ projectId, defaultStatus, initialTitle, initia
                   disabled={!title.trim() || submitting}
                   className="px-3 py-1.5 rounded-md text-[12px] font-medium text-white disabled:opacity-50"
                   style={{
-                    background: 'var(--accent)',
+                    background: 'var(--primary-container)',
                     fontFamily: 'var(--font-heading)',
                     transition: 'opacity 150ms',
                   }}

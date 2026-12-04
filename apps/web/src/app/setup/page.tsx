@@ -170,7 +170,7 @@ export default function SetupPage() {
             <div className="text-center">
               <div className="w-16 h-16 mx-auto mb-4 flex items-center justify-center rounded-xl"
                 style={{ background: 'rgba(144,128,250,0.15)' }}>
-                <span className="text-2xl" style={{ color: 'var(--primary-container)' }}>&#x25C7;</span>
+                <span className="text-2xl" style={{ color: 'var(--accent)' }}>&#x25C7;</span>
               </div>
               <h2 className="text-[1.125rem] font-semibold mb-1" style={{ color: 'var(--on-surface)' }}>Meet Deft AI</h2>
               <p className="text-[0.8125rem] mb-6" style={{ color: 'var(--on-surface-variant)' }}>

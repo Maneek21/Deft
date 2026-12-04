@@ -1092,7 +1092,7 @@ export default function TasksPage() {
                   className="deft-pill"
                   data-active={view === option.value}
                   style={{
-                    background: view === option.value ? 'var(--accent)' : 'transparent',
+                    background: view === option.value ? 'var(--primary-container)' : 'transparent',
                     color: view === option.value ? 'white' : 'var(--muted)',
                     fontFamily: 'var(--font-heading)',
                   }}
@@ -1463,7 +1463,7 @@ export default function TasksPage() {
           title="Create task"
           className="fixed z-30 w-12 h-12 rounded-full flex items-center justify-center text-white shadow-lg"
           style={{
-            background: 'var(--accent)',
+            background: 'var(--primary-container)',
             bottom: 'calc(env(safe-area-inset-bottom, 0px) + 80px)',
             right: '16px',
             boxShadow: '0 4px 12px rgba(0,0,0,0.3)',
@@ -1682,7 +1682,7 @@ export default function TasksPage() {
                         disabled={!bulkDueDate}
                         onClick={() => queueBulkUpdate('Set due date', `Set due date to ${bulkDueDate}`, { due_date: bulkDueDate }, `${selectedTaskIds.size} task due dates updated`)}
                         className="rounded-md px-2 text-[11px] disabled:opacity-40"
-                        style={{ background: 'var(--accent)', color: 'white' }}
+                        style={{ background: 'var(--primary-container)', color: 'white' }}
                       >Set</button>
                       <button
                         onClick={() => queueBulkUpdate('Clear due date', 'Remove their due dates', { due_date: null }, `${selectedTaskIds.size} task due dates cleared`)}
@@ -1705,7 +1705,7 @@ export default function TasksPage() {
                         disabled={!bulkStartDate}
                         onClick={() => queueBulkUpdate('Set start date', `Set start date to ${bulkStartDate}`, { start_date: bulkStartDate }, `${selectedTaskIds.size} task start dates updated`)}
                         className="rounded-md px-2 text-[11px] disabled:opacity-40"
-                        style={{ background: 'var(--accent)', color: 'white' }}
+                        style={{ background: 'var(--primary-container)', color: 'white' }}
                       >Set</button>
                       <button
                         onClick={() => queueBulkUpdate('Clear start date', 'Remove their start dates', { start_date: null }, `${selectedTaskIds.size} task start dates cleared`)}
@@ -1728,7 +1728,7 @@ export default function TasksPage() {
                         disabled={!bulkEstimate.trim()}
                         onClick={() => queueBulkUpdate('Set estimate', `Set estimate to ${bulkEstimate.trim()}`, { estimation: bulkEstimate.trim() }, `${selectedTaskIds.size} task estimates updated`)}
                         className="rounded-md px-2 text-[11px] disabled:opacity-40"
-                        style={{ background: 'var(--accent)', color: 'white' }}
+                        style={{ background: 'var(--primary-container)', color: 'white' }}
                       >Set</button>
                       <button
                         onClick={() => queueBulkUpdate('Clear estimate', 'Remove their estimates', { estimation: null }, `${selectedTaskIds.size} task estimates cleared`)}
@@ -1819,7 +1819,7 @@ export default function TasksPage() {
                   disabled={pastedTaskTitles.length === 0 || pasteCreating}
                   onClick={() => void createPastedTasks()}
                   className="rounded-lg px-4 py-2 text-[13px] text-white disabled:opacity-40"
-                  style={{ background: 'var(--accent)' }}
+                  style={{ background: 'var(--primary-container)' }}
                 >{pasteCreating ? 'Creating...' : `Create ${pastedTaskTitles.length}`}</button>
               </div>
             </div>

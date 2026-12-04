@@ -2,7 +2,9 @@
  * @deft/doc-schema: the document schema and its conversions, shared by the
  * web editor and the API. The root entry is for the server (it loads
  * happy-dom, Yjs and node:crypto). The browser imports only the React-free,
- * DOM-free subpaths: `@deft/doc-schema/extensions` and `/nodes/*`.
+ * DOM-free subpaths: `@deft/doc-schema/extensions` and `/nodes/*`, and the
+ * import-free `/proposal-order` and `/templates-data` (the built-in template
+ * definitions).
  */
 export { BLOCK_ID_TYPES, documentSchemaExtensions, getDocumentSchema } from './extensions';
 export {

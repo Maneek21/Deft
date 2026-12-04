@@ -63,7 +63,7 @@ function Toast({ message, onDismiss }: { message: string; onDismiss: () => void 
   return (
     <div
       className="fixed bottom-6 left-1/2 -translate-x-1/2 z-[200] flex items-center gap-2 px-4 py-2.5 rounded-lg text-[13px] font-medium text-white shadow-lg"
-      style={{ background: 'var(--accent)', fontFamily: 'var(--font-body)' }}
+      style={{ background: 'var(--primary-container)', fontFamily: 'var(--font-body)' }}
     >
       <CheckCircle2 size={15} />
       {message}
@@ -498,7 +498,7 @@ function TemplateDetailModal({
                   setShowPicker(true);
                 }}
                 className="px-3 py-1.5 rounded-md text-[12px] font-medium text-white"
-                style={{ background: 'var(--accent)', fontFamily: 'var(--font-heading)' }}
+                style={{ background: 'var(--primary-container)', fontFamily: 'var(--font-heading)' }}
               >
                 Apply to project
               </button>

@@ -6,7 +6,8 @@ import useSWR from 'swr';
 import { ChevronRight, FileText, Folder, FolderOpen, Plus } from 'lucide-react';
 import { api } from '@/lib/api';
 import { DRIVES_KEY, driveTreeKey, ensureMyDrive, fetchJson } from '@/lib/drive-actions';
-import { buildDriveTree, driveLabel, sidebarDrives, type DocumentDto, type DriveListItem, type DriveTreeNode, type FolderDto } from '@/lib/drive-tree';
+import { buildDriveTree, driveLabel, SIDEBAR_BRANCH_LIMIT, sidebarDrives, type DocumentDto, type DriveListItem, type DriveTreeNode, type FolderDto } from '@/lib/drive-tree';
+import { ALL_DRIVES, DRIVES } from '@/lib/document-copy';
 import { NewDriveDialog } from './new-drive-dialog';
 
 export { DRIVES_KEY, driveTreeKey };
@@ -19,7 +20,8 @@ export function useDriveTree(driveId: string | null) {
   return useSWR<{ folders: FolderDto[]; documents: DocumentDto[] }>(driveId ? driveTreeKey(driveId) : null, fetchJson);
 }
 
-const rowClass = 'w-full text-left px-2 flex items-center gap-1.5 relative min-h-[44px] md:min-h-0 md:h-8';
+/** A tree row: 32 px on a desktop pointer, the shared 44 px floor on touch and below 720 px (any width). */
+const rowClass = 'deft-control deft-control-sm w-full text-left px-2 flex items-center gap-1.5 relative';
 
 function rowStyle(active: boolean) {
   return {
@@ -74,7 +76,7 @@ function DriveBranch({ drive, label, pathname, onNav }: { drive: DriveListItem; 
           onClick={() => setOpen((v) => !v)}
           aria-expanded={open}
           aria-label={`${open ? 'Collapse' : 'Expand'} ${label}`}
-          className="p-1 rounded flex-shrink-0"
+          className="deft-control inline-flex items-center justify-center p-1 rounded flex-shrink-0"
           style={{ color: 'var(--outline)' }}
         >
           <ChevronRight size={12} strokeWidth={1.5} style={{ transform: open ? 'rotate(90deg)' : undefined }} />
@@ -93,7 +95,14 @@ function DriveBranch({ drive, label, pathname, onNav }: { drive: DriveListItem; 
           ) : nodes.length === 0 ? (
             <p className="px-2 py-1 text-[0.75rem]" style={{ color: 'var(--outline)' }}>Nothing here yet.</p>
           ) : (
-            <TreeNodes nodes={nodes} depth={0} pathname={pathname} onNav={onNav} />
+            <>
+              <TreeNodes nodes={nodes.slice(0, SIDEBAR_BRANCH_LIMIT)} depth={0} pathname={pathname} onNav={onNav} />
+              {nodes.length > SIDEBAR_BRANCH_LIMIT && (
+                <Link href={href} onClick={onNav} className={rowClass} style={{ ...rowStyle(false), color: 'var(--primary)' }}>
+                  <span className="truncate flex-1">{`Show all ${nodes.length}`}</span>
+                </Link>
+              )}
+            </>
           )}
         </div>
       )}
@@ -101,7 +110,7 @@ function DriveBranch({ drive, label, pathname, onNav }: { drive: DriveListItem; 
   );
 }
 
-/** The sidebar's contextual area on /drive and /d/: My drive, your drives, Browse, and + New drive (not for guests). */
+/** The sidebar's contextual area on /drive and /d/: My drive, your drives, All drives, and + New drive (not for guests). */
 export function DriveSidebarContent({ role, pathname, onNav }: { role?: string; pathname: string; onNav?: () => void }) {
   const { data, error, mutate } = useDrives();
   const [creating, setCreating] = useState(false);
@@ -124,7 +133,7 @@ export function DriveSidebarContent({ role, pathname, onNav }: { role?: string; 
     <div className="px-3 pt-5 pb-1">
       <div className="flex items-center justify-between px-2 mb-2">
         <span className="text-[0.6875rem] font-semibold uppercase tracking-[0.05em]" style={{ color: 'var(--outline)' }}>
-          Drive
+          {DRIVES}
         </span>
       </div>
       {error && !data && <p role="alert" className="px-2 py-1 text-[0.75rem]" style={{ color: 'var(--outline)' }}>Could not load your drives.</p>}
@@ -133,7 +142,7 @@ export function DriveSidebarContent({ role, pathname, onNav }: { role?: string; 
       {mine && <DriveBranch drive={mine} label="My drive" pathname={pathname} onNav={onNav} />}
       {others.map((drive) => <DriveBranch key={drive.id} drive={drive} label={driveLabel(drive)} pathname={pathname} onNav={onNav} />)}
       <Link href="/drive" onClick={onNav} className={rowClass} style={rowStyle(pathname === '/drive')}>
-        <span className="truncate flex-1">Browse drives</span>
+        <span className="truncate flex-1">{ALL_DRIVES}</span>
       </Link>
       {!isGuest && (
         <button

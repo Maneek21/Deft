@@ -231,7 +231,7 @@ function Avatar({ member, size = 'md' }: { member: Pick<DirectoryMember, 'name' 
   return (
     <div
       className={`${classes} shrink-0 overflow-hidden rounded-full flex items-center justify-center font-semibold text-white`}
-      style={{ background: member.kind === 'agent' ? 'var(--accent)' : 'var(--avatar-bg)' }}
+      style={{ background: member.kind === 'agent' ? 'var(--primary-container)' : 'var(--avatar-bg)' }}
     >
       {member.avatar_url ? (
         <img src={member.avatar_url} alt="" className="h-full w-full object-cover" />
@@ -654,7 +654,7 @@ export default function MembersPage() {
             <button
               onClick={() => { setShowInvite(!showInvite); setShareLink(null); showInviteError(''); }}
               className="inline-flex h-9 shrink-0 items-center justify-center gap-2 whitespace-nowrap rounded-lg px-3 text-[12px] font-semibold"
-              style={{ background: 'var(--accent)', color: 'white', fontFamily: 'var(--font-heading)' }}
+              style={{ background: 'var(--primary-container)', color: 'white', fontFamily: 'var(--font-heading)' }}
             >
               <UserPlus size={14} />
               <span className="lg:hidden">Invite</span>
@@ -725,7 +725,7 @@ export default function MembersPage() {
                 type="submit"
                 disabled={inviteLoading}
                 className="h-9 rounded-md px-4 text-[12px] font-semibold disabled:opacity-50"
-                style={{ background: 'var(--accent)', color: 'white' }}
+                style={{ background: 'var(--primary-container)', color: 'white' }}
               >
                 {inviteLoading ? 'Generating...' : 'Generate'}
               </button>
@@ -757,7 +757,7 @@ export default function MembersPage() {
                 type="button"
                 onClick={copyShareLink}
                 className="inline-flex h-9 items-center justify-center gap-1.5 rounded-md px-3 text-[12px] font-semibold"
-                style={{ background: copied ? 'var(--accent)' : 'var(--surface)', color: copied ? 'white' : 'var(--foreground)', border: '1px solid var(--border)' }}
+                style={{ background: copied ? 'var(--primary-container)' : 'var(--surface)', color: copied ? 'white' : 'var(--foreground)', border: '1px solid var(--border)' }}
               >
                 {copied ? <Check size={12} /> : <Copy size={12} />}
                 {copied ? 'Copied' : 'Copy'}
@@ -787,7 +787,7 @@ export default function MembersPage() {
                       onClick={() => setFilter(f)}
                       className="shrink-0 rounded-md px-2.5 py-1.5 text-[12px] font-semibold transition"
                       style={{
-                        background: filter === f ? 'var(--accent)' : 'transparent',
+                        background: filter === f ? 'var(--primary-container)' : 'transparent',
                         color: filter === f ? 'white' : 'var(--foreground-secondary)',
                       }}
                     >

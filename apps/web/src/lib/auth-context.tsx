@@ -5,8 +5,9 @@ import { api } from './api';
 import { clearEnrolToken, exchangeTwoStepChallenge, readTwoStepPending, storeEnrolToken, type TwoStepPending } from './two-step';
 import { setUserTimezone } from './time';
 import { usePathname, useRouter } from 'next/navigation';
+import { useSWRConfig } from 'swr';
 import { disconnectSocket } from './socket';
-import { createSessionCacheScope, setActiveSessionCacheScope } from './session-cache';
+import { createSessionCacheScope, getActiveSessionCacheScope, setActiveSessionCacheScope } from './session-cache';
 import { signupRequestBody } from './setup-link';
 import { parsePausedNotice, type PausedNotice } from './paused-notice';
 import { oauthMarkerQuery } from './oauth-popup-marker';
@@ -225,10 +226,21 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   const sessionCacheEpoch = useRef(0);
   const identityRequest = useRef<number | null>(null);
 
+  const { mutate: mutateCache } = useSWRConfig();
+  /** True once a signed-in session's cache was dropped, until the next session is established (see fetchMe). */
+  const cacheDropped = useRef(false);
+  // Every end or change of the signed-in session (sign-out, sign-in, a refused identity check, another tab's switch)
+  // passes through here. When a session was signed in, it drops every cached answer too, without fetching again: the
+  // keys that aren't session-scoped (the Drive screens' /api/drives…, among others) would otherwise show the person
+  // who signs in next, in the same tab, what was cached for the one before (DOCS-UI final review I6, rule C4).
   const clearSessionCacheScope = useCallback(() => {
+    const hadSession = getActiveSessionCacheScope() !== null;
     setActiveSessionCacheScope(null);
     setSessionCacheScope(null);
-  }, []);
+    if (!hadSession) return;
+    cacheDropped.current = true;
+    void mutateCache(() => true, undefined, { revalidate: false });
+  }, [mutateCache]);
 
   const fetchMe = useCallback(async () => {
     const generation = authGeneration.current.capture();
@@ -248,6 +260,12 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         });
         setActiveSessionCacheScope(cacheScope);
         setSessionCacheScope(cacheScope);
+        if (cacheDropped.current) {
+          // The first session after a dropped one: forget the request dedupe the previous session's reads left behind
+          // (I6), so what mounts next asks again as this person instead of reusing an answer fetched for the last one.
+          cacheDropped.current = false;
+          void mutateCache(() => true);
+        }
         setUser(data.user);
         setOrg(data.org);
         setPaused(parsePausedNotice(data.paused));
@@ -274,7 +292,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       if (identityRequest.current === generation) identityRequest.current = null;
       if (authGeneration.current.isCurrent(generation)) setLoading(false);
     }
-  }, [clearSessionCacheScope]);
+  }, [clearSessionCacheScope, mutateCache]);
 
   useEffect(() => {
     const token = localStorage.getItem('deft-access-token') ?? localStorage.getItem('deft-refresh-token');

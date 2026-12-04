@@ -237,7 +237,7 @@ export default function McpConnectionForm({ connection, onClose, onSaved, prefil
                   onClick={() => setTransport(t)}
                   className="px-3 py-1.5 text-[12px] font-medium rounded-md"
                   style={{
-                    background: transport === t ? 'var(--accent)' : 'var(--surface)',
+                    background: transport === t ? 'var(--primary-container)' : 'var(--surface)',
                     color: transport === t ? 'white' : 'var(--foreground-secondary)',
                     border: `1px solid ${transport === t ? 'var(--accent)' : 'var(--border)'}`,
                   }}
@@ -312,7 +312,7 @@ export default function McpConnectionForm({ connection, onClose, onSaved, prefil
                   onClick={() => setAuthType(a)}
                   className="px-3 py-1.5 text-[12px] font-medium rounded-md"
                   style={{
-                    background: authType === a ? 'var(--accent)' : 'var(--surface)',
+                    background: authType === a ? 'var(--primary-container)' : 'var(--surface)',
                     color: authType === a ? 'white' : 'var(--foreground-secondary)',
                     border: `1px solid ${authType === a ? 'var(--accent)' : 'var(--border)'}`,
                   }}
@@ -449,7 +449,7 @@ export default function McpConnectionForm({ connection, onClose, onSaved, prefil
                 type="submit"
                 disabled={saving || !name.trim()}
                 className="px-4 py-1.5 text-[12px] font-medium rounded-md disabled:opacity-50"
-                style={{ background: 'var(--accent)', color: 'white' }}
+                style={{ background: 'var(--primary-container)', color: 'white' }}
               >
                 {saving ? 'Saving...' : isEdit ? 'Update' : 'Add Server'}
               </button>

@@ -571,10 +571,22 @@ test('the tree shows only what the caller can see, ordered by position', async (
   await fx.client.query('UPDATE documents SET position = CASE id WHEN $1 THEN 2 WHEN $2 THEN 1 WHEN $3 THEN 1 ELSE 0 END WHERE id = ANY($4::text[])',
     [second, zed, alpha, [second, zed, alpha, gone]]);
   await fx.share(alpha, { user: guest }, 'view');
+  // Alpha's last edit is member2's; a deleted document's edit never shows.
+  await fx.client.query(`UPDATE documents SET last_edited_by = $2, last_edited_at = '2026-11-30 09:15:00.654321' WHERE id = $1`, [alpha, member2]);
+  await fx.client.query(`UPDATE documents SET last_edited_by = $2, last_edited_at = '2026-12-01 00:00:00' WHERE id = $1`, [gone, member2]);
   const tree = await call(member, 'GET', `/api/drives/${drive}/tree`, undefined, 200);
   assert.deepEqual(tree.documents.map((d: any) => d.id), [alpha, zed, second], 'by position, then title; nothing deleted');
-  assert.deepEqual(Object.keys(tree.documents[0]).sort(), ['folder_id', 'icon', 'id', 'parent_document_id', 'position', 'title', 'updated_at']);
+  assert.deepEqual(Object.keys(tree.documents[0]).sort(),
+    ['folder_id', 'icon', 'id', 'last_edited_at', 'last_edited_by', 'parent_document_id', 'position', 'title', 'updated_at']);
   assert.equal(tree.documents[0].folder_id, folder);
+  // The last edit, serialized as GET /api/documents/:id serializes it (ISO UTC, to the millisecond).
+  assert.equal(tree.documents[0].last_edited_at, '2026-11-30T09:15:00.654Z');
+  assert.equal(tree.documents[0].last_edited_by, member2);
+  const single = (await call(member, 'GET', `/api/documents/${alpha}`, undefined, 200)).document;
+  assert.equal(tree.documents[0].last_edited_at, single.last_edited_at, 'the same value as the document route');
+  assert.equal(tree.documents[0].last_edited_by, single.last_edited_by);
+  assert.deepEqual([tree.documents[1].last_edited_at, tree.documents[1].last_edited_by], [null, null], 'never edited: both null');
+  assert.doesNotMatch(JSON.stringify(tree), new RegExp(gone), 'a document the caller can’t see is still absent');
   assert.deepEqual(tree.folders.map((f: any) => f.id), [folder]);
   // A share of one document gives no view of its drive's tree.
   for (const stranger of [guest, member2, outsider]) {

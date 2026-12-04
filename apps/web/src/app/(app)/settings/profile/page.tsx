@@ -1,13 +1,13 @@
 'use client';
 
 import { useRef, useEffect, useMemo, useState } from 'react';
+import Link from 'next/link';
 import { api } from '@/lib/api';
 import { useAuth } from '@/lib/auth-context';
 import { Clock, KeyRound, Loader2, Save, X } from 'lucide-react';
 import { SettingsSectionNav } from '@/components/settings-section-nav';
 import { BrowserNotificationSettings } from '@/components/browser-notification-settings';
 import { TwoStepSettings } from '@/components/two-step-settings';
-import { AgentEditSetting } from '@/components/documents/agent-edit-setting';
 
 const COMMON_TIMEZONES = [
   'UTC',
@@ -84,7 +84,7 @@ function joinList(value: string[] | null | undefined): string {
 
 export default function ProfileSettingsPage() {
   const [section, setSection] = useState<'identity' | 'preferences' | 'security'>('identity');
-  const { user, refreshUser, replaceUser, logout, sessionCacheScope } = useAuth();
+  const { user, refreshUser, replaceUser, logout } = useAuth();
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const [name, setName] = useState('');
   const [title, setTitle] = useState('');
@@ -410,9 +410,11 @@ export default function ProfileSettingsPage() {
                   </label>
                   <BrowserNotificationSettings />
                 </div>
-                <div className="min-w-0 md:col-span-2">
-                  <AgentEditSetting scope={sessionCacheScope} />
-                </div>
+                <p className="min-w-0 text-[12px] md:col-span-2">
+                  <Link href="/settings/documents#agent-edits" className="font-medium underline-offset-2 hover:underline" style={{ color: 'var(--primary)' }}>
+                    Agent edits to shared documents moved to Settings › Documents.
+                  </Link>
+                </p>
                 <label className="flex items-center justify-between gap-3 rounded-lg px-3 py-3 md:col-span-2" style={{ background: 'var(--surface-container-low)', border: '1px solid var(--border)' }}>
                   <span>
                     <span className="block text-[13px] font-medium" style={{ color: 'var(--foreground)' }}>Show read receipts</span>
@@ -442,7 +444,7 @@ export default function ProfileSettingsPage() {
                 {avatarUrl ? (
                   <img src={avatarUrl} alt="" className="h-12 w-12 rounded-full object-cover" />
                 ) : (
-                  <div className="flex h-12 w-12 items-center justify-center rounded-full text-[18px] font-semibold text-white" style={{ background: 'var(--accent)' }}>
+                  <div className="flex h-12 w-12 items-center justify-center rounded-full text-[18px] font-semibold text-white" style={{ background: 'var(--primary-container)' }}>
                     {name.charAt(0).toUpperCase() || '?'}
                   </div>
                 )}
