@@ -38,6 +38,7 @@ import { readEmployeeModuleDiscovery } from '../module-discovery.js';
 import { loadEmployeeProjectAccess } from './employee-project-access.js';
 import { peopleViewer, personVisibleSql, withoutHiddenEmails } from '../people-visibility.js';
 import { visibleProjectSql } from '../project-visibility.js';
+import { employeeVisibleWikiPageCondition } from '../wiki-visibility.js';
 
 type TriggerDescriptor = {
   kind: string;
@@ -490,6 +491,7 @@ export async function platformContext(
         const results = await retrieveContext({
           query: queryText,
           org_id: ctx.org_id,
+          user_id: projectAccess.userId,
           agent_employee_id: ctx.employee_id,
           space_id: trigger?.space_id ?? undefined,
           include_org: true,
@@ -501,6 +503,7 @@ export async function platformContext(
           const employeeResults = await retrieveContext({
             query: queryText,
             org_id: ctx.org_id,
+            user_id: projectAccess.userId,
             agent_employee_id: ctx.employee_id,
             types: ['wiki'],
             limit: 2,
@@ -540,6 +543,7 @@ export async function platformContext(
             and(
               eq(wikiPages.org_id, ctx.org_id),
               eq(wikiPages.is_deleted, false),
+              employeeVisibleWikiPageCondition(ctx.employee_id, projectAccess.userId, ctx.org_id),
               or(
                 eq(wikiPages.scope, 'org'),
                 trigger?.space_id

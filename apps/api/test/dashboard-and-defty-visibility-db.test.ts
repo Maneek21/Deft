@@ -5,12 +5,15 @@ import pg from 'pg';
 import { Hono } from 'hono';
 import { processTestDatabaseUrl } from './fixtures/safe-test-database-target.js';
 
+after(async () => {
+  const { closeDb } = await import('../src/lib/db.js');
+  await closeDb();
+});
+
 test('dashboard recent_decisions and attention enforce visibleWikiPageCondition for members, guests and authors', async () => {
   assert.ok(processTestDatabaseUrl(), 'matching explicit disposable test database required');
   const { dashboardRoutes } = await import('../src/routes/dashboard.js');
   const { decisionRoutes } = await import('../src/routes/decisions.js');
-  const { closeDb } = await import('../src/lib/db.js');
-  after(closeDb);
 
   const c = new pg.Client({ connectionString: process.env.DEFT_TEST_DATABASE_URL });
   await c.connect();

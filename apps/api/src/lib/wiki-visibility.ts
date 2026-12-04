@@ -1,4 +1,4 @@
-import { and, eq, or, sql, type SQLWrapper } from 'drizzle-orm';
+import { and, eq, isNull, or, sql, type SQLWrapper } from 'drizzle-orm';
 import { spaceMembers, spaces, wikiPages } from '@deft/db/schema';
 
 /** `userId` may be a column, for a check over several people (defty-audience.ts). */
@@ -49,6 +49,28 @@ export function visibleWikiPageCondition(userId: string | SQLWrapper, orgId?: st
  */
 export function workspaceWikiPageCondition() {
   return visibleWikiPageCondition(sql`NULL::text`);
+}
+
+/**
+ * Pages an agent employee may read through its MCP context/memory tools:
+ * anything visible to its shadow user under `visibleWikiPageCondition`, plus
+ * its own non-routed `memory_write` pages (`scope = 'user'`, `user_id IS NULL`,
+ * `agent_employee_id = employeeId`).
+ */
+export function employeeVisibleWikiPageCondition(
+  employeeId: string,
+  employeeUserId: string,
+  orgId: string,
+) {
+  return or(
+    visibleWikiPageCondition(employeeUserId, orgId),
+    and(
+      eq(wikiPages.agent_employee_id, employeeId),
+      eq(wikiPages.scope, 'user'),
+      isNull(wikiPages.user_id),
+      sql`${wikiPages.created_via} IS DISTINCT FROM 'email_knowledge_auto' AND ${wikiPages.created_via} IS DISTINCT FROM 'app_integration_capture' AND ${wikiPages.created_via} IS DISTINCT FROM 'app_integration_transfer'`,
+    ),
+  );
 }
 
 export function wikiPageRelevantToSpaceCondition(

@@ -42,6 +42,7 @@ import { loadPendingDeftyDraft, pendingDeftyDraftContext, type PendingDeftyDraft
 import { emitMessageToSpaceViewers, projectAgentMessageMetadata, projectMessagesForViewer } from '../../lib/agent-message-run-details.js';
 import { promotableNoteSql } from '../../lib/agent-action-visibility.js';
 import { visibleTaskCondition, visibleTaskSql } from '../../lib/task-visibility.js';
+import { visibleWikiPageCondition } from '../../lib/wiki-visibility.js';
 import { assertDeliveryOwnedBeforeCommit, claimDeftyReplySlot, DeftyDeliveryLostError, findExistingDeftyReply, isDatabaseWaitTimeout, throwIfDeliveryLost, type DeftyReplyDelivery } from '../../lib/defty-reply-guard.js';
 
 export async function withAgentWorkingSignal<T>(input: {
@@ -485,6 +486,7 @@ export async function resolvePendingActionTargets(
           .where(and(
             eq(wikiPages.org_id, orgId),
             eq(wikiPages.is_deleted, false),
+            visibleWikiPageCondition(userId, orgId),
             requestedSlug
               ? eq(wikiPages.slug, requestedSlug)
               : sql`(lower(${wikiPages.title}) = lower(${requestedTitle}) OR ${wikiPages.slug} = ${candidateSlug})`,
@@ -495,18 +497,8 @@ export async function resolvePendingActionTargets(
         ? params.requested_wiki_write_mode
         : undefined;
       if (!existingPage && (requestedMode === 'update' || (requestedSlug && requestedMode !== 'create'))) {
-        warnings.push(`I could not find wiki page "${requestedSlug}".`);
+        warnings.push(`I could not find wiki page "${requestedSlug || requestedTitle}".`);
         continue;
-      }
-      if (existingPage?.scope === 'space' && existingPage.space_id) {
-        const [membership] = await db.select({ user_id: spaceMembers.user_id }).from(spaceMembers).where(and(
-          eq(spaceMembers.space_id, existingPage.space_id),
-          eq(spaceMembers.user_id, userId),
-        )).limit(1);
-        if (!membership) {
-          warnings.push(`You do not have access to update wiki page "${existingPage.title}".`);
-          continue;
-        }
       }
       const resolvedParams = existingPage
         ? {
@@ -573,6 +565,7 @@ export async function resolvePendingActionTargets(
         eq(wikiPages.org_id, orgId),
         eq(wikiPages.type, 'decision'),
         eq(wikiPages.is_deleted, false),
+        visibleWikiPageCondition(userId, orgId),
       )).limit(1) : [];
       if (!decision) {
         warnings.push('I could not find that active decision in this workspace.');

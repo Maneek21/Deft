@@ -22,7 +22,7 @@ import type { ToolContext, ToolResult } from './types.js';
 import { errorResult, textResult } from './types.js';
 import { invalidatePlatformContextCacheFor } from './context.js';
 import { retrieveContext } from '../retrieve-context.js';
-import { wikiPageRelevantToSpaceCondition } from '../wiki-visibility.js';
+import { employeeVisibleWikiPageCondition, wikiPageRelevantToSpaceCondition } from '../wiki-visibility.js';
 import { visibleTaskCondition } from '../task-visibility.js';
 
 const VALID_TYPES = new Set([
@@ -124,6 +124,14 @@ export async function memoryRecall(
   const includeOrg = args.include_org !== false;
 
   try {
+    const [employee] = await db
+      .select({ user_id: agentEmployees.user_id })
+      .from(agentEmployees)
+      .where(and(eq(agentEmployees.id, ctx.employee_id), eq(agentEmployees.org_id, ctx.org_id)))
+      .limit(1);
+    if (!employee?.user_id) {
+      return errorResult('memory_recall: employee shadow user not found');
+    }
     if (spaceId && !(await canEmployeeSeeSpace(spaceId, ctx.org_id, ctx.employee_id))) {
       return errorResult(`memory_recall: employee cannot access space ${spaceId}`);
     }
@@ -155,6 +163,7 @@ export async function memoryRecall(
           .where(and(
             eq(wikiPages.org_id, ctx.org_id),
             eq(wikiPages.is_deleted, false),
+            employeeVisibleWikiPageCondition(ctx.employee_id, employee.user_id, ctx.org_id),
             wikiScopeCondition(scope, ctx.employee_id),
             ...(retrievalScope ? [retrievalScope] : []),
             ...terms.map((term) => {
@@ -169,11 +178,12 @@ export async function memoryRecall(
           .orderBy(desc(wikiPages.updated_at))
           .limit(limit)
       : [];
-    // Fetch from the unified gateway — always pass agent_employee_id so
-    // the two-tier employee+org split is applied inside fetchWiki.
+    // Fetch from the unified gateway — always pass agent_employee_id and the
+    // employee shadow user_id so visibility and the two-tier split apply in SQL.
     const contextResults = await retrieveContext({
       query,
       org_id: ctx.org_id,
+      user_id: employee.user_id,
       agent_employee_id: ctx.employee_id,
       space_id: spaceId,
       include_org: includeOrg,
@@ -628,9 +638,18 @@ export async function memoryList(
   const limit = Math.min(Math.max(1, args.limit ?? 25), 100);
 
   try {
+    const [employee] = await db
+      .select({ user_id: agentEmployees.user_id })
+      .from(agentEmployees)
+      .where(and(eq(agentEmployees.id, ctx.employee_id), eq(agentEmployees.org_id, ctx.org_id)))
+      .limit(1);
+    if (!employee?.user_id) {
+      return errorResult('memory_list: employee shadow user not found');
+    }
     const conditions = [
       eq(wikiPages.org_id, ctx.org_id),
       eq(wikiPages.is_deleted, false),
+      employeeVisibleWikiPageCondition(ctx.employee_id, employee.user_id, ctx.org_id),
       wikiScopeCondition('all', ctx.employee_id),
     ];
     if (args.type && VALID_TYPES.has(args.type)) {

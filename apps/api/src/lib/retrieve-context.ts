@@ -14,7 +14,7 @@ import { db } from './db.js';
 import { wikiPages, agentMemory, notes, tasks, spaceMembers, spaces, projects, agentEmployees, orgMembers } from '@deft/db/schema';
 import { embedQuiet, EMBED_DIMS } from './embed.js';
 import { unrestrictedTaskCondition, visibleTaskCondition } from './task-visibility.js';
-import { visibleWikiPageCondition, wikiPageRelevantToSpaceCondition } from './wiki-visibility.js';
+import { employeeVisibleWikiPageCondition, visibleWikiPageCondition, wikiPageRelevantToSpaceCondition } from './wiki-visibility.js';
 import { visibleNoteCondition } from './note-visibility.js';
 import { publicSpaceVisibleSql } from './space-visibility.js';
 import {
@@ -254,7 +254,7 @@ async function runWikiQuery(
             eq(wikiPages.org_id, org_id),
             eq(wikiPages.is_deleted, false),
             sql`${wikiPages.type} != 'decision'`,
-            ...(user_id ? [visibleWikiPageCondition(user_id)] : []),
+            ...(user_id ? [employeeVisibleWikiPageCondition(agent_employee_id, user_id, org_id)] : []),
             employeeWikiCondition(agent_employee_id),
             ...(retrievalScope ? [retrievalScope] : []),
             sql`search_vector @@ plainto_tsquery('english', ${forFTS})`,
@@ -289,7 +289,7 @@ async function runWikiQuery(
             eq(wikiPages.org_id, org_id),
             eq(wikiPages.is_deleted, false),
             sql`${wikiPages.type} != 'decision'`,
-            ...(user_id ? [visibleWikiPageCondition(user_id)] : []),
+            ...(user_id ? [visibleWikiPageCondition(user_id, org_id)] : []),
             retrievalScope ?? or(eq(wikiPages.scope, 'org'), ...(user_id ? [and(eq(wikiPages.created_via, EMAIL_KNOWLEDGE_ORIGIN), eq(wikiPages.user_id, user_id), eq(wikiPages.scope, 'user'))] : [])),
             sql`search_vector @@ plainto_tsquery('english', ${forFTS})`,
           ),
@@ -326,7 +326,7 @@ async function runWikiQuery(
         eq(wikiPages.org_id, org_id),
         eq(wikiPages.is_deleted, false),
         sql`${wikiPages.type} != 'decision'`,
-        ...(user_id ? [visibleWikiPageCondition(user_id)] : []),
+        ...(user_id ? [visibleWikiPageCondition(user_id, org_id)] : []),
         ...(retrievalScope ? [retrievalScope] : []),
         sql`search_vector @@ plainto_tsquery('english', ${forFTS})`,
       ),
@@ -551,7 +551,6 @@ async function fetchWikiIlike(
     eq(wikiPages.org_id, org_id),
     eq(wikiPages.is_deleted, false),
     sql`${wikiPages.type} != 'decision'`,
-    ...(user_id ? [visibleWikiPageCondition(user_id)] : []),
     or(...matchClauses),
   ];
 
@@ -581,13 +580,13 @@ async function fetchWikiIlike(
       db
         .select(selectColumns)
         .from(wikiPages)
-        .where(and(...baseConditions, employeeWikiCondition(agent_employee_id), ...(retrievalScope ? [retrievalScope] : [])))
+        .where(and(...baseConditions, ...(user_id ? [employeeVisibleWikiPageCondition(agent_employee_id, user_id, org_id)] : []), employeeWikiCondition(agent_employee_id), ...(retrievalScope ? [retrievalScope] : [])))
         .orderBy(sql`${wikiPages.confidence} DESC`, sql`${wikiPages.updated_at} DESC`)
         .limit(Math.min(2, limit)),
       db
         .select(selectColumns)
         .from(wikiPages)
-        .where(and(...baseConditions, retrievalScope ?? or(eq(wikiPages.scope, 'org'), ...(user_id ? [and(eq(wikiPages.created_via, EMAIL_KNOWLEDGE_ORIGIN), eq(wikiPages.user_id, user_id), eq(wikiPages.scope, 'user'))] : []))))
+        .where(and(...baseConditions, ...(user_id ? [visibleWikiPageCondition(user_id, org_id)] : []), retrievalScope ?? or(eq(wikiPages.scope, 'org'), ...(user_id ? [and(eq(wikiPages.created_via, EMAIL_KNOWLEDGE_ORIGIN), eq(wikiPages.user_id, user_id), eq(wikiPages.scope, 'user'))] : []))))
         .orderBy(sql`${wikiPages.confidence} DESC`, sql`${wikiPages.updated_at} DESC`)
         .limit(limit),
     ]);
@@ -596,7 +595,7 @@ async function fetchWikiIlike(
     const singleRows = await db
       .select(selectColumns)
       .from(wikiPages)
-      .where(and(...baseConditions, ...(retrievalScope ? [retrievalScope] : [])))
+      .where(and(...baseConditions, ...(user_id ? [visibleWikiPageCondition(user_id, org_id)] : []), ...(retrievalScope ? [retrievalScope] : [])))
       .orderBy(sql`${wikiPages.confidence} DESC`, sql`${wikiPages.updated_at} DESC`)
       .limit(limit);
     rows.push(...singleRows);
