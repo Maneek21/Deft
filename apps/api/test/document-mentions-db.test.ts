@@ -21,6 +21,10 @@
  *   the mentioned person only when they can open the document AND the guest
  *   can see them; anyone else is told nothing and doesn't resolve for the
  *   guest. A guest's mention in a task comment still tells nobody.
+ *   Fix round 1: the delivery checks again that the guest can still see the
+ *   person; a guest's mention in a document COMMENT (S1) tells only people
+ *   the guest can see, and a hidden person in the thread still gets the
+ *   document_comment they'd get without the mention.
  * - With DEFT_NATIVE_MENTIONS_ENABLED off, nothing is scanned or delivered.
  *
  *   DATABASE_URL=... DEFT_TEST_DATABASE_URL=... pnpm --filter @deft/api test test/document-mentions-db.test.ts
@@ -51,6 +55,12 @@ const mentions = await import('../src/lib/document-mentions.js').catch(() => nul
   reconcileDocumentLifecycle(e: unknown): Promise<void>;
 };
 
+/** S1's comment writes, for the guest comment-mention tests (G1 fix round 1). */
+const comments = await import('../src/lib/document-comments.js').catch(() => null) as null | {
+  createComment(userId: string, orgId: string, documentId: string, input: { block_id: string | null; body_json: unknown }): Promise<{ id: string }>;
+  replyToComment(userId: string, orgId: string, documentId: string, commentId: string, body: unknown): Promise<{ id: string }>;
+};
+
 const skip = !safeTestDatabaseUrl();
 const flagBefore = process.env.DEFT_NATIVE_MENTIONS_ENABLED;
 let fx: DrivesFixture;
@@ -62,6 +72,8 @@ type Json = Parameters<typeof jsonToText>[0];
 const text = (value: string) => ({ type: 'text', text: value });
 const mention = (kind: 'person' | 'document', id: string) => ({ type: 'nativeMention', attrs: { kind, id } });
 const doc = (...inline: unknown[]): Json => ({ type: 'doc', content: [{ type: 'paragraph', content: inline }] }) as Json;
+/** A comment body: one paragraph of `body`, then the people `mentions` names as mention nodes. */
+const commentBody = (body: string, mentions: string[] = []) => doc(text(body), ...mentions.map((id) => mention('person', id)));
 
 before(async () => {
   if (skip) return;
@@ -434,6 +446,83 @@ test('the same guest mention in a task comment still notifies no one', { skip },
   const { rows: deliveries } = await fx.client.query(`SELECT d.id FROM native_mention_deliveries d
     JOIN native_reference_states s ON s.id = d.source_state_id WHERE s.org_id = $1 AND s.source_id = $2`, [fx.orgId, commentId]);
   assert.deepEqual(deliveries, []);
+});
+
+test("a guest's document mention is not delivered once the guest can no longer see the person", { skip }, async () => {
+  const { guest, member } = fx.people;
+  const draft = await guestDocument(fx.workspaceDriveId, 'Guest draft, late delivery');
+  await store(draft, doc(mention('person', member)), guest);
+  // Publication runs (member is visible to the guest then); its delivery waits in the queue.
+  const { rows: publishes } = await fx.client.query(`SELECT id, data FROM job_queue WHERE org_id = $1 AND status = 'pending'
+    AND name = 'native-mention-publish' AND data->'source'->>'id' = $2`, [fx.orgId, draft]);
+  assert.equal(publishes.length, 1);
+  await fx.client.query(`UPDATE job_queue SET status = 'completed', completed_at = now() WHERE id = $1`, [publishes[0].id]);
+  await handleNativeMentionPublication(publishes[0].data);
+  const deliveries = async () => (await fx.client.query(`SELECT d.recipient_user_id, d.status, d.reason FROM native_mention_deliveries d
+    JOIN native_reference_states s ON s.id = d.source_state_id WHERE s.org_id = $1 AND s.source_id = $2`, [fx.orgId, draft])).rows;
+  assert.deepEqual((await deliveries()).map((row) => [row.recipient_user_id, row.status]), [[member, 'pending']]);
+  // The guest then leaves the only chat they shared with member, and the delivery runs.
+  await fx.removeSpaceMember(fx.spaces.team, guest);
+  try {
+    await drain();
+    assert.equal((await toldAbout(member, draft)).length, 0, 'nothing is sent to someone the guest can no longer see');
+    assert.deepEqual((await deliveries()).map((row) => row.status), ['suppressed']);
+  } finally {
+    await fx.client.query('INSERT INTO space_members (id, space_id, user_id) VALUES ($1, $2, $3)', [randomUUID(), fx.spaces.team, guest]);
+  }
+});
+
+/** A whole-document comment thread by `userId` whose body mentions `mentions`. */
+async function commentOn(userId: string, documentId: string, mentions: string[]): Promise<string> {
+  assert.ok(comments, 'lib/document-comments.ts exists');
+  return (await comments.createComment(userId, fx.orgId, documentId, { block_id: null, body_json: commentBody('Please look', mentions) })).id;
+}
+
+/** The notifications a comment thread (or one reply in it) sent, as [user, type], sorted. */
+async function commentNotices(key: 'comment_id' | 'reply_id', id: string): Promise<Array<[string, string]>> {
+  const { rows } = await fx.client.query(`SELECT user_id, type::text AS type FROM notifications WHERE org_id = $1 AND metadata->>'${key}' = $2`,
+    [fx.orgId, id]);
+  return rows.map((row) => [row.user_id, row.type] as [string, string]).sort();
+}
+
+/** A Workspace-drive document the guest can comment on; its creator is the owner. */
+async function guestCommentDocument(title: string): Promise<string> {
+  const id = await fx.insertDocument({ driveId: fx.workspaceDriveId, title });
+  await fx.share(id, { user: fx.people.guest }, 'comment');
+  return id;
+}
+
+test("a guest's comment mentioning a member who can open the document but shares no chat with the guest sends no document_mention", { skip }, async () => {
+  const { guest, admin } = fx.people;
+  // admin can open an open drive's document and shares no chat with the guest.
+  const plan = await guestCommentDocument('Guest comment, hidden admin');
+  const threadId = await commentOn(guest, plan, [admin]);
+  assert.equal((await commentNotices('comment_id', threadId)).some(([user]) => user === admin), false, JSON.stringify(await commentNotices('comment_id', threadId)));
+});
+
+test("a guest's comment mentioning a member the guest can see and who can open the document sends one document_mention", { skip }, async () => {
+  const { guest, member, admin } = fx.people;
+  const plan = await guestCommentDocument('Guest comment, visible member');
+  const threadId = await commentOn(guest, plan, [member, admin]);
+  const notices = await commentNotices('comment_id', threadId);
+  assert.deepEqual(notices.filter(([user]) => user === member), [[member, 'document_mention']]);
+  assert.deepEqual(notices.filter(([user]) => user === admin), [], 'the hidden admin, mentioned in the same comment, gets nothing');
+});
+
+test("a member's comment mentioning that same hidden member still sends one document_mention", { skip }, async () => {
+  const { member, admin } = fx.people;
+  const plan = await guestCommentDocument('Member comment, admin');
+  const threadId = await commentOn(member, plan, [admin]);
+  assert.deepEqual((await commentNotices('comment_id', threadId)).filter(([user]) => user === admin), [[admin, 'document_mention']]);
+});
+
+test("a hidden person who wrote the thread and is mentioned in a guest's reply gets document_comment, not document_mention", { skip }, async () => {
+  const { guest, admin } = fx.people;
+  const plan = await guestCommentDocument('Admin thread, guest reply');
+  const threadId = await commentOn(admin, plan, []);
+  assert.ok(comments);
+  const reply = await comments.replyToComment(guest, fx.orgId, plan, threadId, commentBody('Replying to', [admin]));
+  assert.deepEqual((await commentNotices('reply_id', reply.id)).filter(([user]) => user === admin), [[admin, 'document_comment']]);
 });
 
 test("a store holding only an employee's edits tells the people it mentions, as that employee", { skip }, async () => {
