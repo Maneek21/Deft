@@ -2,28 +2,34 @@
 // upgrade 0.3.0-preview.158). Routes: routes/document-access-requests.ts.
 //
 // Asking. Someone who can't open a document asks for Can view or Can edit.
-// They can't hold access (canHoldDocumentAccess): 403 CANNOT_HOLD_ACCESS; 20
-// requests pending already: 409 TOO_MANY_PENDING. Both are checked before the
-// document is looked up, so neither says anything about it. Someone who can
-// open it gets 409 ALREADY_HAS_ACCESS (they know it exists). Every other
-// answer is the same 202: a missing, deleted or other workspace's document,
-// a request within 24 hours of a decline of theirs for it, and a request
-// while one is pending (the first, with its role, stands) store nothing, and
-// nobody is told. The count, the checks and the insert run under a lock on
-// the asker, so two requests at once can't pass 20 together.
+// They can't hold access (canHoldDocumentAccess): 403 CANNOT_HOLD_ACCESS,
+// checked before the document is looked up, so it says nothing about it.
+// Then the cap: with 20 requests pending already, the answer is the same 202
+// and nothing is stored, whatever the id (ruling 12: a refusal there would
+// tell someone at 19 pending whether their last request was stored, and so
+// whether that document exists). Someone who can open it gets 409
+// ALREADY_HAS_ACCESS (they know it exists). Every other answer is the same
+// 202: a missing, deleted or other workspace's document, a request within 24
+// hours of a decline of theirs for it, and a request while one is pending
+// (the first, with its role, stands) store nothing, and nobody is told. The
+// count, the checks and the insert run under a lock on the asker, so two
+// requests at once can't pass 20 together.
 //
 // Who is asked (accessRequestReviewers), in steps, the first that finds
 // anyone:
 // 1. the people named on the document: its creator, people with a direct
 //    Can edit share, and the drive's user members at Full access or Can edit;
-// 2. everyone a grant reaches (the drive's members, people and chats, and the
-//    document's shares, people and chats) who can edit it: the editors a
-//    linked chat gives, which step 1 leaves out;
+// 2. everyone an explicit grant reaches (the drive's members, people and
+//    chats, and the document's shares, people and chats) who can edit it:
+//    the editors a linked chat gives, which step 1 leaves out. An open
+//    drive's default role is not a grant (ruling 13), so a workspace is never
+//    asked whole;
 // 3. the workspace's owners and admins.
 // Each is an active human of the workspace who can edit the document now,
 // never the requester, and never someone who can't see the requester (the
 // people rule: a guest sees only the people they share a chat with). At most
-// 10: the creator first, then Full access before Can edit, then by name.
+// 10: the creator first, then Full access before Can edit (by the role of the
+// grant that reaches them, their best), then by name.
 // Nobody found: the request waits, and the Share dialog lists it
 // (listAccessRequests) to whoever next has edit.
 //
@@ -72,7 +78,6 @@ const notFound = () => new DocumentRefusal(404, 'NOT_FOUND', 'Document not found
 const requestNotFound = () => new DocumentRefusal(404, 'NOT_FOUND', 'Request not found');
 const needEdit = () => new DocumentRefusal(403, 'FORBIDDEN_ROLE', 'You need edit access to this document');
 const cannotHoldAccess = () => new DocumentRefusal(403, 'CANNOT_HOLD_ACCESS', 'You can’t be given access to documents here');
-const tooManyPending = () => new DocumentRefusal(409, 'TOO_MANY_PENDING', 'You have too many requests waiting; wait for an answer first');
 const alreadyHasAccess = () => new DocumentRefusal(409, 'ALREADY_HAS_ACCESS', 'You can already open this document');
 const alreadyDecided = () => new DocumentRefusal(409, 'ALREADY_DECIDED', 'Someone already answered this request');
 const requesterGone = () => new DocumentRefusal(409, 'REQUESTER_GONE', 'The person who asked can no longer be given access');
@@ -103,10 +108,13 @@ function reviewerCandidatesSql(orgId: string, documentId: string, step: Reviewer
         WHERE ask_member.drive_id = ${driveOf} AND ask_member.org_id = ${orgId}
           AND ask_member.principal_type = 'user' AND ask_member.role IN ('full', 'edit')`;
   }
-  return sql`SELECT ask_member.principal_id AS user_id, 2 AS rank FROM drive_members ask_member
+  // Each grant ranks by the role it gives (I3 b): a drive membership, a person's or a chat's, at Full access
+  // ranks 1, anything else 2 (a share gives at most Can edit). A person reached by several keeps their best.
+  const memberRank = sql`CASE ask_member.role WHEN 'full' THEN 1 ELSE 2 END`;
+  return sql`SELECT ask_member.principal_id AS user_id, ${memberRank} AS rank FROM drive_members ask_member
       WHERE ask_member.drive_id = ${driveOf} AND ask_member.org_id = ${orgId} AND ask_member.principal_type = 'user'
     UNION ALL
-    SELECT ask_seat.user_id, 2 FROM drive_members ask_member
+    SELECT ask_seat.user_id, ${memberRank} FROM drive_members ask_member
       JOIN space_members ask_seat ON ask_seat.space_id = ask_member.principal_id
       WHERE ask_member.drive_id = ${driveOf} AND ask_member.org_id = ${orgId} AND ask_member.principal_type = 'space'
     UNION ALL
@@ -170,12 +178,13 @@ export async function requestDocumentAccess(i: { orgId: string; userId: string; 
   const created = await db.transaction(async (tx) => {
     // One decision at a time per asker: the count, the checks and the insert.
     await tx.execute(sql`SELECT pg_advisory_xact_lock(hashtext(${`document_access_requests:${i.orgId}:${i.userId}`}))`);
-    // Before the document is looked up, so neither answer says anything about it.
+    // Before the document is looked up, so neither says anything about it.
     if (!(await canHoldDocumentAccessLocked(tx, i.orgId, i.userId))) throw cannotHoldAccess();
     const [pending] = await tx.select({ n: sql<number>`count(*)::int` }).from(documentAccessRequests).where(and(
       eq(documentAccessRequests.org_id, i.orgId), eq(documentAccessRequests.requester_user_id, i.userId), eq(documentAccessRequests.status, 'pending'),
     ));
-    if ((pending?.n ?? 0) >= MAX_PENDING_ACCESS_REQUESTS) throw tooManyPending();
+    // At the cap: the same 202, nothing stored (ruling 12).
+    if ((pending?.n ?? 0) >= MAX_PENDING_ACCESS_REQUESTS) return null;
     if (await documentRoleFor(i.userId, i.orgId, i.documentId, tx)) throw alreadyHasAccess();
     const [document] = await tx.select({ id: documents.id, title: documents.title }).from(documents)
       .innerJoin(drives, and(eq(drives.id, documents.drive_id), eq(drives.org_id, documents.org_id)))
@@ -276,9 +285,23 @@ async function grantWithoutShare(actor: DriveActor, documentId: string, requestI
   });
 }
 
-/** REQUESTER_GONE (the header): closed as declined with no decider; nobody is told. */
-async function closeRequesterGone(actor: DriveActor, requestId: string): Promise<never> {
-  await db.transaction((tx) => decideInTx(tx, actor.org_id, requestId, 'declined', null));
+/**
+ * REQUESTER_GONE (the header): closed as declined with no decider; nobody is
+ * told. Decided as Decline decides: the decider's locks, the request row FOR
+ * UPDATE, and their edit checked again under them, so a decider who lost
+ * edit while waiting closes nothing and gets the refusal (I2).
+ */
+async function closeRequesterGone(actor: DriveActor, documentId: string, requestId: string): Promise<never> {
+  await db.transaction(async (tx) => {
+    await lockActorInTx(tx, actor);
+    const [row] = await tx.select({ status: documentAccessRequests.status }).from(documentAccessRequests).where(and(
+      eq(documentAccessRequests.id, requestId), eq(documentAccessRequests.org_id, actor.org_id), eq(documentAccessRequests.document_id, documentId),
+    )).for('update');
+    if (!row) throw requestNotFound();
+    await requireEdit(actor, documentId, tx);
+    if (row.status !== 'pending') throw alreadyDecided();
+    await decideInTx(tx, actor.org_id, requestId, 'declined', null);
+  });
   await resolveItems(actor.org_id, requestId, 'declined', actor.id);
   throw requesterGone();
 }
@@ -302,7 +325,7 @@ export async function grantAccessRequest(i: { orgId: string; userId: string; doc
   if (!request) throw requestNotFound();
   if (request.status !== 'pending') throw alreadyDecided();
   const requesterId = request.requester_user_id;
-  if (!(await canHoldDocumentAccess(requesterId, i.orgId))) return closeRequesterGone(actor, i.requestId);
+  if (!(await canHoldDocumentAccess(requesterId, i.orgId))) return closeRequesterGone(actor, i.documentId, i.requestId);
   try {
     if (requesterId === i.userId || await holdsDirectShare(i.orgId, i.documentId, requesterId)) {
       await grantWithoutShare(actor, i.documentId, i.requestId);
@@ -319,7 +342,7 @@ export async function grantAccessRequest(i: { orgId: string; userId: string; doc
     if (error.code === 'ALREADY_SHARED') await grantWithoutShare(actor, i.documentId, i.requestId);
     // Left meanwhile. A guest decider who can't see the requester keeps shareDocument's own answer.
     else if (error.code === 'PRINCIPAL_CANNOT_HOLD_ACCESS' && !(await canHoldDocumentAccess(requesterId, i.orgId))) {
-      return closeRequesterGone(actor, i.requestId);
+      return closeRequesterGone(actor, i.documentId, i.requestId);
     } else throw error;
   }
   await resolveItems(i.orgId, i.requestId, 'granted', i.userId);

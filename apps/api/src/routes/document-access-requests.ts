@@ -6,7 +6,6 @@
 //                                                  the same answer whether or
 //                                                  not anything was stored;
 //                                                  403 CANNOT_HOLD_ACCESS,
-//                                                  409 TOO_MANY_PENDING,
 //                                                  409 ALREADY_HAS_ACCESS
 //   GET                                            the pending requests (edit)
 //   POST   /:requestId/grant { role: 'view' | 'edit' }   200 { status: 'granted' };

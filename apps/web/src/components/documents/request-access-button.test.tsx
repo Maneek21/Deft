@@ -30,7 +30,7 @@ test('Request access offers a role menu of Can view (the default) and Can edit',
 test('after Request access the button reads "Request sent", disabled; ALREADY_HAS_ACCESS shows Open', () => {
   assert.equal(requestAccessStateAfter({ ok: true }), 'sent');
   assert.equal(requestAccessStateAfter({ ok: false, code: 'ALREADY_HAS_ACCESS', message: 'x' }), 'has_access');
-  assert.equal(requestAccessStateAfter({ ok: false, code: 'TOO_MANY_PENDING', message: 'x' }), 'error');
+  assert.equal(requestAccessStateAfter({ ok: false, code: 'CANNOT_HOLD_ACCESS', message: 'x' }), 'error');
 
   const sent = view('sent');
   assert.match(sent, /<button[^>]*disabled=""[^>]*>Request sent<\/button>/);
@@ -44,8 +44,8 @@ test('after Request access the button reads "Request sent", disabled; ALREADY_HA
   const sending = view('sending', 'edit');
   assert.match(sending, /<button[^>]*disabled=""[^>]*>Sending…<\/button>/);
 
-  const failed = view('error', 'view', 'You have too many requests waiting.');
-  assert.match(failed, /role="alert"[^>]*>You have too many requests waiting\.</);
+  const failed = view('error', 'view', 'That didn’t go through. Try again.');
+  assert.match(failed, /role="alert"[^>]*>That didn’t go through\. Try again\.</);
   assert.match(failed, /<button[^>]*>Request access<\/button>/, 'it can be tried again');
 });
 

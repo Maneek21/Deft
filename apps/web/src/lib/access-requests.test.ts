@@ -39,9 +39,9 @@ test('after Request access is sent, the request is posted with its role; ALREADY
   assert.equal(has.ok, false);
   assert.equal(!has.ok && has.code, 'ALREADY_HAS_ACCESS');
 
-  const many = await sendAccessRequest(fakeApi(409, { error: 'Too many', code: 'TOO_MANY_PENDING' }).api as never, 'doc-1', 'view');
-  assert.equal(!many.ok && many.code, 'TOO_MANY_PENDING');
-  assert.ok(!many.ok && many.message.length > 0);
+  const refused = await sendAccessRequest(fakeApi(403, { error: 'No', code: 'CANNOT_HOLD_ACCESS' }).api as never, 'doc-1', 'view');
+  assert.equal(!refused.ok && refused.code, 'CANNOT_HOLD_ACCESS');
+  assert.ok(!refused.ok && refused.message.length > 0);
 
   const down = await sendAccessRequest({ post: async () => { throw new Error('offline'); } } as never, 'doc-1', 'view');
   assert.equal(down.ok, false);

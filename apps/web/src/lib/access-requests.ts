@@ -21,7 +21,6 @@ const FAILED = 'That didn’t go through. Try again.';
 const MESSAGES: Record<string, string> = {
   ALREADY_DECIDED: 'Someone already answered this request.',
   ALREADY_HAS_ACCESS: 'You can already open this document.',
-  TOO_MANY_PENDING: 'You have too many requests waiting. Wait for an answer first.',
   CANNOT_HOLD_ACCESS: 'You can’t be given access to documents here.',
   REQUESTER_GONE: 'They can no longer be given access, so the request was closed.',
 };
