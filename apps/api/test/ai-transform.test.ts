@@ -7,7 +7,7 @@
  *   - passes the correct prompt to the LLM for each action
  *   - returns the LLM output verbatim under { output: string }
  *   - requires the `text` field
- *   - returns 503 when no AI provider is configured
+ *   - returns 409 when no AI provider is configured
  *
  * No DB access — the route is mounted on a throwaway Hono app with a stub
  * auth middleware that sets a user. All AI calls are intercepted.
@@ -119,7 +119,7 @@ test('ai-transform requires text field', async () => {
   }
 });
 
-test('ai-transform returns 503 when no AI provider configured', async () => {
+test('ai-transform returns 409 when no AI provider configured', async () => {
   const { app, mod } = await buildApp();
 
   const origHas = mod._deps.hasAnyAIProvider;
@@ -131,7 +131,7 @@ test('ai-transform returns 503 when no AI provider configured', async () => {
       headers: { 'content-type': 'application/json' },
       body: JSON.stringify({ action: 'summarize', text: 'hi' }),
     });
-    assert.equal(res.status, 503);
+    assert.equal(res.status, 409);
     const body = (await res.json()) as { code: string };
     assert.equal(body.code, 'NO_AI');
   } finally {

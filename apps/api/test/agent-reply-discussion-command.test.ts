@@ -474,3 +474,28 @@ test('approval copy points to the inline card before inbox fallback', () => {
   assert.match(normalized, /Inbox under Needs you/i);
   assert.doesNotMatch(normalized, /check your Inbox under the Approvals tab/i);
 });
+
+
+test('W2-AI-003 task read questions are never create intents; explicit creation stays supported', async () => {
+  const { hasExplicitCreateTaskIntent } = await import('../src/workers/handlers/agent-reply.js');
+  const reads = [
+    "Can you summarise the task 'X' for me, including its comments?",
+    "Can you summarize the task 'X' for me, including its comments?",
+    'Show the task for me', 'Please explain the task for Sam',
+    'What is the task for the launch?', 'List the tasks for me',
+    'Find the task for the launch', 'Tell me about the task for Sam',
+    'Read the task for me', 'Describe the task for tomorrow',
+    'Could you give me the task for Sam?', 'Look up the task for me',
+    'Summarize the task "create a task for launch" for me',
+  ];
+  const creates = [
+    'Add a task for Sam to prepare the launch', 'Create a task for the launch',
+    'Can you create a task for me?', 'Please make a task for Sam',
+    'Open a ticket for the launch', 'Track this as a task for me',
+    'Add a todo for tomorrow', 'Create a ticket for the bug',
+    'Make a task to review the docs', 'Could you add a task for Sam?',
+    'The task needs to track the launch', 'Show the task and create a task for the follow-up',
+  ];
+  for (const phrase of reads) assert.equal(hasExplicitCreateTaskIntent(phrase), false, phrase);
+  for (const phrase of creates) assert.equal(hasExplicitCreateTaskIntent(phrase), true, phrase);
+});

@@ -319,7 +319,7 @@ mcpServerRoutes.post('/call', async (c) => {
 
   // Strip deft_ prefix to get the internal tool name
   const internalToolName = body.tool.replace(/^deft_/, '');
-  const params = body.params || {};
+  const params = body.params ?? {};
   const orgId = keyRecord.org_id;
 
   // 5. Resolve agent employee for trust level. This repeats the check on
@@ -332,6 +332,20 @@ mcpServerRoutes.post('/call', async (c) => {
   const { userId, trustLevel, agentEmployeeId } = actor;
   if (isAgentToolDisabled(actor.disabledTools, internalToolName)) {
     return c.json({ error: { code: 'forbidden', message: `Tool '${internalToolName}' is disabled for this agent employee` } }, 403);
+  }
+
+  if (!params || typeof params !== 'object' || Array.isArray(params)) {
+    return c.json({ error: { code: 'bad_request', message: 'params must be an object' } }, 400);
+  }
+  // Guard only inputs dereferenced without a fallback on these read paths:
+  // get_task_detail calls task_identifier.match(); search_knowledge calls
+  // retrieveContext -> cleanQuery -> query.replace(). Empty strings are safe.
+  // Other legacy handlers keep their own aliases, defaults and clean errors.
+  if (internalToolName === 'get_task_detail' && typeof params.task_identifier !== 'string') {
+    return c.json({ error: { code: 'bad_request', message: 'Missing or invalid parameter: task_identifier must be a string' } }, 400);
+  }
+  if (internalToolName === 'search_knowledge' && typeof params.query !== 'string') {
+    return c.json({ error: { code: 'bad_request', message: 'Missing or invalid parameter: query must be a string' } }, 400);
   }
 
   let result: any;

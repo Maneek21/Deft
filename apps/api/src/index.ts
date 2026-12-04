@@ -48,7 +48,7 @@ import { knowledgeRoutes, knowledgeAggRoutes } from './routes/knowledge.js';
 import { bookmarkRoutes } from './routes/bookmarks.js';
 import { groupRoutes } from './routes/groups.js';
 import { teamRoutes } from './routes/teams.js';
-import { emojiRoutes } from './routes/emoji.js';
+import { emojiRoutes, emojiFileRoutes } from './routes/emoji.js';
 import { workflowRoutes } from './routes/workflows.js';
 import { crossReferenceRoutes } from './routes/cross-references.js';
 import { nativeMentionRoutes } from './routes/native-mentions.js';
@@ -208,7 +208,6 @@ app.use('/api/auth/onboarding', defaultLimiter);
 // Two-step verification. The network-address limiter is only a coarse outer
 // guard; wrong codes are limited per account (lib/two-step-service.ts).
 app.use('/api/auth/two-step/*', loginIpLimiter);
-app.use('/api/auth/two-step', loginIpLimiter);
 app.route('/api/auth/two-step', twoStepRoutes);
 app.route('/api/auth', authRoutes);
 
@@ -217,10 +216,8 @@ app.use('/mcp/*', mcpLimiter);
 app.route('/mcp', mcpServerRoutes);
 
 // Phase 3 MCP server v1 — Gateway bearer auth, mounted before authMiddleware
-app.use('/api/mcp/v1', mcpLimiter);
 app.use('/api/mcp/v1/*', mcpLimiter);
 app.route('/api/mcp/v1', mcpServerV1Routes);
-app.use(HERMES_MCP_ENDPOINT_PATH, mcpLimiter);
 app.use(`${HERMES_MCP_ENDPOINT_PATH}/*`, mcpLimiter);
 app.route(HERMES_MCP_ENDPOINT_PATH, mcpServerV1Routes);
 app.use('/api/agent-channel/v1/*', agentChannelLimiter);
@@ -315,6 +312,7 @@ app.route('/api/push', pushRoutes);
 app.route('/api/org', orgRoutes);
 app.route('/api/ics', icsRoutes);
 app.route('/api/upload', uploadRoutes);
+app.route('/api/files/emoji', emojiFileRoutes);
 app.route('/api/files', fileServingRoutes);
 app.route('/api/members', memberRoutes);
 app.route('/api/support', supportRoutes);
