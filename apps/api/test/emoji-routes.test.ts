@@ -9,8 +9,8 @@ import { randomUUID } from 'node:crypto';
 test('emoji upload and delivery enforce raster bytes and workspace membership', async t => {
   const dir = join(process.cwd(), '..', '..', 'uploads', 'emoji');
   await mkdir(dir, { recursive: true });
-  const beforeFiles = new Set(await readdir(dir));
-  t.after(async () => { for (const name of await readdir(dir)) if (!beforeFiles.has(name)) await rm(join(dir, name), { force: true }); });
+  const ownedFiles = new Set<string>();
+  t.after(async () => { for (const name of ownedFiles) await rm(join(dir, name), { force: true }); });
   const rows: any[] = [];
   // Evaluate Drizzle's org and URL predicates against the fixture rows.
   const { PgDialect } = await import('drizzle-orm/pg-core');
@@ -47,6 +47,7 @@ test('emoji upload and delivery enforce raster bytes and workspace membership', 
     const bytes = Buffer.from(hex!, 'hex');
     const response = await upload(bytes, type!); assert.equal(response.status, 201);
     const row = await response.json() as any;
+    ownedFiles.add(row.image_url.split('/').at(-1));
     const image = await app.request(row.image_url, { headers: { 'test-org': 'one' } });
     assert.equal(image.status, 200); assert.deepEqual(Buffer.from(await image.arrayBuffer()), bytes);
     assert.equal(image.headers.get('content-type'), `image/${type}`);
@@ -66,6 +67,7 @@ test('emoji upload and delivery enforce raster bytes and workspace membership', 
     assert.equal(rows.length, 0); assert.deepEqual(await readdir(dir), before);
   }
   const filename = `${randomUUID()}.html`;
+  ownedFiles.add(filename);
   await writeFile(join(dir, filename), '<html>legacy</html>');
   rows.push({ id: randomUUID(), org_id: 'one', image_url: `/api/files/emoji/${filename}` });
   assert.equal((await app.request(rows[0].image_url, { headers: { 'test-org': 'one' } })).status, 404);
