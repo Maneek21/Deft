@@ -15,21 +15,12 @@ import { useEffect, useRef, useState } from 'react';
 import type { Editor } from '@tiptap/react';
 import type * as Y from 'yjs';
 import { MessageSquarePlus } from 'lucide-react';
-import { encodeAnchor } from '@/lib/comment-anchors';
 import { authorshipLine, type BlockAuthor } from '@/lib/document-authorship';
 import type { CommentDraft } from '@/lib/document-comments';
+import { commentDraftAt, selectionBlockId, topBlockAt } from '@/lib/editor/overlay-targets';
 
-/** The selection's range in the document and its top-level block, or null when nothing in the editor is selected. */
-type Selected = { from: number; to: number; blockId: string; rect: { top: number; bottom: number; left: number; right: number } };
-
-/** The top-level block at `pos`, by its id (`attrs.id`). */
-function topBlockId(editor: Editor, pos: number): string | null {
-  const doc = editor.state.doc;
-  const $pos = doc.resolve(Math.min(Math.max(pos, 0), doc.content.size));
-  const block = $pos.depth >= 1 ? $pos.node(1) : doc.nodeAt(pos);
-  const id = block?.attrs?.id;
-  return typeof id === 'string' && id ? id : null;
-}
+/** The selection's range in the document and where it is on screen, or null when nothing in the editor is selected. */
+type Selected = { from: number; to: number; rect: { top: number; bottom: number; left: number; right: number } };
 
 function readSelection(editor: Editor): Selected | null {
   if (editor.isDestroyed) return null;
@@ -44,10 +35,9 @@ function readSelection(editor: Editor): Selected | null {
     const from = Math.min(start, end);
     const to = Math.max(start, end);
     if (from === to || !editor.state.doc.textBetween(from, to, ' ').trim()) return null;
-    const blockId = topBlockId(editor, from);
-    if (!blockId) return null;
+    if (!selectionBlockId(editor.state.doc, from)) return null;
     const box = range.getBoundingClientRect();
-    return { from, to, blockId, rect: { top: box.top, bottom: box.bottom, left: box.left, right: box.right } };
+    return { from, to, rect: { top: box.top, bottom: box.bottom, left: box.left, right: box.right } };
   } catch {
     return null;
   }
@@ -73,11 +63,13 @@ export function CommentButton({ editor, ydoc, onComment }: { editor: Editor; ydo
   }, [editor]);
   if (!selected) return null;
   const comment = () => {
-    // Read again at the click: the document may have changed since the selection was made.
-    const now = readSelection(editor) ?? selected;
-    onComment({ block_id: now.blockId, anchor: encodeAnchor(ydoc, now.from, now.to, editor.state) });
-    window.getSelection()?.removeAllRanges();
+    // Fix round 1: the selection is read again at the click and nothing read earlier is reused, since the document may
+    // have changed since (someone else's edit). No selection that still reads, no draft.
+    const draft = commentDraftAt(ydoc, editor.state, readSelection(editor));
     setSelected(null);
+    if (!draft) return;
+    onComment(draft);
+    window.getSelection()?.removeAllRanges();
   };
   const width = 120;
   const left = Math.min(Math.max(selected.rect.left, 8), window.innerWidth - width - 8);
@@ -120,22 +112,21 @@ export function AuthorshipHover({ editor, authors, names }: {
     };
     const move = (event: MouseEvent) => {
       if (editor.isDestroyed) return;
-      const at = editor.view.posAtCoords({ left: event.clientX, top: event.clientY });
-      const doc = editor.state.doc;
-      const $pos = at ? doc.resolve(Math.min(at.inside >= 0 ? at.inside : at.pos, doc.content.size)) : null;
-      const depth1 = $pos && $pos.depth >= 1 ? $pos.before(1) : null;
-      const block = depth1 !== null ? doc.nodeAt(depth1) : null;
-      const blockId = typeof block?.attrs?.id === 'string' ? block.attrs.id : null;
+      // Fix round 1: `inside` is the position before the node under the pointer, at depth 0 for an ordinary paragraph;
+      // topBlockAt handles that and a block's text alike.
+      const target = topBlockAt(editor.state.doc, editor.view.posAtCoords({ left: event.clientX, top: event.clientY }));
+      const blockId = target?.blockId ?? null;
       if (blockId === current.current) return;
       clear();
       current.current = blockId;
       setHovered(null);
-      if (!blockId || depth1 === null) return;
+      if (!target) return;
       timer.current = window.setTimeout(() => {
-        const element = editor.view.nodeDOM(depth1);
+        if (editor.isDestroyed) return;
+        const element = editor.view.nodeDOM(target.before);
         if (!(element instanceof HTMLElement)) return;
         const box = element.getBoundingClientRect();
-        setHovered({ blockId, top: box.top, left: box.left });
+        setHovered({ blockId: target.blockId, top: box.top, left: box.left });
       }, HOVER_DELAY_MS);
     };
     dom.addEventListener('mousemove', move);
