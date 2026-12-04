@@ -10,15 +10,23 @@
 //   mention, or held one before, the document's reference state is
 //   reconciled: `native_reference_states` then lists what it mentions, which
 //   feeds each mentioned document's "Mentioned in" list.
-// - When the people it mentions differ from the people already told, the
-//   publication job is queued as the store's first editor (else, for a store
-//   holding only Defty's write, the person who asked). Publication tells each
-//   newly mentioned person once (`published_person_ids`), only someone who
-//   can open the document (F3, nativeSourceAccessSql) and who may see the
-//   author (the people rule), never the author and never an agent; the
-//   delivery is one `document_mention` notification
-//   (native-mentions.ts, deliverDocumentMention). Removing a mention and
-//   adding it back in a later store tells them again, as for chat.
+// - When someone it mentions hasn't been told yet, or someone told is no
+//   longer mentioned, the publication job is queued as the store's author:
+//   its first editor (the one with the most updates); else, for a store
+//   holding only Defty's write, the person who asked; else, for a store
+//   holding only an employee's write, that employee as its own user (the
+//   first in the event's `agentUserIds`; a write names one), as S1's employee
+//   comments are (fix round 1). A guest author queues nothing: guests publish
+//   mentions only in chat (publishNativeMentions), so the job could only be
+//   refused. Publication tells each newly mentioned person once
+//   (`published_person_ids`), only someone who can open the document (F3,
+//   nativeSourceAccessSql) and who may see the author (the people rule),
+//   never the author and never an agent; the delivery is one
+//   `document_mention` notification (native-mentions.ts,
+//   deliverDocumentMention). The author isn't told, but someone told stays
+//   told whoever saves next, so editors taking turns never tell each other
+//   twice. Removing a mention and adding it back in a later store tells them
+//   again, as for chat.
 // - A created document is reconciled, and the people it mentions from the
 //   start count as told: a copy, a template or an import is not news.
 //   A deleted or restored document is reconciled, so its references drop out
@@ -29,6 +37,7 @@
 // Task keys in documents are F15's (lib/document-cross-references.ts).
 import { and, eq, inArray, sql } from 'drizzle-orm';
 import { documents } from '@deft/db/documents';
+import { agentEmployees, orgMembers, users } from '@deft/db/schema';
 import { nativeReferenceStates } from '@deft/db/schema';
 import { onDocumentStored, type DocumentStoredEvent } from '../collab/persistence.js';
 import { db } from './db.js';
@@ -47,22 +56,52 @@ async function hasState(orgId: string, documentId: string): Promise<boolean> {
   return Boolean(state);
 }
 
+type Author = { userId: string; employeeId?: string };
+
+/**
+ * Who a store's mentions are published as (the header), or null: the first
+ * editor, else Defty's asker, else the employee whose write it holds. A
+ * guest, an inactive member, Defty's own user or an inactive employee is
+ * null: publication would refuse them.
+ */
+async function storeAuthor(e: DocumentStoredEvent): Promise<Author | null> {
+  const person = e.editorIds[0] ?? e.askerIds[0];
+  if (person) {
+    const [member] = await db.select({ role: orgMembers.role }).from(orgMembers).innerJoin(users, eq(users.id, orgMembers.user_id))
+      .where(and(eq(orgMembers.org_id, e.orgId), eq(orgMembers.user_id, person), eq(orgMembers.is_active, true), eq(users.kind, 'human')))
+      .limit(1);
+    return member && member.role !== 'guest' ? { userId: person } : null;
+  }
+  const agentUserId = e.agentUserIds[0];
+  if (!agentUserId) return null;
+  const [employee] = await db.select({ id: agentEmployees.id }).from(agentEmployees)
+    .innerJoin(users, and(eq(users.id, agentEmployees.user_id), eq(users.agent_employee_id, agentEmployees.id)))
+    .innerJoin(orgMembers, and(eq(orgMembers.user_id, users.id), eq(orgMembers.org_id, agentEmployees.org_id), eq(orgMembers.is_active, true)))
+    .where(and(eq(agentEmployees.org_id, e.orgId), eq(agentEmployees.user_id, agentUserId),
+      eq(agentEmployees.is_active, true), eq(agentEmployees.is_deleted, false)))
+    .limit(1);
+  return employee ? { userId: agentUserId, employeeId: employee.id } : null;
+}
+
 /** A derived store: reconciles the document's references and queues the publication when the people mentioned changed. */
 export async function scanStoredDocumentMentions(e: DocumentStoredEvent): Promise<void> {
   if (!nativeMentionsEnabled()) return;
   if (!documentMentionContent(e.json) && !documentMentionContent(e.previousJson) && !(await hasState(e.orgId, e.documentId))) return;
   const source = { kind: 'document' as const, id: e.documentId };
   const reconciled = await reconcileNativeMentions(e.orgId, source);
-  // A store with no person's edits in it, written by Defty for someone: published as that person.
-  const actorId = e.editorIds[0] ?? e.askerIds[0];
   // Over the reference limit the document is quarantined (no references) and nobody is told.
-  if (!reconciled || reconciled.quarantined || !actorId) return;
-  const current = personIds(reconciled.refs).filter((id) => id !== actorId);
+  if (!reconciled || reconciled.quarantined) return;
+  const author = await storeAuthor(e);
+  if (!author) return;
+  // As publication counts it: the author is never told, and someone told stays told.
+  const mentioned = personIds(reconciled.refs);
   const told = reconciled.state.published_person_ids;
-  if (current.every((id) => told.includes(id)) && told.every((id) => current.includes(id))) return;
-  await enqueue(QUEUE_NAMES.AGENT_JOBS, 'native-mention-publish',
-    { orgId: e.orgId, actorUserId: actorId, source, contentHash: nativeContentHash(reconciled.current.content) },
-    { orgId: e.orgId, dedupeKey: `native-publish:document:${e.documentId}:${e.revision}`, maxAttempts: 5 });
+  const untold = mentioned.filter((id) => id !== author.userId && !told.includes(id));
+  if (untold.length === 0 && told.every((id) => mentioned.includes(id))) return;
+  await enqueue(QUEUE_NAMES.AGENT_JOBS, 'native-mention-publish', {
+    orgId: e.orgId, actorUserId: author.userId, source, contentHash: nativeContentHash(reconciled.current.content),
+    ...(author.employeeId ? { actorEmployeeId: author.employeeId } : {}),
+  }, { orgId: e.orgId, dedupeKey: `native-publish:document:${e.documentId}:${e.revision}`, maxAttempts: 5 });
 }
 
 /** Created, deleted and restored documents: their references follow (the header). */

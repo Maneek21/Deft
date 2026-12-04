@@ -14,6 +14,9 @@
  *   leaves its generic comment. A guest on the task never sees a reference to
  *   an open-drive document they can't open.
  * - A document chip shows its title only to someone who can open it.
+ * - Editors taking turns saving the same mentions never tell each other
+ *   twice; a guest's store queues nothing and tells nobody; a store holding
+ *   only an employee's edits is published as that employee (fix round 1).
  * - With DEFT_NATIVE_MENTIONS_ENABLED off, nothing is scanned or delivered.
  *
  *   DATABASE_URL=... DEFT_TEST_DATABASE_URL=... pnpm --filter @deft/api test test/document-mentions-db.test.ts
@@ -101,15 +104,19 @@ async function personalDrive(ownerUserId: string): Promise<string> {
 }
 
 let revision = 0;
-/** A derived store of `json` by `editorId`: the row is written, then the stored listener runs, as F7 does. */
-async function store(documentId: string, json: Json, editorId: string): Promise<void> {
+/**
+ * A derived store of `json` by `by` (a person's id, or the event's editors and agents): the row is written, then
+ * the stored listener runs, as F7 does.
+ */
+async function store(documentId: string, json: Json, by: string | { editorIds?: string[]; agentUserIds?: string[] }): Promise<void> {
+  const { editorIds = [], agentUserIds = [] } = typeof by === 'string' ? { editorIds: [by] } : by;
   const { rows: [row] } = await fx.client.query('SELECT content_json FROM documents WHERE id = $1', [documentId]);
   revision += 1;
   await fx.client.query('UPDATE documents SET content_json = $2::jsonb, content_text = $3, revision = $4 WHERE id = $1',
     [documentId, JSON.stringify(json), jsonToText(json), revision]);
   assert.ok(mentions, 'lib/document-mentions.ts exists');
   await mentions.scanStoredDocumentMentions({
-    orgId: fx.orgId, documentId, editorIds: [editorId], agentUserIds: [], actionIds: [], askerIds: [],
+    orgId: fx.orgId, documentId, editorIds, agentUserIds, actionIds: [], askerIds: [],
     previousJson: row.content_json, json, sizeBytes: 0, at: new Date(), revision,
   });
 }
@@ -301,6 +308,71 @@ test('a document chip shows its title only to someone who can open it; document_
   assert.equal(await loadNativeSource({ orgId: fx.orgId, userId: owner }, { kind: 'document_comment', id: secret }), null);
   const [row] = (await db.execute(sql`SELECT ${nativeSourceAccessSql(owner, sql`'document_comment'`, sql`${secret}`, sql`${fx.orgId}`)} AS visible`)).rows;
   assert.equal(row?.visible, false);
+});
+
+/** The publication jobs queued for a document, and their data. */
+async function publishJobs(documentId: string): Promise<any[]> {
+  const { rows } = await fx.client.query(`SELECT data FROM job_queue WHERE org_id = $1 AND name = 'native-mention-publish'
+    AND data->'source'->>'id' = $2 ORDER BY created_at, id`, [fx.orgId, documentId]);
+  return rows.map((row) => row.data);
+}
+
+test('editors taking turns saving the same mentions tell each other once, not on every turn', { skip }, async () => {
+  const { member: a, member2: b } = fx.people;
+  const shared = await fx.insertDocument({ driveId: fx.workspaceDriveId, title: 'Turns doc' });
+  const body = doc(text('Both of us: '), mention('person', a), mention('person', b));
+  const toldIn = async (userId: string) => (await documentMentions(userId)).filter((row) => row.metadata.document_id === shared);
+  for (const editor of [a, b, a, b, a, b]) {
+    await store(shared, body, editor);
+    await drain();
+  }
+  // A's first save tells B; B's first save tells A; after that nobody is told and nothing is queued.
+  assert.equal((await toldIn(b)).length, 1);
+  assert.equal((await toldIn(a)).length, 1);
+  assert.equal((await publishJobs(shared)).length, 2);
+  const { rows: [state] } = await fx.client.query(`SELECT published_person_ids FROM native_reference_states
+    WHERE org_id = $1 AND source_kind = 'document' AND source_id = $2`, [fx.orgId, shared]);
+  assert.deepEqual([...state.published_person_ids].sort(), [a, b].sort());
+});
+
+test("a guest editing a document can't tell anyone about the mentions in it", { skip }, async () => {
+  const { guest, member } = fx.people;
+  const draft = await fx.insertDocument({ driveId: fx.workspaceDriveId, title: 'Guest draft' });
+  await fx.share(draft, { user: guest }, 'edit');
+  // member can open the document (an open drive) and shares the team chat with the guest.
+  await store(draft, doc(text('Hello '), mention('person', member)), guest);
+  await drain();
+  assert.deepEqual(await publishJobs(draft), [], 'no publication is queued for a guest');
+  assert.equal((await documentMentions(member)).filter((row) => row.metadata.document_id === draft).length, 0);
+  // Publication would refuse it anyway: guests publish mentions only in chat.
+  const source = { kind: 'document' as const, id: draft };
+  const current = await loadNativeSource({ orgId: fx.orgId, userId: guest }, source);
+  assert.ok(current, 'the guest can open the document');
+  await assert.rejects(publishNativeMentions({ orgId: fx.orgId, userId: guest }, source, nativeContentHash(current.content)),
+    /not available for this source/);
+});
+
+test("a store holding only an employee's edits tells the people it mentions, as that employee", { skip }, async () => {
+  const { agentUser, member2 } = fx.people;
+  const report = await fx.insertDocument({ driveId: fx.workspaceDriveId, title: 'Agent report' });
+  // An agent gets nothing through an open drive (F3): it edits what is shared with it.
+  await fx.share(report, { user: agentUser }, 'edit');
+  const body = doc(text('Written by the agent for '), mention('person', member2));
+  await store(report, body, { agentUserIds: [agentUser] });
+  await drain();
+  const toldIn = async () => (await documentMentions(member2)).filter((row) => row.metadata.document_id === report);
+  assert.equal((await toldIn()).length, 1);
+  const [job] = await publishJobs(report);
+  assert.equal(job.actorUserId, agentUser);
+  const { rows: [employee] } = await fx.client.query('SELECT agent_employee_id FROM users WHERE id = $1', [agentUser]);
+  assert.equal(job.actorEmployeeId, employee.agent_employee_id);
+  const { rows: deliveries } = await fx.client.query(`SELECT d.actor_user_id FROM native_mention_deliveries d
+    JOIN native_reference_states s ON s.id = d.source_state_id WHERE s.org_id = $1 AND s.source_id = $2`, [fx.orgId, report]);
+  assert.deepEqual(deliveries.map((row) => row.actor_user_id), [agentUser]);
+  // The employee's next store of the same mentions tells nobody again.
+  await store(report, doc(text('Revised by the agent for '), mention('person', member2)), { agentUserIds: [agentUser] });
+  await drain();
+  assert.equal((await toldIn()).length, 1);
 });
 
 test('with the flag off, nothing is scanned or delivered', { skip }, async () => {

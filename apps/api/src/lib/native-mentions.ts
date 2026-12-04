@@ -181,11 +181,24 @@ export async function reconcileNativeMentions(orgId: string, source: NativeMenti
   return db.transaction(tx => reconcileWithin(tx, orgId, source));
 }
 
-export async function publishNativeMentions(ctx: NativeMentionContext, source: NativeMentionSource, expectedHash: string) {
+/**
+ * `employeeAuthor` (drives S3 fix round 1): only the document store listener
+ * sets it (lib/document-mentions.ts), for a store holding an employee's edits
+ * and no person's. A document's mentions are then published as that
+ * employee's own user, bound to `ctx.employeeId`, with its own grants: every
+ * check below still applies (edit on the document, the people rule, each
+ * recipient's access). Never for Defty's own user, and never for any other
+ * source kind.
+ */
+export async function publishNativeMentions(
+  ctx: NativeMentionContext, source: NativeMentionSource, expectedHash: string, options: { employeeAuthor?: boolean } = {},
+) {
   if (!nativeMentionsEnabled()) throw new NativeMentionError('NATIVE_MENTIONS_DISABLED', 'Native mention publication is disabled', 403);
   const actor = await activeActor(ctx);
   if (!actor) throw new NativeMentionError('NOT_FOUND', 'Source not found', 404);
-  if (actor.kind !== 'human') throw new NativeMentionError('FORBIDDEN', 'Human publication intent is required', 403);
+  const employeeAuthor = options.employeeAuthor === true && source.kind === 'document' && actor.kind === 'agent'
+    && Boolean(ctx.employeeId) && actor.employee_id === ctx.employeeId && !actor.is_defty_system;
+  if (actor.kind !== 'human' && !employeeAuthor) throw new NativeMentionError('FORBIDDEN', 'Human publication intent is required', 403);
   // A guest's mention of someone they share no space with is blocked, the
   // same as an unknown id (lib/people-visibility.ts). Read before the
   // transaction: it uses the shared pool and must not hold a second
@@ -216,17 +229,21 @@ export async function publishNativeMentions(ctx: NativeMentionContext, source: N
     const reconciled = await reconcileWithin(tx, ctx.orgId, source);
     if (!reconciled) throw new NativeMentionError('NOT_FOUND', 'Source not found', 404);
     const { state, refs } = reconciled;
-    const currentIds = refs.filter(ref => ref.resource_type === 'person').map(ref => ref.resource_id).filter(id => id !== ctx.userId);
+    const mentionedIds = refs.filter(ref => ref.resource_type === 'person').map(ref => ref.resource_id);
+    const currentIds = mentionedIds.filter(id => id !== ctx.userId);
     const oldIds = state.published_person_ids;
     const additions = currentIds.filter(id => !oldIds.includes(id));
+    // A document has many editors (drives S3 fix round 1): whoever publishes is not told, but someone already
+    // told stays told, so editors taking turns never tell each other again. Other sources have one author.
+    const recordedIds = source.kind === 'document' ? mentionedIds : currentIds;
     const eligible: string[] = [];
     let blocked = 0;
     for (const id of additions) {
       if (canSeePerson(visible, id) && await loadNativeSource({ orgId: ctx.orgId, userId: id }, source, tx)) eligible.push(id);
       else blocked++;
     }
-    const publishedIds = currentIds.filter(id => oldIds.includes(id) || eligible.includes(id));
-    const changed = eligible.length > 0 || oldIds.some(id => !currentIds.includes(id));
+    const publishedIds = recordedIds.filter(id => oldIds.includes(id) || eligible.includes(id));
+    const changed = eligible.length > 0 || oldIds.some(id => !recordedIds.includes(id));
     if (!changed) return { source, content_hash: expectedHash, status: 'unchanged' as const, queued_count: 0, blocked_count: blocked };
     const publicationRevision = state.publication_revision + 1;
     await tx.update(nativeReferenceStates).set({
@@ -273,9 +290,15 @@ export async function enqueueNativeMentionPublication(
 
 export async function handleNativeMentionPublication(data: {
   orgId: string; actorUserId: string; source: NativeMentionSource; contentHash: string;
+  /** A document store written by this employee alone (lib/document-mentions.ts): published as its own user. */
+  actorEmployeeId?: string;
 }) {
   if (!nativeMentionsEnabled()) throw new RetryLaterJobError('Native mention publication paused', 60_000);
-  try { await publishNativeMentions({ orgId: data.orgId, userId: data.actorUserId }, data.source, data.contentHash); }
+  const employee = typeof data.actorEmployeeId === 'string' && data.source.kind === 'document' ? data.actorEmployeeId : undefined;
+  try {
+    await publishNativeMentions({ orgId: data.orgId, userId: data.actorUserId, ...(employee ? { employeeId: employee } : {}) },
+      data.source, data.contentHash, { employeeAuthor: Boolean(employee) });
+  }
   catch (error) {
     // Removed/revoked sources and superseded explicit edits are terminal, never replayed against newer content.
     if (error instanceof NativeMentionError && ['NOT_FOUND', 'FORBIDDEN', 'NATIVE_MENTION_REVISION_CONFLICT'].includes(error.code)) return;
