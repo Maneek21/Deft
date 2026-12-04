@@ -563,6 +563,12 @@ documentRoutes.post('/:id/versions/:vid/restore', async (c) => {
   }
 });
 
+// S5's changes view, who wrote what and content removal: not implemented yet.
+const notImplemented = (c: Context) => c.json({ error: 'Not implemented', code: 'NOT_IMPLEMENTED' }, 501);
+documentRoutes.get('/:id/compare', notImplemented);
+documentRoutes.get('/:id/authors', notImplemented);
+documentRoutes.post('/:id/versions/:vid/remove-content', notImplemented);
+
 // POST /api/documents/agent-edits/:actionId/undo (needs edit): puts back the blocks an agent's direct edit changed.
 documentRoutes.post('/agent-edits/:actionId/undo', async (c) => {
   try {
