@@ -1013,8 +1013,9 @@ test('Grant with no share to write, and a decider who loses edit (their share re
     (holder) => holder.query("DELETE FROM document_shares WHERE document_id = $1 AND principal_type = 'user' AND principal_id = $2", [document, decider])
       .then(() => undefined),
     'the grant waits on the request');
-  assert.equal(answer.status, 403, `the decider is refused: ${JSON.stringify(answer.body)}`);
-  assert.equal(answer.body.code, 'FORBIDDEN_ROLE');
+  // Their share was their only access: they can't open the page now, so 404 (403 is for below edit).
+  assert.equal(answer.status, 404, `the decider is refused: ${JSON.stringify(answer.body)}`);
+  assert.equal(answer.body.code, 'NOT_FOUND');
   const still = await onlyRequest(document);
   assert.equal(still.status, 'pending');
   assert.equal(still.decided_by, null);

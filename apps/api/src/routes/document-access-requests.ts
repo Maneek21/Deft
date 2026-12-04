@@ -12,7 +12,9 @@
 //                                                  400 ROLE_TOO_HIGH for full,
 //                                                  409 ALREADY_DECIDED,
 //                                                  409 REQUESTER_GONE
-//   POST   /:requestId/decline                     200 { status: 'declined' }
+//   POST   /:requestId/decline                     200 { status: 'declined' };
+//                                                  409 ALREADY_DECIDED,
+//                                                  409 REQUESTER_GONE
 //
 // Deciding and listing: a document the caller can't open is 404, below edit
 // 403 FORBIDDEN_ROLE, a request that isn't this document's 404.

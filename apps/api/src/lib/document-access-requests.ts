@@ -11,13 +11,18 @@
 // 3. with 20 requests pending already, the answer is the same 202 and nothing
 //    is stored, whatever the id (ruling 12). A refusal here, or a cap checked
 //    before step 2, would tell someone at 19 pending whether their last
-//    request was stored, and so whether that document exists;
+//    request was stored, and so whether that document exists. Only requests
+//    made in the last 30 days count (ruling 18): one nobody decides (no
+//    reviewer, a deleted document) stops counting, so the cap never fills
+//    for good;
 // 4. a missing, deleted or other workspace's document, a request within 24
 //    hours of a decline of theirs for it, and a request while one is pending
 //    (the first, with its role, stands) store nothing; the answer is the same
 //    202, and nobody is told.
 // The checks and the insert run under a lock on the asker, so two requests at
-// once can't pass 20 together.
+// once can't pass 20 together. The 202 doesn't wait for the reviewers to be
+// told (ruling 17): that starts after the commit and runs on its own, so a
+// stored request and one that stores nothing answer alike.
 //
 // Who is asked (accessRequestReviewers), in steps, the first that finds
 // anyone:
@@ -41,18 +46,28 @@
 //
 // Deciding needs edit on the document now (404 below view, 403 below edit),
 // and only a pending request of this document is decided (404 otherwise, 409
-// ALREADY_DECIDED once decided). Grant gives at most Can edit (400
-// ROLE_TOO_HIGH for Full access), on this page only, through shareDocument:
-// the decision is a conditional UPDATE inside shareDocument's transaction
-// (`inTransaction`), so the decision and the share commit together, and a
-// decision that lost a race rolls its share back. Decline locks the request
-// row FOR UPDATE and decides under it. A requester who can no longer hold
-// access is REQUESTER_GONE: the request closes as declined with no decider
+// ALREADY_DECIDED once decided). Every decision takes its locks in
+// shareDocument's order (lib/document-shares.ts) and reads everything again
+// under them (rulings 15 and 16):
+// - Grant: the decider, the requester FOR SHARE, the drive FOR SHARE and the
+//   page FOR UPDATE, then the request row FOR UPDATE; then the decider's
+//   edit, the request, the requester's eligibility and their direct share.
+//   It gives at most Can edit (400 ROLE_TOO_HIGH for Full access), on this
+//   page only. A requester with a direct share is granted with no new share
+//   (its role stays). Otherwise the share is made through shareDocument, the
+//   decision a conditional UPDATE inside its transaction (`inTransaction`),
+//   so the two commit together and a decision that lost a race rolls its
+//   share back;
+// - Decline: the decider, the requester FOR SHARE, then the request row FOR
+//   UPDATE; then the decider's edit and the request.
+// A requester who can no longer hold access is REQUESTER_GONE (409), on Grant
+// and Decline alike: the request closes as declined with no decider
 // (decided_by null), no share is made, and nobody is told. Decided requests
 // never reopen.
 //
 // Notices go after the commit and never throw: each reviewer gets a
-// `document_access_request` notice (subtype `access_request`) whose Inbox
+// `document_access_request` notice (subtype `access_request`, titled "Request
+// to open <title>", naming no requester: ruling 19) whose Inbox
 // item is a `document_access_request` item in Needs you, shown only while the
 // request is pending and the reader can edit the document (lib/attention.ts).
 // A granted requester hears through shareDocument's `document_shared`; a
@@ -64,8 +79,8 @@ import type { DocumentAccessRequestRole } from '@deft/db/documents';
 import { orgMembers, users } from '@deft/db/schema';
 import { resolveAttentionBySource } from './attention.js';
 import { db } from './db.js';
-import { canHoldDocumentAccess, documentRoleFor, roleAtLeast, visibleDocumentIdSql } from './document-access.js';
-import { roleTooHigh, shareDocument } from './document-shares.js';
+import { documentRoleFor, roleAtLeast, visibleDocumentIdSql } from './document-access.js';
+import { lockPageInTx, roleTooHigh, shareDocument } from './document-shares.js';
 import { DocumentRefusal } from './documents.js';
 import { lockActorInTx, type DriveActor } from './drive-locks.js';
 import { canHoldDocumentAccessLocked } from './drives.js';
@@ -75,6 +90,8 @@ import { asStoredNotificationType } from './notification-types.js';
 import { canSeePerson, isGuestRole, peopleViewer, visiblePersonIds } from './people-visibility.js';
 
 export const MAX_PENDING_ACCESS_REQUESTS = 20;
+/** Only pending requests younger than this count towards MAX_PENDING_ACCESS_REQUESTS (ruling 18). */
+export const ACCESS_REQUEST_CAP_WINDOW_DAYS = 30;
 export const ACCESS_REQUEST_DECLINE_COOLDOWN_MS = 24 * 60 * 60 * 1000;
 export const MAX_ACCESS_REQUEST_REVIEWERS = 10;
 
@@ -191,6 +208,7 @@ export async function requestDocumentAccess(i: { orgId: string; userId: string; 
     if (await documentRoleFor(i.userId, i.orgId, i.documentId, tx)) throw alreadyHasAccess();
     const [pending] = await tx.select({ n: sql<number>`count(*)::int` }).from(documentAccessRequests).where(and(
       eq(documentAccessRequests.org_id, i.orgId), eq(documentAccessRequests.requester_user_id, i.userId), eq(documentAccessRequests.status, 'pending'),
+      sql`${documentAccessRequests.created_at} > now() - make_interval(days => ${ACCESS_REQUEST_CAP_WINDOW_DAYS})`,
     ));
     // At the cap: the same 202, nothing stored (ruling 12).
     if ((pending?.n ?? 0) >= MAX_PENDING_ACCESS_REQUESTS) return null;
@@ -211,20 +229,46 @@ export async function requestDocumentAccess(i: { orgId: string; userId: string; 
     }).onConflictDoNothing().returning({ id: documentAccessRequests.id });
     return request ? { requestId: request.id, title: document.title } : null;
   });
-  if (created) await tellReviewers(i, created.requestId, created.title);
+  // Not awaited (ruling 17): the answer is the same whether or not anyone is told.
+  if (created) startTellingReviewers(i, created.requestId, created.title);
   return { status: 'requested' };
 }
 
-/** After commit: one notice to each reviewer (the header). Never throws. */
+// The reviewer fan-outs started and not yet finished, so a test can wait for them (ruling 17).
+const telling = new Set<Promise<void>>();
+let beforeTellingForTest: (() => Promise<void>) | null = null;
+
+/** Test hook: awaited at the start of each reviewer fan-out, after the 202. Null removes it. */
+export function _setBeforeTellReviewersHookForTest(hook: (() => Promise<void>) | null): void {
+  beforeTellingForTest = hook;
+}
+
+/** Test hook: resolves once every reviewer fan-out started so far has finished. */
+export async function _accessRequestNoticesSettledForTest(): Promise<void> {
+  while (telling.size > 0) await Promise.all([...telling]);
+}
+
+/** Starts tellReviewers without waiting for it: `void`, as it never throws. */
+function startTellingReviewers(...args: Parameters<typeof tellReviewers>): void {
+  const fanOut = tellReviewers(...args);
+  telling.add(fanOut);
+  void fanOut.finally(() => telling.delete(fanOut));
+}
+
+/**
+ * After commit: one notice to each reviewer (the header). Its stored title
+ * names no requester (ruling 19): the Inbox composes "<name> asked to open
+ * <title>" for its reader, under the people rule. Never throws.
+ */
 async function tellReviewers(
   i: { orgId: string; userId: string; documentId: string; role: DocumentAccessRequestRole }, requestId: string, documentTitle: string,
 ): Promise<void> {
   try {
+    if (beforeTellingForTest) await beforeTellingForTest();
     const reviewers = await accessRequestReviewers(i.orgId, i.documentId, i.userId);
     if (reviewers.length === 0) return;
-    const [requester] = await db.select({ name: users.name, role: orgMembers.role }).from(users)
-      .innerJoin(orgMembers, and(eq(orgMembers.user_id, users.id), eq(orgMembers.org_id, i.orgId)))
-      .where(eq(users.id, i.userId)).limit(1);
+    const [requester] = await db.select({ role: orgMembers.role }).from(orgMembers)
+      .where(and(eq(orgMembers.user_id, i.userId), eq(orgMembers.org_id, i.orgId))).limit(1);
     if (!requester) return;
     const title = documentTitle.trim() || 'Untitled';
     const created: Array<{ id: string; org_id: string; user_id: string }> = [];
@@ -234,7 +278,7 @@ async function tellReviewers(
           org_id: i.orgId,
           user_id: reviewer,
           type: asStoredNotificationType('document_access_request'),
-          title: `${requester.name} asked to open ${title}`,
+          title: `Request to open ${title}`,
           body: i.role === 'edit' ? 'Wants to edit' : 'Wants to view',
           link: `/d/${i.documentId}`,
           metadata: {
@@ -284,43 +328,84 @@ async function resolveItems(orgId: string, requestId: string, resolution: 'grant
   }
 }
 
-/** A grant with no share to write: the decision alone, under the decider's lock and a fresh edit check. */
-async function grantWithoutShare(actor: DriveActor, documentId: string, requestId: string): Promise<void> {
-  await db.transaction(async (tx) => {
-    await lockActorInTx(tx, actor);
-    await requireEdit(actor, documentId, tx);
-    await decideInTx(tx, actor.org_id, requestId, 'granted', actor.id);
-  });
-}
-
 /**
- * REQUESTER_GONE (the header): closed as declined with no decider; nobody is
- * told. Decided as Decline decides: the decider's locks, the request row FOR
- * UPDATE, and their edit checked again under them, so a decider who lost
- * edit while waiting closes nothing and gets the refusal (I2).
+ * The request row FOR UPDATE, the last lock of a decision (rulings 15 and
+ * 16), and then the decider's edit (404, 403), whether the row is there (404)
+ * and still pending (409), all read again under the locks.
  */
-async function closeRequesterGone(actor: DriveActor, documentId: string, requestId: string): Promise<never> {
-  await db.transaction(async (tx) => {
-    await lockActorInTx(tx, actor);
-    const [row] = await tx.select({ status: documentAccessRequests.status }).from(documentAccessRequests).where(and(
-      eq(documentAccessRequests.id, requestId), eq(documentAccessRequests.org_id, actor.org_id), eq(documentAccessRequests.document_id, documentId),
-    )).for('update');
-    if (!row) throw requestNotFound();
-    await requireEdit(actor, documentId, tx);
-    if (row.status !== 'pending') throw alreadyDecided();
-    await decideInTx(tx, actor.org_id, requestId, 'declined', null);
-  });
-  await resolveItems(actor.org_id, requestId, 'declined', actor.id);
-  throw requesterGone();
+async function lockPendingRequestInTx(tx: Tx, actor: DriveActor, documentId: string, requestId: string): Promise<void> {
+  const [row] = await tx.select({ status: documentAccessRequests.status }).from(documentAccessRequests).where(and(
+    eq(documentAccessRequests.id, requestId), eq(documentAccessRequests.org_id, actor.org_id), eq(documentAccessRequests.document_id, documentId),
+  )).for('update');
+  await requireEdit(actor, documentId, tx);
+  if (!row) throw requestNotFound();
+  if (row.status !== 'pending') throw alreadyDecided();
 }
 
-/** True when the requester holds a direct share of the page already. */
-async function holdsDirectShare(orgId: string, documentId: string, requesterId: string): Promise<boolean> {
-  const [share] = await db.select({ id: documentShares.id }).from(documentShares).where(and(
+/** True when the requester holds a direct share of the page, read under the page's lock. */
+async function holdsDirectShareInTx(tx: Tx, orgId: string, documentId: string, requesterId: string): Promise<boolean> {
+  const [share] = await tx.select({ id: documentShares.id }).from(documentShares).where(and(
     eq(documentShares.org_id, orgId), eq(documentShares.document_id, documentId),
     eq(documentShares.principal_type, 'user'), eq(documentShares.principal_id, requesterId),
   )).limit(1);
   return Boolean(share);
+}
+
+/**
+ * Grant's locked decision (ruling 15), in shareDocument's lock order: the
+ * decider (lockActorInTx), the requester FOR SHARE
+ * (canHoldDocumentAccessLocked), the drive FOR SHARE and the page FOR UPDATE
+ * (lockPageInTx), then the request row FOR UPDATE. Under them, the decider's
+ * edit, the request, the requester's eligibility and their direct share are
+ * read again. Then:
+ * - a requester who left: closed as declined with no decider ('gone');
+ * - a requester who holds a direct share, or a decider granting their own
+ *   request: granted with no new share, the share's role unchanged
+ *   ('granted');
+ * - otherwise nothing is decided here ('share'): Grant makes the share and
+ *   the decision together through shareDocument, which takes these locks
+ *   itself.
+ */
+async function decideGrantLocked(actor: DriveActor, documentId: string, requestId: string, requesterId: string): Promise<'granted' | 'gone' | 'share'> {
+  return db.transaction(async (tx) => {
+    await lockActorInTx(tx, actor);
+    const canHold = await canHoldDocumentAccessLocked(tx, actor.org_id, requesterId);
+    await lockPageInTx(tx, actor.org_id, documentId);
+    await lockPendingRequestInTx(tx, actor, documentId, requestId);
+    if (!canHold) {
+      await decideInTx(tx, actor.org_id, requestId, 'declined', null);
+      return 'gone';
+    }
+    if (requesterId === actor.id || await holdsDirectShareInTx(tx, actor.org_id, documentId, requesterId)) {
+      await decideInTx(tx, actor.org_id, requestId, 'granted', actor.id);
+      return 'granted';
+    }
+    return 'share';
+  });
+}
+
+/**
+ * The share the grant makes, and its decision, in shareDocument's one
+ * transaction. A share made meanwhile (ALREADY_SHARED) or a requester who
+ * left meanwhile (PRINCIPAL_CANNOT_HOLD_ACCESS) goes back to the locked
+ * decision once, never in a loop: if that still finds a share to make, the
+ * refusal stands (a guest decider who can't see the requester keeps
+ * shareDocument's own answer).
+ */
+async function grantThroughShare(actor: DriveActor, i: { documentId: string; requestId: string; role: 'view' | 'edit' }, requesterId: string): Promise<'granted' | 'gone'> {
+  try {
+    await shareDocument({
+      orgId: actor.org_id, userId: actor.id, documentId: i.documentId, principalType: 'user', principalId: requesterId,
+      role: i.role, includeSubpages: false,
+      inTransaction: (tx) => decideInTx(tx, actor.org_id, i.requestId, 'granted', actor.id),
+    });
+    return 'granted';
+  } catch (error) {
+    if (!(error instanceof DocumentRefusal) || (error.code !== 'ALREADY_SHARED' && error.code !== 'PRINCIPAL_CANNOT_HOLD_ACCESS')) throw error;
+    const again = await decideGrantLocked(actor, i.documentId, i.requestId, requesterId);
+    if (again === 'share') throw error;
+    return again;
+  }
 }
 
 /** Grants a pending request at Can view or Can edit, on this page only (the header). */
@@ -332,48 +417,40 @@ export async function grantAccessRequest(i: { orgId: string; userId: string; doc
   const request = await requestOf(i.orgId, i.documentId, i.requestId);
   if (!request) throw requestNotFound();
   if (request.status !== 'pending') throw alreadyDecided();
+  // Who asked never changes; everything else is read again under the locks.
   const requesterId = request.requester_user_id;
-  if (!(await canHoldDocumentAccess(requesterId, i.orgId))) return closeRequesterGone(actor, i.documentId, i.requestId);
-  try {
-    if (requesterId === i.userId || await holdsDirectShare(i.orgId, i.documentId, requesterId)) {
-      await grantWithoutShare(actor, i.documentId, i.requestId);
-    } else {
-      await shareDocument({
-        orgId: i.orgId, userId: i.userId, documentId: i.documentId, principalType: 'user', principalId: requesterId,
-        role: i.role, includeSubpages: false,
-        inTransaction: (tx) => decideInTx(tx, i.orgId, i.requestId, 'granted', i.userId),
-      });
-    }
-  } catch (error) {
-    if (!(error instanceof DocumentRefusal)) throw error;
-    // Shared directly meanwhile: the grant stands with the share there is.
-    if (error.code === 'ALREADY_SHARED') await grantWithoutShare(actor, i.documentId, i.requestId);
-    // Left meanwhile. A guest decider who can't see the requester keeps shareDocument's own answer.
-    else if (error.code === 'PRINCIPAL_CANNOT_HOLD_ACCESS' && !(await canHoldDocumentAccess(requesterId, i.orgId))) {
-      return closeRequesterGone(actor, i.documentId, i.requestId);
-    } else throw error;
+  let decision = await decideGrantLocked(actor, i.documentId, i.requestId, requesterId);
+  if (decision === 'share') decision = await grantThroughShare(actor, { documentId: i.documentId, requestId: i.requestId, role: i.role }, requesterId);
+  if (decision === 'gone') {
+    await resolveItems(i.orgId, i.requestId, 'declined', i.userId);
+    throw requesterGone();
   }
   await resolveItems(i.orgId, i.requestId, 'granted', i.userId);
   return { status: 'granted' };
 }
 
-/** Declines a pending request (the header) and tells the requester, naming nothing. */
+/**
+ * Declines a pending request (the header) and tells the requester, naming
+ * nothing. Locked as ruling 16 orders it: the decider, the requester FOR
+ * SHARE, the request row FOR UPDATE, then the decider's edit again. A
+ * requester who left closes with no decider and no notice: 409
+ * REQUESTER_GONE, as Grant answers.
+ */
 export async function declineAccessRequest(i: { orgId: string; userId: string; documentId: string; requestId: string }): Promise<{ status: 'declined' }> {
   const actor = actorOf(i.orgId, i.userId);
   await requireEdit(actor, i.documentId);
-  const requesterId = await db.transaction(async (tx) => {
+  const request = await requestOf(i.orgId, i.documentId, i.requestId);
+  if (!request) throw requestNotFound();
+  const requesterId = request.requester_user_id;
+  const gone = await db.transaction(async (tx) => {
     await lockActorInTx(tx, actor);
-    const [row] = await tx.select().from(documentAccessRequests).where(and(
-      eq(documentAccessRequests.id, i.requestId), eq(documentAccessRequests.org_id, i.orgId), eq(documentAccessRequests.document_id, i.documentId),
-    )).for('update');
-    if (!row) throw requestNotFound();
-    // The decider can edit now, under the request's lock.
-    await requireEdit(actor, i.documentId, tx);
-    if (row.status !== 'pending') throw alreadyDecided();
-    await decideInTx(tx, i.orgId, i.requestId, 'declined', i.userId);
-    return row.requester_user_id;
+    const canHold = await canHoldDocumentAccessLocked(tx, i.orgId, requesterId);
+    await lockPendingRequestInTx(tx, actor, i.documentId, i.requestId);
+    await decideInTx(tx, i.orgId, i.requestId, 'declined', canHold ? i.userId : null);
+    return !canHold;
   });
   await resolveItems(i.orgId, i.requestId, 'declined', i.userId);
+  if (gone) throw requesterGone();
   await tellDeclined(i.orgId, requesterId, i.requestId);
   return { status: 'declined' };
 }

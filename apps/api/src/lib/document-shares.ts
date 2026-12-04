@@ -232,6 +232,19 @@ async function lockPageAndSubpagesInTx(tx: Tx, orgId: string, driveId: string, d
 }
 
 /**
+ * Steps 3 and 4 of the lock order for one page (no sub-pages), for a caller
+ * that already holds steps 1 and 2: an access request's decision that writes
+ * no share (lib/document-access-requests.ts, ruling 15), which so waits for,
+ * or is waited on by, a share, a role change or a removal on the page. 404
+ * for a page gone, 409 CONFLICT after a move.
+ */
+export async function lockPageInTx(tx: Tx, orgId: string, documentId: string): Promise<void> {
+  const driveId = await liveDriveOf(tx, orgId, documentId);
+  if (!driveId) throw notFound();
+  await lockPageAndSubpagesInTx(tx, orgId, driveId, documentId, false);
+}
+
+/**
  * Of the live sub-pages `ids`: those the actor can edit (sorted), and how
  * many more they can view but not edit (skipped). Sub-pages they can't see
  * aren't counted (header). Asked before the change, as the actor's authority
