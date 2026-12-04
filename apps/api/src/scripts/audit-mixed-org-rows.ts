@@ -189,7 +189,6 @@ export const FK_PAIRS: Array<[child: string, col: string, parent: string]> = [
   ['canvases', 'space_id', 'spaces'],
   ['clips', 'message_id', 'messages'],
   ['clips', 'space_id', 'spaces'],
-  ['document_comments', 'action_id', 'agent_actions'],
   ['document_event_links', 'event_id', 'events'],
   ['document_suggestions', 'action_id', 'agent_actions'],
   ['duplicate_flags', 'task_a_id', 'tasks'],
