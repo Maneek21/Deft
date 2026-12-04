@@ -11,7 +11,6 @@ import { agentWebhookRoutes } from '../src/routes/agent-webhooks.js';
 import { mcpServerRoutes } from '../src/routes/mcp-server.js';
 import { appNativeRoutes } from '../src/routes/app-native.js';
 import { humanProjectUpdate, humanNoteCreate, humanNoteUpdate, type HumanToolContext } from '../src/lib/mcp-tools/human.js';
-import { AGENT_TOOLS } from '../src/lib/agent-tools.js';
 
 const client = new pg.Client({ connectionString: process.env.DATABASE_URL || 'postgres://postgres:postgres@localhost:5432/deft' });
 const outsider = randomUUID();
@@ -26,6 +25,7 @@ const request = (path: string, data: unknown, method = 'POST') => app.request(pa
   method, headers: { 'content-type': 'application/json', authorization: `Bearer ${key}` }, body: JSON.stringify(data),
 });
 let folder: string, note: string, project: string;
+const task = randomUUID();
 before(async () => {
   await client.connect();
   await client.query('INSERT INTO orgs(id,name,slug) VALUES($1,$1,$1)', [org]);
@@ -38,10 +38,11 @@ before(async () => {
   folder = (await (await request('/notes/folders', { name: 'Folder' })).json()).id;
   note = (await (await request('/notes', { title: 'Note' })).json()).id;
   project = (await (await request('/projects', { name: 'Project', prefix: 'CLN' })).json()).id;
+  await client.query("INSERT INTO tasks(id,org_id,project_id,number,title,created_by) VALUES($1,$2,$3,1,'Lookup target',$4)", [task, org, project, owner]);
 });
 after(async () => {
   await client.query('DELETE FROM space_members WHERE space_id IN (SELECT id FROM spaces WHERE org_id=$1)', [org]);
-  for (const table of ['oauth_audit_events','agent_actions','api_keys','projects','notes','note_folders','spaces','org_members']) {
+  for (const table of ['oauth_audit_events','agent_actions','api_keys','tasks','projects','notes','note_folders','spaces','org_members']) {
     await client.query(`DELETE FROM ${table} WHERE org_id=$1`, [org]);
   }
   await client.query('DELETE FROM users WHERE id=ANY($1)', [[owner, other, third, outsider]]);
@@ -50,7 +51,7 @@ after(async () => {
 });
 async function snapshot() {
   const result: Record<string, number> = {};
-  for (const table of ['spaces','notes','note_folders','projects','agent_actions','agent_webhooks','oauth_audit_events']) {
+  for (const table of ['tasks','spaces','notes','note_folders','projects','agent_actions','agent_webhooks','oauth_audit_events']) {
     result[table] = Number((await client.query(`SELECT count(*) FROM ${table} WHERE org_id=$1`, [org])).rows[0].count);
   }
   result.shares = Number((await client.query('SELECT count(*) FROM note_shares WHERE note_id=$1', [note])).rows[0].count);
@@ -99,22 +100,49 @@ test('W1-API-005 webhook control-character id is rejected before lookup', async 
   for (const agent_employee_id of ['bad\u0000id', true, 'x'.repeat(10000)]) await rejects('/webhooks', { agent_employee_id });
   assert.equal((await request('/webhooks', { agent_employee_id: 'missing-text-employee' })).status, 404);
 });
-const legacyNames = ['search_tasks','get_task_detail','search_messages','search_knowledge','wiki_search','wiki_read','get_project_progress','get_team_workload','create_task','update_task_status','assign_task','post_message','add_knowledge','wiki_write'];
-test('W1-MCP-003/004 every legacy required parameter is checked before execution/approval', async () => {
-  for (const name of legacyNames) {
-    const schema = AGENT_TOOLS.find(t => t.name === name)!.input_schema;
-    for (const field of schema.required ?? []) {
-      const params = Object.fromEntries((schema.required ?? []).map(key => [key, 'valid']));
-      delete params[field];
+test('W1-MCP-003/004 guard only read parameters that otherwise throw, with no writes', async () => {
+  for (const [tool, field] of [['deft_get_task_detail', 'task_identifier'], ['deft_search_knowledge', 'query']]) {
+    for (const value of [undefined, null, true, 42, [], {}]) {
       const counts = await snapshot();
-      const res = await request('/mcp/call', { tool: `deft_${name}`, params });
-      assert.equal(res.status, 400, `${name}.${field}: ${await res.clone().text()}`);
+      const res = await request('/mcp/call', { tool, params: { [field]: value } });
+      assert.equal(res.status, 400, `${tool}: ${await res.clone().text()}`);
       const body = await res.json(); assert.equal(body.error.code, 'bad_request'); assert.match(body.error.message, new RegExp(field));
       assert.deepEqual(await snapshot(), counts);
     }
   }
-  assert.equal((await request('/mcp/call', { tool: 'deft_get_team_workload', params: {} })).status, 200);
+  for (const task_identifier of [task, 'CLN-1', '']) {
+    const counts = await snapshot();
+    const res = await request('/mcp/call', { tool: 'deft_get_task_detail', params: { task_identifier } });
+    assert.equal(res.status, 200, await res.clone().text());
+    if (task_identifier) assert.match(JSON.stringify((await res.json()).result), /Lookup target/);
+    assert.deepEqual(await snapshot(), counts);
+  }
+  for (const query of ['', ' ']) {
+    const counts = await snapshot();
+    const res = await request('/mcp/call', { tool: 'deft_search_knowledge', params: { query } });
+    assert.equal(res.status, 200, await res.clone().text());
+    assert.deepEqual(await snapshot(), counts);
+  }
+  const res = await request('/mcp/call', { tool: 'deft_get_team_workload', params: [] });
+  assert.equal(res.status, 400); assert.equal((await res.json()).error.code, 'bad_request');
 });
+
+test('unchanged legacy read tools keep defaults, coercion and clean failures', async () => {
+  const room = await (await request('/spaces', { name: 'Read target' })).json();
+  for (const [tool, params] of [
+    ['deft_search_tasks', {}], ['deft_search_tasks', { query: 42 }],
+    ['deft_search_messages', {}], ['deft_search_messages', { query: false, space_id: room.id }],
+    ['deft_wiki_search', {}], ['deft_wiki_search', { query: 42 }],
+    ['deft_wiki_read', {}], ['deft_wiki_read', { slug: 42 }],
+    ['deft_get_project_progress', {}], ['deft_get_team_workload', {}],
+  ] as const) {
+    const counts = await snapshot();
+    const res = await request('/mcp/call', { tool, params });
+    assert.equal(res.status, 200, `${tool}: ${await res.clone().text()}`);
+    assert.deepEqual(await snapshot(), counts);
+  }
+});
+
 test('legacy MCP keeps handler-supported project and resolved target aliases', async () => {
   for (const params of [{ project_id: project }, { project_identifier: 'CLN' }]) {
     const counts = await snapshot();
@@ -136,14 +164,22 @@ test('legacy MCP keeps handler-supported project and resolved target aliases', a
     assert.deepEqual(action.params, params, 'resolved targets forwarded intact');
     assert.deepEqual(await snapshot(), { ...before, agent_actions: before.agent_actions + 1 });
   }
-  // A resolved task substitutes only the identifier. Other required fields
-  // still reject before an auto-executed status or assignee update can write.
-  for (const [tool, missing] of [['deft_update_task_status', 'new_status'], ['deft_assign_task', 'assignee_name']]) {
+  // These auto handlers already catch failures. Preserve that HTTP 200
+  // path, including its action record, rather than adding new validation.
+  for (const tool of ['deft_update_task_status', 'deft_assign_task']) {
     const counts = await snapshot();
     const res = await request('/mcp/call', { tool, params: { resolved_task_id: 'resolved-task' } });
-    assert.equal(res.status, 400);
-    assert.match((await res.json()).error.message, new RegExp(missing));
-    assert.deepEqual(await snapshot(), counts);
+    assert.equal(res.status, 200, await res.clone().text());
+    assert.equal((await res.json()).result.success, false);
+    assert.deepEqual(await snapshot(), { ...counts, agent_actions: counts.agent_actions + 1 });
+  }
+  // Missing model-advertised fields on approval tools still queue unchanged.
+  for (const tool of ['deft_create_task', 'deft_post_message', 'deft_add_knowledge', 'deft_wiki_write']) {
+    const counts = await snapshot();
+    const res = await request('/mcp/call', { tool, params: {} });
+    assert.equal(res.status, 200, await res.clone().text());
+    assert.equal((await res.json()).status, 'pending_approval');
+    assert.deepEqual(await snapshot(), { ...counts, agent_actions: counts.agent_actions + 1 });
   }
 });
 

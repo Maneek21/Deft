@@ -6,7 +6,7 @@ import { apiKeys, agentEmployees, agentActions, orgMembers, spaceMembers, spaces
 import { executeToolCall } from '../lib/agent-context.js';
 import { shouldAutoExecute, getApprovalTier } from '../lib/agent-approval.js';
 import { executeActionDirect } from '../lib/agent-actions.js';
-import { AGENT_TOOLS, ACTION_TOOLS } from '../lib/agent-tools.js';
+import { ACTION_TOOLS } from '../lib/agent-tools.js';
 import { isAgentToolDisabled } from '../lib/agent-tool-policy.js';
 import { sourceMessageRoomSql, visibleAgentActionSourceSql } from '../lib/module-action-visibility.js';
 import { actionPlanRoomsReadableSql } from '../lib/plan-room-access.js';
@@ -333,41 +333,18 @@ mcpServerRoutes.post('/call', async (c) => {
     return c.json({ error: { code: 'forbidden', message: `Tool '${internalToolName}' is disabled for this agent employee` } }, 403);
   }
 
-  // Validate the advertised legacy tool's required fields before any action
-  // can execute or be queued. Authorization and tool-disable checks stay first.
-  const inputSchema = AGENT_TOOLS.find(tool => tool.name === internalToolName)!.input_schema;
   if (!params || typeof params !== 'object' || Array.isArray(params)) {
     return c.json({ error: { code: 'bad_request', message: 'params must be an object' } }, 400);
   }
-  // The legacy handlers accept resolved targets in addition to the names
-  // advertised to the model. Validate those alternatives without rewriting
-  // the forwarded params or bypassing the handlers' access checks.
-  const targetAlternatives: Record<string, unknown[]> = {
-    'post_message.space_name': [params.space_id ?? params.resolved_space_id],
-    'get_project_progress.project_name': [params.project_id, params.project_identifier],
-    'create_task.project_name': [params.resolved_project_id],
-    'update_task_status.task_identifier': [params.resolved_task_id],
-    'assign_task.task_identifier': [params.resolved_task_id],
-    'add_knowledge.space_name': [params.resolved_space_id],
-  };
-  for (const field of inputSchema.required ?? []) {
-    const alternatives = targetAlternatives[`${internalToolName}.${field}`] ?? [];
-    if (alternatives.some(value => typeof value === 'string' && value.trim())) continue;
-    if (params[field] === undefined || params[field] === null) {
-      return c.json({ error: { code: 'bad_request', message: `Missing required parameter: ${field}` } }, 400);
-    }
-    const property = inputSchema.properties?.[field] as { type?: string } | undefined;
-    if (property?.type === 'string' && typeof params[field] !== 'string') {
-      return c.json({ error: { code: 'bad_request', message: `Parameter ${field} must be a string` } }, 400);
-    }
+  // Guard only inputs dereferenced without a fallback on these read paths:
+  // get_task_detail calls task_identifier.match(); search_knowledge calls
+  // retrieveContext -> cleanQuery -> query.replace(). Empty strings are safe.
+  // Other legacy handlers keep their own aliases, defaults and clean errors.
+  if (internalToolName === 'get_task_detail' && typeof params.task_identifier !== 'string') {
+    return c.json({ error: { code: 'bad_request', message: 'Missing or invalid parameter: task_identifier must be a string' } }, 400);
   }
-  // wiki_write only requires title/type when creating, rather than updating.
-  if (internalToolName === 'wiki_write' && !params.slug) {
-    for (const field of ['title', 'type']) {
-      if (typeof params[field] !== 'string' || !params[field].trim()) {
-        return c.json({ error: { code: 'bad_request', message: `Missing required parameter: ${field}` } }, 400);
-      }
-    }
+  if (internalToolName === 'search_knowledge' && typeof params.query !== 'string') {
+    return c.json({ error: { code: 'bad_request', message: 'Missing or invalid parameter: query must be a string' } }, 400);
   }
 
   let result: any;
