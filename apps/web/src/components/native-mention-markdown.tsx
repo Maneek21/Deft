@@ -81,7 +81,7 @@ function messageFormatting(options: { chat: boolean; linkifyTasks: boolean }) {
 export function NativeMentionMarkdown({ content, chat = false, linkifyTasks = false, resolveHref }: {
   content: string; chat?: boolean; linkifyTasks?: boolean; resolveHref?: (href: string) => string | null;
 }) {
-  return <ReactMarkdown remarkPlugins={[remarkGfm, customEmojiReferences, nativeReferences, [messageFormatting, { chat, linkifyTasks }]]}
+  return <ReactMarkdown remarkPlugins={[remarkGfm, nativeReferences, customEmojiReferences, [messageFormatting, { chat, linkifyTasks }]]}
     rehypePlugins={[[rehypeSanitize, defaultSchema]]}
     components={{
       table: ({ children }) => <div className="overflow-x-auto"><table>{children}</table></div>,

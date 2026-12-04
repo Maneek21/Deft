@@ -2,17 +2,17 @@
 import { useEffect, useState } from 'react';
 import useSWR from 'swr';
 import { api } from '@/lib/api';
-import { useAuth } from '@/lib/auth-context';
+import { useSessionCacheScope } from '@/lib/auth-context';
 
 type Emoji = { id: string; name: string; image_url: string };
 export function useCustomEmoji() {
-  const { sessionCacheScope } = useAuth();
+  const sessionCacheScope = useSessionCacheScope();
   return useSWR<Emoji[]>(sessionCacheScope ? ['custom-emoji', sessionCacheScope] : null,
     async () => { const response = await api.fetch('/api/emoji'); if (!response.ok) throw new Error('Emoji unavailable'); return response.json(); });
 }
 export function CustomEmoji({ value }: { value: string }) {
   const { data } = useCustomEmoji();
-  const { sessionCacheScope } = useAuth();
+  const sessionCacheScope = useSessionCacheScope();
   const name = /^:([a-zA-Z0-9_]+):$/.exec(value)?.[1];
   const path = data?.find(emoji => emoji.name === name)?.image_url;
   const [image, setImage] = useState<{ scope: string; path: string; url: string } | null>(null);
