@@ -11,7 +11,7 @@ import { HistoricalCreatePolicySchema } from './app-public-cancellation-contract
 
 export const nativeStale = () => new AppError('Native Calendar authority changed or is unavailable', 'APP_STALE', 409);
 export function assertNativeCalendarEnabled() {
-  if (!isAppNativeCalendarEnabled()) throw new AppError('Native Calendar unavailable', 'APP_FEATURE_DISABLED', 503);
+  if (!isAppNativeCalendarEnabled()) throw new AppError('Native Calendar unavailable', 'APP_FEATURE_DISABLED', 404);
 }
 export async function lockNativeParticipants(tx: AppRunTransaction, orgId: string, userIds: readonly string[], updateIds: readonly string[] = []) {
   for (const userId of [...new Set(userIds)].sort()) {

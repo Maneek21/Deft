@@ -3,6 +3,7 @@ import { discoverPersonalInstalledTools } from './installed-apps.js';
 import { and, desc, eq, getTableColumns, inArray, or, sql } from 'drizzle-orm';
 import { db } from '../db.js';
 import { z } from 'zod';
+import { projectNameSchema } from '../input-text.js';
 import { NativeMentionSourceSchema, nativeMentionToken } from '@deft/shared';
 import { searchNativeMentions, publishNativeMentions, enqueueNativeMentionPublication } from '../native-mentions.js';
 import { nativeNotificationAccessSql } from '../native-mention-visibility.js';
@@ -3380,6 +3381,7 @@ async function validateNoteSpace(ctx: HumanToolContext, visibility: string, spac
 export async function humanNoteCreate(args: Record<string, unknown>, ctx: HumanToolContext): Promise<ToolResult> {
   const scopeError = requireScope(ctx, 'write:workspace');
   if (scopeError) return scopeError;
+  if (args.title !== undefined && typeof args.title !== 'string') return errorResult('title must be a string');
   return withIdempotency('note_create', args, ctx, async () => {
     const visibility = validNoteVisibility(args.visibility) ? args.visibility : 'private';
     const spaceId = typeof args.visibility_space_id === 'string' ? args.visibility_space_id : null;
@@ -3410,6 +3412,7 @@ export async function humanNoteCreate(args: Record<string, unknown>, ctx: HumanT
 export async function humanNoteUpdate(args: Record<string, unknown>, ctx: HumanToolContext): Promise<ToolResult> {
   const scopeError = requireScope(ctx, 'write:workspace');
   if (scopeError) return scopeError;
+  if (args.title !== undefined && typeof args.title !== 'string') return errorResult('title must be a string');
   if (typeof args.note_id !== 'string') return errorResult('note_id is required');
   return withIdempotency('note_update', args, ctx, async () => {
     if (args.visibility !== undefined || args.visibility_space_id !== undefined) {
@@ -3943,6 +3946,7 @@ async function projectForViewer<T extends { task_counter: number }>(ctx: HumanTo
 export async function humanProjectUpdate(args: Record<string, unknown>, ctx: HumanToolContext): Promise<ToolResult> {
   const scopeError = requireScope(ctx, 'write:workspace'); if (scopeError) return scopeError;
   if (typeof args.project_id !== 'string') return errorResult('project_id is required');
+  if (args.name !== undefined && !projectNameSchema.safeParse(args.name).success) return errorResult('name must be a non-empty string');
   return withIdempotency('project_update', args, ctx, async () => {
     if (!(await userCanSeeProject(ctx, args.project_id as string))) return errorResult('Project not found');
     const updates: Record<string, unknown> = {};
