@@ -321,6 +321,8 @@ test('the history list flags a document over its size limit to full access only'
 test('authors records who created and last changed each block, crediting "asker via agent" for agent edits', { skip: !url && SKIP }, async () => {
   const { people } = fx!;
   const documentId = await fx!.insertDocument({ driveId: fx!.workspaceDriveId, title: 'Authors', json: doc(p('a', 'Alpha')) });
+  // The agent employee edits only what it was given edit on (the writer checks it as well as the asker).
+  await fx!.share(documentId, { user: people.agentUser }, 'edit');
 
   // A person adds a block through the one writer.
   await writeDocument({

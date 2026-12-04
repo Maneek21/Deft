@@ -147,7 +147,7 @@ import { and, eq } from 'drizzle-orm';
 import * as Y from 'yjs';
 import { drives } from '@deft/db/documents';
 import { users } from '@deft/db/schema';
-import { ensureBlockIds, yDocToJson } from '@deft/doc-schema';
+import { DOCUMENT_FRAGMENT, ensureBlockIds, yDocToJson } from '@deft/doc-schema';
 import { db } from '../lib/db.js';
 import { documentRoleFor, roleAtLeast, type DocRole } from '../lib/document-access.js';
 import { accessLossBarrierCovers, currentAccessGeneration } from '../lib/document-access-change.js';
@@ -160,6 +160,7 @@ import { verifyWebAccess, webSessionEvents } from '../lib/web-sessions.js';
 import { captureRealtimeAccessGeneration, isRealtimeAccessGenerationCurrent } from '../socket.js';
 import { authenticateCollab, canWrite, CollabRefusal, documentIdOf, type CollabContext } from './auth.js';
 import { relayedAwarenessState } from './awareness.js';
+import { mergeBlockCreditsBack, resolveBlockCredits, trackTransactionBlocks, type TrackedBlockCredits } from './block-credits.js';
 import {
   AWARENESS_CLIENTS_PER_CONNECTION, AWARENESS_FRAME_MAX_BYTES, AWARENESS_STATE_MAX_BYTES, COLLAB_CLOSE, COLLAB_LIMITS, encodedStateBytes, HEAP_FACTOR,
   liveEditingEnabled,
@@ -167,7 +168,7 @@ import {
 } from './limits.js';
 import {
   applyRowToDoc, deriveContent, derivedIsBehind, lockDocumentState, markSizeWarning, readDocumentState, runStoredListeners, SYSTEM_ORIGIN,
-  WRITER_ORIGIN, writeInitialState, writeStore, type DocumentStateRow, type DocumentStoredEvent, type JSONContent,
+  WRITER_ORIGIN, writeInitialState, writeStore, type BlockCredit, type DocumentStateRow, type DocumentStoredEvent, type JSONContent,
 } from './persistence.js';
 import { boundFor, chargeFor, SizeAccount } from './size-account.js';
 
@@ -311,6 +312,8 @@ type DocSlot = {
   lastDerivedAt: number;
   lastDerivedJson: JSONContent | null;
   editors: Map<string, number>;
+  /** The top-level blocks live transactions changed since the last derived store, and who changed them (collab/block-credits.ts). */
+  blockCredits: TrackedBlockCredits;
   lastEdit: { userId: string; at: Date } | null;
   emptySince: number | null;
   unloadTimer: NodeJS.Timeout | null;
@@ -536,7 +539,8 @@ function createCollabServer(): CollabServer {
       documentId, name: `doc:${documentId}`, orgId: null, loaded: false, loading: null, unloading: false,
       connections: 0, writers: 0, estimateBytes: provisionalEstimate(), scratchBytes: 0, size: new SizeAccount(0), revision: 0,
       changeCounter: 0, stateDirty: false, derivedDirty: false, deriveFailedAt: null, lastDerivedAt: 0, lastDerivedJson: null,
-      editors: new Map(), lastEdit: null, emptySince: null, unloadTimer: null, retryAttempt: 0, retryTimer: null, deriveTimer: null,
+      editors: new Map(), blockCredits: new Map(), lastEdit: null, emptySince: null, unloadTimer: null, retryAttempt: 0, retryTimer: null,
+      deriveTimer: null,
     };
   }
 
@@ -841,6 +845,25 @@ function createCollabServer(): CollabServer {
     }
   }
 
+  /**
+   * Which top-level blocks a socket's transaction changed, credited to its
+   * person (S5, collab/block-credits.ts). Server-made changes are credited
+   * by whoever made them (a write's own credit).
+   */
+  function trackBlocks(slot: DocSlot, transaction: Y.Transaction): void {
+    if (isOwnOrigin(transaction.origin)) return;
+    const key = socketKeyOfOrigin(transaction.origin);
+    const userId = key ? sockets.get(key)?.ctx?.userId : undefined;
+    if (!userId) return;
+    trackTransactionBlocks(slot.blockCredits, transaction, transaction.doc.getXmlFragment(DOCUMENT_FRAGMENT), userId);
+  }
+
+  function takeBlockCredits(slot: DocSlot): TrackedBlockCredits {
+    const credits = slot.blockCredits;
+    slot.blockCredits = new Map();
+    return credits;
+  }
+
   function takeEditors(slot: DocSlot): Map<string, number> {
     const editors = slot.editors;
     slot.editors = new Map();
@@ -952,6 +975,9 @@ function createCollabServer(): CollabServer {
     };
     const edit = slot.lastEdit;
     const editors = derived ? takeEditors(slot) : null;
+    // Resolved now, right after the derive wrote block ids back and before anything is awaited.
+    const blockCredits = derived ? takeBlockCredits(slot) : null;
+    const creditsById = blockCredits ? resolveBlockCredits(blockCredits, document.getXmlFragment(DOCUMENT_FRAGMENT)) : {};
     const write = (withDerived: boolean) => writeStore(db, {
       documentId: slot.documentId, orgId: slot.orgId!, state, derived: withDerived ? derived : null,
       editedBy: edit?.userId ?? null, editedAt: edit?.at ?? null,
@@ -975,6 +1001,7 @@ function createCollabServer(): CollabServer {
       console.error('[collab] storing a live document failed; it stays loaded and the store is retried');
       testState.storeFailures += 1;
       if (editors) putEditorsBack(slot, editors);
+      if (blockCredits) mergeBlockCreditsBack(slot.blockCredits, blockCredits);
       scheduleRetry(slot);
       return 'failed';
     }
@@ -992,6 +1019,7 @@ function createCollabServer(): CollabServer {
     if (derived && !derivedStored) {
       // Durable, but its derived copies are still behind: retried with the backoff.
       putEditorsBack(slot, editors!);
+      mergeBlockCreditsBack(slot.blockCredits, blockCredits!);
       scheduleRetry(slot);
     } else {
       if (slot.retryTimer) clearTimeout(slot.retryTimer);
@@ -1005,6 +1033,7 @@ function createCollabServer(): CollabServer {
       if (slot.changeCounter === counter) slot.derivedDirty = false;
       void queueListeners(slot.documentId, {
         orgId: slot.orgId!, documentId: slot.documentId, editorIds: byCount(editors!), agentUserIds: [], actionIds: [], askerIds: [],
+        blockCredits: creditsById, writeCredit: null,
         previousJson, json: derived.json, sizeBytes: state.byteLength, at: new Date(), revision,
       });
     }
@@ -1207,7 +1236,8 @@ function createCollabServer(): CollabServer {
       }
       Object.assign(slot, {
         orgId, unloading: false, size: new SizeAccount(0), changeCounter: 0, stateDirty: false, derivedDirty: false, deriveFailedAt: null,
-        lastDerivedAt: 0, lastDerivedJson: null, editors: new Map(), lastEdit: null, estimateBytes: provisionalEstimate(), retryAttempt: 0,
+        lastDerivedAt: 0, lastDerivedJson: null, editors: new Map(), blockCredits: new Map(), lastEdit: null, estimateBytes: provisionalEstimate(),
+        retryAttempt: 0,
       });
       let finish!: () => void;
       slot.loading = new Promise<void>((resolve) => { finish = resolve; });
@@ -1230,6 +1260,7 @@ function createCollabServer(): CollabServer {
           size: new SizeAccount(loadedSize(document, bytes, row.state === null || derivedDirty)),
         });
         document.on('update', (_update: Uint8Array, origin: unknown) => trackUpdate(slot, origin));
+        document.on('afterTransaction', (transaction: Y.Transaction) => trackBlocks(slot, transaction));
       } catch {
         slot.loading = null;
         finish();
@@ -1411,13 +1442,15 @@ function createCollabServer(): CollabServer {
    * accumulated since the previous run, taken together with the derived
    * state, plus the writer.
    */
-  function storedEventOf(i: WriteInput, accumulated: Map<string, number>, previousJson: JSONContent, json: JSONContent,
-    sizeBytes: number, revision: number): DocumentStoredEvent {
+  function storedEventOf(i: WriteInput, accumulated: Map<string, number>, accumulatedBlocks: DocumentStoredEvent['blockCredits'],
+    previousJson: JSONContent, json: JSONContent, sizeBytes: number, revision: number): DocumentStoredEvent {
     const editors = new Map(accumulated);
     if (i.actor.kind === 'user') editors.set(i.actor.userId, (editors.get(i.actor.userId) ?? 0) + 1);
     return {
       orgId: i.orgId, documentId: i.documentId,
       editorIds: byCount(editors),
+      blockCredits: accumulatedBlocks ?? {},
+      writeCredit: writeCreditOf(i.actor),
       agentUserIds: i.actor.kind === 'agent' ? [i.actor.userId] : [],
       actionIds: i.actor.actionId ? [i.actor.actionId] : [],
       // Only Defty's write gets this far naming someone else (writeDocument's check).
@@ -1427,6 +1460,15 @@ function createCollabServer(): CollabServer {
   }
 
   const editorOf = (actor: CollabActor) => (actor.kind === 'system' ? null : actor.userId);
+
+  /** A write's credit for the blocks it changed (S5): a person; an agent with the person who asked; nobody for the system. */
+  function writeCreditOf(actor: CollabActor): BlockCredit | null {
+    if (actor.kind === 'user') return { userId: actor.userId, agentUserId: null };
+    if (actor.kind === 'agent') {
+      return { userId: actor.askerId !== undefined && actor.askerId !== actor.userId ? actor.askerId : null, agentUserId: actor.userId };
+    }
+    return null;
+  }
 
   /**
    * In `tx`: locks the row and runs the checks first; only then makes the
@@ -1524,7 +1566,10 @@ function createCollabServer(): CollabServer {
             slot.derivedDirty = false;
             slot.estimateBytes = written.state.byteLength * HEAP_FACTOR;
           }
-          return { written, accumulated: takeEditors(slot), previousJson: previousJson ?? written.row.json };
+          return {
+            written, accumulated: takeEditors(slot), previousJson: previousJson ?? written.row.json,
+            accumulatedBlocks: resolveBlockCredits(takeBlockCredits(slot), document.getXmlFragment(DOCUMENT_FRAGMENT)),
+          };
         } finally {
           scratch.destroy();
           slot.scratchBytes = 0;
@@ -1534,8 +1579,8 @@ function createCollabServer(): CollabServer {
       scheduleDerive(slot);
       return {
         result: { revision: written.revision, sizeBytes: written.state.byteLength },
-        listeners: queueListeners(i.documentId, storedEventOf(i, result.accumulated, result.previousJson, written.derived.json, written.state.byteLength,
-          written.revision)),
+        listeners: queueListeners(i.documentId, storedEventOf(i, result.accumulated, result.accumulatedBlocks, result.previousJson, written.derived.json,
+          written.state.byteLength, written.revision)),
       };
     } finally {
       slot.writers -= 1;
@@ -1553,7 +1598,7 @@ function createCollabServer(): CollabServer {
       }));
       return {
         result: { revision: written.revision, sizeBytes: written.state.byteLength },
-        listeners: queueListeners(i.documentId, storedEventOf(i, new Map(), written.row.json, written.derived.json, written.state.byteLength,
+        listeners: queueListeners(i.documentId, storedEventOf(i, new Map(), {}, written.row.json, written.derived.json, written.state.byteLength,
           written.revision)),
       };
     } finally {

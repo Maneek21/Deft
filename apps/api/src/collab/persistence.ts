@@ -56,11 +56,23 @@ export const SYSTEM_ORIGIN = { source: 'local', skipStoreHooks: true, context: {
  */
 export const WRITER_ORIGIN = { source: 'local', skipStoreHooks: true, context: { deft: 'writer' } } as const;
 
+/** Who a store credits for a block (S5): the person, and the agent when an agent wrote it (for that person, if one asked). */
+export type BlockCredit = { userId: string | null; agentUserId: string | null };
+
 export type DocumentStoredEvent = {
   orgId: string;
   documentId: string;
-  /** The people whose live edits this store holds, most updates first (S5 relies on the order). */
+  /** The people whose live edits this store holds, most updates first. */
   editorIds: string[];
+  /**
+   * Who changed each top-level block, by block id, from the live
+   * transactions this store holds (S5, collab/block-credits.ts): `first` made
+   * the block when one of them did, `last` changed it last. A block no live
+   * transaction touched isn't here. Read it with Object.hasOwn.
+   */
+  blockCredits?: Record<string, { first: BlockCredit; last: BlockCredit }>;
+  /** A non-socket write's credit for each block it changed: the person, or the agent and the person who asked. Null or absent for a live store. */
+  writeCredit?: BlockCredit | null;
   /** Agent users whose writes this store holds. */
   agentUserIds: string[];
   /** The agent actions whose writes this store holds. */
@@ -92,7 +104,9 @@ const storedListeners = new Set<StoredListener>();
  *   is derived when it ends, even if nobody edits again), plus one on unload
  *   and one at shutdown. Every non-socket write (writeDocument) is one.
  * - Each run carries every editor, agent and action seen since the previous
- *   run, editors ordered by how many updates they made, most first.
+ *   run, editors ordered by how many updates they made, most first, and who
+ *   changed each block (`blockCredits` for live transactions, `writeCredit`
+ *   for a write).
  * - A store of ydoc_state alone bumps `revision` and runs no listener.
  * - Runs for one document go one at a time, in the order of their stores.
  *   They run with no lock held, so a listener may call writeDocument, even on

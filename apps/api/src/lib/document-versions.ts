@@ -86,12 +86,12 @@ import { and, desc, eq, gt, inArray, sql, type SQL } from 'drizzle-orm';
 import type { PgTransactionConfig } from 'drizzle-orm/pg-core';
 import * as Y from 'yjs';
 import { documentAttachments, documents, documentVersions, type DocumentVersionKind } from '@deft/db/documents';
-import { users } from '@deft/db/schema';
-import { applyJsonToYDoc, ensureBlockIds, yDocToJson } from '@deft/doc-schema';
+import { auditLog, orgMembers, users } from '@deft/db/schema';
+import { applyJsonToYDoc, EMPTY_DOCUMENT, ensureBlockIds, yDocToJson } from '@deft/doc-schema';
 import { onDocumentStored, type DocumentStoredEvent, type JSONContent } from '../collab/persistence.js';
 import { readCurrentDocument } from '../collab/server.js';
 import { db } from './db.js';
-import { documentRoleFor, roleAtLeast } from './document-access.js';
+import { documentRoleFor, roleAtLeast, type DocRole } from './document-access.js';
 import { emitDocumentUpdated } from './document-access-events.js';
 import { DEFTY_EMAIL, DEFTY_NAME } from './defty-identity.js';
 import { DocumentRefusal } from './documents.js';
@@ -125,12 +125,41 @@ export function setVersionClockForTest(now: () => Date): () => void {
 const notFound = () => new DocumentRefusal(404, 'NOT_FOUND', 'Document not found');
 const versionNotFound = () => new DocumentRefusal(404, 'VERSION_NOT_FOUND', 'Version not found');
 
-/** History needs can edit: 404 when the caller can't open the document, then 403 below edit. */
-async function assertHistoryAccess(x: Executor, orgId: string, userId: string, documentId: string): Promise<void> {
+/** History needs can edit: 404 when the caller can't open the document, then 403 below edit. Returns the role. */
+async function assertHistoryAccess(x: Executor, orgId: string, userId: string, documentId: string): Promise<DocRole> {
   const role = await documentRoleFor(userId, orgId, documentId, x);
   if (!role) throw notFound();
   if (!roleAtLeast(role, 'edit')) throw new DocumentRefusal(403, 'FORBIDDEN_ROLE', 'Version history needs can edit');
+  return role;
 }
+
+/** True when `userId` is a guest of workspace `orgId`. */
+async function isGuest(x: Executor, orgId: string, userId: string): Promise<boolean> {
+  const [member] = await x.select({ id: orgMembers.id }).from(orgMembers)
+    .where(and(eq(orgMembers.org_id, orgId), eq(orgMembers.user_id, userId), eq(orgMembers.role, 'guest'))).limit(1);
+  return Boolean(member);
+}
+
+/**
+ * The changes view, who wrote what and removing a version's content (S5):
+ * 404 when the caller can't open the document; then 403 FORBIDDEN_ROLE for a
+ * guest, whatever their role on it (a guest sees only the current document),
+ * and below `min` (edit to compare and to see who wrote what, full to remove
+ * content). The version list and a version read keep F8's rule (can edit).
+ */
+export async function assertHistoryDetailAccess(i: { orgId: string; userId: string; documentId: string; min: 'edit' | 'full' }, x: Executor = db): Promise<void> {
+  const role = await documentRoleFor(i.userId, i.orgId, i.documentId, x);
+  if (!role) throw notFound();
+  if (await isGuest(x, i.orgId, i.userId)) throw new DocumentRefusal(403, 'FORBIDDEN_ROLE', 'Guests see only the current document');
+  if (!roleAtLeast(role, i.min)) {
+    throw new DocumentRefusal(403, 'FORBIDDEN_ROLE', i.min === 'full' ? 'Removing content from history needs full access' : 'Version history needs can edit');
+  }
+}
+
+/** History older than this many days is thinned (spec 5.6; workers/handlers/document-history-retention.ts). */
+export const HISTORY_FULL_DAYS = 90;
+/** Each document's history cap: the sum of its versions' size_bytes. */
+export const HISTORY_MAX_BYTES = 20 * 1024 * 1024;
 
 // ---------------------------------------------------------------------------
 // Content
@@ -155,6 +184,21 @@ function jsonOfState(state: Uint8Array): JSONContent | null {
   } finally {
     doc.destroy();
   }
+}
+
+/**
+ * The document's current content with block ids: its live state, every
+ * accepted edit included; the stored copy when that state holds content
+ * outside the schema. 404 when the row isn't in `orgId`. Checks no access.
+ */
+export async function currentDocumentJson(orgId: string, documentId: string, x: Executor = db): Promise<JSONContent> {
+  const state = await readCurrentDocument(documentId, orgId, x);
+  const json = state ? jsonOfState(state) : null;
+  if (json) return json;
+  const [stored] = await x.select({ content_json: documents.content_json }).from(documents)
+    .where(and(eq(documents.id, documentId), eq(documents.org_id, orgId))).limit(1);
+  if (!stored) throw notFound();
+  return stored.content_json as JSONContent;
 }
 
 /** The file ids the document's content uses: every image's `fileId`, at any depth. */
@@ -448,10 +492,18 @@ async function creditedFor<T extends { name: string | null }>(tx: Tx, orgId: str
  */
 export async function listVersions(i: { orgId: string; userId: string; documentId: string; limit?: number; before?: string | null }): Promise<{
   versions: VersionSummary[]; nextBefore: string | null;
+  /** Full access only (S5): whether the document's history is over HISTORY_MAX_BYTES. Absent for everyone else. */
+  historyOverLimit?: boolean;
 }> {
   const limit = Math.min(Math.max(i.limit ?? VERSION_PAGE_DEFAULT, 1), VERSION_PAGE_MAX);
   return db.transaction(async (tx) => {
-    await assertHistoryAccess(tx, i.orgId, i.userId, i.documentId);
+    const role = await assertHistoryAccess(tx, i.orgId, i.userId, i.documentId);
+    let historyOverLimit: boolean | undefined;
+    if (roleAtLeast(role, 'full')) {
+      const [total] = await tx.select({ bytes: sql<string>`COALESCE(SUM(${documentVersions.size_bytes}), 0)::text` }).from(documentVersions)
+        .where(and(eq(documentVersions.org_id, i.orgId), eq(documentVersions.document_id, i.documentId)));
+      historyOverLimit = Number(total?.bytes ?? 0) > HISTORY_MAX_BYTES;
+    }
     const after = i.before
       ? sql`(${documentVersions.created_at}, ${documentVersions.id}) < (SELECT cursor_version.created_at, cursor_version.id
           FROM document_versions cursor_version
@@ -462,7 +514,10 @@ export async function listVersions(i: { orgId: string; userId: string; documentI
       .orderBy(desc(documentVersions.created_at), desc(documentVersions.id))
       .limit(limit + 1);
     const versions = await creditedFor<VersionSummary>(tx, i.orgId, i.userId, rows.slice(0, limit));
-    return { versions, nextBefore: rows.length > limit ? versions[versions.length - 1]!.id : null };
+    return {
+      versions, nextBefore: rows.length > limit ? versions[versions.length - 1]!.id : null,
+      ...(historyOverLimit === undefined ? {} : { historyOverLimit }),
+    };
   }, READ_SNAPSHOT);
 }
 
@@ -489,6 +544,44 @@ export async function nameVersion(i: { orgId: string; userId: string; documentId
     const [row] = await tx.select(summaryColumns).from(documentVersions)
       .where(and(eq(documentVersions.org_id, i.orgId), eq(documentVersions.id, id))).limit(1);
     return row!;
+  });
+}
+
+// ---------------------------------------------------------------------------
+// Removing a version's content (S5)
+
+/**
+ * Removes a version's content from history, for example a pasted secret
+ * (spec 5.6): `content_json` becomes EMPTY_DOCUMENT, `ydoc_state` and
+ * `edit_details` (an agent version's holds the blocks it replaced) are
+ * cleared, the size is the empty document's, and `content_removed_at`/`_by`
+ * are set. Needs full access, never a guest (assertHistoryDetailAccess). The
+ * row stays, so the list still shows the version. The audit row
+ * (`document_version_content_removed`, the version's id and the document's,
+ * never text) is written in the same transaction, so a removal never commits
+ * unaudited. 404 VERSION_NOT_FOUND for a version that isn't the document's,
+ * 409 VERSION_CONTENT_REMOVED when it is already removed.
+ */
+export async function removeVersionContent(i: { orgId: string; userId: string; documentId: string; versionId: string }): Promise<{
+  versionId: string; contentRemovedAt: Date;
+}> {
+  return db.transaction(async (tx) => {
+    await assertHistoryDetailAccess({ orgId: i.orgId, userId: i.userId, documentId: i.documentId, min: 'full' }, tx);
+    const where = and(eq(documentVersions.org_id, i.orgId), eq(documentVersions.document_id, i.documentId), eq(documentVersions.id, i.versionId));
+    const [version] = await tx.select({ id: documentVersions.id, removedAt: documentVersions.content_removed_at }).from(documentVersions)
+      .where(where).for('update');
+    if (!version) throw versionNotFound();
+    if (version.removedAt) throw new DocumentRefusal(409, 'VERSION_CONTENT_REMOVED', 'This version’s content was already removed from history');
+    const at = versionClock();
+    await tx.update(documentVersions).set({
+      content_json: EMPTY_DOCUMENT, ydoc_state: null, edit_details: null, size_bytes: Buffer.byteLength(JSON.stringify(EMPTY_DOCUMENT), 'utf8'),
+      content_removed_at: at, content_removed_by: i.userId,
+    }).where(where);
+    await tx.insert(auditLog).values({
+      org_id: i.orgId, actor_type: 'user', actor_id: i.userId, action: 'document_version_content_removed',
+      entity_type: 'document_version', entity_id: version.id, metadata: { document_id: i.documentId },
+    });
+    return { versionId: version.id, contentRemovedAt: at };
   });
 }
 

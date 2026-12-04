@@ -9,7 +9,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import type { JSONContent } from '../src/collab/persistence.js';
-import { diffJson, diffWords, WORD_DIFF_MAX_CELLS } from '../src/lib/document-diff.js';
+import { diffJson, diffWords, WORD_DIFF_MAX_CELLS, WORD_DIFF_TOTAL_CELLS } from '../src/lib/document-diff.js';
 
 const p = (id: string, text: string): JSONContent => ({ type: 'paragraph', attrs: { id }, content: text ? [{ type: 'text', text }] : [] });
 const doc = (...content: JSONContent[]): JSONContent => ({ type: 'doc', content });
@@ -76,4 +76,15 @@ test('a changed block too large for the word diff gets its before and after text
   const [small] = diffJson(doc(p('long', long)), doc(p('long', edited)));
   assert.ok(small!.inline, 'a small change in a long block is still diffed');
   assert.deepEqual(small!.inline!.filter((op) => op.op !== 'eq'), [{ op: 'del', text: 'w550' }, { op: 'ins', text: 'changed' }]);
+
+  // One comparison has a budget across its blocks: 21 blocks just under the cap each, and the 21st is past it.
+  const half = (prefix: string, block: number) => Array.from({ length: 500 }, (_, i) => `${prefix}${block}x${i}`).join(' ');
+  const blocks = Array.from({ length: 21 }, (_, k) => k);
+  assert.ok(tokens(half('a', 0)) ** 2 <= WORD_DIFF_MAX_CELLS && 20 * tokens(half('a', 0)) ** 2 <= WORD_DIFF_TOTAL_CELLS
+    && 21 * tokens(half('a', 0)) ** 2 > WORD_DIFF_TOTAL_CELLS, 'the fixture spends the budget on the 21st block');
+  const many = diffJson(doc(...blocks.map((k) => p(`b${k}`, half('a', k)))), doc(...blocks.map((k) => p(`b${k}`, half('z', k)))));
+  assert.equal(many.length, 21);
+  assert.ok(many.slice(0, 20).every((c) => c.inline), 'the first 20 changed blocks get inline changes');
+  assert.equal(many[20]!.inline, undefined, 'past the budget, a changed block gets its texts only');
+  assert.equal(many[20]!.after_text, half('z', 20));
 });
