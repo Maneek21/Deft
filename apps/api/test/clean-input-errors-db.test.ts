@@ -41,14 +41,26 @@ before(async () => {
   await client.query("INSERT INTO tasks(id,org_id,project_id,number,title,created_by) VALUES($1,$2,$3,1,'Lookup target',$4)", [task, org, project, owner]);
 });
 after(async () => {
-  await client.query('DELETE FROM space_members WHERE space_id IN (SELECT id FROM spaces WHERE org_id=$1)', [org]);
-  for (const table of ['oauth_audit_events','agent_actions','api_keys','tasks','projects','notes','note_folders','spaces','org_members']) {
-    await client.query(`DELETE FROM ${table} WHERE org_id=$1`, [org]);
+  try {
+    // Remove action FK children before the actions they describe. Failed
+    // auto-executed legacy calls create receipts as well as action rows.
+    await client.query('DELETE FROM action_receipts WHERE action_id IN (SELECT id FROM agent_actions WHERE org_id=$1)', [org]);
+    await client.query('DELETE FROM module_mutation_receipts WHERE agent_action_id IN (SELECT id FROM agent_actions WHERE org_id=$1)', [org]);
+    await client.query('DELETE FROM agent_action_approvers WHERE action_id IN (SELECT id FROM agent_actions WHERE org_id=$1)', [org]);
+    await client.query('DELETE FROM task_activity WHERE org_id=$1', [org]);
+    await client.query('DELETE FROM space_members WHERE space_id IN (SELECT id FROM spaces WHERE org_id=$1)', [org]);
+    // Notes cascade to note_shares/note_versions. Tasks precede projects;
+    // notes precede folders; webhooks and memberships precede users/org.
+    for (const table of ['oauth_audit_events','agent_webhooks','agent_actions','api_keys','tasks','projects','notes','note_folders','spaces','org_members']) {
+      await client.query(`DELETE FROM ${table} WHERE org_id=$1`, [org]);
+    }
+    await client.query('DELETE FROM users WHERE id=ANY($1)', [[owner, other, third, outsider]]);
+    await client.query('DELETE FROM orgs WHERE id=$1', [org]);
+  } finally {
+    await client.end();
   }
-  await client.query('DELETE FROM users WHERE id=ANY($1)', [[owner, other, third, outsider]]);
-  await client.query('DELETE FROM orgs WHERE id=$1', [org]);
-  await client.end();
 });
+
 async function snapshot() {
   const result: Record<string, number> = {};
   for (const table of ['tasks','spaces','notes','note_folders','projects','agent_actions','agent_webhooks','oauth_audit_events']) {
