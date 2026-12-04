@@ -35,7 +35,7 @@ import { PersonAvatar } from '@/components/person-avatar';
 import { MenuSelect } from '@/components/controls/menu-select';
 import { Checkbox } from '@/components/controls/checkbox';
 import { Callout } from '@/components/controls/callout';
-import { ROLE_LABEL, REMOVE_ACCESS } from '@/lib/document-copy';
+import { ROLE_LABEL, REMOVE_ACCESS, SHARE_ROLE_OPTIONS, type ShareRole } from '@/lib/document-copy';
 import type { DriveListItem } from '@/lib/drive-tree';
 import { generalAccess } from '@/lib/share-access';
 import { sessionSWRKey } from '@/lib/session-cache';
@@ -43,7 +43,7 @@ import { formatRelative } from '@/lib/time';
 import { documentSharesKey, drivesListKey, fetchScopedJson, membersKey, sendWrite, type Refusal, type SessionScope } from './document-keys';
 import { PrincipalPicker, type PrincipalCandidate } from './principal-picker';
 
-export type ShareRole = 'view' | 'comment' | 'edit';
+export type { ShareRole };
 type Share = {
   id: string; principal_type: 'user' | 'space'; principal_id: string | null; role: ShareRole | 'full';
   name: string | null; shared_by: string | null; created_at: string;
@@ -51,7 +51,6 @@ type Share = {
 type Member = { id: string; name: string | null; kind?: string; avatar_url?: string | null };
 type DriveMember = { id: string; principal_type: 'user' | 'space'; principal_id: string; role: string; name: string | null };
 
-const ROLE_OPTIONS: Array<{ value: ShareRole; label: string }> = (['view', 'comment', 'edit'] as const).map((value) => ({ value, label: ROLE_LABEL[value] }));
 const TITLE_LIMIT = 48;
 const COPIED_FOR_MS = 2000;
 const LOAD_FAILED = "Couldn't load who has access.";
@@ -258,7 +257,7 @@ export function DocumentShareDialog({ documentId, title, drive, orgName, scope, 
               <PrincipalPicker scope={scope} selfId={selfId} excludeSelf={true} exclude={taken} picked={picked} onPick={setPicked} />
             </div>
             <div className="flex flex-shrink-0 items-center gap-2">
-              <MenuSelect<ShareRole> value={role} options={ROLE_OPTIONS} onChange={setRole} ariaLabel="Role for the new share" disabled={busy} />
+              <MenuSelect<ShareRole> value={role} options={SHARE_ROLE_OPTIONS} onChange={setRole} ariaLabel="Role for the new share" disabled={busy} />
               <button type="button" onClick={() => { void share(); }} disabled={busy || !picked} className="deft-btn deft-btn-primary">
                 {busy ? 'Saving…' : 'Share'}
               </button>
@@ -362,7 +361,7 @@ export function DocumentShareDialog({ documentId, title, drive, orgName, scope, 
                     ) : (
                       <MenuSelect<ShareRole>
                         value={item.role}
-                        options={ROLE_OPTIONS}
+                        options={SHARE_ROLE_OPTIONS}
                         onChange={(next) => { focusAfter.current = { shareId: item.id, index }; void changeRole(item, next); }}
                         ariaLabel={`Role for ${label}`}
                         variant="flat"

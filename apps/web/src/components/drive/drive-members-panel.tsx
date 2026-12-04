@@ -20,7 +20,7 @@ import { useAuth } from '@/lib/auth-context';
 import {
   changeMemberRole, driveMembersKey, driveWrite, fetchJson, removeMember, useRefreshDrive, type MemberRole, type WriteOutcome,
 } from '@/lib/drive-actions';
-import { REMOVE_FROM_DRIVE, ROLE_LABEL } from '@/lib/document-copy';
+import { REMOVE_FROM_DRIVE, ROLE_DESCRIPTION, ROLE_LABEL } from '@/lib/document-copy';
 import { formatRelative } from '@/lib/time';
 import { Callout } from '@/components/controls/callout';
 import { MenuSelect } from '@/components/controls/menu-select';
@@ -37,7 +37,7 @@ type AdminChange = {
 };
 type MembersResponse = { members: Member[]; admin_changes: AdminChange[]; admin_path: boolean };
 
-const ROLE_OPTIONS = (['full', 'edit', 'comment', 'view'] as const).map((value) => ({ value, label: ROLE_LABEL[value] }));
+const ROLE_OPTIONS = (['full', 'edit', 'comment', 'view'] as const).map((value) => ({ value, label: ROLE_LABEL[value], description: ROLE_DESCRIPTION[value] }));
 
 /** Hidden names come back null: show a neutral label, never an id (rule C4). */
 const memberLabel = (m: Member) => m.name ?? (m.principal_type === 'space' ? 'A chat' : 'Someone');

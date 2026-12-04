@@ -30,8 +30,16 @@ export const ROLE_LABEL: Record<Role, string> = { full: 'Full access', edit: 'Ca
 export const roleInSentence = (role: Role) => ROLE_LABEL[role].toLowerCase();
 /** The roles a share gives: at most Can edit, never Full access. */
 export type ShareRole = 'view' | 'comment' | 'edit';
-export const ROLE_DESCRIPTION: Record<Role, string> = { full: '', edit: '', comment: '', view: '' };
-export const SHARE_ROLE_OPTIONS: ReadonlyArray<MenuSelectOption<ShareRole>> = [];
+/** What each role lets someone do, under its label in every role menu. */
+export const ROLE_DESCRIPTION: Record<Role, string> = {
+  view: 'Can open and read.',
+  comment: 'Can read and comment, but not change the text.',
+  edit: 'Can change the text and share it.',
+  full: 'Can edit and share, and manage the drive\'s members and settings.',
+};
+/** The Share dialog's and the posting prompt's role menu: Can view, Can comment, Can edit. Never Full access. */
+export const SHARE_ROLE_OPTIONS: ReadonlyArray<MenuSelectOption<ShareRole>> = (['view', 'comment', 'edit'] as const)
+  .map((value) => ({ value, label: ROLE_LABEL[value], description: ROLE_DESCRIPTION[value] }));
 export const REMOVE_ACCESS = 'Remove access';
 export const REMOVE_FROM_DRIVE = 'Remove from drive';
 export const MY_DRIVE = 'My drive';
