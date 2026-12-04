@@ -15,8 +15,12 @@
  *   an open-drive document they can't open.
  * - A document chip shows its title only to someone who can open it.
  * - Editors taking turns saving the same mentions never tell each other
- *   twice; a guest's store queues nothing and tells nobody; a store holding
- *   only an employee's edits is published as that employee (fix round 1).
+ *   twice; a store holding only an employee's edits is published as that
+ *   employee (fix round 1).
+ * - A guest's document mention (G1, the owner's ruling of 4 Dec 2026) tells
+ *   the mentioned person only when they can open the document AND the guest
+ *   can see them; anyone else is told nothing and doesn't resolve for the
+ *   guest. A guest's mention in a task comment still tells nobody.
  * - With DEFT_NATIVE_MENTIONS_ENABLED off, nothing is scanned or delivered.
  *
  *   DATABASE_URL=... DEFT_TEST_DATABASE_URL=... pnpm --filter @deft/api test test/document-mentions-db.test.ts
@@ -335,21 +339,101 @@ test('editors taking turns saving the same mentions tell each other once, not on
   assert.deepEqual([...state.published_person_ids].sort(), [a, b].sort());
 });
 
-test("a guest editing a document can't tell anyone about the mentions in it", { skip }, async () => {
+/** The document_mention notifications `userId` has for `documentId`. */
+const toldAbout = async (userId: string, documentId: string) =>
+  (await documentMentions(userId)).filter((row) => row.metadata.document_id === documentId);
+
+/** A document in `driveId` that the guest can edit (G1: the owner's ruling of 4 Dec 2026). */
+async function guestDocument(driveId: string, title: string): Promise<string> {
+  const id = await fx.insertDocument({ driveId, title });
+  await fx.share(id, { user: fx.people.guest }, 'edit');
+  return id;
+}
+
+test("a guest's document mention of a member who can open the document notifies that member once (one document_mention notification)", { skip }, async () => {
   const { guest, member } = fx.people;
-  const draft = await fx.insertDocument({ driveId: fx.workspaceDriveId, title: 'Guest draft' });
-  await fx.share(draft, { user: guest }, 'edit');
   // member can open the document (an open drive) and shares the team chat with the guest.
-  await store(draft, doc(text('Hello '), mention('person', member)), guest);
+  const draft = await guestDocument(fx.workspaceDriveId, 'Guest draft');
+  await store(draft, doc(text('Hello '), mention('person', member), mention('person', guest)), guest);
   await drain();
-  assert.deepEqual(await publishJobs(draft), [], 'no publication is queued for a guest');
-  assert.equal((await documentMentions(member)).filter((row) => row.metadata.document_id === draft).length, 0);
-  // Publication would refuse it anyway: guests publish mentions only in chat.
-  const source = { kind: 'document' as const, id: draft };
+  const [job] = await publishJobs(draft);
+  assert.equal(job?.actorUserId, guest, 'the publication is queued as the guest');
+  assert.equal(Object.hasOwn(job, 'actorEmployeeId'), false);
+  const told = await toldAbout(member, draft);
+  assert.equal(told.length, 1, JSON.stringify(told));
+  assert.equal(told[0].link, `/d/${draft}`);
+  assert.match(told[0].title, /Guest draft/);
+  // The guest, the author, is never told.
+  assert.equal((await toldAbout(guest, draft)).length, 0);
+  // Saving again with the same people tells nobody again.
+  await store(draft, doc(text('Hello again '), mention('person', member), mention('person', guest)), guest);
+  await drain();
+  assert.equal((await toldAbout(member, draft)).length, 1);
+});
+
+test("a guest's document mention of a member who can't open the document notifies no one", { skip }, async () => {
+  const { guest, member, member2 } = fx.people;
+  // member2's own drive: member2 can open it; member, whom the guest sees in the team chat, can't.
+  const notes = await guestDocument(await personalDrive(member2), 'Guest notes in a private drive');
+  await store(notes, doc(mention('person', member), text(' and '), mention('person', member2)), guest);
+  await drain();
+  assert.equal((await toldAbout(member, notes)).length, 0, 'someone who cannot open the document is not told');
+  assert.equal((await toldAbout(member2, notes)).length, 1, 'someone who can open it, and whom the guest sees, is told');
+  const { rows: deliveries } = await fx.client.query(`SELECT d.recipient_user_id FROM native_mention_deliveries d
+    JOIN native_reference_states s ON s.id = d.source_state_id WHERE s.org_id = $1 AND s.source_id = $2`, [fx.orgId, notes]);
+  assert.deepEqual(deliveries.map((row) => row.recipient_user_id), [member2]);
+});
+
+test("a guest's document mention of someone the guest can't see notifies no one, and that person doesn't resolve as a mention for the guest", { skip }, async () => {
+  const { guest, member, owner } = fx.people;
+  // The owner can open an open drive's document but shares no chat with the guest.
+  const draft = await guestDocument(fx.workspaceDriveId, 'Guest draft for the owner');
+  await store(draft, doc(mention('person', owner), text(' and '), mention('person', member)), guest);
+  await drain();
+  assert.equal((await toldAbout(owner, draft)).length, 0, 'a person the guest cannot see is not told');
+  assert.equal((await toldAbout(member, draft)).length, 1, 'a person the guest sees, who can open it, is told');
+  const { rows: deliveries } = await fx.client.query(`SELECT d.recipient_user_id FROM native_mention_deliveries d
+    JOIN native_reference_states s ON s.id = d.source_state_id WHERE s.org_id = $1 AND s.source_id = $2`, [fx.orgId, draft]);
+  assert.deepEqual(deliveries.map((row) => row.recipient_user_id), [member]);
+  const { rows: [state] } = await fx.client.query(`SELECT published_person_ids FROM native_reference_states
+    WHERE org_id = $1 AND source_kind = 'document' AND source_id = $2`, [fx.orgId, draft]);
+  assert.deepEqual(state.published_person_ids, [member], 'the hidden person is not recorded as told');
+  // Saving again still tells the hidden person nothing.
+  await store(draft, doc(mention('person', owner), text(' and again '), mention('person', member)), guest);
+  await drain();
+  assert.equal((await toldAbout(owner, draft)).length, 0);
+  // For the guest, the hidden person resolves like an unknown id; the visible one resolves.
+  const [hidden, visible] = await resolveNativeMentions({ orgId: fx.orgId, userId: guest },
+    [nativeMentionRef('person', owner), nativeMentionRef('person', member)]);
+  assert.deepEqual(hidden, { ref: nativeMentionRef('person', owner), state: 'unavailable' });
+  assert.equal(visible?.state, 'available');
+});
+
+test('the same guest mention in a task comment still notifies no one', { skip }, async () => {
+  const { guest, member } = fx.people;
+  const token = nativeMentionToken(nativeMentionRef('person', member));
+  // In a document, the guest's mention of member tells member (G1)...
+  const draft = await guestDocument(fx.workspaceDriveId, 'Guest draft beside a task');
+  await store(draft, doc(mention('person', member)), guest);
+  await drain();
+  assert.equal((await toldAbout(member, draft)).length, 1);
+  // ...but the same mention in a task comment the guest writes (the guest sees the task through the team chat) tells nobody.
+  const commentId = randomUUID();
+  await fx.client.query('INSERT INTO task_comments (id, org_id, task_id, user_id, content) VALUES ($1, $2, $3, $4, $5)',
+    [commentId, fx.orgId, taskId, guest, `Over to ${token}`]);
+  const source = { kind: 'task_comment' as const, id: commentId };
   const current = await loadNativeSource({ orgId: fx.orgId, userId: guest }, source);
-  assert.ok(current, 'the guest can open the document');
-  await assert.rejects(publishNativeMentions({ orgId: fx.orgId, userId: guest }, source, nativeContentHash(current.content)),
-    /not available for this source/);
+  assert.ok(current, 'the guest can see the task comment');
+  const contentHash = nativeContentHash(current.content);
+  await assert.rejects(publishNativeMentions({ orgId: fx.orgId, userId: guest }, source, contentHash), /not available for this source/);
+  await handleNativeMentionPublication({ orgId: fx.orgId, actorUserId: guest, source, contentHash });
+  await drain();
+  const { rows: notified } = await fx.client.query(`SELECT id FROM notifications
+    WHERE org_id = $1 AND user_id = $2 AND metadata->'native_mention_source'->>'id' = $3`, [fx.orgId, member, commentId]);
+  assert.deepEqual(notified, []);
+  const { rows: deliveries } = await fx.client.query(`SELECT d.id FROM native_mention_deliveries d
+    JOIN native_reference_states s ON s.id = d.source_state_id WHERE s.org_id = $1 AND s.source_id = $2`, [fx.orgId, commentId]);
+  assert.deepEqual(deliveries, []);
 });
 
 test("a store holding only an employee's edits tells the people it mentions, as that employee", { skip }, async () => {
