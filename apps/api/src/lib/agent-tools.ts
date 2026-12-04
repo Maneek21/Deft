@@ -729,23 +729,9 @@ export const AGENT_TOOLS: Anthropic.Tool[] = [
       required: ['space_name'],
     },
   },
-  {
-    name: 'write_canvas',
-    description:
-      'Deprecated: use edit_document on the canvas document. Replace the content of a space\'s canvas document (canvases became documents; a space with no canvas gets none). Pass the full next content as a TipTap JSON document, an HTML string or Markdown.',
-    input_schema: {
-      type: 'object' as const,
-      properties: {
-        space_name: { type: 'string' },
-        title: { type: 'string', description: 'Optional new title.' },
-        content: {
-          description: 'TipTap JSON document (object) or HTML string.',
-          oneOf: [{ type: 'string' }, { type: 'object' }],
-        },
-      },
-      required: ['space_name', 'content'],
-    },
-  },
+  // write_canvas is retired (CONN-A1): a canvas is a document, read with
+  // read_canvas and changed with edit_document. A call still lands in
+  // executeToolCall, which answers WRITE_CANVAS_RETIRED_ERROR.
   // ─── Block 2.2 — thread reply ───────────────────────────────────────
   {
     name: 'post_thread_reply',
@@ -987,8 +973,6 @@ export const ACTION_TOOLS = new Set([
   'edit_document',
   // ─── Block 2.2 — thread reply ────────────────────────────────────────
   'post_thread_reply',
-  // ─── Block 2.3 — canvas write ────────────────────────────────────────
-  'write_canvas',
   // ─── Block 2.6 — decision writes ────────────────────────────────────
   'link_decision_to_tasks',
   'mark_decision_implemented',

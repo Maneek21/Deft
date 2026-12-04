@@ -72,12 +72,15 @@ test('palette note results link to the document when the API gave one, and throu
 
 // ── creating a document ──
 
-type Call = { path: string; body?: unknown };
+type Call = { path: string; body?: unknown; headers?: unknown };
 function fakeApi(answers: Record<string, () => Promise<Response> | Response>) {
   const calls: Call[] = [];
   return {
     calls,
-    post: async (path: string, body?: unknown) => { calls.push({ path, body }); return answers[path]!(); },
+    post: async (path: string, body?: unknown, options?: { headers?: unknown }) => {
+      calls.push(options?.headers === undefined ? { path, body } : { path, body, headers: options.headers });
+      return answers[path]!();
+    },
   };
 }
 const router = () => { const pushed: string[] = []; return { pushed, push: (to: string) => { pushed.push(to); } }; };
@@ -139,20 +142,33 @@ test('a failed creation clears the guard so the next try runs', async () => {
   assert.deepEqual(await createDocumentAndOpen(api as never, router() as never), { ok: true, id: 'doc-2' });
 });
 
-test('a thread composer\'s /note creates a document; other commands say they belong to the main chat; a failure throws its message', async () => {
-  const api = fakeApi({ '/api/drives/mine': () => reply(200, { drive: { id: 'd1' } }), '/api/documents': () => reply(201, { document: { id: 'doc-7' } }) });
+test('a thread composer\'s /note creates a document and posts its card as a reply, without navigating; other commands are left alone; a failure throws its message', async () => {
+  const api = fakeApi({
+    '/api/drives/mine': () => reply(200, { drive: { id: 'd1' } }),
+    '/api/documents': () => reply(201, { document: { id: 'doc-7' } }),
+    '/api/messages/s1': () => reply(201, { id: 'msg-7' }),
+  });
   const r = router();
-  await runThreadSlashCommand('note', 'Retro', { api: api as never, router: r as never });
+  const posted: unknown[] = [];
+  // A router handed in by an old caller is never used: the card opens the document (CONN-A4).
+  const deps = { api: api as never, spaceId: 's1', parentId: 'm1', onPosted: (p: unknown) => { posted.push(p); } };
+  await runThreadSlashCommand('note', 'Retro', { ...deps, router: r } as never);
   assert.deepEqual(api.calls[1], { path: '/api/documents', body: { drive_id: 'd1', title: 'Retro' } });
-  assert.deepEqual(r.pushed, ['/d/doc-7']);
+  assert.deepEqual(api.calls[2], {
+    path: '/api/messages/s1',
+    body: { content: 'Started a document', document_ids: ['doc-7'], notice: 'note_card', parent_id: 'm1' },
+    headers: { 'Idempotency-Key': 'note-card:doc-7' },
+  });
+  assert.deepEqual(posted, [{ messageId: 'msg-7', documentId: 'doc-7', message: { id: 'msg-7' } }]);
+  assert.deepEqual(r.pushed, [], 'nothing navigates');
 
   // Any other command is left alone, as before F16: no rejection, no request.
   const callsBefore = api.calls.length;
-  await runThreadSlashCommand('task', 'x', { api: api as never, router: r as never });
+  await runThreadSlashCommand('task', 'x', deps);
   assert.equal(api.calls.length, callsBefore);
 
   const refused = fakeApi({ '/api/drives/mine': () => reply(503, { error: 'paused', code: 'PAUSED' }) });
-  await assert.rejects(runThreadSlashCommand('note', '', { api: refused as never, router: router() as never }), /paused/);
+  await assert.rejects(runThreadSlashCommand('note', '', { ...deps, api: refused as never }), /paused/);
 });
 
 // ── what a thread composer acts on ──

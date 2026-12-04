@@ -33,6 +33,9 @@ import { appHtml, appStyles } from '../../test/mounted/app-styles';
 //   offers no DM; the Docs tab names Defty through org.defty_user_id (an
 //   AuthContext harness, docsTabDefty); at 390 px a long Docs-tab title wraps
 //   and the role pill sits under the detail line, at 1280 px it's cut short.
+// - CONN-A4: `/note` in the chat (the real chat page with SpaceChat, on the
+//   test/mounted boundaries) shows its card and the posting prompt from the
+//   post's answer, with no socket event; a later message:new adds nothing.
 const web = fileURLToPath(new URL('../..', import.meta.url));
 const require = createRequire(path.join(web, 'package.json'));
 const { chromium } = require('playwright');
@@ -117,7 +120,7 @@ import { AuthProvider } from ${src('lib/auth-context.tsx')};
 import { ThreadPanel } from ${src('components/thread-panel.tsx')};
 const parent = { id: 'parent-1', content: 'The parent message', space_id: 'space-1', user_id: 'user-a', user_name: 'Ana', user_avatar: null,
   is_deleted: false, edited_at: null, created_at: '2026-11-26T10:00:00.000Z', reactions: [], metadata: { documents: [{ id: 'doc-parent' }] } };
-createRoot(document.getElementById('root')).render(createElement(AuthProvider, null, createElement(ThreadPanel, { parentMessage: parent, spaceId: 'space-1', onClose: () => {} })));`,
+createRoot(document.getElementById('root')).render(createElement(AuthProvider, null, createElement(ThreadPanel, { parentMessage: parent, spaceId: 'space-1', spaceName: 'design', isDm: false, onClose: () => {} })));`,
   // The composer, with documents attached until the test clears them.
   composer: `import { createElement, useState } from 'react';
 import { createRoot } from 'react-dom/client';
@@ -942,6 +945,108 @@ test('Polish (U14 c): at 390 px a long Docs-tab title wraps and the role pill mo
     assert.ok(d.title.height < d.detail.height * 1.8, 'one line');
     assert.ok(d.role.x >= d.title.x + d.title.width, 'the pill is to the right of the text');
     assert.ok(d.role.y < d.detail.y + d.detail.height, 'the pill is not under the detail line');
+  } finally {
+    await browser.close();
+  }
+});
+
+// `/note` in the chat itself (CONN-A4 r2). The real chat page, with SpaceChat in it, bundled with the
+// mounted chat boundaries of test/mounted: a fake api client that answers what window.__deftApiOverride
+// chooses, an in-memory socket the test delivers events on (window.__deftDeliver), and the mocked auth
+// and router. scoped-chat-harness.tsx makes the mocked session the active cache scope, so cards load.
+const MOUNTED = path.join(web, 'test/mounted');
+let chatBundle: Promise<string> | null = null;
+function bundleChat(): Promise<string> {
+  if (chatBundle) return chatBundle;
+  // `build` comes from require() untyped: the promise is typed here, once, as bundle()'s result is.
+  const built: Promise<string> = build({
+    stdin: { contents: `import ${JSON.stringify(path.join(MOUNTED, 'scoped-chat-harness.tsx'))};`, resolveDir: web, loader: 'ts' },
+    bundle: true,
+    write: false,
+    platform: 'browser',
+    format: 'iife',
+    logLevel: 'silent',
+    define: { 'process.env.NODE_ENV': '"test"' },
+    banner: { js: 'var process = { env: { NODE_ENV: "test" } };' },
+    alias: {
+      'next/navigation': path.join(MOUNTED, 'next-navigation.tsx'),
+      '@/lib/api': path.join(MOUNTED, 'deft-api.ts'),
+      '@/lib/socket': path.join(MOUNTED, 'deft-socket.ts'),
+      '@/lib/auth-context': path.join(MOUNTED, 'deft-auth.tsx'),
+      '@': path.join(web, 'src'),
+    },
+  }).then((result: any) => (result.outputFiles.find((file: any) => file.path.endsWith('.js')) ?? result.outputFiles[0]).text as string);
+  chatBundle = built;
+  return built;
+}
+
+// Only the layout the chat page needs to show; no `md:` styles, so the composer's own Send button is the one shown.
+const CHAT_PAGE = `<!doctype html><html><head><meta charset="utf-8"><style>
+html, body, #root { height: 100%; margin: 0; }
+.fixed { position: fixed; } .inset-0 { top: 0; right: 0; bottom: 0; left: 0; } .z-50 { z-index: 50; }
+.flex { display: flex; } .flex-col { flex-direction: column; } .flex-1 { flex: 1 1 0%; }
+.flex-shrink-0 { flex-shrink: 0; } .h-full { height: 100%; } .min-w-0 { min-width: 0; }
+.overflow-y-auto { overflow-y: auto; } .hidden { display: none; } .relative { position: relative; }
+</style></head><body><div id="root"></div></body></html>`;
+
+// The card's post as the API answers it: the document's id and the notice in the metadata, never its title.
+const NOTE_CARD = {
+  id: 'note-card-1', space_id: 's1', parent_id: null, content: 'Started a document', user_id: 'u-priya', user_name: 'Priya Shah',
+  user_avatar: null, is_deleted: false, edited_at: null, created_at: '2026-10-22T11:00:00.000Z', reactions: [],
+  metadata: { documents: [{ id: 'doc-new' }], notice: 'note_card' },
+};
+// The API for `/note Launch notes` in #launch: My drive, the new document, the card's post, the card, and the
+// audience the posting prompt reads. Everything else is the mounted fixtures' answer.
+const NOTE_API = `(() => {
+  const card = ${JSON.stringify(NOTE_CARD)};
+  window.__noteCard = card;
+  window.__deftApiOverride = (method, path) => {
+    if (method === 'POST' && path === '/api/drives/mine') return { body: { drive: { id: 'drive-1' } } };
+    if (method === 'POST' && path === '/api/documents') return { status: 201, body: { document: { id: 'doc-new' } } };
+    if (method === 'POST' && path === '/api/messages/s1') return { status: 201, body: card };
+    if (method === 'POST' && path === '/api/documents/cards') {
+      return { body: { cards: { 'doc-new': { id: 'doc-new', title: 'Launch notes', icon: null, drive_name: 'My drive', role: 'full' } } } };
+    }
+    if (method === 'GET' && path === '/api/documents/doc-new/audience') return { body: { cannot_open: 3, guests: 0, can_share: true } };
+    return undefined;
+  };
+})()`;
+
+test('CONN-A4 r2: /note in the chat shows its card and the posting prompt from the post\'s answer with no socket event, and a later message:new for it adds nothing', async () => {
+  const browser = await launch();
+  try {
+    const tab = await browser.newPage({ viewport: { width: 1280, height: 844 } });
+    tab.setDefaultTimeout(8000);
+    const errors: string[] = [];
+    tab.on('pageerror', (error: Error) => errors.push(error.message));
+    await tab.route('**/*', (route: any) => (route.request().url().startsWith('http://127.0.0.1/')
+      ? route.fulfill({ contentType: 'text/html', body: CHAT_PAGE }) : route.abort()));
+    await tab.goto('http://127.0.0.1/chat?space=s1');
+    await tab.evaluate(NOTE_API);
+    await tab.addScriptTag({ content: await bundleChat() });
+
+    await tab.getByText('Destination message from Priya').first().waitFor();
+    await tab.locator('.ProseMirror').first().click();
+    await tab.keyboard.type('/note Launch notes');
+    await tab.getByRole('button', { name: 'Send message', exact: true }).first().dispatchEvent('click');
+
+    // No socket event has been delivered: the card and the prompt come from the post's answer.
+    await tab.getByTestId('posting-prompt').waitFor();
+    assert.match(await tab.getByTestId('posting-prompt').innerText(), /3 people in #launch can't open this/);
+    assert.equal(await tab.getByText('Started a document', { exact: true }).count(), 1, 'the card\'s message shows once');
+    assert.equal(await tab.getByTestId('document-card').filter({ hasText: 'Launch notes' }).count(), 1, 'its card shows the document');
+    await tab.getByText('Document "Launch notes" posted').waitFor();
+    const posts = await tab.evaluate("window.__deftApiCalls.filter((c) => c.method === 'POST').map((c) => c.path)") as string[];
+    assert.deepEqual(posts.filter((p) => p !== '/api/documents/cards'), ['/api/drives/mine', '/api/documents', '/api/messages/s1']);
+
+    // The socket's message:new for the same message arrives later: the chat still shows it once.
+    await tab.evaluate("window.__deftDeliver('message:new', JSON.parse(JSON.stringify(window.__noteCard)))");
+    await tab.waitForTimeout(300);
+    assert.equal(await tab.getByText('Started a document', { exact: true }).count(), 1, 'the socket event added no second message');
+    assert.equal(await tab.getByTestId('document-card').filter({ hasText: 'Launch notes' }).count(), 1, 'nor a second card');
+    assert.equal(await tab.getByTestId('posting-prompt').count(), 1, 'nor a second prompt');
+    assert.equal(await tab.evaluate('window.location.pathname + window.location.search'), '/chat?space=s1', 'nothing navigated');
+    assert.deepEqual(errors, [], 'the chat must not throw');
   } finally {
     await browser.close();
   }

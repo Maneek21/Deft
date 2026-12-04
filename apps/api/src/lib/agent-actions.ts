@@ -53,11 +53,9 @@ import { validateNativeAgentMentionWrite } from './native-mention-agent-writes.j
 import { clientSafeErrorMessage } from './client-safe-error.js';
 import { authorizeNativeActionTarget } from './agent-action-visibility.js';
 import {
-  canvasDocumentToWrite, createNoteDocument, logDeprecatedNoteTool, noteContentJson, noteToolActor, noteToolError, omitExecutedToolContent,
-  promotableNoteDocument, readCanvasDocument, readNoteDocument, replaceDocumentContent, searchNoteDocuments,
-  type JSONContent as NoteJSONContent,
+  createNoteDocument, logDeprecatedNoteTool, noteContentJson, noteToolError, omitExecutedToolContent,
+  promotableNoteDocument, readCanvasDocument, readNoteDocument, searchNoteDocuments, WRITE_CANVAS_RETIRED_ERROR,
 } from './legacy-notes.js';
-import { updateDocument } from './documents.js';
 import { DOCUMENT_EDIT_ACTION, executeDocumentEditAction } from './document-suggestions.js';
 import type { DirectDocumentEdit } from './document-suggestions.js';
 import { CREATE_DOCUMENT_ACTION, createAgentDocument, documentEditActionParams } from './agent-document-write-tools.js';
@@ -1574,6 +1572,10 @@ export async function executeAction(
     documentEdit?: DirectDocumentEdit;
   },
 ): Promise<{ success: boolean; result: any; error?: string }> {
+  // write_canvas is retired (CONN-A1): a row queued before it was, approved
+  // now, is refused before the space or its canvas document is read, and
+  // writes nothing.
+  if (action === 'write_canvas') return { success: false, result: null, error: WRITE_CANVAS_RETIRED_ERROR };
   const agentEmployeeId = options?.agentEmployeeId ?? null;
   try {
     if (!options?.trustedHumanMcpPrincipal) {
@@ -3179,70 +3181,8 @@ export async function executeAction(
         return { success: true, result: { space: space.name, canvas, exists: true } };
       }
 
-      case 'write_canvas': {
-        logDeprecatedNoteTool('write_canvas');
-        // Block 2.3 — replace a space's canvas content. The canvas is its
-        // document since the notes move (F15): written through the one writer
-        // (rule C2) as the agent (Defty for the person who asked), so the
-        // writer checks their edit role and refuses an agent on a drive set to
-        // suggestions only. A space with no canvas gets none: canvases are
-        // documents now.
-        const spaceName = typeof params.space_name === 'string' ? params.space_name.trim() : '';
-        const content = params.content;
-        const title = typeof params.title === 'string' ? params.title.trim() : undefined;
-        if (!spaceName) return { success: false, result: null, error: 'space_name is required' };
-        if (content === undefined || content === null) {
-          return { success: false, result: null, error: 'content is required' };
-        }
-
-        const [space] = await db
-          .select({ id: spaces.id, name: spaces.name })
-          .from(spaces)
-          .where(and(eq(spaces.org_id, orgId), params.resolved_space_id ? eq(spaces.id, params.resolved_space_id) : ilike(spaces.name, spaceName)))
-          .limit(1);
-        if (!space) return { success: false, result: null, error: `Space "${spaceName}" not found` };
-
-        const target = await canvasDocumentToWrite(orgId, space.id);
-        if ('error' in target) return { success: false, result: null, error: target.error };
-        const json: NoteJSONContent = typeof content === 'string' ? noteContentJson(content) : content;
-        const actor = await noteToolActor(userId, { agentEmployeeId, humanPrincipal: options?.trustedHumanMcpPrincipal });
-        let revision: number;
-        try {
-          ({ revision } = await replaceDocumentContent({ orgId, documentId: target.documentId, actor, json }));
-          // The title is the asker's (or the agent's) own edit, needing edit on the document.
-          if (title) await updateDocument({ orgId, userId, documentId: target.documentId, patch: { title } });
-        } catch (error) {
-          const refusal = noteToolError(error);
-          if (refusal) return { success: false, result: null, error: refusal };
-          throw error;
-        }
-
-        await db
-          .update(agentActions)
-          .set({
-            // M7 fix round 5: references only (the canvas is its document).
-            result: { canvas_document_id: target.documentId, document_id: target.documentId, space_id: space.id, url: `/d/${target.documentId}` } as any,
-            after_state: { document_id: target.documentId, space_id: space.id, revision } as any,
-            executed_at: new Date(),
-          })
-          .where(eq(agentActions.id, actionId));
-        // The content is the document's now: history and run details keep no copy (B-I1).
-        await omitExecutedToolContent({ orgId, actionId, documentId: target.documentId, content });
-
-        await logAuditEvent({
-          orgId,
-          actorType: 'agent',
-          actorId: userId,
-          action: 'write_canvas',
-          entityType: 'document',
-          entityId: target.documentId,
-          beforeState: null,
-          afterState: { space_id: space.id, revision } as any,
-          metadata: { action_id: actionId, space_name: space.name },
-        });
-
-        return { success: true, result: { canvas_document_id: target.documentId, document_id: target.documentId, space_id: space.id, url: `/d/${target.documentId}` } };
-      }
+      // write_canvas has no case: it is retired (CONN-A1), refused at the top
+      // of executeAction before anything is read.
 
       case 'post_thread_reply': {
         // Block 2.2 — reply to an existing message in its thread.
@@ -3583,6 +3523,9 @@ export async function executeActionDirect(
   approvalTier: 'auto' | 'quick' | 'full',
   options?: ExecuteActionDirectOptions,
 ): Promise<ExecuteActionDirectResult> {
+  // write_canvas is retired (CONN-A1): refused before anything is read and
+  // before an agent_actions row is written, as the other pre-insert refusals are.
+  if (action === 'write_canvas') throw new Error(WRITE_CANVAS_RETIRED_ERROR);
   if (isModuleRecordBulkCreateAction(action)) {
     // Native model/action parameters cannot select a human authority. The
     // authenticated personal-MCP adapter is the only caller that can attach

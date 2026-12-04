@@ -29,6 +29,7 @@ import {
 import { ACTION_TOOLS } from './agent-tools.js';
 import { runAgentQuery } from './agent-runner.js';
 import { DOCUMENT_EDIT_ACTION } from './document-suggestions.js';
+import { WRITE_CANVAS_RETIRED_ERROR } from './legacy-notes.js';
 import { documentToolCallForStorage, editDocumentInputForStorage, omittedText, storableRef, type OmittedText } from './document-audience.js';
 import { isDraftTextAction, scrubDocumentDraftItems, settledDocumentDraftParamsSql } from './document-draft-params.js';
 import { isCanonicalDeftyEmployee } from './defty-identity.js';
@@ -108,6 +109,19 @@ class PlanApprovalBoundaryError extends Error {}
 
 /** A plan request the caller may not make; the message is safe to show. */
 export class PlanAccessError extends Error {}
+
+/**
+ * CONN-A final review (I1, O-F2): a plan naming write_canvas is refused
+ * because the tool is retired, not because of who asks. Only that fixed
+ * refusal is recognized, by class and exact message, so the plan route and
+ * Defty's create_plan can answer it as TOOL_RETIRED with its pointer to
+ * edit_document; anything else stays as it was.
+ */
+export function retiredPlanToolRefusal(err: unknown): { error: string; code: 'TOOL_RETIRED' } | null {
+  return err instanceof PlanAccessError && err.message === WRITE_CANVAS_RETIRED_ERROR
+    ? { error: WRITE_CANVAS_RETIRED_ERROR, code: 'TOOL_RETIRED' }
+    : null;
+}
 
 export const PLAN_EMPLOYEE_UNAVAILABLE_ERROR = 'Agent employee is not available';
 
@@ -577,6 +591,10 @@ export async function assertPlanStepsAllowedFor(orgId: string, userId: string, s
   if (Array.isArray(steps) && !planStepIdsWellFormed(steps)) throw new PlanAccessError(PLAN_STEP_ID_ERROR);
   if (Array.isArray(steps) && steps.some((step) => (step as { tool?: unknown } | null)?.tool === DOCUMENT_EDIT_ACTION)) {
     throw new PlanAccessError(PLAN_DOCUMENT_EDIT_ERROR);
+  }
+  // CONN-A1: write_canvas is retired; a canvas is changed with edit_document, from chat.
+  if (Array.isArray(steps) && steps.some((step) => (step as { tool?: unknown } | null)?.tool === 'write_canvas')) {
+    throw new PlanAccessError(WRITE_CANVAS_RETIRED_ERROR);
   }
   // M7 fix round 5: a draft step never goes to an employee that isn't the creator's own agent.
   if (Array.isArray(steps) && steps.some((step) => isDraftTextAction((step as { tool?: unknown } | null)?.tool))
@@ -1079,8 +1097,16 @@ async function executePlanUnlocked(
       return;
     }
 
+    // CONN-A1 (fix round 1): a plan stored before write_canvas was retired
+    // stops at that step whatever gates it. Its dependencies and condition
+    // are not looked at: a condition would read again the documents it names,
+    // and a false one (or an unmet dependency) would let the plan go on past
+    // the step. It goes straight to the step's refusal in the try block below,
+    // which pauses the plan as any approval boundary does.
+    const retiredStep = step.tool === 'write_canvas';
+
     // Check dependencies
-    if (step.depends_on?.length) {
+    if (!retiredStep && step.depends_on?.length) {
       const allDepsCompleted = step.depends_on.every((depId) => {
         const depStep = steps.find((s) => s.id === depId);
         return depStep?.status === 'completed' || depStep?.status === 'skipped';
@@ -1095,7 +1121,7 @@ async function executePlanUnlocked(
     }
 
     // Evaluate condition
-    if (step.condition) {
+    if (!retiredStep && step.condition) {
       await readAgainFor(step.condition.field);
       const shouldRun = evaluateCondition(step.condition, readableContext());
       if (!shouldRun) {
@@ -1111,6 +1137,9 @@ async function executePlanUnlocked(
     await updatePlanProgress(planId, steps, context, i);
 
     try {
+      // CONN-A1: a plan stored before write_canvas was retired stops at that
+      // step (`retiredStep` above), before anything it names is read again or written.
+      if (retiredStep) throw new PlanApprovalBoundaryError(WRITE_CANVAS_RETIRED_ERROR);
       if (draftStepsRefused && isDraftTextAction(step.tool)) throw new PlanApprovalBoundaryError(PLAN_DRAFT_STEP_EMPLOYEE_ERROR);
       await readAgainFor(step.params);
       const resolvedParams = resolveStepReferences(step.params, readableContext());

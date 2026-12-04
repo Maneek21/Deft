@@ -6,6 +6,7 @@ import { documents } from '@deft/db/documents';
 import { retrieveContext, type ContextResult } from '../lib/retrieve-context.js';
 import { visibleTaskCondition } from '../lib/task-visibility.js';
 import { visibleDocumentCondition } from '../lib/document-access.js';
+import { escapeSearchLike } from '../lib/search-like.js';
 import { visibleProjectSql } from '../lib/project-visibility.js';
 import { visibleLiveMemberForOrg } from '../lib/member-visibility.js';
 import { emailFor, peopleViewer, personVisibleSql } from '../lib/people-visibility.js';
@@ -14,6 +15,42 @@ import { humanModuleActor } from '../lib/module-service.js';
 import { searchAuthorizedModuleResourcesWithDiagnostics as searchModuleRecords } from '../lib/resource-search-service.js';
 
 export const searchRoutes = new Hono();
+
+/**
+ * The documents group of GET /api/search (a temporary group until H2's
+ * search, F15), which the command palette lists: the documents `userId` can
+ * open (lib/document-access.ts), documents shared only with them included,
+ * whose text matches `q` (full text over search_vector) or whose title
+ * contains it. The access check holds for both matches, and a deleted
+ * document never matches. A title that starts with `q` comes first, then
+ * the full-text rank, then the newest. `q` is trimmed, and the title match
+ * ignores case and matches `%`, `_` and `\` as themselves. Exported for its
+ * planning-memory test (document-access-planning-db.test.ts).
+ */
+export function searchRouteDocumentsQuery(i: { orgId: string; userId: string; q: string; limit?: number }) {
+  const words = i.q.trim();
+  const tsQuery = sql`websearch_to_tsquery('simple', ${words})`;
+  const like = escapeSearchLike(words);
+  // A blank query matches no title: `%%` would match them all.
+  const matches = words
+    ? or(sql`${documents.search_vector} @@ ${tsQuery}`, ilike(documents.title, `%${like}%`))
+    : sql`${documents.search_vector} @@ ${tsQuery}`;
+  return db.select({
+    id: documents.id, title: documents.title, icon: documents.icon, drive_id: documents.drive_id, updated_at: documents.updated_at,
+  }).from(documents)
+    .where(and(
+      eq(documents.org_id, i.orgId),
+      visibleDocumentCondition(i.userId, i.orgId),
+      matches,
+    ))
+    .orderBy(
+      sql`(${documents.title} ILIKE ${`${like}%`}) DESC`,
+      sql`ts_rank(${documents.search_vector}, ${tsQuery}) DESC NULLS LAST`,
+      desc(documents.updated_at),
+      documents.id,
+    )
+    .limit(i.limit ?? 8);
+}
 
 // GET /api/search?q=query — search across all types
 searchRoutes.get('/', async (c) => {
@@ -141,20 +178,9 @@ searchRoutes.get('/', async (c) => {
       .where(and(eq(tags.org_id, user.org_id), ilike(tags.name, `%${tagQuery}%`)))
       .limit(5);
 
-    // Documents (a temporary group until H2's search, F15): full-text search
-    // over search_vector, as the access check lets the caller open them
-    // (lib/document-access.ts), documents shared only with them included.
-    // `notes` stays, empty, for clients that still read it.
-    const documentResults = await db.select({
-      id: documents.id, title: documents.title, icon: documents.icon, drive_id: documents.drive_id, updated_at: documents.updated_at,
-    }).from(documents)
-      .where(and(
-        eq(documents.org_id, user.org_id),
-        visibleDocumentCondition(user.id, user.org_id),
-        sql`${documents.search_vector} @@ websearch_to_tsquery('simple', ${q})`,
-      ))
-      .orderBy(sql`ts_rank(${documents.search_vector}, websearch_to_tsquery('simple', ${q})) DESC`)
-      .limit(5);
+    // Documents (searchRouteDocumentsQuery). `notes` stays, empty, for
+    // clients that still read it.
+    const documentResults = await searchRouteDocumentsQuery({ orgId: user.org_id, userId: user.id, q });
 
     // ── Knowledge groups: wiki, notes (private), decisions ─────────────────────
     // Call retrieveContext once for all three knowledge types. The gateway

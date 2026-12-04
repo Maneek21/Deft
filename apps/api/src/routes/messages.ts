@@ -32,6 +32,7 @@ import {
   toMessageAttachment,
 } from '../lib/message-attachments.js';
 import { canPostDocuments, MAX_MESSAGE_DOCUMENTS } from '../lib/chat-documents.js';
+import { isAgentSilentNotice, MESSAGE_NOTICES } from '../lib/message-notice.js';
 
 export const messageRoutes = new Hono();
 
@@ -41,6 +42,9 @@ const sendMessageSchema = z.object({
   file_ids: z.array(z.string().min(1)).max(MAX_MESSAGE_ATTACHMENTS).optional(),
   /** Documents posted with the message (F13): at most five, each one the poster can open. */
   document_ids: z.array(z.string().trim().min(1).max(200)).max(MAX_MESSAGE_DOCUMENTS).optional(),
+  /** A notice the post records rather than a request (lib/message-notice.ts): `note_card` is `/note`'s document card
+   * (CONN-A4). It is kept as `metadata.notice`, and no agent wakes for the message. */
+  notice: z.enum(MESSAGE_NOTICES).optional(),
 });
 
 class AttachmentClaimError extends Error {}
@@ -475,6 +479,11 @@ messageRoutes.post('/:spaceId', async (c) => {
 
     // Documents posted with the message (F13), once each, in the order given.
     const documentIds = [...new Set(parsed.data.document_ids ?? [])];
+    // A note card is the card of the document `/note` made: it carries that document.
+    const notice = parsed.data.notice ?? null;
+    if (notice === 'note_card' && documentIds.length === 0) {
+      return c.json({ error: 'A note card carries its document', code: 'VALIDATION_ERROR' }, 400);
+    }
 
     const mentionedUserIds = await resolveMentionedUserIds(normalizedContent, user.org_id);
 
@@ -492,7 +501,7 @@ messageRoutes.post('/:spaceId', async (c) => {
     // org ran on OpenAI/etc. with no Anthropic key.
     const deftyWakeInput = {
       orgId: user.org_id, userId: user.id, spaceId, content: normalizedContent, mentionedUserIds,
-      parentId: parsed.data.parent_id ?? null,
+      parentId: parsed.data.parent_id ?? null, notice,
     };
     const deftyWake = await planDeftyWake(deftyWakeInput);
 
@@ -510,6 +519,7 @@ messageRoutes.post('/:spaceId', async (c) => {
       actorUserId: user.id,
       content: normalizedContent,
       mentionedUserIds,
+      notice,
     });
 
     let messageAttachments: MessageAttachment[] = [];
@@ -532,7 +542,7 @@ messageRoutes.post('/:spaceId', async (c) => {
         user_id: user.id,
         content: normalizedContent,
         parent_id: parsed.data.parent_id,
-        ...(documentIds.length > 0 ? { metadata: { documents: documentIds.map((id) => ({ id })) } } : {}),
+        ...(documentIds.length > 0 ? { metadata: { documents: documentIds.map((id) => ({ id })), ...(notice ? { notice } : {}) } } : {}),
         }).returning();
         if (!insertedMessage) throw new Error('Message insert returned no row');
         await enqueueNativeMentionPublication(tx, { orgId: user.org_id, userId: user.id },
@@ -779,15 +789,20 @@ messageRoutes.post('/:spaceId', async (c) => {
       }
     }
 
-    try {
-      await enqueueChatObservation({
-        orgId: user.org_id,
-        messageId: message!.id,
-        spaceId,
-        userId: user.id,
-      });
-    } catch (err) {
-      console.error('Failed to enqueue chat observation:');
+    // A notice (lib/message-notice.ts) records what someone did and asks
+    // nothing: it is not observed, so the passive classifier never reads it
+    // (CONN-A final review M1; the backfill leaves it out too).
+    if (!isAgentSilentNotice(notice)) {
+      try {
+        await enqueueChatObservation({
+          orgId: user.org_id,
+          messageId: message!.id,
+          spaceId,
+          userId: user.id,
+        });
+      } catch (err) {
+        console.error('Failed to enqueue chat observation:');
+      }
     }
 
         // Blocked detection — enqueue alert if someone is blocked

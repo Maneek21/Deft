@@ -138,9 +138,9 @@ export const TOOL_APPROVAL_TIERS: Record<string, ApprovalTier> = {
   post_thread_reply: 'full',
 
   // ─── Block 2.3 — canvas tools ───────────────────────────────────────
-  // read_canvas is read-only (not in ACTION_TOOLS). write_canvas
-  // overwrites shared-canvas state visible to every space member, so
-  // tier 'quick' — gated under Conservative, auto under Standard+.
+  // read_canvas is read-only (not in ACTION_TOOLS). write_canvas is retired
+  // (CONN-A1) and refuses everywhere; its tier is kept only so stored rows
+  // from before its retirement keep their tier.
   write_canvas: 'quick',
 
   // ─── Block 2.6 — decision tools ─────────────────────────────────────

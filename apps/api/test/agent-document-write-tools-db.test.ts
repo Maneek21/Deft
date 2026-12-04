@@ -91,7 +91,7 @@ const { resolveApprovalItemsWithoutReviewer } = await import('../src/lib/attenti
 const { documentRoutes } = await import('../src/routes/documents.js');
 const { closeDb } = await import('../src/lib/db.js');
 const { documentToolCallForStorage } = await import('../src/lib/document-audience.js');
-const { toolInputWithContentOmitted } = await import('../src/lib/legacy-notes.js');
+const { toolInputWithContentOmitted, WRITE_CANVAS_RETIRED_ERROR } = await import('../src/lib/legacy-notes.js');
 const { sanitizeActionParamsForReceipt } = await import('../src/lib/receipt-params.js');
 const { maintainAttentionSystem } = await import('../src/lib/attention-maintenance.js');
 const { cancelLostRoomActions } = await import('../src/lib/lost-room-action-cancellation.js');
@@ -103,7 +103,7 @@ const { humanFetch, humanAttentionGet } = await import('../src/lib/mcp-tools/hum
 const { formatApprovalConfirmation } = await import('../src/lib/agent-action-confirmation.js');
 const { emitMessageToSpaceViewers } = await import('../src/lib/agent-message-run-details.js');
 const { sanitizeAgentReplyActionMetadata } = await import('../src/lib/agent-action-proposals.js');
-const { _setReviewerRecheckHookForTest } = await import('../src/lib/agent-approval-resolver.js');
+const { _setReviewerRecheckHookForTest, approveAction } = await import('../src/lib/agent-approval-resolver.js');
 const { executeAction, executeActionDirect } = await import('../src/lib/agent-actions.js');
 const { createPlanInputForStorage } = await import('../src/lib/agent-plans.js');
 /** The module itself, for test seams that may not exist yet (RED runs against older code). */
@@ -134,7 +134,7 @@ after(async () => {
   if (fx) {
     const q = (text: string) => fx.client.query(text, [[fx.orgId, fx.otherOrgId]]);
     for (const table of ['attention_events', 'attention_items', 'document_suggestions', 'document_user_settings', 'action_receipts', 'agent_action_approvers', 'agent_actions',
-      'agent_plans', 'job_queue', 'messages']) {
+      'agent_plans', 'job_queue', 'messages', 'canvases']) {
       await q(`DELETE FROM ${table} WHERE org_id = ANY($1::text[])`);
     }
     await fx.teardown();
@@ -528,7 +528,7 @@ test('search_notes still works and logs a deprecation warning', { skip }, async 
   assert.ok(warn.mock.calls.some((call) => call.arguments[0] === '[deprecated] search_notes: use search_documents'), 'the deprecation is logged');
 
   // Each old tool says so first; note_to_wiki stays as it is until H3.
-  for (const name of ['search_notes', 'read_note', 'create_note', 'read_canvas', 'write_canvas']) {
+  for (const name of ['search_notes', 'read_note', 'create_note', 'read_canvas']) {
     assert.match(AGENT_TOOLS.find((tool) => tool.name === name)?.description ?? '', /^Deprecated:/, name);
   }
   assert.doesNotMatch(AGENT_TOOLS.find((tool) => tool.name === 'note_to_wiki')?.description ?? '', /^Deprecated:/);
@@ -663,7 +663,7 @@ test('fix round 1 (I1): an omission marker the model forges carries nothing into
   // F15's note and canvas writes, and receipts, are rebuilt the same way.
   const note = toolInputWithContentOmitted('create_note', { title: 'Note', content: { content_omitted: true, smuggled: phrase }, extra: phrase }, { document_id: 'doc-2' });
   assert.ok(!has(note), text(note));
-  for (const action of ['write_canvas', 'create_document', 'edit_document']) {
+  for (const action of ['create_document', 'edit_document']) {
     const receipt = sanitizeActionParamsForReceipt(action, {
       space_name: 'team', document_id: 'doc-3', summary: 'Tidy', content: { content_omitted: true, smuggled: phrase },
       title: { content_omitted: true, smuggled: phrase }, markdown: { content_omitted: true, smuggled: phrase }, ops: [{ op: 'append', markdown: phrase }],
@@ -1466,16 +1466,27 @@ test('fix round 5 (4): a note draft in message metadata reaches nobody (REST, MC
   for (const leaked of leaks) assert.ok(!text(stored).includes(leaked), `a stored reply keeps no ${leaked}`);
   assert.equal(stored.agent_blocks?.[1]?.input?.title?.content_omitted, true);
 
-  // A run keeps a pending note call as its sizes; the proposal keeps its text for the card.
-  nextResponses = [{ content: [{ type: 'tool_use', id: `${toolUseId}run`, name: 'create_note', input: draft }], stop_reason: 'tool_use' }];
+  // A run keeps a pending note call as its sizes; the proposal keeps its text for the card. A write_canvas
+  // call (retired, A1) gets the retired tool result, queues nothing, and is kept as its sizes too.
+  nextResponses = [{ content: [
+    { type: 'tool_use', id: `${toolUseId}run`, name: 'create_note', input: draft },
+    { type: 'tool_use', id: `${toolUseId}canvasrun`, name: 'write_canvas', input: { space_name: 'team', title, content: body } },
+  ], stop_reason: 'tool_use' }];
   const result = await runAgentQuery({
     content: 'Save a note with the agenda.', orgId: fx.orgId, userId: member, orgName: 'M7 org', mode: 'background',
     trustLevelOverride: 'conservative', skipVerification: true, durableNotes: false, maxIterations: 1, systemPromptOverride: 'Save notes when asked.',
   });
-  const toolUse = (result.assistantBlocks ?? []).find((block: any) => block.type === 'tool_use') as any;
+  const toolUse = (result.assistantBlocks ?? []).find((block: any) => block.type === 'tool_use' && block.name === 'create_note') as any;
   assert.ok(toolUse, 'the run kept the call');
   assert.equal(toolUse.input?.title?.content_omitted, true, text(toolUse));
+  const canvasUse = (result.assistantBlocks ?? []).find((block: any) => block.type === 'tool_use' && block.name === 'write_canvas') as any;
+  assert.equal(canvasUse?.input?.content?.content_omitted, true, text(canvasUse));
   for (const leaked of leaks) assert.ok(!text(result.assistantBlocks).includes(leaked), `the run's blocks keep no ${leaked}`);
+  for (const leaked of leaks) assert.ok(!text(result.executedActions).includes(leaked), `the run's executed calls keep no ${leaked}`);
+  const retired = result.executedActions.find((action: any) => action.action === 'write_canvas');
+  assert.deepEqual(retired && { actionId: retired.actionId, success: retired.success, result: retired.result },
+    { actionId: null, success: false, result: { error: WRITE_CANVAS_RETIRED_ERROR, code: 'TOOL_RETIRED' } }, text(result.executedActions));
+  assert.deepEqual(result.pendingActions.map((action: any) => action.action), ['create_note'], 'only the note waits for its card');
   assert.equal(result.pendingActions[0]?.params?.title, title, 'the proposal keeps its text for its card');
 });
 
@@ -2210,4 +2221,288 @@ test('confirm 2 N2: a document plan\'s step errors and recovery text in its cont
     assert.equal(body.context.again.error, 'Step failed');
     assert.equal('recovery' in body.context.again, false);
   }
+});
+
+// ---------------------------------------------------------------------------
+// Connected Documents A1: write_canvas is retired. It wrote a chat's canvas
+// without asking where the edit lands, so it skipped the person's agent edit
+// setting. Every path refuses it before reading the room or the document and
+// points to edit_document, which follows the setting. Stored rows and plans
+// that name it still render and redact, and refuse to run.
+
+let canvasDrive: string | null = null;
+
+/**
+ * A chat's canvas as the notes move (F14) leaves it: the old row, and its
+ * document (two blocks) in a drive of member2's alone, shared with the chat
+ * "can edit", mapped.
+ */
+async function chatCanvas(spaceId: string, prefix: string): Promise<{ id: string; a: string; b: string }> {
+  const canvasId = randomUUID();
+  await fx.client.query(`INSERT INTO canvases (id, org_id, space_id, title, content) VALUES ($1, $2, $3, 'Canvas', NULL)`, [canvasId, fx.orgId, spaceId]);
+  if (!canvasDrive) {
+    canvasDrive = await fx.insertDrive({ kind: 'private', name: 'A1: canvases' });
+    await fx.addDriveMember(canvasDrive, { user: fx.people.member2 }, 'full');
+  }
+  const doc = await twoBlocks(canvasDrive, prefix, 'Room canvas');
+  await fx.share(doc.id, { space: spaceId }, 'edit');
+  await fx.client.query(`INSERT INTO note_document_map (id, org_id, source_type, source_id, target_type, target_id)
+    VALUES ($1, $2, 'canvas', $3, 'document', $4)`, [randomUUID(), fx.orgId, canvasId, doc.id]);
+  return doc;
+}
+
+async function spaceName(spaceId: string): Promise<string> {
+  return (await fx.client.query('SELECT name FROM spaces WHERE id = $1', [spaceId])).rows[0].name;
+}
+
+/** What a write_canvas could change on a canvas document: the action rows, its text, its revision, its versions and suggestions. */
+async function canvasWrites(documentId: string) {
+  const one = async (query: string, params: unknown[]) => (await fx.client.query(query, params)).rows[0];
+  return {
+    actions: (await one(`SELECT count(*)::int AS n FROM agent_actions WHERE org_id = $1 AND action = 'write_canvas'`, [fx.orgId])).n,
+    document: await one('SELECT title, content_text, revision FROM documents WHERE id = $1', [documentId]),
+    versions: (await one('SELECT count(*)::int AS n FROM document_versions WHERE document_id = $1', [documentId])).n,
+    suggestions: (await suggestionsOf(documentId)).length,
+  };
+}
+
+test('A1: a chat call to write_canvas gets a tool result naming edit_document; nothing is queued and the canvas document is unchanged', { skip }, async () => {
+  const { member, member2 } = fx.people;
+  // Everything that would let an edit go straight in: Autonomous, mode direct, and the asker's own "just do it".
+  await setTrust('autonomous');
+  await setMode(member, 'direct');
+  const room = await insertChat([member, member2]);
+  const canvas = await chatCanvas(room, token('a1chat'));
+  const before = await canvasWrites(canvas.id);
+  const phrase = token('a1chatbody');
+  const call = { id: `toolu_m7_a1chat_${run}`, name: 'write_canvas', input: { space_name: await spaceName(room), title: `Title ${phrase}`, content: `Body ${phrase}` } };
+  const { triggerId, results } = await askDefty({ asker: member, spaceId: room, content: 'Rewrite the canvas, just do it', turns: [[call]] });
+
+  const reply = results.get(call.id);
+  assert.ok(reply?.isError, text(reply));
+  assert.deepEqual(reply.content.result, { error: WRITE_CANVAS_RETIRED_ERROR, code: 'TOOL_RETIRED' }, text(reply));
+  assert.match(reply.content.result.error, /edit_document/);
+  assert.deepEqual(await canvasWrites(canvas.id), before, 'nothing queued, written or suggested');
+  const { rows: [queued] } = await fx.client.query('SELECT count(*)::int AS n FROM agent_actions WHERE org_id = $1 AND tool_use_id = $2', [fx.orgId, call.id]);
+  assert.equal(queued.n, 0, 'no action for the call');
+  assert.deepEqual(await blocks(canvas.id), [[canvas.a, 'Alpha intro'], [canvas.b, 'Beta body']]);
+  const [message] = (await deftyMessages(room)).filter((m) => m.metadata?.reply_to_message_id === triggerId);
+  assert.ok(message, 'Defty replied');
+  assert.equal(message.metadata.pending_actions, undefined, 'no card');
+  assert.ok(!text(message).includes(phrase), 'the reply keeps no canvas text');
+});
+
+test('A1: a background run\'s write_canvas writes nothing, even at Autonomous trust', { skip }, async () => {
+  const { member, member2 } = fx.people;
+  const room = await insertChat([member, member2]);
+  const canvas = await chatCanvas(room, token('a1bg'));
+  const before = await canvasWrites(canvas.id);
+  const phrase = token('a1bgbody');
+  nextResponses = [{ content: [{ type: 'tool_use', id: `toolu_m7_a1bg_${run}`, name: 'write_canvas',
+    input: { space_name: await spaceName(room), content: `Body ${phrase}` } }], stop_reason: 'tool_use' }];
+  const result = await runAgentQuery({
+    content: 'Rewrite the canvas.', orgId: fx.orgId, userId: member, orgName: 'M7 org', mode: 'background',
+    trustLevelOverride: 'autonomous', skipVerification: true, durableNotes: false, maxIterations: 1, systemPromptOverride: 'Rewrite canvases when asked.',
+  });
+  const retired = result.executedActions.find((action: any) => action.action === 'write_canvas');
+  assert.deepEqual(retired && { actionId: retired.actionId, success: retired.success, result: retired.result },
+    { actionId: null, success: false, result: { error: WRITE_CANVAS_RETIRED_ERROR, code: 'TOOL_RETIRED' } }, text(result.executedActions));
+  assert.deepEqual(result.pendingActions, []);
+  assert.deepEqual(await canvasWrites(canvas.id), before, 'no action row, no write, no version');
+  assert.ok(!text(result.assistantBlocks).includes(phrase), 'the run\'s blocks keep no canvas text');
+  assert.ok(!text(result.executedActions).includes(phrase), 'the run\'s executed calls keep no canvas text');
+});
+
+test('A1: a write_canvas action queued before A1 is refused on approval with WRITE_CANVAS_RETIRED_ERROR; no write, no version', { skip }, async () => {
+  const { member, member2 } = fx.people;
+  await setTrust('standard');
+  const room = await insertChat([member, member2]);
+  const canvas = await chatCanvas(room, token('a1approve'));
+  const phrase = token('a1approvebody');
+  const params = { space_name: await spaceName(room), title: `Title ${phrase}`, content: `Body ${phrase}` };
+  // As Defty queued it from chat before A1.
+  const actionId = randomUUID();
+  await fx.client.query(`INSERT INTO agent_actions (id, org_id, user_id, conversation_id, source, action, params, approval_tier, approval_status)
+    VALUES ($1, $2, $3, $4, 'chat', 'write_canvas', $5::jsonb, 'quick', 'pending')`, [actionId, fx.orgId, member, room, JSON.stringify(params)]);
+  const before = await canvasWrites(canvas.id);
+
+  // The card's Approve (the web route).
+  const approved = await fx.request(member, 'POST', `/api/agent/actions/${actionId}/approve`, {});
+  assert.equal(approved.status, 200, await approved.clone().text());
+  const answer = await approved.json() as { status?: string; error?: string };
+  assert.equal(answer.status, 'pending', text(answer));
+  assert.equal(answer.error, WRITE_CANVAS_RETIRED_ERROR);
+  const { rows: [row] } = await fx.client.query('SELECT approval_status, executed_at, error, params FROM agent_actions WHERE id = $1', [actionId]);
+  assert.equal(row.approval_status, 'pending', 'still the requester\'s to reject');
+  assert.equal(row.executed_at, null);
+  assert.equal(row.error, WRITE_CANVAS_RETIRED_ERROR);
+  assert.deepEqual(row.params, params, 'the stored proposal is left as it was');
+
+  // The approval resolver, for any other caller.
+  const resolved = await approveAction(actionId, member);
+  assert.deepEqual(resolved, { status: 'error', code: 'UNSUPPORTED_ACTION', message: WRITE_CANVAS_RETIRED_ERROR });
+
+  assert.deepEqual(await canvasWrites(canvas.id), before, 'no write, no version');
+  assert.deepEqual(await blocks(canvas.id), [[canvas.a, 'Alpha intro'], [canvas.b, 'Beta body']]);
+});
+
+test('A1: a plan with a write_canvas step is refused when created; a stored one stops at that step and writes nothing', { skip }, async () => {
+  const { member, member2 } = fx.people;
+  const room = await insertChat([member, member2]);
+  const canvas = await chatCanvas(room, token('a1plan'));
+  const step = { id: 'canvas', description: 'Rewrite the canvas', tool: 'write_canvas', params: { space_name: await spaceName(room), content: `Plan ${token('a1planbody')}` } };
+
+  await assert.rejects(
+    createPlanRow({ org_id: fx.orgId, user_id: member, created_via: 'api', title: 'Canvas plan', steps: [step] as never }),
+    (error: unknown) => error instanceof Error && error.message === WRITE_CANVAS_RETIRED_ERROR,
+  );
+  // A retired tool is not an access refusal (final review O-F2): 400 TOOL_RETIRED, with the same message.
+  const posted = await fx.request(member, 'POST', '/api/agent-plans', { title: 'Canvas plan', steps: [step] });
+  assert.equal(posted.status, 400, await posted.clone().text());
+  assert.deepEqual(await posted.json(), { error: WRITE_CANVAS_RETIRED_ERROR, code: 'TOOL_RETIRED' });
+
+  // A plan stored before A1 runs its first step, then stops at the canvas step.
+  const before = await canvasWrites(canvas.id);
+  const planId = randomUUID();
+  const steps = [{ id: 'list', description: 'List projects', tool: 'list_projects', params: {} }, step].map((s) => ({ ...s, status: 'pending' }));
+  await fx.client.query(`INSERT INTO agent_plans (id, org_id, user_id, title, steps, status, current_step, context)
+    VALUES ($1, $2, $3, 'Stored before', $4::jsonb, 'approved', 0, '{"created_via":"api"}'::jsonb)`,
+  [planId, fx.orgId, member, JSON.stringify(steps)]);
+  await executePlan(planId, fx.orgId, member);
+  const { rows: [plan] } = await fx.client.query('SELECT status, error, current_step, steps FROM agent_plans WHERE id = $1', [planId]);
+  assert.equal(plan.status, 'paused', text(plan));
+  assert.equal(plan.error, WRITE_CANVAS_RETIRED_ERROR);
+  assert.equal(plan.current_step, 1);
+  assert.deepEqual(plan.steps.map((s: { status: string }) => s.status), ['completed', 'failed']);
+  const { rows: handed } = await fx.client.query('SELECT id FROM agent_actions WHERE org_id = $1 AND plan_id = $2', [fx.orgId, planId]);
+  assert.deepEqual(handed, [], 'nothing is queued');
+  assert.deepEqual(await canvasWrites(canvas.id), before, 'no write, no version');
+});
+
+test('A1 final review (I1): Defty\'s create_plan with a write_canvas step gets the retired tool result naming edit_document, and no plan is saved', { skip }, async () => {
+  const { member, member2 } = fx.people;
+  await setTrust('standard');
+  const room = await insertChat([member, member2]);
+  const canvas = await chatCanvas(room, token('a1fplan'));
+  const before = await canvasWrites(canvas.id);
+  const phrase = token('a1fplanbody');
+  const planTitle = `Canvas plan ${run}`;
+  const callId = `toolu_m7_a1fplan_${run}`;
+  const { triggerId, results } = await askDefty({ asker: member, spaceId: room, content: 'Plan a rewrite of the canvas', turns: [[{ id: callId, name: 'create_plan', input: {
+    title: planTitle,
+    steps: [{ id: 'canvas', description: 'Rewrite the canvas', tool: 'write_canvas', params: { space_name: await spaceName(room), content: `Plan ${phrase}` } }],
+  } }]] });
+
+  // The model is told the tool is retired and where to go instead, not that a lookup failed.
+  const reply = results.get(callId);
+  assert.ok(reply?.isError, text(reply));
+  assert.deepEqual(reply.content, { error: WRITE_CANVAS_RETIRED_ERROR, code: 'TOOL_RETIRED' }, text(reply));
+  assert.match(reply.content.error, /edit_document/);
+  const { rows: [saved] } = await fx.client.query('SELECT count(*)::int AS n FROM agent_plans WHERE org_id = $1 AND title = $2', [fx.orgId, planTitle]);
+  assert.equal(saved.n, 0, 'no plan is saved');
+  assert.deepEqual(await canvasWrites(canvas.id), before, 'nothing queued, written or suggested');
+  const [message] = (await deftyMessages(room)).filter((m) => m.metadata?.reply_to_message_id === triggerId);
+  assert.ok(message, 'Defty replied');
+  assert.ok(!text(message).includes(phrase), 'the reply keeps no step text');
+});
+
+/** A plan stored before A1, approved, whose run starts at `currentStep` (the steps before it ran in an earlier run). */
+async function storedPlan(steps: Array<Record<string, unknown>>, currentStep: number): Promise<string> {
+  const planId = randomUUID();
+  await fx.client.query(`INSERT INTO agent_plans (id, org_id, user_id, title, steps, status, current_step, context)
+    VALUES ($1, $2, $3, 'Stored before', $4::jsonb, 'approved', $5, '{"created_via":"api"}'::jsonb)`,
+  [planId, fx.orgId, fx.people.member, JSON.stringify(steps), currentStep]);
+  return planId;
+}
+
+/** Where a stored plan stopped, and whether anything of it was queued. */
+async function storedPlanOutcome(planId: string) {
+  const { rows: [plan] } = await fx.client.query('SELECT status, error, current_step, steps FROM agent_plans WHERE id = $1', [planId]);
+  const { rows: handed } = await fx.client.query('SELECT id FROM agent_actions WHERE org_id = $1 AND plan_id = $2', [fx.orgId, planId]);
+  return { status: plan.status, error: plan.error, current_step: plan.current_step, steps: plan.steps.map((s: { status: string }) => s.status), queued: handed.length };
+}
+
+/** A read_canvas step that completed in an earlier run: the plan kept its ids only, so a reference to it reads the canvas again. */
+const completedCanvasRead = (spaceName: string, documentId: string) => ({
+  id: 'look', description: 'Read the canvas', tool: 'read_canvas', params: { space_name: spaceName }, status: 'completed', result: { exists: true, document_id: documentId },
+});
+
+test('A1 r1: a stored plan stops at its write_canvas step before the step\'s condition reads again the document an earlier step read', { skip }, async (t) => {
+  const { member, member2 } = fx.people;
+  const room = await insertChat([member, member2]);
+  const canvas = await chatCanvas(room, token('a1cond'));
+  const name = await spaceName(room);
+  const before = await canvasWrites(canvas.id);
+  const planId = await storedPlan([
+    completedCanvasRead(name, canvas.id),
+    { id: 'canvas', description: 'Rewrite the canvas', tool: 'write_canvas', params: { space_name: name, content: `Plan ${token('a1condbody')}` },
+      condition: { field: '$step.look.result.exists', operator: 'eq', value: true }, status: 'pending' },
+  ], 1);
+
+  // read_canvas logs its deprecation each time it runs: a read again would say so.
+  const warn = t.mock.method(console, 'warn', () => undefined);
+  await executePlan(planId, fx.orgId, member);
+  const readsAgain = warn.mock.calls.filter((call) => call.arguments[0] === '[deprecated] read_canvas: use read_document').length;
+  warn.mock.restore();
+
+  assert.equal(readsAgain, 0, 'the condition\'s document is not read again');
+  assert.deepEqual(await storedPlanOutcome(planId),
+    { status: 'paused', error: WRITE_CANVAS_RETIRED_ERROR, current_step: 1, steps: ['completed', 'failed'], queued: 0 });
+  assert.deepEqual(await canvasWrites(canvas.id), before, 'no write, no version');
+});
+
+test('A1 r1: a false condition or unmet dependencies don\'t turn a stored write_canvas step\'s refusal into a skip; the next step never runs', { skip }, async () => {
+  const { member, member2 } = fx.people;
+  const room = await insertChat([member, member2]);
+  const canvas = await chatCanvas(room, token('a1skip'));
+  const name = await spaceName(room);
+  const gates: Array<Record<string, unknown>> = [
+    { condition: { field: '$step.look.result.exists', operator: 'eq', value: false } },
+    { depends_on: ['missing'] },
+  ];
+  for (const gate of gates) {
+    const before = await canvasWrites(canvas.id);
+    const later = token('a1later');
+    const planId = await storedPlan([
+      completedCanvasRead(name, canvas.id),
+      { id: 'canvas', description: 'Rewrite the canvas', tool: 'write_canvas', params: { space_name: name, content: `Plan ${token('a1skipbody')}` }, ...gate, status: 'pending' },
+      { id: 'later', description: 'Track the rewrite', tool: 'create_task', params: { title: `Task ${later}` }, status: 'pending' },
+    ], 1);
+    await executePlan(planId, fx.orgId, member);
+
+    assert.deepEqual(await storedPlanOutcome(planId),
+      { status: 'paused', error: WRITE_CANVAS_RETIRED_ERROR, current_step: 1, steps: ['completed', 'failed', 'pending'], queued: 0 }, text(gate));
+    const { rows: [made] } = await fx.client.query('SELECT count(*)::int AS n FROM tasks WHERE org_id = $1 AND title = $2', [fx.orgId, `Task ${later}`]);
+    assert.equal(made.n, 0, `the later step never ran (${text(gate)})`);
+    assert.deepEqual(await canvasWrites(canvas.id), before, `no write, no version (${text(gate)})`);
+  }
+});
+
+test('A1: edit_document on the canvas document follows the asker\'s setting: with "Always suggest first" it lands as a suggestion', { skip }, async () => {
+  const { member, member2 } = fx.people;
+  await setTrust('standard');
+  await setMode(member, 'suggest');
+  const room = await insertChat([member, member2]);
+  const canvas = await chatCanvas(room, token('a1edit'));
+  const phrase = token('a1edited');
+  // The way A1's refusal points: read the canvas for its document's id, then edit that document.
+  const read: Call = { id: `toolu_m7_a1read_${run}`, name: 'read_canvas', input: { space_name: await spaceName(room) } };
+  const change = { ...edit(canvas.id, canvas.b, `Beta ${phrase}`), id: `toolu_m7_a1edit_${run}` };
+  const { results } = await askDefty({ asker: member, spaceId: room, content: 'Tighten the second paragraph of the canvas', turns: [[read], [change]] });
+
+  const readReply = results.get(read.id!);
+  assert.equal(readReply?.content.result?.canvas?.document_id, canvas.id, text(readReply));
+  const reply = results.get(change.id);
+  assert.ok(reply && !reply.isError, text(reply));
+  assert.equal(reply.content.landing, 'suggest', text(reply));
+  assert.equal(reply.content.reason, 'mode_suggest');
+  const [action, ...more] = await editActions(canvas.id);
+  assert.equal(more.length, 0, 'one action');
+  assert.equal(action.approval_status, 'pending');
+  const [suggestion, ...others] = await suggestionsOf(canvas.id);
+  assert.equal(others.length, 0);
+  assert.equal(suggestion.action_id, action.id);
+  assert.equal(suggestion.status, 'pending');
+  assert.equal(suggestion.asker_user_id, member);
+  assert.deepEqual(await blocks(canvas.id), [[canvas.a, 'Alpha intro'], [canvas.b, 'Beta body']], 'nothing went in');
 });

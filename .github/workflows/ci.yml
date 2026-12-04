@@ -252,6 +252,8 @@ jobs:
           src/lib/template-previews.test.ts
           src/lib/document-links.test.ts
           src/components/jump-to-latest-pill.test.tsx
+          src/lib/palette-documents.test.ts
+          src/lib/note-command.test.ts
       - name: Install locked browser for mounted App contracts
         run: pnpm exec playwright install --with-deps chromium
       - name: Test public space preview reads
@@ -311,6 +313,8 @@ jobs:
           src/lib/calendar-event-readonly-mounted.test.ts
           src/lib/two-step-recovery-mounted.test.ts
           src/lib/agent-management-mounted.test.ts
+          src/lib/task-references.test.ts
+          src/components/task-reference-item.test.tsx
       - name: Test that signup and setup pages request nothing from a third party
         # Its own step: it starts next dev in apps/web, like
         # link-token-next-browser above, and two dev servers cannot share

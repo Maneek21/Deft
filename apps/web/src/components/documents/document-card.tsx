@@ -258,7 +258,8 @@ export function messageLinkPreviews<T extends { url: string }>(previews: readonl
  * Task U14), all through the same viewer-scoped batcher. For the poster,
  * right after posting, `promptIds` names the documents to show the posting
  * prompt under, in the chat `spaceId` (PostingPrompt decides whether it
- * shows). The thread panel passes no prompt. `author` (messageAuthor) and
+ * shows): the chat and the thread panel pass it for a card the viewer just
+ * posted, `/note`'s included (CONN-A4). `author` (messageAuthor) and
  * `selfId` (the viewer's user id) give a locked card its next step.
  */
 export function MessageDocuments({

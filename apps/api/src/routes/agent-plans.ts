@@ -15,6 +15,7 @@ import {
   PlanAccessError,
   planStepsForStorage,
   planWithDocumentReferences,
+  retiredPlanToolRefusal,
   type PlanStep,
 } from '../lib/agent-plans.js';
 import { getActiveOrgMembership } from '../lib/org-membership.js';
@@ -71,6 +72,9 @@ function readsPlanLiterals(plan: { user_id?: string }, viewerId: string): boolea
 
 function planAccessRefusal(err: unknown) {
   if (!(err instanceof PlanAccessError)) return null;
+  // CONN-A final review (O-F2): a retired tool (write_canvas) is a bad request, not an access refusal.
+  const retired = retiredPlanToolRefusal(err);
+  if (retired) return { body: retired, status: 400 as const };
   if (err.message === PLAN_EMPLOYEE_UNAVAILABLE_ERROR) {
     return { body: { error: err.message, code: 'INVALID_AGENT_EMPLOYEE' }, status: 400 as const };
   }

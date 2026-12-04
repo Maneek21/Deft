@@ -43,6 +43,7 @@ import { briefCitationsVisibleSql, linkedDocumentsQuery, previousMeetingNotesQue
 import { driveFolderDocumentsQuery, searchDocumentsQuery } from '../src/lib/agent-document-tools.js';
 import { documentAudienceQuery, documentsOpenableByAllQuery, drivesVisibleToAllQuery } from '../src/lib/document-audience.js';
 import { openableDocumentTitlesQuery } from '../src/lib/agent-message-run-details.js';
+import { searchRouteDocumentsQuery } from '../src/routes/search.js';
 import { setupDrivesFixture, type DrivesFixture } from './fixtures/drives-fixture.js';
 import { planningGrowth, type Growth } from './fixtures/planning-growth.js';
 import { safeTestDatabaseUrl } from './fixtures/safe-test-database.js';
@@ -288,15 +289,13 @@ test('the attention, export and retrieval forms plan within budget', async (t) =
       ...DRIVES_DOCUMENTS.filter((dataset) => ['data/document_versions.jsonl', 'data/document_attachments.jsonl'].includes(dataset.path))
         .map((dataset): [string, Statement] => [`export ${dataset.path} (a guest)`, query(dataset.query(guestExport))]),
       ['export documents/<id>.md', query(documentMarkdownQuery(memberExport))],
-      // Defty's retrieval (retrieveContext's documents until H2) and search's documents group.
+      // Defty's retrieval (retrieveContext's documents until H2).
       ['retrieval', db.select({ id: documents.id, title: documents.title, text: documents.content_text }).from(documents).where(and(
         eq(documents.org_id, fx.orgId), eq(documents.is_deleted, false), visibleDocumentCondition(member, fx.orgId),
         or(ilike(documents.title, `%${words}%`), ilike(documents.content_text, `%${words}%`)),
       )).limit(10).toSQL()],
-      ['search', db.select({ id: documents.id, title: documents.title }).from(documents).where(and(
-        eq(documents.org_id, fx.orgId), visibleDocumentCondition(member, fx.orgId),
-        sql`${documents.search_vector} @@ websearch_to_tsquery('simple', ${words})`,
-      )).orderBy(sql`ts_rank(${documents.search_vector}, websearch_to_tsquery('simple', ${words})) DESC`).limit(10).toSQL()],
+      // GET /api/search's documents group, the route's own query (A2): full text or a title substring.
+      ['search', searchRouteDocumentsQuery({ orgId: fx.orgId, userId: member, q: words }).toSQL()],
     ];
   });
 });

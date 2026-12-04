@@ -34,13 +34,14 @@ import {
 import { getMCPToolsForAgent, parseMCPToolName } from './mcp-tools.js';
 import { isDestructiveAction } from './agent-approval.js';
 import { visibleWikiPageCondition } from './wiki-visibility.js';
-import { logDeprecatedNoteTool, readCanvasDocument, readNoteDocument, searchNoteDocuments } from './legacy-notes.js';
+import { logDeprecatedNoteTool, readCanvasDocument, readNoteDocument, searchNoteDocuments, WRITE_CANVAS_RETIRED_ERROR } from './legacy-notes.js';
 import { runDocumentReadTool } from './agent-document-tools.js';
 import { holdDocumentToolResponse, type DocumentRef, type WithheldRef } from './document-audience.js';
 import { capabilityService } from './capability-service.js';
 import { eq, and, ilike, desc, sql, lt, gte, inArray, or } from 'drizzle-orm';
 import { resolveReadableRoom, retrieveContext, retrievedWikiAudienceCondition } from './retrieve-context.js';
 import { publicSpaceVisibleSql, readableSpaceSql } from './space-visibility.js';
+import { escapeSearchLike } from './search-like.js';
 import { isManager } from '../middleware/privacy-guard.js';
 import { velocityCalculator, workloadAnalyzer, skillsGapAnalyzer } from '../services/team-analytics.js';
 import { generateOneOnePrep } from '../services/oneone-prep.js';
@@ -149,6 +150,10 @@ export async function executeToolCall(
   // `sharedConversationRefused`: set only by the audience gate below (#642),
   // never from a tool's result, so the runner answers with the fixed refusal.
 ): Promise<ToolCallResponse & { withheld?: boolean; sharedConversationRefused?: true }> {
+  // write_canvas is retired (CONN-A1): no longer an action, a model's call
+  // lands here and is answered before anything is read, the room and its
+  // readers included, in every conversation.
+  if (toolName === 'write_canvas') return { result: { error: WRITE_CANVAS_RETIRED_ERROR, code: 'TOOL_RETIRED' }, citations: [] };
   const turnAudience = conversationId && await answersAsDefty(orgId, agentEmployeeId)
     ? (audience && audience.orgId === orgId && audience.conversationId === conversationId && audience.askerId === _userId
       ? audience
@@ -2724,7 +2729,8 @@ async function executeToolCallFor(
     // In a shared conversation each of these is held to its audience, as the
     // document tools are (lib/document-audience.ts).
     case 'read_canvas': {
-      // M7: an alias of read_document now (lib/legacy-notes.ts).
+      // M7: an alias of read_document now (lib/legacy-notes.ts). Its pair
+      // write_canvas is retired: executeToolCall answers it before any read.
       logDeprecatedNoteTool('read_canvas');
       await requireActiveOrgMembership(orgId, _userId);
       const spaceName = typeof params.space_name === 'string' ? params.space_name : '';
@@ -2788,8 +2794,4 @@ async function executeToolCallFor(
     default:
       return { result: { error: `Unknown tool: ${toolName}` }, citations: [] };
   }
-}
-
-function escapeSearchLike(value: string): string {
-  return value.replace(/[\\%_]/g, '\\$&');
 }

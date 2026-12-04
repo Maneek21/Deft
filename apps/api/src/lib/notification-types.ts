@@ -12,6 +12,14 @@ export const UPGRADE_NOTIFICATION_TYPES = ['document_shared'] as const;
 
 export type AnyNotificationType = NotificationType | (typeof UPGRADE_NOTIFICATION_TYPES)[number];
 
+/** The `system` notification subtype telling the asker that an agent's edit
+ * suggestion expired (lib/document-suggestions.ts, which re-exports it).
+ * lib/attention.ts turns it into a `document` item. Defined here, not in
+ * document-suggestions.ts, so attention.ts doesn't import that module, which
+ * imports attention.ts. A later change makes it a notification type of its
+ * own. */
+export const EXPIRED_SUGGESTION_SUBTYPE = 'document_suggestion_expired';
+
 /** The one sanctioned cast from a widened notification type to the stored
  * Drizzle type, for writing `notifications.type`. Every value is a real label
  * of the database enum. */

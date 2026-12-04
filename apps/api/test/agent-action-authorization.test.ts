@@ -29,9 +29,10 @@ import { agentPlanRoutes } from '../src/routes/agent-plans.js';
 import { dashboardRoutes } from '../src/routes/dashboard.js';
 import { inboxRoutes } from '../src/routes/inbox.js';
 import { handlePlanExecutor } from '../src/workers/handlers/plan-executor.js';
+import { WRITE_CANVAS_RETIRED_ERROR } from '../src/lib/legacy-notes.js';
 import { safeTestDatabaseUrl } from './fixtures/safe-test-database.js';
 
-// write_canvas stores the canvas document without a live server (F15).
+// create_note stores its document without a live server (F15).
 process.env.DEFT_DOCUMENTS_LIVE ??= 'off';
 
 const databaseUrl = safeTestDatabaseUrl();
@@ -175,8 +176,9 @@ after(async () => {
 
 /**
  * A chat canvas as the notes move (F14) leaves it: the old row, and its
- * document shared with the chat ("can edit"), mapped. write_canvas writes
- * the document since F15, and a chat with no canvas gets none.
+ * document shared with the chat ("can edit"), mapped. write_canvas is
+ * retired (A1): it refuses before reading the room, so its answer is the
+ * same whether the room has a canvas, and it writes nothing.
  */
 async function movedCanvas(spaceId: string, ownerId: string): Promise<string> {
   const canvasId = randomUUID(), driveId = randomUUID(), documentId = randomUUID();
@@ -387,10 +389,9 @@ test('C03: wiki_write cannot update a space wiki page the acting user cannot see
   assert.equal(own.success, true, own.error);
 });
 
-test('C03: write_canvas, post_thread_reply, post_message and space notes require space membership', { skip: !canRun }, async () => {
+test('C03: post_thread_reply, post_message and space notes require space membership', { skip: !canRun }, async () => {
   const parentId = await insertMessage(privateSpaceId, requesterId, `parent ${suffix}`);
   const cases: Array<[string, Record<string, unknown>]> = [
-    ['write_canvas', { space_name: privateSpaceName, content: 'canvas body' }],
     ['post_thread_reply', { parent_message_id: parentId, content: 'reply body' }],
     ['post_message', { space_id: privateSpaceId, content: 'post body' }],
     ['post_message', { space_name: privateSpaceName, content: 'post body by name' }],
@@ -402,8 +403,6 @@ test('C03: write_canvas, post_thread_reply, post_message and space notes require
     assert.equal(result.success, false, `${action} ${JSON.stringify(params)}`);
     assert.doesNotMatch(result.error ?? '', /member|permission|forbidden/i, 'refusal does not reveal that the target exists');
   }
-  const canvas = await client.query('SELECT count(*)::int AS n FROM canvases WHERE space_id = $1', [privateSpaceId]);
-  assert.equal(canvas.rows[0]?.n, 0);
   const msgs = await client.query(
     "SELECT count(*)::int AS n FROM messages WHERE space_id = $1 AND content IN ('reply body', 'post body', 'post body by name')",
     [privateSpaceId],
@@ -414,17 +413,14 @@ test('C03: write_canvas, post_thread_reply, post_message and space notes require
   const shared = await client.query(`SELECT count(*)::int AS n FROM document_shares WHERE org_id = $1 AND principal_id = $2`, [orgId, privateSpaceId]);
   assert.equal(shared.rows[0]?.n, 0, 'no document shared into the space');
 
-  // A member of the space keeps every one of these writes: the canvas is its document (F15), written by Defty for them,
-  // and the space note a document shared with the space.
+  // A member of the space keeps every one of these writes: the space note is a document shared with the space,
+  // created by Defty for them.
   await ensureDeftyMembership(orgId);
-  const canvasDocument = await movedCanvas(privateSpaceId, requesterId);
   for (const [action, params] of cases) {
     const actionId = await insertAction({ userId: requesterId, action, params, status: 'pending', executed: false });
     const result = await executeAction(actionId, action, params, orgId, requesterId);
     assert.equal(result.success, true, `${action}: ${result.error}`);
   }
-  const written = await client.query('SELECT content_text FROM documents WHERE id = $1', [canvasDocument]);
-  assert.equal(String(written.rows[0]?.content_text).trim(), 'canvas body');
 });
 
 test('R2-2: malformed target types are rejected before any native write', { skip: !canRun }, async () => {
@@ -437,7 +433,6 @@ test('R2-2: malformed target types are rejected before any native write', { skip
   const cases: Array<[string, Record<string, unknown>]> = [
     ['add_knowledge', { space_name: [privateSpaceName], title: `malformed ${suffix}`, content: 'x' }],
     ['add_knowledge', { space_name: { name: privateSpaceName }, title: `malformed2 ${suffix}`, content: 'x' }],
-    ['write_canvas', { space_name: [privateSpaceName], content: 'x' }],
     ['wiki_write', { slug: numericSlug, content: 'overwritten' }],
     ['wiki_write', { slug: `ok-${suffix}`, related_slugs: [numericSlug], content: 'x' }],
     ['post_message', { space_id: [privateSpaceId], content: 'x' }],
@@ -477,7 +472,6 @@ test('R2-4: one accessible target resolves even when an inaccessible sibling sha
   const openCanvas = await movedCanvas(openId, otherMemberId);
   const cases: Array<[string, Record<string, unknown>]> = [
     ['add_knowledge', { space_name: base, title: `sibling knowledge ${suffix}`, content: 'k' }],
-    ['write_canvas', { space_name: base, content: 'sibling canvas' }],
     ['post_message', { space_name: base, content: `sibling post ${suffix}` }],
   ];
   for (const [action, params] of cases) {
@@ -487,11 +481,6 @@ test('R2-4: one accessible target resolves even when an inaccessible sibling sha
   }
   const knowledge = await client.query('SELECT space_id FROM wiki_pages WHERE org_id = $1 AND title = $2', [orgId, `sibling knowledge ${suffix}`]);
   assert.deepEqual(knowledge.rows.map((r) => r.space_id), [openId]);
-  // The canvas written is the plainly named space's document; no other space has one.
-  const canvas = await client.query('SELECT space_id FROM canvases WHERE space_id = ANY($1::text[])', [[openId, siblingId, dupHiddenId]]);
-  assert.deepEqual(canvas.rows.map((r) => r.space_id), [openId]);
-  const canvasText = await client.query('SELECT content_text FROM documents WHERE id = $1', [openCanvas]);
-  assert.equal(String(canvasText.rows[0]?.content_text).trim(), 'sibling canvas');
   const post = await client.query('SELECT space_id FROM messages WHERE org_id = $1 AND content = $2', [orgId, `sibling post ${suffix}`]);
   assert.deepEqual(post.rows.map((r) => r.space_id), [openId]);
 
@@ -500,11 +489,14 @@ test('R2-4: one accessible target resolves even when an inaccessible sibling sha
   const refused = await executeAction(hiddenOnly, 'post_message', { space_name: `${base}-private`, content: 'x' }, orgId, otherMemberId);
   assert.equal(refused.success, false);
   assert.doesNotMatch(refused.error ?? '', /#/, 'no space is listed');
-  // A caller-supplied resolved id is never trusted over the authorized target.
+  // A write_canvas with a forged resolved id is refused before either room is read (A1): the plainly named
+  // room's canvas document keeps its content, and the sibling gets no canvas.
   const forged = { space_name: base, resolved_space_id: siblingId, content: 'forged canvas' };
   const forgedId = await insertAction({ userId: otherMemberId, action: 'write_canvas', params: forged, status: 'pending', executed: false });
   const forgedResult = await executeAction(forgedId, 'write_canvas', forged, orgId, otherMemberId);
-  assert.equal(forgedResult.success, true, forgedResult.error);
+  assert.deepEqual(forgedResult, { success: false, result: null, error: WRITE_CANVAS_RETIRED_ERROR });
+  const openCanvasText = await client.query('SELECT content_text FROM documents WHERE id = $1', [openCanvas]);
+  assert.equal(String(openCanvasText.rows[0]?.content_text ?? '').trim(), '');
   const siblingCanvas = await client.query('SELECT count(*)::int AS n FROM canvases WHERE space_id = $1', [siblingId]);
   assert.equal(siblingCanvas.rows[0]?.n, 0);
 });
@@ -598,7 +590,7 @@ test('R3-1: a native remove_dependency proposal from chat is stored at tier full
   assert.ok(inbox.includes(actionId), 'the inbox lists the proposal');
 });
 
-test('R3-2: approved canvas, knowledge and space-note writes reach an archived space the actor belongs to; posts do not', { skip: !canRun }, async () => {
+test('R3-2: approved knowledge and space-note writes reach an archived space the actor belongs to; posts and canvas writes do not', { skip: !canRun }, async () => {
   const archivedId = randomUUID();
   const archivedName = `w2a1-archived-${suffix}`;
   await client.query(
@@ -610,7 +602,6 @@ test('R3-2: approved canvas, knowledge and space-note writes reach an archived s
   await ensureDeftyMembership(orgId);
   const canvasDocument = await movedCanvas(archivedId, requesterId);
   const writes: Array<[string, Record<string, unknown>]> = [
-    ['write_canvas', { space_name: archivedName, content: 'archived canvas' }],
     ['add_knowledge', { space_name: archivedName, title: `archived knowledge ${suffix}`, content: 'k' }],
     ['create_note', { title: `archived note ${suffix}`, visibility: 'space', visibility_space_id: archivedId }],
   ];
@@ -619,8 +610,6 @@ test('R3-2: approved canvas, knowledge and space-note writes reach an archived s
     const result = await executeAction(actionId, action, params, orgId, requesterId);
     assert.equal(result.success, true, `${action}: ${result.error}`);
   }
-  const canvas = await client.query('SELECT content_text FROM documents WHERE id = $1', [canvasDocument]);
-  assert.equal(String(canvas.rows[0]?.content_text).trim(), 'archived canvas');
   const knowledge = await client.query('SELECT space_id FROM wiki_pages WHERE org_id = $1 AND title = $2', [orgId, `archived knowledge ${suffix}`]);
   assert.deepEqual(knowledge.rows.map((r) => r.space_id), [archivedId]);
   const note = await client.query(`SELECT count(*)::int AS n FROM documents d JOIN document_shares s ON s.document_id = d.id
@@ -632,9 +621,19 @@ test('R3-2: approved canvas, knowledge and space-note writes reach an archived s
     assert.equal(post.success, false, JSON.stringify(params));
   }
   // A non-member still gets the not-found answer for the archived space.
-  const outsider = await insertAction({ userId: otherMemberId, action: 'write_canvas', params: { space_name: archivedName, content: 'x' }, status: 'pending', executed: false });
-  const refused = await executeAction(outsider, 'write_canvas', { space_name: archivedName, content: 'x' }, orgId, otherMemberId);
-  assert.equal(refused.error, `Space "${archivedName}" not found`);
+  const knowledgeParams = { space_name: archivedName, title: `outsider knowledge ${suffix}`, content: 'x' };
+  const outsiderKnowledge = await insertAction({ userId: otherMemberId, action: 'add_knowledge', params: knowledgeParams, status: 'pending', executed: false });
+  const notFound = await executeAction(outsiderKnowledge, 'add_knowledge', knowledgeParams, orgId, otherMemberId);
+  assert.equal(notFound.error, `Space "${archivedName}" not found`);
+  // write_canvas is refused before the room is read (A1): the outsider and the member get the same answer,
+  // and the canvas document is left as it was.
+  for (const actor of [otherMemberId, requesterId]) {
+    const outsider = await insertAction({ userId: actor, action: 'write_canvas', params: { space_name: archivedName, content: 'x' }, status: 'pending', executed: false });
+    const refused = await executeAction(outsider, 'write_canvas', { space_name: archivedName, content: 'x' }, orgId, actor);
+    assert.equal(refused.error, WRITE_CANVAS_RETIRED_ERROR, actor === requesterId ? 'member' : 'outsider');
+  }
+  const canvas = await client.query('SELECT content_text FROM documents WHERE id = $1', [canvasDocument]);
+  assert.equal(String(canvas.rows[0]?.content_text ?? '').trim(), '');
 });
 
 // ─── Plan approval ───────────────────────────────────────────────────────────
