@@ -466,10 +466,12 @@ test('S1-b: the reply-storm detector applies to Autonomous MCP thread replies', 
 // ─── S1-c: legacy /mcp/call deft_post_message ─────────────────────────────
 
 for (const trust of TRUSTS) {
-  test(`S1-c: a healthy ${trust} employee's legacy deft_post_message posts like MCP v1`, async () => {
+  test(`S1-c: a healthy ${trust} employee's legacy deft_post_message by name or id posts like MCP v1`, async () => {
     const content = `s1 c ${trust} ${randomUUID()}`;
     const before = await dailyCount(trust);
-    const res = await legacyCall(trust, { space_name: `s1-general-${run}`, content });
+    const target = trust === 'conservative' ? { space_name: `s1-general-${run}` }
+      : trust === 'standard' ? { space_id: publicSpaceId } : { resolved_space_id: publicSpaceId };
+    const res = await legacyCall(trust, { ...target, content });
     assert.equal(res.status, 200, JSON.stringify(res.body));
     assert.equal(res.body.status, 'ok', JSON.stringify(res.body));
     const rows = await messagesWithContent(content);
