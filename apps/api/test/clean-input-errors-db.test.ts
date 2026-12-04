@@ -1,0 +1,147 @@
+import { test, before, after } from 'node:test';
+import assert from 'node:assert/strict';
+import { randomUUID } from 'node:crypto';
+import pg from 'pg';
+import bcrypt from 'bcryptjs';
+import { Hono } from 'hono';
+import { spaceRoutes } from '../src/routes/spaces.js';
+import { dailyNoteRoutes } from '../src/routes/daily-notes.js';
+import { projectRoutes } from '../src/routes/projects.js';
+import { agentWebhookRoutes } from '../src/routes/agent-webhooks.js';
+import { mcpServerRoutes } from '../src/routes/mcp-server.js';
+import { appNativeRoutes } from '../src/routes/app-native.js';
+import { humanProjectUpdate, humanNoteCreate, humanNoteUpdate, type HumanToolContext } from '../src/lib/mcp-tools/human.js';
+import { AGENT_TOOLS } from '../src/lib/agent-tools.js';
+
+const client = new pg.Client({ connectionString: process.env.DATABASE_URL || 'postgres://postgres:postgres@localhost:5432/deft' });
+const outsider = randomUUID();
+const org = randomUUID(), owner = `clean-owner-${randomUUID()}`, other = randomUUID(), third = randomUUID();
+const key = randomUUID() + randomUUID();
+const ctx: HumanToolContext = { org_id: org, user_id: owner, role: 'owner', scopes: ['read:workspace', 'write:workspace'] };
+const app = new Hono();
+app.use('*', async (c, next) => { c.set('user', { id: owner, org_id: org, role: 'owner' }); await next(); });
+app.route('/spaces', spaceRoutes); app.route('/notes', dailyNoteRoutes); app.route('/projects', projectRoutes);
+app.route('/webhooks', agentWebhookRoutes); app.route('/mcp', mcpServerRoutes); app.route('/native', appNativeRoutes);
+const request = (path: string, data: unknown, method = 'POST') => app.request(path, {
+  method, headers: { 'content-type': 'application/json', authorization: `Bearer ${key}` }, body: JSON.stringify(data),
+});
+let folder: string, note: string, project: string;
+before(async () => {
+  await client.connect();
+  await client.query('INSERT INTO orgs(id,name,slug) VALUES($1,$1,$1)', [org]);
+  for (const id of [owner, other, third]) {
+    await client.query('INSERT INTO users(id,email,name) VALUES($1,$2,$1)', [id, `${id}@test.local`]);
+    await client.query("INSERT INTO org_members(id,org_id,user_id,role,is_active) VALUES($1,$2,$3,'owner',true)", [randomUUID(), org, id]);
+  }
+  await client.query('INSERT INTO users(id,email,name) VALUES($1,$2,$1)', [outsider, `${outsider}@test.local`]);
+  await client.query("INSERT INTO api_keys(id,org_id,name,key_hash,key_prefix,permissions,created_by,rate_limit_per_minute) VALUES($1,$2,'clean',$3,$4,ARRAY['read','write'],$5,1000)", [randomUUID(), org, await bcrypt.hash(key, 4), key.slice(0, 12), owner]);
+  folder = (await (await request('/notes/folders', { name: 'Folder' })).json()).id;
+  note = (await (await request('/notes', { title: 'Note' })).json()).id;
+  project = (await (await request('/projects', { name: 'Project', prefix: 'CLN' })).json()).id;
+});
+after(async () => {
+  await client.query('DELETE FROM space_members WHERE space_id IN (SELECT id FROM spaces WHERE org_id=$1)', [org]);
+  for (const table of ['oauth_audit_events','agent_actions','api_keys','projects','notes','note_folders','spaces','org_members']) {
+    await client.query(`DELETE FROM ${table} WHERE org_id=$1`, [org]);
+  }
+  await client.query('DELETE FROM users WHERE id=ANY($1)', [[owner, other, third, outsider]]);
+  await client.query('DELETE FROM orgs WHERE id=$1', [org]);
+  await client.end();
+});
+async function snapshot() {
+  const result: Record<string, number> = {};
+  for (const table of ['spaces','notes','note_folders','projects','agent_actions','agent_webhooks','oauth_audit_events']) {
+    result[table] = Number((await client.query(`SELECT count(*) FROM ${table} WHERE org_id=$1`, [org])).rows[0].count);
+  }
+  result.shares = Number((await client.query('SELECT count(*) FROM note_shares WHERE note_id=$1', [note])).rows[0].count);
+  return result;
+}
+async function rejects(path: string, data: unknown, method = 'POST') {
+  const counts = await snapshot();
+  const res = await request(path, data, method);
+  assert.equal(res.status, 400, await res.clone().text());
+  assert.equal((await res.json()).code, 'VALIDATION_ERROR');
+  assert.deepEqual(await snapshot(), counts);
+}
+test('W1-PREP-001 duplicate group DM ids never partially create a room', async () => {
+  const res = await request('/spaces', { name: 'Group', type: 'group_dm', user_ids: [other, third, other] });
+  assert.equal(res.status, 201);
+  const room = await res.json();
+  assert.equal((await client.query('SELECT count(*) FROM space_members WHERE space_id=$1', [room.id])).rows[0].count, '3');
+  const again = await request('/spaces', { name: 'Group', type: 'group_dm', user_ids: [third, other] });
+  assert.equal(again.status, 200); assert.equal((await again.json()).id, room.id);
+});
+test('W1-API-006 NUL description is rejected before insert; multiline text stays valid', async () => {
+  await rejects('/spaces', { name: 'Bad', description: 'bad\u0000text' });
+  const res = await request('/spaces', { name: 'Good', description: 'line 1\nline 2' });
+  assert.equal(res.status, 201);
+});
+test('W1-API-002 empty folder PATCH is a 400 and preserves row', async () => {
+  const before = (await client.query('SELECT * FROM note_folders WHERE id=$1', [folder])).rows;
+  await rejects(`/notes/folders/${folder}`, {}, 'PATCH');
+  assert.deepEqual((await client.query('SELECT * FROM note_folders WHERE id=$1', [folder])).rows, before);
+  assert.equal((await request(`/notes/folders/${folder}`, { name: 'Renamed' }, 'PATCH')).status, 200);
+});
+test('W1-API-008 invalid note body creates no default note', async () => { await rejects('/notes', { title: true }); });
+test('W1-API-009 unsupported share permission writes no share', async () => {
+  await rejects(`/notes/${note}/shares`, { user_id: other, permission: 'admin' });
+  const res = await request(`/notes/${note}/shares`, { user_id: other });
+  assert.equal(res.status, 201); assert.equal((await res.json()).permission, 'view');
+});
+test('W1-API-007 lead accepts text ids, blank clears, invalid and nonmembers reject', async () => {
+  for (const lead_id of [true, 'x'.repeat(10000), 'bad\u0000id', 'missing-member', outsider]) await rejects('/projects', { name: 'Bad', prefix: 'BAD', lead_id });
+  for (const [prefix, lead_id, expected] of [['TXT', owner, owner], ['BLK', '  ', null]] as const) {
+    const res = await request('/projects', { name: 'Good', prefix, lead_id });
+    assert.equal(res.status, 201); assert.equal((await res.json()).lead_id, expected);
+  }
+});
+test('W1-API-005 webhook control-character id is rejected before lookup', async () => {
+  for (const agent_employee_id of ['bad\u0000id', true, 'x'.repeat(10000)]) await rejects('/webhooks', { agent_employee_id });
+  assert.equal((await request('/webhooks', { agent_employee_id: 'missing-text-employee' })).status, 404);
+});
+const legacyNames = ['search_tasks','get_task_detail','search_messages','search_knowledge','wiki_search','wiki_read','get_project_progress','get_team_workload','create_task','update_task_status','assign_task','post_message','add_knowledge','wiki_write'];
+test('W1-MCP-003/004 every legacy required parameter is checked before execution/approval', async () => {
+  for (const name of legacyNames) {
+    const schema = AGENT_TOOLS.find(t => t.name === name)!.input_schema;
+    for (const field of schema.required ?? []) {
+      const params = Object.fromEntries((schema.required ?? []).map(key => [key, 'valid']));
+      delete params[field];
+      const counts = await snapshot();
+      const res = await request('/mcp/call', { tool: `deft_${name}`, params });
+      assert.equal(res.status, 400, `${name}.${field}: ${await res.clone().text()}`);
+      const body = await res.json(); assert.equal(body.error.code, 'bad_request'); assert.match(body.error.message, new RegExp(field));
+      assert.deepEqual(await snapshot(), counts);
+    }
+  }
+  assert.equal((await request('/mcp/call', { tool: 'deft_get_team_workload', params: {} })).status, 200);
+});
+test('W1-MCP-010 rejects invalid project names and note titles without writes', async () => {
+  for (const name of ['', true, 42, null]) {
+    const before = (await client.query('SELECT name FROM projects WHERE id=$1', [project])).rows;
+    assert.equal((await humanProjectUpdate({ project_id: project, name }, ctx)).isError, true);
+    assert.deepEqual((await client.query('SELECT name FROM projects WHERE id=$1', [project])).rows, before);
+  }
+  for (const title of [true, 42, null]) {
+    const counts = await snapshot();
+    assert.equal((await humanNoteCreate({ title }, ctx)).isError, true);
+    assert.equal((await humanNoteUpdate({ note_id: note, title }, ctx)).isError, true);
+    assert.deepEqual(await snapshot(), counts);
+    assert.equal((await client.query('SELECT title FROM notes WHERE id=$1', [note])).rows[0].title, 'Note');
+  }
+  assert.ok(!(await humanProjectUpdate({ project_id: project, name: 'Renamed' }, ctx)).isError);
+  assert.ok(!(await humanNoteCreate({ title: 'Valid title' }, ctx)).isError);
+  assert.ok(!(await humanNoteUpdate({ note_id: note, title: '' }, ctx)).isError);
+});
+test('W2-FIX-001 disabled Native Calendar is 404 with the same error code', async () => {
+  const original = process.env.DEFT_APP_NATIVE_CALENDAR_ENABLED;
+  try {
+    process.env.DEFT_APP_NATIVE_CALENDAR_ENABLED = 'false';
+    const counts = await snapshot();
+    const res = await app.request('/native/app/anything/context');
+    assert.equal(res.status, 404); assert.equal((await res.json()).code, 'APP_FEATURE_DISABLED');
+    assert.deepEqual(await snapshot(), counts);
+  } finally {
+    if (original === undefined) delete process.env.DEFT_APP_NATIVE_CALENDAR_ENABLED;
+    else process.env.DEFT_APP_NATIVE_CALENDAR_ENABLED = original;
+  }
+});

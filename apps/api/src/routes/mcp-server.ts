@@ -6,7 +6,7 @@ import { apiKeys, agentEmployees, agentActions, orgMembers, spaceMembers, spaces
 import { executeToolCall } from '../lib/agent-context.js';
 import { shouldAutoExecute, getApprovalTier } from '../lib/agent-approval.js';
 import { executeActionDirect } from '../lib/agent-actions.js';
-import { ACTION_TOOLS } from '../lib/agent-tools.js';
+import { AGENT_TOOLS, ACTION_TOOLS } from '../lib/agent-tools.js';
 import { isAgentToolDisabled } from '../lib/agent-tool-policy.js';
 import { sourceMessageRoomSql, visibleAgentActionSourceSql } from '../lib/module-action-visibility.js';
 import { actionPlanRoomsReadableSql } from '../lib/plan-room-access.js';
@@ -318,7 +318,7 @@ mcpServerRoutes.post('/call', async (c) => {
 
   // Strip deft_ prefix to get the internal tool name
   const internalToolName = body.tool.replace(/^deft_/, '');
-  const params = body.params || {};
+  const params = body.params ?? {};
   const orgId = keyRecord.org_id;
 
   // 5. Resolve agent employee for trust level. This repeats the check on
@@ -331,6 +331,30 @@ mcpServerRoutes.post('/call', async (c) => {
   const { userId, trustLevel, agentEmployeeId } = actor;
   if (isAgentToolDisabled(actor.disabledTools, internalToolName)) {
     return c.json({ error: { code: 'forbidden', message: `Tool '${internalToolName}' is disabled for this agent employee` } }, 403);
+  }
+
+  // Validate the advertised legacy tool's required fields before any action
+  // can execute or be queued. Authorization and tool-disable checks stay first.
+  const inputSchema = AGENT_TOOLS.find(tool => tool.name === internalToolName)!.input_schema;
+  if (!params || typeof params !== 'object' || Array.isArray(params)) {
+    return c.json({ error: { code: 'bad_request', message: 'params must be an object' } }, 400);
+  }
+  for (const field of inputSchema.required ?? []) {
+    if (params[field] === undefined || params[field] === null) {
+      return c.json({ error: { code: 'bad_request', message: `Missing required parameter: ${field}` } }, 400);
+    }
+    const property = inputSchema.properties?.[field] as { type?: string } | undefined;
+    if (property?.type === 'string' && typeof params[field] !== 'string') {
+      return c.json({ error: { code: 'bad_request', message: `Parameter ${field} must be a string` } }, 400);
+    }
+  }
+  // wiki_write only requires title/type when creating, rather than updating.
+  if (internalToolName === 'wiki_write' && !params.slug) {
+    for (const field of ['title', 'type']) {
+      if (typeof params[field] !== 'string' || !params[field].trim()) {
+        return c.json({ error: { code: 'bad_request', message: `Missing required parameter: ${field}` } }, 400);
+      }
+    }
   }
 
   let result: any;
