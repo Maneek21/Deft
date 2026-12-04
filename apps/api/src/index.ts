@@ -60,6 +60,7 @@ import { dailyNoteRoutes } from './routes/daily-notes.js';
 import { driveRoutes } from './routes/drives.js';
 import { docFolderRoutes } from './routes/doc-folders.js';
 import { documentRoutes, documentSettingsRoutes, documentTemplateRoutes } from './routes/documents.js';
+import { taskViewRoutes } from './routes/task-views.js';
 import { documentCommentRoutes } from './routes/document-comments.js';
 import { tagRoutes } from './routes/tags.js';
 import { calendarRoutes } from './routes/calendar.js';
@@ -353,6 +354,8 @@ app.route('/api/doc-folders', docFolderRoutes);
 // S1: a document's comments, before the document routes so /:id/comments is theirs.
 app.route('/api/documents/:id/comments', documentCommentRoutes);
 app.route('/api/documents', documentRoutes);
+// Drives S4: a document's live task view, its rows read for each viewer.
+app.route('/api/task-views', taskViewRoutes);
 app.route('/api/document-templates', documentTemplateRoutes);
 app.route('/api/document-settings', documentSettingsRoutes);
 app.route('/api/tags', tagRoutes);
