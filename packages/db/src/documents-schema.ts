@@ -336,6 +336,8 @@ export const documentComments = pgTable('document_comments', {
   author_user_id: text('author_user_id').notNull(),
   agent_user_id: text('agent_user_id'),
   action_id: text('action_id'),
+  /** The MCP request that made it (S1 fix round 1): one thread per request. */
+  request_key: text('request_key'),
   resolved_at: timestamp('resolved_at'),
   resolved_by: text('resolved_by'),
   is_deleted: boolean('is_deleted').default(false).notNull(),
@@ -343,6 +345,7 @@ export const documentComments = pgTable('document_comments', {
   updated_at: updatedAt(),
 }, (t) => [
   unique('document_comments_org_id_id_key').on(t.org_id, t.id),
+  unique('document_comments_org_request_key').on(t.org_id, t.request_key),
   index('document_comments_document_resolved_idx').on(t.document_id, t.resolved_at),
 ]);
 

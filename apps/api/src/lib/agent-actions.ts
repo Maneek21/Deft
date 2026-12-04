@@ -3618,7 +3618,10 @@ async function executeActionDirectLocked(
   // A refusal (a CommentRefusal: fixed text) is thrown before any row is written.
   let pendingComment: PendingAgentComment | null = null;
   if (action === COMMENT_ON_DOCUMENT_ACTION) {
-    pendingComment = await preparePendingComment({ orgId, askerId: userId, agentEmployeeId: options?.agentEmployeeId ?? null, params });
+    // An MCP request's key (fix round 1) goes on the thread too: a second thread for it fails as a unique violation.
+    pendingComment = await preparePendingComment({
+      orgId, askerId: userId, agentEmployeeId: options?.agentEmployeeId ?? null, params, requestKey: options?.runtimeRequestKey ?? null,
+    });
     params = agentCommentActionParams(pendingComment);
   }
   params = normalizeAgentModuleActionParams(action, params) as Record<string, any>;

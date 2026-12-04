@@ -493,6 +493,7 @@ const DEFINITIONS: Record<string, { constraints: string; indexes: string }> = {
     indexes: [
       'CREATE INDEX document_comments_document_resolved_idx ON public.document_comments USING btree (document_id, resolved_at)',
       'CREATE UNIQUE INDEX document_comments_org_id_id_key ON public.document_comments USING btree (org_id, id)',
+      'CREATE UNIQUE INDEX document_comments_org_request_key ON public.document_comments USING btree (org_id, request_key)',
     ].join(' | '),
   },
   document_comment_replies: {

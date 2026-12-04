@@ -21,7 +21,7 @@ import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
 import { after, before, mock, test, type TestContext } from 'node:test';
 import { PgDialect } from 'drizzle-orm/pg-core';
-import { and, eq, type SQL } from 'drizzle-orm';
+import { and, eq, inArray, type SQL } from 'drizzle-orm';
 import type { jsonToText } from '@deft/doc-schema';
 import { setupDrivesFixture, type DrivesFixture } from './fixtures/drives-fixture.js';
 import { planningGrowth, type Growth } from './fixtures/planning-growth.js';
@@ -479,6 +479,53 @@ test('a member\'s export includes comments only on documents they can open', { s
 });
 
 // ---------------------------------------------------------------------------
+// Fix round 1
+
+test('fix round 1 (1): malformed comment JSON is refused with 400 on a thread, a reply and an edit, and nothing is stored', { skip }, async () => {
+  const { member } = fx.people;
+  const doc = await twoBlocks(await memberDrive('S1: malformed'), token('f1'), 'Malformed plan');
+  const threadId = await startThread(member, doc.id, doc.a, commentBody('A good one'));
+  const malformed: unknown[] = [
+    { type: 'doc', content: {} },
+    { type: 'doc', content: [{ type: 'no_such_node' }] },
+    { type: 'doc', content: [{ type: 'paragraph', content: [{ type: 'text' }] }] },
+    { type: 'doc', content: [{ type: 'paragraph', content: 'text' }] },
+  ];
+  for (const body of malformed) {
+    for (const [method, path, payload] of [
+      ['POST', commentsPath(doc.id), { block_id: doc.a, body_json: body }],
+      ['POST', commentsPath(doc.id, `/${threadId}/replies`), { body_json: body }],
+      ['PATCH', commentsPath(doc.id, `/${threadId}`), { body_json: body }],
+    ] as const) {
+      const refused = await fx.request(member, method, path, payload);
+      assert.equal(refused.status, 400, `${method} ${path} ${JSON.stringify(body)}: ${await refused.clone().text()}`);
+      assert.equal((await json(refused)).code, 'VALIDATION_ERROR');
+    }
+  }
+  const [thread, ...more] = await threads(member, doc.id);
+  assert.equal(more.length, 0, 'no second thread');
+  assert.deepEqual(thread.replies, [], 'no reply');
+  assert.ok(text(thread.body_json).includes('A good one'), 'the body is unchanged');
+});
+
+test('fix round 1 (2): an edit that adds a mention sends document_mention to the newly mentioned person only', { skip }, async () => {
+  const { owner, member, member2, admin } = fx.people;
+  const doc = await twoBlocks(fx.workspaceDriveId, token('f2'), 'Edited mention plan');
+  const threadId = await startThread(member, doc.id, doc.a, commentBody('First draft', [member2]));
+  assert.deepEqual(await noticesOf(threadId), [[member2, 'document_mention'], [owner, 'document_comment']].sort());
+
+  // member2 stays mentioned and admin is added: only admin is told, by a mention.
+  const edited = await fx.request(member, 'PATCH', commentsPath(doc.id, `/${threadId}`), { body_json: commentBody('Second draft', [member2, admin]) });
+  assert.equal(edited.status, 200, await edited.clone().text());
+  assert.deepEqual(await noticesOf(threadId), [[member2, 'document_mention'], [owner, 'document_comment'], [admin, 'document_mention']].sort());
+
+  // The same body again, or a resolve, tells nobody; the actor mentioning themselves isn't told.
+  assert.equal((await fx.request(member, 'PATCH', commentsPath(doc.id, `/${threadId}`), { body_json: commentBody('Second draft', [member2, admin, member]) })).status, 200);
+  assert.equal((await fx.request(member, 'PATCH', commentsPath(doc.id, `/${threadId}`), { resolved: true })).status, 200);
+  assert.deepEqual(await noticesOf(threadId), [[member2, 'document_mention'], [owner, 'document_comment'], [admin, 'document_mention']].sort());
+});
+
+// ---------------------------------------------------------------------------
 // The new list queries plan within F3's budget (document-access-planning-db):
 // under 24 MB private, 48 MB peak, in workspaces of 10, 50 and 200 documents.
 // The export datasets are also measured there with every DRIVES_DOCUMENTS dataset.
@@ -497,13 +544,23 @@ test('the comment list and export queries plan within budget', { skip }, async (
       const orgId = planning.orgId;
       const { rows: [some] } = await planning.client.query('SELECT id FROM documents WHERE org_id = $1 LIMIT 1', [orgId]);
       const documentId = some?.id ?? 'none';
+      // Fix round 1 (minor a): threads on the document, so the replies list is measured as it runs, an IN list of thread ids.
+      const threadIds: string[] = [];
+      for (let index = 0; index < 20 && some; index++) {
+        const id = randomUUID();
+        threadIds.push(id);
+        await planning.client.query(`INSERT INTO document_comments (id, org_id, document_id, block_id, body_json, body_text, author_user_id)
+          VALUES ($1, $2, $3, NULL, '{"type":"doc","content":[]}'::jsonb, '', $4)`, [id, orgId, documentId, member]);
+      }
+      await planning.client.query('ANALYZE document_comments');
       const memberExport = { orgId, scope: { kind: 'member', user_id: member, role: 'member' } } as any;
       const forms: Array<[string, Statement]> = [
         ['comment threads of a document', db.select().from(documentComments).where(and(
           eq(documentComments.org_id, orgId), eq(documentComments.document_id, documentId), eq(documentComments.is_deleted, false),
         )).toSQL()],
         ['comment replies of threads', db.select().from(documentCommentReplies).where(and(
-          eq(documentCommentReplies.org_id, orgId), eq(documentCommentReplies.comment_id, 'none'), eq(documentCommentReplies.is_deleted, false),
+          eq(documentCommentReplies.org_id, orgId), inArray(documentCommentReplies.comment_id, threadIds.length ? threadIds : ['none']),
+          eq(documentCommentReplies.is_deleted, false),
         )).toSQL()],
         ...DRIVES_DOCUMENTS.filter((entry) => entry.path.startsWith('data/document_comment'))
           .map((entry): [string, Statement] => [`export ${entry.path}`, query(entry.query(memberExport))]),

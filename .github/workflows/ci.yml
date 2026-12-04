@@ -816,7 +816,7 @@ jobs:
                 OR (SELECT string_agg(pg_get_indexdef(i.indexrelid), ' | ' ORDER BY c.relname)
                   FROM pg_index i JOIN pg_class c ON c.oid = i.indexrelid
                   WHERE i.indrelid = 'public.document_comments'::regclass AND NOT i.indisprimary)
-                IS DISTINCT FROM 'CREATE INDEX document_comments_document_resolved_idx ON public.document_comments USING btree (document_id, resolved_at) | CREATE UNIQUE INDEX document_comments_org_id_id_key ON public.document_comments USING btree (org_id, id)'
+                IS DISTINCT FROM 'CREATE INDEX document_comments_document_resolved_idx ON public.document_comments USING btree (document_id, resolved_at) | CREATE UNIQUE INDEX document_comments_org_id_id_key ON public.document_comments USING btree (org_id, id) | CREATE UNIQUE INDEX document_comments_org_request_key ON public.document_comments USING btree (org_id, request_key)'
                 OR (SELECT string_agg(conname || ': ' || pg_get_constraintdef(oid), ' | ' ORDER BY conname)
                   FROM pg_constraint WHERE conrelid = 'public.document_comment_replies'::regclass AND contype IN ('c', 'f'))
                 IS DISTINCT FROM 'document_comment_replies_agent_user_id_fkey: FOREIGN KEY (agent_user_id) REFERENCES users(id) | document_comment_replies_author_user_id_fkey: FOREIGN KEY (author_user_id) REFERENCES users(id) | document_comment_replies_comment_fk: FOREIGN KEY (org_id, comment_id) REFERENCES document_comments(org_id, id) | document_comment_replies_org_id_fkey: FOREIGN KEY (org_id) REFERENCES orgs(id)'

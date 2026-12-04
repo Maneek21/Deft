@@ -36,13 +36,13 @@
 // { document_id, block_id?, comment_id }, and the thread appears when the
 // action runs (publishAgentComment): at once when the trust level lets it,
 // else when the person who asked approves it.
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { and, asc, eq, inArray } from 'drizzle-orm';
 import { z } from 'zod';
 import { agentActions, agentEmployees, orgMembers, users } from '@deft/db/schema';
 import { documentCommentReplies, documentComments, documents, type DocumentCommentAnchor } from '@deft/db/documents';
 import { extractNativeMentions, NativeMentionLimitError } from '@deft/shared';
-import { jsonToText, markdownToJson } from '@deft/doc-schema';
+import { getDocumentSchema, jsonToText, markdownToJson } from '@deft/doc-schema';
 import { db } from './db.js';
 import { documentRoleFor, roleAtLeast, type DocRole } from './document-access.js';
 import { liveDocumentState } from './agent-document-write-tools.js';
@@ -76,9 +76,24 @@ const commentNotFound = () => new CommentRefusal(404, 'COMMENT_NOT_FOUND', 'Comm
 const cannotComment = () => new CommentRefusal(403, 'FORBIDDEN_ROLE', 'You can only view this document');
 
 const idSchema = z.string().trim().min(1).max(200);
-/** A comment's body: editor JSON, at most MAX_BODY_BYTES. */
+/**
+ * True when `body` is a document of the editor's schema, checked node by node
+ * (the check documents.ts makes of a new document's content), so that
+ * malformed JSON is a 400 and never reaches jsonToText (fix round 1).
+ */
+function isEditorDocument(body: unknown): boolean {
+  try {
+    getDocumentSchema().nodeFromJSON(body).check();
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/** A comment's body: editor JSON of the document schema, at most MAX_BODY_BYTES. */
 export const commentBodySchema = z.looseObject({ type: z.literal('doc') })
-  .refine((body) => Buffer.byteLength(JSON.stringify(body)) <= MAX_BODY_BYTES, { message: 'The comment is too long' });
+  .refine((body) => Buffer.byteLength(JSON.stringify(body)) <= MAX_BODY_BYTES, { message: 'The comment is too long' })
+  .refine((body) => isEditorDocument(body), { message: 'The comment is not valid editor content' });
 export const commentAnchorSchema = z.object({
   from: z.string().max(4096).optional(),
   to: z.string().max(4096).optional(),
@@ -200,7 +215,8 @@ export async function listComments(userId: string, orgId: string, documentId: st
  * can't open is always 404.
  */
 export async function createComment(userId: string, orgId: string, documentId: string,
-  input: Omit<z.infer<typeof createCommentSchema>, 'block_id'> & { block_id: string | null }): Promise<{ id: string }> {
+  input: Omit<z.infer<typeof createCommentSchema>, 'block_id'> & { block_id: string | null },
+  options: { requestKey?: string | null } = {}): Promise<{ id: string }> {
   await requireRole(db, userId, orgId, documentId, 'comment');
   if (input.block_id !== null) await requireBlock(orgId, documentId, input.block_id);
   const id = randomUUID();
@@ -209,7 +225,7 @@ export async function createComment(userId: string, orgId: string, documentId: s
     await requireRole(tx, userId, orgId, documentId, 'comment');
     await tx.insert(documentComments).values({
       id, org_id: orgId, document_id: documentId, block_id: input.block_id, anchor: input.anchor ?? null,
-      body_json: input.body_json, body_text: text, author_user_id: userId,
+      body_json: input.body_json, body_text: text, author_user_id: userId, request_key: options.requestKey ?? null,
     });
   });
   await tellAboutComment({ orgId, actorId: userId, documentId, commentId: id, text });
@@ -234,19 +250,23 @@ export async function replyToComment(userId: string, orgId: string, documentId: 
 /** Resolves or reopens a thread (comment or above), and edits its body (its author only). */
 export async function updateComment(userId: string, orgId: string, documentId: string, commentId: string,
   input: z.infer<typeof updateCommentSchema>): Promise<void> {
-  await db.transaction(async (tx) => {
+  const newText = input.body_json !== undefined ? bodyText(input.body_json) : null;
+  const previousText = await db.transaction(async (tx) => {
     await requireRole(tx, userId, orgId, documentId, 'comment');
     const thread = await threadForWrite(tx, orgId, documentId, commentId);
     if (input.body_json !== undefined && thread.author_user_id !== userId) {
       throw new CommentRefusal(403, 'NOT_AUTHOR', 'Only the person who wrote this comment can edit it');
     }
     await tx.update(documentComments).set({
-      ...(input.body_json !== undefined ? { body_json: input.body_json, body_text: bodyText(input.body_json) } : {}),
+      ...(input.body_json !== undefined ? { body_json: input.body_json, body_text: newText! } : {}),
       ...(input.resolved === true && thread.resolved_at === null ? { resolved_at: new Date(), resolved_by: userId } : {}),
       ...(input.resolved === false ? { resolved_at: null, resolved_by: null } : {}),
       updated_at: new Date(),
     }).where(and(eq(documentComments.id, commentId), eq(documentComments.org_id, orgId)));
+    return thread.body_text;
   });
+  // Fix round 1: an edited body tells the people it newly mentions (document_mention only, as creation does).
+  if (newText !== null) await tellAboutComment({ orgId, actorId: userId, documentId, commentId, text: newText, previousText });
 }
 
 /** Soft-deletes a thread: its author (who can still comment) or someone with full access. */
@@ -269,6 +289,8 @@ export async function deleteComment(userId: string, orgId: string, documentId: s
 export type PendingAgentComment = {
   commentId: string; documentId: string; blockId: string | null; authorUserId: string; agentUserId: string;
   anchor: DocumentCommentAnchor | null; bodyJson: Body; bodyText: string;
+  /** The MCP request that made it (commentRequestKey), or null. */
+  requestKey: string | null;
 };
 
 const agentCommentSchema = z.object({
@@ -295,17 +317,71 @@ export function commentToolInputForStorage(input: unknown): Record<string, unkno
   return { ...id('document_id'), ...id('block_id'), ...id('comment_id'), ...size('body_markdown'), ...size('quote') };
 }
 
+// ---------------------------------------------------------------------------
+// One MCP request, one thread (fix round 1)
+
+/**
+ * An MCP document_comment request's key, as document_edit's request keys are
+ * made (mcpDocumentEditRequestKey): the workspace, the caller (`scope`: a
+ * person, their client and their idempotency_key, or an employee and its
+ * key), the document and the comment asked for (its block, quote and body).
+ * Stored on the thread (document_comments.request_key, unique per
+ * workspace), so a retry finds the thread it made, even when two calls race.
+ * Null when the call isn't a valid comment.
+ */
+export function commentRequestKey(orgId: string, scope: readonly string[], input: unknown): string | null {
+  const parsed = agentCommentSchema.safeParse(input);
+  if (!parsed.success) return null;
+  const call = parsed.data;
+  const parts = [orgId, 'mcp', ...scope, call.document_id, call.block_id ?? '', call.quote ?? '', call.body_markdown];
+  return `document-comment:${createHash('sha256').update(parts.join('\u0000')).digest('hex')}`;
+}
+
+/** The thread a request made, by its key: references only. */
+export async function commentByRequestKey(orgId: string, requestKey: string): Promise<{ id: string; document_id: string; action_id: string | null } | null> {
+  const [row] = await db.select({ id: documentComments.id, document_id: documentComments.document_id, action_id: documentComments.action_id })
+    .from(documentComments).where(and(eq(documentComments.org_id, orgId), eq(documentComments.request_key, requestKey))).limit(1);
+  return row ?? null;
+}
+
+/** True for the unique violation of a second thread for one request (the two calls raced). */
+export function isCommentRequestConflict(error: unknown): boolean {
+  for (let current: any = error, depth = 0; current && depth < 4; current = current.cause, depth++) {
+    if (current.code === '23505' && current.constraint === 'document_comments_org_request_key') return true;
+  }
+  return false;
+}
+
 /**
  * A person's own comment from MCP (document_comment, { document_id,
  * block_id?, quote?, body_markdown }): made now, as them, with their access.
+ * `requestKey` (commentRequestKey) makes a retry return the thread the first
+ * call made, `replayed`, with nothing written or sent again.
  */
-export async function commentAsPerson(userId: string, orgId: string, params: unknown): Promise<{ id: string; document_id: string }> {
+export async function commentAsPerson(userId: string, orgId: string, params: unknown, requestKey: string): Promise<
+  { id: string; document_id: string; replayed: boolean }
+> {
   const parsed = agentCommentSchema.safeParse(params);
   if (!parsed.success) throw new CommentRefusal(400, 'VALIDATION_ERROR', 'A comment needs document_id and body_markdown; block_id and quote are optional');
   const { document_id: documentId, block_id: blockId, quote, body_markdown: markdown } = parsed.data;
+  const replay = async () => {
+    const prior = await commentByRequestKey(orgId, requestKey);
+    return prior ? { id: prior.id, document_id: prior.document_id, replayed: true } : null;
+  };
+  const first = await replay();
+  if (first) return first;
   const bodyJson = markdownToJson(markdown) as Body;
-  const created = await createComment(userId, orgId, documentId, { block_id: blockId ?? null, ...(quote ? { anchor: { quote } } : {}), body_json: bodyJson });
-  return { id: created.id, document_id: documentId };
+  try {
+    const created = await createComment(userId, orgId, documentId,
+      { block_id: blockId ?? null, ...(quote ? { anchor: { quote } } : {}), body_json: bodyJson }, { requestKey });
+    return { id: created.id, document_id: documentId, replayed: false };
+  } catch (error) {
+    if (isCommentRequestConflict(error)) {
+      const raced = await replay();
+      if (raced) return raced;
+    }
+    throw error;
+  }
 }
 
 /** The agent user and the author of an agent's comment: an employee's own user for both, or Defty for the person who asked. */
@@ -329,7 +405,7 @@ async function agentCommentPeople(executor: Pick<typeof db, 'select'>, orgId: st
  * in it. A refusal is a CommentRefusal.
  */
 export async function preparePendingComment(i: {
-  orgId: string; askerId: string; agentEmployeeId: string | null; params: unknown; executor?: Tx;
+  orgId: string; askerId: string; agentEmployeeId: string | null; params: unknown; executor?: Tx; requestKey?: string | null;
 }): Promise<PendingAgentComment> {
   const parsed = agentCommentSchema.safeParse(i.params);
   if (!parsed.success) throw new CommentRefusal(400, 'VALIDATION_ERROR', 'A comment needs document_id and body_markdown; block_id and quote are optional');
@@ -343,7 +419,7 @@ export async function preparePendingComment(i: {
   const bodyJson = markdownToJson(markdown) as Body;
   return {
     commentId: randomUUID(), documentId, blockId: blockId ?? null, ...people,
-    anchor: quote ? { quote } : null, bodyJson, bodyText: bodyText(bodyJson),
+    anchor: quote ? { quote } : null, bodyJson, bodyText: bodyText(bodyJson), requestKey: i.requestKey ?? null,
   };
 }
 
@@ -352,7 +428,7 @@ export async function storePendingCommentInTx(tx: Tx, orgId: string, actionId: s
   await tx.insert(documentComments).values({
     id: pending.commentId, org_id: orgId, document_id: pending.documentId, block_id: pending.blockId, anchor: pending.anchor,
     body_json: pending.bodyJson, body_text: pending.bodyText, author_user_id: pending.authorUserId, agent_user_id: pending.agentUserId,
-    action_id: actionId, is_deleted: true,
+    action_id: actionId, request_key: pending.requestKey, is_deleted: true,
   });
 }
 
@@ -429,7 +505,11 @@ async function reachable(orgId: string, documentId: string, ids: string[]): Prom
  * header), minus the actor. Each is created on its own, so a failure for one
  * person never stops the rest. Never throws.
  */
-async function tellAboutComment(i: { orgId: string; actorId: string; documentId: string; commentId: string; replyId?: string; text: string }): Promise<void> {
+async function tellAboutComment(i: {
+  orgId: string; actorId: string; documentId: string; commentId: string; replyId?: string; text: string;
+  /** An edit's body before it: only the people newly mentioned are told, and nobody by document_comment. */
+  previousText?: string;
+}): Promise<void> {
   try {
     const [document] = await db.select({ title: documents.title, created_by: documents.created_by }).from(documents)
       .where(and(eq(documents.id, i.documentId), eq(documents.org_id, i.orgId))).limit(1);
@@ -439,8 +519,9 @@ async function tellAboutComment(i: { orgId: string; actorId: string; documentId:
     const repliers = await db.select({ author: documentCommentReplies.author_user_id }).from(documentCommentReplies).where(and(
       eq(documentCommentReplies.org_id, i.orgId), eq(documentCommentReplies.comment_id, i.commentId), eq(documentCommentReplies.is_deleted, false),
     ));
-    const mentioned = mentionedPeople(i.text).filter((id) => id !== i.actorId).slice(0, MAX_RECIPIENTS);
-    const inThread = [thread?.author, ...repliers.map((row) => row.author), document.created_by]
+    const before = i.previousText === undefined ? new Set<string>() : new Set(mentionedPeople(i.previousText));
+    const mentioned = mentionedPeople(i.text).filter((id) => id !== i.actorId && !before.has(id)).slice(0, MAX_RECIPIENTS);
+    const inThread = i.previousText !== undefined ? [] : [thread?.author, ...repliers.map((row) => row.author), document.created_by]
       .filter((id): id is string => typeof id === 'string' && id !== i.actorId && !mentioned.includes(id));
     const commenters = [...new Set(inThread)].slice(0, MAX_RECIPIENTS);
     const allowed = await reachable(i.orgId, i.documentId, [...mentioned, ...commenters]);

@@ -14,7 +14,10 @@
 -- action_id the agent action it came from. An agent's comment that waits for
 -- approval is stored deleted and shown once its action runs. A thread is
 -- resolved (resolved_at, resolved_by) or open; deleting it is a soft delete.
--- The document key is org-qualified.
+-- request_key names the MCP request that made it (document_comment, the
+-- caller and its idempotency_key, the document and the comment), one thread
+-- per request: a retry finds it instead of making another. The document key
+-- is org-qualified.
 CREATE TABLE document_comments (
   id text PRIMARY KEY,
   org_id text NOT NULL REFERENCES orgs(id),
@@ -26,12 +29,14 @@ CREATE TABLE document_comments (
   author_user_id text NOT NULL REFERENCES users(id),
   agent_user_id text REFERENCES users(id),
   action_id text,
+  request_key text,
   resolved_at timestamp,
   resolved_by text,
   is_deleted boolean NOT NULL DEFAULT false,
   created_at timestamp NOT NULL DEFAULT now(),
   updated_at timestamp NOT NULL DEFAULT now(),
   CONSTRAINT document_comments_org_id_id_key UNIQUE (org_id, id),
+  CONSTRAINT document_comments_org_request_key UNIQUE (org_id, request_key),
   CONSTRAINT document_comments_document_fk FOREIGN KEY (org_id, document_id) REFERENCES documents (org_id, id)
 );
 
