@@ -60,3 +60,21 @@ test('unresolvable proxy names and malformed configuration never grant forwardin
   const read = keyReader('missing,10.0.0.0/8,*', async () => { throw new Error('unresolved'); });
   assert.equal(await read('10.0.0.2', { 'x-forwarded-for': '198.51.100.7' }), '10.0.0.2');
 });
+
+
+test('rate-limit keys group IPv6 /64 only, preserving the recorded address', async () => {
+  const { rateLimitAddressKey, createRateLimitClientKey } = await import('../src/lib/invite-client-ip.js');
+  assert.equal(rateLimitAddressKey('2001:db8:1:2::1'), rateLimitAddressKey('2001:0db8:0001:0002:ffff::9'));
+  assert.notEqual(rateLimitAddressKey('2001:db8:1:2::1'), rateLimitAddressKey('2001:db8:1:3::1'));
+  for (const value of ['::ffff:192.0.2.7', '::ffff:c000:207', '0:0:0:0:0:ffff:c000:207'])
+    assert.equal(rateLimitAddressKey(value), '192.0.2.7');
+  assert.notEqual(rateLimitAddressKey('192.0.2.7'), rateLimitAddressKey('192.0.2.8'));
+  const app = new Hono(); const key = createRateLimitClientKey('10.0.0.2');
+  app.get('/', async c => c.text(await key(c)));
+  const read = async (peer: string, headers: Record<string, string>) =>
+    (await app.fetch(new Request('http://test/', { headers }), { incoming: { socket: { remoteAddress: peer } } })).text();
+  assert.equal(await read('10.0.0.7', { 'x-forwarded-for': '2001:db8::1' }), '10.0.0.7');
+  assert.equal(await read('10.0.0.2', { 'x-real-ip': '2001:db8::1' }), '10.0.0.2');
+  assert.equal(await read('10.0.0.2', { 'x-forwarded-for': 'fake,2001:db8::1' }), rateLimitAddressKey('2001:db8::9'));
+  assert.equal(await keyReader('')('2001:db8::1234'), '2001:db8::1234');
+});

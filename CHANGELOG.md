@@ -10,6 +10,9 @@ env vars. Patch versions (`0.X.Y`) are non-breaking fixes only.
 
 ## [Unreleased]
 
+### Fixed
+- Count MCP and two-step requests once, group IPv6 rate limits by /64, and make custom emoji image_url resolve through a safe workspace-member route with raster validation, safe headers, and file cleanup. Web display moves to after launch; it needs an upload UI, a shared image cache, and render tests.
+
 ### Added
 
 - Two-step setup shows a QR code to scan. It is drawn in the browser from the setup URL (the `uqr` encoder, MIT, no dependencies); the setup key and the "Open in an authenticator app on this device" link stay as the fallback. No API change, no migration.
