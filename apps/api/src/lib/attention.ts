@@ -501,15 +501,18 @@ export function notificationToAttentionDraft(notification: LegacyNotification): 
       // A comment on a document, or a mention in one (S2): a document item,
       // shown only while the reader can open it. A comment's notices collapse
       // into one item per thread and person; a mention keys on its thread, or
-      // on the document when it is in the document's body (S3). Naming no
-      // document, it stays a notification item, under the notification rule.
+      // on the document when it is in the document's body (S3). The key is
+      // always computed: an explicit dedupe key in the metadata is ignored, so
+      // no notice can collapse other threads or documents into its item.
+      // Naming no document, it stays a notification item, under the
+      // notification rule.
       const documentId = metadataString(metadata, 'document_id');
       if (documentId) {
         const type = notification.type as AnyNotificationType;
         if (type === 'document_mention') lane = 'needs_you';
         sourceType = 'document';
         sourceId = documentId;
-        dedupeKey = explicitDedupe ?? `${type}:${metadataString(metadata, 'comment_id') ?? documentId}:${notification.user_id}`;
+        dedupeKey = `${type}:${metadataString(metadata, 'comment_id') ?? documentId}:${notification.user_id}`;
       }
       break;
     }

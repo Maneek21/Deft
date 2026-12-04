@@ -120,9 +120,17 @@ test('a comment or mention notice is a document item keyed as ruled; one naming 
   // A mention in a document's body (S3) names the document and no thread: keyed on the document.
   const bodyMention = notificationToAttentionDraft(notice('document_mention', { document_id: 'doc' }));
   assert.deepEqual([bodyMention.sourceType, bodyMention.sourceId, bodyMention.dedupeKey], ['document', 'doc', 'document_mention:doc:reader']);
-  // An explicit key is honoured, as for every other kind.
-  const explicit = notificationToAttentionDraft(notice('document_comment', { document_id: 'doc', comment_id: 'thread', dedupe_key: 'given' }));
-  assert.deepEqual([explicit.sourceType, explicit.sourceId, explicit.dedupeKey], ['document', 'doc', 'given']);
+  // An explicit key in the metadata is ignored: the key always names the thread or document, and the reader.
+  for (const key of ['dedupe_key', 'attention_dedupe_key']) {
+    const comment = notificationToAttentionDraft(notice('document_comment', { document_id: 'doc', comment_id: 'thread', [key]: 'given' }));
+    assert.deepEqual([comment.sourceType, comment.sourceId, comment.dedupeKey], ['document', 'doc', 'document_comment:thread:reader'], key);
+    const mention = notificationToAttentionDraft(notice('document_mention', { document_id: 'doc', comment_id: 'thread', [key]: 'given' }));
+    assert.equal(mention.dedupeKey, 'document_mention:thread:reader', key);
+    const body = notificationToAttentionDraft(notice('document_mention', { document_id: 'doc', [key]: 'given' }));
+    assert.equal(body.dedupeKey, 'document_mention:doc:reader', key);
+  }
+  // Other kinds keep honouring it.
+  assert.equal(notificationToAttentionDraft(notice('document_shared', { document_id: 'doc', dedupe_key: 'given' })).dedupeKey, 'given');
   // Naming no document, neither kind skips the notification rule.
   for (const type of ['document_comment', 'document_mention']) {
     const orphan = notice(type, { comment_id: 'thread' });
