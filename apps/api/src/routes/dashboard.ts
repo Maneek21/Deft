@@ -282,7 +282,11 @@ dashboardRoutes.get('/', async (c) => {
     }
 
     // 8. Unread notification count
-    // Count only notifications whose current source the reader can still see.
+    // Count only notifications whose current source the reader can still see,
+    // by the notification list's own rule (lib/native-mention-visibility.ts):
+    // a guest's count leaves out notices of tasks hidden from them, and
+    // nobody's counts a notice of a chat, message, wiki page or drive they can
+    // no longer read.
     const [notifCount] = await db.select({ count: sql<number>`count(*)::int` })
       .from(notifications)
       .where(and(eq(notifications.org_id, user.org_id), eq(notifications.user_id, user.id), eq(notifications.is_read, false),
