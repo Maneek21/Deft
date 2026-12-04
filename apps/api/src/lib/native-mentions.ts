@@ -193,8 +193,9 @@ export async function reconcileNativeMentions(orgId: string, source: NativeMenti
  * A guest publishes from a chat message or a document body only (G1, the
  * owner's ruling of 4 Dec 2026). A guest's document mention tells a person
  * only when that person can open the document AND the guest can already see
- * them (the people rule); anyone else is told nothing. A guest's task, task
- * comment and wiki page mentions stay refused.
+ * them (the people rule); anyone else is told nothing. The delivery checks
+ * the people rule again (deliverNativeMentionLocked, fix round 1). A guest's
+ * task, task comment and wiki page mentions stay refused.
  */
 export async function publishNativeMentions(
   ctx: NativeMentionContext, source: NativeMentionSource, expectedHash: string, options: { employeeAuthor?: boolean } = {},
@@ -505,6 +506,13 @@ async function deliverNativeMentionLocked(orgId: string, deliveryId: string) {
       // A document body tells people only, never an agent (drives S3); the notification decides its own policy below.
       if (recipient.kind !== 'human') {
         await tx.update(nativeMentionDeliveries).set({ status: 'suppressed', reason: 'not_a_person', updated_at: new Date() })
+          .where(eq(nativeMentionDeliveries.id, deliveryId));
+        return null;
+      }
+      // The people rule again, as publication applied it (G1 fix round 1): a guest who can no longer see the
+      // person (they left the chat they shared) tells them nothing. Anyone else sees everyone, so this is a no-op.
+      if (!canSeePerson(await visiblePersonIds(await peopleViewer(orgId, pending.actor_user_id, tx), tx), pending.recipient_user_id)) {
+        await tx.update(nativeMentionDeliveries).set({ status: 'suppressed', reason: 'recipient_not_visible', updated_at: new Date() })
           .where(eq(nativeMentionDeliveries.id, deliveryId));
         return null;
       }

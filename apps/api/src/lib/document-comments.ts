@@ -18,6 +18,10 @@
 //   native-mention tokens of `@deft/shared`, `[[deft:person:<id>]]`; the
 //   editor's mention node writes them as text). It does not depend on
 //   DEFT_NATIVE_MENTIONS_ENABLED, which gates only document bodies (S3).
+//   A guest's mention tells only someone the guest can already see (the
+//   people rule; G1, the owner's ruling of 4 Dec 2026). Anyone else counts as
+//   not mentioned, so if they are in the thread they still get the
+//   document_comment below.
 // - `document_comment` to everyone in the thread (its author and everyone
 //   who replied) and the document's creator. Someone mentioned is told once,
 //   by the mention.
@@ -520,7 +524,11 @@ async function tellAboutComment(i: {
       eq(documentCommentReplies.org_id, i.orgId), eq(documentCommentReplies.comment_id, i.commentId), eq(documentCommentReplies.is_deleted, false),
     ));
     const before = i.previousText === undefined ? new Set<string>() : new Set(mentionedPeople(i.previousText));
-    const mentioned = mentionedPeople(i.text).filter((id) => id !== i.actorId && !before.has(id)).slice(0, MAX_RECIPIENTS);
+    // A guest's mention counts only for people the guest can see (G1 fix round 1); null (everyone) for anyone else.
+    // Filtered before `inThread`, so a hidden person in the thread still gets their document_comment.
+    const visible = await visiblePersonIds(await peopleViewer(i.orgId, i.actorId));
+    const mentioned = mentionedPeople(i.text).filter((id) => id !== i.actorId && !before.has(id) && canSeePerson(visible, id))
+      .slice(0, MAX_RECIPIENTS);
     const inThread = i.previousText !== undefined ? [] : [thread?.author, ...repliers.map((row) => row.author), document.created_by]
       .filter((id): id is string => typeof id === 'string' && id !== i.actorId && !mentioned.includes(id));
     const commenters = [...new Set(inThread)].slice(0, MAX_RECIPIENTS);
