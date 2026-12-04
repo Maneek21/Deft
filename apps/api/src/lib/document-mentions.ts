@@ -16,12 +16,15 @@
 //   holding only Defty's write, the person who asked; else, for a store
 //   holding only an employee's write, that employee as its own user (the
 //   first in the event's `agentUserIds`; a write names one), as S1's employee
-//   comments are (fix round 1). A guest author queues nothing: guests publish
-//   mentions only in chat (publishNativeMentions), so the job could only be
-//   refused. Publication tells each newly mentioned person once
-//   (`published_person_ids`), only someone who can open the document (F3,
-//   nativeSourceAccessSql) and who may see the author (the people rule),
-//   never the author and never an agent; the delivery is one
+//   comments are (fix round 1). A guest author queues it too (G1, the owner's
+//   ruling of 4 Dec 2026): a guest's mention in a document tells the person
+//   only when they can open the document AND the guest can already see them
+//   (the people rule for guests); anyone else is told nothing. A document
+//   body is the only source besides chat a guest publishes from
+//   (publishNativeMentions). Publication tells each newly mentioned person
+//   once (`published_person_ids`), only someone who can open the document
+//   (F3, nativeSourceAccessSql) and whom the author can see (the people
+//   rule), never the author and never an agent; the delivery is one
 //   `document_mention` notification (native-mentions.ts,
 //   deliverDocumentMention). The author isn't told, but someone told stays
 //   told whoever saves next, so editors taking turns never tell each other
@@ -61,16 +64,17 @@ type Author = { userId: string; employeeId?: string };
 /**
  * Who a store's mentions are published as (the header), or null: the first
  * editor, else Defty's asker, else the employee whose write it holds. A
- * guest, an inactive member, Defty's own user or an inactive employee is
+ * guest is an author (G1): publication then tells only the people the guest
+ * can see. An inactive member, Defty's own user or an inactive employee is
  * null: publication would refuse them.
  */
 async function storeAuthor(e: DocumentStoredEvent): Promise<Author | null> {
   const person = e.editorIds[0] ?? e.askerIds[0];
   if (person) {
-    const [member] = await db.select({ role: orgMembers.role }).from(orgMembers).innerJoin(users, eq(users.id, orgMembers.user_id))
+    const [member] = await db.select({ id: orgMembers.id }).from(orgMembers).innerJoin(users, eq(users.id, orgMembers.user_id))
       .where(and(eq(orgMembers.org_id, e.orgId), eq(orgMembers.user_id, person), eq(orgMembers.is_active, true), eq(users.kind, 'human')))
       .limit(1);
-    return member && member.role !== 'guest' ? { userId: person } : null;
+    return member ? { userId: person } : null;
   }
   const agentUserId = e.agentUserIds[0];
   if (!agentUserId) return null;

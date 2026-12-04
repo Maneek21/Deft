@@ -189,6 +189,12 @@ export async function reconcileNativeMentions(orgId: string, source: NativeMenti
  * check below still applies (edit on the document, the people rule, each
  * recipient's access). Never for Defty's own user, and never for any other
  * source kind.
+ *
+ * A guest publishes from a chat message or a document body only (G1, the
+ * owner's ruling of 4 Dec 2026). A guest's document mention tells a person
+ * only when that person can open the document AND the guest can already see
+ * them (the people rule); anyone else is told nothing. A guest's task, task
+ * comment and wiki page mentions stay refused.
  */
 export async function publishNativeMentions(
   ctx: NativeMentionContext, source: NativeMentionSource, expectedHash: string, options: { employeeAuthor?: boolean } = {},
@@ -215,7 +221,10 @@ export async function publishNativeMentions(
     if (source.kind === 'document' && !roleAtLeast(await documentRoleFor(ctx.userId, ctx.orgId, source.id, tx), 'edit')) {
       throw new NativeMentionError('FORBIDDEN', 'Only an editor can publish the mentions in a document', 403);
     }
-    if (actor.role === 'guest' && source.kind !== 'message') {
+    // A guest publishes from chat and from a document body only (G1, the owner's ruling of 4 Dec 2026); tasks, task
+    // comments and wiki pages stay refused. A document tells a person only when both checks below hold: the guest
+    // can see them (canSeePerson, the people rule) and they can open the document (loadNativeSource as them).
+    if (actor.role === 'guest' && source.kind !== 'message' && source.kind !== 'document') {
       throw new NativeMentionError('FORBIDDEN', 'Mention publication is not available for this source', 403);
     }
     if (nativeContentHash(current.content) !== expectedHash) {
