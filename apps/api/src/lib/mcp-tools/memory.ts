@@ -23,7 +23,11 @@ import { errorResult, textResult } from './types.js';
 import { invalidatePlatformContextCacheFor } from './context.js';
 import { retrieveContext } from '../retrieve-context.js';
 import { wikiPageRelevantToSpaceCondition } from '../wiki-visibility.js';
-import { employeeMcpWikiVisibilityCondition, employeeOwnMemoryCondition } from './employee-wiki-visibility.js';
+import {
+  employeeMcpWikiVisibilityCondition,
+  employeeOwnMemoryCondition,
+  employeeOwnMemoryIlikeCondition,
+} from './employee-wiki-visibility.js';
 import { visibleTaskCondition } from '../task-visibility.js';
 
 const VALID_TYPES = new Set([
@@ -193,38 +197,63 @@ export async function memoryRecall(
       hybrid: false, // FTS-only; pgvector is a separate phase
     });
 
-    // FTS matches on the employee's own memory_write pages (user_id IS NULL),
-    // which retrieveContext intentionally omits when user_id is supplied.
-    const ownMemoryFtsMatches = scope !== 'org'
-      ? await db
-          .select({
-            slug: wikiPages.slug,
-            id: wikiPages.id,
-            title: wikiPages.title,
-            summary: wikiPages.summary,
-            content: wikiPages.content,
-            type: wikiPages.type,
-            agent_employee_id: wikiPages.agent_employee_id,
-            space_id: wikiPages.space_id,
-            origin_space_id: wikiPages.origin_space_id,
-            origin_message_id: wikiPages.origin_message_id,
-            created_via: wikiPages.created_via,
-            version: wikiPages.version,
-            matched_space_id: wikiMatchedSpaceIdExpr(ctx.org_id, spaceId),
-            updated_at: wikiPages.updated_at,
-          })
-          .from(wikiPages)
-          .where(and(
-            eq(wikiPages.org_id, ctx.org_id),
-            eq(wikiPages.is_deleted, false),
-            sql`${wikiPages.type} != 'decision'`,
-            employeeOwnMemoryCondition(ctx.employee_id),
-            ...(retrievalScope ? [retrievalScope] : []),
-            sql`search_vector @@ plainto_tsquery('english', ${query})`,
-          ))
-          .orderBy(desc(wikiPages.confidence), desc(wikiPages.updated_at))
-          .limit(limit)
-      : [];
+    // FTS + literal ILIKE fallback on the employee's own memory_write pages
+    // (user_id IS NULL), which retrieveContext intentionally omits when user_id is supplied.
+    let ownMemoryFtsMatches: typeof exactTermMatches = [];
+    if (scope !== 'org') {
+      const ownMemorySelect = {
+        slug: wikiPages.slug,
+        id: wikiPages.id,
+        title: wikiPages.title,
+        summary: wikiPages.summary,
+        content: wikiPages.content,
+        type: wikiPages.type,
+        agent_employee_id: wikiPages.agent_employee_id,
+        space_id: wikiPages.space_id,
+        origin_space_id: wikiPages.origin_space_id,
+        origin_message_id: wikiPages.origin_message_id,
+        created_via: wikiPages.created_via,
+        version: wikiPages.version,
+        matched_space_id: wikiMatchedSpaceIdExpr(ctx.org_id, spaceId),
+        updated_at: wikiPages.updated_at,
+      };
+      ownMemoryFtsMatches = await db
+        .select(ownMemorySelect)
+        .from(wikiPages)
+        .where(and(
+          eq(wikiPages.org_id, ctx.org_id),
+          eq(wikiPages.is_deleted, false),
+          sql`${wikiPages.type} != 'decision'`,
+          employeeOwnMemoryCondition(ctx.employee_id),
+          ...(retrievalScope ? [retrievalScope] : []),
+          sql`search_vector @@ plainto_tsquery('english', ${query})`,
+        ))
+        .orderBy(desc(wikiPages.confidence), desc(wikiPages.updated_at))
+        .limit(limit);
+      if (ownMemoryFtsMatches.length < limit) {
+        const ilikeCond = employeeOwnMemoryIlikeCondition(query);
+        if (ilikeCond) {
+          const fallbackRows = await db
+            .select(ownMemorySelect)
+            .from(wikiPages)
+            .where(and(
+              eq(wikiPages.org_id, ctx.org_id),
+              eq(wikiPages.is_deleted, false),
+              sql`${wikiPages.type} != 'decision'`,
+              employeeOwnMemoryCondition(ctx.employee_id),
+              ...(retrievalScope ? [retrievalScope] : []),
+              ilikeCond,
+            ))
+            .orderBy(desc(wikiPages.confidence), desc(wikiPages.updated_at))
+            .limit(limit);
+          const seenOwn = new Set(ownMemoryFtsMatches.map((r) => r.id));
+          ownMemoryFtsMatches = [
+            ...ownMemoryFtsMatches,
+            ...fallbackRows.filter((r) => !seenOwn.has(r.id)),
+          ].slice(0, limit);
+        }
+      }
+    }
 
     // Post-filter by explicit wiki scope. Org pages can retain an
     // agent_employee_id for audit, so employee ownership is not the tier.

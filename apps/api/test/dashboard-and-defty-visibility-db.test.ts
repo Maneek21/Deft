@@ -523,6 +523,23 @@ test('Defty resolvePendingActionTargets respects visibleWikiPageCondition for wi
     ]);
     assert.equal(visibleDec.actions.length, 1);
     assert.equal(visibleDec.actions[0].params.resolved_decision_title, orgPage.title);
+
+    // Non-widening guard: an author who left a private room must still be blocked from
+    // updating a space-scoped page in that room via Defty wiki_write.
+    await c.query('DELETE FROM space_members WHERE space_id = $1 AND user_id = $2', [privateRoom, owner]);
+    const departedAuthorWrite = await resolvePendingActionTargets(org, owner, publicRoom, [
+      {
+        action: 'wiki_write',
+        params: {
+          slug: privateSpacePage.slug,
+          content: 'Departed author edit',
+          requested_wiki_update_operation: 'append',
+          requested_wiki_write_mode: 'update',
+        },
+      },
+    ]);
+    assert.equal(departedAuthorWrite.actions.length, 0, 'departed space-page author must not update space page');
+    assert.ok(!JSON.stringify(departedAuthorWrite).includes(privateSpacePage.title), 'must not leak space page title');
   } finally {
     try {
       await c.query('DELETE FROM wiki_pages WHERE org_id = $1', [org]);
@@ -701,7 +718,7 @@ test('MCP platform_context, memory_recall and memory_list enforce employee wiki 
     assert.ok(noQueryText.includes(visibleOrgPage.slug), 'platformContext(no-query) keeps visible org page');
     assert.ok(noQueryText.includes(empOwnMemoryPage.slug), 'platformContext(no-query) keeps employee own memory');
 
-    // 2. platformContext query path with triggering message
+    // 2. platformContext query path with triggering message + cache revocation check
     _clearPlatformContextCache();
     const queryRes = await platformContext(
       {
@@ -716,7 +733,22 @@ test('MCP platform_context, memory_recall and memory_list enforce employee wiki 
     assert.ok(queryText.includes(visibleOrgPage.slug), 'platformContext(query) keeps visible org page');
     assert.ok(queryText.includes(empOwnMemoryPage.slug), 'platformContext(query) keeps employee own memory');
 
-    // 3. memoryRecall across scopes (org-wide + own memory, and space-scoped recall)
+    // Warm cache must drop a page immediately when its scope narrows to another user's private page.
+    await c.query("UPDATE wiki_pages SET scope = 'user', user_id = $1 WHERE id = $2", [owner, visibleOrgPage.id]);
+    const cachedAfterRevoke = await platformContext(
+      {
+        caller_employee_slug: ctx.employee_slug,
+        trigger: { kind: 'message', space_id: publicRoom, triggering_message_id: triggerMsgId },
+      },
+      ctx,
+    );
+    assert.ok(!cachedAfterRevoke.isError, cachedAfterRevoke.content[0]?.text);
+    const cachedText = cachedAfterRevoke.content[0]!.text;
+    assert.equal(JSON.parse(cachedText)._cache_hit, true, 'second call still hits cache');
+    assert.ok(!cachedText.includes(visibleOrgPage.slug), 'cached platformContext must re-filter revoked wiki page');
+    await c.query("UPDATE wiki_pages SET scope = 'org', user_id = $1 WHERE id = $2", [owner, visibleOrgPage.id]);
+
+    // 3. memoryRecall across scopes (org-wide + own memory, ILIKE fallback, and space-scoped recall)
     for (const scope of ['all', 'org', 'own'] as const) {
       const recallRes = await memoryRecall(
         { caller_employee_slug: ctx.employee_slug, query: queryTerm, scope, include_org: true, limit: 20 },
@@ -732,6 +764,17 @@ test('MCP platform_context, memory_recall and memory_list enforce employee wiki 
         assert.ok(recallText.includes(empOwnMemoryPage.slug), `memoryRecall(${scope}) keeps employee own memory`);
       }
     }
+
+    // Literal ILIKE fallback still retrieves employee own memory when extra query terms miss FTS.
+    const ilikeFallbackRes = await memoryRecall(
+      { caller_employee_slug: ctx.employee_slug, query: `${queryTerm} extraunmatchedtoken`, scope: 'own', limit: 10 },
+      ctx,
+    );
+    assert.ok(!ilikeFallbackRes.isError, ilikeFallbackRes.content[0]?.text);
+    assert.ok(
+      ilikeFallbackRes.content[0]!.text.includes(empOwnMemoryPage.slug),
+      'memoryRecall(own) preserves ILIKE fallback for employee own memory',
+    );
 
     const spaceRecallRes = await memoryRecall(
       { caller_employee_slug: ctx.employee_slug, query: queryTerm, scope: 'all', space_id: publicRoom, include_org: true, limit: 20 },

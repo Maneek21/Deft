@@ -38,7 +38,11 @@ import { readEmployeeModuleDiscovery } from '../module-discovery.js';
 import { loadEmployeeProjectAccess } from './employee-project-access.js';
 import { peopleViewer, personVisibleSql, withoutHiddenEmails } from '../people-visibility.js';
 import { visibleProjectSql } from '../project-visibility.js';
-import { employeeMcpWikiVisibilityCondition, employeeOwnMemoryCondition } from './employee-wiki-visibility.js';
+import {
+  employeeMcpWikiVisibilityCondition,
+  employeeOwnMemoryCondition,
+  employeeOwnMemoryIlikeCondition,
+} from './employee-wiki-visibility.js';
 
 type TriggerDescriptor = {
   kind: string;
@@ -313,6 +317,47 @@ export function invalidatePlatformContextCacheFor(employeeId: string) {
   }
 }
 
+/** Re-verify cached wiki snippets and context packets against live employee visibility. */
+async function filterCachedWikiSnippets(
+  parsed: Record<string, unknown>,
+  ctx: ToolContext,
+  employeeUserId: string,
+): Promise<Record<string, unknown>> {
+  const rawSnippets = Array.isArray(parsed.relevant_wiki_snippets)
+    ? (parsed.relevant_wiki_snippets as WikiSnippet[])
+    : [];
+  const rawPackets = Array.isArray(parsed.context_packets)
+    ? (parsed.context_packets as ContextPacket[])
+    : [];
+  const slugs = [
+    ...new Set([
+      ...rawSnippets.map((s) => s.slug),
+      ...rawPackets.flatMap((p) => (Array.isArray(p.items) ? p.items.map((i) => i.slug) : [])),
+    ].filter((slug): slug is string => typeof slug === 'string' && slug.length > 0)),
+  ];
+  if (slugs.length === 0) return parsed;
+  const visibleRows = await db
+    .select({ slug: wikiPages.slug })
+    .from(wikiPages)
+    .where(and(
+      eq(wikiPages.org_id, ctx.org_id),
+      eq(wikiPages.is_deleted, false),
+      inArray(wikiPages.slug, slugs),
+      employeeMcpWikiVisibilityCondition(ctx.employee_id, employeeUserId, ctx.org_id),
+    ));
+  const allowedSlugs = new Set(visibleRows.map((row) => row.slug));
+  return {
+    ...parsed,
+    relevant_wiki_snippets: rawSnippets.filter((s) => allowedSlugs.has(s.slug)),
+    context_packets: rawPackets.map((packet) => {
+      const items = Array.isArray(packet.items)
+        ? packet.items.filter((item) => allowedSlugs.has(item.slug))
+        : [];
+      return { ...packet, item_count: items.length, items };
+    }),
+  };
+}
+
 /** Keep security-sensitive discovery fields live when the base context is cached. */
 export async function mergeFreshEmployeeDiscovery(
   cachedPayload: Record<string, unknown>,
@@ -394,11 +439,13 @@ export async function platformContext(
   const cached = viewer.guest ? undefined : cacheGet(key);
   if (cached) {
     // Re-emit with the cache flag set so callers (and our tests) can tell.
-    // The first content block is a JSON string — we re-parse, tag, re-stringify.
+    // The first content block is a JSON string — we re-parse, tag, re-stringify,
+    // and re-verify wiki snippet visibility live so revoked pages never linger.
     try {
-      const parsed = JSON.parse(cached.content[0]!.text);
+      const parsed = JSON.parse(cached.content[0]!.text) as Record<string, unknown>;
       parsed._cache_hit = true;
-      return textResult(await mergeFreshEmployeeDiscovery(parsed, ctx));
+      const filtered = await filterCachedWikiSnippets(parsed, ctx, projectAccess.userId);
+      return textResult(await mergeFreshEmployeeDiscovery(filtered, ctx));
     } catch {
       return errorResult('Unable to read cached workspace context. Retry platform_context.');
     }
@@ -501,24 +548,26 @@ export async function platformContext(
         wikiSnippets = results.map(snippetFromContextResult);
         // Also merge the employee's own memory_write rows (user_id IS NULL),
         // which retrieveContext intentionally omits when user_id is supplied.
+        // Mirror retrieveContext's FTS + literal ILIKE fallback inside the employee boundary.
         const cleanedQuery = queryText.replace(/\s+/g, ' ').trim();
         if (cleanedQuery.length >= 2) {
-          const ownMemoryRows = await db
-            .select({
-              id: wikiPages.id,
-              slug: wikiPages.slug,
-              title: wikiPages.title,
-              summary: wikiPages.summary,
-              type: wikiPages.type,
-              confidence: wikiPages.confidence,
-              scope: wikiPages.scope,
-              space_id: wikiPages.space_id,
-              origin_space_id: wikiPages.origin_space_id,
-              origin_message_id: wikiPages.origin_message_id,
-              created_via: wikiPages.created_via,
-              matched_space_id: wikiMatchedSpaceIdExpr(ctx.org_id, trigger?.space_id),
-              agent_employee_id: wikiPages.agent_employee_id,
-            })
+          const ownMemorySelect = {
+            id: wikiPages.id,
+            slug: wikiPages.slug,
+            title: wikiPages.title,
+            summary: wikiPages.summary,
+            type: wikiPages.type,
+            confidence: wikiPages.confidence,
+            scope: wikiPages.scope,
+            space_id: wikiPages.space_id,
+            origin_space_id: wikiPages.origin_space_id,
+            origin_message_id: wikiPages.origin_message_id,
+            created_via: wikiPages.created_via,
+            matched_space_id: wikiMatchedSpaceIdExpr(ctx.org_id, trigger?.space_id),
+            agent_employee_id: wikiPages.agent_employee_id,
+          };
+          let ownMemoryRows = await db
+            .select(ownMemorySelect)
             .from(wikiPages)
             .where(and(
               eq(wikiPages.org_id, ctx.org_id),
@@ -529,6 +578,28 @@ export async function platformContext(
             ))
             .orderBy(desc(wikiPages.confidence), desc(wikiPages.updated_at))
             .limit(2);
+          if (ownMemoryRows.length < 2) {
+            const ilikeCond = employeeOwnMemoryIlikeCondition(cleanedQuery);
+            if (ilikeCond) {
+              const fallbackRows = await db
+                .select(ownMemorySelect)
+                .from(wikiPages)
+                .where(and(
+                  eq(wikiPages.org_id, ctx.org_id),
+                  eq(wikiPages.is_deleted, false),
+                  sql`${wikiPages.type} != 'decision'`,
+                  employeeOwnMemoryCondition(ctx.employee_id),
+                  ilikeCond,
+                ))
+                .orderBy(desc(wikiPages.confidence), desc(wikiPages.updated_at))
+                .limit(2);
+              const seenOwn = new Set(ownMemoryRows.map((r) => r.id));
+              ownMemoryRows = [
+                ...ownMemoryRows,
+                ...fallbackRows.filter((r) => !seenOwn.has(r.id)),
+              ].slice(0, 2);
+            }
+          }
           wikiSnippets = mergeWikiSnippets(
             wikiSnippets,
             ownMemoryRows.map((r) => ({

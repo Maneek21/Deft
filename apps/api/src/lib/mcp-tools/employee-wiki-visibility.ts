@@ -1,6 +1,13 @@
-import { and, eq, isNull, or } from 'drizzle-orm';
+import { and, eq, isNull, or, sql, type SQL } from 'drizzle-orm';
 import { wikiPages } from '@deft/db/schema';
 import { visibleWikiPageCondition } from '../wiki-visibility.js';
+
+const WIKI_FALLBACK_STOPWORDS = new Set([
+  'about', 'after', 'agent', 'answer', 'based', 'before', 'could', 'defty',
+  'from', 'give', 'have', 'just', 'know', 'knowledge', 'please', 'read',
+  'should', 'tell', 'that', 'their', 'there', 'this', 'using', 'what', 'when',
+  'where', 'wiki', 'with', 'workspace',
+]);
 
 /**
  * Employee-owned memory rows written by `memory_write` (`scope = 'user'`,
@@ -30,3 +37,40 @@ export function employeeMcpWikiVisibilityCondition(
     employeeOwnMemoryCondition(employeeId),
   );
 }
+
+/**
+ * Literal ILIKE fallback predicate matching `retrieve-context.ts`'s `fetchWikiIlike`
+ * for employee-owned `memory_write` rows when FTS does not fill the limit.
+ */
+export function employeeOwnMemoryIlikeCondition(query: string): SQL | null {
+  const forIlike = query
+    .replace(/\s+/g, ' ')
+    .trim()
+    .replace(/[^a-zA-Z0-9\s]/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+  if (forIlike.length < 2) return null;
+  const words = forIlike.toLowerCase().split(' ').filter(Boolean);
+  const terms = Array.from(
+    new Set(
+      [
+        forIlike,
+        ...words
+          .filter((w) => w.length >= 4 && !WIKI_FALLBACK_STOPWORDS.has(w))
+          .slice(0, 10),
+      ].filter((term) => term.length >= 2),
+    ),
+  );
+  if (terms.length === 0) return null;
+  const clauses = terms.flatMap((term) => {
+    const pattern = `%${term}%`;
+    return [
+      sql`${wikiPages.title} ILIKE ${pattern}`,
+      sql`${wikiPages.slug} ILIKE ${pattern}`,
+      sql`${wikiPages.summary} ILIKE ${pattern}`,
+      sql`${wikiPages.content} ILIKE ${pattern}`,
+    ];
+  });
+  return or(...clauses) ?? null;
+}
+

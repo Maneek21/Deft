@@ -6,7 +6,7 @@ import type { JobData } from '../types.js';
 import { db } from '../../lib/db.js';
 import { messages, users, spaces, spaceMembers, orgMembers, projects, tasks, wikiPages, notes } from '@deft/db/schema';
 import { getApprovalTier } from '../../lib/agent-approval.js';
-import { eq, and, desc, sql, ne, lt, inArray } from 'drizzle-orm';
+import { eq, and, desc, sql, ne, lt, inArray, or } from 'drizzle-orm';
 import { getIO } from '../../socket.js';
 import { runAgentQuery } from '../../lib/agent-runner.js';
 import {
@@ -487,6 +487,16 @@ export async function resolvePendingActionTargets(
             eq(wikiPages.org_id, orgId),
             eq(wikiPages.is_deleted, false),
             visibleWikiPageCondition(userId, orgId),
+            // Retain current space membership for space-scoped updates even
+            // if the requester authored the page before leaving the space.
+            or(
+              ne(wikiPages.scope, 'space'),
+              sql`EXISTS (
+                SELECT 1 FROM ${spaceMembers}
+                WHERE ${spaceMembers.space_id} = ${wikiPages.space_id}
+                  AND ${spaceMembers.user_id} = ${userId}
+              )`,
+            ),
             requestedSlug
               ? eq(wikiPages.slug, requestedSlug)
               : sql`(lower(${wikiPages.title}) = lower(${requestedTitle}) OR ${wikiPages.slug} = ${candidateSlug})`,
