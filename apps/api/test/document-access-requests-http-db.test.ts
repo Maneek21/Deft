@@ -415,21 +415,31 @@ test('asking again while pending tells no one again; within 24 hours of a declin
   assert.deepEqual(await ask(requester, randomUUID(), 'view'), { status: 'requested' });
   const { rows: [still] } = await fx.client.query("SELECT count(*)::int AS n FROM document_access_requests WHERE requester_user_id = $1 AND status = 'pending'", [requester]);
   assert.equal(still.n, MAX_PENDING_ACCESS_REQUESTS);
+  // Ruling 12a: at the cap, a document the caller can open still gets 409 ALREADY_HAS_ACCESS.
+  const { drive: theirs, document: openable } = await documentOf(member, 'Theirs at the cap');
+  await fx.addDriveMember(theirs, { user: requester }, 'view');
+  assert.equal((await ask(requester, openable, 'view', 409)).code, 'ALREADY_HAS_ACCESS');
 });
 
 test('at 19 pending, asking for an unknown id or for a real document leaves the requester unable to tell which: every later answer and everything they can read is the same (ruling 12)', async (t) => {
   if (!fx) return t.skip(SKIP);
   const { member } = fx.people;
-  /** One run: 19 pending, then `probe` (an unknown id, or a real document they can't open), then a further real document. */
+  /**
+   * One run: 19 pending, then `probe` (an unknown id, or a real document they can't open), then a document they can
+   * open (ruling 12a: 409 ALREADY_HAS_ACCESS whatever the count), then a further real document.
+   */
   const run = async (label: string, probeIsReal: boolean) => {
     const requester = await person(`Prober ${label}`);
     const { drive } = await documentOf(member, `Probe drive ${label}`);
     for (let at = 0; at < MAX_PENDING_ACCESS_REQUESTS - 1; at += 1) await ask(requester, await fx!.insertDocument({ driveId: drive, title: `Probe ${label} ${at}` }));
     const probe = probeIsReal ? await fx!.insertDocument({ driveId: drive, title: `Probe ${label} real` }) : randomUUID();
     const further = await fx!.insertDocument({ driveId: drive, title: `Probe ${label} further` });
-    const replace = (text: string) => text.split(requester).join('<requester>').split(probe).join('<probe>').split(further).join('<further>');
+    const mine = await documentOf(member, 'Openable');
+    await fx!.addDriveMember(mine.drive, { user: requester }, 'view');
+    const replace = (text: string) => text.split(requester).join('<requester>').split(probe).join('<probe>').split(further).join('<further>')
+      .split(mine.document).join('<openable>');
     const answers: string[] = [];
-    for (const id of [probe, further, randomUUID(), further]) {
+    for (const id of [probe, mine.document, further, randomUUID(), further]) {
       const res = await fx!.request(requester, 'POST', base(id), { role: 'view' });
       answers.push(`${res.status} ${res.headers.get('content-type')} ${await res.text()}`);
     }
@@ -451,7 +461,9 @@ test('at 19 pending, asking for an unknown id or for a real document leaves the 
   };
   const unknown = await run('unknown', false);
   const real = await run('real', true);
-  assert.ok(unknown.answers.every((answer) => /^202 /.test(answer)), `every answer is 202: ${JSON.stringify(unknown.answers)}`);
+  assert.deepEqual(unknown.answers.map((answer) => answer.slice(0, 3)), ['202', '409', '202', '202', '202'],
+    `202, but 409 for the openable document: ${JSON.stringify(unknown.answers)}`);
+  assert.match(unknown.answers[1]!, /ALREADY_HAS_ACCESS/);
   assert.deepEqual(real, unknown, 'the two runs read the same');
 });
 
@@ -678,6 +690,30 @@ test('through a grant, Full access comes before Can edit, then by name, past the
   assert.deepEqual(await accessRequestReviewers(fx.orgId, document, requester), expected);
   await ask(requester, document);
   assert.deepEqual(await toldAbout((await onlyRequest(document)).id), [...expected].sort());
+});
+
+test('reviewers rank by their effective role: an admin with Full access on an open drive, reached through a Can edit chat with ten editors whose names sort first, is asked (ruling 14a)', async (t) => {
+  if (!fx) return t.skip(SKIP);
+  const { admin, guest } = fx.people;
+  // A guest can't open an open drive, so they may ask; the creator (a guest too) can't edit it, and nobody is named.
+  const requester = await person('Asks an open drive', { role: 'guest' });
+  const open = await fx.insertDrive({ kind: 'open', defaultRole: 'view', name: 'Open drive with an edit chat' });
+  const document = await fx.insertDocument({ driveId: open, title: 'Reached by a chat' });
+  await fx.client.query('UPDATE documents SET created_by = $1 WHERE id = $2', [guest, document]);
+  const space = randomUUID();
+  await fx.client.query("INSERT INTO spaces (id, org_id, name, type, created_by) VALUES ($1, $2, $3, 'private', $4)",
+    [space, fx.orgId, `chat-${space}`, fx.people.owner]);
+  const editors: string[] = [];
+  for (let at = 1; at <= 10; at += 1) editors.push(await person(`Aa Chat editor ${String(at).padStart(2, '0')}`));
+  for (const id of [...editors, admin]) {
+    await fx.client.query('INSERT INTO space_members (id, space_id, user_id) VALUES ($1, $2, $3)', [randomUUID(), space, id]);
+  }
+  await fx.addDriveMember(open, { space }, 'edit');
+  // The admin's grant here is Can edit, but their access is Full: they come first.
+  const expected = [admin, ...editors].slice(0, MAX_ACCESS_REQUEST_REVIEWERS);
+  assert.deepEqual(await accessRequestReviewers(fx.orgId, document, requester), expected);
+  await ask(requester, document);
+  assert.ok((await toldAbout((await onlyRequest(document)).id)).includes(admin), 'the admin is told');
 });
 
 test('an open drive whose members edit by its default role: with no explicit grant and a creator who can\'t edit, the owners and admins are asked, and no member is named or told (ruling 13)', async (t) => {
