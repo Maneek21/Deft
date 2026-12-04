@@ -340,6 +340,11 @@ mcpServerRoutes.post('/call', async (c) => {
     return c.json({ error: { code: 'bad_request', message: 'params must be an object' } }, 400);
   }
   for (const field of inputSchema.required ?? []) {
+    // Both legacy post paths also resolve an explicit id. Keep that target
+    // intact; the handler still applies its membership/visibility checks.
+    const postTargetId = params.space_id ?? params.resolved_space_id;
+    if (internalToolName === 'post_message' && field === 'space_name'
+      && typeof postTargetId === 'string' && postTargetId.trim()) continue;
     if (params[field] === undefined || params[field] === null) {
       return c.json({ error: { code: 'bad_request', message: `Missing required parameter: ${field}` } }, 400);
     }
