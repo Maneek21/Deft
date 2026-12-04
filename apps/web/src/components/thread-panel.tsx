@@ -1,4 +1,6 @@
 'use client';
+
+import { CustomEmoji } from './custom-emoji';
 import { NativeMentionMarkdown } from './native-mention-markdown';
 import { isThreadlessChannelMessageDestination, navigateMessageLink } from './message-link-navigation';
 import { DeftyWorkingIndicator, useDeftyWorking, visibleDeftyWork } from './defty-working-indicator';
@@ -11,7 +13,6 @@ import { useEffect, useRef, useState, useCallback } from 'react';
 import { useRouter } from 'next/navigation';
 import { api } from '@/lib/api';
 import { createNativeCreateIntent } from '@/lib/native-create-intent';
-import { sanitizeHtml } from '@/lib/sanitize';
 import { getSocket } from '@/lib/socket';
 import { ROOM_PENDING_APPROVALS_REFRESH_MS, roomPendingApprovalsRequest, useRoomPendingApprovalsRefresh } from '@/hooks/use-room-pending-approvals-refresh';
 import { watchCatchUp, type CatchUpResult } from '@/lib/space-socket';
@@ -209,7 +210,7 @@ function renderContent(content: string, metadata?: Message['metadata']) {
         '<span class="px-1 py-0.5 rounded text-[13px] font-medium" style="background:rgba(144,128,250,0.15);color:var(--primary)">@$2</span>')
       .replace(/<@([^|]+)\|([^>]+)>/g,
         '<span class="px-1 py-0.5 rounded text-[13px] font-medium" style="background:rgba(144,128,250,0.15);color:var(--primary)">@$2</span>');
-    return <span className="message-content" dangerouslySetInnerHTML={{ __html: sanitizeHtml(processed) }} />;
+    return <span className="message-content"><NativeMentionContent html={processed} /></span>;
   }
 
   return <div className="message-content"><NativeMentionMarkdown content={content} chat
@@ -693,7 +694,7 @@ export function ThreadPanel({ parentMessage, spaceId, onClose }: Props) {
                           transition: '150ms cubic-bezier(0.16, 1, 0.3, 1)',
                         }}
                       >
-                        <span>{displayEmoji(reaction.emoji)}</span>
+                        <span>{<CustomEmoji value={displayEmoji(reaction.emoji)} />}</span>
                         <span className="text-[11px]" style={{ color: 'var(--muted)' }}>
                           {reaction.count}
                         </span>

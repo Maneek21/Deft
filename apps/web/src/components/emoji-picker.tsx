@@ -1,6 +1,7 @@
 'use client';
 
 import { useEffect, useRef, useState, useLayoutEffect, useMemo } from 'react';
+import { CustomEmoji, useCustomEmoji } from './custom-emoji';
 import { EMOJI_DATA, EMOJI_KEYWORDS } from '@/lib/emoji-data';
 
 // ═══ Expanded emoji set (~500 emoji) ═══
@@ -99,6 +100,7 @@ type Props = {
 };
 
 export function EmojiPicker({ onSelect, onClose, anchorRef }: Props) {
+  const { data: customEmoji = [] } = useCustomEmoji();
   const ref = useRef<HTMLDivElement>(null);
   const searchRef = useRef<HTMLInputElement>(null);
   const [pos, setPos] = useState<{ top: number; left: number } | null>(null);
@@ -231,7 +233,7 @@ export function EmojiPicker({ onSelect, onClose, anchorRef }: Props) {
           <div className="text-center py-4 text-[11px]" style={{ color: 'var(--muted)' }}>No emoji found</div>
         )}
         <div className="grid grid-cols-8 gap-0.5">
-          {displayEmoji.map((emoji, i) => (
+          {[...customEmoji.filter(emoji => !search || emoji.name.toLowerCase().includes(search.toLowerCase())).map(emoji => `:${emoji.name}:`), ...displayEmoji].map((emoji, i) => (
             <button key={`${emoji}-${i}`}
               onClick={(e) => { e.stopPropagation(); handleSelect(emoji); }}
               className="w-8 h-8 flex items-center justify-center rounded-md text-[18px] hover:scale-110 transition-transform"
@@ -239,7 +241,7 @@ export function EmojiPicker({ onSelect, onClose, anchorRef }: Props) {
               onMouseEnter={(e) => { (e.currentTarget as HTMLElement).style.background = 'var(--hover-tint)'; }}
               onMouseLeave={(e) => { (e.currentTarget as HTMLElement).style.background = 'transparent'; }}
             >
-              {emoji}
+              <CustomEmoji value={emoji} />
             </button>
           ))}
         </div>

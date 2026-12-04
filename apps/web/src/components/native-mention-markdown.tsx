@@ -1,4 +1,5 @@
 'use client';
+import { CustomEmoji } from './custom-emoji';
 import ReactMarkdown from 'react-markdown';
 import remarkGfm from 'remark-gfm';
 import rehypeSanitize, { defaultSchema } from 'rehype-sanitize';
@@ -6,6 +7,23 @@ import { NativeMentionKindSchema, ResourceOpaqueIdSchema } from '@deft/shared';
 import { isSafeChatHref } from '@/lib/chat-links';
 import { NativeReferenceChip } from './native-reference-chip';
 type MdNode = { type: string; value?: string; url?: string; children?: MdNode[]; position?: { start: { offset?: number }; end: { offset?: number } } };
+function customEmojiReferences() {
+  return (tree: MdNode) => {
+    const walk = (node: MdNode) => {
+      if (['code', 'inlineCode', 'link', 'html'].includes(node.type) || !node.children) return;
+      node.children = node.children.flatMap(child => {
+        if (child.type !== 'text' || !child.value) { walk(child); return [child]; }
+        const parts: MdNode[] = []; let offset = 0;
+        for (const match of child.value.matchAll(/:([a-zA-Z0-9_]+):/g)) {
+          parts.push({ type: 'text', value: child.value.slice(offset, match.index) },
+            { type: 'link', url: '/deft-emoji/' + match[1], children: [{ type: 'text', value: match[0] }] });
+          offset = match.index! + match[0].length;
+        }
+        parts.push({ type: 'text', value: child.value.slice(offset) }); return parts;
+      });
+    }; walk(tree);
+  };
+}
 function nativeReferences() {
   return (tree: MdNode, file: { value?: unknown }) => {
     const walk = (node: MdNode) => {
@@ -63,11 +81,13 @@ function messageFormatting(options: { chat: boolean; linkifyTasks: boolean }) {
 export function NativeMentionMarkdown({ content, chat = false, linkifyTasks = false, resolveHref }: {
   content: string; chat?: boolean; linkifyTasks?: boolean; resolveHref?: (href: string) => string | null;
 }) {
-  return <ReactMarkdown remarkPlugins={[remarkGfm, nativeReferences, [messageFormatting, { chat, linkifyTasks }]]}
+  return <ReactMarkdown remarkPlugins={[remarkGfm, customEmojiReferences, nativeReferences, [messageFormatting, { chat, linkifyTasks }]]}
     rehypePlugins={[[rehypeSanitize, defaultSchema]]}
     components={{
       table: ({ children }) => <div className="overflow-x-auto"><table>{children}</table></div>,
       a: ({ href, children }) => {
+      const emojiName = href?.match(/^\/deft-emoji\/([a-zA-Z0-9_]+)$/)?.[1];
+      if (emojiName) return <CustomEmoji value={`:${emojiName}:`} />;
       if (chat && href?.startsWith('/deft-display/')) return <span
         className="rounded px-1 font-medium" style={{ background: 'var(--accent-muted)', color: 'var(--primary)' }}>{children}</span>;
       const match = href?.match(/^\/deft-reference\/(person|task|wiki_page)\/([^/]+)$/);
