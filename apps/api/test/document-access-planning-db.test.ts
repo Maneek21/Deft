@@ -33,8 +33,11 @@ import {
   visibleDriveCondition,
 } from '../src/lib/document-access.js';
 import { breadcrumbChainQuery, driveTreeDocumentsQuery, favoriteDocumentsQuery, recentDocumentsQuery } from '../src/lib/documents.js';
+import { documentCardsQuery, fullDriveQuery, postableDocumentsQuery, spaceSharedDocumentsQuery } from '../src/lib/chat-documents.js';
 import { newlyReachedQuery } from '../src/lib/document-shares.js';
 import { visibleFilesSql } from '../src/lib/workspace-export/attachments.js';
+import { DRIVES_DOCUMENTS, documentMarkdownQuery } from '../src/lib/workspace-export/datasets-documents.js';
+import type { ExportContext } from '../src/lib/workspace-export/scope.js';
 import { driveListQuery, drivesWithoutManagerQuery } from '../src/lib/drives.js';
 import { setupDrivesFixture, type DrivesFixture } from './fixtures/drives-fixture.js';
 import { planningGrowth, type Growth } from './fixtures/planning-growth.js';
@@ -159,6 +162,26 @@ test('the drive tree and the recent list plan within budget', async (t) => {
   });
 });
 
+test('the chat document forms plan within budget (F13)', async (t) => {
+  if (unavailable) return t.skip(unavailable);
+  await withinBudget(t, async (fx) => {
+    const { member, member2 } = fx.people;
+    const ids = (await db.select({ id: documents.id }).from(documents).where(eq(documents.org_id, fx.orgId)).limit(50)).map((row) => row.id);
+    return [
+      // POST /api/documents/cards: up to 50 cards, each with the viewer's role and the drive's name where they can see it.
+      ['document cards (50 ids)', query(documentCardsQuery(member, fx.orgId, ids))],
+      // GET /api/spaces/:id/documents: a page of the documents shared into a chat (the seed shares one in four with
+      // `other`), the first and a later one, and whether the viewer holds full on some drive (`can_link`).
+      ['documents shared into a chat, first page', query(spaceSharedDocumentsQuery(member2, fx.orgId, fx.spaces.other))],
+      ['documents shared into a chat, later page', query(spaceSharedDocumentsQuery(member2, fx.orgId, fx.spaces.other,
+        { at: '2026-11-26T10:00:00.000000', id: 'share-cursor' }))],
+      ['can_link: full on some drive', fullDriveQuery(member, fx.orgId).toSQL()],
+      // Posting a message with documents: the poster can open each one (at most five).
+      ['posting check (5 ids)', postableDocumentsQuery(member, fx.orgId, ids.slice(0, 5)).toSQL()],
+    ];
+  });
+});
+
 test('the composed Inbox rule for document items plans within budget (F9)', async (t) => {
   if (unavailable) return t.skip(unavailable);
   await withinBudget(t, async (fx) => {
@@ -186,6 +209,8 @@ test('the attention, export and retrieval forms plan within budget', async (t) =
   await withinBudget(t, async (fx) => {
     const { member } = fx.people;
     const words = 'seed document';
+    const memberExport: ExportContext = { orgId: fx.orgId, scope: { kind: 'member', user_id: member, role: 'member' } };
+    const guestExport: ExportContext = { orgId: fx.orgId, scope: { kind: 'member', user_id: fx.people.guest, role: 'guest' } };
     return [
       // GET /api/notifications: the notification rule, with its drive (F4) and document (F9) branches, on every list and count.
       ['notifications list (drive and document branches)', db.select({ id: notifications.id }).from(notifications).where(and(
@@ -202,21 +227,16 @@ test('the attention, export and retrieval forms plan within budget', async (t) =
         eq(attentionItems.org_id, fx.orgId), eq(attentionItems.user_id, member), eq(attentionItems.source_type, 'document'),
         visibleDocumentIdSql(member, sql`${attentionItems.org_id}`, sql`${attentionItems.source_id}`),
       )).orderBy(desc(attentionItems.last_event_at)).limit(50).toSQL()],
-      // A member's workspace export (F17): every dataset filtered by the document id of its rows.
-      ['export documents', query(sql`SELECT export_document.id, export_document.drive_id, export_document.folder_id,
-          export_document.parent_document_id, export_document.title, export_document.content_json,
-          export_document.created_at, export_document.updated_at
-        FROM documents export_document
-        WHERE export_document.org_id = ${fx.orgId} AND export_document.is_deleted = false
-          AND ${visibleDocumentIdSql(member, fx.orgId, sql`export_document.id`)}
-        ORDER BY export_document.created_at, export_document.id`)],
       // A member's export of attachments (F10): a file documents link is decided by them, at view or at edit.
-      ['export files (document images)', query(visibleFilesSql({ orgId: fx.orgId, scope: { kind: 'member', user_id: member, role: 'member' } }))],
-      ['export shares', query(sql`SELECT share.document_id, share.principal_type, share.principal_id, share.role, share.created_at
-        FROM document_shares share
-        WHERE share.org_id = ${fx.orgId} AND share.principal_type = 'user' AND share.principal_id = ${member}
-          AND ${visibleDocumentIdSql(member, fx.orgId, sql`share.document_id`)}
-        ORDER BY share.document_id, share.created_at, share.id`)],
+      ['export files (document images)', query(visibleFilesSql(memberExport))],
+      // A guest's (F17): only while the file is in a document they can open.
+      ['export files (a guest)', query(visibleFilesSql(guestExport))],
+      // A member's workspace export of drives and documents (F17), each dataset as the export runs it, and the
+      // two a guest's export runs differently: no history, and only the files in the document.
+      ...DRIVES_DOCUMENTS.map((dataset): [string, Statement] => [`export ${dataset.path}`, query(dataset.query(memberExport))]),
+      ...DRIVES_DOCUMENTS.filter((dataset) => ['data/document_versions.jsonl', 'data/document_attachments.jsonl'].includes(dataset.path))
+        .map((dataset): [string, Statement] => [`export ${dataset.path} (a guest)`, query(dataset.query(guestExport))]),
+      ['export documents/<id>.md', query(documentMarkdownQuery(memberExport))],
       // Defty's retrieval (retrieveContext's documents until H2) and search's documents group.
       ['retrieval', db.select({ id: documents.id, title: documents.title, text: documents.content_text }).from(documents).where(and(
         eq(documents.org_id, fx.orgId), eq(documents.is_deleted, false), visibleDocumentCondition(member, fx.orgId),

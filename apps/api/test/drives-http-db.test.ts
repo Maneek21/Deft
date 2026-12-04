@@ -978,3 +978,84 @@ test('malformed JSON is refused with 400 VALIDATION_ERROR, even where every fiel
   const { rows: [row] } = await fx.client.query('SELECT name FROM drives WHERE id = $1', [drive]);
   assert.equal(row.name, 'Malformed', 'nothing changed');
 });
+
+test('F11: is_member is true for a direct grant at the default role and for a chat grant, and false for implicit access', async (t) => {
+  if (!fx) return t.skip(SKIP);
+  const { admin, member, member2 } = fx.people;
+  const equalDefault = await createDrive(member2, { name: 'Equal default', kind: 'open', default_role: 'edit' });
+  const notAdded = await createDrive(member2, { name: 'Not added', kind: 'open', default_role: 'edit' });
+  await addMember(member2, equalDefault, { user: member }, 'edit');
+  const chatDrive = await createDrive(member2, { name: 'Via chat', kind: 'private' });
+  await addMember(member2, chatDrive, { space: fx.spaces.team }, 'view');
+  const flags = (rows: Array<Record<string, any>>) => Object.fromEntries(rows.map((row) => [row.id, row.is_member]));
+  const mine = flags(await listOf(member));
+  assert.equal(mine[equalDefault], true, 'a grant at the default role still counts');
+  assert.equal(mine[notAdded], false, 'the open drive default is not membership');
+  assert.equal(mine[chatDrive], true, 'a chat member is a member');
+  assert.equal(flags(await listOf(member2))[equalDefault], true);
+  const adminRows = flags(await listOf(admin));
+  assert.equal(adminRows[equalDefault], false, 'implicit full on an open drive is not membership');
+  assert.equal(adminRows[notAdded], false);
+  assert.equal(adminRows[chatDrive], false, 'an admin-listed private drive is not membership');
+});
+
+test('F11 round 2: owner_name names the owner of another person’s personal drive, and is null when the people rule hides the owner', async (t) => {
+  if (!fx) return t.skip(SKIP);
+  const { admin, guest, member, member2 } = fx.people;
+  const shared = (await call(member2, 'POST', '/api/drives/mine', undefined, 200)).drive.id as string;
+  const adminOwn = (await call(admin, 'POST', '/api/drives/mine', undefined, 200)).drive.id as string;
+  await addMember(member2, shared, { user: member }, 'view');
+  await addMember(member2, shared, { user: guest }, 'view');
+  await addMember(admin, adminOwn, { user: guest }, 'view');
+  const { rows: [name] } = await fx.client.query('SELECT name FROM users WHERE id = $1', [member2]);
+  const byId = (rows: Array<Record<string, any>>) => Object.fromEntries(rows.map((row) => [row.id, row]));
+  const seen = byId(await listOf(member));
+  assert.equal(seen[shared].name, 'My drive', 'the stored name is unchanged');
+  assert.equal(seen[shared].owner_name, name.name, 'a member sees the owner’s name');
+  assert.equal(byId(await listOf(member2))[shared].owner_name, null, 'the caller’s own drive carries no owner name');
+  const asGuest = byId(await listOf(guest));
+  assert.equal(asGuest[shared].owner_name, name.name, 'a guest sees an owner they share a chat with');
+  assert.equal(asGuest[adminOwn].owner_name, null, 'a guest does not get the name of someone they share no chat with');
+  assert.equal(JSON.stringify(asGuest).includes(admin), false, 'and no id of them either');
+});
+
+test('F11 round 2: a chat moved to another workspace no longer makes is_member true', async (t) => {
+  if (!fx) return t.skip(SKIP);
+  const { admin, member2 } = fx.people;
+  const drive = await createDrive(member2, { name: 'Chat moved', kind: 'private' });
+  await addMember(member2, drive, { space: fx.spaces.team }, 'edit');
+  await fx.client.query('INSERT INTO space_members (id, space_id, user_id) VALUES ($1, $2, $3) ON CONFLICT (space_id, user_id) DO NOTHING',
+    [randomUUID(), fx.spaces.team, admin]);
+  try {
+    const before = (await listOf(admin)).find((row) => row.id === drive)!;
+    assert.equal(before.is_member, true, 'a seat in the chat that holds a grant');
+    await fx.client.query('UPDATE spaces SET org_id = $1 WHERE id = $2', [fx.otherOrgId, fx.spaces.team]);
+    const after = (await listOf(admin)).find((row) => row.id === drive)!;
+    assert.equal(after.is_member, false, 'a chat of another workspace grants nothing');
+  } finally {
+    await fx.client.query('UPDATE spaces SET org_id = $1 WHERE id = $2', [fx.orgId, fx.spaces.team]);
+    await fx.client.query('DELETE FROM space_members WHERE space_id = $1 AND user_id = $2', [fx.spaces.team, admin]);
+  }
+});
+
+test('F11: is_mine marks only the caller’s own personal drive, and POST /api/drives/mine is idempotent, guests included', async (t) => {
+  if (!fx) return t.skip(SKIP);
+  const { guest, member, member2 } = fx.people;
+  const first = await call(member, 'POST', '/api/drives/mine', undefined, 200);
+  const second = await call(member, 'POST', '/api/drives/mine', undefined, 200);
+  assert.equal(first.drive.id, second.drive.id);
+  assert.equal(first.drive.kind, 'personal');
+  assert.equal(first.drive.is_mine, true);
+  const { rows } = await fx.client.query(
+    `SELECT id FROM drives WHERE org_id = $1 AND kind = 'personal' AND owner_user_id = $2 AND NOT is_deleted AND frozen_at IS NULL`, [fx.orgId, member]);
+  assert.equal(rows.length, 1, 'one personal drive');
+  // member's drive, shared with member2, is listed for member2 but is not theirs.
+  await addMember(member, first.drive.id, { user: member2 }, 'view');
+  const seen = (await listOf(member2)).find((row) => row.id === first.drive.id)!;
+  assert.equal(seen.is_mine, false);
+  assert.equal(seen.is_member, true);
+  assert.equal((await listOf(member)).find((row) => row.id === first.drive.id)!.is_mine, true);
+  const guestDrive = await call(guest, 'POST', '/api/drives/mine', undefined, 200);
+  assert.equal(guestDrive.drive.kind, 'personal');
+  assert.equal(guestDrive.drive.is_mine, true);
+});
