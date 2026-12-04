@@ -14,7 +14,8 @@
 //   outside their workspace, or a person the people rule hides from them
 //   answers the same shape with no rows: nothing says whether it exists, and
 //   no project is named.
-// - An assignee is named only as the people rule allows; otherwise null.
+// - An assignee is named only as the people rule allows; otherwise null,
+//   with `assignee_hidden` saying someone is assigned (never who).
 // - Status and assignee change through the task routes (PATCH
 //   /api/tasks/:id), never here.
 import { Hono } from 'hono';
@@ -76,19 +77,21 @@ taskViewRoutes.post('/rows', async (c) => {
       limit: config.limit,
     }, { orgId: user.org_id, userId: user.id });
 
-    const rows: TaskViewRow[] = tasks.map((task) => ({
-      id: task.id,
-      key: task.task_key,
-      title: task.title,
-      status: task.status,
-      assignee: task.assignee_id && task.assignee_name && canSeePerson(visiblePeople, task.assignee_id)
-        ? { id: task.assignee_id, name: task.assignee_name }
-        : null,
-      priority: task.priority,
-      due_date: isoDate(task.due_date),
-      project: { id: task.project_id, name: task.project_name },
-      allowed_next_statuses: task.allowed_next_statuses,
-    }));
+    const rows: TaskViewRow[] = tasks.map((task) => {
+      const named = task.assignee_id !== null && task.assignee_name !== null && canSeePerson(visiblePeople, task.assignee_id);
+      return {
+        id: task.id,
+        key: task.task_key,
+        title: task.title,
+        status: task.status,
+        assignee: named ? { id: task.assignee_id!, name: task.assignee_name! } : null,
+        assignee_hidden: task.assignee_id !== null && !named,
+        priority: task.priority,
+        due_date: isoDate(task.due_date),
+        project: { id: task.project_id, name: task.project_name },
+        allowed_next_statuses: task.allowed_next_statuses,
+      };
+    });
     return c.json({ rows });
   } catch (error) {
     console.error('Failed to read task view rows:', error instanceof Error ? error.message : 'unknown error');

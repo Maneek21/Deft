@@ -66,8 +66,10 @@ export type TaskViewRow = {
   key: string;
   title: string;
   status: (typeof TASK_VIEW_STATUSES)[number];
-  /** Null when no one is assigned, or the viewer may not see who is. */
+  /** Null when no one is assigned, or the viewer may not see who is (then `assignee_hidden`). */
   assignee: { id: string; name: string } | null;
+  /** True when someone is assigned whom the people rule hides from the viewer; they are never named. */
+  assignee_hidden: boolean;
   priority: 'p0' | 'p1' | 'p2' | 'p3';
   due_date: string | null;
   project: { id: string; name: string };

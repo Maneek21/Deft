@@ -12,14 +12,19 @@
 // - Status and assignee change through the task routes (PATCH /api/tasks/:id)
 //   and their permissions. A refused change leaves that row read-only.
 //   People are named through the viewer's members list (the people rule).
-// - Task events carry ids only: the view reads its rows again when one names
-//   a task it shows, coalesced so a burst of events makes one request.
+// - Task events carry ids only. Any task event the viewer receives reads the
+//   rows again (a task may have joined the view as well as changed), through
+//   one coalesced, single-flight refresh. A viewer who loses access to a task
+//   gets no event, so the rows are also read again every minute while the
+//   page is visible, and on focus and reconnect (lib/task-view-refresh.ts).
+// - Rows, refusals and read-only marks show only under the session scope
+//   that produced them; nothing shows while there is no scope.
 // - The settings (project, filters, sort, columns, how many) change the node
 //   only while the editor is editable.
 // - At phone width the secondary columns are dropped; only the title and
 //   status stay in the row.
 
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useState } from 'react';
 import Link from 'next/link';
 import useSWR from 'swr';
 import { NodeViewWrapper, ReactNodeViewRenderer, type NodeViewProps } from '@tiptap/react';
@@ -38,7 +43,10 @@ import { api } from '@/lib/api';
 import { useAuth } from '@/lib/auth-context';
 import { sessionSWRKey } from '@/lib/session-cache';
 import { getSocket } from '@/lib/socket';
-import { createCoalescedRefetch, taskEventIds, type TaskEventPayload } from '@/lib/task-event-refetch';
+import {
+  TASK_VIEW_REFRESH_EVENTS, TASK_VIEW_REFRESH_MS, createSingleFlightRefetch, rowsForScope, taskViewAssigneeLabel, taskViewRefreshesOn,
+  type ScopedRows,
+} from '@/lib/task-view-refresh';
 import { statusLabel } from '@/lib/task-status-labels';
 import { MenuSelect, type MenuSelectOption } from '@/components/controls/menu-select';
 import { Checkbox } from '@/components/controls/checkbox';
@@ -60,6 +68,7 @@ const SORT_LABELS: Record<DocumentTaskViewConfig['sort']['by'], string> = {
 };
 const LIMITS = [5, 10, 20, 30, 50] as const;
 const UNASSIGNED = '__unassigned';
+const HIDDEN_ASSIGNEE = '__hidden';
 const ANY = '__any';
 const ME = 'me';
 
@@ -72,11 +81,12 @@ export function taskViewConfigOf(value: unknown): DocumentTaskViewConfig {
 const rowsKey = (scope: SessionScope, config: DocumentTaskViewConfig) =>
   scope ? ['task-view-rows', scope, JSON.stringify(config)] as const : null;
 
-async function fetchRows([, , config]: readonly [string, string, string]): Promise<TaskViewRow[]> {
+/** The rows for a key, tagged with the session scope that fetched them (rowsForScope shows them only under it). */
+async function fetchRows([, scope, config]: readonly [string, string, string]): Promise<ScopedRows<TaskViewRow>> {
   const res = await api.post('/api/task-views/rows', { config: JSON.parse(config) as unknown });
   if (!res.ok) throw new Error(`Request failed (${res.status})`);
   const body = await res.json() as { rows?: TaskViewRow[] };
-  return Array.isArray(body.rows) ? body.rows : [];
+  return { scope, rows: Array.isArray(body.rows) ? body.rows : [] };
 }
 
 function formatDue(value: string | null): string {
@@ -198,6 +208,8 @@ function TaskViewRowItem({ row, columns, members, readOnly, onStatus, onAssignee
   if (row.assignee && !members.some((member) => member.id === row.assignee!.id)) {
     assigneeOptions.push({ value: row.assignee.id, label: row.assignee.name });
   }
+  // Someone the viewer may not see: "Assigned", never named.
+  if (!row.assignee && row.assignee_hidden) assigneeOptions.push({ value: HIDDEN_ASSIGNEE, label: 'Assigned' });
   const show = (column: Column) => columns.includes(column);
   const secondary = 'hidden shrink-0 sm:flex sm:items-center';
   return (
@@ -217,9 +229,10 @@ function TaskViewRowItem({ row, columns, members, readOnly, onStatus, onAssignee
       {show('assignee') && (
         <span className={`${secondary} w-[140px]`}>
           {readOnly
-            ? <span className="truncate text-[12.5px]" style={{ color: 'var(--on-surface-variant)' }}>{row.assignee?.name ?? 'Unassigned'}</span>
-            : <MenuSelect ariaLabel={`Assignee of ${row.key}`} size="sm" variant="flat" value={row.assignee?.id ?? UNASSIGNED}
-                options={assigneeOptions} onChange={(value) => onAssignee(row, value === UNASSIGNED ? null : value)} />}
+            ? <span className="truncate text-[12.5px]" style={{ color: 'var(--on-surface-variant)' }}>{taskViewAssigneeLabel(row)}</span>
+            : <MenuSelect ariaLabel={`Assignee of ${row.key}`} size="sm" variant="flat"
+                value={row.assignee?.id ?? (row.assignee_hidden ? HIDDEN_ASSIGNEE : UNASSIGNED)} options={assigneeOptions}
+                onChange={(value) => { if (value !== HIDDEN_ASSIGNEE) onAssignee(row, value === UNASSIGNED ? null : value); }} />}
         </span>
       )}
       {show('priority') && <span className={`${secondary} w-[64px] text-[12.5px]`} style={{ color: 'var(--on-surface-variant)' }}>{PRIORITY_LABELS[row.priority] ?? row.priority}</span>}
@@ -232,19 +245,25 @@ function TaskViewRowItem({ row, columns, members, readOnly, onStatus, onAssignee
 function TaskViewNodeView({ node, editor, updateAttributes }: NodeViewProps) {
   const { sessionCacheScope: scope } = useAuth();
   const config = useMemo(() => taskViewConfigOf(node.attrs.config), [node.attrs.config]);
-  const rows = useSWR(rowsKey(scope, config), fetchRows, { keepPreviousData: true });
+  // No keepPreviousData: rows never carry over to another key, and so never to another scope.
+  const rows = useSWR(rowsKey(scope, config), fetchRows, {
+    refreshInterval: TASK_VIEW_REFRESH_MS, refreshWhenHidden: false, revalidateOnFocus: true, revalidateOnReconnect: true,
+  });
+  const shown = rowsForScope(rows.data, scope);
   const members = useSWR<Member[]>(membersKey(scope), fetchScopedJson, { revalidateOnFocus: false });
   const [editing, setEditing] = useState(false);
-  const [readOnlyIds, setReadOnlyIds] = useState<ReadonlySet<string>>(new Set());
-  const [problem, setProblem] = useState<string | null>(null);
+  // Kept with the scope they came from, and shown only under it.
+  const [readOnly, setReadOnly] = useState<{ scope: string; ids: ReadonlySet<string> } | null>(null);
+  const [problemState, setProblemState] = useState<{ scope: string; text: string } | null>(null);
+  const readOnlyIds = readOnly && readOnly.scope === scope ? readOnly.ids : null;
+  const problem = problemState && problemState.scope === scope ? problemState.text : null;
+  const setProblem = useCallback((text: string | null) => {
+    setProblemState(text && scope ? { scope, text } : null);
+  }, [scope]);
   const [editable, setEditable] = useState(editor.isEditable);
   const projects = useSWR<Project[]>(editing && scope ? sessionSWRKey(scope, '/api/projects') : null, fetchScopedJson, { revalidateOnFocus: false });
   const labels = useSWR<Label[]>(editing && scope ? sessionSWRKey(scope, '/api/tasks/labels') : null, fetchScopedJson, { revalidateOnFocus: false });
   const memberList = Array.isArray(members.data) ? members.data : [];
-  const shownIds = useRef<ReadonlySet<string>>(new Set());
-  useEffect(() => {
-    shownIds.current = new Set((rows.data ?? []).map((row) => row.id));
-  }, [rows.data]);
   const revalidate = rows.mutate;
 
   useEffect(() => {
@@ -254,24 +273,21 @@ function TaskViewNodeView({ node, editor, updateAttributes }: NodeViewProps) {
     return () => { editor.off('update', update); editor.off('transaction', update); };
   }, [editor]);
 
-  // Task events carry ids only; read the rows again when one names a task shown here.
+  // Any task event may change which tasks belong here: one coalesced, single-flight refresh, whatever task it names.
   useEffect(() => {
     if (!scope) return;
     const token = typeof window !== 'undefined' ? localStorage.getItem('deft-access-token') : null;
     if (!token) return;
     const socket = getSocket(token);
-    const refetch = createCoalescedRefetch(() => { void revalidate(); }, 400, 3000);
-    const onTaskEvent = (payload: TaskEventPayload) => {
-      if (taskEventIds(payload).some((id) => shownIds.current.has(id))) refetch.schedule();
-    };
-    socket.on('task:updated', onTaskEvent);
-    socket.on('task:bulk_updated', onTaskEvent);
-    socket.on('task:deleted', onTaskEvent);
+    const refetch = createSingleFlightRefetch(() => revalidate());
+    const handlers = TASK_VIEW_REFRESH_EVENTS.map((event) => {
+      const handler = () => { if (taskViewRefreshesOn(event)) refetch.schedule(); };
+      socket.on(event, handler);
+      return [event, handler] as const;
+    });
     return () => {
       refetch.cancel();
-      socket.off('task:updated', onTaskEvent);
-      socket.off('task:bulk_updated', onTaskEvent);
-      socket.off('task:deleted', onTaskEvent);
+      for (const [event, handler] of handlers) socket.off(event, handler);
     };
   }, [scope, revalidate]);
 
@@ -280,7 +296,7 @@ function TaskViewNodeView({ node, editor, updateAttributes }: NodeViewProps) {
     try {
       const res = await api.patch(`/api/tasks/${encodeURIComponent(row.id)}`, body);
       if (res.status === 403 || res.status === 404) {
-        setReadOnlyIds((ids) => new Set([...ids, row.id]));
+        if (scope) setReadOnly((current) => ({ scope, ids: new Set([...(current && current.scope === scope ? current.ids : []), row.id]) }));
         setProblem(`You can’t change ${row.key}.`);
       } else if (!res.ok) {
         const refusal = await res.json().catch(() => null) as { error?: unknown } | null;
@@ -290,20 +306,21 @@ function TaskViewNodeView({ node, editor, updateAttributes }: NodeViewProps) {
       setProblem('Could not reach the server. Check your connection and try again.');
     }
     void revalidate();
-  }, [revalidate]);
+  }, [revalidate, scope, setProblem]);
 
   const onStatus = useCallback((row: TaskViewRow, status: Status) => {
     if (status !== row.status) void change(row, { status }, `Couldn’t change the status of ${row.key}.`);
   }, [change]);
   const onAssignee = useCallback((row: TaskViewRow, assigneeId: string | null) => {
-    if (assigneeId !== (row.assignee?.id ?? null)) void change(row, { assignee_id: assigneeId }, `Couldn’t change who ${row.key} is assigned to.`);
+    // A hidden assignee reads as null too: unassigning such a task is still a change.
+    if (assigneeId !== (row.assignee?.id ?? null) || (assigneeId === null && row.assignee_hidden)) void change(row, { assignee_id: assigneeId }, `Couldn’t change who ${row.key} is assigned to.`);
   }, [change]);
   const onConfig = useCallback((next: DocumentTaskViewConfig) => {
     const parsed = TaskViewConfigV1Schema.safeParse(next);
     if (parsed.success && editor.isEditable) updateAttributes({ config: parsed.data });
   }, [editor, updateAttributes]);
 
-  const list = rows.data ?? [];
+  const list = shown ?? [];
   return (
     <NodeViewWrapper className="my-3 min-w-0 max-w-full" data-task-view="" contentEditable={false}>
       <div className="min-w-0 rounded-xl border" style={{ borderColor: 'var(--outline-variant)', background: 'var(--surface)' }}>
@@ -323,13 +340,13 @@ function TaskViewNodeView({ node, editor, updateAttributes }: NodeViewProps) {
           </div>
         )}
         {problem && <div className="px-3 pb-2"><Callout tone="warn" onClose={() => setProblem(null)} closeLabel="Dismiss">{problem}</Callout></div>}
-        {rows.error && !rows.data ? (
+        {rows.error && shown === undefined && scope ? (
           <div className="px-3 pb-3">
             <Callout tone="error" action={<button type="button" className="deft-btn deft-btn-secondary deft-btn-sm rounded-md px-2" onClick={() => { void revalidate(); }}>Try again</button>}>
               These tasks couldn’t be loaded.
             </Callout>
           </div>
-        ) : rows.data === undefined ? (
+        ) : shown === undefined ? (
           <p role="status" className="px-3 pb-3 text-[12.5px]" style={{ color: 'var(--on-surface-variant)' }}>Loading tasks…</p>
         ) : list.length === 0 ? (
           <p className="px-3 pb-3 text-[12.5px]" style={{ color: 'var(--on-surface-variant)' }}>No tasks to show.</p>
@@ -337,7 +354,7 @@ function TaskViewNodeView({ node, editor, updateAttributes }: NodeViewProps) {
           <ul className="min-w-0 border-t" style={{ borderColor: 'var(--outline-variant)' }}>
             {list.map((row) => (
               <TaskViewRowItem key={row.id} row={row} columns={config.columns} members={memberList}
-                readOnly={readOnlyIds.has(row.id)} onStatus={onStatus} onAssignee={onAssignee} />
+                readOnly={readOnlyIds?.has(row.id) ?? false} onStatus={onStatus} onAssignee={onAssignee} />
             ))}
           </ul>
         )}

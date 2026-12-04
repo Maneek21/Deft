@@ -147,6 +147,7 @@ test('two people viewing the same task view see only the tasks each can see', as
   assert.equal(row.priority, 'p1');
   assert.equal(row.due_date, null);
   assert.deepEqual(row.assignee, { id: member, name: 'member' });
+  assert.equal(row.assignee_hidden, false);
   assert.deepEqual(row.project, { id: project.shared, name: names.shared });
 
   // Filters narrow the same rows for both.
@@ -170,6 +171,7 @@ test("a guest's task view shows only tasks of projects they belong to or that na
   // A person the guest shares no chat with is not named.
   const adminRow = everything.find((row) => row.id === task.adminOpen);
   assert.equal(adminRow.assignee, null);
+  assert.equal(adminRow.assignee_hidden, true, 'someone is assigned, unnamed');
   assert.ok(!serialized.includes(admin));
 
   // A project the guest isn't connected to answers like one with no tasks: same shape, no rows, no name.
