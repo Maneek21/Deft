@@ -26,4 +26,3 @@ test('each MCP path consumes exactly one of 120 requests', async () => {
     }
   }
 });
-
