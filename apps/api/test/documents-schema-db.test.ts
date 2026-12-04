@@ -524,6 +524,7 @@ const DEFINITIONS: Record<string, { constraints: string; indexes: string }> = {
       "document_access_requests_decision_check: CHECK (((status = 'pending'::text) = (decided_at IS NULL)))",
       'document_access_requests_document_fk: FOREIGN KEY (org_id, document_id) REFERENCES documents(org_id, id)',
       'document_access_requests_org_id_fkey: FOREIGN KEY (org_id) REFERENCES orgs(id)',
+      "document_access_requests_pending_decider_check: CHECK (((status <> 'pending'::text) OR (decided_by IS NULL)))",
       'document_access_requests_requester_user_id_fkey: FOREIGN KEY (requester_user_id) REFERENCES users(id)',
       "document_access_requests_role_requested_check: CHECK ((role_requested = ANY (ARRAY['view'::text, 'edit'::text])))",
       "document_access_requests_status_check: CHECK ((status = ANY (ARRAY['pending'::text, 'granted'::text, 'declined'::text])))",
@@ -634,6 +635,24 @@ test('a pending access request has no decided_at, and a decided one has it', asy
   await rejectsWith('23514', "UPDATE document_access_requests SET status = 'granted', decided_by = $1 WHERE id = $2", [alice, id]);
   // A decided request may name no decider (a decider who has left).
   await client.query("UPDATE document_access_requests SET status = 'declined', decided_at = now() WHERE id = $1", [id]);
+});
+
+test('a pending access request names no decider; a decided one may name one or none', async () => {
+  const doc = await document(orgA, await drive(orgA));
+  // Alice is a member of the workspace, so only the CHECK refuses these.
+  await rejectsWith('23514', accessRequest, accessRequestValues(newId(), orgA, doc, carol, { status: 'pending', decidedBy: alice, decided: false }));
+  await rejectsWith('23514', `INSERT INTO document_access_requests (id, org_id, document_id, requester_user_id, decided_by)
+    VALUES ($1, $2, $3, $4, $5)`, [newId(), orgA, doc, carol, alice]);
+  const pending = newId();
+  await client.query(accessRequest, accessRequestValues(pending, orgA, doc, carol));
+  await rejectsWith('23514', 'UPDATE document_access_requests SET decided_by = $1 WHERE id = $2', [alice, pending]);
+  // Granted with a decider, then reopened without clearing it, is refused too.
+  await client.query("UPDATE document_access_requests SET status = 'granted', decided_by = $1, decided_at = now() WHERE id = $2", [alice, pending]);
+  await rejectsWith('23514', "UPDATE document_access_requests SET status = 'pending', decided_at = NULL WHERE id = $1", [pending]);
+  // Decided rows: declined with a decider, and granted or declined with none.
+  await client.query(accessRequest, accessRequestValues(newId(), orgA, await document(orgA, await drive(orgA)), carol, { status: 'declined', decidedBy: alice }));
+  await client.query(accessRequest, accessRequestValues(newId(), orgA, await document(orgA, await drive(orgA)), carol, { status: 'granted' }));
+  await client.query(accessRequest, accessRequestValues(newId(), orgA, await document(orgA, await drive(orgA)), carol, { status: 'declined' }));
 });
 
 test("an access request naming a requester or decider outside its workspace, or another workspace's document, is refused", async () => {
