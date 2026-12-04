@@ -222,7 +222,7 @@ test('a thrown value with hostile getters cannot break the job that failed, with
   assert.doesNotThrow(() => captureJobError('job', hostile));
 });
 
-const post = (app: Hono, session: string | null, address = 'address-1') => app.request('/api/telemetry/client-error', {
+const post = (app: Hono, session: string | null, address = '203.0.113.5') => app.request('/api/telemetry/client-error', {
   method: 'POST',
   headers: { 'content-type': 'application/json', 'x-test-address': address, ...(session ? { authorization: `Bearer ${session}` } : {}) },
   body: JSON.stringify({ type: 'error', error_class: 'TypeError', message: 'x', page: '/chat' }),
@@ -258,9 +258,18 @@ test('the browser route is limited per session and per client address', async ()
 test('one noisy address cannot use up the whole server\'s allowance', async () => {
   useErrorReporter(HOSTED_ENV);
   const app = limitedApp({ perSession: 100, perAddress: 2, perServer: 3 });
-  assert.deepEqual(await statuses(app, null, 10, 'noisy'), [200, 200, 429, 429, 429, 429, 429, 429, 429, 429]);
+  assert.deepEqual(await statuses(app, null, 10, '192.0.2.10'), [200, 200, 429, 429, 429, 429, 429, 429, 429, 429]);
   // Only the noisy address's two admitted reports counted against the server's three.
-  assert.deepEqual(await statuses(app, null, 1, 'quiet'), [200]);
+  assert.deepEqual(await statuses(app, null, 1, '198.51.100.20'), [200]);
+});
+
+test('the telemetry address budget is shared within one IPv6 /64', async () => {
+  useErrorReporter(HOSTED_ENV);
+  const app = limitedApp({ perSession: 100, perAddress: 2, perServer: 100 });
+  assert.deepEqual(await statuses(app, 'session-a', 1, '2001:db8:1:2::1'), [200]);
+  assert.deepEqual(await statuses(app, 'session-b', 1, '2001:0db8:0001:0002:abcd::9'), [200]);
+  assert.deepEqual(await statuses(app, 'session-c', 1, '2001:db8:1:2::ffff'), [429]);
+  assert.deepEqual(await statuses(app, 'session-d', 1, '2001:db8:1:3::1'), [200]);
 });
 
 test('the browser route refuses a body over 24 KB and anything that is not a report', async () => {

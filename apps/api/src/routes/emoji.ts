@@ -2,11 +2,14 @@ import { Hono } from 'hono';
 import { eq, and } from 'drizzle-orm';
 import { db } from '../lib/db.js';
 import { customEmoji } from '@deft/db/schema';
-import { writeFile, mkdir, unlink } from 'node:fs/promises';
+import { writeFile, mkdir, unlink, readFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { WorkspaceLimitError, isDiskFullError, limitResponse, reserveStorage, storageFullError, storageLimitApplies } from '../lib/workspace-limits.js';
 
+import { detectEmojiImage, emojiStoredFilename } from '../lib/emoji-image.js';
+
+export const emojiFileRoutes = new Hono();
 export const emojiRoutes = new Hono();
 
 const EMOJI_DIR = join(process.cwd(), '..', '..', 'uploads', 'emoji');
@@ -48,6 +51,10 @@ emojiRoutes.post('/', async (c) => {
     return c.json({ error: 'Image must be under 256KB', code: 'FILE_TOO_LARGE' }, 400);
   }
 
+  const buffer = Buffer.from(await file.arrayBuffer());
+  const image = detectEmojiImage(buffer);
+  if (!image) return c.json({ error: 'Use a PNG, JPEG, GIF or WebP image', code: 'VALIDATION_ERROR' }, 400);
+
   // Check name uniqueness within org
   const [existing] = await db.select({ id: customEmoji.id })
     .from(customEmoji)
@@ -60,9 +67,7 @@ emojiRoutes.post('/', async (c) => {
 
   // Save file
 
-  const ext = file.name?.split('.').pop() || 'png';
-  const filename = `${randomUUID()}.${ext}`;
-  const buffer = Buffer.from(await file.arrayBuffer());
+  const filename = `${randomUUID()}.${image.extension}`;
   // The hosted storage limit applies (workspace-limits.ts).
   let release = (): void => undefined;
   let opened = false;
@@ -115,5 +120,36 @@ emojiRoutes.delete('/:id', async (c) => {
   await db.delete(customEmoji)
     .where(eq(customEmoji.id, id));
 
+  const filename = emojiStoredFilename(emoji.image_url);
+  if (filename) await unlink(join(EMOJI_DIR, filename)).catch(() => undefined);
+
   return c.json({ success: true });
+});
+
+
+// Mounted behind the same current web-session/membership auth as other file routes.
+// Guests can list org emoji, so they can also read these images.
+emojiFileRoutes.get('/:filename', async c => {
+  c.header('Cache-Control', 'private, no-store');
+  const user = c.get('user');
+  const [emoji] = await db.select().from(customEmoji).where(and(
+    eq(customEmoji.org_id, user.org_id),
+    eq(customEmoji.image_url, `/api/files/emoji/${c.req.param('filename')}`),
+  )).limit(1);
+  const filename = emoji && emojiStoredFilename(emoji.image_url);
+  if (!filename) return c.json({ error: 'Emoji not found', code: 'NOT_FOUND' }, 404);
+  try {
+    const data = await readFile(join(EMOJI_DIR, filename));
+    const image = detectEmojiImage(data);
+    if (!image || data.length > MAX_SIZE) return c.json({ error: 'Emoji not found', code: 'NOT_FOUND' }, 404);
+    return new Response(new Uint8Array(data), { headers: {
+      'Content-Type': image.contentType,
+      'Content-Disposition': `inline; filename="emoji.${image.extension}"`,
+      'X-Content-Type-Options': 'nosniff',
+      'Content-Security-Policy': "default-src 'none'; sandbox",
+      'Cache-Control': 'private, no-store',
+    } });
+  } catch {
+    return c.json({ error: 'Emoji not found', code: 'NOT_FOUND' }, 404);
+  }
 });

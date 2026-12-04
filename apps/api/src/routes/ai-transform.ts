@@ -101,7 +101,7 @@ aiTransformRoutes.post('/transform', async (c) => {
   if (!(await _deps.hasAnyAIProvider(user.org_id))) {
     return c.json(
       { error: 'No AI provider configured', code: 'NO_AI' },
-      503,
+      409,
     );
   }
 
