@@ -39,6 +39,7 @@ import { projectAliasColumns, visibleProjectSql } from '../project-visibility.js
 import { canShareSavedViews, savedViewWriteError, visibleSavedViewSql } from '../saved-view-visibility.js';
 import { withoutHiddenParent, withoutHiddenParents } from '../task-parent-projection.js';
 import { visibleWikiPageCondition } from '../wiki-visibility.js';
+import { guardedOriginMessageIdSql, guardedSpaceIdSql } from '../wiki-provenance.js';
 import { errorResult, textResult, type ToolResult } from './types.js';
 import { enrichOAuthAuditActions } from '../oauth-audit-receipts.js';
 import { getTeamContext, getTeamProfile, listTeamSummaries } from './team-context.js';
@@ -1239,9 +1240,15 @@ export async function humanPlatformContext(args: { trigger?: HumanTriggerDescrip
             type: wikiPages.type,
             confidence: wikiPages.confidence,
             scope: wikiPages.scope,
-            space_id: wikiPages.space_id,
-            origin_space_id: wikiPages.origin_space_id,
-            origin_message_id: wikiPages.origin_message_id,
+            space_id: guardedSpaceIdSql(ctx.user_id, wikiPages.space_id, ctx.org_id),
+            origin_space_id: guardedSpaceIdSql(ctx.user_id, wikiPages.origin_space_id, ctx.org_id),
+            origin_message_id: guardedOriginMessageIdSql(
+              ctx.user_id,
+              wikiPages.origin_message_id,
+              wikiPages.origin_space_id,
+              wikiPages.space_id,
+              ctx.org_id,
+            ),
             created_via: wikiPages.created_via,
             matched_space_id: humanMatchedSpaceIdExpr(ctx.org_id, spaceId),
             agent_employee_id: wikiPages.agent_employee_id,
