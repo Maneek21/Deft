@@ -191,7 +191,8 @@ test('2d + 2e: dashboard links land on working routes, nudges are honest, and gu
   assert.match(pageSrc, /\/tasks\?view=my&dueDate=overdue/, 'Hero overdue link must use /tasks?view=my&dueDate=overdue');
   assert.match(pageSrc, /\/tasks\?new=1/, 'Hero New task must link to /tasks?new=1');
   assert.doesNotMatch(pageSrc, /doneThisWeek/, 'Unreachable doneThisWeek clause must be removed');
-  assert.match(pageSrc, /guest/, 'Hero/Standup must gate Standup UI for guests');
+  assert.match(pageSrc, /isGuestRole/, 'Hero/Standup must gate Standup UI for guests');
+  assert.match(pageSrc, /status === 403/, 'Standup modal must handle 403 without retry loop');
 
   const nudgesSrc = readDashboardFile('widgets/agent-suggestions.tsx');
   assert.doesNotMatch(nudgesSrc, /\/tasks\?filter=in_review/, 'Nudges in-review link must not use broken ?filter=in_review');
