@@ -292,6 +292,7 @@ export async function handleAgentEmployeeHeartbeat(_job: JobData): Promise<void>
         await logHeartbeatTurn({
           orgId: employee.org_id,
           employeeId: employee.id,
+          employeeUserId: employee.user_id,
           cadenceMinutes,
           promptSha: prompt_sha,
           outcome: 'skipped_idempotent',
@@ -323,6 +324,7 @@ export async function handleAgentEmployeeHeartbeat(_job: JobData): Promise<void>
         await logHeartbeatTurn({
           orgId: employee.org_id,
           employeeId: employee.id,
+          employeeUserId: employee.user_id,
           cadenceMinutes,
           promptSha: prompt_sha,
           outcome: 'skipped_unhealthy',
