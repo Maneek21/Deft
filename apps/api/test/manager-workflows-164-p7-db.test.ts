@@ -170,6 +170,35 @@ test('017: a member can still create, change and delete a rule; a guest cannot',
   assert.equal(deleted.status, 200, deleted.text);
 });
 
+test('017: unblock_dependents stays unavailable through every shape the executor reads', async (t) => {
+  if (unavailable) return t.skip(unavailable);
+  const base = { name: 'P7 deferred', trigger_type: 'task.status_changed', trigger_config: { to_status: 'done' } };
+  const deferred = { actions: [{ kind: 'unblock_dependents' }] };
+  for (const body of [
+    { ...base, action_type: 'add_comment', action_config: { template: 'x', ...deferred } },
+    { ...base, action_type: 'add_comment', action_config: { kind: 'unblock_dependents', template: 'x' } },
+    { ...base, action_type: 'composite', action_config: deferred },
+    { ...base, action_type: 'unblock_dependents', action_config: {} },
+  ]) {
+    const response = await call(workflowRoutes, '/api/workflows', ids.member, 'POST', '', body);
+    assert.equal(response.status, 400, `POST ${JSON.stringify(body)}: ${response.text}`);
+  }
+  for (const patch of [
+    { action_config: deferred },
+    { action_config: { kind: 'unblock_dependents' } },
+    { action_type: 'unblock_dependents' },
+    { action_type: 'composite' },
+  ]) {
+    const response = await call(workflowRoutes, '/api/workflows', ids.member, 'PATCH', `/${ruleId}`, patch);
+    assert.equal(response.status, 400, `PATCH ${JSON.stringify(patch)}: ${response.text}`);
+  }
+  const { rows: [stored] } = await q(`SELECT action_type, action_config FROM workflow_rules WHERE id=$1`, [ruleId]);
+  assert.equal(stored.action_type, 'add_comment');
+  assert.deepEqual(stored.action_config, { template: 'P7-RULE-TEMPLATE' });
+  const fine = await call(workflowRoutes, '/api/workflows', ids.member, 'PATCH', `/${ruleId}`, { action_config: { template: 'P7-RULE-TEMPLATE' } });
+  assert.equal(fine.status, 200, fine.text);
+});
+
 async function insertRun(taskId: string | null) {
   const id = randomUUID();
   await q(`INSERT INTO workflow_runs(id,rule_id,triggered_by_user_id,status,result) VALUES($1,$2,$3,'failed',$4)`, [id, ruleId, ids.lead, JSON.stringify({

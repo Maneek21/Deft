@@ -29,11 +29,16 @@ const runEnvelopeSchema = z.object({
   })),
 });
 
+// Checks every shape the executor (workers/handlers/workflow-execute.ts)
+// reads: it runs action_config.actions[] whenever that is an array, whatever
+// the action_type, and otherwise { kind: action_type, ...action_config }, so a
+// `kind` inside the config would win. Deferred kinds (unblock_dependents)
+// therefore stay unavailable through each of them.
 function validateActionConfig(actionType: string, actionConfig: unknown): string | null {
   const cfg = (actionConfig ?? {}) as Record<string, unknown>;
-  // Multi-action shape: action_type can be 'composite' with action_config.actions=[...]
-  if (actionType === 'composite') {
-    const actions = (cfg as any).actions;
+  const actions = (cfg as any).actions;
+  if (actions !== undefined || actionType === 'composite') {
+    // Multi-action shape: action_type 'composite' with action_config.actions=[...]
     if (!Array.isArray(actions) || actions.length === 0) {
       return 'action_config.actions[] required for composite workflows';
     }
@@ -42,10 +47,16 @@ function validateActionConfig(actionType: string, actionConfig: unknown): string
         return `unsupported action kind: ${a?.kind}`;
       }
     }
+    if (actionType !== 'composite' && !SUPPORTED_ACTION_KINDS.has(actionType)) {
+      return `unsupported action_type: ${actionType}`;
+    }
     return null;
   }
   if (!SUPPORTED_ACTION_KINDS.has(actionType)) {
     return `unsupported action_type: ${actionType}`;
+  }
+  if (cfg.kind !== undefined && cfg.kind !== actionType) {
+    return `unsupported action kind: ${String(cfg.kind)}`;
   }
   return null;
 }
@@ -110,8 +121,16 @@ workflowRoutes.patch('/:id', async (c) => {
   if (trigger_type !== undefined && !SUPPORTED_TRIGGER_TYPES.has(trigger_type)) {
     return c.json({ error: `unsupported trigger_type: ${trigger_type}`, code: 'VALIDATION_ERROR' }, 400);
   }
-  if (action_type !== undefined && action_config !== undefined) {
-    const actionErr = validateActionConfig(action_type, action_config);
+  if (action_type !== undefined || action_config !== undefined) {
+    // Validate the rule as it will be stored, not just the fields sent.
+    const [current] = await db.select({ action_type: workflowRules.action_type, action_config: workflowRules.action_config })
+      .from(workflowRules)
+      .where(and(eq(workflowRules.id, id), eq(workflowRules.org_id, user.org_id)))
+      .limit(1);
+    if (!current) {
+      return c.json({ error: 'Workflow rule not found', code: 'NOT_FOUND' }, 404);
+    }
+    const actionErr = validateActionConfig(action_type ?? current.action_type, action_config ?? current.action_config);
     if (actionErr) {
       return c.json({ error: actionErr, code: 'VALIDATION_ERROR' }, 400);
     }
