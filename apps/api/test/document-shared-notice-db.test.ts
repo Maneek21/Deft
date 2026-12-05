@@ -4,7 +4,9 @@
  * reader was reached, so the Inbox can compose the row for its reader
  * (apps/web/src/lib/shared-with-you.ts). The stored titles stay as they
  * were: the fallback for push and older clients. Ids only, never a name: the
- * web names the sharer through the reader's own members list (rule C4).
+ * web names the sharer through the reader's own members list, and the chat
+ * through the reader's own chat list (rule C4; fix round 1, ruling 11), so a
+ * reader who has left the chat never receives its name.
  *
  * Also: A5's expired-suggestion notice is now its own notification type,
  * `document_suggestion_expired`, mapped as A5's `system` subtype was.
@@ -88,12 +90,13 @@ function written(notice: Notice): Record<string, unknown> {
 }
 
 async function spaceName(spaceId: string): Promise<string> {
-  const { rows: [row] } = await fx!.client.query('SELECT name FROM spaces WHERE id = $1', [spaceId]);
+  const { rows: [row] } = await fx!.client.query('SELECT name FROM spaces WHERE id = $1 AND org_id = $2', [spaceId, fx!.orgId]);
   return row.name as string;
 }
 
 async function personName(userId: string): Promise<string> {
-  const { rows: [row] } = await fx!.client.query('SELECT name FROM users WHERE id = $1', [userId]);
+  const { rows: [row] } = await fx!.client.query(`SELECT u.name FROM users u
+    JOIN org_members m ON m.user_id = u.id AND m.org_id = $2 WHERE u.id = $1`, [userId, fx!.orgId]);
   return row.name as string;
 }
 
@@ -124,7 +127,7 @@ test('a share to a person records shared_by, role, shared_via \'user\' and docum
   assert.equal(item.metadata.document_title, 'Board deck');
 });
 
-test('a share to a chat records shared_via \'space\' and the chat\'s name; a drive grant records added_by, role and added_via', async (t) => {
+test('a share to a chat records shared_via \'space\' and the chat\'s id, never its name; a drive grant records added_by, role and added_via', async (t) => {
   if (!fx) return t.skip(SKIP);
   const { member, member2 } = fx.people;
   const team = fx.spaces.team;
@@ -138,8 +141,10 @@ test('a share to a chat records shared_via \'space\' and the chat\'s name; a dri
   assert.equal(chatNotice.title, 'Document shared with you: Design brief');
   assert.deepEqual(written(chatNotice), {
     subtype: 'document_share', document_id: document, document_title: 'Design brief', shared_by: member, role: 'view',
-    shared_via: 'space', space_name: teamName,
+    shared_via: 'space', shared_via_space_id: team,
   });
+  // The chat's name is composed per reader (ruling 11): never stored.
+  assert.ok(!JSON.stringify(chatNotice.metadata).includes(teamName), 'the stored metadata holds no chat name');
 
   // A drive shared with a person.
   const byPerson = (await call(member, 'POST', '/api/drives', { name: 'Launch drive', kind: 'private' }, 201)).drive.id as string;
@@ -157,15 +162,19 @@ test('a share to a chat records shared_via \'space\' and the chat\'s name; a dri
   const [chatDriveNotice] = await noticesWhere('drive_id', byChat, member2);
   assert.ok(chatDriveNotice);
   assert.deepEqual(written(chatDriveNotice), {
-    subtype: 'drive_member', drive_id: byChat, drive_name: 'Chat drive', added_by: member, role: 'comment', added_via: 'space', space_name: teamName,
+    subtype: 'drive_member', drive_id: byChat, drive_name: 'Chat drive', added_by: member, role: 'comment', added_via: 'space',
+    added_via_space_id: team,
   });
+  assert.ok(!JSON.stringify(chatDriveNotice.metadata).includes(teamName), 'the stored metadata holds no chat name');
   const byLink = (await call(member, 'POST', '/api/drives', { name: 'Linked drive', kind: 'private' }, 201)).drive.id as string;
   await call(member, 'POST', `/api/drives/${byLink}/link-space`, { space_id: team, role: 'view' }, 201);
   const [linkNotice] = await noticesWhere('drive_id', byLink, member2);
   assert.ok(linkNotice);
   assert.deepEqual(written(linkNotice), {
-    subtype: 'drive_member', drive_id: byLink, drive_name: 'Linked drive', added_by: member, role: 'view', added_via: 'space', space_name: teamName,
+    subtype: 'drive_member', drive_id: byLink, drive_name: 'Linked drive', added_by: member, role: 'view', added_via: 'space',
+    added_via_space_id: team,
   });
+  assert.ok(!JSON.stringify(linkNotice.metadata).includes(teamName), 'the stored metadata holds no chat name');
   await call(member, 'DELETE', `/api/drives/${byLink}/link-space/${team}`, undefined, 200);
 });
 
@@ -190,7 +199,8 @@ test('a person who can\'t open a document never sees its title: after losing acc
     };
   };
   assert.deepEqual(await state(), { listed: true, inInbox: true, attention: true, titleShown: true }, 'shown while member2 can open it');
-  const { rows: [row] } = await fx.client.query('SELECT id FROM document_shares WHERE document_id = $1 AND principal_id = $2', [document, member2]);
+  const { rows: [row] } = await fx.client.query('SELECT id FROM document_shares WHERE org_id = $1 AND document_id = $2 AND principal_id = $3',
+    [fx.orgId, document, member2]);
   await call(member, 'DELETE', `/api/documents/${document}/shares/${row.id}`, undefined, 200);
   assert.deepEqual(await state(), { listed: false, inInbox: false, attention: false, titleShown: false },
     'gone from the list, the Inbox and the attention list, and the title (stored or in metadata) appears in no response');
@@ -227,4 +237,46 @@ test('A5\'s notice is now document_suggestion_expired, a document item in the up
   const newer = pick(notificationToAttentionDraft({ ...base, type: 'document_suggestion_expired' } as never));
   assert.deepEqual(older, { lane: 'updates', sourceType: 'document', sourceId: document, dedupeKey: key });
   assert.deepEqual(newer, older);
+});
+
+test('a reader who left the chat but can still open the document or drive another way receives the chat\'s name in no response', async (t) => {
+  if (!fx) return t.skip(SKIP);
+  const { member, member2 } = fx.people;
+  const team = fx.spaces.team;
+  const teamName = await spaceName(team);
+  // Shared with the chat: member2 hears through the chat.
+  const { drive, document } = await documentOf(member, `Chat memo ${randomUUID()}`);
+  await share(member, document, { space: team }, 'view');
+  const [docNotice] = await noticesWhere('document_id', document, member2);
+  assert.ok(docNotice, 'member2 is told through the chat');
+  const viaChat = (await call(member, 'POST', '/api/drives', { name: `Chat folder ${randomUUID()}`, kind: 'private' }, 201)).drive.id as string;
+  await call(member, 'POST', `/api/drives/${viaChat}/members`, { principal_type: 'space', principal_id: team, role: 'view' }, 201);
+  const [driveNotice] = await noticesWhere('drive_id', viaChat, member2);
+  assert.ok(driveNotice, 'member2 is told the drive was shared with the chat');
+  // Independent access, written directly so no other notice is sent: member2 joins the document's drive and the chat's drive.
+  await fx.addDriveMember(drive, { user: member2 }, 'view');
+  await fx.addDriveMember(viaChat, { user: member2 }, 'view');
+  // member2 leaves the chat.
+  const { rows: [seat] } = await fx.client.query(`DELETE FROM space_members WHERE space_id = $1 AND user_id = $2
+    AND space_id IN (SELECT id FROM spaces WHERE org_id = $3) RETURNING id`, [team, member2, fx.orgId]);
+  assert.ok(seat, 'member2 had a seat in the chat');
+  try {
+    const list = await call(member2, 'GET', '/api/notifications', undefined, 200);
+    const inbox = await call(member2, 'GET', '/api/inbox?kind=system', undefined, 200);
+    const attention = await call(member2, 'GET', '/api/attention?lane=updates', undefined, 200);
+    // Still shown: member2 can open the document and the drive.
+    for (const notice of [docNotice, driveNotice]) {
+      assert.ok((list.notifications as any[]).some((row) => row.id === notice.id), 'still in the notification list');
+      assert.ok((inbox.items as any[]).some((item) => item.id === `notif:${notice.id}`), 'still in the Inbox');
+    }
+    assert.ok((attention.items as any[]).some((item) => item.source_type === 'document' && item.source_id === document), 'still in attention');
+    // The chat's name is in no response; the row can still say "a chat", from the opaque id.
+    for (const [label, body] of [['notifications', list], ['inbox', inbox], ['attention', attention]] as const) {
+      assert.ok(!JSON.stringify(body).includes(teamName), `the chat's name is not in the ${label} response`);
+    }
+    const listed = (list.notifications as any[]).find((row) => row.id === docNotice.id);
+    assert.equal(listed.metadata.shared_via_space_id, team);
+  } finally {
+    await fx.client.query('INSERT INTO space_members (id, space_id, user_id) VALUES ($1, $2, $3)', [seat.id, team, member2]);
+  }
 });
