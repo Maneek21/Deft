@@ -1414,7 +1414,8 @@ export async function tellAskersSuggestionsExpired(orgId: string, notices: reado
       return createNotificationIfAllowed({
         org_id: orgId,
         user_id: notice.askerId,
-        type: asStoredNotificationType('system'),
+        // Its own type since B4; A5 stored `system` with this subtype, and attention.ts maps both the same way.
+        type: asStoredNotificationType('document_suggestion_expired'),
         title: text.title,
         body: text.body,
         link: `/d/${notice.documentId}`,

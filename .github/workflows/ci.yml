@@ -254,6 +254,7 @@ jobs:
           src/lib/share-access.test.ts
           src/components/documents/principal-picker.test.tsx
           src/lib/access-requests.test.ts
+          src/lib/shared-with-you.test.ts
           src/components/documents/request-access-button.test.tsx
           src/components/access-request-actions.test.tsx
           src/components/overlay-stack.test.ts

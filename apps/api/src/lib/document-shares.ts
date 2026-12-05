@@ -72,7 +72,9 @@
 // reaches there: the person, or the chat's active members other than the
 // sharer, whose role on that page is below the share's role (consult S-F3).
 // - One `document_shared` notification, for the page shared (subtype
-//   `document_share`, with `document_id`), goes to those newly reached on it:
+//   `document_share`, with `document_id`, and for the Inbox's row (B4)
+//   `document_title`, `shared_by` (an id), `role`, `shared_via` and, through a
+//   chat, `space_name`), goes to those newly reached on it:
 //   the person (human or agent), or the humans of the chat. Someone who could
 //   already open it at that role isn't told. It is listed and counted only
 //   while its reader can open the document (lib/native-mention-visibility.ts),
@@ -397,7 +399,8 @@ export type ShareDocumentInput = {
 export async function shareDocument(input: ShareDocumentInput): Promise<{ share: DocumentShareRow; sharedSubpages: number; skippedSubpages: number }> {
   const { orgId, userId, documentId, principalType, principalId } = input;
   const actor = actorOf(orgId, userId);
-  let outcome: { share: DocumentShareRow; title: string; written: string[]; skipped: number; reach: Map<string, PageReach> };
+  let outcome: { share: DocumentShareRow; title: string; role: DocShareRole; spaceName: string | null; written: string[]; skipped: number;
+    reach: Map<string, PageReach> };
   try {
     outcome = await db.transaction(async (tx) => {
       // 404 and 403 before any lock (header), then the 400s.
@@ -435,7 +438,11 @@ export async function shareDocument(input: ShareDocumentInput): Promise<{ share:
         .returning({ document_id: documentShares.document_id });
       // The caller's own write, committed with the share or rolling it back (B3).
       if (input.inTransaction) await input.inTransaction(tx);
-      return { share: share!, title: root.title, written: written.map((row) => row.document_id).sort(), skipped, reach };
+      // A chat's name, for the notice of the people in it (B4); the chat is locked FOR SHARE above.
+      const spaceName = principalType === 'space'
+        ? (await tx.select({ name: spaces.name }).from(spaces).where(and(eq(spaces.id, principalId), eq(spaces.org_id, orgId))).limit(1))[0]?.name ?? null
+        : null;
+      return { share: share!, title: root.title, role, spaceName, written: written.map((row) => row.document_id).sort(), skipped, reach };
     });
   } catch (error) {
     // The principal triggers refuse anyone outside the workspace, and the
@@ -447,7 +454,8 @@ export async function shareDocument(input: ShareDocumentInput): Promise<{ share:
   const documentIds = [documentId, ...outcome.written];
   emitDocumentAccessChanged(shareChange(orgId, documentIds, principalType, principalId));
   // The notification is for the page shared; the event goes for every page written. Each to whom it newly reached there.
-  await tellShared(actor, { id: documentId, title: outcome.title }, principalType, outcome.reach.get(documentId)?.told ?? []);
+  await tellShared(actor, { id: documentId, title: outcome.title }, principalType, outcome.role, outcome.spaceName,
+    outcome.reach.get(documentId)?.told ?? []);
   await sendSharedEvents(actor, documentIds.map((id) => ({ documentId: id, userIds: outcome.reach.get(id)?.reached ?? [] })));
   return { share: outcome.share, sharedSubpages: outcome.written.length, skippedSubpages: outcome.skipped };
 }
@@ -585,8 +593,19 @@ export async function documentAudience(orgId: string, userId: string, documentId
  * After commit: the `document_shared` notification for the page shared, to
  * each of `told` (newlyReachedInTx). Each is created on its own, so a failure
  * for one person never stops the rest. Never throws.
+ *
+ * The stored title and body are the fallback for push and older clients.
+ * The metadata lets the Inbox compose the row for its reader (B4,
+ * apps/web/src/lib/shared-with-you.ts): the sharer as an id only, named by
+ * the reader's own members list (rule C4), never a name; the role; whether it
+ * reached them as a person or through a chat, and the chat's name. The
+ * document's title is held to the same read-time rule as the stored title:
+ * the notice names `document_id`, so it is shown only while the reader can
+ * open the document (nativeNotificationAccessSql, the attention `document`
+ * rule).
  */
-async function tellShared(actor: DriveActor, document: { id: string; title: string }, principalType: SharePrincipalType, told: string[]): Promise<void> {
+async function tellShared(actor: DriveActor, document: { id: string; title: string }, principalType: SharePrincipalType, role: DocShareRole,
+  spaceName: string | null, told: string[]): Promise<void> {
   try {
     const title = `Document shared with you: ${document.title.trim() || 'Untitled'}`;
     const body = principalType === 'user' ? 'You can now open this document.' : 'This document was shared with a chat you are in.';
@@ -600,7 +619,11 @@ async function tellShared(actor: DriveActor, document: { id: string; title: stri
           title,
           body,
           link: `/d/${document.id}`,
-          metadata: { subtype: 'document_share', document_id: document.id },
+          metadata: {
+            subtype: 'document_share', document_id: document.id, document_title: document.title, shared_by: actor.id, role,
+            shared_via: principalType,
+            ...(principalType === 'space' && spaceName ? { space_name: spaceName } : {}),
+          },
         });
         if (notification) created.push(notification);
       } catch {

@@ -484,12 +484,24 @@ export function notificationToAttentionDraft(notification: LegacyNotification): 
       break;
     case 'system': {
       lane = metadata.action_required === true ? 'needs_you' : 'updates';
-      // An agent's edit suggestion that expired (lib/document-suggestions.ts)
-      // is a document item, shown only while the reader can open the
-      // document: its title names it.
+      // An agent's edit suggestion that expired (lib/document-suggestions.ts),
+      // as A5 stored it before B4 gave it its own type (below): a document
+      // item, shown only while the reader can open the document: its title
+      // names it.
       const expiredDocumentId = metadata.subtype === EXPIRED_SUGGESTION_SUBTYPE ? metadataString(metadata, 'document_id') : null;
       if (expiredDocumentId) {
         lane = 'updates';
+        sourceType = 'document';
+        sourceId = expiredDocumentId;
+      }
+      break;
+    }
+    case 'document_suggestion_expired': {
+      // An agent's edit suggestion that expired (B4): the same document item
+      // as the `system` subtype above, in Updates, keyed by the notice's own
+      // key. Naming no document, it stays a notification item.
+      const expiredDocumentId = metadataString(metadata, 'document_id');
+      if (expiredDocumentId) {
         sourceType = 'document';
         sourceId = expiredDocumentId;
       }

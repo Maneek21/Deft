@@ -13,12 +13,13 @@ export const UPGRADE_NOTIFICATION_TYPES = ['document_shared', 'document_comment'
 
 export type AnyNotificationType = NotificationType | (typeof UPGRADE_NOTIFICATION_TYPES)[number];
 
-/** The `system` notification subtype telling the asker that an agent's edit
+/** The notification subtype telling the asker that an agent's edit
  * suggestion expired (lib/document-suggestions.ts, which re-exports it).
- * lib/attention.ts turns it into a `document` item. Defined here, not in
- * document-suggestions.ts, so attention.ts doesn't import that module, which
- * imports attention.ts. A later change makes it a notification type of its
- * own. */
+ * Since B4 the notice is also a notification type of its own,
+ * `document_suggestion_expired`; rows A5 wrote are `system` notifications
+ * with this subtype. lib/attention.ts turns both into the same `document`
+ * item. Defined here, not in document-suggestions.ts, so attention.ts doesn't
+ * import that module, which imports attention.ts. */
 export const EXPIRED_SUGGESTION_SUBTYPE = 'document_suggestion_expired';
 
 /** The one sanctioned cast from a widened notification type to the stored

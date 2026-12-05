@@ -10,6 +10,7 @@ import {
   Check,
   CheckSquare,
   Clock3,
+  FileText,
   Lock,
   MessageSquare,
   Mail,
@@ -34,6 +35,8 @@ const ICONS: Record<string, typeof Bell> = {
   email_new_message: Mail,
   // A request for access to a document (B3).
   document_access_request: Lock,
+  // A document or drive shared with the reader (B4).
+  document_shared: FileText,
 };
 
 function attentionPreview(value: string) {
@@ -64,7 +67,7 @@ export function AttentionRow({
   onFeedback?: (feedback: 'not_for_me' | 'not_urgent') => void;
   /** Controls under the body (B3: an access request's Grant and Decline). */
   actions?: ReactNode;
-  /** The row as composed for this reader, over the stored title and body (B3). `cta` is not shown yet. */
+  /** The row as composed for this reader, over the stored title and body (B3). `cta` shows in the footer (B4): the whole row is already the link. */
   display?: { title: string; body?: string | null; cta?: string };
 }) {
   const Icon = ICONS[item.kind] ?? Bell;
@@ -102,6 +105,9 @@ export function AttentionRow({
         {!retiredSource && actions}
         <div className="mt-1.5 flex flex-wrap items-center gap-x-2 gap-y-1 text-[11px]" style={{ color: 'var(--outline)' }}>
           <span>{formatRelative(item.last_event_at)}</span>
+          {!retiredSource && href && display?.cta && (
+            <span className="font-medium" style={{ color: 'var(--primary)' }}>{display.cta}</span>
+          )}
           {item.lane === 'needs_you' && item.state !== 'acknowledged' && (
             <button type="button" onClick={(event) => { event.preventDefault(); event.stopPropagation(); onAcknowledge(); }} className="inline-flex items-center gap-1 hover:underline">
               <Check size={11} /> Own this

@@ -11,6 +11,7 @@ import { fetchScopedJson, membersKey } from '@/components/documents/document-key
 import { useAttention, type AttentionLane } from '@/hooks/use-attention';
 import { useRetainedApprovalFailures } from '@/hooks/use-retained-approval-failures';
 import { accessRequestRow } from '@/lib/access-requests';
+import { sharedWithYouRow } from '@/lib/shared-with-you';
 import { api } from '@/lib/api';
 import { useAuth } from '@/lib/auth-context';
 import { namesWithDefty } from '@/lib/collab-people';
@@ -224,6 +225,8 @@ export default function InboxPage() {
                   {...(item.source_type === 'document_access_request' ? {
                     display: accessRequestRow(item, names),
                     actions: <AccessRequestActions item={item} onDone={() => { void refresh(); }} />,
+                  } : item.kind === 'document_shared' ? {
+                    display: sharedWithYouRow(item, names) ?? undefined,
                   } : {})}
                   onSeen={() => { void markSeen(item.id); }}
                   onAcknowledge={() => { void acknowledge(item.id); }}
