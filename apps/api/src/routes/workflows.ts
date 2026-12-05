@@ -53,6 +53,9 @@ function validateActionConfig(actionType: string, actionConfig: unknown): string
 // GET /api/workflows — list all rules for org
 workflowRoutes.get('/', async (c) => {
   const user = c.get('user');
+  // A guest, who cannot manage rules (guestRefusal), is not shown the
+  // workspace's rules either; members, admins and owners are.
+  if ((await peopleViewer(user.org_id, user.id)).guest) return c.json([]);
 
   const rules = await db.select()
     .from(workflowRules)
@@ -171,9 +174,10 @@ workflowRoutes.get('/:id/runs', async (c) => {
     return c.json({ error: 'Workflow rule not found', code: 'NOT_FOUND' }, 404);
   }
 
-  const canReadDetail = user.role === 'owner' || user.role === 'admin'
-    ? sql<boolean>`true`
-    : sql<boolean>`exists (${db.select({ id: tasks.id }).from(tasks)
+  // Run details follow the source task's audience for every role, owners and
+  // admins included (lib/task-visibility.ts): a restricted task's run, or one
+  // whose task cannot be resolved, shows its envelope only.
+  const canReadDetail = sql<boolean>`exists (${db.select({ id: tasks.id }).from(tasks)
       .innerJoin(projects, and(eq(projects.id, tasks.project_id), eq(projects.org_id, tasks.org_id)))
       .where(and(
         eq(tasks.id, sql`${workflowRuns.result}->>'task_id'`),
