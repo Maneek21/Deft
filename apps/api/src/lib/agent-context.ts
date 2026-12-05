@@ -1810,7 +1810,7 @@ async function executeToolCallFor(
             title: wikiPages.title,
             content: wikiPages.content,
             tags: wikiPages.tags,
-            space_id: guardedSpaceIdSql(_userId, wikiPages.space_id, wikiPages.org_id),
+            space_id: guardedSpaceIdSql(_userId, wikiPages.space_id, orgId),
             user_id: wikiPages.user_id,
             created_at: wikiPages.created_at,
           })

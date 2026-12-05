@@ -4,7 +4,7 @@ import { eq, and, desc, sql, or, ilike, inArray, getTableColumns } from 'drizzle
 import { db } from '../lib/db.js';
 import { wikiPages, wikiLinks, wikiCitations, wikiOpsLog, wikiPageVersions, spaces, notifications, orgMembers, messages } from '@deft/db/schema';
 import { ne } from 'drizzle-orm';
-import { canReadSpace, readableSpaceSql, requireSpaceMembership } from '../lib/space-membership.js';
+import { canReadSpace, requireSpaceMembership } from '../lib/space-membership.js';
 import { visibleWikiPageCondition, wikiPageRelevantToSpaceCondition } from '../lib/wiki-visibility.js';
 import { peopleViewer } from '../lib/people-visibility.js';
 import {
@@ -13,6 +13,7 @@ import {
   guardedSpaceIdSql,
   guardedSpaceNameSql,
   loadReadableSpaceIdSet,
+  readableSpaceIdsSubquerySql,
   sanitizeWikiOpsLogDetails,
   visibleWikiCitationCountSql,
 } from '../lib/wiki-provenance.js';
@@ -120,14 +121,14 @@ function visibleWikiOpsLogCondition(userId: string, orgId: string) {
 }
 
 function visibleWikiCitationCondition(userId: string, orgId: string) {
+  const readableSpaces = readableSpaceIdsSubquerySql(userId, orgId);
   return and(
     or(eq(wikiCitations.org_id, orgId), sql`${wikiCitations.org_id} IS NULL`),
     or(
       sql`${wikiCitations.source_type} != 'message'`,
       and(
-        sql`COALESCE(${wikiCitations.source_space_id}, ${messages.space_id}) IS NOT NULL`,
-        readableSpaceSql(userId, sql`COALESCE(${wikiCitations.source_space_id}, ${messages.space_id})`, sql`${orgId}`),
-        sql`(${messages.space_id} IS NULL OR ${readableSpaceSql(userId, messages.space_id, sql`${orgId}`)})`,
+        sql`COALESCE(${wikiCitations.source_space_id}, ${messages.space_id}) IN (${readableSpaces})`,
+        sql`(${messages.space_id} IS NULL OR ${messages.space_id} IN (${readableSpaces}))`,
       ),
     ),
   );
@@ -198,14 +199,14 @@ wikiRoutes.get('/', async (c) => {
       metadata: wikiPages.metadata,
       confidence: wikiPages.confidence,
       version: wikiPages.version,
-      space_id: guardedSpaceIdSql(user.id, wikiPages.space_id, wikiPages.org_id),
-      origin_space_id: guardedSpaceIdSql(user.id, wikiPages.origin_space_id, wikiPages.org_id),
+      space_id: guardedSpaceIdSql(user.id, wikiPages.space_id, user.org_id),
+      origin_space_id: guardedSpaceIdSql(user.id, wikiPages.origin_space_id, user.org_id),
       origin_message_id: guardedOriginMessageIdSql(
         user.id,
         wikiPages.origin_message_id,
         wikiPages.origin_space_id,
         wikiPages.space_id,
-        wikiPages.org_id,
+        user.org_id,
       ),
       origin_user_id: guardedPersonFieldSql(viewer, wikiPages.origin_user_id),
       created_via: wikiPages.created_via,
@@ -344,18 +345,18 @@ wikiRoutes.get('/graph', async (c) => {
       title: wikiPages.title,
       type: wikiPages.type,
       scope: wikiPages.scope,
-      space_id: guardedSpaceIdSql(user.id, wikiPages.space_id, wikiPages.org_id),
-      origin_space_id: guardedSpaceIdSql(user.id, wikiPages.origin_space_id, wikiPages.org_id),
+      space_id: guardedSpaceIdSql(user.id, wikiPages.space_id, user.org_id),
+      origin_space_id: guardedSpaceIdSql(user.id, wikiPages.origin_space_id, user.org_id),
       origin_message_id: guardedOriginMessageIdSql(
         user.id,
         wikiPages.origin_message_id,
         wikiPages.origin_space_id,
         wikiPages.space_id,
-        wikiPages.org_id,
+        user.org_id,
       ),
       created_via: wikiPages.created_via,
       confidence: wikiPages.confidence,
-      origin_space_name: guardedSpaceNameSql(user.id, wikiPages.origin_space_id, wikiPages.org_id, spaces.name),
+      origin_space_name: guardedSpaceNameSql(user.id, wikiPages.origin_space_id, user.org_id, spaces.name),
       citation_count: visibleWikiCitationCountSql(user.id, user.org_id),
     })
       .from(wikiPages)
@@ -581,14 +582,14 @@ wikiRoutes.get('/export', async (c) => {
 
     const pages = await db.select({
       ...getTableColumns(wikiPages),
-      space_id: guardedSpaceIdSql(user.id, wikiPages.space_id, wikiPages.org_id),
-      origin_space_id: guardedSpaceIdSql(user.id, wikiPages.origin_space_id, wikiPages.org_id),
+      space_id: guardedSpaceIdSql(user.id, wikiPages.space_id, user.org_id),
+      origin_space_id: guardedSpaceIdSql(user.id, wikiPages.origin_space_id, user.org_id),
       origin_message_id: guardedOriginMessageIdSql(
         user.id,
         wikiPages.origin_message_id,
         wikiPages.origin_space_id,
         wikiPages.space_id,
-        wikiPages.org_id,
+        user.org_id,
       ),
       origin_user_id: guardedPersonFieldSql(viewer, wikiPages.origin_user_id),
       user_id: guardedPersonFieldSql(viewer, wikiPages.user_id),
@@ -907,14 +908,14 @@ wikiRoutes.get('/:slug', async (c) => {
 
     const [page] = await db.select({
       ...getTableColumns(wikiPages),
-      space_id: guardedSpaceIdSql(user.id, wikiPages.space_id, wikiPages.org_id),
-      origin_space_id: guardedSpaceIdSql(user.id, wikiPages.origin_space_id, wikiPages.org_id),
+      space_id: guardedSpaceIdSql(user.id, wikiPages.space_id, user.org_id),
+      origin_space_id: guardedSpaceIdSql(user.id, wikiPages.origin_space_id, user.org_id),
       origin_message_id: guardedOriginMessageIdSql(
         user.id,
         wikiPages.origin_message_id,
         wikiPages.origin_space_id,
         wikiPages.space_id,
-        wikiPages.org_id,
+        user.org_id,
       ),
       origin_user_id: guardedPersonFieldSql(viewer, wikiPages.origin_user_id),
       user_id: guardedPersonFieldSql(viewer, wikiPages.user_id),
@@ -981,7 +982,7 @@ wikiRoutes.get('/:slug', async (c) => {
       source_space_id: guardedSpaceIdSql(
         user.id,
         sql`COALESCE(${wikiCitations.source_space_id}, ${messages.space_id})`,
-        sql`${user.org_id}`,
+        user.org_id,
       ),
       source_user_id: guardedPersonFieldSql(
         viewer,

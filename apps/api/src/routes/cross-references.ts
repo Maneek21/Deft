@@ -64,12 +64,12 @@ crossReferenceRoutes.get('/tasks/:taskId/references', async (c) => {
         created_by: crossReferences.created_by,
         // Joined message fields (guarded with D-003 readableSpaceSql)
         message_content: messages.content,
-        message_space_id: guardedSpaceIdSql(user.id, messages.space_id, messages.org_id),
+        message_space_id: guardedSpaceIdSql(user.id, messages.space_id, user.org_id),
         // Author (guarded for guests via personVisibleSql)
         author_name: guardedPersonFieldSql(viewer, crossReferences.created_by, users.name),
         author_avatar: guardedPersonFieldSql(viewer, crossReferences.created_by, users.avatar_url),
         // Space
-        space_name: guardedSpaceNameSql(user.id, messages.space_id, messages.org_id, spaces.name),
+        space_name: guardedSpaceNameSql(user.id, messages.space_id, user.org_id, spaces.name),
       })
       .from(crossReferences)
       .leftJoin(messages, and(

@@ -4,7 +4,7 @@ import { db } from '../lib/db.js';
 import { wikiPages, wikiCitations, messages, users, spaces } from '@deft/db/schema';
 import { getIO } from '../socket.js';
 import { enqueue, QUEUE_NAMES } from '../lib/queues.js';
-import { canReadSpace, readableSpaceSql, requireSpaceMembership } from '../lib/space-membership.js';
+import { canReadSpace, requireSpaceMembership } from '../lib/space-membership.js';
 import { visibleWikiPageCondition, wikiPageRelevantToSpaceCondition } from '../lib/wiki-visibility.js';
 import { isGuestRole } from '../lib/guest-org-memory.js';
 import { toPlainText } from '../lib/plain-text.js';
@@ -15,8 +15,8 @@ import {
   guardedPersonFieldSql,
   guardedSpaceIdSql,
   guardedSpaceNameSql,
-  visibleSourceMessageIdSql,
-  visibleSourceSpaceIdSql,
+  latestVisibleMessageCitationSubquery,
+  readableSpaceIdsSubquerySql,
 } from '../lib/wiki-provenance.js';
 
 export const knowledgeRoutes = new Hono();
@@ -70,6 +70,7 @@ async function latestMessageCitation(
   userId: string,
   orgId: string,
 ): Promise<{ source_message_id: string | null; source_space_id: string | null }> {
+  const readableSpaces = readableSpaceIdsSubquerySql(userId, orgId);
   const [row] = await db.select({
     source_message_id: wikiCitations.source_id,
     source_space_id: sql<string | null>`COALESCE(${wikiCitations.source_space_id}, ${messages.space_id})`,
@@ -84,9 +85,8 @@ async function latestMessageCitation(
       eq(wikiCitations.page_id, pageId),
       eq(wikiCitations.source_type, 'message'),
       or(eq(wikiCitations.org_id, orgId), sql`${wikiCitations.org_id} IS NULL`),
-      sql`COALESCE(${wikiCitations.source_space_id}, ${messages.space_id}) IS NOT NULL`,
-      readableSpaceSql(userId, sql`COALESCE(${wikiCitations.source_space_id}, ${messages.space_id})`, sql`${orgId}`),
-      sql`(${messages.space_id} IS NULL OR ${readableSpaceSql(userId, messages.space_id, sql`${orgId}`)})`,
+      sql`COALESCE(${wikiCitations.source_space_id}, ${messages.space_id}) IN (${readableSpaces})`,
+      sql`(${messages.space_id} IS NULL OR ${messages.space_id} IN (${readableSpaces}))`,
     ))
     .orderBy(desc(wikiCitations.created_at))
     .limit(1);
@@ -121,20 +121,21 @@ knowledgeAggRoutes.get('/', async (c) => {
     }
 
     const viewer = await peopleViewer(user.org_id, user.id);
+    const latestCitation = latestVisibleMessageCitationSubquery(user.id, user.org_id);
 
     const entries = await db.select({
       id: wikiPages.id,
       type: wikiPages.type,
       title: wikiPages.title,
       content: wikiPages.content,
-      space_id: guardedSpaceIdSql(user.id, wikiPages.space_id, wikiPages.org_id),
-      origin_space_id: guardedSpaceIdSql(user.id, wikiPages.origin_space_id, wikiPages.org_id),
+      space_id: guardedSpaceIdSql(user.id, wikiPages.space_id, user.org_id),
+      origin_space_id: guardedSpaceIdSql(user.id, wikiPages.origin_space_id, user.org_id),
       origin_message_id: guardedOriginMessageIdSql(
         user.id,
         wikiPages.origin_message_id,
         wikiPages.origin_space_id,
         wikiPages.space_id,
-        wikiPages.org_id,
+        user.org_id,
       ),
       origin_user_id: guardedPersonFieldSql(viewer, wikiPages.origin_user_id),
       created_via: wikiPages.created_via,
@@ -142,17 +143,18 @@ knowledgeAggRoutes.get('/', async (c) => {
       slug: wikiPages.slug,
       scope: wikiPages.scope,
       metadata: wikiPages.metadata,
-      source_message_id: visibleSourceMessageIdSql(user.id, user.org_id),
-      source_space_id: visibleSourceSpaceIdSql(user.id, user.org_id),
+      source_message_id: latestCitation.source_message_id,
+      source_space_id: latestCitation.source_space_id,
       created_at: wikiPages.created_at,
       updated_at: wikiPages.updated_at,
-      space_name: guardedSpaceNameSql(user.id, wikiPages.space_id, wikiPages.org_id, spaces.name),
+      space_name: guardedSpaceNameSql(user.id, wikiPages.space_id, user.org_id, spaces.name),
       author_name: guardedPersonFieldSql(viewer, wikiPages.user_id, users.name),
       author_avatar: sql<string | null>`NULL`,
     })
       .from(wikiPages)
       .leftJoin(users, eq(wikiPages.user_id, users.id))
       .leftJoin(spaces, and(eq(wikiPages.space_id, spaces.id), eq(spaces.org_id, user.org_id)))
+      .leftJoinLateral(latestCitation, sql`true`)
       .where(and(...conditions))
       .orderBy(desc(wikiPages.updated_at))
       .limit(limit)
@@ -210,6 +212,7 @@ knowledgeRoutes.get('/:spaceId/knowledge', async (c) => {
     }
 
     const viewer = await peopleViewer(user.org_id, user.id);
+    const latestCitation = latestVisibleMessageCitationSubquery(user.id, user.org_id);
 
     const entries = await db
       .select({
@@ -217,14 +220,14 @@ knowledgeRoutes.get('/:spaceId/knowledge', async (c) => {
         type: wikiPages.type,
         title: wikiPages.title,
         content: wikiPages.content,
-        space_id: guardedSpaceIdSql(user.id, wikiPages.space_id, wikiPages.org_id),
-        origin_space_id: guardedSpaceIdSql(user.id, wikiPages.origin_space_id, wikiPages.org_id),
+        space_id: guardedSpaceIdSql(user.id, wikiPages.space_id, user.org_id),
+        origin_space_id: guardedSpaceIdSql(user.id, wikiPages.origin_space_id, user.org_id),
         origin_message_id: guardedOriginMessageIdSql(
           user.id,
           wikiPages.origin_message_id,
           wikiPages.origin_space_id,
           wikiPages.space_id,
-          wikiPages.org_id,
+          user.org_id,
         ),
         origin_user_id: guardedPersonFieldSql(viewer, wikiPages.origin_user_id),
         created_via: wikiPages.created_via,
@@ -232,17 +235,18 @@ knowledgeRoutes.get('/:spaceId/knowledge', async (c) => {
         slug: wikiPages.slug,
         scope: wikiPages.scope,
         metadata: wikiPages.metadata,
-        source_message_id: visibleSourceMessageIdSql(user.id, user.org_id),
-        source_space_id: visibleSourceSpaceIdSql(user.id, user.org_id),
+        source_message_id: latestCitation.source_message_id,
+        source_space_id: latestCitation.source_space_id,
         created_at: wikiPages.created_at,
         updated_at: wikiPages.updated_at,
-        space_name: guardedSpaceNameSql(user.id, wikiPages.space_id, wikiPages.org_id, spaces.name),
+        space_name: guardedSpaceNameSql(user.id, wikiPages.space_id, user.org_id, spaces.name),
         author_name: guardedPersonFieldSql(viewer, wikiPages.user_id, users.name),
         author_avatar: guardedPersonFieldSql(viewer, wikiPages.user_id, users.avatar_url),
       })
       .from(wikiPages)
       .leftJoin(users, eq(wikiPages.user_id, users.id))
       .leftJoin(spaces, and(eq(wikiPages.space_id, spaces.id), eq(spaces.org_id, user.org_id)))
+      .leftJoinLateral(latestCitation, sql`true`)
       .where(and(...conditions))
       .orderBy(desc(wikiPages.updated_at))
       .limit(limitParam);
@@ -446,18 +450,18 @@ knowledgeRoutes.patch('/:spaceId/knowledge/:id', async (c) => {
 
     const viewer = await peopleViewer(user.org_id, user.id);
     const [guardedUpdated] = await db.select({
-      space_id: guardedSpaceIdSql(user.id, wikiPages.space_id, wikiPages.org_id),
-      origin_space_id: guardedSpaceIdSql(user.id, wikiPages.origin_space_id, wikiPages.org_id),
+      space_id: guardedSpaceIdSql(user.id, wikiPages.space_id, user.org_id),
+      origin_space_id: guardedSpaceIdSql(user.id, wikiPages.origin_space_id, user.org_id),
       origin_message_id: guardedOriginMessageIdSql(
         user.id,
         wikiPages.origin_message_id,
         wikiPages.origin_space_id,
         wikiPages.space_id,
-        wikiPages.org_id,
+        user.org_id,
       ),
       origin_user_id: guardedPersonFieldSql(viewer, wikiPages.origin_user_id),
       user_id: guardedPersonFieldSql(viewer, wikiPages.user_id),
-      space_name: guardedSpaceNameSql(user.id, wikiPages.space_id, wikiPages.org_id, spaces.name),
+      space_name: guardedSpaceNameSql(user.id, wikiPages.space_id, user.org_id, spaces.name),
     })
       .from(wikiPages)
       .leftJoin(spaces, and(eq(wikiPages.space_id, spaces.id), eq(spaces.org_id, user.org_id)))
@@ -552,6 +556,7 @@ knowledgeRoutes.get('/knowledge/search', async (c) => {
     }
 
     const viewer = await peopleViewer(user.org_id, user.id);
+    const latestCitation = latestVisibleMessageCitationSubquery(user.id, user.org_id);
 
     const entries = await db
       .select({
@@ -559,14 +564,14 @@ knowledgeRoutes.get('/knowledge/search', async (c) => {
         type: wikiPages.type,
         title: wikiPages.title,
         content: wikiPages.content,
-        space_id: guardedSpaceIdSql(user.id, wikiPages.space_id, wikiPages.org_id),
-        origin_space_id: guardedSpaceIdSql(user.id, wikiPages.origin_space_id, wikiPages.org_id),
+        space_id: guardedSpaceIdSql(user.id, wikiPages.space_id, user.org_id),
+        origin_space_id: guardedSpaceIdSql(user.id, wikiPages.origin_space_id, user.org_id),
         origin_message_id: guardedOriginMessageIdSql(
           user.id,
           wikiPages.origin_message_id,
           wikiPages.origin_space_id,
           wikiPages.space_id,
-          wikiPages.org_id,
+          user.org_id,
         ),
         origin_user_id: guardedPersonFieldSql(viewer, wikiPages.origin_user_id),
         created_via: wikiPages.created_via,
@@ -574,17 +579,18 @@ knowledgeRoutes.get('/knowledge/search', async (c) => {
         slug: wikiPages.slug,
         scope: wikiPages.scope,
         metadata: wikiPages.metadata,
-        source_message_id: visibleSourceMessageIdSql(user.id, user.org_id),
-        source_space_id: visibleSourceSpaceIdSql(user.id, user.org_id),
+        source_message_id: latestCitation.source_message_id,
+        source_space_id: latestCitation.source_space_id,
         created_at: wikiPages.created_at,
         updated_at: wikiPages.updated_at,
-        space_name: guardedSpaceNameSql(user.id, wikiPages.space_id, wikiPages.org_id, spaces.name),
+        space_name: guardedSpaceNameSql(user.id, wikiPages.space_id, user.org_id, spaces.name),
         author_name: guardedPersonFieldSql(viewer, wikiPages.user_id, users.name),
         author_avatar: sql<string | null>`NULL`,
       })
       .from(wikiPages)
       .leftJoin(users, eq(wikiPages.user_id, users.id))
       .leftJoin(spaces, and(eq(wikiPages.space_id, spaces.id), eq(spaces.org_id, user.org_id)))
+      .leftJoinLateral(latestCitation, sql`true`)
       .where(and(...conditions))
       .orderBy(desc(wikiPages.updated_at))
       .limit(20);
