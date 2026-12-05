@@ -284,28 +284,75 @@ test('023: every select on the Knowledge page has an accessible name', () => {
   }
 });
 
-test('023: every icon-only button on the Knowledge page has an accessible name', () => {
-  const rel = 'app/(app)/knowledge/page.tsx';
-  const sf = ts.createSourceFile(rel, read(rel), ts.ScriptTarget.Latest, true, ts.ScriptKind.TSX);
-  // Text a screen reader would read: JSX text or an expression anywhere inside.
+/** Icon-only buttons (nothing a screen reader would read) with no aria-label, aria-labelledby or title. */
+function unnamedIconButtons(file: string): { checked: number; unnamed: string[] } {
+  const sf = ts.createSourceFile(file, fs.readFileSync(file, 'utf8'), ts.ScriptTarget.Latest, true, ts.ScriptKind.TSX);
+  // An expression renders text unless it only picks between elements
+  // ({busy ? <Loader /> : <Check />}, {open && <X />}) or renders nothing.
+  const exprHasText = (expr: ts.Expression | undefined): boolean => {
+    if (!expr) return false;
+    if (ts.isParenthesizedExpression(expr)) return exprHasText(expr.expression);
+    if (ts.isJsxElement(expr) || ts.isJsxSelfClosingElement(expr) || ts.isJsxFragment(expr)) return hasText(expr);
+    if (ts.isConditionalExpression(expr)) return exprHasText(expr.whenTrue) || exprHasText(expr.whenFalse);
+    if (ts.isBinaryExpression(expr) && expr.operatorToken.kind === ts.SyntaxKind.AmpersandAmpersandToken) return exprHasText(expr.right);
+    if (expr.kind === ts.SyntaxKind.NullKeyword || expr.kind === ts.SyntaxKind.FalseKeyword) return false;
+    return true;
+  };
   // Attribute values (size={16}) are not read, so they are skipped.
-  const hasText = (node: ts.Node): boolean => !ts.isJsxAttributes(node)
-    && ((ts.isJsxText(node) && node.text.trim() !== '') || ts.isJsxExpression(node) || node.getChildren(sf).some(hasText));
-  const unnamed: number[] = [];
-  let count = 0;
+  const hasText = (node: ts.Node): boolean => {
+    if (ts.isJsxAttributes(node)) return false;
+    if (ts.isJsxText(node)) return node.text.trim() !== '';
+    if (ts.isJsxExpression(node)) return exprHasText(node.expression);
+    return node.getChildren(sf).some(hasText);
+  };
+  const unnamed: string[] = [];
+  let checked = 0;
   const visit = (node: ts.Node) => {
     if (ts.isJsxElement(node) && node.openingElement.tagName.getText(sf) === 'button' && !node.children.some(hasText)) {
-      count += 1;
+      checked += 1;
       const names = node.openingElement.attributes.properties.map((p) => (ts.isJsxAttribute(p) ? p.name.getText(sf) : ''));
       if (!names.includes('aria-label') && !names.includes('aria-labelledby') && !names.includes('title')) {
-        unnamed.push(sf.getLineAndCharacterOfPosition(node.getStart(sf)).line + 1);
+        unnamed.push(`${path.relative(src, file)}:${sf.getLineAndCharacterOfPosition(node.getStart(sf)).line + 1}`);
       }
     }
     ts.forEachChild(node, visit);
   };
   visit(sf);
-  assert.ok(count >= 2, 'the page has icon-only buttons to check');
-  assert.deepEqual(unnamed, [], `unnamed icon-only buttons at knowledge/page.tsx lines ${unnamed.join(', ')}`);
+  return { checked, unnamed };
+}
+
+test('023: every icon-only button on the five core pages has an accessible name', () => {
+  const files = [
+    'app/(app)/chat/page.tsx', 'components/space-chat.tsx',
+    'app/(app)/tasks/page.tsx', 'components/task-card-unified.tsx',
+    'app/(app)/knowledge/page.tsx',
+    'app/(app)/inbox/page.tsx',
+    'app/(app)/settings/page.tsx', 'app/(app)/settings/layout.tsx',
+  ].map((rel) => path.join(src, rel));
+  const results = files.map(unnamedIconButtons);
+  assert.ok(results.reduce((n, r) => n + r.checked, 0) >= 10, 'the pages have icon-only buttons to check');
+  const unnamed = results.flatMap((r) => r.unnamed);
+  assert.deepEqual(unnamed, [], `unnamed icon-only buttons:\n${unnamed.join('\n')}`);
+});
+
+test('023: the icon-only button check catches the shapes it is meant to', () => {
+  const dir = fs.mkdtempSync(path.join(fs.realpathSync(process.env.RUNNER_TEMP ?? process.env.TEMP ?? '/tmp'), 'p11-'));
+  const file = path.join(dir, 'probe.tsx');
+  fs.writeFileSync(file, [
+    'const a = <button onClick={close}><X size={16} /></button>;',
+    'const b = <button>{saving ? <Loader /> : <Check size={14} />}</button>;',
+    'const c = <button>{open && <X />}</button>;',
+    'const ok1 = <button aria-label="Close"><X /></button>;',
+    'const ok2 = <button><X /> Close</button>;',
+    'const ok3 = <button>{label}</button>;',
+    'const ok4 = <button title="More"><MoreHorizontal /></button>;',
+  ].join('\n'));
+  try {
+    const { unnamed } = unnamedIconButtons(file);
+    assert.deepEqual(unnamed.map((site) => site.split(':').at(-1)), ['1', '2', '3']);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
 });
 
 test('023: every TipTap editor (role textbox) has an accessible name', () => {

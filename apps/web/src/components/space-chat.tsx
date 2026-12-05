@@ -1651,7 +1651,7 @@ export function SpaceChat({
                 <div className="flex items-center gap-2">
                   <span className="text-[0.75rem] font-semibold" style={{ color: 'var(--on-surface)' }}>Catch Up Summary</span>
                 </div>
-                <button onClick={() => setRecapSummary(null)} className="p-1" style={{ color: 'var(--outline)' }}>
+                <button type="button" onClick={() => setRecapSummary(null)} aria-label="Dismiss catch up summary" className="p-1" style={{ color: 'var(--outline)' }}>
                   <X size={12} strokeWidth={1.5} />
                 </button>
               </div>
@@ -2422,7 +2422,7 @@ export function SpaceChat({
               <span className="font-semibold" style={{ color: 'var(--on-surface)' }}>{quotedMessage.userName}</span>
               <span className="ml-2 truncate" style={{ color: 'var(--on-surface-variant)' }}>{quotedMessage.content}</span>
             </div>
-            <button onClick={() => setQuotedMessage(null)} className="p-0.5 hover:opacity-70"
+            <button type="button" onClick={() => setQuotedMessage(null)} aria-label="Remove quote" className="p-0.5 hover:opacity-70"
               style={{ color: 'var(--outline)' }}>
               <X size={12} />
             </button>
@@ -2766,7 +2766,10 @@ function MessageReactions({
       })}
       <div className="relative">
         <button
+          type="button"
           onClick={onToggleEmojiPicker}
+          aria-label="Add reaction"
+          aria-expanded={emojiPickerOpen}
           className="flex items-center justify-center w-6 h-6 rounded-md"
           style={{ background: 'var(--surface-container-highest)', color: 'var(--outline)' }}
         >
@@ -3030,8 +3033,8 @@ function EditBox({ content, onChange, onSave, onCancel }: { content: string; onC
         >
           <EditorContent editor={editor} />
         </div>
-        <button onClick={onSave} className="p-1" style={{ color: 'var(--success)' }}><Check size={15} /></button>
-        <button onClick={onCancel} className="p-1" style={{ color: 'var(--danger)' }}><X size={15} /></button>
+        <button type="button" onClick={onSave} aria-label="Save message" className="p-1" style={{ color: 'var(--success)' }}><Check size={15} /></button>
+        <button type="button" onClick={onCancel} aria-label="Cancel editing" className="p-1" style={{ color: 'var(--danger)' }}><X size={15} /></button>
       </div>
       <div className="text-[10px] mt-0.5" style={{ color: 'var(--muted)' }}>Escape to cancel &middot; Enter to save</div>
     </div>
