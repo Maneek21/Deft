@@ -44,10 +44,18 @@ export function AIProviderBanner() {
     setBanner(null);
   };
 
+  // A fixed slot at the bottom of the screen, like the install hint: it
+  // appears after /api/org/ai-config answers, so in the page flow it pushed
+  // Hero and the grid down (owner CLS 0.14 desktop, 0.33 mobile; 164 S2).
+  // Below the install hint (z 70) and huddle toasts (z 72).
   return (
     <div
-      className="flex items-center gap-3 px-4 py-3 mb-4 rounded-lg"
+      role="status"
+      className="left-4 right-4 flex items-center gap-3 px-4 py-3 rounded-lg shadow-lg sm:left-auto sm:w-[420px]"
       style={{
+        position: 'fixed',
+        zIndex: 65,
+        bottom: 'calc(env(safe-area-inset-bottom, 0px) + 16px)',
         background: 'var(--surface-container-low)',
         border: '1px solid var(--outline-variant)',
       }}
