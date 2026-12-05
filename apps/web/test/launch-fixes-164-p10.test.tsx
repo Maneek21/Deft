@@ -63,6 +63,7 @@ test('016: an approvals link opens Needs you and points at the action', async ()
   assert.equal(deepLinkedApprovalState({ actionId: 'a', approvalIds: ['b', 'a'], loading: false, hasMore: false }), 'found');
   assert.equal(deepLinkedApprovalState({ actionId: 'a', approvalIds: ['b'], loading: false, hasMore: true }), 'pending');
   assert.equal(deepLinkedApprovalState({ actionId: 'a', approvalIds: ['b'], loading: false, hasMore: false }), 'missing');
+  assert.equal(deepLinkedApprovalState({ actionId: 'a', approvalIds: ['b'], loading: false, hasMore: true, failed: true }), 'failed');
 
   const page = source('app/(app)/inbox/page.tsx');
   assert.match(page, /scrollIntoView/);

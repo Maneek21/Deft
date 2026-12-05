@@ -65,7 +65,7 @@ export default function InboxPage() {
     isLoadingMore,
   } = useAttention({ lane, state });
   const seenLaneRef = useRef<string | null>(null);
-  const { data: activityData, error: activityError, isLoading: activityLoading } = useSWR(
+  const { data: activityData, error: activityError, isLoading: activityLoading, mutate: refreshActivity } = useSWR(
     tab === 'activity' ? '/api/work-intents?limit=40' : null,
     fetchWorkIntents,
     { refreshInterval: 30_000, revalidateOnFocus: true },
@@ -122,12 +122,14 @@ export default function InboxPage() {
     ],
     loading: isLoading,
     hasMore,
+    failed: Boolean(error),
   });
   // A linked approval further down the list: keep loading pages until it is
-  // found or the list ends.
+  // found or the list ends. A failed page stops this until Try again (or
+  // SWR's own retry) loads it.
   useEffect(() => {
-    if (linkedApprovalState === 'pending' && hasMore && !isLoading && !isLoadingMore) void loadMore();
-  }, [hasMore, isLoading, isLoadingMore, linkedApprovalState, loadMore]);
+    if (linkedApprovalState === 'pending' && !error && hasMore && !isLoading && !isLoadingMore) void loadMore();
+  }, [error, hasMore, isLoading, isLoadingMore, linkedApprovalState, loadMore]);
   const scrolledToRef = useRef<string | null>(null);
   useEffect(() => {
     if (linkedApprovalState !== 'found' || !linkedActionId || scrolledToRef.current === linkedActionId) return;
@@ -187,7 +189,15 @@ export default function InboxPage() {
           <p className="py-10 text-center text-[13px]" style={{ color: 'var(--muted)' }}>Loading...</p>
         ) : loadError ? (
           <div className="rounded-lg border border-dashed px-4 py-8 text-center text-[13px]" style={{ borderColor: 'var(--border)', color: 'var(--status-red)' }}>
-            {loadError instanceof Error ? loadError.message : 'Could not load Inbox.'}
+            <p>{loadError instanceof Error ? loadError.message : 'Could not load Inbox.'}</p>
+            <button
+              type="button"
+              className="deft-pill mt-3"
+              style={{ color: 'var(--on-surface)' }}
+              onClick={() => { void (error ? refresh() : refreshActivity()); }}
+            >
+              Try again
+            </button>
           </div>
         ) : items.length === 0 && failedApprovals.length === 0 && (tab !== 'activity' || historicIntents.length === 0) ? (
           <div className="flex flex-col items-center gap-2 rounded-lg border border-dashed py-12 text-center" style={{ borderColor: 'var(--border)', color: 'var(--muted)' }}>

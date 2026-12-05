@@ -226,6 +226,8 @@ jobs:
         run: node --test apps/web/test/public-space-preview-mounted.test.mjs
       - name: Test thread composer Send hit target
         run: node --test apps/web/test/thread-composer-layout-mounted.test.mjs
+      - name: Test Inbox approval links across pages
+        run: pnpm --filter @deft/web exec tsx --test src/lib/inbox-linked-approval-mounted.test.ts
       - name: Test installed app session and review contracts
         run: >-
           pnpm --filter @deft/web exec tsx --test

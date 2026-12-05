@@ -13,16 +13,20 @@ export function inboxTabFromQuery({ lane, tab }: { lane: string | null; tab: str
 /**
  * Where an `?action=<id>` link stands: `found` once the approval is listed,
  * `missing` once every page has loaded without it (closed or not yours),
- * `pending` while loading or while more pages remain, `none` with no link.
+ * `failed` when a page failed to load before the approval was found (it
+ * waits for a retry instead of asking for more pages), `pending` while
+ * loading or while more pages remain, `none` with no link.
  */
 export function deepLinkedApprovalState(input: {
   actionId: string | null;
   approvalIds: readonly string[];
   loading: boolean;
   hasMore: boolean;
-}): 'none' | 'pending' | 'found' | 'missing' {
+  failed?: boolean;
+}): 'none' | 'pending' | 'found' | 'missing' | 'failed' {
   if (!input.actionId) return 'none';
   if (input.approvalIds.includes(input.actionId)) return 'found';
+  if (input.failed) return 'failed';
   if (input.loading || input.hasMore) return 'pending';
   return 'missing';
 }
