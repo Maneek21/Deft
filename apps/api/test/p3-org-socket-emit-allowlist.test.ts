@@ -110,20 +110,120 @@ function isFunctionLike(
   );
 }
 
-function collectAssignmentsInScope(scopeNode: ts.Node, name: string, out: ts.Expression[]): void {
-  const walk = (n: ts.Node) => {
-    if (n !== scopeNode && isFunctionLike(n)) {
-      // Stop descending if nested function declares its own parameter with the same name
-      if (n.parameters.some((p) => ts.isIdentifier(p.name) && p.name.text === name)) return;
-    }
-    if (
-      ts.isBinaryExpression(n) &&
-      n.operatorToken.kind === ts.SyntaxKind.EqualsToken &&
-      ts.isIdentifier(n.left) &&
-      n.left.text === name
+function bindingNameDeclares(bindingName: ts.BindingName, name: string): boolean {
+  if (ts.isIdentifier(bindingName)) {
+    return bindingName.text === name;
+  }
+  if (ts.isObjectBindingPattern(bindingName)) {
+    return bindingName.elements.some((el) => bindingNameDeclares(el.name, name));
+  }
+  if (ts.isArrayBindingPattern(bindingName)) {
+    return bindingName.elements.some((el) => !ts.isOmittedExpression(el) && bindingNameDeclares(el.name, name));
+  }
+  return false;
+}
+
+function isAssignmentOperatorKind(kind: ts.SyntaxKind): boolean {
+  return kind >= ts.SyntaxKind.FirstAssignment && kind <= ts.SyntaxKind.LastAssignment;
+}
+
+function assignmentTargetWrites(expr: ts.Expression, name: string): boolean {
+  const target = unwrapParens(expr);
+  if (ts.isIdentifier(target)) {
+    return target.text === name;
+  }
+  if (ts.isObjectLiteralExpression(target)) {
+    return target.properties.some((prop) => {
+      if (ts.isShorthandPropertyAssignment(prop)) return prop.name.text === name;
+      if (ts.isPropertyAssignment(prop)) return assignmentTargetWrites(prop.initializer, name);
+      if (ts.isSpreadAssignment(prop)) return assignmentTargetWrites(prop.expression, name);
+      return false;
+    });
+  }
+  if (ts.isArrayLiteralExpression(target)) {
+    return target.elements.some((el) => {
+      if (ts.isOmittedExpression(el)) return false;
+      const inner = ts.isSpreadElement(el) ? el.expression : el;
+      return assignmentTargetWrites(inner, name);
+    });
+  }
+  if (ts.isBinaryExpression(target) && target.operatorToken.kind === ts.SyntaxKind.EqualsToken) {
+    return assignmentTargetWrites(target.left, name);
+  }
+  return false;
+}
+
+function statementListDeclares(statements: ts.NodeArray<ts.Statement>, name: string): boolean {
+  for (const stmt of statements) {
+    if (ts.isVariableStatement(stmt)) {
+      if (stmt.declarationList.declarations.some((d) => bindingNameDeclares(d.name, name))) {
+        return true;
+      }
+    } else if (
+      (ts.isFunctionDeclaration(stmt) || ts.isClassDeclaration(stmt)) &&
+      stmt.name?.text === name
     ) {
-      out.push(n.right);
+      return true;
     }
+  }
+  return false;
+}
+
+function scopeDirectlyDeclares(scopeNode: ts.Node, name: string): boolean {
+  if (isFunctionLike(scopeNode)) {
+    if (scopeNode.parameters.some((p) => bindingNameDeclares(p.name, name))) return true;
+    if (ts.isFunctionExpression(scopeNode) && scopeNode.name?.text === name) return true;
+    return false;
+  }
+  if (ts.isCatchClause(scopeNode)) {
+    return scopeNode.variableDeclaration ? bindingNameDeclares(scopeNode.variableDeclaration.name, name) : false;
+  }
+  if (ts.isForStatement(scopeNode) || ts.isForInStatement(scopeNode) || ts.isForOfStatement(scopeNode)) {
+    const init = scopeNode.initializer;
+    if (init && ts.isVariableDeclarationList(init)) {
+      return init.declarations.some((d) => bindingNameDeclares(d.name, name));
+    }
+    return false;
+  }
+  if (
+    ts.isBlock(scopeNode) ||
+    ts.isSourceFile(scopeNode) ||
+    ts.isCaseClause(scopeNode) ||
+    ts.isDefaultClause(scopeNode)
+  ) {
+    return statementListDeclares(scopeNode.statements, name);
+  }
+  return false;
+}
+
+type AssignmentCollection = {
+  exprs: ts.Expression[];
+  hasOpaqueWrite: boolean;
+};
+
+function collectAssignmentsInScope(scopeNode: ts.Node, name: string, out: AssignmentCollection): void {
+  const walk = (n: ts.Node) => {
+    // Stop descending into any nested scope (function, block, loop, catch, switch clause)
+    // that introduces its own shadowed binding for `name`.
+    if (n !== scopeNode && scopeDirectlyDeclares(n, name)) {
+      return;
+    }
+
+    if (ts.isBinaryExpression(n) && isAssignmentOperatorKind(n.operatorToken.kind)) {
+      const lhs = unwrapParens(n.left);
+      if (n.operatorToken.kind === ts.SyntaxKind.EqualsToken && ts.isIdentifier(lhs) && lhs.text === name) {
+        out.exprs.push(n.right);
+      } else if (assignmentTargetWrites(lhs, name)) {
+        out.hasOpaqueWrite = true;
+      }
+    } else if (
+      (ts.isPrefixUnaryExpression(n) || ts.isPostfixUnaryExpression(n)) &&
+      (n.operator === ts.SyntaxKind.PlusPlusToken || n.operator === ts.SyntaxKind.MinusMinusToken) &&
+      assignmentTargetWrites(n.operand, name)
+    ) {
+      out.hasOpaqueWrite = true;
+    }
+
     ts.forEachChild(n, walk);
   };
   walk(scopeNode);
@@ -132,37 +232,62 @@ function collectAssignmentsInScope(scopeNode: ts.Node, name: string, out: ts.Exp
 function lookupScopedBinding(useNode: ts.Node, name: string): { exprs: ts.Expression[]; isDynamic: boolean } {
   let cur: ts.Node | undefined = useNode.parent;
   while (cur) {
+    if (
+      ts.isCatchClause(cur) ||
+      ts.isForStatement(cur) ||
+      ts.isForInStatement(cur) ||
+      ts.isForOfStatement(cur)
+    ) {
+      if (scopeDirectlyDeclares(cur, name)) {
+        const writes: AssignmentCollection = { exprs: [], hasOpaqueWrite: false };
+        collectAssignmentsInScope(cur, name, writes);
+        return { exprs: writes.exprs, isDynamic: true };
+      }
+    }
+
     if (isFunctionLike(cur)) {
-      if (cur.parameters.some((p) => ts.isIdentifier(p.name) && p.name.text === name)) {
-        const exprs: ts.Expression[] = [];
-        if (cur.body) collectAssignmentsInScope(cur.body, name, exprs);
-        return { exprs, isDynamic: true };
+      if (scopeDirectlyDeclares(cur, name)) {
+        const writes: AssignmentCollection = { exprs: [], hasOpaqueWrite: false };
+        if (cur.body) collectAssignmentsInScope(cur.body, name, writes);
+        return { exprs: writes.exprs, isDynamic: true };
       }
     }
 
     if (ts.isBlock(cur) || ts.isSourceFile(cur) || ts.isCaseClause(cur) || ts.isDefaultClause(cur)) {
-      let declaredHere = false;
-      let hasUninitializedDecl = false;
-      const exprs: ts.Expression[] = [];
+      if (scopeDirectlyDeclares(cur, name)) {
+        let hasOpaqueDecl = false;
+        let hasUninitializedDecl = false;
+        const exprs: ts.Expression[] = [];
 
-      for (const stmt of cur.statements) {
-        if (ts.isVariableStatement(stmt)) {
-          for (const decl of stmt.declarationList.declarations) {
-            if (ts.isIdentifier(decl.name) && decl.name.text === name) {
-              declaredHere = true;
-              if (decl.initializer) {
-                exprs.push(decl.initializer);
+        for (const stmt of cur.statements) {
+          if (ts.isVariableStatement(stmt)) {
+            for (const decl of stmt.declarationList.declarations) {
+              if (!bindingNameDeclares(decl.name, name)) continue;
+              if (ts.isIdentifier(decl.name)) {
+                if (decl.initializer) {
+                  exprs.push(decl.initializer);
+                } else {
+                  hasUninitializedDecl = true;
+                }
               } else {
-                hasUninitializedDecl = true;
+                // Destructuring binding (e.g. `const { event } = ...`) cannot be treated as a trusted literal
+                hasOpaqueDecl = true;
               }
             }
+          } else if (
+            (ts.isFunctionDeclaration(stmt) || ts.isClassDeclaration(stmt)) &&
+            stmt.name?.text === name
+          ) {
+            hasOpaqueDecl = true;
           }
         }
-      }
 
-      if (declaredHere) {
-        collectAssignmentsInScope(cur, name, exprs);
-        return { exprs, isDynamic: hasUninitializedDecl && exprs.length === 0 };
+        const writes: AssignmentCollection = { exprs: [], hasOpaqueWrite: false };
+        collectAssignmentsInScope(cur, name, writes);
+        const allExprs = [...exprs, ...writes.exprs];
+        const isDynamic =
+          hasOpaqueDecl || writes.hasOpaqueWrite || (hasUninitializedDecl && allExprs.length === 0);
+        return { exprs: allExprs, isDynamic };
       }
     }
 
@@ -255,27 +380,18 @@ function isReviewedEmitOrgTaskEventParam(
         (p) => ts.isIdentifier(p.name) && p.name.text === 'event' && p.type?.getText(sf) === 'OrgTaskEvent',
       );
       if (!hasOrgTaskEventParam || !cur.body) return false;
-      // Ensure `event` is not shadowed or reassigned inside `emitOrgTaskEvent`
-      let shadowed = false;
-      const checkShadow = (n: ts.Node) => {
-        if (shadowed) return;
-        if (ts.isVariableDeclaration(n) && ts.isIdentifier(n.name) && n.name.text === 'event') {
-          shadowed = true;
-          return;
-        }
-        if (
-          ts.isBinaryExpression(n) &&
-          n.operatorToken.kind === ts.SyntaxKind.EqualsToken &&
-          ts.isIdentifier(n.left) &&
-          n.left.text === 'event'
-        ) {
-          shadowed = true;
-          return;
-        }
-        ts.forEachChild(n, checkShadow);
-      };
-      checkShadow(cur.body);
-      return !shadowed;
+      // Reject if `emitOrgTaskEvent`'s body declares `event` directly or mutates the parameter
+      // via plain, destructuring, compound, or unary assignment.
+      if (scopeDirectlyDeclares(cur.body, 'event')) return false;
+      const writes: AssignmentCollection = { exprs: [], hasOpaqueWrite: false };
+      collectAssignmentsInScope(cur.body, 'event', writes);
+      return writes.exprs.length === 0 && !writes.hasOpaqueWrite;
+    }
+
+    // Any intervening block, loop, catch, or switch clause that shadows `event`
+    // (including destructuring like `const { event } = ...`) resolves away from the parameter.
+    if (scopeDirectlyDeclares(cur, 'event')) {
+      return false;
     }
     cur = cur.parent;
   }
@@ -390,7 +506,7 @@ export function scanRawOrgEmits(source: string, relFile: string): OrgEmitFinding
   return findings;
 }
 
-test('P3: AST allowlist scanner catches variable rooms, array rooms, concatenation, conditionals, and event aliases', () => {
+test('P3: AST allowlist scanner catches variable rooms, array rooms, concatenation, conditionals, logicals, and event aliases', () => {
   const fixture = `
     const room = \`org:\${orgId}\`;
     io.to(room).emit('user:status_changed', { user_id: 'u1' });
@@ -409,6 +525,14 @@ test('P3: AST allowlist scanner catches variable rooms, array rooms, concatenati
     condTarget.emit('unreviewed:conditional_target', {});
 
     (flag ? io.to('org:x') : io.to('space:y')).except('s1').emit('unreviewed:inline_conditional', {});
+
+    const andTarget = flag && io.to('org:x');
+    andTarget.emit('unreviewed:logical_and_target', {});
+
+    const nullishTarget = maybeTarget ?? io.to('org:x');
+    nullishTarget.emit('unreviewed:logical_nullish_target', {});
+
+    (fallback || io.to('org:x')).emit('unreviewed:logical_or_target', {});
 
     io?.to(\`org:\${orgId}\`)
       .except('some-very-long-room-name-that-pushes-the-fluent-chain-past-one-hundred-and-sixty-characters-easily-1234567890-abcdefghijklmnopqrstuvwxyz')
@@ -434,13 +558,36 @@ test('P3: AST allowlist scanner catches variable rooms, array rooms, concatenati
     'unreviewed:template_prefix',
     'unreviewed:conditional_target',
     'unreviewed:inline_conditional',
+    'unreviewed:logical_and_target',
+    'unreviewed:logical_nullish_target',
+    'unreviewed:logical_or_target',
     'unreviewed:long_chain',
     'unreviewed:split_target',
     'user:status_changed',
   ]);
 });
 
-test('P3: AST allowlist scanner restricts __dynamic_org_task_event__ strictly to emitOrgTaskEvent', () => {
+test('P3: AST allowlist scanner isolates lexical scopes and prevents cross-scope assignment bleed', () => {
+  const fixture = `
+    const event = 'huddle:ended';
+    function sibling() {
+      let event;
+      event = 'user:status_changed';
+    }
+    {
+      let event = 'task:agent_progress';
+      event = 'user:status_changed';
+    }
+    io.to('org:x').emit(event, {});
+  `;
+  const detected = scanRawOrgEmits(fixture, 'socket.ts').map((f) => ({
+    eventKey: f.eventKey,
+    literalEvent: f.literalEvent,
+  }));
+  assert.deepEqual(detected, [{ eventKey: 'huddle:ended', literalEvent: 'huddle:ended' }]);
+});
+
+test('P3: AST allowlist scanner restricts __dynamic_org_task_event__ strictly to unshadowed, unmutated emitOrgTaskEvent param', () => {
   const socketFixture = `
     export function emitOrgTaskEvent(orgId: string, event: OrgTaskEvent, payload: unknown): void {
       io?.to(\`org:\${orgId}\`).emit(event, payload);
@@ -460,16 +607,56 @@ test('P3: AST allowlist scanner restricts __dynamic_org_task_event__ strictly to
       io.to(\`org:\${orgId}\`).emit(event, payload);
     }
   `;
-  const detected = scanRawOrgEmits(socketFixture, 'socket.ts').map((f) => ({
-    eventKey: f.eventKey,
-    literalEvent: f.literalEvent,
-  }));
-  assert.deepEqual(detected, [
-    { eventKey: '__dynamic_org_task_event__', literalEvent: null },
-    { eventKey: 'unreviewed:secret', literalEvent: 'unreviewed:secret' },
-    { eventKey: 'huddle:ended', literalEvent: 'huddle:ended' },
-    { eventKey: '<dynamic:event>', literalEvent: null },
-  ]);
+  assert.deepEqual(
+    scanRawOrgEmits(socketFixture, 'socket.ts').map((f) => ({
+      eventKey: f.eventKey,
+      literalEvent: f.literalEvent,
+    })),
+    [
+      { eventKey: '__dynamic_org_task_event__', literalEvent: null },
+      { eventKey: 'unreviewed:secret', literalEvent: 'unreviewed:secret' },
+      { eventKey: 'huddle:ended', literalEvent: 'huddle:ended' },
+      { eventKey: '<dynamic:event>', literalEvent: null },
+    ],
+  );
+
+  // Destructuring shadow inside emitOrgTaskEvent must NOT get __dynamic_org_task_event__
+  const destructureShadow = `
+    export function emitOrgTaskEvent(orgId: string, event: OrgTaskEvent, payload: unknown): void {
+      {
+        const { event } = { event: 'user:status_changed' };
+        io.to('org:x').emit(event, payload);
+      }
+    }
+  `;
+  assert.deepEqual(
+    scanRawOrgEmits(destructureShadow, 'socket.ts').map((f) => f.eventKey),
+    ['<dynamic:event>'],
+  );
+
+  // Destructuring assignment to event param inside emitOrgTaskEvent must NOT get __dynamic_org_task_event__
+  const destructureAssign = `
+    export function emitOrgTaskEvent(orgId: string, event: OrgTaskEvent, payload: unknown): void {
+      ({ event } = { event: 'user:status_changed' } as any);
+      io.to('org:x').emit(event, payload);
+    }
+  `;
+  assert.deepEqual(
+    scanRawOrgEmits(destructureAssign, 'socket.ts').map((f) => f.eventKey),
+    ['<dynamic:event>'],
+  );
+
+  // Compound assignment to event param inside emitOrgTaskEvent must NOT get __dynamic_org_task_event__
+  const compoundAssign = `
+    export function emitOrgTaskEvent(orgId: string, event: OrgTaskEvent, payload: unknown): void {
+      event ||= 'user:status_changed' as any;
+      io.to('org:x').emit(event, payload);
+    }
+  `;
+  assert.deepEqual(
+    scanRawOrgEmits(compoundAssign, 'socket.ts').map((f) => f.eventKey),
+    ['<dynamic:event>'],
+  );
 });
 
 test('P3: every raw org:<id> socket emit in apps/api/src is on the reviewed allowlist', () => {
