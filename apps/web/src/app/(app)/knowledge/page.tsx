@@ -238,7 +238,7 @@ function CreatePageModal({ onClose, onCreated }: { onClose: () => void; onCreate
         style={{ background: 'var(--surface-container)', border: '1px solid var(--border-default)' }}>
         <div className="flex items-center justify-between">
           <h2 className="text-[16px] font-semibold" style={{ color: 'var(--text-primary)' }}>Create Wiki Page</h2>
-          <button onClick={onClose} className="p-1 rounded-lg hover:opacity-70">
+          <button type="button" onClick={onClose} aria-label="Close create page" className="p-1 rounded-lg hover:opacity-70">
             <X size={16} style={{ color: 'var(--text-tertiary)' }} />
           </button>
         </div>
@@ -1850,7 +1850,7 @@ export default function KnowledgePage() {
           <div className="flex items-center justify-between p-2.5 rounded-lg mb-1"
             style={{ background: '#EF444415', border: '1px solid #EF444440' }}>
             <span className="text-[12px]" style={{ color: '#EF4444' }}>{reverseError}</span>
-            <button onClick={() => setReverseError(null)} className="ml-2 p-0.5 rounded hover:opacity-70">
+            <button type="button" onClick={() => setReverseError(null)} aria-label="Dismiss error" className="ml-2 p-0.5 rounded hover:opacity-70">
               <X size={13} style={{ color: '#EF4444' }} />
             </button>
           </div>

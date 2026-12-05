@@ -2214,7 +2214,7 @@ export function SpaceChat({
                           />
                         ) : (
                           <div
-                            className="w-9 h-9 rounded-full flex items-center justify-center text-[12px] font-medium text-white cursor-pointer hover:opacity-80"
+                            className="w-9 h-9 rounded-full flex items-center justify-center text-[12px] font-medium text-white cursor-pointer hover:brightness-90"
                             style={{ background: color }}
                             onClick={(e) => {
                               const rect = e.currentTarget.getBoundingClientRect();

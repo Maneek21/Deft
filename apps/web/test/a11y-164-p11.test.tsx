@@ -141,7 +141,8 @@ function scan(file: string): { purple: string[]; fading: string[] } {
       const site = `${path.relative(src, file)}:${sf.getLineAndCharacterOfPosition(node.getStart(sf)).line + 1}`;
       const white = (b: { when: string }) => fg.some((f) => f.value && isWhite(f.value) && !exclusive(f.when, b.when));
       if (bg.some((b) => b.value && isPurple(b.value) && white(b))) found.push(site);
-      const whiteFills = bg.filter((b) => b.value && isFill(b.value) && white(b));
+      // A computed fill (background: color) is unknown, so it counts too.
+      const whiteFills = bg.filter((b) => (!b.value || isFill(b.value)) && white(b));
       if (whiteFills.length > 0 && attr && ts.isJsxAttributes(attr)) {
         const attrText = (attrs: ts.JsxAttributes, name: string) => {
           const a = attrs.properties.find((p) => ts.isJsxAttribute(p) && p.name.getText(sf) === name);
@@ -231,13 +232,14 @@ test('023: the hover-fade scan catches the shapes it is meant to', () => {
     "const c = <b className=\"hover:opacity-90\" style={{ background: v === k ? 'var(--accent-fill)' : 'none', color: v === k ? 'white' : 'var(--text)' }} />;",
     "const d = <a className=\"flex hover:opacity-80\"><i /><b className=\"text-white\" style={{ background: 'var(--accent-fill)' }} /></a>;",
     "const e = <a className=\"opacity-60\"><b style={{ background: 'var(--accent-fill)', color: 'white' }} /></a>;",
+    "const f = <b className=\"text-white hover:opacity-80\" style={{ background: color }} />;",
     "const ok1 = <b className=\"hover:brightness-90\" style={{ background: 'var(--accent-fill)', color: 'white' }} />;",
     "const ok2 = <b className=\"hover:opacity-80\" style={{ background: 'var(--surface)', color: 'var(--text)' }} />;",
     "const ok3 = <b className=\"disabled:opacity-40 hover:opacity-100\" style={{ background: 'var(--accent-fill)', color: 'white' }} />;",
     "const ok4 = <a className={busy ? 'opacity-40 pointer-events-none' : ''}><b style={{ background: 'var(--accent-fill)', color: 'white' }} /></a>;",
   ].join('\n'));
   try {
-    assert.deepEqual(scan(file).fading.map((site) => site.split(':').at(-1)), ['1', '2', '3', '4', '5']);
+    assert.deepEqual(scan(file).fading.map((site) => site.split(':').at(-1)), ['1', '2', '3', '4', '5', '6']);
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
   }
@@ -280,6 +282,30 @@ test('023: every select on the Knowledge page has an accessible name', () => {
   for (const select of selects) {
     assert.ok(select.attrs.has('aria-label') || select.attrs.has('aria-labelledby'), `knowledge/page.tsx:${select.line} select is named`);
   }
+});
+
+test('023: every icon-only button on the Knowledge page has an accessible name', () => {
+  const rel = 'app/(app)/knowledge/page.tsx';
+  const sf = ts.createSourceFile(rel, read(rel), ts.ScriptTarget.Latest, true, ts.ScriptKind.TSX);
+  // Text a screen reader would read: JSX text or an expression anywhere inside.
+  // Attribute values (size={16}) are not read, so they are skipped.
+  const hasText = (node: ts.Node): boolean => !ts.isJsxAttributes(node)
+    && ((ts.isJsxText(node) && node.text.trim() !== '') || ts.isJsxExpression(node) || node.getChildren(sf).some(hasText));
+  const unnamed: number[] = [];
+  let count = 0;
+  const visit = (node: ts.Node) => {
+    if (ts.isJsxElement(node) && node.openingElement.tagName.getText(sf) === 'button' && !node.children.some(hasText)) {
+      count += 1;
+      const names = node.openingElement.attributes.properties.map((p) => (ts.isJsxAttribute(p) ? p.name.getText(sf) : ''));
+      if (!names.includes('aria-label') && !names.includes('aria-labelledby') && !names.includes('title')) {
+        unnamed.push(sf.getLineAndCharacterOfPosition(node.getStart(sf)).line + 1);
+      }
+    }
+    ts.forEachChild(node, visit);
+  };
+  visit(sf);
+  assert.ok(count >= 2, 'the page has icon-only buttons to check');
+  assert.deepEqual(unnamed, [], `unnamed icon-only buttons at knowledge/page.tsx lines ${unnamed.join(', ')}`);
 });
 
 test('023: every TipTap editor (role textbox) has an accessible name', () => {
