@@ -957,7 +957,7 @@ export default function AgentSettingsPage() {
                   ? 'var(--success)'
                   : t.kind === 'error'
                   ? 'var(--danger)'
-                  : 'var(--accent)',
+                  : 'var(--accent-fill)',
               color: 'white',
               boxShadow: 'var(--glass-shadow)',
             }}

@@ -1214,10 +1214,7 @@ export default function TasksPage() {
                 style={{
                   background: 'var(--accent-fill)',
                   fontFamily: 'var(--font-heading)',
-                  transition: 'opacity 150ms',
                 }}
-                onMouseEnter={(e) => (e.currentTarget.style.opacity = '0.9')}
-                onMouseLeave={(e) => (e.currentTarget.style.opacity = '1')}
               >
                 <Plus size={14} />
                 New task

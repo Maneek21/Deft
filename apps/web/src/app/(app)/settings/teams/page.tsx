@@ -707,7 +707,7 @@ export default function TeamsSettingsPage() {
                   >
                     <div
                       className="flex h-10 w-10 shrink-0 items-center justify-center rounded-lg text-[13px] font-semibold text-white"
-                      style={{ background: team.color || 'var(--accent)' }}
+                      style={{ background: team.color || 'var(--accent-fill)' }}
                     >
                       {initials(team.name)}
                     </div>

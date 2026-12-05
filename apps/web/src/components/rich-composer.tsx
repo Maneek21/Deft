@@ -1216,7 +1216,7 @@ export function RichComposer({
               onClick={handleSend}
               disabled={!hasContent || sending || disabled}
               aria-label="Send message from composer toolbar"
-              className="flex h-9 min-w-12 items-center justify-center rounded-full text-white disabled:opacity-40 hover:opacity-90 transition-opacity"
+              className="flex h-9 min-w-12 items-center justify-center rounded-full text-white disabled:opacity-40 hover:brightness-90 transition"
               style={{ background: 'var(--accent-fill)' }}
             >
               <Send size={16} strokeWidth={2} />

@@ -73,7 +73,12 @@ const WHITE = new Set(['white', '#fff', '#ffffff', 'var(--on-primary-container)'
 // Also the fallback forms, var(--primary-container, var(--accent)) and
 // var(--on-primary-container, #fff).
 const isWhite = (v: string) => WHITE.has(v) || /^var\(--(on-primary-container|text-inverse)\s*,/.test(v);
-const isPurple = (v: string) => /^var\(--(accent|primary-container)\s*(,.*)?\)$/.test(v);
+// Custom properties in globals.css that alias the purple, like
+// --avatar-bg: var(--primary-container), count as the purple too.
+const aliases = [...read('app/globals.css').matchAll(/(--[\w-]+):\s*var\(--(?:accent|primary-container)\)\s*;/g)].map((m) => m[1]);
+const PURPLE_NAMES = ['accent', 'primary-container', ...aliases.map((a) => a.slice(2))].join('|');
+const isPurple = (v: string) => new RegExp(`^var\\(--(${PURPLE_NAMES})\\s*(,.*)?\\)$`).test(v);
+const isFill = (v: string) => isPurple(v) || /^var\(--accent-fill\s*(,.*)?\)$/.test(v);
 
 function literal(node: ts.Expression | undefined): string | undefined {
   if (node && (ts.isStringLiteral(node) || ts.isNoSubstitutionTemplateLiteral(node))) return node.text.toLowerCase();
@@ -86,24 +91,38 @@ function branches(node: ts.Expression | undefined, sf: ts.SourceFile): Array<{ w
   while (ts.isParenthesizedExpression(expr)) expr = expr.expression;
   if (ts.isConditionalExpression(expr)) {
     const cond = expr.condition.getText(sf);
-    return [{ when: `${cond}?`, value: literal(expr.whenTrue) }, { when: `${cond}:`, value: literal(expr.whenFalse) }];
+    return [
+      ...branches(expr.whenTrue, sf).map((b) => ({ when: `${cond}?`, value: b.value })),
+      ...branches(expr.whenFalse, sf).map((b) => ({ when: `${cond}:`, value: b.value })),
+    ];
+  }
+  // team.color || 'var(--accent)': either side may be the value.
+  if (ts.isBinaryExpression(expr) && (expr.operatorToken.kind === ts.SyntaxKind.BarBarToken || expr.operatorToken.kind === ts.SyntaxKind.QuestionQuestionToken)) {
+    return [...branches(expr.left, sf), ...branches(expr.right, sf)];
   }
   return [{ when: '*', value: literal(expr) }];
 }
+// Two branches never apply together only when they are the two sides of one condition.
+const exclusive = (a: string, b: string) => a !== '*' && b !== '*' && a !== b && a.slice(0, -1) === b.slice(0, -1);
 
-/** style objects (and their className) that put white text on the purple accent fill */
-function whiteOnPurple(file: string): string[] {
+/**
+ * purple: style objects (and their className) that put white text on the
+ * purple accent fill. fading: white-text fills that fade on hover, which
+ * lets the page show through and drops the contrast below 4.5:1.
+ */
+function scan(file: string): { purple: string[]; fading: string[] } {
   const text = fs.readFileSync(file, 'utf8');
   const sf = ts.createSourceFile(file, text, ts.ScriptTarget.Latest, true, ts.ScriptKind.TSX);
   const found: string[] = [];
+  const fading: string[] = [];
   const visit = (node: ts.Node) => {
     if (ts.isObjectLiteralExpression(node)) {
       const prop = (name: string) => node.properties.find((p): p is ts.PropertyAssignment => ts.isPropertyAssignment(p) && (p.name.getText(sf) === name || p.name.getText(sf) === `'${name}'`))?.initializer;
       const bg = branches(prop('background') ?? prop('backgroundColor'), sf);
       let fg = branches(prop('color'), sf);
+      const attr = node.parent?.parent?.parent;
       if (fg.length === 0) {
         // A style without a colour may get white text from its element's className.
-        const attr = node.parent?.parent?.parent;
         if (attr && ts.isJsxAttributes(attr)) {
           const cls = attr.properties.find((p) => ts.isJsxAttribute(p) && p.name.getText(sf) === 'className');
           const classText = cls ? cls.getText(sf) : '';
@@ -116,17 +135,24 @@ function whiteOnPurple(file: string): string[] {
           }
         }
       }
-      for (const b of bg) {
-        if (!b.value || !isPurple(b.value)) continue;
-        const paired = fg.some((f) => f.value && isWhite(f.value) && (f.when === '*' || b.when === '*' || f.when === b.when));
-        if (paired) found.push(`${path.relative(src, file)}:${sf.getLineAndCharacterOfPosition(node.getStart(sf)).line + 1}`);
+      const site = `${path.relative(src, file)}:${sf.getLineAndCharacterOfPosition(node.getStart(sf)).line + 1}`;
+      const white = (b: { when: string }) => fg.some((f) => f.value && isWhite(f.value) && !exclusive(f.when, b.when));
+      if (bg.some((b) => b.value && isPurple(b.value) && white(b))) found.push(site);
+      if (bg.some((b) => b.value && isFill(b.value) && white(b)) && attr && ts.isJsxAttributes(attr)) {
+        const attrText = (name: string) => {
+          const a = attr.properties.find((p) => ts.isJsxAttribute(p) && p.name.getText(sf) === name);
+          return a ? a.getText(sf) : '';
+        };
+        const fades = /\bhover:opacity-(\d+)\b/.exec(attrText('className'));
+        if ((fades && Number(fades[1]) < 100) || /opacity/.test(attrText('onMouseEnter'))) fading.push(site);
       }
     }
     ts.forEachChild(node, visit);
   };
   visit(sf);
-  return found;
+  return { purple: found, fading };
 }
+const whiteOnPurple = (file: string) => scan(file).purple;
 function sourceFiles(dir: string): string[] {
   return fs.readdirSync(dir, { withFileTypes: true }).flatMap((entry) => {
     const full = path.join(dir, entry.name);
@@ -151,13 +177,46 @@ test('023: the white-on-purple scan catches the shapes it is meant to', () => {
     "const e = { background: 'var(--primary-container)', color: 'var(--on-primary-container, #fff)' };",
     "const f = <b className=\"deft-pill deft-pill-active\" style={{ background: 'var(--accent)' }} />;",
     "const g = <b className=\"deft-pill\" data-active={sel} style={{ background: sel ? 'var(--accent)' : 'transparent' }} />;",
+    // Different conditions may both hold, so these count.
+    "const h = <b className=\"deft-pill\" data-active={sel} style={{ background: other ? 'var(--accent)' : 'transparent' }} />;",
+    "const i = <b style={{ background: x ? 'var(--accent)' : 'none', color: y ? 'white' : 'var(--text)' }} />;",
+    "const j = <b className=\"text-white\" style={{ background: team.color || 'var(--accent)' }} />;",
+    "const k = <b style={{ background: a ? (b ? 'var(--accent)' : 'none') : 'none', color: '#fff' }} />;",
     "const ok1 = <b style={{ background: 'var(--accent-fill)', color: 'white' }} />;",
-    "const ok4 = <b className=\"deft-pill\" data-active={sel} style={{ background: other ? 'var(--accent)' : 'transparent' }} />;",
     "const ok2 = <b style={{ background: on ? 'var(--accent)' : 'transparent', color: on ? 'var(--text)' : 'white' }} />;",
     "const ok3 = <b style={{ background: 'var(--accent)', color: 'var(--on-surface)' }} />;",
+    "const ok4 = <b className=\"text-white\" style={{ background: team.color ?? 'var(--accent-fill)' }} />;",
   ].join('\n'));
   try {
-    assert.deepEqual(whiteOnPurple(file).map((site) => site.split(':').at(-1)), ['1', '2', '3', '4', '5', '6', '7']);
+    assert.deepEqual(whiteOnPurple(file).map((site) => site.split(':').at(-1)), ['1', '2', '3', '4', '5', '6', '7', '8', '9', '10', '11']);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('023: purple aliases in globals.css count as the purple (--avatar-bg was one)', () => {
+  // Every alias of the purple is either --accent itself or reaches the scan.
+  assert.deepEqual(aliases.filter((a) => a !== '--accent'), [], 'aliases of the purple besides --accent');
+  assert.ok(isPurple('var(--accent)') && !isPurple('var(--accent-fill)'));
+});
+
+test('023: no white-text fill fades on hover (the page would show through)', () => {
+  const sites = sourceFiles(src).flatMap((file) => scan(file).fading);
+  assert.deepEqual(sites, [], `white-text fills with a hover fade:\n${sites.join('\n')}`);
+});
+
+test('023: the hover-fade scan catches the shapes it is meant to', () => {
+  const dir = fs.mkdtempSync(path.join(fs.realpathSync(process.env.RUNNER_TEMP ?? process.env.TEMP ?? '/tmp'), 'p11-'));
+  const file = path.join(dir, 'probe.tsx');
+  fs.writeFileSync(file, [
+    "const a = <b className=\"hover:opacity-80\" style={{ background: 'var(--accent-fill)', color: 'white' }} />;",
+    "const b = <b className=\"deft-pill deft-pill-active\" style={{ background: 'var(--accent-fill)' }} onMouseEnter={(e) => (e.currentTarget.style.opacity = '0.9')} />;",
+    "const c = <b className=\"hover:opacity-90\" style={{ background: v === k ? 'var(--accent-fill)' : 'none', color: v === k ? 'white' : 'var(--text)' }} />;",
+    "const ok1 = <b className=\"hover:brightness-90\" style={{ background: 'var(--accent-fill)', color: 'white' }} />;",
+    "const ok2 = <b className=\"hover:opacity-80\" style={{ background: 'var(--surface)', color: 'var(--text)' }} />;",
+  ].join('\n'));
+  try {
+    assert.deepEqual(scan(file).fading.map((site) => site.split(':').at(-1)), ['1', '2', '3']);
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
   }
