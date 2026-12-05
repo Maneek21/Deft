@@ -1,84 +1,111 @@
-import { and, eq, inArray, or, sql, type SQL, type SQLWrapper } from 'drizzle-orm';
-import { messages, spaceMembers, spaces, wikiPages } from '@deft/db/schema';
+import { and, desc, eq, inArray, or, sql, type SQL, type SQLWrapper } from 'drizzle-orm';
+import { messages, orgMembers, spaceMembers, spaces, wikiCitations, wikiPages } from '@deft/db/schema';
 import { db } from './db.js';
 import { personVisibleSql, type PeopleViewer } from './people-visibility.js';
-import { readableSpaceSql, unjoinedPublicSpaceReadableSql } from './space-visibility.js';
+import { publicSpaceVisibleSql, readableSpaceSql, unjoinedPublicSpaceReadableSql } from './space-visibility.js';
 
 /**
- * Guard a space ID column with D-003 (`readableSpaceSql`): returns the ID only
- * when the viewer can read that space today (space member, or active non-guest
- * org member on an unarchived public space); otherwise NULL.
+ * Uncorrelated subquery returning all space IDs in `orgId` that `userId` can
+ * read today under D-003 (space member, archived or not; or active non-guest
+ * org member on an unarchived public space).
  *
- * IMPORTANT: never pass `spaces.id` or `spaces.org_id` from an outer `spaces`
- * join as `spaceIdCol` / `orgIdCol` — `readableSpaceSql` selects from the
- * unaliased `"spaces"` table, which would shadow an outer `spaces` reference.
- * Pass columns from `wikiPages`, `messages`, or `wikiCitations` instead.
+ * Because `orgId` and `userId` are bound parameters (not outer table columns),
+ * PostgreSQL evaluates this once per statement as a hashed subplan instead of
+ * re-evaluating correlated subqueries per row. Uses unique table aliases so it
+ * never shadows outer `spaces`, `space_members`, or `org_members` references.
+ */
+export function readableSpaceIdsSubquerySql(userId: string, orgId: string): SQL {
+  return sql`SELECT readable_space."id"
+    FROM ${spaces} readable_space
+    WHERE readable_space."org_id" = ${orgId}
+      AND (
+        EXISTS (
+          SELECT 1 FROM ${spaceMembers} readable_sm
+          WHERE readable_sm."space_id" = readable_space."id"
+            AND readable_sm."user_id" = ${userId}
+        )
+        OR (
+          readable_space."is_archived" = false
+          AND ${publicSpaceVisibleSql(sql`readable_space."type"`, sql`readable_space."org_id"`, userId)}
+          AND EXISTS (
+            SELECT 1 FROM ${orgMembers} readable_om
+            WHERE readable_om."org_id" = readable_space."org_id"
+              AND readable_om."user_id" = ${userId}
+              AND readable_om."is_active" = true
+          )
+        )
+      )`;
+}
+
+/**
+ * Guard a space ID column with D-003 (`readableSpaceIdsSubquerySql`): returns
+ * the ID only when the viewer can read that space today; otherwise NULL.
  */
 export function guardedSpaceIdSql(
-  userId: string | SQL,
+  userId: string,
   spaceIdCol: SQLWrapper,
-  orgIdCol: SQLWrapper,
+  orgId: string,
 ): SQL<string | null> {
   return sql<string | null>`CASE
-    WHEN ${spaceIdCol} IS NOT NULL AND ${readableSpaceSql(userId, spaceIdCol, orgIdCol)}
+    WHEN ${spaceIdCol} IN (${readableSpaceIdsSubquerySql(userId, orgId)})
     THEN ${spaceIdCol}
     ELSE NULL
   END`;
 }
 
 /**
- * Guard a joined room name (`spaces.name`) with D-003 (`readableSpaceSql`).
- * Pass the referencing table's space ID and org ID columns (not `spaces.id` /
- * `spaces.org_id`), and `spaces.name` as `spaceNameCol`.
+ * Guard a joined room name (`spaces.name`) with D-003
+ * (`readableSpaceIdsSubquerySql`).
  */
 export function guardedSpaceNameSql(
-  userId: string | SQL,
+  userId: string,
   spaceIdCol: SQLWrapper,
-  orgIdCol: SQLWrapper,
+  orgId: string,
   spaceNameCol: SQLWrapper,
 ): SQL<string | null> {
   return sql<string | null>`CASE
-    WHEN ${spaceIdCol} IS NOT NULL AND ${readableSpaceSql(userId, spaceIdCol, orgIdCol)}
+    WHEN ${spaceIdCol} IN (${readableSpaceIdsSubquerySql(userId, orgId)})
     THEN ${spaceNameCol}
     ELSE NULL
   END`;
 }
 
 /**
- * Guard `wiki_pages.origin_message_id` with D-003 (`readableSpaceSql`).
+ * Guard `wiki_pages.origin_message_id` with D-003
+ * (`readableSpaceIdsSubquerySql`).
  *
- * - If a `messages` row exists in the org for `origin_message_id`, require that
+ * - If a `messages` row exists in `orgId` for `origin_message_id`, require that
  *   message's `space_id` to be readable (and if `origin_space_id` is also set,
  *   require `origin_space_id` to be readable too).
  * - If no `messages` row exists anywhere for `origin_message_id` (e.g. purged
  *   or synthetic fixture ID), fail closed unless `COALESCE(origin_space_id, space_id)`
- *   is non-null and readable.
+ *   is in the readable spaces set.
  * - Otherwise return NULL.
  */
 export function guardedOriginMessageIdSql(
-  userId: string | SQL,
+  userId: string,
   originMessageIdCol: SQLWrapper,
   originSpaceIdCol: SQLWrapper,
   spaceIdCol: SQLWrapper,
-  orgIdCol: SQLWrapper,
+  orgId: string,
 ): SQL<string | null> {
+  const readableSpaces = readableSpaceIdsSubquerySql(userId, orgId);
   const fallbackSpaceCol = sql`COALESCE(${originSpaceIdCol}, ${spaceIdCol})`;
   return sql<string | null>`CASE
     WHEN ${originMessageIdCol} IS NULL THEN NULL
     WHEN EXISTS (
       SELECT 1 FROM "messages" origin_msg
       WHERE origin_msg."id" = ${originMessageIdCol}
-        AND origin_msg."org_id" = ${orgIdCol}
-        AND ${readableSpaceSql(userId, sql`origin_msg."space_id"`, sql`origin_msg."org_id"`)}
+        AND origin_msg."org_id" = ${orgId}
+        AND origin_msg."space_id" IN (${readableSpaces})
     ) AND (
       ${originSpaceIdCol} IS NULL
-      OR ${readableSpaceSql(userId, originSpaceIdCol, orgIdCol)}
+      OR ${originSpaceIdCol} IN (${readableSpaces})
     ) THEN ${originMessageIdCol}
     WHEN NOT EXISTS (
       SELECT 1 FROM "messages" origin_msg_any
       WHERE origin_msg_any."id" = ${originMessageIdCol}
-    ) AND ${fallbackSpaceCol} IS NOT NULL
-      AND ${readableSpaceSql(userId, fallbackSpaceCol, orgIdCol)}
+    ) AND ${fallbackSpaceCol} IN (${readableSpaces})
     THEN ${originMessageIdCol}
     ELSE NULL
   END`;
@@ -104,47 +131,32 @@ export function guardedPersonFieldSql(
 }
 
 /**
- * Latest message citation's `source_id` on `wiki_pages`, filtered to citations
- * whose space passes D-003 (`readableSpaceSql`).
+ * Single `LEFT JOIN LATERAL` subquery fetching BOTH `source_message_id` and
+ * `source_space_id` from the latest viewer-readable message citation on
+ * `wiki_pages` (scanning `wiki_citations` once per page instead of twice).
  */
-export function visibleSourceMessageIdSql(userId: string, orgId: string): SQL<string | null> {
-  return sql<string | null>`(
-    SELECT wc.source_id
-    FROM wiki_citations wc
-    LEFT JOIN messages wc_msg
-      ON wc_msg.id = wc.source_id
-     AND wc_msg.org_id = ${orgId}
-    WHERE wc.page_id = ${wikiPages.id}
-      AND wc.source_type = 'message'
-      AND (wc.org_id = ${orgId} OR wc.org_id IS NULL)
-      AND COALESCE(wc.source_space_id, wc_msg.space_id) IS NOT NULL
-      AND ${readableSpaceSql(userId, sql`COALESCE(wc.source_space_id, wc_msg.space_id)`, sql`${orgId}`)}
-      AND (wc_msg.space_id IS NULL OR ${readableSpaceSql(userId, sql`wc_msg.space_id`, sql`${orgId}`)})
-    ORDER BY wc.created_at DESC
-    LIMIT 1
-  )`;
-}
-
-/**
- * Latest message citation's space ID on `wiki_pages`, filtered to citations
- * whose space passes D-003 (`readableSpaceSql`).
- */
-export function visibleSourceSpaceIdSql(userId: string, orgId: string): SQL<string | null> {
-  return sql<string | null>`(
-    SELECT COALESCE(wc.source_space_id, wc_msg.space_id)
-    FROM wiki_citations wc
-    LEFT JOIN messages wc_msg
-      ON wc_msg.id = wc.source_id
-     AND wc_msg.org_id = ${orgId}
-    WHERE wc.page_id = ${wikiPages.id}
-      AND wc.source_type = 'message'
-      AND (wc.org_id = ${orgId} OR wc.org_id IS NULL)
-      AND COALESCE(wc.source_space_id, wc_msg.space_id) IS NOT NULL
-      AND ${readableSpaceSql(userId, sql`COALESCE(wc.source_space_id, wc_msg.space_id)`, sql`${orgId}`)}
-      AND (wc_msg.space_id IS NULL OR ${readableSpaceSql(userId, sql`wc_msg.space_id`, sql`${orgId}`)})
-    ORDER BY wc.created_at DESC
-    LIMIT 1
-  )`;
+export function latestVisibleMessageCitationSubquery(userId: string, orgId: string) {
+  const readableSpaces = readableSpaceIdsSubquerySql(userId, orgId);
+  return db
+    .select({
+      source_message_id: sql<string | null>`${wikiCitations.source_id}`.as('source_message_id'),
+      source_space_id: sql<string | null>`COALESCE(${wikiCitations.source_space_id}, ${messages.space_id})`.as('source_space_id'),
+    })
+    .from(wikiCitations)
+    .leftJoin(messages, and(
+      eq(wikiCitations.source_id, messages.id),
+      eq(messages.org_id, orgId),
+    ))
+    .where(and(
+      eq(wikiCitations.page_id, wikiPages.id),
+      eq(wikiCitations.source_type, 'message'),
+      or(eq(wikiCitations.org_id, orgId), sql`${wikiCitations.org_id} IS NULL`),
+      sql`COALESCE(${wikiCitations.source_space_id}, ${messages.space_id}) IN (${readableSpaces})`,
+      sql`(${messages.space_id} IS NULL OR ${messages.space_id} IN (${readableSpaces}))`,
+    ))
+    .orderBy(desc(wikiCitations.created_at))
+    .limit(1)
+    .as('latest_visible_citation');
 }
 
 /**
@@ -152,6 +164,7 @@ export function visibleSourceSpaceIdSql(userId: string, orgId: string): SQL<stri
  * citations whose space fails D-003).
  */
 export function visibleWikiCitationCountSql(userId: string, orgId: string): SQL<number> {
+  const readableSpaces = readableSpaceIdsSubquerySql(userId, orgId);
   return sql<number>`(
     SELECT count(*)::int
     FROM wiki_citations wc
@@ -164,9 +177,8 @@ export function visibleWikiCitationCountSql(userId: string, orgId: string): SQL<
       AND (
         wc.source_type != 'message'
         OR (
-          COALESCE(wc.source_space_id, wc_msg.space_id) IS NOT NULL
-          AND ${readableSpaceSql(userId, sql`COALESCE(wc.source_space_id, wc_msg.space_id)`, sql`${orgId}`)}
-          AND (wc_msg.space_id IS NULL OR ${readableSpaceSql(userId, sql`wc_msg.space_id`, sql`${orgId}`)})
+          COALESCE(wc.source_space_id, wc_msg.space_id) IN (${readableSpaces})
+          AND (wc_msg.space_id IS NULL OR wc_msg.space_id IN (${readableSpaces}))
         )
       )
   )`;

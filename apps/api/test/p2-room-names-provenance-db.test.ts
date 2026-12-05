@@ -194,9 +194,9 @@ test('P2: wiki, knowledge, decisions, and MCP endpoints enforce D-003 readableSp
     }
 
     await c.query(
-      `INSERT INTO agent_employees (id, org_id, user_id, name, slug, role, system_prompt, is_active, trust_level, created_at, updated_at)
-       VALUES ($1, $2, $3, $4, $5, 'custom', 'Test employee prompt', true, 'standard', NOW(), NOW())`,
-      [empId, orgId, empUserId, `Agent Emp ${run}`, `p2-emp-${run}`],
+      `INSERT INTO agent_employees (id, org_id, user_id, created_by, name, slug, role, system_prompt, is_active, trust_level, created_at, updated_at)
+       VALUES ($1, $2, $3, $4, $5, $6, 'custom', 'Test employee prompt', true, 'standard', NOW(), NOW())`,
+      [empId, orgId, empUserId, ownerOutside.id, `Agent Emp ${run}`, `p2-emp-${run}`],
     );
 
     // Spaces: private, unarchived public, archived public, guest-shared private
@@ -1032,6 +1032,178 @@ test('P2 (027): cross-references resolve decision edges both ways and filter hid
       `DELETE FROM users WHERE id = ANY($1)`,
       [[privMember.id, memberOutside.id, ownerOutside.id, guest.id, sharedAuthor.id]],
     );
+    await c.end();
+  }
+});
+
+test('P2 (SPEED1): 50-entry page preserves identical D-003 guarded values with uncorrelated readable-spaces subplan and lateral citation join', async () => {
+  assert.ok(processTestDatabaseUrl(), 'matching explicit disposable test database required');
+
+  const [
+    { wikiRoutes },
+    { knowledgeAggRoutes, knowledgeRoutes },
+    { crossReferenceRoutes },
+    { decisionRoutes },
+  ] = await Promise.all([
+    import('../src/routes/wiki.js'),
+    import('../src/routes/knowledge.js'),
+    import('../src/routes/cross-references.js'),
+    import('../src/routes/decisions.js'),
+  ]);
+
+  const app = buildApp(wikiRoutes, knowledgeAggRoutes, knowledgeRoutes, crossReferenceRoutes, decisionRoutes);
+  const c = new pg.Client({ connectionString: process.env.DEFT_TEST_DATABASE_URL });
+  await c.connect();
+
+  const run = randomUUID().slice(0, 8);
+  const orgId = randomUUID();
+  const privMember: Viewer = { id: randomUUID(), org_id: orgId, role: 'member', email: `p50-priv-${run}@test.local`, name: `P50 Priv ${run}` };
+  const ownerOutside: Viewer = { id: randomUUID(), org_id: orgId, role: 'owner', email: `p50-own-${run}@test.local`, name: `P50 Owner ${run}` };
+  const memberOutside: Viewer = { id: randomUUID(), org_id: orgId, role: 'member', email: `p50-mem-${run}@test.local`, name: `P50 Member ${run}` };
+  const guest: Viewer = { id: randomUUID(), org_id: orgId, role: 'guest', email: `p50-guest-${run}@test.local`, name: `P50 Guest ${run}` };
+
+  const privSpaceId = randomUUID();
+  const pubSpaceId = randomUUID();
+  const archivedPubSpaceId = randomUUID();
+  const privRoomName = `P50 Private Room ${run}`;
+  const pubRoomName = `P50 Public Room ${run}`;
+  const archivedRoomName = `P50 Archived Room ${run}`;
+  const privMsgId = randomUUID();
+  const pubMsgId = randomUUID();
+  const archivedMsgId = randomUUID();
+
+  try {
+    await c.query(`INSERT INTO orgs (id, name, slug, created_at, updated_at) VALUES ($1, $2, $3, NOW(), NOW())`, [
+      orgId, `P50 Org ${run}`, `p50-org-${run}`,
+    ]);
+    for (const v of [privMember, ownerOutside, memberOutside, guest]) {
+      await c.query(`INSERT INTO users (id, email, name, is_agent, created_at, updated_at) VALUES ($1, $2, $3, false, NOW(), NOW())`, [
+        v.id, v.email, v.name,
+      ]);
+      await c.query(`INSERT INTO org_members (id, org_id, user_id, role, is_active, joined_at) VALUES ($1, $2, $3, $4, true, NOW())`, [
+        randomUUID(), orgId, v.id, v.role,
+      ]);
+    }
+    await c.query(
+      `INSERT INTO spaces (id, org_id, name, type, is_archived, created_at, updated_at)
+       VALUES
+         ($1, $4, $5, 'private', false, NOW(), NOW()),
+         ($2, $4, $6, 'public', false, NOW(), NOW()),
+         ($3, $4, $7, 'public', true, NOW(), NOW())`,
+      [privSpaceId, pubSpaceId, archivedPubSpaceId, orgId, privRoomName, pubRoomName, archivedRoomName],
+    );
+    await c.query(
+      `INSERT INTO space_members (id, space_id, user_id, is_muted, notification_level, joined_at)
+       VALUES
+         ($1, $3, $5, false, 'all', NOW()),
+         ($2, $4, $5, false, 'all', NOW())`,
+      [randomUUID(), randomUUID(), privSpaceId, archivedPubSpaceId, privMember.id],
+    );
+    await c.query(
+      `INSERT INTO messages (id, org_id, space_id, user_id, content, is_deleted, created_at, updated_at)
+       VALUES
+         ($1, $4, $5, $8, 'priv msg', false, NOW(), NOW()),
+         ($2, $4, $6, $8, 'pub msg', false, NOW(), NOW()),
+         ($3, $4, $7, $8, 'arch msg', false, NOW(), NOW())`,
+      [privMsgId, pubMsgId, archivedMsgId, orgId, privSpaceId, pubSpaceId, archivedPubSpaceId, privMember.id],
+    );
+
+    const pageKinds = new Map<string, 'priv' | 'pub' | 'archived'>();
+    for (let i = 0; i < 50; i++) {
+      const id = randomUUID();
+      const kind: 'priv' | 'pub' | 'archived' = i % 3 === 0 ? 'priv' : i % 3 === 1 ? 'pub' : 'archived';
+      pageKinds.set(id, kind);
+      const spId = kind === 'priv' ? privSpaceId : kind === 'pub' ? pubSpaceId : archivedPubSpaceId;
+      const msgId = kind === 'priv' ? privMsgId : kind === 'pub' ? pubMsgId : archivedMsgId;
+      await c.query(
+        `INSERT INTO wiki_pages
+           (id, org_id, scope, type, space_id, origin_space_id, origin_message_id, origin_user_id, user_id,
+            title, slug, content, confidence, version, is_deleted, created_at, updated_at)
+         VALUES
+           ($1, $2, 'org', 'fact', $3, $3, $4, $5, $5, $6, $7, $8, 0.9, 1, false, NOW(), NOW())`,
+        [id, orgId, spId, msgId, privMember.id, `Page ${i} ${run}`, `p50-page-${i}-${run}`, `Body ${i} ${run}`],
+      );
+      await c.query(
+        `INSERT INTO wiki_citations (id, org_id, page_id, source_type, source_id, source_space_id, source_user_id, excerpt, created_at)
+         VALUES ($1, $2, $3, 'message', $4, $5, $6, 'excerpt', NOW())`,
+        [randomUUID(), orgId, id, msgId, spId, privMember.id],
+      );
+    }
+
+    // Verify 50-entry pages across GET /api/knowledge, GET /api/wiki, and GET /api/wiki/graph
+    const kOut = await reqJson(app, memberOutside, 'GET', '/api/knowledge?limit=50');
+    assert.equal(kOut.status, 200);
+    assert.equal(kOut.json.entries.length, 50);
+    assert.ok(!kOut.text.includes(privSpaceId));
+    assert.ok(!kOut.text.includes(privMsgId));
+    assert.ok(!kOut.text.includes(privRoomName));
+    assert.ok(!kOut.text.includes(archivedPubSpaceId));
+    assert.ok(!kOut.text.includes(archivedMsgId));
+    assert.ok(!kOut.text.includes(archivedRoomName));
+    for (const entry of kOut.json.entries) {
+      const kind = pageKinds.get(entry.id);
+      if (kind === 'pub') {
+        assert.equal(entry.space_id, pubSpaceId);
+        assert.equal(entry.origin_space_id, pubSpaceId);
+        assert.equal(entry.origin_message_id, pubMsgId);
+        assert.equal(entry.source_space_id, pubSpaceId);
+        assert.equal(entry.source_message_id, pubMsgId);
+        assert.equal(entry.space_name, pubRoomName);
+      } else {
+        assert.equal(entry.space_id, null);
+        assert.equal(entry.origin_space_id, null);
+        assert.equal(entry.origin_message_id, null);
+        assert.equal(entry.source_space_id, null);
+        assert.equal(entry.source_message_id, null);
+        assert.equal(entry.space_name, null);
+      }
+    }
+
+    const kOwner = await reqJson(app, ownerOutside, 'GET', '/api/knowledge?limit=50');
+    assert.equal(kOwner.status, 200);
+    assert.equal(kOwner.json.entries.length, 50);
+    assert.ok(!kOwner.text.includes(privSpaceId));
+    assert.ok(!kOwner.text.includes(privRoomName));
+
+    const kGuest = await reqJson(app, guest, 'GET', '/api/knowledge?limit=50');
+    assert.equal(kGuest.status, 200);
+    assert.equal(kGuest.json.entries.length, 50);
+    for (const entry of kGuest.json.entries) {
+      assert.equal(entry.space_id, null);
+      assert.equal(entry.origin_space_id, null);
+      assert.equal(entry.origin_message_id, null);
+      assert.equal(entry.source_space_id, null);
+      assert.equal(entry.source_message_id, null);
+      assert.equal(entry.space_name, null);
+      assert.equal(entry.author_name, null);
+    }
+
+    const graphPriv = await reqJson(app, privMember, 'GET', '/api/wiki/graph?limit=50');
+    assert.equal(graphPriv.status, 200);
+    assert.equal(graphPriv.json.nodes.length, 50);
+    for (const node of graphPriv.json.nodes) {
+      const kind = pageKinds.get(node.id);
+      const expectedSpaceId = kind === 'priv' ? privSpaceId : kind === 'pub' ? pubSpaceId : archivedPubSpaceId;
+      const expectedRoomName = kind === 'priv' ? privRoomName : kind === 'pub' ? pubRoomName : archivedRoomName;
+      assert.equal(node.origin_space_id, expectedSpaceId);
+      assert.equal(node.origin_space_name, expectedRoomName);
+      assert.equal(node.citation_count, 1);
+    }
+
+    const wikiOut = await reqJson(app, memberOutside, 'GET', '/api/wiki?limit=50');
+    assert.equal(wikiOut.status, 200);
+    assert.equal(wikiOut.json.pages.length, 50);
+    assert.ok(!wikiOut.text.includes(privSpaceId));
+    assert.ok(!wikiOut.text.includes(archivedPubSpaceId));
+  } finally {
+    await c.query(`DELETE FROM wiki_citations WHERE org_id = $1`, [orgId]);
+    await c.query(`DELETE FROM wiki_pages WHERE org_id = $1`, [orgId]);
+    await c.query(`DELETE FROM messages WHERE org_id = $1`, [orgId]);
+    await c.query(`DELETE FROM space_members WHERE space_id = ANY($1)`, [[privSpaceId, pubSpaceId, archivedPubSpaceId]]);
+    await c.query(`DELETE FROM spaces WHERE org_id = $1`, [orgId]);
+    await c.query(`DELETE FROM org_members WHERE org_id = $1`, [orgId]);
+    await c.query(`DELETE FROM orgs WHERE id = $1`, [orgId]);
+    await c.query(`DELETE FROM users WHERE id = ANY($1)`, [[privMember.id, ownerOutside.id, memberOutside.id, guest.id]]);
     await c.end();
   }
 });
