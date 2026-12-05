@@ -52,6 +52,7 @@ import {
 } from './workspace-plan-import.js';
 import { DOCUMENT_SEND_ACTION, sanitizeDocumentSendParams } from './document-send.js';
 import { DOCUMENT_EDIT_ACTION, syncSuggestionWithAction } from './document-suggestions.js';
+import { clearPendingCommentInTx, COMMENT_ON_DOCUMENT_ACTION } from './document-comments.js';
 import { markWorkIntentConvertedForAction, markWorkIntentFailedForAction } from './work-intents.js';
 import { forcedApprovalFailure } from './test-failure-switches.js';
 import { isTerminalRefusalResult, wikiProposalRefusal, wikiProposalRefusalCode } from './wiki-proposal-target.js';
@@ -176,7 +177,10 @@ function scrubsTerminalParams(action: string): boolean {
  * moves the claim forward so the lost owner's writes no longer match. A
  * document edit suggestion the approval had claimed closes in the same
  * commit (lib/document-suggestions.ts; one that was applied before the
- * interruption is already settled and stays so).
+ * interruption is already settled and stays so). So does an agent comment's
+ * hidden text (owner review fix round 1): the comment, still hidden, keeps
+ * no text (clearPendingCommentInTx); one published before the interruption
+ * keeps its words.
  */
 export async function settleInterruptedApproval(row: AgentActionRow, token: ClaimToken): Promise<boolean> {
   const settled = await db.transaction(async (tx) => {
@@ -198,6 +202,7 @@ export async function settleInterruptedApproval(row: AgentActionRow, token: Clai
       ))
       .returning({ id: agentActions.id });
     if (stamped && row.action === DOCUMENT_EDIT_ACTION) await syncSuggestionWithAction(tx, row.id, 'cancelled');
+    if (stamped && row.action === COMMENT_ON_DOCUMENT_ACTION) await clearPendingCommentInTx(tx, row.org_id, row.id);
     return stamped;
   });
   if (!settled) return false;

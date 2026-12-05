@@ -636,9 +636,10 @@ async function tryCommentNotices(job: CommentNoticeJob | null): Promise<void> {
  * this): each recipient's notice in its own transaction, at most once per
  * recipient, type and source (the thread, or the reply), whoever runs it and
  * however often. Nothing is sent once the document, the thread or the reply
- * is gone. Each recipient is checked again as their notice is written: an
- * active human member who can open the document now, and, for a mention,
- * someone the actor can see now (G1). Titles are read now and name the
+ * is gone. Each recipient is checked again as their notice is written, on
+ * that notice's transaction under its lock: an active human member who can
+ * open the document now, and, for a mention, someone the actor can see now
+ * (G1; owner review fix round 1). Titles are read now and name the
  * document, never the comment's text. Throws on a failure, so the job runs
  * again.
  */
@@ -658,6 +659,7 @@ export async function deliverCommentNotices(job: CommentNoticeJob): Promise<void
     )).limit(1);
     if (!reply) return;
   }
+  // Narrows the candidates only: each mention is checked again as it is written (below).
   const visible = await visiblePersonIds(await peopleViewer(job.orgId, job.actorId));
   const title = document.title.trim() || 'Untitled';
   const metadata = { document_id: job.documentId, comment_id: job.commentId, ...(job.replyId ? { reply_id: job.replyId } : {}) };
@@ -678,6 +680,11 @@ export async function deliverCommentNotices(job: CommentNoticeJob): Promise<void
     },
     async (tx) => {
       if (!(await canBeToldInTx(tx, job.orgId, job.documentId, userId))) return null;
+      // Fix round 1: the people rule again, on this notice's own transaction under its lock. The list above only
+      // narrows the candidates; a person the actor stopped seeing while this delivery waited is told nothing.
+      if (type === 'document_mention' && !canSeePerson(await visiblePersonIds(await peopleViewer(job.orgId, job.actorId, tx), tx), userId)) {
+        return null;
+      }
       return createNotificationIfAllowed({
         org_id: job.orgId, user_id: userId, type: asStoredNotificationType(type), link, metadata,
         title: type === 'document_mention' ? `You were mentioned in a comment on ${title}` : `New comment on ${title}`,
