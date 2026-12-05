@@ -21,7 +21,9 @@
 // Above it, requests for access waiting on an editor (Connected Docs B3, GET
 // /access-requests): "{n} people asked for access", each with Grant (Can view
 // or Can edit) and Decline. A requester the viewer can't see reads "A
-// collaborator". A failed read shows nothing.
+// collaborator". A failed read shows nothing. A request someone else already
+// answered stays until OK, even once a re-read drops it: then as a neutral row
+// with only the message and OK (useClosedAccessRequests).
 //
 // "Who has access" starts with the general-access row (lib/share-access.ts),
 // drawn only from the redacted `document.drive` and the viewer's own row in
@@ -45,7 +47,7 @@ import type { DriveListItem } from '@/lib/drive-tree';
 import { generalAccess } from '@/lib/share-access';
 import { sessionSWRKey } from '@/lib/session-cache';
 import { formatRelative } from '@/lib/time';
-import { AccessRequestDecision } from '@/components/access-request-actions';
+import { AccessRequestDecision, ClosedAccessRequest, useClosedAccessRequests } from '@/components/access-request-actions';
 import { HIDDEN_COLLABORATOR } from '@/lib/collab-people';
 import {
   documentAccessRequestsKey, documentSharesKey, drivesListKey, fetchScopedJson, membersKey, sendWrite, type Refusal, type SessionScope,
@@ -138,6 +140,10 @@ export function DocumentShareDialog({ documentId, title, drive, orgName, scope, 
   const drives = useSWR<{ drives: DriveListItem[] }>(drivesListKey(scope), fetchScopedJson);
   // B3: requests for access waiting on someone with edit. A failed read shows nothing.
   const requests = useSWR<{ requests: AccessRequestRow[] }>(documentAccessRequestsKey(scope, documentId), fetchScopedJson);
+  const requestList = requests.data?.requests;
+  const liveRequests = Array.isArray(requestList) ? requestList : [];
+  const closedRequests = useClosedAccessRequests(scope);
+  const droppedRequests = closedRequests.droppedFrom('', liveRequests.map((request) => request.id));
   const [picked, setPicked] = useState<PrincipalCandidate | null>(null);
   const [role, setRole] = useState<ShareRole>('view');
   const [subpages, setSubpages] = useState(true);
@@ -298,18 +304,25 @@ export function DocumentShareDialog({ documentId, title, drive, orgName, scope, 
           )}
         </div>
 
-        {(requests.data?.requests?.length ?? 0) > 0 && (
-          <section aria-labelledby={requestsId} className="flex min-w-0 flex-col gap-1">
-            <h3 id={requestsId} className="eyebrow">{accessRequestsHeading(requests.data!.requests.length)}</h3>
-            {requests.data!.requests.map((request) => (
+        {(liveRequests.length > 0 || droppedRequests.length > 0) && (
+          <section {...(liveRequests.length > 0 ? { 'aria-labelledby': requestsId } : { 'aria-label': 'Requests for access' })}
+            className="flex min-w-0 flex-col gap-1">
+            {liveRequests.length > 0 && <h3 id={requestsId} className="eyebrow">{accessRequestsHeading(liveRequests.length)}</h3>}
+            {liveRequests.map((request) => (
               <div key={request.id} className="flex min-w-0 flex-col gap-1.5 py-1.5">
                 <div className="min-w-0">
                   <div className="truncate text-[13px]" style={{ color: 'var(--on-surface)' }}>{request.requester?.name ?? HIDDEN_COLLABORATOR}</div>
                   <div className="text-[12px]" style={muted}>{request.role_requested === 'edit' ? 'Wants to edit' : 'Wants to view'}</div>
                 </div>
                 <AccessRequestDecision documentId={documentId} requestId={request.id} requested={request.role_requested === 'edit' ? 'edit' : 'view'}
-                  onDone={() => { void requests.mutate(); void shares.mutate(); }} />
+                  closedMessage={closedRequests.closedMessageFor(request.id)}
+                  onClosed={(requestId, message) => closedRequests.markClosed(requestId, message)}
+                  onDone={() => { closedRequests.dismiss(request.id); void requests.mutate(); void shares.mutate(); }} />
               </div>
+            ))}
+            {droppedRequests.map(({ requestId, message }) => (
+              <ClosedAccessRequest key={`closed-request:${requestId}`} message={message}
+                onOk={() => { closedRequests.dismiss(requestId); void requests.mutate(); void shares.mutate(); }} />
             ))}
           </section>
         )}

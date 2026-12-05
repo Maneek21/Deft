@@ -5,7 +5,7 @@ import { usePathname, useRouter, useSearchParams } from 'next/navigation';
 import useSWR from 'swr';
 import { CheckCircle2, History, Inbox as InboxIcon } from 'lucide-react';
 import { AgentActionCard, type AgentAction } from '@/components/agent-action-card';
-import { AccessRequestActions } from '@/components/access-request-actions';
+import { AccessRequestActions, ClosedAccessRequest, accessRequestIdOf, useClosedAccessRequests } from '@/components/access-request-actions';
 import { AttentionRow } from '@/components/attention-row';
 import { fetchScopedJson, membersKey, spacesKey } from '@/components/documents/document-keys';
 import { useAttention, type AttentionLane } from '@/hooks/use-attention';
@@ -117,6 +117,8 @@ export default function InboxPage() {
   }, [params, pathname, router]);
 
   const { retain, retainedFor } = useRetainedApprovalFailures();
+  // A request for access closed by another answer stays readable until OK, even once a refresh drops its row (B3 browser pass F3).
+  const closedRequests = useClosedAccessRequests(sessionCacheScope);
 
   const handleApprove = useCallback(async (action: AgentAction) => {
     const response = await api.post(`/api/agent/actions/${action.id}/approve`, {});
@@ -141,6 +143,8 @@ export default function InboxPage() {
     [activityData?.intents],
   );
   const failedApprovals = retainedFor(tab, items.flatMap((item) => (item.approval ? [item.approval] : [])));
+  const droppedRequests = closedRequests.droppedFrom(tab, items
+    .filter((item) => item.source_type === 'document_access_request').map((item) => accessRequestIdOf(item)));
   const totalOpen = counts.needs_you.count + counts.updates.count;
   const loading = isLoading || (tab === 'activity' && activityLoading);
   const loadError = error ?? (tab === 'activity' ? activityError : null);
@@ -191,7 +195,7 @@ export default function InboxPage() {
           <div className="rounded-lg border border-dashed px-4 py-8 text-center text-[13px]" style={{ borderColor: 'var(--border)', color: 'var(--status-red)' }}>
             {loadError instanceof Error ? loadError.message : 'Could not load Inbox.'}
           </div>
-        ) : items.length === 0 && failedApprovals.length === 0 && (tab !== 'activity' || historicIntents.length === 0) ? (
+        ) : items.length === 0 && failedApprovals.length === 0 && droppedRequests.length === 0 && (tab !== 'activity' || historicIntents.length === 0) ? (
           <div className="flex flex-col items-center gap-2 rounded-lg border border-dashed py-12 text-center" style={{ borderColor: 'var(--border)', color: 'var(--muted)' }}>
             {tab === 'needs_you' ? <CheckCircle2 size={22} strokeWidth={1.5} /> : <InboxIcon size={22} strokeWidth={1.5} />}
             <p className="text-[13px]">{tab === 'needs_you' ? "Nothing is waiting on you." : tab === 'updates' ? "You're caught up." : 'No activity receipts yet.'}</p>
@@ -202,6 +206,10 @@ export default function InboxPage() {
               <div key={action.id} className="mb-3">
                 <AgentActionCard action={action} onApprove={() => undefined} onReject={() => undefined} />
               </div>
+            ))}
+            {droppedRequests.map(({ requestId, message }) => (
+              <ClosedAccessRequest key={`closed-request:${requestId}`} message={message}
+                onOk={() => { closedRequests.dismiss(requestId); void refresh(); }} />
             ))}
             {items.map((item) => {
               if (item.kind === 'approval' && item.approval) {
@@ -237,7 +245,9 @@ export default function InboxPage() {
                   item={item}
                   {...(item.source_type === 'document_access_request' ? {
                     display: accessRequestRow(item, names),
-                    actions: <AccessRequestActions item={item} onDone={() => { void refresh(); }} />,
+                    actions: <AccessRequestActions item={item} closedMessage={closedRequests.closedMessageFor(accessRequestIdOf(item))}
+                      onClosed={(requestId, message) => closedRequests.markClosed(requestId, message, tab)}
+                      onDone={() => { closedRequests.dismiss(accessRequestIdOf(item)); void refresh(); }} />,
                   } : item.kind === 'document_shared' ? {
                     display: sharedWithYouRow(item, names, chats) ?? undefined,
                   } : {})}
