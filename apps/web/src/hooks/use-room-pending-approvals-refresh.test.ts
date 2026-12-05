@@ -170,8 +170,9 @@ test('the hook listens to the events the server sends an approval\'s reviewers, 
   // (a draft's body only for its requester) before it is sent.
   assert.match(attention, /const \[shown\] = await projectAttentionItemsForReader\(\[current\]\);\s*emitToUser\(current\.org_id, current\.user_id, event, shown\);/,
     'the item itself is the payload, projected for its reader');
-  assert.match(attention, /export async function projectAttentionItemsForReader<T extends ReaderItem>\(items: readonly T\[\]\): Promise<T\[\]> \{\s*return \(await withReaderDraftItemBodies\(items\)\)\.map\(projectAttentionItem\);\s*\}/,
-    'the projection is projectAttentionItem of each item, after the draft-body rule');
+  // Owner review (c): then a request's requester only for a reader who can see them.
+  assert.match(attention, /export async function projectAttentionItemsForReader<T extends ReaderItem>\(items: readonly T\[\]\): Promise<T\[\]> \{\s*return \(await withoutHiddenRequesters\(await withReaderDraftItemBodies\(items\)\)\)\.map\(projectAttentionItem\);\s*\}/,
+    'the projection is projectAttentionItem of each item, after the draft-body rule and then withoutHiddenRequesters');
   const bodyRule = attention.match(/export async function withReaderDraftItemBodies[\s\S]*?\n\}\n/)?.[0];
   assert.ok(bodyRule, 'lib/attention.ts withReaderDraftItemBodies');
   const rewrites = [...bodyRule.matchAll(/\{ \.\.\.item, ([^}]*) \}/g)].map((match) => match[1]);

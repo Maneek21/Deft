@@ -43,6 +43,19 @@
 // first, at most 200 a page (default 100), `next_before` continuing;
 // GET /:id/versions/:vid adds `content_json`; POST /:id/versions { name }
 // names the current content; POST /:id/versions/:vid/restore takes no body.
+// The list carries `history_over_limit` for a full-access caller alone (S5).
+// A guest with edit sees the list and a version (F8's rule, unchanged).
+//
+// The changes view and who wrote what (S5; lib/document-diff.ts,
+// lib/document-authors.ts): GET /:id/compare?from=&to=&agents_only=1
+// (`to` a version id or `current`) answers { changes }, each block change
+// with its text and who made it; GET /:id/authors answers { authors }, by
+// block id, { created_by, last_by, last_at }, ids only (the web names people
+// through the members list). Both need edit, and a guest is 403 whatever
+// their role: a guest sees only the current document. POST
+// /:id/versions/:vid/remove-content takes no body, needs full access (never
+// a guest), and is audited; 409 VERSION_CONTENT_REMOVED when already removed,
+// and for a comparison from or to a removed version.
 // A restore goes through the one writer, whose refusals answer: FORBIDDEN
 // 403, TOO_LARGE 413, BUSY 503 with Retry-After (live editing can't take
 // the write now; nothing changed, so the client tries again), and
@@ -68,6 +81,13 @@
 // first, 409 REVISION_CHANGED when the document moved since the review read
 // at `revision` (REVIEW_IN_DOCUMENT without it), 409 NOTHING_TO_APPLY, 409
 // SUGGESTION_NOT_APPLIED when it was closed instead, and 503 BUSY.
+//
+// Mentioned in (S3; lib/native-mentions.ts documentMentionedIn): GET
+// /:id/mentioned-in needs view (a document the caller can't open is 404) and
+// answers { mentioned_in: [{ source_kind, source_id, title, link, at }] }:
+// the places that mention the document, each only where the caller can see
+// it, with a title and a link but never the source's text. Empty while
+// DEFT_NATIVE_MENTIONS_ENABLED is off.
 //
 // Settings (M5; the rules are in lib/document-edit-landing.ts), mounted at
 // /api/document-settings: GET answers { agent_edit_mode }, the caller's own
@@ -99,9 +119,12 @@ import { undoAgentEdit } from '../lib/document-edit.js';
 import { applySuggestion, listDocumentSuggestions, rejectSuggestion, reviewSuggestion } from '../lib/document-suggestions.js';
 import { AGENT_EDIT_MODES, agentEditModeFor, setAgentEditMode } from '../lib/document-edit-landing.js';
 import { getActiveOrgMembership } from '../lib/org-membership.js';
+import { documentMentionedIn } from '../lib/native-mentions.js';
 import {
-  getVersion, listVersions, nameVersion, restoreVersion, VERSION_PAGE_DEFAULT, VERSION_PAGE_MAX,
+  assertHistoryDetailAccess, getVersion, listVersions, nameVersion, removeVersionContent, restoreVersion, VERSION_PAGE_DEFAULT, VERSION_PAGE_MAX,
 } from '../lib/document-versions.js';
+import { compareVersions } from '../lib/document-diff.js';
+import { listBlockAuthors } from '../lib/document-authors.js';
 
 export const documentRoutes = new Hono();
 /** Mounted at /api/document-templates (M1). */
@@ -162,6 +185,11 @@ const versionNameSchema = z.object({ name: z.string().trim().min(1).max(200) });
 const versionPageSchema = z.object({
   limit: z.string().regex(/^\d{1,4}$/).transform(Number).pipe(z.number().int().min(1).max(VERSION_PAGE_MAX)).optional(),
   before: idSchema.optional(),
+});
+const compareSchema = z.object({
+  from: idSchema,
+  to: z.union([z.literal('current'), idSchema]),
+  agents_only: z.enum(['0', '1']).optional(),
 });
 const settingsSchema = z.object({ agent_edit_mode: z.enum(AGENT_EDIT_MODES) }).strict();
 /** The blocks of a suggestion to apply (each one it changes, or every one), and the document revision the review was read at. */
@@ -490,6 +518,18 @@ documentRoutes.get('/:id/audience', async (c) => {
   }
 });
 
+// GET /api/documents/:id/mentioned-in (needs view): where the document is mentioned (the header).
+documentRoutes.get('/:id/mentioned-in', async (c) => {
+  try {
+    const user = c.get('user');
+    const documentId = c.req.param('id');
+    if (!(await documentRoleFor(user.id, user.org_id, documentId))) return c.json(NOT_FOUND, 404);
+    return c.json({ mentioned_in: await documentMentionedIn({ orgId: user.org_id, userId: user.id }, documentId) });
+  } catch (error) {
+    return failed(c, error, 'list where the document is mentioned');
+  }
+});
+
 // GET /api/documents/:id/versions[?limit=&before=] (needs edit): newest first.
 documentRoutes.get('/:id/versions', async (c) => {
   try {
@@ -499,7 +539,11 @@ documentRoutes.get('/:id/versions', async (c) => {
     const listed = await listVersions({
       orgId: user.org_id, userId: user.id, documentId: c.req.param('id'), limit: page.data.limit ?? VERSION_PAGE_DEFAULT, before: page.data.before,
     });
-    return c.json({ versions: listed.versions, next_before: listed.nextBefore });
+    return c.json({
+      versions: listed.versions, next_before: listed.nextBefore,
+      // Full access only (S5): "History is over its size limit".
+      ...(listed.historyOverLimit === undefined ? {} : { history_over_limit: listed.historyOverLimit }),
+    });
   } catch (error) {
     return failed(c, error, 'list the versions');
   }
@@ -540,6 +584,47 @@ documentRoutes.post('/:id/versions/:vid/restore', async (c) => {
     return c.json({ version_id: versionId });
   } catch (error) {
     return failed(c, error, 'restore the version');
+  }
+});
+
+// GET /api/documents/:id/compare?from=&to=&agents_only=1 (edit, never a guest): the changes between two versions, each credited.
+documentRoutes.get('/:id/compare', async (c) => {
+  try {
+    const user = c.get('user');
+    const parsed = compareSchema.safeParse({ from: c.req.query('from'), to: c.req.query('to'), agents_only: c.req.query('agents_only') });
+    if (!parsed.success) return invalid(c);
+    const documentId = c.req.param('id');
+    await assertHistoryDetailAccess({ orgId: user.org_id, userId: user.id, documentId, min: 'edit' });
+    const changes = await compareVersions({
+      orgId: user.org_id, documentId, fromVersionId: parsed.data.from, toVersionId: parsed.data.to, agentsOnly: parsed.data.agents_only === '1',
+    });
+    return c.json({ changes });
+  } catch (error) {
+    return failed(c, error, 'compare the versions');
+  }
+});
+
+// GET /api/documents/:id/authors (edit, never a guest): who created and last wrote each block, as ids.
+documentRoutes.get('/:id/authors', async (c) => {
+  try {
+    const user = c.get('user');
+    const documentId = c.req.param('id');
+    await assertHistoryDetailAccess({ orgId: user.org_id, userId: user.id, documentId, min: 'edit' });
+    return c.json({ authors: await listBlockAuthors(user.org_id, documentId) });
+  } catch (error) {
+    return failed(c, error, 'load who wrote what');
+  }
+});
+
+// POST /api/documents/:id/versions/:vid/remove-content (full, never a guest): removes a version's content from history, audited.
+documentRoutes.post('/:id/versions/:vid/remove-content', async (c) => {
+  try {
+    const user = c.get('user');
+    if (!(await noBodyOrJson(c))) return invalid(c);
+    const removed = await removeVersionContent({ orgId: user.org_id, userId: user.id, documentId: c.req.param('id'), versionId: c.req.param('vid') });
+    return c.json({ version_id: removed.versionId, content_removed_at: removed.contentRemovedAt });
+  } catch (error) {
+    return failed(c, error, 'remove the version’s content');
   }
 });
 

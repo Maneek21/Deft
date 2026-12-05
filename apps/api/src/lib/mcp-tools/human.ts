@@ -11,6 +11,7 @@ import { nativeNotificationAccessSql } from '../native-mention-visibility.js';
 import { accessLossInTx, finishAccessLoss } from '../document-access-change.js';
 import { emitDocumentAccessChanged } from '../document-access-events.js';
 import { withoutUnverifiableReplyText } from '../reply-notification-text.js';
+import { withoutHiddenRequesters } from '../access-request-notice-people.js';
 import {
   agentActions,
   agentEmployees,
@@ -111,7 +112,7 @@ import { RUNTIME_WORKFLOW_NAMES, RUNTIME_WORKFLOW_SCOPES, isRuntimeWorkflowTool,
 import { deleteOwnNativeEvent } from '../native-event-delete.js';
 import {
   DEPRECATED_HUMAN_NOTE_TOOLS, DOCUMENT_TOOL_SCOPES, HUMAN_DOCUMENT_TOOL_DESCRIPTIONS, documentCreateReference, documentCreateReplay,
-  editNoteContentAsPerson, humanDocumentCreate, humanDocumentEdit, humanDocumentGet, humanDocumentSearch, humanDriveList,
+  editNoteContentAsPerson, humanDocumentComment, humanDocumentCreate, humanDocumentEdit, humanDocumentGet, humanDocumentSearch, humanDriveList,
   logDeprecatedHumanNoteTool, noteGetAdapter, noteListAdapter,
 } from './documents.js';
 import { createDocumentFromParams } from '../agent-document-write-tools.js';
@@ -294,6 +295,7 @@ export const HUMAN_WRITE_TOOLS = new Set([
   'send_message',
   'document_create',
   'document_edit',
+  'document_comment',
   'note_create',
   'note_update',
   'note_archive',
@@ -348,14 +350,16 @@ export const HUMAN_TOOLS: Record<string, HumanToolHandler> = {
     if (!parsed.success) return errorResult('Invalid mention search');
     const scopeError = requireScope(ctx, 'read:workspace'); if (scopeError) return scopeError;
     const items = await searchNativeMentions({ orgId: ctx.org_id, userId: ctx.user_id }, parsed.data.query);
-    return textResult({ items: items.filter(item => item.ref.resource_type === 'person'
+    // Documents need read:workspace, as the document tools do (mcp-tools/documents.ts), which this tool already requires.
+    return textResult({ items: items.filter(item => item.ref.resource_type === 'person' || item.ref.resource_type === 'document'
       || ctx.scopes.includes(item.ref.resource_type === 'task' ? 'read:tasks' : 'read:wiki')).map(item => ({ ...item, token: nativeMentionToken(item.ref) })) });
   },
   native_mentions_publish: async (args, ctx) => {
     const parsed = z.object({ source: NativeMentionSourceSchema, content_hash: z.string().regex(/^[a-f0-9]{64}$/) }).strict().safeParse(args);
     if (!parsed.success) return errorResult('Invalid mention publication');
     const source = parsed.data.source;
-    const scope = source.kind === 'message' ? 'write:messages' : source.kind === 'wiki_page' ? 'write:wiki' : 'write:tasks';
+    const scope = source.kind === 'message' ? 'write:messages' : source.kind === 'wiki_page' ? 'write:wiki'
+      : source.kind === 'document' || source.kind === 'document_comment' ? 'write:workspace' : 'write:tasks';
     const scopeError = requireScope(ctx, scope); if (scopeError) return scopeError;
     return textResult(await publishNativeMentions({ orgId: ctx.org_id, userId: ctx.user_id }, source, parsed.data.content_hash));
   },
@@ -415,6 +419,8 @@ export const HUMAN_TOOLS: Record<string, HumanToolHandler> = {
   document_create: (args: Record<string, unknown>, ctx: HumanToolContext) => withIdempotency('document_create', args, ctx,
     () => humanDocumentCreate(args, ctx), { storedAs: documentCreateReference, replay: documentCreateReplay(ctx) }),
   document_edit: humanDocumentEdit,
+  // S1: a comment, made now, as the person.
+  document_comment: humanDocumentComment,
   // Deprecated aliases (M8; fix round 1, I4): adapters onto the document tools' own paths (mcp-tools/documents.ts):
   // note_list onto document_search, note_get onto document_get, note_create onto document_create, note_update's
   // content onto document_edit (its landing rules), note_archive onto the document trash.
@@ -3838,7 +3844,7 @@ export async function humanInboxList(args: { unread_only?: boolean; type?: strin
     args.unread_only === false ? sql`true` : eq(notifications.is_read, false),
     args.type ? eq(notifications.type, args.type as any) : sql`true`,
   )).orderBy(desc(notifications.created_at)).limit(Math.min(Math.max(1, args.limit ?? 50), 100));
-  return textResult(rows.map(withoutUnverifiableReplyText));
+  return textResult((await withoutHiddenRequesters(rows)).map(withoutUnverifiableReplyText));
 }
 
 export async function humanInboxGet(args: { notification_id?: string }, ctx: HumanToolContext): Promise<ToolResult> {
@@ -3846,7 +3852,7 @@ export async function humanInboxGet(args: { notification_id?: string }, ctx: Hum
   if (!args.notification_id) return errorResult('notification_id is required');
   const [row] = await db.select().from(notifications).where(and(eq(notifications.id, args.notification_id), eq(notifications.org_id, ctx.org_id), eq(notifications.user_id, ctx.user_id),
     nativeNotificationAccessSql(ctx.user_id, sql`${notifications.metadata}`, sql`${notifications.org_id}`))).limit(1);
-  return row ? textResult(withoutUnverifiableReplyText(row)) : errorResult('Notification not found');
+  return row ? textResult(withoutUnverifiableReplyText((await withoutHiddenRequesters([row]))[0]!)) : errorResult('Notification not found');
 }
 
 export async function humanInboxMarkRead(args: Record<string, unknown>, ctx: HumanToolContext): Promise<ToolResult> {
@@ -3863,7 +3869,7 @@ export async function humanInboxMarkRead(args: Record<string, unknown>, ctx: Hum
     eq(notifications.id, args.notification_id), eq(notifications.org_id, ctx.org_id), eq(notifications.user_id, ctx.user_id),
     nativeNotificationAccessSql(ctx.user_id, sql`${notifications.metadata}`, sql`${notifications.org_id}`),
   )).limit(1);
-  return row ? textResult({ marked_read: true, notification: withoutUnverifiableReplyText(row) }) : errorResult('Notification not found');
+  return row ? textResult({ marked_read: true, notification: withoutUnverifiableReplyText((await withoutHiddenRequesters([row]))[0]!) }) : errorResult('Notification not found');
 }
 
 export async function humanInboxMarkAllRead(args: Record<string, unknown>, ctx: HumanToolContext): Promise<ToolResult> {

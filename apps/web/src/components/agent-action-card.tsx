@@ -32,6 +32,7 @@ import { RuntimeAppInputReview, type RuntimeReviewIdentity } from './runtime-app
 import { NativeAppInputReview, type NativeReviewIdentity } from './native-app-input-review';
 import { neutralDocumentEditParams } from './documents/document-edit-preview';
 import { DocumentSuggestionCard } from './documents/document-suggestion-card';
+import { PendingCommentPreview } from './documents/pending-comment-preview';
 import { suggestionReviewHref } from '@/lib/suggestion-review';
 import { acceptedSome, REVIEW_IN_DOCUMENT, SUGGESTED_EDIT, SUGGESTION_ACCEPTED, SUGGESTION_EXPIRED, SUGGESTION_REJECTED } from '@/lib/document-copy';
 import { getActiveSessionCacheScope } from '@/lib/session-cache';
@@ -776,6 +777,12 @@ export function AgentActionCard({
       <button type="button" onClick={loadTaskLinkReview} disabled={reviewLoading || isBusy} className="mt-2 min-h-9 rounded-md border px-3 py-1 text-xs disabled:opacity-60" style={{ borderColor: 'var(--border)' }}>{reviewLoading ? 'Loading targets…' : reviewedTaskLink ? 'Refresh target review' : 'Review link targets'}</button>
     </section>
   ) : null;
+  // 6b final review I1: an agent's comment on a document shows its words to the person who asked, before they approve
+  // it (the action keeps ids only; pending-comment-preview.tsx reads them, and the server answers no one else).
+  const commentPreviewPanel = action.action === 'comment_on_document' ? (
+    <PendingCommentPreview actionId={action.id} canReview={reviewControls.approve && serverStatus === 'pending' && resolvedStatus === 'pending'}
+      scope={sessionCacheScope} />
+  ) : null;
   const runtimeReviewPanel = needsRuntimeReview ? (
     <RuntimeAppInputReview runId={runtimeRunId} bindingId={runtimeBindingId}
       busy={isBusy} onReviewed={onRuntimeReviewed} />
@@ -1206,7 +1213,7 @@ export function AgentActionCard({
           )}
         </div>
 
-        {taskLinkReviewPanel}{runtimeReviewPanel}{nativeReviewPanel}{retiredEmailAction&&<p role="status">This historical action is unavailable. Use the installed connected app to review a new action.</p>}
+        {commentPreviewPanel}{taskLinkReviewPanel}{runtimeReviewPanel}{nativeReviewPanel}{retiredEmailAction&&<p role="status">This historical action is unavailable. Use the installed connected app to review a new action.</p>}
         <div className="mt-2.5 flex flex-wrap items-center gap-2">
           {reviewControls.approve && (
           <button
@@ -1468,7 +1475,7 @@ export function AgentActionCard({
         )}
       </div>
 
-      {taskLinkReviewPanel}{runtimeReviewPanel}{nativeReviewPanel}{retiredEmailAction&&<p role="status">This historical action is unavailable. Use the installed connected app to review a new action.</p>}
+      {commentPreviewPanel}{taskLinkReviewPanel}{runtimeReviewPanel}{nativeReviewPanel}{retiredEmailAction&&<p role="status">This historical action is unavailable. Use the installed connected app to review a new action.</p>}
       <div className="flex flex-col sm:flex-row gap-2 mt-3">
         {reviewControls.approve && (
         <button

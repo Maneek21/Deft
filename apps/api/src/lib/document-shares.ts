@@ -72,7 +72,10 @@
 // reaches there: the person, or the chat's active members other than the
 // sharer, whose role on that page is below the share's role (consult S-F3).
 // - One `document_shared` notification, for the page shared (subtype
-//   `document_share`, with `document_id`), goes to those newly reached on it:
+//   `document_share`, with `document_id`, and for the Inbox's row (B4)
+//   `document_title`, `shared_by` (an id), `role`, `shared_via` and, through a
+//   chat, `shared_via_space_id`: the chat's id, never its name), goes to those
+//   newly reached on it:
 //   the person (human or agent), or the humans of the chat. Someone who could
 //   already open it at that role isn't told. It is listed and counted only
 //   while its reader can open the document (lib/native-mention-visibility.ts),
@@ -232,6 +235,19 @@ async function lockPageAndSubpagesInTx(tx: Tx, orgId: string, driveId: string, d
 }
 
 /**
+ * Steps 3 and 4 of the lock order for one page (no sub-pages), for a caller
+ * that already holds steps 1 and 2: an access request's decision that writes
+ * no share (lib/document-access-requests.ts, ruling 15), which so waits for,
+ * or is waited on by, a share, a role change or a removal on the page. 404
+ * for a page gone, 409 CONFLICT after a move.
+ */
+export async function lockPageInTx(tx: Tx, orgId: string, documentId: string): Promise<void> {
+  const driveId = await liveDriveOf(tx, orgId, documentId);
+  if (!driveId) throw notFound();
+  await lockPageAndSubpagesInTx(tx, orgId, driveId, documentId, false);
+}
+
+/**
  * Of the live sub-pages `ids`: those the actor can edit (sorted), and how
  * many more they can view but not edit (skipped). Sub-pages they can't see
  * aren't counted (header). Asked before the change, as the actor's authority
@@ -342,6 +358,16 @@ async function listedSharesInTx(tx: Tx, orgId: string, userId: string, rows: Doc
 }
 
 /** finishAccessLoss after a commit, on its own. */
+/**
+ * Test seam (collab-server-http-db.test.ts, CONN-B2): runs after a lowered
+ * share's access loss commits and before finishAccessLoss, so a test can send
+ * a frame on a connection the change hasn't closed yet. Null in production.
+ */
+let afterShareLoweredCommitHookForTest: ((change: DocumentAccessChange) => Promise<void>) | null = null;
+export function _setAfterShareLoweredCommitHookForTest(hook: ((change: DocumentAccessChange) => Promise<void>) | null): void {
+  afterShareLoweredCommitHookForTest = hook;
+}
+
 async function finishLoss(loss: PendingAccessLoss): Promise<void> {
   try {
     await finishAccessLoss(loss.change, loss.result);
@@ -355,6 +381,12 @@ export type ShareDocumentInput = {
   /** `full` is refused with 400 ROLE_TOO_HIGH, after the access check (consult S-F1). */
   role: DocRole;
   includeSubpages: boolean;
+  /**
+   * Runs inside the share's transaction, after the share is written (B3: an
+   * access request's decision commits with the share it grants). A throw
+   * rolls the share back and reaches the caller.
+   */
+  inTransaction?: (tx: Tx) => Promise<void>;
 };
 
 /**
@@ -368,7 +400,7 @@ export type ShareDocumentInput = {
 export async function shareDocument(input: ShareDocumentInput): Promise<{ share: DocumentShareRow; sharedSubpages: number; skippedSubpages: number }> {
   const { orgId, userId, documentId, principalType, principalId } = input;
   const actor = actorOf(orgId, userId);
-  let outcome: { share: DocumentShareRow; title: string; written: string[]; skipped: number; reach: Map<string, PageReach> };
+  let outcome: { share: DocumentShareRow; title: string; role: DocShareRole; written: string[]; skipped: number; reach: Map<string, PageReach> };
   try {
     outcome = await db.transaction(async (tx) => {
       // 404 and 403 before any lock (header), then the 400s.
@@ -404,7 +436,9 @@ export async function shareDocument(input: ShareDocumentInput): Promise<{ share:
           setWhere: sql`${rankSql(sql`${documentShares.role}`)} < ${DOC_ROLE_RANK[role]}`,
         })
         .returning({ document_id: documentShares.document_id });
-      return { share: share!, title: root.title, written: written.map((row) => row.document_id).sort(), skipped, reach };
+      // The caller's own write, committed with the share or rolling it back (B3).
+      if (input.inTransaction) await input.inTransaction(tx);
+      return { share: share!, title: root.title, role, written: written.map((row) => row.document_id).sort(), skipped, reach };
     });
   } catch (error) {
     // The principal triggers refuse anyone outside the workspace, and the
@@ -416,7 +450,8 @@ export async function shareDocument(input: ShareDocumentInput): Promise<{ share:
   const documentIds = [documentId, ...outcome.written];
   emitDocumentAccessChanged(shareChange(orgId, documentIds, principalType, principalId));
   // The notification is for the page shared; the event goes for every page written. Each to whom it newly reached there.
-  await tellShared(actor, { id: documentId, title: outcome.title }, principalType, outcome.reach.get(documentId)?.told ?? []);
+  await tellShared(actor, { id: documentId, title: outcome.title }, principalType, principalId, outcome.role,
+    outcome.reach.get(documentId)?.told ?? []);
   await sendSharedEvents(actor, documentIds.map((id) => ({ documentId: id, userIds: outcome.reach.get(id)?.reached ?? [] })));
   return { share: outcome.share, sharedSubpages: outcome.written.length, skippedSubpages: outcome.skipped };
 }
@@ -478,8 +513,10 @@ export async function changeShareRole(input: { orgId: string; userId: string; do
     const loss = await accessLossInTx(tx, shareChange(orgId, [documentId, ...lowered], row.principal_type, row.principal_id));
     return { share: await answer(updated!), loss, gained: null, lowered, skipped };
   });
-  if (outcome.loss) await finishLoss(outcome.loss);
-  else if (outcome.gained) emitDocumentAccessChanged(outcome.gained);
+  if (outcome.loss) {
+    if (afterShareLoweredCommitHookForTest) await afterShareLoweredCommitHookForTest(outcome.loss.change);
+    await finishLoss(outcome.loss);
+  } else if (outcome.gained) emitDocumentAccessChanged(outcome.gained);
   return { share: outcome.share, loweredSubpages: outcome.lowered.length, skippedSubpages: outcome.skipped };
 }
 
@@ -552,8 +589,22 @@ export async function documentAudience(orgId: string, userId: string, documentId
  * After commit: the `document_shared` notification for the page shared, to
  * each of `told` (newlyReachedInTx). Each is created on its own, so a failure
  * for one person never stops the rest. Never throws.
+ *
+ * The stored title and body are the fallback for push and older clients.
+ * The metadata lets the Inbox compose the row for its reader (B4,
+ * apps/web/src/lib/shared-with-you.ts): the sharer as an id only, named by
+ * the reader's own members list (rule C4); the role; whether it reached them
+ * as a person or through a chat, and the chat as an id only
+ * (`shared_via_space_id`), named by the reader's own chat list (fix round 1,
+ * ruling 11), so someone who has left the chat never receives its name. It is
+ * deliberately not `space_id`: the notice is about the document and must not
+ * take on the chat's read gate. The document's title is held to the same
+ * read-time rule as the stored title: the notice names `document_id`, so it
+ * is shown only while the reader can open the document
+ * (nativeNotificationAccessSql, the attention `document` rule).
  */
-async function tellShared(actor: DriveActor, document: { id: string; title: string }, principalType: SharePrincipalType, told: string[]): Promise<void> {
+async function tellShared(actor: DriveActor, document: { id: string; title: string }, principalType: SharePrincipalType, principalId: string,
+  role: DocShareRole, told: string[]): Promise<void> {
   try {
     const title = `Document shared with you: ${document.title.trim() || 'Untitled'}`;
     const body = principalType === 'user' ? 'You can now open this document.' : 'This document was shared with a chat you are in.';
@@ -567,7 +618,11 @@ async function tellShared(actor: DriveActor, document: { id: string; title: stri
           title,
           body,
           link: `/d/${document.id}`,
-          metadata: { subtype: 'document_share', document_id: document.id },
+          metadata: {
+            subtype: 'document_share', document_id: document.id, document_title: document.title, shared_by: actor.id, role,
+            shared_via: principalType,
+            ...(principalType === 'space' ? { shared_via_space_id: principalId } : {}),
+          },
         });
         if (notification) created.push(notification);
       } catch {

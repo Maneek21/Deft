@@ -15,7 +15,7 @@
 
 import { Fragment, useRef, useState } from 'react';
 import Link from 'next/link';
-import { History, LayoutTemplate, Link2, MoreHorizontal, MoveRight, Share2, Trash2 } from 'lucide-react';
+import { History, LayoutTemplate, Link2, MessageSquare, MoreHorizontal, MoveRight, Share2, Trash2 } from 'lucide-react';
 import { AppMenu, type AppMenuItem } from '@/components/overlay-primitives';
 import { PersonAvatar } from '@/components/person-avatar';
 import { formatDateTime, formatRelative } from '@/lib/time';
@@ -166,7 +166,7 @@ export function documentMenuItems(i: {
 }
 
 export function DocumentHeader({
-  title, breadcrumb, role, presence, status, isTemplate, onHistory, onShare, onCopyLink, onMove, onToggleTemplate, onDelete,
+  title, breadcrumb, role, presence, status, isTemplate, onHistory, onComments, onShare, onCopyLink, onMove, onToggleTemplate, onDelete,
 }: {
   title: string;
   breadcrumb: BreadcrumbItem[];
@@ -176,6 +176,8 @@ export function DocumentHeader({
   /** The document is marked as a template (`is_template`): the menu offers "Remove from templates". */
   isTemplate: boolean;
   onHistory: () => void;
+  /** Opens the Comments tab (S6), for everyone who can open the document. */
+  onComments?: () => void;
   onShare: () => void;
   onCopyLink: () => void;
   onMove: () => void;
@@ -198,6 +200,12 @@ export function DocumentHeader({
         </span>
       )}
       <Presence people={presence} />
+      {onComments && (
+        <button type="button" onClick={onComments} aria-label="Comments" className={`${button} deft-btn-secondary`}>
+          <MessageSquare size={14} strokeWidth={1.75} />
+          <span className="hidden sm:inline">Comments</span>
+        </button>
+      )}
       {canEdit && (
         <button type="button" onClick={onHistory} aria-label="History" className={`${button} deft-btn-secondary`}>
           <History size={14} strokeWidth={1.75} />

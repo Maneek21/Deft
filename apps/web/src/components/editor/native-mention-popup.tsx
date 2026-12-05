@@ -24,7 +24,7 @@ export const NativeMentionPopup = forwardRef<NativeMentionPopupRef, NativeMentio
       }
       return false;
     } }));
-    return <div role="listbox" aria-label="Mention people, agents, tasks or wikis"
+    return <div role="listbox" aria-label="Mention people, agents, tasks, wikis or documents"
       className="w-[320px] max-w-[calc(100vw-24px)] max-h-[340px] overflow-y-auto rounded-xl border p-2 shadow-xl"
       style={{ background: 'var(--surface-container-low)', borderColor: 'var(--border-default)' }}>
       {loading && <div className="p-3 text-sm">Searching…</div>}

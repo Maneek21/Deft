@@ -76,7 +76,7 @@ function Harness() {
       createElement('div', { 'data-testid': 'message-body' },
         createElement('p', null, 'Spec is ready for a look'),
         createElement(DocumentCard, { card: { id: 'doc-1', title: ${JSON.stringify(LONG_TITLE)}, icon: null, drive_name: 'Engineering', role: 'comment' } }),
-        createElement(DocumentCard, { card: null }),
+        createElement(DocumentCard, { card: null, documentId: 'doc-2' }),
         open ? createElement(PostingPrompt, { sessionScope: 'scope-a', documentId: 'doc-1', spaceId: 'space-1', spaceName: 'design-and-research', isDm: false, onClose: () => setOpen(false) })
           : createElement('p', { 'data-testid': 'prompt-closed' }, 'closed'))));
 }
@@ -609,6 +609,20 @@ async function mountMessages(browser: any, doc9: 'card' | 'null', options: { tou
   return { context, tab, asked, paths };
 }
 
+/** A locked card's own buttons (Connected Docs B3): Request access and the role it asks for. */
+const LOCKED_CARD_BUTTONS = ['Request access', 'Access to ask for: Can view'];
+
+/** The accessible names of the buttons in `scope`, in order. */
+async function buttonNames(scope: any): Promise<string[]> {
+  const buttons = scope.getByRole('button');
+  const names: string[] = [];
+  for (let at = 0; at < await buttons.count(); at += 1) {
+    const button = buttons.nth(at);
+    names.push(((await button.getAttribute('aria-label')) ?? (await button.innerText())).trim());
+  }
+  return names;
+}
+
 test('U14 (a): a locked card under Sam’s message offers "Ask Sam Lee for access", which opens a DM with Sam; 44×44 at 390 px with touch', async () => {
   const browser = await launch();
   try {
@@ -637,7 +651,7 @@ test('U14 (b): under the viewer’s own message, or an agent’s, a locked card 
       const message = tab.getByTestId(`message-${id}`);
       await message.getByText("You can't open this document.").waitFor();
       await message.getByText('Ask whoever posted it to share it with you.').waitFor();
-      assert.equal(await message.getByRole('button').count(), 0, `${id}: no button`);
+      assert.deepEqual(await buttonNames(message), LOCKED_CARD_BUTTONS, `${id}: Request access and its role menu only, no DM button`);
       assert.equal(await message.getByText(/for access/).count(), 0, `${id}: no "Ask … for access"`);
     }
     assert.deepEqual(await tab.evaluate('window.__dmCalls'), []);
@@ -827,7 +841,7 @@ test('Polish (U14 a): a locked card whose author is absent from /api/members off
     const message = tab.getByTestId('message-m-absent');
     await message.getByText("You can't open this document.").waitFor();
     await message.getByText('Ask whoever posted it to share it with you.').waitFor();
-    assert.equal(await message.getByRole('button').count(), 0, 'no button');
+    assert.deepEqual(await buttonNames(message), LOCKED_CARD_BUTTONS, 'Request access and its role menu only, no DM button');
     assert.equal(await message.getByText(/for access/).count(), 0, 'no "Ask … for access"');
     assert.deepEqual(await tab.evaluate('window.__dmCalls'), [], 'no DM opened');
   } finally {

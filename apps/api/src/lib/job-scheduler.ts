@@ -19,6 +19,10 @@ export async function initScheduler(): Promise<void> {
   // day's run keyed `document-suggestion-expiry:<yyyy-mm-dd>`.
   const { ensureDocumentSuggestionExpiry } = await import('../workers/handlers/document-suggestion-expiry.js');
   await ensureDocumentSuggestionExpiry();
+  // Document history retention (S5): once a day, each day's run keyed
+  // `document-history-retention:<yyyy-mm-dd>`.
+  const { ensureDocumentHistoryRetention } = await import('../workers/handlers/document-history-retention.js');
+  await ensureDocumentHistoryRetention();
   await ensureCronJob(QUEUE_NAMES.SCHEDULED_JOBS, 'people-graph', 'cron:people-graph');
   await ensureCronJob(QUEUE_NAMES.SCHEDULED_JOBS, 'manager-pulse', 'cron:manager-pulse');
   await ensureCronJob(QUEUE_NAMES.SCHEDULED_JOBS, 'burnout-detect', 'cron:burnout-detect');

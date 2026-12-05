@@ -54,6 +54,7 @@ import {
   hasHumanMcpBulkProvenance,
 } from '../lib/agent-approval-resolver.js';
 import { isSuggestionApprovalCode, NOT_REQUESTER_MESSAGE, suggestionReviewerRefusal } from '../lib/document-suggestions.js';
+import { clearPendingCommentInTx, COMMENT_ON_DOCUMENT_ACTION, pendingCommentPreview } from '../lib/document-comments.js';
 import { generateReceipt } from '../lib/receipts.js';
 import { markWorkIntentDismissedForAction } from '../lib/work-intents.js';
 import { getIO } from '../socket.js';
@@ -1211,6 +1212,27 @@ agentRoutes.get('/actions/:id/task-link-review', async (c) => {
   }
 });
 
+// 6b final review I1: an agent's pending document comment, as its approval card
+// shows it, for the person who asked only (lib/document-comments.ts's
+// pendingCommentPreview; the action itself keeps ids only, rule C4). Anyone
+// else, and the requester once they can't open the document, gets 404 with
+// nothing of the comment or its document.
+const actionIdParam = z.string().trim().min(1).max(200);
+agentRoutes.get('/actions/:id/comment-preview', async (c) => {
+  c.header('Cache-Control', 'no-store');
+  const notFound = () => c.json({ error: 'Not found', code: 'NOT_FOUND' }, 404);
+  const actionId = actionIdParam.safeParse(c.req.param('id'));
+  if (!actionId.success) return notFound();
+  try {
+    const user = c.get('user');
+    const preview = await pendingCommentPreview(user.id, user.org_id, actionId.data);
+    return preview ? c.json({ comment: preview }) : notFound();
+  } catch {
+    console.error('[agent] a pending comment preview could not be read');
+    return notFound();
+  }
+});
+
 /**
  * The reviewer deciding an action: the web user, or the person a personal MCP
  * token belongs to. Only a web request carries `sid`; the approvals that need
@@ -1770,6 +1792,8 @@ export async function rejectActionAsReviewer(
     // M7 fix round 3 (I3): and its approval items name nothing, in this same
     // commit (a note or canvas draft's too, fix round 5).
     if (rejected.length > 0 && isDraftTextAction(action.action)) await scrubDocumentDraftItems(tx, [actionId]);
+    // Owner review (e): a rejected agent comment keeps no text, in this same commit.
+    if (rejected.length > 0 && action.action === COMMENT_ON_DOCUMENT_ACTION) await clearPendingCommentInTx(tx, user.org_id, actionId);
     return rejected;
   });
   if (!updatedAction) {

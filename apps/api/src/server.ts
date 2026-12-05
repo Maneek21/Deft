@@ -9,6 +9,8 @@ import { getIO, setupSocket } from './socket.js';
 import { getCollabServer } from './collab/server.js';
 import { startDocumentVersioning } from './lib/document-versions.js';
 import { startDocumentCrossReferences } from './lib/document-cross-references.js';
+import { startDocumentMentions } from './lib/document-mentions.js';
+import { startDocumentAuthorship } from './lib/document-authors.js';
 import { moveNotesBeforeListen } from './lib/drives-move/startup.js';
 import { assertPausedStartSettingValid, logPausedStart, serverStartupPlan } from './lib/paused-start.js';
 import { captureProcessError, flushErrorTelemetryBeforeExit, isErrorTelemetryEnabled } from './lib/telemetry/error-reporter.js';
@@ -123,6 +125,10 @@ getCollabServer().attach(server as unknown as Server);
 startDocumentVersioning();
 // Task keys written in documents become backlinks (lib/document-cross-references.ts).
 startDocumentCrossReferences();
+// Mentions in document bodies, behind DEFT_NATIVE_MENTIONS_ENABLED (lib/document-mentions.ts).
+startDocumentMentions();
+// Who wrote each block, from every derived store (lib/document-authors.ts).
+startDocumentAuthorship();
 
 async function shutdown(signal: NodeJS.Signals): Promise<void> {
   if (shuttingDown) return;

@@ -145,6 +145,12 @@ export async function assertPlanEmployeeBindable(orgId: string, agentEmployeeId:
 export const PLAN_DOCUMENT_EDIT_ERROR = 'Document edits are made from chat, not as plan steps';
 
 /**
+ * S1: a comment is made from chat or by an employee's own call, never as a
+ * plan step: a step would keep the comment's text in the plan (rule C4).
+ */
+export const PLAN_DOCUMENT_COMMENT_ERROR = 'Comments on documents are made from chat, not as plan steps';
+
+/**
  * M7 fix round 5 (the controller's rule: a draft's text reaches only the
  * person who asked). A plan step that writes a document's text
  * (create_document, create_note, write_canvas) keeps that text on its
@@ -591,6 +597,9 @@ export async function assertPlanStepsAllowedFor(orgId: string, userId: string, s
   if (Array.isArray(steps) && !planStepIdsWellFormed(steps)) throw new PlanAccessError(PLAN_STEP_ID_ERROR);
   if (Array.isArray(steps) && steps.some((step) => (step as { tool?: unknown } | null)?.tool === DOCUMENT_EDIT_ACTION)) {
     throw new PlanAccessError(PLAN_DOCUMENT_EDIT_ERROR);
+  }
+  if (Array.isArray(steps) && steps.some((step) => (step as { tool?: unknown } | null)?.tool === 'comment_on_document')) {
+    throw new PlanAccessError(PLAN_DOCUMENT_COMMENT_ERROR);
   }
   // CONN-A1: write_canvas is retired; a canvas is changed with edit_document, from chat.
   if (Array.isArray(steps) && steps.some((step) => (step as { tool?: unknown } | null)?.tool === 'write_canvas')) {
@@ -1153,6 +1162,7 @@ async function executePlanUnlocked(
       }
       // M7: a plan made before the rule, or written around it, still never edits a document.
       if (step.tool === DOCUMENT_EDIT_ACTION) throw new PlanApprovalBoundaryError(PLAN_DOCUMENT_EDIT_ERROR);
+      if (step.tool === 'comment_on_document') throw new PlanApprovalBoundaryError(PLAN_DOCUMENT_COMMENT_ERROR);
       const mcpToolPolicy = step.tool.startsWith('mcp__')
         ? (await getMCPToolsForAgent(orgId, plan.agent_employee_id ?? undefined))
           .find((tool) => tool.name === step.tool)

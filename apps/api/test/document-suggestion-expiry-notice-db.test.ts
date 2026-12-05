@@ -5,8 +5,9 @@
  *
  * The daily expiry closes a workspace's expired actions in one transaction
  * and queues, in that same transaction, one `document-suggestion-expired-
- * notice` job; the job sends each asker a `system` notification (subtype
- * `document_suggestion_expired`) that becomes a `document` Inbox item, shown
+ * notice` job; the job sends each asker a `document_suggestion_expired`
+ * notification (B4; A5 wrote a `system` notification with that subtype, and
+ * such rows still map the same way) that becomes a `document` Inbox item, shown
  * only while the asker can open the document.
  *
  * The failure tests inject their failure into the real functions the job
@@ -236,7 +237,7 @@ test('an expired agent suggestion sends its asker one notice, "Suggested edit ex
   assert.equal(notices.length, 1, 'one notice');
   const [notice] = notices;
   assert.equal(notice!.user_id, fx!.people.member, 'to the asker');
-  assert.equal(notice!.type, 'system');
+  assert.equal(notice!.type, 'document_suggestion_expired');
   assert.equal(notice!.title, 'Suggested edit expired: Launch plan');
   assert.equal(notice!.body, DEFTY_BODY);
   assert.equal(notice!.link, `/d/${doc}`);

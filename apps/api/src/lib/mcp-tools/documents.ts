@@ -7,6 +7,16 @@
 //   drive_list       { drive_id?, folder_id? }                  read:workspace
 //   document_create  { title, markdown?, drive_id?, folder_id?, parent_document_id? }   write:workspace
 //   document_edit    { document_id, ops, summary, mode?, work_item_id? }               write:workspace
+//   document_comment { document_id, block_id?, quote?, body_markdown }                 write:workspace
+//
+// document_comment (S1) follows document_edit's rules without a work item: a
+// person comments now, as themselves, with comment access or above; an
+// employee comments as its own user through its own grants, as a governed
+// write (comment_on_document through executeActionDirect: its trust decides
+// whether it waits for approval; it always waits while it is unhealthy).
+// Both need an idempotency_key (fix round 1): one request is the caller, the
+// key, the document and the comment (commentRequestKey, stored on the
+// thread), and a retry answers with the first call's outcome by references.
 //
 // The parameters mirror Defty's tools (M3's search_documents, read_document
 // and list_drive; M7's create_document and edit_document), and each runs the
@@ -68,13 +78,16 @@ import { executeAction, executeActionDirect } from '../agent-actions.js';
 import { loadActionRequesterId, MESSAGE_BINDING_WINDOW, requesterActionColumns } from '../agent-action-requester.js';
 import { currentAgentActionSourceAuthoritySql } from '../agent-channel-authority.js';
 import { storableRef } from '../document-audience.js';
+import {
+  COMMENT_ON_DOCUMENT_ACTION, commentAsPerson, commentByRequestKey, CommentRefusal, commentRequestKey, isCommentRequestConflict,
+} from '../document-comments.js';
 import { errorResult, textResult, type ToolContext, type ToolResult, type TrustLevel } from './types.js';
 import type { HumanToolContext } from './human.js';
 
 type Tx = Parameters<Parameters<typeof db.transaction>[0]>[0];
 
 export const DOCUMENT_READ_TOOL_NAMES = ['document_search', 'document_get', 'drive_list'] as const;
-export const DOCUMENT_WRITE_TOOL_NAMES = ['document_create', 'document_edit'] as const;
+export const DOCUMENT_WRITE_TOOL_NAMES = ['document_create', 'document_edit', 'document_comment'] as const;
 type DocumentReadToolName = (typeof DOCUMENT_READ_TOOL_NAMES)[number];
 
 /** The scope each tool needs (controller ruling 5). */
@@ -84,6 +97,7 @@ export const DOCUMENT_TOOL_SCOPES = {
   drive_list: 'read:workspace',
   document_create: 'write:workspace',
   document_edit: 'write:workspace',
+  document_comment: 'write:workspace',
 } as const;
 
 /** Defty's tool each read runs (M3). */
@@ -232,6 +246,36 @@ export async function humanDocumentEdit(args: unknown, ctx: HumanToolContext): P
     executeDirect: executeActionDirect, executeExisting: executeAction,
   });
   return editAnswer(ctx.org_id, outcome);
+}
+
+/** Fix round 1: a document_comment without an idempotency_key (document_edit's rule, I5). */
+export const COMMENT_IDEMPOTENCY_KEY_REQUIRED_COPY = 'document_comment needs an idempotency_key: send one with each comment, and reuse it when you retry the same comment.';
+
+const INVALID_COMMENT_COPY = 'A comment needs document_id and body_markdown; block_id and quote are optional';
+
+/**
+ * document_comment for a person (S1): the comment, made now, as them. One
+ * request is the person, their client and idempotency_key (required, as for
+ * document_edit), the document and the comment; a retry answers with the
+ * first call's thread, by references only (fix round 1).
+ */
+export async function humanDocumentComment(args: unknown, ctx: HumanToolContext): Promise<ToolResult> {
+  const refused = personScopeError(ctx, DOCUMENT_TOOL_SCOPES.document_comment);
+  if (refused) return refused;
+  const idempotencyKey = idempotencyKeyOf(args);
+  if (!idempotencyKey) return failure({ error: COMMENT_IDEMPOTENCY_KEY_REQUIRED_COPY, code: 'IDEMPOTENCY_KEY_REQUIRED' });
+  const key = commentRequestKey(ctx.org_id, ['person', ctx.user_id, clientOf(ctx), idempotencyKey], args);
+  if (!key) return failure({ error: INVALID_COMMENT_COPY, code: 'VALIDATION_ERROR' });
+  try {
+    const created = await commentAsPerson(ctx.user_id, ctx.org_id, args, key);
+    return textResult({
+      commented: true, document_id: created.document_id, comment_id: created.id, url: `/d/${created.document_id}?comment=${created.id}`,
+      ...(created.replayed ? { replayed: true } : {}),
+    });
+  } catch (error) {
+    if (error instanceof CommentRefusal) return failure({ error: error.message, code: error.code });
+    throw error;
+  }
 }
 
 // ---------------------------------------------------------------------------
@@ -407,6 +451,68 @@ export async function employeeDocumentCreate(args: unknown, ctx: ToolContext): P
   if (!outcome.success) return failure({ error: outcome.error ?? 'The document could not be created', code: 'CREATE_FAILED', action_id: outcome.actionId });
   const documentId = isRecord(outcome.result) ? storableRef(outcome.result.document_id) : null;
   return textResult({ created: true, document_id: documentId, url: documentId ? `/d/${documentId}` : null, action_id: outcome.actionId });
+}
+
+/**
+ * document_comment for an employee (S1): its own user's grants, no work item,
+ * a governed write like document_create. The text stays on the hidden thread,
+ * never in the action (lib/document-comments.ts).
+ */
+export async function employeeDocumentComment(args: unknown, ctx: ToolContext): Promise<ToolResult> {
+  const actor = await employeeActor(ctx, DOCUMENT_TOOL_SCOPES.document_comment);
+  if (!isActor(actor)) return actor;
+  const record = isRecord(args) ? args : {};
+  const params = Object.fromEntries(['document_id', 'block_id', 'quote', 'body_markdown']
+    .flatMap((key) => (typeof record[key] === 'string' ? [[key, record[key]]] : [])));
+  // Fix round 1: one request is the employee, its idempotency_key (required: no work item names the request),
+  // the document and the comment. A retry replays the first call's action by references only.
+  const idempotencyKey = idempotencyKeyOf(args);
+  if (!idempotencyKey) return failure({ error: COMMENT_IDEMPOTENCY_KEY_REQUIRED_COPY, code: 'IDEMPOTENCY_KEY_REQUIRED' });
+  const key = commentRequestKey(ctx.org_id, ['employee', ctx.employee_id, `key:${idempotencyKey}`], params);
+  if (!key) return failure({ error: INVALID_COMMENT_COPY, code: 'VALIDATION_ERROR' });
+  const prior = await employeeCommentReplay(ctx.org_id, key);
+  if (prior) return prior;
+  let outcome: Awaited<ReturnType<typeof executeActionDirect>>;
+  try {
+    outcome = await executeActionDirect(COMMENT_ON_DOCUMENT_ACTION, params, ctx.org_id, actor.userId, null, 'quick', {
+      agentEmployeeId: ctx.employee_id, source: 'mcp', runtimeRequestKey: key, ...(actor.unhealthy ? { forceApproval: true } : {}),
+    });
+  } catch (error) {
+    // A refusal is fixed text (no access, a missing block), made before any action is written.
+    if (error instanceof CommentRefusal) return failure({ error: error.message, code: error.code });
+    // Two calls of one request raced: the other one's thread and action answer this one.
+    if (isCommentRequestConflict(error)) {
+      const raced = await employeeCommentReplay(ctx.org_id, key);
+      if (raced) return raced;
+    }
+    throw error;
+  }
+  if (outcome.requiresApproval) {
+    return textResult({ status: 'queued_for_approval', approval_id: outcome.actionId, message: 'The comment will be posted once a person approves it.' });
+  }
+  if (!outcome.success) return failure({ error: outcome.error ?? 'The comment could not be added', code: 'COMMENT_FAILED', action_id: outcome.actionId });
+  const result = isRecord(outcome.result) ? outcome.result : {};
+  return textResult({ commented: true, document_id: storableRef(result.document_id), comment_id: storableRef(result.comment_id), action_id: outcome.actionId });
+}
+
+/**
+ * A retried employee document_comment (fix round 1): the first call's action,
+ * by references only, in document_create's replay shape (createReplay).
+ */
+async function employeeCommentReplay(orgId: string, requestKey: string): Promise<ToolResult | null> {
+  const thread = await commentByRequestKey(orgId, requestKey);
+  if (!thread?.action_id) return null;
+  const [prior] = await db.select({
+    id: agentActions.id, approval_status: agentActions.approval_status, error: agentActions.error, executed_at: agentActions.executed_at,
+  }).from(agentActions).where(and(eq(agentActions.id, thread.action_id), eq(agentActions.org_id, orgId))).limit(1);
+  if (!prior) return null;
+  if (prior.approval_status === 'pending') {
+    return textResult({ status: 'queued_for_approval', approval_id: prior.id, message: 'The comment will be posted once a person approves it.' });
+  }
+  if (prior.approval_status === 'approved' && prior.executed_at && !prior.error) {
+    return textResult({ commented: true, document_id: thread.document_id, comment_id: thread.id, action_id: prior.id, replayed: true });
+  }
+  return failure({ error: prior.error ?? `This request was ${prior.approval_status}`, code: 'COMMENT_FAILED', action_id: prior.id });
 }
 
 /** A retried employee document_create: the first call's action, by references only. */
@@ -668,6 +774,22 @@ export function documentToolSchemas(callerSlug: Record<string, unknown>): Array<
         required: [...Object.keys(callerSlug), 'document_id', 'ops', 'summary'],
       },
     },
+    {
+      name: 'document_comment',
+      description: 'Comment on a Deft document as yourself: start a comment thread on one of its blocks (block_id, from the <!-- block:<id> --> ids document_get shows; else on the whole document), optionally quoting the text it is about. You need comment access or above on the document; no work item is needed. Depending on your trust level it is posted now or waits for a person to approve it. Use it when you may not edit. Send an idempotency_key, and reuse it when retrying the same comment: a retry answers with the first call\'s comment.',
+      inputSchema: {
+        type: 'object',
+        properties: {
+          ...callerSlug,
+          document_id: { type: 'string', description: 'The document to comment on' },
+          block_id: { type: 'string', description: 'Optional: the block the comment is about' },
+          quote: { type: 'string', maxLength: 2000, description: 'Optional: the text in that block the comment is about' },
+          body_markdown: { type: 'string', minLength: 1, maxLength: 20000, description: 'The comment, as Markdown' },
+          idempotency_key: { type: 'string', maxLength: 300, description: 'A stable key for this comment, reused only to retry it.' },
+        },
+        required: [...Object.keys(callerSlug), 'document_id', 'body_markdown', 'idempotency_key'],
+      },
+    },
   ];
 }
 
@@ -678,6 +800,7 @@ export const HUMAN_DOCUMENT_TOOL_DESCRIPTIONS: Record<string, string> = {
   drive_list: 'With no drive_id, list the Deft drives the connected user can open. With a drive_id, and optionally a folder_id in it, list that drive\'s folders and the documents they can open there.',
   document_create: 'Create a Deft document from Markdown as the connected user: in drive_id (and folder_id in it) or as a sub-page of parent_document_id, where they can edit, else in their My drive.',
   document_edit: 'Edit a Deft document the connected user can edit, by its blocks: document_get first and use the <!-- block:<id> --> ids it shows. Each op is replace (block_id, markdown), insert_after (block_id, markdown), append (markdown) or delete (block_id). Where the edit lands follows the user\'s own setting for agent edits, the workspace trust level and the drive: straight in (landing "direct", with an undo action id) or as a suggestion they review in the document (landing "suggest"). mode "suggest" always makes it a suggestion.',
+  document_comment: 'Comment on a Deft document as the connected user, who needs comment access or above: start a thread on one of its blocks (block_id, from the <!-- block:<id> --> ids document_get shows; else on the whole document), optionally quoting the text it is about. The comment is posted now. It needs an idempotency_key, reused only to retry the same comment.',
 };
 
 /** The old personal-MCP note tools (F15: backed by documents), kept as deprecated aliases (M8), and what replaces each. */

@@ -282,6 +282,10 @@ type Options = {
   permissions?: string[];
   /** Milliseconds a share PATCH or DELETE takes to answer. */
   writeDelay?: number;
+  /** GET /api/documents/doc1/comments's threads (6b final review I4); not answered when not given. */
+  comments?: unknown[];
+  /** The page's path and query (`/d/doc1` when not given), for links such as `?comment=` (I4). */
+  path?: string;
 };
 
 /** A share row as GET /api/documents/:id/shares answers it. */
@@ -353,6 +357,7 @@ async function open(browser: any, width: number, options: Options = {}) {
       return send(200, { document });
     }
     if (url.pathname === '/api/members' && method === 'GET') return send(200, options.members ?? MEMBERS);
+    if (url.pathname === '/api/documents/doc1/comments' && method === 'GET' && options.comments) return send(200, options.comments);
     if (url.pathname === '/api/spaces' && method === 'GET') return send(200, []);
     if (url.pathname === '/api/documents/doc1/shares' && method === 'GET') return send(200, { shares });
     const shareWrite = /^\/api\/documents\/doc1\/shares\/([^/]+)$/.exec(url.pathname);
@@ -396,7 +401,7 @@ async function open(browser: any, width: number, options: Options = {}) {
     return route.abort();
   });
   const sockets = options.collab ? await playCollab(tab, options.collab) : [];
-  await tab.goto(`${ORIGIN}/d/doc1`);
+  await tab.goto(`${ORIGIN}${options.path ?? '/d/doc1'}`);
   await tab.evaluate((access: string) => {
     localStorage.setItem('deft-access-token', access);
     localStorage.setItem('deft-refresh-token', access);
@@ -1454,7 +1459,8 @@ test('U13 (d): no access shows "You don\'t have access to this document" with "G
         documentReply: () => ({ status, body: { error: 'Document not found', code: 'NOT_FOUND' } }),
         ready: 'You don\'t have access to this document',
       });
-      await tab.getByText('It may have been moved, deleted or unshared. Ask the person who shared it with you.').waitFor();
+      await tab.getByText('Ask for access, or go back to your drives.').waitFor();
+      assert.equal(await tab.getByRole('button', { name: 'Request access' }).count(), 1, `${status}: Request access (B3)`);
       assert.equal(await tab.getByRole('link', { name: 'Go to Drives' }).getAttribute('href'), '/drive');
       const text = await tab.evaluate(() => document.body.innerText);
       assert.doesNotMatch(text, /Ana Rao|Viewer|Engineering|Launch spec/, `${status}: no person, drive or title is named`);
@@ -1854,6 +1860,98 @@ test('U13 fix 1: the comparison tabs work by keyboard: one tab stop, Left/Right 
     assert.notEqual((await state()).focused, 'Changes');
     assert.deepEqual(errors, []);
     await tab.close();
+  } finally {
+    await browser.close();
+  }
+});
+
+// ---------------------------------------------------------------------------
+// 6b final review I4: S1's comment notices and MCP results link to /d/<id>?comment=<thread id>. The page opens
+// Comments with that thread selected and scrolled into view, under the Resolved filter when it is resolved; a second
+// link while the document is open moves there. A thread that isn't there, or that the reader can't see (the list
+// never holds it), opens the panel with nothing revealed and no error.
+
+const commentAt = new Date(Date.now() - 30 * 60_000).toISOString();
+const commentThread = (id: string, text: string, resolved = false) => ({
+  id, block_id: 'b2', anchor: { quote: 'Ship the checkout' }, body_json: { type: 'doc', content: [{ type: 'paragraph', content: [{ type: 'text', text }] }] },
+  author: { id: 'u-ana', name: 'Ana Rao' }, agent: null, replies: [], resolved_at: resolved ? commentAt : null, resolved_by: null,
+  orphaned: false, created_at: commentAt, updated_at: commentAt,
+});
+/** Twelve open threads (more than the panel shows at once) and one resolved. */
+const COMMENT_THREADS = [
+  ...Array.from({ length: 12 }, (_, index) => commentThread(`t-open-${index}`, `Open remark number ${index}`)),
+  commentThread('t-resolved', 'Settled remark', true),
+];
+
+/** Waits until thread `id` is selected and wholly inside the panel's visible area. */
+async function threadShown(tab: any, id: string): Promise<void> {
+  await tab.waitForFunction((threadId: string) => {
+    const item = document.querySelector(`[data-comment-thread="${threadId}"]`);
+    const panel = document.querySelector('[role="tabpanel"][aria-label="Comments"]');
+    if (!item || !panel || item.getAttribute('aria-current') !== 'true') return false;
+    const a = item.getBoundingClientRect();
+    const b = panel.getBoundingClientRect();
+    return a.top >= b.top - 1 && a.bottom <= b.bottom + 1 && a.bottom <= window.innerHeight + 1;
+  }, id);
+}
+
+const filterButton = (tab: any, name: RegExp) => tab.getByRole('group', { name: 'Show comments' }).getByRole('button', { name });
+
+test('6b final review I4: a comment link opens Comments on its open thread, in view; a second link while open moves to it', async () => {
+  const browser = await launch();
+  try {
+    const { tab, errors } = await open(browser, 1280, { comments: COMMENT_THREADS, path: '/d/doc1?comment=t-open-11' });
+    const panel = tab.getByRole('tabpanel', { name: 'Comments' });
+    await panel.waitFor();
+    await threadShown(tab, 't-open-11');
+    assert.equal(await filterButton(tab, /^Open \(12\)$/).getAttribute('aria-pressed'), 'true', 'under Open');
+    assert.equal(await panel.locator('[aria-current="true"]').count(), 1, 'one thread selected');
+
+    // Another notice followed while the document is open.
+    await tab.evaluate(() => (window as any).__deftRouter.push('/d/doc1?comment=t-open-0'));
+    await threadShown(tab, 't-open-0');
+    assert.equal(await panel.locator('[data-comment-thread="t-open-11"]').getAttribute('aria-current'), null, 'the first is no longer selected');
+    await tab.evaluate(() => (window as any).__deftRouter.push('/d/doc1?comment=t-resolved'));
+    await threadShown(tab, 't-resolved');
+    assert.equal(await filterButton(tab, /^Resolved \(1\)$/).getAttribute('aria-pressed'), 'true', 'the filter moved to Resolved');
+    assert.deepEqual(errors, []);
+  } finally {
+    await browser.close();
+  }
+});
+
+test('6b final review I4: a link to a resolved thread switches the panel to Resolved and selects it', async () => {
+  const browser = await launch();
+  try {
+    const { tab, errors } = await open(browser, 1280, { comments: COMMENT_THREADS, path: '/d/doc1?comment=t-resolved' });
+    await tab.getByRole('tabpanel', { name: 'Comments' }).waitFor();
+    await threadShown(tab, 't-resolved');
+    assert.equal(await filterButton(tab, /^Resolved \(1\)$/).getAttribute('aria-pressed'), 'true');
+    await tab.getByText('Settled remark').waitFor();
+    // The reader can still go back to the open threads: the link doesn't pin the filter.
+    await filterButton(tab, /^Open \(12\)$/).click();
+    await tab.getByText('Open remark number 0').waitFor();
+    assert.equal(await filterButton(tab, /^Open \(12\)$/).getAttribute('aria-pressed'), 'true');
+    assert.deepEqual(errors, []);
+  } finally {
+    await browser.close();
+  }
+});
+
+test('6b final review I4: a link to an unavailable thread opens Comments with nothing revealed and no error', async () => {
+  const browser = await launch();
+  try {
+    const { tab, errors } = await open(browser, 1280, { comments: COMMENT_THREADS, path: '/d/doc1?comment=t-gone' });
+    const panel = tab.getByRole('tabpanel', { name: 'Comments' });
+    await panel.waitFor();
+    await panel.getByText('Open remark number 0').waitFor();
+    // Give a late reveal its chance before checking that none happened.
+    await tab.waitForTimeout(500);
+    assert.equal(await panel.locator('[aria-current="true"]').count(), 0, 'no thread selected');
+    assert.equal(await filterButton(tab, /^Open \(12\)$/).getAttribute('aria-pressed'), 'true', 'the filter is left alone');
+    assert.equal(await panel.getByRole('alert').count(), 0, 'no error that would confirm it exists');
+    assert.equal(await tab.getByText(/no longer available|not found/i).count(), 0);
+    assert.deepEqual(errors, []);
   } finally {
     await browser.close();
   }

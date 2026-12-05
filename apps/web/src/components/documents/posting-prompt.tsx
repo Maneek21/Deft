@@ -17,15 +17,12 @@ import { useState } from 'react';
 import useSWR, { mutate as swrMutate } from 'swr';
 import { X } from 'lucide-react';
 import { api } from '@/lib/api';
-import { ROLE_LABEL } from '@/lib/document-copy';
-import { MenuSelect, type MenuSelectOption } from '../controls/menu-select';
+import { SHARE_ROLE_OPTIONS, type ShareRole } from '@/lib/document-copy';
+import { MenuSelect } from '../controls/menu-select';
 import { audienceKey, fetchScoped, revalidateSpaceDocuments, type SessionScope } from './keys';
 
 export { audienceKey };
 export type Audience = { cannot_open: number; guests: number; can_share: boolean };
-type ShareRole = 'view' | 'comment' | 'edit';
-const SHARE_ROLE_OPTIONS: ReadonlyArray<MenuSelectOption<ShareRole>> = (['view', 'comment', 'edit'] as const)
-  .map((value) => ({ value, label: ROLE_LABEL[value] }));
 
 /** Where the prompt says the document went: `#chat`, or "this conversation" in a DM. */
 export function promptPlace(spaceName: string, isDm: boolean): string {

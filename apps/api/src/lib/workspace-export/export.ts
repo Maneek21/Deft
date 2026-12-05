@@ -51,7 +51,7 @@ export const EXPORT_TABLES: readonly string[] = ['orgs', 'users', 'org_members',
   'task_relationships', 'task_reactions', 'task_comments', 'note_folders', 'notes', 'note_shares', 'note_files', 'wiki_pages', 'wiki_links',
   'events', 'files', 'message_attachments', 'task_attachments', 'module_installations', 'module_versions', 'module_records',
   'module_record_relations', 'drives', 'drive_members', 'doc_folders', 'documents', 'document_shares', 'document_versions',
-  'document_attachments', 'note_document_map'];
+  'document_attachments', 'document_comments', 'document_comment_replies', 'note_document_map'];
 
 export type ExportResult = Readonly<{ root: string; manifest: ExportManifest }>;
 

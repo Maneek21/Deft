@@ -18,6 +18,13 @@
 // 409 ALREADY_SHARED for someone already on the page, so the dialog says to
 // remove the share and share again. That note sits behind "How this works".
 //
+// Above it, requests for access waiting on an editor (Connected Docs B3, GET
+// /access-requests): "{n} people asked for access", each with Grant (Can view
+// or Can edit) and Decline. A requester the viewer can't see reads "A
+// collaborator". A failed read shows nothing. A request someone else already
+// answered stays until OK, even once a re-read drops it: then as a neutral row
+// with only the message and OK (useClosedAccessRequests).
+//
 // "Who has access" starts with the general-access row (lib/share-access.ts),
 // drawn only from the redacted `document.drive` and the viewer's own row in
 // GET /api/drives. The drive's member names come from
@@ -35,15 +42,19 @@ import { PersonAvatar } from '@/components/person-avatar';
 import { MenuSelect } from '@/components/controls/menu-select';
 import { Checkbox } from '@/components/controls/checkbox';
 import { Callout } from '@/components/controls/callout';
-import { ROLE_LABEL, REMOVE_ACCESS } from '@/lib/document-copy';
+import { ROLE_LABEL, REMOVE_ACCESS, SHARE_ROLE_OPTIONS, type ShareRole } from '@/lib/document-copy';
 import type { DriveListItem } from '@/lib/drive-tree';
 import { generalAccess } from '@/lib/share-access';
 import { sessionSWRKey } from '@/lib/session-cache';
 import { formatRelative } from '@/lib/time';
-import { documentSharesKey, drivesListKey, fetchScopedJson, membersKey, sendWrite, type Refusal, type SessionScope } from './document-keys';
+import { AccessRequestDecision, ClosedAccessRequest, useClosedAccessRequests } from '@/components/access-request-actions';
+import { HIDDEN_COLLABORATOR } from '@/lib/collab-people';
+import {
+  documentAccessRequestsKey, documentSharesKey, drivesListKey, fetchScopedJson, membersKey, sendWrite, type Refusal, type SessionScope,
+} from './document-keys';
 import { PrincipalPicker, type PrincipalCandidate } from './principal-picker';
 
-export type ShareRole = 'view' | 'comment' | 'edit';
+export type { ShareRole };
 type Share = {
   id: string; principal_type: 'user' | 'space'; principal_id: string | null; role: ShareRole | 'full';
   name: string | null; shared_by: string | null; created_at: string;
@@ -51,10 +62,17 @@ type Share = {
 type Member = { id: string; name: string | null; kind?: string; avatar_url?: string | null };
 type DriveMember = { id: string; principal_type: 'user' | 'space'; principal_id: string; role: string; name: string | null };
 
-const ROLE_OPTIONS: Array<{ value: ShareRole; label: string }> = (['view', 'comment', 'edit'] as const).map((value) => ({ value, label: ROLE_LABEL[value] }));
 const TITLE_LIMIT = 48;
 const COPIED_FOR_MS = 2000;
 const LOAD_FAILED = "Couldn't load who has access.";
+
+/** A pending request for access (B3, GET /access-requests): `requester` is null for someone the viewer can't see. */
+type AccessRequestRow = { id: string; requester: { id: string; name: string } | null; role_requested: string; created_at: string };
+
+/** "1 person asked for access", "{n} people asked for access". */
+export function accessRequestsHeading(count: number): string {
+  return count === 1 ? '1 person asked for access' : `${count} people asked for access`;
+}
 
 /** The note behind "How this works" about sub-pages (F9's rules). */
 export const SUBPAGES_NOTE = 'Sub-pages created later start with this page’s shares. A page moved under this one later doesn’t get them, and raising a role changes this page only. To reach those pages, or to add sub-pages to a share made without them, remove the share and share again with “Include sub-pages” on.';
@@ -120,6 +138,12 @@ export function DocumentShareDialog({ documentId, title, drive, orgName, scope, 
   const shares = useSWR<{ shares: Share[] }>(documentSharesKey(scope, documentId), fetchScopedJson);
   const members = useSWR<Member[]>(membersKey(scope), fetchScopedJson);
   const drives = useSWR<{ drives: DriveListItem[] }>(drivesListKey(scope), fetchScopedJson);
+  // B3: requests for access waiting on someone with edit. A failed read shows nothing.
+  const requests = useSWR<{ requests: AccessRequestRow[] }>(documentAccessRequestsKey(scope, documentId), fetchScopedJson);
+  const requestList = requests.data?.requests;
+  const liveRequests = Array.isArray(requestList) ? requestList : [];
+  const closedRequests = useClosedAccessRequests(scope);
+  const droppedRequests = closedRequests.droppedFrom('', liveRequests.map((request) => request.id));
   const [picked, setPicked] = useState<PrincipalCandidate | null>(null);
   const [role, setRole] = useState<ShareRole>('view');
   const [subpages, setSubpages] = useState(true);
@@ -133,6 +157,7 @@ export function DocumentShareDialog({ documentId, title, drive, orgName, scope, 
   const howId = useId();
   const membersListId = useId();
   const whoId = useId();
+  const requestsId = useId();
   const whoSectionRef = useRef<HTMLElement>(null);
   const whoHeadingRef = useRef<HTMLHeadingElement>(null);
   // The share row whose role picker started a change or removal, and where it stood in the list.
@@ -258,7 +283,7 @@ export function DocumentShareDialog({ documentId, title, drive, orgName, scope, 
               <PrincipalPicker scope={scope} selfId={selfId} excludeSelf={true} exclude={taken} picked={picked} onPick={setPicked} />
             </div>
             <div className="flex flex-shrink-0 items-center gap-2">
-              <MenuSelect<ShareRole> value={role} options={ROLE_OPTIONS} onChange={setRole} ariaLabel="Role for the new share" disabled={busy} />
+              <MenuSelect<ShareRole> value={role} options={SHARE_ROLE_OPTIONS} onChange={setRole} ariaLabel="Role for the new share" disabled={busy} />
               <button type="button" onClick={() => { void share(); }} disabled={busy || !picked} className="deft-btn deft-btn-primary">
                 {busy ? 'Saving…' : 'Share'}
               </button>
@@ -278,6 +303,29 @@ export function DocumentShareDialog({ documentId, title, drive, orgName, scope, 
             </div>
           )}
         </div>
+
+        {(liveRequests.length > 0 || droppedRequests.length > 0) && (
+          <section {...(liveRequests.length > 0 ? { 'aria-labelledby': requestsId } : { 'aria-label': 'Requests for access' })}
+            className="flex min-w-0 flex-col gap-1">
+            {liveRequests.length > 0 && <h3 id={requestsId} className="eyebrow">{accessRequestsHeading(liveRequests.length)}</h3>}
+            {liveRequests.map((request) => (
+              <div key={request.id} className="flex min-w-0 flex-col gap-1.5 py-1.5">
+                <div className="min-w-0">
+                  <div className="truncate text-[13px]" style={{ color: 'var(--on-surface)' }}>{request.requester?.name ?? HIDDEN_COLLABORATOR}</div>
+                  <div className="text-[12px]" style={muted}>{request.role_requested === 'edit' ? 'Wants to edit' : 'Wants to view'}</div>
+                </div>
+                <AccessRequestDecision documentId={documentId} requestId={request.id} requested={request.role_requested === 'edit' ? 'edit' : 'view'}
+                  closedMessage={closedRequests.closedMessageFor(request.id)}
+                  onClosed={(requestId, message) => closedRequests.markClosed(requestId, message)}
+                  onDone={() => { closedRequests.dismiss(request.id); void requests.mutate(); void shares.mutate(); }} />
+              </div>
+            ))}
+            {droppedRequests.map(({ requestId, message }) => (
+              <ClosedAccessRequest key={`closed-request:${requestId}`} message={message}
+                onOk={() => { closedRequests.dismiss(requestId); void requests.mutate(); void shares.mutate(); }} />
+            ))}
+          </section>
+        )}
 
         <section ref={whoSectionRef} aria-labelledby={whoId} className="flex min-w-0 flex-col gap-1">
           <h3 id={whoId} ref={whoHeadingRef} tabIndex={-1} className="eyebrow">Who has access</h3>
@@ -362,7 +410,7 @@ export function DocumentShareDialog({ documentId, title, drive, orgName, scope, 
                     ) : (
                       <MenuSelect<ShareRole>
                         value={item.role}
-                        options={ROLE_OPTIONS}
+                        options={SHARE_ROLE_OPTIONS}
                         onChange={(next) => { focusAfter.current = { shareId: item.id, index }; void changeRole(item, next); }}
                         ariaLabel={`Role for ${label}`}
                         variant="flat"

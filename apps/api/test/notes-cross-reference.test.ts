@@ -9,7 +9,8 @@
  *      insert a second row or duplicate comment.
  *   4. A note job queued before the move reads the document the note moved
  *      to, and records the reference from that document.
- *   5. Only a document in an open drive leaves the org-wide task comment.
+ *   5. No document leaves a task comment, not even one in an open drive
+ *      (drives S3): the reference row only.
  */
 import { test, before, after } from 'node:test';
 import assert from 'node:assert/strict';
@@ -103,11 +104,11 @@ test('a note job queued before the move reads the note\'s document and records t
   assert.deepEqual(await refsFrom(unmoved), []);
 });
 
-test('only a document in an open drive leaves the org-wide task comment', { skip }, async () => {
+test('a document in an open drive records the reference and leaves no task comment (S3)', { skip }, async () => {
   const open = await fx.insertDocument({ driveId: fx.workspaceDriveId, title: 'Open doc', json: doc(`${prefix}-7 is next`) });
   await job({ sourceType: 'document', sourceId: open });
   assert.equal((await refsFrom(open)).length, 1);
-  assert.deepEqual(await comments(), [{ content: 'Referenced from a document in an open drive' }]);
+  assert.deepEqual(await comments(), []);
   // Someone who can't open the document records nothing.
   const hidden = await fx.insertDocument({ driveId: (await fx.client.query(`SELECT drive_id FROM documents WHERE id = $1`, [documentId])).rows[0].drive_id,
     title: 'Hidden', json: doc(`${prefix}-7`) });

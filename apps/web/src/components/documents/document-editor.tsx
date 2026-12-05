@@ -8,6 +8,10 @@
 // toolbar shows only to someone who can edit; at phone width it folds behind
 // one "Format" button. Images upload into the document (F10) from the
 // toolbar, by paste, by drop and with /image.
+// S6: open comments are highlighted in the live text
+// (lib/editor/comment-highlights.ts), a Comment button shows by selected
+// text for comment access and up, and hovering a block shows who wrote it
+// (document-editor-overlays.tsx).
 
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { EditorContent, useEditor, useEditorState, type Editor } from '@tiptap/react';
@@ -26,6 +30,10 @@ import {
 import { registerBuiltInCommands } from '@/lib/editor/built-in-commands';
 import { refreshAgentHighlights } from '@/lib/editor/agent-highlights';
 import { setSuggestionPreview, type SuggestionPreviewModel } from '@/lib/editor/suggestion-preview';
+import { commentHighlightsKey, commentHighlightsPlugin, setCommentHighlights } from '@/lib/editor/comment-highlights';
+import type { CommentDraft, CommentHighlight } from '@/lib/document-comments';
+import type { BlockAuthor } from '@/lib/document-authorship';
+import { AuthorshipHover, CommentButton } from './document-editor-overlays';
 
 registerBuiltInCommands();
 
@@ -117,7 +125,10 @@ async function uploadRefusal(res: Response): Promise<string> {
  * highlights (M9) name people through `names` (the viewer's members list),
  * else "A collaborator".
  */
-export function DocumentEditor({ documentId, provider, ydoc, user, names, editable, onNotice, suggestionPreview, onAgentEdit, onEditor }: {
+export function DocumentEditor({
+  documentId, provider, ydoc, user, names, editable, onNotice, suggestionPreview, onAgentEdit, onEditor,
+  comments, activeComment = null, onOpenComment, onComment, authors,
+}: {
   documentId: string;
   provider: HocuspocusProvider;
   ydoc: Y.Doc;
@@ -133,16 +144,27 @@ export function DocumentEditor({ documentId, provider, ydoc, user, names, editab
   onAgentEdit?: () => void;
   /** The editor once it exists (a test seam; harmless in production). */
   onEditor?: (editor: Editor) => void;
+  /** Open comment threads to highlight (S6), and the one open in the panel. */
+  comments?: readonly CommentHighlight[];
+  activeComment?: string | null;
+  /** Highlighted text was clicked: open its thread. */
+  onOpenComment?: (commentId: string) => void;
+  /** Comment access and up: a Comment button by selected text starts a thread. */
+  onComment?: (draft: CommentDraft) => void;
+  /** Who wrote each block, for the hover (S6): only for edit and up, never a guest. */
+  authors?: Readonly<Record<string, BlockAuthor>> | null;
 }) {
   const namesRef = useRef(names);
   const noticeRef = useRef(onNotice);
   const agentEditRef = useRef(onAgentEdit);
   const onEditorRef = useRef(onEditor);
+  const openCommentRef = useRef(onOpenComment);
   useEffect(() => {
     namesRef.current = names;
     noticeRef.current = onNotice;
     agentEditRef.current = onAgentEdit;
     onEditorRef.current = onEditor;
+    openCommentRef.current = onOpenComment;
   });
   const nameFor = useCallback((id: unknown) => collaboratorName(namesRef.current, id), []);
   const agentEdited = useCallback(() => agentEditRef.current?.(), []);
@@ -191,10 +213,28 @@ export function DocumentEditor({ documentId, provider, ydoc, user, names, editab
     setSuggestionPreview(editor, suggestionPreview ?? null);
   }, [editor, suggestionPreview]);
   useEffect(() => () => setSuggestionPreview(editor, null), [editor]);
+  // Comment highlights (S6): the plugin is added once the editor exists, then given the open threads.
+  useEffect(() => {
+    if (!editor || editor.isDestroyed) return;
+    editor.registerPlugin(commentHighlightsPlugin(ydoc, (id) => openCommentRef.current?.(id)));
+    return () => { if (!editor.isDestroyed) editor.unregisterPlugin(commentHighlightsKey); };
+  }, [editor, ydoc]);
+  useEffect(() => {
+    setCommentHighlights(editor, comments ?? [], activeComment);
+  }, [editor, comments, activeComment]);
+  // The thread chosen in the panel scrolls its text into view.
+  useEffect(() => {
+    if (!editor || editor.isDestroyed || !activeComment) return;
+    const found = editor.view.dom.querySelector(`[data-comment-id="${CSS.escape(activeComment)}"]`);
+    const reducedMotion = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+    found?.scrollIntoView({ block: 'center', behavior: reducedMotion ? 'auto' : 'smooth' });
+  }, [editor, activeComment]);
   return (
     <div className="min-w-0">
       {editor && editable && <DocumentToolbar editor={editor} />}
       <EditorContent editor={editor} />
+      {editor && onComment && <CommentButton editor={editor} ydoc={ydoc} onComment={onComment} />}
+      {editor && authors && <AuthorshipHover editor={editor} authors={authors} names={names} />}
     </div>
   );
 }

@@ -6,6 +6,11 @@
 //
 // - The schema is @deft/doc-schema's list (its StarterKit already has undo
 //   off, as Collaboration brings its own), with the protected-image view.
+// - @-references (drives S3): the editor's NativeMention, with its chips and
+//   its @ menu, in place of the schema's (same name, attributes and HTML).
+//   The menu opens only while native mentions are on
+//   (DEFT_NATIVE_MENTIONS_ENABLED); a chip names a document only for someone
+//   who can open it (components/native-reference-chip.tsx).
 // - Awareness carries the person's user id and caret colour, nothing else;
 //   the server sets the id again and drops every other field
 //   (apps/api/src/collab/awareness.ts). A caret's name is looked up by id
@@ -26,7 +31,9 @@ import CollaborationCaret from '@tiptap/extension-collaboration-caret';
 import { yCursorPluginKey } from '@tiptap/y-tiptap';
 import { documentSchemaExtensions } from '@deft/doc-schema/extensions';
 import { SlashMenu } from './slash-menu-extension';
+import { NativeMention } from './native-mention-extension';
 import { DocumentImageWithView } from './blocks/document-image';
+import { TaskViewWithView } from '@/components/documents/task-view-node';
 import { AgentHighlights } from './agent-highlights';
 import { SuggestionPreview } from './suggestion-preview';
 
@@ -119,12 +126,15 @@ export const DocumentImageUpload = Extension.create<{ upload: ImageUpload | null
 
 /**
  * The document schema with the editor's own views: images through the
- * protected-image view. A live editor's block ids leave remote changes alone
+ * protected-image view, task views through the live view (drives S4). A live editor's block ids leave remote changes alone
  * (TipTap's advice for Collaboration); a read-only copy never writes ids.
  */
 function documentViewExtensions(mode: 'live' | 'read-only'): Extensions {
   return documentSchemaExtensions().map((extension): AnyExtension => {
     if (extension.name === 'image') return DocumentImageWithView;
+    // Drives S4: a live task view, its rows read for each viewer and never stored.
+    if (extension.name === 'taskView') return TaskViewWithView;
+    if (extension.name === 'nativeMention') return NativeMention.configure({ surface: 'document' });
     if (extension.name === 'uniqueID') {
       return mode === 'live'
         ? extension.configure({ filterTransaction: (tr: Transaction) => !isChangeOrigin(tr) })

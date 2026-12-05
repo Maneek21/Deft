@@ -20,8 +20,8 @@
 //   sub-pages.";
 // - no access (4403/4404 on the live connection, or 403/404 from either the
 //   document's read or the read-only copy's): "You don't have access to this
-//   document" (DOCS-UI U13: an EmptyState with "Go to Drives", naming no
-//   one), the live connection closes, the cached copies are dropped and
+//   document" (DOCS-UI U13, NoAccessState: Request access (B3) and "Go to
+//   Drives", naming no one), the live connection closes, the cached copies are dropped and
 //   nothing of the document stays on screen (rule C4).
 // - loading: a skeleton title and three lines; another failure to read it:
 //   "Couldn't load this document" with "Try again" (DOCS-UI U13).
@@ -46,11 +46,16 @@
 // same changes in place (lib/editor/suggestion-preview.ts); a read-only page
 // draws nothing. Agent-edit highlights are the editor's
 // (lib/editor/agent-highlights.ts).
+// S6: the Comments tab (comments-panel.tsx) and the editor share the
+// document's threads; open ones are highlighted in the text, and a Comment
+// button by selected text starts one (comment access and up). Hovering a
+// block names who wrote it, from GET /:id/authors, which is read only for
+// edit and up and never for a guest (S5 refuses both).
 
 import { useCallback, useEffect, useMemo, useRef, useState, type KeyboardEvent } from 'react';
 import { useRouter } from 'next/navigation';
 import useSWR, { useSWRConfig } from 'swr';
-import { FileText, Lock } from 'lucide-react';
+import { FileText } from 'lucide-react';
 import type { Editor, JSONContent } from '@tiptap/core';
 import { api } from '@/lib/api';
 import { useAuth } from '@/lib/auth-context';
@@ -65,6 +70,7 @@ import type { SuggestionPreviewModel } from '@/lib/editor/suggestion-preview';
 import { AppDialog } from '@/components/overlay-primitives';
 import { Callout } from '@/components/controls/callout';
 import { EmptyState } from '@/components/empty-state';
+import { NoAccessState } from './no-access-state';
 import { canEditRole, DocumentHeader, EditedLine, type BreadcrumbItem, type DocRole, type PresenceUser } from './document-header';
 import { LazyDocumentEditor, LazyDocumentReadOnly } from './document-lazy';
 import { DocumentRightPanel, useIsPhone, type PanelTab } from './document-right-panel';
@@ -73,7 +79,12 @@ import { DocumentMoveDialog } from './document-move-dialog';
 import { SuggestionBanner } from './suggestion-banner';
 import { SuggestionReviewBar, SuggestionReviewPanel, type SuggestionReviewProps } from './suggestion-review';
 import { suggestionPreviewModel, type SuggestionList, type SuggestionReview } from '@/lib/suggestion-review';
-import { documentContentKey, documentKey, documentSuggestionsKey, fetchScopedJson, membersKey, sendWrite } from './document-keys';
+import {
+  documentAuthorsKey, documentContentKey, documentKey, documentSuggestionsKey, fetchScopedJson, membersKey, sendWrite,
+} from './document-keys';
+import { canCommentRole, useDocumentComments } from './comments-panel';
+import { commentHighlights, type CommentDraft } from '@/lib/document-comments';
+import type { BlockAuthor } from '@/lib/document-authorship';
 
 export type DocumentView = {
   id: string;
@@ -280,6 +291,8 @@ const NO_IDS: ReadonlySet<string> = new Set();
 
 /** How often the page reads the suggestion list again (an agent's suggestion sends no document event). */
 const SUGGESTIONS_REFRESH_MS = 30_000;
+/** How often who-wrote-what is read again (S6): it changes as the document is stored. */
+const AUTHORS_REFRESH_MS = 30_000;
 
 /**
  * The review's change ids in the order the live editor draws them (polish2 P1: suggestionDisplayOrder), read again
@@ -310,10 +323,12 @@ function useDisplayOrder(editor: Editor | null, model: SuggestionPreviewModel | 
   return editor && model ? order : null;
 }
 
-export function DocumentPage({ documentId, reviewId = null }: {
+export function DocumentPage({ documentId, reviewId = null, commentId = null }: {
   documentId: string;
   /** `?review=<suggestion id>`: open that suggestion's review (the approval card's "Review in document"). */
   reviewId?: string | null;
+  /** `?comment=<thread id>`: open Comments on that thread (a comment notice's link; 6b final review I4). */
+  commentId?: string | null;
 }) {
   const router = useRouter();
   const { user, org, sessionCacheScope: scope } = useAuth();
@@ -363,7 +378,8 @@ export function DocumentPage({ documentId, reviewId = null }: {
   });
   const readOnlyJson = live ? content.data?.document.content_json : document?.content_json;
 
-  const [panel, setPanel] = useState<PanelTab | null>(null);
+  // A comment link opens Comments (I4).
+  const [panel, setPanel] = useState<PanelTab | null>(commentId ? 'comments' : null);
   const [dialog, setDialog] = useState<'share' | 'move' | 'delete' | null>(null);
   const [message, setMessage] = useState<{ tone: 'info' | 'warn'; text: string } | null>(null);
   const [deleting, setDeleting] = useState(false);
@@ -460,19 +476,43 @@ export function DocumentPage({ documentId, reviewId = null }: {
   const me = useMemo<DocumentUser | null>(() => (user ? { id: user.id, color: caretColor(user.id) } : null), [user]);
   const say = useCallback((text: string) => setMessage({ tone: 'warn', text }), []);
 
+  // Comments (S6): the panel and the editor's highlights read the same threads.
+  const threads = useDocumentComments(scope, documentId, !!document && !lostAccess);
+  const highlights = useMemo(() => commentHighlights(threads.data), [threads.data]);
+  const [commentDraft, setCommentDraft] = useState<CommentDraft | null>(null);
+  const [activeComment, setActiveComment] = useState<string | null>(commentId);
+  // I4: a comment link followed while the page is open (another notice) opens Comments on its thread, closing a review
+  // opened from the banner. The panel shows the thread once the list holds it, and nothing for one it doesn't.
+  const [linkedComment, setLinkedComment] = useState(commentId);
+  if (commentId !== linkedComment) {
+    setLinkedComment(commentId);
+    if (commentId) {
+      setActiveComment(commentId);
+      setCommentDraft(null);
+      setPanel('comments');
+      if (!reviewId) setReviewing(null);
+    }
+  }
+  const startComment = useCallback((draft: CommentDraft) => {
+    setCommentDraft(draft);
+    setActiveComment(null);
+    setPanel('comments');
+  }, []);
+  const openComment = useCallback((commentId: string) => {
+    setActiveComment(commentId);
+    setPanel('comments');
+  }, []);
+  // Who wrote what (S5): edit and up, never a guest, and only while the live editor shows the text it describes.
+  const editorShown = !fallback && !!collab && everLive && !!me;
+  const seesAuthorship = canEditRole(document?.role) && user?.role !== 'guest' && editorShown && !lostAccess;
+  const authors = useSWR<{ authors: Record<string, BlockAuthor> }>(seesAuthorship ? documentAuthorsKey(scope, documentId) : null, fetchScopedJson, {
+    refreshInterval: AUTHORS_REFRESH_MS, revalidateOnFocus: true, shouldRetryOnError: false,
+  });
+
   if (!scope) return <PageSkeleton />;
   if (lostAccess || (content.error !== undefined && isNoAccess(content.error)) || status === 'no_access') {
-    // Names no one: the viewer can't see who owns or shared it (C4).
-    return (
-      <div role="alert" className="flex-1 overflow-y-auto p-6">
-        <EmptyState
-          icon={<Lock size={18} strokeWidth={1.75} style={{ color: 'var(--on-surface-variant)' }} />}
-          title="You don't have access to this document"
-          description="It may have been moved, deleted or unshared. Ask the person who shared it with you."
-          action={{ label: 'Go to Drives', href: '/drive' }}
-        />
-      </div>
-    );
+    // Names no one: the viewer can't see who owns or shared it (C4). Request access (B3) or go back.
+    return <NoAccessState documentId={documentId} />;
   }
   if (doc.error && !document) {
     return (
@@ -535,7 +575,8 @@ export function DocumentPage({ documentId, reviewId = null }: {
   };
 
   // History compares with the live editor only while it is the one on screen (not the read-only copy).
-  const showsLiveEditor = !fallback && !!collab && everLive && !!me;
+  const showsLiveEditor = editorShown;
+  const canComment = canCommentRole(document.role);
   let body;
   if (fallback) {
     body = readOnlyJson ? <LazyDocumentReadOnly content={readOnlyJson} /> : <p className="text-[13px]" style={{ color: 'var(--outline)' }}>Loading…</p>;
@@ -545,7 +586,8 @@ export function DocumentPage({ documentId, reviewId = null }: {
     body = (
       <LazyDocumentEditor documentId={documentId} provider={collab.session.provider} ydoc={collab.session.ydoc} user={me}
         names={names} editable={editable} onNotice={say} suggestionPreview={preview} onAgentEdit={() => { void revalidate(); }}
-        onEditor={setLiveEditor} />
+        onEditor={setLiveEditor} comments={highlights} activeComment={activeComment} onOpenComment={openComment}
+        onComment={canComment ? startComment : undefined} authors={seesAuthorship ? authors.data?.authors ?? null : null} />
     );
   } else {
     body = <p className="text-[13px]" style={{ color: 'var(--outline)' }}>Loading…</p>;
@@ -596,6 +638,14 @@ export function DocumentPage({ documentId, reviewId = null }: {
           }
           setPanel((open) => (open === 'changes' ? null : 'changes'));
         }}
+        onComments={() => {
+          if (review) {
+            closeReview();
+            setPanel('comments');
+            return;
+          }
+          setPanel((open) => (open === 'comments' ? null : 'comments'));
+        }}
         onShare={() => setDialog('share')}
         onCopyLink={() => { void copyLink(); }}
         onMove={() => setDialog('move')}
@@ -632,6 +682,10 @@ export function DocumentPage({ documentId, reviewId = null }: {
             scope={scope}
             names={names}
             liveContent={showsLiveEditor ? liveContent : null}
+            comments={{
+              role: document.role, selfId: user?.id ?? null, draft: commentDraft, onDraftDone: () => setCommentDraft(null),
+              activeId: activeComment, onActivate: setActiveComment,
+            }}
           />
         )}
       </div>
