@@ -22,6 +22,7 @@
 import Anthropic from '@anthropic-ai/sdk';
 import type { ResolvedReasonProvider } from './org-ai-config.js';
 import { anthropicClientAddress, requireAiProviderAddress } from './ai-provider-address.js';
+import { anthropicModelForCall } from './anthropic-model.js';
 import { assertNotPaused } from './paused-start.js';
 
 export type AgentMessageResult = {
@@ -136,7 +137,8 @@ async function callAnthropicAgent(p: CreateAgentMessageParams): Promise<AgentMes
 
   const response = await anthropic.messages.create(
     {
-      model: p.resolved.model,
+      // A retired Sonnet 4 id (saved route or config) calls the current Sonnet.
+      model: anthropicModelForCall(p.resolved.model),
       max_tokens: p.maxTokens,
       system: cachedSystem,
       messages: p.messages,

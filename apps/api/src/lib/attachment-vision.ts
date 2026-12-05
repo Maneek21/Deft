@@ -4,6 +4,7 @@ import {
 } from './org-ai-config.js';
 import { requireAiProviderAddress } from './ai-provider-address.js';
 import { assertNotPaused } from './paused-start.js';
+import { anthropicModelForCall } from './anthropic-model.js';
 
 export const MAX_VISION_ATTACHMENT_BYTES = 10 * 1024 * 1024;
 const SUPPORTED_IMAGE_TYPES = new Set(['image/gif', 'image/jpeg', 'image/png', 'image/webp']);
@@ -57,6 +58,9 @@ export async function answerImageAttachmentQuestion(params: {
   const prompt = imagePrompt(question);
   let response: Response;
 
+  // A retired Sonnet 4 id (saved route or config) calls the current Sonnet.
+  const model = provider.provider === 'anthropic' ? anthropicModelForCall(provider.model) : provider.model;
+
   if (provider.provider === 'anthropic') {
     response = await fetchImpl('https://api.anthropic.com/v1/messages', {
       method: 'POST',
@@ -66,7 +70,7 @@ export async function answerImageAttachmentQuestion(params: {
         'x-api-key': provider.apiKey,
       },
       body: JSON.stringify({
-        model: provider.model,
+        model,
         max_tokens: 1_024,
         messages: [{
           role: 'user',
@@ -135,5 +139,5 @@ export async function answerImageAttachmentQuestion(params: {
         ? extractOpenAIResponsesText(data)
         : data?.choices?.[0]?.message?.content;
   if (typeof answer !== 'string' || !answer.trim()) throw new Error('vision_provider_empty_response');
-  return { answer: answer.trim(), provider: provider.provider, model: provider.model };
+  return { answer: answer.trim(), provider: provider.provider, model };
 }

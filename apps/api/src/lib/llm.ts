@@ -4,6 +4,7 @@ import { DEFAULT_DEFTY_OPENAI_MODEL } from '@deft/shared';
 import { createAgentMessage, isOpenAIReasoningModel } from './agent-llm.js';
 import { aiProviderAddress, anthropicClientAddress, environmentAiAddress, requireAiProviderAddress } from './ai-provider-address.js';
 import { assertNotPaused } from './paused-start.js';
+import { anthropicModelForCall, DEFAULT_ANTHROPIC_REASON_MODEL } from './anthropic-model.js';
 
 export type LLMTask = 'classify' | 'summarize' | 'reason' | 'extract';
 
@@ -24,7 +25,7 @@ const PROVIDER_DEFAULT_ROUTES: Record<LLMProvider, Record<LLMTask, LLMConfig>> =
   anthropic: {
     classify: { provider: 'anthropic', model: 'claude-haiku-4-5-20251001' },
     summarize: { provider: 'anthropic', model: 'claude-haiku-4-5-20251001' },
-    reason: { provider: 'anthropic', model: 'claude-sonnet-4-20250514' },
+    reason: { provider: 'anthropic', model: DEFAULT_ANTHROPIC_REASON_MODEL },
     extract: { provider: 'anthropic', model: 'claude-haiku-4-5-20251001' },
   },
   openai: {
@@ -212,8 +213,10 @@ async function callAnthropic(
   // Filter out system messages — Anthropic uses the system parameter instead
   const nonSystemMessages = params.messages.filter((m) => m.role !== 'system');
 
+  // A retired Sonnet 4 id (saved route or config) calls the current Sonnet.
+  const model = anthropicModelForCall(config.model);
   const createParams: any = {
-    model: config.model,
+    model,
     max_tokens: params.maxTokens || 1024,
     messages: nonSystemMessages,
   };
@@ -245,7 +248,7 @@ async function callAnthropic(
       input: response.usage?.input_tokens ?? 0,
       output: response.usage?.output_tokens ?? 0,
     },
-    model: config.model,
+    model,
   };
 }
 
