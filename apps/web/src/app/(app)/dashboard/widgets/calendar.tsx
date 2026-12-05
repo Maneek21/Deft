@@ -16,6 +16,7 @@ function CalendarWidget(_props: WidgetProps) {
   const today = toDateKey(new Date());
   const [month, setMonth] = useState(() => new Date(new Date().getFullYear(), new Date().getMonth(), 1));
   const [calData, setCalData] = useState<{ tasks: CalTask[]; events: CalEvent[]; notes: CalNote[] } | null>(null);
+  const [calLoading, setCalLoading] = useState(true);
   const [calError, setCalError] = useState<string | null>(null);
   const [selectedDay, setSelectedDay] = useState<string | null>(null);
 
@@ -27,7 +28,9 @@ function CalendarWidget(_props: WidgetProps) {
     let alive = true;
     const from = new Date(gridFrom); from.setHours(0, 0, 0, 0);
     const to = new Date(gridTo); to.setHours(23, 59, 59, 999);
+    setCalLoading(true);
     setCalError(null);
+    setCalData(null);
     widgetContext.api.getCalendarResult(from.toISOString(), to.toISOString()).then((res) => {
       if (!alive) return;
       if (res.ok) {
@@ -37,16 +40,17 @@ function CalendarWidget(_props: WidgetProps) {
         setCalData(null);
         setCalError(res.error);
       }
+      setCalLoading(false);
     });
     return () => { alive = false; };
   }, [gridFrom.getTime(), gridTo.getTime(), widgetContext.api]);
 
-  const dayBuckets = calData ? bucketByDay(calData) : new Map<string, DayBucket>();
+  const dayBuckets = !calLoading && calData ? bucketByDay(calData) : new Map<string, DayBucket>();
   const goMonth = (o: number) => { const d = new Date(month); d.setMonth(d.getMonth() + o); setMonth(d); setSelectedDay(null); };
   const selectedBucket = selectedDay ? dayBuckets.get(selectedDay) : null;
 
   return (
-    <div>
+    <div aria-busy={calLoading || undefined}>
       <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: 10 }}>
         <span style={{
           fontSize: 13, fontWeight: 600, color: 'var(--text-primary)', letterSpacing: '-0.01em',
@@ -65,7 +69,12 @@ function CalendarWidget(_props: WidgetProps) {
         </div>
       </div>
 
-      {calError && (
+      {calLoading && (
+        <p role="status" style={{ fontSize: 12, color: 'var(--text-tertiary)', margin: '0 0 8px' }}>
+          Loading calendar…
+        </p>
+      )}
+      {!calLoading && calError && (
         <p role="alert" style={{ fontSize: 12, color: 'var(--text-tertiary)', margin: '0 0 8px' }}>
           Couldn’t load calendar items.
         </p>

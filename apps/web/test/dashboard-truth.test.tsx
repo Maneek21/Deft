@@ -225,10 +225,12 @@ test('2g: My work includes backlog alongside todo, in_progress, and in_review', 
 });
 
 test('2h + 2i + 2j + 2k + 2l + 2m: Calendar notes/date heading, Team timestamp, copy, Starter cards, free-slot placement, Links tiles', () => {
-  // 2h: Calendar date heading never shifts backward on YYYY-MM-DD keys
+  // 2h: Calendar date heading never shifts backward on YYYY-MM-DD keys, and distinguishes loading from empty
   assert.equal(formatCalendarDayHeading('2026-12-05'), 'Saturday, Dec 5');
   const calendarSrc = readDashboardFile('widgets/calendar.tsx');
   assert.match(calendarSrc, /selectedBucket\.notes\.map\(/, 'Calendar widget must render selectedBucket.notes');
+  assert.match(calendarSrc, /calLoading/, 'Calendar widget must track loading state distinct from empty');
+  assert.match(calendarSrc, /Loading calendar/, 'Calendar widget must surface loading feedback');
 
   // 2i: Team timestamp & legend
   const teamSrc = readDashboardFile('widgets/team.tsx');
