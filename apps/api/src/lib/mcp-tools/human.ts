@@ -36,6 +36,7 @@ import {
 import { retrieveContext, type ContextResult } from '../retrieve-context.js';
 import { taskAliasColumns, visibleTaskCondition, visibleTaskSql } from '../task-visibility.js';
 import { projectAliasColumns, visibleProjectSql } from '../project-visibility.js';
+import { canShareSavedViews, savedViewWriteError, visibleSavedViewSql } from '../saved-view-visibility.js';
 import { withoutHiddenParent, withoutHiddenParents } from '../task-parent-projection.js';
 import { visibleWikiPageCondition } from '../wiki-visibility.js';
 import { errorResult, textResult, type ToolResult } from './types.js';
@@ -1985,8 +1986,7 @@ export async function humanTaskSavedViewGet(args: { saved_view_id?: string }, ct
   if (!args.saved_view_id) return errorResult('task_saved_view_get requires saved_view_id');
   const [view] = await db.select().from(savedViews).where(and(
     eq(savedViews.id, args.saved_view_id),
-    eq(savedViews.org_id, ctx.org_id),
-    or(eq(savedViews.user_id, ctx.user_id), eq(savedViews.is_shared, true)),
+    visibleSavedViewSql(ctx.user_id, ctx.org_id),
   )).limit(1);
   if (!view) return errorResult('task_saved_view_get: saved view not found');
   return textResult({
@@ -3983,7 +3983,7 @@ export async function humanProjectArchive(args: Record<string, unknown>, ctx: Hu
 
 export async function humanTaskSavedViewList(args: { project_id?: string; limit?: number }, ctx: HumanToolContext): Promise<ToolResult> {
   const scopeError = requireScope(ctx, 'read:tasks'); if (scopeError) return scopeError;
-  const rows = await db.select().from(savedViews).where(and(eq(savedViews.org_id, ctx.org_id), or(eq(savedViews.user_id, ctx.user_id), eq(savedViews.is_shared, true)), args.project_id ? eq(savedViews.project_id, args.project_id) : sql`true`)).orderBy(desc(savedViews.updated_at)).limit(Math.min(Math.max(1, args.limit ?? 50), 100));
+  const rows = await db.select().from(savedViews).where(and(visibleSavedViewSql(ctx.user_id, ctx.org_id), args.project_id ? eq(savedViews.project_id, args.project_id) : sql`true`)).orderBy(desc(savedViews.updated_at)).limit(Math.min(Math.max(1, args.limit ?? 50), 100));
   return textResult(rows);
 }
 
@@ -3991,8 +3991,12 @@ export async function humanTaskSavedViewCreate(args: Record<string, unknown>, ct
   const scopeError = requireScope(ctx, 'write:tasks'); if (scopeError) return scopeError;
   return withIdempotency('task_saved_view_create', args, ctx, async () => {
     if (typeof args.name !== 'string' || !args.name.trim() || !args.config || typeof args.config !== 'object') return errorResult('name and config are required');
-    if (typeof args.project_id === 'string' && !(await userCanSeeProject(ctx, args.project_id))) return errorResult('Project not found');
-    const [created] = await db.insert(savedViews).values({ org_id: ctx.org_id, user_id: ctx.user_id, project_id: typeof args.project_id === 'string' ? args.project_id : null, name: args.name.trim(), config: args.config, is_shared: args.is_shared === true && canManageWorkspace(ctx) }).returning();
+    // As REST: only an active owner or admin (from org_members) may share, and the
+    // project and config may name only live projects the caller can see (lib/saved-view-visibility.ts).
+    const canShare = args.is_shared === true && await canShareSavedViews(ctx.org_id, ctx.user_id);
+    const writeError = await savedViewWriteError(ctx.user_id, ctx.org_id, { project_id: args.project_id, config: args.config, is_shared: args.is_shared }, canShare);
+    if (writeError) return errorResult(writeError.error);
+    const [created] = await db.insert(savedViews).values({ org_id: ctx.org_id, user_id: ctx.user_id, project_id: typeof args.project_id === 'string' ? args.project_id : null, name: args.name.trim(), config: args.config, is_shared: args.is_shared === true }).returning();
     return textResult({ created: true, saved_view: created });
   });
 }
