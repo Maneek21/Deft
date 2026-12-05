@@ -131,12 +131,46 @@ export function guardedPersonFieldSql(
 }
 
 /**
+ * Predicate for a `wiki_citations` row with `source_type = 'message'` joined
+ * via `LEFT JOIN messages ON messages.id = wc.source_id AND messages.org_id = orgId`:
+ * - If the message exists in `orgId`, require its actual `space_id` to be
+ *   readable (and if `wc.source_space_id` is also set, require it readable too).
+ * - If no message with `wc.source_id` exists in any org (e.g. purged or
+ *   synthetic fixture ID), require `wc.source_space_id` to be readable.
+ * - If `wc.source_id` belongs to a different org, fail closed (FALSE).
+ */
+export function visibleMessageCitationPredicateSql(
+  userId: string,
+  orgId: string,
+  citationSourceIdCol: SQLWrapper,
+  citationSourceSpaceIdCol: SQLWrapper,
+  orgMsgIdCol: SQLWrapper,
+  orgMsgSpaceIdCol: SQLWrapper,
+): SQL {
+  const readableSpaces = readableSpaceIdsSubquerySql(userId, orgId);
+  return sql`(
+    (
+      ${orgMsgIdCol} IS NOT NULL
+      AND ${orgMsgSpaceIdCol} IN (${readableSpaces})
+      AND (${citationSourceSpaceIdCol} IS NULL OR ${citationSourceSpaceIdCol} IN (${readableSpaces}))
+    )
+    OR (
+      ${orgMsgIdCol} IS NULL
+      AND NOT EXISTS (
+        SELECT 1 FROM "messages" wc_msg_any
+        WHERE wc_msg_any."id" = ${citationSourceIdCol}
+      )
+      AND ${citationSourceSpaceIdCol} IN (${readableSpaces})
+    )
+  )`;
+}
+
+/**
  * Single `LEFT JOIN LATERAL` subquery fetching BOTH `source_message_id` and
  * `source_space_id` from the latest viewer-readable message citation on
  * `wiki_pages` (scanning `wiki_citations` once per page instead of twice).
  */
 export function latestVisibleMessageCitationSubquery(userId: string, orgId: string) {
-  const readableSpaces = readableSpaceIdsSubquerySql(userId, orgId);
   return db
     .select({
       source_message_id: sql<string | null>`${wikiCitations.source_id}`.as('source_message_id'),
@@ -151,8 +185,14 @@ export function latestVisibleMessageCitationSubquery(userId: string, orgId: stri
       eq(wikiCitations.page_id, wikiPages.id),
       eq(wikiCitations.source_type, 'message'),
       or(eq(wikiCitations.org_id, orgId), sql`${wikiCitations.org_id} IS NULL`),
-      sql`COALESCE(${wikiCitations.source_space_id}, ${messages.space_id}) IN (${readableSpaces})`,
-      sql`(${messages.space_id} IS NULL OR ${messages.space_id} IN (${readableSpaces}))`,
+      visibleMessageCitationPredicateSql(
+        userId,
+        orgId,
+        wikiCitations.source_id,
+        wikiCitations.source_space_id,
+        messages.id,
+        messages.space_id,
+      ),
     ))
     .orderBy(desc(wikiCitations.created_at))
     .limit(1)
@@ -161,10 +201,9 @@ export function latestVisibleMessageCitationSubquery(userId: string, orgId: stri
 
 /**
  * Count of citations on `wiki_pages` visible to `userId` (excluding message
- * citations whose space fails D-003).
+ * citations whose space fails D-003 or whose message belongs to another org).
  */
 export function visibleWikiCitationCountSql(userId: string, orgId: string): SQL<number> {
-  const readableSpaces = readableSpaceIdsSubquerySql(userId, orgId);
   return sql<number>`(
     SELECT count(*)::int
     FROM wiki_citations wc
@@ -176,10 +215,14 @@ export function visibleWikiCitationCountSql(userId: string, orgId: string): SQL<
       AND (wc.org_id = ${orgId} OR wc.org_id IS NULL)
       AND (
         wc.source_type != 'message'
-        OR (
-          COALESCE(wc.source_space_id, wc_msg.space_id) IN (${readableSpaces})
-          AND (wc_msg.space_id IS NULL OR wc_msg.space_id IN (${readableSpaces}))
-        )
+        OR ${visibleMessageCitationPredicateSql(
+          userId,
+          orgId,
+          sql`wc.source_id`,
+          sql`wc.source_space_id`,
+          sql`wc_msg.id`,
+          sql`wc_msg.space_id`,
+        )}
       )
   )`;
 }

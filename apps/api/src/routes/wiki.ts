@@ -13,8 +13,8 @@ import {
   guardedSpaceIdSql,
   guardedSpaceNameSql,
   loadReadableSpaceIdSet,
-  readableSpaceIdsSubquerySql,
   sanitizeWikiOpsLogDetails,
+  visibleMessageCitationPredicateSql,
   visibleWikiCitationCountSql,
 } from '../lib/wiki-provenance.js';
 import { lockWikiPageForLinkWrite } from '../lib/wiki-page-link-lock.js';
@@ -121,14 +121,17 @@ function visibleWikiOpsLogCondition(userId: string, orgId: string) {
 }
 
 function visibleWikiCitationCondition(userId: string, orgId: string) {
-  const readableSpaces = readableSpaceIdsSubquerySql(userId, orgId);
   return and(
     or(eq(wikiCitations.org_id, orgId), sql`${wikiCitations.org_id} IS NULL`),
     or(
       sql`${wikiCitations.source_type} != 'message'`,
-      and(
-        sql`COALESCE(${wikiCitations.source_space_id}, ${messages.space_id}) IN (${readableSpaces})`,
-        sql`(${messages.space_id} IS NULL OR ${messages.space_id} IN (${readableSpaces}))`,
+      visibleMessageCitationPredicateSql(
+        userId,
+        orgId,
+        wikiCitations.source_id,
+        wikiCitations.source_space_id,
+        messages.id,
+        messages.space_id,
       ),
     ),
   );

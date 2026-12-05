@@ -16,7 +16,7 @@ import {
   guardedSpaceIdSql,
   guardedSpaceNameSql,
   latestVisibleMessageCitationSubquery,
-  readableSpaceIdsSubquerySql,
+  visibleMessageCitationPredicateSql,
 } from '../lib/wiki-provenance.js';
 
 export const knowledgeRoutes = new Hono();
@@ -70,7 +70,6 @@ async function latestMessageCitation(
   userId: string,
   orgId: string,
 ): Promise<{ source_message_id: string | null; source_space_id: string | null }> {
-  const readableSpaces = readableSpaceIdsSubquerySql(userId, orgId);
   const [row] = await db.select({
     source_message_id: wikiCitations.source_id,
     source_space_id: sql<string | null>`COALESCE(${wikiCitations.source_space_id}, ${messages.space_id})`,
@@ -85,8 +84,14 @@ async function latestMessageCitation(
       eq(wikiCitations.page_id, pageId),
       eq(wikiCitations.source_type, 'message'),
       or(eq(wikiCitations.org_id, orgId), sql`${wikiCitations.org_id} IS NULL`),
-      sql`COALESCE(${wikiCitations.source_space_id}, ${messages.space_id}) IN (${readableSpaces})`,
-      sql`(${messages.space_id} IS NULL OR ${messages.space_id} IN (${readableSpaces}))`,
+      visibleMessageCitationPredicateSql(
+        userId,
+        orgId,
+        wikiCitations.source_id,
+        wikiCitations.source_space_id,
+        messages.id,
+        messages.space_id,
+      ),
     ))
     .orderBy(desc(wikiCitations.created_at))
     .limit(1);
