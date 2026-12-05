@@ -1,0 +1,537 @@
+/**
+ * Release 164, Package P6 (010, 019): guest write limits & emoji moderation.
+ *
+ * - 010 Rooms: guests cannot create public rooms (explicit, missing, or unknown
+ *   type fallback), while private rooms, DMs, and group DMs keep working.
+ * - 010 Notes: guests cannot set visibility:'org' via REST POST/PATCH, human
+ *   MCP note_create/note_update, or Defty create_note (proposal + execution).
+ *   Private and member-space notes keep working; non-guests keep org notes.
+ * - 019 Emoji: POST from a guest returns 403; DELETE is allowed for the
+ *   creator, an owner, or an admin (using live DB role, never JWT claim).
+ */
+import assert from 'node:assert/strict';
+import { randomUUID } from 'node:crypto';
+import { readdir, rm } from 'node:fs/promises';
+import { join } from 'node:path';
+import { after, before, test } from 'node:test';
+import { Hono } from 'hono';
+import pg from 'pg';
+import { closeDb } from '../src/lib/db.js';
+import { spaceRoutes } from '../src/routes/spaces.js';
+import { dailyNoteRoutes } from '../src/routes/daily-notes.js';
+import { emojiRoutes } from '../src/routes/emoji.js';
+import { humanNoteCreate, humanNoteUpdate, type HumanToolContext } from '../src/lib/mcp-tools/human.js';
+import { authorizeNativeActionTarget } from '../src/lib/agent-action-visibility.js';
+import { executeActionDirect } from '../src/lib/agent-actions.js';
+import { safeTestDatabaseUrl } from './fixtures/safe-test-database.js';
+
+const DATABASE_URL = safeTestDatabaseUrl();
+if (!DATABASE_URL) {
+  throw new Error('P6 guest limits DB test requires a disposable DEFT_TEST_DATABASE_URL');
+}
+
+const EMOJI_DIR = join(process.cwd(), '..', '..', 'uploads', 'emoji');
+const VALID_PNG = Buffer.from('89504e470d0a1a0a0000000d49484452', 'hex');
+
+const ORG_ID = randomUUID();
+const OWNER_ID = randomUUID();
+const ADMIN_ID = randomUUID();
+const MEMBER_ID = randomUUID();
+const OTHER_MEMBER_ID = randomUUID();
+const GUEST_ID = randomUUID();
+const OTHER_GUEST_ID = randomUUID();
+const DEMOTED_GUEST_ID = randomUUID();
+
+const SHARED_SPACE_ID = randomUUID();
+const PRIVATE_ONLY_SPACE_ID = randomUUID();
+
+const ROLES: Record<string, 'owner' | 'admin' | 'member' | 'guest'> = {
+  [OWNER_ID]: 'owner',
+  [ADMIN_ID]: 'admin',
+  [MEMBER_ID]: 'member',
+  [OTHER_MEMBER_ID]: 'member',
+  [GUEST_ID]: 'guest',
+  [OTHER_GUEST_ID]: 'guest',
+  [DEMOTED_GUEST_ID]: 'guest',
+};
+
+const tag = ORG_ID.slice(0, 8);
+const uploadedEmojiFiles = new Set<string>();
+let client: pg.Client;
+
+function makeApp(userId: string, claimedRole?: string) {
+  const app = new Hono();
+  app.use('*', async (c, next) => {
+    c.set('user', {
+      id: userId,
+      org_id: ORG_ID,
+      email: `${userId}@test.local`,
+      sid: `p6-${userId}`,
+      role: claimedRole ?? ROLES[userId],
+    } as any);
+    await next();
+  });
+  app.route('/api/spaces', spaceRoutes);
+  app.route('/api/daily-notes', dailyNoteRoutes);
+  app.route('/api/emoji', emojiRoutes);
+  return app;
+}
+
+function mcpCtx(userId: string, claimedRole?: 'owner' | 'admin' | 'member' | 'guest'): HumanToolContext {
+  return {
+    org_id: ORG_ID,
+    user_id: userId,
+    role: claimedRole ?? ROLES[userId]!,
+    scopes: ['read:workspace', 'write:workspace'],
+    token_id: `p6-tok-${userId}`,
+  };
+}
+
+async function uploadEmoji(userId: string, name: string, claimedRole?: string) {
+  const form = new FormData();
+  form.set('name', name);
+  form.set('file', new Blob([new Uint8Array(VALID_PNG)], { type: 'image/png' }), `${name}.png`);
+  const res = await makeApp(userId, claimedRole).request('/api/emoji', {
+    method: 'POST',
+    body: form,
+  });
+  if (res.status === 201) {
+    const cloned = (await res.clone().json()) as { image_url?: string };
+    const filename = cloned.image_url?.split('/').at(-1);
+    if (filename) uploadedEmojiFiles.add(filename);
+  }
+  return res;
+}
+
+before(async () => {
+  client = new pg.Client({ connectionString: DATABASE_URL });
+  await client.connect();
+
+  await client.query(`INSERT INTO orgs (id, name, slug) VALUES ($1, $2, $3)`, [
+    ORG_ID,
+    'P6 Guest Limits Org',
+    `p6-guest-${tag}`,
+  ]);
+
+  for (const [id, role] of Object.entries(ROLES)) {
+    await client.query(`INSERT INTO users (id, email, name) VALUES ($1, $2, $3)`, [
+      id,
+      `p6-${id}@test.local`,
+      `P6 ${role} ${id.slice(0, 6)}`,
+    ]);
+    await client.query(
+      `INSERT INTO org_members (id, org_id, user_id, role, is_active) VALUES ($1, $2, $3, $4, true)`,
+      [randomUUID(), ORG_ID, id, role],
+    );
+  }
+
+  await client.query(
+    `INSERT INTO spaces (id, org_id, name, type, created_by) VALUES ($1, $2, $3, 'private', $4)`,
+    [SHARED_SPACE_ID, ORG_ID, `p6-shared-${tag}`, MEMBER_ID],
+  );
+  for (const uid of [MEMBER_ID, OTHER_MEMBER_ID, GUEST_ID, DEMOTED_GUEST_ID]) {
+    await client.query(`INSERT INTO space_members (id, space_id, user_id) VALUES ($1, $2, $3)`, [
+      randomUUID(),
+      SHARED_SPACE_ID,
+      uid,
+    ]);
+  }
+
+  await client.query(
+    `INSERT INTO spaces (id, org_id, name, type, created_by) VALUES ($1, $2, $3, 'private', $4)`,
+    [PRIVATE_ONLY_SPACE_ID, ORG_ID, `p6-member-only-${tag}`, MEMBER_ID],
+  );
+  await client.query(`INSERT INTO space_members (id, space_id, user_id) VALUES ($1, $2, $3)`, [
+    randomUUID(),
+    PRIVATE_ONLY_SPACE_ID,
+    MEMBER_ID,
+  ]);
+});
+
+after(async () => {
+  try {
+    for (const filename of uploadedEmojiFiles) {
+      await rm(join(EMOJI_DIR, filename), { force: true }).catch(() => undefined);
+    }
+    await client.query(`DELETE FROM custom_emoji WHERE org_id = $1`, [ORG_ID]);
+    await client.query(`DELETE FROM action_receipts WHERE action_id IN (SELECT id FROM agent_actions WHERE org_id = $1)`, [ORG_ID]);
+    await client.query(`DELETE FROM agent_actions WHERE org_id = $1`, [ORG_ID]);
+    await client.query(`DELETE FROM audit_log WHERE org_id = $1`, [ORG_ID]);
+    await client.query(`DELETE FROM notes WHERE org_id = $1`, [ORG_ID]);
+    await client.query(`DELETE FROM space_members WHERE space_id IN (SELECT id FROM spaces WHERE org_id = $1)`, [ORG_ID]);
+    await client.query(`DELETE FROM spaces WHERE org_id = $1`, [ORG_ID]);
+    await client.query(`DELETE FROM org_members WHERE org_id = $1`, [ORG_ID]);
+    await client.query(`DELETE FROM users WHERE id = ANY($1::text[])`, [Object.keys(ROLES)]);
+    await client.query(`DELETE FROM orgs WHERE id = $1`, [ORG_ID]);
+  } finally {
+    await client.end();
+    await closeDb();
+  }
+});
+
+test('010 Rooms: guest cannot create public room (explicit, omitted, or unknown type); private/DM/group_dm keep working; non-guests keep public', async () => {
+  const countPublicSpaces = async () =>
+    Number((await client.query(`SELECT count(*) FROM spaces WHERE org_id = $1 AND type = 'public'`, [ORG_ID])).rows[0].count);
+
+  const beforePublic = await countPublicSpaces();
+
+  // Guest explicitly requesting public room -> 403
+  for (const payload of [
+    { name: `guest-pub-explicit-${tag}`, type: 'public' },
+    { name: `guest-pub-missing-${tag}` },
+    { name: `guest-pub-unknown-${tag}`, type: 'bogus_type' },
+  ]) {
+    const res = await makeApp(GUEST_ID).request('/api/spaces', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify(payload),
+    });
+    assert.equal(res.status, 403, `expected 403 for guest payload ${JSON.stringify(payload)}, got ${res.status}`);
+    const body = (await res.json()) as { code?: string };
+    assert.equal(body.code, 'FORBIDDEN');
+  }
+
+  // Stale JWT claiming member when live DB role is guest -> still 403
+  const staleRes = await makeApp(DEMOTED_GUEST_ID, 'member').request('/api/spaces', {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ name: `demoted-pub-${tag}` }),
+  });
+  assert.equal(staleRes.status, 403, 'live DB guest role must block public room creation even with stale member claim');
+
+  assert.equal(await countPublicSpaces(), beforePublic, 'no public space should be inserted for rejected guests');
+
+  // Guest private room keeps working
+  const privRes = await makeApp(GUEST_ID).request('/api/spaces', {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ name: `guest-private-${tag}`, type: 'private' }),
+  });
+  assert.equal(privRes.status, 201);
+  assert.equal(((await privRes.json()) as { type: string }).type, 'private');
+
+  // Guest 1:1 DM with visible person keeps working
+  const dmRes = await makeApp(GUEST_ID).request('/api/spaces', {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ name: `guest-dm-${tag}`, type: 'dm', user_ids: [MEMBER_ID] }),
+  });
+  assert.equal(dmRes.status, 201);
+  assert.equal(((await dmRes.json()) as { type: string }).type, 'dm');
+
+  // Guest group_dm with visible people keeps working
+  const gdmRes = await makeApp(GUEST_ID).request('/api/spaces', {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ name: `guest-gdm-${tag}`, type: 'group_dm', user_ids: [MEMBER_ID, OTHER_MEMBER_ID] }),
+  });
+  assert.equal(gdmRes.status, 201);
+  assert.equal(((await gdmRes.json()) as { type: string }).type, 'group_dm');
+
+  // Non-guests (member, admin, owner) can still create public rooms (both omitted and explicit)
+  for (const [uid, payload] of [
+    [MEMBER_ID, { name: `member-pub-default-${tag}` }],
+    [ADMIN_ID, { name: `admin-pub-explicit-${tag}`, type: 'public' }],
+    [OWNER_ID, { name: `owner-pub-explicit-${tag}`, type: 'public' }],
+  ] as const) {
+    const res = await makeApp(uid).request('/api/spaces', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify(payload),
+    });
+    assert.equal(res.status, 201, `non-guest ${uid} should still create public space`);
+    assert.equal(((await res.json()) as { type: string }).type, 'public');
+  }
+});
+
+test('010 Notes REST: guest cannot set visibility:org via POST or PATCH; private/space notes and member org notes keep working', async () => {
+  const countGuestOrgNotes = async () =>
+    Number(
+      (
+        await client.query(
+          `SELECT count(*) FROM notes WHERE org_id = $1 AND user_id = ANY($2::text[]) AND visibility = 'org'`,
+          [ORG_ID, [GUEST_ID, DEMOTED_GUEST_ID]],
+        )
+      ).rows[0].count,
+    );
+
+  // Guest POST with visibility: 'org' -> 403
+  const postOrgRes = await makeApp(GUEST_ID).request('/api/daily-notes', {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ title: 'Guest org note', content: 'nope', visibility: 'org' }),
+  });
+  assert.equal(postOrgRes.status, 403);
+  assert.equal(((await postOrgRes.json()) as { code?: string }).code, 'FORBIDDEN');
+
+  // Stale JWT member claim with live DB guest role -> still 403
+  const stalePostRes = await makeApp(DEMOTED_GUEST_ID, 'member').request('/api/daily-notes', {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ title: 'Stale org note', content: 'nope', visibility: 'org' }),
+  });
+  assert.equal(stalePostRes.status, 403);
+
+  // Guest POST private note -> 201
+  const postPrivRes = await makeApp(GUEST_ID).request('/api/daily-notes', {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ title: 'Guest private note', content: 'ok', visibility: 'private' }),
+  });
+  assert.equal(postPrivRes.status, 201);
+  const guestNote = (await postPrivRes.json()) as { id: string; visibility: string };
+  assert.equal(guestNote.visibility, 'private');
+
+  // Guest POST space note in member space -> 201
+  const postSpaceRes = await makeApp(GUEST_ID).request('/api/daily-notes', {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({
+      title: 'Guest space note',
+      content: 'ok',
+      visibility: 'space',
+      visibility_space_id: SHARED_SPACE_ID,
+    }),
+  });
+  assert.equal(postSpaceRes.status, 201);
+
+  // Guest PATCH upgrading private note to visibility: 'org' -> 403
+  const patchOrgRes = await makeApp(GUEST_ID).request(`/api/daily-notes/${guestNote.id}`, {
+    method: 'PATCH',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ visibility: 'org' }),
+  });
+  assert.equal(patchOrgRes.status, 403);
+  assert.equal(((await patchOrgRes.json()) as { code?: string }).code, 'FORBIDDEN');
+
+  // Confirm DB row stayed private
+  const dbVis = (await client.query(`SELECT visibility FROM notes WHERE id = $1`, [guestNote.id])).rows[0]?.visibility;
+  assert.equal(dbVis, 'private');
+  assert.equal(await countGuestOrgNotes(), 0);
+
+  // Guest PATCH updating title / switching to member space keeps working
+  const patchOkRes = await makeApp(GUEST_ID).request(`/api/daily-notes/${guestNote.id}`, {
+    method: 'PATCH',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ title: 'Guest private updated', visibility: 'space', visibility_space_id: SHARED_SPACE_ID }),
+  });
+  assert.equal(patchOkRes.status, 200);
+
+  // Member POST and PATCH visibility: 'org' keeps working
+  const memberPost = await makeApp(MEMBER_ID).request('/api/daily-notes', {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ title: 'Member org note', content: 'team', visibility: 'org' }),
+  });
+  assert.equal(memberPost.status, 201);
+  assert.equal(((await memberPost.json()) as { visibility: string }).visibility, 'org');
+
+  const memberPriv = await makeApp(MEMBER_ID).request('/api/daily-notes', {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ title: 'Member private note', content: 'priv', visibility: 'private' }),
+  });
+  assert.equal(memberPriv.status, 201);
+  const memberPrivId = ((await memberPriv.json()) as { id: string }).id;
+
+  const memberUpgrade = await makeApp(MEMBER_ID).request(`/api/daily-notes/${memberPrivId}`, {
+    method: 'PATCH',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ visibility: 'org' }),
+  });
+  assert.equal(memberUpgrade.status, 200);
+  assert.equal(((await memberUpgrade.json()) as { visibility: string }).visibility, 'org');
+});
+
+test('010 Notes MCP: guest cannot set visibility:org via note_create or note_update; private/space and member org keep working', async () => {
+  // Guest MCP note_create with visibility: 'org' -> error
+  const guestCreateOrg = await humanNoteCreate(
+    { title: 'MCP guest org', content: 'blocked', visibility: 'org' },
+    mcpCtx(GUEST_ID),
+  );
+  assert.equal(guestCreateOrg.isError, true, 'MCP note_create must reject visibility:org for guests');
+
+  // Stale role claim in ctx -> still rejected via live DB check
+  const staleCreateOrg = await humanNoteCreate(
+    { title: 'MCP stale guest org', content: 'blocked', visibility: 'org' },
+    mcpCtx(DEMOTED_GUEST_ID, 'member'),
+  );
+  assert.equal(staleCreateOrg.isError, true, 'MCP note_create must check live DB role');
+
+  // Guest MCP note_create private -> ok
+  const guestCreatePriv = await humanNoteCreate(
+    { title: 'MCP guest private', content: 'allowed', visibility: 'private' },
+    mcpCtx(GUEST_ID),
+  );
+  assert.notEqual(guestCreatePriv.isError, true);
+  const createdPayload = JSON.parse(guestCreatePriv.content[0]!.text) as { note: { id: string } };
+  const guestNoteId = createdPayload.note.id;
+
+  // Guest MCP note_update setting visibility: 'org' -> error
+  const guestUpdateOrg = await humanNoteUpdate(
+    { note_id: guestNoteId, visibility: 'org' },
+    mcpCtx(GUEST_ID),
+  );
+  assert.equal(guestUpdateOrg.isError, true, 'MCP note_update must reject visibility:org for guests');
+  const dbVis = (await client.query(`SELECT visibility FROM notes WHERE id = $1`, [guestNoteId])).rows[0]?.visibility;
+  assert.equal(dbVis, 'private');
+
+  // Guest MCP note_update switching to shared space -> ok
+  const guestUpdateSpace = await humanNoteUpdate(
+    { note_id: guestNoteId, visibility: 'space', visibility_space_id: SHARED_SPACE_ID },
+    mcpCtx(GUEST_ID),
+  );
+  assert.notEqual(guestUpdateSpace.isError, true);
+
+  // Member MCP note_create and note_update visibility: 'org' -> ok
+  const memberCreateOrg = await humanNoteCreate(
+    { title: 'MCP member org', content: 'ok', visibility: 'org' },
+    mcpCtx(MEMBER_ID),
+  );
+  assert.notEqual(memberCreateOrg.isError, true);
+
+  const memberCreatePriv = await humanNoteCreate(
+    { title: 'MCP member priv', content: 'ok', visibility: 'private' },
+    mcpCtx(MEMBER_ID),
+  );
+  assert.notEqual(memberCreatePriv.isError, true);
+  const memberNoteId = (JSON.parse(memberCreatePriv.content[0]!.text) as { note: { id: string } }).note.id;
+
+  const memberUpdateOrg = await humanNoteUpdate(
+    { note_id: memberNoteId, visibility: 'org' },
+    mcpCtx(MEMBER_ID),
+  );
+  assert.notEqual(memberUpdateOrg.isError, true);
+});
+
+test('010 Notes Defty: guest cannot create_note with visibility:org at proposal or execution; private and member org keep working', async () => {
+  // Proposal-time authorization rejects guest visibility: 'org'
+  const proposalAuth = await authorizeNativeActionTarget(
+    ORG_ID,
+    GUEST_ID,
+    'create_note',
+    { title: 'Defty guest org', content: 'nope', visibility: 'org' },
+  );
+  assert.ok('error' in proposalAuth, 'authorizeNativeActionTarget must refuse create_note visibility:org for guests');
+
+  // Execution-time guard also refuses guest visibility: 'org' (even if queued earlier)
+  const execGuestOrg = await executeActionDirect(
+    'create_note',
+    { title: 'Defty guest org exec', content: 'nope', visibility: 'org' },
+    ORG_ID,
+    GUEST_ID,
+    null,
+    'quick',
+  );
+  assert.equal(execGuestOrg.success, false, 'executeActionDirect create_note must reject visibility:org for guests');
+
+  const count = Number(
+    (
+      await client.query(
+        `SELECT count(*) FROM notes WHERE org_id = $1 AND user_id = $2 AND visibility = 'org'`,
+        [ORG_ID, GUEST_ID],
+      )
+    ).rows[0].count,
+  );
+  assert.equal(count, 0, 'no org note row may be created for a guest via Defty');
+
+  // Guest Defty create_note private -> succeeds
+  const execGuestPriv = await executeActionDirect(
+    'create_note',
+    { title: 'Defty guest private', content: 'ok', visibility: 'private' },
+    ORG_ID,
+    GUEST_ID,
+    null,
+    'quick',
+  );
+  assert.equal(execGuestPriv.success, true);
+
+  // Member Defty create_note visibility: 'org' -> succeeds
+  const memberAuth = await authorizeNativeActionTarget(
+    ORG_ID,
+    MEMBER_ID,
+    'create_note',
+    { title: 'Defty member org', content: 'ok', visibility: 'org' },
+  );
+  assert.ok(!('error' in memberAuth));
+
+  const execMemberOrg = await executeActionDirect(
+    'create_note',
+    { title: 'Defty member org', content: 'ok', visibility: 'org' },
+    ORG_ID,
+    MEMBER_ID,
+    null,
+    'quick',
+  );
+  assert.equal(execMemberOrg.success, true);
+});
+
+test('019 Emoji: guest POST gets 403; DELETE allowed for creator, owner, or admin (live DB role)', async () => {
+  const filesBefore = await readdir(EMOJI_DIR).catch(() => [] as string[]);
+
+  // Guest POST -> 403, no row, no disk file
+  const guestPost = await uploadEmoji(GUEST_ID, `p6_guest_${tag}`);
+  assert.equal(guestPost.status, 403);
+  assert.equal(((await guestPost.json()) as { code?: string }).code, 'FORBIDDEN');
+
+  // Stale JWT member claim with live DB guest role -> still 403
+  const stalePost = await uploadEmoji(DEMOTED_GUEST_ID, `p6_demoted_${tag}`, 'member');
+  assert.equal(stalePost.status, 403);
+
+  const filesAfter = await readdir(EMOJI_DIR).catch(() => [] as string[]);
+  assert.deepEqual(filesAfter, filesBefore, 'rejected guest emoji upload must not write files to disk');
+
+  // Member uploads 3 emoji to test creator, admin, and owner deletion
+  const upload1 = await uploadEmoji(MEMBER_ID, `p6_m1_${tag}`);
+  assert.equal(upload1.status, 201);
+  const emoji1 = (await upload1.json()) as { id: string };
+
+  const upload2 = await uploadEmoji(MEMBER_ID, `p6_m2_${tag}`);
+  assert.equal(upload2.status, 201);
+  const emoji2 = (await upload2.json()) as { id: string };
+
+  const upload3 = await uploadEmoji(MEMBER_ID, `p6_m3_${tag}`);
+  assert.equal(upload3.status, 201);
+  const emoji3 = (await upload3.json()) as { id: string };
+
+  // Non-creator member -> 403 (even with a forged/stale admin JWT claim!)
+  const otherMemberDel = await makeApp(OTHER_MEMBER_ID, 'admin').request(`/api/emoji/${emoji1.id}`, {
+    method: 'DELETE',
+  });
+  assert.equal(otherMemberDel.status, 403);
+
+  // Non-creator guest -> 403
+  const guestDel = await makeApp(OTHER_GUEST_ID).request(`/api/emoji/${emoji1.id}`, {
+    method: 'DELETE',
+  });
+  assert.equal(guestDel.status, 403);
+
+  // Creator deletes own emoji -> 200
+  const creatorDel = await makeApp(MEMBER_ID).request(`/api/emoji/${emoji1.id}`, {
+    method: 'DELETE',
+  });
+  assert.equal(creatorDel.status, 200);
+
+  // Admin (non-creator) deletes member's emoji -> 200
+  const adminDel = await makeApp(ADMIN_ID).request(`/api/emoji/${emoji2.id}`, {
+    method: 'DELETE',
+  });
+  assert.equal(adminDel.status, 200);
+
+  // Owner (non-creator) deletes member's emoji -> 200
+  const ownerDel = await makeApp(OWNER_ID).request(`/api/emoji/${emoji3.id}`, {
+    method: 'DELETE',
+  });
+  assert.equal(ownerDel.status, 200);
+
+  // Previously-created emoji owned by someone who is now a guest: creator can still delete their own emoji
+  const legacyId = randomUUID();
+  await client.query(
+    `INSERT INTO custom_emoji (id, org_id, name, image_url, uploaded_by) VALUES ($1, $2, $3, $4, $5)`,
+    [legacyId, ORG_ID, `p6_legacy_${tag}`, `/api/files/emoji/${legacyId}.png`, DEMOTED_GUEST_ID],
+  );
+  const demotedCreatorDel = await makeApp(DEMOTED_GUEST_ID).request(`/api/emoji/${legacyId}`, {
+    method: 'DELETE',
+  });
+  assert.equal(demotedCreatorDel.status, 200);
+});
