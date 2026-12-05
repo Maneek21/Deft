@@ -516,7 +516,12 @@ async function deliverNativeMentionLocked(orgId: string, deliveryId: string) {
           .where(eq(nativeMentionDeliveries.id, deliveryId));
         return null;
       }
-      return { pending, source, current, title: `${actor?.name ?? 'Someone'} mentioned you in ${current.label || 'Untitled'}`, agent: false };
+      // Owner review (b): the author is named only to a recipient who can see them now (the people rule from the
+      // recipient's side: a guest sees only the people they share a chat with). Anyone else reads "A collaborator",
+      // as B4's share rows do; the notice carries no id of the author either. Decided here, at delivery.
+      const named = canSeePerson(await visiblePersonIds(await peopleViewer(orgId, pending.recipient_user_id, tx), tx), pending.actor_user_id);
+      const who = named ? (actor?.name ?? 'Someone') : 'A collaborator';
+      return { pending, source, current, title: `${who} mentioned you in ${current.label || 'Untitled'}`, agent: false };
     }
     const title = `${actor?.name ?? 'Someone'} mentioned you in ${source.kind.replaceAll('_', ' ')}`;
     if (recipient.kind !== 'agent') {

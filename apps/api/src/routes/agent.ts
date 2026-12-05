@@ -54,7 +54,7 @@ import {
   hasHumanMcpBulkProvenance,
 } from '../lib/agent-approval-resolver.js';
 import { isSuggestionApprovalCode, NOT_REQUESTER_MESSAGE, suggestionReviewerRefusal } from '../lib/document-suggestions.js';
-import { pendingCommentPreview } from '../lib/document-comments.js';
+import { clearPendingCommentInTx, COMMENT_ON_DOCUMENT_ACTION, pendingCommentPreview } from '../lib/document-comments.js';
 import { generateReceipt } from '../lib/receipts.js';
 import { markWorkIntentDismissedForAction } from '../lib/work-intents.js';
 import { getIO } from '../socket.js';
@@ -1792,6 +1792,8 @@ export async function rejectActionAsReviewer(
     // M7 fix round 3 (I3): and its approval items name nothing, in this same
     // commit (a note or canvas draft's too, fix round 5).
     if (rejected.length > 0 && isDraftTextAction(action.action)) await scrubDocumentDraftItems(tx, [actionId]);
+    // Owner review (e): a rejected agent comment keeps no text, in this same commit.
+    if (rejected.length > 0 && action.action === COMMENT_ON_DOCUMENT_ACTION) await clearPendingCommentInTx(tx, user.org_id, actionId);
     return rejected;
   });
   if (!updatedAction) {

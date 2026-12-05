@@ -7,7 +7,7 @@ import { readableSpaceSql } from './space-membership.js';
 import { guestTaskScopeSql, memberProjectOrNamedTaskSql, taskAliasColumns, taskHiddenFromGuestSql } from './task-visibility.js';
 import { guestVisibleProjectSql, projectAliasColumns } from './project-visibility.js';
 import { fullWorkspaceViewSql } from './people-visibility-sql.js';
-import { visibleDocumentIdSql, visibleDriveIdSql } from './document-access.js';
+import { visibleDocumentIdSql, visibleDocumentIdViewOrEditSql, visibleDriveIdSql } from './document-access.js';
 import type { NativeMentionSource } from '@deft/shared';
 
 // Watchers are subscriptions, not sufficient authority for new mention
@@ -109,6 +109,12 @@ export function nativeDeliveryAccessSql(userId: string | SQL, deliveryId: SQL, o
  * the drive. One that names a drive (`metadata.drive_id`) and no document is
  * shown only while the reader can view that drive (visibleDriveIdSql): a
  * drive shared with them, or an admin's change to a private drive's members.
+ * A reviewer's notice of a request for access (`document_access_request`,
+ * subtype `access_request`; owner review (c)) is shown only while the reader
+ * can edit that document and the request (`metadata.access_request_id`, looked
+ * up by primary key) is still pending: the rule its attention item follows
+ * (lib/attention.ts). The edit check is the same document check, asked once
+ * at a role that depends on the row (visibleDocumentIdViewOrEditSql).
  * These checks stand outside the mention/source CASE, so they hold whichever
  * branch the notification takes, a mention delivery included. A notification
  * that names none of these (reminders without a source, system notices) is
@@ -125,6 +131,10 @@ export function nativeNotificationAccessSql(
     substring(${link} from '^/chat\\?(?:[^#]*&)?message=([^&#]+)'))`;
   const driveId = sql`(${metadata}->>'drive_id')`;
   const documentId = sql`(${metadata}->>'document_id')`;
+  // A reviewer's notice of a request for access (owner review (c)); never null.
+  const accessRequest = sql`COALESCE(${type}::text = 'document_access_request' AND ${metadata}->>'subtype' = 'access_request', false)`;
+  const requestPending = sql`COALESCE((SELECT notice_request.status = 'pending' FROM document_access_requests notice_request
+      WHERE notice_request.id = ${metadata}->>'access_request_id' AND notice_request.org_id = ${orgId}), false)`;
   // Old wiki notices hold only the route-generated ASCII slug. Accept that
   // exact local link shape; malformed/missing targets fail closed. A stable id
   // takes precedence, so a deleted page can never fall through to a new slug.
@@ -144,7 +154,8 @@ export function nativeNotificationAccessSql(
         SELECT 1 FROM messages nlm WHERE nlm.id = ${messageId} AND nlm.org_id = ${orgId}
           AND nlm.is_deleted = false AND ${readableSpaceSql(userId, sql`nlm.space_id`, orgId)}))
     END)
-    AND (CASE WHEN ${documentId} IS NOT NULL THEN ${visibleDocumentIdSql(userId, orgId, documentId)}
+    AND (CASE WHEN ${documentId} IS NOT NULL THEN (NOT ${accessRequest} OR ${requestPending})
+        AND ${visibleDocumentIdViewOrEditSql(userId, orgId, documentId, sql`NOT ${accessRequest}`)}
       WHEN ${driveId} IS NOT NULL THEN ${visibleDriveIdSql(userId, orgId, driveId)}
       ELSE true END)
     AND NOT ${noticeNamesGuestHiddenTaskSql(userId, metadata, orgId, link)})`;

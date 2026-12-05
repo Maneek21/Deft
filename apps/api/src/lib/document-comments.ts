@@ -13,7 +13,12 @@
 // example) is still listed, marked `orphaned`; the blocks are read from the
 // current state, live edits included.
 //
-// Who is told (after commit, never inside the write):
+// Who is told (owner review (a)): each write queues a `document-notice` job in
+// its own transaction (lib/document-notices.ts), with the people worked out
+// then, by id; after the commit the notices are tried once at once, and the
+// job delivers whatever that attempt left undone. Each notice is written once
+// per recipient and source (the thread, or one reply), however often either
+// runs; each recipient is checked again when it is written.
 // - `document_mention` to each person @-mentioned in the body (the
 //   native-mention tokens of `@deft/shared`, `[[deft:person:<id>]]`; the
 //   editor's mention node writes them as text). It does not depend on
@@ -41,9 +46,9 @@
 // action runs (publishAgentComment): at once when the trust level lets it,
 // else when the person who asked approves it.
 import { createHash, randomUUID } from 'node:crypto';
-import { and, asc, eq, inArray } from 'drizzle-orm';
+import { and, asc, eq, inArray, sql } from 'drizzle-orm';
 import { z } from 'zod';
-import { agentActions, agentEmployees, orgMembers, users } from '@deft/db/schema';
+import { agentActions, agentEmployees, notifications, orgMembers, users } from '@deft/db/schema';
 import { documentCommentReplies, documentComments, documents, type DocumentCommentAnchor } from '@deft/db/documents';
 import { extractNativeMentions, NativeMentionLimitError } from '@deft/shared';
 import { getDocumentSchema, jsonToText, markdownToJson } from '@deft/doc-schema';
@@ -51,11 +56,12 @@ import { db } from './db.js';
 import { documentRoleFor, roleAtLeast, type DocRole } from './document-access.js';
 import { liveDocumentState } from './agent-document-write-tools.js';
 import { createNotificationIfAllowed } from './notification-policy.js';
-import { emitVisibleNotifications } from './notification-delivery.js';
 import { asStoredNotificationType } from './notification-types.js';
 import { peopleViewer, visiblePersonIds } from './people-visibility.js';
 import { canSeePerson } from './people-visibility-sql.js';
 import { deftyUserId } from './legacy-notes.js';
+import { actionReviewerSql } from './agent-action-requester.js';
+import { deliverNotices, enqueueDocumentNoticeInTx, writeNoticeOnce, type CommentNoticeJob } from './document-notices.js';
 
 type Tx = Parameters<Parameters<typeof db.transaction>[0]>[0];
 
@@ -225,14 +231,15 @@ export async function createComment(userId: string, orgId: string, documentId: s
   if (input.block_id !== null) await requireBlock(orgId, documentId, input.block_id);
   const id = randomUUID();
   const text = bodyText(input.body_json);
-  await db.transaction(async (tx) => {
+  const notices = await db.transaction(async (tx) => {
     await requireRole(tx, userId, orgId, documentId, 'comment');
     await tx.insert(documentComments).values({
       id, org_id: orgId, document_id: documentId, block_id: input.block_id, anchor: input.anchor ?? null,
       body_json: input.body_json, body_text: text, author_user_id: userId, request_key: options.requestKey ?? null,
     });
+    return queueCommentNoticesInTx(tx, { orgId, actorId: userId, documentId, commentId: id, replyId: null, text }, `comment:${id}`);
   });
-  await tellAboutComment({ orgId, actorId: userId, documentId, commentId: id, text });
+  await tryCommentNotices(notices);
   return { id };
 }
 
@@ -240,14 +247,15 @@ export async function createComment(userId: string, orgId: string, documentId: s
 export async function replyToComment(userId: string, orgId: string, documentId: string, commentId: string, body: Body): Promise<{ id: string }> {
   const id = randomUUID();
   const text = bodyText(body);
-  await db.transaction(async (tx) => {
+  const notices = await db.transaction(async (tx) => {
     await requireRole(tx, userId, orgId, documentId, 'comment');
     await threadForWrite(tx, orgId, documentId, commentId);
     await tx.insert(documentCommentReplies).values({
       id, org_id: orgId, comment_id: commentId, body_json: body, body_text: text, author_user_id: userId,
     });
+    return queueCommentNoticesInTx(tx, { orgId, actorId: userId, documentId, commentId, replyId: id, text }, `reply:${id}`);
   });
-  await tellAboutComment({ orgId, actorId: userId, documentId, commentId, replyId: id, text });
+  await tryCommentNotices(notices);
   return { id };
 }
 
@@ -255,7 +263,7 @@ export async function replyToComment(userId: string, orgId: string, documentId: 
 export async function updateComment(userId: string, orgId: string, documentId: string, commentId: string,
   input: z.infer<typeof updateCommentSchema>): Promise<void> {
   const newText = input.body_json !== undefined ? bodyText(input.body_json) : null;
-  const previousText = await db.transaction(async (tx) => {
+  const notices = await db.transaction(async (tx) => {
     await requireRole(tx, userId, orgId, documentId, 'comment');
     const thread = await threadForWrite(tx, orgId, documentId, commentId);
     if (input.body_json !== undefined && thread.author_user_id !== userId) {
@@ -267,10 +275,12 @@ export async function updateComment(userId: string, orgId: string, documentId: s
       ...(input.resolved === false ? { resolved_at: null, resolved_by: null } : {}),
       updated_at: new Date(),
     }).where(and(eq(documentComments.id, commentId), eq(documentComments.org_id, orgId)));
-    return thread.body_text;
+    // Fix round 1: an edited body tells the people it newly mentions (document_mention only, as creation does).
+    if (newText === null) return null;
+    return queueCommentNoticesInTx(tx, { orgId, actorId: userId, documentId, commentId, replyId: null, text: newText, previousText: thread.body_text },
+      `edit:${commentId}:${randomUUID()}`);
   });
-  // Fix round 1: an edited body tells the people it newly mentions (document_mention only, as creation does).
-  if (newText !== null) await tellAboutComment({ orgId, actorId: userId, documentId, commentId, text: newText, previousText });
+  await tryCommentNotices(notices);
 }
 
 /** Soft-deletes a thread: its author (who can still comment) or someone with full access. */
@@ -446,18 +456,20 @@ export type PendingCommentPreview = {
 
 /**
  * An agent's pending comment as the approval card shows it (6b final review
- * I1), or null. Only for the person who asked (agent_actions.user_id, the
- * owner's ruling of 13 Nov: only the requester reviews an agent action; an
- * admin who reviews as the fallback sees no content), only while the action
- * is pending, and only while they can open the document now (F3): someone
- * who can't gets nothing, not even its title. The words are read from the
- * hidden thread stored with the action (storePendingCommentInTx); nothing is
- * written, so they stay out of the action and the run (rule C4).
+ * I1), or null. Only for the action's reviewer, as actionReviewerSql picks
+ * them (the owner's ruling of 13 Nov: only the person who asked reviews an
+ * agent action, and an owner or admin only as the fallback, when the asker
+ * is not an active human member: an employee's own comment, say; owner
+ * review (e)), only while the action is pending, and only while the reader
+ * can open the document now (F3): anyone else gets nothing, not even its
+ * title. The words are read from the hidden thread stored with the action
+ * (storePendingCommentInTx); nothing is written, so they stay out of the
+ * action and the run (rule C4).
  */
 export async function pendingCommentPreview(userId: string, orgId: string, actionId: string): Promise<PendingCommentPreview | null> {
   const [action] = await db.select({ params: agentActions.params }).from(agentActions).where(and(
     eq(agentActions.id, actionId), eq(agentActions.org_id, orgId), eq(agentActions.action, COMMENT_ON_DOCUMENT_ACTION),
-    eq(agentActions.approval_status, 'pending'), eq(agentActions.user_id, userId),
+    eq(agentActions.approval_status, 'pending'), actionReviewerSql(sql`${userId}`),
   )).limit(1);
   const params = action?.params && typeof action.params === 'object' && !Array.isArray(action.params) ? action.params as Record<string, unknown> : null;
   const commentId = typeof params?.comment_id === 'string' ? params.comment_id : null;
@@ -482,16 +494,36 @@ export async function pendingCommentPreview(userId: string, orgId: string, actio
   };
 }
 
+/** The empty values a cleared comment keeps: an empty document and an empty string. */
+const CLEARED_BODY = { type: 'doc', content: [] };
+
+/**
+ * Clears the text of the hidden comment stored with the action `actionId`
+ * (owner review (e)): on a rejection, and on an approval that failed for
+ * good. The row stays, deleted, with an empty body, as a rejected document
+ * draft keeps no text (scrubDocumentDraftItems). A published thread is never
+ * touched.
+ */
+export async function clearPendingCommentInTx(executor: Pick<typeof db, 'update'>, orgId: string, actionId: string): Promise<void> {
+  await executor.update(documentComments).set({ body_json: CLEARED_BODY, body_text: '', updated_at: new Date() })
+    .where(and(eq(documentComments.org_id, orgId), eq(documentComments.action_id, actionId), eq(documentComments.is_deleted, true)));
+}
+
 /**
  * comment_on_document's executor (lib/agent-actions.ts): shows the action's
  * thread, when its author can still comment on the document, and records
- * the action with references only. Then tells the people it reaches.
+ * the action with references only, queueing its notices in the same
+ * transaction. Then tells the people it reaches. A refusal (the thread or
+ * the document gone, or the author without comment access) is final (owner
+ * review (e)): the result says `terminal_refusal`, so the approval settles as
+ * failed instead of reopening, and the hidden comment's text is cleared.
  */
 export async function publishAgentComment(i: { orgId: string; actionId: string; params: Record<string, any> }): Promise<
-  { success: true; result: { document_id: string; comment_id: string; url: string } } | { success: false; result: null; error: string }
+  { success: true; result: { document_id: string; comment_id: string; url: string } }
+  | { success: false; result: { terminal_refusal: true }; error: string }
 > {
   const commentId = typeof i.params.comment_id === 'string' ? i.params.comment_id : null;
-  if (!commentId) return { success: false, result: null, error: 'The comment is no longer available' };
+  if (!commentId) return { success: false, result: { terminal_refusal: true }, error: 'The comment is no longer available' };
   try {
     const published = await db.transaction(async (tx) => {
       const [thread] = await tx.select().from(documentComments).where(and(
@@ -499,6 +531,8 @@ export async function publishAgentComment(i: { orgId: string; actionId: string; 
       )).limit(1).for('update');
       if (!thread) throw commentNotFound();
       if (!thread.is_deleted) return thread;
+      // A comment whose text was cleared (clearPendingCommentInTx) is never shown: an agent's comment is never empty.
+      if (thread.body_text === '') throw commentNotFound();
       const role = await documentRoleFor(thread.author_user_id, i.orgId, thread.document_id, tx);
       if (!role) throw notFound();
       if (!roleAtLeast(role, 'comment')) throw cannotComment();
@@ -511,15 +545,17 @@ export async function publishAgentComment(i: { orgId: string; actionId: string; 
       const result = { document_id: thread.document_id, comment_id: commentId, url: `/d/${thread.document_id}` };
       await tx.update(agentActions).set({ result, after_state: { document_id: thread.document_id, comment_id: commentId }, executed_at: new Date() })
         .where(and(eq(agentActions.id, i.actionId), eq(agentActions.org_id, i.orgId)));
-      return { ...thread, told: true };
+      const notices = await queueCommentNoticesInTx(tx, {
+        orgId: i.orgId, actorId: thread.author_user_id, documentId: thread.document_id, commentId, replyId: null, text: thread.body_text,
+      }, `comment:${commentId}`);
+      return { ...thread, notices };
     });
-    if ('told' in published) {
-      await tellAboutComment({ orgId: i.orgId, actorId: published.author_user_id, documentId: published.document_id, commentId, text: published.body_text });
-    }
+    if ('notices' in published) await tryCommentNotices(published.notices);
     return { success: true, result: { document_id: published.document_id, comment_id: commentId, url: `/d/${published.document_id}` } };
   } catch (error) {
-    if (error instanceof CommentRefusal) return { success: false, result: null, error: error.message };
-    throw error;
+    if (!(error instanceof CommentRefusal)) throw error;
+    await db.transaction((tx) => clearPendingCommentInTx(tx, i.orgId, i.actionId));
+    return { success: false, result: { terminal_refusal: true }, error: error.message };
   }
 }
 
@@ -536,73 +572,117 @@ function mentionedPeople(text: string): string[] {
   }
 }
 
-/** Of `ids`, the active human members of `orgId` who can open the document now. */
-async function reachable(orgId: string, documentId: string, ids: string[]): Promise<Set<string>> {
-  if (ids.length === 0) return new Set();
-  const humans = await db.select({ id: users.id }).from(users)
+/** True when `userId` is an active human member of `orgId` who can open the document now, read on `tx`. */
+async function canBeToldInTx(tx: Tx, orgId: string, documentId: string, userId: string): Promise<boolean> {
+  const [human] = await tx.select({ id: users.id }).from(users)
     .innerJoin(orgMembers, and(eq(orgMembers.user_id, users.id), eq(orgMembers.org_id, orgId), eq(orgMembers.is_active, true)))
-    .where(and(inArray(users.id, ids), eq(users.kind, 'human')));
-  const out = new Set<string>();
-  for (const { id } of humans) {
-    if (await documentRoleFor(id, orgId, documentId)) out.add(id);
-  }
-  return out;
+    .where(and(eq(users.id, userId), eq(users.kind, 'human'))).limit(1);
+  return Boolean(human) && Boolean(await documentRoleFor(userId, orgId, documentId, tx));
 }
 
 /**
- * After commit: `document_mention` to the people the comment mentions and
- * `document_comment` to the thread's people and the document's creator (the
- * header), minus the actor. Each is created on its own, so a failure for one
- * person never stops the rest. Never throws.
+ * In the write's transaction: who a comment, reply or edit tells (the header),
+ * by id, and the job that tells them, queued once per `key`. Null when it
+ * tells nobody. `document_mention` goes to the people the text mentions (an
+ * edit: those it newly mentions); a guest's mention counts only for people
+ * the guest can see (G1 fix round 1), filtered before the thread's people,
+ * so a hidden person in the thread still gets their document_comment.
+ * `document_comment` goes to the thread's author, everyone who replied and
+ * the document's creator (none for an edit). Never the actor; someone
+ * mentioned is told once, by the mention.
  */
-async function tellAboutComment(i: {
-  orgId: string; actorId: string; documentId: string; commentId: string; replyId?: string; text: string;
+async function queueCommentNoticesInTx(tx: Tx, i: {
+  orgId: string; actorId: string; documentId: string; commentId: string; replyId: string | null; text: string;
   /** An edit's body before it: only the people newly mentioned are told, and nobody by document_comment. */
   previousText?: string;
-}): Promise<void> {
-  try {
-    const [document] = await db.select({ title: documents.title, created_by: documents.created_by }).from(documents)
+}, key: string): Promise<CommentNoticeJob | null> {
+  const edit = i.previousText !== undefined;
+  const before = edit ? new Set(mentionedPeople(i.previousText!)) : new Set<string>();
+  const visible = await visiblePersonIds(await peopleViewer(i.orgId, i.actorId, tx), tx);
+  const mentioned = mentionedPeople(i.text).filter((id) => id !== i.actorId && !before.has(id) && canSeePerson(visible, id))
+    .slice(0, MAX_RECIPIENTS);
+  let commenters: string[] = [];
+  if (!edit) {
+    const [document] = await tx.select({ created_by: documents.created_by }).from(documents)
       .where(and(eq(documents.id, i.documentId), eq(documents.org_id, i.orgId))).limit(1);
-    if (!document) return;
-    const [thread] = await db.select({ author: documentComments.author_user_id }).from(documentComments)
+    const [thread] = await tx.select({ author: documentComments.author_user_id }).from(documentComments)
       .where(and(eq(documentComments.id, i.commentId), eq(documentComments.org_id, i.orgId))).limit(1);
-    const repliers = await db.select({ author: documentCommentReplies.author_user_id }).from(documentCommentReplies).where(and(
+    const repliers = await tx.select({ author: documentCommentReplies.author_user_id }).from(documentCommentReplies).where(and(
       eq(documentCommentReplies.org_id, i.orgId), eq(documentCommentReplies.comment_id, i.commentId), eq(documentCommentReplies.is_deleted, false),
     ));
-    const before = i.previousText === undefined ? new Set<string>() : new Set(mentionedPeople(i.previousText));
-    // A guest's mention counts only for people the guest can see (G1 fix round 1); null (everyone) for anyone else.
-    // Filtered before `inThread`, so a hidden person in the thread still gets their document_comment.
-    const visible = await visiblePersonIds(await peopleViewer(i.orgId, i.actorId));
-    const mentioned = mentionedPeople(i.text).filter((id) => id !== i.actorId && !before.has(id) && canSeePerson(visible, id))
-      .slice(0, MAX_RECIPIENTS);
-    const inThread = i.previousText !== undefined ? [] : [thread?.author, ...repliers.map((row) => row.author), document.created_by]
-      .filter((id): id is string => typeof id === 'string' && id !== i.actorId && !mentioned.includes(id));
-    const commenters = [...new Set(inThread)].slice(0, MAX_RECIPIENTS);
-    const allowed = await reachable(i.orgId, i.documentId, [...mentioned, ...commenters]);
-    const title = document.title.trim() || 'Untitled';
-    const metadata = { document_id: i.documentId, comment_id: i.commentId, ...(i.replyId ? { reply_id: i.replyId } : {}) };
-    const link = `/d/${i.documentId}?comment=${i.commentId}`;
-    const created: Array<{ id: string; org_id: string; user_id: string }> = [];
-    const send = async (userId: string, type: 'document_mention' | 'document_comment') => {
-      try {
-        const notification = await createNotificationIfAllowed({
-          org_id: i.orgId, user_id: userId, type: asStoredNotificationType(type), link, metadata,
-          title: type === 'document_mention' ? `You were mentioned in a comment on ${title}` : `New comment on ${title}`,
-          body: 'Open the document to read it.',
-        });
-        if (notification) created.push(notification);
-      } catch {
-        console.error('[document-comments] a comment notification could not be created');
-      }
-    };
-    for (const id of mentioned) if (allowed.has(id)) await send(id, 'document_mention');
-    for (const id of commenters) if (allowed.has(id)) await send(id, 'document_comment');
-    try {
-      await emitVisibleNotifications(created);
-    } catch {
-      console.error('[document-comments] comment notifications could not be sent');
-    }
-  } catch {
-    console.error('[document-comments] telling the people a comment reaches failed');
+    commenters = [...new Set([thread?.author, ...repliers.map((row) => row.author), document?.created_by]
+      .filter((id): id is string => typeof id === 'string' && id !== i.actorId && !mentioned.includes(id)))].slice(0, MAX_RECIPIENTS);
   }
+  if (mentioned.length === 0 && commenters.length === 0) return null;
+  const job: CommentNoticeJob = {
+    kind: 'comment', orgId: i.orgId, documentId: i.documentId, commentId: i.commentId, replyId: i.replyId, actorId: i.actorId, mentioned, commenters,
+  };
+  await enqueueDocumentNoticeInTx(tx, job, key);
+  return job;
+}
+
+/** After the commit: the notices tried once at once; whatever this leaves undone, the queued job does. Never throws. */
+async function tryCommentNotices(job: CommentNoticeJob | null): Promise<void> {
+  if (!job) return;
+  try {
+    await deliverCommentNotices(job);
+  } catch {
+    console.error('[document-comments] a comment\'s notices are left to their queued job');
+  }
+}
+
+/**
+ * The comment notices of `job` (the header; the `document-notice` job runs
+ * this): each recipient's notice in its own transaction, at most once per
+ * recipient, type and source (the thread, or the reply), whoever runs it and
+ * however often. Nothing is sent once the document, the thread or the reply
+ * is gone. Each recipient is checked again as their notice is written: an
+ * active human member who can open the document now, and, for a mention,
+ * someone the actor can see now (G1). Titles are read now and name the
+ * document, never the comment's text. Throws on a failure, so the job runs
+ * again.
+ */
+export async function deliverCommentNotices(job: CommentNoticeJob): Promise<void> {
+  const [document] = await db.select({ title: documents.title }).from(documents)
+    .where(and(eq(documents.id, job.documentId), eq(documents.org_id, job.orgId), eq(documents.is_deleted, false))).limit(1);
+  if (!document) return;
+  const [thread] = await db.select({ id: documentComments.id }).from(documentComments).where(and(
+    eq(documentComments.id, job.commentId), eq(documentComments.org_id, job.orgId), eq(documentComments.document_id, job.documentId),
+    eq(documentComments.is_deleted, false),
+  )).limit(1);
+  if (!thread) return;
+  if (job.replyId) {
+    const [reply] = await db.select({ id: documentCommentReplies.id }).from(documentCommentReplies).where(and(
+      eq(documentCommentReplies.id, job.replyId), eq(documentCommentReplies.org_id, job.orgId), eq(documentCommentReplies.comment_id, job.commentId),
+      eq(documentCommentReplies.is_deleted, false),
+    )).limit(1);
+    if (!reply) return;
+  }
+  const visible = await visiblePersonIds(await peopleViewer(job.orgId, job.actorId));
+  const title = document.title.trim() || 'Untitled';
+  const metadata = { document_id: job.documentId, comment_id: job.commentId, ...(job.replyId ? { reply_id: job.replyId } : {}) };
+  const link = `/d/${job.documentId}?comment=${job.commentId}`;
+  const recipients: Array<[string, 'document_mention' | 'document_comment']> = [
+    ...job.mentioned.filter((id) => canSeePerson(visible, id)).map((id): [string, 'document_mention'] => [id, 'document_mention']),
+    ...job.commenters.map((id): [string, 'document_comment'] => [id, 'document_comment']),
+  ];
+  await deliverNotices(recipients.filter(([id]) => id !== job.actorId), ([userId, type]) => writeNoticeOnce(
+    `document-comment-notice:${job.orgId}:${job.replyId ?? job.commentId}:${type}:${userId}`,
+    async (tx) => {
+      const [stored] = await tx.select().from(notifications).where(and(
+        eq(notifications.org_id, job.orgId), eq(notifications.user_id, userId), sql`${notifications.type}::text = ${type}`,
+        sql`${notifications.metadata}->>'comment_id' = ${job.commentId}`,
+        job.replyId ? sql`${notifications.metadata}->>'reply_id' = ${job.replyId}` : sql`${notifications.metadata}->>'reply_id' IS NULL`,
+      )).limit(1);
+      return stored ?? null;
+    },
+    async (tx) => {
+      if (!(await canBeToldInTx(tx, job.orgId, job.documentId, userId))) return null;
+      return createNotificationIfAllowed({
+        org_id: job.orgId, user_id: userId, type: asStoredNotificationType(type), link, metadata,
+        title: type === 'document_mention' ? `You were mentioned in a comment on ${title}` : `New comment on ${title}`,
+        body: 'Open the document to read it.',
+      }, {}, tx);
+    },
+  ));
 }

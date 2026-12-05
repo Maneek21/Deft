@@ -21,8 +21,9 @@
 //    202, and nobody is told.
 // The checks and the insert run under a lock on the asker, so two requests at
 // once can't pass 20 together. The 202 doesn't wait for the reviewers to be
-// told (ruling 17): that starts after the commit and runs on its own, so a
-// stored request and one that stores nothing answer alike.
+// told (ruling 17): a stored request queues its notice job in its own
+// transaction (owner review (a); lib/document-notices.ts), and only that job
+// tells them, so a stored request and one that stores nothing answer alike.
 //
 // Who is asked (accessRequestReviewers), in steps, the first that finds
 // anyone:
@@ -65,18 +66,26 @@
 // (decided_by null), no share is made, and nobody is told. Decided requests
 // never reopen.
 //
-// Notices go after the commit and never throw: each reviewer gets a
-// `document_access_request` notice (subtype `access_request`, titled "Request
-// to open <title>", naming no requester: ruling 19) whose Inbox
-// item is a `document_access_request` item in Needs you, shown only while the
-// request is pending and the reader can edit the document (lib/attention.ts).
-// A granted requester hears through shareDocument's `document_shared`; a
-// declined one gets a notice that names neither the document nor who
-// declined. Either decision resolves every reviewer's item.
+// Notices (owner review (a)) come from a `document-notice` job queued with
+// the request, or with the decline, carrying ids only; it writes each notice
+// once, checking again first, and runs again after a failure. Each reviewer
+// gets a `document_access_request` notice (subtype `access_request`, titled
+// "Request to open <title>" with the title read when it is sent, naming no
+// requester: ruling 19), sent only while the request is pending, the reviewer
+// can edit the document and can see the requester. Its Inbox item is a
+// `document_access_request` item in Needs you, and the notice and the item
+// are shown only while the request is pending and the reader can edit the
+// document (lib/attention.ts, lib/native-mention-visibility.ts; owner review
+// (c)); the requester's id and guest flag are given only to a reader who can
+// see the requester now (lib/access-request-notice-people.ts). A granted
+// requester hears through shareDocument's `document_shared`; a declined one
+// gets a notice, sent while the request stays declined, that names neither
+// the document nor who declined. Either decision resolves every reviewer's
+// item.
 import { and, asc, eq, sql, type SQL } from 'drizzle-orm';
 import { documentAccessRequests, documentShares, documents, drives, type DocRole } from '@deft/db/documents';
 import type { DocumentAccessRequestRole } from '@deft/db/documents';
-import { orgMembers, users } from '@deft/db/schema';
+import { notifications, orgMembers, users } from '@deft/db/schema';
 import { resolveAttentionBySource } from './attention.js';
 import { db } from './db.js';
 import { documentRoleFor, roleAtLeast, visibleDocumentIdSql } from './document-access.js';
@@ -84,7 +93,9 @@ import { lockPageInTx, roleTooHigh, shareDocument } from './document-shares.js';
 import { DocumentRefusal } from './documents.js';
 import { lockActorInTx, type DriveActor } from './drive-locks.js';
 import { canHoldDocumentAccessLocked } from './drives.js';
-import { emitVisibleNotifications } from './notification-delivery.js';
+import {
+  deliverNotices, enqueueDocumentNoticeInTx, writeNoticeOnce, type AccessRequestNoticeJob, type DeclineNoticeJob,
+} from './document-notices.js';
 import { createNotificationIfAllowed } from './notification-policy.js';
 import { asStoredNotificationType } from './notification-types.js';
 import { canSeePerson, isGuestRole, peopleViewer, visiblePersonIds } from './people-visibility.js';
@@ -199,7 +210,7 @@ async function requireEdit(actor: DriveActor, documentId: string, executor: Pick
  */
 export async function requestDocumentAccess(i: { orgId: string; userId: string; documentId: string; role: DocumentAccessRequestRole }): Promise<{ status: 'requested' }> {
   if (i.role !== 'view' && i.role !== 'edit') throw invalidRole();
-  const created = await db.transaction(async (tx) => {
+  await db.transaction(async (tx) => {
     // One decision at a time per asker: the count, the checks and the insert.
     await tx.execute(sql`SELECT pg_advisory_xact_lock(hashtext(${`document_access_requests:${i.orgId}:${i.userId}`}))`);
     // The order is ruling 12a's: no answer depends on the pending count. First what depends on the caller alone,
@@ -211,94 +222,87 @@ export async function requestDocumentAccess(i: { orgId: string; userId: string; 
       sql`${documentAccessRequests.created_at} > now() - make_interval(days => ${ACCESS_REQUEST_CAP_WINDOW_DAYS})`,
     ));
     // At the cap: the same 202, nothing stored (ruling 12).
-    if ((pending?.n ?? 0) >= MAX_PENDING_ACCESS_REQUESTS) return null;
+    if ((pending?.n ?? 0) >= MAX_PENDING_ACCESS_REQUESTS) return;
     const [document] = await tx.select({ id: documents.id, title: documents.title }).from(documents)
       .innerJoin(drives, and(eq(drives.id, documents.drive_id), eq(drives.org_id, documents.org_id)))
       .where(and(eq(documents.id, i.documentId), eq(documents.org_id, i.orgId), eq(documents.is_deleted, false), eq(drives.is_deleted, false)))
       .limit(1);
-    if (!document) return null;
+    if (!document) return;
     const [declined] = await tx.select({ id: documentAccessRequests.id }).from(documentAccessRequests).where(and(
       eq(documentAccessRequests.org_id, i.orgId), eq(documentAccessRequests.document_id, i.documentId),
       eq(documentAccessRequests.requester_user_id, i.userId), eq(documentAccessRequests.status, 'declined'),
       sql`${documentAccessRequests.decided_at} > now() - make_interval(secs => ${ACCESS_REQUEST_DECLINE_COOLDOWN_MS / 1000})`,
     )).limit(1);
-    if (declined) return null;
+    if (declined) return;
     // A pending request already there stands (the partial unique key): nothing new, nobody told again.
     const [request] = await tx.insert(documentAccessRequests).values({
       org_id: i.orgId, document_id: i.documentId, requester_user_id: i.userId, role_requested: i.role,
     }).onConflictDoNothing().returning({ id: documentAccessRequests.id });
-    return request ? { requestId: request.id, title: document.title } : null;
+    // Only the job's insert joins the request's transaction (ruling 17): the answer never waits for anyone to be told.
+    if (request) {
+      await enqueueDocumentNoticeInTx(tx, {
+        kind: 'access_request', orgId: i.orgId, documentId: i.documentId, requestId: request.id, requesterId: i.userId,
+      }, `access-request:${request.id}`);
+    }
   });
-  // Not awaited (ruling 17): the answer is the same whether or not anyone is told.
-  if (created) startTellingReviewers(i, created.requestId, created.title);
   return { status: 'requested' };
 }
 
-// The reviewer fan-outs started and not yet finished, so a test can wait for them (ruling 17).
-const telling = new Set<Promise<void>>();
-let beforeTellingForTest: (() => Promise<void>) | null = null;
-
-/** Test hook: awaited at the start of each reviewer fan-out, after the 202. Null removes it. */
-export function _setBeforeTellReviewersHookForTest(hook: (() => Promise<void>) | null): void {
-  beforeTellingForTest = hook;
-}
-
-/** Test hook: resolves once every reviewer fan-out started so far has finished. */
-export async function _accessRequestNoticesSettledForTest(): Promise<void> {
-  while (telling.size > 0) await Promise.all([...telling]);
-}
-
-/** Starts tellReviewers without waiting for it: `void`, as it never throws. */
-function startTellingReviewers(...args: Parameters<typeof tellReviewers>): void {
-  const fanOut = tellReviewers(...args);
-  telling.add(fanOut);
-  void fanOut.finally(() => telling.delete(fanOut));
-}
-
 /**
- * After commit: one notice to each reviewer (the header). Its stored title
- * names no requester (ruling 19): the Inbox composes "<name> asked to open
- * <title>" for its reader, under the people rule. Never throws.
+ * The reviewers' notices of a request (the header; the `document-notice` job
+ * runs this): nothing once the request is no longer pending or its document
+ * is gone. Each reviewer's notice is written in its own transaction, at most
+ * once, under the request row FOR SHARE so no decision commits in between,
+ * and only while the request is pending, the reviewer can edit the document
+ * and can see the requester (the people rule). Its stored title names no
+ * requester (ruling 19): the Inbox composes "<name> asked to open <title>"
+ * for its reader, under the people rule. Throws on a failure, so the job runs
+ * again.
  */
-async function tellReviewers(
-  i: { orgId: string; userId: string; documentId: string; role: DocumentAccessRequestRole }, requestId: string, documentTitle: string,
-): Promise<void> {
-  try {
-    if (beforeTellingForTest) await beforeTellingForTest();
-    const reviewers = await accessRequestReviewers(i.orgId, i.documentId, i.userId);
-    if (reviewers.length === 0) return;
-    const [requester] = await db.select({ role: orgMembers.role }).from(orgMembers)
-      .where(and(eq(orgMembers.user_id, i.userId), eq(orgMembers.org_id, i.orgId))).limit(1);
-    if (!requester) return;
-    const title = documentTitle.trim() || 'Untitled';
-    const created: Array<{ id: string; org_id: string; user_id: string }> = [];
-    for (const reviewer of reviewers) {
-      try {
-        const notification = await createNotificationIfAllowed({
-          org_id: i.orgId,
-          user_id: reviewer,
-          type: asStoredNotificationType('document_access_request'),
-          title: `Request to open ${title}`,
-          body: i.role === 'edit' ? 'Wants to edit' : 'Wants to view',
-          link: `/d/${i.documentId}`,
-          metadata: {
-            subtype: 'access_request', document_id: i.documentId, document_title: title, access_request_id: requestId,
-            requester_user_id: i.userId, role_requested: i.role, requester_is_guest: isGuestRole(requester.role),
-          },
-        });
-        if (notification) created.push(notification);
-      } catch {
-        console.error('[document-access-requests] a request notice could not be created');
-      }
-    }
-    try {
-      await emitVisibleNotifications(created);
-    } catch {
-      console.error('[document-access-requests] request notices could not be sent');
-    }
-  } catch {
-    console.error('[document-access-requests] telling the reviewers failed');
-  }
+export async function deliverAccessRequestNotices(job: AccessRequestNoticeJob): Promise<void> {
+  const [request] = await db.select().from(documentAccessRequests).where(and(
+    eq(documentAccessRequests.id, job.requestId), eq(documentAccessRequests.org_id, job.orgId),
+  )).limit(1);
+  if (!request || request.status !== 'pending' || request.document_id !== job.documentId || request.requester_user_id !== job.requesterId) return;
+  const [document] = await db.select({ title: documents.title }).from(documents)
+    .where(and(eq(documents.id, job.documentId), eq(documents.org_id, job.orgId), eq(documents.is_deleted, false))).limit(1);
+  if (!document) return;
+  const [requester] = await db.select({ role: orgMembers.role }).from(orgMembers)
+    .where(and(eq(orgMembers.user_id, job.requesterId), eq(orgMembers.org_id, job.orgId))).limit(1);
+  if (!requester) return;
+  const reviewers = await accessRequestReviewers(job.orgId, job.documentId, job.requesterId);
+  const title = document.title.trim() || 'Untitled';
+  await deliverNotices(reviewers, (reviewer) => writeNoticeOnce(
+    `document-access-request-notice:${job.orgId}:${job.requestId}:${reviewer}`,
+    async (tx) => {
+      const [stored] = await tx.select().from(notifications).where(and(
+        eq(notifications.org_id, job.orgId), eq(notifications.user_id, reviewer), sql`${notifications.type}::text = 'document_access_request'`,
+        sql`${notifications.metadata}->>'subtype' = 'access_request'`, sql`${notifications.metadata}->>'access_request_id' = ${job.requestId}`,
+      )).limit(1);
+      return stored ?? null;
+    },
+    async (tx) => {
+      const [current] = await tx.select({ status: documentAccessRequests.status }).from(documentAccessRequests).where(and(
+        eq(documentAccessRequests.id, job.requestId), eq(documentAccessRequests.org_id, job.orgId),
+      )).for('share');
+      if (current?.status !== 'pending') return null;
+      const role = await documentRoleFor(reviewer, job.orgId, job.documentId, tx);
+      if (!role || !roleAtLeast(role, 'edit')) return null;
+      if (!canSeePerson(await visiblePersonIds(await peopleViewer(job.orgId, reviewer, tx), tx), job.requesterId)) return null;
+      return createNotificationIfAllowed({
+        org_id: job.orgId,
+        user_id: reviewer,
+        type: asStoredNotificationType('document_access_request'),
+        title: `Request to open ${title}`,
+        body: request.role_requested === 'edit' ? 'Wants to edit' : 'Wants to view',
+        link: `/d/${job.documentId}`,
+        metadata: {
+          subtype: 'access_request', document_id: job.documentId, document_title: title, access_request_id: job.requestId,
+          requester_user_id: job.requesterId, role_requested: request.role_requested, requester_is_guest: isGuestRole(requester.role),
+        },
+      }, {}, tx);
+    },
+  ));
 }
 
 /** The request `requestId` of the document, or null. */
@@ -442,35 +446,64 @@ export async function declineAccessRequest(i: { orgId: string; userId: string; d
   const request = await requestOf(i.orgId, i.documentId, i.requestId);
   if (!request) throw requestNotFound();
   const requesterId = request.requester_user_id;
-  const gone = await db.transaction(async (tx) => {
+  const notice = await db.transaction(async (tx) => {
     await lockActorInTx(tx, actor);
     const canHold = await canHoldDocumentAccessLocked(tx, i.orgId, requesterId);
     await lockPendingRequestInTx(tx, actor, i.documentId, i.requestId);
     await decideInTx(tx, i.orgId, i.requestId, 'declined', canHold ? i.userId : null);
-    return !canHold;
+    if (!canHold) return null;
+    // The requester's notice is queued with the decision (owner review (a)).
+    const job: DeclineNoticeJob = { kind: 'access_request_declined', orgId: i.orgId, requestId: i.requestId, requesterId };
+    await enqueueDocumentNoticeInTx(tx, job, `decline:${i.requestId}`);
+    return job;
   });
   await resolveItems(i.orgId, i.requestId, 'declined', i.userId);
-  if (gone) throw requesterGone();
-  await tellDeclined(i.orgId, requesterId, i.requestId);
+  if (!notice) throw requesterGone();
+  // Tried once at once; whatever this leaves undone, the queued job does.
+  try {
+    await deliverDeclineNotice(notice);
+  } catch {
+    console.error('[document-access-requests] the decline notice is left to its queued job');
+  }
   return { status: 'declined' };
 }
 
-/** After commit: the requester's notice, with no document, title or reviewer in it. Never throws. */
-async function tellDeclined(orgId: string, requesterId: string, requestId: string): Promise<void> {
-  try {
-    const notification = await createNotificationIfAllowed({
-      org_id: orgId,
-      user_id: requesterId,
-      type: asStoredNotificationType('document_access_request'),
-      title: 'Your request for access was declined',
-      body: 'Ask the person who posted it if you still need it.',
-      link: null,
-      metadata: { subtype: 'access_request_declined', access_request_id: requestId },
-    });
-    if (notification) await emitVisibleNotifications([notification]);
-  } catch {
-    console.error('[document-access-requests] the decline notice could not be sent');
-  }
+/**
+ * The requester's decline notice (the `document-notice` job, and the decline
+ * itself after its commit), with no document, title or reviewer in it: once,
+ * under a lock on it, and only while the request is still declined and the
+ * requester an active member. Throws on a failure, so the job runs again.
+ */
+export async function deliverDeclineNotice(job: DeclineNoticeJob): Promise<void> {
+  await deliverNotices([job.requesterId], (requesterId) => writeNoticeOnce(
+    `document-access-decline-notice:${job.orgId}:${job.requestId}`,
+    async (tx) => {
+      const [stored] = await tx.select().from(notifications).where(and(
+        eq(notifications.org_id, job.orgId), eq(notifications.user_id, requesterId), sql`${notifications.type}::text = 'document_access_request'`,
+        sql`${notifications.metadata}->>'subtype' = 'access_request_declined'`, sql`${notifications.metadata}->>'access_request_id' = ${job.requestId}`,
+      )).limit(1);
+      return stored ?? null;
+    },
+    async (tx) => {
+      const [current] = await tx.select({ status: documentAccessRequests.status, requester: documentAccessRequests.requester_user_id })
+        .from(documentAccessRequests)
+        .where(and(eq(documentAccessRequests.id, job.requestId), eq(documentAccessRequests.org_id, job.orgId))).for('share');
+      if (current?.status !== 'declined' || current.requester !== requesterId) return null;
+      const [member] = await tx.select({ id: orgMembers.id }).from(orgMembers).where(and(
+        eq(orgMembers.org_id, job.orgId), eq(orgMembers.user_id, requesterId), eq(orgMembers.is_active, true),
+      )).limit(1);
+      if (!member) return null;
+      return createNotificationIfAllowed({
+        org_id: job.orgId,
+        user_id: requesterId,
+        type: asStoredNotificationType('document_access_request'),
+        title: 'Your request for access was declined',
+        body: 'Ask the person who posted it if you still need it.',
+        link: null,
+        metadata: { subtype: 'access_request_declined', access_request_id: job.requestId },
+      }, {}, tx);
+    },
+  ));
 }
 
 /**

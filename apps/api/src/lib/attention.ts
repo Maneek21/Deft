@@ -1,4 +1,5 @@
 import { withoutUnverifiableReplyText } from './reply-notification-text.js';
+import { withoutHiddenRequesters } from './access-request-notice-people.js';
 import { and, desc, eq, inArray, ne, sql, type SQL } from 'drizzle-orm';
 import {
   agentActionApprovers,
@@ -346,9 +347,13 @@ export async function withReaderDraftItemBodies<T extends ReaderItem>(items: rea
   });
 }
 
-/** Outbound attention items for their reader: projectAttentionItem, after the draft-body rule (fix round 5). */
+/**
+ * Outbound attention items for their reader: projectAttentionItem, after the
+ * draft-body rule (fix round 5) and, for a request's item, the requester's id
+ * and guest flag only for a reader who can see them (owner review (c)).
+ */
 export async function projectAttentionItemsForReader<T extends ReaderItem>(items: readonly T[]): Promise<T[]> {
-  return (await withReaderDraftItemBodies(items)).map(projectAttentionItem);
+  return (await withoutHiddenRequesters(await withReaderDraftItemBodies(items))).map(projectAttentionItem);
 }
 
 type LegacyNotification = typeof notifications.$inferSelect;

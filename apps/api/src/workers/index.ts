@@ -452,6 +452,10 @@ async function getScheduledJobHandler(jobName: string): Promise<JobHandler | nul
       const mod = await import('./handlers/document-suggestion-expired-notice.js');
       return mod.handleDocumentSuggestionExpiredNotice;
     }
+    case 'document-notice': {
+      const mod = await import('./handlers/document-notice.js');
+      return mod.handleDocumentNotice;
+    }
     case 'app-integration-notification': {
       const mod = await import('../lib/app-integration-notification-service.js');
       return mod.handleAppIntegrationNotification;
