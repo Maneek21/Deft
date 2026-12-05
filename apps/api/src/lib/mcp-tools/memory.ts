@@ -23,6 +23,11 @@ import { errorResult, textResult } from './types.js';
 import { invalidatePlatformContextCacheFor } from './context.js';
 import { retrieveContext } from '../retrieve-context.js';
 import { wikiPageRelevantToSpaceCondition } from '../wiki-visibility.js';
+import {
+  employeeMcpWikiVisibilityCondition,
+  employeeOwnMemoryCondition,
+  employeeOwnMemoryIlikeCondition,
+} from './employee-wiki-visibility.js';
 import { visibleTaskCondition } from '../task-visibility.js';
 
 const VALID_TYPES = new Set([
@@ -124,6 +129,14 @@ export async function memoryRecall(
   const includeOrg = args.include_org !== false;
 
   try {
+    const [employee] = await db
+      .select({ user_id: agentEmployees.user_id })
+      .from(agentEmployees)
+      .where(and(eq(agentEmployees.id, ctx.employee_id), eq(agentEmployees.org_id, ctx.org_id)))
+      .limit(1);
+    if (!employee?.user_id) {
+      return errorResult('memory_recall: employee shadow user not found');
+    }
     if (spaceId && !(await canEmployeeSeeSpace(spaceId, ctx.org_id, ctx.employee_id))) {
       return errorResult(`memory_recall: employee cannot access space ${spaceId}`);
     }
@@ -155,6 +168,7 @@ export async function memoryRecall(
           .where(and(
             eq(wikiPages.org_id, ctx.org_id),
             eq(wikiPages.is_deleted, false),
+            employeeMcpWikiVisibilityCondition(ctx.employee_id, employee.user_id, ctx.org_id),
             wikiScopeCondition(scope, ctx.employee_id),
             ...(retrievalScope ? [retrievalScope] : []),
             ...terms.map((term) => {
@@ -169,11 +183,12 @@ export async function memoryRecall(
           .orderBy(desc(wikiPages.updated_at))
           .limit(limit)
       : [];
-    // Fetch from the unified gateway — always pass agent_employee_id so
-    // the two-tier employee+org split is applied inside fetchWiki.
+    // Fetch from the unified gateway — always pass agent_employee_id and the
+    // employee shadow user_id so visibility and the two-tier split apply in SQL.
     const contextResults = await retrieveContext({
       query,
       org_id: ctx.org_id,
+      user_id: employee.user_id,
       agent_employee_id: ctx.employee_id,
       space_id: spaceId,
       include_org: includeOrg,
@@ -181,6 +196,64 @@ export async function memoryRecall(
       limit,
       hybrid: false, // FTS-only; pgvector is a separate phase
     });
+
+    // FTS + literal ILIKE fallback on the employee's own memory_write pages
+    // (user_id IS NULL), which retrieveContext intentionally omits when user_id is supplied.
+    let ownMemoryFtsMatches: typeof exactTermMatches = [];
+    if (scope !== 'org') {
+      const ownMemorySelect = {
+        slug: wikiPages.slug,
+        id: wikiPages.id,
+        title: wikiPages.title,
+        summary: wikiPages.summary,
+        content: wikiPages.content,
+        type: wikiPages.type,
+        agent_employee_id: wikiPages.agent_employee_id,
+        space_id: wikiPages.space_id,
+        origin_space_id: wikiPages.origin_space_id,
+        origin_message_id: wikiPages.origin_message_id,
+        created_via: wikiPages.created_via,
+        version: wikiPages.version,
+        matched_space_id: wikiMatchedSpaceIdExpr(ctx.org_id, spaceId),
+        updated_at: wikiPages.updated_at,
+      };
+      ownMemoryFtsMatches = await db
+        .select(ownMemorySelect)
+        .from(wikiPages)
+        .where(and(
+          eq(wikiPages.org_id, ctx.org_id),
+          eq(wikiPages.is_deleted, false),
+          sql`${wikiPages.type} != 'decision'`,
+          employeeOwnMemoryCondition(ctx.employee_id),
+          ...(retrievalScope ? [retrievalScope] : []),
+          sql`search_vector @@ plainto_tsquery('english', ${query})`,
+        ))
+        .orderBy(desc(wikiPages.confidence), desc(wikiPages.updated_at))
+        .limit(limit);
+      if (ownMemoryFtsMatches.length < limit) {
+        const ilikeCond = employeeOwnMemoryIlikeCondition(query);
+        if (ilikeCond) {
+          const fallbackRows = await db
+            .select(ownMemorySelect)
+            .from(wikiPages)
+            .where(and(
+              eq(wikiPages.org_id, ctx.org_id),
+              eq(wikiPages.is_deleted, false),
+              sql`${wikiPages.type} != 'decision'`,
+              employeeOwnMemoryCondition(ctx.employee_id),
+              ...(retrievalScope ? [retrievalScope] : []),
+              ilikeCond,
+            ))
+            .orderBy(desc(wikiPages.confidence), desc(wikiPages.updated_at))
+            .limit(limit);
+          const seenOwn = new Set(ownMemoryFtsMatches.map((r) => r.id));
+          ownMemoryFtsMatches = [
+            ...ownMemoryFtsMatches,
+            ...fallbackRows.filter((r) => !seenOwn.has(r.id)),
+          ].slice(0, limit);
+        }
+      }
+    }
 
     // Post-filter by explicit wiki scope. Org pages can retain an
     // agent_employee_id for audit, so employee ownership is not the tier.
@@ -196,7 +269,7 @@ export async function memoryRecall(
     // exceeded the cap with `truncated: true`.
     const CONTENT_CAP = 2000;
     const seenSlugs = new Set<string>();
-    const exactResults = exactTermMatches.map((row) => {
+    const mapDirectRow = (row: (typeof exactTermMatches)[number]) => {
       seenSlugs.add(row.slug);
       const fullContent = row.content ?? '';
       const truncated = fullContent.length > CONTENT_CAP;
@@ -218,8 +291,12 @@ export async function memoryRecall(
         updated_at: row.updated_at,
         authority: 'deft_canonical',
       };
-    });
-    const result = [...exactResults, ...filtered.filter((r) => {
+    };
+    const exactResults = exactTermMatches.map(mapDirectRow);
+    const ownFtsResults = ownMemoryFtsMatches
+      .filter((row) => !seenSlugs.has(row.slug))
+      .map(mapDirectRow);
+    const result = [...exactResults, ...ownFtsResults, ...filtered.filter((r) => {
       const slug = (r.metadata?.slug as string) ?? '';
       if (!slug || seenSlugs.has(slug)) return false;
       seenSlugs.add(slug);
@@ -628,9 +705,18 @@ export async function memoryList(
   const limit = Math.min(Math.max(1, args.limit ?? 25), 100);
 
   try {
+    const [employee] = await db
+      .select({ user_id: agentEmployees.user_id })
+      .from(agentEmployees)
+      .where(and(eq(agentEmployees.id, ctx.employee_id), eq(agentEmployees.org_id, ctx.org_id)))
+      .limit(1);
+    if (!employee?.user_id) {
+      return errorResult('memory_list: employee shadow user not found');
+    }
     const conditions = [
       eq(wikiPages.org_id, ctx.org_id),
       eq(wikiPages.is_deleted, false),
+      employeeMcpWikiVisibilityCondition(ctx.employee_id, employee.user_id, ctx.org_id),
       wikiScopeCondition('all', ctx.employee_id),
     ];
     if (args.type && VALID_TYPES.has(args.type)) {

@@ -11,6 +11,7 @@ env vars. Patch versions (`0.X.Y`) are non-breaking fixes only.
 ## [Unreleased]
 
 ### Fixed
+- Dashboard `recent_decisions` and `attention` now apply `visibleWikiPageCondition`, `my-insights` restricts `spaces_active` to active non-archived memberships and `top_collaborators` via `people-visibility`, Defty proposal resolution (`wiki_write` and decision actions) enforces `visibleWikiPageCondition` without leaking hidden titles, and employee MCP `platform_context`, `memory_recall`, and `memory_list` enforce employee wiki visibility.
 - Count MCP and two-step requests once, group IPv6 rate limits by /64, and make custom emoji image_url resolve through a safe workspace-member route with raster validation, safe headers, and file cleanup. Web display moves to after launch; it needs an upload UI, a shared image cache, and render tests.
 
 ### Added
