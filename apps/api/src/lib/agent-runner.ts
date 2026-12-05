@@ -15,6 +15,7 @@ import { orgs, agentMemory, users, wikiPages } from '@deft/db/schema';
 import { eq, and, or, desc, sql } from 'drizzle-orm';
 import { resolveReasonProvider, getOrgAIConfig } from './org-ai-config.js';
 import { createAgentMessage } from './agent-llm.js';
+import { modelForCall } from './anthropic-model.js';
 import { llm } from './llm.js';
 import { selectVerifiedResponse } from './agent-response-verification.js';
 import { retrieveContext } from './retrieve-context.js';
@@ -613,7 +614,10 @@ export async function runAgentQuery(params: {
     );
   }
 
-  const reasonModel = reasonProvider.model;
+  // The model the requests go to (after any retired-id remap), not the saved
+  // setting: message metadata, traces and cost record this. Each reply's
+  // reported model replaces it below.
+  let reasonModel = modelForCall(reasonProvider.provider, reasonProvider.model);
 
   // Build messages array
   let apiMessages: Anthropic.MessageParam[] = [];
@@ -746,6 +750,7 @@ export async function runAgentQuery(params: {
       totalTokensOut += response.usage.output_tokens ?? 0;
     }
     lastResponseContent = response.content;
+    reasonModel = response.model ?? reasonModel;
 
     const toolUseBlocks = response.content.filter(
       (b): b is Anthropic.ToolUseBlock => b.type === 'tool_use',

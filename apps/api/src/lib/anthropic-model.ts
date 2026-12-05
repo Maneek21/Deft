@@ -61,3 +61,16 @@ const RETIRED_OPENROUTER_SLUGS = new Map([['anthropic/claude-sonnet-4', 'anthrop
 export function openRouterModelForCall(model: string): string {
   return RETIRED_OPENROUTER_SLUGS.get(model.trim().toLowerCase()) ?? model;
 }
+
+/**
+ * The model a call to `provider` actually sends for a configured `model`:
+ * the Anthropic remap for `anthropic`, the OpenRouter remap for `openrouter`,
+ * otherwise the configured model. Anything that binds, records or prices the
+ * model (private approvals, message metadata, traces, cost) uses this, so it
+ * names the model that receives the request, not the saved setting.
+ */
+export function modelForCall(provider: string, model: string): string {
+  if (provider === 'anthropic') return anthropicModelForCall(model);
+  if (provider === 'openrouter') return openRouterModelForCall(model);
+  return model;
+}

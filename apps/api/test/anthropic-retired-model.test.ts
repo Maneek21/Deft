@@ -10,6 +10,8 @@ import { createAgentMessage } from '../src/lib/agent-llm.js';
 import { answerImageAttachmentQuestion } from '../src/lib/attachment-vision.js';
 import { computeTurnCostUsd } from '../src/lib/model-pricing.js';
 import { privateDeftyModelTurn } from '../src/lib/app-private-defty-turn.js';
+import { equalPrivateDeftyDestination, privateDeftyDestination } from '../src/lib/app-private-defty-model.js';
+import { parseEnvironmentAppRunKeyrings } from '../src/lib/app-run-keyrings.js';
 
 const RETIRED = 'claude-sonnet-4-20250514';
 const CURRENT = 'claude-sonnet-5-5';
@@ -225,4 +227,44 @@ test('the agent loop sends an assistant reply back unchanged, thinking blocks in
   const messages = next!(before, reply, results) as Array<{ role: string; content: unknown }>;
   assert.deepEqual(messages, [...before, { role: 'assistant', content: reply }, { role: 'user', content: results }]);
   assert.equal((messages[1]!.content as unknown[])[0], reply[0], 'the same thinking block object, not a copy or a rewrite');
+});
+
+test('createAgentMessage reports the model it called, after the remap', async (t) => {
+  captureAnthropic(t);
+  const reply = (provider: 'anthropic' | 'openrouter', model: string) => createAgentMessage({
+    resolved: { provider, model, apiKey: 'org-key' }, system: 'Be brief.', messages: [{ role: 'user', content: 'hi' }], tools: [], maxTokens: 256,
+  });
+  assert.equal((await reply('anthropic', RETIRED)).model, CURRENT);
+  assert.equal((await reply('anthropic', 'claude-haiku-4-5-20251001')).model, 'claude-haiku-4-5-20251001');
+  t.mock.method(globalThis, 'fetch', async () => Response.json({ choices: [{ message: { content: 'ok' }, finish_reason: 'stop' }] }));
+  assert.equal((await reply('openrouter', 'anthropic/claude-sonnet-4')).model, 'anthropic/claude-sonnet-5.5');
+});
+
+// A private Defty grant binds the model the request will reach. A grant
+// recorded while the route named a retired id must not cover its successor.
+test('a private grant recorded for a retired id no longer matches once the call goes to the successor', async (t) => {
+  const keys = parseEnvironmentAppRunKeyrings(JSON.stringify({
+    schema_version: 'deft.app_run_keyring.v1',
+    run_encryption: { current: 'e1', keys: { e1: Buffer.alloc(32, 1).toString('base64') } },
+    receipt_signing: { current: 's1', keys: { s1: Buffer.alloc(32, 2).toString('base64') } },
+    fingerprint: { current: 'f1', keys: { f1: Buffer.alloc(32, 3).toString('base64') } },
+  }));
+  t.after(() => keys.destroy());
+  for (const [provider, retired, successor] of [
+    ['anthropic', RETIRED, CURRENT],
+    ['anthropic', 'claude-sonnet-4-5-20250929', CURRENT],
+    ['openrouter', 'anthropic/claude-sonnet-4', 'anthropic/claude-sonnet-5.5'],
+  ] as const) {
+    const savedRoute = { provider, model: retired, apiKey: 'org-key' };
+    const now = privateDeftyDestination(keys, savedRoute);
+    assert.equal(now.model, successor, `${retired}: the destination names the model the call reaches`);
+    // What a grant approved before this change recorded: the retired id itself.
+    const recordedForRetired = { ...now, model: retired };
+    assert.equal(equalPrivateDeftyDestination(recordedForRetired, now), false, `${retired}: an old grant needs a fresh approval`);
+    const recordedForSuccessor = privateDeftyDestination(keys, { provider, model: successor, apiKey: 'org-key' });
+    assert.equal(equalPrivateDeftyDestination(recordedForSuccessor, now), true, `${retired}: a grant for ${successor} matches`);
+    assert.equal(savedRoute.model, retired, 'saved settings are not changed');
+  }
+  const haiku = privateDeftyDestination(keys, { provider: 'anthropic', model: 'claude-haiku-4-5-20251001', apiKey: 'org-key' });
+  assert.equal(haiku.model, 'claude-haiku-4-5-20251001');
 });
