@@ -589,17 +589,63 @@ async function deliverEmployeeEventToVisiblePeople(
   payload: unknown,
   except?: Set<string>,
 ): Promise<void> {
-  const [employee] = await db
-    .select({ user_id: agentEmployees.user_id })
-    .from(agentEmployees)
-    .where(and(
-      eq(agentEmployees.id, employeeId),
-      eq(agentEmployees.org_id, orgId),
-      eq(agentEmployees.is_deleted, false),
-    ))
-    .limit(1);
-  if (!employee?.user_id) return;
-  await deliverToVisiblePeople(orgId, employee.user_id, event, payload, except);
+  const server = io;
+  if (!server) return;
+  const { memberSockets, guestSockets } = collectConnectedOrgSockets(orgId, except);
+  const allSockets = new Map<string, string[]>();
+  for (const map of [memberSockets, guestSockets]) {
+    for (const [userId, socketIds] of map) {
+      allSockets.set(userId, [...(allSockets.get(userId) ?? []), ...socketIds]);
+    }
+  }
+  const allUserIds = [...allSockets.keys()];
+  if (allUserIds.length === 0) return;
+
+  // Single batched SQL query: resolve the employee's subject user_id in orgId
+  // and compute every active viewer permitted by people-visibility (SPEED1).
+  const userArraySql = sql`ARRAY[${sql.join(allUserIds.map((id) => sql`${id}`), sql`, `)}]::text[]`;
+  const result = await db.execute(sql`
+    SELECT viewer.user_id
+    FROM unnest(${userArraySql}) AS viewer(user_id)
+    JOIN ${agentEmployees} subject_ae
+      ON subject_ae.id = ${employeeId}
+     AND subject_ae.org_id = ${orgId}
+     AND subject_ae.is_deleted = false
+     AND subject_ae.is_active = true
+     AND subject_ae.user_id IS NOT NULL
+    JOIN ${orgMembers} active_om
+      ON active_om.org_id = ${orgId}
+     AND active_om.user_id = viewer.user_id
+     AND active_om.is_active = true
+    WHERE NOT EXISTS (
+        SELECT 1
+        FROM ${orgMembers} inactive_subject_om
+        WHERE inactive_subject_om.org_id = ${orgId}
+          AND inactive_subject_om.user_id = subject_ae.user_id
+          AND inactive_subject_om.is_active = false
+      )
+      AND (
+        viewer.user_id = subject_ae.user_id
+        OR active_om.role IN ('owner', 'admin', 'member')
+        OR EXISTS (
+          SELECT 1
+          FROM ${spaceMembers} viewer_membership
+          JOIN ${spaces} shared_space ON shared_space.id = viewer_membership.space_id
+          JOIN ${spaceMembers} person_membership ON person_membership.space_id = viewer_membership.space_id
+          WHERE shared_space.org_id = ${orgId}
+            AND person_membership.user_id = subject_ae.user_id
+            AND viewer_membership.user_id = viewer.user_id
+        )
+      )`);
+  const allowed = new Set(
+    ((result as unknown as { rows?: Array<{ user_id: string }> }).rows ?? []).map((row) => row.user_id),
+  );
+  for (const [userId, socketIds] of allSockets) {
+    if (!allowed.has(userId)) continue;
+    for (const socketId of socketIds) {
+      server.to(socketId).emit(event, payload);
+    }
+  }
 }
 
 /**

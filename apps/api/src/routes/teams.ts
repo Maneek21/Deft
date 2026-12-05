@@ -292,17 +292,18 @@ async function decorateResourcesForUser(
     .where(and(
       eq(notes.org_id, orgId),
       inArray(notes.id, Array.from(new Set(noteIds))),
-      sql`NOT ${visibleNoteCondition(userId)}`,
+      sql`(${visibleNoteCondition(userId)}) IS NOT TRUE`,
     ))).map((note) => note.id));
   // A linked wiki page the reader may not see (lib/wiki-visibility.ts) is
-  // redacted the same way: no label, marked restricted.
+  // redacted the same way: no label, marked restricted. Use IS NOT TRUE so
+  // three-valued SQL NULL (e.g. user_id IS NULL on a space page) still redacts.
   const hiddenWikiIds = new Set(wikiIds.length === 0 ? [] : (await db
     .select({ id: wikiPages.id })
     .from(wikiPages)
     .where(and(
       eq(wikiPages.org_id, orgId),
       inArray(wikiPages.id, Array.from(new Set(wikiIds))),
-      sql`NOT ${visibleWikiPageCondition(userId, orgId)}`,
+      sql`(${visibleWikiPageCondition(userId, orgId)}) IS NOT TRUE`,
     ))).map((page) => page.id));
   const withRestrictedText = (resource: typeof resources[number]) => {
     if (resource.resource_type === 'note' && hiddenNoteIds.has(resource.resource_id)) {

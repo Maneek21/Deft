@@ -16,7 +16,7 @@ import { createRequire } from 'node:module';
 import { after, before, test } from 'node:test';
 import { Hono } from 'hono';
 import pg from 'pg';
-import { closeDb } from '../src/lib/db.js';
+import { db, closeDb } from '../src/lib/db.js';
 import { teamRoutes } from '../src/routes/teams.js';
 import { groupRoutes } from '../src/routes/groups.js';
 import { agentEmployeeRoutes } from '../src/routes/agent-employees.js';
@@ -64,8 +64,11 @@ const GROUP_HIDDEN_ONLY_ID = randomUUID();
 const ORG_WIKI_ID = randomUUID();
 const PRIVATE_SPACE_WIKI_ID = randomUUID();
 const PERSONAL_WIKI_ID = randomUUID();
+const ROUTED_EMAIL_WIKI_ID = randomUUID();
+const DELETED_PRIVATE_WIKI_ID = randomUUID();
 const UNATTACHED_PRIVATE_WIKI_ID = randomUUID();
 const UNATTACHED_PERSONAL_WIKI_ID = randomUUID();
+const UNATTACHED_EMAIL_WIKI_ID = randomUUID();
 
 const VISIBLE_TURN_ID = randomUUID();
 const HIDDEN_TURN_ID = randomUUID();
@@ -187,6 +190,18 @@ before(async () => {
      VALUES ($1, $2, 'user', $3, 'preference', 'CANARY-PERSONAL-WIKI', $4, 'secret personal body', false)`,
     [PERSONAL_WIKI_ID, ORG_ID, MEMBER_HIDDEN_ID, `p8-personal-wiki-${tag}`],
   );
+  // Routed email page captured by OWNER_ID into PRIVATE_SPACE_ID (which OWNER_ID is not a member of)
+  await client.query(
+    `INSERT INTO wiki_pages (id, org_id, scope, space_id, user_id, created_via, type, title, slug, content, is_deleted)
+     VALUES ($1, $2, 'space', $3, $4, 'email_knowledge_auto', 'fact', 'CANARY-ROUTED-EMAIL-WIKI', $5, 'email body', false)`,
+    [ROUTED_EMAIL_WIKI_ID, ORG_ID, PRIVATE_SPACE_ID, OWNER_ID, `p8-email-wiki-${tag}`],
+  );
+  // Soft-deleted private-space page with NULL user_id (exercises SQL 3-valued NULL negation too)
+  await client.query(
+    `INSERT INTO wiki_pages (id, org_id, scope, space_id, type, title, slug, content, is_deleted)
+     VALUES ($1, $2, 'space', $3, 'concept', 'CANARY-DELETED-PRIVATE-WIKI', $4, 'deleted secret', true)`,
+    [DELETED_PRIVATE_WIKI_ID, ORG_ID, PRIVATE_SPACE_ID, `p8-del-priv-wiki-${tag}`],
+  );
   await client.query(
     `INSERT INTO wiki_pages (id, org_id, scope, space_id, type, title, slug, content, is_deleted)
      VALUES ($1, $2, 'space', $3, 'concept', 'CANARY-UNATTACHED-PRIVATE', $4, 'secret', false)`,
@@ -196,6 +211,11 @@ before(async () => {
     `INSERT INTO wiki_pages (id, org_id, scope, user_id, type, title, slug, content, is_deleted)
      VALUES ($1, $2, 'user', $3, 'preference', 'CANARY-UNATTACHED-PERSONAL', $4, 'secret', false)`,
     [UNATTACHED_PERSONAL_WIKI_ID, ORG_ID, MEMBER_HIDDEN_ID, `p8-unatt-pers-${tag}`],
+  );
+  await client.query(
+    `INSERT INTO wiki_pages (id, org_id, scope, space_id, user_id, created_via, type, title, slug, content, is_deleted)
+     VALUES ($1, $2, 'space', $3, $4, 'email_knowledge_auto', 'fact', 'CANARY-UNATTACHED-EMAIL', $5, 'secret', false)`,
+    [UNATTACHED_EMAIL_WIKI_ID, ORG_ID, PRIVATE_SPACE_ID, OWNER_ID, `p8-unatt-email-${tag}`],
   );
 
   // Team (org-visible) with 4 members: 2 visible to GUEST_SHARED_ID (MEMBER_VISIBLE_ID + VISIBLE_AGENT_USER_ID)
@@ -216,11 +236,13 @@ before(async () => {
       [randomUUID(), ORG_ID, TEAM_ID, uid, role],
     );
   }
-  // Pre-attach org wiki, private-space wiki, and personal wiki (simulating pre-existing links)
+  // Pre-attach org wiki, private-space wiki, personal wiki, routed email wiki, and deleted private wiki
   for (const [pageId, label] of [
     [ORG_WIKI_ID, 'CANARY-ORG-LABEL'],
     [PRIVATE_SPACE_WIKI_ID, 'CANARY-PRIVATE-LABEL'],
     [PERSONAL_WIKI_ID, 'CANARY-PERSONAL-LABEL'],
+    [ROUTED_EMAIL_WIKI_ID, 'CANARY-ROUTED-EMAIL-LABEL'],
+    [DELETED_PRIVATE_WIKI_ID, 'CANARY-DELETED-PRIVATE-LABEL'],
   ] as const) {
     await client.query(
       `INSERT INTO team_resources (id, org_id, team_id, resource_type, resource_id, label, created_by)
@@ -316,9 +338,9 @@ after(async () => {
   }
 });
 
-test('018 Team wiki_page: attach rejects hidden private-space and personal pages; projection redacts hidden pages in REST and MCP', async () => {
+test('018 Team wiki_page: attach rejects hidden private-space, personal, and routed-email pages; projection redacts hidden and deleted pages in REST and MCP', async () => {
   // Owner is NOT in PRIVATE_SPACE_ID and does NOT own UNATTACHED_PERSONAL_WIKI_ID -> attach refused (400)
-  for (const pageId of [UNATTACHED_PRIVATE_WIKI_ID, UNATTACHED_PERSONAL_WIKI_ID]) {
+  for (const pageId of [UNATTACHED_PRIVATE_WIKI_ID, UNATTACHED_PERSONAL_WIKI_ID, UNATTACHED_EMAIL_WIKI_ID]) {
     const res = await makeApp(OWNER_ID).request(`/api/teams/${TEAM_ID}/resources`, {
       method: 'POST',
       headers: { 'content-type': 'application/json' },
@@ -335,7 +357,7 @@ test('018 Team wiki_page: attach rejects hidden private-space and personal pages
   });
   assert.ok(attachOrg.status === 200 || attachOrg.status === 201);
 
-  // REST GET /api/teams/:id projection for OWNER_ID (cannot see PRIVATE_SPACE_WIKI_ID or PERSONAL_WIKI_ID)
+  // REST GET /api/teams/:id projection for OWNER_ID (cannot see private-space, personal, routed-email, or deleted private pages)
   const ownerDetail = await makeApp(OWNER_ID).request(`/api/teams/${TEAM_ID}`);
   assert.equal(ownerDetail.status, 200);
   const ownerBody = (await ownerDetail.json()) as {
@@ -344,10 +366,15 @@ test('018 Team wiki_page: attach rejects hidden private-space and personal pages
   const ownerById = new Map(ownerBody.resources.map((r) => [r.resource_id, r]));
   assert.equal(ownerById.get(ORG_WIKI_ID)?.access, 'visible');
   assert.equal(ownerById.get(ORG_WIKI_ID)?.label, 'CANARY-ORG-LABEL');
-  assert.equal(ownerById.get(PRIVATE_SPACE_WIKI_ID)?.access, 'restricted', 'hidden private-space wiki page must be restricted');
-  assert.equal(ownerById.get(PRIVATE_SPACE_WIKI_ID)?.label, null, 'hidden private-space wiki label must be redacted');
-  assert.equal(ownerById.get(PERSONAL_WIKI_ID)?.access, 'restricted', 'hidden personal wiki page must be restricted');
-  assert.equal(ownerById.get(PERSONAL_WIKI_ID)?.label, null, 'hidden personal wiki label must be redacted');
+  for (const [label, pageId] of [
+    ['private-space', PRIVATE_SPACE_WIKI_ID],
+    ['personal', PERSONAL_WIKI_ID],
+    ['routed-email', ROUTED_EMAIL_WIKI_ID],
+    ['deleted-private', DELETED_PRIVATE_WIKI_ID],
+  ] as const) {
+    assert.equal(ownerById.get(pageId)?.access, 'restricted', `hidden ${label} wiki page must be restricted`);
+    assert.equal(ownerById.get(pageId)?.label, null, `hidden ${label} wiki label must be redacted`);
+  }
 
   // REST GET /api/teams/:id projection for MEMBER_HIDDEN_ID (owns PERSONAL_WIKI_ID and is in PRIVATE_SPACE_ID)
   const hiddenMemberDetail = await makeApp(MEMBER_HIDDEN_ID).request(`/api/teams/${TEAM_ID}`);
@@ -360,23 +387,31 @@ test('018 Team wiki_page: attach rejects hidden private-space and personal pages
   assert.equal(memberById.get(PRIVATE_SPACE_WIKI_ID)?.label, 'CANARY-PRIVATE-LABEL');
   assert.equal(memberById.get(PERSONAL_WIKI_ID)?.access, 'visible');
   assert.equal(memberById.get(PERSONAL_WIKI_ID)?.label, 'CANARY-PERSONAL-LABEL');
+  assert.equal(memberById.get(ROUTED_EMAIL_WIKI_ID)?.access, 'visible');
+  assert.equal(memberById.get(ROUTED_EMAIL_WIKI_ID)?.label, 'CANARY-ROUTED-EMAIL-LABEL');
 
-  // MCP getTeamProfile & getTeamContext also redact hidden wiki_page labels
+  // MCP getTeamProfile & getTeamContext also redact hidden/routed/deleted wiki_page labels
   const mcpAccess = { org_id: ORG_ID, user_id: OWNER_ID, role: 'owner' as const };
   const mcpProfile = await getTeamProfile(mcpAccess, { team_id: TEAM_ID });
-  assert.equal(mcpProfile.status, 'ok');
-  const mcpById = new Map(mcpProfile.profile.resources.map((r) => [r.resource_id, r]));
-  assert.equal(mcpById.get(PRIVATE_SPACE_WIKI_ID)?.access, 'restricted');
-  assert.equal(mcpById.get(PRIVATE_SPACE_WIKI_ID)?.label, null);
-  assert.equal(mcpById.get(PERSONAL_WIKI_ID)?.access, 'restricted');
-  assert.equal(mcpById.get(PERSONAL_WIKI_ID)?.label, null);
+  assert.equal(mcpProfile.status, 'resolved');
+  const mcpById = new Map(mcpProfile.resources.map((r) => [r.resource_id, r]));
+  for (const [label, pageId] of [
+    ['private-space', PRIVATE_SPACE_WIKI_ID],
+    ['personal', PERSONAL_WIKI_ID],
+    ['routed-email', ROUTED_EMAIL_WIKI_ID],
+    ['deleted-private', DELETED_PRIVATE_WIKI_ID],
+  ] as const) {
+    assert.equal(mcpById.get(pageId)?.access, 'restricted', `MCP profile ${label} wiki page must be restricted`);
+    assert.equal(mcpById.get(pageId)?.label, null, `MCP profile ${label} wiki label must be redacted`);
+  }
   assert.equal(mcpById.get(ORG_WIKI_ID)?.access, 'visible');
 
   const mcpContext = await getTeamContext(mcpAccess, { team_id: TEAM_ID });
-  assert.equal(mcpContext.status, 'ok');
-  const ctxById = new Map(mcpContext.context.resources.map((r) => [r.resource_id, r]));
-  assert.equal(ctxById.get(PRIVATE_SPACE_WIKI_ID)?.label, null);
-  assert.equal(ctxById.get(PERSONAL_WIKI_ID)?.label, null);
+  assert.equal(mcpContext.status, 'resolved');
+  const ctxById = new Map(mcpContext.resources.map((r) => [r.resource_id, r]));
+  for (const pageId of [PRIVATE_SPACE_WIKI_ID, PERSONAL_WIKI_ID, ROUTED_EMAIL_WIKI_ID, DELETED_PRIVATE_WIKI_ID]) {
+    assert.equal(ctxById.get(pageId)?.label, null);
+  }
 });
 
 test('020 Employee sub-routes & costs: hidden employee returns 404 on all 4 sub-routes for guests; cost fields null for guests only', async () => {
@@ -625,4 +660,20 @@ test('N2 Realtime: agent:presence and agent:heartbeat:turn route by people visib
     false,
     'unshared guest must not receive any agent:heartbeat:turn',
   );
+
+  // 4. Defense-in-depth raw org: emit uses ONE batched SQL query (SPEED1) and never leaks to unshared guests
+  memberEvents.length = 0;
+  sharedGuestEvents.length = 0;
+  unsharedGuestEvents.length = 0;
+  const spy = t.mock.method(db, 'execute');
+  const beforePresence = spy.mock.callCount();
+  sockets.to(`org:${ORG_ID}`).emit('agent:presence', { employee_id: HIDDEN_EMPLOYEE_ID, status: 'degraded' });
+  await waitUntil(
+    () => memberEvents.some((e) => e.event === 'agent:presence' && e.data.employee_id === HIDDEN_EMPLOYEE_ID),
+    'raw org: agent:presence reaches member',
+  );
+  await delay(200);
+  assert.equal(spy.mock.callCount() - beforePresence, 1, 'raw org: agent:presence uses single batched SQL query');
+  assert.equal(sharedGuestEvents.length, 0);
+  assert.equal(unsharedGuestEvents.length, 0);
 });
