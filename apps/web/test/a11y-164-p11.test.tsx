@@ -2,11 +2,13 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
-import { createElement } from 'react';
+import { createElement, type ComponentProps } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import ts from 'typescript';
 import { TaskCardUnified, type UnifiedTask } from '../src/components/task-card-unified';
 import { TabStrip } from '../src/components/tab-strip';
+
+type TabStripProps = ComponentProps<typeof TabStrip>;
 
 // 164 P11 (NEONFULL-023): the axe WCAG 2.1 AA findings on the five core
 // pages (/chat, /tasks, /knowledge, /inbox, /settings): unnamed controls,
@@ -305,9 +307,10 @@ test('023: every TipTap editor (role textbox) has an accessible name', () => {
 });
 
 test('023: TabStrip is not a tablist unless its caller makes it one', () => {
-  const html = renderToStaticMarkup(createElement(TabStrip, { children: createElement('button', { type: 'button' }, 'One') }));
+  // Children go as arguments (react/no-children-prop); the cast says they fill the children prop.
+  const html = renderToStaticMarkup(createElement(TabStrip, {} as TabStripProps, createElement('button', { type: 'button' }, 'One')));
   assert.doesNotMatch(html, /role="tablist"/);
-  const tabs = renderToStaticMarkup(createElement(TabStrip, { role: 'tablist', 'aria-label': 'Views', children: createElement('button', { role: 'tab' }, 'One') }));
+  const tabs = renderToStaticMarkup(createElement(TabStrip, { role: 'tablist', 'aria-label': 'Views' } as TabStripProps, createElement('button', { role: 'tab' }, 'One')));
   assert.match(tabs, /role="tablist"/);
 });
 
