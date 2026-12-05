@@ -38,7 +38,7 @@ import { readEmployeeModuleDiscovery } from '../module-discovery.js';
 import { loadEmployeeProjectAccess } from './employee-project-access.js';
 import { peopleViewer, personVisibleSql, withoutHiddenEmails } from '../people-visibility.js';
 import { visibleProjectSql } from '../project-visibility.js';
-import { guardedOriginMessageIdSql, guardedSpaceIdSql } from '../wiki-provenance.js';
+import { guardedOriginMessageIdSql, guardedSpaceIdSql, loadReadableSpaceIdSet } from '../wiki-provenance.js';
 import {
   employeeMcpWikiVisibilityCondition,
   employeeOwnMemoryCondition,
@@ -335,7 +335,7 @@ export function invalidatePlatformContextCacheFor(employeeId: string) {
   }
 }
 
-/** Re-verify cached wiki snippets and context packets against live employee visibility. */
+/** Re-verify cached wiki snippets and context packets against live employee visibility and room provenance. */
 async function filterCachedWikiSnippets(
   parsed: Record<string, unknown>,
   ctx: ToolContext,
@@ -355,7 +355,18 @@ async function filterCachedWikiSnippets(
   ];
   if (slugs.length === 0) return parsed;
   const visibleRows = await db
-    .select({ slug: wikiPages.slug })
+    .select({
+      slug: wikiPages.slug,
+      space_id: guardedSpaceIdSql(employeeUserId, wikiPages.space_id, wikiPages.org_id),
+      origin_space_id: guardedSpaceIdSql(employeeUserId, wikiPages.origin_space_id, wikiPages.org_id),
+      origin_message_id: guardedOriginMessageIdSql(
+        employeeUserId,
+        wikiPages.origin_message_id,
+        wikiPages.origin_space_id,
+        wikiPages.space_id,
+        wikiPages.org_id,
+      ),
+    })
     .from(wikiPages)
     .where(and(
       eq(wikiPages.org_id, ctx.org_id),
@@ -363,16 +374,49 @@ async function filterCachedWikiSnippets(
       inArray(wikiPages.slug, slugs),
       employeeMcpWikiVisibilityCondition(ctx.employee_id, employeeUserId, ctx.org_id),
     ));
-  const allowedSlugs = new Set(visibleRows.map((row) => row.slug));
+  const provenanceBySlug = new Map(visibleRows.map((row) => [row.slug, row]));
+  const readableMatchedSpaces = await loadReadableSpaceIdSet(
+    ctx.org_id,
+    employeeUserId,
+    [
+      ...rawSnippets.map((s) => s.matched_space_id),
+      ...rawPackets.map((p) => p.space_id),
+      ...rawPackets.flatMap((p) => (Array.isArray(p.items) ? p.items.map((i) => i.matched_space_id) : [])),
+    ],
+  );
+  const reproject = <T extends {
+    slug: string;
+    space_id?: string | null;
+    origin_space_id?: string | null;
+    origin_message_id?: string | null;
+    matched_space_id?: string | null;
+  }>(item: T): T => {
+    const live = provenanceBySlug.get(item.slug);
+    return {
+      ...item,
+      space_id: live?.space_id ?? null,
+      origin_space_id: live?.origin_space_id ?? null,
+      origin_message_id: live?.origin_message_id ?? null,
+      matched_space_id: item.matched_space_id && readableMatchedSpaces.has(item.matched_space_id)
+        ? item.matched_space_id
+        : null,
+    };
+  };
   return {
     ...parsed,
-    relevant_wiki_snippets: rawSnippets.filter((s) => allowedSlugs.has(s.slug)),
-    context_packets: rawPackets.map((packet) => {
-      const items = Array.isArray(packet.items)
-        ? packet.items.filter((item) => allowedSlugs.has(item.slug))
-        : [];
-      return { ...packet, item_count: items.length, items };
-    }),
+    relevant_wiki_snippets: rawSnippets
+      .filter((s) => provenanceBySlug.has(s.slug))
+      .map((s) => reproject(s)),
+    context_packets: rawPackets
+      .filter((packet) => !packet.space_id || readableMatchedSpaces.has(packet.space_id))
+      .map((packet) => {
+        const items = Array.isArray(packet.items)
+          ? packet.items
+              .filter((item) => provenanceBySlug.has(item.slug))
+              .map((item) => reproject(item))
+          : [];
+        return { ...packet, item_count: items.length, items };
+      }),
   };
 }
 

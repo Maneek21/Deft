@@ -13,6 +13,7 @@ import {
   guardedSpaceIdSql,
   guardedSpaceNameSql,
   loadReadableSpaceIdSet,
+  sanitizeWikiOpsLogDetails,
   visibleWikiCitationCountSql,
 } from '../lib/wiki-provenance.js';
 import { lockWikiPageForLinkWrite } from '../lib/wiki-page-link-lock.js';
@@ -66,13 +67,55 @@ function slugify(title: string): string {
     .slice(0, 80);
 }
 
-function visibleWikiOpsLogCondition(userId: string) {
-  return or(
+function visibleWikiOpsLogCondition(userId: string, orgId: string) {
+  const primaryVisible = or(
     sql`${wikiOpsLog.page_id} IS NULL`,
     and(
+      eq(wikiPages.org_id, orgId),
       eq(wikiPages.is_deleted, false),
       visibleWikiPageCondition(userId),
     ),
+  );
+  const detailsPageIdExpr = (key: 'page_a' | 'page_b') => sql`CASE
+    WHEN jsonb_typeof(${wikiOpsLog.details}) = 'object'
+      AND jsonb_typeof(${wikiOpsLog.details}->${key}) = 'object'
+    THEN ${wikiOpsLog.details}->${key}->>'id'
+    ELSE NULL
+  END`;
+  const detailsPageSlugExpr = (key: 'page_a' | 'page_b') => sql`CASE
+    WHEN jsonb_typeof(${wikiOpsLog.details}) = 'object'
+      AND jsonb_typeof(${wikiOpsLog.details}->${key}) = 'object'
+    THEN ${wikiOpsLog.details}->${key}->>'slug'
+    WHEN jsonb_typeof(${wikiOpsLog.details}) = 'object'
+      AND jsonb_typeof(${wikiOpsLog.details}->${key}) = 'string'
+    THEN ${wikiOpsLog.details}->>${key}
+    ELSE NULL
+  END`;
+  const refPageVisible = (key: 'page_a' | 'page_b') => {
+    const idExpr = detailsPageIdExpr(key);
+    const slugExpr = detailsPageSlugExpr(key);
+    return sql`(
+      (${idExpr} IS NULL AND ${slugExpr} IS NULL)
+      OR (${idExpr} IS NOT NULL AND EXISTS (
+        SELECT 1 FROM wiki_pages
+        WHERE wiki_pages.id = ${idExpr}
+          AND wiki_pages.org_id = ${orgId}
+          AND wiki_pages.is_deleted = false
+          AND ${visibleWikiPageCondition(userId)}
+      ))
+      OR (${idExpr} IS NULL AND ${slugExpr} IS NOT NULL AND EXISTS (
+        SELECT 1 FROM wiki_pages
+        WHERE wiki_pages.slug = ${slugExpr}
+          AND wiki_pages.org_id = ${orgId}
+          AND wiki_pages.is_deleted = false
+          AND ${visibleWikiPageCondition(userId)}
+      ))
+    )`;
+  };
+  return and(
+    primaryVisible,
+    refPageVisible('page_a'),
+    refPageVisible('page_b'),
   );
 }
 
@@ -364,32 +407,40 @@ wikiRoutes.get('/log', async (c) => {
     const limit = Math.min(parseInt(c.req.query('limit') || '50'), 100);
     const offset = (page - 1) * limit;
 
+    const viewer = await peopleViewer(user.org_id, user.id);
     const conditions: any[] = [
       eq(wikiOpsLog.org_id, user.org_id),
-      visibleWikiOpsLogCondition(user.id),
+      visibleWikiOpsLogCondition(user.id, user.org_id),
     ];
     if (opFilter) conditions.push(eq(wikiOpsLog.operation, opFilter));
 
-    const entries = await db.select({
+    const rawEntries = await db.select({
       id: wikiOpsLog.id,
       operation: wikiOpsLog.operation,
       page_id: wikiOpsLog.page_id,
       details: wikiOpsLog.details,
-      performed_by: wikiOpsLog.performed_by,
+      performed_by: viewer.guest
+        ? sql<string | null>`CASE
+            WHEN ${wikiOpsLog.performed_by} = 'system' THEN 'system'
+            ELSE ${guardedPersonFieldSql(viewer, wikiOpsLog.performed_by)}
+          END`
+        : wikiOpsLog.performed_by,
       created_at: wikiOpsLog.created_at,
       page_title: wikiPages.title,
       page_slug: wikiPages.slug,
     })
       .from(wikiOpsLog)
-      .leftJoin(wikiPages, eq(wikiOpsLog.page_id, wikiPages.id))
+      .leftJoin(wikiPages, and(eq(wikiOpsLog.page_id, wikiPages.id), eq(wikiPages.org_id, user.org_id)))
       .where(and(...conditions))
       .orderBy(desc(wikiOpsLog.created_at))
       .limit(limit)
       .offset(offset);
 
+    const entries = await sanitizeWikiOpsLogDetails(user.org_id, user.id, rawEntries);
+
     const [countResult] = await db.select({ count: sql<number>`count(*)` })
       .from(wikiOpsLog)
-      .leftJoin(wikiPages, eq(wikiOpsLog.page_id, wikiPages.id))
+      .leftJoin(wikiPages, and(eq(wikiOpsLog.page_id, wikiPages.id), eq(wikiPages.org_id, user.org_id)))
       .where(and(...conditions));
 
     return c.json({ entries, total: Number(countResult?.count || 0), page, limit });
@@ -468,11 +519,11 @@ wikiRoutes.get('/stats', async (c) => {
       count: sql<number>`count(*)`,
     })
       .from(wikiOpsLog)
-      .leftJoin(wikiPages, eq(wikiOpsLog.page_id, wikiPages.id))
+      .leftJoin(wikiPages, and(eq(wikiOpsLog.page_id, wikiPages.id), eq(wikiPages.org_id, orgId)))
       .where(and(
         eq(wikiOpsLog.org_id, orgId),
         sql`${wikiOpsLog.created_at} > NOW() - INTERVAL '7 days'`,
-        visibleWikiOpsLogCondition(user.id),
+        visibleWikiOpsLogCondition(user.id, orgId),
       ))
       .groupBy(wikiOpsLog.operation);
 
@@ -494,20 +545,22 @@ wikiRoutes.get('/stats', async (c) => {
 wikiRoutes.get('/contradictions', async (c) => {
   try {
     const user = c.get('user');
-    const entries = await db.select({
+    const rawEntries = await db.select({
       id: wikiOpsLog.id,
       details: wikiOpsLog.details,
       created_at: wikiOpsLog.created_at,
     })
       .from(wikiOpsLog)
-      .leftJoin(wikiPages, eq(wikiOpsLog.page_id, wikiPages.id))
+      .leftJoin(wikiPages, and(eq(wikiOpsLog.page_id, wikiPages.id), eq(wikiPages.org_id, user.org_id)))
       .where(and(
         eq(wikiOpsLog.org_id, user.org_id),
         eq(wikiOpsLog.operation, 'contradiction'),
-        visibleWikiOpsLogCondition(user.id),
+        visibleWikiOpsLogCondition(user.id, user.org_id),
       ))
       .orderBy(desc(wikiOpsLog.created_at))
       .limit(50);
+
+    const entries = await sanitizeWikiOpsLogDetails(user.org_id, user.id, rawEntries);
 
     return c.json({ contradictions: entries });
   } catch (err) {
@@ -671,7 +724,7 @@ wikiRoutes.get('/doctor', async (c) => {
       .from(wikiPages)
       .where(and(visiblePageBase, noVisibleLinksOrCitations));
 
-    const contradictions = await db.select({
+    const rawContradictions = await db.select({
       id: wikiOpsLog.id,
       details: wikiOpsLog.details,
       created_at: wikiOpsLog.created_at,
@@ -680,22 +733,24 @@ wikiRoutes.get('/doctor', async (c) => {
       page_title: wikiPages.title,
     })
       .from(wikiOpsLog)
-      .leftJoin(wikiPages, eq(wikiOpsLog.page_id, wikiPages.id))
+      .leftJoin(wikiPages, and(eq(wikiOpsLog.page_id, wikiPages.id), eq(wikiPages.org_id, user.org_id)))
       .where(and(
         eq(wikiOpsLog.org_id, user.org_id),
         eq(wikiOpsLog.operation, 'contradiction'),
-        visibleWikiOpsLogCondition(user.id),
+        visibleWikiOpsLogCondition(user.id, user.org_id),
       ))
       .orderBy(desc(wikiOpsLog.created_at))
       .limit(20);
 
+    const contradictions = await sanitizeWikiOpsLogDetails(user.org_id, user.id, rawContradictions);
+
     const [contradictionsCount] = await db.select({ count: sql<number>`count(*)` })
       .from(wikiOpsLog)
-      .leftJoin(wikiPages, eq(wikiOpsLog.page_id, wikiPages.id))
+      .leftJoin(wikiPages, and(eq(wikiOpsLog.page_id, wikiPages.id), eq(wikiPages.org_id, user.org_id)))
       .where(and(
         eq(wikiOpsLog.org_id, user.org_id),
         eq(wikiOpsLog.operation, 'contradiction'),
-        visibleWikiOpsLogCondition(user.id),
+        visibleWikiOpsLogCondition(user.id, user.org_id),
       ));
 
     return c.json({
