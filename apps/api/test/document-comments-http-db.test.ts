@@ -606,6 +606,8 @@ async function deliverAgain(job: NoticeJob): Promise<void> {
 test('owner review (a): a comment whose first delivery fails after it committed still tells each person exactly once, from its queued job', { skip }, async () => {
   const { owner, member, member2 } = fx.people;
   const doc = await twoBlocks(fx.workspaceDriveId, token('ra1'), 'Durable comment plan');
+  // The notice jobs earlier tests left queued run first, so only this comment's job is claimed below.
+  await runNoticeJobs();
   let failures = 0;
   // The mention's write fails twice, before anything is stored: at the attempt
   // right after the commit, and at the queued job's first attempt (a database
