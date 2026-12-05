@@ -23,6 +23,8 @@ import { safeTestDatabaseUrl } from './fixtures/safe-test-database.js';
 const { HUMAN_TOOLS } = await import('../src/lib/mcp-tools/human.js');
 const { ALL_TOOLS } = await import('../src/lib/mcp-tools/index.js');
 const { closeDb } = await import('../src/lib/db.js');
+const { agentRoutes } = await import('../src/routes/agent.js');
+const { _getScheduledJobHandlerForTest } = await import('../src/workers/index.js');
 
 const url = safeTestDatabaseUrl();
 const skip = !url;
@@ -36,7 +38,7 @@ type Answer = { isError: boolean; content: any; text: string };
 
 before(async () => {
   if (skip) return;
-  fx = await setupDrivesFixture('s1mcp');
+  fx = await setupDrivesFixture('s1mcp', { routes: [{ path: '/api/agent', app: agentRoutes }] });
   const { rows: [employee] } = await fx.client.query('SELECT id, slug FROM agent_employees WHERE user_id = $1', [fx.people.agentUser]);
   employeeId = employee.id;
   employeeSlug = employee.slug;
@@ -257,4 +259,119 @@ test('document_comment: an unhealthy employee\'s comment waits for approval, and
   } finally {
     await setTrust('standard');
   }
+});
+
+// ---------------------------------------------------------------------------
+// Owner review (a): a retry never adds a notice, even once the queued notice job runs.
+
+const NOTICE_JOB = 'document-notice';
+
+/** Runs every notice job queued for the thread `commentId` through the registered handler, `times` times each. */
+async function runCommentNoticeJobs(commentId: string, times = 1): Promise<number> {
+  const { rows } = await fx.client.query(`SELECT id, data FROM job_queue WHERE org_id = $1 AND name = $2 AND data->>'commentId' = $3`,
+    [fx.orgId, NOTICE_JOB, commentId]);
+  const handler = await _getScheduledJobHandlerForTest(NOTICE_JOB);
+  assert.ok(handler, 'the notice job is registered');
+  for (let round = 0; round < times; round++) {
+    for (const job of rows) await handler({ id: job.id, name: NOTICE_JOB, data: job.data, attempts: 1, orgId: fx.orgId });
+  }
+  return rows.length;
+}
+
+test('owner review (a): a person\'s MCP retry with the same key makes no second comment, job or notice, however often the job runs', { skip }, async () => {
+  const { member2 } = fx.people;
+  const doc = await memberDocument('durable-retry');
+  await fx.share(doc.id, { user: member2 }, 'comment');
+  const args = { document_id: doc.id, body_markdown: `Durable ${token('drbody')} [[deft:person:${fx.people.member}]]`, idempotency_key: `dr-${run}` };
+  const first = await person(args, personCtx(member2));
+  assert.equal(first.isError, false, first.text);
+  const commentId = first.content.comment_id;
+  const again = await person(args, personCtx(member2));
+  assert.equal(again.content.replayed, true);
+  assert.equal(await runCommentNoticeJobs(commentId, 2), 1, 'one notice job for the comment, not one per call');
+  assert.equal((await threadsOf(doc.id)).length, 1, 'one thread');
+  assert.equal(await noticeCount(commentId), 1, 'the mentioned member is told once');
+});
+
+// ---------------------------------------------------------------------------
+// Owner review (e): the comment_on_document approval lifecycle. An unhealthy
+// employee's comment waits for approval; its requester is the employee's own
+// user, an agent, so an owner or admin reviews it as the fallback.
+
+const previewPath = (actionId: string) => `/api/agent/actions/${actionId}/comment-preview`;
+
+/** An unhealthy employee's comment on a new document of the member's, waiting for approval: its action, document and words. */
+async function queuedEmployeeComment(label: string) {
+  const doc = await memberDocument(label);
+  await fx.share(doc.id, { user: fx.people.agentUser }, 'comment');
+  const phrase = token(`${label}words`);
+  await setTrust('autonomous', true);
+  try {
+    const queued = await employee({ document_id: doc.id, body_markdown: `Please tighten ${phrase}`, idempotency_key: `${label}-${run}` },
+      employeeCtx('autonomous'));
+    assert.equal(queued.content.status, 'queued_for_approval', queued.text);
+  } finally {
+    await setTrust('standard');
+  }
+  const [action] = await actionsOf(doc.id);
+  assert.equal(action.approval_status, 'pending');
+  assert.equal(action.user_id, fx.people.agentUser, 'the employee is the requester');
+  const [thread] = await threadsOf(doc.id);
+  return { action, doc, phrase, threadId: thread.id as string };
+}
+
+const EMPTY_BODY = { type: 'doc', content: [] };
+
+test('owner review (e): the fallback reviewer reads the pending comment while they can open the document; nobody else does', { skip }, async () => {
+  const { admin, owner, member } = fx.people;
+  const { action, doc, phrase } = await queuedEmployeeComment('fallback-preview');
+  const refused = async (userId: string, who: string) => {
+    const response = await fx.request(userId, 'GET', previewPath(action.id));
+    const raw = await response.text();
+    assert.equal(response.status, 404, `${who}: ${raw}`);
+    assert.ok(!raw.includes(phrase) && !raw.includes(doc.id), `${who}: nothing of the comment or the document`);
+  };
+  await refused(admin, 'the admin who can\'t open the document');
+  await refused(member, 'a member who can open it but doesn\'t review the action');
+
+  await fx.share(doc.id, { user: admin }, 'view');
+  const read = await fx.request(admin, 'GET', previewPath(action.id));
+  assert.equal(read.status, 200, await read.clone().text());
+  const { comment } = await read.json();
+  assert.equal(comment.document.id, doc.id);
+  assert.ok(text(comment.body_json).includes(phrase), 'the words the agent proposes');
+  await refused(owner, 'the other fallback reviewer, who can\'t open it');
+});
+
+test('owner review (e): approved after the employee lost comment access, the approval fails for good and the hidden comment\'s text is cleared', { skip }, async () => {
+  const { admin } = fx.people;
+  const { action, doc, phrase, threadId } = await queuedEmployeeComment('lost-access');
+  await fx.share(doc.id, { user: fx.people.agentUser }, 'view');
+  await fx.request(admin, 'POST', `/api/agent/actions/${action.id}/approve`);
+  const { rows: [after] } = await fx.client.query('SELECT approval_status, error, executed_at FROM agent_actions WHERE id = $1', [action.id]);
+  assert.notEqual(after.approval_status, 'pending', 'not reopened');
+  assert.equal(after.approval_status, 'approved', 'settled as approved and failed');
+  assert.ok(after.error, 'with a plain error');
+  assert.ok(after.executed_at, 'and settled');
+  const { rows: [thread] } = await fx.client.query('SELECT is_deleted, body_json, body_text FROM document_comments WHERE id = $1', [threadId]);
+  assert.equal(thread.is_deleted, true, 'never published');
+  assert.deepEqual(thread.body_json, EMPTY_BODY);
+  assert.equal(thread.body_text, '');
+  assert.ok(!text(thread).includes(phrase));
+  assert.equal(await noticeCount(threadId), 0, 'nobody told');
+});
+
+test('owner review (e): a rejected comment\'s hidden text is cleared; the row stays, deleted', { skip }, async () => {
+  const { admin } = fx.people;
+  const { action, phrase, threadId } = await queuedEmployeeComment('rejected');
+  const rejected = await fx.request(admin, 'POST', `/api/agent/actions/${action.id}/reject`, {});
+  assert.equal(rejected.status, 200, await rejected.clone().text());
+  const { rows: [after] } = await fx.client.query('SELECT approval_status FROM agent_actions WHERE id = $1', [action.id]);
+  assert.equal(after.approval_status, 'rejected');
+  const { rows: [thread] } = await fx.client.query('SELECT is_deleted, body_json, body_text FROM document_comments WHERE id = $1', [threadId]);
+  assert.ok(thread, 'the row stays');
+  assert.equal(thread.is_deleted, true);
+  assert.deepEqual(thread.body_json, EMPTY_BODY);
+  assert.equal(thread.body_text, '');
+  assert.ok(!text(thread).includes(phrase));
 });

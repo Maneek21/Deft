@@ -77,6 +77,10 @@ test('the Inbox row reads "<name> asked to open <title>" and "Wants to edit"; a 
   const hidden = accessRequestRow(item({ ...metadata, requester_user_id: 'user-hidden', requester_is_guest: true }), names);
   assert.equal(hidden.title, 'A collaborator asked to open Board deck');
   assert.ok(!hidden.title.includes('Sam'));
+  // Owner review (c): the API leaves out requester_user_id and requester_is_guest for a reader who can't see the requester.
+  const { requester_user_id: _id, requester_is_guest: _guest, ...stripped } = metadata;
+  assert.equal(accessRequestRow(item(stripped), names).title, 'A collaborator asked to open Board deck');
+  assert.equal(accessRequestRow(item(stripped), names).body, 'Wants to edit');
   // An untitled document, and a role the row doesn't know.
   assert.equal(accessRequestRow(item({ ...metadata, document_title: '   ' }), names).title, 'Sam Lee asked to open Untitled');
   assert.equal(accessRequestRow(item({ ...metadata, role_requested: 'full' }), names).body, 'Wants to view');

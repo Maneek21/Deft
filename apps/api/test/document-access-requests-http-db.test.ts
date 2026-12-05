@@ -14,6 +14,8 @@ import test, { after, before } from 'node:test';
 import { sql } from 'drizzle-orm';
 import pg from 'pg';
 import { closeDb } from '../src/lib/db.js';
+import { dequeueJob, QUEUE_NAMES } from '../src/lib/queues.js';
+import { _getScheduledJobHandlerForTest, _processDequeuedJobForTest } from '../src/workers/index.js';
 import { documentRoleFor } from '../src/lib/document-access.js';
 import * as accessRequestsLib from '../src/lib/document-access-requests.js';
 import { accessRequestReviewers, MAX_ACCESS_REQUEST_REVIEWERS, MAX_PENDING_ACCESS_REQUESTS } from '../src/lib/document-access-requests.js';
@@ -78,19 +80,55 @@ function deadline(ms: number, label: string): { timedOut: Promise<never>; clear:
   return { timedOut, clear: () => clearTimeout(timer) };
 }
 
-/**
- * Waits, at most 10 s, for the reviewer notices requests started after their
- * 202 (ruling 17: the answer doesn't wait for them). Never a fixed sleep.
- */
-async function noticesSettled(): Promise<void> {
-  const settled = lib._accessRequestNoticesSettledForTest?.();
-  if (!settled) return;
-  const limit = deadline(10_000, 'the reviewer notices settle');
+/** The job that writes the request notices (owner review (a)): queued with the request, and with a decline. */
+const NOTICE_JOB = 'document-notice';
+
+/** Runs `fn` with the worker's own log lines kept off the test output. */
+async function quietly<T>(fn: () => Promise<T>): Promise<T> {
+  const { log, error, warn } = console;
+  console.log = () => {};
+  console.error = () => {};
+  console.warn = () => {};
   try {
-    await Promise.race([settled, limit.timedOut]);
+    return await fn();
   } finally {
-    limit.clear();
+    console.log = log;
+    console.error = error;
+    console.warn = warn;
   }
+}
+
+/**
+ * Runs, as the worker would, every notice job of this workspace that is due
+ * (ruling 17: the 202 doesn't wait for them; owner review (a): the reviewers
+ * are told only by the job). Returns how many ran.
+ */
+async function noticesSettled(): Promise<number> {
+  return quietly(async () => {
+    let ran = 0;
+    for (;;) {
+      const job = await dequeueJob(QUEUE_NAMES.SCHEDULED_JOBS, { orgId: fx!.orgId, jobName: NOTICE_JOB });
+      if (!job) return ran;
+      await _processDequeuedJobForTest(QUEUE_NAMES.SCHEDULED_JOBS, job);
+      ran++;
+    }
+  });
+}
+
+type NoticeJob = { id: string; status: string; data: Record<string, unknown> };
+
+/** The notice jobs queued about the request `requestId`. */
+async function noticeJobsOf(requestId: string): Promise<NoticeJob[]> {
+  const { rows } = await fx!.client.query(`SELECT id, status, data FROM job_queue WHERE org_id = $1 AND name = $2 AND data->>'requestId' = $3
+    ORDER BY created_at, id`, [fx!.orgId, NOTICE_JOB, requestId]);
+  return rows;
+}
+
+/** The registered handler, run on a queued job's data as another delivery of that job would be. */
+async function deliverAgain(job: NoticeJob): Promise<void> {
+  const handler = await _getScheduledJobHandlerForTest(NOTICE_JOB);
+  assert.ok(handler, 'the notice job is registered');
+  await quietly(() => handler({ id: job.id, name: NOTICE_JOB, data: job.data, attempts: 2, orgId: fx!.orgId }));
 }
 
 const base = (document: string) => `/api/documents/${document}/access-requests`;
@@ -576,33 +614,55 @@ test('either side of the cap window the answers are the same: 202, then 409 ALRE
   assert.equal(across.stored, 1, '19 recent and one 31 days old: stored');
 });
 
-test('the 202 doesn\'t wait for the reviewers to be told: held back, the request is answered and stored, and the notices come after (ruling 17)', async (t) => {
+test('the 202 doesn\'t wait for the reviewers to be told: the request is answered and stored, and the notices come only from its queued job (ruling 17; owner review (a))', async (t) => {
   if (!fx) return t.skip(SKIP);
   const { member } = fx.people;
-  assert.equal(typeof lib._setBeforeTellReviewersHookForTest, 'function', 'the test hook exists');
   const requester = await person('Answered first');
   const { document } = await documentOf(member, 'Answered before telling');
-  let release!: () => void;
-  const gate = new Promise<void>((resolve) => { release = resolve; });
-  lib._setBeforeTellReviewersHookForTest!(() => gate);
-  let requestId: string;
+  const limit = deadline(5_000, 'the 202 before anyone is told');
   try {
-    const limit = deadline(5_000, 'the 202 while the notices are held back');
-    try {
-      const res = await Promise.race([fx.request(requester, 'POST', base(document), { role: 'view' }), limit.timedOut]);
-      assert.equal(res.status, 202);
-      assert.deepEqual(await json(res), { status: 'requested' });
-    } finally {
-      limit.clear();
-    }
-    requestId = (await onlyRequest(document)).id as string;
-    assert.deepEqual(await noticesOf(requestId), [], 'nobody is told yet');
+    const res = await Promise.race([fx.request(requester, 'POST', base(document), { role: 'view' }), limit.timedOut]);
+    assert.equal(res.status, 202);
+    assert.deepEqual(await json(res), { status: 'requested' });
   } finally {
-    release();
-    lib._setBeforeTellReviewersHookForTest!(null);
+    limit.clear();
   }
+  const requestId = (await onlyRequest(document)).id as string;
+  assert.deepEqual(await noticesOf(requestId), [], 'nobody is told by the request itself');
+  const [job, ...more] = await noticeJobsOf(requestId);
+  assert.ok(job, 'the request queued its notice job in its own transaction');
+  assert.equal(more.length, 0);
+  assert.equal(job.status, 'pending');
+  for (const secret of ['Answered before telling', 'Answered first']) assert.ok(!JSON.stringify(job.data).includes(secret), `the job carries ids only (${secret})`);
+  assert.ok(await noticesSettled() >= 1);
+  assert.deepEqual(await toldAbout(requestId), [member], 'told by the job');
+});
+
+test('owner review (a): the request job run twice, or twice at once, tells each reviewer once; a request decided before it runs tells nobody', async (t) => {
+  if (!fx) return t.skip(SKIP);
+  const { member } = fx.people;
+  const second = await person('Twice reviewer');
+  const requester = await person('Twice asker');
+  const { drive, document } = await documentOf(member, 'Told once');
+  await fx.addDriveMember(drive, { user: second }, 'edit');
+  await call(requester, 'POST', base(document), { role: 'edit' }, 202);
+  const request = await onlyRequest(document);
+  const [job] = await noticeJobsOf(request.id);
+  assert.ok(job, 'queued');
   await noticesSettled();
-  assert.deepEqual(await toldAbout(requestId), [member], 'told after the answer');
+  await deliverAgain(job);
+  await Promise.all([deliverAgain(job), deliverAgain(job)]);
+  assert.deepEqual(await toldAbout(request.id), [member, second].sort(), 'each reviewer once');
+  assert.equal((await itemsOf(request.id)).length, 2, 'one item each');
+
+  // Decided before the job runs: the job tells no reviewer.
+  const late = await documentOf(member, 'Decided first');
+  await call(requester, 'POST', base(late.document), { role: 'view' }, 202);
+  const decided = await onlyRequest(late.document);
+  assert.deepEqual(await decline(member, late.document, decided.id), { status: 'declined' });
+  await noticesSettled();
+  assert.deepEqual(await toldAbout(decided.id), [], 'no reviewer notice for a closed request');
+  assert.deepEqual((await itemsOf(decided.id)).filter((item) => item.state !== 'resolved'), [], 'no open item');
 });
 
 test('a reviewer\'s stored notice doesn\'t name the requester (ruling 19)', async (t) => {
@@ -937,6 +997,35 @@ test('Decline closes the request, clears the items, and tells the requester with
   for (const secret of [document, 'Secret Merger Plan', second]) assert.ok(!JSON.stringify(item).includes(secret));
   const listed = await call(requester, 'GET', '/api/notifications', undefined, 200);
   assert.ok((listed.notifications as any[]).some((row) => row.id === notice.id), 'the requester sees it');
+
+  // Owner review (a): the decline queued its notice job with the decision; run again, or twice at once, it tells nobody twice.
+  const jobs = (await noticeJobsOf(request.id)).filter((job) => job.data.kind === 'access_request_declined');
+  assert.equal(jobs.length, 1, 'the decline queued one notice job');
+  for (const secret of [document, 'Secret Merger Plan', second]) assert.ok(!JSON.stringify(jobs[0]!.data).includes(secret), 'ids of the request only');
+  await noticesSettled();
+  await deliverAgain(jobs[0]!);
+  await Promise.all([deliverAgain(jobs[0]!), deliverAgain(jobs[0]!)]);
+  const { rows: again } = await fx.client.query('SELECT id FROM notifications WHERE user_id = $1', [requester]);
+  assert.equal(again.length, 1, 'still one notice');
+});
+
+test('owner review (a): a decline whose first notice attempt left nothing is told by its queued job, once', async (t) => {
+  if (!fx) return t.skip(SKIP);
+  const { member } = fx.people;
+  const requester = await person('Declined, then told by the job');
+  const { document } = await documentOf(member, 'Declined by the job');
+  await ask(requester, document);
+  const request = await onlyRequest(document);
+  // As if the first attempt after the commit had failed: the notice is not there.
+  assert.deepEqual(await decline(member, document, request.id), { status: 'declined' });
+  await fx.client.query('DELETE FROM attention_items WHERE user_id = $1', [requester]);
+  await fx.client.query('DELETE FROM notifications WHERE user_id = $1', [requester]);
+  const [job] = (await noticeJobsOf(request.id)).filter((row) => row.data.kind === 'access_request_declined');
+  assert.ok(job, 'queued with the decline');
+  await deliverAgain(job);
+  await deliverAgain(job);
+  const { rows } = await fx.client.query(`SELECT id FROM notifications WHERE user_id = $1 AND metadata->>'subtype' = 'access_request_declined'`, [requester]);
+  assert.equal(rows.length, 1, 'the job delivers the decline once');
 });
 
 test('a reviewer who loses edit stops seeing the item; a deleted document\'s item is hidden', async (t) => {
@@ -958,6 +1047,96 @@ test('a reviewer who loses edit stops seeing the item; a deleted document\'s ite
   assert.equal(await shown(member), false, 'a deleted document\'s item is hidden');
   const listed = await call(member, 'GET', '/api/notifications', undefined, 200);
   assert.ok(!(listed.notifications as any[]).some((row) => row.metadata?.access_request_id === request.id), 'and its notice');
+});
+
+// ── Owner review (c): a request's notice lives as long as the request, for its editors ──
+
+/** What `userId` reads of the request's notice: in /api/notifications (rows and unread count) and /api/inbox (rows and count). */
+async function noticeSeenBy(userId: string, requestId: string): Promise<{ listed: boolean; unread: number; inbox: boolean; inboxCount: number; raw: string }> {
+  const notices = await call(userId, 'GET', '/api/notifications', undefined, 200);
+  const ids = (await noticesOf(requestId)).filter((row) => row.user_id === userId).map((row) => row.id as string);
+  const listed = (notices.notifications as any[]).some((row) => ids.includes(row.id));
+  const inbox = await call(userId, 'GET', '/api/inbox', undefined, 200);
+  const counted = await call(userId, 'GET', '/api/inbox?count_only=1', undefined, 200);
+  return {
+    listed,
+    unread: notices.unread_count,
+    inbox: JSON.stringify(inbox).includes(ids[0] ?? 'none'),
+    inboxCount: Number(counted.unread_count),
+    raw: JSON.stringify(notices) + JSON.stringify(inbox),
+  };
+}
+
+test('owner review (c): a reviewer lowered to Can view, or reading a decided request, no longer gets its notice from /api/notifications or /api/inbox, nor in their counts', async (t) => {
+  if (!fx) return t.skip(SKIP);
+  const { member } = fx.people;
+  const lowered = await person('Lowered reviewer');
+  const requester = await person('Asker of a closing request');
+  const { drive, document } = await documentOf(member, 'Closing request');
+  await fx.addDriveMember(drive, { user: lowered }, 'edit');
+  await ask(requester, document);
+  const request = await onlyRequest(document);
+  const before = await noticeSeenBy(lowered, request.id);
+  assert.equal(before.listed, true, 'an editor gets it');
+  assert.equal(before.inbox, true, 'in the Inbox too');
+  const memberBefore = await noticeSeenBy(member, request.id);
+  assert.equal(memberBefore.listed, true);
+
+  await fx.addDriveMember(drive, { user: lowered }, 'view');
+  const after = await noticeSeenBy(lowered, request.id);
+  assert.equal(after.listed, false, 'Can view: not in /api/notifications');
+  assert.equal(after.unread, before.unread - 1, 'nor in its unread count');
+  assert.equal(after.inbox, false, 'nor in /api/inbox');
+  assert.equal(after.inboxCount, before.inboxCount - 1, 'nor in its count');
+
+  // Decided: gone for the reviewer who can still edit.
+  assert.deepEqual(await decline(member, document, request.id), { status: 'declined' });
+  const decided = await noticeSeenBy(member, request.id);
+  assert.equal(decided.listed, false, 'a decided request: not in /api/notifications');
+  assert.equal(decided.unread, memberBefore.unread - 1);
+  assert.equal(decided.inbox, false, 'nor in /api/inbox');
+  assert.equal(decided.inboxCount, memberBefore.inboxCount - 1);
+});
+
+test('owner review (c): a guest reviewer who can no longer see the requester gets no requester_user_id or requester_is_guest from notifications, the Inbox or attention', async (t) => {
+  if (!fx) return t.skip(SKIP);
+  const { member, guest } = fx.people;
+  const requester = await person('Seen then hidden');
+  // A chat of the guest and the requester only, so the guest sees the requester while it lasts.
+  const chat = randomUUID();
+  await fx.client.query('INSERT INTO spaces (id, org_id, name, type, created_by) VALUES ($1, $2, $3, $4, $5)',
+    [chat, fx.orgId, `seen-${chat.slice(0, 8)}`, 'private', member]);
+  for (const user of [guest, requester]) {
+    await fx.client.query('INSERT INTO space_members (id, space_id, user_id) VALUES ($1, $2, $3)', [randomUUID(), chat, user]);
+  }
+  const { document } = await documentOf(member, 'Guest reviews');
+  await fx.share(document, { user: guest }, 'edit');
+  await ask(requester, document, 'edit');
+  const request = await onlyRequest(document);
+  assert.ok((await toldAbout(request.id)).includes(guest), 'the guest, who sees the requester, is asked');
+  const attentionOf = async () => JSON.stringify((await call(guest, 'GET', '/api/attention?lane=needs_you', undefined, 200)).items
+    .filter((row: any) => row.source_id === request.id));
+  assert.ok((await attentionOf()).includes(requester), 'while the guest sees them, the item names the requester');
+
+  await fx.removeSpaceMember(chat, guest);
+  const notices = await call(guest, 'GET', '/api/notifications', undefined, 200);
+  const mine = (notices.notifications as any[]).filter((row) => row.metadata?.access_request_id === request.id);
+  assert.equal(mine.length, 1, 'the notice is still shown: the guest can still edit, and the request is pending');
+  for (const field of ['requester_user_id', 'requester_is_guest']) {
+    assert.equal(Object.hasOwn(mine[0].metadata, field), false, `notifications: no ${field}`);
+  }
+  assert.ok(!JSON.stringify(notices).includes(requester), 'notifications: nothing names the requester');
+  const inbox = await call(guest, 'GET', '/api/inbox', undefined, 200);
+  assert.ok(!JSON.stringify(inbox).includes(requester), 'Inbox: nothing names the requester');
+  const items = await attentionOf();
+  assert.ok(items.includes(request.id), 'the attention item is still shown');
+  assert.ok(!items.includes(requester), 'attention: no requester id');
+  assert.ok(!items.includes('requester_is_guest'), 'attention: no requester_is_guest');
+  // The member, who sees everyone, still gets both.
+  const memberItems = (await call(member, 'GET', '/api/notifications', undefined, 200)).notifications as any[];
+  const memberNotice = memberItems.find((row) => row.metadata?.access_request_id === request.id);
+  assert.equal(memberNotice?.metadata.requester_user_id, requester);
+  assert.equal(memberNotice?.metadata.requester_is_guest, false);
 });
 
 // ── Decisions under shareDocument's lock order (rulings 15 and 16) ──────────

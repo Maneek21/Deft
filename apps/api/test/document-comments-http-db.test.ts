@@ -68,7 +68,33 @@ mock.module(new URL('../src/lib/org-ai-config.ts', import.meta.url).href, { name
   getOrgAIConfig: async () => ({ api_keys: {} }),
 } });
 
+/**
+ * Owner review (a): set by a test to fail a comment notice's write, through
+ * the real createNotificationIfAllowed. `before` runs before the real insert
+ * (a write that never happens), `after` after it (so a throw rolls the insert
+ * back when it runs in a transaction). Each gets the recipient and the type.
+ */
+const inject: {
+  before?: (userId: string, type: string) => Promise<void>;
+  after?: (userId: string, type: string) => Promise<void>;
+} = {};
+const actualPolicy = await import('../src/lib/notification-policy.js');
+mock.module(new URL('../src/lib/notification-policy.ts', import.meta.url).href, { namedExports: {
+  ...actualPolicy,
+  createNotificationIfAllowed: async (...args: Parameters<typeof actualPolicy.createNotificationIfAllowed>) => {
+    const values = args[0];
+    const type = String(values.type);
+    const comment = type === 'document_mention' || type === 'document_comment';
+    if (comment && inject.before) await inject.before(values.user_id, type);
+    const row = await actualPolicy.createNotificationIfAllowed(...args);
+    if (comment && inject.after) await inject.after(values.user_id, type);
+    return row;
+  },
+} });
+
 const { runAgentQuery } = await import('../src/lib/agent-runner.js');
+const { dequeueJob, QUEUE_NAMES } = await import('../src/lib/queues.js');
+const { _getScheduledJobHandlerForTest, _processDequeuedJobForTest } = await import('../src/workers/index.js');
 const { ensureDeftyDm, ensureDeftyMembership } = await import('../src/lib/ensure-defty-membership.js');
 const { handleAgentReply } = await import('../src/workers/handlers/agent-reply.js');
 const { agentRoutes } = await import('../src/routes/agent.js');
@@ -523,6 +549,144 @@ test('fix round 1 (2): an edit that adds a mention sends document_mention to the
   assert.equal((await fx.request(member, 'PATCH', commentsPath(doc.id, `/${threadId}`), { body_json: commentBody('Second draft', [member2, admin, member]) })).status, 200);
   assert.equal((await fx.request(member, 'PATCH', commentsPath(doc.id, `/${threadId}`), { resolved: true })).status, 200);
   assert.deepEqual(await noticesOf(threadId), [[member2, 'document_mention'], [owner, 'document_comment'], [admin, 'document_mention']].sort());
+});
+
+// ---------------------------------------------------------------------------
+// Owner review (a): a comment's notices survive a failure after the comment
+// committed. The write queues a `document-notice` job in its own transaction;
+// the job writes each notice once, under a lock on that notice, and throws so
+// the queue runs it again.
+
+const NOTICE_JOB = 'document-notice';
+
+type NoticeJob = { id: string; status: string; data: Record<string, unknown> };
+
+/** The notice jobs queued for a thread (or one reply in it). */
+async function noticeJobs(key: 'commentId' | 'replyId', id: string): Promise<NoticeJob[]> {
+  const { rows } = await fx.client.query(`SELECT id, status, data FROM job_queue WHERE org_id = $1 AND name = $2 AND data->>'${key}' = $3
+    ORDER BY created_at, id`, [fx.orgId, NOTICE_JOB, id]);
+  return rows;
+}
+
+/** Runs `fn` with the worker's own log lines kept off the test output. */
+async function quietly<T>(fn: () => Promise<T>): Promise<T> {
+  const { log, error, warn } = console;
+  console.log = () => {};
+  console.error = () => {};
+  console.warn = () => {};
+  try {
+    return await fn();
+  } finally {
+    console.log = log;
+    console.error = error;
+    console.warn = warn;
+  }
+}
+
+/** Claims and runs, through the worker, every due notice job of this workspace. Returns how many ran. */
+async function runNoticeJobs(): Promise<number> {
+  return quietly(async () => {
+    let ran = 0;
+    for (;;) {
+      const job = await dequeueJob(QUEUE_NAMES.SCHEDULED_JOBS, { orgId: fx.orgId, jobName: NOTICE_JOB });
+      if (!job) return ran;
+      await _processDequeuedJobForTest(QUEUE_NAMES.SCHEDULED_JOBS, job);
+      ran++;
+    }
+  });
+}
+
+/** The registered handler, run on a queued job's data as another delivery of that job would be. */
+async function deliverAgain(job: NoticeJob): Promise<void> {
+  const handler = await _getScheduledJobHandlerForTest(NOTICE_JOB);
+  assert.ok(handler, 'the notice job is registered');
+  await quietly(() => handler({ id: job.id, name: NOTICE_JOB, data: job.data, attempts: 2, orgId: fx.orgId }));
+}
+
+test('owner review (a): a comment whose first delivery fails after it committed still tells each person exactly once, from its queued job', { skip }, async () => {
+  const { owner, member, member2 } = fx.people;
+  const doc = await twoBlocks(fx.workspaceDriveId, token('ra1'), 'Durable comment plan');
+  let failures = 0;
+  // The mention's write fails once, before anything is stored: a database that was down at that moment.
+  inject.before = async (userId, type) => {
+    if (userId === member2 && type === 'document_mention' && failures === 0) {
+      failures++;
+      throw new Error('injected: the notice write failed');
+    }
+  };
+  let threadId: string;
+  try {
+    threadId = await quietly(() => startThread(member, doc.id, doc.a, commentBody('Please look', [member2])));
+  } finally {
+    delete inject.before;
+  }
+  assert.equal(failures, 1, 'the first attempt failed');
+  assert.ok(!(await noticesOf(threadId)).some(([user]) => user === member2), 'the failed notice is not there yet');
+  const [job, ...moreJobs] = await noticeJobs('commentId', threadId);
+  assert.ok(job, 'the comment queued its notice job with it');
+  assert.equal(moreJobs.length, 0, 'one job for the comment');
+  assert.ok(!text(job.data).includes('Please look'), 'the job carries no comment text');
+  assert.ok(!text(job.data).includes('Durable comment plan'), 'nor the document title');
+
+  assert.ok(await runNoticeJobs() >= 1);
+  assert.deepEqual(await noticesOf(threadId), [[member2, 'document_mention'], [owner, 'document_comment']].sort(), 'each person once');
+
+  // The job delivered again, and two deliveries at once, tell nobody twice.
+  await deliverAgain(job);
+  await Promise.all([deliverAgain(job), deliverAgain(job)]);
+  assert.deepEqual(await noticesOf(threadId), [[member2, 'document_mention'], [owner, 'document_comment']].sort());
+});
+
+test('owner review (a): a reply whose notice write is rolled back is delivered once by the job; a recipient who can no longer open the document gets nothing', { skip }, async () => {
+  const { owner, member, member2 } = fx.people;
+  const drive = await memberDrive('Owner review: durable reply');
+  const doc = await twoBlocks(drive, token('ra2'), 'Durable reply plan');
+  await fx.share(doc.id, { user: member2 }, 'comment');
+  await fx.share(doc.id, { user: owner }, 'comment');
+  const threadId = await startThread(member2, doc.id, doc.a, commentBody('Thread start'));
+  await runNoticeJobs();
+  // The thread's author is told of the reply; the write fails after its insert, so it rolls back.
+  inject.after = async (userId, type) => {
+    if (userId === member2 && type === 'document_comment') throw new Error('injected: failed after the insert');
+  };
+  let replyId: string;
+  try {
+    const reply = await quietly(() => fx.request(owner, 'POST', commentsPath(doc.id, `/${threadId}/replies`), { body_json: commentBody('A reply', [member]) }));
+    assert.equal(reply.status, 201, await reply.clone().text());
+    replyId = (await reply.json()).id;
+  } finally {
+    delete inject.after;
+  }
+  const replyNotices = async () => (await fx.client.query(`SELECT user_id, type::text AS type FROM notifications WHERE org_id = $1
+    AND metadata->>'reply_id' = $2`, [fx.orgId, replyId])).rows.map((row) => [row.user_id, row.type]).sort();
+  assert.ok(!(await replyNotices()).some(([user]) => user === member2), 'the rolled-back notice is not stored');
+  assert.equal((await noticeJobs('replyId', replyId)).length, 1, 'the reply queued its notice job');
+
+  // member2 loses the document before the job runs: they are not told; the others are, once.
+  await fx.client.query('DELETE FROM document_shares WHERE document_id = $1 AND principal_id = $2', [doc.id, member2]);
+  await runNoticeJobs();
+  assert.deepEqual(await replyNotices(), [[member, 'document_mention']], 'only the person who can still open it');
+});
+
+test('owner review (a): an edit that newly mentions someone queues its notice; the job delivers it once', { skip }, async () => {
+  const { member, member2, admin } = fx.people;
+  const doc = await twoBlocks(fx.workspaceDriveId, token('ra3'), 'Durable edit plan');
+  const threadId = await startThread(member, doc.id, doc.a, commentBody('Draft', [member2]));
+  await runNoticeJobs();
+  inject.before = async (userId) => { if (userId === admin) throw new Error('injected'); };
+  try {
+    const edited = await quietly(() => fx.request(member, 'PATCH', commentsPath(doc.id, `/${threadId}`), { body_json: commentBody('Draft two', [member2, admin]) }));
+    assert.equal(edited.status, 200);
+  } finally {
+    delete inject.before;
+  }
+  assert.ok(!(await noticesOf(threadId)).some(([user]) => user === admin));
+  const jobs = await noticeJobs('commentId', threadId);
+  assert.equal(jobs.length, 2, 'the thread\'s job and the edit\'s');
+  await runNoticeJobs();
+  for (const job of jobs) await deliverAgain(job);
+  assert.equal((await noticesOf(threadId)).filter(([user]) => user === admin).length, 1, 'the newly mentioned person once');
+  assert.equal((await noticesOf(threadId)).filter(([user]) => user === member2).length, 1, 'the person mentioned before, still once');
 });
 
 // ---------------------------------------------------------------------------

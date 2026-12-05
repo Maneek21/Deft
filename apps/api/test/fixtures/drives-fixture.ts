@@ -106,7 +106,8 @@ export async function setupDrivesFixture(label: string, options: DrivesFixtureOp
   const teardown = async () => {
     try {
       const orgs = [orgId, otherOrgId];
-      for (const table of ['attention_events', 'attention_items', 'notifications', 'audit_log', 'oauth_audit_events', 'doc_favorites', 'note_document_map', 'drives_move_runs', 'document_attachments',
+      // job_queue: the notice jobs the document writes queue (owner review (a)); the column has no foreign key.
+      for (const table of ['job_queue', 'attention_events', 'attention_items', 'notifications', 'audit_log', 'oauth_audit_events', 'doc_favorites', 'note_document_map', 'drives_move_runs', 'document_attachments',
         'document_comment_replies', 'document_comments', 'document_block_authors', 'document_versions', 'document_shares', 'document_access_requests', 'documents', 'doc_folders', 'drive_members', 'drives']) {
         await q(`DELETE FROM ${table} WHERE org_id = ANY($1::text[])`, [orgs]);
       }

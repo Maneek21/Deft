@@ -525,6 +525,53 @@ test("a hidden person who wrote the thread and is mentioned in a guest's reply g
   assert.deepEqual((await commentNotices('reply_id', reply.id)).filter(([user]) => user === admin), [[admin, 'document_comment']]);
 });
 
+// Owner review (b): a document-body mention names its author only to a
+// recipient who can see them now (the people rule, from the recipient's
+// side); anyone else reads "A collaborator mentioned you in <title>", and
+// nothing they get carries the author's name or id.
+
+/** A member of the workspace named `name`, in no chat with the guest unless `seenByGuest`. */
+async function namedMember(name: string, seenByGuest: boolean): Promise<string> {
+  const id = await fx.addPerson();
+  await fx.client.query('UPDATE users SET name = $1 WHERE id = $2', [name, id]);
+  if (seenByGuest) await fx.client.query('INSERT INTO space_members (id, space_id, user_id) VALUES ($1, $2, $3)', [randomUUID(), fx.spaces.team, id]);
+  return id;
+}
+
+/** Everything the recipient gets of their notice about `documentId`: the notification, its Inbox item, as JSON. */
+async function everythingTold(userId: string, documentId: string): Promise<{ notices: any[]; items: number; raw: string }> {
+  const notices = await toldAbout(userId, documentId);
+  const { rows: notificationRows } = await fx.client.query(`SELECT * FROM notifications WHERE org_id = $1 AND user_id = $2
+    AND type = 'document_mention' AND metadata->>'document_id' = $3`, [fx.orgId, userId, documentId]);
+  const { rows: items } = await fx.client.query(`SELECT * FROM attention_items WHERE org_id = $1 AND user_id = $2
+    AND metadata->>'legacy_notification_id' = ANY($3::text[])`, [fx.orgId, userId, notificationRows.map((row) => row.id)]);
+  return { notices, items: items.length, raw: JSON.stringify(notificationRows) + JSON.stringify(items) };
+}
+
+test('owner review (b): a member the guest can\'t see mentions the guest in a document body: "A collaborator mentioned you in …", with no name or id of theirs', { skip }, async () => {
+  const { guest } = fx.people;
+  const hidden = await namedMember('Hortensia Unseenmember', false);
+  const plan = await guestDocument(fx.workspaceDriveId, 'Hidden author plan');
+  await store(plan, doc(text('Over to '), mention('person', guest)), hidden);
+  await drain();
+  const { notices, items, raw } = await everythingTold(guest, plan);
+  assert.equal(notices.length, 1, 'the guest is told once');
+  assert.equal(notices[0].title, 'A collaborator mentioned you in Hidden author plan');
+  for (const secret of ['Hortensia', 'Unseenmember', hidden]) assert.ok(!raw.includes(secret), `nothing the guest gets names ${secret}`);
+  assert.equal(items, 1, 'its Inbox item is checked too');
+});
+
+test('owner review (b): a member the guest can see is still named', { skip }, async () => {
+  const { guest } = fx.people;
+  const seen = await namedMember('Valentina Seenmember', true);
+  const plan = await guestDocument(fx.workspaceDriveId, 'Seen author plan');
+  await store(plan, doc(text('Over to '), mention('person', guest)), seen);
+  await drain();
+  const { notices } = await everythingTold(guest, plan);
+  assert.equal(notices.length, 1);
+  assert.equal(notices[0].title, 'Valentina Seenmember mentioned you in Seen author plan');
+});
+
 test("a store holding only an employee's edits tells the people it mentions, as that employee", { skip }, async () => {
   const { agentUser, member2 } = fx.people;
   const report = await fx.insertDocument({ driveId: fx.workspaceDriveId, title: 'Agent report' });
