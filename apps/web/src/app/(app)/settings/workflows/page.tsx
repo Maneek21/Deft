@@ -5,6 +5,8 @@
 // and action checkboxes (add_comment / assign_to / add_label / notify).
 import { useCallback, useEffect, useState } from 'react';
 import { api } from '@/lib/api';
+import { useAuth } from '@/lib/auth-context';
+import { canWriteWorkflowRules } from '@/lib/workflow-rules-access';
 import { Bell, CheckSquare, Loader2, MessageSquare, Plus, Tags, Trash2, Zap, X } from 'lucide-react';
 
 type WorkflowRule = {
@@ -32,6 +34,9 @@ const TARGET_STATUSES: Array<{ value: string; label: string }> = [
 ];
 
 export default function TaskRulesPage() {
+  const { user } = useAuth();
+  // Guests cannot manage task rules (the API refuses them); everyone else can.
+  const canWrite = canWriteWorkflowRules(user?.role);
   const [rules, setRules] = useState<WorkflowRule[]>([]);
   const [loading, setLoading] = useState(true);
   const [creating, setCreating] = useState(false);
@@ -149,7 +154,7 @@ export default function TaskRulesPage() {
               Run deterministic task automations for simple, repeatable handoffs.
             </p>
           </div>
-          {!creating && (
+          {canWrite && !creating && (
             <button onClick={() => setCreating(true)}
               className="flex min-h-10 shrink-0 items-center gap-1.5 whitespace-nowrap px-3 py-1.5 rounded-lg text-[13px] font-medium text-white"
               style={{ background: 'var(--accent)' }}>
@@ -164,7 +169,7 @@ export default function TaskRulesPage() {
           <WorkflowNote icon={Bell} title="Quiet automation" body="Best for small operational nudges, not complex agent plans." />
         </div>
 
-        {creating && (
+        {canWrite && creating && (
           <div className="mb-6 p-4 rounded-xl"
             style={{ background: 'var(--surface-container)', border: '1px solid var(--border)' }}>
             <div className="flex items-center justify-between mb-3">
@@ -294,6 +299,7 @@ export default function TaskRulesPage() {
                       When status → <strong>{toStatus}</strong>, do <strong>{actionSummary}</strong>
                     </div>
                   </div>
+                  {canWrite && (
                   <div className="flex items-center gap-2">
                     <button onClick={() => handleToggleActive(rule)}
                       className="text-[11px] px-2 py-1 rounded"
@@ -308,6 +314,7 @@ export default function TaskRulesPage() {
                       <Trash2 size={13} />
                     </button>
                   </div>
+                  )}
                 </div>
               );
             })}

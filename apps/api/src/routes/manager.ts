@@ -13,6 +13,7 @@ import {
 import { generateOneOnePrep } from '../services/oneone-prep.js';
 import { DEFTY_EMAIL } from '../lib/ensure-defty-membership.js';
 import { peopleViewer } from '../lib/people-visibility.js';
+import { isManager } from '../middleware/privacy-guard.js';
 
 export const managerRoutes = new Hono();
 
@@ -86,6 +87,12 @@ managerRoutes.post('/oneone-prep', async (c) => {
 
     if (!body.report_id || typeof body.report_id !== 'string') {
       return c.json({ error: 'report_id is required', code: 'VALIDATION_ERROR' }, 400);
+    }
+
+    // Managers only (active owners and admins, read from org_members), with
+    // the refusal Defty gives for the same request (lib/agent-context.ts prep_oneone).
+    if (!(await isManager(user.id, user.org_id))) {
+      return c.json({ error: 'Manager role required. Only org owners and admins can generate 1:1 preps.', code: 'FORBIDDEN' }, 403);
     }
 
     // The report must be an active member of this workspace (never a person
