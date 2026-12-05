@@ -6,7 +6,7 @@ import { getOrgTimezone, getDayBoundaries } from '../lib/task-dates.js';
 import {readEmailCalendarOccurrences} from '../lib/email-calendar-projection.js';
 import { liveHumanCalendarEventCondition } from '../lib/calendar-event-visibility.js';
 import { assignedToUserSql, liveProjectSql } from '../lib/my-tasks.js';
-import { loadVisibleReminderSource } from '../lib/reminder-source.js';
+import { loadVisibleReminderSources } from '../lib/reminder-source.js';
 
 export const calendarRoutes = new Hono();
 
@@ -121,15 +121,16 @@ calendarRoutes.get('/', async (c) => {
 
   // A message reminder shows its source message while the user can still
   // read it, and is hidden otherwise, as on the Reminders page.
-  const visibleReminders = [];
-  for (const { source_message_id: sourceMessageId, ...reminder } of reminderRows) {
-    if (!sourceMessageId) {
-      visibleReminders.push(reminder);
-      continue;
-    }
-    const source = await loadVisibleReminderSource({ sourceMessageId, orgId: user.org_id, userId: user.id });
-    if (source) visibleReminders.push({ ...reminder, message: source.preview });
-  }
+  const sources = await loadVisibleReminderSources({
+    sourceMessageIds: reminderRows.flatMap((row) => (row.source_message_id ? [row.source_message_id] : [])),
+    orgId: user.org_id,
+    userId: user.id,
+  });
+  const visibleReminders = reminderRows.flatMap(({ source_message_id: sourceMessageId, ...reminder }) => {
+    if (!sourceMessageId) return [reminder];
+    const source = sources.get(sourceMessageId);
+    return source ? [{ ...reminder, message: source.preview }] : [];
+  });
 
   return c.json({
     tasks: taskRows,

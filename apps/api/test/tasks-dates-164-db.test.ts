@@ -56,6 +56,8 @@ const READABLE_MESSAGE = p('readable-message');
 const LEFT_MESSAGE = p('left-message');
 const PLAIN_REMINDER = p('plain-reminder');
 const SOURCE_REMINDER = p('source-reminder');
+const SECOND_MESSAGE = p('second-message');
+const SECOND_SOURCE_REMINDER = p('second-source-reminder');
 const LEFT_SOURCE_REMINDER = p('left-source-reminder');
 const OTHER_ORG_REMINDER = p('other-org-reminder');
 const FEED_TOKEN = p('feed-token-0123456789');
@@ -104,6 +106,7 @@ before(async () => {
     `INSERT INTO messages (id, org_id, space_id, user_id, content) VALUES ($1, $3, $4, $5, $6), ($2, $3, $7, $5, $8)`,
     [READABLE_MESSAGE, LEFT_MESSAGE, ORG, ROOM, OWNER, `${TOKEN} readable source`, LEFT_ROOM, `${TOKEN} left source`],
   );
+  await q(`INSERT INTO messages (id, org_id, space_id, user_id, content) VALUES ($1, $2, $3, $4, $5)`, [SECOND_MESSAGE, ORG, ROOM, OWNER, `<p>${TOKEN} second source</p>`]);
 
   const suffix = String(stamp).slice(-5);
   const projects: Array<[string, string, boolean, boolean]> = [
@@ -151,6 +154,12 @@ before(async () => {
             ($3, $5, $6, 'Message reminder', $9, false, $11),
             ($4, $8, $6, $12, $9, false, NULL)`,
     [PLAIN_REMINDER, SOURCE_REMINDER, LEFT_SOURCE_REMINDER, OTHER_ORG_REMINDER, ORG, MEMBER, `${TOKEN} plain reminder`, OTHER_ORG, remindAt, READABLE_MESSAGE, LEFT_MESSAGE, `${TOKEN} other workspace reminder`],
+  );
+
+  await q(
+    `INSERT INTO reminders (id, org_id, user_id, message, remind_at, is_sent, source_message_id)
+     VALUES ($1, $2, $3, 'Message reminder', $4, false, $5)`,
+    [SECOND_SOURCE_REMINDER, ORG, MEMBER, remindAt, SECOND_MESSAGE],
   );
 
   if ((await q(`SELECT to_regclass('public.ics_publish_tokens') AS t`)).rows[0].t) {
@@ -305,11 +314,17 @@ test('021: calendar reminders are this workspace\'s and follow their source mess
   const byId = new Map(reminders.map((reminder) => [reminder.id, reminder]));
   assert.ok(byId.has(PLAIN_REMINDER), 'a plain reminder is shown');
   assert.equal(byId.get(SOURCE_REMINDER)?.message, `${TOKEN} readable source`, 'a message reminder shows its source text');
+  // Three message reminders, one unreadable: each readable one keeps its own source.
+  assert.equal(byId.get(SECOND_SOURCE_REMINDER)?.message, `${TOKEN} second source`, 'the second message reminder shows its own source');
   assert.ok(!byId.has(LEFT_SOURCE_REMINDER), 'a reminder whose source the user can no longer read is hidden');
   assert.ok(!byId.has(OTHER_ORG_REMINDER), 'a reminder from another workspace is not shown');
 
   const page = await call(MEMBER, '/api/reminders', (async () => (await import('../src/routes/reminders.js')).reminderRoutes)(), 'GET', '');
   assert.equal(page.status, 200, page.text);
+  const pageById = new Map((page.json() as Array<{ id: string; message: string }>).map((reminder) => [reminder.id, reminder.message]));
+  assert.equal(pageById.get(SOURCE_REMINDER), `${TOKEN} readable source`);
+  assert.equal(pageById.get(SECOND_SOURCE_REMINDER), `${TOKEN} second source`);
+  assert.ok(!pageById.has(LEFT_SOURCE_REMINDER));
   assert.deepEqual(
     ids(page.json()).filter((id: string) => id.includes(String(stamp))).sort(),
     [...byId.keys()].filter((id) => id.includes(String(stamp))).sort(),
