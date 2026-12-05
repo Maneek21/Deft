@@ -165,7 +165,7 @@ test("B4: the scoped chat list keys are found; a chat's own keys and other lists
 test("B4: a chat list read through the loss record can't bring back a chat lost while it was in flight", async () => {
   const ledger = new LostSpaceLedger();
   let answer!: (spaces: Array<{ id: string; name: string }>) => void;
-  const inFlight = readSpaceListThroughLedger(ledger, () => new Promise((resolve) => { answer = resolve; }));
+  const inFlight = readSpaceListThroughLedger(ledger, () => new Promise<Array<{ id: string; name: string }>>((resolve) => { answer = resolve; }));
   // Lost while the read is in flight; the server's answer, from before the loss, still lists it.
   ledger.lose('room-design');
   answer([{ id: 'room-design', name: 'design' }, { id: 'room-b', name: 'b' }]);
