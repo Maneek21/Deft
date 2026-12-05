@@ -4,6 +4,8 @@ import { db } from '../lib/db.js';
 import { wikiPages } from '@deft/db/schema';
 import { visibleWikiPageCondition } from '../lib/wiki-visibility.js';
 import { GUEST_ORG_MEMORY_CODE, GUEST_ORG_MEMORY_ERROR, isGuestRole } from '../lib/guest-org-memory.js';
+import { readableSpaceSql } from '../lib/space-visibility.js';
+import { guardedSpaceIdSql } from '../lib/wiki-provenance.js';
 
 export const decisionRoutes = new Hono();
 
@@ -30,14 +32,17 @@ decisionRoutes.get('/', async (c) => {
   }
 
   if (spaceId) {
-    conditions.push(eq(wikiPages.space_id, spaceId));
+    conditions.push(
+      eq(wikiPages.space_id, spaceId),
+      readableSpaceSql(user.id, wikiPages.space_id, wikiPages.org_id),
+    );
   }
 
   const results = await db
     .select({
       id: wikiPages.id,
       decision_text: wikiPages.title,
-      space_id: wikiPages.space_id,
+      space_id: guardedSpaceIdSql(user.id, wikiPages.space_id, wikiPages.org_id),
       tags: wikiPages.tags,
       confidence: wikiPages.confidence,
       // is_reversed derived: confidence < 0.5 OR 'reversed' in tags
@@ -68,7 +73,7 @@ decisionRoutes.get('/:id', async (c) => {
     .select({
       id: wikiPages.id,
       decision_text: wikiPages.title,
-      space_id: wikiPages.space_id,
+      space_id: guardedSpaceIdSql(user.id, wikiPages.space_id, wikiPages.org_id),
       tags: wikiPages.tags,
       confidence: wikiPages.confidence,
       created_at: wikiPages.created_at,
@@ -165,7 +170,7 @@ decisionRoutes.patch('/:id', async (c) => {
     .select({
       id: wikiPages.id,
       decision_text: wikiPages.title,
-      space_id: wikiPages.space_id,
+      space_id: guardedSpaceIdSql(user.id, wikiPages.space_id, wikiPages.org_id),
       tags: wikiPages.tags,
       confidence: wikiPages.confidence,
       created_at: wikiPages.created_at,
