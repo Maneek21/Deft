@@ -22,15 +22,23 @@ export function writerName(writer: BlockWriter | null | undefined, names: Readon
   return { text: HIDDEN_COLLABORATOR, agent: false };
 }
 
+/** The same writer: the same person and the same agent, by id (two hidden people both read "A collaborator"). */
+const sameWriter = (a: BlockWriter, b: BlockWriter) =>
+  (a.user_id ?? null) === (b.user_id ?? null) && (a.agent_user_id ?? null) === (b.agent_user_id ?? null);
+
 /**
- * The hover line for a block: "Written by {name}, {time} · Last changed by {name}". A block from before authorship was
- * kept (no `created_by`) reads "Last changed by {name}, {time}". The time is when the block was last written.
+ * The hover line for a block. The time is when the block was last written, so it sits beside whoever wrote it last
+ * (6b final review M1): "Written by {creator} · Last changed by {last}, {time}", or "Written by {name}, {time}" when
+ * the writer also changed it last. A block from before authorship was kept (no `created_by`) reads
+ * "Last changed by {name}, {time}".
  */
 export function authorshipLine(author: BlockAuthor, names: ReadonlyMap<string, string>, relative: (iso: string) => string = formatRelative): string {
   const time = relative(author.last_at);
   const last = writerName(author.last_by, names).text;
   if (!author.created_by) return `Last changed by ${last}, ${time}`;
-  return `Written by ${writerName(author.created_by, names).text}, ${time} · Last changed by ${last}`;
+  const created = writerName(author.created_by, names).text;
+  if (sameWriter(author.created_by, author.last_by)) return `Written by ${created}, ${time}`;
+  return `Written by ${created} · Last changed by ${last}, ${time}`;
 }
 
 /** The distinct writers credited with a change, in order, each named once. */

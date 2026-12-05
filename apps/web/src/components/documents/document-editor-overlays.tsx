@@ -6,8 +6,8 @@
 //   access and up. It reads the browser's selection, so it works in a
 //   read-only editor too (a commenter's), and makes a draft: the selection's
 //   top-level block and its anchor (lib/comment-anchors.ts).
-// - AuthorshipHover: hovering a block shows "Written by {name}, {time} ·
-//   Last changed by {name}" (lib/document-authorship.ts), from S5's ids,
+// - AuthorshipHover: hovering a block shows "Written by {name} · Last
+//   changed by {name}, {time}" (lib/document-authorship.ts), from S5's ids,
 //   named through the viewer's members list. The page passes authors only
 //   to someone who can edit and isn't a guest.
 

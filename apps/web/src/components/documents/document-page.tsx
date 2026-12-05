@@ -323,10 +323,12 @@ function useDisplayOrder(editor: Editor | null, model: SuggestionPreviewModel | 
   return editor && model ? order : null;
 }
 
-export function DocumentPage({ documentId, reviewId = null }: {
+export function DocumentPage({ documentId, reviewId = null, commentId = null }: {
   documentId: string;
   /** `?review=<suggestion id>`: open that suggestion's review (the approval card's "Review in document"). */
   reviewId?: string | null;
+  /** `?comment=<thread id>`: open Comments on that thread (a comment notice's link; 6b final review I4). */
+  commentId?: string | null;
 }) {
   const router = useRouter();
   const { user, org, sessionCacheScope: scope } = useAuth();
@@ -376,7 +378,8 @@ export function DocumentPage({ documentId, reviewId = null }: {
   });
   const readOnlyJson = live ? content.data?.document.content_json : document?.content_json;
 
-  const [panel, setPanel] = useState<PanelTab | null>(null);
+  // A comment link opens Comments (I4).
+  const [panel, setPanel] = useState<PanelTab | null>(commentId ? 'comments' : null);
   const [dialog, setDialog] = useState<'share' | 'move' | 'delete' | null>(null);
   const [message, setMessage] = useState<{ tone: 'info' | 'warn'; text: string } | null>(null);
   const [deleting, setDeleting] = useState(false);
@@ -477,7 +480,19 @@ export function DocumentPage({ documentId, reviewId = null }: {
   const threads = useDocumentComments(scope, documentId, !!document && !lostAccess);
   const highlights = useMemo(() => commentHighlights(threads.data), [threads.data]);
   const [commentDraft, setCommentDraft] = useState<CommentDraft | null>(null);
-  const [activeComment, setActiveComment] = useState<string | null>(null);
+  const [activeComment, setActiveComment] = useState<string | null>(commentId);
+  // I4: a comment link followed while the page is open (another notice) opens Comments on its thread, closing a review
+  // opened from the banner. The panel shows the thread once the list holds it, and nothing for one it doesn't.
+  const [linkedComment, setLinkedComment] = useState(commentId);
+  if (commentId !== linkedComment) {
+    setLinkedComment(commentId);
+    if (commentId) {
+      setActiveComment(commentId);
+      setCommentDraft(null);
+      setPanel('comments');
+      if (!reviewId) setReviewing(null);
+    }
+  }
   const startComment = useCallback((draft: CommentDraft) => {
     setCommentDraft(draft);
     setActiveComment(null);

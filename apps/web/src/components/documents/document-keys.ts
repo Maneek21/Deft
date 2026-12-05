@@ -26,6 +26,8 @@ export const documentAccessRequestsKey = (scope: SessionScope, documentId: strin
   scoped(scope, `/api/documents/${enc(documentId)}/access-requests`);
 /** S1's comment threads (open and resolved), for anyone who can view the document. */
 export const documentCommentsKey = (scope: SessionScope, documentId: string) => scoped(scope, `/api/documents/${enc(documentId)}/comments`);
+/** An agent's pending comment for its approval card (6b final review I1): answered only to the person who asked. */
+export const agentCommentPreviewKey = (scope: SessionScope, actionId: string) => scoped(scope, `/api/agent/actions/${enc(actionId)}/comment-preview`);
 /** S3's "mentioned in": the places the viewer can see that mention the document. */
 export const documentMentionedInKey = (scope: SessionScope, documentId: string) => scoped(scope, `/api/documents/${enc(documentId)}/mentioned-in`);
 /** S5's who wrote each block, as ids (edit and up, never a guest: callers pass null for anyone else). */

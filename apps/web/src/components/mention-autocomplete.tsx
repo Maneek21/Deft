@@ -21,6 +21,13 @@ type Props = {
   onClose: () => void;
   /** Reports how many options are listed, so the composer knows whether Enter/Tab belong to the popup. */
   onOptionCountChange?: (count: number) => void;
+  /**
+   * People only (a document comment, 6b final review I2): no groups and no @here or @all, which mean
+   * nothing there. The people are the same list either way.
+   */
+  peopleOnly?: boolean;
+  /** Where the list opens: above the composer (chat, the default) or below it (a composer at the top of a panel). */
+  placement?: 'above' | 'below';
 };
 
 function normalizeMembers(list: ApiMember[]): Member[] {
@@ -32,7 +39,7 @@ function normalizeMembers(list: ApiMember[]): Member[] {
   }));
 }
 
-export function MentionAutocomplete({ query, onSelect, onClose, onOptionCountChange }: Props) {
+export function MentionAutocomplete({ query, onSelect, onClose, onOptionCountChange, peopleOnly = false, placement = 'above' }: Props) {
   const [members, setMembers] = useState<Member[]>([]);
   const [groups, setGroups] = useState<MentionGroup[]>([]);
   const sessionRef = useRef(api.getAccessToken());
@@ -69,9 +76,9 @@ export function MentionAutocomplete({ query, onSelect, onClose, onOptionCountCha
       }
     }
     void load();
-    void loadGroups();
+    if (!peopleOnly) void loadGroups();
     return () => { active = false; };
-  }, []);
+  }, [peopleOnly]);
 
   const lowerQuery = query.toLowerCase();
   const filtered = members.filter((m) =>
@@ -81,9 +88,9 @@ export function MentionAutocomplete({ query, onSelect, onClose, onOptionCountCha
   // Partition by kind: humans first, agents second (incl. Defty + BYOA), special last.
   const humans = filtered.filter((m) => m.kind !== 'agent');
   const agents = filtered.filter((m) => m.kind === 'agent');
-  const matchingGroups = matchingMentionGroups(groups, query);
+  const matchingGroups = peopleOnly ? [] : matchingMentionGroups(groups, query);
 
-  const specialOptions = [
+  const specialOptions = peopleOnly ? [] : [
     { id: 'here', name: 'here' },
     { id: 'all', name: 'all' },
   ].filter((o) => o.name.includes(lowerQuery));
@@ -157,7 +164,7 @@ export function MentionAutocomplete({ query, onSelect, onClose, onOptionCountCha
   return (
     <div
       ref={ref}
-      className="absolute bottom-full mb-1 left-0 w-[260px] max-h-[240px] overflow-y-auto rounded-xl py-1 z-30"
+      className={`absolute ${placement === 'below' ? 'top-full mt-1' : 'bottom-full mb-1'} left-0 w-[260px] max-w-full max-h-[240px] overflow-y-auto rounded-xl py-1 z-30`}
       style={{
         background: 'var(--card-bg)',
         border: '1px solid var(--border)',

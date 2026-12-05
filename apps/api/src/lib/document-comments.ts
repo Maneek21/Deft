@@ -436,6 +436,52 @@ export async function storePendingCommentInTx(tx: Tx, orgId: string, actionId: s
   });
 }
 
+/** What the person who asked reads of an agent's pending comment before approving it. */
+export type PendingCommentPreview = {
+  document: { id: string; title: string };
+  block_id: string | null;
+  quote: string | null;
+  body_json: unknown;
+};
+
+/**
+ * An agent's pending comment as the approval card shows it (6b final review
+ * I1), or null. Only for the person who asked (agent_actions.user_id, the
+ * owner's ruling of 13 Nov: only the requester reviews an agent action; an
+ * admin who reviews as the fallback sees no content), only while the action
+ * is pending, and only while they can open the document now (F3): someone
+ * who can't gets nothing, not even its title. The words are read from the
+ * hidden thread stored with the action (storePendingCommentInTx); nothing is
+ * written, so they stay out of the action and the run (rule C4).
+ */
+export async function pendingCommentPreview(userId: string, orgId: string, actionId: string): Promise<PendingCommentPreview | null> {
+  const [action] = await db.select({ params: agentActions.params }).from(agentActions).where(and(
+    eq(agentActions.id, actionId), eq(agentActions.org_id, orgId), eq(agentActions.action, COMMENT_ON_DOCUMENT_ACTION),
+    eq(agentActions.approval_status, 'pending'), eq(agentActions.user_id, userId),
+  )).limit(1);
+  const params = action?.params && typeof action.params === 'object' && !Array.isArray(action.params) ? action.params as Record<string, unknown> : null;
+  const commentId = typeof params?.comment_id === 'string' ? params.comment_id : null;
+  if (!commentId) return null;
+  const [thread] = await db.select({
+    document_id: documentComments.document_id, block_id: documentComments.block_id, anchor: documentComments.anchor, body_json: documentComments.body_json,
+  }).from(documentComments).where(and(
+    eq(documentComments.id, commentId), eq(documentComments.org_id, orgId), eq(documentComments.action_id, actionId),
+    eq(documentComments.is_deleted, true),
+  )).limit(1);
+  if (!thread || thread.document_id !== params?.document_id) return null;
+  if (!(await documentRoleFor(userId, orgId, thread.document_id))) return null;
+  const [document] = await db.select({ title: documents.title }).from(documents).where(and(
+    eq(documents.id, thread.document_id), eq(documents.org_id, orgId), eq(documents.is_deleted, false),
+  )).limit(1);
+  if (!document) return null;
+  return {
+    document: { id: thread.document_id, title: document.title.trim() || 'Untitled' },
+    block_id: thread.block_id,
+    quote: typeof thread.anchor?.quote === 'string' && thread.anchor.quote.trim() ? thread.anchor.quote : null,
+    body_json: thread.body_json,
+  };
+}
+
 /**
  * comment_on_document's executor (lib/agent-actions.ts): shows the action's
  * thread, when its author can still comment on the document, and records

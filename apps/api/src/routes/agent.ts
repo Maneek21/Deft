@@ -54,6 +54,7 @@ import {
   hasHumanMcpBulkProvenance,
 } from '../lib/agent-approval-resolver.js';
 import { isSuggestionApprovalCode, NOT_REQUESTER_MESSAGE, suggestionReviewerRefusal } from '../lib/document-suggestions.js';
+import { pendingCommentPreview } from '../lib/document-comments.js';
 import { generateReceipt } from '../lib/receipts.js';
 import { markWorkIntentDismissedForAction } from '../lib/work-intents.js';
 import { getIO } from '../socket.js';
@@ -1208,6 +1209,27 @@ agentRoutes.get('/actions/:id/task-link-review', async (c) => {
     return c.json({ record: { label: reference.label, href: `/modules/${encodeURIComponent(installation.slug)}/${encodeURIComponent(record.collection_key)}/${encodeURIComponent(record.id)}` }, task: { identifier: `${task.prefix}-${task.number}`, title: task.title, project_name: task.project_name, href: `/tasks?task=${encodeURIComponent(task.id)}` } });
   } catch {
     return c.json({ error: 'Not found', code: 'NOT_FOUND' }, 404);
+  }
+});
+
+// 6b final review I1: an agent's pending document comment, as its approval card
+// shows it, for the person who asked only (lib/document-comments.ts's
+// pendingCommentPreview; the action itself keeps ids only, rule C4). Anyone
+// else, and the requester once they can't open the document, gets 404 with
+// nothing of the comment or its document.
+const actionIdParam = z.string().trim().min(1).max(200);
+agentRoutes.get('/actions/:id/comment-preview', async (c) => {
+  c.header('Cache-Control', 'no-store');
+  const notFound = () => c.json({ error: 'Not found', code: 'NOT_FOUND' }, 404);
+  const actionId = actionIdParam.safeParse(c.req.param('id'));
+  if (!actionId.success) return notFound();
+  try {
+    const user = c.get('user');
+    const preview = await pendingCommentPreview(user.id, user.org_id, actionId.data);
+    return preview ? c.json({ comment: preview }) : notFound();
+  } catch {
+    console.error('[agent] a pending comment preview could not be read');
+    return notFound();
   }
 });
 

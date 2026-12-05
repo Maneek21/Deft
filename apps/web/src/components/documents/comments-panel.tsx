@@ -14,15 +14,25 @@
 //   highlighted text opens its thread here.
 // - The list is read again every few seconds, so two people commenting see
 //   each other's comments without a reload.
+// - 6b final review: typing @ in a comment or a reply offers the people chat's
+//   @ list offers this viewer (MentionAutocomplete over GET /api/members, which
+//   the people rule filters), and a person picked is posted as their native
+//   mention (I2). Bodies show mentions through the authorised chip
+//   (comment-body.tsx, I3). A thread the page asks for (a ?comment= link, or
+//   its highlight clicked) is shown: under the filter it is in, scrolled into
+//   view (I4).
 
-import { useState, type FormEvent } from 'react';
+import { useEffect, useRef, useState, type ChangeEvent, type FormEvent } from 'react';
 import useSWR from 'swr';
 import { api } from '@/lib/api';
 import { formatDateTime, formatRelative } from '@/lib/time';
 import {
-  commentBodyFromText, commentBodyText, commentByline, MAX_COMMENT_CHARS, type CommentDraft, type CommentPerson, type CommentThread,
+  commentBodyFromText, commentByline, MAX_COMMENT_CHARS, type CommentBodyJson, type CommentDraft, type CommentMention, type CommentPerson, type CommentThread,
 } from '@/lib/document-comments';
+import { mentionQueryAtCursor, type MentionSelection } from '@/lib/mention-suggestions';
 import { AIBadge } from '@/components/ai-badge';
+import { MentionAutocomplete } from '@/components/mention-autocomplete';
+import { CommentBody } from './comment-body';
 import type { DocRole } from './document-header';
 import { documentCommentsKey, fetchScopedJson, sendWrite, type Refusal, type SessionScope } from './document-keys';
 
@@ -59,28 +69,75 @@ function Byline({ who, at }: { who: { author: CommentPerson; agent: CommentPerso
   );
 }
 
+/** The @ being typed: what follows it, and where it is in the text. */
+type MentionQuery = { query: string; from: number; to: number };
+
+/** People picked from the @ list (I2), not the special @here and @all, which mean nothing on a comment. */
+const pickedPerson = (selection: MentionSelection): CommentMention | null =>
+  selection.type === 'person' && selection.id !== 'here' && selection.id !== 'all' ? { id: selection.id, name: selection.name } : null;
+
 function Composer({ label, submitLabel, busy, onSubmit, onCancel, autoFocus }: {
-  label: string; submitLabel: string; busy: boolean; onSubmit: (text: string) => Promise<boolean>; onCancel?: () => void; autoFocus?: boolean;
+  label: string; submitLabel: string; busy: boolean; onSubmit: (body: CommentBodyJson) => Promise<boolean>; onCancel?: () => void; autoFocus?: boolean;
 }) {
   const [text, setText] = useState('');
+  // The people picked from the @ list, in order: their "@{name}" in the text is posted as their mention.
+  const [mentions, setMentions] = useState<CommentMention[]>([]);
+  const [mention, setMention] = useState<MentionQuery | null>(null);
+  const field = useRef<HTMLTextAreaElement>(null);
+  // Where the caret goes once a picked name is in the text.
+  const caret = useRef<number | null>(null);
+  useEffect(() => {
+    const at = caret.current;
+    if (at === null || !field.current) return;
+    caret.current = null;
+    field.current.focus();
+    field.current.setSelectionRange(at, at);
+  }, [text]);
+  const change = (event: ChangeEvent<HTMLTextAreaElement>) => {
+    const value = event.target.value;
+    setText(value);
+    const end = event.target.selectionStart;
+    const typed = mentionQueryAtCursor(value.slice(0, end));
+    setMention(typed ? { query: typed.query, from: end - typed.length, to: end } : null);
+  };
+  const pick = (selection: MentionSelection) => {
+    const person = pickedPerson(selection);
+    const at = mention;
+    setMention(null);
+    if (!person || !at) return;
+    const inserted = `@${person.name} `;
+    caret.current = at.from + inserted.length;
+    setText((current) => (current.slice(0, at.from) + inserted + current.slice(at.to)).slice(0, MAX_COMMENT_CHARS));
+    setMentions((current) => [...current, person]);
+  };
   const submit = async (event: FormEvent) => {
     event.preventDefault();
     if (!text.trim() || busy) return;
-    if (await onSubmit(text)) setText('');
+    setMention(null);
+    if (await onSubmit(commentBodyFromText(text, mentions))) {
+      setText('');
+      setMentions([]);
+    }
   };
   return (
     <form onSubmit={(event) => { void submit(event); }} className="flex min-w-0 flex-col gap-2">
-      <textarea
-        value={text}
-        onChange={(event) => setText(event.target.value)}
-        aria-label={label}
-        placeholder={label}
-        maxLength={MAX_COMMENT_CHARS}
-        rows={2}
-        autoFocus={autoFocus}
-        className="min-w-0 resize-y rounded-lg px-2.5 py-1.5 text-[13px]"
-        style={{ background: 'var(--surface)', border: '1px solid var(--outline-variant)', color: 'var(--on-surface)' }}
-      />
+      <div className="relative flex min-w-0 flex-col">
+        <textarea
+          ref={field}
+          value={text}
+          onChange={change}
+          aria-label={label}
+          placeholder={label}
+          maxLength={MAX_COMMENT_CHARS}
+          rows={2}
+          autoFocus={autoFocus}
+          className="min-w-0 resize-y rounded-lg px-2.5 py-1.5 text-[13px]"
+          style={{ background: 'var(--surface)', border: '1px solid var(--outline-variant)', color: 'var(--on-surface)' }}
+        />
+        {mention && (
+          <MentionAutocomplete query={mention.query} onSelect={pick} onClose={() => setMention(null)} peopleOnly placement="below" />
+        )}
+      </div>
       <div className="flex flex-wrap justify-end gap-2">
         {onCancel && <button type="button" disabled={busy} onClick={onCancel} className="deft-btn deft-btn-sm deft-btn-ghost">Cancel</button>}
         <button type="submit" disabled={busy || !text.trim()} className="deft-btn deft-btn-sm deft-btn-primary">{submitLabel}</button>
@@ -99,7 +156,7 @@ function Quote({ text }: { text: string }) {
 
 function Thread({ thread, active, canComment, canDelete, busy, onActivate, onReply, onResolve, onDelete }: {
   thread: CommentThread; active: boolean; canComment: boolean; canDelete: boolean; busy: boolean;
-  onActivate: () => void; onReply: (text: string) => Promise<boolean>; onResolve: (resolved: boolean) => void; onDelete: () => void;
+  onActivate: () => void; onReply: (body: CommentBodyJson) => Promise<boolean>; onResolve: (resolved: boolean) => void; onDelete: () => void;
 }) {
   const [replying, setReplying] = useState(false);
   const [confirmingDelete, setConfirmingDelete] = useState(false);
@@ -115,13 +172,13 @@ function Thread({ thread, active, canComment, canDelete, busy, onActivate, onRep
         {thread.orphaned && <span className="text-[12px]" style={{ color: 'var(--on-surface-variant)' }}>The text this was on was removed.</span>}
       </button>
       <Byline who={thread} at={thread.created_at} />
-      <p className="whitespace-pre-wrap break-words text-[13px] [overflow-wrap:anywhere]" style={{ color: 'var(--on-surface)' }}>{commentBodyText(thread.body_json)}</p>
+      <CommentBody id={thread.id} body={thread.body_json} className="min-w-0 whitespace-pre-wrap break-words text-[13px] [overflow-wrap:anywhere]" style={{ color: 'var(--on-surface)' }} />
       {thread.replies.length > 0 && (
         <ol aria-label="Replies" className="ml-2 flex min-w-0 flex-col gap-1.5 border-l pl-2" style={{ borderColor: 'var(--outline-variant)' }}>
           {thread.replies.map((reply) => (
             <li key={reply.id} className="flex min-w-0 flex-col gap-0.5">
               <Byline who={reply} at={reply.created_at} />
-              <p className="whitespace-pre-wrap break-words text-[13px] [overflow-wrap:anywhere]" style={{ color: 'var(--on-surface)' }}>{commentBodyText(reply.body_json)}</p>
+              <CommentBody id={reply.id} body={reply.body_json} className="min-w-0 whitespace-pre-wrap break-words text-[13px] [overflow-wrap:anywhere]" style={{ color: 'var(--on-surface)' }} />
             </li>
           ))}
         </ol>
@@ -156,8 +213,8 @@ function Thread({ thread, active, canComment, canDelete, busy, onActivate, onRep
       )}
       {replying && canComment && (
         <Composer label="Reply" submitLabel="Reply" busy={busy} autoFocus onCancel={() => setReplying(false)}
-          onSubmit={async (text) => {
-            const done = await onReply(text);
+          onSubmit={async (body) => {
+            const done = await onReply(body);
             if (done) setReplying(false);
             return done;
           }} />
@@ -192,6 +249,29 @@ export function CommentsPanel({ documentId, scope, role, selfId, draft, onDraftD
   const resolved = threads.filter((thread) => thread.resolved_at);
   const shown = filter === 'open' ? open : resolved;
 
+  // I4: the thread the page asks for (a ?comment= link, or its highlight clicked) is shown once it is loaded: the
+  // filter it is under, then scrolled into view. Once per thread asked for, so the reader can change the filter after.
+  // A thread that isn't in the list (gone, or never the reader's to see) reveals nothing and says nothing.
+  const root = useRef<HTMLDivElement>(null);
+  const revealed = useRef<string | null>(null);
+  const target = activeId ? threads.find((thread) => thread.id === activeId) ?? null : null;
+  const targetFilter: Filter | null = target ? (target.resolved_at ? 'resolved' : 'open') : null;
+  useEffect(() => {
+    if (!activeId) {
+      revealed.current = null;
+      return;
+    }
+    if (!targetFilter || revealed.current === activeId) return;
+    if (filter !== targetFilter) {
+      setFilter(targetFilter);
+      return;
+    }
+    revealed.current = activeId;
+    const item = [...(root.current?.querySelectorAll<HTMLElement>('[data-comment-thread]') ?? [])]
+      .find((element) => element.dataset.commentThread === activeId);
+    item?.scrollIntoView({ block: 'nearest' });
+  }, [activeId, targetFilter, filter]);
+
   const write = async (request: () => Promise<Response>, fallback: string): Promise<boolean> => {
     if (busy) return false;
     setBusy(true);
@@ -206,9 +286,9 @@ export function CommentsPanel({ documentId, scope, role, selfId, draft, onDraftD
     return true;
   };
 
-  const startThread = async (text: string) => {
+  const startThread = async (body: CommentBodyJson) => {
     if (!draft) return false;
-    const done = await write(() => api.post(base, { block_id: draft.block_id, anchor: draft.anchor, body_json: commentBodyFromText(text) }),
+    const done = await write(() => api.post(base, { block_id: draft.block_id, anchor: draft.anchor, body_json: body }),
       'Could not add the comment');
     if (done) {
       setFilter('open');
@@ -218,7 +298,7 @@ export function CommentsPanel({ documentId, scope, role, selfId, draft, onDraftD
   };
 
   return (
-    <div className="flex min-w-0 flex-col gap-3 p-3">
+    <div ref={root} className="flex min-w-0 flex-col gap-3 p-3">
       {draft && canComment && (
         <section aria-label="New comment" className="flex min-w-0 flex-col gap-2 rounded-lg p-2" style={{ background: 'var(--surface-container)' }}>
           {draft.anchor.quote.trim() && <Quote text={draft.anchor.quote.trim()} />}
@@ -263,7 +343,7 @@ export function CommentsPanel({ documentId, scope, role, selfId, draft, onDraftD
               canDelete={canComment && (role === 'full' || (!!selfId && thread.author?.id === selfId))}
               busy={busy}
               onActivate={() => onActivate(activeId === thread.id ? null : thread.id)}
-              onReply={(text) => write(() => api.post(`${base}/${encodeURIComponent(thread.id)}/replies`, { body_json: commentBodyFromText(text) }), 'Could not add the reply')}
+              onReply={(body) => write(() => api.post(`${base}/${encodeURIComponent(thread.id)}/replies`, { body_json: body }), 'Could not add the reply')}
               onResolve={(next) => { void write(() => api.patch(`${base}/${encodeURIComponent(thread.id)}`, { resolved: next }), next ? 'Could not resolve the comment' : 'Could not reopen the comment'); }}
               onDelete={() => { void write(() => api.delete(`${base}/${encodeURIComponent(thread.id)}`), 'Could not delete the comment'); }}
             />
