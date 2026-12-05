@@ -46,6 +46,7 @@ import { visibleAttentionCondition } from '../src/lib/attention.js';
 import { documentRoutes } from '../src/routes/documents.js';
 import { crossReferenceRoutes } from '../src/routes/cross-references.js';
 import { handleCrossReference } from '../src/workers/handlers/cross-reference.js';
+import { _getScheduledJobHandlerForTest } from '../src/workers/index.js';
 import { setupDrivesFixture, type DrivesFixture } from './fixtures/drives-fixture.js';
 import { safeTestDatabaseUrl } from './fixtures/safe-test-database.js';
 
@@ -523,6 +524,56 @@ test("a hidden person who wrote the thread and is mentioned in a guest's reply g
   assert.ok(comments);
   const reply = await comments.replyToComment(guest, fx.orgId, plan, threadId, commentBody('Replying to', [admin]));
   assert.deepEqual((await commentNotices('reply_id', reply.id)).filter(([user]) => user === admin), [[admin, 'document_comment']]);
+});
+
+// Owner review fix round 1 (the re-review's issue 1): the people rule is
+// checked again for each recipient on the transaction that writes their
+// notice, under that notice's lock, not from a list read before the wait.
+
+/** Resolves once some session in this database waits for an advisory lock (10 s at most). */
+async function someoneWaitsForAdvisoryLock(): Promise<void> {
+  const deadline = Date.now() + 10_000;
+  while (Date.now() < deadline) {
+    const { rows: [row] } = await db.execute(sql`SELECT count(*)::int AS n FROM pg_locks
+      WHERE locktype = 'advisory' AND NOT granted AND database = (SELECT oid FROM pg_database WHERE datname = current_database())`);
+    if (Number((row as { n: number }).n) > 0) return;
+    await new Promise((resolve) => setTimeout(resolve, 25));
+  }
+  assert.fail('the delivery never waited on the notice lock');
+}
+
+test("fix round 1: a guest's comment job that waits on a notice lock while the guest stops seeing the person mentioned tells them nothing", { skip }, async () => {
+  const { guest } = fx.people;
+  // Both share the team chat with the guest now, so the job lists both as mentioned.
+  const leaving = await namedMember('Lorenzo Leavingchat', true);
+  const staying = await namedMember('Stella Stayingchat', true);
+  const plan = await guestCommentDocument('Guest comment, chat left mid-delivery');
+  const threadId = await commentOn(guest, plan, []);
+  const handler = await _getScheduledJobHandlerForTest('document-notice');
+  assert.ok(handler, 'the notice job is registered');
+  const data = { kind: 'comment', orgId: fx.orgId, documentId: plan, commentId: threadId, replyId: null, actorId: guest,
+    mentioned: [leaving, staying], commenters: [] };
+
+  // Another delivery holds the leaving member's notice lock and writes nothing.
+  await fx.client.query('BEGIN');
+  let delivering: Promise<void> | null = null;
+  try {
+    await fx.client.query('SELECT pg_advisory_xact_lock(hashtextextended($1, 0))',
+      [`document-comment-notice:${fx.orgId}:${threadId}:document_mention:${leaving}`]);
+    delivering = handler({ id: randomUUID(), name: 'document-notice', data, attempts: 1, orgId: fx.orgId });
+    await someoneWaitsForAdvisoryLock();
+    // While the job waits, the guest stops sharing a chat with that member; it commits as the lock is released.
+    await fx.client.query('DELETE FROM space_members WHERE space_id = $1 AND user_id = $2', [fx.spaces.team, leaving]);
+  } finally {
+    await fx.client.query('COMMIT');
+  }
+  await delivering;
+  const told = await commentNotices('comment_id', threadId);
+  assert.deepEqual(told.filter(([user]) => user === leaving), [], 'the member the guest no longer sees is told nothing');
+  assert.deepEqual(told.filter(([user]) => user === staying), [[staying, 'document_mention']], 'the member still in the chat is told once');
+  // Delivered again, still nothing for them.
+  await handler({ id: randomUUID(), name: 'document-notice', data, attempts: 2, orgId: fx.orgId });
+  assert.deepEqual((await commentNotices('comment_id', threadId)).filter(([user]) => user === leaving), []);
 });
 
 // Owner review (b): a document-body mention names its author only to a

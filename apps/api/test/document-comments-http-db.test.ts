@@ -607,33 +607,48 @@ test('owner review (a): a comment whose first delivery fails after it committed 
   const { owner, member, member2 } = fx.people;
   const doc = await twoBlocks(fx.workspaceDriveId, token('ra1'), 'Durable comment plan');
   let failures = 0;
-  // The mention's write fails once, before anything is stored: a database that was down at that moment.
+  // The mention's write fails twice, before anything is stored: at the attempt
+  // right after the commit, and at the queued job's first attempt (a database
+  // that was down for a while).
   inject.before = async (userId, type) => {
-    if (userId === member2 && type === 'document_mention' && failures === 0) {
+    if (userId === member2 && type === 'document_mention' && failures < 2) {
       failures++;
       throw new Error('injected: the notice write failed');
     }
   };
   let threadId: string;
+  let job: NoticeJob | undefined;
   try {
     threadId = await quietly(() => startThread(member, doc.id, doc.a, commentBody('Please look', [member2])));
+    assert.equal(failures, 1, 'the first attempt failed');
+    assert.ok(!(await noticesOf(threadId)).some(([user]) => user === member2), 'the failed notice is not there yet');
+    const [queued, ...moreJobs] = await noticeJobs('commentId', threadId);
+    job = queued;
+    assert.ok(job, 'the comment queued its notice job with it');
+    assert.equal(moreJobs.length, 0, 'one job for the comment');
+    assert.ok(!text(job.data).includes('Please look'), 'the job carries no comment text');
+    assert.ok(!text(job.data).includes('Durable comment plan'), 'nor the document title');
+
+    // Fix round 1 (the review's issue 3): the job's own first attempt, claimed from the queue, fails too, and the queue keeps it for a retry.
+    assert.equal(await runNoticeJobs(), 1, 'the job was claimed and run once');
+    assert.equal(failures, 2, 'and its attempt failed');
+    const { rows: [kept] } = await fx.client.query('SELECT status, attempts, run_at > now() AS later FROM job_queue WHERE id = $1', [job.id]);
+    assert.deepEqual(kept, { status: 'pending', attempts: 1, later: true }, 'rescheduled for a later attempt, not dropped');
+    assert.ok(!(await noticesOf(threadId)).some(([user]) => user === member2), 'still nothing for the mention');
   } finally {
     delete inject.before;
   }
-  assert.equal(failures, 1, 'the first attempt failed');
-  assert.ok(!(await noticesOf(threadId)).some(([user]) => user === member2), 'the failed notice is not there yet');
-  const [job, ...moreJobs] = await noticeJobs('commentId', threadId);
-  assert.ok(job, 'the comment queued its notice job with it');
-  assert.equal(moreJobs.length, 0, 'one job for the comment');
-  assert.ok(!text(job.data).includes('Please look'), 'the job carries no comment text');
-  assert.ok(!text(job.data).includes('Durable comment plan'), 'nor the document title');
 
-  assert.ok(await runNoticeJobs() >= 1);
+  // The failure is gone; the retry falls due and runs.
+  await fx.client.query('UPDATE job_queue SET run_at = now() - interval \'1 second\' WHERE id = $1', [job!.id]);
+  assert.equal(await runNoticeJobs(), 1, 'the retry ran');
+  const { rows: [done] } = await fx.client.query('SELECT status FROM job_queue WHERE id = $1', [job!.id]);
+  assert.equal(done.status, 'completed');
   assert.deepEqual(await noticesOf(threadId), [[member2, 'document_mention'], [owner, 'document_comment']].sort(), 'each person once');
 
   // The job delivered again, and two deliveries at once, tell nobody twice.
-  await deliverAgain(job);
-  await Promise.all([deliverAgain(job), deliverAgain(job)]);
+  await deliverAgain(job!);
+  await Promise.all([deliverAgain(job!), deliverAgain(job!)]);
   assert.deepEqual(await noticesOf(threadId), [[member2, 'document_mention'], [owner, 'document_comment']].sort());
 });
 

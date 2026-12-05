@@ -25,6 +25,7 @@ const { ALL_TOOLS } = await import('../src/lib/mcp-tools/index.js');
 const { closeDb } = await import('../src/lib/db.js');
 const { agentRoutes } = await import('../src/routes/agent.js');
 const { _getScheduledJobHandlerForTest } = await import('../src/workers/index.js');
+const { APPROVAL_INTERRUPTED_ERROR } = await import('../src/lib/agent-action-execution-lease.js');
 
 const url = safeTestDatabaseUrl();
 const skip = !url;
@@ -374,4 +375,45 @@ test('owner review (e): a rejected comment\'s hidden text is cleared; the row st
   assert.deepEqual(thread.body_json, EMPTY_BODY);
   assert.equal(thread.body_text, '');
   assert.ok(!text(thread).includes(phrase));
+});
+
+// Owner review fix round 1 (the re-review's issue 2): an approval whose
+// process went away after it claimed the action is settled as failed by
+// recovery; its comment, still hidden, keeps no text. One the approval had
+// already published keeps its words.
+
+/** Marks the action as claimed by an approval of the admin's whose process then went away: no outcome recorded. */
+async function interruptedApproval(actionId: string): Promise<void> {
+  await fx.client.query(`UPDATE agent_actions SET approval_status = 'approved', approved_at = clock_timestamp(), approved_by_user_id = $2,
+    result = '{"lifecycle_state":"executing"}' WHERE id = $1`, [actionId, fx.people.admin]);
+}
+
+test('fix round 1: an interrupted comment approval, settled as failed by recovery, clears the hidden comment\'s text; a published one keeps it', { skip }, async () => {
+  const { admin } = fx.people;
+  const { action, phrase, threadId } = await queuedEmployeeComment('interrupted');
+  await interruptedApproval(action.id);
+  // The next approval holds the lease, finds no live executor and settles it as failed.
+  await fx.request(admin, 'POST', `/api/agent/actions/${action.id}/approve`);
+  const { rows: [after] } = await fx.client.query('SELECT approval_status, error, executed_at FROM agent_actions WHERE id = $1', [action.id]);
+  assert.equal(after.approval_status, 'approved');
+  assert.equal(after.error, APPROVAL_INTERRUPTED_ERROR, 'settled by recovery');
+  assert.ok(after.executed_at);
+  const { rows: [thread] } = await fx.client.query('SELECT is_deleted, body_json, body_text FROM document_comments WHERE id = $1', [threadId]);
+  assert.ok(thread, 'the row stays');
+  assert.equal(thread.is_deleted, true, 'never published');
+  assert.deepEqual(thread.body_json, EMPTY_BODY);
+  assert.equal(thread.body_text, '');
+  assert.ok(!text(thread).includes(phrase));
+  assert.equal(await noticeCount(threadId), 0, 'nobody told');
+
+  // An approval that published the comment before its process went away: recovery leaves the comment as it is.
+  const published = await queuedEmployeeComment('interrupted-published');
+  await fx.client.query('UPDATE document_comments SET is_deleted = false WHERE id = $1', [published.threadId]);
+  await interruptedApproval(published.action.id);
+  await fx.request(admin, 'POST', `/api/agent/actions/${published.action.id}/approve`);
+  const { rows: [settled] } = await fx.client.query('SELECT error FROM agent_actions WHERE id = $1', [published.action.id]);
+  assert.equal(settled.error, APPROVAL_INTERRUPTED_ERROR);
+  const { rows: [kept] } = await fx.client.query('SELECT is_deleted, body_text FROM document_comments WHERE id = $1', [published.threadId]);
+  assert.equal(kept.is_deleted, false);
+  assert.ok(kept.body_text.includes(published.phrase), 'the published words stay');
 });
