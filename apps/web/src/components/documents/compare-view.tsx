@@ -6,6 +6,10 @@
 // ChangeRow's look, with who made it. People are named through the viewer's
 // members list (lib/document-authorship.ts); an agent's edit reads as the
 // person who asked via the agent, with the AI badge.
+// Browser pass F2: a changed block that carries S5's word-level `inline` ops
+// reads as one run of its text (InlineDiff): the words taken out struck
+// through, the words put in marked as added, each with a label screen readers
+// announce, in the added and removed colours the rows use.
 
 import useSWR from 'swr';
 import type { JSX } from 'react';
@@ -21,8 +25,39 @@ export type BlockChange = {
   change: 'added' | 'removed' | 'changed' | 'moved';
   before_text?: string;
   after_text?: string;
+  /** S5's word-level diff of a changed block (lib/document-diff.ts), when it was within the diff's budget. */
+  inline?: InlineChange[];
   credited: Array<BlockWriter & { version_id: string; kind: string }>;
 };
+
+export type InlineChange = { op: 'eq' | 'ins' | 'del'; text: string };
+
+/** A changed block's word-level ops, when every one is well formed; else null, and the block reads as whole lines. */
+function inlineOps(change: BlockChange): InlineChange[] | null {
+  if (change.change !== 'changed' || !Array.isArray(change.inline) || change.inline.length === 0) return null;
+  const ok = change.inline.every((piece) => !!piece && typeof piece.text === 'string' && (piece.op === 'eq' || piece.op === 'ins' || piece.op === 'del'));
+  return ok ? change.inline : null;
+}
+
+/** One run of a changed block's text: `eq` plain, `del` struck through, `ins` marked as added, each labelled. */
+function InlineDiff({ blockId, ops }: { blockId: string; ops: InlineChange[] }) {
+  return (
+    <p data-inline-diff={blockId} className="min-w-0 whitespace-pre-wrap break-words rounded-[4px] px-[6px] py-[2px] text-[12px] leading-relaxed [overflow-wrap:anywhere]"
+      style={{ color: 'var(--on-surface)' }}>
+      {ops.map((piece, index) => piece.op === 'eq' ? (
+        <span key={index}>{piece.text}</span>
+      ) : piece.op === 'del' ? (
+        <del key={index} className="rounded-[3px] px-[2px] no-underline" style={{ color: 'var(--diff-del-fg)', background: 'var(--diff-del-bg)' }}>
+          <span className="sr-only">removed: </span><span className="line-through">{piece.text}</span>
+        </del>
+      ) : (
+        <ins key={index} className="rounded-[3px] px-[2px] no-underline" style={{ color: 'var(--diff-ins-fg)', background: 'var(--diff-ins-bg)' }}>
+          <span className="sr-only">added: </span><span className="underline decoration-1 underline-offset-2">{piece.text}</span>
+        </ins>
+      ))}
+    </p>
+  );
+}
 
 /** A block's text as ChangeRow draws it. */
 const textNode = (text: string | undefined): ReviewNode | null => (text === undefined ? null : { type: 'paragraph', content: text ? [{ type: 'text', text }] : [] });
@@ -83,7 +118,9 @@ export function CompareView({ documentId, scope, from, to, agentsOnly, names }: 
   }
   return (
     <ol aria-label="Changes" className="flex max-h-[40vh] min-w-0 flex-col overflow-y-auto">
-      {data.changes.map((change) => (
+      {data.changes.map((change) => {
+        const ops = inlineOps(change);
+        return (
         <li key={`${change.block_id}:${change.change}`} className="flex min-w-0 flex-col gap-1 py-2" style={{ borderTop: '1px solid var(--outline-variant)' }}>
           {change.change === 'moved' ? (
             // A moved block's text didn't change: it reads as itself, not as removed and added.
@@ -91,13 +128,16 @@ export function CompareView({ documentId, scope, from, to, agentsOnly, names }: 
               <span className="mr-1 text-[11.5px]" style={{ color: 'var(--on-surface-variant)' }}>Moved:</span>
               {(change.after_text ?? change.before_text ?? '').trim() || 'An empty block'}
             </p>
+          ) : ops ? (
+            <InlineDiff blockId={change.block_id} ops={ops} />
           ) : (
             <ChangeRow before={change.change === 'added' ? null : textNode(change.before_text)}
               after={change.change === 'removed' ? null : textNode(change.after_text)} conflict={false} density="compact" />
           )}
           <ChangeCredit credited={change.credited} names={names} />
         </li>
-      ))}
+        );
+      })}
     </ol>
   );
 }
