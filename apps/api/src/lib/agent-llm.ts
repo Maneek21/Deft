@@ -22,7 +22,7 @@
 import Anthropic from '@anthropic-ai/sdk';
 import type { ResolvedReasonProvider } from './org-ai-config.js';
 import { anthropicClientAddress, requireAiProviderAddress } from './ai-provider-address.js';
-import { anthropicModelForCall } from './anthropic-model.js';
+import { anthropicCallFields, openRouterModelForCall } from './anthropic-model.js';
 import { assertNotPaused } from './paused-start.js';
 
 export type AgentMessageResult = {
@@ -137,8 +137,11 @@ async function callAnthropicAgent(p: CreateAgentMessageParams): Promise<AgentMes
 
   const response = await anthropic.messages.create(
     {
-      // A retired Sonnet 4 id (saved route or config) calls the current Sonnet.
-      model: anthropicModelForCall(p.resolved.model),
+      // A retired Sonnet id (saved route or config) calls the current Sonnet,
+      // and Sonnet 5.5 gets `thinking: between_tools` (see anthropicCallFields).
+      // Its thinking blocks come back in `content`; callers send them back
+      // unchanged on the next turn of a tool loop.
+      ...anthropicCallFields(p.resolved.model),
       max_tokens: p.maxTokens,
       system: cachedSystem,
       messages: p.messages,
@@ -173,7 +176,8 @@ async function callOpenAIAgent(p: CreateAgentMessageParams): Promise<AgentMessag
   const isReasoning = isOpenAIReasoningModel(p.resolved.model.replace(/^openai\//, ''));
 
   const body: any = {
-    model: p.resolved.model,
+    // A retired Anthropic slug saved as an OpenRouter route calls its successor.
+    model: p.resolved.provider === 'openrouter' ? openRouterModelForCall(p.resolved.model) : p.resolved.model,
     messages: toOpenAIMessages(p.system, p.messages),
   };
   if (isReasoning) {

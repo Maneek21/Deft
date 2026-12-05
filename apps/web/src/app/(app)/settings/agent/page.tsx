@@ -28,6 +28,7 @@ import { canManageAgent, OWNER_ONLY_AGENT_NOTE, type AgentManagement } from '@/l
 const MODEL_PRICING: Record<string, { input: number; output: number }> = {
   'anthropic/claude-opus-4-6': { input: 15, output: 75 },
   'anthropic/claude-sonnet-4-6': { input: 3, output: 15 },
+  'anthropic/claude-sonnet-5-5': { input: 2, output: 10 },
   'anthropic/claude-haiku-4-5-20251001': { input: 0.8, output: 4 },
 };
 

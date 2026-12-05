@@ -292,6 +292,24 @@ The response field must answer the user directly. Never put reviewer commentary,
   }
 }
 
+/**
+ * The messages for the next turn of the tool loop: the history, the assistant
+ * reply exactly as the API returned it, then the tool results. The reply must
+ * not be filtered or rebuilt: Sonnet 5.5's `thinking` blocks (with their
+ * signatures) have to go back unchanged alongside the `tool_use` blocks.
+ */
+export function toolLoopContinuation(
+  history: Anthropic.MessageParam[],
+  assistantContent: Anthropic.ContentBlock[],
+  toolResults: Anthropic.ToolResultBlockParam[],
+): Anthropic.MessageParam[] {
+  return [
+    ...history,
+    { role: 'assistant', content: assistantContent },
+    { role: 'user', content: toolResults },
+  ];
+}
+
 export async function runAgentQuery(params: {
   content: string;
   orgId: string;
@@ -1006,11 +1024,7 @@ export async function runAgentQuery(params: {
     }
 
     // Continue conversation with tool results
-    apiMessages = [
-      ...apiMessages,
-      { role: 'assistant' as const, content: response.content },
-      { role: 'user' as const, content: toolResults },
-    ];
+    apiMessages = toolLoopContinuation(apiMessages, response.content, toolResults);
   }
 
   // Exhausting the tool loop must not expose an unverified availability preamble.
