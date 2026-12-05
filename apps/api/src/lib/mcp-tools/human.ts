@@ -105,6 +105,7 @@ import {
 import { manageAgent } from '../agent-management.js';
 import { emailFor, peopleViewer, personVisibleSql, withoutHiddenEmails } from '../people-visibility.js';
 import { leadChangeWriteCondition, projectLeadChangeRefusal } from '../project-lead.js';
+import { projectLifecycleRefusal, projectLifecycleWriteCondition } from '../project-lifecycle.js';
 import { RUNTIME_WORKFLOW_NAMES, RUNTIME_WORKFLOW_SCOPES, isRuntimeWorkflowTool, runtimeWorkflowHasScopes, humanRuntimeWorkflowTool } from '../app-runtime-workflow-tools.js';
 import { deleteOwnNativeEvent } from '../native-event-delete.js';
 import { GUEST_ORG_MEMORY_ERROR, isGuestRole } from '../guest-org-memory.js';
@@ -3983,7 +3984,13 @@ export async function humanProjectArchive(args: Record<string, unknown>, ctx: Hu
   const scopeError = requireScope(ctx, 'write:workspace'); if (scopeError) return scopeError;
   if (typeof args.project_id !== 'string') return errorResult('project_id is required');
   return withIdempotency('project_archive', args, ctx, async () => {
-    const [updated] = await db.update(projects).set({ is_archived: args.archived !== false }).where(and(eq(projects.id, args.project_id as string), eq(projects.org_id, ctx.org_id), eq(projects.is_deleted, false), visibleProjectSql(ctx.user_id))).returning();
+    // Owner, admin or current lead only, never a guest, as REST (lib/project-lifecycle.ts), in the write itself.
+    const [updated] = await db.update(projects).set({ is_archived: args.archived !== false }).where(and(eq(projects.id, args.project_id as string), eq(projects.org_id, ctx.org_id), eq(projects.is_deleted, false), visibleProjectSql(ctx.user_id), projectLifecycleWriteCondition(ctx.org_id, ctx.user_id))).returning();
+    if (!updated) {
+      const [visible] = await db.select({ lead_id: projects.lead_id }).from(projects).where(and(eq(projects.id, args.project_id as string), eq(projects.org_id, ctx.org_id), eq(projects.is_deleted, false), visibleProjectSql(ctx.user_id))).limit(1);
+      const refusal = visible ? await projectLifecycleRefusal(ctx.org_id, ctx.user_id, visible.lead_id) : null;
+      if (refusal) return textResult({ error: `project_archive: ${refusal.error}`, code: refusal.code }, true);
+    }
     return updated ? textResult({ archived: updated.is_archived, project: await projectForViewer(ctx, updated), url: `/tasks?project=${updated.id}` }) : errorResult('Project not found');
   });
 }
