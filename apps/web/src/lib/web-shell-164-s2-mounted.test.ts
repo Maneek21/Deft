@@ -239,9 +239,16 @@ test('dashboard AI banner on iPhone Safari: it stacks with the install hint inst
   const f = await mountBanner({ has_provider: false }, 'owner', viewport, IPHONE_SAFARI);
   try {
     await f.tab.getByText('Add Deft to your Home Screen').waitFor();
+    const hintBox = () => f.tab.getByText('Add Deft to your Home Screen').evaluate((el: Element) => {
+      const r = el.closest('[role="status"]')!.getBoundingClientRect();
+      return [r.top, r.bottom, r.left, r.right];
+    });
     const before = await f.tab.evaluate(() => document.getElementById('grid')!.getBoundingClientRect().top);
+    const hintBefore = await hintBox();
+    assert.equal(await f.tab.getByText('AI features are off').count(), 0, 'the AI notice arrives after the hint');
     await f.tab.getByText('AI features are off').waitFor();
     assert.equal(await f.tab.evaluate(() => document.getElementById('grid')!.getBoundingClientRect().top), before);
+    assert.deepEqual(await hintBox(), hintBefore, 'the install hint already on screen does not move when the notice arrives');
     const boxes = await f.tab.evaluate(() => {
       const box = (text: string) => {
         let node = Array.from(document.querySelectorAll('[role="status"]')).find((el) => el.textContent?.includes(text))!;
