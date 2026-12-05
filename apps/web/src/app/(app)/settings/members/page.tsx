@@ -589,7 +589,7 @@ export default function MembersPage() {
       <div className="mx-auto max-w-[1180px] space-y-4 p-4 sm:p-6">
         <div className="flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between">
           <div className="min-w-0 flex-1">
-            <h2 className="section-title" style={{ fontFamily: 'var(--font-heading)' }}>People</h2>
+            <h1 className="section-title" style={{ fontFamily: 'var(--font-heading)' }}>People</h1>
             <p className="mt-1 max-w-2xl text-[13px] leading-relaxed" style={{ color: 'var(--muted)' }}>
               Manage humans, agent employees, pending invites, access recovery, and workspace offboarding from one place.
             </p>

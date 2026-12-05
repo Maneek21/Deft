@@ -19,6 +19,7 @@ import {
 import { TaskCard } from './task-card';
 import { BoardColumn } from './board-column';
 import { statusLabel } from '@/lib/task-status-labels';
+import { pickMobileColumn } from '@/lib/task-board-mobile';
 import type { ResolvedStatus } from '@/hooks/use-project-resolved-config';
 
 type Task = {
@@ -110,18 +111,10 @@ export function TaskBoard({
   const [activeId, setActiveId] = useState<string | null>(null);
   const [pendingStatus, setPendingStatus] = useState<Record<string, string>>({});
   const [isMobile, setIsMobile] = useState(false);
-  const [mobileColumn, setMobileColumn] = useState<string>('in_progress');
-  // Keep mobileColumn valid when the resolved-config statuses change (e.g.
-  // switching to a Sales pipeline). If the selected status is no longer in
-  // the list, jump to the second column (typical 'todo'-like) or the first.
-  useEffect(() => {
-    if (!statuses || statuses.length === 0) return;
-    const has = statuses.some((s) => s.id === mobileColumn);
-    if (!has) {
-      const sorted = [...statuses].sort((a, b) => a.order - b.order);
-      setMobileColumn(sorted[Math.min(1, sorted.length - 1)]?.id ?? sorted[0]!.id);
-    }
-  }, [statuses, mobileColumn]);
+  // The phone board's column: the one the user picked, while it exists;
+  // otherwise one with tasks (lib/task-board-mobile.ts), not an empty
+  // In progress.
+  const [mobileChoice, setMobileColumn] = useState<string | null>(null);
   const [cancelledCollapsed, setCancelledCollapsed] = useState<boolean>(() => {
     if (typeof window === 'undefined') return true;
     const stored = window.localStorage.getItem(CANCELLED_COLLAPSED_KEY);
@@ -166,6 +159,13 @@ export function TaskBoard({
     }
     return map;
   }, [tasks, pendingStatus]);
+
+  const mobileColumn = mobileChoice && COLUMNS.some((c) => c.id === mobileChoice)
+    ? mobileChoice
+    : pickMobileColumn(
+      COLUMNS.map((c) => c.id),
+      Object.fromEntries(COLUMNS.map((c) => [c.id, columnTasks[c.id]?.length ?? 0])),
+    );
 
   const activeTask = activeId ? tasks.find((t) => t?.id === activeId) : null;
 
