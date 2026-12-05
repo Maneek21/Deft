@@ -9,7 +9,7 @@
 import { test, before, after, afterEach } from 'node:test';
 import assert from 'node:assert/strict';
 import { eq, inArray } from 'drizzle-orm';
-import { db, notes, wikiPages, orgs, users } from '@deft/db';
+import { db, notes, wikiPages, orgs, users, orgMembers } from '@deft/db';
 import { executeActionDirect } from '../src/lib/agent-actions.js';
 
 let testOrgId: string;
@@ -28,6 +28,10 @@ before(async () => {
   if (!existingUser) {
     await db.insert(users).values({ id: testUserId, email: `b21-${Date.now()}@t.local`, name: 'b21' });
   }
+  await db
+    .insert(orgMembers)
+    .values({ id: crypto.randomUUID(), org_id: testOrgId, user_id: testUserId, role: 'member', is_active: true })
+    .onConflictDoNothing();
 });
 
 afterEach(async () => {

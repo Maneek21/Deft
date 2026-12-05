@@ -11,6 +11,7 @@ import { peopleViewer, personVisibleSql, withoutHiddenEmails } from '../lib/peop
 import { cancelPendingScheduledMessagesForSpace } from '../lib/scheduled-message-cancel.js';
 import { closeLostRoomActionsInTx, finishLostRoomCancellations } from '../lib/lost-room-action-cancellation.js';
 import { lockRoomAccessChange } from '../lib/room-access-lock.js';
+import { getActiveOrgMembership } from '../lib/org-membership.js';
 
 export const spaceRoutes = new Hono();
 
@@ -105,6 +106,13 @@ spaceRoutes.post('/', async (c) => {
     const type = (VALID_SPACE_TYPES as readonly string[]).includes(parsed.data.type)
       ? (parsed.data.type as typeof VALID_SPACE_TYPES[number])
       : 'public';
+
+    if (type === 'public') {
+      const membership = await getActiveOrgMembership(user.org_id, user.id);
+      if (!membership || membership.role === 'guest') {
+        return c.json({ error: 'Guests cannot create public spaces', code: 'FORBIDDEN' }, 403);
+      }
+    }
 
     // Dedup DMs and group_dms by exact member set (caller + user_ids).
     // Group DM semantics: same set of people = same conversation.

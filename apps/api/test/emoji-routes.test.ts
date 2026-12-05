@@ -30,6 +30,9 @@ test('emoji upload and delivery enforce raster bytes and workspace membership', 
     WorkspaceLimitError: class extends Error {}, isDiskFullError: () => false, limitResponse: () => {},
     reserveStorage: async () => () => {}, storageFullError: () => new Error(), storageLimitApplies: () => false,
   } });
+  mock.module(new URL('../src/lib/org-membership.js', import.meta.url).href, { namedExports: {
+    getActiveOrgMembership: async () => ({ id: 'membership-1', role: 'member' }),
+  } });
   const { emojiRoutes, emojiFileRoutes } = await import('../src/routes/emoji.js');
   const app = new Hono();
   app.use('*', async (c, next) => {
