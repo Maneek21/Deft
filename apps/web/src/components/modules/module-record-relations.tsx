@@ -257,7 +257,7 @@ function RelationField({
               onClick={() => void save()}
               disabled={busy || candidates.isLoading}
               className="flex min-h-10 items-center justify-center gap-1.5 rounded-full text-[0.75rem] font-medium text-white disabled:opacity-50"
-              style={{ background: 'var(--primary-container)' }}
+              style={{ background: 'var(--accent-fill)' }}
             >
               {busy ? <Loader2 size={13} className="animate-spin" /> : <Check size={13} />} Save
             </button>

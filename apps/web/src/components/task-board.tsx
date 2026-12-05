@@ -249,7 +249,7 @@ export function TaskBoard({
               onClick={() => setMobileColumn(col.id)}
               className="px-3 py-1.5 rounded-full text-[12px] font-medium whitespace-nowrap flex-shrink-0"
               style={{
-                background: mobileColumn === col.id ? 'var(--primary-container, var(--accent))' : 'var(--surface-container, var(--surface))',
+                background: mobileColumn === col.id ? 'var(--accent-fill)' : 'var(--surface-container, var(--surface))',
                 color: mobileColumn === col.id ? '#fff' : 'var(--on-surface-variant, var(--muted))',
                 fontFamily: 'var(--font-heading)',
                 transition: 'all 150ms',

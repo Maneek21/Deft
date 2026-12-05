@@ -212,7 +212,7 @@ export default function SignupPage() {
             <button type="submit" disabled={isDisabled}
               className="w-full h-11 font-semibold text-[0.875rem] mt-2 disabled:opacity-50 active:scale-[0.98]"
               style={{
-                background: 'var(--primary-container)',
+                background: 'var(--accent-fill)',
                 color: '#FFFFFF',
                 borderRadius: '0.5rem',
                 border: 'none',

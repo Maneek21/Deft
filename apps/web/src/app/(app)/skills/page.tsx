@@ -341,7 +341,7 @@ export default function SkillsPage() {
                       }}
                       className="flex items-center gap-1 px-2.5 py-1.5 rounded text-xs font-medium"
                       style={{
-                        background: 'var(--accent)',
+                        background: 'var(--accent-fill)',
                         color: 'white',
                       }}
                     >
@@ -534,7 +534,7 @@ function InstallModal({
             disabled={!agentId || !accepted || busy}
             className="px-3 py-1.5 rounded text-sm font-medium"
             style={{
-              background: 'var(--accent)',
+              background: 'var(--accent-fill)',
               color: 'white',
               opacity: !agentId || !accepted || busy ? 0.6 : 1,
             }}

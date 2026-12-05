@@ -249,6 +249,8 @@ export function RichComposer({
     editorProps: {
       attributes: {
         class: 'deft-editor',
+        'aria-label': placeholder || 'Message',
+        'aria-multiline': 'true',
       },
       handleKeyDown(view, event) {
         // Escape with a popup showing closes only the popup: it does not
@@ -879,7 +881,7 @@ export function RichComposer({
             aria-label={hasContent ? 'Send message' : 'Record voice memo'}
             className="md:hidden flex items-center justify-center w-9 h-9 flex-shrink-0 rounded-full text-white disabled:opacity-40 transition-transform active:scale-95 self-center"
             style={{
-              background: hasContent ? 'var(--primary-container)' : 'var(--surface-container-high)',
+              background: hasContent ? 'var(--accent-fill)' : 'var(--surface-container-high)',
               color: hasContent ? 'white' : 'var(--on-surface-variant)',
               border: hasContent ? '1px solid transparent' : '1px solid var(--outline-variant)',
             }}
@@ -1180,7 +1182,7 @@ export function RichComposer({
                             void handleScheduleSend(time.toISOString());
                           }}
                           className="text-[11px] font-medium px-2 py-1 rounded-md disabled:opacity-40"
-                          style={{ background: 'var(--primary-container)', color: 'var(--on-primary-container)' }}
+                          style={{ background: 'var(--accent-fill)', color: 'var(--on-primary-container)' }}
                         >
                           Send
                         </button>
@@ -1214,8 +1216,8 @@ export function RichComposer({
               onClick={handleSend}
               disabled={!hasContent || sending || disabled}
               aria-label="Send message from composer toolbar"
-              className="flex h-9 min-w-12 items-center justify-center rounded-full text-white disabled:opacity-40 hover:opacity-90 transition-opacity"
-              style={{ background: 'var(--primary-container)' }}
+              className="flex h-9 min-w-12 items-center justify-center rounded-full text-white disabled:opacity-40 hover:brightness-90 transition"
+              style={{ background: 'var(--accent-fill)' }}
             >
               <Send size={16} strokeWidth={2} />
             </button>
@@ -1243,7 +1245,7 @@ export function RichComposer({
             />
             <div className="flex justify-end gap-2 mt-3">
               <button className="px-3 py-1.5 rounded-lg text-[12px]" style={{ color: 'var(--muted)' }} onClick={() => setLinkDialogOpen(false)}>Cancel</button>
-              <button className="px-3 py-1.5 rounded-lg text-[12px] text-white" style={{ background: 'var(--accent)' }} onClick={applyLink}>Apply</button>
+              <button className="px-3 py-1.5 rounded-lg text-[12px] text-white" style={{ background: 'var(--accent-fill)' }} onClick={applyLink}>Apply</button>
             </div>
           </div>
         </div>

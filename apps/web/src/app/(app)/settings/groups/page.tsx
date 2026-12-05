@@ -171,7 +171,7 @@ export default function GroupsPage() {
           <button
             onClick={() => setCreating(true)}
             className="inline-flex h-9 items-center justify-center gap-2 rounded-md px-3 text-[0.75rem] font-medium text-white"
-            style={{ background: 'var(--primary-container)' }}
+            style={{ background: 'var(--accent-fill)' }}
           >
             <Plus size={14} strokeWidth={2} /> Create
           </button>
@@ -215,7 +215,7 @@ export default function GroupsPage() {
                 onClick={handleCreate}
                 disabled={saving}
                 className="inline-flex h-8 items-center gap-2 rounded-md px-3 text-[0.75rem] font-medium text-white disabled:opacity-60"
-                style={{ background: 'var(--primary-container)' }}
+                style={{ background: 'var(--accent-fill)' }}
               >
                 <Check size={13} strokeWidth={2} /> Create group
               </button>
@@ -283,7 +283,7 @@ export default function GroupsPage() {
                           {member.avatar_url ? (
                             <img src={member.avatar_url} alt="" className="h-6 w-6 rounded-full object-cover" />
                           ) : (
-                            <span className="flex h-6 w-6 items-center justify-center rounded-full text-[0.625rem] font-semibold" style={{ background: 'var(--primary-container)', color: 'white' }}>
+                            <span className="flex h-6 w-6 items-center justify-center rounded-full text-[0.625rem] font-semibold" style={{ background: 'var(--accent-fill)', color: 'white' }}>
                               {initials(member.name)}
                             </span>
                           )}

@@ -238,7 +238,7 @@ function CreatePageModal({ onClose, onCreated }: { onClose: () => void; onCreate
         style={{ background: 'var(--surface-container)', border: '1px solid var(--border-default)' }}>
         <div className="flex items-center justify-between">
           <h2 className="text-[16px] font-semibold" style={{ color: 'var(--text-primary)' }}>Create Wiki Page</h2>
-          <button onClick={onClose} className="p-1 rounded-lg hover:opacity-70">
+          <button type="button" onClick={onClose} aria-label="Close create page" className="p-1 rounded-lg hover:opacity-70">
             <X size={16} style={{ color: 'var(--text-tertiary)' }} />
           </button>
         </div>
@@ -282,7 +282,7 @@ function CreatePageModal({ onClose, onCreated }: { onClose: () => void; onCreate
               <button key={s} onClick={() => setScope(s)}
                 className="px-3 py-1 rounded-md text-[11px] font-medium capitalize transition-colors"
                 style={{
-                  background: scope === s ? 'var(--accent)' : 'var(--surface-container-low)',
+                  background: scope === s ? 'var(--accent-fill)' : 'var(--surface-container-low)',
                   color: scope === s ? 'white' : 'var(--text-tertiary)',
                   border: `1px solid ${scope === s ? 'var(--accent)' : 'var(--border-default)'}`,
                 }}>
@@ -322,7 +322,7 @@ function CreatePageModal({ onClose, onCreated }: { onClose: () => void; onCreate
           <label className="text-[11px] font-medium mb-1 block" style={{ color: 'var(--text-secondary)' }}>
             Confidence: {Math.round(confidence * 100)}%
           </label>
-          <input type="range" min="0" max="100" value={Math.round(confidence * 100)}
+          <input type="range" min="0" max="100" value={Math.round(confidence * 100)} aria-label="Confidence"
             onChange={e => setConfidence(parseInt(e.target.value) / 100)}
             className="w-full" />
         </div>
@@ -336,7 +336,7 @@ function CreatePageModal({ onClose, onCreated }: { onClose: () => void; onCreate
           </button>
           <button onClick={handleSubmit} disabled={saving || !title.trim() || !content.trim()}
             className="px-4 py-2 rounded-lg text-[12px] font-medium disabled:opacity-40"
-            style={{ background: 'var(--accent)', color: 'white' }}>
+            style={{ background: 'var(--accent-fill)', color: 'white' }}>
             {saving ? <Loader2 size={14} className="animate-spin" /> : 'Create'}
           </button>
         </div>
@@ -860,7 +860,7 @@ export default function KnowledgePage() {
               </button>
               <button onClick={saveEdit} disabled={saving}
                 className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-[12px] font-medium disabled:opacity-40"
-                style={{ background: 'var(--accent)', color: 'white' }}>
+                style={{ background: 'var(--accent-fill)', color: 'white' }}>
                 {saving ? <Loader2 size={12} className="animate-spin" /> : <><Check size={12} /> Save</>}
               </button>
             </div>
@@ -917,7 +917,7 @@ export default function KnowledgePage() {
                     })}
                   </div>
                   {/* Edit: title */}
-                  <input value={editForm.title} onChange={e => setEditForm(f => ({ ...f, title: e.target.value }))}
+                  <input value={editForm.title} onChange={e => setEditForm(f => ({ ...f, title: e.target.value }))} aria-label="Page title"
                     className="w-full text-[20px] font-semibold mb-1 px-2 py-1 rounded-lg outline-none"
                     style={{ background: 'var(--surface-container-low)', border: '1px solid var(--border-default)', color: 'var(--text-primary)' }} />
                   {/* Edit: summary */}
@@ -930,7 +930,7 @@ export default function KnowledgePage() {
                     <span className="text-[11px]" style={{ color: 'var(--text-tertiary)' }}>
                       Confidence: {Math.round(editForm.confidence * 100)}%
                     </span>
-                    <input type="range" min="0" max="100" value={Math.round(editForm.confidence * 100)}
+                    <input type="range" min="0" max="100" value={Math.round(editForm.confidence * 100)} aria-label="Confidence"
                       onChange={e => setEditForm(f => ({ ...f, confidence: parseInt(e.target.value) / 100 }))}
                       className="flex-1" />
                   </div>
@@ -1181,7 +1181,7 @@ export default function KnowledgePage() {
             <button
               onClick={() => setShowCreate(true)}
               className="hidden md:flex items-center gap-1 px-2.5 py-1 rounded-lg text-[11px] font-medium transition-colors"
-              style={{ background: 'var(--accent)', color: 'white' }}
+              style={{ background: 'var(--accent-fill)', color: 'white' }}
             >
               <Plus size={12} /> New
             </button>
@@ -1287,7 +1287,7 @@ export default function KnowledgePage() {
                     onClick={() => openKnowledgeView(f.value)}
                     className="flex-shrink-0 rounded-full px-3 py-1.5 text-[12px] font-medium transition-colors"
                     style={{
-                      background: active ? 'var(--accent)' : 'var(--surface-container-low)',
+                      background: active ? 'var(--accent-fill)' : 'var(--surface-container-low)',
                       color: active ? 'white' : 'var(--text-secondary)',
                     }}
                   >
@@ -1298,7 +1298,7 @@ export default function KnowledgePage() {
               <button
                 onClick={() => setShowCreate(true)}
                 className="flex-shrink-0 rounded-full px-3 py-1.5 text-[12px] font-medium"
-                style={{ background: 'var(--accent)', color: 'white' }}
+                style={{ background: 'var(--accent-fill)', color: 'white' }}
               >
                 New
               </button>
@@ -1313,7 +1313,7 @@ export default function KnowledgePage() {
                     onClick={() => { setScopeFilter(f.value); setPage(1); }}
                     className="flex-shrink-0 rounded-full px-3 py-1.5 text-[12px] font-medium transition-colors"
                     style={{
-                      background: scopeFilter === f.value ? 'var(--accent)' : 'var(--surface-container-low)',
+                      background: scopeFilter === f.value ? 'var(--accent-fill)' : 'var(--surface-container-low)',
                       color: scopeFilter === f.value ? 'white' : 'var(--text-secondary)',
                     }}
                   >
@@ -1347,7 +1347,7 @@ export default function KnowledgePage() {
                   onClick={() => { setFilter(f.value); setPage(1); }}
                   className="px-3 py-1.5 rounded-full text-[12px] font-medium transition-colors flex-shrink-0"
                   style={{
-                    background: filter === f.value ? 'var(--accent)' : 'var(--surface-container-low)',
+                    background: filter === f.value ? 'var(--accent-fill)' : 'var(--surface-container-low)',
                     color: filter === f.value ? 'white' : 'var(--text-secondary)',
                   }}
                 >
@@ -1386,6 +1386,7 @@ export default function KnowledgePage() {
             </div>
             <div className="flex items-center gap-1.5 flex-nowrap md:gap-2 md:flex-wrap">
               <select
+                aria-label="Ask from"
                 value={askScope}
                 onChange={e => setAskScope(e.target.value as 'company' | 'channel')}
                 className="min-w-0 flex-1 px-2 py-1.5 rounded-lg text-[12px] outline-none md:flex-none md:py-2"
@@ -1397,6 +1398,7 @@ export default function KnowledgePage() {
               {askScope === 'channel' && (
                 <>
                   <select
+                    aria-label="Channel to ask about"
                     value={graphSpaceId}
                     onChange={e => setGraphSpaceId(e.target.value)}
                     disabled={spacesLoading || spaces.length === 0}
@@ -1426,7 +1428,7 @@ export default function KnowledgePage() {
                 onClick={() => void askKnowledge()}
                 disabled={askLoading || !askQuery.trim() || (askScope === 'channel' && !graphSpaceId)}
                 className="px-3 py-1.5 rounded-lg text-[12px] font-medium disabled:opacity-40 flex items-center gap-1.5 md:py-2"
-                style={{ background: 'var(--accent)', color: 'white' }}
+                style={{ background: 'var(--accent-fill)', color: 'white' }}
               >
                 {askLoading ? <Loader2 size={13} className="animate-spin" /> : <Sparkles size={13} />}
                 Ask
@@ -1517,7 +1519,7 @@ export default function KnowledgePage() {
                 onClick={() => setGraphMode('org')}
                 className="px-2.5 py-1 rounded-md text-[11px] font-medium transition-colors"
                 style={{
-                  background: graphMode === 'org' ? 'var(--accent)' : 'transparent',
+                  background: graphMode === 'org' ? 'var(--accent-fill)' : 'transparent',
                   color: graphMode === 'org' ? 'white' : 'var(--text-secondary)',
                 }}
               >
@@ -1527,7 +1529,7 @@ export default function KnowledgePage() {
                 onClick={() => setGraphMode('space')}
                 className="px-2.5 py-1 rounded-md text-[11px] font-medium transition-colors"
                 style={{
-                  background: graphMode === 'space' ? 'var(--accent)' : 'transparent',
+                  background: graphMode === 'space' ? 'var(--accent-fill)' : 'transparent',
                   color: graphMode === 'space' ? 'white' : 'var(--text-secondary)',
                 }}
               >
@@ -1537,6 +1539,7 @@ export default function KnowledgePage() {
             {graphMode === 'space' && (
               <>
                 <select
+                  aria-label="Channel for the graph"
                   value={graphSpaceId}
                   onChange={e => setGraphSpaceId(e.target.value)}
                   disabled={spacesLoading || spaces.length === 0}
@@ -1847,7 +1850,7 @@ export default function KnowledgePage() {
           <div className="flex items-center justify-between p-2.5 rounded-lg mb-1"
             style={{ background: '#EF444415', border: '1px solid #EF444440' }}>
             <span className="text-[12px]" style={{ color: '#EF4444' }}>{reverseError}</span>
-            <button onClick={() => setReverseError(null)} className="ml-2 p-0.5 rounded hover:opacity-70">
+            <button type="button" onClick={() => setReverseError(null)} aria-label="Dismiss error" className="ml-2 p-0.5 rounded hover:opacity-70">
               <X size={13} style={{ color: '#EF4444' }} />
             </button>
           </div>
@@ -1886,7 +1889,7 @@ export default function KnowledgePage() {
             {!debouncedSearchQuery && (
               <button onClick={() => setShowCreate(true)}
                 className="mt-3 px-4 py-2 rounded-lg text-[12px] font-medium"
-                style={{ background: 'var(--accent)', color: 'white' }}>
+                style={{ background: 'var(--accent-fill)', color: 'white' }}>
                 Create First Page
               </button>
             )}

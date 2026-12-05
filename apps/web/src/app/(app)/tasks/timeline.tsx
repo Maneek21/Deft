@@ -135,7 +135,7 @@ export default function TaskTimeline({
                 className="h-7 rounded-full px-3 text-[11px] font-medium transition-colors"
                 style={{
                   color: mode === option.value ? 'white' : 'var(--text-secondary)',
-                  background: mode === option.value ? 'var(--accent)' : 'transparent',
+                  background: mode === option.value ? 'var(--accent-fill)' : 'transparent',
                 }}
               >
                 {option.label}

@@ -207,7 +207,7 @@ function Avatar({ name, avatarUrl, kind, size = 'md' }: { name: string; avatarUr
   return (
     <div
       className={`${classes} shrink-0 overflow-hidden rounded-full flex items-center justify-center font-semibold text-white`}
-      style={{ background: kind === 'agent' ? 'var(--accent)' : 'var(--avatar-bg)' }}
+      style={{ background: kind === 'agent' ? 'var(--accent-fill)' : 'var(--avatar-bg)' }}
     >
       {avatarUrl ? <img src={avatarUrl} alt="" className="h-full w-full object-cover" /> : kind === 'agent' ? <Bot size={size === 'lg' ? 24 : 15} /> : initials(name)}
     </div>
@@ -217,7 +217,7 @@ function Avatar({ name, avatarUrl, kind, size = 'md' }: { name: string; avatarUr
 function Pill({ children, tone = 'neutral' }: { children: React.ReactNode; tone?: 'neutral' | 'accent' | 'warning' | 'success' }) {
   const styles = {
     neutral: { color: 'var(--foreground-secondary)', background: 'var(--surface)' },
-    accent: { color: 'white', background: 'var(--accent)' },
+    accent: { color: 'white', background: 'var(--accent-fill)' },
     warning: { color: 'var(--warning)', background: 'rgba(234,179,8,0.12)' },
     success: { color: 'var(--success)', background: 'rgba(34,197,94,0.12)' },
   }[tone];
@@ -584,7 +584,7 @@ export default function TeamsSettingsPage() {
             <button
               onClick={() => { setShowCreate(!showCreate); setCreateError(''); }}
               className="inline-flex h-9 shrink-0 items-center justify-center gap-2 whitespace-nowrap rounded-lg px-3 text-[12px] font-semibold"
-              style={{ background: 'var(--accent)', color: 'white', fontFamily: 'var(--font-heading)' }}
+              style={{ background: 'var(--accent-fill)', color: 'white', fontFamily: 'var(--font-heading)' }}
             >
               <Plus size={14} />
               New team
@@ -663,7 +663,7 @@ export default function TeamsSettingsPage() {
                   type="submit"
                   disabled={creating}
                   className="h-9 rounded-md px-4 text-[12px] font-semibold disabled:opacity-50"
-                  style={{ background: 'var(--accent)', color: 'white' }}
+                  style={{ background: 'var(--accent-fill)', color: 'white' }}
                 >
                   {creating ? 'Creating...' : 'Create'}
                 </button>
@@ -707,7 +707,7 @@ export default function TeamsSettingsPage() {
                   >
                     <div
                       className="flex h-10 w-10 shrink-0 items-center justify-center rounded-lg text-[13px] font-semibold text-white"
-                      style={{ background: team.color || 'var(--accent)' }}
+                      style={{ background: team.color || 'var(--accent-fill)' }}
                     >
                       {initials(team.name)}
                     </div>
@@ -791,7 +791,7 @@ export default function TeamsSettingsPage() {
                                 onClick={() => handleArchiveSelectedTeam(!detail.team.is_archived)}
                                 disabled={workingKey === 'archive-team' || workingKey === 'restore-team'}
                                 className="inline-flex h-8 items-center justify-center gap-1.5 rounded-md px-2 text-[12px] font-semibold disabled:opacity-50"
-                                style={{ background: detail.team.is_archived ? 'var(--accent)' : 'rgba(147,0,10,0.18)', color: detail.team.is_archived ? 'white' : 'var(--error)' }}
+                                style={{ background: detail.team.is_archived ? 'var(--accent-fill)' : 'rgba(147,0,10,0.18)', color: detail.team.is_archived ? 'white' : 'var(--error)' }}
                               >
                                 {detail.team.is_archived ? <ArchiveRestore size={13} /> : <Archive size={13} />}
                                 {detail.team.is_archived ? 'Restore' : 'Archive'}
@@ -807,7 +807,7 @@ export default function TeamsSettingsPage() {
                             className="inline-flex h-9 items-center justify-center gap-2 rounded-md px-3 text-[12px] font-semibold disabled:opacity-50"
                             style={{
                               color: detail.team.is_archived ? 'white' : 'var(--muted)',
-                              background: detail.team.is_archived ? 'var(--accent)' : 'transparent',
+                              background: detail.team.is_archived ? 'var(--accent-fill)' : 'transparent',
                               border: '1px solid var(--border)',
                             }}
                           >
@@ -940,7 +940,7 @@ export default function TeamsSettingsPage() {
                             type="submit"
                             disabled={!memberForm.user_id || workingKey === 'add-member'}
                             className="inline-flex h-8 items-center justify-center gap-1.5 rounded-md px-2 text-[12px] font-semibold disabled:opacity-50"
-                            style={{ background: 'var(--accent)', color: 'white' }}
+                            style={{ background: 'var(--accent-fill)', color: 'white' }}
                           >
                             <UserPlus size={12} />
                             Add
@@ -1051,7 +1051,7 @@ export default function TeamsSettingsPage() {
                               type="submit"
                               disabled={!resourceForm.resource_id || workingKey === 'link-resource'}
                               className="inline-flex h-8 items-center justify-center gap-1.5 rounded-md px-3 text-[12px] font-semibold disabled:opacity-50"
-                              style={{ background: 'var(--accent)', color: 'white' }}
+                              style={{ background: 'var(--accent-fill)', color: 'white' }}
                             >
                               <Link2 size={12} />
                               Link
@@ -1079,7 +1079,7 @@ export default function TeamsSettingsPage() {
                                 : undefined}
                               style={{
                                 color: restricted ? 'var(--muted)' : 'white',
-                                background: restricted ? 'var(--surface)' : 'var(--accent)',
+                                background: restricted ? 'var(--surface)' : 'var(--accent-fill)',
                                 border: restricted ? '1px solid var(--border)' : '1px solid transparent',
                               }}
                             >
@@ -1093,7 +1093,7 @@ export default function TeamsSettingsPage() {
                                   disabled={workingKey === `detach-${resource.id}`}
                                   aria-label={`Detach ${label}`}
                                   className="ml-0.5 inline-flex h-4 w-4 items-center justify-center rounded-full disabled:opacity-50"
-                                  style={{ color: restricted ? 'var(--muted)' : 'rgba(255,255,255,0.72)' }}
+                                  style={{ color: restricted ? 'var(--muted)' : '#fff' }}
                                 >
                                   <Trash2 size={10} />
                                 </button>

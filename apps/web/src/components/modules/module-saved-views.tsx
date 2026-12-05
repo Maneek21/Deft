@@ -217,7 +217,7 @@ export function ModuleSavedViews({
               type="submit"
               disabled={!name.trim() || saving}
               className="flex min-h-10 flex-1 items-center justify-center gap-1.5 rounded-full px-4 text-[0.75rem] font-medium text-white disabled:opacity-50 sm:flex-none"
-              style={{ background: 'var(--primary-container)' }}
+              style={{ background: 'var(--accent-fill)' }}
             >
               {saving ? <Loader2 size={14} className="animate-spin" /> : <Check size={14} />}
               {mode === 'create' ? 'Create' : 'Rename'}

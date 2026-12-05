@@ -169,7 +169,7 @@ export function InviteAccept({ token }: { token: string | null | undefined }) {
               </p>
               <button type="button" onClick={() => setPreviewAttempt(attempt => attempt + 1)}
                 className="w-full h-11 font-semibold text-[0.875rem]"
-                style={{ background: 'var(--primary-container)', color: '#FFFFFF', borderRadius: '0.5rem', border: 'none' }}>
+                style={{ background: 'var(--accent-fill)', color: '#FFFFFF', borderRadius: '0.5rem', border: 'none' }}>
                 Try again
               </button>
             </div>
@@ -202,7 +202,7 @@ export function InviteAccept({ token }: { token: string | null | undefined }) {
               <button
                 onClick={() => router.push('/login')}
                 className="w-full h-11 font-semibold text-[0.875rem] mt-2 active:scale-[0.98]"
-                style={{ background: 'var(--primary-container)', color: '#FFFFFF', borderRadius: '0.5rem', border: 'none' }}
+                style={{ background: 'var(--accent-fill)', color: '#FFFFFF', borderRadius: '0.5rem', border: 'none' }}
               >
                 Go to sign-in
               </button>
@@ -274,7 +274,7 @@ export function InviteAccept({ token }: { token: string | null | undefined }) {
                 type="submit"
                 disabled={submitting}
                 className="w-full h-11 font-semibold text-[0.875rem] mt-2 disabled:opacity-50 active:scale-[0.98]"
-                style={{ background: 'var(--primary-container)', color: '#FFFFFF', borderRadius: '0.5rem', border: 'none', cursor: submitting ? 'not-allowed' : 'pointer' }}
+                style={{ background: 'var(--accent-fill)', color: '#FFFFFF', borderRadius: '0.5rem', border: 'none', cursor: submitting ? 'not-allowed' : 'pointer' }}
               >
                 {submitting ? 'Joining…' : `Join ${previewState.preview.org_name}`}
               </button>

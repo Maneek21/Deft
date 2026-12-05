@@ -49,7 +49,7 @@ export function CanvasPanel({ spaceId, onClose }: Props) {
       ToggleContent,
       CodeBlock,
     ],
-    editorProps: { attributes: { class: 'deft-editor' } },
+    editorProps: { attributes: { class: 'deft-editor', 'aria-label': 'Canvas', 'aria-multiline': 'true' } },
     onUpdate: ({ editor }) => {
       // Auto-save with debounce
       clearTimeout(saveTimer.current);

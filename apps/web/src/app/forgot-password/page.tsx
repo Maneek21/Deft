@@ -40,7 +40,7 @@ export default function ForgotPasswordPage() {
           <Link
             href="/login"
             className="w-full h-11 font-semibold text-[0.875rem] mt-2 active:scale-[0.98] flex items-center justify-center"
-            style={{ background: 'var(--primary-container)', color: '#FFFFFF', borderRadius: '0.5rem' }}
+            style={{ background: 'var(--accent-fill)', color: '#FFFFFF', borderRadius: '0.5rem' }}
           >
             Back to sign in
           </Link>

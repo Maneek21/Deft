@@ -281,7 +281,7 @@ export function ReceiptViewer({ actionId, isOpen, onClose }: Props) {
                 data-testid="receipt-copy-json"
                 className="px-3 py-1.5 text-[11px] rounded font-medium"
                 style={{
-                  background: 'var(--accent)',
+                  background: 'var(--accent-fill)',
                   color: 'white',
                   border: 'none',
                 }}

@@ -157,7 +157,7 @@ export default function WelcomePage() {
               <FeatureRow icon={<ListChecks size={16} />} title="Track tasks" body="Kanban, list, calendar — pick the view, the data follows." />
               <FeatureRow icon={<Sparkles size={16} />} title="Defty, your built-in agent" body="Mention @defty anywhere to ask questions or kick off work." />
               <button onClick={advance} className="self-end mt-2 h-10 px-5 flex items-center gap-2 text-[0.875rem] font-semibold"
-                style={{ background: 'var(--primary-container)', color: '#FFFFFF', borderRadius: '0.5rem' }}>
+                style={{ background: 'var(--accent-fill)', color: '#FFFFFF', borderRadius: '0.5rem' }}>
                 Let's go <ArrowRight size={14} />
               </button>
             </>
@@ -196,7 +196,7 @@ export default function WelcomePage() {
                 <button onClick={skip} className="text-[0.8125rem]" style={{ color: 'var(--on-surface-variant)' }}>Skip onboarding</button>
                 <button onClick={saveProfile} disabled={savingProfile}
                   className="h-10 px-5 flex items-center gap-2 text-[0.875rem] font-semibold disabled:opacity-50"
-                  style={{ background: 'var(--primary-container)', color: '#FFFFFF', borderRadius: '0.5rem' }}>
+                  style={{ background: 'var(--accent-fill)', color: '#FFFFFF', borderRadius: '0.5rem' }}>
                   {savingProfile ? 'Saving…' : <>Save and continue <ArrowRight size={14} /></>}
                 </button>
               </div>
@@ -220,7 +220,7 @@ export default function WelcomePage() {
               <div className="flex justify-between mt-2">
                 <button onClick={skip} className="text-[0.8125rem]" style={{ color: 'var(--on-surface-variant)' }}>Skip onboarding</button>
                 <button onClick={advance} className="h-10 px-5 flex items-center gap-2 text-[0.875rem] font-semibold"
-                  style={{ background: 'var(--primary-container)', color: '#FFFFFF', borderRadius: '0.5rem' }}>
+                  style={{ background: 'var(--accent-fill)', color: '#FFFFFF', borderRadius: '0.5rem' }}>
                   Continue <ArrowRight size={14} />
                 </button>
               </div>
@@ -251,7 +251,7 @@ export default function WelcomePage() {
                 <button
                   onClick={() => { api.patch('/api/auth/onboarding', { agent_tried: true }).catch(() => {}); advance(); }}
                   className="h-10 px-5 flex items-center gap-2 text-[0.875rem] font-semibold"
-                  style={{ background: 'var(--primary-container)', color: '#FFFFFF', borderRadius: '0.5rem' }}>
+                  style={{ background: 'var(--accent-fill)', color: '#FFFFFF', borderRadius: '0.5rem' }}>
                   Got it <ArrowRight size={14} />
                 </button>
               </div>
@@ -283,7 +283,7 @@ export default function WelcomePage() {
                 <button onClick={finish} className="text-[0.8125rem]" style={{ color: 'var(--on-surface-variant)' }}>Skip — finish onboarding</button>
                 <button onClick={postFirstMessage} disabled={posting}
                   className="h-10 px-5 flex items-center gap-2 text-[0.875rem] font-semibold disabled:opacity-50"
-                  style={{ background: 'var(--primary-container)', color: '#FFFFFF', borderRadius: '0.5rem' }}>
+                  style={{ background: 'var(--accent-fill)', color: '#FFFFFF', borderRadius: '0.5rem' }}>
                   {posting ? 'Posting…' : <>Post and finish <Check size={14} /></>}
                 </button>
               </div>

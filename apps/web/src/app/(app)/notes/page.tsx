@@ -298,7 +298,7 @@ function NoteEditor({ noteId, onBack, onDeleted }: { noteId: string; onBack: () 
       CodeBlock,
     ],
     editorProps: {
-      attributes: { class: 'deft-editor deft-notes-editor' },
+      attributes: { class: 'deft-editor deft-notes-editor', 'aria-label': 'Note', 'aria-multiline': 'true' },
       handlePaste: (view, event) => {
         const items = event.clipboardData?.items;
         if (!items) return false;
@@ -625,7 +625,7 @@ function NoteEditor({ noteId, onBack, onDeleted }: { noteId: string; onBack: () 
           <p className="mt-2 text-[13px]" style={{ color: 'var(--muted)' }}>{unavailable ? 'You don’t have access to this note, or it no longer exists.' : 'Try again, or return to your notes.'}</p>
           <div className="mt-4 flex justify-center gap-2">
             <button type="button" onClick={onBack} className="deft-pill min-h-[36px]" style={{ color: 'var(--foreground)', background: 'var(--surface-container-low)' }}>Back to notes</button>
-            <button type="button" onClick={() => setLoadAttempt(attempt => attempt + 1)} className="deft-pill deft-pill-active min-h-[36px]" style={{ background: 'var(--accent)', color: 'white' }}>Retry</button>
+            <button type="button" onClick={() => setLoadAttempt(attempt => attempt + 1)} className="deft-pill deft-pill-active min-h-[36px]" style={{ background: 'var(--accent-fill)', color: 'white' }}>Retry</button>
           </div>
         </div>
       </div>
@@ -652,7 +652,7 @@ function NoteEditor({ noteId, onBack, onDeleted }: { noteId: string; onBack: () 
             type="button"
             onClick={handleUndoDelete}
             className="inline-flex items-center justify-center min-h-[44px] min-w-[44px] md:min-h-0 md:min-w-0 md:px-2.5 md:py-1 text-[13px] font-semibold rounded-lg"
-            style={{ background: 'var(--accent)', color: 'white' }}>
+            style={{ background: 'var(--accent-fill)', color: 'white' }}>
             Undo
           </button>
         </div>
@@ -839,7 +839,7 @@ function NoteEditor({ noteId, onBack, onDeleted }: { noteId: string; onBack: () 
                     <button key={t} disabled={promoting} onClick={() => setPromoteType(t)}
                       className="px-2 py-1 rounded-md text-[10px] font-medium capitalize"
                       style={{
-                        background: promoteType === t ? 'var(--accent)' : 'var(--surface-container-low)',
+                        background: promoteType === t ? 'var(--accent-fill)' : 'var(--surface-container-low)',
                         color: promoteType === t ? 'white' : 'var(--muted)',
                         border: `1px solid ${promoteType === t ? 'var(--accent)' : 'var(--border)'}`,
                       }}>
@@ -853,7 +853,7 @@ function NoteEditor({ noteId, onBack, onDeleted }: { noteId: string; onBack: () 
                     style={{ color: 'var(--muted)' }}>Cancel</button>
                   <button onClick={handlePromoteToWiki} disabled={promoting || !promotePreview.title}
                     className="px-3 py-1.5 rounded-lg text-[12px] font-medium text-white disabled:opacity-40"
-                    style={{ background: 'var(--accent)' }}>
+                    style={{ background: 'var(--accent-fill)' }}>
                     {promoting ? 'Promoting...' : 'Promote'}
                   </button>
                 </div>
@@ -1133,7 +1133,7 @@ function NoteEditor({ noteId, onBack, onDeleted }: { noteId: string; onBack: () 
                 type="button"
                 onClick={handleUndoDelete}
                 className="inline-flex items-center justify-center min-h-[44px] px-4 rounded-lg text-[13px] font-semibold"
-                style={{ background: 'var(--accent)', color: 'white' }}
+                style={{ background: 'var(--accent-fill)', color: 'white' }}
               >
                 Undo delete
               </button>
@@ -1291,7 +1291,7 @@ export default function NotesPage() {
     <div className="relative">
       <button onClick={() => setShowTemplates(!showTemplates)}
         className="deft-pill deft-pill-active min-h-[34px]"
-        style={{ background: 'var(--accent)' }}>
+        style={{ background: 'var(--accent-fill)' }}>
         <Plus size={14} /> New Note
       </button>
       {showTemplates && (
@@ -1348,7 +1348,7 @@ export default function NotesPage() {
                 className="deft-pill flex-shrink-0"
                 data-active={!activeFolderId}
                 style={{
-                  background: !activeFolderId ? 'var(--accent)' : 'var(--surface-container)',
+                  background: !activeFolderId ? 'var(--accent-fill)' : 'var(--surface-container)',
                 }}>
                 All Notes
               </button>
@@ -1357,7 +1357,7 @@ export default function NotesPage() {
                   className="deft-pill flex-shrink-0"
                   data-active={activeFolderId === f.id}
                   style={{
-                    background: activeFolderId === f.id ? 'var(--accent)' : 'var(--surface-container)',
+                    background: activeFolderId === f.id ? 'var(--accent-fill)' : 'var(--surface-container)',
                   }}>
                   <Folder size={11} /> {f.name}
                 </button>
@@ -1416,7 +1416,7 @@ export default function NotesPage() {
               className="deft-pill flex-shrink-0"
               data-active={!activeFolderId}
               style={{
-                background: !activeFolderId ? 'var(--accent)' : 'var(--surface-container)',
+                background: !activeFolderId ? 'var(--accent-fill)' : 'var(--surface-container)',
               }}>
               All Notes
             </button>
@@ -1425,7 +1425,7 @@ export default function NotesPage() {
                 className="deft-pill flex-shrink-0"
                 data-active={activeFolderId === f.id}
                 style={{
-                  background: activeFolderId === f.id ? 'var(--accent)' : 'var(--surface-container)',
+                  background: activeFolderId === f.id ? 'var(--accent-fill)' : 'var(--surface-container)',
                 }}>
                 <Folder size={11} /> {f.name}
               </button>
@@ -1506,7 +1506,7 @@ export default function NotesPage() {
             </p>
             <button onClick={() => handleCreate()}
               className="deft-pill deft-pill-active min-h-[36px]"
-              style={{ background: 'var(--accent)' }}>
+              style={{ background: 'var(--accent-fill)' }}>
               <Plus size={14} className="inline mr-1" /> Create Note
             </button>
           </div>

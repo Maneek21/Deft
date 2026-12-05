@@ -267,7 +267,7 @@ function ChatSidebarContent({
                 {hasMentions ? (
                   <div
                     className="min-w-[18px] h-[18px] rounded-full flex items-center justify-center text-[10px] font-bold text-white px-1 flex-shrink-0"
-                    style={{ background: 'var(--primary-container)' }}
+                    style={{ background: 'var(--accent-fill)' }}
                   >
                     {mentions}
                   </div>
@@ -390,7 +390,7 @@ function ChatSidebarContent({
                             key={m.id}
                             className="absolute w-[14px] h-[14px] rounded-full flex items-center justify-center text-[8px] font-medium text-white"
                             style={{
-                              background: 'var(--primary-container)',
+                              background: 'var(--accent-fill)',
                               border: '1.5px solid var(--surface-container-low)',
                               top: i === 0 ? 0 : 'auto',
                               bottom: i === 1 ? 0 : 'auto',
@@ -418,7 +418,7 @@ function ChatSidebarContent({
                       ) : (
                         <div
                           className="w-6 h-6 rounded-full flex items-center justify-center text-[10px] font-medium text-white"
-                          style={{ background: 'var(--primary-container)' }}
+                          style={{ background: 'var(--accent-fill)' }}
                         >
                           {initial}
                         </div>
@@ -447,7 +447,7 @@ function ChatSidebarContent({
                 {hasMentions ? (
                   <div
                     className="min-w-[18px] h-[18px] rounded-full flex items-center justify-center text-[10px] font-bold text-white px-1 flex-shrink-0"
-                    style={{ background: 'var(--primary-container)' }}
+                    style={{ background: 'var(--accent-fill)' }}
                   >
                     {mentions}
                   </div>
@@ -496,7 +496,7 @@ function ChatSidebarContent({
                   ) : (
                     <div
                       className="w-6 h-6 rounded-full flex items-center justify-center text-[10px] font-medium text-white"
-                      style={{ background: 'var(--primary-container)' }}
+                      style={{ background: 'var(--accent-fill)' }}
                     >
                       {initial}
                     </div>
@@ -1068,7 +1068,7 @@ export function Sidebar({
               {item.kind === 'core' && item.href === '/chat' && totalUnread > 0 && (
                 <div
                   className="ml-auto min-w-[18px] h-[18px] rounded-full flex items-center justify-center text-[10px] font-bold text-white px-1"
-                  style={{ background: 'var(--primary-container)' }}
+                  style={{ background: 'var(--accent-fill)' }}
                 >
                   {totalUnread > 99 ? '99+' : totalUnread}
                 </div>
@@ -1109,7 +1109,7 @@ export function Sidebar({
           ) : (
             <div
               className="w-8 h-8 rounded-full flex items-center justify-center text-[12px] font-medium text-white"
-              style={{ background: 'var(--primary-container)' }}
+              style={{ background: 'var(--accent-fill)' }}
             >
               {user?.name?.charAt(0).toUpperCase()}
             </div>
@@ -1223,7 +1223,7 @@ export function Sidebar({
         <img src={user.avatar_url} alt="" className="w-8 h-8 rounded-full object-cover" />
       ) : (
         <div className="w-8 h-8 rounded-full flex items-center justify-center text-[11px] font-medium text-white"
-          style={{ background: 'var(--primary-container)' }}>
+          style={{ background: 'var(--accent-fill)' }}>
           {user?.name?.charAt(0).toUpperCase()}
         </div>
       )}
@@ -1323,7 +1323,7 @@ function StatusModal({ onClose }: { onClose: () => void }) {
 
         <div className="flex gap-2">
           <button onClick={save} className="flex-1 h-9 text-[0.8125rem] font-medium text-white rounded-lg"
-            style={{ background: 'var(--primary-container)' }}>Save</button>
+            style={{ background: 'var(--accent-fill)' }}>Save</button>
           <button onClick={clear} className="px-4 h-9 text-[0.8125rem] rounded-lg"
             style={{ color: 'var(--outline)' }}>Clear</button>
         </div>

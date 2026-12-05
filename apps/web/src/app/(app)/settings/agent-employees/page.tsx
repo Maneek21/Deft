@@ -345,7 +345,7 @@ export default function AgentEmployeesPage() {
                 {/* Avatar */}
                 <div
                   className="flex h-9 w-9 flex-shrink-0 items-center justify-center overflow-hidden rounded-full text-[12px] font-medium text-white"
-                  style={{ background: 'var(--accent)' }}
+                  style={{ background: 'var(--accent-fill)' }}
                 >
                   {emp.avatar_url ? (
                     <img src={emp.avatar_url} alt="" className="h-full w-full object-cover" />

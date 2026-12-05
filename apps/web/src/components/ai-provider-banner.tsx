@@ -75,7 +75,7 @@ export function AIProviderBanner() {
         <Link
           href="/settings/ai"
           className="text-[12px] font-medium px-3 py-1.5 rounded-md flex-shrink-0"
-          style={{ background: 'var(--accent)', color: 'white' }}
+          style={{ background: 'var(--accent-fill)', color: 'white' }}
         >
           Configure
         </Link>
