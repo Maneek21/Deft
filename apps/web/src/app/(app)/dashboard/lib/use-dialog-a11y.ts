@@ -37,13 +37,97 @@ export function nextDialogFocusTarget<T>(
   return null;
 }
 
+export type DialogStackEntry<TPanel = HTMLElement> = {
+  id: symbol;
+  getPanel: () => TPanel | null;
+};
+
+/**
+ * Tracks active modal dialogs in open order so only the topmost dialog handles
+ * Escape / Tab trapping when an async trigger (e.g. Standup generation) opens
+ * a dialog while another dialog is already open.
+ */
+export class DialogStack<TPanel = HTMLElement> {
+  private entries: DialogStackEntry<TPanel>[] = [];
+
+  push(entry: DialogStackEntry<TPanel>): void {
+    this.remove(entry.id);
+    this.entries.push(entry);
+  }
+
+  remove(id: symbol): void {
+    const idx = this.entries.findIndex((e) => e.id === id);
+    if (idx !== -1) this.entries.splice(idx, 1);
+  }
+
+  isTop(id: symbol): boolean {
+    return this.entries.length > 0 && this.entries[this.entries.length - 1]!.id === id;
+  }
+
+  peek(): DialogStackEntry<TPanel> | null {
+    return this.entries.length > 0 ? this.entries[this.entries.length - 1]! : null;
+  }
+}
+
+const activeDialogStack = new DialogStack<HTMLElement>();
+
+export type KeydownEventLike = {
+  key: string;
+  shiftKey: boolean;
+  preventDefault: () => void;
+  stopPropagation: () => void;
+  stopImmediatePropagation?: () => void;
+};
+
+/**
+ * Pure keyboard handler factory used by `useDialogA11y` and exercised directly
+ * in concurrent-dialog regression tests.
+ */
+export function createDialogKeydownHandler<TElement extends { focus: () => void }>(opts: {
+  id: symbol;
+  stack: DialogStack<TElement>;
+  getPanel: () => TElement | null;
+  getFocusable: (panel: TElement) => readonly TElement[];
+  getActiveElement: () => TElement | null;
+  onClose: () => void;
+}) {
+  return (event: KeydownEventLike) => {
+    if (!opts.stack.isTop(opts.id)) return;
+
+    if (event.key === 'Escape') {
+      event.preventDefault();
+      event.stopPropagation();
+      event.stopImmediatePropagation?.();
+      opts.onClose();
+      return;
+    }
+
+    if (event.key !== 'Tab') return;
+    const currentPanel = opts.getPanel();
+    if (!currentPanel) return;
+
+    const focusables = opts.getFocusable(currentPanel);
+    if (focusables.length === 0) {
+      event.preventDefault();
+      currentPanel.focus();
+      return;
+    }
+
+    const next = nextDialogFocusTarget(focusables, opts.getActiveElement(), event.shiftKey);
+    if (next) {
+      event.preventDefault();
+      next.focus();
+    }
+  };
+}
+
 /**
  * Shared modal/drawer accessibility lifecycle:
+ * - Registers on a shared dialog stack so only the topmost dialog handles
+ *   Escape and Tab trapping if two dialogs overlap (e.g. async Standup open).
  * - Moves focus into the dialog when opened (first focusable child or panel).
- * - Traps Tab / Shift+Tab inside the dialog.
- * - Closes on Escape.
- * - Restores focus to the opener element when closed, unless focus moved to
- *   another modal or an explicit outside control.
+ * - Restores focus to the underlying topmost dialog (if one remains open) or
+ *   to the opener element when closed.
  */
 export function useDialogA11y({
   open,
@@ -61,12 +145,16 @@ export function useDialogA11y({
 
   useEffect(() => {
     if (!open || typeof document === 'undefined') return;
+    const id = Symbol('dashboard-dialog');
     const opener =
       returnFocusRef?.current ??
       (document.activeElement instanceof HTMLElement ? document.activeElement : null);
     const panel = panelRef.current;
 
+    activeDialogStack.push({ id, getPanel: () => panelRef.current });
+
     const focusFrame = requestAnimationFrame(() => {
+      if (!activeDialogStack.isTop(id)) return;
       const currentPanel = panelRef.current;
       if (!currentPanel) return;
       if (currentPanel.contains(document.activeElement)) return;
@@ -74,35 +162,30 @@ export function useDialogA11y({
       (focusables[0] ?? currentPanel).focus();
     });
 
-    const handleKeyDown = (event: KeyboardEvent) => {
-      if (event.key === 'Escape') {
-        event.preventDefault();
-        event.stopPropagation();
-        onCloseRef.current();
-        return;
-      }
-      if (event.key !== 'Tab') return;
-      const currentPanel = panelRef.current;
-      if (!currentPanel) return;
-      const focusables = getFocusableElements(currentPanel);
-      if (focusables.length === 0) {
-        event.preventDefault();
-        currentPanel.focus();
-        return;
-      }
-      const active = document.activeElement instanceof HTMLElement ? document.activeElement : null;
-      const next = nextDialogFocusTarget(focusables, active, event.shiftKey);
-      if (next) {
-        event.preventDefault();
-        next.focus();
-      }
-    };
+    const handleKeyDown = createDialogKeydownHandler<HTMLElement>({
+      id,
+      stack: activeDialogStack,
+      getPanel: () => panelRef.current,
+      getFocusable: (p) => getFocusableElements(p),
+      getActiveElement: () =>
+        document.activeElement instanceof HTMLElement ? document.activeElement : null,
+      onClose: () => onCloseRef.current(),
+    });
 
     document.addEventListener('keydown', handleKeyDown);
     return () => {
       cancelAnimationFrame(focusFrame);
       document.removeEventListener('keydown', handleKeyDown);
+      activeDialogStack.remove(id);
       requestAnimationFrame(() => {
+        const remainingTop = activeDialogStack.peek()?.getPanel() ?? null;
+        if (remainingTop && remainingTop.isConnected) {
+          if (!remainingTop.contains(document.activeElement)) {
+            const focusables = getFocusableElements(remainingTop);
+            (focusables[0] ?? remainingTop).focus();
+          }
+          return;
+        }
         const active = document.activeElement;
         if (active?.closest('[aria-modal="true"]')) return;
         const shouldRestore =

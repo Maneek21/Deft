@@ -8,7 +8,11 @@ import { AddWidgetDrawer } from '../src/app/(app)/dashboard/grid/add-widget-draw
 import { registerBuiltInWidgets } from '../src/app/(app)/dashboard/widgets/index';
 import { focusDefinition } from '../src/app/(app)/dashboard/widgets/focus';
 import { quickNoteDefinition } from '../src/app/(app)/dashboard/widgets/quick-note';
-import { nextDialogFocusTarget } from '../src/app/(app)/dashboard/lib/use-dialog-a11y';
+import {
+  createDialogKeydownHandler,
+  DialogStack,
+  nextDialogFocusTarget,
+} from '../src/app/(app)/dashboard/lib/use-dialog-a11y';
 import { formatCalendarDayAriaLabel } from '../src/app/(app)/dashboard/lib/dashboard-helpers';
 import type { WidgetContext } from '../src/app/(app)/dashboard/lib/widget-types';
 
@@ -174,4 +178,88 @@ test('3a + 3b helpers: Tab-trap cycling wraps at boundaries and calendar day ari
   assert.equal(formatCalendarDayAriaLabel(sampleDay, 0), 'Saturday, December 5, 2026');
   assert.equal(formatCalendarDayAriaLabel(sampleDay, 1), 'Saturday, December 5, 2026, 1 item');
   assert.equal(formatCalendarDayAriaLabel(sampleDay, 3), 'Saturday, December 5, 2026, 3 items');
+});
+
+test('3a concurrent dialogs: async Standup opening over Add-widget/1:1 prep restricts Tab and Escape to topmost dialog', () => {
+  type FakeEl = { name: string; focus: () => void };
+  let active: FakeEl | null = null;
+  const makeEl = (name: string): FakeEl => {
+    const el: FakeEl = { name, focus: () => { active = el; } };
+    return el;
+  };
+
+  const stack = new DialogStack<FakeEl>();
+  const drawerId = Symbol('drawer');
+  const standupId = Symbol('standup');
+
+  const drawerPanel = makeEl('drawer-panel');
+  const drawerClose = makeEl('drawer-close');
+  const drawerAdd = makeEl('drawer-add');
+
+  const standupPanel = makeEl('standup-panel');
+  const standupClose = makeEl('standup-close');
+  const standupRetry = makeEl('standup-retry');
+
+  let drawerClosed = 0;
+  let standupClosed = 0;
+
+  // 1. User opens Add-widget drawer while async Standup generation is pending
+  stack.push({ id: drawerId, getPanel: () => drawerPanel });
+  const drawerHandler = createDialogKeydownHandler<FakeEl>({
+    id: drawerId,
+    stack,
+    getPanel: () => drawerPanel,
+    getFocusable: () => [drawerClose, drawerAdd],
+    getActiveElement: () => active,
+    onClose: () => { drawerClosed++; stack.remove(drawerId); },
+  });
+
+  // 2. Async Standup resolves and opens on top of the drawer
+  stack.push({ id: standupId, getPanel: () => standupPanel });
+  const standupHandler = createDialogKeydownHandler<FakeEl>({
+    id: standupId,
+    stack,
+    getPanel: () => standupPanel,
+    getFocusable: () => [standupClose, standupRetry],
+    getActiveElement: () => active,
+    onClose: () => { standupClosed++; stack.remove(standupId); },
+  });
+
+  const dispatchKey = (key: string, shiftKey = false) => {
+    let prevented = false;
+    let stoppedImmediate = false;
+    const ev = {
+      key,
+      shiftKey,
+      preventDefault: () => { prevented = true; },
+      stopPropagation: () => {},
+      stopImmediatePropagation: () => { stoppedImmediate = true; },
+    };
+    // Both document listeners are installed; underlying drawer registered first
+    drawerHandler(ev);
+    if (!stoppedImmediate) standupHandler(ev);
+    return { prevented };
+  };
+
+  // Focus starts on standupClose; pressing Tab must NOT be hijacked by drawerHandler
+  active = standupClose;
+  const tabMid = dispatchKey('Tab', false);
+  assert.equal(tabMid.prevented, false, 'drawer must not intercept Tab while Standup is topmost');
+  assert.equal(active, standupClose, 'focus advances natively inside Standup without drawer redirection');
+
+  // From Standup last focusable, Tab wraps to Standup first focusable (not drawer)
+  active = standupRetry;
+  const tabWrap = dispatchKey('Tab', false);
+  assert.equal(tabWrap.prevented, true);
+  assert.equal(active, standupClose, 'Tab wraps within topmost Standup dialog');
+
+  // Escape closes ONLY topmost Standup dialog, leaving drawer open
+  dispatchKey('Escape');
+  assert.equal(standupClosed, 1, 'Escape closes topmost Standup dialog');
+  assert.equal(drawerClosed, 0, 'Escape must not close underlying drawer');
+  assert.equal(stack.isTop(drawerId), true, 'drawer becomes topmost once Standup closes');
+
+  // Next Escape closes the now-topmost drawer
+  dispatchKey('Escape');
+  assert.equal(drawerClosed, 1, 'subsequent Escape closes the underlying drawer');
 });
