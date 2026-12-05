@@ -386,16 +386,25 @@ async function deliverToVisiblePeople(
       ON active_om.org_id = ${orgId}
      AND active_om.user_id = viewer.user_id
      AND active_om.is_active = true
-    WHERE viewer.user_id = ${subjectUserId}
-      OR active_om.role IN ('owner', 'admin', 'member')
-      OR EXISTS (
+    WHERE EXISTS (
         SELECT 1
-        FROM ${spaceMembers} viewer_membership
-        JOIN ${spaces} shared_space ON shared_space.id = viewer_membership.space_id
-        JOIN ${spaceMembers} person_membership ON person_membership.space_id = viewer_membership.space_id
-        WHERE shared_space.org_id = ${orgId}
-          AND person_membership.user_id = ${subjectUserId}
-          AND viewer_membership.user_id = viewer.user_id
+        FROM ${orgMembers} subject_om
+        WHERE subject_om.org_id = ${orgId}
+          AND subject_om.user_id = ${subjectUserId}
+          AND subject_om.is_active = true
+      )
+      AND (
+        viewer.user_id = ${subjectUserId}
+        OR active_om.role IN ('owner', 'admin', 'member')
+        OR EXISTS (
+          SELECT 1
+          FROM ${spaceMembers} viewer_membership
+          JOIN ${spaces} shared_space ON shared_space.id = viewer_membership.space_id
+          JOIN ${spaceMembers} person_membership ON person_membership.space_id = viewer_membership.space_id
+          WHERE shared_space.org_id = ${orgId}
+            AND person_membership.user_id = ${subjectUserId}
+            AND viewer_membership.user_id = viewer.user_id
+        )
       )`);
   const allowed = new Set(
     ((result as unknown as { rows?: Array<{ user_id: string }> }).rows ?? []).map((row) => row.user_id),
