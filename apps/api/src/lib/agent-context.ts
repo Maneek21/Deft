@@ -36,6 +36,7 @@ import {
 import { getMCPToolsForAgent, parseMCPToolName } from './mcp-tools.js';
 import { isDestructiveAction } from './agent-approval.js';
 import { visibleWikiPageCondition } from './wiki-visibility.js';
+import { guardedSpaceIdSql } from './wiki-provenance.js';
 import { visibleNoteCondition } from './note-visibility.js';
 import { capabilityService } from './capability-service.js';
 import { eq, and, ilike, desc, sql, lt, gte, inArray, or } from 'drizzle-orm';
@@ -1771,22 +1772,25 @@ async function executeToolCallFor(
         );
       }
 
-      // Post-filter by space_name if provided.
+      // Post-filter by space_name if provided — resolve only rooms the caller
+      // can read under D-003 so hidden room names cannot be probed.
       if (params.space_name) {
-        const [space] = await db
-          .select({ id: spaces.id })
-          .from(spaces)
-          .where(and(eq(spaces.org_id, orgId), ilike(spaces.name, `%${params.space_name}%`)))
-          .limit(1);
-        if (space) {
-          filteredResults = filteredResults.filter(
-            (r) => (r as any).space_id === space.id,
-          );
+        const resolvedRoom = await resolveReadableRoom({
+          orgId,
+          userId: _userId,
+          name: params.space_name,
+          includePublic: true,
+        });
+        if (!resolvedRoom.room) {
+          return { result: { error: resolvedRoom.error, code: resolvedRoom.code }, citations: [] };
         }
+        filteredResults = filteredResults.filter(
+          (r) => (r.metadata?.space_id ?? (r as any).space_id) === resolvedRoom.room!.id,
+        );
       }
 
-      // Re-fetch full wiki_pages fields (space_id, user_id, created_at, tags) for
-      // matched IDs so we can return the expected response shape.
+      // Re-fetch full wiki_pages fields (guarded space_id, user_id, created_at, tags) for
+      // matched IDs so we can return the expected response shape without leaking hidden rooms.
       const matchedIds = filteredResults.map((r) => r.source_id);
       let wikiRows: Array<{
         id: string;
@@ -1806,22 +1810,22 @@ async function executeToolCallFor(
             title: wikiPages.title,
             content: wikiPages.content,
             tags: wikiPages.tags,
-            space_id: wikiPages.space_id,
+            space_id: guardedSpaceIdSql(_userId, wikiPages.space_id, wikiPages.org_id),
             user_id: wikiPages.user_id,
             created_at: wikiPages.created_at,
           })
           .from(wikiPages)
-          .where(inArray(wikiPages.id, matchedIds));
+          .where(and(eq(wikiPages.org_id, orgId), inArray(wikiPages.id, matchedIds)));
       }
 
-      // Resolve space names for wiki rows that have a space_id.
+      // Resolve space names only for space_ids that passed D-003 readableSpaceSql above.
       const wikiSpaceIds = [...new Set(wikiRows.map((r) => r.space_id).filter(Boolean))] as string[];
       const wikiSpaceMap = new Map<string, string>();
       if (wikiSpaceIds.length > 0) {
         const spaceRows = await db
           .select({ id: spaces.id, name: spaces.name })
           .from(spaces)
-          .where(inArray(spaces.id, wikiSpaceIds));
+          .where(and(eq(spaces.org_id, orgId), inArray(spaces.id, wikiSpaceIds)));
         spaceRows.forEach((s) => wikiSpaceMap.set(s.id, s.name));
       }
 

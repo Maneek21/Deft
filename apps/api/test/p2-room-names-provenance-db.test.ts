@@ -73,6 +73,8 @@ test('P2: wiki, knowledge, decisions, and MCP endpoints enforce D-003 readableSp
     { decisionRoutes },
     { humanMemoryRecall },
     { memoryRecall },
+    { platformContext },
+    { executeToolCall },
   ] = await Promise.all([
     import('../src/routes/wiki.js'),
     import('../src/routes/knowledge.js'),
@@ -80,6 +82,8 @@ test('P2: wiki, knowledge, decisions, and MCP endpoints enforce D-003 readableSp
     import('../src/routes/decisions.js'),
     import('../src/lib/mcp-tools/human.js'),
     import('../src/lib/mcp-tools/memory.js'),
+    import('../src/lib/mcp-tools/context.js'),
+    import('../src/lib/agent-context.js'),
   ]);
 
   const app = buildApp(wikiRoutes, knowledgeAggRoutes, knowledgeRoutes, crossReferenceRoutes, decisionRoutes);
@@ -398,6 +402,29 @@ test('P2: wiki, knowledge, decisions, and MCP endpoints enforce D-003 readableSp
       [randomUUID(), orgId, privOriginPageId, privSpaceOnlyPageId],
     );
 
+    // Ops log rows: (a) create log embedding private source_message_id; (b) contradiction between org page and hidden private page
+    const contradictionDesc = `Secret runway contradicts private board deck ${run}`;
+    await c.query(
+      `INSERT INTO wiki_ops_log (id, org_id, operation, page_id, details, performed_by, created_at)
+       VALUES
+         ($1, $3, 'create', $4, $5::jsonb, $6, NOW()),
+         ($2, $3, 'contradiction', $4, $7::jsonb, 'system', NOW())`,
+      [
+        randomUUID(),
+        randomUUID(),
+        orgId,
+        privOriginPageId,
+        JSON.stringify({ source_message_id: privMsgId, source_space_id: privSpaceId, title: `Quarterly Runway Policy ${run}` }),
+        privAuthor.id,
+        JSON.stringify({
+          issue: 'contradiction',
+          page_a: { id: privOriginPageId, title: `Quarterly Runway Policy ${run}`, slug: privOriginSlug },
+          page_b: { id: privSpaceOnlyPageId, title: `Private Space Secret Page ${run}`, slug: privSpaceOnlySlug },
+          description: contradictionDesc,
+        }),
+      ],
+    );
+
     // 1) Outsiders (ownerOutside, memberOutside, guest) must NEVER see private room name, IDs, or hidden counts
     for (const [label, viewer] of [
       ['ownerOutside', ownerOutside],
@@ -512,6 +539,32 @@ test('P2: wiki, knowledge, decisions, and MCP endpoints enforce D-003 readableSp
       const mcpText = mcpRes.content.map((p: any) => p.text ?? '').join('\n');
       assert.ok(!mcpText.includes(privSpaceId), `${label} MCP wiki_search leaked privSpaceId`);
       assert.ok(!mcpText.includes(privMsgId), `${label} MCP wiki_search leaked privMsgId`);
+
+      // Defty search_knowledge must not leak private room name via re-fetched space_id
+      const deftyKnowledge = await executeToolCall('search_knowledge', { query: `tokenrunway${run}` }, orgId, viewer.id);
+      const deftyText = JSON.stringify(deftyKnowledge.result);
+      assert.ok(!deftyText.includes(privRoomName), `${label} Defty search_knowledge leaked privRoomName`);
+      assert.ok(!deftyText.includes(privSpaceId), `${label} Defty search_knowledge leaked privSpaceId`);
+
+      // Wiki ops log, contradictions, and doctor must redact private source_message_id and hide contradictions referencing hidden pages
+      const logRes = await reqJson(app, viewer, 'GET', '/api/wiki/log');
+      assert.equal(logRes.status, 200, `${label} GET /api/wiki/log status`);
+      assert.ok(!logRes.text.includes(privMsgId), `${label} GET /api/wiki/log leaked privMsgId`);
+      assert.ok(!logRes.text.includes(privSpaceId), `${label} GET /api/wiki/log leaked privSpaceId`);
+      assert.ok(!logRes.text.includes(privSpaceOnlyPageId), `${label} GET /api/wiki/log leaked hidden contradiction page_b`);
+      assert.ok(!logRes.text.includes(contradictionDesc), `${label} GET /api/wiki/log leaked hidden contradiction description`);
+      const createLog = logRes.json.entries.find((e: any) => e.operation === 'create');
+      assert.ok(createLog, `${label} should see org page create log entry`);
+      assert.equal(createLog.details.source_message_id, null, `${label} log source_message_id must be null`);
+
+      const contraRes = await reqJson(app, viewer, 'GET', '/api/wiki/contradictions');
+      assert.equal(contraRes.status, 200, `${label} GET /api/wiki/contradictions status`);
+      assert.equal(contraRes.json.contradictions.length, 0, `${label} contradictions must hide pairs referencing hidden page_b`);
+
+      const doctorRes = await reqJson(app, viewer, 'GET', '/api/wiki/doctor');
+      assert.equal(doctorRes.status, 200, `${label} GET /api/wiki/doctor status`);
+      assert.equal(doctorRes.json.summary.contradictions, 0, `${label} doctor contradiction count must hide hidden page_b`);
+      assert.equal(doctorRes.json.issues.contradictions.length, 0, `${label} doctor contradictions list must hide hidden page_b`);
     }
 
     // Employee MCP memory_recall outside private space must also not leak privSpaceId / privMsgId
@@ -527,6 +580,31 @@ test('P2: wiki, knowledge, decisions, and MCP endpoints enforce D-003 readableSp
     const empText = empRecall.content.map((p: any) => p.text ?? '').join('\n');
     assert.ok(!empText.includes(privSpaceId), 'employee MCP memory_recall leaked privSpaceId');
     assert.ok(!empText.includes(privMsgId), 'employee MCP memory_recall leaked privMsgId');
+
+    // Cached MCP platform_context must re-project provenance immediately after room membership is revoked
+    const empMembershipId = randomUUID();
+    await c.query(
+      `INSERT INTO space_members (id, space_id, user_id, is_muted, notification_level, joined_at)
+       VALUES ($1, $2, $3, false, 'all', NOW())`,
+      [empMembershipId, privSpaceId, empUserId],
+    );
+    const empCtx = {
+      org_id: orgId,
+      employee_id: empId,
+      employee_slug: `p2-emp-${run}`,
+      trust_level: 'standard' as const,
+    } as any;
+    const warmCtx = await platformContext({ caller_employee_slug: `p2-emp-${run}` }, empCtx);
+    const warmPayload = JSON.parse(warmCtx.content[0]!.text);
+    const warmPrivSnippet = warmPayload.relevant_wiki_snippets.find((s: any) => s.slug === privOriginSlug);
+    assert.ok(warmPrivSnippet, 'employee inside private space should see org snippet');
+    assert.equal(warmPrivSnippet.origin_space_id, privSpaceId, 'employee inside private space should see origin_space_id');
+    // Revoke membership and immediately re-query cached platform_context
+    await c.query(`DELETE FROM space_members WHERE id = $1`, [empMembershipId]);
+    const cachedCtx = await platformContext({ caller_employee_slug: `p2-emp-${run}` }, empCtx);
+    const cachedText = cachedCtx.content.map((p: any) => p.text ?? '').join('\n');
+    assert.ok(!cachedText.includes(privSpaceId), 'cached platform_context leaked revoked privSpaceId');
+    assert.ok(!cachedText.includes(privMsgId), 'cached platform_context leaked revoked privMsgId');
 
     // 2) Guest-specific checks:
     //    - Guest cannot read unjoined public room -> pubOriginPage room name & IDs are NULL
@@ -623,8 +701,23 @@ test('P2: wiki, knowledge, decisions, and MCP endpoints enforce D-003 readableSp
       const statsPriv = await reqJson(app, privMember, 'GET', '/api/wiki/stats');
       assert.equal(statsPriv.status, 200);
       assert.equal(statsPriv.json.total_links, 1);
+
+      const deftyPriv = await executeToolCall('search_knowledge', { query: `tokenrunway${run}` }, orgId, privMember.id);
+      const deftyPrivHit = (deftyPriv.result as any[]).find((k) => k.id === privOriginPageId);
+      assert.ok(deftyPrivHit, 'privMember Defty search_knowledge should find org page');
+      assert.equal(deftyPrivHit.space, privRoomName, 'privMember Defty search_knowledge should see private room name');
+
+      const logPriv = await reqJson(app, privMember, 'GET', '/api/wiki/log');
+      assert.equal(logPriv.status, 200);
+      const createLogPriv = logPriv.json.entries.find((e: any) => e.operation === 'create');
+      assert.equal(createLogPriv.details.source_message_id, privMsgId, 'privMember should see private log source_message_id');
+
+      const contraPriv = await reqJson(app, privMember, 'GET', '/api/wiki/contradictions');
+      assert.equal(contraPriv.status, 200);
+      assert.equal(contraPriv.json.contradictions.length, 1, 'privMember should see contradiction when both pages are visible');
     }
   } finally {
+    await c.query(`DELETE FROM wiki_ops_log WHERE org_id = $1`, [orgId]);
     await c.query(`DELETE FROM wiki_links WHERE org_id = $1`, [orgId]);
     await c.query(`DELETE FROM wiki_citations WHERE org_id = $1`, [orgId]);
     await c.query(`DELETE FROM wiki_pages WHERE org_id = $1`, [orgId]);
