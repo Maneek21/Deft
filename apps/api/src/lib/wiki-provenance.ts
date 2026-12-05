@@ -234,7 +234,6 @@ export async function loadReadableMessageIdSet(
 
 const LOG_MESSAGE_KEYS = ['source_message_id', 'origin_message_id', 'message_id'] as const;
 const LOG_SPACE_KEYS = ['space_id', 'source_space_id', 'origin_space_id'] as const;
-const LOG_SPACE_NAME_KEYS = ['space_name', 'origin_space_name'] as const;
 
 /**
  * Redact unreadable message/space provenance fields inside `wiki_ops_log.details`
@@ -269,6 +268,9 @@ export async function sanitizeWikiOpsLogDetails<T extends { details: unknown }>(
     loadReadableSpaceIdSet(orgId, userId, candidateSpaceIds),
   ]);
 
+  const isReadableSpace = (value: unknown): boolean =>
+    typeof value === 'string' && value.length > 0 && readableSpaces.has(value);
+
   return rows.map((row) => {
     if (!row.details || typeof row.details !== 'object' || Array.isArray(row.details)) {
       return row;
@@ -285,23 +287,37 @@ export async function sanitizeWikiOpsLogDetails<T extends { details: unknown }>(
       }
     }
 
-    let anySpaceReadable = false;
+    const rawSpaceId = details.space_id;
+    const rawSourceSpaceId = details.source_space_id;
+    const rawOriginSpaceId = details.origin_space_id;
+
     for (const key of LOG_SPACE_KEYS) {
       const value = next[key];
-      if (typeof value === 'string' && value.length > 0) {
-        if (readableSpaces.has(value)) {
-          anySpaceReadable = true;
-        } else {
-          next[key] = null;
-          changed = true;
-        }
+      if (typeof value === 'string' && value.length > 0 && !readableSpaces.has(value)) {
+        next[key] = null;
+        changed = true;
       }
     }
 
-    for (const key of LOG_SPACE_NAME_KEYS) {
-      const value = next[key];
-      if (typeof value === 'string' && value.length > 0 && !anySpaceReadable) {
-        next[key] = null;
+    // Guard each room name strictly against its own corresponding space ID.
+    if (typeof next.origin_space_name === 'string' && next.origin_space_name.length > 0) {
+      if (!isReadableSpace(rawOriginSpaceId)) {
+        next.origin_space_name = null;
+        changed = true;
+      }
+    }
+    if (typeof next.source_space_name === 'string' && next.source_space_name.length > 0) {
+      if (!isReadableSpace(rawSourceSpaceId)) {
+        next.source_space_name = null;
+        changed = true;
+      }
+    }
+    if (typeof next.space_name === 'string' && next.space_name.length > 0) {
+      const spaceNameAllowed = typeof rawSpaceId === 'string' && rawSpaceId.length > 0
+        ? isReadableSpace(rawSpaceId)
+        : isReadableSpace(rawSourceSpaceId);
+      if (!spaceNameAllowed) {
+        next.space_name = null;
         changed = true;
       }
     }
