@@ -89,6 +89,10 @@ export async function savedViewWriteError(
   if (input.is_shared === true && !canShare) {
     return { status: 403, code: 'FORBIDDEN', error: 'Only workspace owners and admins can share saved views' };
   }
+  // A project_id that is given must name a project: "" or a non-string is refused, not stored.
+  if (input.project_id !== undefined && input.project_id !== null && (typeof input.project_id !== 'string' || input.project_id.length === 0)) {
+    return { status: 404, code: 'NOT_FOUND', error: 'Project not found' };
+  }
   const refs = savedViewProjectRefs(input);
   if (refs.length === 0) return null;
   const visible = await db.select({ id: projects.id }).from(projects).where(and(

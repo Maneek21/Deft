@@ -233,6 +233,16 @@ test('a guest cannot point a view at a project they cannot see (project_id, conf
   }
   assert.equal(await viewCount(GUEST), before, 'nothing was written');
 
+  // An empty project_id is refused, never stored (it would break the foreign key).
+  const emptyPost = await rest(GUEST, 'POST', '/saved-views', { name: 'Empty project', config: {}, project_id: '' });
+  assert.equal(emptyPost.status, 404, emptyPost.text);
+  const emptyMcp = await mcp('create', GUEST, { name: 'Empty project', config: {}, project_id: '', idempotency_key: p('empty-project') });
+  assert.equal(emptyMcp.isError, true, emptyMcp.text);
+  assert.match(emptyMcp.text, /Project not found/);
+  const emptyPatch = await rest(GUEST, 'PATCH', `/saved-views/${GUEST_OWN}`, { project_id: '' });
+  assert.equal(emptyPatch.status, 404, emptyPatch.text);
+  assert.equal(await viewCount(GUEST), before, 'nothing was written');
+
   for (const body of [{ project_id: HIDDEN }, { config: { projectId: HIDDEN } }, { config: { filters: { projectId: HIDDEN } } }]) {
     const patch = await rest(GUEST, 'PATCH', `/saved-views/${GUEST_OWN}`, body);
     assert.equal(patch.status, 404, `PATCH ${JSON.stringify(body)}: ${patch.text}`);
