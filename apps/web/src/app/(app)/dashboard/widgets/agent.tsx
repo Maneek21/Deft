@@ -1,13 +1,25 @@
 'use client';
 import { useState } from 'react';
+import Link from 'next/link';
 import type { WidgetDefinition, WidgetProps } from '../lib/widget-types';
 import { useDashboardData } from '../lib/data-provider';
 import { agentActionIcon, fmtAgentAction } from '../lib/shared';
 import { formatRelativeCompact } from '@/lib/time';
 
 function AgentWidget(_props: WidgetProps) {
-  const { agentActivity, agentEmployees } = useDashboardData();
+  const { agentActivity, agentLoading, agentError, agentEmployees } = useDashboardData();
   const [employeeFilter, setEmployeeFilter] = useState('all');
+
+  if (agentLoading) {
+    return <p style={{ fontSize: 12, color: 'var(--text-tertiary)', margin: 0 }}>Loading recent actions…</p>;
+  }
+  if (agentError) {
+    return (
+      <p role="alert" style={{ fontSize: 12, color: 'var(--text-tertiary)', margin: 0 }}>
+        Couldn’t load agent activity.
+      </p>
+    );
+  }
 
   const filtered = agentActivity.filter(a =>
     employeeFilter === 'all' || a.agent_employee_id === employeeFilter
@@ -62,12 +74,12 @@ function AgentWidget(_props: WidgetProps) {
                     // The one-line summary does not show the full write, so
                     // the decision is made on the full card in the inbox,
                     // which lists the approvals this viewer can review.
-                    <a href="/inbox" onClick={e => e.stopPropagation()}
+                    <Link href="/inbox?tab=approvals" onClick={e => e.stopPropagation()}
                       style={{
                         display: 'inline-block', marginTop: 6, fontSize: 10, fontWeight: 600,
                         padding: '3px 9px', borderRadius: 5, textDecoration: 'none',
                         color: 'var(--text-secondary)', border: '1px solid var(--border-default)',
-                      }}>Review in Inbox</a>
+                      }}>Review in Inbox</Link>
                   )}
                 </div>
               </div>

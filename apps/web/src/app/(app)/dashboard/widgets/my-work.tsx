@@ -2,25 +2,26 @@
 import Link from 'next/link';
 import type { WidgetDefinition, WidgetProps } from '../lib/widget-types';
 import { useDashboardData } from '../lib/data-provider';
-import type { Task } from '../lib/facade';
+import { bucketMyWorkTasks, MY_WORK_STATUSES } from '../lib/dashboard-helpers';
 import { PRI_COLOR, PRI_LABEL, statusLabel } from '../lib/shared';
 
 function MyWorkWidget(_props: WidgetProps) {
-  const { core } = useDashboardData();
-  if (!core) return null;
-  const kanban: Record<string, Task[]> = { todo: [], in_progress: [], in_review: [] };
-  const seen = new Set<string>();
-  (core.my_work ?? []).forEach(t => {
-    if (seen.has(t.id)) return; seen.add(t.id);
-    if (kanban[t.status]) kanban[t.status].push(t);
-  });
+  const { core, coreError } = useDashboardData();
+  if (coreError || !core) {
+    return (
+      <p role="alert" style={{ fontSize: 12, color: 'var(--text-tertiary)', margin: 0 }}>
+        Couldn’t load your tasks.
+      </p>
+    );
+  }
+  const kanban = bucketMyWorkTasks(core.my_work ?? []);
 
   return (
     <div style={{
-      display: 'grid', gridTemplateColumns: 'repeat(3, 1fr)', gap: 14,
+      display: 'grid', gridTemplateColumns: 'repeat(4, minmax(0, 1fr))', gap: 14,
       height: '100%',
     }}>
-      {(['todo', 'in_progress', 'in_review'] as const).map(status => {
+      {MY_WORK_STATUSES.map(status => {
         const items = kanban[status] || [];
         const dot = status === 'in_progress' ? 'var(--status-amber)'
           : status === 'in_review' ? 'var(--status-blue)'
@@ -80,7 +81,8 @@ function MyWorkWidget(_props: WidgetProps) {
                   fontSize: 12, color: 'var(--text-tertiary)',
                   padding: '14px 0', textAlign: 'center', margin: 0,
                 }}>
-                  {status === 'todo' ? 'Nothing queued' :
+                  {status === 'backlog' ? 'Nothing in backlog' :
+                    status === 'todo' ? 'Nothing queued' :
                     status === 'in_progress' ? 'Nothing in flight' : 'Nothing in review'}
                 </p>
               )}
@@ -101,7 +103,7 @@ export const myWorkDefinition: WidgetDefinition = {
   apiVersion: 1,
   id: 'deft.my-work',
   title: 'My work',
-  description: 'Your kanban — to do, in progress, in review.',
+  description: 'Your kanban — backlog, to do, in progress, in review.',
   category: 'work',
   defaultSize: { w: 8, h: 5 },
   minSize: { w: 5, h: 4 },

@@ -5,6 +5,7 @@ import { CheckCircle2, Circle, ChevronLeft, ChevronRight } from 'lucide-react';
 import type { WidgetDefinition, WidgetProps } from '../lib/widget-types';
 import { useDashboardData } from '../lib/data-provider';
 import { PRI_COLOR } from '../lib/shared';
+import { formatCalendarDayHeading } from '../lib/dashboard-helpers';
 import {
   CalTask, CalEvent, CalNote, DayBucket, toDateKey, buildMonthGrid,
   bucketByDay, CAL_DAYS_SHORT, ITEM_COLORS,
@@ -15,6 +16,7 @@ function CalendarWidget(_props: WidgetProps) {
   const today = toDateKey(new Date());
   const [month, setMonth] = useState(() => new Date(new Date().getFullYear(), new Date().getMonth(), 1));
   const [calData, setCalData] = useState<{ tasks: CalTask[]; events: CalEvent[]; notes: CalNote[] } | null>(null);
+  const [calError, setCalError] = useState<string | null>(null);
   const [selectedDay, setSelectedDay] = useState<string | null>(null);
 
   const grid = buildMonthGrid(month);
@@ -22,11 +24,21 @@ function CalendarWidget(_props: WidgetProps) {
   const gridTo = grid[grid.length - 1];
 
   useEffect(() => {
+    let alive = true;
     const from = new Date(gridFrom); from.setHours(0, 0, 0, 0);
     const to = new Date(gridTo); to.setHours(23, 59, 59, 999);
-    widgetContext.api.getCalendar(from.toISOString(), to.toISOString()).then(d => {
-      if (d) setCalData(d as any);
+    setCalError(null);
+    widgetContext.api.getCalendarResult(from.toISOString(), to.toISOString()).then((res) => {
+      if (!alive) return;
+      if (res.ok) {
+        setCalData(res.data as any);
+        setCalError(null);
+      } else {
+        setCalData(null);
+        setCalError(res.error);
+      }
     });
+    return () => { alive = false; };
   }, [gridFrom.getTime(), gridTo.getTime(), widgetContext.api]);
 
   const dayBuckets = calData ? bucketByDay(calData) : new Map<string, DayBucket>();
@@ -52,6 +64,12 @@ function CalendarWidget(_props: WidgetProps) {
           </button>
         </div>
       </div>
+
+      {calError && (
+        <p role="alert" style={{ fontSize: 12, color: 'var(--text-tertiary)', margin: '0 0 8px' }}>
+          Couldn’t load calendar items.
+        </p>
+      )}
 
       <div style={{ display: 'grid', gridTemplateColumns: 'repeat(7, 1fr)', marginBottom: 4 }}>
         {CAL_DAYS_SHORT.map((d, i) => (
@@ -104,7 +122,7 @@ function CalendarWidget(_props: WidgetProps) {
       {selectedDay && selectedBucket && (selectedBucket.tasks.length + selectedBucket.events.length + selectedBucket.notes.length) > 0 && (
         <div style={{ marginTop: 10, paddingTop: 10, borderTop: '1px solid var(--border-default)' }}>
           <div style={{ fontSize: 11, color: 'var(--text-tertiary)', marginBottom: 6, letterSpacing: '0.04em' }}>
-            {new Date(selectedDay).toLocaleDateString('en-US', { weekday: 'long', month: 'short', day: 'numeric' })}
+            {formatCalendarDayHeading(selectedDay)}
           </div>
           <div style={{ display: 'flex', flexDirection: 'column', gap: 5 }}>
             {selectedBucket.events.map(e => (
@@ -123,6 +141,15 @@ function CalendarWidget(_props: WidgetProps) {
                   ? <CheckCircle2 size={12} style={{ color: 'var(--status-green)' }} />
                   : <Circle size={12} style={{ color: PRI_COLOR[t.priority] || 'var(--text-tertiary)' }} />}
                 <span style={{ color: 'var(--text-primary)', flex: 1, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{t.title}</span>
+              </Link>
+            ))}
+            {selectedBucket.notes.map(n => (
+              <Link key={n.id} href={`/notes?id=${encodeURIComponent(n.id)}`}
+                style={{ display: 'flex', alignItems: 'center', gap: 8, fontSize: 12, textDecoration: 'none' }}>
+                <span style={{ width: 6, height: 6, borderRadius: 99, background: ITEM_COLORS.note, flexShrink: 0 }} />
+                <span style={{ color: 'var(--text-primary)', flex: 1, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                  {n.title || 'Untitled note'}
+                </span>
               </Link>
             ))}
           </div>
