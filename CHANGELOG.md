@@ -23,6 +23,7 @@ env vars. Patch versions (`0.X.Y`) are non-breaking fixes only.
 ### Security
 
 - The web app's HTML sanitizer, DOMPurify, is updated from 3.4.17 to 3.5.0 (pinned), which fixes two `SAFE_FOR_TEMPLATES` bypasses (GHSA-hrxw-jjj6-2g2j, GHSA-qm7q-q8h9-jg8q). Deft never sets `SAFE_FOR_TEMPLATES`, so neither was reachable; the bump keeps the dependency audit clean. No migration.
+- The socket server dependency engine.io is updated from 6.6.12 to 6.6.13, which fixes a memory-exhaustion denial of service on the live-updates socket (GHSA-c8pq-854x-25q2). Two tooling dependencies are updated too: cross-spawn 7.1.0 to 7.1.1 (GHSA-w3gc-668g-rf8f, Windows only) and minimatch 11.0.9 to 11.0.10 (GHSA-3924-r96c-gp9w). Only the pinned versions in the workspace overrides and the lockfile change. No migration.
 
 ### Fixed
 
