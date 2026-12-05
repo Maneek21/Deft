@@ -526,6 +526,88 @@ test('fix round 1 (2): an edit that adds a mention sends document_mention to the
 });
 
 // ---------------------------------------------------------------------------
+// 6b final review I1: the person who asked reads Defty's pending comment on
+// the approval card before approving it (GET /api/agent/actions/:id/comment-preview).
+// Only they do, only while they can open the document, and the text stays on
+// the pending thread: never in the action's params.
+
+const previewPath = (actionId: string) => `/api/agent/actions/${actionId}/comment-preview`;
+
+/** Defty's comment_on_document from `member`'s DM, waiting for approval: its action, document and words. */
+async function pendingAgentComment(label: string, driveId: string, title: string) {
+  const { member } = fx.people;
+  await setTrust('autonomous'); // Defty's chat writes wait even here
+  const doc = await twoBlocks(driveId, token(label), title);
+  const phrase = token(`${label}words`);
+  const dm = (await ensureDeftyDm(fx.orgId, member))!;
+  const call: Call = { id: `toolu_${label}_${run}`, name: 'comment_on_document',
+    input: { document_id: doc.id, block_id: doc.b, quote: 'Beta', body_markdown: `Please tighten ${phrase}` } };
+  await askDefty({ asker: member, spaceId: dm, content: `Comment on ${title}`, call });
+  const { rows: [action] } = await fx.client.query(`SELECT id, params, approval_status FROM agent_actions WHERE org_id = $1
+    AND action = 'comment_on_document' AND tool_use_id = $2`, [fx.orgId, call.id]);
+  assert.equal(action?.approval_status, 'pending', 'the comment waits for approval');
+  return { action, doc, phrase };
+}
+
+/** A refusal that says nothing of the comment or its document. */
+async function assertRefused(response: Response, secrets: string[], who: string): Promise<void> {
+  const raw = await response.text();
+  assert.equal(response.status, 404, `${who}: ${raw}`);
+  assert.equal(JSON.parse(raw).code, 'NOT_FOUND', who);
+  for (const secret of secrets) assert.ok(!raw.includes(secret), `${who}: nothing of the comment or the document`);
+}
+
+test('6b final review I1: the requester reads the pending comment\'s text before approving it', { skip }, async () => {
+  const { member } = fx.people;
+  const title = `I1 readable plan ${run}`;
+  const { action, doc, phrase } = await pendingAgentComment('i1read', fx.workspaceDriveId, title);
+
+  const read = await fx.request(member, 'GET', previewPath(action.id));
+  assert.equal(read.status, 200, await read.clone().text());
+  assert.equal(read.headers.get('cache-control'), 'no-store');
+  const { comment } = await read.json();
+  assert.equal(comment.document.id, doc.id);
+  assert.equal(comment.document.title, title);
+  assert.equal(comment.quote, 'Beta');
+  assert.ok(text(comment.body_json).includes(phrase), 'the words the agent proposes');
+
+  // Reading it changes nothing: still pending, still hidden from the document, and the action keeps references only.
+  const { rows: [stored] } = await fx.client.query('SELECT params, approval_status FROM agent_actions WHERE id = $1', [action.id]);
+  assert.equal(stored.approval_status, 'pending');
+  assert.deepEqual(Object.keys(stored.params).sort(), ['block_id', 'comment_id', 'document_id']);
+  assert.ok(!text(stored).includes(phrase), 'the action keeps no comment text');
+  assert.deepEqual(await threads(member, doc.id), [], 'no thread before approval');
+
+  // Once approved the preview is over: the thread is in the document.
+  assert.equal((await fx.request(member, 'POST', `/api/agent/actions/${action.id}/approve`)).status, 200);
+  await assertRefused(await fx.request(member, 'GET', previewPath(action.id)), [phrase, title], 'after approval');
+  assert.equal((await threads(member, doc.id))[0]?.id, action.params.comment_id);
+});
+
+test('6b final review I1: after the requester loses access to the document, the preview refuses and shows nothing', { skip }, async () => {
+  const { member } = fx.people;
+  const drive = await memberDrive('I1: losing access');
+  const title = `I1 closing plan ${run}`;
+  const { action, phrase } = await pendingAgentComment('i1lost', drive, title);
+  assert.equal((await fx.request(member, 'GET', previewPath(action.id))).status, 200, 'readable while they can open it');
+
+  await fx.client.query('DELETE FROM drive_members WHERE drive_id = $1 AND principal_id = $2', [drive, member]);
+  await assertRefused(await fx.request(member, 'GET', previewPath(action.id)), [phrase, title], 'the requester without access');
+});
+
+test('6b final review I1: another reviewer or an admin who isn\'t the requester gets no text', { skip }, async () => {
+  const { owner, admin, member2, guest } = fx.people;
+  // On the open Workspace drive, so every one of them can open the document itself.
+  const title = `I1 others plan ${run}`;
+  const { action, phrase } = await pendingAgentComment('i1others', fx.workspaceDriveId, title);
+  for (const [who, id] of [['the owner', owner], ['an admin', admin], ['another member', member2], ['a guest', guest]] as const) {
+    await assertRefused(await fx.request(id, 'GET', previewPath(action.id)), [phrase, title], who);
+  }
+  // Nor from another workspace.
+  await assertRefused(await fx.request(fx.people.outsider, 'GET', previewPath(action.id)), [phrase, title], 'an outsider');
+});
+
+// ---------------------------------------------------------------------------
 // The new list queries plan within F3's budget (document-access-planning-db):
 // under 24 MB private, 48 MB peak, in workspaces of 10, 50 and 200 documents.
 // The export datasets are also measured there with every DRIVES_DOCUMENTS dataset.

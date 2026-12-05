@@ -20,6 +20,26 @@ test('a typed comment becomes editor JSON the server accepts, one paragraph per 
   assert.equal(commentBodyText(body), 'First line\nThird line');
 });
 
+test('6b final review I2: a person picked in the composer is stored as their native mention, where the text names them', () => {
+  const mia = { id: 'u-mia', name: 'Mia Rao' };
+  const body = commentBodyFromText('Please ask @Mia Rao to review.\n@Mia Rao, and not @Miagold or @Sam', [mia]);
+  assert.deepEqual(body, {
+    type: 'doc',
+    content: [
+      { type: 'paragraph', content: [
+        { type: 'text', text: 'Please ask ' }, { type: 'nativeMention', attrs: { kind: 'person', id: 'u-mia' } }, { type: 'text', text: ' to review.' },
+      ] },
+      { type: 'paragraph', content: [
+        { type: 'nativeMention', attrs: { kind: 'person', id: 'u-mia' } }, { type: 'text', text: ', and not @Miagold or @Sam' },
+      ] },
+    ],
+  });
+  // The node S1 reads (jsonToText writes it as its [[deft:person:<id>]] token), valid in the document schema.
+  assert.doesNotThrow(() => getDocumentSchema().nodeFromJSON(body).check());
+  // Typed text that was never picked stays text.
+  assert.deepEqual(commentBodyFromText('Ping @Mia Rao'), { type: 'doc', content: [{ type: 'paragraph', content: [{ type: 'text', text: 'Ping @Mia Rao' }] }] });
+});
+
 const person = (id: string, name: string) => ({ id, name });
 
 test('a comment is credited to its author, an agent comment to the asker via the agent', () => {

@@ -245,6 +245,7 @@ jobs:
           src/components/documents/suggestion-change-list.test.tsx
           src/components/documents/document-edit-preview.test.tsx
           src/components/documents/document-suggestion-card.test.tsx
+          src/components/documents/pending-comment-preview.test.tsx
           src/lib/editor/agent-highlights.test.ts
           src/components/native-reference-chip.test.tsx
           src/lib/editor/suggestion-preview.test.ts
@@ -313,6 +314,7 @@ jobs:
           src/lib/docs-ui-polish2-mounted.test.ts
           src/lib/docs-ui-polish3-mounted.test.ts
           src/lib/inbox-chat-names-mounted.test.ts
+          src/lib/document-comments-mounted.test.ts
           src/lib/controls-mounted.test.ts
           src/lib/suggestion-review-mounted.test.ts
           src/lib/meeting-notes-drive-mounted.test.ts
