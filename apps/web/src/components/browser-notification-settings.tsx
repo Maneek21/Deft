@@ -189,7 +189,7 @@ export function BrowserNotificationSettings() {
             <Check size={12} /> Enabled
           </span>
         ) : (
-          <button type="button" onClick={enable} disabled={busy || !supported || !configured || permission === 'denied'} className="inline-flex items-center gap-1.5 rounded-full px-3 py-2 text-[12px] font-semibold text-white disabled:opacity-50" style={{ background: 'var(--accent)' }}>
+          <button type="button" onClick={enable} disabled={busy || !supported || !configured || permission === 'denied'} className="inline-flex items-center gap-1.5 rounded-full px-3 py-2 text-[12px] font-semibold text-white disabled:opacity-50" style={{ background: 'var(--accent-fill)' }}>
             {busy ? <Loader2 size={13} className="animate-spin" /> : <BellRing size={13} />} Enable
           </button>
         )}

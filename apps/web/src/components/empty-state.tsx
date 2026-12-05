@@ -31,7 +31,7 @@ export function EmptyState({ icon, title, description, action }: Props) {
           <a
             href={action.href}
             className="px-4 py-2 text-[13px] font-medium text-white"
-            style={{ background: 'var(--primary-container)', borderRadius: 'var(--radius-lg)' }}
+            style={{ background: 'var(--accent-fill)', borderRadius: 'var(--radius-lg)' }}
           >
             {action.label}
           </a>
@@ -39,7 +39,7 @@ export function EmptyState({ icon, title, description, action }: Props) {
           <button
             onClick={action.onClick}
             className="px-4 py-2 text-[13px] font-medium text-white"
-            style={{ background: 'var(--primary-container)', borderRadius: 'var(--radius-lg)' }}
+            style={{ background: 'var(--accent-fill)', borderRadius: 'var(--radius-lg)' }}
           >
             {action.label}
           </button>

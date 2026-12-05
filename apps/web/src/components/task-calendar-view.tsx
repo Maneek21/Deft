@@ -126,7 +126,7 @@ export function TaskCalendarView<T extends CalendarTask>({ tasks, projectPrefix,
                 <DroppableDay key={cell.iso} dateKey={cell.iso} isToday={cell.iso === today}>
                   <div className="group flex h-full min-h-[100px] flex-col gap-1 p-1.5">
                     <div className="flex items-center justify-between">
-                      <span className="flex h-6 min-w-6 items-center justify-center rounded-full px-1.5 text-[11px] font-semibold" style={{ color: cell.iso === today ? 'white' : 'var(--text-secondary)', background: cell.iso === today ? 'var(--accent)' : 'transparent' }}>
+                      <span className="flex h-6 min-w-6 items-center justify-center rounded-full px-1.5 text-[11px] font-semibold" style={{ color: cell.iso === today ? 'white' : 'var(--text-secondary)', background: cell.iso === today ? 'var(--accent-fill)' : 'transparent' }}>
                         {cell.date.getDate()}
                       </span>
                       {onAddOnDate && (
@@ -254,7 +254,7 @@ function DayDialog<T extends CalendarTask>({ date, tasks, projectPrefix, hidePre
           <button type="button" onClick={onClose} className="flex h-8 w-8 items-center justify-center rounded-full hover:bg-[var(--hover-tint)]" aria-label="Close day tasks"><X size={15} /></button>
         </div>
         <div className="max-h-80 overflow-y-auto">{tasks.map((task) => <AgendaTaskRow key={task.id} task={task} projectPrefix={projectPrefix} hidePrefixIds={hidePrefixIds} onClick={() => onTaskClick(task)} />)}</div>
-        {onAddOnDate && <button type="button" onClick={() => { onClose(); onAddOnDate(date); }} className="mt-3 flex h-9 w-full items-center justify-center gap-2 rounded-full text-xs font-semibold text-white" style={{ background: 'var(--accent)' }}><Plus size={14} /> Add task</button>}
+        {onAddOnDate && <button type="button" onClick={() => { onClose(); onAddOnDate(date); }} className="mt-3 flex h-9 w-full items-center justify-center gap-2 rounded-full text-xs font-semibold text-white" style={{ background: 'var(--accent-fill)' }}><Plus size={14} /> Add task</button>}
       </div>
     </div>
   );

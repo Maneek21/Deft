@@ -95,6 +95,9 @@
   --accent: var(--primary-container);
   --accent-light: var(--accent-subtle);
   --accent-hover: #9D8FF7;
+  /* Fill behind white text (buttons, active pills, badges): 5.3:1 against
+     white. --accent stays as is; it is also text on dark surfaces (164 P11). */
+  --accent-fill: #6756E0;
   --accent-muted: rgba(144, 128, 250, 0.15);
   --accent-subtle: rgba(144, 128, 250, 0.15);
   --muted: var(--outline);
@@ -156,6 +159,7 @@
   --glass-bg: rgba(255, 255, 255, 0.84);
   --glass-shadow: 0 18px 44px rgba(20, 20, 30, 0.13);
   --accent-hover: #6F5EEA;
+  --accent-fill: #6A59E0; /* 5.1:1 against white */
   --accent-muted: rgba(124, 107, 240, 0.12);
   --accent-subtle: rgba(124, 107, 240, 0.12);
   --danger-subtle: rgba(229,72,77,0.10);
@@ -325,7 +329,7 @@ input:focus, textarea:focus {
 .deft-pill[data-active="true"],
 .deft-pill-active {
   color: #fff;
-  background: var(--accent);
+  background: var(--accent-fill);
   border-color: transparent;
 }
 

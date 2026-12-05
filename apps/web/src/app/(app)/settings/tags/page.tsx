@@ -144,7 +144,7 @@ export default function TagsPage() {
           {!creating && (
             <button onClick={() => setCreating(true)}
               className="flex shrink-0 items-center gap-1.5 whitespace-nowrap px-3 py-1.5 rounded-lg text-[13px] font-medium text-white"
-              style={{ background: 'var(--accent)' }}>
+              style={{ background: 'var(--accent-fill)' }}>
               <Plus size={14} /> New Tag
             </button>
           )}
@@ -169,7 +169,7 @@ export default function TagsPage() {
                 className="col-span-2 min-w-0 w-full flex-1 h-9 px-3 rounded-lg text-[13px] outline-none"
                 style={{ background: 'var(--input-bg)', color: 'var(--foreground)', border: '1px solid var(--input-border)' }} />
               <button onClick={handleCreate} className="px-4 h-9 rounded-lg text-[13px] font-medium text-white"
-                style={{ background: 'var(--accent)' }}>Create</button>
+                style={{ background: 'var(--accent-fill)' }}>Create</button>
               <button aria-label="Cancel tag creation" onClick={() => setCreating(false)} className="p-2 rounded-lg" style={{ color: 'var(--muted)' }}>
                 <X size={16} /></button>
             </div>

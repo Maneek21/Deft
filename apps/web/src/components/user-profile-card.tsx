@@ -190,7 +190,7 @@ export function UserProfileCard({
                 href="/settings/profile"
                 onClick={onClose}
                 className="w-full flex items-center justify-center gap-2 py-2 rounded-lg text-[12px] font-medium transition-colors hover:opacity-90"
-                style={{ background: 'var(--accent)', color: 'white' }}
+                style={{ background: 'var(--accent-fill)', color: 'white' }}
               >
                 <Pencil size={14} />
                 Edit profile
@@ -198,7 +198,7 @@ export function UserProfileCard({
             ) : (
               <button onClick={handleMessage}
                 className="w-full flex items-center justify-center gap-2 py-2 rounded-lg text-[12px] font-medium transition-colors hover:opacity-90"
-                style={{ background: 'var(--accent)', color: 'white' }}>
+                style={{ background: 'var(--accent-fill)', color: 'white' }}>
                 <MessageSquare size={14} />
                 Message
               </button>

@@ -70,7 +70,7 @@ export function ModuleMergeReview({ installedModule, collection, source, target,
       <ul className="space-y-2 text-sm">{preview.data.relations.filter((group) => group.records.length).map((group) => <li key={group.field_key}><strong>{collection.fields.find((field) => field.key === group.field_key)?.label ?? group.field_key}:</strong> {group.records.map((record) => `${record.label}${record.archived ? ' (archived)' : ''}`).join(', ')}</li>)}</ul>
       <p className="text-sm">{preview.data.incoming_record_count} linked records will be updated. {preview.data.task_count} distinct task links will be retained.</p>
       <label className="flex min-h-11 items-start gap-3 text-sm"><input type="checkbox" className="mt-1" checked={confirmed} disabled={busy || !preview.data.ready || preview.isValidating} onChange={(event) => setConfirmed(event.target.checked)} /><span>I reviewed the retained values and want to merge these records. The absorbed record will be archived.</span></label>
-      <button type="button" className="min-h-11 rounded-lg px-4 text-sm font-medium" style={{ background: 'var(--primary-container)', color: 'white' }} disabled={busy || !confirmed || !preview.data.ready || preview.isValidating || Boolean(preview.error)} onClick={() => void commit()}>{busy ? 'Merging…' : 'Merge reviewed records'}</button>
+      <button type="button" className="min-h-11 rounded-lg px-4 text-sm font-medium" style={{ background: 'var(--accent-fill)', color: 'white' }} disabled={busy || !confirmed || !preview.data.ready || preview.isValidating || Boolean(preview.error)} onClick={() => void commit()}>{busy ? 'Merging…' : 'Merge reviewed records'}</button>
     </>}
   </div>;
 }

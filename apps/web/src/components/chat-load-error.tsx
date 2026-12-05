@@ -22,7 +22,7 @@ export function ChatLoadError({
         onClick={onRetry}
         disabled={retrying}
         className="flex-shrink-0 rounded-md px-2.5 py-1 text-[12px] font-semibold disabled:opacity-60"
-        style={{ background: 'var(--primary-container)', color: '#fff' }}
+        style={{ background: 'var(--accent-fill)', color: '#fff' }}
       >
         {retrying ? 'Retrying…' : 'Retry'}
       </button>

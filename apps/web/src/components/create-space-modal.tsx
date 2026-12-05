@@ -123,7 +123,7 @@ export function CreateSpaceModal({ onClose, onCreated }: Props) {
                 }}
                 className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-[13px] font-medium transition-colors"
                 style={{
-                  background: type === t ? 'var(--accent)' : 'var(--surface)',
+                  background: type === t ? 'var(--accent-fill)' : 'var(--surface)',
                   color: type === t ? 'white' : 'var(--foreground-secondary)',
                   fontFamily: 'var(--font-body)',
                 }}
@@ -214,7 +214,7 @@ export function CreateSpaceModal({ onClose, onCreated }: Props) {
             disabled={!name.trim() || submitting}
             className="w-full py-2 rounded-lg text-[13px] font-medium text-white transition-opacity"
             style={{
-              background: 'var(--accent)',
+              background: 'var(--accent-fill)',
               opacity: !name.trim() || submitting ? 0.5 : 1,
               fontFamily: 'var(--font-heading)',
             }}

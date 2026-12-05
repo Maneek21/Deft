@@ -223,7 +223,7 @@ function OutboundSection() {
                 onClick={copy}
                 className="h-9 px-3 flex items-center gap-1.5 text-sm font-medium rounded-md"
                 style={{
-                  background: copied ? 'var(--accent)' : 'var(--surface)',
+                  background: copied ? 'var(--accent-fill)' : 'var(--surface)',
                   color: copied ? 'white' : 'var(--foreground)',
                   border: '1px solid var(--border)',
                 }}
@@ -507,7 +507,7 @@ function AddSubscriptionForm({
               onClick={() => setProvider(item.id)}
               className="h-8 px-2 text-[11px] font-medium rounded-md"
               style={{
-                background: provider === item.id ? 'var(--accent)' : 'var(--surface)',
+                background: provider === item.id ? 'var(--accent-fill)' : 'var(--surface)',
                 color: provider === item.id ? 'white' : 'var(--foreground)',
                 border: '1px solid var(--border)',
               }}

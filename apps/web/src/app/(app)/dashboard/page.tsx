@@ -389,7 +389,7 @@ function EditBar({
           display: 'flex', alignItems: 'center', gap: 6,
           padding: '6px 12px', borderRadius: 7,
           fontSize: 12, fontWeight: 500,
-          color: 'white', background: 'var(--accent)',
+          color: 'white', background: 'var(--accent-fill)',
           border: 'none', cursor: 'pointer',
         }}
       >
@@ -856,7 +856,7 @@ function DashboardBody() {
                     style={{
                       marginTop: 12, padding: '8px 16px', borderRadius: 8,
                       fontSize: 13, fontWeight: 500, color: 'white',
-                      background: 'var(--accent)', border: 'none', cursor: 'pointer',
+                      background: 'var(--accent-fill)', border: 'none', cursor: 'pointer',
                     }}>Generate now</button>
                 </div>
               )}

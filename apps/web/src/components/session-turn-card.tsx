@@ -219,7 +219,7 @@ export function SessionTurnCard({
                   onClick={() => setTab(t)}
                   className="px-2 py-0.5 rounded text-[10px] font-medium"
                   style={{
-                    background: active ? 'var(--accent)' : 'var(--surface-container)',
+                    background: active ? 'var(--accent-fill)' : 'var(--surface-container)',
                     color: active ? 'white' : 'var(--foreground-secondary)',
                     border: '1px solid var(--border)',
                   }}

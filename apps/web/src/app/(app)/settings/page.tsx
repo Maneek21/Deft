@@ -88,7 +88,7 @@ export default function SettingsPage() {
               // eslint-disable-next-line @next/next/no-img-element
               <img src={user.avatar_url} alt="" className="h-11 w-11 shrink-0 rounded-full object-cover" />
             ) : (
-              <div className="flex h-11 w-11 shrink-0 items-center justify-center rounded-full text-[15px] font-semibold text-white" style={{ background: 'var(--accent)' }}>{user?.name?.charAt(0).toUpperCase() || '?'}</div>
+              <div className="flex h-11 w-11 shrink-0 items-center justify-center rounded-full text-[15px] font-semibold text-white" style={{ background: 'var(--accent-fill)' }}>{user?.name?.charAt(0).toUpperCase() || '?'}</div>
             )}
             <div className="min-w-0 flex-1"><div className="truncate text-[14px] font-semibold" style={{ color: 'var(--foreground)' }}>{user?.name || 'Unknown user'}</div><div className="truncate text-[12px]" style={{ color: 'var(--text-tertiary)' }}>{org?.name || user?.email || 'Workspace'}</div></div>
             <ChevronRight size={16} style={{ color: 'var(--accent)' }} />

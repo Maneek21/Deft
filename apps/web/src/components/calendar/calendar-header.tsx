@@ -40,7 +40,7 @@ export function CalendarHeader({
         </h1>
         <button onClick={onToday}
           className="h-9 flex-shrink-0 rounded-full px-3 text-[12px] font-semibold transition-colors hover:opacity-80 md:h-8"
-          style={{ background: 'var(--accent)', color: 'white' }}>
+          style={{ background: 'var(--accent-fill)', color: 'white' }}>
           Today
         </button>
       </div>
@@ -51,7 +51,7 @@ export function CalendarHeader({
         {onNewEvent && (
           <button onClick={onNewEvent}
             className="flex h-9 flex-shrink-0 items-center gap-1.5 rounded-full px-3 text-[12px] font-semibold transition-colors hover:opacity-80 md:h-8"
-            style={{ background: 'var(--accent)', color: 'white' }}>
+            style={{ background: 'var(--accent-fill)', color: 'white' }}>
             <Plus size={13} />
             <span className="hidden sm:inline">New event</span>
             <span className="sm:hidden">New</span>
@@ -69,7 +69,7 @@ export function CalendarHeader({
             <button key={value} onClick={() => onViewChange(value)}
               className="h-9 rounded-full px-4 text-[12px] font-semibold transition-colors hover:opacity-80 md:h-8 md:px-3.5"
               style={{
-                background: view === value ? 'var(--accent)' : 'var(--surface-container-low)',
+                background: view === value ? 'var(--accent-fill)' : 'var(--surface-container-low)',
                 color: view === value ? 'white' : 'var(--text-secondary)',
               }}>
               {label}

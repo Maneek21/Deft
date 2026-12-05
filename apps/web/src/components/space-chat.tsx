@@ -552,7 +552,7 @@ function ApprovalContinuationControl({
     <button
       type="button"
       className="mt-2 inline-flex min-h-9 items-center gap-2 rounded-lg px-3 text-[12px] font-semibold disabled:cursor-not-allowed disabled:opacity-60"
-      style={{ background: 'var(--primary-container)', color: '#fff' }}
+      style={{ background: 'var(--accent-fill)', color: '#fff' }}
       disabled={disabled}
       aria-busy={disabled}
       onClick={onContinue}
@@ -2371,7 +2371,7 @@ export function SpaceChat({
           {showJumpToLatest && (
             <button onClick={scrollToBottom}
               className="sticky bottom-4 left-1/2 -translate-x-1/2 px-3 py-1.5 rounded-full text-[0.75rem] font-medium z-10"
-              style={{ background: 'var(--primary-container)', color: '#fff', boxShadow: 'var(--glass-shadow)' }}>
+              style={{ background: 'var(--accent-fill)', color: '#fff', boxShadow: 'var(--glass-shadow)' }}>
               ↓ Jump to latest
             </button>
           )}
@@ -2752,7 +2752,7 @@ function MessageReactions({
             title={tooltip || undefined}
             className="flex items-center gap-1 px-1.5 py-0.5 rounded-full text-[11px]"
             style={{
-              background: userReacted ? 'var(--primary-container)' : 'var(--surface-container-highest)',
+              background: userReacted ? 'var(--accent-fill)' : 'var(--surface-container-highest)',
               color: userReacted ? '#fff' : 'var(--on-surface)',
               transition: '150ms cubic-bezier(0.16, 1, 0.3, 1)',
             }}
@@ -3009,7 +3009,7 @@ function EditBox({ content, onChange, onSave, onCancel }: { content: string; onC
     content,
     onUpdate: ({ editor: e }) => onChange(e.getHTML()),
     editorProps: {
-      attributes: { class: 'deft-editor' },
+      attributes: { class: 'deft-editor', 'aria-label': 'Edit message', 'aria-multiline': 'true' },
       handleKeyDown(_view, event) {
         if (event.key === 'Enter' && !event.shiftKey) { event.preventDefault(); onSave(); return true; }
         if (event.key === 'Escape') { onCancel(); return true; }

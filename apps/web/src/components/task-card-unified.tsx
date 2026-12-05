@@ -323,6 +323,9 @@ function BoardVariant({
       <div className="absolute top-1.5 right-1.5 opacity-0 group-hover:opacity-100 transition-opacity">
         <div className="relative">
           <button
+            type="button"
+            aria-label="Task actions"
+            aria-expanded={menuOpen}
             onClick={(e) => {
               e.stopPropagation();
               setMenuOpen(!menuOpen);
@@ -393,6 +396,7 @@ function BoardVariant({
           <div
             {...attributes}
             {...listeners}
+            aria-label="Drag to move task"
             className="mt-0.5 opacity-0 group-hover:opacity-100 cursor-grab active:cursor-grabbing flex-shrink-0"
             style={{ color: 'var(--muted)', transition: 'opacity 150ms' }}
             onClick={(e) => e.stopPropagation()}
@@ -556,7 +560,7 @@ function BoardVariant({
                   {initial && (
                     <div
                       className="w-5 h-5 rounded-full flex items-center justify-center text-[10px] font-medium text-white flex-shrink-0"
-                      style={{ background: 'var(--accent)', border: '1.5px solid var(--card-bg)' }}
+                      style={{ background: 'var(--accent-fill)', border: '1.5px solid var(--card-bg)' }}
                       title={`Primary: ${task.assignee_name || ''}`}
                     >
                       {initial}
@@ -755,7 +759,7 @@ function CalendarVariant({ task, projectPrefix, onClick, hidePrefixIds }: Calend
       {initial && (
         <div
           className="w-4 h-4 rounded-full flex items-center justify-center text-[9px] font-medium text-white flex-shrink-0"
-          style={{ background: 'var(--accent)' }}
+          style={{ background: 'var(--accent-fill)' }}
           title={task.assignee_name || ''}
         >
           {initial}
@@ -802,7 +806,7 @@ function DashboardVariant({ task, projectPrefix, onClick, hidePrefixIds, isOverd
       {task.assignee_name && (
         <div
           className="w-4 h-4 rounded-full flex items-center justify-center text-[9px] font-medium text-white flex-shrink-0"
-          style={{ background: 'var(--accent)' }}
+          style={{ background: 'var(--accent-fill)' }}
           title={task.assignee_name}
         >
           {task.assignee_name.charAt(0).toUpperCase()}

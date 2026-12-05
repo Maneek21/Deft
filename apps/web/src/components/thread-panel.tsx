@@ -688,7 +688,7 @@ export function ThreadPanel({ parentMessage, spaceId, onClose }: Props) {
                         onClick={() => toggleReaction(msg.id, reaction.emoji)}
                         className="flex items-center gap-1 px-1.5 py-0.5 rounded-full text-[11px]"
                         style={{
-                          background: userReacted ? 'var(--primary-container)' : 'var(--surface-container-highest)',
+                          background: userReacted ? 'var(--accent-fill)' : 'var(--surface-container-highest)',
                           color: userReacted ? '#fff' : 'var(--on-surface)',
                           transition: '150ms cubic-bezier(0.16, 1, 0.3, 1)',
                         }}

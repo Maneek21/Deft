@@ -269,7 +269,7 @@ export function PublicSpacePreview({ spaceId, ready, highlightMessageId, initial
         </div>
         <button type="button" onClick={join} disabled={joining} aria-label={`Join ${space.name}`}
           className="px-4 py-2 rounded-lg text-[13px] font-medium text-white disabled:opacity-50"
-          style={{ background: 'var(--accent)' }}>
+          style={{ background: 'var(--accent-fill)' }}>
           {joining ? 'Joining…' : 'Join'}
         </button>
       </footer>

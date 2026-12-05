@@ -155,7 +155,7 @@ export function BrowseSpacesModal({ onClose, onOpenSpace }: Props) {
                   disabled={joiningId !== null}
                   aria-label={`Join ${space.name}`}
                   className="px-3 py-1.5 rounded-lg text-[12px] font-medium text-white disabled:opacity-50"
-                  style={{ background: 'var(--accent)' }}
+                  style={{ background: 'var(--accent-fill)' }}
                 >
                   {joiningId === space.id ? 'Joining...' : 'Join'}
                 </button>
