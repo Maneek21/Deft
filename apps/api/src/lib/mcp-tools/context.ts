@@ -124,6 +124,23 @@ function isChannelSnippet(snippet: WikiSnippet, spaceId: string | null | undefin
   );
 }
 
+/**
+ * Preserve platform_context's candidate boundary when passing the employee's
+ * shadow `user_id` to `retrieveContext`: never widen into user-scoped pages
+ * owned by the shadow user with `agent_employee_id IS NULL` when no space
+ * trigger matched them.
+ */
+function matchesPlatformContextCandidateBoundary(
+  snippet: WikiSnippet,
+  employeeId: string,
+  triggerSpaceId: string | null | undefined,
+): boolean {
+  if (snippet.scope === 'org') return true;
+  if (isEmployeeSnippet(snippet, employeeId)) return true;
+  if (triggerSpaceId && isChannelSnippet(snippet, triggerSpaceId)) return true;
+  return false;
+}
+
 function buildContextPackets(
   snippets: WikiSnippet[],
   trigger: TriggerDescriptor | undefined,
@@ -545,7 +562,11 @@ export async function platformContext(
           types: ['wiki'],
           limit: 5,
         });
-        wikiSnippets = results.map(snippetFromContextResult);
+        wikiSnippets = results
+          .map(snippetFromContextResult)
+          .filter((snippet) =>
+            matchesPlatformContextCandidateBoundary(snippet, ctx.employee_id, trigger?.space_id),
+          );
         // Also merge the employee's own memory_write rows (user_id IS NULL),
         // which retrieveContext intentionally omits when user_id is supplied.
         // Mirror retrieveContext's FTS + literal ILIKE fallback inside the employee boundary.

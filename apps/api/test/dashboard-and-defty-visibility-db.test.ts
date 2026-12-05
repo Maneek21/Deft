@@ -641,6 +641,13 @@ test('MCP platform_context, memory_recall and memory_list enforce employee wiki 
     title: `EMP-OWN-MEMORY-${queryTerm}`,
     slug: `emp-own-${run}`,
   };
+  // Non-widening guard: a user-scoped email page owned by the employee's shadow user
+  // with agent_employee_id IS NULL was never returned by platform_context without space_id.
+  const shadowUserEmailPage = {
+    id: randomUUID(),
+    title: `SHADOW-USER-EMAIL-SECRET-${queryTerm}`,
+    slug: `shadow-user-email-${run}`,
+  };
 
   try {
     await c.query('INSERT INTO orgs(id, name, slug) VALUES($1, $2, $3)', [org, `McpVis-${run}`, `mcp-vis-${run}`]);
@@ -681,6 +688,11 @@ test('MCP platform_context, memory_recall and memory_list enforce employee wiki 
       `INSERT INTO wiki_pages(id, org_id, title, slug, summary, content, type, scope, user_id, agent_employee_id, created_via, confidence, is_deleted)
        VALUES($1, $2, $3, $4, $5, $6, 'fact', 'user', NULL, $7, 'hermes_memory_sync', 0.9, false)`,
       [empOwnMemoryPage.id, org, empOwnMemoryPage.title, empOwnMemoryPage.slug, `Summary ${empOwnMemoryPage.title}`, `Body ${empOwnMemoryPage.title}`, empId],
+    );
+    await c.query(
+      `INSERT INTO wiki_pages(id, org_id, title, slug, summary, content, type, scope, user_id, agent_employee_id, created_via, confidence, is_deleted)
+       VALUES($1, $2, $3, $4, $5, $6, 'fact', 'user', $7, NULL, 'email_knowledge_auto', 0.99, false)`,
+      [shadowUserEmailPage.id, org, shadowUserEmailPage.title, shadowUserEmailPage.slug, `Summary ${shadowUserEmailPage.title}`, `Body ${shadowUserEmailPage.title}`, empUser],
     );
 
     await c.query(
@@ -747,6 +759,26 @@ test('MCP platform_context, memory_recall and memory_list enforce employee wiki 
     assert.equal(JSON.parse(cachedText)._cache_hit, true, 'second call still hits cache');
     assert.ok(!cachedText.includes(visibleOrgPage.slug), 'cached platformContext must re-filter revoked wiki page');
     await c.query("UPDATE wiki_pages SET scope = 'org', user_id = $1 WHERE id = $2", [owner, visibleOrgPage.id]);
+
+    // Non-widening guard: platformContext with a triggering message and NO space_id
+    // must not widen into user-scoped email_knowledge_auto pages owned by the shadow user.
+    _clearPlatformContextCache();
+    const noSpaceQueryRes = await platformContext(
+      {
+        caller_employee_slug: ctx.employee_slug,
+        trigger: { kind: 'message', triggering_message_id: triggerMsgId },
+      },
+      ctx,
+    );
+    assert.ok(!noSpaceQueryRes.isError, noSpaceQueryRes.content[0]?.text);
+    const noSpaceQueryText = noSpaceQueryRes.content[0]!.text;
+    assertNoHidden('platformContext(query-no-space)', noSpaceQueryText);
+    assert.ok(
+      !noSpaceQueryText.includes(shadowUserEmailPage.slug),
+      'platformContext(query-no-space) must not widen into shadow-user email_knowledge_auto page',
+    );
+    assert.ok(noSpaceQueryText.includes(visibleOrgPage.slug), 'platformContext(query-no-space) keeps visible org page');
+    assert.ok(noSpaceQueryText.includes(empOwnMemoryPage.slug), 'platformContext(query-no-space) keeps employee own memory');
 
     // 3. memoryRecall across scopes (org-wide + own memory, ILIKE fallback, and space-scoped recall)
     for (const scope of ['all', 'org', 'own'] as const) {
