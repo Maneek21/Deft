@@ -26,7 +26,10 @@
 //   (subtype `drive_member`) to the person, human or agent, or to each human
 //   in the chat, apart from the actor. For the Inbox's row (B4) it records
 //   `drive_name`, `added_by` (an id, never a name), the role the grant gave,
-//   `added_via` and, through a chat, `space_name`. Notifications naming a drive stay
+//   `added_via` and, through a chat, `added_via_space_id` (the chat's id,
+//   never its name: the reader's own chat list names it, fix round 1). It is
+//   deliberately not `space_id`, so the notice doesn't take on the chat's
+//   read gate. Notifications naming a drive stay
 //   listed only while the reader can view it (lib/native-mention-visibility.ts).
 //
 // Access changes (consult rule C3): removing or lowering a member, removing or
@@ -359,7 +362,7 @@ function chatPeopleSql(orgId: string, spaceId: string): SQL {
 
 type Notice =
   | { subtype: 'admin_change'; title: string; body: string }
-  | { subtype: 'drive_member'; title: string; body: string; role: DocRole; added_via: 'user' | 'space'; space_name: string | null };
+  | { subtype: 'drive_member'; title: string; body: string; role: DocRole; added_via: 'user' | 'space'; space_id: string | null };
 
 /**
  * After commit: a `document_shared` notification to each recipient. Each one
@@ -381,7 +384,7 @@ async function tell(user: AuthUser, drive: DriveRow, recipients: readonly string
           ? { subtype: 'admin_change', drive_id: drive.id, actor_id: user.id }
           : {
             subtype: 'drive_member', drive_id: drive.id, drive_name: drive.name, added_by: user.id, role: notice.role, added_via: notice.added_via,
-            ...(notice.added_via === 'space' && notice.space_name ? { space_name: notice.space_name } : {}),
+            ...(notice.added_via === 'space' && notice.space_id ? { added_via_space_id: notice.space_id } : {}),
           },
       });
       if (notification) created.push(notification);
@@ -422,8 +425,8 @@ async function tellMembersOfAdminChange(user: AuthUser, drive: DriveRow, change:
  * After commit: the people a new grant reaches are told the drive was shared
  * with them, apart from the actor. A grant to a person tells that person,
  * human or agent, while they can hold access (canHoldDocumentAccess). A grant
- * to a chat, or a link, tells the humans in the chat, naming the chat. `role`
- * is the role the grant gave.
+ * to a chat, or a link, tells the humans in the chat, with the chat's id.
+ * `role` is the role the grant gave.
  */
 async function tellAdded(user: AuthUser, drive: DriveRow, principalType: 'user' | 'space', principalId: string, role: DocRole): Promise<void> {
   try {
@@ -431,17 +434,14 @@ async function tellAdded(user: AuthUser, drive: DriveRow, principalType: 'user' 
       if (principalId === user.id || !(await canHoldDocumentAccess(principalId, user.org_id))) return;
       await tell(user, drive, [principalId], {
         subtype: 'drive_member', title: `Drive shared with you: ${drive.name}`, body: 'You can now open this drive.',
-        role, added_via: 'user', space_name: null,
+        role, added_via: 'user', space_id: null,
       });
       return;
     }
     const recipients = await activeHumans(user.org_id, user.id, chatPeopleSql(user.org_id, principalId));
-    if (recipients.length === 0) return;
-    const [chat] = await db.select({ name: spaces.name }).from(spaces)
-      .where(and(eq(spaces.id, principalId), eq(spaces.org_id, user.org_id))).limit(1);
     await tell(user, drive, recipients, {
       subtype: 'drive_member', title: `Drive shared with you: ${drive.name}`, body: 'This drive was shared with a chat you are in.',
-      role, added_via: 'space', space_name: chat?.name ?? null,
+      role, added_via: 'space', space_id: principalId,
     });
   } catch {
     console.error('[drives] telling new members failed');

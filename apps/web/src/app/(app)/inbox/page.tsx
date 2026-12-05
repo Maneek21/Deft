@@ -7,7 +7,7 @@ import { CheckCircle2, History, Inbox as InboxIcon } from 'lucide-react';
 import { AgentActionCard, type AgentAction } from '@/components/agent-action-card';
 import { AccessRequestActions } from '@/components/access-request-actions';
 import { AttentionRow } from '@/components/attention-row';
-import { fetchScopedJson, membersKey } from '@/components/documents/document-keys';
+import { fetchScopedJson, membersKey, spacesKey } from '@/components/documents/document-keys';
 import { useAttention, type AttentionLane } from '@/hooks/use-attention';
 import { useRetainedApprovalFailures } from '@/hooks/use-retained-approval-failures';
 import { accessRequestRow } from '@/lib/access-requests';
@@ -80,6 +80,12 @@ export default function InboxPage() {
   const deftyUserId = org?.defty_user_id ?? null;
   const names: ReadonlyMap<string, string> = useMemo(() => namesWithDefty(new Map((Array.isArray(members.data) ? members.data : [])
     .filter((m) => typeof m.name === 'string' && m.name.trim()).map((m) => [m.id, m.name!] as const)), deftyUserId), [members.data, deftyUserId]);
+  // The reader's own chats, to name a chat in a "Shared with you" row (B4 fix round 1): one they aren't in reads "a chat".
+  const spaces = useSWR<Array<{ id: string; name: string | null }>>(sessionCacheScope ? spacesKey(sessionCacheScope) : null, fetchScopedJson, {
+    revalidateOnFocus: false,
+  });
+  const chats: ReadonlyMap<string, string> = useMemo(() => new Map((Array.isArray(spaces.data) ? spaces.data : [])
+    .filter((s) => typeof s.id === 'string').map((s) => [s.id, typeof s.name === 'string' ? s.name : ''] as const)), [spaces.data]);
   const seenLaneRef = useRef<string | null>(null);
   const { data: activityData, error: activityError, isLoading: activityLoading } = useSWR(
     tab === 'activity' ? '/api/work-intents?limit=40' : null,
@@ -226,7 +232,7 @@ export default function InboxPage() {
                     display: accessRequestRow(item, names),
                     actions: <AccessRequestActions item={item} onDone={() => { void refresh(); }} />,
                   } : item.kind === 'document_shared' ? {
-                    display: sharedWithYouRow(item, names) ?? undefined,
+                    display: sharedWithYouRow(item, names, chats) ?? undefined,
                   } : {})}
                   onSeen={() => { void markSeen(item.id); }}
                   onAcknowledge={() => { void acknowledge(item.id); }}
