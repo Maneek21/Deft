@@ -23,14 +23,13 @@ const REVIEWED_ORG_EMITS: Readonly<Record<string, ReadonlySet<string>>> = {
   ]),
   // O-N3: ids only (`id`)
   'routes/spaces.ts': new Set(['space:created', 'space:deleted']),
-  // O-N2: tracked for P8 (will move to emitToVisiblePeople in P8)
-  'lib/agent-channel.ts': new Set(['agent:presence']),
-  'workers/handlers/agent-employee-heartbeat.ts': new Set(['agent:heartbeat:turn']),
 };
 
 const FORBIDDEN_RAW_ORG_EVENTS = new Set([
   'user:status_changed',
   'task:agent_progress',
+  'agent:presence',
+  'agent:heartbeat:turn',
 ]);
 
 function walkTsFiles(dir: string): string[] {
