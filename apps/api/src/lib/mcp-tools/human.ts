@@ -36,7 +36,7 @@ import {
 import { retrieveContext, type ContextResult } from '../retrieve-context.js';
 import { taskAliasColumns, visibleTaskCondition, visibleTaskSql } from '../task-visibility.js';
 import { projectAliasColumns, visibleProjectSql } from '../project-visibility.js';
-import { savedViewWriteError, visibleSavedViewSql } from '../saved-view-visibility.js';
+import { canShareSavedViews, savedViewWriteError, visibleSavedViewSql } from '../saved-view-visibility.js';
 import { withoutHiddenParent, withoutHiddenParents } from '../task-parent-projection.js';
 import { visibleWikiPageCondition } from '../wiki-visibility.js';
 import { errorResult, textResult, type ToolResult } from './types.js';
@@ -3991,9 +3991,10 @@ export async function humanTaskSavedViewCreate(args: Record<string, unknown>, ct
   const scopeError = requireScope(ctx, 'write:tasks'); if (scopeError) return scopeError;
   return withIdempotency('task_saved_view_create', args, ctx, async () => {
     if (typeof args.name !== 'string' || !args.name.trim() || !args.config || typeof args.config !== 'object') return errorResult('name and config are required');
-    if (typeof args.project_id === 'string' && !(await userCanSeeProject(ctx, args.project_id))) return errorResult('Project not found');
-    // As REST: only an owner or admin may share, and the config may name only visible projects (lib/saved-view-visibility.ts).
-    const writeError = await savedViewWriteError(ctx.user_id, ctx.org_id, { project_id: args.project_id, config: args.config, is_shared: args.is_shared }, canManageWorkspace(ctx));
+    // As REST: only an active owner or admin (from org_members) may share, and the
+    // project and config may name only live projects the caller can see (lib/saved-view-visibility.ts).
+    const canShare = args.is_shared === true && await canShareSavedViews(ctx.org_id, ctx.user_id);
+    const writeError = await savedViewWriteError(ctx.user_id, ctx.org_id, { project_id: args.project_id, config: args.config, is_shared: args.is_shared }, canShare);
     if (writeError) return errorResult(writeError.error);
     const [created] = await db.insert(savedViews).values({ org_id: ctx.org_id, user_id: ctx.user_id, project_id: typeof args.project_id === 'string' ? args.project_id : null, name: args.name.trim(), config: args.config, is_shared: args.is_shared === true }).returning();
     return textResult({ created: true, saved_view: created });

@@ -15,8 +15,7 @@ import { enqueue, QUEUE_NAMES } from '../lib/queues.js';
 import { canDeleteTask } from '../lib/task-permissions.js';
 import { taskAliasColumns, taskRestrictionMetadata, visibleTaskCondition, visibleTaskSql } from '../lib/task-visibility.js';
 import { visibleProjectSql } from '../lib/project-visibility.js';
-import { savedViewWriteError, visibleSavedViewSql } from '../lib/saved-view-visibility.js';
-import { getActiveOrgMembership } from '../lib/org-membership.js';
+import { canShareSavedViews, savedViewWriteError, visibleSavedViewSql } from '../lib/saved-view-visibility.js';
 import { taskKeyMatch } from '../lib/task-key.js';
 import { peopleViewer } from '../lib/people-visibility.js';
 import { withoutHiddenParent, withoutHiddenParents } from '../lib/task-parent-projection.js';
@@ -855,12 +854,6 @@ taskRoutes.get('/saved-views', async (c) => {
     return c.json({ error: 'Failed to fetch saved views', code: 'INTERNAL_ERROR' }, 500);
   }
 });
-
-/** Sharing a view is for active owners and admins; the role is read from org_members. */
-async function canShareSavedViews(orgId: string, userId: string): Promise<boolean> {
-  const membership = await getActiveOrgMembership(orgId, userId);
-  return membership?.role === 'owner' || membership?.role === 'admin';
-}
 
 taskRoutes.post('/saved-views', async (c) => {
   try {

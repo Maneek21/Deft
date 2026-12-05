@@ -5,10 +5,12 @@
 //
 // A person always sees their own views. A shared view (is_shared) is also
 // seen by:
-// - anyone who can see its project (`visibleProjectSql`), when it has one;
+// - anyone who can see its project (`visibleProjectSql`), when it has one
+//   and the project is not deleted (archived projects still open);
 // - every owner, admin and member (not a guest), when it has none.
 // A shared view whose config names a project (config.projectId or
-// config.filters.projectId) the reader cannot see is hidden from them too.
+// config.filters.projectId) the reader cannot see, or a deleted one, is
+// hidden from them too.
 // Owners, admins and members see every project, so for them this changes
 // nothing; it keeps a guest from reading the names and filters of views
 // about projects they are not connected to.
@@ -19,6 +21,7 @@
 import { and, eq, inArray, sql, type SQL } from 'drizzle-orm';
 import { projects, savedViews } from '@deft/db/schema';
 import { db } from './db.js';
+import { getActiveOrgMembership } from './org-membership.js';
 import { fullWorkspaceViewSql } from './people-visibility-sql.js';
 import { projectAliasColumns, visibleProjectSql } from './project-visibility.js';
 
@@ -27,9 +30,9 @@ const CONFIG_PROJECT_REFS = [
   sql`${savedViews.config}->'filters'->>'projectId'`,
 ];
 
-/** True unless `ref` names a project of the view's workspace that `userId` may not see. Never NULL. */
+/** True unless `ref` names a project of the view's workspace that `userId` may not see, or a deleted one. Never NULL. */
 function configRefNotHiddenSql(userId: string, ref: SQL): SQL {
-  return sql`NOT COALESCE((SELECT NOT ${visibleProjectSql(userId, projectAliasColumns('saved_view_ref_project'))}
+  return sql`NOT COALESCE((SELECT saved_view_ref_project.is_deleted OR NOT ${visibleProjectSql(userId, projectAliasColumns('saved_view_ref_project'))}
     FROM ${projects} saved_view_ref_project
     WHERE saved_view_ref_project.id = ${ref} AND saved_view_ref_project.org_id = ${savedViews.org_id}), false)`;
 }
@@ -41,7 +44,7 @@ export function visibleSavedViewSql(userId: string, orgId: string): SQL {
     OR (${savedViews.is_shared} = true
       AND CASE WHEN ${savedViews.project_id} IS NULL
         THEN ${fullWorkspaceViewSql(userId, savedViews.org_id)}
-        ELSE COALESCE((SELECT ${visibleProjectSql(userId, projectAliasColumns('saved_view_project'))}
+        ELSE COALESCE((SELECT NOT saved_view_project.is_deleted AND ${visibleProjectSql(userId, projectAliasColumns('saved_view_project'))}
           FROM ${projects} saved_view_project
           WHERE saved_view_project.id = ${savedViews.project_id} AND saved_view_project.org_id = ${savedViews.org_id}), false)
       END
@@ -61,6 +64,12 @@ export function savedViewProjectRefs(input: { project_id?: unknown; config?: unk
     }
   }
   return [...new Set(refs.filter((ref): ref is string => typeof ref === 'string' && ref.length > 0))];
+}
+
+/** Sharing a view is for active owners and admins; the role is read from org_members, never from a session or token claim. */
+export async function canShareSavedViews(orgId: string, userId: string): Promise<boolean> {
+  const membership = await getActiveOrgMembership(orgId, userId);
+  return membership?.role === 'owner' || membership?.role === 'admin';
 }
 
 export type SavedViewWriteError = { status: 403 | 404; code: 'FORBIDDEN' | 'NOT_FOUND'; error: string };
