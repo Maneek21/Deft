@@ -271,9 +271,11 @@ before(async () => {
     [HIDDEN_ACTION_ID, ORG_ID, MEMBER_HIDDEN_ID, HIDDEN_EMPLOYEE_ID, now],
   );
   await client.query(
-    `INSERT INTO action_receipts (id, org_id, action_id, actor_user_id, action_type, summary, payload_hash, signature, created_at)
-     VALUES ($1, $2, $3, $4, 'create_task', 'CANARY-RECEIPT', 'hash123', 'sig123', $5)`,
-    [HIDDEN_RECEIPT_ID, ORG_ID, HIDDEN_ACTION_ID, MEMBER_HIDDEN_ID, now],
+    `INSERT INTO action_receipts (
+       id, org_id, action_id, employee_id, proposer, proposer_id, decision,
+       action_name, action_params_json, signature_hmac, created_at
+     ) VALUES ($1, $2, $3, $4, 'employee', $4, 'approved', 'create_task', '{}'::jsonb, 'sig123', $5)`,
+    [HIDDEN_RECEIPT_ID, ORG_ID, HIDDEN_ACTION_ID, HIDDEN_EMPLOYEE_ID, now],
   );
   for (const empId of [VISIBLE_EMPLOYEE_ID, HIDDEN_EMPLOYEE_ID]) {
     await client.query(
@@ -389,16 +391,14 @@ test('020 Employee sub-routes & costs: hidden employee returns 404 on all 4 sub-
   for (const path of hiddenSubRoutes) {
     const res = await makeApp(GUEST_SHARED_ID).request(path);
     assert.equal(res.status, 404, `hidden employee ${path} must return 404 for guest, got ${res.status}`);
+    const body = (await res.json()) as { error?: string };
+    assert.equal(body.error, 'Agent employee not found', `${path} must answer like a missing employee`);
   }
 
-  // Non-guests keep 200 on all 4 sub-routes (receipt may be 200 or 404 depending on action visibility, but never hidden-employee 404 for owner)
-  for (const path of [
-    `/api/agent-employees/${HIDDEN_EMPLOYEE_ID}/turns`,
-    `/api/agent-employees/${HIDDEN_EMPLOYEE_ID}/heartbeats`,
-    `/api/agent-employees/${HIDDEN_EMPLOYEE_ID}/activity`,
-  ]) {
+  // Non-guests keep 200 on all 4 sub-routes
+  for (const path of hiddenSubRoutes) {
     const res = await makeApp(MEMBER_VISIBLE_ID).request(path);
-    assert.equal(res.status, 200, `member must still read ${path}`);
+    assert.equal(res.status, 200, `member must still read ${path}, got ${res.status}`);
   }
 
   // Guest who DOES share a space with VISIBLE_EMPLOYEE_ID can read turns, heartbeats, activity
