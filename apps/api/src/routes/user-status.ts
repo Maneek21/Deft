@@ -9,13 +9,22 @@ export const userStatusRoutes = new Hono();
 // PATCH /api/users/status — set status
 userStatusRoutes.patch('/status', async (c) => {
   const user = c.get('user');
-  const body = await c.req.json();
-  const { emoji, text, expires_at } = body;
+  const body = await c.req.json().catch(() => null);
+  const { emoji, text, expires_at } = (body ?? {}) as Record<string, unknown>;
+  const optionalText = (value: unknown) => value == null || typeof value === 'string';
+  // Check every type before building the expiry date.
+  if (!body || typeof body !== 'object' || !optionalText(emoji) || !optionalText(text) || !optionalText(expires_at)) {
+    return c.json({ error: 'Invalid status', code: 'VALIDATION_ERROR' }, 400);
+  }
+  const expiresAt = expires_at ? new Date(expires_at as string) : null;
+  if (expiresAt && Number.isNaN(expiresAt.getTime())) {
+    return c.json({ error: 'Invalid status', code: 'VALIDATION_ERROR' }, 400);
+  }
 
   await db.update(users).set({
-    status_emoji: emoji || null,
-    status_text: text || null,
-    status_expires_at: expires_at ? new Date(expires_at) : null,
+    status_emoji: (emoji as string | null | undefined) || null,
+    status_text: (text as string | null | undefined) || null,
+    status_expires_at: expiresAt,
   }).where(eq(users.id, user.id));
 
   // Broadcast status change

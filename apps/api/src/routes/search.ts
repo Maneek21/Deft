@@ -5,6 +5,7 @@ import { tasks, projects, spaces, users, messages, orgMembers, tags, notes, spac
 import { retrieveContext, type ContextResult } from '../lib/retrieve-context.js';
 import { visibleTaskCondition } from '../lib/task-visibility.js';
 import { visibleProjectSql } from '../lib/project-visibility.js';
+import { liveProjectSql } from '../lib/my-tasks.js';
 import { visibleNoteCondition } from '../lib/note-visibility.js';
 import { visibleLiveMemberForOrg } from '../lib/member-visibility.js';
 import { emailFor, peopleViewer, personVisibleSql } from '../lib/people-visibility.js';
@@ -29,6 +30,13 @@ searchRoutes.get('/', async (c) => {
 
     const pattern = `%${q}%`;
 
+    // Message date filters must be dates; anything else is the caller's error.
+    const dateFrom = c.req.query('date_from');
+    const dateTo = c.req.query('date_to');
+    if ((dateFrom && Number.isNaN(Date.parse(dateFrom))) || (dateTo && Number.isNaN(Date.parse(dateTo)))) {
+      return c.json({ error: 'date_from and date_to must be dates', code: 'VALIDATION_ERROR' }, 400);
+    }
+
     // Search spaces
     // Spaces and messages the caller may read: spaces they are in, and public
     // spaces a member of the workspace (never a guest) may read before joining.
@@ -47,7 +55,8 @@ searchRoutes.get('/', async (c) => {
 
     // Search tasks (by title or prefix-number)
     const prefixMatch = q.match(/^([A-Z]+)-?(\d+)?$/i);
-    let taskConditions: any[] = [eq(tasks.org_id, user.org_id), eq(tasks.is_deleted, false)];
+    // Tasks in deleted or archived projects are not found here.
+    let taskConditions: any[] = [eq(tasks.org_id, user.org_id), eq(tasks.is_deleted, false), liveProjectSql()];
 
     if (prefixMatch) {
       const prefix = prefixMatch[1]!.toUpperCase();
@@ -102,8 +111,6 @@ searchRoutes.get('/', async (c) => {
     // Search messages (with optional filters: author_id, space_id, date_from, date_to)
     const authorId = c.req.query('author_id');
     const spaceFilter = c.req.query('space_id');
-    const dateFrom = c.req.query('date_from');
-    const dateTo = c.req.query('date_to');
 
     const msgConditions: any[] = [
       eq(messages.org_id, user.org_id),

@@ -1,5 +1,6 @@
 // Routes: Manager tools — 1:1 prep, team health, manager settings
 import { Hono } from 'hono';
+import { z } from 'zod';
 import { eq, and, desc, sql } from 'drizzle-orm';
 import { db } from '../lib/db.js';
 import {
@@ -235,18 +236,24 @@ managerRoutes.get('/settings', async (c) => {
   }
 });
 
+const managerSettingsSchema = z.object({
+  team_pulse_frequency: z.string().min(1).max(32).optional(),
+  oneone_prep_enabled: z.boolean().optional(),
+  burnout_alerts_enabled: z.boolean().optional(),
+  overload_threshold: z.number().int().min(0).max(1000).optional(),
+  blocked_threshold_hours: z.number().int().min(0).max(8760).optional(),
+  weekly_digest_enabled: z.boolean().optional(),
+});
+
 // PATCH /api/manager/settings — update manager settings
 managerRoutes.patch('/settings', async (c) => {
   try {
     const user = c.get('user');
-    const body = await c.req.json<{
-      team_pulse_frequency?: string;
-      oneone_prep_enabled?: boolean;
-      burnout_alerts_enabled?: boolean;
-      overload_threshold?: number;
-      blocked_threshold_hours?: number;
-      weekly_digest_enabled?: boolean;
-    }>();
+    const parsed = managerSettingsSchema.safeParse(await c.req.json().catch(() => null));
+    if (!parsed.success) {
+      return c.json({ error: 'Invalid manager settings', code: 'VALIDATION_ERROR' }, 400);
+    }
+    const body = parsed.data;
 
     // Upsert settings
     const [existing] = await db
@@ -262,7 +269,7 @@ managerRoutes.patch('/settings', async (c) => {
 
     let settings;
     if (existing) {
-      const updateFields: Record<string, any> = {};
+      const updateFields: Record<string, any> = { updated_at: new Date() };
       if (body.team_pulse_frequency !== undefined) updateFields.team_pulse_frequency = body.team_pulse_frequency;
       if (body.oneone_prep_enabled !== undefined) updateFields.oneone_prep_enabled = body.oneone_prep_enabled;
       if (body.burnout_alerts_enabled !== undefined) updateFields.burnout_alerts_enabled = body.burnout_alerts_enabled;

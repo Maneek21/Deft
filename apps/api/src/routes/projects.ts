@@ -200,6 +200,9 @@ projectRoutes.get('/:id', async (c) => {
         and(
           eq(projects.id, projectId),
           eq(projects.org_id, user.org_id),
+          // A deleted project is not found (restore it from Settings);
+          // an archived one still opens.
+          eq(projects.is_deleted, false),
           visibleProjectSql(user.id),
         )
       )
@@ -252,7 +255,11 @@ projectRoutes.get('/:id/velocity', async (c) => {
   try {
     const user = c.get('user');
     const projectId = c.req.param('id');
-    const weeks = parseInt(c.req.query('weeks') || '8');
+    const weeksParam = c.req.query('weeks') ?? '8';
+    const weeks = /^\d{1,3}$/.test(weeksParam) ? Number(weeksParam) : NaN;
+    if (!Number.isInteger(weeks) || weeks < 1 || weeks > 520) {
+      return c.json({ error: 'weeks must be a whole number from 1 to 520', code: 'VALIDATION_ERROR' }, 400);
+    }
 
     const result = await db.execute(sql`
       SELECT
@@ -493,7 +500,7 @@ const createTaskSchema = z.object({
   status: taskStatusSchema.nullable().optional(),
   priority: taskPrioritySchema.nullable().optional(),
   assignee_id: z.string().nullable().optional(),
-  due_date: z.string().nullable().optional(),
+  due_date: z.string().refine((value) => !Number.isNaN(Date.parse(value)), 'due_date must be a date').nullable().optional(),
   sort_order: z.number().nullable().optional(),
   source_message_id: z.string().nullable().optional(),
   parent_task_id: z.string().nullable().optional(),
