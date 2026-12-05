@@ -21,6 +21,7 @@ import {
   dropSpaceFromList,
   dropSpaceThread,
   isSpaceCacheKey,
+  isScopedSpaceListKey,
   LostSpaceLedger,
   isSpaceOpen,
   readdReopen,
@@ -395,6 +396,10 @@ export default function AppLayout({ children }: { children: React.ReactNode }) {
       setMentionCounts((previous) => dropSpaceCount(previous, spaceId));
       setThreadMessage((previous) => dropSpaceThread(previous, spaceId, wasActive));
       void swrMutate((key) => isSpaceCacheKey(key, spaceId), undefined, { revalidate: false }).catch(() => undefined);
+      // The scoped chat lists (the Inbox's chat names, B4) drop it too, then
+      // read again; their reads filter through the record above.
+      void swrMutate(isScopedSpaceListKey, (current: unknown) => (Array.isArray(current) ? dropSpaceFromList(current, spaceId) : current))
+        .catch(() => undefined);
       if (open && mustLeaveLostSpace(reason, lost, canBrowsePublicSpaces(userRole))) {
         setAccessLostSpaceId(spaceId);
         router.replace('/chat');
@@ -594,6 +599,7 @@ export default function AppLayout({ children }: { children: React.ReactNode }) {
         activeHuddles: huddleState.activeHuddles,
         accessLostSpaceId,
         clearAccessLost,
+        spaceLossLedger: lostSpaces.current,
       }}
     >
       <AppHeaderProvider>

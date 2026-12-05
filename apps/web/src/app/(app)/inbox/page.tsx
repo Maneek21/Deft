@@ -12,8 +12,10 @@ import { useAttention, type AttentionLane } from '@/hooks/use-attention';
 import { useRetainedApprovalFailures } from '@/hooks/use-retained-approval-failures';
 import { accessRequestRow } from '@/lib/access-requests';
 import { sharedWithYouRow } from '@/lib/shared-with-you';
+import { readSpaceListThroughLedger } from '@/lib/space-access';
 import { api } from '@/lib/api';
 import { useAuth } from '@/lib/auth-context';
+import { useChatContext } from '@/lib/chat-context';
 import { namesWithDefty } from '@/lib/collab-people';
 import { stripHtml } from '@/lib/strip-html';
 import { formatRelative } from '@/lib/time';
@@ -81,7 +83,12 @@ export default function InboxPage() {
   const names: ReadonlyMap<string, string> = useMemo(() => namesWithDefty(new Map((Array.isArray(members.data) ? members.data : [])
     .filter((m) => typeof m.name === 'string' && m.name.trim()).map((m) => [m.id, m.name!] as const)), deftyUserId), [members.data, deftyUserId]);
   // The reader's own chats, to name a chat in a "Shared with you" row (B4 fix round 1): one they aren't in reads "a chat".
-  const spaces = useSWR<Array<{ id: string; name: string | null }>>(sessionCacheScope ? spacesKey(sessionCacheScope) : null, fetchScopedJson, {
+  // A lost chat leaves this list at once (the layout's access-loss handler), and each read filters through the
+  // layout's record of lost chats, so a read already in flight then can't bring the name back (fix round 2).
+  const { spaceLossLedger } = useChatContext();
+  const fetchChats = useCallback((key: string) => readSpaceListThroughLedger(spaceLossLedger,
+    () => fetchScopedJson<Array<{ id: string; name: string | null }>>(key)), [spaceLossLedger]);
+  const spaces = useSWR<Array<{ id: string; name: string | null }>>(sessionCacheScope ? spacesKey(sessionCacheScope) : null, fetchChats, {
     revalidateOnFocus: false,
   });
   const chats: ReadonlyMap<string, string> = useMemo(() => new Map((Array.isArray(spaces.data) ? spaces.data : [])
