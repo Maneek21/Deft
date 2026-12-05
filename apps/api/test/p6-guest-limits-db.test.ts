@@ -23,6 +23,7 @@ import { emojiRoutes } from '../src/routes/emoji.js';
 import { humanNoteCreate, humanNoteUpdate, type HumanToolContext } from '../src/lib/mcp-tools/human.js';
 import { authorizeNativeActionTarget } from '../src/lib/agent-action-visibility.js';
 import { executeActionDirect } from '../src/lib/agent-actions.js';
+import { resolvePendingActionTargets } from '../src/workers/handlers/agent-reply.js';
 import { safeTestDatabaseUrl } from './fixtures/safe-test-database.js';
 
 const DATABASE_URL = safeTestDatabaseUrl();
@@ -41,6 +42,8 @@ const OTHER_MEMBER_ID = randomUUID();
 const GUEST_ID = randomUUID();
 const OTHER_GUEST_ID = randomUUID();
 const DEMOTED_GUEST_ID = randomUUID();
+const INACTIVE_MEMBER_ID = randomUUID();
+const NON_MEMBER_ID = randomUUID();
 
 const SHARED_SPACE_ID = randomUUID();
 const PRIVATE_ONLY_SPACE_ID = randomUUID();
@@ -124,6 +127,20 @@ before(async () => {
       [randomUUID(), ORG_ID, id, role],
     );
   }
+  await client.query(`INSERT INTO users (id, email, name) VALUES ($1, $2, $3)`, [
+    INACTIVE_MEMBER_ID,
+    `p6-${INACTIVE_MEMBER_ID}@test.local`,
+    'P6 inactive member',
+  ]);
+  await client.query(
+    `INSERT INTO org_members (id, org_id, user_id, role, is_active) VALUES ($1, $2, $3, 'member', false)`,
+    [randomUUID(), ORG_ID, INACTIVE_MEMBER_ID],
+  );
+  await client.query(`INSERT INTO users (id, email, name) VALUES ($1, $2, $3)`, [
+    NON_MEMBER_ID,
+    `p6-${NON_MEMBER_ID}@test.local`,
+    'P6 non member',
+  ]);
 
   await client.query(
     `INSERT INTO spaces (id, org_id, name, type, created_by) VALUES ($1, $2, $3, 'private', $4)`,
@@ -161,7 +178,9 @@ after(async () => {
     await client.query(`DELETE FROM space_members WHERE space_id IN (SELECT id FROM spaces WHERE org_id = $1)`, [ORG_ID]);
     await client.query(`DELETE FROM spaces WHERE org_id = $1`, [ORG_ID]);
     await client.query(`DELETE FROM org_members WHERE org_id = $1`, [ORG_ID]);
-    await client.query(`DELETE FROM users WHERE id = ANY($1::text[])`, [Object.keys(ROLES)]);
+    await client.query(`DELETE FROM users WHERE id = ANY($1::text[])`, [
+      [...Object.keys(ROLES), INACTIVE_MEMBER_ID, NON_MEMBER_ID],
+    ]);
     await client.query(`DELETE FROM orgs WHERE id = $1`, [ORG_ID]);
   } finally {
     await client.end();
@@ -404,38 +423,56 @@ test('010 Notes MCP: guest cannot set visibility:org via note_create or note_upd
   assert.notEqual(memberUpdateOrg.isError, true);
 });
 
-test('010 Notes Defty: guest cannot create_note with visibility:org at proposal or execution; private and member org keep working', async () => {
-  // Proposal-time authorization rejects guest visibility: 'org'
-  const proposalAuth = await authorizeNativeActionTarget(
-    ORG_ID,
-    GUEST_ID,
-    'create_note',
-    { title: 'Defty guest org', content: 'nope', visibility: 'org' },
-  );
-  assert.ok('error' in proposalAuth, 'authorizeNativeActionTarget must refuse create_note visibility:org for guests');
+test('010 Notes Defty: guest, inactive member, and non-member cannot create_note with visibility:org at proposal or execution; private and member org keep working', async () => {
+  for (const [label, uid] of [
+    ['guest', GUEST_ID],
+    ['inactive member', INACTIVE_MEMBER_ID],
+    ['non-member', NON_MEMBER_ID],
+  ] as const) {
+    // Production chat proposal path (resolvePendingActionTargets) blocks org-note approval card
+    const proposal = await resolvePendingActionTargets(ORG_ID, uid, SHARED_SPACE_ID, [
+      { action: 'create_note', params: { title: `Defty ${label} org`, content: 'nope', visibility: 'org' } },
+    ]);
+    assert.equal(proposal.actions.length, 0, `resolvePendingActionTargets must drop org create_note for ${label}`);
+    assert.ok(proposal.warnings.length > 0, `resolvePendingActionTargets must emit a warning for ${label}`);
 
-  // Execution-time guard also refuses guest visibility: 'org' (even if queued earlier)
-  const execGuestOrg = await executeActionDirect(
-    'create_note',
-    { title: 'Defty guest org exec', content: 'nope', visibility: 'org' },
-    ORG_ID,
-    GUEST_ID,
-    null,
-    'quick',
-  );
-  assert.equal(execGuestOrg.success, false, 'executeActionDirect create_note must reject visibility:org for guests');
+    // Target authorization guard (action, params, orgId, userId) refuses visibility: 'org'
+    const targetAuth = await authorizeNativeActionTarget(
+      'create_note',
+      { title: `Defty ${label} org`, content: 'nope', visibility: 'org' },
+      ORG_ID,
+      uid,
+    );
+    assert.ok('error' in targetAuth, `authorizeNativeActionTarget must refuse create_note visibility:org for ${label}`);
+
+    // Execution-time guard also refuses visibility: 'org' (even if queued before role change / deactivation)
+    const execOrg = await executeActionDirect(
+      'create_note',
+      { title: `Defty ${label} org exec`, content: 'nope', visibility: 'org' },
+      ORG_ID,
+      uid,
+      null,
+      'quick',
+    );
+    assert.equal(execOrg.success, false, `executeActionDirect create_note must reject visibility:org for ${label}`);
+  }
 
   const count = Number(
     (
       await client.query(
-        `SELECT count(*) FROM notes WHERE org_id = $1 AND user_id = $2 AND visibility = 'org'`,
-        [ORG_ID, GUEST_ID],
+        `SELECT count(*) FROM notes WHERE org_id = $1 AND user_id = ANY($2::text[]) AND visibility = 'org'`,
+        [ORG_ID, [GUEST_ID, INACTIVE_MEMBER_ID, NON_MEMBER_ID]],
       )
     ).rows[0].count,
   );
-  assert.equal(count, 0, 'no org note row may be created for a guest via Defty');
+  assert.equal(count, 0, 'no org note row may be created for a guest, inactive member, or non-member via Defty');
 
-  // Guest Defty create_note private -> succeeds
+  // Guest Defty create_note private -> succeeds at proposal and execution
+  const guestPrivProposal = await resolvePendingActionTargets(ORG_ID, GUEST_ID, SHARED_SPACE_ID, [
+    { action: 'create_note', params: { title: 'Defty guest private', content: 'ok', visibility: 'private' } },
+  ]);
+  assert.equal(guestPrivProposal.actions.length, 1);
+
   const execGuestPriv = await executeActionDirect(
     'create_note',
     { title: 'Defty guest private', content: 'ok', visibility: 'private' },
@@ -446,12 +483,17 @@ test('010 Notes Defty: guest cannot create_note with visibility:org at proposal 
   );
   assert.equal(execGuestPriv.success, true);
 
-  // Member Defty create_note visibility: 'org' -> succeeds
+  // Active member Defty create_note visibility: 'org' -> succeeds at proposal, target auth, and execution
+  const memberProposal = await resolvePendingActionTargets(ORG_ID, MEMBER_ID, SHARED_SPACE_ID, [
+    { action: 'create_note', params: { title: 'Defty member org', content: 'ok', visibility: 'org' } },
+  ]);
+  assert.equal(memberProposal.actions.length, 1);
+
   const memberAuth = await authorizeNativeActionTarget(
-    ORG_ID,
-    MEMBER_ID,
     'create_note',
     { title: 'Defty member org', content: 'ok', visibility: 'org' },
+    ORG_ID,
+    MEMBER_ID,
   );
   assert.ok(!('error' in memberAuth));
 

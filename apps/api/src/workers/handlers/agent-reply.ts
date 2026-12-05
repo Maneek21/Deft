@@ -21,6 +21,7 @@ import {
 } from '../../lib/agent-tool-history.js';
 import { isReadOnlyAgentRequest } from '../../lib/agent-request-policy.js';
 import { ensureDeftyMembership, DEFTY_NAME } from '../../lib/ensure-defty-membership.js';
+import { getActiveOrgMembership } from '../../lib/org-membership.js';
 import { toPlainText, truncatePlainText } from '../../lib/plain-text.js';
 import { normalizeSpaceTargetName, resolveSpaceTarget } from '../../lib/resolve-space-target.js';
 import { resolveAssigneeWithMatches } from '../../lib/resolve-assignee.js';
@@ -529,6 +530,16 @@ export async function resolvePendingActionTargets(
         ...action,
         params: resolvedParams,
       });
+      continue;
+    }
+
+    if (action.action === 'create_note' && action.params.visibility === 'org') {
+      const membership = await getActiveOrgMembership(orgId, userId);
+      if (!membership || membership.role === 'guest') {
+        warnings.push('Guests cannot create organization-wide notes.');
+        continue;
+      }
+      resolvedActions.push(action);
       continue;
     }
 

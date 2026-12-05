@@ -8,7 +8,7 @@ import {visibleTaskCondition} from './task-visibility.js';
 import {visibleWikiPageCondition} from './wiki-visibility.js';
 import {captureEvidenceAvailableSql} from './capture-evidence.js';
 import {fullWorkspaceViewSql} from './people-visibility-sql.js';
-import {isGuestMember} from './guest-org-memory.js';
+import {getActiveOrgMembership} from './org-membership.js';
 export function visibleCaptureActionSql(user: { id: string | SQL; org_id: string | SQL }) {
   return sql`(
     ${agentActions.source} IS DISTINCT FROM 'defty_capture'
@@ -217,8 +217,11 @@ export async function authorizeNativeActionTarget(
         : { error: 'Parent message not found in this org' };
     }
     case 'create_note': {
-      if (params.visibility === 'org' && await isGuestMember(orgId, userId)) {
-        return { error: 'Guests cannot create organization-wide notes.' };
+      if (params.visibility === 'org') {
+        const membership = await getActiveOrgMembership(orgId, userId);
+        if (!membership || membership.role === 'guest') {
+          return { error: 'Guests cannot create organization-wide notes.' };
+        }
       }
       if (params.visibility !== 'space') return { params };
       if (!optionalString(params.visibility_space_id)) return { error: INVALID_TARGET };
