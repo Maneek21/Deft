@@ -27,7 +27,7 @@ async function waitFor(cond: () => boolean, label: string, timeoutMs = 5_000) {
 test('P3 (007, N1): user:status_changed follows people visibility + actor tabs; task:agent_progress gates step_description/error by visibleTaskSql for all roles', async () => {
   assert.ok(processTestDatabaseUrl(), 'matching explicit disposable test database required');
 
-  const [{ setupSocket, getIO }, { userStatusRoutes }] = await Promise.all([
+  const [{ setupSocket, getIO, emitTaskAgentProgress }, { userStatusRoutes }] = await Promise.all([
     import('../src/socket.js'),
     import('../src/routes/user-status.js'),
   ]);
@@ -357,6 +357,59 @@ test('P3 (007, N1): user:status_changed follows people visibility + actor tabs; 
       guestTab1.some((e) => e.event === 'task:agent_progress' && e.data?.task_id === openTaskId),
       false,
       'unrelated guest must NOT receive open task in unlinked project',
+    );
+    // Also verify DND and DELETE /api/users/status follow the exact same people-visibility rule
+    const dndRes = await statusApp.request('/api/users/dnd', {
+      method: 'PATCH',
+      headers: {
+        'content-type': 'application/json',
+        'x-test-user': JSON.stringify({ id: actorMember, org_id: orgId, role: 'member' }),
+      },
+      body: JSON.stringify({ enabled: true }),
+    });
+    assert.equal(dndRes.status, 200);
+    await waitFor(
+      () => sharedGuestEvents.some((e) => e.event === 'user:status_changed' && e.data?.dnd === true),
+      'shared guest receives DND status change',
+    );
+    await new Promise((r) => setTimeout(r, 200));
+    assert.equal(
+      guestTab1.some((e) => e.event === 'user:status_changed' && e.data?.user_id === actorMember),
+      false,
+      'unshared guest must NOT receive actorMember DND status change',
+    );
+
+    const clearRes = await statusApp.request('/api/users/status', {
+      method: 'DELETE',
+      headers: {
+        'x-test-user': JSON.stringify({ id: actorMember, org_id: orgId, role: 'member' }),
+      },
+    });
+    assert.equal(clearRes.status, 200);
+    await waitFor(
+      () => sharedGuestEvents.some((e) => e.event === 'user:status_changed' && e.data?.user_id === actorMember && e.data?.status_text === null),
+      'shared guest receives cleared status change',
+    );
+    await new Promise((r) => setTimeout(r, 200));
+    assert.equal(
+      guestTab1.some((e) => e.event === 'user:status_changed' && e.data?.user_id === actorMember),
+      false,
+      'unshared guest must NOT receive cleared status change',
+    );
+
+    // Direct helper emitTaskAgentProgress parity check on open task
+    const openStep2 = `OPEN-DIRECT-STEP-${run}`;
+    emitTaskAgentProgress(orgId, {
+      task_id: openTaskId,
+      agent_employee_id: null,
+      step_index: 1,
+      total_steps: 2,
+      status: 'completed',
+      step_description: openStep2,
+    });
+    await waitFor(
+      () => memberEvents.some((e) => e.event === 'task:agent_progress' && e.data?.step_description === openStep2),
+      'direct emitTaskAgentProgress reaches org member on open task',
     );
   } finally {
     for (const client of clients) client.close();

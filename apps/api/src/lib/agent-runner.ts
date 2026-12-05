@@ -31,7 +31,7 @@ import {
 import { executeActionDirect, isModuleWriteAction } from './agent-actions.js';
 import { shouldAutoExecute, getApprovalTier, isDestructiveAction, type ApprovalTier, type TrustLevel } from './agent-approval.js';
 import { getMCPToolsForAgent, mcpToolToAnthropicFormat } from './mcp-tools.js';
-import { getIO } from '../socket.js';
+import { emitTaskAgentProgress } from '../socket.js';
 import { getActiveAgentToolPolicy, isAgentToolDisabled } from './agent-tool-policy.js';
 import {
   attachUntrustedContextToCurrentUserMessage,
@@ -676,9 +676,7 @@ export async function runAgentQuery(params: {
     error?: string,
   ): void => {
     if (!params.taskId) return;
-    const io = getIO();
-    if (!io) return;
-    io.to(`org:${orgId}`).emit('task:agent_progress', {
+    emitTaskAgentProgress(orgId, {
       task_id: params.taskId,
       agent_employee_id: agentEmployeeId ?? null,
       step_index: stepIndex,

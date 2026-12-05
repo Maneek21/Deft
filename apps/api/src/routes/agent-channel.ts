@@ -44,7 +44,7 @@ import {
   type AgentChannelPrincipal,
   type AgentChannelAdapterMode,
 } from '../lib/agent-channel.js';
-import { getIO } from '../socket.js';
+import { emitTaskAgentProgress } from '../socket.js';
 import { executeSendMessage, executeTaskUpdate, verifyParentMessageMatches } from '../lib/mcp-tools/writes.js';
 import { employeeCanAccessSpace } from '../lib/mcp-tools/employee-space-access.js';
 import { chargeEmployeeChatPostOncePerAttempt, checkEmployeeChatPost } from '../lib/employee-chat-post-guard.js';
@@ -169,7 +169,7 @@ function emitTaskProgress(event: typeof agentChannelEvents.$inferSelect, employe
     ? 'started'
     : status;
   try {
-    getIO()?.to(`org:${event.org_id}`).emit('task:agent_progress', {
+    emitTaskAgentProgress(event.org_id, {
       task_id: event.source_id,
       agent_employee_id: employeeId,
       step_index: 0,
