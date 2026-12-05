@@ -67,81 +67,229 @@ function unwrapParens(node: ts.Expression): ts.Expression {
   return cur;
 }
 
-function expressionContainsOrgRoom(
+type StringCandidate = {
+  prefix: string;
+  complete: boolean;
+};
+
+const MAX_CANDIDATES = 32;
+
+function combineCandidates(left: StringCandidate[], right: StringCandidate[]): StringCandidate[] {
+  const out: StringCandidate[] = [];
+  const seen = new Set<string>();
+  const push = (cand: StringCandidate) => {
+    if (out.length >= MAX_CANDIDATES) return;
+    const key = `${cand.complete ? '1' : '0'}:${cand.prefix}`;
+    if (!seen.has(key)) {
+      seen.add(key);
+      out.push(cand);
+    }
+  };
+  for (const l of left) {
+    if (!l.complete) {
+      push({ prefix: l.prefix, complete: false });
+      continue;
+    }
+    for (const r of right) {
+      push({ prefix: l.prefix + r.prefix, complete: r.complete });
+    }
+  }
+  return out;
+}
+
+type ScopedBindingLookup = (useNode: ts.Node, name: string) => { exprs: ts.Expression[]; isDynamic: boolean };
+
+function isFunctionLike(
+  node: ts.Node,
+): node is ts.FunctionDeclaration | ts.FunctionExpression | ts.ArrowFunction | ts.MethodDeclaration {
+  return (
+    ts.isFunctionDeclaration(node) ||
+    ts.isFunctionExpression(node) ||
+    ts.isArrowFunction(node) ||
+    ts.isMethodDeclaration(node)
+  );
+}
+
+function collectAssignmentsInScope(scopeNode: ts.Node, name: string, out: ts.Expression[]): void {
+  const walk = (n: ts.Node) => {
+    if (n !== scopeNode && isFunctionLike(n)) {
+      // Stop descending if nested function declares its own parameter with the same name
+      if (n.parameters.some((p) => ts.isIdentifier(p.name) && p.name.text === name)) return;
+    }
+    if (
+      ts.isBinaryExpression(n) &&
+      n.operatorToken.kind === ts.SyntaxKind.EqualsToken &&
+      ts.isIdentifier(n.left) &&
+      n.left.text === name
+    ) {
+      out.push(n.right);
+    }
+    ts.forEachChild(n, walk);
+  };
+  walk(scopeNode);
+}
+
+function lookupScopedBinding(useNode: ts.Node, name: string): { exprs: ts.Expression[]; isDynamic: boolean } {
+  let cur: ts.Node | undefined = useNode.parent;
+  while (cur) {
+    if (isFunctionLike(cur)) {
+      if (cur.parameters.some((p) => ts.isIdentifier(p.name) && p.name.text === name)) {
+        const exprs: ts.Expression[] = [];
+        if (cur.body) collectAssignmentsInScope(cur.body, name, exprs);
+        return { exprs, isDynamic: true };
+      }
+    }
+
+    if (ts.isBlock(cur) || ts.isSourceFile(cur) || ts.isCaseClause(cur) || ts.isDefaultClause(cur)) {
+      let declaredHere = false;
+      let hasUninitializedDecl = false;
+      const exprs: ts.Expression[] = [];
+
+      for (const stmt of cur.statements) {
+        if (ts.isVariableStatement(stmt)) {
+          for (const decl of stmt.declarationList.declarations) {
+            if (ts.isIdentifier(decl.name) && decl.name.text === name) {
+              declaredHere = true;
+              if (decl.initializer) {
+                exprs.push(decl.initializer);
+              } else {
+                hasUninitializedDecl = true;
+              }
+            }
+          }
+        }
+      }
+
+      if (declaredHere) {
+        collectAssignmentsInScope(cur, name, exprs);
+        return { exprs, isDynamic: hasUninitializedDecl && exprs.length === 0 };
+      }
+    }
+
+    cur = cur.parent;
+  }
+
+  return { exprs: [], isDynamic: true };
+}
+
+function extractStringCandidates(
   expr: ts.Expression,
-  bindings: ReadonlyMap<string, ts.Expression[]>,
+  lookup: ScopedBindingLookup,
   visited = new Set<string>(),
-): boolean {
+): StringCandidate[] {
   const node = unwrapParens(expr);
 
   if (ts.isStringLiteral(node) || ts.isNoSubstitutionTemplateLiteral(node)) {
-    return node.text.startsWith('org:');
+    return [{ prefix: node.text, complete: true }];
   }
 
   if (ts.isTemplateExpression(node)) {
-    return node.head.text.startsWith('org:');
+    let acc: StringCandidate[] = [{ prefix: node.head.text, complete: true }];
+    for (const span of node.templateSpans) {
+      acc = combineCandidates(acc, extractStringCandidates(span.expression, lookup, new Set(visited)));
+      if (span.literal.text.length > 0) {
+        acc = combineCandidates(acc, [{ prefix: span.literal.text, complete: true }]);
+      }
+    }
+    return acc;
   }
 
   if (ts.isBinaryExpression(node) && node.operatorToken.kind === ts.SyntaxKind.PlusToken) {
-    // Check left operand (e.g. 'org:' + orgId or prefix + ...)
-    return expressionContainsOrgRoom(node.left, bindings, visited);
+    const left = extractStringCandidates(node.left, lookup, new Set(visited));
+    const right = extractStringCandidates(node.right, lookup, new Set(visited));
+    return combineCandidates(left, right);
   }
 
   if (ts.isArrayLiteralExpression(node)) {
-    return node.elements.some((el) => {
-      if (ts.isSpreadElement(el)) return expressionContainsOrgRoom(el.expression, bindings, visited);
-      return expressionContainsOrgRoom(el, bindings, visited);
-    });
+    const out: StringCandidate[] = [];
+    for (const el of node.elements) {
+      const inner = ts.isSpreadElement(el) ? el.expression : el;
+      out.push(...extractStringCandidates(inner, lookup, new Set(visited)));
+    }
+    return out;
   }
 
   if (ts.isConditionalExpression(node)) {
-    return (
-      expressionContainsOrgRoom(node.whenTrue, bindings, visited) ||
-      expressionContainsOrgRoom(node.whenFalse, bindings, visited)
-    );
+    return [
+      ...extractStringCandidates(node.whenTrue, lookup, new Set(visited)),
+      ...extractStringCandidates(node.whenFalse, lookup, new Set(visited)),
+    ];
   }
 
   if (ts.isIdentifier(node)) {
     const name = node.text;
-    if (visited.has(name)) return false;
-    visited.add(name);
-    const defs = bindings.get(name);
-    if (!defs) return false;
-    return defs.some((def) => expressionContainsOrgRoom(def, bindings, visited));
+    if (visited.has(name)) return [{ prefix: '', complete: false }];
+    const resolved = lookup(node, name);
+    const nextVisited = new Set(visited);
+    nextVisited.add(name);
+    const out: StringCandidate[] = [];
+    for (const def of resolved.exprs) {
+      out.push(...extractStringCandidates(def, lookup, new Set(nextVisited)));
+    }
+    if (resolved.isDynamic || out.length === 0) {
+      out.push({ prefix: '', complete: false });
+    }
+    return out;
   }
 
+  return [{ prefix: '', complete: false }];
+}
+
+function expressionContainsOrgRoom(expr: ts.Expression, lookup: ScopedBindingLookup): boolean {
+  return extractStringCandidates(expr, lookup).some((c) => c.prefix.startsWith('org:'));
+}
+
+function isReviewedEmitOrgTaskEventParam(
+  sf: ts.SourceFile,
+  callNode: ts.CallExpression,
+  eventArg: ts.Identifier,
+): boolean {
+  if (eventArg.text !== 'event') return false;
+  let cur: ts.Node | undefined = callNode.parent;
+  while (cur) {
+    if (isFunctionLike(cur)) {
+      if (!ts.isFunctionDeclaration(cur) || cur.name?.text !== 'emitOrgTaskEvent') {
+        return false;
+      }
+      const hasOrgTaskEventParam = cur.parameters.some(
+        (p) => ts.isIdentifier(p.name) && p.name.text === 'event' && p.type?.getText(sf) === 'OrgTaskEvent',
+      );
+      if (!hasOrgTaskEventParam || !cur.body) return false;
+      // Ensure `event` is not shadowed or reassigned inside `emitOrgTaskEvent`
+      let shadowed = false;
+      const checkShadow = (n: ts.Node) => {
+        if (shadowed) return;
+        if (ts.isVariableDeclaration(n) && ts.isIdentifier(n.name) && n.name.text === 'event') {
+          shadowed = true;
+          return;
+        }
+        if (
+          ts.isBinaryExpression(n) &&
+          n.operatorToken.kind === ts.SyntaxKind.EqualsToken &&
+          ts.isIdentifier(n.left) &&
+          n.left.text === 'event'
+        ) {
+          shadowed = true;
+          return;
+        }
+        ts.forEachChild(n, checkShadow);
+      };
+      checkShadow(cur.body);
+      return !shadowed;
+    }
+    cur = cur.parent;
+  }
   return false;
 }
 
 /**
  * Scan TypeScript source using the TS AST for any Socket.io `.to(...)` / `.in(...)`
  * fluent chain targeting an `org:` room (including variables, arrays, `+`
- * concatenation, template literals, and arbitrary-length fluent chains).
+ * concatenation, template literals, conditional targets, and arbitrary-length
+ * fluent chains).
  */
 export function scanRawOrgEmits(source: string, relFile: string): OrgEmitFinding[] {
   const sf = ts.createSourceFile(relFile, source, ts.ScriptTarget.Latest, true, ts.ScriptKind.TS);
-
-  // Collect variable initializers and assignments so `.to(room)` / `.in(rooms)` resolves.
-  const bindings = new Map<string, ts.Expression[]>();
-  const addBinding = (name: string, expr: ts.Expression) => {
-    const list = bindings.get(name) ?? [];
-    list.push(expr);
-    bindings.set(name, list);
-  };
-
-  const collectBindings = (node: ts.Node) => {
-    if (ts.isVariableDeclaration(node) && ts.isIdentifier(node.name) && node.initializer) {
-      addBinding(node.name.text, node.initializer);
-    } else if (
-      ts.isBinaryExpression(node) &&
-      node.operatorToken.kind === ts.SyntaxKind.EqualsToken &&
-      ts.isIdentifier(node.left)
-    ) {
-      addBinding(node.left.text, node.right);
-    }
-    ts.forEachChild(node, collectBindings);
-  };
-  collectBindings(sf);
 
   const findings: OrgEmitFinding[] = [];
 
@@ -149,23 +297,46 @@ export function scanRawOrgEmits(source: string, relFile: string): OrgEmitFinding
     receiver: ts.Expression,
     visitedIds = new Set<string>(),
   ): boolean => {
-    let cur = unwrapParens(receiver);
-    while (ts.isCallExpression(cur) && ts.isPropertyAccessExpression(cur.expression)) {
+    const cur = unwrapParens(receiver);
+
+    if (ts.isConditionalExpression(cur)) {
+      return (
+        chainTargetsOrgRoom(cur.whenTrue, new Set(visitedIds)) ||
+        chainTargetsOrgRoom(cur.whenFalse, new Set(visitedIds))
+      );
+    }
+
+    if (
+      ts.isBinaryExpression(cur) &&
+      (cur.operatorToken.kind === ts.SyntaxKind.AmpersandAmpersandToken ||
+        cur.operatorToken.kind === ts.SyntaxKind.BarBarToken ||
+        cur.operatorToken.kind === ts.SyntaxKind.QuestionQuestionToken)
+    ) {
+      return (
+        chainTargetsOrgRoom(cur.left, new Set(visitedIds)) ||
+        chainTargetsOrgRoom(cur.right, new Set(visitedIds))
+      );
+    }
+
+    if (ts.isCallExpression(cur) && ts.isPropertyAccessExpression(cur.expression)) {
       const stepName = cur.expression.name.text;
       if ((stepName === 'to' || stepName === 'in') && cur.arguments.length >= 1) {
-        if (cur.arguments.some((arg) => expressionContainsOrgRoom(arg, bindings))) {
+        if (cur.arguments.some((arg) => expressionContainsOrgRoom(arg, lookupScopedBinding))) {
           return true;
         }
       }
-      cur = unwrapParens(cur.expression.expression);
+      return chainTargetsOrgRoom(cur.expression.expression, visitedIds);
     }
+
     if (ts.isIdentifier(cur) && !visitedIds.has(cur.text)) {
-      visitedIds.add(cur.text);
-      const defs = bindings.get(cur.text);
-      if (defs?.some((def) => chainTargetsOrgRoom(def, visitedIds))) {
+      const nextVisited = new Set(visitedIds);
+      nextVisited.add(cur.text);
+      const resolved = lookupScopedBinding(cur, cur.text);
+      if (resolved.exprs.some((def) => chainTargetsOrgRoom(def, new Set(nextVisited)))) {
         return true;
       }
     }
+
     return false;
   };
 
@@ -173,23 +344,42 @@ export function scanRawOrgEmits(source: string, relFile: string): OrgEmitFinding
     if (ts.isCallExpression(node) && ts.isPropertyAccessExpression(node.expression)) {
       const methodName = node.expression.name.text;
       if (methodName === 'emit' && node.arguments.length >= 1) {
-        // Walk back up the fluent chain (including split-statement room targets)
+        // Walk back up the fluent chain (including split-statement and conditional targets)
         const targetsOrgRoom = chainTargetsOrgRoom(node.expression.expression);
 
         if (targetsOrgRoom) {
           const firstArg = unwrapParens(node.arguments[0]!);
-          let literalEvent: string | null = null;
-          let eventKey: string;
-          if (ts.isStringLiteral(firstArg) || ts.isNoSubstitutionTemplateLiteral(firstArg)) {
-            literalEvent = firstArg.text;
-            eventKey = firstArg.text;
-          } else if (ts.isIdentifier(firstArg) && relFile === 'socket.ts' && firstArg.text === 'event') {
-            eventKey = '__dynamic_org_task_event__';
-          } else {
-            eventKey = `<dynamic:${firstArg.getText(sf)}>`;
-          }
           const { line } = sf.getLineAndCharacterOfPosition(node.getStart(sf));
-          findings.push({ file: relFile, line: line + 1, eventKey, literalEvent });
+          const lineNum = line + 1;
+
+          if (
+            relFile === 'socket.ts' &&
+            ts.isIdentifier(firstArg) &&
+            isReviewedEmitOrgTaskEventParam(sf, node, firstArg)
+          ) {
+            findings.push({
+              file: relFile,
+              line: lineNum,
+              eventKey: '__dynamic_org_task_event__',
+              literalEvent: null,
+            });
+          } else {
+            const candidates = extractStringCandidates(firstArg, lookupScopedBinding);
+            const completeEvents = [...new Set(candidates.filter((c) => c.complete).map((c) => c.prefix))];
+            const hasIncomplete = candidates.some((c) => !c.complete);
+
+            for (const ev of completeEvents) {
+              findings.push({ file: relFile, line: lineNum, eventKey: ev, literalEvent: ev });
+            }
+            if (hasIncomplete || completeEvents.length === 0) {
+              findings.push({
+                file: relFile,
+                line: lineNum,
+                eventKey: `<dynamic:${firstArg.getText(sf)}>`,
+                literalEvent: null,
+              });
+            }
+          }
         }
       }
     }
@@ -200,7 +390,7 @@ export function scanRawOrgEmits(source: string, relFile: string): OrgEmitFinding
   return findings;
 }
 
-test('P3: AST allowlist scanner catches variable rooms, array rooms, concatenation, and long chains', () => {
+test('P3: AST allowlist scanner catches variable rooms, array rooms, concatenation, conditionals, and event aliases', () => {
   const fixture = `
     const room = \`org:\${orgId}\`;
     io.to(room).emit('user:status_changed', { user_id: 'u1' });
@@ -210,13 +400,26 @@ test('P3: AST allowlist scanner catches variable rooms, array rooms, concatenati
 
     io.in(['org:literal']).emit('unreviewed:array_event', {});
 
-    io.to(\`org:\${orgId}\`)
+    io.to('org' + ':' + orgId).emit('unreviewed:split_concat', {});
+
+    const prefix = 'org';
+    io.to(\`\${prefix}:\${orgId}\`).emit('unreviewed:template_prefix', {});
+
+    const condTarget = flag ? io.to('org:x') : io.to('space:y');
+    condTarget.emit('unreviewed:conditional_target', {});
+
+    (flag ? io.to('org:x') : io.to('space:y')).except('s1').emit('unreviewed:inline_conditional', {});
+
+    io?.to(\`org:\${orgId}\`)
       .except('some-very-long-room-name-that-pushes-the-fluent-chain-past-one-hundred-and-sixty-characters-easily-1234567890-abcdefghijklmnopqrstuvwxyz')
       .timeout(5000)
       .emit('unreviewed:long_chain', {});
 
     const target = io.to(\`org:\${orgId}\`);
     target.emit('unreviewed:split_target', {});
+
+    const evtAlias = 'user:status_changed';
+    io.to('org:x').emit(evtAlias, {});
 
     // Safe non-org emits must not trigger findings
     io.to(\`org-members:\${orgId}\`).emit('app:changed', {});
@@ -227,8 +430,45 @@ test('P3: AST allowlist scanner catches variable rooms, array rooms, concatenati
     'user:status_changed',
     'task:agent_progress',
     'unreviewed:array_event',
+    'unreviewed:split_concat',
+    'unreviewed:template_prefix',
+    'unreviewed:conditional_target',
+    'unreviewed:inline_conditional',
     'unreviewed:long_chain',
     'unreviewed:split_target',
+    'user:status_changed',
+  ]);
+});
+
+test('P3: AST allowlist scanner restricts __dynamic_org_task_event__ strictly to emitOrgTaskEvent', () => {
+  const socketFixture = `
+    export function emitOrgTaskEvent(orgId: string, event: OrgTaskEvent, payload: unknown): void {
+      io?.to(\`org:\${orgId}\`).emit(event, payload);
+    }
+
+    export function rogueEmitter(orgId: string, payload: unknown): void {
+      const event = 'unreviewed:secret';
+      io.to(\`org:\${orgId}\`).emit(event, payload);
+    }
+
+    export function allowedSibling(orgId: string, payload: unknown): void {
+      const event = 'huddle:ended';
+      io.to(\`org:\${orgId}\`).emit(event, payload);
+    }
+
+    export function rogueParamEmitter(orgId: string, event: string, payload: unknown): void {
+      io.to(\`org:\${orgId}\`).emit(event, payload);
+    }
+  `;
+  const detected = scanRawOrgEmits(socketFixture, 'socket.ts').map((f) => ({
+    eventKey: f.eventKey,
+    literalEvent: f.literalEvent,
+  }));
+  assert.deepEqual(detected, [
+    { eventKey: '__dynamic_org_task_event__', literalEvent: null },
+    { eventKey: 'unreviewed:secret', literalEvent: 'unreviewed:secret' },
+    { eventKey: 'huddle:ended', literalEvent: 'huddle:ended' },
+    { eventKey: '<dynamic:event>', literalEvent: null },
   ]);
 });
 
