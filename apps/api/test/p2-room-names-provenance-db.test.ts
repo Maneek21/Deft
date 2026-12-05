@@ -190,8 +190,8 @@ test('P2: wiki, knowledge, decisions, and MCP endpoints enforce D-003 readableSp
     }
 
     await c.query(
-      `INSERT INTO agent_employees (id, org_id, user_id, name, slug, role, system_prompt, status, trust_level, created_at, updated_at)
-       VALUES ($1, $2, $3, $4, $5, 'custom', 'Test employee prompt', 'active', 'standard', NOW(), NOW())`,
+      `INSERT INTO agent_employees (id, org_id, user_id, name, slug, role, system_prompt, is_active, trust_level, created_at, updated_at)
+       VALUES ($1, $2, $3, $4, $5, 'custom', 'Test employee prompt', true, 'standard', NOW(), NOW())`,
       [empId, orgId, empUserId, `Agent Emp ${run}`, `p2-emp-${run}`],
     );
 
@@ -440,7 +440,8 @@ test('P2: wiki, knowledge, decisions, and MCP endpoints enforce D-003 readableSp
       assert.equal(slugRes.json.origin_space_id, null, `${label} slug origin_space_id`);
       assert.equal(slugRes.json.origin_message_id, null, `${label} slug origin_message_id`);
       assert.equal(slugRes.json.citations.length, 0, `${label} slug citations must exclude private citation`);
-      assert.equal(slugRes.json.links.length, 0, `${label} slug links must exclude private page`);
+      assert.equal(slugRes.json.linked_pages.length, 0, `${label} slug linked_pages must exclude private page`);
+      assert.equal(slugRes.json.backlinks.length, 0, `${label} slug backlinks must exclude private page`);
 
       const exportRes = await reqJson(app, viewer, 'GET', '/api/wiki/export?format=json');
       assert.equal(exportRes.status, 200, `${label} GET /api/wiki/export status`);
@@ -459,7 +460,7 @@ test('P2: wiki, knowledge, decisions, and MCP endpoints enforce D-003 readableSp
       assert.equal(askRes.status, 200, `${label} POST /api/wiki/ask status`);
       assert.ok(!askRes.text.includes(privSpaceId), `${label} ask leaked privSpaceId`);
       assert.ok(!askRes.text.includes(privMsgId), `${label} ask leaked privMsgId`);
-      const askSource = askRes.json.sources.find((s: any) => s.id === privOriginPageId);
+      const askSource = askRes.json.sources.find((s: any) => s.source_id === privOriginPageId);
       assert.ok(askSource, `${label} ask should find org page`);
       assert.equal(askSource.space_id, null, `${label} ask source.space_id`);
       assert.equal(askSource.origin_space_id, null, `${label} ask source.origin_space_id`);

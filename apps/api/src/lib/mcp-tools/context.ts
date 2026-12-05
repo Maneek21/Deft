@@ -38,6 +38,7 @@ import { readEmployeeModuleDiscovery } from '../module-discovery.js';
 import { loadEmployeeProjectAccess } from './employee-project-access.js';
 import { peopleViewer, personVisibleSql, withoutHiddenEmails } from '../people-visibility.js';
 import { visibleProjectSql } from '../project-visibility.js';
+import { guardedOriginMessageIdSql, guardedSpaceIdSql } from '../wiki-provenance.js';
 import {
   employeeMcpWikiVisibilityCondition,
   employeeOwnMemoryCondition,
@@ -580,9 +581,15 @@ export async function platformContext(
             type: wikiPages.type,
             confidence: wikiPages.confidence,
             scope: wikiPages.scope,
-            space_id: wikiPages.space_id,
-            origin_space_id: wikiPages.origin_space_id,
-            origin_message_id: wikiPages.origin_message_id,
+            space_id: guardedSpaceIdSql(projectAccess.userId, wikiPages.space_id, wikiPages.org_id),
+            origin_space_id: guardedSpaceIdSql(projectAccess.userId, wikiPages.origin_space_id, wikiPages.org_id),
+            origin_message_id: guardedOriginMessageIdSql(
+              projectAccess.userId,
+              wikiPages.origin_message_id,
+              wikiPages.origin_space_id,
+              wikiPages.space_id,
+              wikiPages.org_id,
+            ),
             created_via: wikiPages.created_via,
             matched_space_id: wikiMatchedSpaceIdExpr(ctx.org_id, trigger?.space_id),
             agent_employee_id: wikiPages.agent_employee_id,
@@ -673,9 +680,15 @@ export async function platformContext(
             type: wikiPages.type,
             confidence: wikiPages.confidence,
             scope: wikiPages.scope,
-            space_id: wikiPages.space_id,
-            origin_space_id: wikiPages.origin_space_id,
-            origin_message_id: wikiPages.origin_message_id,
+            space_id: guardedSpaceIdSql(projectAccess.userId, wikiPages.space_id, wikiPages.org_id),
+            origin_space_id: guardedSpaceIdSql(projectAccess.userId, wikiPages.origin_space_id, wikiPages.org_id),
+            origin_message_id: guardedOriginMessageIdSql(
+              projectAccess.userId,
+              wikiPages.origin_message_id,
+              wikiPages.origin_space_id,
+              wikiPages.space_id,
+              wikiPages.org_id,
+            ),
             created_via: wikiPages.created_via,
             matched_space_id: wikiMatchedSpaceIdExpr(ctx.org_id, trigger?.space_id),
             agent_employee_id: wikiPages.agent_employee_id,

@@ -29,6 +29,7 @@ import {
   employeeOwnMemoryIlikeCondition,
 } from './employee-wiki-visibility.js';
 import { visibleTaskCondition } from '../task-visibility.js';
+import { guardedOriginMessageIdSql, guardedSpaceIdSql } from '../wiki-provenance.js';
 
 const VALID_TYPES = new Set([
   'concept',
@@ -156,9 +157,15 @@ export async function memoryRecall(
             content: wikiPages.content,
             type: wikiPages.type,
             agent_employee_id: wikiPages.agent_employee_id,
-            space_id: wikiPages.space_id,
-            origin_space_id: wikiPages.origin_space_id,
-            origin_message_id: wikiPages.origin_message_id,
+            space_id: guardedSpaceIdSql(employee.user_id, wikiPages.space_id, wikiPages.org_id),
+            origin_space_id: guardedSpaceIdSql(employee.user_id, wikiPages.origin_space_id, wikiPages.org_id),
+            origin_message_id: guardedOriginMessageIdSql(
+              employee.user_id,
+              wikiPages.origin_message_id,
+              wikiPages.origin_space_id,
+              wikiPages.space_id,
+              wikiPages.org_id,
+            ),
             created_via: wikiPages.created_via,
             version: wikiPages.version,
             matched_space_id: wikiMatchedSpaceIdExpr(ctx.org_id, spaceId),
@@ -209,9 +216,15 @@ export async function memoryRecall(
         content: wikiPages.content,
         type: wikiPages.type,
         agent_employee_id: wikiPages.agent_employee_id,
-        space_id: wikiPages.space_id,
-        origin_space_id: wikiPages.origin_space_id,
-        origin_message_id: wikiPages.origin_message_id,
+        space_id: guardedSpaceIdSql(employee.user_id, wikiPages.space_id, wikiPages.org_id),
+        origin_space_id: guardedSpaceIdSql(employee.user_id, wikiPages.origin_space_id, wikiPages.org_id),
+        origin_message_id: guardedOriginMessageIdSql(
+          employee.user_id,
+          wikiPages.origin_message_id,
+          wikiPages.origin_space_id,
+          wikiPages.space_id,
+          wikiPages.org_id,
+        ),
         created_via: wikiPages.created_via,
         version: wikiPages.version,
         matched_space_id: wikiMatchedSpaceIdExpr(ctx.org_id, spaceId),
