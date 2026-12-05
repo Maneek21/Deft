@@ -1291,7 +1291,7 @@ export default function NotesPage() {
     <div className="relative">
       <button onClick={() => setShowTemplates(!showTemplates)}
         className="deft-pill deft-pill-active min-h-[34px]"
-        style={{ background: 'var(--accent)' }}>
+        style={{ background: 'var(--accent-fill)' }}>
         <Plus size={14} /> New Note
       </button>
       {showTemplates && (
@@ -1348,7 +1348,7 @@ export default function NotesPage() {
                 className="deft-pill flex-shrink-0"
                 data-active={!activeFolderId}
                 style={{
-                  background: !activeFolderId ? 'var(--accent)' : 'var(--surface-container)',
+                  background: !activeFolderId ? 'var(--accent-fill)' : 'var(--surface-container)',
                 }}>
                 All Notes
               </button>
@@ -1357,7 +1357,7 @@ export default function NotesPage() {
                   className="deft-pill flex-shrink-0"
                   data-active={activeFolderId === f.id}
                   style={{
-                    background: activeFolderId === f.id ? 'var(--accent)' : 'var(--surface-container)',
+                    background: activeFolderId === f.id ? 'var(--accent-fill)' : 'var(--surface-container)',
                   }}>
                   <Folder size={11} /> {f.name}
                 </button>
@@ -1416,7 +1416,7 @@ export default function NotesPage() {
               className="deft-pill flex-shrink-0"
               data-active={!activeFolderId}
               style={{
-                background: !activeFolderId ? 'var(--accent)' : 'var(--surface-container)',
+                background: !activeFolderId ? 'var(--accent-fill)' : 'var(--surface-container)',
               }}>
               All Notes
             </button>
@@ -1425,7 +1425,7 @@ export default function NotesPage() {
                 className="deft-pill flex-shrink-0"
                 data-active={activeFolderId === f.id}
                 style={{
-                  background: activeFolderId === f.id ? 'var(--accent)' : 'var(--surface-container)',
+                  background: activeFolderId === f.id ? 'var(--accent-fill)' : 'var(--surface-container)',
                 }}>
                 <Folder size={11} /> {f.name}
               </button>
@@ -1506,7 +1506,7 @@ export default function NotesPage() {
             </p>
             <button onClick={() => handleCreate()}
               className="deft-pill deft-pill-active min-h-[36px]"
-              style={{ background: 'var(--accent)' }}>
+              style={{ background: 'var(--accent-fill)' }}>
               <Plus size={14} className="inline mr-1" /> Create Note
             </button>
           </div>

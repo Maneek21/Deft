@@ -333,6 +333,14 @@ input:focus, textarea:focus {
   border-color: transparent;
 }
 
+/* The 0.88 hover fade would drop white-on-fill below 4.5:1, so the active
+   pill darkens on hover instead. */
+.deft-pill[data-active="true"]:hover,
+.deft-pill-active:hover {
+  opacity: 1;
+  filter: brightness(0.92);
+}
+
 .deft-pill-icon {
   width: 2.25rem;
   min-width: 2.25rem;

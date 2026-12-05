@@ -60,8 +60,20 @@ test('023: the active pill (white text) fills with the new token', () => {
   assert.match(rule, /background:\s*var\(--accent-fill\)/);
 });
 
+test('023: hovering the active pill keeps it opaque (the pill hover fades to 0.88)', () => {
+  const css = read('app/globals.css');
+  const at = css.indexOf('.deft-pill[data-active="true"]:hover');
+  assert.ok(at >= 0, 'an active-pill hover rule exists');
+  const rule = css.slice(at, css.indexOf('}', at));
+  assert.match(rule, /\.deft-pill-active:hover/);
+  assert.match(rule, /opacity:\s*1\s*;/);
+});
+
 const WHITE = new Set(['white', '#fff', '#ffffff', 'var(--on-primary-container)', 'var(--text-inverse)']);
-const PURPLE = new Set(['var(--accent)', 'var(--primary-container)']);
+// Also the fallback forms, var(--primary-container, var(--accent)) and
+// var(--on-primary-container, #fff).
+const isWhite = (v: string) => WHITE.has(v) || /^var\(--(on-primary-container|text-inverse)\s*,/.test(v);
+const isPurple = (v: string) => /^var\(--(accent|primary-container)\s*(,.*)?\)$/.test(v);
 
 function literal(node: ts.Expression | undefined): string | undefined {
   if (node && (ts.isStringLiteral(node) || ts.isNoSubstitutionTemplateLiteral(node))) return node.text.toLowerCase();
@@ -94,12 +106,19 @@ function whiteOnPurple(file: string): string[] {
         const attr = node.parent?.parent?.parent;
         if (attr && ts.isJsxAttributes(attr)) {
           const cls = attr.properties.find((p) => ts.isJsxAttribute(p) && p.name.getText(sf) === 'className');
-          if (cls && /\btext-white\b/.test(cls.getText(sf))) fg = [{ when: '*', value: 'white' }];
+          const classText = cls ? cls.getText(sf) : '';
+          // .deft-pill-active, and a .deft-pill while data-active, set white text (globals.css).
+          if (/\btext-white\b|\bdeft-pill-active\b/.test(classText)) fg = [{ when: '*', value: 'white' }];
+          else if (/\bdeft-pill\b/.test(classText)) {
+            const active = attr.properties.find((p) => ts.isJsxAttribute(p) && p.name.getText(sf) === 'data-active');
+            const expr = active && ts.isJsxAttribute(active) && active.initializer && ts.isJsxExpression(active.initializer) ? active.initializer.expression : undefined;
+            if (expr) fg = [{ when: `${expr.getText(sf)}?`, value: 'white' }];
+          }
         }
       }
       for (const b of bg) {
-        if (!b.value || !PURPLE.has(b.value)) continue;
-        const paired = fg.some((f) => f.value && WHITE.has(f.value) && (f.when === '*' || b.when === '*' || f.when === b.when));
+        if (!b.value || !isPurple(b.value)) continue;
+        const paired = fg.some((f) => f.value && isWhite(f.value) && (f.when === '*' || b.when === '*' || f.when === b.when));
         if (paired) found.push(`${path.relative(src, file)}:${sf.getLineAndCharacterOfPosition(node.getStart(sf)).line + 1}`);
       }
     }
@@ -128,12 +147,17 @@ test('023: the white-on-purple scan catches the shapes it is meant to', () => {
     "const a = <b style={{ background: 'var(--accent)', color: 'white' }} />;",
     "const b = <b style={{ background: on ? 'var(--accent)' : 'transparent', color: on ? '#fff' : 'var(--muted)' }} />;",
     "const c = <b className=\"px-2 text-white\" style={{ background: 'var(--primary-container)' }} />;",
+    "const d = <b style={{ background: 'var(--primary-container, var(--accent))', color: '#fff' }} />;",
+    "const e = { background: 'var(--primary-container)', color: 'var(--on-primary-container, #fff)' };",
+    "const f = <b className=\"deft-pill deft-pill-active\" style={{ background: 'var(--accent)' }} />;",
+    "const g = <b className=\"deft-pill\" data-active={sel} style={{ background: sel ? 'var(--accent)' : 'transparent' }} />;",
     "const ok1 = <b style={{ background: 'var(--accent-fill)', color: 'white' }} />;",
+    "const ok4 = <b className=\"deft-pill\" data-active={sel} style={{ background: other ? 'var(--accent)' : 'transparent' }} />;",
     "const ok2 = <b style={{ background: on ? 'var(--accent)' : 'transparent', color: on ? 'var(--text)' : 'white' }} />;",
     "const ok3 = <b style={{ background: 'var(--accent)', color: 'var(--on-surface)' }} />;",
   ].join('\n'));
   try {
-    assert.deepEqual(whiteOnPurple(file).map((site) => site.split(':').at(-1)), ['1', '2', '3']);
+    assert.deepEqual(whiteOnPurple(file).map((site) => site.split(':').at(-1)), ['1', '2', '3', '4', '5', '6', '7']);
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
   }

@@ -1212,7 +1212,7 @@ export default function TasksPage() {
                 }}
                 className="deft-pill deft-pill-active min-h-[36px] px-4 text-[13px]"
                 style={{
-                  background: 'var(--accent)',
+                  background: 'var(--accent-fill)',
                   fontFamily: 'var(--font-heading)',
                   transition: 'opacity 150ms',
                 }}
