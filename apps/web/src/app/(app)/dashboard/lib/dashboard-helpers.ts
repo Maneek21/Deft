@@ -207,6 +207,18 @@ export function formatCalendarDayHeading(dateKey: string): string {
   });
 }
 
+/** Accessible full-date label for a calendar day cell button. */
+export function formatCalendarDayAriaLabel(date: Date, itemCount = 0): string {
+  const fullDate = date.toLocaleDateString('en-US', {
+    weekday: 'long',
+    month: 'long',
+    day: 'numeric',
+    year: 'numeric',
+  });
+  if (itemCount <= 0) return fullDate;
+  return `${fullDate}, ${itemCount} item${itemCount === 1 ? '' : 's'}`;
+}
+
 /** Single-letter local avatar for the Links widget (no external favicon requests). */
 export function linkTileLetter(label: string, url: string): string {
   const fromLabel = label.trim().match(/[A-Za-z0-9]/)?.[0];

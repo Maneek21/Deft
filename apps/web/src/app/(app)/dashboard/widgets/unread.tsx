@@ -40,7 +40,7 @@ function UnreadWidget(_props: WidgetProps) {
             <span style={{
               display: 'grid', placeItems: 'center', width: 22, height: 22,
               borderRadius: 6, flexShrink: 0,
-              background: 'rgba(255,255,255,0.04)',
+              background: 'var(--bg-hover)',
               color: 'var(--text-secondary)',
             }}><Hash size={11} /></span>
           )}

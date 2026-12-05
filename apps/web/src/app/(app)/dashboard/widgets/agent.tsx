@@ -28,9 +28,12 @@ function AgentWidget(_props: WidgetProps) {
   return (
     <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
       {agentEmployees.length > 0 && (
-        <select value={employeeFilter} onChange={e => setEmployeeFilter(e.target.value)}
+        <select
+          aria-label="Filter by agent"
+          value={employeeFilter}
+          onChange={e => setEmployeeFilter(e.target.value)}
           style={{
-            fontSize: 11, background: 'rgba(255,255,255,0.04)',
+            fontSize: 11, background: 'var(--bg-hover)',
             border: '1px solid var(--border-default)', borderRadius: 6,
             padding: '3px 8px', color: 'var(--text-secondary)', outline: 'none',
             width: '100%',
@@ -58,7 +61,9 @@ function AgentWidget(_props: WidgetProps) {
                   className={isPending ? 'status-pulse' : undefined}
                   style={{
                     display: 'grid', placeItems: 'center', width: 20, height: 20,
-                    borderRadius: 5, flexShrink: 0, background: `${color}14`, color,
+                    borderRadius: 5, flexShrink: 0,
+                    background: `color-mix(in srgb, ${color} 12%, transparent)`,
+                    color,
                   }}
                 >{agentActionIcon(a.action)}</span>
                 <div style={{ flex: 1, minWidth: 0 }}>

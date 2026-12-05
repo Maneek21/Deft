@@ -17,10 +17,8 @@ function MyWorkWidget(_props: WidgetProps) {
   const kanban = bucketMyWorkTasks(core.my_work ?? []);
 
   return (
-    <div style={{
-      display: 'grid', gridTemplateColumns: 'repeat(4, minmax(0, 1fr))', gap: 14,
-      height: '100%',
-    }}>
+    <div className="my-work-container" style={{ height: '100%' }}>
+      <div className="my-work-grid">
       {MY_WORK_STATUSES.map(status => {
         const items = kanban[status] || [];
         const dot = status === 'in_progress' ? 'var(--status-amber)'
@@ -95,6 +93,7 @@ function MyWorkWidget(_props: WidgetProps) {
           </div>
         );
       })}
+      </div>
     </div>
   );
 }

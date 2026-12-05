@@ -5,7 +5,7 @@ import { CheckCircle2, Circle, ChevronLeft, ChevronRight } from 'lucide-react';
 import type { WidgetDefinition, WidgetProps } from '../lib/widget-types';
 import { useDashboardData } from '../lib/data-provider';
 import { PRI_COLOR } from '../lib/shared';
-import { formatCalendarDayHeading } from '../lib/dashboard-helpers';
+import { formatCalendarDayAriaLabel, formatCalendarDayHeading } from '../lib/dashboard-helpers';
 import {
   CalTask, CalEvent, CalNote, DayBucket, toDateKey, buildMonthGrid,
   bucketByDay, CAL_DAYS_SHORT, ITEM_COLORS,
@@ -58,12 +58,22 @@ function CalendarWidget(_props: WidgetProps) {
           {month.toLocaleDateString('en-US', { month: 'long', year: 'numeric' })}
         </span>
         <div style={{ display: 'flex', gap: 2 }}>
-          <button onClick={() => goMonth(-1)}
-            style={{ width: 24, height: 24, display: 'grid', placeItems: 'center', borderRadius: 6, color: 'var(--text-tertiary)' }}>
+          <button
+            type="button"
+            onClick={() => goMonth(-1)}
+            aria-label="Previous month"
+            className="dash-touch-target"
+            style={{ width: 24, height: 24, display: 'grid', placeItems: 'center', borderRadius: 6, color: 'var(--text-tertiary)' }}
+          >
             <ChevronLeft size={14} />
           </button>
-          <button onClick={() => goMonth(1)}
-            style={{ width: 24, height: 24, display: 'grid', placeItems: 'center', borderRadius: 6, color: 'var(--text-tertiary)' }}>
+          <button
+            type="button"
+            onClick={() => goMonth(1)}
+            aria-label="Next month"
+            className="dash-touch-target"
+            style={{ width: 24, height: 24, display: 'grid', placeItems: 'center', borderRadius: 6, color: 'var(--text-tertiary)' }}
+          >
             <ChevronRight size={14} />
           </button>
         </div>
@@ -98,7 +108,12 @@ function CalendarWidget(_props: WidgetProps) {
           const bucket = dayBuckets.get(key);
           const total = bucket ? (bucket.tasks.length + bucket.events.length + bucket.notes.length) : 0;
           return (
-            <button key={i} onClick={() => setSelectedDay(isSelected ? null : key)}
+            <button
+              key={i}
+              type="button"
+              onClick={() => setSelectedDay(isSelected ? null : key)}
+              aria-label={formatCalendarDayAriaLabel(date, total)}
+              aria-pressed={isSelected}
               style={{
                 position: 'relative',
                 display: 'flex', flexDirection: 'column', alignItems: 'center', justifyContent: 'center',

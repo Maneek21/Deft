@@ -7,7 +7,7 @@
  * Phase 2 adds an edit mode: users toggle a "Customize" button to drag,
  * resize, remove, and add widgets. Layout persists per-user in localStorage.
  */
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useRef, useState, type RefObject } from 'react';
 import Link from 'next/link';
 import {
   MessageSquare, Plus, Bot, Sunrise, Loader2, X, Pencil, Check,
@@ -25,6 +25,7 @@ import { DashboardDataProvider, useDashboardData } from './lib/data-provider';
 import { DashboardGrid } from './grid/dashboard-grid';
 import { AddWidgetDrawer } from './grid/add-widget-drawer';
 import { useLayoutStorage } from './lib/use-layout-storage';
+import { useDialogA11y } from './lib/use-dialog-a11y';
 import { getWidget } from './lib/registry';
 import {
   findFirstFreeSlot,
@@ -356,11 +357,11 @@ function Hero({
 }
 
 function EditBar({
-  onAdd, onReset,
-}: { onAdd: () => void; onReset: () => void }) {
+  onAdd, onReset, addButtonRef,
+}: { onAdd: () => void; onReset: () => void; addButtonRef: RefObject<HTMLButtonElement | null> }) {
   return (
     <div style={{
-      display: 'flex', alignItems: 'center', gap: 10,
+      display: 'flex', alignItems: 'center', flexWrap: 'wrap', gap: 10,
       padding: '10px 14px', marginBottom: 14,
       borderRadius: 10,
       background: 'var(--bg-surface)',
@@ -379,24 +380,35 @@ function EditBar({
         Drag the header of a widget to move it. Grab the bottom-right corner to resize.
       </span>
       <span style={{ flex: 1 }} />
-      <button onClick={onAdd} style={{
-        display: 'flex', alignItems: 'center', gap: 6,
-        padding: '6px 12px', borderRadius: 7,
-        fontSize: 12, fontWeight: 500,
-        color: 'white', background: 'var(--accent)',
-        border: 'none', cursor: 'pointer',
-      }}>
+      <button
+        ref={addButtonRef}
+        type="button"
+        onClick={onAdd}
+        className="dash-touch-target"
+        style={{
+          display: 'flex', alignItems: 'center', gap: 6,
+          padding: '6px 12px', borderRadius: 7,
+          fontSize: 12, fontWeight: 500,
+          color: 'white', background: 'var(--accent)',
+          border: 'none', cursor: 'pointer',
+        }}
+      >
         <Plus size={13} strokeWidth={1.8} />
         Add widget
       </button>
-      <button onClick={onReset} className="fc-btn" style={{
-        display: 'flex', alignItems: 'center', gap: 6,
-        padding: '6px 12px', borderRadius: 7,
-        fontSize: 12, fontWeight: 500,
-        color: 'var(--text-secondary)',
-        background: 'transparent',
-        border: '1px solid var(--border-default)', cursor: 'pointer',
-      }}>
+      <button
+        type="button"
+        onClick={onReset}
+        className="fc-btn dash-touch-target"
+        style={{
+          display: 'flex', alignItems: 'center', gap: 6,
+          padding: '6px 12px', borderRadius: 7,
+          fontSize: 12, fontWeight: 500,
+          color: 'var(--text-secondary)',
+          background: 'transparent',
+          border: '1px solid var(--border-default)', cursor: 'pointer',
+        }}
+      >
         <RotateCcw size={13} strokeWidth={1.8} />
         Reset
       </button>
@@ -413,12 +425,30 @@ function DashboardBody() {
   const [standupForbidden, setStandupForbidden] = useState(false);
   const [editMode, setEditMode] = useState(false);
   const [addOpen, setAddOpen] = useState(false);
+  const addButtonRef = useRef<HTMLButtonElement>(null);
+  const standupPanelRef = useRef<HTMLDivElement>(null);
+  const standupOpenerRef = useRef<HTMLElement | null>(null);
 
   const isGuest = isGuestRole(user?.role);
   const isManager = user?.role === 'owner' || user?.role === 'admin';
   const { layout, setLayout, reset } = useLayoutStorage(user?.id, isManager);
 
+  const closeStandup = useCallback(() => setStandupOpen(false), []);
+  useDialogA11y({
+    open: standupOpen,
+    onClose: closeStandup,
+    panelRef: standupPanelRef,
+    returnFocusRef: standupOpenerRef,
+  });
+
   const handleStandup = useCallback(async () => {
+    if (
+      typeof document !== 'undefined' &&
+      document.activeElement instanceof HTMLElement &&
+      !standupPanelRef.current?.contains(document.activeElement)
+    ) {
+      standupOpenerRef.current = document.activeElement;
+    }
     if (isGuest) {
       setStandupForbidden(true);
       setStandupError('Only workspace members can view or generate the daily standup.');
@@ -638,6 +668,83 @@ function DashboardBody() {
           opacity: 0.85;
           box-shadow: 0 0 0 2px var(--accent);
         }
+
+        /* 44px touch targets on phones and coarse pointers without changing desktop. */
+        @media (max-width: 767px), (pointer: coarse) {
+          .dash-touch-target {
+            min-width: 44px !important;
+            min-height: 44px !important;
+            display: inline-flex !important;
+            align-items: center !important;
+            justify-content: center !important;
+          }
+        }
+
+        /* My work stacks by widget container width, not only viewport. */
+        .my-work-container {
+          container-type: inline-size;
+          container-name: my-work;
+        }
+        .my-work-grid {
+          display: grid;
+          grid-template-columns: repeat(4, minmax(0, 1fr));
+          gap: 14px;
+          height: 100%;
+        }
+        @container my-work (max-width: 640px) {
+          .my-work-grid {
+            grid-template-columns: repeat(2, minmax(0, 1fr));
+            height: auto;
+          }
+        }
+        @container my-work (max-width: 420px) {
+          .my-work-grid {
+            grid-template-columns: 1fr;
+            height: auto;
+          }
+        }
+
+        /* Today keeps task titles readable on narrow containers by stacking metadata. */
+        .today-widget-container {
+          container-type: inline-size;
+          container-name: today-widget;
+        }
+        .today-task-body {
+          flex: 1;
+          min-width: 0;
+          display: flex;
+          align-items: center;
+          gap: 10px;
+        }
+        .today-task-title {
+          flex: 1;
+          min-width: 0;
+          overflow: hidden;
+          text-overflow: ellipsis;
+          white-space: nowrap;
+        }
+        .today-task-meta {
+          display: inline-flex;
+          align-items: center;
+          gap: 8px;
+          flex-shrink: 0;
+        }
+        @container today-widget (max-width: 440px) {
+          .today-task-body {
+            flex-direction: column;
+            align-items: flex-start;
+            gap: 4px;
+          }
+          .today-task-title {
+            white-space: normal;
+            display: -webkit-box;
+            -webkit-line-clamp: 2;
+            -webkit-box-orient: vertical;
+          }
+          .today-task-meta {
+            flex-wrap: wrap;
+          }
+        }
       `}</style>
 
       <div style={{ width: '100%', maxWidth: 1320, margin: '0 auto', padding: '0 24px 64px' }}>
@@ -654,7 +761,7 @@ function DashboardBody() {
         <StarterCards />
 
         {editMode && (
-          <EditBar onAdd={() => setAddOpen(true)} onReset={handleReset} />
+          <EditBar onAdd={() => setAddOpen(true)} onReset={handleReset} addButtonRef={addButtonRef} />
         )}
 
         <DashboardGrid
@@ -673,6 +780,7 @@ function DashboardBody() {
         layout={layout}
         ctx={widgetContext}
         onAdd={handleAdd}
+        returnFocusRef={addButtonRef}
       />
 
       {standupOpen && (
@@ -680,21 +788,29 @@ function DashboardBody() {
           position: 'fixed', inset: 0, zIndex: 100, display: 'grid', placeItems: 'center',
           background: 'rgba(0,0,0,0.5)', backdropFilter: 'blur(4px)',
         }}
-          onClick={e => { if (e.target === e.currentTarget) setStandupOpen(false); }}>
-          <div style={{
-            width: '100%', maxWidth: 520, margin: '0 16px', maxHeight: '70vh',
-            display: 'flex', flexDirection: 'column', borderRadius: 14, overflow: 'hidden',
-            background: 'var(--bg-surface)',
-            border: '1px solid var(--border-default)',
-            boxShadow: '0 8px 30px rgba(0,0,0,0.35)',
-          }}>
+          onClick={e => { if (e.target === e.currentTarget) closeStandup(); }}>
+          <div
+            ref={standupPanelRef}
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby="dashboard-standup-title"
+            tabIndex={-1}
+            style={{
+              width: '100%', maxWidth: 520, margin: '0 16px', maxHeight: '70vh',
+              display: 'flex', flexDirection: 'column', borderRadius: 14, overflow: 'hidden',
+              background: 'var(--bg-surface)',
+              border: '1px solid var(--border-default)',
+              boxShadow: '0 8px 30px rgba(0,0,0,0.35)',
+              outline: 'none',
+            }}
+          >
             <div style={{
               display: 'flex', alignItems: 'center', justifyContent: 'space-between',
               padding: '14px 18px', borderBottom: '1px solid var(--border-default)',
             }}>
               <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
                 <Sunrise size={16} strokeWidth={1.8} style={{ color: 'var(--status-amber)' }} />
-                <h2 style={{ fontSize: 14, fontWeight: 600, color: 'var(--text-primary)' }}>Daily standup</h2>
+                <h2 id="dashboard-standup-title" style={{ fontSize: 14, fontWeight: 600, color: 'var(--text-primary)' }}>Daily standup</h2>
                 {core?.standup && (
                   <span style={{ fontSize: 11, color: 'var(--text-tertiary)', fontFamily: 'var(--font-mono)' }}>
                     {formatMessageTime(core.standup.date)}
@@ -707,7 +823,9 @@ function DashboardBody() {
                 )}
               </div>
               <button
-                onClick={() => setStandupOpen(false)}
+                type="button"
+                onClick={closeStandup}
+                aria-label="Close daily standup"
                 className="inline-flex items-center justify-center"
                 style={{ minWidth: 44, minHeight: 44, color: 'var(--text-tertiary)' }}
               >
