@@ -106,9 +106,12 @@ export function WidgetShell({
         {editMode ? (
           onRemove && (
             <button
+              type="button"
               onClick={onRemove}
               onMouseDown={e => e.stopPropagation()}
+              aria-label={`Remove ${title} widget`}
               title="Remove widget"
+              className="dash-touch-target"
               style={{
                 display: 'flex', alignItems: 'center', justifyContent: 'center',
                 width: 22, height: 22, borderRadius: 6,
@@ -129,7 +132,7 @@ export function WidgetShell({
             </button>
           )
         ) : href ? (
-          <Link href={href} style={{
+          <Link href={href} className="dash-touch-target" style={{
             fontSize: 11, color: 'var(--text-tertiary)', textDecoration: 'none',
             transition: 'color 140ms',
           }}

@@ -8,6 +8,8 @@ import { AddWidgetDrawer } from '../src/app/(app)/dashboard/grid/add-widget-draw
 import { registerBuiltInWidgets } from '../src/app/(app)/dashboard/widgets/index';
 import { focusDefinition } from '../src/app/(app)/dashboard/widgets/focus';
 import { quickNoteDefinition } from '../src/app/(app)/dashboard/widgets/quick-note';
+import { nextDialogFocusTarget } from '../src/app/(app)/dashboard/lib/use-dialog-a11y';
+import { formatCalendarDayAriaLabel } from '../src/app/(app)/dashboard/lib/dashboard-helpers';
 import type { WidgetContext } from '../src/app/(app)/dashboard/lib/widget-types';
 
 const dashboardDir = path.resolve(import.meta.dirname, '../src/app/(app)/dashboard');
@@ -149,4 +151,27 @@ test('3f: Agent status icon background uses valid color-mix CSS instead of var(-
   const agentSrc = readDashboardFile('widgets/agent.tsx');
   assert.doesNotMatch(agentSrc, /\$\{color\}14/, 'agent.tsx must not emit invalid var(--status-*)14 CSS');
   assert.match(agentSrc, /color-mix\(in srgb, \$\{color\} 12%, transparent\)/, 'agent.tsx must use color-mix()');
+});
+
+test('3a + 3b helpers: Tab-trap cycling wraps at boundaries and calendar day aria-labels include full date and item counts', () => {
+  const items = ['close', 'first', 'last'] as const;
+  // Forward Tab wraps from last -> first, and from outside -> first, while leaving middle alone
+  assert.equal(nextDialogFocusTarget(items, 'last', false), 'close');
+  assert.equal(nextDialogFocusTarget(items, null, false), 'close');
+  assert.equal(nextDialogFocusTarget(items, 'close', false), null);
+  assert.equal(nextDialogFocusTarget(items, 'first', false), null);
+  // Reverse Shift+Tab wraps from first -> last, and from outside -> last, while leaving middle alone
+  assert.equal(nextDialogFocusTarget(items, 'close', true), 'last');
+  assert.equal(nextDialogFocusTarget(items, null, true), 'last');
+  assert.equal(nextDialogFocusTarget(items, 'last', true), null);
+  // Single focusable wraps to itself at both boundaries
+  assert.equal(nextDialogFocusTarget(['only'], 'only', false), 'only');
+  assert.equal(nextDialogFocusTarget(['only'], 'only', true), 'only');
+  // Empty focusables returns null
+  assert.equal(nextDialogFocusTarget([], null, false), null);
+
+  const sampleDay = new Date(2026, 11, 5);
+  assert.equal(formatCalendarDayAriaLabel(sampleDay, 0), 'Saturday, December 5, 2026');
+  assert.equal(formatCalendarDayAriaLabel(sampleDay, 1), 'Saturday, December 5, 2026, 1 item');
+  assert.equal(formatCalendarDayAriaLabel(sampleDay, 3), 'Saturday, December 5, 2026, 3 items');
 });

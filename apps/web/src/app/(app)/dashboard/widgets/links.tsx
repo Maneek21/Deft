@@ -79,7 +79,12 @@ function LinksWidget({ config, onConfigChange }: WidgetProps<LinksConfig>) {
               </div>
               <ExternalLink size={11} strokeWidth={1.8} style={{ color: 'var(--text-tertiary)', flexShrink: 0 }} />
             </a>
-            <button onClick={() => remove(i)} onMouseDown={e => e.stopPropagation()} style={{
+            <button
+              type="button"
+              aria-label={`Remove ${l.label}`}
+              onClick={() => remove(i)}
+              onMouseDown={e => e.stopPropagation()}
+              style={{
               display: 'grid', placeItems: 'center', width: 18, height: 18,
               borderRadius: 4, background: 'transparent', border: 'none',
               color: 'var(--text-tertiary)', cursor: 'pointer', flexShrink: 0,

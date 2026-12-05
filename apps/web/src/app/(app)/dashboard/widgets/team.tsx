@@ -1,10 +1,11 @@
 'use client';
-import { useState } from 'react';
+import { useCallback, useId, useRef, useState } from 'react';
 import { Users, X } from 'lucide-react';
 import type { WidgetDefinition, WidgetProps, WidgetContext } from '../lib/widget-types';
 import { useDashboardData } from '../lib/data-provider';
 import type { OneOnePrep } from '../lib/facade';
 import { normalizePrepList, resolvePrepReportName } from '../lib/dashboard-helpers';
+import { useDialogA11y } from '../lib/use-dialog-a11y';
 import { initials } from '../lib/shared';
 import { formatDateTime } from '@/lib/time';
 
@@ -17,6 +18,17 @@ const TEAM_LEGEND = [
 function TeamWidget(_props: WidgetProps) {
   const { teamHealth, teamLoading, teamError, oneonePreps } = useDashboardData();
   const [prepModal, setPrepModal] = useState<OneOnePrep | null>(null);
+  const prepPanelRef = useRef<HTMLDivElement>(null);
+  const prepOpenerRef = useRef<HTMLElement | null>(null);
+  const prepTitleId = useId();
+  const closePrep = useCallback(() => setPrepModal(null), []);
+
+  useDialogA11y({
+    open: Boolean(prepModal),
+    onClose: closePrep,
+    panelRef: prepPanelRef,
+    returnFocusRef: prepOpenerRef,
+  });
 
   if (teamLoading) {
     return <p style={{ fontSize: 12, color: 'var(--text-tertiary)', margin: 0 }}>Loading team health…</p>;
@@ -73,7 +85,7 @@ function TeamWidget(_props: WidgetProps) {
               <span style={{
                 display: 'grid', placeItems: 'center', width: 22, height: 22,
                 borderRadius: 5, flexShrink: 0,
-                background: 'rgba(255,255,255,0.04)',
+                background: 'var(--bg-hover)',
                 color: 'var(--text-secondary)', fontSize: 9, fontWeight: 700,
               }}>{initials(c.name)}</span>
               <span style={{
@@ -90,7 +102,13 @@ function TeamWidget(_props: WidgetProps) {
         {oneonePreps.length > 0 && (
           <div style={{ marginTop: 4, paddingTop: 8, borderTop: '1px solid var(--border-default)', display: 'flex', flexDirection: 'column', gap: 5 }}>
             {oneonePreps.map(prep => (
-              <button key={prep.id} onClick={() => setPrepModal(prep)}
+              <button
+                key={prep.id}
+                type="button"
+                onClick={(e) => {
+                  prepOpenerRef.current = e.currentTarget;
+                  setPrepModal(prep);
+                }}
                 style={{
                   fontSize: 11, display: 'flex', alignItems: 'center', gap: 6,
                   width: '100%', textAlign: 'left',
@@ -105,18 +123,34 @@ function TeamWidget(_props: WidgetProps) {
 
       {prepModal && (
         <div style={{ position: 'fixed', inset: 0, zIndex: 50, display: 'grid', placeItems: 'center', background: 'rgba(0,0,0,0.5)' }}
-          onClick={e => { if (e.target === e.currentTarget) setPrepModal(null); }}>
-          <div style={{
-            width: 'calc(100vw - 2rem)', maxWidth: 520, maxHeight: '90vh',
-            padding: 20, borderRadius: 14, overflowY: 'auto',
-            background: 'var(--bg-surface)', border: '1px solid var(--border-default)',
-            boxShadow: '0 8px 30px rgba(0,0,0,0.35)',
-          }}>
+          onClick={e => { if (e.target === e.currentTarget) closePrep(); }}>
+          <div
+            ref={prepPanelRef}
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby={prepTitleId}
+            tabIndex={-1}
+            style={{
+              width: 'calc(100vw - 2rem)', maxWidth: 520, maxHeight: '90vh',
+              padding: 20, borderRadius: 14, overflowY: 'auto',
+              background: 'var(--bg-surface)', border: '1px solid var(--border-default)',
+              boxShadow: '0 8px 30px rgba(0,0,0,0.35)',
+              outline: 'none',
+            }}
+          >
             <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: 14 }}>
-              <h3 style={{ fontSize: 14, fontWeight: 600, color: 'var(--text-primary)' }}>
+              <h3 id={prepTitleId} style={{ fontSize: 14, fontWeight: 600, color: 'var(--text-primary)' }}>
                 1:1 Prep — {modalReportName}
               </h3>
-              <button onClick={() => setPrepModal(null)} style={{ padding: 4, color: 'var(--text-tertiary)' }}><X size={16} /></button>
+              <button
+                type="button"
+                onClick={closePrep}
+                aria-label="Close 1:1 prep"
+                className="dash-touch-target"
+                style={{ padding: 4, color: 'var(--text-tertiary)', background: 'transparent', border: 'none', cursor: 'pointer', borderRadius: 6 }}
+              >
+                <X size={16} />
+              </button>
             </div>
             {prepModal.prep_content && (
               <div style={{ fontSize: 12, color: 'var(--text-secondary)', display: 'flex', flexDirection: 'column', gap: 10 }}>

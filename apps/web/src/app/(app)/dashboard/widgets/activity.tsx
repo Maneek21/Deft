@@ -25,7 +25,7 @@ function ActivityWidget(_props: WidgetProps) {
             <span style={{
               display: 'grid', placeItems: 'center', width: 20, height: 20,
               borderRadius: 5, flexShrink: 0,
-              background: 'rgba(255,255,255,0.04)',
+              background: 'var(--bg-hover)',
               color: 'var(--text-secondary)',
               fontSize: 9, fontWeight: 700,
             }}>{initials(who)}</span>

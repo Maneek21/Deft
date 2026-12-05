@@ -7,7 +7,7 @@ function LinearProgress({ pct, color }: { pct: number; color: string }) {
   return (
     <div style={{
       position: 'relative', height: 4, width: '100%',
-      background: 'rgba(255,255,255,0.06)',
+      background: 'var(--border-default)',
       borderRadius: 2, overflow: 'hidden',
     }}>
       <div style={{

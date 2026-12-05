@@ -9,38 +9,42 @@ import { PRI_COLOR } from '../lib/shared';
 function TaskRow({ t, overdue }: { t: Task; overdue: boolean }) {
   const due = t.due_date ? new Date(t.due_date) : null;
   return (
-    <Link href={`/tasks?task=${t.project_prefix}-${t.number}`} style={{
-      display: 'flex', alignItems: 'center', gap: 12,
+    <Link href={`/tasks?task=${t.project_prefix}-${t.number}`} className="today-task-row" style={{
+      display: 'flex', alignItems: 'flex-start', gap: 10,
       padding: '10px 12px', marginLeft: -12, marginRight: -12,
       borderRadius: 8, textDecoration: 'none', color: 'inherit',
       transition: 'background 140ms',
     }}
       onMouseEnter={e => (e.currentTarget.style.background = 'var(--bg-hover)')}
       onMouseLeave={e => (e.currentTarget.style.background = 'transparent')}>
-      {t.status === 'done'
-        ? <CheckCircle2 size={14} style={{ color: 'var(--status-green)', flexShrink: 0 }} />
-        : <Circle size={14} strokeWidth={2} style={{ color: PRI_COLOR[t.priority], flexShrink: 0 }} />}
-      <span style={{
-        fontSize: 14, color: 'var(--text-primary)', flex: 1, lineHeight: 1.35,
-        overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap',
-      }}>{t.title}</span>
-      {overdue && (
-        <span style={{
-          fontSize: 9, fontWeight: 700, letterSpacing: '0.06em',
-          padding: '2px 6px', borderRadius: 4,
-          background: 'rgba(239, 68, 68, 0.12)', color: 'var(--status-red)',
-          textTransform: 'uppercase',
-        }}>Overdue</span>
-      )}
-      <span style={{
-        fontSize: 11, color: 'var(--text-tertiary)', fontFamily: 'var(--font-mono)',
-      }}>{t.project_prefix}-{t.number}</span>
-      {due && (
-        <span style={{
-          fontSize: 11, color: 'var(--text-tertiary)', fontFamily: 'var(--font-mono)',
-          minWidth: 52, textAlign: 'right',
-        }}>{due.toLocaleDateString('en-US', { month: 'short', day: 'numeric' })}</span>
-      )}
+      <span style={{ display: 'inline-flex', paddingTop: 3, flexShrink: 0 }}>
+        {t.status === 'done'
+          ? <CheckCircle2 size={14} style={{ color: 'var(--status-green)' }} />
+          : <Circle size={14} strokeWidth={2} style={{ color: PRI_COLOR[t.priority] }} />}
+      </span>
+      <div className="today-task-body">
+        <span className="today-task-title" style={{
+          fontSize: 14, color: 'var(--text-primary)', lineHeight: 1.35,
+        }}>{t.title}</span>
+        <div className="today-task-meta">
+          {overdue && (
+            <span style={{
+              fontSize: 9, fontWeight: 700, letterSpacing: '0.06em',
+              padding: '2px 6px', borderRadius: 4,
+              background: 'rgba(239, 68, 68, 0.12)', color: 'var(--status-red)',
+              textTransform: 'uppercase',
+            }}>Overdue</span>
+          )}
+          <span style={{
+            fontSize: 11, color: 'var(--text-tertiary)', fontFamily: 'var(--font-mono)',
+          }}>{t.project_prefix}-{t.number}</span>
+          {due && (
+            <span style={{
+              fontSize: 11, color: 'var(--text-tertiary)', fontFamily: 'var(--font-mono)',
+            }}>{due.toLocaleDateString('en-US', { month: 'short', day: 'numeric' })}</span>
+          )}
+        </div>
+      </div>
     </Link>
   );
 }
@@ -78,7 +82,7 @@ function TodayWidget(_props: WidgetProps) {
     );
   }
   return (
-    <div style={{ padding: '2px 0' }}>
+    <div className="today-widget-container" style={{ padding: '2px 0' }}>
       {todayUnique.slice(0, 10).map(t => (
         <TaskRow key={t.id} t={t} overdue={core.overdue.some(o => o.id === t.id)} />
       ))}
