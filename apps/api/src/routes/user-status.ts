@@ -11,10 +11,13 @@ userStatusRoutes.patch('/status', async (c) => {
   const user = c.get('user');
   const body = await c.req.json().catch(() => null);
   const { emoji, text, expires_at } = (body ?? {}) as Record<string, unknown>;
-  const expiresAt = expires_at ? new Date(expires_at as string) : null;
   const optionalText = (value: unknown) => value == null || typeof value === 'string';
-  if (!body || typeof body !== 'object' || !optionalText(emoji) || !optionalText(text)
-    || (expires_at != null && typeof expires_at !== 'string') || (expiresAt && Number.isNaN(expiresAt.getTime()))) {
+  // Check every type before building the expiry date.
+  if (!body || typeof body !== 'object' || !optionalText(emoji) || !optionalText(text) || !optionalText(expires_at)) {
+    return c.json({ error: 'Invalid status', code: 'VALIDATION_ERROR' }, 400);
+  }
+  const expiresAt = expires_at ? new Date(expires_at as string) : null;
+  if (expiresAt && Number.isNaN(expiresAt.getTime())) {
     return c.json({ error: 'Invalid status', code: 'VALIDATION_ERROR' }, 400);
   }
 

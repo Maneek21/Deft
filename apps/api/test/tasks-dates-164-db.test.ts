@@ -358,6 +358,37 @@ test('021: grouping the task table by due date uses the viewer\'s day', async (t
   assert.deepEqual(walked, [TZ_A, TZ_C, TZ_B]);
 });
 
+test('021: a day that changes the clock is still one whole calendar day', async () => {
+  const { getDayBoundaries } = await import('../src/lib/task-dates.js');
+  // Los Angeles falls back on 1 Nov 2026 (25 hours) and springs forward on 8 Mar 2026 (23 hours).
+  const fallBack = getDayBoundaries('America/Los_Angeles', 0, new Date('2026-11-01T19:00:00Z'));
+  assert.equal(fallBack.start.toISOString(), '2026-11-01T07:00:00.000Z');
+  assert.equal(fallBack.end.toISOString(), '2026-11-02T08:00:00.000Z');
+  const dayBefore = getDayBoundaries('America/Los_Angeles', 1, new Date('2026-10-31T19:00:00Z'));
+  assert.equal(dayBefore.start.toISOString(), '2026-11-01T07:00:00.000Z', 'tomorrow, from the day before');
+  assert.equal(dayBefore.end.toISOString(), '2026-11-02T08:00:00.000Z');
+  const springForward = getDayBoundaries('America/Los_Angeles', 0, new Date('2026-03-08T19:00:00Z'));
+  assert.equal(springForward.start.toISOString(), '2026-03-08T08:00:00.000Z');
+  assert.equal(springForward.end.toISOString(), '2026-03-09T07:00:00.000Z');
+  const week = getDayBoundaries('America/Los_Angeles', 7, new Date('2026-10-28T19:00:00Z'));
+  assert.equal(week.start.toISOString(), '2026-11-04T08:00:00.000Z', 'a week crossing the change still lands on midnight');
+  const yearEnd = getDayBoundaries('Asia/Kolkata', 1, new Date('2026-12-31T12:00:00Z'));
+  assert.equal(yearEnd.start.toISOString(), '2026-12-31T18:30:00.000Z');
+});
+
+test('021: a due-date cursor from another timezone is refused', async (t) => {
+  t.mock.timers.enable({ apis: ['Date'], now: Date.parse('2026-12-10T23:30:00Z') });
+  const path = `/table?project_id=${encodeURIComponent(TZ_PROJECT)}&group=due_date:asc&sort=number:desc:last&page_size=1`;
+  const first = await tasksApi(IST_USER, path);
+  assert.equal(first.status, 200, first.text);
+  const cursor = first.json().next_cursor as string;
+  assert.ok(cursor);
+  const other = await tasksApi(IST_USER, `${path}&tz=America/Los_Angeles&cursor=${encodeURIComponent(cursor)}`);
+  assert.equal(other.status, 400, other.text);
+  const same = await tasksApi(IST_USER, `${path}&cursor=${encodeURIComponent(cursor)}`);
+  assert.equal(same.status, 200, same.text);
+});
+
 // ── 024 ──
 
 test('024: a tag name made only of punctuation is refused', async () => {
@@ -376,6 +407,8 @@ test('025: malformed input is a 400, not a 500', async () => {
   const bad: Array<[string, Promise<{ status: number; text: string }>]> = [
     ['status: bad expires_at', call(MEMBER, '/api/users', status, 'PATCH', '/status', { text: 'Away', expires_at: 'not a date' })],
     ['status: bad JSON', call(MEMBER, '/api/users', status, 'PATCH', '/status', '{not json')],
+    ['status: expires_at object', call(MEMBER, '/api/users', status, 'PATCH', '/status', { text: 'Away', expires_at: { toString: null } })],
+    ['status: text object', call(MEMBER, '/api/users', status, 'PATCH', '/status', { text: { a: 1 } })],
     ['velocity: bad weeks', projectsApi(MEMBER, 'GET', `/${LIVE_PROJECT}/velocity?weeks=lots`)],
     ['project task: bad due_date', projectsApi(MEMBER, 'POST', `/${LIVE_PROJECT}/tasks`, { title: title('bad due'), due_date: 'not a date' })],
     ['search: bad date_from', call(MEMBER, '/api/search', searchRoutes(), 'GET', `?q=${TOKEN}&date_from=not-a-date`)],

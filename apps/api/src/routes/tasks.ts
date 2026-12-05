@@ -749,6 +749,9 @@ taskRoutes.get('/table', async (c) => {
       dateFrom: query.dateFrom,
       dateTo: query.dateTo,
       keys,
+      // Due-date groups and filters depend on the viewer's day, so a cursor
+      // from another timezone (or from before midnight) is not reused.
+      days: query.group?.field === 'due_date' || query.due ? days : null,
     });
     const cursorValues = decodedCursor?.values ?? null;
     if (decodedCursor && decodedCursor.signature !== cursorSignature) {
