@@ -73,7 +73,7 @@ describe('PR 2 dashboard truth API contracts', () => {
         [uid('om'), orgId, viewerId, uid('om'), senderId],
       );
       await c.query(
-        `INSERT INTO spaces (id, org_id, name, type, created_by) VALUES ($1, $2, 'general', 'channel', $3), ($4, $2, 'threads-only', 'channel', $3)`,
+        `INSERT INTO spaces (id, org_id, name, type, created_by) VALUES ($1, $2, 'general', 'public', $3), ($4, $2, 'threads-only', 'public', $3)`,
         [spaceMixed, orgId, viewerId, spaceThreadOnly],
       );
       // Viewer read spaceMixed at t0 (before topMsg), and read spaceThreadOnly at t2 (after readParent, before threadOnlyReply).
@@ -255,7 +255,7 @@ describe('PR 2 dashboard truth API contracts', () => {
         };
 
         await c.query(
-          `INSERT INTO team_health_snapshots (id, org_id, generated_by, team_data) VALUES ($1, $2, $3, $4::jsonb)`,
+          `INSERT INTO team_health_snapshots (id, org_id, snapshot_date, generated_by, team_data) VALUES ($1, $2, NOW(), $3, $4::jsonb)`,
           [snapId, orgId, managerId, JSON.stringify(teamData)],
         );
         await c.query(
