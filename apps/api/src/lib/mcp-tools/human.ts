@@ -109,6 +109,7 @@ import { projectLifecycleRefusal, projectLifecycleWriteCondition } from '../proj
 import { RUNTIME_WORKFLOW_NAMES, RUNTIME_WORKFLOW_SCOPES, isRuntimeWorkflowTool, runtimeWorkflowHasScopes, humanRuntimeWorkflowTool } from '../app-runtime-workflow-tools.js';
 import { deleteOwnNativeEvent } from '../native-event-delete.js';
 import { GUEST_ORG_MEMORY_ERROR, isGuestRole } from '../guest-org-memory.js';
+import { getActiveOrgMembership } from '../org-membership.js';
 
 export type HumanToolContext = {
   org_id: string;
@@ -3376,6 +3377,15 @@ async function validateNoteSpace(ctx: HumanToolContext, visibility: string, spac
   return await userIsSpaceMember(ctx, spaceId) ? null : errorResult('You are not a member of that space');
 }
 
+async function validateNoteOrgVisibility(ctx: HumanToolContext, visibility: string): Promise<ToolResult | null> {
+  if (visibility !== 'org') return null;
+  const membership = await getActiveOrgMembership(ctx.org_id, ctx.user_id);
+  if (!membership || membership.role === 'guest') {
+    return errorResult('Guests cannot set note visibility to org');
+  }
+  return null;
+}
+
 export async function humanNoteCreate(args: Record<string, unknown>, ctx: HumanToolContext): Promise<ToolResult> {
   const scopeError = requireScope(ctx, 'write:workspace');
   if (scopeError) return scopeError;
@@ -3383,6 +3393,8 @@ export async function humanNoteCreate(args: Record<string, unknown>, ctx: HumanT
   return withIdempotency('note_create', args, ctx, async () => {
     const visibility = validNoteVisibility(args.visibility) ? args.visibility : 'private';
     const spaceId = typeof args.visibility_space_id === 'string' ? args.visibility_space_id : null;
+    const orgError = await validateNoteOrgVisibility(ctx, visibility);
+    if (orgError) return orgError;
     const spaceError = await validateNoteSpace(ctx, visibility, spaceId);
     if (spaceError) return spaceError;
     const [created] = await db.transaction(async (tx) => {
@@ -3413,6 +3425,10 @@ export async function humanNoteUpdate(args: Record<string, unknown>, ctx: HumanT
     if (!current) return errorResult('Note not found or not owned by the connected user');
     const visibility = validNoteVisibility(args.visibility) ? args.visibility : current.visibility;
     const spaceId = args.visibility_space_id === null ? null : typeof args.visibility_space_id === 'string' ? args.visibility_space_id : current.visibility_space_id;
+    if (args.visibility === 'org') {
+      const orgError = await validateNoteOrgVisibility(ctx, 'org');
+      if (orgError) return orgError;
+    }
     const spaceError = await validateNoteSpace(ctx, visibility, spaceId);
     if (spaceError) return spaceError;
     const updates: Record<string, unknown> = {};

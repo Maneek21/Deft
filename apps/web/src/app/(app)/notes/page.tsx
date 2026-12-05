@@ -210,6 +210,7 @@ function NoteCard({ note, onClick }: { note: Note; onClick: () => void }) {
 // ── Note Editor ────────────────────────────────────────────
 function NoteEditor({ noteId, onBack, onDeleted }: { noteId: string; onBack: () => void; onDeleted: () => void }) {
   const { user, paused } = useAuth();
+  const canSetOrgVisibility = Boolean(user && user.role !== 'guest');
   const [note, setNote] = useState<Note | null>(null);
   const [loading, setLoading] = useState(true);
   const [loadState, setLoadState] = useState<'loading' | 'loaded' | NoteLoadState>('loading');
@@ -572,6 +573,7 @@ function NoteEditor({ noteId, onBack, onDeleted }: { noteId: string; onBack: () 
   };
 
   const handleVisibilityChange = async (newVisibility: 'private' | 'org') => {
+    if (!canSetOrgVisibility && newVisibility === 'org') return;
     setVisibility(newVisibility);
     await persistNoteUpdate({ visibility: newVisibility });
   };
@@ -684,22 +686,49 @@ function NoteEditor({ noteId, onBack, onDeleted }: { noteId: string; onBack: () 
                 Not saved — edit to retry
               </span>
             )}
-            {/* Visibility selector — owner only */}
+            {/* Visibility selector — owner only; org visibility hidden for guests */}
             {isOwner ? (
-              <select
-                value={visibility}
-                onChange={e => handleVisibilityChange(e.target.value as 'private' | 'org')}
-                className="text-[11px] px-2 py-1 rounded-lg border outline-none"
-                style={{
-                  color: visibility === 'org' ? 'var(--accent)' : 'var(--muted)',
-                  background: 'transparent',
-                  border: '1px solid var(--border)',
-                  cursor: 'pointer',
-                }}
-                title="Note visibility">
-                <option value="private">Private</option>
-                <option value="org">Org</option>
-              </select>
+              !canSetOrgVisibility ? (
+                visibility === 'org' ? (
+                  <button
+                    type="button"
+                    onClick={() => handleVisibilityChange('private')}
+                    className="text-[11px] px-2 py-1 rounded-lg border outline-none"
+                    style={{
+                      color: 'var(--muted)',
+                      background: 'transparent',
+                      border: '1px solid var(--border)',
+                      cursor: 'pointer',
+                    }}
+                    title="Switch note to Private"
+                  >
+                    Make Private
+                  </button>
+                ) : (
+                  <span
+                    className="text-[11px] px-2 py-1 rounded-lg"
+                    style={{ color: 'var(--muted)', border: '1px solid var(--border)' }}
+                    title="Note visibility"
+                  >
+                    Private
+                  </span>
+                )
+              ) : (
+                <select
+                  value={visibility}
+                  onChange={e => handleVisibilityChange(e.target.value as 'private' | 'org')}
+                  className="text-[11px] px-2 py-1 rounded-lg border outline-none"
+                  style={{
+                    color: visibility === 'org' ? 'var(--accent)' : 'var(--muted)',
+                    background: 'transparent',
+                    border: '1px solid var(--border)',
+                    cursor: 'pointer',
+                  }}
+                  title="Note visibility">
+                  <option value="private">Private</option>
+                  <option value="org">Org</option>
+                </select>
+              )
             ) : (
               <span className="text-[11px] flex items-center gap-1 px-2 py-1 rounded-lg"
                 style={{ color: 'var(--muted)', border: '1px solid var(--border)' }}

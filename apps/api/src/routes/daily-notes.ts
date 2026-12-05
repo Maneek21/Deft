@@ -11,6 +11,7 @@ import { toPlainText } from '../lib/plain-text.js';
 import { createNativeNote } from '../lib/native-context-create.js';
 import { syncNoteFiles } from '../lib/note-file-claims.js';
 import { mentionsTaskKey } from '../lib/task-key.js';
+import { getActiveOrgMembership } from '../lib/org-membership.js';
 
 
 async function enqueueNoteCrossReference(
@@ -245,6 +246,13 @@ dailyNoteRoutes.post('/', async (c) => {
   const visibility = parsed.data.visibility;
   const visibilitySpaceId = parsed.data.visibility_space_id ?? null;
 
+  if (visibility === 'org') {
+    const membership = await getActiveOrgMembership(user.org_id, user.id);
+    if (!membership || membership.role === 'guest') {
+      return c.json({ error: 'Guests cannot create organization-wide notes', code: 'FORBIDDEN' }, 403);
+    }
+  }
+
   if (visibility === 'space') {
     if (!visibilitySpaceId) {
       return c.json({ error: 'visibility_space_id required for space-visible notes', code: 'VALIDATION_ERROR' }, 400);
@@ -338,6 +346,12 @@ dailyNoteRoutes.patch('/:id', async (c) => {
   const nextVisibilitySpaceId = parsed.data.visibility_space_id !== undefined
     ? parsed.data.visibility_space_id
     : full.visibility_space_id;
+  if (parsed.data.visibility === 'org') {
+    const membership = await getActiveOrgMembership(user.org_id, user.id);
+    if (!membership || membership.role === 'guest') {
+      return c.json({ error: 'Guests cannot set note visibility to org', code: 'FORBIDDEN' }, 403);
+    }
+  }
   if (nextVisibility === 'space') {
     if (!nextVisibilitySpaceId) {
       return c.json({ error: 'visibility_space_id required for space-visible notes', code: 'VALIDATION_ERROR' }, 400);

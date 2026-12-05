@@ -3395,6 +3395,9 @@ export async function executeAction(
         if (!title) {
           return { success: false, result: null, error: 'title is required' };
         }
+        if (visibility === 'org' && await isGuestMember(orgId, userId)) {
+          return { success: false, result: { code: 'FORBIDDEN' }, error: 'Guests cannot create organization-wide notes.' };
+        }
         if (visibility === 'space' && !spaceId) {
           return { success: false, result: null, error: 'visibility_space_id is required when visibility=space' };
         }
