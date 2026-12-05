@@ -2,6 +2,7 @@
 
 import { useState, useEffect, useRef } from 'react';
 import { api } from '@/lib/api';
+import { useAuth } from '@/lib/auth-context';
 import { X, Archive, Trash2 } from 'lucide-react';
 import ConfirmDialog from './confirm-dialog';
 
@@ -43,6 +44,11 @@ type Props = {
 };
 
 export function ProjectSettingsModal({ project, onClose, onUpdated }: Props) {
+  const { user } = useAuth();
+  // Archive and delete are for owners, admins and the project's lead, never a
+  // guest (the API refuses anyone else).
+  const canManageLifecycle = user?.role === 'owner' || user?.role === 'admin'
+    || (user?.role === 'member' && !!project.lead_id && project.lead_id === user.id);
   const [name, setName] = useState(project.name);
   const [description, setDescription] = useState(project.description ?? '');
   const [color, setColor] = useState(project.color ?? PRESET_COLORS[0]!);
@@ -371,6 +377,7 @@ export function ProjectSettingsModal({ project, onClose, onUpdated }: Props) {
             </div>
 
             {/* Destructive zone */}
+            {canManageLifecycle && (
             <div
               className="pt-4 flex flex-col gap-2"
               style={{ borderTop: '1px solid var(--border)' }}
@@ -426,6 +433,7 @@ export function ProjectSettingsModal({ project, onClose, onUpdated }: Props) {
                 </span>
               </button>
             </div>
+            )}
           </div>
         </div>
       </div>
