@@ -8,7 +8,6 @@ import {
   teamHealthSnapshots,
   users,
   orgMembers,
-  agentEmployees,
 } from '@deft/db/schema';
 import { generateOneOnePrep } from '../services/oneone-prep.js';
 import { DEFTY_EMAIL } from '../lib/ensure-defty-membership.js';
@@ -16,19 +15,12 @@ import { peopleViewer } from '../lib/people-visibility.js';
 
 export const managerRoutes = new Hono();
 
-function visibleManagerMemberForOrg(orgId: string) {
+function humanManagerMemberForOrg() {
   return sql`
     (
       ${users.kind} <> 'agent'
-      OR ${users.email} = ${DEFTY_EMAIL}
-      OR EXISTS (
-        SELECT 1
-        FROM ${agentEmployees}
-        WHERE ${agentEmployees.user_id} = ${users.id}
-          AND ${agentEmployees.org_id} = ${orgId}
-          AND ${agentEmployees.is_active} = true
-          AND ${agentEmployees.is_deleted} = false
-      )
+      AND ${users.is_agent} = false
+      AND ${users.email} <> ${DEFTY_EMAIL}
     )
   `;
 }
@@ -45,7 +37,7 @@ async function sanitizeTeamHealthSnapshot(snapshot: typeof teamHealthSnapshots.$
     .where(and(
       eq(orgMembers.org_id, orgId),
       eq(orgMembers.is_active, true),
-      visibleManagerMemberForOrg(orgId),
+      humanManagerMemberForOrg(),
     ));
   const visibleIds = new Set(visibleRows.map((row) => row.id));
   const visibleNames = new Set(visibleRows.map((row) => row.name).filter(Boolean));
@@ -80,7 +72,7 @@ async function sanitizeTeamHealthSnapshot(snapshot: typeof teamHealthSnapshots.$
       healthCards: filteredCards,
       wins,
       actionItems,
-      summary: `Filtered to ${filteredCards.length} active team member(s): ${green} green, ${yellow} yellow, ${red} red. Hidden deleted or inactive agent test employees are excluded from this live view.`,
+      summary: `Filtered to ${filteredCards.length} active team member(s): ${green} green, ${yellow} yellow, ${red} red.`,
     },
   };
 }
@@ -121,9 +113,21 @@ managerRoutes.get('/oneone-preps', async (c) => {
     // a guest hold workspace task titles they may no longer see.
     if ((await peopleViewer(user.org_id, user.id)).guest) return c.json({ preps: [] });
 
-    const preps = await db
-      .select()
+    const prepRows = await db
+      .select({
+        id: oneonePreps.id,
+        org_id: oneonePreps.org_id,
+        manager_id: oneonePreps.manager_id,
+        report_id: oneonePreps.report_id,
+        meeting_date: oneonePreps.meeting_date,
+        prep_content: oneonePreps.prep_content,
+        status: oneonePreps.status,
+        created_at: oneonePreps.created_at,
+        updated_at: oneonePreps.updated_at,
+        report_name: users.name,
+      })
       .from(oneonePreps)
+      .leftJoin(users, eq(oneonePreps.report_id, users.id))
       .where(
         and(
           eq(oneonePreps.org_id, user.org_id),
@@ -133,7 +137,7 @@ managerRoutes.get('/oneone-preps', async (c) => {
       .orderBy(desc(oneonePreps.created_at))
       .limit(50);
 
-    return c.json({ preps });
+    return c.json({ preps: prepRows });
   } catch (err) {
     console.error('Failed to list 1:1 preps:');
     return c.json({ error: 'Failed to list 1:1 preps', code: 'INTERNAL_ERROR' }, 500);

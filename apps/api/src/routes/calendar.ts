@@ -59,6 +59,8 @@ calendarRoutes.get('/', async (c) => {
         eq(tasks.org_id, user.org_id),
         eq(tasks.assignee_id, user.id),
         eq(tasks.is_deleted, false),
+        eq(projects.is_deleted, false),
+        eq(projects.is_archived, false),
         between(tasks.due_date, from, to),
       ))
       .orderBy(tasks.due_date),

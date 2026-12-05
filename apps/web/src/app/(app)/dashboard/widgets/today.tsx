@@ -46,8 +46,14 @@ function TaskRow({ t, overdue }: { t: Task; overdue: boolean }) {
 }
 
 function TodayWidget(_props: WidgetProps) {
-  const { core } = useDashboardData();
-  if (!core) return null;
+  const { core, coreError } = useDashboardData();
+  if (coreError || !core) {
+    return (
+      <p role="alert" style={{ fontSize: 12, color: 'var(--text-tertiary)', margin: 0 }}>
+        Couldn’t load today’s tasks.
+      </p>
+    );
+  }
   const seen = new Set<string>();
   const todayUnique = [...core.overdue, ...core.due_today]
     .filter(t => { if (seen.has(t.id)) return false; seen.add(t.id); return true; })

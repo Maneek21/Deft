@@ -26,6 +26,12 @@ import { DashboardGrid } from './grid/dashboard-grid';
 import { AddWidgetDrawer } from './grid/add-widget-drawer';
 import { useLayoutStorage } from './lib/use-layout-storage';
 import { getWidget } from './lib/registry';
+import {
+  findFirstFreeSlot,
+  formatAttentionTitle,
+  heroLedeState,
+  isGuestRole,
+} from './lib/dashboard-helpers';
 import type { BreakpointLayoutEntry, DashboardLayout } from './lib/widget-types';
 import { registerBuiltInWidgets } from './widgets';
 import { StarterCards } from './starter-cards';
@@ -62,16 +68,17 @@ function renderSimpleMarkdown(text: string): string {
 }
 
 function Hero({
-  onStandup, standupGenerating, hasStandup,
+  onStandup, standupGenerating, hasStandup, isGuest,
   editMode, onToggleEdit,
 }: {
-  onStandup: () => void; standupGenerating: boolean; hasStandup: boolean;
+  onStandup: () => void; standupGenerating: boolean; hasStandup: boolean; isGuest: boolean;
   editMode: boolean; onToggleEdit: () => void;
 }) {
   const { user } = useAuth();
   const { openDmWith } = useChatContext();
-  const { core } = useDashboardData();
+  const { core, coreError, refreshCore } = useDashboardData();
   const [clientGreeting, setClientGreeting] = useState<string | null>(null);
+  const [retrying, setRetrying] = useState(false);
 
   useEffect(() => {
     setClientGreeting(getGreeting());
@@ -84,9 +91,18 @@ function Hero({
   const overdueN = core?.overdue.length ?? 0;
   const dueTodayN = core?.due_today.length ?? 0;
   const inProgressN = core?.in_progress.length ?? 0;
-  const doneThisWeek = (core?.due_this_week.filter(t => t.status === 'done').length ?? 0)
-    + (core?.due_today.filter(t => t.status === 'done').length ?? 0);
   const attention = core?.attention?.slice(0, 3) ?? [];
+  const ledeState = heroLedeState(core, coreError);
+
+  const handleRetry = async () => {
+    if (retrying) return;
+    setRetrying(true);
+    try {
+      await refreshCore();
+    } finally {
+      setRetrying(false);
+    }
+  };
 
   const Stat = ({ n, color }: { n: number; color: string }) => (
     <span style={{
@@ -96,7 +112,7 @@ function Hero({
   );
 
   const heroActions = [
-    { label: 'New task', icon: Plus, href: '/tasks', primary: true, onClick: null },
+    { label: 'New task', icon: Plus, href: '/tasks?new=1', primary: true, onClick: null },
     { label: 'Message', icon: MessageSquare, href: '/chat', primary: false, onClick: null },
     { label: 'Ask Defty', icon: Bot, href: null, primary: false, onClick: () => { void openDeftyDm(api, openDmWith); } },
   ] as const;
@@ -130,7 +146,27 @@ function Hero({
               margin: '18px 0 0', maxWidth: 720,
             }}
           >
-            {dueTodayN === 0 && inProgressN === 0 && totalUnread === 0 && overdueN === 0 ? (
+            {ledeState === 'error' ? (
+              <span role="alert" style={{ display: 'inline-flex', alignItems: 'center', gap: 10, flexWrap: 'wrap' }}>
+                <span>We couldn’t load your dashboard.</span>
+                <button
+                  type="button"
+                  onClick={() => { void handleRetry(); }}
+                  disabled={retrying}
+                  className="fc-btn"
+                  style={{
+                    fontSize: 12, fontWeight: 600,
+                    padding: '4px 10px', borderRadius: 7,
+                    color: 'var(--text-primary)',
+                    background: 'var(--bg-surface)',
+                    border: '1px solid var(--border-strong)',
+                    cursor: retrying ? 'default' : 'pointer',
+                  }}
+                >
+                  {retrying ? 'Retrying…' : 'Retry'}
+                </button>
+              </span>
+            ) : ledeState === 'empty' ? (
               <>A clear slate today. No tasks pending, your inbox is empty, and nothing is mid-flight. A rare kind of quiet.</>
             ) : (
               <>
@@ -138,7 +174,7 @@ function Hero({
                 {overdueN > 0 && (
                   <>
                     <Stat n={overdueN} color="var(--status-red)" />{' '}
-                    <Link href="/tasks?filter=overdue" style={{
+                    <Link href="/tasks?view=my&dueDate=overdue" style={{
                       color: 'var(--text-secondary)', textDecoration: 'underline',
                       textDecorationColor: 'var(--border-strong)', textUnderlineOffset: 3,
                     }}>overdue</Link>,{' '}
@@ -159,12 +195,6 @@ function Hero({
                     across {core?.unread_spaces.length ?? 0} space{(core?.unread_spaces.length ?? 0) === 1 ? '' : 's'}.
                   </>
                 )}
-                {doneThisWeek > 0 && (
-                  <>{' '}You've shipped{' '}
-                    <Stat n={doneThisWeek} color="var(--status-green)" />{' '}
-                    this week.
-                  </>
-                )}
               </>
             )}
           </p>
@@ -180,6 +210,7 @@ function Hero({
               }}
             >
               {attention.map((item) => {
+                const displayTitle = formatAttentionTitle(item);
                 const chip = (
                   <span
                     style={{
@@ -188,7 +219,7 @@ function Hero({
                       whiteSpace: 'nowrap',
                     }}
                   >
-                    {item.title}
+                    {displayTitle}
                   </span>
                 );
                 const chipStyle = {
@@ -215,7 +246,7 @@ function Hero({
                     <span
                       key={`${item.kind}:static:${item.title}`}
                       style={chipStyle}
-                      title={item.title}
+                      title={displayTitle}
                     >
                       {chip}
                     </span>
@@ -229,7 +260,7 @@ function Hero({
                   style={{
                     ...chipStyle,
                   }}
-                  title={item.title}
+                  title={displayTitle}
                 >
                   {chip}
                 </Link>
@@ -240,7 +271,7 @@ function Hero({
         </div>
 
         <div
-          className="grid w-full grid-cols-5 gap-2 p-2 md:flex md:w-auto md:flex-wrap md:items-center md:justify-end md:gap-1.5 md:p-1"
+          className={`grid w-full ${isGuest ? 'grid-cols-4' : 'grid-cols-5'} gap-2 p-2 md:flex md:w-auto md:flex-wrap md:items-center md:justify-end md:gap-1.5 md:p-1`}
           style={{
             borderRadius: 14,
             background: 'color-mix(in srgb, var(--bg-surface) 88%, black 12%)',
@@ -286,20 +317,24 @@ function Hero({
               </Link>
             );
           })}
-          <span className="hidden md:block" style={{ width: 1, height: 20, background: 'var(--border-default)', margin: '0 2px' }} />
-          <button onClick={onStandup} disabled={standupGenerating} className="fc-btn" style={{
-            display: 'flex', alignItems: 'center', justifyContent: 'center', gap: 6,
-            minHeight: 44,
-            minWidth: 44,
-            padding: '10px 12px', borderRadius: 10,
-            fontSize: 12, fontWeight: 500,
-            color: hasStandup ? 'var(--status-amber)' : 'var(--text-secondary)',
-            background: hasStandup ? 'rgba(245, 158, 11, 0.08)' : 'transparent',
-            border: 'none', cursor: 'pointer',
-          }} aria-label="Standup" title="Standup">
-            {standupGenerating ? <Loader2 size={13} className="animate-spin" /> : <Sunrise size={13} strokeWidth={1.8} />}
-            <span className="hidden md:inline">Standup</span>
-          </button>
+          {!isGuest && (
+            <>
+              <span className="hidden md:block" style={{ width: 1, height: 20, background: 'var(--border-default)', margin: '0 2px' }} />
+              <button onClick={onStandup} disabled={standupGenerating} className="fc-btn" style={{
+                display: 'flex', alignItems: 'center', justifyContent: 'center', gap: 6,
+                minHeight: 44,
+                minWidth: 44,
+                padding: '10px 12px', borderRadius: 10,
+                fontSize: 12, fontWeight: 500,
+                color: hasStandup ? 'var(--status-amber)' : 'var(--text-secondary)',
+                background: hasStandup ? 'rgba(245, 158, 11, 0.08)' : 'transparent',
+                border: 'none', cursor: 'pointer',
+              }} aria-label="Standup" title="Standup">
+                {standupGenerating ? <Loader2 size={13} className="animate-spin" /> : <Sunrise size={13} strokeWidth={1.8} />}
+                <span className="hidden md:inline">Standup</span>
+              </button>
+            </>
+          )}
           <span className="hidden md:block" style={{ width: 1, height: 20, background: 'var(--border-default)', margin: '0 2px' }} />
           <button onClick={onToggleEdit} className="fc-btn" style={{
             display: 'flex', alignItems: 'center', justifyContent: 'center', gap: 6,
@@ -371,27 +406,52 @@ function EditBar({
 
 function DashboardBody() {
   const { user } = useAuth();
-  const { loading, core, widgetContext, setStandup } = useDashboardData();
+  const { loading, core, widgetContext, setStandup, setStandupHandler } = useDashboardData();
   const [standupOpen, setStandupOpen] = useState(false);
   const [standupGenerating, setStandupGenerating] = useState(false);
+  const [standupError, setStandupError] = useState<string | null>(null);
+  const [standupForbidden, setStandupForbidden] = useState(false);
   const [editMode, setEditMode] = useState(false);
   const [addOpen, setAddOpen] = useState(false);
 
+  const isGuest = isGuestRole(user?.role);
   const isManager = user?.role === 'owner' || user?.role === 'admin';
   const { layout, setLayout, reset } = useLayoutStorage(user?.id, isManager);
 
-  const handleStandup = async () => {
+  const handleStandup = useCallback(async () => {
+    if (isGuest) {
+      setStandupForbidden(true);
+      setStandupError('Only workspace members can view or generate the daily standup.');
+      setStandupOpen(true);
+      return;
+    }
+    setStandupError(null);
+    setStandupForbidden(false);
     if (!core?.standup) {
       setStandupGenerating(true);
       try {
-        const s = await widgetContext.api.generateStandup();
-        if (s) setStandup(s);
+        const res = await widgetContext.api.generateStandupResult();
+        if (res.ok) {
+          if (res.data) setStandup(res.data);
+        } else if (res.status === 403) {
+          setStandupForbidden(true);
+          setStandupError('Only workspace members can view or generate the daily standup.');
+        } else if (res.status === 409) {
+          setStandupError('Today’s standup is already being generated. Try again in a moment.');
+        } else {
+          setStandupError(res.error || 'Couldn’t generate today’s standup.');
+        }
       } finally {
         setStandupGenerating(false);
       }
     }
     setStandupOpen(true);
-  };
+  }, [isGuest, core?.standup, widgetContext.api, setStandup]);
+
+  useEffect(() => {
+    setStandupHandler(() => { void handleStandup(); });
+    return () => setStandupHandler(null);
+  }, [setStandupHandler, handleStandup]);
 
   const handleRemove = useCallback((instanceId: string) => {
     const stripFrom = (entries?: BreakpointLayoutEntry[]) =>
@@ -414,7 +474,13 @@ function DashboardBody() {
   const handleAdd = useCallback((widgetId: string) => {
     const def = getWidget(widgetId);
     if (!def) return;
-    const maxY = layout.placements.reduce((m, p) => Math.max(m, p.y + p.h), 0);
+    const activePlacements = layout.placements.filter((p) => {
+      const candidate = getWidget(p.widgetId);
+      if (!candidate) return false;
+      if (candidate.visibleWhen && !candidate.visibleWhen(widgetContext)) return false;
+      return true;
+    });
+    const slot = findFirstFreeSlot(activePlacements, def.defaultSize, 12);
     const instanceId = `${widgetId.split('.').pop() ?? 'widget'}-${Date.now()}`;
     setLayout({
       version: 2,
@@ -422,14 +488,14 @@ function DashboardBody() {
         ...layout.placements,
         {
           instanceId, widgetId,
-          x: 0, y: maxY,
+          x: slot.x, y: slot.y,
           w: def.defaultSize.w, h: def.defaultSize.h,
         },
       ],
       responsiveLayouts: layout.responsiveLayouts,
     });
     setAddOpen(false);
-  }, [layout, setLayout]);
+  }, [layout, setLayout, widgetContext]);
 
   const handleLayoutChange = useCallback((next: DashboardLayout) => {
     setLayout(next);
@@ -580,6 +646,7 @@ function DashboardBody() {
           onStandup={handleStandup}
           standupGenerating={standupGenerating}
           hasStandup={!!core?.standup}
+          isGuest={isGuest}
           editMode={editMode}
           onToggleEdit={() => setEditMode(e => !e)}
         />
@@ -656,10 +723,18 @@ function DashboardBody() {
                   <Loader2 size={16} className="animate-spin" />
                   <span style={{ fontSize: 13 }}>Generating standup…</span>
                 </div>
+              ) : standupForbidden ? (
+                <div style={{ textAlign: 'center', padding: '40px 0' }}>
+                  <p role="alert" style={{ fontSize: 13, color: 'var(--text-secondary)', margin: 0 }}>
+                    {standupError || 'Only workspace members can view or generate the daily standup.'}
+                  </p>
+                </div>
               ) : (
                 <div style={{ textAlign: 'center', padding: '40px 0' }}>
-                  <p style={{ fontSize: 13, color: 'var(--text-tertiary)' }}>No standup generated yet today.</p>
-                  <button onClick={handleStandup}
+                  <p style={{ fontSize: 13, color: 'var(--text-tertiary)' }}>
+                    {standupError || 'No standup generated yet today.'}
+                  </p>
+                  <button onClick={() => { void handleStandup(); }}
                     style={{
                       marginTop: 12, padding: '8px 16px', borderRadius: 8,
                       fontSize: 13, fontWeight: 500, color: 'white',

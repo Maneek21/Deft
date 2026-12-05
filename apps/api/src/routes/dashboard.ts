@@ -165,6 +165,7 @@ dashboardRoutes.get('/', async (c) => {
           sql`${messages.created_at} > ${lastRead}`,
           eq(messages.is_deleted, false),
           sql`${messages.user_id} != ${user.id}`,
+          sql`${messages.parent_id} IS NULL`,
         ));
 
       const unreadCount = countResult?.count || 0;
@@ -176,7 +177,11 @@ dashboardRoutes.get('/', async (c) => {
         })
           .from(messages)
           .innerJoin(users, eq(messages.user_id, users.id))
-          .where(and(eq(messages.space_id, s.space_id), eq(messages.is_deleted, false)))
+          .where(and(
+            eq(messages.space_id, s.space_id),
+            eq(messages.is_deleted, false),
+            sql`${messages.parent_id} IS NULL`,
+          ))
           .orderBy(desc(messages.created_at))
           .limit(1);
 

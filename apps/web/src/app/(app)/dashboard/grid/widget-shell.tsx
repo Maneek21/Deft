@@ -8,8 +8,45 @@
  * swapped for a remove button.
  */
 import Link from 'next/link';
-import type { ReactNode } from 'react';
+import { Component, type ReactNode } from 'react';
 import { GripVertical, X } from 'lucide-react';
+
+export class WidgetErrorBoundary extends Component<
+  { children: ReactNode },
+  { hasError: boolean }
+> {
+  constructor(props: { children: ReactNode }) {
+    super(props);
+    this.state = { hasError: false };
+  }
+
+  static getDerivedStateFromError(): { hasError: boolean } {
+    return { hasError: true };
+  }
+
+  override componentDidCatch(_error: unknown) {
+    // Isolated per-widget failure; sibling widgets continue rendering normally.
+  }
+
+  override render() {
+    if (this.state.hasError) {
+      return (
+        <div
+          role="alert"
+          style={{
+            padding: '16px 4px',
+            textAlign: 'center',
+            fontSize: 12,
+            color: 'var(--text-tertiary)',
+          }}
+        >
+          This widget couldn’t load.
+        </div>
+      );
+    }
+    return this.props.children;
+  }
+}
 
 export type WidgetShellProps = {
   title: string;
@@ -109,7 +146,7 @@ export function WidgetShell({
           opacity: editMode ? 0.7 : 1,
         }}
       >
-        {children}
+        <WidgetErrorBoundary>{children}</WidgetErrorBoundary>
       </div>
     </div>
   );
