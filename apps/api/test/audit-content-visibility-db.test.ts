@@ -5,7 +5,8 @@
  * member's private note, knowledge or a canvas in a private room, a personal
  * wiki page, a restricted task or someone else's reminder still sees that
  * the entry exists (who, what action, when), but not its title, room name or
- * content. Visibility is judged on the row whether or not it is deleted, and
+ * content. A readable parent task's entry that embeds a subtask the viewer
+ * cannot read (create with subtasks, or its undo) is stripped too. Visibility is judged on the row whether or not it is deleted, and
  * a row that is missing, or an entity type that is not on the reviewed
  * pass-through list, is stripped too (fail closed).
  *
@@ -51,6 +52,7 @@ const APP_INSTALLATION = p('app-installation');
 const MYSTERY = p('mystery');
 const BATCH_HIDDEN = p('batch-hidden');
 const BATCH_VISIBLE = p('batch-visible');
+const SUBTASK_PARENT = p('subtask-parent');
 
 // Strings no owner or admin outside the item may ever see.
 const SECRET = `w164p1secret${stamp}`;
@@ -89,6 +91,10 @@ const FIXTURES: AuditFixture[] = [
   { key: 'org-task', entityType: 'task', entityId: ORG_TASK, after: { title: `${SHOWN} org task` }, metadata: { action_id: p('a2') } },
   { key: 'missing-task', entityType: 'task', entityId: MISSING_TASK, after: { title: `${SECRET} missing task` } },
   { key: 'batch-hidden', entityType: 'task_batch', entityId: BATCH_HIDDEN, before: { task_ids: [ORG_TASK, RESTRICTED_TASK] }, after: { task_ids: [ORG_TASK, RESTRICTED_TASK], updates: { status: `${SECRET}` } } },
+  { key: 'parent-hidden-subtask', entityType: 'task', entityId: SUBTASK_PARENT, after: { id: SUBTASK_PARENT, title: 'Readable parent', subtasks: [{ id: ORG_TASK, title: `${SHOWN} org task` }, { id: RESTRICTED_TASK, title: `${SECRET} restricted subtask`, description: `${SECRET} subtask body` }] }, metadata: { subtask_count: 2 } },
+  { key: 'undo-parent-hidden-subtask', entityType: 'task', entityId: SUBTASK_PARENT, before: { id: SUBTASK_PARENT, subtasks: [{ id: RESTRICTED_TASK, title: `${SECRET} undone subtask` }] }, after: { is_deleted: true } },
+  { key: 'parent-malformed-subtask', entityType: 'task', entityId: SUBTASK_PARENT, after: { id: SUBTASK_PARENT, subtasks: [{ title: `${SECRET} subtask without id` }] } },
+  { key: 'parent-visible-subtask', entityType: 'task', entityId: SUBTASK_PARENT, after: { id: SUBTASK_PARENT, title: 'Readable parent', subtasks: [{ id: ORG_TASK, title: `${SHOWN} org task` }] }, metadata: { subtask_count: 1 } },
   { key: 'batch-visible', entityType: 'task_batch', entityId: BATCH_VISIBLE, before: { task_ids: [ORG_TASK] }, after: { task_ids: [ORG_TASK], updates: { status: `${SHOWN}` } } },
   { key: 'member-reminder', entityType: 'reminder', entityId: MEMBER_REMINDER, after: { content: `${SECRET} reminder`, fire_at: '2026-12-06T00:00:00.000Z' } },
   { key: 'owner-reminder', entityType: 'reminder', entityId: OWNER_REMINDER, after: { content: `${OWNER_ONLY} reminder`, fire_at: '2026-12-06T00:00:00.000Z' } },
@@ -129,8 +135,9 @@ before(async () => {
     `INSERT INTO tasks (id, org_id, project_id, number, title, status, created_by, assignee_id, metadata, is_deleted)
      VALUES ($1, $4, $5, 1, $6, 'todo', $7, NULL, '{}'::jsonb, false),
             ($2, $4, $5, 2, $8, 'todo', $7, $7, '{"visibility":"restricted"}'::jsonb, false),
-            ($3, $4, $5, 3, $9, 'todo', $7, $7, '{"visibility":"restricted"}'::jsonb, true)`,
-    [ORG_TASK, RESTRICTED_TASK, DELETED_RESTRICTED_TASK, ORG, PROJECT, `${SHOWN} org task`, MEMBER, `${SECRET} restricted task`, `${SECRET} deleted restricted task`],
+            ($3, $4, $5, 3, $9, 'todo', $7, $7, '{"visibility":"restricted"}'::jsonb, true),
+            ($10, $4, $5, 4, 'Readable parent', 'todo', $7, NULL, '{}'::jsonb, false)`,
+    [ORG_TASK, RESTRICTED_TASK, DELETED_RESTRICTED_TASK, ORG, PROJECT, `${SHOWN} org task`, MEMBER, `${SECRET} restricted task`, `${SECRET} deleted restricted task`, SUBTASK_PARENT],
   );
   await q(
     `INSERT INTO notes (id, org_id, user_id, title, content, visibility, is_deleted)
@@ -242,6 +249,9 @@ const HIDDEN_FROM_BOTH: Array<[string, string, string]> = [
   ['deleted-restricted-task', 'task', DELETED_RESTRICTED_TASK],
   ['missing-task', 'task', MISSING_TASK],
   ['batch-hidden', 'task_batch', BATCH_HIDDEN],
+  ['parent-hidden-subtask', 'task', SUBTASK_PARENT],
+  ['undo-parent-hidden-subtask', 'task', SUBTASK_PARENT],
+  ['parent-malformed-subtask', 'task', SUBTASK_PARENT],
   ['member-reminder', 'reminder', MEMBER_REMINDER],
   ['mystery', 'w164p1_unreviewed_type', MYSTERY],
 ];
@@ -257,7 +267,7 @@ for (const [viewer, role] of [[OWNER, 'owner'], [ADMIN, 'admin']] as const) {
 
   test(`${role}: entries about items they can read are unchanged`, async () => {
     const res = await browse(viewer, role);
-    for (const key of ['org-task', 'deleted-org-note', 'org-page', 'batch-visible', 'app-installation']) {
+    for (const key of ['org-task', 'deleted-org-note', 'org-page', 'batch-visible', 'parent-visible-subtask', 'app-installation']) {
       assertKept(res.byKey(key), key);
     }
   });

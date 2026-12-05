@@ -55,13 +55,27 @@ function pickFields(value: unknown, keys: readonly string[]): Record<string, unk
   return Object.fromEntries(keys.filter((key) => Object.hasOwn(record, key)).map((key) => [key, record[key]]));
 }
 
-/** The task ids a task batch entry is about (its before and after `task_ids`). */
-function batchTaskIds(event: AuditEvent): string[] {
+/**
+ * The other tasks an entry carries content about, from its before and after
+ * states: a task batch's `task_ids`, and the `subtasks` summaries (title,
+ * description) a task entry embeds when a parent is created with subtasks or
+ * that creation is undone. A summary without a string id yields '', which no
+ * task matches, so the entry is stripped (fail closed).
+ */
+function embeddedTaskIds(event: AuditEvent): string[] {
   const ids: string[] = [];
   for (const state of [event.before_state, event.after_state]) {
     if (!state || typeof state !== 'object' || Array.isArray(state)) continue;
-    const list = (state as Record<string, unknown>).task_ids;
-    if (Array.isArray(list)) ids.push(...list.filter((id): id is string => typeof id === 'string'));
+    const record = state as Record<string, unknown>;
+    if (event.entity_type === 'task_batch' && Array.isArray(record.task_ids)) {
+      ids.push(...record.task_ids.filter((id): id is string => typeof id === 'string'));
+    }
+    if (event.entity_type === 'task' && Array.isArray(record.subtasks)) {
+      for (const subtask of record.subtasks) {
+        const id = subtask && typeof subtask === 'object' ? (subtask as Record<string, unknown>).id : undefined;
+        ids.push(typeof id === 'string' ? id : '');
+      }
+    }
   }
   return ids;
 }
@@ -88,7 +102,7 @@ async function loadReadableEntities(events: readonly AuditEvent[], user: AuthUse
     .map((event) => event.entity_id);
   const taskIds = [
     ...idsOf('task'),
-    ...events.filter((event) => event.entity_type === 'task_batch').flatMap(batchTaskIds),
+    ...events.flatMap(embeddedTaskIds),
   ];
 
   const [messages, noteIds, pageIds, knowledgeIds, canvasIds, visibleTaskIds, reminderIds] = await Promise.all([
@@ -123,9 +137,11 @@ async function loadReadableEntities(events: readonly AuditEvent[], user: AuthUse
       case 'decision': return pageIds.has(event.entity_id);
       case 'knowledge': return pageIds.has(event.entity_id) && knowledgeIds.has(event.entity_id);
       case 'canvas': return canvasIds.has(event.entity_id);
-      case 'task': return visibleTaskIds.has(event.entity_id);
+      // A task entry also needs every subtask it embeds to be readable.
+      case 'task': return visibleTaskIds.has(event.entity_id)
+        && embeddedTaskIds(event).every((id) => visibleTaskIds.has(id));
       case 'task_batch': {
-        const ids = batchTaskIds(event);
+        const ids = embeddedTaskIds(event);
         return ids.length > 0 && ids.every((id) => visibleTaskIds.has(id));
       }
       case 'reminder': return reminderIds.has(event.entity_id);
