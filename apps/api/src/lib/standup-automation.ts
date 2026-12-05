@@ -55,6 +55,13 @@ type StandupEvidence = {
   text: string;
 };
 
+/** "1 message was posted in #general." / "3 messages were posted in #general." */
+export function chatActivityEvidenceText(count: number, spaceName: string) {
+  return count === 1
+    ? `1 message was posted in #${spaceName}.`
+    : `${count} messages were posted in #${spaceName}.`;
+}
+
 function taskKey(prefix: string | null, number: number) {
   return prefix ? `${prefix}-${number}` : `Task ${number}`;
 }
@@ -195,7 +202,7 @@ async function gatherStandupEvidence(orgId: string, now: Date) {
     evidence.push({
       source_id: `space:${row.space_id}`,
       kind: 'chat_activity',
-      text: `${Number(row.count)} messages were posted in #${row.space_name}.`,
+      text: chatActivityEvidenceText(Number(row.count), row.space_name),
     });
   }
   return evidence;
