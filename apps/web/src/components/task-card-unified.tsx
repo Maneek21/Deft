@@ -744,7 +744,7 @@ function CalendarVariant({ task, projectPrefix, onClick, hidePrefixIds }: Calend
     <button
       type="button"
       onClick={onClick}
-      className="flex items-center gap-1.5 w-full text-left px-1.5 py-0.5 rounded text-[11px] truncate transition-colors hover:opacity-80"
+      className="flex items-center gap-1.5 w-full text-left px-1.5 py-0.5 rounded text-[11px] truncate transition hover:brightness-90"
       style={{ background: 'var(--accent-subtle)' }}
     >
       <div className="w-1.5 h-1.5 rounded-full flex-shrink-0" style={{ background: 'var(--accent)' }} />

@@ -60,13 +60,14 @@ test('023: the active pill (white text) fills with the new token', () => {
   assert.match(rule, /background:\s*var\(--accent-fill\)/);
 });
 
-test('023: hovering the active pill keeps it opaque (the pill hover fades to 0.88)', () => {
+test('023: no pill fades on hover (a filled pill would drop below 4.5:1)', () => {
   const css = read('app/globals.css');
-  const at = css.indexOf('.deft-pill[data-active="true"]:hover');
-  assert.ok(at >= 0, 'an active-pill hover rule exists');
-  const rule = css.slice(at, css.indexOf('}', at));
-  assert.match(rule, /\.deft-pill-active:hover/);
-  assert.match(rule, /opacity:\s*1\s*;/);
+  const rules = [...css.matchAll(/([^{}]*\.deft-pill[^{}]*:hover[^{}]*)\{([^}]*)\}/g)];
+  assert.ok(rules.length > 0, 'a pill hover rule exists');
+  for (const [, selector, body] of rules) {
+    const opacity = /opacity:\s*([\d.]+)/.exec(body);
+    assert.ok(!opacity || Number(opacity[1]) >= 1, `${selector.trim()} fades to ${opacity?.[1]}`);
+  }
 });
 
 const WHITE = new Set(['white', '#fff', '#ffffff', 'var(--on-primary-container)', 'var(--text-inverse)']);
@@ -138,13 +139,27 @@ function scan(file: string): { purple: string[]; fading: string[] } {
       const site = `${path.relative(src, file)}:${sf.getLineAndCharacterOfPosition(node.getStart(sf)).line + 1}`;
       const white = (b: { when: string }) => fg.some((f) => f.value && isWhite(f.value) && !exclusive(f.when, b.when));
       if (bg.some((b) => b.value && isPurple(b.value) && white(b))) found.push(site);
-      if (bg.some((b) => b.value && isFill(b.value) && white(b)) && attr && ts.isJsxAttributes(attr)) {
-        const attrText = (name: string) => {
-          const a = attr.properties.find((p) => ts.isJsxAttribute(p) && p.name.getText(sf) === name);
+      const whiteFills = bg.filter((b) => b.value && isFill(b.value) && white(b));
+      if (whiteFills.length > 0 && attr && ts.isJsxAttributes(attr)) {
+        const attrText = (attrs: ts.JsxAttributes, name: string) => {
+          const a = attrs.properties.find((p) => ts.isJsxAttribute(p) && p.name.getText(sf) === name);
           return a ? a.getText(sf) : '';
         };
-        const fades = /\bhover:opacity-(\d+)\b/.exec(attrText('className'));
-        if ((fades && Number(fades[1]) < 100) || /opacity/.test(attrText('onMouseEnter'))) fading.push(site);
+        // Opacity below 1, on the element or any element around it, at rest
+        // or on (group) hover, lets the page show through the fill. Dimming
+        // that comes with pointer-events-none marks an inactive interface,
+        // which WCAG 1.4.3 exempts.
+        const fades = (attrs: ts.JsxAttributes) => {
+          const cls = attrText(attrs, 'className');
+          if (/\bpointer-events-none\b/.test(cls)) return false;
+          const partial = [...cls.matchAll(/(?<![\w:-])(?:(?:group-)?hover:)?opacity-(\d+)\b/g)].some((m) => Number(m[1]) > 0 && Number(m[1]) < 100);
+          return partial || /opacity/.test(attrText(attrs, 'onMouseEnter'));
+        };
+        let faded = fades(attr);
+        for (let up: ts.Node | undefined = attr.parent.parent; up && !faded; up = up.parent) {
+          if (ts.isJsxElement(up) && up.openingElement.attributes !== attr) faded = fades(up.openingElement.attributes);
+        }
+        if (faded) fading.push(site);
       }
     }
     ts.forEachChild(node, visit);
@@ -212,11 +227,15 @@ test('023: the hover-fade scan catches the shapes it is meant to', () => {
     "const a = <b className=\"hover:opacity-80\" style={{ background: 'var(--accent-fill)', color: 'white' }} />;",
     "const b = <b className=\"deft-pill deft-pill-active\" style={{ background: 'var(--accent-fill)' }} onMouseEnter={(e) => (e.currentTarget.style.opacity = '0.9')} />;",
     "const c = <b className=\"hover:opacity-90\" style={{ background: v === k ? 'var(--accent-fill)' : 'none', color: v === k ? 'white' : 'var(--text)' }} />;",
+    "const d = <a className=\"flex hover:opacity-80\"><i /><b className=\"text-white\" style={{ background: 'var(--accent-fill)' }} /></a>;",
+    "const e = <a className=\"opacity-60\"><b style={{ background: 'var(--accent-fill)', color: 'white' }} /></a>;",
     "const ok1 = <b className=\"hover:brightness-90\" style={{ background: 'var(--accent-fill)', color: 'white' }} />;",
     "const ok2 = <b className=\"hover:opacity-80\" style={{ background: 'var(--surface)', color: 'var(--text)' }} />;",
+    "const ok3 = <b className=\"disabled:opacity-40 hover:opacity-100\" style={{ background: 'var(--accent-fill)', color: 'white' }} />;",
+    "const ok4 = <a className={busy ? 'opacity-40 pointer-events-none' : ''}><b style={{ background: 'var(--accent-fill)', color: 'white' }} /></a>;",
   ].join('\n'));
   try {
-    assert.deepEqual(scan(file).fading.map((site) => site.split(':').at(-1)), ['1', '2', '3']);
+    assert.deepEqual(scan(file).fading.map((site) => site.split(':').at(-1)), ['1', '2', '3', '4', '5']);
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
   }

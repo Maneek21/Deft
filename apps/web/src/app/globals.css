@@ -324,21 +324,15 @@ input:focus, textarea:focus {
   flex-shrink: 0;
 }
 
-.deft-pill:hover { opacity: 0.88; }
+/* Pills darken on hover rather than fade: a fade lets the page show through
+   a filled pill and drops its white text below 4.5:1 (4.07:1 at 0.88). */
+.deft-pill:hover { filter: brightness(0.92); }
 
 .deft-pill[data-active="true"],
 .deft-pill-active {
   color: #fff;
   background: var(--accent-fill);
   border-color: transparent;
-}
-
-/* The 0.88 hover fade would drop white-on-fill below 4.5:1, so the active
-   pill darkens on hover instead. */
-.deft-pill[data-active="true"]:hover,
-.deft-pill-active:hover {
-  opacity: 1;
-  filter: brightness(0.92);
 }
 
 .deft-pill-icon {
