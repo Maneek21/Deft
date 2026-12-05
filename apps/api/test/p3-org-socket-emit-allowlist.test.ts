@@ -153,7 +153,7 @@ function assignmentTargetWrites(expr: ts.Expression, name: string): boolean {
   return false;
 }
 
-function statementListDeclares(statements: ts.NodeArray<ts.Statement>, name: string): boolean {
+function statementListDeclares(statements: readonly ts.Statement[], name: string): boolean {
   for (const stmt of statements) {
     if (ts.isVariableStatement(stmt)) {
       if (stmt.declarationList.declarations.some((d) => bindingNameDeclares(d.name, name))) {
@@ -167,6 +167,16 @@ function statementListDeclares(statements: ts.NodeArray<ts.Statement>, name: str
     }
   }
   return false;
+}
+
+function getScopeStatements(scopeNode: ts.Node): readonly ts.Statement[] | null {
+  if (ts.isBlock(scopeNode) || ts.isSourceFile(scopeNode)) {
+    return scopeNode.statements;
+  }
+  if (ts.isCaseBlock(scopeNode)) {
+    return scopeNode.clauses.flatMap((clause) => [...clause.statements]);
+  }
+  return null;
 }
 
 function scopeDirectlyDeclares(scopeNode: ts.Node, name: string): boolean {
@@ -185,13 +195,9 @@ function scopeDirectlyDeclares(scopeNode: ts.Node, name: string): boolean {
     }
     return false;
   }
-  if (
-    ts.isBlock(scopeNode) ||
-    ts.isSourceFile(scopeNode) ||
-    ts.isCaseClause(scopeNode) ||
-    ts.isDefaultClause(scopeNode)
-  ) {
-    return statementListDeclares(scopeNode.statements, name);
+  const stmts = getScopeStatements(scopeNode);
+  if (stmts) {
+    return statementListDeclares(stmts, name);
   }
   return false;
 }
@@ -253,13 +259,14 @@ function lookupScopedBinding(useNode: ts.Node, name: string): { exprs: ts.Expres
       }
     }
 
-    if (ts.isBlock(cur) || ts.isSourceFile(cur) || ts.isCaseClause(cur) || ts.isDefaultClause(cur)) {
+    const scopeStatements = getScopeStatements(cur);
+    if (scopeStatements) {
       if (scopeDirectlyDeclares(cur, name)) {
         let hasOpaqueDecl = false;
         let hasUninitializedDecl = false;
         const exprs: ts.Expression[] = [];
 
-        for (const stmt of cur.statements) {
+        for (const stmt of scopeStatements) {
           if (ts.isVariableStatement(stmt)) {
             for (const decl of stmt.declarationList.declarations) {
               if (!bindingNameDeclares(decl.name, name)) continue;
@@ -646,16 +653,69 @@ test('P3: AST allowlist scanner restricts __dynamic_org_task_event__ strictly to
     ['<dynamic:event>'],
   );
 
-  // Compound assignment to event param inside emitOrgTaskEvent must NOT get __dynamic_org_task_event__
-  const compoundAssign = `
+  // Compound assignments (`||=`, `+=`) to event param inside emitOrgTaskEvent must NOT get __dynamic_org_task_event__
+  const compoundOrAssign = `
     export function emitOrgTaskEvent(orgId: string, event: OrgTaskEvent, payload: unknown): void {
       event ||= 'user:status_changed' as any;
       io.to('org:x').emit(event, payload);
     }
   `;
   assert.deepEqual(
-    scanRawOrgEmits(compoundAssign, 'socket.ts').map((f) => f.eventKey),
+    scanRawOrgEmits(compoundOrAssign, 'socket.ts').map((f) => f.eventKey),
     ['<dynamic:event>'],
+  );
+
+  const compoundPlusAssign = `
+    export function emitOrgTaskEvent(orgId: string, event: OrgTaskEvent, payload: unknown): void {
+      event += '' as any;
+      io.to('org:x').emit(event, payload);
+    }
+  `;
+  assert.deepEqual(
+    scanRawOrgEmits(compoundPlusAssign, 'socket.ts').map((f) => f.eventKey),
+    ['<dynamic:event>'],
+  );
+
+  // Unary write (`++` / `--`) to event param inside emitOrgTaskEvent must NOT get __dynamic_org_task_event__
+  const unaryPrefixWrite = `
+    export function emitOrgTaskEvent(orgId: string, event: OrgTaskEvent, payload: unknown): void {
+      ++(event as any);
+      io.to('org:x').emit(event, payload);
+    }
+  `;
+  assert.deepEqual(
+    scanRawOrgEmits(unaryPrefixWrite, 'socket.ts').map((f) => f.eventKey),
+    ['<dynamic:event>'],
+  );
+
+  const unaryPostfixWrite = `
+    export function emitOrgTaskEvent(orgId: string, event: OrgTaskEvent, payload: unknown): void {
+      (event as any)--;
+      io.to('org:x').emit(event, payload);
+    }
+  `;
+  assert.deepEqual(
+    scanRawOrgEmits(unaryPostfixWrite, 'socket.ts').map((f) => f.eventKey),
+    ['<dynamic:event>'],
+  );
+
+  // Switch fall-through shadowing inside emitOrgTaskEvent shares CaseBlock scope and must NOT get __dynamic_org_task_event__
+  const switchFallthroughShadow = `
+    export function emitOrgTaskEvent(orgId: string, event: OrgTaskEvent, payload: unknown): void {
+      switch (orgId) {
+        case '1':
+          let event = 'user:status_changed';
+        default:
+          io.to('org:x').emit(event, payload);
+      }
+    }
+  `;
+  assert.deepEqual(
+    scanRawOrgEmits(switchFallthroughShadow, 'socket.ts').map((f) => ({
+      eventKey: f.eventKey,
+      literalEvent: f.literalEvent,
+    })),
+    [{ eventKey: 'user:status_changed', literalEvent: 'user:status_changed' }],
   );
 });
 
