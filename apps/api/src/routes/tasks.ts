@@ -15,6 +15,8 @@ import { enqueue, QUEUE_NAMES } from '../lib/queues.js';
 import { canDeleteTask } from '../lib/task-permissions.js';
 import { taskAliasColumns, taskRestrictionMetadata, visibleTaskCondition, visibleTaskSql } from '../lib/task-visibility.js';
 import { visibleProjectSql } from '../lib/project-visibility.js';
+import { savedViewWriteError, visibleSavedViewSql } from '../lib/saved-view-visibility.js';
+import { getActiveOrgMembership } from '../lib/org-membership.js';
 import { taskKeyMatch } from '../lib/task-key.js';
 import { peopleViewer } from '../lib/people-visibility.js';
 import { withoutHiddenParent, withoutHiddenParents } from '../lib/task-parent-projection.js';
@@ -843,7 +845,9 @@ taskRoutes.get('/saved-views', async (c) => {
     const user = c.get('user');
     const views = await db.select()
       .from(savedViews)
-      .where(and(eq(savedViews.org_id, user.org_id), or(eq(savedViews.user_id, user.id), eq(savedViews.is_shared, true))))
+      // Own views, shared views on projects the caller can see, and
+      // projectless shared views for non-guests (lib/saved-view-visibility.ts).
+      .where(visibleSavedViewSql(user.id, user.org_id))
       .orderBy(desc(savedViews.created_at));
     return c.json(views);
   } catch (err) {
@@ -852,12 +856,21 @@ taskRoutes.get('/saved-views', async (c) => {
   }
 });
 
+/** Sharing a view is for active owners and admins; the role is read from org_members. */
+async function canShareSavedViews(orgId: string, userId: string): Promise<boolean> {
+  const membership = await getActiveOrgMembership(orgId, userId);
+  return membership?.role === 'owner' || membership?.role === 'admin';
+}
+
 taskRoutes.post('/saved-views', async (c) => {
   try {
     const user = c.get('user');
     const body = await c.req.json();
     const parsed = createViewSchema.safeParse(body);
     if (!parsed.success) return c.json({ error: 'Invalid input', code: 'VALIDATION_ERROR' }, 400);
+    const canShare = parsed.data.is_shared === true && await canShareSavedViews(user.org_id, user.id);
+    const writeError = await savedViewWriteError(user.id, user.org_id, parsed.data, canShare);
+    if (writeError) return c.json({ error: writeError.error, code: writeError.code }, writeError.status);
     const [view] = await db.insert(savedViews).values({
       org_id: user.org_id, user_id: user.id,
       name: parsed.data.name, config: parsed.data.config,
@@ -878,6 +891,9 @@ taskRoutes.patch('/saved-views/:id', async (c) => {
     if (!parsed.success || Object.keys(parsed.data).length === 0) {
       return c.json({ error: 'Invalid input', code: 'VALIDATION_ERROR' }, 400);
     }
+    const canShare = parsed.data.is_shared === true && await canShareSavedViews(user.org_id, user.id);
+    const writeError = await savedViewWriteError(user.id, user.org_id, parsed.data, canShare);
+    if (writeError) return c.json({ error: writeError.error, code: writeError.code }, writeError.status);
     const [view] = await db.update(savedViews).set({
       ...parsed.data,
       updated_at: new Date(),

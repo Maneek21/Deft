@@ -65,6 +65,8 @@ const DUE_DATE_OPTIONS = [
 
 export function TaskFilters({ filters, onChange, projects, statuses, priorityVocab, viewConfig, onApplyViewConfig }: Props) {
   const { user } = useAuth();
+  // Sharing a saved view is for owners and admins (the API refuses anyone else).
+  const canShareViews = user?.role === 'owner' || user?.role === 'admin';
   const PRIORITY_OPTIONS = (['p0', 'p1', 'p2', 'p3'] as CanonicalPriority[]).map((value) => ({
     value,
     label: priorityFullLabel(value, priorityVocab),
@@ -124,7 +126,7 @@ export function TaskFilters({ filters, onChange, projects, statuses, priorityVoc
       name: saveViewName.trim(),
       config: viewConfig,
       project_id: viewConfig.projectId,
-      is_shared: saveShared,
+      is_shared: canShareViews && saveShared,
     });
     if (res.ok) {
       const view = await res.json();
@@ -1191,10 +1193,12 @@ export function TaskFilters({ filters, onChange, projects, statuses, priorityVoc
                         <Save size={12} />
                       </button>
                     </div>
-                    <label className="flex items-center gap-1.5 text-[10px]" style={{ color: 'var(--muted)' }}>
-                      <input type="checkbox" checked={saveShared} onChange={(event) => setSaveShared(event.target.checked)} />
-                      Share with workspace
-                    </label>
+                    {canShareViews && (
+                      <label className="flex items-center gap-1.5 text-[10px]" style={{ color: 'var(--muted)' }}>
+                        <input type="checkbox" checked={saveShared} onChange={(event) => setSaveShared(event.target.checked)} />
+                        Share with workspace
+                      </label>
+                    )}
                     </div>
                   ) : (
                     <button onClick={() => setShowSaveInput(true)}
