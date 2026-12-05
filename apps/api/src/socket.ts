@@ -5,7 +5,6 @@ import { db } from './lib/db.js';
 import { users, orgMembers, spaceMembers, spaces } from '@deft/db/schema';
 import { eq, and, ne, sql } from 'drizzle-orm';
 import { canSeePerson, visiblePersonIds } from './lib/people-visibility.js';
-import { fullWorkspaceViewSql } from './lib/people-visibility-sql.js';
 import * as huddle from './huddle-rooms.js';
 import { requireActiveOrgMembership } from './lib/org-membership.js';
 import { createNotificationIfAllowed } from './lib/notification-policy.js';
@@ -383,32 +382,20 @@ async function deliverToVisiblePeople(
   const result = await db.execute(sql`
     SELECT viewer.user_id
     FROM unnest(${userArraySql}) AS viewer(user_id)
-    WHERE (
-        viewer.user_id = ${subjectUserId}
-        AND EXISTS (
-          SELECT 1 FROM ${orgMembers} self_member
-          WHERE self_member.org_id = ${orgId}
-            AND self_member.user_id = viewer.user_id
-            AND self_member.is_active = true
-        )
-      )
-      OR ${fullWorkspaceViewSql(sql`viewer.user_id`, sql`${orgId}`)}
-      OR (
-        EXISTS (
-          SELECT 1 FROM ${orgMembers} guest_member
-          WHERE guest_member.org_id = ${orgId}
-            AND guest_member.user_id = viewer.user_id
-            AND guest_member.is_active = true
-        )
-        AND EXISTS (
-          SELECT 1
-          FROM ${spaceMembers} viewer_membership
-          JOIN ${spaces} shared_space ON shared_space.id = viewer_membership.space_id
-          JOIN ${spaceMembers} person_membership ON person_membership.space_id = viewer_membership.space_id
-          WHERE shared_space.org_id = ${orgId}
-            AND person_membership.user_id = ${subjectUserId}
-            AND viewer_membership.user_id = viewer.user_id
-        )
+    JOIN ${orgMembers} active_om
+      ON active_om.org_id = ${orgId}
+     AND active_om.user_id = viewer.user_id
+     AND active_om.is_active = true
+    WHERE viewer.user_id = ${subjectUserId}
+      OR active_om.role IN ('owner', 'admin', 'member')
+      OR EXISTS (
+        SELECT 1
+        FROM ${spaceMembers} viewer_membership
+        JOIN ${spaces} shared_space ON shared_space.id = viewer_membership.space_id
+        JOIN ${spaceMembers} person_membership ON person_membership.space_id = viewer_membership.space_id
+        WHERE shared_space.org_id = ${orgId}
+          AND person_membership.user_id = ${subjectUserId}
+          AND viewer_membership.user_id = viewer.user_id
       )`);
   const allowed = new Set(
     ((result as unknown as { rows?: Array<{ user_id: string }> }).rows ?? []).map((row) => row.user_id),
@@ -467,16 +454,7 @@ async function deliverTaskAgentProgress(
   const result = await db.execute(sql`
     SELECT
       viewer.user_id,
-      ${fullWorkspaceViewSql(sql`viewer.user_id`, sql`${orgId}`)} AS is_full_member,
-      (
-        EXISTS (
-          SELECT 1 FROM ${orgMembers} active_om
-          WHERE active_om.org_id = ${orgId}
-            AND active_om.user_id = viewer.user_id
-            AND active_om.is_active = true
-        )
-        OR ${fullWorkspaceViewSql(sql`viewer.user_id`, sql`${orgId}`)}
-      ) AS is_active_in_org,
+      (active_om.role IN ('owner', 'admin', 'member')) AS is_full_member,
       EXISTS (
         SELECT 1
         FROM tasks t
@@ -489,12 +467,15 @@ async function deliverTaskAgentProgress(
           AND t.is_deleted = false
           AND ${visibleTaskSql(sql`viewer.user_id`, taskAliasColumns('t'))}
       ) AS can_see_task
-    FROM unnest(${userArraySql}) AS viewer(user_id)`);
+    FROM unnest(${userArraySql}) AS viewer(user_id)
+    JOIN ${orgMembers} active_om
+      ON active_om.org_id = ${orgId}
+     AND active_om.user_id = viewer.user_id
+     AND active_om.is_active = true`);
 
   type AccessRow = {
     user_id: string;
     is_full_member: boolean;
-    is_active_in_org: boolean;
     can_see_task: boolean;
   };
   const rows = (result as unknown as { rows?: AccessRow[] }).rows ?? [];
@@ -502,7 +483,7 @@ async function deliverTaskAgentProgress(
 
   for (const [userId, socketIds] of allSockets) {
     const access = accessByUser.get(userId);
-    if (!access?.is_active_in_org) continue;
+    if (!access) continue;
     if (access.can_see_task) {
       for (const socketId of socketIds) {
         server.to(socketId).emit('task:agent_progress', payload);

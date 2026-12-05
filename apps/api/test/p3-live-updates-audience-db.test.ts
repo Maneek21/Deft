@@ -46,6 +46,7 @@ test('P3 (007, N1): user:status_changed follows people visibility + actor tabs; 
   const sharedGuest = randomUUID();
   const unsharedGuest = randomUUID();
   const namedGuest = randomUUID();
+  const inactiveAgent = randomUUID();
 
   const roles: Record<string, Role> = {
     [actorMember]: 'member',
@@ -56,6 +57,7 @@ test('P3 (007, N1): user:status_changed follows people visibility + actor tabs; 
     [sharedGuest]: 'guest',
     [unsharedGuest]: 'guest',
     [namedGuest]: 'guest',
+    [inactiveAgent]: 'member',
   };
 
   const sharedSpaceId = randomUUID();
@@ -84,10 +86,11 @@ test('P3 (007, N1): user:status_changed follows people visibility + actor tabs; 
     );
 
     for (const [id, role] of Object.entries(roles)) {
+      const isAgent = id === inactiveAgent;
       await c.query(
-        `INSERT INTO users (id, email, name, is_agent, created_at, updated_at)
-         VALUES ($1, $2, $3, false, NOW(), NOW())`,
-        [id, `p3-${id}@test.local`, `P3 User ${id.slice(0, 6)}`],
+        `INSERT INTO users (id, email, name, kind, is_agent, created_at, updated_at)
+         VALUES ($1, $2, $3, $4, $5, NOW(), NOW())`,
+        [id, `p3-${id}@test.local`, `P3 User ${id.slice(0, 6)}`, isAgent ? 'agent' : 'human', isAgent],
       );
       await c.query(
         `INSERT INTO org_members (id, org_id, user_id, role, is_active, joined_at)
@@ -154,6 +157,7 @@ test('P3 (007, N1): user:status_changed follows people visibility + actor tabs; 
       unnamedOwner: { id: unnamedOwner, sid: `p3-owner-${run}` },
       unnamedAdmin: { id: unnamedAdmin, sid: `p3-admin-${run}` },
       unnamedMember: { id: unnamedMember, sid: `p3-member-${run}` },
+      inactiveAgent: { id: inactiveAgent, sid: `p3-inactive-agent-${run}` },
     };
 
     sockets = setupSocket(server, {
@@ -205,6 +209,13 @@ test('P3 (007, N1): user:status_changed follows people visibility + actor tabs; 
     const ownerEvents = await openClient('unnamedOwner');
     const adminEvents = await openClient('unnamedAdmin');
     const memberEvents = await openClient('unnamedMember');
+    const inactiveAgentEvents = await openClient('inactiveAgent');
+
+    // Deactivate the agent's org membership while its socket stays connected
+    await c.query(
+      `UPDATE org_members SET is_active = false WHERE org_id = $1 AND user_id = $2`,
+      [orgId, inactiveAgent],
+    );
 
     // ─── 1. user:status_changed (007) ─────────────────────────────────────
     const secretStatus = `CANARY-STATUS-PRIVATE-${run}`;
@@ -410,6 +421,14 @@ test('P3 (007, N1): user:status_changed follows people visibility + actor tabs; 
     await waitFor(
       () => memberEvents.some((e) => e.event === 'task:agent_progress' && e.data?.step_description === openStep2),
       'direct emitTaskAgentProgress reaches org member on open task',
+    );
+    await new Promise((r) => setTimeout(r, 200));
+
+    // Deactivated agent with a retained socket must receive neither user:status_changed nor task:agent_progress
+    assert.equal(
+      inactiveAgentEvents.some((e) => e.event === 'user:status_changed' || e.event === 'task:agent_progress'),
+      false,
+      'inactive agent with retained socket must not receive status or task progress events',
     );
   } finally {
     for (const client of clients) client.close();
