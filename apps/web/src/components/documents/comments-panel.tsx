@@ -21,6 +21,9 @@
 //   (comment-body.tsx, I3). A thread the page asks for (a ?comment= link, or
 //   its highlight clicked) is shown: under the filter it is in, scrolled into
 //   view (I4).
+// - Browser re-check F5: the @ list opens where it fits (placement="auto"),
+//   below the composer or above it, inside the visible sheet, so a reply box
+//   at the bottom of the phone sheet keeps its list on screen.
 
 import { useEffect, useRef, useState, type ChangeEvent, type FormEvent } from 'react';
 import useSWR from 'swr';
@@ -135,7 +138,7 @@ function Composer({ label, submitLabel, busy, onSubmit, onCancel, autoFocus }: {
           style={{ background: 'var(--surface)', border: '1px solid var(--outline-variant)', color: 'var(--on-surface)' }}
         />
         {mention && (
-          <MentionAutocomplete query={mention.query} onSelect={pick} onClose={() => setMention(null)} peopleOnly placement="below" />
+          <MentionAutocomplete query={mention.query} onSelect={pick} onClose={() => setMention(null)} peopleOnly placement="auto" />
         )}
       </div>
       <div className="flex flex-wrap justify-end gap-2">

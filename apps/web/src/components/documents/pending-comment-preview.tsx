@@ -4,18 +4,25 @@
 // its approval card (6b final review I1). The action keeps ids only (rule
 // C4), so the card reads GET /api/agent/actions/:id/comment-preview, which
 // answers only the person who asked, while they can open the document. It is
-// read only when this viewer may review the action; a fallback reviewer who
-// isn't the requester is answered 404, and a refusal shows nothing at all:
-// no words, no title, no error that says a comment is there. The body is drawn
-// by CommentBody, so a mention is named only for someone allowed to see them.
+// read only when this viewer may review the action. A refusal (403 or 404:
+// the requester lost the document, or a fallback reviewer who isn't the
+// requester) settles the box on one neutral line, "This comment isn't
+// available.", with no words, no quote and no title; the card already says it
+// is an agent's comment, so the line tells nothing new (browser re-check F4).
+// The refusal is latched: nothing is read again, and any earlier answer is
+// evicted from the cache. The body is drawn by CommentBody, so a mention is
+// named only for someone allowed to see them.
 
-import { useEffect } from 'react';
+import { useEffect, useState } from 'react';
 import useSWR, { useSWRConfig } from 'swr';
 import { HttpError } from '@/lib/drive-actions';
 import { CommentBody } from './comment-body';
 import { agentCommentPreviewKey, fetchScopedJson, type SessionScope } from './document-keys';
 
 type Preview = { comment: { document: { id: string; title: string }; block_id: string | null; quote: string | null; body_json: unknown } };
+
+/** What a refused preview reads: true for a requester who lost the document and for a reviewer who never had it. */
+export const COMMENT_PREVIEW_UNAVAILABLE = "This comment isn't available.";
 
 const isRefusal = (error: unknown) => error instanceof HttpError && (error.status === 403 || error.status === 404);
 
@@ -26,18 +33,23 @@ export function PendingCommentPreview({ actionId, canReview, scope }: {
   scope: SessionScope;
 }) {
   const key = canReview ? agentCommentPreviewKey(scope, actionId) : null;
-  const preview = useSWR<Preview>(key, fetchScopedJson, { revalidateOnFocus: true, shouldRetryOnError: false });
-  const refused = isRefusal(preview.error);
+  // The key a refusal came for, set once (as document-suggestion-card.tsx does): its read then stops for good.
+  const [refusedKey, setRefusedKey] = useState<string | null>(null);
+  const refused = key !== null && refusedKey === key;
+  const preview = useSWR<Preview>(refused ? null : key, fetchScopedJson, { revalidateOnFocus: true, shouldRetryOnError: false });
+  if (!refused && key && isRefusal(preview.error)) setRefusedKey(key);
   const { mutate } = useSWRConfig();
   // A refusal leaves nothing of an earlier answer in the cache either.
   useEffect(() => {
     if (refused && key) void mutate(key, undefined, { revalidate: false });
   }, [refused, key, mutate]);
-  if (!key || refused) return null;
-  const comment = preview.data?.comment;
+  if (!key) return null;
+  const comment = refused ? undefined : preview.data?.comment;
   return (
     <section aria-label="Comment to add" className="mt-3 min-w-0 rounded-xl border px-3 py-2.5 text-[12px]" style={{ borderColor: 'var(--border)' }}>
-      {comment ? (
+      {refused ? (
+        <p style={{ color: 'var(--on-surface-variant)' }}>{COMMENT_PREVIEW_UNAVAILABLE}</p>
+      ) : comment ? (
         <>
           <p className="break-words font-medium [overflow-wrap:anywhere]" style={{ color: 'var(--on-surface-variant)' }}>
             {`Comment on ${comment.document.title.trim() || 'Untitled'}`}
