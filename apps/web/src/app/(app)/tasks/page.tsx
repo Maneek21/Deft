@@ -311,6 +311,8 @@ export default function TasksPage() {
       }
       if (layoutConfig.groupBy) params.set('group', `${layoutConfig.groupBy.field}:${layoutConfig.groupBy.direction}`);
       if (cursor) params.set('cursor', cursor);
+      // Overdue / Today / Next 7 days are the viewer's days, in this browser's timezone.
+      params.set('tz', Intl.DateTimeFormat().resolvedOptions().timeZone);
       params.set('page_size', isMobile ? '50' : '200');
 
       setTablePage((current) => ({ ...current, loading: true }));

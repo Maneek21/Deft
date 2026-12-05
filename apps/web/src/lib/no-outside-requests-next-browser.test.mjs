@@ -7,8 +7,8 @@ import { createRequire } from 'node:module';
 import { fileURLToPath } from 'node:url';
 import { join } from 'node:path';
 
-// The signup page (with and without a setup link), the setup page and the
-// other credential pages make no request to a third party: every request
+// The signup page (with and without a setup link) and the other credential
+// pages (/setup is only a redirect to /dashboard since release 164) make no request to a third party: every request
 // goes to the app itself or to its own API, and the fonts are served by the
 // app, never by Google (SFX1 item 3). Real Next.js server and root layout,
 // real Chromium. The API is given its own origin, as in the Compose setup
@@ -21,7 +21,6 @@ const web = fileURLToPath(new URL('../../', import.meta.url));
 const PAGES = [
   { path: '/signup#setup=fixture-setup-token', pathname: '/signup', marker: { text: 'Create your workspace' } },
   { path: '/signup', pathname: '/signup', marker: { text: 'Create your workspace' } },
-  { path: '/setup', pathname: '/setup', marker: { text: 'Welcome to Deft' } },
   { path: '/login', pathname: '/login', marker: { text: 'Sign in to your workspace' } },
   { path: '/invite#token=fixture-invite-token', pathname: '/invite', marker: { text: 'Join Fixture Workspace' } },
   { path: '/reset-password#token=fixture-reset-token', pathname: '/reset-password', marker: { css: 'form input[type=password]' } },

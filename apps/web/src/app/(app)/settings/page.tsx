@@ -115,7 +115,7 @@ export default function SettingsPage() {
         {isAdmin && (
           <section className="mt-6 border-t pt-5" style={{ borderColor: 'var(--border-default)' }}>
             <div className="flex flex-wrap items-center justify-between gap-3">
-              <div><h2 className="text-[13px] font-semibold" style={{ color: 'var(--foreground)' }}>Developer & operator</h2><p className="mt-0.5 text-[12px]" style={{ color: 'var(--text-tertiary)' }}>Service credentials and self-hosted source information are in Developer & operator. Task rules and recovery are in Work management.</p></div>
+              <div><h2 className="text-[13px] font-semibold" style={{ color: 'var(--foreground)' }}>Developer & operator</h2><p className="mt-0.5 text-[12px]" style={{ color: 'var(--text-tertiary)' }}>Service credentials and the license and source code are in Developer & operator. Task rules and recovery are in Work management.</p></div>
               <Link href="/settings/api-access" className="deft-pill" style={{ color: 'var(--accent)', border: '1px solid var(--border)' }}>Service API access <ChevronRight size={13} /></Link>
             </div>
           </section>

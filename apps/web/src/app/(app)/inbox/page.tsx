@@ -11,6 +11,7 @@ import { useRetainedApprovalFailures } from '@/hooks/use-retained-approval-failu
 import { api } from '@/lib/api';
 import { stripHtml } from '@/lib/strip-html';
 import { formatRelative } from '@/lib/time';
+import { deepLinkedApprovalState, inboxTabFromQuery } from '@/lib/inbox-deep-link';
 
 type InboxTab = AttentionLane | 'activity';
 
@@ -27,11 +28,6 @@ type WorkIntent = {
   updated_at: string;
 };
 
-function normalizeTab(value: string | null): InboxTab {
-  if (value === 'updates' || value === 'activity') return value;
-  return 'needs_you';
-}
-
 async function fetchWorkIntents(url: string): Promise<{ intents: WorkIntent[] }> {
   const response = await api.get(url);
   if (!response.ok) throw new Error('Could not load activity history');
@@ -47,7 +43,9 @@ export default function InboxPage() {
   const params = useSearchParams();
   const pathname = usePathname();
   const router = useRouter();
-  const tab = normalizeTab(params.get('lane') ?? params.get('tab'));
+  // /approvals and approval links (?tab=approvals&action=<id>) open Needs you.
+  const tab: InboxTab = inboxTabFromQuery({ lane: params.get('lane'), tab: params.get('tab') });
+  const linkedActionId = tab === 'needs_you' ? params.get('action') : null;
   const lane = tab === 'activity' ? undefined : tab;
   const state = tab === 'activity' ? 'resolved,expired,superseded' : 'open';
   const {
@@ -67,7 +65,7 @@ export default function InboxPage() {
     isLoadingMore,
   } = useAttention({ lane, state });
   const seenLaneRef = useRef<string | null>(null);
-  const { data: activityData, error: activityError, isLoading: activityLoading } = useSWR(
+  const { data: activityData, error: activityError, isLoading: activityLoading, mutate: refreshActivity } = useSWR(
     tab === 'activity' ? '/api/work-intents?limit=40' : null,
     fetchWorkIntents,
     { refreshInterval: 30_000, revalidateOnFocus: true },
@@ -83,6 +81,7 @@ export default function InboxPage() {
   const setTab = useCallback((next: InboxTab) => {
     const nextParams = new URLSearchParams(params.toString());
     nextParams.delete('tab');
+    nextParams.delete('action');
     if (next === 'needs_you') nextParams.delete('lane');
     else nextParams.set('lane', next);
     const query = nextParams.toString();
@@ -115,6 +114,28 @@ export default function InboxPage() {
   );
   const failedApprovals = retainedFor(tab, items.flatMap((item) => (item.approval ? [item.approval] : [])));
   const totalOpen = counts.needs_you.count + counts.updates.count;
+  const linkedApprovalState = deepLinkedApprovalState({
+    actionId: linkedActionId,
+    approvalIds: [
+      ...items.flatMap((item) => (item.approval ? [item.approval.id] : [])),
+      ...failedApprovals.map((action) => action.id),
+    ],
+    loading: isLoading,
+    hasMore,
+    failed: Boolean(error),
+  });
+  // A linked approval further down the list: keep loading pages until it is
+  // found or the list ends. A failed page stops this until Try again (or
+  // SWR's own retry) loads it.
+  useEffect(() => {
+    if (linkedApprovalState === 'pending' && !error && hasMore && !isLoading && !isLoadingMore) void loadMore();
+  }, [error, hasMore, isLoading, isLoadingMore, linkedApprovalState, loadMore]);
+  const scrolledToRef = useRef<string | null>(null);
+  useEffect(() => {
+    if (linkedApprovalState !== 'found' || !linkedActionId || scrolledToRef.current === linkedActionId) return;
+    scrolledToRef.current = linkedActionId;
+    document.getElementById(`approval-${linkedActionId}`)?.scrollIntoView({ block: 'center', behavior: 'smooth' });
+  }, [linkedActionId, linkedApprovalState]);
   const loading = isLoading || (tab === 'activity' && activityLoading);
   const loadError = error ?? (tab === 'activity' ? activityError : null);
 
@@ -158,11 +179,25 @@ export default function InboxPage() {
           </button>
         </nav>
 
+        {linkedApprovalState === 'missing' && (
+          <div role="status" className="mb-4 rounded-lg border px-4 py-3 text-[13px]" style={{ borderColor: 'var(--border)', color: 'var(--muted)' }}>
+            The approval you opened has closed or is no longer available.
+          </div>
+        )}
+
         {loading ? (
           <p className="py-10 text-center text-[13px]" style={{ color: 'var(--muted)' }}>Loading...</p>
         ) : loadError ? (
           <div className="rounded-lg border border-dashed px-4 py-8 text-center text-[13px]" style={{ borderColor: 'var(--border)', color: 'var(--status-red)' }}>
-            {loadError instanceof Error ? loadError.message : 'Could not load Inbox.'}
+            <p>{loadError instanceof Error ? loadError.message : 'Could not load Inbox.'}</p>
+            <button
+              type="button"
+              className="deft-pill mt-3"
+              style={{ color: 'var(--on-surface)' }}
+              onClick={() => { void (error ? refresh() : refreshActivity()); }}
+            >
+              Try again
+            </button>
           </div>
         ) : items.length === 0 && failedApprovals.length === 0 && (tab !== 'activity' || historicIntents.length === 0) ? (
           <div className="flex flex-col items-center gap-2 rounded-lg border border-dashed py-12 text-center" style={{ borderColor: 'var(--border)', color: 'var(--muted)' }}>
@@ -194,8 +229,16 @@ export default function InboxPage() {
                   viewer_can_approve: item.approval.viewer_can_approve,
                   viewer_can_reject: item.approval.viewer_can_reject,
                 };
+                const linked = action.id === linkedActionId;
                 return (
-                  <div key={item.id} className="mb-3">
+                  <div
+                    key={item.id}
+                    id={`approval-${action.id}`}
+                    className="mb-3 rounded-lg"
+                    data-linked={linked || undefined}
+                    aria-current={linked ? 'true' : undefined}
+                    style={linked ? { outline: '2px solid var(--primary)', outlineOffset: 2 } : undefined}
+                  >
                     <AgentActionCard
                       action={action}
                       onApprove={() => handleApprove(action)}

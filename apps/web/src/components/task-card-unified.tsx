@@ -432,7 +432,7 @@ function BoardVariant({
 
           {/* Title */}
           <p
-            className="text-[13px] font-medium leading-snug"
+            className="text-[13px] font-medium leading-snug break-words [overflow-wrap:anywhere]"
             style={{ color: 'var(--foreground)', fontFamily: 'var(--font-body)' }}
           >
             {task.title}

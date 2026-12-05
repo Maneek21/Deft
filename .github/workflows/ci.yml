@@ -219,12 +219,15 @@ jobs:
           src/hooks/use-room-pending-approvals-refresh.test.ts
           test/dashboard-truth.test.tsx
           test/dashboard-a11y.test.tsx
+          test/launch-fixes-164-p10.test.tsx
       - name: Install locked browser for mounted App contracts
         run: pnpm exec playwright install --with-deps chromium
       - name: Test public space preview reads
         run: node --test apps/web/test/public-space-preview-mounted.test.mjs
       - name: Test thread composer Send hit target
         run: node --test apps/web/test/thread-composer-layout-mounted.test.mjs
+      - name: Test Inbox approval links across pages
+        run: pnpm --filter @deft/web exec tsx --test src/lib/inbox-linked-approval-mounted.test.ts
       - name: Test installed app session and review contracts
         run: >-
           pnpm --filter @deft/web exec tsx --test

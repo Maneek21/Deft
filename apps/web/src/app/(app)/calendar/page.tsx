@@ -7,7 +7,7 @@ import { getSocket } from '@/lib/socket';
 import { createCoalescedRefetch } from '@/lib/task-event-refetch';
 import {
   CalendarView, CalendarData, CalBrief, CalEvent, DayBucket,
-  bucketByDay, getDateRangeForView, toDateKey,
+  bucketByDay, getDateRangeForView, parseCalendarDateParam, toDateKey,
 } from '@/lib/calendar';
 import { CalendarHeader } from '@/components/calendar/calendar-header';
 import { MonthView } from '@/components/calendar/month-view';
@@ -19,12 +19,6 @@ import { EventDetailModal } from '@/components/calendar/event-detail-modal';
 import { Loader2 } from 'lucide-react';
 
 const VALID_VIEWS: CalendarView[] = ['month', 'week', 'day'];
-
-function parseDateParam(dateStr: string | null): Date | null {
-  if (!dateStr) return null;
-  const d = new Date(dateStr);
-  return isNaN(d.getTime()) ? null : d;
-}
 
 function anchorFromParams(viewParam: CalendarView, dateParam: Date | null): Date {
   const base = dateParam ?? new Date();
@@ -43,12 +37,14 @@ export default function CalendarPage() {
     return VALID_VIEWS.includes(v as CalendarView) ? (v as CalendarView) : 'month';
   })();
 
-  const initialDate = parseDateParam(searchParams.get('date'));
+  // ?date=YYYY-MM-DD is that local day (not UTC midnight, a day early west of UTC).
+  const initialDate = parseCalendarDateParam(searchParams.get('date'));
 
   const [view, setView] = useState<CalendarView>(initialView);
   const [anchor, setAnchor] = useState<Date>(() => anchorFromParams(initialView, initialDate));
   const [calData, setCalData] = useState<CalendarData | null>(null);
   const [loading, setLoading] = useState(true);
+  const [loadFailed, setLoadFailed] = useState(false);
   const [selectedDay, setSelectedDay] = useState<string | null>(null);
 
   const [toast, setToast] = useState<string | null>(null);
@@ -86,8 +82,14 @@ export default function CalendarPage() {
 
   const refetchCalData = useCallback(async () => {
     const { from, to } = getDateRangeForView(view, anchor);
-    const res = await api.get(`/api/calendar?from=${from.toISOString()}&to=${to.toISOString()}`);
-    if (res.ok) setCalData(await res.json());
+    try {
+      const res = await api.get(`/api/calendar?from=${from.toISOString()}&to=${to.toISOString()}`);
+      if (!res.ok) throw new Error('Calendar failed to load');
+      setCalData(await res.json());
+      setLoadFailed(false);
+    } catch {
+      setLoadFailed(true);
+    }
   }, [view, anchor]);
 
   useEffect(() => {
@@ -291,6 +293,16 @@ export default function CalendarPage() {
           onViewChange={handleViewChange}
           onNewEvent={handleNewEvent}
         />
+
+        {loadFailed && !loading && (
+          <div role="alert" className="mx-4 mt-3 flex items-center justify-between gap-3 rounded-lg px-3 py-2 text-[13px]"
+            style={{ background: 'var(--danger-subtle, var(--surface-container-low))', color: 'var(--danger, var(--text-primary))' }}>
+            <span>Couldn't load the calendar. What you see may be out of date.</span>
+            <button type="button" className="underline underline-offset-2" onClick={() => { setLoading(true); void refetchCalData().finally(() => setLoading(false)); }}>
+              Try again
+            </button>
+          </div>
+        )}
 
         {loading ? (
           <div className="flex items-center justify-center flex-1">
