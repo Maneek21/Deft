@@ -209,6 +209,7 @@ async function startRealtime() {
   };
 }
 const NEUTRAL_PROGRESS_KEYS = ['agent_employee_id', 'status', 'step_description', 'step_index', 'task_id', 'total_steps'];
+const IDS_AND_STATUS_PROGRESS_KEYS = ['agent_employee_id', 'status', 'step_index', 'task_id', 'total_steps'];
 
 test('W2a4-B2: agent presence goes out org-wide with neutral status and no error text', async (t) => {
   if (unavailable) return t.skip(unavailable);
@@ -253,9 +254,15 @@ test('W2a4-B3: task progress goes to every member socket as a neutral update (a 
   assert.equal(response.status, 200, await response.clone().text());
   for (const [name, progress] of await Promise.all(received)) {
     assert.deepEqual(canaries(JSON.stringify(progress)), [], `${name} receives no runtime text`);
-    assert.deepEqual(Object.keys(progress).sort(), NEUTRAL_PROGRESS_KEYS, `${name} receives the neutral payload only`);
     assert.equal(progress.status, 'started');
-    assert.equal(progress.step_description, 'Agent employee activity updated');
+    if (name === 'taskReader') {
+      assert.deepEqual(Object.keys(progress).sort(), NEUTRAL_PROGRESS_KEYS, `${name} receives the neutral payload with step_description`);
+      assert.equal(progress.step_description, 'Agent employee activity updated');
+    } else {
+      // P3 (N1): non-readers of a restricted task receive ids-and-status only (no step_description/error).
+      assert.deepEqual(Object.keys(progress).sort(), IDS_AND_STATUS_PROGRESS_KEYS, `${name} receives ids-and-status only`);
+      assert.equal(progress.step_description, undefined);
+    }
   }
   // The task is restricted and names no guest: a guest sees only the tasks
   // they may read (lib/task-visibility.ts), live events included.
@@ -347,7 +354,10 @@ test('W2a4-D1: a progress milestone reaches readers of the task through the task
   assert.notEqual(result.isError, true, JSON.stringify(result));
   for (const [name, progress] of await Promise.all(received)) {
     assert.deepEqual(canaries(JSON.stringify(progress)), [], `${name} receives no milestone text over the org room`);
-    assert.deepEqual(Object.keys(progress).sort(), NEUTRAL_PROGRESS_KEYS);
+    assert.deepEqual(
+      Object.keys(progress).sort(),
+      name === 'taskReader' ? NEUTRAL_PROGRESS_KEYS : IDS_AND_STATUS_PROGRESS_KEYS,
+    );
   }
   assert.equal(await nothingArrives(guestReceived), 'none', 'the guest receives no progress for a task it may not read');
   // The task read is the reader's source of the step text (what the strip refetches).
