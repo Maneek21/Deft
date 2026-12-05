@@ -224,7 +224,7 @@ test('023: the hover-fade scan catches the shapes it is meant to', () => {
 
 // ---------------------------------------------------------------- names
 
-const TASK: UnifiedTask = { id: 't1', number: 12, title: 'Ship the launch notes', status: 'todo', priority: 'p2' };
+const TASK: UnifiedTask = { id: 't1', number: 12, title: 'Ship the launch notes', status: 'todo', priority: 'p2', project_prefix: 'ABC' };
 
 test('023: a board task card names its actions button and its drag handle', () => {
   const html = renderToStaticMarkup(createElement(TaskCardUnified, { task: TASK, projectPrefix: 'ABC', onDuplicate: () => {}, onDelete: () => {} }));
@@ -286,9 +286,9 @@ test('023: every TipTap editor (role textbox) has an accessible name', () => {
 });
 
 test('023: TabStrip is not a tablist unless its caller makes it one', () => {
-  const html = renderToStaticMarkup(createElement(TabStrip, null, createElement('button', { type: 'button' }, 'One')));
+  const html = renderToStaticMarkup(createElement(TabStrip, { children: createElement('button', { type: 'button' }, 'One') }));
   assert.doesNotMatch(html, /role="tablist"/);
-  const tabs = renderToStaticMarkup(createElement(TabStrip, { role: 'tablist', 'aria-label': 'Views' }, createElement('button', { role: 'tab' }, 'One')));
+  const tabs = renderToStaticMarkup(createElement(TabStrip, { role: 'tablist', 'aria-label': 'Views', children: createElement('button', { role: 'tab' }, 'One') }));
   assert.match(tabs, /role="tablist"/);
 });
 
