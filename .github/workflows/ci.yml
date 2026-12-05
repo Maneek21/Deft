@@ -221,6 +221,7 @@ jobs:
           test/dashboard-a11y.test.tsx
           test/launch-fixes-164-p10.test.tsx
           test/manager-workflows-164-p7.test.tsx
+          test/a11y-164-p11.test.tsx
       - name: Install locked browser for mounted App contracts
         run: pnpm exec playwright install --with-deps chromium
       - name: Test public space preview reads
