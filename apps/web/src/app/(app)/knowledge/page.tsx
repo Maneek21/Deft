@@ -322,7 +322,7 @@ function CreatePageModal({ onClose, onCreated }: { onClose: () => void; onCreate
           <label className="text-[11px] font-medium mb-1 block" style={{ color: 'var(--text-secondary)' }}>
             Confidence: {Math.round(confidence * 100)}%
           </label>
-          <input type="range" min="0" max="100" value={Math.round(confidence * 100)}
+          <input type="range" min="0" max="100" value={Math.round(confidence * 100)} aria-label="Confidence"
             onChange={e => setConfidence(parseInt(e.target.value) / 100)}
             className="w-full" />
         </div>
@@ -917,7 +917,7 @@ export default function KnowledgePage() {
                     })}
                   </div>
                   {/* Edit: title */}
-                  <input value={editForm.title} onChange={e => setEditForm(f => ({ ...f, title: e.target.value }))}
+                  <input value={editForm.title} onChange={e => setEditForm(f => ({ ...f, title: e.target.value }))} aria-label="Page title"
                     className="w-full text-[20px] font-semibold mb-1 px-2 py-1 rounded-lg outline-none"
                     style={{ background: 'var(--surface-container-low)', border: '1px solid var(--border-default)', color: 'var(--text-primary)' }} />
                   {/* Edit: summary */}
@@ -930,7 +930,7 @@ export default function KnowledgePage() {
                     <span className="text-[11px]" style={{ color: 'var(--text-tertiary)' }}>
                       Confidence: {Math.round(editForm.confidence * 100)}%
                     </span>
-                    <input type="range" min="0" max="100" value={Math.round(editForm.confidence * 100)}
+                    <input type="range" min="0" max="100" value={Math.round(editForm.confidence * 100)} aria-label="Confidence"
                       onChange={e => setEditForm(f => ({ ...f, confidence: parseInt(e.target.value) / 100 }))}
                       className="flex-1" />
                   </div>

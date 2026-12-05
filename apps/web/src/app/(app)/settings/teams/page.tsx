@@ -1093,7 +1093,7 @@ export default function TeamsSettingsPage() {
                                   disabled={workingKey === `detach-${resource.id}`}
                                   aria-label={`Detach ${label}`}
                                   className="ml-0.5 inline-flex h-4 w-4 items-center justify-center rounded-full disabled:opacity-50"
-                                  style={{ color: restricted ? 'var(--muted)' : 'rgba(255,255,255,0.72)' }}
+                                  style={{ color: restricted ? 'var(--muted)' : '#fff' }}
                                 >
                                   <Trash2 size={10} />
                                 </button>

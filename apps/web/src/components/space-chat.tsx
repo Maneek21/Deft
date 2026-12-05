@@ -1461,6 +1461,7 @@ export function SpaceChat({
             {renamingSpace ? (
               <input
                 autoFocus
+                aria-label="Channel name"
                 value={renameValue}
                 onChange={(e) => setRenameValue(e.target.value)}
                 onKeyDown={async (e) => {
@@ -2758,7 +2759,7 @@ function MessageReactions({
             }}
           >
             <span>{displayEmoji(reaction.emoji)}</span>
-            <span className="text-[11px]" style={{ color: userReacted ? 'rgba(255,255,255,0.7)' : 'var(--outline)' }}>
+            <span className="text-[11px]" style={{ color: userReacted ? '#fff' : 'var(--outline)' }}>
               {reaction.count}
             </span>
           </button>

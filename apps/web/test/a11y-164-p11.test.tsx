@@ -321,18 +321,140 @@ function unnamedIconButtons(file: string): { checked: number; unnamed: string[] 
   return { checked, unnamed };
 }
 
+const CORE_FILES = [
+  'app/(app)/chat/page.tsx', 'components/space-chat.tsx',
+  'app/(app)/tasks/page.tsx', 'components/task-card-unified.tsx',
+  'app/(app)/knowledge/page.tsx',
+  'app/(app)/inbox/page.tsx',
+  'app/(app)/settings/page.tsx', 'app/(app)/settings/layout.tsx',
+].map((rel) => path.join(src, rel));
+
 test('023: every icon-only button on the five core pages has an accessible name', () => {
-  const files = [
-    'app/(app)/chat/page.tsx', 'components/space-chat.tsx',
-    'app/(app)/tasks/page.tsx', 'components/task-card-unified.tsx',
-    'app/(app)/knowledge/page.tsx',
-    'app/(app)/inbox/page.tsx',
-    'app/(app)/settings/page.tsx', 'app/(app)/settings/layout.tsx',
-  ].map((rel) => path.join(src, rel));
-  const results = files.map(unnamedIconButtons);
+  const results = CORE_FILES.map(unnamedIconButtons);
   assert.ok(results.reduce((n, r) => n + r.checked, 0) >= 10, 'the pages have icon-only buttons to check');
   const unnamed = results.flatMap((r) => r.unnamed);
   assert.deepEqual(unnamed, [], `unnamed icon-only buttons:\n${unnamed.join('\n')}`);
+});
+
+/**
+ * input, textarea and select elements with no accessible name. Accepted, as
+ * axe accepts them: aria-label, aria-labelledby, title, placeholder, an id
+ * that a label's htmlFor names, or a wrapping <label>.
+ */
+function unnamedFields(file: string): { checked: number; unnamed: string[] } {
+  const sf = ts.createSourceFile(file, fs.readFileSync(file, 'utf8'), ts.ScriptTarget.Latest, true, ts.ScriptKind.TSX);
+  const fors = new Set<string>();
+  const fields: Array<{ node: ts.JsxOpeningLikeElement; attrs: Map<string, string> }> = [];
+  const visit = (node: ts.Node) => {
+    if (ts.isJsxOpeningElement(node) || ts.isJsxSelfClosingElement(node)) {
+      const tag = node.tagName.getText(sf);
+      const attrs = new Map(node.attributes.properties.filter(ts.isJsxAttribute)
+        .map((p) => [p.name.getText(sf), p.initializer ? p.initializer.getText(sf) : 'true']));
+      if (tag === 'label' && attrs.has('htmlFor')) fors.add(attrs.get('htmlFor')!);
+      // type="hidden" and display:none (className hidden) fields are not in the accessibility tree.
+      const notShown = attrs.get('type') === '"hidden"' || /(?<![\w:-])hidden\b/.test(attrs.get('className') ?? '');
+      if (['input', 'textarea', 'select'].includes(tag) && !notShown) fields.push({ node, attrs });
+    }
+    ts.forEachChild(node, visit);
+  };
+  visit(sf);
+  const insideLabel = (node: ts.Node) => {
+    for (let up = node.parent; up; up = up.parent) {
+      if (ts.isJsxElement(up) && up.openingElement.tagName.getText(sf) === 'label') return true;
+    }
+    return false;
+  };
+  const unnamed = fields.filter(({ node, attrs }) =>
+    !['aria-label', 'aria-labelledby', 'title', 'placeholder'].some((a) => attrs.has(a))
+    && !(attrs.has('id') && fors.has(attrs.get('id')!))
+    && !insideLabel(node))
+    .map(({ node }) => `${path.relative(src, file)}:${sf.getLineAndCharacterOfPosition(node.getStart(sf)).line + 1}`);
+  return { checked: fields.length, unnamed };
+}
+
+test('023: every form field on the five core pages has an accessible name', () => {
+  const results = CORE_FILES.map(unnamedFields);
+  assert.ok(results.reduce((n, r) => n + r.checked, 0) >= 10, 'the pages have fields to check');
+  const unnamed = results.flatMap((r) => r.unnamed);
+  assert.deepEqual(unnamed, [], `unnamed form fields:\n${unnamed.join('\n')}`);
+});
+
+test('023: the form field check catches the shapes it is meant to', () => {
+  const dir = fs.mkdtempSync(path.join(fs.realpathSync(process.env.RUNNER_TEMP ?? process.env.TEMP ?? '/tmp'), 'p11-'));
+  const file = path.join(dir, 'probe.tsx');
+  fs.writeFileSync(file, [
+    'const a = <input type="range" value={v} />;',
+    'const b = <div><span>Confidence</span><input value={t} /></div>;',
+    'const c = <textarea id="x" />;',
+    'const ok1 = <input aria-label="Title" />;',
+    'const ok2 = <label>Tags <input value={t} /></label>;',
+    'const ok3 = <><label htmlFor="conf">Confidence</label><input id="conf" type="range" /></>;',
+    'const ok4 = <input placeholder="Search" />;',
+    'const ok5 = <input type="hidden" value={t} />;',
+    'const ok6 = <input type="file" className="hidden" />;',
+    'const d = <input type="file" className="md:hidden w-full" />;',
+  ].join('\n'));
+  try {
+    assert.deepEqual(unnamedFields(file).unnamed.map((site) => site.split(':').at(-1)), ['1', '2', '3', '10']);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+/** Text in translucent white (rgba(255,255,255,a<1)) inside an element filled with the purple or --accent-fill. */
+function translucentWhiteOnFill(file: string): string[] {
+  const sf = ts.createSourceFile(file, fs.readFileSync(file, 'utf8'), ts.ScriptTarget.Latest, true, ts.ScriptKind.TSX);
+  const styleOf = (attrs: ts.JsxAttributes) => {
+    const style = attrs.properties.find((p): p is ts.JsxAttribute => ts.isJsxAttribute(p) && p.name.getText(sf) === 'style');
+    const expr = style?.initializer && ts.isJsxExpression(style.initializer) ? style.initializer.expression : undefined;
+    return expr && ts.isObjectLiteralExpression(expr) ? expr : undefined;
+  };
+  const prop = (obj: ts.ObjectLiteralExpression, name: string) =>
+    obj.properties.find((p): p is ts.PropertyAssignment => ts.isPropertyAssignment(p) && p.name.getText(sf) === name)?.initializer;
+  const found: string[] = [];
+  const visit = (node: ts.Node) => {
+    if (ts.isJsxAttributes(node)) {
+      const style = styleOf(node);
+      const translucent = style && branches(prop(style, 'color'), sf).some((b) => {
+        const m = b.value && /^rgba\(\s*255\s*,\s*255\s*,\s*255\s*,\s*([\d.]+)\s*\)$/.exec(b.value);
+        return m && Number(m[1]) < 1;
+      });
+      if (translucent) {
+        for (let up: ts.Node | undefined = node.parent.parent; up; up = up.parent) {
+          if (!ts.isJsxElement(up) || up.openingElement.attributes === node) continue;
+          const outer = styleOf(up.openingElement.attributes);
+          const bg = outer && branches(prop(outer, 'background') ?? prop(outer, 'backgroundColor'), sf);
+          if (bg && bg.some((b) => b.value && isFill(b.value))) {
+            found.push(`${path.relative(src, file)}:${sf.getLineAndCharacterOfPosition(node.getStart(sf)).line + 1}`);
+            break;
+          }
+        }
+      }
+    }
+    ts.forEachChild(node, visit);
+  };
+  visit(sf);
+  return found;
+}
+
+test('023: no translucent white text sits on a purple fill', () => {
+  const sites = sourceFiles(src).flatMap(translucentWhiteOnFill);
+  assert.deepEqual(sites, [], `translucent white on a fill:\n${sites.join('\n')}`);
+});
+
+test('023: the translucent-white check catches the shapes it is meant to', () => {
+  const dir = fs.mkdtempSync(path.join(fs.realpathSync(process.env.RUNNER_TEMP ?? process.env.TEMP ?? '/tmp'), 'p11-'));
+  const file = path.join(dir, 'probe.tsx');
+  fs.writeFileSync(file, [
+    "const a = <b style={{ background: on ? 'var(--accent-fill)' : 'none' }}><i style={{ color: on ? 'rgba(255,255,255,0.7)' : 'var(--outline)' }}>1</i></b>;",
+    "const ok1 = <b style={{ background: 'var(--accent-fill)' }}><i style={{ color: '#fff' }}>1</i></b>;",
+    "const ok2 = <b style={{ background: 'var(--surface)' }}><i style={{ color: 'rgba(255,255,255,0.7)' }}>1</i></b>;",
+  ].join('\n'));
+  try {
+    assert.deepEqual(translucentWhiteOnFill(file).map((site) => site.split(':').at(-1)), ['1']);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
 });
 
 test('023: the icon-only button check catches the shapes it is meant to', () => {
