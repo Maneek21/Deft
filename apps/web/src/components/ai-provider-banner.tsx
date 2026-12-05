@@ -5,6 +5,7 @@ import Link from 'next/link';
 import { Sparkles, X } from 'lucide-react';
 import { api } from '@/lib/api';
 import { useAuth } from '@/lib/auth-context';
+import { BottomNotice } from '@/components/bottom-notices';
 
 const DISMISS_KEY = 'deft-ai-banner-dismissed';
 
@@ -44,43 +45,49 @@ export function AIProviderBanner() {
     setBanner(null);
   };
 
+  // In the shell's fixed bottom notice column, stacked with the install
+  // hint: it appears after /api/org/ai-config answers, so in the page flow it
+  // pushed Hero and the grid down (owner CLS 0.14 desktop, 0.33 mobile; 164 S2).
   return (
-    <div
-      className="flex items-center gap-3 px-4 py-3 mb-4 rounded-lg"
-      style={{
-        background: 'var(--surface-container-low)',
-        border: '1px solid var(--outline-variant)',
-      }}
-    >
+    <BottomNotice>
       <div
-        className="w-7 h-7 rounded-md flex items-center justify-center flex-shrink-0"
-        style={{ background: 'var(--accent-muted)', color: 'var(--accent)' }}
+        role="status"
+        className="flex items-center gap-3 px-4 py-3 rounded-lg shadow-lg"
+        style={{
+          background: 'var(--surface-container-low)',
+          border: '1px solid var(--outline-variant)',
+        }}
       >
-        <Sparkles size={14} />
+        <div
+          className="w-7 h-7 rounded-md flex items-center justify-center flex-shrink-0"
+          style={{ background: 'var(--accent-muted)', color: 'var(--accent)' }}
+        >
+          <Sparkles size={14} />
+        </div>
+        <div className="flex-1 min-w-0">
+          <p className="text-[13px] font-medium" style={{ color: 'var(--on-surface)' }}>
+            {banner.title}
+          </p>
+          <p className="text-[12px] leading-snug" style={{ color: 'var(--on-surface-variant)' }}>
+            {banner.body}
+          </p>
+        </div>
+        <Link
+          href="/settings/ai"
+          className="text-[12px] font-medium px-3 py-1.5 rounded-md flex-shrink-0"
+          style={{ background: 'var(--accent)', color: 'white' }}
+        >
+          Configure
+        </Link>
+        <button
+          onClick={dismiss}
+          aria-label="Dismiss"
+          className="p-1 rounded flex-shrink-0"
+          style={{ color: 'var(--on-surface-variant)' }}
+        >
+          <X size={14} />
+        </button>
       </div>
-      <div className="flex-1 min-w-0">
-        <p className="text-[13px] font-medium" style={{ color: 'var(--on-surface)' }}>
-          {banner.title}
-        </p>
-        <p className="text-[12px] leading-snug" style={{ color: 'var(--on-surface-variant)' }}>
-          {banner.body}
-        </p>
-      </div>
-      <Link
-        href="/settings/ai"
-        className="text-[12px] font-medium px-3 py-1.5 rounded-md flex-shrink-0"
-        style={{ background: 'var(--accent)', color: 'white' }}
-      >
-        Configure
-      </Link>
-      <button
-        onClick={dismiss}
-        aria-label="Dismiss"
-        className="p-1 rounded flex-shrink-0"
-        style={{ color: 'var(--on-surface-variant)' }}
-      >
-        <X size={14} />
-      </button>
-    </div>
+    </BottomNotice>
   );
 }

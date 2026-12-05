@@ -272,8 +272,13 @@ export default function TasksPage() {
       setSelectedTask(null);
       setTasks([]);
     }
-    if (!currentProjectId) setQuery({ project: urlProject.id });
-  }, [currentProjectId, projects, searchParams, isMyTasksView, selectedProject?.id, setQuery]);
+    // The initial default project only names itself in the address. A
+    // history update, which Next.js syncs with useSearchParams, so
+    // currentProjectId follows and loadTasks runs; router.replace here was a
+    // router navigation that read the session again (164 SPEED-003).
+    // Choosing a project still navigates with the router.
+    if (!currentProjectId) window.history.replaceState(null, '', taskSurfaceHref(searchParams, { project: urlProject.id }));
+  }, [currentProjectId, projects, searchParams, isMyTasksView, selectedProject?.id]);
 
   // Load tasks when project changes (or for My Tasks view)
   const taskLoadSeqRef = useRef(0);

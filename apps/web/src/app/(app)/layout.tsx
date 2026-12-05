@@ -37,7 +37,9 @@ import { HuddleErrorToast, HuddleRingToast } from '@/components/huddle-ring-toas
 import { HUDDLES_ENABLED } from '@/lib/feature-flags';
 import { Logo } from '@/components/brand/logo';
 import { IosInstallHint } from '@/components/ios-install-hint';
+import { BottomNotices } from '@/components/bottom-notices';
 import { PausedBannerHost } from '@/components/paused-banner';
+import { OnboardingGate } from '@/lib/onboarding-gate';
 
 type Space = {
   id: string;
@@ -55,7 +57,7 @@ function AppHeaderHost({ onMenuClick }: { onMenuClick?: () => void }) {
 }
 
 export default function AppLayout({ children }: { children: React.ReactNode }) {
-  const { user, loading, paused } = useAuth();
+  const { user, org, loading, paused } = useAuth();
   const router = useRouter();
   const pathname = usePathname();
   const [spaces, setSpaces] = useState<Space[]>([]);
@@ -110,25 +112,30 @@ export default function AppLayout({ children }: { children: React.ReactNode }) {
     }
   }, [user, loading, router]);
 
+  // Remembers a finished onboarding per account, so navigating does not ask
+  // again (lib/onboarding-gate.ts, 164 SPEED-007).
+  const onboardingGate = useRef<OnboardingGate | null>(null);
+  onboardingGate.current ??= new OnboardingGate();
+  const onboardingAccount = user ? `${user.id}:${org?.id ?? ''}` : null;
+  useEffect(() => {
+    onboardingGate.current?.setAccount(onboardingAccount);
+  }, [onboardingAccount]);
+
   // Redirect users with incomplete onboarding to /welcome. Owners who
   // bootstrap a workspace go through /setup; everyone else (invited members)
   // flows through /welcome. Skip if we're already there to avoid loops.
   useEffect(() => {
-    if (!user) return;
+    if (!user || !onboardingAccount) return;
     // Paused: onboarding cannot be saved, so /welcome would loop back here,
     // and it has no paused banner. Stay in the shell, which explains it.
     if (paused) return;
     const role = (user as { role?: string }).role;
     if (role === 'owner') return; // owners use /setup, not /welcome
     if (pathname === '/welcome' || pathname === '/setup') return;
-    api.get('/api/auth/onboarding').then(async (r) => {
-      if (!r.ok) return;
-      const state = await r.json();
-      if (state && state.completed === false) {
-        router.replace('/welcome');
-      }
+    onboardingGate.current?.needsWelcome(onboardingAccount, () => api.get('/api/auth/onboarding')).then((needsWelcome) => {
+      if (needsWelcome) router.replace('/welcome');
     }).catch(() => {});
-  }, [user, paused, pathname, router]);
+  }, [user, onboardingAccount, paused, pathname, router]);
 
   // Auto-detect and save timezone if not set or still default 'UTC'
   useEffect(() => {
@@ -630,7 +637,9 @@ export default function AppLayout({ children }: { children: React.ReactNode }) {
           {HUDDLES_ENABLED && huddleState.error && (
             <HuddleErrorToast error={huddleState.error} onDismiss={huddleState.clearError} />
           )}
-          <IosInstallHint />
+          <BottomNotices>
+            <IosInstallHint />
+          </BottomNotices>
         </div>
         </ExperienceNavigationProvider>
       </AppHeaderProvider>
