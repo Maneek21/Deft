@@ -430,8 +430,16 @@ test('020 Employee sub-routes & costs: hidden employee returns 404 on all 4 sub-
     assert.equal(body.error, 'Agent employee not found', `${path} must answer like a missing employee`);
   }
 
-  // Non-guests keep 200 on all 4 sub-routes
+  // Non-guests keep 200 on all 4 sub-routes (owner sees any org action receipt; member sees turns/heartbeats/activity)
   for (const path of hiddenSubRoutes) {
+    const res = await makeApp(OWNER_ID).request(path);
+    assert.equal(res.status, 200, `owner must still read ${path}, got ${res.status}`);
+  }
+  for (const path of [
+    `/api/agent-employees/${HIDDEN_EMPLOYEE_ID}/turns`,
+    `/api/agent-employees/${HIDDEN_EMPLOYEE_ID}/heartbeats`,
+    `/api/agent-employees/${HIDDEN_EMPLOYEE_ID}/activity`,
+  ]) {
     const res = await makeApp(MEMBER_VISIBLE_ID).request(path);
     assert.equal(res.status, 200, `member must still read ${path}, got ${res.status}`);
   }
