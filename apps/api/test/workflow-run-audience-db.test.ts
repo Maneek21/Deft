@@ -93,12 +93,14 @@ async function readRun(viewer: string, id: string) {
 test('workflow execution details follow the source task audience', async (t) => {
   if (unavailable) return t.skip(unavailable);
   const id = await insertRun(taskId);
-  for (const viewer of [ids.owner, ids.admin, ids.source]) {
-    assert.ok(JSON.stringify(await readRun(viewer, id)).includes('CANARY-ERROR'));
+  assert.ok(JSON.stringify(await readRun(ids.source, id)).includes('CANARY-ERROR'));
+  // Release 164 (017): owners and admins follow the task's audience too; not
+  // named on this restricted task, they get the envelope only.
+  for (const viewer of [ids.owner, ids.admin, ids.other]) {
+    const row = await readRun(viewer, id);
+    assert.deepEqual(row.result, { actions: [{ kind: 'add_comment', ok: false }] });
+    assert.equal(JSON.stringify(row).includes('CANARY'), false);
   }
-  const row = await readRun(ids.other, id);
-  assert.deepEqual(row.result, { actions: [{ kind: 'add_comment', ok: false }] });
-  assert.equal(JSON.stringify(row).includes('CANARY'), false);
   // A guest is not shown a run on a task hidden from them (lib/task-visibility.ts), and watching
   // does not make a task visible to a guest; being named on it does.
   const guestRuns = async () => JSON.stringify(await (await request(ids.guest)).json());
@@ -112,12 +114,12 @@ test('workflow execution details follow the source task audience', async (t) => 
   assert.equal((await guestRuns()).includes(id), false);
 });
 
-test('unresolved source tasks reserve execution detail for owners and admins', async (t) => {
+test('unresolved source tasks give everyone, owners and admins included, the envelope only', async (t) => {
   if (unavailable) return t.skip(unavailable);
   for (const source of [null, randomUUID()]) {
     const id = await insertRun(source);
     for (const viewer of Object.values(ids)) {
-      assert.equal(JSON.stringify(await readRun(viewer, id)).includes('CANARY-ERROR'), [ids.owner, ids.admin].includes(viewer));
+      assert.equal(JSON.stringify(await readRun(viewer, id)).includes('CANARY'), false);
     }
   }
   const id = await insertRun(taskId);
