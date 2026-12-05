@@ -2,7 +2,7 @@ import { Server as SocketIOServer } from 'socket.io';
 import type { Server as HTTPServer } from 'node:http';
 import { verifyWebAccess, webSessionEvents } from './lib/web-sessions.js';
 import { db } from './lib/db.js';
-import { users, orgMembers, spaceMembers, spaces } from '@deft/db/schema';
+import { agentEmployees, users, orgMembers, spaceMembers, spaces } from '@deft/db/schema';
 import { eq, and, ne, sql } from 'drizzle-orm';
 import { canSeePerson, visiblePersonIds } from './lib/people-visibility.js';
 import * as huddle from './huddle-rooms.js';
@@ -386,12 +386,31 @@ async function deliverToVisiblePeople(
       ON active_om.org_id = ${orgId}
      AND active_om.user_id = viewer.user_id
      AND active_om.is_active = true
-    WHERE EXISTS (
-        SELECT 1
-        FROM ${orgMembers} subject_om
-        WHERE subject_om.org_id = ${orgId}
-          AND subject_om.user_id = ${subjectUserId}
-          AND subject_om.is_active = true
+    WHERE (
+        EXISTS (
+          SELECT 1
+          FROM ${orgMembers} subject_om
+          WHERE subject_om.org_id = ${orgId}
+            AND subject_om.user_id = ${subjectUserId}
+            AND subject_om.is_active = true
+        )
+        OR (
+          EXISTS (
+            SELECT 1
+            FROM ${agentEmployees} subject_ae
+            WHERE subject_ae.org_id = ${orgId}
+              AND subject_ae.user_id = ${subjectUserId}
+              AND subject_ae.is_deleted = false
+              AND subject_ae.is_active = true
+          )
+          AND NOT EXISTS (
+            SELECT 1
+            FROM ${orgMembers} inactive_subject_om
+            WHERE inactive_subject_om.org_id = ${orgId}
+              AND inactive_subject_om.user_id = ${subjectUserId}
+              AND inactive_subject_om.is_active = false
+          )
+        )
       )
       AND (
         viewer.user_id = ${subjectUserId}
@@ -563,6 +582,72 @@ type GuestRoutedPayload = { id?: unknown; task_id?: unknown; task_ids?: unknown 
 const AUDIENCE_ROUTED_SINK_ROOM = 'audience-routed:handled';
 const UNADDRESSED_SINK_ROOM = 'org-task-event:unaddressed';
 
+async function deliverEmployeeEventToVisiblePeople(
+  orgId: string,
+  employeeId: string,
+  event: string,
+  payload: unknown,
+  except?: Set<string>,
+): Promise<void> {
+  const server = io;
+  if (!server) return;
+  const { memberSockets, guestSockets } = collectConnectedOrgSockets(orgId, except);
+  const allSockets = new Map<string, string[]>();
+  for (const map of [memberSockets, guestSockets]) {
+    for (const [userId, socketIds] of map) {
+      allSockets.set(userId, [...(allSockets.get(userId) ?? []), ...socketIds]);
+    }
+  }
+  const allUserIds = [...allSockets.keys()];
+  if (allUserIds.length === 0) return;
+
+  // Single batched SQL query: resolve the employee's subject user_id in orgId
+  // and compute every active viewer permitted by people-visibility (SPEED1).
+  const userArraySql = sql`ARRAY[${sql.join(allUserIds.map((id) => sql`${id}`), sql`, `)}]::text[]`;
+  const result = await db.execute(sql`
+    SELECT viewer.user_id
+    FROM unnest(${userArraySql}) AS viewer(user_id)
+    JOIN ${agentEmployees} subject_ae
+      ON subject_ae.id = ${employeeId}
+     AND subject_ae.org_id = ${orgId}
+     AND subject_ae.is_deleted = false
+     AND subject_ae.is_active = true
+     AND subject_ae.user_id IS NOT NULL
+    JOIN ${orgMembers} active_om
+      ON active_om.org_id = ${orgId}
+     AND active_om.user_id = viewer.user_id
+     AND active_om.is_active = true
+    WHERE NOT EXISTS (
+        SELECT 1
+        FROM ${orgMembers} inactive_subject_om
+        WHERE inactive_subject_om.org_id = ${orgId}
+          AND inactive_subject_om.user_id = subject_ae.user_id
+          AND inactive_subject_om.is_active = false
+      )
+      AND (
+        viewer.user_id = subject_ae.user_id
+        OR active_om.role IN ('owner', 'admin', 'member')
+        OR EXISTS (
+          SELECT 1
+          FROM ${spaceMembers} viewer_membership
+          JOIN ${spaces} shared_space ON shared_space.id = viewer_membership.space_id
+          JOIN ${spaceMembers} person_membership ON person_membership.space_id = viewer_membership.space_id
+          WHERE shared_space.org_id = ${orgId}
+            AND person_membership.user_id = subject_ae.user_id
+            AND viewer_membership.user_id = viewer.user_id
+        )
+      )`);
+  const allowed = new Set(
+    ((result as unknown as { rows?: Array<{ user_id: string }> }).rows ?? []).map((row) => row.user_id),
+  );
+  for (const [userId, socketIds] of allSockets) {
+    if (!allowed.has(userId)) continue;
+    for (const socketId of socketIds) {
+      server.to(socketId).emit(event, payload);
+    }
+  }
+}
+
 /**
  * Defense-in-depth adapter guard for org-room broadcasts:
  * - Org task events (`task:created`, `task:updated`, etc.) are reduced to
@@ -574,6 +659,8 @@ const UNADDRESSED_SINK_ROOM = 'org-task-event:unaddressed';
  *   nothing to non-reading guests).
  * - `user:status_changed` sent to `org:<orgId>` is intercepted and routed
  *   through `deliverToVisiblePeople` (people visibility + actor's own sockets).
+ * - `agent:presence` and `agent:heartbeat:turn` sent to `org:<orgId>` are
+ *   intercepted and routed through `deliverEmployeeEventToVisiblePeople`.
  */
 function routeOrgAudiencePacket(packet: BroadcastPacket, opts: BroadcastOptions): [BroadcastPacket, BroadcastOptions] {
   const data = packet?.data;
@@ -584,7 +671,9 @@ function routeOrgAudiencePacket(packet: BroadcastPacket, opts: BroadcastOptions)
   const orgEvent = isOrgTaskEvent(event) ? event : null;
   const isAgentProgress = event === 'task:agent_progress';
   const isUserStatus = event === 'user:status_changed';
-  if (!orgEvent && !isAgentProgress && !isUserStatus) return [packet, opts];
+  const isAgentPresence = event === 'agent:presence';
+  const isAgentHeartbeat = event === 'agent:heartbeat:turn';
+  if (!orgEvent && !isAgentProgress && !isUserStatus && !isAgentPresence && !isAgentHeartbeat) return [packet, opts];
 
   const rooms = opts?.rooms;
   const reachesOrg = !rooms || rooms.size === 0 || [...rooms].some((room) => room.startsWith('org:'));
@@ -622,6 +711,26 @@ function routeOrgAudiencePacket(packet: BroadcastPacket, opts: BroadcastOptions)
       if (subjectUserId) {
         const orgId = room.slice('org:'.length);
         void deliverToVisiblePeople(orgId, subjectUserId, 'user:status_changed', data[1], opts.except).catch(() => {
+          // Realtime delivery is best-effort.
+        });
+      }
+    }
+    return [packet, { ...opts, rooms: routed.size > 0 ? routed : new Set([AUDIENCE_ROUTED_SINK_ROOM]) }];
+  }
+
+  if (isAgentPresence || isAgentHeartbeat) {
+    const raw = data[1] && typeof data[1] === 'object' ? (data[1] as Record<string, unknown>) : null;
+    const rawId = isAgentPresence ? raw?.employee_id : raw?.agent_employee_id;
+    const employeeId = typeof rawId === 'string' && rawId.length > 0 ? rawId : null;
+    const routed = new Set<string>();
+    for (const room of rooms) {
+      if (!room.startsWith('org:')) {
+        routed.add(room);
+        continue;
+      }
+      if (employeeId) {
+        const orgId = room.slice('org:'.length);
+        void deliverEmployeeEventToVisiblePeople(orgId, employeeId, event, data[1], opts.except).catch(() => {
           // Realtime delivery is best-effort.
         });
       }

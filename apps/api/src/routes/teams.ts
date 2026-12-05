@@ -26,10 +26,11 @@ import { ordinaryPendingApprovalSql, specialApprovalActionSql } from '../lib/pen
 import { actionRequesterIdSql } from '../lib/agent-action-requester.js';
 import { OrgMembershipError, requireOrgAdminOrOwner } from '../lib/org-membership.js';
 import type { AuthUser } from '../middleware/auth.js';
-import { canSeePerson, emailFor, peopleViewer, visiblePersonIds } from '../lib/people-visibility.js';
+import { canSeePerson, emailFor, peopleViewer, personVisibleSql, visiblePersonIds } from '../lib/people-visibility.js';
 import { visibleTaskSql } from '../lib/task-visibility.js';
 import { projectHiddenFromGuestSql, visibleProjectSql } from '../lib/project-visibility.js';
 import { visibleNoteCondition } from '../lib/note-visibility.js';
+import { visibleWikiPageCondition } from '../lib/wiki-visibility.js';
 
 export const teamRoutes = new Hono();
 
@@ -199,7 +200,12 @@ async function resourceBelongsToOrg(orgId: string, type: ResourceType, id: strin
       const [row] = await db
         .select({ id: wikiPages.id })
         .from(wikiPages)
-        .where(and(eq(wikiPages.org_id, orgId), eq(wikiPages.id, id), eq(wikiPages.is_deleted, false)))
+        .where(and(
+          eq(wikiPages.org_id, orgId),
+          eq(wikiPages.id, id),
+          eq(wikiPages.is_deleted, false),
+          viewerId ? visibleWikiPageCondition(viewerId, orgId) : undefined,
+        ))
         .limit(1);
       return Boolean(row);
     }
@@ -273,6 +279,9 @@ async function decorateResourcesForUser(
   const noteIds = resources
     .filter((resource) => resource.resource_type === 'note')
     .map((resource) => resource.resource_id);
+  const wikiIds = resources
+    .filter((resource) => resource.resource_type === 'wiki_page')
+    .map((resource) => resource.resource_id);
 
   // A linked note the reader may not see (lib/note-visibility.ts) keeps its
   // row, like a restricted space, but not its label. A deleted note keeps
@@ -283,14 +292,31 @@ async function decorateResourcesForUser(
     .where(and(
       eq(notes.org_id, orgId),
       inArray(notes.id, Array.from(new Set(noteIds))),
-      sql`NOT ${visibleNoteCondition(userId)}`,
+      sql`(${visibleNoteCondition(userId)}) IS NOT TRUE`,
     ))).map((note) => note.id));
-  const withNotes = (resource: typeof resources[number]) => (resource.resource_type === 'note' && hiddenNoteIds.has(resource.resource_id)
-    ? { ...resource, label: null, access: 'restricted' as const, restricted_reason: 'note_not_visible' }
-    : null);
+  // A linked wiki page the reader may not see (lib/wiki-visibility.ts) is
+  // redacted the same way: no label, marked restricted. Use IS NOT TRUE so
+  // three-valued SQL NULL (e.g. user_id IS NULL on a space page) still redacts.
+  const hiddenWikiIds = new Set(wikiIds.length === 0 ? [] : (await db
+    .select({ id: wikiPages.id })
+    .from(wikiPages)
+    .where(and(
+      eq(wikiPages.org_id, orgId),
+      inArray(wikiPages.id, Array.from(new Set(wikiIds))),
+      sql`(${visibleWikiPageCondition(userId, orgId)}) IS NOT TRUE`,
+    ))).map((page) => page.id));
+  const withRestrictedText = (resource: typeof resources[number]) => {
+    if (resource.resource_type === 'note' && hiddenNoteIds.has(resource.resource_id)) {
+      return { ...resource, label: null, access: 'restricted' as const, restricted_reason: 'note_not_visible' };
+    }
+    if (resource.resource_type === 'wiki_page' && hiddenWikiIds.has(resource.resource_id)) {
+      return { ...resource, label: null, access: 'restricted' as const, restricted_reason: 'wiki_page_not_visible' };
+    }
+    return null;
+  };
 
   if (spaceIds.length === 0) {
-    return resources.map((resource) => withNotes(resource) ?? { ...resource, access: 'visible' as const });
+    return resources.map((resource) => withRestrictedText(resource) ?? { ...resource, access: 'visible' as const });
   }
 
   const visibleSpaces = await db
@@ -310,8 +336,8 @@ async function decorateResourcesForUser(
   const visibleSpaceIds = new Set(visibleSpaces.map((space) => space.id));
 
   return resources.map((resource) => {
-    const hiddenNote = withNotes(resource);
-    if (hiddenNote) return hiddenNote;
+    const restricted = withRestrictedText(resource);
+    if (restricted) return restricted;
     if (resource.resource_type !== 'space' || visibleSpaceIds.has(resource.resource_id)) {
       return { ...resource, access: 'visible' as const };
     }
@@ -325,10 +351,15 @@ async function decorateResourcesForUser(
 }
 
 async function buildTeamSummary(orgId: string, teamId: string, viewerId: string) {
+  const viewer = await peopleViewer(orgId, viewerId);
   const [memberCount] = await db
     .select({ count: count(teamMembers.id) })
     .from(teamMembers)
-    .where(and(eq(teamMembers.org_id, orgId), eq(teamMembers.team_id, teamId)));
+    .where(and(
+      eq(teamMembers.org_id, orgId),
+      eq(teamMembers.team_id, teamId),
+      personVisibleSql(viewer, teamMembers.user_id),
+    ));
 
   const [agentCount] = await db
     .select({ count: count(teamMembers.id) })
@@ -343,6 +374,7 @@ async function buildTeamSummary(orgId: string, teamId: string, viewerId: string)
       and(
         eq(teamMembers.org_id, orgId),
         eq(teamMembers.team_id, teamId),
+        personVisibleSql(viewer, teamMembers.user_id),
         or(eq(users.kind, 'agent'), sql`${agentEmployees.id} is not null`),
       ),
     );
@@ -372,7 +404,7 @@ async function buildTeamSummary(orgId: string, teamId: string, viewerId: string)
     // A stored snapshot is a summary written for the whole team (project
     // keys included) and is not re-checked per reader, so a guest is not
     // shown it (lib/project-visibility.ts).
-    latest_snapshot: (await peopleViewer(orgId, viewerId)).guest ? null : latestSnapshot ?? null,
+    latest_snapshot: viewer.guest ? null : latestSnapshot ?? null,
   };
 }
 
@@ -495,6 +527,7 @@ async function buildTeamDashboard(viewer: AuthUser, teamId: string) {
   // the work: those rows keep their counts without a name or id
   // (lib/people-visibility.ts).
   const visiblePeople = await visiblePersonIds(await peopleViewer(orgId, viewer.id));
+  const visibleMembers = members.filter((row) => canSeePerson(visiblePeople, row.user_id));
   const shown = (id: string | null) => id === null || canSeePerson(visiblePeople, id);
   return {
     generated_at: now.toISOString(),
@@ -536,8 +569,8 @@ async function buildTeamDashboard(viewer: AuthUser, teamId: string) {
       linked_notes: resources.filter((row) => row.resource_type === 'note').length,
       linked_calendar_feeds: resources.filter((row) => row.resource_type === 'calendar_feed').length,
       linked_agents: resources.filter((row) => row.resource_type === 'agent_employee').length,
-      human_members: members.filter((row) => row.kind === 'human' && !row.agent_employee_id).length,
-      agent_members: members.filter((row) => row.kind === 'agent' || row.agent_employee_id).length,
+      human_members: visibleMembers.filter((row) => row.kind === 'human' && !row.agent_employee_id).length,
+      agent_members: visibleMembers.filter((row) => row.kind === 'agent' || row.agent_employee_id).length,
       latest_snapshot: summary.latest_snapshot,
     },
   };
@@ -547,6 +580,7 @@ teamRoutes.get('/', async (c) => {
   const user = c.get('user');
   const includeArchived = c.req.query('include_archived') === 'true';
   const admin = isAdminOrOwner(user);
+  const viewer = await peopleViewer(user.org_id, user.id);
 
   const conditions = [eq(teams.org_id, user.org_id)];
   if (!includeArchived) conditions.push(eq(teams.is_archived, false));
@@ -568,7 +602,8 @@ teamRoutes.get('/', async (c) => {
       created_by: teams.created_by,
       created_at: teams.created_at,
       updated_at: teams.updated_at,
-      member_count: sql<number>`(select count(*)::int from team_members where team_members.team_id = teams.id)`,
+      member_count: sql<number>`(select count(*)::int from team_members where team_members.team_id = teams.id
+        and ${personVisibleSql(viewer, sql`team_members.user_id`)})`,
       // A linked project a guest may not see is not counted (lib/project-visibility.ts).
       resource_count: sql<number>`(select count(*)::int from team_resources where team_resources.team_id = teams.id
         and ${teamResourceVisibleSql(user.id, sql`teams.org_id`)})`,
@@ -589,7 +624,7 @@ teamRoutes.get('/', async (c) => {
 
   // A guest is not given the id of a lead or creator they share no space
   // with (lib/people-visibility.ts).
-  const visiblePeople = await visiblePersonIds(await peopleViewer(user.org_id, user.id));
+  const visiblePeople = await visiblePersonIds(viewer);
   return c.json(visible.map((row) => withVisibleTeamPeople(row, visiblePeople)));
 });
 

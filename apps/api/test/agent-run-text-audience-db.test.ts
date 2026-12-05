@@ -137,13 +137,13 @@ test('W2a4-A: activity text goes to the audience of each entry\'s source; others
   const insider = await read(ids.insider);
   assert.deepEqual(canaries(JSON.stringify(insider)), ['CANARY-EVENT-DETAIL', 'CANARY-EVENT-ERROR', 'CANARY-TURN'],
     'a reader of the source receives the text of entries from that source only');
-  for (const viewer of [ids.peer, ids.guest]) {
-    const entries = await read(viewer);
-    assert.deepEqual(canaries(JSON.stringify(entries)), [], `${roles[viewer]} outside the source receives no run text`);
-    // The feed is not narrower: the same entries, with kind, time and status.
-    assert.deepEqual(entries.map((entry) => `${entry.id}:${entry.kind}:${entry.status}`).sort(),
-      admin.map((entry) => `${entry.id}:${entry.kind}:${entry.status}`).sort());
-  }
+  const peerEntries = await read(ids.peer);
+  assert.deepEqual(canaries(JSON.stringify(peerEntries)), [], 'member outside the source receives no run text');
+  // The feed is not narrower for org members: the same entries, with kind, time and status.
+  assert.deepEqual(peerEntries.map((entry) => `${entry.id}:${entry.kind}:${entry.status}`).sort(),
+    admin.map((entry) => `${entry.id}:${entry.kind}:${entry.status}`).sort());
+  // P8 (020): a guest who shares no space with this employee gets 404 on activity.
+  assert.equal((await asViewer(ids.guest, `/${employeeId}/activity`)).status, 404);
 });
 
 // ── B. Org-wide diagnostics ──────────────────────────────────────────────
@@ -211,10 +211,12 @@ async function startRealtime() {
 const NEUTRAL_PROGRESS_KEYS = ['agent_employee_id', 'status', 'step_description', 'step_index', 'task_id', 'total_steps'];
 const IDS_AND_STATUS_PROGRESS_KEYS = ['agent_employee_id', 'status', 'step_index', 'task_id', 'total_steps'];
 
-test('W2a4-B2: agent presence goes out org-wide with neutral status and no error text', async (t) => {
+test('W2a4-B2: agent presence goes out to org members with neutral status and no error text; hidden from unshared guests', async (t) => {
   if (unavailable) return t.skip(unavailable);
   realtime ??= await startRealtime();
-  const viewers = { admin: await realtime.open(ids.admin), peer: await realtime.open(ids.peer), guest: await realtime.open(ids.guest) };
+  const viewers = { admin: await realtime.open(ids.admin), peer: await realtime.open(ids.peer) };
+  const guest = await realtime.open(ids.guest);
+  const guestReceived = guest.next('agent:presence', (data) => data?.employee_id === employeeId);
   const received = Object.entries(viewers).map(([name, viewer]) => viewer.next('agent:presence', (data) => data?.employee_id === employeeId).then((data) => [name, data] as const));
   const { touchAgentChannelConnection, getAgentChannelPrincipal } = await import('../src/lib/agent-channel.js');
   const principal = await getAgentChannelPrincipal(employeeId, orgId);
@@ -224,6 +226,7 @@ test('W2a4-B2: agent presence goes out org-wide with neutral status and no error
     assert.equal(presence.has_error, true);
     assert.deepEqual(canaries(JSON.stringify(presence)), [], `${name} receives no error text over the org room`);
   }
+  assert.equal(await nothingArrives(guestReceived), 'none', 'P8 (N2): unshared guest receives no agent:presence for hidden employee');
 });
 
 /**
@@ -393,11 +396,13 @@ test('W2a4-D2: heartbeat outcome reasons go to owners/admins only; summaries (ro
     return await response.json() as { turns: Array<{ outcome: string }> };
   };
   assert.deepEqual(canaries(JSON.stringify(await read(ids.admin))), ['CANARY-HEARTBEAT-REASON']);
-  for (const viewer of [ids.insider, ids.peer, ids.guest]) {
+  for (const viewer of [ids.insider, ids.peer]) {
     const body = await read(viewer);
     assert.deepEqual(canaries(JSON.stringify(body)), []);
     assert.equal(body.turns[0]?.outcome, 'error', 'the outcome stays');
   }
+  // P8 (020): unshared guest gets 404 on hidden employee heartbeats.
+  assert.equal((await asViewer(ids.guest, `/${employeeId}/heartbeats`)).status, 404);
 });
 
 test('W2a4-R1: a cooperative record\'s text reaches owners/admins only, whatever ids it carries', async (t) => {
@@ -419,5 +424,6 @@ test('W2a4-R1: a cooperative record\'s text reaches owners/admins only, whatever
   // bound to the public event; the restricted one names a private-room turn
   // and a restricted task; the public one names no source.
   assert.deepEqual(await feed(ids.admin), ['CANARY-STORED-RECORD']);
-  for (const viewer of [ids.insider, ids.peer, ids.guest]) assert.deepEqual(await feed(viewer), [], `${roles[viewer]} receives no record text`);
+  for (const viewer of [ids.insider, ids.peer]) assert.deepEqual(await feed(viewer), [], `${roles[viewer]} receives no record text`);
+  assert.equal((await asViewer(ids.guest, `/${employeeId}/activity`)).status, 404);
 });
