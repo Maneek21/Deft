@@ -37,6 +37,7 @@ import { HuddleErrorToast, HuddleRingToast } from '@/components/huddle-ring-toas
 import { HUDDLES_ENABLED } from '@/lib/feature-flags';
 import { Logo } from '@/components/brand/logo';
 import { IosInstallHint } from '@/components/ios-install-hint';
+import { BottomNotices } from '@/components/bottom-notices';
 import { PausedBannerHost } from '@/components/paused-banner';
 import { OnboardingGate } from '@/lib/onboarding-gate';
 
@@ -636,7 +637,9 @@ export default function AppLayout({ children }: { children: React.ReactNode }) {
           {HUDDLES_ENABLED && huddleState.error && (
             <HuddleErrorToast error={huddleState.error} onDismiss={huddleState.clearError} />
           )}
-          <IosInstallHint />
+          <BottomNotices>
+            <IosInstallHint />
+          </BottomNotices>
         </div>
         </ExperienceNavigationProvider>
       </AppHeaderProvider>

@@ -66,6 +66,7 @@ async function bundle(contents: string) {
     define: {
       'process.env.NODE_ENV': '"test"',
       'process.env.NEXT_PUBLIC_API_URL': '"http://127.0.0.1"',
+      'process.env.NEXT_PUBLIC_FEATURE_WEB_APP_INSTALL': '"true"',
     },
     logLevel: 'silent',
     plugins: [{
@@ -81,10 +82,12 @@ async function bundle(contents: string) {
 
 type Api = (url: URL, request: any) => unknown | undefined;
 
-async function mount(pathname: string, script: string, answer: Api, options: { role?: string; viewport?: { width: number; height: number } } = {}) {
+async function mount(pathname: string, script: string, answer: Api, options: { role?: string; viewport?: { width: number; height: number }; userAgent?: string } = {}) {
   const browser = await chromium.launch({ headless: true, ...(process.env.DEFT_TEST_BROWSER_EXECUTABLE ? { executablePath: process.env.DEFT_TEST_BROWSER_EXECUTABLE } : {}) });
-  const tab = await browser.newPage(options.viewport ? { viewport: options.viewport } : {});
+  const tab = await browser.newPage({ ...(options.viewport ? { viewport: options.viewport } : {}), ...(options.userAgent ? { userAgent: options.userAgent } : {}) });
   tab.setDefaultTimeout(8000);
+  // tsx keeps function names in page.evaluate callbacks with an __name helper.
+  await tab.addInitScript('window.__name = (fn) => fn;');
   const requests: string[] = [];
   const errors: string[] = [];
   tab.on('pageerror', (error: Error) => errors.push(error.message));
@@ -171,24 +174,34 @@ createRoot(document.getElementById('root')).render(createElement(Providers, null
 
 // ------------------------------------------------------------ banner slot
 
-async function mountBanner(aiConfig: unknown, role: string, viewport: { width: number; height: number }) {
+const IPHONE_SAFARI = 'Mozilla/5.0 (iPhone; CPU iPhone OS 18_1 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.1 Mobile/15E148 Safari/604.1';
+
+// The dashboard as the (app) layout renders it: the page, then the shell's
+// bottom notice column holding the install hint (components/bottom-notices.tsx).
+async function mountBanner(aiConfig: unknown, role: string, viewport: { width: number; height: number }, userAgent?: string) {
   const auth = path.join(web, 'src/lib/auth-context.tsx');
   const banner = path.join(web, 'src/components/ai-provider-banner.tsx');
+  const notices = path.join(web, 'src/components/bottom-notices.tsx');
+  const hint = path.join(web, 'src/components/ios-install-hint.tsx');
   const script = await bundle(`import { createElement } from 'react';
 import { createRoot } from 'react-dom/client';
 import { AuthProvider } from ${JSON.stringify(auth)};
 import { AIProviderBanner } from ${JSON.stringify(banner)};
+import { BottomNotices } from ${JSON.stringify(notices)};
+import { IosInstallHint } from ${JSON.stringify(hint)};
 function Page() {
-  return createElement('div', { style: { width: '100%', maxWidth: 1320, margin: '0 auto', padding: '0 24px 64px' } },
-    createElement(AIProviderBanner),
-    createElement('section', { id: 'hero', style: { height: 120 } }, 'Hero'),
-    createElement('section', { id: 'grid', style: { height: 600 } }, 'Grid'));
+  return createElement('div', null,
+    createElement('div', { style: { width: '100%', maxWidth: 1320, margin: '0 auto', padding: '0 24px 64px' } },
+      createElement(AIProviderBanner),
+      createElement('section', { id: 'hero', style: { height: 120 } }, 'Hero'),
+      createElement('section', { id: 'grid', style: { height: 600 } }, 'Grid')),
+    createElement(BottomNotices, null, createElement(IosInstallHint)));
 }
 createRoot(document.getElementById('root')).render(createElement(AuthProvider, null, createElement(Page)));`);
   return mount('/dashboard', script, (url) => {
     if (url.pathname === '/api/org/ai-config') return { delayMs: 300, json: aiConfig };
     return undefined;
-  }, { role, viewport });
+  }, { role, viewport, userAgent });
 }
 
 for (const viewport of [{ width: 1440, height: 900 }, { width: 390, height: 844 }]) {
@@ -220,6 +233,41 @@ for (const viewport of [{ width: 1440, height: 900 }, { width: 390, height: 844 
     }
   });
 }
+
+test('dashboard AI banner on iPhone Safari: it stacks with the install hint instead of under it, and both stay usable', async () => {
+  const viewport = { width: 390, height: 844 };
+  const f = await mountBanner({ has_provider: false }, 'owner', viewport, IPHONE_SAFARI);
+  try {
+    await f.tab.getByText('Add Deft to your Home Screen').waitFor();
+    const before = await f.tab.evaluate(() => document.getElementById('grid')!.getBoundingClientRect().top);
+    await f.tab.getByText('AI features are off').waitFor();
+    assert.equal(await f.tab.evaluate(() => document.getElementById('grid')!.getBoundingClientRect().top), before);
+    const boxes = await f.tab.evaluate(() => {
+      const box = (text: string) => {
+        let node = Array.from(document.querySelectorAll('[role="status"]')).find((el) => el.textContent?.includes(text))!;
+        const r = node.getBoundingClientRect();
+        return { top: r.top, bottom: r.bottom, left: r.left, right: r.right };
+      };
+      return { hint: box('Add Deft to your Home Screen'), banner: box('AI features are off') };
+    });
+    const overlap = boxes.hint.top < boxes.banner.bottom && boxes.banner.top < boxes.hint.bottom;
+    assert.equal(overlap, false, JSON.stringify(boxes));
+    for (const b of [boxes.hint, boxes.banner]) assert.ok(b.top >= 0 && b.bottom <= viewport.height, JSON.stringify(boxes));
+    // What is on top at the Configure link is the link itself.
+    const configure = f.tab.getByRole('link', { name: 'Configure' });
+    const hit = await configure.evaluate((el: Element) => {
+      const r = el.getBoundingClientRect();
+      return el.contains(document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2));
+    });
+    assert.equal(hit, true);
+    await f.tab.locator('[role="status"]', { hasText: 'AI features are off' }).getByRole('button', { name: 'Dismiss' }).click();
+    await f.tab.getByText('AI features are off').waitFor({ state: 'detached' });
+    await f.tab.getByText('Add Deft to your Home Screen').waitFor();
+    assert.deepEqual(f.errors, []);
+  } finally {
+    await f.close();
+  }
+});
 
 test('dashboard AI banner: the reasoning-model notice keeps its text; a member never asks for the AI config', async () => {
   const owner = await mountBanner({ has_provider: true, has_reason_provider: false, reason_provider: { reason: 'Pick a reasoning model.' } }, 'admin', { width: 1440, height: 900 });
@@ -326,8 +374,6 @@ async function gatePage() {
   const gate = path.join(web, 'src/lib/onboarding-gate.ts');
   const script = await bundle(`import { OnboardingGate } from ${JSON.stringify(gate)};
 window.OnboardingGate = OnboardingGate;
-// tsx keeps function names in page.evaluate callbacks with an __name helper.
-window.__name = (fn) => fn;
 document.getElementById('root').textContent = 'ready';`);
   return mount('/gate', script, () => undefined);
 }
@@ -400,9 +446,21 @@ test('SPEED-007: an answer about an account that has since been switched away is
       // The late "completed" for u2 must not have been remembered after sign-out.
       let asked = false;
       await gate.needsWelcome('u2:o1', async () => { asked = true; return new Response(JSON.stringify({ completed: true }), { status: 200 }); });
-      return [staleIncomplete, staleComplete, asked];
+      // A -> B -> A while an old question about A is still out: a fresh
+      // "completed" for A is kept, and the old "incomplete" is ignored.
+      let releaseOld!: () => void;
+      const heldOld = new Promise<void>((resolve) => { releaseOld = resolve; });
+      const old = gate.needsWelcome('u3:o1', async () => { await heldOld; return new Response(JSON.stringify({ completed: false }), { status: 200 }); });
+      gate.setAccount('u4:o1');
+      gate.setAccount('u3:o1');
+      const fresh = await gate.needsWelcome('u3:o1', async () => new Response(JSON.stringify({ completed: true }), { status: 200 }));
+      releaseOld();
+      const switchedBack = await old;
+      let askedAgain = false;
+      const after = await gate.needsWelcome('u3:o1', async () => { askedAgain = true; return new Response(JSON.stringify({ completed: false }), { status: 200 }); });
+      return [staleIncomplete, staleComplete, asked, fresh, switchedBack, after, askedAgain];
     });
-    assert.deepEqual(result, [false, false, true]);
+    assert.deepEqual(result, [false, false, true, false, false, false, false]);
   } finally {
     await f.close();
   }
