@@ -402,7 +402,9 @@ test('P2: wiki, knowledge, decisions, and MCP endpoints enforce D-003 readableSp
       [randomUUID(), orgId, privOriginPageId, privSpaceOnlyPageId],
     );
 
-    // Ops log rows: (a) create log embedding private source_message_id; (b) contradiction between org page and hidden private page
+    // Ops log rows:
+    // (a) create log embedding mixed readable public space_id + private origin_space_id/origin_space_name + private source_message_id
+    // (b) contradiction between org page and hidden private page
     const contradictionDesc = `Secret runway contradicts private board deck ${run}`;
     await c.query(
       `INSERT INTO wiki_ops_log (id, org_id, operation, page_id, details, performed_by, created_at)
@@ -414,7 +416,14 @@ test('P2: wiki, knowledge, decisions, and MCP endpoints enforce D-003 readableSp
         randomUUID(),
         orgId,
         privOriginPageId,
-        JSON.stringify({ source_message_id: privMsgId, source_space_id: privSpaceId, title: `Quarterly Runway Policy ${run}` }),
+        JSON.stringify({
+          source_message_id: privMsgId,
+          space_id: pubSpaceId,
+          space_name: pubRoomName,
+          origin_space_id: privSpaceId,
+          origin_space_name: privRoomName,
+          title: `Quarterly Runway Policy ${run}`,
+        }),
         privAuthor.id,
         JSON.stringify({
           issue: 'contradiction',
@@ -551,11 +560,21 @@ test('P2: wiki, knowledge, decisions, and MCP endpoints enforce D-003 readableSp
       assert.equal(logRes.status, 200, `${label} GET /api/wiki/log status`);
       assert.ok(!logRes.text.includes(privMsgId), `${label} GET /api/wiki/log leaked privMsgId`);
       assert.ok(!logRes.text.includes(privSpaceId), `${label} GET /api/wiki/log leaked privSpaceId`);
+      assert.ok(!logRes.text.includes(privRoomName), `${label} GET /api/wiki/log leaked privRoomName`);
       assert.ok(!logRes.text.includes(privSpaceOnlyPageId), `${label} GET /api/wiki/log leaked hidden contradiction page_b`);
       assert.ok(!logRes.text.includes(contradictionDesc), `${label} GET /api/wiki/log leaked hidden contradiction description`);
       const createLog = logRes.json.entries.find((e: any) => e.operation === 'create');
       assert.ok(createLog, `${label} should see org page create log entry`);
       assert.equal(createLog.details.source_message_id, null, `${label} log source_message_id must be null`);
+      assert.equal(createLog.details.origin_space_id, null, `${label} log origin_space_id must be null`);
+      assert.equal(createLog.details.origin_space_name, null, `${label} log origin_space_name must be null`);
+      if (label === 'guest') {
+        assert.equal(createLog.details.space_id, null, 'guest log unjoined public space_id must be null');
+        assert.equal(createLog.details.space_name, null, 'guest log unjoined public space_name must be null');
+      } else {
+        assert.equal(createLog.details.space_id, pubSpaceId, `${label} log readable public space_id preserved`);
+        assert.equal(createLog.details.space_name, pubRoomName, `${label} log readable public space_name preserved`);
+      }
 
       const contraRes = await reqJson(app, viewer, 'GET', '/api/wiki/contradictions');
       assert.equal(contraRes.status, 200, `${label} GET /api/wiki/contradictions status`);
