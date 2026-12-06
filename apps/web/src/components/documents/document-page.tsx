@@ -31,10 +31,13 @@
 // link; move and delete for editors). Presence and carets name people by user
 // id through the members list (the people rule), else "A collaborator"
 // (lib/collab-people.ts). The right panel's History tab is the version list
-// (edit and up); on a phone the panel is a bottom sheet. The editors load
-// through next/dynamic (document-lazy.tsx). The "Edited" line under the
-// title is live: the live editor reports an agent's edit (onAgentEdit) and
-// the page reads the document again (O5, DOCS-UI U13).
+// (edit and up); on a phone the panel is a bottom sheet. A guest of the
+// workspace (the signed-in user's role, from useAuth) has no History at any
+// role: a guest sees only the current document (G2, the owner's ruling of
+// 4 Dec 2026; the API refuses them too). The editors load through
+// next/dynamic (document-lazy.tsx). The "Edited" line under the title is
+// live: the live editor reports an agent's edit (onAgentEdit) and the page
+// reads the document again (O5, DOCS-UI U13).
 //
 // Agents' suggested edits (M9; M6's routes): above the title, the person who
 // asked sees "{agent} has {N} suggested changes for you" with "Review
@@ -65,7 +68,7 @@ import type { SuggestionPreviewModel } from '@/lib/editor/suggestion-preview';
 import { AppDialog } from '@/components/overlay-primitives';
 import { Callout } from '@/components/controls/callout';
 import { EmptyState } from '@/components/empty-state';
-import { canEditRole, DocumentHeader, EditedLine, type BreadcrumbItem, type DocRole, type PresenceUser } from './document-header';
+import { canEditRole, canSeeHistory, DocumentHeader, EditedLine, type BreadcrumbItem, type DocRole, type PresenceUser } from './document-header';
 import { LazyDocumentEditor, LazyDocumentReadOnly } from './document-lazy';
 import { DocumentRightPanel, useIsPhone, type PanelTab } from './document-right-panel';
 import { DocumentShareDialog } from './document-share-dialog';
@@ -489,6 +492,7 @@ export function DocumentPage({ documentId, reviewId = null }: {
   if (!document) return <PageSkeleton />;
 
   const canEdit = canEditRole(document.role);
+  const history = canSeeHistory(document.role, user?.role === 'guest');
   const editable = canEdit && !!collab && !collab.readOnlyScope && (status === 'live' || status === 'offline');
   // Paused, live editing off, busy or crowded: the page is read-only, the title too.
   const titleEditable = canEdit && !fallback;
@@ -583,6 +587,7 @@ export function DocumentPage({ documentId, reviewId = null }: {
         title={document.title}
         breadcrumb={document.breadcrumb}
         role={document.role}
+        guest={user?.role === 'guest'}
         presence={presence}
         status={status}
         isTemplate={document.is_template}
@@ -627,7 +632,7 @@ export function DocumentPage({ documentId, reviewId = null }: {
             tab={panel}
             onTab={setPanel}
             onClose={() => setPanel(null)}
-            canSeeHistory={canEdit}
+            canSeeHistory={history}
             documentId={documentId}
             scope={scope}
             names={names}
