@@ -216,11 +216,11 @@ const NOTHING_TO_APPLY_MESSAGE = 'None of the changes you chose can be applied a
 const RESOLVING_MESSAGE = 'This suggestion is already being applied, or has been settled';
 
 /** Why approving an edit suggestion stopped before anything changed; the action is still pending. */
-export type SuggestionApprovalCode = 'REVIEW_IN_DOCUMENT' | 'REVISION_CHANGED' | 'SUGGESTION_ALREADY_RESOLVING' | 'NOTHING_TO_APPLY' | 'BUSY';
+export type SuggestionApprovalCode = 'REVIEW_IN_DOCUMENT' | 'REVISION_CHANGED' | 'SUGGESTION_ALREADY_RESOLVING' | 'NOTHING_TO_APPLY' | 'BUSY' | 'FEATURE_DISABLED';
 export type SuggestionApprovalRefusal = { code: SuggestionApprovalCode; message: string };
 
 const SUGGESTION_APPROVAL_CODES: ReadonlySet<string> = new Set<SuggestionApprovalCode>([
-  'REVIEW_IN_DOCUMENT', 'REVISION_CHANGED', 'SUGGESTION_ALREADY_RESOLVING', 'NOTHING_TO_APPLY', 'BUSY',
+  'REVIEW_IN_DOCUMENT', 'REVISION_CHANGED', 'SUGGESTION_ALREADY_RESOLVING', 'NOTHING_TO_APPLY', 'BUSY', 'FEATURE_DISABLED',
 ]);
 
 /** True for the codes above: the routes answer them with 409 (503 for BUSY). */
@@ -446,9 +446,16 @@ export type SuggestionClaimResult = { claimToken: string | null; refusal?: undef
 export async function prepareSuggestionForApproval(orgId: string, actionId: string, request: SuggestionClaim | null,
   lease: DbAdvisoryLease): Promise<SuggestionClaimResult> {
   const [s] = await db.select({
-    id: documentSuggestions.id, changed: documentSuggestions.changed_block_ids, baseRevision: documentSuggestions.base_revision,
+    id: documentSuggestions.id, documentId: documentSuggestions.document_id, changed: documentSuggestions.changed_block_ids, baseRevision: documentSuggestions.base_revision,
   }).from(documentSuggestions).where(and(eq(documentSuggestions.action_id, actionId), eq(documentSuggestions.org_id, orgId))).limit(1);
   if (!s) return { claimToken: null };
+  if (!sheetsEnabled()) {
+    const [docKind] = await db.select({ kind: documents.kind }).from(documents)
+      .where(and(eq(documents.id, s.documentId), eq(documents.org_id, orgId))).limit(1);
+    if (docKind?.kind === 'spreadsheet') {
+      return { claimToken: null, refusal: suggestionRetryRefusal('FEATURE_DISABLED', request?.fromReview === true) };
+    }
+  }
   const selected = request ? s.changed.filter((id) => request.selectedBlockIds.includes(id)) : s.changed;
   if (request && (selected.length === 0 || selected.length !== new Set(request.selectedBlockIds).size)) {
     return { claimToken: null, refusal: { code: 'NOTHING_TO_APPLY', message: NOTHING_TO_APPLY_MESSAGE } };
@@ -489,13 +496,13 @@ export async function prepareSuggestionForApproval(orgId: string, actionId: stri
  */
 const RETRY_KEY = 'suggestion_retry';
 /** SUGGESTION_ALREADY_RESOLVING: the suggestion no longer carries this request's claim token. */
-export type RetryCode = 'REVISION_CHANGED' | 'BUSY' | 'NOTHING_TO_APPLY' | 'SUGGESTION_ALREADY_RESOLVING';
+export type RetryCode = 'REVISION_CHANGED' | 'BUSY' | 'NOTHING_TO_APPLY' | 'SUGGESTION_ALREADY_RESOLVING' | 'FEATURE_DISABLED';
 
 /** The executor's retry code in an approval's parsed result, or null. */
 export function suggestionRetryOf(parsedResult: unknown): RetryCode | null {
   const inner = isRecord(parsedResult) && isRecord(parsedResult.result) ? parsedResult.result : null;
   const code = inner?.[RETRY_KEY];
-  return code === 'REVISION_CHANGED' || code === 'BUSY' || code === 'NOTHING_TO_APPLY' || code === 'SUGGESTION_ALREADY_RESOLVING' ? code : null;
+  return code === 'REVISION_CHANGED' || code === 'BUSY' || code === 'NOTHING_TO_APPLY' || code === 'SUGGESTION_ALREADY_RESOLVING' || code === 'FEATURE_DISABLED' ? code : null;
 }
 
 /** How a reopened approval answers: a review in the document is read again; anything else is sent to that review. */
@@ -503,6 +510,7 @@ export function suggestionRetryRefusal(code: RetryCode, fromReview: boolean): Su
   if (code === 'BUSY') return { code: 'BUSY', message: 'Documents are busy right now. Try again in a moment.' };
   if (code === 'NOTHING_TO_APPLY') return { code: 'NOTHING_TO_APPLY', message: NOTHING_TO_APPLY_MESSAGE };
   if (code === 'SUGGESTION_ALREADY_RESOLVING') return { code: 'SUGGESTION_ALREADY_RESOLVING', message: RESOLVING_MESSAGE };
+  if (code === 'FEATURE_DISABLED') return { code: 'FEATURE_DISABLED', message: 'Spreadsheets are currently disabled' };
   return fromReview
     ? { code: 'REVISION_CHANGED', message: REVISION_CHANGED_MESSAGE }
     : { code: 'REVIEW_IN_DOCUMENT', message: REVIEW_IN_DOCUMENT_MESSAGE };

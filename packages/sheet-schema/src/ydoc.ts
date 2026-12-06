@@ -305,6 +305,95 @@ export function countPopulatedCellsInYDoc(doc: Y.Doc): number {
  * non-primitive or over-length cells, oversized dimensions, and (unless
  * `allowOverCellCap` is set for shrink checks) > 40,000 populated cells.
  */
+const ALLOWED_COL_META_KEYS = new Set(['name', 'type', 'width', 'format', 'options']);
+const ALLOWED_COL_FORMAT_KEYS = new Set(['decimals', 'currency', 'thousands', 'dateFormat']);
+const ALLOWED_OPTION_KEYS = new Set(['id', 'label', 'color']);
+
+function assertStrictColumnMeta(colId: string, raw: unknown): void {
+  if (!isValidColId(colId)) {
+    throw new SheetValidationError('INVALID_SHEET', 'Invalid column ID in sheet_col_meta');
+  }
+  if (!isRecord(raw)) {
+    throw new SheetValidationError('INVALID_SHEET', `Column metadata for ${colId} must be an object`);
+  }
+  for (const key of Object.keys(raw)) {
+    if (!ALLOWED_COL_META_KEYS.has(key)) {
+      throw new SheetValidationError('INVALID_SHEET', `Disallowed column metadata key: ${key}`);
+    }
+  }
+  if (typeof raw.name !== 'string' || raw.name.trim().length === 0 || raw.name.length > SHEET_LIMITS.maxLabelChars) {
+    throw new SheetValidationError('INVALID_SHEET', `Invalid column name for ${colId}`);
+  }
+  if (typeof raw.type !== 'string' || !COLUMN_TYPE_SET.has(raw.type)) {
+    throw new SheetValidationError('INVALID_SHEET', `Invalid column type for ${colId}`);
+  }
+  if (
+    typeof raw.width !== 'number'
+    || !Number.isInteger(raw.width)
+    || raw.width < SHEET_LIMITS.minColWidth
+    || raw.width > SHEET_LIMITS.maxColWidth
+  ) {
+    throw new SheetValidationError('INVALID_SHEET', `Invalid column width for ${colId}`);
+  }
+  if (raw.format !== undefined) {
+    if (!isRecord(raw.format)) {
+      throw new SheetValidationError('INVALID_SHEET', `Invalid column format for ${colId}`);
+    }
+    for (const key of Object.keys(raw.format)) {
+      if (!ALLOWED_COL_FORMAT_KEYS.has(key)) {
+        throw new SheetValidationError('INVALID_SHEET', `Disallowed column format key: ${key}`);
+      }
+    }
+    if (raw.format.decimals !== undefined) {
+      if (typeof raw.format.decimals !== 'number' || !Number.isInteger(raw.format.decimals) || raw.format.decimals < 0 || raw.format.decimals > 8) {
+        throw new SheetValidationError('INVALID_SHEET', `Invalid decimals format for ${colId}`);
+      }
+    }
+    if (raw.format.currency !== undefined) {
+      if (typeof raw.format.currency !== 'string' || !CURRENCY_SET.has(raw.format.currency)) {
+        throw new SheetValidationError('INVALID_SHEET', `Invalid currency format for ${colId}`);
+      }
+    }
+    if (raw.format.thousands !== undefined && typeof raw.format.thousands !== 'boolean') {
+      throw new SheetValidationError('INVALID_SHEET', `Invalid thousands format for ${colId}`);
+    }
+    if (raw.format.dateFormat !== undefined) {
+      if (typeof raw.format.dateFormat !== 'string' || !DATE_FORMAT_SET.has(raw.format.dateFormat)) {
+        throw new SheetValidationError('INVALID_SHEET', `Invalid dateFormat for ${colId}`);
+      }
+    }
+  }
+  if (raw.options !== undefined) {
+    if (raw.type !== 'select') {
+      throw new SheetValidationError('INVALID_SHEET', `Column options are only allowed on select columns (${colId})`);
+    }
+    if (!Array.isArray(raw.options) || raw.options.length > SHEET_LIMITS.maxSelectOptions) {
+      throw new SheetValidationError('INVALID_SHEET', `Invalid options array for ${colId}`);
+    }
+    const seen = new Set<string>();
+    for (const item of raw.options) {
+      if (!isRecord(item)) {
+        throw new SheetValidationError('INVALID_SHEET', `Invalid pick-list option for ${colId}`);
+      }
+      for (const key of Object.keys(item)) {
+        if (!ALLOWED_OPTION_KEYS.has(key)) {
+          throw new SheetValidationError('INVALID_SHEET', `Disallowed pick-list option key: ${key}`);
+        }
+      }
+      if (typeof item.id !== 'string' || item.id.trim().length === 0 || item.id.length > 64 || seen.has(item.id)) {
+        throw new SheetValidationError('INVALID_SHEET', `Invalid or duplicate pick-list option id for ${colId}`);
+      }
+      seen.add(item.id);
+      if (typeof item.label !== 'string' || item.label.trim().length === 0 || item.label.length > SHEET_LIMITS.maxLabelChars) {
+        throw new SheetValidationError('INVALID_SHEET', `Invalid pick-list option label for ${colId}`);
+      }
+      if (item.color !== undefined && (typeof item.color !== 'string' || !/^#[0-9a-fA-F]{6}$/.test(item.color))) {
+        throw new SheetValidationError('INVALID_SHEET', `Invalid pick-list option color for ${colId}`);
+      }
+    }
+  }
+}
+
 export function validateSheetYDoc(doc: Y.Doc, options: { allowOverCellCap?: boolean } = {}): { populatedCells: number } {
   for (const [rootKey, sharedType] of doc.share.entries()) {
     if (ALLOWED_SHEET_ROOT_KEYS.has(rootKey)) continue;
@@ -323,6 +412,18 @@ export function validateSheetYDoc(doc: Y.Doc, options: { allowOverCellCap?: bool
       throw new SheetValidationError('INVALID_SHEET', `Invalid sheet_meta value for ${key}`);
     }
   });
+  const formatVersion = yMeta.get('formatVersion');
+  if (formatVersion !== 1) {
+    throw new SheetValidationError('INVALID_SHEET', 'sheet_meta.formatVersion must be 1');
+  }
+  const frozenRows = yMeta.get('frozenRows');
+  if (typeof frozenRows !== 'number' || !Number.isInteger(frozenRows) || frozenRows < 0 || frozenRows > 20) {
+    throw new SheetValidationError('INVALID_SHEET', 'sheet_meta.frozenRows must be an integer between 0 and 20');
+  }
+  const frozenCols = yMeta.get('frozenCols');
+  if (typeof frozenCols !== 'number' || !Number.isInteger(frozenCols) || frozenCols < 0 || frozenCols > 10) {
+    throw new SheetValidationError('INVALID_SHEET', 'sheet_meta.frozenCols must be an integer between 0 and 10');
+  }
 
   const yDeletedRows = doc.getMap<unknown>(SHEET_DELETED_ROWS_KEY);
   yDeletedRows.forEach((val, key) => {
@@ -335,6 +436,13 @@ export function validateSheetYDoc(doc: Y.Doc, options: { allowOverCellCap?: bool
     if (!isValidColId(key) || val !== true) {
       throw new SheetValidationError('INVALID_SHEET', 'Invalid deleted column tombstone');
     }
+  });
+
+  // Strictly validate every stored column metadata entry (including orphaned/tombstoned columns)
+  // before normalization so malformed objects cannot stay admitted in the Y.Doc.
+  const yColMeta = doc.getMap<unknown>(SHEET_COL_META_KEY);
+  yColMeta.forEach((val, key) => {
+    assertStrictColumnMeta(key, val);
   });
 
   // Validate every stored cell key & primitive even if its row/col is tombstoned or orphaned.

@@ -887,7 +887,7 @@ jobs:
           tables_sql="SELECT table_name FROM information_schema.tables WHERE table_schema = 'public' AND table_type = 'BASE TABLE' ORDER BY 1"
           psql "$fresh_url" -v ON_ERROR_STOP=1 -Atc "$tables_sql" > "$RUNNER_TEMP/tables-fresh.txt"
           psql "$DATABASE_URL" -v ON_ERROR_STOP=1 -Atc "$tables_sql" > "$RUNNER_TEMP/tables-upgraded.txt"
-          for table in ics_publish_tokens seat_statements user_two_step note_files drives documents document_event_links document_user_settings document_suggestions document_comments document_comment_replies document_block_authors document_access_requests deft_schema_migrations; do
+          for table in ics_publish_tokens seat_statements user_two_step note_files drives documents document_event_links document_user_settings document_suggestions document_comments document_comment_replies document_block_authors document_access_requests document_spreadsheets deft_schema_migrations; do
             grep -qx "$table" "$RUNNER_TEMP/tables-fresh.txt" || { echo "fresh install is missing $table" >&2; exit 1; }
           done
           diff --unified --label fresh-install --label upgraded "$RUNNER_TEMP/tables-fresh.txt" "$RUNNER_TEMP/tables-upgraded.txt"
@@ -948,6 +948,7 @@ jobs:
           grep -qx 'notification_type: document_suggestion' "$RUNNER_TEMP/enums-fresh.txt" || { echo 'fresh install is missing notification_type document_suggestion' >&2; exit 1; }
           grep -qx 'notification_type: document_access_request' "$RUNNER_TEMP/enums-fresh.txt" || { echo 'fresh install is missing notification_type document_access_request' >&2; exit 1; }
           grep -qx 'notification_type: document_suggestion_expired' "$RUNNER_TEMP/enums-fresh.txt" || { echo 'fresh install is missing notification_type document_suggestion_expired' >&2; exit 1; }
+          grep -qx 'document_kind: spreadsheet' "$RUNNER_TEMP/enums-fresh.txt" || { echo 'fresh install is missing document_kind spreadsheet' >&2; exit 1; }
           grep -q '^doc_principal_check() ' "$RUNNER_TEMP/functions-fresh.txt" || { echo 'fresh install is missing doc_principal_check' >&2; exit 1; }
           test "$(grep -cE '^CREATE OR REPLACE FUNCTION public\.(doc_member_user_check|doc_principal_check|documents_search_update)\(\)' "$RUNNER_TEMP/function_defs-fresh.txt")" = 3 || { echo 'fresh install is missing a drives function' >&2; exit 1; }
           grep -qx 'document_attachments.in_current: boolean NOT NULL DEFAULT true' "$RUNNER_TEMP/columns-fresh.txt" || { echo 'fresh install has the wrong document_attachments.in_current default' >&2; exit 1; }

@@ -191,3 +191,48 @@ test('reversible leading-apostrophe literal escaping distinguishes formulas from
   assert.equal(escapeLiteralCell('plain'), 'plain');
   assert.equal(unescapeLiteralCell('plain'), 'plain');
 });
+
+test('validateSheetYDoc strictly rejects invalid meta bounds, formatVersion, malformed ColumnMeta, and orphan junk', () => {
+  const withDoc = (mutate: (doc: ReturnType<typeof sheetToYDoc>, snap: ReturnType<typeof createEmptySheetSnapshot>) => void) => {
+    const snap = createEmptySheetSnapshot(3, 2);
+    const doc = sheetToYDoc(snap);
+    try {
+      mutate(doc, snap);
+      assert.throws(() => validateSheetYDoc(doc), (err: unknown) => {
+        return err instanceof SheetValidationError && err.code === 'INVALID_SHEET';
+      });
+    } finally {
+      doc.destroy();
+    }
+  };
+
+  // Unsupported formatVersion
+  withDoc((doc) => { doc.getMap('sheet_meta').set('formatVersion', 2); });
+  // Missing formatVersion
+  withDoc((doc) => { doc.getMap('sheet_meta').delete('formatVersion'); });
+  // Out-of-bounds frozenRows / frozenCols
+  withDoc((doc) => { doc.getMap('sheet_meta').set('frozenRows', -1); });
+  withDoc((doc) => { doc.getMap('sheet_meta').set('frozenRows', 21); });
+  withDoc((doc) => { doc.getMap('sheet_meta').set('frozenCols', 11); });
+  // Malformed ColumnMeta on live column (width out of range, unknown type, extra keys, options on non-select)
+  withDoc((doc, snap) => {
+    doc.getMap('sheet_col_meta').set(snap.cols[0]!, { name: 'A', type: 'auto', width: 9999 });
+  });
+  withDoc((doc, snap) => {
+    doc.getMap('sheet_col_meta').set(snap.cols[0]!, { name: 'A', type: 'bogus', width: 120 });
+  });
+  withDoc((doc, snap) => {
+    doc.getMap('sheet_col_meta').set(snap.cols[0]!, { name: 'A', type: 'auto', width: 120, extra: true });
+  });
+  withDoc((doc, snap) => {
+    doc.getMap('sheet_col_meta').set(snap.cols[0]!, { name: 'A', type: 'text', width: 120, options: [{ id: '1', label: 'X' }] });
+  });
+  // Orphan malformed ColumnMeta on a non-existent valid column ID
+  withDoc((doc) => {
+    doc.getMap('sheet_col_meta').set('c_orphan12', { name: '', type: 'auto', width: 120 });
+  });
+  // Orphan non-primitive cell value under a tombstoned/missing row
+  withDoc((doc, snap) => {
+    doc.getMap('sheet_cells').set(`r_orphan12:${snap.cols[0]!}`, { nested: true });
+  });
+});

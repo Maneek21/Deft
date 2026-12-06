@@ -487,10 +487,13 @@ export async function pendingCommentPreview(userId: string, orgId: string, actio
     eq(documents.id, thread.document_id), eq(documents.org_id, orgId), eq(documents.is_deleted, false),
   )).limit(1);
   if (!document) return null;
+  const quote = thread.anchor && 'quote' in thread.anchor && typeof thread.anchor.quote === 'string' && thread.anchor.quote.trim()
+    ? thread.anchor.quote
+    : null;
   return {
     document: { id: thread.document_id, title: document.title.trim() || 'Untitled' },
     block_id: thread.block_id,
-    quote: typeof thread.anchor?.quote === 'string' && thread.anchor.quote.trim() ? thread.anchor.quote : null,
+    quote,
     body_json: thread.body_json,
   };
 }

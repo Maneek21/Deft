@@ -1749,7 +1749,7 @@ test('the documents, their versions and their Markdown copies are fetched at mos
   assert.equal(BODY_FETCH_LIMIT, 8);
   // Exactly the datasets whose rows hold a whole document have the small limit; every other keeps the snapshot's 500.
   assert.deepEqual(DATASETS.filter((dataset) => dataset.fetchLimit !== undefined).map((dataset) => [dataset.path, dataset.fetchLimit]),
-    [['data/documents.jsonl', 8], ['data/document_versions.jsonl', 8]]);
+    [['data/documents.jsonl', 8], ['data/document_spreadsheets.jsonl', 8], ['data/document_versions.jsonl', 8]]);
 
   // The snapshot honours the limit, still reads every row, and never raises its own batch.
   const seen: number[] = [];
