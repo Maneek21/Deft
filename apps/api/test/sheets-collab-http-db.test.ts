@@ -117,8 +117,8 @@ test('live collab persists spreadsheet state to document_spreadsheets, evaluates
     assert.equal(createRes.status, 201);
     const { document: doc } = (await createRes.json()) as { document: { id: string } };
 
-    const tokenA = await tokenFor(fx!.people.member.id, fx!.orgId);
-    const tokenB = await tokenFor(fx!.people.admin.id, fx!.orgId);
+    const tokenA = await tokenFor(fx!.people.member, fx!.orgId);
+    const tokenB = await tokenFor(fx!.people.admin, fx!.orgId);
     const clientA = connectCollab({ url: srv!.url, documentId: doc.id, token: tokenA });
     const clientB = connectCollab({ url: srv!.url, documentId: doc.id, token: tokenB });
 
@@ -213,9 +213,9 @@ test('pre-apply collab validation rejects disallowed root keys and malformed Col
     assert.equal(createRes.status, 201);
     const { document: doc } = (await createRes.json()) as { document: { id: string } };
 
-    const tokenGood = await tokenFor(fx!.people.member.id, fx!.orgId);
-    const tokenBad1 = await tokenFor(fx!.people.admin.id, fx!.orgId);
-    const tokenBad2 = await tokenFor(fx!.people.admin.id, fx!.orgId);
+    const tokenGood = await tokenFor(fx!.people.member, fx!.orgId);
+    const tokenBad1 = await tokenFor(fx!.people.admin, fx!.orgId);
+    const tokenBad2 = await tokenFor(fx!.people.admin, fx!.orgId);
 
     const observer = connectCollab({ url: srv!.url, documentId: doc.id, token: tokenGood });
     const rogueRootClient = connectCollab({ url: srv!.url, documentId: doc.id, token: tokenBad1 });
@@ -278,8 +278,8 @@ test('delayed socket row-delete racing server permanent sort keeps deleted row e
     assert.equal(wrongGet.status, 400);
     assert.equal(((await wrongGet.json()) as { code: string }).code, 'WRONG_DOCUMENT_KIND');
 
-    const tokenA = await tokenFor(fx!.people.member.id, fx!.orgId);
-    const tokenB = await tokenFor(fx!.people.admin.id, fx!.orgId);
+    const tokenA = await tokenFor(fx!.people.member, fx!.orgId);
+    const tokenB = await tokenFor(fx!.people.admin, fx!.orgId);
     const clientA = connectCollab({ url: srv!.url, documentId: doc.id, token: tokenA });
     const clientB = connectCollab({ url: srv!.url, documentId: doc.id, token: tokenB });
 
@@ -372,7 +372,7 @@ test('cold read falls back to decoding ydoc_state when computed_revision < docum
     await writeDocument({
       documentId: doc.id,
       orgId: fx!.orgId,
-      actor: { kind: 'user', userId: fx!.people.member.id },
+      actor: { kind: 'user', userId: fx!.people.member },
       reason: 'import',
       mutate: (ydoc) => {
         const rows = ydoc.getArray<string>(SHEET_YDOC_KEYS.rows).toArray();
@@ -405,7 +405,7 @@ test('cold read falls back to decoding ydoc_state when computed_revision < docum
         kind: 'spreadsheet',
         state: nextState,
         derived: null,
-        editedBy: fx!.people.member.id,
+        editedBy: fx!.people.member,
         editedAt: new Date(),
       });
       assert.equal(bumpedRev, Number(beforeRow.revision) + 1);
@@ -451,7 +451,7 @@ test('writeDocument mutates an unloaded spreadsheet and broadcasts to live clien
     await writeDocument({
       documentId: doc.id,
       orgId: fx!.orgId,
-      actor: { kind: 'user', userId: fx!.people.member.id },
+      actor: { kind: 'user', userId: fx!.people.member },
       reason: 'import',
       mutate: (ydoc) => {
         const rows = ydoc.getArray<string>(SHEET_YDOC_KEYS.rows).toArray();
@@ -470,14 +470,14 @@ test('writeDocument mutates an unloaded spreadsheet and broadcasts to live clien
     assert.equal((coldBody.sheet.computed.values[cellKey(r0, c1)] as { v: number }).v, 36);
 
     // 2. Live write via writeDocument while client is connected -> client receives update live
-    const token = await tokenFor(fx!.people.member.id, fx!.orgId);
+    const token = await tokenFor(fx!.people.member, fx!.orgId);
     const client = connectCollab({ url: srv!.url, documentId: doc.id, token });
     try {
       await client.waitSynced();
       await writeDocument({
         documentId: doc.id,
         orgId: fx!.orgId,
-        actor: { kind: 'user', userId: fx!.people.member.id },
+        actor: { kind: 'user', userId: fx!.people.member },
         reason: 'agent_edit',
         mutate: (ydoc) => {
           const rows = ydoc.getArray<string>(SHEET_YDOC_KEYS.rows).toArray();
@@ -522,7 +522,7 @@ test('spreadsheet scratch memory budget refuses socket updates with 4429 when me
     assert.equal(createRes.status, 201);
     const { document: doc } = (await createRes.json()) as { document: { id: string } };
 
-    const token = await tokenFor(fx!.people.member.id, fx!.orgId);
+    const token = await tokenFor(fx!.people.member, fx!.orgId);
     const client = connectCollab({ url: srv!.url, documentId: doc.id, token });
     let restoreBudget: (() => void) | undefined;
     try {
@@ -611,7 +611,7 @@ test('large 40,000-cell spreadsheet meets Y.applyUpdate load budget (< 150 ms) a
     await writeDocument({
       documentId: doc.id,
       orgId: fx!.orgId,
-      actor: { kind: 'user', userId: fx!.people.member.id },
+      actor: { kind: 'user', userId: fx!.people.member },
       reason: 'import',
       mutate: (ydoc) => {
         const rows = ydoc.getArray<string>(SHEET_YDOC_KEYS.rows).toArray();
