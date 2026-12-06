@@ -86,7 +86,7 @@ export type ParsedA1Ref = {
 };
 
 /** Parses a single A1 cell reference (`B5`, `$A$1`, `AX5000`) to 0-based indices, or null if invalid/out of v1 bounds. */
-export function parseA1Ref(ref: string, maxRows = SHEET_LIMITS.maxRows, maxCols = SHEET_LIMITS.maxCols): ParsedA1Ref | null {
+export function parseA1Ref(ref: string, maxRows: number = SHEET_LIMITS.maxRows, maxCols: number = SHEET_LIMITS.maxCols): ParsedA1Ref | null {
   const m = A1_CELL_RE.exec(ref.trim());
   if (!m) return null;
   const colIndex = letterToColIndex(m[2]!);
@@ -113,7 +113,7 @@ export type ParsedA1Range = {
 };
 
 /** Parses an A1 cell or range (`B5` or `B5:D10`, normalizing reversed bounds) to 0-based inclusive indices. */
-export function parseA1Range(range: string, maxRows = SHEET_LIMITS.maxRows, maxCols = SHEET_LIMITS.maxCols): ParsedA1Range | null {
+export function parseA1Range(range: string, maxRows: number = SHEET_LIMITS.maxRows, maxCols: number = SHEET_LIMITS.maxCols): ParsedA1Range | null {
   const parts = range.trim().split(':');
   if (parts.length === 1) {
     const single = parseA1Ref(parts[0]!, maxRows, maxCols);

@@ -282,5 +282,63 @@ describe('Excel compatibility suite (§2.1.1)', () => {
       assert.deepEqual(res.values[cellKey(r0, c1)], { t: 'string', v: "'quoted", d: "'quoted" });
       assert.deepEqual(res.values[cellKey(r0, c2)], { t: 'string', v: '00123', d: '00123' });
     });
+
+    it('enforces string length cap before allocation in CONCAT, CONCATENATE, TEXTJOIN, and SUBSTITUTE', () => {
+      const bigChunk = 'x'.repeat(4000);
+      // 1. Exponential CONCAT chain hits #LIMIT! without allocating gigabytes
+      const snap = createEmptySnapshot(18, 1);
+      const c0 = snap.cols[0]!;
+      snap.cells[cellKey(snap.rows[0]!, c0)] = 'abcd1234';
+      for (let r = 1; r < 18; r += 1) {
+        const prev = `#{${snap.rows[r - 1]!}:${c0}}`;
+        snap.cells[cellKey(snap.rows[r]!, c0)] = `=CONCAT(${prev}, ${prev})`;
+      }
+      const concatRes = evaluateSheet(snap);
+      assert.deepEqual(concatRes.values[cellKey(snap.rows[17]!, c0)], { t: 'error', e: '#LIMIT!', d: '#LIMIT!' });
+
+      // 2. CONCATENATE over oversized args -> #LIMIT!
+      assert.deepEqual(
+        evalFormula({ A1: bigChunk }, '=CONCATENATE(A1, A1, A1, A1, A1)'),
+        { t: 'error', e: '#LIMIT!', d: '#LIMIT!' },
+      );
+
+      // 3. TEXTJOIN with large cells/delimiter -> #LIMIT!
+      assert.deepEqual(
+        evalFormula({ A1: bigChunk, A2: bigChunk, A3: bigChunk, A4: bigChunk, A5: bigChunk }, '=TEXTJOIN("-", TRUE, A1:A5)'),
+        { t: 'error', e: '#LIMIT!', d: '#LIMIT!' },
+      );
+
+      // 4. SUBSTITUTE expanding every char into a long replacement -> #LIMIT!
+      assert.deepEqual(
+        evalFormula({ A1: 'a'.repeat(3000), B1: 'bbbbbbbb' }, '=SUBSTITUTE(A1, "a", B1)'),
+        { t: 'error', e: '#LIMIT!', d: '#LIMIT!' },
+      );
+      // Single-instance SUBSTITUTE that pushes output past cap -> #LIMIT!
+      assert.deepEqual(
+        evalFormula({ A1: bigChunk, B1: bigChunk }, '=SUBSTITUTE(CONCAT(A1,A1,A1,A1), "x", B1, 1)'),
+        { t: 'error', e: '#LIMIT!', d: '#LIMIT!' },
+      );
+    });
+
+    it('bounds wildcard SEARCH on 4,096-char non-matching strings without blocking', () => {
+      const longNonMatching = 'a'.repeat(4096);
+      const t0 = performance.now();
+      const res = evalFormula({ A1: longNonMatching }, '=SEARCH("*z", A1)');
+      const elapsed = performance.now() - t0;
+      assert.deepEqual(res, { t: 'error', e: '#VALUE!', d: '#VALUE!' });
+      assert.ok(elapsed < 50, `Wildcard SEARCH took ${elapsed.toFixed(1)} ms (expected < 50 ms)`);
+
+      // Matching wildcard patterns return exact 1-based Excel positions
+      assert.deepEqual(evalFormula({ A1: 'abcz' }, '=SEARCH("*z", A1)'), { t: 'number', v: 1, d: '1' });
+      assert.deepEqual(evalFormula({ A1: 'abXd' }, '=SEARCH("b?d", A1)'), { t: 'number', v: 2, d: '2' });
+      assert.deepEqual(evalFormula({ A1: 'xxa*byy' }, '=SEARCH("a~*b", A1)'), { t: 'number', v: 3, d: '3' });
+      // Tight step cap interrupts pathological SEARCH cleanly with #LIMIT!
+      const snap = createEmptySnapshot(2, 2);
+      snap.cells[cellKey(snap.rows[0]!, snap.cols[0]!)] = longNonMatching;
+      const target = cellKey(snap.rows[0]!, snap.cols[1]!);
+      snap.cells[target] = a1ToCanonical('=SEARCH("*z", A1)', snap.rows, snap.cols);
+      const capped = evaluateSheet(snap, { maxSteps: 20 });
+      assert.deepEqual(capped.values[target], { t: 'error', e: '#LIMIT!', d: '#LIMIT!' });
+    });
   });
 });

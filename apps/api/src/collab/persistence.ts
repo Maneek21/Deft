@@ -185,6 +185,13 @@ const stateColumns = {
   content_json: documents.content_json, ydoc_state: documents.ydoc_state,
 };
 
+/** The document's kind in `orgId`, or null when missing. Used to size cold write memory reservations. */
+export async function readDocumentKind(documentId: string, orgId: string, reader: Writer = db): Promise<DocumentKind | null> {
+  const [row] = await reader.select({ kind: documents.kind }).from(documents)
+    .where(and(eq(documents.id, documentId), eq(documents.org_id, orgId))).limit(1);
+  return row?.kind ?? null;
+}
+
 /** The document's row in `orgId`, or null. */
 export async function readDocumentState(documentId: string, orgId: string, reader: Writer = db): Promise<DocumentStateRow | null> {
   const [row] = await reader.select(stateColumns).from(documents)

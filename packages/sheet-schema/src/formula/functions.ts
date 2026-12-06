@@ -9,9 +9,13 @@ import {
   parseIsoDateToSerial,
   ymdToExcelSerial,
 } from '../format.js';
+import { SHEET_LIMITS } from '../limits.js';
 import type { SheetErrorCode } from '../types.js';
 import type { CellRefNode, FormulaAst } from './parser.js';
-import { hasExcelWildcard, matchExcelWildcard } from './wildcard.js';
+import { findExcelWildcardIndex, hasExcelWildcard, matchExcelWildcard } from './wildcard.js';
+
+/** Hard cap on intermediate/result string length produced by formula operators and text functions. */
+export const MAX_FORMULA_STRING_CHARS = SHEET_LIMITS.maxCellChars * 4;
 
 /** Internal evaluation scalar value (before display formatting). */
 export type EvalScalar =
@@ -823,34 +827,41 @@ const EAGER_FUNCTIONS: Record<string, EagerFn> = {
 
   // ---- Text (15) ----
   CONCAT(args, rt) {
-    let out = '';
+    const parts: string[] = [];
+    let totalLen = 0;
     for (const arg of args) {
       if (arg.t === 'range') {
         rt.tick(arg.cells.length);
         for (const c of arg.cells) {
-          const s = toStringVal(c);
-          if (typeof s === 'string' && c.t === 'error') return c;
-          out += s;
+          if (c.t === 'error') return c;
+          const s = toStringVal(c) as string;
+          if (totalLen + s.length > MAX_FORMULA_STRING_CHARS) return errVal('#LIMIT!');
+          totalLen += s.length;
+          parts.push(s);
         }
       } else {
         rt.tick(1);
         if (arg.t === 'error') return arg;
-        out += toStringVal(arg);
+        const s = toStringVal(arg) as string;
+        if (totalLen + s.length > MAX_FORMULA_STRING_CHARS) return errVal('#LIMIT!');
+        totalLen += s.length;
+        parts.push(s);
       }
     }
-    return strVal(out);
+    return strVal(parts.join(''));
   },
   CONCATENATE(args, rt) {
     return EAGER_FUNCTIONS.CONCAT!(args, rt);
   },
   TEXTJOIN(args, rt) {
     if (args.length < 3) return errVal('#VALUE!');
-    const delim = toStringVal(toScalar(args[0]!));
-    if (args[0]!.t !== 'range' && args[0]!.t === 'error') return args[0]!;
-    if (typeof delim !== 'string') return errVal('#VALUE!');
+    const delimScalar = toScalar(args[0]!);
+    if (delimScalar.t === 'error') return delimScalar;
+    const delim = toStringVal(delimScalar) as string;
     const ignoreEmpty = toBool(toScalar(args[1]!));
     if (typeof ignoreEmpty === 'string') return errVal(ignoreEmpty);
     const parts: string[] = [];
+    let totalLen = 0;
     for (let i = 2; i < args.length; i += 1) {
       const arg = args[i]!;
       const list = arg.t === 'range' ? arg.cells : [arg];
@@ -859,6 +870,9 @@ const EAGER_FUNCTIONS: Record<string, EagerFn> = {
         if (c.t === 'error') return c;
         const s = toStringVal(c) as string;
         if (ignoreEmpty && s === '') continue;
+        const added = (parts.length > 0 ? delim.length : 0) + s.length;
+        if (totalLen + added > MAX_FORMULA_STRING_CHARS) return errVal('#LIMIT!');
+        totalLen += added;
         parts.push(s);
       }
     }
@@ -922,7 +936,7 @@ const EAGER_FUNCTIONS: Record<string, EagerFn> = {
     if (s0.t === 'error') return s0;
     return strVal((toStringVal(s0) as string).toUpperCase());
   },
-  SUBSTITUTE(args) {
+  SUBSTITUTE(args, rt) {
     if (args.length < 3 || args.length > 4) return errVal('#VALUE!');
     const s0 = toScalar(args[0]!); if (s0.t === 'error') return s0;
     const s1 = toScalar(args[1]!); if (s1.t === 'error') return s1;
@@ -939,13 +953,37 @@ const EAGER_FUNCTIONS: Record<string, EagerFn> = {
       let idx = -1;
       let from = 0;
       for (let k = 0; k < n; k += 1) {
+        rt.tick(1);
         idx = text.indexOf(oldText, from);
         if (idx < 0) return strVal(text);
         from = idx + oldText.length;
       }
+      if (text.length - oldText.length + newText.length > MAX_FORMULA_STRING_CHARS) {
+        return errVal('#LIMIT!');
+      }
       return strVal(text.slice(0, idx) + newText + text.slice(idx + oldText.length));
     }
-    return strVal(text.split(oldText).join(newText));
+    const parts: string[] = [];
+    let from = 0;
+    let totalLen = 0;
+    for (;;) {
+      const idx = text.indexOf(oldText, from);
+      if (idx < 0) {
+        const tailLen = text.length - from;
+        if (totalLen + tailLen > MAX_FORMULA_STRING_CHARS) return errVal('#LIMIT!');
+        parts.push(text.slice(from));
+        break;
+      }
+      rt.tick(1);
+      const chunkLen = idx - from;
+      if (totalLen + chunkLen + newText.length > MAX_FORMULA_STRING_CHARS) {
+        return errVal('#LIMIT!');
+      }
+      parts.push(text.slice(from, idx), newText);
+      totalLen += chunkLen + newText.length;
+      from = idx + oldText.length;
+    }
+    return strVal(parts.join(''));
   },
   FIND(args) {
     if (args.length < 2 || args.length > 3) return errVal('#VALUE!');
@@ -960,7 +998,7 @@ const EAGER_FUNCTIONS: Record<string, EagerFn> = {
     const idx = haystack.indexOf(needle, s - 1);
     return idx < 0 ? errVal('#VALUE!') : numVal(idx + 1);
   },
-  SEARCH(args) {
+  SEARCH(args, rt) {
     if (args.length < 2 || args.length > 3) return errVal('#VALUE!');
     const s0 = toScalar(args[0]!); if (s0.t === 'error') return s0;
     const s1 = toScalar(args[1]!); if (s1.t === 'error') return s1;
@@ -974,12 +1012,8 @@ const EAGER_FUNCTIONS: Record<string, EagerFn> = {
       const idx = haystack.indexOf(needle, s - 1);
       return idx < 0 ? errVal('#VALUE!') : numVal(idx + 1);
     }
-    for (let i = s - 1; i <= haystack.length; i += 1) {
-      for (let j = i; j <= haystack.length; j += 1) {
-        if (matchExcelWildcard(needle, haystack.slice(i, j))) return numVal(i + 1);
-      }
-    }
-    return errVal('#VALUE!');
+    const idx = findExcelWildcardIndex(needle, haystack, s - 1, (steps) => rt.tick(steps));
+    return idx < 0 ? errVal('#VALUE!') : numVal(idx + 1);
   },
   VALUE(args) {
     if (args.length !== 1) return errVal('#VALUE!');

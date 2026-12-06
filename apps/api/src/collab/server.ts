@@ -174,7 +174,7 @@ import {
   MAX_FRAME_BYTES, SHEET_HEAP_FACTOR, withinSizeCap, type CollabCloseCode,
 } from './limits.js';
 import {
-  applyRowToDoc, deriveContentForKind, derivedIsBehindForKind, lockDocumentState, markSizeWarning, readDocumentState, runStoredListeners, SYSTEM_ORIGIN,
+  applyRowToDoc, deriveContentForKind, derivedIsBehindForKind, lockDocumentState, markSizeWarning, readDocumentKind, readDocumentState, runStoredListeners, SYSTEM_ORIGIN,
   WRITER_ORIGIN, writeInitialState, writeStore, type BlockCredit, type DerivedContent, type DocumentStateRow, type DocumentStoredEvent, type JSONContent,
 } from './persistence.js';
 import { withinSheetCellCap } from './format-adapter.js';
@@ -545,8 +545,8 @@ function createCollabServer(): CollabServer {
     for (const slot of docs.values()) total += slotMemory(slot);
     return total;
   };
-  /** Until a document has loaded its size is unknown, so it counts the largest a document may be. */
-  const provisionalEstimate = () => COLLAB_LIMITS.docMaxBytes * HEAP_FACTOR;
+  /** Until a document has loaded its size is unknown, so it counts the largest a document of its kind may be. */
+  const provisionalEstimate = (kind: DocumentKind = 'document') => COLLAB_LIMITS.docMaxBytes * heapFactorFor(kind);
   const notePeak = () => {
     testState.peakDocuments = Math.max(testState.peakDocuments, docs.size);
     testState.peakReservedBytes = Math.max(testState.peakReservedBytes, memoryEstimate());
@@ -824,6 +824,15 @@ function createCollabServer(): CollabServer {
     let after: { bytes: number; exact: boolean; bound: number };
     let before = Infinity;
     let withUpdate: Y.Doc | null = null;
+    const prevScratch = slot.scratchBytes;
+    if (slot.kind === 'spreadsheet') {
+      const scratchNeed = Math.max(slot.estimateBytes, (account.estimate + charge) * SHEET_HEAP_FACTOR);
+      if (memoryEstimate() + scratchNeed > COLLAB_LIMITS.memoryBudgetBytes) {
+        return dropFrame(entry, connection, 'busy');
+      }
+      slot.scratchBytes += scratchNeed;
+      notePeak();
+    }
     try {
       // The copy carries what Yjs holds back too (encodeStateAsUpdate includes it).
       withUpdate = scratchCopy(document);
@@ -846,6 +855,7 @@ function createCollabServer(): CollabServer {
       return dropFrame(entry, connection, 'tooLarge');
     } finally {
       withUpdate?.destroy();
+      slot.scratchBytes = prevScratch;
     }
     if (!withinSizeCap(before, after.bytes)) return dropFrame(entry, connection, 'tooLarge');
     const seq = account.admit(charge);
@@ -1616,9 +1626,14 @@ function createCollabServer(): CollabServer {
         const previousJson = slot.lastDerivedJson;
         const counter = slot.changeCounter;
         const account = slot.size;
+        const scratchNeed = Math.max(slot.estimateBytes, account.estimate * heapFactorFor(slot.kind));
+        if (slot.kind === 'spreadsheet' && memoryEstimate() + scratchNeed > COLLAB_LIMITS.memoryBudgetBytes) {
+          throw new DocumentWriteRefused('BUSY');
+        }
         const scratch = new Y.Doc();
         // The scratch copy is a second copy of the document in memory while the write runs.
-        slot.scratchBytes = account.estimate * heapFactorFor(slot.kind);
+        slot.scratchBytes = scratchNeed;
+        notePeak();
         // The reservation: the write's change is admitted (charged as its
         // delta against the live document) as soon as it is measured, before
         // its store is awaited; a write that then fails gives it back.
@@ -1754,8 +1769,9 @@ function createCollabServer(): CollabServer {
         await new Promise<void>((resolve) => setImmediate(resolve));
         continue;
       }
-      // A cold write holds a document's worth of memory while it runs.
-      const reserved = provisionalEstimate();
+      // A cold write holds a document's worth of memory while it runs (20× for spreadsheets, 13× for docs).
+      const coldKind = await readDocumentKind(i.documentId, i.orgId);
+      const reserved = provisionalEstimate(coldKind ?? 'document');
       if (memoryEstimate() + reserved > COLLAB_LIMITS.memoryBudgetBytes) throw new DocumentWriteRefused('BUSY');
       coldReservedBytes += reserved;
       notePeak();

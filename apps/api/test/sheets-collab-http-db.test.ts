@@ -21,7 +21,11 @@ import * as Y from 'yjs';
 import {
   a1ToCanonical,
   cellKey,
+  createEmptySnapshot,
+  encodeSheetYDoc,
+  SHEET_LIMITS,
   SHEET_YDOC_KEYS,
+  snapshotToYDoc,
   SPREADSHEET_SHELL_CONTENT,
   yDocToSnapshot,
   type SheetComputedV1,
@@ -502,5 +506,140 @@ test('writeDocument mutates an unloaded spreadsheet and broadcasts to live clien
         deniedClient.destroy();
       }
     });
+  });
+});
+
+test('spreadsheet scratch memory budget refuses socket updates with 4429 when memory is tight and releases reservations', async (t) => {
+  if (!fx || !srv) return t.skip(SKIP);
+
+  await withSheetsFlag('true', async () => {
+    await collabStateForTest().unloadIdle(5000);
+    const createRes = await fx!.request(fx!.people.member, 'POST', '/api/documents', {
+      drive_id: fx!.workspaceDriveId,
+      kind: 'spreadsheet',
+      title: 'Tight Memory Budget Sheet',
+    });
+    assert.equal(createRes.status, 201);
+    const { document: doc } = (await createRes.json()) as { document: { id: string } };
+
+    const token = await tokenFor(fx!.people.member.id, fx!.orgId);
+    const client = connectCollab({ url: srv!.url, documentId: doc.id, token });
+    let restoreBudget: (() => void) | undefined;
+    try {
+      await client.waitSynced();
+      const loadedReserved = collabStateForTest().reservedBytes;
+      assert.ok(loadedReserved > 0);
+
+      // Tighten memoryBudgetBytes so the spreadsheet fits loaded, but its scratch
+      // validation copy (another SHEET_HEAP_FACTOR × state) cannot fit.
+      restoreBudget = setCollabLimitsForTest({ memoryBudgetBytes: Math.floor(loadedReserved * 1.2) });
+
+      const rows = client.ydoc.getArray<string>(SHEET_YDOC_KEYS.rows).toArray();
+      const cols = client.ydoc.getArray<string>(SHEET_YDOC_KEYS.cols).toArray();
+      client.ydoc.transact(() => {
+        client.ydoc.getMap(SHEET_YDOC_KEYS.cells).set(cellKey(rows[0]!, cols[0]!), 'over-scratch-budget');
+      });
+      const closed = await client.waitClosed(3000);
+      assert.equal(closed.code, 4429);
+    } finally {
+      restoreBudget?.();
+      client.destroy();
+    }
+    await collabStateForTest().unloadIdle(5000);
+    assert.equal(collabStateForTest().reservedBytes, 0);
+  });
+});
+
+test('large 40,000-cell spreadsheet meets Y.applyUpdate load budget (< 150 ms) and concurrent cold REST reads (§12.3)', async (t) => {
+  if (!fx || !srv) return t.skip(SKIP);
+
+  await withSheetsFlag('true', async () => {
+    const snap = createEmptySnapshot(SHEET_LIMITS.maxRows, SHEET_LIMITS.maxCols);
+    const [c0, c1, c2, c3, c4, c5, c6, c7] = snap.cols as [
+      string, string, string, string, string, string, string, string,
+    ];
+    for (let r = 0; r < SHEET_LIMITS.maxRows; r += 1) {
+      const rId = snap.rows[r]!;
+      snap.cells[cellKey(rId, c0)] = r + 1;
+      snap.cells[cellKey(rId, c1)] = (r % 50) + 1;
+      snap.cells[cellKey(rId, c2)] = r % 2 === 0;
+      snap.cells[cellKey(rId, c3)] = `Row ${r}`;
+      snap.cells[cellKey(rId, c4)] = (r % 10) + 1;
+      snap.cells[cellKey(rId, c5)] = r * 2;
+      snap.cells[cellKey(rId, c6)] = r < 2_000
+        ? `=#{${rId}:${c0}}*#{${rId}:${c1}}+#{${rId}:${c4}}`
+        : r * 3;
+      snap.cells[cellKey(rId, c7)] = r === 0
+        ? `=SUM(#{${snap.rows[0]!}:${c0}}:#{${snap.rows[4999]!}:${c0}})`
+        : r * 4;
+    }
+
+    // 1. Measure Y.applyUpdate load time for 40,000-cell encoded Yjs state (p95 < 150 ms)
+    const srcDoc = snapshotToYDoc(snap);
+    const encoded = encodeSheetYDoc(srcDoc);
+    srcDoc.destroy();
+    assert.ok(encoded.byteLength < 2 * 1024 * 1024);
+
+    // Warmup + 7 samples
+    for (let w = 0; w < 2; w += 1) {
+      const d = new Y.Doc();
+      Y.applyUpdate(d, encoded);
+      d.destroy();
+    }
+    const loadSamples: number[] = [];
+    for (let i = 0; i < 7; i += 1) {
+      const d = new Y.Doc();
+      const t0 = performance.now();
+      Y.applyUpdate(d, encoded);
+      loadSamples.push(performance.now() - t0);
+      d.destroy();
+    }
+    loadSamples.sort((a, b) => a - b);
+    const loadP95 = loadSamples[Math.min(loadSamples.length - 1, Math.ceil(0.95 * loadSamples.length) - 1)]!;
+    assert.ok(loadP95 < 150, `40k-cell Y.applyUpdate p95=${loadP95.toFixed(1)} ms exceeded 150 ms budget`);
+
+    // 2. Persist a 2,000-formula sheet and exercise concurrent cold REST reads (including stale-cache fallback)
+    const createRes = await fx!.request(fx!.people.member, 'POST', '/api/documents', {
+      drive_id: fx!.workspaceDriveId,
+      kind: 'spreadsheet',
+      title: 'Concurrent Cold Read Sheet',
+    });
+    assert.equal(createRes.status, 201);
+    const { document: doc } = (await createRes.json()) as { document: { id: string } };
+
+    let sumKey = '';
+    await writeDocument({
+      documentId: doc.id,
+      orgId: fx!.orgId,
+      actor: { kind: 'user', userId: fx!.people.member.id },
+      reason: 'import',
+      mutate: (ydoc) => {
+        const rows = ydoc.getArray<string>(SHEET_YDOC_KEYS.rows).toArray();
+        const cols = ydoc.getArray<string>(SHEET_YDOC_KEYS.cols).toArray();
+        const cells = ydoc.getMap(SHEET_YDOC_KEYS.cells);
+        for (let r = 0; r < rows.length; r += 1) {
+          cells.set(cellKey(rows[r]!, cols[0]!), r + 1);
+          cells.set(cellKey(rows[r]!, cols[1]!), `=#{${rows[r]!}:${cols[0]!}}*2`);
+        }
+        sumKey = cellKey(rows[0]!, cols[2]!);
+        cells.set(sumKey, `=SUM(#{${rows[0]!}:${cols[1]!}}:#{${rows[rows.length - 1]!}:${cols[1]!}})`);
+      },
+    });
+
+    // Fire 4 concurrent cold GET /sheet requests (hitting cached computed_json)
+    const tReads = performance.now();
+    const responses = await Promise.all([
+      fx!.request(fx!.people.member, 'GET', `/api/documents/${doc.id}/sheet`),
+      fx!.request(fx!.people.admin, 'GET', `/api/documents/${doc.id}/sheet`),
+      fx!.request(fx!.people.member, 'GET', `/api/documents/${doc.id}/sheet`),
+      fx!.request(fx!.people.admin, 'GET', `/api/documents/${doc.id}/sheet`),
+    ]);
+    const readsMs = performance.now() - tReads;
+    assert.ok(readsMs < 2000, `4 concurrent cold reads took ${readsMs.toFixed(1)} ms`);
+    for (const r of responses) {
+      assert.equal(r.status, 200);
+      const body = (await r.json()) as { sheet: { computed: SheetComputedV1 } };
+      assert.equal((body.sheet.computed.values[sumKey] as { v: number }).v, 100 * 101);
+    }
   });
 });
