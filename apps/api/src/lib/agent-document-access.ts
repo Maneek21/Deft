@@ -14,8 +14,8 @@ import type { DbExecutor, EmployeeMcpResourceScope } from './mcp-token.js';
 
 export type DocumentAccess = { read: boolean; write: boolean };
 
-const READ = 'read:workspace' satisfies EmployeeMcpResourceScope;
-const WRITE = 'write:workspace' satisfies EmployeeMcpResourceScope;
+const READ: EmployeeMcpResourceScope = 'read:workspace';
+const WRITE: EmployeeMcpResourceScope = 'write:workspace';
 
 /** The choice as asked: edit implies read. */
 export function normalizeDocumentAccess(access: DocumentAccess): DocumentAccess {
