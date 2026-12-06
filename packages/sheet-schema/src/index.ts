@@ -9,3 +9,7 @@ export * from './formula/refs.js';
 export * from './formula/wildcard.js';
 export * from './formula/functions.js';
 export * from './formula/evaluator.js';
+export * from './anchors.js';
+export * from './diff.js';
+export * from './search-text.js';
+export * from './csv.js';

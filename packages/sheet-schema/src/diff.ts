@@ -1,0 +1,147 @@
+// Structured snapshot diff for Spreadsheets v1 version compare (spec §5).
+import { evaluateSheet } from './formula/evaluator.js';
+import { canonicalToA1 } from './formula/refs.js';
+import { formatA1Ref, parseCellKey } from './ids.js';
+import type {
+  CellRawValue,
+  ColumnMeta,
+  SheetComputedV1,
+  SheetSnapshotV1,
+} from './types.js';
+
+export const MAX_SHEET_DIFF_CELLS = 500;
+
+export type SheetColumnDiff = {
+  colId: string;
+  change: 'added' | 'removed' | 'changed';
+  before: ColumnMeta | null;
+  after: ColumnMeta | null;
+};
+
+export type SheetCellDiff = {
+  cellKey: string;
+  cellRef: string;
+  rowId: string;
+  colId: string;
+  change: 'added' | 'removed' | 'changed';
+  beforeRaw: CellRawValue | null;
+  afterRaw: CellRawValue | null;
+  beforeDisplay: string;
+  afterDisplay: string;
+};
+
+export type SheetSnapshotDiff = {
+  addedRows: string[];
+  removedRows: string[];
+  addedCols: string[];
+  removedCols: string[];
+  columnChanges: SheetColumnDiff[];
+  cellChanges: SheetCellDiff[];
+  totalCellChanges: number;
+  truncated: boolean;
+};
+
+function formatRawForDiff(
+  raw: CellRawValue | undefined,
+  rowIndex: ReadonlyMap<string, number>,
+  colIndex: ReadonlyMap<string, number>,
+): CellRawValue | null {
+  if (raw === undefined) return null;
+  if (typeof raw === 'string' && raw.startsWith('=')) {
+    return canonicalToA1(raw, rowIndex, colIndex);
+  }
+  return raw;
+}
+
+export function diffSheetSnapshots(
+  from: SheetSnapshotV1,
+  to: SheetSnapshotV1,
+  opts: {
+    fromComputed?: SheetComputedV1;
+    toComputed?: SheetComputedV1;
+    maxChanges?: number;
+  } = {},
+): SheetSnapshotDiff {
+  const maxChanges = opts.maxChanges ?? MAX_SHEET_DIFF_CELLS;
+  const fromComp = opts.fromComputed ?? evaluateSheet(from);
+  const toComp = opts.toComputed ?? evaluateSheet(to);
+
+  const fromRowSet = new Set(from.rows);
+  const toRowSet = new Set(to.rows);
+  const addedRows = to.rows.filter((r) => !fromRowSet.has(r));
+  const removedRows = from.rows.filter((r) => !toRowSet.has(r));
+
+  const fromColSet = new Set(from.cols);
+  const toColSet = new Set(to.cols);
+  const addedCols = to.cols.filter((c) => !fromColSet.has(c));
+  const removedCols = from.cols.filter((c) => !toColSet.has(c));
+
+  const columnChanges: SheetColumnDiff[] = [];
+  for (const colId of addedCols) {
+    columnChanges.push({ colId, change: 'added', before: null, after: to.colMeta[colId] ?? null });
+  }
+  for (const colId of removedCols) {
+    columnChanges.push({ colId, change: 'removed', before: from.colMeta[colId] ?? null, after: null });
+  }
+  for (const colId of to.cols) {
+    if (!fromColSet.has(colId)) continue;
+    const before = from.colMeta[colId] ?? null;
+    const after = to.colMeta[colId] ?? null;
+    if (JSON.stringify(before) !== JSON.stringify(after)) {
+      columnChanges.push({ colId, change: 'changed', before, after });
+    }
+  }
+
+  const fromRowIdx = new Map(from.rows.map((id, i) => [id, i]));
+  const fromColIdx = new Map(from.cols.map((id, i) => [id, i]));
+  const toRowIdx = new Map(to.rows.map((id, i) => [id, i]));
+  const toColIdx = new Map(to.cols.map((id, i) => [id, i]));
+
+  const allKeys = new Set<string>([...Object.keys(from.cells), ...Object.keys(to.cells)]);
+  const cellChanges: SheetCellDiff[] = [];
+  let totalCellChanges = 0;
+
+  for (const key of allKeys) {
+    const beforeRawVal = from.cells[key];
+    const afterRawVal = to.cells[key];
+    const beforeDisp = fromComp.values[key]?.d ?? '';
+    const afterDisp = toComp.values[key]?.d ?? '';
+    if (beforeRawVal === afterRawVal && beforeDisp === afterDisp) continue;
+
+    totalCellChanges += 1;
+    if (cellChanges.length >= maxChanges) continue;
+
+    const parsed = parseCellKey(key);
+    if (!parsed) continue;
+    const rIdx = toRowIdx.get(parsed.rowId) ?? fromRowIdx.get(parsed.rowId) ?? 0;
+    const cIdx = toColIdx.get(parsed.colId) ?? fromColIdx.get(parsed.colId) ?? 0;
+    const change: SheetCellDiff['change'] = beforeRawVal === undefined
+      ? 'added'
+      : afterRawVal === undefined
+        ? 'removed'
+        : 'changed';
+
+    cellChanges.push({
+      cellKey: key,
+      cellRef: formatA1Ref(rIdx, cIdx),
+      rowId: parsed.rowId,
+      colId: parsed.colId,
+      change,
+      beforeRaw: formatRawForDiff(beforeRawVal, fromRowIdx, fromColIdx),
+      afterRaw: formatRawForDiff(afterRawVal, toRowIdx, toColIdx),
+      beforeDisplay: beforeDisp,
+      afterDisplay: afterDisp,
+    });
+  }
+
+  return {
+    addedRows,
+    removedRows,
+    addedCols,
+    removedCols,
+    columnChanges,
+    cellChanges,
+    totalCellChanges,
+    truncated: totalCellChanges > cellChanges.length,
+  };
+}
