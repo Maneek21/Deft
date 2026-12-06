@@ -10,10 +10,13 @@
 // has its id by then. A block deleted since is dropped: the store's own JSON
 // no longer holds it.
 //
-// Until that store, the credits are the live answer to "who wrote this block
-// last" (VID-Q2): liveBlockCredits reads them, by block id and with when the
-// block last changed, for GET /api/documents/:id/authors to lay over the
-// recorded authors (lib/document-authors.ts withLiveCredits).
+// Until that store's listeners have recorded them, the credits are the live
+// answer to "who wrote this block last" (VID-Q2): liveBlockCredits reads the
+// ones a store has taken and not yet recorded (oldest first) and those
+// tracked since, by block id and with when the block last changed, for GET
+// /api/documents/:id/authors to lay over the recorded authors
+// (lib/document-authors.ts withLiveCredits). Every one of them is newer than
+// what is recorded: a store takes the credits it records.
 import * as Y from 'yjs';
 import type { BlockCredit } from './persistence.js';
 
@@ -82,10 +85,15 @@ const person = (userId: string): BlockCredit => ({ userId, agentUserId: null });
 /** A block's live credit by id: who changed it last since the last derived store, and when (epoch ms). User ids. */
 export type LiveBlockCredit = { last: string; at: number };
 
-/** The tracked credits by block id, for the blocks still in `fragment` with an id (VID-Q2; the header). */
-export function liveBlockCredits(credits: TrackedBlockCredits, fragment: Y.XmlFragment): Record<string, LiveBlockCredit> {
+/**
+ * The credits of `layers` (oldest first: those stores have taken and not yet recorded, then those tracked since; a
+ * later layer's credit for a block wins) by block id, for the blocks still in `fragment` with an id (VID-Q2; the header).
+ */
+export function liveBlockCredits(layers: readonly TrackedBlockCredits[], fragment: Y.XmlFragment): Record<string, LiveBlockCredit> {
+  const merged: TrackedBlockCredits = new Map();
+  for (const layer of layers) for (const [block, credit] of layer) merged.set(block, credit);
   const live: Array<[string, LiveBlockCredit]> = [];
-  for (const [block, credit] of credits) {
+  for (const [block, credit] of merged) {
     if (block.parent !== fragment || !block._item || block._item.deleted) continue;
     const id: unknown = block.getAttribute('id');
     if (typeof id !== 'string' || id === '') continue;

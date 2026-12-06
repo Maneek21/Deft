@@ -17,6 +17,7 @@ import test, { after, before } from 'node:test';
 import * as Y from 'yjs';
 import { EMPTY_DOCUMENT, ensureBlockIds, jsonToText, jsonToYDoc, yDocToJson } from '@deft/doc-schema';
 import { setCollabLimitsForTest } from '../src/collab/limits.js';
+import { liveBlockCredits, type TrackedBlockCredits } from '../src/collab/block-credits.js';
 import { onDocumentStored, type DocumentStoredEvent } from '../src/collab/persistence.js';
 import { collabTestSeams } from '../src/collab/server.js';
 import { closeDb } from '../src/lib/db.js';
@@ -450,7 +451,7 @@ test('two people typing in different blocks in the same save window are each cre
   assert.deepEqual(after[newBlock]!.created_by, { user_id: people.member2, agent_user_id: null });
 });
 
-test('VID-Q2: live credits lay over the recorded authors; a newer recorded write wins; ids only', () => {
+test('VID-Q2: live credits lay over the recorded authors; the live one always wins; ids only', () => {
   const at = (iso: string) => Date.parse(iso);
   const stored = {
     a: { created_by: { user_id: 'u1', agent_user_id: null }, last_by: { user_id: 'u1', agent_user_id: null }, last_at: '2026-12-06T10:00:00.000Z' },
@@ -464,9 +465,33 @@ test('VID-Q2: live credits lay over the recorded authors; a newer recorded write
   });
   assert.deepEqual(out.a, { created_by: { user_id: 'u1', agent_user_id: null }, last_by: { user_id: 'u2', agent_user_id: null }, last_at: '2026-12-06T11:00:00.000Z' },
     'the live writer is the last writer; the creator stays');
-  assert.deepEqual(out.b, stored.b, 'a recorded write newer than the live credit wins');
+  assert.deepEqual(out.b, { created_by: null, last_by: { user_id: 'u3', agent_user_id: null }, last_at: '2026-12-06T11:00:00.000Z' },
+    'a live credit is newer than the record even when the record says a later time (the time a store finished, after an edit made while it ran)');
   assert.deepEqual(out.c, { created_by: null, last_by: { user_id: 'u3', agent_user_id: null }, last_at: '2026-12-06T11:30:00.000Z' },
     'a block with no record yet: who created it is not known until it is stored');
+});
+
+test('VID-Q2: credits a store has taken stay readable until recorded; the newest layer wins; a removed block drops out', () => {
+  const d = new Y.Doc();
+  const fragment = d.getXmlFragment('default');
+  const block = (id: string) => {
+    const element = new Y.XmlElement('paragraph');
+    element.setAttribute('id', id);
+    return element;
+  };
+  const [a, b, c] = [block('a'), block('b'), block('c')];
+  fragment.push([a, b, c]);
+  const inFlight: TrackedBlockCredits = new Map([[a, { first: 'alice', last: 'alice', at: 1 }], [b, { first: 'alice', last: 'alice', at: 1 }]]);
+  const since: TrackedBlockCredits = new Map([[b, { first: 'bob', last: 'bob', at: 2 }], [c, { first: 'bob', last: 'bob', at: 2 }]]);
+  // A store took Alice's credits and hasn't recorded them; Bob edited b and c while it ran.
+  assert.deepEqual(liveBlockCredits([inFlight, since], fragment), {
+    a: { last: 'alice', at: 1 }, b: { last: 'bob', at: 2 }, c: { last: 'bob', at: 2 },
+  });
+  // Recorded (released): only what came since.
+  assert.deepEqual(liveBlockCredits([since], fragment), { b: { last: 'bob', at: 2 }, c: { last: 'bob', at: 2 } });
+  fragment.delete(2, 1);
+  assert.deepEqual(Object.keys(liveBlockCredits([inFlight, since], fragment)).sort(), ['a', 'b'], 'a block deleted since is left out');
+  d.destroy();
 });
 
 test('VID-Q2: a collaborator\'s live edit is credited to them right away, before a derived store records it', { skip: !url && SKIP }, async (t) => {

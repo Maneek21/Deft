@@ -115,17 +115,18 @@ export async function recordBlockAuthors(e: DocumentStoredEvent): Promise<void> 
 
 /**
  * `stored` with the live credits laid over it (VID-Q2): a block a person
- * changed live since the last derived store is last written by them, at that
- * time, until the next store records it; who created it stays as recorded
- * (unknown for a block with no record yet). A recorded write newer than the
- * live credit wins. Ids only.
+ * changed live and not yet recorded is last written by them, at that time,
+ * until a store's listener records it; who created it stays as recorded
+ * (unknown for a block with no record yet). A live credit is always newer than
+ * the record (collab/server.ts liveBlockCreditsOf), so it wins without
+ * comparing clocks: a store's completion time, which is what it records, may
+ * be later than an edit made while it ran. Ids only.
  */
 export function withLiveCredits(stored: Record<string, BlockAuthor>, live: Record<string, LiveBlockCredit> | null): Record<string, BlockAuthor> {
   if (!live) return stored;
   const out: Record<string, BlockAuthor> = { ...stored };
   for (const [id, credit] of Object.entries(live)) {
     const recorded = Object.hasOwn(stored, id) ? stored[id] : undefined;
-    if (recorded && Date.parse(recorded.last_at) > credit.at) continue;
     out[id] = {
       created_by: recorded?.created_by ?? null,
       last_by: { user_id: credit.last, agent_user_id: null },
