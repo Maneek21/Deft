@@ -28,8 +28,10 @@ test('SheetReadOnly virtualises a 5,000 × 50 grid to bounded DOM cells with WAI
   const snap = createEmptySnapshot(SHEET_LIMITS.maxRows, SHEET_LIMITS.maxCols);
   snap.meta.frozenRows = 1;
   snap.meta.frozenCols = 1;
+  snap.colMeta[snap.cols[1]!] = { name: 'Done', type: 'checkbox', width: SHEET_LIMITS.defaultColWidth };
   snap.cells[cellKey(snap.rows[0]!, snap.cols[0]!)] = 'Revenue';
   snap.cells[cellKey(snap.rows[1]!, snap.cols[0]!)] = 4200;
+  snap.cells[cellKey(snap.rows[1]!, snap.cols[1]!)] = true;
   const computed = evaluateSheet(snap);
 
   const html = renderToStaticMarkup(createElement(SheetReadOnly, {
@@ -48,6 +50,10 @@ test('SheetReadOnly virtualises a 5,000 × 50 grid to bounded DOM cells with WAI
   assert.match(html, /role="columnheader"[^>]*aria-sort="none"/);
   assert.match(html, /id="sheet-cell-0-0"[^>]*role="gridcell"[^>]*tabindex="0"/i);
   assert.match(html, /id="sheet-cell-0-1"[^>]*role="gridcell"[^>]*tabindex="-1"/i);
+  // Every internal button & checkbox inside role="grid" has tabindex="-1", leaving strictly one tab stop
+  const gridHtml = html.slice(html.indexOf('role="grid"'));
+  assert.equal((gridHtml.match(/tabindex="0"/gi) ?? []).length, 1);
+  assert.doesNotMatch(gridHtml, /<(?:button|input)(?![^>]*tabindex="-1")/i);
   assert.match(html, /data-sheet-frozen-rows=""/);
   assert.match(html, /data-sheet-frozen-cols=""/);
   // Virtualizer paddingStart incorporates HEADER_HEIGHT (32px) and GUTTER_WIDTH (48px):

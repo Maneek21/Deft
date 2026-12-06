@@ -239,11 +239,13 @@ export function SheetGrid({
       }
       setEditing(false);
       if (moveDown) {
-        if (restoreFocus) focusPendingRef.current = true;
+        focusPendingRef.current = restoreFocus;
         setSelection((prev) => moveSelection(prev, 'down', visibleRowIndices.length, snapshot.cols.length));
       } else if (restoreFocus) {
         focusPendingRef.current = true;
         focusActiveCell();
+      } else {
+        focusPendingRef.current = false;
       }
     },
     [stopFormulaPick, canEdit, activeRowId, activeColId, model, setSelection, visibleRowIndices.length, snapshot.cols.length, focusActiveCell],
@@ -497,6 +499,14 @@ export function SheetGrid({
     [virtualRows, frozenRowCount],
   );
 
+  // Track whether the active gridcell is currently mounted so `role="grid"` can act as
+  // the single fallback tab stop whenever manual scrolling unmounts the active cell.
+  const activeCellMounted = effectiveSelection !== null
+    && (effectiveSelection.anchorRow < frozenRowCount
+      || nonFrozenVirtualRows.some((r) => r.index === effectiveSelection.anchorRow))
+    && (effectiveSelection.anchorCol < frozenColCount
+      || nonFrozenVirtualCols.some((c) => c.index === effectiveSelection.anchorCol));
+
   // Move DOM focus to the active gridcell whenever keyboard/click navigation updates selection,
   // retrying once the virtualizer mounts a cell that was previously off-screen.
   useEffect(() => {
@@ -608,6 +618,7 @@ export function SheetGrid({
               autoFocus
               aria-label="Pick-list value"
               value={draft}
+              onMouseDown={(e) => e.stopPropagation()}
               onChange={(e) => {
                 model.setCellRaw(rowId, colId, e.target.value || null);
                 editingRef.current = false;
@@ -616,6 +627,7 @@ export function SheetGrid({
               }}
               onBlur={() => {
                 editingRef.current = false;
+                focusPendingRef.current = false;
                 setEditing(false);
               }}
               className="h-full w-full bg-transparent text-[13px] outline-none"
@@ -630,6 +642,7 @@ export function SheetGrid({
               ref={inlineInputRef}
               type={meta?.type === 'date' && !draft.startsWith('=') ? 'date' : 'text'}
               value={draft}
+              onMouseDown={(e) => e.stopPropagation()}
               onFocus={() => { editSourceRef.current = 'inline'; }}
               onChange={(e) => setDraft(e.target.value)}
               onKeyDown={(e) => {
@@ -655,6 +668,7 @@ export function SheetGrid({
         ) : meta?.type === 'checkbox' ? (
           <input
             type="checkbox"
+            tabIndex={-1}
             aria-label={`Checkbox row ${srcRowIdx + 1} col ${col.index + 1}`}
             checked={val?.t === 'boolean' ? val.v : val?.d === 'TRUE'}
             disabled={!canEdit}
@@ -697,6 +711,7 @@ export function SheetGrid({
         {/* Sticky Row Gutter */}
         <button
           type="button"
+          tabIndex={-1}
           aria-label={`Row ${srcRowIdx + 1} actions`}
           onClick={() => setRowMenuIdx((cur) => (cur === srcRowIdx ? null : srcRowIdx))}
           className="sticky left-0 z-30 flex shrink-0 items-center justify-center border-b border-r text-[11px] tabular-nums hover:bg-[var(--bg-hover)]"
@@ -788,10 +803,21 @@ export function SheetGrid({
         <div
           ref={gridRef}
           role="grid"
-          tabIndex={activeCellDomId ? -1 : 0}
+          tabIndex={activeCellMounted ? -1 : 0}
           aria-label="Spreadsheet grid"
           aria-rowcount={visibleRowIndices.length + 1}
           aria-colcount={snapshot.cols.length}
+          onFocus={(e) => {
+            if (e.target === gridRef.current && !activeCellMounted && effectiveSelection) {
+              focusPendingRef.current = true;
+              if (effectiveSelection.anchorRow >= frozenRowCount) {
+                rowVirtualizer.scrollToIndex(effectiveSelection.anchorRow, { align: 'auto' });
+              }
+              if (effectiveSelection.anchorCol >= frozenColCount) {
+                colVirtualizer.scrollToIndex(effectiveSelection.anchorCol, { align: 'auto' });
+              }
+            }
+          }}
           onKeyDown={onGridKeyDown}
           onCopy={handleCopy}
           onCut={handleCut}
@@ -850,6 +876,7 @@ export function SheetGrid({
                         {hasFilter && <Filter size={11} style={{ color: 'var(--primary)' }} />}
                         <button
                           type="button"
+                          tabIndex={-1}
                           aria-label={`Column ${columnHeaderLabel(col.index, meta.name)} menu`}
                           onClick={(e) => {
                             e.stopPropagation();
@@ -906,6 +933,7 @@ export function SheetGrid({
                       {hasFilter && <Filter size={11} style={{ color: 'var(--primary)' }} />}
                       <button
                         type="button"
+                        tabIndex={-1}
                         aria-label={`Column ${columnHeaderLabel(col.index, meta.name)} menu`}
                         onClick={(e) => {
                           e.stopPropagation();
