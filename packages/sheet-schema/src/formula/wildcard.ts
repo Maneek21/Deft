@@ -8,7 +8,7 @@ export function matchExcelWildcard(pattern: string, text: string): boolean {
   const atoms: Array<{ kind: 'star' | 'qmark' | 'char'; ch?: string }> = [];
   for (let i = 0; i < p.length; i += 1) {
     const ch = p[i]!;
-    if (ch === '~' && i + 1 < p.length) {
+    if (ch === '~' && i + 1 < p.length && (p[i + 1] === '*' || p[i + 1] === '?' || p[i + 1] === '~')) {
       atoms.push({ kind: 'char', ch: p[i + 1]! });
       i += 1;
     } else if (ch === '*') {
@@ -50,8 +50,9 @@ export function matchExcelWildcard(pattern: string, text: string): boolean {
 export function hasExcelWildcard(pattern: string): boolean {
   for (let i = 0; i < pattern.length; i += 1) {
     const ch = pattern[i]!;
-    if (ch === '~') {
-      i += 1;
+    if (ch === '~' && i + 1 < pattern.length) {
+      const next = pattern[i + 1]!;
+      if (next === '*' || next === '?' || next === '~') return true;
       continue;
     }
     if (ch === '*' || ch === '?') return true;

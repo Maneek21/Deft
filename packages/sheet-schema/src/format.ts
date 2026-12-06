@@ -4,6 +4,8 @@ import type { CellRawValue, ColumnMeta, ComputedCellValue, CurrencyCode, DateFor
 const MS_PER_DAY = 86_400_000;
 /** Standard spreadsheet serial date epoch (1899-12-30 UTC, matching Excel/Sheets for post-1900 dates). */
 export const EXCEL_EPOCH_UTC_MS = Date.UTC(1899, 11, 30);
+/** Minimum supported Excel serial date (61 = 1900-03-01 UTC; avoids Excel's 1900-02-29 Lotus 1-2-3 leap-year bug). */
+export const MIN_EXCEL_SERIAL = 61;
 
 const MONTH_SHORT = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'] as const;
 
@@ -29,10 +31,10 @@ export function dateToExcelSerial(date: Date, withTime = false): number {
   return withTime ? diff : Math.floor(diff);
 }
 
-/** Converts an Excel serial number back to a UTC Date. */
+/** Converts an Excel serial number back to a UTC Date (clamping fractional ms inside the UTC day). */
 export function excelSerialToUtcDate(serial: number): Date {
   const wholeDays = Math.floor(serial);
-  const fracMs = Math.round((serial - wholeDays) * MS_PER_DAY);
+  const fracMs = Math.min(MS_PER_DAY - 1, Math.max(0, Math.round((serial - wholeDays) * MS_PER_DAY)));
   return new Date(EXCEL_EPOCH_UTC_MS + wholeDays * MS_PER_DAY + fracMs);
 }
 
@@ -53,7 +55,7 @@ export function parseIsoDateToSerial(text: string): number | null {
 
 export function formatExcelDate(serial: number, format: DateFormat = 'YYYY-MM-DD'): string {
   if (!Number.isFinite(serial)) return '';
-  const d = excelSerialToUtcDate(serial);
+  const d = excelSerialToUtcDate(Math.floor(serial));
   const y = d.getUTCFullYear();
   const m = d.getUTCMonth() + 1;
   const day = d.getUTCDate();
@@ -136,11 +138,13 @@ export function formatComputedValue(val: ComputedCellValue, col?: ColumnMeta): s
 /** Parses interactive user input text into a canonical raw cell primitive (or null for empty). */
 export function parseUserInputToRaw(input: string, col?: ColumnMeta): CellRawValue | null {
   if (input === '') return null;
-  if (input.startsWith('=')) return input;
+  // Reversible leading-apostrophe literal escape (spec §1.3): preserve as-is, never coerce.
+  if (input.startsWith("'")) return input;
+  const type = col?.type ?? 'auto';
+  if (input.startsWith('=')) return type === 'text' ? `'${input}` : input;
   const trimmed = input.trim();
   if (trimmed === '') return input; // preserve intentional whitespace-only string if user typed spaces
 
-  const type = col?.type ?? 'auto';
   if (type === 'text') return input;
 
   if (type === 'checkbox') {

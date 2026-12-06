@@ -5,6 +5,7 @@ import {
   excelSerialToUtcDate,
   formatExcelDate,
   formatNumberValue,
+  MIN_EXCEL_SERIAL,
   parseIsoDateToSerial,
   ymdToExcelSerial,
 } from '../format.js';
@@ -97,12 +98,12 @@ export function compareScalars(a: EvalScalar, b: EvalScalar): number | SheetErro
   if (a.t === 'empty' && b.t === 'empty') return 0;
   if (a.t === 'empty') {
     if (b.t === 'number') return 0 - b.v;
-    if (b.t === 'string') return ''.localeCompare(b.v.toLowerCase());
+    if (b.t === 'string') return b.v === '' ? 0 : -1;
     if (b.t === 'boolean') return b.v ? -1 : 0;
   }
   if (b.t === 'empty') {
     if (a.t === 'number') return a.v - 0;
-    if (a.t === 'string') return a.v.toLowerCase().localeCompare('');
+    if (a.t === 'string') return a.v === '' ? 0 : 1;
     if (a.t === 'boolean') return a.v ? 1 : 0;
   }
   if (a.t === 'number' && b.t === 'number') return a.v === b.v ? 0 : a.v < b.v ? -1 : 1;
@@ -116,29 +117,67 @@ export function compareScalars(a: EvalScalar, b: EvalScalar): number | SheetErro
   return rank(a) - rank(b);
 }
 
+const STRICT_DECIMAL_RE = /^[+-]?(?:\d+(?:\.\d+)?|\.\d+)(?:[eE][+-]?\d+)?$/;
+
+function parseStrictFiniteNumber(raw: string): number | null {
+  const trimmed = raw.trim();
+  if (!trimmed || !STRICT_DECIMAL_RE.test(trimmed)) return null;
+  const n = Number(trimmed);
+  return Number.isFinite(n) ? n : null;
+}
+
+function cellMatchesNumber(cell: EvalScalar, target: number): boolean {
+  if (cell.t === 'number') return cell.v === target;
+  if (cell.t === 'string') {
+    const parsed = parseStrictFiniteNumber(cell.v);
+    return parsed !== null && parsed === target;
+  }
+  return false;
+}
+
 /** Matches an Excel criterion (`">10"`, `"<>foo"`, `"*bar*"`, `42`, `TRUE`, `""`) against a cell. */
 function makeCriteriaMatcher(criterion: EvalScalar): (cell: EvalScalar) => boolean {
   if (criterion.t === 'empty') return (cell) => cell.t === 'empty' || (cell.t === 'string' && cell.v === '');
   if (criterion.t === 'error') return (cell) => cell.t === 'error' && cell.e === criterion.e;
   if (criterion.t === 'boolean') return (cell) => cell.t === 'boolean' && cell.v === criterion.v;
   if (criterion.t === 'number') {
-    return (cell) => cell.t === 'number' && cell.v === criterion.v;
+    return (cell) => cellMatchesNumber(cell, criterion.v);
   }
   const s = criterion.v;
+  if (s === '') {
+    return (cell) => cell.t === 'empty' || (cell.t === 'string' && cell.v === '');
+  }
   const opMatch = /^(<=|>=|<>|=|<|>)(.*)$/.exec(s);
   if (opMatch) {
     const op = opMatch[1]!;
     const rhsRaw = opMatch[2]!;
-    const rhsNum = rhsRaw.trim() !== '' && Number.isFinite(Number(rhsRaw)) ? Number(rhsRaw) : null;
+    const rhsNum = parseStrictFiniteNumber(rhsRaw);
     const rhsBool = rhsRaw.trim().toUpperCase() === 'TRUE' ? true : rhsRaw.trim().toUpperCase() === 'FALSE' ? false : null;
     if (op === '=' || op === '<>') {
       const wantEq = op === '=';
-      if (rhsRaw === '') return (cell) => (cell.t === 'empty') === wantEq;
-      if (rhsNum !== null) return (cell) => (cell.t === 'number' && cell.v === rhsNum) === wantEq;
-      if (rhsBool !== null) return (cell) => (cell.t === 'boolean' && cell.v === rhsBool) === wantEq;
+      if (rhsRaw === '') {
+        return (cell) => {
+          if (cell.t === 'error') return false;
+          const isBlank = cell.t === 'empty' || (cell.t === 'string' && cell.v === '');
+          return isBlank === wantEq;
+        };
+      }
+      if (rhsNum !== null) {
+        return (cell) => {
+          if (cell.t === 'error') return false;
+          return cellMatchesNumber(cell, rhsNum) === wantEq;
+        };
+      }
+      if (rhsBool !== null) {
+        return (cell) => {
+          if (cell.t === 'error') return false;
+          return (cell.t === 'boolean' && cell.v === rhsBool) === wantEq;
+        };
+      }
       const wild = hasExcelWildcard(rhsRaw);
       const lower = rhsRaw.toLowerCase();
       return (cell) => {
+        if (cell.t === 'error') return false;
         if (cell.t !== 'string') return !wantEq;
         const matched = wild ? matchExcelWildcard(rhsRaw, cell.v) : cell.v.toLowerCase() === lower;
         return matched === wantEq;
@@ -152,8 +191,10 @@ function makeCriteriaMatcher(criterion: EvalScalar): (cell: EvalScalar) => boole
         if (op === '>') return cell.v > rhsNum;
         if (op === '>=') return cell.v >= rhsNum;
       }
-      if (cell.t === 'string') {
-        const cmp = cell.v.toLowerCase().localeCompare(rhsRaw.toLowerCase());
+      if (rhsNum === null && cell.t === 'string') {
+        const la = cell.v.toLowerCase();
+        const lb = rhsRaw.toLowerCase();
+        const cmp = la === lb ? 0 : la < lb ? -1 : 1;
         if (op === '<') return cmp < 0;
         if (op === '<=') return cmp <= 0;
         if (op === '>') return cmp > 0;
@@ -164,10 +205,11 @@ function makeCriteriaMatcher(criterion: EvalScalar): (cell: EvalScalar) => boole
   }
   const wild = hasExcelWildcard(s);
   const lower = s.toLowerCase();
-  const asNum = s.trim() !== '' && Number.isFinite(Number(s)) ? Number(s) : null;
+  const asNum = wild ? null : parseStrictFiniteNumber(s);
   return (cell) => {
+    if (cell.t === 'error') return false;
+    if (asNum !== null && cellMatchesNumber(cell, asNum)) return true;
     if (cell.t === 'string') return wild ? matchExcelWildcard(s, cell.v) : cell.v.toLowerCase() === lower;
-    if (asNum !== null && cell.t === 'number') return cell.v === asNum;
     return false;
   };
 }
@@ -219,14 +261,17 @@ function roundWithMode(value: number, digits: number, mode: 'nearest' | 'up' | '
 }
 
 function shiftMonths(serial: number, months: number, endOfMonth: boolean): number | SheetErrorCode {
-  const dt = excelSerialToUtcDate(Math.floor(serial));
+  const whole = Math.floor(serial);
+  if (whole < MIN_EXCEL_SERIAL) return '#NUM!';
+  const dt = excelSerialToUtcDate(whole);
   const mDelta = Math.trunc(months);
   const totalMonths = dt.getUTCFullYear() * 12 + dt.getUTCMonth() + mDelta;
   const targetYear = Math.floor(totalMonths / 12);
   const targetMonth = ((totalMonths % 12) + 12) % 12; // 0-based
   const lastDayOfTarget = new Date(Date.UTC(targetYear, targetMonth + 1, 0)).getUTCDate();
   const day = endOfMonth ? lastDayOfTarget : Math.min(dt.getUTCDate(), lastDayOfTarget);
-  return ymdToExcelSerial(targetYear, targetMonth + 1, day);
+  const result = ymdToExcelSerial(targetYear, targetMonth + 1, day);
+  return result < MIN_EXCEL_SERIAL ? '#NUM!' : result;
 }
 
 /** Lazy functions that must short-circuit unevaluated branches. */
@@ -465,6 +510,7 @@ const EAGER_FUNCTIONS: Record<string, EagerFn> = {
     for (let i = 0; i < len; i += 1) {
       if (match(critRange.cells[i]!)) {
         const s = sumRange.cells[i]!;
+        if (s.t === 'error') return s;
         if (s.t === 'number') total += s.v;
       }
     }
@@ -482,6 +528,7 @@ const EAGER_FUNCTIONS: Record<string, EagerFn> = {
     for (let i = 0; i < len; i += 1) {
       if (match(critRange.cells[i]!)) {
         const s = avgRange.cells[i]!;
+        if (s.t === 'error') return s;
         if (s.t === 'number') { total += s.v; count += 1; }
       }
     }
@@ -519,6 +566,7 @@ const EAGER_FUNCTIONS: Record<string, EagerFn> = {
     for (let idx = 0; idx < len; idx += 1) {
       if (pairs.every((p) => p.match(p.range.cells[idx]!))) {
         const s = sumRange.cells[idx]!;
+        if (s.t === 'error') return s;
         if (s.t === 'number') total += s.v;
       }
     }
@@ -957,21 +1005,50 @@ const EAGER_FUNCTIONS: Record<string, EagerFn> = {
     const v = toScalar(args[0]!); if (v.t === 'error') return v;
     const f = toScalar(args[1]!); if (f.t === 'error') return f;
     const fmt = (toStringVal(f) as string).trim();
+    if (!fmt) return errVal('#VALUE!');
+    const upper = fmt.toUpperCase();
+    const isDateMask = upper === 'YYYY-MM-DD' || upper === 'MM/DD/YYYY' || upper === 'DD/MM/YYYY'
+      || upper === 'MMM D, YYYY' || upper === 'YYYY' || upper === 'MM' || upper === 'DD' || upper === 'MMM';
+    const pctMatch = !isDateMask ? /^([#0,]*[0#])(?:\.([0#]+))?%$/.exec(fmt) : null;
+    const numMatch = !isDateMask && !pctMatch ? /^(?:([$€£₹¥]|CA\$|A\$))?([#0,]*[0#])(?:\.([0#]+))?$/.exec(fmt) : null;
+    if (!isDateMask && !pctMatch && !numMatch) {
+      return errVal('#VALUE!');
+    }
     const num = toNumber(v);
     if (typeof num === 'string') return strVal(toStringVal(v) as string);
-    const upper = fmt.toUpperCase();
-    if (upper === 'YYYY-MM-DD') return strVal(formatExcelDate(num, 'YYYY-MM-DD'));
-    if (upper === 'MM/DD/YYYY') return strVal(formatExcelDate(num, 'MM/DD/YYYY'));
-    if (upper === 'MMM D, YYYY') return strVal(formatExcelDate(num, 'MMM D, YYYY'));
-    if (fmt.endsWith('%')) {
-      const dot = fmt.indexOf('.');
-      const decimals = dot >= 0 ? fmt.length - dot - 2 : 0;
-      return strVal(`${(num * 100).toFixed(Math.max(0, decimals))}%`);
+    if (isDateMask) {
+      const whole = Math.floor(num);
+      if (whole < MIN_EXCEL_SERIAL) return errVal('#NUM!');
+      if (upper === 'YYYY-MM-DD') return strVal(formatExcelDate(whole, 'YYYY-MM-DD'));
+      if (upper === 'MM/DD/YYYY') return strVal(formatExcelDate(whole, 'MM/DD/YYYY'));
+      if (upper === 'MMM D, YYYY') return strVal(formatExcelDate(whole, 'MMM D, YYYY'));
+      const d = excelSerialToUtcDate(whole);
+      const y = String(d.getUTCFullYear());
+      const mm = String(d.getUTCMonth() + 1).padStart(2, '0');
+      const dd = String(d.getUTCDate()).padStart(2, '0');
+      const mmm = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'][d.getUTCMonth()]!;
+      if (upper === 'DD/MM/YYYY') return strVal(`${dd}/${mm}/${y}`);
+      if (upper === 'YYYY') return strVal(y);
+      if (upper === 'MM') return strVal(mm);
+      if (upper === 'DD') return strVal(dd);
+      return strVal(mmm);
     }
-    const currency = fmt.startsWith('$') ? 'USD' : fmt.startsWith('€') ? 'EUR' : fmt.startsWith('£') ? 'GBP' : fmt.startsWith('₹') ? 'INR' : undefined;
-    const thousands = fmt.includes(',');
-    const dot = fmt.indexOf('.');
-    const decimals = dot >= 0 ? fmt.slice(dot + 1).replace(/[^0#]/g, '').length : 0;
+    if (pctMatch) {
+      const thousands = pctMatch[1]!.includes(',');
+      const decimals = pctMatch[2]?.length ?? 0;
+      return strVal(`${formatNumberValue(num * 100, { decimals, thousands })}%`);
+    }
+    const sym = numMatch![1];
+    const currency = sym === '$' ? 'USD'
+      : sym === '€' ? 'EUR'
+      : sym === '£' ? 'GBP'
+      : sym === '₹' ? 'INR'
+      : sym === '¥' ? 'JPY'
+      : sym === 'CA$' ? 'CAD'
+      : sym === 'A$' ? 'AUD'
+      : undefined;
+    const thousands = numMatch![2]!.includes(',');
+    const decimals = numMatch![3]?.length ?? 0;
     return strVal(formatNumberValue(num, { currency, decimals, thousands }));
   },
 
@@ -991,29 +1068,41 @@ const EAGER_FUNCTIONS: Record<string, EagerFn> = {
     const y = toNumber(toScalar(args[0]!)); if (typeof y === 'string') return errVal(y);
     const m = toNumber(toScalar(args[1]!)); if (typeof m === 'string') return errVal(m);
     const d = toNumber(toScalar(args[2]!)); if (typeof d === 'string') return errVal(d);
-    const year = Math.trunc(y) < 1900 ? Math.trunc(y) + 1900 : Math.trunc(y);
-    return numVal(ymdToExcelSerial(year, Math.trunc(m), Math.trunc(d)));
+    const rawYear = Math.trunc(y);
+    if (rawYear < 0 || rawYear >= 10000) return errVal('#NUM!');
+    const year = rawYear < 1900 ? rawYear + 1900 : rawYear;
+    const serial = ymdToExcelSerial(year, Math.trunc(m), Math.trunc(d));
+    return serial < MIN_EXCEL_SERIAL ? errVal('#NUM!') : numVal(serial);
   },
   YEAR(args) {
     if (args.length !== 1) return errVal('#VALUE!');
     const n = toNumber(toScalar(args[0]!)); if (typeof n === 'string') return errVal(n);
-    return numVal(excelSerialToUtcDate(n).getUTCFullYear());
+    const whole = Math.floor(n);
+    if (whole < MIN_EXCEL_SERIAL) return errVal('#NUM!');
+    return numVal(excelSerialToUtcDate(whole).getUTCFullYear());
   },
   MONTH(args) {
     if (args.length !== 1) return errVal('#VALUE!');
     const n = toNumber(toScalar(args[0]!)); if (typeof n === 'string') return errVal(n);
-    return numVal(excelSerialToUtcDate(n).getUTCMonth() + 1);
+    const whole = Math.floor(n);
+    if (whole < MIN_EXCEL_SERIAL) return errVal('#NUM!');
+    return numVal(excelSerialToUtcDate(whole).getUTCMonth() + 1);
   },
   DAY(args) {
     if (args.length !== 1) return errVal('#VALUE!');
     const n = toNumber(toScalar(args[0]!)); if (typeof n === 'string') return errVal(n);
-    return numVal(excelSerialToUtcDate(n).getUTCDate());
+    const whole = Math.floor(n);
+    if (whole < MIN_EXCEL_SERIAL) return errVal('#NUM!');
+    return numVal(excelSerialToUtcDate(whole).getUTCDate());
   },
   DAYS(args) {
     if (args.length !== 2) return errVal('#VALUE!');
     const endD = toNumber(toScalar(args[0]!)); if (typeof endD === 'string') return errVal(endD);
     const startD = toNumber(toScalar(args[1]!)); if (typeof startD === 'string') return errVal(startD);
-    return numVal(Math.floor(endD) - Math.floor(startD));
+    const endWhole = Math.floor(endD);
+    const startWhole = Math.floor(startD);
+    if (endWhole < MIN_EXCEL_SERIAL || startWhole < MIN_EXCEL_SERIAL) return errVal('#NUM!');
+    return numVal(endWhole - startWhole);
   },
   EDATE(args) {
     if (args.length !== 2) return errVal('#VALUE!');

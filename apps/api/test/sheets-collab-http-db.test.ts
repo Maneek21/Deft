@@ -1,25 +1,37 @@
 /**
- * Spreadsheets v1 PR 2 integration tests: live collab persistence into
- * `document_spreadsheets`, server-side formula evaluation (`computed_json`),
- * `GET /api/documents/:id/sheet`, `writeDocument` on live & cold sheets,
- * awareness `sheetSelection` allowlist, and `DEFT_SHEETS_ENABLED=false` refusal.
+ * Spreadsheets v1 PR 2 integration tests:
+ * - Live collab persistence into `document_spreadsheets`, server-side formula
+ *   evaluation (`computed_json`), `computed_revision` sync, `documents.ydoc_state` NULL.
+ * - Pre-apply malformed-frame rejection (no fitsFast bypass): rogue Y.Doc root
+ *   and invalid ColumnMeta rejected with 4413 before apply/broadcast.
+ * - Server-mediated permanent sort (`POST /api/documents/:id/sheet/sort`) +
+ *   delayed socket row-delete racing server permanent sort (tombstone prevents
+ *   row resurrection), revision CAS (`409 REVISION_CHANGED`), role & kind guards.
+ * - Stale `computed_revision < documents.revision` cold read fallback (decodes
+ *   `ydoc_state` & evaluates fresh formulas without bumping revision).
+ * - `writeDocument` on live & cold sheets, awareness `sheetSelection` allowlist,
+ *   `SHEET_HEAP_FACTOR`, and `DEFT_SHEETS_ENABLED=false` refusal.
  *
  * Run:
  *   DATABASE_URL=... DEFT_TEST_DATABASE_URL=... pnpm --filter @deft/api test test/sheets-collab-http-db.test.ts
  */
 import assert from 'node:assert/strict';
 import test, { after, before } from 'node:test';
+import * as Y from 'yjs';
 import {
   a1ToCanonical,
   cellKey,
   SHEET_YDOC_KEYS,
   SPREADSHEET_SHELL_CONTENT,
+  yDocToSnapshot,
   type SheetComputedV1,
   type SheetSnapshotV1,
 } from '@deft/sheet-schema';
 import { relayedAwarenessState } from '../src/collab/awareness.js';
-import { setCollabLimitsForTest } from '../src/collab/limits.js';
-import { closeDb } from '../src/lib/db.js';
+import { setCollabLimitsForTest, SHEET_HEAP_FACTOR } from '../src/collab/limits.js';
+import { writeStore } from '../src/collab/persistence.js';
+import { collabStateForTest } from '../src/collab/server.js';
+import { closeDb, db } from '../src/lib/db.js';
 import { writeDocument } from '../src/lib/document-writer.js';
 import { documentRoutes } from '../src/routes/documents.js';
 import { driveRoutes } from '../src/routes/drives.js';
@@ -109,6 +121,11 @@ test('live collab persists spreadsheet state to document_spreadsheets, evaluates
     try {
       await Promise.all([clientA.waitSynced(), clientB.waitSynced()]);
 
+      // Loaded spreadsheet reserves memory using SHEET_HEAP_FACTOR (20×)
+      const encodedNow = collabStateForTest().encodedBytes(doc.id);
+      assert.ok(encodedNow && encodedNow > 0);
+      assert.ok(collabStateForTest().reservedBytes >= encodedNow * SHEET_HEAP_FACTOR);
+
       const rows = clientA.ydoc.getArray<string>(SHEET_YDOC_KEYS.rows).toArray();
       const cols = clientA.ydoc.getArray<string>(SHEET_YDOC_KEYS.cols).toArray();
       assert.equal(rows.length, 100);
@@ -154,15 +171,20 @@ test('live collab persists spreadsheet state to document_spreadsheets, evaluates
     // Wait for unload + final derived store to land in document_spreadsheets
     await pollUntil(async () => {
       const { rows: [row] } = await fx!.client.query(
-        'SELECT populated_cell_count, ydoc_state IS NOT NULL AS has_state, computed_json FROM document_spreadsheets WHERE document_id = $1',
+        'SELECT populated_cell_count, ydoc_state IS NOT NULL AS has_state, size_bytes, computed_revision FROM document_spreadsheets WHERE document_id = $1',
         [doc.id],
       );
-      return row?.populated_cell_count === 4 && row?.has_state === true;
+      return row?.populated_cell_count === 4 && row?.has_state === true && Number(row?.size_bytes) > 0;
     }, 'spreadsheet persisted to document_spreadsheets', 5000);
 
-    // Verify documents shell invariants: ydoc_state stays NULL, content_json stays sentinel, content_text indexed!
+    // Verify documents shell invariants: ydoc_state stays NULL, content_json stays sentinel,
+    // content_text indexed, and computed_revision matches documents.revision!
     const { rows: [docRow] } = await fx!.client.query(
-      'SELECT ydoc_state, content_json, content_text, size_bytes FROM documents WHERE id = $1',
+      'SELECT revision, ydoc_state, content_json, content_text, size_bytes FROM documents WHERE id = $1',
+      [doc.id],
+    );
+    const { rows: [sheetRow] } = await fx!.client.query(
+      'SELECT computed_revision, size_bytes FROM document_spreadsheets WHERE document_id = $1',
       [doc.id],
     );
     assert.equal(docRow.ydoc_state, null);
@@ -170,6 +192,242 @@ test('live collab persists spreadsheet state to document_spreadsheets, evaluates
     assert.ok(String(docRow.content_text).includes('QuarterlyTarget'));
     assert.ok(String(docRow.content_text).includes('400'));
     assert.ok(Number(docRow.size_bytes) > 0);
+    assert.equal(Number(sheetRow.size_bytes), Number(docRow.size_bytes));
+    assert.equal(Number(sheetRow.computed_revision), Number(docRow.revision));
+  });
+});
+
+test('pre-apply collab validation rejects disallowed root keys and malformed ColumnMeta without mutating live doc (spec §1.4)', async (t) => {
+  if (!fx || !srv) return t.skip(SKIP);
+
+  await withSheetsFlag('true', async () => {
+    const createRes = await fx!.request(fx!.people.member, 'POST', '/api/documents', {
+      drive_id: fx!.workspaceDriveId,
+      kind: 'spreadsheet',
+      title: 'Pre-apply Guard',
+    });
+    assert.equal(createRes.status, 201);
+    const { document: doc } = (await createRes.json()) as { document: { id: string } };
+
+    const tokenGood = await tokenFor(fx!.people.member.id, fx!.orgId);
+    const tokenBad1 = await tokenFor(fx!.people.admin.id, fx!.orgId);
+    const tokenBad2 = await tokenFor(fx!.people.admin.id, fx!.orgId);
+
+    const observer = connectCollab({ url: srv!.url, documentId: doc.id, token: tokenGood });
+    const rogueRootClient = connectCollab({ url: srv!.url, documentId: doc.id, token: tokenBad1 });
+
+    try {
+      await Promise.all([observer.waitSynced(), rogueRootClient.waitSynced()]);
+
+      // 1. Disallowed Y.Doc root key (well below 1.8 MB fast-accept threshold -> proves no fitsFast bypass!)
+      rogueRootClient.ydoc.transact(() => {
+        rogueRootClient.ydoc.getMap('rogue_root').set('evil', 'payload');
+      });
+      const closed1 = await rogueRootClient.waitClosed(3000);
+      assert.equal(closed1.code, 4413);
+      assert.equal(observer.ydoc.share.has('rogue_root'), false);
+
+      // 2. Malformed ColumnMeta object
+      const badColClient = connectCollab({ url: srv!.url, documentId: doc.id, token: tokenBad2 });
+      try {
+        await badColClient.waitSynced();
+        const cols = badColClient.ydoc.getArray<string>(SHEET_YDOC_KEYS.cols).toArray();
+        badColClient.ydoc.transact(() => {
+          badColClient.ydoc.getMap(SHEET_YDOC_KEYS.colMeta).set(cols[0]!, { name: 'Bad', type: 'not-a-type', width: 120 });
+        });
+        const closed2 = await badColClient.waitClosed(3000);
+        assert.equal(closed2.code, 4413);
+        const observerMeta = observer.ydoc.getMap<{ type: string }>(SHEET_YDOC_KEYS.colMeta).get(cols[0]!);
+        assert.equal(observerMeta?.type, 'auto');
+      } finally {
+        badColClient.destroy();
+      }
+    } finally {
+      rogueRootClient.destroy();
+      observer.destroy();
+    }
+    await collabStateForTest().unloadIdle(5000);
+  });
+});
+
+test('delayed socket row-delete racing server permanent sort keeps deleted row excluded via tombstone (spec §1.3)', async (t) => {
+  if (!fx || !srv) return t.skip(SKIP);
+
+  await withSheetsFlag('true', async () => {
+    const createRes = await fx!.request(fx!.people.member, 'POST', '/api/documents', {
+      drive_id: fx!.workspaceDriveId,
+      kind: 'spreadsheet',
+      title: 'Sort Tombstone Race',
+    });
+    assert.equal(createRes.status, 201);
+    const { document: doc } = (await createRes.json()) as { document: { id: string } };
+
+    // Also create a rich-text doc to verify 400 WRONG_DOCUMENT_KIND on sheet endpoints
+    const textRes = await fx!.request(fx!.people.member, 'POST', '/api/documents', {
+      drive_id: fx!.workspaceDriveId,
+      kind: 'document',
+      title: 'Not A Sheet',
+    });
+    assert.equal(textRes.status, 201);
+    const { document: textDoc } = (await textRes.json()) as { document: { id: string } };
+    const wrongGet = await fx!.request(fx!.people.member, 'GET', `/api/documents/${textDoc.id}/sheet`);
+    assert.equal(wrongGet.status, 400);
+    assert.equal(((await wrongGet.json()) as { code: string }).code, 'WRONG_DOCUMENT_KIND');
+
+    const tokenA = await tokenFor(fx!.people.member.id, fx!.orgId);
+    const tokenB = await tokenFor(fx!.people.admin.id, fx!.orgId);
+    const clientA = connectCollab({ url: srv!.url, documentId: doc.id, token: tokenA });
+    const clientB = connectCollab({ url: srv!.url, documentId: doc.id, token: tokenB });
+
+    try {
+      await Promise.all([clientA.waitSynced(), clientB.waitSynced()]);
+
+      // Populate rows 0..3: row 0 header ("Score"), rows 1..3 values 30, 10, 20
+      const rows = clientA.ydoc.getArray<string>(SHEET_YDOC_KEYS.rows).toArray();
+      const cols = clientA.ydoc.getArray<string>(SHEET_YDOC_KEYS.cols).toArray();
+      const [rHeader, r30, r10, r20] = [rows[0]!, rows[1]!, rows[2]!, rows[3]!];
+      const c0 = cols[0]!;
+
+      clientA.ydoc.transact(() => {
+        const cells = clientA.ydoc.getMap(SHEET_YDOC_KEYS.cells);
+        cells.set(cellKey(rHeader, c0), 'Score');
+        cells.set(cellKey(r30, c0), 30);
+        cells.set(cellKey(r10, c0), 10);
+        cells.set(cellKey(r20, c0), 20);
+      });
+      await pollUntil(() => clientB.ydoc.getMap(SHEET_YDOC_KEYS.cells).get(cellKey(r20, c0)) === 20, 'clientB synced data');
+
+      // Client B goes offline and deletes row r10 atomically (removing from sheet_rows + writing tombstone)
+      clientB.offline();
+      clientB.ydoc.transact(() => {
+        const yRows = clientB.ydoc.getArray<string>(SHEET_YDOC_KEYS.rows);
+        const idx = yRows.toArray().indexOf(r10);
+        assert.ok(idx >= 0);
+        yRows.delete(idx, 1);
+        clientB.ydoc.getMap(SHEET_YDOC_KEYS.deletedRows).set(r10, true);
+      });
+
+      // Meanwhile, server executes permanent sort ascending (preserving header row)
+      const staleSortRes = await fx!.request(fx!.people.member, 'POST', `/api/documents/${doc.id}/sheet/sort`, {
+        col_id: c0,
+        direction: 'asc',
+        preserve_header_row: true,
+        expected_revision: 999999,
+      });
+      assert.equal(staleSortRes.status, 409);
+      assert.equal(((await staleSortRes.json()) as { code: string }).code, 'REVISION_CHANGED');
+
+      const sortRes = await fx!.request(fx!.people.member, 'POST', `/api/documents/${doc.id}/sheet/sort`, {
+        col_id: c0,
+        direction: 'asc',
+        preserve_header_row: true,
+      });
+      assert.equal(sortRes.status, 200);
+
+      // Verify sorted order before Client B reconnects: rHeader, r10, r20, r30
+      await pollUntil(() => {
+        const snap = yDocToSnapshot(clientA.ydoc);
+        return snap.rows[0] === rHeader && snap.rows[1] === r10 && snap.rows[2] === r20 && snap.rows[3] === r30;
+      }, 'clientA received permanent sort');
+
+      // Client B comes back online and delivers the delayed deletion of r10!
+      clientB.online();
+      await pollUntil(() => clientA.ydoc.getMap(SHEET_YDOC_KEYS.deletedRows).get(r10) === true, 'tombstone converged');
+
+      // r10 must stay excluded on BOTH Client A and REST GET /sheet (never resurrected by the sort!)
+      const clientASnap = yDocToSnapshot(clientA.ydoc);
+      assert.equal(clientASnap.rows.includes(r10), false);
+      assert.deepEqual(clientASnap.rows.slice(0, 3), [rHeader, r20, r30]);
+
+      const afterRes = await fx!.request(fx!.people.member, 'GET', `/api/documents/${doc.id}/sheet`);
+      assert.equal(afterRes.status, 200);
+      const afterBody = (await afterRes.json()) as { sheet: { snapshot: SheetSnapshotV1 } };
+      assert.equal(afterBody.sheet.snapshot.rows.includes(r10), false);
+      assert.deepEqual(afterBody.sheet.snapshot.rows.slice(0, 3), [rHeader, r20, r30]);
+    } finally {
+      clientA.destroy();
+      clientB.destroy();
+    }
+    await collabStateForTest().unloadIdle(5000);
+  });
+});
+
+test('cold read falls back to decoding ydoc_state when computed_revision < documents.revision without bumping revision', async (t) => {
+  if (!fx || !srv) return t.skip(SKIP);
+
+  await withSheetsFlag('true', async () => {
+    const createRes = await fx!.request(fx!.people.member, 'POST', '/api/documents', {
+      drive_id: fx!.workspaceDriveId,
+      kind: 'spreadsheet',
+      title: 'Stale Cache Recovery',
+    });
+    assert.equal(createRes.status, 201);
+    const { document: doc } = (await createRes.json()) as { document: { id: string } };
+
+    // Perform an initial derived write so ydoc_state & computed_revision are populated
+    await writeDocument({
+      documentId: doc.id,
+      orgId: fx!.orgId,
+      actor: { kind: 'user', userId: fx!.people.member.id },
+      reason: 'import',
+      mutate: (ydoc) => {
+        const rows = ydoc.getArray<string>(SHEET_YDOC_KEYS.rows).toArray();
+        const cols = ydoc.getArray<string>(SHEET_YDOC_KEYS.cols).toArray();
+        ydoc.getMap(SHEET_YDOC_KEYS.cells).set(cellKey(rows[0]!, cols[0]!), 10);
+        ydoc.getMap(SHEET_YDOC_KEYS.cells).set(cellKey(rows[0]!, cols[1]!), `=#{${rows[0]!}:${cols[0]!}}*5`);
+      },
+    });
+
+    // Simulate a state-only collab store (derived: null) that bumps documents.revision
+    // and writes a newer ydoc_state while leaving computed_revision behind!
+    const { rows: [beforeRow] } = await fx!.client.query(
+      'SELECT d.revision, s.ydoc_state, s.computed_revision FROM documents d JOIN document_spreadsheets s ON s.document_id = d.id WHERE d.id = $1',
+      [doc.id],
+    );
+    const ydoc = new Y.Doc();
+    let k0: string;
+    let k1: string;
+    try {
+      Y.applyUpdate(ydoc, new Uint8Array(beforeRow.ydoc_state));
+      const rows = ydoc.getArray<string>(SHEET_YDOC_KEYS.rows).toArray();
+      const cols = ydoc.getArray<string>(SHEET_YDOC_KEYS.cols).toArray();
+      k0 = cellKey(rows[0]!, cols[0]!);
+      k1 = cellKey(rows[0]!, cols[1]!);
+      ydoc.getMap(SHEET_YDOC_KEYS.cells).set(k0, 99);
+      const nextState = Y.encodeStateAsUpdate(ydoc);
+      const bumpedRev = await writeStore(db, {
+        documentId: doc.id,
+        orgId: fx!.orgId,
+        kind: 'spreadsheet',
+        state: nextState,
+        derived: null,
+        editedBy: fx!.people.member.id,
+        editedAt: new Date(),
+      });
+      assert.equal(bumpedRev, Number(beforeRow.revision) + 1);
+    } finally {
+      ydoc.destroy();
+    }
+
+    // Confirm computed_revision is strictly behind documents.revision
+    const { rows: [staleRow] } = await fx!.client.query(
+      'SELECT d.revision, s.computed_revision FROM documents d JOIN document_spreadsheets s ON s.document_id = d.id WHERE d.id = $1',
+      [doc.id],
+    );
+    assert.ok(Number(staleRow.computed_revision) < Number(staleRow.revision));
+
+    // Cold GET /sheet must evaluate fresh ydoc_state (99 * 5 = 495) without changing documents.revision
+    const getRes = await fx!.request(fx!.people.member, 'GET', `/api/documents/${doc.id}/sheet`);
+    assert.equal(getRes.status, 200);
+    const body = (await getRes.json()) as {
+      sheet: { revision: number; snapshot: SheetSnapshotV1; computed: SheetComputedV1 };
+    };
+    assert.equal(body.sheet.revision, Number(staleRow.revision));
+    assert.equal(body.sheet.snapshot.cells[k0!], 99);
+    assert.equal((body.sheet.computed.values[k1!] as { v: number }).v, 495);
+
+    const { rows: [afterRow] } = await fx!.client.query('SELECT revision FROM documents WHERE id = $1', [doc.id]);
+    assert.equal(Number(afterRow.revision), Number(staleRow.revision));
   });
 });
 

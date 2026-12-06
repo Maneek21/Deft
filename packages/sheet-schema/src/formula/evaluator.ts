@@ -3,13 +3,14 @@
 import { formatComputedValue } from '../format.js';
 import { cellKey, parseCellKey } from '../ids.js';
 import { SHEET_LIMITS } from '../limits.js';
-import type {
-  CellRawValue,
-  ColumnMeta,
-  ComputedCellValue,
-  SheetComputedV1,
-  SheetErrorCode,
-  SheetSnapshotV1,
+import {
+  unescapeLiteralCell,
+  type CellRawValue,
+  type ColumnMeta,
+  type ComputedCellValue,
+  type SheetComputedV1,
+  type SheetErrorCode,
+  type SheetSnapshotV1,
 } from '../types.js';
 import {
   boolVal,
@@ -444,7 +445,7 @@ export class SheetEvaluator {
         return sc;
       }
       if (!raw.startsWith('=')) {
-        const sc = strVal(raw);
+        const sc = strVal(unescapeLiteralCell(raw));
         this.storeScalar(key, sc);
         return sc;
       }

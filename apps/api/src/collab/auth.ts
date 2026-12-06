@@ -11,6 +11,7 @@ import { db } from '../lib/db.js';
 import type { DocRole } from '../lib/document-access.js';
 import { documentRoleFor, roleAtLeast } from '../lib/document-access.js';
 import { requireActiveOrgMembership } from '../lib/org-membership.js';
+import { sheetsEnabled } from '../lib/sheets-flag.js';
 import { verifyWebAccess } from '../lib/web-sessions.js';
 import type { CollabCloseCode } from './limits.js';
 
@@ -55,11 +56,10 @@ export async function authenticateCollab(i: { token: string; documentName: strin
   }
   const role = await documentRoleFor(payload.id, payload.org_id, documentId);
   if (!role) throw new CollabRefusal('forbidden');
-  // PR 1 does not yet wire spreadsheet live Yjs persistence (PR 2 adds the format
-  // adapter); fail closed on /collab for spreadsheets (and when sheets are disabled).
+  // Fail closed on /collab for spreadsheets when the off switch is disabled.
   const [row] = await db.select({ kind: documents.kind }).from(documents)
     .where(and(eq(documents.id, documentId), eq(documents.org_id, payload.org_id))).limit(1);
-  if (row?.kind === 'spreadsheet') throw new CollabRefusal('forbidden');
+  if (row?.kind === 'spreadsheet' && !sheetsEnabled()) throw new CollabRefusal('forbidden');
   return {
     orgId: payload.org_id,
     userId: payload.id,

@@ -148,7 +148,12 @@ import * as Y from 'yjs';
 import { drives, type DocumentKind } from '@deft/db/documents';
 import { users } from '@deft/db/schema';
 import { DOCUMENT_FRAGMENT, ensureBlockIds, yDocToJson } from '@deft/doc-schema';
-import { SHEET_YDOC_KEYS, type SheetSnapshotV1 } from '@deft/sheet-schema';
+import {
+  countPopulatedCellsInYDoc,
+  SheetValidationError,
+  validateSheetYDoc,
+  type SheetSnapshotV1,
+} from '@deft/sheet-schema';
 import { db } from '../lib/db.js';
 import { documentRoleFor, roleAtLeast, type DocRole } from '../lib/document-access.js';
 import { accessLossBarrierCovers, currentAccessGeneration } from '../lib/document-access-change.js';
@@ -166,7 +171,7 @@ import { liveBlockCredits, mergeBlockCreditsBack, resolveBlockCredits, trackTran
 import {
   AWARENESS_CLIENTS_PER_CONNECTION, AWARENESS_FRAME_MAX_BYTES, AWARENESS_STATE_MAX_BYTES, COLLAB_CLOSE, COLLAB_LIMITS, encodedStateBytes, HEAP_FACTOR,
   liveEditingEnabled,
-  MAX_FRAME_BYTES, withinSizeCap, type CollabCloseCode,
+  MAX_FRAME_BYTES, SHEET_HEAP_FACTOR, withinSizeCap, type CollabCloseCode,
 } from './limits.js';
 import {
   applyRowToDoc, deriveContentForKind, derivedIsBehindForKind, lockDocumentState, markSizeWarning, readDocumentState, runStoredListeners, SYSTEM_ORIGIN,
@@ -180,7 +185,7 @@ type Tx = Parameters<Parameters<typeof db.transaction>[0]>[0];
 /** Who makes a non-socket write: a person, an agent (Defty carries the person who asked), or the system. */
 export type CollabActor = { kind: 'user' | 'agent' | 'system'; userId: string; askerId?: string; actionId?: string };
 
-export type DocumentWriteReason = 'agent_edit' | 'suggestion' | 'restore' | 'import' | 'template' | 'move_fix';
+export type DocumentWriteReason = 'agent_edit' | 'suggestion' | 'restore' | 'import' | 'template' | 'move_fix' | 'sheet_sort';
 /**
  * BUSY: live editing can't take the write now (its memory budget is spent, the server is shutting down, or a loaded
  * document didn't become live); try again later. INVALID_CONTENT: the
@@ -532,8 +537,9 @@ function createCollabServer(): CollabServer {
    * have grown it (growth landing during a store isn't lost when that store
    * finishes), times HEAP_FACTOR, plus a write's scratch copy while one runs.
    */
+  const heapFactorFor = (kind: DocumentKind) => (kind === 'spreadsheet' ? SHEET_HEAP_FACTOR : HEAP_FACTOR);
   const slotMemory = (slot: DocSlot) =>
-    (slot.loaded ? Math.max(slot.estimateBytes, slot.size.estimate * HEAP_FACTOR) : slot.estimateBytes) + slot.scratchBytes;
+    (slot.loaded ? Math.max(slot.estimateBytes, slot.size.estimate * heapFactorFor(slot.kind)) : slot.estimateBytes) + slot.scratchBytes;
   const memoryEstimate = () => {
     let total = coldReservedBytes;
     for (const slot of docs.values()) total += slotMemory(slot);
@@ -736,7 +742,8 @@ function createCollabServer(): CollabServer {
   function normalizedBytes(scratch: Y.Doc, kind: DocumentKind = 'document'): { bytes: number; exact: boolean; bound: number } {
     let derived = true;
     try {
-      deriveContentForKind(scratch, kind);
+      if (kind === 'spreadsheet') validateSheetYDoc(scratch, { allowOverCellCap: true });
+      else deriveContentForKind(scratch, kind);
     } catch {
       derived = false;
     }
@@ -807,7 +814,10 @@ function createCollabServer(): CollabServer {
       return dropFrame(entry, connection, 'tooLarge');
     }
     const heldBack = heldBackOf(document);
-    if (account.fitsFast(charge)) {
+    // Spreadsheets never take the fitsFast shortcut (spec §1.4): every writable
+    // socket frame is structurally validated (and cell-cap checked) on a scratch
+    // copy before Hocuspocus applies or broadcasts it.
+    if (slot.kind !== 'spreadsheet' && account.fitsFast(charge)) {
       admissions.set(connection, { slot, account, seq: account.admit(charge), measured: null, heldBack });
       return true;
     }
@@ -819,11 +829,16 @@ function createCollabServer(): CollabServer {
       withUpdate = scratchCopy(document);
       Y.applyUpdate(withUpdate, update);
       if (slot.kind === 'spreadsheet') {
-        const beforeCells = document.getMap(SHEET_YDOC_KEYS.cells).size;
-        const afterCells = withUpdate.getMap(SHEET_YDOC_KEYS.cells).size;
+        const beforeCells = countPopulatedCellsInYDoc(document);
+        const { populatedCells: afterCells } = validateSheetYDoc(withUpdate, { allowOverCellCap: true });
         if (!withinSheetCellCap(beforeCells, afterCells)) return dropFrame(entry, connection, 'tooLarge');
+        markSizeWarning(withUpdate, encodedStateBytes(withUpdate));
+        const bytes = encodedStateBytes(withUpdate);
+        const exact = heldBackNothing(withUpdate);
+        after = { bytes, exact, bound: exact ? bytes : boundFor(withUpdate, bytes) };
+      } else {
+        after = normalizedBytes(withUpdate, slot.kind);
       }
-      after = normalizedBytes(withUpdate, slot.kind);
       // Over the cap, it may still pass by being no larger than before,
       // measured the same way.
       if (after.bytes > COLLAB_LIMITS.docMaxBytes) before = normalizedCopyBytes(document, slot.kind).bytes;
@@ -1043,7 +1058,7 @@ function createCollabServer(): CollabServer {
     }
     slot.revision = revision;
     account.rebase(measured.bytes, measured.covered);
-    slot.estimateBytes = state.byteLength * HEAP_FACTOR;
+    slot.estimateBytes = state.byteLength * heapFactorFor(slot.kind);
     if (slot.lastEdit === edit) slot.lastEdit = null;
     if (slot.changeCounter === counter) slot.stateDirty = false;
     if (derived && !derivedStored) {
@@ -1296,7 +1311,7 @@ function createCollabServer(): CollabServer {
         // Stored by a store of ydoc_state alone: derived straight away.
         const derivedDirty = row.state !== null && derivedIsBehindForKind(document, row);
         Object.assign(slot, {
-          kind: row.kind, loaded: true, revision: row.revision, estimateBytes: bytes * HEAP_FACTOR,
+          kind: row.kind, loaded: true, revision: row.revision, estimateBytes: bytes * heapFactorFor(row.kind),
           lastDerivedJson: row.json, lastDerivedSnapshot: row.sheetSnapshot, derivedDirty,
           size: new SizeAccount(loadedSize(document, bytes, row.state === null || derivedDirty, row.kind)),
         });
@@ -1549,7 +1564,13 @@ function createCollabServer(): CollabServer {
     let derived: DerivedContent;
     try {
       derived = deriveContentForKind(doc, row.kind);
-    } catch {
+    } catch (error) {
+      if (
+        error instanceof SheetValidationError
+        && (error.code === 'CELL_LIMIT_EXCEEDED' || error.code === 'ROW_LIMIT_EXCEEDED' || error.code === 'COL_LIMIT_EXCEEDED')
+      ) {
+        throw new DocumentWriteRefused('TOO_LARGE');
+      }
       throw new DocumentWriteRefused('INVALID_CONTENT');
     }
     // Resolved after the derive wrote block ids back, so a block the write made has its id.
@@ -1597,7 +1618,7 @@ function createCollabServer(): CollabServer {
         const account = slot.size;
         const scratch = new Y.Doc();
         // The scratch copy is a second copy of the document in memory while the write runs.
-        slot.scratchBytes = account.estimate * HEAP_FACTOR;
+        slot.scratchBytes = account.estimate * heapFactorFor(slot.kind);
         // The reservation: the write's change is admitted (charged as its
         // delta against the live document) as soon as it is measured, before
         // its store is awaited; a write that then fails gives it back.
@@ -1641,7 +1662,7 @@ function createCollabServer(): CollabServer {
           if (slot.changeCounter === counter) {
             slot.stateDirty = false;
             slot.derivedDirty = false;
-            slot.estimateBytes = written.state.byteLength * HEAP_FACTOR;
+            slot.estimateBytes = written.state.byteLength * heapFactorFor(slot.kind);
           }
           const handed = {
             written, accumulated: takeEditors(slot), previousJson: previousJson ?? written.row.json,
