@@ -48,7 +48,7 @@ import { DocumentHeader } from './src/components/documents/document-header';
 const noop = () => {};
 createRoot(document.getElementById('root')).render(
   <div style={{ width: window.__width || '100%' }}>
-    <DocumentHeader title={window.__title} breadcrumb={window.__crumbs} role="edit" presence={[]} status={null} isTemplate={false}
+    <DocumentHeader title={window.__title} breadcrumb={window.__crumbs} role="edit" guest={false} presence={[]} status={null} isTemplate={false}
       onHistory={noop} onShare={noop} onCopyLink={noop} onMove={noop} onToggleTemplate={noop} onDelete={noop} />
   </div>);`;
 
