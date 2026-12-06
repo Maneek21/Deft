@@ -655,7 +655,7 @@ test('tester: a retry naming a person from another workspace as the asker is ref
   assert.equal(answered, null, `not answered with ${first.versionId}`);
 });
 
-test('I3: a guest with edit who cannot see the asker gets no name from the live state, the version list or the version detail', { skip: !url && SKIP }, async () => {
+test('I3: a guest with edit who cannot see the asker gets no name from the live state, and no version list or detail at all (G2)', { skip: !url && SKIP }, async () => {
   const { people } = fx!;
   const asker = await fx!.addPerson({ role: 'member' });
   await fx!.client.query("UPDATE users SET name = 'Zelda Quill' WHERE id = $1", [asker]);
@@ -675,15 +675,15 @@ test('I3: a guest with edit who cannot see the asker gets no name from the live 
   assert.equal(stored!.name, 'Agent edit: Tidy the opening');
   assert.ok(!JSON.stringify(stored).includes('Zelda'), 'no name in the version row');
 
+  // G2 (the owner's ruling of 4 Dec 2026): a guest sees only the current document, so neither the list nor a
+  // version answers them, and the refusal names nobody.
   const list = await call(people.guest, 'GET', `/api/documents/${doc}/versions`);
-  assert.equal(list.status, 200);
-  assert.ok(!JSON.stringify(list.body).includes('Zelda'), 'no name in the version list');
-  const listed = list.body.versions.find((row: { id: string }) => row.id === versionId);
-  assert.equal(listed.name, "Defty, at A collaborator's request: Tidy the opening", 'Defty is named to everyone; the hidden asker is not');
+  assert.equal(list.status, 403);
+  assert.equal(list.body.code, 'FORBIDDEN_ROLE');
+  assert.ok(!JSON.stringify(list.body).includes('Zelda'), 'no name in the refusal');
   const detail = await call(people.guest, 'GET', `/api/documents/${doc}/versions/${versionId}`);
-  assert.equal(detail.status, 200);
-  assert.ok(!JSON.stringify(detail.body).includes('Zelda'), 'no name in the version detail');
-  assert.equal(detail.body.version.name, listed.name);
+  assert.equal(detail.status, 403);
+  assert.ok(!JSON.stringify(detail.body).includes('Zelda'), 'no name in the refusal');
 
   // Someone who may see everyone reads the names.
   const forMember = await call(people.member, 'GET', `/api/documents/${doc}/versions/${versionId}`);
