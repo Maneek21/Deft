@@ -134,6 +134,7 @@ import {
 import { compareVersions } from '../lib/document-diff.js';
 import { listBlockAuthors, withLiveCredits } from '../lib/document-authors.js';
 import { liveBlockCreditsOf } from '../collab/server.js';
+import { readCurrentSheet } from '../lib/sheets.js';
 
 export const documentRoutes = new Hono();
 /** Mounted at /api/document-templates (M1). */
@@ -422,6 +423,39 @@ documentRoutes.get('/:id', async (c) => {
     return c.json({ document: { ...body, role: roleNow } });
   } catch (error) {
     return failed(c, error, 'load the document');
+  }
+});
+
+// GET /api/documents/:id/sheet (needs view; returns current snapshot + computed values).
+documentRoutes.get('/:id/sheet', async (c) => {
+  try {
+    if (!sheetsEnabled()) return c.json(NOT_FOUND, 404);
+    const user = c.get('user');
+    const documentId = c.req.param('id');
+    const state = await db.transaction(async (tx) => {
+      const role = await documentRoleFor(user.id, user.org_id, documentId, tx);
+      if (!role) return null;
+      const sheet = await readCurrentSheet(user.org_id, documentId, tx);
+      if (!sheet) return null;
+      return { role, sheet };
+    }, READ_SNAPSHOT);
+    if (!state) return c.json(NOT_FOUND, 404);
+    const roleNow = await documentRoleFor(user.id, user.org_id, documentId);
+    if (!roleNow) return c.json(NOT_FOUND, 404);
+    return c.json({
+      sheet: {
+        document_id: state.sheet.documentId,
+        revision: state.sheet.revision,
+        role: roleNow,
+        row_count: state.sheet.rowCount,
+        col_count: state.sheet.colCount,
+        populated_cell_count: state.sheet.populatedCellCount,
+        snapshot: state.sheet.snapshot,
+        computed: state.sheet.computed,
+      },
+    });
+  } catch (error) {
+    return failed(c, error, 'load the spreadsheet');
   }
 });
 

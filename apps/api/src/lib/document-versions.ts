@@ -345,6 +345,7 @@ export function withAutomaticVersionsPaused<T>(orgId: string, documentId: string
 
 /** The automatic version (the header). */
 async function saveAutomaticVersion(e: DocumentStoredEvent): Promise<void> {
+  if (e.kind === 'spreadsheet') return;
   if (restoring.has(docKey(e.orgId, e.documentId))) return;
   const now = versionClock();
   const [recent] = await db.select({ id: documentVersions.id }).from(documentVersions).where(and(
@@ -381,6 +382,7 @@ async function setInCurrent(x: Executor, orgId: string, documentId: string, json
  * latest content.
  */
 async function syncAttachmentsInCurrent(e: DocumentStoredEvent): Promise<void> {
+  if (e.kind === 'spreadsheet') return;
   try {
     await reconcileDocumentAttachments(e.orgId, e.documentId);
     return;

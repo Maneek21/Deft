@@ -7,7 +7,9 @@
 //   claim someone else's id);
 // - `user.color`: `#RRGGBB`, the caret colour, or nothing;
 // - `cursor`: `{ anchor, head }` as Yjs relative positions in the document's
-//   fragment (what CollaborationCaret's cursor plugin reads), or null.
+//   fragment (what CollaborationCaret's cursor plugin reads), or null;
+// - `sheetSelection`: `{ startRowId, startColId, endRowId, endColId }` for a
+//   spreadsheet selection (stable opaque row/col ids only), or null.
 // Everything else (a name, an email, y-tiptap's `lastSelection`, which only
 // the client itself reads, any field of a client's own) is dropped before the
 // state is applied or re-broadcast. Each viewer's editor resolves the id to a
@@ -16,6 +18,8 @@
 import { DOCUMENT_FRAGMENT } from '@deft/doc-schema';
 
 const COLOR = /^#[0-9a-fA-F]{6}$/;
+const ROW_ID = /^r[0-9A-Za-z]{1,12}$/;
+const COL_ID = /^c[0-9A-Za-z]{1,12}$/;
 
 type Json = Record<string, unknown>;
 
@@ -56,6 +60,19 @@ export function relayedAwarenessState(state: unknown, userId: string): Json {
     const anchor = relativePositionOf(claimed.cursor.anchor);
     const head = relativePositionOf(claimed.cursor.head);
     if (anchor && head) out.cursor = { anchor, head };
+  }
+  if (claimed.sheetSelection === null) {
+    out.sheetSelection = null;
+  } else if (isObject(claimed.sheetSelection)) {
+    const { startRowId, startColId, endRowId, endColId } = claimed.sheetSelection;
+    if (
+      typeof startRowId === 'string' && ROW_ID.test(startRowId) &&
+      typeof endRowId === 'string' && ROW_ID.test(endRowId) &&
+      typeof startColId === 'string' && COL_ID.test(startColId) &&
+      typeof endColId === 'string' && COL_ID.test(endColId)
+    ) {
+      out.sheetSelection = { startRowId, startColId, endRowId, endColId };
+    }
   }
   return out;
 }
