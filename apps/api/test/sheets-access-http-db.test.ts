@@ -7,10 +7,18 @@
  *   DATABASE_URL=... DEFT_TEST_DATABASE_URL=... pnpm --filter @deft/api test test/sheets-access-http-db.test.ts
  */
 import assert from 'node:assert/strict';
+import { randomUUID } from 'node:crypto';
 import test, { after, before } from 'node:test';
 import { SPREADSHEET_SHELL_CONTENT } from '@deft/sheet-schema';
-import { closeDb } from '../src/lib/db.js';
+import { closeDb, db } from '../src/lib/db.js';
+import { approveAction } from '../src/lib/agent-approval-resolver.js';
 import { runDocumentReadTool } from '../src/lib/agent-document-tools.js';
+import {
+  DOCUMENT_EDIT_ACTION,
+  executeDocumentEditAction,
+  suggestionRetryOf,
+} from '../src/lib/document-suggestions.js';
+import { DRIVES_DOCUMENTS } from '../src/lib/workspace-export/datasets-documents.js';
 import { documentRoutes } from '../src/routes/documents.js';
 import { driveRoutes } from '../src/routes/drives.js';
 import { searchRoutes } from '../src/routes/search.js';
@@ -96,6 +104,12 @@ test('creating a spreadsheet creates both documents (kind=spreadsheet) and docum
         [plainDocId, fx!.orgId],
       ),
       /not a spreadsheet/,
+    );
+
+    // Trigger must refuse mutating documents.kind after creation.
+    await assert.rejects(
+      fx!.client.query(`UPDATE documents SET kind = 'document' WHERE id = $1`, [created.document.id]),
+      /immutable/,
     );
 
     // GET /:id?content=1 returns sheet payload and never leaks shell sentinel as content_json.
@@ -226,4 +240,112 @@ test('DEFT_SHEETS_ENABLED=false hides spreadsheets fail-closed across every rout
     assert.equal(restored.status, 200);
     assert.equal(((await restored.json()) as { document: { title: string } }).document.title, 'FlagSwitchBudget');
   });
+});
+
+test('disabling sheets preserves pending spreadsheet edit suggestions across approval attempts and workspace export retains snapshots without ydoc_state', async (t) => {
+  if (!fx) return t.skip(SKIP);
+
+  let sheetId = '';
+  await withSheetsFlag('true', async () => {
+    const res = await fx!.request(fx!.people.member, 'POST', '/api/documents', {
+      drive_id: fx!.workspaceDriveId,
+      kind: 'spreadsheet',
+      title: 'ExportAndPendingSheet',
+    });
+    assert.equal(res.status, 201);
+    sheetId = ((await res.json()) as { document: { id: string } }).document.id;
+  });
+
+  // Seed a pending agent_action + document_suggestion targeting the spreadsheet.
+  const messageId = randomUUID();
+  const actionId = randomUUID();
+  const suggestionId = randomUUID();
+  await fx!.client.query(
+    `INSERT INTO messages (id, org_id, space_id, user_id, content)
+     VALUES ($1, $2, $3, $4, 'I have a spreadsheet suggestion')`,
+    [messageId, fx!.orgId, fx!.spaces.team, fx!.people.agentUser],
+  );
+  await fx!.client.query(
+    `INSERT INTO agent_actions (id, org_id, user_id, conversation_id, message_id, source, action, approval_tier, params, approval_status)
+     VALUES ($1, $2, $3, $4, $5, 'mention', $6, 'quick', $7::jsonb, 'pending')`,
+    [actionId, fx!.orgId, fx!.people.member, fx!.spaces.team, messageId, DOCUMENT_EDIT_ACTION, JSON.stringify({ document_id: sheetId, summary: 'Update cells' })],
+  );
+  await fx!.client.query(
+    `INSERT INTO document_suggestions
+      (id, org_id, document_id, action_id, asker_user_id, agent_user_id, base_json, base_revision, ops, proposed_json, changed_block_ids, status)
+     VALUES ($1, $2, $3, $4, $5, $6, '{}'::jsonb, 1, '[]'::jsonb, '{}'::jsonb, ARRAY['b1'], 'pending')`,
+    [suggestionId, fx!.orgId, sheetId, actionId, fx!.people.member, fx!.people.agentUser],
+  );
+
+  try {
+    await withSheetsFlag('false', async () => {
+      // 1. Approving while disabled must fail non-terminally with FEATURE_DISABLED and keep both rows pending.
+      const approval = await approveAction(actionId, fx!.people.member);
+      assert.equal(approval.status, 'error');
+      assert.equal(approval.code, 'FEATURE_DISABLED');
+
+      const { rows: [actionRow] } = await fx!.client.query(
+        'SELECT approval_status FROM agent_actions WHERE id = $1',
+        [actionId],
+      );
+      const { rows: [sugRow] } = await fx!.client.query(
+        'SELECT status FROM document_suggestions WHERE id = $1',
+        [suggestionId],
+      );
+      assert.equal(actionRow.approval_status, 'pending');
+      assert.equal(sugRow.status, 'pending');
+
+      // 2. Direct executor defense-in-depth also emits a recognized FEATURE_DISABLED retry code.
+      const claimToken = randomUUID();
+      await fx!.client.query(
+        `UPDATE document_suggestions
+         SET status = 'applying', claim_token = $2, selected_block_ids = ARRAY['b1'], reviewed_revision = 1
+         WHERE id = $1`,
+        [suggestionId, claimToken],
+      );
+      const outcome = await executeDocumentEditAction({ orgId: fx!.orgId, actionId, claimToken });
+      assert.equal(outcome.success, false);
+      assert.equal(suggestionRetryOf(outcome), 'FEATURE_DISABLED');
+
+      await fx!.client.query(
+        `UPDATE document_suggestions
+         SET status = 'pending', claim_token = NULL, selected_block_ids = NULL, reviewed_revision = NULL
+         WHERE id = $1`,
+        [suggestionId],
+      );
+
+      // 3. Workspace export datasets still include documents.kind and data/document_spreadsheets.jsonl
+      //    (without ydoc_state, preserving G2) even when DEFT_SHEETS_ENABLED=false.
+      const exportCtx = { orgId: fx!.orgId, scope: { kind: 'workspace' as const } };
+      const docsDataset = DRIVES_DOCUMENTS.find((d) => d.path === 'data/documents.jsonl');
+      const sheetsDataset = DRIVES_DOCUMENTS.find((d) => d.path === 'data/document_spreadsheets.jsonl');
+      assert.ok(docsDataset);
+      assert.ok(sheetsDataset);
+
+      const docsRows = (await db.execute(docsDataset.query(exportCtx))).rows as Array<Record<string, unknown>>;
+      const exportedDoc = docsRows.find((r) => r.id === sheetId);
+      assert.ok(exportedDoc);
+      assert.equal(exportedDoc.kind, 'spreadsheet');
+
+      const sheetRows = (await db.execute(sheetsDataset.query(exportCtx))).rows as Array<Record<string, unknown>>;
+      const exportedSheet = sheetRows.find((r) => r.document_id === sheetId);
+      assert.ok(exportedSheet);
+      assert.equal(exportedSheet.format_version, 1);
+      assert.equal('ydoc_state' in exportedSheet, false);
+      assert.ok(exportedSheet.snapshot_json && typeof exportedSheet.snapshot_json === 'object');
+    });
+
+    // Re-enabling sheets still finds the suggestion pending and intact.
+    await withSheetsFlag('true', async () => {
+      const { rows: [sugRow] } = await fx!.client.query(
+        'SELECT status FROM document_suggestions WHERE id = $1',
+        [suggestionId],
+      );
+      assert.equal(sugRow.status, 'pending');
+    });
+  } finally {
+    await fx!.client.query('DELETE FROM document_suggestions WHERE id = $1', [suggestionId]);
+    await fx!.client.query('DELETE FROM agent_actions WHERE id = $1', [actionId]);
+    await fx!.client.query('DELETE FROM messages WHERE id = $1', [messageId]);
+  }
 });

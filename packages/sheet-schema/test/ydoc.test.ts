@@ -7,8 +7,11 @@ import {
   colIndexToLetter,
   countPopulatedCellsInYDoc,
   createEmptySheetSnapshot,
+  escapeLiteralCell,
   formatA1Range,
   formatA1Ref,
+  isEscapedLiteralRaw,
+  isFormulaRaw,
   letterToColIndex,
   newColId,
   newRowId,
@@ -16,11 +19,15 @@ import {
   parseA1Ref,
   parseCellKey,
   SHEET_CELLS_KEY,
+  SHEET_DELETED_ROWS_KEY,
   SHEET_LIMITS,
+  SHEET_ROWS_KEY,
   sheetToYDoc,
   SheetValidationError,
   SPREADSHEET_SHELL_CONTENT,
+  unescapeLiteralCell,
   validateSheetSnapshot,
+  validateSheetYDoc,
   yDocToSheet,
 } from '../src/index.js';
 
@@ -139,4 +146,93 @@ test('SPREADSHEET_SHELL_CONTENT sentinel is frozen and distinct from TipTap doc'
   assert.equal(Object.isFrozen(SPREADSHEET_SHELL_CONTENT), true);
   assert.equal(SPREADSHEET_SHELL_CONTENT.type, 'spreadsheet_shell');
   assert.notEqual((SPREADSHEET_SHELL_CONTENT as { type: string }).type, 'doc');
+});
+
+test('validateSheetYDoc rejects disallowed root keys and honors deletion tombstones across concurrent sort & restore', () => {
+  const snap = createEmptySheetSnapshot(3, 2);
+  const doc = sheetToYDoc(snap);
+  try {
+    assert.deepEqual(validateSheetYDoc(doc), { populatedCells: 0 });
+
+    // Tombstoning row 1 excludes it even if a concurrent sort re-inserts it in sheet_rows
+    const r1 = snap.rows[1]!;
+    doc.transact(() => {
+      doc.getMap<boolean>(SHEET_DELETED_ROWS_KEY).set(r1, true);
+      doc.getArray<string>(SHEET_ROWS_KEY).push([r1]);
+    });
+    const afterTombstone = yDocToSheet(doc);
+    assert.equal(afterTombstone.rows.includes(r1), false);
+    assert.equal(afterTombstone.rows.length, 2);
+
+    // Version restore clears the tombstone and brings r1 back
+    applySheetSnapshotToYDoc(doc, snap);
+    const afterRestore = yDocToSheet(doc);
+    assert.equal(afterRestore.rows.includes(r1), true);
+    assert.equal(afterRestore.rows.length, 3);
+
+    // Rogue root shared type is refused pre-apply
+    doc.getMap('rogue_root').set('x', 1);
+    assert.throws(() => validateSheetYDoc(doc), (err: unknown) => {
+      return err instanceof SheetValidationError && err.code === 'INVALID_SHEET';
+    });
+  } finally {
+    doc.destroy();
+  }
+});
+
+test('reversible leading-apostrophe literal escaping distinguishes formulas from literal strings', () => {
+  assert.equal(isFormulaRaw('=SUM(A1:A5)'), true);
+  assert.equal(isFormulaRaw("'=SUM(A1:A5)"), false);
+  assert.equal(isEscapedLiteralRaw("'=SUM(A1:A5)"), true);
+  assert.equal(escapeLiteralCell('=SUM(A1:A5)'), "'=SUM(A1:A5)");
+  assert.equal(unescapeLiteralCell(escapeLiteralCell('=SUM(A1:A5)')), '=SUM(A1:A5)');
+  assert.equal(escapeLiteralCell("'hello"), "''hello");
+  assert.equal(unescapeLiteralCell(escapeLiteralCell("'hello")), "'hello");
+  assert.equal(escapeLiteralCell('plain'), 'plain');
+  assert.equal(unescapeLiteralCell('plain'), 'plain');
+});
+
+test('validateSheetYDoc strictly rejects invalid meta bounds, formatVersion, malformed ColumnMeta, and orphan junk', () => {
+  const withDoc = (mutate: (doc: ReturnType<typeof sheetToYDoc>, snap: ReturnType<typeof createEmptySheetSnapshot>) => void) => {
+    const snap = createEmptySheetSnapshot(3, 2);
+    const doc = sheetToYDoc(snap);
+    try {
+      mutate(doc, snap);
+      assert.throws(() => validateSheetYDoc(doc), (err: unknown) => {
+        return err instanceof SheetValidationError && err.code === 'INVALID_SHEET';
+      });
+    } finally {
+      doc.destroy();
+    }
+  };
+
+  // Unsupported formatVersion
+  withDoc((doc) => { doc.getMap('sheet_meta').set('formatVersion', 2); });
+  // Missing formatVersion
+  withDoc((doc) => { doc.getMap('sheet_meta').delete('formatVersion'); });
+  // Out-of-bounds frozenRows / frozenCols
+  withDoc((doc) => { doc.getMap('sheet_meta').set('frozenRows', -1); });
+  withDoc((doc) => { doc.getMap('sheet_meta').set('frozenRows', 21); });
+  withDoc((doc) => { doc.getMap('sheet_meta').set('frozenCols', 11); });
+  // Malformed ColumnMeta on live column (width out of range, unknown type, extra keys, options on non-select)
+  withDoc((doc, snap) => {
+    doc.getMap('sheet_col_meta').set(snap.cols[0]!, { name: 'A', type: 'auto', width: 9999 });
+  });
+  withDoc((doc, snap) => {
+    doc.getMap('sheet_col_meta').set(snap.cols[0]!, { name: 'A', type: 'bogus', width: 120 });
+  });
+  withDoc((doc, snap) => {
+    doc.getMap('sheet_col_meta').set(snap.cols[0]!, { name: 'A', type: 'auto', width: 120, extra: true });
+  });
+  withDoc((doc, snap) => {
+    doc.getMap('sheet_col_meta').set(snap.cols[0]!, { name: 'A', type: 'text', width: 120, options: [{ id: '1', label: 'X' }] });
+  });
+  // Orphan malformed ColumnMeta on a non-existent valid column ID
+  withDoc((doc) => {
+    doc.getMap('sheet_col_meta').set('c_orphan12', { name: '', type: 'auto', width: 120 });
+  });
+  // Orphan non-primitive cell value under a tombstoned/missing row
+  withDoc((doc, snap) => {
+    doc.getMap('sheet_cells').set(`r_orphan12:${snap.cols[0]!}`, { nested: true });
+  });
 });

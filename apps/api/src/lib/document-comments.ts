@@ -53,6 +53,7 @@ import { documentCommentReplies, documentComments, documents, type DocumentComme
 import { extractNativeMentions, NativeMentionLimitError } from '@deft/shared';
 import { getDocumentSchema, jsonToText, markdownToJson } from '@deft/doc-schema';
 import { db } from './db.js';
+import { sheetsEnabled } from './sheets-flag.js';
 import { documentRoleFor, roleAtLeast, type DocRole } from './document-access.js';
 import { liveDocumentState } from './agent-document-write-tools.js';
 import { createNotificationIfAllowed } from './notification-policy.js';
@@ -486,10 +487,13 @@ export async function pendingCommentPreview(userId: string, orgId: string, actio
     eq(documents.id, thread.document_id), eq(documents.org_id, orgId), eq(documents.is_deleted, false),
   )).limit(1);
   if (!document) return null;
+  const quote = thread.anchor && 'quote' in thread.anchor && typeof thread.anchor.quote === 'string' && thread.anchor.quote.trim()
+    ? thread.anchor.quote
+    : null;
   return {
     document: { id: thread.document_id, title: document.title.trim() || 'Untitled' },
     block_id: thread.block_id,
-    quote: typeof thread.anchor?.quote === 'string' && thread.anchor.quote.trim() ? thread.anchor.quote : null,
+    quote,
     body_json: thread.body_json,
   };
 }
@@ -536,10 +540,10 @@ export async function publishAgentComment(i: { orgId: string; actionId: string; 
       const role = await documentRoleFor(thread.author_user_id, i.orgId, thread.document_id, tx);
       if (!role) throw notFound();
       if (!roleAtLeast(role, 'comment')) throw cannotComment();
-      const [live] = await tx.select({ id: documents.id }).from(documents).where(and(
+      const [live] = await tx.select({ id: documents.id, kind: documents.kind }).from(documents).where(and(
         eq(documents.id, thread.document_id), eq(documents.org_id, i.orgId), eq(documents.is_deleted, false),
       )).limit(1);
-      if (!live) throw notFound();
+      if (!live || (live.kind === 'spreadsheet' && !sheetsEnabled())) throw notFound();
       await tx.update(documentComments).set({ is_deleted: false, created_at: new Date(), updated_at: new Date() })
         .where(and(eq(documentComments.id, commentId), eq(documentComments.org_id, i.orgId)));
       const result = { document_id: thread.document_id, comment_id: commentId, url: `/d/${thread.document_id}` };

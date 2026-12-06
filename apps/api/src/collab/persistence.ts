@@ -32,7 +32,11 @@ import { isDeepStrictEqual } from 'node:util';
 import { and, eq, sql } from 'drizzle-orm';
 import type { PgUpdateSetSource } from 'drizzle-orm/pg-core';
 import * as Y from 'yjs';
+<<<<<<< HEAD
 import { documentSpreadsheets, documents, type DocumentKind } from '@deft/db/documents';
+=======
+import { documents, type DocumentKind } from '@deft/db/documents';
+>>>>>>> sheets/v1-1-data-and-access
 import { DOCUMENT_FRAGMENT, ensureBlockIds, jsonToText, jsonToYDoc, yDocToJson } from '@deft/doc-schema';
 import type { SheetComputedV1, SheetSnapshotV1 } from '@deft/sheet-schema';
 import { db } from '../lib/db.js';

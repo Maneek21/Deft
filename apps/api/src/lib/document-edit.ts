@@ -83,6 +83,7 @@ import { blockHash, DOCUMENT_FRAGMENT, jsonToYDoc, markdownToJson, topLevelBlock
 import { deriveContent, type JSONContent } from '../collab/persistence.js';
 import { logAuditEvent } from './audit.js';
 import { db } from './db.js';
+import { sheetsEnabled } from './sheets-flag.js';
 import { documentRoleFor, roleAtLeast } from './document-access.js';
 import { createVersionInTx, isGuest, withAutomaticVersionsPaused } from './document-versions.js';
 import { DocumentRefusal } from './documents.js';
@@ -779,6 +780,11 @@ export async function undoAgentEdit(i: { orgId: string; actionId: string; userId
   if (rows.length === 0) throw editNotFound();
   // Every document first, so a refusal changes nothing.
   for (const row of rows) {
+    if (!sheetsEnabled()) {
+      const [docRow] = await db.select({ kind: documents.kind }).from(documents)
+        .where(and(eq(documents.id, row.document_id), eq(documents.org_id, i.orgId))).limit(1);
+      if (docRow?.kind === 'spreadsheet') throw editNotFound();
+    }
     const role = await documentRoleFor(i.userId, i.orgId, row.document_id);
     if (!role) throw editNotFound();
     if (!roleAtLeast(role, 'edit')) throw new DocumentRefusal(403, 'FORBIDDEN_ROLE', 'Undoing an edit needs can edit');

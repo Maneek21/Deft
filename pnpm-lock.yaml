@@ -67,6 +67,9 @@ importers:
       '@deft/shared':
         specifier: workspace:*
         version: link:../../packages/shared
+      '@deft/sheet-schema':
+        specifier: workspace:*
+        version: link:../../packages/sheet-schema
       '@hocuspocus/server':
         specifier: 4.9.0
         version: 4.9.0(y-protocols@1.0.7(yjs@13.6.33))(yjs@13.6.33)
@@ -158,6 +161,9 @@ importers:
       '@deft/shared':
         specifier: workspace:*
         version: link:../../packages/shared
+      '@deft/sheet-schema':
+        specifier: workspace:*
+        version: link:../../packages/sheet-schema
       '@dnd-kit/core':
         specifier: ^6.3.1
         version: 6.3.1(react-dom@19.3.1(react@19.3.1))(react@19.3.1)
@@ -493,6 +499,22 @@ importers:
       zod:
         specifier: ^4.6.7
         version: 4.6.7
+    devDependencies:
+      '@types/node':
+        specifier: ^26.6.5
+        version: 26.6.5
+      tsx:
+        specifier: ^4.23.15
+        version: 4.23.15
+      typescript:
+        specifier: ^6.0.3
+        version: 6.0.3
+
+  packages/sheet-schema:
+    dependencies:
+      yjs:
+        specifier: 13.6.33
+        version: 13.6.33
     devDependencies:
       '@types/node':
         specifier: ^26.6.5
