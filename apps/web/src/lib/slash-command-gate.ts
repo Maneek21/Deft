@@ -18,7 +18,7 @@ export function interceptsBare(name: string, only?: readonly string[]): boolean 
   return (BARE_COMMANDS as readonly string[]).includes(name) && permitted(name, only);
 }
 
-/** The composer's action buttons (Create task draft, New note) show only for commands it acts on. */
+/** The composer's action buttons (Create task draft, New document) show only for commands it acts on. */
 export function offersCommand(name: string, only?: readonly string[]): boolean {
   return permitted(name, only);
 }

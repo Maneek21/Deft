@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { getDocumentSchema } from '@deft/doc-schema';
 import {
-  commentBodyFromText, commentBodyText, commentByline, commentHighlights, editCommentDraft, pickCommentMention,
+  commentBodyFromText, commentBodyText, commentByline, commentHighlights, commentsEmptyText, editCommentDraft, pickCommentMention,
   type CommentComposerDraft, type CommentThread,
 } from './document-comments';
 
@@ -104,6 +104,14 @@ test('N1: typing before picks moves them; a letter after a name and back keeps i
   const renamed = editCommentDraft(draft, draft.text.replace('Hi @Ann Lee', 'Hi @Ann Lea'));
   assert.deepEqual(mentionIds(renamed), ['u-ann-2']);
   assert.deepEqual(mentionIds(editCommentDraft(renamed, draft.text)), ['u-ann-2'], 'typed back by hand, it is text, not the first person');
+});
+
+test('VID-Q1: with every comment resolved, Open (0) says "No open comments", not "No comments yet"', () => {
+  assert.equal(commentsEmptyText('open', 2, true), 'No open comments.');
+  assert.equal(commentsEmptyText('open', 2, false), 'No open comments.');
+  assert.equal(commentsEmptyText('open', 0, true), 'No comments yet. Select text in the document and choose Comment.');
+  assert.equal(commentsEmptyText('open', 0, false), 'No comments yet.');
+  assert.equal(commentsEmptyText('resolved', 0, true), 'No resolved comments.');
 });
 
 const person = (id: string, name: string) => ({ id, name });

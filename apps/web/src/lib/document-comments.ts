@@ -166,6 +166,17 @@ export function commentByline(comment: { author: CommentPerson; agent: CommentPe
   return { text: `${author} via ${comment.agent.name}`, agent: true };
 }
 
+/**
+ * What the Comments tab says when its list is empty: "No resolved comments." on Resolved; on Open, "No open
+ * comments." once every comment is resolved (VID-Q1), else "No comments yet." (with how to start one for
+ * someone who can comment).
+ */
+export function commentsEmptyText(filter: 'open' | 'resolved', resolvedCount: number, canComment: boolean): string {
+  if (filter === 'resolved') return 'No resolved comments.';
+  if (resolvedCount > 0) return 'No open comments.';
+  return canComment ? 'No comments yet. Select text in the document and choose Comment.' : 'No comments yet.';
+}
+
 /** The open threads that have a place in the text, for the editor's highlights. */
 export function commentHighlights(threads: readonly CommentThread[] | null | undefined): CommentHighlight[] {
   const out: CommentHighlight[] = [];

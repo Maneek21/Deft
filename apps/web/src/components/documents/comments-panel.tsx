@@ -30,7 +30,7 @@ import useSWR from 'swr';
 import { api } from '@/lib/api';
 import { formatDateTime, formatRelative } from '@/lib/time';
 import {
-  commentBodyFromText, commentByline, editCommentDraft, MAX_COMMENT_CHARS, pickCommentMention,
+  commentBodyFromText, commentByline, commentsEmptyText, editCommentDraft, MAX_COMMENT_CHARS, pickCommentMention,
   type CommentBodyJson, type CommentComposerDraft, type CommentDraft, type CommentPerson, type CommentThread,
 } from '@/lib/document-comments';
 import { mentionQueryAtCursor, type MentionSelection } from '@/lib/mention-suggestions';
@@ -333,7 +333,7 @@ export function CommentsPanel({ documentId, scope, role, selfId, draft, onDraftD
         </div>
       ) : shown.length === 0 ? (
         <p className="text-[13px]" style={{ color: 'var(--on-surface-variant)' }}>
-          {filter === 'resolved' ? 'No resolved comments.' : canComment ? 'No comments yet. Select text in the document and choose Comment.' : 'No comments yet.'}
+          {commentsEmptyText(filter, resolved.length, canComment)}
         </p>
       ) : (
         <ol aria-label={filter === 'open' ? 'Open comments' : 'Resolved comments'} className="flex min-w-0 flex-col gap-2">
