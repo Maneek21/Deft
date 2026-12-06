@@ -30,7 +30,8 @@ import useSWR from 'swr';
 import { api } from '@/lib/api';
 import { formatDateTime, formatRelative } from '@/lib/time';
 import {
-  commentBodyFromText, commentByline, MAX_COMMENT_CHARS, type CommentBodyJson, type CommentDraft, type CommentMention, type CommentPerson, type CommentThread,
+  commentBodyFromText, commentByline, commentsEmptyText, editCommentDraft, MAX_COMMENT_CHARS, pickCommentMention,
+  type CommentBodyJson, type CommentComposerDraft, type CommentDraft, type CommentPerson, type CommentThread,
 } from '@/lib/document-comments';
 import { mentionQueryAtCursor, type MentionSelection } from '@/lib/mention-suggestions';
 import { AIBadge } from '@/components/ai-badge';
@@ -76,15 +77,18 @@ function Byline({ who, at }: { who: { author: CommentPerson; agent: CommentPerso
 type MentionQuery = { query: string; from: number; to: number };
 
 /** People picked from the @ list (I2), not the special @here and @all, which mean nothing on a comment. */
-const pickedPerson = (selection: MentionSelection): CommentMention | null =>
+const pickedPerson = (selection: MentionSelection): { id: string; name: string } | null =>
   selection.type === 'person' && selection.id !== 'here' && selection.id !== 'all' ? { id: selection.id, name: selection.name } : null;
+
+const EMPTY_DRAFT: CommentComposerDraft = { text: '', mentions: [] };
 
 function Composer({ label, submitLabel, busy, onSubmit, onCancel, autoFocus }: {
   label: string; submitLabel: string; busy: boolean; onSubmit: (body: CommentBodyJson) => Promise<boolean>; onCancel?: () => void; autoFocus?: boolean;
 }) {
-  const [text, setText] = useState('');
-  // The people picked from the @ list, in order: their "@{name}" in the text is posted as their mention.
-  const [mentions, setMentions] = useState<CommentMention[]>([]);
+  // The text and the people picked from the @ list, each bound to its own "@{name}" in the text, which is posted
+  // as their mention (N1: two people of one name keep their own picks however the text is edited).
+  const [draft, setDraft] = useState<CommentComposerDraft>(EMPTY_DRAFT);
+  const text = draft.text;
   const [mention, setMention] = useState<MentionQuery | null>(null);
   const field = useRef<HTMLTextAreaElement>(null);
   // Where the caret goes once a picked name is in the text.
@@ -98,7 +102,8 @@ function Composer({ label, submitLabel, busy, onSubmit, onCancel, autoFocus }: {
   }, [text]);
   const change = (event: ChangeEvent<HTMLTextAreaElement>) => {
     const value = event.target.value;
-    setText(value);
+    const caretAt = event.target.selectionStart;
+    setDraft((current) => editCommentDraft(current, value, caretAt));
     const end = event.target.selectionStart;
     const typed = mentionQueryAtCursor(value.slice(0, end));
     setMention(typed ? { query: typed.query, from: end - typed.length, to: end } : null);
@@ -108,19 +113,14 @@ function Composer({ label, submitLabel, busy, onSubmit, onCancel, autoFocus }: {
     const at = mention;
     setMention(null);
     if (!person || !at) return;
-    const inserted = `@${person.name} `;
-    caret.current = at.from + inserted.length;
-    setText((current) => (current.slice(0, at.from) + inserted + current.slice(at.to)).slice(0, MAX_COMMENT_CHARS));
-    setMentions((current) => [...current, person]);
+    caret.current = at.from + person.name.length + 2;
+    setDraft((current) => pickCommentMention(current, at, person));
   };
   const submit = async (event: FormEvent) => {
     event.preventDefault();
     if (!text.trim() || busy) return;
     setMention(null);
-    if (await onSubmit(commentBodyFromText(text, mentions))) {
-      setText('');
-      setMentions([]);
-    }
+    if (await onSubmit(commentBodyFromText(draft.text, draft.mentions))) setDraft(EMPTY_DRAFT);
   };
   return (
     <form onSubmit={(event) => { void submit(event); }} className="flex min-w-0 flex-col gap-2">
@@ -333,7 +333,7 @@ export function CommentsPanel({ documentId, scope, role, selfId, draft, onDraftD
         </div>
       ) : shown.length === 0 ? (
         <p className="text-[13px]" style={{ color: 'var(--on-surface-variant)' }}>
-          {filter === 'resolved' ? 'No resolved comments.' : canComment ? 'No comments yet. Select text in the document and choose Comment.' : 'No comments yet.'}
+          {commentsEmptyText(filter, resolved.length, canComment)}
         </p>
       ) : (
         <ol aria-label={filter === 'open' ? 'Open comments' : 'Resolved comments'} className="flex min-w-0 flex-col gap-2">

@@ -68,7 +68,8 @@
 // Agent edits (M4; the rules are in lib/document-edit.ts): POST
 // /agent-edits/:actionId/undo takes no body and needs edit on the document
 // the action edited. An action that isn't there, or whose document the
-// caller can't open, is 404; below edit is 403 FORBIDDEN_ROLE; the writer's
+// caller can't open, is 404; below edit, or a guest (G2: an undo brings back
+// earlier content), is 403 FORBIDDEN_ROLE; the writer's
 // refusals answer as for a restore. It answers { restored_block_ids,
 // conflicted_block_ids }; undoing again restores nothing.
 //
@@ -632,7 +633,7 @@ documentRoutes.post('/:id/versions/:vid/remove-content', async (c) => {
   }
 });
 
-// POST /api/documents/agent-edits/:actionId/undo (needs edit): puts back the blocks an agent's direct edit changed.
+// POST /api/documents/agent-edits/:actionId/undo (needs edit; never a guest, G2): puts back the blocks an agent's direct edit changed.
 documentRoutes.post('/agent-edits/:actionId/undo', async (c) => {
   try {
     const user = c.get('user');

@@ -68,7 +68,11 @@ export async function undoDocumentEdit(client: { post: (path: string, body?: unk
     return { ok: true, message: conflicted === 0 ? 'Undone.' : `Undone, except ${plural(conflicted)} someone has changed since.` };
   }
   if (res.status === 404) return { ok: false, message: 'This edit can\'t be undone: the document isn\'t available to you.' };
-  if (res.status === 403) return { ok: false, message: 'You need edit access to undo this edit.' };
+  if (res.status === 403) {
+    // G2: a guest with edit is refused too, and told why rather than to ask for edit access.
+    const guest = typeof body?.error === 'string' && body.error.startsWith('Guests');
+    return { ok: false, message: guest ? 'Guests can\'t undo an edit: they see only the current document.' : 'You need edit access to undo this edit.' };
+  }
   if (res.status === 503) return { ok: false, message: 'Busy, try again in a moment.' };
   return { ok: false, message: typeof body?.error === 'string' && body.error.trim() ? body.error : 'Could not undo the edit.' };
 }

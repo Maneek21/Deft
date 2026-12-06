@@ -120,7 +120,7 @@ import { asStoredNotificationType, EXPIRED_SUGGESTION_SUBTYPE } from './notifica
 import { enqueue, QUEUE_NAMES } from './queues.js';
 import { DOCUMENT_ACCESS_LOST_RESOLUTION, onAccessLossInTx, type DocumentAccessChange } from './document-access-change.js';
 import { applyDocumentEditDirect, applyOpsToJson, DocumentEditRefused, type DocumentEditOp } from './document-edit.js';
-import { createVersionInTx, HIDDEN_PERSON_NAME } from './document-versions.js';
+import { createVersionInTx, HIDDEN_PERSON_NAME, isGuest } from './document-versions.js';
 import { DocumentRefusal } from './documents.js';
 import { DocumentWriteRefused } from './document-writer.js';
 import { requesterKeepsSourceRoomsSql } from './module-action-visibility.js';
@@ -1064,7 +1064,11 @@ function previousInProposed(proposed: unknown): Map<string, string | null> {
  * it in the proposed document (`previous_block_id`, an id only: applying puts
  * a block the document doesn't have after it, and the review's preview does
  * the same through proposalOrder), with the document revision the review was
- * read at: applying passes it back.
+ * read at: applying passes it back. A guest sees only the current document
+ * (G2), so for a guest `before` is the block as it is now (null when it is
+ * gone), never the stored base when that differs; `conflict` still says it
+ * changed. Once the suggestion is settled its proposal is history too, so a
+ * guest's `after` is then the block as it is now as well.
  */
 export async function reviewSuggestion(i: { orgId: string; suggestionId: string; userId: string; documentId?: string }): Promise<SuggestionReview & {
   revision: number; summary: string; created_at: Date; expires_at: Date;
@@ -1080,14 +1084,17 @@ export async function reviewSuggestion(i: { orgId: string; suggestionId: string;
   const base = blocksById(row.base_json);
   const proposed = blocksById(row.proposed_json);
   const previous = previousInProposed(row.proposed_json);
+  const guest = await isGuest(db, i.orgId, i.userId);
+  const settled = row.status !== 'pending';
   const blocks = row.changed_block_ids.map((id) => {
     const before = base.get(id) ?? null;
     const now = current.get(id);
     const after = proposed.get(id) ?? null;
     return {
       block_id: id,
-      before,
-      after,
+      // G2: a guest gets the block as it is now, not as it was (an added block has none either way).
+      before: guest && before !== null ? now ?? null : before,
+      after: guest && settled && after !== null ? now ?? null : after,
       conflict: before !== null && (now ? blockHash(now) : null) !== blockHash(before),
       previous_block_id: after === null ? null : previous.get(id) ?? null,
     };

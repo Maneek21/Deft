@@ -679,8 +679,8 @@ export function RichComposer({
                 {offersCommand('note', slashCommandsOnly) && (
                   <SheetActionButton
                     icon={<FileText size={18} strokeWidth={1.6} />}
-                    label="New note"
-                    description="Save a structured note from this conversation"
+                    label="New document"
+                    description="Start a document from this conversation"
                     onClick={() => runSheetAction(() => onSlashCommand('note', 'Chat note'))}
                   />
                 )}
@@ -1021,8 +1021,8 @@ export function RichComposer({
                         {offersCommand('note', slashCommandsOnly) && (
                           <DesktopActionButton
                             icon={<FileText size={16} strokeWidth={1.6} />}
-                            label="New note"
-                            description="Capture a structured note"
+                            label="New document"
+                            description="Start a document from this chat"
                             onClick={() => runDesktopAction(() => onSlashCommand('note', 'Chat note'))}
                           />
                         )}

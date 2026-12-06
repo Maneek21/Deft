@@ -438,6 +438,26 @@ test('undo needs can edit (a viewer gets 403)', { skip: !url && SKIP }, async ()
   assert.deepEqual((await liveBlocks(doc)).map((block) => block.text), ['Alpha']);
 });
 
+test('G2: a guest with edit cannot undo an agent edit (it would bring back earlier content); a member can', { skip: !url && SKIP }, async () => {
+  const { people } = fx!;
+  const doc = await fx!.insertDocument({ driveId: fx!.workspaceDriveId, title: 'Guest undo', json: canonical(docOf(paragraph('blk-a', 'Alpha'))) });
+  await fx!.share(doc, { user: people.guest }, 'edit');
+  const actionId = randomUUID();
+  await deftyEdit(doc, [{ op: 'replace', block_id: 'blk-a', markdown: 'Alpha by Defty' }], { actionId });
+  const versionsBefore = (await versionRows(doc)).length;
+
+  const guest = await call(people.guest, 'POST', undoPath(actionId));
+  assert.equal(guest.status, 403);
+  assert.equal(guest.body.code, 'FORBIDDEN_ROLE');
+  assert.ok(!JSON.stringify(guest.body).includes('Alpha'), 'the refusal carries no earlier content');
+  assert.deepEqual((await liveBlocks(doc)).map((block) => block.text), ['Alpha by Defty'], 'the guest changed nothing');
+  assert.equal((await versionRows(doc)).length, versionsBefore, 'no restore version');
+
+  const member = await call(people.member, 'POST', undoPath(actionId));
+  assert.equal(member.status, 200);
+  assert.deepEqual((await liveBlocks(doc)).map((block) => block.text), ['Alpha']);
+});
+
 // ---------------------------------------------------------------------------
 // The consult's three tests
 

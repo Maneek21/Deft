@@ -185,7 +185,7 @@ test('in a thread only /note is intercepted: /task x and the other commands stil
   for (const name of ['remind', 'task', 'status', 'note', 'mute', 'unmute', 'dnd', 'search']) assert.equal(interceptsWithArgs(name), true);
   for (const name of ['mute', 'unmute', 'dnd', 'search']) assert.equal(interceptsBare(name), true);
   assert.equal(interceptsWithArgs('unknown', only), false);
-  // The thread shows a New note button but no task draft button.
+  // The thread shows a New document button but no task draft button.
   assert.equal(offersCommand('note', only), true);
   assert.equal(offersCommand('task', only), false);
   assert.equal(offersCommand('task'), true);

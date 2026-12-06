@@ -426,6 +426,41 @@ test('a fresh upload reaches viewers only once the document stores it, and leave
   }, 'removed and stored');
 });
 
+// ---------------------------------------------------------------------------
+// G2 (the owner's ruling of 4 Dec 2026): a guest sees only the current document
+
+test('a guest with edit gets a document\'s file only while it is in the document, or one they uploaded (G2); members are unchanged', { skip: !url && SKIP }, async () => {
+  const documentId = await sharedDocument('Images: a guest editor');
+  await fx!.share(documentId, { user: who.guest }, 'edit');
+
+  // Someone else's image, only in history: the guest's edit doesn't reach it; a member editor's still does.
+  const historyOnly = await linkedImage(who.editor, [{ documentId, inCurrent: false }]);
+  assert.deepEqual(await loads(historyOnly, ['guest', 'editor', 'editor2', 'viewer']), {
+    guest: 404, editor: 200, editor2: 200, viewer: 404,
+  }, 'a history-only image');
+  assert.equal(await authorize(who.guest, historyOnly), 'NOT_FOUND', 'the download authority refuses the guest too');
+  assert.equal(await authorize(who.editor2, historyOnly), historyOnly);
+
+  // Back in the document: the guest reads it like any viewer.
+  await setInCurrent(documentId, historyOnly, true);
+  assert.deepEqual(await loads(historyOnly, ['guest', 'viewer']), { guest: 200, viewer: 200 }, 'in the current content');
+  assert.equal(await authorize(who.guest, historyOnly), historyOnly);
+
+  // The guest's own fresh upload, before a store of the document holds it: theirs and the editors', nobody else's.
+  const { status, body } = await upload(who.guest, `?document_id=${documentId}`);
+  assert.equal(status, 201, JSON.stringify(body));
+  const own = body.id as string;
+  assert.equal(await inCurrentOf(documentId, own), false, 'not in the document yet');
+  assert.deepEqual(await loads(own, ['guest', 'editor', 'editor2', 'viewer', 'stranger']), {
+    guest: 200, editor: 200, editor2: 200, viewer: 404, stranger: 404,
+  }, 'the guest\'s pending upload');
+  assert.equal(await authorize(who.guest, own), own);
+
+  // Once the guest can't open the document, their upload goes with it.
+  await fx!.client.query(`DELETE FROM document_shares WHERE document_id = $1 AND principal_id = $2`, [documentId, who.guest]);
+  assert.equal(await load(who.guest, own), 404, 'the uploader without access');
+});
+
 test('a document_id that is empty or isn\'t an id is refused with 400 and stores nothing', { skip: !url && SKIP }, async () => {
   const documentId = await sharedDocument('Images: bad ids');
   const before = await fileCount();
