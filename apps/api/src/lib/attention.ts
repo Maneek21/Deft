@@ -107,10 +107,10 @@ const SOURCE_TYPE_ACCESS: Partial<Record<AttentionSourceType, (userId: string, s
   // the guest can see (project-visibility.ts).
   agent_channel_event: (userId) => sql`(NOT EXISTS (SELECT 1 FROM tasks assist_task
     WHERE assist_task.id = ${attentionItems.metadata}->>'task_id' AND assist_task.org_id = ${attentionItems.org_id}
-      AND NOT ${visibleTaskSql(userId, taskAliasColumns('assist_task'))})
+      AND NOT ${visibleTaskSql(userId, taskAliasColumns('assist_task'))} OFFSET 0)
     AND NOT ${taskHiddenFromGuestSql(userId, sql`${attentionItems.metadata}->>'task_id'`, sql`${attentionItems.org_id}`)}
     AND NOT ${taskProjectHiddenFromGuestSql(userId, sql`${attentionItems.metadata}->>'task_id'`, sql`${attentionItems.org_id}`)})`,
-  native_mention: (userId) => nativeDeliveryAccessSql(userId, sql`${attentionItems.source_id}`, sql`${attentionItems.org_id}`),
+  native_mention: (userId) => nativeDeliveryAccessSql(userId, sql`${attentionItems.source_id}`, sql`${attentionItems.org_id}`, { planOnce: true }),
   // A document shared with the reader (F9): shown only while they can open it (lib/document-access.ts).
   document: (userId) => visibleDocumentIdSql(userId, sql`${attentionItems.org_id}`, sql`${attentionItems.source_id}`),
   // A request for access to a document (B3), on a reviewer's item: shown only
@@ -134,6 +134,7 @@ const SOURCE_TYPE_ACCESS: Partial<Record<AttentionSourceType, (userId: string, s
           AND ${messages.org_id} = ${attentionItems.org_id}
           AND ${messages.is_deleted} = false
           AND ((${spaces.is_archived} = false AND ${publicSpaceVisibleSql(spaces.type, spaces.org_id, userId)}) OR ${spaceMembers.id} IS NOT NULL)
+        OFFSET 0
       )`,
   space: (userId) => sql`EXISTS (
         SELECT 1
@@ -144,6 +145,7 @@ const SOURCE_TYPE_ACCESS: Partial<Record<AttentionSourceType, (userId: string, s
         WHERE ${spaces.id} = ${attentionItems.source_id}
           AND ${spaces.org_id} = ${attentionItems.org_id}
           AND ((${spaces.is_archived} = false AND ${publicSpaceVisibleSql(spaces.type, spaces.org_id, userId)}) OR ${spaceMembers.id} IS NOT NULL)
+        OFFSET 0
       )`,
   // The gate as the value of a lookup by primary key, not inside EXISTS:
   // PostgreSQL plans an EXISTS here twice (per row, and hashed over every
