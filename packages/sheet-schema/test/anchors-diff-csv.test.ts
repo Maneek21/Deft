@@ -5,12 +5,15 @@ import {
   cellKey,
   createEmptySnapshot,
   createSheetCommentAnchor,
+  CsvLimitError,
   csvToSheetSnapshot,
   diffSheetSnapshots,
   evaluateSheet,
   MAX_ANCHOR_ROW_IDS,
   neutralizeCsvCell,
+  parseCsvMatrix,
   resolveSheetCommentAnchor,
+  sameSheetSnapshots,
   SHEET_LIMITS,
   sheetToCsv,
   sheetToSearchText,
@@ -121,6 +124,23 @@ describe('diffSheetSnapshots & sheetToSearchText', () => {
     assert.equal(filtered.cellChanges[0]?.cellKey, k10);
   });
 
+  it('sameSheetSnapshots detects row reorders, column reorders, and sheet-meta changes', () => {
+    const base = createEmptySnapshot(3, 2);
+    assert.equal(sameSheetSnapshots(base, structuredClone(base)), true);
+
+    const reorderedRows = structuredClone(base);
+    reorderedRows.rows = [base.rows[1]!, base.rows[0]!, base.rows[2]!];
+    assert.equal(sameSheetSnapshots(base, reorderedRows), false);
+
+    const reorderedCols = structuredClone(base);
+    reorderedCols.cols = [base.cols[1]!, base.cols[0]!];
+    assert.equal(sameSheetSnapshots(base, reorderedCols), false);
+
+    const changedMeta = structuredClone(base);
+    changedMeta.meta.frozenRows = base.meta.frozenRows === 1 ? 0 : 1;
+    assert.equal(sameSheetSnapshots(base, changedMeta), false);
+  });
+
   it('indexes headers and evaluated display values while omitting errors, formula syntax, and booleans', () => {
     const snap = createEmptySnapshot(3, 2);
     snap.colMeta[snap.cols[0]!] = { name: 'Budget', type: 'number', width: 120 };
@@ -149,7 +169,7 @@ describe('CSV import/export & CWE-1236 formula-injection protection', () => {
     assert.equal(neutralizeCsvCell('\t=1+1'), '\'\t=1+1');
     assert.equal(neutralizeCsvCell('Normal text'), 'Normal text');
 
-    const snap = csvToSheetSnapshot('Item,Amount,Formula\r\nWidget,-42.50,=HYPERLINK("http://x")\r\n', {
+    const snap = csvToSheetSnapshot('Item,Amount,Formula\r\nWidget,-42.50,"=HYPERLINK(""http://x"")"\r\n', {
       hasHeader: true,
       importFormulas: false,
     });
@@ -173,9 +193,27 @@ describe('CSV import/export & CWE-1236 formula-injection protection', () => {
     assert.ok(inrCsv.includes('-500'));
     assert.ok(!inrCsv.includes('-₹'));
 
-    // Long CSV header clamped to SHEET_LIMITS.maxLabelChars
-    const longHdr = 'H'.repeat(SHEET_LIMITS.maxLabelChars + 40);
-    const hdrSnap = csvToSheetSnapshot(`${longHdr}\r\n1\r\n`, { hasHeader: true });
-    assert.equal(hdrSnap.colMeta[hdrSnap.cols[0]!]?.name.length, SHEET_LIMITS.maxLabelChars);
+    // Oversized CSV header fails closed with SHEET_LIMIT_EXCEEDED (no silent truncation)
+    const longHdr = 'H'.repeat(SHEET_LIMITS.maxLabelChars + 1);
+    assert.throws(
+      () => csvToSheetSnapshot(`${longHdr}\r\n1\r\n`, { hasHeader: true }),
+      (err: unknown) => err instanceof CsvLimitError && err.code === 'SHEET_LIMIT_EXCEEDED',
+    );
+
+    // Valid empty quoted final record is preserved; malformed quotes are rejected fail-closed
+    assert.deepEqual(parseCsvMatrix('a\r\n""'), [['a'], ['']]);
+    assert.deepEqual(parseCsvMatrix('""'), [['']]);
+    assert.throws(
+      () => parseCsvMatrix('"unterminated'),
+      (err: unknown) => err instanceof CsvLimitError && err.code === 'INVALID_CSV',
+    );
+    assert.throws(
+      () => parseCsvMatrix('"abc"trailing'),
+      (err: unknown) => err instanceof CsvLimitError && err.code === 'INVALID_CSV',
+    );
+    assert.throws(
+      () => parseCsvMatrix('a"b'),
+      (err: unknown) => err instanceof CsvLimitError && err.code === 'INVALID_CSV',
+    );
   });
 });

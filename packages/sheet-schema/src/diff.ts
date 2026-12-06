@@ -54,6 +54,55 @@ function formatRawForDiff(
   return raw;
 }
 
+function deepEqualJson(a: unknown, b: unknown): boolean {
+  if (a === b) return true;
+  if (typeof a !== typeof b || a === null || b === null || typeof a !== 'object') return false;
+  if (Array.isArray(a) || Array.isArray(b)) {
+    if (!Array.isArray(a) || !Array.isArray(b) || a.length !== b.length) return false;
+    return a.every((v, idx) => deepEqualJson(v, b[idx]));
+  }
+  const aObj = a as Record<string, unknown>;
+  const bObj = b as Record<string, unknown>;
+  const aKeys = Object.keys(aObj).filter((k) => aObj[k] !== undefined);
+  const bKeys = Object.keys(bObj).filter((k) => bObj[k] !== undefined);
+  if (aKeys.length !== bKeys.length) return false;
+  return aKeys.every((k) => k in bObj && deepEqualJson(aObj[k], bObj[k]));
+}
+
+/**
+ * Full ordered equality of two spreadsheet snapshots: compares sheet metadata
+ * (frozenRows/frozenCols), exact row order, exact column order, column metadata,
+ * and every populated cell raw value. Used by History Restore checks so permanent
+ * sorts, column reorders, and sheet-meta edits are never treated as "Same as current".
+ */
+export function sameSheetSnapshots(a: SheetSnapshotV1, b: SheetSnapshotV1): boolean {
+  if (
+    a.meta.formatVersion !== b.meta.formatVersion
+    || a.meta.frozenRows !== b.meta.frozenRows
+    || a.meta.frozenCols !== b.meta.frozenCols
+  ) {
+    return false;
+  }
+  if (a.rows.length !== b.rows.length) return false;
+  for (let i = 0; i < a.rows.length; i += 1) {
+    if (a.rows[i] !== b.rows[i]) return false;
+  }
+  if (a.cols.length !== b.cols.length) return false;
+  for (let i = 0; i < a.cols.length; i += 1) {
+    if (a.cols[i] !== b.cols[i]) return false;
+  }
+  for (const colId of a.cols) {
+    if (!deepEqualJson(a.colMeta[colId] ?? null, b.colMeta[colId] ?? null)) return false;
+  }
+  const aCellKeys = Object.keys(a.cells).filter((k) => a.cells[k] !== undefined);
+  const bCellKeys = Object.keys(b.cells).filter((k) => b.cells[k] !== undefined);
+  if (aCellKeys.length !== bCellKeys.length) return false;
+  for (const k of aCellKeys) {
+    if (a.cells[k] !== b.cells[k]) return false;
+  }
+  return true;
+}
+
 export function diffSheetSnapshots(
   from: SheetSnapshotV1,
   to: SheetSnapshotV1,

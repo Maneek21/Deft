@@ -5,8 +5,11 @@
 import {
   cellKey,
   columnIndexToLetter,
+  formatA1RangeLabel,
   formatA1Ref,
+  SHEET_LIMITS,
   type ComputedCellValue,
+  type SheetCommentCorners,
   type SheetComputedV1,
   type SheetSnapshotV1,
 } from '@deft/sheet-schema';
@@ -236,4 +239,69 @@ export function insertOrReplaceFormulaRef(
   const end = Math.max(start, Math.min(draft.length, replaceSpan ? replaceSpan.end : selEnd));
   const nextDraft = `${draft.slice(0, start)}${refText}${draft.slice(end)}`;
   return { nextDraft, insertStart: start, insertEnd: start + refText.length };
+}
+
+export type SheetCommentDraftResult =
+  | {
+      ok: true;
+      draft: { block_id: string; anchor: SheetCommentCorners; label: string };
+    }
+  | {
+      ok: false;
+      message: string;
+    };
+
+/**
+ * Builds a corners-only spreadsheet comment draft from the current visible selection.
+ * Under local sort/filter, refuses multi-row selections whose underlying rows are not
+ * contiguous in `snapshot.rows` so server corner expansion never includes hidden/unselected rows.
+ */
+export function buildSheetCommentDraftFromSelection(
+  snapshot: SheetSnapshotV1,
+  visibleRowIndices: readonly number[],
+  selection: SheetSelection,
+): SheetCommentDraftResult {
+  const norm = normalizeSelection(selection);
+  const srcIndices: number[] = [];
+  let minSrc = Infinity;
+  let maxSrc = -Infinity;
+  for (let vr = norm.minRow; vr <= norm.maxRow; vr += 1) {
+    const srcIdx = visibleRowIndices[vr];
+    if (srcIdx === undefined || !snapshot.rows[srcIdx]) {
+      return { ok: false, message: 'Select at least one cell to comment.' };
+    }
+    srcIndices.push(srcIdx);
+    if (srcIdx < minSrc) minSrc = srcIdx;
+    if (srcIdx > maxSrc) maxSrc = srcIdx;
+  }
+  if (srcIndices.length === 0) {
+    return { ok: false, message: 'Select at least one cell to comment.' };
+  }
+  if (maxSrc - minSrc + 1 !== srcIndices.length) {
+    return {
+      ok: false,
+      message: 'Clear the local sort or filter, or select a single row, to comment on these cells.',
+    };
+  }
+  if (srcIndices.length > SHEET_LIMITS.maxCommentRows) {
+    return {
+      ok: false,
+      message: `A comment can span at most ${SHEET_LIMITS.maxCommentRows} rows.`,
+    };
+  }
+  const startRowId = snapshot.rows[minSrc]!;
+  const endRowId = snapshot.rows[maxSrc]!;
+  const startColId = snapshot.cols[norm.minCol];
+  const endColId = snapshot.cols[norm.maxCol];
+  if (!startColId || !endColId) {
+    return { ok: false, message: 'Select at least one cell to comment.' };
+  }
+  return {
+    ok: true,
+    draft: {
+      block_id: cellKey(startRowId, startColId),
+      anchor: { kind: 'sheet_range', startRowId, endRowId, startColId, endColId },
+      label: formatA1RangeLabel(minSrc, norm.minCol, maxSrc, norm.maxCol),
+    },
+  };
 }

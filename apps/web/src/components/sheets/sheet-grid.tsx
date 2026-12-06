@@ -25,6 +25,7 @@ import {
 import { collaboratorName } from '@/lib/collab-people';
 import { isSheetRangeAnchor, type CommentDraft, type CommentThread } from '@/lib/document-comments';
 import {
+  buildSheetCommentDraftFromSelection,
   clampSelectionToView,
   columnHeaderLabel,
   formatSelectionLabel,
@@ -503,21 +504,14 @@ export function SheetGrid({
   }, [comments, activeCommentId, snapshot.rows, snapshot.cols]);
 
   const handleStartComment = useCallback(() => {
-    if (!canComment || !onComment || !normSel) return;
-    const minSrcRow = visibleRowIndices[normSel.minRow];
-    const maxSrcRow = visibleRowIndices[normSel.maxRow];
-    if (minSrcRow === undefined || maxSrcRow === undefined) return;
-    const startRowId = snapshot.rows[minSrcRow];
-    const endRowId = snapshot.rows[maxSrcRow];
-    const startColId = snapshot.cols[normSel.minCol];
-    const endColId = snapshot.cols[normSel.maxCol];
-    if (!startRowId || !endRowId || !startColId || !endColId) return;
-    onComment({
-      block_id: cellKey(startRowId, startColId),
-      anchor: { kind: 'sheet_range', startRowId, endRowId, startColId, endColId },
-      label: selectionLabel,
-    });
-  }, [canComment, onComment, normSel, visibleRowIndices, snapshot.rows, snapshot.cols, selectionLabel]);
+    if (!canComment || !onComment || !effectiveSelection) return;
+    const result = buildSheetCommentDraftFromSelection(snapshot, visibleRowIndices, effectiveSelection);
+    if (!result.ok) {
+      model.showNotice(result.message);
+      return;
+    }
+    onComment(result.draft);
+  }, [canComment, onComment, effectiveSelection, snapshot, visibleRowIndices, model]);
 
   // Map remote selections to visible cell keys for lightweight lookup
   const remoteOutlineByCell = useMemo(() => {

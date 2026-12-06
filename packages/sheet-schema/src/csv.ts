@@ -14,7 +14,7 @@ import type {
 } from './types.js';
 
 export class CsvLimitError extends Error {
-  constructor(readonly code: 'PAYLOAD_TOO_LARGE' | 'SHEET_LIMIT_EXCEEDED', message: string) {
+  constructor(readonly code: 'PAYLOAD_TOO_LARGE' | 'SHEET_LIMIT_EXCEEDED' | 'INVALID_CSV', message: string) {
     super(message);
     this.name = 'CsvLimitError';
   }
@@ -40,7 +40,19 @@ export function parseCsvMatrix(rawInput: string, opts: { delimiter?: ',' | ';' |
   const rows: string[][] = [];
   let row: string[] = [];
   let field = '';
+  let fieldStarted = false;
   let inQuotes = false;
+  let afterClosingQuote = false;
+
+  const pushField = () => {
+    if (field.length > SHEET_LIMITS.maxCellChars) {
+      throw new CsvLimitError('SHEET_LIMIT_EXCEEDED', `CSV cell exceeds ${SHEET_LIMITS.maxCellChars} characters`);
+    }
+    row.push(field);
+    field = '';
+    fieldStarted = false;
+    afterClosingQuote = false;
+  };
 
   const pushRow = () => {
     if (row.length > SHEET_LIMITS.maxCols) {
@@ -62,6 +74,7 @@ export function parseCsvMatrix(rawInput: string, opts: { delimiter?: ',' | ';' |
           i += 1;
         } else {
           inQuotes = false;
+          afterClosingQuote = true;
         }
       } else {
         field += ch;
@@ -69,39 +82,53 @@ export function parseCsvMatrix(rawInput: string, opts: { delimiter?: ',' | ';' |
       continue;
     }
 
-    if (ch === '"' && field === '') {
-      inQuotes = true;
-    } else if (ch === delimiter) {
-      if (field.length > SHEET_LIMITS.maxCellChars) {
-        throw new CsvLimitError('SHEET_LIMIT_EXCEEDED', `CSV cell exceeds ${SHEET_LIMITS.maxCellChars} characters`);
+    if (afterClosingQuote) {
+      if (ch === delimiter) {
+        pushField();
+        continue;
       }
-      row.push(field);
-      field = '';
+      if (ch === '\r') {
+        if (text[i + 1] === '\n') i += 1;
+        pushField();
+        pushRow();
+        continue;
+      }
+      if (ch === '\n') {
+        pushField();
+        pushRow();
+        continue;
+      }
+      throw new CsvLimitError('INVALID_CSV', 'Malformed CSV: unexpected character after closing quote');
+    }
+
+    if (ch === '"') {
+      if (!fieldStarted) {
+        inQuotes = true;
+        fieldStarted = true;
+      } else {
+        throw new CsvLimitError('INVALID_CSV', 'Malformed CSV: unescaped quote inside unquoted field');
+      }
+    } else if (ch === delimiter) {
+      pushField();
     } else if (ch === '\r') {
       if (text[i + 1] === '\n') i += 1;
-      if (field.length > SHEET_LIMITS.maxCellChars) {
-        throw new CsvLimitError('SHEET_LIMIT_EXCEEDED', `CSV cell exceeds ${SHEET_LIMITS.maxCellChars} characters`);
-      }
-      row.push(field);
-      field = '';
+      pushField();
       pushRow();
     } else if (ch === '\n') {
-      if (field.length > SHEET_LIMITS.maxCellChars) {
-        throw new CsvLimitError('SHEET_LIMIT_EXCEEDED', `CSV cell exceeds ${SHEET_LIMITS.maxCellChars} characters`);
-      }
-      row.push(field);
-      field = '';
+      pushField();
       pushRow();
     } else {
+      fieldStarted = true;
       field += ch;
     }
   }
 
-  if (field !== '' || row.length > 0) {
-    if (field.length > SHEET_LIMITS.maxCellChars) {
-      throw new CsvLimitError('SHEET_LIMIT_EXCEEDED', `CSV cell exceeds ${SHEET_LIMITS.maxCellChars} characters`);
-    }
-    row.push(field);
+  if (inQuotes) {
+    throw new CsvLimitError('INVALID_CSV', 'Malformed CSV: unterminated quoted field');
+  }
+
+  if (fieldStarted || row.length > 0) {
+    pushField();
     pushRow();
   }
 
@@ -187,7 +214,14 @@ export function csvToSheetSnapshot(rawCsv: string, opts: CsvImportOptions = {}):
     const id = generateColId(colSet);
     colSet.add(id);
     cols.push(id);
-    const colName = (headerRow?.[c]?.trim() || columnIndexToLetter(c)).slice(0, SHEET_LIMITS.maxLabelChars);
+    const rawColName = headerRow?.[c]?.trim() || columnIndexToLetter(c);
+    if (rawColName.length > SHEET_LIMITS.maxLabelChars) {
+      throw new CsvLimitError(
+        'SHEET_LIMIT_EXCEEDED',
+        `CSV header exceeds ${SHEET_LIMITS.maxLabelChars} characters`,
+      );
+    }
+    const colName = rawColName;
     const colSamples: string[] = [];
     for (let r = 0; r < Math.min(dataRows.length, 200); r += 1) {
       const v = dataRows[r]?.[c];

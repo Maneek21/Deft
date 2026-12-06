@@ -30,7 +30,7 @@ import useSWR from 'swr';
 import { api } from '@/lib/api';
 import { formatDateTime, formatRelative } from '@/lib/time';
 import {
-  commentBodyFromText, commentByline, commentsEmptyText, editCommentDraft, isSheetRangeAnchor, MAX_COMMENT_CHARS, pickCommentMention,
+  commentBodyFromText, commentByline, commentsEmptyText, editCommentDraft, isSheetCommentDraft, isSheetRangeAnchor, MAX_COMMENT_CHARS, pickCommentMention,
   sheetCommentOrphanLabel, type CommentBodyJson, type CommentComposerDraft, type CommentDraft, type CommentPerson, type CommentThread,
 } from '@/lib/document-comments';
 import { mentionQueryAtCursor, type MentionSelection } from '@/lib/mention-suggestions';
@@ -166,7 +166,7 @@ function Thread({ thread, active, canComment, canDelete, busy, onActivate, onRep
   const [replying, setReplying] = useState(false);
   const [confirmingDelete, setConfirmingDelete] = useState(false);
   const sheetAnchor = isSheetRangeAnchor(thread.anchor) ? thread.anchor : null;
-  const quote = !sheetAnchor ? thread.anchor?.quote?.trim() : undefined;
+  const quote = thread.anchor && !isSheetRangeAnchor(thread.anchor) ? thread.anchor.quote?.trim() : undefined;
   const targetLabel = sheetAnchor ? sheetAnchor.label : quote;
   const button = 'deft-btn deft-btn-sm deft-btn-ghost px-2 text-[12px]';
   return (
@@ -318,10 +318,10 @@ export function CommentsPanel({ documentId, scope, role, selfId, draft, onDraftD
     <div ref={root} className="flex min-w-0 flex-col gap-3 p-3">
       {draft && canComment && (
         <section aria-label="New comment" className="flex min-w-0 flex-col gap-2 rounded-lg p-2" style={{ background: 'var(--surface-container)' }}>
-          {isSheetRangeAnchor(draft.anchor) ? (
+          {isSheetCommentDraft(draft) ? (
             <span className="inline-flex w-fit rounded border px-1.5 py-0.5 font-mono text-[11px] font-medium"
               style={{ background: 'var(--surface)', borderColor: 'var(--outline-variant)', color: 'var(--on-surface)' }}>
-              {'label' in draft ? draft.label : draft.block_id}
+              {draft.label}
             </span>
           ) : (
             draft.anchor.quote.trim() && <Quote text={draft.anchor.quote.trim()} />

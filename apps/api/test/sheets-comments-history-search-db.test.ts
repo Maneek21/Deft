@@ -23,6 +23,7 @@ import {
 } from '@deft/sheet-schema';
 import { closeDb } from '../src/lib/db.js';
 import { writeDocument } from '../src/lib/document-writer.js';
+import { documentCommentRoutes } from '../src/routes/document-comments.js';
 import { documentRoutes } from '../src/routes/documents.js';
 import { driveRoutes } from '../src/routes/drives.js';
 import { searchRoutes } from '../src/routes/search.js';
@@ -38,6 +39,7 @@ before(async () => {
   if (!url) return;
   fx = await setupDrivesFixture('sheets-chs', {
     routes: [
+      { path: '/api/documents/:id/comments', app: documentCommentRoutes },
       { path: '/api/drives', app: driveRoutes },
       { path: '/api/documents', app: documentRoutes },
       { path: '/api/search', app: searchRoutes },
@@ -165,9 +167,9 @@ test('spreadsheet comments derive member sets server-side, refuse >500 rows, orp
 
     const orphanedListRes = await fx!.request(fx!.people.member, 'GET', `/api/documents/${doc.id}/comments`);
     assert.equal(orphanedListRes.status, 200);
-    const orphanedList = (await orphanedListRes.json()) as { comments: Array<{ orphaned: boolean; anchor?: { rowIds?: string[] } }> };
-    assert.equal(orphanedList.comments[0]?.orphaned, true);
-    assert.deepEqual(orphanedList.comments[0]?.anchor?.rowIds, [r1]);
+    const orphanedList = (await orphanedListRes.json()) as Array<{ orphaned: boolean; anchor?: { rowIds?: string[] } }>;
+    assert.equal(orphanedList[0]?.orphaned, true);
+    assert.deepEqual(orphanedList[0]?.anchor?.rowIds, [r1]);
 
     // Compare v1 -> current detects the removed cell & returns structured sheet_diff
     const cmpRes = await fx!.request(fx!.people.member, 'GET', `/api/documents/${doc.id}/compare?from=${v1.id}&to=current`);
@@ -184,9 +186,9 @@ test('spreadsheet comments derive member sets server-side, refuse >500 rows, orp
     assert.equal(restoreRes.status, 200);
 
     const restoredListRes = await fx!.request(fx!.people.member, 'GET', `/api/documents/${doc.id}/comments`);
-    const restoredList = (await restoredListRes.json()) as { comments: Array<{ orphaned: boolean; anchor?: { label: string } }> };
-    assert.equal(restoredList.comments[0]?.orphaned, false);
-    assert.equal(restoredList.comments[0]?.anchor?.label, 'B2');
+    const restoredList = (await restoredListRes.json()) as Array<{ orphaned: boolean; anchor?: { label: string } }>;
+    assert.equal(restoredList[0]?.orphaned, false);
+    assert.equal(restoredList[0]?.anchor?.label, 'B2');
 
     // Expand sheet past 500 rows and verify >500-row comment is refused with 400 COMMENT_RANGE_TOO_LARGE
     let firstRowId = '';

@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
 import { cellKey, createEmptySnapshot, evaluateSheet } from '@deft/sheet-schema';
 import {
+  buildSheetCommentDraftFromSelection,
   clampSelectionToView,
   computeVisibleRowIndices,
   formatSelectionLabel,
@@ -81,5 +82,39 @@ describe('sheet-view-model', () => {
     assert.equal(dragged.nextDraft, '=SUM(A1:C3)');
     assert.equal(dragged.insertStart, 5);
     assert.equal(dragged.insertEnd, 10);
+  });
+
+  it('allows single-row or contiguous sorted/filtered comment drafts and refuses non-contiguous multi-row selections', () => {
+    const snap = createEmptySnapshot(5, 2);
+    // Filtered/sorted view showing underlying rows [0, 3, 1]
+    const visible = [0, 3, 1];
+
+    // Single row (visible row 1 -> underlying row 3): always valid
+    const single = buildSheetCommentDraftFromSelection(snap, visible, {
+      anchorRow: 1, anchorCol: 0, focusRow: 1, focusCol: 1,
+    });
+    assert.equal(single.ok, true);
+    if (single.ok) {
+      assert.equal(single.draft.anchor.startRowId, snap.rows[3]);
+      assert.equal(single.draft.anchor.endRowId, snap.rows[3]);
+      assert.equal(single.draft.label, 'A4:B4');
+    }
+
+    // Multi-row non-contiguous (visible rows 0..1 -> underlying rows [0, 3], skipping 1 & 2): refused
+    const nonContiguous = buildSheetCommentDraftFromSelection(snap, visible, {
+      anchorRow: 0, anchorCol: 0, focusRow: 1, focusCol: 0,
+    });
+    assert.equal(nonContiguous.ok, false);
+
+    // Multi-row contiguous even if reversed (visible rows [2, 1] -> underlying [2, 1]): accepted with min..max corners
+    const contiguousReversed = buildSheetCommentDraftFromSelection(snap, [2, 1], {
+      anchorRow: 0, anchorCol: 0, focusRow: 1, focusCol: 0,
+    });
+    assert.equal(contiguousReversed.ok, true);
+    if (contiguousReversed.ok) {
+      assert.equal(contiguousReversed.draft.anchor.startRowId, snap.rows[1]);
+      assert.equal(contiguousReversed.draft.anchor.endRowId, snap.rows[2]);
+      assert.equal(contiguousReversed.draft.label, 'A2:A3');
+    }
   });
 });

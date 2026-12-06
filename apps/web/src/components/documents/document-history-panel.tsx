@@ -40,7 +40,7 @@ import type { LiveContent } from '@/lib/document-live-content';
 import { formatDateTime, formatRelative } from '@/lib/time';
 import { compareVersions, documentFingerprint } from '@/lib/version-compare';
 import { versionCredit, versionDisplayLabel, type VersionKind } from '@/lib/version-labels';
-import { diffSheetSnapshots, evaluateSheet, type SheetComputedV1, type SheetSnapshotV1 } from '@deft/sheet-schema';
+import { diffSheetSnapshots, evaluateSheet, sameSheetSnapshots, type SheetComputedV1, type SheetSnapshotV1 } from '@deft/sheet-schema';
 import { Callout } from '@/components/controls/callout';
 import { ChangesPanel } from './changes-panel';
 import { LazyDocumentReadOnly, LazySheetReadOnly } from './document-lazy';
@@ -184,17 +184,21 @@ function useComparison(scope: SessionScope, documentId: string, versionId: strin
       fromComputed: sheetEnv.computed,
       toComputed: currentSheet.data.sheet.computed,
     });
-    const same = diff.totalCellChanges === 0
-      && diff.addedRows.length === 0 && diff.removedRows.length === 0
-      && diff.addedCols.length === 0 && diff.removedCols.length === 0
-      && diff.columnChanges.length === 0;
-    const rows = withRows
+    const same = sameSheetSnapshots(sheetEnv.sheet, currentSheet.data.sheet.snapshot);
+    let rows = withRows
       ? diff.cellChanges.map((cell) => ({
           block_id: cell.cellKey,
           before: cell.change !== 'added' ? sheetParagraphNode(`${cell.cellRef}: ${cell.beforeDisplay || '(empty)'}`) : null,
           after: cell.change !== 'removed' ? sheetParagraphNode(`${cell.cellRef}: ${cell.afterDisplay || '(empty)'}`) : null,
         }))
       : null;
+    if (rows && rows.length === 0 && !same) {
+      rows = [{
+        block_id: 'sheet-structure',
+        before: sheetParagraphNode('Previous row/column order or sheet settings'),
+        after: sheetParagraphNode('Updated row/column order or sheet settings'),
+      }];
+    }
     return { removed: false as const, rows, same };
   }, [sheetEnv, currentSheet.data, withRows]);
 

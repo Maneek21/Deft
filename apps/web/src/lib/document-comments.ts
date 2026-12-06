@@ -4,24 +4,14 @@
 // and is the authority on every permission; the web only decides what to
 // offer.
 
+import type { SheetCommentAnchor, SheetCommentCorners } from '@deft/sheet-schema';
 import { blockText, type ReviewNode } from '@/lib/suggestion-review';
 import { HIDDEN_COLLABORATOR } from '@/lib/collab-people';
 
+export type { SheetCommentAnchor as SheetRangeAnchor, SheetCommentCorners };
 export type CommentPerson = { id: string; name: string } | null;
 export type TextCommentAnchor = { from?: string; to?: string; quote?: string };
-export type SheetCommentCorners = {
-  kind: 'sheet_range';
-  startRowId: string;
-  endRowId: string;
-  startColId: string;
-  endColId: string;
-};
-export type SheetRangeAnchor = SheetCommentCorners & {
-  rowIds?: string[];
-  colIds?: string[];
-  label: string;
-};
-export type CommentAnchor = TextCommentAnchor | SheetRangeAnchor;
+export type CommentAnchor = TextCommentAnchor | SheetCommentAnchor;
 export type CommentReply = { id: string; body_json: unknown; author: CommentPerson; agent: CommentPerson; created_at: string; updated_at: string };
 export type CommentThread = {
   id: string; block_id: string | null; anchor: CommentAnchor | null; body_json: unknown; author: CommentPerson; agent: CommentPerson;
@@ -34,11 +24,17 @@ export type CommentDraft =
 /** An open thread's place in the text, for the editor's highlights. */
 export type CommentHighlight = { id: string; from: string; to: string };
 
-export function isSheetRangeAnchor(anchor: CommentAnchor | SheetCommentCorners | null | undefined): anchor is SheetRangeAnchor {
+export function isSheetRangeAnchor(anchor: CommentAnchor | null | undefined): anchor is SheetCommentAnchor {
   return !!anchor && typeof anchor === 'object' && 'kind' in anchor && anchor.kind === 'sheet_range';
 }
 
-export function sheetCommentOrphanLabel(anchor: Pick<SheetRangeAnchor, 'label'>): string {
+export function isSheetCommentDraft(
+  draft: CommentDraft,
+): draft is { block_id: string; anchor: SheetCommentCorners; label: string } {
+  return 'kind' in draft.anchor && draft.anchor.kind === 'sheet_range';
+}
+
+export function sheetCommentOrphanLabel(anchor: Pick<SheetCommentAnchor, 'label'>): string {
   return anchor.label.includes(':')
     ? `Deleted range (was ${anchor.label})`
     : `Deleted cell (was ${anchor.label})`;
