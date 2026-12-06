@@ -406,6 +406,44 @@ test('applying some blocks applies only those, marks the suggestion partially ac
   assert.deepEqual(await blocks(d.id), [[d.a, 'Alpha'], [d.b, 'Beta'], [d.c, 'Gamma']]);
 });
 
+test('G2: a guest asker reviews only the current document: a block changed or deleted since shows as it is now, never as it was', { skip: !url && SKIP }, async () => {
+  const d = await threeBlocks();
+  const guest = await fx!.addPerson({ role: 'guest' });
+  await fx!.share(d.id, { user: guest }, 'edit');
+  const s = await suggest(d, { asker: guest, ops: [
+    { op: 'replace', block_id: d.a, markdown: 'Alpha, tightened' },
+    { op: 'replace', block_id: d.b, markdown: 'Beta, tightened' },
+    { op: 'replace', block_id: d.c, markdown: 'Gamma, tightened' },
+  ] });
+  await typeInto(d.id, fx!.people.member2, d.a, ' and more');
+  await writeDocument({
+    orgId: fx!.orgId, documentId: d.id, actor: { kind: 'user', userId: fx!.people.member2 }, reason: 'restore',
+    mutate: (doc) => {
+      const fragment = doc.getXmlFragment('default');
+      const at = fragment.toArray().findIndex((node) => node instanceof Y.XmlElement && node.getAttribute('id') === d.c);
+      if (at >= 0) fragment.delete(at, 1);
+    },
+  });
+
+  const review = await call(guest, 'GET', reviewPath(d, s));
+  assert.equal(review.status, 200, JSON.stringify(review.body));
+  const shown = new Map(review.body.suggestion.blocks.map((block: { block_id: string; before: unknown; conflict: boolean }) => [block.block_id, block]));
+  const text = (value: unknown) => JSON.stringify(value);
+  assert.ok(text((shown.get(d.a) as { before: unknown }).before).includes('Alpha and more'), 'a changed block as it is now');
+  assert.equal((shown.get(d.a) as { conflict: boolean }).conflict, true);
+  assert.ok(text((shown.get(d.b) as { before: unknown }).before).includes('Beta'), 'an unchanged block as it is (and was)');
+  assert.equal((shown.get(d.b) as { conflict: boolean }).conflict, false);
+  assert.equal((shown.get(d.c) as { before: unknown }).before, null, 'a block deleted since: nothing of it');
+  assert.equal((shown.get(d.c) as { conflict: boolean }).conflict, true);
+  assert.ok(!text(review.body).includes('Gamma"'), 'the deleted text is nowhere in the answer');
+
+  // A member asker still sees the base, as before.
+  const member = await suggest(d, { ops: [{ op: 'replace', block_id: d.b, markdown: 'Beta, again' }] });
+  await typeInto(d.id, fx!.people.member2, d.b, ' too');
+  const memberReview = await call(fx!.people.member, 'GET', reviewPath(d, member));
+  assert.ok(text(memberReview.body.suggestion.blocks[0].before).includes('"Beta"'), 'the base text, unchanged for members');
+});
+
 test('a block someone changed since the base is marked as a conflict; applying it anyway applies it', { skip: !url && SKIP }, async () => {
   const d = await threeBlocks();
   const s = await suggest(d, { ops: [{ op: 'replace', block_id: d.a, markdown: 'Alpha, tightened' }, { op: 'replace', block_id: d.b, markdown: 'Beta, tightened' }] });
