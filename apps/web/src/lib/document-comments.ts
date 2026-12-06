@@ -22,8 +22,12 @@ export type CommentHighlight = { id: string; from: string; to: string };
 /** The longest comment typed here (S1 keeps up to 64 KB of editor JSON). */
 export const MAX_COMMENT_CHARS = 10_000;
 
-/** A person picked from the composer's @ list: their id, and the name the text shows after "@". */
-export type CommentMention = { id: string; name: string };
+/**
+ * A person picked from the composer's @ list: their id, the name the text shows after "@", and where their
+ * "@{name}" is in the text (`from` at the "@", `to` just after the name). Each pick is bound to its own range,
+ * not to its name, so two people of one name keep their own mentions however the text is edited (N1).
+ */
+export type CommentMention = { id: string; name: string; from: number; to: number };
 export type CommentInline = { type: 'text'; text: string } | { type: 'nativeMention'; attrs: { kind: 'person'; id: string } };
 export type CommentBodyJson = { type: 'doc'; content: Array<{ type: 'paragraph'; content?: CommentInline[] }> };
 
@@ -32,54 +36,118 @@ const NAME_GOES_ON = /[\w-]/;
 /** What may come before an "@" that starts a mention (lib/mention-suggestions.ts's mentionQueryAtCursor). */
 const MENTION_STARTS_AFTER = /[\s(>]/;
 
+/** True when `mention`'s range in `text` still reads "@{name}" and starts and ends a mention there. */
+function mentionHolds(text: string, mention: CommentMention): boolean {
+  if (!mention.id || !mention.name.trim() || mention.from < 0 || mention.to !== mention.from + 1 + mention.name.length) return false;
+  if (text.slice(mention.from, mention.to) !== `@${mention.name}`) return false;
+  if (mention.from > 0 && !MENTION_STARTS_AFTER.test(text[mention.from - 1]!)) return false;
+  return !NAME_GOES_ON.test(text[mention.to] ?? '');
+}
+
+/** A composer's text and the people picked in it (N1). */
+export type CommentComposerDraft = { text: string; mentions: CommentMention[] };
+
+/** `mentions` after old text [from, to) was replaced by `inserted` characters: before it stay, after it move, touching it go. */
+function shiftMentions(mentions: readonly CommentMention[], from: number, to: number, inserted: number): CommentMention[] {
+  const shift = inserted - (to - from);
+  const out: CommentMention[] = [];
+  for (const mention of mentions) {
+    if (mention.to <= from) out.push(mention);
+    else if (mention.from >= to) out.push({ ...mention, from: mention.from + shift, to: mention.to + shift });
+  }
+  return out;
+}
+
+/**
+ * The draft after the text changed to `next` (typing, deleting, pasting). `caret` is where the caret is after
+ * the change (the field's selectionStart): the change ends there, which tells apart two places that read the
+ * same, such as which of two "@Ann Lee" was deleted. Without it (or when it doesn't fit) the change is the span
+ * between the texts' common start and end. A pick wholly before the change stays, one wholly after it moves with
+ * the text, and one the change touches is let go, so its text stays text (N1). A pick whose text no longer reads
+ * as its mention (a letter typed right after the name) is kept here and only counts again once it does
+ * (commentBodyFromText checks each one).
+ */
+export function editCommentDraft(draft: CommentComposerDraft, next: string, caret?: number | null): CommentComposerDraft {
+  const previous = draft.text;
+  if (previous === next) return draft;
+  const shortest = Math.min(previous.length, next.length);
+  let tail = -1;
+  if (typeof caret === 'number' && caret >= 0 && caret <= next.length) {
+    const after = next.length - caret;
+    if (after <= previous.length && next.slice(caret) === previous.slice(previous.length - after)) tail = after;
+  }
+  let head = 0;
+  const headLimit = tail >= 0 ? Math.min(shortest, caret!, previous.length - tail) : shortest;
+  while (head < headLimit && previous[head] === next[head]) head += 1;
+  if (tail < 0) {
+    tail = 0;
+    while (tail < shortest - head && previous[previous.length - 1 - tail] === next[next.length - 1 - tail]) tail += 1;
+  }
+  const changedTo = previous.length - tail;
+  return { text: next, mentions: shiftMentions(draft.mentions, head, changedTo, next.length - tail - head) };
+}
+
+/**
+ * The draft after a person was picked for the "@" query at [from, to): "@{name} " replaces the query (the text
+ * kept to `max` characters), the other picks move with the text, and the new pick is bound to its own range.
+ */
+export function pickCommentMention(
+  draft: CommentComposerDraft, query: { from: number; to: number }, person: { id: string; name: string }, max = MAX_COMMENT_CHARS,
+): CommentComposerDraft {
+  const inserted = `@${person.name} `;
+  const next = (draft.text.slice(0, query.from) + inserted + draft.text.slice(query.to)).slice(0, max);
+  const picked: CommentMention = { id: person.id, name: person.name, from: query.from, to: query.from + 1 + person.name.length };
+  const others = shiftMentions(draft.mentions, query.from, query.to, inserted.length);
+  return { text: next, mentions: mentionHolds(next, picked) ? [...others, picked].sort((a, b) => a.from - b.from) : others };
+}
+
 /**
  * A comment's body from what was typed: one paragraph per line, as editor JSON of the document schema. Each
- * "@{name}" of a person picked from the @ list (`mentions`, in the order picked) becomes that person's native
- * mention node, the form S1 reads to tell them (6b final review I2); typed text that was never picked stays text.
+ * picked person whose "@{name}" is still at its own place in the text (`mentions`, CommentMention) becomes that
+ * person's native mention node, the form S1 reads to tell them (6b final review I2); typed text that was never
+ * picked, or whose pick was edited away, stays text.
  */
 export function commentBodyFromText(text: string, mentions: readonly CommentMention[] = []): CommentBodyJson {
-  // The ids picked for each name, in order: two people of one name are each taken once, the last again after that.
-  const byName = new Map<string, string[]>();
-  for (const mention of mentions) {
-    if (!mention.id || !mention.name.trim()) continue;
-    byName.set(mention.name, [...(byName.get(mention.name) ?? []), mention.id]);
+  const at = new Map<number, CommentMention>();
+  for (const mention of [...mentions].sort((a, b) => a.from - b.from)) {
+    if (mentionHolds(text, mention) && !at.has(mention.from)) at.set(mention.from, mention);
   }
-  const names = [...byName.keys()].sort((a, b) => b.length - a.length);
-  const taken = new Map<string, number>();
-  const take = (name: string) => {
-    const ids = byName.get(name)!;
-    const index = taken.get(name) ?? 0;
-    taken.set(name, index + 1);
-    return ids[Math.min(index, ids.length - 1)]!;
+  // The text as trimmed, read in place so the picks' offsets hold.
+  let start = 0;
+  let end = text.length;
+  while (start < end && /\s/.test(text[start]!)) start += 1;
+  while (end > start && /\s/.test(text[end - 1]!)) end -= 1;
+  const paragraphs: CommentBodyJson['content'] = [];
+  let line: CommentInline[] = [];
+  let plain = '';
+  const flush = () => {
+    if (plain) line.push({ type: 'text', text: plain });
+    plain = '';
   };
-  const inline = (line: string): CommentInline[] => {
-    const out: CommentInline[] = [];
-    let plain = '';
-    for (let at = 0; at < line.length;) {
-      if (line[at] === '@' && (at === 0 || MENTION_STARTS_AFTER.test(line[at - 1]!))) {
-        const name = names.find((candidate) => line.startsWith(candidate, at + 1) && !NAME_GOES_ON.test(line[at + 1 + candidate.length] ?? ''));
-        if (name) {
-          if (plain) out.push({ type: 'text', text: plain });
-          plain = '';
-          out.push({ type: 'nativeMention', attrs: { kind: 'person', id: take(name) } });
-          at += 1 + name.length;
-          continue;
-        }
-      }
-      plain += line[at];
-      at += 1;
+  const endLine = () => {
+    flush();
+    paragraphs.push(line.length ? { type: 'paragraph', content: line } : { type: 'paragraph' });
+    line = [];
+  };
+  for (let i = start; i < end;) {
+    const mention = at.get(i);
+    if (mention && mention.to <= end) {
+      flush();
+      line.push({ type: 'nativeMention', attrs: { kind: 'person', id: mention.id } });
+      i = mention.to;
+      continue;
     }
-    if (plain) out.push({ type: 'text', text: plain });
-    return out;
-  };
-  const lines = text.replace(/\r\n?/g, '\n').trim().split('\n');
-  return {
-    type: 'doc',
-    content: lines.map((line) => {
-      const content = line ? inline(line) : [];
-      return content.length ? { type: 'paragraph' as const, content } : { type: 'paragraph' as const };
-    }),
-  };
+    const char = text[i]!;
+    if (char === '\r' || char === '\n') {
+      endLine();
+      i += char === '\r' && text[i + 1] === '\n' ? 2 : 1;
+      continue;
+    }
+    plain += char;
+    i += 1;
+  }
+  endLine();
+  return { type: 'doc', content: paragraphs };
 }
 
 /**
