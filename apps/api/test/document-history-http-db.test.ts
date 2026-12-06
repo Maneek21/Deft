@@ -478,7 +478,8 @@ test('VID-Q2: a collaborator\'s live edit is credited to them right away, before
   await writeDocument({
     orgId: fx!.orgId, documentId, actor: { kind: 'user', userId: people.member }, reason: 'import', mutate: (d) => appendToBlock(d, 'b', ' one'),
   });
-  assert.deepEqual((await authors(documentId)).b!.last_by, { user_id: people.member, agent_user_id: null });
+  const recorded = (await authors(documentId)).b!;
+  assert.deepEqual(recorded.last_by, { user_id: people.member, agent_user_id: null });
 
   const before = Date.now();
   bob.ydoc.transact(() => appendToBlock(bob.ydoc, 'b', ' from Bob'));
@@ -487,13 +488,13 @@ test('VID-Q2: a collaborator\'s live edit is credited to them right away, before
 
   const written = await authors(documentId);
   assert.deepEqual(written.b!.last_by, { user_id: people.member2, agent_user_id: null }, 'Bob, right away');
-  assert.deepEqual(written.b!.created_by, { user_id: people.member, agent_user_id: null }, 'who created it stays as recorded');
+  assert.deepEqual(written.b!.created_by, recorded.created_by, 'who created it stays as recorded (unknown here: b is from before S5)');
   assert.ok(Date.parse(written.b!.last_at) >= before - 1000, 'when Bob changed it');
   assert.deepEqual(written.a!.last_by, { user_id: people.member2, agent_user_id: null }, 'a block with no record yet is credited too');
   assert.equal(written.a!.created_by, null);
-  const { rows: [recorded] } = await fx!.client.query(
+  const { rows: [row] } = await fx!.client.query(
     'SELECT last_user_id FROM document_block_authors WHERE document_id = $1 AND block_id = $2', [documentId, 'b']);
-  assert.equal(recorded.last_user_id, people.member, 'the record is still the writer: the credit came from the live server');
+  assert.equal(row.last_user_id, people.member, 'the record is still the writer: the credit came from the live server');
 
   // A guest still gets nothing (S5).
   await fx!.share(documentId, { user: people.guest }, 'edit');
