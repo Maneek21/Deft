@@ -60,6 +60,7 @@ import { useRouter } from 'next/navigation';
 import useSWR, { useSWRConfig } from 'swr';
 import { FileText } from 'lucide-react';
 import type { Editor, JSONContent } from '@tiptap/core';
+import type { SheetComputedV1, SheetSnapshotV1 } from '@deft/sheet-schema';
 import { api } from '@/lib/api';
 import { useAuth } from '@/lib/auth-context';
 import { getSocket } from '@/lib/socket';
@@ -75,7 +76,7 @@ import { Callout } from '@/components/controls/callout';
 import { EmptyState } from '@/components/empty-state';
 import { NoAccessState } from './no-access-state';
 import { canEditRole, canSeeHistory, DocumentHeader, templateSavedMessage, EditedLine, type BreadcrumbItem, type DocRole, type PresenceUser } from './document-header';
-import { LazyDocumentEditor, LazyDocumentReadOnly } from './document-lazy';
+import { LazyDocumentEditor, LazyDocumentReadOnly, LazySheetEditor, LazySheetReadOnly } from './document-lazy';
 import { DocumentRightPanel, useIsPhone, type PanelTab } from './document-right-panel';
 import { DocumentShareDialog } from './document-share-dialog';
 import { DocumentMoveDialog } from './document-move-dialog';
@@ -91,6 +92,7 @@ import type { BlockAuthor } from '@/lib/document-authorship';
 
 export type DocumentView = {
   id: string;
+  kind?: 'document' | 'spreadsheet';
   title: string;
   icon: string | null;
   drive: { id: string; name: string | null; kind: string | null };
@@ -103,6 +105,13 @@ export type DocumentView = {
   is_template: boolean;
   live: boolean;
   content_json?: JSONContent | null;
+  sheet?: {
+    snapshot: SheetSnapshotV1;
+    computed: SheetComputedV1;
+    row_count: number;
+    col_count: number;
+    populated_cell_count: number;
+  };
 };
 
 /** Caret colours (#RRGGBB, which CollaborationCaret requires). */
@@ -389,6 +398,8 @@ export function DocumentPage({ documentId, reviewId = null, commentId = null }: 
     onError: onReadError,
   });
   const readOnlyJson = live ? content.data?.document.content_json : document?.content_json;
+  const readOnlySheet = live ? content.data?.document.sheet : document?.sheet;
+  const isSpreadsheet = document?.kind === 'spreadsheet';
 
   // A comment link opens Comments (I4).
   const [panel, setPanel] = useState<PanelTab | null>(commentId ? 'comments' : null);
@@ -516,7 +527,7 @@ export function DocumentPage({ documentId, reviewId = null, commentId = null }: 
   }, []);
   // Who wrote what (S5): edit and up, never a guest, and only while the live editor shows the text it describes.
   const editorShown = !fallback && !!collab && everLive && !!me;
-  const seesAuthorship = canEditRole(document?.role) && user?.role !== 'guest' && editorShown && !lostAccess;
+  const seesAuthorship = !isSpreadsheet && canEditRole(document?.role) && user?.role !== 'guest' && editorShown && !lostAccess;
   const authors = useSWR<AuthorsRead>(seesAuthorship ? documentAuthorsKey(scope, documentId) : null, fetchAuthors, {
     refreshInterval: AUTHORS_REFRESH_MS, revalidateOnFocus: true, shouldRetryOnError: false,
   });
@@ -594,7 +605,26 @@ export function DocumentPage({ documentId, reviewId = null, commentId = null }: 
   const showsLiveEditor = editorShown;
   const canComment = canCommentRole(document.role);
   let body;
-  if (fallback) {
+  if (isSpreadsheet) {
+    if (fallback) {
+      body = readOnlySheet
+        ? <LazySheetReadOnly snapshot={readOnlySheet.snapshot} computed={readOnlySheet.computed} names={names} />
+        : <p className="p-4 text-[13px]" style={{ color: 'var(--outline)' }}>Loading…</p>;
+    } else if (collab && everLive && me) {
+      body = (
+        <LazySheetEditor
+          ydoc={collab.session.ydoc}
+          provider={collab.session.provider}
+          canEdit={editable}
+          userId={me.id}
+          userColor={me.color}
+          names={names}
+        />
+      );
+    } else {
+      body = <p className="p-4 text-[13px]" style={{ color: 'var(--outline)' }}>Loading…</p>;
+    }
+  } else if (fallback) {
     body = readOnlyJson ? <LazyDocumentReadOnly content={readOnlyJson} /> : <p className="text-[13px]" style={{ color: 'var(--outline)' }}>Loading…</p>;
   } else if (collab && everLive && me) {
     // O5 (DOCS-UI U13): an agent's edit changed the highlight list, so the page reads the document again and the
@@ -672,19 +702,35 @@ export function DocumentPage({ documentId, reviewId = null, commentId = null }: 
         onDelete={() => setDialog('delete')}
       />
       <div className="flex min-h-0 min-w-0 flex-1">
-        <main className={`min-w-0 flex-1 overflow-y-auto ${review && phone ? 'pb-24' : ''}`}>
-          <div className="mx-auto w-full min-w-0 max-w-3xl px-4 pb-16 pt-6 md:px-8">
-            {tooLarge && <Banner tone="warn" text="This document is too large. Split it into sub-pages." onClose={dismissTooLarge} />}
-            {notice && <Banner tone="info" text={notice} />}
-            {message && <Banner tone={message.tone} text={message.text} onClose={() => setMessage(null)} />}
-            {!review && <SuggestionBanner suggestions={suggestions.data} names={names} onReview={setReviewing} />}
-            <TitleField title={document.title} editable={titleEditable} onSave={(next) => { void saveTitle(next); }} />
-            <div className="mb-6 mt-1">
-              <EditedLine at={document.last_edited_at} by={document.last_edited_by ? names.get(document.last_edited_by) ?? null : null} />
+        {isSpreadsheet ? (
+          <main className={`flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden ${review && phone ? 'pb-24' : ''}`}>
+            <div className="shrink-0 border-b px-4 py-2.5" style={{ borderColor: 'var(--outline-variant)' }}>
+              {tooLarge && <Banner tone="warn" text="This spreadsheet is too large. Split older data into a separate spreadsheet." onClose={dismissTooLarge} />}
+              {notice && <Banner tone="info" text={notice} />}
+              {message && <Banner tone={message.tone} text={message.text} onClose={() => setMessage(null)} />}
+              {!review && <SuggestionBanner suggestions={suggestions.data} names={names} onReview={setReviewing} />}
+              <div className="flex flex-wrap items-baseline justify-between gap-2">
+                <TitleField title={document.title} editable={titleEditable} onSave={(next) => { void saveTitle(next); }} />
+                <EditedLine at={document.last_edited_at} by={document.last_edited_by ? names.get(document.last_edited_by) ?? null : null} />
+              </div>
             </div>
-            {body}
-          </div>
-        </main>
+            <div className="flex min-h-0 min-w-0 flex-1 flex-col">{body}</div>
+          </main>
+        ) : (
+          <main className={`min-w-0 flex-1 overflow-y-auto ${review && phone ? 'pb-24' : ''}`}>
+            <div className="mx-auto w-full min-w-0 max-w-3xl px-4 pb-16 pt-6 md:px-8">
+              {tooLarge && <Banner tone="warn" text="This document is too large. Split it into sub-pages." onClose={dismissTooLarge} />}
+              {notice && <Banner tone="info" text={notice} />}
+              {message && <Banner tone={message.tone} text={message.text} onClose={() => setMessage(null)} />}
+              {!review && <SuggestionBanner suggestions={suggestions.data} names={names} onReview={setReviewing} />}
+              <TitleField title={document.title} editable={titleEditable} onSave={(next) => { void saveTitle(next); }} />
+              <div className="mb-6 mt-1">
+                <EditedLine at={document.last_edited_at} by={document.last_edited_by ? names.get(document.last_edited_by) ?? null : null} />
+              </div>
+              {body}
+            </div>
+          </main>
+        )}
         {review && !phone && (
           <aside aria-label="Suggested changes" className="w-[380px] flex-shrink-0 flex flex-col" style={{ borderLeft: '1px solid var(--outline-variant)' }}>
             <SuggestionReviewPanel key={review.suggestionId} {...review} />

@@ -221,6 +221,8 @@ jobs:
           'src/app/(app)/settings/members/personal-drive-note.test.tsx'
           src/lib/drive-tree.test.ts
           src/lib/drive-actions.test.ts
+          src/lib/sheet-view-model.test.ts
+          src/lib/sheet-clipboard.test.ts
           src/components/drive/drive-sidebar.test.tsx
           src/components/drive/drive-table.test.tsx
           src/components/drive/drives-without-manager.test.tsx

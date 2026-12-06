@@ -44,6 +44,8 @@ export const documentSuggestionKey = (scope: SessionScope, documentId: string, s
 export const documentSettingsKey = (scope: SessionScope) => scoped(scope, '/api/document-settings');
 /** The templates a new document can start from (M1; M9's gallery). */
 export const documentTemplatesKey = (scope: SessionScope) => scoped(scope, '/api/document-templates');
+/** Feature flags for document kinds (e.g. spreadsheets). Fails closed to false on error. */
+export const documentCapabilitiesKey = (scope: SessionScope) => scoped(scope, '/api/documents/capabilities');
 export const spacesKey = (scope: SessionScope) => scoped(scope, '/api/spaces');
 export const drivesListKey = (scope: SessionScope) => scoped(scope, '/api/drives');
 export const driveTreeListKey = (scope: SessionScope, driveId: string) => scoped(scope, `/api/drives/${enc(driveId)}/tree`);
