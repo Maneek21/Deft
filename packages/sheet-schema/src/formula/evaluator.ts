@@ -1,0 +1,642 @@
+// Deterministic spreadsheet formula evaluator with incremental DAG recalculation,
+// cycle detection (#CYCLE!), volatile tracking, and strict DoS bounds (#LIMIT!).
+import { formatComputedValue } from '../format.js';
+import { cellKey, parseCellKey } from '../ids.js';
+import { SHEET_LIMITS } from '../limits.js';
+import type {
+  CellRawValue,
+  ColumnMeta,
+  ComputedCellValue,
+  SheetComputedV1,
+  SheetErrorCode,
+  SheetSnapshotV1,
+} from '../types.js';
+import {
+  boolVal,
+  compareScalars,
+  EMPTY_VAL,
+  errVal,
+  evalEagerFunction,
+  evalLazyFunction,
+  LAZY_FUNCTIONS,
+  numVal,
+  strVal,
+  toNumber,
+  toScalar,
+  toStringVal,
+  type EvalRange,
+  type EvalRuntime,
+  type EvalScalar,
+  type EvalValue,
+} from './functions.js';
+import { FormulaSyntaxError } from './lexer.js';
+import { parseFormula, type CellRefNode, type FormulaAst } from './parser.js';
+
+const MAX_CONCAT_CHARS = SHEET_LIMITS.maxCellChars * 4;
+const MAX_CELL_RECURSION = 256;
+
+class EvalLimitError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = 'EvalLimitError';
+  }
+}
+
+type RangeBox = {
+  minRow: number;
+  maxRow: number;
+  minCol: number;
+  maxCol: number;
+};
+
+type ParsedFormulaEntry =
+  | { ok: true; ast: FormulaAst }
+  | { ok: false; error: SheetErrorCode };
+
+export type EvaluateOptions = {
+  /** Deterministic reference clock for TODAY()/NOW(). Defaults to `new Date()`. */
+  now?: Date;
+  /** Maximum evaluation steps per pass. Defaults to `SHEET_LIMITS.maxEvalSteps`. */
+  maxSteps?: number;
+  /** Optional wall-clock limit in ms (e.g. `SHEET_LIMITS.maxServerEvalMs` on server). */
+  maxDurationMs?: number;
+};
+
+function scalarToComputed(scalar: EvalScalar, col?: ColumnMeta): ComputedCellValue {
+  if (scalar.t === 'empty') return { t: 'empty', d: '' };
+  if (scalar.t === 'error') return { t: 'error', e: scalar.e, d: scalar.e };
+  if (scalar.t === 'boolean') {
+    const base: ComputedCellValue = { t: 'boolean', v: scalar.v, d: '' };
+    return { t: 'boolean', v: scalar.v, d: formatComputedValue(base, col) };
+  }
+  if (scalar.t === 'number') {
+    const base: ComputedCellValue = { t: 'number', v: scalar.v, d: '' };
+    return { t: 'number', v: scalar.v, d: formatComputedValue(base, col) };
+  }
+  const base: ComputedCellValue = { t: 'string', v: scalar.v, d: '' };
+  return { t: 'string', v: scalar.v, d: formatComputedValue(base, col) };
+}
+
+export class SheetEvaluator {
+  private rows: string[] = [];
+  private cols: string[] = [];
+  private rowIndex = new Map<string, number>();
+  private colIndex = new Map<string, number>();
+  private colMeta: Record<string, ColumnMeta> = {};
+  private cells: Record<string, CellRawValue> = {};
+
+  private parsedFormulas = new Map<string, ParsedFormulaEntry>();
+  /** Forward direct cell refs: formulaKey -> Set of referenced cellKeys. */
+  private directDeps = new Map<string, Set<string>>();
+  /** Reverse direct cell refs: referenced cellKey -> Set of dependent formulaKeys. */
+  private directDependents = new Map<string, Set<string>>();
+  /** Range subscriptions per formulaKey (in current row/col coordinates). */
+  private rangeDeps = new Map<string, RangeBox[]>();
+  /** Formula keys that evaluated TODAY() or NOW(). */
+  private volatileCells = new Set<string>();
+  /** Evaluated scalar cache per populated cell key. */
+  private scalars = new Map<string, EvalScalar>();
+  /** Formatted computed cache per populated cell key. */
+  private computed = new Map<string, ComputedCellValue>();
+
+  constructor(snapshot?: SheetSnapshotV1) {
+    if (snapshot) {
+      this.loadSnapshot(snapshot);
+    }
+  }
+
+  /** Replaces the entire workbook state and prepares for full evaluation. */
+  loadSnapshot(snapshot: SheetSnapshotV1): void {
+    this.rows = [...snapshot.rows];
+    this.cols = [...snapshot.cols];
+    this.rebuildAxisMaps();
+    this.colMeta = { ...snapshot.colMeta };
+    this.cells = { ...snapshot.cells };
+    this.parsedFormulas.clear();
+    this.directDeps.clear();
+    this.directDependents.clear();
+    this.rangeDeps.clear();
+    this.volatileCells.clear();
+    this.scalars.clear();
+    this.computed.clear();
+
+    for (const [key, raw] of Object.entries(this.cells)) {
+      if (typeof raw === 'string' && raw.startsWith('=')) {
+        this.indexFormula(key, raw);
+      }
+    }
+  }
+
+  /** Evaluates every populated cell in the loaded snapshot. */
+  evaluateAll(opts: EvaluateOptions = {}): SheetComputedV1 {
+    this.scalars.clear();
+    this.computed.clear();
+    this.volatileCells.clear();
+
+    const dirty = new Set<string>(Object.keys(this.cells));
+    this.evaluateDirtySet(dirty, opts);
+    return this.toSheetComputed(opts.now ?? new Date());
+  }
+
+  /**
+   * Incrementally updates a subset of cell raw values and recalculates only
+   * the changed cells plus their transitive dependents (and optionally volatile
+   * cells). Returns the set of cell keys whose computed value was updated.
+   */
+  applyCellChanges(
+    changes: Readonly<Record<string, CellRawValue | null | undefined>>,
+    opts: EvaluateOptions & { recalcVolatile?: boolean } = {},
+  ): Set<string> {
+    const roots = new Set<string>();
+    for (const [key, raw] of Object.entries(changes)) {
+      this.removeFormulaIndex(key);
+      if (raw === null || raw === undefined) {
+        delete this.cells[key];
+        this.scalars.delete(key);
+        this.computed.delete(key);
+      } else {
+        this.cells[key] = raw;
+        if (typeof raw === 'string' && raw.startsWith('=')) {
+          this.indexFormula(key, raw);
+        }
+      }
+      roots.add(key);
+    }
+
+    const dirty = this.collectAffected(roots);
+    if (opts.recalcVolatile) {
+      for (const vk of this.volatileCells) dirty.add(vk);
+    }
+    for (const k of dirty) {
+      this.scalars.delete(k);
+      this.computed.delete(k);
+      this.volatileCells.delete(k);
+    }
+
+    this.evaluateDirtySet(dirty, opts);
+    return dirty;
+  }
+
+  /** Updates column metadata (e.g. number/currency/date format) and reformats affected cells. */
+  updateColumnMeta(colId: string, meta: ColumnMeta): Set<string> {
+    this.colMeta[colId] = meta;
+    const updated = new Set<string>();
+    for (const key of Object.keys(this.cells)) {
+      const parsed = parseCellKey(key);
+      if (!parsed || parsed.colId !== colId) continue;
+      const scalar = this.scalars.get(key);
+      if (scalar) {
+        this.computed.set(key, scalarToComputed(scalar, meta));
+        updated.add(key);
+      }
+    }
+    return updated;
+  }
+
+  /** Returns the current computed value for a single cell key (or empty). */
+  getComputed(key: string): ComputedCellValue {
+    return this.computed.get(key) ?? { t: 'empty', d: '' };
+  }
+
+  /** Returns whether any evaluated formula used a volatile function (TODAY/NOW). */
+  get hasVolatile(): boolean {
+    return this.volatileCells.size > 0;
+  }
+
+  /** Exports the full `SheetComputedV1` object for `document_spreadsheets.computed_json`. */
+  toSheetComputed(now: Date = new Date()): SheetComputedV1 {
+    const values: Record<string, ComputedCellValue> = {};
+    for (const [key, val] of this.computed.entries()) {
+      if (val.t !== 'empty') values[key] = val;
+    }
+    return {
+      formatVersion: 1,
+      computedAt: now.toISOString(),
+      hasVolatile: this.volatileCells.size > 0,
+      values,
+    };
+  }
+
+  // ---- Internal helpers ----
+
+  private rebuildAxisMaps(): void {
+    this.rowIndex.clear();
+    this.colIndex.clear();
+    for (let i = 0; i < this.rows.length; i += 1) this.rowIndex.set(this.rows[i]!, i);
+    for (let i = 0; i < this.cols.length; i += 1) this.colIndex.set(this.cols[i]!, i);
+  }
+
+  private resolveRefPosition(node: CellRefNode): { row: number; col: number } | null {
+    if (node.type === 'a1_ref') {
+      if (node.rowIndex < 0 || node.rowIndex >= this.rows.length) return null;
+      if (node.colIndex < 0 || node.colIndex >= this.cols.length) return null;
+      return { row: node.rowIndex, col: node.colIndex };
+    }
+    const row = this.rowIndex.get(node.rowId);
+    const col = this.colIndex.get(node.colId);
+    if (row === undefined || col === undefined) return null;
+    return { row, col };
+  }
+
+  private removeFormulaIndex(key: string): void {
+    this.parsedFormulas.delete(key);
+    this.volatileCells.delete(key);
+    this.rangeDeps.delete(key);
+    const prev = this.directDeps.get(key);
+    if (prev) {
+      for (const dep of prev) {
+        const rev = this.directDependents.get(dep);
+        if (rev) {
+          rev.delete(key);
+          if (rev.size === 0) this.directDependents.delete(dep);
+        }
+      }
+      this.directDeps.delete(key);
+    }
+  }
+
+  private indexFormula(key: string, formula: string): void {
+    let parsed: ParsedFormulaEntry;
+    try {
+      parsed = { ok: true, ast: parseFormula(formula) };
+    } catch (err) {
+      const code: SheetErrorCode = err instanceof FormulaSyntaxError ? err.code : '#PARSE!';
+      parsed = { ok: false, error: code };
+    }
+    this.parsedFormulas.set(key, parsed);
+    if (!parsed.ok) return;
+
+    const direct = new Set<string>();
+    const ranges: RangeBox[] = [];
+    const visit = (node: FormulaAst): void => {
+      if (node.type === 'a1_ref' || node.type === 'stable_ref') {
+        const pos = this.resolveRefPosition(node);
+        if (pos) {
+          direct.add(cellKey(this.rows[pos.row]!, this.cols[pos.col]!));
+        }
+        return;
+      }
+      if (node.type === 'range') {
+        const a = this.resolveRefPosition(node.start);
+        const b = this.resolveRefPosition(node.end);
+        if (a && b) {
+          const minRow = Math.min(a.row, b.row);
+          const maxRow = Math.max(a.row, b.row);
+          const minCol = Math.min(a.col, b.col);
+          const maxCol = Math.max(a.col, b.col);
+          const area = (maxRow - minRow + 1) * (maxCol - minCol + 1);
+          if (area <= 8) {
+            for (let r = minRow; r <= maxRow; r += 1) {
+              for (let c = minCol; c <= maxCol; c += 1) {
+                direct.add(cellKey(this.rows[r]!, this.cols[c]!));
+              }
+            }
+          } else {
+            ranges.push({ minRow, maxRow, minCol, maxCol });
+          }
+        }
+        return;
+      }
+      if (node.type === 'unary') {
+        visit(node.operand);
+      } else if (node.type === 'binary') {
+        visit(node.left);
+        visit(node.right);
+      } else if (node.type === 'call') {
+        for (const arg of node.args) visit(arg);
+      }
+    };
+    visit(parsed.ast);
+
+    if (direct.size > 0) {
+      this.directDeps.set(key, direct);
+      for (const dep of direct) {
+        let rev = this.directDependents.get(dep);
+        if (!rev) {
+          rev = new Set();
+          this.directDependents.set(dep, rev);
+        }
+        rev.add(key);
+      }
+    }
+    if (ranges.length > 0) {
+      this.rangeDeps.set(key, ranges);
+    }
+  }
+
+  private collectAffected(roots: ReadonlySet<string>): Set<string> {
+    const affected = new Set<string>();
+    const queue: string[] = [];
+    for (const r of roots) {
+      affected.add(r);
+      queue.push(r);
+    }
+
+    let head = 0;
+    while (head < queue.length) {
+      const curr = queue[head++]!;
+      const rev = this.directDependents.get(curr);
+      if (rev) {
+        for (const dep of rev) {
+          if (!affected.has(dep)) {
+            affected.add(dep);
+            queue.push(dep);
+          }
+        }
+      }
+      if (this.rangeDeps.size > 0) {
+        const parsed = parseCellKey(curr);
+        if (parsed) {
+          const rIdx = this.rowIndex.get(parsed.rowId);
+          const cIdx = this.colIndex.get(parsed.colId);
+          if (rIdx !== undefined && cIdx !== undefined) {
+            for (const [formulaKey, boxes] of this.rangeDeps.entries()) {
+              if (affected.has(formulaKey)) continue;
+              for (const box of boxes) {
+                if (rIdx >= box.minRow && rIdx <= box.maxRow && cIdx >= box.minCol && cIdx <= box.maxCol) {
+                  affected.add(formulaKey);
+                  queue.push(formulaKey);
+                  break;
+                }
+              }
+            }
+          }
+        }
+      }
+    }
+
+    return affected;
+  }
+
+  /** Iterative bottom-up topological ordering over direct dependencies in `dirty`
+   * so deep acyclic chains (up to 5,000 rows) evaluate without JS call-stack overflow. */
+  private orderDirtyBottomUp(dirty: ReadonlySet<string>): string[] {
+    const state = new Map<string, 1 | 2>(); // 1 = visiting, 2 = done
+    const order: string[] = [];
+    const stack: Array<{ key: string; expanded: boolean }> = [];
+
+    for (const root of dirty) {
+      if (state.has(root)) continue;
+      stack.push({ key: root, expanded: false });
+      while (stack.length > 0) {
+        const top = stack.pop()!;
+        const s = state.get(top.key);
+        if (top.expanded) {
+          if (s !== 2) {
+            state.set(top.key, 2);
+            order.push(top.key);
+          }
+          continue;
+        }
+        if (s !== undefined) continue;
+        state.set(top.key, 1);
+        stack.push({ key: top.key, expanded: true });
+        const deps = this.directDeps.get(top.key);
+        if (deps) {
+          for (const dep of deps) {
+            if (dirty.has(dep) && !state.has(dep)) {
+              stack.push({ key: dep, expanded: false });
+            }
+          }
+        }
+      }
+    }
+
+    return order;
+  }
+
+  private evaluateDirtySet(dirty: ReadonlySet<string>, opts: EvaluateOptions): void {
+    const now = opts.now ?? new Date();
+    const maxSteps = opts.maxSteps ?? SHEET_LIMITS.maxEvalSteps;
+    const deadlineMs = opts.maxDurationMs !== undefined ? Date.now() + opts.maxDurationMs : undefined;
+    let steps = 0;
+    let budgetExceeded = false;
+
+    const tick = (n = 1): void => {
+      steps += n;
+      if (steps > maxSteps) {
+        budgetExceeded = true;
+        throw new EvalLimitError(`Evaluation exceeded ${maxSteps} steps`);
+      }
+      if (deadlineMs !== undefined && (steps & 1023) === 0 && Date.now() > deadlineMs) {
+        budgetExceeded = true;
+        throw new EvalLimitError(`Evaluation exceeded ${opts.maxDurationMs} ms`);
+      }
+    };
+
+    const visiting = new Set<string>();
+
+    const evalCell = (key: string, depth: number): EvalScalar => {
+      const cached = this.scalars.get(key);
+      if (cached !== undefined) return cached;
+
+      const raw = this.cells[key];
+      if (raw === undefined) return EMPTY_VAL;
+
+      if (typeof raw === 'number') {
+        const sc = numVal(raw);
+        this.storeScalar(key, sc);
+        return sc;
+      }
+      if (typeof raw === 'boolean') {
+        const sc = boolVal(raw);
+        this.storeScalar(key, sc);
+        return sc;
+      }
+      if (!raw.startsWith('=')) {
+        const sc = strVal(raw);
+        this.storeScalar(key, sc);
+        return sc;
+      }
+
+      if (visiting.has(key) || depth > MAX_CELL_RECURSION) {
+        return errVal('#CYCLE!');
+      }
+      if (budgetExceeded) {
+        const sc = errVal('#LIMIT!');
+        this.storeScalar(key, sc);
+        return sc;
+      }
+
+      const parsed = this.parsedFormulas.get(key);
+      if (!parsed) {
+        this.indexFormula(key, raw);
+      }
+      const entry = this.parsedFormulas.get(key);
+      if (!entry || !entry.ok) {
+        const sc = errVal(entry ? entry.error : '#PARSE!');
+        this.storeScalar(key, sc);
+        return sc;
+      }
+
+      const cellCoords = parseCellKey(key);
+      const currentRow = cellCoords ? (this.rowIndex.get(cellCoords.rowId) ?? 0) : 0;
+      const currentCol = cellCoords ? (this.colIndex.get(cellCoords.colId) ?? 0) : 0;
+
+      visiting.add(key);
+      let result: EvalScalar;
+      try {
+        const rt: EvalRuntime = {
+          now,
+          currentRow,
+          currentCol,
+          evalNode: (node) => evalAst(node, rt, depth + 1),
+          resolveRefPosition: (node) => this.resolveRefPosition(node),
+          tick,
+          markVolatile: () => {
+            this.volatileCells.add(key);
+          },
+        };
+        result = toScalar(evalAst(entry.ast, rt, depth + 1));
+      } catch (err) {
+        if (err instanceof EvalLimitError) {
+          result = errVal('#LIMIT!');
+        } else {
+          result = errVal('#VALUE!');
+        }
+      } finally {
+        visiting.delete(key);
+      }
+
+      this.storeScalar(key, result);
+      return result;
+    };
+
+    const evalAst = (node: FormulaAst, rt: EvalRuntime, depth: number): EvalValue => {
+      rt.tick(1);
+      switch (node.type) {
+        case 'number':
+          return numVal(node.value);
+        case 'string':
+          return strVal(node.value);
+        case 'boolean':
+          return boolVal(node.value);
+        case 'error':
+          return errVal(node.code);
+        case 'a1_ref':
+        case 'stable_ref': {
+          const pos = this.resolveRefPosition(node);
+          if (!pos) return errVal('#REF!');
+          const refKey = cellKey(this.rows[pos.row]!, this.cols[pos.col]!);
+          return evalCell(refKey, depth);
+        }
+        case 'range': {
+          const a = this.resolveRefPosition(node.start);
+          const b = this.resolveRefPosition(node.end);
+          if (!a || !b) return errVal('#REF!');
+          const minRow = Math.min(a.row, b.row);
+          const maxRow = Math.max(a.row, b.row);
+          const minCol = Math.min(a.col, b.col);
+          const maxCol = Math.max(a.col, b.col);
+          const rowCount = maxRow - minRow + 1;
+          const colCount = maxCol - minCol + 1;
+          const total = rowCount * colCount;
+          if (total > SHEET_LIMITS.maxRangeExpandCells) {
+            return errVal('#LIMIT!');
+          }
+          rt.tick(total);
+          const cells: EvalScalar[] = new Array(total);
+          let idx = 0;
+          for (let r = minRow; r <= maxRow; r += 1) {
+            const rId = this.rows[r]!;
+            for (let c = minCol; c <= maxCol; c += 1) {
+              const cId = this.cols[c]!;
+              const k = cellKey(rId, cId);
+              cells[idx++] = this.cells[k] === undefined ? EMPTY_VAL : evalCell(k, depth);
+            }
+          }
+          const range: EvalRange = {
+            t: 'range',
+            rows: rowCount,
+            cols: colCount,
+            cells,
+            startRow: minRow,
+            startCol: minCol,
+          };
+          return range;
+        }
+        case 'unary': {
+          const operand = toScalar(evalAst(node.operand, rt, depth));
+          if (operand.t === 'error') return operand;
+          if (node.op === '+') return operand;
+          const n = toNumber(operand);
+          if (typeof n === 'string') return errVal(n);
+          return node.op === '-' ? numVal(-n) : numVal(n / 100);
+        }
+        case 'binary': {
+          const left = toScalar(evalAst(node.left, rt, depth));
+          const right = toScalar(evalAst(node.right, rt, depth));
+          if (left.t === 'error') return left;
+          if (right.t === 'error') return right;
+          if (node.op === '&') {
+            const ls = toStringVal(left);
+            const rs = toStringVal(right);
+            if (ls.length + rs.length > MAX_CONCAT_CHARS) return errVal('#LIMIT!');
+            return strVal(ls + rs);
+          }
+          if (
+            node.op === '=' ||
+            node.op === '<>' ||
+            node.op === '<' ||
+            node.op === '<=' ||
+            node.op === '>' ||
+            node.op === '>='
+          ) {
+            const cmp = compareScalars(left, right);
+            if (typeof cmp === 'string') return errVal(cmp);
+            if (node.op === '=') return boolVal(cmp === 0);
+            if (node.op === '<>') return boolVal(cmp !== 0);
+            if (node.op === '<') return boolVal(cmp < 0);
+            if (node.op === '<=') return boolVal(cmp <= 0);
+            if (node.op === '>') return boolVal(cmp > 0);
+            return boolVal(cmp >= 0);
+          }
+          const ln = toNumber(left);
+          if (typeof ln === 'string') return errVal(ln);
+          const rn = toNumber(right);
+          if (typeof rn === 'string') return errVal(rn);
+          if (node.op === '+') return numVal(ln + rn);
+          if (node.op === '-') return numVal(ln - rn);
+          if (node.op === '*') return numVal(ln * rn);
+          if (node.op === '/') {
+            if (rn === 0) return errVal('#DIV/0!');
+            return numVal(ln / rn);
+          }
+          if (ln === 0 && rn < 0) return errVal('#DIV/0!');
+          return numVal(ln ** rn);
+        }
+        case 'call': {
+          if (LAZY_FUNCTIONS.has(node.name)) {
+            return evalLazyFunction(node.name, node.args, rt);
+          }
+          const evaluatedArgs: EvalValue[] = new Array(node.args.length);
+          for (let i = 0; i < node.args.length; i += 1) {
+            evaluatedArgs[i] = evalAst(node.args[i]!, rt, depth);
+          }
+          return evalEagerFunction(node.name, evaluatedArgs, rt);
+        }
+      }
+    };
+
+    const ordered = this.orderDirtyBottomUp(dirty);
+    for (const key of ordered) {
+      if (this.cells[key] === undefined) continue;
+      if (!this.scalars.has(key)) {
+        evalCell(key, 0);
+      }
+    }
+  }
+
+  private storeScalar(key: string, scalar: EvalScalar): void {
+    this.scalars.set(key, scalar);
+    const parsed = parseCellKey(key);
+    const col = parsed ? this.colMeta[parsed.colId] : undefined;
+    this.computed.set(key, scalarToComputed(scalar, col));
+  }
+}
+
+/** One-shot helper to evaluate a full `SheetSnapshotV1` (used server-side on persist/import/edit). */
+export function evaluateSheet(snapshot: SheetSnapshotV1, opts: EvaluateOptions = {}): SheetComputedV1 {
+  const evaluator = new SheetEvaluator(snapshot);
+  return evaluator.evaluateAll(opts);
+}
