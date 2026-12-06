@@ -45,8 +45,9 @@
 // (assertHistoryDetailAccess). The text returned is version content, so it
 // goes to that caller alone; nothing here logs or stores it (rule C4).
 import { and, asc, eq, inArray, sql, type SQL } from 'drizzle-orm';
-import { documentBlockAuthors, documentVersions } from '@deft/db/documents';
+import { documentBlockAuthors, documents, documentVersions } from '@deft/db/documents';
 import { blockHash, jsonToText } from '@deft/doc-schema';
+import { diffSheetSnapshots, type SheetSnapshotV1, type SheetVersionEnvelopeV1 } from '@deft/sheet-schema';
 import type { JSONContent } from '../collab/persistence.js';
 import { db } from './db.js';
 import { DocumentRefusal } from './documents.js';
@@ -279,12 +280,25 @@ export function setComparePageHookForTest(hook: ((page: number) => Promise<void>
  * no access: the caller does. 404 VERSION_NOT_FOUND for a version that isn't
  * the document's, 409 VERSION_CONTENT_REMOVED, 400 COMPARE_RANGE_TOO_LARGE.
  */
+function extractSheetSnapshot(value: unknown): SheetSnapshotV1 | null {
+  if (!value || typeof value !== 'object') return null;
+  const env = value as Partial<SheetVersionEnvelopeV1>;
+  if (env.format === 'sheet.v1' && !env.removed && 'sheet' in env && env.sheet) {
+    return env.sheet;
+  }
+  return null;
+}
+
 export async function compareVersions(i: {
   orgId: string; documentId: string; fromVersionId: string; toVersionId: string | 'current'; agentsOnly: boolean;
 }): Promise<BlockChange[]> {
   // One repeatable-read snapshot for the ends, the count, every page and the current content: a version deleted
   // meanwhile (history thinning, S5) is still there for this read, so a page's cursor and the ends stay valid.
   return db.transaction(async (tx): Promise<BlockChange[]> => {
+    const [docKindRow] = await tx.select({ kind: documents.kind }).from(documents)
+      .where(and(eq(documents.id, i.documentId), eq(documents.org_id, i.orgId))).limit(1);
+    const isSpreadsheet = docKindRow?.kind === 'spreadsheet';
+
     const toCurrent = i.toVersionId === 'current';
     const wanted = toCurrent ? [i.fromVersionId] : [i.fromVersionId, i.toVersionId];
     const ofDocument = and(eq(documentVersions.org_id, i.orgId), eq(documentVersions.document_id, i.documentId));
@@ -310,6 +324,73 @@ export async function compareVersions(i: {
       .where(and(ofDocument, eq(documentVersions.id, start.id))).limit(1);
     if (!startRow) throw versionNotFound();
     const startJson = startRow.content_json as JSONContent;
+
+    if (isSpreadsheet) {
+      const startSheet = extractSheetSnapshot(startJson);
+      if (!startSheet) return [];
+
+      const sheetCredits = new Map<string, Credit[]>();
+      const addSheetCredit = (key: string, c: Credit) => {
+        const list = sheetCredits.get(key);
+        if (list) list.push(c);
+        else sheetCredits.set(key, [c]);
+      };
+
+      let prevSnap: SheetSnapshotV1 = startSheet;
+      let endSheet: SheetSnapshotV1 | null = null;
+      let cursor: string | null = null;
+      let pages = 0;
+      for (;;) {
+        const after: SQL = cursor ? sql`${position} > ${positionOf(i.orgId, i.documentId, cursor)}` : afterStart;
+        const page: PageVersion[] = await tx.select({
+          id: documentVersions.id, kind: documentVersions.kind, created_by: documentVersions.created_by, agent_user_id: documentVersions.agent_user_id,
+          content_removed_at: documentVersions.content_removed_at, content_json: documentVersions.content_json,
+        }).from(documentVersions).where(and(ofDocument, after, upToEnd))
+          .orderBy(asc(documentVersions.created_at), asc(documentVersions.id)).limit(COMPARE_PAGE);
+        for (const version of page) {
+          if (version.content_removed_at) continue;
+          const nextSnap = extractSheetSnapshot(version.content_json);
+          if (!nextSnap) continue;
+          const stepDiff = diffSheetSnapshots(prevSnap, nextSnap);
+          for (const cell of stepDiff.cellChanges) {
+            addSheetCredit(cell.cellKey, {
+              user_id: version.created_by,
+              agent_user_id: version.agent_user_id,
+              version_id: version.id,
+              kind: version.kind,
+            });
+          }
+          prevSnap = nextSnap;
+          if (end && version.id === end.id) endSheet = nextSnap;
+        }
+        await comparePageHook?.(pages);
+        pages += 1;
+        if (page.length < COMPARE_PAGE) break;
+        cursor = page[page.length - 1]!.id;
+      }
+
+      if (!end) {
+        const currentEnv = await currentDocumentJson(i.orgId, i.documentId, tx);
+        endSheet = extractSheetSnapshot(currentEnv);
+      }
+      if (!endSheet) throw versionNotFound();
+
+      const fullDiff = diffSheetSnapshots(startSheet, endSheet);
+      const changes: BlockChange[] = [];
+      for (const cell of fullDiff.cellChanges) {
+        const all = sheetCredits.get(cell.cellKey) ?? [];
+        const credited = i.agentsOnly ? all.filter((c) => c.kind === 'agent') : all;
+        if (i.agentsOnly && credited.length === 0) continue;
+        changes.push({
+          block_id: cell.cellKey,
+          change: cell.change,
+          ...(cell.change !== 'added' ? { before_text: `${cell.cellRef}: ${cell.beforeDisplay}` } : {}),
+          ...(cell.change !== 'removed' ? { after_text: `${cell.cellRef}: ${cell.afterDisplay}` } : {}),
+          credited,
+        });
+      }
+      return changes;
+    }
 
     const credits = new Map<string, Credit[]>();
     const credit = (key: string, c: Credit) => {
