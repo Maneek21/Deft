@@ -442,7 +442,7 @@ test('the Docs tab gives each row its last edit, to seat-holders who can open it
   await fx.client.query(`UPDATE documents SET last_edited_by = $2, last_edited_at = '2026-11-30 12:00:00.999999' WHERE id = $1`, [editable, member2]);
 
   // Exactly these keys (final review I3 dropped `shared_at`: nothing on the web showed it).
-  const KEYS = ['home', 'id', 'last_edited_at', 'last_edited_by', 'role', 'title'];
+  const KEYS = ['home', 'id', 'kind', 'last_edited_at', 'last_edited_by', 'role', 'title'];
   const listFor = async (who: string) => {
     const body = await call(who, 'GET', `/api/spaces/${chat}/documents`, undefined, 200);
     for (const row of body.shared) assert.deepEqual(Object.keys(row).sort(), KEYS, `exactly these keys: ${JSON.stringify(row)}`);
