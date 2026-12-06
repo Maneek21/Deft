@@ -267,6 +267,7 @@ jobs:
           src/lib/palette-documents.test.ts
           src/lib/note-command.test.ts
           src/lib/task-view-refresh.test.ts
+          src/lib/agent-document-access.test.ts
       - name: Install locked browser for mounted App contracts
         run: pnpm exec playwright install --with-deps chromium
       - name: Test public space preview reads

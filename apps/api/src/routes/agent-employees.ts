@@ -4,6 +4,7 @@ import { eq, and, desc, sql, or, isNull, asc, gte, lt, inArray, notInArray } fro
 import { peopleViewer, personVisibleSql } from '../lib/people-visibility.js';
 import crypto from 'node:crypto';
 import { db } from '../lib/db.js';
+import { readDocumentAccess, setDocumentAccessInTx } from '../lib/agent-document-access.js';
 import { AgentSetGrew, agentManagementView, manageAgent, manageAgents, managementFor, ownerOnlyAgentUsers, type AgentManagementRefusal } from '../lib/agent-management.js';
 import { lockMembership, recordMembershipChange } from '../lib/membership-guard.js';
 import { accessLossInTx, finishAccessLoss } from '../lib/document-access-change.js';
@@ -3197,6 +3198,8 @@ agentEmployeeRoutes.get('/:id/developer', async (c) => {
       mcp_endpoint_url: mcpEndpointUrl(),
       mcp_token_masked: employee.mcp_token_hash ? '********' : null,
       mcp_token: null,
+      // What its live MCP tokens let it do with workspace documents (VID-Q5; lib/agent-document-access.ts).
+      document_access: await readDocumentAccess(db, user.org_id, employee.id),
       channel_endpoint_url: agentChannelEndpointUrl(),
       channel_token_masked: activeChannelToken ? `${activeChannelToken.token_prefix}********` : null,
       channel_token: null,
@@ -3743,6 +3746,44 @@ agentEmployeeRoutes.post('/:id/regenerate-token', async (c) => {
   } catch (err) {
     console.error('Failed to regenerate agent employee token:');
     return c.json({ error: 'Failed to regenerate token', code: 'INTERNAL_ERROR' }, 500);
+  }
+});
+
+const documentAccessSchema = z.strictObject({ read: z.boolean(), write: z.boolean() });
+
+// PATCH /api/agent-employees/:id/document-access { read, write } (VID-Q5): sets
+// what the agent's live MCP tokens let it do with workspace documents
+// (read:workspace, write:workspace; edit implies read). Owners and admins only,
+// through the management choke point; the tokens keep working.
+agentEmployeeRoutes.patch('/:id/document-access', async (c) => {
+  try {
+    const authorizationError = await requireOwnerOrAdmin(c);
+    if (authorizationError) return authorizationError;
+
+    const user = c.get('user');
+    const id = c.req.param('id');
+    const parsed = documentAccessSchema.safeParse(await c.req.json().catch(() => null));
+    if (!parsed.success) {
+      return c.json({ error: 'Invalid input', code: 'VALIDATION_ERROR', details: parsed.error.flatten() }, 400);
+    }
+
+    const [employee] = await db
+      .select({ id: agentEmployees.id })
+      .from(agentEmployees)
+      .where(and(eq(agentEmployees.id, id), eq(agentEmployees.org_id, user.org_id), eq(agentEmployees.is_deleted, false)))
+      .limit(1);
+    if (!employee) return c.json({ error: 'Agent employee not found', code: 'NOT_FOUND' }, 404);
+
+    const managed = await manageAgent({ userId: user.id, orgId: user.org_id }, employee.id,
+      (tx) => setDocumentAccessInTx(tx, user.org_id, employee.id, parsed.data));
+    if (!managed.ok) return managementRefused(c, managed);
+    if (!managed.value.token) {
+      return c.json({ error: 'This agent has no MCP token yet. Generate one first.', code: 'NO_TOKEN' }, 409);
+    }
+    return c.json({ document_access: managed.value });
+  } catch (err) {
+    console.error('Failed to change agent document access:');
+    return c.json({ error: 'Failed to change document access', code: 'INTERNAL_ERROR' }, 500);
   }
 });
 
