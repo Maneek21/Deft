@@ -149,9 +149,14 @@ export function SheetColumnMenu({
               <input
                 type="number"
                 min={0}
-                max={6}
+                max={8}
+                step={1}
                 value={meta.format?.decimals ?? (meta.type === 'currency' ? 2 : 0)}
-                onChange={(e) => onUpdateMeta({ format: { ...meta.format, decimals: Math.max(0, Math.min(6, Number(e.target.value) || 0)) } })}
+                onChange={(e) => {
+                  const parsed = Number(e.target.value);
+                  const decimals = Number.isFinite(parsed) ? Math.max(0, Math.min(8, Math.trunc(parsed))) : 0;
+                  onUpdateMeta({ format: { ...meta.format, decimals } });
+                }}
                 className="h-7 w-16 rounded border px-2 text-[12px]"
                 style={{ background: 'var(--surface)', borderColor: 'var(--outline-variant)' }}
               />

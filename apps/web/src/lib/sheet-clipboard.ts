@@ -18,6 +18,8 @@ export type InternalClipboardPayload = {
   v: 1;
   originRow: number;
   originCol: number;
+  /** Actual snapshot source row index for each row in `matrix` (handles sorted/filtered views). */
+  sourceRowIndices: number[];
   /** Row-major 2D matrix of raw values (formulas expressed in A1 notation). */
   matrix: Array<Array<CellRawValue | null>>;
 };
@@ -46,6 +48,7 @@ export function serializeSelectionForClipboard(
 
   const tsvRows: string[] = [];
   const matrix: Array<Array<CellRawValue | null>> = [];
+  const sourceRowIndices: number[] = [];
 
   const firstSourceRow = visibleRowIndices[norm.minRow] ?? norm.minRow;
 
@@ -75,6 +78,7 @@ export function serializeSelectionForClipboard(
     }
     tsvRows.push(tsvCols.join('\t'));
     matrix.push(rawCols);
+    sourceRowIndices.push(srcRow);
   }
 
   return {
@@ -83,6 +87,7 @@ export function serializeSelectionForClipboard(
       v: 1,
       originRow: firstSourceRow,
       originCol: norm.minCol,
+      sourceRowIndices,
       matrix,
     },
   };
@@ -142,7 +147,7 @@ export type PastePlanResult =
     }
   | {
       ok: false;
-      reason: 'CELL_LIMIT_EXCEEDED' | 'FORMULA_TOO_LONG';
+      reason: 'CELL_LIMIT_EXCEEDED' | 'FORMULA_TOO_LONG' | 'CELL_TOO_LONG';
       message: string;
     };
 
@@ -199,7 +204,8 @@ export function buildPastePlan(args: {
       if (val === null || val === undefined || val === '') {
         nextRaw = null;
       } else if (internal && typeof val === 'string' && val.startsWith('=')) {
-        const deltaRow = srcRow - (internal.originRow + dr);
+        const srcRowOrigin = internal.sourceRowIndices?.[dr] ?? (internal.originRow + dr);
+        const deltaRow = srcRow - srcRowOrigin;
         const deltaCol = c - (internal.originCol + dc);
         const shifted = shiftFormulaRefs(val, deltaRow, deltaCol, snapshot.rows.length, snapshot.cols.length);
         nextRaw = a1ToCanonical(shifted, snapshot.rows, snapshot.cols);
@@ -223,7 +229,11 @@ export function buildPastePlan(args: {
         };
       }
       if (typeof nextRaw === 'string' && nextRaw.length > SHEET_LIMITS.maxCellChars) {
-        nextRaw = nextRaw.slice(0, SHEET_LIMITS.maxCellChars);
+        return {
+          ok: false,
+          reason: 'CELL_TOO_LONG',
+          message: `Pasted cell text exceeds the ${SHEET_LIMITS.maxCellChars.toLocaleString()} character limit.`,
+        };
       }
 
       const wasPopulated = snapshot.cells[key] !== undefined;

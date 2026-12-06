@@ -2,8 +2,10 @@ import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
 import { cellKey, createEmptySnapshot, evaluateSheet } from '@deft/sheet-schema';
 import {
+  clampSelectionToView,
   computeVisibleRowIndices,
   formatSelectionLabel,
+  insertOrReplaceFormulaRef,
   moveSelection,
 } from './sheet-view-model';
 
@@ -54,5 +56,30 @@ describe('sheet-view-model', () => {
     sel = moveSelection(sel, 'down', 10, 5, { extend: true });
     sel = moveSelection(sel, 'right', 10, 5, { extend: true });
     assert.equal(formatSelectionLabel(sel), 'A1:B2');
+  });
+
+  it('clamps out-of-range selections after row/col deletion or empty filter views', () => {
+    assert.equal(clampSelectionToView({ anchorRow: 3, anchorCol: 1, focusRow: 3, focusCol: 1 }, 0, 5), null);
+    assert.deepEqual(
+      clampSelectionToView({ anchorRow: 9, anchorCol: 7, focusRow: 12, focusCol: 8 }, 3, 4),
+      { anchorRow: 2, anchorCol: 3, focusRow: 2, focusCol: 3 },
+    );
+  });
+
+  it('inserts formula references at caret and replaces dragged ranges in place', () => {
+    // Caret inside `=SUM()` at index 5 -> `=SUM(A1)`
+    const first = insertOrReplaceFormulaRef('=SUM()', 5, 5, 'A1');
+    assert.equal(first.nextDraft, '=SUM(A1)');
+    assert.equal(first.insertStart, 5);
+    assert.equal(first.insertEnd, 7);
+
+    // Dragging to C3 replaces `A1` -> `A1:C3` cleanly inside parentheses
+    const dragged = insertOrReplaceFormulaRef(first.nextDraft, 0, 0, 'A1:C3', {
+      start: first.insertStart,
+      end: first.insertEnd,
+    });
+    assert.equal(dragged.nextDraft, '=SUM(A1:C3)');
+    assert.equal(dragged.insertStart, 5);
+    assert.equal(dragged.insertEnd, 10);
   });
 });

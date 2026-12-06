@@ -205,3 +205,35 @@ export function moveSelection(
   }
   return { anchorRow: nextRow, anchorCol: nextCol, focusRow: nextRow, focusCol: nextCol };
 }
+
+/** Clamps a grid selection to `[0, rowCount) × [0, colCount)`, or returns null when the view is empty. */
+export function clampSelectionToView(sel: SheetSelection, rowCount: number, colCount: number): SheetSelection | null {
+  if (rowCount <= 0 || colCount <= 0) return null;
+  const clampR = (r: number) => Math.max(0, Math.min(rowCount - 1, r));
+  const clampC = (c: number) => Math.max(0, Math.min(colCount - 1, c));
+  return {
+    anchorRow: clampR(sel.anchorRow),
+    anchorCol: clampC(sel.anchorCol),
+    focusRow: clampR(sel.focusRow),
+    focusCol: clampC(sel.focusCol),
+  };
+}
+
+/**
+ * Inserts or replaces a formula A1 cell/range reference at `[selStart, selEnd]`
+ * inside `draft` (or replaces an active drag-inserted span `[replaceSpan.start, replaceSpan.end]`).
+ * Returns the updated draft and the inserted span `[insertStart, insertEnd]` so
+ * subsequent range-drag moves update the exact inserted reference cleanly.
+ */
+export function insertOrReplaceFormulaRef(
+  draft: string,
+  selStart: number,
+  selEnd: number,
+  refText: string,
+  replaceSpan?: { start: number; end: number } | null,
+): { nextDraft: string; insertStart: number; insertEnd: number } {
+  const start = Math.max(0, Math.min(draft.length, replaceSpan ? replaceSpan.start : selStart));
+  const end = Math.max(start, Math.min(draft.length, replaceSpan ? replaceSpan.end : selEnd));
+  const nextDraft = `${draft.slice(0, start)}${refText}${draft.slice(end)}`;
+  return { nextDraft, insertStart: start, insertEnd: start + refText.length };
+}

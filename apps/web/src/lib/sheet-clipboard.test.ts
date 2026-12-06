@@ -67,4 +67,91 @@ describe('sheet-clipboard', () => {
       assert.equal(plan.updates[cellKey(snap.rows[1]!, snap.cols[1]!)], true);
     }
   });
+
+  it('shifts internal formulas using actual per-row source indices under sorted/filtered views', () => {
+    const snap = createEmptySnapshot(6, 3);
+    const k = (r: number, c: number) => cellKey(snap.rows[r]!, snap.cols[c]!);
+    snap.cells[k(0, 0)] = 10;
+    snap.cells[k(0, 1)] = a1ToCanonical('=A1*2', snap.rows, snap.cols);
+    snap.cells[k(4, 0)] = 50;
+    snap.cells[k(4, 1)] = a1ToCanonical('=A5*2', snap.rows, snap.cols);
+    const computed = evaluateSheet(snap);
+    // Filtered view exposes non-contiguous source rows [0, 4, 2, 3]
+    const visible = [0, 4, 2, 3];
+
+    const copied = serializeSelectionForClipboard(
+      snap,
+      computed,
+      { anchorRow: 0, anchorCol: 1, focusRow: 1, focusCol: 1 },
+      visible,
+    );
+    assert.deepEqual(copied.internal.sourceRowIndices, [0, 4]);
+
+    // Paste into visible rows 2..3 (source rows 2 and 3):
+    // Row 0 (=A1*2) shifted by (2 - 0 = +2) -> =A3*2;
+    // Row 4 (=A5*2) shifted by (3 - 4 = -1) -> =A4*2!
+    const plan = buildPastePlan({
+      snapshot: snap,
+      visibleRowIndices: visible,
+      targetVisibleRow: 2,
+      targetCol: 2,
+      text: copied.tsv,
+      internal: copied.internal,
+    });
+    assert.equal(plan.ok, true);
+    if (plan.ok) {
+      assert.equal(plan.updates[k(2, 2)], `=#{${snap.rows[2]!}:${snap.cols[1]!}}*2`);
+      assert.equal(plan.updates[k(3, 2)], `=#{${snap.rows[3]!}:${snap.cols[1]!}}*2`);
+    }
+  });
+
+  it('refuses overlong cell text and overlong formulas without silent truncation, and preserves escaped literals', () => {
+    const snap = createEmptySnapshot(4, 3);
+    const visible = [0, 1, 2, 3];
+
+    // Cell text > 4,096 chars rejected fail-closed
+    const overCell = buildPastePlan({
+      snapshot: snap,
+      visibleRowIndices: visible,
+      targetVisibleRow: 0,
+      targetCol: 0,
+      text: 'x'.repeat(4100),
+    });
+    assert.equal(overCell.ok, false);
+    if (!overCell.ok) assert.equal(overCell.reason, 'CELL_TOO_LONG');
+
+    // Formula > 2,048 chars rejected fail-closed
+    const overFormula = buildPastePlan({
+      snapshot: snap,
+      visibleRowIndices: visible,
+      targetVisibleRow: 0,
+      targetCol: 0,
+      text: `="${'a'.repeat(2050)}"`,
+    });
+    assert.equal(overFormula.ok, false);
+    if (!overFormula.ok) assert.equal(overFormula.reason, 'FORMULA_TOO_LONG');
+
+    // Internal escaped literal & leading-zero string preserved verbatim on internal paste
+    snap.cells[cellKey(snap.rows[0]!, snap.cols[0]!)] = "'=SUM(A1)";
+    snap.cells[cellKey(snap.rows[0]!, snap.cols[1]!)] = '00123';
+    const copied = serializeSelectionForClipboard(
+      snap,
+      evaluateSheet(snap),
+      { anchorRow: 0, anchorCol: 0, focusRow: 0, focusCol: 1 },
+      visible,
+    );
+    const pasted = buildPastePlan({
+      snapshot: snap,
+      visibleRowIndices: visible,
+      targetVisibleRow: 1,
+      targetCol: 0,
+      text: copied.tsv,
+      internal: copied.internal,
+    });
+    assert.equal(pasted.ok, true);
+    if (pasted.ok) {
+      assert.equal(pasted.updates[cellKey(snap.rows[1]!, snap.cols[0]!)], "'=SUM(A1)");
+      assert.equal(pasted.updates[cellKey(snap.rows[1]!, snap.cols[1]!)], '00123');
+    }
+  });
 });

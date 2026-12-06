@@ -2,12 +2,32 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { createElement } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
-import { cellKey, createEmptySnapshot, evaluateSheet, SHEET_LIMITS } from '@deft/sheet-schema';
+import * as Y from 'yjs';
+import {
+  cellKey,
+  createEmptySnapshot,
+  evaluateSheet,
+  SHEET_LIMITS,
+  SHEET_YDOC_KEYS,
+  snapshotToYDoc,
+  validateSheetYDoc,
+  yDocToSnapshot,
+  type ColumnMeta,
+} from '@deft/sheet-schema';
 import { createSpreadsheetInDrive, NewDocumentMenu } from '../documents/new-document-menu';
 import { SheetReadOnly } from './sheet-editor';
+import {
+  applyCellBatchToYDoc,
+  deleteColsInYDoc,
+  deleteRowsInYDoc,
+  LOCAL_UNDO_ORIGIN,
+  sanitizeColumnMetaPatch,
+} from './use-sheet-model';
 
-test('SheetReadOnly virtualises a 5,000 × 50 grid to bounded DOM cells with WAI-ARIA grid attributes', () => {
+test('SheetReadOnly virtualises a 5,000 × 50 grid to bounded DOM cells with WAI-ARIA grid, header row, active-cell focus, and frozen bands', () => {
   const snap = createEmptySnapshot(SHEET_LIMITS.maxRows, SHEET_LIMITS.maxCols);
+  snap.meta.frozenRows = 1;
+  snap.meta.frozenCols = 1;
   snap.cells[cellKey(snap.rows[0]!, snap.cols[0]!)] = 'Revenue';
   snap.cells[cellKey(snap.rows[1]!, snap.cols[0]!)] = 4200;
   const computed = evaluateSheet(snap);
@@ -18,11 +38,18 @@ test('SheetReadOnly virtualises a 5,000 × 50 grid to bounded DOM cells with WAI
     names: new Map(),
   }));
 
+  // WAI-ARIA Grid: 1 header row + 5,000 data rows = 5,001, aria-activedescendant + roving tabindex
   assert.match(html, /role="grid"/);
-  assert.match(html, /aria-rowcount="5000"/);
+  assert.match(html, /aria-rowcount="5001"/);
   assert.match(html, /aria-colcount="50"/);
+  assert.match(html, /aria-activedescendant="sheet-cell-0-0"/);
+  assert.match(html, /role="row"[^>]*aria-rowindex="1"/);
+  assert.match(html, /role="row"[^>]*aria-rowindex="2"/);
   assert.match(html, /role="columnheader"[^>]*aria-sort="none"/);
-  assert.match(html, /role="gridcell"[^>]*aria-readonly="true"/);
+  assert.match(html, /id="sheet-cell-0-0"[^>]*role="gridcell"[^>]*tabIndex="0"|id="sheet-cell-0-0"[^>]*role="gridcell"[^>]*tabindex="0"/i);
+  assert.match(html, /id="sheet-cell-0-1"[^>]*role="gridcell"[^>]*tabindex="-1"/i);
+  assert.match(html, /data-sheet-frozen-rows=""/);
+  assert.match(html, /data-sheet-frozen-cols=""/);
   assert.match(html, /aria-live="polite"/);
   assert.match(html, />Revenue</);
   assert.match(html, />4200</);
@@ -42,10 +69,86 @@ test('leading-apostrophe escaped literals render unescaped in grid cells and raw
     names: new Map(),
   }));
 
-  // Grid cell displays unescaped "=SUM(A1:A5)"
   assert.match(html, />=SUM\(A1:A5\)</);
-  // Formula bar input carries raw escaped "'=SUM(A1:A5)" for lossless re-editing
   assert.match(html, /data-sheet-formula-input=""[^>]*value="(?:&#x27;|&#39;|')=SUM\(A1:A5\)"/);
+});
+
+test('sanitizeColumnMetaPatch normalizes fractional decimals and strips select options when switching column types', () => {
+  const selectCol: ColumnMeta = {
+    name: 'Status',
+    type: 'select',
+    width: 140,
+    options: [{ id: 'opt1', label: 'Open' }],
+  };
+  const switched = sanitizeColumnMetaPatch(selectCol, {
+    type: 'number',
+    format: { decimals: 1.6, thousands: true },
+    width: 120.4,
+  });
+  assert.equal(switched.type, 'number');
+  assert.equal(switched.options, undefined);
+  assert.equal(switched.format?.decimals, 2);
+  assert.equal(switched.width, 120);
+
+  // Verify the sanitized metadata strictly passes server pre-apply Y.Doc validation
+  const snap = createEmptySnapshot(3, 2);
+  const ydoc = snapshotToYDoc(snap);
+  try {
+    ydoc.getMap<ColumnMeta>(SHEET_YDOC_KEYS.colMeta).set(snap.cols[0]!, switched);
+    assert.doesNotThrow(() => validateSheetYDoc(ydoc));
+  } finally {
+    ydoc.destroy();
+  }
+});
+
+test('Yjs mutation helpers write deletion tombstones atomically, support Y.UndoManager undo, and reject overlong values fail-closed', () => {
+  const snap = createEmptySnapshot(4, 3);
+  const ydoc = snapshotToYDoc(snap);
+  const um = new Y.UndoManager(
+    [
+      ydoc.getMap(SHEET_YDOC_KEYS.meta),
+      ydoc.getArray(SHEET_YDOC_KEYS.rows),
+      ydoc.getArray(SHEET_YDOC_KEYS.cols),
+      ydoc.getMap(SHEET_YDOC_KEYS.deletedRows),
+      ydoc.getMap(SHEET_YDOC_KEYS.deletedCols),
+      ydoc.getMap(SHEET_YDOC_KEYS.colMeta),
+      ydoc.getMap(SHEET_YDOC_KEYS.cells),
+    ],
+    { trackedOrigins: new Set([LOCAL_UNDO_ORIGIN]) },
+  );
+  try {
+    // 1. Overlong cell text and formula rejected before mutating Yjs
+    const overText = applyCellBatchToYDoc(ydoc, { [cellKey(snap.rows[0]!, snap.cols[0]!)]: 'x'.repeat(SHEET_LIMITS.maxCellChars + 1) });
+    assert.equal(overText.ok, false);
+    assert.equal(ydoc.getMap(SHEET_YDOC_KEYS.cells).size, 0);
+
+    const overFormula = applyCellBatchToYDoc(ydoc, { [cellKey(snap.rows[0]!, snap.cols[0]!)]: `="${'a'.repeat(SHEET_LIMITS.maxFormulaChars)}"` });
+    assert.equal(overFormula.ok, false);
+    assert.equal(ydoc.getMap(SHEET_YDOC_KEYS.cells).size, 0);
+
+    // 2. Row & column deletion write tombstones atomically and UndoManager restores them cleanly
+    const targetRow = snap.rows[1]!;
+    const targetCol = snap.cols[1]!;
+    assert.equal(deleteRowsInYDoc(ydoc, [targetRow]).ok, true);
+    assert.equal(ydoc.getMap(SHEET_YDOC_KEYS.deletedRows).get(targetRow), true);
+    assert.equal(yDocToSnapshot(ydoc).rows.includes(targetRow), false);
+
+    um.undo();
+    assert.equal(ydoc.getMap(SHEET_YDOC_KEYS.deletedRows).get(targetRow), undefined);
+    assert.equal(yDocToSnapshot(ydoc).rows.includes(targetRow), true);
+
+    assert.equal(deleteColsInYDoc(ydoc, [targetCol]).ok, true);
+    assert.equal(ydoc.getMap(SHEET_YDOC_KEYS.deletedCols).get(targetCol), true);
+    assert.equal(yDocToSnapshot(ydoc).cols.includes(targetCol), false);
+
+    um.undo();
+    assert.equal(ydoc.getMap(SHEET_YDOC_KEYS.deletedCols).get(targetCol), undefined);
+    assert.equal(yDocToSnapshot(ydoc).cols.includes(targetCol), true);
+    assert.doesNotThrow(() => validateSheetYDoc(ydoc));
+  } finally {
+    um.destroy();
+    ydoc.destroy();
+  }
 });
 
 test('NewDocumentMenu hides "New spreadsheet" when sheets_enabled is absent/false and createSpreadsheetInDrive posts kind=spreadsheet', async () => {

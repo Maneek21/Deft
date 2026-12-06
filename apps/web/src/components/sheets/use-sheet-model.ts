@@ -15,6 +15,8 @@ import {
   cellKey,
   columnIndexToLetter,
   createEmptySnapshot,
+  CURRENCY_CODES,
+  DATE_FORMATS,
   generateColId,
   generateRowId,
   parseUserInputToRaw,
@@ -24,18 +26,180 @@ import {
   SheetEvaluator,
   yDocToSnapshot,
   type CellRawValue,
+  type ColumnFormat,
   type ColumnMeta,
+  type CurrencyCode,
+  type DateFormat,
+  type PickListOption,
   type SheetComputedV1,
   type SheetSnapshotV1,
 } from '@deft/sheet-schema';
 import { api } from '@/lib/api';
 import {
+  clampSelectionToView,
   computeVisibleRowIndices,
   normalizeSelection,
   type ColumnFilter,
   type SheetSelection,
   type SheetSortSpec,
 } from '@/lib/sheet-view-model';
+
+const CURRENCY_SET = new Set<string>(CURRENCY_CODES);
+const DATE_FORMAT_SET = new Set<string>(DATE_FORMATS);
+
+/** Sanitizes a ColumnMeta patch so every Yjs write strictly conforms to server `assertStrictColumnMeta`. */
+export function sanitizeColumnMetaPatch(existing: ColumnMeta, patch: Partial<ColumnMeta>): ColumnMeta {
+  const nextType = patch.type ?? existing.type;
+  const rawName = (patch.name ?? existing.name).trim().slice(0, SHEET_LIMITS.maxLabelChars);
+  const rawFormat = patch.format !== undefined ? patch.format : existing.format;
+  let cleanFormat: ColumnFormat | undefined;
+  if (rawFormat && typeof rawFormat === 'object') {
+    const out: ColumnFormat = {};
+    if (typeof rawFormat.decimals === 'number' && Number.isFinite(rawFormat.decimals)) {
+      out.decimals = Math.max(0, Math.min(8, Math.round(rawFormat.decimals)));
+    }
+    if (typeof rawFormat.currency === 'string' && CURRENCY_SET.has(rawFormat.currency)) {
+      out.currency = rawFormat.currency as CurrencyCode;
+    }
+    if (typeof rawFormat.thousands === 'boolean') {
+      out.thousands = rawFormat.thousands;
+    }
+    if (typeof rawFormat.dateFormat === 'string' && DATE_FORMAT_SET.has(rawFormat.dateFormat)) {
+      out.dateFormat = rawFormat.dateFormat as DateFormat;
+    }
+    if (Object.keys(out).length > 0) cleanFormat = out;
+  }
+
+  let cleanOptions: PickListOption[] | undefined;
+  if (nextType === 'select') {
+    const sourceOpts = patch.options ?? existing.options ?? [];
+    const seen = new Set<string>();
+    cleanOptions = [];
+    for (const item of sourceOpts) {
+      if (cleanOptions.length >= SHEET_LIMITS.maxSelectOptions) break;
+      const id = item.id.trim().slice(0, 64);
+      const label = item.label.trim().slice(0, SHEET_LIMITS.maxLabelChars);
+      if (!id || !label || seen.has(id)) continue;
+      seen.add(id);
+      cleanOptions.push({
+        id,
+        label,
+        ...(typeof item.color === 'string' && /^#[0-9a-fA-F]{6}$/.test(item.color) ? { color: item.color } : {}),
+      });
+    }
+  }
+
+  return {
+    name: rawName || 'Column',
+    type: nextType,
+    width: Math.max(SHEET_LIMITS.minColWidth, Math.min(SHEET_LIMITS.maxColWidth, Math.round(patch.width ?? existing.width))),
+    ...(cleanFormat ? { format: cleanFormat } : {}),
+    ...(cleanOptions !== undefined ? { options: cleanOptions } : {}),
+  };
+}
+
+/** Validates a batch of cell updates against v1 cell/formula length & populated-cell caps without mutating Yjs. */
+export function applyCellBatchToYDoc(
+  ydoc: Y.Doc,
+  updates: Record<string, CellRawValue | null>,
+  origin: unknown = LOCAL_UNDO_ORIGIN,
+): { ok: true } | { ok: false; message: string } {
+  const cellsMap = ydoc.getMap<CellRawValue>(SHEET_YDOC_KEYS.cells);
+  for (const val of Object.values(updates)) {
+    if (typeof val === 'string') {
+      if (val.startsWith('=') && val.length > SHEET_LIMITS.maxFormulaChars) {
+        return { ok: false, message: `Formulas may be at most ${SHEET_LIMITS.maxFormulaChars.toLocaleString()} characters.` };
+      }
+      if (!val.startsWith('=') && val.length > SHEET_LIMITS.maxCellChars) {
+        return { ok: false, message: `Cell text may be at most ${SHEET_LIMITS.maxCellChars.toLocaleString()} characters.` };
+      }
+    }
+  }
+  let nextCount = cellsMap.size;
+  for (const [key, val] of Object.entries(updates)) {
+    const had = cellsMap.has(key);
+    const willHave = val !== null && val !== undefined && val !== '';
+    if (!had && willHave) nextCount += 1;
+    else if (had && !willHave) nextCount -= 1;
+  }
+  if (nextCount > SHEET_LIMITS.maxPopulatedCells && nextCount > cellsMap.size) {
+    return { ok: false, message: `Reached the ${SHEET_LIMITS.maxPopulatedCells.toLocaleString()} populated cell limit.` };
+  }
+  ydoc.transact(() => {
+    for (const [key, val] of Object.entries(updates)) {
+      if (val === null || val === undefined || val === '') {
+        cellsMap.delete(key);
+      } else {
+        cellsMap.set(key, val);
+      }
+    }
+  }, origin);
+  return { ok: true };
+}
+
+/** Atomically deletes rows from `sheet_rows` and writes `sheet_deleted_rows` tombstones (spec §1.3). */
+export function deleteRowsInYDoc(
+  ydoc: Y.Doc,
+  rowIds: string[],
+  origin: unknown = LOCAL_UNDO_ORIGIN,
+): { ok: true } | { ok: false; message: string } {
+  const rowsArr = ydoc.getArray<string>(SHEET_YDOC_KEYS.rows);
+  const deletedRowsMap = ydoc.getMap<boolean>(SHEET_YDOC_KEYS.deletedRows);
+  const cellsMap = ydoc.getMap<CellRawValue>(SHEET_YDOC_KEYS.cells);
+  const snap = yDocToSnapshot(ydoc);
+  const delSet = new Set(rowIds.filter((id) => snap.rows.includes(id)));
+  if (delSet.size === 0) return { ok: true };
+  if (snap.rows.length - delSet.size < 1) {
+    return { ok: false, message: 'A spreadsheet must keep at least 1 row.' };
+  }
+  const formulaUpdates = rewriteDeletedRangeEndpoints(snap.cells, snap.rows, delSet, snap.cols, new Set());
+  ydoc.transact(() => {
+    for (const [k, updated] of Object.entries(formulaUpdates)) cellsMap.set(k, updated);
+    for (const k of Object.keys(snap.cells)) {
+      const rId = k.split(':')[0]!;
+      if (delSet.has(rId)) cellsMap.delete(k);
+    }
+    for (const rId of delSet) deletedRowsMap.set(rId, true);
+    for (let i = rowsArr.length - 1; i >= 0; i -= 1) {
+      if (delSet.has(rowsArr.get(i))) rowsArr.delete(i, 1);
+    }
+  }, origin);
+  return { ok: true };
+}
+
+/** Atomically deletes columns from `sheet_cols` and writes `sheet_deleted_cols` tombstones (spec §1.3). */
+export function deleteColsInYDoc(
+  ydoc: Y.Doc,
+  colIds: string[],
+  origin: unknown = LOCAL_UNDO_ORIGIN,
+): { ok: true } | { ok: false; message: string } {
+  const colsArr = ydoc.getArray<string>(SHEET_YDOC_KEYS.cols);
+  const deletedColsMap = ydoc.getMap<boolean>(SHEET_YDOC_KEYS.deletedCols);
+  const colMetaMap = ydoc.getMap<ColumnMeta>(SHEET_YDOC_KEYS.colMeta);
+  const cellsMap = ydoc.getMap<CellRawValue>(SHEET_YDOC_KEYS.cells);
+  const snap = yDocToSnapshot(ydoc);
+  const delSet = new Set(colIds.filter((id) => snap.cols.includes(id)));
+  if (delSet.size === 0) return { ok: true };
+  if (snap.cols.length - delSet.size < 1) {
+    return { ok: false, message: 'A spreadsheet must keep at least 1 column.' };
+  }
+  const formulaUpdates = rewriteDeletedRangeEndpoints(snap.cells, snap.rows, new Set(), snap.cols, delSet);
+  ydoc.transact(() => {
+    for (const [k, updated] of Object.entries(formulaUpdates)) cellsMap.set(k, updated);
+    for (const k of Object.keys(snap.cells)) {
+      const cId = k.split(':')[1]!;
+      if (delSet.has(cId)) cellsMap.delete(k);
+    }
+    for (const cId of delSet) {
+      colMetaMap.delete(cId);
+      deletedColsMap.set(cId, true);
+    }
+    for (let i = colsArr.length - 1; i >= 0; i -= 1) {
+      if (delSet.has(colsArr.get(i))) colsArr.delete(i, 1);
+    }
+  }, origin);
+  return { ok: true };
+}
 
 export type RemoteSheetSelection = {
   clientId: number;
@@ -85,7 +249,7 @@ export type SheetModel = {
   redo: () => void;
 };
 
-const LOCAL_UNDO_ORIGIN = 'sheet-local-edit';
+export const LOCAL_UNDO_ORIGIN = 'sheet-local-edit';
 
 export function useSheetModel(args: {
   documentId?: string | null;
@@ -206,6 +370,23 @@ export function useSheetModel(args: {
   );
   const populatedCount = useMemo(() => Object.keys(snapshot.cells).length, [snapshot.cells]);
 
+  // Reconcile selection whenever row/col counts or visible filtered rows shrink.
+  useEffect(() => {
+    setSelection((prev) => {
+      const clamped = clampSelectionToView(prev, visibleRowIndices.length, snapshot.cols.length);
+      if (!clamped) return prev;
+      if (
+        clamped.anchorRow === prev.anchorRow
+        && clamped.anchorCol === prev.anchorCol
+        && clamped.focusRow === prev.focusRow
+        && clamped.focusCol === prev.focusCol
+      ) {
+        return prev;
+      }
+      return clamped;
+    });
+  }, [visibleRowIndices.length, snapshot.cols.length]);
+
   // Publish local selection to awareness and subscribe to remote selections
   useEffect(() => {
     const awareness = provider?.awareness;
@@ -278,37 +459,8 @@ export function useSheetModel(args: {
   const applyCellBatch = useCallback(
     (updates: Record<string, CellRawValue | null>) => {
       if (!canEdit || !ydoc) return;
-      const cellsMap = ydoc.getMap<CellRawValue>(SHEET_YDOC_KEYS.cells);
-      // Pre-check populated cell cap before mutating
-      let nextCount = cellsMap.size;
-      for (const [key, val] of Object.entries(updates)) {
-        const had = cellsMap.has(key);
-        const willHave = val !== null && val !== undefined && val !== '';
-        if (!had && willHave) nextCount += 1;
-        else if (had && !willHave) nextCount -= 1;
-      }
-      if (nextCount > SHEET_LIMITS.maxPopulatedCells && nextCount > cellsMap.size) {
-        setNotice(`Reached the ${SHEET_LIMITS.maxPopulatedCells.toLocaleString()} populated cell limit.`);
-        return;
-      }
-      for (const val of Object.values(updates)) {
-        if (typeof val === 'string' && val.startsWith('=') && val.length > SHEET_LIMITS.maxFormulaChars) {
-          setNotice(`Formulas may be at most ${SHEET_LIMITS.maxFormulaChars.toLocaleString()} characters.`);
-          return;
-        }
-      }
-      ydoc.transact(() => {
-        for (const [key, val] of Object.entries(updates)) {
-          if (val === null || val === undefined || val === '') {
-            cellsMap.delete(key);
-          } else {
-            const clamped = typeof val === 'string' && val.length > SHEET_LIMITS.maxCellChars
-              ? val.slice(0, SHEET_LIMITS.maxCellChars)
-              : val;
-            cellsMap.set(key, clamped);
-          }
-        }
-      }, LOCAL_UNDO_ORIGIN);
+      const res = applyCellBatchToYDoc(ydoc, updates, LOCAL_UNDO_ORIGIN);
+      if (!res.ok) setNotice(res.message);
     },
     [canEdit, ydoc],
   );
@@ -375,31 +527,8 @@ export function useSheetModel(args: {
   const deleteRows = useCallback(
     (rowIds: string[]) => {
       if (!canEdit || !ydoc || rowIds.length === 0) return;
-      const rowsArr = ydoc.getArray<string>(SHEET_YDOC_KEYS.rows);
-      const deletedRowsMap = ydoc.getMap<boolean>(SHEET_YDOC_KEYS.deletedRows);
-      const cellsMap = ydoc.getMap<CellRawValue>(SHEET_YDOC_KEYS.cells);
-      const snap = yDocToSnapshot(ydoc);
-      const delSet = new Set(rowIds.filter((id) => snap.rows.includes(id)));
-      if (delSet.size === 0) return;
-      if (snap.rows.length - delSet.size < 1) {
-        setNotice('A spreadsheet must keep at least 1 row.');
-        return;
-      }
-      const formulaUpdates = rewriteDeletedRangeEndpoints(snap.cells, snap.rows, delSet, snap.cols, new Set());
-
-      ydoc.transact(() => {
-        for (const [k, updated] of Object.entries(formulaUpdates)) cellsMap.set(k, updated);
-        for (const k of Object.keys(snap.cells)) {
-          const rId = k.split(':')[0]!;
-          if (delSet.has(rId)) cellsMap.delete(k);
-        }
-        // Record deletion tombstones atomically alongside sheet_rows removal so
-        // delayed socket deletes never resurrect across a server permanent sort (spec §1.3).
-        for (const rId of delSet) deletedRowsMap.set(rId, true);
-        for (let i = rowsArr.length - 1; i >= 0; i -= 1) {
-          if (delSet.has(rowsArr.get(i))) rowsArr.delete(i, 1);
-        }
-      }, LOCAL_UNDO_ORIGIN);
+      const res = deleteRowsInYDoc(ydoc, rowIds, LOCAL_UNDO_ORIGIN);
+      if (!res.ok) setNotice(res.message);
     },
     [canEdit, ydoc],
   );
@@ -431,33 +560,8 @@ export function useSheetModel(args: {
   const deleteCols = useCallback(
     (colIds: string[]) => {
       if (!canEdit || !ydoc || colIds.length === 0) return;
-      const colsArr = ydoc.getArray<string>(SHEET_YDOC_KEYS.cols);
-      const deletedColsMap = ydoc.getMap<boolean>(SHEET_YDOC_KEYS.deletedCols);
-      const colMetaMap = ydoc.getMap<ColumnMeta>(SHEET_YDOC_KEYS.colMeta);
-      const cellsMap = ydoc.getMap<CellRawValue>(SHEET_YDOC_KEYS.cells);
-      const snap = yDocToSnapshot(ydoc);
-      const delSet = new Set(colIds.filter((id) => snap.cols.includes(id)));
-      if (delSet.size === 0) return;
-      if (snap.cols.length - delSet.size < 1) {
-        setNotice('A spreadsheet must keep at least 1 column.');
-        return;
-      }
-      const formulaUpdates = rewriteDeletedRangeEndpoints(snap.cells, snap.rows, new Set(), snap.cols, delSet);
-
-      ydoc.transact(() => {
-        for (const [k, updated] of Object.entries(formulaUpdates)) cellsMap.set(k, updated);
-        for (const k of Object.keys(snap.cells)) {
-          const cId = k.split(':')[1]!;
-          if (delSet.has(cId)) cellsMap.delete(k);
-        }
-        for (const cId of delSet) {
-          colMetaMap.delete(cId);
-          deletedColsMap.set(cId, true);
-        }
-        for (let i = colsArr.length - 1; i >= 0; i -= 1) {
-          if (delSet.has(colsArr.get(i))) colsArr.delete(i, 1);
-        }
-      }, LOCAL_UNDO_ORIGIN);
+      const res = deleteColsInYDoc(ydoc, colIds, LOCAL_UNDO_ORIGIN);
+      if (!res.ok) setNotice(res.message);
     },
     [canEdit, ydoc],
   );
@@ -467,17 +571,7 @@ export function useSheetModel(args: {
       if (!canEdit || !ydoc) return;
       const colMetaMap = ydoc.getMap<ColumnMeta>(SHEET_YDOC_KEYS.colMeta);
       const existing = colMetaMap.get(colId) ?? { name: 'Column', type: 'auto' as const, width: SHEET_LIMITS.defaultColWidth };
-      const nextType = patch.type ?? existing.type;
-      const rawName = (patch.name ?? existing.name).trim().slice(0, SHEET_LIMITS.maxLabelChars);
-      const nextFormat = patch.format !== undefined ? patch.format : existing.format;
-      const hasFormat = nextFormat && Object.keys(nextFormat).length > 0;
-      const next: ColumnMeta = {
-        name: rawName || 'Column',
-        type: nextType,
-        width: Math.max(SHEET_LIMITS.minColWidth, Math.min(SHEET_LIMITS.maxColWidth, Math.round(patch.width ?? existing.width))),
-        ...(hasFormat ? { format: nextFormat } : {}),
-        ...(nextType === 'select' ? { options: patch.options ?? existing.options ?? [] } : {}),
-      };
+      const next = sanitizeColumnMetaPatch(existing, patch);
       ydoc.transact(() => {
         colMetaMap.set(colId, next);
       }, LOCAL_UNDO_ORIGIN);
