@@ -138,7 +138,7 @@ import {
   type SheetSuggestionPayloadV1,
 } from './sheet-edit.js';
 import { readCurrentSheet } from './sheets.js';
-import { cellKey } from '@deft/sheet-schema';
+import { cellKey, colIndexToLetter } from '@deft/sheet-schema';
 import { createVersionInTx, HIDDEN_PERSON_NAME, isGuest } from './document-versions.js';
 import { DocumentRefusal } from './documents.js';
 import { DocumentWriteRefused } from './document-writer.js';
@@ -1243,6 +1243,19 @@ export async function reviewSuggestion(i: { orgId: string; suggestionId: string;
     const liveComp = sheet?.computed ?? null;
     const paragraph = (text: string): JSONContent => ({ type: 'paragraph', content: [{ type: 'text', text }] });
 
+    const liveRowLabel = (rowId: string): string | null => {
+      if (!liveSnap) return null;
+      const idx = liveSnap.rows.indexOf(rowId);
+      return idx >= 0 ? `Row ${idx + 1}` : null;
+    };
+    const liveColLabel = (colId: string): string | null => {
+      if (!liveSnap) return null;
+      const idx = liveSnap.cols.indexOf(colId);
+      if (idx < 0) return null;
+      const name = liveSnap.colMeta[colId]?.name;
+      return `Column ${colIndexToLetter(idx)}${name ? ` (${name})` : ''}`;
+    };
+
     const blocks = payload.changedKeys.map((key) => {
       const entry: SheetSuggestionEntryV1 | undefined = payload.entries[key];
       if (!entry) {
@@ -1270,42 +1283,44 @@ export async function reviewSuggestion(i: { orgId: string; suggestionId: string;
         };
       }
       if (entry.kind === 'row_add') {
-        const liveHas = Boolean(liveSnap?.rows.includes(entry.rowId));
+        const liveLabel = liveRowLabel(entry.rowId);
         return {
           block_id: key,
           before: null,
-          after: guest && settled ? (liveHas ? paragraph(entry.label) : null) : paragraph(`Add ${entry.label}`),
+          after: guest && settled ? (liveLabel ? paragraph(liveLabel) : null) : paragraph(`Add ${entry.label}`),
           conflict: false,
           previous_block_id: null,
         };
       }
       if (entry.kind === 'row_del') {
-        const liveHas = Boolean(liveSnap?.rows.includes(entry.rowId));
+        const liveLabel = liveRowLabel(entry.rowId);
+        const liveHas = liveLabel !== null;
         const conflict = !liveSnap || !liveHas || rowCellsHash(entry.rowId, liveSnap) !== entry.baseRowHash;
         return {
           block_id: key,
-          before: guest ? (liveHas ? paragraph(entry.label) : null) : paragraph(`Delete ${entry.label}`),
+          before: guest ? (liveLabel ? paragraph(liveLabel) : null) : paragraph(`Delete ${entry.label}`),
           after: null,
           conflict,
           previous_block_id: null,
         };
       }
       if (entry.kind === 'col_add') {
-        const liveHas = Boolean(liveSnap?.cols.includes(entry.colId));
+        const liveLabel = liveColLabel(entry.colId);
         return {
           block_id: key,
           before: null,
-          after: guest && settled ? (liveHas ? paragraph(entry.label) : null) : paragraph(`Add ${entry.label}`),
+          after: guest && settled ? (liveLabel ? paragraph(liveLabel) : null) : paragraph(`Add ${entry.label}`),
           conflict: false,
           previous_block_id: null,
         };
       }
       if (entry.kind === 'col_del') {
-        const liveHas = Boolean(liveSnap?.cols.includes(entry.colId));
+        const liveLabel = liveColLabel(entry.colId);
+        const liveHas = liveLabel !== null;
         const conflict = !liveSnap || !liveHas || colStateHash(entry.colId, liveSnap) !== entry.baseColHash;
         return {
           block_id: key,
-          before: guest ? (liveHas ? paragraph(entry.label) : null) : paragraph(`Delete ${entry.label}`),
+          before: guest ? (liveLabel ? paragraph(liveLabel) : null) : paragraph(`Delete ${entry.label}`),
           after: null,
           conflict,
           previous_block_id: null,
@@ -1313,10 +1328,11 @@ export async function reviewSuggestion(i: { orgId: string; suggestionId: string;
       }
       // col_meta
       const liveMeta = liveSnap?.colMeta[entry.colId] ?? null;
+      const liveHeading = liveColLabel(entry.colId);
       const conflict = !liveSnap || !liveSnap.cols.includes(entry.colId) || colMetaHash(liveMeta) !== entry.baseHash;
-      const describeMeta = (m: typeof liveMeta) => (m ? `${entry.label}: ${m.name || '(unnamed)'} (${m.type})` : null);
-      const beforeStr = guest ? describeMeta(liveMeta) : describeMeta(entry.beforeMeta);
-      const afterStr = guest && settled ? describeMeta(liveMeta) : describeMeta(entry.afterMeta);
+      const describeMeta = (heading: string, m: typeof liveMeta) => (m ? `${heading}: ${m.name || '(unnamed)'} (${m.type})` : null);
+      const beforeStr = guest ? (liveHeading ? describeMeta(liveHeading, liveMeta) : null) : describeMeta(entry.label, entry.beforeMeta);
+      const afterStr = guest && settled ? (liveHeading ? describeMeta(liveHeading, liveMeta) : null) : describeMeta(entry.label, entry.afterMeta);
       return {
         block_id: key,
         before: beforeStr ? paragraph(beforeStr) : null,

@@ -438,9 +438,9 @@ export async function importCsvIntoSheet(i: {
           if (!newR || !newC) continue;
           let remapped = rawVal;
           if (typeof rawVal === 'string' && rawVal.startsWith('=')) {
-            remapped = rawVal.replace(/#\{([rc][0-9A-Za-z]{1,12}):([rc][0-9A-Za-z]{1,12})\}/g, (_m, r: string, c: string) => {
-              return `#{${rowIdMap.get(r) ?? r}:${colIdMap.get(c) ?? c}}`;
-            });
+            remapped = rawVal.replace(/#\{(!?)([rc][0-9A-Za-z]{1,12}):(!?)([rc][0-9A-Za-z]{1,12})\}/g,
+              (_m, absR: string, r: string, absC: string, c: string) =>
+                `#{${absR}${rowIdMap.get(r) ?? r}:${absC}${colIdMap.get(c) ?? c}}`);
           }
           yCells.set(cellKey(newR, newC), remapped);
         }

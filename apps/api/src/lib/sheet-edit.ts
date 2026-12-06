@@ -471,11 +471,11 @@ export function applySheetOpsToSnapshot(
     } else if (op.op === 'set_cells') {
       for (const entry of op.cells) {
         const ref = parseA1Ref(entry.cell);
-        if (!ref || ref.row < 0 || ref.row >= next.rows.length || ref.col < 0 || ref.col >= next.cols.length) {
+        if (!ref || ref.rowIndex < 0 || ref.rowIndex >= next.rows.length || ref.colIndex < 0 || ref.colIndex >= next.cols.length) {
           throw new SheetEditRefused('CELL_NOT_FOUND', `Cell "${entry.cell}" is outside the spreadsheet`);
         }
-        const rowId = next.rows[ref.row]!;
-        const colId = next.cols[ref.col]!;
+        const rowId = next.rows[ref.rowIndex]!;
+        const colId = next.cols[ref.colIndex]!;
         const k = cellKey(rowId, colId);
         if (entry.raw === null || entry.raw === '') {
           delete next.cells[k];

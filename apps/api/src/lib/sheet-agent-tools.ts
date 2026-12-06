@@ -171,7 +171,7 @@ export async function readSheetRangeForAgent(
   const driveName = drive?.name ?? null;
 
   const { snapshot, revision } = current;
-  const computed = evaluateSheet(snapshot, { maxEvalMs: SHEET_LIMITS.maxServerEvalMs });
+  const computed = evaluateSheet(snapshot, { maxDurationMs: SHEET_LIMITS.maxServerEvalMs });
   const rowCount = snapshot.rows.length;
   const colCount = snapshot.cols.length;
 

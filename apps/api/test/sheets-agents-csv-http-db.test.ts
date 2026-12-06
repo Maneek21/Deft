@@ -137,11 +137,11 @@ test('CSV import/export enforces CWE-1236 neutralization, literal escaping, impo
     assert.equal(importNewRes.status, 201);
     const importedNew = (await importNewRes.json()) as {
       document: { id: string; kind: string };
-      imported: { rows: number; cols: number; populated_cells: number };
+      sheet: { row_count: number; col_count: number; populated_cell_count: number };
     };
     assert.equal(importedNew.document.kind, 'spreadsheet');
-    assert.equal(importedNew.imported.cols, 4);
-    assert.ok(importedNew.imported.populated_cells >= 8);
+    assert.equal(importedNew.sheet.col_count, 4);
+    assert.ok(importedNew.sheet.populated_cell_count >= 8);
     const sheetId = importedNew.document.id;
 
     // Verify raw cells: `=1+1` became `'=1+1` (literal, not formula), `'keep-quote` became `''keep-quote`
@@ -163,10 +163,10 @@ test('CSV import/export enforces CWE-1236 neutralization, literal escaping, impo
     assert.match(exportRes.headers.get('content-disposition') ?? '', /^attachment; filename="[A-Za-z0-9._-]+\.csv"$/);
     const exportedText = await exportRes.text();
     assert.match(exportedText, /Item,Amount,FormulaLike,Note/);
-    // Leading = and + and @ neutralized with tab prefix in exported CSV
-    assert.match(exportedText, /\t=1\+1/);
-    assert.match(exportedText, /\t\+CMD\|calc/);
-    assert.match(exportedText, /\t@SUM\(A1\)/);
+    // Leading = and + and @ neutralized with apostrophe prefix in exported CSV
+    assert.match(exportedText, /'=1\+1/);
+    assert.match(exportedText, /'\+CMD\|calc/);
+    assert.match(exportedText, /'@SUM\(A1\)/);
 
     // 3. Re-import with import_formulas: true and mode: 'replace', then test strict_neutralize=1 on negative number
     const replaceRes = await fx!.request(fx!.people.member, 'POST', `/api/documents/${sheetId}/sheet/import-csv`, {
@@ -177,9 +177,9 @@ test('CSV import/export enforces CWE-1236 neutralization, literal escaping, impo
     });
     assert.equal(replaceRes.status, 200);
 
-    // Append a row
+    // Append a row containing an absolute-ref formula (=$B$1+10 -> must remap cleanly without #REF!)
     const appendRes = await fx!.request(fx!.people.member, 'POST', `/api/documents/${sheetId}/sheet/import-csv`, {
-      csv: 'Gain,100,=B2+10\n',
+      csv: 'Gain,100,=$B$1+10\n',
       mode: 'append',
       has_header: false,
       import_formulas: true,
@@ -191,7 +191,7 @@ test('CSV import/export enforces CWE-1236 neutralization, literal escaping, impo
     assert.match(defaultExport, /Loss,-42,-84/);
     assert.match(defaultExport, /Gain,100,110/);
     const strictExport = await (await fx!.request(fx!.people.member, 'GET', `/api/documents/${sheetId}/sheet/export.csv?strict_neutralize=1`)).text();
-    assert.match(strictExport, /Loss,\t-42,\t-84/);
+    assert.match(strictExport, /Loss,'-42,'-84/);
 
     // Verify pre- and post-import 'import' versions were recorded
     const versionsRes = await fx!.request(fx!.people.member, 'GET', `/api/documents/${sheetId}/versions`);
@@ -412,8 +412,9 @@ test('sheet_write_cells Direct mode + one-click Undo: clean revert, ColumnMeta c
     // 2. Clean Undo reverts B1 to 10, removes Notes col, restores Gamma row; repeat Undo is idempotent
     const undo1 = await fx!.request(fx!.people.member, 'POST', `/api/documents/agent-edits/${actionId1}/undo`);
     assert.equal(undo1.status, 200);
-    const undo1Json = (await undo1.json()) as { status: string };
-    assert.equal(undo1Json.status, 'undone');
+    const undo1Json = (await undo1.json()) as { restored_block_ids: string[]; conflicted_block_ids: string[] };
+    assert.ok(undo1Json.restored_block_ids.length >= 3);
+    assert.deepEqual(undo1Json.conflicted_block_ids, []);
 
     const afterUndo1 = await callHuman('sheet_read_range', { document_id: sheetId, range: 'A1:C3' }, memberCtx);
     assert.equal(afterUndo1.content.rows[0].cells.B.value, 10);
@@ -422,7 +423,9 @@ test('sheet_write_cells Direct mode + one-click Undo: clean revert, ColumnMeta c
 
     const undoRepeat = await fx!.request(fx!.people.member, 'POST', `/api/documents/agent-edits/${actionId1}/undo`);
     assert.equal(undoRepeat.status, 200);
-    assert.equal(((await undoRepeat.json()) as { status: string }).status, 'already_undone');
+    const undoRepeatJson = (await undoRepeat.json()) as { restored_block_ids: string[]; conflicted_block_ids: string[] };
+    assert.deepEqual(undoRepeatJson.restored_block_ids, []);
+    assert.deepEqual(undoRepeatJson.conflicted_block_ids, []);
 
     // 3. Agent-added column ColumnMeta conflict test:
     //    Agent inserts a column "Priority"; human renames it to "Urgency"; Undo MUST preserve the column & report conflict!
@@ -453,9 +456,8 @@ test('sheet_write_cells Direct mode + one-click Undo: clean revert, ColumnMeta c
 
     const undo2 = await fx!.request(fx!.people.member, 'POST', `/api/documents/agent-edits/${actionId2}/undo`);
     assert.equal(undo2.status, 200);
-    const undo2Json = (await undo2.json()) as { status: string; conflicts: Array<{ block_id: string }> };
-    assert.equal(undo2Json.status, 'conflicts');
-    assert.ok(undo2Json.conflicts.some((c) => c.block_id === `col_add:${addedColId}`));
+    const undo2Json = (await undo2.json()) as { restored_block_ids: string[]; conflicted_block_ids: string[] };
+    assert.ok(undo2Json.conflicted_block_ids.includes(`col_add:${addedColId}`));
 
     const afterConflictUndo = await callHuman('sheet_read_range', { document_id: sheetId, range: 'A1:C2' }, memberCtx);
     assert.equal(afterConflictUndo.content.col_count, 3);
@@ -633,5 +635,35 @@ test('sheet_write_cells Suggest mode: live conflicts, partial apply with depende
     const settledGuestText = await settledGuestRes.text();
     assert.equal(settledGuestText.includes('HISTORICAL_SECRET_G2'), false);
     assert.equal(settledGuestText.includes('Guest Proposal'), false, 'G2: settled guest review must not echo historical proposed text');
+
+    // Also verify G2 column-name redaction: propose deleting column B ("Hours"), rename B -> "Effort_Live",
+    // and assert guest review shows "Effort_Live" and NEVER historical "Hours"
+    const guestColSug = await callHuman('sheet_write_cells', {
+      document_id: sheetId,
+      summary: 'Guest column delete proposal',
+      mode: 'suggest',
+      ops: [{ op: 'delete_cols', cols: ['B'] }],
+      idempotency_key: `p5-guest-col-sug-${run}`,
+    }, guestCtx);
+    assert.equal(guestColSug.isError, false, guestColSug.text);
+
+    await writeDocument({
+      documentId: sheetId,
+      orgId: fx!.orgId,
+      actor: { kind: 'user', userId: fx!.people.member },
+      reason: 'collab_flush',
+      mutate: (ydoc) => {
+        const colMeta = ydoc.getMap<ColumnMeta>(SHEET_YDOC_KEYS.colMeta);
+        const cur = colMeta.get(snapBefore.cols[1]!)!;
+        colMeta.set(snapBefore.cols[1]!, { ...cur, name: 'Effort_Live' });
+      },
+    });
+
+    const guestColList = await fx!.request(fx!.people.guest, 'GET', `/api/documents/${sheetId}/suggestions`);
+    const { mine: guestColMine } = (await guestColList.json()) as { mine: Array<{ id: string }> };
+    const guestColSid = guestColMine[0]!.id;
+    const guestColReviewText = await (await fx!.request(fx!.people.guest, 'GET', `/api/documents/${sheetId}/suggestions/${guestColSid}`)).text();
+    assert.equal(guestColReviewText.includes('Hours'), false, 'G2: guest col_del review must not leak old column name');
+    assert.equal(guestColReviewText.includes('Effort_Live'), true, 'G2: guest col_del review derives live column name');
   });
 });
