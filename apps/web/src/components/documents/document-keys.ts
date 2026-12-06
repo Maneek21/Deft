@@ -17,6 +17,8 @@ const scoped = (scope: SessionScope, path: string) => sessionSWRKey(scope ?? nul
 export const documentKey = (scope: SessionScope, documentId: string) => scoped(scope, `/api/documents/${enc(documentId)}`);
 /** The document with its stored JSON, for the read-only copy while live editing can't be used. */
 export const documentContentKey = (scope: SessionScope, documentId: string) => scoped(scope, `/api/documents/${enc(documentId)}?content=1`);
+/** The spreadsheet snapshot + evaluated values (for read-only view and History comparison). */
+export const documentSheetKey = (scope: SessionScope, documentId: string) => scoped(scope, `/api/documents/${enc(documentId)}/sheet`);
 export const documentSharesKey = (scope: SessionScope, documentId: string) => scoped(scope, `/api/documents/${enc(documentId)}/shares`);
 export const documentVersionKey = (scope: SessionScope, documentId: string, versionId: string) =>
   scoped(scope, `/api/documents/${enc(documentId)}/versions/${enc(versionId)}`);

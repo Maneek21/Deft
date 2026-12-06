@@ -2,6 +2,7 @@
 import { evaluateSheet } from './formula/evaluator.js';
 import { canonicalToA1 } from './formula/refs.js';
 import { formatA1Ref, parseCellKey } from './ids.js';
+import { SHEET_LIMITS } from './limits.js';
 import type {
   CellRawValue,
   ColumnMeta,
@@ -60,11 +61,15 @@ export function diffSheetSnapshots(
     fromComputed?: SheetComputedV1;
     toComputed?: SheetComputedV1;
     maxChanges?: number;
+    maxDurationMs?: number;
+    /** Optional predicate applied BEFORE the `maxChanges` cap (e.g. `agents_only=1`). */
+    filterCellKey?: (key: string) => boolean;
   } = {},
 ): SheetSnapshotDiff {
   const maxChanges = opts.maxChanges ?? MAX_SHEET_DIFF_CELLS;
-  const fromComp = opts.fromComputed ?? evaluateSheet(from);
-  const toComp = opts.toComputed ?? evaluateSheet(to);
+  const evalOpts = { maxDurationMs: opts.maxDurationMs ?? SHEET_LIMITS.maxServerEvalMs };
+  const fromComp = opts.fromComputed ?? evaluateSheet(from, evalOpts);
+  const toComp = opts.toComputed ?? evaluateSheet(to, evalOpts);
 
   const fromRowSet = new Set(from.rows);
   const toRowSet = new Set(to.rows);
@@ -107,6 +112,7 @@ export function diffSheetSnapshots(
     const beforeDisp = fromComp.values[key]?.d ?? '';
     const afterDisp = toComp.values[key]?.d ?? '';
     if (beforeRawVal === afterRawVal && beforeDisp === afterDisp) continue;
+    if (opts.filterCellKey && !opts.filterCellKey(key)) continue;
 
     totalCellChanges += 1;
     if (cellChanges.length >= maxChanges) continue;

@@ -29,7 +29,7 @@ export type CsvImportOptions = {
 
 /** Parses RFC 4180 CSV text into a 2D string matrix, enforcing byte/row/col/cell limits. */
 export function parseCsvMatrix(rawInput: string, opts: { delimiter?: ',' | ';' | '\t' } = {}): string[][] {
-  if (Buffer.byteLength(rawInput, 'utf8') > SHEET_LIMITS.maxCsvImportBytes) {
+  if (new TextEncoder().encode(rawInput).byteLength > SHEET_LIMITS.maxCsvImportBytes) {
     throw new CsvLimitError('PAYLOAD_TOO_LARGE', `CSV exceeds ${SHEET_LIMITS.maxCsvImportBytes} bytes`);
   }
   const delimiter = opts.delimiter ?? ',';
@@ -187,7 +187,7 @@ export function csvToSheetSnapshot(rawCsv: string, opts: CsvImportOptions = {}):
     const id = generateColId(colSet);
     colSet.add(id);
     cols.push(id);
-    const colName = headerRow?.[c]?.trim() || columnIndexToLetter(c);
+    const colName = (headerRow?.[c]?.trim() || columnIndexToLetter(c)).slice(0, SHEET_LIMITS.maxLabelChars);
     const colSamples: string[] = [];
     for (let r = 0; r < Math.min(dataRows.length, 200); r += 1) {
       const v = dataRows[r]?.[c];
@@ -212,17 +212,24 @@ export function csvToSheetSnapshot(rawCsv: string, opts: CsvImportOptions = {}):
       if (rawStr.startsWith('=')) {
         if (importFormulas) {
           parsed = a1ToCanonical(rawStr, rows, cols);
+          if (parsed.length > SHEET_LIMITS.maxFormulaChars) {
+            throw new CsvLimitError('SHEET_LIMIT_EXCEEDED', `CSV formula exceeds ${SHEET_LIMITS.maxFormulaChars} characters`);
+          }
         } else {
-          // Safe literal text when importFormulas is false: prefix with space/keep non-formula?
-          // Keep as string without evaluating? Wait: any string starting with '=' in cells
-          // is evaluated as a formula by SheetEvaluator, so neutralize leading '=' with "'"!
+          // Neutralize leading '=' as an escaped literal ('=...) so SheetEvaluator never evaluates it.
           parsed = `'${rawStr}`;
         }
+      } else if (rawStr.startsWith("'")) {
+        // Escape existing leading apostrophe as ''... so display preserves the literal apostrophe.
+        parsed = `'${rawStr}`;
       } else {
         parsed = parseUserInputToRaw(rawStr, meta);
       }
 
       if (parsed === null) continue;
+      if (typeof parsed === 'string' && parsed.length > SHEET_LIMITS.maxCellChars) {
+        throw new CsvLimitError('SHEET_LIMIT_EXCEEDED', `CSV cell exceeds ${SHEET_LIMITS.maxCellChars} characters`);
+      }
       populated += 1;
       if (populated > SHEET_LIMITS.maxPopulatedCells) {
         throw new CsvLimitError('SHEET_LIMIT_EXCEEDED', `CSV exceeds ${SHEET_LIMITS.maxPopulatedCells} populated cells`);
@@ -241,6 +248,7 @@ export function csvToSheetSnapshot(rawCsv: string, opts: CsvImportOptions = {}):
 }
 
 const CWE_1236_DANGEROUS_START = /^[\s]*[=+\-@\t\r]/;
+const PLAIN_FINITE_NUMBER_RE = /^-?\d+(?:\.\d+)?(?:[eE][+-]?\d+)?$/;
 
 /** Neutralizes spreadsheet formula injection (CWE-1236) on a string cell for CSV export. */
 export function neutralizeCsvCell(value: string): string {
@@ -302,13 +310,13 @@ export function sheetToCsv(
       const val = computed.values[cellKey(rowId, colId)];
       if (!val || val.t === 'empty') return '';
       if (val.t === 'number' && !strict) {
-        // Emit clean finite number (safe from CWE-1236 even when negative, e.g. -42.5)
+        // Emit formatted number when safe; if it starts with a CWE-1236 trigger (e.g. -$50, -₹50, -12%)
+        // emit the canonical finite numeric string (-50, -0.12) which Excel/Calc parse as a number, not a formula.
         const formatted = formatComputedValue(val, snapshot.colMeta[colId]);
-        return escapeCsvField(CWE_1236_DANGEROUS_START.test(formatted) && snapshot.colMeta[colId]?.type !== 'currency'
+        const safeNum = CWE_1236_DANGEROUS_START.test(formatted) && !PLAIN_FINITE_NUMBER_RE.test(formatted)
           ? String(Object.is(val.v, -0) ? 0 : val.v)
-          : formatted.startsWith('-$') || formatted.startsWith('-€') || formatted.startsWith('-£')
-            ? String(Object.is(val.v, -0) ? 0 : val.v)
-            : formatted);
+          : formatted;
+        return escapeCsvField(safeNum);
       }
       return escapeCsvField(neutralizeCsvCell(val.d));
     });

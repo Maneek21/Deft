@@ -131,7 +131,7 @@ import { documentMentionedIn } from '../lib/native-mentions.js';
 import {
   assertHistoryDetailAccess, getVersion, listVersions, nameVersion, removeVersionContent, restoreVersion, VERSION_PAGE_DEFAULT, VERSION_PAGE_MAX,
 } from '../lib/document-versions.js';
-import { compareVersions } from '../lib/document-diff.js';
+import { compareVersionsDetailed } from '../lib/document-diff.js';
 import { listBlockAuthors, withLiveCredits } from '../lib/document-authors.js';
 import { liveBlockCreditsOf } from '../collab/server.js';
 import { readCurrentSheet, sortSheetPermanently } from '../lib/sheets.js';
@@ -705,10 +705,10 @@ documentRoutes.get('/:id/compare', async (c) => {
     if (!parsed.success) return invalid(c);
     const documentId = c.req.param('id');
     await assertHistoryDetailAccess({ orgId: user.org_id, userId: user.id, documentId, min: 'edit' });
-    const changes = await compareVersions({
+    const result = await compareVersionsDetailed({
       orgId: user.org_id, documentId, fromVersionId: parsed.data.from, toVersionId: parsed.data.to, agentsOnly: parsed.data.agents_only === '1',
     });
-    return c.json({ changes });
+    return c.json({ changes: result.changes, ...(result.sheetDiff ? { sheet_diff: result.sheetDiff } : {}) });
   } catch (error) {
     return failed(c, error, 'compare the versions');
   }

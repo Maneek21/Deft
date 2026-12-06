@@ -186,7 +186,54 @@ test('NewDocumentMenu hides "New spreadsheet" when sheets_enabled is absent/fals
     },
   };
   const outcome = await createSpreadsheetInDrive(fakeClient, 'drive-1');
+  assert.equal(outcome.ok, true);
   assert.deepEqual(outcome, { ok: true, id: 'sheet-123' });
   assert.equal(sentPath, '/api/documents');
   assert.deepEqual(sentBody, { drive_id: 'drive-1', kind: 'spreadsheet' });
+});
+
+test('SheetReadOnly renders spreadsheet comment badges with tabindex=-1 and preserves single roving tab stop', () => {
+  const snap = createEmptySnapshot(5, 4);
+  const computed = evaluateSheet(snap);
+  const r1 = snap.rows[1]!;
+  const r2 = snap.rows[2]!;
+  const c1 = snap.cols[1]!;
+  const c2 = snap.cols[2]!;
+
+  const html = renderToStaticMarkup(createElement(SheetReadOnly, {
+    snapshot: snap,
+    computed,
+    names: new Map(),
+    canComment: true,
+    onComment: () => {},
+    activeCommentId: 'thread-1',
+    comments: [{
+      id: 'thread-1',
+      block_id: cellKey(r1, c1),
+      anchor: {
+        kind: 'sheet_range',
+        startRowId: r1,
+        endRowId: r2,
+        startColId: c1,
+        endColId: c2,
+        rowIds: [r1, r2],
+        colIds: [c1, c2],
+        label: 'B2:C3',
+      },
+      body_json: { type: 'doc', content: [{ type: 'paragraph', content: [{ type: 'text', text: 'Check sum' }] }] },
+      author: { id: 'u1', name: 'Ava' },
+      agent: null,
+      replies: [],
+      resolved_at: null,
+      resolved_by: null,
+      orphaned: false,
+      created_at: new Date().toISOString(),
+      updated_at: new Date().toISOString(),
+    }],
+  }));
+
+  assert.match(html, /data-sheet-comment-badge="thread-1"/);
+  const gridHtml = html.slice(html.indexOf('role="grid"'));
+  assert.equal((gridHtml.match(/tabindex="0"/gi) ?? []).length, 1);
+  assert.doesNotMatch(gridHtml, /<(?:button|input)(?![^>]*tabindex="-1")/i);
 });

@@ -97,6 +97,7 @@ import {
   applySnapshotToYDoc,
   evaluateSheet,
   SHEET_LIMITS,
+  yDocToSnapshot,
   type SheetSnapshotV1,
   type SheetVersionEnvelopeV1,
 } from '@deft/sheet-schema';
@@ -270,10 +271,17 @@ export type CreateVersionInput = {
 /** The version's title (the override, else the document's), and its content as `i` names it (the header): `json`, else `ydoc`'s, else the current content. */
 async function versionSource(x: Executor, i: CreateVersionInput): Promise<{ title: string | null; json: JSONContent }> {
   const where = and(eq(documents.id, i.documentId), eq(documents.org_id, i.orgId));
-  const [found] = await x.select({ title: documents.title }).from(documents).where(where).limit(1);
+  const [found] = await x.select({ title: documents.title, kind: documents.kind }).from(documents).where(where).limit(1);
   if (!found) throw notFound();
   const row = { title: i.title !== undefined ? i.title : found.title };
   if (i.json !== undefined) return { title: row.title, json: i.json };
+  if (found.kind === 'spreadsheet') {
+    if (i.ydoc !== undefined) {
+      const envelope: SheetVersionEnvelopeV1 = { format: 'sheet.v1', sheet: yDocToSnapshot(i.ydoc) };
+      return { title: row.title, json: envelope as unknown as JSONContent };
+    }
+    return { title: row.title, json: await currentDocumentJson(i.orgId, i.documentId, x) };
+  }
   if (i.ydoc !== undefined) return { title: row.title, json: ensureBlockIds(yDocToJson(i.ydoc)) };
   // The live state, every accepted edit included; the stored copy only when that state holds content outside the schema.
   // Through `x`: inside nameVersion's transaction, a second pool connection could wait behind the transactions holding them all.
@@ -562,13 +570,26 @@ export async function getVersion(i: { orgId: string; userId: string; documentId:
 > {
   return db.transaction(async (tx) => {
     await assertHistoryAccess(tx, i.orgId, i.userId, i.documentId, true);
-    const [found] = await tx.select({ ...summaryColumns, ...creditColumns, content_json: documentVersions.content_json }).from(documentVersions).where(and(
+    const [found] = await tx.select({
+      ...summaryColumns,
+      ...creditColumns,
+      content_json: documentVersions.content_json,
+      content_removed_at: documentVersions.content_removed_at,
+    }).from(documentVersions).where(and(
       eq(documentVersions.org_id, i.orgId), eq(documentVersions.document_id, i.documentId), eq(documentVersions.id, i.versionId),
     )).limit(1);
     if (!found) throw versionNotFound();
-    const [row] = await creditedFor<VersionSummary & { content_json: unknown }>(tx, i.orgId, i.userId, [found]);
+    const { content_removed_at: removedAt, ...creditable } = found;
+    const [row] = await creditedFor<VersionSummary & { content_json: unknown }>(tx, i.orgId, i.userId, [creditable]);
     const raw = row!.content_json;
-    if (isSheetVersionEnvelope(raw) && !raw.removed) {
+    // Check removal BEFORE attempting formula evaluation (spec §5).
+    if (removedAt !== null || (isSheetVersionEnvelope(raw) && raw.removed === true)) {
+      const safeContent = isSheetVersionEnvelope(raw)
+        ? ({ format: 'sheet.v1', removed: true } satisfies SheetVersionEnvelopeV1 as unknown as JSONContent)
+        : (raw as JSONContent);
+      return { ...row!, content_json: safeContent };
+    }
+    if (isSheetVersionEnvelope(raw)) {
       const computed = evaluateSheet(raw.sheet, { maxDurationMs: SHEET_LIMITS.maxServerEvalMs });
       return { ...row!, content_json: ({ format: 'sheet.v1', sheet: raw.sheet, computed }) as unknown as JSONContent };
     }
@@ -688,7 +709,16 @@ export async function restoreVersion(i: { orgId: string; documentId: string; ver
     throw new DocumentRefusal(409, 'SPLIT_HISTORY', 'This note was split into pages when it moved. Earlier versions can be viewed and copied, not restored.');
   }
   const rawVersionContent = version.content_json;
+  if (isSheetVersionEnvelope(rawVersionContent) && rawVersionContent.removed === true) {
+    throw new DocumentRefusal(409, 'VERSION_CONTENT_REMOVED', 'This version’s content was removed from history and cannot be restored');
+  }
+  const [docMeta] = await db.select({ kind: documents.kind }).from(documents)
+    .where(and(eq(documents.id, i.documentId), eq(documents.org_id, i.orgId))).limit(1);
+  if (!docMeta) throw notFound();
   const sheetVersion = isSheetVersionEnvelope(rawVersionContent) && !rawVersionContent.removed ? rawVersionContent : null;
+  if ((docMeta.kind === 'spreadsheet') !== Boolean(sheetVersion)) {
+    throw new DocumentRefusal(409, 'INVALID_CONTENT', 'This version’s format does not match the document');
+  }
   const json = rawVersionContent as JSONContent;
 
   const outcome: { versionId: string | null; titleChanged: boolean } = { versionId: null, titleChanged: false };

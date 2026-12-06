@@ -84,7 +84,7 @@ import { SuggestionBanner } from './suggestion-banner';
 import { SuggestionReviewBar, SuggestionReviewPanel, type SuggestionReviewProps } from './suggestion-review';
 import { suggestionPreviewModel, type SuggestionList, type SuggestionReview } from '@/lib/suggestion-review';
 import {
-  documentAuthorsKey, documentContentKey, documentKey, documentSuggestionsKey, fetchScopedJson, membersKey, sendWrite,
+  documentAuthorsKey, documentContentKey, documentKey, documentSheetKey, documentSuggestionsKey, fetchScopedJson, membersKey, sendWrite,
 } from './document-keys';
 import { canCommentRole, useDocumentComments } from './comments-panel';
 import { commentHighlights, type CommentDraft } from '@/lib/document-comments';
@@ -356,6 +356,7 @@ export function DocumentPage({ documentId, reviewId = null, commentId = null }: 
   const { mutate: mutateCache } = useSWRConfig();
   const docKey = documentKey(scope, documentId);
   const contentKey = documentContentKey(scope, documentId);
+  const sheetKey = documentSheetKey(scope, documentId);
   // Access lost, by the live connection (4403/4404) or a 403/404 on either read. Once set, it stays.
   const [lost, setLost] = useState(false);
   const loseAccess = useCallback(() => {
@@ -363,7 +364,8 @@ export function DocumentPage({ documentId, reviewId = null, commentId = null }: 
     // Nothing of the document stays cached in this tab, either.
     if (docKey) void mutateCache(docKey, undefined, { revalidate: false });
     if (contentKey) void mutateCache(contentKey, undefined, { revalidate: false });
-  }, [docKey, contentKey, mutateCache]);
+    if (sheetKey) void mutateCache(sheetKey, undefined, { revalidate: false });
+  }, [docKey, contentKey, sheetKey, mutateCache]);
   const onReadError = useCallback((error: unknown) => { if (isNoAccess(error)) loseAccess(); }, [loseAccess]);
   const doc = useSWR<{ document: DocumentView }>(lost ? null : docKey, fetchScopedJson, {
     // While live editing is off the page shows the stored JSON: read it again on the retry interval.
@@ -488,12 +490,13 @@ export function DocumentPage({ documentId, reviewId = null, commentId = null }: 
       void revalidateSuggestions();
       // A read-only History comparison reads the stored content again (the live editor's follows Yjs by itself).
       if (contentKey) void mutateCache(contentKey);
+      if (sheetKey) void mutateCache(sheetKey);
       // Images waiting on the server's confirmation try again (lib/editor/blocks/document-image.tsx).
       announceDocumentUpdated(documentId);
     };
     socket.on('document:updated', onUpdated);
     return () => { socket.off('document:updated', onUpdated); };
-  }, [scope, documentId, revalidate, revalidateSuggestions, contentKey, mutateCache]);
+  }, [scope, documentId, revalidate, revalidateSuggestions, contentKey, sheetKey, mutateCache]);
 
   // Awareness carries only the id (the server sets it again) and the caret colour.
   const me = useMemo<DocumentUser | null>(() => (user ? { id: user.id, color: caretColor(user.id) } : null), [user]);
@@ -608,7 +611,18 @@ export function DocumentPage({ documentId, reviewId = null, commentId = null }: 
   if (isSpreadsheet) {
     if (fallback) {
       body = readOnlySheet
-        ? <LazySheetReadOnly snapshot={readOnlySheet.snapshot} computed={readOnlySheet.computed} names={names} />
+        ? (
+          <LazySheetReadOnly
+            snapshot={readOnlySheet.snapshot}
+            computed={readOnlySheet.computed}
+            names={names}
+            canComment={canComment}
+            comments={threads.data}
+            activeCommentId={activeComment}
+            onOpenComment={openComment}
+            onComment={canComment ? startComment : undefined}
+          />
+        )
         : <p className="p-4 text-[13px]" style={{ color: 'var(--outline)' }}>Loading…</p>;
     } else if (collab && everLive && me) {
       body = (
@@ -617,9 +631,14 @@ export function DocumentPage({ documentId, reviewId = null, commentId = null }: 
           ydoc={collab.session.ydoc}
           provider={collab.session.provider}
           canEdit={editable}
+          canComment={canComment}
           userId={me.id}
           userColor={me.color}
           names={names}
+          comments={threads.data}
+          activeCommentId={activeComment}
+          onOpenComment={openComment}
+          onComment={canComment ? startComment : undefined}
         />
       );
     } else {
@@ -748,6 +767,7 @@ export function DocumentPage({ documentId, reviewId = null, commentId = null }: 
             scope={scope}
             names={names}
             liveContent={showsLiveEditor ? liveContent : null}
+            isSpreadsheet={isSpreadsheet}
             comments={{
               role: document.role, selfId: user?.id ?? null, draft: commentDraft, onDraftDone: () => setCommentDraft(null),
               activeId: activeComment, onActivate: setActiveComment,

@@ -3,7 +3,7 @@ import { stat } from 'node:fs/promises';
 import { join } from 'node:path';
 import { sql } from 'drizzle-orm';
 import { jsonToMarkdown } from '@deft/doc-schema';
-import { evaluateSheet, sheetToCsv, type SheetComputedV1, type SheetSnapshotV1 } from '@deft/sheet-schema';
+import { evaluateSheet, SHEET_LIMITS, sheetToCsv, type SheetComputedV1, type SheetSnapshotV1 } from '@deft/sheet-schema';
 import { archiveFileName, visibleFilesSql } from './attachments.js';
 import { BODY_FETCH_LIMIT, col } from './datasets.js';
 import { exportableMessage } from './datasets-content.js';
@@ -179,7 +179,7 @@ export async function writeDocumentSpreadsheetsCsv(snapshot: Snapshot, writer: A
     try {
       const computed = row.computed_json && row.computed_json.formatVersion === 1
         ? row.computed_json
-        : evaluateSheet(row.snapshot_json);
+        : evaluateSheet(row.snapshot_json, { maxDurationMs: SHEET_LIMITS.maxServerEvalMs });
       csv = sheetToCsv(row.snapshot_json, computed);
     } catch {
       await writer.omit({ kind: 'document', id: row.id, reason: 'Its spreadsheet content could not be rendered as CSV; it is in data/document_spreadsheets.jsonl.' });

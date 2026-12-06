@@ -7,6 +7,7 @@ import {
   Columns3,
   FilterX,
   Lock,
+  MessageSquarePlus,
   Plus,
   Redo2,
   Rows3,
@@ -33,6 +34,8 @@ const TYPE_LABELS: Record<ColumnType, string> = {
 
 export function SheetToolbar({
   canEdit,
+  canComment,
+  onComment,
   canUndo,
   canRedo,
   onUndo,
@@ -53,6 +56,8 @@ export function SheetToolbar({
   sizeWarning,
 }: {
   canEdit: boolean;
+  canComment?: boolean;
+  onComment?: () => void;
   canUndo: boolean;
   canRedo: boolean;
   onUndo: () => void;
@@ -154,6 +159,18 @@ export function SheetToolbar({
               <span className="hidden sm:inline">{frozenRows > 0 ? 'Row 1 frozen' : 'Freeze row 1'}</span>
             </button>
           </>
+        )}
+
+        {canComment && onComment && (
+          <button
+            type="button"
+            onClick={onComment}
+            className="flex h-7 items-center gap-1 rounded border px-2 hover:bg-[var(--bg-hover)]"
+            style={{ borderColor: 'var(--outline-variant)', color: 'var(--on-surface)' }}
+          >
+            <MessageSquarePlus size={13} />
+            <span className="hidden sm:inline">Comment</span>
+          </button>
         )}
 
         {(sort || filters.length > 0) && (

@@ -1,14 +1,17 @@
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
 import {
+  buildSheetCommentAnchorFromCorners,
   cellKey,
   createEmptySnapshot,
   createSheetCommentAnchor,
   csvToSheetSnapshot,
   diffSheetSnapshots,
   evaluateSheet,
+  MAX_ANCHOR_ROW_IDS,
   neutralizeCsvCell,
   resolveSheetCommentAnchor,
+  SHEET_LIMITS,
   sheetToCsv,
   sheetToSearchText,
 } from '../src/index.js';
@@ -44,6 +47,51 @@ describe('SheetCommentAnchor resolution', () => {
     const afterRestore = resolveSheetCommentAnchor(anchor, rows, cols);
     assert.equal(afterRestore.orphaned, false);
     if (!afterRestore.orphaned) assert.equal(afterRestore.label, 'B2:C4');
+
+    // Pure member-set semantics: inserting a row INSIDE the range does NOT add it to survivingRowIds
+    const afterInsertInside = resolveSheetCommentAnchor(anchor, ['r1', 'r2', 'rNEW', 'r3', 'r4', 'r5'], cols);
+    assert.equal(afterInsertInside.orphaned, false);
+    if (!afterInsertInside.orphaned) {
+      assert.deepEqual(afterInsertInside.survivingRowIds, ['r2', 'r3', 'r4']);
+      assert.equal(afterInsertInside.survivingRowIds.includes('rNEW'), false);
+      assert.equal(afterInsertInside.badgeRow, 1);
+      assert.equal(afterInsertInside.badgeCol, 1);
+    }
+
+    // Permanent sort keeps comment pinned to its exact member rows
+    const afterSort = resolveSheetCommentAnchor(anchor, ['r5', 'r3', 'r1', 'r2', 'r4'], cols);
+    assert.equal(afterSort.orphaned, false);
+    if (!afterSort.orphaned) {
+      assert.deepEqual(afterSort.survivingRowIds, ['r3', 'r2', 'r4']);
+      assert.deepEqual(afterSort.survivingRowIndices, [1, 3, 4]);
+      assert.equal(afterSort.badgeRow, 1);
+    }
+  });
+
+  it('derives server-side member sets from corners and refuses >500 rows with COMMENT_RANGE_TOO_LARGE', () => {
+    const bigRows = Array.from({ length: MAX_ANCHOR_ROW_IDS + 2 }, (_, i) => `r${i + 1}`);
+    const bigCols = ['c1', 'c2'];
+
+    const missing = buildSheetCommentAnchorFromCorners(bigRows, bigCols, {
+      startRowId: 'rNOPE', endRowId: 'r2', startColId: 'c1', endColId: 'c1',
+    });
+    assert.equal(missing.ok, false);
+    if (!missing.ok) assert.equal(missing.code, 'CELL_NOT_FOUND');
+
+    const atCap = buildSheetCommentAnchorFromCorners(bigRows, bigCols, {
+      startRowId: bigRows[0]!, endRowId: bigRows[MAX_ANCHOR_ROW_IDS - 1]!, startColId: 'c1', endColId: 'c2',
+    });
+    assert.equal(atCap.ok, true);
+    if (atCap.ok) {
+      assert.equal(atCap.anchor.rowIds.length, MAX_ANCHOR_ROW_IDS);
+      assert.equal(atCap.blockId, 'r1:c1');
+    }
+
+    const overCap = buildSheetCommentAnchorFromCorners(bigRows, bigCols, {
+      startRowId: bigRows[0]!, endRowId: bigRows[MAX_ANCHOR_ROW_IDS]!, startColId: 'c1', endColId: 'c2',
+    });
+    assert.equal(overCap.ok, false);
+    if (!overCap.ok) assert.equal(overCap.code, 'COMMENT_RANGE_TOO_LARGE');
   });
 });
 
@@ -65,6 +113,12 @@ describe('diffSheetSnapshots & sheetToSearchText', () => {
     const changed = diff.cellChanges.find((c) => c.cellKey === k00);
     assert.equal(changed?.beforeRaw, 10);
     assert.equal(changed?.afterRaw, 20);
+
+    // filterCellKey applies BEFORE maxChanges cap (needed for agents_only=1)
+    const filtered = diffSheetSnapshots(a, b, { maxChanges: 1, filterCellKey: (k) => k === k10 });
+    assert.equal(filtered.totalCellChanges, 1);
+    assert.equal(filtered.truncated, false);
+    assert.equal(filtered.cellChanges[0]?.cellKey, k10);
   });
 
   it('indexes headers and evaluated display values while omitting errors, formula syntax, and booleans', () => {
@@ -104,5 +158,24 @@ describe('CSV import/export & CWE-1236 formula-injection protection', () => {
     assert.ok(csv.includes('-42.5'));
     // Untrusted formula imported as literal string and still safely neutralized on export
     assert.ok(csv.includes("'=HYPERLINK"));
+
+    // Leading apostrophe literal preserves its apostrophe when imported & evaluated
+    const literalSnap = csvToSheetSnapshot("Note\r\n'leading\r\n", { hasHeader: true, importFormulas: false });
+    const k0 = cellKey(literalSnap.rows[0]!, literalSnap.cols[0]!);
+    assert.equal(literalSnap.cells[k0], "''leading");
+    assert.equal(evaluateSheet(literalSnap).values[k0]?.d, "'leading");
+
+    // Negative INR currency formats safely as canonical finite number (-500) on export
+    const inrSnap = createEmptySnapshot(1, 1);
+    inrSnap.colMeta[inrSnap.cols[0]!] = { name: 'INR', type: 'currency', width: 120, format: { currency: 'INR', decimals: 2 } };
+    inrSnap.cells[cellKey(inrSnap.rows[0]!, inrSnap.cols[0]!)] = -500;
+    const inrCsv = sheetToCsv(inrSnap, evaluateSheet(inrSnap));
+    assert.ok(inrCsv.includes('-500'));
+    assert.ok(!inrCsv.includes('-₹'));
+
+    // Long CSV header clamped to SHEET_LIMITS.maxLabelChars
+    const longHdr = 'H'.repeat(SHEET_LIMITS.maxLabelChars + 40);
+    const hdrSnap = csvToSheetSnapshot(`${longHdr}\r\n1\r\n`, { hasHeader: true });
+    assert.equal(hdrSnap.colMeta[hdrSnap.cols[0]!]?.name.length, SHEET_LIMITS.maxLabelChars);
   });
 });

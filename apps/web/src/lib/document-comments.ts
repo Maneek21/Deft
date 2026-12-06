@@ -8,16 +8,41 @@ import { blockText, type ReviewNode } from '@/lib/suggestion-review';
 import { HIDDEN_COLLABORATOR } from '@/lib/collab-people';
 
 export type CommentPerson = { id: string; name: string } | null;
-export type CommentAnchor = { from?: string; to?: string; quote?: string };
+export type TextCommentAnchor = { from?: string; to?: string; quote?: string };
+export type SheetCommentCorners = {
+  kind: 'sheet_range';
+  startRowId: string;
+  endRowId: string;
+  startColId: string;
+  endColId: string;
+};
+export type SheetRangeAnchor = SheetCommentCorners & {
+  rowIds?: string[];
+  colIds?: string[];
+  label: string;
+};
+export type CommentAnchor = TextCommentAnchor | SheetRangeAnchor;
 export type CommentReply = { id: string; body_json: unknown; author: CommentPerson; agent: CommentPerson; created_at: string; updated_at: string };
 export type CommentThread = {
   id: string; block_id: string | null; anchor: CommentAnchor | null; body_json: unknown; author: CommentPerson; agent: CommentPerson;
   replies: CommentReply[]; resolved_at: string | null; resolved_by: CommentPerson; orphaned: boolean; created_at: string; updated_at: string;
 };
-/** A new thread waiting for its text: the block and the selection it is on (lib/comment-anchors.ts). */
-export type CommentDraft = { block_id: string; anchor: { from: string; to: string; quote: string } };
+/** A new thread waiting for its text: either a text selection or a spreadsheet cell/range (corners only). */
+export type CommentDraft =
+  | { block_id: string; anchor: { from: string; to: string; quote: string } }
+  | { block_id: string; anchor: SheetCommentCorners; label: string };
 /** An open thread's place in the text, for the editor's highlights. */
 export type CommentHighlight = { id: string; from: string; to: string };
+
+export function isSheetRangeAnchor(anchor: CommentAnchor | SheetCommentCorners | null | undefined): anchor is SheetRangeAnchor {
+  return !!anchor && typeof anchor === 'object' && 'kind' in anchor && anchor.kind === 'sheet_range';
+}
+
+export function sheetCommentOrphanLabel(anchor: Pick<SheetRangeAnchor, 'label'>): string {
+  return anchor.label.includes(':')
+    ? `Deleted range (was ${anchor.label})`
+    : `Deleted cell (was ${anchor.label})`;
+}
 
 /** The longest comment typed here (S1 keeps up to 64 KB of editor JSON). */
 export const MAX_COMMENT_CHARS = 10_000;
@@ -181,7 +206,8 @@ export function commentsEmptyText(filter: 'open' | 'resolved', resolvedCount: nu
 export function commentHighlights(threads: readonly CommentThread[] | null | undefined): CommentHighlight[] {
   const out: CommentHighlight[] = [];
   for (const thread of threads ?? []) {
-    if (thread.resolved_at || thread.orphaned || !thread.anchor?.from || !thread.anchor.to) continue;
+    if (thread.resolved_at || thread.orphaned || !thread.anchor || isSheetRangeAnchor(thread.anchor)) continue;
+    if (!thread.anchor.from || !thread.anchor.to) continue;
     out.push({ id: thread.id, from: thread.anchor.from, to: thread.anchor.to });
   }
   return out;

@@ -47,7 +47,13 @@
 import { and, asc, eq, inArray, sql, type SQL } from 'drizzle-orm';
 import { documentBlockAuthors, documents, documentVersions } from '@deft/db/documents';
 import { blockHash, jsonToText } from '@deft/doc-schema';
-import { diffSheetSnapshots, type SheetSnapshotV1, type SheetVersionEnvelopeV1 } from '@deft/sheet-schema';
+import {
+  diffSheetSnapshots,
+  SHEET_LIMITS,
+  type SheetSnapshotDiff,
+  type SheetSnapshotV1,
+  type SheetVersionEnvelopeV1,
+} from '@deft/sheet-schema';
 import type { JSONContent } from '../collab/persistence.js';
 import { db } from './db.js';
 import { DocumentRefusal } from './documents.js';
@@ -289,12 +295,41 @@ function extractSheetSnapshot(value: unknown): SheetSnapshotV1 | null {
   return null;
 }
 
-export async function compareVersions(i: {
+/** Collects cell keys whose raw value or column formatting changed between two adjacent sheet snapshots (O(cells), no formula eval). */
+function changedSheetKeysBetween(prev: SheetSnapshotV1, next: SheetSnapshotV1): string[] {
+  const changed: string[] = [];
+  const changedCols = new Set<string>();
+  const allCols = new Set([...prev.cols, ...next.cols]);
+  for (const colId of allCols) {
+    if (JSON.stringify(prev.colMeta[colId] ?? null) !== JSON.stringify(next.colMeta[colId] ?? null)) {
+      changedCols.add(colId);
+    }
+  }
+  const allKeys = new Set([...Object.keys(prev.cells), ...Object.keys(next.cells)]);
+  for (const key of allKeys) {
+    if (prev.cells[key] !== next.cells[key]) {
+      changed.push(key);
+      continue;
+    }
+    if (changedCols.size > 0) {
+      const sep = key.indexOf(':');
+      if (sep > 0 && changedCols.has(key.slice(sep + 1))) changed.push(key);
+    }
+  }
+  return changed;
+}
+
+export type CompareVersionsResult = {
+  changes: BlockChange[];
+  sheetDiff?: SheetSnapshotDiff;
+};
+
+export async function compareVersionsDetailed(i: {
   orgId: string; documentId: string; fromVersionId: string; toVersionId: string | 'current'; agentsOnly: boolean;
-}): Promise<BlockChange[]> {
+}): Promise<CompareVersionsResult> {
   // One repeatable-read snapshot for the ends, the count, every page and the current content: a version deleted
   // meanwhile (history thinning, S5) is still there for this read, so a page's cursor and the ends stay valid.
-  return db.transaction(async (tx): Promise<BlockChange[]> => {
+  return db.transaction(async (tx): Promise<CompareVersionsResult> => {
     const [docKindRow] = await tx.select({ kind: documents.kind }).from(documents)
       .where(and(eq(documents.id, i.documentId), eq(documents.org_id, i.orgId))).limit(1);
     const isSpreadsheet = docKindRow?.kind === 'spreadsheet';
@@ -310,7 +345,7 @@ export async function compareVersions(i: {
     const to = toCurrent ? null : ends.find((e) => e.id === i.toVersionId);
     if (!from || to === undefined) throw versionNotFound();
     if (from.content_removed_at || to?.content_removed_at) throw contentRemoved();
-    if (to && to.id === from.id) return [];
+    if (to && to.id === from.id) return { changes: [] };
     const [start, end] = to ? [ends[0]!, ends[1]!] : [from, null];
 
     const afterStart = sql`${position} > ${positionOf(i.orgId, i.documentId, start.id)}`;
@@ -327,7 +362,7 @@ export async function compareVersions(i: {
 
     if (isSpreadsheet) {
       const startSheet = extractSheetSnapshot(startJson);
-      if (!startSheet) return [];
+      if (!startSheet) return { changes: [] };
 
       const sheetCredits = new Map<string, Credit[]>();
       const addSheetCredit = (key: string, c: Credit) => {
@@ -351,9 +386,8 @@ export async function compareVersions(i: {
           if (version.content_removed_at) continue;
           const nextSnap = extractSheetSnapshot(version.content_json);
           if (!nextSnap) continue;
-          const stepDiff = diffSheetSnapshots(prevSnap, nextSnap);
-          for (const cell of stepDiff.cellChanges) {
-            addSheetCredit(cell.cellKey, {
+          for (const key of changedSheetKeysBetween(prevSnap, nextSnap)) {
+            addSheetCredit(key, {
               user_id: version.created_by,
               agent_user_id: version.agent_user_id,
               version_id: version.id,
@@ -375,7 +409,12 @@ export async function compareVersions(i: {
       }
       if (!endSheet) throw versionNotFound();
 
-      const fullDiff = diffSheetSnapshots(startSheet, endSheet);
+      const fullDiff = diffSheetSnapshots(startSheet, endSheet, {
+        maxDurationMs: SHEET_LIMITS.maxServerEvalMs,
+        ...(i.agentsOnly
+          ? { filterCellKey: (key: string) => (sheetCredits.get(key)?.some((c) => c.kind === 'agent') ?? false) }
+          : {}),
+      });
       const changes: BlockChange[] = [];
       for (const cell of fullDiff.cellChanges) {
         const all = sheetCredits.get(cell.cellKey) ?? [];
@@ -389,7 +428,7 @@ export async function compareVersions(i: {
           credited,
         });
       }
-      return changes;
+      return { changes, sheetDiff: fullDiff };
     }
 
     const credits = new Map<string, Credit[]>();
@@ -448,6 +487,12 @@ export async function compareVersions(i: {
       if (i.agentsOnly && credited.length === 0) continue;
       changes.push({ ...change, credited });
     }
-    return changes;
+    return { changes };
   }, { isolationLevel: 'repeatable read', accessMode: 'read only' });
+}
+
+export async function compareVersions(i: {
+  orgId: string; documentId: string; fromVersionId: string; toVersionId: string | 'current'; agentsOnly: boolean;
+}): Promise<BlockChange[]> {
+  return (await compareVersionsDetailed(i)).changes;
 }

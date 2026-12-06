@@ -1,8 +1,33 @@
 // Stable cell/range comment anchor creation & resolution for Spreadsheets v1 (spec §4).
-import { formatA1Ref } from './ids.js';
+//
+// Every spreadsheet comment uses consistent explicit member-set semantics:
+// the anchored cells at any point in time are the Cartesian product
+// `surviving(rowIds) × surviving(colIds)`. Clients submit only corner IDs;
+// the server derives `rowIds` (<= 500), `colIds` (<= 50), `blockId`, and `label`.
+import { cellKey, formatA1Ref } from './ids.js';
+import { SHEET_LIMITS } from './limits.js';
 import type { SheetCommentAnchor } from './types.js';
 
-export const MAX_ANCHOR_ROW_IDS = 200;
+export const MAX_ANCHOR_ROW_IDS = SHEET_LIMITS.maxCommentRows;
+
+export type SheetCommentCorners = {
+  startRowId: string;
+  endRowId: string;
+  startColId: string;
+  endColId: string;
+};
+
+export type BuildSheetAnchorResult =
+  | {
+      ok: true;
+      blockId: string;
+      anchor: SheetCommentAnchor;
+    }
+  | {
+      ok: false;
+      code: 'CELL_NOT_FOUND' | 'COMMENT_RANGE_TOO_LARGE';
+      message: string;
+    };
 
 export type ResolvedSheetAnchor =
   | {
@@ -15,8 +40,12 @@ export type ResolvedSheetAnchor =
       maxRow: number;
       minCol: number;
       maxCol: number;
+      badgeRow: number;
+      badgeCol: number;
       survivingRowIds: string[];
       survivingColIds: string[];
+      survivingRowIndices: number[];
+      survivingColIndices: number[];
       /** Current A1 label after inserts, deletes, or sorts (e.g. "B6" or "B6:D8"). */
       label: string;
     };
@@ -27,7 +56,66 @@ export function formatA1RangeLabel(minRow: number, minCol: number, maxRow: numbe
   return `${start}:${formatA1Ref(maxRow, maxCol)}`;
 }
 
-/** Creates a validated `SheetCommentAnchor` from 0-based grid coordinates. */
+/**
+ * Server-side anchor derivation from client-submitted corner IDs (spec §4.1).
+ * Verifies all four corners exist (`CELL_NOT_FOUND`), enforces the 500-row cap
+ * (`COMMENT_RANGE_TOO_LARGE`), and derives exact ordered `rowIds` & `colIds`.
+ */
+export function buildSheetCommentAnchorFromCorners(
+  rows: readonly string[],
+  cols: readonly string[],
+  corners: SheetCommentCorners,
+): BuildSheetAnchorResult {
+  const rStart = rows.indexOf(corners.startRowId);
+  const rEnd = rows.indexOf(corners.endRowId);
+  const cStart = cols.indexOf(corners.startColId);
+  const cEnd = cols.indexOf(corners.endColId);
+
+  if (rStart < 0 || rEnd < 0 || cStart < 0 || cEnd < 0) {
+    return {
+      ok: false,
+      code: 'CELL_NOT_FOUND',
+      message: 'That cell or range is not in the spreadsheet',
+    };
+  }
+
+  const minRow = Math.min(rStart, rEnd);
+  const maxRow = Math.max(rStart, rEnd);
+  const minCol = Math.min(cStart, cEnd);
+  const maxCol = Math.max(cStart, cEnd);
+
+  const rowCount = maxRow - minRow + 1;
+  const colCount = maxCol - minCol + 1;
+  if (rowCount > MAX_ANCHOR_ROW_IDS || colCount > SHEET_LIMITS.maxCols) {
+    return {
+      ok: false,
+      code: 'COMMENT_RANGE_TOO_LARGE',
+      message: `A spreadsheet comment can span at most ${MAX_ANCHOR_ROW_IDS} rows`,
+    };
+  }
+
+  const startRowId = rows[minRow]!;
+  const endRowId = rows[maxRow]!;
+  const startColId = cols[minCol]!;
+  const endColId = cols[maxCol]!;
+
+  return {
+    ok: true,
+    blockId: cellKey(startRowId, startColId),
+    anchor: {
+      kind: 'sheet_range',
+      startRowId,
+      endRowId,
+      startColId,
+      endColId,
+      rowIds: rows.slice(minRow, maxRow + 1),
+      colIds: cols.slice(minCol, maxCol + 1),
+      label: formatA1RangeLabel(minRow, minCol, maxRow, maxCol),
+    },
+  };
+}
+
+/** Creates a validated `SheetCommentAnchor` from 0-based grid coordinates (enforces <= 500 rows). */
 export function createSheetCommentAnchor(
   rows: readonly string[],
   cols: readonly string[],
@@ -41,54 +129,45 @@ export function createSheetCommentAnchor(
   if (minRow < 0 || maxRow >= rows.length || minCol < 0 || maxCol >= cols.length) {
     return null;
   }
-
-  const startRowId = rows[minRow]!;
-  const endRowId = rows[maxRow]!;
-  const startColId = cols[minCol]!;
-  const endColId = cols[maxCol]!;
-
-  const rowCount = maxRow - minRow + 1;
-  const rowIds = rowCount <= MAX_ANCHOR_ROW_IDS ? rows.slice(minRow, maxRow + 1) : undefined;
-  const colIds = cols.slice(minCol, maxCol + 1);
-
-  return {
-    kind: 'sheet_range',
-    startRowId,
-    endRowId,
-    startColId,
-    endColId,
-    ...(rowIds ? { rowIds } : {}),
-    colIds,
-    label: formatA1RangeLabel(minRow, minCol, maxRow, maxCol),
-  };
+  const built = buildSheetCommentAnchorFromCorners(rows, cols, {
+    startRowId: rows[minRow]!,
+    endRowId: rows[maxRow]!,
+    startColId: cols[minCol]!,
+    endColId: cols[maxCol]!,
+  });
+  return built.ok ? built.anchor : null;
 }
 
 /**
  * Resolves a stored `SheetCommentAnchor` against the current row and column
- * orders.
- * - Inserts above/below shift the resolved A1 label automatically.
- * - Inserts inside a multi-row range expand the bounding box naturally.
- * - Deleting some rows/cols from a multi-cell range shrinks it to surviving members.
- * - Deleting all anchored rows or all anchored cols marks `orphaned: true`.
+ * orders using pure explicit member-set semantics (`surviving(rowIds) × surviving(colIds)`):
+ * - Inserts above/left shift resolved indices & A1 label automatically.
+ * - Inserts inside a multi-row range do NOT retroactively add the new row/col to the member set.
+ * - Permanent sort keeps the comment pinned to its exact surviving member rows.
+ * - Deleting some rows/cols shrinks to surviving members; deleting all rows or all cols sets `orphaned: true`.
  * - Version restore bringing deleted IDs back re-anchors automatically.
  */
 export function resolveSheetCommentAnchor(
-  anchor: SheetCommentAnchor,
+  anchor: Pick<SheetCommentAnchor, 'startRowId' | 'endRowId' | 'startColId' | 'endColId' | 'colIds' | 'label'> & {
+    rowIds?: readonly string[];
+  },
   rows: readonly string[],
   cols: readonly string[],
 ): ResolvedSheetAnchor {
   const rowIndex = new Map<string, number>(rows.map((id, i) => [id, i]));
   const colIndex = new Map<string, number>(cols.map((id, i) => [id, i]));
 
-  // Resolve surviving columns
   const candidateCols = anchor.colIds.length > 0
     ? anchor.colIds
     : anchor.startColId === anchor.endColId
       ? [anchor.startColId]
       : [anchor.startColId, anchor.endColId];
 
+  const seenCols = new Set<string>();
   const survivingCols: Array<{ id: string; idx: number }> = [];
   for (const cId of candidateCols) {
+    if (seenCols.has(cId)) continue;
+    seenCols.add(cId);
     const idx = colIndex.get(cId);
     if (idx !== undefined) survivingCols.push({ id: cId, idx });
   }
@@ -96,43 +175,30 @@ export function resolveSheetCommentAnchor(
     return { orphaned: true, label: anchor.label };
   }
   survivingCols.sort((a, b) => a.idx - b.idx);
+
+  const candidateRows = anchor.rowIds && anchor.rowIds.length > 0
+    ? anchor.rowIds
+    : anchor.startRowId === anchor.endRowId
+      ? [anchor.startRowId]
+      : [anchor.startRowId, anchor.endRowId];
+
+  const seenRows = new Set<string>();
+  const survivingRows: Array<{ id: string; idx: number }> = [];
+  for (const rId of candidateRows) {
+    if (seenRows.has(rId)) continue;
+    seenRows.add(rId);
+    const idx = rowIndex.get(rId);
+    if (idx !== undefined) survivingRows.push({ id: rId, idx });
+  }
+  if (survivingRows.length === 0) {
+    return { orphaned: true, label: anchor.label };
+  }
+  survivingRows.sort((a, b) => a.idx - b.idx);
+
+  const minRow = survivingRows[0]!.idx;
+  const maxRow = survivingRows[survivingRows.length - 1]!.idx;
   const minCol = survivingCols[0]!.idx;
   const maxCol = survivingCols[survivingCols.length - 1]!.idx;
-
-  // Resolve surviving rows
-  let minRow: number;
-  let maxRow: number;
-  let survivingRowIds: string[];
-
-  if (anchor.rowIds && anchor.rowIds.length > 0) {
-    const survivingRows: Array<{ id: string; idx: number }> = [];
-    for (const rId of anchor.rowIds) {
-      const idx = rowIndex.get(rId);
-      if (idx !== undefined) survivingRows.push({ id: rId, idx });
-    }
-    if (survivingRows.length === 0) {
-      return { orphaned: true, label: anchor.label };
-    }
-    survivingRows.sort((a, b) => a.idx - b.idx);
-    minRow = survivingRows[0]!.idx;
-    maxRow = survivingRows[survivingRows.length - 1]!.idx;
-    survivingRowIds = survivingRows.map((r) => r.id);
-  } else {
-    const iStart = rowIndex.get(anchor.startRowId);
-    const iEnd = rowIndex.get(anchor.endRowId);
-    if (iStart === undefined && iEnd === undefined) {
-      return { orphaned: true, label: anchor.label };
-    }
-    if (iStart !== undefined && iEnd !== undefined) {
-      minRow = Math.min(iStart, iEnd);
-      maxRow = Math.max(iStart, iEnd);
-    } else {
-      const only = iStart ?? iEnd!;
-      minRow = only;
-      maxRow = only;
-    }
-    survivingRowIds = rows.slice(minRow, maxRow + 1);
-  }
 
   return {
     orphaned: false,
@@ -140,8 +206,12 @@ export function resolveSheetCommentAnchor(
     maxRow,
     minCol,
     maxCol,
-    survivingRowIds,
+    badgeRow: minRow,
+    badgeCol: minCol,
+    survivingRowIds: survivingRows.map((r) => r.id),
     survivingColIds: survivingCols.map((c) => c.id),
+    survivingRowIndices: survivingRows.map((r) => r.idx),
+    survivingColIndices: survivingCols.map((c) => c.idx),
     label: formatA1RangeLabel(minRow, minCol, maxRow, maxCol),
   };
 }

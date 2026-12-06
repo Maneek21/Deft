@@ -152,6 +152,7 @@ import {
   countPopulatedCellsInYDoc,
   SheetValidationError,
   validateSheetYDoc,
+  yDocToSnapshot,
   type SheetSnapshotV1,
 } from '@deft/sheet-schema';
 import { db } from '../lib/db.js';

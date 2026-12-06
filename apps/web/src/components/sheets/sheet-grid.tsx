@@ -17,11 +17,13 @@ import {
   cellKey,
   formatA1Range,
   formatA1Ref,
+  resolveSheetCommentAnchor,
   SHEET_LIMITS,
   type ColumnMeta,
   type ComputedCellValue,
 } from '@deft/sheet-schema';
 import { collaboratorName } from '@/lib/collab-people';
+import { isSheetRangeAnchor, type CommentDraft, type CommentThread } from '@/lib/document-comments';
 import {
   clampSelectionToView,
   columnHeaderLabel,
@@ -56,11 +58,21 @@ type FormulaPickDrag = {
 export function SheetGrid({
   model,
   canEdit,
+  canComment,
   names,
+  comments,
+  activeCommentId,
+  onOpenComment,
+  onComment,
 }: {
   model: SheetModel;
   canEdit: boolean;
+  canComment?: boolean;
   names: ReadonlyMap<string, string>;
+  comments?: readonly CommentThread[];
+  activeCommentId?: string | null;
+  onOpenComment?: (commentId: string) => void;
+  onComment?: (draft: CommentDraft) => void;
 }) {
   const scrollRef = useRef<HTMLDivElement>(null);
   const gridRef = useRef<HTMLDivElement>(null);
@@ -463,6 +475,50 @@ export function SheetGrid({
     window.addEventListener('mouseup', onUp);
   };
 
+  // Map open spreadsheet comments to surviving member cells & top-left badge cells (spec §4.2)
+  const { commentBadgeByCell, activeCommentCells } = useMemo(() => {
+    const badges = new Map<string, string>();
+    const activeCells = new Set<string>();
+    for (const thread of comments ?? []) {
+      if (thread.resolved_at || !isSheetRangeAnchor(thread.anchor)) continue;
+      const resolved = resolveSheetCommentAnchor(thread.anchor, snapshot.rows, snapshot.cols);
+      if (resolved.orphaned) continue;
+      const badgeRowId = snapshot.rows[resolved.badgeRow];
+      const badgeColId = snapshot.cols[resolved.badgeCol];
+      if (badgeRowId && badgeColId) {
+        const badgeKey = cellKey(badgeRowId, badgeColId);
+        if (!badges.has(badgeKey) || thread.id === activeCommentId) {
+          badges.set(badgeKey, thread.id);
+        }
+      }
+      if (thread.id === activeCommentId) {
+        for (const rId of resolved.survivingRowIds) {
+          for (const cId of resolved.survivingColIds) {
+            activeCells.add(cellKey(rId, cId));
+          }
+        }
+      }
+    }
+    return { commentBadgeByCell: badges, activeCommentCells: activeCells };
+  }, [comments, activeCommentId, snapshot.rows, snapshot.cols]);
+
+  const handleStartComment = useCallback(() => {
+    if (!canComment || !onComment || !normSel) return;
+    const minSrcRow = visibleRowIndices[normSel.minRow];
+    const maxSrcRow = visibleRowIndices[normSel.maxRow];
+    if (minSrcRow === undefined || maxSrcRow === undefined) return;
+    const startRowId = snapshot.rows[minSrcRow];
+    const endRowId = snapshot.rows[maxSrcRow];
+    const startColId = snapshot.cols[normSel.minCol];
+    const endColId = snapshot.cols[normSel.maxCol];
+    if (!startRowId || !endRowId || !startColId || !endColId) return;
+    onComment({
+      block_id: cellKey(startRowId, startColId),
+      anchor: { kind: 'sheet_range', startRowId, endRowId, startColId, endColId },
+      label: selectionLabel,
+    });
+  }, [canComment, onComment, normSel, visibleRowIndices, snapshot.rows, snapshot.cols, selectionLabel]);
+
   // Map remote selections to visible cell keys for lightweight lookup
   const remoteOutlineByCell = useMemo(() => {
     const map = new Map<string, { color: string; label: string }>();
@@ -551,6 +607,8 @@ export function SheetGrid({
       && col.index === effectiveSelection.anchorCol;
     const inSel = normSel !== null && isCellInSelection(vRowIndex, col.index, normSel);
     const remote = remoteOutlineByCell.get(k);
+    const commentThreadId = commentBadgeByCell.get(k);
+    const inActiveComment = activeCommentCells.has(k);
     const isNumeric = val?.t === 'number' || meta?.type === 'number' || meta?.type === 'currency';
     const isError = val?.t === 'error';
 
@@ -600,9 +658,11 @@ export function SheetGrid({
           height: ROW_HEIGHT,
           background: inSel && !isAnchor
             ? 'color-mix(in srgb, var(--primary) 12%, var(--surface))'
-            : isFrozenTop || col.frozen
-              ? 'var(--surface-container)'
-              : 'var(--surface)',
+            : inActiveComment
+              ? 'color-mix(in srgb, var(--warning) 18%, var(--surface))'
+              : isFrozenTop || col.frozen
+                ? 'var(--surface-container)'
+                : 'var(--surface)',
           borderColor: 'var(--outline-variant)',
           color: isError ? 'var(--danger)' : 'var(--on-surface)',
           boxShadow: isAnchor
@@ -686,6 +746,24 @@ export function SheetGrid({
         ) : (
           <span className="truncate">{val ? val.d : ''}</span>
         )}
+        {commentThreadId && (
+          <button
+            type="button"
+            tabIndex={-1}
+            aria-label="Open cell comment"
+            data-sheet-comment-badge={commentThreadId}
+            onMouseDown={(e) => e.stopPropagation()}
+            onClick={(e) => {
+              e.stopPropagation();
+              onOpenComment?.(commentThreadId);
+            }}
+            className="absolute right-0 top-0 h-2.5 w-2.5"
+            style={{
+              background: 'var(--warning)',
+              clipPath: 'polygon(100% 0, 0 0, 100% 100%)',
+            }}
+          />
+        )}
       </div>
     );
   };
@@ -752,6 +830,8 @@ export function SheetGrid({
       <span className="sr-only" role="status" aria-live="polite">{liveStatusText}</span>
       <SheetToolbar
         canEdit={canEdit}
+        canComment={canComment}
+        onComment={onComment && normSel ? handleStartComment : undefined}
         canUndo={model.canUndo}
         canRedo={model.canRedo}
         onUndo={model.undo}
