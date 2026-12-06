@@ -257,18 +257,24 @@ test('disabling sheets preserves pending spreadsheet edit suggestions across app
   });
 
   // Seed a pending agent_action + document_suggestion targeting the spreadsheet.
+  const messageId = randomUUID();
   const actionId = randomUUID();
   const suggestionId = randomUUID();
   await fx!.client.query(
-    `INSERT INTO agent_actions (id, org_id, user_id, action, approval_tier, params, approval_status)
-     VALUES ($1, $2, $3, $4, 'quick', $5::jsonb, 'pending')`,
-    [actionId, fx!.orgId, fx!.people.member, DOCUMENT_EDIT_ACTION, JSON.stringify({ document_id: sheetId, summary: 'Update cells' })],
+    `INSERT INTO messages (id, org_id, space_id, user_id, content)
+     VALUES ($1, $2, $3, $4, 'I have a spreadsheet suggestion')`,
+    [messageId, fx!.orgId, fx!.spaces.team, fx!.people.agentUser],
+  );
+  await fx!.client.query(
+    `INSERT INTO agent_actions (id, org_id, user_id, conversation_id, message_id, source, action, approval_tier, params, approval_status)
+     VALUES ($1, $2, $3, $4, $5, 'mention', $6, 'quick', $7::jsonb, 'pending')`,
+    [actionId, fx!.orgId, fx!.people.member, fx!.spaces.team, messageId, DOCUMENT_EDIT_ACTION, JSON.stringify({ document_id: sheetId, summary: 'Update cells' })],
   );
   await fx!.client.query(
     `INSERT INTO document_suggestions
       (id, org_id, document_id, action_id, asker_user_id, agent_user_id, base_json, base_revision, ops, proposed_json, changed_block_ids, status)
      VALUES ($1, $2, $3, $4, $5, $6, '{}'::jsonb, 1, '[]'::jsonb, '{}'::jsonb, ARRAY['b1'], 'pending')`,
-    [suggestionId, fx!.orgId, sheetId, actionId, fx!.people.member, fx!.people.member],
+    [suggestionId, fx!.orgId, sheetId, actionId, fx!.people.member, fx!.people.agentUser],
   );
 
   try {
@@ -340,5 +346,6 @@ test('disabling sheets preserves pending spreadsheet edit suggestions across app
   } finally {
     await fx!.client.query('DELETE FROM document_suggestions WHERE id = $1', [suggestionId]);
     await fx!.client.query('DELETE FROM agent_actions WHERE id = $1', [actionId]);
+    await fx!.client.query('DELETE FROM messages WHERE id = $1', [messageId]);
   }
 });
