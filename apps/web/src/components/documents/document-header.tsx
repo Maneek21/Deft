@@ -151,31 +151,55 @@ function Presence({ people }: { people: PresenceUser[] }) {
 }
 
 /**
- * The ⋯ menu (design 3.2): "Copy link" for everyone; for editors "Move…", then "Save as template" or
- * "Remove from templates" (`PATCH { is_template }`), then, after a separator, "Delete".
+ * True when the New document gallery lists a template in a drive of this kind
+ * for the viewer (GET /api/document-templates: open drives they can view and
+ * their own My drive; the drive's kind is null when they can't see the drive).
+ * A template in a private drive shows in nobody's gallery yet (VID-Q4).
+ */
+export const templatesListedIn = (driveKind: string | null | undefined): boolean => driveKind === 'open' || driveKind === 'personal';
+
+/**
+ * What "Save as template" says (VID-Q4): where the New document gallery shows it, only when it does
+ * (templatesListedIn: an open drive for everyone who can view it, a My drive for its owner).
+ */
+export function templateSavedMessage(driveKind: string | null): string {
+  if (!templatesListedIn(driveKind)) return 'Saved as a template.';
+  return driveKind === 'personal'
+    ? "Saved as a template. It's in your New document gallery."
+    : "Saved as a template. It's in the New document gallery.";
+}
+
+/**
+ * The ⋯ menu (design 3.2): "Copy link" for everyone; for editors "Move…", then "Save as template" (only
+ * where the gallery lists it, `templateListed`, VID-Q4) or "Remove from templates" (`PATCH { is_template }`),
+ * then, after a separator, "Delete".
  */
 export function documentMenuItems(i: {
-  canEdit: boolean; isTemplate: boolean;
+  canEdit: boolean; isTemplate: boolean; templateListed: boolean;
   onCopyLink(): void; onMove(): void; onToggleTemplate(): void; onDelete(): void;
 }): AppMenuItem[] {
   return [
     { label: 'Copy link', icon: <Link2 size={14} />, onSelect: i.onCopyLink },
     ...(i.canEdit ? [
       { label: 'Move…', icon: <MoveRight size={14} />, onSelect: i.onMove },
-      { label: i.isTemplate ? 'Remove from templates' : 'Save as template', icon: <LayoutTemplate size={14} />, onSelect: i.onToggleTemplate },
+      ...(i.isTemplate || i.templateListed ? [
+        { label: i.isTemplate ? 'Remove from templates' : 'Save as template', icon: <LayoutTemplate size={14} />, onSelect: i.onToggleTemplate },
+      ] : []),
       { label: 'Delete', icon: <Trash2 size={14} />, onSelect: i.onDelete, danger: true, separatorBefore: true },
     ] : []),
   ];
 }
 
 export function DocumentHeader({
-  title, breadcrumb, role, guest, presence, status, isTemplate, onHistory, onComments, onShare, onCopyLink, onMove, onToggleTemplate, onDelete,
+  title, breadcrumb, role, guest, driveKind, presence, status, isTemplate, onHistory, onComments, onShare, onCopyLink, onMove, onToggleTemplate, onDelete,
 }: {
   title: string;
   breadcrumb: BreadcrumbItem[];
   role: DocRole;
   /** The viewer is a guest of the workspace: no History, whatever their role (G2). */
   guest: boolean;
+  /** The document's drive kind, null when the viewer can't see the drive: "Save as template" only where the gallery lists it (VID-Q4). */
+  driveKind: string | null;
   presence: PresenceUser[];
   status: CollabStatus | null;
   /** The document is marked as a template (`is_template`): the menu offers "Remove from templates". */
@@ -194,7 +218,7 @@ export function DocumentHeader({
   const canEdit = canEditRole(role);
   const history = canSeeHistory(role, guest);
   const word = statusWord(status);
-  const items = documentMenuItems({ canEdit, isTemplate, onCopyLink, onMove, onToggleTemplate, onDelete });
+  const items = documentMenuItems({ canEdit, isTemplate, templateListed: templatesListedIn(driveKind), onCopyLink, onMove, onToggleTemplate, onDelete });
   // The shared buttons (U1): 30 px on a desktop, at least 44×44 on touch and below 720 px.
   const button = 'deft-btn deft-btn-sm flex-shrink-0 px-2.5';
   return (

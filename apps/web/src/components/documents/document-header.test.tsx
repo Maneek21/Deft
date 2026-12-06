@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { createElement } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
-import { DocumentHeader, documentMenuItems, EditedLine, type DocRole } from './document-header';
+import { DocumentHeader, documentMenuItems, EditedLine, templateSavedMessage, templatesListedIn, type DocRole } from './document-header';
 
 const noop = () => {};
 const render = (role: DocRole, over: Record<string, unknown> = {}) => renderToStaticMarkup(createElement(DocumentHeader, {
@@ -14,6 +14,7 @@ const render = (role: DocRole, over: Record<string, unknown> = {}) => renderToSt
   ],
   role,
   guest: false,
+  driveKind: 'open',
   presence: [{ key: '7', name: 'Sam Lee', color: '#2563eb' }, { key: '9', name: 'Ana', color: '#db2777' }],
   status: null,
   isTemplate: false,
@@ -26,8 +27,8 @@ const render = (role: DocRole, over: Record<string, unknown> = {}) => renderToSt
   ...over,
 }));
 
-const menu = (canEdit: boolean, isTemplate: boolean) => documentMenuItems({
-  canEdit, isTemplate, onCopyLink: noop, onMove: noop, onToggleTemplate: noop, onDelete: noop,
+const menu = (canEdit: boolean, isTemplate: boolean, templateListed = true) => documentMenuItems({
+  canEdit, isTemplate, templateListed, onCopyLink: noop, onMove: noop, onToggleTemplate: noop, onDelete: noop,
 });
 
 test('the ⋯ menu: Copy link for a viewer; Move…, Save as template and a separate, danger Delete for an editor', () => {
@@ -44,10 +45,24 @@ test('the ⋯ menu: Copy link for a viewer; Move…, Save as template and a sepa
   assert.deepEqual(menu(true, true).map((item) => item.label), ['Copy link', 'Move…', 'Remove from templates', 'Delete']);
 });
 
+test('Save as template shows only where the New document gallery lists it; Remove from templates stays everywhere (VID-Q4)', () => {
+  assert.equal(templatesListedIn('open'), true);
+  assert.equal(templatesListedIn('personal'), true);
+  assert.equal(templatesListedIn('private'), false, 'a private drive: the gallery lists nobody its templates yet');
+  assert.equal(templatesListedIn(null), false, 'a drive the viewer can’t see');
+  assert.deepEqual(menu(true, false, false).map((item) => item.label), ['Copy link', 'Move…', 'Delete'], 'no Save as template in a private drive');
+  assert.deepEqual(menu(true, true, false).map((item) => item.label), ['Copy link', 'Move…', 'Remove from templates', 'Delete'],
+    'a template already in a private drive can still be removed');
+  assert.equal(templateSavedMessage('open'), "Saved as a template. It's in the New document gallery.");
+  assert.equal(templateSavedMessage('personal'), "Saved as a template. It's in your New document gallery.");
+  assert.equal(templateSavedMessage('private'), 'Saved as a template.', 'never promises the gallery where it doesn’t list it');
+  assert.equal(templateSavedMessage(null), 'Saved as a template.');
+});
+
 test('each ⋯ menu item calls its own handler', () => {
   const called: string[] = [];
   const items = documentMenuItems({
-    canEdit: true, isTemplate: false,
+    canEdit: true, isTemplate: false, templateListed: true,
     onCopyLink: () => called.push('copy'), onMove: () => called.push('move'),
     onToggleTemplate: () => called.push('template'), onDelete: () => called.push('delete'),
   });

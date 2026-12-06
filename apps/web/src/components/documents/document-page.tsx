@@ -74,7 +74,7 @@ import { AppDialog } from '@/components/overlay-primitives';
 import { Callout } from '@/components/controls/callout';
 import { EmptyState } from '@/components/empty-state';
 import { NoAccessState } from './no-access-state';
-import { canEditRole, canSeeHistory, DocumentHeader, EditedLine, type BreadcrumbItem, type DocRole, type PresenceUser } from './document-header';
+import { canEditRole, canSeeHistory, DocumentHeader, templateSavedMessage, EditedLine, type BreadcrumbItem, type DocRole, type PresenceUser } from './document-header';
 import { LazyDocumentEditor, LazyDocumentReadOnly } from './document-lazy';
 import { DocumentRightPanel, useIsPhone, type PanelTab } from './document-right-panel';
 import { DocumentShareDialog } from './document-share-dialog';
@@ -560,7 +560,7 @@ export function DocumentPage({ documentId, reviewId = null, commentId = null }: 
     const outcome = await sendWrite(() => api.patch(`/api/documents/${encodedId}`, { is_template: next }),
       next ? 'Could not save it as a template' : 'Could not remove it from templates');
     setMessage(outcome.ok
-      ? { tone: 'info', text: next ? "Saved as a template. It's in the New document gallery." : 'Removed from templates.' }
+      ? { tone: 'info', text: next ? templateSavedMessage(document.drive.kind) : 'Removed from templates.' }
       : { tone: 'warn', text: outcome.refusal.message });
     await revalidate();
   };
@@ -630,6 +630,7 @@ export function DocumentPage({ documentId, reviewId = null, commentId = null }: 
         breadcrumb={document.breadcrumb}
         role={document.role}
         guest={user?.role === 'guest'}
+        driveKind={document.drive.kind}
         presence={presence}
         status={status}
         isTemplate={document.is_template}
