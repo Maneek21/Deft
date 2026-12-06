@@ -4,11 +4,11 @@
 // and is the authority on every permission; the web only decides what to
 // offer.
 
-import type { SheetCommentAnchor, SheetCommentCorners } from '@deft/sheet-schema';
+import type { SheetCommentAnchor, SheetCommentAnchorInput } from '@deft/sheet-schema';
 import { blockText, type ReviewNode } from '@/lib/suggestion-review';
 import { HIDDEN_COLLABORATOR } from '@/lib/collab-people';
 
-export type { SheetCommentAnchor as SheetRangeAnchor, SheetCommentCorners };
+export type { SheetCommentAnchor as SheetRangeAnchor, SheetCommentAnchorInput };
 export type CommentPerson = { id: string; name: string } | null;
 export type TextCommentAnchor = { from?: string; to?: string; quote?: string };
 export type CommentAnchor = TextCommentAnchor | SheetCommentAnchor;
@@ -20,7 +20,7 @@ export type CommentThread = {
 /** A new thread waiting for its text: either a text selection or a spreadsheet cell/range (corners only). */
 export type CommentDraft =
   | { block_id: string; anchor: { from: string; to: string; quote: string } }
-  | { block_id: string; anchor: SheetCommentCorners; label: string };
+  | { block_id: string; anchor: SheetCommentAnchorInput; label: string };
 /** An open thread's place in the text, for the editor's highlights. */
 export type CommentHighlight = { id: string; from: string; to: string };
 
@@ -30,7 +30,7 @@ export function isSheetRangeAnchor(anchor: CommentAnchor | null | undefined): an
 
 export function isSheetCommentDraft(
   draft: CommentDraft,
-): draft is { block_id: string; anchor: SheetCommentCorners; label: string } {
+): draft is { block_id: string; anchor: SheetCommentAnchorInput; label: string } {
   return 'kind' in draft.anchor && draft.anchor.kind === 'sheet_range';
 }
 

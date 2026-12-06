@@ -17,6 +17,9 @@ export type SheetCommentCorners = {
   endColId: string;
 };
 
+/** Client-submitted corners-only spreadsheet comment anchor payload (spec §4.1). */
+export type SheetCommentAnchorInput = SheetCommentCorners & Pick<SheetCommentAnchor, 'kind'>;
+
 export type BuildSheetAnchorResult =
   | {
       ok: true;

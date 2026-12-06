@@ -9,7 +9,7 @@ import {
   formatA1Ref,
   SHEET_LIMITS,
   type ComputedCellValue,
-  type SheetCommentCorners,
+  type SheetCommentAnchorInput,
   type SheetComputedV1,
   type SheetSnapshotV1,
 } from '@deft/sheet-schema';
@@ -244,7 +244,7 @@ export function insertOrReplaceFormulaRef(
 export type SheetCommentDraftResult =
   | {
       ok: true;
-      draft: { block_id: string; anchor: SheetCommentCorners; label: string };
+      draft: { block_id: string; anchor: SheetCommentAnchorInput; label: string };
     }
   | {
       ok: false;
