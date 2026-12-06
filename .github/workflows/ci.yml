@@ -157,6 +157,8 @@ jobs:
         run: pnpm --filter @deft/shared test
       - name: Test document schema conversions
         run: pnpm --filter @deft/doc-schema test
+      - name: Test spreadsheet schema and formula engine
+        run: pnpm --filter @deft/sheet-schema test
       - name: Verify release publishing contract
         run: pnpm test:release-workflow
       - name: Verify container process supervision

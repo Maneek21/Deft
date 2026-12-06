@@ -21,6 +21,7 @@
     "@deft/doc-schema": "workspace:*",
     "@deft/mcp": "workspace:*",
     "@deft/shared": "workspace:*",
+    "@deft/sheet-schema": "workspace:*",
     "@hocuspocus/server": "4.9.0",
     "@hono/node-server": "^2.1.7",
     "@tiptap/y-tiptap": "3.3.1",
