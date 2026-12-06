@@ -85,6 +85,7 @@ class Parser {
     if (this.peek().kind !== 'eof') {
       throw new FormulaSyntaxError('#PARSE!', `Unexpected token '${this.peek().text}'`);
     }
+    assertAstDepth(expr, SHEET_LIMITS.maxFormulaDepth);
     return expr;
   }
 
@@ -263,6 +264,28 @@ class Parser {
     }
 
     throw new FormulaSyntaxError('#PARSE!', `Unexpected token '${t.text || 'EOF'}'`);
+  }
+}
+
+/** Iteratively enforces the AST depth cap across ALL node kinds (including
+ * left-associative binary operator chains and repeated postfix `%`). */
+function assertAstDepth(root: FormulaAst, maxDepth: number): void {
+  const stack: Array<{ node: FormulaAst; depth: number }> = [{ node: root, depth: 0 }];
+  while (stack.length > 0) {
+    const { node, depth } = stack.pop()!;
+    if (depth > maxDepth) {
+      throw new FormulaSyntaxError('#LIMIT!', `Formula AST depth exceeds ${maxDepth}`);
+    }
+    if (node.type === 'unary') {
+      stack.push({ node: node.operand, depth: depth + 1 });
+    } else if (node.type === 'binary') {
+      stack.push({ node: node.left, depth: depth + 1 });
+      stack.push({ node: node.right, depth: depth + 1 });
+    } else if (node.type === 'call') {
+      for (const arg of node.args) {
+        stack.push({ node: arg, depth: depth + 1 });
+      }
+    }
   }
 }
 

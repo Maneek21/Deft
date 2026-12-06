@@ -56,3 +56,22 @@ $$;
 CREATE TRIGGER document_spreadsheets_kind_check
   BEFORE INSERT OR UPDATE OF org_id, document_id ON document_spreadsheets
   FOR EACH ROW EXECUTE FUNCTION document_spreadsheets_kind_check();
+
+-- Refuse mutating documents.kind after creation so rich-text and spreadsheet
+-- payloads can never become mismatched.
+CREATE FUNCTION documents_kind_immutable() RETURNS trigger
+  LANGUAGE plpgsql
+  SET search_path = pg_catalog, public, pg_temp
+AS $$
+BEGIN
+  IF NEW.kind IS DISTINCT FROM OLD.kind THEN
+    RAISE EXCEPTION 'documents.kind is immutable (document %)', OLD.id
+      USING ERRCODE = 'check_violation';
+  END IF;
+  RETURN NEW;
+END;
+$$;
+
+CREATE TRIGGER documents_kind_immutable
+  BEFORE UPDATE OF kind ON documents
+  FOR EACH ROW EXECUTE FUNCTION documents_kind_immutable();

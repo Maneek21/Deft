@@ -134,7 +134,7 @@ import {
 import { compareVersions } from '../lib/document-diff.js';
 import { listBlockAuthors, withLiveCredits } from '../lib/document-authors.js';
 import { liveBlockCreditsOf } from '../collab/server.js';
-import { readCurrentSheet } from '../lib/sheets.js';
+import { readCurrentSheet, sortSheetPermanently } from '../lib/sheets.js';
 
 export const documentRoutes = new Hono();
 /** Mounted at /api/document-templates (M1). */
@@ -210,6 +210,12 @@ const settingsSchema = z.object({ agent_edit_mode: z.enum(AGENT_EDIT_MODES) }).s
 const applySuggestionSchema = z.object({
   block_ids: z.union([z.literal('all'), z.array(idSchema).min(1).max(1000)]),
   revision: z.number().int().min(0).optional(),
+}).strict();
+const sheetSortSchema = z.object({
+  col_id: z.string().trim().min(1).max(32),
+  direction: z.enum(['asc', 'desc']),
+  preserve_header_row: z.boolean().optional(),
+  expected_revision: z.number().int().min(0).optional(),
 }).strict();
 
 /** One snapshot for GET /:id's role, document, drive and breadcrumb. */
@@ -435,6 +441,14 @@ documentRoutes.get('/:id/sheet', async (c) => {
     const state = await db.transaction(async (tx) => {
       const role = await documentRoleFor(user.id, user.org_id, documentId, tx);
       if (!role) return null;
+      const [docRow] = await tx.select({ kind: documents.kind, is_deleted: documents.is_deleted })
+        .from(documents)
+        .where(and(eq(documents.id, documentId), eq(documents.org_id, user.org_id)))
+        .limit(1);
+      if (!docRow || docRow.is_deleted) return null;
+      if (docRow.kind !== 'spreadsheet') {
+        throw new DocumentRefusal(400, 'WRONG_DOCUMENT_KIND', 'This document is not a spreadsheet');
+      }
       const sheet = await readCurrentSheet(user.org_id, documentId, tx);
       if (!sheet) return null;
       return { role, sheet };
@@ -456,6 +470,28 @@ documentRoutes.get('/:id/sheet', async (c) => {
     });
   } catch (error) {
     return failed(c, error, 'load the spreadsheet');
+  }
+});
+
+// POST /api/documents/:id/sheet/sort (needs edit; server-mediated permanent row sort).
+documentRoutes.post('/:id/sheet/sort', async (c) => {
+  try {
+    if (!sheetsEnabled()) return c.json(NOT_FOUND, 404);
+    const user = c.get('user');
+    const parsed = sheetSortSchema.safeParse(await jsonBody(c));
+    if (!parsed.success) return invalid(c);
+    const sorted = await sortSheetPermanently({
+      orgId: user.org_id,
+      userId: user.id,
+      documentId: c.req.param('id'),
+      colId: parsed.data.col_id,
+      direction: parsed.data.direction,
+      preserveHeaderRow: parsed.data.preserve_header_row,
+      expectedRevision: parsed.data.expected_revision,
+    });
+    return c.json({ revision: sorted.revision, row_count: sorted.rowCount });
+  } catch (error) {
+    return failed(c, error, 'sort the spreadsheet');
   }
 });
 

@@ -85,14 +85,33 @@ export type SheetVersionEnvelopeV1 =
   | { format: 'sheet.v1'; sheet: SheetSnapshotV1; removed?: false }
   | { format: 'sheet.v1'; removed: true };
 
-/** Stable anchor stored in `document_comments.anchor` for spreadsheet threads. */
+/** Stable anchor stored in `document_comments.anchor` for spreadsheet threads (server-derived member sets). */
 export type SheetCommentAnchor = {
   kind: 'sheet_range';
   startRowId: string;
   endRowId: string;
   startColId: string;
   endColId: string;
-  rowIds?: string[];
+  rowIds: string[];
   colIds: string[];
   label: string;
 };
+
+/** Reversible leading-apostrophe literal vs. formula helpers (spec §1.3, §9.1). */
+export function isFormulaRaw(raw: CellRawValue | null | undefined): raw is string {
+  return typeof raw === 'string' && raw.startsWith('=');
+}
+
+export function isEscapedLiteralRaw(raw: CellRawValue | null | undefined): raw is string {
+  return typeof raw === 'string' && raw.startsWith("'");
+}
+
+/** Encodes a literal string so strings beginning with `=` or `'` are never parsed as formulas. */
+export function escapeLiteralCell(text: string): string {
+  return text.startsWith('=') || text.startsWith("'") ? `'${text}` : text;
+}
+
+/** Returns the display/evaluation string for a literal cell value (stripping a single leading `'`). */
+export function unescapeLiteralCell(raw: string): string {
+  return raw.startsWith("'") ? raw.slice(1) : raw;
+}

@@ -154,6 +154,7 @@ export type DocumentStateRow = {
   driveId: string;
   kind: DocumentKind;
   revision: number;
+  computedRevision: number;
   isDeleted: boolean;
   json: JSONContent;
   state: Uint8Array | null;
@@ -162,7 +163,7 @@ export type DocumentStateRow = {
 
 function stateRow(
   row: { org_id: string; drive_id: string; kind: DocumentKind; revision: number; is_deleted: boolean; content_json: unknown; ydoc_state: Buffer | null },
-  sheetRow?: { ydoc_state: Buffer | null; snapshot_json: unknown } | null,
+  sheetRow?: { ydoc_state: Buffer | null; snapshot_json: unknown; computed_revision: number } | null,
 ): DocumentStateRow {
   const isSheet = row.kind === 'spreadsheet';
   const rawState = isSheet ? (sheetRow?.ydoc_state ?? null) : row.ydoc_state;
@@ -171,6 +172,7 @@ function stateRow(
     driveId: row.drive_id,
     kind: row.kind,
     revision: Number(row.revision),
+    computedRevision: isSheet ? Number(sheetRow?.computed_revision ?? 0) : Number(row.revision),
     isDeleted: row.is_deleted,
     json: row.content_json as JSONContent,
     state: rawState ? new Uint8Array(rawState) : null,
@@ -183,6 +185,13 @@ const stateColumns = {
   content_json: documents.content_json, ydoc_state: documents.ydoc_state,
 };
 
+/** The document's kind in `orgId`, or null when missing. Used to size cold write memory reservations. */
+export async function readDocumentKind(documentId: string, orgId: string, reader: Writer = db): Promise<DocumentKind | null> {
+  const [row] = await reader.select({ kind: documents.kind }).from(documents)
+    .where(and(eq(documents.id, documentId), eq(documents.org_id, orgId))).limit(1);
+  return row?.kind ?? null;
+}
+
 /** The document's row in `orgId`, or null. */
 export async function readDocumentState(documentId: string, orgId: string, reader: Writer = db): Promise<DocumentStateRow | null> {
   const [row] = await reader.select(stateColumns).from(documents)
@@ -192,6 +201,7 @@ export async function readDocumentState(documentId: string, orgId: string, reade
     const [sheetRow] = await reader.select({
       ydoc_state: documentSpreadsheets.ydoc_state,
       snapshot_json: documentSpreadsheets.snapshot_json,
+      computed_revision: documentSpreadsheets.computed_revision,
     }).from(documentSpreadsheets)
       .where(and(eq(documentSpreadsheets.document_id, documentId), eq(documentSpreadsheets.org_id, orgId)))
       .limit(1);
@@ -211,6 +221,7 @@ export async function lockDocumentState(tx: Tx, documentId: string, orgId: strin
     const [sheetRow] = await tx.select({
       ydoc_state: documentSpreadsheets.ydoc_state,
       snapshot_json: documentSpreadsheets.snapshot_json,
+      computed_revision: documentSpreadsheets.computed_revision,
     }).from(documentSpreadsheets)
       .where(and(eq(documentSpreadsheets.document_id, documentId), eq(documentSpreadsheets.org_id, orgId)))
       .for('update');
@@ -249,8 +260,14 @@ export async function writeInitialState(
 ): Promise<void> {
   if (kind === 'spreadsheet') {
     await db.transaction(async (tx) => {
+      // Canonical lock order (spec §1.2): parent `documents` FOR UPDATE first,
+      // then child `document_spreadsheets`.
+      const [docRow] = await tx.select({ id: documents.id }).from(documents)
+        .where(and(eq(documents.id, documentId), eq(documents.org_id, orgId)))
+        .for('update');
+      if (!docRow) return;
       const updated = await tx.update(documentSpreadsheets)
-        .set({ ydoc_state: Buffer.from(state), updated_at: new Date() })
+        .set({ ydoc_state: Buffer.from(state), size_bytes: state.byteLength, updated_at: new Date() })
         .where(and(
           eq(documentSpreadsheets.document_id, documentId),
           eq(documentSpreadsheets.org_id, orgId),
@@ -325,7 +342,7 @@ export function deriveContentForKind(doc: Y.Doc, kind: DocumentKind): DerivedCon
 /** Format-aware staleness check between a live Y.Doc and its persisted derived row. */
 export function derivedIsBehindForKind(doc: Y.Doc, row: DocumentStateRow): boolean {
   if (row.kind === 'spreadsheet') {
-    return spreadsheetDerivedIsBehind(doc, row.sheetSnapshot);
+    return row.computedRevision < row.revision || spreadsheetDerivedIsBehind(doc, row.sheetSnapshot);
   }
   return derivedIsBehind(doc, row.json);
 }
@@ -364,22 +381,10 @@ export async function writeStore(writer: Writer, i: {
 }): Promise<number | null> {
   if (i.kind === 'spreadsheet') {
     const run = async (w: Writer): Promise<number | null> => {
-      const sheetSet: PgUpdateSetSource<typeof documentSpreadsheets> = {
-        ydoc_state: Buffer.from(i.state),
-        updated_at: new Date(),
-      };
-      if (i.derived?.sheet) {
-        const { snapshot, computed } = i.derived.sheet;
-        sheetSet.snapshot_json = snapshot;
-        sheetSet.computed_json = computed;
-        sheetSet.row_count = snapshot.rows.length;
-        sheetSet.col_count = snapshot.cols.length;
-        sheetSet.populated_cell_count = Object.keys(snapshot.cells).length;
-      }
-      await w.update(documentSpreadsheets).set(sheetSet)
-        .where(and(eq(documentSpreadsheets.document_id, i.documentId), eq(documentSpreadsheets.org_id, i.orgId)));
-
-      // Spreadsheets NEVER write documents.ydoc_state or overwrite documents.content_json.
+      // Canonical lock/update order (spec §1.2): parent `documents` FIRST
+      // (RETURNING revision), then child `document_spreadsheets` SECOND inside
+      // the same transaction. Spreadsheets NEVER write documents.ydoc_state or
+      // overwrite documents.content_json.
       const docSet: PgUpdateSetSource<typeof documents> = {
         size_bytes: i.state.byteLength,
         revision: sql`${documents.revision} + 1`,
@@ -394,7 +399,27 @@ export async function writeStore(writer: Writer, i: {
       const [row] = await w.update(documents).set(docSet)
         .where(and(eq(documents.id, i.documentId), eq(documents.org_id, i.orgId)))
         .returning({ revision: documents.revision });
-      return row ? Number(row.revision) : null;
+      if (!row) return null;
+      const newRevision = Number(row.revision);
+
+      const sheetSet: PgUpdateSetSource<typeof documentSpreadsheets> = {
+        ydoc_state: Buffer.from(i.state),
+        size_bytes: i.state.byteLength,
+        updated_at: new Date(),
+      };
+      if (i.derived?.sheet) {
+        const { snapshot, computed } = i.derived.sheet;
+        sheetSet.snapshot_json = snapshot;
+        sheetSet.computed_json = computed;
+        sheetSet.row_count = snapshot.rows.length;
+        sheetSet.col_count = snapshot.cols.length;
+        sheetSet.populated_cell_count = Object.keys(snapshot.cells).length;
+        sheetSet.computed_revision = newRevision;
+      }
+      await w.update(documentSpreadsheets).set(sheetSet)
+        .where(and(eq(documentSpreadsheets.document_id, i.documentId), eq(documentSpreadsheets.org_id, i.orgId)));
+
+      return newRevision;
     };
     return writer === db ? db.transaction((tx) => run(tx)) : run(writer);
   }

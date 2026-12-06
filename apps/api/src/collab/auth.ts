@@ -56,11 +56,10 @@ export async function authenticateCollab(i: { token: string; documentName: strin
   }
   const role = await documentRoleFor(payload.id, payload.org_id, documentId);
   if (!role) throw new CollabRefusal('forbidden');
-  if (!sheetsEnabled()) {
-    const [row] = await db.select({ kind: documents.kind }).from(documents)
-      .where(and(eq(documents.id, documentId), eq(documents.org_id, payload.org_id))).limit(1);
-    if (row?.kind === 'spreadsheet') throw new CollabRefusal('forbidden');
-  }
+  // Fail closed on /collab for spreadsheets when the off switch is disabled.
+  const [row] = await db.select({ kind: documents.kind }).from(documents)
+    .where(and(eq(documents.id, documentId), eq(documents.org_id, payload.org_id))).limit(1);
+  if (row?.kind === 'spreadsheet' && !sheetsEnabled()) throw new CollabRefusal('forbidden');
   return {
     orgId: payload.org_id,
     userId: payload.id,

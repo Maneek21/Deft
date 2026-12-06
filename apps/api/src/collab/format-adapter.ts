@@ -16,6 +16,7 @@ import {
   SHEET_LIMITS,
   snapshotToYDoc,
   SPREADSHEET_SHELL_CONTENT,
+  validateSheetYDoc,
   yDocToSnapshot,
   type SheetComputedV1,
   type SheetSnapshotV1,
@@ -52,7 +53,7 @@ export function projectSheetSearchText(snapshot: SheetSnapshotV1, computed: Shee
     for (const colId of snapshot.cols) {
       const k = cellKey(rowId, colId);
       const val = computed.values[k];
-      if (!val || val.t === 'empty') continue;
+      if (!val || val.t === 'empty' || val.t === 'error' || val.t === 'boolean') continue;
       if (val.d && !push(val.d)) return parts.join(' ');
     }
   }
@@ -72,6 +73,7 @@ export type SheetDerivedContent = {
  * computed cache, and search text. Throws SheetSchemaError if the live Y.Doc
  * violates schema or dimension/cell caps. */
 export function deriveSpreadsheetContent(doc: Y.Doc): SheetDerivedContent {
+  validateSheetYDoc(doc);
   const snapshot = yDocToSnapshot(doc);
   const computed = evaluateSheet(snapshot, { maxDurationMs: SHEET_LIMITS.maxServerEvalMs });
   const text = projectSheetSearchText(snapshot, computed);

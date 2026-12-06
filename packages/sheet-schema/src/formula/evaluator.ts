@@ -1,15 +1,17 @@
 // Deterministic spreadsheet formula evaluator with incremental DAG recalculation,
-// cycle detection (#CYCLE!), volatile tracking, and strict DoS bounds (#LIMIT!).
+// iterative Tarjan SCC cycle detection (#CYCLE!), volatile tracking, and strict
+// DoS bounds (#LIMIT!) across preparation and evaluation.
 import { formatComputedValue } from '../format.js';
 import { cellKey, parseCellKey } from '../ids.js';
 import { SHEET_LIMITS } from '../limits.js';
-import type {
-  CellRawValue,
-  ColumnMeta,
-  ComputedCellValue,
-  SheetComputedV1,
-  SheetErrorCode,
-  SheetSnapshotV1,
+import {
+  unescapeLiteralCell,
+  type CellRawValue,
+  type ColumnMeta,
+  type ComputedCellValue,
+  type SheetComputedV1,
+  type SheetErrorCode,
+  type SheetSnapshotV1,
 } from '../types.js';
 import {
   boolVal,
@@ -19,6 +21,7 @@ import {
   evalEagerFunction,
   evalLazyFunction,
   LAZY_FUNCTIONS,
+  MAX_FORMULA_STRING_CHARS,
   numVal,
   strVal,
   toNumber,
@@ -32,7 +35,6 @@ import {
 import { FormulaSyntaxError } from './lexer.js';
 import { parseFormula, type CellRefNode, type FormulaAst } from './parser.js';
 
-const MAX_CONCAT_CHARS = SHEET_LIMITS.maxCellChars * 4;
 const MAX_CELL_RECURSION = 256;
 
 class EvalLimitError extends Error {
@@ -60,6 +62,8 @@ export type EvaluateOptions = {
   maxSteps?: number;
   /** Optional wall-clock limit in ms (e.g. `SHEET_LIMITS.maxServerEvalMs` on server). */
   maxDurationMs?: number;
+  /** Internal/pre-computed absolute wall-clock deadline (epoch ms) spanning load + evaluate. */
+  deadlineMs?: number;
 };
 
 function scalarToComputed(scalar: EvalScalar, col?: ColumnMeta): ComputedCellValue {
@@ -75,6 +79,12 @@ function scalarToComputed(scalar: EvalScalar, col?: ColumnMeta): ComputedCellVal
   }
   const base: ComputedCellValue = { t: 'string', v: scalar.v, d: '' };
   return { t: 'string', v: scalar.v, d: formatComputedValue(base, col) };
+}
+
+function resolveDeadlineMs(opts: Pick<EvaluateOptions, 'maxDurationMs' | 'deadlineMs'>): number | undefined {
+  if (opts.deadlineMs !== undefined) return opts.deadlineMs;
+  if (opts.maxDurationMs !== undefined) return Date.now() + opts.maxDurationMs;
+  return undefined;
 }
 
 export class SheetEvaluator {
@@ -98,15 +108,18 @@ export class SheetEvaluator {
   private scalars = new Map<string, EvalScalar>();
   /** Formatted computed cache per populated cell key. */
   private computed = new Map<string, ComputedCellValue>();
+  /** Set if `loadSnapshot` exceeded its wall-clock deadline before indexing all formulas. */
+  private loadTimedOut = false;
 
-  constructor(snapshot?: SheetSnapshotV1) {
+  constructor(snapshot?: SheetSnapshotV1, opts?: Pick<EvaluateOptions, 'maxDurationMs' | 'deadlineMs'>) {
     if (snapshot) {
-      this.loadSnapshot(snapshot);
+      this.loadSnapshot(snapshot, opts);
     }
   }
 
   /** Replaces the entire workbook state and prepares for full evaluation. */
-  loadSnapshot(snapshot: SheetSnapshotV1): void {
+  loadSnapshot(snapshot: SheetSnapshotV1, opts: Pick<EvaluateOptions, 'maxDurationMs' | 'deadlineMs'> = {}): void {
+    const deadlineMs = resolveDeadlineMs(opts);
     this.rows = [...snapshot.rows];
     this.cols = [...snapshot.cols];
     this.rebuildAxisMaps();
@@ -119,8 +132,15 @@ export class SheetEvaluator {
     this.volatileCells.clear();
     this.scalars.clear();
     this.computed.clear();
+    this.loadTimedOut = false;
 
+    let scanned = 0;
     for (const [key, raw] of Object.entries(this.cells)) {
+      scanned += 1;
+      if (deadlineMs !== undefined && (scanned & 63) === 0 && Date.now() > deadlineMs) {
+        this.loadTimedOut = true;
+        break;
+      }
       if (typeof raw === 'string' && raw.startsWith('=')) {
         this.indexFormula(key, raw);
       }
@@ -129,26 +149,32 @@ export class SheetEvaluator {
 
   /** Evaluates every populated cell in the loaded snapshot. */
   evaluateAll(opts: EvaluateOptions = {}): SheetComputedV1 {
+    const deadlineMs = resolveDeadlineMs(opts);
     this.scalars.clear();
     this.computed.clear();
     this.volatileCells.clear();
 
     const dirty = new Set<string>(Object.keys(this.cells));
-    this.evaluateDirtySet(dirty, opts);
+    this.evaluateDirtySet(dirty, { ...opts, deadlineMs });
     return this.toSheetComputed(opts.now ?? new Date());
   }
 
   /**
    * Incrementally updates a subset of cell raw values and recalculates only
    * the changed cells plus their transitive dependents (and optionally volatile
-   * cells). Returns the set of cell keys whose computed value was updated.
+   * cells and their transitive dependents). Returns the set of cell keys whose
+   * computed value was updated.
    */
   applyCellChanges(
     changes: Readonly<Record<string, CellRawValue | null | undefined>>,
     opts: EvaluateOptions & { recalcVolatile?: boolean } = {},
   ): Set<string> {
+    const deadlineMs = resolveDeadlineMs(opts);
+    this.loadTimedOut = false;
     const roots = new Set<string>();
+    let processed = 0;
     for (const [key, raw] of Object.entries(changes)) {
+      processed += 1;
       this.removeFormulaIndex(key);
       if (raw === null || raw === undefined) {
         delete this.cells[key];
@@ -157,23 +183,38 @@ export class SheetEvaluator {
       } else {
         this.cells[key] = raw;
         if (typeof raw === 'string' && raw.startsWith('=')) {
-          this.indexFormula(key, raw);
+          if (deadlineMs !== undefined && (processed & 63) === 0 && Date.now() > deadlineMs) {
+            this.loadTimedOut = true;
+          } else {
+            this.indexFormula(key, raw);
+          }
         }
       }
       roots.add(key);
     }
 
-    const dirty = this.collectAffected(roots);
+    // Include volatile cells as roots BEFORE closing over dependents so cells
+    // depending on TODAY()/NOW() (e.g. B1 = A1 + 1) are invalidated too.
     if (opts.recalcVolatile) {
-      for (const vk of this.volatileCells) dirty.add(vk);
+      for (const vk of this.volatileCells) roots.add(vk);
     }
-    for (const k of dirty) {
-      this.scalars.delete(k);
-      this.computed.delete(k);
-      this.volatileCells.delete(k);
+    let dirty = this.collectAffected(roots, deadlineMs);
+    // If preparation or dependency closure exceeded the deadline, invalidate
+    // the entire cache so no downstream cell can retain a stale cached value.
+    if (this.loadTimedOut) {
+      this.scalars.clear();
+      this.computed.clear();
+      this.volatileCells.clear();
+      dirty = new Set<string>(Object.keys(this.cells));
+    } else {
+      for (const k of dirty) {
+        this.scalars.delete(k);
+        this.computed.delete(k);
+        this.volatileCells.delete(k);
+      }
     }
 
-    this.evaluateDirtySet(dirty, opts);
+    this.evaluateDirtySet(dirty, { ...opts, deadlineMs });
     return dirty;
   }
 
@@ -324,7 +365,7 @@ export class SheetEvaluator {
     }
   }
 
-  private collectAffected(roots: ReadonlySet<string>): Set<string> {
+  private collectAffected(roots: ReadonlySet<string>, deadlineMs?: number): Set<string> {
     const affected = new Set<string>();
     const queue: string[] = [];
     for (const r of roots) {
@@ -333,7 +374,13 @@ export class SheetEvaluator {
     }
 
     let head = 0;
+    let ops = 0;
     while (head < queue.length) {
+      ops += 1;
+      if (deadlineMs !== undefined && (ops & 255) === 0 && Date.now() > deadlineMs) {
+        this.loadTimedOut = true;
+        break;
+      }
       const curr = queue[head++]!;
       const rev = this.directDependents.get(curr);
       if (rev) {
@@ -368,59 +415,177 @@ export class SheetEvaluator {
     return affected;
   }
 
-  /** Iterative bottom-up topological ordering over direct dependencies in `dirty`
-   * so deep acyclic chains (up to 5,000 rows) evaluate without JS call-stack overflow. */
-  private orderDirtyBottomUp(dirty: ReadonlySet<string>): string[] {
-    const state = new Map<string, 1 | 2>(); // 1 = visiting, 2 = done
+  /**
+   * Iterative Tarjan SCC over ALL formula-to-formula dependency edges (both
+   * direct cell refs and range boxes > 8 cells) inside `dirtyFormulas`.
+   *
+   * Returns:
+   * - `cycles`: every formula participating in a self-loop or multi-node cycle
+   *   (marked `#CYCLE!` unconditionally so `IFERROR(A1, 7)` cannot swallow a cycle).
+   * - `order`: acyclic formulas in exact reverse-topological (bottom-up) order so
+   *   deep chains through direct refs OR ranges evaluate without JS stack overflow
+   *   or false `#CYCLE!`.
+   */
+  private analyzeFormulaGraph(
+    dirtyFormulas: ReadonlySet<string>,
+    tick: (n?: number) => void,
+  ): { cycles: Set<string>; order: string[] } {
+    const cycles = new Set<string>();
     const order: string[] = [];
-    const stack: Array<{ key: string; expanded: boolean }> = [];
+    if (dirtyFormulas.size === 0) return { cycles, order };
 
-    for (const root of dirty) {
-      if (state.has(root)) continue;
-      stack.push({ key: root, expanded: false });
-      while (stack.length > 0) {
-        const top = stack.pop()!;
-        const s = state.get(top.key);
-        if (top.expanded) {
-          if (s !== 2) {
-            state.set(top.key, 2);
-            order.push(top.key);
+    // Index dirty formulas by column so RangeBox dependency lookup is O(formulas in box cols).
+    const byCol = new Map<number, Array<{ row: number; key: string }>>();
+    for (const key of dirtyFormulas) {
+      const parsed = parseCellKey(key);
+      if (!parsed) continue;
+      const rIdx = this.rowIndex.get(parsed.rowId);
+      const cIdx = this.colIndex.get(parsed.colId);
+      if (rIdx === undefined || cIdx === undefined) continue;
+      let list = byCol.get(cIdx);
+      if (!list) {
+        list = [];
+        byCol.set(cIdx, list);
+      }
+      list.push({ row: rIdx, key });
+    }
+
+    const adjCache = new Map<string, string[]>();
+    const selfLoop = new Set<string>();
+    const neighborsOf = (u: string): string[] => {
+      const cached = adjCache.get(u);
+      if (cached) return cached;
+      const deps: string[] = [];
+      const seen = new Set<string>();
+
+      const direct = this.directDeps.get(u);
+      if (direct) {
+        tick(Math.max(1, direct.size));
+        for (const d of direct) {
+          if (!dirtyFormulas.has(d)) continue;
+          if (d === u) selfLoop.add(u);
+          if (!seen.has(d)) {
+            seen.add(d);
+            deps.push(d);
           }
-          continue;
         }
-        if (s !== undefined) continue;
-        state.set(top.key, 1);
-        stack.push({ key: top.key, expanded: true });
-        const deps = this.directDeps.get(top.key);
-        if (deps) {
-          for (const dep of deps) {
-            if (dirty.has(dep) && !state.has(dep)) {
-              stack.push({ key: dep, expanded: false });
+      }
+
+      const boxes = this.rangeDeps.get(u);
+      if (boxes) {
+        for (const box of boxes) {
+          for (let c = box.minCol; c <= box.maxCol; c += 1) {
+            const colList = byCol.get(c);
+            if (!colList) continue;
+            tick(Math.max(1, colList.length));
+            for (let i = 0; i < colList.length; i += 1) {
+              const entry = colList[i]!;
+              if (entry.row < box.minRow || entry.row > box.maxRow) continue;
+              const d = entry.key;
+              if (d === u) selfLoop.add(u);
+              if (!seen.has(d)) {
+                seen.add(d);
+                deps.push(d);
+              }
+            }
+          }
+        }
+      }
+
+      adjCache.set(u, deps);
+      return deps;
+    };
+
+    let nextIndex = 0;
+    const index = new Map<string, number>();
+    const lowlink = new Map<string, number>();
+    const onStack = new Set<string>();
+    const tarjanStack: string[] = [];
+    const callStack: Array<{ u: string; deps: string[]; nextDep: number }> = [];
+
+    for (const root of dirtyFormulas) {
+      if (index.has(root)) continue;
+      tick(1);
+      index.set(root, nextIndex);
+      lowlink.set(root, nextIndex);
+      nextIndex += 1;
+      tarjanStack.push(root);
+      onStack.add(root);
+      callStack.push({ u: root, deps: neighborsOf(root), nextDep: 0 });
+
+      while (callStack.length > 0) {
+        const frame = callStack[callStack.length - 1]!;
+        if (frame.nextDep < frame.deps.length) {
+          tick(1);
+          const v = frame.deps[frame.nextDep++]!;
+          if (!index.has(v)) {
+            index.set(v, nextIndex);
+            lowlink.set(v, nextIndex);
+            nextIndex += 1;
+            tarjanStack.push(v);
+            onStack.add(v);
+            callStack.push({ u: v, deps: neighborsOf(v), nextDep: 0 });
+          } else if (onStack.has(v)) {
+            const cur = lowlink.get(frame.u)!;
+            const vIdx = index.get(v)!;
+            if (vIdx < cur) lowlink.set(frame.u, vIdx);
+          }
+        } else {
+          callStack.pop();
+          const u = frame.u;
+          const uLow = lowlink.get(u)!;
+          if (callStack.length > 0) {
+            const parent = callStack[callStack.length - 1]!.u;
+            const pLow = lowlink.get(parent)!;
+            if (uLow < pLow) lowlink.set(parent, uLow);
+          }
+          if (uLow === index.get(u)!) {
+            const scc: string[] = [];
+            for (;;) {
+              const w = tarjanStack.pop()!;
+              onStack.delete(w);
+              scc.push(w);
+              if (w === u) break;
+            }
+            if (scc.length > 1 || selfLoop.has(u)) {
+              for (const node of scc) cycles.add(node);
+            } else {
+              // Tarjan pops sink SCCs (dependencies) first -> exact bottom-up order!
+              order.push(u);
             }
           }
         }
       }
     }
 
-    return order;
+    // Check deadline explicitly before returning analysis (covers dense cyclic graphs).
+    tick(0);
+    return { cycles, order };
   }
 
   private evaluateDirtySet(dirty: ReadonlySet<string>, opts: EvaluateOptions): void {
     const now = opts.now ?? new Date();
     const maxSteps = opts.maxSteps ?? SHEET_LIMITS.maxEvalSteps;
-    const deadlineMs = opts.maxDurationMs !== undefined ? Date.now() + opts.maxDurationMs : undefined;
+    const deadlineMs = resolveDeadlineMs(opts);
     let steps = 0;
-    let budgetExceeded = false;
+    let nextDeadlineCheck = 256;
+    let budgetExceeded = this.loadTimedOut || (deadlineMs !== undefined && Date.now() > deadlineMs);
 
     const tick = (n = 1): void => {
+      if (budgetExceeded) {
+        throw new EvalLimitError('Evaluation budget exceeded');
+      }
       steps += n;
       if (steps > maxSteps) {
         budgetExceeded = true;
         throw new EvalLimitError(`Evaluation exceeded ${maxSteps} steps`);
       }
-      if (deadlineMs !== undefined && (steps & 1023) === 0 && Date.now() > deadlineMs) {
-        budgetExceeded = true;
-        throw new EvalLimitError(`Evaluation exceeded ${opts.maxDurationMs} ms`);
+      if (deadlineMs !== undefined && (n === 0 || n >= 128 || steps >= nextDeadlineCheck)) {
+        nextDeadlineCheck = steps + 256;
+        if (Date.now() > deadlineMs) {
+          budgetExceeded = true;
+          throw new EvalLimitError(`Evaluation exceeded ${opts.maxDurationMs ?? 'deadline'} ms`);
+        }
       }
     };
 
@@ -444,13 +609,16 @@ export class SheetEvaluator {
         return sc;
       }
       if (!raw.startsWith('=')) {
-        const sc = strVal(raw);
+        const sc = strVal(unescapeLiteralCell(raw));
         this.storeScalar(key, sc);
         return sc;
       }
 
-      if (visiting.has(key) || depth > MAX_CELL_RECURSION) {
+      if (visiting.has(key)) {
         return errVal('#CYCLE!');
+      }
+      if (depth > MAX_CELL_RECURSION) {
+        return errVal('#LIMIT!');
       }
       if (budgetExceeded) {
         const sc = errVal('#LIMIT!');
@@ -571,7 +739,7 @@ export class SheetEvaluator {
           if (node.op === '&') {
             const ls = toStringVal(left);
             const rs = toStringVal(right);
-            if (ls.length + rs.length > MAX_CONCAT_CHARS) return errVal('#LIMIT!');
+            if (ls.length + rs.length > MAX_FORMULA_STRING_CHARS) return errVal('#LIMIT!');
             return strVal(ls + rs);
           }
           if (
@@ -618,11 +786,50 @@ export class SheetEvaluator {
       }
     };
 
-    const ordered = this.orderDirtyBottomUp(dirty);
-    for (const key of ordered) {
-      if (this.cells[key] === undefined) continue;
-      if (!this.scalars.has(key)) {
+    const dirtyFormulas = new Set<string>();
+    for (const key of dirty) {
+      const raw = this.cells[key];
+      if (raw === undefined) continue;
+      if (typeof raw === 'string' && raw.startsWith('=')) {
+        dirtyFormulas.add(key);
+      } else if (!budgetExceeded) {
         evalCell(key, 0);
+      }
+    }
+
+    if (!budgetExceeded && dirtyFormulas.size > 0) {
+      let cycles = new Set<string>();
+      let orderedFormulas: string[] = [];
+      try {
+        const analysis = this.analyzeFormulaGraph(dirtyFormulas, tick);
+        cycles = analysis.cycles;
+        orderedFormulas = analysis.order;
+      } catch (err) {
+        if (err instanceof EvalLimitError) {
+          budgetExceeded = true;
+        } else {
+          throw err;
+        }
+      }
+
+      for (const cycleKey of cycles) {
+        this.storeScalar(cycleKey, errVal('#CYCLE!'));
+      }
+      for (const key of orderedFormulas) {
+        if (this.cells[key] === undefined) continue;
+        if (!this.scalars.has(key)) {
+          evalCell(key, 0);
+        }
+      }
+    }
+
+    // Mark any remaining unevaluated cells in `dirty` (when budget/deadline hit) as #LIMIT!.
+    if (budgetExceeded) {
+      for (const key of dirty) {
+        if (this.cells[key] === undefined) continue;
+        if (!this.scalars.has(key)) {
+          this.storeScalar(key, errVal('#LIMIT!'));
+        }
       }
     }
   }
@@ -635,8 +842,12 @@ export class SheetEvaluator {
   }
 }
 
-/** One-shot helper to evaluate a full `SheetSnapshotV1` (used server-side on persist/import/edit). */
+/** One-shot helper to evaluate a full `SheetSnapshotV1` (used server-side on persist/import/edit).
+ * Starts a single wall-clock deadline before preparation (`loadSnapshot`) and carries it
+ * through indexing, graph analysis, and evaluation. */
 export function evaluateSheet(snapshot: SheetSnapshotV1, opts: EvaluateOptions = {}): SheetComputedV1 {
-  const evaluator = new SheetEvaluator(snapshot);
-  return evaluator.evaluateAll(opts);
+  const deadlineMs = resolveDeadlineMs(opts);
+  const evaluator = new SheetEvaluator();
+  evaluator.loadSnapshot(snapshot, { deadlineMs });
+  return evaluator.evaluateAll({ ...opts, deadlineMs });
 }

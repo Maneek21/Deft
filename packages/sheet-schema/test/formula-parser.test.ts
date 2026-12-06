@@ -37,13 +37,31 @@ describe('formula lexer & parser', () => {
     assert.equal(ast.operand.op, '%');
   });
 
-  it('rejects nesting deeper than maxFormulaDepth with #LIMIT!', () => {
+  it('rejects nesting deeper than maxFormulaDepth with #LIMIT! (parens, operator chains, postfix %)', () => {
     const open = '('.repeat(SHEET_LIMITS.maxFormulaDepth + 2);
     const close = ')'.repeat(SHEET_LIMITS.maxFormulaDepth + 2);
     assert.throws(
       () => parseFormula(`=${open}1${close}`),
       (err: unknown) => err instanceof FormulaSyntaxError && err.code === '#LIMIT!',
     );
+
+    // Left-associative binary operator chain deeper than maxFormulaDepth (40 additions)
+    const addChain = `=${Array.from({ length: 41 }, () => '1').join('+')}`;
+    assert.throws(
+      () => parseFormula(addChain),
+      (err: unknown) => err instanceof FormulaSyntaxError && err.code === '#LIMIT!',
+    );
+
+    // Repeated postfix % chain deeper than maxFormulaDepth (40 percents)
+    const pctChain = `=1${'%'.repeat(40)}`;
+    assert.throws(
+      () => parseFormula(pctChain),
+      (err: unknown) => err instanceof FormulaSyntaxError && err.code === '#LIMIT!',
+    );
+
+    // Operator chain within limit succeeds (10 additions)
+    const okChain = `=${Array.from({ length: 11 }, () => '1').join('+')}`;
+    assert.equal(parseFormula(okChain).type, 'binary');
   });
 
   it('rejects formulas longer than maxFormulaChars with #LIMIT!', () => {

@@ -61,6 +61,99 @@ describe('SheetEvaluator DAG & incremental recalculation', () => {
     assert.equal((ev.getComputed(k(0, 1)) as { v: number }).v, 11);
   });
 
+  it('prevents IFERROR from swallowing self-cycles and avoids false #CYCLE! on deep acyclic range chains', () => {
+    // 1. Self-cycle wrapped in IFERROR must still evaluate to #CYCLE! (never 7)
+    const cyc = createEmptySnapshot(3, 2);
+    const ck = (r: number, c: number) => cellKey(cyc.rows[r]!, cyc.cols[c]!);
+    cyc.cells[ck(0, 0)] = a1ToCanonical('=IFERROR(A1, 7)', cyc.rows, cyc.cols);
+    cyc.cells[ck(1, 0)] = a1ToCanonical('=IFERROR(B2, 9)', cyc.rows, cyc.cols);
+    cyc.cells[ck(1, 1)] = a1ToCanonical('=A2 + 1', cyc.rows, cyc.cols);
+    // Non-cyclic observer catching an upstream cycle's error via IFERROR succeeds
+    cyc.cells[ck(2, 0)] = a1ToCanonical('=IFERROR(A1, 99)', cyc.rows, cyc.cols);
+    const cycRes = evaluateSheet(cyc);
+    assert.deepEqual(cycRes.values[ck(0, 0)], { t: 'error', e: '#CYCLE!', d: '#CYCLE!' });
+    assert.deepEqual(cycRes.values[ck(1, 0)], { t: 'error', e: '#CYCLE!', d: '#CYCLE!' });
+    assert.deepEqual(cycRes.values[ck(1, 1)], { t: 'error', e: '#CYCLE!', d: '#CYCLE!' });
+    assert.deepEqual(cycRes.values[ck(2, 0)], { t: 'number', v: 99, d: '99' });
+
+    // 2. 320-row acyclic chain through 9-cell ranges (> 8 cells, stored in rangeDeps)
+    // must NOT trip recursion cap or emit false #CYCLE!
+    const deep = createEmptySnapshot(330, 1);
+    const col = deep.cols[0]!;
+    for (let r = 0; r < 9; r += 1) {
+      deep.cells[cellKey(deep.rows[r]!, col)] = 1;
+    }
+    for (let r = 9; r < 329; r += 1) {
+      // Each cell sums a 9-cell window (>8 -> rangeDeps), scaled down to stay finite
+      deep.cells[cellKey(deep.rows[r]!, col)] = `=AVERAGE(#{${deep.rows[r - 9]!}:${col}}:#{${deep.rows[r - 1]!}:${col}})+1`;
+    }
+    const deepRes = evaluateSheet(deep);
+    const tip = deepRes.values[cellKey(deep.rows[328]!, col)];
+    assert.equal(tip?.t, 'number');
+    assert.ok((tip as { v: number }).v > 1);
+  });
+
+  it('invalidates transitive dependents of volatile cells when recalcVolatile is true', () => {
+    const snap = createEmptySnapshot(3, 3);
+    const k = (r: number, c: number) => cellKey(snap.rows[r]!, snap.cols[c]!);
+    snap.cells[k(0, 0)] = '=NOW()';
+    snap.cells[k(0, 1)] = a1ToCanonical('=A1 + 1', snap.rows, snap.cols);
+    snap.cells[k(0, 2)] = a1ToCanonical('=B1 * 2', snap.rows, snap.cols);
+
+    const t1 = new Date('2026-12-07T00:00:00.000Z');
+    const t2 = new Date('2026-12-08T12:00:00.000Z');
+    const ev = new SheetEvaluator(snap);
+    ev.evaluateAll({ now: t1 });
+    const a1First = (ev.getComputed(k(0, 0)) as { v: number }).v;
+    const b1First = (ev.getComputed(k(0, 1)) as { v: number }).v;
+    const c1First = (ev.getComputed(k(0, 2)) as { v: number }).v;
+    assert.equal(b1First, a1First + 1);
+    assert.equal(c1First, b1First * 2);
+
+    const touched = ev.applyCellChanges({}, { now: t2, recalcVolatile: true });
+    assert.ok(touched.has(k(0, 0)));
+    assert.ok(touched.has(k(0, 1)));
+    assert.ok(touched.has(k(0, 2)));
+    const a1Next = (ev.getComputed(k(0, 0)) as { v: number }).v;
+    const b1Next = (ev.getComputed(k(0, 1)) as { v: number }).v;
+    const c1Next = (ev.getComputed(k(0, 2)) as { v: number }).v;
+    assert.ok(Math.abs(a1Next - a1First - 1.5) < 1e-9);
+    assert.ok(Math.abs(b1Next - (a1Next + 1)) < 1e-9);
+    assert.ok(Math.abs(c1Next - b1Next * 2) < 1e-9);
+  });
+
+  it('enforces a single wall-clock deadline across preparation, dependency closure, Tarjan graph traversal, and evaluation', () => {
+    const snap = makeSmallSheet();
+    // 1. Already-expired deadline must mark all cells #LIMIT! immediately
+    const res = evaluateSheet(snap, { deadlineMs: Date.now() - 1 });
+    const k = (r: number, c: number) => cellKey(snap.rows[r]!, snap.cols[c]!);
+    assert.deepEqual(res.values[k(3, 0)], { t: 'error', e: '#LIMIT!', d: '#LIMIT!' });
+
+    // 2. Previously evaluated 600-cell chain: changing root with an expired deadline must
+    // invalidate the entire cache so downstream cells never retain stale numeric values.
+    const chain = createEmptySnapshot(600, 1);
+    const col = chain.cols[0]!;
+    chain.cells[cellKey(chain.rows[0]!, col)] = 1;
+    for (let r = 1; r < 600; r += 1) {
+      chain.cells[cellKey(chain.rows[r]!, col)] = `=#{${chain.rows[r - 1]!}:${col}}+1`;
+    }
+    const ev = new SheetEvaluator(chain);
+    ev.evaluateAll();
+    assert.equal((ev.getComputed(cellKey(chain.rows[599]!, col)) as { v: number }).v, 600);
+    ev.applyCellChanges({ [cellKey(chain.rows[0]!, col)]: 10 }, { deadlineMs: Date.now() - 1 });
+    assert.deepEqual(ev.getComputed(cellKey(chain.rows[599]!, col)), { t: 'error', e: '#LIMIT!', d: '#LIMIT!' });
+
+    // 3. Dense cyclic graph must charge direct-edge traversal against maxSteps -> #LIMIT!
+    const dense = createEmptySnapshot(40, 1);
+    const dc = dense.cols[0]!;
+    const refs = dense.rows.slice(0, 20).map((rId) => `#{${rId}:${dc}}`).join('+');
+    for (let r = 0; r < 20; r += 1) {
+      dense.cells[cellKey(dense.rows[r]!, dc)] = `=${refs}`;
+    }
+    const denseRes = evaluateSheet(dense, { maxSteps: 100 });
+    assert.deepEqual(denseRes.values[cellKey(dense.rows[0]!, dc)], { t: 'error', e: '#LIMIT!', d: '#LIMIT!' });
+  });
+
   it('evaluates a 5,000-row formula chain without overflowing the JS call stack', () => {
     const snap = createEmptySnapshot(SHEET_LIMITS.maxRows, 1);
     const col = snap.cols[0]!;
