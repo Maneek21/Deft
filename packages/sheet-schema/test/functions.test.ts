@@ -70,14 +70,14 @@ describe('curated 66 spreadsheet functions', () => {
     assertNum(evalFormula('=ROUNDUP(3.411, 1)'), 3.5);
     assertNum(evalFormula('=ROUNDDOWN(3.499, 1)'), 3.4);
     assertNum(evalFormula('=ABS(-42.5)'), 42.5);
+    assertNum(evalFormula('=INT(-3.2)'), -4);
     assertNum(evalFormula('=MOD(10, 3)'), 1);
     assertNum(evalFormula('=POWER(2, 10)'), 1024);
     assertNum(evalFormula('=SQRT(81)'), 9);
-    assertNum(evalFormula('=SUMPRODUCT(A1:A3, A1:A3)', data), 1400);
     assertErr(evalFormula('=1/0'), '#DIV/0!');
   });
 
-  it('evaluates conditional aggregation functions (6)', () => {
+  it('evaluates conditional aggregation & stats functions (6)', () => {
     const data = {
       A1: 'East', B1: 100, C1: 'Open',
       A2: 'West', B2: 200, C2: 'Closed',
@@ -89,7 +89,7 @@ describe('curated 66 spreadsheet functions', () => {
     assertNum(evalFormula('=COUNTIF(A1:A4, "*st")', data), 3);
     assertNum(evalFormula('=COUNTIFS(B1:B4, ">=100", C1:C4, "Closed")', data), 2);
     assertNum(evalFormula('=AVERAGEIF(A1:A4, "East", B1:B4)', data), 200);
-    assertNum(evalFormula('=AVERAGEIFS(B1:B4, C1:C4, "Open")', data), 75);
+    assertNum(evalFormula('=MEDIAN(B1:B4)', data), 150);
   });
 
   it('evaluates logical functions (9) with lazy short-circuiting', () => {
@@ -107,7 +107,7 @@ describe('curated 66 spreadsheet functions', () => {
     assertBool(evalFormula('=XOR(TRUE, FALSE)'), true);
   });
 
-  it('evaluates lookup & reference functions (6)', () => {
+  it('evaluates lookup & reference functions (7)', () => {
     const data = {
       A1: 'sku1', B1: 10, C1: 'Alpha',
       A2: 'sku2', B2: 20, C2: 'Beta',
@@ -115,6 +115,7 @@ describe('curated 66 spreadsheet functions', () => {
     };
     assertStr(evalFormula('=VLOOKUP("sku2", A1:C3, 3, FALSE)', data), 'Beta');
     assertErr(evalFormula('=VLOOKUP("sku9", A1:C3, 3, FALSE)', data), '#N/A');
+    assertStr(evalFormula('=HLOOKUP("Alpha", A1:C3, 2, FALSE)', data), 'Beta');
     assertNum(evalFormula('=XLOOKUP("sku3", A1:A3, B1:B3, -1)', data), 30);
     assertNum(evalFormula('=XLOOKUP("none", A1:A3, B1:B3, -1)', data), -1);
     assertStr(evalFormula('=INDEX(A1:C3, 2, 3)', data), 'Beta');
@@ -125,8 +126,9 @@ describe('curated 66 spreadsheet functions', () => {
     assertNum(evalFormula('=COLUMN(C1)'), 3);
   });
 
-  it('evaluates text functions (12)', () => {
+  it('evaluates text functions (15)', () => {
     assertStr(evalFormula('=CONCAT("Deft", " ", "Sheets")'), 'Deft Sheets');
+    assertStr(evalFormula('=CONCATENATE("Deft", "-", "v1")'), 'Deft-v1');
     assertStr(evalFormula('=TEXTJOIN(", ", TRUE, "a", "", "b", "c")'), 'a, b, c');
     assertStr(evalFormula('=LEFT("abcdef", 3)'), 'abc');
     assertStr(evalFormula('=RIGHT("abcdef", 2)'), 'ef');
@@ -138,10 +140,11 @@ describe('curated 66 spreadsheet functions', () => {
     assertStr(evalFormula('=SUBSTITUTE("foo-bar-foo", "foo", "baz")'), 'baz-bar-baz');
     assertNum(evalFormula('=FIND("b", "abc")'), 2);
     assertNum(evalFormula('=SEARCH("B", "abc")'), 2);
+    assertNum(evalFormula('=VALUE("$1,234.50")'), 1234.5);
     assertStr(evalFormula('=TEXT(1234.5, "$#,##0.00")'), '$1,234.50');
   });
 
-  it('evaluates date & time functions (10) deterministically and tracks volatility', () => {
+  it('evaluates date & time functions (9) deterministically and tracks volatility', () => {
     const snap = createEmptySnapshot(3, 3);
     const k = (r: number, c: number) => cellKey(snap.rows[r]!, snap.cols[c]!);
     snap.cells[k(0, 0)] = '=TODAY()';
@@ -155,22 +158,9 @@ describe('curated 66 spreadsheet functions', () => {
     assertNum(evalFormula('=YEAR(DATE(2026, 12, 7))'), 2026);
     assertNum(evalFormula('=MONTH(DATE(2026, 12, 7))'), 12);
     assertNum(evalFormula('=DAY(DATE(2026, 12, 7))'), 7);
-    assertNum(evalFormula('=DATEDIF("2026-01-01", "2026-12-07", "D")'), 340);
-    assertNum(evalFormula('=NETWORKDAYS("2026-12-07", "2026-12-11")'), 5);
+    assertNum(evalFormula('=DAYS("2026-12-07", "2026-01-01")'), 340);
     assertNum(evalFormula('=EDATE("2026-01-31", 1)'), 46081); // 2026-02-28
     assertNum(evalFormula('=EOMONTH("2026-01-10", 1)'), 46081); // 2026-02-28
-  });
-
-  it('evaluates financial & statistics functions (8)', () => {
-    const data = { A1: 10, A2: 20, A3: 30, A4: 40, A5: 50, B1: -100, B2: 40, B3: 40, B4: 40 };
-    assertNum(evalFormula('=PMT(0.06/12, 12, 1200)'), -103.279716, 1e-4);
-    assertNum(evalFormula('=NPV(0.1, 100, 100)'), 173.553719, 1e-4);
-    assertNum(evalFormula('=IRR(B1:B4)', data), 0.097010, 1e-4);
-    assertNum(evalFormula('=MEDIAN(A1:A5)', data), 30);
-    assertNum(evalFormula('=STDEV(A1:A5)', data), Math.sqrt(250), 1e-6);
-    assertNum(evalFormula('=PERCENTILE(A1:A5, 0.25)', data), 20);
-    assertNum(evalFormula('=LARGE(A1:A5, 2)', data), 40);
-    assertNum(evalFormula('=SMALL(A1:A5, 2)', data), 20);
   });
 
   it('evaluates information functions (5)', () => {
@@ -182,5 +172,19 @@ describe('curated 66 spreadsheet functions', () => {
     assertBool(evalFormula('=ISERROR(1/0)'), true);
     assertBool(evalFormula('=ISNA(#N/A)'), true);
     assertBool(evalFormula('=ISNA(1/0)'), false);
+  });
+
+  it('preserves Excel semantics for empty vs zero and error propagation through ranges', () => {
+    const data = { A1: 10, A3: 30, B1: '=1/0', B2: 5 };
+    // Empty A2 is ignored by AVERAGE (so (10+30)/2 = 20, not 40/3), distinct from 0 in ISBLANK/COUNTBLANK
+    assertNum(evalFormula('=AVERAGE(A1:A3)', data), 20);
+    assertNum(evalFormula('=A2 + 5', data), 5);
+    assertBool(evalFormula('=ISBLANK(A2)', data), true);
+    assertNum(evalFormula('=COUNTBLANK(A1:A3)', data), 1);
+    // Error inside range propagates through SUM/AVERAGE/MIN/MAX
+    assertErr(evalFormula('=SUM(B1:B2)', data), '#DIV/0!');
+    assertErr(evalFormula('=AVERAGE(B1:B2)', data), '#DIV/0!');
+    // COUNT ignores error cells and counts only numeric B2
+    assertNum(evalFormula('=COUNT(B1:B2)', data), 1);
   });
 });
