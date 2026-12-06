@@ -23,7 +23,7 @@ import { nativeDeliveryAccessSql, nativeNotificationAccessSql } from './native-m
 import { taskAliasColumns, taskHiddenFromGuestSql, visibleTaskSql } from './task-visibility.js';
 import { taskProjectHiddenFromGuestSql } from './project-visibility.js';
 import { publicSpaceVisibleSql } from './space-visibility.js';
-import { visibleDocumentIdSql } from './document-access.js';
+import { visibleDocumentIdSql, visibleDocumentIdViewOrEditSql } from './document-access.js';
 import { DOCUMENT_DRAFT_ACTION, DOCUMENT_DRAFT_ITEM_BODY, documentTextHiddenFrom, draftItemBodySql, EDIT_SUMMARY_HIDDEN, isDraftTextAction } from './document-draft-params.js';
 import { EXPIRED_SUGGESTION_SUBTYPE, type AnyNotificationType } from './notification-types.js';
 import { actionReviewerCandidateSql, loadActionReviewers } from './agent-action-requester.js';
@@ -107,10 +107,10 @@ const SOURCE_TYPE_ACCESS: Partial<Record<AttentionSourceType, (userId: string, s
   // the guest can see (project-visibility.ts).
   agent_channel_event: (userId) => sql`(NOT EXISTS (SELECT 1 FROM tasks assist_task
     WHERE assist_task.id = ${attentionItems.metadata}->>'task_id' AND assist_task.org_id = ${attentionItems.org_id}
-      AND NOT ${visibleTaskSql(userId, taskAliasColumns('assist_task'))})
+      AND NOT ${visibleTaskSql(userId, taskAliasColumns('assist_task'))} OFFSET 0)
     AND NOT ${taskHiddenFromGuestSql(userId, sql`${attentionItems.metadata}->>'task_id'`, sql`${attentionItems.org_id}`)}
     AND NOT ${taskProjectHiddenFromGuestSql(userId, sql`${attentionItems.metadata}->>'task_id'`, sql`${attentionItems.org_id}`)})`,
-  native_mention: (userId) => nativeDeliveryAccessSql(userId, sql`${attentionItems.source_id}`, sql`${attentionItems.org_id}`),
+  native_mention: (userId) => nativeDeliveryAccessSql(userId, sql`${attentionItems.source_id}`, sql`${attentionItems.org_id}`, { planOnce: true }),
   // A document shared with the reader (F9): shown only while they can open it (lib/document-access.ts).
   document: (userId) => visibleDocumentIdSql(userId, sql`${attentionItems.org_id}`, sql`${attentionItems.source_id}`),
   // A request for access to a document (B3), on a reviewer's item: shown only
@@ -134,6 +134,7 @@ const SOURCE_TYPE_ACCESS: Partial<Record<AttentionSourceType, (userId: string, s
           AND ${messages.org_id} = ${attentionItems.org_id}
           AND ${messages.is_deleted} = false
           AND ((${spaces.is_archived} = false AND ${publicSpaceVisibleSql(spaces.type, spaces.org_id, userId)}) OR ${spaceMembers.id} IS NOT NULL)
+        OFFSET 0
       )`,
   space: (userId) => sql`EXISTS (
         SELECT 1
@@ -144,6 +145,7 @@ const SOURCE_TYPE_ACCESS: Partial<Record<AttentionSourceType, (userId: string, s
         WHERE ${spaces.id} = ${attentionItems.source_id}
           AND ${spaces.org_id} = ${attentionItems.org_id}
           AND ((${spaces.is_archived} = false AND ${publicSpaceVisibleSql(spaces.type, spaces.org_id, userId)}) OR ${spaceMembers.id} IS NOT NULL)
+        OFFSET 0
       )`,
   // The gate as the value of a lookup by primary key, not inside EXISTS:
   // PostgreSQL plans an EXISTS here twice (per row, and hashed over every
@@ -194,14 +196,41 @@ export function visibleAttentionCondition(userId: string, sourceTypes: Attention
   const ruled = Object.keys(SOURCE_TYPE_ACCESS) as AttentionSourceType[];
   const types = isReadScope(sourceTypes) ? sourceTypes.types : sourceTypes;
   const planned = types === 'all' ? ruled : ruled.filter((type) => types.includes(type));
+  // Document and access-request items together take one document check (documentItemsAccessSql).
+  const bothDocumentKinds = planned.includes('document') && planned.includes('document_access_request');
+  const branches = planned.flatMap((type) => {
+    if (bothDocumentKinds && type === 'document_access_request') return [];
+    if (bothDocumentKinds && type === 'document') {
+      return [sql`OR (${attentionItems.source_type} IN ('document', 'document_access_request') AND ${documentItemsAccessSql(userId)})`];
+    }
+    return [sql`OR (${attentionItems.source_type} = ${sql.raw(`'${type}'`)} AND ${SOURCE_TYPE_ACCESS[type]!(userId, sourceTypes)})`];
+  });
   return sql<boolean>`(
     (${attentionItems.metadata}->>'legacy_notification_id' IS NULL OR
       ${nativeNotificationAccessSql(userId, sql`${attentionItems.metadata}`, sql`${attentionItems.org_id}`, sql`${attentionItems.link}`, sql`${attentionItems.kind}`)})
     AND (
     ${attentionItems.source_type} NOT IN (${sql.join(ruled.map((type) => sql.raw(`'${type}'`)), sql`, `)})
-    ${sql.join(planned.map((type) => sql`OR (${attentionItems.source_type} = ${sql.raw(`'${type}'`)} AND ${SOURCE_TYPE_ACCESS[type]!(userId, sourceTypes)})`), sql` `)}
+    ${sql.join(branches, sql` `)}
     )
   )`;
+}
+
+/**
+ * The `document` and `document_access_request` rules of SOURCE_TYPE_ACCESS as
+ * one document check, for a row that is one of the two: view on the item's
+ * document, or edit on the document of the item's request while that request
+ * is pending (a request that is not pending, or not there, names no document,
+ * so the check fails). The same results as the two rules; planned as one
+ * check (visibleDocumentIdViewOrEditSql) instead of two side by side.
+ */
+function documentItemsAccessSql(userId: string): SQL {
+  const documentId = sql`CASE WHEN ${attentionItems.source_type} = 'document' THEN ${attentionItems.source_id}
+    ELSE (SELECT access_request_item.document_id FROM document_access_requests access_request_item
+      WHERE access_request_item.id = ${attentionItems.source_id}
+        AND access_request_item.org_id = ${attentionItems.org_id}
+        AND access_request_item.status = 'pending') END`;
+  return visibleDocumentIdViewOrEditSql(userId, sql`${attentionItems.org_id}`, documentId,
+    sql`(${attentionItems.source_type} = 'document')`);
 }
 
 /** The distinct source types of `rows`, for `visibleAttentionCondition`. */

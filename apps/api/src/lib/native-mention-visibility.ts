@@ -40,28 +40,33 @@ export function nativeTaskAccessSql(userId: string | SQL): SQL {
 // `document_mention` notification that names the document (its own branch in
 // nativeNotificationAccessSql), never as a delivery-linked row, so that rule
 // never needs it.
+//
+// `planOnce` ends each branch's EXISTS in OFFSET 0 (see planOnceSql), for the
+// mention-delivery rule inside the Inbox and notification rules: it changes no
+// result, only how many times PostgreSQL plans the branches.
 export function nativeSourceAccessSql(
-  userId: string | SQL, kind: SQL, sourceId: SQL, orgId: SQL, options: { documents?: boolean } = {},
+  userId: string | SQL, kind: SQL, sourceId: SQL, orgId: SQL, options: { documents?: boolean; planOnce?: boolean } = {},
 ): SQL {
+  const once = options.planOnce ? sql` OFFSET 0` : sql``;
   const branches: Record<NativeMentionSource['kind'], SQL | null> = {
     message: sql`EXISTS (
         SELECT 1 FROM messages m JOIN spaces s ON s.id = m.space_id AND s.org_id = m.org_id
         WHERE m.id = ${sourceId} AND m.org_id = ${orgId} AND m.is_deleted = false
         AND ((s.is_archived = false AND ${publicSpaceVisibleSql(sql`s.type`, sql`s.org_id`, userId)})
-          OR EXISTS (SELECT 1 FROM space_members sm WHERE sm.space_id = s.id AND sm.user_id = ${userId})))`,
+          OR EXISTS (SELECT 1 FROM space_members sm WHERE sm.space_id = s.id AND sm.user_id = ${userId}))${once})`,
     task: sql`EXISTS (
         SELECT 1 FROM tasks t JOIN projects p ON p.id = t.project_id AND p.org_id = t.org_id
         WHERE t.id = ${sourceId} AND t.org_id = ${orgId} AND t.is_deleted = false AND p.is_deleted = false
-        AND ${nativeRestrictedTaskAccessSql(userId)})`,
+        AND ${nativeRestrictedTaskAccessSql(userId)}${once})`,
     task_comment: sql`EXISTS (
         SELECT 1 FROM task_comments tc JOIN tasks t ON t.id = tc.task_id AND t.org_id = tc.org_id
         JOIN projects p ON p.id = t.project_id AND p.org_id = t.org_id
         WHERE tc.id = ${sourceId} AND tc.org_id = ${orgId} AND tc.is_deleted = false
-        AND t.is_deleted = false AND p.is_deleted = false AND ${nativeRestrictedTaskAccessSql(userId)})`,
+        AND t.is_deleted = false AND p.is_deleted = false AND ${nativeRestrictedTaskAccessSql(userId)}${once})`,
     wiki_page: sql`EXISTS (
         SELECT 1 FROM wiki_pages w WHERE w.id = ${sourceId} AND w.org_id = ${orgId} AND w.is_deleted = false
         AND (w.scope = 'org' OR w.user_id = ${userId}
-          OR (w.scope = 'space' AND EXISTS (SELECT 1 FROM space_members sm WHERE sm.space_id = w.space_id AND sm.user_id = ${userId}))))`,
+          OR (w.scope = 'space' AND EXISTS (SELECT 1 FROM space_members sm WHERE sm.space_id = w.space_id AND sm.user_id = ${userId})))${once})`,
     document: options.documents === false ? null : visibleDocumentIdSql(userId, orgId, sourceId),
     document_comment: null,
   };
@@ -81,14 +86,44 @@ export function nativeSourceAccessSql(
   )`;
 }
 
-export function nativeDeliveryAccessSql(userId: string | SQL, deliveryId: SQL, orgId: SQL): SQL {
+/**
+ * True when the mention delivery `deliveryId` of `orgId` is to `userId` and
+ * its source is one they may see (nativeSourceAccessSql).
+ *
+ * `planOnce`, for the Inbox and notification rules, where the check sits in
+ * an OR or a CASE and is never joined: the EXISTS and its source branches end
+ * in OFFSET 0 (planOnceSql). Without it PostgreSQL plans the check twice, and
+ * each source branch inside each copy twice again. The result is the same.
+ * Leave it off where the check is a plain filter of a statement
+ * (listNativeMentionAttention), which PostgreSQL turns into a join.
+ */
+export function nativeDeliveryAccessSql(
+  userId: string | SQL, deliveryId: SQL, orgId: SQL, options: { planOnce?: boolean } = {},
+): SQL {
+  const planOnce = options.planOnce === true;
   return sql`EXISTS (
     SELECT 1 FROM native_mention_deliveries nd
     JOIN native_reference_states nr ON nr.id = nd.source_state_id AND nr.org_id = nd.org_id
     WHERE nd.id = ${deliveryId} AND nd.org_id = ${orgId}
       AND nd.recipient_user_id = ${userId} AND nr.is_deleted = false
-      AND ${nativeSourceAccessSql(userId, sql`nr.source_kind`, sql`nr.source_id`, sql`nr.org_id`, { documents: false })}
+      AND ${nativeSourceAccessSql(userId, sql`nr.source_kind`, sql`nr.source_id`, sql`nr.org_id`, { documents: false, planOnce })}${planOnce ? sql`
+    OFFSET 0` : sql``}
   )`;
+}
+
+/**
+ * `condition`, planned once. PostgreSQL plans a correlated EXISTS that sits
+ * in an expression (an OR, a CASE) twice: as a subplan run per row, and as a
+ * hashed alternative over the whole table, and keeps both plans' memory
+ * until the connection closes (document-attachment-access.ts). Wrapped in a
+ * subquery with no FROM that ends in OFFSET 0, nothing in `condition` refers
+ * to that subquery, so no hashed alternative can be built for it.
+ *
+ * The same result for a condition that is never null (an EXISTS); a null
+ * condition reads as false.
+ */
+export function planOnceSql(condition: SQL): SQL {
+  return sql`EXISTS (SELECT 1 WHERE ${condition} OFFSET 0)`;
 }
 
 /**
@@ -148,11 +183,11 @@ export function nativeNotificationAccessSql(
       AND EXISTS (SELECT 1 FROM org_members wiki_member WHERE wiki_member.org_id = ${orgId}
         AND wiki_member.user_id = ${userId} AND wiki_member.is_active = true))`;
   return sql`((${type} IS DISTINCT FROM 'wiki_update' OR ${wikiAccess}) AND (CASE WHEN ${metadata}->>'native_mention_delivery_id' IS NOT NULL
-    THEN ${nativeDeliveryAccessSql(userId, sql`${metadata}->>'native_mention_delivery_id'`, orgId)}
-    ELSE (${spaceId} IS NULL OR ${readableSpaceSql(userId, spaceId, orgId)})
+    THEN ${nativeDeliveryAccessSql(userId, sql`${metadata}->>'native_mention_delivery_id'`, orgId, { planOnce: true })}
+    ELSE (${spaceId} IS NULL OR ${planOnceSql(readableSpaceSql(userId, spaceId, orgId))})
       AND (${messageId} IS NULL OR EXISTS (
         SELECT 1 FROM messages nlm WHERE nlm.id = ${messageId} AND nlm.org_id = ${orgId}
-          AND nlm.is_deleted = false AND ${readableSpaceSql(userId, sql`nlm.space_id`, orgId)}))
+          AND nlm.is_deleted = false AND ${planOnceSql(readableSpaceSql(userId, sql`nlm.space_id`, orgId))}))
     END)
     AND (CASE WHEN ${documentId} IS NOT NULL THEN (NOT ${accessRequest} OR ${requestPending})
         AND ${visibleDocumentIdViewOrEditSql(userId, orgId, documentId, sql`NOT ${accessRequest}`)}

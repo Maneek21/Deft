@@ -986,24 +986,9 @@ test('planning the rule for message items costs a backend a few MB, not the whol
   const mb = (kb: number) => Math.round(kb / 1024);
   t.diagnostic(`backend growth planning the rule: message items ${mb(message.anon)} MB private, ${mb(message.peak)} MB peak; `
     + `whole rule ${mb(whole.anon)} MB private, ${mb(whole.peak)} MB peak`);
-  // DRIVES STACK ONLY, raised 4 Dec 2026 (budget 16 -> 18 MB); see DRIVES_UNION_BUDGETS below.
-  assert.ok(message.anon < 18 * 1024, `message-only rule, private memory: ${message.anon} kB`);
+  assert.ok(message.anon < 16 * 1024, `message-only rule, private memory: ${message.anon} kB`);
   assert.ok(message.peak < 48 * 1024, `message-only rule, peak: ${message.peak} kB`);
 });
-
-// DRIVES_UNION_BUDGETS. Raised on the drives stack only (4 Dec 2026), by the orchestrator's decision,
-// after master 83487177 was merged up the stack. Master's Inbox rule united with the drives document and
-// drive rules plans bigger than either side alone; no visibility rule changed. Measured on CI, JIT off,
-// private MB (whole-rule peak in brackets):
-//   measure                          drives pre-merge  master 83487177  merged   release-152 budget
-//   whole Inbox rule                 45 (69)           47 (71)          53 (76)  48 (72)
-//   Inbox approval of a Defty action 22                21               25       24
-//   approval items                   37                37               39       40
-//   message items                    12                12               15       16
-// BLOCKING before any drives/docs stack merges into master: bring the union back under the release-152
-// budgets (48/72 whole rule, 24 Defty approval, 40 approval items, 16 message items) and restore them here,
-// e.g. by planning the notification branch's wiki/document checks only for the kinds present, as #594 did
-// for approvals. Tracked in the Connected Docs plan index and in PRs #649 and #668.
 
 test('planning an approval item\'s review gate costs a backend about a third of what it did', async (t) => {
   if (unavailable) return t.skip(unavailable);
@@ -1023,9 +1008,8 @@ test('planning an approval item\'s review gate costs a backend about a third of 
   }).from(agentActions).where(inArray(agentActions.id, actions)).toSQL()))!;
   const mb = (kb: number) => Math.round(kb / 1024);
   const measured: Array<[string, Growth, number, number]> = [
-    // DRIVES STACK ONLY (DRIVES_UNION_BUDGETS above): approval items 40 -> 44, whole rule 48/72 -> 58/84.
-    ['approval items', approval, 44, 64],
-    ['whole rule', whole, 58, 84],
+    ['approval items', approval, 40, 64],
+    ['whole rule', whole, 48, 72],
     ['a page\'s approvals (gate as a filter)', pageApprovals, 32, 56],
     ['review authority (gate as a value)', reviewAuthority, 32, 56],
   ];
@@ -1056,8 +1040,7 @@ test('planning a room\'s pending approvals, and an Inbox approval of a Defty act
   const measured: Array<[string, Growth, number, number]> = [
     ['a room with only Defty actions pending', deftyRoom, 12, 28],
     ['a room with an outside agent\'s action pending', employeeRoom, 26, 50],
-    // DRIVES STACK ONLY (DRIVES_UNION_BUDGETS above): 24 -> 28.
-    ['an Inbox approval of a Defty action', deftyApproval, 28, 50],
+    ['an Inbox approval of a Defty action', deftyApproval, 24, 50],
   ];
   t.diagnostic(`backend growth planning: ${measured.map(([name, growth]) => `${name} ${mb(growth.anon)} MB private, ${mb(growth.peak)} MB peak`).join('; ')}`);
   for (const [name, growth, anonMb, peakMb] of measured) {
