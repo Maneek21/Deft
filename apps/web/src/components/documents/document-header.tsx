@@ -2,9 +2,10 @@
 
 // The document page's header (spec 5.3, mockup 2; plan Task F12): where the
 // document lives (breadcrumb), who has it open (presence from the live
-// connection's awareness), History and Share for someone who can edit, and a
-// ⋯ menu (copy link for everyone; for editors move, save as or remove from
-// templates, and delete: DOCS-UI U12b, design 3.2). Ancestors the
+// connection's awareness), History and Share for someone who can edit (no
+// History for a guest at any role: a guest sees only the current document,
+// G2), and a ⋯ menu (copy link for everyone; for editors move, save as or
+// remove from templates, and delete: DOCS-UI U12b, design 3.2). Ancestors the
 // viewer can't see arrive from the API as one "Shared with you", which is
 // never a link (rule C4). Under the title: "Edited {time} by {name}"
 // (EditedLine), naming the editor only when the viewer may see them.
@@ -29,6 +30,8 @@ export type BreadcrumbItem =
 export type PresenceUser = { key: string; name: string; color: string };
 
 export const canEditRole = (role: DocRole | null | undefined) => role === 'edit' || role === 'full';
+/** Version history: edit and up (spec 5.6), never for a guest of the workspace (G2, the owner's ruling of 4 Dec 2026). */
+export const canSeeHistory = (role: DocRole | null | undefined, guest: boolean) => !guest && canEditRole(role);
 
 const MAX_AVATARS = 4;
 /** Below 640 px (Tailwind's `sm`). */
@@ -166,11 +169,13 @@ export function documentMenuItems(i: {
 }
 
 export function DocumentHeader({
-  title, breadcrumb, role, presence, status, isTemplate, onHistory, onComments, onShare, onCopyLink, onMove, onToggleTemplate, onDelete,
+  title, breadcrumb, role, guest, presence, status, isTemplate, onHistory, onComments, onShare, onCopyLink, onMove, onToggleTemplate, onDelete,
 }: {
   title: string;
   breadcrumb: BreadcrumbItem[];
   role: DocRole;
+  /** The viewer is a guest of the workspace: no History, whatever their role (G2). */
+  guest: boolean;
   presence: PresenceUser[];
   status: CollabStatus | null;
   /** The document is marked as a template (`is_template`): the menu offers "Remove from templates". */
@@ -187,6 +192,7 @@ export function DocumentHeader({
   const moreRef = useRef<HTMLButtonElement>(null);
   const [menuOpen, setMenuOpen] = useState(false);
   const canEdit = canEditRole(role);
+  const history = canSeeHistory(role, guest);
   const word = statusWord(status);
   const items = documentMenuItems({ canEdit, isTemplate, onCopyLink, onMove, onToggleTemplate, onDelete });
   // The shared buttons (U1): 30 px on a desktop, at least 44×44 on touch and below 720 px.
@@ -206,7 +212,7 @@ export function DocumentHeader({
           <span className="hidden sm:inline">Comments</span>
         </button>
       )}
-      {canEdit && (
+      {history && (
         <button type="button" onClick={onHistory} aria-label="History" className={`${button} deft-btn-secondary`}>
           <History size={14} strokeWidth={1.75} />
           <span className="hidden sm:inline">History</span>

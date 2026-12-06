@@ -13,6 +13,7 @@ const render = (role: DocRole, over: Record<string, unknown> = {}) => renderToSt
     { type: 'document', id: 'doc-1', title: 'Checkout redesign' },
   ],
   role,
+  guest: false,
   presence: [{ key: '7', name: 'Sam Lee', color: '#2563eb' }, { key: '9', name: 'Ana', color: '#db2777' }],
   status: null,
   isTemplate: false,
@@ -74,6 +75,19 @@ test('the header hides History and Share for a viewer and hides Share for a comm
     assert.match(markup, /aria-label="More actions"/);
     assert.match(markup, /title="Sam Lee"/);
     assert.match(markup, /title="Ana"/);
+  }
+});
+
+test('a guest sees no History, even with edit or full; a member with edit sees it as today (G2)', () => {
+  for (const role of ['view', 'comment', 'edit', 'full'] as const) {
+    const markup = render(role, { guest: true });
+    assert.equal(has(markup, 'History'), false, `a guest with ${role} has no History`);
+    assert.doesNotMatch(markup, /aria-label="History"/, `a guest with ${role} has no History control`);
+  }
+  // Share stays with the guest's role: G2 hides only history.
+  assert.equal(has(render('edit', { guest: true }), 'Share'), true, 'a guest with edit keeps Share');
+  for (const role of ['edit', 'full'] as const) {
+    assert.equal(has(render(role, { guest: false }), 'History'), true, `a member with ${role} has History`);
   }
 });
 
