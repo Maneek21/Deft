@@ -469,6 +469,9 @@ test('VID-Q2: live credits lay over the recorded authors; the live one always wi
     'a live credit is newer than the record even when the record says a later time (the time a store finished, after an edit made while it ran)');
   assert.deepEqual(out.c, { created_by: null, last_by: { user_id: 'u3', agent_user_id: null }, last_at: '2026-12-06T11:30:00.000Z' },
     'a block with no record yet: who created it is not known until it is stored');
+  const odd = withLiveCredits({}, JSON.parse('{"__proto__":{"last":"u4","at":0}}') as Record<string, { last: string; at: number }>);
+  assert.ok(Object.hasOwn(odd, '__proto__'), 'a block id such as __proto__ is an ordinary key');
+  assert.equal(JSON.parse(JSON.stringify(odd)).__proto__.last_by.user_id, 'u4');
 });
 
 test('VID-Q2: credits a store has taken stay readable until recorded; the newest layer wins; a removed block drops out', () => {

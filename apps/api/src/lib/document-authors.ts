@@ -124,16 +124,15 @@ export async function recordBlockAuthors(e: DocumentStoredEvent): Promise<void> 
  */
 export function withLiveCredits(stored: Record<string, BlockAuthor>, live: Record<string, LiveBlockCredit> | null): Record<string, BlockAuthor> {
   if (!live) return stored;
-  const out: Record<string, BlockAuthor> = { ...stored };
-  for (const [id, credit] of Object.entries(live)) {
-    const recorded = Object.hasOwn(stored, id) ? stored[id] : undefined;
-    out[id] = {
-      created_by: recorded?.created_by ?? null,
+  // fromEntries makes own properties, so a block id such as `__proto__` is an ordinary key (VID-Q2 review 4).
+  return Object.fromEntries([
+    ...Object.entries(stored),
+    ...Object.entries(live).map(([id, credit]): [string, BlockAuthor] => [id, {
+      created_by: (Object.hasOwn(stored, id) ? stored[id] : undefined)?.created_by ?? null,
       last_by: { user_id: credit.last, agent_user_id: null },
       last_at: new Date(credit.at).toISOString(),
-    };
-  }
-  return out;
+    }]),
+  ]);
 }
 
 /**
