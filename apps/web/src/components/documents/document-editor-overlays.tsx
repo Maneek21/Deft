@@ -125,6 +125,8 @@ export function AuthorshipHover({ editor, authors, readAt = 0, names, onStale }:
   useEffect(() => {
     readAtRef.current = readAt;
     asked.current = false;
+    // VID-Q2 review 3: a change made while that read was in flight is newer than it, so check again (throttled).
+    checkRef.current?.();
   }, [readAt]);
   useEffect(() => {
     /** Asks for the authors again when the hovered block changed since they were asked for (the header). */
