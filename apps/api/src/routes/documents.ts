@@ -618,8 +618,11 @@ documentRoutes.get('/:id/authors', async (c) => {
     const user = c.get('user');
     const documentId = c.req.param('id');
     await assertHistoryDetailAccess({ orgId: user.org_id, userId: user.id, documentId, min: 'edit' });
+    // The live credits first, then the record: a credit released in between was recorded before it was released,
+    // so the record read after it holds it (VID-Q2 review round 2).
+    const live = liveBlockCreditsOf(documentId, user.org_id);
     const stored = await listBlockAuthors(user.org_id, documentId);
-    return c.json({ authors: withLiveCredits(stored, liveBlockCreditsOf(documentId, user.org_id)) });
+    return c.json({ authors: withLiveCredits(stored, live) });
   } catch (error) {
     return failed(c, error, 'load who wrote what');
   }

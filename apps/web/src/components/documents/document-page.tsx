@@ -297,6 +297,15 @@ const SUGGESTIONS_REFRESH_MS = 30_000;
 /** How often who-wrote-what is read again (S6): it changes as the document is stored. */
 const AUTHORS_REFRESH_MS = 30_000;
 
+/** Who wrote what, with when it was asked for (this browser's clock), so a block changed after that is read again (VID-Q2). */
+type AuthorsRead = { authors: Record<string, BlockAuthor>; readAt: number };
+
+async function fetchAuthors(key: string): Promise<AuthorsRead> {
+  const readAt = Date.now();
+  const body = await fetchScopedJson<{ authors: Record<string, BlockAuthor> }>(key);
+  return { authors: body.authors, readAt };
+}
+
 /**
  * The review's change ids in the order the live editor draws them (polish2 P1: suggestionDisplayOrder), read again
  * when the document changes. Null with no live editor or no review: the review keeps its own order. The preview
@@ -508,7 +517,7 @@ export function DocumentPage({ documentId, reviewId = null, commentId = null }: 
   // Who wrote what (S5): edit and up, never a guest, and only while the live editor shows the text it describes.
   const editorShown = !fallback && !!collab && everLive && !!me;
   const seesAuthorship = canEditRole(document?.role) && user?.role !== 'guest' && editorShown && !lostAccess;
-  const authors = useSWR<{ authors: Record<string, BlockAuthor> }>(seesAuthorship ? documentAuthorsKey(scope, documentId) : null, fetchScopedJson, {
+  const authors = useSWR<AuthorsRead>(seesAuthorship ? documentAuthorsKey(scope, documentId) : null, fetchAuthors, {
     refreshInterval: AUTHORS_REFRESH_MS, revalidateOnFocus: true, shouldRetryOnError: false,
   });
   // VID-Q2: hovering a block changed since the authors were read (a collaborator's live edit) reads them again, once.
@@ -595,7 +604,7 @@ export function DocumentPage({ documentId, reviewId = null, commentId = null }: 
         names={names} editable={editable} onNotice={say} suggestionPreview={preview} onAgentEdit={() => { void revalidate(); }}
         onEditor={setLiveEditor} comments={highlights} activeComment={activeComment} onOpenComment={openComment}
         onComment={canComment ? startComment : undefined} authors={seesAuthorship ? authors.data?.authors ?? null : null}
-        onAuthorsStale={refreshAuthors} />
+        authorsReadAt={authors.data?.readAt} onAuthorsStale={refreshAuthors} />
     );
   } else {
     body = <p className="text-[13px]" style={{ color: 'var(--outline)' }}>Loading…</p>;

@@ -9,19 +9,22 @@
 // - AuthorshipHover: hovering a block shows "Written by {name} · Last
 //   changed by {name}, {time}" (lib/document-authorship.ts), from S5's ids,
 //   named through the viewer's members list. The page passes authors only
-//   to someone who can edit and isn't a guest. When the hovered block is new
-//   or changed since the authors were read (a collaborator's live edit), it
-//   asks the page once to read them again (`onStale`, VID-Q2): at most one
-//   read per answer, and only on a hover, never on a timer.
+//   to someone who can edit and isn't a guest. Every change to the document
+//   (a collaborator's live edit, or one's own) stamps the blocks it touched;
+//   when the hovered block changed at or after the moment the authors shown
+//   were asked for (`readAt`), on hovering it or as it changes under the
+//   pointer, it asks the page to read them again (`onStale`, VID-Q2): at most
+//   once per answer and once per AUTHORS_ASK_MIN_MS, and only while a block is
+//   hovered.
 
 import { useEffect, useRef, useState } from 'react';
 import type { Editor } from '@tiptap/react';
-import type { Node as PMNode } from '@tiptap/pm/model';
+import type { Transaction } from '@tiptap/pm/state';
 import type * as Y from 'yjs';
 import { MessageSquarePlus } from 'lucide-react';
 import { authorshipLine, type BlockAuthor } from '@/lib/document-authorship';
 import type { CommentDraft } from '@/lib/document-comments';
-import { blockChangedSince, commentDraftAt, selectionBlockId, topBlockAt, topBlocksById } from '@/lib/editor/overlay-targets';
+import { authorshipStale, changedTopBlockIds, commentDraftAt, selectionBlockId, topBlockAt } from '@/lib/editor/overlay-targets';
 
 /** The selection's range in the document and where it is on screen, or null when nothing in the editor is selected. */
 type Selected = { from: number; to: number; rect: { top: number; bottom: number; left: number; right: number } };
@@ -96,25 +99,68 @@ export function CommentButton({ editor, ydoc, onComment }: { editor: Editor; ydo
 
 /** How long the pointer rests on a block before its authorship shows. */
 const HOVER_DELAY_MS = 400;
+/** The least time between two asks for the authors (VID-Q2), so a block typed in under the pointer is not a poll. */
+const AUTHORS_ASK_MIN_MS = 5_000;
 
-export function AuthorshipHover({ editor, authors, names, onStale }: {
+export function AuthorshipHover({ editor, authors, readAt = 0, names, onStale }: {
   editor: Editor; authors: Readonly<Record<string, BlockAuthor>>; names: ReadonlyMap<string, string>;
-  /** Asks for the authors again: the hovered block changed since they were read. Called at most once per `authors`. */
+  /** When the authors shown were asked for (epoch ms, this browser's clock). */
+  readAt?: number;
+  /** Asks for the authors again: the hovered block changed since they were asked for. At most once per `readAt`. */
   onStale?: () => void;
 }) {
   const [hovered, setHovered] = useState<{ blockId: string; top: number; left: number } | null>(null);
   const timer = useRef<number | null>(null);
   const current = useRef<string | null>(null);
-  // The blocks as they were when these authors were read, and whether a new read was asked for since (VID-Q2).
-  const snapshot = useRef<Map<string, PMNode>>(new Map());
+  // VID-Q2: when each block last changed in this editor; whether a new read was asked for since `readAt`; when the
+  // last ask was, and a deferred check for an ask that came too soon after it.
+  const changedAt = useRef(new Map<string, number>());
   const asked = useRef(false);
+  const lastAsk = useRef(0);
+  const deferred = useRef<number | null>(null);
+  const checkRef = useRef<(() => void) | null>(null);
   const staleRef = useRef(onStale);
+  const readAtRef = useRef(readAt);
   useEffect(() => { staleRef.current = onStale; }, [onStale]);
   useEffect(() => {
-    if (editor.isDestroyed) return;
-    snapshot.current = topBlocksById(editor.state.doc);
+    readAtRef.current = readAt;
     asked.current = false;
-  }, [editor, authors]);
+  }, [readAt]);
+  useEffect(() => {
+    /** Asks for the authors again when the hovered block changed since they were asked for (the header). */
+    const check = () => {
+      const blockId = current.current;
+      if (!blockId || asked.current || !staleRef.current || editor.isDestroyed) return;
+      if (!authorshipStale(changedAt.current, blockId, readAtRef.current)) return;
+      const wait = lastAsk.current + AUTHORS_ASK_MIN_MS - Date.now();
+      if (wait > 0) {
+        if (deferred.current === null) {
+          deferred.current = window.setTimeout(() => {
+            deferred.current = null;
+            check();
+          }, wait);
+        }
+        return;
+      }
+      asked.current = true;
+      lastAsk.current = Date.now();
+      staleRef.current();
+    };
+    const onTransaction = ({ transaction }: { transaction: Transaction }) => {
+      if (!transaction.docChanged) return;
+      const at = Date.now();
+      for (const id of changedTopBlockIds(transaction.before, transaction.doc)) changedAt.current.set(id, at);
+      check();
+    };
+    checkRef.current = check;
+    editor.on('transaction', onTransaction);
+    return () => {
+      editor.off('transaction', onTransaction);
+      if (deferred.current !== null) window.clearTimeout(deferred.current);
+      deferred.current = null;
+      checkRef.current = null;
+    };
+  }, [editor]);
   useEffect(() => {
     const dom = editor.view.dom;
     const clear = () => {
@@ -141,10 +187,7 @@ export function AuthorshipHover({ editor, authors, names, onStale }: {
         if (editor.isDestroyed) return;
         const element = editor.view.nodeDOM(target.before);
         if (!(element instanceof HTMLElement)) return;
-        if (!asked.current && staleRef.current && blockChangedSince(snapshot.current, target.blockId, editor.state.doc.nodeAt(target.before))) {
-          asked.current = true;
-          staleRef.current();
-        }
+        checkRef.current?.();
         const box = element.getBoundingClientRect();
         setHovered({ blockId: target.blockId, top: box.top, left: box.left });
       }, HOVER_DELAY_MS);

@@ -5,7 +5,7 @@ import { EditorState } from '@tiptap/pm/state';
 import { initProseMirrorDoc, prosemirrorJSONToYDoc } from '@tiptap/y-tiptap';
 import { DOCUMENT_FRAGMENT, getDocumentSchema } from '@deft/doc-schema';
 import { resolveAnchor } from '@/lib/comment-anchors';
-import { blockChangedSince, commentDraftAt, topBlockAt, topBlocksById } from './overlay-targets';
+import { authorshipStale, changedTopBlockIds, commentDraftAt, topBlockAt, topBlocksById } from './overlay-targets';
 
 // What the editor's overlays point at (S6 fix round 1): the block under the pointer for the authorship hover, and a
 // new thread's draft for the selection at the moment Comment is pressed.
@@ -93,20 +93,22 @@ test('Comment after the selection was invalidated by someone else makes no draft
   assert.equal(after.doc.textBetween(resolved.from, resolved.to), 'Keep');
 });
 
-test('VID-Q2: a block new or changed since the authors were read asks for them again; an unchanged one does not', () => {
+test('VID-Q2: the blocks a change touched, and whether the authors shown were asked for before it', () => {
   const ydoc = ydocOf(paragraph('a', 'Alpha'), paragraph('b', 'Bravo'));
-  const snapshot = topBlocksById(stateOf(ydoc).doc);
-  assert.deepEqual([...snapshot.keys()], ['a', 'b']);
-  const node = (state: EditorState, id: string) => topBlocksById(state.doc).get(id);
-
-  const same = stateOf(ydoc);
-  assert.equal(blockChangedSince(snapshot, 'a', node(same, 'a')), false, 'the same content, even as a new node');
+  const before = stateOf(ydoc);
+  assert.deepEqual([...topBlocksById(before.doc).keys()], ['a', 'b']);
+  assert.deepEqual(changedTopBlockIds(before.doc, stateOf(ydoc).doc), [], 'the same content, even as new nodes');
 
   const run = ydoc.getXmlFragment(DOCUMENT_FRAGMENT).toArray()[1] as Y.XmlElement;
   (run.get(0) as Y.XmlText).insert(5, ' and more');
-  const edited = stateOf(ydoc);
-  assert.equal(blockChangedSince(snapshot, 'b', node(edited, 'b')), true, 'a collaborator changed b');
-  assert.equal(blockChangedSince(snapshot, 'a', node(edited, 'a')), false);
-  assert.equal(blockChangedSince(snapshot, 'c', node(stateOf(ydocOf(paragraph('c', 'New'))), 'c')), true, 'a block new since');
-  assert.equal(blockChangedSince(snapshot, 'a', null), false, 'nothing hovered');
+  assert.deepEqual(changedTopBlockIds(before.doc, stateOf(ydoc).doc), ['b'], 'a collaborator changed b');
+  const grown = stateOf(ydocOf(paragraph('a', 'Alpha'), paragraph('b', 'Bravo'), paragraph('c', 'New')));
+  assert.deepEqual(changedTopBlockIds(before.doc, grown.doc), ['c'], 'a block new since');
+
+  // The authors were asked for at 1000: a change at 900 is in them, one at 1000 or later may not be.
+  const changedAt = new Map([['a', 900], ['b', 1000], ['c', 1500]]);
+  assert.equal(authorshipStale(changedAt, 'a', 1000), false);
+  assert.equal(authorshipStale(changedAt, 'b', 1000), true, 'a change made as the read started');
+  assert.equal(authorshipStale(changedAt, 'c', 1000), true, 'a change made while the read was in flight');
+  assert.equal(authorshipStale(changedAt, 'z', 1000), false, 'a block nobody changed here');
 });

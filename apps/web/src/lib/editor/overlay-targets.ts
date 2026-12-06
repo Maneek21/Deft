@@ -49,13 +49,31 @@ export function topBlocksById(doc: PMNode): Map<string, PMNode> {
 }
 
 /**
- * True when block `blockId` (now `node`) is new or changed since `snapshot` (topBlocksById when the authors were
- * read): its authorship may be out of date (VID-Q2). An unchanged block is usually the very same node.
+ * The ids of the top-level blocks of `next` that are new or changed since `previous` (a transaction's doc before and
+ * after, VID-Q2). ProseMirror shares unchanged nodes between the two, so an unchanged block is the same node; one
+ * that is a new node with the same content is not counted either.
  */
-export function blockChangedSince(snapshot: ReadonlyMap<string, PMNode>, blockId: string, node: PMNode | null | undefined): boolean {
-  if (!node) return false;
-  const then = snapshot.get(blockId);
-  return !then || (then !== node && !node.eq(then));
+export function changedTopBlockIds(previous: PMNode, next: PMNode): string[] {
+  const before = topBlocksById(previous);
+  const changed: string[] = [];
+  const seen = new Set<string>();
+  next.forEach((node) => {
+    const id = idOf(node);
+    if (!id || seen.has(id)) return;
+    seen.add(id);
+    const then = before.get(id);
+    if (!then || (then !== node && !node.eq(then))) changed.push(id);
+  });
+  return changed;
+}
+
+/**
+ * True when block `blockId` changed in this editor (`changedAt`, epoch ms) at or after `readAt`, when the authors
+ * shown were asked for: they may not know about that change yet (VID-Q2).
+ */
+export function authorshipStale(changedAt: ReadonlyMap<string, number>, blockId: string, readAt: number): boolean {
+  const at = changedAt.get(blockId);
+  return at !== undefined && at >= readAt;
 }
 
 /** The top-level block under a posAtCoords result, by id, and where it starts; null between blocks or without an id. */
