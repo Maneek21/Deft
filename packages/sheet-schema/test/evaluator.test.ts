@@ -122,12 +122,36 @@ describe('SheetEvaluator DAG & incremental recalculation', () => {
     assert.ok(Math.abs(c1Next - b1Next * 2) < 1e-9);
   });
 
-  it('enforces a single wall-clock deadline across preparation and evaluation', () => {
+  it('enforces a single wall-clock deadline across preparation, dependency closure, Tarjan graph traversal, and evaluation', () => {
     const snap = makeSmallSheet();
-    // Already-expired deadline must mark all cells #LIMIT! immediately
+    // 1. Already-expired deadline must mark all cells #LIMIT! immediately
     const res = evaluateSheet(snap, { deadlineMs: Date.now() - 1 });
     const k = (r: number, c: number) => cellKey(snap.rows[r]!, snap.cols[c]!);
     assert.deepEqual(res.values[k(3, 0)], { t: 'error', e: '#LIMIT!', d: '#LIMIT!' });
+
+    // 2. Previously evaluated 600-cell chain: changing root with an expired deadline must
+    // invalidate the entire cache so downstream cells never retain stale numeric values.
+    const chain = createEmptySnapshot(600, 1);
+    const col = chain.cols[0]!;
+    chain.cells[cellKey(chain.rows[0]!, col)] = 1;
+    for (let r = 1; r < 600; r += 1) {
+      chain.cells[cellKey(chain.rows[r]!, col)] = `=#{${chain.rows[r - 1]!}:${col}}+1`;
+    }
+    const ev = new SheetEvaluator(chain);
+    ev.evaluateAll();
+    assert.equal((ev.getComputed(cellKey(chain.rows[599]!, col)) as { v: number }).v, 600);
+    ev.applyCellChanges({ [cellKey(chain.rows[0]!, col)]: 10 }, { deadlineMs: Date.now() - 1 });
+    assert.deepEqual(ev.getComputed(cellKey(chain.rows[599]!, col)), { t: 'error', e: '#LIMIT!', d: '#LIMIT!' });
+
+    // 3. Dense cyclic graph must charge direct-edge traversal against maxSteps -> #LIMIT!
+    const dense = createEmptySnapshot(40, 1);
+    const dc = dense.cols[0]!;
+    const refs = dense.rows.slice(0, 20).map((rId) => `#{${rId}:${dc}}`).join('+');
+    for (let r = 0; r < 20; r += 1) {
+      dense.cells[cellKey(dense.rows[r]!, dc)] = `=${refs}`;
+    }
+    const denseRes = evaluateSheet(dense, { maxSteps: 100 });
+    assert.deepEqual(denseRes.values[cellKey(dense.rows[0]!, dc)], { t: 'error', e: '#LIMIT!', d: '#LIMIT!' });
   });
 
   it('evaluates a 5,000-row formula chain without overflowing the JS call stack', () => {

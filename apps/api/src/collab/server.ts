@@ -848,6 +848,11 @@ function createCollabServer(): CollabServer {
       } else {
         after = normalizedBytes(withUpdate, slot.kind);
       }
+      // Release `withUpdate` BEFORE allocating the comparison copy so at most
+      // one scratch Y.Doc is live at a time (covered by the single scratchNeed
+      // memory reservation).
+      withUpdate.destroy();
+      withUpdate = null;
       // Over the cap, it may still pass by being no larger than before,
       // measured the same way.
       if (after.bytes > COLLAB_LIMITS.docMaxBytes) before = normalizedCopyBytes(document, slot.kind).bytes;

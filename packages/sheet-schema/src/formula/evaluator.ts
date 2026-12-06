@@ -198,11 +198,20 @@ export class SheetEvaluator {
     if (opts.recalcVolatile) {
       for (const vk of this.volatileCells) roots.add(vk);
     }
-    const dirty = this.collectAffected(roots, deadlineMs);
-    for (const k of dirty) {
-      this.scalars.delete(k);
-      this.computed.delete(k);
-      this.volatileCells.delete(k);
+    let dirty = this.collectAffected(roots, deadlineMs);
+    // If preparation or dependency closure exceeded the deadline, invalidate
+    // the entire cache so no downstream cell can retain a stale cached value.
+    if (this.loadTimedOut) {
+      this.scalars.clear();
+      this.computed.clear();
+      this.volatileCells.clear();
+      dirty = new Set<string>(Object.keys(this.cells));
+    } else {
+      for (const k of dirty) {
+        this.scalars.delete(k);
+        this.computed.delete(k);
+        this.volatileCells.delete(k);
+      }
     }
 
     this.evaluateDirtySet(dirty, { ...opts, deadlineMs });
@@ -451,6 +460,7 @@ export class SheetEvaluator {
 
       const direct = this.directDeps.get(u);
       if (direct) {
+        tick(Math.max(1, direct.size));
         for (const d of direct) {
           if (!dirtyFormulas.has(d)) continue;
           if (d === u) selfLoop.add(u);
@@ -506,9 +516,9 @@ export class SheetEvaluator {
       while (callStack.length > 0) {
         const frame = callStack[callStack.length - 1]!;
         if (frame.nextDep < frame.deps.length) {
+          tick(1);
           const v = frame.deps[frame.nextDep++]!;
           if (!index.has(v)) {
-            tick(1);
             index.set(v, nextIndex);
             lowlink.set(v, nextIndex);
             nextIndex += 1;
@@ -548,6 +558,8 @@ export class SheetEvaluator {
       }
     }
 
+    // Check deadline explicitly before returning analysis (covers dense cyclic graphs).
+    tick(0);
     return { cycles, order };
   }
 
@@ -568,7 +580,7 @@ export class SheetEvaluator {
         budgetExceeded = true;
         throw new EvalLimitError(`Evaluation exceeded ${maxSteps} steps`);
       }
-      if (deadlineMs !== undefined && (n >= 128 || steps >= nextDeadlineCheck)) {
+      if (deadlineMs !== undefined && (n === 0 || n >= 128 || steps >= nextDeadlineCheck)) {
         nextDeadlineCheck = steps + 256;
         if (Date.now() > deadlineMs) {
           budgetExceeded = true;
