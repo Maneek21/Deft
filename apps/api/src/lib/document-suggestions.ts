@@ -1067,7 +1067,8 @@ function previousInProposed(proposed: unknown): Map<string, string | null> {
  * read at: applying passes it back. A guest sees only the current document
  * (G2), so for a guest `before` is the block as it is now (null when it is
  * gone), never the stored base when that differs; `conflict` still says it
- * changed.
+ * changed. Once the suggestion is settled its proposal is history too, so a
+ * guest's `after` is then the block as it is now as well.
  */
 export async function reviewSuggestion(i: { orgId: string; suggestionId: string; userId: string; documentId?: string }): Promise<SuggestionReview & {
   revision: number; summary: string; created_at: Date; expires_at: Date;
@@ -1084,6 +1085,7 @@ export async function reviewSuggestion(i: { orgId: string; suggestionId: string;
   const proposed = blocksById(row.proposed_json);
   const previous = previousInProposed(row.proposed_json);
   const guest = await isGuest(db, i.orgId, i.userId);
+  const settled = row.status !== 'pending';
   const blocks = row.changed_block_ids.map((id) => {
     const before = base.get(id) ?? null;
     const now = current.get(id);
@@ -1092,7 +1094,7 @@ export async function reviewSuggestion(i: { orgId: string; suggestionId: string;
       block_id: id,
       // G2: a guest gets the block as it is now, not as it was (an added block has none either way).
       before: guest && before !== null ? now ?? null : before,
-      after,
+      after: guest && settled && after !== null ? now ?? null : after,
       conflict: before !== null && (now ? blockHash(now) : null) !== blockHash(before),
       previous_block_id: after === null ? null : previous.get(id) ?? null,
     };

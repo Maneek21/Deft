@@ -437,6 +437,13 @@ test('G2: a guest asker reviews only the current document: a block changed or de
   assert.equal((shown.get(d.c) as { conflict: boolean }).conflict, true);
   assert.ok(!text(review.body).includes('Gamma"'), 'the deleted text is nowhere in the answer');
 
+  // Settled, the proposal is history too: the guest sees only the document as it is.
+  assert.deepEqual(await call(guest, 'POST', rejectPath(d, s)), { status: 200, body: { status: 'rejected' } });
+  const settled = await call(guest, 'GET', reviewPath(d, s));
+  assert.equal(settled.status, 200);
+  assert.ok(!text(settled.body.suggestion.blocks).includes('tightened'), 'no proposed text once settled');
+  assert.ok(text(settled.body.suggestion.blocks).includes('Alpha and more'), 'the blocks as they are now');
+
   // A member asker still sees the base, as before.
   const member = await suggest(d, { ops: [{ op: 'replace', block_id: d.b, markdown: 'Beta, again' }] });
   await typeInto(d.id, fx!.people.member2, d.b, ' too');
