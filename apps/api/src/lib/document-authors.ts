@@ -33,6 +33,7 @@
 import { and, eq, sql } from 'drizzle-orm';
 import { documentBlockAuthors } from '@deft/db/documents';
 import { blockHash } from '@deft/doc-schema';
+import type { LiveBlockCredit } from '../collab/block-credits.js';
 import { onDocumentStored, type BlockCredit, type DocumentStoredEvent, type JSONContent } from '../collab/persistence.js';
 import { db } from './db.js';
 
@@ -110,6 +111,28 @@ export async function recordBlockAuthors(e: DocumentStoredEvent): Promise<void> 
       });
     }
   });
+}
+
+/**
+ * `stored` with the live credits laid over it (VID-Q2): a block a person
+ * changed live and not yet recorded is last written by them, at that time,
+ * until a store's listener records it; who created it stays as recorded
+ * (unknown for a block with no record yet). A live credit is always newer than
+ * the record (collab/server.ts liveBlockCreditsOf), so it wins without
+ * comparing clocks: a store's completion time, which is what it records, may
+ * be later than an edit made while it ran. Ids only.
+ */
+export function withLiveCredits(stored: Record<string, BlockAuthor>, live: Record<string, LiveBlockCredit> | null): Record<string, BlockAuthor> {
+  if (!live) return stored;
+  // fromEntries makes own properties, so a block id such as `__proto__` is an ordinary key (VID-Q2 review 4).
+  return Object.fromEntries([
+    ...Object.entries(stored),
+    ...Object.entries(live).map(([id, credit]): [string, BlockAuthor] => [id, {
+      created_by: (Object.hasOwn(stored, id) ? stored[id] : undefined)?.created_by ?? null,
+      last_by: { user_id: credit.last, agent_user_id: null },
+      last_at: new Date(credit.at).toISOString(),
+    }]),
+  ]);
 }
 
 /**

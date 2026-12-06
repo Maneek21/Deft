@@ -55,7 +55,9 @@
 // (`to` a version id or `current`) answers { changes }, each block change
 // with its text and who made it; GET /:id/authors answers { authors }, by
 // block id, { created_by, last_by, last_at }, ids only (the web names people
-// through the members list). Both need edit, and a guest is 403 whatever
+// through the members list); for a document being edited live, the blocks
+// changed since its last derived store are credited from the live server
+// (VID-Q2). Both need edit, and a guest is 403 whatever
 // their role: a guest sees only the current document. POST
 // /:id/versions/:vid/remove-content takes no body, needs full access (never
 // a guest), and is audited; 409 VERSION_CONTENT_REMOVED when already removed,
@@ -129,7 +131,8 @@ import {
   assertHistoryDetailAccess, getVersion, listVersions, nameVersion, removeVersionContent, restoreVersion, VERSION_PAGE_DEFAULT, VERSION_PAGE_MAX,
 } from '../lib/document-versions.js';
 import { compareVersions } from '../lib/document-diff.js';
-import { listBlockAuthors } from '../lib/document-authors.js';
+import { listBlockAuthors, withLiveCredits } from '../lib/document-authors.js';
+import { liveBlockCreditsOf } from '../collab/server.js';
 
 export const documentRoutes = new Hono();
 /** Mounted at /api/document-templates (M1). */
@@ -615,7 +618,11 @@ documentRoutes.get('/:id/authors', async (c) => {
     const user = c.get('user');
     const documentId = c.req.param('id');
     await assertHistoryDetailAccess({ orgId: user.org_id, userId: user.id, documentId, min: 'edit' });
-    return c.json({ authors: await listBlockAuthors(user.org_id, documentId) });
+    // The live credits first, then the record: a credit released in between was recorded before it was released,
+    // so the record read after it holds it (VID-Q2 review round 2).
+    const live = liveBlockCreditsOf(documentId, user.org_id);
+    const stored = await listBlockAuthors(user.org_id, documentId);
+    return c.json({ authors: withLiveCredits(stored, live) });
   } catch (error) {
     return failed(c, error, 'load who wrote what');
   }

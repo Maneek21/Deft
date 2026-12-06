@@ -127,7 +127,7 @@ async function uploadRefusal(res: Response): Promise<string> {
  */
 export function DocumentEditor({
   documentId, provider, ydoc, user, names, editable, onNotice, suggestionPreview, onAgentEdit, onEditor,
-  comments, activeComment = null, onOpenComment, onComment, authors,
+  comments, activeComment = null, onOpenComment, onComment, authors, authorsReadAt, onAuthorsStale,
 }: {
   documentId: string;
   provider: HocuspocusProvider;
@@ -153,6 +153,10 @@ export function DocumentEditor({
   onComment?: (draft: CommentDraft) => void;
   /** Who wrote each block, for the hover (S6): only for edit and up, never a guest. */
   authors?: Readonly<Record<string, BlockAuthor>> | null;
+  /** When `authors` were asked for (epoch ms), so a block changed after that reads them again (VID-Q2). */
+  authorsReadAt?: number;
+  /** Reads the authors again: a hovered block changed since they were asked for (VID-Q2). */
+  onAuthorsStale?: () => void;
 }) {
   const namesRef = useRef(names);
   const noticeRef = useRef(onNotice);
@@ -234,7 +238,7 @@ export function DocumentEditor({
       {editor && editable && <DocumentToolbar editor={editor} />}
       <EditorContent editor={editor} />
       {editor && onComment && <CommentButton editor={editor} ydoc={ydoc} onComment={onComment} />}
-      {editor && authors && <AuthorshipHover editor={editor} authors={authors} names={names} />}
+      {editor && authors && <AuthorshipHover editor={editor} authors={authors} readAt={authorsReadAt} names={names} onStale={onAuthorsStale} />}
     </div>
   );
 }

@@ -160,7 +160,7 @@ import { verifyWebAccess, webSessionEvents } from '../lib/web-sessions.js';
 import { captureRealtimeAccessGeneration, isRealtimeAccessGenerationCurrent } from '../socket.js';
 import { authenticateCollab, canWrite, CollabRefusal, documentIdOf, type CollabContext } from './auth.js';
 import { relayedAwarenessState } from './awareness.js';
-import { mergeBlockCreditsBack, resolveBlockCredits, trackTransactionBlocks, type TrackedBlockCredits } from './block-credits.js';
+import { liveBlockCredits, mergeBlockCreditsBack, resolveBlockCredits, trackTransactionBlocks, type LiveBlockCredit, type TrackedBlockCredits } from './block-credits.js';
 import {
   AWARENESS_CLIENTS_PER_CONNECTION, AWARENESS_FRAME_MAX_BYTES, AWARENESS_STATE_MAX_BYTES, COLLAB_CLOSE, COLLAB_LIMITS, encodedStateBytes, HEAP_FACTOR,
   liveEditingEnabled,
@@ -314,6 +314,12 @@ type DocSlot = {
   editors: Map<string, number>;
   /** The top-level blocks live transactions changed since the last derived store, and who changed them (collab/block-credits.ts). */
   blockCredits: TrackedBlockCredits;
+  /**
+   * Credits a store has taken and whose authorship isn't recorded yet, oldest first (VID-Q2): read with
+   * blockCredits by GET /:id/authors, so a credit is never in neither place. Released once the store's listeners
+   * ran, or when it failed and they were put back.
+   */
+  creditsInFlight: TrackedBlockCredits[];
   lastEdit: { userId: string; at: Date } | null;
   emptySince: number | null;
   unloadTimer: NodeJS.Timeout | null;
@@ -487,6 +493,7 @@ async function settledBy<T>(work: Iterable<Promise<T>>, until: number): Promise<
 const writers = new WeakMap<CollabServer, (i: WriteInput) => Promise<WriteResult>>();
 /** Each server's read of a loaded document's live state (readCurrentDocument): null when it isn't loaded in that workspace. */
 const liveReaders = new WeakMap<CollabServer, (documentId: string, orgId: string) => Uint8Array | null>();
+const liveCreditReaders = new WeakMap<CollabServer, (documentId: string, orgId: string) => Record<string, LiveBlockCredit> | null>();
 
 function createCollabServer(): CollabServer {
   const sockets = new Map<string, SocketEntry>();
@@ -539,7 +546,7 @@ function createCollabServer(): CollabServer {
       documentId, name: `doc:${documentId}`, orgId: null, loaded: false, loading: null, unloading: false,
       connections: 0, writers: 0, estimateBytes: provisionalEstimate(), scratchBytes: 0, size: new SizeAccount(0), revision: 0,
       changeCounter: 0, stateDirty: false, derivedDirty: false, deriveFailedAt: null, lastDerivedAt: 0, lastDerivedJson: null,
-      editors: new Map(), blockCredits: new Map(), lastEdit: null, emptySince: null, unloadTimer: null, retryAttempt: 0, retryTimer: null,
+      editors: new Map(), blockCredits: new Map(), creditsInFlight: [], lastEdit: null, emptySince: null, unloadTimer: null, retryAttempt: 0, retryTimer: null,
       deriveTimer: null,
     };
   }
@@ -858,10 +865,18 @@ function createCollabServer(): CollabServer {
     trackTransactionBlocks(slot.blockCredits, transaction, transaction.doc.getXmlFragment(DOCUMENT_FRAGMENT), userId);
   }
 
+  /** Takes the tracked credits for a store; they stay readable (creditsInFlight) until releaseBlockCredits. */
   function takeBlockCredits(slot: DocSlot): TrackedBlockCredits {
     const credits = slot.blockCredits;
     slot.blockCredits = new Map();
+    slot.creditsInFlight.push(credits);
     return credits;
+  }
+
+  /** The store that took `credits` is done with them: recorded, or put back into blockCredits. Idempotent. */
+  function releaseBlockCredits(slot: DocSlot, credits: TrackedBlockCredits): void {
+    const at = slot.creditsInFlight.indexOf(credits);
+    if (at >= 0) slot.creditsInFlight.splice(at, 1);
   }
 
   function takeEditors(slot: DocSlot): Map<string, number> {
@@ -1001,12 +1016,16 @@ function createCollabServer(): CollabServer {
       console.error('[collab] storing a live document failed; it stays loaded and the store is retried');
       testState.storeFailures += 1;
       if (editors) putEditorsBack(slot, editors);
-      if (blockCredits) mergeBlockCreditsBack(slot.blockCredits, blockCredits);
+      if (blockCredits) {
+        mergeBlockCreditsBack(slot.blockCredits, blockCredits);
+        releaseBlockCredits(slot, blockCredits);
+      }
       scheduleRetry(slot);
       return 'failed';
     }
     if (revision === null) {
       // The row is gone: nothing can be stored, so nothing is kept back.
+      if (blockCredits) releaseBlockCredits(slot, blockCredits);
       slot.stateDirty = false;
       slot.derivedDirty = false;
       return 'ok';
@@ -1020,6 +1039,7 @@ function createCollabServer(): CollabServer {
       // Durable, but its derived copies are still behind: retried with the backoff.
       putEditorsBack(slot, editors!);
       mergeBlockCreditsBack(slot.blockCredits, blockCredits!);
+      releaseBlockCredits(slot, blockCredits!);
       scheduleRetry(slot);
     } else {
       if (slot.retryTimer) clearTimeout(slot.retryTimer);
@@ -1031,11 +1051,14 @@ function createCollabServer(): CollabServer {
       slot.lastDerivedJson = derived.json;
       slot.lastDerivedAt = Date.now();
       if (slot.changeCounter === counter) slot.derivedDirty = false;
-      void queueListeners(slot.documentId, {
+      const recorded = queueListeners(slot.documentId, {
         orgId: slot.orgId!, documentId: slot.documentId, editorIds: byCount(editors!), agentUserIds: [], actionIds: [], askerIds: [],
         blockCredits: creditsById, writeCredit: null,
         previousJson, json: derived.json, sizeBytes: state.byteLength, at: new Date(), revision,
       });
+      // The credits stay readable until the authorship listener has recorded them (VID-Q2).
+      const release = () => releaseBlockCredits(slot, blockCredits!);
+      void recorded.then(release, release);
     }
     scheduleDerive(slot);
     if (mode === 'final' && slot.derivedDirty && !derivedStored) {
@@ -1236,7 +1259,7 @@ function createCollabServer(): CollabServer {
       }
       Object.assign(slot, {
         orgId, unloading: false, size: new SizeAccount(0), changeCounter: 0, stateDirty: false, derivedDirty: false, deriveFailedAt: null,
-        lastDerivedAt: 0, lastDerivedJson: null, editors: new Map(), blockCredits: new Map(), lastEdit: null, estimateBytes: provisionalEstimate(),
+        lastDerivedAt: 0, lastDerivedJson: null, editors: new Map(), blockCredits: new Map(), creditsInFlight: [], lastEdit: null, estimateBytes: provisionalEstimate(),
         retryAttempt: 0,
       });
       let finish!: () => void;
@@ -1561,6 +1584,8 @@ function createCollabServer(): CollabServer {
         // Who changed which block in the live copy, taken with the scratch copy (S5): the credits for exactly what
         // the write's store holds. Changes made after it stay for the next store; a failed write puts these back.
         const snapshot: { credits: TrackedBlockCredits | null } = { credits: null };
+        // Set once the credits are handed to the write's listener run, which releases them (VID-Q2); else released here.
+        let handedOff = false;
         try {
           let written: Awaited<ReturnType<typeof changeInTx>>;
           try {
@@ -1574,7 +1599,10 @@ function createCollabServer(): CollabServer {
             }));
           } catch (error) {
             if (reservation.seq > 0) account.settle(reservation.seq, false);
-            if (snapshot.credits) mergeBlockCreditsBack(slot.blockCredits, snapshot.credits);
+            if (snapshot.credits) {
+              mergeBlockCreditsBack(slot.blockCredits, snapshot.credits);
+              releaseBlockCredits(slot, snapshot.credits);
+            }
             throw error;
           }
           document.transact(() => Y.applyUpdate(document, written.delta), WRITER_ORIGIN);
@@ -1591,22 +1619,33 @@ function createCollabServer(): CollabServer {
             slot.derivedDirty = false;
             slot.estimateBytes = written.state.byteLength * HEAP_FACTOR;
           }
-          return {
+          const handed = {
             written, accumulated: takeEditors(slot), previousJson: previousJson ?? written.row.json,
             // Resolved after the write applied live, so a block typed before the snapshot has the id the write gave it.
             accumulatedBlocks: resolveBlockCredits(snapshot.credits ?? new Map(), document.getXmlFragment(DOCUMENT_FRAGMENT)),
+            takenCredits: snapshot.credits,
           };
+          handedOff = true;
+          return handed;
         } finally {
+          if (!handedOff && snapshot.credits) releaseBlockCredits(slot, snapshot.credits);
           scratch.destroy();
           slot.scratchBytes = 0;
         }
       });
       const { written } = result;
       scheduleDerive(slot);
+      const listeners = queueListeners(i.documentId, storedEventOf(i, result.accumulated, result.accumulatedBlocks, written.writeBlockIds, result.previousJson,
+        written.derived.json, written.state.byteLength, written.revision));
+      const taken = result.takenCredits;
+      if (taken) {
+        // The credits stay readable until the authorship listener has recorded them (VID-Q2).
+        const release = () => releaseBlockCredits(slot, taken);
+        void listeners.then(release, release);
+      }
       return {
         result: { revision: written.revision, sizeBytes: written.state.byteLength },
-        listeners: queueListeners(i.documentId, storedEventOf(i, result.accumulated, result.accumulatedBlocks, written.writeBlockIds, result.previousJson,
-          written.derived.json, written.state.byteLength, written.revision)),
+        listeners,
       };
     } finally {
       slot.writers -= 1;
@@ -1837,6 +1876,12 @@ function createCollabServer(): CollabServer {
     const document = slot?.loaded && slot.orgId === orgId ? hocuspocus.documents.get(slot.name) : undefined;
     return document ? Y.encodeStateAsUpdate(document) : null;
   });
+  liveCreditReaders.set(server, (documentId, orgId) => {
+    const slot = docs.get(documentId);
+    if (!slot || !slot.loaded || slot.orgId !== orgId) return null;
+    const document = hocuspocus.documents.get(slot.name);
+    return document ? liveBlockCredits([...slot.creditsInFlight, slot.blockCredits], document.getXmlFragment(DOCUMENT_FRAGMENT)) : null;
+  });
   testHandles = {
     docs,
     approxBytes: (documentId) => docs.get(documentId)?.size.estimate ?? null,
@@ -1913,6 +1958,20 @@ export async function readCurrentDocument(documentId: string, orgId: string,
   } finally {
     built.destroy();
   }
+}
+
+/**
+ * Who changed which block of a document loaded in this process and isn't
+ * recorded yet, by block id, with when (VID-Q2): live edits are recorded in
+ * document_block_authors only by a derived store's listeners (at most once a
+ * minute), so GET /:id/authors lays these over the recorded ones. A store's
+ * credits count until its listeners have recorded them, so none is ever in
+ * neither place, and each is newer than what is recorded. Null when the document
+ * isn't loaded here (nothing is pending) or isn't in `orgId`. Ids only;
+ * checks no access (the route does), takes no lock and writes nothing.
+ */
+export function liveBlockCreditsOf(documentId: string, orgId: string): Record<string, LiveBlockCredit> | null {
+  return instance ? liveCreditReaders.get(instance)?.(documentId, orgId) ?? null : null;
 }
 
 /**

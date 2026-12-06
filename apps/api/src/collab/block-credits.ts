@@ -9,11 +9,19 @@
 // back (persistence.ts deriveContent), so a block typed since the last store
 // has its id by then. A block deleted since is dropped: the store's own JSON
 // no longer holds it.
+//
+// Until that store's listeners have recorded them, the credits are the live
+// answer to "who wrote this block last" (VID-Q2): liveBlockCredits reads the
+// ones a store has taken and not yet recorded (oldest first) and those
+// tracked since, by block id and with when the block last changed, for GET
+// /api/documents/:id/authors to lay over the recorded authors
+// (lib/document-authors.ts withLiveCredits). Every one of them is newer than
+// what is recorded: a store takes the credits it records.
 import * as Y from 'yjs';
 import type { BlockCredit } from './persistence.js';
 
-/** A tracked block's credit: who made it (when a tracked transaction did) and who changed it last. User ids. */
-export type TrackedBlockCredit = { first: string; last: string };
+/** A tracked block's credit: who made it (when a tracked transaction did) and who changed it last, and when (epoch ms). User ids. */
+export type TrackedBlockCredit = { first: string; last: string; at: number };
 export type TrackedBlockCredits = Map<Y.XmlElement, TrackedBlockCredit>;
 
 /** True when `item` was created by `transaction`. */
@@ -52,11 +60,15 @@ export function changedTopLevelBlocks(transaction: Y.Transaction, fragment: Y.Xm
 }
 
 /** Credits `userId` with every top-level block `transaction` changed, in `credits`. */
-export function trackTransactionBlocks(credits: TrackedBlockCredits, transaction: Y.Transaction, fragment: Y.XmlFragment, userId: string): void {
+export function trackTransactionBlocks(credits: TrackedBlockCredits, transaction: Y.Transaction, fragment: Y.XmlFragment, userId: string, at = Date.now()): void {
   for (const block of changedTopLevelBlocks(transaction, fragment)) {
     const credit = credits.get(block);
-    if (credit) credit.last = userId;
-    else credits.set(block, { first: userId, last: userId });
+    if (credit) {
+      credit.last = userId;
+      credit.at = at;
+    } else {
+      credits.set(block, { first: userId, last: userId, at });
+    }
   }
 }
 
@@ -64,11 +76,32 @@ export function trackTransactionBlocks(credits: TrackedBlockCredits, transaction
 export function mergeBlockCreditsBack(into: TrackedBlockCredits, taken: TrackedBlockCredits): void {
   for (const [block, credit] of taken) {
     const since = into.get(block);
-    into.set(block, since ? { first: credit.first, last: since.last } : credit);
+    into.set(block, since ? { first: credit.first, last: since.last, at: since.at } : credit);
   }
 }
 
 const person = (userId: string): BlockCredit => ({ userId, agentUserId: null });
+
+/** A block's live credit by id: who changed it last since the last derived store, and when (epoch ms). User ids. */
+export type LiveBlockCredit = { last: string; at: number };
+
+/**
+ * The credits of `layers` (oldest first: those stores have taken and not yet recorded, then those tracked since; a
+ * later layer's credit for a block wins) by block id, for the blocks still in `fragment` with an id (VID-Q2; the header).
+ */
+export function liveBlockCredits(layers: readonly TrackedBlockCredits[], fragment: Y.XmlFragment): Record<string, LiveBlockCredit> {
+  const merged: TrackedBlockCredits = new Map();
+  for (const layer of layers) for (const [block, credit] of layer) merged.set(block, credit);
+  const live: Array<[string, LiveBlockCredit]> = [];
+  for (const [block, credit] of merged) {
+    if (block.parent !== fragment || !block._item || block._item.deleted) continue;
+    const id: unknown = block.getAttribute('id');
+    if (typeof id !== 'string' || id === '') continue;
+    live.push([id, { last: credit.last, at: credit.at }]);
+  }
+  // fromEntries makes own properties, so an id such as `__proto__` is an ordinary key.
+  return Object.fromEntries(live);
+}
 
 /** The credits by block id, for the blocks still in `fragment` with an id (the header). */
 export function resolveBlockCredits(credits: TrackedBlockCredits, fragment: Y.XmlFragment): Record<string, { first: BlockCredit; last: BlockCredit }> {

@@ -17,10 +17,11 @@ import test, { after, before } from 'node:test';
 import * as Y from 'yjs';
 import { EMPTY_DOCUMENT, ensureBlockIds, jsonToText, jsonToYDoc, yDocToJson } from '@deft/doc-schema';
 import { setCollabLimitsForTest } from '../src/collab/limits.js';
+import { liveBlockCredits, type TrackedBlockCredits } from '../src/collab/block-credits.js';
 import { onDocumentStored, type DocumentStoredEvent } from '../src/collab/persistence.js';
 import { collabTestSeams } from '../src/collab/server.js';
 import { closeDb } from '../src/lib/db.js';
-import { startDocumentAuthorship } from '../src/lib/document-authors.js';
+import { startDocumentAuthorship, withLiveCredits } from '../src/lib/document-authors.js';
 import { setComparePageHookForTest } from '../src/lib/document-diff.js';
 import { writeDocument } from '../src/lib/document-writer.js';
 import { documentRoutes } from '../src/routes/documents.js';
@@ -448,6 +449,84 @@ test('two people typing in different blocks in the same save window are each cre
   const newBlock = blockIds(await currentJson(documentId)).find((id) => id !== 'a' && id !== 'b')!;
   const after = await authors(documentId);
   assert.deepEqual(after[newBlock]!.created_by, { user_id: people.member2, agent_user_id: null });
+});
+
+test('VID-Q2: live credits lay over the recorded authors; the live one always wins; ids only', () => {
+  const at = (iso: string) => Date.parse(iso);
+  const stored = {
+    a: { created_by: { user_id: 'u1', agent_user_id: null }, last_by: { user_id: 'u1', agent_user_id: null }, last_at: '2026-12-06T10:00:00.000Z' },
+    b: { created_by: null, last_by: { user_id: 'u2', agent_user_id: 'agent' }, last_at: '2026-12-06T12:00:00.000Z' },
+  };
+  assert.equal(withLiveCredits(stored, null), stored, 'a document not loaded here: the record as it is');
+  const out = withLiveCredits(stored, {
+    a: { last: 'u2', at: at('2026-12-06T11:00:00.000Z') },
+    b: { last: 'u3', at: at('2026-12-06T11:00:00.000Z') },
+    c: { last: 'u3', at: at('2026-12-06T11:30:00.000Z') },
+  });
+  assert.deepEqual(out.a, { created_by: { user_id: 'u1', agent_user_id: null }, last_by: { user_id: 'u2', agent_user_id: null }, last_at: '2026-12-06T11:00:00.000Z' },
+    'the live writer is the last writer; the creator stays');
+  assert.deepEqual(out.b, { created_by: null, last_by: { user_id: 'u3', agent_user_id: null }, last_at: '2026-12-06T11:00:00.000Z' },
+    'a live credit is newer than the record even when the record says a later time (the time a store finished, after an edit made while it ran)');
+  assert.deepEqual(out.c, { created_by: null, last_by: { user_id: 'u3', agent_user_id: null }, last_at: '2026-12-06T11:30:00.000Z' },
+    'a block with no record yet: who created it is not known until it is stored');
+  const odd = withLiveCredits({}, JSON.parse('{"__proto__":{"last":"u4","at":0}}') as Record<string, { last: string; at: number }>);
+  assert.ok(Object.hasOwn(odd, '__proto__'), 'a block id such as __proto__ is an ordinary key');
+  assert.equal(JSON.parse(JSON.stringify(odd)).__proto__.last_by.user_id, 'u4');
+});
+
+test('VID-Q2: credits a store has taken stay readable until recorded; the newest layer wins; a removed block drops out', () => {
+  const d = new Y.Doc();
+  const fragment = d.getXmlFragment('default');
+  const block = (id: string) => {
+    const element = new Y.XmlElement('paragraph');
+    element.setAttribute('id', id);
+    return element;
+  };
+  const [a, b, c] = [block('a'), block('b'), block('c')];
+  fragment.push([a, b, c]);
+  const inFlight: TrackedBlockCredits = new Map([[a, { first: 'alice', last: 'alice', at: 1 }], [b, { first: 'alice', last: 'alice', at: 1 }]]);
+  const since: TrackedBlockCredits = new Map([[b, { first: 'bob', last: 'bob', at: 2 }], [c, { first: 'bob', last: 'bob', at: 2 }]]);
+  // A store took Alice's credits and hasn't recorded them; Bob edited b and c while it ran.
+  assert.deepEqual(liveBlockCredits([inFlight, since], fragment), {
+    a: { last: 'alice', at: 1 }, b: { last: 'bob', at: 2 }, c: { last: 'bob', at: 2 },
+  });
+  // Recorded (released): only what came since.
+  assert.deepEqual(liveBlockCredits([since], fragment), { b: { last: 'bob', at: 2 }, c: { last: 'bob', at: 2 } });
+  fragment.delete(2, 1);
+  assert.deepEqual(Object.keys(liveBlockCredits([inFlight, since], fragment)).sort(), ['a', 'b'], 'a block deleted since is left out');
+  d.destroy();
+});
+
+test('VID-Q2: a collaborator\'s live edit is credited to them right away, before a derived store records it', { skip: !url && SKIP }, async (t) => {
+  const { people } = fx!;
+  const documentId = await fx!.insertDocument({ driveId: fx!.workspaceDriveId, title: 'Live credit', json: doc(p('a', 'Alpha'), p('b', 'Bravo')) });
+  const bob = await open(t, documentId, people.member2);
+  // A write while the document is loaded is a derived store, so the next one is a minute away: Bob's edit below is
+  // stored as live state only and is not recorded in document_block_authors yet.
+  await writeDocument({
+    orgId: fx!.orgId, documentId, actor: { kind: 'user', userId: people.member }, reason: 'import', mutate: (d) => appendToBlock(d, 'b', ' one'),
+  });
+  const recorded = (await authors(documentId)).b!;
+  assert.deepEqual(recorded.last_by, { user_id: people.member, agent_user_id: null });
+
+  const before = Date.now();
+  bob.ydoc.transact(() => appendToBlock(bob.ydoc, 'b', ' from Bob'));
+  bob.ydoc.transact(() => appendToBlock(bob.ydoc, 'a', ' from Bob'));
+  await pollUntil(() => !bob.provider.hasUnsyncedChanges, 'the server accepted Bob\'s edits');
+
+  const written = await authors(documentId);
+  assert.deepEqual(written.b!.last_by, { user_id: people.member2, agent_user_id: null }, 'Bob, right away');
+  assert.deepEqual(written.b!.created_by, recorded.created_by, 'who created it stays as recorded (unknown here: b is from before S5)');
+  assert.ok(Date.parse(written.b!.last_at) >= before - 1000, 'when Bob changed it');
+  assert.deepEqual(written.a!.last_by, { user_id: people.member2, agent_user_id: null }, 'a block with no record yet is credited too');
+  assert.equal(written.a!.created_by, null);
+  const { rows: [row] } = await fx!.client.query(
+    'SELECT last_user_id FROM document_block_authors WHERE document_id = $1 AND block_id = $2', [documentId, 'b']);
+  assert.equal(row.last_user_id, people.member, 'the record is still the writer: the credit came from the live server');
+
+  // A guest still gets nothing (S5).
+  await fx!.share(documentId, { user: people.guest }, 'edit');
+  assert.equal((await call(people.guest, 'GET', `/api/documents/${documentId}/authors`)).status, 403);
 });
 
 test('a write after live edits it stores is the last writer of the blocks it changed itself', { skip: !url && SKIP }, async (t) => {
