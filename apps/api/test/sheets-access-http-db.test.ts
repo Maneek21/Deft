@@ -260,7 +260,7 @@ test('disabling sheets preserves pending spreadsheet edit suggestions across app
   const actionId = randomUUID();
   const suggestionId = randomUUID();
   await fx!.client.query(
-    `INSERT INTO agent_actions (id, org_id, user_id, action, tier, params, approval_status)
+    `INSERT INTO agent_actions (id, org_id, user_id, action, approval_tier, params, approval_status)
      VALUES ($1, $2, $3, $4, 'quick', $5::jsonb, 'pending')`,
     [actionId, fx!.orgId, fx!.people.member, DOCUMENT_EDIT_ACTION, JSON.stringify({ document_id: sheetId, summary: 'Update cells' })],
   );

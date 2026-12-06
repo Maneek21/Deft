@@ -774,7 +774,7 @@ jobs:
                 OR (SELECT string_agg(pg_get_indexdef(i.indexrelid), ' | ' ORDER BY c.relname)
                   FROM pg_index i JOIN pg_class c ON c.oid = i.indexrelid
                   WHERE i.indrelid = 'public.documents'::regclass AND NOT i.indisprimary)
-                IS DISTINCT FROM 'CREATE UNIQUE INDEX documents_org_drive_id_key ON public.documents USING btree (org_id, drive_id, id) | CREATE INDEX documents_org_drive_live_idx ON public.documents USING btree (org_id, drive_id) WHERE (NOT is_deleted) | CREATE UNIQUE INDEX documents_org_id_id_key ON public.documents USING btree (org_id, id) | CREATE INDEX documents_parent_idx ON public.documents USING btree (parent_document_id) | CREATE INDEX documents_search_idx ON public.documents USING gin (search_vector)'
+                IS DISTINCT FROM 'CREATE UNIQUE INDEX documents_org_drive_id_key ON public.documents USING btree (org_id, drive_id, id) | CREATE INDEX documents_org_drive_live_idx ON public.documents USING btree (org_id, drive_id) WHERE (NOT is_deleted) | CREATE UNIQUE INDEX documents_org_id_id_key ON public.documents USING btree (org_id, id) | CREATE INDEX documents_org_kind_live_idx ON public.documents USING btree (org_id, kind) WHERE (is_deleted IS FALSE) | CREATE INDEX documents_parent_idx ON public.documents USING btree (parent_document_id) | CREATE INDEX documents_search_idx ON public.documents USING gin (search_vector)'
               THEN
                 RAISE EXCEPTION 'documents table missing or different after upgrade';
               END IF;
@@ -866,6 +866,17 @@ jobs:
                 IS DISTINCT FROM 'CREATE UNIQUE INDEX document_access_requests_pending_key ON public.document_access_requests USING btree (org_id, document_id, requester_user_id) WHERE (status = ''pending''::text) | CREATE INDEX document_access_requests_requester_idx ON public.document_access_requests USING btree (org_id, requester_user_id, created_at)'
               THEN
                 RAISE EXCEPTION 'document access requests table missing or different after upgrade';
+              END IF;
+              -- Same definitions as apps/api/test/documents-schema-db.test.ts (fresh install): spreadsheets (.159).
+              IF (SELECT string_agg(conname || ': ' || pg_get_constraintdef(oid), ' | ' ORDER BY conname)
+                  FROM pg_constraint WHERE conrelid = 'public.document_spreadsheets'::regclass AND contype IN ('c', 'f'))
+                IS DISTINCT FROM 'document_spreadsheets_col_count_check: CHECK ((col_count >= 0)) | document_spreadsheets_computed_revision_check: CHECK ((computed_revision >= 0)) | document_spreadsheets_document_fk: FOREIGN KEY (org_id, document_id) REFERENCES documents(org_id, id) | document_spreadsheets_format_version_check: CHECK ((format_version >= 1)) | document_spreadsheets_org_id_fkey: FOREIGN KEY (org_id) REFERENCES orgs(id) | document_spreadsheets_populated_cell_count_check: CHECK ((populated_cell_count >= 0)) | document_spreadsheets_row_count_check: CHECK ((row_count >= 0)) | document_spreadsheets_size_bytes_check: CHECK ((size_bytes >= 0))'
+                OR (SELECT string_agg(pg_get_indexdef(i.indexrelid), ' | ' ORDER BY c.relname)
+                  FROM pg_index i JOIN pg_class c ON c.oid = i.indexrelid
+                  WHERE i.indrelid = 'public.document_spreadsheets'::regclass AND NOT i.indisprimary)
+                IS DISTINCT FROM 'CREATE UNIQUE INDEX document_spreadsheets_org_doc_key ON public.document_spreadsheets USING btree (org_id, document_id)'
+              THEN
+                RAISE EXCEPTION 'document spreadsheets table missing or different after upgrade';
               END IF;
             END \$\$;
           "
