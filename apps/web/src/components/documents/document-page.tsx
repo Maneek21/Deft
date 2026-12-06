@@ -511,6 +511,9 @@ export function DocumentPage({ documentId, reviewId = null, commentId = null }: 
   const authors = useSWR<{ authors: Record<string, BlockAuthor> }>(seesAuthorship ? documentAuthorsKey(scope, documentId) : null, fetchScopedJson, {
     refreshInterval: AUTHORS_REFRESH_MS, revalidateOnFocus: true, shouldRetryOnError: false,
   });
+  // VID-Q2: hovering a block changed since the authors were read (a collaborator's live edit) reads them again, once.
+  const mutateAuthors = authors.mutate;
+  const refreshAuthors = useCallback(() => { void mutateAuthors(); }, [mutateAuthors]);
 
   if (!scope) return <PageSkeleton />;
   if (lostAccess || (content.error !== undefined && isNoAccess(content.error)) || status === 'no_access') {
@@ -591,7 +594,8 @@ export function DocumentPage({ documentId, reviewId = null, commentId = null }: 
       <LazyDocumentEditor documentId={documentId} provider={collab.session.provider} ydoc={collab.session.ydoc} user={me}
         names={names} editable={editable} onNotice={say} suggestionPreview={preview} onAgentEdit={() => { void revalidate(); }}
         onEditor={setLiveEditor} comments={highlights} activeComment={activeComment} onOpenComment={openComment}
-        onComment={canComment ? startComment : undefined} authors={seesAuthorship ? authors.data?.authors ?? null : null} />
+        onComment={canComment ? startComment : undefined} authors={seesAuthorship ? authors.data?.authors ?? null : null}
+        onAuthorsStale={refreshAuthors} />
     );
   } else {
     body = <p className="text-[13px]" style={{ color: 'var(--outline)' }}>Loading…</p>;

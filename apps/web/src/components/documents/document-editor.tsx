@@ -127,7 +127,7 @@ async function uploadRefusal(res: Response): Promise<string> {
  */
 export function DocumentEditor({
   documentId, provider, ydoc, user, names, editable, onNotice, suggestionPreview, onAgentEdit, onEditor,
-  comments, activeComment = null, onOpenComment, onComment, authors,
+  comments, activeComment = null, onOpenComment, onComment, authors, onAuthorsStale,
 }: {
   documentId: string;
   provider: HocuspocusProvider;
@@ -153,6 +153,8 @@ export function DocumentEditor({
   onComment?: (draft: CommentDraft) => void;
   /** Who wrote each block, for the hover (S6): only for edit and up, never a guest. */
   authors?: Readonly<Record<string, BlockAuthor>> | null;
+  /** Reads the authors again: a hovered block changed since they were read (VID-Q2). */
+  onAuthorsStale?: () => void;
 }) {
   const namesRef = useRef(names);
   const noticeRef = useRef(onNotice);
@@ -234,7 +236,7 @@ export function DocumentEditor({
       {editor && editable && <DocumentToolbar editor={editor} />}
       <EditorContent editor={editor} />
       {editor && onComment && <CommentButton editor={editor} ydoc={ydoc} onComment={onComment} />}
-      {editor && authors && <AuthorshipHover editor={editor} authors={authors} names={names} />}
+      {editor && authors && <AuthorshipHover editor={editor} authors={authors} names={names} onStale={onAuthorsStale} />}
     </div>
   );
 }

@@ -38,6 +38,26 @@ function topBlockStartingAt(doc: PMNode, pos: number): { blockId: string; before
   return blockId ? { blockId, before: pos } : null;
 }
 
+/** The document's top-level blocks by id (the first with each id), as they are now. */
+export function topBlocksById(doc: PMNode): Map<string, PMNode> {
+  const blocks = new Map<string, PMNode>();
+  doc.forEach((node) => {
+    const id = idOf(node);
+    if (id && !blocks.has(id)) blocks.set(id, node);
+  });
+  return blocks;
+}
+
+/**
+ * True when block `blockId` (now `node`) is new or changed since `snapshot` (topBlocksById when the authors were
+ * read): its authorship may be out of date (VID-Q2). An unchanged block is usually the very same node.
+ */
+export function blockChangedSince(snapshot: ReadonlyMap<string, PMNode>, blockId: string, node: PMNode | null | undefined): boolean {
+  if (!node) return false;
+  const then = snapshot.get(blockId);
+  return !then || (then !== node && !node.eq(then));
+}
+
 /** The top-level block under a posAtCoords result, by id, and where it starts; null between blocks or without an id. */
 export function topBlockAt(doc: PMNode, at: { pos: number; inside: number } | null): { blockId: string; before: number } | null {
   if (!at) return null;

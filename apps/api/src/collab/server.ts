@@ -160,7 +160,7 @@ import { verifyWebAccess, webSessionEvents } from '../lib/web-sessions.js';
 import { captureRealtimeAccessGeneration, isRealtimeAccessGenerationCurrent } from '../socket.js';
 import { authenticateCollab, canWrite, CollabRefusal, documentIdOf, type CollabContext } from './auth.js';
 import { relayedAwarenessState } from './awareness.js';
-import { mergeBlockCreditsBack, resolveBlockCredits, trackTransactionBlocks, type TrackedBlockCredits } from './block-credits.js';
+import { liveBlockCredits, mergeBlockCreditsBack, resolveBlockCredits, trackTransactionBlocks, type LiveBlockCredit, type TrackedBlockCredits } from './block-credits.js';
 import {
   AWARENESS_CLIENTS_PER_CONNECTION, AWARENESS_FRAME_MAX_BYTES, AWARENESS_STATE_MAX_BYTES, COLLAB_CLOSE, COLLAB_LIMITS, encodedStateBytes, HEAP_FACTOR,
   liveEditingEnabled,
@@ -487,6 +487,7 @@ async function settledBy<T>(work: Iterable<Promise<T>>, until: number): Promise<
 const writers = new WeakMap<CollabServer, (i: WriteInput) => Promise<WriteResult>>();
 /** Each server's read of a loaded document's live state (readCurrentDocument): null when it isn't loaded in that workspace. */
 const liveReaders = new WeakMap<CollabServer, (documentId: string, orgId: string) => Uint8Array | null>();
+const liveCreditReaders = new WeakMap<CollabServer, (documentId: string, orgId: string) => Record<string, LiveBlockCredit> | null>();
 
 function createCollabServer(): CollabServer {
   const sockets = new Map<string, SocketEntry>();
@@ -1837,6 +1838,12 @@ function createCollabServer(): CollabServer {
     const document = slot?.loaded && slot.orgId === orgId ? hocuspocus.documents.get(slot.name) : undefined;
     return document ? Y.encodeStateAsUpdate(document) : null;
   });
+  liveCreditReaders.set(server, (documentId, orgId) => {
+    const slot = docs.get(documentId);
+    if (!slot || !slot.loaded || slot.orgId !== orgId) return null;
+    const document = hocuspocus.documents.get(slot.name);
+    return document ? liveBlockCredits(slot.blockCredits, document.getXmlFragment(DOCUMENT_FRAGMENT)) : null;
+  });
   testHandles = {
     docs,
     approxBytes: (documentId) => docs.get(documentId)?.size.estimate ?? null,
@@ -1913,6 +1920,18 @@ export async function readCurrentDocument(documentId: string, orgId: string,
   } finally {
     built.destroy();
   }
+}
+
+/**
+ * Who changed which block of a document loaded in this process since its last
+ * derived store, by block id, with when (VID-Q2): live edits are recorded in
+ * document_block_authors only at a derived store (at most once a minute), so
+ * GET /:id/authors lays these over the recorded ones. Null when the document
+ * isn't loaded here (nothing is pending) or isn't in `orgId`. Ids only;
+ * checks no access (the route does), takes no lock and writes nothing.
+ */
+export function liveBlockCreditsOf(documentId: string, orgId: string): Record<string, LiveBlockCredit> | null {
+  return instance ? liveCreditReaders.get(instance)?.(documentId, orgId) ?? null : null;
 }
 
 /**

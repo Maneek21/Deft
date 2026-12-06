@@ -9,15 +9,19 @@
 // - AuthorshipHover: hovering a block shows "Written by {name} · Last
 //   changed by {name}, {time}" (lib/document-authorship.ts), from S5's ids,
 //   named through the viewer's members list. The page passes authors only
-//   to someone who can edit and isn't a guest.
+//   to someone who can edit and isn't a guest. When the hovered block is new
+//   or changed since the authors were read (a collaborator's live edit), it
+//   asks the page once to read them again (`onStale`, VID-Q2): at most one
+//   read per answer, and only on a hover, never on a timer.
 
 import { useEffect, useRef, useState } from 'react';
 import type { Editor } from '@tiptap/react';
+import type { Node as PMNode } from '@tiptap/pm/model';
 import type * as Y from 'yjs';
 import { MessageSquarePlus } from 'lucide-react';
 import { authorshipLine, type BlockAuthor } from '@/lib/document-authorship';
 import type { CommentDraft } from '@/lib/document-comments';
-import { commentDraftAt, selectionBlockId, topBlockAt } from '@/lib/editor/overlay-targets';
+import { blockChangedSince, commentDraftAt, selectionBlockId, topBlockAt, topBlocksById } from '@/lib/editor/overlay-targets';
 
 /** The selection's range in the document and where it is on screen, or null when nothing in the editor is selected. */
 type Selected = { from: number; to: number; rect: { top: number; bottom: number; left: number; right: number } };
@@ -93,12 +97,24 @@ export function CommentButton({ editor, ydoc, onComment }: { editor: Editor; ydo
 /** How long the pointer rests on a block before its authorship shows. */
 const HOVER_DELAY_MS = 400;
 
-export function AuthorshipHover({ editor, authors, names }: {
+export function AuthorshipHover({ editor, authors, names, onStale }: {
   editor: Editor; authors: Readonly<Record<string, BlockAuthor>>; names: ReadonlyMap<string, string>;
+  /** Asks for the authors again: the hovered block changed since they were read. Called at most once per `authors`. */
+  onStale?: () => void;
 }) {
   const [hovered, setHovered] = useState<{ blockId: string; top: number; left: number } | null>(null);
   const timer = useRef<number | null>(null);
   const current = useRef<string | null>(null);
+  // The blocks as they were when these authors were read, and whether a new read was asked for since (VID-Q2).
+  const snapshot = useRef<Map<string, PMNode>>(new Map());
+  const asked = useRef(false);
+  const staleRef = useRef(onStale);
+  useEffect(() => { staleRef.current = onStale; }, [onStale]);
+  useEffect(() => {
+    if (editor.isDestroyed) return;
+    snapshot.current = topBlocksById(editor.state.doc);
+    asked.current = false;
+  }, [editor, authors]);
   useEffect(() => {
     const dom = editor.view.dom;
     const clear = () => {
@@ -125,6 +141,10 @@ export function AuthorshipHover({ editor, authors, names }: {
         if (editor.isDestroyed) return;
         const element = editor.view.nodeDOM(target.before);
         if (!(element instanceof HTMLElement)) return;
+        if (!asked.current && staleRef.current && blockChangedSince(snapshot.current, target.blockId, editor.state.doc.nodeAt(target.before))) {
+          asked.current = true;
+          staleRef.current();
+        }
         const box = element.getBoundingClientRect();
         setHovered({ blockId: target.blockId, top: box.top, left: box.left });
       }, HOVER_DELAY_MS);

@@ -9,11 +9,16 @@
 // back (persistence.ts deriveContent), so a block typed since the last store
 // has its id by then. A block deleted since is dropped: the store's own JSON
 // no longer holds it.
+//
+// Until that store, the credits are the live answer to "who wrote this block
+// last" (VID-Q2): liveBlockCredits reads them, by block id and with when the
+// block last changed, for GET /api/documents/:id/authors to lay over the
+// recorded authors (lib/document-authors.ts withLiveCredits).
 import * as Y from 'yjs';
 import type { BlockCredit } from './persistence.js';
 
-/** A tracked block's credit: who made it (when a tracked transaction did) and who changed it last. User ids. */
-export type TrackedBlockCredit = { first: string; last: string };
+/** A tracked block's credit: who made it (when a tracked transaction did) and who changed it last, and when (epoch ms). User ids. */
+export type TrackedBlockCredit = { first: string; last: string; at: number };
 export type TrackedBlockCredits = Map<Y.XmlElement, TrackedBlockCredit>;
 
 /** True when `item` was created by `transaction`. */
@@ -52,11 +57,15 @@ export function changedTopLevelBlocks(transaction: Y.Transaction, fragment: Y.Xm
 }
 
 /** Credits `userId` with every top-level block `transaction` changed, in `credits`. */
-export function trackTransactionBlocks(credits: TrackedBlockCredits, transaction: Y.Transaction, fragment: Y.XmlFragment, userId: string): void {
+export function trackTransactionBlocks(credits: TrackedBlockCredits, transaction: Y.Transaction, fragment: Y.XmlFragment, userId: string, at = Date.now()): void {
   for (const block of changedTopLevelBlocks(transaction, fragment)) {
     const credit = credits.get(block);
-    if (credit) credit.last = userId;
-    else credits.set(block, { first: userId, last: userId });
+    if (credit) {
+      credit.last = userId;
+      credit.at = at;
+    } else {
+      credits.set(block, { first: userId, last: userId, at });
+    }
   }
 }
 
@@ -64,11 +73,27 @@ export function trackTransactionBlocks(credits: TrackedBlockCredits, transaction
 export function mergeBlockCreditsBack(into: TrackedBlockCredits, taken: TrackedBlockCredits): void {
   for (const [block, credit] of taken) {
     const since = into.get(block);
-    into.set(block, since ? { first: credit.first, last: since.last } : credit);
+    into.set(block, since ? { first: credit.first, last: since.last, at: since.at } : credit);
   }
 }
 
 const person = (userId: string): BlockCredit => ({ userId, agentUserId: null });
+
+/** A block's live credit by id: who changed it last since the last derived store, and when (epoch ms). User ids. */
+export type LiveBlockCredit = { last: string; at: number };
+
+/** The tracked credits by block id, for the blocks still in `fragment` with an id (VID-Q2; the header). */
+export function liveBlockCredits(credits: TrackedBlockCredits, fragment: Y.XmlFragment): Record<string, LiveBlockCredit> {
+  const live: Array<[string, LiveBlockCredit]> = [];
+  for (const [block, credit] of credits) {
+    if (block.parent !== fragment || !block._item || block._item.deleted) continue;
+    const id: unknown = block.getAttribute('id');
+    if (typeof id !== 'string' || id === '') continue;
+    live.push([id, { last: credit.last, at: credit.at }]);
+  }
+  // fromEntries makes own properties, so an id such as `__proto__` is an ordinary key.
+  return Object.fromEntries(live);
+}
 
 /** The credits by block id, for the blocks still in `fragment` with an id (the header). */
 export function resolveBlockCredits(credits: TrackedBlockCredits, fragment: Y.XmlFragment): Record<string, { first: BlockCredit; last: BlockCredit }> {
