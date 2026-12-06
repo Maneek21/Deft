@@ -78,7 +78,7 @@
 import { createHash, randomUUID } from 'node:crypto';
 import { and, asc, eq, sql } from 'drizzle-orm';
 import * as Y from 'yjs';
-import { documentVersions } from '@deft/db/documents';
+import { documents, documentVersions } from '@deft/db/documents';
 import { blockHash, DOCUMENT_FRAGMENT, jsonToYDoc, markdownToJson, topLevelBlocks } from '@deft/doc-schema';
 import { deriveContent, type JSONContent } from '../collab/persistence.js';
 import { logAuditEvent } from './audit.js';
@@ -564,6 +564,11 @@ export type AgentEditWriteOptions = {
 export async function applyDocumentEditDirect(i: { orgId: string; documentId: string; agentUserId: string; askerId: string;
   actionId: string; ops: DocumentEditOp[]; summary: string; selectedBlockIds?: string[] },
 opts: AgentEditWriteOptions = {}): Promise<{ versionId: string; changedBlockIds: string[] }> {
+  const [kindRow] = await db.select({ kind: documents.kind }).from(documents)
+    .where(and(eq(documents.id, i.documentId), eq(documents.org_id, i.orgId))).limit(1);
+  if (kindRow?.kind === 'spreadsheet') {
+    throw new DocumentRefusal(400, 'WRONG_DOCUMENT_KIND', 'Use write_sheet_cells to edit a spreadsheet');
+  }
   const summary = i.summary.trim();
   const outcome: { details: EditDetails | null; versionId: string | null; keepImages: Set<string> } = { details: null, versionId: null, keepImages: new Set() };
   try {

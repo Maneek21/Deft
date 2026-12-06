@@ -309,9 +309,10 @@ export async function proposeDocumentEdit(tx: Tx, i: { orgId: string; documentId
   if (!roleAtLeast(role, 'edit')) throw new DocumentRefusal(403, 'FORBIDDEN_ROLE', 'Suggesting an edit needs can edit');
 
   // The revision first: content read after it is at least as new, so a later store only ever sends the asker to review.
-  const [doc] = await tx.select({ revision: documents.revision }).from(documents)
+  const [doc] = await tx.select({ revision: documents.revision, kind: documents.kind }).from(documents)
     .where(and(eq(documents.id, i.documentId), eq(documents.org_id, i.orgId), eq(documents.is_deleted, false))).limit(1);
   if (!doc) throw new DocumentRefusal(404, 'NOT_FOUND', 'Document not found');
+  if (doc.kind === 'spreadsheet') throw new DocumentRefusal(400, 'WRONG_DOCUMENT_KIND', 'Use write_sheet_cells to edit a spreadsheet');
   const base = await currentContent(tx, i.orgId, i.documentId);
   if (!base) throw new DocumentWriteRefused('INVALID_CONTENT');
   const preview = applyOpsToJson(base, ops, { idSeed: i.actionId });

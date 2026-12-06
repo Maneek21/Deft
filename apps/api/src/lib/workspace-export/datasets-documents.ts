@@ -189,7 +189,8 @@ export function documentMarkdownQuery(ctx: ExportContext): SQL {
   return sql`WITH exported_documents AS MATERIALIZED (${exportedDocumentIdsSql(ctx)})
     SELECT export_document.id, export_document.title, export_document.content_json
     FROM documents export_document
-    WHERE export_document.org_id = ${ctx.orgId} AND export_document.id IN (SELECT exported_documents.id FROM exported_documents)
+    WHERE export_document.org_id = ${ctx.orgId} AND export_document.kind = 'document'
+      AND export_document.id IN (SELECT exported_documents.id FROM exported_documents)
     ORDER BY export_document.created_at, export_document.id`;
 }
 

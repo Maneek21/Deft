@@ -106,9 +106,10 @@ import { Hono, type Context } from 'hono';
 import { z } from 'zod';
 import { and, eq } from 'drizzle-orm';
 import type { PgTransactionConfig } from 'drizzle-orm/pg-core';
-import { docFavorites, documents, drives } from '@deft/db/documents';
+import { DOCUMENT_KINDS, docFavorites, documents, documentSpreadsheets, drives } from '@deft/db/documents';
 import { BUILT_IN_TEMPLATES, type BuiltInTemplateKey } from '@deft/doc-schema';
 import { liveEditingEnabled } from '../collab/limits.js';
+import { sheetsEnabled } from '../lib/sheets-flag.js';
 import { db } from '../lib/db.js';
 import { documentRoleFor, driveRoleFor } from '../lib/document-access.js';
 import {
@@ -157,6 +158,7 @@ const createSchema = z.object({
   drive_id: idSchema.optional(),
   folder_id: idSchema.nullable().optional(),
   parent_document_id: idSchema.nullable().optional(),
+  kind: z.enum(DOCUMENT_KINDS).optional(),
   title: titleSchema.optional(),
   json: z.looseObject({ type: z.literal('doc') }).optional(),
   /** A built-in template, or a template document the caller can open; its content and title are the defaults. */
@@ -164,7 +166,10 @@ const createSchema = z.object({
     z.object({ builtin: z.enum(BUILT_IN_TEMPLATES.map((t) => t.key) as [BuiltInTemplateKey, ...BuiltInTemplateKey[]]) }).strict(),
     z.object({ document_id: idSchema }).strict(),
   ]).optional(),
-}).refine((body) => !(body.template && body.json), { message: 'Give a template or content, not both' });
+}).refine((body) => !(body.template && body.json), { message: 'Give a template or content, not both' })
+  .refine((body) => !(body.kind === 'spreadsheet' && (body.template || body.json)), {
+    message: 'Spreadsheets do not accept document templates or rich-text content',
+  });
 /** Content never changes here (rule C2): an unknown key, `json` included, is refused. */
 const updateSchema = z.object({
   title: titleSchema.optional(),
@@ -264,7 +269,10 @@ documentSettingsRoutes.patch('/', async (c) => {
   }
 });
 
-// POST /api/documents { drive_id?, folder_id?, parent_document_id?, title?, json? }:
+// GET /api/documents/capabilities: server-authoritative Drive capabilities (sheets flag).
+documentRoutes.get('/capabilities', (c) => c.json({ sheets_enabled: sheetsEnabled() }));
+
+// POST /api/documents { drive_id?, folder_id?, parent_document_id?, kind?, title?, json? }:
 // needs edit on the drive; no drive and no parent page means My drive.
 documentRoutes.post('/', async (c) => {
   try {
@@ -278,7 +286,7 @@ documentRoutes.post('/', async (c) => {
       const fromTemplate = body.template ? await templateContentInTx(tx, user.id, user.org_id, body.template) : null;
       const { document, finish: afterCommit } = await createDocumentInTx(tx, {
         orgId: user.org_id, userId: user.id, driveId: body.drive_id, folderId: body.folder_id, parentDocumentId: body.parent_document_id,
-        title: body.title ?? fromTemplate?.title, json: fromTemplate?.json ?? body.json,
+        kind: body.kind, title: body.title ?? fromTemplate?.title, json: fromTemplate?.json ?? body.json,
       });
       if (fromTemplate) await linkTemplateFilesInTx(tx, user.org_id, user.id, document.id, fromTemplate.linkFileIds);
       return { view: await viewerDocumentInTx(tx, user.id, user.org_id, document.id), finish: afterCommit };
@@ -362,12 +370,35 @@ documentRoutes.get('/:id', async (c) => {
         .where(and(eq(documents.id, documentId), eq(documents.org_id, user.org_id), eq(documents.is_deleted, false)))
         .limit(1);
       if (!row) return null;
+      if (row.document.kind === 'spreadsheet' && !sheetsEnabled()) return null;
       if (documentGetHookForTest) await documentGetHookForTest(documentId);
       const driveVisible = (await driveRoleFor(user.id, user.org_id, row.drive.id, tx)) !== null;
       const breadcrumb = await documentBreadcrumb(documentId, { orgId: user.org_id, userId: user.id }, tx);
       const document = row.document;
+      let sheetPayload: { snapshot: unknown; computed: unknown; row_count: number; col_count: number; populated_cell_count: number } | undefined;
+      if (document.kind === 'spreadsheet' && withContent) {
+        const [sheetRow] = await tx.select({
+          snapshot_json: documentSpreadsheets.snapshot_json,
+          computed_json: documentSpreadsheets.computed_json,
+          row_count: documentSpreadsheets.row_count,
+          col_count: documentSpreadsheets.col_count,
+          populated_cell_count: documentSpreadsheets.populated_cell_count,
+        }).from(documentSpreadsheets)
+          .where(and(eq(documentSpreadsheets.org_id, user.org_id), eq(documentSpreadsheets.document_id, documentId)))
+          .limit(1);
+        if (sheetRow) {
+          sheetPayload = {
+            snapshot: sheetRow.snapshot_json,
+            computed: sheetRow.computed_json,
+            row_count: sheetRow.row_count,
+            col_count: sheetRow.col_count,
+            populated_cell_count: sheetRow.populated_cell_count,
+          };
+        }
+      }
       return {
         id: document.id,
+        kind: document.kind,
         title: document.title,
         icon: document.icon,
         drive: { id: row.drive.id, name: driveVisible ? row.drive.name : null, kind: driveVisible ? row.drive.kind : null },
@@ -379,7 +410,8 @@ documentRoutes.get('/:id', async (c) => {
         last_edited_at: document.last_edited_at,
         is_template: document.is_template,
         live,
-        ...(withContent ? { content_json: document.content_json } : {}),
+        ...(withContent && document.kind === 'document' ? { content_json: document.content_json } : {}),
+        ...(sheetPayload ? { sheet: sheetPayload } : {}),
       };
     }, READ_SNAPSHOT);
     if (!body) return c.json(NOT_FOUND, 404);
@@ -618,6 +650,11 @@ documentRoutes.get('/:id/authors', async (c) => {
     const user = c.get('user');
     const documentId = c.req.param('id');
     await assertHistoryDetailAccess({ orgId: user.org_id, userId: user.id, documentId, min: 'edit' });
+    const [kindRow] = await db.select({ kind: documents.kind }).from(documents)
+      .where(and(eq(documents.id, documentId), eq(documents.org_id, user.org_id))).limit(1);
+    if (kindRow?.kind === 'spreadsheet') {
+      return c.json({ error: 'Block authorship is not available for spreadsheets', code: 'WRONG_DOCUMENT_KIND' }, 400);
+    }
     // The live credits first, then the record: a credit released in between was recorded before it was released,
     // so the record read after it holds it (VID-Q2 review round 2).
     const live = liveBlockCreditsOf(documentId, user.org_id);
