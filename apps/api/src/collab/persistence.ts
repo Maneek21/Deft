@@ -32,7 +32,7 @@ import { isDeepStrictEqual } from 'node:util';
 import { and, eq, sql } from 'drizzle-orm';
 import type { PgUpdateSetSource } from 'drizzle-orm/pg-core';
 import * as Y from 'yjs';
-import { documents } from '@deft/db/documents';
+import { documents, type DocumentKind } from '@deft/db/documents';
 import { DOCUMENT_FRAGMENT, ensureBlockIds, jsonToText, jsonToYDoc, yDocToJson } from '@deft/doc-schema';
 import { db } from '../lib/db.js';
 import { writeBackBlockIds } from './block-ids.js';
@@ -141,16 +141,18 @@ export async function runStoredListeners(e: DocumentStoredEvent): Promise<void> 
 export type DocumentStateRow = {
   orgId: string;
   driveId: string;
+  kind: DocumentKind;
   revision: number;
   isDeleted: boolean;
   json: JSONContent;
   state: Uint8Array | null;
 };
 
-function stateRow(row: { org_id: string; drive_id: string; revision: number; is_deleted: boolean; content_json: unknown; ydoc_state: Buffer | null }): DocumentStateRow {
+function stateRow(row: { org_id: string; drive_id: string; kind: DocumentKind; revision: number; is_deleted: boolean; content_json: unknown; ydoc_state: Buffer | null }): DocumentStateRow {
   return {
     orgId: row.org_id,
     driveId: row.drive_id,
+    kind: row.kind,
     revision: Number(row.revision),
     isDeleted: row.is_deleted,
     json: row.content_json as JSONContent,
@@ -159,7 +161,7 @@ function stateRow(row: { org_id: string; drive_id: string; revision: number; is_
 }
 
 const stateColumns = {
-  org_id: documents.org_id, drive_id: documents.drive_id, revision: documents.revision, is_deleted: documents.is_deleted,
+  org_id: documents.org_id, drive_id: documents.drive_id, kind: documents.kind, revision: documents.revision, is_deleted: documents.is_deleted,
   content_json: documents.content_json, ydoc_state: documents.ydoc_state,
 };
 

@@ -155,6 +155,7 @@ import { onDocumentAccessChanged, type DocumentAccessChange } from '../lib/docum
 import { DEFTY_EMAIL } from '../lib/defty-identity.js';
 import { logId } from '../lib/log-metadata.js';
 import { isPausedStart } from '../lib/paused-start.js';
+import { sheetsEnabled } from '../lib/sheets-flag.js';
 import { socketOriginAllowed } from '../lib/web-origins.js';
 import { verifyWebAccess, webSessionEvents } from '../lib/web-sessions.js';
 import { captureRealtimeAccessGeneration, isRealtimeAccessGenerationCurrent } from '../socket.js';
@@ -2046,6 +2047,9 @@ export async function writeDocument(i: {
     mutate: i.mutate,
     inTransaction: i.inTransaction,
     check: async (tx, row) => {
+      if (row.kind === 'spreadsheet' && !sheetsEnabled() && i.actor.kind !== 'system') {
+        throw new DocumentWriteRefused('FORBIDDEN');
+      }
       agentAlsoChecked = null;
       if (askedBy !== null) {
         const [agent] = await tx.select({ email: users.email, kind: users.kind, employeeId: users.agent_employee_id }).from(users)

@@ -21,6 +21,8 @@ export const SHEET_LIMITS = {
   maxCellChars: 4_096,
   /** Maximum character length of a formula string. */
   maxFormulaChars: 2_048,
+  /** Maximum rows spanned by a single spreadsheet comment anchor. */
+  maxCommentRows: 500,
   /** Maximum pick-list options per select column. */
   maxSelectOptions: 100,
   /** Maximum character length of a column name or pick-list label. */

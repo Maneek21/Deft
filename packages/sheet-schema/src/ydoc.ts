@@ -21,8 +21,31 @@ import {
 export const SHEET_META_KEY = 'sheet_meta';
 export const SHEET_ROWS_KEY = 'sheet_rows';
 export const SHEET_COLS_KEY = 'sheet_cols';
+export const SHEET_DELETED_ROWS_KEY = 'sheet_deleted_rows';
+export const SHEET_DELETED_COLS_KEY = 'sheet_deleted_cols';
 export const SHEET_COL_META_KEY = 'sheet_col_meta';
 export const SHEET_CELLS_KEY = 'sheet_cells';
+
+export const SHEET_YDOC_KEYS = Object.freeze({
+  meta: SHEET_META_KEY,
+  rows: SHEET_ROWS_KEY,
+  cols: SHEET_COLS_KEY,
+  deletedRows: SHEET_DELETED_ROWS_KEY,
+  deletedCols: SHEET_DELETED_COLS_KEY,
+  colMeta: SHEET_COL_META_KEY,
+  cells: SHEET_CELLS_KEY,
+});
+
+const ALLOWED_SHEET_ROOT_KEYS = new Set<string>([
+  SHEET_META_KEY,
+  SHEET_ROWS_KEY,
+  SHEET_COLS_KEY,
+  SHEET_DELETED_ROWS_KEY,
+  SHEET_DELETED_COLS_KEY,
+  SHEET_COL_META_KEY,
+  SHEET_CELLS_KEY,
+  'deft_meta',
+]);
 
 const COLUMN_TYPE_SET = new Set<string>(COLUMN_TYPES);
 const CURRENCY_SET = new Set<string>(CURRENCY_CODES);
@@ -253,10 +276,18 @@ export function validateSheetSnapshot(input: unknown, options: { allowOverCellCa
   return { meta, rows, cols, colMeta, cells };
 }
 
-/** Fast count of live populated cells in a spreadsheet Y.Doc (for collab size gating). */
+/** Fast count of live (non-tombstoned) populated cells in a spreadsheet Y.Doc (for collab size gating). */
 export function countPopulatedCellsInYDoc(doc: Y.Doc): number {
-  const rowSet = new Set(doc.getArray<string>(SHEET_ROWS_KEY).toArray());
-  const colSet = new Set(doc.getArray<string>(SHEET_COLS_KEY).toArray());
+  const deletedRows = doc.getMap<unknown>(SHEET_DELETED_ROWS_KEY);
+  const deletedCols = doc.getMap<unknown>(SHEET_DELETED_COLS_KEY);
+  const rowSet = new Set<string>();
+  for (const r of doc.getArray<string>(SHEET_ROWS_KEY).toArray()) {
+    if (isValidRowId(r) && deletedRows.get(r) !== true) rowSet.add(r);
+  }
+  const colSet = new Set<string>();
+  for (const c of doc.getArray<string>(SHEET_COLS_KEY).toArray()) {
+    if (isValidColId(c) && deletedCols.get(c) !== true) colSet.add(c);
+  }
   const yCells = doc.getMap<CellRawValue>(SHEET_CELLS_KEY);
   let count = 0;
   yCells.forEach((value, key) => {
@@ -267,6 +298,58 @@ export function countPopulatedCellsInYDoc(doc: Y.Doc): number {
   return count;
 }
 
+/**
+ * Structural-only pre-apply validator for spreadsheet Y.Docs (spec §1.4).
+ * Runs on every incoming collab update before apply/broadcast without running
+ * formula evaluation. Rejects disallowed root keys, invalid IDs/tombstones,
+ * non-primitive or over-length cells, oversized dimensions, and (unless
+ * `allowOverCellCap` is set for shrink checks) > 40,000 populated cells.
+ */
+export function validateSheetYDoc(doc: Y.Doc, options: { allowOverCellCap?: boolean } = {}): { populatedCells: number } {
+  for (const [rootKey, sharedType] of doc.share.entries()) {
+    if (ALLOWED_SHEET_ROOT_KEYS.has(rootKey)) continue;
+    // Reject any non-allowlisted shared type that holds content (e.g. TipTap XmlFragment or rogue map).
+    if (sharedType._length > 0 || sharedType._start !== null || sharedType._map.size > 0) {
+      throw new SheetValidationError('INVALID_SHEET', `Disallowed Y.Doc root key: ${rootKey}`);
+    }
+  }
+
+  const yMeta = doc.getMap<unknown>(SHEET_META_KEY);
+  yMeta.forEach((val, key) => {
+    if (key !== 'formatVersion' && key !== 'frozenRows' && key !== 'frozenCols') {
+      throw new SheetValidationError('INVALID_SHEET', `Disallowed sheet_meta key: ${key}`);
+    }
+    if (typeof val !== 'number' || !Number.isInteger(val)) {
+      throw new SheetValidationError('INVALID_SHEET', `Invalid sheet_meta value for ${key}`);
+    }
+  });
+
+  const yDeletedRows = doc.getMap<unknown>(SHEET_DELETED_ROWS_KEY);
+  yDeletedRows.forEach((val, key) => {
+    if (!isValidRowId(key) || val !== true) {
+      throw new SheetValidationError('INVALID_SHEET', 'Invalid deleted row tombstone');
+    }
+  });
+  const yDeletedCols = doc.getMap<unknown>(SHEET_DELETED_COLS_KEY);
+  yDeletedCols.forEach((val, key) => {
+    if (!isValidColId(key) || val !== true) {
+      throw new SheetValidationError('INVALID_SHEET', 'Invalid deleted column tombstone');
+    }
+  });
+
+  // Validate every stored cell key & primitive even if its row/col is tombstoned or orphaned.
+  const yCells = doc.getMap<unknown>(SHEET_CELLS_KEY);
+  yCells.forEach((val, key) => {
+    if (!parseCellKey(key)) {
+      throw new SheetValidationError('INVALID_SHEET', 'Invalid cell key in sheet_cells');
+    }
+    normalizeCellRawValue(val);
+  });
+
+  const snap = yDocToSheet(doc, options);
+  return { populatedCells: Object.keys(snap.cells).length };
+}
+
 /** Builds a fresh Y.Doc from a validated `SheetSnapshotV1`. */
 export function sheetToYDoc(snapshot: SheetSnapshotV1): Y.Doc {
   const valid = validateSheetSnapshot(snapshot);
@@ -275,19 +358,26 @@ export function sheetToYDoc(snapshot: SheetSnapshotV1): Y.Doc {
   return doc;
 }
 
-/** Extracts and validates a `SheetSnapshotV1` from a live `Y.Doc`. */
+/** Extracts and validates a `SheetSnapshotV1` from a live `Y.Doc`, excluding tombstoned rows/cols. */
 export function yDocToSheet(doc: Y.Doc, options: { allowOverCellCap?: boolean } = {}): SheetSnapshotV1 {
   const yMeta = doc.getMap<unknown>(SHEET_META_KEY);
   const yRows = doc.getArray<string>(SHEET_ROWS_KEY);
   const yCols = doc.getArray<string>(SHEET_COLS_KEY);
+  const yDeletedRows = doc.getMap<unknown>(SHEET_DELETED_ROWS_KEY);
+  const yDeletedCols = doc.getMap<unknown>(SHEET_DELETED_COLS_KEY);
   const yColMeta = doc.getMap<ColumnMeta>(SHEET_COL_META_KEY);
   const yCells = doc.getMap<CellRawValue>(SHEET_CELLS_KEY);
 
-  // Deduplicate defensively in case concurrent Yjs array merges ever produce duplicates.
+  // Exclude tombstoned IDs (so delayed socket deletes never resurrect across server sort)
+  // and deduplicate defensively if concurrent Yjs merges ever produce duplicates.
   const rows: string[] = [];
   const rowSet = new Set<string>();
   for (const r of yRows.toArray()) {
-    if (isValidRowId(r) && !rowSet.has(r)) {
+    if (!isValidRowId(r)) {
+      throw new SheetValidationError('INVALID_SHEET', 'Invalid row ID in sheet_rows');
+    }
+    if (yDeletedRows.get(r) === true) continue;
+    if (!rowSet.has(r)) {
       rowSet.add(r);
       rows.push(r);
     }
@@ -295,7 +385,11 @@ export function yDocToSheet(doc: Y.Doc, options: { allowOverCellCap?: boolean } 
   const cols: string[] = [];
   const colSet = new Set<string>();
   for (const c of yCols.toArray()) {
-    if (isValidColId(c) && !colSet.has(c)) {
+    if (!isValidColId(c)) {
+      throw new SheetValidationError('INVALID_SHEET', 'Invalid column ID in sheet_cols');
+    }
+    if (yDeletedCols.get(c) === true) continue;
+    if (!colSet.has(c)) {
       colSet.add(c);
       cols.push(c);
     }
@@ -308,7 +402,11 @@ export function yDocToSheet(doc: Y.Doc, options: { allowOverCellCap?: boolean } 
 
   const cells: Record<string, unknown> = {};
   yCells.forEach((val, key) => {
-    cells[key] = val;
+    const parsed = parseCellKey(key);
+    if (!parsed) throw new SheetValidationError('INVALID_SHEET', 'Invalid cell key in sheet_cells');
+    if (rowSet.has(parsed.rowId) && colSet.has(parsed.colId)) {
+      cells[key] = val;
+    }
   });
 
   return validateSheetSnapshot(
@@ -327,7 +425,8 @@ export function yDocToSheet(doc: Y.Doc, options: { allowOverCellCap?: boolean } 
   );
 }
 
-/** Replaces the full contents of `doc` with `snapshot` in ONE atomic Yjs transaction. */
+/** Replaces the full contents of `doc` with `snapshot` in ONE atomic Yjs transaction,
+ * clearing tombstones for any IDs restored by `snapshot`. */
 export function applySheetSnapshotToYDoc(doc: Y.Doc, snapshot: SheetSnapshotV1, origin?: unknown): void {
   const valid = validateSheetSnapshot(snapshot);
   doc.transact(() => {
@@ -335,6 +434,15 @@ export function applySheetSnapshotToYDoc(doc: Y.Doc, snapshot: SheetSnapshotV1, 
     yMeta.set('formatVersion', 1);
     yMeta.set('frozenRows', valid.meta.frozenRows);
     yMeta.set('frozenCols', valid.meta.frozenCols);
+
+    const yDeletedRows = doc.getMap<boolean>(SHEET_DELETED_ROWS_KEY);
+    for (const rowId of valid.rows) {
+      if (yDeletedRows.has(rowId)) yDeletedRows.delete(rowId);
+    }
+    const yDeletedCols = doc.getMap<boolean>(SHEET_DELETED_COLS_KEY);
+    for (const colId of valid.cols) {
+      if (yDeletedCols.has(colId)) yDeletedCols.delete(colId);
+    }
 
     const yRows = doc.getArray<string>(SHEET_ROWS_KEY);
     if (yRows.length > 0) yRows.delete(0, yRows.length);
@@ -362,3 +470,14 @@ export function applySheetSnapshotToYDoc(doc: Y.Doc, snapshot: SheetSnapshotV1, 
     }
   }, origin);
 }
+
+/** Encodes a spreadsheet Y.Doc as a binary update. */
+export function encodeSheetYDoc(doc: Y.Doc): Uint8Array {
+  return Y.encodeStateAsUpdate(doc);
+}
+
+// Canonical aliases used across api/web packages.
+export const createEmptySnapshot = createEmptySheetSnapshot;
+export const snapshotToYDoc = sheetToYDoc;
+export const yDocToSnapshot = yDocToSheet;
+export const applySnapshotToYDoc = applySheetSnapshotToYDoc;

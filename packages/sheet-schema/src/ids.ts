@@ -25,6 +25,7 @@ export function newRowId(existing?: ReadonlySet<string>): string {
   }
   throw new Error('Could not generate unique row ID');
 }
+export const generateRowId = newRowId;
 
 /** Generates a unique 8-char stable column ID (`c` + 7 base62 chars). */
 export function newColId(existing?: ReadonlySet<string>): string {
@@ -34,6 +35,7 @@ export function newColId(existing?: ReadonlySet<string>): string {
   }
   throw new Error('Could not generate unique column ID');
 }
+export const generateColId = newColId;
 
 export function isValidRowId(id: unknown): id is string {
   return typeof id === 'string' && ROW_ID_RE.test(id);
@@ -63,6 +65,7 @@ export function colIndexToLetter(index: number): string {
   }
   return out;
 }
+export const columnIndexToLetter = colIndexToLetter;
 
 /** Excel column letters -> 0-based index (`'A' -> 0`, `'Z' -> 25`, `'AA' -> 26`, `'AX' -> 49`). Returns -1 on invalid input. */
 export function letterToColIndex(letters: string): number {

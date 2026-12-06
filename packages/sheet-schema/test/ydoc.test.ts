@@ -7,8 +7,11 @@ import {
   colIndexToLetter,
   countPopulatedCellsInYDoc,
   createEmptySheetSnapshot,
+  escapeLiteralCell,
   formatA1Range,
   formatA1Ref,
+  isEscapedLiteralRaw,
+  isFormulaRaw,
   letterToColIndex,
   newColId,
   newRowId,
@@ -16,11 +19,15 @@ import {
   parseA1Ref,
   parseCellKey,
   SHEET_CELLS_KEY,
+  SHEET_DELETED_ROWS_KEY,
   SHEET_LIMITS,
+  SHEET_ROWS_KEY,
   sheetToYDoc,
   SheetValidationError,
   SPREADSHEET_SHELL_CONTENT,
+  unescapeLiteralCell,
   validateSheetSnapshot,
+  validateSheetYDoc,
   yDocToSheet,
 } from '../src/index.js';
 
@@ -139,4 +146,48 @@ test('SPREADSHEET_SHELL_CONTENT sentinel is frozen and distinct from TipTap doc'
   assert.equal(Object.isFrozen(SPREADSHEET_SHELL_CONTENT), true);
   assert.equal(SPREADSHEET_SHELL_CONTENT.type, 'spreadsheet_shell');
   assert.notEqual((SPREADSHEET_SHELL_CONTENT as { type: string }).type, 'doc');
+});
+
+test('validateSheetYDoc rejects disallowed root keys and honors deletion tombstones across concurrent sort & restore', () => {
+  const snap = createEmptySheetSnapshot(3, 2);
+  const doc = sheetToYDoc(snap);
+  try {
+    assert.deepEqual(validateSheetYDoc(doc), { populatedCells: 0 });
+
+    // Tombstoning row 1 excludes it even if a concurrent sort re-inserts it in sheet_rows
+    const r1 = snap.rows[1]!;
+    doc.transact(() => {
+      doc.getMap<boolean>(SHEET_DELETED_ROWS_KEY).set(r1, true);
+      doc.getArray<string>(SHEET_ROWS_KEY).push([r1]);
+    });
+    const afterTombstone = yDocToSheet(doc);
+    assert.equal(afterTombstone.rows.includes(r1), false);
+    assert.equal(afterTombstone.rows.length, 2);
+
+    // Version restore clears the tombstone and brings r1 back
+    applySheetSnapshotToYDoc(doc, snap);
+    const afterRestore = yDocToSheet(doc);
+    assert.equal(afterRestore.rows.includes(r1), true);
+    assert.equal(afterRestore.rows.length, 3);
+
+    // Rogue root shared type is refused pre-apply
+    doc.getMap('rogue_root').set('x', 1);
+    assert.throws(() => validateSheetYDoc(doc), (err: unknown) => {
+      return err instanceof SheetValidationError && err.code === 'INVALID_SHEET';
+    });
+  } finally {
+    doc.destroy();
+  }
+});
+
+test('reversible leading-apostrophe literal escaping distinguishes formulas from literal strings', () => {
+  assert.equal(isFormulaRaw('=SUM(A1:A5)'), true);
+  assert.equal(isFormulaRaw("'=SUM(A1:A5)"), false);
+  assert.equal(isEscapedLiteralRaw("'=SUM(A1:A5)"), true);
+  assert.equal(escapeLiteralCell('=SUM(A1:A5)'), "'=SUM(A1:A5)");
+  assert.equal(unescapeLiteralCell(escapeLiteralCell('=SUM(A1:A5)')), '=SUM(A1:A5)');
+  assert.equal(escapeLiteralCell("'hello"), "''hello");
+  assert.equal(unescapeLiteralCell(escapeLiteralCell("'hello")), "'hello");
+  assert.equal(escapeLiteralCell('plain'), 'plain');
+  assert.equal(unescapeLiteralCell('plain'), 'plain');
 });

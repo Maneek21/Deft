@@ -98,6 +98,12 @@ test('creating a spreadsheet creates both documents (kind=spreadsheet) and docum
       /not a spreadsheet/,
     );
 
+    // Trigger must refuse mutating documents.kind after creation.
+    await assert.rejects(
+      fx!.client.query(`UPDATE documents SET kind = 'document' WHERE id = $1`, [created.document.id]),
+      /immutable/,
+    );
+
     // GET /:id?content=1 returns sheet payload and never leaks shell sentinel as content_json.
     const getRes = await fx!.request(fx!.people.member, 'GET', `/api/documents/${created.document.id}?content=1`);
     assert.equal(getRes.status, 200);

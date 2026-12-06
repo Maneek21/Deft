@@ -112,6 +112,7 @@ import { readCurrentDocument } from '../collab/server.js';
 import { loadActionRequesterIds, requesterActionColumns, type RequesterActionRow } from './agent-action-requester.js';
 import { resolveAttentionBySource, syncNotificationToAttention } from './attention.js';
 import { db, writeUnderDbAdvisoryLease, type DbAdvisoryLease } from './db.js';
+import { sheetsEnabled } from './sheets-flag.js';
 import { DEFTY_EMAIL } from './defty-identity.js';
 import { documentRoleFor, roleAtLeast, visibleDocumentCondition } from './document-access.js';
 import { emitVisibleNotifications } from './notification-delivery.js';
@@ -550,6 +551,13 @@ export async function executeDocumentEditAction(i: { orgId: string; actionId: st
   if (!token || s.status !== 'applying' || s.claim_token !== token || !s.selected_block_ids?.length || s.reviewed_revision === null) {
     return retry('SUGGESTION_ALREADY_RESOLVING', RESOLVING_MESSAGE);
   }
+  if (!sheetsEnabled()) {
+    const [docKind] = await db.select({ kind: documents.kind }).from(documents)
+      .where(and(eq(documents.id, s.document_id), eq(documents.org_id, i.orgId))).limit(1);
+    if (docKind?.kind === 'spreadsheet') {
+      return retry('FEATURE_DISABLED', 'Spreadsheets are currently disabled');
+    }
+  }
   // Checked again at execution (consult): the asker still edits the document, and keeps the chat the action came from.
   if (!roleAtLeast(await documentRoleFor(s.asker_user_id, i.orgId, s.document_id), 'edit')) {
     return cancelAfterFailure(i.actionId, token, SUGGESTION_ACCESS_LOST_REASON);
@@ -939,6 +947,11 @@ async function askersSuggestion(i: { orgId: string; suggestionId: string; userId
   const [row] = await db.select().from(documentSuggestions)
     .where(and(eq(documentSuggestions.id, i.suggestionId), eq(documentSuggestions.org_id, i.orgId))).limit(1);
   if (!row || (i.documentId !== undefined && row.document_id !== i.documentId)) throw notFound();
+  if (!sheetsEnabled()) {
+    const [docKind] = await db.select({ kind: documents.kind }).from(documents)
+      .where(and(eq(documents.id, row.document_id), eq(documents.org_id, i.orgId))).limit(1);
+    if (docKind?.kind === 'spreadsheet') throw notFound();
+  }
   if (!(await documentRoleFor(i.userId, i.orgId, row.document_id))) throw notFound();
   if (row.asker_user_id !== i.userId) throw notRequester();
   return row;
@@ -1002,6 +1015,11 @@ export type SuggestionList = {
  * together as "A collaborator".
  */
 export async function listDocumentSuggestions(i: { orgId: string; documentId: string; userId: string }): Promise<SuggestionList> {
+  if (!sheetsEnabled()) {
+    const [docKind] = await db.select({ kind: documents.kind }).from(documents)
+      .where(and(eq(documents.id, i.documentId), eq(documents.org_id, i.orgId))).limit(1);
+    if (docKind?.kind === 'spreadsheet') throw new DocumentRefusal(404, 'NOT_FOUND', 'Document not found');
+  }
   if (!(await documentRoleFor(i.userId, i.orgId, i.documentId))) throw new DocumentRefusal(404, 'NOT_FOUND', 'Document not found');
   const rows = await db.select({
     id: documentSuggestions.id, asker: documentSuggestions.asker_user_id, created_at: documentSuggestions.created_at,
@@ -1122,6 +1140,7 @@ function refusalOf(result: { status: string; code?: string; message?: string }):
     case 'BUSY': return new DocumentWriteRefused('BUSY');
     case 'NOT_REQUESTER': return notRequester();
     case 'FORBIDDEN': return new DocumentRefusal(403, 'FORBIDDEN', 'You can no longer act on this suggestion');
+    case 'FEATURE_DISABLED': return notFound();
     case 'EXECUTE_FAILED': return new DocumentRefusal(409, 'SUGGESTION_NOT_APPLIED', 'This suggestion could not be applied, so it was closed. Ask again for a new one.');
     default: return resolving();
   }
