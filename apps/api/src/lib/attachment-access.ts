@@ -15,7 +15,7 @@ import {
   tasks,
 } from '@deft/db/schema';
 import { db } from './db.js';
-import { documentAttachmentReadableSql } from './document-attachment-access.js';
+import { documentAttachmentReadableForPersonSql } from './document-attachment-access.js';
 import { visibleTaskCondition } from './task-visibility.js';
 import { unjoinedPublicSpaceReadableSql } from './space-membership.js';
 
@@ -71,11 +71,13 @@ export async function canAccessAttachmentTask(
 /**
  * For a query over document_attachments: the link admits `userId`
  * (document-attachment-access.ts: view while the file is in the document,
- * edit otherwise).
+ * edit otherwise; a guest only while it is in the document or for a link
+ * they added, G2).
  */
 function documentImageReadableSql(userId: string, orgId: string): SQL {
-  return documentAttachmentReadableSql(userId, orgId, {
+  return documentAttachmentReadableForPersonSql(userId, orgId, {
     documentId: sql`${documentAttachments.document_id}`, inCurrent: sql`${documentAttachments.in_current}`,
+    addedBy: sql`${documentAttachments.added_by}`,
   });
 }
 
