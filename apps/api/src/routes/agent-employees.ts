@@ -3777,9 +3777,7 @@ agentEmployeeRoutes.patch('/:id/document-access', async (c) => {
     const managed = await manageAgent({ userId: user.id, orgId: user.org_id }, employee.id,
       (tx) => setDocumentAccessInTx(tx, user.org_id, employee.id, parsed.data));
     if (!managed.ok) return managementRefused(c, managed);
-    if (!managed.value.token) {
-      return c.json({ error: 'This agent has no MCP token yet. Generate one first.', code: 'NO_TOKEN' }, 409);
-    }
+    // With no live token there is nothing to change: `token: false` says so (the Developer page asks for a token first).
     return c.json({ document_access: managed.value });
   } catch (err) {
     console.error('Failed to change agent document access:');
