@@ -65,6 +65,9 @@ export function SheetGrid({
   activeCommentId,
   onOpenComment,
   onComment,
+  onExportCsv,
+  onImportCsvFile,
+  csvBusy,
 }: {
   model: SheetModel;
   canEdit: boolean;
@@ -74,6 +77,9 @@ export function SheetGrid({
   activeCommentId?: string | null;
   onOpenComment?: (commentId: string) => void;
   onComment?: (draft: CommentDraft) => void;
+  onExportCsv?: () => void;
+  onImportCsvFile?: (file: File) => void;
+  csvBusy?: boolean;
 }) {
   const scrollRef = useRef<HTMLDivElement>(null);
   const gridRef = useRef<HTMLDivElement>(null);
@@ -844,6 +850,9 @@ export function SheetGrid({
         colCount={snapshot.cols.length}
         populatedCount={model.populatedCount}
         sizeWarning={model.sizeWarning}
+        onExportCsv={onExportCsv}
+        onImportCsvFile={onImportCsvFile}
+        csvBusy={csvBusy}
       />
 
       <SheetFormulaBar

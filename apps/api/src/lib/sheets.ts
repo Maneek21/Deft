@@ -3,18 +3,27 @@ import { and, eq } from 'drizzle-orm';
 import * as Y from 'yjs';
 import { documents, documentSpreadsheets } from '@deft/db/documents';
 import {
+  applySnapshotToYDoc,
   cellKey,
+  CsvLimitError,
+  csvToSheetSnapshot,
   evaluateSheet,
+  generateColId,
+  generateRowId,
   SHEET_LIMITS,
   SHEET_YDOC_KEYS,
+  sheetToCsv,
   yDocToSnapshot,
   type ComputedCellValue,
   type SheetComputedV1,
   type SheetSnapshotV1,
+  type SheetVersionEnvelopeV1,
 } from '@deft/sheet-schema';
+import type { JSONContent } from '../collab/persistence.js';
 import { readLiveDocument, writeDocument } from '../collab/server.js';
 import { db } from './db.js';
 import { documentRoleFor, roleAtLeast } from './document-access.js';
+import { createVersionInTx, withAutomaticVersionsPaused } from './document-versions.js';
 import { DocumentRefusal } from './documents.js';
 import { sheetsEnabled } from './sheets-flag.js';
 
@@ -259,4 +268,216 @@ export async function sortSheetPermanently(i: {
   });
 
   return { revision: written.revision, rowCount };
+}
+
+function safeCsvFilename(title: string): string {
+  const cleaned = title.replace(/[^A-Za-z0-9._-]+/g, '_').replace(/^_+|_+$/g, '').slice(0, 80);
+  return `${cleaned || 'spreadsheet'}.csv`;
+}
+
+/**
+ * Exports a spreadsheet's current live evaluated values as RFC 4180 CSV with
+ * mandatory CWE-1236 formula-injection neutralization (spec §9.2).
+ */
+export async function exportSheetAsCsv(i: {
+  orgId: string;
+  userId: string;
+  documentId: string;
+  strictNeutralize?: boolean;
+}): Promise<{ csv: string; filename: string }> {
+  if (!sheetsEnabled()) throw new DocumentRefusal(404, 'NOT_FOUND', 'Document not found');
+  const role = await documentRoleFor(i.userId, i.orgId, i.documentId);
+  if (!role) throw new DocumentRefusal(404, 'NOT_FOUND', 'Document not found');
+
+  const [docRow] = await db.select({ title: documents.title, kind: documents.kind, is_deleted: documents.is_deleted })
+    .from(documents)
+    .where(and(eq(documents.id, i.documentId), eq(documents.org_id, i.orgId)))
+    .limit(1);
+  if (!docRow || docRow.is_deleted) throw new DocumentRefusal(404, 'NOT_FOUND', 'Document not found');
+  if (docRow.kind !== 'spreadsheet') {
+    throw new DocumentRefusal(400, 'WRONG_DOCUMENT_KIND', 'Only spreadsheets can be exported as CSV');
+  }
+
+  const sheet = await readCurrentSheet(i.orgId, i.documentId);
+  if (!sheet) throw new DocumentRefusal(404, 'NOT_FOUND', 'Document not found');
+
+  // M8 post-live-read access recheck before returning live cells.
+  const roleNow = await documentRoleFor(i.userId, i.orgId, i.documentId);
+  if (!roleNow) throw new DocumentRefusal(404, 'NOT_FOUND', 'Document not found');
+
+  const csv = sheetToCsv(sheet.snapshot, sheet.computed, { strictNeutralize: i.strictNeutralize === true });
+  return { csv, filename: safeCsvFilename(docRow.title) };
+}
+
+function mapCsvErrorToRefusal(error: unknown): never {
+  if (error instanceof CsvLimitError) {
+    const status = error.code === 'PAYLOAD_TOO_LARGE' ? 413 : 400;
+    throw new DocumentRefusal(status, error.code, error.message);
+  }
+  throw error;
+}
+
+/**
+ * Imports CSV text into an existing spreadsheet (replace or append) through
+ * `writeDocument` (`reason: 'import'`), recording pre- and post-import versions
+ * atomically (spec §9.1).
+ */
+export async function importCsvIntoSheet(i: {
+  orgId: string;
+  userId: string;
+  documentId: string;
+  csv: string;
+  mode?: 'replace' | 'append';
+  delimiter?: ',' | ';' | '\t';
+  hasHeader?: boolean;
+  importFormulas?: boolean;
+  expectedRevision?: number;
+}): Promise<{ revision: number; rowCount: number; colCount: number; populatedCellCount: number }> {
+  if (!sheetsEnabled()) throw new DocumentRefusal(404, 'NOT_FOUND', 'Document not found');
+  const role = await documentRoleFor(i.userId, i.orgId, i.documentId);
+  if (!role) throw new DocumentRefusal(404, 'NOT_FOUND', 'Document not found');
+  if (!roleAtLeast(role, 'edit')) {
+    throw new DocumentRefusal(403, 'FORBIDDEN_ROLE', 'You need edit access to import CSV into this spreadsheet');
+  }
+  const [docRow] = await db.select({ kind: documents.kind, is_deleted: documents.is_deleted })
+    .from(documents)
+    .where(and(eq(documents.id, i.documentId), eq(documents.org_id, i.orgId)))
+    .limit(1);
+  if (!docRow || docRow.is_deleted) throw new DocumentRefusal(404, 'NOT_FOUND', 'Document not found');
+  if (docRow.kind !== 'spreadsheet') {
+    throw new DocumentRefusal(400, 'WRONG_DOCUMENT_KIND', 'Only spreadsheets accept CSV import');
+  }
+
+  let imported: SheetSnapshotV1;
+  try {
+    imported = csvToSheetSnapshot(i.csv, {
+      delimiter: i.delimiter,
+      hasHeader: i.hasHeader ?? true,
+      importFormulas: i.importFormulas ?? false,
+    });
+  } catch (error) {
+    mapCsvErrorToRefusal(error);
+  }
+
+  const mode = i.mode ?? 'replace';
+  let rowCount = 0;
+  let colCount = 0;
+  let populatedCellCount = 0;
+
+  const written = await withAutomaticVersionsPaused(i.orgId, i.documentId, () => writeDocument({
+    orgId: i.orgId,
+    documentId: i.documentId,
+    actor: { kind: 'user', userId: i.userId },
+    expectedRevision: i.expectedRevision,
+    reason: 'import',
+    mutate: (ydoc) => {
+      if (mode === 'replace') {
+        applySnapshotToYDoc(ydoc, imported);
+        rowCount = imported.rows.length;
+        colCount = imported.cols.length;
+        populatedCellCount = Object.keys(imported.cells).length;
+        return;
+      }
+
+      // Append mode: preserve existing rows/cols and append imported rows fail-closed.
+      const current = yDocToSnapshot(ydoc);
+      const nextCols = [...current.cols];
+      const existingColSet = new Set(nextCols);
+      const nextColMeta = { ...current.colMeta };
+      while (nextCols.length < imported.cols.length) {
+        if (nextCols.length >= SHEET_LIMITS.maxCols) {
+          throw new DocumentRefusal(400, 'SHEET_LIMIT_EXCEEDED', `Appending CSV exceeds ${SHEET_LIMITS.maxCols} columns`);
+        }
+        const newColId = generateColId(existingColSet);
+        existingColSet.add(newColId);
+        nextCols.push(newColId);
+        const srcColId = imported.cols[nextCols.length - 1]!;
+        nextColMeta[newColId] = imported.colMeta[srcColId]!;
+      }
+
+      if (current.rows.length + imported.rows.length > SHEET_LIMITS.maxRows) {
+        throw new DocumentRefusal(400, 'SHEET_LIMIT_EXCEEDED', `Appending CSV exceeds ${SHEET_LIMITS.maxRows} rows`);
+      }
+
+      const existingRowSet = new Set(current.rows);
+      const addedRowIds: string[] = [];
+      const rowIdMap = new Map<string, string>();
+      for (const srcRowId of imported.rows) {
+        const newRowId = generateRowId(existingRowSet);
+        existingRowSet.add(newRowId);
+        addedRowIds.push(newRowId);
+        rowIdMap.set(srcRowId, newRowId);
+      }
+
+      const colIdMap = new Map<string, string>();
+      for (let c = 0; c < imported.cols.length; c += 1) {
+        colIdMap.set(imported.cols[c]!, nextCols[c]!);
+      }
+
+      const existingPopulated = Object.keys(current.cells).length;
+      const importedEntries = Object.entries(imported.cells);
+      if (existingPopulated + importedEntries.length > SHEET_LIMITS.maxPopulatedCells) {
+        throw new DocumentRefusal(400, 'SHEET_LIMIT_EXCEEDED', `Appending CSV exceeds ${SHEET_LIMITS.maxPopulatedCells} populated cells`);
+      }
+
+      ydoc.transact(() => {
+        const yRows = ydoc.getArray<string>(SHEET_YDOC_KEYS.rows);
+        const yCols = ydoc.getArray<string>(SHEET_YDOC_KEYS.cols);
+        const yColMeta = ydoc.getMap(SHEET_YDOC_KEYS.colMeta);
+        const yCells = ydoc.getMap(SHEET_YDOC_KEYS.cells);
+        const addedCols = nextCols.slice(current.cols.length);
+        if (addedCols.length > 0) {
+          yCols.push(addedCols);
+          for (const cid of addedCols) yColMeta.set(cid, nextColMeta[cid]);
+        }
+        if (addedRowIds.length > 0) yRows.push(addedRowIds);
+        for (const [oldKey, rawVal] of importedEntries) {
+          const [oldR, oldC] = oldKey.split(':') as [string, string];
+          const newR = rowIdMap.get(oldR);
+          const newC = colIdMap.get(oldC);
+          if (!newR || !newC) continue;
+          let remapped = rawVal;
+          if (typeof rawVal === 'string' && rawVal.startsWith('=')) {
+            remapped = rawVal.replace(/#\{([rc][0-9A-Za-z]{1,12}):([rc][0-9A-Za-z]{1,12})\}/g, (_m, r: string, c: string) => {
+              return `#{${rowIdMap.get(r) ?? r}:${colIdMap.get(c) ?? c}}`;
+            });
+          }
+          yCells.set(cellKey(newR, newC), remapped);
+        }
+      });
+
+      rowCount = current.rows.length + addedRowIds.length;
+      colCount = nextCols.length;
+      populatedCellCount = existingPopulated + importedEntries.length;
+    },
+    inTransaction: async (tx, { beforeSheet, afterSheet }) => {
+      const now = new Date();
+      if (beforeSheet) {
+        const beforeEnv: SheetVersionEnvelopeV1 = { format: 'sheet.v1', sheet: beforeSheet };
+        await createVersionInTx(tx, {
+          orgId: i.orgId,
+          documentId: i.documentId,
+          kind: 'import',
+          name: 'Before CSV import',
+          createdBy: i.userId,
+          json: beforeEnv as unknown as JSONContent,
+          createdAt: new Date(now.getTime() - 1),
+        });
+      }
+      if (afterSheet) {
+        const afterEnv: SheetVersionEnvelopeV1 = { format: 'sheet.v1', sheet: afterSheet };
+        await createVersionInTx(tx, {
+          orgId: i.orgId,
+          documentId: i.documentId,
+          kind: 'import',
+          name: mode === 'append' ? 'CSV import (appended)' : 'CSV import',
+          createdBy: i.userId,
+          json: afterEnv as unknown as JSONContent,
+          createdAt: now,
+        });
+      }
+    },
+  }));
+
+  return { revision: written.revision, rowCount, colCount, populatedCellCount };
 }

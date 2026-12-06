@@ -613,6 +613,7 @@ export function DocumentPage({ documentId, reviewId = null, commentId = null }: 
       body = readOnlySheet
         ? (
           <LazySheetReadOnly
+            documentId={documentId}
             snapshot={readOnlySheet.snapshot}
             computed={readOnlySheet.computed}
             names={names}
@@ -639,6 +640,7 @@ export function DocumentPage({ documentId, reviewId = null, commentId = null }: 
           activeCommentId={activeComment}
           onOpenComment={openComment}
           onComment={canComment ? startComment : undefined}
+          onCsvImported={() => { void revalidate(); }}
         />
       );
     } else {

@@ -80,7 +80,8 @@ import {
   type BuiltInTemplateKey,
 } from '@deft/doc-schema';
 import {
-  createEmptySheetComputed, createEmptySheetSnapshot, sheetToYDoc, SheetValidationError, SPREADSHEET_SHELL_CONTENT, validateSheetSnapshot,
+  createEmptySheetComputed, createEmptySheetSnapshot, evaluateSheet, SHEET_LIMITS, sheetToSearchText, sheetToYDoc,
+  SheetValidationError, SPREADSHEET_SHELL_CONTENT, validateSheetSnapshot,
   type SheetSnapshotV1,
 } from '@deft/sheet-schema';
 import { encodedStateBytes, withinSizeCap } from '../collab/limits.js';
@@ -263,13 +264,18 @@ function initialSpreadsheetContent(sheet: SheetSnapshotV1 | undefined) {
   const sizeBytes = encodedStateBytes(ydoc);
   ydoc.destroy();
   if (!withinSizeCap(0, sizeBytes)) throw new DocumentRefusal(413, 'TOO_LARGE', 'The spreadsheet is too large');
-  const computed = createEmptySheetComputed();
+  const populatedCellCount = Object.keys(snapshot.cells).length;
+  const computed = populatedCellCount > 0
+    ? evaluateSheet(snapshot, { maxDurationMs: SHEET_LIMITS.maxServerEvalMs })
+    : createEmptySheetComputed();
+  const contentText = sheetToSearchText(snapshot, computed, SHEET_LIMITS.maxSearchTextChars);
   return {
     snapshot,
     computed,
+    contentText,
     rowCount: snapshot.rows.length,
     colCount: snapshot.cols.length,
-    populatedCellCount: Object.keys(snapshot.cells).length,
+    populatedCellCount,
     sizeBytes,
   };
 }
@@ -333,7 +339,7 @@ export async function createDocumentInTx(tx: Tx, input: CreateDocumentInput): Pr
   }
   const sheetInit = kind === 'spreadsheet' ? initialSpreadsheetContent(input.sheet) : null;
   const content = kind === 'spreadsheet'
-    ? { content_json: SPREADSHEET_SHELL_CONTENT, content_text: '', size_bytes: sheetInit!.sizeBytes, ydoc_state: null }
+    ? { content_json: SPREADSHEET_SHELL_CONTENT, content_text: sheetInit!.contentText, size_bytes: sheetInit!.sizeBytes, ydoc_state: null }
     : initialContent(input.json);
   const { orgId, userId } = input;
   const actor = actorOf(orgId, userId);

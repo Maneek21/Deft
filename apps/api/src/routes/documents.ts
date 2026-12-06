@@ -129,12 +129,14 @@ import { AGENT_EDIT_MODES, agentEditModeFor, setAgentEditMode } from '../lib/doc
 import { getActiveOrgMembership } from '../lib/org-membership.js';
 import { documentMentionedIn } from '../lib/native-mentions.js';
 import {
-  assertHistoryDetailAccess, getVersion, listVersions, nameVersion, removeVersionContent, restoreVersion, VERSION_PAGE_DEFAULT, VERSION_PAGE_MAX,
+  assertHistoryDetailAccess, createVersionInTx, getVersion, listVersions, nameVersion, removeVersionContent, restoreVersion, VERSION_PAGE_DEFAULT, VERSION_PAGE_MAX,
 } from '../lib/document-versions.js';
 import { compareVersionsDetailed } from '../lib/document-diff.js';
 import { listBlockAuthors, withLiveCredits } from '../lib/document-authors.js';
 import { liveBlockCreditsOf } from '../collab/server.js';
-import { readCurrentSheet, sortSheetPermanently } from '../lib/sheets.js';
+import { exportSheetAsCsv, importCsvIntoSheet, readCurrentSheet, sortSheetPermanently } from '../lib/sheets.js';
+import { CsvLimitError, csvToSheetSnapshot, SHEET_LIMITS, type SheetVersionEnvelopeV1 } from '@deft/sheet-schema';
+import type { JSONContent } from '../collab/persistence.js';
 
 export const documentRoutes = new Hono();
 /** Mounted at /api/document-templates (M1). */
@@ -215,6 +217,25 @@ const sheetSortSchema = z.object({
   col_id: z.string().trim().min(1).max(32),
   direction: z.enum(['asc', 'desc']),
   preserve_header_row: z.boolean().optional(),
+  expected_revision: z.number().int().min(0).optional(),
+}).strict();
+
+const importNewCsvSchema = z.object({
+  drive_id: idSchema.optional(),
+  folder_id: idSchema.nullable().optional(),
+  title: titleSchema.optional(),
+  csv: z.string(),
+  delimiter: z.enum([',', ';', '\t']).optional(),
+  has_header: z.boolean().optional(),
+  import_formulas: z.boolean().optional(),
+}).strict();
+
+const importIntoSheetCsvSchema = z.object({
+  csv: z.string(),
+  mode: z.enum(['replace', 'append']).optional(),
+  delimiter: z.enum([',', ';', '\t']).optional(),
+  has_header: z.boolean().optional(),
+  import_formulas: z.boolean().optional(),
   expected_revision: z.number().int().min(0).optional(),
 }).strict();
 
@@ -302,6 +323,69 @@ documentRoutes.post('/', async (c) => {
     return c.json({ document: view }, 201);
   } catch (error) {
     return failed(c, error, 'create the document');
+  }
+});
+
+// POST /api/documents/import-csv { drive_id?, folder_id?, title?, csv, delimiter?, has_header?, import_formulas? }:
+// creates a new spreadsheet from RFC 4180 CSV (needs edit on drive; fail-closed on size/row/col/cell limits).
+documentRoutes.post('/import-csv', async (c) => {
+  try {
+    if (!sheetsEnabled()) return c.json({ error: 'Spreadsheets are currently disabled', code: 'FEATURE_DISABLED' }, 404);
+    const contentLen = Number(c.req.header('content-length') ?? '0');
+    if (Number.isFinite(contentLen) && contentLen > SHEET_LIMITS.maxCsvImportBytes + 512 * 1024) {
+      return c.json({ error: `CSV exceeds ${SHEET_LIMITS.maxCsvImportBytes} bytes`, code: 'PAYLOAD_TOO_LARGE' }, 413);
+    }
+    const user = c.get('user');
+    const parsed = importNewCsvSchema.safeParse(await jsonBody(c));
+    if (!parsed.success) return invalid(c);
+    const body = parsed.data;
+
+    let snapshot;
+    try {
+      snapshot = csvToSheetSnapshot(body.csv, {
+        delimiter: body.delimiter,
+        hasHeader: body.has_header ?? true,
+        importFormulas: body.import_formulas ?? false,
+      });
+    } catch (error) {
+      if (error instanceof CsvLimitError) {
+        return c.json({ error: error.message, code: error.code }, error.code === 'PAYLOAD_TOO_LARGE' ? 413 : 400);
+      }
+      throw error;
+    }
+
+    const { view, finish } = await db.transaction(async (tx) => {
+      const { document, finish: afterCommit } = await createDocumentInTx(tx, {
+        orgId: user.org_id,
+        userId: user.id,
+        driveId: body.drive_id,
+        folderId: body.folder_id,
+        kind: 'spreadsheet',
+        title: body.title ?? 'Imported spreadsheet',
+        sheet: snapshot,
+      });
+      const env: SheetVersionEnvelopeV1 = { format: 'sheet.v1', sheet: snapshot };
+      await createVersionInTx(tx, {
+        orgId: user.org_id,
+        documentId: document.id,
+        kind: 'import',
+        name: 'CSV import',
+        createdBy: user.id,
+        json: env as unknown as JSONContent,
+      });
+      return { view: await viewerDocumentInTx(tx, user.id, user.org_id, document.id), finish: afterCommit };
+    });
+    await finish();
+    return c.json({
+      document: view,
+      sheet: {
+        row_count: snapshot.rows.length,
+        col_count: snapshot.cols.length,
+        populated_cell_count: Object.keys(snapshot.cells).length,
+      },
+    }, 201);
+  } catch (error) {
+    return failed(c, error, 'import the CSV');
   }
 });
 
@@ -470,6 +554,65 @@ documentRoutes.get('/:id/sheet', async (c) => {
     });
   } catch (error) {
     return failed(c, error, 'load the spreadsheet');
+  }
+});
+
+// GET /api/documents/:id/sheet/export.csv (needs view; CWE-1236 neutralized RFC 4180 CSV download).
+documentRoutes.get('/:id/sheet/export.csv', async (c) => {
+  try {
+    if (!sheetsEnabled()) return c.json(NOT_FOUND, 404);
+    const user = c.get('user');
+    const strictNeutralize = c.req.query('strict_neutralize') === '1';
+    const { csv, filename } = await exportSheetAsCsv({
+      orgId: user.org_id,
+      userId: user.id,
+      documentId: c.req.param('id'),
+      strictNeutralize,
+    });
+    return new Response(csv, {
+      status: 200,
+      headers: {
+        'Content-Type': 'text/csv; charset=utf-8',
+        'Content-Disposition': `attachment; filename="${filename}"`,
+        'X-Content-Type-Options': 'nosniff',
+        'Cache-Control': 'no-store',
+      },
+    });
+  } catch (error) {
+    return failed(c, error, 'export the spreadsheet');
+  }
+});
+
+// POST /api/documents/:id/sheet/import-csv (needs edit; replace or append CSV into existing spreadsheet).
+documentRoutes.post('/:id/sheet/import-csv', async (c) => {
+  try {
+    if (!sheetsEnabled()) return c.json(NOT_FOUND, 404);
+    const contentLen = Number(c.req.header('content-length') ?? '0');
+    if (Number.isFinite(contentLen) && contentLen > SHEET_LIMITS.maxCsvImportBytes + 512 * 1024) {
+      return c.json({ error: `CSV exceeds ${SHEET_LIMITS.maxCsvImportBytes} bytes`, code: 'PAYLOAD_TOO_LARGE' }, 413);
+    }
+    const user = c.get('user');
+    const parsed = importIntoSheetCsvSchema.safeParse(await jsonBody(c));
+    if (!parsed.success) return invalid(c);
+    const imported = await importCsvIntoSheet({
+      orgId: user.org_id,
+      userId: user.id,
+      documentId: c.req.param('id'),
+      csv: parsed.data.csv,
+      mode: parsed.data.mode,
+      delimiter: parsed.data.delimiter,
+      hasHeader: parsed.data.has_header,
+      importFormulas: parsed.data.import_formulas,
+      expectedRevision: parsed.data.expected_revision,
+    });
+    return c.json({
+      revision: imported.revision,
+      row_count: imported.rowCount,
+      col_count: imported.colCount,
+      populated_cell_count: imported.populatedCellCount,
+    });
+  } catch (error) {
+    return failed(c, error, 'import CSV into the spreadsheet');
   }
 });
 

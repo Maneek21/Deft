@@ -113,6 +113,7 @@ import { deleteOwnNativeEvent } from '../native-event-delete.js';
 import {
   DEPRECATED_HUMAN_NOTE_TOOLS, DOCUMENT_TOOL_SCOPES, HUMAN_DOCUMENT_TOOL_DESCRIPTIONS, documentCreateReference, documentCreateReplay,
   editNoteContentAsPerson, humanDocumentComment, humanDocumentCreate, humanDocumentEdit, humanDocumentGet, humanDocumentSearch, humanDriveList,
+  humanSheetReadRange, humanSheetWriteCells,
   logDeprecatedHumanNoteTool, noteGetAdapter, noteListAdapter,
 } from './documents.js';
 import { createDocumentFromParams } from '../agent-document-write-tools.js';
@@ -260,6 +261,7 @@ export const HUMAN_READ_TOOLS = new Set([
   'workspace_capabilities',
   'document_search',
   'document_get',
+  'sheet_read_range',
   'drive_list',
   'note_list',
   'note_get',
@@ -295,6 +297,7 @@ export const HUMAN_WRITE_TOOLS = new Set([
   'send_message',
   'document_create',
   'document_edit',
+  'sheet_write_cells',
   'document_comment',
   'note_create',
   'note_update',
@@ -415,10 +418,12 @@ export const HUMAN_TOOLS: Record<string, HumanToolHandler> = {
   // M8: documents, with the person's own access (mcp-tools/documents.ts).
   document_search: humanDocumentSearch,
   document_get: humanDocumentGet,
+  sheet_read_range: humanSheetReadRange,
   drive_list: humanDriveList,
   document_create: (args: Record<string, unknown>, ctx: HumanToolContext) => withIdempotency('document_create', args, ctx,
     () => humanDocumentCreate(args, ctx), { storedAs: documentCreateReference, replay: documentCreateReplay(ctx) }),
   document_edit: humanDocumentEdit,
+  sheet_write_cells: humanSheetWriteCells,
   // S1: a comment, made now, as the person.
   document_comment: humanDocumentComment,
   // Deprecated aliases (M8; fix round 1, I4): adapters onto the document tools' own paths (mcp-tools/documents.ts):
@@ -4718,7 +4723,7 @@ export function buildHumanToolSchemas(agentSchemas: Array<Record<string, unknown
         const documentInput = next.inputSchema as { properties?: Record<string, unknown>; required?: string[] } | undefined;
         if (documentInput?.properties) delete documentInput.properties.work_item_id;
         // Fix round 1 (I5): a person's edit is identified by its idempotency_key, so it is required.
-        if (String(next.name) === 'document_edit' && documentInput) {
+        if ((String(next.name) === 'document_edit' || String(next.name) === 'sheet_write_cells') && documentInput) {
           documentInput.properties = {
             ...(documentInput.properties ?? {}),
             idempotency_key: { type: 'string', description: 'Required. Stable key for this edit: reuse it when you retry the same edit, so it is applied once.' },

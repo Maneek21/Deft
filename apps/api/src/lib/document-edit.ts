@@ -90,6 +90,7 @@ import { DocumentRefusal } from './documents.js';
 import { DocumentWriteRefused, writeDocument } from './document-writer.js';
 import { imageFileIds, replaceImagesExcept } from './document-images.js';
 import { linkToolImagesInTx, toolImages, withInferredImageFileIds } from './note-tool-images.js';
+import { isSheetEditDetails, undoSheetDocumentEdit } from './sheet-edit.js';
 
 type Tx = Parameters<Parameters<typeof db.transaction>[0]>[0];
 type Executor = typeof db | Tx;
@@ -795,6 +796,17 @@ export async function undoAgentEdit(i: { orgId: string; actionId: string; userId
   const restoredBlockIds: string[] = [];
   const conflictedBlockIds: string[] = [];
   for (const row of rows) {
+    if (isSheetEditDetails(row.edit_details)) {
+      const result = await undoSheetDocumentEdit(i, {
+        id: row.id,
+        documentId: row.document_id,
+        name: row.name,
+        details: row.edit_details,
+      });
+      restoredBlockIds.push(...result.restored);
+      conflictedBlockIds.push(...result.conflicted);
+      continue;
+    }
     const details = detailsOf(row.edit_details);
     if (!details) continue;
     const result = await undoDocumentEdit(i, { id: row.id, documentId: row.document_id, name: row.name, details });

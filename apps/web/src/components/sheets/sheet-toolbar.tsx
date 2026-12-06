@@ -2,9 +2,11 @@
 
 // Compact toolbar for Spreadsheets v1: Undo/Redo, column type, add row/col,
 // freeze row 1, active filter/sort reset, and soft size warning banner.
+import { useRef } from 'react';
 import {
   ArrowDownUp,
   Columns3,
+  Download,
   FilterX,
   Lock,
   MessageSquarePlus,
@@ -13,6 +15,7 @@ import {
   Rows3,
   Undo2,
   Unlock,
+  Upload,
 } from 'lucide-react';
 import {
   COLUMN_TYPES,
@@ -54,6 +57,9 @@ export function SheetToolbar({
   colCount,
   populatedCount,
   sizeWarning,
+  onExportCsv,
+  onImportCsvFile,
+  csvBusy,
 }: {
   canEdit: boolean;
   canComment?: boolean;
@@ -76,7 +82,11 @@ export function SheetToolbar({
   colCount: number;
   populatedCount: number;
   sizeWarning: boolean;
+  onExportCsv?: () => void;
+  onImportCsvFile?: (file: File) => void;
+  csvBusy?: boolean;
 }) {
+  const fileInputRef = useRef<HTMLInputElement>(null);
   const nearCellLimit = populatedCount >= SHEET_LIMITS.warnPopulatedCells;
 
   return (
@@ -171,6 +181,47 @@ export function SheetToolbar({
             <MessageSquarePlus size={13} />
             <span className="hidden sm:inline">Comment</span>
           </button>
+        )}
+
+        {onExportCsv && (
+          <button
+            type="button"
+            onClick={onExportCsv}
+            disabled={csvBusy}
+            aria-label="Export CSV"
+            className="flex h-7 items-center gap-1 rounded border px-2 hover:bg-[var(--bg-hover)] disabled:opacity-40"
+            style={{ borderColor: 'var(--outline-variant)', color: 'var(--on-surface)' }}
+          >
+            <Download size={13} />
+            <span className="hidden sm:inline">Export CSV</span>
+          </button>
+        )}
+
+        {canEdit && onImportCsvFile && (
+          <>
+            <button
+              type="button"
+              onClick={() => fileInputRef.current?.click()}
+              disabled={csvBusy}
+              aria-label="Import CSV"
+              className="flex h-7 items-center gap-1 rounded border px-2 hover:bg-[var(--bg-hover)] disabled:opacity-40"
+              style={{ borderColor: 'var(--outline-variant)', color: 'var(--on-surface)' }}
+            >
+              <Upload size={13} />
+              <span className="hidden sm:inline">Import CSV</span>
+            </button>
+            <input
+              ref={fileInputRef}
+              type="file"
+              accept=".csv,text/csv"
+              className="hidden"
+              onChange={(e) => {
+                const file = e.target.files?.[0];
+                e.target.value = '';
+                if (file) onImportCsvFile(file);
+              }}
+            />
+          </>
         )}
 
         {(sort || filters.length > 0) && (

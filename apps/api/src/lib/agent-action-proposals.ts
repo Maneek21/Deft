@@ -52,7 +52,8 @@ import { isTaskPriority } from './task-priority.js';
 import { DOCUMENT_EDIT_ACTION, documentEditActionParams } from './agent-document-write-tools.js';
 import { draftTextOmittedFromMetadata, draftToolInputForStorage, editParamsWithSummarySize, isDraftTextAction } from './document-draft-params.js';
 import { DocumentEditRefused } from './document-edit.js';
-import { proposeDocumentEdit } from './document-suggestions.js';
+import { proposeDocumentEdit, proposeSheetEdit } from './document-suggestions.js';
+import { SheetEditRefused } from './sheet-edit.js';
 import {
   agentCommentActionParams, COMMENT_ON_DOCUMENT_ACTION, CommentRefusal, preparePendingComment, storePendingCommentInTx,
 } from './document-comments.js';
@@ -573,13 +574,20 @@ async function proposeDocumentEditsInTx(tx: ProposalTx, params: PersistReplyWith
           .where(and(eq(agentEmployees.id, proposal.agent_employee_id), eq(agentEmployees.org_id, params.orgId))).limit(1))[0]?.user_id
         : params.agentUserId;
       if (!agentUserId) throw new DocumentRefusal(400, 'VALIDATION_ERROR', 'The edit has no agent');
-      const { suggestionId } = await tx.transaction((savepoint) => proposeDocumentEdit(savepoint, {
-        orgId: params.orgId, documentId: stored.document_id, actionId: row.id, askerId: params.userId, agentUserId,
-        ops: proposal.params.ops,
-      }));
+      const { suggestionId } = await tx.transaction((savepoint) => (
+        Array.isArray(proposal.params.sheetOps)
+          ? proposeSheetEdit(savepoint, {
+            orgId: params.orgId, documentId: stored.document_id, actionId: row.id, askerId: params.userId, agentUserId,
+            ops: proposal.params.sheetOps,
+          })
+          : proposeDocumentEdit(savepoint, {
+            orgId: params.orgId, documentId: stored.document_id, actionId: row.id, askerId: params.userId, agentUserId,
+            ops: proposal.params.ops,
+          })
+      ));
       kept.push({ ...row, params: { ...stored, suggestion_id: suggestionId } });
     } catch (error) {
-      if (!(error instanceof DocumentRefusal || error instanceof DocumentEditRefused || error instanceof DocumentWriteRefused)) throw error;
+      if (!(error instanceof DocumentRefusal || error instanceof DocumentEditRefused || error instanceof SheetEditRefused || error instanceof DocumentWriteRefused)) throw error;
       await tx.delete(agentActions).where(and(eq(agentActions.id, row.id), eq(agentActions.org_id, params.orgId)));
       refused.push(DOCUMENT_EDIT_ACTION);
       console.warn('[agent-action-proposals] An edit suggestion could not be prepared; its action was not stored');

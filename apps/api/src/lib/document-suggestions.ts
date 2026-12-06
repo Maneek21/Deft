@@ -121,6 +121,24 @@ import { asStoredNotificationType, EXPIRED_SUGGESTION_SUBTYPE } from './notifica
 import { enqueue, QUEUE_NAMES } from './queues.js';
 import { DOCUMENT_ACCESS_LOST_RESOLUTION, onAccessLossInTx, type DocumentAccessChange } from './document-access-change.js';
 import { applyDocumentEditDirect, applyOpsToJson, DocumentEditRefused, type DocumentEditOp } from './document-edit.js';
+import {
+  applySheetEditDirect,
+  applySheetOpsToSnapshot,
+  applySheetSuggestionProposal,
+  cellHash,
+  colMetaHash,
+  colStateHash,
+  expandSheetSelectionClosure,
+  isSheetSuggestionPayload,
+  parseSheetEditOps,
+  rowCellsHash,
+  SheetEditRefused,
+  type SheetEditOp,
+  type SheetSuggestionEntryV1,
+  type SheetSuggestionPayloadV1,
+} from './sheet-edit.js';
+import { readCurrentSheet } from './sheets.js';
+import { cellKey } from '@deft/sheet-schema';
 import { createVersionInTx, HIDDEN_PERSON_NAME, isGuest } from './document-versions.js';
 import { DocumentRefusal } from './documents.js';
 import { DocumentWriteRefused } from './document-writer.js';
@@ -331,6 +349,67 @@ export async function proposeDocumentEdit(tx: Tx, i: { orgId: string; documentId
     ops,
     proposed_json: preview.json,
     changed_block_ids: preview.changedBlockIds,
+  }).returning({ id: documentSuggestions.id });
+  await tx.update(agentActions)
+    .set({ params: { ...params, document_id: i.documentId, suggestion_id: created!.id }, updated_at: new Date() })
+    .where(and(eq(agentActions.id, i.actionId), eq(agentActions.org_id, i.orgId)));
+  return { suggestionId: created!.id };
+}
+
+/**
+ * Proposes a spreadsheet edit suggestion under `agent_actions { action: 'edit_document' }`
+ * (spec §8.2). Stores a compact `{ format: 'sheet.v1', ... }` payload in `document_suggestions`
+ * while `agent_actions.params` keeps only `{ document_id, summary, suggestion_id }` (zero cell text).
+ */
+export async function proposeSheetEdit(tx: Tx, i: {
+  orgId: string;
+  documentId: string;
+  actionId: string;
+  askerId: string;
+  agentUserId: string;
+  ops: readonly SheetEditOp[];
+}): Promise<{ suggestionId: string }> {
+  if (!sheetsEnabled()) throw new DocumentRefusal(404, 'NOT_FOUND', 'Document not found');
+  const ops = parseSheetEditOps(i.ops);
+  const [action] = await tx.select({
+    action: agentActions.action, status: agentActions.approval_status, params: agentActions.params,
+    source: agentActions.source, agent_employee_id: agentActions.agent_employee_id, user_id: agentActions.user_id,
+  }).from(agentActions).where(and(eq(agentActions.id, i.actionId), eq(agentActions.org_id, i.orgId))).limit(1).for('update');
+  if (!action || action.action !== DOCUMENT_EDIT_ACTION || action.status !== 'pending') {
+    throw new DocumentRefusal(409, 'INVALID_STATE', 'This edit is not waiting for review');
+  }
+  const params = isRecord(action.params) ? action.params : {};
+  if (params.document_id !== undefined && params.document_id !== i.documentId) {
+    throw new DocumentRefusal(400, 'VALIDATION_ERROR', 'The edit names another document');
+  }
+  const [agent] = await tx.select({ kind: users.kind }).from(users).where(eq(users.id, i.agentUserId)).limit(1);
+  const ownSuggestion = isPersonOwnEdit(action) && agent?.kind === 'human' && i.agentUserId === i.askerId && action.user_id === i.askerId;
+  if (agent?.kind !== 'agent' && !ownSuggestion) throw new DocumentRefusal(400, 'VALIDATION_ERROR', 'Only an agent suggests edits');
+  const role = await documentRoleFor(i.askerId, i.orgId, i.documentId, tx);
+  if (!role) throw new DocumentRefusal(404, 'NOT_FOUND', 'Document not found');
+  if (!roleAtLeast(role, 'edit')) throw new DocumentRefusal(403, 'FORBIDDEN_ROLE', 'Suggesting an edit needs can edit');
+
+  const [doc] = await tx.select({ revision: documents.revision, kind: documents.kind }).from(documents)
+    .where(and(eq(documents.id, i.documentId), eq(documents.org_id, i.orgId), eq(documents.is_deleted, false))).limit(1);
+  if (!doc) throw new DocumentRefusal(404, 'NOT_FOUND', 'Document not found');
+  if (doc.kind !== 'spreadsheet') throw new DocumentRefusal(400, 'WRONG_DOCUMENT_KIND', 'This document is not a spreadsheet');
+
+  const sheet = await readCurrentSheet(i.orgId, i.documentId, tx);
+  if (!sheet) throw new DocumentRefusal(404, 'NOT_FOUND', 'Document not found');
+  const applied = applySheetOpsToSnapshot(sheet.snapshot, ops, i.actionId);
+  if (applied.changedKeys.length === 0) throw new DocumentRefusal(400, 'VALIDATION_ERROR', 'The edit changes nothing');
+
+  const [created] = await tx.insert(documentSuggestions).values({
+    org_id: i.orgId,
+    document_id: i.documentId,
+    action_id: i.actionId,
+    asker_user_id: i.askerId,
+    agent_user_id: i.agentUserId,
+    base_json: { format: 'sheet.v1', side: 'base', revision: doc.revision },
+    base_revision: doc.revision,
+    ops,
+    proposed_json: applied.suggestionPayload,
+    changed_block_ids: applied.changedKeys,
   }).returning({ id: documentSuggestions.id });
   await tx.update(agentActions)
     .set({ params: { ...params, document_id: i.documentId, suggestion_id: created!.id }, updated_at: new Date() })
@@ -581,37 +660,61 @@ export async function executeDocumentEditAction(i: { orgId: string; actionId: st
   if (suggestionApplyBeforeWriteHookForTest) await suggestionApplyBeforeWriteHookForTest(i.actionId);
 
   try {
-    const applied = await applyDocumentEditDirect({
-      orgId: i.orgId, documentId: s.document_id, agentUserId: s.agent_user_id, askerId: s.asker_user_id, actionId: i.actionId,
-      ops: checkedOps(s.ops), summary: summaryOf(action.params), selectedBlockIds: s.selected_block_ids,
-    }, {
-      reason: 'suggestion',
-      expectedRevision: s.reviewed_revision,
-      // The reviewed result, block by block, never the operations replayed (fix round 2, N1).
-      fromProposal: s.proposed_json as JSONContent,
-      // M8 consult S-F2: an employee's checks made again inside the write, with the document locked and its
-      // work item, then (consult confirm S-F2) its Agent Channel events, held FOR SHARE until the commit: a
-      // cancellation (or a lost source) that committed while the apply waited for the document, or is in
-      // flight when it checks, refuses it, and one that comes later orders after the commit. A work item that
-      // completed, or that the sweep expired (consult confirm C1), still doesn't block: the asker's approval
-      // is the authority (I1).
-      ...(action.agent_employee_id ? {
-        beforeWrite: async (tx: Tx) => {
-          if (suggestionApplyInWriteHookForTest) await suggestionApplyInWriteHookForTest(i.actionId);
-          const refusal = await employeeSuggestionRefusal(i.orgId, i.actionId, action.agent_employee_id!, action.params, s, tx, true);
-          if (refusal) throw new EmployeeSuggestionRefusedInWrite(refusal);
-        },
-      } : {}),
-      // The outcome commits with the content, or neither does, and only under this request's claim.
-      inTransaction: async (tx, edit) => {
-        const [claimed] = await tx.update(documentSuggestions)
-          .set({ applied_block_ids: edit.changedBlockIds, updated_at: new Date() })
-          .where(and(eq(documentSuggestions.id, s.id), eq(documentSuggestions.status, 'applying'), eq(documentSuggestions.claim_token, token)))
-          .returning({ id: documentSuggestions.id });
-        if (!claimed) throw new SuggestionNoLongerClaimed();
-        await syncSuggestionWithAction(tx, i.actionId, 'approved', token);
-      },
-    });
+    const applied = isSheetSuggestionPayload(s.proposed_json)
+      ? await (async () => {
+          const res = await applySheetSuggestionProposal({
+            orgId: i.orgId,
+            documentId: s.document_id,
+            agentUserId: s.agent_user_id,
+            askerId: s.asker_user_id,
+            actionId: i.actionId,
+            summary: summaryOf(action.params),
+            payload: s.proposed_json as SheetSuggestionPayloadV1,
+            selectedKeys: s.selected_block_ids!,
+            expectedRevision: s.reviewed_revision!,
+            ...(action.agent_employee_id ? {
+              beforeWrite: async (tx: Tx) => {
+                if (suggestionApplyInWriteHookForTest) await suggestionApplyInWriteHookForTest(i.actionId);
+                const refusal = await employeeSuggestionRefusal(i.orgId, i.actionId, action.agent_employee_id!, action.params, s, tx, true);
+                if (refusal) throw new EmployeeSuggestionRefusedInWrite(refusal);
+              },
+            } : {}),
+            inTransaction: async (tx, edit) => {
+              const [claimed] = await tx.update(documentSuggestions)
+                .set({ applied_block_ids: edit.changedKeys, updated_at: new Date() })
+                .where(and(eq(documentSuggestions.id, s.id), eq(documentSuggestions.status, 'applying'), eq(documentSuggestions.claim_token, token)))
+                .returning({ id: documentSuggestions.id });
+              if (!claimed) throw new SuggestionNoLongerClaimed();
+              await syncSuggestionWithAction(tx, i.actionId, 'approved', token);
+            },
+          });
+          return { changedBlockIds: res.changedKeys, versionId: res.versionId };
+        })()
+      : await applyDocumentEditDirect({
+          orgId: i.orgId, documentId: s.document_id, agentUserId: s.agent_user_id, askerId: s.asker_user_id, actionId: i.actionId,
+          ops: checkedOps(s.ops), summary: summaryOf(action.params), selectedBlockIds: s.selected_block_ids,
+        }, {
+          reason: 'suggestion',
+          expectedRevision: s.reviewed_revision,
+          // The reviewed result, block by block, never the operations replayed (fix round 2, N1).
+          fromProposal: s.proposed_json as JSONContent,
+          ...(action.agent_employee_id ? {
+            beforeWrite: async (tx: Tx) => {
+              if (suggestionApplyInWriteHookForTest) await suggestionApplyInWriteHookForTest(i.actionId);
+              const refusal = await employeeSuggestionRefusal(i.orgId, i.actionId, action.agent_employee_id!, action.params, s, tx, true);
+              if (refusal) throw new EmployeeSuggestionRefusedInWrite(refusal);
+            },
+          } : {}),
+          // The outcome commits with the content, or neither does, and only under this request's claim.
+          inTransaction: async (tx, edit) => {
+            const [claimed] = await tx.update(documentSuggestions)
+              .set({ applied_block_ids: edit.changedBlockIds, updated_at: new Date() })
+              .where(and(eq(documentSuggestions.id, s.id), eq(documentSuggestions.status, 'applying'), eq(documentSuggestions.claim_token, token)))
+              .returning({ id: documentSuggestions.id });
+            if (!claimed) throw new SuggestionNoLongerClaimed();
+            await syncSuggestionWithAction(tx, i.actionId, 'approved', token);
+          },
+        });
     const [done] = await db.select({ status: documentSuggestions.status, applied: documentSuggestions.applied_block_ids })
       .from(documentSuggestions).where(eq(documentSuggestions.id, s.id)).limit(1);
     return {
@@ -625,6 +728,8 @@ export async function executeDocumentEditAction(i: { orgId: string; actionId: st
     if (error instanceof DocumentWriteRefused && error.code === 'REVISION_CHANGED') return retry('REVISION_CHANGED', REVISION_CHANGED_MESSAGE);
     if (error instanceof DocumentWriteRefused && error.code === 'BUSY') return retry('BUSY', 'Documents are busy right now. Try again in a moment.');
     if (error instanceof DocumentEditRefused) return retry('NOTHING_TO_APPLY', NOTHING_TO_APPLY_MESSAGE);
+    if (error instanceof SheetEditRefused && error.code === 'NOTHING_TO_APPLY') return retry('NOTHING_TO_APPLY', NOTHING_TO_APPLY_MESSAGE);
+    if (error instanceof SheetEditRefused) return cancelAfterFailure(i.actionId, token, error.message);
     if (error instanceof SuggestionNoLongerClaimed) return retry('SUGGESTION_ALREADY_RESOLVING', RESOLVING_MESSAGE);
     if (error instanceof EmployeeSuggestionRefusedInWrite) return cancelAfterFailure(i.actionId, token, error.reason);
     if (error instanceof DocumentWriteRefused && error.code === 'FORBIDDEN') {
@@ -737,6 +842,8 @@ export type DirectEditLanding = { landing: 'direct' | 'suggest' | 'refuse'; reas
 /** The chat exception's direct edit, as the runner hands it to the executor (never stored). */
 export type DirectDocumentEdit = {
   ops: DocumentEditOp[];
+  /** Spreadsheet edit operations (when editing a spreadsheet via `write_sheet_cells` / `sheet_write_cells`). */
+  sheetOps?: SheetEditOp[];
   /** Decides the landing again in the write's transaction, with the document row locked (fix round 1, I4). */
   recheck: (tx: Tx) => Promise<DirectEditLanding>;
   /**
@@ -869,20 +976,35 @@ async function executeDirectDocumentEdit(orgId: string, actionId: string, direct
   // Decided a suggestion before any write (consult confirm 2, S-F3): the same action becomes it.
   if (suggestNow) return asSuggestion(suggestNow);
   try {
-    const applied = await applyDocumentEditDirect({
-      orgId, documentId, agentUserId, askerId: action.user_id, actionId, ops: checkedOps(ops), summary: summaryOf(params),
-    }, {
-      // Consult confirm 2 (S-F3): the action locked, and still this call's, or nothing is written. Fix round 3
-      // (R2): checked before the already-applied check, so a call whose claim was taken over while it waited
-      // for the document (and written under by the new owner) refuses here rather than answering that write.
-      beforeAppliedCheck: async (tx) => {
-        if (!(await lockOwned(tx))) throw new NoLongerOwned();
-      },
-      beforeWrite: async (tx) => {
-        const landing = await direct.recheck(tx);
-        if (landing.landing !== 'direct') throw new NoLongerDirect(landing);
-      },
-    });
+    const applied = direct.sheetOps
+      ? await (async () => {
+          const res = await applySheetEditDirect({
+            orgId,
+            documentId,
+            agentUserId,
+            askerId: action.user_id,
+            actionId,
+            ops: parseSheetEditOps(direct.sheetOps),
+            summary: summaryOf(params),
+            beforeWrite: async (tx) => {
+              if (!(await lockOwned(tx))) throw new NoLongerOwned();
+              const landing = await direct.recheck(tx);
+              if (landing.landing !== 'direct') throw new NoLongerDirect(landing);
+            },
+          });
+          return { changedBlockIds: res.changedKeys, versionId: res.versionId };
+        })()
+      : await applyDocumentEditDirect({
+          orgId, documentId, agentUserId, askerId: action.user_id, actionId, ops: checkedOps(ops), summary: summaryOf(params),
+        }, {
+          beforeAppliedCheck: async (tx) => {
+            if (!(await lockOwned(tx))) throw new NoLongerOwned();
+          },
+          beforeWrite: async (tx) => {
+            const landing = await direct.recheck(tx);
+            if (landing.landing !== 'direct') throw new NoLongerDirect(landing);
+          },
+        });
     return settle({ success: true, result: { document_id: documentId, landing: 'direct', changed_block_ids: applied.changedBlockIds, version_id: applied.versionId } });
   } catch (error) {
     if (error instanceof NoLongerOwned) {
@@ -894,6 +1016,7 @@ async function executeDirectDocumentEdit(orgId: string, actionId: string, direct
       return asSuggestion(error.landing);
     }
     if (error instanceof DocumentEditRefused) return failed('Some blocks this edit names are not in the document');
+    if (error instanceof SheetEditRefused) return failed(error.message);
     // The writer refuses a drive set to suggestions only (and an asker who
     // lost their edit role) before `recheck` runs. Decided again, a landing
     // that is now a suggestion becomes one, as a trust downgrade does (fix
@@ -929,7 +1052,9 @@ async function executeDirectDocumentEdit(orgId: string, actionId: string, direct
           .where(owned())
           .returning({ id: agentActions.id });
         if (!back) throw new DocumentRefusal(409, 'INVALID_STATE', 'This edit is no longer waiting to be written');
-        const { suggestionId } = await proposeDocumentEdit(tx, { orgId, documentId, actionId, askerId: action!.user_id, agentUserId: agentUserId!, ops });
+        const { suggestionId } = direct.sheetOps
+          ? await proposeSheetEdit(tx, { orgId, documentId, actionId, askerId: action!.user_id, agentUserId: agentUserId!, ops: direct.sheetOps })
+          : await proposeDocumentEdit(tx, { orgId, documentId, actionId, askerId: action!.user_id, agentUserId: agentUserId!, ops });
         return { reason: landing.reason, suggestionId };
       });
       if (!queued && refused.notOwned) return notOwned;
@@ -937,6 +1062,7 @@ async function executeDirectDocumentEdit(orgId: string, actionId: string, direct
       return { success: false, result: { landing: 'suggest', reason: queued.reason, suggestion_id: queued.suggestionId }, error: DIRECT_EDIT_SUGGESTED };
     } catch (proposeError) {
       if (proposeError instanceof DocumentEditRefused) return failed('Some blocks this edit names are not in the document');
+      if (proposeError instanceof SheetEditRefused) return failed(proposeError.message);
       if (proposeError instanceof DocumentRefusal || proposeError instanceof DocumentWriteRefused) return failed(proposeError.message);
       throw proposeError;
     }
@@ -1107,12 +1233,115 @@ export async function reviewSuggestion(i: { orgId: string; suggestionId: string;
   // The revision first, then the content: the content is at least as new as the revision the asker applies at.
   const [doc] = await db.select({ revision: documents.revision }).from(documents)
     .where(and(eq(documents.id, row.document_id), eq(documents.org_id, i.orgId))).limit(1);
+  const guest = await isGuest(db, i.orgId, i.userId);
+  const settled = row.status !== 'pending';
+
+  if (isSheetSuggestionPayload(row.proposed_json)) {
+    const payload = row.proposed_json;
+    const sheet = await readCurrentSheet(i.orgId, row.document_id);
+    const liveSnap = sheet?.snapshot ?? null;
+    const liveComp = sheet?.computed ?? null;
+    const paragraph = (text: string): JSONContent => ({ type: 'paragraph', content: [{ type: 'text', text }] });
+
+    const blocks = payload.changedKeys.map((key) => {
+      const entry: SheetSuggestionEntryV1 | undefined = payload.entries[key];
+      if (!entry) {
+        return { block_id: key, before: null, after: null, conflict: false, previous_block_id: null };
+      }
+      if (entry.kind === 'cell') {
+        const ck = cellKey(entry.rowId, entry.colId);
+        const liveExists = Boolean(liveSnap && liveSnap.rows.includes(entry.rowId) && liveSnap.cols.includes(entry.colId));
+        const liveRaw = liveExists ? (liveSnap!.cells[ck] ?? null) : null;
+        const liveDisp = liveExists ? (liveComp?.values[ck]?.d ?? '') : '';
+        const conflict = entry.baseHash !== cellHash(liveRaw);
+        // G2 guest redaction: guests NEVER receive historical base_json values/displays or settled after values.
+        const beforeText = guest
+          ? (liveRaw !== null ? `${entry.cellRef}: ${liveDisp}` : null)
+          : (entry.beforeRaw !== null ? `${entry.cellRef}: ${entry.beforeDisplay}` : null);
+        const afterText = guest && settled
+          ? (liveRaw !== null ? `${entry.cellRef}: ${liveDisp}` : null)
+          : (entry.afterRaw !== null ? `${entry.cellRef}: ${entry.afterDisplay}` : null);
+        return {
+          block_id: key,
+          before: beforeText !== null ? paragraph(beforeText) : null,
+          after: afterText !== null ? paragraph(afterText) : null,
+          conflict,
+          previous_block_id: null,
+        };
+      }
+      if (entry.kind === 'row_add') {
+        const liveHas = Boolean(liveSnap?.rows.includes(entry.rowId));
+        return {
+          block_id: key,
+          before: null,
+          after: guest && settled ? (liveHas ? paragraph(entry.label) : null) : paragraph(`Add ${entry.label}`),
+          conflict: false,
+          previous_block_id: null,
+        };
+      }
+      if (entry.kind === 'row_del') {
+        const liveHas = Boolean(liveSnap?.rows.includes(entry.rowId));
+        const conflict = !liveSnap || !liveHas || rowCellsHash(entry.rowId, liveSnap) !== entry.baseRowHash;
+        return {
+          block_id: key,
+          before: guest ? (liveHas ? paragraph(entry.label) : null) : paragraph(`Delete ${entry.label}`),
+          after: null,
+          conflict,
+          previous_block_id: null,
+        };
+      }
+      if (entry.kind === 'col_add') {
+        const liveHas = Boolean(liveSnap?.cols.includes(entry.colId));
+        return {
+          block_id: key,
+          before: null,
+          after: guest && settled ? (liveHas ? paragraph(entry.label) : null) : paragraph(`Add ${entry.label}`),
+          conflict: false,
+          previous_block_id: null,
+        };
+      }
+      if (entry.kind === 'col_del') {
+        const liveHas = Boolean(liveSnap?.cols.includes(entry.colId));
+        const conflict = !liveSnap || !liveHas || colStateHash(entry.colId, liveSnap) !== entry.baseColHash;
+        return {
+          block_id: key,
+          before: guest ? (liveHas ? paragraph(entry.label) : null) : paragraph(`Delete ${entry.label}`),
+          after: null,
+          conflict,
+          previous_block_id: null,
+        };
+      }
+      // col_meta
+      const liveMeta = liveSnap?.colMeta[entry.colId] ?? null;
+      const conflict = !liveSnap || !liveSnap.cols.includes(entry.colId) || colMetaHash(liveMeta) !== entry.baseHash;
+      const describeMeta = (m: typeof liveMeta) => (m ? `${entry.label}: ${m.name || '(unnamed)'} (${m.type})` : null);
+      const beforeStr = guest ? describeMeta(liveMeta) : describeMeta(entry.beforeMeta);
+      const afterStr = guest && settled ? describeMeta(liveMeta) : describeMeta(entry.afterMeta);
+      return {
+        block_id: key,
+        before: beforeStr ? paragraph(beforeStr) : null,
+        after: afterStr ? paragraph(afterStr) : null,
+        conflict,
+        previous_block_id: null,
+      };
+    });
+
+    return {
+      id: row.id,
+      status: shownStatus(row.status, action?.status ?? null),
+      asker: { id: row.asker_user_id, name: asker?.name ?? HIDDEN_PERSON_NAME },
+      blocks,
+      revision: doc?.revision ?? 0,
+      summary: summaryOf(action?.params),
+      created_at: row.created_at,
+      expires_at: new Date(row.created_at.getTime() + SUGGESTION_TTL_MS),
+    };
+  }
+
   const current = blocksById(await currentContent(db, i.orgId, row.document_id));
   const base = blocksById(row.base_json);
   const proposed = blocksById(row.proposed_json);
   const previous = previousInProposed(row.proposed_json);
-  const guest = await isGuest(db, i.orgId, i.userId);
-  const settled = row.status !== 'pending';
   const blocks = row.changed_block_ids.map((id) => {
     const before = base.get(id) ?? null;
     const now = current.get(id);
@@ -1173,7 +1402,9 @@ export async function applySuggestion(i: { orgId: string; suggestionId: string; 
   if (row.status !== 'pending' && row.status !== 'applying') throw resolving();
   const chosen = i.blockIds === 'all' ? new Set(row.changed_block_ids) : new Set(i.blockIds);
   if (chosen.size === 0 || [...chosen].some((id) => !row.changed_block_ids.includes(id))) throw invalidBlocks();
-  const selected = row.changed_block_ids.filter((id) => chosen.has(id));
+  const selected = isSheetSuggestionPayload(row.proposed_json)
+    ? expandSheetSelectionClosure(row.proposed_json, [...chosen])
+    : row.changed_block_ids.filter((id) => chosen.has(id));
 
   const { approveAction } = await import('./agent-approval-resolver.js');
   const result = await approveAction(row.action_id, i.userId, {

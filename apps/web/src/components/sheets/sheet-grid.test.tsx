@@ -237,3 +237,19 @@ test('SheetReadOnly renders spreadsheet comment badges with tabindex=-1 and pres
   assert.equal((gridHtml.match(/tabindex="0"/gi) ?? []).length, 1);
   assert.doesNotMatch(gridHtml, /<(?:button|input)(?![^>]*tabindex="-1")/i);
 });
+
+test('SheetReadOnly renders Export CSV when documentId is provided, omits Import CSV when read-only, and preserves single roving tab stop', () => {
+  const snap = createEmptySnapshot(4, 3);
+  const html = renderToStaticMarkup(createElement(SheetReadOnly, {
+    documentId: 'sheet-doc-1',
+    snapshot: snap,
+    computed: evaluateSheet(snap),
+    names: new Map(),
+  }));
+
+  assert.match(html, /aria-label="Export CSV"/);
+  assert.doesNotMatch(html, /aria-label="Import CSV"/);
+  const gridHtml = html.slice(html.indexOf('role="grid"'));
+  assert.equal((gridHtml.match(/tabindex="0"/gi) ?? []).length, 1);
+  assert.doesNotMatch(gridHtml, /<(?:button|input)(?![^>]*tabindex="-1")/i);
+});

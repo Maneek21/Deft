@@ -61,6 +61,7 @@ import {
 } from '@deft/sheet-schema';
 import { db } from './db.js';
 import { readCurrentSheet } from './sheets.js';
+import { resolveSheetCommentA1Target } from './sheet-agent-tools.js';
 import { sheetsEnabled } from './sheets-flag.js';
 import { documentRoleFor, roleAtLeast, type DocRole } from './document-access.js';
 import { liveDocumentState } from './agent-document-write-tools.js';
@@ -426,6 +427,8 @@ export type PendingAgentComment = {
 const agentCommentSchema = z.object({
   document_id: idSchema,
   block_id: idSchema.optional(),
+  cell_ref: z.string().trim().min(2).max(20).optional(),
+  range: z.string().trim().min(2).max(40).optional(),
   quote: z.string().max(2000).optional(),
   body_markdown: z.string().trim().min(1).max(20_000),
 });
@@ -444,7 +447,7 @@ export function commentToolInputForStorage(input: unknown): Record<string, unkno
   const id = (key: string) => (typeof record[key] === 'string' && /^[A-Za-z0-9_.:-]{1,200}$/.test(record[key] as string) ? { [key]: record[key] } : {});
   const size = (key: string) => (typeof record[key] === 'string'
     ? { [key]: { content_omitted: true, content_bytes: Buffer.byteLength(record[key] as string) } } : {});
-  return { ...id('document_id'), ...id('block_id'), ...id('comment_id'), ...size('body_markdown'), ...size('quote') };
+  return { ...id('document_id'), ...id('block_id'), ...id('cell_ref'), ...id('range'), ...id('comment_id'), ...size('body_markdown'), ...size('quote') };
 }
 
 // ---------------------------------------------------------------------------
@@ -463,7 +466,10 @@ export function commentRequestKey(orgId: string, scope: readonly string[], input
   const parsed = agentCommentSchema.safeParse(input);
   if (!parsed.success) return null;
   const call = parsed.data;
-  const parts = [orgId, 'mcp', ...scope, call.document_id, call.block_id ?? '', call.quote ?? '', call.body_markdown];
+  const parts = [
+    orgId, 'mcp', ...scope, call.document_id, call.block_id ?? '', call.quote ?? '', call.body_markdown,
+    ...(call.cell_ref || call.range ? [call.cell_ref ?? '', call.range ?? ''] : []),
+  ];
   return `document-comment:${createHash('sha256').update(parts.join('\u0000')).digest('hex')}`;
 }
 
@@ -493,7 +499,7 @@ export async function commentAsPerson(userId: string, orgId: string, params: unk
 > {
   const parsed = agentCommentSchema.safeParse(params);
   if (!parsed.success) throw new CommentRefusal(400, 'VALIDATION_ERROR', 'A comment needs document_id and body_markdown; block_id and quote are optional');
-  const { document_id: documentId, block_id: blockId, quote, body_markdown: markdown } = parsed.data;
+  const { document_id: documentId, block_id: blockId, cell_ref: cellRef, range, quote, body_markdown: markdown } = parsed.data;
   const replay = async () => {
     const prior = await commentByRequestKey(orgId, requestKey);
     return prior ? { id: prior.id, document_id: prior.document_id, replayed: true } : null;
@@ -501,9 +507,23 @@ export async function commentAsPerson(userId: string, orgId: string, params: unk
   const first = await replay();
   if (first) return first;
   const bodyJson = markdownToJson(markdown) as Body;
+  let targetBlockId: string | null = blockId ?? null;
+  let targetAnchor: CommentAnchorInput | undefined = quote ? { quote } : undefined;
+  if (cellRef || range) {
+    await requireRole(db, userId, orgId, documentId, 'comment');
+    const kind = await documentKindOf(orgId, documentId);
+    if (!kind || (kind === 'spreadsheet' && !sheetsEnabled())) throw notFound();
+    if (kind !== 'spreadsheet') {
+      throw new CommentRefusal(400, 'INVALID_ANCHOR', 'cell_ref and range are only valid on spreadsheets');
+    }
+    const resolvedA1 = await resolveSheetCommentA1Target(orgId, documentId, range ?? cellRef!);
+    if (!resolvedA1) throw new CommentRefusal(400, 'CELL_NOT_FOUND', 'That cell or range is not in the spreadsheet');
+    targetBlockId = resolvedA1.blockId;
+    targetAnchor = resolvedA1.anchor;
+  }
   try {
     const created = await createComment(userId, orgId, documentId,
-      { block_id: blockId ?? null, ...(quote ? { anchor: { quote } } : {}), body_json: bodyJson }, { requestKey });
+      { block_id: targetBlockId, ...(targetAnchor ? { anchor: targetAnchor } : {}), body_json: bodyJson }, { requestKey });
     return { id: created.id, document_id: documentId, replayed: false };
   } catch (error) {
     if (isCommentRequestConflict(error)) {
@@ -539,17 +559,30 @@ export async function preparePendingComment(i: {
 }): Promise<PendingAgentComment> {
   const parsed = agentCommentSchema.safeParse(i.params);
   if (!parsed.success) throw new CommentRefusal(400, 'VALIDATION_ERROR', 'A comment needs document_id and body_markdown; block_id and quote are optional');
-  const { document_id: documentId, block_id: blockId, quote, body_markdown: markdown } = parsed.data;
+  const { document_id: documentId, block_id: blockId, cell_ref: cellRef, range, quote, body_markdown: markdown } = parsed.data;
   const executor = i.executor ?? db;
   const people = await agentCommentPeople(executor, i.orgId, i.askerId, i.agentEmployeeId);
   const role = await documentRoleFor(people.authorUserId, i.orgId, documentId, executor);
   if (!role) throw notFound();
   if (!roleAtLeast(role, 'comment')) throw cannotComment();
-  if (blockId) await requireBlock(i.orgId, documentId, blockId);
+  let targetBlockId: string | null = blockId ?? null;
+  let targetAnchor: CommentAnchorInput | null = quote ? { quote } : null;
+  if (cellRef || range) {
+    const kind = await documentKindOf(i.orgId, documentId);
+    if (!kind || (kind === 'spreadsheet' && !sheetsEnabled())) throw notFound();
+    if (kind !== 'spreadsheet') {
+      throw new CommentRefusal(400, 'INVALID_ANCHOR', 'cell_ref and range are only valid on spreadsheets');
+    }
+    const resolvedA1 = await resolveSheetCommentA1Target(i.orgId, documentId, range ?? cellRef!);
+    if (!resolvedA1) throw new CommentRefusal(400, 'CELL_NOT_FOUND', 'That cell or range is not in the spreadsheet');
+    targetBlockId = resolvedA1.blockId;
+    targetAnchor = resolvedA1.anchor;
+  }
+  const resolved = await resolveBlockOrCellForWrite(i.orgId, documentId, targetBlockId, targetAnchor);
   const bodyJson = markdownToJson(markdown) as Body;
   return {
-    commentId: randomUUID(), documentId, blockId: blockId ?? null, ...people,
-    anchor: quote ? { quote } : null, bodyJson, bodyText: bodyText(bodyJson), requestKey: i.requestKey ?? null,
+    commentId: randomUUID(), documentId, blockId: resolved.blockId, ...people,
+    anchor: resolved.anchor, bodyJson, bodyText: bodyText(bodyJson), requestKey: i.requestKey ?? null,
   };
 }
 
