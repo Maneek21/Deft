@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { documentAccessScopes, NO_DOCUMENT_ACCESS, toggleDocumentAccess } from './agent-document-access';
+import { documentAccessFromScopes, documentAccessScopes, NO_DOCUMENT_ACCESS, toggleDocumentAccess } from './agent-document-access';
 
 test('document access starts off and sends no scopes (VID-Q5: never widened by default)', () => {
   assert.deepEqual(NO_DOCUMENT_ACCESS, { read: false, write: false });
@@ -16,4 +16,10 @@ test('edit implies read, both ways round', () => {
   const read = toggleDocumentAccess(NO_DOCUMENT_ACCESS, 'read', true);
   assert.deepEqual(documentAccessScopes(read), ['read:workspace']);
   assert.deepEqual(documentAccessScopes({ read: false, write: true }), ['read:workspace', 'write:workspace'], 'a stray edit-only choice still sends read');
+});
+
+test('the scopes a new token came back with read as they are: an edit-only token is not widened to read', () => {
+  assert.deepEqual(documentAccessFromScopes(['read:modules']), NO_DOCUMENT_ACCESS);
+  assert.deepEqual(documentAccessFromScopes(['read:modules', 'read:workspace']), { read: true, write: false });
+  assert.deepEqual(documentAccessFromScopes(['write:workspace']), { read: false, write: true });
 });

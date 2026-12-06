@@ -45,6 +45,8 @@ test('undo posts to the agent edit\'s undo and says what happened', async () => 
   assert.deepEqual(await undoDocumentEdit(client(respond(404, { error: 'Not found', code: 'NOT_FOUND' })), 'a'),
     { ok: false, message: 'This edit can\'t be undone: the document isn\'t available to you.' });
   assert.deepEqual(await undoDocumentEdit(client(respond(403, { error: 'x', code: 'FORBIDDEN_ROLE' })), 'a'), { ok: false, message: 'You need edit access to undo this edit.' });
+  assert.deepEqual(await undoDocumentEdit(client(respond(403, { error: "Guests see only the current document, so they can't undo an edit", code: 'FORBIDDEN_ROLE' })), 'a'),
+    { ok: false, message: 'Guests can\'t undo an edit: they see only the current document.' }, 'G2: a guest is told why');
   assert.deepEqual(await undoDocumentEdit(client(new Error('offline')), 'a'), { ok: false, message: 'Could not reach the server. Check your connection and try again.' });
 });
 

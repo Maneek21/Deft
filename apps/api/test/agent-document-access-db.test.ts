@@ -159,3 +159,29 @@ test('PATCH document-access changes the live token in place, keeps other scopes,
   const missing = await appFor(ADMIN_ID, 'admin').request(`/api/agent-employees/${randomUUID()}/document-access`, json('PATCH', { read: true, write: false }));
   assert.equal(missing.status, 404);
 });
+
+test('a new token keeps the document access held now (keep_document_access): never what a page cached, never widened', { skip: !usable && SKIP }, async () => {
+  const rotate = (userId: string, role: 'admin' | 'member', body: unknown) =>
+    appFor(userId, role).request(`/api/agent-employees/${EMPLOYEE_ID}/regenerate-token`, json('POST', body));
+  const scopesOf = async (res: Response) => [...((await res.json()).mcp_scopes as string[])].sort();
+
+  // Read only now; a stale page still asking for edit gets read only.
+  await issueScopedEmployeeMcpToken({ orgId: ORG_ID, employeeId: EMPLOYEE_ID, resourceScopes: ['read:workspace', 'write:tasks'], revokeExisting: true });
+  const kept = await rotate(ADMIN_ID, 'admin', { keep_document_access: true, mcp_resource_scopes: ['read:workspace', 'write:workspace', 'write:tasks'] });
+  assert.equal(kept.status, 200, await kept.clone().text());
+  assert.deepEqual(await scopesOf(kept), ['read:modules', 'read:workspace', 'write:tasks'], 'the document scopes held, not the ones asked');
+
+  // An edit-only token stays edit-only (not widened to read).
+  await issueScopedEmployeeMcpToken({ orgId: ORG_ID, employeeId: EMPLOYEE_ID, resourceScopes: ['write:workspace'], revokeExisting: true });
+  assert.deepEqual(await scopesOf(await rotate(ADMIN_ID, 'admin', { keep_document_access: true })), ['read:modules', 'write:workspace']);
+
+  // Access taken away elsewhere (no document scopes now): the new token has none, whatever the request says.
+  await issueScopedEmployeeMcpToken({ orgId: ORG_ID, employeeId: EMPLOYEE_ID, revokeExisting: true });
+  const none = await rotate(ADMIN_ID, 'admin', { keep_document_access: true, mcp_resource_scopes: ['read:workspace', 'write:workspace'] });
+  assert.equal(none.status, 200);
+  assert.deepEqual(await scopesOf(none), ['read:modules']);
+  const developer = await appFor(ADMIN_ID, 'admin').request(`/api/agent-employees/${EMPLOYEE_ID}/developer`);
+  assert.deepEqual((await developer.json()).document_access, { read: false, write: false, token: true });
+
+  assert.equal((await rotate(MEMBER_ID, 'member', { keep_document_access: true })).status, 403, 'owners and admins only');
+});

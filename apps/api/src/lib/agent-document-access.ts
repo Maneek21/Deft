@@ -51,6 +51,28 @@ export async function readDocumentAccess(x: DbExecutor, orgId: string, employeeI
 }
 
 /**
+ * The document scopes the agent's live MCP tokens hold now, exactly as held
+ * (an edit-only token stays edit-only; none without a token), read under the
+ * employee lock in the caller's transaction (the management choke point's).
+ * Token regeneration carries these over, so a new token never gains or loses
+ * document access from what a page had cached (review of #699).
+ */
+export async function heldDocumentScopesInTx(tx: DbExecutor, orgId: string, employeeId: string): Promise<EmployeeMcpResourceScope[]> {
+  // The employee, then its tokens: the order token issue and private-resource readers use (mcp-token.ts).
+  await tx.select({ id: agentEmployees.id }).from(agentEmployees)
+    .where(and(eq(agentEmployees.org_id, orgId), eq(agentEmployees.id, employeeId))).for('update');
+  const rows = await tx.select({ scopes: mcpTokens.scopes }).from(mcpTokens)
+    .where(activeAgentTokens(orgId, employeeId)).for('update');
+  const held = new Set(rows.flatMap((row) => row.scopes));
+  return [READ, WRITE].filter((scope) => held.has(scope));
+}
+
+/** True for the two document scopes. */
+export function isDocumentScope(scope: string): boolean {
+  return scope === READ || scope === WRITE;
+}
+
+/**
  * Sets the document scopes of every live MCP token of the agent to the
  * choice, in the caller's transaction (the management choke point's), keeping
  * every other scope. The tokens keep working: nothing is rotated. Returns the

@@ -11,7 +11,7 @@ import { HIDDEN_DETAILS_TEXT } from '@/lib/hidden-details';
 import { useParams, useRouter } from 'next/navigation';
 import { api } from '@/lib/api';
 import { canManageAgent, OWNER_ONLY_AGENT_NOTE, type AgentManagement } from '@/lib/agent-management';
-import { DOCUMENT_ACCESS_LABELS, documentAccessScopes, NO_DOCUMENT_ACCESS, toggleDocumentAccess, type DocumentAccess } from '@/lib/agent-document-access';
+import { DOCUMENT_ACCESS_LABELS, documentAccessFromScopes, toggleDocumentAccess, type DocumentAccess } from '@/lib/agent-document-access';
 import { Check, Copy, Loader2, Play, RefreshCw, RotateCcw, Terminal, X } from 'lucide-react';
 
 type DeveloperPayload = {
@@ -196,6 +196,7 @@ type DeveloperPayload = {
 type RegeneratePayload = {
   api_key: string;
   mcp_token_id?: string;
+  mcp_scopes?: string[];
   mcp_endpoint_url: string;
   employee: { id: string; slug: string; name?: string };
 };
@@ -254,10 +255,9 @@ export default function DeveloperPage() {
     setRegenerating(true);
     setError(null);
     try {
-      // A new token keeps the agent's document access as it is (VID-Q5): never widened, never silently dropped.
-      const res = await api.post(`/api/agent-employees/${employeeId}/regenerate-token`, {
-        mcp_resource_scopes: documentAccessScopes(data?.document_access ?? NO_DOCUMENT_ACCESS),
-      });
+      // A new token keeps the agent's document access as the server holds it now (VID-Q5), never what this page
+      // loaded: the server reads it under the issuance lock, so a change made elsewhere since is not undone.
+      const res = await api.post(`/api/agent-employees/${employeeId}/regenerate-token`, { keep_document_access: true });
       if (!res.ok) {
         if (res.status === 403) {
           setError('Only org owners or admins can regenerate this token.');
@@ -269,8 +269,15 @@ export default function DeveloperPage() {
       setNewToken(payload.api_key);
       setNewTokenId(typeof payload.mcp_token_id === 'string' && /^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/u.test(payload.mcp_token_id) ? payload.mcp_token_id : null);
       setData((current) => current
-        ? { ...current, mcp_endpoint_url: payload.mcp_endpoint_url, mcp_token_masked: '********' }
+        ? {
+          ...current,
+          mcp_endpoint_url: payload.mcp_endpoint_url,
+          mcp_token_masked: '********',
+          // The agent now has a token: its document access is what the new token carries.
+          document_access: { ...documentAccessFromScopes(payload.mcp_scopes ?? []), token: true },
+        }
         : current);
+      setDocumentDraft(null);
       setCopyHint('New token generated. Copy it now.');
       setTimeout(() => setCopyHint(null), 2500);
     } catch (e) {

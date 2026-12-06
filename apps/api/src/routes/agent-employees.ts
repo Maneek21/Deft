@@ -4,7 +4,7 @@ import { eq, and, desc, sql, or, isNull, asc, gte, lt, inArray, notInArray } fro
 import { peopleViewer, personVisibleSql } from '../lib/people-visibility.js';
 import crypto from 'node:crypto';
 import { db } from '../lib/db.js';
-import { readDocumentAccess, setDocumentAccessInTx } from '../lib/agent-document-access.js';
+import { heldDocumentScopesInTx, isDocumentScope, readDocumentAccess, setDocumentAccessInTx } from '../lib/agent-document-access.js';
 import { AgentSetGrew, agentManagementView, manageAgent, manageAgents, managementFor, ownerOnlyAgentUsers, type AgentManagementRefusal } from '../lib/agent-management.js';
 import { lockMembership, recordMembershipChange } from '../lib/membership-guard.js';
 import { accessLossInTx, finishAccessLoss } from '../lib/document-access-change.js';
@@ -3698,6 +3698,9 @@ agentEmployeeRoutes.post('/:id/certification/reset', async (c) => {
 const regenerateMcpTokenSchema = z.strictObject({
   mcp_app_scopes: employeeMcpAppScopesSchema,
   mcp_resource_scopes: employeeMcpResourceScopesSchema,
+  // VID-Q5: true carries the document scopes the live tokens hold now over to the new token, read under the
+  // issuance lock; any document scope in `mcp_resource_scopes` is then ignored. The Developer page sends it.
+  keep_document_access: z.boolean().default(false),
 });
 
 agentEmployeeRoutes.post('/:id/regenerate-token', async (c) => {
@@ -3719,14 +3722,19 @@ agentEmployeeRoutes.post('/:id/regenerate-token', async (c) => {
       .limit(1);
     if (!employee) return c.json({ error: 'Agent employee not found', code: 'NOT_FOUND' }, 404);
 
-    const managed = await manageAgent({ userId: user.id, orgId: user.org_id }, employee.id, (tx) => issueMcpToken({
+    const managed = await manageAgent({ userId: user.id, orgId: user.org_id }, employee.id, async (tx) => issueMcpToken({
       executor: tx,
       orgId: user.org_id,
       employeeId: employee.id,
       employeeName: employee.name,
       createdBy: user.id,
       appScopes: parsed.data.mcp_app_scopes,
-      resourceScopes: parsed.data.mcp_resource_scopes,
+      resourceScopes: parsed.data.keep_document_access
+        ? [
+          ...parsed.data.mcp_resource_scopes.filter((scope) => !isDocumentScope(scope)),
+          ...await heldDocumentScopesInTx(tx, user.org_id, employee.id),
+        ]
+        : parsed.data.mcp_resource_scopes,
       deactivateExisting: true,
     }));
     if (!managed.ok) return managementRefused(c, managed);

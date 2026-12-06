@@ -84,7 +84,7 @@ import { deriveContent, type JSONContent } from '../collab/persistence.js';
 import { logAuditEvent } from './audit.js';
 import { db } from './db.js';
 import { documentRoleFor, roleAtLeast } from './document-access.js';
-import { createVersionInTx, withAutomaticVersionsPaused } from './document-versions.js';
+import { createVersionInTx, isGuest, withAutomaticVersionsPaused } from './document-versions.js';
 import { DocumentRefusal } from './documents.js';
 import { DocumentWriteRefused, writeDocument } from './document-writer.js';
 import { imageFileIds, replaceImagesExcept } from './document-images.js';
@@ -760,8 +760,10 @@ const editNotFound = () => new DocumentRefusal(404, 'NOT_FOUND', 'Edit not found
 /**
  * Undoes the agent action's direct edit (the header), as `userId`, who needs
  * edit on the document: 404 NOT_FOUND when there is no such edit or they
- * can't open its document, 403 FORBIDDEN_ROLE below edit, and the writer's
- * refusals. Returns the blocks put back and those left alone as conflicted.
+ * can't open its document, 403 FORBIDDEN_ROLE below edit or for a guest (an
+ * undo brings back content from before the edit, and a guest sees only the
+ * current document, G2), and the writer's refusals. Returns the blocks put
+ * back and those left alone as conflicted.
  */
 export async function undoAgentEdit(i: { orgId: string; actionId: string; userId: string }): Promise<{ restoredBlockIds: string[]; conflictedBlockIds: string[] }> {
   const rows = await db.select({
@@ -775,6 +777,9 @@ export async function undoAgentEdit(i: { orgId: string; actionId: string; userId
     const role = await documentRoleFor(i.userId, i.orgId, row.document_id);
     if (!role) throw editNotFound();
     if (!roleAtLeast(role, 'edit')) throw new DocumentRefusal(403, 'FORBIDDEN_ROLE', 'Undoing an edit needs can edit');
+  }
+  if (await isGuest(db, i.orgId, i.userId)) {
+    throw new DocumentRefusal(403, 'FORBIDDEN_ROLE', "Guests see only the current document, so they can't undo an edit");
   }
   const restoredBlockIds: string[] = [];
   const conflictedBlockIds: string[] = [];

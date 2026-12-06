@@ -144,7 +144,7 @@ async function assertHistoryAccess(x: Executor, orgId: string, userId: string, d
 }
 
 /** True when `userId` is a guest of workspace `orgId`. */
-async function isGuest(x: Executor, orgId: string, userId: string): Promise<boolean> {
+export async function isGuest(x: Executor, orgId: string, userId: string): Promise<boolean> {
   const [member] = await x.select({ id: orgMembers.id }).from(orgMembers)
     .where(and(eq(orgMembers.org_id, orgId), eq(orgMembers.user_id, userId), eq(orgMembers.role, 'guest'))).limit(1);
   return Boolean(member);

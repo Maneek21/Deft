@@ -20,6 +20,11 @@ export function toggleDocumentAccess(access: DocumentAccess, box: keyof Document
   return { read: checked, write: checked && access.write };
 }
 
+/** The access a token's scopes give, each scope as the tools check it (e.g. the scopes a new token came back with). */
+export function documentAccessFromScopes(scopes: readonly string[]): DocumentAccess {
+  return { read: scopes.includes('read:workspace'), write: scopes.includes('write:workspace') };
+}
+
 /** The `mcp_resource_scopes` a choice sends: none, read, or read and write. */
 export function documentAccessScopes(access: DocumentAccess): Array<'read:workspace' | 'write:workspace'> {
   const read = access.read || access.write;
