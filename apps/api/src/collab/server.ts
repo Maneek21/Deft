@@ -148,7 +148,7 @@ import * as Y from 'yjs';
 import { drives, type DocumentKind } from '@deft/db/documents';
 import { users } from '@deft/db/schema';
 import { DOCUMENT_FRAGMENT, ensureBlockIds, yDocToJson } from '@deft/doc-schema';
-import { SHEET_YDOC_KEYS, type SheetSnapshotV1 } from '@deft/sheet-schema';
+import { SHEET_YDOC_KEYS, yDocToSnapshot, type SheetSnapshotV1 } from '@deft/sheet-schema';
 import { db } from '../lib/db.js';
 import { documentRoleFor, roleAtLeast, type DocRole } from '../lib/document-access.js';
 import { accessLossBarrierCovers, currentAccessGeneration } from '../lib/document-access-change.js';
@@ -231,7 +231,15 @@ type WriteInput = {
  * made on (null when it holds content outside the schema), `afterJson` the
  * content stored.
  */
-export type DocumentWriteInTransaction = (tx: Tx, content: { beforeJson: JSONContent | null; afterJson: JSONContent }) => Promise<void>;
+export type DocumentWriteInTransaction = (
+  tx: Tx,
+  content: {
+    beforeJson: JSONContent | null;
+    afterJson: JSONContent;
+    beforeSheet?: SheetSnapshotV1 | null;
+    afterSheet?: SheetSnapshotV1 | null;
+  },
+) => Promise<void>;
 type WriteResult = { revision: number; sizeBytes: number };
 /** A write that has applied, with its listener run (queued in order, awaited once the writer lock is released). */
 type Written = { result: WriteResult; listeners: Promise<void> };
@@ -1536,6 +1544,14 @@ function createCollabServer(): CollabServer {
     const vector = Y.encodeStateVector(doc);
     const beforeBytes = normalizedBytes(doc, row.kind).bytes;
     const beforeJson = i.inTransaction && row.kind !== 'spreadsheet' ? jsonOrNull(doc) : null;
+    let beforeSheet: SheetSnapshotV1 | null = null;
+    if (i.inTransaction && row.kind === 'spreadsheet') {
+      try {
+        beforeSheet = yDocToSnapshot(doc);
+      } catch {
+        beforeSheet = row.sheetSnapshot;
+      }
+    }
     // The blocks the write itself changes (S5): its transactions on the copy, while mutate runs.
     const fragment = doc.getXmlFragment(DOCUMENT_FRAGMENT);
     const writerBlocks: TrackedBlockCredits = new Map();
@@ -1565,7 +1581,11 @@ function createCollabServer(): CollabServer {
     });
     if (revision === null) throw new DocumentWriteRefused('FORBIDDEN');
     // A failure here rolls the store back too, and the live copy never takes the change (applied only after commit).
-    await i.inTransaction?.(tx, { beforeJson, afterJson: derived.json });
+    await i.inTransaction?.(tx, {
+      beforeJson,
+      afterJson: derived.json,
+      ...(row.kind === 'spreadsheet' ? { beforeSheet, afterSheet: derived.sheet?.snapshot ?? null } : {}),
+    });
     await i.beforeCommit(tx);
     return { row, derived, state, revision, delta, bound, writeBlockIds };
   }

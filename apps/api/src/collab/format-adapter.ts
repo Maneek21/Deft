@@ -10,10 +10,10 @@ import { isDeepStrictEqual } from 'node:util';
 import * as Y from 'yjs';
 import type { DocumentKind } from '@deft/db/documents';
 import {
-  cellKey,
   createEmptySnapshot,
   evaluateSheet,
   SHEET_LIMITS,
+  sheetToSearchText,
   snapshotToYDoc,
   SPREADSHEET_SHELL_CONTENT,
   yDocToSnapshot,
@@ -24,40 +24,7 @@ import {
 /** Projects column headers + non-empty formatted cell values into a bounded
  * search text string for `documents.content_text` / `search_vector`. */
 export function projectSheetSearchText(snapshot: SheetSnapshotV1, computed: SheetComputedV1): string {
-  const parts: string[] = [];
-  let chars = 0;
-  const max = SHEET_LIMITS.maxSearchTextChars;
-
-  const push = (text: string): boolean => {
-    const trimmed = text.trim();
-    if (!trimmed) return true;
-    const sep = parts.length > 0 ? 1 : 0;
-    if (chars + sep + trimmed.length > max) {
-      const remaining = max - chars - sep;
-      if (remaining > 0) parts.push(trimmed.slice(0, remaining));
-      chars = max;
-      return false;
-    }
-    parts.push(trimmed);
-    chars += sep + trimmed.length;
-    return true;
-  };
-
-  for (const colId of snapshot.cols) {
-    const name = snapshot.colMeta[colId]?.name;
-    if (name && !push(name)) return parts.join(' ');
-  }
-
-  for (const rowId of snapshot.rows) {
-    for (const colId of snapshot.cols) {
-      const k = cellKey(rowId, colId);
-      const val = computed.values[k];
-      if (!val || val.t === 'empty') continue;
-      if (val.d && !push(val.d)) return parts.join(' ');
-    }
-  }
-
-  return parts.join(' ');
+  return sheetToSearchText(snapshot, computed, SHEET_LIMITS.maxSearchTextChars);
 }
 
 export type SheetDerivedContent = {
