@@ -937,6 +937,18 @@ const EAGER_FUNCTIONS: Record<string, EagerFn> = {
     if (args.length !== 1) return errVal('#VALUE!');
     const s = toScalar(args[0]!);
     if (s.t === 'error') return s;
+    if (s.t === 'string') {
+      const trimmed = s.v.trim();
+      const cleaned = trimmed.replace(/^([$€£₹¥]|CA\$|A\$)/, '').replace(/,/g, '');
+      if (/^[+-]?(?:\d+(?:\.\d+)?|\.\d+)%$/.test(cleaned)) {
+        const n = Number(cleaned.slice(0, -1)) / 100;
+        return Number.isFinite(n) ? numVal(n) : errVal('#NUM!');
+      }
+      if (/^[+-]?(?:\d+(?:\.\d+)?|\.\d+)(?:[eE][+-]?[0-9]+)?$/.test(cleaned)) {
+        const n = Number(cleaned);
+        return Number.isFinite(n) ? numVal(n) : errVal('#NUM!');
+      }
+    }
     const n = toNumber(s);
     return typeof n === 'string' ? errVal(n) : numVal(n);
   },

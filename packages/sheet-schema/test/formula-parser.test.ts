@@ -108,15 +108,15 @@ describe('stable-ID formula translation & shifting', () => {
 
 describe('Excel wildcard matcher', () => {
   it('supports *, ?, and ~ escapes without regex catastrophic backtracking', () => {
-    assert.equal(matchExcelWildcard('hello world', 'hel*ld'), true);
-    assert.equal(matchExcelWildcard('cat', 'c?t'), true);
-    assert.equal(matchExcelWildcard('cart', 'c?t'), false);
-    assert.equal(matchExcelWildcard('a*b', 'a~*b'), true);
-    assert.equal(matchExcelWildcard('axxb', 'a~*b'), false);
-    assert.equal(matchExcelWildcard('a~b', 'a~~b'), true);
+    assert.equal(matchExcelWildcard('hel*ld', 'hello world'), true);
+    assert.equal(matchExcelWildcard('c?t', 'cat'), true);
+    assert.equal(matchExcelWildcard('c?t', 'cart'), false);
+    assert.equal(matchExcelWildcard('a~*b', 'a*b'), true);
+    assert.equal(matchExcelWildcard('a~*b', 'axxb'), false);
+    assert.equal(matchExcelWildcard('a~~b', 'a~b'), true);
     // ReDoS adversarial pattern must finish instantly
     const t0 = Date.now();
-    assert.equal(matchExcelWildcard('a'.repeat(500) + 'b', '*a*a*a*a*a*a*a*c'), false);
+    assert.equal(matchExcelWildcard('*a*a*a*a*a*a*a*c', 'a'.repeat(500) + 'b'), false);
     assert.ok(Date.now() - t0 < 50);
   });
 });
