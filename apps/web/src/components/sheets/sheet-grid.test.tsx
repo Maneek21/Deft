@@ -38,18 +38,25 @@ test('SheetReadOnly virtualises a 5,000 × 50 grid to bounded DOM cells with WAI
     names: new Map(),
   }));
 
-  // WAI-ARIA Grid: 1 header row + 5,000 data rows = 5,001, aria-activedescendant + roving tabindex
-  assert.match(html, /role="grid"/);
+  // WAI-ARIA Grid: 1 header row + 5,000 data rows = 5,001, single roving tabIndex on active gridcell
+  assert.match(html, /role="grid"[^>]*tabindex="-1"/i);
   assert.match(html, /aria-rowcount="5001"/);
   assert.match(html, /aria-colcount="50"/);
-  assert.match(html, /aria-activedescendant="sheet-cell-0-0"/);
+  assert.doesNotMatch(html, /aria-activedescendant=/);
   assert.match(html, /role="row"[^>]*aria-rowindex="1"/);
   assert.match(html, /role="row"[^>]*aria-rowindex="2"/);
   assert.match(html, /role="columnheader"[^>]*aria-sort="none"/);
-  assert.match(html, /id="sheet-cell-0-0"[^>]*role="gridcell"[^>]*tabIndex="0"|id="sheet-cell-0-0"[^>]*role="gridcell"[^>]*tabindex="0"/i);
+  assert.match(html, /id="sheet-cell-0-0"[^>]*role="gridcell"[^>]*tabindex="0"/i);
   assert.match(html, /id="sheet-cell-0-1"[^>]*role="gridcell"[^>]*tabindex="-1"/i);
   assert.match(html, /data-sheet-frozen-rows=""/);
   assert.match(html, /data-sheet-frozen-cols=""/);
+  // Virtualizer paddingStart incorporates HEADER_HEIGHT (32px) and GUTTER_WIDTH (48px):
+  // total height = 32 + 5000*30 = 150032px, total width = 48 + 50*defaultColWidth = 6048px,
+  // and first non-frozen row (index 1) sits at top:62px with first non-frozen col (index 1) at left:0px.
+  assert.match(html, new RegExp(`width:${48 + SHEET_LIMITS.maxCols * SHEET_LIMITS.defaultColWidth}px;height:150032px`));
+  assert.match(html, /aria-rowindex="3"[^>]*style="top:62px;/);
+  assert.match(html, /id="sheet-cell-1-1"[^>]*style="left:0(?:px)?;/);
+  assert.match(html, /id="sheet-cell-1-2"[^>]*style="left:120px;/);
   assert.match(html, /aria-live="polite"/);
   assert.match(html, />Revenue</);
   assert.match(html, />4200</);
