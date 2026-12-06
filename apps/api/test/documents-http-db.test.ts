@@ -577,7 +577,7 @@ test('the tree shows only what the caller can see, ordered by position', async (
   const tree = await call(member, 'GET', `/api/drives/${drive}/tree`, undefined, 200);
   assert.deepEqual(tree.documents.map((d: any) => d.id), [alpha, zed, second], 'by position, then title; nothing deleted');
   assert.deepEqual(Object.keys(tree.documents[0]).sort(),
-    ['folder_id', 'icon', 'id', 'last_edited_at', 'last_edited_by', 'parent_document_id', 'position', 'title', 'updated_at']);
+    ['folder_id', 'icon', 'id', 'kind', 'last_edited_at', 'last_edited_by', 'parent_document_id', 'position', 'title', 'updated_at']);
   assert.equal(tree.documents[0].folder_id, folder);
   // The last edit, serialized as GET /api/documents/:id serializes it (ISO UTC, to the millisecond).
   assert.equal(tree.documents[0].last_edited_at, '2026-11-30T09:15:00.654Z');
