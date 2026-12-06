@@ -273,15 +273,17 @@ export const DRIVES_DOCUMENTS: readonly Dataset[] = [
       ORDER BY export_document.created_at, export_document.id`,
   },
   {
-    // Spreadsheet payloads (snapshot_json + computed_json, never live Yjs binary).
+    // Current spreadsheet payloads (never ydoc_state, so historical/deleted Yjs history is never exposed under G2).
+    // Always exported for accessible spreadsheets regardless of DEFT_SHEETS_ENABLED so backups never drop cell data.
     path: 'data/document_spreadsheets.jsonl',
     fetchLimit: BODY_FETCH_LIMIT,
     query: (ctx) => sql`WITH exported_documents AS MATERIALIZED (${exportedDocumentIdsSql(ctx)})
       SELECT export_sheet.document_id, export_sheet.format_version, export_sheet.snapshot_json, export_sheet.computed_json,
-        export_sheet.row_count, export_sheet.col_count, export_sheet.populated_cell_count,
-        export_sheet.created_at, export_sheet.updated_at
+        export_sheet.row_count, export_sheet.col_count, export_sheet.populated_cell_count, export_sheet.size_bytes,
+        export_sheet.computed_revision, export_sheet.created_at, export_sheet.updated_at
       FROM document_spreadsheets export_sheet
-      WHERE export_sheet.org_id = ${ctx.orgId} AND export_sheet.document_id IN (SELECT exported_documents.id FROM exported_documents)
+      WHERE export_sheet.org_id = ${ctx.orgId}
+        AND export_sheet.document_id IN (SELECT exported_documents.id FROM exported_documents)
       ORDER BY export_sheet.created_at, export_sheet.document_id`,
   },
   {

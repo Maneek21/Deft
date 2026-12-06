@@ -1,7 +1,7 @@
 'use client';
 
 // Formula bar: shows active cell A1 address and edits raw value / A1 formula.
-import { useEffect, useRef, type KeyboardEvent } from 'react';
+import { useEffect, useRef, type KeyboardEvent, type RefObject } from 'react';
 import { Check, FunctionSquare, X } from 'lucide-react';
 
 export function SheetFormulaBar({
@@ -9,6 +9,7 @@ export function SheetFormulaBar({
   value,
   editing,
   canEdit,
+  inputRef: externalRef,
   onChange,
   onFocusEdit,
   onCommit,
@@ -18,12 +19,14 @@ export function SheetFormulaBar({
   value: string;
   editing: boolean;
   canEdit: boolean;
+  inputRef?: RefObject<HTMLInputElement | null>;
   onChange: (next: string) => void;
   onFocusEdit: () => void;
   onCommit: (moveDown?: boolean) => void;
   onCancel: () => void;
 }) {
-  const inputRef = useRef<HTMLInputElement>(null);
+  const internalRef = useRef<HTMLInputElement>(null);
+  const inputRef = externalRef ?? internalRef;
 
   useEffect(() => {
     if (!editing && document.activeElement === inputRef.current) {

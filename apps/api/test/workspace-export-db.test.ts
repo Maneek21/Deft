@@ -1473,7 +1473,7 @@ test('a workspace export contains drives, folders, documents (JSON and Markdown)
     assert.deepEqual([...documentRows.keys()].filter((id) => r.documents.includes(id)).sort(), LIVE.map((key) => docs[key]).sort());
     for (const row of documentRows.values()) {
       assert.deepEqual(Object.keys(row).sort(), ['content_json', 'created_at', 'created_by', 'drive_id', 'folder_id', 'icon', 'id', 'is_template',
-        'last_edited_at', 'last_edited_by', 'parent_document_id', 'position', 'title', 'updated_at']);
+        'kind', 'last_edited_at', 'last_edited_by', 'parent_document_id', 'position', 'title', 'updated_at']);
     }
     const teamRow = documentRows.get(docs.team)!;
     assert.equal(teamRow.title, 'Team plan');

@@ -15,14 +15,18 @@ import { useVirtualizer } from '@tanstack/react-virtual';
 import { ChevronDown, Filter } from 'lucide-react';
 import {
   cellKey,
+  formatA1Range,
+  formatA1Ref,
   SHEET_LIMITS,
   type ColumnMeta,
   type ComputedCellValue,
 } from '@deft/sheet-schema';
 import { collaboratorName } from '@/lib/collab-people';
 import {
+  clampSelectionToView,
   columnHeaderLabel,
   formatSelectionLabel,
+  insertOrReplaceFormulaRef,
   isCellInSelection,
   moveSelection,
   normalizeSelection,
@@ -42,6 +46,13 @@ const ROW_HEIGHT = 30;
 const HEADER_HEIGHT = 32;
 const GUTTER_WIDTH = 48;
 
+type FormulaPickDrag = {
+  startRow: number;
+  startCol: number;
+  insertStart: number;
+  insertEnd: number;
+};
+
 export function SheetGrid({
   model,
   canEdit,
@@ -54,22 +65,44 @@ export function SheetGrid({
   const scrollRef = useRef<HTMLDivElement>(null);
   const gridRef = useRef<HTMLDivElement>(null);
   const inlineInputRef = useRef<HTMLInputElement>(null);
+  const formulaBarInputRef = useRef<HTMLInputElement>(null);
+  const cancellingRef = useRef(false);
+  const editingRef = useRef(false);
+  const editSourceRef = useRef<'inline' | 'bar'>('inline');
+  const formulaPickRef = useRef<FormulaPickDrag | null>(null);
+  const formulaPickCleanupRef = useRef<(() => void) | null>(null);
+  const focusPendingRef = useRef(false);
+  const draftRef = useRef('');
 
   const [editing, setEditing] = useState(false);
   const [draft, setDraft] = useState('');
   const [openColMenuId, setOpenColMenuId] = useState<string | null>(null);
   const [rowMenuIdx, setRowMenuIdx] = useState<number | null>(null);
   const [draggingSelection, setDraggingSelection] = useState(false);
-  const [internalClipFallback, setInternalClipFallback] = useState<InternalClipboardPayload | null>(null);
+  const [formulaPicking, setFormulaPicking] = useState(false);
+  const [internalClipFallback, setInternalClipFallback] = useState<{ tsv: string; internal: InternalClipboardPayload } | null>(null);
+
+  draftRef.current = draft;
 
   const { snapshot, computed, visibleRowIndices, selection, setSelection } = model;
-  const normSel = useMemo(() => normalizeSelection(selection), [selection]);
-  const selectionLabel = useMemo(() => formatSelectionLabel(selection), [selection]);
+  const effectiveSelection = useMemo(
+    () => clampSelectionToView(selection, visibleRowIndices.length, snapshot.cols.length),
+    [selection, visibleRowIndices.length, snapshot.cols.length],
+  );
+  const normSel = useMemo(
+    () => (effectiveSelection ? normalizeSelection(effectiveSelection) : null),
+    [effectiveSelection],
+  );
+  const selectionLabel = useMemo(
+    () => (effectiveSelection ? formatSelectionLabel(effectiveSelection) : '—'),
+    [effectiveSelection],
+  );
 
-  const activeSrcRowIdx = visibleRowIndices[selection.anchorRow] ?? 0;
-  const activeRowId = snapshot.rows[activeSrcRowIdx] ?? null;
-  const activeColId = snapshot.cols[selection.anchorCol] ?? null;
+  const activeSrcRowIdx = effectiveSelection ? visibleRowIndices[effectiveSelection.anchorRow] : undefined;
+  const activeRowId = activeSrcRowIdx !== undefined ? (snapshot.rows[activeSrcRowIdx] ?? null) : null;
+  const activeColId = effectiveSelection ? (snapshot.cols[effectiveSelection.anchorCol] ?? null) : null;
   const activeColMeta: ColumnMeta | null = activeColId ? (snapshot.colMeta[activeColId] ?? null) : null;
+  const activeCellDomId = effectiveSelection ? `sheet-cell-${effectiveSelection.anchorRow}-${effectiveSelection.anchorCol}` : null;
 
   const activeCellFormulaOrRaw = useMemo(() => {
     if (!activeRowId || !activeColId) return '';
@@ -79,23 +112,39 @@ export function SheetGrid({
   // Keep draft synced when moving selection while not editing
   useEffect(() => {
     if (!editing) {
+      cancellingRef.current = false;
       setDraft(activeCellFormulaOrRaw);
     }
   }, [editing, activeCellFormulaOrRaw]);
 
   useEffect(() => {
-    if (editing) {
+    if (editing && editSourceRef.current === 'inline') {
       inlineInputRef.current?.focus();
     }
   }, [editing]);
 
-  // Stop mouse-drag selection on global mouseup
+  const stopFormulaPick = useCallback(() => {
+    formulaPickRef.current = null;
+    setFormulaPicking(false);
+    formulaPickCleanupRef.current?.();
+    formulaPickCleanupRef.current = null;
+  }, []);
+
+  useEffect(() => () => {
+    formulaPickCleanupRef.current?.();
+    formulaPickCleanupRef.current = null;
+  }, []);
+
+  // Stop mouse-drag selection and formula range picking on global mouseup
   useEffect(() => {
-    if (!draggingSelection) return;
-    const stop = () => setDraggingSelection(false);
+    if (!draggingSelection && !formulaPicking) return;
+    const stop = () => {
+      setDraggingSelection(false);
+      stopFormulaPick();
+    };
     window.addEventListener('mouseup', stop);
     return () => window.removeEventListener('mouseup', stop);
-  }, [draggingSelection]);
+  }, [draggingSelection, formulaPicking, stopFormulaPick]);
 
   const colWidthOf = useCallback(
     (colIndex: number) => {
@@ -106,11 +155,27 @@ export function SheetGrid({
     [snapshot.cols, snapshot.colMeta],
   );
 
+  const frozenRowCount = Math.min(visibleRowIndices.length, Math.max(0, snapshot.meta.frozenRows));
+  const frozenColCount = Math.min(snapshot.cols.length, Math.max(0, snapshot.meta.frozenCols));
+
+  const { frozenColStarts, frozenColsWidth } = useMemo(() => {
+    const starts: number[] = [];
+    let acc = 0;
+    for (let c = 0; c < frozenColCount; c += 1) {
+      starts.push(acc);
+      acc += colWidthOf(c);
+    }
+    return { frozenColStarts: starts, frozenColsWidth: acc };
+  }, [frozenColCount, colWidthOf]);
+
   const rowVirtualizer = useVirtualizer({
     count: visibleRowIndices.length,
     getScrollElement: () => scrollRef.current,
     estimateSize: () => ROW_HEIGHT,
     overscan: 10,
+    paddingStart: HEADER_HEIGHT,
+    scrollPaddingStart: HEADER_HEIGHT + frozenRowCount * ROW_HEIGHT,
+    initialRect: { width: 1024, height: 600 },
   });
 
   const colVirtualizer = useVirtualizer({
@@ -119,6 +184,9 @@ export function SheetGrid({
     getScrollElement: () => scrollRef.current,
     estimateSize: colWidthOf,
     overscan: 3,
+    paddingStart: GUTTER_WIDTH,
+    scrollPaddingStart: GUTTER_WIDTH + frozenColsWidth,
+    initialRect: { width: 1024, height: 600 },
   });
 
   // Re-measure column virtualizer when widths change
@@ -126,9 +194,35 @@ export function SheetGrid({
     colVirtualizer.measure();
   }, [snapshot.colMeta, colVirtualizer]);
 
+  // Keep keyboard-selected cells scrolled into view across both axes (spec §10.2)
+  useEffect(() => {
+    if (!scrollRef.current || !effectiveSelection) return;
+    if (effectiveSelection.focusRow >= frozenRowCount) {
+      rowVirtualizer.scrollToIndex(effectiveSelection.focusRow, { align: 'auto' });
+    }
+    if (effectiveSelection.focusCol >= frozenColCount) {
+      colVirtualizer.scrollToIndex(effectiveSelection.focusCol, { align: 'auto' });
+    }
+  }, [effectiveSelection, frozenRowCount, frozenColCount, rowVirtualizer, colVirtualizer]);
+
+  const focusActiveCell = useCallback(() => {
+    if (activeCellDomId) {
+      const el = document.getElementById(activeCellDomId);
+      if (el) {
+        el.focus({ preventScroll: true });
+        focusPendingRef.current = false;
+        return;
+      }
+    }
+    gridRef.current?.focus({ preventScroll: true });
+  }, [activeCellDomId]);
+
   const beginEdit = useCallback(
-    (seed?: string) => {
+    (seed?: string, source: 'inline' | 'bar' = 'inline') => {
       if (!canEdit || !activeRowId || !activeColId) return;
+      cancellingRef.current = false;
+      editingRef.current = true;
+      editSourceRef.current = source;
       setDraft(seed !== undefined ? seed : activeCellFormulaOrRaw);
       setEditing(true);
     },
@@ -136,32 +230,99 @@ export function SheetGrid({
   );
 
   const commitEdit = useCallback(
-    (moveDown = false) => {
-      if (!editing) return;
+    (moveDown = false, restoreFocus = true) => {
+      if (!editingRef.current || cancellingRef.current) return;
+      editingRef.current = false;
+      stopFormulaPick();
       if (canEdit && activeRowId && activeColId) {
-        model.setCellInput(activeRowId, activeColId, draft);
+        model.setCellInput(activeRowId, activeColId, draftRef.current);
       }
       setEditing(false);
       if (moveDown) {
+        focusPendingRef.current = restoreFocus;
         setSelection((prev) => moveSelection(prev, 'down', visibleRowIndices.length, snapshot.cols.length));
+      } else if (restoreFocus) {
+        focusPendingRef.current = true;
+        focusActiveCell();
+      } else {
+        focusPendingRef.current = false;
       }
-      gridRef.current?.focus();
     },
-    [editing, canEdit, activeRowId, activeColId, draft, model, setSelection, visibleRowIndices.length, snapshot.cols.length],
+    [stopFormulaPick, canEdit, activeRowId, activeColId, model, setSelection, visibleRowIndices.length, snapshot.cols.length, focusActiveCell],
   );
 
   const cancelEdit = useCallback(() => {
+    // Synchronous guards prevent the inline input's blur handler from committing the cancelled draft.
+    cancellingRef.current = true;
+    editingRef.current = false;
+    stopFormulaPick();
+    focusPendingRef.current = true;
     setEditing(false);
     setDraft(activeCellFormulaOrRaw);
-    gridRef.current?.focus();
-  }, [activeCellFormulaOrRaw]);
+    focusActiveCell();
+  }, [activeCellFormulaOrRaw, stopFormulaPick, focusActiveCell]);
+
+  const activeFormulaInput = () =>
+    editSourceRef.current === 'bar' ? formulaBarInputRef.current : inlineInputRef.current;
+
+  const insertFormulaRefAtCaret = useCallback((srcRowIdx: number, colIdx: number) => {
+    const inputEl = activeFormulaInput();
+    const current = draftRef.current;
+    const selStart = inputEl?.selectionStart ?? current.length;
+    const selEnd = inputEl?.selectionEnd ?? current.length;
+    const refText = formatA1Ref(srcRowIdx, colIdx);
+    const { nextDraft, insertStart, insertEnd } = insertOrReplaceFormulaRef(current, selStart, selEnd, refText);
+    formulaPickCleanupRef.current?.();
+    formulaPickRef.current = { startRow: srcRowIdx, startCol: colIdx, insertStart, insertEnd };
+    setFormulaPicking(true);
+    const onMouseUp = () => {
+      stopFormulaPick();
+    };
+    window.addEventListener('mouseup', onMouseUp, { once: true });
+    formulaPickCleanupRef.current = () => window.removeEventListener('mouseup', onMouseUp);
+    setDraft(nextDraft);
+    requestAnimationFrame(() => {
+      const el = activeFormulaInput();
+      if (el) {
+        el.focus();
+        el.setSelectionRange(insertEnd, insertEnd);
+      }
+    });
+  }, [stopFormulaPick]);
+
+  const extendFormulaPickRange = useCallback((srcRowIdx: number, colIdx: number) => {
+    const pick = formulaPickRef.current;
+    if (!pick) return;
+    const refText = formatA1Range(
+      Math.min(pick.startRow, srcRowIdx),
+      Math.min(pick.startCol, colIdx),
+      Math.max(pick.startRow, srcRowIdx),
+      Math.max(pick.startCol, colIdx),
+    );
+    const { nextDraft, insertStart, insertEnd } = insertOrReplaceFormulaRef(
+      draftRef.current,
+      0,
+      0,
+      refText,
+      { start: pick.insertStart, end: pick.insertEnd },
+    );
+    formulaPickRef.current = { ...pick, insertStart, insertEnd };
+    setDraft(nextDraft);
+    requestAnimationFrame(() => {
+      const el = activeFormulaInput();
+      if (el) {
+        el.focus();
+        el.setSelectionRange(insertEnd, insertEnd);
+      }
+    });
+  }, []);
 
   const handleCopy = useCallback(
     (e: ClipboardEvent<HTMLDivElement>) => {
-      if (editing) return;
+      if (editing || !effectiveSelection) return;
       e.preventDefault();
-      const { tsv, internal } = serializeSelectionForClipboard(snapshot, computed, selection, visibleRowIndices);
-      setInternalClipFallback(internal);
+      const { tsv, internal } = serializeSelectionForClipboard(snapshot, computed, effectiveSelection, visibleRowIndices);
+      setInternalClipFallback({ tsv, internal });
       e.clipboardData.setData('text/plain', tsv);
       try {
         e.clipboardData.setData(DEFT_SHEET_CLIPBOARD_MIME, JSON.stringify(internal));
@@ -169,21 +330,21 @@ export function SheetGrid({
         // Some browsers reject custom MIME types; internalClipFallback handles same-tab paste.
       }
     },
-    [editing, snapshot, computed, selection, visibleRowIndices],
+    [editing, effectiveSelection, snapshot, computed, visibleRowIndices],
   );
 
   const handleCut = useCallback(
     (e: ClipboardEvent<HTMLDivElement>) => {
-      if (editing || !canEdit) return;
+      if (editing || !canEdit || !effectiveSelection) return;
       handleCopy(e);
       model.clearSelectionCells();
     },
-    [editing, canEdit, handleCopy, model],
+    [editing, canEdit, effectiveSelection, handleCopy, model],
   );
 
   const handlePaste = useCallback(
     (e: ClipboardEvent<HTMLDivElement>) => {
-      if (editing || !canEdit) return;
+      if (editing || !canEdit || !normSel) return;
       e.preventDefault();
       const text = e.clipboardData.getData('text/plain');
       let internal: InternalClipboardPayload | null = null;
@@ -191,9 +352,8 @@ export function SheetGrid({
         const rawInternal = e.clipboardData.getData(DEFT_SHEET_CLIPBOARD_MIME);
         if (rawInternal) {
           internal = JSON.parse(rawInternal) as InternalClipboardPayload;
-        } else if (internalClipFallback) {
-          const { tsv } = serializeSelectionForClipboard(snapshot, computed, selection, visibleRowIndices);
-          if (text === tsv) internal = internalClipFallback;
+        } else if (internalClipFallback && text === internalClipFallback.tsv) {
+          internal = internalClipFallback.internal;
         }
       } catch {
         internal = null;
@@ -208,6 +368,7 @@ export function SheetGrid({
         internal,
       });
       if (!plan.ok) {
+        model.showNotice(plan.message);
         return;
       }
       model.applyCellBatch(plan.updates);
@@ -218,7 +379,7 @@ export function SheetGrid({
         focusCol: plan.endCol,
       });
     },
-    [editing, canEdit, internalClipFallback, snapshot, computed, selection, visibleRowIndices, normSel, model, setSelection],
+    [editing, canEdit, internalClipFallback, snapshot, visibleRowIndices, normSel, model, setSelection],
   );
 
   const onGridKeyDown = useCallback(
@@ -236,25 +397,40 @@ export function SheetGrid({
         model.redo();
         return;
       }
+      if (mod && e.key.toLowerCase() === 'a') {
+        e.preventDefault();
+        if (visibleRowIndices.length > 0 && snapshot.cols.length > 0) {
+          setSelection({ anchorRow: 0, anchorCol: 0, focusRow: visibleRowIndices.length - 1, focusCol: snapshot.cols.length - 1 });
+        }
+        return;
+      }
 
       const rows = visibleRowIndices.length;
       const cols = snapshot.cols.length;
+      if (rows === 0 || cols === 0) return;
 
-      if (e.key === 'ArrowUp') { e.preventDefault(); setSelection((s) => moveSelection(s, 'up', rows, cols, { extend: e.shiftKey })); return; }
-      if (e.key === 'ArrowDown') { e.preventDefault(); setSelection((s) => moveSelection(s, 'down', rows, cols, { extend: e.shiftKey })); return; }
-      if (e.key === 'ArrowLeft') { e.preventDefault(); setSelection((s) => moveSelection(s, 'left', rows, cols, { extend: e.shiftKey })); return; }
-      if (e.key === 'ArrowRight') { e.preventDefault(); setSelection((s) => moveSelection(s, 'right', rows, cols, { extend: e.shiftKey })); return; }
-      if (e.key === 'Tab') { e.preventDefault(); setSelection((s) => moveSelection(s, e.shiftKey ? 'left' : 'right', rows, cols)); return; }
-      if (e.key === 'Home') { e.preventDefault(); setSelection((s) => moveSelection(s, 'home', rows, cols, { extend: e.shiftKey })); return; }
-      if (e.key === 'End') { e.preventDefault(); setSelection((s) => moveSelection(s, 'end', rows, cols, { extend: e.shiftKey })); return; }
-      if (e.key === 'PageUp') { e.preventDefault(); setSelection((s) => moveSelection(s, 'pageUp', rows, cols, { extend: e.shiftKey })); return; }
-      if (e.key === 'PageDown') { e.preventDefault(); setSelection((s) => moveSelection(s, 'pageDown', rows, cols, { extend: e.shiftKey })); return; }
+      if (e.key === 'ArrowUp') { e.preventDefault(); focusPendingRef.current = true; setSelection((s) => moveSelection(s, 'up', rows, cols, { extend: e.shiftKey })); return; }
+      if (e.key === 'ArrowDown') { e.preventDefault(); focusPendingRef.current = true; setSelection((s) => moveSelection(s, 'down', rows, cols, { extend: e.shiftKey })); return; }
+      if (e.key === 'ArrowLeft') { e.preventDefault(); focusPendingRef.current = true; setSelection((s) => moveSelection(s, 'left', rows, cols, { extend: e.shiftKey })); return; }
+      if (e.key === 'ArrowRight') { e.preventDefault(); focusPendingRef.current = true; setSelection((s) => moveSelection(s, 'right', rows, cols, { extend: e.shiftKey })); return; }
+      if (e.key === 'Tab') { e.preventDefault(); focusPendingRef.current = true; setSelection((s) => moveSelection(s, e.shiftKey ? 'left' : 'right', rows, cols)); return; }
+      if (e.key === 'Home') { e.preventDefault(); focusPendingRef.current = true; setSelection((s) => moveSelection(s, 'home', rows, cols, { extend: e.shiftKey })); return; }
+      if (e.key === 'End') { e.preventDefault(); focusPendingRef.current = true; setSelection((s) => moveSelection(s, 'end', rows, cols, { extend: e.shiftKey })); return; }
+      if (e.key === 'PageUp') { e.preventDefault(); focusPendingRef.current = true; setSelection((s) => moveSelection(s, 'pageUp', rows, cols, { extend: e.shiftKey })); return; }
+      if (e.key === 'PageDown') { e.preventDefault(); focusPendingRef.current = true; setSelection((s) => moveSelection(s, 'pageDown', rows, cols, { extend: e.shiftKey })); return; }
 
-      if (!canEdit) return;
+      if (!canEdit || !activeRowId || !activeColId) return;
 
       if (e.key === 'Enter' || e.key === 'F2') {
         e.preventDefault();
-        beginEdit();
+        beginEdit(undefined, 'inline');
+        return;
+      }
+      if (e.key === ' ' && activeColMeta?.type === 'checkbox') {
+        e.preventDefault();
+        const curVal = computed.values[cellKey(activeRowId, activeColId)];
+        const checked = curVal?.t === 'boolean' ? curVal.v : curVal?.d === 'TRUE';
+        model.setCellRaw(activeRowId, activeColId, !checked);
         return;
       }
       if (e.key === 'Delete' || e.key === 'Backspace') {
@@ -264,10 +440,10 @@ export function SheetGrid({
       }
       if (!mod && !e.altKey && e.key.length === 1) {
         e.preventDefault();
-        beginEdit(e.key);
+        beginEdit(e.key, 'inline');
       }
     },
-    [editing, canEdit, visibleRowIndices.length, snapshot.cols.length, setSelection, beginEdit, model],
+    [editing, canEdit, visibleRowIndices.length, snapshot.cols.length, setSelection, beginEdit, model, activeRowId, activeColId, activeColMeta?.type, computed.values],
   );
 
   // Column drag resize
@@ -302,14 +478,278 @@ export function SheetGrid({
     return map;
   }, [model.remoteSelections, model.rowIndexMap, model.colIndexMap, names]);
 
-  const totalWidth = colVirtualizer.getTotalSize() + GUTTER_WIDTH;
-  const totalHeight = rowVirtualizer.getTotalSize() + HEADER_HEIGHT;
+  const totalWidth = colVirtualizer.getTotalSize();
+  const totalHeight = rowVirtualizer.getTotalSize();
+
+  // Always keep frozen columns/rows mounted alongside virtualized scrolling items.
+  // Read getVirtualItems() on every render so scroll updates refresh mounted slices.
+  const virtualCols = colVirtualizer.getVirtualItems();
+  const virtualRows = rowVirtualizer.getVirtualItems();
+  const frozenCols = useMemo(
+    () => Array.from({ length: frozenColCount }, (_, c) => ({ index: c, start: frozenColStarts[c]!, size: colWidthOf(c) })),
+    [frozenColCount, frozenColStarts, colWidthOf],
+  );
+  const nonFrozenVirtualCols = useMemo(
+    () => virtualCols.filter((vCol) => vCol.index >= frozenColCount),
+    [virtualCols, frozenColCount],
+  );
+
+  const nonFrozenVirtualRows = useMemo(
+    () => virtualRows.filter((vRow) => vRow.index >= frozenRowCount),
+    [virtualRows, frozenRowCount],
+  );
+
+  // Track whether the active gridcell is currently mounted so `role="grid"` can act as
+  // the single fallback tab stop whenever manual scrolling unmounts the active cell.
+  const activeCellMounted = effectiveSelection !== null
+    && (effectiveSelection.anchorRow < frozenRowCount
+      || nonFrozenVirtualRows.some((r) => r.index === effectiveSelection.anchorRow))
+    && (effectiveSelection.anchorCol < frozenColCount
+      || nonFrozenVirtualCols.some((c) => c.index === effectiveSelection.anchorCol));
+
+  // Move DOM focus to the active gridcell whenever keyboard/click navigation updates selection,
+  // retrying once the virtualizer mounts a cell that was previously off-screen.
+  useEffect(() => {
+    if (editing || !activeCellDomId) return;
+    const activeEl = document.activeElement;
+    const focusInGrid = Boolean(
+      activeEl instanceof HTMLElement
+      && gridRef.current?.contains(activeEl)
+      && (activeEl === gridRef.current || activeEl.getAttribute('role') === 'gridcell'),
+    );
+    if (!focusPendingRef.current && !focusInGrid) return;
+    const target = document.getElementById(activeCellDomId);
+    if (target) {
+      if (document.activeElement !== target) {
+        target.focus({ preventScroll: true });
+      }
+      focusPendingRef.current = false;
+    } else if (document.activeElement !== gridRef.current) {
+      gridRef.current?.focus({ preventScroll: true });
+    }
+  }, [editing, activeCellDomId, virtualRows, virtualCols]);
 
   const openColIdx = openColMenuId ? (model.colIndexMap.get(openColMenuId) ?? -1) : -1;
   const openColMeta = openColMenuId ? snapshot.colMeta[openColMenuId] : undefined;
 
+  const activeComputed = activeRowId && activeColId ? computed.values[cellKey(activeRowId, activeColId)] : undefined;
+  const liveStatusText = `${selectionLabel}${activeComputed && activeComputed.t !== 'empty' ? `: ${activeComputed.d}` : ': empty'}${model.sort ? `, sorted ${model.sort.direction}` : ''}${model.filters.length > 0 ? `, ${model.filters.length} filter${model.filters.length === 1 ? '' : 's'} active` : ''}`;
+
+  const renderDataCell = (
+    vRowIndex: number,
+    srcRowIdx: number,
+    rowId: string,
+    isFrozenTop: boolean,
+    col: { index: number; start: number; size: number; frozen: boolean },
+  ) => {
+    const colId = snapshot.cols[col.index]!;
+    const meta = snapshot.colMeta[colId];
+    const k = cellKey(rowId, colId);
+    const val: ComputedCellValue | undefined = computed.values[k];
+    const isAnchor = effectiveSelection !== null
+      && vRowIndex === effectiveSelection.anchorRow
+      && col.index === effectiveSelection.anchorCol;
+    const inSel = normSel !== null && isCellInSelection(vRowIndex, col.index, normSel);
+    const remote = remoteOutlineByCell.get(k);
+    const isNumeric = val?.t === 'number' || meta?.type === 'number' || meta?.type === 'currency';
+    const isError = val?.t === 'error';
+
+    return (
+      <div
+        key={colId}
+        id={`sheet-cell-${vRowIndex}-${col.index}`}
+        role="gridcell"
+        tabIndex={isAnchor ? 0 : -1}
+        aria-colindex={col.index + 1}
+        aria-selected={inSel}
+        aria-readonly={!canEdit || undefined}
+        title={isError ? val.e : undefined}
+        data-cell={`${vRowIndex}:${col.index}`}
+        onMouseDown={(e) => {
+          // Formula point-and-click: clicking a cell while editing a `=` formula inserts its A1 ref at caret.
+          if (editing && draftRef.current.startsWith('=') && !isAnchor) {
+            e.preventDefault();
+            insertFormulaRefAtCaret(srcRowIdx, col.index);
+            return;
+          }
+          if (editing && !isAnchor) commitEdit(false, false);
+          focusPendingRef.current = true;
+          if (e.shiftKey) {
+            setSelection((prev) => ({ ...prev, focusRow: vRowIndex, focusCol: col.index }));
+          } else {
+            setSelection({ anchorRow: vRowIndex, anchorCol: col.index, focusRow: vRowIndex, focusCol: col.index });
+            setDraggingSelection(true);
+          }
+          setOpenColMenuId(null);
+          setRowMenuIdx(null);
+        }}
+        onMouseEnter={() => {
+          if (formulaPickRef.current && editing && draftRef.current.startsWith('=')) {
+            extendFormulaPickRange(srcRowIdx, col.index);
+            return;
+          }
+          if (draggingSelection) {
+            setSelection((prev) => ({ ...prev, focusRow: vRowIndex, focusCol: col.index }));
+          }
+        }}
+        onDoubleClick={() => beginEdit(undefined, 'inline')}
+        className={`${col.frozen ? 'relative shrink-0' : 'absolute top-0'} flex items-center overflow-hidden border-b border-r px-2 text-[13px] outline-none ${isNumeric ? 'justify-end tabular-nums' : 'justify-start'}`}
+        style={{
+          ...(col.frozen ? {} : { left: col.start - GUTTER_WIDTH - frozenColsWidth }),
+          width: col.size,
+          height: ROW_HEIGHT,
+          background: inSel && !isAnchor
+            ? 'color-mix(in srgb, var(--primary) 12%, var(--surface))'
+            : isFrozenTop || col.frozen
+              ? 'var(--surface-container)'
+              : 'var(--surface)',
+          borderColor: 'var(--outline-variant)',
+          color: isError ? 'var(--danger)' : 'var(--on-surface)',
+          boxShadow: isAnchor
+            ? 'inset 0 0 0 2px var(--primary)'
+            : remote
+              ? `inset 0 0 0 2px ${remote.color}`
+              : undefined,
+        }}
+      >
+        {isAnchor && editing ? (
+          meta?.type === 'select' && meta.options && meta.options.length > 0 ? (
+            <select
+              autoFocus
+              aria-label="Pick-list value"
+              value={draft}
+              onMouseDown={(e) => e.stopPropagation()}
+              onChange={(e) => {
+                model.setCellRaw(rowId, colId, e.target.value || null);
+                editingRef.current = false;
+                focusPendingRef.current = true;
+                setEditing(false);
+              }}
+              onBlur={() => {
+                editingRef.current = false;
+                focusPendingRef.current = false;
+                setEditing(false);
+              }}
+              className="h-full w-full bg-transparent text-[13px] outline-none"
+            >
+              <option value="">—</option>
+              {meta.options.map((opt) => (
+                <option key={opt.id} value={opt.id}>{opt.label}</option>
+              ))}
+            </select>
+          ) : (
+            <input
+              ref={inlineInputRef}
+              type={meta?.type === 'date' && !draft.startsWith('=') ? 'date' : 'text'}
+              value={draft}
+              onMouseDown={(e) => e.stopPropagation()}
+              onFocus={() => { editSourceRef.current = 'inline'; }}
+              onChange={(e) => setDraft(e.target.value)}
+              onKeyDown={(e) => {
+                e.stopPropagation();
+                if (e.key === 'Enter') { e.preventDefault(); commitEdit(true); }
+                else if (e.key === 'Escape') { e.preventDefault(); cancelEdit(); }
+                else if (e.key === 'Tab') {
+                  e.preventDefault();
+                  commitEdit(false, true);
+                  setSelection((s) => moveSelection(s, e.shiftKey ? 'left' : 'right', visibleRowIndices.length, snapshot.cols.length));
+                }
+              }}
+              onBlur={() => {
+                if (cancellingRef.current) {
+                  cancellingRef.current = false;
+                  return;
+                }
+                if (!formulaPickRef.current) commitEdit(false, false);
+              }}
+              className="h-full w-full bg-transparent font-mono text-[13px] outline-none"
+            />
+          )
+        ) : meta?.type === 'checkbox' ? (
+          <input
+            type="checkbox"
+            tabIndex={-1}
+            aria-label={`Checkbox row ${srcRowIdx + 1} col ${col.index + 1}`}
+            checked={val?.t === 'boolean' ? val.v : val?.d === 'TRUE'}
+            disabled={!canEdit}
+            onChange={(e) => model.setCellRaw(rowId, colId, e.target.checked)}
+            onMouseDown={(e) => e.stopPropagation()}
+            className="mx-auto h-4 w-4 accent-[var(--primary)]"
+          />
+        ) : meta?.type === 'select' && val && val.t !== 'empty' ? (
+          <span
+            className="truncate rounded-full px-2 py-0.5 text-[11px] font-medium"
+            style={{ background: 'var(--surface-container-high)', color: 'var(--on-surface)' }}
+          >
+            {val.d}
+          </span>
+        ) : (
+          <span className="truncate">{val ? val.d : ''}</span>
+        )}
+      </div>
+    );
+  };
+
+  const renderDataRow = (vRowIndex: number, styleTop: number | null, isFrozenTop: boolean) => {
+    const srcRowIdx = visibleRowIndices[vRowIndex]!;
+    const rowId = snapshot.rows[srcRowIdx]!;
+    const isSelectedRow = normSel !== null && vRowIndex >= normSel.minRow && vRowIndex <= normSel.maxRow;
+
+    return (
+      <div
+        key={rowId}
+        role="row"
+        aria-rowindex={vRowIndex + 2}
+        className={isFrozenTop ? 'relative flex' : 'absolute left-0 flex'}
+        style={{
+          ...(styleTop !== null ? { top: styleTop } : {}),
+          height: ROW_HEIGHT,
+          width: totalWidth,
+          zIndex: isFrozenTop ? 20 : 1,
+        }}
+      >
+        {/* Sticky Row Gutter */}
+        <button
+          type="button"
+          tabIndex={-1}
+          aria-label={`Row ${srcRowIdx + 1} actions`}
+          onClick={() => setRowMenuIdx((cur) => (cur === srcRowIdx ? null : srcRowIdx))}
+          className="sticky left-0 z-30 flex shrink-0 items-center justify-center border-b border-r text-[11px] tabular-nums hover:bg-[var(--bg-hover)]"
+          style={{
+            width: GUTTER_WIDTH,
+            height: ROW_HEIGHT,
+            background: isSelectedRow ? 'var(--surface-container-high)' : 'var(--surface-container)',
+            borderColor: 'var(--outline-variant)',
+            color: 'var(--on-surface-variant)',
+          }}
+        >
+          {srcRowIdx + 1}
+        </button>
+
+        {/* Pinned Frozen Columns Band */}
+        {frozenCols.length > 0 && (
+          <div
+            data-sheet-frozen-cols=""
+            className="sticky z-20 flex shrink-0"
+            style={{ left: GUTTER_WIDTH, width: frozenColsWidth, height: ROW_HEIGHT }}
+          >
+            {frozenCols.map((col) => renderDataCell(vRowIndex, srcRowIdx, rowId, isFrozenTop, { ...col, frozen: true }))}
+          </div>
+        )}
+
+        {/* Non-frozen Virtualised Cells in Row */}
+        <div className="relative flex-1" style={{ height: ROW_HEIGHT }}>
+          {nonFrozenVirtualCols.map((vCol) =>
+            renderDataCell(vRowIndex, srcRowIdx, rowId, isFrozenTop, { index: vCol.index, start: vCol.start, size: vCol.size, frozen: false }),
+          )}
+        </div>
+      </div>
+    );
+  };
+
   return (
     <div className="flex min-h-0 flex-1 flex-col overflow-hidden" style={{ background: 'var(--surface)' }}>
+      <span className="sr-only" role="status" aria-live="polite">{liveStatusText}</span>
       <SheetToolbar
         canEdit={canEdit}
         canUndo={model.canUndo}
@@ -336,9 +776,10 @@ export function SheetGrid({
         selectionLabel={selectionLabel}
         value={editing ? draft : activeCellFormulaOrRaw}
         editing={editing}
-        canEdit={canEdit}
+        canEdit={canEdit && activeRowId !== null && activeColId !== null}
+        inputRef={formulaBarInputRef}
         onChange={setDraft}
-        onFocusEdit={() => beginEdit()}
+        onFocusEdit={() => beginEdit(undefined, 'bar')}
         onCommit={commitEdit}
         onCancel={cancelEdit}
       />
@@ -357,15 +798,26 @@ export function SheetGrid({
       {/* Virtualised 2D Grid Viewport */}
       <div
         ref={scrollRef}
-        className="relative min-h-0 flex-1 overflow-auto select-none"
+        className="relative min-h-0 flex-1 overflow-auto overscroll-contain select-none"
       >
         <div
           ref={gridRef}
           role="grid"
-          tabIndex={0}
+          tabIndex={activeCellMounted ? -1 : 0}
           aria-label="Spreadsheet grid"
-          aria-rowcount={visibleRowIndices.length}
+          aria-rowcount={visibleRowIndices.length + 1}
           aria-colcount={snapshot.cols.length}
+          onFocus={(e) => {
+            if (e.target === gridRef.current && !activeCellMounted && effectiveSelection) {
+              focusPendingRef.current = true;
+              if (effectiveSelection.anchorRow >= frozenRowCount) {
+                rowVirtualizer.scrollToIndex(effectiveSelection.anchorRow, { align: 'auto' });
+              }
+              if (effectiveSelection.anchorCol >= frozenColCount) {
+                colVirtualizer.scrollToIndex(effectiveSelection.anchorCol, { align: 'auto' });
+              }
+            }
+          }}
           onKeyDown={onGridKeyDown}
           onCopy={handleCopy}
           onCut={handleCut}
@@ -373,234 +825,151 @@ export function SheetGrid({
           className="relative outline-none"
           style={{ width: totalWidth, height: totalHeight }}
         >
-          {/* Sticky Top-Left Corner */}
+          {/* Sticky Header Row (WAI-ARIA row 1) */}
           <div
-            className="sticky left-0 top-0 z-30 flex items-center justify-center border-b border-r text-[11px] font-medium"
-            style={{
-              width: GUTTER_WIDTH,
-              height: HEADER_HEIGHT,
-              background: 'var(--surface-container)',
-              borderColor: 'var(--outline-variant)',
-              color: 'var(--on-surface-variant)',
-            }}
-          />
-
-          {/* Sticky Column Headers */}
-          <div
-            className="sticky top-0 z-20"
-            style={{ height: HEADER_HEIGHT, marginTop: -HEADER_HEIGHT, marginLeft: GUTTER_WIDTH }}
+            role="row"
+            aria-rowindex={1}
+            className="sticky top-0 z-30 flex"
+            style={{ width: totalWidth, height: HEADER_HEIGHT }}
           >
-            {colVirtualizer.getVirtualItems().map((vCol) => {
-              const colId = snapshot.cols[vCol.index]!;
-              const meta = snapshot.colMeta[colId] ?? { name: '', type: 'auto' as const, width: SHEET_LIMITS.defaultColWidth };
-              const hasFilter = model.filters.some((f) => f.colId === colId);
-              const isSorted = model.sort?.colId === colId;
-              const isSelectedCol = vCol.index >= normSel.minCol && vCol.index <= normSel.maxCol;
+            {/* Sticky Top-Left Corner */}
+            <div
+              className="sticky left-0 z-40 flex shrink-0 items-center justify-center border-b border-r text-[11px] font-medium"
+              style={{
+                width: GUTTER_WIDTH,
+                height: HEADER_HEIGHT,
+                background: 'var(--surface-container)',
+                borderColor: 'var(--outline-variant)',
+                color: 'var(--on-surface-variant)',
+              }}
+            />
 
-              return (
-                <div
-                  key={colId}
-                  role="columnheader"
-                  aria-colindex={vCol.index + 1}
-                  className="absolute top-0 flex items-center justify-between border-b border-r px-2 text-[12px] font-medium"
-                  style={{
-                    left: vCol.start,
-                    width: vCol.size,
-                    height: HEADER_HEIGHT,
-                    background: isSelectedCol ? 'var(--surface-container-high)' : 'var(--surface-container)',
-                    borderColor: 'var(--outline-variant)',
-                    color: 'var(--on-surface)',
-                  }}
-                >
-                  <span className="truncate">
-                    {columnHeaderLabel(vCol.index, meta.name)}
-                    {isSorted ? (model.sort?.direction === 'asc' ? ' ↑' : ' ↓') : ''}
-                  </span>
-                  <div className="flex shrink-0 items-center gap-0.5">
-                    {hasFilter && <Filter size={11} style={{ color: 'var(--primary)' }} />}
-                    <button
-                      type="button"
-                      aria-label={`Column ${columnHeaderLabel(vCol.index, meta.name)} menu`}
-                      onClick={(e) => {
-                        e.stopPropagation();
-                        setOpenColMenuId((cur) => (cur === colId ? null : colId));
-                      }}
-                      className="rounded p-0.5 hover:bg-[var(--bg-hover)]"
-                    >
-                      <ChevronDown size={13} />
-                    </button>
-                  </div>
-                  {canEdit && (
+            {/* Frozen Column Headers */}
+            {frozenCols.length > 0 && (
+              <div className="sticky z-30 flex shrink-0" style={{ left: GUTTER_WIDTH, width: frozenColsWidth, height: HEADER_HEIGHT }}>
+                {frozenCols.map((col) => {
+                  const colId = snapshot.cols[col.index]!;
+                  const meta = snapshot.colMeta[colId] ?? { name: '', type: 'auto' as const, width: SHEET_LIMITS.defaultColWidth };
+                  const hasFilter = model.filters.some((f) => f.colId === colId);
+                  const isSorted = model.sort?.colId === colId;
+                  const isSelectedCol = normSel !== null && col.index >= normSel.minCol && col.index <= normSel.maxCol;
+                  return (
                     <div
-                      aria-hidden="true"
-                      onMouseDown={(e) => startColResize(colId, vCol.size, e)}
-                      className="absolute right-0 top-0 h-full w-1.5 cursor-col-resize hover:bg-[var(--primary)]"
-                    />
-                  )}
-                </div>
-              );
-            })}
+                      key={colId}
+                      role="columnheader"
+                      aria-colindex={col.index + 1}
+                      aria-sort={isSorted ? (model.sort?.direction === 'asc' ? 'ascending' : 'descending') : 'none'}
+                      className="relative flex shrink-0 items-center justify-between border-b border-r px-2 text-[12px] font-medium"
+                      style={{
+                        width: col.size,
+                        height: HEADER_HEIGHT,
+                        background: isSelectedCol ? 'var(--surface-container-high)' : 'var(--surface-container)',
+                        borderColor: 'var(--outline-variant)',
+                        color: 'var(--on-surface)',
+                      }}
+                    >
+                      <span className="truncate">
+                        {columnHeaderLabel(col.index, meta.name)}
+                        {isSorted ? (model.sort?.direction === 'asc' ? ' ↑' : ' ↓') : ''}
+                      </span>
+                      <div className="flex shrink-0 items-center gap-0.5">
+                        {hasFilter && <Filter size={11} style={{ color: 'var(--primary)' }} />}
+                        <button
+                          type="button"
+                          tabIndex={-1}
+                          aria-label={`Column ${columnHeaderLabel(col.index, meta.name)} menu`}
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            setOpenColMenuId((cur) => (cur === colId ? null : colId));
+                          }}
+                          className="rounded p-0.5 hover:bg-[var(--bg-hover)]"
+                        >
+                          <ChevronDown size={13} />
+                        </button>
+                      </div>
+                      {canEdit && (
+                        <div
+                          aria-hidden="true"
+                          onMouseDown={(e) => startColResize(colId, col.size, e)}
+                          className="absolute right-0 top-0 h-full w-1.5 cursor-col-resize hover:bg-[var(--primary)]"
+                        />
+                      )}
+                    </div>
+                  );
+                })}
+              </div>
+            )}
+
+            {/* Virtualised Non-Frozen Column Headers */}
+            <div className="relative flex-1" style={{ height: HEADER_HEIGHT }}>
+              {nonFrozenVirtualCols.map((col) => {
+                const colId = snapshot.cols[col.index]!;
+                const meta = snapshot.colMeta[colId] ?? { name: '', type: 'auto' as const, width: SHEET_LIMITS.defaultColWidth };
+                const hasFilter = model.filters.some((f) => f.colId === colId);
+                const isSorted = model.sort?.colId === colId;
+                const isSelectedCol = normSel !== null && col.index >= normSel.minCol && col.index <= normSel.maxCol;
+
+                return (
+                  <div
+                    key={colId}
+                    role="columnheader"
+                    aria-colindex={col.index + 1}
+                    aria-sort={isSorted ? (model.sort?.direction === 'asc' ? 'ascending' : 'descending') : 'none'}
+                    className="absolute top-0 flex items-center justify-between border-b border-r px-2 text-[12px] font-medium"
+                    style={{
+                      left: col.start - GUTTER_WIDTH - frozenColsWidth,
+                      width: col.size,
+                      height: HEADER_HEIGHT,
+                      background: isSelectedCol ? 'var(--surface-container-high)' : 'var(--surface-container)',
+                      borderColor: 'var(--outline-variant)',
+                      color: 'var(--on-surface)',
+                    }}
+                  >
+                    <span className="truncate">
+                      {columnHeaderLabel(col.index, meta.name)}
+                      {isSorted ? (model.sort?.direction === 'asc' ? ' ↑' : ' ↓') : ''}
+                    </span>
+                    <div className="flex shrink-0 items-center gap-0.5">
+                      {hasFilter && <Filter size={11} style={{ color: 'var(--primary)' }} />}
+                      <button
+                        type="button"
+                        tabIndex={-1}
+                        aria-label={`Column ${columnHeaderLabel(col.index, meta.name)} menu`}
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          setOpenColMenuId((cur) => (cur === colId ? null : colId));
+                        }}
+                        className="rounded p-0.5 hover:bg-[var(--bg-hover)]"
+                      >
+                        <ChevronDown size={13} />
+                      </button>
+                    </div>
+                    {canEdit && (
+                      <div
+                        aria-hidden="true"
+                        onMouseDown={(e) => startColResize(colId, col.size, e)}
+                        className="absolute right-0 top-0 h-full w-1.5 cursor-col-resize hover:bg-[var(--primary)]"
+                      />
+                    )}
+                  </div>
+                );
+              })}
+            </div>
           </div>
 
-          {/* Virtualised Rows */}
-          {rowVirtualizer.getVirtualItems().map((vRow) => {
-            const srcRowIdx = visibleRowIndices[vRow.index]!;
-            const rowId = snapshot.rows[srcRowIdx]!;
-            const isSelectedRow = vRow.index >= normSel.minRow && vRow.index <= normSel.maxRow;
-            const isFrozenTop = vRow.index < snapshot.meta.frozenRows;
+          {/* Sticky Frozen Rows Band (always mounted & pinned below header row) */}
+          {frozenRowCount > 0 && (
+            <div
+              data-sheet-frozen-rows=""
+              className="sticky z-20"
+              style={{ top: HEADER_HEIGHT, height: frozenRowCount * ROW_HEIGHT, width: totalWidth }}
+            >
+              {Array.from({ length: frozenRowCount }, (_, idx) => renderDataRow(idx, null, true))}
+            </div>
+          )}
 
-            return (
-              <div
-                key={rowId}
-                role="row"
-                aria-rowindex={vRow.index + 1}
-                className="absolute left-0 flex"
-                style={{
-                  top: HEADER_HEIGHT + vRow.start,
-                  height: ROW_HEIGHT,
-                  width: totalWidth,
-                  zIndex: isFrozenTop ? 15 : 1,
-                }}
-              >
-                {/* Sticky Row Gutter */}
-                <button
-                  type="button"
-                  aria-label={`Row ${srcRowIdx + 1} actions`}
-                  onClick={() => setRowMenuIdx((cur) => (cur === srcRowIdx ? null : srcRowIdx))}
-                  className="sticky left-0 z-10 flex shrink-0 items-center justify-center border-b border-r text-[11px] tabular-nums hover:bg-[var(--bg-hover)]"
-                  style={{
-                    width: GUTTER_WIDTH,
-                    height: ROW_HEIGHT,
-                    background: isSelectedRow ? 'var(--surface-container-high)' : 'var(--surface-container)',
-                    borderColor: 'var(--outline-variant)',
-                    color: 'var(--on-surface-variant)',
-                  }}
-                >
-                  {srcRowIdx + 1}
-                </button>
-
-                {/* Virtualised Cells in Row */}
-                <div className="relative flex-1" style={{ height: ROW_HEIGHT }}>
-                  {colVirtualizer.getVirtualItems().map((vCol) => {
-                    const colId = snapshot.cols[vCol.index]!;
-                    const meta = snapshot.colMeta[colId];
-                    const k = cellKey(rowId, colId);
-                    const val: ComputedCellValue | undefined = computed.values[k];
-                    const isAnchor = vRow.index === selection.anchorRow && vCol.index === selection.anchorCol;
-                    const inSel = isCellInSelection(vRow.index, vCol.index, normSel);
-                    const remote = remoteOutlineByCell.get(k);
-                    const isNumeric = val?.t === 'number' || meta?.type === 'number' || meta?.type === 'currency';
-                    const isError = val?.t === 'error';
-
-                    return (
-                      <div
-                        key={colId}
-                        role="gridcell"
-                        aria-colindex={vCol.index + 1}
-                        aria-selected={inSel}
-                        data-cell={`${vRow.index}:${vCol.index}`}
-                        onMouseDown={(e) => {
-                          if (editing && !isAnchor) commitEdit(false);
-                          if (e.shiftKey) {
-                            setSelection((prev) => ({ ...prev, focusRow: vRow.index, focusCol: vCol.index }));
-                          } else {
-                            setSelection({ anchorRow: vRow.index, anchorCol: vCol.index, focusRow: vRow.index, focusCol: vCol.index });
-                            setDraggingSelection(true);
-                          }
-                          setOpenColMenuId(null);
-                          setRowMenuIdx(null);
-                        }}
-                        onMouseEnter={() => {
-                          if (draggingSelection) {
-                            setSelection((prev) => ({ ...prev, focusRow: vRow.index, focusCol: vCol.index }));
-                          }
-                        }}
-                        onDoubleClick={() => beginEdit()}
-                        className={`absolute top-0 flex items-center overflow-hidden border-b border-r px-2 text-[13px] ${isNumeric ? 'justify-end tabular-nums' : 'justify-start'}`}
-                        style={{
-                          left: vCol.start,
-                          width: vCol.size,
-                          height: ROW_HEIGHT,
-                          background: inSel && !isAnchor
-                            ? 'color-mix(in srgb, var(--primary) 12%, var(--surface))'
-                            : isFrozenTop
-                              ? 'var(--surface-container)'
-                              : 'var(--surface)',
-                          borderColor: 'var(--outline-variant)',
-                          color: isError ? 'var(--danger)' : 'var(--on-surface)',
-                          boxShadow: isAnchor
-                            ? 'inset 0 0 0 2px var(--primary)'
-                            : remote
-                              ? `inset 0 0 0 2px ${remote.color}`
-                              : undefined,
-                        }}
-                      >
-                        {isAnchor && editing ? (
-                          meta?.type === 'select' && meta.options && meta.options.length > 0 ? (
-                            <select
-                              autoFocus
-                              aria-label="Pick-list value"
-                              value={draft}
-                              onChange={(e) => {
-                                model.setCellRaw(rowId, colId, e.target.value || null);
-                                setEditing(false);
-                                gridRef.current?.focus();
-                              }}
-                              onBlur={() => setEditing(false)}
-                              className="h-full w-full bg-transparent text-[13px] outline-none"
-                            >
-                              <option value="">—</option>
-                              {meta.options.map((opt) => (
-                                <option key={opt.id} value={opt.id}>{opt.label}</option>
-                              ))}
-                            </select>
-                          ) : (
-                            <input
-                              ref={inlineInputRef}
-                              type="text"
-                              value={draft}
-                              onChange={(e) => setDraft(e.target.value)}
-                              onKeyDown={(e) => {
-                                e.stopPropagation();
-                                if (e.key === 'Enter') { e.preventDefault(); commitEdit(true); }
-                                else if (e.key === 'Escape') { e.preventDefault(); cancelEdit(); }
-                                else if (e.key === 'Tab') {
-                                  e.preventDefault();
-                                  commitEdit(false);
-                                  setSelection((s) => moveSelection(s, e.shiftKey ? 'left' : 'right', visibleRowIndices.length, snapshot.cols.length));
-                                }
-                              }}
-                              onBlur={() => commitEdit(false)}
-                              className="h-full w-full bg-transparent font-mono text-[13px] outline-none"
-                            />
-                          )
-                        ) : meta?.type === 'checkbox' ? (
-                          <input
-                            type="checkbox"
-                            aria-label={`Checkbox row ${srcRowIdx + 1} col ${vCol.index + 1}`}
-                            checked={val?.t === 'boolean' ? val.v : val?.d === 'TRUE'}
-                            disabled={!canEdit}
-                            onChange={(e) => model.setCellRaw(rowId, colId, e.target.checked)}
-                            onMouseDown={(e) => e.stopPropagation()}
-                            className="mx-auto h-4 w-4 accent-[var(--primary)]"
-                          />
-                        ) : meta?.type === 'select' && val && val.t !== 'empty' ? (
-                          <span
-                            className="truncate rounded-full px-2 py-0.5 text-[11px] font-medium"
-                            style={{ background: 'var(--surface-container-high)', color: 'var(--on-surface)' }}
-                          >
-                            {val.d}
-                          </span>
-                        ) : (
-                          <span className="truncate">{val ? val.d : ''}</span>
-                        )}
-                      </div>
-                    );
-                  })}
-                </div>
-              </div>
-            );
-          })}
+          {/* Virtualised Scrolling Rows */}
+          {nonFrozenVirtualRows.map((vRow) => renderDataRow(vRow.index, vRow.start, false))}
         </div>
 
         {/* Column Options Popover */}
@@ -616,7 +985,7 @@ export function SheetGrid({
               onClose={() => setOpenColMenuId(null)}
               onUpdateMeta={(patch) => model.updateColMeta(openColMenuId, patch)}
               onSortView={(dir) => model.setSort({ colId: openColMenuId, direction: dir, preserveHeaderRow: true })}
-              onSortPermanent={(dir) => model.sortSheetPermanently(openColMenuId, dir, true)}
+              onSortPermanent={(dir) => { void model.sortSheetPermanently(openColMenuId, dir, true); }}
               onSetFilter={model.setFilter}
               onClearFilter={() => model.removeFilter(openColMenuId)}
               onInsertLeft={() => model.insertCol(openColIdx)}
