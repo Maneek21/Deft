@@ -9,7 +9,7 @@ import { DRIVES_DOCUMENTS } from './datasets-documents.js';
 import { exportAttachments, type CopyHooks } from './attachments.js';
 import { sql } from 'drizzle-orm';
 import { exportModules } from './modules.js';
-import { writeDocumentMarkdown, writeReadme, writeTranscripts } from './render.js';
+import { writeDocumentMarkdown, writeDocumentSpreadsheetsCsv, writeReadme, writeTranscripts } from './render.js';
 
 export type ExportOptions = Readonly<{
   databaseUrl: string;
@@ -95,6 +95,7 @@ export async function exportWorkspace(options: ExportOptions): Promise<ExportRes
       datasets.push(...await exportModules(snapshot, writer, ctx));
       await writeTranscripts(snapshot, writer, ctx);
       const documentsWritten = await writeDocumentMarkdown(snapshot, writer, ctx);
+      await writeDocumentSpreadsheetsCsv(snapshot, writer, ctx);
       const memberName = scope.kind === 'member'
         ? (await snapshot.all<{ name: string }>(sql`SELECT name FROM users WHERE id = ${scope.user_id}`))[0]?.name ?? null : null;
 

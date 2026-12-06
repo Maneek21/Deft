@@ -194,6 +194,18 @@ export function documentMarkdownQuery(ctx: ExportContext): SQL {
     ORDER BY export_document.created_at, export_document.id`;
 }
 
+/** spreadsheets/<id>.csv (render.ts): each exported spreadsheet's snapshot and computed values. */
+export function documentSpreadsheetCsvQuery(ctx: ExportContext): SQL {
+  return sql`WITH exported_documents AS MATERIALIZED (${exportedDocumentIdsSql(ctx)})
+    SELECT export_document.id, export_sheet.snapshot_json, export_sheet.computed_json
+    FROM documents export_document
+    JOIN document_spreadsheets export_sheet
+      ON export_sheet.document_id = export_document.id AND export_sheet.org_id = export_document.org_id
+    WHERE export_document.org_id = ${ctx.orgId} AND export_document.kind = 'spreadsheet'
+      AND export_document.id IN (SELECT exported_documents.id FROM exported_documents)
+    ORDER BY export_document.created_at, export_document.id`;
+}
+
 export const DRIVES_DOCUMENTS: readonly Dataset[] = [
   {
     // A person is shown a personal drive's owner, as GET /api/drives shows it (`is_mine`, `owner_name` under the
@@ -252,13 +264,25 @@ export const DRIVES_DOCUMENTS: readonly Dataset[] = [
           THEN export_document.folder_id END AS folder_id,
         CASE WHEN export_document.parent_document_id IN (SELECT exported_documents.id FROM exported_documents)
           THEN export_document.parent_document_id END AS parent_document_id,
-        export_document.title, export_document.icon, export_document.position, export_document.content_json, export_document.is_template,
+        export_document.kind, export_document.title, export_document.icon, export_document.position, export_document.content_json, export_document.is_template,
         ${documentAuthor(ctx, col('export_document.id'), col('export_document.created_by'))} AS created_by,
         ${documentAuthor(ctx, col('export_document.id'), col('export_document.last_edited_by'))} AS last_edited_by,
         export_document.last_edited_at, export_document.created_at, export_document.updated_at
       FROM documents export_document
       WHERE export_document.org_id = ${ctx.orgId} AND export_document.id IN (SELECT exported_documents.id FROM exported_documents)
       ORDER BY export_document.created_at, export_document.id`,
+  },
+  {
+    // Spreadsheet payloads (snapshot_json + computed_json, never live Yjs binary).
+    path: 'data/document_spreadsheets.jsonl',
+    fetchLimit: BODY_FETCH_LIMIT,
+    query: (ctx) => sql`WITH exported_documents AS MATERIALIZED (${exportedDocumentIdsSql(ctx)})
+      SELECT export_sheet.document_id, export_sheet.format_version, export_sheet.snapshot_json, export_sheet.computed_json,
+        export_sheet.row_count, export_sheet.col_count, export_sheet.populated_cell_count,
+        export_sheet.created_at, export_sheet.updated_at
+      FROM document_spreadsheets export_sheet
+      WHERE export_sheet.org_id = ${ctx.orgId} AND export_sheet.document_id IN (SELECT exported_documents.id FROM exported_documents)
+      ORDER BY export_sheet.created_at, export_sheet.document_id`,
   },
   {
     // Who made a share: a person is shown it only on a document they can edit, as only edit lists a document's

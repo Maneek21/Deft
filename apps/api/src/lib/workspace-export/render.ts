@@ -3,10 +3,11 @@ import { stat } from 'node:fs/promises';
 import { join } from 'node:path';
 import { sql } from 'drizzle-orm';
 import { jsonToMarkdown } from '@deft/doc-schema';
+import { evaluateSheet, sheetToCsv, type SheetComputedV1, type SheetSnapshotV1 } from '@deft/sheet-schema';
 import { archiveFileName, visibleFilesSql } from './attachments.js';
 import { BODY_FETCH_LIMIT, col } from './datasets.js';
 import { exportableMessage } from './datasets-content.js';
-import { documentMarkdownQuery } from './datasets-documents.js';
+import { documentMarkdownQuery, documentSpreadsheetCsvQuery } from './datasets-documents.js';
 import type { ExportManifest } from './format.js';
 import { spaceReadable, type ExportContext } from './scope.js';
 import type { Snapshot } from './snapshot.js';
@@ -150,6 +151,41 @@ export async function writeDocumentMarkdown(snapshot: Snapshot, writer: ArchiveW
     }
     const title = row.title.replace(/\s+/g, ' ').trim();
     await writer.writeText(documentMarkdownPath(row.id), `${[title ? `# ${title}` : '', body].filter(Boolean).join('\n\n')}\n`);
+    written += 1;
+  }
+  return written;
+}
+
+function spreadsheetCsvPath(id: string): string {
+  const plain = `spreadsheets/${id}.csv`;
+  if (/^[A-Za-z0-9_-]{1,128}$/.test(id)) {
+    try {
+      assertArchivePath(plain);
+      return plain;
+    } catch {
+      // Reserved name: hashed below.
+    }
+  }
+  return `spreadsheets/h.${createHash('sha256').update(id).digest('hex')}.csv`;
+}
+
+type DocumentSpreadsheetRow = { id: string; snapshot_json: SheetSnapshotV1; computed_json: SheetComputedV1 | null };
+
+/** spreadsheets/<id>.csv for every exported spreadsheet (CWE-1236 neutralized). */
+export async function writeDocumentSpreadsheetsCsv(snapshot: Snapshot, writer: ArchiveWriter, ctx: ExportContext): Promise<number> {
+  let written = 0;
+  for await (const row of snapshot.rows<DocumentSpreadsheetRow>(documentSpreadsheetCsvQuery(ctx), { fetchLimit: BODY_FETCH_LIMIT })) {
+    let csv: string;
+    try {
+      const computed = row.computed_json && row.computed_json.formatVersion === 1
+        ? row.computed_json
+        : evaluateSheet(row.snapshot_json);
+      csv = sheetToCsv(row.snapshot_json, computed);
+    } catch {
+      await writer.omit({ kind: 'document', id: row.id, reason: 'Its spreadsheet content could not be rendered as CSV; it is in data/document_spreadsheets.jsonl.' });
+      continue;
+    }
+    await writer.writeText(spreadsheetCsvPath(row.id), csv);
     written += 1;
   }
   return written;
