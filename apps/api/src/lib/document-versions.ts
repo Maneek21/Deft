@@ -15,7 +15,12 @@
 // caller can't open is a 404, checked first, so nothing here says whether a
 // document or a version exists; then a role below edit is 403
 // FORBIDDEN_ROLE; then a version that isn't the document's is 404
-// VERSION_NOT_FOUND.
+// VERSION_NOT_FOUND. The version list, a version read and a restore also
+// refuse a guest at any role, edit included (G2: the owner's ruling of 4 Dec
+// 2026, and for restore the orchestrator's of 5 Dec, every version, one the
+// guest named included): after the 404, 403 FORBIDDEN_ROLE "Guests see only
+// the current document". Naming a version keeps the can-edit rule alone; its
+// answer is only the new version's id and metadata.
 //
 // Automatic versions come from a stored listener (onDocumentStored, F7):
 // on a derived store, when the document has no automatic version from the
@@ -77,6 +82,7 @@ import { and, desc, eq, gt, sql, type SQL } from 'drizzle-orm';
 import type { PgTransactionConfig } from 'drizzle-orm/pg-core';
 import * as Y from 'yjs';
 import { documentAttachments, documents, documentVersions, type DocumentVersionKind } from '@deft/db/documents';
+import { orgMembers } from '@deft/db/schema';
 import { applyJsonToYDoc, ensureBlockIds, yDocToJson } from '@deft/doc-schema';
 import { onDocumentStored, type DocumentStoredEvent, type JSONContent } from '../collab/persistence.js';
 import { readCurrentDocument } from '../collab/server.js';
@@ -113,11 +119,23 @@ export function setVersionClockForTest(now: () => Date): () => void {
 const notFound = () => new DocumentRefusal(404, 'NOT_FOUND', 'Document not found');
 const versionNotFound = () => new DocumentRefusal(404, 'VERSION_NOT_FOUND', 'Version not found');
 
-/** History needs can edit: 404 when the caller can't open the document, then 403 below edit. */
-async function assertHistoryAccess(x: Executor, orgId: string, userId: string, documentId: string): Promise<void> {
+/**
+ * History needs can edit: 404 when the caller can't open the document; then,
+ * with `refuseGuests` (the version list, a version read and a restore, G2),
+ * 403 for a guest whatever their role; then 403 below edit.
+ */
+async function assertHistoryAccess(x: Executor, orgId: string, userId: string, documentId: string, refuseGuests = false): Promise<void> {
   const role = await documentRoleFor(userId, orgId, documentId, x);
   if (!role) throw notFound();
+  if (refuseGuests && await isGuest(x, orgId, userId)) throw new DocumentRefusal(403, 'FORBIDDEN_ROLE', 'Guests see only the current document');
   if (!roleAtLeast(role, 'edit')) throw new DocumentRefusal(403, 'FORBIDDEN_ROLE', 'Version history needs can edit');
+}
+
+/** True when `userId` is a guest of workspace `orgId`. */
+async function isGuest(x: Executor, orgId: string, userId: string): Promise<boolean> {
+  const [member] = await x.select({ id: orgMembers.id }).from(orgMembers)
+    .where(and(eq(orgMembers.org_id, orgId), eq(orgMembers.user_id, userId), eq(orgMembers.role, 'guest'))).limit(1);
+  return Boolean(member);
 }
 
 // ---------------------------------------------------------------------------
@@ -374,14 +392,15 @@ export type VersionSummary = {
 /**
  * The document's versions, newest first, `limit` at a time; `before` (a
  * version id of this document) continues after that version. `nextBefore`
- * is the id to continue from, or null on the last page. Needs edit.
+ * is the id to continue from, or null on the last page. Needs edit; a guest
+ * is refused whatever their role (G2).
  */
 export async function listVersions(i: { orgId: string; userId: string; documentId: string; limit?: number; before?: string | null }): Promise<{
   versions: VersionSummary[]; nextBefore: string | null;
 }> {
   const limit = Math.min(Math.max(i.limit ?? VERSION_PAGE_DEFAULT, 1), VERSION_PAGE_MAX);
   return db.transaction(async (tx) => {
-    await assertHistoryAccess(tx, i.orgId, i.userId, i.documentId);
+    await assertHistoryAccess(tx, i.orgId, i.userId, i.documentId, true);
     const after = i.before
       ? sql`(${documentVersions.created_at}, ${documentVersions.id}) < (SELECT cursor_version.created_at, cursor_version.id
           FROM document_versions cursor_version
@@ -396,12 +415,12 @@ export async function listVersions(i: { orgId: string; userId: string; documentI
   }, READ_SNAPSHOT);
 }
 
-/** One version of the document, with its content. Needs edit. */
+/** One version of the document, with its content. Needs edit; a guest is refused whatever their role (G2). */
 export async function getVersion(i: { orgId: string; userId: string; documentId: string; versionId: string }): Promise<
   VersionSummary & { content_json: JSONContent }
 > {
   return db.transaction(async (tx) => {
-    await assertHistoryAccess(tx, i.orgId, i.userId, i.documentId);
+    await assertHistoryAccess(tx, i.orgId, i.userId, i.documentId, true);
     const [row] = await tx.select({ ...summaryColumns, content_json: documentVersions.content_json }).from(documentVersions).where(and(
       eq(documentVersions.org_id, i.orgId), eq(documentVersions.document_id, i.documentId), eq(documentVersions.id, i.versionId),
     )).limit(1);
@@ -410,7 +429,7 @@ export async function getVersion(i: { orgId: string; userId: string; documentId:
   }, READ_SNAPSHOT);
 }
 
-/** Saves the current content as a named version, by `userId`. Needs edit. */
+/** Saves the current content as a named version, by `userId`. Needs edit; a guest with edit may name one (G2). */
 export async function nameVersion(i: { orgId: string; userId: string; documentId: string; name: string }): Promise<VersionSummary> {
   return db.transaction(async (tx) => {
     await assertHistoryAccess(tx, i.orgId, i.userId, i.documentId);
@@ -445,7 +464,8 @@ export function beforeRestoreVersionName(at: Date): string {
 /**
  * Puts the version's content and title back through writeDocument (the
  * header), as `userId`, who needs edit, with its history in the same
- * transaction. 404 when the caller can't open the document, 403 below edit,
+ * transaction. 404 when the caller can't open the document, 403 for a guest
+ * at any role, whatever the version (G2), 403 below edit,
  * 404 VERSION_NOT_FOUND for a version that isn't the document's, 409
  * VERSION_CONTENT_REMOVED for one whose content was removed, 409
  * SPLIT_HISTORY for a moved version of a note split into pages (F14). The writer may
@@ -463,7 +483,7 @@ async function isSplitNoteDocument(orgId: string, documentId: string): Promise<b
 }
 
 export async function restoreVersion(i: { orgId: string; documentId: string; versionId: string; userId: string }): Promise<{ versionId: string }> {
-  await assertHistoryAccess(db, i.orgId, i.userId, i.documentId);
+  await assertHistoryAccess(db, i.orgId, i.userId, i.documentId, true);
   const [version] = await db.select({
     id: documentVersions.id, content_json: documentVersions.content_json, title: documentVersions.title,
     created_at: documentVersions.created_at, content_removed_at: documentVersions.content_removed_at, kind: documentVersions.kind,

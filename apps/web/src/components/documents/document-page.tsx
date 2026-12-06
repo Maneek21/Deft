@@ -28,7 +28,10 @@
 // link; move and delete for editors). Presence and carets name people by user
 // id through the members list (the people rule), else "A collaborator"
 // (lib/collab-people.ts). The right panel's Changes tab is the version list
-// (edit and up); on a phone the panel is a bottom sheet. The editors load
+// (edit and up); on a phone the panel is a bottom sheet. A guest of the
+// workspace (the signed-in user's role, from useAuth) has neither History nor
+// Changes at any role: a guest sees only the current document (G2, the
+// owner's ruling of 4 Dec 2026; the API refuses them too). The editors load
 // through next/dynamic (document-lazy.tsx).
 
 import { useCallback, useEffect, useMemo, useRef, useState, type KeyboardEvent } from 'react';
@@ -45,7 +48,7 @@ import { collaboratorName } from '@/lib/collab-people';
 import { announceDocumentUpdated } from '@/lib/document-events';
 import type { DocumentUser } from '@/lib/editor/document-extensions';
 import { AppDialog } from '@/components/overlay-primitives';
-import { canEditRole, DocumentHeader, EditedLine, type BreadcrumbItem, type DocRole, type PresenceUser } from './document-header';
+import { canEditRole, canSeeHistory, DocumentHeader, EditedLine, type BreadcrumbItem, type DocRole, type PresenceUser } from './document-header';
 import { LazyDocumentEditor, LazyDocumentReadOnly } from './document-lazy';
 import { DocumentRightPanel, type PanelTab } from './document-right-panel';
 import { DocumentShareDialog } from './document-share-dialog';
@@ -296,6 +299,7 @@ export function DocumentPage({ documentId }: { documentId: string }) {
   if (!document) return <div className="flex-1 p-4 text-[0.875rem]" style={{ color: 'var(--outline)' }}>Loading…</div>;
 
   const canEdit = canEditRole(document.role);
+  const history = canSeeHistory(document.role, user?.role === 'guest');
   const editable = canEdit && !!collab && !collab.readOnlyScope && (status === 'live' || status === 'offline');
   // Paused, live editing off, busy or crowded: the page is read-only, the title too.
   const titleEditable = canEdit && !fallback;
@@ -348,6 +352,7 @@ export function DocumentPage({ documentId }: { documentId: string }) {
         title={document.title}
         breadcrumb={document.breadcrumb}
         role={document.role}
+        guest={user?.role === 'guest'}
         presence={presence}
         status={status}
         onHistory={() => setPanel((open) => (open === 'changes' ? null : 'changes'))}
@@ -374,7 +379,7 @@ export function DocumentPage({ documentId }: { documentId: string }) {
             tab={panel}
             onTab={setPanel}
             onClose={() => setPanel(null)}
-            canSeeHistory={canEdit}
+            canSeeHistory={history}
             documentId={documentId}
             scope={scope}
             names={names}

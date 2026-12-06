@@ -15,6 +15,8 @@ import * as Y from 'yjs';
 //   read-only, with no editor toolbar and nothing past the viewport.
 // - The history panel lists F8's versions (a side panel on a desktop, a
 //   bottom sheet on a phone); a restore answered 503 says "Busy, try again".
+// - A guest, even with edit, has no History and never asks for the version
+//   list (G2, the owner's ruling of 4 Dec 2026).
 // - Presence and carets name people by user id through the members list (the
 //   people rule): a guest sees "A collaborator" for someone they share no
 //   chat with, and never their id.
@@ -242,6 +244,8 @@ type Options = {
   file?: (id: string) => Reply;
   /** Text to wait for before the test starts. */
   ready?: string;
+  /** The signed-in person's workspace role (GET /api/auth/me). Default: member. */
+  viewerRole?: 'member' | 'guest';
 };
 
 async function open(browser: any, width: number, options: Options = {}) {
@@ -255,6 +259,7 @@ async function open(browser: any, width: number, options: Options = {}) {
     tab.on('request', (request: any) => console.log('[request]', request.method(), request.url()));
   }
   const restores: string[] = [];
+  const versionReads: string[] = [];
   const document = { ...DOCUMENT, ...options.document };
   await tab.route('**/*', async (route: any) => {
     const request = route.request();
@@ -268,7 +273,7 @@ async function open(browser: any, width: number, options: Options = {}) {
     if (url.origin !== ORIGIN) return route.abort();
     if (url.pathname === '/d/doc1') return route.fulfill({ contentType: 'text/html', body: '<!doctype html><html><head><meta name="viewport" content="width=device-width, initial-scale=1"></head><body style="margin:0"><div id="root"></div></body></html>' });
     if (url.pathname === '/api/auth/me') {
-      return send(200, { user: { id: 'viewer', name: 'Viewer', email: 'viewer@example.test', timezone: 'UTC', role: 'member' }, org: { id: 'org', name: 'Org', slug: 'org' } });
+      return send(200, { user: { id: 'viewer', name: 'Viewer', email: 'viewer@example.test', timezone: 'UTC', role: options.viewerRole ?? 'member' }, org: { id: 'org', name: 'Org', slug: 'org' } });
     }
     if (url.pathname === '/api/documents/doc1' && method === 'GET') {
       if (url.searchParams.get('content') === '1' && options.content) return reply(options.content());
@@ -277,6 +282,7 @@ async function open(browser: any, width: number, options: Options = {}) {
     if (url.pathname === '/api/members' && method === 'GET') return send(200, options.members ?? MEMBERS);
     if (url.pathname === '/api/spaces' && method === 'GET') return send(200, []);
     if (url.pathname === '/api/documents/doc1/shares' && method === 'GET') return send(200, { shares: [] });
+    if (url.pathname.startsWith('/api/documents/doc1/versions') && method === 'GET') versionReads.push(url.pathname);
     if (url.pathname === '/api/documents/doc1/versions' && method === 'GET') return send(200, { versions: VERSIONS, next_before: null });
     const restore = /^\/api\/documents\/doc1\/versions\/([^/]+)\/restore$/.exec(url.pathname);
     if (restore && method === 'POST') {
@@ -298,7 +304,7 @@ async function open(browser: any, width: number, options: Options = {}) {
   await tab.addStyleTag({ content: css });
   await tab.addScriptTag({ content: js });
   await tab.getByText(options.ready ?? 'Ship the checkout redesign.').waitFor();
-  return { tab, errors, restores, sockets };
+  return { tab, errors, restores, sockets, versionReads };
 }
 
 const launch = () => chromium.launch({ headless: true, ...(process.env.DEFT_TEST_BROWSER_EXECUTABLE ? { executablePath: process.env.DEFT_TEST_BROWSER_EXECUTABLE } : {}) });
@@ -355,6 +361,34 @@ test('mounted: History lists the versions (side panel on a desktop, bottom sheet
       assert.ok(overflow <= 0, `${width}: nothing past the viewport (overflow ${overflow}px)`);
       assert.deepEqual(errors, [], `${width}: no page errors`);
       await tab.close();
+    }
+  } finally {
+    await browser.close();
+  }
+});
+
+test('mounted: a guest with edit has no History and never asks for the version list; a member with edit has it as today (390 px and 1280 px)', async () => {
+  const browser = await launch();
+  try {
+    for (const width of [390, 1280]) {
+      const guest = await open(browser, width, { viewerRole: 'guest' });
+      await guest.tab.getByRole('button', { name: 'Share' }).waitFor();
+      assert.equal(await guest.tab.getByRole('button', { name: 'History' }).count(), 0, `${width}: a guest with edit has no History`);
+      await guest.tab.getByRole('button', { name: 'More actions' }).click();
+      await guest.tab.getByRole('menuitem', { name: 'Copy link' }).waitFor();
+      assert.equal(await guest.tab.getByRole('menuitem', { name: /History|Changes|Versions/ }).count(), 0, `${width}: no history item in the ⋯ menu`);
+      await guest.tab.keyboard.press('Escape');
+      assert.equal(await guest.tab.getByRole('tab', { name: 'Changes' }).count(), 0, `${width}: no Changes tab`);
+      assert.deepEqual(guest.versionReads, [], `${width}: the guest's page never asks for versions`);
+      assert.deepEqual(guest.errors, [], `${width}: no page errors (guest)`);
+      await guest.tab.close();
+
+      const member = await open(browser, width);
+      await member.tab.getByRole('button', { name: 'History' }).click();
+      const panel = width < 768 ? member.tab.getByRole('dialog') : member.tab.getByRole('complementary', { name: 'Document panel' });
+      await panel.getByText('Sent to client, v2').waitFor();
+      assert.deepEqual(member.errors, [], `${width}: no page errors (member)`);
+      await member.tab.close();
     }
   } finally {
     await browser.close();

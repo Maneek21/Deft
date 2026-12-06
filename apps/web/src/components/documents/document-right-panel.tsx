@@ -2,9 +2,9 @@
 
 // The document page's right panel (spec 5.3, mockup 2; plan Task F12): three
 // tabs, Comments, Changes and Mentions. Changes is the version list and shows
-// only to someone who can edit (spec 5.6). Comments and Mentions come with
-// S6. On a desktop the panel is a column beside the document; at phone width
-// (below 768 px) it is a bottom sheet.
+// only to someone who can edit (spec 5.6) and isn't a guest (G2). Comments
+// and Mentions come with S6. On a desktop the panel is a column beside the
+// document; at phone width (below 768 px) it is a bottom sheet.
 
 import { useSyncExternalStore } from 'react';
 import { X } from 'lucide-react';
@@ -81,7 +81,7 @@ export function DocumentRightPanel(props: {
   tab: PanelTab;
   onTab: (tab: PanelTab) => void;
   onClose: () => void;
-  /** Edit and up (spec 5.6). */
+  /** Edit and up (spec 5.6), never a guest (G2): canSeeHistory in document-header.tsx. */
   canSeeHistory: boolean;
   documentId: string;
   scope: SessionScope;
