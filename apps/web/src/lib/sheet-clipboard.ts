@@ -142,7 +142,7 @@ export type PastePlanResult =
     }
   | {
       ok: false;
-      reason: 'CELL_LIMIT_EXCEEDED';
+      reason: 'CELL_LIMIT_EXCEEDED' | 'FORMULA_TOO_LONG';
       message: string;
     };
 
@@ -203,6 +203,9 @@ export function buildPastePlan(args: {
         const deltaCol = c - (internal.originCol + dc);
         const shifted = shiftFormulaRefs(val, deltaRow, deltaCol, snapshot.rows.length, snapshot.cols.length);
         nextRaw = a1ToCanonical(shifted, snapshot.rows, snapshot.cols);
+      } else if (internal) {
+        // Internal payload already holds canonical raw primitives (preserving escaped literals `'=...` and leading-zero strings).
+        nextRaw = val;
       } else if (typeof val === 'string') {
         const parsed = parseUserInputToRaw(val, colMeta);
         nextRaw = typeof parsed === 'string' && parsed.startsWith('=')
@@ -212,6 +215,13 @@ export function buildPastePlan(args: {
         nextRaw = val;
       }
 
+      if (typeof nextRaw === 'string' && nextRaw.startsWith('=') && nextRaw.length > SHEET_LIMITS.maxFormulaChars) {
+        return {
+          ok: false,
+          reason: 'FORMULA_TOO_LONG',
+          message: `Pasted formula exceeds the ${SHEET_LIMITS.maxFormulaChars.toLocaleString()} character limit.`,
+        };
+      }
       if (typeof nextRaw === 'string' && nextRaw.length > SHEET_LIMITS.maxCellChars) {
         nextRaw = nextRaw.slice(0, SHEET_LIMITS.maxCellChars);
       }

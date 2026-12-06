@@ -28,6 +28,7 @@ import {
   type SheetComputedV1,
   type SheetSnapshotV1,
 } from '@deft/sheet-schema';
+import { api } from '@/lib/api';
 import {
   computeVisibleRowIndices,
   normalizeSelection,
@@ -66,6 +67,7 @@ export type SheetModel = {
   canUndo: boolean;
   canRedo: boolean;
   notice: string | null;
+  showNotice: (message: string) => void;
   clearNotice: () => void;
   getCellDisplayFormulaOrRaw: (rowId: string, colId: string) => string;
   setCellInput: (rowId: string, colId: string, input: string) => void;
@@ -77,7 +79,7 @@ export type SheetModel = {
   insertCol: (atIndex: number) => void;
   deleteCols: (colIds: string[]) => void;
   updateColMeta: (colId: string, patch: Partial<ColumnMeta>) => void;
-  sortSheetPermanently: (colId: string, direction: 'asc' | 'desc', preserveHeaderRow?: boolean) => void;
+  sortSheetPermanently: (colId: string, direction: 'asc' | 'desc', preserveHeaderRow?: boolean) => Promise<void>;
   setFrozenRows: (count: number) => void;
   undo: () => void;
   redo: () => void;
@@ -86,6 +88,7 @@ export type SheetModel = {
 const LOCAL_UNDO_ORIGIN = 'sheet-local-edit';
 
 export function useSheetModel(args: {
+  documentId?: string | null;
   ydoc?: Y.Doc | null;
   provider?: HocuspocusProvider | null;
   initialSnapshot?: SheetSnapshotV1 | null;
@@ -94,7 +97,7 @@ export function useSheetModel(args: {
   userId?: string | null;
   userColor?: string;
 }): SheetModel {
-  const { ydoc, provider, initialSnapshot, initialComputed, canEdit, userId, userColor } = args;
+  const { documentId, ydoc, provider, initialSnapshot, initialComputed, canEdit, userId, userColor } = args;
 
   const evaluatorRef = useRef<SheetEvaluator | null>(null);
   const undoManagerRef = useRef<Y.UndoManager | null>(null);
@@ -166,6 +169,8 @@ export function useSheetModel(args: {
         ydoc.getMap(SHEET_YDOC_KEYS.meta),
         ydoc.getArray(SHEET_YDOC_KEYS.rows),
         ydoc.getArray(SHEET_YDOC_KEYS.cols),
+        ydoc.getMap(SHEET_YDOC_KEYS.deletedRows),
+        ydoc.getMap(SHEET_YDOC_KEYS.deletedCols),
         ydoc.getMap(SHEET_YDOC_KEYS.colMeta),
         ydoc.getMap(SHEET_YDOC_KEYS.cells),
       ],
@@ -286,6 +291,12 @@ export function useSheetModel(args: {
         setNotice(`Reached the ${SHEET_LIMITS.maxPopulatedCells.toLocaleString()} populated cell limit.`);
         return;
       }
+      for (const val of Object.values(updates)) {
+        if (typeof val === 'string' && val.startsWith('=') && val.length > SHEET_LIMITS.maxFormulaChars) {
+          setNotice(`Formulas may be at most ${SHEET_LIMITS.maxFormulaChars.toLocaleString()} characters.`);
+          return;
+        }
+      }
       ydoc.transact(() => {
         for (const [key, val] of Object.entries(updates)) {
           if (val === null || val === undefined || val === '') {
@@ -365,25 +376,26 @@ export function useSheetModel(args: {
     (rowIds: string[]) => {
       if (!canEdit || !ydoc || rowIds.length === 0) return;
       const rowsArr = ydoc.getArray<string>(SHEET_YDOC_KEYS.rows);
-      const colsArr = ydoc.getArray<string>(SHEET_YDOC_KEYS.cols);
+      const deletedRowsMap = ydoc.getMap<boolean>(SHEET_YDOC_KEYS.deletedRows);
       const cellsMap = ydoc.getMap<CellRawValue>(SHEET_YDOC_KEYS.cells);
-      const currentRows = rowsArr.toArray();
-      const currentCols = colsArr.toArray();
-      const delSet = new Set(rowIds);
-      if (currentRows.length - delSet.size < 1) {
+      const snap = yDocToSnapshot(ydoc);
+      const delSet = new Set(rowIds.filter((id) => snap.rows.includes(id)));
+      if (delSet.size === 0) return;
+      if (snap.rows.length - delSet.size < 1) {
         setNotice('A spreadsheet must keep at least 1 row.');
         return;
       }
-      const currentCells: Record<string, CellRawValue> = {};
-      cellsMap.forEach((v, k) => { currentCells[k] = v; });
-      const formulaUpdates = rewriteDeletedRangeEndpoints(currentCells, currentRows, delSet, currentCols, new Set());
+      const formulaUpdates = rewriteDeletedRangeEndpoints(snap.cells, snap.rows, delSet, snap.cols, new Set());
 
       ydoc.transact(() => {
         for (const [k, updated] of Object.entries(formulaUpdates)) cellsMap.set(k, updated);
-        for (const k of Object.keys(currentCells)) {
+        for (const k of Object.keys(snap.cells)) {
           const rId = k.split(':')[0]!;
           if (delSet.has(rId)) cellsMap.delete(k);
         }
+        // Record deletion tombstones atomically alongside sheet_rows removal so
+        // delayed socket deletes never resurrect across a server permanent sort (spec §1.3).
+        for (const rId of delSet) deletedRowsMap.set(rId, true);
         for (let i = rowsArr.length - 1; i >= 0; i -= 1) {
           if (delSet.has(rowsArr.get(i))) rowsArr.delete(i, 1);
         }
@@ -419,28 +431,29 @@ export function useSheetModel(args: {
   const deleteCols = useCallback(
     (colIds: string[]) => {
       if (!canEdit || !ydoc || colIds.length === 0) return;
-      const rowsArr = ydoc.getArray<string>(SHEET_YDOC_KEYS.rows);
       const colsArr = ydoc.getArray<string>(SHEET_YDOC_KEYS.cols);
+      const deletedColsMap = ydoc.getMap<boolean>(SHEET_YDOC_KEYS.deletedCols);
       const colMetaMap = ydoc.getMap<ColumnMeta>(SHEET_YDOC_KEYS.colMeta);
       const cellsMap = ydoc.getMap<CellRawValue>(SHEET_YDOC_KEYS.cells);
-      const currentRows = rowsArr.toArray();
-      const currentCols = colsArr.toArray();
-      const delSet = new Set(colIds);
-      if (currentCols.length - delSet.size < 1) {
+      const snap = yDocToSnapshot(ydoc);
+      const delSet = new Set(colIds.filter((id) => snap.cols.includes(id)));
+      if (delSet.size === 0) return;
+      if (snap.cols.length - delSet.size < 1) {
         setNotice('A spreadsheet must keep at least 1 column.');
         return;
       }
-      const currentCells: Record<string, CellRawValue> = {};
-      cellsMap.forEach((v, k) => { currentCells[k] = v; });
-      const formulaUpdates = rewriteDeletedRangeEndpoints(currentCells, currentRows, new Set(), currentCols, delSet);
+      const formulaUpdates = rewriteDeletedRangeEndpoints(snap.cells, snap.rows, new Set(), snap.cols, delSet);
 
       ydoc.transact(() => {
         for (const [k, updated] of Object.entries(formulaUpdates)) cellsMap.set(k, updated);
-        for (const k of Object.keys(currentCells)) {
+        for (const k of Object.keys(snap.cells)) {
           const cId = k.split(':')[1]!;
           if (delSet.has(cId)) cellsMap.delete(k);
         }
-        for (const cId of delSet) colMetaMap.delete(cId);
+        for (const cId of delSet) {
+          colMetaMap.delete(cId);
+          deletedColsMap.set(cId, true);
+        }
         for (let i = colsArr.length - 1; i >= 0; i -= 1) {
           if (delSet.has(colsArr.get(i))) colsArr.delete(i, 1);
         }
@@ -454,11 +467,16 @@ export function useSheetModel(args: {
       if (!canEdit || !ydoc) return;
       const colMetaMap = ydoc.getMap<ColumnMeta>(SHEET_YDOC_KEYS.colMeta);
       const existing = colMetaMap.get(colId) ?? { name: 'Column', type: 'auto' as const, width: SHEET_LIMITS.defaultColWidth };
+      const nextType = patch.type ?? existing.type;
+      const rawName = (patch.name ?? existing.name).trim().slice(0, SHEET_LIMITS.maxLabelChars);
+      const nextFormat = patch.format !== undefined ? patch.format : existing.format;
+      const hasFormat = nextFormat && Object.keys(nextFormat).length > 0;
       const next: ColumnMeta = {
-        ...existing,
-        ...patch,
-        name: (patch.name ?? existing.name).slice(0, SHEET_LIMITS.maxLabelChars),
+        name: rawName || 'Column',
+        type: nextType,
         width: Math.max(SHEET_LIMITS.minColWidth, Math.min(SHEET_LIMITS.maxColWidth, Math.round(patch.width ?? existing.width))),
+        ...(hasFormat ? { format: nextFormat } : {}),
+        ...(nextType === 'select' ? { options: patch.options ?? existing.options ?? [] } : {}),
       };
       ydoc.transact(() => {
         colMetaMap.set(colId, next);
@@ -467,19 +485,41 @@ export function useSheetModel(args: {
     [canEdit, ydoc],
   );
 
+  /** Server-mediated, revision-fenced permanent sort (spec §1.3). Never mutates
+   * sheet_rows via client-side delete-and-reinsert, preventing concurrent sort
+   * duplication and preserving sheet_deleted_rows tombstones. */
   const sortSheetPermanently = useCallback(
-    (colId: string, direction: 'asc' | 'desc', preserveHeaderRow = true) => {
-      if (!canEdit || !ydoc) return;
-      const orderedIndices = computeVisibleRowIndices(snapshot, computed, [], { colId, direction, preserveHeaderRow });
-      const orderedRowIds = orderedIndices.map((idx) => snapshot.rows[idx]!);
-      const rowsArr = ydoc.getArray<string>(SHEET_YDOC_KEYS.rows);
-      ydoc.transact(() => {
-        rowsArr.delete(0, rowsArr.length);
-        rowsArr.insert(0, orderedRowIds);
-      }, LOCAL_UNDO_ORIGIN);
-      setSort(null);
+    async (colId: string, direction: 'asc' | 'desc', preserveHeaderRow = true) => {
+      if (!canEdit || !documentId) return;
+      try {
+        const readRes = await api.get(`/api/documents/${encodeURIComponent(documentId)}/sheet`);
+        if (!readRes.ok) {
+          setNotice('Could not read the latest spreadsheet revision before sorting.');
+          return;
+        }
+        const readBody = (await readRes.json()) as { sheet?: { revision?: number } };
+        const expectedRevision = typeof readBody.sheet?.revision === 'number' ? readBody.sheet.revision : undefined;
+        const res = await api.post(`/api/documents/${encodeURIComponent(documentId)}/sheet/sort`, {
+          col_id: colId,
+          direction,
+          preserve_header_row: preserveHeaderRow,
+          ...(expectedRevision !== undefined ? { expected_revision: expectedRevision } : {}),
+        });
+        if (res.status === 409) {
+          setNotice('Another edit landed while sorting — the sheet has refreshed; please try sorting again.');
+          return;
+        }
+        if (!res.ok) {
+          const body = (await res.json().catch(() => ({}))) as { error?: string };
+          setNotice(body.error ?? 'Could not sort the spreadsheet.');
+          return;
+        }
+        setSort(null);
+      } catch {
+        setNotice('Could not sort the spreadsheet.');
+      }
     },
-    [canEdit, ydoc, snapshot, computed],
+    [canEdit, documentId],
   );
 
   const setFrozenRows = useCallback(
@@ -529,6 +569,7 @@ export function useSheetModel(args: {
     canUndo,
     canRedo,
     notice,
+    showNotice: setNotice,
     clearNotice: () => setNotice(null),
     getCellDisplayFormulaOrRaw,
     setCellInput,

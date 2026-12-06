@@ -15,6 +15,7 @@ import { useVirtualizer } from '@tanstack/react-virtual';
 import { ChevronDown, Filter } from 'lucide-react';
 import {
   cellKey,
+  formatA1Ref,
   SHEET_LIMITS,
   type ColumnMeta,
   type ComputedCellValue,
@@ -111,6 +112,7 @@ export function SheetGrid({
     getScrollElement: () => scrollRef.current,
     estimateSize: () => ROW_HEIGHT,
     overscan: 10,
+    initialRect: { width: 1024, height: 600 },
   });
 
   const colVirtualizer = useVirtualizer({
@@ -119,6 +121,7 @@ export function SheetGrid({
     getScrollElement: () => scrollRef.current,
     estimateSize: colWidthOf,
     overscan: 3,
+    initialRect: { width: 1024, height: 600 },
   });
 
   // Re-measure column virtualizer when widths change
@@ -208,6 +211,7 @@ export function SheetGrid({
         internal,
       });
       if (!plan.ok) {
+        model.showNotice(plan.message);
         return;
       }
       model.applyCellBatch(plan.updates);
@@ -236,6 +240,13 @@ export function SheetGrid({
         model.redo();
         return;
       }
+      if (mod && e.key.toLowerCase() === 'a') {
+        e.preventDefault();
+        if (visibleRowIndices.length > 0 && snapshot.cols.length > 0) {
+          setSelection({ anchorRow: 0, anchorCol: 0, focusRow: visibleRowIndices.length - 1, focusCol: snapshot.cols.length - 1 });
+        }
+        return;
+      }
 
       const rows = visibleRowIndices.length;
       const cols = snapshot.cols.length;
@@ -257,6 +268,13 @@ export function SheetGrid({
         beginEdit();
         return;
       }
+      if (e.key === ' ' && activeRowId && activeColId && activeColMeta?.type === 'checkbox') {
+        e.preventDefault();
+        const curVal = computed.values[cellKey(activeRowId, activeColId)];
+        const checked = curVal?.t === 'boolean' ? curVal.v : curVal?.d === 'TRUE';
+        model.setCellRaw(activeRowId, activeColId, !checked);
+        return;
+      }
       if (e.key === 'Delete' || e.key === 'Backspace') {
         e.preventDefault();
         model.clearSelectionCells();
@@ -267,7 +285,7 @@ export function SheetGrid({
         beginEdit(e.key);
       }
     },
-    [editing, canEdit, visibleRowIndices.length, snapshot.cols.length, setSelection, beginEdit, model],
+    [editing, canEdit, visibleRowIndices.length, snapshot.cols.length, setSelection, beginEdit, model, activeRowId, activeColId, activeColMeta?.type, computed.values],
   );
 
   // Column drag resize
@@ -308,8 +326,12 @@ export function SheetGrid({
   const openColIdx = openColMenuId ? (model.colIndexMap.get(openColMenuId) ?? -1) : -1;
   const openColMeta = openColMenuId ? snapshot.colMeta[openColMenuId] : undefined;
 
+  const activeComputed = activeRowId && activeColId ? computed.values[cellKey(activeRowId, activeColId)] : undefined;
+  const liveStatusText = `${selectionLabel}${activeComputed && activeComputed.t !== 'empty' ? `: ${activeComputed.d}` : ': empty'}${model.sort ? `, sorted ${model.sort.direction}` : ''}${model.filters.length > 0 ? `, ${model.filters.length} filter${model.filters.length === 1 ? '' : 's'} active` : ''}`;
+
   return (
     <div className="flex min-h-0 flex-1 flex-col overflow-hidden" style={{ background: 'var(--surface)' }}>
+      <span className="sr-only" role="status" aria-live="polite">{liveStatusText}</span>
       <SheetToolbar
         canEdit={canEdit}
         canUndo={model.canUndo}
@@ -357,7 +379,7 @@ export function SheetGrid({
       {/* Virtualised 2D Grid Viewport */}
       <div
         ref={scrollRef}
-        className="relative min-h-0 flex-1 overflow-auto select-none"
+        className="relative min-h-0 flex-1 overflow-auto overscroll-contain select-none"
       >
         <div
           ref={gridRef}
@@ -402,6 +424,7 @@ export function SheetGrid({
                   key={colId}
                   role="columnheader"
                   aria-colindex={vCol.index + 1}
+                  aria-sort={isSorted ? (model.sort?.direction === 'asc' ? 'ascending' : 'descending') : 'none'}
                   className="absolute top-0 flex items-center justify-between border-b border-r px-2 text-[12px] font-medium"
                   style={{
                     left: vCol.start,
@@ -498,8 +521,18 @@ export function SheetGrid({
                         role="gridcell"
                         aria-colindex={vCol.index + 1}
                         aria-selected={inSel}
+                        aria-readonly={!canEdit || undefined}
+                        title={isError ? val.e : undefined}
                         data-cell={`${vRow.index}:${vCol.index}`}
                         onMouseDown={(e) => {
+                          // Formula point-and-click: clicking a cell while editing a formula inserts its A1 ref.
+                          if (editing && draft.startsWith('=') && !isAnchor) {
+                            e.preventDefault();
+                            const ref = formatA1Ref(srcRowIdx, vCol.index);
+                            setDraft((prev) => `${prev}${ref}`);
+                            inlineInputRef.current?.focus();
+                            return;
+                          }
                           if (editing && !isAnchor) commitEdit(false);
                           if (e.shiftKey) {
                             setSelection((prev) => ({ ...prev, focusRow: vRow.index, focusCol: vCol.index }));
@@ -557,7 +590,7 @@ export function SheetGrid({
                           ) : (
                             <input
                               ref={inlineInputRef}
-                              type="text"
+                              type={meta?.type === 'date' && !draft.startsWith('=') ? 'date' : 'text'}
                               value={draft}
                               onChange={(e) => setDraft(e.target.value)}
                               onKeyDown={(e) => {
@@ -616,7 +649,7 @@ export function SheetGrid({
               onClose={() => setOpenColMenuId(null)}
               onUpdateMeta={(patch) => model.updateColMeta(openColMenuId, patch)}
               onSortView={(dir) => model.setSort({ colId: openColMenuId, direction: dir, preserveHeaderRow: true })}
-              onSortPermanent={(dir) => model.sortSheetPermanently(openColMenuId, dir, true)}
+              onSortPermanent={(dir) => { void model.sortSheetPermanently(openColMenuId, dir, true); }}
               onSetFilter={model.setFilter}
               onClearFilter={() => model.removeFilter(openColMenuId)}
               onInsertLeft={() => model.insertCol(openColIdx)}

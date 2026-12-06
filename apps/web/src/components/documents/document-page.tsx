@@ -613,6 +613,7 @@ export function DocumentPage({ documentId, reviewId = null, commentId = null }: 
     } else if (collab && everLive && me) {
       body = (
         <LazySheetEditor
+          documentId={documentId}
           ydoc={collab.session.ydoc}
           provider={collab.session.provider}
           canEdit={editable}

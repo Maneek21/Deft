@@ -10,6 +10,7 @@ import { SheetGrid } from './sheet-grid';
 import { useSheetModel } from './use-sheet-model';
 
 export function SheetEditor({
+  documentId,
   ydoc,
   provider,
   canEdit,
@@ -17,6 +18,7 @@ export function SheetEditor({
   userColor,
   names,
 }: {
+  documentId: string;
   ydoc: Y.Doc;
   provider: HocuspocusProvider;
   canEdit: boolean;
@@ -24,7 +26,7 @@ export function SheetEditor({
   userColor?: string;
   names: ReadonlyMap<string, string>;
 }) {
-  const model = useSheetModel({ ydoc, provider, canEdit, userId, userColor });
+  const model = useSheetModel({ documentId, ydoc, provider, canEdit, userId, userColor });
   return <SheetGrid model={model} canEdit={canEdit} names={names} />;
 }
 
