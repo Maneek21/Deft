@@ -2,11 +2,12 @@
 
 // The document page's header (spec 5.3, mockup 2; plan Task F12): where the
 // document lives (breadcrumb), who has it open (presence from the live
-// connection's awareness), History and Share for someone who can edit, and a
-// ⋯ menu (copy link for everyone; move and delete for editors). Ancestors the
-// viewer can't see arrive from the API as one "Shared with you", which is
-// never a link (rule C4). Under the title: "Edited {time} by {name}"
-// (EditedLine), naming the editor only when the viewer may see them.
+// connection's awareness), History and Share for someone who can edit (no
+// History for a guest at any role: a guest sees only the current document,
+// G2), and a ⋯ menu (copy link for everyone; move and delete for editors).
+// Ancestors the viewer can't see arrive from the API as one "Shared with
+// you", which is never a link (rule C4). Under the title: "Edited {time} by
+// {name}" (EditedLine), naming the editor only when the viewer may see them.
 
 import { Fragment, useRef, useState } from 'react';
 import Link from 'next/link';
@@ -23,6 +24,8 @@ export type BreadcrumbItem =
 export type PresenceUser = { key: string; name: string; color: string };
 
 export const canEditRole = (role: DocRole | null | undefined) => role === 'edit' || role === 'full';
+/** Version history: edit and up (spec 5.6), never for a guest of the workspace (G2, the owner's ruling of 4 Dec 2026). */
+export const canSeeHistory = (role: DocRole | null | undefined, guest: boolean) => !guest && canEditRole(role);
 
 const MAX_AVATARS = 4;
 
@@ -98,11 +101,13 @@ function Presence({ people }: { people: PresenceUser[] }) {
 }
 
 export function DocumentHeader({
-  title, breadcrumb, role, presence, status, onHistory, onShare, onCopyLink, onMove, onDelete,
+  title, breadcrumb, role, guest, presence, status, onHistory, onShare, onCopyLink, onMove, onDelete,
 }: {
   title: string;
   breadcrumb: BreadcrumbItem[];
   role: DocRole;
+  /** The viewer is a guest of the workspace: no History, whatever their role (G2). */
+  guest: boolean;
   presence: PresenceUser[];
   status: CollabStatus | null;
   onHistory: () => void;
@@ -114,6 +119,7 @@ export function DocumentHeader({
   const moreRef = useRef<HTMLButtonElement>(null);
   const [menuOpen, setMenuOpen] = useState(false);
   const canEdit = canEditRole(role);
+  const history = canSeeHistory(role, guest);
   const word = statusWord(status);
   const items: AppMenuItem[] = [
     { label: 'Copy link', icon: <Link2 size={14} />, onSelect: onCopyLink },
@@ -132,7 +138,7 @@ export function DocumentHeader({
         </span>
       )}
       <Presence people={presence} />
-      {canEdit && (
+      {history && (
         <button type="button" onClick={onHistory} aria-label="History" className={button} style={{ border: '1px solid var(--outline-variant)', color: 'var(--on-surface)' }}>
           <History size={14} strokeWidth={1.75} />
           <span className="hidden sm:inline">History</span>
