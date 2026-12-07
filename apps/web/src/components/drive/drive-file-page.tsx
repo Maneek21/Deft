@@ -218,7 +218,9 @@ export function DriveFilePage({ fileId }: { fileId: string }): JSX.Element {
     <div className="flex-1 overflow-y-auto">
       <div className={`${CONTAINER} flex flex-col gap-4 pb-10`}>
         <nav aria-label="Where this file is" className="flex min-w-0 flex-wrap items-center gap-1 pt-6 text-[12.5px] md:pt-8" style={{ color: 'var(--on-surface-variant)' }}>
-          <Link href={driveHref} className="deft-row-link max-w-[40vw] truncate md:max-w-[240px]">{drive.kind === 'personal' ? 'My drive' : drive.name}</Link>
+          {/* Not deft-row-link: on touch its ::after fills the nearest positioned ancestor, which here
+              covered the whole page and took every tap. The link's own padding makes it 44 px tall. */}
+          <Link href={driveHref} className="block max-w-[40vw] truncate py-3 leading-5 md:max-w-[240px] md:py-0">{drive.kind === 'personal' ? 'My drive' : drive.name}</Link>
           {folders.map((folder) => (
             <span key={folder.id} className="flex min-w-0 items-center gap-1">
               <ChevronRight size={12} aria-hidden="true" />

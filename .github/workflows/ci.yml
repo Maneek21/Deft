@@ -310,6 +310,7 @@ jobs:
           src/lib/chat-documents-mounted.test.ts
           src/lib/thread-slash-commands-mounted.test.ts
           src/lib/drive-page-mounted.test.ts
+          src/lib/drive-file-page-mounted.test.ts
           src/lib/settings-drives-mounted.test.ts
           src/lib/document-page-mounted.test.ts
           src/lib/document-agent-highlights-mounted.test.ts
