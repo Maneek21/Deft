@@ -14,10 +14,12 @@ const postcss = require('postcss');
 const tailwind = require('@tailwindcss/postcss');
 
 // The Browser notifications card (Settings, Profile), mounted in Chromium with the real component and the real
-// stylesheet: Tailwind's utilities and globals.css, including the rule that makes every input 16px under 768px so
-// iOS doesn't zoom. Only the card's three data sources are stand-ins (test/mounted/notification-card-stubs.ts).
+// stylesheets: Tailwind's utilities, globals.css (including the rule that makes every input 16px under 768px so iOS
+// doesn't zoom) and the Settings area's own stylesheet (a 40px minimum height for every input in Settings). The
+// card sits in the containers the Profile page wraps it in, so it has the width it has on that page. Only the
+// card's three data sources are stand-ins (test/mounted/notification-card-stubs.ts).
 //
-// What it holds the card to, at a desktop and a phone width, light and dark:
+// What it holds the card to, at a desktop width and three phone widths (390, 360, 320), light and dark:
 // - every button, chip and time input in the card is one height, the height of the page's own buttons;
 // - each kind has one text size, and the buttons and chips have the page buttons' text size;
 // - the action buttons have the page buttons' shape, and Pause alerts is a real secondary button;
@@ -36,7 +38,9 @@ async function assets() {
   const stubs = path.join(web, 'test/mounted/notification-card-stubs.ts');
   const result = await build({
     entryPoints: [path.join(web, 'test/mounted/notification-card-harness.tsx')],
-    bundle: true, write: false, platform: 'browser', format: 'iife',
+    // An output folder name is needed because there are two outputs, the script and the Settings stylesheet
+    // (a CSS module); nothing is written.
+    bundle: true, write: false, outdir: 'out', platform: 'browser', format: 'iife',
     define: { 'process.env.NODE_ENV': '"test"' },
     banner: { js: 'var process = { env: { NODE_ENV: "test" } };' },
     alias: { '@/lib/api': stubs, '@/lib/auth-context': stubs, '@/lib/browser-push': stubs, '@': path.join(web, 'src') },
@@ -44,7 +48,9 @@ async function assets() {
   const source = (await readFile(path.join(web, 'src/app/globals.css'), 'utf8'))
     .replace('@import "tailwindcss";', `@import "tailwindcss" source(none);\n${SOURCES.map((file) => `@source "${file}";`).join('\n')}`);
   const css = await postcss([tailwind({ base: web })]).process(source, { from: path.join(web, 'src/app/globals.css') });
-  return { js: result.outputFiles[0].text, css: css.css };
+  const output = (extension) => result.outputFiles.find((file) => file.path.endsWith(extension)).text;
+  return { js: output('.js'), css: `${css.css}
+${output('.css')}` };
 }
 
 const DEVICE = { id: 'd1', endpoint_hash: 'stub', device_name: 'Google Chrome', user_agent: null, last_used_at: null, created_at: '2026-01-01T00:00:00Z' };
@@ -84,6 +90,9 @@ function measure(chipLabels) {
     actions: ['Enable', 'Send test', 'Pause alerts'].map(present).filter(Boolean),
     chips: chipLabels.map(present).filter(Boolean),
     times: [...card.querySelectorAll('input[type="time"]')].map(box),
+    badge: card.querySelector('[data-enabled-badge]') ? box(card.querySelector('[data-enabled-badge]')) : null,
+    remove: card.querySelector('button[aria-label="Remove device"]') ? box(card.querySelector('button[aria-label="Remove device"]')) : null,
+    section: box(document.querySelector('[data-page-section]')),
     to: to ? box(to) : null,
     quietLabel: quiet ? box(quiet) : null,
     pageOverflow: document.documentElement.scrollWidth - window.innerWidth,
@@ -99,7 +108,7 @@ test('Browser notifications card: one height, one text size per kind, the page\'
   const browser = await chromium.launch({ headless: true,
     ...(process.env.DEFT_TEST_BROWSER_EXECUTABLE ? { executablePath: process.env.DEFT_TEST_BROWSER_EXECUTABLE } : {}) });
   try {
-    for (const [width, height] of [[1440, 960], [390, 844]]) {
+    for (const [width, height] of [[1440, 960], [390, 844], [360, 740], [320, 640]]) {
       for (const theme of ['light', 'dark']) {
         for (const [stateName, state] of Object.entries(STATES)) {
           await t.test(`${width}x${height}, ${theme}, ${stateName}`, async () => {
@@ -161,6 +170,12 @@ test('Browser notifications card: one height, one text size per kind, the page\'
                 assert.ok(near(middle(from), middle(until)) && near(middle(from), middle(m.to), 2), `${where}: the two times and "to" share one row (${[from.top, m.to.top, until.top].map(Math.round).join(', ')})`);
                 assert.ok(from.right <= m.to.left + 1 && m.to.right <= until.left + 1, `${where}: "to" sits between the two times`);
                 assert.ok(near(from.right - from.left, until.right - until.left), `${where}: both times are one width`);
+                // From 390px up they have their fixed width; narrower, they shrink together and still fit.
+                if (width >= 390) assert.ok(near(from.right - from.left, 112), `${where}: each time is its fixed 112px wide, not ${Math.round(from.right - from.left)}px`);
+                assert.ok(until.right <= m.section.right, `${where}: the times stay inside the section`);
+                // The Enabled badge has the box of the Enable button it replaces, and the remove button is a square of that height.
+                assert.ok(near(m.badge.height, m.page.button.height), `${where}: the Enabled badge is ${m.badge.height}px tall`);
+                assert.ok(near(m.remove.height, m.page.button.height) && near(m.remove.right - m.remove.left, m.remove.height), `${where}: the remove button is a ${m.page.button.height}px square`);
                 // At phone width the times go on their own row, under the label.
                 if (width < 640) assert.ok(from.top >= m.quietLabel.bottom - 1, `${where}: the times sit under the "Quiet hours" label`);
                 // A chip that is on is told apart from one that is off, to the eye and to a screen reader.
