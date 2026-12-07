@@ -3,12 +3,13 @@
 import { useEffect, useRef, useState } from 'react';
 import Link from 'next/link';
 import useSWR from 'swr';
-import { ChevronRight, FileText, Folder, FolderOpen, Plus } from 'lucide-react';
+import { ChevronRight, FileText, Folder, FolderOpen, Home, Plus, Star, Users } from 'lucide-react';
 import { api } from '@/lib/api';
 import { DRIVES_KEY, driveTreeKey, ensureMyDrive, fetchJson } from '@/lib/drive-actions';
 import { buildDriveTree, driveLabel, SIDEBAR_BRANCH_LIMIT, sidebarDrives, type DocumentDto, type DriveListItem, type DriveTreeNode, type FolderDto } from '@/lib/drive-tree';
-import { ALL_DRIVES, DRIVES } from '@/lib/document-copy';
+import { DRIVES } from '@/lib/document-copy';
 import { driveFilesKey, type DriveFileDto } from '@/lib/drive-files';
+import { useDriveFavorites } from './drive-favorites';
 import { DriveFileIcon } from './drive-file-icon';
 import { useDriveFilesCapabilities } from './drive-upload';
 import { NewDriveDialog } from './new-drive-dialog';
@@ -147,7 +148,35 @@ function DriveBranch({ drive, label, pathname, onNav }: { drive: DriveListItem; 
   );
 }
 
-/** The sidebar's contextual area on /drive and /d/: My drive, your drives, All drives, and + New drive (not for guests). */
+const sectionLabel = 'text-[0.6875rem] font-semibold uppercase tracking-[0.05em]';
+
+/** Quick access (Drive Home, Wireframe 01): Drive home, ★ Favourites with their count, and Shared with me. */
+function QuickAccess({ pathname, onNav }: { pathname: string; onNav?: () => void }) {
+  const favorites = useDriveFavorites();
+  const count = favorites.ready ? favorites.items.length : null;
+  const links = [
+    { href: '/drive', label: 'Drive home', icon: <Home size={13} strokeWidth={1.5} style={{ opacity: 0.6 }} /> },
+    { href: '/drive/favorites', label: 'Favourites', icon: <Star size={13} strokeWidth={1.5} style={{ color: 'var(--warning)' }} />, count },
+    { href: '/drive/shared', label: 'Shared with me', icon: <Users size={13} strokeWidth={1.5} style={{ opacity: 0.6 }} /> },
+  ];
+  return (
+    <nav aria-label="Quick access" className="mb-3">
+      <div className="flex items-center justify-between px-2 mb-2">
+        <span className={sectionLabel} style={{ color: 'var(--outline)' }}>Quick access</span>
+      </div>
+      {links.map((link) => (
+        <Link key={link.href} href={link.href} onClick={onNav} aria-current={pathname === link.href ? 'page' : undefined}
+          className={rowClass} style={rowStyle(pathname === link.href)}>
+          <span aria-hidden="true" className="flex-shrink-0 inline-flex w-[14px] justify-center">{link.icon}</span>
+          <span className="truncate flex-1">{link.label}</span>
+          {link.count ? <span className="text-[0.75rem]" style={{ color: 'var(--outline)' }}>{link.count}</span> : null}
+        </Link>
+      ))}
+    </nav>
+  );
+}
+
+/** The sidebar's contextual area on /drive and /d/: Quick access, then My drive, your drives and + New drive (not for guests). */
 export function DriveSidebarContent({ role, pathname, onNav }: { role?: string; pathname: string; onNav?: () => void }) {
   const { data, error, mutate } = useDrives();
   const [creating, setCreating] = useState(false);
@@ -168,8 +197,9 @@ export function DriveSidebarContent({ role, pathname, onNav }: { role?: string; 
   }, [data, mutate]);
   return (
     <div className="px-3 pt-5 pb-1">
+      <QuickAccess pathname={pathname} onNav={onNav} />
       <div className="flex items-center justify-between px-2 mb-2">
-        <span className="text-[0.6875rem] font-semibold uppercase tracking-[0.05em]" style={{ color: 'var(--outline)' }}>
+        <span className={sectionLabel} style={{ color: 'var(--outline)' }}>
           {DRIVES}
         </span>
       </div>
@@ -178,9 +208,6 @@ export function DriveSidebarContent({ role, pathname, onNav }: { role?: string; 
       {mineFailed && !mine && <p role="alert" className="px-2 py-1 text-[0.75rem]" style={{ color: 'var(--outline)' }}>Could not open My drive.</p>}
       {mine && <DriveBranch drive={mine} label="My drive" pathname={pathname} onNav={onNav} />}
       {others.map((drive) => <DriveBranch key={drive.id} drive={drive} label={driveLabel(drive)} pathname={pathname} onNav={onNav} />)}
-      <Link href="/drive" onClick={onNav} className={rowClass} style={rowStyle(pathname === '/drive')}>
-        <span className="truncate flex-1">{ALL_DRIVES}</span>
-      </Link>
       {!isGuest && (
         <button
           type="button"

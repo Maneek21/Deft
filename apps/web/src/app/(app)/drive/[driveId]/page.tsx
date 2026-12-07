@@ -38,6 +38,7 @@ import {
   DriveDropZone, DriveUploadButton, DriveUploadList, droppedFiles, useDriveFilesCapabilities, useDriveUploads,
 } from '@/components/drive/drive-upload';
 import { DriveFileTrashList } from '@/components/drive/drive-file-trash-list';
+import { useDriveFavorites } from '@/components/drive/drive-favorites';
 import { DriveFileDeleteDialog, DriveFileMoveDialog } from '@/components/drive/drive-file-dialogs';
 import {
   downloadDriveFile, driveFileKey, driveFilesKey, driveFileTrashKey, type DriveFileDto, type DriveFileTrashItem,
@@ -168,6 +169,8 @@ export default function DriveDetailPage() {
   const [galleryOpen, setGalleryOpen] = useState(false);
   // Files in drives: only while switched on (DEFT_DRIVE_FILES_ENABLED); off, no file request ever fires.
   const fileCaps = useDriveFilesCapabilities();
+  // Drive Home's Favourites: the row menu stars a document or file; a failed star says so in the page's message.
+  const favorites = useDriveFavorites();
   const filesOn = fileCaps.enabled && drive.data !== undefined && !drive.error;
   const driveFiles = useSWR<{ files: DriveFileDto[] }>(filesOn ? driveFilesKey(driveId) : null, fetchJson);
   const fileTrash = useSWR<{ files: DriveFileTrashItem[]; can_delete_forever: boolean }>(
@@ -456,6 +459,8 @@ export default function DriveDetailPage() {
                       onFileDelete={canEdit ? setDeletingFile : undefined}
                       onUploadInto={canUpload ? (folderId) => { setPickFolder(folderId); folderPicker.current?.click(); } : undefined}
                       onDropInto={canUpload ? dropInto : undefined}
+                      isStarred={favorites.isStarred}
+                      onToggleStar={(kind, id) => { void favorites.toggle(kind, id).then((outcome) => { if (!outcome.ok) setMessage(outcome.message); }); }}
                     />
                   )}
                 </>

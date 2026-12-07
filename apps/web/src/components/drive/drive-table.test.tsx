@@ -115,3 +115,13 @@ test('a file row links to /f/<id>, shows its size and has an actions button, bes
   assert.match(markup, /Ana Rao/, 'the file’s last change names its uploader');
   assert.ok(markup.indexOf('Roadmap') < markup.indexOf('Budget.xlsx'), 'files follow the documents in the drive order');
 });
+
+test('Drive Home: a starred document shows a star named "Favourite" by its title; no star without isStarred', () => {
+  const starred = renderToStaticMarkup(createElement(DriveTable, {
+    title: 'Engineering', nodes, names, canEdit: true, sort: 'drive', onSort: () => {}, query: '',
+    isStarred: (kind: 'document' | 'file', id: string) => kind === 'document' && id === 'd-launch', onToggleStar: () => {},
+  }));
+  assert.equal(starred.match(/data-starred=""/g)?.length, 1, 'only the starred row');
+  assert.match(starred, /Launch spec(?:(?!data-row=).)*data-starred=""(?:(?!data-row=).)*Favourite/s);
+  assert.doesNotMatch(render(), /data-starred/);
+});
