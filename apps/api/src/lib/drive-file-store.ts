@@ -271,7 +271,10 @@ export async function openVerifiedDriveFile(key: string, expectedBytes: number, 
     await handle.close().catch(() => undefined);
     throw error;
   }
-  const source = Readable.toWeb(handle.createReadStream({ start: 0, highWaterMark: 64 * 1024, autoClose: true })) as unknown as ReadableStream<Uint8Array>;
+  // Buffered by bytes (64 KiB), not by chunks: a reader that stops reading never makes the whole file sit in memory.
+  const source = Readable.toWeb(handle.createReadStream({ start: 0, highWaterMark: 64 * 1024, autoClose: true }), {
+    strategy: new ByteLengthQueuingStrategy({ highWaterMark: 64 * 1024 }),
+  }) as unknown as ReadableStream<Uint8Array>;
   const hash = createHash('sha256');
   let size = 0;
   // The last chunk is held back until every byte is checked, so a file that
@@ -320,11 +323,13 @@ export function deliverWithRelease(source: ReadableStream<Uint8Array>, release: 
   let stall: ReturnType<typeof setTimeout> | undefined;
   let deadline: ReturnType<typeof setTimeout> | undefined;
   let out: ReadableStreamDefaultController<Uint8Array> | undefined;
+  const onAbort = () => fail(new Error('The client went away'));
   const finish = () => {
     if (finished) return;
     finished = true;
     clearTimeout(stall);
     clearTimeout(deadline);
+    options.signal?.removeEventListener('abort', onAbort);
     release();
   };
   const fail = (error: unknown) => {
@@ -344,8 +349,8 @@ export function deliverWithRelease(source: ReadableStream<Uint8Array>, release: 
       deadline = setTimeout(() => fail(new Error('The download took too long')), limits.maxMs);
       deadline.unref?.();
       arm();
-      if (options.signal?.aborted) fail(new Error('The client went away'));
-      else options.signal?.addEventListener('abort', () => fail(new Error('The client went away')), { once: true });
+      if (options.signal?.aborted) onAbort();
+      else options.signal?.addEventListener('abort', onAbort, { once: true });
     },
     async pull(controller) {
       try {

@@ -387,6 +387,12 @@ export default function DriveDetailPage() {
             >
               <div className="flex flex-col gap-4">
               <DriveUploadList items={uploads.items} onCancel={uploads.cancel} onDismiss={uploads.dismissFinished} />
+              {fileCaps.failed && drive.data !== undefined && (
+                <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-[13px]" style={{ color: 'var(--on-surface-variant)' }}>
+                  <span>Couldn&apos;t check for files in this drive.</span>
+                  <button type="button" className="deft-btn deft-btn-ghost" onClick={fileCaps.retry}>Check for files again</button>
+                </div>
+              )}
               {folderName !== null && (
                 <form onSubmit={newFolder} className="flex gap-2">
                   <input

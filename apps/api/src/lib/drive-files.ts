@@ -25,7 +25,7 @@
 // Audit: every write records its audit_log row in its own transaction, so
 // it never commits without one. Downloads are logged by the route.
 import { randomUUID } from 'node:crypto';
-import { and, asc, desc, eq, gte, inArray, lt, sql } from 'drizzle-orm';
+import { and, asc, desc, eq, gte, inArray, sql } from 'drizzle-orm';
 import { docFolders, drives, type DocRole } from '@deft/db/documents';
 import { driveFiles, driveFileVersions, type DriveFileRow } from '@deft/db/drive-files';
 import { attachmentDerivatives, auditLog, files, orgMembers } from '@deft/db/schema';
