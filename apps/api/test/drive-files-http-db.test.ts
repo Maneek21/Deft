@@ -798,9 +798,11 @@ test('recent files: the newest changes in drives the caller can view, at most 20
   await fx!.addDriveMember(driveId, { user: who.member }, 'edit');
   await fx!.addDriveMember(driveId, { user: reader }, 'view');
   const ids: string[] = [];
+  // One base time for all, so a slow upload can't reorder them.
+  const base = Date.now() + 60_000;
   for (let at = 0; at < 22; at += 1) {
     const file = await uploaded(who.member, driveId, `recent-${at}.txt`);
-    await fx!.client.query('UPDATE drive_files SET updated_at = $2 WHERE id = $1', [file.id, new Date(Date.now() + 60_000 + (100 - at) * 1000)]);
+    await fx!.client.query('UPDATE drive_files SET updated_at = $2 WHERE id = $1', [file.id, new Date(base + (100 - at) * 1000)]);
     ids.push(file.id);
   }
   const recent = async (userId: string) => {

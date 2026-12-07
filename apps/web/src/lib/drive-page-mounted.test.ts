@@ -1481,6 +1481,33 @@ test('Drive Home (c): a double click sends one star; while the stars can’t be 
     assert.deepEqual(starWrites, ['POST document:notes', 'DELETE document:notes']);
     await tab.close();
 
+    // Two clicks in one task, from Recent and from the strip, before React renders the first as busy: the hook's own
+    // guard sends one write. The guard is per item: another item writes while the first is held.
+    const both = await openIndex(browser, { userRole: 'member', home: {
+      favoriteDocuments: [homeDoc({ id: 'notes', title: 'Notes', last_edited_at: '2026-12-07T09:00:00.000Z', favorited_at: '2026-12-06T00:00:00.000Z' })],
+      recentDocuments: [...recentDocuments, homeDoc({ id: 'plan', title: 'Plan', last_edited_at: '2026-12-07T08:00:00.000Z' })],
+    } });
+    await both.tab.locator('[data-favorite-card="document"]').waitFor();
+    await both.tab.getByRole('table', { name: 'Recent' }).waitFor();
+    const held = deferred();
+    both.gates.write = held.promise;
+    await both.tab.evaluate(() => {
+      const fromRecent = document.querySelector('table[aria-label="Recent"] [aria-label="Favourite Notes"]') as HTMLButtonElement;
+      const fromStrip = document.querySelector('section[aria-label="Favourites"] [aria-label="Favourite Notes"]') as HTMLButtonElement;
+      fromRecent.click();
+      fromStrip.click();
+    });
+    await waitUntil(() => both.starWrites.length === 1, 'one write');
+    await both.tab.waitForTimeout(200);
+    assert.deepEqual(both.starWrites, ['DELETE document:notes'], 'two clicks in one task send one write');
+    await both.tab.getByRole('table', { name: 'Recent' }).getByRole('button', { name: 'Favourite Plan' }).click();
+    await waitUntil(() => both.starWrites.length === 2, 'the other item writes');
+    assert.deepEqual(both.starWrites, ['DELETE document:notes', 'POST document:plan'], 'another item isn’t held by the first');
+    both.gates.write = undefined;
+    held.release();
+    await both.tab.waitForFunction(() => Array.from(document.querySelectorAll('[data-favorite-card]')).map((el) => el.getAttribute('href')).join() === '/d/plan');
+    await both.tab.close();
+
     // The starred files can't be read: a file's star waits, while a document's (its list answered) works.
     const filesDown = await openIndex(browser, { userRole: 'member', home: {
       files: true, favoriteFilesStatus: 500, recentDocuments,
