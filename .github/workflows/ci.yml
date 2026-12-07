@@ -241,6 +241,7 @@ jobs:
           src/lib/editor/overlay-targets.test.ts
           src/lib/version-labels.test.ts
           src/lib/document-live-content.test.ts
+          src/lib/document-read-only-fill.test.ts
           src/lib/meeting-notes.test.ts
           src/lib/day-event-layout.test.ts
           src/lib/touch-floor-chrome.test.tsx
