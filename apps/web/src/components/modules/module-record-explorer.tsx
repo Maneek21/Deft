@@ -4,9 +4,10 @@ import { ModuleRecordNextTask, useModuleRecordNextTasks } from './module-record-
 import { useMemo, useRef, useState, type ReactNode, type RefObject } from 'react';
 import Link from 'next/link';
 import {
-  DndContext, DragOverlay, PointerSensor, useDraggable, useDroppable, useSensor, useSensors,
+  DndContext, DragOverlay, PointerSensor, useDraggable, useSensor, useSensors,
   type DragEndEvent,
 } from '@dnd-kit/core';
+import { BoardColumn } from '@/components/board-column';
 import {
   ArrowDownAZ,
   CalendarDays,
@@ -562,18 +563,20 @@ function ModuleBoard({
       {hasMore && <p>Counts cover loaded records. Load more to include the remaining matches.</p>}
       <p className="sm:hidden">Swipe sideways for every {groupField.label.toLowerCase()}.</p>
     </div>
-    <div className="-mx-4 snap-x snap-proximity overflow-x-auto px-4 pb-3 md:-mx-0 md:px-0">
-      <div className="grid min-w-max auto-cols-[minmax(260px,300px)] grid-flow-col gap-3">
+    <div className="-mx-4 overflow-x-auto px-4 pb-3 md:-mx-0 md:px-0">
+      {/* The Tasks board's column. Cards can only be picked up when the board can be changed, so a read-only board takes no drops. */}
+      <div className="flex min-w-max gap-3">
         {groups.map((group) => (
-          <BoardColumn key={group.value || '__empty'} value={group.value} label={`${groupField.label}: ${group.label}`} droppable={Boolean(canMove)}>
-            <header className="flex items-center justify-between gap-2 px-2 py-1.5">
-              <div className="flex min-w-0 items-center gap-2">
-                <span className="h-2 w-2 flex-shrink-0 rounded-full" style={{ background: groupColor(group.value) }} />
-                <h3 className="truncate text-[0.75rem] font-semibold" style={{ color: 'var(--on-surface)' }}>{group.label}</h3>
-              </div>
-              <span className="text-[0.6875rem] tabular-nums" style={{ color: 'var(--on-surface-variant)' }}>{group.records.length}</span>
-            </header>
-            <div role="region" aria-label={`${group.label} cards`} tabIndex={group.records.length ? 0 : -1} className="mt-1 max-h-[min(65vh,720px)] space-y-2 overflow-y-auto overscroll-contain rounded-lg focus-visible:outline-2 focus-visible:outline-[var(--primary)]">
+          <BoardColumn
+            key={group.value || '__empty'}
+            id={`${BOARD_COLUMN_PREFIX}${group.value}`}
+            label={group.label}
+            ariaLabel={`${groupField.label}: ${group.label}`}
+            count={group.records.length}
+            color={groupColor(group.value)}
+            emptyLabel="No records"
+          >
+            {group.records.length > 0 && <div role="region" aria-label={`${group.label} cards`} tabIndex={0} className="max-h-[min(65vh,720px)] space-y-2 overflow-y-auto overscroll-contain rounded-lg focus-visible:outline-2 focus-visible:outline-[var(--primary)]">
               {group.records.map((record) => (
                 <article key={record.id} className="overflow-hidden rounded-lg" style={{ background: 'var(--surface-container-low)', border: '1px solid var(--ghost-border)', opacity: dropped?.recordId === record.id || draggingId === record.id ? 0.5 : 1 }}>
                 <BoardCardLink
@@ -592,7 +595,7 @@ function ModuleBoard({
                   <ModuleRecordNextTask result={nextTasks.data?.[record.id]} onRetry={() => void nextTasks.mutate()} />
                 </article>
               ))}
-            </div>
+            </div>}
           </BoardColumn>
         ))}
       </div>
@@ -614,21 +617,8 @@ function ModuleBoard({
   );
 }
 
+// The prefix keeps an option such as "in_progress" from being taken for a task status by the shared column.
 const BOARD_COLUMN_PREFIX = 'column:';
-
-function BoardColumn({ value, label, droppable, children }: { value: string; label: string; droppable: boolean; children: ReactNode }) {
-  const { setNodeRef, isOver } = useDroppable({ id: `${BOARD_COLUMN_PREFIX}${value}`, disabled: !droppable });
-  return (
-    <section
-      ref={setNodeRef}
-      aria-label={label}
-      className="w-[min(82vw,300px)] snap-start rounded-xl p-2"
-      style={{ background: 'var(--surface-container)', outline: isOver ? '2px solid var(--primary)' : undefined, outlineOffset: -2 }}
-    >
-      {children}
-    </section>
-  );
-}
 
 /** The card's link, which can also be dragged to another column. "Change …" on the card stays the keyboard and touch path. */
 function BoardCardLink({ recordId, href, draggable, suppressClick, children }: {

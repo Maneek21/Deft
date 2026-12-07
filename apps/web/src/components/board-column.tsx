@@ -7,13 +7,18 @@ type Props = {
   id: string;
   label: string;
   count: number;
-  onAdd: () => void;
+  /** Shows the "+" button. Left out where a column has no add action. */
+  onAdd?: () => void;
   children: React.ReactNode;
   collapsible?: boolean;
   collapsed?: boolean;
   onToggleCollapse?: () => void;
   /** Task 4.9 — dot color from resolved skill config. */
   color?: string;
+  /** Names the column for assistive technology, and makes it a section. */
+  ariaLabel?: string;
+  /** What an empty column says. */
+  emptyLabel?: string;
 };
 
 const STATUS_COLORS: Record<string, string> = {
@@ -35,12 +40,50 @@ export function BoardColumn({
   collapsed = false,
   onToggleCollapse,
   color,
+  ariaLabel,
+  emptyLabel = 'No tasks',
 }: Props) {
   const { setNodeRef, isOver } = useDroppable({ id });
   const isCollapsed = collapsible && collapsed;
+  const Root = ariaLabel ? 'section' : 'div';
+  const heading = (
+    <>
+      {collapsible && (
+        <span
+          className="flex-shrink-0"
+          style={{ color: 'var(--muted)' }}
+        >
+          {isCollapsed ? <ChevronRight size={12} /> : <ChevronDown size={12} />}
+        </span>
+      )}
+      <div
+        className={`w-2 h-2 rounded-full flex-shrink-0${id === 'in_progress' ? ' status-pulse' : ''}`}
+        style={{ background: color || STATUS_COLORS[id] || 'var(--muted)' }}
+      />
+      <span
+        className="text-[12px] font-semibold uppercase tracking-wide"
+        style={{
+          color: 'var(--foreground-secondary)',
+          fontFamily: 'var(--font-heading)',
+        }}
+      >
+        {label}
+      </span>
+      <span
+        className="text-[11px] font-medium px-1.5 py-0.5 rounded-full"
+        style={{
+          color: 'var(--muted)',
+          background: 'var(--hover-tint)',
+        }}
+      >
+        {count}
+      </span>
+    </>
+  );
 
   return (
-    <div
+    <Root
+      aria-label={ariaLabel}
       className="flex flex-col w-[280px] min-w-[280px] rounded-lg"
       style={{
         background: isOver ? 'var(--accent-subtle)' : 'var(--surface)',
@@ -49,61 +92,41 @@ export function BoardColumn({
     >
       {/* Column header */}
       <div className="flex items-center justify-between px-3 py-2.5 flex-shrink-0">
-        <button
-          type="button"
-          onClick={collapsible ? onToggleCollapse : undefined}
-          className="flex items-center gap-2 flex-1 min-w-0 text-left"
-          style={{
-            cursor: collapsible ? 'pointer' : 'default',
-            background: 'transparent',
-            border: 'none',
-            padding: 0,
-          }}
-          aria-expanded={collapsible ? !isCollapsed : undefined}
-          aria-label={collapsible ? `${isCollapsed ? 'Expand' : 'Collapse'} ${label} column` : undefined}
-        >
-          {collapsible && (
-            <span
-              className="flex-shrink-0"
-              style={{ color: 'var(--muted)' }}
-            >
-              {isCollapsed ? <ChevronRight size={12} /> : <ChevronDown size={12} />}
-            </span>
-          )}
-          <div
-            className={`w-2 h-2 rounded-full flex-shrink-0${id === 'in_progress' ? ' status-pulse' : ''}`}
-            style={{ background: color || STATUS_COLORS[id] || 'var(--muted)' }}
-          />
-          <span
-            className="text-[12px] font-semibold uppercase tracking-wide"
+        {/* Only a column that can collapse has something to press; the others show plain text. */}
+        {collapsible ? (
+          <button
+            type="button"
+            onClick={onToggleCollapse}
+            className="flex items-center gap-2 flex-1 min-w-0 text-left"
             style={{
-              color: 'var(--foreground-secondary)',
-              fontFamily: 'var(--font-heading)',
+              cursor: 'pointer',
+              background: 'transparent',
+              border: 'none',
+              padding: 0,
             }}
+            aria-expanded={!isCollapsed}
+            aria-label={`${isCollapsed ? 'Expand' : 'Collapse'} ${label} column`}
           >
-            {label}
-          </span>
-          <span
-            className="text-[11px] font-medium px-1.5 py-0.5 rounded-full"
-            style={{
-              color: 'var(--muted)',
-              background: 'var(--hover-tint)',
-            }}
+            {heading}
+          </button>
+        ) : (
+          <div className="flex items-center gap-2 flex-1 min-w-0 text-left">
+            {heading}
+          </div>
+        )}
+        {onAdd && (
+          <button
+            onClick={onAdd}
+            aria-label={`Add task to ${label}`}
+            title={`Add task to ${label}`}
+            className="p-1 rounded-md"
+            style={{ color: 'var(--muted)', transition: 'color 150ms' }}
+            onMouseEnter={(e) => (e.currentTarget.style.color = 'var(--foreground)')}
+            onMouseLeave={(e) => (e.currentTarget.style.color = 'var(--muted)')}
           >
-            {count}
-          </span>
-        </button>
-        <button
-          onClick={onAdd}
-          aria-label={`Add task to ${label}`}
-          title={`Add task to ${label}`}
-          className="p-1 rounded-md"
-          style={{ color: 'var(--muted)', transition: 'color 150ms' }}
-          onMouseEnter={(e) => (e.currentTarget.style.color = 'var(--foreground)')}
-          onMouseLeave={(e) => (e.currentTarget.style.color = 'var(--muted)')}
-        >
-          <Plus size={14} />
-        </button>
+            <Plus size={14} />
+          </button>
+        )}
       </div>
 
       {/* Scrollable card list (hidden when collapsed) */}
@@ -117,12 +140,12 @@ export function BoardColumn({
               className="text-[11px] text-center py-3"
               style={{ color: 'var(--muted)', fontFamily: 'var(--font-body)' }}
             >
-              No tasks
+              {emptyLabel}
             </p>
           )}
           {children}
         </div>
       )}
-    </div>
+    </Root>
   );
 }
