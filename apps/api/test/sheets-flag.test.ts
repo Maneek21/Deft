@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { sheetsEnabled, visibleDocumentKindCondition } from './sheets-flag.js';
+import { sheetsEnabled, visibleDocumentKindCondition } from '../src/lib/sheets-flag.js';
 
 function withEnv(vars: { DEFT_SHEETS_ENABLED?: string; NODE_ENV?: string }, fn: () => void) {
   const prevFlag = process.env.DEFT_SHEETS_ENABLED;
