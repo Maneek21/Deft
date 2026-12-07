@@ -395,7 +395,7 @@ export function applySheetOpsToSnapshot(
         for (const colId of next.cols) delete next.cells[cellKey(rid, colId)];
       }
       // Rewrite surviving formulas whose range endpoints touched deleted rows.
-      const rowRewrites = rewriteDeletedRangeEndpoints(next.cells, rowsBefore, next.cols, removedHere, new Set());
+      const rowRewrites = rewriteDeletedRangeEndpoints(next.cells, rowsBefore, removedHere, next.cols, new Set());
       for (const [k, rewritten] of Object.entries(rowRewrites)) {
         if (!formulaRewriteBefore.has(k) && typeof base.cells[k] === 'string') {
           formulaRewriteBefore.set(k, base.cells[k] as string);
@@ -450,7 +450,7 @@ export function applySheetOpsToSnapshot(
         }
         for (const rowId of next.rows) delete next.cells[cellKey(rowId, cid)];
       }
-      const colRewrites = rewriteDeletedRangeEndpoints(next.cells, next.rows, colsBefore, new Set(), removedHere);
+      const colRewrites = rewriteDeletedRangeEndpoints(next.cells, next.rows, new Set(), colsBefore, removedHere);
       for (const [k, rewritten] of Object.entries(colRewrites)) {
         if (!formulaRewriteBefore.has(k) && typeof base.cells[k] === 'string') {
           formulaRewriteBefore.set(k, base.cells[k] as string);
@@ -1093,7 +1093,7 @@ export async function applySheetSuggestionProposal(i: {
         }
 
         if (deletedRowIds.size > 0 || deletedColIds.size > 0) {
-          const rewrites = rewriteDeletedRangeEndpoints(next.cells, rowsBeforeDel, colsBeforeDel, deletedRowIds, deletedColIds);
+          const rewrites = rewriteDeletedRangeEndpoints(next.cells, rowsBeforeDel, deletedRowIds, colsBeforeDel, deletedColIds);
           for (const [ck, rewritten] of Object.entries(rewrites)) {
             const beforeVal = next.cells[ck];
             if (typeof beforeVal === 'string') {
