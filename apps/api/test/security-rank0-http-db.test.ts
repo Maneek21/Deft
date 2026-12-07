@@ -69,7 +69,9 @@ const { handleAgentReply } = await import('../src/workers/handlers/agent-reply.j
 const { createPlanRow, executePlan } = await import('../src/lib/agent-plans.js');
 const { executeActionDirect } = await import('../src/lib/agent-actions.js');
 const { ensureDeftyDm, ensureDeftyMembership } = await import('../src/lib/ensure-defty-membership.js');
-const { documentTextParamsForViewer } = await import('../src/lib/document-draft-params.js');
+const { documentTextParamsForViewer, receiptForViewer } = await import('../src/lib/document-draft-params.js');
+const { sanitizeActionParamsForReceipt } = await import('../src/lib/receipt-params.js');
+const { generateReceipt } = await import('../src/lib/receipts.js');
 
 const url = safeTestDatabaseUrl();
 const skip = !url;
@@ -409,4 +411,56 @@ test('a fallback admin reviewer of a note_to_wiki card whose requester left read
   const shown = actions.find((row) => row.id === card);
   assert.ok(shown, 'the admin reviews the card in the requester\'s place');
   assert.deepEqual(shown.params, { note_id: doc, type: 'fact' }, 'and reads the document by its id, not its title');
+});
+
+// Sol review round 1: a receipt copies its action's params, and its readers
+// are not only the requester.
+test('a note_to_wiki receipt names the document by its id only: never signed with the title, and an older one is shown without it', { skip }, async () => {
+  const { admin } = fx.people;
+  const gone = await fx.addPerson({ role: 'member' });
+  const drive = await fx.insertDrive({ kind: 'personal', ownerUserId: gone, name: 'Receipt drive' });
+  const title = `Receipt secret ${token('receipt')}`;
+  const doc = await fx.insertDocument({ driveId: drive, title });
+  const params = { note_id: doc, type: 'fact', resolved_note_title: title };
+  const readReceipt = async (card: string) => {
+    const response = await fx.request(admin, 'GET', `/api/agent/actions/${card}/receipt`);
+    assert.equal(response.status, 200, await response.clone().text());
+    return await response.json() as { receipt: { action_params_json: Record<string, unknown> }; verified: boolean };
+  };
+  const assign = (card: string) => fx.client.query(
+    'INSERT INTO agent_action_approvers (id, org_id, action_id, user_id) VALUES ($1, $2, $3, $4)', [randomUUID(), fx.orgId, card, admin]);
+
+  // The pure forms: what is signed, and what is shown.
+  assert.deepEqual(sanitizeActionParamsForReceipt('note_to_wiki', params), { note_id: doc, type: 'fact' });
+  assert.deepEqual(receiptForViewer({ action_name: 'note_to_wiki', action_params_json: params, result_json: null }).action_params_json, { note_id: doc, type: 'fact' });
+  // Another action's param of the same name is not this rule's to remove.
+  assert.deepEqual(sanitizeActionParamsForReceipt('create_reminder', { resolved_note_title: 'kept' }), { resolved_note_title: 'kept' });
+
+  // A receipt signed now (an approval whose run was interrupted is one way to get one with no page published).
+  const signedNow = await storedCard(gone, doc, title);
+  const receipt = await generateReceipt({
+    actionId: signedNow, orgId: fx.orgId, proposer: 'defty', proposerId: gone, approverId: admin,
+    decision: 'approved', actionName: 'note_to_wiki', actionParams: params, resultJson: null,
+  });
+  assert.ok(receipt, 'the receipt is stored');
+  const { rows: [stored] } = await fx.client.query('SELECT action_params_json FROM action_receipts WHERE action_id = $1', [signedNow]);
+  assert.deepEqual(stored.action_params_json, { note_id: doc, type: 'fact' }, 'the title is never stored in a receipt');
+
+  // A receipt signed before this fix still holds the title in its row: it is shown without it.
+  const signedBefore = await storedCard(gone, doc, title);
+  await fx.client.query(`INSERT INTO action_receipts (id, org_id, action_id, proposer, proposer_id, approver_id, decision, action_name, action_params_json, signature_hmac)
+    VALUES ($1, $2, $3, 'defty', $4, $5, 'approved', 'note_to_wiki', $6::jsonb, 'signed-before-the-fix')`,
+  [randomUUID(), fx.orgId, signedBefore, gone, admin, JSON.stringify(params)]);
+
+  await fx.client.query('UPDATE org_members SET is_active = false WHERE org_id = $1 AND user_id = $2', [fx.orgId, gone]);
+  // The admin is each card's assigned reviewer, so a receipt's content is not redacted for them (D-003).
+  await assign(signedNow);
+  await assign(signedBefore);
+
+  const now = await readReceipt(signedNow);
+  assert.deepEqual(now.receipt.action_params_json, { note_id: doc, type: 'fact' });
+  assert.equal(now.verified, true, 'the signature covers what was stored');
+  const before = await readReceipt(signedBefore);
+  assert.deepEqual(before.receipt.action_params_json, { note_id: doc, type: 'fact' });
+  for (const shown of [now, before]) assert.ok(!JSON.stringify(shown).includes('Receipt secret'), JSON.stringify(shown));
 });

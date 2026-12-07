@@ -168,10 +168,9 @@ export function documentTextParamsForViewer<T extends { action: string; params?:
   // requester's to read: anyone else, a fallback owner or admin reviewer
   // included, reads the document by its id, through their own access to it.
   if (row.action === NOTE_TO_WIKI_ACTION) {
-    if (!isRecord(row.params) || !Object.hasOwn(row.params, NOTE_TO_WIKI_TITLE_PARAM)
-      || (typeof row.user_id === 'string' && row.user_id === viewerId)) return row;
-    const { [NOTE_TO_WIKI_TITLE_PARAM]: _title, ...params } = row.params;
-    return { ...row, params };
+    if (typeof row.user_id === 'string' && row.user_id === viewerId) return row;
+    const params = noteToWikiParamsWithoutTitle(row.action, row.params);
+    return params === row.params ? row : { ...row, params };
   }
   if (!isDraftTextAction(row.action)) return row;
   const outcomes: Record<string, unknown> = {};
@@ -214,6 +213,18 @@ const NOTE_TO_WIKI_ACTION = 'note_to_wiki';
 
 /** The param a note_to_wiki card keeps its document's title in, for its requester's card. */
 export const NOTE_TO_WIKI_TITLE_PARAM = 'resolved_note_title';
+
+/**
+ * A note_to_wiki action's params without the title kept for its requester's
+ * card: the document is named by its id, and each reader reads its title
+ * through their own access to it. Any other action's params, and params
+ * without the title, are returned as they are.
+ */
+export function noteToWikiParamsWithoutTitle(action: unknown, params: unknown): unknown {
+  if (action !== NOTE_TO_WIKI_ACTION || !isRecord(params) || !Object.hasOwn(params, NOTE_TO_WIKI_TITLE_PARAM)) return params;
+  const { [NOTE_TO_WIKI_TITLE_PARAM]: _title, ...kept } = params;
+  return kept;
+}
 
 /** What anyone but its asker reads in place of an edit's summary (M7 consult O-F4). */
 export const EDIT_SUMMARY_HIDDEN = 'Document edit';
@@ -293,13 +304,20 @@ export function draftOutcomeReferences(action: string, value: unknown): unknown 
 
 /**
  * A receipt as it is shown (fix round 5): a draft tool's receipt names the
- * document and the sizes, never a title or text, whenever it was signed.
+ * document and the sizes, never a title or text, whenever it was signed; a
+ * note_to_wiki receipt names its document by its id, never by its title.
  * The signature still covers what was stored (`verified` is computed from
  * the stored row before this projection); signing never authorizes showing.
  */
 export function receiptForViewer<T extends { action_name?: unknown; action_params_json?: unknown; result_json?: unknown }>(receipt: T): T {
   // M7 consult O-F4: an edit's receipt shows its summary's size, whenever it was signed.
   if (receipt.action_name === EDIT_DOCUMENT_ACTION) return { ...receipt, action_params_json: editParamsWithSummarySize(receipt.action_params_json) };
+  // A note_to_wiki receipt signed while its params still held the title kept
+  // for the requester's card (lib/receipt-params.ts leaves it out since).
+  if (receipt.action_name === NOTE_TO_WIKI_ACTION) {
+    const params = noteToWikiParamsWithoutTitle(receipt.action_name, receipt.action_params_json);
+    return params === receipt.action_params_json ? receipt : { ...receipt, action_params_json: params };
+  }
   if (!isDraftTextAction(receipt.action_name)) return receipt;
   const action = receipt.action_name as string;
   const result = draftOutcomeReferences(action, receipt.result_json ?? null);
