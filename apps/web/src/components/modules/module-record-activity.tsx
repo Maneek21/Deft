@@ -3,6 +3,7 @@
 import { Activity, Loader2, RefreshCw } from 'lucide-react';
 import { useModuleRecordActivity } from '@/hooks/use-modules';
 import { humanizeIdentifier, type ModuleField } from '@/lib/modules';
+import { moduleStatusRuleFieldLabels } from '@/lib/module-status-rules';
 
 export function ModuleRecordActivity({ resourceId, fields }: { resourceId: string; fields: ModuleField[] }) {
   const state = useModuleRecordActivity(resourceId);
@@ -39,6 +40,7 @@ export function ModuleRecordActivity({ resourceId, fields }: { resourceId: strin
             const changed = Array.isArray(event.metadata.changed_fields)
               ? event.metadata.changed_fields.map(String).map((key) => fieldsByKey.get(key) ?? humanizeIdentifier(key))
               : [];
+            const byRule = moduleStatusRuleFieldLabels(event.metadata, (key) => fieldsByKey.get(key) ?? humanizeIdentifier(key));
             return (
               <li key={event.id} className="relative px-4 py-3 pl-8">
                 <span className="absolute left-4 top-[1.15rem] h-2 w-2 rounded-full" style={{ background: activityColor(event.action) }} />
@@ -46,6 +48,11 @@ export function ModuleRecordActivity({ resourceId, fields }: { resourceId: strin
                 {changed.length > 0 && (
                   <p className="mt-1 line-clamp-2 text-[0.6875rem]" style={{ color: 'var(--on-surface-variant)' }}>
                     {changed.join(', ')}
+                  </p>
+                )}
+                {byRule.length > 0 && (
+                  <p className="mt-1 text-[0.6875rem]" style={{ color: 'var(--on-surface-variant)' }}>
+                    {byRule.join(', ')} set by a status rule
                   </p>
                 )}
                 <p className="mt-1 text-[0.625rem]" style={{ color: 'var(--on-surface-variant)' }}>

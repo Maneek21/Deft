@@ -16,6 +16,7 @@ import { ModuleRecordExplorer } from '@/components/modules/module-record-explore
 import { ModuleRecordSummary } from '@/components/modules/module-record-summary';
 import { ModuleSelectionCreate } from '@/components/modules/module-selection-create';
 import { ModuleImportDialog } from '@/components/modules/module-import-dialog';
+import { ModuleStatusRulesDialog } from '@/components/modules/module-status-rules-dialog';
 import { ModuleDuplicateReview } from '@/components/modules/module-duplicate-review';
 import { ModuleArchiveDialog } from '@/components/modules/module-archive-dialog';
 import { ModuleRecordFormDialog } from '@/components/modules/module-record-form';
@@ -65,6 +66,7 @@ import {
 import {
   refreshModuleCaches,
   useModule,
+  useModuleCapabilities,
   useModuleRealtime,
   useModuleRecords,
   useModuleSavedViews,
@@ -197,6 +199,7 @@ export function ModuleWorkspace() {
   );
 
   const canManage = user?.role === 'owner' || user?.role === 'admin';
+  const { statusRulesEnabled } = useModuleCapabilities(canManage);
   const canWrite = Boolean(installedModule?.enabled && user && user.role !== 'guest');
   const hasActiveQuery = Boolean(search.trim() || filters.length > 0 || sort || activeSavedView);
 
@@ -433,6 +436,7 @@ export function ModuleWorkspace() {
               {canWrite && <ModuleDuplicateReview key={`duplicates:${collection.key}`} installedModule={installedModule} collection={collection} />}
               {canWrite && <ModuleArchiveDialog key={`archive:${collection.key}`} installedModule={installedModule} collection={collection} />}
               {canWrite && <ModuleImportDialog key={`import:${collection.key}`} installedModule={installedModule} collection={collection} />}
+              {canManage && statusRulesEnabled && <ModuleStatusRulesDialog key={`rules:${collection.key}`} installedModule={installedModule} collection={collection} />}
               {canWrite && <ModuleSelectionCreate key={collection.key} installedModule={installedModule} collection={collection} records={recordsState.records}
                 hasMore={Boolean(recordsState.nextCursor)} loading={recordsState.isLoading || recordsState.isLoadingMore}
                 error={recordsState.error instanceof Error ? recordsState.error.message : undefined} loadMore={() => void recordsState.loadMore()} />}

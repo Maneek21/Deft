@@ -266,6 +266,15 @@ export function TaskModuleRecordLinks({
                 <span className="block truncate text-[0.75rem] font-medium" style={{ color: 'var(--foreground)' }}>{link.title}</span>
                 <span className="block truncate text-[0.625rem]" style={{ color: 'var(--muted)' }}>{link.moduleName} · {link.collectionName}</span>
               </Link>
+              {link.status && (
+                <span
+                  title={`${link.status.fieldName}: ${link.status.label}`}
+                  className="max-w-[40%] flex-shrink-0 truncate rounded-full px-2 py-0.5 text-[0.625rem] font-medium"
+                  style={{ background: 'var(--surface-container-high)', color: 'var(--foreground)' }}
+                >
+                  <span className="sr-only">{link.status.fieldName}: </span>{link.status.label}
+                </span>
+              )}
               {canEdit && (
                 <button type="button" aria-label={`Remove ${link.title}`} disabled={busyId !== null} onClick={() => void remove(link)} className="flex min-h-9 min-w-9 items-center justify-center rounded" style={{ color: 'var(--muted)' }}>
                   {busyId === link.resourceId ? <Loader2 size={12} className="animate-spin" /> : <X size={12} />}

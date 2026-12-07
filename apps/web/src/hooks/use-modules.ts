@@ -309,6 +309,18 @@ export function useModuleRecordActivity(recordId: string, enabled = true) {
   return { ...swr, activity };
 }
 
+/** Optional app features the server has switched on. False until the answer arrives, and on any error. */
+export function useModuleCapabilities(enabled = true) {
+  const { sessionCacheScope } = useAuth();
+  const swr = useSWR<unknown>(sessionSWRKey(sessionCacheScope, enabled ? '/api/modules/capabilities' : null), fetchModuleJson, {
+    revalidateOnFocus: false,
+    revalidateOnReconnect: true,
+    dedupingInterval: 60_000,
+  });
+  const body = swr.data && typeof swr.data === 'object' ? swr.data as Record<string, unknown> : {};
+  return { statusRulesEnabled: body.status_rules_enabled === true };
+}
+
 export function useModuleMembers(enabled = true) {
   const { sessionCacheScope } = useAuth();
   const swr = useSWR<unknown>(sessionSWRKey(sessionCacheScope, enabled ? '/api/members' : null), fetchModuleJson, {

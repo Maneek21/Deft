@@ -100,6 +100,8 @@ import { getIO } from '../socket.js';
 import { getBundledModule, listBundledModules } from './bundled-modules.js';
 import { cleanIssueLabel, limitIssueLines } from '@deft/shared/module-issues';
 import { ModuleError } from './module-errors.js';
+import { appStatusRulesEnabled } from './app-status-rules-flag.js';
+import { applyModuleStatusRulesForUpdate, type ModuleStatusRuleResult } from './module-status-rules.js';
 import { assertBaseReadAccess, assertBaseWriteAccess, assertInstallationAccess, isAdmin } from './module-access-policy.js';
 import { planModuleRecordMerge } from './module-merge-plan.js';
 import { visibleTaskCondition } from './task-visibility.js';
@@ -3083,7 +3085,41 @@ export async function updateModuleRecord(
     const merged: Record<string, unknown> = { ...(current.data as Record<string, unknown>), ...patch };
     for (const field of unsetFields) delete merged[field];
     const manifest = await verifyManifest(installation.version);
-    const data = parseRecordData(manifest, current.collection_key, merged);
+    // The caller's own change is validated first, so its errors are about what they sent.
+    const requested = parseRecordData(manifest, current.collection_key, merged);
+    // Status rules run as this actor, inside this update: a rule only writes
+    // fields the actor could have written in the same request.
+    let statusRules: ModuleStatusRuleResult | null = null;
+    let data = requested;
+    if (appStatusRulesEnabled()) {
+      const outcome = await applyModuleStatusRulesForUpdate(tx, {
+        orgId: actor.org_id,
+        installationId: installation.installation.id,
+        collectionKey: current.collection_key,
+        manifest,
+        before: current.data as Record<string, unknown>,
+        merged: requested,
+        explicitFields: new Set([...Object.keys(patch), ...unsetFields]),
+      });
+      if (outcome && outcome.ruleFields.length > 0) {
+        try {
+          data = parseRecordData(manifest, current.collection_key, outcome.data);
+          statusRules = outcome;
+        } catch (error) {
+          // A rule must never make someone's own valid change fail.
+          if (!(error instanceof ModuleError)) throw error;
+          statusRules = {
+            data: requested,
+            ruleFields: [],
+            outcomes: outcome.outcomes.map((entry) => (entry.outcome === 'applied'
+              ? { ...entry, outcome: 'skipped' as const, reason: 'rule_invalid' as const }
+              : entry)),
+          };
+        }
+      } else if (outcome) {
+        statusRules = outcome;
+      }
+    }
     await assertMemberFieldsValid(tx, actor.org_id, manifest, current.collection_key, data);
     const preparedRelations = await prepareRelationReplacements(
       tx,
@@ -3139,6 +3175,7 @@ export async function updateModuleRecord(
       ...Object.keys(patch),
       ...unsetFields,
       ...relationFields,
+      ...(statusRules?.ruleFields ?? []),
     ])].sort();
     const record = toRecord(next, installation.installation, installation.version);
     await insertAudit(tx, actor, {
@@ -3164,6 +3201,13 @@ export async function updateModuleRecord(
         changed_fields: changedFields,
         unset_fields: [...unsetFields].sort(),
         relation_fields: relationFields,
+        // Ids and field keys only. `status_rule_fields` is what record
+        // history shows everyone ("set by a status rule"); the per-rule
+        // outcomes are for owners and admins reading the audit log.
+        ...(statusRules ? {
+          status_rule_fields: statusRules.ruleFields,
+          status_rules: statusRules.outcomes,
+        } : {}),
       },
     });
     await insertMutationReceipt(tx, actor, {

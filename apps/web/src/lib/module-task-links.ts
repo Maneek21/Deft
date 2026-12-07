@@ -24,6 +24,8 @@ export type TaskModuleRecordLink = {
   collectionKey: string;
   collectionName: string;
   title: string;
+  /** The record's current status, when its type has one and it is set. */
+  status: { fieldName: string; value: string; label: string } | null;
   url: string;
   createdAt: string;
 };
@@ -121,10 +123,18 @@ export function normalizeTaskModuleRecordLinks(value: unknown): TaskModuleRecord
       collectionKey,
       collectionName,
       title,
+      status: recordLinkStatus(row.status),
       url,
       createdAt,
     }];
   });
+}
+
+function recordLinkStatus(value: unknown): TaskModuleRecordLink['status'] {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return null;
+  const row = record(value);
+  const fieldName = text(row, 'field_name'), statusValue = text(row, 'value'), label = text(row, 'label');
+  return fieldName && statusValue && label ? { fieldName, value: statusValue, label } : null;
 }
 
 export function normalizeTaskModuleRecordLinkPage(value: unknown): ModuleTaskLinkPage<TaskModuleRecordLink> {
