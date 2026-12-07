@@ -121,11 +121,12 @@ export default function ModuleRecordDetailPage() {
   // Archiving invalidates this record before navigation commits. Its expected
   // not-found response must not replace the successful action with an error.
   if (deleting || archivedRecord === `${slug}/${recordId}`) return <ModuleLoadingState label="Archiving record…" />;
+  // The same state as the App page, so a guest cannot tell a real record's link from a made-up one. Checked
+  // before "loading": the page re-asks after a failure, and a refused guest keeps this state while it does.
+  if (isModuleGuestRefusal(moduleState.error ?? recordState.error, user?.role)) return <ModuleGuestNoAccessState />;
   if (moduleState.isLoading || recordState.isLoading) return <ModuleLoadingState label="Loading record…" />;
   if (moduleState.error || recordState.error || !installedModule || !record || !collection || record.collectionKey !== collection.key) {
     const error = moduleState.error ?? recordState.error;
-    // The same state as the App page, so a guest cannot tell a real record's link from a made-up one.
-    if (isModuleGuestRefusal(error, user?.role)) return <ModuleGuestNoAccessState />;
     return (
       <ModuleErrorState
         message={error instanceof Error ? error.message : 'This record was not found or is no longer available.'}

@@ -344,9 +344,10 @@ export function ModuleWorkspace() {
     }), { scroll: false });
   };
 
+  // Checked before "loading": the page re-asks after a failure, and a refused guest keeps this state while it does.
+  if (isModuleGuestRefusal(moduleState.error, user?.role)) return <ModuleGuestNoAccessState />;
   if (moduleState.isLoading) return <ModuleLoadingState label="Loading app…" />;
   if (moduleState.error || !installedModule) {
-    if (isModuleGuestRefusal(moduleState.error, user?.role)) return <ModuleGuestNoAccessState />;
     return (
       <ModuleErrorState
         message={moduleState.error instanceof Error ? moduleState.error.message : 'This app was not found.'}
