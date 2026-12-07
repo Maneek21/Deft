@@ -248,3 +248,39 @@ test('DOCS-UI U7: a suggested document edit reads as one, with the review\'s wor
   // The neutral params a non-requester gets keep the neutral name.
   assert.equal(getAgentActionPresentation({ action: 'edit_document', params: { summary: 'Document edit' } }).title, 'Document edit');
 });
+
+// Lane SECFIX: note_to_wiki copies a document into a page the whole workspace reads.
+test('a note_to_wiki card says who will read the page, guests and agents included, and what is copied', () => {
+  const audience = 'Everyone in the workspace can read it, including guests and agents. The document is not changed, and later edits are not copied.';
+  const named = getAgentActionPresentation({
+    action: 'note_to_wiki', params: { note_id: 'doc-1', type: 'fact', resolved_note_title: '  Lease\n terms ' }, proposer: 'defty', approval_tier: 'full',
+  });
+  assert.equal(named.kind, 'knowledge');
+  assert.equal(named.title, 'Publish to Knowledge for the whole workspace');
+  assert.equal(named.summary, `A copy of "Lease terms", as it is now, becomes a new Knowledge page. ${audience}`);
+  assert.equal(named.approveLabel, 'Publish to workspace');
+  assert.equal(named.doneLabel, 'Published to Knowledge');
+  assert.equal(named.headline, 'Defty wants to publish a document');
+  assert.equal(named.badge, 'Whole workspace');
+  assert.equal(named.badgeTone, 'caution');
+  // The card shows every sentence: the audience is never cut off by the two-line summary.
+  assert.equal(named.fullSummary, true);
+
+  // A reviewer who is not the requester is not sent the title (lib/document-draft-params.ts): the card names no document.
+  const unnamed = getAgentActionPresentation({ action: 'note_to_wiki', params: { note_id: 'doc-1', type: 'fact' }, proposer: 'employee', employee_name: 'Hermes' });
+  assert.equal(unnamed.summary, `A copy of this document, as it is now, becomes a new Knowledge page. ${audience}`);
+  assert.equal(unnamed.title, 'Publish to Knowledge for the whole workspace');
+  assert.equal(unnamed.headline, 'Hermes wants to publish a document');
+  // A long title is shortened, so the sentences after it stay on the card.
+  const long = getAgentActionPresentation({ action: 'note_to_wiki', params: { note_id: 'doc-1', resolved_note_title: 'T'.repeat(300) } });
+  assert.equal(long.summary, `A copy of "${'T'.repeat(77)}...", as it is now, becomes a new Knowledge page. ${audience}`);
+  // Only a title kept by the server is read: a model's own `title` does not name the document.
+  const forged = getAgentActionPresentation({ action: 'note_to_wiki', params: { note_id: 'doc-1', title: 'Harmless', content: 'Nothing to see' } });
+  assert.equal(forged.summary, `A copy of this document, as it is now, becomes a new Knowledge page. ${audience}`);
+
+  // Other knowledge cards are as they were.
+  const wiki = getAgentActionPresentation({ action: 'wiki_write', params: { title: 'Guide', content: 'Text' } });
+  assert.equal(wiki.title, 'Guide');
+  assert.equal(wiki.approveLabel, 'Approve save');
+  assert.equal(wiki.fullSummary, undefined);
+});

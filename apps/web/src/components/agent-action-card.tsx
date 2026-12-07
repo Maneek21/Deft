@@ -1114,7 +1114,7 @@ export function AgentActionCard({
               </p>
               {compactSummary && (
                 <p
-                  className="mt-1.5 line-clamp-2 text-[12px] leading-relaxed break-words [overflow-wrap:anywhere]"
+                  className={`mt-1.5 ${presentation.fullSummary ? '' : 'line-clamp-2 '}text-[12px] leading-relaxed break-words [overflow-wrap:anywhere]`}
                   style={{ color: 'var(--foreground-secondary)' }}
                 >
                   {compactSummary}
@@ -1294,7 +1294,7 @@ export function AgentActionCard({
               {reviewTitle}
             </p>
             {reviewSummary && (
-              <p className="mt-1 text-[12px] leading-relaxed line-clamp-2 break-words [overflow-wrap:anywhere]" style={{ color: 'var(--foreground-secondary)' }}>
+              <p className={`mt-1 text-[12px] leading-relaxed ${presentation.fullSummary ? '' : 'line-clamp-2 '}break-words [overflow-wrap:anywhere]`} style={{ color: 'var(--foreground-secondary)' }}>
                 {reviewSummary}
               </p>
             )}

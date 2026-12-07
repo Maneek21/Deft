@@ -53,6 +53,8 @@ export type ApprovalCardPresentation = {
   headline: string;
   title: string;
   summary: string;
+  /** The card shows the whole summary instead of its first two lines. */
+  fullSummary?: true;
   approveLabel: string;
   doneLabel: string;
   sourceLabel: string;
@@ -720,6 +722,33 @@ export function getAgentActionPresentation(action: AgentActionForPresentation): 
       detailsLabel: 'Full message',
       emptyDetails: 'Nothing is posted until you approve this draft.',
       badge: 'Visible',
+      badgeTone: 'caution',
+      chips,
+    };
+  }
+
+  // note_to_wiki copies a document into a Knowledge page the whole workspace
+  // reads, so its card says who that is and what is copied. The document's
+  // title is the one the server kept for the requester (`resolved_note_title`);
+  // anyone else is not sent it, and the card then names no document.
+  if (action.action === 'note_to_wiki') {
+    const documentTitle = truncateApprovalText(cleanText(params.resolved_note_title), 80);
+    pushChip(chips, type.replaceAll('_', ' '), 'book');
+    return {
+      kind,
+      icon: 'knowledge',
+      eyebrow: 'Publish to Knowledge',
+      headline: `${proposerName} wants to publish a document`,
+      title: 'Publish to Knowledge for the whole workspace',
+      summary: `A copy of ${documentTitle ? `"${documentTitle}"` : 'this document'}, as it is now, becomes a new Knowledge page. `
+        + 'Everyone in the workspace can read it, including guests and agents. The document is not changed, and later edits are not copied.',
+      fullSummary: true,
+      approveLabel: 'Publish to workspace',
+      doneLabel: 'Published to Knowledge',
+      sourceLabel,
+      detailsLabel: 'Before you publish',
+      emptyDetails: 'Nothing is published until you approve.',
+      badge: 'Whole workspace',
       badgeTone: 'caution',
       chips,
     };

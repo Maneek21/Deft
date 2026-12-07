@@ -117,7 +117,8 @@ export async function handleWorkflowExecute(job: JobData): Promise<void> {
           if (!action.user_id) { results.push({ kind: 'assign_to', ok: false, error: 'missing user_id' }); break; }
           await assertActiveMember(rule.org_id, action.user_id);
           // Assigning a task names its assignee, who then reads it. A rule
-          // (written or edited by any member) never grants that on a
+          // (written by an owner or admin, or by a member before rules became
+          // theirs alone to write) never grants that on a
           // restricted task: it assigns one only to someone who may already
           // see it, checked in the same statement (lib/task-visibility.ts).
           const [assigned] = await db.update(tasks)

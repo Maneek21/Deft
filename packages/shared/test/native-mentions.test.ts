@@ -1,8 +1,9 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import {
-  extractNativeMentions, nativeMentionPlaceholder, nativeMentionRef, nativeMentionToken, nativeMentionTokensToHtml,
-  NativeMentionRefSchema, NativeMentionSourceSchema, stripNativeMentionAtoms,
+  extractNativeMentions, nativeMentionKey, nativeMentionPlaceholder, nativeMentionRef, nativeMentionTextRefs, nativeMentionToken,
+  nativeMentionTokensToHtml, nativeMentionTokensToText,
+  NativeMentionRefSchema, NativeMentionSourceSchema, stripNativeMentionAtoms, type NativeMentionRef,
 } from '../src/native-mentions.js';
 
 test('source scope is limited to chat, tasks, knowledge and documents while notes and calendar are excluded', () => {
@@ -122,4 +123,67 @@ test('documents are a native mention kind with a v2 core identity, a token and a
   assert.equal(stripNativeMentionAtoms('[[deft:document:doc-1]] keep'), ' keep');
   // A document identity never borrows another provider.
   assert.equal(NativeMentionRefSchema.safeParse({ ...doc, provider: { kind: 'core', provider_instance_id: 'wiki_pages' } }).success, false);
+});
+
+// Lane SECFIX (ASTRA-02): a preview (an Inbox row) is plain text, so its tokens become names.
+const previewPerson = nativeMentionRef('person', 'user-1');
+const previewTask = nativeMentionRef('task', 'task-42');
+const previewLabels = new Map([[nativeMentionKey(previewPerson), 'Ada Lovelace'], [nativeMentionKey(previewTask), 'ENG-12 · Fix login']]);
+const previewLabel = (ref: NativeMentionRef) => previewLabels.get(nativeMentionKey(ref));
+
+test('preview text: each token becomes the label its reader is given, or its kind when there is none', () => {
+  assert.equal(
+    nativeMentionTokensToText('Hi [[deft:person:user-1]], see [[deft:task:task-42]], [[deft:wiki_page:wiki-1]] and [[deft:document:doc-9]].', previewLabel),
+    'Hi @Ada Lovelace, see @ENG-12 · Fix login, @Wiki and @Document.');
+  // An "@" typed before the token is the label's own.
+  assert.equal(nativeMentionTokensToText('cc @[[deft:person:user-1]] and @[[deft:person:user-2]]', previewLabel), 'cc @Ada Lovelace and @Person');
+  // A label is one line of text; an empty one is no label.
+  assert.equal(nativeMentionTokensToText('[[deft:person:a]] [[deft:person:b]]', (ref) => ref.resource_id === 'a' ? '  Grace\n Hopper ' : '  '), '@Grace Hopper @Person');
+  // The result is not read again: a label that looks like a token stays as it is.
+  assert.equal(nativeMentionTokensToText('[[deft:person:a]]', () => '[[deft:person:b]]'), '@[[deft:person:b]]');
+  // Text with no token is returned as it is.
+  for (const plain of ['', 'No mentions here', 'see [1] and [[wiki link]]', 'array[', 'a [[deft:calendar:x]] b']) {
+    assert.equal(nativeMentionTokensToText(plain, previewLabel), plain);
+  }
+  // A token escaped with a backslash is literal text.
+  assert.equal(nativeMentionTokensToText('type \\[[deft:person:user-1]] to mention', previewLabel), 'type \\[[deft:person:user-1]] to mention');
+  assert.equal(nativeMentionTokensToText('ends with \\[[deft:pers', previewLabel), 'ends with \\[[deft:pers');
+});
+
+test('preview text: a token cut off at the end of a stored preview is dropped, with the space before it', () => {
+  for (const cut of ['[[', '[[d', '[[deft', '[[deft:', '[[deft:pers', '[[deft:person:', '[[deft:person:user-1', '[[deft:person:user-1]', '@[[deft:person:us', '@[[']) {
+    assert.equal(nativeMentionTokensToText(`Thanks [[deft:person:user-1]] and ${cut}`, previewLabel), 'Thanks @Ada Lovelace and', cut);
+  }
+  // Only at the very end, and only what can still become a token.
+  assert.equal(nativeMentionTokensToText('[[deft:person:us then more', previewLabel), '[[deft:person:us then more');
+  assert.equal(nativeMentionTokensToText('ends with [', previewLabel), 'ends with [');
+  assert.equal(nativeMentionTokensToText('ends with [[other', previewLabel), 'ends with [[other');
+  assert.equal(nativeMentionTokensToText('ends with [[deft:person:user-1]]', previewLabel), 'ends with @Ada Lovelace');
+});
+
+test('preview text: the references to resolve are the tokens it replaces, once each, in order', () => {
+  assert.deepEqual(nativeMentionTextRefs(
+    '[[deft:person:user-1]] [[deft:task:task-42]] @[[deft:person:user-1]] \\[[deft:person:literal]] [[deft:calendar:x]] [[deft:person:cut'),
+  [previewPerson, previewTask]);
+  assert.deepEqual(nativeMentionTextRefs('No mentions'), []);
+  // Unlike a mention's authority, a preview names tokens wherever they sit, quoted lines included.
+  assert.deepEqual(nativeMentionTextRefs('> [[deft:person:user-1]] said so'), [previewPerson]);
+  assert.equal(nativeMentionTokensToText('> [[deft:person:user-1]] said so', previewLabel), '> @Ada Lovelace said so');
+});
+
+test('preview text: adversarial inputs finish quickly and leave no token behind', () => {
+  const inputs = [
+    '[[deft:task:' + '[[deft:task:!'.repeat(30_000),
+    '[['.repeat(100_000),
+    '[[deft:person:' + 'a'.repeat(200_000),
+    '@'.repeat(100_000) + '[[deft:person:user-1]]',
+    '[[deft:person:user-1]]'.repeat(20_000),
+  ];
+  const start = performance.now();
+  for (const input of inputs) {
+    const shown = nativeMentionTokensToText(input, previewLabel);
+    assert.equal(/\[\[deft:(person|task|wiki_page|document):[A-Za-z0-9][A-Za-z0-9._:-]{0,255}\]\]/.test(shown), false);
+    nativeMentionTextRefs(input);
+  }
+  assert(performance.now() - start < 10_000, 'Adversarial inputs must finish within the conservative CI budget');
 });

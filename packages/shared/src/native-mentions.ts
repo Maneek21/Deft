@@ -284,3 +284,90 @@ export function nativeMentionTokensToHtml(content: string): string {
       + nativeMentionPlaceholder(kind) + '</span>';
   });
 }
+
+// A preview (an Inbox row, a notification line) is plain text with no chips,
+// so its tokens are named in the text itself. One "@" typed before a token is
+// the name's own, as it is for a chip.
+const PREVIEW_TOKEN_PATTERN = new RegExp('@?' + NATIVE_TOKEN_PATTERN.source, 'g');
+const TOKEN_HEAD = '[[deft:';
+const CUT_OFF_ID_PATTERN = /^(?:[A-Za-z0-9][A-Za-z0-9._:-]{0,255}\]?)?$/;
+
+/**
+ * Where a token cut off by a preview's length limit starts, else the content's
+ * length. Only the very end counts, and only text that could still become a
+ * token: `[[`, `[[deft:pers`, `[[deft:person:abc]`. A lone `[` stays.
+ */
+function cutOffTokenStart(content: string): number {
+  const start = content.lastIndexOf('[[');
+  if (start < 0 || content[start - 1] === '\\') return content.length;
+  const tail = content.slice(start);
+  let cut: boolean;
+  if (tail.length <= TOKEN_HEAD.length) cut = TOKEN_HEAD.startsWith(tail);
+  else if (!tail.startsWith(TOKEN_HEAD)) cut = false;
+  else {
+    const rest = tail.slice(TOKEN_HEAD.length);
+    const colon = rest.indexOf(':');
+    cut = colon < 0
+      ? NativeMentionKindSchema.options.some(kind => kind.startsWith(rest))
+      : NativeMentionKindSchema.safeParse(rest.slice(0, colon)).success && CUT_OFF_ID_PATTERN.test(rest.slice(colon + 1));
+  }
+  if (!cut) return content.length;
+  return content[start - 1] === '@' ? start - 1 : start;
+}
+
+/** Each token a preview replaces: its place, and its reference (null when the id is not one). */
+function* previewTokens(content: string): Generator<{ start: number; end: number; kind: NativeMentionKind; ref: NativeMentionRef | null }> {
+  const refs = new Map<string, NativeMentionRef | null>();
+  for (const match of content.matchAll(PREVIEW_TOKEN_PATTERN)) {
+    // A token escaped with a backslash is literal text, as it is in the message.
+    if (!match[0].startsWith('@') && content[match.index - 1] === '\\') continue;
+    const kind = match[1] as NativeMentionKind;
+    const key = `${kind}:${match[2]}`;
+    let ref = refs.get(key);
+    if (ref === undefined) {
+      ref = ResourceOpaqueIdSchema.safeParse(match[2]).success ? nativeMentionRef(kind, match[2]!) : null;
+      refs.set(key, ref);
+    }
+    yield { start: match.index, end: match.index + match[0].length, kind, ref };
+  }
+}
+
+/** The references `nativeMentionTokensToText` asks its `label` for: once each, in the order they appear. */
+export function nativeMentionTextRefs(content: string): NativeMentionRef[] {
+  const refs = new Map<string, NativeMentionRef>();
+  for (const token of previewTokens(content.slice(0, cutOffTokenStart(content)))) {
+    if (token.ref && !refs.has(nativeMentionKey(token.ref))) refs.set(nativeMentionKey(token.ref), token.ref);
+  }
+  return [...refs.values()];
+}
+
+/**
+ * Plain text for a preview: each token becomes `@` and the label the caller
+ * gives for it, or its kind (`@Person`, `@Task`, ...) when there is none. The
+ * caller decides what its reader may be told; this never looks a name up. A
+ * token cut off at the end of the preview is dropped rather than shown raw.
+ */
+export function nativeMentionTokensToText(
+  content: string, label: (ref: NativeMentionRef) => string | null | undefined,
+): string {
+  const end = cutOffTokenStart(content);
+  const body = end < content.length ? content.slice(0, end) : content;
+  const labels = new Map<string, string>();
+  const chunks: string[] = [];
+  let cursor = 0;
+  for (const token of previewTokens(body)) {
+    const key = token.ref ? nativeMentionKey(token.ref) : '';
+    let shown = token.ref ? labels.get(key) : undefined;
+    if (shown === undefined) {
+      const name = token.ref ? (label(token.ref) ?? '').replace(/\s+/g, ' ').trim() : '';
+      shown = name ? '@' + name : nativeMentionPlaceholder(token.kind);
+      if (token.ref) labels.set(key, shown);
+    }
+    chunks.push(body.slice(cursor, token.start), shown);
+    cursor = token.end;
+  }
+  if (!chunks.length) return end < content.length ? body.trimEnd() : content;
+  chunks.push(body.slice(cursor));
+  const text = chunks.join('');
+  return end < content.length ? text.trimEnd() : text;
+}
