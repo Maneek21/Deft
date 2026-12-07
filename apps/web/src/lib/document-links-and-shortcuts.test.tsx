@@ -9,6 +9,7 @@ import {
   normalizeLinkHref,
   parseInternalDocumentHref,
   parseRecentDocuments,
+  resolveWikiLinkPopupState,
   wikiLinkContent,
 } from './editor/wiki-link';
 import { resolveExtensions } from '@tiptap/core';
@@ -287,21 +288,59 @@ test('KeyboardShortcutList renders platform-aware Documents and Global shortcuts
   assert.doesNotMatch(winHtml, /⌥/);
 });
 
-test('WikiLinkPopup shows Searching… while pending and always shows Create sub-page once 1 char is typed', () => {
-  const pendingHtml = renderToStaticMarkup(createElement(WikiLinkPopup, {
-    items: [],
+test('WikiLinkPopup and TipTap 3.32 lifecycle keep Searching… + Create sub-page while props.loading is true', () => {
+  // TipTap 3.32 calls onStart and pre-fetch onUpdate with props.loading === true
+  // BEFORE items() begins (so request counters are still equal).
+  const preFetchStart = resolveWikiLinkPopupState({
+    suggestionLoading: true,
+    hintLoading: false,
+    hasPendingRequest: false,
     query: 'R',
-    loading: true,
+    items: [],
+    currentDocumentId: 'doc-cur',
+    canCreateSubpage: true,
+  });
+  assert.equal(preFetchStart.loading, true);
+  assert.deepEqual(preFetchStart.items, [{ kind: 'create', title: 'R' }]);
+
+  const pendingHtml = renderToStaticMarkup(createElement(WikiLinkPopup, {
+    items: preFetchStart.items,
+    query: 'R',
+    loading: preFetchStart.loading,
     command: () => {},
   }));
   assert.match(pendingHtml, /Searching…/);
   assert.doesNotMatch(pendingHtml, /No matching documents/);
   assert.match(pendingHtml, /Create sub-page “R”/);
 
-  const settledEmptyHtml = renderToStaticMarkup(createElement(WikiLinkPopup, {
-    items: [],
+  // Out-of-order response: suggestionLoading false but newer request still in flight.
+  const outOfOrder = resolveWikiLinkPopupState({
+    suggestionLoading: false,
+    hintLoading: false,
+    hasPendingRequest: true,
     query: 'Release Subpage',
-    loading: false,
+    items: [],
+    currentDocumentId: 'doc-cur',
+    canCreateSubpage: true,
+  });
+  assert.equal(outOfOrder.loading, true);
+  assert.deepEqual(outOfOrder.items, [{ kind: 'create', title: 'Release Subpage' }]);
+
+  // Settled empty response shows both "No matching documents" and Create sub-page.
+  const settledEmpty = resolveWikiLinkPopupState({
+    suggestionLoading: false,
+    hintLoading: false,
+    hasPendingRequest: false,
+    query: 'Release Subpage',
+    items: [{ kind: 'create', title: 'Release Subpage' }],
+    currentDocumentId: 'doc-cur',
+    canCreateSubpage: true,
+  });
+  assert.equal(settledEmpty.loading, false);
+  const settledEmptyHtml = renderToStaticMarkup(createElement(WikiLinkPopup, {
+    items: settledEmpty.items,
+    query: 'Release Subpage',
+    loading: settledEmpty.loading,
     command: () => {},
   }));
   assert.doesNotMatch(settledEmptyHtml, /Searching…/);

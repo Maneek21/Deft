@@ -93,6 +93,36 @@ export function buildWikiLinkItems(input: {
   return items;
 }
 
+/**
+ * Resolves the effective loading state and visible items for the `[[` popup
+ * across TipTap 3.32's suggestion lifecycle (`onBeforeStart`/`onStart`/
+ * `onBeforeUpdate`/`onUpdate`), where `onStart` and the pre-fetch `onUpdate`
+ * fire with `props.loading === true` before `items()` starts.
+ */
+export function resolveWikiLinkPopupState(input: {
+  suggestionLoading: boolean;
+  hintLoading?: boolean;
+  hasPendingRequest: boolean;
+  query: string;
+  items: readonly WikiLinkItem[];
+  currentDocumentId: string;
+  canCreateSubpage: boolean;
+}): { loading: boolean; items: WikiLinkItem[] } {
+  const loading = Boolean(input.hintLoading || input.suggestionLoading || input.hasPendingRequest);
+  if (loading) {
+    return {
+      loading: true,
+      items: buildWikiLinkItems({
+        docs: [],
+        query: input.query,
+        currentDocumentId: input.currentDocumentId,
+        canCreateSubpage: input.canCreateSubpage,
+      }),
+    };
+  }
+  return { loading: false, items: [...input.items] };
+}
+
 /** TipTap JSON content inserted when a `[[` item is chosen: inline link + space. */
 export function wikiLinkContent(title: string, href: string): JSONContent[] {
   const label = title.trim() || 'Untitled';

@@ -15,7 +15,13 @@ import { api } from '@/lib/api';
 import { encodeAnchor, resolveAnchor } from '@/lib/comment-anchors';
 import { paletteDocuments } from '@/lib/palette-documents';
 import { WikiLinkPopup, type WikiLinkPopupProps, type WikiLinkPopupRef } from '@/components/editor/wiki-link-popup';
-import { buildWikiLinkItems, parseRecentDocuments, wikiLinkContent, type WikiLinkItem } from './wiki-link';
+import {
+  buildWikiLinkItems,
+  parseRecentDocuments,
+  resolveWikiLinkPopupState,
+  wikiLinkContent,
+  type WikiLinkItem,
+} from './wiki-link';
 
 export type WikiLinkOptions = {
   documentId: string;
@@ -138,24 +144,24 @@ export const WikiLink = Extension.create<WikiLinkOptions>({
 
     const refreshPopup = (hintLoading: boolean) => {
       if (!activeRenderer || !lastProps) return;
-      const loading = hintLoading || settledRequestId < searchRequestId;
       const canCreateSubpage = this.editor.isEditable;
-      const items = loading
-        ? buildWikiLinkItems({
-            docs: [],
-            query: lastProps.query,
-            currentDocumentId: documentId,
-            canCreateSubpage,
-          })
-        : lastProps.items;
+      const state = resolveWikiLinkPopupState({
+        suggestionLoading: lastProps.loading,
+        hintLoading,
+        hasPendingRequest: settledRequestId < searchRequestId,
+        query: lastProps.query,
+        items: lastProps.items,
+        currentDocumentId: documentId,
+        canCreateSubpage,
+      });
       activeRenderer.updateProps({
-        items,
+        items: state.items,
         query: lastProps.query,
         command: lastProps.command,
-        loading,
+        loading: state.loading,
         creating,
         canCreateSubpage,
-        error: loading ? undefined : searchError,
+        error: state.loading ? undefined : searchError,
       });
     };
 
@@ -239,25 +245,27 @@ export const WikiLink = Extension.create<WikiLinkOptions>({
 
           const ensureMounted = (props: SuggestionProps<WikiLinkItem, WikiLinkItem>, hintLoading: boolean) => {
             lastProps = props;
-            const isLoading = hintLoading || settledRequestId < searchRequestId;
+            const canCreateSubpage = this.editor.isEditable;
+            const state = resolveWikiLinkPopupState({
+              suggestionLoading: props.loading,
+              hintLoading,
+              hasPendingRequest: settledRequestId < searchRequestId,
+              query: props.query,
+              items: props.items,
+              currentDocumentId: documentId,
+              canCreateSubpage,
+            });
             if (!activeRenderer) {
               activeRenderer = new ReactRenderer<WikiLinkPopupRef, WikiLinkPopupProps>(WikiLinkPopup, {
                 editor: props.editor,
                 props: {
-                  items: isLoading
-                    ? buildWikiLinkItems({
-                        docs: [],
-                        query: props.query,
-                        currentDocumentId: documentId,
-                        canCreateSubpage: this.editor.isEditable,
-                      })
-                    : props.items,
+                  items: state.items,
                   query: props.query,
                   command: props.command,
-                  loading: isLoading,
+                  loading: state.loading,
                   creating,
-                  canCreateSubpage: this.editor.isEditable,
-                  error: isLoading ? undefined : searchError,
+                  canCreateSubpage,
+                  error: state.loading ? undefined : searchError,
                 },
               });
               if (props.clientRect) {
@@ -295,9 +303,9 @@ export const WikiLink = Extension.create<WikiLinkOptions>({
 
           return {
             onBeforeStart: (props) => ensureMounted(props, true),
-            onStart: (props) => ensureMounted(props, false),
+            onStart: (props) => ensureMounted(props, props.loading),
             onBeforeUpdate: (props) => ensureMounted(props, true),
-            onUpdate: (props) => ensureMounted(props, false),
+            onUpdate: (props) => ensureMounted(props, props.loading),
             onKeyDown: ({ event }) => {
               if (event.key === 'Escape') {
                 exitSuggestion(this.editor.view, WIKI_LINK_PLUGIN_KEY);
