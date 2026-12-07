@@ -604,19 +604,23 @@ export default function AppLayout({ children }: { children: React.ReactNode }) {
     >
       <AppHeaderProvider>
         <ExperienceNavigationProvider>
-        <div className="flex h-dvh overflow-hidden" style={{ background: 'var(--background)' }}>
-          <Sidebar
-            spaces={spaces}
-            activeSpaceId={activeSpaceId}
-            onSelectSpace={handleSidebarSelectSpace}
-            presence={presence}
-            mobileOpen={mobileMenuOpen}
-            setMobileOpen={setMobileMenuOpen}
-          />
-          <main className="min-h-0 min-w-0 flex-1 overflow-hidden flex flex-col">
-            <PausedBannerHost />
-            <AppHeaderHost onMenuClick={() => setMobileMenuOpen(true)} />
-            <div className="min-h-0 min-w-0 flex-1 overflow-hidden">{children}</div>
+        <div data-print-shell="" className="flex h-dvh overflow-hidden" style={{ background: 'var(--background)' }}>
+          <div data-print-hide="" className="flex shrink-0 print:hidden">
+            <Sidebar
+              spaces={spaces}
+              activeSpaceId={activeSpaceId}
+              onSelectSpace={handleSidebarSelectSpace}
+              presence={presence}
+              mobileOpen={mobileMenuOpen}
+              setMobileOpen={setMobileMenuOpen}
+            />
+          </div>
+          <main data-print-shell-main="" className="min-h-0 min-w-0 flex-1 overflow-hidden flex flex-col">
+            <div data-print-hide="" className="print:hidden">
+              <PausedBannerHost />
+              <AppHeaderHost onMenuClick={() => setMobileMenuOpen(true)} />
+            </div>
+            <div data-print-shell-content="" className="min-h-0 min-w-0 flex-1 overflow-hidden">{children}</div>
           </main>
           <CommandPalette />
           <KeyboardShortcuts open={showShortcuts} onClose={() => setShowShortcuts(false)} />
