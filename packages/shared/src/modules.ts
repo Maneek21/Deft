@@ -1703,12 +1703,20 @@ export const ModuleRelationReplaceRequestSchema = z.strictObject({
   idempotency_key: ModuleIdempotencyKeySchema,
 });
 
+/** Filters a person, a saved view or an app file's quick filter can set on a list. */
+export const MODULE_QUERY_FILTER_LIMIT = 16;
+/**
+ * A query request has room for two more: the date range a calendar adds, for
+ * the month on screen, to whatever filters the list already has.
+ */
+export const MODULE_QUERY_REQUEST_FILTER_LIMIT = MODULE_QUERY_FILTER_LIMIT + 2;
+
 export const ModuleRecordQueryRequestSchema = z.strictObject({
   module_id: ModuleIdSchema,
   today: z.iso.date().describe('Calendar day in the caller timezone; required when using date_relative filters').optional(),
   collection_key: ModuleKeySchema,
   search: z.string().trim().min(1).max(500).optional(),
-  filters: z.array(ModuleQueryFilterSchema).max(16).default([]),
+  filters: z.array(ModuleQueryFilterSchema).max(MODULE_QUERY_REQUEST_FILTER_LIMIT).default([]),
   sort: ModuleQuerySortSchema.optional(),
   limit: PageLimitSchema,
   cursor: CursorSchema.optional(),

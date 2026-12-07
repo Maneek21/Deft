@@ -14,6 +14,8 @@ import {
   ModuleQueryFilterSchema,
   ModuleRecordCreateRequestSchema,
   ModuleRecordQueryRequestSchema,
+  MODULE_QUERY_FILTER_LIMIT,
+  MODULE_QUERY_REQUEST_FILTER_LIMIT,
   ModuleSavedViewConfigSchema,
   ModuleRecordUpdateRequestSchema,
   canonicalModuleManifestJson,
@@ -718,6 +720,33 @@ describe('actors, resources, and generic operations', () => {
       collection_key: 'contacts',
       search: 'x'.repeat(501),
     }).success, false);
+  });
+
+  test('a query has room for a full quick filter plus a calendar date range', () => {
+    const filter = { field: 'name', operator: 'contains' as const, value: 'Ada' };
+    const filters = (count: number) => Array.from({ length: count }, () => ({ ...filter }));
+    const query = (count: number) => ModuleRecordQueryRequestSchema.safeParse({
+      module_id: 'community.deft.contacts',
+      collection_key: 'contacts',
+      filters: filters(count),
+    }).success;
+    assert.equal(MODULE_QUERY_FILTER_LIMIT, 16);
+    assert.equal(MODULE_QUERY_REQUEST_FILTER_LIMIT, 18);
+    // Sixteen from the list, two from the calendar.
+    assert.equal(query(18), true);
+    assert.equal(query(19), false);
+    // What an app file or a saved view can set stays at sixteen.
+    const withQuickFilter = (count: number) => {
+      const manifest = contactsManifest();
+      const table = manifest.collections[0]!.views?.find((view) => view.type === 'table');
+      assert.ok(table);
+      table.quick_filters = [{ key: 'busy', name: 'Busy', filters: filters(count) }];
+      return manifest;
+    };
+    assert.doesNotThrow(() => parseDeftModuleManifest(withQuickFilter(16)));
+    assert.throws(() => parseDeftModuleManifest(withQuickFilter(17)));
+    assert.equal(ModuleSavedViewConfigSchema.safeParse({ type: 'table', fields: ['name'], filters: filters(16) }).success, true);
+    assert.equal(ModuleSavedViewConfigSchema.safeParse({ type: 'table', fields: ['name'], filters: filters(17) }).success, false);
   });
 
   test('uses a stable module_record resource id', () => {

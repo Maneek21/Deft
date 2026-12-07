@@ -1,6 +1,11 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
+  MODULE_QUERY_FILTER_LIMIT,
+  MODULE_QUERY_REQUEST_FILTER_LIMIT,
+  ModuleRecordQueryRequestSchema,
+} from '@deft/shared/modules';
+import {
   getModuleCalendarFields,
   getModuleCollectionViews,
   MODULE_BUILT_IN_CALENDAR_VIEW_KEY,
@@ -97,6 +102,23 @@ test('a date field loads the grid by calendar day; a datetime field by the viewe
   ]);
   assert.deepEqual(moduleCalendarRangeFilters({ key: 'title', type: 'text' }, '2026-12', zone), []);
   assert.deepEqual(moduleCalendarRangeFilters(recordOn, 'nope', zone), []);
+});
+
+test('a calendar with a full quick filter still fits in one query', () => {
+  // A quick filter may hold 16 predicates; the calendar adds its date range to them.
+  const quickFilter = Array.from({ length: MODULE_QUERY_FILTER_LIMIT }, () => (
+    { field: 'record_on', operator: 'is_empty' as const, value: false }
+  ));
+  for (const field of [recordOn, releaseAt]) {
+    const filters = [...quickFilter, ...moduleCalendarRangeFilters(field, '2026-12', zone)];
+    assert.equal(filters.length, MODULE_QUERY_REQUEST_FILTER_LIMIT);
+    assert.equal(ModuleRecordQueryRequestSchema.safeParse({
+      module_id: 'community.deft.contacts',
+      collection_key: 'contacts',
+      filters,
+      sort: { field: field.key, direction: 'asc' },
+    }).success, true);
+  }
 });
 
 test('records land on the day of the chosen date field, in the viewer’s timezone', () => {
