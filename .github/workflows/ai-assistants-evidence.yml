@@ -1,0 +1,126 @@
+name: AI Assistants Evidence
+# Evidence that assistants can do everyday work in Apps, Docs, Drives and Sheets: through Deft's MCP tools as an outside
+# assistant would use them, and through Defty in chat. Made here and never on a laptop, on a disposable database, with
+# made-up people only (apps/api/test/fixtures/seed-ai-assistants-evidence.ts).
+#
+# Three stages, chosen when the workflow is run by hand:
+#   catalog  calls no model and reads no secret. Builds the made-up workspace over the API, saves the tool lists the MCP
+#            endpoint serves, and calls each Apps, Docs, Drives and Sheets tool once by script, with the access edges.
+#   smoke    a few everyday jobs once per assistant, to prove the harness and measure tokens before the full pass.
+#   full     every job three times per assistant.
+# Smoke and full use one secret, the model key, in two steps. Both steps run only when the workflow is run by hand
+# (workflow_dispatch) from this repository's own evidence branch; nothing a push or a pull request starts can read it.
+on:
+  workflow_dispatch:
+    inputs:
+      stage:
+        description: 'catalog: no model, no secret. smoke: a few jobs once. full: every job three times.'
+        type: choice
+        options: [catalog, smoke, full]
+        default: catalog
+      only:
+        description: 'smoke and full: job ids or areas to keep, comma separated (empty keeps all)'
+        type: string
+        default: ''
+      columns:
+        description: 'smoke and full: outside, defty or both'
+        type: string
+        default: 'outside,defty'
+      max_usd:
+        description: 'smoke and full: start no job once the estimated spend passes this many USD'
+        type: string
+        default: '15'
+
+permissions:
+  contents: read
+concurrency:
+  group: ai-assistants-evidence-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  ai-assistants-evidence:
+    if: github.ref == 'refs/heads/evidence/ai-assistants' || github.ref == 'refs/heads/evidence/ai-assistants-sheets'
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    services:
+      postgres:
+        image: pgvector/pgvector@sha256:ccc6e83d6e35e931dc7c5def2022729d5a6c370318d099181995567ff1fb4d6b
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: postgres
+          POSTGRES_DB: deft_ai_evidence_test
+        ports: ['5432:5432']
+        options: >-
+          --health-cmd "pg_isready -U postgres"
+          --health-interval 5s --health-timeout 5s --health-retries 10
+    env:
+      DATABASE_URL: postgres://postgres:postgres@localhost:5432/deft_ai_evidence_test
+      DEFT_TEST_DATABASE_URL: postgres://postgres:postgres@localhost:5432/deft_ai_evidence_test
+      JWT_SECRET: ai-assistants-evidence-ci-only-secret
+      JWT_REFRESH_SECRET: ai-assistants-evidence-ci-only-refresh
+      API_PORT: '4011'
+      NEXT_PUBLIC_APP_URL: http://localhost:4010
+      NEXT_PUBLIC_API_URL: http://localhost:4011
+      NEXT_PUBLIC_WS_URL: http://localhost:4011
+      DEFT_WEB_URL: http://localhost:4010
+      DEFT_DRIVE_FILES_ENABLED: 'true'
+      DEFT_SHEETS_ENABLED: 'true'
+      AI_EVIDENCE_COMMIT: ${{ github.sha }}
+    steps:
+      - uses: actions/checkout@v7
+      - uses: pnpm/action-setup@v6.1.0
+        with:
+          version: 11.10.0
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm --filter @deft/app-kit build
+      - name: Fresh schema and made-up people
+        run: |
+          set -euo pipefail
+          echo "AI_EVIDENCE_DIR=$RUNNER_TEMP/ai-assistants-evidence" >> "$GITHUB_ENV"
+          echo "AI_EVIDENCE_FIXTURE=$RUNNER_TEMP/ai-assistants-fixture.json" >> "$GITHUB_ENV"
+          mkdir -p "$RUNNER_TEMP/ai-assistants-evidence" "$RUNNER_TEMP/ai-assistants-logs"
+          pnpm db:push-full
+          AI_EVIDENCE_FIXTURE="$RUNNER_TEMP/ai-assistants-fixture.json" pnpm --filter @deft/api exec tsx test/fixtures/seed-ai-assistants-evidence.ts
+      - name: Start the API
+        if: github.event_name != 'workflow_dispatch' || inputs.stage == 'catalog'
+        run: bash scripts/ai-assistants-evidence/start-api.sh
+      - name: Start the API, with the model key Defty reasons with
+        if: github.event_name == 'workflow_dispatch' && inputs.stage != 'catalog'
+        env:
+          OPENAI_API_KEY: ${{ secrets.AI_EVIDENCE_OPENAI_KEY }}
+        run: bash scripts/ai-assistants-evidence/start-api.sh
+      - name: 'The agent side of the tool catalog, read from the code'
+        run: pnpm --filter @deft/api exec tsx test/fixtures/ai-assistants-agent-catalog.ts
+      - name: 'Catalog: the tool lists a person gets, and every Apps, Docs, Drives and Sheets tool called once'
+        if: github.event_name != 'workflow_dispatch' || inputs.stage == 'catalog'
+        run: pnpm --filter @deft/api exec tsx ../../scripts/ai-assistants-evidence/stage0.mts
+      - name: 'Smoke or full: real models doing everyday jobs, outside over MCP and as Defty in chat'
+        if: github.event_name == 'workflow_dispatch' && inputs.stage != 'catalog'
+        env:
+          AI_EVIDENCE_OPENAI_KEY: ${{ secrets.AI_EVIDENCE_OPENAI_KEY }}
+          AI_EVIDENCE_STAGE: ${{ inputs.stage }}
+          AI_EVIDENCE_ONLY: ${{ inputs.only }}
+          AI_EVIDENCE_COLUMNS: ${{ inputs.columns }}
+          AI_EVIDENCE_MAX_USD: ${{ inputs.max_usd }}
+        run: pnpm --filter @deft/api exec tsx ../../scripts/ai-assistants-evidence/run.mts
+      - name: The API's errors, if a check failed
+        if: failure()
+        run: grep -n -i -E 'error|refus|fail' "$RUNNER_TEMP/ai-assistants-logs/api.log" | tail -n 60 | cut -c1-400 || true
+      - name: Stop the API
+        if: always()
+        run: pkill -f 'src/server.ts' || true
+      - name: Nothing key-shaped in the evidence
+        if: always()
+        run: bash scripts/ai-assistants-evidence/key-shapes.sh "$AI_EVIDENCE_DIR"
+      - name: Retain the summary, the findings, the tool catalogs and the transcripts
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: ai-assistants-evidence-${{ inputs.stage || 'catalog' }}-${{ github.ref_name == 'evidence/ai-assistants-sheets' && 'sheets-line' || 'main-line' }}
+          path: ${{ runner.temp }}/ai-assistants-evidence
+          retention-days: ${{ (github.event_name == 'workflow_dispatch' && inputs.stage != 'catalog') && 5 || 14 }}
+          if-no-files-found: warn
