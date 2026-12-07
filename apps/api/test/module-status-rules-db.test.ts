@@ -538,6 +538,16 @@ test('a rule keeps its row when the person it assigns leaves the workspace', asy
       const [listed] = await listModuleStatusRules(actors.owner, ids.slug);
       assert.match(listed!.problem ?? '', /no longer a member/);
 
+      // With no one left to assign it can still be turned off, and it cannot
+      // be turned back on until someone is named.
+      const off = await updateModuleStatusRule(actors.owner, ids.slug, rule.id, { is_enabled: false });
+      assert.equal(off.is_enabled, false);
+      await assert.rejects(
+        updateModuleStatusRule(actors.owner, ids.slug, rule.id, { is_enabled: true }),
+        denied('MODULE_VALIDATION_ERROR', 400),
+      );
+      await db.update(moduleStatusRules).set({ is_enabled: true }).where(eq(moduleStatusRules.id, rule.id));
+
       const deal = await createDeal({ name: 'Slipway bid', stage: 'lead' });
       const moved = (await updateModuleRecord(actors.member, {
         record_id: deal.id,
@@ -553,6 +563,60 @@ test('a rule keeps its row when the person it assigns leaves the workspace', asy
       // The rule works again once an owner names someone else.
       const repaired = await updateModuleStatusRule(actors.owner, ids.slug, rule.id, { assignee_user_id: ids.assigneeId });
       assert.equal(repaired.problem, null);
+    });
+  } finally {
+    await cleanup();
+  }
+});
+
+test('a person whose membership is being changed is not assigned, and the save neither waits nor fails', async () => {
+  const { ids, actors, digest, createDeal, cleanup } = await fixture();
+  const win = (recordId: string, revision: number) => updateModuleRecord(actors.member, {
+    record_id: recordId,
+    patch: { stage: 'won' },
+    unset_fields: [],
+    relations: {},
+    expected_revision: revision,
+    expected_manifest_digest: digest,
+  } as Parameters<typeof updateModuleRecord>[1]);
+  try {
+    await withFlag('true', async () => {
+      const assignRule = await createModuleStatusRule(actors.owner, ids.slug, {
+        collection_key: 'deals',
+        trigger_field_key: 'stage',
+        to_value: 'won',
+        action: 'assign_to',
+        target_field_key: 'deal_owner',
+        assignee_user_id: ids.assigneeId,
+      });
+      await createModuleStatusRule(actors.owner, ids.slug, {
+        collection_key: 'deals',
+        trigger_field_key: 'stage',
+        to_value: 'won',
+        action: 'set_date_today',
+        target_field_key: 'closed_on',
+      });
+      const held = await createDeal({ name: 'Breakwater tender', stage: 'lead' });
+      // Another request holds the person's membership row, as a removal or a role change does.
+      await db.transaction(async (holder) => {
+        await holder.select({ id: orgMembers.id }).from(orgMembers)
+          .where(and(eq(orgMembers.org_id, ids.orgId), eq(orgMembers.user_id, ids.assigneeId)))
+          .for('update');
+        const moved = await Promise.race([
+          win(held.id, held.revision),
+          new Promise<never>((_, reject) => setTimeout(() => reject(new Error('the record update waited on the membership row')), 8000)),
+        ]);
+        assert.equal(moved.record!.data.stage, 'won');
+        assert.equal(moved.record!.data.deal_owner, undefined);
+        assert.ok(typeof moved.record!.data.closed_on === 'string');
+      });
+      const skipped = ((await lastRecordAudit(ids.orgId, held.id))!.metadata as Record<string, any>).status_rules
+        .find((entry: any) => entry.rule_id === assignRule.id);
+      assert.equal(skipped.reason, 'assignee_not_eligible');
+
+      // Once the row is free the rule assigns again.
+      const free = await createDeal({ name: 'Mooring refit', stage: 'lead' });
+      assert.equal((await win(free.id, free.revision)).record!.data.deal_owner, ids.assigneeId);
     });
   } finally {
     await cleanup();

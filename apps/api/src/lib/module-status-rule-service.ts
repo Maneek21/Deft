@@ -250,7 +250,27 @@ export async function updateModuleStatusRule(
     await assertCurrentModuleManagerWithExecutor(tx, actor);
     const installation = await requireModuleInstallationWriteAccessWithExecutor(tx, actor, { slug });
     const current = await lockRule(tx, actor.org_id, installation.id, ruleId);
+    // A rule that no longer fits the app, or whose assignee left (the row then
+    // has no assignee at all), can always be turned off: nothing else about it
+    // is checked.
+    if (input.is_enabled === false && Object.keys(input).length === 1) {
+      const [row] = await tx
+        .update(moduleStatusRules)
+        .set({ is_enabled: false })
+        .where(and(
+          eq(moduleStatusRules.id, current.id),
+          eq(moduleStatusRules.org_id, actor.org_id),
+          eq(moduleStatusRules.is_deleted, false),
+        ))
+        .returning();
+      if (!row) throw new ModuleError('Status rule not found', 'MODULE_STATUS_RULE_NOT_FOUND', 404);
+      await auditRule(tx, actor, 'update', row.id, current, row);
+      return (await toViews(tx, actor.org_id, installation.manifest, [row]))[0]!;
+    }
     const action = input.action ?? current.action;
+    if (action === 'assign_to' && (input.assignee_user_id !== undefined ? input.assignee_user_id : current.assignee_user_id) === null) {
+      throw new ModuleError('Choose the person this rule assigns', 'MODULE_VALIDATION_ERROR', 400);
+    }
     const merged = ModuleStatusRuleCreateSchema.parse({
       collection_key: current.collection_key,
       trigger_field_key: input.trigger_field_key ?? current.trigger_field_key,
@@ -264,9 +284,7 @@ export async function updateModuleStatusRule(
       only_if_empty: input.only_if_empty ?? current.only_if_empty,
       is_enabled: input.is_enabled ?? current.is_enabled,
     });
-    // A rule that no longer fits the app, or whose assignee left, can always be turned off.
-    const onlyTurnsOff = input.is_enabled === false && Object.keys(input).length === 1;
-    if (!onlyTurnsOff) await assertRuleCanRun(tx, actor.org_id, installation.manifest, merged);
+    await assertRuleCanRun(tx, actor.org_id, installation.manifest, merged);
     const [row] = await tx
       .update(moduleStatusRules)
       .set({

@@ -27,7 +27,7 @@ import {
   getModuleRecordTitle,
   getModuleTimelineFields,
   getModuleViewFields,
-  isModuleListView,
+  getModuleCollectionViews,
   type ModuleCollection,
   type ModuleField,
   type ModuleRecord,
@@ -104,7 +104,9 @@ export function ModuleRecordExplorer({
   })), [collection.key, providerInstanceId, records]);
   const outcomeState = useModuleAppRunOutcomes(outcomeRefs, true);
   const outcomeForRecord: ModuleOutcomeLookup = (recordId) => outcomeState.outcomesByResourceId.get(recordId);
-  const viewOptions = collection.views.filter(isModuleListView);
+  // The same list the page resolves the current view from, so an older app
+  // file with no list view keeps its Table tab beside the built-in Calendar.
+  const viewOptions = getModuleCollectionViews(collection);
   const isCalendar = view.type === 'calendar' && Boolean(calendar);
   const selectedViewKey = resolveModuleViewLayoutKey(view, viewOptions);
   const filterFields = collection.fields.filter((field) => (

@@ -3087,6 +3087,7 @@ export async function updateModuleRecord(
     const manifest = await verifyManifest(installation.version);
     // The caller's own change is validated first, so its errors are about what they sent.
     const requested = parseRecordData(manifest, current.collection_key, merged);
+    await assertMemberFieldsValid(tx, actor.org_id, manifest, current.collection_key, requested);
     // Status rules run as this actor, inside this update: a rule only writes
     // fields the actor could have written in the same request.
     let statusRules: ModuleStatusRuleResult | null = null;
@@ -3103,10 +3104,15 @@ export async function updateModuleRecord(
       });
       if (outcome && outcome.ruleFields.length > 0) {
         try {
-          data = parseRecordData(manifest, current.collection_key, outcome.data);
+          const withRules = parseRecordData(manifest, current.collection_key, outcome.data);
+          if (outcome.outcomes.some((entry) => entry.outcome === 'applied' && entry.action === 'assign_to')) {
+            await assertMemberFieldsValid(tx, actor.org_id, manifest, current.collection_key, withRules);
+          }
+          data = withRules;
           statusRules = outcome;
         } catch (error) {
-          // A rule must never make someone's own valid change fail.
+          // A rule must never make someone's own valid change fail: what the
+          // rules added is dropped and the caller's change is saved as sent.
           if (!(error instanceof ModuleError)) throw error;
           statusRules = {
             data: requested,
@@ -3120,7 +3126,6 @@ export async function updateModuleRecord(
         statusRules = outcome;
       }
     }
-    await assertMemberFieldsValid(tx, actor.org_id, manifest, current.collection_key, data);
     const preparedRelations = await prepareRelationReplacements(
       tx,
       actor,

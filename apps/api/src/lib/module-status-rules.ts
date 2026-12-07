@@ -115,10 +115,11 @@ export async function loadModuleStatusRuleAssignees(
   executor: ModuleDbExecutor,
   orgId: string,
   userIds: readonly string[],
+  options?: { holdUntilCommit?: boolean },
 ): Promise<Set<string>> {
   const requested = [...new Set(userIds)];
   if (requested.length === 0) return new Set();
-  const rows = await executor
+  const query = executor
     .select({ user_id: orgMembers.user_id })
     .from(orgMembers)
     .innerJoin(users, eq(users.id, orgMembers.user_id))
@@ -129,6 +130,16 @@ export async function loadModuleStatusRuleAssignees(
       eq(users.kind, 'human'),
       inArray(orgMembers.user_id, requested),
     ));
+  // Inside a record update the membership rows are share-locked, so a person
+  // found eligible here cannot be removed, deactivated or made a guest before
+  // the update commits. A row someone is changing right now is skipped, not
+  // waited for: that person is simply not assigned. Waiting would take a
+  // membership lock after the app and record locks, the reverse of the order
+  // app management uses (assertCurrentModuleManagerWithExecutor), and could
+  // deadlock with it.
+  const rows = options?.holdUntilCommit
+    ? await query.for('share', { of: orgMembers, skipLocked: true })
+    : await query;
   return new Set(rows.map((row) => row.user_id));
 }
 
@@ -288,6 +299,7 @@ export async function applyModuleStatusRulesForUpdate(
     executor,
     input.orgId,
     rules.flatMap((rule) => (rule.action === 'assign_to' && rule.assignee_user_id ? [rule.assignee_user_id] : [])),
+    { holdUntilCommit: true },
   );
   const today = await workspaceCalendarDay(executor, input.orgId, now);
   const result = applyModuleStatusRules({
