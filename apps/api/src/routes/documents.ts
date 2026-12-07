@@ -109,6 +109,7 @@ import type { PgTransactionConfig } from 'drizzle-orm/pg-core';
 import { docFavorites, documents, drives } from '@deft/db/documents';
 import { BUILT_IN_TEMPLATES, type BuiltInTemplateKey } from '@deft/doc-schema';
 import { liveEditingEnabled } from '../collab/limits.js';
+import { docsImportExportEnabled } from '../lib/docs-import-export-flag.js';
 import { db } from '../lib/db.js';
 import { documentRoleFor, driveRoleFor } from '../lib/document-access.js';
 import {
@@ -263,6 +264,9 @@ documentSettingsRoutes.patch('/', async (c) => {
     return failed(c, error, 'save the document settings');
   }
 });
+
+// GET /api/documents/capabilities: server-authoritative Drive capabilities.
+documentRoutes.get('/capabilities', (c) => c.json({ import_export_enabled: docsImportExportEnabled() }));
 
 // POST /api/documents { drive_id?, folder_id?, parent_document_id?, title?, json? }:
 // needs edit on the drive; no drive and no parent page means My drive.
