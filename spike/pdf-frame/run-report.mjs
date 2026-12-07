@@ -50,6 +50,7 @@ for (const variant of variantNames) {
 }
 if (process.env.BIG === '1') {
   const variant = variantNames.includes('modern-wasm') ? 'modern-wasm' : variantNames[0];
+  if (opener === 'safari') { spawnSync('osascript', ['-e', 'quit app "Safari"']); await new Promise((r) => setTimeout(r, 3000)); }
   const r = await runOne(variant, [{ name: 'big.pdf' }], `big-${Date.now()}`, true, 300_000);
   const f = r.files?.['big.pdf'];
   result.big = { open_ms: f?.openMs, first_page_ms: f?.firstPageMs, pages: f?.pages, ok: f?.ok, error: f?.error ?? r.fatal, webcontent_rss_baseline_mb: r.rssBaselineMb, webcontent_rss_peak_mb: r.rssPeakMb };

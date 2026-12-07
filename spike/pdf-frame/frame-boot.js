@@ -1,7 +1,7 @@
 // Runs inside the opaque sandboxed srcdoc frame, appended to pdf.js in the same
 // hashed inline module (build.mjs turns pdf.js's `export {…}` into `pdfjsLib`).
 // It never fetches: the parent answers every request over a MessageChannel.
-const R = { variant: __VARIANT__, mode: __MODE__, csp: [], errors: [], warnings: [], probes: {}, files: {}, worker: null };
+const R = { variant: __VARIANT__, mode: __MODE__, csp: [], errors: [], warnings: [], workerLog: [], probes: {}, files: {}, worker: null };
 document.addEventListener('securitypolicyviolation', (e) => {
   R.csp.push(`${e.effectiveDirective} | ${String(e.blockedURI || '').slice(0, 80)} | ${String(e.sourceFile || '').slice(0, 40)}:${e.lineNumber || 0}`);
 });
@@ -19,7 +19,12 @@ for (const level of ['log', 'warn', 'error']) {
 async function probes(parentOrigin) {
   const p = { origin: self.origin, isSecureContext: self.isSecureContext };
   try { void localStorage.length; p.localStorage = 'available'; } catch { p.localStorage = 'blocked'; }
-  try { void document.cookie; p.cookie = 'available'; } catch { p.cookie = 'blocked'; }
+  try {
+    const before = document.cookie;
+    document.cookie = 'spike_probe=1; SameSite=Lax';
+    const after = document.cookie;
+    p.cookie = after.includes('spike_probe') ? 'stored' : before === '' ? 'empty, not stored' : 'readable';
+  } catch { p.cookie = 'blocked'; }
   try { void parent.document.title; p.parentDom = 'available'; } catch { p.parentDom = 'blocked'; }
   try { await fetch(`${parentOrigin}/probe/fetch`); p.fetch = 'allowed'; } catch { p.fetch = 'blocked'; }
   try { p.eval = eval('"allowed"'); } catch { p.eval = 'blocked'; }
@@ -126,6 +131,8 @@ async function start(port, parentOrigin) {
       const url = URL.createObjectURL(new Blob([code], { type: 'text/javascript' }));
       const worker = new Worker(url, { type: __WORKER_TYPE__ });
       worker.addEventListener('error', (e) => R.errors.push(`worker error: ${e.message || 'load failed'}`));
+      // The classic worker build forwards its console here (pdf.js ignores messages without its targetName).
+      worker.addEventListener('message', (e) => { if (e.data?.spikeWorkerLog && R.workerLog.length < 60) R.workerLog.push(`${e.data.spikeWorkerLog}: ${e.data.text}`); });
       pdfjsLib.GlobalWorkerOptions.workerPort = worker;
       console.info('[boot] worker set');
       R.worker = `blob ${__WORKER_TYPE__} worker`;

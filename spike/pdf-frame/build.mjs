@@ -45,6 +45,17 @@ const variants = [
   { name: 'legacy-wasm', lib: 'legacy', wasm: true, mode: 'worker', workerType: 'classic' },
   { name: 'modern-wasm-module', lib: 'modern', wasm: true, mode: 'worker', workerType: 'module' },
 ];
+// Spike-only: the worker's console, errors and its own WebAssembly check go to the frame as
+// { spikeWorkerLog }. pdf.js's message handler ignores messages without its targetName.
+const WORKER_LOG_SHIM = `{
+const post = (level, args) => { try { self.postMessage({ spikeWorkerLog: level, text: args.map((a) => (typeof a === 'string' ? a : a?.message ?? String(a))).join(' ').slice(0, 300) }); } catch {} };
+for (const level of ['log', 'info', 'warn', 'error']) { const original = console[level].bind(console); console[level] = (...args) => { post(level, args); original(...args); }; }
+self.addEventListener('error', (e) => post('uncaught', [e.message]));
+self.addEventListener('unhandledrejection', (e) => post('rejection', [e.reason?.message ?? String(e.reason)]));
+post('worker', ['typeof WebAssembly: ' + typeof WebAssembly]);
+try { WebAssembly.compile(new Uint8Array([0, 97, 115, 109, 1, 0, 0, 0])).then(() => post('wasm', ['worker wasm compile allowed']), (e) => post('wasm', ['worker wasm compile blocked: ' + e.message])); } catch (e) { post('wasm', ['worker wasm compile threw: ' + e.message]); }
+}
+`;
 const manifest = {};
 // A classic worker: the worker module with its export turned into a global. pdf.worker starts
 // listening on its own when it loads inside a worker.
@@ -52,7 +63,7 @@ for (const [lib, dir] of Object.entries(builds)) {
   // import.meta only appears in the Emscripten glue (JBIG2, OpenJPEG) to find its own address.
   const classic = unexport(readFileSync(path.join(pkg, dir, 'pdf.worker.min.mjs'), 'utf8'), 'globalThis.pdfjsWorker').replaceAll('import.meta.url', 'self.location.href');
   if (classic.includes('import.meta')) throw new Error(`${lib} worker still uses import.meta`);
-  writeFileSync(path.join(out, `${lib}-worker-classic.js`), classic);
+  writeFileSync(path.join(out, `${lib}-worker-classic.js`), WORKER_LOG_SHIM + classic);
 }
 for (const v of variants) {
   const dir = path.join(pkg, builds[v.lib]);

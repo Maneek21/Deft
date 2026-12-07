@@ -89,7 +89,7 @@ export function judge(variant, r) {
   const isolation = {
     'opaque origin': p.origin === 'null',
     'no localStorage': p.localStorage === 'blocked',
-    'no cookies': p.cookie === 'blocked',
+    'no cookies': p.cookie === 'blocked' || p.cookie === 'empty, not stored',
     'no parent DOM': p.parentDom === 'blocked',
     'no fetch': p.fetch === 'blocked',
     'no eval': p.eval === 'blocked' && p.newFunction === 'blocked',
