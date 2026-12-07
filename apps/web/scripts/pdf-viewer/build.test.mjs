@@ -91,6 +91,9 @@ test('the frame is one hashed inline module under a hash-only policy with no con
   assert.equal(directives['script-src'], `${scriptHash} 'wasm-unsafe-eval'`);
   assert.equal(directives['connect-src'], "'none'");
   assert.equal(directives['worker-src'], 'blob:');
+  // S3: no nested frame may hand back what frame-check.js removes.
+  assert.equal(directives['frame-src'], "'none'");
+  assert.equal(directives['child-src'], "'none'");
   for (const value of Object.values(directives)) assert.doesNotMatch(value, /'unsafe-inline'|'unsafe-eval'|https?:|\*/);
   assert.equal((frame.match(/<script/g) ?? []).length, 1, 'one script');
   assert.match(frame, /<meta name="referrer" content="no-referrer">/);

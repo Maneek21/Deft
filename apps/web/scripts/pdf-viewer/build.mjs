@@ -168,6 +168,7 @@ export function frameCsp(scriptHash, styleHash) {
     `style-src ${styleHash}`,
     "object-src 'none'",
     "frame-src 'none'",
+    "child-src 'none'",
     "base-uri 'none'",
     "form-action 'none'",
   ].join('; ');

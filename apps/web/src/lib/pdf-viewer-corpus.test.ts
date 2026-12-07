@@ -558,23 +558,35 @@ test(`${BROWSER}: S1/S3: what code inside the frame's worker can reach`, { timeo
       const worker = new Worker(url);
       const worker_ = await new Promise((resolve) => { worker.onmessage = (e) => resolve(e.data); setTimeout(() => resolve({ timeout: true }), 10_000); });
       worker.terminate();
-      // S3: WebRTC is not governed by CSP; recorded as a known limit.
-      let rtc = 'absent';
-      if (typeof RTCPeerConnection === 'function') {
-        try {
-          const pc = new RTCPeerConnection({ iceServers: [] });
-          pc.createDataChannel('x');
-          await pc.setLocalDescription(await pc.createOffer());
-          rtc = 'present: an offer can be made';
-          pc.close();
-        } catch (e) { rtc = `present: ${(e as Error).name}`; }
-      }
-      return { worker: worker_, rtc };
-    }, ORIGIN) as { worker: Record<string, string>; rtc: string };
+      // S3: WebRTC is not governed by CSP. frame-check.js removes its constructors from the
+      // frame's window before pdf.js runs (ruling 7 Dec): each is undefined, non-configurable.
+      const rtc = ['RTCPeerConnection', 'webkitRTCPeerConnection', 'RTCDataChannel', 'RTCRtpSender', 'RTCRtpReceiver'].map((name) => {
+        const descriptor = Object.getOwnPropertyDescriptor(window, name);
+        return { name, type: typeof (window as unknown as Record<string, unknown>)[name], configurable: descriptor ? descriptor.configurable : 'none' };
+      });
+      // A nested frame would get a fresh window with its own constructors: the frame's CSP
+      // (frame-src 'none', child-src 'none') must keep one from being made usable.
+      let nested = 'no frame';
+      try {
+        const inner = document.createElement('iframe');
+        document.body.append(inner);
+        await new Promise((resolve) => setTimeout(resolve, 300));
+        const win = inner.contentWindow as unknown as Record<string, unknown> | null;
+        nested = win ? `window: RTCPeerConnection ${typeof win.RTCPeerConnection}` : 'no window';
+        inner.remove();
+      } catch (e) { nested = `blocked: ${(e as Error).name}`; }
+      return { worker: worker_, rtc, nested };
+    }, ORIGIN) as { worker: Record<string, string>; rtc: Array<{ name: string; type: string; configurable: boolean | string }>; nested: string };
     report.probes = probes;
     for (const name of ['fetch', 'importScripts', 'WebSocket', 'XMLHttpRequest']) {
       assert.match(probes.worker[name] ?? 'missing', /^blocked/, `${name}: ${JSON.stringify(probes)}`);
     }
+    for (const r of probes.rtc) {
+      assert.equal(r.type, 'undefined', `${r.name}: ${JSON.stringify(r)}`);
+      // Either never there (this engine lacks it) or pinned undefined for good.
+      assert.ok(r.configurable === false || r.configurable === 'none', `${r.name}: ${JSON.stringify(r)}`);
+    }
+    console.log(`${BROWSER}: S3 nested frame: ${probes.nested}`);
     // Nothing reached the network: the route never saw a probe, and every probe request the
     // browser reported failed before it was sent.
     assert.equal(opened.viewerAssets.some((rel) => rel.startsWith('probe')), false, 'a probe reached the network');
