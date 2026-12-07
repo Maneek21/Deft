@@ -104,6 +104,7 @@ export function judge(variant, r) {
   };
   const corpus = Object.fromEntries(CORPUS.map((c) => [c.name, Boolean(r.files?.[c.name]?.ok && c.check(r.files[c.name]))]));
   const unexpectedCsp = (r.csp ?? []).filter((line) => !line.includes('/probe/'));
-  return { isolation, corpus, unexpectedCsp };
+  const noticed = Object.fromEntries(CORPUS.map((c) => [c.name, Boolean(r.files?.[c.name]?.imagesMissing)]));
+  return { isolation, corpus, noticed, unexpectedCsp };
 }
 

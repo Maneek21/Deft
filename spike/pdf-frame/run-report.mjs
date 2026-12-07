@@ -46,7 +46,7 @@ for (const variant of variantNames) {
   result.userAgent ??= r.userAgent;
   result.variants[variant] = { verdict: judge(variant, r), raw: r };
   const v = result.variants[variant].verdict;
-  console.log(`[${result.engine}] ${variant}: worker=${r.worker ?? '-'} isolation ${Object.values(v.isolation).filter(Boolean).length}/${Object.keys(v.isolation).length}, corpus ${Object.entries(v.corpus).map(([k, ok]) => `${k.replace('.pdf', '')}:${ok ? 'ok' : 'FAIL'}`).join(' ')}${r.fatal ? ` FATAL ${r.fatal}` : ''}`);
+  console.log(`[${result.engine}] ${variant}: worker=${r.worker ?? '-'} isolation ${Object.values(v.isolation).filter(Boolean).length}/${Object.keys(v.isolation).length}, corpus ${Object.entries(v.corpus).map(([k, ok]) => `${k.replace('.pdf', '')}:${ok ? 'ok' : v.noticed?.[k] ? 'FAIL(flagged)' : 'FAIL'}`).join(' ')}${r.fatal ? ` FATAL ${r.fatal}` : ''}`);
 }
 if (process.env.BIG === '1') {
   const variant = variantNames.includes('modern-wasm') ? 'modern-wasm' : variantNames[0];

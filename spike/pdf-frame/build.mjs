@@ -43,6 +43,9 @@ const variants = [
   { name: 'modern-nowasm', lib: 'modern', wasm: false, mode: 'worker', workerType: 'classic' },
   { name: 'modern-inframe', lib: 'modern', wasm: true, mode: 'inframe', workerType: 'classic' },
   { name: 'legacy-wasm', lib: 'legacy', wasm: true, mode: 'worker', workerType: 'classic' },
+  // Safari 27.2 (macOS runner): decoded images failed with UnknownError on their way to the page.
+  // This variant keeps pdf.js off OffscreenCanvas and ImageDecoder, so images travel as raw pixels.
+  { name: 'modern-wasm-nobitmap', lib: 'modern', wasm: true, mode: 'worker', workerType: 'classic', bitmaps: false },
   { name: 'modern-wasm-module', lib: 'modern', wasm: true, mode: 'worker', workerType: 'module' },
 ];
 // Spike-only: the worker's console, errors and its own WebAssembly check go to the frame as
@@ -52,7 +55,9 @@ const post = (level, args) => { try { self.postMessage({ spikeWorkerLog: level, 
 for (const level of ['log', 'info', 'warn', 'error']) { const original = console[level].bind(console); console[level] = (...args) => { post(level, args); original(...args); }; }
 self.addEventListener('error', (e) => post('uncaught', [e.message]));
 self.addEventListener('unhandledrejection', (e) => post('rejection', [e.reason?.message ?? String(e.reason)]));
-post('worker', ['typeof WebAssembly: ' + typeof WebAssembly]);
+post('worker', ['typeof WebAssembly: ' + typeof WebAssembly + ', typeof OffscreenCanvas: ' + typeof OffscreenCanvas + ', typeof ImageDecoder: ' + typeof ImageDecoder]);
+try { createImageBitmap(new ImageData(4, 4)).then(() => post('bitmap', ['worker createImageBitmap ok']), (e) => post('bitmap', ['worker createImageBitmap failed: ' + e.name + ' ' + e.message])); } catch (e) { post('bitmap', ['worker createImageBitmap threw: ' + e.message]); }
+try { const c = new OffscreenCanvas(4, 4); c.getContext('2d').fillRect(0, 0, 4, 4); createImageBitmap(c).then(() => post('bitmap', ['worker OffscreenCanvas bitmap ok']), (e) => post('bitmap', ['worker OffscreenCanvas bitmap failed: ' + e.name + ' ' + e.message])); } catch (e) { post('bitmap', ['worker OffscreenCanvas threw: ' + e.message]); }
 try { WebAssembly.compile(new Uint8Array([0, 97, 115, 109, 1, 0, 0, 0])).then(() => post('wasm', ['worker wasm compile allowed']), (e) => post('wasm', ['worker wasm compile blocked: ' + e.message])); } catch (e) { post('wasm', ['worker wasm compile threw: ' + e.message]); }
 }
 `;
@@ -69,7 +74,7 @@ for (const v of variants) {
   const dir = path.join(pkg, builds[v.lib]);
   const lib = unexport(readFileSync(path.join(dir, 'pdf.min.mjs'), 'utf8'), 'const pdfjsLib');
   // The bootstrap gets its own block scope: minified pdf.js already uses short top-level names.
-  const main = noScriptClose('main', `${lib}\n{\n${boot.replace('__VARIANT__', JSON.stringify(v.name)).replace('__MODE__', JSON.stringify(v.mode)).replaceAll('__WORKER_TYPE__', JSON.stringify(v.workerType))}\n}`);
+  const main = noScriptClose('main', `${lib}\n{\n${boot.replace('__VARIANT__', JSON.stringify(v.name)).replace('__MODE__', JSON.stringify(v.mode)).replaceAll('__WORKER_TYPE__', JSON.stringify(v.workerType)).replace('__BITMAPS__', JSON.stringify(v.bitmaps !== false))}\n}`);
   const scripts = [main];
   if (v.mode === 'inframe') {
     scripts.unshift(noScriptClose('worker', unexport(readFileSync(path.join(dir, 'pdf.worker.min.mjs'), 'utf8'), 'globalThis.pdfjsWorker')));

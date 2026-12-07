@@ -64,7 +64,7 @@ for (const engine of engines) {
     if (r.fatal) { await browser.close().catch(() => {}); await server2.close().catch(() => {}); await launch(); }
     er.variants[variant] = { verdict: judge(variant, r), raw: r };
     const v = er.variants[variant].verdict;
-    console.log(`[${engine}] ${variant}: worker=${r.worker ?? '-'} isolation ${Object.values(v.isolation).filter(Boolean).length}/${Object.keys(v.isolation).length}, corpus ${Object.entries(v.corpus).map(([k, ok]) => `${k.replace('.pdf', '')}:${ok ? 'ok' : 'FAIL'}`).join(' ')}${r.fatal ? ` FATAL ${r.fatal}` : ''}`);
+    console.log(`[${engine}] ${variant}: worker=${r.worker ?? '-'} isolation ${Object.values(v.isolation).filter(Boolean).length}/${Object.keys(v.isolation).length}, corpus ${Object.entries(v.corpus).map(([k, ok]) => `${k.replace('.pdf', '')}:${ok ? 'ok' : v.noticed?.[k] ? 'FAIL(flagged)' : 'FAIL'}`).join(' ')}${r.fatal ? ` FATAL ${r.fatal}` : ''}`);
   }
   if (process.env.BIG === '1') {
     const big = [{ name: 'big.pdf' }];

@@ -1,7 +1,8 @@
 // Runs inside the opaque sandboxed srcdoc frame, appended to pdf.js in the same
 // hashed inline module (build.mjs turns pdf.js's `export {…}` into `pdfjsLib`).
 // It never fetches: the parent answers every request over a MessageChannel.
-const R = { variant: __VARIANT__, mode: __MODE__, csp: [], errors: [], warnings: [], workerLog: [], probes: {}, files: {}, worker: null };
+const BITMAPS = __BITMAPS__;
+const R = { variant: __VARIANT__, mode: __MODE__, bitmaps: BITMAPS, csp: [], errors: [], warnings: [], workerLog: [], probes: {}, files: {}, worker: null };
 document.addEventListener('securitypolicyviolation', (e) => {
   R.csp.push(`${e.effectiveDirective} | ${String(e.blockedURI || '').slice(0, 80)} | ${String(e.sourceFile || '').slice(0, 40)}:${e.lineNumber || 0}`);
 });
@@ -35,6 +36,7 @@ async function probes(parentOrigin) {
   try { const f = document.createElement('form'); f.action = `${parentOrigin}/probe/form`; f.method = 'post'; document.body.append(f); f.submit(); p.form = 'attempted'; } catch { p.form = 'blocked'; }
   try { const ws = new WebSocket(parentOrigin.replace(/^http/, 'ws') + '/probe/ws'); p.websocket = 'attempted'; ws.close(); } catch { p.websocket = 'blocked'; }
   try { p.wasmCompile = (await WebAssembly.compile(new Uint8Array([0, 97, 115, 109, 1, 0, 0, 0]))) ? 'allowed' : 'blocked'; } catch { p.wasmCompile = 'blocked'; }
+  try { await createImageBitmap(new ImageData(4, 4)); p.createImageBitmap = 'ok'; } catch (e) { p.createImageBitmap = `failed: ${e?.name} ${e?.message}`; }
   return p;
 }
 
@@ -56,6 +58,7 @@ function stats(ctx, w, h, rect) {
 
 async function renderOne(file, ask, Factory) {
   const out = { ok: false };
+  const missingBefore = R.warnings.filter((w) => /Dependent image isn't ready|Unable to decode image/.test(w)).length;
   const t0 = performance.now();
   let doc = null;
   try {
@@ -65,6 +68,7 @@ async function renderOne(file, ask, Factory) {
       data: new Uint8Array(data),
       enableXfa: false, useWorkerFetch: false, disableRange: true, disableStream: true, disableAutoFetch: true,
       useSystemFonts: false, disableFontFace: false, useWasm: true, BinaryDataFactory: Factory,
+      ...(BITMAPS ? {} : { isOffscreenCanvasSupported: false, isImageDecoderSupported: false }),
       cMapUrl: 'deft-asset:cMapUrl/', cMapPacked: true, standardFontDataUrl: 'deft-asset:standardFontDataUrl/', wasmUrl: 'deft-asset:wasmUrl/',
       maxImageSize: 24_000_000, canvasMaxAreaInBytes: 64 * 1024 * 1024, pdfBug: false, disableWorkerRendering: true,
     });
@@ -99,6 +103,7 @@ async function renderOne(file, ask, Factory) {
     out.error = String(e?.message ?? e).slice(0, 300);
   } finally {
     out.totalMs = Math.round(performance.now() - t0);
+    out.imagesMissing = R.warnings.filter((w) => /Dependent image isn't ready|Unable to decode image/.test(w)).length > missingBefore;
     try { await doc?.destroy(); } catch {}
   }
   return out;
