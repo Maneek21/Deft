@@ -2,6 +2,7 @@
 
 import { useMemo, useState } from 'react';
 import useSWR from 'swr';
+import { CONTROL_BUTTON, CONTROL_INPUT } from '@/components/control-sizes';
 import { AppDialog } from '@/components/overlay-primitives';
 import { api } from '@/lib/api';
 import { useAuth } from '@/lib/auth-context';
@@ -27,8 +28,12 @@ const EMPTY_DRAFT: ModuleStatusRuleDraft = {
   onlyIfEmpty: false,
 };
 
-const inputClass = 'min-h-11 w-full min-w-0 rounded-lg px-3 text-sm';
-const inputStyle = { background: 'var(--surface-container-high)', color: 'var(--on-surface)' };
+// Every control in the dialog is one height with 12px text (components/control-sizes.ts). A select fills its
+// cell under its label, so the 16px text it gets under 768px makes it neither taller nor wider.
+const selectClass = `${CONTROL_INPUT} mt-1 block w-full border border-[var(--ghost-border)]`;
+const labelClass = 'block text-[12px] font-medium';
+const controlStyle = { background: 'var(--surface-container-high)', color: 'var(--on-surface)' };
+const quietButtonClass = `${CONTROL_BUTTON} border border-[var(--ghost-border)]`;
 
 /**
  * Status rules for one record type. Mounted only for workspace owners and
@@ -99,7 +104,7 @@ export function ModuleStatusRulesDialog({ installedModule, collection }: { insta
       onClose={() => { if (!busy) setOpen(false); }}
       width={640}
       title={`Status rules for ${collection.name.toLowerCase()}`}
-      footer={<button type="button" className="min-h-11 rounded-lg px-4 text-sm" disabled={Boolean(busy)} onClick={() => setOpen(false)}>Close</button>}
+      footer={<button type="button" className={quietButtonClass} style={controlStyle} disabled={Boolean(busy)} onClick={() => setOpen(false)}>Close</button>}
     >
       <div className="space-y-5">
         <p className="text-sm" style={{ color: 'var(--on-surface-variant)' }}>
@@ -122,11 +127,11 @@ export function ModuleStatusRulesDialog({ installedModule, collection }: { insta
                 {rule.problem && (
                   <p className="mt-1 break-words text-xs font-medium" style={{ color: 'var(--error)' }}>Needs attention: {rule.problem}</p>
                 )}
-                <div className="mt-2 flex flex-wrap gap-4">
-                  <button type="button" className="min-h-11 text-sm underline" disabled={Boolean(busy)} onClick={() => toggle(rule)}>
+                <div className="mt-2 flex flex-wrap gap-2">
+                  <button type="button" className={quietButtonClass} style={controlStyle} disabled={Boolean(busy)} onClick={() => toggle(rule)}>
                     {busy === rule.id ? 'Saving…' : rule.isEnabled ? 'Turn off' : 'Turn on'}
                   </button>
-                  <button type="button" className="min-h-11 text-sm underline" style={{ color: 'var(--error)' }} disabled={Boolean(busy)} onClick={() => remove(rule)}>
+                  <button type="button" className={quietButtonClass} style={{ ...controlStyle, color: 'var(--error)' }} disabled={Boolean(busy)} onClick={() => remove(rule)}>
                     Delete
                   </button>
                 </div>
@@ -143,37 +148,37 @@ export function ModuleStatusRulesDialog({ installedModule, collection }: { insta
           <form className="space-y-3 rounded-lg border border-[var(--ghost-border)] p-3" onSubmit={(event) => { event.preventDefault(); add(); }}>
             <h3 className="text-sm font-semibold">Add a rule</h3>
             <div className="grid gap-3 sm:grid-cols-2">
-              <label className="block text-xs font-medium">When this field
-                <select className={`${inputClass} mt-1`} style={inputStyle} value={draft.triggerFieldKey}
+              <label className={labelClass}>When this field
+                <select className={selectClass} style={controlStyle} value={draft.triggerFieldKey}
                   onChange={(event) => setDraft((current) => ({ ...current, triggerFieldKey: event.target.value, toValue: '' }))}>
                   <option value="">Choose a status field</option>
                   {fields.triggers.map((field) => <option key={field.key} value={field.key}>{field.label}</option>)}
                 </select>
               </label>
-              <label className="block text-xs font-medium">becomes
-                <select className={`${inputClass} mt-1`} style={inputStyle} value={draft.toValue} disabled={!trigger}
+              <label className={labelClass}>becomes
+                <select className={selectClass} style={controlStyle} value={draft.toValue} disabled={!trigger}
                   onChange={(event) => setDraft((current) => ({ ...current, toValue: event.target.value }))}>
                   <option value="">Choose a value</option>
                   {trigger?.options.map((option) => <option key={option.value} value={option.value}>{option.label}</option>)}
                 </select>
               </label>
-              <label className="block text-xs font-medium">do this
-                <select className={`${inputClass} mt-1`} style={inputStyle} value={draft.action}
+              <label className={labelClass}>do this
+                <select className={selectClass} style={controlStyle} value={draft.action}
                   onChange={(event) => setAction(event.target.value === 'set_date_today' ? 'set_date_today' : 'assign_to')}>
                   <option value="assign_to" disabled={fields.people.length === 0}>Assign a person</option>
                   <option value="set_date_today" disabled={fields.dates.length === 0}>Set a date to the current day</option>
                 </select>
               </label>
-              <label className="block text-xs font-medium">in this field
-                <select className={`${inputClass} mt-1`} style={inputStyle} value={draft.targetFieldKey}
+              <label className={labelClass}>in this field
+                <select className={selectClass} style={controlStyle} value={draft.targetFieldKey}
                   onChange={(event) => setDraft((current) => ({ ...current, targetFieldKey: event.target.value }))}>
                   <option value="">{draft.action === 'assign_to' ? 'Choose a person field' : 'Choose a date field'}</option>
                   {targets.map((field) => <option key={field.key} value={field.key}>{field.label}</option>)}
                 </select>
               </label>
               {draft.action === 'assign_to' && (
-                <label className="block text-xs font-medium sm:col-span-2">Person to assign
-                  <select className={`${inputClass} mt-1`} style={inputStyle} value={draft.assigneeUserId}
+                <label className={`${labelClass} sm:col-span-2`}>Person to assign
+                  <select className={selectClass} style={controlStyle} value={draft.assigneeUserId}
                     onChange={(event) => setDraft((current) => ({ ...current, assigneeUserId: event.target.value }))}>
                     <option value="">{membersState.isLoading ? 'Loading people…' : 'Choose a person'}</option>
                     {people.map((person) => <option key={person.id} value={person.id}>{person.name}</option>)}
@@ -181,11 +186,11 @@ export function ModuleStatusRulesDialog({ installedModule, collection }: { insta
                 </label>
               )}
             </div>
-            <label className="flex min-h-11 items-center gap-2 text-sm">
+            <label className="flex h-9 items-center gap-2 text-[12px]">
               <input type="checkbox" checked={draft.onlyIfEmpty} onChange={(event) => setDraft((current) => ({ ...current, onlyIfEmpty: event.target.checked }))} />
               Only when the field is empty
             </label>
-            <button type="submit" className="min-h-11 rounded-lg px-4 text-sm font-medium" style={{ background: 'var(--accent-fill)', color: 'white' }} disabled={Boolean(busy)}>
+            <button type="submit" className={CONTROL_BUTTON} style={{ background: 'var(--accent-fill)', color: 'white' }} disabled={Boolean(busy)}>
               {busy === 'new' ? 'Adding…' : 'Add rule'}
             </button>
           </form>

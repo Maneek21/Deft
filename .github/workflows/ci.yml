@@ -232,6 +232,8 @@ jobs:
         run: node --test apps/web/test/public-space-preview-mounted.test.mjs
       - name: Test thread composer Send hit target
         run: node --test apps/web/test/thread-composer-layout-mounted.test.mjs
+      - name: Test status rules dialog control sizes
+        run: node --test apps/web/test/status-rules-dialog-layout-mounted.test.mjs
       - name: Test 164 S2 web shell speed contracts
         run: pnpm --filter @deft/web exec tsx --test src/lib/web-shell-164-s2-mounted.test.ts
       - name: Test Inbox approval links across pages

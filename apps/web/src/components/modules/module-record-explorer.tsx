@@ -8,6 +8,7 @@ import {
   type DragEndEvent,
 } from '@dnd-kit/core';
 import { BoardColumn } from '@/components/board-column';
+import { CONTROL_CHIP, CONTROL_INPUT } from '@/components/control-sizes';
 import {
   ArrowDownAZ,
   CalendarRange,
@@ -162,9 +163,11 @@ export function ModuleRecordExplorer({
           </div>
         </div>
 
+        {/* One height for the row (components/control-sizes.ts). The search box takes the room that is left, so the
+            16px text it gets under 768px makes it neither taller nor wider. */}
         <div className="flex items-center gap-2">
           <div
-            className="flex min-h-10 min-w-0 flex-1 items-center gap-2 rounded-full px-4 sm:max-w-md"
+            className="flex h-9 min-w-0 flex-1 items-center gap-2 rounded-full px-4 sm:max-w-md"
             style={{ background: 'var(--surface-container-low)', border: '1px solid var(--ghost-border)' }}
           >
             <Search size={15} className="flex-shrink-0" style={{ color: 'var(--outline)' }} />
@@ -173,7 +176,7 @@ export function ModuleRecordExplorer({
               value={search}
               onChange={(event) => onSearchChange(event.target.value)}
               placeholder={`Search ${collection.name.toLowerCase()}`}
-              className="min-w-0 flex-1 bg-transparent text-[0.8125rem] outline-none"
+              className="h-full min-w-0 flex-1 bg-transparent text-[12px] outline-none [color-scheme:light] dark:[color-scheme:dark]"
               style={{ color: 'var(--on-surface)' }}
             />
             {search && (
@@ -192,7 +195,7 @@ export function ModuleRecordExplorer({
           <button
             type="button"
             onClick={() => setFiltersOpen((open) => !open)}
-            className="flex min-h-10 shrink-0 items-center justify-center gap-2 rounded-full px-3 text-[0.75rem] font-medium sm:hidden"
+            className={`${CONTROL_CHIP} sm:hidden`}
             style={{
               background: filtersOpen || filter?.value || sort ? 'var(--bg-active)' : 'var(--surface-container-low)',
               color: filtersOpen || filter?.value || sort ? 'var(--on-surface)' : 'var(--on-surface-variant)',
@@ -207,7 +210,7 @@ export function ModuleRecordExplorer({
             <button
               type="button"
               onClick={() => setFiltersOpen((open) => !open)}
-              className="flex min-h-10 items-center justify-center gap-2 rounded-full px-3 text-[0.75rem] font-medium"
+              className={CONTROL_CHIP}
               style={{
                 background: filtersOpen || filter?.value ? 'var(--bg-active)' : 'var(--surface-container-low)',
                 color: filtersOpen || filter?.value ? 'var(--on-surface)' : 'var(--on-surface-variant)',
@@ -218,7 +221,7 @@ export function ModuleRecordExplorer({
               <ListFilter size={14} /> Filter {filter?.value ? '1' : ''}
             </button>
             <label
-              className="flex min-h-10 items-center gap-2 rounded-full px-3 text-[0.75rem]"
+              className="flex h-9 items-center gap-2 rounded-full px-3 text-[12px]"
               style={{ background: 'var(--surface-container-low)', color: 'var(--on-surface-variant)', border: '1px solid var(--ghost-border)' }}
             >
               <ArrowDownAZ size={14} />
@@ -229,7 +232,7 @@ export function ModuleRecordExplorer({
                   const [fieldKey, direction] = event.target.value.split(':');
                   onSortChange(fieldKey && (direction === 'asc' || direction === 'desc') ? { fieldKey, direction } : null);
                 }}
-                className="min-w-0 flex-1 bg-transparent outline-none"
+                className="min-w-0 flex-1 bg-transparent outline-none [color-scheme:light] dark:[color-scheme:dark]"
                 aria-label="Sort records"
               >
                 <option value="">Default order</option>
@@ -332,7 +335,7 @@ function FilterPanel({
               value={field?.key ?? ''}
               aria-label="Filter field"
               onChange={(event) => { setSelectedField(event.target.value); onChange(null); }}
-              className="min-h-10 w-full rounded-lg px-3 text-[0.75rem] outline-none"
+              className={`${CONTROL_INPUT} w-full outline-none`}
               style={{ background: 'var(--surface-container)', color: 'var(--on-surface)', border: '1px solid var(--ghost-border)' }}
             >
               {fields.map((candidate) => <option key={candidate.key} value={candidate.key}>{candidate.label}</option>)}
@@ -344,7 +347,7 @@ function FilterPanel({
               value={filter?.fieldKey === field?.key ? filter.value : ''}
               aria-label="Filter value"
               onChange={(event) => onChange(field ? { fieldKey: field.key, value: event.target.value } : null)}
-              className="min-h-10 w-full rounded-lg px-3 text-[0.75rem] outline-none"
+              className={`${CONTROL_INPUT} w-full outline-none`}
               style={{ background: 'var(--surface-container)', color: 'var(--on-surface)', border: '1px solid var(--ghost-border)' }}
             >
               <option value="">Any value</option>
@@ -363,7 +366,7 @@ function FilterPanel({
             const [fieldKey, direction] = event.target.value.split(':');
             onSortChange(fieldKey && (direction === 'asc' || direction === 'desc') ? { fieldKey, direction } : null);
           }}
-          className="min-h-10 w-full rounded-lg px-3 text-[0.75rem] outline-none"
+          className={`${CONTROL_INPUT} w-full outline-none`}
           style={{ background: 'var(--surface-container)', color: 'var(--on-surface)', border: '1px solid var(--ghost-border)' }}
           aria-label="Sort records"
         >
@@ -377,7 +380,7 @@ function FilterPanel({
       <button
         type="button"
         onClick={onClose}
-        className="flex min-h-10 items-center justify-center rounded-full px-4 text-[0.75rem] font-medium"
+        className={CONTROL_CHIP}
         style={{ color: 'var(--on-surface-variant)' }}
       >
         Done
