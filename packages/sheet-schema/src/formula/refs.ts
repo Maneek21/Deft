@@ -1,6 +1,6 @@
 // Bidirectional translation between A1 formulas and canonical stable-ID formulas,
 // relative-reference shifting on copy/paste, and range-endpoint shrinking on delete.
-import { formatA1Ref, parseA1Ref } from '../ids.js';
+import { formatA1Ref, parseA1Ref, parseCellKey } from '../ids.js';
 import { SHEET_LIMITS } from '../limits.js';
 import type { CellRawValue } from '../types.js';
 import { tokenizeFormula } from './lexer.js';
@@ -133,6 +133,88 @@ export function shiftFormulaRefs(
   }
   out += a1Formula.slice(cursor);
   return out;
+}
+
+/**
+ * The formula updates a permanent row sort needs so that formulas behave as
+ * they do in Excel, where a reference names a place on the grid. Canonical
+ * formulas name rows by stable ID, so without these updates a reference would
+ * follow its row to wherever the sort put it, and the two ends of a range
+ * would follow two different rows.
+ *
+ * - A formula in a row that keeps its place keeps its A1 text: `=SUM(B2:B6)`
+ *   below the sorted rows is still `=SUM(B2:B6)`, over whatever rows now sit
+ *   there.
+ * - A formula in a row that moves by `n` rows is rewritten as if it had been
+ *   copied there: a relative row reference moves by `n` too (so `=B2*2` stays
+ *   a reference to its own row), an absolute (`$`) row reference is unchanged,
+ *   and a relative reference pushed off the sheet becomes `#REF!` (the whole
+ *   range, when it is one end of a range).
+ * - A reference to a row that is not in `oldRows` (a deleted row) is left as
+ *   it is, as is a cell whose own row is not in both orders.
+ *
+ * `newRows` is `oldRows` in another order. Columns are untouched. Returns a
+ * map of `cellKey -> updatedCanonicalFormula` for only the cells that changed.
+ */
+export function rewriteFormulasForRowSort(
+  cells: Readonly<Record<string, CellRawValue>>,
+  oldRows: readonly string[],
+  newRows: readonly string[],
+): Record<string, string> {
+  const updates: Record<string, string> = {};
+  if (oldRows.length !== newRows.length || oldRows.every((id, index) => id === newRows[index])) return updates;
+  const oldIndex = new Map<string, number>(oldRows.map((id, index) => [id, index]));
+  const newIndex = new Map<string, number>(newRows.map((id, index) => [id, index]));
+
+  for (const [key, raw] of Object.entries(cells)) {
+    if (typeof raw !== 'string' || !raw.startsWith('=')) continue;
+    const own = parseCellKey(key);
+    const from = own ? oldIndex.get(own.rowId) : undefined;
+    const to = own ? newIndex.get(own.rowId) : undefined;
+    if (from === undefined || to === undefined) continue;
+    const moved = to - from;
+    let tokens;
+    try {
+      tokens = tokenizeFormula(raw);
+    } catch {
+      continue;
+    }
+
+    /** The reference as it reads after the sort: `undefined` for no change, `null` for off the sheet. */
+    const placed = (text: string): string | null | undefined => {
+      const ref = parseStableRefToken(text);
+      const shown = ref ? oldIndex.get(ref.rowId) : undefined;
+      if (!ref || shown === undefined) return undefined;
+      const target = ref.absRow ? shown : shown + moved;
+      const rowId = newRows[target];
+      if (target < 0 || rowId === undefined) return null;
+      return rowId === ref.rowId ? undefined : formatStableRef(rowId, ref.colId, ref.absRow, ref.absCol);
+    };
+
+    let out = '';
+    let cursor = 0;
+    for (let t = 0; t < tokens.length; t += 1) {
+      const tok = tokens[t]!;
+      if (tok.kind === 'eof') break;
+      if (tok.kind !== 'stable_ref') continue;
+      const start = placed(tok.text);
+      const endTok = tokens[t + 1]?.kind === 'colon' && tokens[t + 2]?.kind === 'stable_ref' ? tokens[t + 2]! : null;
+      if (endTok) {
+        const end = placed(endTok.text);
+        t += 2;
+        if (start === undefined && end === undefined) continue;
+        out += raw.slice(cursor, tok.start);
+        out += start === null || end === null ? '#REF!' : `${start ?? tok.text}:${end ?? endTok.text}`;
+        cursor = endTok.end;
+        continue;
+      }
+      if (start === undefined) continue;
+      out += raw.slice(cursor, tok.start) + (start ?? '#REF!');
+      cursor = tok.end;
+    }
+    if (cursor > 0) updates[key] = out + raw.slice(cursor);
+  }
+  return updates;
 }
 
 /**

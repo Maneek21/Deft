@@ -223,6 +223,7 @@ jobs:
           src/lib/drive-actions.test.ts
           src/lib/sheet-view-model.test.ts
           src/lib/sheet-clipboard.test.ts
+          src/lib/sheet-sort-fence.test.ts
           src/components/sheets/sheet-grid.test.tsx
           src/components/drive/drive-sidebar.test.tsx
           src/components/drive/drive-table.test.tsx

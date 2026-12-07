@@ -134,7 +134,7 @@ import {
 import { compareVersionsDetailed } from '../lib/document-diff.js';
 import { listBlockAuthors, withLiveCredits } from '../lib/document-authors.js';
 import { liveBlockCreditsOf } from '../collab/server.js';
-import { exportSheetAsCsv, importCsvIntoSheet, readCurrentSheet, sortSheetPermanently } from '../lib/sheets.js';
+import { exportSheetAsCsv, importCsvIntoSheet, readCurrentSheet, SHEET_SORT_STATE_MAX_CHARS, sortSheetPermanently } from '../lib/sheets.js';
 import { CsvLimitError, csvToSheetSnapshot, SHEET_LIMITS, type SheetVersionEnvelopeV1 } from '@deft/sheet-schema';
 import type { JSONContent } from '../collab/persistence.js';
 
@@ -218,6 +218,8 @@ const sheetSortSchema = z.object({
   direction: z.enum(['asc', 'desc']),
   preserve_header_row: z.boolean().optional(),
   expected_revision: z.number().int().min(0).optional(),
+  // The sorter's own Yjs state (base64 of a Yjs snapshot); whether it is this sheet's state is sortSheetPermanently's to judge.
+  expected_state: z.string().min(1).max(SHEET_SORT_STATE_MAX_CHARS).optional(),
 }).strict();
 
 const importNewCsvSchema = z.object({
@@ -616,7 +618,8 @@ documentRoutes.post('/:id/sheet/import-csv', async (c) => {
   }
 });
 
-// POST /api/documents/:id/sheet/sort (needs edit; server-mediated permanent row sort).
+// POST /api/documents/:id/sheet/sort { col_id, direction, preserve_header_row?, expected_state?, expected_revision? }
+// (needs edit; server-mediated permanent row sort; 409 REVISION_CHANGED when the sheet is not the one the sorter read).
 documentRoutes.post('/:id/sheet/sort', async (c) => {
   try {
     if (!sheetsEnabled()) return c.json(NOT_FOUND, 404);
@@ -631,6 +634,7 @@ documentRoutes.post('/:id/sheet/sort', async (c) => {
       direction: parsed.data.direction,
       preserveHeaderRow: parsed.data.preserve_header_row,
       expectedRevision: parsed.data.expected_revision,
+      expectedState: parsed.data.expected_state,
     });
     return c.json({ revision: sorted.revision, row_count: sorted.rowCount });
   } catch (error) {

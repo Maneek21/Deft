@@ -35,6 +35,7 @@ import {
   type SheetSnapshotV1,
 } from '@deft/sheet-schema';
 import { api } from '@/lib/api';
+import { SHEET_SORT_STATE_MAX_CHARS, sheetStateFingerprint, whenEditsAcknowledged } from '@/lib/sheet-sort-fence';
 import {
   clampSelectionToView,
   computeVisibleRowIndices,
@@ -586,18 +587,33 @@ export function useSheetModel(args: {
     async (colId: string, direction: 'asc' | 'desc', preserveHeaderRow = true) => {
       if (!canEdit || !documentId) return;
       try {
-        const readRes = await api.get(`/api/documents/${encodeURIComponent(documentId)}/sheet`);
-        if (!readRes.ok) {
-          setNotice('Could not read the latest spreadsheet revision before sorting.');
-          return;
+        // The fence: the sheet state this person holds, sent once the live server has acknowledged their own
+        // edits. So their own unsaved edits never refuse their sort, and an edit by someone else that has not
+        // reached this copy still does (lib/sheet-sort-fence.ts).
+        let fence: { expected_state: string } | { expected_revision: number } | null = null;
+        if (ydoc && provider) {
+          if (!(await whenEditsAcknowledged(provider))) {
+            setNotice('Your latest edits are still being saved. Please try sorting again in a moment.');
+            return;
+          }
+          const state = sheetStateFingerprint(ydoc);
+          if (state.length <= SHEET_SORT_STATE_MAX_CHARS) fence = { expected_state: state };
         }
-        const readBody = (await readRes.json()) as { sheet?: { revision?: number } };
-        const expectedRevision = typeof readBody.sheet?.revision === 'number' ? readBody.sheet.revision : undefined;
+        if (!fence) {
+          // No live copy here (or a fingerprint too long to send): the stored revision, as before.
+          const readRes = await api.get(`/api/documents/${encodeURIComponent(documentId)}/sheet`);
+          if (!readRes.ok) {
+            setNotice('Could not read the latest spreadsheet revision before sorting.');
+            return;
+          }
+          const readBody = (await readRes.json()) as { sheet?: { revision?: number } };
+          if (typeof readBody.sheet?.revision === 'number') fence = { expected_revision: readBody.sheet.revision };
+        }
         const res = await api.post(`/api/documents/${encodeURIComponent(documentId)}/sheet/sort`, {
           col_id: colId,
           direction,
           preserve_header_row: preserveHeaderRow,
-          ...(expectedRevision !== undefined ? { expected_revision: expectedRevision } : {}),
+          ...(fence ?? {}),
         });
         if (res.status === 409) {
           setNotice('Another edit landed while sorting — the sheet has refreshed; please try sorting again.');
@@ -613,7 +629,7 @@ export function useSheetModel(args: {
         setNotice('Could not sort the spreadsheet.');
       }
     },
-    [canEdit, documentId],
+    [canEdit, documentId, ydoc, provider],
   );
 
   const setFrozenRows = useCallback(

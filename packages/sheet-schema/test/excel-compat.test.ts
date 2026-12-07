@@ -17,11 +17,13 @@ import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
 import {
   a1ToCanonical,
+  canonicalToA1,
   cellKey,
   createEmptySnapshot,
   evaluateSheet,
   MIN_EXCEL_SERIAL,
   parseUserInputToRaw,
+  planRowSort,
   ymdToExcelSerial,
   type CellRawValue,
   type ComputedCellValue,
@@ -340,5 +342,246 @@ describe('Excel compatibility suite (§2.1.1)', () => {
       const capped = evaluateSheet(snap, { maxSteps: 20 });
       assert.deepEqual(capped.values[target], { t: 'error', e: '#LIMIT!', d: '#LIMIT!' });
     });
+  });
+});
+
+/**
+ * 6. A permanent row sort (planRowSort), which follows Excel:
+ * - it covers the block of rows from below the header to the first fully empty row, and nothing after it;
+ * - a formula in a cell that does not move keeps its A1 text, so a total keeps its range and its value;
+ * - a formula in a row that moves keeps its relative references relative to its own row, as if copied there,
+ *   and its absolute ($) references as they are;
+ * - both ends of a range move together.
+ */
+function sortSheet(
+  cells: Record<string, CellRawValue>,
+  sortColumn: string,
+  options: { direction?: 'asc' | 'desc'; pinnedCount?: number; rows?: number } = {},
+) {
+  const colLetters = 'ABCDEFGHIJ';
+  const snap = createEmptySnapshot(options.rows ?? 20, 10);
+  const place = (a1: string) => {
+    const m = /^([A-J])(\d+)$/.exec(a1);
+    assert.ok(m, `bad A1 ${a1}`);
+    return { row: Number.parseInt(m[2]!, 10) - 1, col: colLetters.indexOf(m[1]!) };
+  };
+  for (const [a1, raw] of Object.entries(cells)) {
+    const { row, col } = place(a1);
+    snap.cells[cellKey(snap.rows[row]!, snap.cols[col]!)] = typeof raw === 'string' && raw.startsWith('=')
+      ? a1ToCanonical(raw, snap.rows, snap.cols)
+      : raw;
+  }
+  const now = new Date('2026-12-07T15:30:00.000Z');
+  const before = evaluateSheet(snap, { now });
+  const plan = planRowSort({
+    snapshot: snap,
+    values: before.values,
+    colId: snap.cols[colLetters.indexOf(sortColumn)]!,
+    direction: options.direction ?? 'asc',
+    pinnedCount: options.pinnedCount ?? 1,
+  });
+  const after = { ...snap, rows: plan.rows, cells: { ...snap.cells, ...plan.formulaUpdates } };
+  const computed = evaluateSheet(after, { now });
+  const rowIndex = new Map(after.rows.map((id, index) => [id, index] as const));
+  const colIndex = new Map(after.cols.map((id, index) => [id, index] as const));
+  const keyAt = (a1: string) => {
+    const { row, col } = place(a1);
+    return cellKey(after.rows[row]!, after.cols[col]!);
+  };
+  return {
+    before: snap,
+    after,
+    plan,
+    /** What the cell shows after the sort: a number, a string, a boolean, an error code, or null when empty. */
+    value: (a1: string) => {
+      const cell = computed.values[keyAt(a1)];
+      if (!cell || cell.t === 'empty') return null;
+      return cell.t === 'error' ? cell.e : cell.v;
+    },
+    /** The cell's formula after the sort, as the formula bar shows it. */
+    formula: (a1: string) => {
+      const raw = after.cells[keyAt(a1)];
+      return typeof raw === 'string' ? canonicalToA1(raw, rowIndex, colIndex) : raw;
+    },
+    column: (letter: string, from: number, to: number) => {
+      const out: unknown[] = [];
+      for (let row = from; row <= to; row += 1) {
+        const cell = computed.values[keyAt(`${letter}${row}`)];
+        out.push(!cell || cell.t === 'empty' ? null : cell.t === 'error' ? cell.e : cell.v);
+      }
+      return out;
+    },
+  };
+}
+
+/** Five budget lines under a header, in an order that a sort by Item changes for every row but one. */
+const BUDGET: Record<string, CellRawValue> = {
+  A1: 'Item', B1: 'Cost', C1: 'Owner',
+  A2: 'Venue', B2: 1200, C2: 'Asha',
+  A3: 'Catering', B3: 800, C3: 'Rohan',
+  A4: 'Signage', B4: 150, C4: 'Meera',
+  A5: 'Photographer', B5: 300, C5: 'Rohan',
+  A6: 'Flowers', B6: 90, C6: 'Asha',
+};
+const SORTED_ITEMS = ['Catering', 'Flowers', 'Photographer', 'Signage', 'Venue'];
+const SORTED_COSTS = [800, 90, 300, 150, 1200];
+
+describe('Excel compatibility suite: a permanent row sort', () => {
+  it('moves whole rows, and keeps the header row first', () => {
+    const sheet = sortSheet(BUDGET, 'A');
+    assert.deepEqual(sheet.column('A', 1, 6), ['Item', ...SORTED_ITEMS]);
+    assert.deepEqual(sheet.column('B', 2, 6), SORTED_COSTS);
+    assert.deepEqual(sheet.column('C', 2, 6), ['Rohan', 'Asha', 'Rohan', 'Meera', 'Asha']);
+    assert.deepEqual(sheet.plan.formulaUpdates, {}, 'a sheet without formulas has nothing to rewrite');
+  });
+
+  it('a row-local formula (=B2*2) is still right for every row after the sort', () => {
+    const sheet = sortSheet({ ...BUDGET, D1: 'Double', D2: '=B2*2', D3: '=B3*2', D4: '=B4*2', D5: '=B5*2', D6: '=B6*2' }, 'A');
+    for (let row = 2; row <= 6; row += 1) {
+      assert.equal(sheet.formula(`D${row}`), `=B${row}*2`, `D${row} refers to its own row`);
+    }
+    assert.deepEqual(sheet.column('D', 2, 6), SORTED_COSTS.map((cost) => cost * 2));
+  });
+
+  it('a total below the data, after a blank row, stays in place with its range and its value', () => {
+    const sheet = sortSheet({ ...BUDGET, A8: 'Total', B8: '=SUM(B2:B6)' }, 'A');
+    assert.deepEqual(sheet.column('A', 2, 6), SORTED_ITEMS);
+    assert.equal(sheet.value('A7'), null, 'the blank row is still blank');
+    assert.equal(sheet.value('A8'), 'Total');
+    assert.equal(sheet.formula('B8'), '=SUM(B2:B6)');
+    assert.equal(sheet.value('B8'), 2540);
+    assert.equal(sheet.plan.rows[7], sheet.before.rows[7], 'the total row did not move');
+  });
+
+  it('a total right below the data, with an empty cell in the sorted column, keeps its range and its value', () => {
+    // No blank row: the total row is part of the block, and its empty Item cell sorts last, where it already was.
+    for (const direction of ['asc', 'desc'] as const) {
+      const sheet = sortSheet({ ...BUDGET, B7: '=SUM(B2:B6)' }, 'A', { direction });
+      assert.deepEqual(sheet.column('A', 2, 6), direction === 'asc' ? SORTED_ITEMS : [...SORTED_ITEMS].reverse());
+      assert.equal(sheet.formula('B7'), '=SUM(B2:B6)', direction);
+      assert.equal(sheet.value('B7'), 2540, direction);
+    }
+  });
+
+  it('a total in the header row, beside the data, keeps its range and its value', () => {
+    const sheet = sortSheet({ ...BUDGET, E1: '=SUM(B2:B6)', F1: '=AVERAGE(B2:B6)' }, 'A');
+    assert.equal(sheet.formula('E1'), '=SUM(B2:B6)');
+    assert.equal(sheet.value('E1'), 2540);
+    assert.equal(sheet.formula('F1'), '=AVERAGE(B2:B6)');
+    assert.equal(sheet.value('F1'), 508);
+  });
+
+  it('a VLOOKUP from a cell that does not move, over the sorted rows, is unchanged', () => {
+    const sheet = sortSheet({
+      ...BUDGET,
+      E1: '=VLOOKUP("Catering",A2:C6,2,FALSE)',
+      A8: 'Signage costs', B8: '=VLOOKUP("Signage",A2:C6,2,FALSE)', C8: '=VLOOKUP("Flowers",A2:C6,3,FALSE)',
+    }, 'A');
+    assert.equal(sheet.formula('E1'), '=VLOOKUP("Catering",A2:C6,2,FALSE)');
+    assert.equal(sheet.value('E1'), 800);
+    assert.equal(sheet.formula('B8'), '=VLOOKUP("Signage",A2:C6,2,FALSE)');
+    assert.equal(sheet.value('B8'), 150);
+    assert.equal(sheet.value('C8'), 'Asha');
+  });
+
+  it('an absolute reference is unchanged, in a row that moves and in a cell that does not', () => {
+    const sheet = sortSheet({
+      ...BUDGET,
+      F1: 2,
+      D2: '=B2*$F$1', D3: '=B3*$F$1', D4: '=B4*$F$1', D5: '=B5*$F$1', D6: '=B6*$F$1',
+      A8: 'First cost', B8: '=$B$2', C8: '=SUM($B$2:$B$6)',
+    }, 'A');
+    for (let row = 2; row <= 6; row += 1) assert.equal(sheet.formula(`D${row}`), `=B${row}*$F$1`);
+    assert.deepEqual(sheet.column('D', 2, 6), SORTED_COSTS.map((cost) => cost * 2));
+    assert.equal(sheet.formula('B8'), '=$B$2');
+    assert.equal(sheet.value('B8'), 800, '$B$2 is the cell B2, which now holds the first sorted cost');
+    assert.equal(sheet.formula('C8'), '=SUM($B$2:$B$6)');
+    assert.equal(sheet.value('C8'), 2540);
+  });
+
+  it('both ends of a range move together: a range never follows two different rows', () => {
+    // The sheet from the bug report: the SUM sits in the Venue row, which the sort moves from row 2 to row 6.
+    const sheet = sortSheet({ ...BUDGET, E2: '=SUM(B2:B6)', F2: '=VLOOKUP("Catering",A2:C6,2,FALSE)', G2: '=SUM($B$2:$B$6)' }, 'A');
+    // Known limit, as in Excel: a formula inside the sorted rows moves with its row, as if copied four rows down.
+    assert.equal(sheet.formula('E6'), '=SUM(B6:B10)');
+    assert.equal(sheet.value('E6'), 1200);
+    assert.equal(sheet.formula('F6'), '=VLOOKUP("Catering",A6:C10,2,FALSE)');
+    // Its absolute range is the same five cells as before.
+    assert.equal(sheet.formula('G6'), '=SUM($B$2:$B$6)');
+    assert.equal(sheet.value('G6'), 2540);
+  });
+
+  it('a relative reference pushed off the sheet by its row moving becomes #REF!, as in Excel', () => {
+    // The Catering row moves from row 3 to row 2: B1 is still on the sheet, the row above it is not.
+    const sheet = sortSheet({ ...BUDGET, D3: '=B2+1', E3: '=SUM(B1:B3)', F3: '=B1' }, 'A');
+    assert.equal(sheet.formula('D2'), '=B1+1');
+    assert.equal(sheet.formula('E2'), '=SUM(#REF!)');
+    assert.equal(sheet.value('E2'), '#REF!');
+    assert.equal(sheet.formula('F2'), '=#REF!');
+  });
+
+  it('with no blank row, every row below the header is sorted', () => {
+    const sheet = sortSheet({ ...BUDGET, A7: 'Total', B7: '=SUM(B2:B6)' }, 'A');
+    // Known limit: "Total" is one more item here, and sorts between Signage and Venue.
+    assert.deepEqual(sheet.column('A', 2, 7), ['Catering', 'Flowers', 'Photographer', 'Signage', 'Total', 'Venue']);
+    assert.equal(sheet.formula('B6'), '=SUM(B1:B5)', 'the formula moved one row up with its row');
+  });
+
+  it('an empty cell in the sorted column sorts to the end of the block, not past the blank row', () => {
+    const sheet = sortSheet({
+      A1: 'Item', B1: 'Cost',
+      A2: 'Pears', B2: 3,
+      B3: 7, // no item name
+      A4: 'Apples', B4: 5,
+      A5: 'Figs', B5: 2,
+      A7: 'Zebra', B7: 1,
+      A8: 'Aardvark', B8: 9,
+    }, 'A');
+    assert.deepEqual(sheet.column('A', 2, 8), ['Apples', 'Figs', 'Pears', null, null, 'Zebra', 'Aardvark']);
+    assert.deepEqual(sheet.column('B', 2, 8), [5, 2, 3, 7, null, 1, 9]);
+    assert.deepEqual(sheet.plan.rows.slice(5), sheet.before.rows.slice(5), 'the rows from the blank row on did not move');
+  });
+
+  it('blank rows right below the header are skipped: the block starts at the first row with content', () => {
+    const sheet = sortSheet({ A1: 'Item', A3: 'Pears', A4: 'Apples', A5: 'Figs', A7: 'Zebra' }, 'A');
+    assert.deepEqual(sheet.column('A', 2, 7), [null, 'Apples', 'Figs', 'Pears', null, 'Zebra']);
+  });
+
+  it('sorts numbers before text, largest first when descending, and keeps equal rows in their order', () => {
+    const sheet = sortSheet({ ...BUDGET, D2: '=B2*2', D3: '=B3*2', D4: '=B4*2', D5: '=B5*2', D6: '=B6*2' }, 'B', { direction: 'desc' });
+    assert.deepEqual(sheet.column('B', 2, 6), [1200, 800, 300, 150, 90]);
+    assert.deepEqual(sheet.column('D', 2, 6), [2400, 1600, 600, 300, 180]);
+    const byOwner = sortSheet(BUDGET, 'C');
+    assert.deepEqual(byOwner.column('A', 2, 6), ['Venue', 'Flowers', 'Signage', 'Catering', 'Photographer']);
+  });
+
+  it('with no header row kept, the first row is sorted too', () => {
+    const sheet = sortSheet({ A1: 'Pears', A2: 'Apples', A3: 'Figs' }, 'A', { pinnedCount: 0 });
+    assert.deepEqual(sheet.column('A', 1, 3), ['Apples', 'Figs', 'Pears']);
+  });
+
+  it('sorting a sorted sheet again changes nothing', () => {
+    const first = sortSheet({ ...BUDGET, D2: '=B2*2', D3: '=B3*2', D4: '=B4*2', D5: '=B5*2', D6: '=B6*2', A8: 'Total', B8: '=SUM(B2:B6)' }, 'A');
+    const values = evaluateSheet(first.after).values;
+    const again = planRowSort({ snapshot: first.after, values, colId: first.after.cols[0]!, direction: 'asc', pinnedCount: 1 });
+    assert.deepEqual(again.rows, first.after.rows);
+    assert.deepEqual(again.formulaUpdates, {});
+  });
+
+  it('a reference to a deleted row is left as it is', () => {
+    const snap = createEmptySnapshot(6, 3);
+    const [a, b] = [snap.cols[0]!, snap.cols[1]!];
+    snap.cells[cellKey(snap.rows[0]!, a)] = 'Item';
+    snap.cells[cellKey(snap.rows[1]!, a)] = 'Pears';
+    snap.cells[cellKey(snap.rows[2]!, a)] = 'Apples';
+    const gone = '#{rGONE1:' + b + '}';
+    snap.cells[cellKey(snap.rows[1]!, b)] = `=${gone}+1`;
+    snap.cells[cellKey(snap.rows[0]!, b)] = `=SUM(${gone}:#{${snap.rows[2]!}:${b}})`;
+    const plan = planRowSort({ snapshot: snap, values: evaluateSheet(snap).values, colId: a, direction: 'asc', pinnedCount: 1 });
+    assert.deepEqual(plan.rows.slice(0, 3), [snap.rows[0], snap.rows[2], snap.rows[1]]);
+    const moved = plan.formulaUpdates[cellKey(snap.rows[1]!, b)] ?? snap.cells[cellKey(snap.rows[1]!, b)];
+    assert.equal(moved, `=${gone}+1`);
+    const header = String(plan.formulaUpdates[cellKey(snap.rows[0]!, b)] ?? snap.cells[cellKey(snap.rows[0]!, b)]);
+    assert.ok(header.includes(gone), `the deleted row's reference is kept: ${header}`);
   });
 });
