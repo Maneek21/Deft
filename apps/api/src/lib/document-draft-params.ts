@@ -214,16 +214,38 @@ const NOTE_TO_WIKI_ACTION = 'note_to_wiki';
 /** The param a note_to_wiki card keeps its document's title in, for its requester's card. */
 export const NOTE_TO_WIKI_TITLE_PARAM = 'resolved_note_title';
 
+/** How deep params are read for the title. Anything nested deeper is not shown at all. */
+const NOTE_TO_WIKI_PARAMS_DEPTH = 32;
+
+/** `value` without the title key anywhere inside it; the same value when it holds none. */
+function withoutNoteTitleKey(value: unknown, depth: number): unknown {
+  if (value === null || typeof value !== 'object') return value;
+  if (depth > NOTE_TO_WIKI_PARAMS_DEPTH) return null;
+  if (Array.isArray(value)) {
+    const items = value.map((item) => withoutNoteTitleKey(item, depth + 1));
+    return items.some((item, index) => item !== value[index]) ? items : value;
+  }
+  if (!isRecord(value)) return value;
+  const entries = Object.entries(value);
+  const kept = entries
+    .filter(([key]) => key !== NOTE_TO_WIKI_TITLE_PARAM)
+    .map(([key, nested]) => [key, withoutNoteTitleKey(nested, depth + 1)] as const);
+  if (kept.length === entries.length && kept.every(([key, nested]) => nested === value[key])) return value;
+  // fromEntries defines each key as the object's own, a key named __proto__ included.
+  return Object.fromEntries(kept);
+}
+
 /**
  * A note_to_wiki action's params without the title kept for its requester's
  * card: the document is named by its id, and each reader reads its title
- * through their own access to it. Any other action's params, and params
- * without the title, are returned as they are.
+ * through their own access to it. The server writes the title at the top of
+ * the params (workers/handlers/agent-reply.ts), but the rule does not lean on
+ * that: the key is left out wherever it sits, in a list or a nested object
+ * too. Any other action's params, and params without the title, are returned
+ * as they are.
  */
 export function noteToWikiParamsWithoutTitle(action: unknown, params: unknown): unknown {
-  if (action !== NOTE_TO_WIKI_ACTION || !isRecord(params) || !Object.hasOwn(params, NOTE_TO_WIKI_TITLE_PARAM)) return params;
-  const { [NOTE_TO_WIKI_TITLE_PARAM]: _title, ...kept } = params;
-  return kept;
+  return action === NOTE_TO_WIKI_ACTION ? withoutNoteTitleKey(params, 0) : params;
 }
 
 /** What anyone but its asker reads in place of an edit's summary (M7 consult O-F4). */
