@@ -218,6 +218,7 @@ jobs:
           src/hooks/use-room-pending-approvals-refresh.test.ts
           'src/app/(app)/settings/members/personal-drive-note.test.tsx'
           src/lib/drive-tree.test.ts
+          src/lib/drive-files.test.ts
           src/lib/drive-actions.test.ts
           src/components/drive/drive-sidebar.test.tsx
           src/components/drive/drive-table.test.tsx
