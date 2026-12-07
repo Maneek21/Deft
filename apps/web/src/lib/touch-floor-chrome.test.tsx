@@ -163,6 +163,16 @@ test('DOCS-UI verify2 r1 (I1): every interactive element of the drive tree (Quic
   assert.deepEqual(bare, []);
 });
 
+test('Drive Home: every star, table link and Retry takes the touch floor (the star button, Recent, Favourites and Shared with me)', () => {
+  for (const file of ['../components/drive/drive-favorites.tsx', '../components/drive/drive-home-list.tsx']) {
+    const targets = interactiveTargets(read(file));
+    assert.ok(targets.length >= 1, `${file} targets`);
+    const bare = targets.filter((t) => !FLOOR_CLASS.test(t.classes)).map((t) => `${file}:${t.line}: ${t.tag.replace(/\s+/g, ' ').slice(0, 160)}`);
+    assert.deepEqual(bare, []);
+  }
+  assert.ok(interactiveTargets(read('../components/drive/drive-favorites.tsx')).some((t) => t.tag.includes('data-star')), 'the star button is scanned');
+});
+
 test('DOCS-UI verify2 r1 (M1): no min-h-* utility on a floor-class element in the sidebar or the drive tree (desktop sizes come from deft-control-sm / -md / -lg)', () => {
   const offenders = [...interactiveTargets(sidebarSource()), ...interactiveTargets(read('../components/drive/drive-sidebar.tsx'))]
     .filter((t) => FLOOR_CLASS.test(t.classes) && /(?:^|\s)(?:[\w-]+:)?min-h-/.test(t.classes))

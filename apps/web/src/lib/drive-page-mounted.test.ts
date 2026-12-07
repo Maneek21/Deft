@@ -129,6 +129,8 @@ type Mode = {
   stars?: Set<string>;
   /** The favourites GET's status (200 when not given); anything else answers an error. */
   starsStatus?: number;
+  /** Files in drives on, with these files in d1, and the caller's starred file ids. */
+  files?: { rows: Array<Record<string, unknown>>; stars: Set<string> };
 };
 
 /** GET /api/document-templates: the six built-in templates, one workspace template, no personal ones. */
@@ -224,6 +226,18 @@ async function open(browser: any, mode: Mode, options: Options = {}) {
         id, title: id, icon: null, drive_id: 'd1', folder_id: null, parent_document_id: null, last_edited_at: null,
         updated_at: '2026-12-07T00:00:00.000Z', favorited_at: '2026-12-07T00:00:00.000Z',
       })) });
+    }
+    if (url.pathname === '/api/drive-files/capabilities' && mode.files) return send(200, { files_enabled: true, max_file_bytes: 1e8 });
+    if (url.pathname === '/api/drive-files' && method === 'GET' && mode.files) return send(200, { files: mode.files.rows });
+    if (url.pathname === '/api/drive-files/favorites' && method === 'GET' && mode.files) {
+      const starredFiles = mode.files.stars;
+      return send(200, { files: mode.files.rows.filter((row) => starredFiles.has(row.id as string))
+        .map((row) => ({ ...row, favorited_at: '2026-12-07T00:00:00.000Z' })) });
+    }
+    const fileStar = /^\/api\/drive-files\/([^/]+)\/favorite$/.exec(url.pathname);
+    if (fileStar && mode.files && (method === 'POST' || method === 'DELETE')) {
+      if (method === 'POST') mode.files.stars.add(decodeURIComponent(fileStar[1])); else mode.files.stars.delete(decodeURIComponent(fileStar[1]));
+      return send(200, { ok: true });
     }
     const star = /^\/api\/documents\/([^/]+)\/favorite$/.exec(url.pathname);
     if (star && mode.stars && (method === 'POST' || method === 'DELETE')) {
@@ -585,6 +599,26 @@ test('Drive page (DRIVEHOME): the row menu adds a document to Favourites and rem
     await tab.waitForFunction(() => document.querySelectorAll('[data-starred]').length === 0);
     assert.deepEqual([...stars], []);
     await tab.close();
+    // A file row's menu stars the file through the files API.
+    const fileStars = new Set<string>();
+    const withFiles = await open(browser, { ...still('view'), stars: new Set(), files: { stars: fileStars, rows: [{
+      id: 'file-1', drive_id: 'd1', folder_id: null, name: 'Budget.xlsx', size_bytes: 12_700, mime_type: 'application/octet-stream', kind: 'binary',
+      version_count: 1, preview: 'none', download_only: false, created_by: null, created_at: '2026-12-01T00:00:00.000Z', updated_by: null,
+      updated_at: '2026-12-02T00:00:00.000Z',
+    }] } });
+    const fileRow = withFiles.tab.locator('[data-row]', { has: withFiles.tab.getByRole('link', { name: 'Budget.xlsx' }) });
+    await fileRow.waitFor();
+    await withFiles.tab.getByRole('button', { name: 'Actions for Budget.xlsx' }).click();
+    await withFiles.tab.getByRole('menuitem', { name: 'Add to Favourites' }).click();
+    await fileRow.locator('[data-starred]').waitFor();
+    assert.deepEqual([...fileStars], ['file-1']);
+    assert.ok(withFiles.events.includes('200 /api/drive-files/file-1/favorite'));
+    await withFiles.tab.getByRole('button', { name: 'Actions for Budget.xlsx' }).click();
+    await withFiles.tab.getByRole('menuitem', { name: 'Remove from Favourites' }).click();
+    await withFiles.tab.waitForFunction(() => document.querySelectorAll('[data-starred]').length === 0);
+    assert.deepEqual([...fileStars], []);
+    await withFiles.tab.close();
+
     // While the stars can't be read, the menu offers no Favourites item rather than a guess.
     const down = await open(browser, { ...still('view'), stars: new Set(['doc1']), starsStatus: 500 });
     await down.tab.getByRole('button', { name: 'Actions for Launch spec' }).click();
@@ -1123,10 +1157,16 @@ test('Drive page (U9b r1): a failed Trash re-read never leaves the cached titles
 // see a callout only when the count is at least 1 (the list is in Settings →
 // Drives), and members and guests never request /api/drives/without-manager.
 
-let indexBundled: { js: string; css: string } | null = null;
-async function indexBundle(): Promise<{ js: string; css: string }> {
-  if (indexBundled) return indexBundled;
-  const page = path.join(web, 'src/app/(app)/drive/page.tsx');
+/** Drive Home's pages: /drive, /drive/favorites and /drive/shared. */
+type HomePage = 'index' | 'favorites' | 'shared';
+const HOME_PAGE_FILES: Record<HomePage, string> = {
+  index: 'src/app/(app)/drive/page.tsx', favorites: 'src/app/(app)/drive/favorites/page.tsx', shared: 'src/app/(app)/drive/shared/page.tsx',
+};
+const indexBundled = new Map<HomePage, { js: string; css: string }>();
+async function indexBundle(which: HomePage = 'index'): Promise<{ js: string; css: string }> {
+  const done = indexBundled.get(which);
+  if (done) return done;
+  const page = path.join(web, HOME_PAGE_FILES[which]);
   const auth = path.join(web, 'src/lib/auth-context.tsx');
   const result = await build({
     stdin: {
@@ -1159,8 +1199,9 @@ createRoot(document.getElementById('root')).render(createElement(AuthProvider, n
     }],
   });
   const css = await appStyles(['src/app/(app)/drive', 'src/components/drive', 'src/components/page-header.tsx', 'src/components/empty-state.tsx']);
-  indexBundled = { js: result.outputFiles[0].text as string, css };
-  return indexBundled;
+  const made = { js: result.outputFiles[0].text as string, css };
+  indexBundled.set(which, made);
+  return made;
 }
 
 const listed = (over: Record<string, unknown>) => ({
@@ -1184,9 +1225,17 @@ type HomeLists = {
   favoritesStatus?: number;
   favoriteDocuments?: Array<Record<string, unknown>>; favoriteFiles?: Array<Record<string, unknown>>;
   recentDocuments?: Array<Record<string, unknown>>; recentFiles?: Array<Record<string, unknown>>;
+  /** GET /api/documents/shared. */
+  sharedDocuments?: Array<Record<string, unknown>>;
+  /** The files favourites GET's status (200 when not given). */
+  favoriteFilesStatus?: number;
+  /** Star writes refused with a 403, as "kind:id". */
+  refuse?: string[];
 };
 type IndexOptions = {
   userRole: 'owner' | 'admin' | 'member' | 'guest'; unmanaged?: number; width?: number; height?: number; touch?: boolean; home?: HomeLists;
+  /** The page to open (/drive when not given) and what shows once it is up ("Your drives" on /drive). */
+  page?: HomePage; ready?: (tab: any) => Promise<unknown>;
 };
 const homeDoc = (over: Record<string, unknown>) => ({
   id: 'x', title: 'X', icon: null, drive_id: 'eng', folder_id: null, parent_document_id: null, last_edited_at: null,
@@ -1199,7 +1248,9 @@ const homeFile = (over: Record<string, unknown>) => ({
 });
 
 async function openIndex(browser: any, options: IndexOptions) {
-  const { js, css } = await indexBundle();
+  const page = options.page ?? 'index';
+  const pagePath = page === 'index' ? '/drive' : `/drive/${page}`;
+  const { js, css } = await indexBundle(page);
   const tab = await browser.newPage({
     viewport: { width: options.width ?? 1280, height: options.height ?? 800 },
     ...(options.touch ? { hasTouch: true, isMobile: true } : {}),
@@ -1212,12 +1263,15 @@ async function openIndex(browser: any, options: IndexOptions) {
   const favoriteFiles = home.favoriteFiles ?? [];
   /** Star writes, as "POST|DELETE kind:id". */
   const starWrites: string[] = [];
+  /** Every API path asked for, from the first load. */
+  const requests: string[] = [];
   await tab.route('**/*', (route: any) => {
     const request = route.request();
     const url = new URL(request.url());
     const send = (status: number, body: unknown) => route.fulfill({ status, contentType: 'application/json', body: JSON.stringify(body) });
     if (url.origin !== ORIGIN) return route.abort();
-    if (url.pathname === '/drive') return route.fulfill({ contentType: 'text/html', body: appHtml({ theme: 'dark', css }) });
+    if (url.pathname.startsWith('/api/')) requests.push(url.pathname);
+    if (url.pathname === pagePath) return route.fulfill({ contentType: 'text/html', body: appHtml({ theme: 'dark', css }) });
     if (url.pathname === '/api/auth/me') {
       counts.me += 1;
       return send(200, { user: { id: 'viewer', name: 'Viewer', email: 'viewer@example.test', timezone: 'UTC', role: options.userRole }, org: { id: 'org', name: 'Org', slug: 'org' } });
@@ -1231,19 +1285,26 @@ async function openIndex(browser: any, options: IndexOptions) {
     if (url.pathname === '/api/members' && method === 'GET') return send(200, PEOPLE);
     if (url.pathname === '/api/spaces' && method === 'GET') return send(200, []);
     // Drive Home (files only while they are on: otherwise these are never asked for, and abort).
-    if (url.pathname === '/api/drive-files/capabilities' && home.files) return send(200, { files_enabled: true, max_file_bytes: 1e8 });
+    if (url.pathname === '/api/drive-files/capabilities') return send(200, { files_enabled: home.files === true, max_file_bytes: 1e8 });
+    if (url.pathname === '/api/documents/shared' && method === 'GET') return send(200, { documents: home.sharedDocuments ?? [] });
     if (url.pathname === '/api/documents/favorites' && method === 'GET') {
       if ((home.favoritesStatus ?? 200) !== 200) return send(home.favoritesStatus!, { error: 'down', code: 'INTERNAL' });
       return send(200, { documents: favoriteDocuments });
     }
     if (url.pathname === '/api/documents/recent' && method === 'GET') return send(200, { documents: home.recentDocuments ?? [] });
-    if (url.pathname === '/api/drive-files/favorites' && method === 'GET' && home.files) return send(200, { files: favoriteFiles });
+    if (url.pathname === '/api/drive-files/favorites' && method === 'GET' && home.files) {
+      if ((home.favoriteFilesStatus ?? 200) !== 200) return send(home.favoriteFilesStatus!, { error: 'down', code: 'INTERNAL' });
+      return send(200, { files: favoriteFiles });
+    }
     if (url.pathname === '/api/drive-files/recent' && method === 'GET' && home.files) return send(200, { files: home.recentFiles ?? [] });
     const star = /^\/api\/(documents|drive-files)\/([^/]+)\/favorite$/.exec(url.pathname);
     if (star && (method === 'POST' || method === 'DELETE')) {
       const document = star[1] === 'documents';
       const id = decodeURIComponent(star[2]);
       starWrites.push(`${method} ${document ? 'document' : 'file'}:${id}`);
+      if (home.refuse?.includes(`${document ? 'document' : 'file'}:${id}`)) {
+        return send(403, { error: 'You can no longer open this.', code: 'FORBIDDEN' });
+      }
       const list = document ? favoriteDocuments : favoriteFiles;
       const at = list.findIndex((row) => row.id === id);
       if (at >= 0) list.splice(at, 1);
@@ -1255,19 +1316,22 @@ async function openIndex(browser: any, options: IndexOptions) {
     }
     return route.abort();
   });
-  await tab.goto(`${ORIGIN}/drive`);
+  await tab.goto(`${ORIGIN}${pagePath}`);
   await tab.evaluate((access: string) => {
     localStorage.setItem('deft-access-token', access);
     localStorage.setItem('deft-refresh-token', access);
   }, token({ id: 'viewer', org_id: 'org', sid: 'session', jti: 'v1' }));
   await tab.addScriptTag({ content: js });
-  await tab.getByRole('region', { name: 'Your drives' }).waitFor();
+  await (options.ready ? options.ready(tab) : tab.getByRole('region', { name: 'Your drives' }).waitFor());
   // The role is known once /api/auth/me has answered; give any request it sets off time to land before counting.
   const deadline = Date.now() + 6000;
   while (counts.me < 1 && Date.now() < deadline) await tab.waitForTimeout(50);
   await tab.waitForTimeout(400);
-  return { tab, counts, starWrites };
+  return { tab, counts, starWrites, requests };
 }
+
+/** The names a Drive Home table lists, in order. */
+const homeTitles = (tab: any, table: string) => tab.getByRole('table', { name: table }).locator('[data-home-open]').allInnerTexts();
 
 test('Drives page (U10 a): an admin with no unmanaged drives sees no callout and no "Drives without a manager"', async () => {
   const browser = await launch();
@@ -1336,6 +1400,15 @@ test('Drive Home (a): Favourites merges starred documents and files, newest star
     await tab.waitForFunction(() => document.querySelectorAll('[data-favorite-card]').length === 2);
     assert.deepEqual(starWrites, ['POST document:notes', 'DELETE document:notes']);
     assert.equal(await star.getAttribute('aria-pressed'), 'false');
+    // A file stars through the files API, and shows in the strip as a file.
+    await tab.getByRole('button', picker('Type')).click();
+    await tab.getByRole('menuitemradio', { name: 'Files' }).click();
+    await recent.getByRole('button', { name: 'Favourite sheet.csv' }).click();
+    await strip.locator('[data-favorite-card="file"][href="/f/sheet"]').waitFor();
+    assert.deepEqual(starWrites.slice(2), ['POST file:sheet']);
+    await strip.getByRole('button', { name: 'Favourite sheet.csv' }).click();
+    await tab.waitForFunction(() => !document.querySelector('[data-favorite-card][href="/f/sheet"]'));
+    assert.deepEqual(starWrites.slice(2), ['POST file:sheet', 'DELETE file:sheet']);
     await tab.close();
   } finally {
     await browser.close();
@@ -1369,16 +1442,102 @@ test('Drive Home (c): a double click sends one star; while the stars can’t be 
 test('Drive Home (b): with files off it never asks for files, and empty lists say what will show', async () => {
   const browser = await launch();
   try {
-    const requests: string[] = [];
-    const { tab } = await openIndex(browser, { userRole: 'member' });
-    tab.on('request', (r: any) => requests.push(new URL(r.url()).pathname));
+    const { tab, requests } = await openIndex(browser, { userRole: 'member' });
     await tab.getByText('Star a document or file and it shows up here.').waitFor();
     await tab.getByText('Documents and files you open or change show up here.').waitFor();
     assert.equal(await tab.getByRole('button', picker('Type')).count(), 0, 'no type filter without files');
-    await tab.reload();
-    await tab.waitForTimeout(300);
-    assert.deepEqual(requests.filter((p) => p === '/api/drive-files/favorites' || p === '/api/drive-files/recent'), []);
+    // Both document lists answered and the capabilities said off; nothing else of the files API was asked for.
+    for (const path of ['/api/documents/favorites', '/api/documents/recent', '/api/drive-files/capabilities']) assert.ok(requests.includes(path), path);
+    assert.deepEqual(requests.filter((p) => p.startsWith('/api/drive-files') && p !== '/api/drive-files/capabilities'), []);
     await tab.close();
+
+    // With a document in each list, the same.
+    const seeded = await openIndex(browser, { userRole: 'member', home: {
+      favoriteDocuments: [homeDoc({ id: 'roadmap', title: 'Roadmap', favorited_at: '2026-12-05T00:00:00.000Z' })],
+      recentDocuments: [homeDoc({ id: 'notes', title: 'Notes', last_edited_at: '2026-12-07T09:00:00.000Z' })],
+    } });
+    await seeded.tab.getByRole('table', { name: 'Recent' }).waitFor();
+    await seeded.tab.locator('[data-favorite-card="document"]').waitFor();
+    assert.deepEqual(seeded.requests.filter((p) => p.startsWith('/api/drive-files') && p !== '/api/drive-files/capabilities'), []);
+    await seeded.tab.close();
+  } finally {
+    await browser.close();
+  }
+});
+
+test('Drive Home (d): a refused star goes back, says why, and changes no list', async () => {
+  const browser = await launch();
+  try {
+    const recentDocuments = [homeDoc({ id: 'notes', title: 'Notes', last_edited_at: '2026-12-07T09:00:00.000Z' })];
+    const { tab, starWrites } = await openIndex(browser, { userRole: 'member', home: { recentDocuments, refuse: ['document:notes'] } });
+    const recent = tab.getByRole('table', { name: 'Recent' });
+    const star = recent.getByRole('button', { name: 'Favourite Notes' });
+    await star.click();
+    await tab.getByRole('region', { name: 'Recent' }).getByRole('status').filter({ hasText: /\S/ }).waitFor();
+    assert.match(await tab.getByRole('region', { name: 'Recent' }).getByRole('status').innerText(), /no longer open|Could not add/);
+    assert.deepEqual(starWrites, ['POST document:notes']);
+    await tab.waitForFunction(() => document.querySelector('table[aria-label="Recent"] [data-star]')?.getAttribute('aria-pressed') === 'false');
+    assert.equal(await tab.locator('[data-favorite-card]').count(), 0);
+    await tab.getByText('Star a document or file and it shows up here.').waitFor();
+    await tab.close();
+  } finally {
+    await browser.close();
+  }
+});
+
+test('Drive Home (e): at 390×844 with touch the stars and the cards are 44×44 or more, and nothing scrolls sideways', async () => {
+  const browser = await launch();
+  try {
+    const { tab } = await openIndex(browser, { userRole: 'member', width: 390, height: 844, touch: true, home: {
+      favoriteDocuments: [homeDoc({ id: 'roadmap', title: 'Roadmap with a long name that has to truncate at phone width', favorited_at: '2026-12-05T00:00:00.000Z' })],
+      recentDocuments: [homeDoc({ id: 'notes', title: 'Notes', last_edited_at: '2026-12-07T09:00:00.000Z' })],
+    } });
+    await tab.getByRole('table', { name: 'Recent' }).waitFor();
+    await tab.locator('[data-favorite-card]').waitFor();
+    const boxes = await tab.locator('[data-star], [data-favorite-card]').evaluateAll((els: Element[]) => els.map((el) => {
+      const r = el.getBoundingClientRect();
+      return { what: el.getAttribute('aria-label') ?? el.getAttribute('href'), width: r.width, height: r.height };
+    }));
+    assert.equal(boxes.length, 3, 'two stars and one card');
+    for (const box of boxes) assert.ok(box.width >= 44 && box.height >= 44, JSON.stringify(box));
+    assert.equal(await tab.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth), true);
+    // Line 2 under each Recent name: where it is and when.
+    assert.match(await tab.locator('table[aria-label="Recent"] [data-l2]').first().innerText(), /Engineering.* · /);
+    await tab.close();
+  } finally {
+    await browser.close();
+  }
+});
+
+test('Drive Home (f): /drive/favorites keeps the starred documents when the starred files fail; /drive/shared lists what is shared', async () => {
+  const browser = await launch();
+  try {
+    const favorites = await openIndex(browser, {
+      userRole: 'member', page: 'favorites', ready: (t: any) => t.getByRole('heading', { name: 'Favourites' }).waitFor(),
+      home: { files: true, favoriteFilesStatus: 500, favoriteDocuments: [homeDoc({ id: 'roadmap', title: 'Roadmap', favorited_at: '2026-12-05T00:00:00.000Z' })] },
+    });
+    await favorites.tab.getByRole('table', { name: 'Favourites' }).waitFor();
+    assert.deepEqual(await homeTitles(favorites.tab, 'Favourites'), ['Roadmap']);
+    await favorites.tab.getByText('Starred files couldn’t be loaded.').waitFor();
+    await favorites.tab.close();
+
+    const shared = await openIndex(browser, {
+      userRole: 'member', page: 'shared', ready: (t: any) => t.getByRole('heading', { name: 'Shared with me' }).waitFor(),
+      home: {
+        sharedDocuments: [homeDoc({ id: 'only', title: 'Shared only', drive_id: 'elsewhere', last_edited_at: '2026-12-07T09:00:00.000Z' })],
+        recentDocuments: [homeDoc({ id: 'notes', title: 'Notes' })],
+      },
+    });
+    await shared.tab.getByRole('table', { name: 'Shared with me' }).waitFor();
+    assert.deepEqual(await homeTitles(shared.tab, 'Shared with me'), ['Shared only']);
+    assert.equal(await shared.tab.getByRole('table', { name: 'Shared with me' }).locator('tbody tr td').nth(1).innerText(), 'Shared with you');
+    await shared.tab.close();
+
+    const empty = await openIndex(browser, {
+      userRole: 'member', page: 'shared', ready: (t: any) => t.getByRole('heading', { name: 'Shared with me' }).waitFor(),
+    });
+    await empty.tab.getByText('Nothing shared with you').waitFor();
+    await empty.tab.close();
   } finally {
     await browser.close();
   }

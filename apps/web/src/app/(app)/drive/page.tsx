@@ -101,7 +101,7 @@ function FavoritesStrip({ favorites, drives }: { favorites: DriveFavorites; driv
           <Star size={15} strokeWidth={1.5} aria-hidden="true" style={{ color: 'var(--warning)' }} /> Favourites
         </h2>
         {favorites.items.length > FAVORITES_STRIP_LIMIT && (
-          <Link href="/drive/favorites" className="text-[0.8125rem] font-medium" style={{ color: 'var(--primary)' }}>
+          <Link href="/drive/favorites" className="deft-control deft-control-sm inline-flex items-center rounded-lg px-2 text-[0.8125rem] font-medium" style={{ color: 'var(--primary)' }}>
             {`See all ${favorites.items.length}`}
           </Link>
         )}

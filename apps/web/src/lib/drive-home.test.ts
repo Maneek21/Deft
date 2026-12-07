@@ -37,6 +37,13 @@ test('favourites: documents and files in one list, newest star first, ties by ki
     [file({ id: 'new', favorited_at: '2026-12-06T00:00:00.000Z' }), file({ id: 'tie', favorited_at: '2026-12-05T00:00:00.000Z' })],
   );
   assert.deepEqual(merged.map((item) => starKey(item.kind, item.id)), ['file:new', 'document:tie', 'file:tie', 'document:old']);
+  // Several of each kind at one time: documents before files, each by id.
+  const at = '2026-12-05T00:00:00.000Z';
+  assert.deepEqual(
+    mergeFavorites([doc({ id: 'z', favorited_at: at }), doc({ id: 'a', favorited_at: at })], [file({ id: 'z', favorited_at: at }), file({ id: 'a', favorited_at: at })])
+      .map((item) => starKey(item.kind, item.id)),
+    ['document:a', 'document:z', 'file:a', 'file:z'],
+  );
 });
 
 test('recent: newest edit first across both, at most the limit', () => {

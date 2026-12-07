@@ -499,6 +499,17 @@ test('favourites are per person', async (t) => {
   assert.deepEqual(await favouritesOf(member2), []);
   await call(member, 'DELETE', `/api/documents/${doc}/favorite`, undefined, 200);
   assert.deepEqual(await favouritesOf(member), []);
+  // In the trash, a starred and recently edited document leaves Favourites and Recent.
+  const trashed = await fx.insertDocument({ driveId: fx.workspaceDriveId, title: 'Soon trashed' });
+  await fx.client.query('UPDATE documents SET last_edited_at = now() + interval \'1 day\' WHERE id = $1', [trashed]);
+  await call(member2, 'POST', `/api/documents/${trashed}/favorite`, undefined, 200);
+  const recentOf = async (userId: string) =>
+    ((await call(userId, 'GET', '/api/documents/recent', undefined, 200)).documents as Array<{ id: string }>).map((d) => d.id);
+  assert.ok((await favouritesOf(member2)).includes(trashed));
+  assert.equal((await recentOf(member2))[0], trashed);
+  await call(member, 'DELETE', `/api/documents/${trashed}`, undefined, 200);
+  assert.ok(!(await favouritesOf(member2)).includes(trashed));
+  assert.ok(!(await recentOf(member2)).includes(trashed));
 });
 
 test('the recent list is the 20 most recently edited documents the caller can see', async (t) => {
@@ -563,6 +574,24 @@ test('shared with me: shared to the caller or a chat they are in, outside drives
   // Deleted, it is nobody's.
   await fx.client.query('UPDATE documents SET is_deleted = true, deleted_at = now() WHERE id = $1', [inOpen]);
   assert.deepEqual(await sharedWith(guest), []);
+
+  // The other workspace's shares stay there: member2 joins it and is shared a document in it; outsider (only there)
+  // is shared another. Each list is its own workspace's.
+  await fx.client.query('INSERT INTO org_members (id, org_id, user_id, role) VALUES ($1, $2, $3, $4)', [randomUUID(), fx.otherOrgId, member2, 'member']);
+  try {
+    const elsewhere = randomUUID();
+    await fx.client.query('INSERT INTO drives (id, org_id, name, kind, created_by) VALUES ($1, $2, $3, $4, $5)', [elsewhere, fx.otherOrgId, 'Elsewhere', 'private', fx.people.outsider]);
+    const toMember2 = await fx.insertDocument({ driveId: elsewhere, title: 'Other workspace, to member2' });
+    const toOutsider = await fx.insertDocument({ driveId: elsewhere, title: 'Other workspace, to outsider' });
+    await fx.share(toMember2, { user: member2 }, 'view');
+    await fx.share(toOutsider, { user: fx.people.outsider }, 'view');
+    const everything = async (userId: string) =>
+      ((await call(userId, 'GET', '/api/documents/shared', undefined, 200)).documents as Array<{ id: string }>).map((d) => d.id);
+    assert.ok(!(await everything(member2)).includes(toMember2), 'signed in here, member2 never sees the other workspace’s share');
+    assert.deepEqual(await everything(fx.people.outsider), [toOutsider], 'the other workspace holds only its own');
+  } finally {
+    await fx.client.query('DELETE FROM org_members WHERE org_id = $1 AND user_id = $2', [fx.otherOrgId, member2]);
+  }
 });
 
 test('deleting a folder moves its contents to the parent folder', async (t) => {
