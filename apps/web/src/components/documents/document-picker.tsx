@@ -21,19 +21,25 @@ export const MAX_MESSAGE_DOCUMENTS = 5;
 type ListedDocument = { id: string; title: string; icon: string | null };
 type ListedDrive = { id: string; name: string; role: string | null; frozen: boolean };
 
+/** The dialog's words when it is not the chat composer's (a project's or a task's "Link a document"). */
+export type DocumentPickerCopy = { title: string; description: string; confirm: (count: number) => string };
+
 export function DocumentPicker({
-  sessionScope, alreadyPicked, onPick, onClose,
+  sessionScope, alreadyPicked, onPick, onClose, max = MAX_MESSAGE_DOCUMENTS, copy,
 }: {
   /** The signed-in session's cache scope (useAuth). */
   sessionScope: SessionScope;
   alreadyPicked: readonly PickedDocument[];
   onPick: (documents: PickedDocument[]) => void;
   onClose: () => void;
+  /** The most documents `alreadyPicked` and this pick may hold together; a message's five by default. */
+  max?: number;
+  copy?: DocumentPickerCopy;
 }) {
   const [source, setSource] = useState<string>('recent');
   const [query, setQuery] = useState('');
   const [picked, setPicked] = useState<PickedDocument[]>([]);
-  const room = MAX_MESSAGE_DOCUMENTS - alreadyPicked.length;
+  const room = max - alreadyPicked.length;
 
   const recent = useSWR<{ documents: ListedDocument[] }>(source === 'recent' ? recentDocumentsKey(sessionScope) : null, fetchScoped);
   const drives = useSWR<{ drives: ListedDrive[] }>(drivesKey(sessionScope), fetchScoped);
@@ -65,8 +71,8 @@ export function DocumentPicker({
   return (
     <AppDialog
       onClose={onClose}
-      title="Attach a document"
-      description={room > 0 ? `Pick up to ${room} document${room === 1 ? '' : 's'} to post with your message.` : 'A message can carry five documents.'}
+      title={copy?.title ?? 'Attach a document'}
+      description={copy?.description ?? (room > 0 ? `Pick up to ${room} document${room === 1 ? '' : 's'} to post with your message.` : 'A message can carry five documents.')}
       width={480}
       footer={(
         <div className="flex items-center justify-end gap-2">
@@ -79,7 +85,7 @@ export function DocumentPicker({
             onClick={() => { onPick(picked); onClose(); }}
             className="deft-btn deft-btn-primary"
           >
-            {picked.length > 1 ? `Attach ${picked.length} documents` : 'Attach'}
+            {copy ? copy.confirm(picked.length) : picked.length > 1 ? `Attach ${picked.length} documents` : 'Attach'}
           </button>
         </div>
       )}

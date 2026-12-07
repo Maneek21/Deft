@@ -223,6 +223,7 @@ jobs:
           src/components/drive/drive-table.test.tsx
           src/components/drive/drives-without-manager.test.tsx
           src/components/documents/posting-prompt.test.tsx
+          src/components/documents/linked-docs.test.tsx
           src/lib/collab-status.test.ts
           src/lib/legacy-notes-redirect.test.ts
           src/components/controls/controls.test.tsx
@@ -865,6 +866,31 @@ jobs:
               THEN
                 RAISE EXCEPTION 'document access requests table missing or different after upgrade';
               END IF;
+              -- Same definitions as apps/api/test/linked-documents-schema-db.test.ts (fresh install): project docs and task linked docs (.162).
+              IF (SELECT string_agg(conname || ': ' || pg_get_constraintdef(oid), ' | ' ORDER BY conname)
+                  FROM pg_constraint WHERE conrelid = 'public.project_drive_links'::regclass AND contype IN ('c', 'f'))
+                IS DISTINCT FROM 'project_drive_links_drive_fk: FOREIGN KEY (org_id, drive_id) REFERENCES drives(org_id, id) ON DELETE CASCADE | project_drive_links_linked_by_fkey: FOREIGN KEY (linked_by) REFERENCES users(id) ON DELETE SET NULL | project_drive_links_org_id_fkey: FOREIGN KEY (org_id) REFERENCES orgs(id) | project_drive_links_project_id_fkey: FOREIGN KEY (project_id) REFERENCES projects(id) ON DELETE CASCADE'
+                OR (SELECT string_agg(pg_get_indexdef(i.indexrelid), ' | ' ORDER BY c.relname)
+                  FROM pg_index i JOIN pg_class c ON c.oid = i.indexrelid
+                  WHERE i.indrelid = 'public.project_drive_links'::regclass AND NOT i.indisprimary)
+                IS DISTINCT FROM 'CREATE INDEX project_drive_links_drive_idx ON public.project_drive_links USING btree (org_id, drive_id) | CREATE UNIQUE INDEX project_drive_links_project_drive_key ON public.project_drive_links USING btree (project_id, drive_id)'
+                OR (SELECT string_agg(conname || ': ' || pg_get_constraintdef(oid), ' | ' ORDER BY conname)
+                  FROM pg_constraint WHERE conrelid = 'public.project_document_links'::regclass AND contype IN ('c', 'f'))
+                IS DISTINCT FROM 'project_document_links_document_fk: FOREIGN KEY (org_id, document_id) REFERENCES documents(org_id, id) ON DELETE CASCADE | project_document_links_linked_by_fkey: FOREIGN KEY (linked_by) REFERENCES users(id) ON DELETE SET NULL | project_document_links_org_id_fkey: FOREIGN KEY (org_id) REFERENCES orgs(id) | project_document_links_project_id_fkey: FOREIGN KEY (project_id) REFERENCES projects(id) ON DELETE CASCADE'
+                OR (SELECT string_agg(pg_get_indexdef(i.indexrelid), ' | ' ORDER BY c.relname)
+                  FROM pg_index i JOIN pg_class c ON c.oid = i.indexrelid
+                  WHERE i.indrelid = 'public.project_document_links'::regclass AND NOT i.indisprimary)
+                IS DISTINCT FROM 'CREATE INDEX project_document_links_document_idx ON public.project_document_links USING btree (org_id, document_id) | CREATE UNIQUE INDEX project_document_links_project_document_key ON public.project_document_links USING btree (project_id, document_id)'
+                OR (SELECT string_agg(conname || ': ' || pg_get_constraintdef(oid), ' | ' ORDER BY conname)
+                  FROM pg_constraint WHERE conrelid = 'public.task_document_links'::regclass AND contype IN ('c', 'f'))
+                IS DISTINCT FROM 'task_document_links_document_fk: FOREIGN KEY (org_id, document_id) REFERENCES documents(org_id, id) ON DELETE CASCADE | task_document_links_linked_by_fkey: FOREIGN KEY (linked_by) REFERENCES users(id) ON DELETE SET NULL | task_document_links_org_id_fkey: FOREIGN KEY (org_id) REFERENCES orgs(id) | task_document_links_task_fk: FOREIGN KEY (org_id, task_id) REFERENCES tasks(org_id, id) ON DELETE CASCADE'
+                OR (SELECT string_agg(pg_get_indexdef(i.indexrelid), ' | ' ORDER BY c.relname)
+                  FROM pg_index i JOIN pg_class c ON c.oid = i.indexrelid
+                  WHERE i.indrelid = 'public.task_document_links'::regclass AND NOT i.indisprimary)
+                IS DISTINCT FROM 'CREATE INDEX task_document_links_document_idx ON public.task_document_links USING btree (org_id, document_id) | CREATE UNIQUE INDEX task_document_links_task_document_key ON public.task_document_links USING btree (task_id, document_id)'
+              THEN
+                RAISE EXCEPTION 'project and task document link tables missing or different after upgrade';
+              END IF;
             END \$\$;
           "
           bash scripts/ci/snapshot-upgrade-data.sh "$RUNNER_TEMP/upgrade-after"
@@ -874,7 +900,8 @@ jobs:
         # (every existing install) must build the same set of tables, including
         # those that only upgrades create (ics_publish_tokens, user_two_step,
         # note_files, drives, documents, document_event_links, document_user_settings, document_suggestions, document_comments,
-        # document_comment_replies, document_block_authors, document_access_requests), and the same enum labels, functions,
+        # document_comment_replies, document_block_authors, document_access_requests, project_drive_links,
+        # project_document_links, task_document_links), and the same enum labels, functions,
         # triggers and columns: enum labels and trigger functions also come only
         # from upgrades.
         run: |
@@ -885,7 +912,7 @@ jobs:
           tables_sql="SELECT table_name FROM information_schema.tables WHERE table_schema = 'public' AND table_type = 'BASE TABLE' ORDER BY 1"
           psql "$fresh_url" -v ON_ERROR_STOP=1 -Atc "$tables_sql" > "$RUNNER_TEMP/tables-fresh.txt"
           psql "$DATABASE_URL" -v ON_ERROR_STOP=1 -Atc "$tables_sql" > "$RUNNER_TEMP/tables-upgraded.txt"
-          for table in ics_publish_tokens seat_statements user_two_step note_files drives documents document_event_links document_user_settings document_suggestions document_comments document_comment_replies document_block_authors document_access_requests deft_schema_migrations; do
+          for table in ics_publish_tokens seat_statements user_two_step note_files drives documents document_event_links document_user_settings document_suggestions document_comments document_comment_replies document_block_authors document_access_requests project_drive_links project_document_links task_document_links deft_schema_migrations; do
             grep -qx "$table" "$RUNNER_TEMP/tables-fresh.txt" || { echo "fresh install is missing $table" >&2; exit 1; }
           done
           diff --unified --label fresh-install --label upgraded "$RUNNER_TEMP/tables-fresh.txt" "$RUNNER_TEMP/tables-upgraded.txt"

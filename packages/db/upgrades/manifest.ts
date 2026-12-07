@@ -338,6 +338,7 @@ export const upgradeManifest = {
     {version:'0.3.0-preview.156',file:'0.3.0-preview.156-drives-suggestions.sql',description:'Link meeting-notes documents to calendar events, with an org-qualified document key and an event workspace check, keep the agent edit setting of each person, and keep agent edit suggestions for the person who asked to review'},
     {version:'0.3.0-preview.157',file:'0.3.0-preview.157-drives-comments.sql',description:'Add document comment threads and replies, and who wrote each block, with org-qualified keys and a workspace check on every person and action they name, and the document comment and mention notification labels'},
     {version:'0.3.0-preview.158',file:'0.3.0-preview.158-docs-access-requests.sql',description:'Add requests for access to a document, one pending per person and document, with an org-qualified document key and a workspace check on the requester and the decider, and the document suggestion, access request and suggestion expired notification labels'},
+    {version:'0.3.0-preview.162',file:'0.3.0-preview.162-project-docs.sql',description:'Add the drives and documents linked to a project and the documents linked to a task, as pointers that grant no access, with org-qualified keys, a workspace check on the project and on the person who linked, and removal with the project, task, drive or document'},
   ] satisfies UpgradeMigration[],
 } as const;
 
