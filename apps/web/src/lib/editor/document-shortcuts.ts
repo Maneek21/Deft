@@ -14,9 +14,32 @@
 //   Next.js router instead of opening a new tab (priority 1100, ahead of
 //   TipTap Link's priority 1000).
 
-import { Extension } from '@tiptap/core';
+import { Extension, type AnyExtension } from '@tiptap/core';
 import { Plugin, PluginKey } from '@tiptap/pm/state';
 import { parseInternalDocumentHref } from './wiki-link';
+
+/**
+ * Strips StarterKit's inherited `Mod-Alt-1/2/3` Heading shortcuts so Windows /
+ * Linux AltGr (`Ctrl+Alt`) combinations never toggle headings instead of typing
+ * characters. Heading levels and all other StarterKit options stay unchanged;
+ * `DocumentShortcuts` supplies the platform-verified heading bindings.
+ */
+export function stripInheritedHeadingShortcuts(starterKit: AnyExtension): AnyExtension {
+  return (starterKit as Extension).extend({
+    addExtensions() {
+      const parent = this.parent?.() ?? [];
+      return parent.map((child) =>
+        child.name === 'heading'
+          ? (child as AnyExtension & { extend: (config: { addKeyboardShortcuts: () => Record<string, never> }) => AnyExtension }).extend({
+            addKeyboardShortcuts() {
+              return {};
+            },
+          })
+          : child,
+      );
+    },
+  });
+}
 
 export type KeyEventLike = {
   key: string;

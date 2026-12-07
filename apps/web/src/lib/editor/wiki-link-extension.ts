@@ -6,17 +6,20 @@
 // (keeping `@` body mentions untouched behind DEFT_NATIVE_MENTIONS_ENABLED).
 
 import { Extension, type Editor, type Range } from '@tiptap/core';
-import { PluginKey, type Transaction } from '@tiptap/pm/state';
+import { PluginKey } from '@tiptap/pm/state';
 import { ReactRenderer } from '@tiptap/react';
 import Suggestion, { exitSuggestion, type SuggestionProps } from '@tiptap/suggestion';
 import tippy, { type Instance as TippyInstance } from 'tippy.js';
+import type * as Y from 'yjs';
 import { api } from '@/lib/api';
+import { encodeAnchor, resolveAnchor } from '@/lib/comment-anchors';
 import { paletteDocuments } from '@/lib/palette-documents';
 import { WikiLinkPopup, type WikiLinkPopupProps, type WikiLinkPopupRef } from '@/components/editor/wiki-link-popup';
 import { buildWikiLinkItems, parseRecentDocuments, wikiLinkContent, type WikiLinkItem } from './wiki-link';
 
 export type WikiLinkOptions = {
   documentId: string;
+  ydoc: Y.Doc | null;
   onNotice?: (text: string) => void;
   onSubpageCreated?: (createdDocumentId: string) => void;
 };
@@ -54,12 +57,15 @@ async function createSubpage(parentDocumentId: string, title: string): Promise<
 }
 
 /**
- * Inserts a sub-page link after the async create finishes, mapping the original
- * `[[query` range through any concurrent local or Yjs transactions so
- * collaborators' edits never misplace the link.
+ * Inserts a sub-page link after the async create finishes, preserving the
+ * original `[[query` range as Yjs relative positions (lib/comment-anchors.ts)
+ * so concurrent edits and Yjs block replacements never misplace the link.
+ * Never falls back to overwriting an unrelated selection if the trigger was
+ * deleted while the request was in flight.
  */
 async function createAndInsertSubpage(
   editor: Editor,
+  ydoc: Y.Doc,
   initialRange: Range,
   parentDocumentId: string,
   title: string,
@@ -67,14 +73,13 @@ async function createAndInsertSubpage(
   onSubpageCreated?: (id: string) => void,
   onStateChange?: (creating: boolean) => void,
 ): Promise<void> {
-  let from = initialRange.from;
-  let to = initialRange.to;
-  const track = ({ transaction }: { transaction: Transaction }) => {
-    if (!transaction.docChanged) return;
-    from = transaction.mapping.map(from, 1);
-    to = transaction.mapping.map(to, -1);
-  };
-  editor.on('transaction', track);
+  let anchor: { from: string; to: string };
+  try {
+    anchor = encodeAnchor(ydoc, initialRange.from, initialRange.to, editor.state);
+  } catch {
+    onNotice?.('Could not locate the link position in this document.');
+    return;
+  }
   onStateChange?.(true);
   try {
     const outcome = await createSubpage(parentDocumentId, title);
@@ -84,20 +89,23 @@ async function createAndInsertSubpage(
     }
     onSubpageCreated?.(outcome.id);
     if (editor.isDestroyed || !editor.isEditable) return;
-    const content = wikiLinkContent(outcome.title, `/d/${encodeURIComponent(outcome.id)}`);
-    const maxPos = editor.state.doc.content.size;
-    const clampedFrom = Math.max(0, Math.min(from, maxPos));
-    const clampedTo = Math.max(clampedFrom, Math.min(to, maxPos));
-    const sliceText = clampedTo > clampedFrom
-      ? editor.state.doc.textBetween(clampedFrom, clampedTo, '\n')
+    const resolved = resolveAnchor(ydoc, anchor, editor.state);
+    const sliceText = resolved
+      ? editor.state.doc.textBetween(resolved.from, resolved.to, '\n')
       : '';
-    if (sliceText.startsWith('[[')) {
-      editor.chain().focus().insertContentAt({ from: clampedFrom, to: clampedTo }, content).run();
-    } else {
-      editor.chain().focus().insertContent(content).run();
+    if (!resolved || !sliceText.startsWith('[[') || sliceText.includes('\n')) {
+      onNotice?.(`Sub-page “${outcome.title}” was created, but the [[ trigger was removed before the link could be inserted.`);
+      return;
+    }
+    const content = wikiLinkContent(outcome.title, `/d/${encodeURIComponent(outcome.id)}`);
+    const selectionInAnchor = editor.state.selection.from >= resolved.from && editor.state.selection.to <= resolved.to;
+    editor.commands.insertContentAt({ from: resolved.from, to: resolved.to }, content, {
+      updateSelection: selectionInAnchor,
+    });
+    if (selectionInAnchor) {
+      editor.commands.focus();
     }
   } finally {
-    editor.off('transaction', track);
     onStateChange?.(false);
   }
 }
@@ -108,6 +116,7 @@ export const WikiLink = Extension.create<WikiLinkOptions>({
   addOptions() {
     return {
       documentId: '',
+      ydoc: null,
       onNotice: undefined,
       onSubpageCreated: undefined,
     };
@@ -115,7 +124,8 @@ export const WikiLink = Extension.create<WikiLinkOptions>({
 
   addProseMirrorPlugins() {
     const documentId = this.options.documentId;
-    if (!documentId) return [];
+    const ydoc = this.options.ydoc;
+    if (!documentId || !ydoc) return [];
     let searchRequestId = 0;
     let searchError: string | undefined;
     let creating = false;
@@ -188,6 +198,7 @@ export const WikiLink = Extension.create<WikiLinkOptions>({
           if (creating) return;
           void createAndInsertSubpage(
             editor,
+            ydoc,
             range,
             documentId,
             props.title,

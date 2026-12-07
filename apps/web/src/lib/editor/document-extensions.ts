@@ -33,7 +33,7 @@ import { documentSchemaExtensions } from '@deft/doc-schema/extensions';
 import { SlashMenu } from './slash-menu-extension';
 import { NativeMention } from './native-mention-extension';
 import { WikiLink } from './wiki-link-extension';
-import { DocumentReadOnlyLinkNav, DocumentShortcuts } from './document-shortcuts';
+import { DocumentReadOnlyLinkNav, DocumentShortcuts, stripInheritedHeadingShortcuts } from './document-shortcuts';
 import { DocumentImageWithView } from './blocks/document-image';
 import { TaskViewWithView } from '@/components/documents/task-view-node';
 import { AgentHighlights } from './agent-highlights';
@@ -133,6 +133,7 @@ export const DocumentImageUpload = Extension.create<{ upload: ImageUpload | null
  */
 function documentViewExtensions(mode: 'live' | 'read-only'): Extensions {
   return documentSchemaExtensions().map((extension): AnyExtension => {
+    if (mode === 'live' && extension.name === 'starterKit') return stripInheritedHeadingShortcuts(extension);
     if (extension.name === 'image') return DocumentImageWithView;
     // Drives S4: a live task view, its rows read for each viewer and never stored.
     if (extension.name === 'taskView') return TaskViewWithView;
@@ -276,6 +277,7 @@ export function createDocumentExtensions(i: {
     SlashMenu.configure({ surface: 'document' }),
     ...(i.documentId ? [WikiLink.configure({
       documentId: i.documentId,
+      ydoc: i.ydoc,
       onNotice: i.onNotice,
       onSubpageCreated: i.onSubpageCreated,
     })] : []),

@@ -192,9 +192,9 @@ export function DocumentEditor({
   const openLinkEditor = useCallback(() => {
     const current = editorRef.current;
     if (!current) return;
-    const next = readLinkPopoverState(current);
+    const next = readLinkPopoverState(current, ydoc);
     if (next) setLinkPopover(next);
-  }, []);
+  }, [ydoc]);
   const upload = useCallback<ImageUpload>(async (file) => {
     try {
       const res = await api.upload(`/api/upload?document_id=${encodeURIComponent(documentId)}`, file);
@@ -277,7 +277,13 @@ export function DocumentEditor({
       {editor && editable && <DocumentToolbar editor={editor} onOpenLink={openLinkEditor} />}
       <EditorContent editor={editor} />
       {editor && editable && linkPopover && (
-        <InlineLinkPopover editor={editor} state={linkPopover} onClose={() => setLinkPopover(null)} />
+        <InlineLinkPopover
+          editor={editor}
+          ydoc={ydoc}
+          state={linkPopover}
+          onClose={() => setLinkPopover(null)}
+          onNotice={reportNotice}
+        />
       )}
       {editor && onComment && <CommentButton editor={editor} ydoc={ydoc} onComment={onComment} />}
       {editor && authors && <AuthorshipHover editor={editor} authors={authors} readAt={authorsReadAt} names={names} onStale={onAuthorsStale} />}

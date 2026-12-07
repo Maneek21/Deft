@@ -9,15 +9,19 @@ import {
   parseRecentDocuments,
   wikiLinkContent,
 } from './editor/wiki-link';
+import { resolveExtensions } from '@tiptap/core';
+import StarterKit from '@tiptap/starter-kit';
 import {
   headingLevelForKeyEvent,
   isMacPlatform,
   isSelectionLinkShortcut,
+  stripInheritedHeadingShortcuts,
 } from './editor/document-shortcuts';
 import {
   isDocHistoryBackShortcut,
   isDocHistoryForwardShortcut,
   isEditableEventTarget,
+  isNativeFormFieldTarget,
   isPrintShortcut,
   isQuickFindShortcut,
   isShortcutsHelpShortcut,
@@ -177,11 +181,28 @@ test('global shortcuts cleanly separate Cmd/Ctrl+P Quick Find, Cmd/Ctrl+Shift+P 
   assert.equal(isShortcutsHelpShortcut({ ...base, shiftKey: true, key: '?' }), true);
   assert.equal(isShortcutsHelpShortcut({ ...base, metaKey: true, shiftKey: true, key: '?' }), false);
 
-  // Editable target check
+  // Editable target & browser-owned form field checks
+  assert.equal(isNativeFormFieldTarget({ tagName: 'INPUT' } as unknown as EventTarget), true);
+  assert.equal(isNativeFormFieldTarget({ tagName: 'TEXTAREA' } as unknown as EventTarget), true);
+  assert.equal(isNativeFormFieldTarget({ tagName: 'SELECT' } as unknown as EventTarget), true);
+  assert.equal(isNativeFormFieldTarget({ tagName: 'DIV', isContentEditable: true } as unknown as EventTarget), false);
   assert.equal(isEditableEventTarget({ tagName: 'INPUT' } as unknown as EventTarget), true);
   assert.equal(isEditableEventTarget({ tagName: 'TEXTAREA' } as unknown as EventTarget), true);
   assert.equal(isEditableEventTarget({ tagName: 'DIV', isContentEditable: true } as unknown as EventTarget), true);
   assert.equal(isEditableEventTarget({ tagName: 'BUTTON', isContentEditable: false } as unknown as EventTarget), false);
+});
+
+test('stripInheritedHeadingShortcuts removes StarterKit Mod-Alt-1/2/3 while preserving heading levels and undoRedo config', () => {
+  const patched = stripInheritedHeadingShortcuts(StarterKit.configure({ heading: { levels: [1, 2, 3] }, undoRedo: false }));
+  const flat = resolveExtensions([patched]);
+  const heading = flat.find((ext) => ext.name === 'heading') as unknown as {
+    options: { levels: number[] };
+    config: { addKeyboardShortcuts?: () => Record<string, unknown> };
+  } | undefined;
+  assert.ok(heading, 'heading node must remain registered');
+  assert.deepEqual(heading.options.levels, [1, 2, 3]);
+  assert.deepEqual(heading.config.addKeyboardShortcuts?.(), {});
+  assert.equal(flat.some((ext) => ext.name === 'undoRedo'), false);
 });
 
 test('DocumentHistoryStack navigates back/forward across visited documents and resets on session switch', () => {

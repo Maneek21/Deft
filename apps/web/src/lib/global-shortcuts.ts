@@ -59,12 +59,19 @@ export function isShortcutsHelpShortcut(event: KeyEventLike): boolean {
   return event.key === '?';
 }
 
+/** True when a keyboard event originated inside a browser-owned form control (input, textarea, select). */
+export function isNativeFormFieldTarget(target: EventTarget | null): boolean {
+  if (!target || typeof target !== 'object') return false;
+  const el = target as { tagName?: string };
+  const tag = typeof el.tagName === 'string' ? el.tagName.toUpperCase() : '';
+  return tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT';
+}
+
 /** True when a keyboard event originated inside an input, textarea, select, or contentEditable element. */
 export function isEditableEventTarget(target: EventTarget | null): boolean {
+  if (isNativeFormFieldTarget(target)) return true;
   if (!target || typeof target !== 'object') return false;
-  const el = target as { tagName?: string; isContentEditable?: boolean; closest?: (sel: string) => unknown };
-  const tag = typeof el.tagName === 'string' ? el.tagName.toUpperCase() : '';
-  if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return true;
+  const el = target as { isContentEditable?: boolean; closest?: (sel: string) => unknown };
   if (el.isContentEditable === true) return true;
   if (typeof el.closest === 'function' && el.closest('[contenteditable="true"]')) return true;
   return false;

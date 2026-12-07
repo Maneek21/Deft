@@ -2,33 +2,48 @@
 
 // Floating inline link editor opened by Cmd/Ctrl+K when text is selected in
 // the editable document body (or from the toolbar Link button).
+//
+// Preserves the target range as Yjs relative positions (lib/comment-anchors.ts)
+// so concurrent collaborator edits and Yjs block replacements never drift the
+// selection; refuses to apply or remove when the anchor no longer resolves.
 
 import { useEffect, useRef, useState, type FormEvent } from 'react';
+import { getMarkRange } from '@tiptap/core';
 import type { Editor } from '@tiptap/react';
-import type { Transaction } from '@tiptap/pm/state';
+import type * as Y from 'yjs';
 import { Check, Link2, Trash2, X } from 'lucide-react';
+import { encodeAnchor, resolveAnchor } from '@/lib/comment-anchors';
 import { normalizeLinkHref } from '@/lib/editor/wiki-link';
 
 export type InlineLinkState = {
-  from: number;
-  to: number;
+  anchor: { from: string; to: string };
   initialHref: string;
   hasExistingLink: boolean;
   top: number;
   left: number;
 };
 
-/** Computes a clamped viewport position for the popover from the current editor selection. */
-export function readLinkPopoverState(editor: Editor): InlineLinkState | null {
+/** Computes a Yjs-anchored popover state from the current editor selection. */
+export function readLinkPopoverState(editor: Editor, ydoc: Y.Doc): InlineLinkState | null {
   if (editor.isDestroyed || !editor.isEditable) return null;
-  const { from, to, empty } = editor.state.selection;
+  const { from, to, empty, $from } = editor.state.selection;
   const hasExistingLink = editor.isActive('link');
-  if (empty && !hasExistingLink) return null;
+  let rangeFrom = from;
+  let rangeTo = to;
+  if (empty) {
+    if (!hasExistingLink) return null;
+    const linkType = editor.state.schema.marks.link;
+    const markRange = linkType ? getMarkRange($from, linkType) : null;
+    if (!markRange || markRange.from >= markRange.to) return null;
+    rangeFrom = markRange.from;
+    rangeTo = markRange.to;
+  }
   const attrs = editor.getAttributes('link') as { href?: unknown };
   const initialHref = typeof attrs.href === 'string' ? attrs.href : '';
   try {
-    const start = editor.view.coordsAtPos(from);
-    const end = editor.view.coordsAtPos(to);
+    const anchor = encodeAnchor(ydoc, rangeFrom, rangeTo, editor.state);
+    const start = editor.view.coordsAtPos(rangeFrom);
+    const end = editor.view.coordsAtPos(rangeTo);
     const width = 320;
     const height = 84;
     const rawLeft = Math.min(start.left, end.left);
@@ -37,7 +52,7 @@ export function readLinkPopoverState(editor: Editor): InlineLinkState | null {
     const top = below + height > window.innerHeight
       ? Math.max(Math.min(start.top, end.top) - height - 8, 12)
       : below;
-    return { from, to, initialHref, hasExistingLink, top, left };
+    return { anchor: { from: anchor.from, to: anchor.to }, initialHref, hasExistingLink, top, left };
   } catch {
     return null;
   }
@@ -45,21 +60,23 @@ export function readLinkPopoverState(editor: Editor): InlineLinkState | null {
 
 export function InlineLinkPopover({
   editor,
+  ydoc,
   state,
   onClose,
+  onNotice,
 }: {
   editor: Editor;
+  ydoc: Y.Doc;
   state: InlineLinkState;
   onClose: () => void;
+  onNotice?: (text: string) => void;
 }) {
   const [value, setValue] = useState(state.initialHref);
   const [error, setError] = useState<string | null>(null);
   const inputRef = useRef<HTMLInputElement>(null);
   const containerRef = useRef<HTMLFormElement>(null);
-  const rangeRef = useRef({ from: state.from, to: state.to });
 
   useEffect(() => {
-    rangeRef.current = { from: state.from, to: state.to };
     setValue(state.initialHref);
     setError(null);
     const timer = window.setTimeout(() => {
@@ -68,19 +85,6 @@ export function InlineLinkPopover({
     }, 0);
     return () => window.clearTimeout(timer);
   }, [state]);
-
-  // Keep the saved selection mapped through any concurrent collaborator edits while the popover is open.
-  useEffect(() => {
-    const onTransaction = ({ transaction }: { transaction: Transaction }) => {
-      if (!transaction.docChanged) return;
-      rangeRef.current = {
-        from: transaction.mapping.map(rangeRef.current.from, 1),
-        to: transaction.mapping.map(rangeRef.current.to, -1),
-      };
-    };
-    editor.on('transaction', onTransaction);
-    return () => { editor.off('transaction', onTransaction); };
-  }, [editor]);
 
   useEffect(() => {
     const onPointerDown = (event: MouseEvent) => {
@@ -104,12 +108,7 @@ export function InlineLinkPopover({
     };
   }, [editor, onClose]);
 
-  const applyRange = () => {
-    const maxPos = editor.state.doc.content.size;
-    const from = Math.max(0, Math.min(rangeRef.current.from, maxPos));
-    const to = Math.max(from, Math.min(rangeRef.current.to, maxPos));
-    return { from, to };
-  };
+  const resolveCurrentRange = () => resolveAnchor(ydoc, state.anchor, editor.state);
 
   const handleSubmit = (event: FormEvent) => {
     event.preventDefault();
@@ -122,29 +121,34 @@ export function InlineLinkPopover({
       onClose();
       return;
     }
-    const { from, to } = applyRange();
-    const chain = editor.chain().focus().setTextSelection({ from, to });
+    const resolved = resolveCurrentRange();
+    if (!resolved) {
+      onNotice?.('The selected text changed before the link could be applied.');
+      onClose();
+      return;
+    }
+    const chain = editor.chain().focus().setTextSelection(resolved);
     if (normalized.href === null) {
-      if (from === to) chain.extendMarkRange('link').unsetLink().run();
-      else chain.unsetLink().run();
+      chain.unsetLink().run();
     } else {
-      const attrs = {
+      chain.setLink({
         href: normalized.href,
         target: normalized.internal ? null : '_blank',
         rel: normalized.internal ? null : 'noopener noreferrer nofollow',
-      };
-      if (from === to) chain.extendMarkRange('link').setLink(attrs).run();
-      else chain.setLink(attrs).run();
+      }).run();
     }
     onClose();
   };
 
   const handleRemove = () => {
     if (!editor.isDestroyed && editor.isEditable) {
-      const { from, to } = applyRange();
-      const chain = editor.chain().focus().setTextSelection({ from, to });
-      if (from === to) chain.extendMarkRange('link').unsetLink().run();
-      else chain.unsetLink().run();
+      const resolved = resolveCurrentRange();
+      if (!resolved) {
+        onNotice?.('The selected text changed before the link could be removed.');
+        onClose();
+        return;
+      }
+      editor.chain().focus().setTextSelection(resolved).unsetLink().run();
     }
     onClose();
   };

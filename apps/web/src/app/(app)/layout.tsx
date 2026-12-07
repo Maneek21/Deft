@@ -37,6 +37,7 @@ import {
   isDocHistoryBackShortcut,
   isDocHistoryForwardShortcut,
   isEditableEventTarget,
+  isNativeFormFieldTarget,
   isPrintShortcut,
   isShortcutsHelpShortcut,
   isToggleSidebarShortcut,
@@ -458,7 +459,7 @@ export default function AppLayout({ children }: { children: React.ReactNode }) {
         return;
       }
 
-      if (isPrintShortcut(e)) {
+      if (!isNativeFormFieldTarget(e.target) && isPrintShortcut(e)) {
         e.preventDefault();
         if (pathname.startsWith('/d/')) void printCurrentDocument();
         else window.print();
