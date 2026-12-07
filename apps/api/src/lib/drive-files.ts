@@ -34,6 +34,7 @@ import { db } from './db.js';
 import { roleAtLeast } from './document-access.js';
 import { driveAccess, lockActorInTx, type DriveAccess, type DriveActor } from './drive-locks.js';
 import { localFileStore } from './file-store.js';
+import { logNumber } from './log-metadata.js';
 
 type Tx = Parameters<Parameters<typeof db.transaction>[0]>[0];
 type Reader = Pick<typeof db, 'select' | 'execute'>;
@@ -79,7 +80,7 @@ const trashCutoff = () => new Date(Date.now() - DRIVE_FILE_TRASH_DAYS * 24 * 60 
  */
 export function cleanDriveFileName(raw: string): string | null {
   // eslint-disable-next-line no-control-regex
-  const name = raw.normalize('NFC').replace(/[\u0000-\u001f\u007f-\u009f؜‎‏ -‮⁦-⁩﻿]/g, '')
+  const name = raw.normalize('NFC').replace(/[\u0000-\u001f\u007f-\u009f\u061c\u200e\u200f\u2028-\u202e\u2066-\u2069\ufeff]/g, '')
     .replace(/[\\/]/g, '_').trim();
   if (!name || name === '.' || name === '..' || [...name].length > MAX_DRIVE_FILE_NAME) return null;
   return name;
@@ -554,7 +555,7 @@ async function deleteStoredBytes(keys: string[]): Promise<number> {
   for (const key of keys) {
     try { await localFileStore.delete(key); } catch { failed += 1; }
   }
-  if (failed > 0) console.warn(`[drive-files] ${failed} stored file(s) need cleanup retry`);
+  if (failed > 0) console.warn(`[drive-files] ${logNumber(failed)} stored file(s) need cleanup retry`);
   return failed;
 }
 

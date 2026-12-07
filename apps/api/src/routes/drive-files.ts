@@ -69,7 +69,7 @@ function failed(c: Context, error: unknown, what: string): Response {
     return refuse(c, { status: 400, code: error.code === 'INCOMPLETE' ? 'UPLOAD_INCOMPLETE' : 'UPLOAD_CANCELLED', message: error.message });
   }
   if (isLockTimeout(error)) return busy(c);
-  console.error(`[drive-files] failed to ${what}`);
+  console.error('[drive-files] a request failed');
   return c.json({ error: `Failed to ${what}`, code: 'INTERNAL_ERROR' }, 500);
 }
 
