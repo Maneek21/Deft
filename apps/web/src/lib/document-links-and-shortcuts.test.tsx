@@ -1,4 +1,6 @@
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+import path from 'node:path';
 import test from 'node:test';
 import { createElement } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
@@ -29,6 +31,7 @@ import {
 } from './global-shortcuts';
 import { DocumentHistoryStack, normalizeDocumentPath } from './document-history-nav';
 import { MentionedInPill, mentionedInLabel } from '@/components/documents/mentioned-in-pill';
+import { WikiLinkPopup } from '@/components/editor/wiki-link-popup';
 import { KeyboardShortcutList } from '@/components/keyboard-shortcuts';
 
 test('wiki-link helpers build deduped doc options and sub-page creation item', () => {
@@ -282,4 +285,31 @@ test('KeyboardShortcutList renders platform-aware Documents and Global shortcuts
   assert.match(winHtml, /Ctrl/);
   assert.match(winHtml, /Shift/);
   assert.doesNotMatch(winHtml, /⌥/);
+});
+
+test('WikiLinkPopup shows Searching… while pending and always shows Create sub-page once 1 char is typed', () => {
+  const pendingHtml = renderToStaticMarkup(createElement(WikiLinkPopup, {
+    items: [],
+    query: 'R',
+    loading: true,
+    command: () => {},
+  }));
+  assert.match(pendingHtml, /Searching…/);
+  assert.doesNotMatch(pendingHtml, /No matching documents/);
+  assert.match(pendingHtml, /Create sub-page “R”/);
+
+  const settledEmptyHtml = renderToStaticMarkup(createElement(WikiLinkPopup, {
+    items: [],
+    query: 'Release Subpage',
+    loading: false,
+    command: () => {},
+  }));
+  assert.doesNotMatch(settledEmptyHtml, /Searching…/);
+  assert.match(settledEmptyHtml, /No matching documents/);
+  assert.match(settledEmptyHtml, /Create sub-page “Release Subpage”/);
+});
+
+test('document editor CSS styles all internal and external link marks with primary colour and underline', () => {
+  const css = readFileSync(path.resolve(process.cwd(), 'src/app/globals.css'), 'utf8');
+  assert.match(css, /\.deft-document-editor a\[href\]\s*\{[^}]*color:\s*var\(--primary\)[^}]*text-decoration:\s*underline/s);
 });

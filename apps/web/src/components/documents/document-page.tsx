@@ -405,15 +405,35 @@ export function DocumentPage({ documentId, reviewId = null, commentId = null }: 
   );
   const exportEnabled = capabilities.data?.import_export_enabled === true;
   const [exporting, setExporting] = useState(false);
+  const [panel, setPanel] = useState<PanelTab | null>(commentId ? 'comments' : null);
+  // Defer the workspace backlinks query until after initial document paint (or
+  // immediately when the Mentions panel opens) so opening a document never
+  // contends with the backlinks scan on large workspaces.
+  const [mentionedInReady, setMentionedInReady] = useState(false);
+  useEffect(() => {
+    setMentionedInReady(false);
+    if (!document || lostAccess) return;
+    const win = window as Window & {
+      requestIdleCallback?: (cb: () => void, opts?: { timeout: number }) => number;
+      cancelIdleCallback?: (id: number) => void;
+    };
+    if (typeof win.requestIdleCallback === 'function') {
+      const id = win.requestIdleCallback(() => setMentionedInReady(true), { timeout: 600 });
+      return () => win.cancelIdleCallback?.(id);
+    }
+    const timer = setTimeout(() => setMentionedInReady(true), 150);
+    return () => clearTimeout(timer);
+  }, [document?.id, lostAccess]);
   // Shares MentionsPanel's SWR cache key so opening the panel reuses the same response.
-  const mentionedInKey = document && !lostAccess ? documentMentionedInKey(scope, documentId) : null;
+  const mentionedInKey = document && !lostAccess && (mentionedInReady || panel === 'mentions')
+    ? documentMentionedInKey(scope, documentId)
+    : null;
   const mentionedIn = useSWR<{ mentioned_in: MentionedIn[] }>(mentionedInKey, fetchScopedJson, {
-    revalidateOnFocus: true,
+    revalidateOnFocus: false,
+    dedupingInterval: 30_000,
     shouldRetryOnError: false,
   });
   const mentionedInCount = Array.isArray(mentionedIn.data?.mentioned_in) ? mentionedIn.data.mentioned_in.length : 0;
-
-  const [panel, setPanel] = useState<PanelTab | null>(commentId ? 'comments' : null);
   const [dialog, setDialog] = useState<'share' | 'move' | 'delete' | null>(null);
   const [message, setMessage] = useState<{ tone: 'info' | 'warn'; text: string } | null>(null);
   const [deleting, setDeleting] = useState(false);

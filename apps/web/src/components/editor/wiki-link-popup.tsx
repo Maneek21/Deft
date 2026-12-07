@@ -13,15 +13,27 @@ export type WikiLinkPopupProps = {
   query: string;
   loading?: boolean;
   creating?: boolean;
+  canCreateSubpage?: boolean;
   error?: string;
   command: (item: WikiLinkItem) => void;
 };
 
+const MAX_SUBPAGE_TITLE_LENGTH = 500;
+
 export const WikiLinkPopup = forwardRef<WikiLinkPopupRef, WikiLinkPopupProps>(
-  function WikiLinkPopup({ items, query, loading = false, creating = false, error, command }, ref) {
+  function WikiLinkPopup({ items, query, loading = false, creating = false, canCreateSubpage = true, error, command }, ref) {
+    const trimmedQuery = query.trim().slice(0, MAX_SUBPAGE_TITLE_LENGTH);
+    const docItems = items.filter((item): item is Extract<WikiLinkItem, { kind: 'doc' }> => item.kind === 'doc');
+    const existingCreate = items.find((item): item is Extract<WikiLinkItem, { kind: 'create' }> => item.kind === 'create') ?? null;
+    // Always show the "Create sub-page" row once at least one character is typed,
+    // without waiting for the search response.
+    const createItem = existingCreate
+      ?? (canCreateSubpage && trimmedQuery.length > 0 ? { kind: 'create' as const, title: trimmedQuery } : null);
+    const effectiveItems: WikiLinkItem[] = createItem ? [...docItems, createItem] : docItems;
+
     const [index, setIndex] = useState(0);
     const itemRefs = useRef<Array<HTMLButtonElement | null>>([]);
-    const selected = Math.min(index, Math.max(0, items.length - 1));
+    const selected = Math.min(index, Math.max(0, effectiveItems.length - 1));
 
     useEffect(() => {
       setIndex(0);
@@ -35,23 +47,20 @@ export const WikiLinkPopup = forwardRef<WikiLinkPopupRef, WikiLinkPopupProps>(
       onKeyDown(event: KeyboardEvent) {
         if (event.isComposing) return false;
         if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
-          if (items.length === 0) return false;
+          if (effectiveItems.length === 0) return false;
           event.preventDefault();
-          setIndex((selected + (event.key === 'ArrowDown' ? 1 : -1) + items.length) % items.length);
+          setIndex((selected + (event.key === 'ArrowDown' ? 1 : -1) + effectiveItems.length) % effectiveItems.length);
           return true;
         }
         if (event.key === 'Enter' || event.key === 'Tab') {
-          if (items.length === 0) return false;
+          if (effectiveItems.length === 0) return false;
           event.preventDefault();
-          if (!creating && items[selected]) command(items[selected]!);
+          if (!creating && effectiveItems[selected]) command(effectiveItems[selected]!);
           return true;
         }
         return false;
       },
-    }), [items, selected, creating, command]);
-
-    const docItems = items.filter((item): item is Extract<WikiLinkItem, { kind: 'doc' }> => item.kind === 'doc');
-    const createItem = items.find((item): item is Extract<WikiLinkItem, { kind: 'create' }> => item.kind === 'create') ?? null;
+    }), [effectiveItems, selected, creating, command]);
 
     return (
       <div
@@ -68,9 +77,9 @@ export const WikiLinkPopup = forwardRef<WikiLinkPopupRef, WikiLinkPopupProps>(
             Creating sub-page…
           </div>
         )}
-        {!creating && loading && items.length === 0 && (
+        {!creating && loading && (
           <div className="px-2.5 py-2 text-[12px]" style={{ color: 'var(--on-surface-variant)' }}>
-            Searching documents…
+            Searching…
           </div>
         )}
         {!creating && error && (
@@ -78,9 +87,9 @@ export const WikiLinkPopup = forwardRef<WikiLinkPopupRef, WikiLinkPopupProps>(
             {error}
           </div>
         )}
-        {!creating && !loading && !error && items.length === 0 && (
+        {!creating && !loading && !error && docItems.length === 0 && (
           <div className="px-2.5 py-2 text-[12px]" style={{ color: 'var(--on-surface-variant)' }}>
-            {query.trim() ? 'No matching documents' : 'No recent documents yet — type a title to create a sub-page'}
+            {trimmedQuery ? 'No matching documents' : 'No recent documents yet — type a title to create a sub-page'}
           </div>
         )}
         {!creating && docItems.length > 0 && (
@@ -89,7 +98,7 @@ export const WikiLinkPopup = forwardRef<WikiLinkPopupRef, WikiLinkPopupProps>(
               className="px-2.5 pb-1 pt-1.5 text-[10px] font-semibold uppercase tracking-wider"
               style={{ color: 'var(--outline)' }}
             >
-              {query.trim() ? 'Documents' : 'Recent documents'}
+              {trimmedQuery ? 'Documents' : 'Recent documents'}
             </div>
             {docItems.map((item, i) => {
               const isSelected = selected === i;
@@ -122,8 +131,8 @@ export const WikiLinkPopup = forwardRef<WikiLinkPopupRef, WikiLinkPopupProps>(
         )}
         {!creating && createItem && (
           <div
-            className={docItems.length > 0 ? 'mt-1 border-t pt-1' : ''}
-            style={docItems.length > 0 ? { borderColor: 'var(--outline-variant)' } : undefined}
+            className={docItems.length > 0 || loading ? 'mt-1 border-t pt-1' : ''}
+            style={docItems.length > 0 || loading ? { borderColor: 'var(--outline-variant)' } : undefined}
           >
             {(() => {
               const createIdx = docItems.length;

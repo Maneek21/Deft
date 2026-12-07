@@ -553,7 +553,17 @@ input:focus, textarea:focus {
 .deft-editor ul { list-style: disc; padding-left: 20px; margin: 4px 0; }
 .deft-editor ol { list-style: decimal; padding-left: 20px; margin: 4px 0; }
 .deft-editor li { margin: 2px 0; }
-.deft-editor .deft-link { color: var(--primary); text-decoration: underline; cursor: pointer; }
+.deft-editor .deft-link,
+.deft-document-editor a[href] {
+  color: var(--primary);
+  text-decoration: underline;
+  text-underline-offset: 2px;
+  text-decoration-thickness: 1px;
+  cursor: pointer;
+}
+.deft-document-editor a[href]:hover {
+  opacity: 0.85;
+}
 .deft-mention-pill {
   display: inline-block;
   background: rgba(212,168,83,0.15);

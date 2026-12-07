@@ -129,19 +129,32 @@ export const WikiLink = Extension.create<WikiLinkOptions>({
     const ydoc = this.options.ydoc;
     if (!documentId || !ydoc) return [];
     let searchRequestId = 0;
+    let settledRequestId = 0;
+    let latestQuery = '';
     let searchError: string | undefined;
     let creating = false;
     let activeRenderer: ReactRenderer<WikiLinkPopupRef, WikiLinkPopupProps> | null = null;
     let lastProps: SuggestionProps<WikiLinkItem, WikiLinkItem> | null = null;
 
-    const refreshPopup = (loading: boolean) => {
+    const refreshPopup = (hintLoading: boolean) => {
       if (!activeRenderer || !lastProps) return;
+      const loading = hintLoading || settledRequestId < searchRequestId;
+      const canCreateSubpage = this.editor.isEditable;
+      const items = loading
+        ? buildWikiLinkItems({
+            docs: [],
+            query: lastProps.query,
+            currentDocumentId: documentId,
+            canCreateSubpage,
+          })
+        : lastProps.items;
       activeRenderer.updateProps({
-        items: lastProps.items,
+        items,
         query: lastProps.query,
         command: lastProps.command,
         loading,
         creating,
+        canCreateSubpage,
         error: loading ? undefined : searchError,
       });
     };
@@ -162,6 +175,7 @@ export const WikiLink = Extension.create<WikiLinkOptions>({
         },
         items: async ({ query }) => {
           const reqId = ++searchRequestId;
+          latestQuery = query;
           searchError = undefined;
           const trimmed = query.trim();
           try {
@@ -171,8 +185,14 @@ export const WikiLink = Extension.create<WikiLinkOptions>({
             if (!res.ok) throw new Error('Could not load documents');
             const data = await res.json();
             if (reqId !== searchRequestId) {
-              return lastProps?.items ?? [];
+              return buildWikiLinkItems({
+                docs: [],
+                query: latestQuery,
+                currentDocumentId: documentId,
+                canCreateSubpage: this.editor.isEditable,
+              });
             }
+            settledRequestId = reqId;
             const docs = trimmed ? paletteDocuments(data, 8) : parseRecentDocuments(data, 8);
             return buildWikiLinkItems({
               docs,
@@ -182,11 +202,12 @@ export const WikiLink = Extension.create<WikiLinkOptions>({
             });
           } catch {
             if (reqId === searchRequestId) {
+              settledRequestId = reqId;
               searchError = 'Could not load documents.';
             }
             return buildWikiLinkItems({
               docs: [],
-              query,
+              query: latestQuery,
               currentDocumentId: documentId,
               canCreateSubpage: this.editor.isEditable,
             });
@@ -216,26 +237,27 @@ export const WikiLink = Extension.create<WikiLinkOptions>({
           let popup: TippyInstance[] = [];
           let sizeObserver: ResizeObserver | null = null;
 
-          const update = (props: SuggestionProps<WikiLinkItem, WikiLinkItem>, loading: boolean) => {
+          const ensureMounted = (props: SuggestionProps<WikiLinkItem, WikiLinkItem>, hintLoading: boolean) => {
             lastProps = props;
-            refreshPopup(loading);
-            if (props.clientRect) {
-              popup[0]?.setProps({ getReferenceClientRect: props.clientRect as () => DOMRect });
-            }
-          };
-
-          return {
-            onStart: (props) => {
-              lastProps = props;
+            const isLoading = hintLoading || settledRequestId < searchRequestId;
+            if (!activeRenderer) {
               activeRenderer = new ReactRenderer<WikiLinkPopupRef, WikiLinkPopupProps>(WikiLinkPopup, {
                 editor: props.editor,
                 props: {
-                  items: props.items,
+                  items: isLoading
+                    ? buildWikiLinkItems({
+                        docs: [],
+                        query: props.query,
+                        currentDocumentId: documentId,
+                        canCreateSubpage: this.editor.isEditable,
+                      })
+                    : props.items,
                   query: props.query,
                   command: props.command,
-                  loading: false,
+                  loading: isLoading,
                   creating,
-                  error: searchError,
+                  canCreateSubpage: this.editor.isEditable,
+                  error: isLoading ? undefined : searchError,
                 },
               });
               if (props.clientRect) {
@@ -263,9 +285,19 @@ export const WikiLink = Extension.create<WikiLinkOptions>({
                 void popup[0]?.popperInstance?.update();
               });
               sizeObserver.observe(activeRenderer.element);
-            },
-            onBeforeUpdate: (props) => update(props, true),
-            onUpdate: (props) => update(props, false),
+              return;
+            }
+            refreshPopup(hintLoading);
+            if (props.clientRect) {
+              popup[0]?.setProps({ getReferenceClientRect: props.clientRect as () => DOMRect });
+            }
+          };
+
+          return {
+            onBeforeStart: (props) => ensureMounted(props, true),
+            onStart: (props) => ensureMounted(props, false),
+            onBeforeUpdate: (props) => ensureMounted(props, true),
+            onUpdate: (props) => ensureMounted(props, false),
             onKeyDown: ({ event }) => {
               if (event.key === 'Escape') {
                 exitSuggestion(this.editor.view, WIKI_LINK_PLUGIN_KEY);
@@ -274,6 +306,7 @@ export const WikiLink = Extension.create<WikiLinkOptions>({
               return activeRenderer?.ref?.onKeyDown(event) ?? false;
             },
             onExit: () => {
+              settledRequestId = searchRequestId;
               sizeObserver?.disconnect();
               sizeObserver = null;
               popup[0]?.destroy();
