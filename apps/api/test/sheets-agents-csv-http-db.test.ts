@@ -34,6 +34,7 @@ import { readSheetRangeForAgent } from '../src/lib/sheet-agent-tools.js';
 import { documentCommentRoutes } from '../src/routes/document-comments.js';
 import { documentRoutes } from '../src/routes/documents.js';
 import { driveRoutes } from '../src/routes/drives.js';
+import { startCollabTestServer, type CollabTestServer } from './fixtures/collab-client.js';
 import { setupDrivesFixture, type DrivesFixture } from './fixtures/drives-fixture.js';
 import { safeTestDatabaseUrl } from './fixtures/safe-test-database.js';
 
@@ -42,6 +43,7 @@ const SKIP = 'Set DEFT_TEST_DATABASE_URL to a disposable test database';
 const run = randomUUID().slice(0, 8);
 
 let fx: DrivesFixture | undefined;
+let srv: CollabTestServer | undefined;
 
 before(async () => {
   if (!url) return;
@@ -52,9 +54,11 @@ before(async () => {
       { path: '/api/documents', app: documentRoutes },
     ],
   });
+  srv = await startCollabTestServer(fx);
 });
 
 after(async () => {
+  await srv?.close();
   if (fx) {
     const q = (text: string) => fx!.client.query(text, [[fx!.orgId, fx!.otherOrgId]]);
     for (const table of [
@@ -381,11 +385,12 @@ test('sheet_write_cells Direct mode + one-click Undo: clean revert, ColumnMeta c
     const sheetId = created.content.document_id as string;
 
     // 1. Direct edit: update cell B1, add a column C, add a row, delete row index 2 (Gamma)
+    const canaryValue = 998877661;
     const edit1 = await callHuman('sheet_write_cells', {
       document_id: sheetId,
       summary: 'Adjust Alpha and add Notes column',
       ops: [
-        { op: 'set_cells', cells: [{ cell: 'B1', raw: 99 }] },
+        { op: 'set_cells', cells: [{ cell: 'B1', raw: canaryValue }] },
         { op: 'insert_cols', columns: [{ name: 'Notes', type: 'text' }] },
         { op: 'delete_rows', row_indices: [2] },
       ],
@@ -402,11 +407,11 @@ test('sheet_write_cells Direct mode + one-click Undo: clean revert, ColumnMeta c
       [actionId1, fx!.orgId],
     );
     assert.equal(actionRow.action, 'edit_document');
-    assert.equal(JSON.stringify(actionRow.params).includes('99'), false);
+    assert.equal(JSON.stringify(actionRow.params).includes(String(canaryValue)), false);
 
     // Verify mutation landed
     const afterEdit1 = await callHuman('sheet_read_range', { document_id: sheetId, range: 'A1:C3' }, memberCtx);
-    assert.equal(afterEdit1.content.rows[0].cells.B.value, 99);
+    assert.equal(afterEdit1.content.rows[0].cells.B.value, canaryValue);
     assert.equal(afterEdit1.content.columns[2].name, 'Notes');
 
     // 2. Clean Undo reverts B1 to 10, removes Notes col, restores Gamma row; repeat Undo is idempotent
@@ -446,7 +451,7 @@ test('sheet_write_cells Direct mode + one-click Undo: clean revert, ColumnMeta c
       documentId: sheetId,
       orgId: fx!.orgId,
       actor: { kind: 'user', userId: fx!.people.member },
-      reason: 'collab_flush',
+      reason: 'restore',
       mutate: (ydoc) => {
         const colMeta = ydoc.getMap<ColumnMeta>(SHEET_YDOC_KEYS.colMeta);
         const cur = colMeta.get(addedColId)!;
@@ -536,7 +541,7 @@ test('sheet_write_cells Suggest mode: live conflicts, partial apply with depende
       documentId: sheetId,
       orgId: fx!.orgId,
       actor: { kind: 'user', userId: fx!.people.member },
-      reason: 'collab_flush',
+      reason: 'restore',
       mutate: (ydoc) => {
         ydoc.getMap(SHEET_YDOC_KEYS.cells).set(cellKey(snapBefore.rows[0]!, snapBefore.cols[1]!), 999);
       },
@@ -580,7 +585,7 @@ test('sheet_write_cells Suggest mode: live conflicts, partial apply with depende
       documentId: sheetId,
       orgId: fx!.orgId,
       actor: { kind: 'user', userId: fx!.people.member },
-      reason: 'collab_flush',
+      reason: 'restore',
       mutate: (ydoc) => {
         ydoc.getMap(SHEET_YDOC_KEYS.cells).set(cellKey(snapBefore.rows[0]!, snapBefore.cols[0]!), 'HISTORICAL_SECRET_G2');
       },
@@ -609,7 +614,7 @@ test('sheet_write_cells Suggest mode: live conflicts, partial apply with depende
       documentId: sheetId,
       orgId: fx!.orgId,
       actor: { kind: 'user', userId: fx!.people.member },
-      reason: 'collab_flush',
+      reason: 'restore',
       mutate: (ydoc) => {
         ydoc.getMap(SHEET_YDOC_KEYS.cells).set(cellKey(snapBefore.rows[0]!, snapBefore.cols[0]!), 'LIVE_CURRENT_VALUE');
       },
@@ -651,7 +656,7 @@ test('sheet_write_cells Suggest mode: live conflicts, partial apply with depende
       documentId: sheetId,
       orgId: fx!.orgId,
       actor: { kind: 'user', userId: fx!.people.member },
-      reason: 'collab_flush',
+      reason: 'restore',
       mutate: (ydoc) => {
         const colMeta = ydoc.getMap<ColumnMeta>(SHEET_YDOC_KEYS.colMeta);
         const cur = colMeta.get(snapBefore.cols[1]!)!;

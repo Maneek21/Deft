@@ -201,13 +201,14 @@ function sanitizeColMeta(base: ColumnMeta | undefined, patch: {
   width?: number;
   format?: ColumnFormat;
   options?: PickListOption[];
-}): ColumnMeta {
+}, fallbackIndex = 0): ColumnMeta {
   const nextType: ColumnType = patch.type ?? base?.type ?? 'auto';
   const nextWidth = Math.max(
     SHEET_LIMITS.minColWidth,
     Math.min(SHEET_LIMITS.maxColWidth, Math.round(patch.width ?? base?.width ?? SHEET_LIMITS.defaultColWidth)),
   );
-  const nextName = (patch.name ?? base?.name ?? '').slice(0, SHEET_LIMITS.maxLabelChars);
+  const rawName = (patch.name ?? base?.name ?? '').trim().slice(0, SHEET_LIMITS.maxLabelChars);
+  const nextName = rawName.length > 0 ? rawName : colIndexToLetter(fallbackIndex);
   const nextFormat = patch.format !== undefined ? patch.format : base?.format;
   const nextOptions = nextType === 'select' ? (patch.options !== undefined ? patch.options : base?.options) : undefined;
   return {
@@ -420,7 +421,7 @@ export function applySheetOpsToSnapshot(
         newIds.push(cid);
         addedColAfter.set(cid, prevColId);
         prevColId = cid;
-        next.colMeta[cid] = sanitizeColMeta(undefined, spec);
+        next.colMeta[cid] = sanitizeColMeta(undefined, spec, insertAt + newIds.length - 1);
       }
       next.cols.splice(insertAt, 0, ...newIds);
     } else if (op.op === 'delete_cols') {
@@ -461,7 +462,7 @@ export function applySheetOpsToSnapshot(
       const idx = resolveColIndex(op.col, next.cols);
       if (idx < 0) throw new SheetEditRefused('COLUMN_NOT_FOUND', `Column "${op.col}" not found`);
       const cid = next.cols[idx]!;
-      next.colMeta[cid] = sanitizeColMeta(next.colMeta[cid], op);
+      next.colMeta[cid] = sanitizeColMeta(next.colMeta[cid], op, idx);
     } else if (op.op === 'set_cells') {
       for (const entry of op.cells) {
         const ref = parseA1Ref(entry.cell);
@@ -591,7 +592,7 @@ export function applySheetOpsToSnapshot(
     deleted_cols.push({
       colId,
       previousSiblingId: deletedColSiblings.get(colId) ?? null,
-      colMeta: base.colMeta[colId] ?? { name: '', type: 'auto', width: SHEET_LIMITS.defaultColWidth },
+      colMeta: base.colMeta[colId] ?? { name: colIndexToLetter(baseColIdx.get(colId) ?? 0), type: 'auto', width: SHEET_LIMITS.defaultColWidth },
       cells: savedCells,
     });
     const key = `col_del:${colId}`;
@@ -1075,7 +1076,7 @@ export async function applySheetSuggestionProposal(i: {
               throw new SheetEditRefused('SHEET_LIMIT_EXCEEDED', 'Spreadsheet must keep at least 1 column');
             }
             const prevSib = idx > 0 ? next.cols[idx - 1]! : null;
-            const savedMeta = next.colMeta[entry.colId] ?? { name: '', type: 'auto', width: SHEET_LIMITS.defaultColWidth };
+            const savedMeta = next.colMeta[entry.colId] ?? { name: colIndexToLetter(idx), type: 'auto', width: SHEET_LIMITS.defaultColWidth };
             const savedCells: Record<string, CellRawValue> = {};
             for (const rid of next.rows) {
               const ck = cellKey(rid, entry.colId);
