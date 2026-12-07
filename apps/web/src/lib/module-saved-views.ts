@@ -218,6 +218,8 @@ export function buildModuleSavedViewConfig(input: {
   filters?: ModuleQueryFilter[];
   sort?: ModuleRecordSort | null;
   querySort?: ModuleQuerySort;
+  /** The date field a calendar is showing by, when it is not the view's first one. */
+  calendarField?: string | null;
 }): ModuleSavedViewConfig {
   const { collection, view } = input;
   const allowedKeys = new Set(collection.fields.map((field) => field.key));
@@ -246,7 +248,10 @@ export function buildModuleSavedViewConfig(input: {
   // board and timeline), so a calendar saves as a timeline from its date.
   if (view.type === 'timeline' || view.type === 'calendar') {
     const dateFields = collection.fields.filter(isDateField);
-    const requestedStartKey = view.type === 'calendar' ? view.dateField : view.startField;
+    // A calendar saves the date it is showing by; a choice that is not a date field is ignored.
+    const requestedStartKey = view.type === 'calendar'
+      ? [input.calendarField, view.dateField].find((key) => key && dateFields.some((field) => field.key === key))
+      : view.startField;
     const requestedStart = requestedStartKey
       ? collection.fields.find((field) => field.key === requestedStartKey)
       : undefined;

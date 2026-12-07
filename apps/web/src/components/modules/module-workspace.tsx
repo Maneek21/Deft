@@ -450,6 +450,7 @@ export function ModuleWorkspace() {
                 slug={installedModule.slug}
                 collection={collection}
                 currentView={view}
+                calendarField={isCalendar ? calendarField?.key : null}
                 filters={filters}
                 sort={sort}
                 views={savedViewsState.views}

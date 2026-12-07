@@ -13,6 +13,7 @@ import {
   resolveModuleView,
   type ModuleField,
 } from './modules';
+import { buildModuleSavedViewConfig } from './module-saved-views';
 import {
   bucketModuleCalendarRecords,
   formatModuleCalendarMonth,
@@ -104,6 +105,26 @@ test('a date field loads the grid by calendar day; a datetime field by the viewe
   ]);
   assert.deepEqual(moduleCalendarRangeFilters({ key: 'title', type: 'text' }, '2026-12', zone), []);
   assert.deepEqual(moduleCalendarRangeFilters(recordOn, 'nope', zone), []);
+});
+
+test('saving a calendar keeps the date it is showing by', () => {
+  const collection = episodes([
+    { key: 'dates', name: 'Dates', type: 'calendar', fields: ['title'], date_field: 'record_on', date_fields: ['record_on', 'release_at', 'edit_by'] },
+  ]);
+  const view = collection.views.find((candidate) => candidate.key === 'dates')!;
+  const startField = (calendarField?: string | null) => {
+    const config = buildModuleSavedViewConfig({ collection, view, filters: [], ...(calendarField === undefined ? {} : { calendarField }) });
+    return config.type === 'timeline' ? config.start_field : config.type;
+  };
+  // A personal view cannot be a calendar, so it is saved as a timeline from that date.
+  assert.equal(startField('edit_by'), 'edit_by');
+  assert.equal(startField('release_at'), 'release_at');
+  // Nothing chosen: the view's own date field, as before.
+  assert.equal(startField(), 'record_on');
+  assert.equal(startField(null), 'record_on');
+  // A choice that is not a date field of this record type is ignored.
+  assert.equal(startField('status'), 'record_on');
+  assert.equal(startField('nope'), 'record_on');
 });
 
 test('a calendar opens on the viewer\u2019s month, not the browser\u2019s', () => {
