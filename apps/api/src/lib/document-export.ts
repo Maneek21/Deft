@@ -42,7 +42,7 @@ import { documentAttachmentReadableForPersonSql } from './document-attachment-ac
 import { IMAGE_PLACEHOLDER } from './document-images.js';
 import { currentDocumentJson } from './document-versions.js';
 import { DocumentRefusal } from './documents.js';
-import { buildDocxBuffer, type DocxEmbeddedImage } from './document-export-docx.js';
+import { buildDocxBuffer, DocxExportTooLargeError, type DocxEmbeddedImage } from './document-export-docx.js';
 import { localFileStore } from './file-store.js';
 import { withImpexProcessingSlot } from './impex-admission.js';
 import { contentDispositionAttachment, inspectRasterImage } from './impex-image.js';
@@ -533,11 +533,18 @@ export async function exportDocument(input: ExportDocumentInput): Promise<Export
     } else {
       const fileIds = referencedFileIds(prepared);
       const docxImages = await loadDocxImages(fileIds, readableAttachments, signal);
-      body = await buildDocxBuffer({
-        title: meta.title,
-        content: prepared,
-        images: docxImages,
-      });
+      try {
+        body = await buildDocxBuffer({
+          title: meta.title,
+          content: prepared,
+          images: docxImages,
+        });
+      } catch (err) {
+        if (err instanceof DocxExportTooLargeError) {
+          throw new DocumentRefusal(413, 'EXPORT_TOO_LARGE', err.message);
+        }
+        throw err;
+      }
       contentType = 'application/vnd.openxmlformats-officedocument.wordprocessingml.document';
       ext = '.docx';
     }

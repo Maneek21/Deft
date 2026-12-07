@@ -45,6 +45,48 @@ export type BuildDocxInput = {
   images: ReadonlyMap<string, DocxEmbeddedImage>;
 };
 
+export const DOCX_EXPORT_LIMITS = {
+  maxBlocks: 20_000,
+  maxRuns: 40_000,
+  maxCodeLines: 15_000,
+} as const;
+
+export class DocxExportTooLargeError extends Error {
+  readonly status = 413 as const;
+  readonly code = 'EXPORT_TOO_LARGE' as const;
+  constructor(message = 'This document is too large to export as Word (.docx); try exporting as Markdown instead.') {
+    super(message);
+    this.name = 'DocxExportTooLargeError';
+  }
+}
+
+class DocxExportBudget {
+  private blocks = 0;
+  private runs = 0;
+  private codeLines = 0;
+
+  consumeBlocks(count = 1): void {
+    this.blocks += count;
+    if (this.blocks > DOCX_EXPORT_LIMITS.maxBlocks) {
+      throw new DocxExportTooLargeError();
+    }
+  }
+
+  consumeRuns(count = 1): void {
+    this.runs += count;
+    if (this.runs > DOCX_EXPORT_LIMITS.maxRuns) {
+      throw new DocxExportTooLargeError();
+    }
+  }
+
+  consumeCodeLines(count: number): void {
+    this.codeLines += count;
+    if (this.codeLines > DOCX_EXPORT_LIMITS.maxCodeLines) {
+      throw new DocxExportTooLargeError();
+    }
+  }
+}
+
 const MAX_LIST_DEPTH = 8;
 const MAX_TREE_DEPTH = 40;
 const ORDERED_REF = 'deft-ordered-list';
@@ -143,7 +185,7 @@ function makeTextRun(text: string, style: InlineStyle): TextRun {
   });
 }
 
-function renderInlineChildren(nodes: JSONContent[] | undefined): ParagraphChild[] {
+function renderInlineChildren(nodes: JSONContent[] | undefined, budget: DocxExportBudget): ParagraphChild[] {
   if (!Array.isArray(nodes) || nodes.length === 0) return [];
   const children: ParagraphChild[] = [];
   for (const node of nodes) {
@@ -151,6 +193,7 @@ function renderInlineChildren(nodes: JSONContent[] | undefined): ParagraphChild[
     if (node.type === 'text') {
       const text = typeof node.text === 'string' ? node.text : '';
       if (!text) continue;
+      budget.consumeRuns(1);
       const style = marksToStyle(node.marks);
       const run = makeTextRun(text, style);
       if (style.link) {
@@ -159,9 +202,10 @@ function renderInlineChildren(nodes: JSONContent[] | undefined): ParagraphChild[
         children.push(run);
       }
     } else if (node.type === 'hardBreak') {
+      budget.consumeRuns(1);
       children.push(new TextRun({ break: 1 }));
     } else if (Array.isArray(node.content)) {
-      children.push(...renderInlineChildren(node.content));
+      children.push(...renderInlineChildren(node.content, budget));
     }
   }
   return children;
@@ -169,6 +213,7 @@ function renderInlineChildren(nodes: JSONContent[] | undefined): ParagraphChild[
 
 type BlockContext = {
   images: ReadonlyMap<string, DocxEmbeddedImage>;
+  budget: DocxExportBudget;
   depth: number;
   indentLeft?: number;
   blockquote?: boolean;
@@ -205,8 +250,10 @@ function renderListItems(
       if (!child) continue;
       if (child.type === 'paragraph' && !firstParagraphHandled) {
         firstParagraphHandled = true;
-        const inline = renderInlineChildren(child.content);
+        ctx.budget.consumeBlocks(1);
+        const inline = renderInlineChildren(child.content, ctx.budget);
         if (kind === 'task') {
+          ctx.budget.consumeRuns(1);
           const prefix = new TextRun({ text: checked ? '\u2611 ' : '\u2610 ', bold: true });
           out.push(new Paragraph(mergeParagraphStyle({
             children: [prefix, ...inline],
@@ -235,6 +282,8 @@ function renderListItems(
       }
     }
     if (!firstParagraphHandled) {
+      ctx.budget.consumeBlocks(1);
+      if (kind === 'task') ctx.budget.consumeRuns(1);
       out.push(new Paragraph(mergeParagraphStyle({
         children: kind === 'task' ? [new TextRun({ text: checked ? '\u2611' : '\u2610' })] : [],
         numbering: kind === 'task' ? undefined : { reference: kind === 'ordered' ? ORDERED_REF : BULLET_REF, level: clampedLevel },
@@ -246,9 +295,25 @@ function renderListItems(
 }
 
 function renderCodeBlock(node: JSONContent, ctx: BlockContext): DocxBlock[] {
+  ctx.budget.consumeBlocks(1);
   const raw = (node.content ?? []).map((child) => (typeof child.text === 'string' ? child.text : '')).join('');
-  const lines = sanitizeXmlText(raw).split(/\r?\n/);
+  // Count lines BEFORE splitting or allocating TextRun objects so newline-heavy
+  // code blocks fail fast within DOCX_EXPORT_LIMITS without exhausting heap.
+  let lineCount = 1;
+  for (let i = 0; i < raw.length; i += 1) {
+    if (raw.charCodeAt(i) === 10) {
+      lineCount += 1;
+      if (lineCount > DOCX_EXPORT_LIMITS.maxCodeLines) {
+        throw new DocxExportTooLargeError();
+      }
+    }
+  }
   const language = typeof node.attrs?.language === 'string' ? sanitizeXmlText(node.attrs.language.trim()) : '';
+  const runsNeeded = (language ? 2 : 0) + lineCount * 2 - 1;
+  ctx.budget.consumeCodeLines(lineCount);
+  ctx.budget.consumeRuns(runsNeeded);
+
+  const lines = sanitizeXmlText(raw).split(/\r?\n/);
   const runs: ParagraphChild[] = [];
   if (language) {
     runs.push(new TextRun({ text: language, font: 'Courier New', size: 18, color: '6B7280', italics: true }));
@@ -290,9 +355,12 @@ function renderTable(node: JSONContent, ctx: BlockContext): DocxBlock[] {
       const rowspan = typeof cellNode.attrs?.rowspan === 'number' && cellNode.attrs.rowspan > 1
         ? Math.min(50, Math.floor(cellNode.attrs.rowspan)) : undefined;
       const cellChildren = (cellNode.content ?? []).flatMap((child) =>
-        renderBlock(child, { images: ctx.images, depth: ctx.depth + 1 }),
+        renderBlock(child, { images: ctx.images, budget: ctx.budget, depth: ctx.depth + 1 }),
       );
-      if (cellChildren.length === 0) cellChildren.push(new Paragraph({}));
+      if (cellChildren.length === 0) {
+        ctx.budget.consumeBlocks(1);
+        cellChildren.push(new Paragraph({}));
+      }
       return new TableCell({
         children: cellChildren,
         columnSpan: colspan,
@@ -314,6 +382,8 @@ function renderTable(node: JSONContent, ctx: BlockContext): DocxBlock[] {
 }
 
 function renderImage(node: JSONContent, ctx: BlockContext): DocxBlock[] {
+  ctx.budget.consumeBlocks(1);
+  ctx.budget.consumeRuns(1);
   const fileId = typeof node.attrs?.fileId === 'string' && node.attrs.fileId ? node.attrs.fileId : null;
   const alt = typeof node.attrs?.alt === 'string' ? sanitizeXmlText(node.attrs.alt.trim()) : '';
   const src = typeof node.attrs?.src === 'string' ? node.attrs.src.trim() : null;
@@ -359,6 +429,7 @@ function renderBlock(node: JSONContent, ctx: BlockContext): DocxBlock[] {
   if (!node || ctx.depth > MAX_TREE_DEPTH) return [];
   switch (node.type) {
     case 'heading': {
+      ctx.budget.consumeBlocks(1);
       const level = Number(node.attrs?.level);
       const heading = level === 1
         ? HeadingLevel.HEADING_1
@@ -368,15 +439,16 @@ function renderBlock(node: JSONContent, ctx: BlockContext): DocxBlock[] {
       return [
         new Paragraph(mergeParagraphStyle({
           heading,
-          children: renderInlineChildren(node.content),
+          children: renderInlineChildren(node.content, ctx.budget),
           spacing: { before: 200, after: 100 },
         }, ctx)),
       ];
     }
     case 'paragraph': {
+      ctx.budget.consumeBlocks(1);
       return [
         new Paragraph(mergeParagraphStyle({
-          children: renderInlineChildren(node.content),
+          children: renderInlineChildren(node.content, ctx.budget),
           spacing: { after: 100 },
         }, ctx)),
       ];
@@ -399,6 +471,7 @@ function renderBlock(node: JSONContent, ctx: BlockContext): DocxBlock[] {
     case 'codeBlock':
       return renderCodeBlock(node, ctx);
     case 'horizontalRule':
+      ctx.budget.consumeBlocks(1);
       return [
         new Paragraph({
           border: { bottom: { color: 'D1D5DB', size: 6, space: 1, style: BorderStyle.SINGLE } },
@@ -406,15 +479,18 @@ function renderBlock(node: JSONContent, ctx: BlockContext): DocxBlock[] {
         }),
       ];
     case 'table':
+      ctx.budget.consumeBlocks(1);
       return renderTable(node, ctx);
     case 'image':
       return renderImage(node, ctx);
     case 'callout': {
+      ctx.budget.consumeBlocks(2);
+      ctx.budget.consumeRuns(1);
       const emoji = typeof node.attrs?.emoji === 'string' && node.attrs.emoji.trim()
         ? sanitizeXmlText(node.attrs.emoji.trim().slice(0, 16))
         : '\uD83D\uDCA1';
       const inner = (node.content ?? []).flatMap((child) =>
-        renderBlock(child, { images: ctx.images, depth: ctx.depth + 1 }),
+        renderBlock(child, { images: ctx.images, budget: ctx.budget, depth: ctx.depth + 1 }),
       );
       if (inner.length === 0) inner.push(new Paragraph({}));
       const cellChildren: DocxBlock[] = [
@@ -453,8 +529,10 @@ function renderBlock(node: JSONContent, ctx: BlockContext): DocxBlock[] {
       const contentNode = (node.content ?? []).find((c) => c?.type === 'detailsContent');
       const out: DocxBlock[] = [];
       if (summaryNode) {
+        ctx.budget.consumeBlocks(1);
+        ctx.budget.consumeRuns(1);
         out.push(new Paragraph(mergeParagraphStyle({
-          children: [new TextRun({ text: '\u25B8 ', bold: true }), ...renderInlineChildren(summaryNode.content)],
+          children: [new TextRun({ text: '\u25B8 ', bold: true }), ...renderInlineChildren(summaryNode.content, ctx.budget)],
           spacing: { before: 120, after: 60 },
         }, ctx)));
       }
@@ -488,7 +566,10 @@ export async function buildDocxBuffer(input: BuildDocxInput): Promise<Buffer> {
       spacing: { after: 200 },
     }),
   ];
-  const ctx: BlockContext = { images: input.images, depth: 0 };
+  const budget = new DocxExportBudget();
+  budget.consumeBlocks(1);
+  budget.consumeRuns(1);
+  const ctx: BlockContext = { images: input.images, budget, depth: 0 };
   for (const node of input.content.content ?? []) {
     children.push(...renderBlock(node, ctx));
   }

@@ -39,7 +39,7 @@ import test from 'node:test';
 import { deflateRawSync } from 'node:zlib';
 import { strToU8, unzipSync, zipSync } from 'fflate';
 import { jsonToMarkdown, jsonToText } from '@deft/doc-schema';
-import { buildDocxBuffer } from '../src/lib/document-export-docx.js';
+import { buildDocxBuffer, DocxExportTooLargeError } from '../src/lib/document-export-docx.js';
 import {
   measureEncodedYjsBytes,
   SANITIZE_LIMITS,
@@ -465,6 +465,22 @@ test('Word (.docx) export -> import round-trip preserves text, formatting, table
     assert.equal(imgNodes.length, 1);
     assert.equal(imgNodes[0]!.attrs?.fileId, `import:${extracted.token}`);
   });
+});
+
+test('DOCX export rejects newline-heavy code blocks before allocating unbounded TextRuns', async () => {
+  const newlineFlood = '\n'.repeat(100_000);
+  const floodDoc: JSONContent = {
+    type: 'doc',
+    content: [
+      { type: 'codeBlock', attrs: { language: 'txt' }, content: [{ type: 'text', text: newlineFlood }] },
+    ],
+  };
+  const started = Date.now();
+  await assert.rejects(
+    () => buildDocxBuffer({ title: 'Flood', content: floodDoc, images: new Map() }),
+    (err: unknown) => err instanceof DocxExportTooLargeError && err.status === 413 && err.code === 'EXPORT_TOO_LARGE',
+  );
+  assert.ok(Date.now() - started < 1_000, 'newline flood rejected immediately without allocating runs');
 });
 
 // ── 3. HTML import (<title> extraction, full document, charset) ──────────────

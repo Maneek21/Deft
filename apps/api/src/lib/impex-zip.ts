@@ -209,7 +209,7 @@ export async function streamValidatedEntry(
     let settled = false;
     let firstChunk = true;
     let xmlTail = '';
-    const fail = (error: ZipSecurityError) => {
+    const fail = (error: Error) => {
       if (settled) return;
       settled = true;
       (stream as { destroy?: () => void }).destroy?.();
