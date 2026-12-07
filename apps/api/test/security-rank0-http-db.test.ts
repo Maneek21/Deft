@@ -67,7 +67,9 @@ const { agentPlanRoutes } = await import('../src/routes/agent-plans.js');
 const { handleWorkflowExecute } = await import('../src/workers/handlers/workflow-execute.js');
 const { handleAgentReply } = await import('../src/workers/handlers/agent-reply.js');
 const { createPlanRow, executePlan } = await import('../src/lib/agent-plans.js');
-const { executeActionDirect } = await import('../src/lib/agent-actions.js');
+const { executeAction, executeActionDirect } = await import('../src/lib/agent-actions.js');
+const { promotableNoteDocument } = await import('../src/lib/legacy-notes.js');
+const { documentRoleFor } = await import('../src/lib/document-access.js');
 const { ensureDeftyDm, ensureDeftyMembership } = await import('../src/lib/ensure-defty-membership.js');
 const { documentTextParamsForViewer, receiptForViewer } = await import('../src/lib/document-draft-params.js');
 const { sanitizeActionParamsForReceipt } = await import('../src/lib/receipt-params.js');
@@ -483,4 +485,110 @@ test('a note_to_wiki receipt names the document by its id only: never signed wit
   assert.deepEqual(changed.receipt.action_params_json, { note_id: doc, type: 'fact' });
 
   for (const shown of [now, before, changed]) assert.ok(!JSON.stringify(shown).includes('Receipt secret'), JSON.stringify(shown));
+});
+
+// A card with no active human requester (an agent's, or one whose requester
+// left) is reviewed by the workspace's owners and admins. note_to_wiki
+// publishes for everyone, guests included, so such a reviewer approves only
+// a document they can open themselves.
+
+/** A document the agent employee made and can open, in a private drive no admin is in, and the card its run stored for it. */
+async function agentCard(label: string): Promise<{ id: string; title: string; card: string }> {
+  const { agentUser } = fx.people;
+  const { rows: [employee] } = await fx.client.query('SELECT id FROM agent_employees WHERE org_id = $1 AND user_id = $2', [fx.orgId, agentUser]);
+  const drive = await fx.insertDrive({ kind: 'private', name: `Agent ${label}` });
+  const title = `Agent made ${token(label)}`;
+  const id = await fx.insertDocument({ driveId: drive, title, json: { type: 'doc', content: [paragraph(`agent-${label}-${run}`, `Agent words ${token(label)}`)] } });
+  await fx.client.query('UPDATE documents SET created_by = $1 WHERE id = $2', [agentUser, id]);
+  await fx.share(id, { user: agentUser }, 'view');
+  assert.ok(await promotableNoteDocument(fx.orgId, agentUser, id), 'the agent made the document and can open it');
+  const queued = await executeActionDirect('note_to_wiki', { note_id: id, type: 'fact' }, fx.orgId, agentUser, null, 'auto',
+    { source: 'background', agentEmployeeId: employee.id });
+  assert.deepEqual([queued.success, queued.requiresApproval, queued.approvalTier], [false, true, 'full'], JSON.stringify(queued));
+  return { id, title, card: queued.actionId as string };
+}
+
+async function cardRow(id: string) {
+  const { rows: [row] } = await fx.client.query('SELECT approval_status, approved_by_user_id, executed_at FROM agent_actions WHERE id = $1', [id]);
+  return row as { approval_status: string; approved_by_user_id: string | null; executed_at: Date | null };
+}
+
+const unshare = (documentId: string, userId: string) => fx.client.query(
+  `DELETE FROM document_shares WHERE document_id = $1 AND principal_type = 'user' AND principal_id = $2`, [documentId, userId]);
+
+test('a reviewer standing in for the requester approves note_to_wiki only for a document they can open, and can still reject', { skip }, async () => {
+  const { admin, agentUser } = fx.people;
+  await setTrust('standard');
+
+  // The admin cannot open the document: Approve is refused with the one text, and the card waits.
+  const hidden = await agentCard('hidden');
+  assert.equal(await documentRoleFor(admin, fx.orgId, hidden.id), null, 'the admin cannot open the document');
+  const refused = await fx.request(admin, 'POST', `/api/agent/actions/${hidden.card}/approve`, {});
+  assert.equal(refused.status, 200, await refused.clone().text());
+  const answer = await refused.json() as { status?: string; error?: string };
+  assert.deepEqual([answer.status, answer.error], ['pending', NOT_PUBLISHABLE], JSON.stringify(answer));
+  assert.deepEqual(await cardRow(hidden.card), { approval_status: 'pending', approved_by_user_id: null, executed_at: null });
+  assert.deepEqual(await knowledgePages(hidden.title), [], 'an admin cannot publish a document they cannot open');
+
+  // Reject still works for them.
+  const rejected = await fx.request(admin, 'POST', `/api/agent/actions/${hidden.card}/reject`, { reason: 'Not for the whole workspace' });
+  assert.equal(rejected.status, 200, await rejected.clone().text());
+  assert.equal((await cardRow(hidden.card)).approval_status, 'rejected');
+  assert.deepEqual(await knowledgePages(hidden.title), []);
+
+  // An admin who can open the document approves it, and it is published as the requester's.
+  const open = await agentCard('opened');
+  await fx.share(open.id, { user: admin }, 'view');
+  const approved = await fx.request(admin, 'POST', `/api/agent/actions/${open.card}/approve`, {});
+  assert.equal(approved.status, 200, await approved.clone().text());
+  const pages = await knowledgePages(open.title);
+  assert.equal(pages.length, 1, JSON.stringify(await cardRow(open.card)));
+  assert.deepEqual([pages[0]!.scope, pages[0]!.user_id], ['org', agentUser]);
+  assert.ok(pages[0]!.content.includes(`Agent words ${token('opened')}`));
+});
+
+test('a stand-in reviewer who loses the document between seeing the card and approving it is refused, and approves once they can open it again', { skip }, async () => {
+  const { admin } = fx.people;
+  await setTrust('standard');
+  const doc = await agentCard('lostaccess');
+  await fx.share(doc.id, { user: admin }, 'view');
+
+  const pending = await fx.request(admin, 'GET', '/api/agent/actions/pending');
+  assert.equal(pending.status, 200, await pending.clone().text());
+  const { actions } = await pending.json() as { actions: Array<{ id: string; params: Record<string, unknown> }> };
+  assert.ok(actions.some((row) => row.id === doc.card), 'the admin sees the card while they can open the document');
+
+  await unshare(doc.id, admin);
+  assert.equal(await documentRoleFor(admin, fx.orgId, doc.id), null);
+  const late = await fx.request(admin, 'POST', `/api/agent/actions/${doc.card}/approve`, {});
+  assert.equal(late.status, 200, await late.clone().text());
+  const answer = await late.json() as { status?: string; error?: string };
+  assert.deepEqual([answer.status, answer.error], ['pending', NOT_PUBLISHABLE], JSON.stringify(answer));
+  assert.deepEqual(await cardRow(doc.card), { approval_status: 'pending', approved_by_user_id: null, executed_at: null });
+  assert.deepEqual(await knowledgePages(doc.title), []);
+
+  await fx.share(doc.id, { user: admin }, 'view');
+  const approved = await fx.request(admin, 'POST', `/api/agent/actions/${doc.card}/approve`, {});
+  assert.equal(approved.status, 200, await approved.clone().text());
+  assert.equal((await knowledgePages(doc.title)).length, 1);
+});
+
+test('the note_to_wiki executor publishes only under a known approval: the requester\'s own, or a stand-in who can open the document', { skip }, async () => {
+  const { admin, member } = fx.people;
+  const doc = await ownDocument('executor');
+  const params = { note_id: doc.id, type: 'fact' };
+  assert.equal(await documentRoleFor(admin, fx.orgId, doc.id), null, 'the admin cannot open the member\'s own document');
+
+  // No approval at all, and one by somebody who cannot open the document: refused, with the one text.
+  for (const options of [undefined, {}, { approvedByUserId: null }, { approvedByUserId: admin }, { approvedByUserId: randomUUID() }]) {
+    const card = await storedCard(member, doc.id, doc.title);
+    const outcome = await executeAction(card, 'note_to_wiki', params, fx.orgId, member, options);
+    assert.deepEqual([outcome.success, outcome.error], [false, NOT_PUBLISHABLE], JSON.stringify(options));
+  }
+  assert.deepEqual(await knowledgePages(doc.title), []);
+
+  const card = await storedCard(member, doc.id, doc.title);
+  const outcome = await executeAction(card, 'note_to_wiki', params, fx.orgId, member, { approvedByUserId: member });
+  assert.equal(outcome.success, true, JSON.stringify(outcome));
+  assert.equal((await knowledgePages(doc.title)).length, 1);
 });

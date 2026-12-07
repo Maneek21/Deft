@@ -54,7 +54,7 @@ import { clientSafeErrorMessage } from './client-safe-error.js';
 import { authorizeNativeActionTarget } from './agent-action-visibility.js';
 import {
   createNoteDocument, logDeprecatedNoteTool, noteContentJson, noteToolError, omitExecutedToolContent,
-  NOTE_TO_WIKI_ACTION, NOTE_TO_WIKI_REFUSAL,
+  NOTE_TO_WIKI_ACTION, NOTE_TO_WIKI_REFUSAL, noteToWikiApprovedBy,
   promotableNoteDocument, readCanvasDocument, readNoteDocument, searchNoteDocuments, WRITE_CANVAS_RETIRED_ERROR,
 } from './legacy-notes.js';
 import { DOCUMENT_EDIT_ACTION, executeDocumentEditAction } from './document-suggestions.js';
@@ -1575,6 +1575,12 @@ export async function executeAction(
      * write (fix round 1, I4).
      */
     documentEdit?: DirectDocumentEdit;
+    /**
+     * Set only by an approval's execution (executeClaimedApproval): who
+     * approved this run. note_to_wiki publishes only under a known approval
+     * (noteToWikiApprovedBy, lib/legacy-notes.ts).
+     */
+    approvedByUserId?: string | null;
   },
 ): Promise<{ success: boolean; result: any; error?: string }> {
   // write_canvas is retired (CONN-A1): a row queued before it was, approved
@@ -3376,6 +3382,12 @@ export async function executeAction(
         // from before the rule was narrowed follows today's rule.
         const note = await promotableNoteDocument(orgId, userId, noteId);
         if (!note) {
+          return { success: false, result: null, error: NOTE_TO_WIKI_REFUSAL };
+        }
+        // And only under an approval: the requester's own, or one given in
+        // their place by a reviewer who can open the document themselves,
+        // checked now. The same answer, so it tells nothing more.
+        if (!(await noteToWikiApprovedBy(orgId, userId, options?.approvedByUserId, note.id))) {
           return { success: false, result: null, error: NOTE_TO_WIKI_REFUSAL };
         }
 

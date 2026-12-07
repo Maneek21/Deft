@@ -46,11 +46,12 @@ const run = (action: string, params: Record<string, unknown>, tier: 'auto' | 'qu
  * note_to_wiki never runs directly (lane SECFIX): a direct call stores a
  * full-review card for its requester, and the executor runs once that card is
  * approved (test/security-rank0-http-db.test.ts covers the approval itself).
+ * The executor publishes only under a known approval; here, the requester's own.
  */
 async function publish(params: Record<string, unknown>) {
   const queued = await run('note_to_wiki', params);
   assert.deepEqual([queued.success, queued.requiresApproval, queued.approvalTier], [false, true, 'full'], JSON.stringify(queued));
-  return executeAction(queued.actionId, 'note_to_wiki', params, fx.orgId, user);
+  return executeAction(queued.actionId, 'note_to_wiki', params, fx.orgId, user, { approvedByUserId: user });
 }
 
 test('create_note creates a document in My drive and returns its id', { skip }, async () => {

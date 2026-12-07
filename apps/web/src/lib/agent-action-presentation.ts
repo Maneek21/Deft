@@ -730,9 +730,14 @@ export function getAgentActionPresentation(action: AgentActionForPresentation): 
   // note_to_wiki copies a document into a Knowledge page the whole workspace
   // reads, so its card says who that is and what is copied. The document's
   // title is the one the server kept for the requester (`resolved_note_title`);
-  // anyone else is not sent it, and the card then names no document.
+  // anyone else is not sent it, and the card then names no document. That
+  // card may be read by a reviewer approving in the requester's place, whom
+  // the server lets publish only a document they can open themselves
+  // (apps/api lib/legacy-notes.ts noteToWikiApprovedBy), so it says so.
   if (action.action === 'note_to_wiki') {
     const documentTitle = truncateApprovalText(cleanText(params.resolved_note_title), 80);
+    const standIn = documentTitle ? ''
+      : ' If you are approving this for an agent or for someone else, you can publish it only if you can open the document yourself.';
     pushChip(chips, type.replaceAll('_', ' '), 'book');
     return {
       kind,
@@ -741,7 +746,7 @@ export function getAgentActionPresentation(action: AgentActionForPresentation): 
       headline: `${proposerName} wants to publish a document`,
       title: 'Publish to Knowledge for the whole workspace',
       summary: `A copy of ${documentTitle ? `"${documentTitle}"` : 'this document'}, as it is now, becomes a new Knowledge page. `
-        + 'Everyone in the workspace can read it, including guests and agents. The document is not changed, and later edits are not copied.',
+        + `Everyone in the workspace can read it, including guests and agents. The document is not changed, and later edits are not copied.${standIn}`,
       fullSummary: true,
       approveLabel: 'Publish to workspace',
       doneLabel: 'Published to Knowledge',

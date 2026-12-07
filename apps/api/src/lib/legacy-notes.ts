@@ -409,6 +409,21 @@ export async function promotableNoteDocument(orgId: string, userId: string, id: 
   return { id: row.id, title: row.title, markdown: documentMarkdown(await documentJsonNow(orgId, row.id, row.content_json)) };
 }
 
+/**
+ * Whether a note_to_wiki of the document `documentId` may run under
+ * `approverId`'s approval. `userId` is the action's own user, whose rights
+ * decide the publish (promotableNoteDocument), and their own approval is
+ * enough. Anyone who approves in their place (an owner or admin, for an
+ * agent or for someone who has left) must be able to open the document
+ * themselves, with their own rights, now: nobody publishes to the whole
+ * workspace, guests included, a document they can't read. A run that names
+ * no approver is refused.
+ */
+export async function noteToWikiApprovedBy(orgId: string, userId: string, approverId: string | null | undefined, documentId: string): Promise<boolean> {
+  if (!approverId) return false;
+  return approverId === userId || (await documentRoleFor(approverId, orgId, documentId)) !== null;
+}
+
 /** read_canvas: the chat's canvas document, when `userId` can open it; null when the chat has none (or it was empty). */
 export async function readCanvasDocument(orgId: string, userId: string, spaceId: string): Promise<{
   id: string; document_id: string; title: string; content: string; content_format: 'markdown'; updated_at: Date; url: string;

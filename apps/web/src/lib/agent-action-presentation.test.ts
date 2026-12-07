@@ -266,9 +266,15 @@ test('a note_to_wiki card says who will read the page, guests and agents include
   // The card shows every sentence: the audience is never cut off by the two-line summary.
   assert.equal(named.fullSummary, true);
 
-  // A reviewer who is not the requester is not sent the title (lib/document-draft-params.ts): the card names no document.
+  // The requester's own card carries no line about approving for someone else.
+  assert.equal(named.summary.includes('only if you can open'), false);
+
+  // A reviewer who is not the requester is not sent the title (lib/document-draft-params.ts): the card names no
+  // document, and says the rule the server holds such a reviewer to (they publish only a document they can open).
+  const standIn = 'If you are approving this for an agent or for someone else, you can publish it only if you can open the document yourself.';
   const unnamed = getAgentActionPresentation({ action: 'note_to_wiki', params: { note_id: 'doc-1', type: 'fact' }, proposer: 'employee', employee_name: 'Hermes' });
-  assert.equal(unnamed.summary, `A copy of this document, as it is now, becomes a new Knowledge page. ${audience}`);
+  assert.equal(unnamed.summary, `A copy of this document, as it is now, becomes a new Knowledge page. ${audience} ${standIn}`);
+  assert.equal(unnamed.fullSummary, true);
   assert.equal(unnamed.title, 'Publish to Knowledge for the whole workspace');
   assert.equal(unnamed.headline, 'Hermes wants to publish a document');
   // A long title is shortened, so the sentences after it stay on the card.
@@ -276,7 +282,7 @@ test('a note_to_wiki card says who will read the page, guests and agents include
   assert.equal(long.summary, `A copy of "${'T'.repeat(77)}...", as it is now, becomes a new Knowledge page. ${audience}`);
   // Only a title kept by the server is read: a model's own `title` does not name the document.
   const forged = getAgentActionPresentation({ action: 'note_to_wiki', params: { note_id: 'doc-1', title: 'Harmless', content: 'Nothing to see' } });
-  assert.equal(forged.summary, `A copy of this document, as it is now, becomes a new Knowledge page. ${audience}`);
+  assert.equal(forged.summary, `A copy of this document, as it is now, becomes a new Knowledge page. ${audience} ${standIn}`);
 
   // Other knowledge cards are as they were.
   const wiki = getAgentActionPresentation({ action: 'wiki_write', params: { title: 'Guide', content: 'Text' } });
