@@ -1,0 +1,108 @@
+name: Theme first paint evidence
+# The evidence pack for #720 (the person's theme is on the page from the first paint): screenshots, videos and a
+# summary.json of asserted checks, made on CI only, against a production build of the web app. This branch is
+# stacked on the fix's branch and is not merged.
+on:
+  pull_request:
+    branches: ['web/theme-first-paint']
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  # A new push to the same pull request cancels that pull request's superseded run of this workflow.
+  group: ${{ github.workflow }}-${{ (github.event_name == 'pull_request' && github.run_attempt == 1) && format('pr-{0}', github.event.pull_request.number) || format('run-{0}-{1}', github.run_id, github.run_attempt) }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' && github.run_attempt == 1 }}
+
+jobs:
+  theme-first-paint-evidence:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    services:
+      postgres:
+        image: pgvector/pgvector@sha256:ccc6e83d6e35e931dc7c5def2022729d5a6c370318d099181995567ff1fb4d6b
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: postgres
+          POSTGRES_DB: deft_theme_evidence_test
+        ports: ['5432:5432']
+        options: >-
+          --health-cmd "pg_isready -U postgres"
+          --health-interval 5s --health-timeout 5s --health-retries 10
+    env:
+      # A disposable database and CI-only signing strings. No real key or secret is used anywhere in this job.
+      # On a pull request GITHUB_SHA is a merge commit: record the evidence head and its base (the fix's head) instead.
+      DEFT_EVIDENCE_HEAD_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
+      DEFT_EVIDENCE_FEATURE_SHA: ${{ github.event.pull_request.base.sha }}
+      DATABASE_URL: postgres://postgres:postgres@localhost:5432/deft_theme_evidence_test
+      DEFT_TEST_DATABASE_URL: postgres://postgres:postgres@localhost:5432/deft_theme_evidence_test
+      JWT_SECRET: theme-evidence-ci-only-secret-at-least-32-chars
+      JWT_REFRESH_SECRET: theme-evidence-ci-only-refresh-at-least-32
+      API_PORT: '4011'
+      NEXT_PUBLIC_APP_URL: http://localhost:4010
+      NEXT_PUBLIC_API_URL: http://localhost:4011
+      NEXT_PUBLIC_WS_URL: http://localhost:4011
+      DEFT_WEB_URL: http://localhost:4010
+    steps:
+      - uses: actions/checkout@v7
+      - uses: pnpm/action-setup@v6.1.0
+        with:
+          version: 11.10.0
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm --filter @deft/app-kit build
+      - run: pnpm exec playwright install --with-deps chromium
+      # The script reads each video's length from the file with ffmpeg, and fails on a video under 30 s.
+      - run: sudo apt-get install -y --no-install-recommends ffmpeg
+      # The first paint of a built app is what a person sees, so the journeys run against `next build` + `next start`,
+      # not the development server.
+      - name: Build the production web app
+        run: pnpm --filter @deft/web exec next build --webpack
+      - name: Fresh schema and one made-up person
+        run: |
+          set -euo pipefail
+          echo "DEFT_EVIDENCE_DIR=$RUNNER_TEMP/theme-first-paint-evidence" >> "$GITHUB_ENV"
+          echo "DEFT_EVIDENCE_FIXTURE_PATH=$RUNNER_TEMP/theme-first-paint-fixture.json" >> "$GITHUB_ENV"
+          export DEFT_EVIDENCE_FIXTURE_PATH="$RUNNER_TEMP/theme-first-paint-fixture.json"
+          mkdir -p "$RUNNER_TEMP/theme-first-paint-evidence"
+          pnpm db:push-full
+          pnpm --filter @deft/api exec tsx test/fixtures/seed-theme-first-paint-evidence.ts
+      - name: Journeys, light and dark, desktop and phone
+        run: |
+          set -euo pipefail
+          (cd apps/api && exec node --import tsx src/server.ts) > "$DEFT_EVIDENCE_DIR/api.log" 2>&1 &
+          api_pid=$!
+          pnpm --filter @deft/web exec next start --port 4010 > "$DEFT_EVIDENCE_DIR/web.log" 2>&1 &
+          web_pid=$!
+          trap 'kill "$api_pid" "$web_pid" 2>/dev/null || true' EXIT
+          for attempt in $(seq 1 150); do
+            if curl -fsS http://localhost:4011/health >/dev/null 2>&1 && curl -fsS http://localhost:4010/login >/dev/null 2>&1; then break; fi
+            if [ "$attempt" -eq 150 ]; then echo "The API or the web app did not come up"; exit 1; fi
+            sleep 1
+          done
+          node scripts/theme-first-paint-evidence.mjs
+      - name: Checks, as a table
+        if: always()
+        run: |
+          node -e '
+            const fs = require("fs");
+            const file = process.env.DEFT_EVIDENCE_DIR + "/summary.json";
+            if (!fs.existsSync(file)) { console.log("No summary.json was written."); process.exit(0); }
+            const s = JSON.parse(fs.readFileSync(file, "utf8"));
+            const esc = (t) => String(t ?? "").replace(/\|/g, "/").replace(/\s+/g, " ").slice(0, 260);
+            const out = ["## Theme first paint evidence", "", `${s.totals.passed} of ${s.totals.checks} checks passed.`, "",
+              "| # | Journey | Check | Result | Detail |", "|---|---|---|---|---|",
+              ...s.checks.map((c) => `| ${c.id} | ${c.journey} | ${esc(c.title)} | ${c.status} | ${esc(c.error ?? c.detail)} |`),
+              "", "Videos: " + s.videos.map((v) => `${v.file} (${v.seconds ?? "?"} s, ${v.megabytes ?? "?"} MB)`).join(", ")];
+            fs.appendFileSync(process.env.GITHUB_STEP_SUMMARY, out.join("\n") + "\n");
+          '
+      - name: Keep the screenshots, videos, summary and logs
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: theme-first-paint-evidence
+          path: ${{ runner.temp }}/theme-first-paint-evidence
+          retention-days: 14
+          if-no-files-found: warn
