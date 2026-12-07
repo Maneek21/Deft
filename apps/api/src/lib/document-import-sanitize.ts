@@ -89,6 +89,11 @@ export function sanitizeLinkHref(
     return { href: null, unsafe: true };
   }
 
+  // Preserve valid Deft internal document links (/d/<uuid>[#fragment])
+  if (INTERNAL_DOC_LINK.test(trimmed)) {
+    return { href: trimmed, unsafe: false };
+  }
+
   // Try Notion internal link resolver if present and not an explicit http(s)/mailto URL
   if (resolveInternalLink && !/^(?:https?|mailto):/i.test(compact)) {
     const resolved = resolveInternalLink(trimmed);
@@ -136,7 +141,8 @@ export function sanitizeDocumentTitle(raw: string | null | undefined, fallback =
 
 /** Sanitizes a version name ("Imported from ...") to single-line <= 200 chars. */
 export function sanitizeImportVersionName(sourceFilename: string): string {
-  const cleanName = sourceFilename
+  const leaf = sourceFilename.replace(/\\/g, '/').split('/').pop() ?? '';
+  const cleanName = leaf
     .replace(/[\u0000-\u001f\u007f]+/g, ' ')
     .replace(/\s+/g, ' ')
     .trim();

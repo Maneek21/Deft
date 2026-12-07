@@ -379,7 +379,20 @@ export async function scanZipArchive(
         else resolve();
       };
       zipfile.on('error', (err) => {
-        done(err instanceof ZipSecurityError ? err : new ZipSecurityError(400, 'INVALID_ARCHIVE', 'Malformed ZIP archive'));
+        if (err instanceof ZipSecurityError) {
+          done(err);
+          return;
+        }
+        const msg = err instanceof Error ? err.message : '';
+        if (/encrypt/i.test(msg)) {
+          done(new ZipSecurityError(400, 'ENCRYPTED_ARCHIVE', 'Encrypted archives are not supported'));
+          return;
+        }
+        if (/absolute path|relative path|\.\./i.test(msg)) {
+          done(new ZipSecurityError(400, 'PATH_TRAVERSAL', 'Archive contains an unsafe entry path'));
+          return;
+        }
+        done(new ZipSecurityError(400, 'INVALID_ARCHIVE', 'Malformed ZIP archive'));
       });
       zipfile.on('end', () => done());
       zipfile.on('entry', (entry: Entry) => {
@@ -475,7 +488,16 @@ export async function validateAndRepackageDocx(
         else resolve();
       };
       zipfile.on('error', (err) => {
-        done(err instanceof ZipSecurityError ? err : new ZipSecurityError(400, 'INVALID_DOCX', 'Malformed Word (.docx) file'));
+        if (err instanceof ZipSecurityError) {
+          done(err);
+          return;
+        }
+        const msg = err instanceof Error ? err.message : '';
+        if (/encrypt/i.test(msg)) {
+          done(new ZipSecurityError(400, 'ENCRYPTED_ARCHIVE', 'Password-protected Word documents are not supported'));
+          return;
+        }
+        done(new ZipSecurityError(400, 'INVALID_DOCX', 'Malformed Word (.docx) file'));
       });
       zipfile.on('end', () => done());
       zipfile.on('entry', (entry: Entry) => {

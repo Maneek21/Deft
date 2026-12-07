@@ -227,6 +227,7 @@ jobs:
           src/lib/legacy-notes-redirect.test.ts
           src/components/controls/controls.test.tsx
           src/components/documents/document-header.test.tsx
+          src/lib/document-export.test.ts
           src/lib/version-compare.test.ts
           src/lib/comment-anchors.test.ts
           src/lib/document-authorship.test.ts

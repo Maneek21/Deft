@@ -257,8 +257,15 @@ async function detectFormat(inputPath: string, filename: string, hint?: Detected
     throw new ImportParseError(400, 'INVALID_ARCHIVE', 'The file is not a valid ZIP archive');
   }
   if (ext === '.html' || ext === '.htm' || hint === 'html') return 'html';
-  if (ext === '.md' || ext === '.markdown' || hint === 'markdown') return 'markdown';
-  // Fallback content sniff for text files
+  if (ext === '.md' || ext === '.markdown' || ext === '.txt' || hint === 'markdown') return 'markdown';
+  if (ext) {
+    throw new ImportParseError(
+      400,
+      'UNSUPPORTED_FORMAT',
+      'Unsupported file type. Import Markdown (.md), HTML (.html), Word (.docx), or a Notion export (.zip).',
+    );
+  }
+  // Extensionless upload: sniff HTML vs Markdown
   const head = (await readFile(inputPath)).subarray(0, 1024).toString('utf8').trimStart();
   if (/^(?:<!doctype\s+html|<html[\s>])/i.test(head)) return 'html';
   return 'markdown';
