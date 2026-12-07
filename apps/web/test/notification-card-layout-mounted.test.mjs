@@ -124,6 +124,8 @@ test('Browser notifications card: one height, one text size per kind, the page\'
               await page.getByRole('button', { name: enabled ? 'Send test' : 'Enable', exact: true }).waitFor();
               if (enabled) await page.locator('input[type="time"]').first().waitFor();
               await page.evaluate(() => document.fonts.ready);
+              // For a person to look at: set DEFT_CARD_SHOTS to a folder and each case leaves a screenshot there.
+              if (process.env.DEFT_CARD_SHOTS) await page.screenshot({ path: path.join(process.env.DEFT_CARD_SHOTS, `${width}-${theme}-${enabled ? "enabled" : "ready"}.png`) });
               const m = await page.evaluate(measure, CHIPS);
               const where = `${width}px ${theme}`;
 
