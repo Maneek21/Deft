@@ -23,8 +23,9 @@ const PARALLEL_UPLOADS = 2;
  * limit. Off until the API says otherwise; a 404 (a server without the
  * route) is off too. Any other failure is `failed`, retried a few times and
  * on focus, with `retry` for the page to offer: never shown as an empty drive.
+ * `loading` is true until the first answer (or failure) arrives.
  */
-export function useDriveFilesCapabilities(): { enabled: boolean; maxBytes: number; failed: boolean; retry: () => void } {
+export function useDriveFilesCapabilities(): { enabled: boolean; maxBytes: number; failed: boolean; loading: boolean; retry: () => void } {
   const { data, error, mutate } = useSWR<{ files_enabled?: boolean; max_file_bytes?: number }>(DRIVE_FILES_CAPABILITIES_KEY, fetchJson, {
     revalidateOnFocus: true, errorRetryCount: 4,
     shouldRetryOnError: (err) => !(err instanceof HttpError && err.status === 404),
@@ -33,6 +34,7 @@ export function useDriveFilesCapabilities(): { enabled: boolean; maxBytes: numbe
     enabled: data?.files_enabled === true,
     maxBytes: typeof data?.max_file_bytes === 'number' && data.max_file_bytes > 0 ? data.max_file_bytes : FALLBACK_MAX_BYTES,
     failed: data === undefined && error !== undefined && !(error instanceof HttpError && error.status === 404),
+    loading: data === undefined && error === undefined,
     retry: () => { void mutate(); },
   };
 }

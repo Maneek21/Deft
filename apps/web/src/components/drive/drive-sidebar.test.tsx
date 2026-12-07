@@ -3,6 +3,7 @@ import test from 'node:test';
 import { createElement } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { SWRConfig } from 'swr';
+import { DRIVE_FILES_CAPABILITIES_KEY, driveFilesKey } from '@/lib/drive-files';
 import { DriveSidebarContent, DRIVES_KEY, driveTreeKey } from './drive-sidebar';
 
 const drive = (over: Record<string, unknown>) => ({
@@ -90,4 +91,60 @@ test('a branch at or under the cap has no "Show all" link', () => {
   ));
   assert.match(markup, /Doc 11</);
   assert.doesNotMatch(markup, /Show all/);
+});
+
+// Files in drives (lib/drive-files.ts): a drive holding only files is not "Nothing here yet".
+const fileRow = (id: string, name: string, mime: string) => ({
+  id, drive_id: 'm', folder_id: null, name, mime_type: mime, size_bytes: 120, version_count: 1,
+  created_at: '2026-12-07T00:00:00Z', created_by: 'u1', updated_at: '2026-12-07T00:00:00Z', updated_by: 'u1',
+});
+const filesBranch = (fallback: Record<string, unknown>, tree: unknown = { folders: [], documents: [] }) => renderToStaticMarkup(createElement(
+  SWRConfig,
+  { value: { fallback: { [DRIVES_KEY]: { drives }, [driveTreeKey('m')]: tree, ...fallback } } },
+  createElement(DriveSidebarContent, { role: 'member', pathname: '/drive/m' }),
+));
+
+test('files on: an open branch lists the drive\'s files, each linking to its file page, and never says "Nothing here yet"', () => {
+  const markup = filesBranch({
+    [DRIVE_FILES_CAPABILITIES_KEY]: { files_enabled: true, max_file_bytes: 50 },
+    [driveFilesKey('m')]: { files: [fileRow('f2', 'launch-budget.csv', 'text/csv'), fileRow('f1', 'kickoff-notes.txt', 'text/plain')] },
+  });
+  assert.match(markup, /<a [^>]*href="\/f\/f1"[^>]*>(?:(?!<\/a>).)*kickoff-notes\.txt/);
+  assert.match(markup, /<a [^>]*href="\/f\/f2"[^>]*>(?:(?!<\/a>).)*launch-budget\.csv/);
+  assert.doesNotMatch(markup, /Nothing here yet/);
+});
+
+test('files on: documents first, then files, and the files count toward "Show all"', () => {
+  const documents = Array.from({ length: 11 }, (_, i) => ({
+    id: `doc${i}`, title: `Doc ${String(i).padStart(2, '0')}`, icon: null, folder_id: null, parent_document_id: null, position: i, updated_at: '2026-11-26T00:00:00Z',
+  }));
+  const markup = filesBranch({
+    [DRIVE_FILES_CAPABILITIES_KEY]: { files_enabled: true },
+    [driveFilesKey('m')]: { files: [fileRow('f1', 'a-first.txt', 'text/plain'), fileRow('f2', 'b-second.txt', 'text/plain')] },
+  }, { folders: [], documents });
+  assert.ok(markup.indexOf('Doc 10<') < markup.indexOf('a-first.txt'), 'the file comes after the documents');
+  assert.match(markup, /a-first\.txt/);
+  assert.doesNotMatch(markup, /b-second\.txt/, 'the 13th row is left to the drive page');
+  assert.match(markup, /Show all 13/);
+});
+
+test('files on but the list not here yet: an empty branch says Loading, not "Nothing here yet"', () => {
+  const markup = filesBranch({ [DRIVE_FILES_CAPABILITIES_KEY]: { files_enabled: true } });
+  assert.match(markup, /Loading\.\.\./);
+  assert.doesNotMatch(markup, /Nothing here yet/);
+});
+
+test('the switch not known yet: an empty branch says Loading, not "Nothing here yet"', () => {
+  const markup = filesBranch({});
+  assert.match(markup, /Loading\.\.\./);
+  assert.doesNotMatch(markup, /Nothing here yet/);
+});
+
+test('files off: no file rows even if a list is cached, and an empty drive says "Nothing here yet"', () => {
+  const markup = filesBranch({
+    [DRIVE_FILES_CAPABILITIES_KEY]: { files_enabled: false },
+    [driveFilesKey('m')]: { files: [fileRow('f1', 'kickoff-notes.txt', 'text/plain')] },
+  });
+  assert.doesNotMatch(markup, /kickoff-notes/);
+  assert.match(markup, /Nothing here yet\./);
 });
