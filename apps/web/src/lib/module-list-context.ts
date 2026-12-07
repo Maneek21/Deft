@@ -10,13 +10,17 @@ export type ModuleListContext = {
   filters: ModuleQueryFilter[];
   sort: ModuleQuerySort | undefined;
   filtersExplicit: boolean;
+  /** A calendar's month (YYYY-MM) and the date field it shows by; present only on a calendar. */
+  calendarMonth?: string;
+  calendarField?: string;
 };
 
 const MODULE_KEY = /^[a-z][a-z0-9]*(?:_[a-z0-9]+)*$/;
 const MODULE_SLUG = /^[a-z][a-z0-9]*(?:-[a-z0-9]+)*$/;
 const OPAQUE_ID = /^[A-Za-z0-9][A-Za-z0-9_-]*$/;
 const RECORD_RETURN_PARAM = 'module_return';
-const RECORD_CONTEXT_KEYS = ['view', 'saved', 'q', 'filters', 'sort', 'direction'] as const;
+const RECORD_CONTEXT_KEYS = ['view', 'saved', 'q', 'filters', 'sort', 'direction', 'month', 'date'] as const;
+const CALENDAR_MONTH = /^[0-9]{4}-(?:0[1-9]|1[0-2])$/;
 const FILTER_OPERATORS = new Set<ModuleQueryFilter['operator']>([
   'eq', 'neq', 'contains', 'gt', 'gte', 'lt', 'lte', 'in', 'is_empty', 'date_relative',
 ]);
@@ -91,7 +95,18 @@ export function parseModuleListContext(params: SearchParamsReader): ModuleListCo
   if (sortField && validSortField && (sortDirection === 'asc' || sortDirection === 'desc')) {
     sort = { field: sortField, direction: sortDirection };
   }
-  return { viewKey, savedViewId, search, filters, sort, filtersExplicit };
+  const calendarMonth = boundedParam(params.get('month'), 7, CALENDAR_MONTH);
+  const calendarField = params.get('date');
+  return {
+    viewKey,
+    savedViewId,
+    search,
+    filters,
+    sort,
+    filtersExplicit,
+    ...(calendarMonth ? { calendarMonth } : {}),
+    ...(validFieldKey(calendarField) ? { calendarField } : {}),
+  };
 }
 
 export function moduleListParams(context: ModuleListContext): URLSearchParams {
@@ -104,6 +119,8 @@ export function moduleListParams(context: ModuleListContext): URLSearchParams {
     params.set('sort', context.sort.field);
     params.set('direction', context.sort.direction);
   }
+  if (context.calendarMonth && CALENDAR_MONTH.test(context.calendarMonth)) params.set('month', context.calendarMonth);
+  if (validFieldKey(context.calendarField)) params.set('date', context.calendarField);
   return params;
 }
 

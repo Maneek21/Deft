@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { and, desc, eq, inArray } from 'drizzle-orm';
+import { and, desc, eq, inArray, sql } from 'drizzle-orm';
 import {
   agentEmployees,
   auditLog,
@@ -696,6 +696,74 @@ test('a busy membership row is waited for, never read as "cannot be assigned"', 
       });
       const [untouched] = await db.select({ data: moduleRecords.data }).from(moduleRecords).where(eq(moduleRecords.id, other.id));
       assert.equal((untouched!.data as Record<string, unknown>).stage, 'lost');
+    });
+  } finally {
+    await cleanup();
+  }
+});
+
+test('saving a rule waits for its assignee before it takes the app, not after', async () => {
+  const { ids, actors, cleanup } = await fixture();
+  const pause = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
+  const adminRow = and(eq(orgMembers.org_id, ids.orgId), eq(orgMembers.user_id, ids.adminId));
+  try {
+    await withFlag('true', async () => {
+      const installation = await getModuleInstallation(actors.owner, { slug: ids.slug });
+      // An admin who is changing an app holds their own membership row and
+      // then takes the app. While the admin holds the row, the owner saves a
+      // rule that names them. The save must wait for the row with the app
+      // still free; holding the app while it waits is a deadlock with the admin.
+      const whileAdminHoldsOwnRow = async <T>(save: () => Promise<T>): Promise<T> => {
+        let saving: Promise<T> | undefined;
+        let settled = false;
+        await db.transaction(async (admin) => {
+          await admin.select({ id: orgMembers.id }).from(orgMembers).where(adminRow).for('update');
+          saving = save();
+          saving.then(() => { settled = true; }, () => { settled = true; });
+          await pause(400);
+          assert.equal(settled, false, 'the save waited for the assignee');
+          await admin.execute(sql`select id from module_installations where id = ${installation.id} for update nowait`);
+        });
+        return saving!;
+      };
+
+      const created = await whileAdminHoldsOwnRow(() => createModuleStatusRule(actors.owner, ids.slug, {
+        collection_key: 'deals',
+        trigger_field_key: 'stage',
+        to_value: 'won',
+        action: 'assign_to',
+        target_field_key: 'deal_owner',
+        assignee_user_id: ids.adminId,
+      }));
+      assert.equal(created.assignee_user_id, ids.adminId);
+
+      // The same when an existing rule is pointed at them.
+      const other = await createModuleStatusRule(actors.owner, ids.slug, {
+        collection_key: 'deals',
+        trigger_field_key: 'stage',
+        to_value: 'lost',
+        action: 'assign_to',
+        target_field_key: 'deal_owner',
+        assignee_user_id: ids.assigneeId,
+      });
+      const changed = await whileAdminHoldsOwnRow(() => updateModuleStatusRule(actors.owner, ids.slug, other.id, {
+        assignee_user_id: ids.adminId,
+      }));
+      assert.equal(changed.assignee_user_id, ids.adminId);
+
+      // Someone who is not an owner or admin is refused without waiting on
+      // the person they named.
+      await db.transaction(async (admin) => {
+        await admin.select({ id: orgMembers.id }).from(orgMembers).where(adminRow).for('update');
+        const staleAdmin = humanModuleActor({ orgId: ids.orgId, userId: ids.memberId, role: 'admin' });
+        await assert.rejects(
+          Promise.race([
+            updateModuleStatusRule(staleAdmin, ids.slug, other.id, { assignee_user_id: ids.adminId }),
+            pause(5000).then(() => { throw new Error('a refused caller waited on the assignee'); }),
+          ]),
+          denied('MODULE_ACCESS_DENIED', 403),
+        );
+      });
     });
   } finally {
     await cleanup();

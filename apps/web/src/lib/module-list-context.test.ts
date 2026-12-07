@@ -19,6 +19,32 @@ const context = {
   filtersExplicit: true,
 };
 
+test('a record opened from a calendar returns to the same month and date field', () => {
+  const calendar = { ...context, viewKey: 'calendar', calendarMonth: '2027-02', calendarField: 'release_at' };
+  const listHref = moduleCollectionListHref('people-module', 'contacts', calendar);
+  const listQuery = new URL(listHref, 'https://deft.invalid').searchParams;
+  assert.equal(listQuery.get('month'), '2027-02');
+  assert.equal(listQuery.get('date'), 'release_at');
+  assert.deepEqual(parseModuleListContext(listQuery), calendar);
+
+  const recordHref = moduleRecordHrefWithListContext('people-module', 'contacts', 'rec_1', calendar);
+  const recordQuery = new URL(recordHref, 'https://deft.invalid').searchParams;
+  assert.equal(recordQuery.get('from_month'), '2027-02');
+  assert.equal(recordQuery.get('from_date'), 'release_at');
+  assert.equal(moduleListBackHref('people-module', 'contacts', recordQuery), listHref);
+
+  // The trip through a linked task keeps them too.
+  const viaTask = moduleRecordReturnHrefFromTask(new URL(moduleTaskHrefWithRecordReturn('/tasks?task=t1', recordHref), 'https://deft.invalid').searchParams);
+  assert.equal(viaTask, recordHref);
+
+  // A list that is not a calendar carries neither, and bad values are dropped.
+  assert.equal(new URL(moduleCollectionListHref('people-module', 'contacts', context), 'https://deft.invalid').searchParams.has('month'), false);
+  const bad = parseModuleListContext(new URLSearchParams('month=2027-13&date=__proto__'));
+  assert.equal(bad.calendarMonth, undefined);
+  assert.equal(bad.calendarField, undefined);
+  assert.equal(parseModuleListContext(new URLSearchParams('month=2027-2&date=Release')).calendarMonth, undefined);
+});
+
 test('round-trips generic list search, filter, sort, and view state', () => {
   const href = moduleCollectionListHref('people-module', 'contacts', context);
   const query = new URL(href, 'https://deft.invalid').searchParams;

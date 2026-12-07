@@ -283,6 +283,8 @@ export function ModuleWorkspace() {
     filters,
     sort,
     filtersExplicit: Boolean(activeSavedView) || filters.length > 0,
+    // A record opened from a calendar comes back to the same month and date field.
+    ...(isCalendar && calendarField ? { calendarMonth, calendarField: calendarField.key } : {}),
   };
   const quickFilterOptions = view
     ? [{ key: 'all', name: 'All records', filters: [] }, ...(view.quickFilters ?? manifestView?.quickFilters ?? [])]

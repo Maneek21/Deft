@@ -1,5 +1,5 @@
-import { and, count, eq, inArray } from 'drizzle-orm';
-import { auditLog, users } from '@deft/db/schema';
+import { and, asc, count, eq, inArray } from 'drizzle-orm';
+import { auditLog, orgMembers, users } from '@deft/db/schema';
 import { moduleStatusRules } from '@deft/db/module-status-rules';
 import type { DeftModuleManifest, ModuleActor } from '@deft/shared/modules';
 import { db } from './db.js';
@@ -156,6 +156,53 @@ async function assertRuleCanRun(
   }
 }
 
+/**
+ * The first locks of a rule change: the manager's own membership row and,
+ * when the change names an assignee, that person's row too, both before the
+ * app is locked.
+ *
+ * Saving a rule makes the database check the assignee's membership row (the
+ * foreign key). Left until after the app lock, that check waits on an owner
+ * or admin who holds their own row and is waiting for this app, and neither
+ * can finish. Taken here it follows the order every app change uses:
+ * membership, then app. The two rows are taken in row-id order, the order a
+ * record update takes its assignees in, so two managers naming each other
+ * cannot block each other either. The share lock also keeps the person from
+ * being removed or made a guest before the rule is saved.
+ */
+async function lockRuleManagerAndAssignee(
+  tx: ModuleDbExecutor,
+  actor: ModuleActor,
+  assigneeUserId: string | null | undefined,
+): Promise<void> {
+  if (!assigneeUserId || assigneeUserId === actor.actor_id) {
+    await assertCurrentModuleManagerWithExecutor(tx, actor);
+    return;
+  }
+  const rows = await tx
+    .select({ id: orgMembers.id, user_id: orgMembers.user_id, role: orgMembers.role, is_active: orgMembers.is_active })
+    .from(orgMembers)
+    .where(and(eq(orgMembers.org_id, actor.org_id), inArray(orgMembers.user_id, [actor.actor_id, assigneeUserId])))
+    .orderBy(asc(orgMembers.id));
+  const own = rows.find((row) => row.user_id === actor.actor_id);
+  if (!own || !own.is_active || (own.role !== 'owner' && own.role !== 'admin')) {
+    // Not a manager on this plain read: decide on their own row alone, so a
+    // caller who is refused never holds a lock on someone else's row.
+    await assertCurrentModuleManagerWithExecutor(tx, actor);
+  }
+  for (const row of rows) {
+    if (row.user_id === actor.actor_id) {
+      await assertCurrentModuleManagerWithExecutor(tx, actor);
+    } else {
+      await tx
+        .select({ id: orgMembers.id })
+        .from(orgMembers)
+        .where(and(eq(orgMembers.org_id, actor.org_id), eq(orgMembers.id, row.id)))
+        .for('share');
+    }
+  }
+}
+
 export async function listModuleStatusRules(
   actor: ModuleActor,
   slug: string,
@@ -179,7 +226,7 @@ export async function createModuleStatusRule(
   const input = ModuleStatusRuleCreateSchema.parse(inputValue);
   return db.transaction(async (tx) => {
     // Membership first, then the app: the same lock order as every other app management change.
-    await assertCurrentModuleManagerWithExecutor(tx, actor);
+    await lockRuleManagerAndAssignee(tx, actor, input.action === 'assign_to' ? input.assignee_user_id : null);
     const installation = await requireModuleInstallationWriteAccessWithExecutor(tx, actor, { slug });
     await assertRuleCanRun(tx, actor.org_id, installation.manifest, input);
     const [existing] = await tx
@@ -247,7 +294,7 @@ export async function updateModuleStatusRule(
   assertRuleManager(actor);
   const input = ModuleStatusRuleUpdateSchema.parse(inputValue);
   return db.transaction(async (tx) => {
-    await assertCurrentModuleManagerWithExecutor(tx, actor);
+    await lockRuleManagerAndAssignee(tx, actor, input.assignee_user_id);
     const installation = await requireModuleInstallationWriteAccessWithExecutor(tx, actor, { slug });
     const current = await lockRule(tx, actor.org_id, installation.id, ruleId);
     // A rule that no longer fits the app, or whose assignee left (the row then
