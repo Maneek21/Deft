@@ -99,6 +99,13 @@ export function checkFrames(frames, theme, what) {
   }
 }
 
+/**
+ * The app has hydrated: `Providers` sets this attribute in an effect (apps/web/src/app/providers.tsx), after
+ * ThemeProvider's layout effect has run. The sign-in form is already in the server's HTML, so waiting for the
+ * form alone could sample the page before React had mounted, and a flip on mount would go unseen.
+ */
+const hydrated = (page) => page.waitForFunction(() => document.documentElement.hasAttribute('data-deft-browser-features'), undefined, { timeout: 30_000 });
+
 /** The first frame is recorded on the first animation frame with a <body>, which the load event does not wait for. */
 const firstFrame = (page) => page.waitForFunction(() => (window.__themeFrames?.length ?? 0) > 0, undefined, { timeout: 30_000 });
 
@@ -164,6 +171,7 @@ export async function checkThemeFirstPaint(browser, webUrl, signedIn) {
       const login = await withPage(browser, { viewport, stored }, async (page) => {
         await page.goto(`${webUrl}/login`, { waitUntil: 'domcontentloaded' });
         await page.locator('#login-email').waitFor({ state: 'visible', timeout: 30_000 });
+        await hydrated(page);
         await page.waitForTimeout(500);
         const card = await page.locator('#login-email').evaluate((input) => {
           let node = input.parentElement;
@@ -213,6 +221,7 @@ export async function checkThemeFirstPaint(browser, webUrl, signedIn) {
         await page.evaluate(([key, value]) => localStorage.setItem(key, value), [THEME_KEY, other]);
         release();
         await page.locator('#login-email').waitFor({ state: 'visible', timeout: 30_000 });
+        await hydrated(page);
         await page.waitForTimeout(500);
         return page.evaluate(read);
       });

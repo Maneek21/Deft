@@ -35,7 +35,9 @@ const storageThatThrows = { getItem: () => { throw new DOMException('The operati
 /** Runs the script the way a browser does while parsing <head>: with these globals and nothing else. */
 function runScript(globals: Record<string, unknown>, classes: string[] = []) {
   const html = root(classes);
-  vm.runInNewContext(THEME_FIRST_PAINT_SCRIPT, { document: { documentElement: html }, ...globals });
+  // Property descriptors, not a spread: a spread would read a getter once here and drop one that is not enumerable.
+  const sandbox = Object.defineProperties({ document: { documentElement: html } }, Object.getOwnPropertyDescriptors(globals));
+  vm.runInNewContext(THEME_FIRST_PAINT_SCRIPT, sandbox);
   return html.classes();
 }
 
@@ -51,8 +53,10 @@ test('with nothing stored, a value that is not a theme, or storage that throws, 
   }
   assert.deepEqual(runScript({ localStorage: storageThatThrows }), ['dark'], 'getItem throws');
   // Storage blocked for the site: reading the global itself throws.
-  const blocked = Object.defineProperty({}, 'localStorage', { get() { throw new DOMException('denied', 'SecurityError'); } });
+  let reads = 0;
+  const blocked = Object.defineProperty({}, 'localStorage', { get() { reads += 1; throw new DOMException('denied', 'SecurityError'); } });
   assert.deepEqual(runScript(blocked), ['dark'], 'reading localStorage throws');
+  assert.equal(reads, 1, 'the script did read the global that throws');
   assert.deepEqual(runScript({}), ['dark'], 'no localStorage at all');
 });
 
