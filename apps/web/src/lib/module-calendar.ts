@@ -95,6 +95,14 @@ export function formatModuleCalendarDay(dayKey: string, locale?: string): string
 }
 
 /**
+ * The viewer's current month: the one a calendar opens on, and the one its
+ * Today button returns to. Read in the viewer's timezone, like the days.
+ */
+export function moduleCalendarCurrentMonth(zone: Pick<ModuleCalendarZone, 'dayOf'>, now: Date = new Date()): string {
+  return zone.dayOf(now.toISOString()).slice(0, 7);
+}
+
+/**
  * The query for records with no value in the calendar's date field: the
  * list's own search and filters, without the month range. It carries the
  * list's calendar day, which a relative-date filter ("next 7 days") needs.

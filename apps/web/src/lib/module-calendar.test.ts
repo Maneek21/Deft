@@ -17,6 +17,7 @@ import {
   bucketModuleCalendarRecords,
   formatModuleCalendarMonth,
   isModuleCalendarMonth,
+  moduleCalendarCurrentMonth,
   moduleCalendarGridDays,
   moduleCalendarMonthOf,
   moduleCalendarRangeFilters,
@@ -103,6 +104,19 @@ test('a date field loads the grid by calendar day; a datetime field by the viewe
   ]);
   assert.deepEqual(moduleCalendarRangeFilters({ key: 'title', type: 'text' }, '2026-12', zone), []);
   assert.deepEqual(moduleCalendarRangeFilters(recordOn, 'nope', zone), []);
+});
+
+test('a calendar opens on the viewer\u2019s month, not the browser\u2019s', () => {
+  // 02:00 UTC on 1 January: already January in Kolkata, still 31 December in Los Angeles.
+  const now = new Date('2027-01-01T02:00:00.000Z');
+  const offsetZone = (minutes: number) => ({
+    dayOf: (iso: string) => new Date(Date.parse(iso) + minutes * 60_000).toISOString().slice(0, 10),
+  });
+  assert.equal(moduleCalendarCurrentMonth(offsetZone(330), now), '2027-01');
+  assert.equal(moduleCalendarCurrentMonth(offsetZone(-480), now), '2026-12');
+  // The month it opens on is the month of the day it highlights.
+  assert.equal(moduleCalendarCurrentMonth(zone, now), moduleCalendarMonthOf(zone.dayOf(now.toISOString())));
+  assert.equal(isModuleCalendarMonth(moduleCalendarCurrentMonth(zone)), true);
 });
 
 test('the list of records with no date runs the list\u2019s filters against the list\u2019s calendar day', () => {

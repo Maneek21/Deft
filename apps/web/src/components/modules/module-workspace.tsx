@@ -28,6 +28,7 @@ import {
   MODULE_CALENDAR_RECORD_CAP,
   moduleCalendarRangeFilters,
   moduleCalendarReschedulePayload,
+  moduleCalendarCurrentMonth,
   readModuleCalendarChoice,
   userModuleCalendarZone,
   writeModuleCalendarChoice,
@@ -153,7 +154,9 @@ export function ModuleWorkspace() {
   const requestedCalendarField = searchParams.get('date');
   const calendarField = calendarOptions.options.find((field) => field.key === requestedCalendarField) ?? calendarOptions.initial;
   const requestedCalendarMonth = searchParams.get('month');
-  const calendarMonth = isModuleCalendarMonth(requestedCalendarMonth) ? requestedCalendarMonth : today.slice(0, 7);
+  const calendarMonth = isModuleCalendarMonth(requestedCalendarMonth)
+    ? requestedCalendarMonth
+    : moduleCalendarCurrentMonth(userModuleCalendarZone);
   const calendarIdentity = `${sessionCacheScope ?? ''}:${slug}:${collection?.key ?? ''}:${view?.key ?? ''}`;
   const calendarFilters = isCalendar && calendarField
     ? moduleCalendarRangeFilters(calendarField, calendarMonth, userModuleCalendarZone)

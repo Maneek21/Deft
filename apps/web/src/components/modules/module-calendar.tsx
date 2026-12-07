@@ -21,6 +21,7 @@ import {
   MODULE_CALENDAR_RECORD_CAP,
   MODULE_CALENDAR_WEEKDAYS,
   moduleCalendarGridDays,
+  moduleCalendarCurrentMonth,
   moduleCalendarMonthOf,
   moduleCalendarUndatedQuery,
   shiftModuleCalendarMonth,
@@ -120,7 +121,7 @@ export function ModuleCalendar({
           <button type="button" aria-label="Previous month" onClick={() => controls.onMonthChange(shiftModuleCalendarMonth(month, -1))} className="flex h-10 w-10 items-center justify-center rounded-full hover:bg-[var(--surface-container-high)]" style={{ color: 'var(--on-surface-variant)' }}>
             <ChevronLeft size={16} />
           </button>
-          <button type="button" onClick={() => controls.onMonthChange(today.slice(0, 7))} disabled={month === today.slice(0, 7)} className="min-h-10 rounded-full px-3 text-[0.75rem] font-medium disabled:opacity-50" style={{ background: 'var(--surface-container-low)', color: 'var(--on-surface)', border: '1px solid var(--ghost-border)' }}>
+          <button type="button" onClick={() => controls.onMonthChange(moduleCalendarCurrentMonth(zone))} disabled={month === today.slice(0, 7)} className="min-h-10 rounded-full px-3 text-[0.75rem] font-medium disabled:opacity-50" style={{ background: 'var(--surface-container-low)', color: 'var(--on-surface)', border: '1px solid var(--ghost-border)' }}>
             Today
           </button>
           <button type="button" aria-label="Next month" onClick={() => controls.onMonthChange(shiftModuleCalendarMonth(month, 1))} className="flex h-10 w-10 items-center justify-center rounded-full hover:bg-[var(--surface-container-high)]" style={{ color: 'var(--on-surface-variant)' }}>
