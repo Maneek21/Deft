@@ -1,0 +1,120 @@
+# Throwaway spike (no PR): can pdf.js 6.5.438 render inside an opaque sandboxed srcdoc frame
+# under Deft's CSP, and what does it need? Runs on every push to spike/pdf-frame only.
+name: PDF frame spike
+
+on:
+  push:
+    branches: [spike/pdf-frame]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  PDFJS_VERSION: 6.5.438
+  PLAYWRIGHT_VERSION: 1.64.1
+  PILLOW_VERSION: 12.2.0
+
+jobs:
+  engines:
+    name: ${{ matrix.engine }} (Playwright, Linux)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        engine: [chromium, firefox, webkit]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Tools (pinned)
+        run: |
+          set -euo pipefail
+          python -m pip install --quiet "pillow==${PILLOW_VERSION}"
+          mkdir -p "$RUNNER_TEMP/pkg" "$RUNNER_TEMP/tools"
+          cd "$RUNNER_TEMP/pkg" && npm pack --silent "pdfjs-dist@${PDFJS_VERSION}" && tar -xzf "pdfjs-dist-${PDFJS_VERSION}.tgz"
+          cd "$RUNNER_TEMP/tools" && npm init -y >/dev/null && npm install --silent --no-audit --no-fund "playwright@${PLAYWRIGHT_VERSION}"
+          npx --prefix "$RUNNER_TEMP/tools" playwright install --with-deps ${{ matrix.engine }}
+      - name: Corpus and frames
+        run: |
+          set -euo pipefail
+          python -I spike/pdf-frame/gen_corpus.py "$RUNNER_TEMP/pkg/package" spike/pdf-frame/corpus 50
+          node spike/pdf-frame/build.mjs "$RUNNER_TEMP/pkg/package" spike/pdf-frame/frames
+      - name: Run the variants and the 50 MB file
+        env:
+          SPIKE_ROOT: ${{ github.workspace }}/spike/pdf-frame
+          SPIKE_OUT: ${{ github.workspace }}/spike-results
+          PLAYWRIGHT_FROM: ${{ runner.temp }}/tools/package.json
+          ENGINES: ${{ matrix.engine }}
+          BIG: '1'
+        run: |
+          set -euo pipefail
+          mkdir -p "$SPIKE_OUT"
+          SPIKE_PKG="$RUNNER_TEMP/pkg/package" node spike/pdf-frame/run.mjs
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: pdf-frame-spike-${{ matrix.engine }}
+          path: spike-results/
+          retention-days: 14
+
+  apple:
+    name: Safari and iOS Simulator (macOS)
+    runs-on: macos-15
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Tools (pinned)
+        run: |
+          set -euo pipefail
+          python -m pip install --quiet "pillow==${PILLOW_VERSION}"
+          mkdir -p "$RUNNER_TEMP/pkg"
+          cd "$RUNNER_TEMP/pkg" && npm pack --silent "pdfjs-dist@${PDFJS_VERSION}" && tar -xzf "pdfjs-dist-${PDFJS_VERSION}.tgz"
+      - name: Corpus and frames
+        run: |
+          set -euo pipefail
+          python -I spike/pdf-frame/gen_corpus.py "$RUNNER_TEMP/pkg/package" spike/pdf-frame/corpus 50
+          node spike/pdf-frame/build.mjs "$RUNNER_TEMP/pkg/package" spike/pdf-frame/frames
+      - name: Real Safari
+        env:
+          SPIKE_ROOT: ${{ github.workspace }}/spike/pdf-frame
+          SPIKE_OUT: ${{ github.workspace }}/spike-results
+          BIG: '1'
+        run: |
+          set -euo pipefail
+          mkdir -p "$SPIKE_OUT"
+          sw_vers
+          SPIKE_PKG="$RUNNER_TEMP/pkg/package" node spike/pdf-frame/run-report.mjs safari
+          osascript -e 'quit app "Safari"' || true
+      - name: Boot an iPhone simulator
+        run: |
+          set -euo pipefail
+          UDID=$(xcrun simctl list devices available -j | python3 -c 'import json,sys; d=json.load(sys.stdin)["devices"]; ios=[(k,v) for k,v in d.items() if "iOS" in k]; ios.sort(key=lambda kv: [int(x) for x in kv[0].rsplit("iOS-",1)[1].split("-")]); print(next(x["udid"] for k,v in reversed(ios) for x in v if x["name"].startswith("iPhone")))')
+          echo "simulator $UDID"
+          xcrun simctl boot "$UDID"
+          xcrun simctl bootstatus "$UDID" -b
+      - name: Mobile Safari in the iOS Simulator
+        env:
+          SPIKE_ROOT: ${{ github.workspace }}/spike/pdf-frame
+          SPIKE_OUT: ${{ github.workspace }}/spike-results
+          BIG: '1'
+        run: |
+          set -euo pipefail
+          SPIKE_PKG="$RUNNER_TEMP/pkg/package" node spike/pdf-frame/run-report.mjs ios
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: pdf-frame-spike-apple
+          path: spike-results/
+          retention-days: 14

@@ -1,0 +1,69 @@
+<!doctype html>
+<html><head><meta charset="utf-8"><title>PDF frame spike</title></head>
+<body>
+<p id="status">starting</p>
+<script>
+(async () => {
+  const params = new URLSearchParams(location.search);
+  const variant = params.get('variant');
+  const files = JSON.parse(params.get('files'));
+  const status = (text) => { document.getElementById('status').textContent = text; };
+  const meta = await (await fetch('/frames/variants.json')).json();
+  const v = meta[variant];
+  // The fixed asset manifest: only these kinds and file names are ever answered.
+  const ALLOWED = {
+    worker: [/^pdf\.worker\.mjs$/, () => v.workerUrl],
+    wasmUrl: [/^(openjpeg|jbig2|qcms_bg)\.wasm$/, (f) => `/pkg/wasm/${f}`],
+    standardFontDataUrl: [/^[A-Za-z0-9_-]+\.(pfb|ttf)$/, (f) => `/pkg/standard_fonts/${f}`],
+    cMapUrl: [/^[A-Za-z0-9_-]+\.bcmap$/, (f) => `/pkg/cmaps/${f}`],
+  };
+  const asked = [];
+  const srcdoc = await (await fetch(`/frames/${variant}.html`)).text();
+  const frame = document.createElement('iframe');
+  frame.setAttribute('sandbox', 'allow-scripts');
+  frame.setAttribute('referrerpolicy', 'no-referrer');
+  frame.style.cssText = 'width:640px;height:820px;border:1px solid #ccc';
+  const ready = new Promise((resolve) => {
+    window.addEventListener('message', (ev) => { if (ev.source === frame.contentWindow && ev.data?.type === 'deft-pdf-frame-ready') resolve(); });
+  });
+  frame.srcdoc = srcdoc;
+  document.body.append(frame);
+  await Promise.race([ready, new Promise((r) => setTimeout(r, 15000))]);
+  const channel = new MessageChannel();
+  const port = channel.port1;
+  const reply = (id, value, error, transfer = []) => port.postMessage({ reply: id, value, error }, transfer);
+  port.onmessage = async (ev) => {
+    const m = ev.data;
+    try {
+      if (m.type === 'config') return reply(m.id, { files });
+      if (m.type === 'asset') {
+        asked.push(`${m.kind}/${m.filename}`);
+        const rule = ALLOWED[m.kind];
+        if (!rule || !rule[0].test(String(m.filename))) return reply(m.id, null, 'refused');
+        const res = await fetch(rule[1](m.filename));
+        if (!res.ok) return reply(m.id, null, `missing ${res.status}`);
+        if (m.kind === 'worker') return reply(m.id, await res.text());
+        const buf = await res.arrayBuffer();
+        return reply(m.id, buf, null, [buf]);
+      }
+      if (m.type === 'pdf') {
+        const buf = await (await fetch(`/corpus/${encodeURIComponent(m.name)}`)).arrayBuffer();
+        if (new TextDecoder().decode(new Uint8Array(buf, 0, 5)) !== '%PDF-') return reply(m.id, null, 'not a PDF');
+        return reply(m.id, buf, null, [buf]);
+      }
+      if (m.type === 'progress') return status(`rendered ${m.name}`);
+      if (m.type === 'done') {
+        window.__spikeResult = { ...m.result, asked, userAgent: navigator.userAgent };
+        status('done');
+        // Report mode (real Safari, iOS Simulator): no driver can read the page, so it posts its result.
+        if (params.get('report') === '1') await fetch('/report', { method: 'POST', body: JSON.stringify({ tag: params.get('tag'), ...window.__spikeResult }) });
+      }
+    } catch (e) {
+      if (m.id) reply(m.id, null, String(e?.message ?? e));
+    }
+  };
+  frame.contentWindow.postMessage({ type: 'deft-pdf-init', parentOrigin: location.origin }, '*', [channel.port2]);
+  status('running');
+})().catch((e) => { window.__spikeResult = { fatal: `parent: ${e?.message ?? e}` }; });
+</script>
+</body></html>
