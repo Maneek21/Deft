@@ -219,6 +219,11 @@ export async function runDefty(options: { session: string; prompt: string; label
   writeFileSync(join(OUT, 'transcripts', `${options.label}.json`), JSON.stringify({ column: 'defty', model: outcome.model, prompt: options.prompt,
     messages: messages.map((entry) => ({ role: entry.role, content: entry.content, blocks: entry.content_blocks, model: entry.model, tokens_in: entry.tokens_in, tokens_out: entry.tokens_out,
       pending_actions: (entry.pending_actions ?? []).map((action: any) => ({ action: action.action, approval_tier: action.approval_tier, status: action.status, params: action.params, error: action.error })) })),
-    tool_calls: outcome.toolCalls, approvals: outcome.approvals, stopped: outcome.stopped, seconds: outcome.seconds }, null, 1));
+    tool_calls: outcome.toolCalls, approvals: outcome.approvals, stopped: outcome.stopped, seconds: outcome.seconds,
+    // The conversation's own trace export, as the session inspector downloads it (long text cut).
+    trace: traced.trace && Array.isArray(traced.trace.messages) ? {
+      messages: traced.trace.messages.map((entry: any) => ({ role: entry.role, hidden: entry.hidden, content: short(entry.content ?? '', 400), content_blocks: entry.content_blocks, tool_calls: entry.tool_calls, citations: entry.citations })),
+      actions: (traced.trace.actions ?? []).map((action: any) => ({ action: action.action, approval_tier: action.approval_tier, approval_status: action.approval_status, params: action.params, error: action.error })),
+    } : traced.trace }, null, 1));
   return outcome;
 }
