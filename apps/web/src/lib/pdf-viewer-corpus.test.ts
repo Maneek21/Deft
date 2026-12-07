@@ -156,7 +156,7 @@ async function openPdf(options: Options) {
   if (options.initScript) await context.addInitScript(options.initScript);
   const tab = await context.newPage();
   tab.setDefaultTimeout(30_000);
-  const requests: Array<{ url: string; fromFrame: boolean }> = [];
+  const requests: Array<{ url: string; fromFrame: boolean; failure?: string }> = [];
   const viewerAssets: string[] = [];
   const dialogs: string[] = [];
   const popups: string[] = [];
@@ -169,6 +169,12 @@ async function openPdf(options: Options) {
     // as asked from inside the viewer.
     const frame = (() => { try { return request.frame(); } catch { return null; } })();
     requests.push({ url: request.url(), fromFrame: frame !== tab.mainFrame() });
+  });
+  // A request the browser refused before it was sent (a CSP block) still raises a request
+  // event in Chromium; its failure says why, and it never reaches the route below.
+  context.on('requestfailed', (request: any) => {
+    const row = requests.findLast((r) => r.url === request.url() && r.failure === undefined);
+    if (row) row.failure = request.failure()?.errorText ?? 'failed';
   });
   const FILE = {
     id: 'file1', drive_id: 'd1', folder_id: null, name: 'corpus.pdf', size_bytes: options.pdf.length, mime_type: 'application/pdf', kind: 'pdf',
@@ -518,10 +524,10 @@ test(`${BROWSER}: B2: the parent ignores messages from anywhere but its frame's 
     await frame.evaluate(() => window.parent.postMessage({ t: 'deft-pdf-ready' }, '*'));
     const pagePorts = await opened.tab.evaluate(() => new Promise<number>((resolve) => {
       let ports = 0;
-      const listen = (e: MessageEvent) => { if (e.data?.t === 'deft-pdf-init') ports += 1; };
-      window.addEventListener('message', listen);
+      // Inline (tsx would wrap a named function in a helper the page does not have).
+      window.addEventListener('message', (e: MessageEvent) => { if (e.data?.t === 'deft-pdf-init') ports += 1; });
       window.postMessage({ t: 'deft-pdf-ready' }, '*');
-      setTimeout(() => { window.removeEventListener('message', listen); resolve(ports); }, 500);
+      setTimeout(() => resolve(ports), 500);
     }));
     assert.equal(pagePorts, 0);
     await opened.tab.waitForTimeout(500);
@@ -569,8 +575,12 @@ test(`${BROWSER}: S1/S3: what code inside the frame's worker can reach`, { timeo
     for (const name of ['fetch', 'importScripts', 'WebSocket', 'XMLHttpRequest']) {
       assert.match(probes.worker[name] ?? 'missing', /^blocked/, `${name}: ${JSON.stringify(probes)}`);
     }
+    // Nothing reached the network: the route never saw a probe, and every probe request the
+    // browser reported failed before it was sent.
+    assert.equal(opened.viewerAssets.some((rel) => rel.startsWith('probe')), false, 'a probe reached the network');
     const after = opened.requests.slice(before).filter((r) => !r.url.startsWith('blob:'));
-    assert.deepEqual(after.map((r) => r.url), [], 'no request left the worker');
+    for (const r of after) assert.ok(r.failure, `${r.url} was not refused`);
+    (report.probes as Record<string, unknown>).refused = after.map((r) => `${r.url}: ${r.failure}`);
   } finally {
     await opened.context.close();
   }
