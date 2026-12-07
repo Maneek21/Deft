@@ -434,6 +434,7 @@ const MEMBER_COLUMNS: Array<[table: string, col: string]> = [
   ['drive_files', 'updated_by'],
   ['drive_files', 'deleted_by'],
   ['drive_file_versions', 'created_by'],
+  ['drive_file_favorites', 'user_id'],
   ['wiki_citations', 'source_user_id'],
   ['work_intents', 'converted_by'],
   ['work_intents', 'dismissed_by'],

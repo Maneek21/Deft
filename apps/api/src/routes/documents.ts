@@ -113,6 +113,7 @@ import { db } from '../lib/db.js';
 import { documentRoleFor, driveRoleFor } from '../lib/document-access.js';
 import {
   createDocumentInTx, documentBreadcrumb, DocumentRefusal, favoriteDocumentsQuery, linkTemplateFilesInTx, listTemplates, moveDocument, recentDocumentsQuery, restoreDocument,
+  sharedDocumentsQuery,
   softDeleteDocument, templateContentInTx, updateDocument, viewerDocumentColumns, viewerDocumentInTx,
 } from '../lib/documents.js';
 import {
@@ -318,6 +319,16 @@ documentRoutes.get('/recent', async (c) => {
     return c.json({ documents: await recentDocumentsQuery(user.id, user.org_id) });
   } catch (error) {
     return failed(c, error, 'list recent documents');
+  }
+});
+
+// GET /api/documents/shared: Drive Home's "Shared with me". Registered before /:id.
+documentRoutes.get('/shared', async (c) => {
+  try {
+    const user = c.get('user');
+    return c.json({ documents: await sharedDocumentsQuery(user.id, user.org_id) });
+  } catch (error) {
+    return failed(c, error, 'list documents shared with you');
   }
 });
 

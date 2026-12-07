@@ -36,8 +36,8 @@ import {
 import {
   DriveFileRefusal, addDriveFileVersion, canSeeDriveFileHistory, cleanDriveFileName, createDriveFile,
   deleteDriveFileForever, downloadContentType, driveFileForViewer, driveFileProcessing, driveFileStorageKey, driveFileVersion,
-  listDriveFileTrash, listDriveFileVersions, listDriveFiles, precheckNewVersion, precheckUpload, restoreDriveFile, trashDriveFile,
-  updateDriveFile, type StoredUpload,
+  listDriveFileTrash, listDriveFileVersions, listDriveFiles, listFavoriteDriveFiles, listRecentDriveFiles, precheckNewVersion, precheckUpload,
+  restoreDriveFile, starDriveFile, trashDriveFile, unstarDriveFile, updateDriveFile, type StoredUpload,
 } from '../lib/drive-files.js';
 import { driveFilesEnabled } from '../lib/drive-files-flag.js';
 import { pdfViewerEnabled } from '../lib/pdf-viewer-flag.js';
@@ -271,6 +271,26 @@ driveFileRoutes.get('/trash', async (c) => {
   }
 });
 
+// GET /api/drive-files/recent and /favorites (Drive Home): the caller's recently changed and starred
+// files in drives they can view. Registered before /:id.
+driveFileRoutes.get('/recent', async (c) => {
+  try {
+    const user = c.get('user');
+    return c.json({ files: await db.transaction((tx) => listRecentDriveFiles(tx, user), READ_SNAPSHOT) });
+  } catch (error) {
+    return failed(c, error, 'list recent files');
+  }
+});
+
+driveFileRoutes.get('/favorites', async (c) => {
+  try {
+    const user = c.get('user');
+    return c.json({ files: await db.transaction((tx) => listFavoriteDriveFiles(tx, user), READ_SNAPSHOT) });
+  } catch (error) {
+    return failed(c, error, 'list starred files');
+  }
+});
+
 // GET /api/drive-files/:id: a file's details, where it is and what the caller may do (view).
 driveFileRoutes.get('/:id', async (c) => {
   try {
@@ -294,6 +314,25 @@ driveFileRoutes.get('/:id', async (c) => {
     });
   } catch (error) {
     return failed(c, error, 'load the file');
+  }
+});
+
+// POST /api/drive-files/:id/favorite (view): a per-person star. DELETE removes only the caller's own.
+driveFileRoutes.post('/:id/favorite', async (c) => {
+  try {
+    if (!(await starDriveFile(c.get('user'), c.req.param('id')))) return refuse(c, notFound);
+    return c.json({ favorite: true });
+  } catch (error) {
+    return failed(c, error, 'star the file');
+  }
+});
+
+driveFileRoutes.delete('/:id/favorite', async (c) => {
+  try {
+    await unstarDriveFile(c.get('user'), c.req.param('id'));
+    return c.json({ favorite: false });
+  } catch (error) {
+    return failed(c, error, 'unstar the file');
   }
 });
 

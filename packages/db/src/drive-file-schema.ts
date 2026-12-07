@@ -50,5 +50,20 @@ export const driveFileVersions = pgTable('drive_file_versions', {
   index('drive_file_versions_file_idx').on(t.file_id),
 ]);
 
+/** A person's star on a drive file (upgrade 0.3.0-preview.163). It gives no
+ * access: a starred file is listed only while its drive lets them view it.
+ * The upgrade holds the org-qualified file key (deleted with the file) and
+ * the workspace check on `user_id`. */
+export const driveFileFavorites = pgTable('drive_file_favorites', {
+  id: id(),
+  org_id: text('org_id').notNull(),
+  user_id: text('user_id').notNull(),
+  drive_file_id: text('drive_file_id').notNull(),
+  created_at: createdAt(),
+}, (t) => [
+  unique('drive_file_favorites_user_file_key').on(t.user_id, t.drive_file_id),
+]);
+
 export type DriveFileRow = typeof driveFiles.$inferSelect;
 export type DriveFileVersionRow = typeof driveFileVersions.$inferSelect;
+export type DriveFileFavoriteRow = typeof driveFileFavorites.$inferSelect;

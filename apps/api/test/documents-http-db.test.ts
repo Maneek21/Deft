@@ -509,6 +509,53 @@ test('the recent list is the 20 most recently edited documents the caller can se
   assert.deepEqual(recent.map((d) => d.id), visible.slice(0, 20), 'newest first, at most 20');
 });
 
+test('shared with me: shared to the caller or a chat they are in, outside drives they can view, and gone with the share', async (t) => {
+  if (!fx) return t.skip(SKIP);
+  const { guest, member, member2 } = fx.people;
+  const drive = await privateDrive(member, 'Sharing');
+  const direct = await fx.insertDocument({ driveId: drive, folderId: await fx.insertFolder({ driveId: drive }), title: 'To member2' });
+  const viaChat = await fx.insertDocument({ driveId: drive, title: 'To the other chat' });
+  const unshared = await fx.insertDocument({ driveId: drive, title: 'Nobody else' });
+  const inOpen = await fx.insertDocument({ driveId: fx.workspaceDriveId, title: 'Open and shared' });
+  const ours = [direct, viaChat, unshared, inOpen];
+  const sharedWith = async (userId: string) =>
+    ((await call(userId, 'GET', '/api/documents/shared', undefined, 200)).documents as Array<{ id: string }>)
+      .map((d) => d.id).filter((id) => ours.includes(id));
+  await fx.share(direct, { user: member2 }, 'view');
+  await fx.share(viaChat, { space: fx.spaces.other }, 'comment');
+  // A member sees the open drive's documents in the drive: a share to them doesn't make it "shared".
+  // A guest gets nothing through an open drive, so for them it is.
+  await fx.share(inOpen, { user: member2 }, 'edit');
+  await fx.share(inOpen, { user: guest }, 'view');
+  await fx.client.query(`UPDATE documents SET last_edited_at = now() - make_interval(mins => $2) WHERE id = $1`, [direct, 1]);
+  await fx.client.query(`UPDATE documents SET last_edited_at = now() - make_interval(mins => $2) WHERE id = $1`, [viaChat, 2]);
+
+  assert.deepEqual(await sharedWith(member2), [direct, viaChat], 'newest edit first; the open-drive document is in its drive');
+  assert.deepEqual(await sharedWith(guest), [inOpen]);
+  assert.deepEqual(await sharedWith(member), [], 'the drive’s own manager sees them in the drive');
+  const listed = (await call(member2, 'GET', '/api/documents/shared', undefined, 200)).documents as Array<Record<string, unknown>>;
+  const row = listed.find((d) => d.id === direct);
+  assert.ok(row);
+  assert.equal(row.folder_id, null, 'no folder of a drive they can’t view');
+  assert.equal(row.drive_id, drive);
+
+  // Removing the share, or leaving the chat, takes it off the list at once.
+  await fx.client.query('DELETE FROM document_shares WHERE document_id = $1 AND principal_id = $2', [direct, member2]);
+  await fx.removeSpaceMember(fx.spaces.other, member2);
+  try {
+    assert.deepEqual(await sharedWith(member2), []);
+  } finally {
+    await fx.client.query('INSERT INTO space_members (id, space_id, user_id) VALUES ($1, $2, $3)', [randomUUID(), fx.spaces.other, member2]);
+  }
+  assert.deepEqual(await sharedWith(member2), [viaChat], 'back in the chat, back on the list');
+  // Granted the drive itself, it lives there instead.
+  await fx.addDriveMember(drive, { user: member2 }, 'view');
+  assert.deepEqual(await sharedWith(member2), []);
+  // Deleted, it is nobody's.
+  await fx.client.query('UPDATE documents SET is_deleted = true, deleted_at = now() WHERE id = $1', [inOpen]);
+  assert.deepEqual(await sharedWith(guest), []);
+});
+
 test('deleting a folder moves its contents to the parent folder', async (t) => {
   if (!fx) return t.skip(SKIP);
   const { member, member2 } = fx.people;
