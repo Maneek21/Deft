@@ -15,6 +15,7 @@ import '@fontsource/jetbrains-mono/500.css';
 import './globals.css';
 import { Providers } from './providers';
 import { DEFT_APP_NAME, DEFT_ICON_PATH, DEFT_THEME_COLOR } from '@/lib/web-app-identity';
+import { THEME_FIRST_PAINT_SCRIPT } from '@/lib/theme-first-paint';
 
 export const metadata: Metadata = {
   title: {
@@ -40,6 +41,9 @@ export default function RootLayout({ children }: { children: React.ReactNode }) 
   return (
     <html lang="en" suppressHydrationWarning>
       <head>
+        {/* The person's theme, on <html> before the first paint (lib/theme-first-paint.ts). A constant: nothing
+            from a request or a person is ever put into it. Without it the page is dark until the bundle runs. */}
+        <script dangerouslySetInnerHTML={{ __html: THEME_FIRST_PAINT_SCRIPT }} />
         <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
         {/* Older iPhone Safari reads only the apple- prefixed tag for Add to
             Home Screen; Next's appleWebApp emits the unprefixed one. */}

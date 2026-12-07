@@ -158,8 +158,9 @@ createRoot(document.getElementById('root')).render(createElement(Providers, null
     assert.equal(await f.tab.evaluate(() => (window as any).__mounts), 1, 'the subtree under the providers mounts once');
     assert.deepEqual(f.requests.filter((r) => r === 'GET /api/auth/me'), ['GET /api/auth/me']);
     const themes: string[] = await f.tab.evaluate(() => (window as any).__themes);
-    assert.equal(themes[0], 'light', 'before mount the context reads light, as it did when no provider was rendered');
-    assert.equal(themes.at(-1), 'dark');
+    // The theme on the first paint: the context reads the stored theme from its first render, with no default
+    // that flips after mount (this page has no first-paint script, so the provider reads the stored choice).
+    assert.deepEqual([...new Set(themes)], ['dark'], 'every render read the stored theme');
 
     await f.tab.locator('[data-theme-probe]').click();
     await f.tab.locator('[data-theme-probe="light"]').waitFor();
