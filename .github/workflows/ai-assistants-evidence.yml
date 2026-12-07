@@ -5,17 +5,14 @@ name: AI Assistants Evidence
 #
 # Stage "catalog" calls no model and reads no secret: it builds the made-up workspace over the API, saves the tool lists
 # the MCP endpoint serves, and calls each Apps, Docs, Drives and Sheets tool once by script, with the access edges.
+#
+# The push trigger is here one time only, so that GitHub learns this workflow from a branch that is not the default one.
+# The next commit removes it.
 on:
-  # One time only, so that GitHub learns this workflow from a branch that is not the default one. The next commit removes it.
   push:
     branches: [evidence/ai-assistants]
   workflow_dispatch:
-    inputs:
-      stage:
-        description: 'Which stage to run'
-        type: choice
-        options: [catalog]
-        default: catalog
+
 permissions:
   contents: read
 concurrency:
