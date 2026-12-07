@@ -101,7 +101,13 @@ import { getBundledModule, listBundledModules } from './bundled-modules.js';
 import { cleanIssueLabel, limitIssueLines } from '@deft/shared/module-issues';
 import { ModuleError } from './module-errors.js';
 import { appStatusRulesEnabled } from './app-status-rules-flag.js';
-import { applyModuleStatusRulesForUpdate, type ModuleStatusRuleResult } from './module-status-rules.js';
+import {
+  applyModuleStatusRulesForUpdate,
+  lockModuleStatusRuleAssigneeCandidates,
+  MODULE_STATUS_RULE_RETRY_LIMIT,
+  ModuleStatusRuleRetry,
+  type ModuleStatusRuleResult,
+} from './module-status-rules.js';
 import { assertBaseReadAccess, assertBaseWriteAccess, assertInstallationAccess, isAdmin } from './module-access-policy.js';
 import { planModuleRecordMerge } from './module-merge-plan.js';
 import { visibleTaskCondition } from './task-visibility.js';
@@ -3033,7 +3039,8 @@ export async function updateModuleRecord(
     ? moduleMutationInputDigest('update', input as Record<string, unknown>)
     : undefined;
 
-  const outcome = await db.transaction(async (tx) => {
+  const explicitFields = new Set([...Object.keys(patch), ...unsetFields]);
+  const runUpdate = (lastAttempt: boolean) => db.transaction(async (tx) => {
     if (input.idempotency_key && inputDigest) {
       await acquireMutationKeyLock(tx, actor, 'update', input.idempotency_key);
       const replay = await findMutationReplay(
@@ -3053,6 +3060,12 @@ export async function updateModuleRecord(
       input.record_id,
       options?.expectedInstallationId,
     );
+    // Status rules: the people a rule could assign are locked first, before
+    // the app and the record (see lockModuleStatusRuleAssigneeCandidates).
+    const statusRulesOn = appStatusRulesEnabled();
+    const lockedAssignees = statusRulesOn
+      ? await lockModuleStatusRuleAssigneeCandidates(tx, actor.org_id, installationId, explicitFields)
+      : new Set<string>();
     const installation = await findInstallation(
       tx,
       actor,
@@ -3092,7 +3105,7 @@ export async function updateModuleRecord(
     // fields the actor could have written in the same request.
     let statusRules: ModuleStatusRuleResult | null = null;
     let data = requested;
-    if (appStatusRulesEnabled()) {
+    if (statusRulesOn) {
       const outcome = await applyModuleStatusRulesForUpdate(tx, {
         orgId: actor.org_id,
         installationId: installation.installation.id,
@@ -3100,7 +3113,9 @@ export async function updateModuleRecord(
         manifest,
         before: current.data as Record<string, unknown>,
         merged: requested,
-        explicitFields: new Set([...Object.keys(patch), ...unsetFields]),
+        explicitFields,
+        lockedAssignees,
+        lastAttempt,
       });
       if (outcome && outcome.ruleFields.length > 0) {
         try {
@@ -3227,6 +3242,17 @@ export async function updateModuleRecord(
       mutation: toModuleMutationResult(record, { replayed: false, changedFields }),
     };
   });
+
+  // A status rule saved while this update was starting asks for a fresh start
+  // (ModuleStatusRuleRetry); everything the attempt did is rolled back first.
+  let outcome: Awaited<ReturnType<typeof runUpdate>> | undefined;
+  for (let attempt = 0; outcome === undefined; attempt += 1) {
+    try {
+      outcome = await runUpdate(attempt >= MODULE_STATUS_RULE_RETRY_LIMIT);
+    } catch (error) {
+      if (!(error instanceof ModuleStatusRuleRetry) || attempt >= MODULE_STATUS_RULE_RETRY_LIMIT) throw error;
+    }
+  }
 
   if (outcome.record) {
     emitRecordChange(actor.org_id, {

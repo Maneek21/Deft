@@ -115,7 +115,7 @@ export async function loadModuleStatusRuleAssignees(
   executor: ModuleDbExecutor,
   orgId: string,
   userIds: readonly string[],
-  options?: { holdUntilCommit?: boolean },
+  options?: { lockIfFree?: boolean },
 ): Promise<Set<string>> {
   const requested = [...new Set(userIds)];
   if (requested.length === 0) return new Set();
@@ -130,17 +130,69 @@ export async function loadModuleStatusRuleAssignees(
       eq(users.kind, 'human'),
       inArray(orgMembers.user_id, requested),
     ));
-  // Inside a record update the membership rows are share-locked, so a person
-  // found eligible here cannot be removed, deactivated or made a guest before
-  // the update commits. A row someone is changing right now is skipped, not
-  // waited for: that person is simply not assigned. Waiting would take a
-  // membership lock after the app and record locks, the reverse of the order
-  // app management uses (assertCurrentModuleManagerWithExecutor), and could
-  // deadlock with it.
-  const rows = options?.holdUntilCommit
+  // `lockIfFree` share-locks the rows it returns and leaves out a row another
+  // transaction holds, without waiting. It is only for a row that could not
+  // be locked in the right order (see lockModuleStatusRuleAssigneeCandidates).
+  const rows = options?.lockIfFree
     ? await query.for('share', { of: orgMembers, skipLocked: true })
     : await query;
   return new Set(rows.map((row) => row.user_id));
+}
+
+/**
+ * Thrown inside a record update when a rule's assignee could not be locked in
+ * order because the rule appeared or changed after the update started. The
+ * update is rolled back and run again, and then sees that rule from the start.
+ */
+export class ModuleStatusRuleRetry extends Error {
+  constructor() {
+    super('Status rules changed while a record update was starting');
+    this.name = 'ModuleStatusRuleRetry';
+  }
+}
+
+/** How many times a record update starts over for ModuleStatusRuleRetry before it stops asking. */
+export const MODULE_STATUS_RULE_RETRY_LIMIT = 2;
+
+/**
+ * Share-lock the membership rows of everyone the app's assign rules could
+ * name for a change to `triggerFields`, and return their user ids. Call it in
+ * the record update's transaction BEFORE the app is locked.
+ *
+ * Membership, then app, then record is the order app management locks in
+ * (assertCurrentModuleManagerWithExecutor). Keeping to it means this waits
+ * for a membership change in flight and then sees its result, and can never
+ * deadlock with an owner or admin who is changing the app while also being a
+ * rule's assignee. Held to commit, the lock keeps a person found eligible
+ * from being removed, deactivated or made a guest before the record is saved.
+ */
+export async function lockModuleStatusRuleAssigneeCandidates(
+  executor: ModuleDbExecutor,
+  orgId: string,
+  installationId: string,
+  triggerFields: ReadonlySet<string>,
+): Promise<Set<string>> {
+  if (triggerFields.size === 0) return new Set();
+  const candidates = await executor
+    .selectDistinct({ user_id: moduleStatusRules.assignee_user_id })
+    .from(moduleStatusRules)
+    .where(and(
+      eq(moduleStatusRules.org_id, orgId),
+      eq(moduleStatusRules.installation_id, installationId),
+      eq(moduleStatusRules.is_deleted, false),
+      eq(moduleStatusRules.is_enabled, true),
+      eq(moduleStatusRules.action, 'assign_to'),
+      inArray(moduleStatusRules.trigger_field_key, [...triggerFields]),
+    ));
+  const userIds = candidates.flatMap((row) => (row.user_id ? [row.user_id] : []));
+  if (userIds.length === 0) return new Set();
+  const locked = await executor
+    .select({ user_id: orgMembers.user_id })
+    .from(orgMembers)
+    .where(and(eq(orgMembers.org_id, orgId), inArray(orgMembers.user_id, userIds)))
+    .orderBy(asc(orgMembers.id))
+    .for('share');
+  return new Set(locked.map((row) => row.user_id));
 }
 
 export async function loadModuleStatusRules(
@@ -286,6 +338,10 @@ export async function applyModuleStatusRulesForUpdate(
     before: Readonly<Record<string, unknown>>;
     merged: Readonly<Record<string, unknown>>;
     explicitFields: ReadonlySet<string>;
+    /** User ids whose membership rows this transaction locked before the app (lockModuleStatusRuleAssigneeCandidates). */
+    lockedAssignees: ReadonlySet<string>;
+    /** False while the update may still start over; true on its last run. */
+    lastAttempt: boolean;
     now?: Date;
   },
 ): Promise<ModuleStatusRuleResult | null> {
@@ -294,13 +350,29 @@ export async function applyModuleStatusRulesForUpdate(
     .filter((rule) => rule.is_enabled && input.explicitFields.has(rule.trigger_field_key));
   if (rules.length === 0) return null;
   const now = input.now ?? new Date();
-  // One at a time: both run on the record update's own transaction connection.
+  // The app is locked by now, so this rule set cannot change before commit.
+  const named = [...new Set(
+    rules.flatMap((rule) => (rule.action === 'assign_to' && rule.assignee_user_id ? [rule.assignee_user_id] : [])),
+  )];
+  // Rows locked before the app are read as they are: nobody can change them now.
+  // (One query at a time: all of this runs on the update's own connection.)
   const eligibleAssignees = await loadModuleStatusRuleAssignees(
     executor,
     input.orgId,
-    rules.flatMap((rule) => (rule.action === 'assign_to' && rule.assignee_user_id ? [rule.assignee_user_id] : [])),
-    { holdUntilCommit: true },
+    named.filter((id) => input.lockedAssignees.has(id)),
   );
+  // A rule saved between this update's first read and its lock on the app
+  // names someone whose row was not locked in order. Lock it only if it is
+  // free. If it is busy, start the update over so the row is taken in order;
+  // being busy is never read as "not eligible", except on the last run, where
+  // the person is left unassigned so the save itself still goes through.
+  const late = named.filter((id) => !input.lockedAssignees.has(id));
+  if (late.length > 0) {
+    const lockedLate = await loadModuleStatusRuleAssignees(executor, input.orgId, late, { lockIfFree: true });
+    const eligibleLate = await loadModuleStatusRuleAssignees(executor, input.orgId, late);
+    if (!input.lastAttempt && [...eligibleLate].some((id) => !lockedLate.has(id))) throw new ModuleStatusRuleRetry();
+    for (const id of lockedLate) eligibleAssignees.add(id);
+  }
   const today = await workspaceCalendarDay(executor, input.orgId, now);
   const result = applyModuleStatusRules({
     manifest: input.manifest,

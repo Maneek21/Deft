@@ -136,6 +136,11 @@ test('rescheduling changes the day only: a datetime keeps its time of day', () =
     moduleCalendarReschedulePayload(record, releaseAt, '2026-12-15', 'digest', 'key-2', zone)?.patch,
     { release_at: '2026-12-14T20:00:00.000Z' },
   );
+  // Seconds and milliseconds travel with the record.
+  assert.deepEqual(
+    moduleCalendarReschedulePayload({ revision: 2, data: { release_at: '2026-12-10T20:07:45.123Z' } }, releaseAt, '2026-12-15', 'digest', 'key-3', zone)?.patch,
+    { release_at: '2026-12-14T20:07:45.123Z' },
+  );
   // Same day, no date, an impossible day, or a field that is not a date: nothing to send.
   assert.equal(moduleCalendarReschedulePayload(record, recordOn, '2026-12-03', 'digest', 'key', zone), null);
   assert.equal(moduleCalendarReschedulePayload(record, releaseAt, '2026-12-11', 'digest', 'key', zone), null);

@@ -199,8 +199,13 @@ export function moduleCalendarReschedulePayload(
   const current = record.data[field.key] as string;
   let next: string;
   if (field.type === 'date') next = targetDay;
-  else if (field.type === 'datetime') next = zone.instantOf(targetDay, zone.timeOf(current));
-  else return null;
+  else if (field.type === 'datetime') {
+    // The zone works in whole minutes; what is below the minute is carried over as it was.
+    const moved = Date.parse(zone.instantOf(targetDay, zone.timeOf(current)));
+    const belowMinute = ((Date.parse(current) % 60_000) + 60_000) % 60_000;
+    if (!Number.isFinite(moved) || !Number.isFinite(belowMinute)) return null;
+    next = new Date(moved - (moved % 60_000) + belowMinute).toISOString();
+  } else return null;
   return {
     patch: { [field.key]: next },
     unset_fields: [],

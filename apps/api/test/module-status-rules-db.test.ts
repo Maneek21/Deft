@@ -21,6 +21,7 @@ import {
   createModuleRecord,
   deftyModuleActor,
   employeeModuleActor,
+  getModuleInstallation,
   humanModuleActor,
   installModuleFromManifest,
   updateModuleInstallation,
@@ -32,7 +33,12 @@ import {
   listModuleStatusRules,
   updateModuleStatusRule,
 } from '../src/lib/module-status-rule-service.js';
-import { calendarDayInTimezone, MODULE_STATUS_RULE_LIMIT } from '../src/lib/module-status-rules.js';
+import {
+  applyModuleStatusRulesForUpdate,
+  calendarDayInTimezone,
+  MODULE_STATUS_RULE_LIMIT,
+  ModuleStatusRuleRetry,
+} from '../src/lib/module-status-rules.js';
 import { linkModuleRecordToTask, listTaskModuleRecordLinks } from '../src/lib/module-task-links.js';
 
 // Status rules for app records and the app rows shown on a task, against a
@@ -569,7 +575,7 @@ test('a rule keeps its row when the person it assigns leaves the workspace', asy
   }
 });
 
-test('a person whose membership is being changed is not assigned, and the save neither waits nor fails', async () => {
+test('a busy membership row is waited for, never read as "cannot be assigned"', async () => {
   const { ids, actors, digest, createDeal, cleanup } = await fixture();
   const win = (recordId: string, revision: number) => updateModuleRecord(actors.member, {
     record_id: recordId,
@@ -579,6 +585,8 @@ test('a person whose membership is being changed is not assigned, and the save n
     expected_revision: revision,
     expected_manifest_digest: digest,
   } as Parameters<typeof updateModuleRecord>[1]);
+  const pause = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
+  const membership = and(eq(orgMembers.org_id, ids.orgId), eq(orgMembers.user_id, ids.assigneeId));
   try {
     await withFlag('true', async () => {
       const assignRule = await createModuleStatusRule(actors.owner, ids.slug, {
@@ -589,34 +597,65 @@ test('a person whose membership is being changed is not assigned, and the save n
         target_field_key: 'deal_owner',
         assignee_user_id: ids.assigneeId,
       });
-      await createModuleStatusRule(actors.owner, ids.slug, {
-        collection_key: 'deals',
-        trigger_field_key: 'stage',
-        to_value: 'won',
-        action: 'set_date_today',
-        target_field_key: 'closed_on',
-      });
-      const held = await createDeal({ name: 'Breakwater tender', stage: 'lead' });
-      // Another request holds the person's membership row, as a removal or a role change does.
+
+      // Someone holds the person's membership row and changes nothing (an
+      // owner or admin changing an app holds their own row like this). The
+      // status change waits for it and then assigns as usual.
+      const busy = await createDeal({ name: 'Breakwater tender', stage: 'lead' });
+      let released = 0;
+      let update: ReturnType<typeof win> | undefined;
       await db.transaction(async (holder) => {
-        await holder.select({ id: orgMembers.id }).from(orgMembers)
-          .where(and(eq(orgMembers.org_id, ids.orgId), eq(orgMembers.user_id, ids.assigneeId)))
-          .for('update');
-        const moved = await Promise.race([
-          win(held.id, held.revision),
-          new Promise<never>((_, reject) => setTimeout(() => reject(new Error('the record update waited on the membership row')), 8000)),
-        ]);
-        assert.equal(moved.record!.data.stage, 'won');
-        assert.equal(moved.record!.data.deal_owner, undefined);
-        assert.ok(typeof moved.record!.data.closed_on === 'string');
+        await holder.select({ id: orgMembers.id }).from(orgMembers).where(membership).for('update');
+        update = win(busy.id, busy.revision);
+        await pause(400);
+        released = Date.now();
       });
-      const skipped = ((await lastRecordAudit(ids.orgId, held.id))!.metadata as Record<string, any>).status_rules
+      const moved = await update!;
+      assert.ok(Date.now() >= released, 'the update finished only after the row was free');
+      assert.equal(moved.record!.data.deal_owner, ids.assigneeId);
+
+      // Someone removes the person from full membership while the status
+      // change is on its way: the change sees the result, assigns no one and
+      // is saved.
+      const leaving = await createDeal({ name: 'Mooring refit', stage: 'lead' });
+      let second: ReturnType<typeof win> | undefined;
+      await db.transaction(async (holder) => {
+        await holder.update(orgMembers).set({ role: 'guest' }).where(membership);
+        second = win(leaving.id, leaving.revision);
+        await pause(400);
+      });
+      const afterLeaving = await second!;
+      assert.equal(afterLeaving.record!.data.stage, 'won');
+      assert.equal(afterLeaving.record!.data.deal_owner, undefined);
+      const skipped = ((await lastRecordAudit(ids.orgId, leaving.id))!.metadata as Record<string, any>).status_rules
         .find((entry: any) => entry.rule_id === assignRule.id);
       assert.equal(skipped.reason, 'assignee_not_eligible');
+      await db.update(orgMembers).set({ role: 'member' }).where(membership);
 
-      // Once the row is free the rule assigns again.
-      const free = await createDeal({ name: 'Mooring refit', stage: 'lead' });
-      assert.equal((await win(free.id, free.revision)).record!.data.deal_owner, ids.assigneeId);
+      // A rule that appeared after an update took its locks names a row the
+      // update did not lock in order. Free: it is locked and used. Busy: the
+      // update asks to start over, and only on its last run goes on without
+      // assigning.
+      const installation = await getModuleInstallation(actors.owner, { slug: ids.slug });
+      const late = (lastAttempt: boolean) => db.transaction((tx) => applyModuleStatusRulesForUpdate(tx, {
+        orgId: ids.orgId,
+        installationId: installation.id,
+        collectionKey: 'deals',
+        manifest: installation.manifest,
+        before: { name: 'Slip repair', stage: 'lead' },
+        merged: { name: 'Slip repair', stage: 'won' },
+        explicitFields: new Set(['stage']),
+        lockedAssignees: new Set<string>(),
+        lastAttempt,
+      }));
+      assert.equal((await late(false))!.data.deal_owner, ids.assigneeId);
+      await db.transaction(async (holder) => {
+        await holder.select({ id: orgMembers.id }).from(orgMembers).where(membership).for('update');
+        await assert.rejects(late(false), (error: any) => error instanceof ModuleStatusRuleRetry);
+        const last = await late(true);
+        assert.equal(last!.data.deal_owner, undefined);
+        assert.deepEqual(last!.outcomes.map((entry) => entry.reason), ['assignee_not_eligible']);
+      });
     });
   } finally {
     await cleanup();
