@@ -217,12 +217,47 @@ function unavailableMentionLabel(kind: string): string {
   }
 }
 
-/** Collect document headings in order for replacing `tableOfContents` nodes. */
-function collectHeadings(json: JSONContent): Array<{ level: number; text: string }> {
+function resolveMentionNodeLabel(node: JSONContent, mentionLabels: ReadonlyMap<string, string>): string {
+  const kind = NativeMentionKindSchema.safeParse(node.attrs?.kind);
+  const id = ResourceOpaqueIdSchema.safeParse(node.attrs?.id);
+  return kind.success && id.success
+    ? (mentionLabels.get(nativeMentionKey(nativeMentionRef(kind.data, id.data))) ?? unavailableMentionLabel(kind.data))
+    : 'Reference';
+}
+
+function headingResolvedText(node: JSONContent, mentionLabels: ReadonlyMap<string, string>): string {
+  const parts: string[] = [];
+  const walk = (n: JSONContent) => {
+    if (!n) return;
+    if (n.type === 'text' && typeof n.text === 'string') {
+      parts.push(n.text);
+      return;
+    }
+    if (n.type === 'nativeMention') {
+      parts.push(resolveMentionNodeLabel(n, mentionLabels));
+      return;
+    }
+    if (n.type === 'hardBreak') {
+      parts.push(' ');
+      return;
+    }
+    if (Array.isArray(n.content)) {
+      for (const child of n.content) walk(child);
+    }
+  };
+  walk(node);
+  return parts.join('').replace(/\s+/g, ' ').trim();
+}
+
+/** Collect document headings in order with mentions resolved for `tableOfContents` snapshots. */
+function collectHeadings(
+  json: JSONContent,
+  mentionLabels: ReadonlyMap<string, string>,
+): Array<{ level: number; text: string }> {
   const headings: Array<{ level: number; text: string }> = [];
   const walk = (node: JSONContent) => {
     if (node.type === 'heading') {
-      const text = jsonToText(node).replace(/\s+/g, ' ').trim();
+      const text = headingResolvedText(node, mentionLabels);
       if (text) headings.push({ level: Number(node.attrs?.level) || 1, text });
     }
     node.content?.forEach(walk);
@@ -384,7 +419,7 @@ export async function expandExportJson(
     resolveTaskView: (config: TaskViewConfigV1, maxLimit: number) => Promise<TaskViewRow[]>;
   },
 ): Promise<JSONContent> {
-  const headings = collectHeadings(source);
+  const headings = collectHeadings(source, deps.mentionLabels);
   const tocProspectiveNodes = headings.length === 0 ? 1 : 1 + headings.length * 3;
   const tocProspectiveTextBytes = headings.reduce(
     (sum, h) => sum + Buffer.byteLength(h.text, 'utf8') + (h.level > 1 ? Math.min(3, h.level - 1) * 2 : 0),
@@ -435,11 +470,7 @@ export async function expandExportJson(
         continue;
       }
       if (node.type === 'nativeMention') {
-        const kind = NativeMentionKindSchema.safeParse(node.attrs?.kind);
-        const id = ResourceOpaqueIdSchema.safeParse(node.attrs?.id);
-        const label = kind.success && id.success
-          ? (deps.mentionLabels.get(nativeMentionKey(nativeMentionRef(kind.data, id.data))) ?? unavailableMentionLabel(kind.data))
-          : 'Reference';
+        const label = resolveMentionNodeLabel(node, deps.mentionLabels);
         budget.consume(1, Buffer.byteLength(label, 'utf8'));
         out.push({ type: 'text', text: label });
         continue;
@@ -493,7 +524,7 @@ async function prepareExportJson(
   readableFileIds: ReadonlySet<string>,
 ): Promise<JSONContent> {
   const mentionLabels = await resolveMentionLabels(orgId, userId, source);
-  const headings = collectHeadings(source);
+  const headings = collectHeadings(source, mentionLabels);
   const bodyHasAttendees = headings.some((h) => h.text.toLowerCase() === 'attendees');
   const meetingHeader = await linkedMeetingSnapshotNodes(orgId, userId, documentId, bodyHasAttendees);
 

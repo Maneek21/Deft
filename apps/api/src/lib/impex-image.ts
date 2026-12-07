@@ -250,17 +250,34 @@ export function sanitizeXmlText(input: string): string {
   return out;
 }
 
+/** Truncates `str` to at most `maxUnits` UTF-16 code units without splitting surrogate pairs, and strips lone surrogates. */
+function truncateWellFormed(str: string, maxUnits: number): string {
+  const wellFormed = str.toWellFormed().replace(/\uFFFD/g, '');
+  if (wellFormed.length <= maxUnits) return wellFormed;
+  let end = maxUnits;
+  if (end > 0) {
+    const code = wellFormed.charCodeAt(end - 1);
+    if (code >= 0xd800 && code <= 0xdbff) {
+      end -= 1;
+    }
+  }
+  return wellFormed.slice(0, end);
+}
+
 /**
  * Builds an RFC 5987 `Content-Disposition: attachment` header value with an
- * ASCII-safe fallback and UTF-8 `filename*`. Strips CR/LF/quotes/slashes.
+ * ASCII-safe fallback and UTF-8 `filename*`. Strips CR/LF/quotes/slashes and
+ * handles surrogate boundaries safely so `encodeURIComponent` never throws.
  */
 export function contentDispositionAttachment(title: string, extension: string): string {
   const ext = extension.startsWith('.') ? extension : `.${extension}`;
-  const cleaned = title
+  const sanitized = title
+    .toWellFormed()
+    .replace(/\uFFFD/g, '')
     .replace(/[\r\n\t\x00-\x1f\x7f"\\/:*?<>|]/g, ' ')
     .replace(/\s+/g, ' ')
-    .trim()
-    .slice(0, 120) || 'Untitled';
+    .trim();
+  const cleaned = truncateWellFormed(sanitized, 120).trim() || 'Untitled';
   const asciiBase = cleaned
     .normalize('NFKD')
     .replace(/[^\x20-\x7e]/g, '')

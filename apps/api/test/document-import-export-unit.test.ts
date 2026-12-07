@@ -505,6 +505,34 @@ test('export preparation rejects quadratic TOC expansion before allocating snaps
     (err: unknown) => err instanceof DocumentRefusal && err.status === 413 && err.code === 'EXPORT_TOO_LARGE',
   );
   assert.ok(Date.now() - started < 1_000, 'quadratic TOC explosion refused before allocation');
+
+  // TOC snapshots resolve nativeMention nodes in headings instead of leaking raw [[deft:kind:id]] tokens
+  const mentionDoc: JSONContent = {
+    type: 'doc',
+    content: [
+      { type: 'tableOfContents' },
+      {
+        type: 'heading',
+        attrs: { level: 2 },
+        content: [
+          { type: 'text', text: 'Owner: ' },
+          { type: 'nativeMention', attrs: { kind: 'person', id: '00000000-0000-4000-8000-000000000001' } },
+          { type: 'text', text: ' & ' },
+          { type: 'nativeMention', attrs: { kind: 'person', id: '00000000-0000-4000-8000-000000000002' } },
+        ],
+      },
+    ],
+  };
+  const expanded = await expandExportJson(mentionDoc, {
+    mentionLabels: new Map([['person:00000000-0000-4000-8000-000000000001', '@Mira']]),
+    meetingHeader: [],
+    readableFileIds: new Set(),
+    resolveTaskView: async () => [],
+  });
+  const expandedStr = JSON.stringify(expanded);
+  assert.doesNotMatch(expandedStr, /\[\[deft:/, 'no raw mention token leaked into TOC');
+  assert.doesNotMatch(expandedStr, /00000000-0000-4000-8000-000000000002/, 'unavailable mention ID never leaked into TOC');
+  assert.match(expandedStr, /Owner: @Mira & @someone/, 'TOC resolves visible and unavailable mentions cleanly');
 });
 
 test('DOCX export preserves orderedList start values and separates independent ordered lists', async () => {
@@ -1112,6 +1140,13 @@ test('raster image validator rejects pixel bombs (>16384px or >50MP) and accepts
   const cd = contentDispositionAttachment('Q4 "Plan" / Café', 'docx');
   assert.match(cd, /^attachment; filename="[^"]+"; filename\*=UTF-8''/);
   assert.doesNotMatch(cd, /[\r\n]/);
+
+  // Surrogate-pair boundary at 119 ASCII chars + emoji (2 UTF-16 code units) & lone surrogates must never throw URIError
+  const emojiBoundary = `${'a'.repeat(119)}\u{1F680}`;
+  const cdEmoji = contentDispositionAttachment(emojiBoundary, '.docx');
+  assert.match(cdEmoji, /filename\*=UTF-8''a{119}\.docx$/);
+  const cdLone = contentDispositionAttachment(`Bad \uD800 Title`, '.md');
+  assert.match(cdLone, /filename\*=UTF-8''Bad%20Title\.md$/);
 });
 
 test('shared impex-admission gate enforces weighted processing slots and per-user upload slots', () => {
