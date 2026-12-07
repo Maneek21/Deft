@@ -964,10 +964,17 @@ export function Sidebar({
     });
   };
 
+  const mobileOpenRef = useRef(mobileOpen);
+  const setMobileOpenRef = useRef(setMobileOpen);
+  useEffect(() => {
+    mobileOpenRef.current = mobileOpen;
+    setMobileOpenRef.current = setMobileOpen;
+  }, [mobileOpen, setMobileOpen]);
+
   useEffect(() => {
     const onToggleSidebar = () => {
       if (window.innerWidth < 768) {
-        setMobileOpen((prev) => !prev);
+        setMobileOpenRef.current(!mobileOpenRef.current);
         return;
       }
       setCollapsed((prev) => {
