@@ -3,15 +3,33 @@ name: AI Assistants Evidence
 # assistant would use them, and through Defty in chat. Made here and never on a laptop, on a disposable database, with
 # made-up people only (apps/api/test/fixtures/seed-ai-assistants-evidence.ts).
 #
-# Stage "catalog" calls no model and reads no secret: it builds the made-up workspace over the API, saves the tool lists
-# the MCP endpoint serves, and calls each Apps, Docs, Drives and Sheets tool once by script, with the access edges.
-#
-# The push trigger is here one time only, so that GitHub learns this workflow from a branch that is not the default one.
-# The next commit removes it.
+# Three stages, chosen when the workflow is run by hand:
+#   catalog  calls no model and reads no secret. Builds the made-up workspace over the API, saves the tool lists the MCP
+#            endpoint serves, and calls each Apps, Docs, Drives and Sheets tool once by script, with the access edges.
+#   smoke    a few everyday jobs once per assistant, to prove the harness and measure tokens before the full pass.
+#   full     every job three times per assistant.
+# Smoke and full use one secret, the model key, in two steps. Both steps run only when the workflow is run by hand
+# (workflow_dispatch) from this repository's own evidence branch; nothing a push or a pull request starts can read it.
 on:
-  push:
-    branches: [evidence/ai-assistants]
   workflow_dispatch:
+    inputs:
+      stage:
+        description: 'catalog: no model, no secret. smoke: a few jobs once. full: every job three times.'
+        type: choice
+        options: [catalog, smoke, full]
+        default: catalog
+      only:
+        description: 'smoke and full: job ids or areas to keep, comma separated (empty keeps all)'
+        type: string
+        default: ''
+      columns:
+        description: 'smoke and full: outside, defty or both'
+        type: string
+        default: 'outside,defty'
+      max_usd:
+        description: 'smoke and full: start no job once the estimated spend passes this many USD'
+        type: string
+        default: '15'
 
 permissions:
   contents: read
@@ -47,6 +65,7 @@ jobs:
       DEFT_WEB_URL: http://localhost:4010
       DEFT_DRIVE_FILES_ENABLED: 'true'
       DEFT_SHEETS_ENABLED: 'true'
+      AI_EVIDENCE_COMMIT: ${{ github.sha }}
     steps:
       - uses: actions/checkout@v7
       - uses: pnpm/action-setup@v6.1.0
@@ -67,18 +86,27 @@ jobs:
           pnpm db:push-full
           AI_EVIDENCE_FIXTURE="$RUNNER_TEMP/ai-assistants-fixture.json" pnpm --filter @deft/api exec tsx test/fixtures/seed-ai-assistants-evidence.ts
       - name: Start the API
-        run: |
-          set -euo pipefail
-          pnpm --filter @deft/api exec tsx src/server.ts > "$RUNNER_TEMP/ai-assistants-logs/api.log" 2>&1 &
-          for attempt in $(seq 1 120); do
-            if curl -fsS http://localhost:4011/health >/dev/null 2>&1; then echo "API up after ${attempt}s"; exit 0; fi
-            sleep 1
-          done
-          echo "The API did not come up. Its last lines:"; tail -n 40 "$RUNNER_TEMP/ai-assistants-logs/api.log"; exit 1
-      - name: 'Stage 0: the agent side of the tool catalog, read from the code'
+        if: github.event_name != 'workflow_dispatch' || inputs.stage == 'catalog'
+        run: bash scripts/ai-assistants-evidence/start-api.sh
+      - name: Start the API, with the model key Defty reasons with
+        if: github.event_name == 'workflow_dispatch' && inputs.stage != 'catalog'
+        env:
+          OPENAI_API_KEY: ${{ secrets.AI_EVIDENCE_OPENAI_KEY }}
+        run: bash scripts/ai-assistants-evidence/start-api.sh
+      - name: 'The agent side of the tool catalog, read from the code'
         run: pnpm --filter @deft/api exec tsx test/fixtures/ai-assistants-agent-catalog.ts
-      - name: 'Stage 0: the tool lists a person gets, and every Apps, Docs, Drives and Sheets tool called once'
+      - name: 'Catalog: the tool lists a person gets, and every Apps, Docs, Drives and Sheets tool called once'
+        if: github.event_name != 'workflow_dispatch' || inputs.stage == 'catalog'
         run: pnpm --filter @deft/api exec tsx ../../scripts/ai-assistants-evidence/stage0.mts
+      - name: 'Smoke or full: real models doing everyday jobs, outside over MCP and as Defty in chat'
+        if: github.event_name == 'workflow_dispatch' && inputs.stage != 'catalog'
+        env:
+          AI_EVIDENCE_OPENAI_KEY: ${{ secrets.AI_EVIDENCE_OPENAI_KEY }}
+          AI_EVIDENCE_STAGE: ${{ inputs.stage }}
+          AI_EVIDENCE_ONLY: ${{ inputs.only }}
+          AI_EVIDENCE_COLUMNS: ${{ inputs.columns }}
+          AI_EVIDENCE_MAX_USD: ${{ inputs.max_usd }}
+        run: pnpm --filter @deft/api exec tsx ../../scripts/ai-assistants-evidence/run.mts
       - name: The API's errors, if a check failed
         if: failure()
         run: grep -n -i -E 'error|refus|fail' "$RUNNER_TEMP/ai-assistants-logs/api.log" | tail -n 60 | cut -c1-400 || true
@@ -87,23 +115,12 @@ jobs:
         run: pkill -f 'src/server.ts' || true
       - name: Nothing key-shaped in the evidence
         if: always()
-        run: |
-          set -euo pipefail
-          cd "$AI_EVIDENCE_DIR"
-          # Sign-in tokens (three dot-joined base64url parts), provider keys and long opaque runs. An app's manifest digest
-          # (exactly 64 lower-case hex characters) is the one long run the tools themselves answer with. Lengths only, never the match.
-          found=$(grep -rEo 'eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}|sk-[A-Za-z0-9_-]{20,}|[A-Za-z0-9_-]{64,}' . \
-            | awk -F: '{ match_text = $NF; if (match_text !~ /^[0-9a-f]+$/ || length(match_text) != 64) print $1 ": key-shaped string of " length(match_text) " characters" }' | sort | uniq -c || true)
-          if [ -n "$found" ]; then
-            echo "$found"
-            echo "The evidence holds key-shaped strings; it is not uploaded."; rm -rf "$AI_EVIDENCE_DIR"/*; exit 1
-          fi
-          echo "Nothing key-shaped."
-      - name: Retain the summary, the tool catalogs and the transcripts
+        run: bash scripts/ai-assistants-evidence/key-shapes.sh "$AI_EVIDENCE_DIR"
+      - name: Retain the summary, the findings, the tool catalogs and the transcripts
         if: always()
         uses: actions/upload-artifact@v7
         with:
-          name: ai-assistants-evidence-${{ github.ref_name == 'evidence/ai-assistants' && 'main-line' || 'sheets-line' }}
+          name: ai-assistants-evidence-${{ inputs.stage || 'catalog' }}-${{ github.ref_name == 'evidence/ai-assistants-sheets' && 'sheets-line' || 'main-line' }}
           path: ${{ runner.temp }}/ai-assistants-evidence
-          retention-days: 14
+          retention-days: ${{ (github.event_name == 'workflow_dispatch' && inputs.stage != 'catalog') && 5 || 14 }}
           if-no-files-found: warn

@@ -177,7 +177,7 @@ async function main() {
         model: null, model_calls: 0, tokens: { input: 0, cached: 0, output: 0 }, usd_estimate: 0, seconds: 0, stopped: 'the harness failed', transcript: null }))));
       for (const row of rows) {
         table.push(row);
-        console.log(`${row.pass === null ? 'skip ' : row.pass ? 'pass ' : 'FAIL '} ${row.column.padEnd(7)} ${job.id} #${n}  ${row.model_calls} calls, ${row.tokens.input}+${row.tokens.output} tokens, ${row.seconds}s  ${short(row.notes.join(' | '), 200)}`);
+        console.log(`${row.pass === null ? 'skip ' : row.pass ? 'pass ' : 'FAIL '} ${row.column.padEnd(7)} ${job.id} #${n}  ${row.model_calls} calls, ${row.tokens.input}+${row.tokens.output} tokens, ${row.seconds}s  ${Object.entries(row.scores).filter(([, value]) => value === false).map(([name]) => `low on ${name}`).join(', ')}  ${short(row.notes.join(' | '), 200)}`);
       }
     }
   }

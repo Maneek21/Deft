@@ -12,7 +12,7 @@
 import { writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { randomUUID } from 'node:crypto';
-import { OUT, buildWorkspace, call, check, checks, expect, fact, facts, finish, key, listTools, officialClientCheck, refusal, short, tool } from './lib.mts';
+import { OUT, buildWorkspace, call, check, checks, expect, fact, facts, finish, key, listTools, officialClientCheck, refusal, rows, short, tool } from './lib.mts';
 
 async function main() {
   const workspace = await buildWorkspace();
@@ -307,7 +307,32 @@ async function main() {
     expect(answer.isError, `it answered: ${short(answer.text, 200)}`);
     return short(answer.text, 200);
   });
-  facts.disabled_app = 'not covered in stage 0: module_list reports "enabled" per app; how a workspace switches one off is still to be read';
+
+  // An app the owner switched off (Light CRM, in setup): what a person's own token is told.
+  await fact('switched_off_app_over_mcp', async () => {
+    const app = apps['light-crm'];
+    if (!app || !ids.disabled_app) return 'the app could not be installed and switched off in setup';
+    const listed = await owner('module_list', {});
+    const entry = (listed.json?.modules ?? []).find((module: any) => module.slug === app.slug);
+    const read = await owner('module_record_query', { module_id: app.moduleId, collection_key: 'companies', limit: 5 });
+    return { in_module_list: entry ? { enabled: entry.enabled } : 'not listed', module_record_query: `${read.isError ? 'ERROR ' : ''}${short(read.text, 300)}` };
+  });
+
+  // A person's own bulk create in an app that is closed to agents, as every newly installed app is (Supplier shortlist,
+  // in setup): proposed with their token, then approved by the same person in Deft with their sign-in.
+  await fact('person_bulk_create_in_an_app_closed_to_agents', async () => {
+    const app = apps['supplier-shortlist'];
+    if (!app) return 'the app could not be installed in setup';
+    const count = async () => (await rows(workspace, 'supplier-shortlist', 'vendors')).length;
+    const before = await count();
+    const proposed = await owner('module_record_bulk_create', { module_id: app.moduleId, collection_key: 'vendors', expected_manifest_digest: app.digest, idempotency_key: key(),
+      rows: ['Nettle Logistics', 'Osprey Hire'].map((name) => ({ data: { name, status: 'evaluating', category: 'services' } })) });
+    if (typeof proposed.json?.action_id !== 'string') return { proposal: `${proposed.isError ? 'ERROR ' : ''}${short(proposed.text, 300)}` };
+    const approved = await call('POST', `/api/agent/actions/${proposed.json.action_id}/approve`, asMira);
+    const after = await count();
+    return { approved_by_the_owner_in_deft: `${approved.status} ${short(approved.body, 400)}`, suppliers_before: before, suppliers_after: after,
+      reading: after === before + 2 ? 'the two records were created' : 'the owner approved their own bulk create and the records were not created' };
+  });
 }
 
 await main().catch((error) => {
