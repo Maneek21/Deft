@@ -70,15 +70,25 @@ function scalarToComputed(scalar: EvalScalar, col?: ColumnMeta): ComputedCellVal
   if (scalar.t === 'empty') return { t: 'empty', d: '' };
   if (scalar.t === 'error') return { t: 'error', e: scalar.e, d: scalar.e };
   if (scalar.t === 'boolean') {
-    const base: ComputedCellValue = { t: 'boolean', v: scalar.v, d: '' };
-    return { t: 'boolean', v: scalar.v, d: formatComputedValue(base, col) };
+    return { t: 'boolean', v: scalar.v, d: scalar.v ? 'TRUE' : 'FALSE' };
   }
+  const type = col?.type ?? 'auto';
   if (scalar.t === 'number') {
-    const base: ComputedCellValue = { t: 'number', v: scalar.v, d: '' };
-    return { t: 'number', v: scalar.v, d: formatComputedValue(base, col) };
+    if (type === 'auto') {
+      const n = Object.is(scalar.v, -0) ? 0 : scalar.v;
+      const d = Number.isInteger(n) && Math.abs(n) < 1e12 ? String(n) : String(Number(n.toPrecision(12)));
+      return { t: 'number', v: scalar.v, d };
+    }
+    const out: ComputedCellValue = { t: 'number', v: scalar.v, d: '' };
+    out.d = formatComputedValue(out, col);
+    return out;
   }
-  const base: ComputedCellValue = { t: 'string', v: scalar.v, d: '' };
-  return { t: 'string', v: scalar.v, d: formatComputedValue(base, col) };
+  if (type === 'auto' || type === 'text' || type === 'number' || type === 'currency') {
+    return { t: 'string', v: scalar.v, d: scalar.v };
+  }
+  const out: ComputedCellValue = { t: 'string', v: scalar.v, d: '' };
+  out.d = formatComputedValue(out, col);
+  return out;
 }
 
 function resolveDeadlineMs(opts: Pick<EvaluateOptions, 'maxDurationMs' | 'deadlineMs'>): number | undefined {
@@ -135,7 +145,9 @@ export class SheetEvaluator {
     this.loadTimedOut = false;
 
     let scanned = 0;
-    for (const [key, raw] of Object.entries(this.cells)) {
+    for (const key in this.cells) {
+      if (!Object.prototype.hasOwnProperty.call(this.cells, key)) continue;
+      const raw = this.cells[key];
       scanned += 1;
       if (deadlineMs !== undefined && (scanned & 63) === 0 && Date.now() > deadlineMs) {
         this.loadTimedOut = true;
@@ -836,8 +848,8 @@ export class SheetEvaluator {
 
   private storeScalar(key: string, scalar: EvalScalar): void {
     this.scalars.set(key, scalar);
-    const parsed = parseCellKey(key);
-    const col = parsed ? this.colMeta[parsed.colId] : undefined;
+    const colon = key.indexOf(':');
+    const col = colon >= 0 ? this.colMeta[key.slice(colon + 1)] : undefined;
     this.computed.set(key, scalarToComputed(scalar, col));
   }
 }
