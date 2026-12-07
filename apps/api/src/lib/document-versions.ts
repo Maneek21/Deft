@@ -589,7 +589,7 @@ export async function getVersion(i: { orgId: string; userId: string; documentId:
         : (raw as JSONContent);
       return { ...row!, content_json: safeContent };
     }
-    if (isSheetVersionEnvelope(raw)) {
+    if (isSheetVersionEnvelope(raw) && !raw.removed) {
       const computed = evaluateSheet(raw.sheet, { maxDurationMs: SHEET_LIMITS.maxServerEvalMs });
       return { ...row!, content_json: ({ format: 'sheet.v1', sheet: raw.sheet, computed }) as unknown as JSONContent };
     }
