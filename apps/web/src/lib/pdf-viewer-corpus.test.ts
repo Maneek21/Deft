@@ -193,6 +193,10 @@ async function openPdf(options: Options) {
     const request = route.request();
     const url = new URL(request.url());
     const send = (status: number, body: unknown) => route.fulfill({ status, contentType: 'application/json', body: JSON.stringify(body) });
+    // WebKit routes the frame's own blob: URLs (its worker's code) through here; Chromium and
+    // Firefox do not. A blob: URL is the frame's own memory, not the network: aborting it made
+    // WebKit's worker fail to start ("Web Inspector blocked blob:null/... from loading").
+    if (url.protocol === 'blob:') return route.continue();
     if (url.origin !== ORIGIN) return route.abort();
     if (url.pathname === '/f/file1') {
       return route.fulfill({ contentType: 'text/html', headers: { 'Content-Security-Policy': csp }, body: appHtml({ theme: options.theme ?? 'light', css }) });
