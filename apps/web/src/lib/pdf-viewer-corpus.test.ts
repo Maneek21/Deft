@@ -39,7 +39,7 @@ test.after(() => {
 let built: { dir: string; manifest: { assets: Record<string, Record<string, string>> } } | null = null;
 async function viewer() {
   if (built) return built;
-  const mod = await import(pathToFileURL(path.join(web, 'scripts/pdf-viewer/build.mjs')).href) as { build: (dir: string) => { outDir: string; manifest: { assets: Record<string, Record<string, string>> } } };
+  const mod = await import('../../scripts/pdf-viewer/build.mjs') as unknown as { build: (dir: string) => { outDir: string; manifest: { assets: Record<string, Record<string, string>> } } };
   const result = mod.build(path.join(out, 'pdf-viewer', VERSION));
   built = { dir: result.outDir, manifest: result.manifest };
   return built;
@@ -129,8 +129,9 @@ function treeRssMb(rootPid: number | undefined): number | null {
 
 let browserPromise: Promise<any> | null = null;
 function browser(): Promise<any> {
-  browserPromise ??= playwright[BROWSER].launch();
-  return browserPromise;
+  const launched: Promise<any> = browserPromise ?? playwright[BROWSER].launch();
+  browserPromise = launched;
+  return launched;
 }
 test.after(async () => { if (browserPromise) await (await browserPromise).close(); });
 
@@ -236,9 +237,9 @@ function pdfFrame(tab: any): any {
 async function settle(tab: any): Promise<'shown' | 'notice' | 'ended'> {
   // The two that lose the race never settle quietly otherwise (they reject when the tab closes).
   const quiet = <T,>(p: Promise<T>): Promise<T> => p.catch(() => new Promise<T>(() => {}));
-  const shown = quiet(tab.locator('[data-preview="pdf"]:not(:has([aria-busy="true"]))').waitFor().then(() => 'shown' as const));
-  const notice = quiet(tab.locator('[data-pdf-notice="part-missing"]').waitFor().then(() => 'notice' as const));
-  const ended = quiet(tab.locator('[data-pdf-ended]').waitFor().then(() => 'ended' as const));
+  const shown = quiet<'shown'>(tab.locator('[data-preview="pdf"]:not(:has([aria-busy="true"]))').waitFor().then(() => 'shown' as const));
+  const notice = quiet<'notice'>(tab.locator('[data-pdf-notice="part-missing"]').waitFor().then(() => 'notice' as const));
+  const ended = quiet<'ended'>(tab.locator('[data-pdf-ended]').waitFor().then(() => 'ended' as const));
   const timeout = new Promise<never>((_, reject) => setTimeout(() => reject(new Error('the viewer did not settle in 45 s')), 45_000).unref());
   const first = await Promise.race([shown, notice, ended, timeout]);
   if (first !== 'shown') return first;
@@ -494,7 +495,7 @@ test(`${BROWSER}: B2: the parent answers only the build-time map, and a frame as
       for (const junk of [null, 1, 'asset', [], { t: 'asset' }, { t: 'opened', pages: -1, raw: 'x' }, { t: 'failed', code: 'nope' }]) (window as any).__port.postMessage(junk);
     }, asks);
     await frame.waitForFunction((n: number) => (window as any).__answers.filter((a: any) => a?.t === 'asset').length >= n, asks.length);
-    const answers = await frame.evaluate(() => (window as any).__answers.filter((a: any) => a?.t === 'asset')
+    const answers: Array<{ id: number; ok: boolean; keys: string[] }> = await frame.evaluate(() => (window as any).__answers.filter((a: any) => a?.t === 'asset')
       .map((a: any) => ({ id: a.id, ok: a.bytes instanceof ArrayBuffer || typeof a.text === 'string', keys: Object.keys(a).sort() })));
     assert.deepEqual(answers.find((a) => a.id === 100), { id: 100, ok: true, keys: ['bytes', 'id', 't'] });
     for (const a of answers.filter((x) => x.id !== 100)) assert.deepEqual(a, { id: a.id, ok: false, keys: ['error', 'id', 't'] }, `ask ${a.id}: ${JSON.stringify(asks[a.id - 100])}`);

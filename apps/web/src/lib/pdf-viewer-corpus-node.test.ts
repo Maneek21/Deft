@@ -51,7 +51,7 @@ type Pdfjs = typeof import('pdfjs-dist');
 let pdfjs: Pdfjs | null = null;
 async function load(): Promise<Pdfjs> {
   if (pdfjs) return pdfjs;
-  pdfjs = await import(pathToFileURL(path.join(pkg, 'build/pdf.mjs')).href) as Pdfjs;
+  pdfjs = await import('pdfjs-dist');
   pdfjs.GlobalWorkerOptions.workerSrc = pathToFileURL(path.join(pkg, 'build/pdf.worker.mjs')).href;
   return pdfjs;
 }
@@ -90,12 +90,12 @@ async function run(bytes: Buffer, raw: boolean) {
       if (fn === lib.OPS.paintImageXObject) {
         const id = ops.argsArray[i][0] as string;
         const objs = (id.startsWith('g_') ? page.commonObjs : page.objs) as unknown as { get: (id: string, done: (value: unknown) => void) => void };
-        const obj = await new Promise((resolve) => { objs.get(id, resolve); }) as typeof images[number];
+        const obj = await new Promise<unknown>((resolve) => { objs.get(id, resolve); }) as typeof images[number];
         images.push(obj);
       } else if (fn === lib.OPS.paintImageMaskXObject) {
         // A mask arrives as an object id; its data is 1 bit per pixel, rows padded to bytes.
         const ref = ops.argsArray[i][0] as { data: string };
-        const mask = await new Promise((resolve) => { (page.objs as unknown as { get: (id: string, done: (value: unknown) => void) => void }).get(ref.data, resolve); }) as typeof images[number];
+        const mask = await new Promise<unknown>((resolve) => { (page.objs as unknown as { get: (id: string, done: (value: unknown) => void) => void }).get(ref.data, resolve); }) as typeof images[number];
         images.push({ width: mask.width, height: mask.height, data: mask.data, kind: -1 });
       }
     }

@@ -372,7 +372,9 @@ jobs:
           version: 11.10.0
       - uses: actions/setup-node@v7
         with:
-          node-version: 22
+          # The pinned modern pdf.js uses Promise.try, which Node 22 lacks; the Node corpus
+          # loads it directly, so this job runs Node 24 (the browsers are unaffected).
+          node-version: 24
           cache: pnpm
       - run: pnpm install --frozen-lockfile
       - name: Test the viewer generator's build guard and asset map

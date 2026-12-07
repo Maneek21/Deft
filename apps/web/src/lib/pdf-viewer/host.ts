@@ -119,7 +119,7 @@ export const defaultLoader: PdfViewerLoader = {
   asset: (assetPath, kind) => {
     let got = cache.get(assetPath);
     if (!got) {
-      got = fetchOk(assetPath).then((res) => (kind === 'worker' ? res.text() : res.arrayBuffer()));
+      got = fetchOk(assetPath).then((res): Promise<ArrayBuffer | string> => (kind === 'worker' ? res.text() : res.arrayBuffer()));
       got.catch(() => cache.delete(assetPath));
       cache.set(assetPath, got);
     }
