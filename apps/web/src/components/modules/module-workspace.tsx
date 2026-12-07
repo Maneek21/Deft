@@ -512,6 +512,7 @@ export function ModuleWorkspace() {
                       options: calendarOptions.options,
                       filters,
                       search: deferredSearch,
+                      today,
                       capped: calendarCapped,
                       onMonthChange: (month) => changeCalendar({ month }),
                       onFieldChange: (fieldKey) => changeCalendar({ fieldKey }),

@@ -22,6 +22,7 @@ import {
   moduleCalendarRangeFilters,
   moduleCalendarRecordDay,
   moduleCalendarReschedulePayload,
+  moduleCalendarUndatedQuery,
   shiftModuleCalendarDay,
   shiftModuleCalendarMonth,
   type ModuleCalendarZone,
@@ -102,6 +103,31 @@ test('a date field loads the grid by calendar day; a datetime field by the viewe
   ]);
   assert.deepEqual(moduleCalendarRangeFilters({ key: 'title', type: 'text' }, '2026-12', zone), []);
   assert.deepEqual(moduleCalendarRangeFilters(recordOn, 'nope', zone), []);
+});
+
+test('the list of records with no date runs the list\u2019s filters against the list\u2019s calendar day', () => {
+  // A relative-date filter ("next 7 days") is refused by the server without a calendar day.
+  const list = {
+    search: 'harbour',
+    filters: [{ field: 'due_on', operator: 'date_relative' as const, value: 'next_7_days' }],
+    today: '2026-12-07',
+  };
+  const query = moduleCalendarUndatedQuery(recordOn, list);
+  assert.deepEqual(query, {
+    search: 'harbour',
+    filters: [
+      { field: 'due_on', operator: 'date_relative', value: 'next_7_days' },
+      { field: 'record_on', operator: 'is_empty', value: true },
+    ],
+    today: '2026-12-07',
+  });
+  assert.equal(ModuleRecordQueryRequestSchema.safeParse({
+    module_id: 'community.deft.contacts',
+    collection_key: 'contacts',
+    ...query,
+  }).success, true);
+  // The month range is not part of it, and the list's own filters are left as they were.
+  assert.equal(list.filters.length, 1);
 });
 
 test('a calendar with a full quick filter still fits in one query', () => {

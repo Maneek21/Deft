@@ -95,6 +95,22 @@ export function formatModuleCalendarDay(dayKey: string, locale?: string): string
 }
 
 /**
+ * The query for records with no value in the calendar's date field: the
+ * list's own search and filters, without the month range. It carries the
+ * list's calendar day, which a relative-date filter ("next 7 days") needs.
+ */
+export function moduleCalendarUndatedQuery(
+  field: Pick<ModuleField, 'key'>,
+  list: { search: string; filters: ModuleQueryFilter[]; today: string },
+): { search: string; filters: ModuleQueryFilter[]; today: string } {
+  return {
+    search: list.search,
+    filters: [...list.filters, { field: field.key, operator: 'is_empty', value: true }],
+    today: list.today,
+  };
+}
+
+/**
  * The filters that load one month grid's records by the chosen date. A date
  * field compares calendar days; a datetime field compares instants, from the
  * start of the first grid day to the start of the day after the last, in the

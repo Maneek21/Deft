@@ -55,6 +55,7 @@ import {
   ModuleRelationPatchSchema,
   ModuleSavedViewConfigSchema,
   ModuleRecordValidationError,
+  MODULE_QUERY_REQUEST_FILTER_LIMIT,
   canonicalSupportedModuleManifestJson,
   describeVersionNotHigher,
   getModuleOperationInputJsonSchema,
@@ -4063,6 +4064,10 @@ export async function queryModuleRecords(
   const installation = await findInstallation(db, actor, { moduleId: input.module_id }, 'read');
   const manifest = await verifyManifest(installation.version);
   collectionFor(manifest, input.collection_key);
+  // The routes check this too; callers inside the server get the same ceiling.
+  if (input.filters.length > MODULE_QUERY_REQUEST_FILTER_LIMIT) {
+    throw new ModuleError(`A query takes at most ${MODULE_QUERY_REQUEST_FILTER_LIMIT} filters`, 'MODULE_VALIDATION_ERROR', 400);
+  }
   const offset = decodeCursor(input.cursor);
   const limit = Math.min(Math.max(input.limit ?? 25, 1), 100);
   const conditions: SQL[] = [

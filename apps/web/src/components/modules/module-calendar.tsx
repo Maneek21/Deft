@@ -22,6 +22,7 @@ import {
   MODULE_CALENDAR_WEEKDAYS,
   moduleCalendarGridDays,
   moduleCalendarMonthOf,
+  moduleCalendarUndatedQuery,
   shiftModuleCalendarMonth,
   userModuleCalendarZone,
   type ModuleCalendarReschedule,
@@ -36,6 +37,8 @@ export type ModuleCalendarControls = {
   /** The list's own filters and search, without the month range: used to count records with no date. */
   filters: ModuleQueryFilter[];
   search: string;
+  /** The list's calendar day, which its relative-date filters are read against. */
+  today: string;
   /** True when the month has more records than the calendar loads. */
   capped: boolean;
   onMonthChange: (month: string) => void;
@@ -72,10 +75,7 @@ export function ModuleCalendar({
   const suppressClick = useRef(false);
   const sensors = useSensors(useSensor(PointerSensor, { activationConstraint: { distance: 6 } }));
   const canReschedule = Boolean(controls.onReschedule && manifestDigest);
-  const undated = useModuleRecords(slug, collection.key, {
-    search: controls.search,
-    filters: [...controls.filters, { field: field.key, operator: 'is_empty', value: true }],
-  });
+  const undated = useModuleRecords(slug, collection.key, moduleCalendarUndatedQuery(field, controls));
 
   // While a move is being saved the record already shows on its new day.
   const dayRecords = (day: string): ModuleRecord[] => {
