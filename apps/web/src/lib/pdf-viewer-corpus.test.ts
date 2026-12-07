@@ -531,6 +531,28 @@ test(`${BROWSER}: B3: repeated page starts don't extend a page's deadline, and o
   }
 });
 
+test(`${BROWSER}: B3: a page start with a junk page number is ignored and never holds the render lock`, { timeout: 60_000 }, async () => {
+  // host.ts checks n (a whole number from 1 to the page count) before storing it. Were a junk
+  // start stored, page 2's start and done would be ignored and the 15 s page deadline would end
+  // the viewer.
+  const opened = await openPdf({ pdf: CORPUS[0].pdf(), override: { 'frame.html': testFrame(`
+    port.postMessage({ t: 'opened', pages: 2, raw: false });
+    port.postMessage({ t: 'page-start', n: 1 });
+    port.postMessage({ t: 'page-done', n: 1 });
+    for (const n of [0, 3, 99, -1, 1.5, '2', null, Number.MAX_SAFE_INTEGER, Infinity]) port.postMessage({ t: 'page-start', n });
+    port.postMessage({ t: 'page-start', n: 2 });
+    port.postMessage({ t: 'page-done', n: 2 });
+  `) } });
+  try {
+    await opened.tab.locator('[data-preview="pdf"]:not(:has([aria-busy="true"]))').waitFor({ timeout: 30_000 });
+    await opened.tab.waitForTimeout(18_000);
+    assert.equal(await opened.tab.locator('[data-pdf-ended]').count(), 0, 'the viewer is still up past the page deadline');
+    assert.equal(opened.tab.frames().length, 2, 'the frame is still there');
+  } finally {
+    await opened.context.close();
+  }
+});
+
 test(`${BROWSER}: S2: a frame that loads again is removed, and the download card shows`, { timeout: 60_000 }, async () => {
   const opened = await openPdf({ pdf: CORPUS[0].pdf() });
   try {
@@ -701,6 +723,9 @@ test(`${BROWSER}: S1/S3: what code inside the frame's worker can reach`, { timeo
     }
     console.log(`${BROWSER}: S3 nested frame: ${probes.nested}`);
     console.log(`${BROWSER}: S3 nested frame at once: ${probes.nestedAtOnce}`);
+    // Regression guard (ruling 7 Dec): after its blocked load the nested frame's window can't be
+    // read, in all three engines today. The read at once above stays log-only.
+    assert.match(probes.nested, /^blocked/, `S3 nested frame: ${probes.nested}`);
     // Nothing reached the network: the route never saw a probe, and every probe request the
     // browser reported failed before it was sent.
     assert.equal(opened.viewerAssets.some((rel) => rel.startsWith('probe')), false, 'a probe reached the network');
