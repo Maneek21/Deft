@@ -28,7 +28,7 @@ import { TagPicker } from './tag-picker';
 import { LabelPicker } from './label-picker';
 import { TaskReactionBar } from './task-card-unified';
 import { TaskModuleRecordLinks } from './task-module-record-links';
-import { LinkedDocuments, useLinkedDocuments, useProjectDocsEnabled } from './documents/linked-docs';
+import { LinkedDocuments, shownTaskTab, useLinkedDocuments, useProjectDocsEnabled } from './documents/linked-docs';
 import { useEditorNames } from './documents/space-docs-tab';
 import { ProtectedDownload } from './protected-file';
 import {
@@ -656,9 +656,11 @@ export function TaskDetail({ taskId, projectPrefix, onClose, onUpdated, onDuplic
     const hash = window.location.hash.replace(/^#/, '') as TabKey;
     return (VALID_TABS as readonly string[]).includes(hash) ? hash : 'description';
   })();
-  const [activeTab, setActiveTab] = useState<TabKey>(initialTab);
+  const [requestedTab, setActiveTab] = useState<TabKey>(initialTab);
   // Linked docs: behind the server's switch, and only the documents this viewer can open (documents/linked-docs.tsx).
   const linkedDocsEnabled = useProjectDocsEnabled(sessionCacheScope);
+  // "#docs" while the switch is off, or not yet known, shows Description.
+  const activeTab: TabKey = shownTaskTab(requestedTab, linkedDocsEnabled);
   const linkedDocs = useLinkedDocuments(linkedDocsEnabled ? sessionCacheScope : null, 'task', taskId);
   const linkedDocNames = useEditorNames(linkedDocsEnabled ? sessionCacheScope : null);
   const activeTabRef = useRef<HTMLButtonElement>(null);

@@ -22,14 +22,16 @@
 // unlinking also need a document the caller can open, or a drive they hold a
 // role on; otherwise 404, the same answer as for an id that names nothing.
 // A link never gives anyone access. Each read checks its target and reads
-// its rows in one read-only, repeatable-read snapshot. DELETE takes no body.
+// its rows in one read-only, repeatable-read snapshot; each write is one
+// statement that checks the target and the document (or drive) together.
+// DELETE takes no body.
 import { Hono, type Context } from 'hono';
 import { z } from 'zod';
 import { parseSharedCursor } from '../lib/chat-documents.js';
 import { db } from '../lib/db.js';
 import {
-  canChangeProject, canChangeTarget, linkDocument, linkProjectDrive, linkedDocuments, projectLinkedDrives, unlinkDocument,
-  unlinkProjectDrive, type LinkTarget,
+  canChangeTarget, linkDocument, linkProjectDrive, linkedDocuments, projectLinkedDrives, unlinkDocument, unlinkProjectDrive,
+  type LinkTarget,
 } from '../lib/linked-documents.js';
 import { projectDocsEnabled } from '../lib/project-docs-flag.js';
 import { jsonBody, noBodyOrJson } from '../lib/request-body.js';
@@ -58,6 +60,9 @@ function failed(c: Context, what: string) {
 
 const READ_SNAPSHOT = { isolationLevel: 'repeatable read', accessMode: 'read only' } as const;
 
+/** A path parameter; one that is missing names nothing. */
+const param = (c: Context, name: string) => c.req.param(name) ?? '';
+
 linkedDocumentRoutes.get('/linked-documents/capabilities', (c) => c.json({ enabled: projectDocsEnabled() }));
 
 /** A page of the target's linked documents, with a project's linked drives on its first page. */
@@ -65,7 +70,7 @@ async function list(c: Context, kind: LinkTarget['kind']) {
   if (!projectDocsEnabled()) return c.json(OFF, 404);
   try {
     const user = c.get('user');
-    const target: LinkTarget = { kind, id: c.req.param('id') };
+    const target: LinkTarget = { kind, id: param(c, 'id') };
     const rawCursor = c.req.query('cursor');
     const cursor = rawCursor === undefined ? null : parseSharedCursor(rawCursor);
     if (rawCursor !== undefined && !cursor) return c.json({ error: 'Invalid cursor', code: 'VALIDATION_ERROR' }, 400);
@@ -88,13 +93,9 @@ async function link(c: Context, kind: LinkTarget['kind']) {
     const user = c.get('user');
     const parsed = linkDocumentSchema.safeParse(await jsonBody(c));
     if (!parsed.success) return c.json(INVALID, 400);
-    const target: LinkTarget = { kind, id: c.req.param('id') };
-    const outcome = await db.transaction(async (tx) => {
-      if (!(await canChangeTarget(tx, user.id, user.org_id, target))) return 'no-target' as const;
-      return (await linkDocument(tx, user.id, user.org_id, target, parsed.data.document_id)) ? 'linked' as const : 'no-document' as const;
-    });
+    const outcome = await linkDocument(db, user.id, user.org_id, { kind, id: param(c, 'id') }, parsed.data.document_id);
     if (outcome === 'no-target') return c.json(NO_TARGET[kind], 404);
-    if (outcome === 'no-document') return c.json(NO_DOCUMENT, 404);
+    if (outcome === 'no-resource') return c.json(NO_DOCUMENT, 404);
     return c.json({ success: true });
   } catch {
     return failed(c, 'link the document');
@@ -106,13 +107,9 @@ async function unlink(c: Context, kind: LinkTarget['kind']) {
   try {
     const user = c.get('user');
     if (!(await noBodyOrJson(c))) return c.json(INVALID, 400);
-    const target: LinkTarget = { kind, id: c.req.param('id') };
-    const outcome = await db.transaction(async (tx) => {
-      if (!(await canChangeTarget(tx, user.id, user.org_id, target))) return 'no-target' as const;
-      return (await unlinkDocument(tx, user.id, user.org_id, target, c.req.param('documentId'))) ? 'unlinked' as const : 'no-link' as const;
-    });
+    const outcome = await unlinkDocument(db, user.id, user.org_id, { kind, id: param(c, 'id') }, param(c, 'documentId'));
     if (outcome === 'no-target') return c.json(NO_TARGET[kind], 404);
-    if (outcome === 'no-link') return c.json(NO_LINK, 404);
+    if (outcome === 'no-resource') return c.json(NO_LINK, 404);
     return c.json({ success: true });
   } catch {
     return failed(c, 'unlink the document');
@@ -134,13 +131,9 @@ linkedDocumentRoutes.post('/projects/:id/drives', async (c) => {
     const user = c.get('user');
     const parsed = linkDriveSchema.safeParse(await jsonBody(c));
     if (!parsed.success) return c.json(INVALID, 400);
-    const projectId = c.req.param('id');
-    const outcome = await db.transaction(async (tx) => {
-      if (!(await canChangeProject(tx, user.id, user.org_id, projectId))) return 'no-target' as const;
-      return (await linkProjectDrive(tx, user.id, user.org_id, projectId, parsed.data.drive_id)) ? 'linked' as const : 'no-drive' as const;
-    });
+    const outcome = await linkProjectDrive(db, user.id, user.org_id, c.req.param('id'), parsed.data.drive_id);
     if (outcome === 'no-target') return c.json(NO_TARGET.project, 404);
-    if (outcome === 'no-drive') return c.json(NO_DRIVE, 404);
+    if (outcome === 'no-resource') return c.json(NO_DRIVE, 404);
     return c.json({ success: true });
   } catch {
     return failed(c, 'link the drive');
@@ -153,13 +146,9 @@ linkedDocumentRoutes.delete('/projects/:id/drives/:driveId', async (c) => {
   try {
     const user = c.get('user');
     if (!(await noBodyOrJson(c))) return c.json(INVALID, 400);
-    const projectId = c.req.param('id');
-    const outcome = await db.transaction(async (tx) => {
-      if (!(await canChangeProject(tx, user.id, user.org_id, projectId))) return 'no-target' as const;
-      return (await unlinkProjectDrive(tx, user.id, user.org_id, projectId, c.req.param('driveId'))) ? 'unlinked' as const : 'no-link' as const;
-    });
+    const outcome = await unlinkProjectDrive(db, user.id, user.org_id, c.req.param('id'), c.req.param('driveId'));
     if (outcome === 'no-target') return c.json(NO_TARGET.project, 404);
-    if (outcome === 'no-link') return c.json(NO_LINK, 404);
+    if (outcome === 'no-resource') return c.json(NO_LINK, 404);
     return c.json({ success: true });
   } catch {
     return failed(c, 'unlink the drive');

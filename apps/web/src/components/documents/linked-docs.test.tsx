@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { createElement } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
-import { LINK_BATCH, LinkedDocumentsView, linkedDocumentsPageKey, linkedDocumentsPages, type LinkedDocumentRow } from './linked-docs';
+import { LINK_BATCH, LinkedDocumentsView, linkedDocumentsPageKey, linkedDocumentsPages, shownTaskTab, type LinkedDocumentRow } from './linked-docs';
 import { linkableDrives } from './project-docs-tab';
 
 // A project's Docs tab and a task's linked docs: the list shows only what
@@ -88,6 +88,15 @@ test('pages are cached under the signed-in session, and nothing is read without 
   assert.equal(key(1, { next_cursor: 'c' }), linkedDocumentsPageKey('session-a', 'project', 'p1', 'c'));
   assert.equal(linkedDocumentsPages(null, 'project', 'p1')(0, null), null);
   assert.equal(LINK_BATCH, 5);
+});
+
+test('a task opened at #docs shows Description while the switch is off or not yet known', () => {
+  assert.equal(shownTaskTab('docs', false), 'description');
+  assert.equal(shownTaskTab('docs', true), 'docs');
+  for (const tab of ['description', 'comments', 'attachments', 'references']) {
+    assert.equal(shownTaskTab(tab, false), tab);
+    assert.equal(shownTaskTab(tab, true), tab);
+  }
 });
 
 test('"Link a drive" offers the drives this viewer can open, bar frozen ones and those they see linked', () => {

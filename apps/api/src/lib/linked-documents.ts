@@ -16,30 +16,32 @@
 //   drive; otherwise they are null.
 //
 // Who may link and unlink: someone who may change the project or the task
-// (the caller of this module checks that: lib/project-visibility.ts,
-// lib/task-visibility.ts, as PATCH /api/projects/:id and PATCH
-// /api/tasks/:id do) and who can open the document or holds a role on the
-// drive. A document or a drive the caller can't see answers exactly as one
-// that doesn't exist, before anything is looked up about existing links.
-// Guests have no rule of their own here.
+// (lib/project-visibility.ts, lib/task-visibility.ts, as PATCH
+// /api/projects/:id and PATCH /api/tasks/:id do) and who can open the
+// document or holds a role on the drive. Each write is ONE statement that
+// checks both and writes only when both hold, so the two are true at the
+// same moment: no change to the caller's access between two checks can
+// slip a link in or out. A document or a drive the caller can't see answers
+// exactly as one that doesn't exist, whether or not it is linked. Guests
+// have no rule of their own here.
 //
 // Linking and unlinking write no task activity and send no live event:
 // either would tell people who can't open the document that a link exists.
 //
 // Every list statement is one statement held to the access check; each has
 // a planning-memory test (document-access-planning-db.test.ts).
+import { randomUUID } from 'node:crypto';
 import { and, eq, sql, type SQL } from 'drizzle-orm';
-import { documents, drives, projectDocumentLinks, projectDriveLinks, taskDocumentLinks, type DocRole } from '@deft/db/documents';
+import { documents, drives, type DocRole } from '@deft/db/documents';
 import { projects, tasks } from '@deft/db/schema';
 import type { SharedCursor } from './chat-documents.js';
-import type { CoreDatabaseTransaction } from './database-transaction.js';
 import { db } from './db.js';
 import { visibleDocumentCondition, visibleDriveCondition, visibleDriveIdSql } from './document-access.js';
 import { visibleProjectSql } from './project-visibility.js';
 import { visibleTaskSql } from './task-visibility.js';
 
 type Reader = Pick<typeof db, 'select' | 'execute'>;
-type Writer = Pick<CoreDatabaseTransaction, 'select' | 'insert' | 'execute'>;
+type Writer = Pick<typeof db, 'execute'>;
 
 /** A list of linked documents comes this many a page, newest link first. */
 export const LINKED_PAGE_SIZE = 50;
@@ -64,10 +66,10 @@ export type LinkedDocumentsPage = {
 export type LinkedDrive = { id: string; name: string; role: DocRole };
 
 /** The link table of a target and its column naming the target. Both are fixed names, never caller text. */
-function linkTable(kind: LinkTarget['kind']): { table: SQL; column: SQL } {
+function linkTable(kind: LinkTarget['kind']): { table: SQL; column: SQL; key: SQL } {
   return kind === 'project'
-    ? { table: sql.raw('project_document_links'), column: sql.raw('linked_into.project_id') }
-    : { table: sql.raw('task_document_links'), column: sql.raw('linked_into.task_id') };
+    ? { table: sql.raw('project_document_links'), column: sql.raw('linked_into.project_id'), key: sql.raw('project_id') }
+    : { table: sql.raw('task_document_links'), column: sql.raw('linked_into.task_id'), key: sql.raw('task_id') };
 }
 
 /**
@@ -183,66 +185,131 @@ export function canChangeTarget(reader: Pick<Reader, 'select'>, userId: string, 
   return target.kind === 'project' ? canChangeProject(reader, userId, orgId, target.id) : canChangeTask(reader, userId, orgId, target.id);
 }
 
-/**
- * Links the document to `target` for `userId`, who may change the target
- * (the caller checked, in this transaction). False when they can't open the
- * document, whether or not it exists or is already linked: nothing is read
- * about links before the access check. Linking a document that is already
- * linked changes nothing and is true.
- */
-export async function linkDocument(tx: Writer, userId: string, orgId: string, target: LinkTarget, documentId: string): Promise<boolean> {
-  const [visible] = await tx.select({ id: documents.id }).from(documents)
-    .where(and(eq(documents.id, documentId), visibleDocumentCondition(userId, orgId))).limit(1);
-  if (!visible) return false;
-  if (target.kind === 'project') {
-    await tx.insert(projectDocumentLinks).values({ org_id: orgId, project_id: target.id, document_id: documentId, linked_by: userId })
-      .onConflictDoNothing({ target: [projectDocumentLinks.project_id, projectDocumentLinks.document_id] });
-  } else {
-    await tx.insert(taskDocumentLinks).values({ org_id: orgId, task_id: target.id, document_id: documentId, linked_by: userId })
-      .onConflictDoNothing({ target: [taskDocumentLinks.task_id, taskDocumentLinks.document_id] });
-  }
-  return true;
+/** What a link or an unlink came to. */
+export type LinkOutcome =
+  /** Written, or already as asked. */
+  | 'done'
+  /** No such project or task for this caller. */
+  | 'no-target'
+  /** Linking: no such document or drive for this caller. Unlinking: no such link for this caller. */
+  | 'no-resource';
+
+/** True, in SQL, when `userId` may change the live project `projectId` of `orgId` (as canChangeProject). */
+function projectAllowedSql(userId: string, orgId: string, projectId: string): SQL {
+  return sql`EXISTS (SELECT 1 FROM ${projects} WHERE ${projects.id} = ${projectId} AND ${projects.org_id} = ${orgId}
+    AND ${projects.is_deleted} = false AND ${visibleProjectSql(userId)})`;
+}
+
+/** True, in SQL, when `userId` may change `target` (as canChangeTarget). */
+function targetAllowedSql(userId: string, orgId: string, target: LinkTarget): SQL {
+  if (target.kind === 'project') return projectAllowedSql(userId, orgId, target.id);
+  return sql`EXISTS (SELECT 1 FROM ${tasks} WHERE ${tasks.id} = ${target.id} AND ${tasks.org_id} = ${orgId}
+    AND ${tasks.is_deleted} = false AND ${visibleTaskSql(userId)})`;
+}
+
+/** Runs one write statement that answers a single row { target_ok, resource_ok }. */
+async function outcomeOf(writer: Writer, statement: SQL): Promise<LinkOutcome> {
+  const result = await writer.execute(statement);
+  const row = (result.rows as Array<{ target_ok: boolean; resource_ok: boolean }>)[0];
+  if (!row?.target_ok) return 'no-target';
+  return row.resource_ok ? 'done' : 'no-resource';
 }
 
 /**
- * Removes the link between `target` and the document, for `userId`, who may
- * change the target. One statement: the link goes only when they can open
- * the document. False when nothing was removed: no such link, or a document
- * they can't open, which answer alike.
+ * The statement that links the document to `target` for `userId`: it writes
+ * only when, in its one snapshot, they may change the target and can open
+ * the document. Nothing is read about existing links, so a document they
+ * can't open answers alike whether or not it exists or is already linked.
+ * Linking a document that is already linked changes nothing.
  */
-export async function unlinkDocument(tx: Pick<Writer, 'execute'>, userId: string, orgId: string, target: LinkTarget, documentId: string): Promise<boolean> {
+export function linkDocumentStatement(userId: string, orgId: string, target: LinkTarget, documentId: string): SQL {
+  const { table, key } = linkTable(target.kind);
+  return sql`WITH allowed AS (
+      SELECT ${targetAllowedSql(userId, orgId, target)} AS target_ok,
+        EXISTS (SELECT 1 FROM ${documents} WHERE ${documents.id} = ${documentId} AND ${visibleDocumentCondition(userId, orgId)}) AS resource_ok
+    ), written AS (
+      INSERT INTO ${table} (id, org_id, ${key}, document_id, linked_by)
+      SELECT ${randomUUID()}::text, ${orgId}::text, ${target.id}::text, ${documentId}::text, ${userId}::text
+      FROM allowed WHERE allowed.target_ok AND allowed.resource_ok
+      ON CONFLICT (${key}, document_id) DO NOTHING
+    )
+    SELECT allowed.target_ok, allowed.resource_ok FROM allowed`;
+}
+
+/** Links the document to `target` for `userId` (linkDocumentStatement). */
+export function linkDocument(writer: Writer, userId: string, orgId: string, target: LinkTarget, documentId: string): Promise<LinkOutcome> {
+  return outcomeOf(writer, linkDocumentStatement(userId, orgId, target, documentId));
+}
+
+/**
+ * The statement that removes the link between `target` and the document for
+ * `userId`: the link goes only when, in its one snapshot, they may change
+ * the target and can open the document. No such link, and a link to a
+ * document they can't open, answer alike ('no-resource').
+ */
+export function unlinkDocumentStatement(userId: string, orgId: string, target: LinkTarget, documentId: string): SQL {
   const { table, column } = linkTable(target.kind);
-  const removed = await tx.execute(sql`DELETE FROM ${table} linked_into
-    WHERE linked_into.org_id = ${orgId} AND ${column} = ${target.id} AND linked_into.document_id = ${documentId}
-      AND EXISTS (SELECT 1 FROM ${documents} WHERE ${documents.id} = linked_into.document_id AND ${visibleDocumentCondition(userId, orgId)})
-    RETURNING linked_into.id`);
-  return removed.rows.length > 0;
+  return sql`WITH allowed AS (
+      SELECT ${targetAllowedSql(userId, orgId, target)} AS target_ok
+    ), removed AS (
+      DELETE FROM ${table} linked_into
+      WHERE linked_into.org_id = ${orgId} AND ${column} = ${target.id} AND linked_into.document_id = ${documentId}
+        AND (SELECT allowed.target_ok FROM allowed)
+        AND EXISTS (SELECT 1 FROM ${documents} WHERE ${documents.id} = linked_into.document_id AND ${visibleDocumentCondition(userId, orgId)})
+      RETURNING linked_into.id
+    )
+    SELECT allowed.target_ok, EXISTS (SELECT 1 FROM removed) AS resource_ok FROM allowed`;
+}
+
+/** Removes the link between `target` and the document for `userId` (unlinkDocumentStatement). */
+export function unlinkDocument(writer: Writer, userId: string, orgId: string, target: LinkTarget, documentId: string): Promise<LinkOutcome> {
+  return outcomeOf(writer, unlinkDocumentStatement(userId, orgId, target, documentId));
 }
 
 /**
- * Links the drive to the project for `userId`, who may change the project.
- * False when they hold no role on the drive, whether or not it exists or is
- * already linked. Linking a drive that is already linked changes nothing
- * and is true. View is enough: the link gives nobody anything.
+ * The statement that links the drive to the project for `userId`: it writes
+ * only when, in its one snapshot, they may change the project and hold a
+ * role on the drive. View is enough: the link gives nobody anything. A
+ * drive they hold no role on answers alike whether or not it exists or is
+ * already linked. Linking a drive that is already linked changes nothing.
  */
-export async function linkProjectDrive(tx: Writer, userId: string, orgId: string, projectId: string, driveId: string): Promise<boolean> {
-  const [visible] = await tx.select({ id: drives.id }).from(drives)
-    .where(and(eq(drives.id, driveId), visibleDriveCondition(userId, orgId))).limit(1);
-  if (!visible) return false;
-  await tx.insert(projectDriveLinks).values({ org_id: orgId, project_id: projectId, drive_id: driveId, linked_by: userId })
-    .onConflictDoNothing({ target: [projectDriveLinks.project_id, projectDriveLinks.drive_id] });
-  return true;
+export function linkProjectDriveStatement(userId: string, orgId: string, projectId: string, driveId: string): SQL {
+  return sql`WITH allowed AS (
+      SELECT ${projectAllowedSql(userId, orgId, projectId)} AS target_ok,
+        EXISTS (SELECT 1 FROM ${drives} WHERE ${drives.id} = ${driveId} AND ${visibleDriveCondition(userId, orgId)}) AS resource_ok
+    ), written AS (
+      INSERT INTO project_drive_links (id, org_id, project_id, drive_id, linked_by)
+      SELECT ${randomUUID()}::text, ${orgId}::text, ${projectId}::text, ${driveId}::text, ${userId}::text
+      FROM allowed WHERE allowed.target_ok AND allowed.resource_ok
+      ON CONFLICT (project_id, drive_id) DO NOTHING
+    )
+    SELECT allowed.target_ok, allowed.resource_ok FROM allowed`;
+}
+
+/** Links the drive to the project for `userId` (linkProjectDriveStatement). */
+export function linkProjectDrive(writer: Writer, userId: string, orgId: string, projectId: string, driveId: string): Promise<LinkOutcome> {
+  return outcomeOf(writer, linkProjectDriveStatement(userId, orgId, projectId, driveId));
 }
 
 /**
- * Removes the link between the project and the drive, for `userId`, who may
- * change the project. One statement: the link goes only when they hold a
- * role on the drive. False when nothing was removed.
+ * The statement that removes the link between the project and the drive for
+ * `userId`: the link goes only when, in its one snapshot, they may change
+ * the project and hold a role on the drive.
  */
-export async function unlinkProjectDrive(tx: Pick<Writer, 'execute'>, userId: string, orgId: string, projectId: string, driveId: string): Promise<boolean> {
-  const removed = await tx.execute(sql`DELETE FROM project_drive_links linked_into
-    WHERE linked_into.org_id = ${orgId} AND linked_into.project_id = ${projectId} AND linked_into.drive_id = ${driveId}
-      AND EXISTS (SELECT 1 FROM ${drives} WHERE ${drives.id} = linked_into.drive_id AND ${visibleDriveCondition(userId, orgId)})
-    RETURNING linked_into.id`);
-  return removed.rows.length > 0;
+export function unlinkProjectDriveStatement(userId: string, orgId: string, projectId: string, driveId: string): SQL {
+  return sql`WITH allowed AS (
+      SELECT ${projectAllowedSql(userId, orgId, projectId)} AS target_ok
+    ), removed AS (
+      DELETE FROM project_drive_links linked_into
+      WHERE linked_into.org_id = ${orgId} AND linked_into.project_id = ${projectId} AND linked_into.drive_id = ${driveId}
+        AND (SELECT allowed.target_ok FROM allowed)
+        AND EXISTS (SELECT 1 FROM ${drives} WHERE ${drives.id} = linked_into.drive_id AND ${visibleDriveCondition(userId, orgId)})
+      RETURNING linked_into.id
+    )
+    SELECT allowed.target_ok, EXISTS (SELECT 1 FROM removed) AS resource_ok FROM allowed`;
+}
+
+/** Removes the link between the project and the drive for `userId` (unlinkProjectDriveStatement). */
+export function unlinkProjectDrive(writer: Writer, userId: string, orgId: string, projectId: string, driveId: string): Promise<LinkOutcome> {
+  return outcomeOf(writer, unlinkProjectDriveStatement(userId, orgId, projectId, driveId));
 }

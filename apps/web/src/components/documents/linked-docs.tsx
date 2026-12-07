@@ -55,6 +55,15 @@ export function useProjectDocsEnabled(scope: SessionScope): boolean {
   return capabilities.data?.enabled === true;
 }
 
+/**
+ * The task tab to show for the one asked for (a click, or the URL's hash):
+ * "Linked docs" only while the switch is known to be on, otherwise
+ * Description, so "#docs" never leaves a task with no tab and no panel.
+ */
+export function shownTaskTab<T extends string>(requested: T, linkedDocsEnabled: boolean): T | 'description' {
+  return requested === 'docs' && !linkedDocsEnabled ? 'description' : requested;
+}
+
 export type LinkedDocumentsState = {
   first: LinkedDocumentsPage | undefined;
   docs: LinkedDocumentRow[];
