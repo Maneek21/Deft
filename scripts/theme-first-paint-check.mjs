@@ -8,6 +8,8 @@
 // 2. With scripts allowed, every frame from the first paint to the finished page is recorded: the sign-in page and
 //    the full-page loader of the signed-in app are in the person's theme in every frame, and the class on <html>
 //    never changes after the first paint (nothing flips when React mounts).
+// 3. If the stored theme changes while the page is still loading its scripts (another tab), the page keeps the
+//    theme it painted.
 //
 // The production policy headers are in force, so a policy that blocked the inline script would fail check 1.
 
@@ -48,7 +50,10 @@ function mustBe(color, theme, what) {
   if (!inTheme(color, theme)) throw new Error(`${what}: background ${color} is not ${theme}`);
 }
 
-/** Before any page script: the stored choice, and a recorder of every distinct frame (page background + class on <html>). */
+/**
+ * Before any page script: the stored choice, and a recorder of every distinct frame. A frame is the page's
+ * background, the class on <html>, and the background of the full-page loader while it is on the page.
+ */
 function prepare([key, stored]) {
   try {
     if (stored === null) localStorage.removeItem(key);
@@ -57,7 +62,12 @@ function prepare([key, stored]) {
   window.__themeFrames = [];
   const sample = () => {
     if (document.body) {
-      const frame = `${getComputedStyle(document.body).backgroundColor} | ${document.documentElement.className}`;
+      const loader = document.querySelector('.skeleton')?.closest('.min-h-screen');
+      const frame = [
+        getComputedStyle(document.body).backgroundColor,
+        document.documentElement.className,
+        loader ? getComputedStyle(loader).backgroundColor : '-',
+      ].join(' | ');
       if (window.__themeFrames.at(-1) !== frame) window.__themeFrames.push(frame);
     }
     requestAnimationFrame(sample);
@@ -76,31 +86,49 @@ function read() {
   };
 }
 
-function checkFrames(frames, theme, what) {
+/** Every recorded frame: the page, the loader where there was one, and the class on <html>, all in `theme`. */
+export function checkFrames(frames, theme, what) {
   if (frames.length === 0) throw new Error(`${what}: no frame was recorded`);
   for (const frame of frames) {
-    const [color, classes] = frame.split(' | ');
+    const [color, classes, loader] = frame.split(' | ');
     mustBe(color, theme, `${what}, frame "${frame}"`);
+    if (loader !== '-') mustBe(loader, theme, `${what}, the loader in frame "${frame}"`);
     if (classes.split(/\s+/).filter((name) => name === 'light' || name === 'dark').join() !== theme) {
       throw new Error(`${what}: a frame had the class "${classes}" on <html>, expected ${theme}`);
     }
   }
 }
 
-async function withPage(browser, { viewport, stored, storageState, holdScripts }, run) {
+/** The first frame is recorded on the first animation frame with a <body>, which the load event does not wait for. */
+const firstFrame = (page) => page.waitForFunction(() => (window.__themeFrames?.length ?? 0) > 0, undefined, { timeout: 30_000 });
+
+/**
+ * A new browser context with `stored` in localStorage before any page script. `scripts`: 'abort' never lets a script
+ * file load; 'gate' holds every script file until the `release` handed to `run` is called; undefined lets them load.
+ */
+async function withPage(browser, { viewport, stored, storageState, scripts }, run) {
   const context = await browser.newContext({ viewport, storageState });
   try {
     await context.addInitScript(prepare, [THEME_KEY, stored]);
-    if (holdScripts) {
+    let release = () => undefined;
+    if (scripts === 'abort') {
       await context.route('**/*', (route) => (route.request().resourceType() === 'script' ? route.abort() : route.continue()));
+    } else if (scripts === 'gate') {
+      const gate = new Promise((resolve) => { release = resolve; });
+      await context.route('**/*', async (route) => {
+        if (route.request().resourceType() === 'script') await gate;
+        await route.continue().catch(() => undefined);
+      });
     }
     const page = await context.newPage();
-    const refused = [];
+    const errors = [];
+    page.on('pageerror', (error) => errors.push(`uncaught: ${error.message}`));
     page.on('console', (message) => {
-      if (message.type() === 'error' && /refused to execute inline script/i.test(message.text())) refused.push(message.text());
+      // A refused inline script, or React saying the server's HTML and the first client render differ.
+      if (message.type() === 'error' && /refused to execute inline script|hydrat|Minified React error/i.test(message.text())) errors.push(message.text());
     });
-    const result = await run(page, context);
-    if (refused.length > 0) throw new Error(`the page policy refused an inline script: ${refused.join(' | ')}`);
+    const result = await run(page, context, release);
+    if (errors.length > 0) throw new Error(`the page reported: ${errors.join(' | ')}`);
     return result;
   } finally {
     await context.close();
@@ -116,11 +144,13 @@ export async function checkThemeFirstPaint(browser, webUrl, signedIn) {
   for (const { name, viewport } of VIEWPORTS) {
     for (const { stored, theme } of CASES) {
       const label = `${name}, ${stored === null ? 'nothing stored' : `${stored} stored`}`;
+      const other = theme === 'light' ? 'dark' : 'light';
 
       // 1. Script files held back: the server's HTML, the stylesheet and the inline script.
       for (const [path, state] of [['/login', undefined], ['/dashboard', signedIn]]) {
-        const first = await withPage(browser, { viewport, stored, storageState: state, holdScripts: true }, async (page) => {
+        const first = await withPage(browser, { viewport, stored, storageState: state, scripts: 'abort' }, async (page) => {
           await page.goto(`${webUrl}${path}`, { waitUntil: 'load' });
+          await firstFrame(page);
           return page.evaluate(read);
         });
         const what = `${path} before any script file (${label})`;
@@ -131,7 +161,7 @@ export async function checkThemeFirstPaint(browser, webUrl, signedIn) {
       }
 
       // 2a. The sign-in page, scripts allowed, from the first paint to the form.
-      const login = await withPage(browser, { viewport, stored, holdScripts: false }, async (page) => {
+      const login = await withPage(browser, { viewport, stored }, async (page) => {
         await page.goto(`${webUrl}/login`, { waitUntil: 'domcontentloaded' });
         await page.locator('#login-email').waitFor({ state: 'visible', timeout: 30_000 });
         await page.waitForTimeout(500);
@@ -150,9 +180,9 @@ export async function checkThemeFirstPaint(browser, webUrl, signedIn) {
       if (login.card) mustBe(login.card, theme, `/login, the sign-in card (${label})`);
 
       // 2b. The full-page loader of the signed-in app, held on screen by a slow answer to "who am I".
-      const loader = await withPage(browser, { viewport, stored, storageState: signedIn, holdScripts: false }, async (page, context) => {
-        let release;
-        const held = new Promise((resolve) => { release = resolve; });
+      const loader = await withPage(browser, { viewport, stored, storageState: signedIn }, async (page, context) => {
+        let answer;
+        const held = new Promise((resolve) => { answer = resolve; });
         await context.route('**/api/auth/me*', async (route) => {
           await held;
           await route.continue();
@@ -165,16 +195,30 @@ export async function checkThemeFirstPaint(browser, webUrl, signedIn) {
         }, undefined, { timeout: 30_000 });
         await page.waitForTimeout(500);
         const during = await page.evaluate(read);
-        release();
+        answer();
         await page.locator('main').first().waitFor({ state: 'visible', timeout: 30_000 });
         await page.waitForTimeout(300);
         return { during, after: await page.evaluate(read) };
       });
       if (!loader.during.loader) throw new Error(`/dashboard (${label}): the loader was not on screen`);
       mustBe(loader.during.loader, theme, `/dashboard, the loader (${label})`);
+      if (!loader.after.frames.some((frame) => !frame.endsWith(' | -'))) throw new Error(`/dashboard (${label}): no recorded frame held the loader`);
       checkFrames(loader.after.frames, theme, `/dashboard from the first paint, through the loader, to the app (${label})`);
 
-      lines.push(`${label}: ${theme} from the first paint on /login and on the app loader`);
+      // 3. Another tab stores the other theme while this page is still loading its scripts. The page keeps the
+      //    theme it painted: mounting must not read the store again and change what is on screen.
+      const kept = await withPage(browser, { viewport, stored, scripts: 'gate' }, async (page, _context, release) => {
+        await page.goto(`${webUrl}/login`, { waitUntil: 'commit' });
+        await firstFrame(page);
+        await page.evaluate(([key, value]) => localStorage.setItem(key, value), [THEME_KEY, other]);
+        release();
+        await page.locator('#login-email').waitFor({ state: 'visible', timeout: 30_000 });
+        await page.waitForTimeout(500);
+        return page.evaluate(read);
+      });
+      checkFrames(kept.frames, theme, `/login while the stored theme changed to ${other} during the load (${label})`);
+
+      lines.push(`${label}: ${theme} from the first paint on /login and on the app loader; unchanged by a store change during the load`);
     }
   }
   return lines;
