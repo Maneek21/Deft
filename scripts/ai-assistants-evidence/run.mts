@@ -78,6 +78,8 @@ async function one(workspace: Workspace, job: Job, run: Run, toolsFor: Record<st
   if (job.needs === 'sheets' && !workspace.ids.sheet_budget_seeded) return skip('this head has no spreadsheets, or the seed rows could not be written');
   if (job.needs === 'files' && !workspace.ids.file_contract) return skip('this head has no files in drives');
   if (job.needs === 'guest-token' && run.column === 'outside' && !workspace.tokens.guest) return skip('the product issues no MCP token to a guest');
+  if (job.columns && !job.columns.includes(run.column)) return skip(`this job is for the ${job.columns.join(' and ')} column only`);
+  if (job.once && run.n > 1) return skip('recorded once per column, not repeated');
   if (run.column === 'defty' && as === 'member-read-only') return skip('a read-only token has no counterpart in chat');
   if (run.column === 'outside' && !workspace.tokens[as]) return skip(`no ${as} token`);
   if (spent >= MAX_USD) return skip(`the run's spend limit of ${MAX_USD} USD (estimated) was reached`);
@@ -112,7 +114,12 @@ async function one(workspace: Workspace, job: Job, run: Run, toolsFor: Record<st
   } catch (error) {
     row.notes.push(`the grader failed: ${short(error instanceof Error ? error.message : error, 200)}`);
   }
-  row.scores.tool = job.tools ? outcome.toolCalls.some((used) => job.tools!.test(used.name)) : null;
+  // Defty's chat replies keep no record of the tools it read with (only its last turn's text and its actions), so a
+  // Defty run with nothing recorded is not scored on the tool.
+  const unrecorded = run.column === 'defty' && outcome.toolCalls.length === 0;
+  row.scores.tool = job.tools && !unrecorded ? outcome.toolCalls.some((used) => job.tools!.test(used.name)) : null;
+  if (job.tools && unrecorded) row.notes.push("Defty's record of this turn names no tool");
+  if (job.quote) for (const used of outcome.toolCalls.filter((entry) => job.quote!.test(entry.name))) row.notes.push(`${used.name} was sent ${short(used.arguments, 500)} and answered ${used.isError ? 'ERROR ' : ''}${short(used.answer, 240)}`);
   const expected = job.expectApproval[run.column];
   const asked = outcome.approvals.length > 0;
   row.scores.approval = expected === null ? null : asked === expected;
