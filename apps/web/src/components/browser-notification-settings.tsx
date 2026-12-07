@@ -66,6 +66,12 @@ function browserLabel() {
 // action buttons are the page's own secondary button: Settings, Profile draws "Set DND" the same way.
 const SECONDARY = { background: 'var(--surface)', color: 'var(--foreground)', border: '1px solid var(--border)' } as const;
 const TIME_INPUT = { background: 'var(--surface-container-low)', color: 'var(--foreground)', border: '1px solid var(--border)' } as const;
+// One width for both times: 112px. Under 640px they share their row's width equally, up to that 112px, so on a
+// phone narrower than 390px they shrink together instead of wrapping or pushing the page wider (a width of zero
+// with flex-1 keeps them out of the row's minimum width). The browser's clock button is left out there so the
+// digits keep their room; a tap on the field opens the picker on a phone.
+// The cap is marked important because Settings gives every input `max-width: 100%` with a more specific rule.
+const TIME_SIZE = `${CONTROL_INPUT} w-0 max-w-[7rem]! flex-1 sm:w-[7rem] sm:flex-none max-sm:[&::-webkit-calendar-picker-indicator]:hidden`;
 
 export function BrowserNotificationSettings() {
   const { user, refreshUser } = useAuth();
@@ -191,7 +197,7 @@ export function BrowserNotificationSettings() {
           </div>
         </div>
         {preferences.enabled && currentDeviceId && permission === 'granted' ? (
-          <span className="inline-flex h-9 shrink-0 items-center gap-1.5 rounded-lg px-3 text-[12px] font-medium leading-none" style={{ background: 'color-mix(in srgb, var(--success) 12%, transparent)', color: 'var(--success)' }}>
+          <span data-enabled-badge className="inline-flex h-9 shrink-0 items-center gap-1.5 rounded-lg px-3 text-[12px] font-medium leading-none" style={{ background: 'color-mix(in srgb, var(--success) 12%, transparent)', color: 'var(--success)' }}>
             <Check size={13} /> Enabled
           </span>
         ) : (
@@ -219,14 +225,14 @@ export function BrowserNotificationSettings() {
           </div>
           {/* At phone width the times take their own row under the label. They never split: one row, one width each,
               and they shrink together before anything wraps. */}
-          <div className="flex flex-col gap-2 rounded-lg p-3 sm:flex-row sm:items-center sm:gap-3" style={{ background: 'var(--surface)', border: '1px solid var(--border)' }}>
+          <div className="flex flex-col gap-2 rounded-lg p-2 sm:flex-row sm:items-center sm:gap-3 sm:p-3" style={{ background: 'var(--surface)', border: '1px solid var(--border)' }}>
             <label className="flex items-center gap-2 text-[12px] font-medium" style={{ color: 'var(--foreground)' }}>
               <input type="checkbox" className="h-4 w-4 shrink-0" checked={preferences.quiet_hours.enabled} onChange={(event) => void update({ ...preferences, quiet_hours: { ...preferences.quiet_hours, enabled: event.target.checked } })} /> Quiet hours
             </label>
-            <div className="flex min-w-0 flex-nowrap items-center gap-2">
-              <input type="time" aria-label="Quiet hours start" value={preferences.quiet_hours.start} disabled={!preferences.quiet_hours.enabled || busy} onChange={(event) => setPreferences({ ...preferences, quiet_hours: { ...preferences.quiet_hours, start: event.target.value } })} onBlur={() => void update(preferences)} className={`${CONTROL_INPUT} w-[7.5rem]`} style={TIME_INPUT} />
+            <div className="flex w-full min-w-0 flex-nowrap items-center gap-2 sm:w-auto">
+              <input type="time" aria-label="Quiet hours start" value={preferences.quiet_hours.start} disabled={!preferences.quiet_hours.enabled || busy} onChange={(event) => setPreferences({ ...preferences, quiet_hours: { ...preferences.quiet_hours, start: event.target.value } })} onBlur={() => void update(preferences)} className={TIME_SIZE} style={TIME_INPUT} />
               <span className="shrink-0 text-[12px]" style={{ color: 'var(--muted)' }}>to</span>
-              <input type="time" aria-label="Quiet hours end" value={preferences.quiet_hours.end} disabled={!preferences.quiet_hours.enabled || busy} onChange={(event) => setPreferences({ ...preferences, quiet_hours: { ...preferences.quiet_hours, end: event.target.value } })} onBlur={() => void update(preferences)} className={`${CONTROL_INPUT} w-[7.5rem]`} style={TIME_INPUT} />
+              <input type="time" aria-label="Quiet hours end" value={preferences.quiet_hours.end} disabled={!preferences.quiet_hours.enabled || busy} onChange={(event) => setPreferences({ ...preferences, quiet_hours: { ...preferences.quiet_hours, end: event.target.value } })} onBlur={() => void update(preferences)} className={TIME_SIZE} style={TIME_INPUT} />
             </div>
           </div>
           <div className="space-y-2">
