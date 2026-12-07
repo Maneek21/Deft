@@ -476,6 +476,15 @@ test('favourites are per person', async (t) => {
   await call(member, 'POST', `/api/documents/${doc}/favorite`, undefined, 200);
   await call(member, 'POST', `/api/documents/${doc}/favorite`, undefined, 200);
   assert.deepEqual(await favouritesOf(member), [doc], 'once');
+  // Starring again moves the star to the top (the list holds the newest 200).
+  const later = await fx.insertDocument({ driveId: fx.workspaceDriveId, title: 'Starred later' });
+  await call(member, 'POST', `/api/documents/${later}/favorite`, undefined, 200);
+  await fx.client.query("UPDATE doc_favorites SET created_at = '2020-01-01' WHERE target_id = $1", [doc]);
+  assert.deepEqual(await favouritesOf(member), [later, doc]);
+  await call(member, 'POST', `/api/documents/${doc}/favorite`, undefined, 200);
+  assert.deepEqual(await favouritesOf(member), [doc, later], 'the second star is now the newest');
+  await call(member, 'DELETE', `/api/documents/${later}/favorite`, undefined, 200);
+  assert.deepEqual(await favouritesOf(member), [doc]);
   assert.deepEqual(await favouritesOf(member2), []);
   await call(member2, 'DELETE', `/api/documents/${doc}/favorite`, undefined, 200);
   assert.deepEqual(await favouritesOf(member), [doc], 'someone else’s unstar leaves it');

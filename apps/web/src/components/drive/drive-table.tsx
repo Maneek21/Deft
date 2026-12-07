@@ -10,7 +10,8 @@
 // rows too: their type icon and size, a link to their page (/f/:id) and a
 // menu with Download, Move… and Delete. With `isStarred` and `onToggleStar`
 // (Drive Home), a document's or file's menu adds or removes it from the
-// caller's Favourites, and a starred row shows a star by its name.
+// caller's Favourites (no item while that is unknown: `isStarred` gives null),
+// and a starred row shows a star by its name.
 
 import { useMemo, useRef, useState, type DragEvent as ReactDragEvent, type JSX, type KeyboardEvent } from 'react';
 import Link from 'next/link';
@@ -54,7 +55,7 @@ export function DriveTable({
   /** For editors while files in drives are on: a folder row's "Upload files here", and files dropped on a folder row. */
   onUploadInto?: (folderId: string) => void; onDropInto?: (folderId: string, transfer: DataTransfer) => void;
   /** Drive Home's Favourites: whether a document or file is starred, and the row menu's toggle. */
-  isStarred?: (kind: 'document' | 'file', id: string) => boolean; onToggleStar?: (kind: 'document' | 'file', id: string) => void;
+  isStarred?: (kind: 'document' | 'file', id: string) => boolean | null; onToggleStar?: (kind: 'document' | 'file', id: string) => void;
 }): JSX.Element {
   const [dropFolder, setDropFolder] = useState<string | null>(null);
   const sorted = useMemo(() => sortDriveTree(nodes, sort), [nodes, sort]);
@@ -127,11 +128,13 @@ export function DriveTable({
     }
   };
 
-  const starred = (node: DriveTreeNode) => node.type !== 'folder' && Boolean(isStarred?.(node.type, node.id));
-  const starItem = (node: DriveTreeNode): AppMenuItem[] => (node.type === 'folder' || !onToggleStar ? [] : [{
-    label: starred(node) ? 'Remove from Favourites' : 'Add to Favourites',
-    onSelect: () => onToggleStar(node.type as 'document' | 'file', node.id),
-  }]);
+  const starState = (node: DriveTreeNode) => (node.type === 'folder' || !isStarred ? null : isStarred(node.type, node.id));
+  const starred = (node: DriveTreeNode) => starState(node) === true;
+  const starItem = (node: DriveTreeNode): AppMenuItem[] => {
+    const state = starState(node);
+    if (node.type === 'folder' || !onToggleStar || state === null) return [];
+    return [{ label: state ? 'Remove from Favourites' : 'Add to Favourites', onSelect: () => onToggleStar(node.type as 'document' | 'file', node.id) }];
+  };
 
   const menuItems: AppMenuItem[] = !menu ? [] : menu.type === 'folder' ? [
     ...(canEdit && onUploadInto ? [{ label: 'Upload files here', onSelect: () => onUploadInto(menu.id) }] : []),

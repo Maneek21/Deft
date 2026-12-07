@@ -131,7 +131,7 @@ function FavoritesStrip({ favorites, drives }: { favorites: DriveFavorites; driv
                 </span>
               </Link>
               <span className="absolute right-1 top-1/2 -translate-y-1/2">
-                <StarButton on={favorites.isStarred(item.kind, item.id)} name={item.title} onToggle={() => { void toggle(item); }} />
+                <StarButton on={favorites.isStarred(item.kind, item.id)} busy={favorites.isBusy(item.kind, item.id)} name={item.title} onToggle={() => { void toggle(item); }} />
               </span>
             </li>
           ))}

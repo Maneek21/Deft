@@ -264,8 +264,10 @@ export async function listFavoriteDriveFiles(reader: Reader, actor: DriveActor):
 }
 
 /**
- * Stars a live file the caller can view (a second star is a no-op); false
- * when they can't see it, so the route answers 404 as for any other file.
+ * Stars a live file the caller can view; false when they can't see it, so the
+ * route answers 404 as for any other file. A second star keeps one row but
+ * moves it to now, to the top of Favourites: the list holds the newest 200, so
+ * a client that can't find an older star in it can star it again and see it.
  */
 export async function starDriveFile(actor: DriveActor, fileId: string): Promise<boolean> {
   const file = await liveDriveFile(db, actor.org_id, fileId);
@@ -274,7 +276,7 @@ export async function starDriveFile(actor: DriveActor, fileId: string): Promise<
   if (!access || !roleAtLeast(access.role, 'view')) return false;
   await db.insert(driveFileFavorites)
     .values({ org_id: actor.org_id, user_id: actor.id, drive_file_id: file.id })
-    .onConflictDoNothing({ target: [driveFileFavorites.user_id, driveFileFavorites.drive_file_id] });
+    .onConflictDoUpdate({ target: [driveFileFavorites.user_id, driveFileFavorites.drive_file_id], set: { created_at: sql`now()` } });
   return true;
 }
 

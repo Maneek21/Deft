@@ -127,6 +127,8 @@ type Mode = {
   shared?: { name: string; defaultRole: 'view' | 'comment' | 'edit'; orgName: string };
   /** Drive Home: the caller's starred document ids (none when not given); a star or unstar changes it as the server would. */
   stars?: Set<string>;
+  /** The favourites GET's status (200 when not given); anything else answers an error. */
+  starsStatus?: number;
 };
 
 /** GET /api/document-templates: the six built-in templates, one workspace template, no personal ones. */
@@ -217,6 +219,7 @@ async function open(browser: any, mode: Mode, options: Options = {}) {
     if (url.pathname === '/api/document-templates' && method === 'GET') return send(200, TEMPLATE_LIST);
     // Drive Home: the row menu's Favourites (GET /api/documents/favorites, POST and DELETE /api/documents/:id/favorite).
     if (url.pathname === '/api/documents/favorites' && method === 'GET') {
+      if ((mode.starsStatus ?? 200) !== 200) return send(mode.starsStatus!, { error: 'down', code: 'INTERNAL' });
       return send(200, { documents: [...(mode.stars ?? [])].map((id) => ({
         id, title: id, icon: null, drive_id: 'd1', folder_id: null, parent_document_id: null, last_edited_at: null,
         updated_at: '2026-12-07T00:00:00.000Z', favorited_at: '2026-12-07T00:00:00.000Z',
@@ -582,6 +585,13 @@ test('Drive page (DRIVEHOME): the row menu adds a document to Favourites and rem
     await tab.waitForFunction(() => document.querySelectorAll('[data-starred]').length === 0);
     assert.deepEqual([...stars], []);
     await tab.close();
+    // While the stars can't be read, the menu offers no Favourites item rather than a guess.
+    const down = await open(browser, { ...still('view'), stars: new Set(['doc1']), starsStatus: 500 });
+    await down.tab.getByRole('button', { name: 'Actions for Launch spec' }).click();
+    await down.tab.getByRole('menuitem', { name: 'Copy link' }).waitFor();
+    assert.equal(await down.tab.getByRole('menuitem', { name: /Favourites/ }).count(), 0);
+    assert.equal(await down.tab.locator('[data-starred]').count(), 0);
+    await down.tab.close();
   } finally {
     await browser.close();
   }
@@ -1170,6 +1180,8 @@ const UNMANAGED = [
 /** Drive Home's lists (empty when not given); `files` turns files in drives on. A star or unstar changes them as the server would. */
 type HomeLists = {
   files?: boolean;
+  /** The documents favourites GET's status (200 when not given). */
+  favoritesStatus?: number;
   favoriteDocuments?: Array<Record<string, unknown>>; favoriteFiles?: Array<Record<string, unknown>>;
   recentDocuments?: Array<Record<string, unknown>>; recentFiles?: Array<Record<string, unknown>>;
 };
@@ -1220,7 +1232,10 @@ async function openIndex(browser: any, options: IndexOptions) {
     if (url.pathname === '/api/spaces' && method === 'GET') return send(200, []);
     // Drive Home (files only while they are on: otherwise these are never asked for, and abort).
     if (url.pathname === '/api/drive-files/capabilities' && home.files) return send(200, { files_enabled: true, max_file_bytes: 1e8 });
-    if (url.pathname === '/api/documents/favorites' && method === 'GET') return send(200, { documents: favoriteDocuments });
+    if (url.pathname === '/api/documents/favorites' && method === 'GET') {
+      if ((home.favoritesStatus ?? 200) !== 200) return send(home.favoritesStatus!, { error: 'down', code: 'INTERNAL' });
+      return send(200, { documents: favoriteDocuments });
+    }
     if (url.pathname === '/api/documents/recent' && method === 'GET') return send(200, { documents: home.recentDocuments ?? [] });
     if (url.pathname === '/api/drive-files/favorites' && method === 'GET' && home.files) return send(200, { files: favoriteFiles });
     if (url.pathname === '/api/drive-files/recent' && method === 'GET' && home.files) return send(200, { files: home.recentFiles ?? [] });
@@ -1322,6 +1337,30 @@ test('Drive Home (a): Favourites merges starred documents and files, newest star
     assert.deepEqual(starWrites, ['POST document:notes', 'DELETE document:notes']);
     assert.equal(await star.getAttribute('aria-pressed'), 'false');
     await tab.close();
+  } finally {
+    await browser.close();
+  }
+});
+
+test('Drive Home (c): a double click sends one star; while the stars can’t be read every star waits', async () => {
+  const browser = await launch();
+  try {
+    const recentDocuments = [homeDoc({ id: 'notes', title: 'Notes', last_edited_at: '2026-12-07T09:00:00.000Z' })];
+    const { tab, starWrites } = await openIndex(browser, { userRole: 'member', home: { recentDocuments } });
+    const star = tab.getByRole('table', { name: 'Recent' }).getByRole('button', { name: 'Favourite Notes' });
+    await star.dblclick();
+    await tab.waitForFunction(() => document.querySelectorAll('[data-favorite-card]').length === 1);
+    await tab.waitForTimeout(300);
+    assert.deepEqual(starWrites, ['POST document:notes'], 'the second click waits for the first write');
+    assert.equal(await star.getAttribute('aria-pressed'), 'true');
+    await tab.close();
+
+    const down = await openIndex(browser, { userRole: 'member', home: { recentDocuments, favoritesStatus: 500 } });
+    await down.tab.getByText('Couldn’t load your favourites.').waitFor();
+    const waiting = down.tab.getByRole('table', { name: 'Recent' }).getByRole('button', { name: 'Favourite Notes' });
+    assert.equal(await waiting.isDisabled(), true, 'no star is offered as off when it may be on');
+    assert.deepEqual(down.starWrites, []);
+    await down.tab.close();
   } finally {
     await browser.close();
   }

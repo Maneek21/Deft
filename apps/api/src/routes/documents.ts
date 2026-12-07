@@ -104,7 +104,7 @@
 // membership: an inactive member is 403 ORG_MEMBERSHIP_INACTIVE.
 import { Hono, type Context } from 'hono';
 import { z } from 'zod';
-import { and, eq } from 'drizzle-orm';
+import { and, eq, sql } from 'drizzle-orm';
 import type { PgTransactionConfig } from 'drizzle-orm/pg-core';
 import { docFavorites, documents, drives } from '@deft/db/documents';
 import { BUILT_IN_TEMPLATES, type BuiltInTemplateKey } from '@deft/doc-schema';
@@ -716,7 +716,9 @@ documentRoutes.post('/:id/suggestions/:sid/reject', async (c) => {
   }
 });
 
-// POST /api/documents/:id/favorite (needs view): a per-person star.
+// POST /api/documents/:id/favorite (needs view): a per-person star. Starring
+// again keeps one row and moves it to the top of Favourites (the list holds the
+// newest 200, so an older star missing from it can be brought back into view).
 documentRoutes.post('/:id/favorite', async (c) => {
   try {
     const user = c.get('user');
@@ -725,7 +727,7 @@ documentRoutes.post('/:id/favorite', async (c) => {
     if (!(await documentRoleFor(user.id, user.org_id, documentId))) return c.json(NOT_FOUND, 404);
     await db.insert(docFavorites)
       .values({ org_id: user.org_id, user_id: user.id, target_type: 'document', target_id: documentId })
-      .onConflictDoNothing({ target: [docFavorites.user_id, docFavorites.target_type, docFavorites.target_id] });
+      .onConflictDoUpdate({ target: [docFavorites.user_id, docFavorites.target_type, docFavorites.target_id], set: { created_at: sql`now()` } });
     return c.json({ favorite: true });
   } catch (error) {
     return failed(c, error, 'star the document');

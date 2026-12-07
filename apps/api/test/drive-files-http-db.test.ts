@@ -614,7 +614,13 @@ test('stars on files: per person, only while the drive lets them view it, and go
 
   assert.deepEqual((await call(who.viewer, 'POST', `/${file.id}/favorite`)).body, { favorite: true });
   assert.equal((await call(who.viewer, 'POST', `/${file.id}/favorite`)).status, 200);
-  assert.equal(await stars(), 1, 'a second star is a no-op');
+  assert.equal(await stars(), 1, 'a second star keeps one row');
+  // ...and moves it to now, so a star older than the list's newest 200 can be brought back to the top.
+  await fx!.client.query("UPDATE drive_file_favorites SET created_at = '2020-01-01' WHERE drive_file_id = $1", [file.id]);
+  assert.equal((await call(who.viewer, 'POST', `/${file.id}/favorite`)).status, 200);
+  const restarred = (await fx!.client.query('SELECT created_at FROM drive_file_favorites WHERE drive_file_id = $1', [file.id])).rows[0].created_at;
+  assert.ok(new Date(restarred).getTime() > Date.parse('2026-01-01'), 'starring again refreshes the star time');
+  assert.equal(await stars(), 1);
   assert.deepEqual(await starred(who.viewer), [file.id]);
   const listed = (await call(who.viewer, 'GET', '/favorites')).body.files.find((row: any) => row.id === file.id);
   assert.equal(listed.name, 'plan.txt');

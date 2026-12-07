@@ -76,7 +76,7 @@ export function HomeItemTable({ label, items, drives, favorites }: {
                 <td className="hidden truncate px-1 text-[12.5px] md:table-cell" style={{ color: 'var(--on-surface-variant)' }} title={location}>{location}</td>
                 <td className="hidden truncate px-1 text-[12.5px] md:table-cell" style={{ color: 'var(--on-surface-variant)' }} title={formatDateTime(item.editedAt)}>{edited}</td>
                 <td className="px-1 text-right">
-                  <StarButton on={favorites.isStarred(item.kind, item.id)} name={item.title} onToggle={() => { void toggle(item); }} />
+                  <StarButton on={favorites.isStarred(item.kind, item.id)} busy={favorites.isBusy(item.kind, item.id)} name={item.title} onToggle={() => { void toggle(item); }} />
                 </td>
               </tr>
             );
