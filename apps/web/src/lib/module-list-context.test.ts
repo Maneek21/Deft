@@ -9,6 +9,7 @@ import {
   moduleTaskHrefWithRecordReturn,
   parseModuleListContext,
 } from './module-list-context';
+import { MODULE_BUILT_IN_CALENDAR_VIEW_KEY } from './modules';
 
 const context = {
   viewKey: 'by_stage',
@@ -36,6 +37,23 @@ test('a record opened from a calendar returns to the same month and date field',
   // The trip through a linked task keeps them too.
   const viaTask = moduleRecordReturnHrefFromTask(new URL(moduleTaskHrefWithRecordReturn('/tasks?task=t1', recordHref), 'https://deft.invalid').searchParams);
   assert.equal(viaTask, recordHref);
+
+  // The built-in Calendar tab (an app file with no calendar view of its own)
+  // comes back as the Calendar too, by both ways back.
+  const builtIn = { ...calendar, viewKey: MODULE_BUILT_IN_CALENDAR_VIEW_KEY };
+  const builtInList = moduleCollectionListHref('people-module', 'contacts', builtIn);
+  assert.equal(new URL(builtInList, 'https://deft.invalid').searchParams.get('view'), 'auto-calendar');
+  const builtInRecord = moduleRecordHrefWithListContext('people-module', 'contacts', 'rec_1', builtIn);
+  const builtInRecordQuery = new URL(builtInRecord, 'https://deft.invalid').searchParams;
+  assert.equal(builtInRecordQuery.get('from_view'), 'auto-calendar');
+  assert.equal(moduleListBackHref('people-module', 'contacts', builtInRecordQuery), builtInList);
+  assert.equal(
+    moduleRecordReturnHrefFromTask(new URL(moduleTaskHrefWithRecordReturn('/tasks?task=t1', builtInRecord), 'https://deft.invalid').searchParams),
+    builtInRecord,
+  );
+  // No other key with a hyphen gets through.
+  assert.equal(parseModuleListContext(new URLSearchParams('view=auto-calendars')).viewKey, null);
+  assert.equal(parseModuleListContext(new URLSearchParams('view=by-stage')).viewKey, null);
 
   // A list that is not a calendar carries neither, and bad values are dropped.
   assert.equal(new URL(moduleCollectionListHref('people-module', 'contacts', context), 'https://deft.invalid').searchParams.has('month'), false);

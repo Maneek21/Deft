@@ -1,4 +1,4 @@
-import { moduleCollectionHref, moduleRecordHref } from './modules';
+import { MODULE_BUILT_IN_CALENDAR_VIEW_KEY, moduleCollectionHref, moduleRecordHref } from './modules';
 import type { ModuleQueryFilter, ModuleQuerySort } from './module-saved-views';
 
 type SearchParamsReader = Pick<URLSearchParams, 'get' | 'has'>;
@@ -82,7 +82,11 @@ function parseFilters(value: string | null): { filters: ModuleQueryFilter[]; val
 
 export function parseModuleListContext(params: SearchParamsReader): ModuleListContext {
   const savedViewId = boundedParam(params.get('saved'), 128, OPAQUE_ID);
-  const viewKey = savedViewId ? null : boundedParam(params.get('view'), 48, MODULE_KEY);
+  // The built-in Calendar tab is not an app-file view: its key cannot match MODULE_KEY, by design.
+  const requestedView = params.get('view');
+  const viewKey = savedViewId
+    ? null
+    : requestedView === MODULE_BUILT_IN_CALENDAR_VIEW_KEY ? requestedView : boundedParam(requestedView, 48, MODULE_KEY);
   const rawSearch = params.get('q');
   const search = rawSearch && rawSearch.length <= 500 ? rawSearch : '';
   const parsedFilters = parseFilters(params.get('filters'));

@@ -169,19 +169,32 @@ async function assertRuleCanRun(
  * record update takes its assignees in, so two managers naming each other
  * cannot block each other either. The share lock also keeps the person from
  * being removed or made a guest before the rule is saved.
+ *
+ * Only a person who can be assigned is locked. A guest, an agent, a
+ * deactivated member or someone who is not in the workspace is refused without
+ * waiting on anything: the request never touches their row. Returns the user
+ * ids whose rows this transaction now holds; an assignee who is not among
+ * them must be refused (assertAssigneeWasLocked).
  */
 async function lockRuleManagerAndAssignee(
   tx: ModuleDbExecutor,
   actor: ModuleActor,
   assigneeUserId: string | null | undefined,
-): Promise<void> {
+): Promise<Set<string>> {
   if (!assigneeUserId || assigneeUserId === actor.actor_id) {
     await assertCurrentModuleManagerWithExecutor(tx, actor);
-    return;
+    return new Set([actor.actor_id]);
   }
   const rows = await tx
-    .select({ id: orgMembers.id, user_id: orgMembers.user_id, role: orgMembers.role, is_active: orgMembers.is_active })
+    .select({
+      id: orgMembers.id,
+      user_id: orgMembers.user_id,
+      role: orgMembers.role,
+      is_active: orgMembers.is_active,
+      kind: users.kind,
+    })
     .from(orgMembers)
+    .innerJoin(users, eq(users.id, orgMembers.user_id))
     .where(and(eq(orgMembers.org_id, actor.org_id), inArray(orgMembers.user_id, [actor.actor_id, assigneeUserId])))
     .orderBy(asc(orgMembers.id));
   const own = rows.find((row) => row.user_id === actor.actor_id);
@@ -190,16 +203,31 @@ async function lockRuleManagerAndAssignee(
     // caller who is refused never holds a lock on someone else's row.
     await assertCurrentModuleManagerWithExecutor(tx, actor);
   }
+  const locked = new Set<string>();
   for (const row of rows) {
     if (row.user_id === actor.actor_id) {
       await assertCurrentModuleManagerWithExecutor(tx, actor);
-    } else {
+      locked.add(row.user_id);
+    } else if (row.is_active && row.role !== 'guest' && row.kind === 'human') {
       await tx
         .select({ id: orgMembers.id })
         .from(orgMembers)
         .where(and(eq(orgMembers.org_id, actor.org_id), eq(orgMembers.id, row.id)))
         .for('share');
+      locked.add(row.user_id);
     }
+  }
+  return locked;
+}
+
+/**
+ * A newly named assignee must be one whose row this transaction locked before
+ * the app. Anyone else could not be assigned when the request started, and is
+ * refused with the one answer every ineligible person gets.
+ */
+function assertAssigneeWasLocked(locked: ReadonlySet<string>, assigneeUserId: string | null | undefined): void {
+  if (assigneeUserId && !locked.has(assigneeUserId)) {
+    throw new ModuleError(NOT_ELIGIBLE, 'MODULE_VALIDATION_ERROR', 400);
   }
 }
 
@@ -226,9 +254,10 @@ export async function createModuleStatusRule(
   const input = ModuleStatusRuleCreateSchema.parse(inputValue);
   return db.transaction(async (tx) => {
     // Membership first, then the app: the same lock order as every other app management change.
-    await lockRuleManagerAndAssignee(tx, actor, input.action === 'assign_to' ? input.assignee_user_id : null);
+    const locked = await lockRuleManagerAndAssignee(tx, actor, input.action === 'assign_to' ? input.assignee_user_id : null);
     const installation = await requireModuleInstallationWriteAccessWithExecutor(tx, actor, { slug });
     await assertRuleCanRun(tx, actor.org_id, installation.manifest, input);
+    if (input.action === 'assign_to') assertAssigneeWasLocked(locked, input.assignee_user_id);
     const [existing] = await tx
       .select({ total: count() })
       .from(moduleStatusRules)
@@ -294,7 +323,7 @@ export async function updateModuleStatusRule(
   assertRuleManager(actor);
   const input = ModuleStatusRuleUpdateSchema.parse(inputValue);
   return db.transaction(async (tx) => {
-    await lockRuleManagerAndAssignee(tx, actor, input.assignee_user_id);
+    const locked = await lockRuleManagerAndAssignee(tx, actor, input.assignee_user_id);
     const installation = await requireModuleInstallationWriteAccessWithExecutor(tx, actor, { slug });
     const current = await lockRule(tx, actor.org_id, installation.id, ruleId);
     // A rule that no longer fits the app, or whose assignee left (the row then
@@ -332,6 +361,8 @@ export async function updateModuleStatusRule(
       is_enabled: input.is_enabled ?? current.is_enabled,
     });
     await assertRuleCanRun(tx, actor.org_id, installation.manifest, merged);
+    // Only a change of assignee is checked here: the person a rule already names was checked just above.
+    if (merged.action === 'assign_to' && input.assignee_user_id) assertAssigneeWasLocked(locked, merged.assignee_user_id);
     const [row] = await tx
       .update(moduleStatusRules)
       .set({
