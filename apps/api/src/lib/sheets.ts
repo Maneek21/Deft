@@ -193,8 +193,9 @@ function sheetStateMatches(ydoc: Y.Doc, expectedState: string): boolean {
  * and persists the new snapshot + evaluated values.
  *
  * What is sorted and how formulas follow is planRowSort's (Excel's rules): the
- * block of rows from below the header to the first fully empty row, with every
- * reference still naming the same place on the grid.
+ * block starts at the first row below the header that has content, and runs
+ * down to the first fully empty row after that, with every reference still
+ * naming the same place on the grid.
  *
  * The fence, either or both:
  * - `expectedState` (the web client): the sorter's own Yjs state. The sort

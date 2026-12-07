@@ -347,7 +347,7 @@ describe('Excel compatibility suite (§2.1.1)', () => {
 
 /**
  * 6. A permanent row sort (planRowSort), which follows Excel:
- * - it covers the block of rows from below the header to the first fully empty row, and nothing after it;
+ * - the block starts at the first row below the header that has content, and runs down to the first fully empty row after that; nothing after that empty row moves;
  * - a formula in a cell that does not move keeps its A1 text, so a total keeps its range and its value;
  * - a formula in a row that moves keeps its relative references relative to its own row, as if copied there,
  *   and its absolute ($) references as they are;
@@ -542,7 +542,7 @@ describe('Excel compatibility suite: a permanent row sort', () => {
     assert.deepEqual(sheet.plan.rows.slice(5), sheet.before.rows.slice(5), 'the rows from the blank row on did not move');
   });
 
-  it('blank rows right below the header are skipped: the block starts at the first row with content', () => {
+  it('the block starts at the first row below the header that has content, and runs down to the first fully empty row after that (empty rows right below the header do not end the block)', () => {
     const sheet = sortSheet({ A1: 'Item', A3: 'Pears', A4: 'Apples', A5: 'Figs', A7: 'Zebra' }, 'A');
     assert.deepEqual(sheet.column('A', 2, 7), [null, 'Apples', 'Figs', 'Pears', null, 'Zebra']);
   });

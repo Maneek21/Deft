@@ -5,7 +5,8 @@
  *   state (`expected_state`) once the live server has acknowledged its edits. An edit by someone else that
  *   the sorter has not received still refuses, as does a stale or garbled fingerprint (409, never a 500).
  *   A caller that sends only `expected_revision` is treated as before.
- * - Excel's rules. The sort covers the block of rows from below the header to the first fully empty row; a
+ * - Excel's rules. The block starts at the first row below the header that has content, and runs down to the
+ *   first fully empty row after that; a
  *   total below a blank row stays in place with its range and its value; a row-local formula still refers
  *   to its own row; an absolute reference is unchanged.
  *

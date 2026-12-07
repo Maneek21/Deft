@@ -58,8 +58,10 @@ export type RowSortPlan = {
  * a single cell:
  *
  * - The first `pinnedCount` rows (the header) never move.
- * - The sort covers one block of rows: from the first row below the header
- *   that has any content, down to the first fully empty row. Every row after
+ * - The sort covers one block of rows. The block starts at the first row
+ *   below the header that has content, and runs down to the first fully
+ *   empty row after that (ruled 7 Dec 2026: empty rows right below the
+ *   header are skipped, they do not end the block). Every row after
  *   that empty row stays where it is, so a total kept below a blank row never
  *   moves. With no empty row, every row below the header is sorted.
  * - Within the block, rows are ordered by the column's evaluated value
