@@ -5,7 +5,7 @@ import { renderToStaticMarkup } from 'react-dom/server';
 import { BoardColumn } from './board-column';
 
 type Props = Parameters<typeof BoardColumn>[0];
-const render = (props: Omit<Props, 'children'>, children: Props['children'] = null) => renderToStaticMarkup(createElement(BoardColumn, { ...props, children }));
+const render = (props: Omit<Props, 'children'>, children: Props['children'] = null) => renderToStaticMarkup(createElement(BoardColumn, props as Props, children));
 
 test('the Tasks board column is unchanged: add button, "No tasks", no label of its own', () => {
   const html = render({ id: 'todo', label: 'To Do', count: 0, onAdd: () => undefined });
