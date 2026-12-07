@@ -1,30 +1,25 @@
-// Feature flag gating Drive Spreadsheets v1 (spec §11).
-//
-// Explicit DEFT_SHEETS_ENABLED overrides in every environment:
-//   - 'true' | '1'  -> ON
-//   - 'false' | '0' -> OFF
-// When unset, defaults ON in development and test (NODE_ENV !== 'production')
-// and OFF in production until the owner enables it.
-import { and, eq, type SQL } from 'drizzle-orm';
+// Feature flag gating Drive Spreadsheets v1 (spec §11). The switch itself is
+// read in lib/sheets-enabled.ts. With it off, a spreadsheet is hidden in two
+// layers: the document access rule (lib/document-access-sql.ts) says nobody
+// can open one, so every reader, notice and event that asks the rule agrees;
+// and the lists and the /api/documents/:id routes carry the checks below.
+import { and, eq, ne, type SQL } from 'drizzle-orm';
 import type { Context, Next } from 'hono';
 import { documents } from '@deft/db/documents';
 import { db } from './db.js';
+import { sheetsEnabled } from './sheets-enabled.js';
 
-/** True when Drive spreadsheets are enabled for this process. */
-export function sheetsEnabled(): boolean {
-  const raw = process.env.DEFT_SHEETS_ENABLED?.trim().toLowerCase();
-  if (raw === 'true' || raw === '1') return true;
-  if (raw === 'false' || raw === '0') return false;
-  return process.env.NODE_ENV !== 'production';
-}
+export { sheetsEnabled };
 
 /**
  * Optional SQL filter for list/search queries over `documents`: returns
- * undefined when spreadsheets are enabled, or `documents.kind = 'document'`
- * when disabled so spreadsheets are completely hidden on the server.
+ * undefined when spreadsheets are enabled, or `documents.kind <> 'spreadsheet'`
+ * when disabled so spreadsheets are completely hidden on the server. It names
+ * the kind the switch is about, as the access rule does: a kind added later
+ * doesn't vanish with Sheets off.
  */
 export function visibleDocumentKindCondition(): SQL | undefined {
-  return sheetsEnabled() ? undefined : eq(documents.kind, 'document');
+  return sheetsEnabled() ? undefined : ne(documents.kind, 'spreadsheet');
 }
 
 /** Static non-ID path segments under `/api/documents/*`. */

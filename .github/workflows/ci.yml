@@ -474,12 +474,92 @@ jobs:
           include-hidden-files: true
           if-no-files-found: warn
 
+  # Production's default is DEFT_SHEETS_ENABLED=false, and the shards above run with NODE_ENV=test, where the switch
+  # is on. This job runs the document, access, comment, mention, notice, search and attention tests again with the
+  # switch off, so the access rule's Sheets-off condition (lib/document-access-sql.ts) is exercised on every change.
+  # Left out on purpose, because they make spreadsheets and so need the switch on: sheets-access-http-db,
+  # sheets-agents-csv-http-db, sheets-collab-http-db, sheets-comments-history-search-db, sheets-sort-db, sheets-flag
+  # (it sets the switch itself and runs in the shards), documents-schema-db and workspace-export-db.
+  # sheets-off-switch-db and sheets-off-stored-data-db set the switch both ways themselves and run here and in the shards.
+  test-sheets-off:
+    name: Test API (Sheets off)
+    runs-on: ubuntu-latest
+    needs: [release-scope, check-app-boundary, changes]
+    if: needs.changes.outputs.docs_only != 'true'
+    timeout-minutes: 30
+    services:
+      postgres:
+        image: pgvector/pgvector@sha256:ccc6e83d6e35e931dc7c5def2022729d5a6c370318d099181995567ff1fb4d6b
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: postgres
+          POSTGRES_DB: deft_test
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+    env:
+      DATABASE_URL: postgres://postgres:postgres@localhost:5432/deft_test
+      DEFT_TEST_DATABASE_URL: postgres://postgres:postgres@localhost:5432/deft_test
+      DEFT_TEST_TIMEOUT_MS: '1500000'
+      DEFT_SHEETS_ENABLED: 'false'
+      JWT_SECRET: ci-test-secret-not-for-prod
+      JWT_REFRESH_SECRET: ci-test-refresh-secret-not-for-prod
+      # Fake, non-functional key, as in the shards: no real API call is made.
+      ANTHROPIC_API_KEY: sk-ant-ci-dummy-not-a-real-key
+    steps:
+      - uses: actions/checkout@v7
+      - uses: pnpm/action-setup@v6.1.0
+        with:
+          version: 11.10.0
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - name: Enable pgvector extension
+        run: psql "$DATABASE_URL" -c "CREATE EXTENSION IF NOT EXISTS vector;"
+      - name: Push schema
+        run: pnpm --filter @deft/db push-full
+      - name: Seed platform bundles without truncating the migration ledger
+        run: pnpm db:seed
+      - name: Run the document tests with spreadsheets switched off
+        run: >-
+          pnpm --filter @deft/api test
+          test/sheets-off-switch-db.test.ts test/sheets-off-stored-data-db.test.ts
+          test/document-access-db.test.ts
+          test/document-access-planning-db.test.ts test/document-access-requests-http-db.test.ts
+          test/document-attachments-http-db.test.ts test/document-comment-role-db.test.ts
+          test/document-comments-http-db.test.ts test/document-content-c4-db.test.ts
+          test/document-edit-db.test.ts test/document-event-links-http-db.test.ts
+          test/document-history-http-db.test.ts test/document-inbox-kinds-db.test.ts
+          test/document-mentions-db.test.ts test/document-shared-notice-db.test.ts
+          test/document-shares-http-db.test.ts test/document-suggestion-expiry-notice-db.test.ts
+          test/document-suggestions-http-db.test.ts test/document-templates-http-db.test.ts
+          test/document-user-settings-http-db.test.ts test/document-versions-http-db.test.ts
+          test/documents-http-db.test.ts test/drives-http-db.test.ts
+          test/drives-departure-http-db.test.ts test/chat-documents-http-db.test.ts
+          test/task-references-documents-db.test.ts test/agent-document-access-db.test.ts
+          test/agent-document-read-tools-db.test.ts test/agent-document-write-tools-db.test.ts
+          test/mcp-document-tools-db.test.ts test/mcp-document-comment-db.test.ts
+          test/defty-shared-documents-db.test.ts test/defty-shared-audience-db.test.ts
+          test/native-mentions-db.test.ts test/native-mention-agents-db.test.ts
+          test/attention-visibility-narrowing-db.test.ts test/attention-reviewer-rule-db.test.ts
+          test/wiki-notification-visibility-db.test.ts test/search-route-documents-db.test.ts
+          test/search-route-privacy.test.ts test/search-route-knowledge-groups.test.ts
+          test/notes-readers-switched-db.test.ts test/notes-readers-switched-r1-db.test.ts
+          test/notes-tool-run-details-db.test.ts test/note-tools.test.ts
+          test/notes-cross-reference.test.ts test/canvas-tools.test.ts
+
   # The required "Test API" check and Build's `needs.test` both point here, so
-  # they pass only when every shard passed.
+  # they pass only when every shard and the Sheets-off run passed.
   test:
     name: Test API
     runs-on: ubuntu-latest
-    needs: [test-shard, changes]
+    needs: [test-shard, test-sheets-off, changes]
     if: ${{ !cancelled() }}
     steps:
       - name: Require every API test shard
@@ -492,6 +572,15 @@ jobs:
             needs.changes.outputs.docs_only == 'true')
         run: |
           echo "API test shards finished with: ${{ needs.test-shard.result }}" >&2
+          exit 1
+      - name: Require the Sheets-off run
+        if: >-
+          needs.test-sheets-off.result != 'success' &&
+          !(needs.test-sheets-off.result == 'skipped' &&
+            needs.changes.result == 'success' &&
+            needs.changes.outputs.docs_only == 'true')
+        run: |
+          echo "The Sheets-off API tests finished with: ${{ needs.test-sheets-off.result }}" >&2
           exit 1
       - run: echo "All API test shards passed"
 

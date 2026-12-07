@@ -1481,6 +1481,7 @@ async function cancelLostInScope(tx: Tx, scope: LossScope): Promise<string[]> {
   // The actions are locked first, as the room rule and the approval claims lock them: exactly one of a loss and a claim wins.
   const rows = await tx.select({
     actionId: agentActions.id, params: agentActions.params, documentId: documentSuggestions.document_id, askerId: documentSuggestions.asker_user_id,
+    kind: documents.kind,
   }).from(agentActions)
     .innerJoin(documentSuggestions, and(eq(documentSuggestions.action_id, agentActions.id), eq(documentSuggestions.org_id, agentActions.org_id)))
     .innerJoin(documents, and(eq(documents.org_id, documentSuggestions.org_id), eq(documents.id, documentSuggestions.document_id)))
@@ -1494,7 +1495,12 @@ async function cancelLostInScope(tx: Tx, scope: LossScope): Promise<string[]> {
     .orderBy(agentActions.id)
     .for('update', { of: agentActions });
   const lost: Array<{ actionId: string; params: unknown }> = [];
+  // While spreadsheets are switched off nobody's role on one can be read (lib/document-access-sql.ts): a switch that is
+  // off isn't a lost grant, so their suggestions are left pending. They can't be applied meanwhile (FEATURE_DISABLED),
+  // and the sweep after the switch is on again cancels those whose asker did lose edit in between.
+  const sheetsOff = !sheetsEnabled();
   for (const row of rows) {
+    if (sheetsOff && row.kind === 'spreadsheet') continue;
     // Read in this transaction, after the change: the hook sees it.
     if (!roleAtLeast(await documentRoleFor(row.askerId, scope.orgId, row.documentId, tx), 'edit')) lost.push(row);
   }

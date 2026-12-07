@@ -662,6 +662,24 @@ export async function clearPendingCommentInTx(executor: Pick<typeof db, 'update'
 }
 
 /**
+ * True when the action's comment sits on a spreadsheet while spreadsheets are
+ * switched off. That isn't a refusal of the comment: an approval answers
+ * NOT_FOUND before anything is claimed, written or cleared, so the comment
+ * stays pending with its text and can be approved once they are on again.
+ * No query while they are on.
+ */
+export async function commentWaitsForSpreadsheets(orgId: string, actionId: string, executor: Pick<typeof db, 'select'> = db): Promise<boolean> {
+  if (sheetsEnabled()) return false;
+  const [row] = await executor.select({ kind: documents.kind }).from(documentComments)
+    .innerJoin(documents, and(eq(documents.id, documentComments.document_id), eq(documents.org_id, documentComments.org_id)))
+    .where(and(eq(documentComments.org_id, orgId), eq(documentComments.action_id, actionId))).limit(1);
+  return row?.kind === 'spreadsheet';
+}
+
+/** publishAgentComment's answer while commentWaitsForSpreadsheets: not final, so the approval reopens and nothing is cleared. */
+const SPREADSHEETS_OFF_COMMENT = { success: false as const, result: { retryable: true as const }, error: 'Document not found' };
+
+/**
  * comment_on_document's executor (lib/agent-actions.ts): shows the action's
  * thread, when its author can still comment on the document, and records
  * the action with references only, queueing its notices in the same
@@ -669,10 +687,13 @@ export async function clearPendingCommentInTx(executor: Pick<typeof db, 'update'
  * the document gone, or the author without comment access) is final (owner
  * review (e)): the result says `terminal_refusal`, so the approval settles as
  * failed instead of reopening, and the hidden comment's text is cleared.
+ * Spreadsheets being switched off is not such a refusal: it is asked first,
+ * before any write, and leaves the comment as it was (commentWaitsForSpreadsheets).
  */
 export async function publishAgentComment(i: { orgId: string; actionId: string; params: Record<string, any> }): Promise<
   { success: true; result: { document_id: string; comment_id: string; url: string } }
   | { success: false; result: { terminal_refusal: true }; error: string }
+  | typeof SPREADSHEETS_OFF_COMMENT
 > {
   const commentId = typeof i.params.comment_id === 'string' ? i.params.comment_id : null;
   if (!commentId) return { success: false, result: { terminal_refusal: true }, error: 'The comment is no longer available' };
@@ -685,13 +706,15 @@ export async function publishAgentComment(i: { orgId: string; actionId: string; 
       if (!thread.is_deleted) return thread;
       // A comment whose text was cleared (clearPendingCommentInTx) is never shown: an agent's comment is never empty.
       if (thread.body_text === '') throw commentNotFound();
+      // Before the role, which reads as none for a spreadsheet while spreadsheets are off, and before any write.
+      if (await commentWaitsForSpreadsheets(i.orgId, i.actionId, tx)) return 'spreadsheets_off' as const;
       const role = await documentRoleFor(thread.author_user_id, i.orgId, thread.document_id, tx);
       if (!role) throw notFound();
       if (!roleAtLeast(role, 'comment')) throw cannotComment();
-      const [live] = await tx.select({ id: documents.id, kind: documents.kind }).from(documents).where(and(
+      const [live] = await tx.select({ id: documents.id }).from(documents).where(and(
         eq(documents.id, thread.document_id), eq(documents.org_id, i.orgId), eq(documents.is_deleted, false),
       )).limit(1);
-      if (!live || (live.kind === 'spreadsheet' && !sheetsEnabled())) throw notFound();
+      if (!live) throw notFound();
       await tx.update(documentComments).set({ is_deleted: false, created_at: new Date(), updated_at: new Date() })
         .where(and(eq(documentComments.id, commentId), eq(documentComments.org_id, i.orgId)));
       const result = { document_id: thread.document_id, comment_id: commentId, url: `/d/${thread.document_id}` };
@@ -702,6 +725,7 @@ export async function publishAgentComment(i: { orgId: string; actionId: string; 
       }, `comment:${commentId}`);
       return { ...thread, notices };
     });
+    if (published === 'spreadsheets_off') return SPREADSHEETS_OFF_COMMENT;
     if ('notices' in published) await tryCommentNotices(published.notices);
     return { success: true, result: { document_id: published.document_id, comment_id: commentId, url: `/d/${published.document_id}` } };
   } catch (error) {
