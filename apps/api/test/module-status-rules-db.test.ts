@@ -656,6 +656,46 @@ test('a busy membership row is waited for, never read as "cannot be assigned"', 
         assert.equal(last!.data.deal_owner, undefined);
         assert.deepEqual(last!.outcomes.map((entry) => entry.reason), ['assignee_not_eligible']);
       });
+
+      // Only a change that could fire the rule waits for its assignee. With
+      // the row held: a move to another value goes straight through, and a
+      // caller who may not write to the app is refused straight away, before
+      // any rule or membership row is read.
+      const inTime = <T>(attempt: Promise<T>) => Promise.race([
+        attempt,
+        pause(5000).then((): T => { throw new Error('waited on a membership row it had no reason to touch'); }),
+      ]);
+      const change = (actor: Parameters<typeof updateModuleRecord>[0], recordId: string, revision: number, stage: string) =>
+        updateModuleRecord(actor, {
+          record_id: recordId,
+          patch: { stage },
+          unset_fields: [],
+          relations: {},
+          expected_revision: revision,
+          expected_manifest_digest: digest,
+        } as Parameters<typeof updateModuleRecord>[1]);
+      const other = await createDeal({ name: 'Harbour survey', stage: 'lead' });
+      await db.transaction(async (holder) => {
+        await holder.select({ id: orgMembers.id }).from(orgMembers).where(membership).for('update');
+        const lost = await inTime(change(actors.member, other.id, other.revision, 'lost'));
+        assert.equal(lost.record!.data.stage, 'lost');
+        assert.equal(lost.record!.data.deal_owner, undefined);
+        await assert.rejects(
+          inTime(change(actors.guest, other.id, lost.record!.revision, 'won')),
+          denied('MODULE_ACCESS_DENIED', 403),
+        );
+      });
+      await updateModuleInstallation(actors.owner, ids.slug, { enabled: false });
+      await db.transaction(async (holder) => {
+        await holder.select({ id: orgMembers.id }).from(orgMembers).where(membership).for('update');
+        const [row] = await holder.select({ revision: moduleRecords.revision }).from(moduleRecords).where(eq(moduleRecords.id, other.id));
+        await assert.rejects(
+          inTime(change(actors.member, other.id, row!.revision, 'won')),
+          denied('MODULE_DISABLED', 409),
+        );
+      });
+      const [untouched] = await db.select({ data: moduleRecords.data }).from(moduleRecords).where(eq(moduleRecords.id, other.id));
+      assert.equal((untouched!.data as Record<string, unknown>).stage, 'lost');
     });
   } finally {
     await cleanup();

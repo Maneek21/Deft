@@ -104,6 +104,7 @@ import { appStatusRulesEnabled } from './app-status-rules-flag.js';
 import {
   applyModuleStatusRulesForUpdate,
   lockModuleStatusRuleAssigneeCandidates,
+  moduleStatusRuleTriggers,
   MODULE_STATUS_RULE_RETRY_LIMIT,
   ModuleStatusRuleRetry,
   type ModuleStatusRuleResult,
@@ -3009,9 +3010,9 @@ async function locateModuleRecordInstallation(
   actor: ModuleActor,
   recordId: string,
   expectedInstallationId?: string,
-): Promise<string> {
+): Promise<{ installationId: string; collectionKey: string }> {
   const [locator] = await executor
-    .select({ installation_id: moduleRecords.installation_id })
+    .select({ installation_id: moduleRecords.installation_id, collection_key: moduleRecords.collection_key })
     .from(moduleRecords)
     .where(and(
       eq(moduleRecords.id, recordId),
@@ -3022,7 +3023,31 @@ async function locateModuleRecordInstallation(
   if (!locator || (expectedInstallationId && locator.installation_id !== expectedInstallationId)) {
     throw new ModuleError('Record not found', 'MODULE_RECORD_NOT_FOUND', 404);
   }
-  return locator.installation_id;
+  return { installationId: locator.installation_id, collectionKey: locator.collection_key };
+}
+
+/**
+ * The caller's write access to an app, read without a lock. It only decides
+ * whether a record update may go on to wait for other rows before it reaches
+ * the app; the same check runs again under the app's lock and is the one that
+ * authorizes the write.
+ */
+async function assertModuleWriteAccessBeforeLocks(
+  executor: DbExecutor,
+  actor: ModuleActor,
+  installationId: string,
+): Promise<void> {
+  const [installation] = await executor
+    .select({ is_enabled: moduleInstallations.is_enabled, agent_access: moduleInstallations.agent_access })
+    .from(moduleInstallations)
+    .where(and(
+      eq(moduleInstallations.org_id, actor.org_id),
+      eq(moduleInstallations.id, installationId),
+      eq(moduleInstallations.is_deleted, false),
+    ))
+    .limit(1);
+  if (!installation) throw new ModuleError('App not found', 'MODULE_NOT_FOUND', 404);
+  assertInstallationAccess(actor, installation, 'write');
 }
 
 export async function updateModuleRecord(
@@ -3054,7 +3079,7 @@ export async function updateModuleRecord(
       if (replay) return { record: null, mutation: replay };
     }
     await assertAgentModuleMutationPolicyWithExecutor(tx, actor, 'module_record_update');
-    const installationId = await locateModuleRecordInstallation(
+    const { installationId, collectionKey } = await locateModuleRecordInstallation(
       tx,
       actor,
       input.record_id,
@@ -3062,10 +3087,21 @@ export async function updateModuleRecord(
     );
     // Status rules: the people a rule could assign are locked first, before
     // the app and the record (see lockModuleStatusRuleAssigneeCandidates).
+    // A caller who may not write to this app is refused before any of that,
+    // so a refused request never reads a rule or waits on a membership row.
     const statusRulesOn = appStatusRulesEnabled();
-    const lockedAssignees = statusRulesOn
-      ? await lockModuleStatusRuleAssigneeCandidates(tx, actor.org_id, installationId, explicitFields)
-      : new Set<string>();
+    const statusTriggers = statusRulesOn ? moduleStatusRuleTriggers(patch) : [];
+    let lockedAssignees = new Set<string>();
+    if (statusTriggers.length > 0) {
+      await assertModuleWriteAccessBeforeLocks(tx, actor, installationId);
+      lockedAssignees = await lockModuleStatusRuleAssigneeCandidates(
+        tx,
+        actor.org_id,
+        installationId,
+        collectionKey,
+        statusTriggers,
+      );
+    }
     const installation = await findInstallation(
       tx,
       actor,
@@ -3292,7 +3328,7 @@ export async function archiveModuleRecord(
       if (replay) return { record: null, mutation: replay };
     }
     await assertAgentModuleMutationPolicyWithExecutor(tx, actor, 'module_record_archive');
-    const installationId = await locateModuleRecordInstallation(
+    const { installationId } = await locateModuleRecordInstallation(
       tx,
       actor,
       input.record_id,

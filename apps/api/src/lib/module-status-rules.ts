@@ -1,4 +1,4 @@
-import { and, asc, eq, inArray, ne } from 'drizzle-orm';
+import { and, asc, eq, inArray, ne, or } from 'drizzle-orm';
 import { z } from 'zod';
 import { orgMembers, orgs, users } from '@deft/db/schema';
 import { moduleStatusRules } from '@deft/db/module-status-rules';
@@ -155,9 +155,22 @@ export class ModuleStatusRuleRetry extends Error {
 export const MODULE_STATUS_RULE_RETRY_LIMIT = 2;
 
 /**
- * Share-lock the membership rows of everyone the app's assign rules could
- * name for a change to `triggerFields`, and return their user ids. Call it in
- * the record update's transaction BEFORE the app is locked.
+ * The status changes a record update asks for, as [field key, new value]
+ * pairs. Only a text value can match a rule's `to_value`; a field that is
+ * being cleared cannot.
+ */
+export function moduleStatusRuleTriggers(patch: Record<string, unknown>): Array<[string, string]> {
+  return Object.entries(patch).flatMap(([key, value]) => (typeof value === 'string' ? [[key, value] as [string, string]] : []));
+}
+
+/**
+ * Share-lock the membership rows of everyone an assign rule could name for
+ * this update, and return their user ids: the enabled assign rules of the
+ * record's own type whose trigger field is being set to the rule's value.
+ * An update that could not fire such a rule (another record type, another
+ * field, another value) reads no membership row and waits for none. Call it
+ * in the record update's transaction BEFORE the app is locked, and only
+ * after the caller's access to the app has been checked.
  *
  * Membership, then app, then record is the order app management locks in
  * (assertCurrentModuleManagerWithExecutor). Keeping to it means this waits
@@ -170,21 +183,26 @@ export async function lockModuleStatusRuleAssigneeCandidates(
   executor: ModuleDbExecutor,
   orgId: string,
   installationId: string,
-  triggerFields: ReadonlySet<string>,
+  collectionKey: string,
+  triggers: ReadonlyArray<readonly [fieldKey: string, value: string]>,
 ): Promise<Set<string>> {
-  if (triggerFields.size === 0) return new Set();
+  if (triggers.length === 0) return new Set();
   const candidates = await executor
-    .selectDistinct({ user_id: moduleStatusRules.assignee_user_id })
+    .select({ user_id: moduleStatusRules.assignee_user_id })
     .from(moduleStatusRules)
     .where(and(
       eq(moduleStatusRules.org_id, orgId),
       eq(moduleStatusRules.installation_id, installationId),
+      eq(moduleStatusRules.collection_key, collectionKey),
       eq(moduleStatusRules.is_deleted, false),
       eq(moduleStatusRules.is_enabled, true),
       eq(moduleStatusRules.action, 'assign_to'),
-      inArray(moduleStatusRules.trigger_field_key, [...triggerFields]),
+      or(...triggers.map(([fieldKey, value]) => and(
+        eq(moduleStatusRules.trigger_field_key, fieldKey),
+        eq(moduleStatusRules.to_value, value),
+      ))),
     ));
-  const userIds = candidates.flatMap((row) => (row.user_id ? [row.user_id] : []));
+  const userIds = [...new Set(candidates.flatMap((row) => (row.user_id ? [row.user_id] : [])))];
   if (userIds.length === 0) return new Set();
   const locked = await executor
     .select({ user_id: orgMembers.user_id })
