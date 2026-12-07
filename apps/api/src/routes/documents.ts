@@ -110,6 +110,9 @@ import { docFavorites, documents, drives } from '@deft/db/documents';
 import { BUILT_IN_TEMPLATES, type BuiltInTemplateKey } from '@deft/doc-schema';
 import { liveEditingEnabled } from '../collab/limits.js';
 import { docsImportExportEnabled } from '../lib/docs-import-export-flag.js';
+import { exportDocument, ExportSessionRevokedError } from '../lib/document-export.js';
+import { ImpexBusyError } from '../lib/impex-admission.js';
+import { verifyWebAccess } from '../lib/web-sessions.js';
 import { db } from '../lib/db.js';
 import { documentRoleFor, driveRoleFor } from '../lib/document-access.js';
 import {
@@ -232,6 +235,11 @@ const WRITE_REFUSAL_STATUS: Record<DocumentWriteRefusalCode, 403 | 409 | 413 | 5
 /** A refusal from lib/documents.ts or the writer, or a 500 whose log line is fixed text, never a request value. */
 function failed(c: Context, error: unknown, what: string) {
   if (error instanceof DocumentRefusal) return c.json({ error: error.message, code: error.code }, error.status);
+  if (error instanceof ExportSessionRevokedError) return c.json({ error: error.message, code: error.code }, error.status);
+  if (error instanceof ImpexBusyError) {
+    c.header('Retry-After', String(error.retryAfterSeconds));
+    return c.json({ error: error.message, code: error.code }, error.status);
+  }
   if (error instanceof DocumentWriteRefused) {
     if (error.code === 'BUSY') c.header('Retry-After', '5');
     return c.json({ error: error.message, code: error.code }, WRITE_REFUSAL_STATUS[error.code]);
@@ -344,6 +352,52 @@ documentRoutes.get('/by-legacy/:sourceType/:sourceId', async (c) => {
     return c.json({ document_id: documentId });
   } catch (error) {
     return failed(c, error, 'resolve an old link');
+  }
+});
+
+// GET /api/documents/:id/export?format=markdown|docx (needs view; gated by DEFT_DOCS_IMPORT_EXPORT_ENABLED).
+documentRoutes.get('/:id/export', async (c) => {
+  try {
+    if (!docsImportExportEnabled()) {
+      return c.json({ error: 'Document import and export are currently disabled', code: 'FEATURE_DISABLED' }, 404);
+    }
+    const formatRaw = c.req.query('format');
+    if (formatRaw !== 'markdown' && formatRaw !== 'docx') {
+      return c.json({ error: 'Export format must be markdown or docx', code: 'VALIDATION_ERROR' }, 400);
+    }
+    const user = c.get('user');
+    const authorization = c.req.header('Authorization');
+    const bearer = authorization?.startsWith('Bearer ') ? authorization.slice(7) : null;
+    const reverifySession = bearer && user.sid
+      ? async () => {
+        try {
+          const current = await verifyWebAccess(bearer);
+          return current.id === user.id && current.org_id === user.org_id && current.sid === user.sid;
+        } catch {
+          return false;
+        }
+      }
+      : undefined;
+    const exported = await exportDocument({
+      orgId: user.org_id,
+      userId: user.id,
+      documentId: c.req.param('id'),
+      format: formatRaw,
+      signal: c.req.raw.signal,
+      reverifySession,
+    });
+    return new Response(new Uint8Array(exported.body), {
+      status: 200,
+      headers: {
+        'Content-Type': exported.contentType,
+        'Content-Disposition': exported.contentDisposition,
+        'Content-Length': String(exported.body.byteLength),
+        'Cache-Control': 'private, no-store',
+        'X-Content-Type-Options': 'nosniff',
+      },
+    });
+  } catch (error) {
+    return failed(c, error, 'export the document');
   }
 });
 

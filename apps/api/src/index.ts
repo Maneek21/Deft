@@ -305,6 +305,8 @@ app.use('/api/*', authMiddleware);
 app.use('/api/*', defaultLimiter);
 app.use('/api/agent/*', agentLimiter);
 app.use('/api/upload/*', uploadLimiter);
+app.use('/api/documents/import', uploadLimiter);
+app.use('/api/documents/:id/export', uploadLimiter);
 app.route('/api/agent-webhooks', agentWebhookRoutes);
 app.route('/api/spaces', spaceRoutes);
 app.route('/api/messages', messageRoutes);
