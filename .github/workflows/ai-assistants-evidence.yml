@@ -1,0 +1,112 @@
+name: AI Assistants Evidence
+# Evidence that assistants can do everyday work in Apps, Docs, Drives and Sheets: through Deft's MCP tools as an outside
+# assistant would use them, and through Defty in chat. Made here and never on a laptop, on a disposable database, with
+# made-up people only (apps/api/test/fixtures/seed-ai-assistants-evidence.ts).
+#
+# Stage "catalog" calls no model and reads no secret: it builds the made-up workspace over the API, saves the tool lists
+# the MCP endpoint serves, and calls each Apps, Docs, Drives and Sheets tool once by script, with the access edges.
+on:
+  # One time only, so that GitHub learns this workflow from a branch that is not the default one. The next commit removes it.
+  push:
+    branches: [evidence/ai-assistants]
+  workflow_dispatch:
+    inputs:
+      stage:
+        description: 'Which stage to run'
+        type: choice
+        options: [catalog]
+        default: catalog
+permissions:
+  contents: read
+concurrency:
+  group: ai-assistants-evidence-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  ai-assistants-evidence:
+    if: github.ref == 'refs/heads/evidence/ai-assistants' || github.ref == 'refs/heads/evidence/ai-assistants-sheets'
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    services:
+      postgres:
+        image: pgvector/pgvector@sha256:ccc6e83d6e35e931dc7c5def2022729d5a6c370318d099181995567ff1fb4d6b
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: postgres
+          POSTGRES_DB: deft_ai_evidence_test
+        ports: ['5432:5432']
+        options: >-
+          --health-cmd "pg_isready -U postgres"
+          --health-interval 5s --health-timeout 5s --health-retries 10
+    env:
+      DATABASE_URL: postgres://postgres:postgres@localhost:5432/deft_ai_evidence_test
+      DEFT_TEST_DATABASE_URL: postgres://postgres:postgres@localhost:5432/deft_ai_evidence_test
+      JWT_SECRET: ai-assistants-evidence-ci-only-secret
+      JWT_REFRESH_SECRET: ai-assistants-evidence-ci-only-refresh
+      API_PORT: '4011'
+      NEXT_PUBLIC_APP_URL: http://localhost:4010
+      NEXT_PUBLIC_API_URL: http://localhost:4011
+      NEXT_PUBLIC_WS_URL: http://localhost:4011
+      DEFT_WEB_URL: http://localhost:4010
+      DEFT_DRIVE_FILES_ENABLED: 'true'
+      DEFT_SHEETS_ENABLED: 'true'
+    steps:
+      - uses: actions/checkout@v7
+      - uses: pnpm/action-setup@v6.1.0
+        with:
+          version: 11.10.0
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm --filter @deft/app-kit build
+      - name: Fresh schema and made-up people
+        run: |
+          set -euo pipefail
+          echo "AI_EVIDENCE_DIR=$RUNNER_TEMP/ai-assistants-evidence" >> "$GITHUB_ENV"
+          echo "AI_EVIDENCE_FIXTURE=$RUNNER_TEMP/ai-assistants-fixture.json" >> "$GITHUB_ENV"
+          mkdir -p "$RUNNER_TEMP/ai-assistants-evidence" "$RUNNER_TEMP/ai-assistants-logs"
+          pnpm db:push-full
+          AI_EVIDENCE_FIXTURE="$RUNNER_TEMP/ai-assistants-fixture.json" pnpm --filter @deft/api exec tsx test/fixtures/seed-ai-assistants-evidence.ts
+      - name: Start the API
+        run: |
+          set -euo pipefail
+          pnpm --filter @deft/api exec tsx src/server.ts > "$RUNNER_TEMP/ai-assistants-logs/api.log" 2>&1 &
+          for attempt in $(seq 1 120); do
+            if curl -fsS http://localhost:4011/health >/dev/null 2>&1; then echo "API up after ${attempt}s"; exit 0; fi
+            sleep 1
+          done
+          echo "The API did not come up. Its last lines:"; tail -n 40 "$RUNNER_TEMP/ai-assistants-logs/api.log"; exit 1
+      - name: 'Stage 0: the agent side of the tool catalog, read from the code'
+        run: pnpm --filter @deft/api exec tsx test/fixtures/ai-assistants-agent-catalog.ts
+      - name: 'Stage 0: the tool lists a person gets, and every Apps, Docs, Drives and Sheets tool called once'
+        run: pnpm --filter @deft/api exec tsx ../../scripts/ai-assistants-evidence/stage0.mts
+      - name: The API's errors, if a check failed
+        if: failure()
+        run: grep -n -i -E 'error|refus|fail' "$RUNNER_TEMP/ai-assistants-logs/api.log" | tail -n 60 | cut -c1-400 || true
+      - name: Stop the API
+        if: always()
+        run: pkill -f 'src/server.ts' || true
+      - name: Nothing key-shaped in the evidence
+        if: always()
+        run: |
+          set -euo pipefail
+          cd "$AI_EVIDENCE_DIR"
+          # Sign-in tokens (three dot-joined base64url parts), provider keys and long opaque runs. An app's manifest digest
+          # (exactly 64 lower-case hex characters) is the one long run the tools themselves answer with. Lengths only, never the match.
+          found=$(grep -rEo 'eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}|sk-[A-Za-z0-9_-]{20,}|[A-Za-z0-9_-]{64,}' . \
+            | awk -F: '{ match_text = $NF; if (match_text !~ /^[0-9a-f]+$/ || length(match_text) != 64) print $1 ": key-shaped string of " length(match_text) " characters" }' | sort | uniq -c || true)
+          if [ -n "$found" ]; then
+            echo "$found"
+            echo "The evidence holds key-shaped strings; it is not uploaded."; rm -rf "$AI_EVIDENCE_DIR"/*; exit 1
+          fi
+          echo "Nothing key-shaped."
+      - name: Retain the summary, the tool catalogs and the transcripts
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: ai-assistants-evidence-${{ github.ref_name == 'evidence/ai-assistants' && 'main-line' || 'sheets-line' }}
+          path: ${{ runner.temp }}/ai-assistants-evidence
+          retention-days: 14
+          if-no-files-found: warn
