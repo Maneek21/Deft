@@ -83,8 +83,11 @@ import { SuggestionBanner } from './suggestion-banner';
 import { SuggestionReviewBar, SuggestionReviewPanel, type SuggestionReviewProps } from './suggestion-review';
 import { suggestionPreviewModel, type SuggestionList, type SuggestionReview } from '@/lib/suggestion-review';
 import {
-  documentAuthorsKey, documentCapabilitiesKey, documentContentKey, documentKey, documentSuggestionsKey, fetchScopedJson, membersKey, sendWrite,
+  documentAuthorsKey, documentCapabilitiesKey, documentContentKey, documentKey, documentMentionedInKey, documentSuggestionsKey,
+  driveTreeListKey, fetchScopedJson, membersKey, sendWrite,
 } from './document-keys';
+import { MentionedInPill } from './mentioned-in-pill';
+import type { MentionedIn } from './mentions-panel';
 import { downloadDocumentExport, printCurrentDocument, type DocumentExportFormat } from '@/lib/document-export';
 import { canCommentRole, useDocumentComments } from './comments-panel';
 import { commentHighlights, type CommentDraft } from '@/lib/document-comments';
@@ -402,6 +405,13 @@ export function DocumentPage({ documentId, reviewId = null, commentId = null }: 
   );
   const exportEnabled = capabilities.data?.import_export_enabled === true;
   const [exporting, setExporting] = useState(false);
+  // Shares MentionsPanel's SWR cache key so opening the panel reuses the same response.
+  const mentionedInKey = document && !lostAccess ? documentMentionedInKey(scope, documentId) : null;
+  const mentionedIn = useSWR<{ mentioned_in: MentionedIn[] }>(mentionedInKey, fetchScopedJson, {
+    revalidateOnFocus: true,
+    shouldRetryOnError: false,
+  });
+  const mentionedInCount = Array.isArray(mentionedIn.data?.mentioned_in) ? mentionedIn.data.mentioned_in.length : 0;
 
   const [panel, setPanel] = useState<PanelTab | null>(commentId ? 'comments' : null);
   const [dialog, setDialog] = useState<'share' | 'move' | 'delete' | null>(null);
@@ -489,12 +499,13 @@ export function DocumentPage({ documentId, reviewId = null, commentId = null }: 
       void revalidateSuggestions();
       // A read-only History comparison reads the stored content again (the live editor's follows Yjs by itself).
       if (contentKey) void mutateCache(contentKey);
+      if (mentionedInKey) void mutateCache(mentionedInKey);
       // Images waiting on the server's confirmation try again (lib/editor/blocks/document-image.tsx).
       announceDocumentUpdated(documentId);
     };
     socket.on('document:updated', onUpdated);
     return () => { socket.off('document:updated', onUpdated); };
-  }, [scope, documentId, revalidate, revalidateSuggestions, contentKey, mutateCache]);
+  }, [scope, documentId, revalidate, revalidateSuggestions, contentKey, mentionedInKey, mutateCache]);
 
   // Awareness carries only the id (the server sets it again) and the caret colour.
   const me = useMemo<DocumentUser | null>(() => (user ? { id: user.id, color: caretColor(user.id) } : null), [user]);
@@ -535,6 +546,17 @@ export function DocumentPage({ documentId, reviewId = null, commentId = null }: 
   // VID-Q2: hovering a block changed since the authors were read (a collaborator's live edit) reads them again, once.
   const mutateAuthors = authors.mutate;
   const refreshAuthors = useCallback(() => { void mutateAuthors(); }, [mutateAuthors]);
+
+  const navigateDocument = useCallback((href: string) => {
+    router.push(href);
+  }, [router]);
+  const driveId = document?.drive.id ?? null;
+  const handleSubpageCreated = useCallback(() => {
+    if (driveId) {
+      const treeKey = driveTreeListKey(scope, driveId);
+      if (treeKey) void mutateCache(treeKey);
+    }
+  }, [driveId, scope, mutateCache]);
 
   if (!scope) return <PageSkeleton />;
   if (lostAccess || (content.error !== undefined && isNoAccess(content.error)) || status === 'no_access') {
@@ -627,7 +649,7 @@ export function DocumentPage({ documentId, reviewId = null, commentId = null }: 
   const canComment = canCommentRole(document.role);
   let body;
   if (fallback) {
-    body = readOnlyJson ? <LazyDocumentReadOnly content={readOnlyJson} /> : <p className="text-[13px]" style={{ color: 'var(--outline)' }}>Loading…</p>;
+    body = readOnlyJson ? <LazyDocumentReadOnly content={readOnlyJson} onNavigateDocument={navigateDocument} /> : <p className="text-[13px]" style={{ color: 'var(--outline)' }}>Loading…</p>;
   } else if (collab && everLive && me) {
     // O5 (DOCS-UI U13): an agent's edit changed the highlight list, so the page reads the document again and the
     // "Edited" line names the agent without a reload.
@@ -636,7 +658,8 @@ export function DocumentPage({ documentId, reviewId = null, commentId = null }: 
         names={names} editable={editable} onNotice={say} suggestionPreview={preview} onAgentEdit={() => { void revalidate(); }}
         onEditor={setLiveEditor} comments={highlights} activeComment={activeComment} onOpenComment={openComment}
         onComment={canComment ? startComment : undefined} authors={seesAuthorship ? authors.data?.authors ?? null : null}
-        authorsReadAt={authors.data?.readAt} onAuthorsStale={refreshAuthors} />
+        authorsReadAt={authors.data?.readAt} onAuthorsStale={refreshAuthors}
+        onNavigateDocument={navigateDocument} onSubpageCreated={handleSubpageCreated} />
     );
   } else {
     body = <p className="text-[13px]" style={{ color: 'var(--outline)' }}>Loading…</p>;
@@ -717,8 +740,20 @@ export function DocumentPage({ documentId, reviewId = null, commentId = null }: 
               {!review && <SuggestionBanner suggestions={suggestions.data} names={names} onReview={setReviewing} />}
             </div>
             <TitleField title={document.title} editable={titleEditable} onSave={(next) => { void saveTitle(next); }} />
-            <div className="mb-6 mt-1">
+            <div className="mb-6 mt-1 flex flex-wrap items-center gap-2">
               <EditedLine at={document.last_edited_at} by={document.last_edited_by ? names.get(document.last_edited_by) ?? null : null} />
+              <MentionedInPill
+                count={mentionedInCount}
+                active={!review && panel === 'mentions'}
+                onClick={() => {
+                  if (review) {
+                    closeReview();
+                    setPanel('mentions');
+                    return;
+                  }
+                  setPanel((open) => (open === 'mentions' ? null : 'mentions'));
+                }}
+              />
             </div>
             {body}
           </div>

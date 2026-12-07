@@ -1,0 +1,277 @@
+'use client';
+
+// `[[` inline document linking & sub-page creation in the document editor.
+//
+// Inserts standard TipTap `Link` marks (`/d/<id>`), never `nativeMention` nodes
+// (keeping `@` body mentions untouched behind DEFT_NATIVE_MENTIONS_ENABLED).
+
+import { Extension, type Editor, type Range } from '@tiptap/core';
+import { PluginKey, type Transaction } from '@tiptap/pm/state';
+import { ReactRenderer } from '@tiptap/react';
+import Suggestion, { exitSuggestion, type SuggestionProps } from '@tiptap/suggestion';
+import tippy, { type Instance as TippyInstance } from 'tippy.js';
+import { api } from '@/lib/api';
+import { paletteDocuments } from '@/lib/palette-documents';
+import { WikiLinkPopup, type WikiLinkPopupProps, type WikiLinkPopupRef } from '@/components/editor/wiki-link-popup';
+import { buildWikiLinkItems, parseRecentDocuments, wikiLinkContent, type WikiLinkItem } from './wiki-link';
+
+export type WikiLinkOptions = {
+  documentId: string;
+  onNotice?: (text: string) => void;
+  onSubpageCreated?: (createdDocumentId: string) => void;
+};
+
+const WIKI_LINK_PLUGIN_KEY = new PluginKey('docLinkSuggestion');
+
+async function createSubpage(parentDocumentId: string, title: string): Promise<
+  | { ok: true; id: string; title: string }
+  | { ok: false; message: string }
+> {
+  try {
+    const res = await api.post('/api/documents', {
+      parent_document_id: parentDocumentId,
+      title,
+    });
+    const body = await res.json().catch(() => null) as {
+      document?: { id?: unknown; title?: unknown };
+      error?: unknown;
+    } | null;
+    if (!res.ok) {
+      const msg = typeof body?.error === 'string' && body.error.trim()
+        ? body.error
+        : 'Could not create sub-page.';
+      return { ok: false, message: msg };
+    }
+    const id = typeof body?.document?.id === 'string' ? body.document.id : '';
+    if (!id) return { ok: false, message: 'Could not create sub-page.' };
+    const createdTitle = typeof body?.document?.title === 'string' && body.document.title.trim()
+      ? body.document.title.trim()
+      : title;
+    return { ok: true, id, title: createdTitle };
+  } catch {
+    return { ok: false, message: 'Could not reach the server to create the sub-page.' };
+  }
+}
+
+/**
+ * Inserts a sub-page link after the async create finishes, mapping the original
+ * `[[query` range through any concurrent local or Yjs transactions so
+ * collaborators' edits never misplace the link.
+ */
+async function createAndInsertSubpage(
+  editor: Editor,
+  initialRange: Range,
+  parentDocumentId: string,
+  title: string,
+  onNotice?: (text: string) => void,
+  onSubpageCreated?: (id: string) => void,
+  onStateChange?: (creating: boolean) => void,
+): Promise<void> {
+  let from = initialRange.from;
+  let to = initialRange.to;
+  const track = ({ transaction }: { transaction: Transaction }) => {
+    if (!transaction.docChanged) return;
+    from = transaction.mapping.map(from, 1);
+    to = transaction.mapping.map(to, -1);
+  };
+  editor.on('transaction', track);
+  onStateChange?.(true);
+  try {
+    const outcome = await createSubpage(parentDocumentId, title);
+    if (!outcome.ok) {
+      onNotice?.(outcome.message);
+      return;
+    }
+    onSubpageCreated?.(outcome.id);
+    if (editor.isDestroyed || !editor.isEditable) return;
+    const content = wikiLinkContent(outcome.title, `/d/${encodeURIComponent(outcome.id)}`);
+    const maxPos = editor.state.doc.content.size;
+    const clampedFrom = Math.max(0, Math.min(from, maxPos));
+    const clampedTo = Math.max(clampedFrom, Math.min(to, maxPos));
+    const sliceText = clampedTo > clampedFrom
+      ? editor.state.doc.textBetween(clampedFrom, clampedTo, '\n')
+      : '';
+    if (sliceText.startsWith('[[')) {
+      editor.chain().focus().insertContentAt({ from: clampedFrom, to: clampedTo }, content).run();
+    } else {
+      editor.chain().focus().insertContent(content).run();
+    }
+  } finally {
+    editor.off('transaction', track);
+    onStateChange?.(false);
+  }
+}
+
+export const WikiLink = Extension.create<WikiLinkOptions>({
+  name: 'wikiLink',
+
+  addOptions() {
+    return {
+      documentId: '',
+      onNotice: undefined,
+      onSubpageCreated: undefined,
+    };
+  },
+
+  addProseMirrorPlugins() {
+    const documentId = this.options.documentId;
+    if (!documentId) return [];
+    let searchRequestId = 0;
+    let searchError: string | undefined;
+    let creating = false;
+    let activeRenderer: ReactRenderer<WikiLinkPopupRef, WikiLinkPopupProps> | null = null;
+    let lastProps: SuggestionProps<WikiLinkItem, WikiLinkItem> | null = null;
+
+    const refreshPopup = (loading: boolean) => {
+      if (!activeRenderer || !lastProps) return;
+      activeRenderer.updateProps({
+        items: lastProps.items,
+        query: lastProps.query,
+        command: lastProps.command,
+        loading,
+        creating,
+        error: loading ? undefined : searchError,
+      });
+    };
+
+    return [
+      Suggestion<WikiLinkItem, WikiLinkItem>({
+        editor: this.editor,
+        pluginKey: WIKI_LINK_PLUGIN_KEY,
+        char: '[[',
+        allowSpaces: true,
+        allowedPrefixes: null,
+        allow: ({ editor, state, range }) => {
+          if (!editor.isEditable || !state.selection.empty) return false;
+          if (editor.isActive('code') || editor.isActive('codeBlock') || editor.isActive('link')) return false;
+          const typed = state.doc.textBetween(range.from + 2, range.to, '\n');
+          // Typing `]` closes the picker cleanly instead of getting stuck open.
+          return !typed.includes(']') && !typed.includes('\n');
+        },
+        items: async ({ query }) => {
+          const reqId = ++searchRequestId;
+          searchError = undefined;
+          const trimmed = query.trim();
+          try {
+            const res = trimmed
+              ? await api.get(`/api/search?q=${encodeURIComponent(trimmed)}`)
+              : await api.get('/api/documents/recent');
+            if (!res.ok) throw new Error('Could not load documents');
+            const data = await res.json();
+            if (reqId !== searchRequestId) {
+              return lastProps?.items ?? [];
+            }
+            const docs = trimmed ? paletteDocuments(data, 8) : parseRecentDocuments(data, 8);
+            return buildWikiLinkItems({
+              docs,
+              query,
+              currentDocumentId: documentId,
+              canCreateSubpage: this.editor.isEditable,
+            });
+          } catch {
+            if (reqId === searchRequestId) {
+              searchError = 'Could not load documents.';
+            }
+            return buildWikiLinkItems({
+              docs: [],
+              query,
+              currentDocumentId: documentId,
+              canCreateSubpage: this.editor.isEditable,
+            });
+          }
+        },
+        command: ({ editor, range, props }) => {
+          if (props.kind === 'doc') {
+            editor.chain().focus().insertContentAt(range, wikiLinkContent(props.title, props.href)).run();
+            return;
+          }
+          if (creating) return;
+          void createAndInsertSubpage(
+            editor,
+            range,
+            documentId,
+            props.title,
+            this.options.onNotice,
+            this.options.onSubpageCreated,
+            (nextCreating) => {
+              creating = nextCreating;
+              refreshPopup(false);
+            },
+          );
+        },
+        render: () => {
+          let popup: TippyInstance[] = [];
+          let sizeObserver: ResizeObserver | null = null;
+
+          const update = (props: SuggestionProps<WikiLinkItem, WikiLinkItem>, loading: boolean) => {
+            lastProps = props;
+            refreshPopup(loading);
+            if (props.clientRect) {
+              popup[0]?.setProps({ getReferenceClientRect: props.clientRect as () => DOMRect });
+            }
+          };
+
+          return {
+            onStart: (props) => {
+              lastProps = props;
+              activeRenderer = new ReactRenderer<WikiLinkPopupRef, WikiLinkPopupProps>(WikiLinkPopup, {
+                editor: props.editor,
+                props: {
+                  items: props.items,
+                  query: props.query,
+                  command: props.command,
+                  loading: false,
+                  creating,
+                  error: searchError,
+                },
+              });
+              if (props.clientRect) {
+                popup = tippy('body', {
+                  getReferenceClientRect: props.clientRect as () => DOMRect,
+                  appendTo: () => document.body,
+                  content: activeRenderer.element,
+                  interactive: true,
+                  showOnCreate: true,
+                  trigger: 'manual',
+                  placement: 'bottom-start',
+                  offset: [0, 6],
+                  animation: false,
+                  arrow: false,
+                  popperOptions: {
+                    strategy: 'fixed',
+                    modifiers: [
+                      { name: 'preventOverflow', options: { padding: 12 } },
+                      { name: 'flip', options: { padding: 12 } },
+                    ],
+                  },
+                });
+              }
+              sizeObserver = new ResizeObserver(() => {
+                void popup[0]?.popperInstance?.update();
+              });
+              sizeObserver.observe(activeRenderer.element);
+            },
+            onBeforeUpdate: (props) => update(props, true),
+            onUpdate: (props) => update(props, false),
+            onKeyDown: ({ event }) => {
+              if (event.key === 'Escape') {
+                exitSuggestion(this.editor.view, WIKI_LINK_PLUGIN_KEY);
+                return true;
+              }
+              return activeRenderer?.ref?.onKeyDown(event) ?? false;
+            },
+            onExit: () => {
+              sizeObserver?.disconnect();
+              sizeObserver = null;
+              popup[0]?.destroy();
+              popup = [];
+              activeRenderer?.destroy();
+              activeRenderer = null;
+              lastProps = null;
+            },
+          };
+        },
+      }),
+    ];
+  },
+});
