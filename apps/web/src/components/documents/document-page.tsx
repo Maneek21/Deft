@@ -64,7 +64,7 @@ import type { SheetComputedV1, SheetSnapshotV1 } from '@deft/sheet-schema';
 import { api } from '@/lib/api';
 import { useAuth } from '@/lib/auth-context';
 import { getSocket } from '@/lib/socket';
-import { isNoAccess } from '@/lib/drive-actions';
+import { documentTitleKeys, isNoAccess } from '@/lib/drive-actions';
 import { createDocumentProvider, READ_ONLY_RETRY_MS, READ_ONLY_STATUSES, type CollabStatus } from '@/lib/collab-provider';
 import { collaboratorName, namesWithDefty } from '@/lib/collab-people';
 import { announceDocumentUpdated } from '@/lib/document-events';
@@ -568,6 +568,8 @@ export function DocumentPage({ documentId, reviewId = null, commentId = null }: 
   const saveTitle = async (title: string) => {
     const outcome = await sendWrite(() => api.patch(`/api/documents/${encodedId}`, { title }), 'Could not rename the document');
     if (!outcome.ok) setMessage({ tone: 'warn', text: outcome.refusal.message });
+    // The sidebar and the drive page list the document by its title.
+    else for (const key of documentTitleKeys(document.drive.id)) void mutateCache(key);
     await revalidate();
   };
 
