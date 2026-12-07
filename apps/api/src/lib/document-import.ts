@@ -50,6 +50,7 @@ import {
   type WorkerPreparedImage,
 } from './document-import-worker.js';
 import { ImportWorkerError, runImportWorker } from './document-import-worker-runner.js';
+import { ExportSessionRevokedError } from './document-export.js';
 import { createVersionInTx } from './document-versions.js';
 import {
   createDocumentInTx,
@@ -61,9 +62,9 @@ import { localFileStore } from './file-store.js';
 import {
   acquireImpexUploadSlot,
   withImpexProcessingSlot,
-  type ImpexWorkWeight,
 } from './impex-admission.js';
 import { inspectRasterImage, type RasterMimeType } from './impex-image.js';
+import { checkArchiveMagic } from './impex-zip.js';
 import { getActiveOrgMembership } from './org-membership.js';
 import {
   isDiskFullError,
@@ -130,6 +131,8 @@ export type ImportDocumentStreamInput = {
   contentLength?: number | null;
   body: ReadableStream<Uint8Array> | null;
   signal?: AbortSignal;
+  /** Re-verifies the initiating web session after conversion and before each document commit. */
+  reverifySession?: () => Promise<boolean>;
   /** Internal test seam: override live doc cap for split testing. */
   maxDocBytes?: number;
 };
@@ -140,14 +143,6 @@ function maxBytesForUpload(filename: string, formatHint?: DetectedImportFormat |
     return IMPORT_LIMITS.maxTextUploadBytes;
   }
   return IMPORT_LIMITS.maxUploadBytes;
-}
-
-function processingWeightFor(filename: string, formatHint?: DetectedImportFormat | null): ImpexWorkWeight {
-  const ext = extname(filename).toLowerCase();
-  if (formatHint === 'markdown' || formatHint === 'html' || ext === '.md' || ext === '.markdown' || ext === '.html' || ext === '.htm') {
-    return 1;
-  }
-  return 2;
 }
 
 /**
@@ -196,6 +191,8 @@ async function precheckImportAccess(
 /**
  * Streams `body` into `destPath` inside the uploads volume with storage
  * reservation, idle timeout, total deadline, abort propagation, and hard byte cap.
+ * Returns a `releaseStorage` handle that the caller MUST release after `tempDir`
+ * is removed so disk accounting covers the file's entire lifetime on disk.
  */
 async function streamBodyToTempFile(
   body: ReadableStream<Uint8Array>,
@@ -203,7 +200,7 @@ async function streamBodyToTempFile(
   maxBytes: number,
   declaredLength: number | null,
   signal?: AbortSignal,
-): Promise<number> {
+): Promise<{ totalBytes: number; releaseStorage: () => void }> {
   if (declaredLength !== null && Number.isFinite(declaredLength) && declaredLength > maxBytes) {
     throw new DocumentRefusal(413, 'PAYLOAD_TOO_LARGE', `File exceeds the ${Math.round(maxBytes / (1024 * 1024))} MB limit`);
   }
@@ -274,16 +271,15 @@ async function streamBodyToTempFile(
     if (totalBytes === 0) {
       throw new DocumentRefusal(400, 'EMPTY_IMPORT', 'Uploaded file is empty');
     }
-    return totalBytes;
+    return { totalBytes, releaseStorage };
   } catch (err) {
     out.destroy();
     await reader.cancel().catch(() => undefined);
+    releaseStorage();
     if (isDiskFullError(err) && storageLimitApplies()) {
       throw storageFullError(null);
     }
     throw err;
-  } finally {
-    releaseStorage();
   }
 }
 
@@ -402,7 +398,17 @@ async function persistImportPlan(
   requestedFolderId: string | null,
   plan: WorkerImportPlan,
   signal?: AbortSignal,
+  reverifySession?: () => Promise<boolean>,
 ): Promise<ImportReport> {
+  // Re-verify session authority after conversion before mutating any workspace state.
+  if (signal?.aborted) {
+    throw new ImportWorkerError(408, 'IMPORT_ABORTED', 'The import was cancelled');
+  }
+  if (reverifySession && !(await reverifySession())) {
+    throw new ExportSessionRevokedError();
+  }
+  await precheckImportAccess(orgId, userId, requestedDriveId, requestedFolderId);
+
   // Resolve target drive once (ensuring personal drive only now that upload & parsing succeeded).
   let driveId = requestedDriveId;
   if (!driveId) {
@@ -465,6 +471,22 @@ async function persistImportPlan(
   let partial = false;
 
   for (const docSpec of plan.documents) {
+    if (signal?.aborted) {
+      if (createdDocs.length === 0) {
+        throw new ImportWorkerError(408, 'IMPORT_ABORTED', 'The import was cancelled');
+      }
+      partial = true;
+      warnings.push('Import stopped early because the request was cancelled.');
+      break;
+    }
+    if (reverifySession && !(await reverifySession())) {
+      if (createdDocs.length === 0) {
+        throw new ExportSessionRevokedError();
+      }
+      partial = true;
+      warnings.push('Import stopped early because your session ended.');
+      break;
+    }
     const rawJson = JSON.parse(await readFile(docSpec.jsonPath, 'utf8')) as JSONContent;
 
     // Stage fresh storage blobs for every image referenced by THIS document (fresh storage keys = deletion isolation).
@@ -676,43 +698,82 @@ export async function importDocumentFromStream(input: ImportDocumentStreamInput)
   }
 
   const maxUploadBytes = maxBytesForUpload(input.filename, input.formatHint);
-  const weight = processingWeightFor(input.filename, input.formatHint);
   const tempDir = join(IMPORT_TMP_ROOT(), randomUUID());
   const inputPath = join(tempDir, 'upload.bin');
+  let releaseUploadStorage: (() => void) | null = null;
+  let releaseStagingStorage: (() => void) | null = null;
 
   try {
     await mkdir(tempDir, { recursive: true });
     let compressedBytes: number;
     const releaseUpload = acquireImpexUploadSlot(input.userId);
     try {
-      compressedBytes = await streamBodyToTempFile(
+      const streamed = await streamBodyToTempFile(
         input.body,
         inputPath,
         maxUploadBytes,
         input.contentLength ?? null,
         input.signal,
       );
+      compressedBytes = streamed.totalBytes;
+      releaseUploadStorage = streamed.releaseStorage;
     } finally {
       releaseUpload();
     }
 
-    const plan = await withImpexProcessingSlot(weight, () =>
-      runImportWorker(
-        {
-          tempDir,
-          inputPath,
-          filename: input.filename,
-          formatHint: input.formatHint ?? null,
-          compressedBytes,
-          maxDocBytes: input.maxDocBytes,
-        },
-        { signal: input.signal },
-      ),
-    );
+    // Reserve a bounded conversion-staging budget from actual file magic before starting the worker,
+    // and hold the shared weight-2 processing slot across BOTH conversion and persistence so heavy
+    // imports can never overlap with another conversion/export on the 1 GB container.
+    const magic = await checkArchiveMagic(inputPath);
+    const stagingBudgetBytes = magic === 'zip'
+      ? WORKER_IMPORT_LIMITS.maxArchiveStagingBytes
+      : WORKER_IMPORT_LIMITS.maxTextStagingBytes;
+    releaseStagingStorage = await reserveStorage(localFileStore.rootDir, stagingBudgetBytes);
 
-    return await persistImportPlan(input.orgId, input.userId, driveId, folderId, plan, input.signal);
+    return await withImpexProcessingSlot(2, async () => {
+      let plan: WorkerImportPlan;
+      try {
+        plan = await runImportWorker(
+          {
+            tempDir,
+            inputPath,
+            filename: input.filename,
+            formatHint: input.formatHint ?? null,
+            compressedBytes,
+            maxDocBytes: input.maxDocBytes,
+            maxStagingBytes: stagingBudgetBytes,
+          },
+          { signal: input.signal },
+        );
+      } catch (err) {
+        if (
+          (err instanceof ImportWorkerError && err.code === 'WORKSPACE_STORAGE_FULL')
+          || (isDiskFullError(err) && storageLimitApplies())
+        ) {
+          throw storageFullError(null);
+        }
+        throw err;
+      }
+
+      return await persistImportPlan(
+        input.orgId,
+        input.userId,
+        driveId,
+        folderId,
+        plan,
+        input.signal,
+        input.reverifySession,
+      );
+    });
+  } catch (err) {
+    if (isDiskFullError(err) && storageLimitApplies()) {
+      throw storageFullError(null);
+    }
+    throw err;
   } finally {
     await rm(tempDir, { recursive: true, force: true }).catch(() => undefined);
+    releaseStagingStorage?.();
+    releaseUploadStorage?.();
   }
 }
 

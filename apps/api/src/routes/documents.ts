@@ -308,6 +308,18 @@ documentRoutes.post('/import', async (c) => {
     const rawLen = c.req.header('content-length');
     const parsedLen = rawLen !== undefined ? Number(rawLen) : null;
     const contentLength = parsedLen !== null && Number.isFinite(parsedLen) && parsedLen >= 0 ? parsedLen : null;
+    const authorization = c.req.header('authorization');
+    const bearer = authorization?.startsWith('Bearer ') ? authorization.slice(7) : null;
+    const reverifySession = bearer && user.sid
+      ? async () => {
+        try {
+          const current = await verifyWebAccess(bearer);
+          return current.id === user.id && current.org_id === user.org_id && current.sid === user.sid;
+        } catch {
+          return false;
+        }
+      }
+      : undefined;
 
     const report = await importDocumentFromStream({
       orgId: user.org_id,
@@ -319,6 +331,7 @@ documentRoutes.post('/import', async (c) => {
       contentLength,
       body: c.req.raw.body,
       signal: c.req.raw.signal,
+      reverifySession,
     });
     return c.json({ import: report }, 201);
   } catch (error) {

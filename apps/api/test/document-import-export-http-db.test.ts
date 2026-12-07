@@ -29,6 +29,7 @@ import { strToU8, zipSync } from 'fflate';
 import { ensureBlockIds, jsonToText, jsonToYDoc, yDocToJson } from '@deft/doc-schema';
 import { closeDb } from '../src/lib/db.js';
 import { exportDocument, ExportSessionRevokedError } from '../src/lib/document-export.js';
+import { importDocumentFromStream } from '../src/lib/document-import.js';
 import { _resetImpexAdmissionForTest } from '../src/lib/impex-admission.js';
 import { localFileStore } from '../src/lib/file-store.js';
 import { docFolderRoutes } from '../src/routes/doc-folders.js';
@@ -130,9 +131,9 @@ async function insertStoredFile(opts: {
   documentLink?: { documentId: string; inCurrent: boolean };
 }): Promise<{ fileId: string; storageKey: string }> {
   const fileId = randomUUID();
-  const storageKey = `test-impex/${opts.orgId}/${fileId}-${opts.filename}`;
+  const storageKey = `test-impex-${fileId}-${opts.filename.replace(/[^\w.-]/g, '_')}`;
   await localFileStore.put(storageKey, opts.bytes);
-  const sha256 = opts.overrideSha256 ?? createHash('sha256').update(opts.bytes).digest('hex');
+  const sha256 = opts.overrideSha256 ?? `sha256:${createHash('sha256').update(opts.bytes).digest('hex')}`;
   await fx!.client.query(
     `INSERT INTO files (id, org_id, uploaded_by, filename, mime_type, detected_mime_type, attachment_kind, size_bytes, storage_key, content_sha256, processing_status, staged_expires_at)
      VALUES ($1, $2, $3, $4, $5, $5, 'image', $6, $7, $8, $9, NULL)`,
@@ -251,7 +252,7 @@ test('export enforces access control (member, guest, stranger, outsider), omits 
     bytes: pngBytes,
     filename: 'tampered.png',
     mimeType: 'image/png',
-    overrideSha256: '0'.repeat(64),
+    overrideSha256: `sha256:${'0'.repeat(64)}`,
     documentLink: { documentId: docId, inCurrent: true },
   });
   const historyOnlyImg = await insertStoredFile({
@@ -500,6 +501,26 @@ test('confused-deputy deft-file: cannot copy non-document attachments, and impor
   const foreignFolder = await fx!.insertFolder({ driveId: otherDrive });
   const badFolderRes = await postImportRaw(fx!.people.member, `filename=bad.md&drive_id=${driveId}&folder_id=${foreignFolder}`, '# Bad');
   assert.equal(badFolderRes.status, 400);
+
+  // Mid-import session revocation refuses persistence before any doc is created
+  const revokedBody = new ReadableStream<Uint8Array>({
+    start(controller) {
+      controller.enqueue(new TextEncoder().encode('# Revoked Session'));
+      controller.close();
+    },
+  });
+  await assert.rejects(
+    () =>
+      importDocumentFromStream({
+        orgId: fx!.orgId,
+        userId: fx!.people.member,
+        driveId,
+        filename: 'revoked.md',
+        body: revokedBody,
+        reverifySession: async () => false,
+      }),
+    (err: unknown) => err instanceof ExportSessionRevokedError && err.status === 401,
+  );
 });
 
 // ── 5. End-to-end Notion .zip HTTP import ────────────────────────────────────

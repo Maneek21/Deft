@@ -48,6 +48,8 @@ export type WorkerImportRequest = {
   formatHint?: DetectedImportFormat | null;
   compressedBytes: number;
   maxDocBytes?: number;
+  /** Maximum cumulative bytes the worker may write under `tempDir` (bounded to the parent's `reserveStorage` reservation). */
+  maxStagingBytes?: number;
 };
 
 export type WorkerPreparedFolder = {
@@ -109,10 +111,27 @@ export const WORKER_IMPORT_LIMITS = {
   maxImageCount: 150,
   maxResultingDocuments: 200,
   maxTotalJsonBytes: 25 * 1024 * 1024,
+  maxWrapperZipBytes: 50 * 1024 * 1024,
+  maxArchiveStagingBytes: 125 * 1024 * 1024,
+  maxTextStagingBytes: 25 * 1024 * 1024,
   maxNestingDepth: 20,
   maxSkippedReportItems: 200,
   maxFolderNameChars: 200,
 } as const;
+
+class StagingBudget {
+  private usedBytes = 0;
+  constructor(private readonly maxBytes: number) {}
+  remaining(): number {
+    return Math.max(0, this.maxBytes - this.usedBytes);
+  }
+  consume(bytes: number): void {
+    if (this.usedBytes + bytes > this.maxBytes) {
+      throw new ImportParseError(413, 'PAYLOAD_TOO_LARGE', 'Imported content exceeds the staging size limit');
+    }
+    this.usedBytes += bytes;
+  }
+}
 
 const NOTION_ID_SUFFIX = /\s+([0-9a-f]{32})$/i;
 const IMAGE_EXTENSIONS = new Set(['.png', '.jpg', '.jpeg', '.gif', '.webp']);
@@ -231,7 +250,12 @@ function resolveRelativeZipPath(baseDir: string, rawRelative: string): { canonic
   return { canonical: normalized.toLowerCase(), fragment };
 }
 
-async function detectFormat(inputPath: string, filename: string, hint?: DetectedImportFormat | null): Promise<DetectedImportFormat> {
+async function detectFormat(
+  inputPath: string,
+  filename: string,
+  compressedBytes: number,
+  hint?: DetectedImportFormat | null,
+): Promise<DetectedImportFormat> {
   const magic = await checkArchiveMagic(inputPath);
   if (magic === 'ole') {
     throw new ImportParseError(400, 'ENCRYPTED_ARCHIVE', 'Password-protected or legacy binary .doc/.docx files are not supported');
@@ -240,8 +264,14 @@ async function detectFormat(inputPath: string, filename: string, hint?: Detected
   if (magic === 'zip') {
     // Distinguish `.docx` from Notion `.zip` by inspecting archive contents (Opus Edge: detect by content, not query param).
     if (ext === '.docx' || hint === 'docx') return 'docx';
-    // Quick central-directory peek for [Content_Types].xml + word/document.xml
-    const { zipfile, entries } = await scanZipArchive(inputPath, { ...NOTION_ZIP_BUDGET, maxEntries: 1000 });
+    // Quick central-directory peek for [Content_Types].xml + word/document.xml.
+    // Allow a single outer Notion wrapper `.zip` up to 50 MB so valid >10 MB wrappers aren't rejected during detection.
+    const { zipfile, entries } = await scanZipArchive(inputPath, {
+      ...NOTION_ZIP_BUDGET,
+      maxEntries: 1000,
+      maxWrapperZipEntryBytes: WORKER_IMPORT_LIMITS.maxWrapperZipBytes,
+      outerCompressedBytes: compressedBytes,
+    });
     try {
       const keys = new Set(entries.map((e) => e.canonicalKey));
       if (keys.has('[content_types].xml') && keys.has('word/document.xml')) return 'docx';
@@ -275,6 +305,7 @@ async function runSingleFileImport(
   req: WorkerImportRequest,
   format: 'markdown' | 'html' | 'docx',
   outDir: string,
+  staging: StagingBudget,
 ): Promise<WorkerImportPlan> {
   const maxDocBytes = req.maxDocBytes ?? COLLAB_LIMITS.docMaxBytes;
   const images: WorkerPreparedImage[] = [];
@@ -355,6 +386,7 @@ async function runSingleFileImport(
             imgCounter += 1;
             const token = `img${imgCounter}`;
             const opaquePath = join(outDir, `${token}${inspected.extension}`);
+            staging.consume(rawBuf.byteLength);
             await writeFile(opaquePath, rawBuf);
             totalImageBytes += rawBuf.byteLength;
             images.push({
@@ -415,11 +447,13 @@ async function runSingleFileImport(
     const part = parts[i]!;
     const docId = i === 0 ? rootDocId : randomUUID();
     const jsonText = JSON.stringify(part.json);
-    totalJsonBytes += Buffer.byteLength(jsonText, 'utf8');
+    const jsonBytes = Buffer.byteLength(jsonText, 'utf8');
+    totalJsonBytes += jsonBytes;
     if (totalJsonBytes > WORKER_IMPORT_LIMITS.maxTotalJsonBytes) {
       throw new ImportParseError(413, 'PAYLOAD_TOO_LARGE', 'Imported content exceeds the maximum size limit');
     }
     const jsonPath = join(outDir, `doc-${docId}.json`);
+    staging.consume(jsonBytes);
     await writeFile(jsonPath, jsonText, 'utf8');
     const refs = collectPartImageRefs(part.json);
     documents.push({
@@ -458,10 +492,15 @@ async function runSingleFileImport(
   };
 }
 
-async function runNotionZipImport(req: WorkerImportRequest, outDir: string): Promise<WorkerImportPlan> {
+async function runNotionZipImport(
+  req: WorkerImportRequest,
+  outDir: string,
+  staging: StagingBudget,
+): Promise<WorkerImportPlan> {
   const maxDocBytes = req.maxDocBytes ?? COLLAB_LIMITS.docMaxBytes;
   const outerScan = await scanZipArchive(req.inputPath, {
     ...NOTION_ZIP_BUDGET,
+    maxWrapperZipEntryBytes: WORKER_IMPORT_LIMITS.maxWrapperZipBytes,
     outerCompressedBytes: req.compressedBytes,
   });
 
@@ -475,13 +514,15 @@ async function runNotionZipImport(req: WorkerImportRequest, outDir: string): Pro
     const innerEntry = nonDirOuter[0]!;
     const innerTempPath = join(req.tempDir, 'nested-archive.zip');
     try {
-      await streamValidatedEntryToFile(outerScan.zipfile, innerEntry.entry, innerTempPath, {
-        entryMaxBytes: 50 * 1024 * 1024,
-        remainingTotalBytes: 50 * 1024 * 1024,
+      const innerMax = Math.min(WORKER_IMPORT_LIMITS.maxWrapperZipBytes, staging.remaining());
+      const { actualBytes: extractedBytes } = await streamValidatedEntryToFile(outerScan.zipfile, innerEntry.entry, innerTempPath, {
+        entryMaxBytes: innerMax,
+        remainingTotalBytes: innerMax,
         maxCompressionRatio: NOTION_ZIP_BUDGET.maxCompressionRatio,
         outerCompressedBytes: req.compressedBytes,
         totalUncompressedSoFar: 0,
       });
+      staging.consume(extractedBytes);
     } finally {
       try { outerScan.zipfile.close(); } catch { /* ignore */ }
     }
@@ -700,6 +741,7 @@ async function runNotionZipImport(req: WorkerImportRequest, outDir: string): Pro
       }
       const token = `img${extractedImages.length + 1}`;
       const opaquePath = join(outDir, `${token}${inspected.extension}`);
+      staging.consume(rawBuf.byteLength);
       await writeFile(opaquePath, rawBuf);
       totalImageBytes += rawBuf.byteLength;
       extractedImages.push({
@@ -720,9 +762,10 @@ async function runNotionZipImport(req: WorkerImportRequest, outDir: string): Pro
       for (const synth of syntheticDocs) {
         if (syntheticFlushed.has(synth.id)) continue;
         syntheticFlushed.add(synth.id);
-        const emptyJson = { type: 'doc', content: [{ type: 'paragraph' }] };
+        const emptyJsonText = JSON.stringify({ type: 'doc', content: [{ type: 'paragraph' }] });
         const jsonPath = join(outDir, `doc-${synth.id}.json`);
-        await writeFile(jsonPath, JSON.stringify(emptyJson), 'utf8');
+        staging.consume(Buffer.byteLength(emptyJsonText, 'utf8'));
+        await writeFile(jsonPath, emptyJsonText, 'utf8');
         preparedDocs.push({
           id: synth.id,
           parentDocId: synth.parentDocId,
@@ -835,11 +878,13 @@ async function runNotionZipImport(req: WorkerImportRequest, outDir: string): Pro
         const part = parts[i]!;
         const docId = i === 0 ? page.docId : randomUUID();
         const jsonText = JSON.stringify(part.json);
-        totalJsonBytes += Buffer.byteLength(jsonText, 'utf8');
+        const jsonBytes = Buffer.byteLength(jsonText, 'utf8');
+        totalJsonBytes += jsonBytes;
         if (totalJsonBytes > WORKER_IMPORT_LIMITS.maxTotalJsonBytes) {
           throw new ImportParseError(413, 'PAYLOAD_TOO_LARGE', 'Imported content exceeds the maximum size limit');
         }
         const jsonPath = join(outDir, `doc-${docId}.json`);
+        staging.consume(jsonBytes);
         await writeFile(jsonPath, jsonText, 'utf8');
         const refs = collectPartImageRefs(part.json);
         preparedDocs.push({
@@ -896,11 +941,15 @@ async function runNotionZipImport(req: WorkerImportRequest, outDir: string): Pro
 export async function executeImportWorkerTask(req: WorkerImportRequest): Promise<WorkerImportPlan> {
   const outDir = join(req.tempDir, 'out');
   await mkdir(outDir, { recursive: true });
-  const format = await detectFormat(req.inputPath, req.filename, req.formatHint);
+  const format = await detectFormat(req.inputPath, req.filename, req.compressedBytes, req.formatHint);
+  const defaultStagingCap = format === 'notion_zip' || format === 'docx'
+    ? WORKER_IMPORT_LIMITS.maxArchiveStagingBytes
+    : WORKER_IMPORT_LIMITS.maxTextStagingBytes;
+  const staging = new StagingBudget(req.maxStagingBytes ?? defaultStagingCap);
   if (format === 'notion_zip') {
-    return runNotionZipImport(req, outDir);
+    return runNotionZipImport(req, outDir, staging);
   }
-  return runSingleFileImport(req, format, outDir);
+  return runSingleFileImport(req, format, outDir, staging);
 }
 
 // Entrypoint when spawned via `new Worker(new URL('./document-import-worker.ts', import.meta.url), ...)`
@@ -911,6 +960,16 @@ if (parentPort && workerData) {
       parentPort!.postMessage({ ok: true, plan } satisfies WorkerResponse);
     })
     .catch((err: unknown) => {
+      const errCode = typeof err === 'object' && err !== null ? (err as { code?: unknown }).code : undefined;
+      if (errCode === 'ENOSPC' || errCode === 'EDQUOT') {
+        parentPort!.postMessage({
+          ok: false,
+          status: 413,
+          code: 'WORKSPACE_STORAGE_FULL',
+          message: 'Workspace storage is full',
+        } satisfies WorkerResponse);
+        return;
+      }
       if (err instanceof ZipSecurityError || err instanceof ImportParseError) {
         parentPort!.postMessage({
           ok: false,

@@ -37,6 +37,8 @@ export type ZipBudget = {
   maxTotalUncompressedBytes: number;
   maxEntryBytes: number;
   maxCompressionRatio: number;
+  /** Higher per-entry allowance for a single nested wrapper `.zip` (e.g. Notion's `Export-<uuid>.zip`, up to 50 MB). */
+  maxWrapperZipEntryBytes?: number;
   /** Reference compressed bytes for compound ratio checking (outer archive size for nested wrapper zips). */
   outerCompressedBytes?: number;
 };
@@ -267,7 +269,12 @@ export async function streamValidatedEntry(
       try {
         opts.onChunk?.(chunk);
       } catch (err) {
-        fail(err instanceof ZipSecurityError ? err : new ZipSecurityError(400, 'INVALID_ARCHIVE', 'Failed to read archive entry'));
+        const errCode = typeof err === 'object' && err !== null ? (err as { code?: unknown }).code : undefined;
+        if (errCode === 'ENOSPC' || errCode === 'EDQUOT') {
+          fail(err as Error);
+        } else {
+          fail(err instanceof ZipSecurityError ? err : new ZipSecurityError(400, 'INVALID_ARCHIVE', 'Failed to read archive entry'));
+        }
       }
     });
     stream.on('error', () => {
@@ -368,6 +375,7 @@ export async function scanZipArchive(
   const entries: ScannedZipEntry[] = [];
   const seenKeys = new Set<string>();
   let totalUncompressedBytes = 0;
+  let wrapperZipUsed = false;
 
   try {
     await new Promise<void>((resolve, reject) => {
@@ -416,8 +424,13 @@ export async function scanZipArchive(
 
           let actualBytes = 0;
           if (!isDir) {
+            let entryLimit = budget.maxEntryBytes;
+            if (budget.maxWrapperZipEntryBytes && !wrapperZipUsed && canonicalKey.endsWith('.zip')) {
+              wrapperZipUsed = true;
+              entryLimit = Math.max(budget.maxEntryBytes, budget.maxWrapperZipEntryBytes);
+            }
             const res = await streamValidatedEntry(zipfile, entry, {
-              entryMaxBytes: budget.maxEntryBytes,
+              entryMaxBytes: entryLimit,
               remainingTotalBytes: budget.maxTotalUncompressedBytes - totalUncompressedBytes,
               maxCompressionRatio: budget.maxCompressionRatio,
               outerCompressedBytes: budget.outerCompressedBytes,

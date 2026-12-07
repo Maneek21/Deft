@@ -596,6 +596,49 @@ test('Notion .zip fixture: 1-level nested wrapper, hierarchy, images, link rewri
   });
 });
 
+test('Notion outer wrapper ZIP > 10 MB (up to 50 MB) passes outer scan while ordinary entries stay capped at 10 MB', async () => {
+  await withTempDir(async (dir) => {
+    // Use small test budget (maxEntryBytes = 1 KiB, maxWrapperZipEntryBytes = 4 KiB)
+    // to verify wrapper .zip allowance works without allocating 12 MB in memory.
+    const wrapperPayload = Buffer.alloc(2048, 0x58);
+    // Stored (level 0) so compression ratio is 1:1
+    const outerWrapperZip = zipSync({ 'Export-11111111-1111-4111-8111-111111111111.zip': wrapperPayload }, { level: 0 });
+    const wrapperPath = join(dir, 'outer-wrapper.zip');
+    await writeFile(wrapperPath, outerWrapperZip);
+
+    // Without wrapper allowance -> rejected as ARCHIVE_ENTRY_TOO_LARGE
+    await assert.rejects(
+      () => scanZipArchive(wrapperPath, { ...NOTION_ZIP_BUDGET, maxEntryBytes: 1024 }),
+      (err: unknown) => err instanceof ZipSecurityError && err.code === 'ARCHIVE_ENTRY_TOO_LARGE',
+    );
+    // With wrapper allowance -> accepted
+    const scanned = await scanZipArchive(wrapperPath, {
+      ...NOTION_ZIP_BUDGET,
+      maxEntryBytes: 1024,
+      maxWrapperZipEntryBytes: 4096,
+    });
+    try {
+      assert.equal(scanned.entries.length, 1);
+      assert.equal(scanned.entries[0]!.actualBytes, 2048);
+    } finally {
+      scanned.zipfile.close();
+    }
+    // Ordinary non-zip entry > 1 KiB is still rejected even when maxWrapperZipEntryBytes is set
+    const bigMdZip = zipSync({ 'page.md': wrapperPayload }, { level: 0 });
+    const bigMdPath = join(dir, 'big-md.zip');
+    await writeFile(bigMdPath, bigMdZip);
+    await assert.rejects(
+      () =>
+        scanZipArchive(bigMdPath, {
+          ...NOTION_ZIP_BUDGET,
+          maxEntryBytes: 1024,
+          maxWrapperZipEntryBytes: 4096,
+        }),
+      (err: unknown) => err instanceof ZipSecurityError && err.code === 'ARCHIVE_ENTRY_TOO_LARGE',
+    );
+  });
+});
+
 // ── 5. Malicious ZIP fixtures (zip-slip, symlinks, encrypted, duplicates, bombs)
 
 test('ZIP path validator rejects traversal, absolute, Windows drive, and NUL paths', () => {
