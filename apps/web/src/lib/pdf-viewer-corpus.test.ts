@@ -147,6 +147,9 @@ type Options = {
   initScript?: string;
 };
 
+/** What each tab printed: logged when the viewer ends unexpectedly, so a CI failure says why. */
+const tabDiagnostics = new WeakMap<object, { console: string[]; pageErrors: string[] }>();
+
 /** Opens /f/file1 for a PDF and returns the tab and what it asked for. */
 async function openPdf(options: Options) {
   const { dir } = await viewer();
@@ -165,6 +168,10 @@ async function openPdf(options: Options) {
   tab.on('dialog', (dialog: any) => { dialogs.push(dialog.message()); void dialog.dismiss(); });
   tab.on('popup', (popup: any) => { popups.push(popup.url()); });
   tab.on('console', (message: any) => { if (message.type() === 'error') consoleErrors.push(message.text()); });
+  const diagnostics = { console: [] as string[], pageErrors: [] as string[] };
+  tabDiagnostics.set(tab, diagnostics);
+  tab.on('console', (message: any) => { diagnostics.console.push(`${message.type()}: ${message.text()}`.slice(0, 300)); });
+  tab.on('pageerror', (error: any) => { diagnostics.pageErrors.push(String(error?.message ?? error).slice(0, 300)); });
   context.on('request', (request: any) => {
     // Anything not asked by the page itself (the frame, or a worker, which has no frame) counts
     // as asked from inside the viewer.
@@ -233,6 +240,13 @@ function pdfFrame(tab: any): any {
   return frames[0];
 }
 
+/** Logs the end reason and what the tab printed (diagnostics only; it never fails a test). */
+async function logEnded(tab: any) {
+  const reason = await tab.locator('[data-pdf-ended]').first().getAttribute('data-pdf-ended').catch(() => null);
+  const d = tabDiagnostics.get(tab);
+  console.log(`${BROWSER}: the viewer ended (${reason}); console: ${JSON.stringify(d?.console.slice(-15) ?? [])}; page errors: ${JSON.stringify(d?.pageErrors.slice(-6) ?? [])}`);
+}
+
 /** Waits for the viewer to settle: page 1 painted (and any signal handled), the notice, or the download card. */
 async function settle(tab: any): Promise<'shown' | 'notice' | 'ended'> {
   // The two that lose the race never settle quietly otherwise (they reject when the tab closes).
@@ -242,10 +256,11 @@ async function settle(tab: any): Promise<'shown' | 'notice' | 'ended'> {
   const ended = quiet<'ended'>(tab.locator('[data-pdf-ended]').waitFor().then(() => 'ended' as const));
   const timeout = new Promise<never>((_, reject) => setTimeout(() => reject(new Error('the viewer did not settle in 45 s')), 45_000).unref());
   const first = await Promise.race([shown, notice, ended, timeout]);
+  if (first === 'ended') await logEnded(tab);
   if (first !== 'shown') return first;
   // A signal can follow the first paint: give the raw re-open time to come and go.
   await tab.waitForTimeout(2500);
-  if (await tab.locator('[data-pdf-ended]').count()) return 'ended';
+  if (await tab.locator('[data-pdf-ended]').count()) { await logEnded(tab); return 'ended'; }
   if (await tab.locator('[data-pdf-notice="part-missing"]').count()) return 'notice';
   await tab.locator('[data-preview="pdf"]:not(:has([aria-busy="true"]))').waitFor();
   return 'shown';
@@ -399,6 +414,45 @@ window.addEventListener('message', (event) => {
 });
 window.parent.postMessage({ t: 'deft-pdf-ready' }, '*');
 </script></body></html>`;
+
+/**
+ * Diagnostics only (it never fails): in a stand-in frame under the app's policy alone (not the
+ * real frame's own CSP), does a trivial blob worker start, and does the real worker.js? Logged
+ * per engine, so an engine where every case ends in the download card says which part fails.
+ */
+const WORKER_DIAGNOSTICS = [
+  'window.__diag = [];',
+  'var tryWorker = function (label, src) { return new Promise(function (done) {',
+  '  var timer = setTimeout(function () { done(label + ": silent for 5 s"); }, 5000);',
+  '  try {',
+  '    var w = new Worker(URL.createObjectURL(new Blob([src], { type: "text/javascript" })));',
+  '    w.onmessage = function (e) { clearTimeout(timer); done(label + ": message " + JSON.stringify(e.data).slice(0, 200)); w.terminate(); };',
+  '    w.onerror = function (e) { clearTimeout(timer); done(label + ": error event: " + (e.message || "(no message)") + " at " + e.lineno + ":" + e.colno); };',
+  '  } catch (e) { clearTimeout(timer); done(label + ": threw " + (e && e.name) + ": " + (e && e.message)); }',
+  '}); };',
+  '(async function () {',
+  '  window.__diag.push(await tryWorker("trivial", "postMessage(1)"));',
+  '  port.postMessage({ t: "asset", id: 1, kind: "worker", name: "worker.js" });',
+  '  var got = null;',
+  '  for (var i = 0; i < 50 && !got; i += 1) { await new Promise(function (r) { setTimeout(r, 100); }); got = window.__answers.find(function (a) { return a && a.id === 1; }); }',
+  '  if (!got || typeof got.text !== "string") { window.__diag.push("worker.js: no answer"); return; }',
+  '  window.__diag.push(await tryWorker("worker.js", got.text));',
+  '})();',
+].join('\n');
+
+test(`${BROWSER}: diagnostics (log only): blob workers in a stand-in frame`, { timeout: 60_000 }, async () => {
+  const opened = await openPdf({ pdf: CORPUS[0].pdf(), override: { 'frame.html': testFrame(WORKER_DIAGNOSTICS) } });
+  try {
+    await opened.tab.locator('iframe[data-pdf-viewer]').waitFor({ state: 'attached' });
+    const frame = pdfFrame(opened.tab);
+    await frame.waitForFunction(() => Array.isArray((window as any).__diag) && (window as any).__diag.length >= 2, undefined, { timeout: 15_000 }).catch(() => undefined);
+    const diag = await frame.evaluate(() => (window as any).__diag).catch((e: Error) => `frame gone: ${e.message}`);
+    const d = tabDiagnostics.get(opened.tab);
+    console.log(`${BROWSER}: worker diagnostics: ${JSON.stringify(diag)}; console: ${JSON.stringify(d?.console.slice(-10) ?? [])}`);
+  } finally {
+    await opened.context.close();
+  }
+});
 
 test(`${BROWSER}: B3: a frame that goes silent is removed at the parent's deadline, and the download card shows`, { timeout: 90_000 }, async () => {
   // The frame shakes hands, takes the document and then says nothing: only the parent's
