@@ -832,17 +832,20 @@ async function runRetentionMaintenance(): Promise<void> {
   if (attachments) reportAttachmentSweep(attachments);
 }
 
-let driveFilePartsSwept = false;
+/** When the part files were last swept; at most every DRIVE_PART_SWEEP_EVERY_MS. */
+let driveFilePartsSweptAt = -Infinity;
+const DRIVE_PART_SWEEP_EVERY_MS = 30 * 60_000;
 
 /**
- * Files in drives (lib/drive-files.ts): once per process, the part files a
- * crash mid-upload left; then, while files in drives are switched on, the
- * files whose trash time (or whose drive's) has run out.
+ * Files in drives (lib/drive-files.ts): every half hour, the part files a
+ * crash mid-upload left (only those over an hour old, which no live upload
+ * can be: one runs at most 15 minutes); then, while files in drives are
+ * switched on, the files whose trash time (or whose drive's) has run out.
  */
 async function runDriveFileMaintenance(): Promise<void> {
   try {
-    if (!driveFilePartsSwept) {
-      driveFilePartsSwept = true;
+    if (Date.now() - driveFilePartsSweptAt >= DRIVE_PART_SWEEP_EVERY_MS) {
+      driveFilePartsSweptAt = Date.now();
       const removed = await (await import('../lib/drive-file-store.js')).sweepStaleDriveFileParts();
       if (removed > 0) console.log(`[workers] Removed ${logNumber(removed)} unfinished drive upload(s)`);
     }

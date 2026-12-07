@@ -47,6 +47,8 @@ export function useDriveUploads(options: { maxBytes: number; onUploaded: (file: 
   const queue = useRef<Array<{ key: string; file: File; target: UploadTarget }>>([]);
   const controllers = useRef(new Map<string, AbortController>());
   const running = useRef(0);
+  /** Set when the page goes: the pump starts nothing more. */
+  const disposed = useRef(false);
   const onUploaded = useRef(options.onUploaded);
   useEffect(() => { onUploaded.current = options.onUploaded; }, [options.onUploaded]);
 
@@ -56,7 +58,7 @@ export function useDriveUploads(options: { maxBytes: number; onUploaded: (file: 
 
   const pump = useCallback(() => {
     const run = (): void => {
-      while (running.current < PARALLEL_UPLOADS && queue.current.length > 0) {
+      while (!disposed.current && running.current < PARALLEL_UPLOADS && queue.current.length > 0) {
         const next = queue.current.shift()!;
         const controller = new AbortController();
         controllers.current.set(next.key, controller);
@@ -107,8 +109,16 @@ export function useDriveUploads(options: { maxBytes: number; onUploaded: (file: 
     setItems((list) => list.filter((item) => item.status === 'waiting' || item.status === 'uploading'));
   }, []);
 
-  // Leaving the page cancels what is still sending.
-  useEffect(() => () => { for (const controller of controllers.current.values()) controller.abort(); }, []);
+  // Leaving the page cancels what is still sending, and nothing queued starts after it.
+  useEffect(() => {
+    disposed.current = false;
+    const active = controllers.current;
+    return () => {
+      disposed.current = true;
+      queue.current = [];
+      for (const controller of active.values()) controller.abort();
+    };
+  }, []);
 
   return { items, add, cancel, dismissFinished };
 }

@@ -402,9 +402,9 @@ export default function DriveDetailPage() {
                   <button type="submit" disabled={busy || !folderName.trim()} className="deft-btn deft-btn-secondary">Create</button>
                 </form>
               )}
-              {tree.error ? (
-                <LoadError onRetry={() => { void tree.mutate(); }} />
-              ) : !tree.data ? (
+              {tree.error || (filesOn && driveFiles.error) ? (
+                <LoadError onRetry={() => { void tree.mutate(); if (filesOn) void driveFiles.mutate(); }} />
+              ) : !tree.data || (filesOn && !driveFiles.data) ? (
                 <DriveTableSkeleton />
               ) : nodes.length === 0 ? (
                 <DriveEmptyState
@@ -438,7 +438,7 @@ export default function DriveDetailPage() {
                   </div>
                   {hits && hits.length === 0 ? (
                     <div className="flex flex-col items-center gap-3 py-16">
-                      <p className="text-[13px]" style={{ color: 'var(--on-surface-variant)' }}>Nothing matches “{query.trim()}”.</p>
+                      <p className="text-[13px]" style={{ color: 'var(--on-surface-variant)' }}>{filesOn ? 'Nothing matches' : 'No documents match'} “{query.trim()}”.</p>
                       <button type="button" className="deft-btn deft-btn-secondary" onClick={() => setQuery('')}>Clear search</button>
                     </div>
                   ) : (

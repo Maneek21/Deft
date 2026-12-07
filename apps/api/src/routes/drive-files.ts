@@ -30,7 +30,7 @@ import { logAuditEvent } from '../lib/audit.js';
 import { db } from '../lib/db.js';
 import { roleAtLeast } from '../lib/document-access.js';
 import {
-  DriveFileChangedError, DriveFileStreamError, discardDriveFile, openVerifiedDriveFile, takeDriveDownloadSlot, takeDriveUploadSlot,
+  DriveFileChangedError, DriveFileStreamError, deliverWithRelease, discardDriveFile, openVerifiedDriveFile, takeDriveDownloadSlot, takeDriveUploadSlot,
   writeDriveFileStream,
 } from '../lib/drive-file-store.js';
 import {
@@ -352,9 +352,8 @@ driveFileRoutes.get('/:id/content', async (c) => {
       orgId: user.org_id, actorType: 'user', actorId: user.id, action: 'drive_file.download', entityType: 'drive_file', entityId: fileId,
       metadata: { drive_id: viewer.drive.id, version: versionNumber ?? viewer.file.version_count, current: versionId === null || visible.id === viewer.currentFileId },
     });
-    // The slot is held until the stream ends or the client goes away.
-    const tracked = stream.pipeThrough(new TransformStream<Uint8Array, Uint8Array>({ flush: () => release() }));
-    c.req.raw.signal.addEventListener('abort', () => release(), { once: true });
+    // The slot is held until the stream ends, fails, stalls or the client goes away (deliverWithRelease).
+    const tracked = deliverWithRelease(stream, release, { signal: c.req.raw.signal });
     handedOff = true;
     return new Response(tracked, {
       headers: {

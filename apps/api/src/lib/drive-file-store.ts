@@ -10,10 +10,12 @@
 //
 // An upload is written to a part file under PARTS_DIR and linked to its key
 // only once every byte has arrived, so a crash mid-upload leaves only a part
-// file, which sweepStaleDriveFileParts removes at the next boot. A write
+// file, which sweepStaleDriveFileParts removes once it is an hour old (the
+// worker sweeps every half hour). A write
 // that stalls (STALL_MS without a byte) or runs past MAX_UPLOAD_MS is
 // cancelled. Concurrent streams are capped per process (and uploads per
-// person) by the slots below, so slow clients can't hold the machine.
+// person) by the slots below, so slow clients can't hold the machine; a
+// download's slot is freed however it ends (deliverWithRelease).
 import { createHash } from 'node:crypto';
 import { link, mkdir, open, readdir, stat, unlink } from 'node:fs/promises';
 import { join } from 'node:path';
@@ -206,7 +208,7 @@ export async function sweepStaleDriveFileParts(maxAgeMs = 60 * 60_000): Promise<
       const info = await stat(path);
       if (info.isFile() && Date.now() - info.mtimeMs > maxAgeMs) { await unlink(path); removed += 1; }
     } catch {
-      // Gone already, or not ours to judge: left for the next boot.
+      // Gone already, or not ours to judge: left for the next sweep.
     }
   }
   return removed;
@@ -295,4 +297,74 @@ export async function openVerifiedDriveFile(key: string, expectedBytes: number, 
       if (held) controller.enqueue(held);
     },
   }));
+}
+
+/** A download whose reader takes nothing for this long is ended, and its slot freed. */
+export const DELIVERY_STALL_MS = 60_000;
+/** No download runs longer than this (50 MiB at about 0.25 Mbit/s). */
+export const MAX_DELIVERY_MS = 30 * 60_000;
+
+/**
+ * `source` as a response body that calls `release` exactly once, whichever
+ * comes first: every byte delivered, the client cancelling, a read failing,
+ * the reader taking nothing for `stallMs`, or `maxMs` in all. A client that
+ * opens downloads and stops reading them can't hold the download slots.
+ */
+export function deliverWithRelease(source: ReadableStream<Uint8Array>, release: () => void, options: {
+  /** The request's signal: the client going away ends the download. */
+  signal?: AbortSignal; stallMs?: number; maxMs?: number;
+} = {}): ReadableStream<Uint8Array> {
+  const limits = { stallMs: options.stallMs ?? DELIVERY_STALL_MS, maxMs: options.maxMs ?? MAX_DELIVERY_MS };
+  const reader = source.getReader();
+  let finished = false;
+  let stall: ReturnType<typeof setTimeout> | undefined;
+  let deadline: ReturnType<typeof setTimeout> | undefined;
+  let out: ReadableStreamDefaultController<Uint8Array> | undefined;
+  const finish = () => {
+    if (finished) return;
+    finished = true;
+    clearTimeout(stall);
+    clearTimeout(deadline);
+    release();
+  };
+  const fail = (error: unknown) => {
+    if (finished) return;
+    try { out?.error(error); } catch { /* already closed */ }
+    void reader.cancel(error).catch(() => undefined);
+    finish();
+  };
+  const arm = () => {
+    clearTimeout(stall);
+    stall = setTimeout(() => fail(new Error('The download stopped being read')), limits.stallMs);
+    stall.unref?.();
+  };
+  return new ReadableStream<Uint8Array>({
+    start(controller) {
+      out = controller;
+      deadline = setTimeout(() => fail(new Error('The download took too long')), limits.maxMs);
+      deadline.unref?.();
+      arm();
+      if (options.signal?.aborted) fail(new Error('The client went away'));
+      else options.signal?.addEventListener('abort', () => fail(new Error('The client went away')), { once: true });
+    },
+    async pull(controller) {
+      try {
+        const { value, done } = await reader.read();
+        if (finished) return;
+        if (done) {
+          controller.close();
+          finish();
+          return;
+        }
+        arm();
+        controller.enqueue(value);
+      } catch (error) {
+        fail(error);
+      }
+    },
+    cancel(reason) {
+      void reader.cancel(reason).catch(() => undefined);
+      finish();
+    },
+  }, { highWaterMark: 0 });
 }
