@@ -1,0 +1,412 @@
+/**
+ * Lane SECFIX: the two access gaps listed on the security page.
+ *
+ * 1. Workspace task rules act on every task, so only an owner or admin
+ *    creates, changes or deletes one. A member still reads the rules and
+ *    their runs. A rule a member made before this change keeps running.
+ * 2. note_to_wiki copies a document into a Knowledge page the whole
+ *    workspace reads (guests and agents included), so:
+ *    - it always waits for its requester: from chat, as any step of an
+ *      approved plan at every trust level, and from any direct caller;
+ *    - it takes only a document the requester made, or one in an open
+ *      drive. A document someone shared with a chat is not the chat
+ *      members' to publish;
+ *    - a card queued before this change follows the same document rule when
+ *      it is approved;
+ *    - the document's title kept for the card is shown to its requester only.
+ *
+ * Run: pnpm --filter @deft/api test test/security-rank0-http-db.test.ts
+ */
+import assert from 'node:assert/strict';
+import { randomUUID } from 'node:crypto';
+import { after, before, mock, test } from 'node:test';
+import { setupDrivesFixture, type DrivesFixture } from './fixtures/drives-fixture.js';
+import { safeTestDatabaseUrl } from './fixtures/safe-test-database.js';
+
+// The model is a stub: each test says which tool calls it makes.
+let nextResponses: Array<{ content: any[]; stop_reason: string }> = [];
+const actualLlm = await import('../src/lib/agent-llm.js');
+mock.module(new URL('../src/lib/agent-llm.ts', import.meta.url).href, { namedExports: {
+  ...actualLlm,
+  createAgentMessage: async () => ({
+    ...(nextResponses.shift() ?? { content: [{ type: 'text', text: 'Done.' }], stop_reason: 'end_turn' }),
+    usage: { input_tokens: 5, output_tokens: 5 },
+  }),
+} });
+const actualRouter = await import('../src/lib/llm.js');
+mock.module(new URL('../src/lib/llm.ts', import.meta.url).href, { namedExports: {
+  ...actualRouter,
+  llm: async () => { throw new Error('no provider in this test'); },
+} });
+const actualDiscovery = await import('../src/lib/app-installed-tool-discovery.js');
+mock.module(new URL('../src/lib/app-installed-tool-discovery.ts', import.meta.url).href, { namedExports: {
+  ...actualDiscovery,
+  installedToolSchemas: async () => [],
+} });
+const actualMcp = await import('../src/lib/mcp-tools.js');
+mock.module(new URL('../src/lib/mcp-tools.ts', import.meta.url).href, { namedExports: {
+  ...actualMcp,
+  getMCPToolsForAgent: async () => [],
+} });
+const actualRetrieve = await import('../src/lib/retrieve-context.js');
+mock.module(new URL('../src/lib/retrieve-context.ts', import.meta.url).href, { namedExports: {
+  ...actualRetrieve,
+  retrieveContext: async () => [],
+} });
+const actualAiConfig = await import('../src/lib/org-ai-config.js');
+mock.module(new URL('../src/lib/org-ai-config.ts', import.meta.url).href, { namedExports: {
+  ...actualAiConfig,
+  resolveReasonProvider: async () => ({ provider: 'anthropic', model: 'test-model', apiKey: 'test-key' }),
+  getOrgAIConfig: async () => ({ api_keys: {} }),
+} });
+
+const { closeDb } = await import('../src/lib/db.js');
+const { workflowRoutes } = await import('../src/routes/workflows.js');
+const { agentRoutes } = await import('../src/routes/agent.js');
+const { agentPlanRoutes } = await import('../src/routes/agent-plans.js');
+const { handleWorkflowExecute } = await import('../src/workers/handlers/workflow-execute.js');
+const { handleAgentReply } = await import('../src/workers/handlers/agent-reply.js');
+const { createPlanRow, executePlan } = await import('../src/lib/agent-plans.js');
+const { executeActionDirect } = await import('../src/lib/agent-actions.js');
+const { ensureDeftyDm, ensureDeftyMembership } = await import('../src/lib/ensure-defty-membership.js');
+const { documentTextParamsForViewer } = await import('../src/lib/document-draft-params.js');
+
+const url = safeTestDatabaseUrl();
+const skip = !url;
+const run = randomUUID().replace(/-/g, '').slice(0, 10);
+let fx: DrivesFixture;
+
+/** The one answer for a document that is missing, hidden, or not the requester's to publish. */
+const NOT_PUBLISHABLE = 'That document cannot be published to Knowledge. You can publish a document you created, or one in a drive open to the whole workspace.';
+
+before(async () => {
+  if (skip) return;
+  fx = await setupDrivesFixture('secfix', {
+    routes: [{ path: '/api/workflows', app: workflowRoutes }, { path: '/api/agent', app: agentRoutes }, { path: '/api/agent-plans', app: agentPlanRoutes }],
+  });
+  await ensureDeftyMembership(fx.orgId);
+});
+
+after(async () => {
+  if (skip) return;
+  if (fx) {
+    const orgs = [[fx.orgId, fx.otherOrgId]];
+    await fx.client.query('DELETE FROM workflow_runs WHERE rule_id IN (SELECT id FROM workflow_rules WHERE org_id = ANY($1::text[]))', orgs);
+    for (const table of ['workflow_rules', 'task_comments', 'tasks', 'projects', 'attention_events', 'attention_items', 'action_receipts',
+      'agent_action_approvers', 'agent_actions', 'agent_plans', 'job_queue', 'wiki_pages', 'messages']) {
+      await fx.client.query(`DELETE FROM ${table} WHERE org_id = ANY($1::text[])`, orgs);
+    }
+    await fx.teardown();
+  }
+  await closeDb();
+});
+
+const token = (label: string) => `secfix${label}${run}`;
+const paragraph = (id: string, body: string) => ({ type: 'paragraph', attrs: { id }, content: [{ type: 'text', text: body }] });
+
+async function setTrust(level: 'conservative' | 'standard' | 'autonomous'): Promise<void> {
+  await fx.client.query('UPDATE orgs SET trust_level = $1 WHERE id = $2', [level, fx.orgId]);
+}
+
+// ─── 1. Workspace task rules ────────────────────────────────────────────────
+
+const ruleBody = (name: string) => ({
+  name, trigger_type: 'task.status_changed', trigger_config: { to: 'done' }, action_type: 'add_comment', action_config: { template: 'Closed by a rule' },
+});
+
+/** A rule as it sat in the table before this change: made by `author`, whatever their role. */
+async function storedRule(author: string, name: string): Promise<string> {
+  const id = randomUUID();
+  await fx.client.query(`INSERT INTO workflow_rules (id, org_id, name, trigger_type, trigger_config, action_type, action_config, created_by)
+    VALUES ($1, $2, $3, 'task.status_changed', '{"to":"done"}', 'add_comment', $4, $5)`,
+  [id, fx.orgId, name, JSON.stringify({ template: `Comment of ${name}` }), author]);
+  return id;
+}
+
+async function ruleRow(id: string) {
+  const { rows: [row] } = await fx.client.query('SELECT name, is_active, created_by FROM workflow_rules WHERE id = $1', [id]);
+  return row as { name: string; is_active: boolean; created_by: string } | undefined;
+}
+
+test('a member or a guest cannot create, change or delete a workspace task rule', { skip }, async () => {
+  const { member, guest } = fx.people;
+  const rule = await storedRule(member, `Kept ${token('kept')}`);
+  for (const [who, person] of [['member', member], ['guest', guest]] as const) {
+    const name = `Refused ${token(who)}`;
+    const attempts = [
+      await fx.request(person, 'POST', '/api/workflows', ruleBody(name)),
+      await fx.request(person, 'PATCH', `/api/workflows/${rule}`, { is_active: false, name }),
+      await fx.request(person, 'DELETE', `/api/workflows/${rule}`),
+    ];
+    for (const response of attempts) {
+      assert.equal(response.status, 403, `${who}: ${await response.clone().text()}`);
+      assert.deepEqual(await response.json(), { error: 'Owner or admin role required', code: 'FORBIDDEN' });
+    }
+    assert.equal((await fx.client.query('SELECT 1 FROM workflow_rules WHERE org_id = $1 AND name = $2', [fx.orgId, name])).rowCount, 0, `${who} made no rule`);
+    assert.deepEqual(await ruleRow(rule), { name: `Kept ${token('kept')}`, is_active: true, created_by: member }, `${who} changed nothing`);
+  }
+});
+
+test('a member still reads the rules and their runs', { skip }, async () => {
+  const { member, admin } = fx.people;
+  const rule = await storedRule(admin, `Read ${token('read')}`);
+  const runId = randomUUID();
+  await fx.client.query(`INSERT INTO workflow_runs (id, rule_id, triggered_by_user_id, status, result) VALUES ($1, $2, $3, 'completed', '{"actions":[{"kind":"add_comment","ok":true}]}')`,
+    [runId, rule, admin]);
+  const list = await fx.request(member, 'GET', '/api/workflows');
+  assert.equal(list.status, 200);
+  assert.ok((await list.json() as Array<{ id: string }>).some((row) => row.id === rule), 'the member sees the rule');
+  const runs = await fx.request(member, 'GET', `/api/workflows/${rule}/runs`);
+  assert.equal(runs.status, 200);
+  assert.deepEqual((await runs.json() as Array<{ id: string }>).map((row) => row.id), [runId]);
+});
+
+test('an owner or an admin creates, pauses and deletes rules, a member-made one included', { skip }, async () => {
+  const { owner, admin, member } = fx.people;
+  for (const [who, person] of [['owner', owner], ['admin', admin]] as const) {
+    const created = await fx.request(person, 'POST', '/api/workflows', ruleBody(`Made ${token(who)}`));
+    assert.equal(created.status, 201, `${who}: ${await created.clone().text()}`);
+    const made = await created.json() as { id: string; created_by: string };
+    assert.equal(made.created_by, person);
+    // A rule a member made before the change is theirs to pause and remove.
+    const old = await storedRule(member, `Old ${token(who)}`);
+    const paused = await fx.request(person, 'PATCH', `/api/workflows/${old}`, { is_active: false });
+    assert.equal(paused.status, 200, `${who}: ${await paused.clone().text()}`);
+    assert.equal((await ruleRow(old))?.is_active, false);
+    for (const id of [old, made.id]) {
+      const removed = await fx.request(person, 'DELETE', `/api/workflows/${id}`);
+      assert.equal(removed.status, 200, `${who}: ${await removed.clone().text()}`);
+      assert.equal(await ruleRow(id), undefined);
+    }
+  }
+});
+
+test('a rule a member made before the change still runs', { skip }, async () => {
+  const { member, admin } = fx.people;
+  const project = randomUUID();
+  const task = randomUUID();
+  await fx.client.query(`INSERT INTO projects (id, org_id, name, prefix, lead_id) VALUES ($1, $2, 'Secfix rules', $3, $4)`,
+    [project, fx.orgId, `SF${run.slice(0, 6).toUpperCase()}`, admin]);
+  await fx.client.query(`INSERT INTO tasks (id, org_id, project_id, number, title, status, priority, created_by) VALUES ($1, $2, $3, 1, 'Ruled task', 'done', 'p2', $4)`,
+    [task, fx.orgId, project, admin]);
+  const name = `Running ${token('runs')}`;
+  const rule = await storedRule(member, name);
+  await handleWorkflowExecute({ id: randomUUID(), name: 'workflow-execute', attempts: 1,
+    data: { workflow_id: rule, task_id: task, actor_user_id: admin, org_id: fx.orgId } } as any);
+  const { rows } = await fx.client.query('SELECT content, user_id FROM task_comments WHERE task_id = $1', [task]);
+  assert.deepEqual(rows, [{ content: `Comment of ${name}`, user_id: admin }]);
+});
+
+// ─── 2. note_to_wiki ────────────────────────────────────────────────────────
+
+let memberDrive: Promise<string> | undefined;
+
+/** A document `member` made, in their own drive (a person has one). */
+async function ownDocument(label: string): Promise<{ id: string; title: string }> {
+  const { member } = fx.people;
+  memberDrive ??= fx.insertDrive({ kind: 'personal', ownerUserId: member, name: 'My drive' });
+  const drive = await memberDrive;
+  const title = `Own ${token(label)}`;
+  const id = await fx.insertDocument({ driveId: drive, title, json: { type: 'doc', content: [paragraph(`own-${label}-${run}`, `Own words ${token(label)}`)] } });
+  return { id, title };
+}
+
+/** A document the owner made in a private drive and shared with the team chat, which `member` is in. */
+async function chatSharedDocument(label: string): Promise<{ id: string; title: string }> {
+  const drive = await fx.insertDrive({ kind: 'private', name: `Private ${label}` });
+  const title = `Chat shared ${token(label)}`;
+  const id = await fx.insertDocument({ driveId: drive, title, json: { type: 'doc', content: [paragraph(`chat-${label}-${run}`, `Team only ${token(label)}`)] } });
+  await fx.share(id, { space: fx.spaces.team }, 'view');
+  return { id, title };
+}
+
+/** A document the owner made in the open Workspace drive. */
+async function openDriveDocument(label: string): Promise<{ id: string; title: string }> {
+  const title = `Open ${token(label)}`;
+  const id = await fx.insertDocument({ driveId: fx.workspaceDriveId, title, json: { type: 'doc', content: [paragraph(`open-${label}-${run}`, `Open words ${token(label)}`)] } });
+  return { id, title };
+}
+
+async function knowledgePages(title: string) {
+  const { rows } = await fx.client.query('SELECT scope, user_id, content FROM wiki_pages WHERE org_id = $1 AND title = $2', [fx.orgId, title]);
+  return rows as Array<{ scope: string; user_id: string; content: string }>;
+}
+
+async function privateChat(members: string[]): Promise<string> {
+  const id = randomUUID();
+  await fx.client.query('INSERT INTO spaces (id, org_id, name, type, created_by) VALUES ($1, $2, $3, $4, $5)',
+    [id, fx.orgId, `secfix-room-${id.slice(0, 6)}`, 'private', fx.people.owner]);
+  for (const user of members) {
+    await fx.client.query('INSERT INTO space_members (id, space_id, user_id) VALUES ($1, $2, $3)', [randomUUID(), id, user]);
+  }
+  return id;
+}
+
+/** `asker` asks Defty in `spaceId`; the stubbed model calls note_to_wiki on `noteId`. Returns the stored action, if any, and Defty's reply. */
+async function askDeftyToPublish(asker: string, spaceId: string, noteId: string) {
+  const callId = `toolu_secfix_${randomUUID().slice(0, 8)}`;
+  const content = 'Publish that to Knowledge';
+  const triggerId = randomUUID();
+  await fx.client.query('INSERT INTO messages (id, org_id, space_id, user_id, content) VALUES ($1, $2, $3, $4, $5)',
+    [triggerId, fx.orgId, spaceId, asker, content]);
+  nextResponses = [
+    { content: [{ type: 'tool_use', id: callId, name: 'note_to_wiki', input: { note_id: noteId, type: 'fact' } }], stop_reason: 'tool_use' },
+    { content: [{ type: 'text', text: 'Done.' }], stop_reason: 'end_turn' },
+  ];
+  await handleAgentReply({ id: randomUUID(), name: 'agent-reply', attempts: 1,
+    data: { orgId: fx.orgId, spaceId, messageId: triggerId, userId: asker, orgName: 'Secfix org', content } } as any, { io: null } as any);
+  const { rows: [action] } = await fx.client.query(
+    'SELECT id, approval_status, approval_tier, params FROM agent_actions WHERE org_id = $1 AND tool_use_id = $2', [fx.orgId, callId]);
+  const { rows: replies } = await fx.client.query(
+    'SELECT content FROM messages WHERE org_id = $1 AND space_id = $2 AND id <> $3 ORDER BY created_at, id', [fx.orgId, spaceId, triggerId]);
+  return { action: action as { id: string; approval_status: string; approval_tier: string; params: Record<string, unknown> } | undefined,
+    reply: replies.map((row) => String(row.content)).join('\n') };
+}
+
+/** A note_to_wiki card as it was stored before this change: pending, at the old `quick` tier. */
+async function storedCard(requester: string, noteId: string, title: string): Promise<string> {
+  const id = randomUUID();
+  await fx.client.query(`INSERT INTO agent_actions (id, org_id, user_id, source, action, params, approval_tier, approval_status)
+    VALUES ($1, $2, $3, 'native', 'note_to_wiki', $4::jsonb, 'quick', 'pending')`,
+  [id, fx.orgId, requester, JSON.stringify({ note_id: noteId, type: 'fact', resolved_note_title: title })]);
+  return id;
+}
+
+test('asked in chat at Autonomous trust, note_to_wiki waits as a full-review card that only its requester approves', { skip }, async () => {
+  const { member, admin } = fx.people;
+  await setTrust('autonomous');
+  const doc = await ownDocument('chat');
+  const room = await privateChat([member]);
+  const { action } = await askDeftyToPublish(member, room, doc.id);
+  assert.ok(action, 'the request is stored as a card');
+  assert.deepEqual([action.approval_status, action.approval_tier], ['pending', 'full']);
+  assert.deepEqual(await knowledgePages(doc.title), [], 'nothing is published before the requester approves');
+
+  // The requester is active, so the card is theirs alone: an admin is not its reviewer.
+  const byAdmin = await fx.request(admin, 'POST', `/api/agent/actions/${action.id}/approve`, {});
+  assert.equal(byAdmin.status, 404, await byAdmin.clone().text());
+  assert.deepEqual(await knowledgePages(doc.title), [], 'an admin cannot publish it for the requester');
+
+  const approved = await fx.request(member, 'POST', `/api/agent/actions/${action.id}/approve`, {});
+  assert.equal(approved.status, 200, await approved.clone().text());
+  const pages = await knowledgePages(doc.title);
+  assert.equal(pages.length, 1, 'published once the requester approves');
+  assert.deepEqual([pages[0]!.scope, pages[0]!.user_id], ['org', member]);
+  assert.ok(pages[0]!.content.includes(`Own words ${token('chat')}`));
+});
+
+test('asked in chat for a document someone shared with the chat, Defty stores no card and says why', { skip }, async () => {
+  const { member } = fx.people;
+  await setTrust('autonomous');
+  const doc = await chatSharedDocument('chatrefused');
+  const { action, reply } = await askDeftyToPublish(member, fx.spaces.team, doc.id);
+  assert.equal(action, undefined, 'no card for a document that is not the requester\'s to publish');
+  assert.ok(reply.includes(NOT_PUBLISHABLE), reply);
+  assert.deepEqual(await knowledgePages(doc.title), []);
+});
+
+test('as a step of an approved plan, note_to_wiki waits for its requester at every trust level, as the last step or one others depend on', { skip }, async () => {
+  const { member } = fx.people;
+  const dm = (await ensureDeftyDm(fx.orgId, member))!;
+  for (const trust of ['conservative', 'standard', 'autonomous'] as const) {
+    for (const shape of ['last', 'dependency'] as const) {
+      const label = `${trust}-${shape}`;
+      await setTrust(trust);
+      const doc = await ownDocument(`plan${trust.slice(0, 4)}${shape.slice(0, 4)}`);
+      const publish = { id: 'publish', description: 'Publish it', tool: 'note_to_wiki', params: { note_id: doc.id, type: 'fact' } };
+      const { plan_id: planId } = await createPlanRow({
+        org_id: fx.orgId, user_id: member, conversation_id: dm, title: `Publish ${label}`,
+        steps: shape === 'last' ? [publish]
+          : [publish, { id: 'remind', description: 'Then remind me', tool: 'create_reminder', params: { content: 'Check the page', remind_at: '2027-01-05T09:00:00Z' }, depends_on: ['publish'] }],
+      });
+      await fx.client.query(`UPDATE agent_plans SET status = 'approved' WHERE id = $1`, [planId]);
+      await executePlan(planId, fx.orgId, member);
+
+      const { rows: [plan] } = await fx.client.query('SELECT status, steps FROM agent_plans WHERE id = $1', [planId]);
+      assert.equal(plan.status, 'paused', `${label}: ${JSON.stringify(plan)}`);
+      assert.equal(plan.steps[0].status, 'waiting_approval', label);
+      const { rows: actions } = await fx.client.query(
+        'SELECT id, approval_status, approval_tier, user_id FROM agent_actions WHERE org_id = $1 AND plan_id = $2 AND action = $3', [fx.orgId, planId, 'note_to_wiki']);
+      assert.equal(actions.length, 1, label);
+      assert.deepEqual([actions[0].approval_status, actions[0].approval_tier, actions[0].user_id], ['pending', 'full', member], label);
+      assert.deepEqual(await knowledgePages(doc.title), [], `${label}: nothing is published by the plan alone`);
+
+      if (trust === 'autonomous' && shape === 'last') {
+        const approved = await fx.request(member, 'POST', `/api/agent/actions/${actions[0].id}/approve`, {});
+        assert.equal(approved.status, 200, await approved.clone().text());
+        assert.equal((await knowledgePages(doc.title)).length, 1, 'the step publishes once its requester approves it');
+      }
+    }
+  }
+});
+
+test('note_to_wiki never runs through direct execution: every caller gets a pending full-review card and nothing is published', { skip }, async () => {
+  const { member } = fx.people;
+  await setTrust('autonomous');
+  const doc = await ownDocument('direct');
+  for (const options of [undefined, { source: 'background' as const }, { source: 'plan' as const }]) {
+    const label = options?.source ?? 'no source';
+    const outcome = await executeActionDirect('note_to_wiki', { note_id: doc.id, type: 'fact' }, fx.orgId, member, null, 'auto', options);
+    assert.deepEqual([outcome.success, outcome.requiresApproval, outcome.approvalTier], [false, true, 'full'], `${label}: ${JSON.stringify(outcome)}`);
+    const { rows: [row] } = await fx.client.query('SELECT approval_status, approval_tier, executed_at FROM agent_actions WHERE id = $1', [outcome.actionId]);
+    assert.deepEqual(row, { approval_status: 'pending', approval_tier: 'full', executed_at: null }, label);
+  }
+  assert.deepEqual(await knowledgePages(doc.title), []);
+});
+
+test('a card stored before the change follows the document rule when its requester approves it', { skip }, async () => {
+  const { member } = fx.people;
+  await setTrust('standard');
+
+  // Shared with a chat the requester is in: no longer theirs to publish.
+  const shared = await chatSharedDocument('oldshared');
+  const refusedCard = await storedCard(member, shared.id, shared.title);
+  const refused = await fx.request(member, 'POST', `/api/agent/actions/${refusedCard}/approve`, {});
+  assert.equal(refused.status, 200, await refused.clone().text());
+  // A refused execution is an answer, not a server error: the card stays pending and says why.
+  const answer = await refused.json() as { status?: string; error?: string };
+  assert.deepEqual([answer.status, answer.error], ['pending', NOT_PUBLISHABLE], JSON.stringify(answer));
+  const { rows: [kept] } = await fx.client.query('SELECT approval_status, executed_at FROM agent_actions WHERE id = $1', [refusedCard]);
+  assert.deepEqual(kept, { approval_status: 'pending', executed_at: null });
+  assert.deepEqual(await knowledgePages(shared.title), [], 'the chat-shared document is not published');
+
+  // The requester's own document, and one in an open drive, still publish at the old tier.
+  for (const doc of [await ownDocument('oldown'), await openDriveDocument('oldopen')]) {
+    const card = await storedCard(member, doc.id, doc.title);
+    const approved = await fx.request(member, 'POST', `/api/agent/actions/${card}/approve`, {});
+    assert.equal(approved.status, 200, await approved.clone().text());
+    const pages = await knowledgePages(doc.title);
+    assert.equal(pages.length, 1, `${doc.title} is published`);
+    assert.deepEqual([pages[0]!.scope, pages[0]!.user_id], ['org', member]);
+  }
+});
+
+test('the document title kept for the card is shown to its requester only', async () => {
+  const requester = randomUUID();
+  const row = { id: randomUUID(), action: 'note_to_wiki', user_id: requester, approval_status: 'pending',
+    params: { note_id: randomUUID(), type: 'fact', resolved_note_title: 'Private plan for Q3' } };
+  assert.deepEqual(documentTextParamsForViewer(row, requester), row, 'the requester reads the title');
+  for (const shown of [documentTextParamsForViewer(row, randomUUID()), documentTextParamsForViewer({ ...row, user_id: null }, requester)]) {
+    assert.deepEqual(shown.params, { note_id: row.params.note_id, type: 'fact' }, 'anyone else reads the document by its id only');
+    assert.ok(!JSON.stringify(shown).includes('Private plan'), JSON.stringify(shown));
+  }
+});
+
+test('a fallback admin reviewer of a note_to_wiki card whose requester left reads no document title', { skip }, async () => {
+  const { admin } = fx.people;
+  const gone = await fx.addPerson({ role: 'member' });
+  const drive = await fx.insertDrive({ kind: 'personal', ownerUserId: gone, name: 'Gone drive' });
+  const title = `Left behind ${token('gone')}`;
+  const doc = await fx.insertDocument({ driveId: drive, title });
+  const card = await storedCard(gone, doc, title);
+  await fx.client.query('UPDATE org_members SET is_active = false WHERE org_id = $1 AND user_id = $2', [fx.orgId, gone]);
+  // The admin is the card's assigned reviewer, so its params are not redacted for them (D-003).
+  await fx.client.query('INSERT INTO agent_action_approvers (id, org_id, action_id, user_id) VALUES ($1, $2, $3, $4)', [randomUUID(), fx.orgId, card, admin]);
+
+  const pending = await fx.request(admin, 'GET', '/api/agent/actions/pending');
+  assert.equal(pending.status, 200, await pending.clone().text());
+  const { actions } = await pending.json() as { actions: Array<{ id: string; params: Record<string, unknown> }> };
+  const shown = actions.find((row) => row.id === card);
+  assert.ok(shown, 'the admin reviews the card in the requester\'s place');
+  assert.deepEqual(shown.params, { note_id: doc, type: 'fact' }, 'and reads the document by its id, not its title');
+});

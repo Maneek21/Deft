@@ -163,6 +163,16 @@ export function documentTextParamsForViewer<T extends { action: string; params?:
     const bytes = isRecord(sized.summary) && typeof sized.summary.content_bytes === 'number' ? sized.summary.content_bytes : 0;
     return { ...row, params: { ...sized, summary: EDIT_SUMMARY_HIDDEN, summary_bytes: bytes } };
   }
+  // A note_to_wiki card keeps its document's title for the card
+  // (resolved_note_title, workers/handlers/agent-reply.ts). The title is the
+  // requester's to read: anyone else, a fallback owner or admin reviewer
+  // included, reads the document by its id, through their own access to it.
+  if (row.action === NOTE_TO_WIKI_ACTION) {
+    if (!isRecord(row.params) || !Object.hasOwn(row.params, NOTE_TO_WIKI_TITLE_PARAM)
+      || (typeof row.user_id === 'string' && row.user_id === viewerId)) return row;
+    const { [NOTE_TO_WIKI_TITLE_PARAM]: _title, ...params } = row.params;
+    return { ...row, params };
+  }
   if (!isDraftTextAction(row.action)) return row;
   const outcomes: Record<string, unknown> = {};
   for (const key of ['result', 'after_state', 'before_state'] as const) {
@@ -198,6 +208,12 @@ const DOCUMENT_URL = /^\/d\/[A-Za-z0-9_.:-]{1,128}$/;
 
 /** The agent action that edits a document (M7). */
 const EDIT_DOCUMENT_ACTION = 'edit_document';
+
+/** The agent action that copies a document into Knowledge (lib/legacy-notes.ts NOTE_TO_WIKI_ACTION). */
+const NOTE_TO_WIKI_ACTION = 'note_to_wiki';
+
+/** The param a note_to_wiki card keeps its document's title in, for its requester's card. */
+export const NOTE_TO_WIKI_TITLE_PARAM = 'resolved_note_title';
 
 /** What anyone but its asker reads in place of an edit's summary (M7 consult O-F4). */
 export const EDIT_SUMMARY_HIDDEN = 'Document edit';

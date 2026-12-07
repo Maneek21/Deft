@@ -296,6 +296,24 @@ test('S2: every quick/auto-tier native tool classed destructive by name waits un
   }
 });
 
+// Lane SECFIX: note_to_wiki copies a document into a Knowledge page the whole
+// workspace reads, so it is held like a destructive call.
+test('SECFIX: note_to_wiki is full-tier and waits at every trust level, whatever tier a caller passes', () => {
+  assert.equal(TOOL_APPROVAL_TIERS.note_to_wiki, 'full');
+  assert.equal(getApprovalTier('note_to_wiki'), 'full');
+  assert.equal(isDestructiveAction('note_to_wiki'), true);
+  assert.equal(isDestructiveAction('note_to_wiki', { note_id: 'n1', type: 'fact' }), true);
+  assert.ok(ACTION_TOOLS.has('note_to_wiki'), 'it is a write, never run as a read');
+  for (const trust of TRUST_LEVELS) {
+    assert.equal(shouldAutoExecute('note_to_wiki', trust), false, trust);
+    for (const override of ['auto', 'quick', 'full'] as const) {
+      assert.equal(shouldAutoExecute('note_to_wiki', trust, { note_id: 'n1' }, override), false, `${trust} with a ${override} override`);
+    }
+  }
+  // The tools around it are not swept in.
+  for (const tool of ['create_note', 'wiki_write', 'add_knowledge', 'create_document']) assert.equal(isDestructiveAction(tool), false, tool);
+});
+
 // ─── 7. Wave 2 lane W2-a1 — approval classification gaps ────────────────────
 
 test('W2a1-a: destructive names match case-insensitively, with and without the MCP prefix', () => {

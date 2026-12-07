@@ -444,17 +444,19 @@ test('on the board of a project they belong to, a guest sees no restricted task 
   }
 });
 
-test('a guest cannot write workflow rules (a rule could assign them a hidden task); members still can', async () => {
+// Lane SECFIX: rule writes are for owners and admins (test/security-rank0-http-db.test.ts
+// covers members); a guest stays refused on each of them.
+test('a guest cannot write workflow rules (a rule could assign them a hidden task); an admin can', async () => {
   const rule = {
     name: 'gtv rule', trigger_type: 'task.status_changed', trigger_config: { to_status: 'done' },
     action_type: 'assign_to', action_config: { user_id: guest },
   };
   assert.equal((await call(guest, '/api/workflows', { method: 'POST', body: rule })).status, 403);
-  const created = await call(member, '/api/workflows', { method: 'POST', body: rule });
+  const created = await call(admin, '/api/workflows', { method: 'POST', body: rule });
   assert.equal(created.status, 201);
   assert.equal((await call(guest, `/api/workflows/${created.body.id}`, { method: 'PATCH', body: { name: 'x' } })).status, 403);
   assert.equal((await call(guest, `/api/workflows/${created.body.id}`, { method: 'DELETE' })).status, 403);
-  assert.equal((await call(member, `/api/workflows/${created.body.id}`, { method: 'DELETE' })).status, 200);
+  assert.equal((await call(admin, `/api/workflows/${created.body.id}`, { method: 'DELETE' })).status, 200);
 });
 
 test('a subtask parent must be a task the caller may see: hidden, missing and foreign parents answer alike', async () => {

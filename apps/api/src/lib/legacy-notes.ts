@@ -375,21 +375,29 @@ export async function readNoteDocument(orgId: string, userId: string, id: string
   };
 }
 
+/** The tool that copies a document into a Knowledge page the whole workspace reads. */
+export const NOTE_TO_WIKI_ACTION = 'note_to_wiki';
+
 /**
- * note_to_wiki's rule (C13, kept from notes): a document `userId` can open
- * that they created, that sits in an open drive, or that is shared with a
- * chat they are in. A document shared with them alone isn't theirs to
- * publish to the whole workspace. For a query over `documents`.
+ * What note_to_wiki answers for a document that is missing, that its
+ * requester cannot open, or that is not theirs to publish: one text, so the
+ * answer tells nothing about a document beyond the rule.
+ */
+export const NOTE_TO_WIKI_REFUSAL = 'That document cannot be published to Knowledge. You can publish a document you created, or one in a drive open to the whole workspace.';
+
+/**
+ * note_to_wiki's rule: a document `userId` can open that they created, or
+ * that sits in an open drive. A document shared with them, or with a chat
+ * they are in, isn't theirs to publish to the whole workspace: a Knowledge
+ * page is read by every member, guests and agents included
+ * (lib/wiki-visibility.ts), which is more people than the chat. For a query
+ * over `documents`.
  */
 export function promotableDocumentSql(userId: string, orgId: string): SQL {
   return sql`(${visibleDocumentCondition(userId, orgId)} AND (
     ${documents.created_by} = ${userId}
     OR EXISTS (SELECT 1 FROM drives promotable_drive WHERE promotable_drive.id = ${documents.drive_id}
-      AND promotable_drive.org_id = ${documents.org_id} AND promotable_drive.kind = 'open')
-    OR EXISTS (SELECT 1 FROM document_shares promotable_share
-      JOIN space_members promotable_seat ON promotable_seat.space_id = promotable_share.principal_id
-      WHERE promotable_share.document_id = ${documents.id} AND promotable_share.org_id = ${documents.org_id}
-        AND promotable_share.principal_type = 'space' AND promotable_seat.user_id = ${userId})))`;
+      AND promotable_drive.org_id = ${documents.org_id} AND promotable_drive.kind = 'open')))`;
 }
 
 /** The document a note_to_wiki names (a document id or an old note id), when `userId` may publish it, with its Markdown. */
