@@ -130,12 +130,10 @@ async function privateDrive(name = 'Files'): Promise<string> {
 }
 
 /**
- * Someone in both workspaces: `person` signs in to this one, `inOther` (a key for `call`) to the other, where
- * they hold full access to a private drive holding one file. Made once.
+ * Someone new in both workspaces: `person` signs in to this one, `inOther` (a key for `call`) to the other, where
+ * they alone hold full access to a private drive holding one file. A fresh one each call, so tests don't share it.
  */
-let otherMade: { person: string; inOther: string; fileId: string } | undefined;
-async function otherWorkspace() {
-  if (otherMade) return otherMade;
+async function otherWorkspace(): Promise<{ person: string; inOther: string; fileId: string }> {
   const person = await fx!.addPerson();
   await fx!.client.query('INSERT INTO org_members (id, org_id, user_id, role) VALUES ($1, $2, $3, $4)', [randomUUID(), fx!.otherOrgId, person, 'member']);
   tokens.set(person, (await createWebSession({ id: person, email: `${person}@drive-files.test`, org_id: fx!.orgId })).accessToken);
@@ -145,8 +143,7 @@ async function otherWorkspace() {
   await fx!.client.query('INSERT INTO drives (id, org_id, name, kind, created_by) VALUES ($1, $2, $3, $4, $5)', [driveId, fx!.otherOrgId, 'Elsewhere', 'private', person]);
   await fx!.addDriveMember(driveId, { user: person }, 'full');
   const file = await uploaded(inOther, driveId, 'elsewhere.txt');
-  otherMade = { person, inOther, fileId: file.id };
-  return otherMade;
+  return { person, inOther, fileId: file.id };
 }
 
 const audits = async (entityId: string): Promise<string[]> => (await fx!.client.query(
@@ -703,9 +700,14 @@ test('a star needs its person in the star’s workspace (the upgrade’s trigger
   );
   // ...and the same move for someone who is in both workspaces is allowed.
   const both = randomUUID();
-  await fx!.client.query('INSERT INTO drive_file_favorites (id, org_id, user_id, drive_file_id) VALUES ($1, $2, $3, $4)', [both, fx!.orgId, other.person, file.id]);
-  await fx!.client.query('UPDATE drive_file_favorites SET org_id = $1, drive_file_id = $2 WHERE id = $3', [fx!.otherOrgId, other.fileId, both]);
-  await fx!.client.query('DELETE FROM drive_file_favorites WHERE id = ANY($1::text[])', [[id, both]]);
+  try {
+    await fx!.client.query('INSERT INTO drive_file_favorites (id, org_id, user_id, drive_file_id) VALUES ($1, $2, $3, $4)', [both, fx!.orgId, other.person, file.id]);
+    await fx!.client.query('UPDATE drive_file_favorites SET org_id = $1, drive_file_id = $2 WHERE id = $3', [fx!.otherOrgId, other.fileId, both]);
+    const moved = (await fx!.client.query('SELECT org_id, drive_file_id FROM drive_file_favorites WHERE id = $1', [both])).rows[0];
+    assert.deepEqual({ ...moved }, { org_id: fx!.otherOrgId, drive_file_id: other.fileId });
+  } finally {
+    await fx!.client.query('DELETE FROM drive_file_favorites WHERE id = ANY($1::text[])', [[id, both]]);
+  }
 });
 
 test('Drive Home lists are the session’s workspace only, for someone in two workspaces', { skip: !url && SKIP }, async () => {
@@ -769,10 +771,12 @@ test('Drive Home lists for a guest follow their chat and the drive: gone when th
 });
 
 test('favourite files: newest star first, ties by id, whatever the files’ own edit times', { skip: !url && SKIP }, async () => {
-  const driveId = await privateDrive('Star order');
-  const older = await uploaded(who.member, driveId, 'older.txt');
-  const tieA = await uploaded(who.member, driveId, 'tie-a.txt');
-  const tieB = await uploaded(who.member, driveId, 'tie-b.txt');
+  // Only `full` can see this drive, so the edit time set below reaches nobody else's Recent.
+  const driveId = await fx!.insertDrive({ kind: 'private', name: 'Star order' });
+  await fx!.addDriveMember(driveId, { user: who.full }, 'full');
+  const older = await uploaded(who.full, driveId, 'older.txt');
+  const tieA = await uploaded(who.full, driveId, 'tie-a.txt');
+  const tieB = await uploaded(who.full, driveId, 'tie-b.txt');
   for (const file of [older, tieA, tieB]) assert.equal((await call(who.full, 'POST', `/${file.id}/favorite`)).status, 200);
   const setStar = (fileId: string, at: string) => fx!.client.query(
     'UPDATE drive_file_favorites SET created_at = $3 WHERE user_id = $1 AND drive_file_id = $2', [who.full, fileId, at]);
@@ -787,7 +791,12 @@ test('favourite files: newest star first, ties by id, whatever the files’ own 
 });
 
 test('recent files: the newest changes in drives the caller can view, at most 20', { skip: !url && SKIP }, async () => {
-  const driveId = await privateDrive('Recent');
+  // Its own reader, who can view only this drive, so no other test's files reach the list.
+  const reader = await fx!.addPerson();
+  tokens.set(reader, (await createWebSession({ id: reader, email: `${reader}@drive-files.test`, org_id: fx!.orgId })).accessToken);
+  const driveId = await fx!.insertDrive({ kind: 'private', name: 'Recent' });
+  await fx!.addDriveMember(driveId, { user: who.member }, 'edit');
+  await fx!.addDriveMember(driveId, { user: reader }, 'view');
   const ids: string[] = [];
   for (let at = 0; at < 22; at += 1) {
     const file = await uploaded(who.member, driveId, `recent-${at}.txt`);
@@ -799,9 +808,9 @@ test('recent files: the newest changes in drives the caller can view, at most 20
     assert.equal(res.status, 200);
     return (res.body.files as Array<{ id: string }>).map((row) => row.id);
   };
-  assert.deepEqual(await recent(who.viewer), ids.slice(0, 20), 'newest first, at most 20');
+  assert.deepEqual(await recent(reader), ids.slice(0, 20), 'newest first, at most 20');
   assert.deepEqual((await recent(who.member2)).filter((id) => ids.includes(id)), [], 'not in a drive they can’t view');
   assert.deepEqual((await recent(who.guest)).filter((id) => ids.includes(id)), []);
   assert.equal((await call(who.member, 'DELETE', `/${ids[0]}`)).status, 200);
-  assert.deepEqual(await recent(who.viewer), ids.slice(1, 21), 'a trashed file is left out and the next one takes its place');
+  assert.deepEqual(await recent(reader), ids.slice(1, 21), 'a trashed file is left out and the next one takes its place');
 });

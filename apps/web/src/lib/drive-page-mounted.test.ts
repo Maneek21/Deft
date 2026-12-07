@@ -129,8 +129,8 @@ type Mode = {
   stars?: Set<string>;
   /** The favourites GET's status (200 when not given); anything else answers an error. */
   starsStatus?: number;
-  /** Files in drives on, with these files in d1, and the caller's starred file ids. */
-  files?: { rows: Array<Record<string, unknown>>; stars: Set<string> };
+  /** Files in drives on, with these files in d1, the caller's starred file ids, and the starred files GET's status (200). */
+  files?: { rows: Array<Record<string, unknown>>; stars: Set<string>; status?: number };
 };
 
 /** GET /api/document-templates: the six built-in templates, one workspace template, no personal ones. */
@@ -230,6 +230,7 @@ async function open(browser: any, mode: Mode, options: Options = {}) {
     if (url.pathname === '/api/drive-files/capabilities' && mode.files) return send(200, { files_enabled: true, max_file_bytes: 1e8 });
     if (url.pathname === '/api/drive-files' && method === 'GET' && mode.files) return send(200, { files: mode.files.rows });
     if (url.pathname === '/api/drive-files/favorites' && method === 'GET' && mode.files) {
+      if ((mode.files.status ?? 200) !== 200) return send(mode.files.status!, { error: 'down', code: 'INTERNAL' });
       const starredFiles = mode.files.stars;
       return send(200, { files: mode.files.rows.filter((row) => starredFiles.has(row.id as string))
         .map((row) => ({ ...row, favorited_at: '2026-12-07T00:00:00.000Z' })) });
@@ -618,6 +619,22 @@ test('Drive page (DRIVEHOME): the row menu adds a document to Favourites and rem
     await withFiles.tab.waitForFunction(() => document.querySelectorAll('[data-starred]').length === 0);
     assert.deepEqual([...fileStars], []);
     await withFiles.tab.close();
+
+    // The starred files can't be read: no Favourites item on the file, while the document's (its list answered) is there.
+    const filesDown = await open(browser, { ...still('view'), stars: new Set(), files: { stars: new Set(), status: 500, rows: [{
+      id: 'file-1', drive_id: 'd1', folder_id: null, name: 'Budget.xlsx', size_bytes: 12_700, mime_type: 'application/octet-stream', kind: 'binary',
+      version_count: 1, preview: 'none', download_only: false, created_by: null, created_at: '2026-12-01T00:00:00.000Z', updated_by: null,
+      updated_at: '2026-12-02T00:00:00.000Z',
+    }] } });
+    await filesDown.tab.getByRole('link', { name: 'Budget.xlsx' }).waitFor();
+    await waitUntil(() => filesDown.events.includes('500 /api/drive-files/favorites'), 'the starred files answered 500');
+    await filesDown.tab.getByRole('button', { name: 'Actions for Budget.xlsx' }).click();
+    await filesDown.tab.getByRole('menuitem', { name: 'Copy link' }).waitFor();
+    assert.equal(await filesDown.tab.getByRole('menuitem', { name: /Favourites/ }).count(), 0, 'the file’s star waits');
+    await filesDown.tab.keyboard.press('Escape');
+    await filesDown.tab.getByRole('button', { name: 'Actions for Launch spec' }).click();
+    await filesDown.tab.getByRole('menuitem', { name: 'Add to Favourites' }).waitFor();
+    await filesDown.tab.close();
 
     // While the stars can't be read, the menu offers no Favourites item rather than a guess.
     const down = await open(browser, { ...still('view'), stars: new Set(['doc1']), starsStatus: 500 });
@@ -1265,7 +1282,9 @@ async function openIndex(browser: any, options: IndexOptions) {
   const starWrites: string[] = [];
   /** Every API path asked for, from the first load. */
   const requests: string[] = [];
-  await tab.route('**/*', (route: any) => {
+  /** While set, star writes (recorded first) and the documents favourites reads wait for these. */
+  const gates: { write?: Promise<void>; read?: Promise<void> } = {};
+  await tab.route('**/*', async (route: any) => {
     const request = route.request();
     const url = new URL(request.url());
     const send = (status: number, body: unknown) => route.fulfill({ status, contentType: 'application/json', body: JSON.stringify(body) });
@@ -1288,6 +1307,7 @@ async function openIndex(browser: any, options: IndexOptions) {
     if (url.pathname === '/api/drive-files/capabilities') return send(200, { files_enabled: home.files === true, max_file_bytes: 1e8 });
     if (url.pathname === '/api/documents/shared' && method === 'GET') return send(200, { documents: home.sharedDocuments ?? [] });
     if (url.pathname === '/api/documents/favorites' && method === 'GET') {
+      if (gates.read) await gates.read;
       if ((home.favoritesStatus ?? 200) !== 200) return send(home.favoritesStatus!, { error: 'down', code: 'INTERNAL' });
       return send(200, { documents: favoriteDocuments });
     }
@@ -1302,6 +1322,7 @@ async function openIndex(browser: any, options: IndexOptions) {
       const document = star[1] === 'documents';
       const id = decodeURIComponent(star[2]);
       starWrites.push(`${method} ${document ? 'document' : 'file'}:${id}`);
+      if (gates.write) await gates.write;
       if (home.refuse?.includes(`${document ? 'document' : 'file'}:${id}`)) {
         return send(403, { error: 'You can no longer open this.', code: 'FORBIDDEN' });
       }
@@ -1327,7 +1348,14 @@ async function openIndex(browser: any, options: IndexOptions) {
   const deadline = Date.now() + 6000;
   while (counts.me < 1 && Date.now() < deadline) await tab.waitForTimeout(50);
   await tab.waitForTimeout(400);
-  return { tab, counts, starWrites, requests };
+  return { tab, counts, starWrites, requests, gates };
+}
+
+/** A promise and the function that settles it. */
+function deferred() {
+  let release!: () => void;
+  const promise = new Promise<void>((resolve) => { release = resolve; });
+  return { promise, release };
 }
 
 /** The names a Drive Home table lists, in order. */
@@ -1419,14 +1447,52 @@ test('Drive Home (c): a double click sends one star; while the stars can’t be 
   const browser = await launch();
   try {
     const recentDocuments = [homeDoc({ id: 'notes', title: 'Notes', last_edited_at: '2026-12-07T09:00:00.000Z' })];
-    const { tab, starWrites } = await openIndex(browser, { userRole: 'member', home: { recentDocuments } });
+    const { tab, starWrites, requests, gates } = await openIndex(browser, { userRole: 'member', home: { recentDocuments } });
     const star = tab.getByRole('table', { name: 'Recent' }).getByRole('button', { name: 'Favourite Notes' });
-    await star.dblclick();
+    // The write is held: more clicks send nothing more.
+    const write = deferred();
+    gates.write = write.promise;
+    await star.click();
+    await waitUntil(() => starWrites.length === 1, 'the first click writes');
+    // Playwright waits for an aria-disabled button to be enabled; force sends the click anyway, as a person would.
+    await star.click({ force: true });
+    await star.click({ force: true });
+    await tab.waitForTimeout(200);
+    assert.deepEqual(starWrites, ['POST document:notes'], 'clicks while the write is out send nothing');
+    assert.equal(await star.getAttribute('aria-pressed'), 'true', 'the star shows the change at once');
+    assert.equal(await star.getAttribute('aria-disabled'), 'true');
+    // The write answers but the re-read is held: still busy, still one write.
+    const read = deferred();
+    gates.read = read.promise;
+    const readsBefore = requests.filter((p) => p === '/api/documents/favorites').length;
+    gates.write = undefined;
+    write.release();
+    await waitUntil(() => requests.filter((p) => p === '/api/documents/favorites').length > readsBefore, 'the re-read starts');
+    await star.click({ force: true });
+    await tab.waitForTimeout(200);
+    assert.deepEqual(starWrites, ['POST document:notes'], 'a click during the re-read sends nothing');
+    // The re-read answers: the star is free, and the next click unstars.
+    gates.read = undefined;
+    read.release();
     await tab.waitForFunction(() => document.querySelectorAll('[data-favorite-card]').length === 1);
-    await tab.waitForTimeout(300);
-    assert.deepEqual(starWrites, ['POST document:notes'], 'the second click waits for the first write');
-    assert.equal(await star.getAttribute('aria-pressed'), 'true');
+    await tab.waitForFunction(() => !document.querySelector('table[aria-label="Recent"] [data-star]')?.hasAttribute('aria-disabled'));
+    await star.click();
+    await tab.waitForFunction(() => document.querySelectorAll('[data-favorite-card]').length === 0);
+    assert.deepEqual(starWrites, ['POST document:notes', 'DELETE document:notes']);
     await tab.close();
+
+    // The starred files can't be read: a file's star waits, while a document's (its list answered) works.
+    const filesDown = await openIndex(browser, { userRole: 'member', home: {
+      files: true, favoriteFilesStatus: 500, recentDocuments,
+      recentFiles: [homeFile({ id: 'sheet', name: 'sheet.csv', mime_type: 'text/csv', kind: 'csv', drive_id: 'mine', updated_at: '2026-12-07T10:00:00.000Z' })],
+    } });
+    const recentDown = filesDown.tab.getByRole('table', { name: 'Recent' });
+    await recentDown.waitFor();
+    assert.equal(await recentDown.getByRole('button', { name: 'Favourite sheet.csv' }).isDisabled(), true, 'the file star waits');
+    assert.equal(await recentDown.getByRole('button', { name: 'Favourite Notes' }).isDisabled(), false, 'the document star works');
+    await filesDown.tab.getByText('Starred files couldn’t be loaded.').waitFor();
+    assert.deepEqual(filesDown.starWrites, []);
+    await filesDown.tab.close();
 
     const down = await openIndex(browser, { userRole: 'member', home: { recentDocuments, favoritesStatus: 500 } });
     await down.tab.getByText('Couldn’t load your favourites.').waitFor();
@@ -1480,6 +1546,20 @@ test('Drive Home (d): a refused star goes back, says why, and changes no list', 
     assert.equal(await tab.locator('[data-favorite-card]').count(), 0);
     await tab.getByText('Star a document or file and it shows up here.').waitFor();
     await tab.close();
+
+    // The same for a file.
+    const files = await openIndex(browser, { userRole: 'member', home: {
+      files: true, refuse: ['file:sheet'],
+      recentFiles: [homeFile({ id: 'sheet', name: 'sheet.csv', mime_type: 'text/csv', kind: 'csv', drive_id: 'mine', updated_at: '2026-12-07T10:00:00.000Z' })],
+    } });
+    await files.tab.getByRole('table', { name: 'Recent' }).getByRole('button', { name: 'Favourite sheet.csv' }).click();
+    const status = files.tab.getByRole('region', { name: 'Recent' }).getByRole('status');
+    await status.filter({ hasText: /\S/ }).waitFor();
+    assert.match(await status.innerText(), /no longer open|Could not add/);
+    assert.deepEqual(files.starWrites, ['POST file:sheet']);
+    await files.tab.waitForFunction(() => document.querySelector('table[aria-label="Recent"] [data-star]')?.getAttribute('aria-pressed') === 'false');
+    assert.equal(await files.tab.locator('[data-favorite-card]').count(), 0);
+    await files.tab.close();
   } finally {
     await browser.close();
   }
