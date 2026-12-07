@@ -27,7 +27,7 @@ It works in every engine, with three conditions:
 2. **`'wasm-unsafe-eval'` in the frame CSP.**
 3. **A raw-pixel image fallback for Safari**, driven by the missing-images signal; see "Images on Safari".
 
-Isolation was 14/14 in every engine, and the hostile file did nothing.
+Isolation was 14/14 in every engine for the WASM variants, and the hostile file did nothing. (The no-WASM variant counts one more check, "WASM compile blocked", which Mobile Safari 26.2 failed: see the iOS oddity below. Its other 13 held.)
 
 ## The frame
 
@@ -57,9 +57,9 @@ A srcdoc frame also inherits Deft's page CSP, and both policies apply. Deft's `'
 
 **Oddity, iOS only.** In the no-WASM variant, Mobile Safari 26.2 allowed `WebAssembly.compile` on the frame's main thread, even though `'wasm-unsafe-eval'` was absent. The worker was still blocked: its images stayed blank. So the design must not count on the CSP to keep WASM out on iOS. It doesn't need to, because isolation doesn't depend on it.
 
-## Isolation (14/14 in every engine)
+## Isolation (14/14 in every engine, WASM variants)
 
-All of these held in every engine:
+All of these held in every engine. One check depends on the variant: "WASM compile allowed" for the WASM variants and "WASM compile blocked" for the no-WASM one, which Mobile Safari 26.2 failed (the oddity above), so the no-WASM variant there is 13/14:
 
 - the frame's origin is `null`;
 - localStorage, cookies (WebKit's jar reads empty and keeps nothing), the parent DOM, fetch, `eval` and `new Function`, popups and top navigation are all blocked;
@@ -133,12 +133,13 @@ enableXfa: false, useWorkerFetch: false, disableRange: true, disableStream: true
 useSystemFonts: false, disableFontFace: false, useWasm: true, BinaryDataFactory: <port-backed>,
 cMapUrl / standardFontDataUrl / wasmUrl: "deft-asset:<kind>/" (resolved by the parent's manifest, never fetched),
 cMapPacked: true, maxImageSize: 24_000_000, canvasMaxAreaInBytes: 64 MiB, pdfBug: false,
+disableWorkerRendering: true (kept: rendering stays on the frame's main thread, the one the frame CSP and the probes cover),
 render: annotationMode DISABLE
 + fallback only: isOffscreenCanvasSupported: false, isImageDecoderSupported: false
 ```
 
 - Approved provisionally by the orchestrator: the two image settings, either always or as the fallback above. The council decides which.
-- Suggested addition, for the council: `isEvalSupported: false`, stated explicitly as defence in depth. pdf.js made no eval attempts here.
+- `isEvalSupported` is **not** set: 6.5.438's `getDocument` no longer reads it and pdf.js has no `new Function` path left, so it would be a no-op that looks like a control (council ruling 4). The build check that no `eval(`, `new Function` or dynamic `import(` is left covers that risk.
 
 ## Fonts
 
@@ -153,3 +154,7 @@ render: annotationMode DISABLE
 3. `'wasm-unsafe-eval'` in the frame CSP. Required: without it, three image types are blank everywhere.
 4. Whether Safari's OffscreenCanvas failure happens on real hardware. That can't be settled on CI; one check on a real Mac would.
 5. The iOS oddity: WASM compiled despite the frame CSP, on Mobile Safari 26.2's main thread.
+
+## Council ruling (summary)
+
+All three reviewers: APPROVE WITH CHANGES. Default image path + a worker boot probe (4×4 OffscreenCanvas → createImageBitmap; raw pixels at once if it throws) + the signal-driven re-open as the safety net; the import.meta rewrite with SHA-256 pin, exactly 2 replacements and no import.meta / `import(` / `eval(` / `new Function` left; 'wasm-unsafe-eval' with a hash-only script-src and an exact WASM file list; no isEvalSupported; real hardware (a GPU Mac, a real iPhone) before the viewer is switched on. Blocking in the viewer: B1 no silent blanks (a narrow worker→frame warning-count channel and three more corpus files), B2 the parent binds the document, B3 a kill path the frame can't defeat.

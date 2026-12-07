@@ -1,0 +1,61 @@
+# Throwaway spike (no PR), council ruling item 6: does Safari's OffscreenCanvas → ImageBitmap
+# failure (every image blank on the macos-15 VM) also happen on GitHub's GPU-accelerated
+# macOS runner? Real Safari only, the same corpus and variants as the macos-15 job.
+# Started by hand only; capped at 15 minutes (macos-15-xlarge is billed per minute).
+name: PDF frame spike (GPU Mac)
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  PDFJS_VERSION: 6.5.438
+  PILLOW_VERSION: 12.2.0
+
+jobs:
+  safari-gpu:
+    name: Real Safari (macos-15-xlarge, GPU)
+    runs-on: macos-15-xlarge
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: The machine and its GPU
+        run: |
+          sw_vers
+          sysctl -n machdep.cpu.brand_string
+          system_profiler SPDisplaysDataType | sed -n '1,40p'
+      - name: Tools (pinned)
+        run: |
+          set -euo pipefail
+          python -m pip install --quiet "pillow==${PILLOW_VERSION}"
+          mkdir -p "$RUNNER_TEMP/pkg"
+          cd "$RUNNER_TEMP/pkg" && npm pack --silent "pdfjs-dist@${PDFJS_VERSION}" && tar -xzf "pdfjs-dist-${PDFJS_VERSION}.tgz"
+      - name: Corpus and frames
+        run: |
+          set -euo pipefail
+          python -I spike/pdf-frame/gen_corpus.py "$RUNNER_TEMP/pkg/package" spike/pdf-frame/corpus 50
+          node spike/pdf-frame/build.mjs "$RUNNER_TEMP/pkg/package" spike/pdf-frame/frames
+      - name: Real Safari
+        env:
+          SPIKE_ROOT: ${{ github.workspace }}/spike/pdf-frame
+          SPIKE_OUT: ${{ github.workspace }}/spike-results
+          BIG: '1'
+        run: |
+          set -euo pipefail
+          mkdir -p "$SPIKE_OUT"
+          SPIKE_PKG="$RUNNER_TEMP/pkg/package" node spike/pdf-frame/run-report.mjs safari
+          osascript -e 'quit app "Safari"' || true
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: pdf-frame-spike-safari-gpu
+          path: spike-results/
+          retention-days: 14
