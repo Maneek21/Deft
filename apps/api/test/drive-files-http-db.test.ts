@@ -32,7 +32,7 @@ import { localFileStore } from '../src/lib/file-store.js';
 import { createWebSession } from '../src/lib/web-sessions.js';
 import { DEFAULT_WORKSPACE_LIMITS, _setVolumeStatsForTest, _setWorkspaceLimitsForTest } from '../src/lib/workspace-limits.js';
 import { authMiddleware } from '../src/middleware/auth.js';
-import { driveFileRoutes } from '../src/routes/drive-files.js';
+import { abandonedByReader, driveFileRoutes, failureLogLine } from '../src/routes/drive-files.js';
 import { fileServingRoutes } from '../src/routes/upload.js';
 import { setupDrivesFixture, type DrivesFixture } from './fixtures/drives-fixture.js';
 import { safeTestDatabaseUrl } from './fixtures/safe-test-database.js';
@@ -162,6 +162,108 @@ test('a member uploads into an open drive, lists, previews and downloads it; eve
   await (await app.request(`/api/drive-files/${file.id}/content?purpose=preview`, { headers: auth(who.member2) })).arrayBuffer();
   await (await app.request(`/api/drive-files/${file.id}/content?purpose=anything`, { headers: auth(who.member2) })).arrayBuffer();
   assert.deepEqual(await purposes(file.id), ['preview', 'download', 'preview', 'download']);
+});
+
+/** What console.error printed while `run` ran. */
+async function errorsLogged(run: () => Promise<void>): Promise<string[]> {
+  const lines: string[] = [];
+  const original = console.error;
+  console.error = (...args: unknown[]) => { lines.push(args.map(String).join(' ')); };
+  try {
+    await run();
+  } finally {
+    console.error = original;
+  }
+  return lines;
+}
+
+// Evidence run 47856712212 (#708): the API logged two 500s during the image previews that no
+// page saw. The file page cancels its image preview's fetch when it unmounts (and React's
+// development mode mounts it twice), and the cancelled read was answered as a server error.
+test('a download the reader gives up on is not a server error: nothing is logged and nothing is audited', { skip: !url && SKIP }, async () => {
+  const image = await uploaded(who.member, fx!.workspaceDriveId, 'abandoned.png', PNG, 'image/png');
+  const gone = new AbortController();
+  gone.abort();
+  let status = 0;
+  const logged = await errorsLogged(async () => {
+    const res = await app.request(`/api/drive-files/${image.id}/content?purpose=preview`, { headers: auth(who.member), signal: gone.signal });
+    status = res.status;
+    await res.body?.cancel();
+  });
+  assert.ok(status < 500, `an abandoned read answers below 500 (got ${status})`);
+  assert.deepEqual(logged, []);
+  assert.deepEqual(await purposes(image.id), [], 'nothing was read, so nothing is audited');
+  // The same request, still wanted, is served.
+  const res = await app.request(`/api/drive-files/${image.id}/content?purpose=preview`, { headers: auth(who.member) });
+  assert.equal(res.status, 200);
+  assert.deepEqual(Buffer.from(await res.arrayBuffer()), PNG);
+});
+
+test('only the reader leaving is a closed request; any other error is a 500 even after the reader left', () => {
+  const left = new AbortController();
+  left.abort();
+  assert.equal(abandonedByReader(left.signal, left.signal.reason), true);
+  assert.equal(abandonedByReader(left.signal, new DOMException('stopped', 'AbortError')), true);
+  assert.equal(abandonedByReader(left.signal, Object.assign(new Error('read failed'), { code: 'EIO' })), false);
+  assert.equal(abandonedByReader(left.signal, new DOMException('The operation timed out.', 'TimeoutError')), false);
+  assert.equal(abandonedByReader(new AbortController().signal, new DOMException('stopped', 'AbortError')), false);
+});
+
+test('a read that really fails is still a 500, logged by route, class and code', { skip: !url && SKIP }, async () => {
+  const file = await uploaded(who.member, fx!.workspaceDriveId, 'unreadable.txt');
+  const { rows } = await fx!.client.query(
+    'SELECT f.id, f.storage_key FROM drive_files d JOIN files f ON f.id = d.current_file_id WHERE d.org_id = $1 AND d.id = $2', [fx!.orgId, file.id]);
+  // The stored bytes can't be reached: the row's storage key is one the file store refuses
+  // (a corrupt row), so the read throws a plain Error, not "missing".
+  await fx!.client.query('UPDATE files SET storage_key = $2 WHERE id = $1', [rows[0].id, 'unreadable/../kickoff-notes.txt']);
+  try {
+    let status = 0;
+    const logged = await errorsLogged(async () => {
+      const res = await app.request(`/api/drive-files/${file.id}/content`, { headers: auth(who.member) });
+      status = res.status;
+      await res.body?.cancel();
+    });
+    assert.equal(status, 500, 'a failed read is a 500');
+    assert.deepEqual(logged, ['[drive-files] a request failed: GET /api/drive-files/:id/content Error'],
+      'the route and the class, never the message ("Invalid storage key") or a name');
+  } finally {
+    await fx!.client.query('UPDATE files SET storage_key = $2 WHERE id = $1', [rows[0].id, rows[0].storage_key]);
+  }
+});
+
+test('an id that is not a file id is a 404 on every read, never a 500', { skip: !url && SKIP }, async () => {
+  const file = await uploaded(who.member, fx!.workspaceDriveId, 'ids.txt');
+  const logged = await errorsLogged(async () => {
+    for (const id of ['not-a-uuid', '%00', 'x'.repeat(300), "1' OR '1'='1"]) {
+      const encoded = encodeURIComponent(id);
+      for (const path of [`/${encoded}`, `/${encoded}/versions`, `/${encoded}/preview`]) {
+        const res = await call(who.member, 'GET', path);
+        assert.equal(res.status, 404, `GET ${path}`);
+      }
+      const content = await app.request(`/api/drive-files/${encoded}/content`, { headers: auth(who.member) });
+      assert.equal(content.status, 404, `GET /${encoded}/content`);
+      await content.body?.cancel();
+      const version = await app.request(`/api/drive-files/${file.id}/content?version=${encoded}`, { headers: auth(who.member) });
+      assert.equal(version.status, 404, `GET /:id/content?version=${encoded}`);
+      await version.body?.cancel();
+    }
+  });
+  assert.deepEqual(logged, []);
+});
+
+test('a 500 logs the route template and the error’s class and code, never its message', () => {
+  const error = Object.assign(new TypeError('secret-plans.pdf could not be read: quarterly numbers'), { code: 'ERR_SOMETHING' });
+  const line = failureLogLine('GET', '/api/drive-files/:id/content', error);
+  assert.equal(line, '[drive-files] a request failed: GET /api/drive-files/:id/content TypeError code=ERR_SOMETHING');
+  // A Postgres error's code is found on its cause; a DOMException is named by its name.
+  const wrapped = new Error('Failed query: select … where name = $1', { cause: Object.assign(new Error('invalid input syntax'), { code: '22P02' }) });
+  assert.equal(failureLogLine('PATCH', '/api/drive-files/:id', wrapped), '[drive-files] a request failed: PATCH /api/drive-files/:id Error code=22P02');
+  assert.equal(failureLogLine('GET', null, new DOMException('The operation timed out.', 'TimeoutError')),
+    '[drive-files] a request failed: GET (no route) DOMException TimeoutError');
+  // Nothing from the request or the file can ride in on a code or a class name.
+  const odd = Object.assign(new Error('x'), { code: 'notes about kickoff.txt' });
+  assert.equal(failureLogLine('GET', '/api/drive-files/:id', odd), '[drive-files] a request failed: GET /api/drive-files/:id Error code=?');
+  assert.equal(failureLogLine('GET', '/api/drive-files/:id', 'a thrown string with a file name'), '[drive-files] a request failed: GET /api/drive-files/:id string');
 });
 
 test('an image downloads with its own type; PDF and HTML are attachments, HTML stored download-only; executables are refused', { skip: !url && SKIP }, async () => {
