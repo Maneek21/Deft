@@ -7,10 +7,16 @@
 // The caller cancels the fill when the component unmounts or the document changes before it has run, so a stale
 // document is never written and a destroyed editor is never touched.
 
-import type { Editor, JSONContent } from '@tiptap/core';
+import type { JSONContent } from '@tiptap/core';
 
 /** The part of a TipTap editor this needs (a test seam). */
-type EditorLike = { isDestroyed: boolean; commands: Pick<Editor['commands'], 'setContent' | 'clearContent'> };
+type EditorLike = {
+  isDestroyed: boolean;
+  commands: {
+    setContent(content: JSONContent, options?: { emitUpdate?: boolean }): boolean;
+    clearContent(emitUpdate?: boolean): boolean;
+  };
+};
 
 /**
  * Fills `editor` with `content` one microtask from now, unless the returned cancel is called first or the editor
