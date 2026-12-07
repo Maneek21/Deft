@@ -171,8 +171,14 @@ test('the hook listens to the events the server sends an approval\'s reviewers, 
   assert.match(attention, /const \[shown\] = await projectAttentionItemsForReader\(\[current\]\);\s*emitToUser\(current\.org_id, current\.user_id, event, shown\);/,
     'the item itself is the payload, projected for its reader');
   // Owner review (c): then a request's requester only for a reader who can see them.
-  assert.match(attention, /export async function projectAttentionItemsForReader<T extends ReaderItem>\(items: readonly T\[\]\): Promise<T\[\]> \{\s*return \(await withoutHiddenRequesters\(await withReaderDraftItemBodies\(items\)\)\)\.map\(projectAttentionItem\);\s*\}/,
-    'the projection is projectAttentionItem of each item, after the draft-body rule and then withoutHiddenRequesters');
+  // Lane SECFIX (ASTRA-02): last, a mention stored in a body is named for that reader.
+  assert.match(attention, /export async function projectAttentionItemsForReader<T extends ReaderItem>\(items: readonly T\[\]\): Promise<T\[\]> \{\s*return withMentionNames\(\(await withoutHiddenRequesters\(await withReaderDraftItemBodies\(items\)\)\)\.map\(projectAttentionItem\)\);\s*\}/,
+    'the projection is projectAttentionItem of each item, after the draft-body rule and then withoutHiddenRequesters, with mentions named last');
+  const mentionNames = readFileSync(new URL('../../../api/src/lib/mention-preview-text.ts', import.meta.url), 'utf8')
+    .match(/export async function withMentionNames[\s\S]*?\n\}\n/)?.[0];
+  assert.ok(mentionNames, 'lib/mention-preview-text.ts withMentionNames');
+  assert.deepEqual([...mentionNames.matchAll(/\{ \.\.\.items\[index\]!, ([^}]*) \}/g)].map((match) => match[1]), ['body: bodies[n] ?? null'],
+    'naming mentions replaces only the body too');
   const bodyRule = attention.match(/export async function withReaderDraftItemBodies[\s\S]*?\n\}\n/)?.[0];
   assert.ok(bodyRule, 'lib/attention.ts withReaderDraftItemBodies');
   const rewrites = [...bodyRule.matchAll(/\{ \.\.\.item, ([^}]*) \}/g)].map((match) => match[1]);
