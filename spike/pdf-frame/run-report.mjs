@@ -49,11 +49,11 @@ for (const variant of variantNames) {
   console.log(`[${result.engine}] ${variant}: worker=${r.worker ?? '-'} isolation ${Object.values(v.isolation).filter(Boolean).length}/${Object.keys(v.isolation).length}, corpus ${Object.entries(v.corpus).map(([k, ok]) => `${k.replace('.pdf', '')}:${ok ? 'ok' : v.noticed?.[k] ? 'FAIL(flagged)' : 'FAIL'}`).join(' ')}${r.fatal ? ` FATAL ${r.fatal}` : ''}`);
 }
 if (process.env.BIG === '1') {
-  const variant = variantNames.includes('modern-wasm') ? 'modern-wasm' : variantNames[0];
+  const variant = (variantNames.includes('modern-wasm-nobitmap') ? 'modern-wasm-nobitmap' : variantNames.includes('modern-wasm') ? 'modern-wasm' : variantNames[0]);
   if (opener === 'safari') { spawnSync('osascript', ['-e', 'quit app "Safari"']); await new Promise((r) => setTimeout(r, 3000)); }
   const r = await runOne(variant, [{ name: 'big.pdf' }], `big-${Date.now()}`, true, 300_000);
   const f = r.files?.['big.pdf'];
-  result.big = { open_ms: f?.openMs, first_page_ms: f?.firstPageMs, pages: f?.pages, ok: f?.ok, error: f?.error ?? r.fatal, webcontent_rss_baseline_mb: r.rssBaselineMb, webcontent_rss_peak_mb: r.rssPeakMb };
+  result.big = { variant, open_ms: f?.openMs, first_page_ms: f?.firstPageMs, pages: f?.pages, ok: f?.ok, page_mean: f?.page?.mean, images_missing: f?.imagesMissing, error: f?.error ?? r.fatal, webcontent_rss_baseline_mb: r.rssBaselineMb, webcontent_rss_peak_mb: r.rssPeakMb };
   console.log(`[${result.engine}] big.pdf:`, JSON.stringify(result.big));
 }
 writeFileSync(path.join(outDir, `spike-${result.engine}.json`), JSON.stringify(result, null, 2));

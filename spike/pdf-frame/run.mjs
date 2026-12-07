@@ -70,8 +70,8 @@ for (const engine of engines) {
     const big = [{ name: 'big.pdf' }];
     for (const [label, opts] of [['desktop', {}], ['phone, CPU x4', { phone: true, throttle: 4 }]]) {
       if (!browser.isConnected()) { await server2.close().catch(() => {}); await launch(); }
-      const r = await runVariant(browser, engine, variantNames.includes('modern-wasm') ? 'modern-wasm' : variantNames[0], big, { ...opts, sampleFrom: pid });
-      er[`big (${label})`] = { open_ms: r.files?.['big.pdf']?.openMs, first_page_ms: r.files?.['big.pdf']?.firstPageMs, pages: r.files?.['big.pdf']?.pages, ok: r.files?.['big.pdf']?.ok, error: r.files?.['big.pdf']?.error ?? r.fatal, rss_baseline_mb: r.rssBaselineMb, rss_peak_mb: r.rssPeakMb };
+      const r = await runVariant(browser, engine, (variantNames.includes('modern-wasm-nobitmap') ? 'modern-wasm-nobitmap' : variantNames.includes('modern-wasm') ? 'modern-wasm' : variantNames[0]), big, { ...opts, sampleFrom: pid });
+      er[`big (${label})`] = { open_ms: r.files?.['big.pdf']?.openMs, first_page_ms: r.files?.['big.pdf']?.firstPageMs, pages: r.files?.['big.pdf']?.pages, ok: r.files?.['big.pdf']?.ok, page_mean: r.files?.['big.pdf']?.page?.mean, images_missing: r.files?.['big.pdf']?.imagesMissing, variant: r.variant, error: r.files?.['big.pdf']?.error ?? r.fatal, rss_baseline_mb: r.rssBaselineMb, rss_peak_mb: r.rssPeakMb };
       console.log(`[${engine}] big.pdf ${label}:`, JSON.stringify(er[`big (${label})`]));
     }
   }
