@@ -67,6 +67,22 @@ for (const engine of engines) {
     console.log(`[${engine}] ${variant}: worker=${r.worker ?? '-'} isolation ${Object.values(v.isolation).filter(Boolean).length}/${Object.keys(v.isolation).length}, corpus ${Object.entries(v.corpus).map(([k, ok]) => `${k.replace('.pdf', '')}:${ok ? 'ok' : v.noticed?.[k] ? 'FAIL(flagged)' : 'FAIL'}`).join(' ')}${r.fatal ? ` FATAL ${r.fatal}` : ''}`);
   }
   if (process.env.BIG === '1') {
+    // Default pdf.js image path vs raw pixels (no OffscreenCanvas, no ImageDecoder), on the 50 MB
+    // file and the image-heavy page; "rendered" means no missing-image signal and a non-blank page.
+    er.timings = [];
+    for (const file of ['big.pdf', 'photos.pdf']) {
+      for (const config of ['modern-wasm', 'modern-wasm-nobitmap']) {
+        for (const [label, opts] of [['desktop', {}], ['phone, CPU x4', { phone: true, throttle: 4 }]]) {
+          let r;
+          try { r = await runVariant(browser, engine, config, [{ name: file }], { ...opts, sampleFrom: pid }); } catch (e) { r = { fatal: String(e.message).split('\n')[0] }; }
+          if (r.fatal) { await browser.close().catch(() => {}); await server2.close().catch(() => {}); await launch(); }
+          const f = r.files?.[file];
+          const row = { file, config: config === 'modern-wasm' ? 'default' : 'raw pixels', device: label, first_page_ms: f?.firstPageMs, open_ms: f?.openMs, rendered: Boolean(f?.ok && !f?.imagesMissing && f?.page?.mean < 250), page_mean: f?.page?.mean, images_missing: f?.imagesMissing, rss_peak_mb: r.rssPeakMb, error: f?.error ?? r.fatal };
+          er.timings.push(row);
+          console.log(`[${engine}] timing`, JSON.stringify(row));
+        }
+      }
+    }
     const big = [{ name: 'big.pdf' }];
     for (const [label, opts] of [['desktop', {}], ['phone, CPU x4', { phone: true, throttle: 4 }]]) {
       if (!browser.isConnected()) { await server2.close().catch(() => {}); await launch(); }

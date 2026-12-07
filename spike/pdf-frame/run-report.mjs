@@ -49,6 +49,17 @@ for (const variant of variantNames) {
   console.log(`[${result.engine}] ${variant}: worker=${r.worker ?? '-'} isolation ${Object.values(v.isolation).filter(Boolean).length}/${Object.keys(v.isolation).length}, corpus ${Object.entries(v.corpus).map(([k, ok]) => `${k.replace('.pdf', '')}:${ok ? 'ok' : v.noticed?.[k] ? 'FAIL(flagged)' : 'FAIL'}`).join(' ')}${r.fatal ? ` FATAL ${r.fatal}` : ''}`);
 }
 if (process.env.BIG === '1') {
+  result.timings = [];
+  for (const file of ['big.pdf', 'photos.pdf']) {
+    for (const config of ['modern-wasm', 'modern-wasm-nobitmap']) {
+      if (opener === 'safari') { spawnSync('osascript', ['-e', 'quit app "Safari"']); await new Promise((r) => setTimeout(r, 3000)); }
+      const r = await runOne(config, [{ name: file }], `t-${file}-${config}-${Date.now()}`, true, 300_000);
+      const f = r.files?.[file];
+      const row = { file, config: config === 'modern-wasm' ? 'default' : 'raw pixels', first_page_ms: f?.firstPageMs, open_ms: f?.openMs, rendered: Boolean(f?.ok && !f?.imagesMissing && f?.page?.mean < 250), page_mean: f?.page?.mean, images_missing: f?.imagesMissing, webcontent_rss_peak_mb: r.rssPeakMb, error: f?.error ?? r.fatal };
+      result.timings.push(row);
+      console.log(`[${result.engine}] timing`, JSON.stringify(row));
+    }
+  }
   const variant = (variantNames.includes('modern-wasm-nobitmap') ? 'modern-wasm-nobitmap' : variantNames.includes('modern-wasm') ? 'modern-wasm' : variantNames[0]);
   if (opener === 'safari') { spawnSync('osascript', ['-e', 'quit app "Safari"']); await new Promise((r) => setTimeout(r, 3000)); }
   const r = await runOne(variant, [{ name: 'big.pdf' }], `big-${Date.now()}`, true, 300_000);
