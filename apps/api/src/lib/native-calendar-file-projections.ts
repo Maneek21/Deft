@@ -1,7 +1,7 @@
 import { and, eq } from 'drizzle-orm';
 import { events, messageAttachments, messages, projects,
   spaces, taskAttachments, tasks } from '@deft/db/schema';
-import { getVisibleAttachment } from './attachment-access.js';
+import { driveFileOfAttachment, getVisibleAttachment } from './attachment-access.js';
 import { liveHumanCalendarEventCondition } from './calendar-event-visibility.js';
 import { db } from './db.js';
 import type { NativeResourceDisplay, NativeResourceSubject } from './native-resource-types.js';
@@ -73,6 +73,8 @@ export async function resolveNativeFileDisplay(
   subject: NativeResourceSubject,
   id: string,
 ): Promise<NativeResourceDisplay | null> {
+  // A drive file is shown by its drive (its name lives on drive_files), never projected here.
+  if (await driveFileOfAttachment(id, subject.org_id, db)) return null;
   const file = await getVisibleAttachment(id, subject.org_id, subject.user_id);
   if (!file || file.processing_status === 'blocked'
     || !(await parentChainInOrganization(subject, file))) return null;

@@ -64,6 +64,12 @@ export async function sweepExpiredStagedAttachments(params: {
         WHERE document_attachments.org_id = file.org_id
           AND document_attachments.file_id = file.id
       )
+      -- A drive file's version is never staged; kept out here as well.
+      AND NOT EXISTS (
+        SELECT 1 FROM drive_file_versions
+        WHERE drive_file_versions.org_id = file.org_id
+          AND drive_file_versions.file_id = file.id
+      )
     RETURNING file.storage_key
   `);
   const storageKeys = resultRows(result)

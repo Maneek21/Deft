@@ -477,7 +477,9 @@ export async function fileFactsInTx(tx: Tx, orgId: string, fileIds: Iterable<str
     SELECT moved_file.id, moved_file.uploaded_by, moved_file.storage_key,
       (moved_file.message_id IS NOT NULL OR moved_file.task_id IS NOT NULL
         OR EXISTS (SELECT 1 FROM message_attachments link WHERE link.org_id = moved_file.org_id AND link.file_id = moved_file.id)
-        OR EXISTS (SELECT 1 FROM task_attachments link WHERE link.org_id = moved_file.org_id AND link.file_id = moved_file.id)) AS attached,
+        OR EXISTS (SELECT 1 FROM task_attachments link WHERE link.org_id = moved_file.org_id AND link.file_id = moved_file.id)
+        -- A drive file's version belongs to its drive (lib/drive-file-guards.ts): never moved into a document.
+        OR EXISTS (SELECT 1 FROM drive_file_versions link WHERE link.org_id = moved_file.org_id AND link.file_id = moved_file.id)) AS attached,
       EXISTS (SELECT 1 FROM document_attachments link WHERE link.org_id = moved_file.org_id AND link.file_id = moved_file.id) AS in_document
     FROM files moved_file
     WHERE moved_file.org_id = ${orgId} AND moved_file.id = ANY(${sql.param(ids)}::text[])`));

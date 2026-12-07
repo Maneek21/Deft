@@ -30,6 +30,7 @@ import { files } from '@deft/db/schema';
 import type { jsonToText } from '@deft/doc-schema';
 import type { db } from './db.js';
 import { imageFileIds, replaceImagesExcept } from './document-images.js';
+import { notADriveFileSql } from './drive-file-guards.js';
 
 type JSONContent = Parameters<typeof jsonToText>[0];
 type Tx = Parameters<Parameters<typeof db.transaction>[0]>[0];
@@ -75,6 +76,7 @@ async function unlinkedOwnFiles(reader: Reader, orgId: string, uploaderId: strin
     sql`NOT EXISTS (SELECT 1 FROM message_attachments link WHERE link.org_id = ${files.org_id} AND link.file_id = ${files.id})`,
     sql`NOT EXISTS (SELECT 1 FROM task_attachments link WHERE link.org_id = ${files.org_id} AND link.file_id = ${files.id})`,
     sql`NOT EXISTS (SELECT 1 FROM document_attachments link WHERE link.org_id = ${files.org_id} AND link.file_id = ${files.id})`,
+    notADriveFileSql(files.id, files.org_id),
   ));
   return rows.map((row) => row.id);
 }

@@ -137,6 +137,8 @@ document's Markdown copy, an image of a Deft file is written as
 | `document_attachments.jsonl` | file a document uses | `document_id`, `file_id`, `in_current` (false for a file only older versions show), `added_by`, `created_at` |
 | `document_comments.jsonl` | comment thread on a document | `id`, `document_id`, `block_id`, `anchor` (`from`, `to`, `quote`), `body_json` (editor JSON), `author_user_id`, `agent_user_id` (the agent that wrote it, if any), `resolved_at`, `resolved_by`, `created_at`, `updated_at` |
 | `document_comment_replies.jsonl` | reply in a comment thread | `id`, `comment_id`, `body_json`, `author_user_id`, `agent_user_id`, `created_at`, `updated_at` |
+| `drive_files.jsonl` | file in a drive (its bytes are its versions' attachments) | `id`, `drive_id`, `folder_id`, `name`, `current_file_id`, `created_by`, `created_at`, `updated_at` |
+| `drive_file_versions.jsonl` | version of a file in a drive (one person: older versions only on drives they can edit, never a guest's) | `id`, `drive_file_id`, `version_number`, `file_id` (its attachment), `created_by`, `created_at` |
 | `files.jsonl` | attachment | `id`, `filename`, `mime_type`, `size_bytes`, `sha256` (of the bytes in this archive, or null), `recorded_sha256` (Deft's own, may be null), `uploaded_by`, `created_at`, `attached_to` (`{message_id}`, `{task_id}` or null), `included`, `archive_path` |
 | `modules.jsonl` | installed module (such as Contacts) | `id`, `module_id`, `slug`, `source`, `is_enabled`, `version`, `folder`, `created_at` |
 | `modules/<slug>/schema.json` | (one object) | the module's collections and their fields: `key`, `label`, `type`, `required`, `multiple`, `options`, `target_collection` |

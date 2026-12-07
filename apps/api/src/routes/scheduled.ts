@@ -9,6 +9,7 @@ import { extractLegacyAttachmentIds, MAX_MESSAGE_ATTACHMENTS } from '../lib/mess
 import { stagedAttachmentExpiry } from '../lib/attachment-retention.js';
 import { releaseScheduledMessageAttachments } from '../lib/scheduled-message-cancel.js';
 import { WorkspaceLimitError, assertScheduleRoom, limitResponse } from '../lib/workspace-limits.js';
+import { notADriveFileSql } from '../lib/drive-file-guards.js';
 
 export const scheduledRoutes = new Hono();
 
@@ -50,6 +51,7 @@ scheduledRoutes.post('/', async (c) => {
         eq(files.uploaded_by, user.id),
         isNull(files.message_id),
         isNull(files.task_id),
+        notADriveFileSql(files.id, files.org_id),
       ));
     if (availableFiles.length !== attachmentIds.length) {
       return c.json({ error: 'One or more attachments are unavailable', code: 'ATTACHMENT_NOT_FOUND' }, 404);
@@ -93,6 +95,7 @@ scheduledRoutes.post('/', async (c) => {
           eq(files.uploaded_by, user.id),
           isNull(files.message_id),
           isNull(files.task_id),
+          notADriveFileSql(files.id, files.org_id),
         ))
         .returning({ id: files.id });
       if (retained.length !== attachmentIds.length) {

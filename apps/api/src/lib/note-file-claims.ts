@@ -28,6 +28,7 @@ import { files } from '@deft/db/schema';
 import { noteFiles } from '@deft/db/note-files';
 import type { db } from './db.js';
 import { STAGED_ATTACHMENT_TTL_MS, stagedAttachmentExpiry } from './attachment-retention.js';
+import { notADriveFileSql } from './drive-file-guards.js';
 
 const CLAIM_BATCH = 500;
 const FILE_ID = /^[A-Za-z0-9_-]{1,64}$/;
@@ -187,9 +188,9 @@ const onTaskOrMessage = sql`(${files.message_id} IS NOT NULL OR ${files.task_id}
   OR EXISTS (SELECT 1 FROM task_attachments
     WHERE task_attachments.org_id = ${files.org_id} AND task_attachments.file_id = ${files.id}))`;
 
-/** The person saving a note may link this file: they uploaded it, as an image the editor shows, and it is on no task or message. */
+/** The person saving a note may link this file: they uploaded it, as an image the editor shows, and it is on no task or message and in no drive. */
 const linkable = (userId: string) => sql`(${files.uploaded_by} = ${userId} AND ${files.attachment_kind} = 'image'
-  AND ${files.processing_status} <> 'blocked' AND NOT ${onTaskOrMessage})`;
+  AND ${files.processing_status} <> 'blocked' AND NOT ${onTaskOrMessage} AND ${notADriveFileSql(files.id, files.org_id)})`;
 
 export type NoteFileSync = { linked: number; claimed: number; unlinked: number; restaged: number };
 

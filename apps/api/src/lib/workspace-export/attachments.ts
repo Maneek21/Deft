@@ -8,6 +8,7 @@ import { readableSpaceSql } from '../space-visibility.js';
 import { col } from './datasets.js';
 import { exportableTask } from './datasets-content.js';
 import { exportedDocumentFileSql } from './datasets-documents.js';
+import { exportedDriveFileVersionSql, isDriveFileVersionSql } from './datasets-drive-files.js';
 import { memberId, workspaceAuthor, type ExportContext } from './scope.js';
 import type { Snapshot } from './snapshot.js';
 import { assertArchivePath, type ArchiveFile, type ArchiveWriter } from './writer.js';
@@ -32,7 +33,9 @@ function attachableMessage(ctx: ExportContext, ref: SQL): SQL {
  * the export also keeps a guest to the files in the document, and the whole
  * workspace to files a live document links: exportedDocumentFileSql);
  * a file attached to nothing belongs to its uploader (note images are
- * document images since the notes move, F15).
+ * document images since the notes move, F15). A drive file's version is
+ * decided first, and by its drive alone (exportedDriveFileVersionSql): never
+ * its uploader's, and nothing in a drive's trash or a deleted drive.
  */
 export function visibleFilesSql(ctx: ExportContext): SQL {
   const userId = memberId(ctx);
@@ -41,6 +44,8 @@ export function visibleFilesSql(ctx: ExportContext): SQL {
       EXISTS (SELECT 1 FROM files other WHERE lower(other.storage_key) = lower(f.storage_key)
         AND other.org_id <> f.org_id) AS storage_shared,
       CASE
+        WHEN ${isDriveFileVersionSql(ctx.orgId, col('f.id'))}
+          THEN CASE WHEN ${exportedDriveFileVersionSql(ctx, col('f.id'))} THEN 'unattached' END
         WHEN typed.message_links + typed.task_links > 1 THEN 'ambiguous'
         WHEN typed.message_links = 1 THEN CASE WHEN ${attachableMessage(ctx, col('typed.message_id'))} THEN 'message' END
         WHEN typed.task_links = 1 THEN CASE WHEN ${exportableTask(ctx, col('typed.task_id'))} THEN 'task' END
