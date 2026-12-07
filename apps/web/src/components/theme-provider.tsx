@@ -2,7 +2,7 @@
 
 import { createContext, useContext, useLayoutEffect, useMemo, useSyncExternalStore } from 'react';
 import {
-  applyThemeClass, currentTheme, DEFAULT_THEME, storedTheme, THEME_STORAGE_KEY, type Theme,
+  applyThemeClass, currentTheme, DEFAULT_THEME, THEME_STORAGE_KEY, type Theme,
 } from '@/lib/theme-first-paint';
 
 type ThemeContextValue = {
@@ -52,9 +52,11 @@ export function ThemeProvider({ children }: { children: React.ReactNode }) {
 
   // Before paint, make sure the class is there. In production the script has already set it and this changes
   // nothing. In development React's Strict Mode remount resets <html> to the attributes in JSX, which clears the
-  // class; and a page that never ran the script (a test harness) has none.
+  // class; and a page that never ran the script (a test harness) has none: readTheme then falls back to the stored
+  // choice. The class comes first, never the store: what is on screen stays, even if another tab stored the other
+  // theme while this page was loading.
   useLayoutEffect(() => {
-    showTheme(storedTheme() ?? readTheme());
+    showTheme(readTheme());
   }, []);
 
   const value = useMemo<ThemeContextValue>(() => ({ theme, toggleTheme }), [theme]);
