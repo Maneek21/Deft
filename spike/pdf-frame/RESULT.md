@@ -190,4 +190,14 @@ After the rewrites the build requires zero matches of `import\s*\.\s*meta`, `\bi
 
   Chrome for Android, Edge, Samsung Internet and Android WebView mirror Chrome; iOS Safari mirrors Safari. Below the floor, the frame (before pdf.js runs) or the worker (at boot) reports `unsupported` at once, and the page shows the download card. Measuring the legacy build (pins, guard counts, whether it passes the zero guard) is a follow-up, not v1.
 - Process isolation of the sandboxed frame is the browser's: a frame whose main thread never yields can only be ended by the parent's deadlines if the engine runs it apart from the page.
-- S3: WebRTC is not governed by CSP; the corpus test records whether the frame can make an offer.
+- **S3: WebRTC is not governed by CSP** (rulings 7 Dec). Before pdf.js runs, `frame-check.js` removes `RTCPeerConnection`, `webkitRTCPeerConnection`, `RTCDataChannel`, `RTCRtpSender` and `RTCRtpReceiver` from the frame's window (undefined, non-configurable), and the frame's CSP has `frame-src 'none'; child-src 'none'`. A pdf.js bug that let code run in the frame could still find other paths. The frame holds only the PDF's own bytes, with no app data and no parentOrigin.
+
+  **Nested frame, per engine** (the corpus test appends an `about:blank` iframe in the frame and reads its window's `RTCPeerConnection`; CI run 47892350498 at `034a9858b`, Playwright 1.64.1). Recorded, not chased (ruling 7 Dec: no pinning of `createElement` or the iframe paths):
+
+  | Engine | Nested frame | Top-level constructors |
+  |---|---|---|
+  | Chromium 156 | `blocked: SecurityError` (its window can't be read) | undefined, non-configurable or absent |
+  | Firefox 157 | `blocked: SecurityError` | undefined, non-configurable or absent |
+  | WebKit 27.2 | `blocked: SecurityError` | undefined, non-configurable or absent |
+
+- **Real Safari and iOS have not been run; the CI WebKit pass is a proxy.** Playwright's WebKit is not Safari, and a blob: worker started from an opaque-origin (sandboxed, no allow-same-origin) frame is the kind of thing Safari has had its own rules about. (In CI, Playwright's WebKit routes blob: URLs through the test's request routing, which Chromium and Firefox do not; the corpus test now lets blob: through.) The Mac run's first check: one real PDF opening in Safari 26.2+ with the worker up, no download fallback, and the S3 probes.
