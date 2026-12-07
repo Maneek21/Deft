@@ -139,7 +139,7 @@ render: annotationMode DISABLE
 ```
 
 - Approved provisionally by the orchestrator: the two image settings, either always or as the fallback above. The council decides which.
-- `isEvalSupported` is **not** set: 6.5.438's `getDocument` no longer reads it and pdf.js has no `new Function` path left, so it would be a no-op that looks like a control (council ruling 4). The build check that no `eval(`, `new Function` or dynamic `import(` is left covers that risk.
+- `isEvalSupported` is **not** set: 6.5.438's `getDocument` no longer reads it, so it would be a no-op that looks like a control (council ruling 4). The built files have no `eval(` and no `Function(` call: the one `new Function` a plain text search finds in the worker is `new FunctionBasedShading`, a class name. Dynamic `import(` and `import.meta` do occur in the pinned inputs (six sites); the viewer's build rewrites or neutralises each one and then requires zero matches (see "Viewer build" below).
 
 ## Fonts
 
@@ -158,3 +158,36 @@ render: annotationMode DISABLE
 ## Council ruling (summary)
 
 All three reviewers: APPROVE WITH CHANGES. Default image path + a worker boot probe (4×4 OffscreenCanvas → createImageBitmap; raw pixels at once if it throws) + the signal-driven re-open as the safety net; the import.meta rewrite with SHA-256 pin, exactly 2 replacements and no import.meta / `import(` / `eval(` / `new Function` left; 'wasm-unsafe-eval' with a hash-only script-src and an exact WASM file list; no isEvalSupported; real hardware (a GPU Mac, a real iPhone) before the viewer is switched on. Blocking in the viewer: B1 no silent blanks (a narrow worker→frame warning-count channel and three more corpus files), B2 the parent binds the document, B3 a kill path the frame can't defeat.
+
+## Viewer build (7 Dec, `drive/pdf-viewer-v1`)
+
+The viewer is built from the pinned inputs by `apps/web/scripts/pdf-viewer/build.mjs`; any pin mismatch fails the build, so a pdf.js upgrade needs a new review. Each rewrite is anchored on a context string that must occur exactly once (orchestrator's ruling on the guard sites, 7 Dec):
+
+| Site | File | What it is | Reachable with our settings? | Build change |
+|---|---|---|---|---|
+| W1 | worker | JBIG2 Emscripten glue reads `import.meta.url` | Only into `new URL(".", a)` in a try; a SyntaxError in a classic worker | rewritten to `self.location.href` |
+| W2 | worker | OpenJPEG glue, the same | as W1 | rewritten to `self.location.href` |
+| W3 | worker | WasmImage's JS-decoder fallback, `import()` by address when WASM fails | Only if WASM fails | neutralised: rejects; the image reports "Unable to decode image" and the notice shows |
+| M1 | frame | NodeCanvasFactory `createRequire(import.meta.url)` | Node only | neutralised (`"about:invalid"`) |
+| M2 | frame | cross-origin workerSrc wrapper text `await import("…")` | Only with a workerSrc; we pass our own port | neutralised (`throw 0;`) |
+| M3 | frame | fake-worker `import(this.workerSrc)` | Only without a worker port | neutralised: rejects |
+
+After the rewrites the build requires zero matches of `import\s*\.\s*meta`, `\bimport\s*\(`, `\beval\s*\(`, `\bFunction\s*\(` and `importScripts` in the built worker and the frame module.
+
+- **WASM files shipped:** `jbig2.wasm` (JBIG2 and, in 6.5, CCITT) and `openjpeg.wasm`. Not `qcms_bg.wasm`: pdf.js loads it only with `useWorkerFetch` (off here, and its loader is a synchronous XHR the frame's `connect-src 'none'` blocks), so an ICCBased image uses its Alternate colour space. The corpus checks nothing asks for it.
+- **Signals counted (worker → frame, by index only):** 0 "Image exceeded maximum allowed size and was removed."; 1 "Unable to decode inline image: "; 2 "Unable to decode image "; 3 "getOperatorList - ignoring XObject: "; 4 "getTransferableImage - failed: "; 5 "Invalid stream: " (the parser dropped a stream); 6 `Filter "…" is not supported.` (a stream passed through raw); plus the main thread's "Dependent image isn't ready yet". 5 and 6 can be any stream, so the notice is generic: "Part of this file may not show here. Download it to see everything." Any signal re-opens the document once with raw pixels; if it comes back, the notice shows.
+
+### Known limits
+
+- **A JBIG2 stream that is garbage from its first byte decodes blank, with no warning.** `jbig2.wasm` returns a page of the default colour and pdf.js has nothing to report, so no warning-based signal can catch it. A JBIG2 scan cut short (a truncated upload) does raise index 3 and shows the notice.
+- **Browser floor.** The pinned modern build needs `Map.prototype.getOrInsertComputed` and `Uint8Array.prototype.toHex` on the main thread and in the worker. From MDN browser-compat-data:
+
+  | Built-in | Chrome / Edge | Firefox | Safari / iOS Safari |
+  |---|---|---|---|
+  | `Map.prototype.getOrInsertComputed` | 145 | 144 | 26.2 |
+  | `Uint8Array.prototype.toHex` | 140 | 133 | 18.2 |
+  | **Viewer floor** | **145** | **144** | **26.2** |
+
+  Chrome for Android, Edge, Samsung Internet and Android WebView mirror Chrome; iOS Safari mirrors Safari. Below the floor, the frame (before pdf.js runs) or the worker (at boot) reports `unsupported` at once, and the page shows the download card. Measuring the legacy build (pins, guard counts, whether it passes the zero guard) is a follow-up, not v1.
+- Process isolation of the sandboxed frame is the browser's: a frame whose main thread never yields can only be ended by the parent's deadlines if the engine runs it apart from the page.
+- S3: WebRTC is not governed by CSP; the corpus test records whether the frame can make an offer.
