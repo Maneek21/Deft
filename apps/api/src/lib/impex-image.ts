@@ -250,9 +250,30 @@ export function sanitizeXmlText(input: string): string {
   return out;
 }
 
+/** Removes unpaired UTF-16 surrogates without relying on ES2024 `String.prototype.toWellFormed`. */
+function stripLoneSurrogates(str: string): string {
+  let out = '';
+  for (let i = 0; i < str.length; i += 1) {
+    const code = str.charCodeAt(i);
+    if (code >= 0xd800 && code <= 0xdbff) {
+      if (i + 1 < str.length) {
+        const next = str.charCodeAt(i + 1);
+        if (next >= 0xdc00 && next <= 0xdfff) {
+          out += str[i]! + str[i + 1]!;
+          i += 1;
+        }
+      }
+      continue;
+    }
+    if (code >= 0xdc00 && code <= 0xdfff) continue;
+    out += str[i]!;
+  }
+  return out;
+}
+
 /** Truncates `str` to at most `maxUnits` UTF-16 code units without splitting surrogate pairs, and strips lone surrogates. */
 function truncateWellFormed(str: string, maxUnits: number): string {
-  const wellFormed = str.toWellFormed().replace(/\uFFFD/g, '');
+  const wellFormed = stripLoneSurrogates(str);
   if (wellFormed.length <= maxUnits) return wellFormed;
   let end = maxUnits;
   if (end > 0) {
@@ -271,9 +292,7 @@ function truncateWellFormed(str: string, maxUnits: number): string {
  */
 export function contentDispositionAttachment(title: string, extension: string): string {
   const ext = extension.startsWith('.') ? extension : `.${extension}`;
-  const sanitized = title
-    .toWellFormed()
-    .replace(/\uFFFD/g, '')
+  const sanitized = stripLoneSurrogates(title)
     .replace(/[\r\n\t\x00-\x1f\x7f"\\/:*?<>|]/g, ' ')
     .replace(/\s+/g, ' ')
     .trim();
