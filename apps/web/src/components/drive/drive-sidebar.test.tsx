@@ -4,7 +4,7 @@ import { createElement } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { SWRConfig } from 'swr';
 import { DRIVE_FILES_CAPABILITIES_KEY, driveFilesKey } from '@/lib/drive-files';
-import { DriveSidebarContent, DRIVES_KEY, driveTreeKey } from './drive-sidebar';
+import { branchFiles, DriveSidebarContent, DRIVES_KEY, driveTreeKey } from './drive-sidebar';
 
 const drive = (over: Record<string, unknown>) => ({
   id: 'x', name: 'X', icon: null, kind: 'private', system_key: null, role: 'full', default_role: null,
@@ -147,4 +147,23 @@ test('files off: no file rows even if a list is cached, and an empty drive says 
   });
   assert.doesNotMatch(markup, /kickoff-notes/);
   assert.match(markup, /Nothing here yet\./);
+});
+
+test('branchFiles: a failed refresh after a success lists no cached files and says so, as the drive page does', () => {
+  const on = { enabled: true, loading: false, failed: false };
+  const cached = { files: [fileRow('f1', 'kickoff-notes.txt', 'text/plain')] } as never;
+  assert.deepEqual(branchFiles(on, { data: cached }), { list: (cached as { files: unknown[] }).files, pending: false, failed: false });
+  const refused = branchFiles(on, { data: cached, error: new Error('403') });
+  assert.deepEqual(refused.list, [], 'no cached file rows once the list fails');
+  assert.equal(refused.failed, true);
+  assert.equal(refused.pending, false);
+  assert.deepEqual(branchFiles(on, { error: new Error('500') }), { list: [], pending: false, failed: true });
+  assert.deepEqual(branchFiles(on, {}), { list: [], pending: true, failed: false });
+});
+
+test('branchFiles: the switch unknown is pending, failed is failed, off lists nothing even with a cached list', () => {
+  const cached = { files: [fileRow('f1', 'kickoff-notes.txt', 'text/plain')] } as never;
+  assert.deepEqual(branchFiles({ enabled: false, loading: true, failed: false }, {}), { list: [], pending: true, failed: false });
+  assert.deepEqual(branchFiles({ enabled: false, loading: false, failed: true }, {}), { list: [], pending: false, failed: true });
+  assert.deepEqual(branchFiles({ enabled: false, loading: false, failed: false }, { data: cached }), { list: [], pending: false, failed: false });
 });

@@ -70,6 +70,23 @@ function TreeNodes({ nodes, depth, pathname, onNav }: { nodes: DriveTreeNode[]; 
 
 const FILES_FAILED = "Could not load this drive's files.";
 
+/**
+ * The files a sidebar branch lists. Like the drive page, any error on the
+ * list (a refresh that failed after an earlier success included) shows no
+ * file rows, cached or not, and says the files could not load.
+ */
+export function branchFiles(
+  caps: { enabled: boolean; loading: boolean; failed: boolean },
+  files: { data?: { files: DriveFileDto[] }; error?: unknown },
+): { list: DriveFileDto[]; pending: boolean; failed: boolean } {
+  const failed = caps.failed || (caps.enabled && files.error !== undefined);
+  return {
+    list: caps.enabled && !failed ? files.data?.files ?? [] : [],
+    pending: caps.loading || (caps.enabled && !files.data && files.error === undefined),
+    failed,
+  };
+}
+
 function DriveBranch({ drive, label, pathname, onNav }: { drive: DriveListItem; label: string; pathname: string; onNav?: () => void }) {
   const href = `/drive/${drive.id}`;
   const active = pathname === href;
@@ -80,9 +97,8 @@ function DriveBranch({ drive, label, pathname, onNav }: { drive: DriveListItem; 
   // known an empty branch says Loading, never "Nothing here yet".
   const fileCaps = useDriveFilesCapabilities();
   const files = useSWR<{ files: DriveFileDto[] }>(open && fileCaps.enabled ? driveFilesKey(drive.id) : null, fetchJson);
-  const filesPending = fileCaps.loading || (fileCaps.enabled && !files.data && !files.error);
-  const filesFailed = fileCaps.failed || (fileCaps.enabled && !files.data && files.error !== undefined);
-  const nodes = tree.data ? buildDriveTree({ ...tree.data, files: fileCaps.enabled ? files.data?.files ?? [] : [] }) : [];
+  const { list: fileList, pending: filesPending, failed: filesFailed } = branchFiles(fileCaps, files);
+  const nodes = tree.data ? buildDriveTree({ ...tree.data, files: fileList }) : [];
   return (
     <div>
       <div className="flex items-center">
