@@ -18,7 +18,7 @@
  * Run: pnpm --filter @deft/api test test/security-rank0-http-db.test.ts
  */
 import assert from 'node:assert/strict';
-import { randomUUID } from 'node:crypto';
+import { createHmac, randomUUID } from 'node:crypto';
 import { after, before, mock, test } from 'node:test';
 import { setupDrivesFixture, type DrivesFixture } from './fixtures/drives-fixture.js';
 import { safeTestDatabaseUrl } from './fixtures/safe-test-database.js';
@@ -72,6 +72,7 @@ const { ensureDeftyDm, ensureDeftyMembership } = await import('../src/lib/ensure
 const { documentTextParamsForViewer, receiptForViewer } = await import('../src/lib/document-draft-params.js');
 const { sanitizeActionParamsForReceipt } = await import('../src/lib/receipt-params.js');
 const { generateReceipt } = await import('../src/lib/receipts.js');
+const { env } = await import('../src/lib/env.js');
 
 const url = safeTestDatabaseUrl();
 const skip = !url;
@@ -446,11 +447,19 @@ test('a note_to_wiki receipt names the document by its id only: never signed wit
   const { rows: [stored] } = await fx.client.query('SELECT action_params_json FROM action_receipts WHERE action_id = $1', [signedNow]);
   assert.deepEqual(stored.action_params_json, { note_id: doc, type: 'fact' }, 'the title is never stored in a receipt');
 
-  // A receipt signed before this fix still holds the title in its row: it is shown without it.
+  // A receipt signed before this fix holds the title in its row, and its signature covers it.
   const signedBefore = await storedCard(gone, doc, title);
+  const sorted = (value: unknown): unknown => Array.isArray(value) ? value.map(sorted)
+    : value && typeof value === 'object'
+      ? Object.fromEntries(Object.keys(value).sort().map((key) => [key, sorted((value as Record<string, unknown>)[key])]))
+      : value;
+  const signatureBefore = createHmac('sha256', env.ENCRYPTION_KEY).update(JSON.stringify(sorted({
+    actionId: signedBefore, orgId: fx.orgId, actionName: 'note_to_wiki', params, decision: 'approved', decisionReason: null,
+    employeeId: null, proposer: 'defty', proposerId: gone, approverId: admin, resultHash: null,
+  }))).digest('hex');
   await fx.client.query(`INSERT INTO action_receipts (id, org_id, action_id, proposer, proposer_id, approver_id, decision, action_name, action_params_json, signature_hmac)
-    VALUES ($1, $2, $3, 'defty', $4, $5, 'approved', 'note_to_wiki', $6::jsonb, 'signed-before-the-fix')`,
-  [randomUUID(), fx.orgId, signedBefore, gone, admin, JSON.stringify(params)]);
+    VALUES ($1, $2, $3, 'defty', $4, $5, 'approved', 'note_to_wiki', $6::jsonb, $7)`,
+  [randomUUID(), fx.orgId, signedBefore, gone, admin, JSON.stringify(params), signatureBefore]);
 
   await fx.client.query('UPDATE org_members SET is_active = false WHERE org_id = $1 AND user_id = $2', [fx.orgId, gone]);
   // The admin is each card's assigned reviewer, so a receipt's content is not redacted for them (D-003).
@@ -460,7 +469,18 @@ test('a note_to_wiki receipt names the document by its id only: never signed wit
   const now = await readReceipt(signedNow);
   assert.deepEqual(now.receipt.action_params_json, { note_id: doc, type: 'fact' });
   assert.equal(now.verified, true, 'the signature covers what was stored');
+  // The older receipt is shown without the title and still verifies: the
+  // signature is checked against the stored row, before anything is left out.
   const before = await readReceipt(signedBefore);
   assert.deepEqual(before.receipt.action_params_json, { note_id: doc, type: 'fact' });
-  for (const shown of [now, before]) assert.ok(!JSON.stringify(shown).includes('Receipt secret'), JSON.stringify(shown));
+  assert.equal(before.verified, true, 'a receipt signed with the title still verifies');
+
+  // Leaving the title out for the reader does not hide a changed row: it no longer verifies.
+  await fx.client.query(`UPDATE action_receipts SET action_params_json = jsonb_set(action_params_json, '{resolved_note_title}', '"Receipt secret, changed"')
+    WHERE action_id = $1`, [signedBefore]);
+  const changed = await readReceipt(signedBefore);
+  assert.equal(changed.verified, false, 'a receipt whose stored title was changed does not verify');
+  assert.deepEqual(changed.receipt.action_params_json, { note_id: doc, type: 'fact' });
+
+  for (const shown of [now, before, changed]) assert.ok(!JSON.stringify(shown).includes('Receipt secret'), JSON.stringify(shown));
 });
