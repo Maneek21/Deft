@@ -135,7 +135,7 @@ async function readFor(tool: DocumentReadToolName, args: unknown, orgId: string,
   const params = isRecord(args) ? args : {};
   if (tool === 'sheet_read_range') {
     const { result } = await readSheetRangeForAgent(orgId, readerId, params);
-    return isRecord(result) && typeof result.error === 'string' ? failure(result) : textResult(result);
+    return 'error' in result ? failure(result) : textResult(result);
   }
   const { result } = await runDocumentReadTool(READ_TOOL[tool], params, orgId, readerId);
   return isRecord(result) && typeof result.error === 'string' ? failure(result) : textResult(result);

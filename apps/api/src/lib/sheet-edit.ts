@@ -395,15 +395,12 @@ export function applySheetOpsToSnapshot(
         for (const colId of next.cols) delete next.cells[cellKey(rid, colId)];
       }
       // Rewrite surviving formulas whose range endpoints touched deleted rows.
-      for (const [k, v] of Object.entries(next.cells)) {
-        if (typeof v !== 'string' || !v.startsWith('=')) continue;
-        const rewritten = rewriteDeletedRangeEndpoints(v, rowsBefore, next.cols, removedHere, new Set());
-        if (rewritten !== v) {
-          if (!formulaRewriteBefore.has(k) && typeof base.cells[k] === 'string') {
-            formulaRewriteBefore.set(k, base.cells[k] as string);
-          }
-          next.cells[k] = rewritten;
+      const rowRewrites = rewriteDeletedRangeEndpoints(next.cells, rowsBefore, next.cols, removedHere, new Set());
+      for (const [k, rewritten] of Object.entries(rowRewrites)) {
+        if (!formulaRewriteBefore.has(k) && typeof base.cells[k] === 'string') {
+          formulaRewriteBefore.set(k, base.cells[k] as string);
         }
+        next.cells[k] = rewritten;
       }
     } else if (op.op === 'insert_cols') {
       if (next.cols.length + op.columns.length > SHEET_LIMITS.maxCols) {
@@ -453,15 +450,12 @@ export function applySheetOpsToSnapshot(
         }
         for (const rowId of next.rows) delete next.cells[cellKey(rowId, cid)];
       }
-      for (const [k, v] of Object.entries(next.cells)) {
-        if (typeof v !== 'string' || !v.startsWith('=')) continue;
-        const rewritten = rewriteDeletedRangeEndpoints(v, next.rows, colsBefore, new Set(), removedHere);
-        if (rewritten !== v) {
-          if (!formulaRewriteBefore.has(k) && typeof base.cells[k] === 'string') {
-            formulaRewriteBefore.set(k, base.cells[k] as string);
-          }
-          next.cells[k] = rewritten;
+      const colRewrites = rewriteDeletedRangeEndpoints(next.cells, next.rows, colsBefore, new Set(), removedHere);
+      for (const [k, rewritten] of Object.entries(colRewrites)) {
+        if (!formulaRewriteBefore.has(k) && typeof base.cells[k] === 'string') {
+          formulaRewriteBefore.set(k, base.cells[k] as string);
         }
+        next.cells[k] = rewritten;
       }
     } else if (op.op === 'set_column') {
       const idx = resolveColIndex(op.col, next.cols);
@@ -1099,13 +1093,13 @@ export async function applySheetSuggestionProposal(i: {
         }
 
         if (deletedRowIds.size > 0 || deletedColIds.size > 0) {
-          for (const [ck, val] of Object.entries(next.cells)) {
-            if (typeof val !== 'string' || !val.startsWith('=')) continue;
-            const rewritten = rewriteDeletedRangeEndpoints(val, rowsBeforeDel, colsBeforeDel, deletedRowIds, deletedColIds);
-            if (rewritten !== val) {
-              formula_rewrites.push({ cellKey: ck, beforeRaw: val, afterHash: cellHash(rewritten)! });
-              next.cells[ck] = rewritten;
+          const rewrites = rewriteDeletedRangeEndpoints(next.cells, rowsBeforeDel, colsBeforeDel, deletedRowIds, deletedColIds);
+          for (const [ck, rewritten] of Object.entries(rewrites)) {
+            const beforeVal = next.cells[ck];
+            if (typeof beforeVal === 'string') {
+              formula_rewrites.push({ cellKey: ck, beforeRaw: beforeVal, afterHash: cellHash(rewritten)! });
             }
+            next.cells[ck] = rewritten;
           }
         }
 
