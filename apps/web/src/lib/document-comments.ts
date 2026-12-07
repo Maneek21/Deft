@@ -17,10 +17,12 @@ export type CommentThread = {
   id: string; block_id: string | null; anchor: CommentAnchor | null; body_json: unknown; author: CommentPerson; agent: CommentPerson;
   replies: CommentReply[]; resolved_at: string | null; resolved_by: CommentPerson; orphaned: boolean; created_at: string; updated_at: string;
 };
+/** A new text-selection comment draft. */
+export type TextCommentDraft = { block_id: string; anchor: { from: string; to: string; quote: string } };
+/** A new spreadsheet cell/range comment draft (corners only). */
+export type SheetCommentDraft = { block_id: string; anchor: SheetCommentAnchorInput; label: string };
 /** A new thread waiting for its text: either a text selection or a spreadsheet cell/range (corners only). */
-export type CommentDraft =
-  | { block_id: string; anchor: { from: string; to: string; quote: string } }
-  | { block_id: string; anchor: SheetCommentAnchorInput; label: string };
+export type CommentDraft = TextCommentDraft | SheetCommentDraft;
 /** An open thread's place in the text, for the editor's highlights. */
 export type CommentHighlight = { id: string; from: string; to: string };
 
