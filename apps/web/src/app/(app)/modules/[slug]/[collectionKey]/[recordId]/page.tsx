@@ -18,7 +18,8 @@ import { ModuleIncomingRecords } from '@/components/modules/module-incoming-reco
 import { ModuleResourceRelations } from '@/components/modules/module-resource-relations';
 import { ModuleMergeHistory } from '@/components/modules/module-merge-history';
 import { ModuleRecordTaskLinks } from '@/components/modules/module-record-task-links';
-import { ModuleErrorState, ModuleLoadingState } from '@/components/modules/module-primitives';
+import { ModuleErrorState, ModuleGuestNoAccessState, ModuleLoadingState } from '@/components/modules/module-primitives';
+import { isModuleGuestRefusal } from '@/lib/module-request-error';
 import { api } from '@/lib/api';
 import { useAuth } from '@/lib/auth-context';
 import { moduleListBackHref, moduleRecordHrefFromReturnContext } from '@/lib/module-list-context';
@@ -123,6 +124,8 @@ export default function ModuleRecordDetailPage() {
   if (moduleState.isLoading || recordState.isLoading) return <ModuleLoadingState label="Loading record…" />;
   if (moduleState.error || recordState.error || !installedModule || !record || !collection || record.collectionKey !== collection.key) {
     const error = moduleState.error ?? recordState.error;
+    // The same state as the App page, so a guest cannot tell a real record's link from a made-up one.
+    if (isModuleGuestRefusal(error, user?.role)) return <ModuleGuestNoAccessState />;
     return (
       <ModuleErrorState
         message={error instanceof Error ? error.message : 'This record was not found or is no longer available.'}

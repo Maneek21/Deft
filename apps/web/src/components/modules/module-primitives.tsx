@@ -10,6 +10,7 @@ import {
   Database,
   FolderKanban,
   Loader2,
+  Lock,
   Package,
   RefreshCw,
   TableProperties,
@@ -69,6 +70,21 @@ export function ModuleErrorState({
       >
         <RefreshCw size={14} /> Retry
       </button>
+    </div>
+  );
+}
+
+/** What a guest sees in place of an App or a record: no Retry, and nothing about what exists. */
+export function ModuleGuestNoAccessState() {
+  return (
+    <div className="flex min-h-[240px] flex-col items-center justify-center gap-3 px-5 text-center" role="status">
+      <span className="flex h-10 w-10 items-center justify-center rounded-xl" style={{ background: 'var(--surface-container-high)', color: 'var(--on-surface-variant)' }}>
+        <Lock size={20} aria-hidden />
+      </span>
+      <div>
+        <p className="text-[0.875rem] font-semibold" style={{ color: 'var(--on-surface)' }}>Apps aren’t available to guests</p>
+        <p className="mt-1 max-w-sm text-[0.75rem]" style={{ color: 'var(--on-surface-variant)' }}>Apps are open to workspace members only.</p>
+      </div>
     </div>
   );
 }

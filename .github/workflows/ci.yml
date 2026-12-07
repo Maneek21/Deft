@@ -186,6 +186,7 @@ jobs:
           src/lib/module-views-hostile.test.ts
           src/lib/module-board.test.ts
           src/lib/module-status-rules.test.ts
+          src/lib/module-request-error.test.ts
           src/lib/upload-errors-readable.test.ts
           src/lib/upload-errors-hostile.test.ts
           test/upload-refusal-messages.test.tsx

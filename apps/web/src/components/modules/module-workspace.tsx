@@ -36,9 +36,11 @@ import {
 } from '@/lib/module-calendar';
 import {
   ModuleErrorState,
+  ModuleGuestNoAccessState,
   ModuleIcon,
   ModuleLoadingState,
 } from '@/components/modules/module-primitives';
+import { isModuleGuestRefusal } from '@/lib/module-request-error';
 import { api } from '@/lib/api';
 import { getAppNavigationItems, getAppNavigationModuleOwner } from '@/lib/app-navigation';
 import { APPS_ENABLED } from '@/lib/feature-flags';
@@ -344,6 +346,7 @@ export function ModuleWorkspace() {
 
   if (moduleState.isLoading) return <ModuleLoadingState label="Loading app…" />;
   if (moduleState.error || !installedModule) {
+    if (isModuleGuestRefusal(moduleState.error, user?.role)) return <ModuleGuestNoAccessState />;
     return (
       <ModuleErrorState
         message={moduleState.error instanceof Error ? moduleState.error.message : 'This app was not found.'}
@@ -355,7 +358,7 @@ export function ModuleWorkspace() {
   return (
     <div className="flex h-full min-h-0 flex-1 flex-col overflow-hidden">
       <header
-        className="flex flex-shrink-0 items-start gap-3 px-4 py-3 md:items-center md:px-6 md:py-4"
+        className="flex flex-shrink-0 flex-wrap items-start gap-x-3 gap-y-2 px-4 py-3 sm:flex-nowrap md:items-center md:px-6 md:py-4"
         style={{ borderBottom: '1px solid var(--ghost-border)' }}
       >
         <span
@@ -374,7 +377,8 @@ export function ModuleWorkspace() {
             {installedModule.manifest.description ?? 'Records, fields and views for your workspace.'}
           </p>
         </div>
-        <div className="flex flex-shrink-0 items-center gap-2">
+        {/* On a phone the buttons take their own row, so the name is not cut short. */}
+        <div className="flex w-full flex-shrink-0 items-center gap-2 empty:hidden sm:w-auto">
           {!hasAuthoritativeAppNavigation && <Link href={`/modules/${encodeURIComponent(slug)}?workspace=follow-ups`} aria-current={showFollowUps ? 'page' : undefined} className="flex min-h-10 items-center rounded-full px-4 text-xs font-medium" style={{ background: showFollowUps ? 'var(--bg-active)' : 'var(--surface-container-low)', color: 'var(--primary)' }}>Linked tasks</Link>}
           {canManage && (
             <Link
