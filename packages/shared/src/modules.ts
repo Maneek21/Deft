@@ -42,6 +42,7 @@ export const MODULE_LIMITS = Object.freeze({
   search_subtitle_chars: 300,
   search_text_chars: 10_000,
   operation_page_size: 100,
+  calendar_date_fields: 8,
 } as const);
 
 const MANIFEST_UNSAFE_TEXT =
@@ -353,6 +354,14 @@ export const ModuleViewSchema = z.discriminatedUnion('type', [
     type: z.literal('timeline'),
     start_field: ModuleFieldKeySchema,
     end_field: ModuleFieldKeySchema.optional(),
+  }),
+  z.strictObject({
+    ...moduleViewCommonShape,
+    type: z.literal('calendar'),
+    // The date the month grid opens on; `date_fields` is the list the viewer
+    // can switch between (every date field of the record type when omitted).
+    date_field: ModuleFieldKeySchema,
+    date_fields: z.array(ModuleFieldKeySchema).min(1).max(MODULE_LIMITS.calendar_date_fields).optional(),
   }),
   z.strictObject({ ...moduleViewCommonShape, type: z.literal('form') }),
   z.strictObject({ ...moduleViewCommonShape, type: z.literal('detail') }),
@@ -670,6 +679,34 @@ export const ModuleCollectionSchema = z
                 code: 'custom',
                 path: ['views', viewIndex],
                 message: `Timeline field must be a date or datetime: ${fieldKey}`,
+              });
+            }
+          });
+        }
+
+        if (view.type === 'calendar') {
+          const calendarFields = view.date_fields ?? [view.date_field];
+          addDuplicateIssues(calendarFields, ['views', viewIndex, 'date_fields'], ctx, 'Calendar date fields');
+          if (!calendarFields.includes(view.date_field)) {
+            ctx.addIssue({
+              code: 'custom',
+              path: ['views', viewIndex, 'date_fields'],
+              message: `Calendar date_fields must include date_field: ${view.date_field}`,
+            });
+          }
+          [...new Set([view.date_field, ...calendarFields])].forEach((fieldKey) => {
+            const field = fieldByKey.get(fieldKey);
+            if (!field) {
+              ctx.addIssue({
+                code: 'custom',
+                path: ['views', viewIndex],
+                message: `Calendar references unknown field: ${fieldKey}`,
+              });
+            } else if (field.type !== 'date' && field.type !== 'datetime') {
+              ctx.addIssue({
+                code: 'custom',
+                path: ['views', viewIndex],
+                message: `Calendar field must be a date or datetime: ${fieldKey}`,
               });
             }
           });

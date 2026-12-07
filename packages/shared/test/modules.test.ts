@@ -199,6 +199,41 @@ describe('deft.module.json v1 manifest', () => {
     assert.throws(() => parseDeftModuleManifest(badNavigation), /default view/);
   });
 
+  test('accepts a calendar view over date fields and rejects other fields', () => {
+    const withCalendar = (view: Record<string, unknown>) => {
+      const manifest = contentCalendarManifest();
+      manifest.collections[0]!.fields.push({ key: 'record_on', label: 'Recording date', type: 'date' });
+      (manifest.collections[0]!.views as unknown[]).push({
+        key: 'month', name: 'Month', type: 'calendar', fields: ['title', 'status'], ...view,
+      });
+      return manifest;
+    };
+
+    const parsed = parseDeftModuleManifest(withCalendar({ date_field: 'publish_at', date_fields: ['record_on', 'publish_at'] }));
+    const calendar = parsed.collections[0]!.views.find((view) => view.type === 'calendar');
+    assert.deepEqual(calendar?.type === 'calendar' ? calendar.date_fields : null, ['record_on', 'publish_at']);
+    // The switcher list is optional: one date field is a complete calendar.
+    parseDeftModuleManifest(withCalendar({ date_field: 'record_on' }));
+
+    assert.throws(() => parseDeftModuleManifest(withCalendar({ date_field: 'title' })), /Calendar field must be a date or datetime: title/);
+    assert.throws(() => parseDeftModuleManifest(withCalendar({ date_field: 'missing_on' })), /Calendar references unknown field: missing_on/);
+    assert.throws(
+      () => parseDeftModuleManifest(withCalendar({ date_field: 'publish_at', date_fields: ['publish_at', 'status'] })),
+      /Calendar field must be a date or datetime: status/,
+    );
+    assert.throws(
+      () => parseDeftModuleManifest(withCalendar({ date_field: 'publish_at', date_fields: ['record_on'] })),
+      /date_fields must include date_field/,
+    );
+    assert.throws(
+      () => parseDeftModuleManifest(withCalendar({ date_field: 'publish_at', date_fields: ['publish_at', 'publish_at'] })),
+      /Calendar date fields must be unique/,
+    );
+    assert.throws(() => parseDeftModuleManifest(withCalendar({ date_field: 'publish_at', start_field: 'publish_at' })));
+    // A personal saved view cannot be a calendar: the table's type CHECK allows only table, board and timeline.
+    assert.equal(ModuleSavedViewConfigSchema.safeParse({ type: 'calendar', fields: ['title'], date_field: 'publish_at' }).success, false);
+  });
+
   test('keeps manifest quick-filter field/operator validation aligned with runtime queries', () => {
     const manifestWithFilter = (filter: {
       field: string;

@@ -12,7 +12,9 @@ import {
   getModuleBoardGroupField,
   getModuleCollectionFields,
   getModuleCreatePrimaryFields,
+  getModuleCalendarFields,
   getModuleCollectionViews,
+  MODULE_BUILT_IN_CALENDAR_VIEW_KEY,
   getModuleRecordTitle,
   getModuleTimelineFields,
   moduleCollectionHref,
@@ -352,7 +354,12 @@ test('normalizes generic navigation and resolves table, board, and timeline meta
   const collection = getDefaultModuleCollection(manifest);
   assert.ok(collection);
   assert.equal(collection.key, 'deals');
-  assert.deepEqual(getModuleCollectionViews(collection).map((view) => view.type), ['table', 'board', 'timeline']);
+  // A record type with a date and no declared calendar gets the built-in Calendar tab, last.
+  assert.deepEqual(getModuleCollectionViews(collection).map((view) => view.type), ['table', 'board', 'timeline', 'calendar']);
+  const builtIn = resolveModuleView(manifest, collection, MODULE_BUILT_IN_CALENDAR_VIEW_KEY);
+  assert.equal(builtIn.type, 'calendar');
+  assert.deepEqual(getModuleCalendarFields(collection, builtIn).options.map((field) => field.key), ['close_date']);
+  assert.equal(getModuleCalendarFields(collection, builtIn).initial?.key, 'close_date');
   const board = resolveModuleView(manifest, collection, null);
   assert.equal(board.key, 'pipeline');
   assert.equal(getModuleBoardGroupField(collection, board)?.key, 'stage');

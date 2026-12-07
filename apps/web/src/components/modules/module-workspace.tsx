@@ -23,6 +23,16 @@ import { ModuleSavedViews } from '@/components/modules/module-saved-views';
 import { ModuleFollowUpQueue } from '@/components/modules/module-followup-queue';
 import { moduleBoardMovePayload, type ModuleBoardMove } from '@/lib/module-board';
 import {
+  isModuleCalendarMonth,
+  MODULE_CALENDAR_RECORD_CAP,
+  moduleCalendarRangeFilters,
+  moduleCalendarReschedulePayload,
+  readModuleCalendarChoice,
+  userModuleCalendarZone,
+  writeModuleCalendarChoice,
+  type ModuleCalendarReschedule,
+} from '@/lib/module-calendar';
+import {
   ModuleErrorState,
   ModuleIcon,
   ModuleLoadingState,
@@ -40,6 +50,7 @@ import {
 import { useAuth } from '@/lib/auth-context';
 import {
   getDefaultModuleCollection,
+  getModuleCalendarFields,
   moduleApiError,
   moduleCollectionHref,
   resolveModuleView,
@@ -130,11 +141,52 @@ export function ModuleWorkspace() {
   const deferredSearch = useDeferredValue(search);
   const fieldFilter = collection ? moduleQueryFilterToFieldFilter(collection, filters) : null;
   const recordSort = moduleSavedViewSortToRecordSort(sort);
+  // A calendar loads the visible month by the chosen date field, in date
+  // order. Month and field live in the URL (?month=, ?date=), so a link opens
+  // the same calendar; the last choice is also remembered for this viewer.
+  const isCalendar = view?.type === 'calendar';
+  const calendarOptions = collection && view && isCalendar
+    ? getModuleCalendarFields(collection, view)
+    : { options: [], initial: null };
+  const requestedCalendarField = searchParams.get('date');
+  const calendarField = calendarOptions.options.find((field) => field.key === requestedCalendarField) ?? calendarOptions.initial;
+  const requestedCalendarMonth = searchParams.get('month');
+  const calendarMonth = isModuleCalendarMonth(requestedCalendarMonth) ? requestedCalendarMonth : today.slice(0, 7);
+  const calendarIdentity = `${sessionCacheScope ?? ''}:${slug}:${collection?.key ?? ''}:${view?.key ?? ''}`;
+  const calendarFilters = isCalendar && calendarField
+    ? moduleCalendarRangeFilters(calendarField, calendarMonth, userModuleCalendarZone)
+    : [];
   const recordsState = useModuleRecords(
     slug,
     installedModule?.enabled && !showFollowUps ? collection?.key ?? '' : '',
-    { search: deferredSearch, filters, today, ...(sort ? { sort } : {}) },
+    isCalendar && calendarField
+      ? { search: deferredSearch, filters: [...filters, ...calendarFilters], today, sort: { field: calendarField.key, direction: 'asc' } }
+      : { search: deferredSearch, filters, today, ...(sort ? { sort } : {}) },
   );
+  const calendarCapped = isCalendar && Boolean(recordsState.nextCursor) && recordsState.records.length >= MODULE_CALENDAR_RECORD_CAP;
+  const loadMoreRecords = recordsState.loadMore;
+  const calendarNeedsPage = isCalendar && Boolean(recordsState.nextCursor) && !calendarCapped
+    && !recordsState.isValidating && !recordsState.error;
+  useEffect(() => {
+    // A month shows all of its records, so its pages load without a button.
+    if (calendarNeedsPage) void loadMoreRecords();
+  }, [calendarNeedsPage, loadMoreRecords, recordsState.records.length]);
+  useEffect(() => {
+    if (!isCalendar) return;
+    const url = new URL(window.location.href);
+    const stored = readModuleCalendarChoice(calendarIdentity);
+    let changed = false;
+    if (!url.searchParams.has('month') && stored.month) { url.searchParams.set('month', stored.month); changed = true; }
+    if (!url.searchParams.has('date') && stored.fieldKey) { url.searchParams.set('date', stored.fieldKey); changed = true; }
+    if (changed) window.history.replaceState(null, '', `${url.pathname}${url.search}${url.hash}`);
+  }, [calendarIdentity, isCalendar, renderedQuery]);
+  const changeCalendar = (choice: { month?: string; fieldKey?: string }) => {
+    const url = new URL(window.location.href);
+    if (choice.month) url.searchParams.set('month', choice.month);
+    if (choice.fieldKey) url.searchParams.set('date', choice.fieldKey);
+    window.history.replaceState(null, '', `${url.pathname}${url.search}${url.hash}`);
+    writeModuleCalendarChoice(calendarIdentity, choice);
+  };
   const [creating, setCreating] = useState(false);
   const [actionError, setActionError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
@@ -196,7 +248,17 @@ export function ModuleWorkspace() {
   };
 
   const handleBoardMove: ModuleBoardMove = async (record, field, value, manifestDigest, idempotencyKey) => {
-    const response = await api.patch(`/api/modules/${encodeURIComponent(slug)}/records/${encodeURIComponent(record.id)}`, moduleBoardMovePayload(record, field, value, manifestDigest, idempotencyKey));
+    await patchRecordFromView(record.id, moduleBoardMovePayload(record, field, value, manifestDigest, idempotencyKey));
+  };
+
+  const handleCalendarReschedule: ModuleCalendarReschedule = async (record, field, targetDay, manifestDigest, idempotencyKey) => {
+    const payload = moduleCalendarReschedulePayload(record, field, targetDay, manifestDigest, idempotencyKey, userModuleCalendarZone);
+    if (payload) await patchRecordFromView(record.id, payload);
+  };
+
+  /** One field changed straight from a board or calendar; a stale record or app is reloaded, never overwritten. */
+  const patchRecordFromView = async (recordId: string, payload: Record<string, unknown>) => {
+    const response = await api.patch(`/api/modules/${encodeURIComponent(slug)}/records/${encodeURIComponent(recordId)}`, payload);
     if (!response.ok) {
       if (response.status === 409) {
         setActionError('This record or its app changed. Reopen the record to review its latest values.');
@@ -416,7 +478,7 @@ export function ModuleWorkspace() {
                 </div>
               </div> : null}
               {filters.some((filter) => filter.operator === 'date_relative') && <p className="text-xs" style={{ color: 'var(--on-surface-variant)' }}>Calendar day: {today} · Your local date. Next 7 days includes today.</p>}
-              {!recordsState.isLoading && !recordsState.error && recordsState.records.length === 0 && !hasActiveQuery ? (
+              {!recordsState.isLoading && !recordsState.error && recordsState.records.length === 0 && !hasActiveQuery && !isCalendar ? (
                 <EmptyState
                   icon={<TableProperties size={20} style={{ color: 'var(--primary)' }} />}
                   title={`No ${collection.name.toLowerCase()} yet`}
@@ -438,10 +500,21 @@ export function ModuleWorkspace() {
                     onRetry={() => void recordsState.mutate()}
                     onMove={canWrite ? handleBoardMove : undefined}
                     manifestDigest={installedModule.manifestDigest ?? undefined}
+                    calendar={isCalendar && calendarField ? {
+                      month: calendarMonth,
+                      field: calendarField,
+                      options: calendarOptions.options,
+                      filters,
+                      search: deferredSearch,
+                      capped: calendarCapped,
+                      onMonthChange: (month) => changeCalendar({ month }),
+                      onFieldChange: (fieldKey) => changeCalendar({ fieldKey }),
+                      onReschedule: canWrite ? handleCalendarReschedule : undefined,
+                    } : undefined}
                     search={search}
                     sort={recordSort}
                     filter={fieldFilter}
-                    hasMore={Boolean(recordsState.nextCursor)}
+                    hasMore={Boolean(recordsState.nextCursor) && !calendarCapped}
                     isQuerying={recordsState.isValidating || search !== deferredSearch}
                     recordHref={(recordId) => moduleRecordHrefWithListContext(installedModule.slug, collection.key, recordId, listContext)}
                     onViewChange={chooseView}
@@ -452,7 +525,7 @@ export function ModuleWorkspace() {
                     onFilterChange={(nextFilter) => replaceListContext({ filters: moduleFieldFilterToQuery(collection, nextFilter) })}
                     onControlsClear={() => replaceListContext({ search: '', filters: [], sort: undefined })}
                   />
-                  {recordsState.nextCursor && (
+                  {recordsState.nextCursor && !isCalendar && (
                     <div className="flex justify-center py-5">
                       <button
                         type="button"

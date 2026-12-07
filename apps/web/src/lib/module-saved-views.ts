@@ -242,10 +242,13 @@ export function buildModuleSavedViewConfig(input: {
       : collection.fields.find(isBoardField)?.key;
     if (groupBy) return { ...common, type: 'board', group_by: groupBy, ...(view.summary ? { summary: { value_field: view.summary.valueField, unit_field: view.summary.unitField } } : {}) };
   }
-  if (view.type === 'timeline') {
+  // A personal view cannot be a calendar (the stored view types are table,
+  // board and timeline), so a calendar saves as a timeline from its date.
+  if (view.type === 'timeline' || view.type === 'calendar') {
     const dateFields = collection.fields.filter(isDateField);
-    const requestedStart = view.startField
-      ? collection.fields.find((field) => field.key === view.startField)
+    const requestedStartKey = view.type === 'calendar' ? view.dateField : view.startField;
+    const requestedStart = requestedStartKey
+      ? collection.fields.find((field) => field.key === requestedStartKey)
       : undefined;
     const requestedEnd = view.endField
       ? collection.fields.find((field) => field.key === view.endField)

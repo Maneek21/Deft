@@ -1,10 +1,15 @@
 'use client';
 import { ModuleRecordNextTask, useModuleRecordNextTasks } from './module-record-next-task';
 
-import { useMemo, useState } from 'react';
+import { useMemo, useRef, useState, type ReactNode, type RefObject } from 'react';
 import Link from 'next/link';
 import {
+  DndContext, DragOverlay, PointerSensor, useDraggable, useDroppable, useSensor, useSensors,
+  type DragEndEvent,
+} from '@dnd-kit/core';
+import {
   ArrowDownAZ,
+  CalendarDays,
   CalendarRange,
   ChevronRight,
   Columns3,
@@ -22,6 +27,7 @@ import {
   getModuleRecordTitle,
   getModuleTimelineFields,
   getModuleViewFields,
+  isModuleListView,
   type ModuleCollection,
   type ModuleField,
   type ModuleRecord,
@@ -34,6 +40,7 @@ import { resolveModuleViewLayoutKey, type ModuleFieldFilter } from '@/lib/module
 import type { ModuleBoardMove } from '@/lib/module-board';
 import { formatModuleRecordCount } from '@/lib/module-list-context';
 import { ModuleBoardMoveDialog } from './module-board-move-dialog';
+import { ModuleCalendar, type ModuleCalendarControls } from './module-calendar';
 import { ModuleAppRunOutcomeBadge } from './module-app-run-outcome';
 import { useModuleAppRunOutcomes } from '@/hooks/use-app-actions';
 
@@ -58,6 +65,7 @@ export function ModuleRecordExplorer({
   onControlsClear,
   onMove,
   manifestDigest,
+  calendar,
   loading = false,
   error,
   onRetry,
@@ -80,6 +88,8 @@ export function ModuleRecordExplorer({
   onControlsClear: () => void;
   onMove?: ModuleBoardMove;
   manifestDigest?: string;
+  /** Month, date field and handlers for a calendar view; the page owns them because they shape the record query. */
+  calendar?: ModuleCalendarControls;
   loading?: boolean;
   error?: string;
   onRetry?: () => void;
@@ -94,14 +104,14 @@ export function ModuleRecordExplorer({
   })), [collection.key, providerInstanceId, records]);
   const outcomeState = useModuleAppRunOutcomes(outcomeRefs, true);
   const outcomeForRecord: ModuleOutcomeLookup = (recordId) => outcomeState.outcomesByResourceId.get(recordId);
-  const viewOptions = collection.views.filter((candidate) => (
-    candidate.type === 'table' || candidate.type === 'board' || candidate.type === 'timeline'
-  ));
+  const viewOptions = collection.views.filter(isModuleListView);
+  const isCalendar = view.type === 'calendar' && Boolean(calendar);
   const selectedViewKey = resolveModuleViewLayoutKey(view, viewOptions);
   const filterFields = collection.fields.filter((field) => (
     field.type !== 'relation' && field.type !== 'resource_ref'
   ));
-  const sortableFields = collection.fields.filter((field) => field.type !== 'relation' && field.type !== 'long_text');
+  // A calendar is always in date order, so it offers no sort.
+  const sortableFields = isCalendar ? [] : collection.fields.filter((field) => field.type !== 'relation' && field.type !== 'long_text');
   const hasActiveControls = Boolean(search.trim() || sort || filter?.value);
 
   const clearControls = () => {
@@ -212,7 +222,7 @@ export function ModuleRecordExplorer({
             >
               <ListFilter size={14} /> Filter {filter?.value ? '1' : ''}
             </button>
-            <label
+            {!isCalendar && <label
               className="flex min-h-10 items-center gap-2 rounded-full px-3 text-[0.75rem]"
               style={{ background: 'var(--surface-container-low)', color: 'var(--on-surface-variant)', border: '1px solid var(--ghost-border)' }}
             >
@@ -233,7 +243,7 @@ export function ModuleRecordExplorer({
                   <option key={`${field.key}:desc`} value={`${field.key}:desc`}>{field.label} · Z–A</option>,
                 ])}
               </select>
-            </label>
+            </label>}
           </div>
         </div>
 
@@ -261,6 +271,7 @@ export function ModuleRecordExplorer({
       </div>
 
       {error ? <div role="alert" className="rounded-xl p-5 text-sm">{error} <button className="min-h-11 underline" onClick={onRetry}>Retry records</button></div>
+      : isCalendar && calendar ? <ModuleCalendar slug={slug} collection={collection} records={records} controls={calendar} recordHref={recordHref} loading={loading || Boolean(isQuerying) || Boolean(hasMore)} manifestDigest={manifestDigest} />
       : loading ? <p role="status" className="rounded-xl p-5 text-sm">Loading records…</p>
       : records.length === 0 ? (
         <div
@@ -476,6 +487,12 @@ function ModuleBoard({
   manifestDigest?: string;
 }) {
   const [moving, setMoving] = useState<{ record: ModuleRecord; field: ModuleField; digest: string } | null>(null);
+  // A dropped card shows in its new column while the change is being saved.
+  const [dropped, setDropped] = useState<{ recordId: string; value: string } | null>(null);
+  const [draggingId, setDraggingId] = useState<string | null>(null);
+  const [dropError, setDropError] = useState<string | null>(null);
+  const suppressClick = useRef(false);
+  const sensors = useSensors(useSensor(PointerSensor, { activationConstraint: { distance: 6 } }));
   const groupField = getModuleBoardGroupField(collection, view);
   const nextTasks = useModuleRecordNextTasks(slug, groupField ? records.map((record) => record.id) : []);
   if (!groupField) {
@@ -488,9 +505,12 @@ function ModuleBoard({
   const optionGroups = groupField.type === 'boolean'
     ? [{ value: 'true', label: 'Yes' }, { value: 'false', label: 'No' }]
     : groupField.options;
+  const groupValue = (record: ModuleRecord): unknown => (
+    dropped?.recordId === record.id ? (dropped.value === '' ? undefined : dropped.value) : record.data[groupField.key]
+  );
   const discovered = records
     .flatMap((record) => {
-      const value = record.data[groupField.key];
+      const value = groupValue(record);
       return Array.isArray(value) ? value.map(String) : value === undefined || value === null || value === '' ? [] : [String(value)];
     })
     .filter((value, index, values) => values.indexOf(value) === index)
@@ -502,7 +522,7 @@ function ModuleBoard({
   ].map((group) => ({
     ...group,
     records: records.filter((record) => {
-      const value = record.data[groupField.key];
+      const value = groupValue(record);
       if (group.value === '') return value === undefined || value === null || value === '' || (Array.isArray(value) && value.length === 0);
       return Array.isArray(value) ? value.map(String).includes(group.value) : String(value) === group.value;
     }),
@@ -510,8 +530,32 @@ function ModuleBoard({
 
   const canMove = onMove && manifestDigest && ['single_select', 'boolean'].includes(groupField.type);
   const cardFields = getModuleViewFields(collection, view).filter((field) => field.key !== collection.titleField && field.key !== groupField.key);
+  const draggingRecord = draggingId ? records.find((record) => record.id === draggingId) ?? null : null;
+  const handleDrop = async (event: DragEndEvent) => {
+    const recordId = String(event.active.id);
+    const target = event.over ? String(event.over.id) : null;
+    setDraggingId(null);
+    // The pointer is released over the column that was dropped on; never follow the card's link then.
+    suppressClick.current = true;
+    window.setTimeout(() => { suppressClick.current = false; }, 0);
+    const record = records.find((candidate) => candidate.id === recordId);
+    if (!record || target === null || !target.startsWith(BOARD_COLUMN_PREFIX) || !onMove || !manifestDigest) return;
+    const value = target.slice(BOARD_COLUMN_PREFIX.length);
+    const current = record.data[groupField.key];
+    if ((current === undefined || current === null ? '' : String(current)) === value) return;
+    setDropped({ recordId, value });
+    try {
+      await onMove(record, groupField, value, manifestDigest, crypto.randomUUID());
+    } catch (reason) {
+      setDropError(reason instanceof Error ? reason.message : 'Unable to change this record.');
+    } finally {
+      setDropped(null);
+    }
+  };
   return (
+    <DndContext sensors={sensors} onDragStart={(event) => { setDraggingId(String(event.active.id)); setDropError(null); }} onDragEnd={(event) => void handleDrop(event)} onDragCancel={() => setDraggingId(null)}>
     <div>
+    {dropError && <div role="alert" className="mb-2 rounded-lg p-3 text-[0.8125rem]" style={{ background: 'var(--danger-subtle)', color: 'var(--on-surface)' }}>{dropError}</div>}
     <div id="module-board-focus" tabIndex={-1} className="mb-2 flex flex-wrap items-center justify-between gap-x-4 gap-y-1 text-xs" style={{ color: 'var(--on-surface-variant)' }}>
       {hasMore && <p>Counts cover loaded records. Load more to include the remaining matches.</p>}
       <p className="sm:hidden">Swipe sideways for every {groupField.label.toLowerCase()}.</p>
@@ -519,7 +563,7 @@ function ModuleBoard({
     <div className="-mx-4 snap-x snap-proximity overflow-x-auto px-4 pb-3 md:-mx-0 md:px-0">
       <div className="grid min-w-max auto-cols-[minmax(260px,300px)] grid-flow-col gap-3">
         {groups.map((group) => (
-          <section key={group.value || '__empty'} aria-label={`${groupField.label}: ${group.label}`} className="w-[min(82vw,300px)] snap-start rounded-xl p-2" style={{ background: 'var(--surface-container)' }}>
+          <BoardColumn key={group.value || '__empty'} value={group.value} label={`${groupField.label}: ${group.label}`} droppable={Boolean(canMove)}>
             <header className="flex items-center justify-between gap-2 px-2 py-1.5">
               <div className="flex min-w-0 items-center gap-2">
                 <span className="h-2 w-2 flex-shrink-0 rounded-full" style={{ background: groupColor(group.value) }} />
@@ -529,32 +573,84 @@ function ModuleBoard({
             </header>
             <div role="region" aria-label={`${group.label} cards`} tabIndex={group.records.length ? 0 : -1} className="mt-1 max-h-[min(65vh,720px)] space-y-2 overflow-y-auto overscroll-contain rounded-lg focus-visible:outline-2 focus-visible:outline-[var(--primary)]">
               {group.records.map((record) => (
-                <article key={record.id} className="overflow-hidden rounded-lg" style={{ background: 'var(--surface-container-low)', border: '1px solid var(--ghost-border)' }}>
-                <Link
+                <article key={record.id} className="overflow-hidden rounded-lg" style={{ background: 'var(--surface-container-low)', border: '1px solid var(--ghost-border)', opacity: dropped?.recordId === record.id || draggingId === record.id ? 0.5 : 1 }}>
+                <BoardCardLink
+                  recordId={record.id}
                   href={recordHref(record.id)}
-                  className="block p-3 hover:bg-[var(--surface-container-high)]"
+                  draggable={Boolean(canMove) && dropped === null}
+                  suppressClick={suppressClick}
                 >
                   <p className="line-clamp-2 text-[0.8125rem] font-medium" style={{ color: 'var(--on-surface)' }}>
                     {getModuleRecordTitle(record, collection)}
                   </p>
                   {outcomeForRecord(record.id) && <div className="mt-2"><ModuleAppRunOutcomeBadge outcome={outcomeForRecord(record.id)} /></div>}
                   <dl className="mt-3 space-y-2">{cardFields.map((field) => <div key={field.key} className="flex items-start justify-between gap-3 text-xs"><dt className="shrink-0" style={{ color: 'var(--on-surface-variant)' }}>{field.label}</dt><dd className="min-w-0 break-words text-right" style={{ color: 'var(--on-surface-variant)' }}>{formatModuleRecordFieldValue(record, field)}</dd></div>)}</dl>
-                </Link>
+                </BoardCardLink>
                 {canMove && <button id={`module-board-move-${record.id}`} type="button" aria-label={`Change ${groupField.label.toLowerCase()} for ${getModuleRecordTitle(record, collection)}`} onClick={() => setMoving({ record, field: groupField, digest: manifestDigest! })} className="min-h-11 w-full border-t px-3 text-left text-xs font-medium" style={{ borderColor: 'var(--ghost-border)', color: 'var(--primary)' }}>Change {groupField.label.toLowerCase()}</button>}
                   <ModuleRecordNextTask result={nextTasks.data?.[record.id]} onRetry={() => void nextTasks.mutate()} />
                 </article>
               ))}
             </div>
-          </section>
+          </BoardColumn>
         ))}
       </div>
     </div>
+    <DragOverlay>
+      {draggingRecord && (
+        <div className="w-[260px] rounded-lg p-3 text-[0.8125rem] font-medium shadow-lg" style={{ background: 'var(--surface-container-low)', border: '1px solid var(--primary)', color: 'var(--on-surface)' }}>
+          <span className="line-clamp-2">{getModuleRecordTitle(draggingRecord, collection)}</span>
+        </div>
+      )}
+    </DragOverlay>
     {moving && onMove && <ModuleBoardMoveDialog record={moving.record} field={moving.field} collection={collection} manifestDigest={moving.digest} onMove={onMove} onClose={() => {
       const recordId = moving.record.id;
       setMoving(null);
       requestAnimationFrame(() => (document.getElementById(`module-board-move-${recordId}`) ?? document.getElementById('module-board-focus'))?.focus());
     }} />}
     </div>
+    </DndContext>
+  );
+}
+
+const BOARD_COLUMN_PREFIX = 'column:';
+
+function BoardColumn({ value, label, droppable, children }: { value: string; label: string; droppable: boolean; children: ReactNode }) {
+  const { setNodeRef, isOver } = useDroppable({ id: `${BOARD_COLUMN_PREFIX}${value}`, disabled: !droppable });
+  return (
+    <section
+      ref={setNodeRef}
+      aria-label={label}
+      className="w-[min(82vw,300px)] snap-start rounded-xl p-2"
+      style={{ background: 'var(--surface-container)', outline: isOver ? '2px solid var(--primary)' : undefined, outlineOffset: -2 }}
+    >
+      {children}
+    </section>
+  );
+}
+
+/** The card's link, which can also be dragged to another column. "Change …" on the card stays the keyboard and touch path. */
+function BoardCardLink({ recordId, href, draggable, suppressClick, children }: {
+  recordId: string;
+  href: string;
+  draggable: boolean;
+  suppressClick: RefObject<boolean>;
+  children: ReactNode;
+}) {
+  const { attributes, listeners, setNodeRef } = useDraggable({ id: recordId, disabled: !draggable });
+  // It is a link first: dnd-kit's role and tabindex would hide that from assistive technology.
+  const { role: _role, tabIndex: _tabIndex, ...dragAttributes } = attributes;
+  return (
+    <Link
+      ref={setNodeRef}
+      href={href}
+      draggable={false}
+      onClick={(event) => { if (suppressClick.current) event.preventDefault(); }}
+      {...(draggable ? { ...dragAttributes, ...listeners } : {})}
+      className="block p-3 hover:bg-[var(--surface-container-high)]"
+      style={draggable ? { cursor: 'grab' } : undefined}
+    >
+      {children}
+    </Link>
   );
 }
 
@@ -754,6 +850,7 @@ function ViewFallback({ message, children }: { message: string; children: React.
 function ViewIcon({ type }: { type: ModuleView['type'] }) {
   if (type === 'board') return <Columns3 size={13} />;
   if (type === 'timeline') return <CalendarRange size={13} />;
+  if (type === 'calendar') return <CalendarDays size={13} />;
   return <Table2 size={13} />;
 }
 
