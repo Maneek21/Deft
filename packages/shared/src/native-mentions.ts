@@ -332,6 +332,21 @@ function* previewTokens(content: string): Generator<{ start: number; end: number
   }
 }
 
+/**
+ * A name as a preview shows it: on one line, and never able to read as a
+ * token. A name is somebody's text, and a preview may be read again by
+ * something that knows tokens. A token starts with `[[`, so a name's doubled
+ * brackets are shown single (`[[WIP]] Plan` reads `[WIP] Plan`), and a `[` at
+ * its end is dropped so the message's next characters cannot finish one. The
+ * `@` put before every name keeps the text before it from starting one.
+ */
+function previewName(name: string): string {
+  const line = name.replace(/\s+/g, ' ').replace(/\[{2,}/g, '[').replace(/\]{2,}/g, ']');
+  let end = line.length;
+  while (end > 0 && (line[end - 1] === '[' || line[end - 1] === ' ')) end--;
+  return line.slice(0, end).trimStart();
+}
+
 /** The references `nativeMentionTokensToText` asks its `label` for: once each, in the order they appear. */
 export function nativeMentionTextRefs(content: string): NativeMentionRef[] {
   const refs = new Map<string, NativeMentionRef>();
@@ -359,7 +374,7 @@ export function nativeMentionTokensToText(
     const key = token.ref ? nativeMentionKey(token.ref) : '';
     let shown = token.ref ? labels.get(key) : undefined;
     if (shown === undefined) {
-      const name = token.ref ? (label(token.ref) ?? '').replace(/\s+/g, ' ').trim() : '';
+      const name = token.ref ? previewName(label(token.ref) ?? '') : '';
       shown = name ? '@' + name : nativeMentionPlaceholder(token.kind);
       if (token.ref) labels.set(key, shown);
     }

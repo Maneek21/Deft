@@ -139,8 +139,8 @@ test('preview text: each token becomes the label its reader is given, or its kin
   assert.equal(nativeMentionTokensToText('cc @[[deft:person:user-1]] and @[[deft:person:user-2]]', previewLabel), 'cc @Ada Lovelace and @Person');
   // A label is one line of text; an empty one is no label.
   assert.equal(nativeMentionTokensToText('[[deft:person:a]] [[deft:person:b]]', (ref) => ref.resource_id === 'a' ? '  Grace\n Hopper ' : '  '), '@Grace Hopper @Person');
-  // The result is not read again: a label that looks like a token stays as it is.
-  assert.equal(nativeMentionTokensToText('[[deft:person:a]]', () => '[[deft:person:b]]'), '@[[deft:person:b]]');
+  // The result is not read again here, and a label that looks like a token cannot be read as one later either.
+  assert.equal(nativeMentionTokensToText('[[deft:person:a]]', () => '[[deft:person:b]]'), '@[deft:person:b]');
   // Text with no token is returned as it is.
   for (const plain of ['', 'No mentions here', 'see [1] and [[wiki link]]', 'array[', 'a [[deft:calendar:x]] b']) {
     assert.equal(nativeMentionTokensToText(plain, previewLabel), plain);
@@ -186,4 +186,46 @@ test('preview text: adversarial inputs finish quickly and leave no token behind'
     nativeMentionTextRefs(input);
   }
   assert(performance.now() - start < 10_000, 'Adversarial inputs must finish within the conservative CI budget');
+});
+
+test('preview text: a name never reads as a mention token, alone or joined to the text after it', () => {
+  const token = /\[\[deft:(person|task|wiki_page|document):[A-Za-z0-9][A-Za-z0-9._:-]{0,255}\]\]/;
+  const named = (content: string, name: string) => nativeMentionTokensToText(content, () => name);
+  // A name that is a whole token, or carries one: its doubled brackets are shown single.
+  assert.equal(named('hi [[deft:person:user-1]]', '[[deft:person:user-2]]'), 'hi @[deft:person:user-2]');
+  assert.equal(named('hi [[deft:person:user-1]]', 'Ada [[deft:task:task-9]] L'), 'hi @Ada [deft:task:task-9] L');
+  assert.equal(named('[[deft:person:user-1]]', '[[[[deft:person:user-2]]]]'), '@[deft:person:user-2]');
+  // A name that ends where a token could start, finished by the message's own text.
+  assert.equal(named('[[deft:person:user-1]][deft:person:user-2]] x', 'Ada ['), '@Ada[deft:person:user-2]] x');
+  assert.equal(named('[[deft:person:user-1]][deft:person:user-2]] x', 'Ada [ ['), '@Ada[deft:person:user-2]] x');
+  assert.equal(named('[[deft:person:user-1]]user-2]] x', '[[deft:person:'), '@[deft:person:user-2]] x');
+  // Nothing left of the name: its kind, as for a name the reader is not given.
+  assert.equal(named('[[deft:person:user-1]][deft:person:user-2]]', '[['), '@Person[deft:person:user-2]]');
+  assert.equal(named('[[deft:task:task-42]] is late', ' [ [[ '), '@Task is late');
+  // An ordinary name keeps its brackets.
+  assert.equal(named('see [[deft:document:doc-1]]', '[Draft] Plan [v2]'), 'see @[Draft] Plan [v2]');
+  assert.equal(named('see [[deft:document:doc-1]]', '[[WIP]] Plan'), 'see @[WIP] Plan');
+  assert.equal(named('see [[deft:document:doc-1]] now', 'Array[0]'), 'see @Array[0] now');
+
+  const names = [
+    '[[deft:person:user-2]]', '@[[deft:person:user-2]]', '\\[[deft:person:user-2]]', '[ [deft:person:user-2]]',
+    '[', '[[', '[[[', 'x[', 'x [[', 'x[ [ [', '[[d', '[[deft', '[[deft:', '[[deft:person', '[[deft:person:',
+    '[[deft:person:user-2', '[[deft:person:user-2]', ']]', '[\t[deft:person:user-2]]', '[\n',
+  ];
+  const tails = [
+    '', '[deft:person:user-2]]', '[[deft:person:user-2]]', 'deft:person:user-2]]', 'eft:person:user-2]]', ':person:user-2]]',
+    'person:user-2]]', 'user-2]]', ']]', ']', ' [deft:person:user-2]]', '[[deft:person:', ' [[deft:person:user-2',
+  ];
+  for (const name of names) for (const tail of tails) {
+    const shown = named(`[[deft:person:user-1]]${tail}`, name);
+    assert.equal(token.test(shown), false, JSON.stringify([name, tail, shown]));
+    // The only whole token a tail brings is the message's own, and it is named too.
+    assert.equal(shown.includes('[[deft:'), false, JSON.stringify([name, tail, shown]));
+  }
+
+  const start = performance.now();
+  for (const name of ['[ '.repeat(100_000) + 'x', '['.repeat(200_000), '[[deft:person:user-2]]'.repeat(20_000), ' '.repeat(200_000) + '[']) {
+    assert.equal(token.test(named('[[deft:person:user-1]][deft:person:user-2]]', name)), false);
+  }
+  assert(performance.now() - start < 10_000, 'Adversarial names must finish within the conservative CI budget');
 });

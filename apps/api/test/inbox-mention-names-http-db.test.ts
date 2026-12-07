@@ -242,3 +242,29 @@ test('legacy GET /api/inbox: notification bodies and the DM preview name mention
 
   assert.equal((await inbox(guest)).find((item) => item.id === guestNotice)?.body, 'Ping @Person about @Task');
 });
+
+test('a name that is itself a mention token is never passed on as one, on either Inbox', { skip }, async () => {
+  const { admin, member, member2 } = fx.people;
+  // A name is its owner's text: one is a whole token for somebody else, one stops where a token could start.
+  const tokenNamed = await fx.addPerson();
+  const halfNamed = await fx.addPerson();
+  await fx.client.query('UPDATE users SET name = $1 WHERE id = $2', [person(admin), tokenNamed]);
+  await fx.client.query('UPDATE users SET name = $1 WHERE id = $2', ['Mallory [', halfNamed]);
+  // The text after the second mention would finish the token its name started.
+  const content = `Ask ${person(tokenNamed)} or ${person(halfNamed)}[deft:person:${admin}]] today`;
+  assert(content.length <= 200, 'the whole message fits the stored preview');
+  const sent = await message(fx.spaces.team, member2, content);
+  const shown = `Ask @[deft:person:${admin}] or @Mallory[deft:person:${admin}]] today`;
+  assert.doesNotMatch(shown, RAW_TOKEN);
+
+  assert.equal(await attentionBody(member, await mentionItem(member, sent, content)), shown);
+
+  const notice = randomUUID();
+  await fx.client.query(`INSERT INTO notifications (id, org_id, user_id, type, title, body, link)
+    VALUES ($1, $2, $3, 'mention', 'member2 mentioned you', $4, $5)`,
+  [notice, fx.orgId, member, content, `/chat?space=${fx.spaces.team}&message=${sent}`]);
+  const response = await fx.request(member, 'GET', '/api/inbox?kind=mention&limit=100');
+  assert.equal(response.status, 200, await response.clone().text());
+  const { items } = await response.json() as { items: Array<{ id: string; body: string | null }> };
+  assert.equal(items.find((item) => item.id === `notif:${notice}`)?.body, shown);
+});
