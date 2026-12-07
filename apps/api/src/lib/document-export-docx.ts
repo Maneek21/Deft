@@ -22,6 +22,8 @@ import {
   TextRun,
   UnderlineType,
   WidthType,
+  type ILevelsOptions,
+  type INumberingOptions,
   type IParagraphOptions,
   type ParagraphChild,
 } from 'docx';
@@ -89,34 +91,74 @@ class DocxExportBudget {
 
 const MAX_LIST_DEPTH = 8;
 const MAX_TREE_DEPTH = 40;
+const MAX_LIST_START = 10_000;
 const ORDERED_REF = 'deft-ordered-list';
 const BULLET_REF = 'deft-bullet-list';
 
-function buildNumbering() {
-  return {
-    config: [
-      {
-        reference: ORDERED_REF,
-        levels: Array.from({ length: MAX_LIST_DEPTH }, (_, level) => ({
-          level,
-          format: level % 3 === 0 ? LevelFormat.DECIMAL : level % 3 === 1 ? LevelFormat.LOWER_LETTER : LevelFormat.LOWER_ROMAN,
-          text: `%${level + 1}.`,
-          alignment: AlignmentType.START,
-          style: { paragraph: { indent: { left: 720 * (level + 1), hanging: 360 } } },
-        })),
-      },
-      {
-        reference: BULLET_REF,
-        levels: Array.from({ length: MAX_LIST_DEPTH }, (_, level) => ({
-          level,
-          format: LevelFormat.BULLET,
-          text: level % 3 === 0 ? '\u2022' : level % 3 === 1 ? '\u25E6' : '\u25AA',
-          alignment: AlignmentType.START,
-          style: { paragraph: { indent: { left: 720 * (level + 1), hanging: 360 } } },
-        })),
-      },
-    ],
-  };
+function parseListStart(raw: unknown): number {
+  const num = Number(raw);
+  if (!Number.isFinite(num)) return 1;
+  return Math.max(1, Math.min(MAX_LIST_START, Math.floor(num)));
+}
+
+function orderedLevels(customLevel?: number, customStart?: number): ILevelsOptions[] {
+  return Array.from({ length: MAX_LIST_DEPTH }, (_, level) => ({
+    level,
+    format: level % 3 === 0 ? LevelFormat.DECIMAL : level % 3 === 1 ? LevelFormat.LOWER_LETTER : LevelFormat.LOWER_ROMAN,
+    text: `%${level + 1}.`,
+    alignment: AlignmentType.START,
+    start: customLevel === level && customStart !== undefined ? customStart : 1,
+    style: { paragraph: { indent: { left: 720 * (level + 1), hanging: 360 } } },
+  }));
+}
+
+/**
+ * Tracks per-list ordered numbering instances and custom `start` definitions so
+ * separate ordered lists restart independently and preserve `orderedList.attrs.start`.
+ */
+class OrderedNumberingRegistry {
+  private instanceCounter = 0;
+  private readonly extraConfigs = new Map<string, { reference: string; levels: ILevelsOptions[] }>();
+
+  allocate(level: number, start: number): { reference: string; instance: number } {
+    const clampedLevel = Math.max(0, Math.min(MAX_LIST_DEPTH - 1, level));
+    const clampedStart = parseListStart(start);
+    this.instanceCounter += 1;
+    const instance = this.instanceCounter;
+    if (clampedStart === 1) {
+      return { reference: ORDERED_REF, instance };
+    }
+    const key = `${clampedLevel}:${clampedStart}`;
+    let existing = this.extraConfigs.get(key);
+    if (!existing) {
+      const reference = `deft-ordered-l${clampedLevel}-s${clampedStart}`;
+      existing = { reference, levels: orderedLevels(clampedLevel, clampedStart) };
+      this.extraConfigs.set(key, existing);
+    }
+    return { reference: existing.reference, instance };
+  }
+
+  buildNumbering(): INumberingOptions {
+    return {
+      config: [
+        {
+          reference: ORDERED_REF,
+          levels: orderedLevels(),
+        },
+        ...this.extraConfigs.values(),
+        {
+          reference: BULLET_REF,
+          levels: Array.from({ length: MAX_LIST_DEPTH }, (_, level) => ({
+            level,
+            format: LevelFormat.BULLET,
+            text: level % 3 === 0 ? '\u2022' : level % 3 === 1 ? '\u25E6' : '\u25AA',
+            alignment: AlignmentType.START,
+            style: { paragraph: { indent: { left: 720 * (level + 1), hanging: 360 } } },
+          })),
+        },
+      ],
+    };
+  }
 }
 
 /** Resolve a link href to an absolute http(s)/mailto URL safe for Word hyperlinks, or null. */
@@ -214,6 +256,7 @@ function renderInlineChildren(nodes: JSONContent[] | undefined, budget: DocxExpo
 type BlockContext = {
   images: ReadonlyMap<string, DocxEmbeddedImage>;
   budget: DocxExportBudget;
+  numbering: OrderedNumberingRegistry;
   depth: number;
   indentLeft?: number;
   blockquote?: boolean;
@@ -238,10 +281,14 @@ function renderListItems(
   kind: 'bullet' | 'ordered' | 'task',
   level: number,
   ctx: BlockContext,
+  orderedNumbering?: { reference: string; instance: number },
 ): DocxBlock[] {
   if (!Array.isArray(items) || ctx.depth > MAX_TREE_DEPTH) return [];
   const out: DocxBlock[] = [];
   const clampedLevel = Math.min(level, MAX_LIST_DEPTH - 1);
+  const resolvedNumbering = kind === 'ordered'
+    ? (orderedNumbering ?? ctx.numbering.allocate(clampedLevel, 1))
+    : undefined;
   for (const item of items) {
     if (!item || !Array.isArray(item.content)) continue;
     const checked = item.attrs?.checked === true;
@@ -263,14 +310,17 @@ function renderListItems(
         } else {
           out.push(new Paragraph(mergeParagraphStyle({
             children: inline,
-            numbering: { reference: kind === 'ordered' ? ORDERED_REF : BULLET_REF, level: clampedLevel },
+            numbering: kind === 'ordered'
+              ? { reference: resolvedNumbering!.reference, level: clampedLevel, instance: resolvedNumbering!.instance }
+              : { reference: BULLET_REF, level: clampedLevel },
             spacing: { after: 60 },
           }, ctx)));
         }
       } else if (child.type === 'bulletList') {
         out.push(...renderListItems(child.content, 'bullet', level + 1, { ...ctx, depth: ctx.depth + 1 }));
       } else if (child.type === 'orderedList') {
-        out.push(...renderListItems(child.content, 'ordered', level + 1, { ...ctx, depth: ctx.depth + 1 }));
+        const nestedNum = ctx.numbering.allocate(level + 1, parseListStart(child.attrs?.start));
+        out.push(...renderListItems(child.content, 'ordered', level + 1, { ...ctx, depth: ctx.depth + 1 }, nestedNum));
       } else if (child.type === 'taskList') {
         out.push(...renderListItems(child.content, 'task', level + 1, { ...ctx, depth: ctx.depth + 1 }));
       } else {
@@ -286,7 +336,11 @@ function renderListItems(
       if (kind === 'task') ctx.budget.consumeRuns(1);
       out.push(new Paragraph(mergeParagraphStyle({
         children: kind === 'task' ? [new TextRun({ text: checked ? '\u2611' : '\u2610' })] : [],
-        numbering: kind === 'task' ? undefined : { reference: kind === 'ordered' ? ORDERED_REF : BULLET_REF, level: clampedLevel },
+        numbering: kind === 'task'
+          ? undefined
+          : kind === 'ordered'
+            ? { reference: resolvedNumbering!.reference, level: clampedLevel, instance: resolvedNumbering!.instance }
+            : { reference: BULLET_REF, level: clampedLevel },
         spacing: { after: 60 },
       }, ctx)));
     }
@@ -355,7 +409,7 @@ function renderTable(node: JSONContent, ctx: BlockContext): DocxBlock[] {
       const rowspan = typeof cellNode.attrs?.rowspan === 'number' && cellNode.attrs.rowspan > 1
         ? Math.min(50, Math.floor(cellNode.attrs.rowspan)) : undefined;
       const cellChildren = (cellNode.content ?? []).flatMap((child) =>
-        renderBlock(child, { images: ctx.images, budget: ctx.budget, depth: ctx.depth + 1 }),
+        renderBlock(child, { images: ctx.images, budget: ctx.budget, numbering: ctx.numbering, depth: ctx.depth + 1 }),
       );
       if (cellChildren.length === 0) {
         ctx.budget.consumeBlocks(1);
@@ -455,8 +509,10 @@ function renderBlock(node: JSONContent, ctx: BlockContext): DocxBlock[] {
     }
     case 'bulletList':
       return renderListItems(node.content, 'bullet', 0, ctx);
-    case 'orderedList':
-      return renderListItems(node.content, 'ordered', 0, ctx);
+    case 'orderedList': {
+      const listNum = ctx.numbering.allocate(0, parseListStart(node.attrs?.start));
+      return renderListItems(node.content, 'ordered', 0, ctx, listNum);
+    }
     case 'taskList':
       return renderListItems(node.content, 'task', 0, ctx);
     case 'blockquote':
@@ -490,7 +546,7 @@ function renderBlock(node: JSONContent, ctx: BlockContext): DocxBlock[] {
         ? sanitizeXmlText(node.attrs.emoji.trim().slice(0, 16))
         : '\uD83D\uDCA1';
       const inner = (node.content ?? []).flatMap((child) =>
-        renderBlock(child, { images: ctx.images, budget: ctx.budget, depth: ctx.depth + 1 }),
+        renderBlock(child, { images: ctx.images, budget: ctx.budget, numbering: ctx.numbering, depth: ctx.depth + 1 }),
       );
       if (inner.length === 0) inner.push(new Paragraph({}));
       const cellChildren: DocxBlock[] = [
@@ -567,15 +623,16 @@ export async function buildDocxBuffer(input: BuildDocxInput): Promise<Buffer> {
     }),
   ];
   const budget = new DocxExportBudget();
+  const numbering = new OrderedNumberingRegistry();
   budget.consumeBlocks(1);
   budget.consumeRuns(1);
-  const ctx: BlockContext = { images: input.images, budget, depth: 0 };
+  const ctx: BlockContext = { images: input.images, budget, numbering, depth: 0 };
   for (const node of input.content.content ?? []) {
     children.push(...renderBlock(node, ctx));
   }
   const doc = new Document({
     title,
-    numbering: buildNumbering(),
+    numbering: numbering.buildNumbering(),
     sections: [{ children }],
   });
   return Packer.toBuffer(doc);

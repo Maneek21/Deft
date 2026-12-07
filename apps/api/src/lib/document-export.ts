@@ -82,7 +82,39 @@ export const EXPORT_LIMITS = {
   maxDocxSingleImageBytes: 10 * 1024 * 1024,
   maxDocxTotalImageBytes: 15 * 1024 * 1024,
   mentionResolveChunkSize: 50,
+  maxGeneratedNodes: 25_000,
+  maxGeneratedTextBytes: 5 * 1024 * 1024,
 } as const;
+
+class ExportPrepareBudget {
+  private nodes = 0;
+  private textBytes = 0;
+
+  consume(nodeCount: number, textByteCount = 0): void {
+    this.nodes += nodeCount;
+    this.textBytes += textByteCount;
+    if (this.nodes > EXPORT_LIMITS.maxGeneratedNodes || this.textBytes > EXPORT_LIMITS.maxGeneratedTextBytes) {
+      throw new DocumentRefusal(413, 'EXPORT_TOO_LARGE', 'This document is too large to export.');
+    }
+  }
+}
+
+function measureTreeBudget(nodes: JSONContent[]): { nodes: number; textBytes: number } {
+  let count = 0;
+  let bytes = 0;
+  const walk = (node: JSONContent) => {
+    if (!node) return;
+    count += 1;
+    if (node.type === 'text' && typeof node.text === 'string') {
+      bytes += Buffer.byteLength(node.text, 'utf8');
+    }
+    if (Array.isArray(node.content)) {
+      for (const child of node.content) walk(child);
+    }
+  };
+  for (const n of nodes) walk(n);
+  return { nodes: count, textBytes: bytes };
+}
 
 const STATUS_LABELS: Record<string, string> = {
   backlog: 'Backlog',
@@ -338,10 +370,119 @@ async function loadReadableDocumentAttachments(
 }
 
 /**
+ * Pure tree expansion & scrubbing helper used by `prepareExportJson` (and unit tests).
+ * Enforces cumulative generated-node and text-byte limits BEFORE allocating TOC or
+ * task-view snapshots so quadratic expansions (e.g. N headings x M TOC nodes) fail fast
+ * with `413 EXPORT_TOO_LARGE` for both Markdown and Word exports.
+ */
+export async function expandExportJson(
+  source: JSONContent,
+  deps: {
+    mentionLabels: ReadonlyMap<string, string>;
+    meetingHeader: JSONContent[];
+    readableFileIds: ReadonlySet<string>;
+    resolveTaskView: (config: TaskViewConfigV1, maxLimit: number) => Promise<TaskViewRow[]>;
+  },
+): Promise<JSONContent> {
+  const headings = collectHeadings(source);
+  const tocProspectiveNodes = headings.length === 0 ? 1 : 1 + headings.length * 3;
+  const tocProspectiveTextBytes = headings.reduce(
+    (sum, h) => sum + Buffer.byteLength(h.text, 'utf8') + (h.level > 1 ? Math.min(3, h.level - 1) * 2 : 0),
+    0,
+  );
+
+  const budget = new ExportPrepareBudget();
+  const headerStats = measureTreeBudget(deps.meetingHeader);
+  budget.consume(headerStats.nodes, headerStats.textBytes);
+
+  let taskViewsEvaluated = 0;
+  let totalTaskRows = 0;
+
+  const transformNodes = async (nodes: JSONContent[] | undefined): Promise<JSONContent[]> => {
+    if (!Array.isArray(nodes)) return [];
+    const out: JSONContent[] = [];
+    for (const node of nodes) {
+      if (!node) continue;
+      if (node.type === 'taskView') {
+        if (taskViewsEvaluated >= EXPORT_LIMITS.maxTaskViews || totalTaskRows >= EXPORT_LIMITS.maxTotalTaskRows) {
+          budget.consume(2, 48);
+          out.push({
+            type: 'paragraph',
+            content: [{ type: 'text', marks: [{ type: 'italic' }], text: 'Tasks snapshot omitted (export limit reached).' }],
+          });
+          continue;
+        }
+        taskViewsEvaluated += 1;
+        const parsed = TaskViewConfigV1Schema.safeParse(node.attrs?.config);
+        const config: TaskViewConfigV1 = parsed.success ? parsed.data : DEFAULT_TASK_VIEW_CONFIG;
+        const remaining = EXPORT_LIMITS.maxTotalTaskRows - totalTaskRows;
+        const maxLimit = Math.min(EXPORT_LIMITS.maxTaskRowsPerView, remaining);
+        const rows = await deps.resolveTaskView(config, maxLimit);
+        totalTaskRows += rows.length;
+        const colCount = Math.max(1, config.columns.length);
+        const prospectiveTaskNodes = rows.length === 0 ? 2 : 1 + (rows.length + 1) * (1 + colCount * 3);
+        budget.consume(prospectiveTaskNodes, 0);
+        const snap = taskViewSnapshotNodes(config, rows);
+        const snapTextBytes = measureTreeBudget(snap).textBytes;
+        budget.consume(0, snapTextBytes);
+        out.push(...snap);
+        continue;
+      }
+      if (node.type === 'tableOfContents') {
+        // Check cumulative budget BEFORE allocating TOC snapshot nodes.
+        budget.consume(tocProspectiveNodes, tocProspectiveTextBytes);
+        out.push(...tocSnapshotNodes(headings));
+        continue;
+      }
+      if (node.type === 'nativeMention') {
+        const kind = NativeMentionKindSchema.safeParse(node.attrs?.kind);
+        const id = ResourceOpaqueIdSchema.safeParse(node.attrs?.id);
+        const label = kind.success && id.success
+          ? (deps.mentionLabels.get(nativeMentionKey(nativeMentionRef(kind.data, id.data))) ?? unavailableMentionLabel(kind.data))
+          : 'Reference';
+        budget.consume(1, Buffer.byteLength(label, 'utf8'));
+        out.push({ type: 'text', text: label });
+        continue;
+      }
+      if (node.type === 'image') {
+        const fileId = typeof node.attrs?.fileId === 'string' && node.attrs.fileId ? node.attrs.fileId : null;
+        if (fileId && !deps.readableFileIds.has(fileId)) {
+          const alt = typeof node.attrs?.alt === 'string' ? node.attrs.alt.trim() : '';
+          const placeholderText = alt ? `${IMAGE_PLACEHOLDER}: ${alt}` : IMAGE_PLACEHOLDER;
+          budget.consume(2, Buffer.byteLength(placeholderText, 'utf8'));
+          out.push({
+            type: 'paragraph',
+            content: [{ type: 'text', text: placeholderText }],
+          });
+          continue;
+        }
+        budget.consume(1, 0);
+        out.push(node);
+        continue;
+      }
+      const textBytes = node.type === 'text' && typeof node.text === 'string' ? Buffer.byteLength(node.text, 'utf8') : 0;
+      budget.consume(1, textBytes);
+      if (Array.isArray(node.content)) {
+        out.push({ ...node, content: await transformNodes(node.content) });
+      } else {
+        out.push(node);
+      }
+    }
+    return out;
+  };
+
+  const bodyNodes = await transformNodes(source.content);
+  return {
+    type: 'doc',
+    content: [...deps.meetingHeader, ...bodyNodes],
+  };
+}
+
+/**
  * Scrubs a document JSON tree for per-viewer export:
  * - Resolves `taskView` nodes into viewer-scoped tables (within export-wide budgets)
  * - Resolves `nativeMention` nodes into viewer-safe text (zero ID leaks)
- * - Resolves `tableOfContents` into a bullet list of headings
+ * - Resolves `tableOfContents` into a bullet list of headings (within export-wide budgets)
  * - Replaces any `image` whose `fileId` is not in `readableFileIds` with a placeholder
  */
 async function prepareExportJson(
@@ -356,72 +497,12 @@ async function prepareExportJson(
   const bodyHasAttendees = headings.some((h) => h.text.toLowerCase() === 'attendees');
   const meetingHeader = await linkedMeetingSnapshotNodes(orgId, userId, documentId, bodyHasAttendees);
 
-  let taskViewsEvaluated = 0;
-  let totalTaskRows = 0;
-
-  const transformNodes = async (nodes: JSONContent[] | undefined): Promise<JSONContent[]> => {
-    if (!Array.isArray(nodes)) return [];
-    const out: JSONContent[] = [];
-    for (const node of nodes) {
-      if (!node) continue;
-      if (node.type === 'taskView') {
-        if (taskViewsEvaluated >= EXPORT_LIMITS.maxTaskViews || totalTaskRows >= EXPORT_LIMITS.maxTotalTaskRows) {
-          out.push({
-            type: 'paragraph',
-            content: [{ type: 'text', marks: [{ type: 'italic' }], text: 'Tasks snapshot omitted (export limit reached).' }],
-          });
-          continue;
-        }
-        taskViewsEvaluated += 1;
-        const parsed = TaskViewConfigV1Schema.safeParse(node.attrs?.config);
-        const config: TaskViewConfigV1 = parsed.success ? parsed.data : DEFAULT_TASK_VIEW_CONFIG;
-        const remaining = EXPORT_LIMITS.maxTotalTaskRows - totalTaskRows;
-        const maxLimit = Math.min(EXPORT_LIMITS.maxTaskRowsPerView, remaining);
-        const rows = await queryTaskViewRows(orgId, userId, config, { maxLimit });
-        totalTaskRows += rows.length;
-        out.push(...taskViewSnapshotNodes(config, rows));
-        continue;
-      }
-      if (node.type === 'tableOfContents') {
-        out.push(...tocSnapshotNodes(headings));
-        continue;
-      }
-      if (node.type === 'nativeMention') {
-        const kind = NativeMentionKindSchema.safeParse(node.attrs?.kind);
-        const id = ResourceOpaqueIdSchema.safeParse(node.attrs?.id);
-        const label = kind.success && id.success
-          ? (mentionLabels.get(nativeMentionKey(nativeMentionRef(kind.data, id.data))) ?? unavailableMentionLabel(kind.data))
-          : 'Reference';
-        out.push({ type: 'text', text: label });
-        continue;
-      }
-      if (node.type === 'image') {
-        const fileId = typeof node.attrs?.fileId === 'string' && node.attrs.fileId ? node.attrs.fileId : null;
-        if (fileId && !readableFileIds.has(fileId)) {
-          const alt = typeof node.attrs?.alt === 'string' ? node.attrs.alt.trim() : '';
-          out.push({
-            type: 'paragraph',
-            content: [{ type: 'text', text: alt ? `${IMAGE_PLACEHOLDER}: ${alt}` : IMAGE_PLACEHOLDER }],
-          });
-          continue;
-        }
-        out.push(node);
-        continue;
-      }
-      if (Array.isArray(node.content)) {
-        out.push({ ...node, content: await transformNodes(node.content) });
-      } else {
-        out.push(node);
-      }
-    }
-    return out;
-  };
-
-  const bodyNodes = await transformNodes(source.content);
-  return {
-    type: 'doc',
-    content: [...meetingHeader, ...bodyNodes],
-  };
+  return expandExportJson(source, {
+    mentionLabels,
+    meetingHeader,
+    readableFileIds,
+    resolveTaskView: (config, maxLimit) => queryTaskViewRows(orgId, userId, config, { maxLimit }),
+  });
 }
 
 /** Collect unique `fileId`s present in a scrubbed JSON tree, in document order. */

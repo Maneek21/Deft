@@ -40,6 +40,8 @@ import { deflateRawSync } from 'node:zlib';
 import { strToU8, unzipSync, zipSync } from 'fflate';
 import { jsonToMarkdown, jsonToText } from '@deft/doc-schema';
 import { buildDocxBuffer, DocxExportTooLargeError } from '../src/lib/document-export-docx.js';
+import { expandExportJson } from '../src/lib/document-export.js';
+import { DocumentRefusal } from '../src/lib/documents.js';
 import {
   measureEncodedYjsBytes,
   SANITIZE_LIMITS,
@@ -481,6 +483,73 @@ test('DOCX export rejects newline-heavy code blocks before allocating unbounded 
     (err: unknown) => err instanceof DocxExportTooLargeError && err.status === 413 && err.code === 'EXPORT_TOO_LARGE',
   );
   assert.ok(Date.now() - started < 1_000, 'newline flood rejected immediately without allocating runs');
+});
+
+test('export preparation rejects quadratic TOC expansion before allocating snapshot nodes', async () => {
+  const headings: JSONContent[] = Array.from({ length: 500 }, (_, i) => ({
+    type: 'heading',
+    attrs: { level: 2 },
+    content: [{ type: 'text', text: `Section ${i}` }],
+  }));
+  const tocs: JSONContent[] = Array.from({ length: 500 }, () => ({ type: 'tableOfContents' }));
+  const doc: JSONContent = { type: 'doc', content: [...headings, ...tocs] };
+  const started = Date.now();
+  await assert.rejects(
+    () =>
+      expandExportJson(doc, {
+        mentionLabels: new Map(),
+        meetingHeader: [],
+        readableFileIds: new Set(),
+        resolveTaskView: async () => [],
+      }),
+    (err: unknown) => err instanceof DocumentRefusal && err.status === 413 && err.code === 'EXPORT_TOO_LARGE',
+  );
+  assert.ok(Date.now() - started < 1_000, 'quadratic TOC explosion refused before allocation');
+});
+
+test('DOCX export preserves orderedList start values and separates independent ordered lists', async () => {
+  const doc: JSONContent = {
+    type: 'doc',
+    content: [
+      {
+        type: 'orderedList',
+        attrs: { start: 1 },
+        content: [
+          { type: 'listItem', content: [{ type: 'paragraph', content: [{ type: 'text', text: 'First list item' }] }] },
+        ],
+      },
+      { type: 'paragraph', content: [{ type: 'text', text: 'Break paragraph' }] },
+      {
+        type: 'orderedList',
+        attrs: { start: 7 },
+        content: [
+          {
+            type: 'listItem',
+            content: [
+              { type: 'paragraph', content: [{ type: 'text', text: 'Starts at seven' }] },
+              {
+                type: 'orderedList',
+                attrs: { start: 3 },
+                content: [
+                  { type: 'listItem', content: [{ type: 'paragraph', content: [{ type: 'text', text: 'Nested starts at three' }] }] },
+                ],
+              },
+            ],
+          },
+        ],
+      },
+    ],
+  };
+
+  const buf = await buildDocxBuffer({ title: 'Lists', content: doc, images: new Map() });
+  const parts = unzipSync(buf);
+  const numberingXml = Buffer.from(parts['word/numbering.xml']!).toString('utf8');
+  const documentXml = Buffer.from(parts['word/document.xml']!).toString('utf8');
+
+  assert.match(numberingXml, /<w:start\s+w:val="7"\/>/, 'preserves start=7 on second ordered list');
+  assert.match(numberingXml, /<w:start\s+w:val="3"\/>/, 'preserves start=3 on nested ordered list');
+  const numIds = Array.from(documentXml.matchAll(/<w:numId\s+w:val="(\d+)"\/>/g)).map((m) => m[1]);
+  assert.equal(new Set(numIds).size, 3, `expected 3 distinct numIds for 3 ordered lists, got ${JSON.stringify(numIds)}`);
 });
 
 // ── 3. HTML import (<title> extraction, full document, charset) ──────────────
