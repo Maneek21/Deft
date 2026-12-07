@@ -134,8 +134,8 @@ async function insertStoredFile(opts: {
   await localFileStore.put(storageKey, opts.bytes);
   const sha256 = opts.overrideSha256 ?? createHash('sha256').update(opts.bytes).digest('hex');
   await fx!.client.query(
-    `INSERT INTO files (id, org_id, uploaded_by, original_filename, mime_type, size_bytes, storage_key, sha256, processing_status, staged_expires_at)
-     VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, NULL)`,
+    `INSERT INTO files (id, org_id, uploaded_by, filename, mime_type, detected_mime_type, attachment_kind, size_bytes, storage_key, content_sha256, processing_status, staged_expires_at)
+     VALUES ($1, $2, $3, $4, $5, $5, 'image', $6, $7, $8, $9, NULL)`,
     [
       fileId,
       opts.orgId,
@@ -281,16 +281,20 @@ test('export enforces access control (member, guest, stranger, outsider), omits 
   ]);
 
   // Insert an older version with history-only secret text that MUST NEVER be exported
+  const oldVersionJson = JSON.stringify({
+    type: 'doc',
+    content: [{ type: 'paragraph', content: [{ type: 'text', text: 'HISTORICAL-SECRET-999' }] }],
+  });
   await fx!.client.query(
-    `INSERT INTO document_versions (id, org_id, document_id, kind, name, created_by, content_json, content_text)
-     VALUES ($1, $2, $3, 'checkpoint', 'Old Draft', $4, $5::jsonb, $6)`,
+    `INSERT INTO document_versions (id, org_id, document_id, kind, name, created_by, content_json, size_bytes)
+     VALUES ($1, $2, $3, 'named', 'Old Draft', $4, $5::jsonb, $6)`,
     [
       randomUUID(),
       fx!.orgId,
       docId,
       fx!.people.member,
-      JSON.stringify({ type: 'doc', content: [{ type: 'paragraph', content: [{ type: 'text', text: 'HISTORICAL-SECRET-999' }] }] }),
-      'HISTORICAL-SECRET-999',
+      oldVersionJson,
+      Buffer.byteLength(oldVersionJson, 'utf8'),
     ],
   );
 
@@ -433,7 +437,7 @@ test('HTTP round-trip export -> import (Markdown and .docx) preserves content, i
   assert.equal(mdVers[0].name, 'Imported from Launch Playbook.md');
 
   const { rows: mdAudit } = await fx!.client.query(
-    `SELECT action FROM audit_log WHERE org_id = $1 AND target_id = $2`,
+    `SELECT action FROM audit_log WHERE org_id = $1 AND entity_id = $2`,
     [fx!.orgId, mdDocId],
   );
   assert.ok(mdAudit.some((r) => r.action === 'document.imported'), 'audit_log recorded document.imported');
@@ -557,7 +561,7 @@ test('Notion .zip HTTP import creates container folder, hierarchy, images, rewri
   assert.ok(versions.every((v) => v.kind === 'import'));
 
   const { rows: audits } = await fx!.client.query(
-    `SELECT target_id FROM audit_log WHERE org_id = $1 AND action = 'document.imported' AND target_id = ANY($2::text[])`,
+    `SELECT entity_id FROM audit_log WHERE org_id = $1 AND action = 'document.imported' AND entity_id = ANY($2::text[])`,
     [fx!.orgId, ids],
   );
   assert.equal(audits.length, 3);
