@@ -35,7 +35,11 @@ test('pdfjs-dist is exactly the pinned version, in package.json and installed', 
 test('the parent host asks for the same version the generator builds', () => {
   const host = readFileSync(path.join(web, 'src/lib/pdf-viewer/host.ts'), 'utf8');
   assert.match(host, new RegExp(`export const PDF_VIEWER_VERSION = '${PDFJS_VERSION.replaceAll('.', '\\.')}';`));
-  assert.equal(path.basename(path.dirname(path.join(web, 'public', 'pdf-viewer', PDFJS_VERSION, 'x'))), PDFJS_VERSION);
+  // The host's page limit (past it, the notice shows) is the frame's layout limit.
+  const frameLimit = /const MAX_PAGES_SHOWN = ([0-9_]+);/.exec(readFileSync(path.join(here, 'frame-boot.js'), 'utf8'))?.[1];
+  const hostLimit = /export const PDF_MAX_PAGES_SHOWN = ([0-9_]+);/.exec(host)?.[1];
+  assert.ok(frameLimit && hostLimit, 'both page limits are found');
+  assert.equal(Number(hostLimit.replaceAll('_', '')), Number(frameLimit.replaceAll('_', '')));
 });
 
 test('each rewrite is anchored on a context found exactly once in the pinned input, and anything else fails the build', () => {
@@ -106,7 +110,10 @@ test('the worker starts with the warning channel and image probe, before pdf.js'
   assert.ok(worker.startsWith(prelude));
   assert.match(worker, /globalThis\.pdfjsWorker=\{/);
   // The worker says 'unsupported' before pdf.js runs where the built-ins pdf.js needs are missing.
-  assert.ok(prelude.indexOf("deftViewer: 'unsupported'") < prelude.indexOf('new OffscreenCanvas'));
+  const unsupportedAt = prelude.indexOf("deftViewer: 'unsupported'");
+  const probeAt = prelude.indexOf('new OffscreenCanvas');
+  assert.ok(unsupportedAt >= 0 && probeAt >= 0, 'both markers are there');
+  assert.ok(unsupportedAt < probeAt);
 });
 
 test('the frame module checks for the built-ins pdf.js needs before pdf.js runs', () => {

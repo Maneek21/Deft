@@ -14,7 +14,7 @@
 import { useEffect, useRef, useState, type JSX } from 'react';
 import { Download } from 'lucide-react';
 import { fetchDriveFileBlob, type DriveFileDto } from '@/lib/drive-files';
-import { PdfViewerSession, type PdfEndReason, type PdfViewerEvent } from '@/lib/pdf-viewer/host';
+import { PDF_MAX_PAGES_SHOWN, PdfViewerSession, type PdfEndReason, type PdfViewerEvent } from '@/lib/pdf-viewer/host';
 import { DriveFileIcon } from './drive-file-icon';
 
 // Generic (ruling 7 Dec): a counted signal can be any stream pdf.js dropped, not only an image.
@@ -66,6 +66,8 @@ export function PdfViewer({ file, onDownload }: { file: DriveFileDto; onDownload
       bytes, raw: attempt.raw, theme: currentTheme(), page: attempt.page, title: file.name,
       onEvent: (event: PdfViewerEvent) => {
         if (event.type === 'opened') {
+          // The frame lays out only the first PDF_MAX_PAGES_SHOWN pages: the rest can't show here.
+          if (event.pages > PDF_MAX_PAGES_SHOWN) setPartMissing(true);
           // The frame's probe found no ImageBitmap in its worker.
           if (event.raw && !attempt.raw) sessionRaw = true;
           return;
@@ -106,7 +108,7 @@ export function PdfViewer({ file, onDownload }: { file: DriveFileDto; onDownload
     );
   }
   return (
-    <div className="flex flex-col gap-2" data-preview="pdf">
+    <div className="flex flex-col gap-2" data-preview="pdf" data-pdf-raw={attempt.raw ? 'true' : 'false'}>
       {partMissing && (
         <div role="status" data-pdf-notice="part-missing" className="flex flex-wrap items-center justify-between gap-2 rounded-lg border px-3 py-2 text-[13px]"
           style={{ borderColor: 'var(--outline-variant)', background: 'var(--surface-container-low)', color: 'var(--on-surface)' }}>

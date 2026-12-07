@@ -23,6 +23,8 @@ export const FIRST_PAGE_TIMEOUT_MS = 20_000;
 export const PAGE_TIMEOUT_MS = 15_000;
 /** The most asset requests one document may make (fonts, cMaps, WASM, the worker). */
 export const MAX_ASSET_REQUESTS = 300;
+/** The frame lays out at most this many pages (frame-boot.js MAX_PAGES_SHOWN); a longer document shows the notice. */
+export const PDF_MAX_PAGES_SHOWN = 2_000;
 
 const ASSET_KINDS = ['worker', 'wasmUrl', 'standardFontDataUrl', 'cMapUrl'] as const;
 type AssetKind = (typeof ASSET_KINDS)[number];
@@ -140,6 +142,8 @@ export class PdfViewerSession {
   private loads = 0;
   private assetRequests = 0;
   private pages = 0;
+  /** The page whose render is running (0: none): one render, one deadline. */
+  private renderingPage = 0;
   private firstPageDone = false;
   private done = false;
   private readonly onWindowMessage = (event: MessageEvent) => this.windowMessage(event);
@@ -246,11 +250,16 @@ export class PdfViewerSession {
         return;
       case 'page-start':
         if (!isCount(data.n, this.pages) || data.n < 1) return;
-        // The first page keeps its own deadline from the open.
+        // One render at a time, each with one deadline: a repeated or overlapping start never
+        // extends it (Sol review, 7 Dec). The first page keeps its own deadline from the open.
+        if (this.renderingPage !== 0) return;
+        this.renderingPage = data.n;
         if (this.firstPageDone) this.arm(PAGE_TIMEOUT_MS);
         return;
       case 'page-done':
-        if (!isCount(data.n, this.pages) || data.n < 1) return;
+        // Only the running render can finish, and only once.
+        if (!isCount(data.n, this.pages) || data.n < 1 || data.n !== this.renderingPage) return;
+        this.renderingPage = 0;
         this.firstPageDone = true;
         this.disarm();
         this.options.onEvent({ type: 'page-done', page: data.n });

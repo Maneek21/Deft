@@ -8,6 +8,7 @@ import test from 'node:test';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { appHtml, appStyles } from '../../test/mounted/app-styles';
 import { CORPUS, hostilePdf, makePdf, type CorpusCase } from '../../test/fixtures/pdf-corpus/corpus';
+import { PDF_MAX_PAGES_SHOWN } from './pdf-viewer/host';
 
 // The PDF viewer, end to end in a real browser (council ruling: B1-B3, S1-S4 and the corpus).
 // The real /f/[fileId] page, with the API mocked, under the app's real Content-Security-Policy
@@ -158,6 +159,10 @@ async function openPdf(options: Options) {
   const b = await browser();
   const context = await b.newContext({ viewport: options.viewport ?? { width: 1100, height: 900 } });
   if (options.initScript) await context.addInitScript(options.initScript);
+  // The page counts each viewer frame it makes (a string: tsx would wrap named functions).
+  await context.addInitScript(`if (window.top === window) { window.__pdfFrames = 0; new MutationObserver((records) => {
+    for (const r of records) for (const n of r.addedNodes) if (n.nodeName === 'IFRAME' && n.hasAttribute('data-pdf-viewer')) window.__pdfFrames += 1;
+  }).observe(document, { childList: true, subtree: true }); }`);
   const tab = await context.newPage();
   tab.setDefaultTimeout(30_000);
   const requests: Array<{ url: string; fromFrame: boolean; failure?: string }> = [];
@@ -318,6 +323,9 @@ async function runCase(c: CorpusCase) {
     if (c.expect.notice) {
       assert.equal(outcome, 'notice', c.name);
       assert.equal((await opened.tab.locator('[data-pdf-notice="part-missing"]').textContent())?.includes(NOTICE), true);
+      // The notice comes only after the one raw re-open (ruling 1): a second frame, opened raw.
+      assert.equal(await opened.tab.evaluate(() => (window as any).__pdfFrames), c.expect.raw ? 1 : 2, `${c.name}: frames made`);
+      assert.equal(await opened.tab.locator('[data-preview="pdf"]').getAttribute('data-pdf-raw'), 'true', `${c.name}: the last attempt is raw`);
     } else if (c.expect.renderOrNotice && outcome === 'notice') {
       row.renderOrNotice = 'notice';
     } else {
@@ -406,17 +414,21 @@ test(`${BROWSER}: B3: a worker that never starts ends in the download card`, { t
  * A stand-in frame for the parent-side tests: it does the handshake, then runs `body` with
  * `port` (the parent's channel) and `answers` (everything the parent sent). The srcdoc takes the
  * app's own policy, which allows its inline script; nothing else differs from the real frame.
+ * `__inits` counts every channel the parent hands it. With `readyNow` false it holds back its
+ * ready until the test calls `window.__ready()`.
  */
-const testFrame = (body: string) => `<!doctype html><html><body><script>
+const testFrame = (body: string, readyNow = true) => `<!doctype html><html><body><script>
 window.__answers = [];
+window.__inits = 0;
 window.addEventListener('message', (event) => {
   if (event.source !== window.parent || !event.data || event.data.t !== 'deft-pdf-init' || !event.ports[0]) return;
+  window.__inits += 1;
   const port = event.ports[0];
   port.onmessage = (m) => window.__answers.push(m.data);
   window.__port = port;
   ${body}
 });
-window.parent.postMessage({ t: 'deft-pdf-ready' }, '*');
+${readyNow ? "window.parent.postMessage({ t: 'deft-pdf-ready' }, '*');" : "window.__ready = () => window.parent.postMessage({ t: 'deft-pdf-ready' }, '*');"}
 </script></body></html>`;
 
 /**
@@ -483,6 +495,36 @@ test(`${BROWSER}: B3: a frame that never says it is ready is removed at the pare
     const card = opened.tab.locator('[data-pdf-ended]');
     await card.waitFor({ timeout: 30_000 });
     assert.equal(await card.getAttribute('data-pdf-ended'), 'timeout');
+    assert.equal(opened.tab.frames().length, 1, 'the frame is gone');
+  } finally {
+    await opened.context.close();
+  }
+});
+
+test(`${BROWSER}: B3: repeated page starts don't extend a page's deadline, and only the running page can finish`, { timeout: 90_000 }, async () => {
+  // Page 1 finishes; page 2 starts and then the frame keeps saying it started again, starts
+  // page 3 and says page 3 finished. None of that moves page 2's 15 s deadline (Sol review, 7 Dec).
+  const opened = await openPdf({ pdf: CORPUS[0].pdf(), override: { 'frame.html': testFrame(`
+    port.postMessage({ t: 'opened', pages: 3, raw: false });
+    port.postMessage({ t: 'page-start', n: 1 });
+    port.postMessage({ t: 'page-done', n: 1 });
+    port.postMessage({ t: 'page-start', n: 2 });
+    setInterval(() => {
+      port.postMessage({ t: 'page-start', n: 2 });
+      port.postMessage({ t: 'page-start', n: 3 });
+      port.postMessage({ t: 'page-done', n: 3 });
+      port.postMessage({ t: 'page-done', n: 1 });
+    }, 1000);
+  `) } });
+  try {
+    // Page 1 painted: the loading skeleton goes.
+    await opened.tab.locator('[data-preview="pdf"]:not(:has([aria-busy="true"]))').waitFor({ timeout: 30_000 });
+    const started = Date.now();
+    const card = opened.tab.locator('[data-pdf-ended]');
+    await card.waitFor({ timeout: 45_000 });
+    assert.equal(await card.getAttribute('data-pdf-ended'), 'timeout');
+    const waited = Date.now() - started;
+    assert.ok(waited > 10_000 && waited < 25_000, `ended after ${waited} ms`);
     assert.equal(opened.tab.frames().length, 1, 'the frame is gone');
   } finally {
     await opened.context.close();
@@ -574,22 +616,27 @@ test(`${BROWSER}: B2: the parent answers only the build-time map, and a frame as
 });
 
 test(`${BROWSER}: B2: the parent ignores messages from anywhere but its frame's own window`, { timeout: 60_000 }, async () => {
-  const opened = await openPdf({ pdf: CORPUS[0].pdf(), override: { 'frame.html': testFrame('') } });
+  // The frame holds back its ready, so the forgery below reaches the parent while it is still
+  // listening (Sol review, 7 Dec: after the handshake the listener is gone and proves nothing).
+  const opened = await openPdf({ pdf: CORPUS[0].pdf(), override: { 'frame.html': testFrame('', false) } });
   try {
     await opened.tab.locator('iframe[data-pdf-viewer]').waitFor({ state: 'attached' });
     const frame = pdfFrame(opened.tab);
-    await frame.waitForFunction(() => (window as any).__answers.length >= 1);
-    // A second ready from the frame, and a forged ready from the page itself, get no new port.
-    await frame.evaluate(() => window.parent.postMessage({ t: 'deft-pdf-ready' }, '*'));
-    const pagePorts = await opened.tab.evaluate(() => new Promise<number>((resolve) => {
-      let ports = 0;
-      // Inline (tsx would wrap a named function in a helper the page does not have).
-      window.addEventListener('message', (e: MessageEvent) => { if (e.data?.t === 'deft-pdf-init') ports += 1; });
-      window.postMessage({ t: 'deft-pdf-ready' }, '*');
-      setTimeout(() => resolve(ports), 500);
-    }));
-    assert.equal(pagePorts, 0);
+    await frame.waitForFunction(() => typeof (window as any).__ready === 'function');
+    // A forged ready from the page itself: were it accepted, the parent would hand the frame a
+    // channel and the document before the frame ever said it was ready.
+    await opened.tab.evaluate(() => window.postMessage({ t: 'deft-pdf-ready' }, '*'));
     await opened.tab.waitForTimeout(500);
+    assert.equal(await frame.evaluate(() => (window as any).__inits), 0, 'the forgery opened no channel');
+    assert.equal(await frame.evaluate(() => (window as any).__answers.length), 0, 'and sent no document');
+    // The frame's own ready: one channel, one document.
+    await frame.evaluate(() => (window as any).__ready());
+    await frame.waitForFunction(() => (window as any).__answers.length >= 1);
+    // A second ready from the frame, and another forgery, get no new channel.
+    await frame.evaluate(() => window.parent.postMessage({ t: 'deft-pdf-ready' }, '*'));
+    await opened.tab.evaluate(() => window.postMessage({ t: 'deft-pdf-ready' }, '*'));
+    await opened.tab.waitForTimeout(500);
+    assert.equal(await frame.evaluate(() => (window as any).__inits), 1, 'one channel');
     assert.equal(await frame.evaluate(() => (window as any).__answers.length), 1, 'one document, once');
   } finally {
     await opened.context.close();
@@ -625,17 +672,24 @@ test(`${BROWSER}: S1/S3: what code inside the frame's worker can reach`, { timeo
       });
       // A nested frame would get a fresh window with its own constructors: the frame's CSP
       // (frame-src 'none', child-src 'none') must keep one from being made usable.
+      // Read at once (its first empty document) and again after 300 ms (after the blocked
+      // load). Recorded per engine, not chased (ruling 7 Dec).
       let nested = 'no frame';
+      let nestedAtOnce = 'no frame';
       try {
         const inner = document.createElement('iframe');
         document.body.append(inner);
+        try {
+          const first = inner.contentWindow as unknown as Record<string, unknown> | null;
+          nestedAtOnce = first ? `window: RTCPeerConnection ${typeof first.RTCPeerConnection}` : 'no window';
+        } catch (e) { nestedAtOnce = `blocked: ${(e as Error).name}`; }
         await new Promise((resolve) => setTimeout(resolve, 300));
         const win = inner.contentWindow as unknown as Record<string, unknown> | null;
         nested = win ? `window: RTCPeerConnection ${typeof win.RTCPeerConnection}` : 'no window';
         inner.remove();
       } catch (e) { nested = `blocked: ${(e as Error).name}`; }
-      return { worker: worker_, rtc, nested };
-    }, ORIGIN) as { worker: Record<string, string>; rtc: Array<{ name: string; type: string; configurable: boolean | string }>; nested: string };
+      return { worker: worker_, rtc, nested, nestedAtOnce };
+    }, ORIGIN) as { worker: Record<string, string>; rtc: Array<{ name: string; type: string; configurable: boolean | string }>; nested: string; nestedAtOnce: string };
     report.probes = probes;
     for (const name of ['fetch', 'importScripts', 'WebSocket', 'XMLHttpRequest']) {
       assert.match(probes.worker[name] ?? 'missing', /^blocked/, `${name}: ${JSON.stringify(probes)}`);
@@ -646,6 +700,7 @@ test(`${BROWSER}: S1/S3: what code inside the frame's worker can reach`, { timeo
       assert.ok(r.configurable === false || r.configurable === 'none', `${r.name}: ${JSON.stringify(r)}`);
     }
     console.log(`${BROWSER}: S3 nested frame: ${probes.nested}`);
+    console.log(`${BROWSER}: S3 nested frame at once: ${probes.nestedAtOnce}`);
     // Nothing reached the network: the route never saw a probe, and every probe request the
     // browser reported failed before it was sent.
     assert.equal(opened.viewerAssets.some((rel) => rel.startsWith('probe')), false, 'a probe reached the network');
@@ -662,6 +717,26 @@ test(`${BROWSER}: dark mode reaches the frame`, { timeout: 60_000 }, async () =>
   try {
     assert.equal(await settle(opened.tab), 'shown');
     assert.equal(await pdfFrame(opened.tab).evaluate(() => document.documentElement.dataset.theme), 'dark');
+  } finally {
+    await opened.context.close();
+  }
+});
+
+test(`${BROWSER}: a document over ${PDF_MAX_PAGES_SHOWN} pages paints page 1 and shows the notice`, { timeout: 90_000 }, async () => {
+  // The frame lays out the first PDF_MAX_PAGES_SHOWN pages only; the rest can't show here, so the
+  // page says so (Sol review, 7 Dec).
+  const long = makePdf((w) => {
+    const font = w.add('<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>');
+    const res = `<< /Font << /F1 ${font} 0 R >> >>`;
+    return { pages: Array.from({ length: PDF_MAX_PAGES_SHOWN + 1 }, (_, i) => ({ width: 200, height: 200, resources: res, content: `BT /F1 20 Tf 20 100 Td (Page ${i + 1}) Tj ET` })) };
+  });
+  const opened = await openPdf({ pdf: long });
+  try {
+    assert.equal(await settle(opened.tab), 'notice');
+    assert.equal((await opened.tab.locator('[data-pdf-notice="part-missing"]').textContent())?.includes(NOTICE), true);
+    const frame = pdfFrame(opened.tab);
+    await frame.waitForFunction(() => !!document.querySelector('.page[data-page="1"] canvas'));
+    assert.equal(await frame.evaluate(() => document.querySelectorAll('.page[data-page]').length), PDF_MAX_PAGES_SHOWN);
   } finally {
     await opened.context.close();
   }
