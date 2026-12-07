@@ -238,8 +238,12 @@ async function finishLoss(loss: PendingAccessLoss): Promise<void> {
 // ---------------------------------------------------------------------------
 // Creating
 
-export type CreateDocumentInput = { orgId: string; userId: string; driveId?: string; folderId?: string | null; parentDocumentId?: string | null;
-  title?: string; json?: JSONContent; isTemplate?: boolean; useInKnowledge?: boolean | null };
+export type CreateDocumentInput = {
+  /** Optional server-generated UUID (internal use only, e.g. Notion import link rewriting; never accepted from HTTP clients). */
+  id?: string;
+  orgId: string; userId: string; driveId?: string; folderId?: string | null; parentDocumentId?: string | null;
+  title?: string; json?: JSONContent; isTemplate?: boolean; useInKnowledge?: boolean | null;
+};
 
 /**
  * A new document's stored content (rule C2: the one content write here):
@@ -310,6 +314,7 @@ export async function createDocumentInTx(tx: Tx, input: CreateDocumentInput): Pr
   if (folderId && !(await liveFolderInDrive(tx, orgId, driveId, folderId))) throw folderNotInDrive();
   const now = new Date();
   const document = await insertDocumentRowInTx(tx, {
+    ...(input.id ? { id: input.id } : {}),
     org_id: orgId,
     drive_id: driveId,
     folder_id: folderId,

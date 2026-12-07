@@ -11,6 +11,11 @@ import { getDocumentSchema } from './extensions';
 
 /** Elements removed (with everything inside them) before HTML is read, and counted. */
 const UNSAFE_ELEMENTS = 'script, style, iframe, object, embed, form, input, link, meta';
+/** Additional elements stripped on untrusted external imports (HTML, Markdown HTML blocks, .docx). */
+const IMPORT_EXTRA_UNSAFE_ELEMENTS = 'svg, math, base, noscript, applet, audio, video, source, track, canvas, textarea, select, button, fieldset, marquee, bgsound';
+const IMPORT_UNSAFE_ELEMENTS = `${UNSAFE_ELEMENTS}, ${IMPORT_EXTRA_UNSAFE_ELEMENTS}`;
+const URL_ATTRS = ['href', 'src', 'action', 'formaction', 'xlink:href', 'poster', 'background'] as const;
+const UNSAFE_URL_PROTOCOL = /^\s*(?:javascript|vbscript|data|file|blob)\s*:/i;
 /**
  * The one exception to counting an `input`: the checkbox TipTap writes in
  * every task item it renders. It is removed (the task item's
@@ -82,17 +87,28 @@ function allElements(root: HappyElement | HappyDocumentFragment): HappyElement[]
  * contents included) before anything is removed, so a handler inside a
  * removed element still counts.
  */
-function stripUnsafe(body: HappyElement): number {
+function stripUnsafe(body: HappyElement, unsafeSelector = UNSAFE_ELEMENTS, stripUnsafeUrls = false): number {
   const elements = allElements(body);
   let dropped = 0;
   for (const element of elements) {
     for (const name of element.getAttributeNames()) {
-      if (!name.toLowerCase().startsWith('on')) continue;
-      element.removeAttribute(name);
-      dropped += 1;
+      const lower = name.toLowerCase();
+      if (lower.startsWith('on')) {
+        element.removeAttribute(name);
+        dropped += 1;
+        continue;
+      }
+      if (stripUnsafeUrls && (URL_ATTRS as readonly string[]).includes(lower)) {
+        const rawVal = element.getAttribute(name) ?? '';
+        const compact = rawVal.replace(/[\u0000-\u0020\u007f]+/g, '');
+        if (UNSAFE_URL_PROTOCOL.test(compact)) {
+          element.removeAttribute(name);
+          dropped += 1;
+        }
+      }
     }
   }
-  const unsafe = elements.filter(element => element.matches(UNSAFE_ELEMENTS));
+  const unsafe = elements.filter(element => element.matches(unsafeSelector));
   for (const element of unsafe) {
     if (!element.matches(TASK_ITEM_CHECKBOX)) dropped += 1;
   }
@@ -115,6 +131,43 @@ export function htmlToJson(html: string): { json: JSONContent; dropped: number }
     const doc = DOMParser.fromSchema(getDocumentSchema()).parse(page.body as unknown as globalThis.Node);
     return { json: plainJson(doc), dropped };
   });
+}
+
+/**
+ * Parses untrusted HTML for external import (standalone `.html` files, `.docx`
+ * converter output, or Markdown HTML blocks):
+ * - Parses full HTML documents directly (without double-wrapping `<body>`, so
+ *   `<title>` never leaks into body text) and extracts `<title>` separately.
+ * - Strips the expanded unsafe element list (`svg`, `math`, `noscript`, etc.),
+ *   all `on*` event handlers, `<template>` fragments, and `javascript:` /
+ *   `vbscript:` / `data:` / `file:` / `blob:` URL attributes.
+ */
+export function parseHtmlInWindowForImport(
+  window: Window,
+  html: string,
+): { json: JSONContent; dropped: number; title: string | null } {
+  const isFullDoc = /^\s*(?:<!doctype\s+html|<html[\s>])/i.test(html);
+  const markup = isFullDoc ? html : `<!DOCTYPE html><html><body>${html}</body></html>`;
+  const page = new window.DOMParser().parseFromString(markup, 'text/html');
+  const rawTitle = isFullDoc ? page.querySelector('head > title, title')?.textContent?.trim() ?? null : null;
+  const title = rawTitle ? rawTitle.replace(/\s+/g, ' ').slice(0, 500) : null;
+  // Remove <template> elements after counting anything unsafe inside them.
+  let dropped = stripUnsafe(page.body, IMPORT_UNSAFE_ELEMENTS, true);
+  for (const tpl of Array.from(page.body.querySelectorAll('template'))) {
+    tpl.remove();
+    dropped += 1;
+  }
+  const doc = DOMParser.fromSchema(getDocumentSchema()).parse(page.body as unknown as globalThis.Node);
+  return { json: plainJson(doc), dropped, title };
+}
+
+export function htmlToJsonForImport(html: string): { json: JSONContent; dropped: number; title: string | null } {
+  return withWindow(window => parseHtmlInWindowForImport(window, html));
+}
+
+/** Runs `use` with a single locked-down happy-dom Window (used by Markdown import to avoid per-block Window allocation). */
+export function withLockedHtmlWindow<T>(use: (window: Window) => T): T {
+  return withWindow(use);
 }
 
 /** The HTML of a node: a whole node's outer HTML, or a `doc`'s content. Used for Markdown HTML blocks. */

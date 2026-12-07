@@ -4,7 +4,8 @@ import { Fragment, type Node as ProseMirrorNode } from '@tiptap/pm/model';
 import { BLOCK_ID_COMMENT, ensureBlockIds } from './blocks';
 import { emptyDocument, plainJson } from './convert';
 import { HEADING_LEVELS, documentSchemaExtensions, getDocumentSchema } from './extensions';
-import { htmlToJson, jsonToHtml } from './html';
+import { htmlToJson, jsonToHtml, parseHtmlInWindowForImport, withLockedHtmlWindow } from './html';
+import type { Window as HappyWindow } from 'happy-dom';
 import { Callout } from './nodes/callout';
 import { DocumentImage } from './nodes/document-image';
 import { NativeMention, isNativeMention, nativeMentionText } from './nodes/native-mention';
@@ -65,11 +66,39 @@ function imageFromToken(token: MarkdownToken): JSONContent {
   };
 }
 
+/** Active import context for markdownToJsonForImport (reuses one locked happy-dom Window and caps HTML blocks). */
+type MarkdownImportContext = {
+  window: HappyWindow;
+  maxHtmlBlocks: number;
+  htmlBlocksSeen: number;
+  htmlBlocksTruncated: boolean;
+  dropped: number;
+};
+
+let activeImportContext: MarkdownImportContext | null = null;
+
 /** Block-level HTML: a block-id comment becomes a marker; anything else is read as HTML. */
 function htmlBlockToJson(token: MarkdownToken): JSONContent | JSONContent[] {
   const html = String(token.text ?? token.raw ?? '').trim();
   const blockId = BLOCK_ID_COMMENT.exec(html)?.[1];
-  if (blockId) return { type: MARKER, attrs: { blockId } };
+  if (blockId) {
+    // Untrusted external imports never inherit caller-supplied block ids.
+    if (activeImportContext) return { type: MARKER, attrs: { blockId: null } };
+    return { type: MARKER, attrs: { blockId } };
+  }
+  if (activeImportContext) {
+    activeImportContext.htmlBlocksSeen += 1;
+    if (activeImportContext.htmlBlocksSeen > activeImportContext.maxHtmlBlocks) {
+      activeImportContext.htmlBlocksTruncated = true;
+      activeImportContext.dropped += 1;
+      return { type: MARKER, attrs: { blockId: null } };
+    }
+    const parsed = parseHtmlInWindowForImport(activeImportContext.window, html);
+    activeImportContext.dropped += parsed.dropped;
+    const content = parsed.json.content ?? [];
+    const nothingKept = content.length === 1 && content[0]!.type === 'paragraph' && !content[0]!.content?.length;
+    return nothingKept ? { type: MARKER, attrs: { blockId: null } } : content;
+  }
   const content = htmlToJson(html).json.content ?? [];
   const nothingKept = content.length === 1 && content[0]!.type === 'paragraph' && !content[0]!.content?.length;
   return nothingKept ? { type: MARKER, attrs: { blockId: null } } : content;
@@ -232,4 +261,49 @@ export function markdownToJson(markdown: string): JSONContent {
   const content = liftBlocksOutOfTextblocks(cleanParsed(applyBlockIds(parsed.content ?? [])));
   if (!content.length) return emptyDocument();
   return plainJson(fitToSchema(getDocumentSchema().nodeFromJSON({ type: 'doc', content })));
+}
+
+/** Strips UTF-8 BOM and YAML front matter (`--- ... ---`) from the start of a Markdown file. */
+function stripBomAndFrontMatter(markdown: string): string {
+  const withoutBom = markdown.charCodeAt(0) === 0xfeff ? markdown.slice(1) : markdown;
+  const normalized = withoutBom.replace(/\r\n?/g, '\n');
+  const match = /^---\n[\s\S]*?\n---(?:\n|$)/.exec(normalized);
+  return match ? normalized.slice(match[0].length) : normalized;
+}
+
+/**
+ * Parses untrusted Markdown for external import:
+ * - Strips BOM and YAML front matter.
+ * - Reuses ONE locked-down happy-dom Window across all HTML blocks (preventing
+ *   per-block Window allocation DoS) and caps HTML block count.
+ * - Routes every HTML block through the expanded strict import sanitizer and
+ *   ignores `<!-- block:... -->` comments so untrusted input cannot inject IDs.
+ */
+export function markdownToJsonForImport(
+  markdown: string,
+  opts: { maxHtmlBlocks?: number } = {},
+): { json: JSONContent; dropped: number; htmlBlocksTruncated: boolean } {
+  const maxHtmlBlocks = opts.maxHtmlBlocks ?? 500;
+  const cleaned = stripBomAndFrontMatter(markdown);
+  return withLockedHtmlWindow((window) => {
+    const ctx: MarkdownImportContext = {
+      window,
+      maxHtmlBlocks,
+      htmlBlocksSeen: 0,
+      htmlBlocksTruncated: false,
+      dropped: 0,
+    };
+    const previous = activeImportContext;
+    activeImportContext = ctx;
+    try {
+      const parsed = markdownManager().parse(cleaned);
+      const content = liftBlocksOutOfTextblocks(cleanParsed(applyBlockIds(parsed.content ?? [])));
+      const json = content.length
+        ? plainJson(fitToSchema(getDocumentSchema().nodeFromJSON({ type: 'doc', content })))
+        : emptyDocument();
+      return { json, dropped: ctx.dropped, htmlBlocksTruncated: ctx.htmlBlocksTruncated };
+    } finally {
+      activeImportContext = previous;
+    }
+  });
 }
