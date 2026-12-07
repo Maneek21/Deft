@@ -21,6 +21,23 @@ export type DocumentBacklink = {
   at: string;
 };
 
+export type DocumentBacklinkCursor = {
+  /** Exact Postgres timestamptz text (microsecond-preserving). */
+  updatedAtRaw: string;
+  id: string;
+};
+
+export type DocumentBacklinkCandidate = {
+  id: string;
+  title: string;
+  updated_at: Date | string;
+  updated_at_raw: string;
+  content_json: unknown;
+};
+
+const MAX_BACKLINKS = 100;
+const CANDIDATE_BATCH_SIZE = 100;
+
 /** Escapes LIKE wildcards (`\`, `%`, `_`) for a `LIKE ... ESCAPE '\'` pattern. */
 function escapeLike(value: string): string {
   return value.replace(/[\\%_]/g, '\\$&');
@@ -91,6 +108,47 @@ export function documentLinksTo(json: unknown, targetDocumentId: string): boolea
 }
 
 /**
+ * Pages through keyset-ordered candidate batches until `limit` genuine
+ * backlinks are collected or candidates are exhausted, ensuring newer plain-text
+ * or external-URL substring matches can never hide older genuine backlinks.
+ */
+export async function collectDocumentBacklinks(input: {
+  targetDocumentId: string;
+  limit?: number;
+  batchSize?: number;
+  fetchBatch: (cursor: DocumentBacklinkCursor | null, batchSize: number) => Promise<DocumentBacklinkCandidate[]>;
+}): Promise<DocumentBacklink[]> {
+  const limit = input.limit ?? MAX_BACKLINKS;
+  const batchSize = input.batchSize ?? CANDIDATE_BATCH_SIZE;
+  const out: DocumentBacklink[] = [];
+  let cursor: DocumentBacklinkCursor | null = null;
+
+  while (out.length < limit) {
+    const candidates = await input.fetchBatch(cursor, batchSize);
+    if (candidates.length === 0) break;
+
+    for (const row of candidates) {
+      if (documentLinksTo(row.content_json, input.targetDocumentId)) {
+        out.push({
+          source_kind: 'document',
+          source_id: row.id,
+          title: row.title.trim() || 'Untitled',
+          link: `/d/${encodeURIComponent(row.id)}`,
+          at: new Date(row.updated_at).toISOString(),
+        });
+        if (out.length >= limit) break;
+      }
+    }
+
+    if (candidates.length < batchSize) break;
+    const last = candidates[candidates.length - 1]!;
+    cursor = { updatedAtRaw: last.updated_at_raw, id: last.id };
+  }
+
+  return out;
+}
+
+/**
  * Visible documents in `orgId` (excluding `documentId` itself) whose stored
  * `content_json` contains an internal link mark to `/d/<documentId>`.
  * Newest updated first, capped at 100.
@@ -106,32 +164,28 @@ export async function documentLinkedIn(
     ? sql`${documents.content_json}::text LIKE ${rawPattern} ESCAPE '\\'`
     : sql`(${documents.content_json}::text LIKE ${rawPattern} ESCAPE '\\' OR ${documents.content_json}::text LIKE ${encodedPattern} ESCAPE '\\')`;
 
-  const candidates = await db
-    .select({
-      id: documents.id,
-      title: documents.title,
-      updated_at: documents.updated_at,
-      content_json: documents.content_json,
-    })
-    .from(documents)
-    .where(and(
-      visibleDocumentCondition(ctx.userId, ctx.orgId),
-      ne(documents.id, documentId),
-      prefilter,
-    ))
-    .orderBy(desc(documents.updated_at), asc(documents.id))
-    .limit(100);
-
-  const out: DocumentBacklink[] = [];
-  for (const row of candidates) {
-    if (!documentLinksTo(row.content_json, documentId)) continue;
-    out.push({
-      source_kind: 'document',
-      source_id: row.id,
-      title: row.title.trim() || 'Untitled',
-      link: `/d/${encodeURIComponent(row.id)}`,
-      at: new Date(row.updated_at).toISOString(),
-    });
-  }
-  return out;
+  return collectDocumentBacklinks({
+    targetDocumentId: documentId,
+    limit: MAX_BACKLINKS,
+    batchSize: CANDIDATE_BATCH_SIZE,
+    fetchBatch: async (cursor, batchSize) => db
+      .select({
+        id: documents.id,
+        title: documents.title,
+        updated_at: documents.updated_at,
+        updated_at_raw: sql<string>`${documents.updated_at}::text`,
+        content_json: documents.content_json,
+      })
+      .from(documents)
+      .where(and(
+        visibleDocumentCondition(ctx.userId, ctx.orgId),
+        ne(documents.id, documentId),
+        prefilter,
+        cursor
+          ? sql`(${documents.updated_at} < ${cursor.updatedAtRaw}::timestamptz OR (${documents.updated_at} = ${cursor.updatedAtRaw}::timestamptz AND ${documents.id} > ${cursor.id}))`
+          : undefined,
+      ))
+      .orderBy(desc(documents.updated_at), asc(documents.id))
+      .limit(batchSize),
+  });
 }

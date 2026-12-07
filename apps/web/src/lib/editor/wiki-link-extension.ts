@@ -98,11 +98,13 @@ async function createAndInsertSubpage(
       return;
     }
     const content = wikiLinkContent(outcome.title, `/d/${encodeURIComponent(outcome.id)}`);
-    const selectionInAnchor = editor.state.selection.from >= resolved.from && editor.state.selection.to <= resolved.to;
+    const keepCursor = editor.isFocused
+      && editor.state.selection.from >= resolved.from
+      && editor.state.selection.to <= resolved.to;
     editor.commands.insertContentAt({ from: resolved.from, to: resolved.to }, content, {
-      updateSelection: selectionInAnchor,
+      updateSelection: keepCursor,
     });
-    if (selectionInAnchor) {
+    if (keepCursor) {
       editor.commands.focus();
     }
   } finally {
