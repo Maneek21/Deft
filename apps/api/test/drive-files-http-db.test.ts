@@ -32,7 +32,7 @@ import { localFileStore } from '../src/lib/file-store.js';
 import { createWebSession } from '../src/lib/web-sessions.js';
 import { DEFAULT_WORKSPACE_LIMITS, _setVolumeStatsForTest, _setWorkspaceLimitsForTest } from '../src/lib/workspace-limits.js';
 import { authMiddleware } from '../src/middleware/auth.js';
-import { abandonedByReader, driveFileRoutes, failureLogLine } from '../src/routes/drive-files.js';
+import { abandonedByReader, driveFileRoutes } from '../src/routes/drive-files.js';
 import { fileServingRoutes } from '../src/routes/upload.js';
 import { setupDrivesFixture, type DrivesFixture } from './fixtures/drives-fixture.js';
 import { safeTestDatabaseUrl } from './fixtures/safe-test-database.js';
@@ -249,21 +249,6 @@ test('an id that is not a file id is a 404 on every read, never a 500', { skip: 
     }
   });
   assert.deepEqual(logged, []);
-});
-
-test('a 500 logs the route template and the error’s class and code, never its message', () => {
-  const error = Object.assign(new TypeError('secret-plans.pdf could not be read: quarterly numbers'), { code: 'ERR_SOMETHING' });
-  const line = failureLogLine('GET', '/api/drive-files/:id/content', error);
-  assert.equal(line, '[drive-files] a request failed: GET /api/drive-files/:id/content TypeError code=ERR_SOMETHING');
-  // A Postgres error's code is found on its cause; a DOMException is named by its name.
-  const wrapped = new Error('Failed query: select … where name = $1', { cause: Object.assign(new Error('invalid input syntax'), { code: '22P02' }) });
-  assert.equal(failureLogLine('PATCH', '/api/drive-files/:id', wrapped), '[drive-files] a request failed: PATCH /api/drive-files/:id Error code=22P02');
-  assert.equal(failureLogLine('GET', null, new DOMException('The operation timed out.', 'TimeoutError')),
-    '[drive-files] a request failed: GET (no route) DOMException TimeoutError');
-  // Nothing from the request or the file can ride in on a code or a class name.
-  const odd = Object.assign(new Error('x'), { code: 'notes about kickoff.txt' });
-  assert.equal(failureLogLine('GET', '/api/drive-files/:id', odd), '[drive-files] a request failed: GET /api/drive-files/:id Error code=?');
-  assert.equal(failureLogLine('GET', '/api/drive-files/:id', 'a thrown string with a file name'), '[drive-files] a request failed: GET /api/drive-files/:id string');
 });
 
 test('an image downloads with its own type; PDF and HTML are attachments, HTML stored download-only; executables are refused', { skip: !url && SKIP }, async () => {

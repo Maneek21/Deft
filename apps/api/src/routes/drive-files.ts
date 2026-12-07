@@ -40,6 +40,7 @@ import {
   updateDriveFile, type StoredUpload,
 } from '../lib/drive-files.js';
 import { driveFilesEnabled } from '../lib/drive-files-flag.js';
+import { logRouteFailure } from '../lib/log-metadata.js';
 import { answeringRouteTemplate } from '../lib/telemetry/route-templates.js';
 import { verifyWebAccess } from '../lib/web-sessions.js';
 import { WorkspaceLimitError, limitResponse } from '../lib/workspace-limits.js';
@@ -74,7 +75,8 @@ function failed(c: Context, error: unknown, what: string): Response {
   // read stopped because of it: nobody reads this answer and nothing failed here. 499, as
   // proxies record a closed request. Any other error stays a 500, even when the reader left.
   if (abandonedByReader(c.req.raw.signal, error)) return new Response(null, { status: 499 });
-  console.error(failureLogLine(c.req.method, answeringRouteTemplate(c), error));
+  // The method, the route template and the error's class and code, from closed lists; never the message.
+  console.error('[drive-files] a request failed:', logRouteFailure(c.req.method, answeringRouteTemplate(c), error));
   return c.json({ error: `Failed to ${what}`, code: 'INTERNAL_ERROR' }, 500);
 }
 
@@ -85,30 +87,6 @@ function failed(c: Context, error: unknown, what: string): Response {
 export function abandonedByReader(signal: AbortSignal, error: unknown): boolean {
   if (!signal.aborted) return false;
   return error === signal.reason || (error instanceof DOMException && error.name === 'AbortError');
-}
-
-/** A word safe to log: a class name, an error name or a code, never free text. */
-const LOGGABLE = /^[A-Za-z0-9_.-]{1,40}$/;
-
-/**
- * The log line for a 500: the method, the route template, and the error's class
- * and code (searched through its causes, as Postgres errors arrive wrapped).
- * Never its message, which can carry a file name or content.
- */
-export function failureLogLine(method: string, route: string | null, error: unknown): string {
-  let kind: string;
-  if (error instanceof DOMException) kind = `DOMException ${LOGGABLE.test(error.name) ? error.name : '?'}`;
-  else if (error instanceof Error) kind = LOGGABLE.test(error.constructor.name) ? error.constructor.name : 'Error';
-  else kind = typeof error;
-  let code: unknown;
-  // A DOMException is named by its name; its numeric legacy code says nothing more.
-  for (let current: unknown = error instanceof DOMException ? null : error, depth = 0; current && typeof current === 'object' && depth < 4 && code === undefined; depth += 1) {
-    const own = (current as { code?: unknown }).code;
-    if (typeof own === 'string' || typeof own === 'number') code = own;
-    current = (current as { cause?: unknown }).cause;
-  }
-  const codePart = code === undefined ? '' : ` code=${LOGGABLE.test(String(code)) ? String(code) : '?'}`;
-  return `[drive-files] a request failed: ${LOGGABLE.test(method) ? method : '?'} ${route ?? '(no route)'} ${kind}${codePart}`;
 }
 
 /** Postgres lock_not_available (55P03): the file is busy; the client tries again. */

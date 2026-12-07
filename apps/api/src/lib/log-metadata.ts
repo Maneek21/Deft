@@ -97,3 +97,43 @@ export function logStartupHint(error: unknown): string {
   } catch { /* Malformed error objects must not break the fatal handler. */ }
   return 'Unclassified fatal error';
 }
+
+const FAILURE_METHODS = new Set(['GET', 'HEAD', 'POST', 'PUT', 'PATCH', 'DELETE', 'OPTIONS']);
+/** Error classes worth telling apart in a 500; anything else is "Error" (a custom class name could be anything). */
+const FAILURE_CLASSES = new Set(['Error', 'TypeError', 'RangeError', 'SyntaxError', 'ReferenceError', 'AggregateError',
+  'DrizzleError', 'DrizzleQueryError', 'TransactionRollbackError', 'DatabaseError']);
+const FAILURE_DOM_NAMES = new Set(['AbortError', 'TimeoutError', 'NotFoundError', 'InvalidStateError', 'DataCloneError', 'NetworkError']);
+/** Node system and stream codes; a Postgres SQLSTATE (five digits or capitals) is recognised by its shape. */
+const FAILURE_CODES = new Set(['ENOENT', 'EACCES', 'EPERM', 'EISDIR', 'ENOTDIR', 'EIO', 'EMFILE', 'ENFILE', 'ENOSPC', 'EBUSY',
+  'EEXIST', 'EPIPE', 'ECONNRESET', 'ECONNREFUSED', 'ETIMEDOUT', 'EAI_AGAIN', 'ABORT_ERR', 'ERR_STREAM_PREMATURE_CLOSE',
+  'ERR_INVALID_STATE', 'UND_ERR_SOCKET']);
+
+/**
+ * A request that failed with a 500: its method, its route template (code, never
+ * the request's path) and the error's class and code, each from a closed list
+ * (an unknown class is "Error", an unknown code "?"). The code is searched
+ * through the error's causes, as database errors arrive wrapped. Never the
+ * message, which can carry a file name or content.
+ */
+export function logRouteFailure(method: unknown, route: unknown, error: unknown): string {
+  try {
+    const verb = typeof method === 'string' && FAILURE_METHODS.has(method) ? method : '?';
+    const where = typeof route === 'string' && /^\/[A-Za-z0-9_/:.-]{0,200}$/.test(route) ? route : '(no route)';
+    let kind: string;
+    if (error instanceof DOMException) kind = `DOMException ${FAILURE_DOM_NAMES.has(error.name) ? error.name : '?'}`;
+    else if (error instanceof Error) kind = FAILURE_CLASSES.has(error.constructor.name) ? error.constructor.name : 'Error';
+    else kind = typeof error;
+    let code: unknown;
+    // A DOMException is named by its name; its numeric legacy code says nothing more.
+    for (let current: unknown = error instanceof DOMException ? null : error, depth = 0;
+      current && typeof current === 'object' && depth < 4 && code === undefined; depth += 1) {
+      const own = (current as { code?: unknown }).code;
+      if (typeof own === 'string') code = own;
+      current = (current as { cause?: unknown }).cause;
+    }
+    const known = typeof code === 'string' && (FAILURE_CODES.has(code) || /^[0-9A-Z]{5}$/.test(code));
+    return `${verb} ${where} ${kind}${code === undefined ? '' : ` code=${known ? code : '?'}`}`;
+  } catch {
+    return 'unclassified failure';
+  }
+}
