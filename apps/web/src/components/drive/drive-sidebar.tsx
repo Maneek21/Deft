@@ -36,7 +36,7 @@ function rowStyle(active: boolean) {
   } as const;
 }
 
-function TreeNodes({ nodes, depth, pathname, onNav }: { nodes: DriveTreeNode[]; depth: number; pathname: string; onNav?: () => void }) {
+export function TreeNodes({ nodes, depth, pathname, onNav }: { nodes: DriveTreeNode[]; depth: number; pathname: string; onNav?: () => void }) {
   return (
     <>
       {nodes.map((node) => {
@@ -70,6 +70,11 @@ function TreeNodes({ nodes, depth, pathname, onNav }: { nodes: DriveTreeNode[]; 
 
 const FILES_FAILED = "Could not load this drive's files.";
 
+/** A branch asks for its files only while it is open and files are on (off, unknown or failed: no request). */
+export function branchFilesKey(open: boolean, filesEnabled: boolean, driveId: string): string | null {
+  return open && filesEnabled ? driveFilesKey(driveId) : null;
+}
+
 /**
  * The files a sidebar branch lists. Like the drive page, any error on the
  * list (a refresh that failed after an earlier success included) shows no
@@ -96,7 +101,7 @@ function DriveBranch({ drive, label, pathname, onNav }: { drive: DriveListItem; 
   // the documents, as on the drive page. Until the switch and the list are
   // known an empty branch says Loading, never "Nothing here yet".
   const fileCaps = useDriveFilesCapabilities();
-  const files = useSWR<{ files: DriveFileDto[] }>(open && fileCaps.enabled ? driveFilesKey(drive.id) : null, fetchJson);
+  const files = useSWR<{ files: DriveFileDto[] }>(branchFilesKey(open, fileCaps.enabled, drive.id), fetchJson);
   const { list: fileList, pending: filesPending, failed: filesFailed } = branchFiles(fileCaps, files);
   const nodes = tree.data ? buildDriveTree({ ...tree.data, files: fileList }) : [];
   return (
