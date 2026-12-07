@@ -12,8 +12,11 @@ export const driveFileTrashKey = (driveId: string) => `/api/drive-files/trash?dr
 export const driveFileKey = (fileId: string) => `/api/drive-files/${encodeURIComponent(fileId)}`;
 export const driveFileVersionsKey = (fileId: string) => `/api/drive-files/${encodeURIComponent(fileId)}/versions`;
 export const driveFilePreviewKey = (fileId: string) => `/api/drive-files/${encodeURIComponent(fileId)}/preview`;
-export const driveFileContentPath = (fileId: string, versionId?: string | null) =>
-  `/api/drive-files/${encodeURIComponent(fileId)}/content${versionId ? `?version=${encodeURIComponent(versionId)}` : ''}`;
+/** The bytes' address; `preview` marks a read for the file page's preview in the audit entry (it is a download either way). */
+export const driveFileContentPath = (fileId: string, versionId?: string | null, purpose: 'download' | 'preview' = 'download') => {
+  const query = [versionId ? `version=${encodeURIComponent(versionId)}` : null, purpose === 'preview' ? 'purpose=preview' : null].filter(Boolean);
+  return `/api/drive-files/${encodeURIComponent(fileId)}/content${query.length > 0 ? `?${query.join('&')}` : ''}`;
+};
 
 export type DriveFileServerPreview = 'image' | 'text' | 'csv' | 'none';
 
@@ -200,9 +203,10 @@ export async function uploadDriveFile(target: { driveId: string; folderId?: stri
 }
 
 /** The bytes of a version (the current one without `versionId`) as a Blob of `type`, which the caller chose from its own allowlist. */
-export async function fetchDriveFileBlob(fileId: string, type: string, versionId?: string | null, signal?: AbortSignal): Promise<Blob> {
+export async function fetchDriveFileBlob(fileId: string, type: string, versionId?: string | null, signal?: AbortSignal,
+  purpose: 'download' | 'preview' = 'download'): Promise<Blob> {
   for (let attempt = 0; attempt < 3; attempt += 1) {
-    const res = await api.fetch(driveFileContentPath(fileId, versionId), { signal });
+    const res = await api.fetch(driveFileContentPath(fileId, versionId, purpose), { signal });
     // 503: the file is busy for a moment (FILE_BUSY); try again shortly.
     if (res.status === 503 && attempt < 2) { await new Promise((resolve) => setTimeout(resolve, 600 * (attempt + 1))); continue; }
     if (!res.ok) {

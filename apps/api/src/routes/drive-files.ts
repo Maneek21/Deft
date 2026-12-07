@@ -287,6 +287,11 @@ driveFileRoutes.get('/:id/preview', async (c) => {
     if (!text) return refuse(c, { status: 415, code: 'NO_PREVIEW', message: 'This file has no text preview' });
     const content = Buffer.byteLength(text.content, 'utf8') > PREVIEW_TEXT_BYTES
       ? Buffer.from(text.content, 'utf8').subarray(0, PREVIEW_TEXT_BYTES).toString('utf8') : text.content;
+    // A preview reads the file's content as a download does, so it is audited as one (purpose 'preview').
+    await logAuditEvent({
+      orgId: user.org_id, actorType: 'user', actorId: user.id, action: 'drive_file.download', entityType: 'drive_file', entityId: viewer.file.id,
+      metadata: { drive_id: viewer.drive.id, version: viewer.file.version_count, current: true, purpose: 'preview' },
+    });
     return c.json({ kind: viewer.file.preview, text: content, truncated: content.length < text.content.length || visible.size_bytes > PREVIEW_TEXT_BYTES });
   } catch (error) {
     return failed(c, error, 'load the preview');
@@ -299,12 +304,15 @@ export function attachmentDisposition(name: string): string {
   return `attachment; filename="${ascii}"; filename*=UTF-8''${encodeURIComponent(name).replace(/['()*]/g, (ch) => `%${ch.charCodeAt(0).toString(16).toUpperCase()}`)}`;
 }
 
-// GET /api/drive-files/:id/content[?version=<version id>]: download the current version (view) or an older one (edit, never a guest).
+// GET /api/drive-files/:id/content[?version=<version id>][&purpose=preview]: download the current version (view) or an older
+// one (edit, never a guest). Audited as drive_file.download either way; `purpose=preview` (the file page's image preview) is
+// recorded in the entry and changes nothing else.
 driveFileRoutes.get('/:id/content', async (c) => {
   c.header('Cache-Control', 'private, no-store');
   const user = c.get('user');
   const fileId = c.req.param('id');
   const versionId = c.req.query('version') || null;
+  const purpose = c.req.query('purpose') === 'preview' ? 'preview' : 'download';
   const authorization = c.req.header('Authorization');
   let current: Awaited<ReturnType<typeof verifyWebAccess>>;
   try {
@@ -350,7 +358,8 @@ driveFileRoutes.get('/:id/content', async (c) => {
     }
     await logAuditEvent({
       orgId: user.org_id, actorType: 'user', actorId: user.id, action: 'drive_file.download', entityType: 'drive_file', entityId: fileId,
-      metadata: { drive_id: viewer.drive.id, version: versionNumber ?? viewer.file.version_count, current: versionId === null || visible.id === viewer.currentFileId },
+      metadata: { drive_id: viewer.drive.id, version: versionNumber ?? viewer.file.version_count, current: versionId === null || visible.id === viewer.currentFileId,
+        purpose },
     });
     // The slot is held until the stream ends, fails, stalls or the client goes away (deliverWithRelease).
     const tracked = deliverWithRelease(stream, release, { signal: c.req.raw.signal });

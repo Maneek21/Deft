@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import {
-  chooseDrivePreview, driveFileCategory, formatBytes, parseCsvPreview, PREVIEW_IMAGE_TYPES, uploadProblem, type DriveFileDto,
+  chooseDrivePreview, driveFileCategory, driveFileContentPath, formatBytes, parseCsvPreview, PREVIEW_IMAGE_TYPES, uploadProblem, type DriveFileDto,
 } from './drive-files';
 
 // Files in drives on the web: the preview chooser and the helpers the listing and the file page use.
@@ -81,4 +81,11 @@ test('uploadProblem refuses a file over the limit before sending it', () => {
   assert.equal(uploadProblem({ name: 'ok.txt', size: 10 }, 100), null);
   assert.match(uploadProblem({ name: 'big.zip', size: 101 }, 100) ?? '', /big\.zip is larger than/);
   assert.equal(uploadProblem({ name: 'edge', size: 100 }, 100), null);
+});
+
+test('the content address: a version and a preview purpose are query parameters, a download carries neither', () => {
+  assert.equal(driveFileContentPath('f 1'), '/api/drive-files/f%201/content');
+  assert.equal(driveFileContentPath('f1', 'v1'), '/api/drive-files/f1/content?version=v1');
+  assert.equal(driveFileContentPath('f1', null, 'preview'), '/api/drive-files/f1/content?purpose=preview');
+  assert.equal(driveFileContentPath('f1', 'v/2', 'preview'), '/api/drive-files/f1/content?version=v%2F2&purpose=preview');
 });

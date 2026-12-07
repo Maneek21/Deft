@@ -42,6 +42,7 @@ const SKIP = 'Set DEFT_TEST_DATABASE_URL to a disposable test database';
 
 const PNG = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0, 0, 0, 13, 0x49, 0x48, 0x44, 0x52, 0, 0, 0, 1, 0, 0, 0, 1, 8, 2, 0, 0, 0]);
 const TEXT = Buffer.from('quarterly numbers\nline two\n', 'utf8');
+const PDF = Buffer.from('%PDF-1.4\n1 0 obj << /Type /Catalog /Pages 2 0 R >> endobj\n2 0 obj << /Type /Pages /Kids [] /Count 0 >> endobj\ntrailer << /Root 1 0 R >>\n%%EOF\n', 'latin1');
 
 let fx: DrivesFixture | undefined;
 const tokens = new Map<string, string>();
@@ -123,6 +124,10 @@ async function privateDrive(name = 'Files'): Promise<string> {
 
 const audits = async (entityId: string): Promise<string[]> => (await fx!.client.query(
   'SELECT action FROM audit_log WHERE org_id = $1 AND entity_id = $2 ORDER BY created_at, action', [fx!.orgId, entityId])).rows.map((row) => row.action as string);
+/** The `purpose` of each download entry of a file, oldest first. */
+const purposes = async (entityId: string): Promise<string[]> => (await fx!.client.query(
+  `SELECT metadata->>'purpose' AS purpose FROM audit_log WHERE org_id = $1 AND entity_id = $2 AND action = 'drive_file.download'
+    ORDER BY created_at, id`, [fx!.orgId, entityId])).rows.map((row) => row.purpose as string);
 
 test('a member uploads into an open drive, lists, previews and downloads it; everything is audited', { skip: !url && SKIP }, async () => {
   const file = await uploaded(who.member, fx!.workspaceDriveId, 'notes.txt');
@@ -150,7 +155,13 @@ test('a member uploads into an open drive, lists, previews and downloads it; eve
   assert.match(res.headers.get('content-security-policy') ?? '', /sandbox/);
   assert.equal(res.headers.get('cache-control'), 'private, no-store');
 
-  assert.deepEqual(await audits(file.id), ['drive_file.upload', 'drive_file.download']);
+  // The text preview and the download are both audited as downloads; the entry says which was a preview.
+  assert.deepEqual(await audits(file.id), ['drive_file.upload', 'drive_file.download', 'drive_file.download']);
+  assert.deepEqual(await purposes(file.id), ['preview', 'download']);
+  // The file page's image preview reads /content with purpose=preview; anything else is a download.
+  await (await app.request(`/api/drive-files/${file.id}/content?purpose=preview`, { headers: auth(who.member2) })).arrayBuffer();
+  await (await app.request(`/api/drive-files/${file.id}/content?purpose=anything`, { headers: auth(who.member2) })).arrayBuffer();
+  assert.deepEqual(await purposes(file.id), ['preview', 'download', 'preview', 'download']);
 });
 
 test('an image downloads with its own type; PDF and HTML are attachments, HTML stored download-only; executables are refused', { skip: !url && SKIP }, async () => {
@@ -161,6 +172,19 @@ test('an image downloads with its own type; PDF and HTML are attachments, HTML s
   assert.equal(res.headers.get('content-type'), 'image/png');
   assert.match(res.headers.get('content-disposition') ?? '', /^attachment;/);
   await res.body?.cancel();
+
+  // A PDF downloads as itself, but only ever as an attachment, with nosniff: that is what keeps it out of the page.
+  // Chromium ignores a sandbox CSP on a PDF it renders, so these two headers are the protection, not the CSP.
+  const pdf = await uploaded(who.member, fx!.workspaceDriveId, 'brief.pdf', PDF, 'application/pdf');
+  assert.equal(pdf.preview, 'none');
+  for (const purpose of ['', '?purpose=preview']) {
+    const doc = await app.request(`/api/drive-files/${pdf.id}/content${purpose}`, { headers: auth(who.member) });
+    assert.equal(doc.status, 200);
+    assert.match(doc.headers.get('content-disposition') ?? '', /^attachment; filename="brief\.pdf"/);
+    assert.equal(doc.headers.get('x-content-type-options'), 'nosniff');
+    assert.match(doc.headers.get('content-security-policy') ?? '', /sandbox/);
+    await doc.body?.cancel();
+  }
 
   const html = await uploaded(who.member, fx!.workspaceDriveId, 'page.html', Buffer.from('<html><script>alert(1)</script></html>'), 'text/html');
   assert.equal(html.download_only, true);

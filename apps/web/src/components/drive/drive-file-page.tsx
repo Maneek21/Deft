@@ -43,7 +43,7 @@ function ImagePreview({ file, blobType }: { file: DriveFileDto; blobType: string
   useEffect(() => {
     const controller = new AbortController();
     let made: string | null = null;
-    void fetchDriveFileBlob(file.id, blobType, null, controller.signal)
+    void fetchDriveFileBlob(file.id, blobType, null, controller.signal, 'preview')
       .then((blob) => { if (!controller.signal.aborted) { made = URL.createObjectURL(blob); setLoaded({ key, url: made, failed: false }); } })
       .catch(() => { if (!controller.signal.aborted) setLoaded({ key, url: null, failed: true }); });
     return () => { controller.abort(); if (made) URL.revokeObjectURL(made); };
