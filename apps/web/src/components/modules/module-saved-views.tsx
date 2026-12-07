@@ -20,7 +20,6 @@ export function ModuleSavedViews({
   slug,
   collection,
   currentView,
-  calendarField,
   filters,
   sort,
   views,
@@ -32,8 +31,6 @@ export function ModuleSavedViews({
   slug: string;
   collection: ModuleCollection;
   currentView: ModuleView;
-  /** The date field a calendar is showing by; a saved view keeps it. */
-  calendarField?: string | null;
   filters: ModuleQueryFilter[];
   sort: ModuleQuerySort | undefined;
   views: ModuleSavedView[];
@@ -54,7 +51,6 @@ export function ModuleSavedViews({
   const config = () => buildModuleSavedViewConfig({
     collection,
     view: currentView,
-    calendarField,
     filters,
     querySort: sort,
   });

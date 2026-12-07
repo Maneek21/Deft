@@ -1,4 +1,4 @@
-import { MODULE_BUILT_IN_CALENDAR_VIEW_KEY, moduleCollectionHref, moduleRecordHref } from './modules';
+import { moduleCollectionHref, moduleRecordHref } from './modules';
 import type { ModuleQueryFilter, ModuleQuerySort } from './module-saved-views';
 
 type SearchParamsReader = Pick<URLSearchParams, 'get' | 'has'>;
@@ -10,17 +10,13 @@ export type ModuleListContext = {
   filters: ModuleQueryFilter[];
   sort: ModuleQuerySort | undefined;
   filtersExplicit: boolean;
-  /** A calendar's month (YYYY-MM) and the date field it shows by; present only on a calendar. */
-  calendarMonth?: string;
-  calendarField?: string;
 };
 
 const MODULE_KEY = /^[a-z][a-z0-9]*(?:_[a-z0-9]+)*$/;
 const MODULE_SLUG = /^[a-z][a-z0-9]*(?:-[a-z0-9]+)*$/;
 const OPAQUE_ID = /^[A-Za-z0-9][A-Za-z0-9_-]*$/;
 const RECORD_RETURN_PARAM = 'module_return';
-const RECORD_CONTEXT_KEYS = ['view', 'saved', 'q', 'filters', 'sort', 'direction', 'month', 'date'] as const;
-const CALENDAR_MONTH = /^[0-9]{4}-(?:0[1-9]|1[0-2])$/;
+const RECORD_CONTEXT_KEYS = ['view', 'saved', 'q', 'filters', 'sort', 'direction'] as const;
 const FILTER_OPERATORS = new Set<ModuleQueryFilter['operator']>([
   'eq', 'neq', 'contains', 'gt', 'gte', 'lt', 'lte', 'in', 'is_empty', 'date_relative',
 ]);
@@ -82,11 +78,7 @@ function parseFilters(value: string | null): { filters: ModuleQueryFilter[]; val
 
 export function parseModuleListContext(params: SearchParamsReader): ModuleListContext {
   const savedViewId = boundedParam(params.get('saved'), 128, OPAQUE_ID);
-  // The built-in Calendar tab is not an app-file view: its key cannot match MODULE_KEY, by design.
-  const requestedView = params.get('view');
-  const viewKey = savedViewId
-    ? null
-    : requestedView === MODULE_BUILT_IN_CALENDAR_VIEW_KEY ? requestedView : boundedParam(requestedView, 48, MODULE_KEY);
+  const viewKey = savedViewId ? null : boundedParam(params.get('view'), 48, MODULE_KEY);
   const rawSearch = params.get('q');
   const search = rawSearch && rawSearch.length <= 500 ? rawSearch : '';
   const parsedFilters = parseFilters(params.get('filters'));
@@ -99,18 +91,7 @@ export function parseModuleListContext(params: SearchParamsReader): ModuleListCo
   if (sortField && validSortField && (sortDirection === 'asc' || sortDirection === 'desc')) {
     sort = { field: sortField, direction: sortDirection };
   }
-  const calendarMonth = boundedParam(params.get('month'), 7, CALENDAR_MONTH);
-  const calendarField = params.get('date');
-  return {
-    viewKey,
-    savedViewId,
-    search,
-    filters,
-    sort,
-    filtersExplicit,
-    ...(calendarMonth ? { calendarMonth } : {}),
-    ...(validFieldKey(calendarField) ? { calendarField } : {}),
-  };
+  return { viewKey, savedViewId, search, filters, sort, filtersExplicit };
 }
 
 export function moduleListParams(context: ModuleListContext): URLSearchParams {
@@ -123,8 +104,6 @@ export function moduleListParams(context: ModuleListContext): URLSearchParams {
     params.set('sort', context.sort.field);
     params.set('direction', context.sort.direction);
   }
-  if (context.calendarMonth && CALENDAR_MONTH.test(context.calendarMonth)) params.set('month', context.calendarMonth);
-  if (validFieldKey(context.calendarField)) params.set('date', context.calendarField);
   return params;
 }
 

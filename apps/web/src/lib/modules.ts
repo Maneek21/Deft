@@ -116,14 +116,7 @@ export type ModuleCollection = {
   views: ModuleView[];
 };
 
-export type ModuleViewType = 'table' | 'board' | 'timeline' | 'calendar' | 'form' | 'detail';
-
-/**
- * Key of the Calendar tab the web adds to a record type that has a date field
- * but no calendar view in its app file. A hyphen can never appear in an app
- * file's view key, so it cannot collide with a declared view.
- */
-export const MODULE_BUILT_IN_CALENDAR_VIEW_KEY = 'auto-calendar';
+export type ModuleViewType = 'table' | 'board' | 'timeline' | 'form' | 'detail';
 
 export type ModuleView = {
   quickFilters?: { key: string; name: string; filters: import('./module-saved-views').ModuleQueryFilter[] }[];
@@ -135,9 +128,6 @@ export type ModuleView = {
   groupBy: string | null;
   startField: string | null;
   endField: string | null;
-  /** Calendar views: the date the month opens on, and the dates the viewer can switch between. */
-  dateField?: string | null;
-  dateFields?: string[];
 };
 
 export type ModuleNavigation = {
@@ -351,7 +341,7 @@ export function normalizeModuleManifest(value: unknown, _fallbackSlug = ''): Mod
       titleField: collection.search?.title_field ?? collection.fields[0]?.key ?? null,
       subtitleFields: collection.search?.subtitle_fields ?? [],
       ...(collection.latest_related?.length ? { hasRelatedLatest: true } : {}),
-      views: withBuiltInCalendarView(collection.fields, (collection.views ?? []).map((view) => {
+      views: (collection.views ?? []).map((view) => {
         const rawView = view as unknown as UnknownRecord;
         return {
           key: view.key,
@@ -363,12 +353,8 @@ export function normalizeModuleManifest(value: unknown, _fallbackSlug = ''): Mod
           ...(view.type === 'board' && view.summary ? { summary: { valueField: view.summary.value_field, unitField: view.summary.unit_field } } : {}),
           startField: asString(rawView.start_field),
           endField: asString(rawView.end_field),
-          ...(view.type === 'calendar' ? {
-            dateField: view.date_field,
-            dateFields: [...(view.date_fields ?? [])],
-          } : {}),
         };
-      }), collection.search?.title_field ?? collection.fields[0]?.key ?? null),
+      }),
     };
   });
   const rawNavigation = asRecord(raw.navigation);
@@ -771,42 +757,11 @@ export function getDefaultModuleCollection(manifest: ModuleManifest): ModuleColl
     ?? null;
 }
 
-/**
- * Every record type with a date gets a month calendar, whether or not its app
- * file declares one: apps installed before calendars existed need no new file.
- * The built-in tab goes last, so it never becomes the default view.
- */
-function withBuiltInCalendarView(
-  fields: ReadonlyArray<{ key: string; type: string }>,
-  views: ModuleView[],
-  titleField: string | null,
-): ModuleView[] {
-  if (views.some((view) => view.type === 'calendar')) return views;
-  const dateFields = fields.filter((field) => field.type === 'date' || field.type === 'datetime');
-  if (dateFields.length === 0) return views;
-  const listView = views.find((view) => view.type === 'table' || view.type === 'board' || view.type === 'timeline');
-  return [...views, {
-    key: MODULE_BUILT_IN_CALENDAR_VIEW_KEY,
-    name: 'Calendar',
-    type: 'calendar',
-    fields: listView ? [...listView.fields] : titleField ? [titleField] : fields.slice(0, 1).map((field) => field.key),
-    groupBy: null,
-    startField: null,
-    endField: null,
-    dateField: dateFields[0]!.key,
-    dateFields: [],
-  }];
-}
-
-export function isModuleListView(view: Pick<ModuleView, 'type'>): boolean {
-  return view.type === 'table' || view.type === 'board' || view.type === 'timeline' || view.type === 'calendar';
-}
-
 export function getModuleCollectionViews(collection: ModuleCollection): ModuleView[] {
-  const browsable = collection.views.filter(isModuleListView);
-  // The built-in calendar alone is not a declared way to browse: an older app
-  // file with no list view still opens on a table, with the calendar after it.
-  if (browsable.some((view) => view.key !== MODULE_BUILT_IN_CALENDAR_VIEW_KEY)) return browsable;
+  const browsable = collection.views.filter((view) => (
+    view.type === 'table' || view.type === 'board' || view.type === 'timeline'
+  ));
+  if (browsable.length > 0) return browsable;
   return [{
     key: 'table',
     name: 'Table',
@@ -815,7 +770,7 @@ export function getModuleCollectionViews(collection: ModuleCollection): ModuleVi
     groupBy: null,
     startField: null,
     endField: null,
-  }, ...browsable];
+  }];
 }
 
 export function resolveModuleView(
@@ -874,24 +829,6 @@ export function getModuleTimelineFields(
     ? collection.fields.find((field) => field.key === view.endField)
     : null) ?? dateFields.find((field) => field.key !== start?.key) ?? null;
   return { start, end };
-}
-
-/**
- * The date fields a calendar view offers, and the one it opens on. A view that
- * names no list offers every date field of the record type. Fields that are no
- * longer dates (an app update changed them) are left out.
- */
-export function getModuleCalendarFields(
-  collection: ModuleCollection,
-  view: ModuleView,
-): { options: ModuleField[]; initial: ModuleField | null } {
-  const dateFields = collection.fields.filter((field) => field.type === 'date' || field.type === 'datetime');
-  const listed = (view.dateFields ?? [])
-    .map((key) => dateFields.find((field) => field.key === key))
-    .filter((field): field is ModuleField => Boolean(field));
-  const options = listed.length > 0 ? listed : dateFields;
-  const initial = options.find((field) => field.key === view.dateField) ?? options[0] ?? null;
-  return { options, initial };
 }
 
 export function filterAndSortModuleRecords(

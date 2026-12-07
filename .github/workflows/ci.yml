@@ -181,9 +181,6 @@ jobs:
           src/lib/settings-navigation.test.ts
           src/lib/module-navigation.test.ts
           src/lib/modules.test.ts
-          src/lib/module-calendar.test.ts
-          src/lib/module-calendar-hostile.test.ts
-          src/lib/module-views-hostile.test.ts
           src/lib/module-board.test.ts
           src/lib/module-status-rules.test.ts
           src/lib/module-request-error.test.ts

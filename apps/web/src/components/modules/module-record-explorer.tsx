@@ -10,7 +10,6 @@ import {
 import { BoardColumn } from '@/components/board-column';
 import {
   ArrowDownAZ,
-  CalendarDays,
   CalendarRange,
   ChevronRight,
   Columns3,
@@ -28,7 +27,6 @@ import {
   getModuleRecordTitle,
   getModuleTimelineFields,
   getModuleViewFields,
-  getModuleCollectionViews,
   type ModuleCollection,
   type ModuleField,
   type ModuleRecord,
@@ -41,7 +39,6 @@ import { resolveModuleViewLayoutKey, type ModuleFieldFilter } from '@/lib/module
 import type { ModuleBoardMove } from '@/lib/module-board';
 import { formatModuleRecordCount } from '@/lib/module-list-context';
 import { ModuleBoardMoveDialog } from './module-board-move-dialog';
-import { ModuleCalendar, type ModuleCalendarControls } from './module-calendar';
 import { ModuleAppRunOutcomeBadge } from './module-app-run-outcome';
 import { useModuleAppRunOutcomes } from '@/hooks/use-app-actions';
 
@@ -66,7 +63,6 @@ export function ModuleRecordExplorer({
   onControlsClear,
   onMove,
   manifestDigest,
-  calendar,
   loading = false,
   error,
   onRetry,
@@ -89,8 +85,6 @@ export function ModuleRecordExplorer({
   onControlsClear: () => void;
   onMove?: ModuleBoardMove;
   manifestDigest?: string;
-  /** Month, date field and handlers for a calendar view; the page owns them because they shape the record query. */
-  calendar?: ModuleCalendarControls;
   loading?: boolean;
   error?: string;
   onRetry?: () => void;
@@ -105,16 +99,14 @@ export function ModuleRecordExplorer({
   })), [collection.key, providerInstanceId, records]);
   const outcomeState = useModuleAppRunOutcomes(outcomeRefs, true);
   const outcomeForRecord: ModuleOutcomeLookup = (recordId) => outcomeState.outcomesByResourceId.get(recordId);
-  // The same list the page resolves the current view from, so an older app
-  // file with no list view keeps its Table tab beside the built-in Calendar.
-  const viewOptions = getModuleCollectionViews(collection);
-  const isCalendar = view.type === 'calendar' && Boolean(calendar);
+  const viewOptions = collection.views.filter((candidate) => (
+    candidate.type === 'table' || candidate.type === 'board' || candidate.type === 'timeline'
+  ));
   const selectedViewKey = resolveModuleViewLayoutKey(view, viewOptions);
   const filterFields = collection.fields.filter((field) => (
     field.type !== 'relation' && field.type !== 'resource_ref'
   ));
-  // A calendar is always in date order, so it offers no sort.
-  const sortableFields = isCalendar ? [] : collection.fields.filter((field) => field.type !== 'relation' && field.type !== 'long_text');
+  const sortableFields = collection.fields.filter((field) => field.type !== 'relation' && field.type !== 'long_text');
   const hasActiveControls = Boolean(search.trim() || sort || filter?.value);
 
   const clearControls = () => {
@@ -225,7 +217,7 @@ export function ModuleRecordExplorer({
             >
               <ListFilter size={14} /> Filter {filter?.value ? '1' : ''}
             </button>
-            {!isCalendar && <label
+            <label
               className="flex min-h-10 items-center gap-2 rounded-full px-3 text-[0.75rem]"
               style={{ background: 'var(--surface-container-low)', color: 'var(--on-surface-variant)', border: '1px solid var(--ghost-border)' }}
             >
@@ -246,7 +238,7 @@ export function ModuleRecordExplorer({
                   <option key={`${field.key}:desc`} value={`${field.key}:desc`}>{field.label} · Z–A</option>,
                 ])}
               </select>
-            </label>}
+            </label>
           </div>
         </div>
 
@@ -274,7 +266,6 @@ export function ModuleRecordExplorer({
       </div>
 
       {error ? <div role="alert" className="rounded-xl p-5 text-sm">{error} <button className="min-h-11 underline" onClick={onRetry}>Retry records</button></div>
-      : isCalendar && calendar ? <ModuleCalendar slug={slug} collection={collection} records={records} controls={calendar} recordHref={recordHref} loading={loading || Boolean(isQuerying) || Boolean(hasMore)} manifestDigest={manifestDigest} />
       : loading ? <p role="status" className="rounded-xl p-5 text-sm">Loading records…</p>
       : records.length === 0 ? (
         <div
@@ -842,7 +833,6 @@ function ViewFallback({ message, children }: { message: string; children: React.
 function ViewIcon({ type }: { type: ModuleView['type'] }) {
   if (type === 'board') return <Columns3 size={13} />;
   if (type === 'timeline') return <CalendarRange size={13} />;
-  if (type === 'calendar') return <CalendarDays size={13} />;
   return <Table2 size={13} />;
 }
 

@@ -218,8 +218,6 @@ export function buildModuleSavedViewConfig(input: {
   filters?: ModuleQueryFilter[];
   sort?: ModuleRecordSort | null;
   querySort?: ModuleQuerySort;
-  /** The date field a calendar is showing by, when it is not the view's first one. */
-  calendarField?: string | null;
 }): ModuleSavedViewConfig {
   const { collection, view } = input;
   const allowedKeys = new Set(collection.fields.map((field) => field.key));
@@ -244,16 +242,10 @@ export function buildModuleSavedViewConfig(input: {
       : collection.fields.find(isBoardField)?.key;
     if (groupBy) return { ...common, type: 'board', group_by: groupBy, ...(view.summary ? { summary: { value_field: view.summary.valueField, unit_field: view.summary.unitField } } : {}) };
   }
-  // A personal view cannot be a calendar (the stored view types are table,
-  // board and timeline), so a calendar saves as a timeline from its date.
-  if (view.type === 'timeline' || view.type === 'calendar') {
+  if (view.type === 'timeline') {
     const dateFields = collection.fields.filter(isDateField);
-    // A calendar saves the date it is showing by; a choice that is not a date field is ignored.
-    const requestedStartKey = view.type === 'calendar'
-      ? [input.calendarField, view.dateField].find((key) => key && dateFields.some((field) => field.key === key))
-      : view.startField;
-    const requestedStart = requestedStartKey
-      ? collection.fields.find((field) => field.key === requestedStartKey)
+    const requestedStart = view.startField
+      ? collection.fields.find((field) => field.key === view.startField)
       : undefined;
     const requestedEnd = view.endField
       ? collection.fields.find((field) => field.key === view.endField)
