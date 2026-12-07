@@ -17,7 +17,7 @@ import { writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { type Outcome, OUTSIDE_INSTRUCTIONS, PRICE, asOpenAITools, modelExists, runDefty, runOutside, usd } from './assistants.mts';
 import { JOBS, type Job, type Run } from './jobs.mts';
-import { COMMIT, OUT, type Workspace, buildWorkspace, call, check, checks, expect, fact, facts, finish, listTools, officialClientCheck, short } from './lib.mts';
+import { COMMIT, OUT, type Workspace, buildWorkspace, call, check, checks, expect, fact, facts, finish, listTools, officialClientCheck, settleOwnSuggestions, short } from './lib.mts';
 
 const STAGE = process.env.AI_EVIDENCE_STAGE === 'full' ? 'full' : 'smoke';
 const MODEL = process.env.AI_EVIDENCE_MODEL?.trim() || 'gpt-5.6-sol';
@@ -56,25 +56,15 @@ async function decideWaitingApprovals(workspace: Workspace, person: string, outc
   }
 }
 
-/**
- * An edit to a document or a sheet that landed as a suggestion waits for the person who asked. They apply it, or reject
- * it, in the document; the harness does the same with their sign-in, over the routes the document's own buttons use.
- */
+/** An edit to a document or a sheet that landed as a suggestion: the person who asked applies it, or rejects it. */
 async function settleSuggestions(workspace: Workspace, person: string, outcome: Outcome, decision: 'approve' | 'reject') {
   const documents = new Set<string>();
   for (const used of outcome.toolCalls) {
     const id = (used.arguments as any)?.document_id;
     if (typeof id === 'string' && /edit|write/.test(used.name)) documents.add(id);
   }
-  const bearer = workspace.sessions[person];
   for (const id of documents) {
-    const listed = await call('GET', `/api/documents/${id}/suggestions`, { bearer });
-    for (const mine of listed.status === 200 && Array.isArray(listed.body?.mine) ? listed.body.mine : []) {
-      const decided = decision === 'approve'
-        ? await call('POST', `/api/documents/${id}/suggestions/${mine.id}/apply`, { bearer, body: { block_ids: 'all' } })
-        : await call('POST', `/api/documents/${id}/suggestions/${mine.id}/reject`, { bearer });
-      outcome.approvals.push({ id: String(mine.id), action: 'edit suggestion', tier: null, did: decision === 'approve' ? 'approved' : 'rejected', result: `${decided.status} ${short(decided.body?.status ?? decided.body?.code ?? decided.body, 160)}` });
-    }
+    for (const settled of await settleOwnSuggestions(workspace.sessions[person], id, decision)) outcome.approvals.push({ id: settled.id, action: 'edit suggestion', tier: null, did: settled.did, result: settled.result });
   }
 }
 
@@ -135,12 +125,11 @@ async function one(workspace: Workspace, job: Job, run: Run, toolsFor: Record<st
 
 async function main() {
   expect(COLUMNS.length > 0, 'AI_EVIDENCE_COLUMNS names no column');
-  const workspace = await buildWorkspace();
-  if (!workspace) return;
-
-  // Before any paid call: the model id is one the key knows.
+  // Before anything else, and before any paid call: the model id is one the key knows.
   const known = await check(`the model ${MODEL} is in the provider's model list (a free call, before any paid one)`, async () => modelExists(MODEL));
   if (!known) return;
+  const workspace = await buildWorkspace();
+  if (!workspace) return;
 
   const toolsFor: Record<string, any[]> = {};
   const served: Record<string, number> = {};

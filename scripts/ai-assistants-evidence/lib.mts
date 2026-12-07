@@ -83,6 +83,22 @@ export async function signIn(person: { email: string }) {
   return login.body.accessToken as string;
 }
 
+/**
+ * An edit that landed as a suggestion waits for the person who asked. They apply it, or reject it, in the document; this
+ * does the same with their sign-in, over the routes the document's own buttons use.
+ */
+export async function settleOwnSuggestions(bearer: string, documentId: string, decision: 'approve' | 'reject') {
+  const listed = await call('GET', `/api/documents/${documentId}/suggestions`, { bearer });
+  const settled: Array<{ id: string; did: 'approved' | 'rejected'; result: string }> = [];
+  for (const mine of listed.status === 200 && Array.isArray(listed.body?.mine) ? listed.body.mine : []) {
+    const decided = decision === 'approve'
+      ? await call('POST', `/api/documents/${documentId}/suggestions/${mine.id}/apply`, { bearer, body: { block_ids: 'all' } })
+      : await call('POST', `/api/documents/${documentId}/suggestions/${mine.id}/reject`, { bearer });
+    settled.push({ id: String(mine.id), did: decision === 'approve' ? 'approved' : 'rejected', result: `${decided.status} ${short(decided.body?.status ?? decided.body?.code ?? decided.body, 160)}` });
+  }
+  return settled;
+}
+
 // ------------------------------------------------------------------------------------------------------------- MCP, plain JSON-RPC
 let rpcId = 0;
 export async function rpc(token: string, method: string, params: unknown) {
@@ -324,10 +340,12 @@ export async function buildWorkspace(): Promise<Workspace | null> {
     await fact('spreadsheet_seeded', async () => {
       const wrote = await tool('setup', tokens.owner, 'sheet_write_cells', { document_id: ids.sheet_budget, summary: 'Budget lines', idempotency_key: key(),
         ops: [{ op: 'set_cells', cells: [{ cell: 'A1', raw: 'Item' }, { cell: 'B1', raw: 'Cost' }, { cell: 'A2', raw: 'Films' }, { cell: 'B2', raw: '18450' }, { cell: 'A3', raw: 'Music' }, { cell: 'B3', raw: '2300' }] }] }, 'setup-calls.jsonl');
+      // Under the default trust level the write waits as a suggestion; the owner applies their own, as in the spreadsheet.
+      const applied = wrote.json?.landing === 'suggest' ? await settleOwnSuggestions(sessions.mira, ids.sheet_budget, 'approve') : [];
       const read = await tool('setup', tokens.owner, 'sheet_read_range', { document_id: ids.sheet_budget, range: 'A1:B4' }, 'setup-calls.jsonl');
       const there = /18450/.test(read.text) && /2300/.test(read.text);
       if (!there) delete ids.sheet_budget_seeded; else ids.sheet_budget_seeded = 'yes';
-      return { write: `${wrote.isError ? 'ERROR ' : ''}${short(wrote.text, 300)}`, landing: wrote.json?.landing ?? null, rows_read_back: there };
+      return { write: `${wrote.isError ? 'ERROR ' : ''}${short(wrote.text, 300)}`, landing: wrote.json?.landing ?? null, applied_by_the_owner: applied.map((entry) => entry.result), rows_read_back: there };
     });
   }
   return workspace;
