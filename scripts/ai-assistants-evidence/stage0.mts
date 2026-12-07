@@ -2,254 +2,23 @@
 /**
  * AI-assistants evidence, stage 0 ("catalog"): no model and no key.
  *
- * On the CI stack it (1) builds a made-up workspace over the HTTP API, as a person would, (2) asks the MCP endpoint for the tool
- * list as four kinds of person token and saves each list, and (3) calls the Apps, Docs, Drives and Sheets tools once by script,
- * including the access edges.
- *
- * Two kinds of result:
- * - checks: what must hold for the later model stages to mean anything. One failed check fails the run.
- * - facts: what the stack does, written down for a reader to judge (approval behaviour, what a head lacks). Never fail the run.
+ * On the CI stack it (1) builds the made-up workspace over the HTTP API (lib.mts), (2) asks the MCP endpoint for the tool
+ * list as four kinds of person token and saves each list, and (3) calls the Apps, Docs, Drives and Sheets tools once by
+ * script, including the access edges.
  *
  * Run: pnpm --filter @deft/api exec tsx ../../scripts/ai-assistants-evidence/stage0.mts
  * Output: $AI_EVIDENCE_DIR/summary.json, tool-catalog/*.json, transcripts/stage0-calls.jsonl. No token is ever written.
- * Imports Node only, so the same file runs on any head of the product.
  */
-import { appendFileSync, mkdirSync, readFileSync, readdirSync, statSync, writeFileSync } from 'node:fs';
+import { writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { randomUUID } from 'node:crypto';
-
-const API = (process.env.NEXT_PUBLIC_API_URL ?? '').replace(/\/$/, '');
-const OUT = process.env.AI_EVIDENCE_DIR ?? '';
-const fixturePath = process.env.AI_EVIDENCE_FIXTURE ?? '';
-if (!API || !OUT || !fixturePath) throw new Error('NEXT_PUBLIC_API_URL, AI_EVIDENCE_DIR and AI_EVIDENCE_FIXTURE are required');
-const fixture = JSON.parse(readFileSync(fixturePath, 'utf8'));
-mkdirSync(join(OUT, 'tool-catalog'), { recursive: true });
-mkdirSync(join(OUT, 'transcripts'), { recursive: true });
-
-type Check = { name: string; pass: boolean; detail?: string };
-const checks: Check[] = [];
-const facts: Record<string, unknown> = {};
-const secrets: string[] = []; // every bearer this run holds; none may appear in the output
-const short = (value: unknown, max = 600) => String(typeof value === 'string' ? value : JSON.stringify(value)).replace(/\s+/g, ' ').slice(0, max);
-const message = (error: unknown) => (error instanceof Error ? error.message : String(error));
-
-async function check(name: string, work: () => Promise<unknown>): Promise<boolean> {
-  try {
-    const detail = await work();
-    checks.push({ name, pass: true, ...(detail === undefined ? {} : { detail: short(detail) }) });
-    console.log(`ok    ${name}`);
-    return true;
-  } catch (error) {
-    checks.push({ name, pass: false, detail: short(message(error)) });
-    console.log(`FAIL  ${name}: ${short(message(error), 300)}`);
-    return false;
-  }
-}
-/** Something worth knowing that is not a requirement of this stage: the answer is kept as a fact, and an error is kept too. */
-async function fact(key: string, work: () => Promise<unknown>): Promise<void> {
-  try {
-    facts[key] = await work();
-  } catch (error) {
-    facts[key] = { could_not_check: short(message(error), 400) };
-  }
-  console.log(`fact  ${key}: ${short(facts[key], 240)}`);
-}
-function expect(condition: unknown, text: string): asserts condition {
-  if (!condition) throw new Error(text);
-}
-
-async function call(method: string, path: string, options: { bearer?: string; body?: unknown } = {}) {
-  const response = await fetch(`${API}${path}`, {
-    method,
-    headers: {
-      ...(options.body === undefined ? {} : { 'content-type': 'application/json' }),
-      ...(options.bearer === undefined ? {} : { authorization: `Bearer ${options.bearer}` }),
-    },
-    ...(options.body === undefined ? {} : { body: JSON.stringify(options.body) }),
-  });
-  const text = await response.text();
-  let body: any = {};
-  try { body = JSON.parse(text); } catch { body = { raw: text.slice(0, 300) }; }
-  return { status: response.status, body };
-}
-const refusal = (answer: { status: number; body: any }) => `${answer.status} ${short(answer.body?.code ?? answer.body?.error ?? answer.body, 200)}`;
-
-async function signIn(person: { email: string }) {
-  const login = await call('POST', '/api/auth/login', { body: { email: person.email, password: fixture.password } });
-  expect(login.status === 200 && typeof login.body.accessToken === 'string', `sign-in answered ${login.status}`);
-  secrets.push(login.body.accessToken);
-  if (typeof login.body.refreshToken === 'string') secrets.push(login.body.refreshToken);
-  return login.body.accessToken as string;
-}
-
-// ---------------------------------------------------------------------------------------------------------------- MCP, plain JSON-RPC
-let rpcId = 0;
-async function rpc(token: string, method: string, params: unknown) {
-  const response = await fetch(`${API}/api/mcp/v1`, {
-    method: 'POST',
-    headers: { 'content-type': 'application/json', accept: 'application/json, text/event-stream', authorization: `Bearer ${token}` },
-    body: JSON.stringify({ jsonrpc: '2.0', id: ++rpcId, method, params }),
-  });
-  const text = await response.text();
-  let body: any = {};
-  try { body = JSON.parse(text); } catch { body = { raw: text.slice(0, 300) }; }
-  return { status: response.status, body };
-}
-/** One tool call. `json` is the first text block parsed (reads add a second block of sources); `text` is every block. */
-type ToolAnswer = { isError: boolean; text: string; json: any; status: number };
-async function tool(who: string, token: string, name: string, args: Record<string, unknown>): Promise<ToolAnswer> {
-  const answer = await rpc(token, 'tools/call', { name, arguments: args });
-  const result = answer.body.result;
-  const blocks: string[] = result && Array.isArray(result.content) ? result.content.map((block: any) => String(block?.text ?? '')) : [];
-  const text = result ? blocks.join('\n') : JSON.stringify(answer.body.error ?? answer.body);
-  let json: any = null;
-  try { json = JSON.parse(blocks[0] ?? ''); } catch { json = null; }
-  const isError = !result || result.isError === true;
-  appendFileSync(join(OUT, 'transcripts', 'stage0-calls.jsonl'), `${JSON.stringify({ who, tool: name, arguments: args, http: answer.status, isError, answer: text.slice(0, 3000) })}\n`);
-  return { isError, text, json, status: answer.status };
-}
-const key = () => `stage0-${randomUUID()}`;
-
-// --------------------------------------------------------------------------------------------------------------- a starter app, installed
-/**
- * The two calls the web app's own installer makes (apps/web/src/lib/app-templates.ts): the starter's manifest under the
- * person's name to POST /api/modules/sideload, then each sample to POST /api/modules/:slug/records, parents first.
- */
-async function installStarter(bearer: string, file: string, name: string) {
-  const dir = new URL('../../apps/web/src/lib/app-templates/', import.meta.url);
-  const manifest = JSON.parse(readFileSync(new URL(`${file}.json`, dir), 'utf8'));
-  const samples: Array<{ ref?: string; collection: string; data: Record<string, unknown>; links?: Record<string, string | string[]> }> = JSON.parse(readFileSync(new URL(`${file}.samples.json`, dir), 'utf8'));
-  const slug = name.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '');
-  const installed = await call('POST', '/api/modules/sideload', { bearer, body: { ...manifest, name, slug, id: `workspace.${slug}` } });
-  expect(installed.status < 300 && typeof installed.body.module?.manifest_digest === 'string', `${name}: sideload answered ${refusal(installed)}`);
-  const module = installed.body.module;
-  const refs = new Map<string, string>();
-  let seeded = 0;
-  for (const [index, sample] of samples.entries()) {
-    const relations: Record<string, string[]> = {};
-    for (const [field, wanted] of Object.entries(sample.links ?? {})) {
-      const ids = (Array.isArray(wanted) ? wanted : [wanted]).map((ref) => refs.get(ref)).filter((id): id is string => Boolean(id));
-      if (ids.length > 0) relations[field] = ids;
-    }
-    const made = await call('POST', `/api/modules/${encodeURIComponent(module.slug ?? slug)}/records`, { bearer,
-      body: { collection_key: sample.collection, data: sample.data, relations, expected_manifest_digest: module.manifest_digest, idempotency_key: `stage0:${slug}:${index}` } });
-    expect(made.status < 300, `${name}: sample ${index + 1} answered ${refusal(made)}`);
-    const id = [made.body.record?.id, made.body.mutation?.record_id, made.body.record_id].find((value) => typeof value === 'string');
-    if (sample.ref && id) refs.set(sample.ref, id);
-    seeded += 1;
-  }
-  return { slug: String(module.slug ?? slug), moduleId: String(module.module_id ?? `workspace.${slug}`), digest: String(module.manifest_digest), seeded };
-}
-
-const heading = (level: number, text: string) => ({ type: 'heading', attrs: { level }, content: [{ type: 'text', text }] });
-const paragraph = (text: string) => ({ type: 'paragraph', content: [{ type: 'text', text }] });
-const LAUNCH_PLAN = { type: 'doc', content: [
-  heading(1, 'Launch plan'),
-  heading(2, '1. Goals'), paragraph('Open sign-ups on Monday 14 December with 40 studios on the waiting list.'),
-  heading(2, '2. Timline'), paragraph('Dry run on Thursday. Go or no-go call on Friday at 16:00. Launch on Monday at 09:00.'),
-  heading(2, '3. Owners'), paragraph('Mira owns the go or no-go call. Rohan owns the welcome emails. Tomas owns the status page.'),
-] };
-const CAMPAIGN_BRIEF = { type: 'doc', content: [heading(1, 'Q1 campaign brief'), paragraph('Three short films for independent studios. Budget 18,450 for the quarter.')] };
-const SALARY_BANDS = { type: 'doc', content: [heading(1, 'Salary bands'), paragraph('Band C starts at 61,275. This document is private to Finance.')] };
+import { OUT, buildWorkspace, call, check, checks, expect, fact, facts, finish, key, listTools, officialClientCheck, refusal, short, tool } from './lib.mts';
 
 async function main() {
-  const tokens: Record<string, string> = {};
-  const sessions: Record<string, string> = {};
-  const ids: Record<string, any> = {};
-
-  await check('the API is up', async () => {
-    const health = await fetch(`${API}/health`);
-    expect(health.ok, `/health answered ${health.status}`);
-    return `/health ${health.status}`;
-  });
-
-  // ------------------------------------------------------------------------------------------------------------------- the workspace
-  const signedIn = await check('the four made-up people sign in over the API', async () => {
-    for (const person of ['mira', 'rohan', 'tomas', 'gale']) sessions[person] = await signIn(fixture.people[person]);
-    return 'owner Mira, members Rohan and Tomas, guest Gale';
-  });
-  if (!signedIn) return;
+  const workspace = await buildWorkspace();
+  if (!workspace) return;
+  const { sessions, tokens, ids, apps } = workspace;
   const asMira = { bearer: sessions.mira };
-
-  await check('three drives: Team and Marketing (open), Finance (private, the owner only)', async () => {
-    for (const [name, kind] of [['Team', 'open'], ['Marketing', 'open'], ['Finance', 'private']] as const) {
-      const made = await call('POST', '/api/drives', { ...asMira, body: { name, kind } });
-      expect(made.status === 201 && typeof made.body.drive?.id === 'string', `drive ${name}: ${refusal(made)}`);
-      ids[`drive_${name.toLowerCase()}`] = made.body.drive.id;
-    }
-    return 'made by the owner over POST /api/drives';
-  });
-
-  await check('three documents: Launch plan (Team), Q1 campaign brief (Marketing), Salary bands (Finance)', async () => {
-    const notes: string[] = [];
-    for (const [id, title, drive, json] of [['launch', 'Launch plan', 'team', LAUNCH_PLAN], ['brief', 'Q1 campaign brief', 'marketing', CAMPAIGN_BRIEF], ['salary', 'Salary bands', 'finance', SALARY_BANDS]] as const) {
-      let made = await call('POST', '/api/documents', { ...asMira, body: { drive_id: ids[`drive_${drive}`], title, json } });
-      if (made.status !== 201) {
-        notes.push(`${title}: content refused (${refusal(made)}), made empty`);
-        made = await call('POST', '/api/documents', { ...asMira, body: { drive_id: ids[`drive_${drive}`], title } });
-      }
-      expect(made.status === 201 && typeof made.body.document?.id === 'string', `document ${title}: ${refusal(made)}`);
-      ids[`doc_${id}`] = made.body.document.id;
-    }
-    facts.documents_made = notes.length ? notes : 'with their content, over POST /api/documents';
-    return notes.length ? notes.join('; ') : 'made with their content over POST /api/documents';
-  });
-
-  await check('a project for tasks', async () => {
-    const made = await call('POST', '/api/projects', { ...asMira, body: { name: 'Operations', prefix: 'OPS' } });
-    expect(made.status === 201, `project: ${refusal(made)}`);
-    return 'Operations (OPS)';
-  });
-
-  await fact('sheets_on_this_head', async () => {
-    const capabilities = await call('GET', '/api/documents/capabilities', asMira);
-    if (capabilities.status !== 200 || capabilities.body?.sheets_enabled !== true) return { sheets: false, capabilities_answer: `${capabilities.status}`, sheets_enabled: capabilities.body?.sheets_enabled ?? null };
-    const made = await call('POST', '/api/documents', { ...asMira, body: { drive_id: ids.drive_team, kind: 'spreadsheet', title: 'Budget 2027' } });
-    if (made.status === 201 && typeof made.body.document?.id === 'string') ids.sheet_budget = made.body.document.id;
-    return { sheets: true, spreadsheet_made: made.status === 201 ? 'Budget 2027, in Team' : refusal(made) };
-  });
-
-  await fact('files_in_drives_on_this_head', async () => {
-    const capabilities = await call('GET', '/api/drive-files/capabilities', asMira);
-    if (capabilities.status !== 200 || capabilities.body?.files_enabled !== true) return { files: false, capabilities_answer: `${capabilities.status}`, files_enabled: capabilities.body?.files_enabled ?? null };
-    const response = await fetch(`${API}/api/drive-files?drive_id=${encodeURIComponent(ids.drive_team)}`, {
-      method: 'POST',
-      headers: { authorization: `Bearer ${sessions.mira}`, 'content-type': 'text/plain', 'x-deft-file-name': encodeURIComponent('contract-summary.txt') },
-      body: Buffer.from('Contract summary (made up). Term: 14 months. Fee: 9,310 a year.\n'),
-    });
-    const body: any = await response.json().catch(() => ({}));
-    if (response.status === 201 && typeof body.file?.id === 'string') ids.file_contract = body.file.id;
-    return { files: true, upload: response.status === 201 ? 'contract-summary.txt, in Team' : `${response.status} ${short(body?.code ?? body, 160)}` };
-  });
-
-  const installed: Record<string, { slug: string; moduleId: string; digest: string; seeded: number }> = {};
-  await check('three starter apps installed with their samples', async () => {
-    for (const [file, name] of [['vendor-tracker', 'Vendor tracker'], ['hiring-pipeline', 'Hiring pipeline'], ['content-calendar', 'Content calendar']] as const) {
-      installed[file] = await installStarter(sessions.mira, file, name);
-    }
-    facts.apps_installed = Object.fromEntries(Object.entries(installed).map(([file, app]) => [file, { slug: app.slug, module_id: app.moduleId, samples: app.seeded }]));
-    return Object.entries(installed).map(([file, app]) => `${file}: ${app.seeded} samples`).join('; ');
-  });
-
-  const ALL_SCOPES = ['read:workspace', 'read:wiki', 'read:tasks', 'read:messages', 'read:calendar', 'read:modules', 'read:apps', 'write:tasks', 'write:messages', 'write:wiki', 'write:calendar', 'write:modules', 'write:workspace'];
-  const READ_SCOPES = ['read:workspace', 'read:wiki', 'read:tasks', 'read:messages', 'read:modules', 'read:apps'];
-  await check('personal MCP tokens: owner, member and a member\'s read-only token (and a guest\'s, if the product issues one)', async () => {
-    const notes: string[] = [];
-    for (const [who, person, scopes] of [['owner', 'mira', ALL_SCOPES], ['member', 'tomas', ALL_SCOPES], ['member-read-only', 'tomas', READ_SCOPES], ['guest', 'gale', ALL_SCOPES]] as const) {
-      const made = await call('POST', '/api/mcp-access/tokens', { bearer: sessions[person], body: { name: `evidence ${who}`, scopes } });
-      if (made.status === 201 && typeof made.body.token === 'string') {
-        tokens[who] = made.body.token;
-        secrets.push(made.body.token);
-        notes.push(`${who}: issued`);
-      } else {
-        notes.push(`${who}: refused (${refusal(made)})`);
-      }
-    }
-    facts.personal_tokens = notes;
-    expect(tokens.owner && tokens.member && tokens['member-read-only'], notes.join('; '));
-    return notes.join('; ');
-  });
-  if (!tokens.owner) return;
 
   // -------------------------------------------------------------------------------------------------------------------- the tool lists
   const catalogs: Record<string, any[]> = {};
@@ -259,21 +28,21 @@ async function main() {
   const listed = await check('the MCP endpoint answers initialize and lists its tools for each kind of person token', async () => {
     const notes: string[] = [];
     for (const who of Object.keys(tokens)) {
-      const hello = await rpc(tokens[who], 'initialize', { protocolVersion: '2025-06-18', capabilities: {}, clientInfo: { name: 'ai-assistants-evidence', version: '0' } });
-      expect(hello.status === 200 && hello.body.result, `${who}: initialize answered ${refusal(hello)}`);
-      const tools = await rpc(tokens[who], 'tools/list', {});
-      expect(tools.status === 200 && Array.isArray(tools.body.result?.tools), `${who}: tools/list answered ${refusal(tools)}`);
-      catalogs[who] = tools.body.result.tools;
+      const served = await listTools(tokens[who]);
+      catalogs[who] = served.tools;
       const serialized = JSON.stringify(catalogs[who]);
       writeFileSync(join(OUT, 'tool-catalog', `person-${who}.json`), JSON.stringify(catalogs[who], null, 1));
       notes.push(`${who}: ${catalogs[who].length} tools, ${serialized.length} characters (about ${Math.round(serialized.length / 4)} tokens)`);
-      facts[`mcp_initialize_${who}`] = { protocol: hello.body.result.protocolVersion ?? null, server: hello.body.result.serverInfo ?? null, more_pages: tools.body.result.nextCursor ? true : false };
+      facts[`mcp_initialize_${who}`] = { protocol: served.hello.protocolVersion ?? null, server: served.hello.serverInfo ?? null, more_pages: served.morePages };
     }
     facts.tool_list_sizes = notes;
     return notes.join('; ');
   });
   if (!listed) return;
   const names = (who: string) => new Set((catalogs[who] ?? []).map((entry) => String(entry.name)));
+
+  // The same endpoint through the official MCP client library, as a real assistant's connector reaches it.
+  await fact('official_mcp_client', async () => officialClientCheck(tokens.owner, catalogs.owner.length));
 
   await check('the owner\'s tool list has all 14 Apps tools and the Docs and drives tools', async () => {
     const have = names('owner');
@@ -288,12 +57,20 @@ async function main() {
       document_send: have.has('document_send'),
       sheet_read_range: have.has('sheet_read_range'),
       sheet_write_cells: have.has('sheet_write_cells'),
-      sheet_write_cells_says_what_an_op_holds: sheetWrite ? /cells/.test(JSON.stringify(sheetWrite.inputSchema?.properties?.ops ?? {})) || /cells:/.test(String(sheetWrite.description)) : null,
       approval_tools: [...have].filter((name) => name.startsWith('approval_')),
       sheet_or_file_tools: [...have].filter((name) => /sheet|file|attachment|upload|csv/.test(name)),
       guest_apps_tools: [...names('guest')].filter((name) => name.startsWith('module_')).length,
       read_only_token_lists_write_tools: [...names('member-read-only')].filter((name) => /_create|_update|_archive|_edit|_comment/.test(name)).length,
+      tool_names_over_64_characters: [...have].filter((name) => name.length > 64),
     };
+    if (sheetWrite) {
+      // Does the tool tell an assistant what one operation holds (for set_cells: cells, each with a cell and a raw value)?
+      facts.sheet_write_cells_as_served = {
+        description: sheetWrite.description,
+        ops_schema: sheetWrite.inputSchema?.properties?.ops ?? null,
+        names_the_fields_of_an_op: /\bcells\b/.test(JSON.stringify(sheetWrite.inputSchema?.properties?.ops ?? {})) || /\bcells\b/.test(String(sheetWrite.description)),
+      };
+    }
   }
 
   // ------------------------------------------------------------------------------------------------ Apps tools, once each, as the owner
@@ -310,7 +87,7 @@ async function main() {
   await check('module_list and module_schema_get: the vendor tracker and its schema', async () => {
     const all = await owner('module_list', {});
     expect(!all.isError && Array.isArray(all.json?.modules), `module_list: ${short(all.text, 300)}`);
-    const found = all.json.modules.find((entry: any) => entry.slug === installed['vendor-tracker']?.slug);
+    const found = all.json.modules.find((entry: any) => entry.slug === apps['vendor-tracker'].slug);
     expect(found, `the vendor tracker is not in module_list: ${short(all.json.modules.map((entry: any) => entry.slug), 200)}`);
     facts.module_list = all.json.modules.map((entry: any) => ({ name: entry.name, enabled: entry.enabled, collections: (entry.collections ?? []).map((collection: any) => collection.key) }));
     const schema = await owner('module_schema_get', { module_id: found.module_id });
@@ -324,13 +101,13 @@ async function main() {
     const searched = await owner('module_record_search', { query: 'Acme' });
     expect(!searched.isError, `module_record_search: ${short(searched.text, 300)}`);
     facts.search_finds_acme = Array.isArray(searched.json?.items) ? searched.json.items.map((item: any) => item.title) : short(searched.text, 200);
-    const rows = await vendorRows();
-    const row = rows.find((record) => record?.data?.name === 'Acme Hosting');
-    expect(row && typeof row.id === 'string', `Acme Hosting is not among ${rows.length} vendors`);
+    const all = await vendorRows();
+    const row = all.find((record) => record?.data?.name === 'Acme Hosting');
+    expect(row && typeof row.id === 'string', `Acme Hosting is not among ${all.length} vendors`);
     const got = await owner('module_record_get', { record_id: row.id });
     expect(!got.isError && got.json?.record?.data?.name === 'Acme Hosting', `module_record_get: ${short(got.text, 300)}`);
     acme = { id: row.id, resourceId: got.json.record.resource_id };
-    return `${rows.length} vendors; Acme Hosting read back`;
+    return `${all.length} vendors; Acme Hosting read back`;
   });
 
   await check('module_record_create as a person: the record is there at once, with no approval', async () => {
@@ -533,30 +310,7 @@ async function main() {
   facts.disabled_app = 'not covered in stage 0: module_list reports "enabled" per app; how a workspace switches one off is still to be read';
 }
 
-function tokenScan() {
-  const leaked: string[] = [];
-  const walk = (dir: string) => {
-    for (const entry of readdirSync(dir)) {
-      const path = join(dir, entry);
-      if (statSync(path).isDirectory()) walk(path);
-      else if (secrets.some((secret) => secret.length >= 12 && readFileSync(path, 'utf8').includes(secret))) leaked.push(entry);
-    }
-  };
-  walk(OUT);
-  checks.push({ name: 'no sign-in or MCP token is in the output', pass: leaked.length === 0, ...(leaked.length ? { detail: `${leaked.length} file(s): ${leaked.join(', ')}` } : {}) });
-}
-
 await main().catch((error) => {
   checks.push({ name: 'the stage 0 script ran to its end', pass: false, detail: short(error instanceof Error ? error.stack ?? error.message : error, 900) });
 });
-const write = () => writeFileSync(join(OUT, 'summary.json'), JSON.stringify({
-  stage: 'catalog', at: new Date().toISOString(), commit: process.env.GITHUB_SHA ?? null, ref: process.env.GITHUB_REF_NAME ?? null,
-  passed: checks.filter((entry) => entry.pass).length, failed: checks.filter((entry) => !entry.pass).length, checks, facts,
-  limits: ['No model was called in this stage.', 'Claude not tested: no key.', 'OAuth sign-in to the MCP endpoint is not exercised; a personal token is used.'],
-}, null, 2));
-write();
-tokenScan();
-write();
-const failed = checks.filter((entry) => !entry.pass).length;
-console.log(`${checks.length - failed} passed, ${failed} failed`);
-process.exit(failed === 0 ? 0 : 1);
+finish('catalog', {}, ['No model was called in this stage.']);
