@@ -186,8 +186,7 @@ export function InlineLinkPopover({
           type="submit"
           aria-label="Apply link"
           title="Apply link"
-          className="deft-control flex h-7 w-7 flex-shrink-0 items-center justify-center rounded-md"
-          style={{ background: 'var(--accent)', color: '#fff' }}
+          className="deft-btn deft-btn-primary flex h-7 w-7 flex-shrink-0 items-center justify-center rounded-md p-0"
         >
           <Check size={14} strokeWidth={2} />
         </button>
