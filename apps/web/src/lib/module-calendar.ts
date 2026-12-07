@@ -204,7 +204,7 @@ export function moduleCalendarReschedulePayload(
     const moved = Date.parse(zone.instantOf(targetDay, zone.timeOf(current)));
     const belowMinute = ((Date.parse(current) % 60_000) + 60_000) % 60_000;
     if (!Number.isFinite(moved) || !Number.isFinite(belowMinute)) return null;
-    next = new Date(moved - (moved % 60_000) + belowMinute).toISOString();
+    next = new Date(Math.floor(moved / 60_000) * 60_000 + belowMinute).toISOString();
   } else return null;
   return {
     patch: { [field.key]: next },
