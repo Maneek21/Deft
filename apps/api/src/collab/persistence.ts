@@ -33,7 +33,7 @@ import { and, eq, sql } from 'drizzle-orm';
 import type { PgUpdateSetSource } from 'drizzle-orm/pg-core';
 import * as Y from 'yjs';
 import { documentSpreadsheets, documents, type DocumentKind } from '@deft/db/documents';
-import { DOCUMENT_FRAGMENT, ensureBlockIds, jsonToText, jsonToYDoc, yDocToJson } from '@deft/doc-schema';
+import { DOCUMENT_FRAGMENT, ensureBlockIds, jsonToText, jsonToYDoc, removeFileImageSources, yDocToJson } from '@deft/doc-schema';
 import type { SheetComputedV1, SheetSnapshotV1 } from '@deft/sheet-schema';
 import { db } from '../lib/db.js';
 import { writeBackBlockIds } from './block-ids.js';
@@ -316,11 +316,14 @@ function jsonWithBlockIds(doc: Y.Doc): { json: JSONContent; withIds: JSONContent
  * The document's JSON with block ids, and its text. Ids it gave blocks are
  * written back into `doc`, the `id` attribute alone (the header); an empty
  * document's paragraph has the fixed EMPTY_DOCUMENT_BLOCK_ID and nothing to
- * write it on. Throws when the live state holds a node or mark outside the
- * schema (yDocToJson).
+ * write it on. A `src` a client set on an image of a Deft file is removed
+ * from `doc` the same way (removeFileImageSources), so it stops reaching
+ * other clients; the JSON never has it. Throws when the live state holds a
+ * node or mark outside the schema (yDocToJson).
  */
 export function deriveContent(doc: Y.Doc): DerivedContent {
   const { json, withIds } = jsonWithBlockIds(doc);
+  removeFileImageSources(doc, SYSTEM_ORIGIN);
   if (!isDeepStrictEqual(withIds, json)) writeBackBlockIds(doc, json, withIds, SYSTEM_ORIGIN);
   return { json: withIds, text: jsonToText(withIds) };
 }

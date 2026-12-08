@@ -92,7 +92,7 @@ import type { PgTransactionConfig } from 'drizzle-orm/pg-core';
 import * as Y from 'yjs';
 import { documentAttachments, documents, documentVersions, type DocumentVersionKind } from '@deft/db/documents';
 import { auditLog, orgMembers, users } from '@deft/db/schema';
-import { applyJsonToYDoc, EMPTY_DOCUMENT, ensureBlockIds, yDocToJson } from '@deft/doc-schema';
+import { applyJsonToYDoc, EMPTY_DOCUMENT, ensureBlockIds, withoutFileImageSources, yDocToJson } from '@deft/doc-schema';
 import {
   applySnapshotToYDoc,
   evaluateSheet,
@@ -294,7 +294,10 @@ async function versionSource(x: Executor, i: CreateVersionInput): Promise<{ titl
 }
 
 async function insertVersion(x: Executor, i: CreateVersionInput): Promise<{ id: string }> {
-  const { title, json } = await versionSource(x, i);
+  const source = await versionSource(x, i);
+  const title = source.title;
+  // Live state is canonical already; stored JSON from before the normaliser may still hold an image src.
+  const json = withoutFileImageSources(source.json);
   const text = JSON.stringify(json);
   const isAgentAction = i.kind === 'agent' && Boolean(i.actionId);
   const insert = x.insert(documentVersions).values({
