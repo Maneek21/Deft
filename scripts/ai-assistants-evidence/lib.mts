@@ -59,12 +59,13 @@ export function expect(condition: unknown, text: string): asserts condition {
 }
 
 // --------------------------------------------------------------------------------------------------------------------- the HTTP API
-export async function call(method: string, path: string, options: { bearer?: string; body?: unknown } = {}) {
+export async function call(method: string, path: string, options: { bearer?: string; body?: unknown; headers?: Record<string, string> } = {}) {
   const response = await fetch(`${API}${path}`, {
     method,
     headers: {
       ...(options.body === undefined ? {} : { 'content-type': 'application/json' }),
       ...(options.bearer === undefined ? {} : { authorization: `Bearer ${options.bearer}` }),
+      ...(options.headers ?? {}),
     },
     ...(options.body === undefined ? {} : { body: JSON.stringify(options.body) }),
   });
