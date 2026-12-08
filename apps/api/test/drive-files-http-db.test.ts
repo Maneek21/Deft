@@ -32,7 +32,7 @@ import { localFileStore } from '../src/lib/file-store.js';
 import { createWebSession } from '../src/lib/web-sessions.js';
 import { DEFAULT_WORKSPACE_LIMITS, _setVolumeStatsForTest, _setWorkspaceLimitsForTest } from '../src/lib/workspace-limits.js';
 import { authMiddleware } from '../src/middleware/auth.js';
-import { abandonedByReader, driveFileRoutes } from '../src/routes/drive-files.js';
+import { abandonedByReader, driveFileRoutes, failureKind } from '../src/routes/drive-files.js';
 import { fileServingRoutes } from '../src/routes/upload.js';
 import { setupDrivesFixture, type DrivesFixture } from './fixtures/drives-fixture.js';
 import { safeTestDatabaseUrl } from './fixtures/safe-test-database.js';
@@ -207,6 +207,23 @@ test('only the reader leaving is a closed request; any other error is a 500 even
   assert.equal(abandonedByReader(left.signal, Object.assign(new Error('read failed'), { code: 'EIO' })), false);
   assert.equal(abandonedByReader(left.signal, new DOMException('The operation timed out.', 'TimeoutError')), false);
   assert.equal(abandonedByReader(new AbortController().signal, new DOMException('stopped', 'AbortError')), false);
+});
+
+test('an error that throws while it is classified is a 500, never an escape from the handler', () => {
+  const signal = new AbortController().signal;
+  const throwingCode = new Error('x');
+  Object.defineProperty(throwingCode, 'code', { get() { throw new Error('hostile code'); } });
+  const throwingCause = { get code() { return undefined; }, get cause() { throw new Error('hostile cause'); } };
+  const proxy = new Proxy({}, { getPrototypeOf() { throw new Error('hostile prototype'); }, get() { throw new Error('hostile get'); } });
+  assert.equal(failureKind(signal, throwingCode), 'internal');
+  assert.equal(failureKind(signal, throwingCause), 'internal');
+  assert.equal(failureKind(signal, proxy), 'internal');
+  // The ordinary answers are unchanged.
+  assert.equal(failureKind(signal, Object.assign(new Error('locked'), { code: '55P03' })), 'busy');
+  assert.equal(failureKind(signal, new Error('plain')), 'internal');
+  const left = new AbortController();
+  left.abort();
+  assert.equal(failureKind(left.signal, left.signal.reason), 'closed');
 });
 
 test('a read that really fails is still a 500, logged by route, class and code', { skip: !url && SKIP }, async () => {

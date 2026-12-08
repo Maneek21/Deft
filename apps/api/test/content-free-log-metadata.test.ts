@@ -63,6 +63,38 @@ test('a route failure names the method, the route template and a closed class an
   assert.ok(!lines.join('\n').includes(marker));
 });
 
+test('a route failure logs a SQLSTATE only from its closed list, and reads each value once', () => {
+  const marker = `PRIVATE-${randomUUID()}`;
+  // A word from a file can have a SQLSTATE's shape: only listed codes are named (Sol tester, 8 Dec).
+  assert.equal(logRouteFailure('GET', '/api/drive-files/:id', Object.assign(new Error(marker), { code: 'TAXES' })), 'GET /api/drive-files/:id Error code=?');
+  assert.equal(logRouteFailure('GET', '/api/drive-files/:id', Object.assign(new Error(marker), { code: '23505' })), 'GET /api/drive-files/:id Error code=23505');
+  assert.equal(logRouteFailure('GET', '/api/drive-files/:id', Object.assign(new Error(marker), { code: '55P03' })), 'GET /api/drive-files/:id Error code=55P03');
+  // A getter that answers the check with a listed name and the log with customer text.
+  let constructorReads = 0;
+  const flipping = new Error(marker);
+  Object.defineProperty(flipping, 'constructor', { get() { constructorReads += 1; return { name: constructorReads === 1 ? 'TypeError' : marker }; } });
+  let nameReads = 0;
+  const flippingDom = new DOMException(marker, 'AbortError');
+  Object.defineProperty(flippingDom, 'name', { get() { nameReads += 1; return nameReads === 1 ? 'TimeoutError' : marker; } });
+  let codeReads = 0;
+  const flippingCode = new Error(marker);
+  Object.defineProperty(flippingCode, 'code', { get() { codeReads += 1; return codeReads === 1 ? 'ENOENT' : marker; } });
+  const lines = [
+    logRouteFailure('GET', '/api/drive-files/:id', flipping),
+    logRouteFailure('GET', '/api/drive-files/:id', flippingDom),
+    logRouteFailure('GET', '/api/drive-files/:id', flippingCode),
+  ];
+  assert.deepEqual(lines, [
+    'GET /api/drive-files/:id TypeError',
+    'GET /api/drive-files/:id DOMException TimeoutError',
+    'GET /api/drive-files/:id Error code=ENOENT',
+  ]);
+  assert.equal(constructorReads, 1);
+  assert.equal(nameReads, 1);
+  assert.equal(codeReads, 1);
+  assert.ok(!lines.join('\n').includes(marker));
+});
+
 test('database outage diagnostics omit driver content while releasing failed checkouts', t => {
   const marker = `PRIVATE-${randomUUID()}-database-outage`;
   const error = Object.assign(new Error(marker, { cause: new Error(marker) }), {

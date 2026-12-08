@@ -62,20 +62,42 @@ function refuse(c: Context, refusal: Refusal): Response {
 
 const notFound: Refusal = { status: 404, code: 'NOT_FOUND', message: 'File not found' };
 
+/**
+ * How a thrown error is answered. Anything that throws while it is being classified (a Proxy,
+ * a getter that throws) is 'internal': a 500 that names nothing (Sol tester, 8 Dec).
+ */
+export function failureKind(signal: AbortSignal, error: unknown): 'refusal' | 'limit' | 'stream' | 'busy' | 'closed' | 'internal' {
+  try {
+    if (error instanceof DriveFileRefusal) return 'refusal';
+    if (error instanceof WorkspaceLimitError) return 'limit';
+    if (error instanceof DriveFileStreamError) return 'stream';
+    if (isLockTimeout(error)) return 'busy';
+    // The reader went away (the file page cancels an image preview it no longer shows) and the
+    // read stopped because of it: nobody reads this answer and nothing failed here. 499, as
+    // proxies record a closed request. Any other error stays a 500, even when the reader left.
+    if (abandonedByReader(signal, error)) return 'closed';
+  } catch { /* Classified below as a 500. */ }
+  return 'internal';
+}
+
 /** The answer for a thrown error: a refusal, a limit, a closed request (499) or a 500 that names nothing. */
 function failed(c: Context, error: unknown, what: string): Response {
-  if (error instanceof DriveFileRefusal) return refuse(c, { status: error.status, code: error.code, message: error.message });
-  if (error instanceof WorkspaceLimitError) return limitResponse(c, error);
-  if (error instanceof DriveFileStreamError) {
-    if (error.code === 'TOO_LARGE') return refuse(c, { status: 413, code: 'SIZE_MISMATCH', message: 'The file is larger than its Content-Length' });
-    if (error.code === 'STALLED') return refuse(c, { status: 408, code: 'UPLOAD_STALLED', message: error.message });
-    return refuse(c, { status: 400, code: error.code === 'INCOMPLETE' ? 'UPLOAD_INCOMPLETE' : 'UPLOAD_CANCELLED', message: error.message });
-  }
-  if (isLockTimeout(error)) return busy(c);
-  // The reader went away (the file page cancels an image preview it no longer shows) and the
-  // read stopped because of it: nobody reads this answer and nothing failed here. 499, as
-  // proxies record a closed request. Any other error stays a 500, even when the reader left.
-  if (abandonedByReader(c.req.raw.signal, error)) return new Response(null, { status: 499 });
+  const kind = failureKind(c.req.raw.signal, error);
+  try {
+    if (kind === 'refusal') {
+      const refusal = error as DriveFileRefusal;
+      return refuse(c, { status: refusal.status, code: refusal.code, message: refusal.message });
+    }
+    if (kind === 'limit') return limitResponse(c, error as WorkspaceLimitError);
+    if (kind === 'stream') {
+      const stream = error as DriveFileStreamError;
+      if (stream.code === 'TOO_LARGE') return refuse(c, { status: 413, code: 'SIZE_MISMATCH', message: 'The file is larger than its Content-Length' });
+      if (stream.code === 'STALLED') return refuse(c, { status: 408, code: 'UPLOAD_STALLED', message: stream.message });
+      return refuse(c, { status: 400, code: stream.code === 'INCOMPLETE' ? 'UPLOAD_INCOMPLETE' : 'UPLOAD_CANCELLED', message: stream.message });
+    }
+    if (kind === 'busy') return busy(c);
+    if (kind === 'closed') return new Response(null, { status: 499 });
+  } catch { /* One of our own errors with a getter that throws: a 500 like any other. */ }
   // The method, the route template and the error's class and code, from closed lists; never the message.
   console.error('[drive-files] a request failed:', logRouteFailure(c.req.method, answeringRouteTemplate(c), error));
   return c.json({ error: `Failed to ${what}`, code: 'INTERNAL_ERROR' }, 500);
