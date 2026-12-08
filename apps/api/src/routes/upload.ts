@@ -1,4 +1,5 @@
 import { Hono } from 'hono';
+import { bodyLimit } from 'hono/body-limit';
 import { and, eq, isNull, sql } from 'drizzle-orm';
 import { db } from '../lib/db.js';
 import { attachmentDerivatives, files, messageAttachments, taskAttachments } from '@deft/db/schema';
@@ -19,9 +20,16 @@ import { WorkspaceLimitError, limitResponse } from '../lib/workspace-limits.js';
 
 export const uploadRoutes = new Hono();
 export const fileServingRoutes = new Hono();
+export const UPLOAD_MAX_BODY_BYTES = MAX_ATTACHMENT_BYTES + 1024 * 1024;
 
 // POST /api/upload — multipart file upload (protected)
-uploadRoutes.post('/', async (c) => {
+uploadRoutes.post(
+  '/',
+  bodyLimit({
+    maxSize: UPLOAD_MAX_BODY_BYTES,
+    onError: (c) => c.json({ error: 'File too large (max 50MB)', code: 'FILE_TOO_LARGE' }, 413),
+  }),
+  async (c) => {
   try {
     const user = c.get('user');
     if (!user?.id || !user.org_id) {
