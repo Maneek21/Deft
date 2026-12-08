@@ -24,18 +24,24 @@ const PARALLEL_UPLOADS = 2;
  * route) is off too. Any other failure is `failed`, retried a few times and
  * on focus, with `retry` for the page to offer: never shown as an empty drive.
  * `loading` is true until the first answer (or failure) arrives.
+ * A 404 is off even after an earlier "on": the server no longer has file
+ * routes. A refresh that fails any other way keeps the last answer: a network
+ * blip doesn't hide files, and the API refuses every file route when files are
+ * off whatever the page believes.
  */
 export function useDriveFilesCapabilities(): { enabled: boolean; maxBytes: number; pdfViewer: boolean; failed: boolean; loading: boolean; retry: () => void } {
   const { data, error, mutate } = useSWR<{ files_enabled?: boolean; max_file_bytes?: number; pdf_viewer?: boolean }>(DRIVE_FILES_CAPABILITIES_KEY, fetchJson, {
     revalidateOnFocus: true, errorRetryCount: 4,
     shouldRetryOnError: (err) => !(err instanceof HttpError && err.status === 404),
   });
+  const gone = error instanceof HttpError && error.status === 404;
+  const on = !gone && data?.files_enabled === true;
   return {
-    enabled: data?.files_enabled === true,
+    enabled: on,
     maxBytes: typeof data?.max_file_bytes === 'number' && data.max_file_bytes > 0 ? data.max_file_bytes : FALLBACK_MAX_BYTES,
     // The PDF viewer (DEFT_PDF_VIEWER_ENABLED): off unless the API says exactly true.
-    pdfViewer: data?.files_enabled === true && data.pdf_viewer === true,
-    failed: data === undefined && error !== undefined && !(error instanceof HttpError && error.status === 404),
+    pdfViewer: on && data?.pdf_viewer === true,
+    failed: data === undefined && error !== undefined && !gone,
     loading: data === undefined && error === undefined,
     retry: () => { void mutate(); },
   };

@@ -78,7 +78,7 @@ const VERSIONS = [
 ];
 
 /** The API's files switch as /api/drive-files/capabilities answers it; a test may flip it. */
-type Switch = { on: boolean };
+type Switch = { on: boolean; status?: number };
 
 async function openPhone(browser: any, files: Switch = { on: true }) {
   const { js, css } = await bundle();
@@ -99,7 +99,10 @@ async function openPhone(browser: any, files: Switch = { on: true }) {
     }
     if (request.method() !== 'GET') return route.abort();
     if (url.pathname === '/api/members') return send(200, [{ id: 'viewer', name: 'Viewer' }]);
-    if (url.pathname === '/api/drive-files/capabilities') return send(200, { files_enabled: files.on, max_file_bytes: 1_000_000, pdf_viewer: false });
+    if (url.pathname === '/api/drive-files/capabilities') {
+      if (files.status) return send(files.status, { error: 'Not found', code: 'NOT_FOUND' });
+      return send(200, { files_enabled: files.on, max_file_bytes: 1_000_000, pdf_viewer: false });
+    }
     if (url.pathname.startsWith('/api/drive-files/file1')) fileRequests.push({ path: url.pathname, at: Date.now() });
     if (url.pathname === '/api/drive-files/file1') {
       return send(200, {
@@ -200,14 +203,18 @@ test('mounted: files switched off, the file page asks for nothing about the file
   }
 });
 
-test('mounted: an open file page whose files are then switched off drops the cached file and asks for nothing more', async () => {
+// Off two ways: the API says files_enabled: false, or the capabilities route itself is gone (404).
+for (const [how, turnOff] of [
+  ['files_enabled: false', (files: Switch) => { files.on = false; }],
+  ['a 404 from capabilities', (files: Switch) => { files.status = 404; }],
+] as const) test(`mounted: an open file page whose files are then switched off (${how}) drops the cached file and asks for nothing more`, async () => {
   const browser = await chromium.launch();
   try {
     const files: Switch = { on: true };
     const { tab, fileRequests } = await openPhone(browser, files);
     // The file's detail and versions are in the page's cache now. Switch files off and let the
     // page check again, as it does when the window gets focus back.
-    files.on = false;
+    turnOff(files);
     // SWR 2.5 re-reads on focus only 5 s after a key mounts (focusThrottleInterval).
     await tab.waitForTimeout(5500);
     // The same focus may re-read the file alongside the switch (the API answers 404 once files are

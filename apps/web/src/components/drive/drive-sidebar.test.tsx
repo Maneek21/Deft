@@ -274,5 +274,8 @@ test('useDriveFilesCapabilities: loading until any answer or error arrives', () 
   assert.deepEqual(capsState({ data: { files_enabled: false } }), { enabled: false, loading: false, failed: false });
   assert.deepEqual(capsState({ error: new HttpError(404, 'no route') }), { enabled: false, loading: false, failed: false });
   assert.deepEqual(capsState({ error: new HttpError(500, 'boom') }), { enabled: false, loading: false, failed: true });
+  // A refresh that fails keeps the last answer (the API refuses file routes when off)...
   assert.deepEqual(capsState({ data: { files_enabled: true }, error: new HttpError(500, 'boom') }), { enabled: true, loading: false, failed: false });
+  // ...but a 404 after "on" is off: the server has no file routes any more.
+  assert.deepEqual(capsState({ data: { files_enabled: true }, error: new HttpError(404, 'no route') }), { enabled: false, loading: false, failed: false });
 });
