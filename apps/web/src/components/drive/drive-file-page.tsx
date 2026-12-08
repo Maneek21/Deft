@@ -7,9 +7,10 @@
 //
 // Previews (chooseDrivePreview): a PNG, JPEG, GIF or WebP image in <img>,
 // from a Blob whose type comes from this app's own allowlist; text and CSV
-// through GET /api/drive-files/:id/preview, as plain text or a table. Nothing
-// else is shown here, PDF included (download-only at launch): a Blob of any
-// other type would open on Deft's origin.
+// through GET /api/drive-files/:id/preview, as plain text or a table; a PDF in
+// the sandboxed PDF viewer (pdf-viewer.tsx) only when the API's capabilities
+// say pdf_viewer (off by default), otherwise as a download. Nothing else is
+// shown here: a Blob of any other type would open on Deft's origin.
 
 import { useEffect, useMemo, useRef, useState, type JSX, type ReactNode } from 'react';
 import Link from 'next/link';
@@ -32,6 +33,8 @@ import { AppMenu, type AppMenuItem } from '@/components/overlay-primitives';
 import { fetchScopedJson, membersKey } from '@/components/documents/document-keys';
 import { DriveFileIcon } from './drive-file-icon';
 import { DriveFileDeleteDialog, DriveFileMoveDialog, DriveFileRenameDialog } from './drive-file-dialogs';
+import { useDriveFilesCapabilities } from './drive-upload';
+import { PdfViewer } from './pdf-viewer';
 
 const CONTAINER = 'mx-auto w-full max-w-[1120px] px-4 md:px-8';
 
@@ -95,6 +98,8 @@ function TextPreview({ file, csv }: { file: DriveFileDto; csv: ',' | '\t' | null
 
 function Preview({ file, onDownload }: { file: DriveFileDto; onDownload: () => void }): JSX.Element {
   const choice = chooseDrivePreview(file);
+  const { pdfViewer } = useDriveFilesCapabilities();
+  if (choice.kind === 'download' && choice.reason === 'pdf' && pdfViewer) return <PdfViewer key={`${file.id}:${file.updated_at}`} file={file} onDownload={onDownload} />;
   if (choice.kind === 'image') return <ImagePreview file={file} blobType={choice.blobType} />;
   if (choice.kind === 'text') return <TextPreview file={file} csv={null} />;
   if (choice.kind === 'csv') return <TextPreview file={file} csv={choice.delimiter} />;

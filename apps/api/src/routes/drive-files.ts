@@ -40,6 +40,7 @@ import {
   updateDriveFile, type StoredUpload,
 } from '../lib/drive-files.js';
 import { driveFilesEnabled } from '../lib/drive-files-flag.js';
+import { pdfViewerEnabled } from '../lib/pdf-viewer-flag.js';
 import { logRouteFailure } from '../lib/log-metadata.js';
 import { answeringRouteTemplate } from '../lib/telemetry/route-templates.js';
 import { verifyWebAccess } from '../lib/web-sessions.js';
@@ -103,8 +104,12 @@ function busy(c: Context): Response {
   return refuse(c, { status: 503, code: 'FILE_BUSY', message: 'The file is busy. Try again in a moment.' });
 }
 
-// GET /api/drive-files/capabilities: whether files in drives are on, and the size limit. Always answered.
-driveFileRoutes.get('/capabilities', (c) => c.json({ files_enabled: driveFilesEnabled(), max_file_bytes: MAX_ATTACHMENT_BYTES }));
+// GET /api/drive-files/capabilities: whether files in drives are on, the size limit and whether the PDF viewer is on. Always answered.
+driveFileRoutes.get('/capabilities', (c) => c.json({
+  files_enabled: driveFilesEnabled(), max_file_bytes: MAX_ATTACHMENT_BYTES,
+  // The PDF viewer (lib/pdf-viewer-flag.ts): off unless DEFT_PDF_VIEWER_ENABLED is set, and only with files on.
+  pdf_viewer: driveFilesEnabled() && pdfViewerEnabled(),
+}));
 
 // Switched off: nothing else exists.
 driveFileRoutes.use('*', async (c, next) => {
