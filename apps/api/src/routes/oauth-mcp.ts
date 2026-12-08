@@ -139,7 +139,7 @@ oauthPublicRoutes.post('/register', async (c) => {
     }
     const redirectUris = parsed.data.redirect_uris;
     if (redirectUris.some((uri) => !isSafeRedirectUri(uri))) {
-      return c.json({ error: 'invalid_redirect_uri', error_description: 'Redirect URIs must be HTTPS or localhost' }, 400);
+      return c.json({ error: 'invalid_redirect_uri', error_description: 'Redirect URIs must use https, or http on localhost, 127.0.0.1 or [::1], with no user name or fragment' }, 400);
     }
     const grantTypes = parsed.data.grant_types ?? ['authorization_code', 'refresh_token'];
     const responseTypes = parsed.data.response_types ?? ['code'];

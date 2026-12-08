@@ -146,12 +146,31 @@ export function pkceS256(verifier: string): string {
   return createHash('sha256').update(verifier).digest('base64url');
 }
 
+/** The hosts a client may use plain http for: this machine only. */
+const LOOPBACK_HOSTS = new Set(['localhost', '127.0.0.1', '[::1]']);
+
+/**
+ * Whether `uri` may be a client's OAuth redirect URI: https, or http on a
+ * loopback host (RFC 8252 §7.3), with no userinfo and no fragment (RFC 6749
+ * §3.1.2). Checked at registration and again wherever a stored URI is used,
+ * so a client registered before this rule is refused too.
+ */
 export function isSafeRedirectUri(uri: string): boolean {
+  if (typeof uri !== 'string' || uri.includes('#')) return false;
+  let u: URL;
   try {
-    const u = new URL(uri);
-    return u.protocol === 'https:' || u.hostname === 'localhost' || u.hostname === '127.0.0.1';
+    u = new URL(uri);
   } catch {
     return false;
+  }
+  if (u.username || u.password || !u.hostname) return false;
+  if (u.protocol === 'https:') return true;
+  return u.protocol === 'http:' && LOOPBACK_HOSTS.has(u.hostname);
+}
+
+function assertSafeRedirectUri(uri: string, code: 'invalid_redirect_uri' | 'invalid_grant') {
+  if (!isSafeRedirectUri(uri)) {
+    throw new OAuthMcpError(400, code, 'redirect_uri must use https, or http on localhost, 127.0.0.1 or [::1]');
   }
 }
 
@@ -199,6 +218,8 @@ export async function validateAuthorizeRequest(params: {
   if (!client.redirect_uris.includes(params.redirectUri)) {
     throw new OAuthMcpError(400, 'invalid_redirect_uri', 'redirect_uri is not registered for this client');
   }
+  // A client stored before the redirect rule may still hold one it breaks.
+  assertSafeRedirectUri(params.redirectUri, 'invalid_redirect_uri');
   const resource = params.resource || mcpResourceUrl();
   if (resource !== mcpResourceUrl()) {
     throw new OAuthMcpError(400, 'invalid_target', 'resource does not match this Deft MCP server');
@@ -257,6 +278,8 @@ export async function exchangeAuthorizationCode(params: {
   if (row.expires_at.getTime() < Date.now()) throw new OAuthMcpError(400, 'invalid_grant', 'Authorization code expired');
   if (row.client_id !== params.clientId) throw new OAuthMcpError(400, 'invalid_grant', 'client_id mismatch');
   if (row.redirect_uri !== params.redirectUri) throw new OAuthMcpError(400, 'invalid_grant', 'redirect_uri mismatch');
+  // A code issued before the redirect rule may name a URI it breaks.
+  assertSafeRedirectUri(row.redirect_uri, 'invalid_grant');
   if (row.resource !== (params.resource || mcpResourceUrl())) throw new OAuthMcpError(400, 'invalid_target', 'resource mismatch');
   if (row.code_challenge !== pkceS256(params.codeVerifier)) {
     throw new OAuthMcpError(400, 'invalid_grant', 'PKCE verification failed');
