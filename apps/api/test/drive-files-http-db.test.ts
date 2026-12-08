@@ -32,6 +32,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test, { after, before } from 'node:test';
 import { Hono } from 'hono';
+import pg from 'pg';
 import { closeDb } from '../src/lib/db.js';
 import { purgeExpiredDriveFileTrash } from '../src/lib/drive-files.js';
 import { localFileStore } from '../src/lib/file-store.js';
@@ -676,6 +677,36 @@ test('stars on files: per person, only while the drive lets them view it, and go
   assert.equal((await call(who.viewer, 'POST', `/${file.id}/favorite`)).status, 404, 'a trashed file can’t be starred');
   assert.equal((await call(who.full, 'DELETE', `/${file.id}/permanent`)).status, 200);
   assert.equal(await stars(), 0);
+});
+
+test('a star racing a move to a drive the caller can’t view stores nothing: the star waits for the file row, then sees the move', { skip: !url && SKIP }, async () => {
+  const from = await privateDrive('Star race from');
+  const to = await fx!.insertDrive({ kind: 'private', name: 'Star race to' });
+  const file = await uploaded(who.member, from, 'race.txt');
+  const stars = async () => Number((await fx!.client.query('SELECT count(*) FROM drive_file_favorites WHERE drive_file_id = $1', [file.id])).rows[0].count);
+  const waiting = async () => (await fx!.client.query(`SELECT count(*)::int AS n FROM pg_stat_activity
+    WHERE datname = current_database() AND wait_event_type = 'Lock' AND wait_event IN ('transactionid', 'tuple')`)).rows[0].n as number;
+  // A second connection moves the file and holds its row, uncommitted: the star read the old drive before it locked.
+  const holder = new pg.Client({ connectionString: url! });
+  await holder.connect();
+  try {
+    await holder.query('BEGIN');
+    await holder.query('UPDATE drive_files SET drive_id = $1 WHERE id = $2', [to, file.id]);
+    let done = false;
+    const star = call(who.viewer, 'POST', `/${file.id}/favorite`).then((res) => { done = true; return res; });
+    const deadline = Date.now() + 5_000;
+    while (!done && (await waiting()) === 0 && Date.now() < deadline) await new Promise((r) => setTimeout(r, 20));
+    assert.equal(done, false, 'the star waits for the moving file row instead of answering from what it read first');
+    await holder.query('COMMIT');
+    const res = await star;
+    assert.equal(res.status, 409, JSON.stringify(res.body));
+    assert.equal(await stars(), 0, 'no star is stored on a file the caller can no longer view');
+    assert.equal((await call(who.viewer, 'POST', `/${file.id}/favorite`)).status, 404, 'starred again, it answers as a missing file');
+    assert.equal(await stars(), 0);
+  } finally {
+    await holder.query('ROLLBACK').catch(() => {});
+    await holder.end();
+  }
 });
 
 test('a star needs its person in the star’s workspace (the upgrade’s trigger)', { skip: !url && SKIP }, async () => {

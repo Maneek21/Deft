@@ -268,16 +268,24 @@ export async function listFavoriteDriveFiles(reader: Reader, actor: DriveActor):
  * route answers 404 as for any other file. A second star keeps one row but
  * moves it to now, to the top of Favourites: the list holds the newest 200, so
  * a client that can't find an older star in it can star it again and see it.
+ * The access check and the insert run under the write lock order (the actor,
+ * the drive, then the file), so a move or trash that commits meanwhile is seen
+ * (409 for a move, 404 for a trash) and no star is stored on a file the caller
+ * can no longer view.
  */
 export async function starDriveFile(actor: DriveActor, fileId: string): Promise<boolean> {
-  const file = await liveDriveFile(db, actor.org_id, fileId);
-  if (!file) return false;
-  const access = await driveAccess(db, actor, file.drive_id);
-  if (!access || !roleAtLeast(access.role, 'view')) return false;
-  await db.insert(driveFileFavorites)
-    .values({ org_id: actor.org_id, user_id: actor.id, drive_file_id: file.id })
-    .onConflictDoUpdate({ target: [driveFileFavorites.user_id, driveFileFavorites.drive_file_id], set: { created_at: sql`now()` } });
-  return true;
+  try {
+    await db.transaction(async (tx) => {
+      const { file } = await lockDriveFileInTx(tx, actor, fileId, 'view');
+      await tx.insert(driveFileFavorites)
+        .values({ org_id: actor.org_id, user_id: actor.id, drive_file_id: file.id })
+        .onConflictDoUpdate({ target: [driveFileFavorites.user_id, driveFileFavorites.drive_file_id], set: { created_at: sql`now()` } });
+    });
+    return true;
+  } catch (error) {
+    if (error instanceof DriveFileRefusal && error.status === 404) return false;
+    throw error;
+  }
 }
 
 /** Removes only the caller's own star on the file, whatever they can see now. */
