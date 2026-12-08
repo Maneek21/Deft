@@ -514,5 +514,11 @@ test('023: the /tasks view switcher is a named group of pressed-state buttons', 
   const strip = tasks.slice(tasks.indexOf('<TabStrip'), tasks.indexOf('</TabStrip>'));
   assert.match(strip, /role="group"/);
   assert.match(strip, /aria-label="Task view"/);
-  assert.match(strip, /aria-pressed=\{view === option\.value\}/);
+  // The pills live in components/documents/task-view-pills.tsx (#711): each is a pressed-state button, and
+  // task-view-pills.test.tsx checks that exactly one is pressed, Docs included.
+  assert.match(strip, /<TaskViewPills\b/);
+  const pills = read('components/documents/task-view-pills.tsx');
+  const buttons = pills.match(/<button\b/g) ?? [];
+  assert.ok(buttons.length >= 2);
+  assert.equal((pills.match(/aria-pressed=\{/g) ?? []).length, buttons.length);
 });
