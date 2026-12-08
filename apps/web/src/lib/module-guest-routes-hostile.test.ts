@@ -9,6 +9,19 @@ import * as requestErrors from './module-request-error';
 const { moduleRequestErrorFrom } = requestErrors;
 
 const require = createRequire(import.meta.url);
+// The packages the test bundles load, each named here, so the App boundary check can see every module this test
+// loads. A bundle that asks for anything else fails the test.
+const PACKAGES: Record<string, unknown> = {
+  react: require('react'),
+  'react/jsx-runtime': require('react/jsx-runtime'),
+  'lucide-react': require('lucide-react'),
+  '@deft/shared/modules': require('@deft/shared/modules'),
+  '@deft/shared/module-issues': require('@deft/shared/module-issues'),
+};
+function listedPackage(id: string): unknown {
+  if (Object.hasOwn(PACKAGES, id)) return PACKAGES[id];
+  throw new Error(`The test bundle asked for a module this test does not list: ${id}`);
+}
 const { buildSync } = require('esbuild');
 const web = process.cwd();
 // Render the real route and real state components. Unreached child panels and data hooks are isolated.
@@ -48,7 +61,7 @@ function loadRoute(relative: string, exported: string) {
     'next/link': { __esModule: true, default: 'a' },
   };
   const loaded = { exports: {} as any };
-  new Function('require', 'module', 'exports', result)((id: string) => mocks[id.replace(/^hostile:/, '')] ?? require(id), loaded, loaded.exports);
+  new Function('require', 'module', 'exports', result)((id: string) => mocks[id.replace(/^hostile:/, '')] ?? listedPackage(id), loaded, loaded.exports);
   return { state, render: () => renderToStaticMarkup(createElement(loaded.exports.Subject)) };
 }
 
@@ -106,7 +119,7 @@ test('the actual useModule fetcher preserves HTTP codes and tolerates non-JSON a
     'hostile:@/lib/module-request-error': requestErrors,
   };
   const loaded = { exports: {} as any };
-  new Function('require', 'module', 'exports', bundle)((id: string) => mocks[id] ?? require(id), loaded, loaded.exports);
+  new Function('require', 'module', 'exports', bundle)((id: string) => mocks[id] ?? listedPackage(id), loaded, loaded.exports);
   function Harness() { loaded.exports.useModule('made-up'); return null; }
   renderToStaticMarkup(createElement(Harness));
   for (const [status, body, expected] of [

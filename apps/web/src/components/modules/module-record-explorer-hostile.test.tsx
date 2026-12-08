@@ -7,6 +7,19 @@ import { renderToStaticMarkup } from 'react-dom/server';
 import { readFileSync } from 'node:fs';
 
 const require = createRequire(import.meta.url);
+// The packages the test bundles load, each named here, so the App boundary check can see every module this test
+// loads. A bundle that asks for anything else fails the test.
+const PACKAGES: Record<string, unknown> = {
+  react: require('react'),
+  'react/jsx-runtime': require('react/jsx-runtime'),
+  'lucide-react': require('lucide-react'),
+  '@deft/shared/modules': require('@deft/shared/modules'),
+  '@deft/shared/module-issues': require('@deft/shared/module-issues'),
+};
+function listedPackage(id: string): unknown {
+  if (Object.hasOwn(PACKAGES, id)) return PACKAGES[id];
+  throw new Error(`The test bundle asked for a module this test does not list: ${id}`);
+}
 const { buildSync } = require('esbuild');
 const web = process.cwd();
 const file = path.join(web, 'src/components/modules/module-record-explorer.tsx');
@@ -29,7 +42,7 @@ const mocks: any = {
   },
 };
 const loaded = { exports: {} as any };
-new Function('require', 'module', 'exports', bundled)((id: string) => mocks[id] ?? require(id), loaded, loaded.exports);
+new Function('require', 'module', 'exports', bundled)((id: string) => mocks[id] ?? listedPackage(id), loaded, loaded.exports);
 const field = (key: string, type: string, options: any[] = []) => ({ key, label: key, type, options, required: false, multiple: false });
 const view = { key: 'board', name: 'Board', type: 'board', groupBy: 'stage', fields: ['name', 'stage'] };
 const collection = { key: 'entries', name: 'Entries', singularName: 'Entry', titleField: 'name', subtitleFields: [], fields: [field('name', 'text'), field('stage', 'single_select', [{ value: 'in_progress', label: 'In progress' }, { value: 'done', label: 'Done' }, { value: 'column:odd', label: 'Odd' }])], views: [view] };
