@@ -62,8 +62,8 @@ function validateActionConfig(actionType: string, actionConfig: unknown): string
 // GET /api/workflows — list all rules for org
 workflowRoutes.get('/', async (c) => {
   const user = c.get('user');
-  // A guest, who cannot manage rules (guestRefusal), is not shown the
-  // workspace's rules either; members, admins and owners are.
+  // A guest is not shown the workspace's rules; members, admins and owners
+  // are. Only an owner or admin changes them (requireOrgAdmin, below).
   if ((await peopleViewer(user.org_id, user.id)).guest) return c.json([]);
 
   const rules = await db.select()

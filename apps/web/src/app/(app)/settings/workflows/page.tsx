@@ -6,7 +6,7 @@
 import { useCallback, useEffect, useState } from 'react';
 import { api } from '@/lib/api';
 import { useAuth } from '@/lib/auth-context';
-import { canWriteWorkflowRules } from '@/lib/workflow-rules-access';
+import { canWriteWorkflowRules, workflowRulesReadOnlyReason } from '@/lib/workflow-rules-access';
 import { Bell, CheckSquare, Loader2, MessageSquare, Plus, Tags, Trash2, Zap, X } from 'lucide-react';
 
 type WorkflowRule = {
@@ -35,8 +35,11 @@ const TARGET_STATUSES: Array<{ value: string; label: string }> = [
 
 export default function TaskRulesPage() {
   const { user } = useAuth();
-  // Guests cannot manage task rules (the API refuses them); everyone else can.
+  // Only an owner or admin manages task rules (the API refuses everyone else).
+  // A member reads them, with each rule's state as plain text and one line
+  // saying who can change them; a guest is sent none.
   const canWrite = canWriteWorkflowRules(user?.role);
+  const readOnlyReason = workflowRulesReadOnlyReason(user?.role);
   const [rules, setRules] = useState<WorkflowRule[]>([]);
   const [loading, setLoading] = useState(true);
   const [creating, setCreating] = useState(false);
@@ -153,6 +156,11 @@ export default function TaskRulesPage() {
             <p className="lede mt-0.5">
               Run deterministic task automations for simple, repeatable handoffs.
             </p>
+            {readOnlyReason && (
+              <p className="text-[12px] mt-2" style={{ color: 'var(--muted)' }}>
+                {readOnlyReason}
+              </p>
+            )}
           </div>
           {canWrite && !creating && (
             <button onClick={() => setCreating(true)}
@@ -275,9 +283,11 @@ export default function TaskRulesPage() {
           >
             <Zap size={28} className="mx-auto mb-3" style={{ color: 'var(--muted)' }} />
             <p className="text-[13px] font-medium" style={{ color: 'var(--foreground)' }}>No task rules yet.</p>
+            {canWrite && (
             <p className="text-[12px] mt-1" style={{ color: 'var(--muted)' }}>
               Start with a small rule like adding a label or notifying a lead when work moves to review.
             </p>
+            )}
           </div>
         ) : (
           <div className="space-y-2">
@@ -314,6 +324,15 @@ export default function TaskRulesPage() {
                       <Trash2 size={13} />
                     </button>
                   </div>
+                  )}
+                  {!canWrite && (
+                    <span className="text-[11px] px-2 py-1 rounded shrink-0"
+                      style={{
+                        background: rule.is_active ? 'var(--accent-subtle)' : 'var(--surface-container-low)',
+                        color: rule.is_active ? 'var(--accent)' : 'var(--muted)',
+                      }}>
+                      {rule.is_active ? 'Active' : 'Paused'}
+                    </span>
                   )}
                 </div>
               );

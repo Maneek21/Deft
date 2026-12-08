@@ -205,6 +205,7 @@ jobs:
           src/lib/approval-failure-retention.test.ts
           src/lib/agent-action-presentation.test.ts
           'src/app/(app)/dashboard/lib/attention-chip-key.test.ts'
+          src/lib/workflow-rules-access.test.ts
           src/lib/thread-parent.test.ts
           src/lib/link-token.test.ts
           src/lib/legacy-link-redirect.test.ts
@@ -335,6 +336,7 @@ jobs:
           src/lib/controls-mounted.test.ts
           src/lib/suggestion-review-mounted.test.ts
           src/lib/dashboard-attention-chips-mounted.test.ts
+          src/lib/task-rules-read-only-mounted.test.ts
           src/lib/meeting-notes-drive-mounted.test.ts
           src/lib/calendar-day-view-mounted.test.ts
           src/lib/error-telemetry-mounted.test.ts
