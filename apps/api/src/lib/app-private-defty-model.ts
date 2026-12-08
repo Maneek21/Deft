@@ -5,6 +5,7 @@ import { AppRunKeyVersionUnavailableError } from './app-run-keyrings.js';
 import type { ResolvedReasonProvider } from './org-ai-config.js';
 import { PrivateDeftyModelDestination } from './app-private-defty-contract.js';
 import { aiProviderAddress } from './ai-provider-address.js';
+import { modelForCall } from './anthropic-model.js';
 
 /** Exact normalized destination, not a wildcard provider grant. Query/fragment
  * endpoint credentials are rejected rather than copied into review metadata. */
@@ -28,7 +29,11 @@ export function privateDeftyDestination(keys: AppRunKeyProvider, resolved: Resol
   if (!key) throw new AppRunKeyVersionUnavailableError();
   try {
     return PrivateDeftyModelDestination.parse({
-      provider: resolved.provider, model: resolved.model, endpoint: privateDeftyEndpoint(resolved),
+      // The model the request will reach, after any retired-id remap: a grant
+      // recorded for a retired id does not cover its successor and needs a
+      // fresh approval. Saved settings are not changed.
+      provider: resolved.provider, model: modelForCall(resolved.provider, resolved.model),
+      endpoint: privateDeftyEndpoint(resolved),
       credential_key_version: key.key_id,
       credential_fingerprint: `hmac-sha256:${createHmac('sha256', key.key)
         .update('deft.private_defty.model_credential.v1\0').update(resolved.apiKey).digest('hex')}`,

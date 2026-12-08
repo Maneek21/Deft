@@ -200,7 +200,7 @@ function OAuthAuthorizeContent() {
                 </div>
                 <div className="flex gap-2">
                   <button type="button" onClick={() => setSelectedScopes([...availableReadScopes, ...availableSessionScopes])} className="rounded-full px-3 py-1.5 text-[11px] font-medium" style={{ color: 'var(--text-secondary)', border: '1px solid var(--border-default)' }}>Read only</button>
-                  <button type="button" onClick={() => setSelectedScopes(availableScopes)} className="rounded-full px-3 py-1.5 text-[11px] font-medium" style={{ color: 'white', background: 'var(--primary-container)' }}>
+                  <button type="button" onClick={() => setSelectedScopes(availableScopes)} className="rounded-full px-3 py-1.5 text-[11px] font-medium" style={{ color: 'white', background: 'var(--accent-fill)' }}>
                     {preview.scope_selection_mode === 'deft-choice' ? 'Full workspace' : 'Requested access'}
                   </button>
                 </div>
@@ -309,7 +309,7 @@ function OAuthAuthorizeContent() {
               <button type="button" onClick={deny} className="h-11 rounded-md text-[14px] font-medium" style={{ border: '1px solid var(--border-default)', color: 'var(--text-primary)' }}>
                 Cancel
               </button>
-              <button type="button" disabled={busy || !hasResourceScope} onClick={approve} className="h-11 rounded-md text-[14px] font-medium text-white disabled:opacity-60 inline-flex items-center justify-center gap-2" style={{ background: 'var(--primary-container)' }}>
+              <button type="button" disabled={busy || !hasResourceScope} onClick={approve} className="h-11 rounded-md text-[14px] font-medium text-white disabled:opacity-60 inline-flex items-center justify-center gap-2" style={{ background: 'var(--accent-fill)' }}>
                 {busy && <Loader2 size={16} className="animate-spin" />}
                 Allow access
               </button>

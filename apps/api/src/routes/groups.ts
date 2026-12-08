@@ -55,6 +55,7 @@ async function validateActiveOrgUserIds(orgId: string, userIds: unknown): Promis
 // GET /api/groups - list all groups for org (with member count)
 groupRoutes.get('/', async (c) => {
   const user = c.get('user');
+  const viewer = await peopleViewer(user.org_id, user.id);
 
   const groups = await db.select({
     id: userGroups.id,
@@ -73,6 +74,7 @@ groupRoutes.get('/', async (c) => {
       eq(orgMembers.user_id, userGroupMembers.user_id),
       eq(orgMembers.org_id, userGroups.org_id),
       eq(orgMembers.is_active, true),
+      personVisibleSql(viewer, orgMembers.user_id),
     ))
     .where(eq(userGroups.org_id, user.org_id))
     .groupBy(userGroups.id);

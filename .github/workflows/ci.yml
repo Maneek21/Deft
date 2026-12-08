@@ -273,12 +273,21 @@ jobs:
           src/lib/note-command.test.ts
           src/lib/task-view-refresh.test.ts
           src/lib/agent-document-access.test.ts
+          test/dashboard-truth.test.tsx
+          test/dashboard-a11y.test.tsx
+          test/launch-fixes-164-p10.test.tsx
+          test/manager-workflows-164-p7.test.tsx
+          test/a11y-164-p11.test.tsx
       - name: Install locked browser for mounted App contracts
         run: pnpm exec playwright install --with-deps chromium
       - name: Test public space preview reads
         run: node --test apps/web/test/public-space-preview-mounted.test.mjs
       - name: Test thread composer Send hit target
         run: node --test apps/web/test/thread-composer-layout-mounted.test.mjs
+      - name: Test 164 S2 web shell speed contracts
+        run: pnpm --filter @deft/web exec tsx --test src/lib/web-shell-164-s2-mounted.test.ts
+      - name: Test Inbox approval links across pages
+        run: pnpm --filter @deft/web exec tsx --test src/lib/inbox-linked-approval-mounted.test.ts
       - name: Test installed app session and review contracts
         run: >-
           pnpm --filter @deft/web exec tsx --test
@@ -340,6 +349,7 @@ jobs:
           src/lib/agent-management-mounted.test.ts
           src/lib/task-references.test.ts
           src/components/task-reference-item.test.tsx
+          src/lib/p6-guest-limits-mounted.test.ts
       - name: Test that signup and setup pages request nothing from a third party
         # Its own step: it starts next dev in apps/web, like
         # link-token-next-browser above, and two dev servers cannot share

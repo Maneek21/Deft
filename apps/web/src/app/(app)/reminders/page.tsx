@@ -2,26 +2,19 @@
 
 import { useState, useEffect } from 'react';
 import { api } from '@/lib/api';
-import { formatRelative, formatDateTime } from '@/lib/time';
-import { Clock, Loader2, Trash2, X } from 'lucide-react';
-
-type Reminder = {
-  id: string;
-  content: string;
-  remind_at: string;
-  source_message_id: string | null;
-  status: string;
-  created_at: string;
-};
+import { ReminderCard, type Reminder } from '@/components/reminder-card';
+import { Clock, Loader2 } from 'lucide-react';
 
 export default function RemindersPage() {
   const [reminders, setReminders] = useState<Reminder[]>([]);
   const [loading, setLoading] = useState(true);
+  const [loadFailed, setLoadFailed] = useState(false);
 
   useEffect(() => {
     api.get('/api/reminders').then(async (res) => {
-      if (res.ok) setReminders(await res.json());
-    }).finally(() => setLoading(false));
+      if (!res.ok) throw new Error('Reminders failed to load');
+      setReminders(await res.json());
+    }).catch(() => setLoadFailed(true)).finally(() => setLoading(false));
   }, []);
 
   const handleDelete = async (id: string) => {
@@ -43,6 +36,11 @@ export default function RemindersPage() {
         {loading ? (
           <div className="flex items-center justify-center py-12">
             <Loader2 size={20} className="animate-spin" style={{ color: 'var(--text-tertiary)' }} />
+          </div>
+        ) : loadFailed ? (
+          <div className="text-center py-12">
+            <p className="text-[13px]" style={{ color: 'var(--danger, var(--text-primary))' }}>Couldn't load your reminders.</p>
+            <p className="text-[11px] mt-1" style={{ color: 'var(--text-tertiary)' }}>Reload the page to try again.</p>
           </div>
         ) : reminders.length === 0 ? (
           <div className="text-center py-12">
@@ -79,30 +77,6 @@ export default function RemindersPage() {
           </>
         )}
       </div>
-    </div>
-  );
-}
-
-function ReminderCard({ reminder, onDelete }: { reminder: Reminder; onDelete: (id: string) => void }) {
-  const isPast = new Date(reminder.remind_at) <= new Date();
-  return (
-    <div className="p-3 rounded-lg flex items-start gap-3"
-      style={{ background: 'var(--surface-container-low)', border: '1px solid var(--border-default)' }}>
-      <Clock size={14} className="mt-0.5 flex-shrink-0"
-        style={{ color: isPast ? 'var(--text-tertiary)' : 'var(--accent)' }} />
-      <div className="flex-1 min-w-0">
-        <p className="text-[13px]" style={{ color: 'var(--text-primary)' }}>
-          {reminder.content}
-        </p>
-        <p className="text-[11px] mt-1" style={{ color: 'var(--text-tertiary)' }}>
-          {isPast ? `Was due ${formatRelative(reminder.remind_at)}` : formatDateTime(reminder.remind_at)}
-        </p>
-      </div>
-      <button onClick={() => onDelete(reminder.id)}
-        className="p-1 rounded hover:opacity-70 flex-shrink-0"
-        style={{ color: 'var(--text-tertiary)' }} title="Delete">
-        <Trash2 size={13} />
-      </button>
     </div>
   );
 }

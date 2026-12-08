@@ -45,7 +45,7 @@ import { errorResult, textResult } from './types.js';
 import { citedMessageRefusal, employeeCanReadCitedMessage } from './cited-message.js';
 import { normalizeMcpApprovalAction } from '../mcp-approval-actions.js';
 import { citedWikiSourceRefusal, wikiCreateProposalTarget, wikiTargetUnavailableResult, wikiUpdateProposalTarget } from './wiki-create.js';
-import { getIO } from '../../socket.js';
+import { emitTaskAgentProgress } from '../../socket.js';
 import {
   upsertAttentionItem,
   type AttentionDraft,
@@ -310,7 +310,7 @@ export async function recordProgress(args: ProgressArgs, ctx: ToolContext): Prom
     // Neutral progress to the org; readers of the task get the milestone
     // summary from the audience-checked task read.
     try {
-      getIO()?.to(`org:${ctx.org_id}`).emit('task:agent_progress', {
+      emitTaskAgentProgress(ctx.org_id, {
         task_id: recorded.task_id,
         agent_employee_id: ctx.employee_id,
         step_index: 0,

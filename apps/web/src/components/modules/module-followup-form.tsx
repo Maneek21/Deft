@@ -83,7 +83,7 @@ export function ModuleFollowUpForm({ resourceId, title: recordTitle, onClose, on
   const fieldStyle = { background: 'var(--surface-container-high)', color: 'var(--on-surface)', borderColor: 'var(--ghost-border)' };
   return <AppDialog open title="New follow-up" description={`Create a native task linked to ${recordTitle}.`} onClose={close} width={520} footer={<div className="flex flex-col-reverse gap-2 sm:flex-row sm:justify-end">
     <button type="button" disabled={busy} onClick={close} className="min-h-10 rounded-full px-4 text-sm">{taskId ? 'Close' : 'Cancel'}</button>
-    <button type="submit" form="module-followup-form" disabled={busy || (!taskId && (loading || Boolean(loadError) || !projectId || !title.trim()))} className="min-h-10 rounded-full px-4 text-sm font-medium text-white disabled:opacity-50" style={{ background: 'var(--primary-container)' }}>{busy ? 'Saving…' : taskId ? 'Retry linking' : 'Create follow-up'}</button>
+    <button type="submit" form="module-followup-form" disabled={busy || (!taskId && (loading || Boolean(loadError) || !projectId || !title.trim()))} className="min-h-10 rounded-full px-4 text-sm font-medium text-white disabled:opacity-50" style={{ background: 'var(--accent-fill)' }}>{busy ? 'Saving…' : taskId ? 'Retry linking' : 'Create follow-up'}</button>
   </div>}>
     <form id="module-followup-form" onSubmit={(event) => void submit(event)} className="space-y-4">
       {taskId && <div role="status" className="rounded-lg p-3 text-sm" style={fieldStyle}>Task created. Linking to this record is still pending. <Link href={`/tasks?task=${encodeURIComponent(taskId)}`} className="underline">Open task</Link>. You can also attach this record from its References tab.</div>}

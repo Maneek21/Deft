@@ -16,8 +16,11 @@ import { useEffect, useState, type ComponentType } from 'react';
 import { useRouter } from 'next/navigation';
 import { Bot, Users, FolderPlus, X } from 'lucide-react';
 import { api } from '@/lib/api';
+import { useAuth } from '@/lib/auth-context';
 import { useChatContext } from '@/lib/chat-context';
 import { openDeftyDm } from '@/lib/quick-actions';
+import { useDashboardData } from './lib/data-provider';
+import { shouldShowStarterCards } from './lib/dashboard-helpers';
 
 type CardId = 'defty' | 'invite' | 'project';
 
@@ -43,7 +46,7 @@ const CARDS: readonly CardDef[] = [
     id: 'invite',
     icon: Users,
     title: 'Invite your team',
-    body: "Generate one-time invite links from Settings → People. Self-hosted Deft doesn't send email.",
+    body: 'Generate one-time invite links from Settings → People and share them with your team.',
     cta: 'Invite teammates',
     href: '/settings/members',
   },
@@ -53,7 +56,7 @@ const CARDS: readonly CardDef[] = [
     title: 'Create your first project',
     body: 'Projects hold tasks. Tasks hold work. Pick a name, pick a vibe, start there.',
     cta: 'Start a project',
-    href: '/tasks?new=project',
+    href: '/tasks',
   },
 ] as const;
 
@@ -102,13 +105,18 @@ export async function runDeftyStarterCta(
   return opened;
 }
 
+const DEFTY_EMAIL = 'deft-agent@system.local';
+
 export function StarterCards() {
   const router = useRouter();
+  const { user } = useAuth();
   const { openDmWith } = useChatContext();
-  // `null` = haven't decided yet (still loading onboarding state).
-  // `false` = should not render at all (onboarding completed or fetch failed).
-  // `true` = render based on per-card dismissal state.
-  const [shouldRender, setShouldRender] = useState<boolean | null>(null);
+  const { core, coreError } = useDashboardData();
+  const [onboardingState, setOnboardingState] = useState<{ loaded: boolean; completed: boolean; humanMemberCount: number }>({
+    loaded: false,
+    completed: true,
+    humanMemberCount: 0,
+  });
   const [deftyOpening, setDeftyOpening] = useState(false);
   const [deftyError, setDeftyError] = useState<string | null>(null);
   const [dismissed, setDismissed] = useState<Record<CardId, boolean>>({
@@ -119,37 +127,55 @@ export function StarterCards() {
 
   useEffect(() => {
     let cancelled = false;
-    api
-      .get('/api/auth/onboarding')
-      .then(async (r) => {
+    Promise.all([api.get('/api/auth/onboarding'), api.get('/api/members')])
+      .then(async ([onboardingRes, membersRes]) => {
         if (cancelled) return;
-        if (!r.ok) {
-          setShouldRender(false);
+        if (!onboardingRes.ok || !membersRes.ok) {
+          setOnboardingState({ loaded: false, completed: true, humanMemberCount: 0 });
           return;
         }
-        const state = await r.json().catch(() => null);
+        const [state, rawMembers] = await Promise.all([
+          onboardingRes.json().catch(() => null),
+          membersRes.json().catch(() => null),
+        ]);
         if (cancelled) return;
-        if (state?.completed === true) {
-          setShouldRender(false);
-          return;
-        }
-        // Fresh org → seed per-card dismissals from localStorage
+        const list = Array.isArray(rawMembers)
+          ? rawMembers
+          : Array.isArray(rawMembers?.members)
+            ? rawMembers.members
+            : [];
+        const humanMemberCount = list.filter(
+          (m: { kind?: string; is_agent?: boolean; email?: string }) =>
+            m && m.kind !== 'agent' && !m.is_agent && m.email !== DEFTY_EMAIL,
+        ).length;
         setDismissed({
           defty: readDismissed('defty'),
           invite: readDismissed('invite'),
           project: readDismissed('project'),
         });
-        setShouldRender(true);
+        setOnboardingState({
+          loaded: true,
+          completed: state?.completed === true,
+          humanMemberCount,
+        });
       })
       .catch(() => {
-        if (!cancelled) setShouldRender(false);
+        if (!cancelled) setOnboardingState({ loaded: false, completed: true, humanMemberCount: 0 });
       });
     return () => {
       cancelled = true;
     };
   }, []);
 
-  if (shouldRender !== true) return null;
+  const canShow = shouldShowStarterCards({
+    loaded: onboardingState.loaded && core !== null && !coreError,
+    onboardingCompleted: onboardingState.completed,
+    projectCount: core?.projects.length ?? 0,
+    humanMemberCount: onboardingState.humanMemberCount,
+    role: user?.role,
+  });
+
+  if (!canShow) return null;
 
   const visible = CARDS.filter((c) => !dismissed[c.id]);
   if (visible.length === 0) return null;

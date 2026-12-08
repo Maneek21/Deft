@@ -1,14 +1,16 @@
 'use client';
 
 /**
- * AddWidgetDrawer — right-side panel listing every widget the user hasn't placed.
+ * AddWidgetDrawer — right-side modal dialog listing every widget the user hasn't placed.
  *
- * Uses `allWidgets()` from the registry, filters out ones already in the layout,
- * filters out ones hidden by `visibleWhen` for the current context, and renders
- * an "Add" button for each.
+ * Unmounts cleanly when closed so off-screen buttons are never focusable.
+ * When open, exposes role="dialog", aria-modal="true", labelled heading,
+ * Escape-to-close, Tab trapping, and return-focus to the opener.
  */
+import { useId, useRef, type RefObject } from 'react';
 import { X, Plus } from 'lucide-react';
 import { allWidgets } from '../lib/registry';
+import { useDialogA11y } from '../lib/use-dialog-a11y';
 import type { DashboardLayout, WidgetContext } from '../lib/widget-types';
 
 export type AddWidgetDrawerProps = {
@@ -17,6 +19,7 @@ export type AddWidgetDrawerProps = {
   layout: DashboardLayout;
   ctx: WidgetContext;
   onAdd: (widgetId: string) => void;
+  returnFocusRef?: RefObject<HTMLElement | null>;
 };
 
 const CATEGORY_LABEL: Record<string, string> = {
@@ -29,7 +32,21 @@ const CATEGORY_LABEL: Record<string, string> = {
   external: 'External',
 };
 
-export function AddWidgetDrawer({ open, onClose, layout, ctx, onAdd }: AddWidgetDrawerProps) {
+export function AddWidgetDrawer({
+  open,
+  onClose,
+  layout,
+  ctx,
+  onAdd,
+  returnFocusRef,
+}: AddWidgetDrawerProps) {
+  const panelRef = useRef<HTMLDivElement>(null);
+  const titleId = useId();
+
+  useDialogA11y({ open, onClose, panelRef, returnFocusRef });
+
+  if (!open) return null;
+
   const placedIds = new Set(layout.placements.map(p => p.widgetId));
   const available = allWidgets()
     .filter(w => !placedIds.has(w.id))
@@ -42,25 +59,29 @@ export function AddWidgetDrawer({ open, onClose, layout, ctx, onAdd }: AddWidget
 
   return (
     <>
-      {open && (
-        <div
-          onClick={onClose}
-          style={{
-            position: 'fixed', inset: 0, zIndex: 90,
-            background: 'rgba(0,0,0,0.35)', backdropFilter: 'blur(2px)',
-          }}
-        />
-      )}
-      <aside
-        aria-hidden={!open}
+      <div
+        aria-hidden="true"
+        onClick={onClose}
         style={{
-          position: 'fixed', top: 0, right: 0, bottom: 0, width: 360,
-          zIndex: 91, transform: open ? 'translateX(0)' : 'translateX(100%)',
-          transition: 'transform 220ms ease',
+          position: 'fixed', inset: 0, zIndex: 90,
+          background: 'rgba(0,0,0,0.35)', backdropFilter: 'blur(2px)',
+        }}
+      />
+      <div
+        ref={panelRef}
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby={titleId}
+        tabIndex={-1}
+        style={{
+          position: 'fixed', top: 0, right: 0, bottom: 0,
+          width: 'min(360px, 100vw)',
+          zIndex: 91,
           background: 'var(--bg-surface)',
           borderLeft: '1px solid var(--border-default)',
-          boxShadow: open ? '-8px 0 30px rgba(0,0,0,0.35)' : 'none',
+          boxShadow: '-8px 0 30px rgba(0,0,0,0.35)',
           display: 'flex', flexDirection: 'column',
+          outline: 'none',
         }}
       >
         <header style={{
@@ -68,19 +89,28 @@ export function AddWidgetDrawer({ open, onClose, layout, ctx, onAdd }: AddWidget
           padding: '16px 18px', borderBottom: '1px solid var(--border-default)',
         }}>
           <div>
-            <h2 style={{
-              fontSize: 14, fontWeight: 600, color: 'var(--text-primary)', margin: 0,
-            }}>Add a widget</h2>
+            <h2
+              id={titleId}
+              style={{
+                fontSize: 14, fontWeight: 600, color: 'var(--text-primary)', margin: 0,
+              }}
+            >Add a widget</h2>
             <p style={{
               fontSize: 12, color: 'var(--text-tertiary)', margin: '2px 0 0',
             }}>
               {available.length === 0 ? 'Every widget is already on your dashboard.' : `${available.length} available`}
             </p>
           </div>
-          <button onClick={onClose} style={{
-            padding: 4, color: 'var(--text-tertiary)', background: 'transparent',
-            border: 'none', cursor: 'pointer',
-          }}>
+          <button
+            type="button"
+            onClick={onClose}
+            aria-label="Close add widget drawer"
+            className="dash-touch-target"
+            style={{
+              padding: 4, color: 'var(--text-tertiary)', background: 'transparent',
+              border: 'none', cursor: 'pointer', borderRadius: 6,
+            }}
+          >
             <X size={16} />
           </button>
         </header>
@@ -99,6 +129,7 @@ export function AddWidgetDrawer({ open, onClose, layout, ctx, onAdd }: AddWidget
                   return (
                     <button
                       key={w.id}
+                      type="button"
                       onClick={() => onAdd(w.id)}
                       style={{
                         display: 'flex', alignItems: 'center', gap: 10,
@@ -155,7 +186,7 @@ export function AddWidgetDrawer({ open, onClose, layout, ctx, onAdd }: AddWidget
             </div>
           )}
         </div>
-      </aside>
+      </div>
     </>
   );
 }

@@ -61,7 +61,7 @@ export function ModuleSelectionCreate({ installedModule, collection, records, ha
         </div>
         {error && <p role="alert" className="text-sm">{error}</p>}
         {hasMore && <button type="button" className="min-h-11 underline" disabled={loading} onClick={loadMore}>{loading ? 'Loading…' : 'Load more matching records'}</button>}
-        <button type="button" className="min-h-11 rounded-lg px-4 font-medium" style={{ background: 'var(--primary-container)', color: 'white' }} disabled={!selectedRecords.length || loading || Boolean(error)} onClick={continueToForm}>Continue with {selectedRecords.length} selected</button>
+        <button type="button" className="min-h-11 rounded-lg px-4 font-medium" style={{ background: 'var(--accent-fill)', color: 'white' }} disabled={!selectedRecords.length || loading || Boolean(error)} onClick={continueToForm}>Continue with {selectedRecords.length} selected</button>
       </div>
     </AppDialog>
     {draft && <ModuleRecordFormDialog open collection={draft.collection} slug={installedModule.slug} collections={installedModule.manifest.collections} initialRelations={draft.relations}

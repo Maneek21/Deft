@@ -1,16 +1,55 @@
 import { Hono } from 'hono';
 import { db } from '../lib/db.js';
-import { agentEmployees, auditLog, orgMembers, users } from '@deft/db/schema';
-import { eq, and, desc, inArray, notInArray } from 'drizzle-orm';
+import { agentEmployees, auditLog, canvases, notes, orgMembers, reminders, tasks, users, wikiPages } from '@deft/db/schema';
+import { documents } from '@deft/db/documents';
+import { eq, and, desc, inArray, notInArray, or, isNull, sql } from 'drizzle-orm';
 import type { AuthUser } from '../middleware/auth.js';
 import { assertModuleAuditReadAccess, humanModuleActor } from '../lib/module-service.js';
 import { isModuleError } from '../lib/module-errors.js';
 import { OrgMembershipError, requireOrgAdminOrOwner } from '../lib/org-membership.js';
 import { loadMessagesForReader } from '../lib/space-membership.js';
+import { visibleDocumentCondition, visibleDocumentIdSql } from '../lib/document-access.js';
+import { legacyNoteVisibleSql } from '../lib/legacy-note-rule.js';
+import { readableSpaceSql } from '../lib/space-visibility.js';
+import { visibleTaskSql } from '../lib/task-visibility.js';
+import { visibleWikiPageCondition } from '../lib/wiki-visibility.js';
 
 export const auditRoutes = new Hono();
 
 const MODULE_AUDIT_ENTITY_TYPES = ['module_installation', 'module_record'] as const;
+
+/**
+ * Entity types whose entries carry no workspace content (no title, room name,
+ * message or note text): app, resource and module configuration, recorded as
+ * ids, digests, states and counts. Their entries are returned as written.
+ * Every other entity type is judged against what the viewer can read, and a
+ * type that is on neither list is stripped. Add a type here only after
+ * reading every writer of it (`git grep "entity_type:\|entityType:"`).
+ */
+const PASS_THROUGH_ENTITY_TYPES: ReadonlySet<string> = new Set([
+  // Targeted module audit (the gated module path above); module_record has its own projection.
+  'module_installation',
+  'app_connection_session',
+  'app_developer_pairing',
+  'app_experience_consent_grant',
+  'app_installation',
+  'app_native_binding',
+  'app_private_defty_grant',
+  'app_private_mcp_grant',
+  'app_resource_access_grant',
+  'app_resource_binding',
+  'app_resource_sync_session',
+  'app_restore_access_grant',
+  'app_runtime_binding',
+  'app_runtime_registration',
+  'app_runtime_session',
+  'resource_relation_set',
+  'org',
+]);
+
+const WIKI_ENTITY_TYPES: ReadonlySet<string> = new Set(['wiki_page', 'knowledge', 'decision']);
+
+type AuditEvent = typeof auditLog.$inferSelect;
 
 function pickFields(value: unknown, keys: readonly string[]): Record<string, unknown> | null {
   if (!value || typeof value !== 'object' || Array.isArray(value)) return null;
@@ -19,20 +58,136 @@ function pickFields(value: unknown, keys: readonly string[]): Record<string, unk
 }
 
 /**
- * A message entry keeps its text only when the viewer can read the message's
- * space. Otherwise the entry keeps who, when, the action, the message id and
- * space id, and drops everything else from its states and metadata.
+ * The other tasks an entry carries content about, from its before and after
+ * states: a task batch's `task_ids`, and the `subtasks` summaries (title,
+ * description) a task entry embeds when a parent is created with subtasks or
+ * that creation is undone. A summary without a string id yields '', which no
+ * task matches, so the entry is stripped (fail closed).
  */
-async function projectMessageEntries<T extends typeof auditLog.$inferSelect>(events: T[], user: AuthUser) {
-  const messageIds = events.filter((event) => event.entity_type === 'message').map((event) => event.entity_id);
-  const readable = await loadMessagesForReader(messageIds, user.id, user.org_id);
+function embeddedTaskIds(event: AuditEvent): string[] {
+  const ids: string[] = [];
+  for (const state of [event.before_state, event.after_state]) {
+    if (!state || typeof state !== 'object' || Array.isArray(state)) continue;
+    const record = state as Record<string, unknown>;
+    if (event.entity_type === 'task_batch' && Array.isArray(record.task_ids)) {
+      ids.push(...record.task_ids.filter((id): id is string => typeof id === 'string'));
+    }
+    if (event.entity_type === 'task' && Array.isArray(record.subtasks)) {
+      for (const subtask of record.subtasks) {
+        const id = subtask && typeof subtask === 'object' ? (subtask as Record<string, unknown>).id : undefined;
+        ids.push(typeof id === 'string' ? id : '');
+      }
+    }
+  }
+  return ids;
+}
+
+/** The ids `load` returns for `ids` (deduplicated; no query when there are none). */
+async function readableIds(
+  ids: readonly string[],
+  load: (ids: string[]) => PromiseLike<Array<{ id: string }>>,
+): Promise<Set<string>> {
+  const unique = [...new Set(ids)];
+  if (unique.length === 0) return new Set();
+  return new Set((await load(unique)).map((row) => row.id));
+}
+
+/**
+ * Loads, one query per entity type, which of the entries' items the viewer
+ * can read today. Visibility is judged on the row whether or not it is
+ * deleted (a deleted workspace note keeps its title in the log; a deleted
+ * private note stays hidden). A row that no longer exists reads as hidden.
+ */
+async function loadReadableEntities(events: readonly AuditEvent[], user: AuthUser) {
+  const idsOf = (types: ReadonlySet<string> | string) => events
+    .filter((event) => typeof types === 'string' ? event.entity_type === types : types.has(event.entity_type))
+    .map((event) => event.entity_id);
+  const taskIds = [
+    ...idsOf('task'),
+    ...events.flatMap(embeddedTaskIds),
+  ];
+
+  const [messages, noteIds, documentIds, pageIds, knowledgeIds, canvasIds, visibleTaskIds, reminderIds] = await Promise.all([
+    loadMessagesForReader(idsOf('message'), user.id, user.org_id),
+    // Notes are documents on this branch. An entry about a note is read by the rule notes had
+    // (lib/legacy-note-rule.ts) AND, where the note moved to a document, by that document's own access check:
+    // either one hides, neither grants alone.
+    readableIds(idsOf('note'), (ids) => db.select({ id: notes.id }).from(notes)
+      .where(and(
+        eq(notes.org_id, user.org_id), inArray(notes.id, ids), legacyNoteVisibleSql(user.id),
+        sql`NOT EXISTS (SELECT 1 FROM note_document_map audit_note_map
+          WHERE audit_note_map.org_id = ${notes.org_id} AND audit_note_map.source_type = 'note' AND audit_note_map.source_id = ${notes.id}
+            AND NOT COALESCE(${visibleDocumentIdSql(user.id, sql.raw('audit_note_map.org_id'), sql.raw('audit_note_map.target_id'))}, false))`,
+      ))),
+    // An entry about a document is read by whoever can open the document now (lib/document-access.ts).
+    readableIds(idsOf('document'), (ids) => db.select({ id: documents.id }).from(documents)
+      .where(and(inArray(documents.id, ids), visibleDocumentCondition(user.id, user.org_id)))),
+    readableIds(idsOf(WIKI_ENTITY_TYPES), (ids) => db.select({ id: wikiPages.id }).from(wikiPages)
+      .where(and(eq(wikiPages.org_id, user.org_id), inArray(wikiPages.id, ids), visibleWikiPageCondition(user.id, user.org_id)))),
+    // A knowledge entry also names the room the knowledge was saved in, so
+    // the viewer must be able to read that room too, even when the page has
+    // since become workspace-wide.
+    readableIds(idsOf('knowledge'), (ids) => db.select({ id: wikiPages.id }).from(wikiPages)
+      .where(and(
+        eq(wikiPages.org_id, user.org_id),
+        inArray(wikiPages.id, ids),
+        or(isNull(wikiPages.space_id), readableSpaceSql(user.id, wikiPages.space_id, wikiPages.org_id)),
+      ))),
+    readableIds(idsOf('canvas'), (ids) => db.select({ id: canvases.id }).from(canvases)
+      .where(and(eq(canvases.org_id, user.org_id), inArray(canvases.id, ids), readableSpaceSql(user.id, canvases.space_id, canvases.org_id)))),
+    readableIds(taskIds, (ids) => db.select({ id: tasks.id }).from(tasks)
+      .where(and(eq(tasks.org_id, user.org_id), inArray(tasks.id, ids), visibleTaskSql(user.id)))),
+    // A reminder is its owner's alone.
+    readableIds(idsOf('reminder'), (ids) => db.select({ id: reminders.id }).from(reminders)
+      .where(and(eq(reminders.org_id, user.org_id), inArray(reminders.id, ids), eq(reminders.user_id, user.id)))),
+  ]);
+
+  return (event: AuditEvent): boolean => {
+    switch (event.entity_type) {
+      case 'message': return messages.has(event.entity_id);
+      case 'note': return noteIds.has(event.entity_id);
+      case 'document': return documentIds.has(event.entity_id);
+      case 'wiki_page':
+      case 'decision': return pageIds.has(event.entity_id);
+      case 'knowledge': return pageIds.has(event.entity_id) && knowledgeIds.has(event.entity_id);
+      case 'canvas': return canvasIds.has(event.entity_id);
+      // A task entry also needs every subtask it embeds to be readable.
+      case 'task': return visibleTaskIds.has(event.entity_id)
+        && embeddedTaskIds(event).every((id) => visibleTaskIds.has(id));
+      case 'task_batch': {
+        const ids = embeddedTaskIds(event);
+        return ids.length > 0 && ids.every((id) => visibleTaskIds.has(id));
+      }
+      case 'reminder': return reminderIds.has(event.entity_id);
+      default: return PASS_THROUGH_ENTITY_TYPES.has(event.entity_type);
+    }
+  };
+}
+
+/**
+ * An entry keeps its states and metadata only when the viewer can read the
+ * item it is about (`loadReadableEntities`). Otherwise it keeps who, when,
+ * the action and the entity, and is marked `content_omitted`. A message
+ * entry also keeps its message id, space id and action id, as before.
+ */
+async function projectAuditEntries(events: AuditEvent[], user: AuthUser) {
+  const canRead = await loadReadableEntities(events, user);
   return events.map((event) => {
-    if (event.entity_type !== 'message' || readable.has(event.entity_id)) return event;
+    if (canRead(event)) return event;
+    if (event.entity_type === 'message') {
+      return {
+        ...event,
+        before_state: pickFields(event.before_state, ['message_id', 'space_id']),
+        after_state: pickFields(event.after_state, ['message_id', 'space_id']),
+        metadata: pickFields(event.metadata, ['action_id']),
+        content_omitted: true,
+      };
+    }
     return {
       ...event,
-      before_state: pickFields(event.before_state, ['message_id', 'space_id']),
-      after_state: pickFields(event.after_state, ['message_id', 'space_id']),
-      metadata: pickFields(event.metadata, ['action_id']),
+      before_state: null,
+      after_state: null,
+      metadata: null,
       content_omitted: true,
     };
   });
@@ -162,5 +317,5 @@ auditRoutes.get('/', async (c) => {
     })));
   }
 
-  return c.json(await projectMessageEntries(events, user));
+  return c.json(await projectAuditEntries(events, user));
 });

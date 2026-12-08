@@ -104,12 +104,22 @@ function FocusWidget({ instanceId }: WidgetProps) {
         </div>
       </div>
       <div style={{ display: 'flex', gap: 6 }}>
-        <button onClick={() => setRunning(r => !r)}
+        <button
+          type="button"
+          onClick={() => setRunning(r => !r)}
           onMouseDown={e => e.stopPropagation()}
-          style={{ ...btnStyle, width: 38, height: 38, background: phaseColor, color: 'white', borderColor: phaseColor }}>
+          aria-label={running ? 'Pause focus timer' : 'Start focus timer'}
+          style={{ ...btnStyle, width: 38, height: 38, background: phaseColor, color: 'white', borderColor: phaseColor }}
+        >
           {running ? <Pause size={14} strokeWidth={2} /> : <Play size={14} strokeWidth={2} />}
         </button>
-        <button onClick={reset} onMouseDown={e => e.stopPropagation()} style={btnStyle}>
+        <button
+          type="button"
+          onClick={reset}
+          onMouseDown={e => e.stopPropagation()}
+          aria-label="Reset focus timer"
+          style={btnStyle}
+        >
           <RotateCcw size={13} strokeWidth={1.8} />
         </button>
       </div>

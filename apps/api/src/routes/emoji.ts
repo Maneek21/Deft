@@ -8,6 +8,7 @@ import { randomUUID } from 'node:crypto';
 import { WorkspaceLimitError, isDiskFullError, limitResponse, reserveStorage, storageFullError, storageLimitApplies } from '../lib/workspace-limits.js';
 
 import { detectEmojiImage, emojiStoredFilename } from '../lib/emoji-image.js';
+import { getActiveOrgMembership } from '../lib/org-membership.js';
 
 export const emojiFileRoutes = new Hono();
 export const emojiRoutes = new Hono();
@@ -30,6 +31,10 @@ emojiRoutes.get('/', async (c) => {
 // POST /api/emoji — upload custom emoji (multipart: name + file)
 emojiRoutes.post('/', async (c) => {
   const user = c.get('user');
+  const membership = await getActiveOrgMembership(user.org_id, user.id);
+  if (!membership || membership.role === 'guest') {
+    return c.json({ error: 'Guests cannot upload custom emoji', code: 'FORBIDDEN' }, 403);
+  }
   const body = await c.req.parseBody();
 
   const name = body['name'];
@@ -112,9 +117,10 @@ emojiRoutes.delete('/:id', async (c) => {
     return c.json({ error: 'Emoji not found', code: 'NOT_FOUND' }, 404);
   }
 
-  // Allow deletion by creator or any org member (admin check can be added later)
-  if (emoji.uploaded_by !== user.id) {
-    return c.json({ error: 'Only the creator can delete this emoji', code: 'FORBIDDEN' }, 403);
+  const membership = await getActiveOrgMembership(user.org_id, user.id);
+  const canModerate = membership?.role === 'owner' || membership?.role === 'admin';
+  if (!membership || (emoji.uploaded_by !== user.id && !canModerate)) {
+    return c.json({ error: 'Only the creator, an owner, or an admin can delete this emoji', code: 'FORBIDDEN' }, 403);
   }
 
   await db.delete(customEmoji)

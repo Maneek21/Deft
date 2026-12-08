@@ -17,8 +17,6 @@ import { focusDefinition } from './focus';
 import { linksDefinition } from './links';
 import { reviewDefinition } from './review';
 import { agentSuggestionsDefinition } from './agent-suggestions';
-import { pinnedDefinition } from './pinned';
-import { mentionsDefinition } from './mentions';
 
 let registered = false;
 
@@ -41,6 +39,4 @@ export function registerBuiltInWidgets(): void {
   registerWidget(linksDefinition);
   registerWidget(reviewDefinition);
   registerWidget(agentSuggestionsDefinition);
-  registerWidget(pinnedDefinition);
-  registerWidget(mentionsDefinition);
 }

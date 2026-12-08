@@ -14,7 +14,9 @@ import { accessibleClipSql } from './clips.js';
 export const tagRoutes = new Hono();
 
 const createTagSchema = z.object({
-  name: z.string().min(1).max(50).transform(s => s.toLowerCase().replace(/\s+/g, '-').replace(/[^a-z0-9-]/g, '')),
+  // A name with no letter or digit left after normalising is refused.
+  name: z.string().min(1).max(50).transform(s => s.toLowerCase().replace(/\s+/g, '-').replace(/[^a-z0-9-]/g, ''))
+    .pipe(z.string().regex(/[a-z0-9]/)),
   color: z.string().nullable().optional(),
 });
 

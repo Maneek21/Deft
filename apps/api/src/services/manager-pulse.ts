@@ -15,6 +15,7 @@ import { eq, and, gte, sql, ne, count as drizzleCount, lt } from 'drizzle-orm';
 import { visibleTaskSql } from '../lib/task-visibility.js';
 import { readableSpaceSql } from '../lib/space-visibility.js';
 import { getDayBoundaries, getOrgTimezone } from '../lib/task-dates.js';
+import { DEFTY_EMAIL } from '../lib/defty-identity.js';
 
 type HealthStatus = 'green' | 'yellow' | 'red';
 
@@ -71,6 +72,9 @@ export async function generateManagerPulse(
         eq(orgMembers.org_id, orgId),
         eq(orgMembers.is_active, true),
         ne(orgMembers.user_id, managerId),
+        ne(users.kind, 'agent'),
+        eq(users.is_agent, false),
+        ne(users.email, DEFTY_EMAIL),
       ),
     );
 

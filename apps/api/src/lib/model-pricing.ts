@@ -21,6 +21,8 @@ export const MODEL_PRICING: Record<string, ModelPriceUsdPerMTok> = {
   'anthropic/claude-opus-4-6': { input: 15, output: 75 },
   'anthropic/claude-sonnet-4-6': { input: 3, output: 15 },
   'anthropic/claude-haiku-4-5-20251001': { input: 0.8, output: 4 },
+  // Cached input is $0.10 per MTok; this table prices uncached input only.
+  'anthropic/claude-sonnet-5-5': { input: 2, output: 10 },
 };
 
 /**
