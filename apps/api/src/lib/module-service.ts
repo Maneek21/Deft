@@ -1015,40 +1015,67 @@ async function assertMemberFieldsValid(
   collectionKey: string,
   data: ModuleRecordData,
   /**
-   * For records already stored (an App update re-checks them all): a person
-   * who has left keeps their inactive membership row and may stay named, as
-   * history. Anyone never a member of this workspace is still refused.
+   * For records already stored (an App update re-checks them all): the people
+   * each member field already named, by field key. A person who has left keeps
+   * their inactive membership row and may stay named in that same field, as
+   * history. A new or moved reference still needs an active member, and
+   * anyone never a member of this workspace is still refused.
    */
-  options: { allowInactiveMembers?: boolean } = {},
+  options: { keptMemberIdsByField?: ReadonlyMap<string, ReadonlySet<string>> } = {},
 ): Promise<void> {
-  const memberIds = new Set<string>();
+  const references: Array<{ id: string; fieldKey: string }> = [];
   for (const field of collectionFor(manifest, collectionKey).fields) {
     if (field.type !== 'member') continue;
     const value = data[field.key];
-    if (typeof value === 'string') memberIds.add(value);
-    if (Array.isArray(value)) value.forEach((id) => memberIds.add(id));
+    if (typeof value === 'string') references.push({ id: value, fieldKey: field.key });
+    if (Array.isArray(value)) value.forEach((id) => references.push({ id, fieldKey: field.key }));
   }
-  if (memberIds.size === 0) return;
+  if (references.length === 0) return;
 
-  const requested = [...memberIds];
+  const requested = [...new Set(references.map((reference) => reference.id))];
   const members = await executor
-    .select({ user_id: orgMembers.user_id })
+    .select({ user_id: orgMembers.user_id, is_active: orgMembers.is_active })
     .from(orgMembers)
     .where(and(
       eq(orgMembers.org_id, orgId),
-      options.allowInactiveMembers ? undefined : eq(orgMembers.is_active, true),
       inArray(orgMembers.user_id, requested),
     ));
-  const knownIds = new Set(members.map((member) => member.user_id));
-  const missing = requested.filter((id) => !knownIds.has(id));
+  const activeIds = new Set(members.filter((member) => member.is_active).map((member) => member.user_id));
+  const memberIds = new Set(members.map((member) => member.user_id));
+  const missing = [...new Set(references
+    .filter(({ id, fieldKey }) => !activeIds.has(id)
+      && !(memberIds.has(id) && options.keptMemberIdsByField?.get(fieldKey)?.has(id)))
+    .map(({ id }) => id))];
   if (missing.length > 0) {
     throw new ModuleError(
-      'Member fields must reference active workspace members',
+      options.keptMemberIdsByField
+        ? 'Member fields must reference active workspace members, or people the same field already named'
+        : 'Member fields must reference active workspace members',
       'MODULE_VALIDATION_ERROR',
       400,
       { invalid_member_ids: missing.sort() },
     );
   }
+}
+
+/** The people each member field of a stored record named under `manifest`, by field key. */
+function storedMemberIdsByField(
+  manifest: DeftModuleManifestV1,
+  collectionKey: string,
+  storedData: unknown,
+): Map<string, Set<string>> {
+  const kept = new Map<string, Set<string>>();
+  const data = storedData && typeof storedData === 'object' && !Array.isArray(storedData)
+    ? storedData as Record<string, unknown>
+    : {};
+  const collection = manifest.collections.find((candidate) => candidate.key === collectionKey);
+  for (const field of collection?.fields ?? []) {
+    if (field.type !== 'member') continue;
+    const value = data[field.key];
+    const ids = (Array.isArray(value) ? value : [value]).filter((id): id is string => typeof id === 'string');
+    if (ids.length > 0) kept.set(field.key, new Set(ids));
+  }
+  return kept;
 }
 
 type PreparedRelationReplacements = {
@@ -2382,8 +2409,11 @@ export async function upgradeModuleInstallationToManifest(
     }
     if (misfits.count > 0) throw misfits.error();
     for (const { row, data } of parsedRecords) {
-      // Stored records may still name people who have left (AUDIT 014).
-      await assertMemberFieldsValid(tx, actor.org_id, manifest, row.collection_key, data, { allowInactiveMembers: true });
+      // Stored records may still name people who have left, in the member
+      // field that already named them (AUDIT 014).
+      await assertMemberFieldsValid(tx, actor.org_id, manifest, row.collection_key, data, {
+        keptMemberIdsByField: storedMemberIdsByField(current.version.manifest, row.collection_key, row.data),
+      });
       validatedRecords.push({
         row,
         data,
