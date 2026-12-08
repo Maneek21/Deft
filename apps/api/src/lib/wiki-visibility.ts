@@ -1,11 +1,14 @@
-import { and, eq, or, sql, type SQLWrapper } from 'drizzle-orm';
+import { and, eq, isNull, or, sql, type SQLWrapper } from 'drizzle-orm';
 import { spaceMembers, spaces, wikiPages } from '@deft/db/schema';
 
 /** `userId` may be a column, for a check over several people (defty-audience.ts). */
 export function visibleWikiPageCondition(userId: string | SQLWrapper, orgId?: string) {
   const ordinary = or(
     eq(wikiPages.scope, 'org'),
-    eq(wikiPages.user_id, userId),
+    // The author's own pages. A space page belongs to its space: its author reads
+    // it as a member of that space, like anyone else, and not after leaving it.
+    // A space page with no space has no members to go by, so it stays the author's.
+    and(eq(wikiPages.user_id, userId), or(eq(wikiPages.scope, 'user'), and(eq(wikiPages.scope, 'space'), isNull(wikiPages.space_id)))),
     orgId ? sql`exists (
       select 1 from ${spaces}
       inner join ${spaceMembers} on ${spaceMembers.space_id} = ${spaces.id}

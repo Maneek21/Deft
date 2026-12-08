@@ -181,7 +181,15 @@ for (const path of ['ai', 'throw', 'empty'] as const) {
     await digest(f, f.owner, [org.title]);
   });
 
-  check('ordinary author branch keeps an owned space decision without joining', async (f) => {
+  // A space page belongs to its space: its author reads it as a member, and
+  // not from outside the space (lib/wiki-visibility.ts).
+  check('an author outside the space does not get their own space decision', async (f) => {
+    await page(f, 'OWNED-SPACE', { scope: 'space', space: f.room, user: f.owner });
+    await digest(f, f.owner, []);
+  });
+
+  check('an author in the space gets their own space decision', async (f) => {
+    await join(f, f.owner);
     const own = await page(f, 'OWNED-SPACE', { scope: 'space', space: f.room, user: f.owner });
     await digest(f, f.owner, [own.title]);
   });
