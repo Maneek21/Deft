@@ -161,6 +161,52 @@ test('preview text: a token cut off at the end of a stored preview is dropped, w
   assert.equal(nativeMentionTokensToText('ends with [[deft:person:user-1]]', previewLabel), 'ends with @Ada Lovelace');
 });
 
+// Lane SECFIX: the dashboard's Unread card shows the first 80 characters of a chat's last message. The limit
+// counts what is shown, so no stored token is ever cut in half, and a name is shown whole or not at all.
+test('preview text: with a length limit, a name is shown whole or not at all', () => {
+  const ada = '[[deft:person:user-1]]';
+  assert.equal('@Ada Lovelace'.length, 13);
+  // The name ends exactly at the limit: it stays.
+  assert.equal(nativeMentionTokensToText(`Ask ${ada} now`, previewLabel, 17), 'Ask @Ada Lovelace');
+  // One character short: the name goes whole, with the space before it.
+  assert.equal(nativeMentionTokensToText(`Ask ${ada} now`, previewLabel, 16), 'Ask');
+  // Text is cut where the limit falls, and a space left at the end goes.
+  assert.equal(nativeMentionTokensToText(`Ask ${ada} now`, previewLabel, 19), 'Ask @Ada Lovelace n');
+  assert.equal(nativeMentionTokensToText(`Ask ${ada} now`, previewLabel, 18), 'Ask @Ada Lovelace');
+  // A kind, shown for a reference with no name, is whole or absent in the same way.
+  assert.equal(nativeMentionTokensToText('To [[deft:person:nobody]] today', previewLabel, 10), 'To @Person');
+  assert.equal(nativeMentionTokensToText('To [[deft:person:nobody]] today', previewLabel, 9), 'To');
+
+  // A stored token that crosses character 80 is named whole when its name fits within 80 shown characters...
+  const fits = `${'x'.repeat(60)} ${ada} and more`;
+  assert.ok(fits.indexOf(ada) < 80 && fits.indexOf(ada) + ada.length > 80, 'the stored token crosses character 80');
+  assert.equal(nativeMentionTokensToText(fits, previewLabel, 80), `${'x'.repeat(60)} @Ada Lovelace and m`);
+  // ...and left out when it does not. Either way nothing of the stored token is shown.
+  const tooLong = `${'x'.repeat(70)} ${ada} and more`;
+  assert.ok(tooLong.indexOf(ada) < 80 && tooLong.indexOf(ada) + ada.length > 80, 'the stored token crosses character 80');
+  assert.equal(nativeMentionTokensToText(tooLong, previewLabel, 80), 'x'.repeat(70));
+  for (const lead of [0, 20, 50, 56, 57, 58, 66, 67, 68, 78, 79, 80, 90]) {
+    const shown = nativeMentionTokensToText(`${'x'.repeat(lead)}${ada}${'y'.repeat(40)}`, previewLabel, 80);
+    assert.ok(shown.length <= 80, `lead ${lead}: at most 80 characters`);
+    assert.equal(shown.includes('[['), false, `lead ${lead}: nothing of the stored token`);
+    assert.equal(shown.includes('@'), shown.includes('@Ada Lovelace'), `lead ${lead}: the name is whole or absent`);
+  }
+
+  // Text with no token is cut at the limit, and text within it is returned as it is.
+  assert.equal(nativeMentionTokensToText('No mentions here', previewLabel, 5), 'No me');
+  assert.equal(nativeMentionTokensToText('No mentions here', previewLabel, 16), 'No mentions here');
+  assert.equal(nativeMentionTokensToText('No mentions here', previewLabel, 400), 'No mentions here');
+  // A token cut off by the stored preview's own end is still dropped.
+  assert.equal(nativeMentionTokensToText(`Thanks ${ada} and [[deft:pers`, previewLabel, 80), 'Thanks @Ada Lovelace and');
+  // A name past the limit is never asked for.
+  const asked: string[] = [];
+  const counting = (ref: NativeMentionRef) => { asked.push(ref.resource_id); return previewLabel(ref); };
+  assert.equal(nativeMentionTokensToText(`${ada} ${'z'.repeat(30)} [[deft:task:task-42]]`, counting, 20), '@Ada Lovelace zzzzzz');
+  assert.deepEqual(asked, ['user-1']);
+  // Without a limit nothing changes.
+  assert.equal(nativeMentionTokensToText(tooLong, previewLabel), `${'x'.repeat(70)} @Ada Lovelace and more`);
+});
+
 test('preview text: the references to resolve are the tokens it replaces, once each, in order', () => {
   assert.deepEqual(nativeMentionTextRefs(
     '[[deft:person:user-1]] [[deft:task:task-42]] @[[deft:person:user-1]] \\[[deft:person:literal]] [[deft:calendar:x]] [[deft:person:cut'),

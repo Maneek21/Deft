@@ -361,16 +361,37 @@ export function nativeMentionTextRefs(content: string): NativeMentionRef[] {
  * gives for it, or its kind (`@Person`, `@Task`, ...) when there is none. The
  * caller decides what its reader may be told; this never looks a name up. A
  * token cut off at the end of the preview is dropped rather than shown raw.
+ *
+ * With a `limit`, the text is at most that many characters, counted as shown:
+ * a stored token is never cut, and a name (or kind) that would cross the
+ * limit is left out whole. Text is cut where the limit falls, and a label
+ * past the limit is not asked for.
  */
 export function nativeMentionTokensToText(
-  content: string, label: (ref: NativeMentionRef) => string | null | undefined,
+  content: string, label: (ref: NativeMentionRef) => string | null | undefined, limit?: number,
 ): string {
   const end = cutOffTokenStart(content);
   const body = end < content.length ? content.slice(0, end) : content;
+  const room = limit === undefined ? Number.POSITIVE_INFINITY : Math.max(0, Math.floor(limit));
   const labels = new Map<string, string>();
   const chunks: string[] = [];
   let cursor = 0;
+  let length = 0;
+  /** The limit was reached with more to show. */
+  let full = false;
+  const addText = (text: string) => {
+    if (length + text.length > room) {
+      chunks.push(text.slice(0, room - length));
+      length = room;
+      full = true;
+    } else {
+      chunks.push(text);
+      length += text.length;
+    }
+  };
   for (const token of previewTokens(body)) {
+    addText(body.slice(cursor, token.start));
+    if (full) break;
     const key = token.ref ? nativeMentionKey(token.ref) : '';
     let shown = token.ref ? labels.get(key) : undefined;
     if (shown === undefined) {
@@ -378,11 +399,15 @@ export function nativeMentionTokensToText(
       shown = name ? '@' + name : nativeMentionPlaceholder(token.kind);
       if (token.ref) labels.set(key, shown);
     }
-    chunks.push(body.slice(cursor, token.start), shown);
+    if (length + shown.length > room) {
+      full = true;
+      break;
+    }
+    chunks.push(shown);
+    length += shown.length;
     cursor = token.end;
   }
-  if (!chunks.length) return end < content.length ? body.trimEnd() : content;
-  chunks.push(body.slice(cursor));
+  if (!full) addText(body.slice(cursor));
   const text = chunks.join('');
-  return end < content.length ? text.trimEnd() : text;
+  return full || end < content.length ? text.trimEnd() : text;
 }

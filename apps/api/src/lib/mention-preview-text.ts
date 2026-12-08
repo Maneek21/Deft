@@ -34,13 +34,13 @@ function mayHoldToken(text: string | null | undefined): text is string {
 }
 
 /**
- * `texts` for one reader, each with its mentions named. A lookup that fails
- * leaves the kinds in place of the names; it never fails the read.
+ * The names `reader` may be told for the mentions in `texts`, by reference
+ * key: one lookup for all of them, in small batches. A lookup that fails
+ * keeps what it has; the rest show their kinds. It never fails the read.
  */
-export async function mentionPreviewTexts(
-  reader: MentionPreviewReader, texts: ReadonlyArray<string | null>, resolve: MentionLabelResolver = liveResolver,
-): Promise<Array<string | null>> {
-  if (!texts.some(mayHoldToken)) return [...texts];
+async function mentionLabels(
+  reader: MentionPreviewReader, texts: ReadonlyArray<string | null>, resolve: MentionLabelResolver,
+): Promise<Map<string, string>> {
   const wanted = new Map<string, NativeMentionRef>();
   for (const text of texts) {
     if (!mayHoldToken(text)) continue;
@@ -63,9 +63,64 @@ export async function mentionPreviewTexts(
   } catch {
     console.warn('[mention-preview] names could not be looked up; showing kinds');
   }
+  return labels;
+}
+
+/**
+ * `texts` for one reader, each with its mentions named. A lookup that fails
+ * leaves the kinds in place of the names; it never fails the read.
+ */
+export async function mentionPreviewTexts(
+  reader: MentionPreviewReader, texts: ReadonlyArray<string | null>, resolve: MentionLabelResolver = liveResolver,
+): Promise<Array<string | null>> {
+  if (!texts.some(mayHoldToken)) return [...texts];
+  const labels = await mentionLabels(reader, texts, resolve);
   return texts.map((text) => mayHoldToken(text)
     ? nativeMentionTokensToText(text, (ref) => labels.get(nativeMentionKey(ref)))
     : text);
+}
+
+/**
+ * A preview of `limit` characters reads this many times the limit from the
+ * start of its text: a stored token is longer than the name shown for it.
+ */
+const PREVIEW_START_FACTOR = 5;
+
+/**
+ * The start of `text` that a preview of `limit` characters reads. The read
+ * may stop inside a token, which the naming then drops. Stopped between the
+ * two brackets that open one, it would leave a bracket that reads as text,
+ * and an "@" typed before it: it stops before them.
+ */
+function previewStart(text: string, limit: number): string {
+  let end = limit * PREVIEW_START_FACTOR;
+  if (text.length <= end) return text;
+  if (text[end - 1] === '[' && text[end] === '[') end -= 1;
+  if (text[end - 1] === '@' && text.startsWith('[[', end)) end -= 1;
+  return text.slice(0, end);
+}
+
+/**
+ * The start of each text as a preview of at most `limit` characters, for one
+ * reader (the dashboard's Unread card: a chat's last message).
+ *
+ * The mentions are named first and the length is counted as shown, so a
+ * stored token is never cut in half: a name is shown whole, or left out when
+ * it would cross the limit. Only the start of a long text is read
+ * (previewStart), so a message that opens with many mentions in a row can
+ * preview shorter than the limit. Names and kinds are mentionPreviewTexts'.
+ */
+export async function mentionPreviewStarts(
+  reader: MentionPreviewReader, texts: ReadonlyArray<string | null>, limit: number, resolve: MentionLabelResolver = liveResolver,
+): Promise<Array<string | null>> {
+  const starts = texts.map((text) => (typeof text === 'string' ? previewStart(text, limit) : null));
+  const labels = starts.some(mayHoldToken) ? await mentionLabels(reader, starts, resolve) : new Map<string, string>();
+  return starts.map((start, at) => {
+    if (start === null) return null;
+    const shown = nativeMentionTokensToText(start, (ref) => labels.get(nativeMentionKey(ref)), limit);
+    // Text left unread leaves no space at the end of what is shown.
+    return start.length < (texts[at] ?? '').length ? shown.trimEnd() : shown;
+  });
 }
 
 /**
