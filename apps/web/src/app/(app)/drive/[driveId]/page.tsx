@@ -175,7 +175,7 @@ export default function DriveDetailPage() {
   const refreshFiles = useCallback(async () => {
     await Promise.allSettled([mutateCache(driveFilesKey(driveId)), mutateCache(driveFileTrashKey(driveId))]);
   }, [mutateCache, driveId]);
-  const uploads = useDriveUploads({ maxBytes: fileCaps.maxBytes, onUploaded: () => { void refreshFiles(); } });
+  const uploads = useDriveUploads({ maxBytes: fileCaps.maxBytes, enabled: fileCaps.enabled, onUploaded: () => { void refreshFiles(); } });
   const canUpload = filesOn && canEdit;
   const folderPicker = useRef<HTMLInputElement>(null);
   const [pickFolder, setPickFolder] = useState<string | null>(null);

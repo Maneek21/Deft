@@ -17,6 +17,7 @@ import {
 const FALLBACK_MAX_BYTES = 50 * 1024 * 1024;
 /** Uploads sent at once (the API allows a person three). */
 const PARALLEL_UPLOADS = 2;
+const SWITCHED_OFF = 'Files aren’t switched on in this workspace.';
 
 /**
  * Whether files in drives are on (DEFT_DRIVE_FILES_ENABLED), the size
@@ -59,14 +60,18 @@ export type UploadItem = {
  * The upload queue: `add` takes files for a target, sends PARALLEL_UPLOADS
  * at a time with progress, and calls `onUploaded` for each one that
  * finished. A file the size limit refuses fails at once, without sending.
+ * `enabled` is whether files are on (useDriveFilesCapabilities): while they
+ * are off nothing is added or started, and when they go off what is queued
+ * fails and what is sending is cancelled.
  */
-export function useDriveUploads(options: { maxBytes: number; onUploaded: (file: DriveFileDto) => void }) {
+export function useDriveUploads(options: { maxBytes: number; enabled: boolean; onUploaded: (file: DriveFileDto) => void }) {
   const [items, setItems] = useState<UploadItem[]>([]);
   const queue = useRef<Array<{ key: string; file: File; target: UploadTarget }>>([]);
   const controllers = useRef(new Map<string, AbortController>());
   const running = useRef(0);
   /** Set when the page goes: the pump starts nothing more. */
   const disposed = useRef(false);
+  const enabled = useRef(options.enabled);
   const onUploaded = useRef(options.onUploaded);
   useEffect(() => { onUploaded.current = options.onUploaded; }, [options.onUploaded]);
 
@@ -76,7 +81,7 @@ export function useDriveUploads(options: { maxBytes: number; onUploaded: (file: 
 
   const pump = useCallback(() => {
     const run = (): void => {
-      while (!disposed.current && running.current < PARALLEL_UPLOADS && queue.current.length > 0) {
+      while (!disposed.current && enabled.current && running.current < PARALLEL_UPLOADS && queue.current.length > 0) {
         const next = queue.current.shift()!;
         const controller = new AbortController();
         controllers.current.set(next.key, controller);
@@ -90,7 +95,7 @@ export function useDriveUploads(options: { maxBytes: number; onUploaded: (file: 
             update(next.key, { status: 'done', sent: next.file.size, message: null });
             onUploaded.current(outcome.file);
           } else {
-            update(next.key, { status: 'failed', message: outcome.message });
+            update(next.key, { status: 'failed', message: enabled.current ? outcome.message : SWITCHED_OFF });
           }
         }).finally(() => {
           controllers.current.delete(next.key);
@@ -106,7 +111,7 @@ export function useDriveUploads(options: { maxBytes: number; onUploaded: (file: 
     const added: UploadItem[] = [];
     for (const file of files) {
       const key = `${Date.now()}-${Math.random().toString(36).slice(2)}`;
-      const problem = uploadProblem(file, options.maxBytes);
+      const problem = enabled.current ? uploadProblem(file, options.maxBytes) : SWITCHED_OFF;
       added.push({ key, name: file.name, size: file.size, sent: 0, status: problem ? 'failed' : 'waiting', message: problem });
       if (!problem) queue.current.push({ key, file, target });
     }
@@ -126,6 +131,16 @@ export function useDriveUploads(options: { maxBytes: number; onUploaded: (file: 
   const dismissFinished = useCallback(() => {
     setItems((list) => list.filter((item) => item.status === 'waiting' || item.status === 'uploading'));
   }, []);
+
+  // Files switched off: nothing queued starts, and what is sending is cancelled.
+  useEffect(() => {
+    enabled.current = options.enabled;
+    if (options.enabled) { pump(); return; }
+    const waiting = queue.current;
+    queue.current = [];
+    for (const entry of waiting) update(entry.key, { status: 'failed', message: SWITCHED_OFF });
+    for (const controller of controllers.current.values()) controller.abort();
+  }, [options.enabled, pump, update]);
 
   // Leaving the page cancels what is still sending, and nothing queued starts after it.
   useEffect(() => {
