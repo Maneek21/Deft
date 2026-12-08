@@ -18,6 +18,7 @@ import { TaskQuickCreate } from '@/components/task-quick-create';
 import { registerOpenTaskQuickCreate } from '@/lib/quick-actions';
 import { TaskCalendarView } from '@/components/task-calendar-view';
 import { ProjectDocsTab } from '@/components/documents/project-docs-tab';
+import { TaskViewPills } from '@/components/documents/task-view-pills';
 import { useProjectDocsEnabled } from '@/components/documents/linked-docs';
 import { statusLabel } from '@/lib/task-status-labels';
 import { useProjectResolvedConfig } from '@/hooks/use-project-resolved-config';
@@ -1106,40 +1107,8 @@ export default function TasksPage() {
               className="hidden md:flex items-center"
               style={{}}
             >
-              {primaryViewOptions.map((option) => (
-                <button
-                  key={option.value}
-                  aria-label={`${option.label} view`}
-                  aria-pressed={view === option.value}
-                  onClick={() => { setQuery({ view: option.value }); setUserSelectedView(true); }}
-                  className="deft-pill"
-                  data-active={!docsView && view === option.value}
-                  style={{
-                    background: !docsView && view === option.value ? 'var(--accent-fill)' : 'transparent',
-                    color: !docsView && view === option.value ? 'white' : 'var(--muted)',
-                    fontFamily: 'var(--font-heading)',
-                  }}
-                >
-                  {option.icon}
-                  <span className="hidden md:inline">{option.label}</span>
-                </button>
-              ))}
-              {docsTabOffered && (
-                <button
-                  aria-label="Docs view"
-                  onClick={() => { setQuery({ view: 'docs' }); setUserSelectedView(true); }}
-                  className="deft-pill"
-                  data-active={docsView}
-                  style={{
-                    background: docsView ? 'var(--accent-fill)' : 'transparent',
-                    color: docsView ? 'white' : 'var(--muted)',
-                    fontFamily: 'var(--font-heading)',
-                  }}
-                >
-                  <FileText size={14} />
-                  <span className="hidden md:inline">Docs</span>
-                </button>
-              )}
+              <TaskViewPills options={primaryViewOptions} view={view} docsView={docsView} docsOffered={docsTabOffered}
+                onSelect={(value) => { setQuery({ view: value }); setUserSelectedView(true); }} />
             </TabStrip>
 
             {/* Select toggle */}

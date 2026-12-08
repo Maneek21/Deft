@@ -224,6 +224,7 @@ jobs:
           src/components/drive/drives-without-manager.test.tsx
           src/components/documents/posting-prompt.test.tsx
           src/components/documents/linked-docs.test.tsx
+          src/components/documents/task-view-pills.test.tsx
           src/lib/collab-status.test.ts
           src/lib/legacy-notes-redirect.test.ts
           src/components/controls/controls.test.tsx
