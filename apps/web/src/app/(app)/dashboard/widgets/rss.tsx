@@ -73,7 +73,7 @@ function RssWidget({ config, onConfigChange }: WidgetProps<RssConfig>) {
             }} />
           <button onClick={save} onMouseDown={e => e.stopPropagation()} style={{
             fontSize: 11, padding: '5px 10px', borderRadius: 5,
-            background: 'var(--primary-container)', color: 'white', border: 'none', cursor: 'pointer',
+            background: 'var(--accent-fill)', color: 'white', border: 'none', cursor: 'pointer',
             alignSelf: 'flex-end',
           }}>Save</button>
         </div>

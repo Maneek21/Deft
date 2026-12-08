@@ -247,8 +247,8 @@ export function ClipRecorder({ spaceId, contextType, contextId, parentId, onComp
         {/* Send — rightmost, primary action. Single tap stops + uploads + posts. */}
         <button onClick={stopRecording} aria-label="Send voice message"
           disabled={state === 'starting'}
-          className="flex items-center justify-center min-w-[44px] min-h-[44px] rounded-md text-white disabled:opacity-40 hover:opacity-90 transition-opacity"
-          style={{ background: 'var(--primary-container)', borderRadius: 'var(--radius-md)' }}>
+          className="flex items-center justify-center min-w-[44px] min-h-[44px] rounded-md text-white disabled:opacity-40 hover:brightness-90 transition"
+          style={{ background: 'var(--accent-fill)', borderRadius: 'var(--radius-md)' }}>
           <Send size={18} strokeWidth={2} />
         </button>
       </div>

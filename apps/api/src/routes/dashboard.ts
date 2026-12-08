@@ -3,7 +3,7 @@ import { Hono } from 'hono';
 import { eq, and, desc, sql, lt, gte, inArray, count } from 'drizzle-orm';
 import { db } from '../lib/db.js';
 import { documentTextParamsForViewer } from '../lib/document-draft-params.js';
-import { tasks, taskAssignees, projects, users, spaces, spaceMembers, messages, taskActivity, notifications, events, standups, peopleExpertise, peopleInteractions, peoplePatterns, agentActions, agentEmployees, wikiPages } from '@deft/db/schema';
+import { tasks, taskAssignees, projects, users, orgMembers, spaces, spaceMembers, messages, taskActivity, notifications, events, standups, peopleExpertise, peopleInteractions, peoplePatterns, agentActions, agentEmployees, wikiPages } from '@deft/db/schema';
 import { generateDailyStandup, standupReadableBy } from '../lib/standup-automation.js';
 import { actionContentVisibleSql, redactActionContent, visibleModuleActionSql } from '../lib/module-action-visibility.js';
 import { viewerReviewAuthority } from '../lib/agent-approval-resolver.js';
@@ -13,7 +13,9 @@ import { getDayBoundaries, resolveViewerTimezone } from '../lib/task-dates.js';
 import { visibleTaskCondition, visibleTaskSql } from '../lib/task-visibility.js';
 import { visibleProjectSql } from '../lib/project-visibility.js';
 import { nativeNotificationAccessSql } from '../lib/native-mention-visibility.js';
-import { peopleViewer } from '../lib/people-visibility.js';
+import { visibleLiveMemberForOrg } from '../lib/member-visibility.js';
+import { peopleViewer, personVisibleSql } from '../lib/people-visibility.js';
+import { visibleWikiPageCondition } from '../lib/wiki-visibility.js';
 
 /** Full workspace members; guests and unresolved roles are excluded from org-wide standups. */
 function isWorkspaceMember(role: string | undefined): boolean {
@@ -164,6 +166,7 @@ dashboardRoutes.get('/', async (c) => {
           sql`${messages.created_at} > ${lastRead}`,
           eq(messages.is_deleted, false),
           sql`${messages.user_id} != ${user.id}`,
+          sql`${messages.parent_id} IS NULL`,
         ));
 
       const unreadCount = countResult?.count || 0;
@@ -175,7 +178,11 @@ dashboardRoutes.get('/', async (c) => {
         })
           .from(messages)
           .innerJoin(users, eq(messages.user_id, users.id))
-          .where(and(eq(messages.space_id, s.space_id), eq(messages.is_deleted, false)))
+          .where(and(
+            eq(messages.space_id, s.space_id),
+            eq(messages.is_deleted, false),
+            sql`${messages.parent_id} IS NULL`,
+          ))
           .orderBy(desc(messages.created_at))
           .limit(1);
 
@@ -333,6 +340,7 @@ dashboardRoutes.get('/', async (c) => {
         eq(wikiPages.org_id, user.org_id),
         eq(wikiPages.is_deleted, false),
         eq(wikiPages.type, 'decision'),
+        visibleWikiPageCondition(user.id, user.org_id),
       ))
       .orderBy(desc(wikiPages.updated_at))
       .limit(5);
@@ -535,13 +543,19 @@ dashboardRoutes.get('/my-insights', async (c) => {
       ));
     const tasksCompleted = Number(completedRow?.count ?? 0);
 
-    // 3. Spaces active in this week
+    // 3. Spaces active in this week — only unarchived spaces where the viewer is a current member
     const activeSpaces = await db
       .select({ space_name: spaces.name })
       .from(messages)
       .innerJoin(spaces, eq(messages.space_id, spaces.id))
+      .innerJoin(spaceMembers, and(
+        eq(spaceMembers.space_id, spaces.id),
+        eq(spaceMembers.user_id, user.id),
+      ))
       .where(and(
         eq(messages.org_id, user.org_id),
+        eq(spaces.org_id, user.org_id),
+        eq(spaces.is_archived, false),
         eq(messages.user_id, user.id),
         eq(messages.is_deleted, false),
         gte(messages.created_at, oneWeekAgo),
@@ -562,37 +576,36 @@ dashboardRoutes.get('/my-insights', async (c) => {
       .orderBy(desc(peopleExpertise.expertise_score))
       .limit(10);
 
-    // 5. Top collaborators
+    // 5. Top collaborators — only active people the viewer may see (matches /api/members)
+    const viewer = await peopleViewer(user.org_id, user.id);
+    const otherUserId = sql<string>`CASE WHEN ${peopleInteractions.user_a_id} = ${user.id} THEN ${peopleInteractions.user_b_id} ELSE ${peopleInteractions.user_a_id} END`;
     const interactions = await db
       .select({
-        other_id: sql<string>`CASE WHEN ${peopleInteractions.user_a_id} = ${user.id} THEN ${peopleInteractions.user_b_id} ELSE ${peopleInteractions.user_a_id} END`,
+        name: users.name,
         score: peopleInteractions.recency_weighted_score,
         interaction_count: peopleInteractions.interaction_count,
       })
       .from(peopleInteractions)
+      .innerJoin(users, sql`${users.id} = ${otherUserId}`)
+      .innerJoin(orgMembers, and(
+        eq(orgMembers.org_id, user.org_id),
+        eq(orgMembers.user_id, users.id),
+        eq(orgMembers.is_active, true),
+      ))
       .where(and(
         eq(peopleInteractions.org_id, user.org_id),
         sql`(${peopleInteractions.user_a_id} = ${user.id} OR ${peopleInteractions.user_b_id} = ${user.id})`,
+        visibleLiveMemberForOrg(orgMembers.org_id),
+        personVisibleSql(viewer, users.id),
       ))
       .orderBy(desc(peopleInteractions.recency_weighted_score))
       .limit(5);
 
-    // Resolve collaborator names
-    const collaborators: Array<{ name: string; score: number; interactions: number }> = [];
-    for (const i of interactions) {
-      const [colUser] = await db
-        .select({ name: users.name })
-        .from(users)
-        .where(eq(users.id, i.other_id))
-        .limit(1);
-      if (colUser) {
-        collaborators.push({
-          name: colUser.name,
-          score: i.score,
-          interactions: Number(i.interaction_count),
-        });
-      }
-    }
+    const collaborators: Array<{ name: string; score: number; interactions: number }> = interactions.map((i) => ({
+      name: i.name,
+      score: i.score,
+      interactions: Number(i.interaction_count),
+    }));
 
     // 6. Work patterns
     const patterns = await db

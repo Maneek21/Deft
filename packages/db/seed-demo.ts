@@ -64,7 +64,7 @@ const MODEL_ROUTES: Record<LLMProvider, Record<LLMTask, ModelRoute>> = {
   anthropic: {
     classify: { provider: 'anthropic', model: 'claude-haiku-4-5-20251001' },
     summarize: { provider: 'anthropic', model: 'claude-haiku-4-5-20251001' },
-    reason: { provider: 'anthropic', model: 'claude-sonnet-4-20250514' },
+    reason: { provider: 'anthropic', model: 'claude-sonnet-5-5' },
     extract: { provider: 'anthropic', model: 'claude-haiku-4-5-20251001' },
   },
   openai: {

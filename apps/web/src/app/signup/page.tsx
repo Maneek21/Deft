@@ -128,8 +128,7 @@ export default function SignupPage() {
             <div className="px-4 py-3 text-[0.8125rem] rounded-lg leading-relaxed"
               style={{ background: 'rgba(80,80,120,0.25)', color: 'var(--on-surface-variant)', border: '1px solid var(--ghost-border)' }}>
               <strong style={{ color: 'var(--on-surface)' }}>This Deft workspace is already set up.</strong>
-              {' '}Ask your administrator for an invite — self-hosted Deft hosts a single workspace per deployment.
-              {' '}This is a current product limitation, not a license restriction.
+              {' '}Ask the workspace owner or an admin for an invite link.
             </div>
           )}
 
@@ -213,7 +212,7 @@ export default function SignupPage() {
             <button type="submit" disabled={isDisabled}
               className="w-full h-11 font-semibold text-[0.875rem] mt-2 disabled:opacity-50 active:scale-[0.98]"
               style={{
-                background: 'var(--primary-container)',
+                background: 'var(--accent-fill)',
                 color: '#FFFFFF',
                 borderRadius: '0.5rem',
                 border: 'none',

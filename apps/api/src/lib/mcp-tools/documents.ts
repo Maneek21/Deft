@@ -80,6 +80,7 @@ import { executeAction, executeActionDirect } from '../agent-actions.js';
 import { loadActionRequesterId, MESSAGE_BINDING_WINDOW, requesterActionColumns } from '../agent-action-requester.js';
 import { currentAgentActionSourceAuthoritySql } from '../agent-channel-authority.js';
 import { storableRef } from '../document-audience.js';
+import { sheetEditOpsJsonSchema } from '../sheet-edit.js';
 import {
   COMMENT_ON_DOCUMENT_ACTION, commentAsPerson, commentByRequestKey, CommentRefusal, commentRequestKey, isCommentRequestConflict,
 } from '../document-comments.js';
@@ -859,25 +860,14 @@ export function documentToolSchemas(callerSlug: Record<string, unknown>): Array<
     },
     {
       name: 'sheet_write_cells',
-      description: 'Edit a Deft spreadsheet using structured operations (set_cells, insert_rows, delete_rows, insert_cols, delete_cols, set_column) for the person who asked you: sheet_read_range first. Pass work_item_id: the id of the pending chat mention or task assignment you are answering. Depending on workspace/employee trust, drive policy, and the person\'s setting, the edit lands directly (with one-click undo) or waits as a suggestion only they review.',
+      description: 'Edit a Deft spreadsheet using structured operations (set_cells, insert_rows, delete_rows, insert_cols, delete_cols, set_column) for the person who asked you: sheet_read_range first. The `ops` schema gives the fields of each operation and a worked example. Pass work_item_id: the id of the pending chat mention or task assignment you are answering. Depending on workspace/employee trust, drive policy, and the person\'s setting, the edit lands directly (with one-click undo) or waits as a suggestion only they review.',
       inputSchema: {
         type: 'object',
         properties: {
           ...callerSlug,
           document_id: { type: 'string', description: 'The spreadsheet document id to edit' },
-          ops: {
-            type: 'array',
-            minItems: 1,
-            maxItems: 50,
-            description: 'Structured spreadsheet operations applied in order',
-            items: {
-              type: 'object',
-              properties: {
-                op: { type: 'string', enum: ['set_cells', 'insert_rows', 'delete_rows', 'insert_cols', 'delete_cols', 'set_column'] },
-              },
-              required: ['op'],
-            },
-          },
+          // Each operation's fields, generated from the parser that checks the call (lib/sheet-edit.ts).
+          ops: sheetEditOpsJsonSchema(),
           summary: { type: 'string', description: 'A short summary of the change, shown in version history' },
           mode: {
             type: 'string',
@@ -922,7 +912,7 @@ export const HUMAN_DOCUMENT_TOOL_DESCRIPTIONS: Record<string, string> = {
   drive_list: 'With no drive_id, list the Deft drives the connected user can open. With a drive_id, and optionally a folder_id in it, list that drive\'s folders and the documents they can open there.',
   document_create: 'Create a Deft document from Markdown, or a spreadsheet (`kind: "spreadsheet"`) with optional columns and initial_rows, as the connected user: in drive_id (and folder_id in it) or (for documents) as a sub-page of parent_document_id, where they can edit, else in their My drive.',
   document_edit: 'Edit a Deft document the connected user can edit, by its blocks: document_get first and use the <!-- block:<id> --> ids it shows. Each op is replace (block_id, markdown), insert_after (block_id, markdown), append (markdown) or delete (block_id). Where the edit lands follows the user\'s own setting for agent edits, the workspace trust level and the drive: straight in (landing "direct", with an undo action id) or as a suggestion they review in the document (landing "suggest"). mode "suggest" always makes it a suggestion.',
-  sheet_write_cells: 'Edit a Deft spreadsheet the connected user can edit using structured operations (set_cells, insert_rows, delete_rows, insert_cols, delete_cols, set_column): sheet_read_range first. Where the edit lands follows the user\'s own setting for agent edits, the workspace trust level and the drive: straight in (landing "direct", with an undo action id) or as a suggestion they review in the spreadsheet (landing "suggest"). mode "suggest" always makes it a suggestion.',
+  sheet_write_cells: 'Edit a Deft spreadsheet the connected user can edit using structured operations (set_cells, insert_rows, delete_rows, insert_cols, delete_cols, set_column): sheet_read_range first. The `ops` schema gives the fields of each operation and a worked example. Where the edit lands follows the user\'s own setting for agent edits, the workspace trust level and the drive: straight in (landing "direct", with an undo action id) or as a suggestion they review in the spreadsheet (landing "suggest"). mode "suggest" always makes it a suggestion.',
   document_comment: 'Comment on a Deft document or spreadsheet as the connected user, who needs comment access or above: start a thread on a document block (block_id), a spreadsheet cell/range (cell_ref or range, e.g. "B5" or "B5:D8"), or on the whole item. The comment is posted now. It needs an idempotency_key, reused only to retry the same comment.',
 };
 

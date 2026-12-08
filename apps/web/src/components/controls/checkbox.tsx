@@ -9,11 +9,11 @@ export function Checkbox({ checked, onChange, label, ariaLabel, disabled, indete
 }): JSX.Element {
   const inputRef = useRef<HTMLInputElement>(null);
   useEffect(() => { if (inputRef.current) inputRef.current.indeterminate = !!indeterminate; }, [indeterminate]);
-  return <label className={`deft-control deft-control-sm inline-flex items-center justify-center gap-2 cursor-pointer ${disabled ? 'cursor-not-allowed opacity-50' : ''} ${className}`}>
+  return <label className={`deft-control deft-control-sm inline-flex items-center justify-center gap-2 cursor-pointer ${disabled ? 'pointer-events-none opacity-50' : ''} ${className}`}>
     <input ref={inputRef} type="checkbox" className="peer sr-only" checked={checked} disabled={disabled}
       aria-label={label == null ? ariaLabel : undefined} onChange={event => onChange(event.target.checked)}/>
     <span aria-hidden="true" className="flex h-[18px] w-[18px] shrink-0 items-center justify-center rounded-[5px] border-[1.5px] peer-focus-visible:outline-2 peer-focus-visible:outline-offset-2 peer-focus-visible:outline-[var(--primary-container)]"
-      style={{ borderColor: checked || indeterminate ? 'var(--primary-container)' : 'var(--outline)', background: checked || indeterminate ? 'var(--primary-container)' : 'transparent', color: 'var(--on-primary-container)' }}>
+      style={{ borderColor: checked || indeterminate ? 'var(--accent-fill)' : 'var(--outline)', background: checked || indeterminate ? 'var(--accent-fill)' : 'transparent', color: 'var(--on-primary-container)' }}>
       {indeterminate ? <span className="h-[2px] w-[10px] bg-current"/> : checked ? <Check size={12} strokeWidth={3}/> : null}
     </span>
     {label}

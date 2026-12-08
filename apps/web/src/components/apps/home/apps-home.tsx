@@ -73,7 +73,7 @@ export function BuildYourOwnPanel({
               onClick={onUpload}
               disabled={busy}
               className="inline-flex min-h-11 items-center justify-center gap-2 rounded-lg px-4 text-[0.8125rem] font-semibold text-white disabled:opacity-60"
-              style={{ background: 'var(--primary-container)' }}
+              style={{ background: 'var(--accent-fill)' }}
             >
               <FileUp size={15} aria-hidden /> Upload an app
             </button>

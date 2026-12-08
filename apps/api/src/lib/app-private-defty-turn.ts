@@ -30,7 +30,10 @@ export async function privateDeftyModelTurn(options: {
     messages, tools: [], maxTokens: 4096, abortSignal: signal, privateResponseBytes: 524_288,
   });
   signal.throwIfAborted();
-  if (result.stop_reason === 'tool_use' || result.content.some(block => block.type !== 'text')) {
+  // Sonnet 5.5 may return thinking blocks next to the text; they are not part
+  // of the answer and are dropped. Any other non-text block (a tool call) is refused.
+  if (result.stop_reason === 'tool_use'
+    || result.content.some(block => block.type !== 'text' && block.type !== 'thinking' && block.type !== 'redacted_thinking')) {
     throw new Error('Private model output unavailable');
   }
   const text = result.content.map(block => block.type === 'text' ? block.text : '').join('');

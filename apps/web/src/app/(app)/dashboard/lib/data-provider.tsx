@@ -9,24 +9,35 @@
  * month range, agent action approvals) call the facade directly through
  * ctx.api; shared core data comes through this provider.
  */
-import { createContext, useCallback, useContext, useEffect, useMemo, useState, type ReactNode } from 'react';
+import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { useAuth } from '@/lib/auth-context';
 import { widgetApi } from './facade';
 import type {
   DashboardCore, Insights, AgentActivity, AgentEmployeeBrief,
   TeamHealth, OneOnePrep, Standup,
 } from './facade';
+import { resolvePrepReportName } from './dashboard-helpers';
 import type { WidgetContext } from './widget-types';
 
 type DashboardState = {
   loading: boolean;
   core: DashboardCore | null;
+  coreError: string | null;
+  refreshCore: () => Promise<void>;
   insights: Insights | null;
+  insightsLoading: boolean;
+  insightsError: string | null;
   agentActivity: AgentActivity[];
+  agentLoading: boolean;
+  agentError: string | null;
   agentEmployees: AgentEmployeeBrief[];
   teamHealth: TeamHealth | null;
+  teamLoading: boolean;
+  teamError: string | null;
   oneonePreps: OneOnePrep[];
   setStandup: (s: Standup) => void;
+  requestStandup: () => void;
+  setStandupHandler: (handler: (() => void) | null) => void;
   refreshAgentActivity: () => Promise<void>;
   widgetContext: WidgetContext;
 };
@@ -55,37 +66,123 @@ export function DashboardDataProvider({ children }: { children: ReactNode }) {
   const isManager = user?.role === 'owner' || user?.role === 'admin';
 
   const [core, setCore] = useState<DashboardCore | null>(null);
+  const [coreError, setCoreError] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
   const [insights, setInsights] = useState<Insights | null>(null);
+  const [insightsLoading, setInsightsLoading] = useState(true);
+  const [insightsError, setInsightsError] = useState<string | null>(null);
   const [agentActivity, setAgentActivity] = useState<AgentActivity[]>([]);
+  const [agentLoading, setAgentLoading] = useState(true);
+  const [agentError, setAgentError] = useState<string | null>(null);
   const [agentEmployees, setAgentEmployees] = useState<AgentEmployeeBrief[]>([]);
   const [teamHealth, setTeamHealth] = useState<TeamHealth | null>(null);
-  const [oneonePreps, setOneonePreps] = useState<OneOnePrep[]>([]);
+  const [teamLoading, setTeamLoading] = useState(false);
+  const [teamError, setTeamError] = useState<string | null>(null);
+  const [rawOneonePreps, setRawOneonePreps] = useState<OneOnePrep[]>([]);
+
+  const standupHandlerRef = useRef<(() => void) | null>(null);
+
+  const loadCore = useCallback(async () => {
+    setCoreError(null);
+    const res = await widgetApi.getDashboardCoreResult();
+    if (res.ok) {
+      setCore(res.data);
+      setCoreError(null);
+    } else {
+      setCoreError(res.error);
+    }
+    setLoading(false);
+  }, []);
 
   useEffect(() => {
     let alive = true;
-    widgetApi.getDashboardCore().then(c => { if (alive) { setCore(c); setLoading(false); } });
-    widgetApi.getInsights().then(i => { if (alive) setInsights(i); });
-    widgetApi.getAgentActivity().then(a => { if (alive) setAgentActivity(a); });
-    widgetApi.getAgentEmployees().then(e => { if (alive) setAgentEmployees(e); });
+    widgetApi.getDashboardCoreResult().then((res) => {
+      if (!alive) return;
+      if (res.ok) {
+        setCore(res.data);
+        setCoreError(null);
+      } else {
+        setCoreError(res.error);
+      }
+      setLoading(false);
+    });
+    widgetApi.getInsightsResult().then((res) => {
+      if (!alive) return;
+      if (res.ok) {
+        setInsights(res.data);
+        setInsightsError(null);
+      } else {
+        setInsights(null);
+        setInsightsError(res.error);
+      }
+      setInsightsLoading(false);
+    });
+    widgetApi.getAgentActivityResult().then((res) => {
+      if (!alive) return;
+      if (res.ok) {
+        setAgentActivity(res.data);
+        setAgentError(null);
+      } else {
+        setAgentError(res.error);
+      }
+      setAgentLoading(false);
+    });
+    widgetApi.getAgentEmployees().then((e) => {
+      if (alive) setAgentEmployees(e);
+    });
     return () => { alive = false; };
   }, []);
 
   useEffect(() => {
     if (!isManager) return;
     let alive = true;
-    widgetApi.getTeamHealth().then(t => { if (alive) setTeamHealth(t); });
-    widgetApi.getOneOnePreps().then(p => { if (alive) setOneonePreps(p); });
+    setTeamLoading(true);
+    setTeamError(null);
+    widgetApi.getTeamHealthResult().then((res) => {
+      if (!alive) return;
+      if (res.ok) {
+        setTeamHealth(res.data);
+        setTeamError(null);
+      } else {
+        setTeamError(res.error);
+      }
+      setTeamLoading(false);
+    });
+    widgetApi.getOneOnePreps().then((p) => {
+      if (alive) setRawOneonePreps(p);
+    });
     return () => { alive = false; };
   }, [isManager]);
 
+  const oneonePreps = useMemo(
+    () =>
+      rawOneonePreps.map((prep) => ({
+        ...prep,
+        report_name: resolvePrepReportName(prep, teamHealth?.healthCards),
+      })),
+    [rawOneonePreps, teamHealth?.healthCards],
+  );
+
   const refreshAgentActivity = useCallback(async () => {
-    const a = await widgetApi.getAgentActivity();
-    setAgentActivity(a);
+    const res = await widgetApi.getAgentActivityResult();
+    if (res.ok) {
+      setAgentActivity(res.data);
+      setAgentError(null);
+    } else {
+      setAgentError(res.error);
+    }
   }, []);
 
   const setStandup = useCallback((s: Standup) => {
     setCore(prev => prev ? { ...prev, standup: s } : prev);
+  }, []);
+
+  const setStandupHandler = useCallback((handler: (() => void) | null) => {
+    standupHandlerRef.current = handler;
+  }, []);
+
+  const requestStandup = useCallback(() => {
+    standupHandlerRef.current?.();
   }, []);
 
   const widgetContext = useMemo<WidgetContext>(() => ({
@@ -99,9 +196,33 @@ export function DashboardDataProvider({ children }: { children: ReactNode }) {
   }), [user]);
 
   const value = useMemo<DashboardState>(() => ({
-    loading, core, insights, agentActivity, agentEmployees,
-    teamHealth, oneonePreps, setStandup, refreshAgentActivity, widgetContext,
-  }), [loading, core, insights, agentActivity, agentEmployees, teamHealth, oneonePreps, setStandup, refreshAgentActivity, widgetContext]);
+    loading,
+    core,
+    coreError,
+    refreshCore: loadCore,
+    insights,
+    insightsLoading,
+    insightsError,
+    agentActivity,
+    agentLoading,
+    agentError,
+    agentEmployees,
+    teamHealth,
+    teamLoading,
+    teamError,
+    oneonePreps,
+    setStandup,
+    requestStandup,
+    setStandupHandler,
+    refreshAgentActivity,
+    widgetContext,
+  }), [
+    loading, core, coreError, loadCore,
+    insights, insightsLoading, insightsError,
+    agentActivity, agentLoading, agentError, agentEmployees,
+    teamHealth, teamLoading, teamError, oneonePreps,
+    setStandup, requestStandup, setStandupHandler, refreshAgentActivity, widgetContext,
+  ]);
 
   return <Ctx.Provider value={value}>{children}</Ctx.Provider>;
 }

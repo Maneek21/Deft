@@ -155,9 +155,9 @@ export default function WelcomePage() {
               </div>
               <FeatureRow icon={<MessageSquare size={16} />} title="Talk in spaces" body="Team channels and DMs. Your team is here." />
               <FeatureRow icon={<ListChecks size={16} />} title="Track tasks" body="Kanban, list, calendar — pick the view, the data follows." />
-              <FeatureRow icon={<Sparkles size={16} />} title="Defty, your built-in agent" body="@deft anywhere to ask questions or kick off work." />
+              <FeatureRow icon={<Sparkles size={16} />} title="Defty, your built-in agent" body="Mention @defty anywhere to ask questions or kick off work." />
               <button onClick={advance} className="self-end mt-2 h-10 px-5 flex items-center gap-2 text-[0.875rem] font-semibold"
-                style={{ background: 'var(--primary-container)', color: '#FFFFFF', borderRadius: '0.5rem' }}>
+                style={{ background: 'var(--accent-fill)', color: '#FFFFFF', borderRadius: '0.5rem' }}>
                 Let's go <ArrowRight size={14} />
               </button>
             </>
@@ -196,7 +196,7 @@ export default function WelcomePage() {
                 <button onClick={skip} className="text-[0.8125rem]" style={{ color: 'var(--on-surface-variant)' }}>Skip onboarding</button>
                 <button onClick={saveProfile} disabled={savingProfile}
                   className="h-10 px-5 flex items-center gap-2 text-[0.875rem] font-semibold disabled:opacity-50"
-                  style={{ background: 'var(--primary-container)', color: '#FFFFFF', borderRadius: '0.5rem' }}>
+                  style={{ background: 'var(--accent-fill)', color: '#FFFFFF', borderRadius: '0.5rem' }}>
                   {savingProfile ? 'Saving…' : <>Save and continue <ArrowRight size={14} /></>}
                 </button>
               </div>
@@ -212,7 +212,7 @@ export default function WelcomePage() {
                 </p>
               </div>
               <FeatureRow icon={<MessageSquare size={16} />} title="Chat" body="Public spaces, private spaces, and DMs. Threads keep the noise low." />
-              <FeatureRow icon={<ListChecks size={16} />} title="Tasks" body="Every project has a board. Tasks can be created from chat with @deft create task." />
+              <FeatureRow icon={<ListChecks size={16} />} title="Tasks" body="Every project has a board. Tasks can be created from chat with @defty create task." />
               <FeatureRow icon={<Users size={16} />} title="Knowledge" body="A wiki, decisions log, and notes. Defty pulls from these to answer questions." />
               <p className="text-[0.8125rem] leading-relaxed" style={{ color: 'var(--on-surface-variant)' }}>
                 Use <kbd style={{ background: 'var(--surface-container-low)', padding: '1px 6px', borderRadius: '4px', fontSize: '0.75rem' }}>Cmd/Ctrl + K</kbd> to jump anywhere.
@@ -220,7 +220,7 @@ export default function WelcomePage() {
               <div className="flex justify-between mt-2">
                 <button onClick={skip} className="text-[0.8125rem]" style={{ color: 'var(--on-surface-variant)' }}>Skip onboarding</button>
                 <button onClick={advance} className="h-10 px-5 flex items-center gap-2 text-[0.875rem] font-semibold"
-                  style={{ background: 'var(--primary-container)', color: '#FFFFFF', borderRadius: '0.5rem' }}>
+                  style={{ background: 'var(--accent-fill)', color: '#FFFFFF', borderRadius: '0.5rem' }}>
                   Continue <ArrowRight size={14} />
                 </button>
               </div>
@@ -238,7 +238,7 @@ export default function WelcomePage() {
               <div className="p-4 rounded-lg" style={{ background: 'var(--surface-container-low)', border: '1px solid var(--outline-variant)' }}>
                 <p className="text-[0.8125rem] mb-2 font-semibold" style={{ color: 'var(--on-surface)' }}>Try Defty by:</p>
                 <ul className="text-[0.8125rem] leading-relaxed space-y-1.5" style={{ color: 'var(--on-surface-variant)' }}>
-                  <li>• Mentioning <code style={{ color: 'var(--on-surface)' }}>@deft</code> in any space</li>
+                  <li>• Mentioning <code style={{ color: 'var(--on-surface)' }}>@defty</code> in any space</li>
                   <li>• Asking it to summarize a thread or draft a task</li>
                   <li>• Letting it nudge stalled tasks for you</li>
                 </ul>
@@ -251,7 +251,7 @@ export default function WelcomePage() {
                 <button
                   onClick={() => { api.patch('/api/auth/onboarding', { agent_tried: true }).catch(() => {}); advance(); }}
                   className="h-10 px-5 flex items-center gap-2 text-[0.875rem] font-semibold"
-                  style={{ background: 'var(--primary-container)', color: '#FFFFFF', borderRadius: '0.5rem' }}>
+                  style={{ background: 'var(--accent-fill)', color: '#FFFFFF', borderRadius: '0.5rem' }}>
                   Got it <ArrowRight size={14} />
                 </button>
               </div>
@@ -283,7 +283,7 @@ export default function WelcomePage() {
                 <button onClick={finish} className="text-[0.8125rem]" style={{ color: 'var(--on-surface-variant)' }}>Skip — finish onboarding</button>
                 <button onClick={postFirstMessage} disabled={posting}
                   className="h-10 px-5 flex items-center gap-2 text-[0.875rem] font-semibold disabled:opacity-50"
-                  style={{ background: 'var(--primary-container)', color: '#FFFFFF', borderRadius: '0.5rem' }}>
+                  style={{ background: 'var(--accent-fill)', color: '#FFFFFF', borderRadius: '0.5rem' }}>
                   {posting ? 'Posting…' : <>Post and finish <Check size={14} /></>}
                 </button>
               </div>

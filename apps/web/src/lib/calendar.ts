@@ -169,3 +169,16 @@ export function formatHourLabel(hour: number): string {
   if (hour === 12) return '12 PM';
   return `${hour - 12} PM`;
 }
+
+/**
+ * A `?date=YYYY-MM-DD` value as that day at local midnight. `new Date('2026-12-10')`
+ * is UTC midnight, which is 9 Dec west of UTC. Returns null for anything that
+ * is not a real calendar date (2026-02-30 included).
+ */
+export function parseCalendarDateParam(value: string | null): Date | null {
+  const match = value ? /^(\d{4})-(\d{2})-(\d{2})$/.exec(value) : null;
+  if (!match) return null;
+  const [year, month, day] = [Number(match[1]), Number(match[2]), Number(match[3])];
+  const date = new Date(year, month - 1, day);
+  return date.getFullYear() === year && date.getMonth() === month - 1 && date.getDate() === day ? date : null;
+}
