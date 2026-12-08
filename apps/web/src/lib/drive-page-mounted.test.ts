@@ -1635,7 +1635,7 @@ test('Drive Home (g): at 390×844 with touch each Recent row takes its own tap, 
     await table.waitFor();
     await table.locator('[data-home-open]').nth(2).waitFor();
     const report = await table.evaluate((el: Element) => {
-      const reach = (x: number, y: number) => document.elementFromPoint(x, y);
+      // No named helper in here: tsx would wrap it in __name(), which the page doesn't have.
       const rows = [...el.querySelectorAll('tbody tr')].map((row) => {
         const box = row.getBoundingClientRect();
         const link = row.querySelector('a[data-home-open]')!;
@@ -1646,17 +1646,17 @@ test('Drive Home (g): at 390×844 with touch each Recent row takes its own tap, 
           name: link.textContent?.trim() ?? '',
           height: box.height,
           // The name, the empty space after it and line 2 all open this row's own item.
-          nameTap: reach(box.x + 12, midY)?.closest('a[data-home-open]') === link,
-          blankTap: reach(starBox.x - 8, midY)?.closest('a[data-home-open]') === link,
-          topEdge: reach(box.x + box.width / 2, box.y + 2)?.closest('tr') === row,
-          bottomEdge: reach(box.x + box.width / 2, box.bottom - 2)?.closest('tr') === row,
-          starTap: reach(starBox.x + starBox.width / 2, starBox.y + starBox.height / 2)?.closest('[data-star]') === star,
+          nameTap: document.elementFromPoint(box.x + 12, midY)?.closest('a[data-home-open]') === link,
+          blankTap: document.elementFromPoint(starBox.x - 8, midY)?.closest('a[data-home-open]') === link,
+          topEdge: document.elementFromPoint(box.x + box.width / 2, box.y + 2)?.closest('tr') === row,
+          bottomEdge: document.elementFromPoint(box.x + box.width / 2, box.bottom - 2)?.closest('tr') === row,
+          starTap: document.elementFromPoint(starBox.x + starBox.width / 2, starBox.y + starBox.height / 2)?.closest('[data-star]') === star,
         };
       });
       const tableBox = el.getBoundingClientRect();
       // Just above and just below the table: no row link there.
-      const above = reach(tableBox.x + tableBox.width / 2, tableBox.y - 6)?.closest('a[data-home-open]') ?? null;
-      const below = reach(tableBox.x + tableBox.width / 2, tableBox.bottom + 6)?.closest('a[data-home-open]') ?? null;
+      const above = document.elementFromPoint(tableBox.x + tableBox.width / 2, tableBox.y - 6)?.closest('a[data-home-open]') ?? null;
+      const below = document.elementFromPoint(tableBox.x + tableBox.width / 2, tableBox.bottom + 6)?.closest('a[data-home-open]') ?? null;
       return { rows, above: above === null, below: below === null };
     });
     assert.equal(report.rows.length, 3, 'two documents and one file');
