@@ -1058,13 +1058,17 @@ async function assertMemberFieldsValid(
   }
 }
 
-/** The people each member field of a stored record named under `manifest`, by field key. */
+/**
+ * The people each member field of a stored record named under `manifest`, by
+ * field key. With no readable previous version, nothing counts as kept.
+ */
 function storedMemberIdsByField(
-  manifest: DeftModuleManifestV1,
+  manifest: DeftModuleManifestV1 | null,
   collectionKey: string,
   storedData: unknown,
 ): Map<string, Set<string>> {
   const kept = new Map<string, Set<string>>();
+  if (!manifest) return kept;
   const data = storedData && typeof storedData === 'object' && !Array.isArray(storedData)
     ? storedData as Record<string, unknown>
     : {};
@@ -2408,11 +2412,19 @@ export async function upgradeModuleInstallationToManifest(
       }
     }
     if (misfits.count > 0) throw misfits.error();
+    // The version being replaced, to know which people each member field
+    // already named. Unreadable, it keeps no one (the check stays strict).
+    let previousManifest: DeftModuleManifestV1 | null = null;
+    try {
+      previousManifest = parseDeftModuleManifest(current.version.manifest);
+    } catch {
+      previousManifest = null;
+    }
     for (const { row, data } of parsedRecords) {
       // Stored records may still name people who have left, in the member
       // field that already named them (AUDIT 014).
       await assertMemberFieldsValid(tx, actor.org_id, manifest, row.collection_key, data, {
-        keptMemberIdsByField: storedMemberIdsByField(current.version.manifest, row.collection_key, row.data),
+        keptMemberIdsByField: storedMemberIdsByField(previousManifest, row.collection_key, row.data),
       });
       validatedRecords.push({
         row,
