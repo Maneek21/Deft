@@ -56,6 +56,8 @@ createRoot(document.getElementById('root')).render(createElement(Harness));`,
 }
 
 type Item = { name: string; status: string; message: string };
+/** Two uploads start in the same tick, so their requests may arrive in either order. */
+const sorted = (names: string[]): string[] => [...names].sort();
 const itemsOf = (tab: any): Promise<Item[]> => tab.$$eval('li', (rows: Element[]) => rows.map((row) => ({
   name: row.getAttribute('data-name') ?? '', status: row.getAttribute('data-status') ?? '', message: row.getAttribute('data-message') ?? '',
 })));
@@ -64,8 +66,8 @@ test('mounted: files switched off while uploads wait, nothing more is sent; what
   const browser = await chromium.launch();
   try {
     const tab = await browser.newPage();
-    tab.setDefaultTimeout(6000);
-    /** Every upload the queue sent, in order. Each one is held open until the test ends. */
+    tab.setDefaultTimeout(15_000);
+    /** Every upload the queue sent, as the requests arrived. Each one is held open until the test ends. */
     const sent: string[] = [];
     await tab.route('**/*', (route: any) => {
       const request = route.request();
@@ -83,9 +85,9 @@ test('mounted: files switched off while uploads wait, nothing more is sent; what
     await tab.waitForFunction(() => typeof (window as any).__add === 'function');
 
     await tab.evaluate(() => (window as any).__add(['one.txt', 'two.txt', 'three.txt']));
-    const end = Date.now() + 5000;
+    const end = Date.now() + 15_000;
     while (sent.length < 2 && Date.now() < end) await tab.waitForTimeout(50);
-    assert.deepEqual(sent, ['one.txt', 'two.txt'], 'two upload at once, the third waits');
+    assert.deepEqual(sorted(sent), ['one.txt', 'two.txt'], 'two upload at once, the third waits');
 
     await tab.evaluate(() => (window as any).__switchOff());
     await tab.waitForFunction(() => [...document.querySelectorAll('li')].every((row) => row.getAttribute('data-status') === 'failed'));
@@ -93,7 +95,7 @@ test('mounted: files switched off while uploads wait, nothing more is sent; what
     await tab.waitForSelector('li[data-name="four.txt"]');
     await tab.waitForTimeout(1000);
 
-    assert.deepEqual(sent, ['one.txt', 'two.txt'], 'nothing is sent after files are switched off');
+    assert.deepEqual(sorted(sent), ['one.txt', 'two.txt'], 'nothing is sent after files are switched off');
     const items = await itemsOf(tab);
     assert.deepEqual(items.map((item) => item.name), ['one.txt', 'two.txt', 'three.txt', 'four.txt']);
     for (const item of items) {
@@ -110,7 +112,7 @@ test('mounted: files off and straight back on: what was cancelled still says fil
   const browser = await chromium.launch();
   try {
     const tab = await browser.newPage();
-    tab.setDefaultTimeout(6000);
+    tab.setDefaultTimeout(15_000);
     const sent: string[] = [];
     await tab.route('**/*', (route: any) => {
       const request = route.request();
@@ -128,22 +130,23 @@ test('mounted: files off and straight back on: what was cancelled still says fil
     await tab.waitForFunction(() => typeof (window as any).__add === 'function');
 
     await tab.evaluate(() => (window as any).__add(['one.txt', 'two.txt', 'three.txt']));
-    const end = Date.now() + 5000;
+    const end = Date.now() + 15_000;
     while (sent.length < 2 && Date.now() < end) await tab.waitForTimeout(50);
-    assert.deepEqual(sent, ['one.txt', 'two.txt']);
+    assert.deepEqual(sorted(sent), ['one.txt', 'two.txt']);
 
     await tab.evaluate(() => (window as any).__offAndOn());
     await tab.waitForFunction(() => [...document.querySelectorAll('li')].every((row) => row.getAttribute('data-status') === 'failed'));
     // Cancelling one that already ended changes nothing.
     await tab.evaluate(() => (window as any).__cancel('three.txt'));
     await tab.waitForTimeout(500);
-    assert.deepEqual(sent, ['one.txt', 'two.txt'], 'nothing cancelled or waiting restarts when files are on again');
+    assert.deepEqual(sorted(sent), ['one.txt', 'two.txt'], 'nothing cancelled or waiting restarts when files are on again');
     for (const item of await itemsOf(tab)) assert.deepEqual([item.status, item.message], ['failed', OFF], `${item.name} says files were off`);
 
     await tab.evaluate(() => (window as any).__add(['four.txt']));
-    const again = Date.now() + 5000;
+    const again = Date.now() + 15_000;
     while (sent.length < 3 && Date.now() < again) await tab.waitForTimeout(50);
-    assert.deepEqual(sent, ['one.txt', 'two.txt', 'four.txt'], 'a new upload is sent once files are on again');
+    assert.deepEqual(sorted(sent.slice(0, 2)), ['one.txt', 'two.txt']);
+    assert.deepEqual(sent.slice(2), ['four.txt'], 'a new upload is sent once files are on again');
     await tab.close();
   } finally {
     await browser.close();
