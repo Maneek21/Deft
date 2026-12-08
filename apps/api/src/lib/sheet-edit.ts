@@ -144,34 +144,20 @@ export const SHEET_EDIT_OPS_EXAMPLE: SheetEditOp[] = [
 /** How zod writes "any safe integer" when a number has no bound of its own: noise to a reader of the schema. */
 const SAFE_INTEGER_BOUNDS = new Set([Number.MAX_SAFE_INTEGER, Number.MIN_SAFE_INTEGER]);
 
-/**
- * A pattern for "between `min` and `max` characters once the spaces around it are removed" (`min` at least 1).
- * `\s` is the same set of characters that trimming removes.
- *
- * A character is a Unicode code point, as the parser counts them (and as a JSON Schema length does): an emoji is
- * one, not the two code units JavaScript stores it in. The pattern has to count that way whether or not the client
- * reads it in Unicode mode, so a character is written out here: a surrogate pair, or a lone leading surrogate (one
- * not followed by its pair, so a pair is never split in two), or anything else.
- */
-export function trimmedLengthPattern(min: number, max: number): string {
-  const pair = '[\\uD800-\\uDBFF][\\uDC00-\\uDFFF]|[\\uD800-\\uDBFF](?![\\uDC00-\\uDFFF])';
-  const any = `(?:${pair}|[^\\uD800-\\uDBFF])`;
-  const solid = `(?:${pair}|[^\\s\\uD800-\\uDBFF])`;
-  if (max <= 1) return `^\\s*${solid}\\s*$`;
-  const inner = `${any}{${Math.max(0, min - 2)},${max - 2}}${solid}`;
-  return min >= 2 ? `^\\s*${solid}${inner}\\s*$` : `^\\s*${solid}(?:${inner})?\\s*$`;
-}
-
 /** The generated schema, tidied for the clients that read it. */
 function forToolClients(node: unknown): unknown {
   if (Array.isArray(node)) return node.map(forToolClients);
   if (node === null || typeof node !== 'object') return node;
-  // A trimmed string: say its length as the parser measures it, without the spaces around it.
+  // A trimmed string: its length as the parser measures it (code points, as a JSON Schema length counts), and
+  // that spaces around it are ignored. No `pattern`: a tool-calling client may refuse the whole tool list over a
+  // regular expression it can't compile (OpenAI's function check refuses lookarounds), and the parser trims and
+  // enforces the bounds anyway (test/served-tool-schema-patterns.test.ts).
   if ((node as { trimmedLength?: unknown }).trimmedLength === true) {
     const { trimmedLength: _mark, minLength, maxLength, ...rest } = node as { trimmedLength: true; minLength: number; maxLength: number };
     return {
       ...rest,
-      pattern: trimmedLengthPattern(minLength, maxLength),
+      minLength,
+      maxLength,
       description: `${minLength === maxLength ? minLength : `${minLength} to ${maxLength}`} characters; spaces around it are ignored`,
     };
   }

@@ -127,7 +127,7 @@ test('an example that leaves the shape is refused by the parser, so the example 
   assert.throws(() => parseSheetEditOps([{ op: 'rename_sheet', name: 'x' }]), /invalid/i);
 });
 
-test('a string the parser trims is described by its length without the spaces around it, so the two agree on padded and blank values', () => {
+test('a string the parser trims is served with its length bounds and no pattern, and the two agree on unpadded values', () => {
   const served = new Map(alternatives(opsOf(employeeTool()).items).map((entry) => [String(entry.properties.op.const), entry]));
   const column = served.get('insert_cols')!.properties.columns.items;
   const option = column.properties.options.items;
@@ -143,35 +143,34 @@ test('a string the parser trims is described by its length without the spaces ar
     { where: 'options[].color', node: option.properties.color, min: 1, max: 32, hold: (value) => [{ op: 'set_column', col: 'A', options: [{ id: 'x', label: 'x', color: value }] }] },
   ];
   const tab = String.fromCharCode(9);
-  const newline = String.fromCharCode(10);
   const emoji = String.fromCodePoint(0x1f600);
   const halfEmoji = String.fromCharCode(0xd83d);
+  /** A JSON Schema length counts code points, as the parser does: an emoji is one, half an emoji on its own is one. */
+  const schemaAccepts = (node: Json, value: string) => [...value].length >= node.minLength && [...value].length <= node.maxLength;
   let compared = 0;
   for (const { where, node, min, max, hold } of fields) {
     assert.equal(node.type, 'string', `${where}: a string`);
-    assert.deepEqual([node.minLength, node.maxLength], [undefined, undefined], `${where}: no length that would count the spaces around it`);
-    const values = [
-      '', ' ', '   ', tab, newline,
-      'x'.repeat(min), 'x'.repeat(Math.max(0, min - 1)), 'x'.repeat(max), 'x'.repeat(max + 1),
-      `  ${'x'.repeat(min)}  `, `${tab}${'x'.repeat(max)}${newline}`, ` ${'x'.repeat(max + 1)} `,
-      `${' '.repeat(max)}${'x'.repeat(min)}`, `x${' '.repeat(Math.max(0, max - 2))}x`, `x${' '.repeat(max - 1)}x`,
-      // A character is a code point, as the parser counts: an emoji is one, though JavaScript stores it as two units.
-      emoji.repeat(Math.max(0, min - 1)), emoji.repeat(min), emoji.repeat(max), emoji.repeat(max + 1), ` ${emoji.repeat(max)} `,
-      // Half an emoji on its own (not valid text, but a string can hold it) is one character too.
+    assert.equal(node.pattern, undefined, `${where}: no pattern (a client may refuse the tool list over one it can't compile)`);
+    assert.deepEqual([node.minLength, node.maxLength], [min, max], `${where}: the parser's bounds`);
+    assert.match(String(node.description), /spaces around it are ignored/);
+    // With nothing around it to trim, the schema's length and the parser's agree, whatever the characters.
+    const unpadded = [
+      'x'.repeat(min), 'x'.repeat(Math.max(1, min - 1)), 'x'.repeat(max), 'x'.repeat(max + 1),
+      `x${' '.repeat(Math.max(0, max - 2))}x`, `x${' '.repeat(max - 1)}x`,
+      emoji.repeat(Math.max(1, min - 1)), emoji.repeat(min), emoji.repeat(max), emoji.repeat(max + 1),
       halfEmoji.repeat(min), halfEmoji.repeat(max + 1),
     ];
-    // A client may read the pattern in Unicode mode or not; it has to mean the same either way.
-    for (const flags of ['', 'u']) {
-      const pattern = new RegExp(node.pattern, flags);
-      for (const value of values) {
-        const shown = [...value].map((character) => character.codePointAt(0)!.toString(16)).join(' ');
-        assert.equal(pattern.test(value), accepted(hold(value)), `${where}: the schema (flags "${flags}") and the parser agree on [${shown}]`);
-        compared += 1;
-      }
+    for (const value of unpadded) {
+      const shown = [...value].map((character) => character.codePointAt(0)!.toString(16)).join(' ');
+      assert.equal(schemaAccepts(node, value), accepted(hold(value)), `${where}: the schema and the parser agree on [${shown}]`);
+      compared += 1;
     }
-    assert.match(String(node.description), /spaces around it are ignored/);
+    // Spaces around a value are the parser's to trim: it accepts a padded value whose trimmed length fits and
+    // refuses a blank one, whatever the schema's plain length says.
+    assert.equal(accepted(hold(`  ${'x'.repeat(max)}${tab}`)), true, `${where}: the parser trims a padded value`);
+    assert.equal(accepted(hold(' '.repeat(Math.max(1, min)))), false, `${where}: the parser refuses a blank value`);
   }
-  assert.equal(compared, 7 * 22 * 2);
+  assert.equal(compared, 7 * 12);
   // A string the parser does not trim keeps its plain length.
   assert.equal(column.properties.name.maxLength, label);
 });
