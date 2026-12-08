@@ -5,7 +5,7 @@
 // into a "+ New" menu later: a caller gives a target (a drive, and a folder
 // or the root) and hears about each file that finished.
 
-import { useCallback, useEffect, useRef, useState, type DragEvent, type JSX, type ReactNode } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useRef, useState, type DragEvent, type JSX, type ReactNode } from 'react';
 import useSWR from 'swr';
 import { CheckCircle2, Upload, X, XCircle } from 'lucide-react';
 import { fetchJson, HttpError } from '@/lib/drive-actions';
@@ -72,6 +72,8 @@ export function useDriveUploads(options: { maxBytes: number; enabled: boolean; o
   /** Set when the page goes: the pump starts nothing more. */
   const disposed = useRef(false);
   const enabled = useRef(options.enabled);
+  /** Uploads cancelled because files went off: they end saying so, whatever the switch is by then. */
+  const stoppedByOff = useRef(new Set<string>());
   const onUploaded = useRef(options.onUploaded);
   useEffect(() => { onUploaded.current = options.onUploaded; }, [options.onUploaded]);
 
@@ -95,10 +97,11 @@ export function useDriveUploads(options: { maxBytes: number; enabled: boolean; o
             update(next.key, { status: 'done', sent: next.file.size, message: null });
             onUploaded.current(outcome.file);
           } else {
-            update(next.key, { status: 'failed', message: enabled.current ? outcome.message : SWITCHED_OFF });
+            update(next.key, { status: 'failed', message: stoppedByOff.current.has(next.key) ? SWITCHED_OFF : outcome.message });
           }
         }).finally(() => {
           controllers.current.delete(next.key);
+          stoppedByOff.current.delete(next.key);
           running.current -= 1;
           run();
         });
@@ -121,25 +124,30 @@ export function useDriveUploads(options: { maxBytes: number; enabled: boolean; o
 
   const cancel = useCallback((key: string) => {
     const controller = controllers.current.get(key);
-    if (controller) controller.abort();
-    else {
-      queue.current = queue.current.filter((entry) => entry.key !== key);
-      update(key, { status: 'failed', message: 'Upload cancelled.' });
-    }
+    if (controller) { controller.abort(); return; }
+    // Only a file still waiting; one that already ended (done or failed) keeps what it says.
+    const waiting = queue.current.length;
+    queue.current = queue.current.filter((entry) => entry.key !== key);
+    if (queue.current.length !== waiting) update(key, { status: 'failed', message: 'Upload cancelled.' });
   }, [update]);
 
   const dismissFinished = useCallback(() => {
     setItems((list) => list.filter((item) => item.status === 'waiting' || item.status === 'uploading'));
   }, []);
 
-  // Files switched off: nothing queued starts, and what is sending is cancelled.
-  useEffect(() => {
+  // Files switched off: nothing queued starts, and what is sending is cancelled. A layout effect,
+  // so the switch reaches the queue as the render commits, before an upload that settles next can
+  // start the one after it.
+  useLayoutEffect(() => {
     enabled.current = options.enabled;
     if (options.enabled) { pump(); return; }
     const waiting = queue.current;
     queue.current = [];
     for (const entry of waiting) update(entry.key, { status: 'failed', message: SWITCHED_OFF });
-    for (const controller of controllers.current.values()) controller.abort();
+    for (const [key, controller] of controllers.current) {
+      stoppedByOff.current.add(key);
+      controller.abort();
+    }
   }, [options.enabled, pump, update]);
 
   // Leaving the page cancels what is still sending, and nothing queued starts after it.

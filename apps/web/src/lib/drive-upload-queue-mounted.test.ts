@@ -24,11 +24,15 @@ async function bundle(): Promise<string> {
     stdin: {
       contents: `import { createElement, useState } from 'react';
 import { createRoot } from 'react-dom/client';
+import { flushSync } from 'react-dom';
 import { useDriveUploads } from ${JSON.stringify(upload)};
 function Harness() {
   const [enabled, setEnabled] = useState(true);
   const uploads = useDriveUploads({ maxBytes: 1000000, enabled, onUploaded: () => {} });
   window.__switchOff = () => setEnabled(false);
+  // Off and straight back on, each committed at once: cancelled uploads settle after files are on again.
+  window.__offAndOn = () => { flushSync(() => setEnabled(false)); flushSync(() => setEnabled(true)); };
+  window.__cancel = (name) => uploads.cancel(uploads.items.find((item) => item.name === name).key);
   window.__add = (names) => uploads.add(names.map((name) => new File(['notes'], name, { type: 'text/plain' })), { driveId: 'd1', folderId: null });
   return createElement('ul', null, uploads.items.map((item) =>
     createElement('li', { key: item.key, 'data-name': item.name, 'data-status': item.status, 'data-message': item.message ?? '' }, item.name)));
@@ -96,6 +100,50 @@ test('mounted: files switched off while uploads wait, nothing more is sent; what
       assert.equal(item.status, 'failed', `${item.name} failed`);
       assert.equal(item.message, OFF, `${item.name} says files are off`);
     }
+    await tab.close();
+  } finally {
+    await browser.close();
+  }
+});
+
+test('mounted: files off and straight back on: what was cancelled still says files were off, nothing old restarts, and a new upload is sent', async () => {
+  const browser = await chromium.launch();
+  try {
+    const tab = await browser.newPage();
+    tab.setDefaultTimeout(6000);
+    const sent: string[] = [];
+    await tab.route('**/*', (route: any) => {
+      const request = route.request();
+      const url = new URL(request.url());
+      if (url.origin !== ORIGIN) return route.abort();
+      if (url.pathname === '/upload-queue') return route.fulfill({ contentType: 'text/html', body: '<!doctype html><html><body><div id="root"></div></body></html>' });
+      if (request.method() === 'POST' && url.pathname === '/api/drive-files') {
+        sent.push(decodeURIComponent(request.headers()['x-deft-file-name'] ?? ''));
+        return; // held
+      }
+      return route.abort();
+    });
+    await tab.goto(`${ORIGIN}/upload-queue`);
+    await tab.addScriptTag({ content: await bundle() });
+    await tab.waitForFunction(() => typeof (window as any).__add === 'function');
+
+    await tab.evaluate(() => (window as any).__add(['one.txt', 'two.txt', 'three.txt']));
+    const end = Date.now() + 5000;
+    while (sent.length < 2 && Date.now() < end) await tab.waitForTimeout(50);
+    assert.deepEqual(sent, ['one.txt', 'two.txt']);
+
+    await tab.evaluate(() => (window as any).__offAndOn());
+    await tab.waitForFunction(() => [...document.querySelectorAll('li')].every((row) => row.getAttribute('data-status') === 'failed'));
+    // Cancelling one that already ended changes nothing.
+    await tab.evaluate(() => (window as any).__cancel('three.txt'));
+    await tab.waitForTimeout(500);
+    assert.deepEqual(sent, ['one.txt', 'two.txt'], 'nothing cancelled or waiting restarts when files are on again');
+    for (const item of await itemsOf(tab)) assert.deepEqual([item.status, item.message], ['failed', OFF], `${item.name} says files were off`);
+
+    await tab.evaluate(() => (window as any).__add(['four.txt']));
+    const again = Date.now() + 5000;
+    while (sent.length < 3 && Date.now() < again) await tab.waitForTimeout(50);
+    assert.deepEqual(sent, ['one.txt', 'two.txt', 'four.txt'], 'a new upload is sent once files are on again');
     await tab.close();
   } finally {
     await browser.close();
