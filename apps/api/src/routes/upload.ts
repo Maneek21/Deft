@@ -25,6 +25,13 @@ export const UPLOAD_MAX_BODY_BYTES = MAX_ATTACHMENT_BYTES + 1024 * 1024;
 // POST /api/upload — multipart file upload (protected)
 uploadRoutes.post(
   '/',
+  async (c, next) => {
+    const user = c.get('user');
+    if (!user?.id || !user.org_id) {
+      return c.json({ error: 'Authentication required', code: 'NO_TOKEN' }, 401);
+    }
+    return next();
+  },
   bodyLimit({
     maxSize: UPLOAD_MAX_BODY_BYTES,
     onError: (c) => c.json({ error: 'File too large (max 50MB)', code: 'FILE_TOO_LARGE' }, 413),

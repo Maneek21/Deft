@@ -169,6 +169,13 @@ async function serializeClipForViewer(
 // POST /api/clips — upload a clip recording
 clipRoutes.post(
   '/',
+  async (c, next) => {
+    const user = c.get('user');
+    if (!user?.id || !user.org_id) {
+      return c.json({ error: 'Authentication required', code: 'NO_TOKEN' }, 401);
+    }
+    return next();
+  },
   bodyLimit({
     maxSize: CLIP_MAX_BODY_BYTES,
     onError: (c) => c.json({ error: 'Clip too large (max 50MB)', code: 'FILE_TOO_LARGE' }, 413),
