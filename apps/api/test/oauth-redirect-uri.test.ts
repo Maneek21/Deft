@@ -94,6 +94,25 @@ test('an empty user name is refused too', () => {
   }
 });
 
+test('control characters and spaces are refused anywhere in the URI', () => {
+  for (const uri of [
+    'https://\t/@example.test/cb',
+    'https://\r/@example.test/cb',
+    'https://\n/@example.test/cb',
+    'https://\t\\@example.test/cb',
+    'https://exa\tmple.test/cb',
+    'http://local\nhost:3999/cb',
+    'ht\ttps://example.test/cb',
+    ' https://example.test/cb',
+    'https://example.test/cb ',
+    'https://example.test/c b',
+    'https://example.test/cb\u0000',
+    'https://example.test/cb\u007f',
+  ]) {
+    assert.equal(isSafeRedirectUri(uri), false, uri);
+  }
+});
+
 test('http names its loopback host exactly as localhost, 127.0.0.1 or [::1]', () => {
   for (const uri of [
     'http://127.1/cb',

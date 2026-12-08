@@ -157,6 +157,9 @@ const LOOPBACK_HOSTS = new Set(['localhost', '127.0.0.1', '[::1]']);
  */
 export function isSafeRedirectUri(uri: string): boolean {
   if (typeof uri !== 'string' || uri.includes('#')) return false;
+  // No control characters or spaces anywhere: the URL parser drops or trims
+  // some of them, and the checks below must read the same text it reads.
+  if (/[\u0000- \u007f]/.test(uri)) return false;
   let u: URL;
   try {
     u = new URL(uri);
@@ -166,7 +169,7 @@ export function isSafeRedirectUri(uri: string): boolean {
   if (u.username || u.password || !u.hostname) return false;
   // The authority as written, right after `scheme://` (a backslash ends it, as
   // it does for the URL parser): present, and with no user name at all, not
-  // even an empty one. Extra slashes before it (`https:///@host`) leave it empty.
+  // even an empty one. It must not be empty, as it is after extra slashes.
   const authority = /^[a-z][a-z0-9+.-]*:\/\/([^/\\?#]*)/i.exec(uri)?.[1];
   if (!authority || authority.includes('@')) return false;
   if (u.protocol === 'https:') return true;
