@@ -4,7 +4,9 @@ import test, { after } from 'node:test';
 import pg from 'pg';
 import { Hono } from 'hono';
 
-import { executeActionDirect } from '../src/lib/agent-actions.js';
+import { executeActionDirect, moduleBulkCreateParamsRunnable } from '../src/lib/agent-actions.js';
+import { loadActionRequesterId } from '../src/lib/agent-action-requester.js';
+import { MODULE_MCP_WRITE_TOOLS } from '../src/lib/mcp-tools/modules.js';
 import { closeDb } from '../src/lib/db.js';
 import { humanModuleActor, installModuleFromManifest, updateModuleInstallation } from '../src/lib/module-service.js';
 import { agentRoutes } from '../src/routes/agent.js';
@@ -63,16 +65,16 @@ async function fixture(client: pg.Client) {
     await client.query(`DROP TRIGGER IF EXISTS ${trigger} ON module_records`);
     await client.query(`DROP FUNCTION IF EXISTS ${trigger}_fn()`);
   };
-  /** The web approve route, as the signed-in owner with a live web session. */
-  const approveOnWeb = async (actionId: string) => {
+  /** The web approve route, as a signed-in reviewer (the owner unless named) with a live web session. */
+  const approveOnWeb = async (actionId: string, reviewer: { id: string; role: string } = { id: ownerId, role: 'owner' }) => {
     const sid = randomUUID();
     await client.query(
       `INSERT INTO web_sessions (id, user_id, org_id, refresh_token_hash, expires_at) VALUES ($1, $2, $3, 'synthetic', now() + interval '1 hour')`,
-      [sid, ownerId, orgId],
+      [sid, reviewer.id, orgId],
     );
     const app = new Hono();
     app.use('*', async (c, next) => {
-      c.set('user', { id: ownerId, email: `bulk-failure-${suffix}@example.test`, org_id: orgId, role: 'owner', sid } as any);
+      c.set('user', { id: reviewer.id, email: `bulk-failure-${suffix}@example.test`, org_id: orgId, role: reviewer.role, sid } as any);
       await next();
     });
     app.route('/api/agent', agentRoutes);
@@ -91,13 +93,26 @@ async function fixture(client: pg.Client) {
   )).rows;
   const cleanup = async () => {
     await stopFailing().catch(() => undefined);
-    for (const table of ['web_sessions', 'attention_items', 'action_receipts', 'agent_action_approvers', 'module_mutation_receipts', 'agent_actions', 'module_record_relations', 'module_records', 'module_versions', 'module_installations', 'org_members']) {
+    for (const table of ['web_sessions', 'attention_items', 'action_receipts', 'agent_action_approvers', 'module_mutation_receipts', 'agent_actions', 'module_record_relations', 'module_records', 'module_versions', 'module_installations', 'agent_employees', 'org_members']) {
       await client.query(`DELETE FROM ${table} WHERE org_id = $1`, [orgId]).catch(() => undefined);
     }
     await client.query('DELETE FROM orgs WHERE id = $1', [orgId]).catch(() => undefined);
-    await client.query('DELETE FROM users WHERE id = $1', [ownerId]).catch(() => undefined);
+    await client.query('DELETE FROM users WHERE id = ANY($1::text[])', [[ownerId, ...extraUsers]]).catch(() => undefined);
   };
-  return { orgId, ownerId, input, failRow, stopFailing, approveOnWeb, serials, action, receipts, cleanup };
+  const extraUsers: string[] = [];
+  /** An agent employee of this workspace, as the employee MCP tools see it. */
+  const employee = async () => {
+    const userId = randomUUID();
+    const employeeId = randomUUID();
+    const slug = `bulk-failure-employee-${suffix}`;
+    extraUsers.push(userId);
+    await client.query('INSERT INTO users (id,name,email) VALUES ($1,$2,$3)', [userId, 'Made-up employee', `bulk-failure-employee-${suffix}@example.test`]);
+    await client.query(`INSERT INTO org_members (id,org_id,user_id,role) VALUES ($1,$2,$3,'member')`, [randomUUID(), orgId, userId]);
+    await client.query(`INSERT INTO agent_employees (id,org_id,user_id,name,slug,role,system_prompt,trust_level,created_by)
+      VALUES ($1,$2,$3,'Bulk failure employee',$4,'custom','Test bulk write','autonomous',$5)`, [employeeId, orgId, userId, slug, ownerId]);
+    return { userId, employeeId, slug, ctx: { org_id: orgId, employee_id: employeeId, employee_slug: slug, trust_level: 'autonomous' as const, scopes: ['write:modules'] } };
+  };
+  return { orgId, ownerId, input, failRow, stopFailing, approveOnWeb, serials, action, receipts, cleanup, employee };
 }
 
 test('a bulk create approved on the web that fails part-way is settled as failed, with its progress, and a resubmission finishes it', { skip: !canRun }, async () => {
@@ -181,6 +196,48 @@ test('a bulk create left pending after its rows were scrubbed answers 409 and st
     assert.equal(row.approval_status, 'pending');
     assert.equal(row.approved_by_user_id, null);
     assert.deepEqual(await f.serials(), []);
+  } finally {
+    await f.cleanup();
+    await client.end();
+  }
+});
+
+test('a bulk create refused before it runs (an exhausted daily budget) keeps its rows, stays pending, and runs once the budget is back', { skip: !canRun }, async () => {
+  const client = new pg.Client({ connectionString: databaseUrl });
+  await client.connect();
+  const f = await fixture(client).catch(async (error) => { await client.end(); throw error; });
+  try {
+    const worker = await f.employee();
+    const proposed = await MODULE_MCP_WRITE_TOOLS.module_record_bulk_create!(
+      { ...f.input('budget', ['ROWA', 'ROWB']), caller_employee_slug: worker.slug }, worker.ctx,
+    );
+    assert.notEqual(proposed.isError, true, proposed.content[0]?.text);
+    const actionId = JSON.parse(proposed.content[0]!.text).approval_id as string;
+    const pending = await f.action(actionId);
+    const reviewerId = await loadActionRequesterId(pending);
+    const [membership] = (await client.query('SELECT role FROM org_members WHERE org_id = $1 AND user_id = $2', [f.orgId, reviewerId])).rows;
+    const reviewer = { id: reviewerId, role: membership?.role ?? 'owner' };
+
+    // The employee has used up today's actions: the import is refused before it starts.
+    await client.query('UPDATE agent_employees SET daily_action_count = max_daily_actions WHERE id = $1', [worker.employeeId]);
+    const refused = await f.approveOnWeb(actionId, reviewer);
+    assert.equal(refused.status, 200, JSON.stringify(refused.body));
+    assert.equal(refused.body.status, 'pending', JSON.stringify(refused.body));
+    assert.equal(refused.body.retryable, true);
+    const kept = await f.action(actionId);
+    assert.equal(kept.approval_status, 'pending');
+    assert.equal(kept.executed_at, null);
+    assert.equal(moduleBulkCreateParamsRunnable(kept.params), true, 'its rows and key are kept');
+    assert.deepEqual(await f.serials(), []);
+
+    // A new day: approving it again runs it.
+    await client.query('UPDATE agent_employees SET daily_action_count = 0 WHERE id = $1', [worker.employeeId]);
+    const ran = await f.approveOnWeb(actionId, reviewer);
+    assert.equal(ran.status, 200, JSON.stringify(ran.body));
+    assert.deepEqual(await f.serials(), ['ROWA', 'ROWB']);
+    const done = await f.action(actionId);
+    assert.equal(done.approval_status, 'approved');
+    assert.equal(done.result?.status, 'completed');
   } finally {
     await f.cleanup();
     await client.end();
