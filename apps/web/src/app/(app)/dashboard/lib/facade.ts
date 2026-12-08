@@ -15,6 +15,7 @@
 import { api } from '@/lib/api';
 import { getUserTimezone } from '@/lib/time';
 import { getApprovalMutationStatus, retryableApprovalMessage } from '@/lib/agent-action-presentation';
+import { resolvePrepReportName } from './dashboard-helpers';
 
 // ───── domain types (re-exported so widgets don't import from page.tsx) ─────
 
@@ -60,6 +61,7 @@ export type TeamHealth = {
   actionItems: unknown[];
   wins: string[];
   summary: string;
+  created_at?: string | null;
 };
 
 export type OneOnePrep = {
@@ -131,54 +133,110 @@ export type DashboardCore = {
 };
 
 export type CalendarPayload = {
-  tasks: { id: string; title: string; status: string; priority: Task['priority']; project_prefix: string; number: number; timestamp: string }[];
-  events: { id: string; title: string; timestamp: string }[];
-  notes: { id: string; title: string; timestamp: string }[];
+  tasks: {
+    id: string; title: string; status: string; priority: Task['priority'];
+    project_prefix: string; project_color: string | null; number: number; due_date: string;
+  }[];
+  events: { id: string; title: string; event_type: string; url: string | null; timestamp: string; metadata: any; source: string }[];
+  notes: { id: string; title: string; icon: string | null; created_at: string }[];
 };
+
+export type FetchResult<T> =
+  | { ok: true; data: T }
+  | { ok: false; status: number; error: string };
 
 // ───── facade ─────
 
 export type WidgetApiFacade = {
   getDashboardCore: () => Promise<DashboardCore | null>;
+  getDashboardCoreResult: () => Promise<FetchResult<DashboardCore>>;
   getInsights: () => Promise<Insights | null>;
+  getInsightsResult: () => Promise<FetchResult<Insights>>;
   getAgentActivity: () => Promise<AgentActivity[]>;
+  getAgentActivityResult: () => Promise<FetchResult<AgentActivity[]>>;
   getAgentEmployees: () => Promise<AgentEmployeeBrief[]>;
   getTeamHealth: () => Promise<TeamHealth | null>;
+  getTeamHealthResult: () => Promise<FetchResult<TeamHealth | null>>;
   getOneOnePreps: () => Promise<OneOnePrep[]>;
   getCalendar: (fromIso: string, toIso: string) => Promise<CalendarPayload | null>;
+  getCalendarResult: (fromIso: string, toIso: string) => Promise<FetchResult<CalendarPayload>>;
 
   approveAgentAction: (id: string) => Promise<boolean>;
   rejectAgentAction: (id: string) => Promise<boolean>;
   generateStandup: () => Promise<Standup>;
+  generateStandupResult: () => Promise<FetchResult<Standup>>;
 };
 
-async function ok<T>(p: Promise<Response>): Promise<T | null> {
+async function fetchJson<T>(p: Promise<Response>, fallbackError: string): Promise<FetchResult<T>> {
   try {
     const res = await p;
-    if (!res.ok) return null;
-    return (await res.json()) as T;
+    if (!res.ok) {
+      const body = await res.json().catch(() => null) as { error?: unknown } | null;
+      const msg = body && typeof body.error === 'string' && body.error.trim()
+        ? body.error.trim()
+        : fallbackError;
+      return { ok: false, status: res.status, error: msg };
+    }
+    const data = (await res.json()) as T;
+    return { ok: true, data };
   } catch {
-    return null;
+    return { ok: false, status: 0, error: fallbackError };
   }
+}
+
+async function ok<T>(p: Promise<Response>): Promise<T | null> {
+  const result = await fetchJson<T>(p, 'Request failed');
+  return result.ok ? result.data : null;
 }
 
 /** Concrete facade built on the in-repo api client. Swap this impl later. */
 export const widgetApi: WidgetApiFacade = {
-  getDashboardCore: () =>
+  getDashboardCoreResult: () =>
     // Bucket "due today"/"overdue" in the viewer's timezone, not the server's.
-    ok<DashboardCore>(api.get(`/api/dashboard?tz=${encodeURIComponent(getUserTimezone())}`)),
-  getInsights: () => ok<Insights>(api.get('/api/dashboard/my-insights')),
-  getAgentActivity: async () => (await ok<AgentActivity[]>(api.get('/api/dashboard/agent-activity'))) ?? [],
+    fetchJson<DashboardCore>(
+      api.get(`/api/dashboard?tz=${encodeURIComponent(getUserTimezone())}`),
+      'Couldn\u2019t load dashboard data.',
+    ),
+  getDashboardCore: async () => {
+    const r = await widgetApi.getDashboardCoreResult();
+    return r.ok ? r.data : null;
+  },
+  getInsightsResult: () =>
+    fetchJson<Insights>(api.get('/api/dashboard/my-insights'), 'Couldn\u2019t load insights.'),
+  getInsights: async () => {
+    const r = await widgetApi.getInsightsResult();
+    return r.ok ? r.data : null;
+  },
+  getAgentActivityResult: () =>
+    fetchJson<AgentActivity[]>(api.get('/api/dashboard/agent-activity'), 'Couldn\u2019t load agent activity.'),
+  getAgentActivity: async () => {
+    const r = await widgetApi.getAgentActivityResult();
+    return r.ok ? r.data : [];
+  },
   getAgentEmployees: async () => {
     const d = await ok<{ id: string; name: string }[]>(api.get('/api/agent-employees'));
     return (d ?? []).map(e => ({ id: e.id, name: e.name }));
   },
+  getTeamHealthResult: async () => {
+    const r = await fetchJson<any>(api.get('/api/manager/team-health'), 'Couldn\u2019t load team health.');
+    if (!r.ok) return r;
+    const d = r.data;
+    if (!d) return { ok: true, data: null };
+    if (d.snapshot?.team_data) {
+      return {
+        ok: true,
+        data: {
+          ...(d.snapshot.team_data as TeamHealth),
+          created_at: typeof d.snapshot.created_at === 'string' ? d.snapshot.created_at : null,
+        },
+      };
+    }
+    if (d.healthCards) return { ok: true, data: d as TeamHealth };
+    return { ok: true, data: null };
+  },
   getTeamHealth: async () => {
-    const d = await ok<any>(api.get('/api/manager/team-health'));
-    if (!d) return null;
-    if (d.snapshot?.team_data) return d.snapshot.team_data as TeamHealth;
-    if (d.healthCards) return d as TeamHealth;
-    return null;
+    const r = await widgetApi.getTeamHealthResult();
+    return r.ok ? r.data : null;
   },
   getOneOnePreps: async () => {
     const d = await ok<any>(api.get('/api/manager/oneone-preps'));
@@ -187,16 +245,20 @@ export const widgetApi: WidgetApiFacade = {
     return preps.map((p: any) => ({
       id: p.id,
       report_id: p.report_id,
-      report_name:
-        p.prep_content?.reportName ||
-        p.prep_content?.report_name ||
-        'Team member',
+      report_name: resolvePrepReportName(p),
       prep_content: p.prep_content,
       created_at: p.created_at,
     }));
   },
-  getCalendar: (fromIso, toIso) =>
-    ok<CalendarPayload>(api.get(`/api/calendar?from=${fromIso}&to=${toIso}`)),
+  getCalendarResult: (fromIso, toIso) =>
+    fetchJson<CalendarPayload>(
+      api.get(`/api/calendar?from=${fromIso}&to=${toIso}`),
+      'Couldn\u2019t load calendar.',
+    ),
+  getCalendar: async (fromIso, toIso) => {
+    const r = await widgetApi.getCalendarResult(fromIso, toIso);
+    return r.ok ? r.data : null;
+  },
 
   approveAgentAction: async id => {
     const res = await api.post(`/api/agent/actions/${id}/approve`);
@@ -209,14 +271,16 @@ export const widgetApi: WidgetApiFacade = {
     const res = await api.post(`/api/agent/actions/${id}/reject`);
     return res.ok;
   },
+  generateStandupResult: async () => {
+    const r = await fetchJson<{ standup?: Standup }>(
+      api.post('/api/dashboard/standup'),
+      'Couldn\u2019t generate standup.',
+    );
+    if (!r.ok) return r;
+    return { ok: true, data: r.data?.standup ?? null };
+  },
   generateStandup: async () => {
-    try {
-      const res = await api.post('/api/dashboard/standup');
-      if (!res.ok) return null;
-      const j = await res.json();
-      return j.standup ?? null;
-    } catch {
-      return null;
-    }
+    const r = await widgetApi.generateStandupResult();
+    return r.ok ? r.data : null;
   },
 };

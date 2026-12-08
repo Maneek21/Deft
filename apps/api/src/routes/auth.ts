@@ -279,7 +279,7 @@ authRoutes.post('/login', async (c) => {
   // Set by the signup handler (first user -> owner) and invite acceptance. An admin can flip it manually via SQL for locked-out users.
   if (!user.email_verified) {
     return c.json({
-      error: 'Please verify your email before signing in. Check your inbox or ask an admin for a verification link.',
+      error: 'Please verify your email before signing in. Ask an owner or admin in your workspace for a verification link.',
       code: 'EMAIL_NOT_VERIFIED',
     }, 403);
   }

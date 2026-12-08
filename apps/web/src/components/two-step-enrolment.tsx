@@ -14,7 +14,7 @@ const inputStyle = {
   color: 'var(--foreground)',
 } as const;
 const primaryButton = {
-  background: 'var(--primary-container)',
+  background: 'var(--accent-fill)',
   color: '#FFFFFF',
   borderRadius: '0.5rem',
   border: 'none',

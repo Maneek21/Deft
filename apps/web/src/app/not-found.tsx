@@ -26,7 +26,7 @@ export default function NotFound() {
         href="/dashboard"
         className="h-10 px-5 flex items-center text-[0.875rem] font-medium text-white active:scale-[0.98]"
         style={{
-          background: 'var(--primary-container)',
+          background: 'var(--accent-fill)',
           borderRadius: '0.5rem',
         }}
       >

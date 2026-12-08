@@ -10,7 +10,7 @@
 //     api_keys: { anthropic: "<encrypted>", openai: "<encrypted>", openrouter: "<encrypted>" },
 //     ai_models: {
 //       classify:  { provider: "anthropic", model: "claude-haiku-4-5-20251001" },
-//       reason:    { provider: "anthropic", model: "claude-sonnet-4-20250514" },
+//       reason:    { provider: "anthropic", model: "claude-sonnet-5-5" },
 //       summarize: { ... },
 //       extract:   { ... }
 //     },
@@ -31,6 +31,7 @@ import { encrypt, decrypt } from './encryption.js';
 import { env } from './env.js';
 import { DEFAULT_DEFTY_OPENAI_MODEL, type ModelRoute } from '@deft/shared';
 import { aiProviderAddress, environmentAiAddress } from './ai-provider-address.js';
+import { DEFAULT_ANTHROPIC_REASON_MODEL } from './anthropic-model.js';
 
 export type LLMProvider = 'anthropic' | 'openai' | 'openrouter' | 'ollama';
 export type LLMTask = 'classify' | 'summarize' | 'reason' | 'extract';
@@ -127,19 +128,20 @@ export async function resolveAnthropicApiKey(orgId: string | null | undefined): 
 /**
  * Returns the Anthropic model the org has chosen for a given task, falling
  * back to llm.ts defaults if unset. Useful for the streaming bypass sites
- * that hardcode `claude-haiku-4-5-20251001` / `claude-sonnet-4-20250514`.
+ * that hardcode `claude-haiku-4-5-20251001` / `claude-sonnet-5-5`.
  */
 const HARDCODED_DEFAULTS: Record<LLMTask, string> = {
   classify: 'claude-haiku-4-5-20251001',
   summarize: 'claude-haiku-4-5-20251001',
-  reason: 'claude-sonnet-4-20250514',
+  reason: DEFAULT_ANTHROPIC_REASON_MODEL,
   extract: 'claude-haiku-4-5-20251001',
 };
 
 const FALLBACK_REASON_MODELS: Record<LLMProvider, string> = {
   anthropic: HARDCODED_DEFAULTS.reason,
   openai: DEFAULT_DEFTY_OPENAI_MODEL,
-  openrouter: 'anthropic/claude-sonnet-4',
+  // OpenRouter's slug for claude-sonnet-5-5 (its public model list, 5 Dec 2026).
+  openrouter: 'anthropic/claude-sonnet-5.5',
   ollama: 'llama3.1',
 };
 

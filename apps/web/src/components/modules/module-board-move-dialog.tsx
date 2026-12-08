@@ -18,7 +18,7 @@ export function ModuleBoardMoveDialog({ record, field, collection, manifestDiges
   const title = getModuleRecordTitle(record, collection);
   return <AppDialog open title={`Change ${field.label.toLowerCase()}`} description={title} width={460} onClose={() => { if (!busy) onClose(); }} footer={<div className="flex flex-col-reverse gap-2 sm:flex-row sm:justify-end">
     <button type="button" onClick={onClose} disabled={busy} className="min-h-10 rounded-full px-4 text-sm">Cancel</button>
-    <button type="submit" form="module-board-move" disabled={busy || value === original || (field.required && value === '')} className="min-h-10 rounded-full px-4 text-sm font-medium text-white disabled:opacity-50" style={{ background: 'var(--primary-container)' }}>{busy ? 'Saving…' : 'Save change'}</button>
+    <button type="submit" form="module-board-move" disabled={busy || value === original || (field.required && value === '')} className="min-h-10 rounded-full px-4 text-sm font-medium text-white disabled:opacity-50" style={{ background: 'var(--accent-fill)' }}>{busy ? 'Saving…' : 'Save change'}</button>
   </div>}>
     <form id="module-board-move" className="space-y-4" onSubmit={async (event) => {
       event.preventDefault();

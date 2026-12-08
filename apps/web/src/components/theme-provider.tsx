@@ -1,13 +1,23 @@
 'use client';
 
-import { createContext, useContext, useEffect, useState } from 'react';
+import { createContext, useContext, useEffect, useMemo, useState } from 'react';
 
 type Theme = 'light' | 'dark';
 
-const ThemeContext = createContext<{
+type ThemeContextValue = {
   theme: Theme;
   toggleTheme: () => void;
-}>({ theme: 'light', toggleTheme: () => {} });
+};
+
+const noop = () => {};
+
+// What readers see before mount: the same value the context default gave
+// them when no provider was rendered yet. The provider itself is rendered
+// from the first paint, so the tree under it (AuthProvider and every page)
+// mounts once, not a second time after mount (164 SPEED-002).
+const PRE_MOUNT: ThemeContextValue = { theme: 'light', toggleTheme: noop };
+
+const ThemeContext = createContext<ThemeContextValue>({ theme: 'light', toggleTheme: noop });
 
 export function useTheme() {
   return useContext(ThemeContext);
@@ -33,14 +43,13 @@ export function ThemeProvider({ children }: { children: React.ReactNode }) {
     localStorage.setItem('deft-theme', theme);
   }, [theme, mounted]);
 
-  const toggleTheme = () => setTheme((t) => (t === 'light' ? 'dark' : 'light'));
-
-  if (!mounted) {
-    return <>{children}</>;
-  }
+  const value = useMemo<ThemeContextValue>(
+    () => ({ theme, toggleTheme: () => setTheme((t) => (t === 'light' ? 'dark' : 'light')) }),
+    [theme],
+  );
 
   return (
-    <ThemeContext.Provider value={{ theme, toggleTheme }}>
+    <ThemeContext.Provider value={mounted ? value : PRE_MOUNT}>
       {children}
     </ThemeContext.Provider>
   );

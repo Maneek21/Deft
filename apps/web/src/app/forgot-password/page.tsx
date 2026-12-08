@@ -30,7 +30,7 @@ export default function ForgotPasswordPage() {
           </h1>
 
           <p className="text-[0.875rem] leading-relaxed" style={{ color: 'var(--on-surface-variant)' }}>
-            Self-hosted Deft doesn't send password emails. To reset your password, ask any owner or admin in your workspace to open <strong style={{ color: 'var(--on-surface)' }}>Settings → People</strong>, open your name, choose <strong style={{ color: 'var(--on-surface)' }}>Recovery link</strong> under Admin actions, and share the link it generates.
+            Deft doesn't send password emails. To reset your password, ask any owner or admin in your workspace to open <strong style={{ color: 'var(--on-surface)' }}>Settings → People</strong>, open your name, choose <strong style={{ color: 'var(--on-surface)' }}>Recovery link</strong> under Admin actions, and share the link it generates.
           </p>
 
           <p className="text-[0.8125rem] leading-relaxed" style={{ color: 'var(--on-surface-variant)' }}>
@@ -40,7 +40,7 @@ export default function ForgotPasswordPage() {
           <Link
             href="/login"
             className="w-full h-11 font-semibold text-[0.875rem] mt-2 active:scale-[0.98] flex items-center justify-center"
-            style={{ background: 'var(--primary-container)', color: '#FFFFFF', borderRadius: '0.5rem' }}
+            style={{ background: 'var(--accent-fill)', color: '#FFFFFF', borderRadius: '0.5rem' }}
           >
             Back to sign in
           </Link>

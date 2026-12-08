@@ -231,7 +231,7 @@ function Avatar({ member, size = 'md' }: { member: Pick<DirectoryMember, 'name' 
   return (
     <div
       className={`${classes} shrink-0 overflow-hidden rounded-full flex items-center justify-center font-semibold text-white`}
-      style={{ background: member.kind === 'agent' ? 'var(--primary-container)' : 'var(--avatar-bg)' }}
+      style={{ background: member.kind === 'agent' ? 'var(--accent-fill)' : 'var(--avatar-bg)' }}
     >
       {member.avatar_url ? (
         <img src={member.avatar_url} alt="" className="h-full w-full object-cover" />
@@ -645,7 +645,7 @@ export default function MembersPage() {
       <div className="mx-auto max-w-[1180px] space-y-4 p-4 sm:p-6">
         <div className="flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between">
           <div className="min-w-0 flex-1">
-            <h2 className="section-title" style={{ fontFamily: 'var(--font-heading)' }}>People</h2>
+            <h1 className="section-title" style={{ fontFamily: 'var(--font-heading)' }}>People</h1>
             <p className="mt-1 max-w-2xl text-[13px] leading-relaxed" style={{ color: 'var(--muted)' }}>
               Manage humans, agent employees, pending invites, access recovery, and workspace offboarding from one place.
             </p>
@@ -654,7 +654,7 @@ export default function MembersPage() {
             <button
               onClick={() => { setShowInvite(!showInvite); setShareLink(null); showInviteError(''); }}
               className="inline-flex h-9 shrink-0 items-center justify-center gap-2 whitespace-nowrap rounded-lg px-3 text-[12px] font-semibold"
-              style={{ background: 'var(--primary-container)', color: 'white', fontFamily: 'var(--font-heading)' }}
+              style={{ background: 'var(--accent-fill)', color: 'white', fontFamily: 'var(--font-heading)' }}
             >
               <UserPlus size={14} />
               <span className="lg:hidden">Invite</span>
@@ -725,7 +725,7 @@ export default function MembersPage() {
                 type="submit"
                 disabled={inviteLoading}
                 className="h-9 rounded-md px-4 text-[12px] font-semibold disabled:opacity-50"
-                style={{ background: 'var(--primary-container)', color: 'white' }}
+                style={{ background: 'var(--accent-fill)', color: 'white' }}
               >
                 {inviteLoading ? 'Generating...' : 'Generate'}
               </button>
@@ -757,7 +757,7 @@ export default function MembersPage() {
                 type="button"
                 onClick={copyShareLink}
                 className="inline-flex h-9 items-center justify-center gap-1.5 rounded-md px-3 text-[12px] font-semibold"
-                style={{ background: copied ? 'var(--primary-container)' : 'var(--surface)', color: copied ? 'white' : 'var(--foreground)', border: '1px solid var(--border)' }}
+                style={{ background: copied ? 'var(--accent-fill)' : 'var(--surface)', color: copied ? 'white' : 'var(--foreground)', border: '1px solid var(--border)' }}
               >
                 {copied ? <Check size={12} /> : <Copy size={12} />}
                 {copied ? 'Copied' : 'Copy'}
@@ -787,7 +787,7 @@ export default function MembersPage() {
                       onClick={() => setFilter(f)}
                       className="shrink-0 rounded-md px-2.5 py-1.5 text-[12px] font-semibold transition"
                       style={{
-                        background: filter === f ? 'var(--primary-container)' : 'transparent',
+                        background: filter === f ? 'var(--accent-fill)' : 'transparent',
                         color: filter === f ? 'white' : 'var(--foreground-secondary)',
                       }}
                     >
