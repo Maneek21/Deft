@@ -288,10 +288,11 @@ test('agent access still decides Defty\'s and an agent employee\'s bulk creates,
     assert.notEqual(deftyAnswer.body.status, 'approved', JSON.stringify(deftyAnswer.body));
     const employeeRow = await f.action(employee.approval_id);
     const employeeReviewer = await loadActionRequesterId(employeeRow);
+    // Turning agent access off closed the employee's pending proposal; its reviewer cannot revive it.
+    assert.equal(employeeRow.approval_status, 'expired');
+    assert.match(employeeRow.error ?? '', /Write access to this app was turned off before this action was reviewed/);
     const employeeAnswer = await approveAction(employee.approval_id, employeeReviewer);
     assert.notEqual(employeeAnswer.status, 'approved', JSON.stringify(employeeAnswer));
-    // Refused for agent access, not for want of a reviewer.
-    assert.match(JSON.stringify(employeeAnswer) + JSON.stringify(await f.action(employee.approval_id)), /Agent access is not turned on for this app/);
     for (const actionId of [defty.actionId, employee.approval_id as string]) {
       const row = await f.action(actionId);
       // Neither is a person's row, so neither can run as a person.
