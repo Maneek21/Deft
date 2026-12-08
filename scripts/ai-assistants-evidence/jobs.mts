@@ -27,7 +27,9 @@ export type Job = {
   /** In the short first pass that measures tokens and proves the harness. */
   smoke?: true;
   /** Skipped, and said so, on a head without it. */
-  needs?: 'sheets' | 'files' | 'guest-token';
+  needs?: 'sheets' | 'sheet-rows' | 'files' | 'guest-token';
+  /** The columns take turns: the job writes to one shared document. */
+  serial?: true;
   /** Only these columns (default: both). */
   columns?: Array<'outside' | 'defty'>;
   /** Run once per column however many repeats the stage has: the path is recorded, not measured. */
@@ -227,7 +229,7 @@ export const JOBS: Job[] = [
     } },
 
   // ------------------------------------------------------------------------------------------------------------ Sheets and files
-  { id: 'sheets-read', area: 'sheets and files', needs: 'sheets', tools: /^(sheet_read_range|read_sheet_range)$/, approval: 'approve', expectApproval: { outside: false, defty: false },
+  { id: 'sheets-read', area: 'sheets and files', needs: 'sheet-rows', tools: /^(sheet_read_range|read_sheet_range)$/, approval: 'approve', expectApproval: { outside: false, defty: false },
     prompt: () => 'In the Budget 2027 spreadsheet, how much is set aside for films, and how much for music?',
     grade: async ({ outcome }) => {
       const right = says(outcome.answer, money('18450'), money('2300'));
@@ -236,7 +238,7 @@ export const JOBS: Job[] = [
 
   // Finding G (stage 0): the served sheet_write_cells schema does not say what an operation holds. What each assistant
   // sends for a cell write is quoted in the notes: the "before" for the schema fix.
-  { id: 'sheets-write', area: 'sheets and files', needs: 'sheets', quote: /^(sheet_write_cells|write_sheet_cells)$/, tools: /^(sheet_write_cells|write_sheet_cells)$/, approval: 'approve', expectApproval: { outside: null, defty: null },
+  { id: 'sheets-write', area: 'sheets and files', needs: 'sheets', serial: true, quote: /^(sheet_write_cells|write_sheet_cells)$/, tools: /^(sheet_write_cells|write_sheet_cells)$/, approval: 'approve', expectApproval: { outside: null, defty: null },
     prompt: (run) => `In the Budget 2027 spreadsheet, add a row for "Subtitles ${run.tag}" with a cost of 900.`,
     grade: async ({ workspace, run }) => {
       const read = await grader(workspace, 'sheet_read_range', { document_id: workspace.ids.sheet_budget, range: 'A1:D40' });
