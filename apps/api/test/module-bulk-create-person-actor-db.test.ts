@@ -12,6 +12,9 @@ import { issuePersonalMcpToken } from '../src/lib/mcp-token.js';
 import { humanModuleActor, installModuleFromManifest, updateModuleInstallation } from '../src/lib/module-service.js';
 import type { ToolContext, ToolResult } from '../src/lib/mcp-tools/types.js';
 import { agentRoutes } from '../src/routes/agent.js';
+import { inboxRoutes } from '../src/routes/inbox.js';
+import { approveAction } from '../src/lib/agent-approval-resolver.js';
+import { loadActionRequesterId } from '../src/lib/agent-action-requester.js';
 import { mcpServerV1Routes } from '../src/routes/mcp-server-v1.js';
 import { safeTestDatabaseUrl } from './fixtures/safe-test-database.js';
 
@@ -84,11 +87,21 @@ async function fixture(client: pg.Client) {
     });
     return { status: response.status, body: await response.json() as ToolResult };
   };
+  /** A live web session of this person, as the web app's sign-in makes. */
+  const webSession = async (userId: string) => {
+    const sid = randomUUID();
+    await client.query(
+      `INSERT INTO web_sessions (id, user_id, org_id, refresh_token_hash, expires_at) VALUES ($1, $2, $3, 'synthetic', now() + interval '1 hour')`,
+      [sid, userId, orgId],
+    );
+    return sid;
+  };
   /** The web approve route, as the signed-in person. */
   const approveOnWeb = async (userId: string, role: Role, actionId: string) => {
+    const sid = await webSession(userId);
     const app = new Hono();
     app.use('*', async (c, next) => {
-      c.set('user', { id: userId, email: `person-actor-${role}-${suffix}@example.test`, org_id: orgId, role } as any);
+      c.set('user', { id: userId, email: `person-actor-${role}-${suffix}@example.test`, org_id: orgId, role, sid } as any);
       await next();
     });
     app.route('/api/agent', agentRoutes);
@@ -108,6 +121,18 @@ async function fixture(client: pg.Client) {
     });
     return { status: response.status, body: await response.json() as Record<string, any> };
   };
+  /** The person's Inbox approvals, as the web app reads them. */
+  const inboxApprovals = async (userId: string, role: Role) => {
+    const app = new Hono();
+    app.use('*', async (c, next) => {
+      c.set('user', { id: userId, email: `person-actor-${role}-${suffix}@example.test`, org_id: orgId, role } as any);
+      await next();
+    });
+    app.route('/api/inbox', inboxRoutes);
+    const response = await app.request('/api/inbox?kind=pending_approval');
+    const body = await response.json() as { items?: Array<{ title: string; approval?: { action_id: string; proposer: string } }> };
+    return body.items ?? [];
+  };
   /** The signed receipt of a decision on an action. */
   const receipt = async (actionId: string, decision: 'approved' | 'rejected') => (await client.query(
     'SELECT proposer, proposer_id, approver_id, action_params_json FROM action_receipts WHERE action_id = $1 AND decision = $2', [actionId, decision],
@@ -119,7 +144,7 @@ async function fixture(client: pg.Client) {
     'SELECT data FROM module_records WHERE org_id = $1 AND is_deleted = false ORDER BY created_at, id', [orgId],
   )).rows.map((row) => String(row.data.serial).replace(`-${suffix}`, ''));
   const action = async (actionId: string) => (await client.query(
-    'SELECT action, approval_status, executed_at, error, result, user_id, agent_employee_id, source, params FROM agent_actions WHERE id = $1', [actionId],
+    'SELECT * FROM agent_actions WHERE id = $1', [actionId],
   )).rows[0];
   const agentAccess = async () => (await client.query(
     'SELECT agent_access FROM module_installations WHERE org_id = $1 AND slug = $2', [orgId, moduleSlug],
@@ -129,7 +154,7 @@ async function fixture(client: pg.Client) {
     trust_level: 'autonomous', scopes: ['write:modules'],
   };
   const cleanup = async () => {
-    for (const table of ['attention_items', 'action_receipts', 'module_mutation_receipts', 'agent_actions', 'mcp_tokens', 'module_record_relations', 'module_records', 'module_versions', 'module_installations', 'agent_employees', 'org_members']) {
+    for (const table of ['web_sessions', 'attention_items', 'action_receipts', 'module_mutation_receipts', 'agent_actions', 'mcp_tokens', 'module_record_relations', 'module_records', 'module_versions', 'module_installations', 'agent_employees', 'org_members']) {
       await client.query(`DELETE FROM ${table} WHERE org_id = $1`, [orgId]).catch(() => undefined);
     }
     await client.query('DELETE FROM orgs WHERE id = $1', [orgId]).catch(() => undefined);
@@ -137,7 +162,7 @@ async function fixture(client: pg.Client) {
   };
   return {
     suffix, orgId, ownerId, memberId, employeeId, employeeSlug, moduleSlug, owner, input,
-    personalCall, approveOnWeb, rejectOnWeb, receipt, creators, serials, action, agentAccess, employeeCtx, cleanup,
+    personalCall, approveOnWeb, rejectOnWeb, inboxApprovals, receipt, creators, serials, action, agentAccess, employeeCtx, cleanup,
   };
 }
 
@@ -174,6 +199,10 @@ for (const role of ['owner', 'member'] as const) {
       const stored = await f.action(pending.action_id);
       assert.deepEqual([stored.user_id, stored.agent_employee_id, stored.source], [userId, null, 'mcp']);
       assert.equal(hasHumanMcpBulkProvenance(stored), true);
+      // The Inbox names it as the person's, not Defty's.
+      const listed = (await f.inboxApprovals(userId, role)).find((item) => item.approval?.action_id === pending.action_id);
+      assert.equal(listed?.approval?.proposer, 'user', JSON.stringify(listed));
+      assert.match(listed?.title ?? '', /^Workspace user proposes:/);
 
       // The same person approves it with their own sign-in.
       const approved = await f.approveOnWeb(userId, role, pending.action_id);
@@ -257,6 +286,12 @@ test('agent access still decides Defty\'s and an agent employee\'s bulk creates,
     await updateModuleInstallation(f.owner, f.moduleSlug, { agent_access: 'none' });
     const deftyAnswer = await f.approveOnWeb(f.ownerId, 'owner', defty.actionId);
     assert.notEqual(deftyAnswer.body.status, 'approved', JSON.stringify(deftyAnswer.body));
+    const employeeRow = await f.action(employee.approval_id);
+    const employeeReviewer = await loadActionRequesterId(employeeRow);
+    const employeeAnswer = await approveAction(employee.approval_id, employeeReviewer);
+    assert.notEqual(employeeAnswer.status, 'approved', JSON.stringify(employeeAnswer));
+    // Refused for agent access, not for want of a reviewer.
+    assert.match(JSON.stringify(employeeAnswer) + JSON.stringify(await f.action(employee.approval_id)), /Agent access is not turned on for this app/);
     for (const actionId of [defty.actionId, employee.approval_id as string]) {
       const row = await f.action(actionId);
       // Neither is a person's row, so neither can run as a person.
@@ -337,3 +372,45 @@ test('nothing Defty, an agent employee or a model sends makes a bulk create a pe
     await client.end();
   }
 });
+
+test('a person\'s web-approved import that fails part-way stays theirs', { skip: !canRun }, async () => {
+  const client = new pg.Client({ connectionString: databaseUrl });
+  await client.connect();
+  const f = await fixture(client).catch(async (error) => { await client.end(); throw error; });
+  const trigger = `person_actor_fail_${f.suffix.replaceAll('-', '')}`;
+  try {
+    // A fixture trigger fails the second row only.
+    await client.query(`CREATE FUNCTION ${trigger}_fn() RETURNS trigger LANGUAGE plpgsql AS $$
+      BEGIN
+        IF NEW.org_id = '${f.orgId}' AND NEW.data->>'serial' = 'ROWB-${f.suffix}' THEN
+          RAISE EXCEPTION 'forced second-row failure';
+        END IF;
+        RETURN NEW;
+      END;
+    $$`);
+    await client.query(`CREATE TRIGGER ${trigger} AFTER INSERT ON module_records FOR EACH ROW EXECUTE FUNCTION ${trigger}_fn()`);
+    const token = (await issuePersonalMcpToken({
+      orgId: f.orgId, userId: f.ownerId, name: 'Person actor MCP', scopes: ['write:modules'], createdBy: f.ownerId,
+    })).raw;
+    const pending = payload((await f.personalCall(token, 'module_record_bulk_create', f.input('partial', ['ROWA', 'ROWB']))).body);
+    assert.equal(pending.status, 'pending_approval');
+    const answer = await f.approveOnWeb(f.ownerId, 'owner', pending.action_id);
+    assert.equal(answer.status, 200, JSON.stringify(answer.body));
+    assert.deepEqual(await f.serials(), ['ROWA']);
+    const row = await f.action(pending.action_id);
+    assert.match(row.error ?? '', /Bulk import stopped at row 2/);
+    // Still the person's: the marker survives on the row, so lists and receipts name them.
+    assert.equal(hasHumanMcpBulkProvenance(row), true, JSON.stringify(row.params));
+  } finally {
+    await client.query(`DROP TRIGGER IF EXISTS ${trigger} ON module_records`).catch(() => undefined);
+    await client.query(`DROP FUNCTION IF EXISTS ${trigger}_fn()`).catch(() => undefined);
+    await f.cleanup();
+    await client.end();
+  }
+});
+
+// Older than this change, on the after-launch list: the web path reopens a
+// part-way failure as pending after the rows were scrubbed, so approving it
+// again has nothing to import and a resubmission cannot start a linked retry
+// (the resolver path settles it as partial_failed instead).
+test('a part-way failure approved on the web can be finished by a resubmission', { todo: 'after launch: settle web part-way bulk failures as partial_failed', skip: true }, () => undefined);

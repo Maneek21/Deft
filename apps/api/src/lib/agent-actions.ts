@@ -3565,7 +3565,13 @@ export async function executeAction(
         result: partialBulkResult,
         after_state: partialBulkResult,
         error: msg,
-        params: terminalModuleBulkCreateParams(params, orgId, userId, agentEmployeeId ?? undefined),
+        params: terminalModuleBulkCreateParams(
+          params,
+          orgId,
+          userId,
+          agentEmployeeId ?? undefined,
+          options?.trustedHumanMcpPrincipal ? humanMcpPrincipal(params) : null,
+        ),
         executed_at: new Date(),
       }).where(and(eq(agentActions.id, actionId), eq(agentActions.org_id, orgId)));
     } else {
