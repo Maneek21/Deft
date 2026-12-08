@@ -274,3 +274,41 @@ test('an authorization code is exchanged once, also when the requests arrive tog
   const after = await client!.query('SELECT count(*)::int AS n, count(revoked_at)::int AS revoked FROM oauth_grants WHERE client_id = $1', [clientId]);
   assert.deepEqual(after.rows[0], { n: 1, revoked: 0 });
 });
+
+test('the routes check the redirect URI exactly as sent: no space or control character is trimmed or dropped first', async (t) => {
+  if (unavailable) return t.skip(unavailable);
+  const clientCount = async () => (await client!.query('SELECT count(*)::int AS n FROM oauth_clients WHERE client_name LIKE $1', [`${CLIENT_NAME}%`])).rows[0].n as number;
+  const before = await clientCount();
+  for (const uri of [' https://example.test/cb', 'https://example.test/cb ', 'https://example.test/cb\n', 'http://local\thost/cb', 'ht\ttps://example.test/cb']) {
+    const res = await register(uri);
+    assert.equal(res.status, 400, JSON.stringify(uri));
+  }
+  const mixed = await post('/oauth/register', { client_name: `${CLIENT_NAME} mixed spaces`, redirect_uris: ['https://example.test/cb', ' https://example.test/other'] });
+  assert.equal(mixed.status, 400);
+  assert.equal(await clientCount(), before, 'no client is stored');
+
+  // A registered client asking for its URI with a space or tab added gets nothing.
+  const uri = 'https://binding.example.test/cb';
+  const registered = await register(uri);
+  assert.equal(registered.status, 201);
+  const { client_id: clientId } = await registered.json() as { client_id: string };
+  const verifier = `verifier-${randomUUID()}`;
+  for (const altered of [` ${uri}`, `${uri}\t`, uri.replace('binding', 'bind\ning'), uri.replace('https', 'ht\ttps')]) {
+    const params = authorizeParams(clientId, altered, verifier);
+    const preview = await app.request(`/api/oauth/authorize/preview?${new URLSearchParams(params)}`);
+    assert.equal(preview.status, 400, `${JSON.stringify(altered)}: preview`);
+    const allow = await post('/api/oauth/authorize', { ...params, scope: 'read:workspace' });
+    assert.equal(allow.status, 400, `${JSON.stringify(altered)}: allow`);
+    assert.equal(Object.hasOwn(await allow.json() as object, 'redirect_to'), false);
+  }
+  assert.equal(await codesFor(clientId), 0, 'no code is issued');
+
+  // A code issued for the exact URI is not exchanged against an altered one.
+  const allow = await post('/api/oauth/authorize', { ...authorizeParams(clientId, uri, verifier), scope: 'read:workspace' });
+  assert.equal(allow.status, 200);
+  const code = new URL(((await allow.json()) as { redirect_to: string }).redirect_to).searchParams.get('code');
+  const token = await post('/oauth/token', { grant_type: 'authorization_code', client_id: clientId, code, redirect_uri: ` ${uri}`, code_verifier: verifier });
+  assert.equal(token.status, 400);
+  const grants = await client!.query('SELECT count(*)::int AS n FROM oauth_grants WHERE client_id = $1', [clientId]);
+  assert.equal(grants.rows[0].n, 0, 'no grant');
+});
