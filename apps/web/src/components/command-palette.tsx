@@ -413,7 +413,7 @@ export function CommandPalette() {
         >
           <div
             className="flex items-center justify-center w-6 h-6 rounded-md flex-shrink-0"
-            style={{ background: 'var(--primary-container)' }}
+            style={{ background: 'var(--accent-fill)' }}
           >
             <Search size={12} strokeWidth={2} style={{ color: '#fff' }} />
           </div>
