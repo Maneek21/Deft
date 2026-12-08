@@ -68,6 +68,16 @@ test('the same row twice in one list is two chips, and the first keeps its own k
   // A count never meets a row whose own id ends in one.
   const counted = attentionChipKeys([item, item, approval('act-1#2'), approval('act-1#2')]);
   assert.equal(new Set(counted).size, 4);
+  // And never takes that row's own key: the row keeps it, wherever it stands.
+  const suffixed = approval('act-1#2');
+  for (const list of [[item, item, suffixed], [item, suffixed, item], [suffixed, item, item]]) {
+    const listed = attentionChipKeys(list);
+    assert.equal(new Set(listed).size, 3);
+    assert.equal(listed[list.indexOf(suffixed)], 'agent_approval:action:act-1#2');
+    assert.equal(listed[list.indexOf(item)], 'agent_approval:action:act-1');
+  }
+  const taskTwice: DashboardAttention = { ...task, task_id: 'task-1#2' };
+  assert.equal(attentionChipKeys([task, task, taskTwice])[2], 'overdue_task:task:task-1#2');
 });
 
 test('every key in a mixed list is different', () => {

@@ -26,16 +26,22 @@ export function attentionChipKey(item: DashboardAttention, position: number): st
 /**
  * The keys of a whole list of chips. A row the list names twice is two chips:
  * the first keeps the row's key, and a repeat adds a count (#2, #3, and on
- * past any key already given). So no two chips share a key, and a row's key
- * still does not depend on its place in the list.
+ * past any key already given and any row's own key). So no two chips share a
+ * key, and a row's first chip has its own key wherever it stands in the list.
  */
 export function attentionChipKeys(items: readonly DashboardAttention[]): string[] {
+  const own = items.map((item, position) => attentionChipKey(item, position));
+  // Every row's own key is kept for that row, so no repeat's count can take it.
+  const reserved = new Set(own);
   const used = new Set<string>();
-  return items.map((item, position) => {
-    const own = attentionChipKey(item, position);
-    let key = own;
-    for (let count = 2; used.has(key); count++) key = `${own}#${count}`;
-    used.add(key);
-    return key;
+  return own.map((key) => {
+    if (!used.has(key)) {
+      used.add(key);
+      return key;
+    }
+    let repeat = key;
+    for (let count = 2; used.has(repeat) || reserved.has(repeat); count++) repeat = `${key}#${count}`;
+    used.add(repeat);
+    return repeat;
   });
 }
