@@ -147,11 +147,19 @@ const SAFE_INTEGER_BOUNDS = new Set([Number.MAX_SAFE_INTEGER, Number.MIN_SAFE_IN
 /**
  * A pattern for "between `min` and `max` characters once the spaces around it are removed" (`min` at least 1).
  * `\s` is the same set of characters that trimming removes.
+ *
+ * A character is a Unicode code point, as the parser counts them (and as a JSON Schema length does): an emoji is
+ * one, not the two code units JavaScript stores it in. The pattern has to count that way whether or not the client
+ * reads it in Unicode mode, so a character is written out here: a surrogate pair, or a lone leading surrogate (one
+ * not followed by its pair, so a pair is never split in two), or anything else.
  */
 export function trimmedLengthPattern(min: number, max: number): string {
-  if (max <= 1) return '^\\s*\\S\\s*$';
-  const inner = `[\\s\\S]{${Math.max(0, min - 2)},${max - 2}}\\S`;
-  return min >= 2 ? `^\\s*\\S${inner}\\s*$` : `^\\s*\\S(?:${inner})?\\s*$`;
+  const pair = '[\\uD800-\\uDBFF][\\uDC00-\\uDFFF]|[\\uD800-\\uDBFF](?![\\uDC00-\\uDFFF])';
+  const any = `(?:${pair}|[^\\uD800-\\uDBFF])`;
+  const solid = `(?:${pair}|[^\\s\\uD800-\\uDBFF])`;
+  if (max <= 1) return `^\\s*${solid}\\s*$`;
+  const inner = `${any}{${Math.max(0, min - 2)},${max - 2}}${solid}`;
+  return min >= 2 ? `^\\s*${solid}${inner}\\s*$` : `^\\s*${solid}(?:${inner})?\\s*$`;
 }
 
 /** The generated schema, tidied for the clients that read it. */

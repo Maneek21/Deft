@@ -144,24 +144,34 @@ test('a string the parser trims is described by its length without the spaces ar
   ];
   const tab = String.fromCharCode(9);
   const newline = String.fromCharCode(10);
+  const emoji = String.fromCodePoint(0x1f600);
+  const halfEmoji = String.fromCharCode(0xd83d);
   let compared = 0;
   for (const { where, node, min, max, hold } of fields) {
     assert.equal(node.type, 'string', `${where}: a string`);
     assert.deepEqual([node.minLength, node.maxLength], [undefined, undefined], `${where}: no length that would count the spaces around it`);
-    const pattern = new RegExp(node.pattern);
     const values = [
       '', ' ', '   ', tab, newline,
       'x'.repeat(min), 'x'.repeat(Math.max(0, min - 1)), 'x'.repeat(max), 'x'.repeat(max + 1),
       `  ${'x'.repeat(min)}  `, `${tab}${'x'.repeat(max)}${newline}`, ` ${'x'.repeat(max + 1)} `,
       `${' '.repeat(max)}${'x'.repeat(min)}`, `x${' '.repeat(Math.max(0, max - 2))}x`, `x${' '.repeat(max - 1)}x`,
+      // A character is a code point, as the parser counts: an emoji is one, though JavaScript stores it as two units.
+      emoji.repeat(Math.max(0, min - 1)), emoji.repeat(min), emoji.repeat(max), emoji.repeat(max + 1), ` ${emoji.repeat(max)} `,
+      // Half an emoji on its own (not valid text, but a string can hold it) is one character too.
+      halfEmoji.repeat(min), halfEmoji.repeat(max + 1),
     ];
-    for (const value of values) {
-      assert.equal(pattern.test(value), accepted(hold(value)), `${where}: the schema and the parser agree on ${JSON.stringify(value)}`);
-      compared += 1;
+    // A client may read the pattern in Unicode mode or not; it has to mean the same either way.
+    for (const flags of ['', 'u']) {
+      const pattern = new RegExp(node.pattern, flags);
+      for (const value of values) {
+        const shown = [...value].map((character) => character.codePointAt(0)!.toString(16)).join(' ');
+        assert.equal(pattern.test(value), accepted(hold(value)), `${where}: the schema (flags "${flags}") and the parser agree on [${shown}]`);
+        compared += 1;
+      }
     }
     assert.match(String(node.description), /spaces around it are ignored/);
   }
-  assert.equal(compared, 7 * 15);
+  assert.equal(compared, 7 * 22 * 2);
   // A string the parser does not trim keeps its plain length.
   assert.equal(column.properties.name.maxLength, label);
 });
