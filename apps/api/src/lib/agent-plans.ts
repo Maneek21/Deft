@@ -34,7 +34,7 @@ import { documentToolCallForStorage, editDocumentInputForStorage, omittedText, s
 import { isDraftTextAction, scrubDocumentDraftItems, settledDocumentDraftParamsSql } from './document-draft-params.js';
 import { isCanonicalDeftyEmployee } from './defty-identity.js';
 import type { TrustLevel } from './agent-approval.js';
-import { getIO } from '../socket.js';
+import { emitTaskAgentProgress } from '../socket.js';
 import { getMCPToolsForAgent } from './mcp-tools.js';
 import { getActiveAgentToolPolicy } from './agent-tool-policy.js';
 import {
@@ -1059,8 +1059,8 @@ async function executePlanUnlocked(
   const planTaskId =
     typeof (context as any)?.task_id === 'string' ? ((context as any).task_id as string) : null;
   const totalSteps = steps.length;
-  // Every org socket receives the step position and status only; step text
-  // and errors stay with the plan (its requester reads them from the plan).
+  // Readers of the task receive step position, description, and status;
+  // non-reading org members receive ids and status only (emitTaskAgentProgress).
   const emitTaskProgress = (
     stepIndex: number,
     _stepDescription: string,
@@ -1068,9 +1068,7 @@ async function executePlanUnlocked(
     _error?: string,
   ) => {
     if (!planTaskId) return;
-    const io = getIO();
-    if (!io) return;
-    io.to(`org:${orgId}`).emit('task:agent_progress', {
+    emitTaskAgentProgress(orgId, {
       task_id: planTaskId,
       agent_employee_id: plan.agent_employee_id ?? null,
       step_index: stepIndex,

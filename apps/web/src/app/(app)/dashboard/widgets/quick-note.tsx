@@ -24,6 +24,7 @@ function QuickNoteWidget({ config, onConfigChange }: WidgetProps<QuickNoteConfig
 
   return (
     <textarea
+      aria-label="Quick note"
       value={local}
       onChange={e => setLocal(e.target.value)}
       onMouseDown={e => e.stopPropagation()}

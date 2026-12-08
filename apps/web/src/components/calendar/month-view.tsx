@@ -92,7 +92,7 @@ export function MonthView({
                     className={`text-[11px] font-medium w-6 h-6 flex items-center justify-center rounded-full ${isToday ? 'font-bold' : ''}`}
                     style={{
                       color: isToday ? 'white' : 'var(--text-primary)',
-                      background: isToday ? 'var(--primary-container)' : 'transparent',
+                      background: isToday ? 'var(--accent-fill)' : 'transparent',
                     }}
                   >
                     {date.getDate()}

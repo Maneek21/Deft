@@ -112,7 +112,7 @@ export function ExperienceRunReview({ initial, refresh, onClose, returnFocusRef 
       : 'Review the latest outcome and recovery details.'} width={620}
     footer={<div className="flex flex-wrap justify-end gap-2"><button className="deft-pill min-h-11" onClick={onClose}>Close</button>
       {target.approvalId && <><button className="deft-pill min-h-11" disabled={busy || uncertain} onClick={() => void decide('reject')}>Reject request</button>
-        <button className="deft-pill min-h-11 disabled:opacity-50" style={{ background: 'var(--primary-container)', color: 'var(--on-primary-container)' }} disabled={busy || uncertain || reviewed?.runId !== target.runId || reviewed.bindingId !== target.bindingId} onClick={() => void decide('approve')}>Approve request</button></>}
+        <button className="deft-pill min-h-11 disabled:opacity-50" style={{ background: 'var(--accent-fill)', color: 'var(--on-primary-container)' }} disabled={busy || uncertain || reviewed?.runId !== target.runId || reviewed.bindingId !== target.bindingId} onClick={() => void decide('approve')}>Approve request</button></>}
     </div>}>
     <ExperienceRequestStatus state={target.state} uncertain={uncertain} />
     {target.approvalId && !uncertain && <RuntimeAppInputReview compact key={reviewEpoch} runId={target.runId} bindingId={target.bindingId} busy={busy} onReviewed={onReviewed} />}

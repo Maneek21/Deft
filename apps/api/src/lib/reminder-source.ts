@@ -1,4 +1,4 @@
-import { and, eq } from 'drizzle-orm';
+import { and, eq, inArray } from 'drizzle-orm';
 import { messages, spaceMembers, spaces } from '@deft/db/schema';
 import { db } from './db.js';
 import { toPlainText, truncatePlainText } from './plain-text.js';
@@ -19,7 +19,26 @@ export async function loadVisibleReminderSource(params: {
   orgId: string;
   userId: string;
 }): Promise<VisibleReminderSource | null> {
-  const [source] = await db
+  const sources = await loadVisibleReminderSources({
+    sourceMessageIds: [params.sourceMessageId],
+    orgId: params.orgId,
+    userId: params.userId,
+  });
+  return sources.get(params.sourceMessageId) ?? null;
+}
+
+/**
+ * The batch form, one query for a list of reminders: source message id →
+ * its visible source. A message the user can no longer read is absent.
+ */
+export async function loadVisibleReminderSources(params: {
+  sourceMessageIds: readonly string[];
+  orgId: string;
+  userId: string;
+}): Promise<Map<string, VisibleReminderSource>> {
+  const ids = [...new Set(params.sourceMessageIds)];
+  if (ids.length === 0) return new Map();
+  const rows = await db
     .select({
       id: messages.id,
       space_id: messages.space_id,
@@ -36,16 +55,14 @@ export async function loadVisibleReminderSource(params: {
       eq(spaceMembers.user_id, params.userId),
     ))
     .where(and(
-      eq(messages.id, params.sourceMessageId),
+      inArray(messages.id, ids),
       eq(messages.org_id, params.orgId),
       eq(messages.is_deleted, false),
-    ))
-    .limit(1);
+    ));
 
-  if (!source) return null;
-  return {
+  return new Map(rows.map((source) => [source.id, {
     messageId: source.id,
     spaceId: source.space_id,
     preview: truncatePlainText(toPlainText(source.content), 4000) || 'Message reminder',
-  };
+  }]));
 }

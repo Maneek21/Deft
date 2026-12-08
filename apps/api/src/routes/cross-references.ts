@@ -9,11 +9,19 @@ import {
   projects,
   users,
   spaces,
+  wikiPages,
 } from '@deft/db/schema';
 import { documents } from '@deft/db/documents';
 import { visibleDocumentCondition } from '../lib/document-access.js';
 import { mappedTargetId } from '../lib/legacy-notes.js';
 import { visibleTaskCondition } from '../lib/task-visibility.js';
+import { visibleWikiPageCondition } from '../lib/wiki-visibility.js';
+import { peopleViewer } from '../lib/people-visibility.js';
+import {
+  guardedPersonFieldSql,
+  guardedSpaceIdSql,
+  guardedSpaceNameSql,
+} from '../lib/wiki-provenance.js';
 import { toPlainText } from '../lib/plain-text.js';
 
 export const crossReferenceRoutes = new Hono();
@@ -45,8 +53,10 @@ crossReferenceRoutes.get('/tasks/:taskId/references', async (c) => {
       return c.json({ error: 'Task not found', code: 'NOT_FOUND' }, 404);
     }
 
-    // Fetch raw refs (message + document). We join sources separately to keep
-    // the query readable; document rows have null message fields.
+    const viewer = await peopleViewer(user.org_id, user.id);
+
+    // Fetch raw refs (message + document + decision). Message sources are joined directly; document and
+    // decision rows are resolved in batched passes, to keep the queries readable.
     const rawRefs = await db
       .select({
         id: crossReferences.id,
@@ -55,14 +65,14 @@ crossReferenceRoutes.get('/tasks/:taskId/references', async (c) => {
         context: crossReferences.context,
         created_at: crossReferences.created_at,
         created_by: crossReferences.created_by,
-        // Joined message fields
+        // Joined message fields (guarded with D-003 readableSpaceSql)
         message_content: messages.content,
-        message_space_id: messages.space_id,
-        // Author
-        author_name: users.name,
-        author_avatar: users.avatar_url,
+        message_space_id: guardedSpaceIdSql(user.id, messages.space_id, user.org_id),
+        // Author (guarded for guests via personVisibleSql)
+        author_name: guardedPersonFieldSql(viewer, crossReferences.created_by, users.name),
+        author_avatar: guardedPersonFieldSql(viewer, crossReferences.created_by, users.avatar_url),
         // Space
-        space_name: spaces.name,
+        space_name: guardedSpaceNameSql(user.id, messages.space_id, user.org_id, spaces.name),
       })
       .from(crossReferences)
       .leftJoin(messages, and(
@@ -97,6 +107,30 @@ crossReferenceRoutes.get('/tasks/:taskId/references', async (c) => {
       for (const r of rows) documentMap.set(r.id, { title: r.title, text: r.text, icon: r.icon });
     }
 
+    // Resolve decision-source rows in a third pass (backed by wiki_pages type='decision')
+    const decisionIds = rawRefs.filter((r) => r.source_type === 'decision').map((r) => r.source_id);
+    const decisionMap = new Map<string, { title: string; slug: string; content: string | null }>();
+    if (decisionIds.length > 0) {
+      const rows = await db
+        .select({
+          id: wikiPages.id,
+          title: wikiPages.title,
+          slug: wikiPages.slug,
+          content: wikiPages.content,
+        })
+        .from(wikiPages)
+        .where(and(
+          inArray(wikiPages.id, decisionIds),
+          eq(wikiPages.org_id, user.org_id),
+          eq(wikiPages.type, 'decision'),
+          eq(wikiPages.is_deleted, false),
+          visibleWikiPageCondition(user.id),
+        ));
+      for (const r of rows) {
+        decisionMap.set(r.id, { title: r.title, slug: r.slug, content: r.content });
+      }
+    }
+
     const result = rawRefs.flatMap<Record<string, unknown>>((r) => {
       if (r.source_type === 'document') {
         const document = documentMap.get(r.source_id);
@@ -113,6 +147,24 @@ crossReferenceRoutes.get('/tasks/:taskId/references', async (c) => {
           document_icon: document.icon,
           document_preview: document.text ? document.text.slice(0, 200) : null,
           url: `/d/${r.source_id}`,
+          author_name: r.author_name,
+          author_avatar: r.author_avatar,
+        }];
+      }
+      if (r.source_type === 'decision') {
+        const decision = decisionMap.get(r.source_id);
+        if (!decision) return [];
+        return [{
+          id: r.id,
+          source_type: 'decision' as const,
+          source_id: r.source_id,
+          context: null,
+          created_at: r.created_at,
+          decision_title: decision.title,
+          decision_slug: decision.slug,
+          decision_preview: decision.content
+            ? toPlainText(decision.content).slice(0, 200)
+            : null,
           author_name: r.author_name,
           author_avatar: r.author_avatar,
         }];
@@ -291,6 +343,82 @@ crossReferenceRoutes.get('/messages/:messageId/references', async (c) => {
     return c.json({ references: result });
   } catch (err) {
     console.error('Failed to fetch message references:');
+    return c.json({ error: 'Failed to fetch references', code: 'INTERNAL_ERROR' }, 500);
+  }
+});
+
+// GET /api/decisions/:decisionId/references — list tasks referenced from a decision
+crossReferenceRoutes.get('/decisions/:decisionId/references', async (c) => {
+  try {
+    const user = c.get('user');
+    const decisionId = c.req.param('decisionId');
+
+    const [sourceDecision] = await db
+      .select({ id: wikiPages.id })
+      .from(wikiPages)
+      .where(and(
+        eq(wikiPages.id, decisionId),
+        eq(wikiPages.org_id, user.org_id),
+        eq(wikiPages.type, 'decision'),
+        eq(wikiPages.is_deleted, false),
+        visibleWikiPageCondition(user.id),
+      ))
+      .limit(1);
+
+    if (!sourceDecision) {
+      return c.json({ error: 'Decision not found', code: 'NOT_FOUND' }, 404);
+    }
+
+    const refs = await db
+      .select({
+        id: crossReferences.id,
+        target_type: crossReferences.target_type,
+        target_id: crossReferences.target_id,
+        context: crossReferences.context,
+        created_at: crossReferences.created_at,
+        task_title: tasks.title,
+        task_number: tasks.number,
+        task_status: tasks.status,
+        task_priority: tasks.priority,
+        project_prefix: projects.prefix,
+      })
+      .from(crossReferences)
+      .innerJoin(tasks, and(
+        eq(crossReferences.target_type, 'task'),
+        eq(crossReferences.target_id, tasks.id),
+        eq(tasks.org_id, user.org_id),
+        eq(tasks.is_deleted, false),
+      ))
+      .innerJoin(projects, and(
+        eq(tasks.project_id, projects.id),
+        eq(projects.org_id, user.org_id),
+        eq(projects.is_deleted, false),
+      ))
+      .where(and(
+        eq(crossReferences.source_type, 'decision'),
+        eq(crossReferences.source_id, decisionId),
+        eq(crossReferences.org_id, user.org_id),
+        visibleTaskCondition(user.id),
+      ))
+      .orderBy(crossReferences.created_at);
+
+    const result = refs.map((r) => ({
+      id: r.id,
+      target_type: r.target_type,
+      target_id: r.target_id,
+      context: null,
+      created_at: r.created_at,
+      task_title: r.task_title,
+      task_identifier: r.project_prefix && r.task_number != null
+        ? `${r.project_prefix}-${r.task_number}`
+        : null,
+      task_status: r.task_status,
+      task_priority: r.task_priority,
+    }));
+
+    return c.json({ references: result });
+  } catch (err) {
+    console.error('Failed to fetch decision references:');
     return c.json({ error: 'Failed to fetch references', code: 'INTERNAL_ERROR' }, 500);
   }
 });

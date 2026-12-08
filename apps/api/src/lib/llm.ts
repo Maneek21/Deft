@@ -4,6 +4,7 @@ import { DEFAULT_DEFTY_OPENAI_MODEL } from '@deft/shared';
 import { createAgentMessage, isOpenAIReasoningModel } from './agent-llm.js';
 import { aiProviderAddress, anthropicClientAddress, environmentAiAddress, requireAiProviderAddress } from './ai-provider-address.js';
 import { assertNotPaused } from './paused-start.js';
+import { anthropicCallFields, DEFAULT_ANTHROPIC_REASON_MODEL, openRouterModelForCall } from './anthropic-model.js';
 
 export type LLMTask = 'classify' | 'summarize' | 'reason' | 'extract';
 
@@ -24,7 +25,7 @@ const PROVIDER_DEFAULT_ROUTES: Record<LLMProvider, Record<LLMTask, LLMConfig>> =
   anthropic: {
     classify: { provider: 'anthropic', model: 'claude-haiku-4-5-20251001' },
     summarize: { provider: 'anthropic', model: 'claude-haiku-4-5-20251001' },
-    reason: { provider: 'anthropic', model: 'claude-sonnet-4-20250514' },
+    reason: { provider: 'anthropic', model: DEFAULT_ANTHROPIC_REASON_MODEL },
     extract: { provider: 'anthropic', model: 'claude-haiku-4-5-20251001' },
   },
   openai: {
@@ -212,8 +213,12 @@ async function callAnthropic(
   // Filter out system messages — Anthropic uses the system parameter instead
   const nonSystemMessages = params.messages.filter((m) => m.role !== 'system');
 
+  // A retired Sonnet id (saved route or config) calls the current Sonnet, and
+  // Sonnet 5.5 gets `thinking: between_tools` (see anthropicCallFields).
+  const fields = anthropicCallFields(config.model);
+  const model = fields.model;
   const createParams: any = {
-    model: config.model,
+    ...fields,
     max_tokens: params.maxTokens || 1024,
     messages: nonSystemMessages,
   };
@@ -245,7 +250,7 @@ async function callAnthropic(
       input: response.usage?.input_tokens ?? 0,
       output: response.usage?.output_tokens ?? 0,
     },
-    model: config.model,
+    model,
   };
 }
 
@@ -284,8 +289,10 @@ async function callOpenAI(
   }
   apiMessages.push(...params.messages);
 
+  // A retired Anthropic slug saved as an OpenRouter route calls its successor.
+  const model = config.provider === 'openrouter' ? openRouterModelForCall(config.model) : config.model;
   const body: any = {
-    model: config.model,
+    model,
     messages: apiMessages,
     max_tokens: params.maxTokens || 1024,
   };
@@ -327,7 +334,7 @@ async function callOpenAI(
     usage: data.usage
       ? { input: data.usage.prompt_tokens, output: data.usage.completion_tokens }
       : undefined,
-    model: config.model,
+    model,
   };
 }
 

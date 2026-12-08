@@ -122,16 +122,14 @@ export function getDayBoundaries(
 ): { start: Date; end: Date } {
   const zone = safeTz(tz);
   const today = wallClockYMD(now, zone);
-  // Shift by dayOffset days via UTC math on the midnight instant, then re-extract
-  // the wall-clock Y/M/D so DST-crossing day offsets still land on midnight.
-  const todayMidnight = utcInstantForLocalMidnight(today.y, today.m, today.day, zone);
-  const shifted = new Date(todayMidnight.getTime() + dayOffset * 24 * 60 * 60 * 1000);
-  const shiftedWC = wallClockYMD(shifted, zone);
-  const start = utcInstantForLocalMidnight(shiftedWC.y, shiftedWC.m, shiftedWC.day, zone);
-  const endWC = new Date(start.getTime() + 24 * 60 * 60 * 1000);
-  const endWCParts = wallClockYMD(endWC, zone);
-  const end = utcInstantForLocalMidnight(endWCParts.y, endWCParts.m, endWCParts.day, zone);
-  return { start, end };
+  // Step whole calendar days (Date.UTC normalises month and year overflow),
+  // not 24-hour blocks: a DST day is 23 or 25 hours long, so adding 24 hours
+  // to a fall-back midnight lands on the same calendar day.
+  const localMidnight = (dayDelta: number) => {
+    const date = new Date(Date.UTC(today.y, today.m - 1, today.day + dayDelta));
+    return utcInstantForLocalMidnight(date.getUTCFullYear(), date.getUTCMonth() + 1, date.getUTCDate(), zone);
+  };
+  return { start: localMidnight(dayOffset), end: localMidnight(dayOffset + 1) };
 }
 
 /**

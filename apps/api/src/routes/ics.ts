@@ -8,6 +8,7 @@ import { generateICS, humanizeIcsError, newPublishToken, parseICS, extractICSCal
 import { syncOne } from '../workers/handlers/ics-sync.js';
 import { env } from '../lib/env.js';
 import { visibleTaskCondition } from '../lib/task-visibility.js';
+import { assignedToUserSql } from '../lib/my-tasks.js';
 import { liveHumanCalendarEventCondition } from '../lib/calendar-event-visibility.js';
 import { PublicFetchError, calendarFeedFetchUrl, fetchCalendarFeedText, isAllowedCalendarFeedAddress } from '../lib/public-http-fetch.js';
 import { WorkspaceLimitError, limitResponse } from '../lib/workspace-limits.js';
@@ -75,7 +76,8 @@ icsPublicRoutes.get('/feed/:token', guarded('GET /feed', async (c) => {
   const horizonStart = new Date(Date.now() - 30 * 24 * 60 * 60 * 1000); // 30 days back
   const horizonEnd = new Date(Date.now() + 365 * 24 * 60 * 60 * 1000); // 1 year forward
 
-  // 1. Live tasks with due dates, where the user is the assignee: no deleted or
+  // 1. Live tasks with due dates, where the user is the assignee or a
+  // co-assignee (listed once): no deleted or
   // template tasks, nothing from an archived or deleted project.
   const taskRows = await db
     .select({
@@ -91,7 +93,7 @@ icsPublicRoutes.get('/feed/:token', guarded('GET /feed', async (c) => {
     .where(
       and(
         eq(tasks.org_id, orgId),
-        eq(tasks.assignee_id, user.id),
+        assignedToUserSql(user.id),
         eq(tasks.is_deleted, false),
         eq(tasks.is_template, false),
         eq(projects.is_archived, false),

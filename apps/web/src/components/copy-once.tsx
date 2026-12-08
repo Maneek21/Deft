@@ -60,7 +60,7 @@ export function CopyOnce({
           onClick={copy}
           className="px-3 py-2 rounded-lg text-[12px] font-medium"
           style={{
-            background: copied ? 'var(--accent-success, #16a34a)' : 'var(--accent)',
+            background: copied ? 'var(--accent-success, #16a34a)' : 'var(--accent-fill)',
             color: 'white',
           }}
         >
