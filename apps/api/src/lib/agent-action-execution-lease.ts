@@ -411,6 +411,10 @@ export async function executeClaimedApproval(
 
   const error = execResult.error ?? 'Action failed';
   if (isModuleTaskLinkWriteAction(row.action) || isModuleWriteActionName(row.action)
+    // A bulk create that failed has had its rows scrubbed by the executor, and
+    // keeps its progress: it is settled, as the approval resolver settles it,
+    // and a resubmission of the same batch starts the linked retry.
+    || isModuleRecordBulkCreateAction(row.action)
     // A refusal such as a wiki page that changed since the proposal is final.
     || isTerminalRefusalResult(execResult.result)
     || error === CONNECTED_TOOL_UNAVAILABLE_ERROR) {
@@ -420,7 +424,13 @@ export async function executeClaimedApproval(
     const refusal = wikiProposalRefusalCode(row.action, execResult.result, error);
     const [written] = await db
       .update(agentActions)
-      .set({ result: refusal ? wikiProposalRefusal(refusal) : null, error, executed_at: new Date() })
+      .set({
+        result: refusal
+          ? wikiProposalRefusal(refusal)
+          : isModuleRecordBulkCreateAction(row.action) ? (execResult.result as any) ?? null : null,
+        error,
+        executed_at: new Date(),
+      })
       .where(owned)
       .returning({ id: agentActions.id });
     if (!written) return { kind: 'superseded' };
