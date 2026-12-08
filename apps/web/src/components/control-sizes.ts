@@ -6,6 +6,9 @@
 // - Text: 12px medium for buttons and chips. An input is 12px too, but under 768px globals.css makes every input
 //   16px so iOS doesn't zoom on focus. The fixed height means a 16px input is no taller than the 12px controls
 //   beside it; give it a fixed width, and put inputs on their own row at phone width.
+// - Inside Settings every input and select has a 40px minimum height (settings/settings.module.css). CONTROL_INPUT
+//   sets its own minimum, marked important because that rule is more specific than a utility class, so a short
+//   input in a card is the height of the buttons beside it and not 4px taller.
 // - Shape: buttons and inputs `rounded-lg`, like the page's buttons; chips `rounded-full`.
 //
 // These are class lists, not components: colours, borders and state stay with the control that uses them (every
@@ -27,4 +30,4 @@ export const CONTROL_ICON_BUTTON = 'inline-flex h-9 w-9 shrink-0 items-center ju
  * A short input (a time, a number) the height of the buttons. Add a width where it is used. It tells the browser
  * which scheme it is in, so the browser's own parts (the clock of a time input) are drawn for the theme.
  */
-export const CONTROL_INPUT = 'h-9 min-w-0 rounded-lg px-2 text-[12px] leading-none [color-scheme:light] dark:[color-scheme:dark] disabled:opacity-50';
+export const CONTROL_INPUT = 'h-9 min-h-9! min-w-0 rounded-lg px-2 text-[12px] leading-none [color-scheme:light] dark:[color-scheme:dark] disabled:opacity-50';
