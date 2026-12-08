@@ -10,23 +10,49 @@ env vars. Patch versions (`0.X.Y`) are non-breaking fixes only.
 
 ## [Unreleased]
 
-### Fixed
-- Count MCP and two-step requests once, group IPv6 rate limits by /64, and make custom emoji image_url resolve through a safe workspace-member route with raster validation, safe headers, and file cleanup. Web display moves to after launch; it needs an upload UI, a shared image cache, and render tests.
+## [0.3.0-preview.164] — 2026-12-08 (prerelease)
 
-### Added
+Changes since `v0.3.0-preview.163`: 25 merged fixes and improvements listed below.
+Release scope `core` (no Hermes compatibility claim). Cut from master at `caf2f4b9f`.
+No database migration: only the demo seed model name changes in `packages/db`,
+and `DEFT_SCHEMA_HEAD` stays `0.3.0-preview.154`.
 
-- Two-step setup shows a QR code to scan. It is drawn in the browser from the setup URL (the `uqr` encoder, MIT, no dependencies); the setup key and the "Open in an authenticator app on this device" link stay as the fallback. No API change, no migration.
+### Security and access
 
-### Security
+- Build each owner's or admin's pulse and strain alerts from content they can read, and keep stored alerts scoped to their recipient (#664).
+- Remove a room's messages, thread and cached state from open screens as soon as access is lost (#665).
+- Scope team health and 1:1 prep to the reader; build People Graph signals from member-readable content. Previously accumulated private signals remain until cleared (#666).
+- Count MCP and two-step requests once, rate-limit IPv6 by /64, and serve custom emoji through a validated workspace-member route (#673).
+- Apply wiki, room and people visibility to dashboard insights, Defty proposals and employee MCP knowledge reads (#675).
+- Hide unreadable audit-entry content while retaining the action envelope (P1, #681).
+- Guard wiki and knowledge room provenance and resolve decision cross-references within the reader's access (P2, #680).
+- Route status and task-agent progress events by audience, with batched visibility checks (P3, #690).
+- Make task saved views follow project visibility and limit sharing to owners and admins (P4, #682).
+- Limit project archive, delete and restore to owners, admins or the current lead, excluding guests (P5, #689).
+- Block guest public-room creation, org-note writes and emoji uploads; allow owner/admin emoji moderation (P6, #694).
+- Restrict 1:1 prep to owners and admins, hide task rules from guests, and scope run details to task readers (P7, #691).
+- Guard team wiki resources and employee sub-routes, hide guest costs, and scope member counts and agent realtime events to visible people (P8, #696).
 
-- The web app's HTML sanitizer, DOMPurify, is updated from 3.4.17 to 3.5.0 (pinned), which fixes two `SAFE_FOR_TEMPLATES` bypasses (GHSA-hrxw-jjj6-2g2j, GHSA-qm7q-q8h9-jg8q). Deft never sets `SAFE_FOR_TEMPLATES`, so neither was reachable; the bump keeps the dependency audit clean. No migration.
+### Fixes
 
-### Fixed
+- Show a locally generated QR code during two-step setup, keeping the setup key and authenticator link as fallbacks (#669).
+- Reject invalid API input with 4xx responses and treat Defty task-summary questions as reads (#674).
+- Correct dashboard error states, links, widget placement and counts, with isolated widget failures (#677).
+- Improve dashboard dialog keyboard access, control names, phone touch targets, narrow layouts and light-theme colours (#678).
+- Exclude inactive-project tasks from personal lists and search, include co-assignees, use the viewer's timezone and return 400 for malformed input (P9, #683).
+- Fix reminder text and errors, Inbox approval links and mentions, local calendar dates, phone board selection and misleading workspace copy (P10, #685).
+- Name core controls and editors and improve white-text fill contrast, including hover states (P11, #697).
+- Default Anthropic reasoning to `claude-sonnet-5-5`, remap retired Sonnet routes at call time, handle thinking blocks, and bind private approvals and cost records to the model actually called (P12, #698).
 
-- Reject invalid space, note, project, webhook and MCP input before writing; return 404 for disabled Native Calendar and 409 for unconfigured AI transforms. Defty treats task-summary questions as reads instead of task creation.
-- The daily team pulse and the strain (burnout) alert an owner or admin receives are now built only from what that person can read. Message counts and late-night and social-room activity count only spaces the recipient can read, so a private room, DM or group DM they are not in adds nothing; wiki signals count only wiki pages they can read, and the task-load signal only tasks they can see. This holds for the AI summary, its prompt, and the plain-text fallback. Each owner or admin's pulse uses their own view. The pulse and the alert no longer read the shared activity patterns, which are built from every message a person sent; the fields they read were never filled, so no live result changes. A stored strain alert now reaches only the owner or admin it was built for: Defty's burnout-risk tool and the weekly digest show each reader only their own alerts. A score below the alert threshold is no longer written into the member's shared activity pattern, which their own dashboard returns. A strain alert with an empty AI reply now falls back to the plain-text summary. No migration.
-- A person removed from a room, or who leaves it from another tab, loses it on every open screen at once: the API sends their own sockets `space:access_lost` with the space id only, and the web app drops the room from the sidebar, unread badges and cached approvals, closes its thread and composer, and shows "You no longer have access to this room" instead of the old messages. An archived room (`space:deleted`) goes the same way. A workspace member who leaves a public room sees its read-only preview instead. Adding the person back sends them `space:member_joined`, so the room returns without a reload (W2-LIFE-003). No migration.
-- Team health, 1:1 prep and the People Graph are now built only from what their reader can read. Defty's team-health, user-activity and workspace-stats tools count messages only in rooms the asker can read, so a private room, DM or group DM they are not in is neither counted nor named. The 1:1 prep counts and names only rooms the manager can read and lists only commitments on wiki pages they can read, in the AI prompt and in both fallbacks. The People Graph (collaborators, expertise, work patterns, relationships), which Defty's expert, team-dynamics and skills-gap tools, team health and the 1:1 prep read for other people, is now built only from content every member can read: public, unarchived rooms, unrestricted tasks and org wiki pages; only those messages reach the expertise model. It no longer counts DMs, so its collaboration pattern drops the DM share, and it no longer counts deleted tasks. An agent employee limited to some projects no longer gets the People Graph: Defty's expert, team-dynamics and skills-gap tools refuse it, and its team-health cards leave out the activity trend. A person's own dashboard still counts all of their own activity. No migration: stored patterns, including their baselines, are rebuilt at the graph's next nightly run, but the collaborator and expertise counts add up over time, so what they gathered from private rooms and DMs before this fix stays until those rows are cleared.
+### Speed
+
+- Skip already projected Inbox notifications with one lookup instead of re-syncing each row (S1, #693).
+- Mount app providers once, keep dashboard notices from shifting the page, select the initial task project without router navigation, and remember completed onboarding per signed-in account (S2, #695).
+
+### Dependencies
+
+- Pin DOMPurify to 3.5.0 for GHSA-hrxw-jjj6-2g2j and GHSA-qm7q-q8h9-jg8q (#670).
+- Update engine.io to 6.6.13, cross-spawn to 7.1.1 and minimatch to 11.0.10 for their security fixes (P0, #679).
 
 ## [0.3.0-preview.163] — 2026-12-03 (prerelease)
 

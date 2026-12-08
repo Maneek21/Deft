@@ -21,7 +21,7 @@ import { documents } from '@deft/db/documents';
 import { visibleDocumentCondition } from '../document-access.js';
 import { mappedTargetIds } from '../legacy-notes.js';
 import { publicSpaceVisibleSql } from '../space-visibility.js';
-import { canSeePerson, emailFor, peopleViewer, visiblePersonIds, type PeopleViewer } from '../people-visibility.js';
+import { canSeePerson, emailFor, peopleViewer, personVisibleSql, visiblePersonIds, type PeopleViewer } from '../people-visibility.js';
 import { projectHiddenFromGuestSql, visibleProjectSql } from '../project-visibility.js';
 import { errorResult, textResult, type ToolContext, type ToolResult } from './types.js';
 import {
@@ -184,6 +184,9 @@ export async function listTeamSummaries(
     )`);
   }
 
+  const viewer = await personViewerFor(access);
+  const memberVisibilitySql = viewer ? personVisibleSql(viewer, sql`tm.user_id`) : sql`true`;
+
   const rows = await db
     .select({
       id: teams.id,
@@ -198,7 +201,7 @@ export async function listTeamSummaries(
       lead_name: users.name,
       default_space_id: teams.default_space_id,
       is_archived: teams.is_archived,
-      member_count: sql<number>`(select count(*)::int from team_members tm where tm.team_id = ${teams.id})`,
+      member_count: sql<number>`(select count(*)::int from team_members tm where tm.team_id = ${teams.id} and ${memberVisibilitySql})`,
       agent_count: sql<number>`(
         select count(*)::int
         from team_members tm
@@ -208,6 +211,7 @@ export async function listTeamSummaries(
          and ae.org_id = tm.org_id
          and ae.is_deleted = false
         where tm.team_id = ${teams.id}
+          and ${memberVisibilitySql}
           and (u.kind = 'agent' or ae.id is not null)
       )`,
       resource_count: sql<number>`(select count(*)::int from team_resources tr where tr.team_id = ${teams.id})`,
@@ -441,8 +445,8 @@ async function enrichResources(access: TeamAccessContext, teamId: string) {
   }
 
   const wikiIds = access.can_read_wiki === false ? [] : idsByType.get('wiki_page') ?? [];
+  const hiddenWikiPages = new Set<string>();
   if (wikiIds.length) {
-    const visibility = access.user_id ? visibleWikiPageCondition(access.user_id) : sql<boolean>`true`;
     const rows = await db.select({
       id: wikiPages.id,
       title: wikiPages.title,
@@ -452,8 +456,13 @@ async function enrichResources(access: TeamAccessContext, teamId: string) {
       scope: wikiPages.scope,
       confidence: wikiPages.confidence,
       updated_at: wikiPages.updated_at,
-    }).from(wikiPages).where(and(eq(wikiPages.org_id, access.org_id), inArray(wikiPages.id, wikiIds), eq(wikiPages.is_deleted, false), visibility));
-    rows.forEach((row) => put('wiki_page', row.id, row));
+      is_deleted: wikiPages.is_deleted,
+      visible: access.user_id ? sql<boolean>`${visibleWikiPageCondition(access.user_id, access.org_id)}` : sql<boolean>`true`,
+    }).from(wikiPages).where(and(eq(wikiPages.org_id, access.org_id), inArray(wikiPages.id, wikiIds)));
+    rows.forEach(({ visible, is_deleted, ...row }) => {
+      if (!visible) hiddenWikiPages.add(row.id);
+      else if (!is_deleted) put('wiki_page', row.id, row);
+    });
   }
 
   // Documents, and old note links standing for the document each note moved
@@ -536,7 +545,8 @@ async function enrichResources(access: TeamAccessContext, teamId: string) {
     const rowMetadata = metadata.get(`${row.resource_type}:${row.resource_id}`) ?? null;
     const restrictedSpace = row.resource_type === 'space' && rowMetadata?.access === 'restricted';
     const hiddenNote = hiddenDocuments.has(`${row.resource_type}:${row.resource_id}`);
-    const restricted = restrictedSpace || hiddenNote;
+    const hiddenWiki = row.resource_type === 'wiki_page' && (access.can_read_wiki === false || hiddenWikiPages.has(row.resource_id));
+    const restricted = restrictedSpace || hiddenNote || hiddenWiki;
     return {
       id: row.id,
       type: row.resource_type,

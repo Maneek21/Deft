@@ -155,6 +155,9 @@ inboxRoutes.get('/', async (c) => {
     const user = c.get('user') as { id: string; org_id: string; role?: string };
     const limit = Math.min(parseInt(c.req.query('limit') ?? '50', 10) || 50, 100);
     const cursor = c.req.query('cursor');
+    if (cursor && Number.isNaN(Date.parse(cursor))) {
+      return c.json({ error: 'Invalid cursor', code: 'VALIDATION_ERROR' }, 400);
+    }
     const parsedKinds = parseKindFilter(c.req.query('kind'));
     const requestedKinds = parsedKinds ?? ATTENTION_INBOX_KINDS;
     const countOnly = c.req.query('count_only') === '1';

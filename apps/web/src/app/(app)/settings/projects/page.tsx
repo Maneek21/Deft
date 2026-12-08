@@ -76,12 +76,12 @@ export default function ProjectsRecoveryPage() {
           Deleted projects
         </h1>
         <p className="text-[13px] mt-1 max-w-[620px]" style={{ color: 'var(--muted)' }}>
-          Restore recently deleted projects without losing tasks, comments, or audit history. After 7 days, deleted projects are purged permanently.
+          Restore recently deleted projects without losing tasks, comments, or audit history. Projects deleted in the last 7 days are listed here.
         </p>
       </div>
 
       <div className="grid gap-3 md:grid-cols-3 mb-6">
-        <RecoveryNote icon={Clock3} title="7-day window" body="Soft-deleted projects remain recoverable for one week." />
+        <RecoveryNote icon={Clock3} title="7-day window" body="Projects deleted in the last 7 days are listed here to restore." />
         <RecoveryNote icon={RotateCcw} title="Restore in place" body="Tasks, project metadata, and history come back together." />
         <RecoveryNote icon={ShieldCheck} title="Audit-safe" body="Deletion and restore events stay visible for review." />
       </div>

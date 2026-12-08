@@ -1182,7 +1182,27 @@ export async function ensureAttentionBackfillForUser(params: { orgId: string; us
     ))
     .orderBy(desc(notifications.created_at))
     .limit(250);
-  for (const notification of legacyNotifications) {
+  // The window stays the 250 newest unread rows: filtering before the LIMIT
+  // would reach older rows, and projecting one can reopen a finished item with
+  // stale text (upsertAttentionItem upserts on dedupe_key). Within the window,
+  // rows already projected are found with one lookup and skipped; for them the
+  // single-row sync only read their item back. The rest still go through the
+  // single-row sync, which keeps the legacy task-link resolution.
+  const windowRows = legacyNotifications.map((notification) => ({
+    notification,
+    sourceEventId: notificationToAttentionDraft(notification).sourceEventId,
+  }));
+  const alreadyProjected = windowRows.length === 0 ? new Set<string>() : new Set((await db
+    .select({ source_event_id: attentionEvents.source_event_id })
+    .from(attentionEvents)
+    .where(and(
+      eq(attentionEvents.org_id, params.orgId),
+      eq(attentionEvents.user_id, params.userId),
+      eq(attentionEvents.event_type, 'source_event'),
+      inArray(attentionEvents.source_event_id, windowRows.map((row) => row.sourceEventId)),
+    ))).map((row) => row.source_event_id));
+  for (const { notification, sourceEventId } of windowRows) {
+    if (alreadyProjected.has(sourceEventId)) continue;
     await syncNotificationToAttention(notification, { deliver: false });
   }
 

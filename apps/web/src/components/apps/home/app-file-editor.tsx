@@ -177,7 +177,7 @@ export function AppFileEditor({
             <button type="button" onClick={() => void check()} disabled={busy !== null} className="inline-flex min-h-11 items-center gap-2 rounded-lg px-3 text-[0.8125rem] font-medium md:min-h-9" style={{ background: 'var(--surface-container-high)', color: 'var(--on-surface)' }}>
               {busy === 'check' ? <Loader2 size={14} className="animate-spin" aria-hidden /> : <Check size={14} aria-hidden />} Check
             </button>
-            <button type="button" onClick={() => void save()} disabled={busy !== null || locked || !dirty} className="inline-flex min-h-11 items-center gap-2 rounded-lg px-4 text-[0.8125rem] font-medium text-white disabled:opacity-50 md:min-h-9" style={{ background: 'var(--primary-container)' }}>
+            <button type="button" onClick={() => void save()} disabled={busy !== null || locked || !dirty} className="inline-flex min-h-11 items-center gap-2 rounded-lg px-4 text-[0.8125rem] font-medium text-white disabled:opacity-50 md:min-h-9" style={{ background: 'var(--accent-fill)' }}>
               {busy === 'save' ? <Loader2 size={14} className="animate-spin" aria-hidden /> : <Save size={14} aria-hidden />} Save
             </button>
           </div>

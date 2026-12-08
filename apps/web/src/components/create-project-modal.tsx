@@ -283,7 +283,7 @@ export function CreateProjectModal({ onClose, onCreated }: Props) {
             disabled={submitting || !name.trim() || !prefix.trim()}
             className="w-full py-2 rounded-lg text-[13px] font-medium text-white transition-opacity"
             style={{
-              background: 'var(--primary-container)',
+              background: 'var(--accent-fill)',
               opacity: submitting || !name.trim() || !prefix.trim() ? 0.5 : 1,
               fontFamily: 'var(--font-heading)',
             }}

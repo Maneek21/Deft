@@ -109,7 +109,10 @@ test('W2a3-2a: employee activity for the Defty envelope lists its actions only t
     return JSON.stringify(await response.json());
   };
   assert.equal(has(await read(ids.peer), employeeActionId), false, 'a member outside the audience does not receive the action');
-  assert.equal(has(await read(ids.guestApprover), employeeActionId), false, 'a guest approver does not receive the action');
+  // P8 (020): an unshared guest cannot read hidden employee sub-routes (404).
+  const guestRes = await request(ids.guestApprover, '/api/agent-employees', `/${deftyEmployeeId}/activity`);
+  assert.equal(guestRes.status, 404, 'unshared guest approver gets 404 on hidden employee activity');
+  assert.equal(has(await guestRes.text(), employeeActionId), false, 'a guest approver does not receive the action');
   assert.equal(has(await read(ids.approver), employeeActionId), false, 'an assigned member who is not a reviewer does not receive the action');
   for (const viewer of [ids.requester, ids.admin]) {
     assert.equal(has(await read(viewer), employeeActionId), true, `${roles[viewer]} audience member keeps the action`);
@@ -345,7 +348,11 @@ test('W2a3-R4-B: turn content follows the requester or source audience, never ba
   await q(`INSERT INTO agent_actions(id,org_id,user_id,agent_employee_id,action,params,approval_tier,approval_status,source)
     VALUES($1,$2,$3,$4,'create_task',$5,'quick','pending','mention')`, [randomUUID(), orgId, ids.peer, deftyEmployeeId, JSON.stringify({ title: 'y', source_message_id: ask })]);
   for (const viewer of [ids.requester, ids.admin]) assert.equal(await sees(viewer, deftyEmployeeId, deftyTurn, 'CANARY-DEFTY-TURN'), true, `defty turn: ${viewer}`);
-  for (const viewer of [ids.peer, ids.approver, ids.guestApprover]) assert.equal(await sees(viewer, deftyEmployeeId, deftyTurn, 'CANARY-DEFTY-TURN'), false, `defty turn: ${viewer}`);
+  for (const viewer of [ids.peer, ids.approver]) assert.equal(await sees(viewer, deftyEmployeeId, deftyTurn, 'CANARY-DEFTY-TURN'), false, `defty turn: ${viewer}`);
+  // P8 (020): an unshared guest gets 404 on hidden employee turns.
+  const guestTurnsRes = await request(ids.guestApprover, '/api/agent-employees', `/${deftyEmployeeId}/turns?limit=100`);
+  assert.equal(guestTurnsRes.status, 404, 'unshared guest approver gets 404 on hidden employee turns');
+  assert.equal(has(await guestTurnsRes.text(), 'CANARY-DEFTY-TURN'), false, 'guest approver does not receive turn canary');
 
   // Defty turn with no resolvable requester and no room: nobody reads its
   // text (W2-FIX-005: fails closed for owners/admins too).

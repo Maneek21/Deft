@@ -159,7 +159,7 @@ export function ModuleRecordFormDialog({
             form="module-record-form"
             disabled={busy}
             className="flex min-h-10 items-center justify-center gap-2 rounded-full px-4 text-[0.8125rem] font-medium text-white disabled:opacity-60"
-            style={{ background: 'var(--primary-container)' }}
+            style={{ background: 'var(--accent-fill)' }}
           >
             {busy && <Loader2 size={14} className="animate-spin" />}
             {record ? 'Save changes' : `Create ${collection.singularName.toLowerCase()}`}

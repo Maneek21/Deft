@@ -27,11 +27,16 @@ const runEnvelopeSchema = z.object({
   })),
 });
 
+// Checks every shape the executor (workers/handlers/workflow-execute.ts)
+// reads: it runs action_config.actions[] whenever that is an array, whatever
+// the action_type, and otherwise { kind: action_type, ...action_config }, so a
+// `kind` inside the config would win. Deferred kinds (unblock_dependents)
+// therefore stay unavailable through each of them.
 function validateActionConfig(actionType: string, actionConfig: unknown): string | null {
   const cfg = (actionConfig ?? {}) as Record<string, unknown>;
-  // Multi-action shape: action_type can be 'composite' with action_config.actions=[...]
-  if (actionType === 'composite') {
-    const actions = (cfg as any).actions;
+  const actions = (cfg as any).actions;
+  if (actions !== undefined || actionType === 'composite') {
+    // Multi-action shape: action_type 'composite' with action_config.actions=[...]
     if (!Array.isArray(actions) || actions.length === 0) {
       return 'action_config.actions[] required for composite workflows';
     }
@@ -40,10 +45,16 @@ function validateActionConfig(actionType: string, actionConfig: unknown): string
         return `unsupported action kind: ${a?.kind}`;
       }
     }
+    if (actionType !== 'composite' && !SUPPORTED_ACTION_KINDS.has(actionType)) {
+      return `unsupported action_type: ${actionType}`;
+    }
     return null;
   }
   if (!SUPPORTED_ACTION_KINDS.has(actionType)) {
     return `unsupported action_type: ${actionType}`;
+  }
+  if (cfg.kind !== undefined && cfg.kind !== actionType) {
+    return `unsupported action kind: ${String(cfg.kind)}`;
   }
   return null;
 }
@@ -51,6 +62,9 @@ function validateActionConfig(actionType: string, actionConfig: unknown): string
 // GET /api/workflows — list all rules for org
 workflowRoutes.get('/', async (c) => {
   const user = c.get('user');
+  // A guest, who cannot manage rules (guestRefusal), is not shown the
+  // workspace's rules either; members, admins and owners are.
+  if ((await peopleViewer(user.org_id, user.id)).guest) return c.json([]);
 
   const rules = await db.select()
     .from(workflowRules)
@@ -105,8 +119,16 @@ workflowRoutes.patch('/:id', async (c) => {
   if (trigger_type !== undefined && !SUPPORTED_TRIGGER_TYPES.has(trigger_type)) {
     return c.json({ error: `unsupported trigger_type: ${trigger_type}`, code: 'VALIDATION_ERROR' }, 400);
   }
-  if (action_type !== undefined && action_config !== undefined) {
-    const actionErr = validateActionConfig(action_type, action_config);
+  if (action_type !== undefined || action_config !== undefined) {
+    // Validate the rule as it will be stored, not just the fields sent.
+    const [current] = await db.select({ action_type: workflowRules.action_type, action_config: workflowRules.action_config })
+      .from(workflowRules)
+      .where(and(eq(workflowRules.id, id), eq(workflowRules.org_id, user.org_id)))
+      .limit(1);
+    if (!current) {
+      return c.json({ error: 'Workflow rule not found', code: 'NOT_FOUND' }, 404);
+    }
+    const actionErr = validateActionConfig(action_type ?? current.action_type, action_config ?? current.action_config);
     if (actionErr) {
       return c.json({ error: actionErr, code: 'VALIDATION_ERROR' }, 400);
     }
@@ -169,9 +191,10 @@ workflowRoutes.get('/:id/runs', async (c) => {
     return c.json({ error: 'Workflow rule not found', code: 'NOT_FOUND' }, 404);
   }
 
-  const canReadDetail = user.role === 'owner' || user.role === 'admin'
-    ? sql<boolean>`true`
-    : sql<boolean>`exists (${db.select({ id: tasks.id }).from(tasks)
+  // Run details follow the source task's audience for every role, owners and
+  // admins included (lib/task-visibility.ts): a restricted task's run, or one
+  // whose task cannot be resolved, shows its envelope only.
+  const canReadDetail = sql<boolean>`exists (${db.select({ id: tasks.id }).from(tasks)
       .innerJoin(projects, and(eq(projects.id, tasks.project_id), eq(projects.org_id, tasks.org_id)))
       .where(and(
         eq(tasks.id, sql`${workflowRuns.result}->>'task_id'`),

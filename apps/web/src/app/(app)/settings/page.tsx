@@ -88,7 +88,7 @@ export default function SettingsPage() {
               // eslint-disable-next-line @next/next/no-img-element
               <img src={user.avatar_url} alt="" className="h-11 w-11 shrink-0 rounded-full object-cover" />
             ) : (
-              <div className="flex h-11 w-11 shrink-0 items-center justify-center rounded-full text-[15px] font-semibold text-white" style={{ background: 'var(--primary-container)' }}>{user?.name?.charAt(0).toUpperCase() || '?'}</div>
+              <div className="flex h-11 w-11 shrink-0 items-center justify-center rounded-full text-[15px] font-semibold text-white" style={{ background: 'var(--accent-fill)' }}>{user?.name?.charAt(0).toUpperCase() || '?'}</div>
             )}
             <div className="min-w-0 flex-1"><div className="truncate text-[14px] font-semibold" style={{ color: 'var(--foreground)' }}>{user?.name || 'Unknown user'}</div><div className="truncate text-[12px]" style={{ color: 'var(--text-tertiary)' }}>{org?.name || user?.email || 'Workspace'}</div></div>
             <ChevronRight size={16} style={{ color: 'var(--accent)' }} />
@@ -115,7 +115,7 @@ export default function SettingsPage() {
         {isAdmin && (
           <section className="mt-6 border-t pt-5" style={{ borderColor: 'var(--border-default)' }}>
             <div className="flex flex-wrap items-center justify-between gap-3">
-              <div><h2 className="text-[13px] font-semibold" style={{ color: 'var(--foreground)' }}>Developer & operator</h2><p className="mt-0.5 text-[12px]" style={{ color: 'var(--text-tertiary)' }}>Service credentials and self-hosted source information are in Developer & operator. Task rules and recovery are in Work management.</p></div>
+              <div><h2 className="text-[13px] font-semibold" style={{ color: 'var(--foreground)' }}>Developer & operator</h2><p className="mt-0.5 text-[12px]" style={{ color: 'var(--text-tertiary)' }}>Service credentials and the license and source code are in Developer & operator. Task rules and recovery are in Work management.</p></div>
               <Link href="/settings/api-access" className="deft-pill" style={{ color: 'var(--accent)', border: '1px solid var(--border)' }}>Service API access <ChevronRight size={13} /></Link>
             </div>
           </section>

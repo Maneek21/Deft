@@ -2,6 +2,7 @@
 
 import Link from 'next/link';
 import { attentionChipKey } from './lib/attention-chip-key';
+import { formatAttentionTitle } from './lib/dashboard-helpers';
 import type { DashboardAttention } from './lib/facade';
 
 /**
@@ -25,6 +26,7 @@ export function AttentionChips({ items }: { items: readonly DashboardAttention[]
       }}
     >
       {items.map((item, position) => {
+        const displayTitle = formatAttentionTitle(item);
         const chip = (
           <span
             style={{
@@ -33,7 +35,7 @@ export function AttentionChips({ items }: { items: readonly DashboardAttention[]
               whiteSpace: 'nowrap',
             }}
           >
-            {item.title}
+            {displayTitle}
           </span>
         );
         const chipStyle = {
@@ -58,14 +60,14 @@ export function AttentionChips({ items }: { items: readonly DashboardAttention[]
 
         if (!item.href) {
           return (
-            <span key={key} style={chipStyle} title={item.title}>
+            <span key={key} style={chipStyle} title={displayTitle}>
               {chip}
             </span>
           );
         }
 
         return (
-          <Link key={key} href={item.href} style={chipStyle} title={item.title}>
+          <Link key={key} href={item.href} style={chipStyle} title={displayTitle}>
             {chip}
           </Link>
         );
