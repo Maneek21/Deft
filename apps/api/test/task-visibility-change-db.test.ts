@@ -138,6 +138,31 @@ test('someone a restricted task names cannot narrow who sees it', async () => {
   assert.deepEqual((await metadataOf(id))?.visible_user_ids, [named, admin, guest], 'the others still see it');
 });
 
+test('a list in any form but distinct strings counts as a change, so it needs the same people', async () => {
+  const id = await task(true);
+  const people = [named, admin, guest];
+  for (const viewers of [
+    [...people].sort().join('\n'),
+    [...people].sort().join(','),
+    [...people, 42],
+    [...people, null],
+    [...people, named],
+    Object.fromEntries(people.map((p) => [p, true])),
+    null,
+  ]) {
+    const answer = await patch(assignee, id, { metadata: { visible_user_ids: viewers } });
+    assert.equal(answer.status, 403, `${JSON.stringify(viewers)}: ${JSON.stringify(answer.body)}`);
+  }
+  assert.deepEqual((await metadataOf(id))?.visible_user_ids, people, 'the named people still see it');
+  const reordered = await patch(assignee, id, { metadata: { visible_user_ids: [guest, named, admin] } });
+  assert.equal(reordered.status, 200, `the same people in another order: ${JSON.stringify(reordered.body)}`);
+  const creatorFixes = await task(true);
+  const fixed = await patch(creator, creatorFixes, { metadata: { visible_user_ids: [...people, 42] } });
+  assert.equal(fixed.status, 200, `the creator may write any form: ${JSON.stringify(fixed.body)}`);
+  const afterOdd = await patch(named, creatorFixes, { metadata: { berth: 'B9' } });
+  assert.equal(afterOdd.status, 403, `a task whose list is not distinct strings takes no edit of its metadata from others: ${JSON.stringify(afterOdd.body)}`);
+});
+
 test('a member who did not create an open task cannot restrict it', async () => {
   const id = await task(false);
   const answer = await patch(member, id, { metadata: { visibility: 'restricted', visible_user_ids: [member] } });

@@ -38,14 +38,16 @@ export function canChangeTaskAudience(
 }
 
 /**
- * The people `visible_user_ids` names, as the visibility rule reads it (jsonb
- * `?`): the strings of an array, the keys of an object, or a single string.
+ * The people `visible_user_ids` names, sorted, when it is absent or a list of
+ * distinct strings: the only form this check compares. Null for any other
+ * form (a string, an object, null, a list holding a non-string or a repeated
+ * id), which the visibility rule's jsonb `?` may read differently.
  */
-function namedViewers(value: unknown): string[] {
-  if (typeof value === 'string') return [value];
-  if (Array.isArray(value)) return value.filter((id): id is string => typeof id === 'string');
-  if (value && typeof value === 'object') return Object.keys(value);
-  return [];
+function namedViewers(value: unknown): string[] | null {
+  if (value === undefined) return [];
+  if (!Array.isArray(value) || !value.every((id) => typeof id === 'string')) return null;
+  if (new Set(value).size !== value.length) return null;
+  return [...value].sort();
 }
 
 function audienceOf(metadata: unknown) {
@@ -54,18 +56,25 @@ function audienceOf(metadata: unknown) {
     : {};
   return {
     restricted: source.visibility === 'restricted',
-    viewers: [...new Set(namedViewers(source.visible_user_ids))].sort(),
+    viewers: namedViewers(source.visible_user_ids),
   };
 }
 
 /**
- * True when going from metadata `before` to `after` changes who may see the
- * task: it becomes restricted or stops being so, or its named viewers change
- * (a named viewer also counts for a guest on an open task). A value sent again
- * unchanged, or a change to other metadata, is no change.
+ * True when going from metadata `before` to `after` may change who can see
+ * the task: it becomes restricted or stops being so, or its named viewers
+ * change (a named viewer also counts for a guest on an open task). Fails
+ * closed: a `visible_user_ids` before or after in any form other than a list
+ * of distinct strings counts as a change. The same list sent again (in any
+ * order), or a change to other metadata, is no change.
  */
 export function taskAudienceChanged(before: unknown, after: unknown): boolean {
   const from = audienceOf(before);
   const to = audienceOf(after);
-  return from.restricted !== to.restricted || from.viewers.join('\n') !== to.viewers.join('\n');
+  if (from.restricted !== to.restricted) return true;
+  if (from.viewers === null || to.viewers === null) return true;
+  // Compared element by element: joining the ids into one string would let
+  // a single id that contains the separator pass for several people.
+  const toViewers = to.viewers;
+  return from.viewers.length !== toViewers.length || from.viewers.some((id, at) => id !== toViewers[at]);
 }

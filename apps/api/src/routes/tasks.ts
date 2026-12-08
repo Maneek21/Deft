@@ -2224,11 +2224,13 @@ taskRoutes.patch('/:id', async (c) => {
     // write (below), so an edit made while someone else changes the audience
     // can neither undo that change nor make one of its own unchecked.
     let audienceAllowed: boolean | undefined;
-    const mayChangeAudience = async () => {
+    // Inside the write's transaction, `executor` is that transaction, so the
+    // lookups use the connection that already holds the row lock.
+    const mayChangeAudience = async (executor: Pick<typeof db, 'select'> = db) => {
       if (audienceAllowed === undefined) {
-        const [lead] = await db.select({ lead_id: projects.lead_id }).from(projects)
+        const [lead] = await executor.select({ lead_id: projects.lead_id }).from(projects)
           .where(eq(projects.id, existingTask.project_id)).limit(1);
-        const [member] = await db.select({ role: orgMembers.role }).from(orgMembers)
+        const [member] = await executor.select({ role: orgMembers.role }).from(orgMembers)
           .where(and(eq(orgMembers.org_id, user.org_id), eq(orgMembers.user_id, user.id), eq(orgMembers.is_active, true)))
           .limit(1);
         audienceAllowed = canChangeTaskAudience(user, existingTask, lead?.lead_id, member?.role ?? null);
@@ -2266,7 +2268,7 @@ taskRoutes.patch('/:id', async (c) => {
         if (metadataPatch !== undefined) {
           // The merge and the audience check again, on the metadata as it is now.
           const merged = mergeMetadata(lockedTask.metadata);
-          if (taskAudienceChanged(lockedTask.metadata, merged) && !await mayChangeAudience()) {
+          if (taskAudienceChanged(lockedTask.metadata, merged) && !await mayChangeAudience(tx)) {
             audienceRefused = true;
             return null;
           }
