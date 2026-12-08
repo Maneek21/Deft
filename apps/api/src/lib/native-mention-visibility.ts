@@ -24,6 +24,18 @@ export function nativeTaskAccessSql(userId: string | SQL): SQL {
   return sql`COALESCE((${nativeRestrictedTaskAccessSql(userId)} AND ${guestTaskScopeSql(userId, taskAliasColumns('t'))}), false)`;
 }
 
+// A wiki page source follows visibleWikiPageCondition (wiki-visibility.ts),
+// written out here for the page `w` in one lookup: that rule's own form costs
+// the Inbox's attention rule about 2 MB more to plan. The reader is already an
+// active member of the workspace (checked once, below). A page routed into the
+// workspace (email and app captures) is read only by its owner (a memory page)
+// or by its space's members while the space is not archived; any other page
+// by everyone (org), its writer (a memory page, or a space page with no space)
+// or its space's members. wiki-space-page-access-db holds both helpers to the
+// same answers.
+const WIKI_NOT_ROUTED = sql`(w.created_via IS NULL
+  OR w.created_via NOT IN ('email_knowledge_auto', 'app_integration_capture', 'app_integration_transfer'))`;
+
 // A task or task comment source follows the restricted rule in its branch,
 // and the guest rule (nativeTaskAccessSql) once for both kinds at the end.
 export function nativeSourceAccessSql(
@@ -49,9 +61,12 @@ export function nativeSourceAccessSql(
         AND t.is_deleted = false AND p.is_deleted = false AND ${nativeRestrictedTaskAccessSql(userId)}))
       OR (${kind} = 'wiki_page' AND EXISTS (
         SELECT 1 FROM wiki_pages w WHERE w.id = ${sourceId} AND w.org_id = ${orgId} AND w.is_deleted = false
-        AND (w.scope = 'org'
-          OR (w.user_id = ${userId} AND (w.scope = 'user' OR (w.scope = 'space' AND w.space_id IS NULL)))
-          OR (w.scope = 'space' AND EXISTS (SELECT 1 FROM space_members sm WHERE sm.space_id = w.space_id AND sm.user_id = ${userId})))))
+        AND ((w.scope = 'org' AND ${WIKI_NOT_ROUTED})
+          OR (w.user_id = ${userId} AND (w.scope = 'user' OR (w.scope = 'space' AND w.space_id IS NULL AND ${WIKI_NOT_ROUTED})))
+          OR (w.scope = 'space' AND EXISTS (
+            SELECT 1 FROM space_members sm JOIN spaces ws ON ws.id = sm.space_id
+            WHERE sm.space_id = w.space_id AND sm.user_id = ${userId}
+              AND (${WIKI_NOT_ROUTED} OR (ws.is_archived = false AND ws.org_id = w.org_id)))))))
     )
     AND NOT (${kind} IN ('task', 'task_comment') AND ${taskHiddenFromGuestSql(
       userId,

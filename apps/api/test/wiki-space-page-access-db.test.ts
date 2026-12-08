@@ -244,3 +244,26 @@ test('an agent employee reads its own space page through the space too, and keep
     await q('DELETE FROM space_members WHERE space_id=$1 AND user_id=$2', [room, scout.user]);
   }
 });
+
+test('a page routed into a space follows the same rule in both helpers, also once the space is archived', async (t) => {
+  if (unavailable) return t.skip(unavailable);
+  await join(people.member);
+  try {
+    for (const origin of ['email_knowledge_auto', 'app_integration_capture', 'app_integration_transfer']) {
+      const id = randomUUID();
+      await q(`INSERT INTO wiki_pages(id,org_id,scope,space_id,user_id,type,title,slug,content,created_via)
+        VALUES($1,$2,'space',$3,$4,'fact','Routed notes',$5,'Routed notes for the room.',$6)`,
+      [id, orgId, room, people.author, `routed-${id}`, origin]);
+      assert.deepEqual(await helpers(people.member, id), { wiki: true, wikiInOrg: true, mention: true }, `${origin}: member, open space`);
+      assert.deepEqual(await helpers(people.author, id), { wiki: false, wikiInOrg: false, mention: false }, `${origin}: author outside the space`);
+      await q('UPDATE spaces SET is_archived=true WHERE id=$1', [room]);
+      try {
+        assert.deepEqual(await helpers(people.member, id), { wiki: false, wikiInOrg: false, mention: false }, `${origin}: member, archived space`);
+      } finally {
+        await q('UPDATE spaces SET is_archived=false WHERE id=$1', [room]);
+      }
+    }
+  } finally {
+    await leave(people.member);
+  }
+});
