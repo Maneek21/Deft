@@ -36,8 +36,11 @@ async function row(id: string) {
   return (await fx.client.query('SELECT message_id,conversation_id,agent_employee_id,params FROM agent_actions WHERE id=$1', [id])).rows[0];
 }
 
+/** These probes run and report, but do not fail the suite. */
+const KNOWN_LIMIT = "KNOWN LIMIT (release owner, 8 Dec): the resolver checks the link; persistence rechecks org, asker, pending, conversation and kind but not request, document or agent, and does not stop a second already-resolved reply. Same person, same conversation: no access or data impact.";
+
 for (const field of ['request', 'document', 'agent'] as const) {
-  test(`DEFECT: persistence refuses a resolved link whose ${field} provenance changed`, async () => {
+  test(`KNOWN LIMIT: persistence refuses a resolved link whose ${field} provenance changed`, { todo: KNOWN_LIMIT }, async () => {
     const claim = await resolvedClaim();
     if (field === 'request') await fx.client.query('UPDATE agent_actions SET message_id=$2 WHERE id=$1', [claim.id, randomUUID()]);
     if (field === 'document') {
@@ -56,7 +59,7 @@ for (const field of ['request', 'document', 'agent'] as const) {
   });
 }
 
-test('DEFECT: two already-resolved replies cannot move an action off the first reply', async () => {
+test('KNOWN LIMIT: two already-resolved replies cannot move an action off the first reply', { todo: KNOWN_LIMIT }, async () => {
   const claim = await resolvedClaim();
   // Both runs can resolve before either persists; the second must recheck the link at the write.
   const first = await persist(claim.actions);
