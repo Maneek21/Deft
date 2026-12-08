@@ -22,13 +22,19 @@
 import Anthropic from '@anthropic-ai/sdk';
 import type { ResolvedReasonProvider } from './org-ai-config.js';
 import { anthropicClientAddress, requireAiProviderAddress } from './ai-provider-address.js';
+import { anthropicCallFields, modelForCall } from './anthropic-model.js';
 import { assertNotPaused } from './paused-start.js';
 
 export type AgentMessageResult = {
   content: Anthropic.ContentBlock[];
   stop_reason: string | null;
   usage: { input_tokens: number; output_tokens: number; cache_read?: number; cache_write?: number };
+  /** The model the request was sent to, after any retired-id remap (see modelForCall). */
+  model: string;
 };
+
+/** One provider adapter's reply; createAgentMessage adds the model it called. */
+type ProviderAgentResult = Omit<AgentMessageResult, 'model'>;
 
 export type CreateAgentMessageParams = {
   resolved: ResolvedReasonProvider;
@@ -85,7 +91,15 @@ export async function createAgentMessage(params: CreateAgentMessageParams): Prom
   // Hosted mode: refuses Ollama and custom addresses, pins standard ones.
   // Self-hosted: the resolved baseUrl is returned unchanged.
   const baseUrl = requireAiProviderAddress(params.resolved.provider, params.resolved.baseUrl);
-  const p = baseUrl === params.resolved.baseUrl ? params : { ...params, resolved: { ...params.resolved, baseUrl } };
+  // A retired Anthropic id or OpenRouter slug (saved route or config) calls its
+  // successor. The adapters below send `model`, and the result reports it.
+  const model = modelForCall(params.resolved.provider, params.resolved.model);
+  const p = baseUrl === params.resolved.baseUrl && model === params.resolved.model
+    ? params : { ...params, resolved: { ...params.resolved, baseUrl, model } };
+  return { ...await callProviderAgent(p), model };
+}
+
+function callProviderAgent(p: CreateAgentMessageParams): Promise<ProviderAgentResult> {
   switch (p.resolved.provider) {
     case 'anthropic':
       return callAnthropicAgent(p);
@@ -111,7 +125,7 @@ export function isOpenAIReasoningModel(model: string): boolean {
 
 // ─── Anthropic (native passthrough + prompt caching) ───
 
-async function callAnthropicAgent(p: CreateAgentMessageParams): Promise<AgentMessageResult> {
+async function callAnthropicAgent(p: CreateAgentMessageParams): Promise<ProviderAgentResult> {
   if (!p.resolved.apiKey) throw new Error('Anthropic API key not configured (org or env)');
   // SDK environment headers are outside the immutable private credential review.
   if (p.privateResponseBytes !== undefined && process.env.ANTHROPIC_CUSTOM_HEADERS?.trim()) {
@@ -136,7 +150,11 @@ async function callAnthropicAgent(p: CreateAgentMessageParams): Promise<AgentMes
 
   const response = await anthropic.messages.create(
     {
-      model: p.resolved.model,
+      // A retired Sonnet id (saved route or config) calls the current Sonnet,
+      // and Sonnet 5.5 gets `thinking: between_tools` (see anthropicCallFields).
+      // Its thinking blocks come back in `content`; callers send them back
+      // unchanged on the next turn of a tool loop.
+      ...anthropicCallFields(p.resolved.model),
       max_tokens: p.maxTokens,
       system: cachedSystem,
       messages: p.messages,
@@ -159,7 +177,7 @@ async function callAnthropicAgent(p: CreateAgentMessageParams): Promise<AgentMes
 
 // ─── OpenAI / OpenRouter (OpenAI-compatible chat/completions) ───
 
-async function callOpenAIAgent(p: CreateAgentMessageParams): Promise<AgentMessageResult> {
+async function callOpenAIAgent(p: CreateAgentMessageParams): Promise<ProviderAgentResult> {
   if (!p.resolved.apiKey) {
     throw new Error(`${p.resolved.provider} API key not configured (org or env)`);
   }
@@ -171,6 +189,7 @@ async function callOpenAIAgent(p: CreateAgentMessageParams): Promise<AgentMessag
   const isReasoning = isOpenAIReasoningModel(p.resolved.model.replace(/^openai\//, ''));
 
   const body: any = {
+    // Already remapped by createAgentMessage (modelForCall).
     model: p.resolved.model,
     messages: toOpenAIMessages(p.system, p.messages),
   };
@@ -214,7 +233,7 @@ async function callOpenAIAgent(p: CreateAgentMessageParams): Promise<AgentMessag
 
 // ─── OpenAI Responses API (/v1/responses — reasoning models w/ tools) ───
 
-async function callOpenAIResponsesAgent(p: CreateAgentMessageParams): Promise<AgentMessageResult> {
+async function callOpenAIResponsesAgent(p: CreateAgentMessageParams): Promise<ProviderAgentResult> {
   if (!p.resolved.apiKey) throw new Error('openai API key not configured (org or env)');
   const baseURL = (p.resolved.baseUrl || 'https://api.openai.com/v1').replace(/\/$/, '');
 
@@ -271,7 +290,7 @@ async function callOpenAIResponsesAgent(p: CreateAgentMessageParams): Promise<Ag
 
 // ─── Ollama (/api/chat, OpenAI-ish tool calling on capable models) ───
 
-async function callOllamaAgent(p: CreateAgentMessageParams): Promise<AgentMessageResult> {
+async function callOllamaAgent(p: CreateAgentMessageParams): Promise<ProviderAgentResult> {
   const baseURL = (p.resolved.baseUrl || 'http://localhost:11434').replace(/\/$/, '');
 
   const body: any = {

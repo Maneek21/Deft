@@ -172,7 +172,7 @@ export function RestoreAccessReview({ installationId, targetKey, onClose }: {
     </ul>}
     {review && !restorable.length && <p style={{ color: 'var(--text-secondary)' }}>No previous access is available to restore for this account.</p>}
     {review && selected && <div className="flex flex-wrap gap-2 border-t pt-3" style={{ borderColor: 'var(--border-default)' }}>
-      <button type="button" className="deft-pill min-h-11 font-semibold" style={{ background: 'var(--primary-container)', color: 'var(--on-primary-container)' }}
+      <button type="button" className="deft-pill min-h-11 font-semibold" style={{ background: 'var(--accent-fill)', color: 'var(--on-primary-container)' }}
         disabled={busy} onClick={() => void activate()}>{busy ? 'Restoring access…' : `Restore ${chosenCount} item${chosenCount === 1 ? '' : 's'}`}</button>
       <button type="button" className="deft-pill min-h-11" disabled={busy} onClick={onClose}>Cancel</button>
     </div>}

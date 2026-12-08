@@ -192,7 +192,7 @@ export const EXPERIENCE_RENDERER_CSS = `
 .deft-experience .ex-stack-sidebar .ex-stack-list > .ex-stack-horizontal:has(> .ex-button-list) > .ex-button-ghost:first-child { width:44px; min-width:44px; padding:0 }
 .deft-experience .ex-stack-sidebar .ex-stack-list > .ex-stack-horizontal:has(> .ex-button-list) > .ex-button-ghost:first-child .ex-button-label { position:absolute; width:1px; height:1px; overflow:hidden; clip-path:inset(50%) }
 .deft-experience .ex-stack-sidebar .ex-stack-list > .ex-stack-horizontal:has(> .ex-button-list) > .ex-button-ghost:first-child::before { content:''; display:grid; place-items:center; width:16px; height:16px; border:1px solid var(--on-surface-variant); border-radius:4px }
-.deft-experience .ex-stack-sidebar .ex-stack-list > .ex-stack-horizontal:has(> .ex-button-list) > .ex-button-ghost:first-child[aria-pressed=true]::before { content:'✓'; background:var(--primary-container); border-color:var(--primary-container); color:var(--on-primary-container); font-size:12px }
+.deft-experience .ex-stack-sidebar .ex-stack-list > .ex-stack-horizontal:has(> .ex-button-list) > .ex-button-ghost:first-child[aria-pressed=true]::before { content:'✓'; background:var(--accent-fill); border-color:var(--accent-fill); color:var(--on-primary-container); font-size:12px }
 .deft-experience .ex-stack-panel .ex-stack-panel { padding:0; border-radius:0; background:transparent }
 .deft-experience .ex-stack-document > .ex-stack-horizontal { align-items:flex-start }
 .deft-experience .ex-stack-document > .ex-stack-horizontal > .ex-stack { flex:1; gap:3px }

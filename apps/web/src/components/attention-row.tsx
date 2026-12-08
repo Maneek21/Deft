@@ -19,6 +19,7 @@ import {
 } from 'lucide-react';
 import type { ReactNode } from 'react';
 import { formatRelative } from '@/lib/time';
+import { attentionPreview } from '@/lib/attention-preview';
 import type { AttentionItem } from '@/hooks/use-attention';
 
 const ICONS: Record<string, typeof Bell> = {
@@ -38,16 +39,6 @@ const ICONS: Record<string, typeof Bell> = {
   // A document or drive shared with the reader (B4).
   document_shared: FileText,
 };
-
-function attentionPreview(value: string) {
-  return value
-    .replace(/!\[([^\]]*)\]\([^)]*\)/g, '$1')
-    .replace(/\[([^\]]+)\]\([^)]*\)/g, '$1')
-    .replace(/^[\s#>*+-]+/gm, ' ')
-    .replace(/[*_`~]/g, '')
-    .replace(/\s+/g, ' ')
-    .trim();
-}
 
 export function AttentionRow({
   item,
@@ -91,7 +82,7 @@ export function AttentionRow({
         <div className="flex min-w-0 items-center gap-2">
           {unseen && <span className="h-1.5 w-1.5 shrink-0 rounded-full" style={{ background: 'var(--primary)' }} />}
           <p className="truncate text-[13px]" style={{ color: 'var(--foreground)', fontWeight: unseen ? 650 : 500 }}>
-            {retiredSource?'Historical Email notification':title}
+            {retiredSource?'Historical Email notification':attentionPreview(title)}
           </p>
           {item.event_count > 1 && (
             <span className="shrink-0 text-[10px]" style={{ color: 'var(--muted)' }}>+{item.event_count - 1}</span>

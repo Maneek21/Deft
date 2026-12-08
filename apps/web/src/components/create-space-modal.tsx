@@ -4,6 +4,7 @@ import { useState, useEffect, useRef } from 'react';
 import { api } from '@/lib/api';
 import { X, Hash, Lock } from 'lucide-react';
 import { useChatContext } from '@/lib/chat-context';
+import { useAuth } from '@/lib/auth-context';
 
 type Props = {
   onClose: () => void;
@@ -11,13 +12,24 @@ type Props = {
 };
 
 export function CreateSpaceModal({ onClose, onCreated }: Props) {
+  const { user } = useAuth();
+  const canCreatePublic = Boolean(user && user.role !== 'guest');
   const [name, setName] = useState('');
   const [description, setDescription] = useState('');
-  const [type, setType] = useState<'public' | 'private'>('public');
+  const [type, setType] = useState<'public' | 'private'>(canCreatePublic ? 'public' : 'private');
+  const userPickedTypeRef = useRef(false);
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const nameRef = useRef<HTMLInputElement>(null);
   const { refreshSpaces, setActiveSpaceId } = useChatContext();
+
+  useEffect(() => {
+    if (!canCreatePublic) {
+      setType('private');
+    } else if (!userPickedTypeRef.current) {
+      setType('public');
+    }
+  }, [canCreatePublic]);
 
   useEffect(() => {
     nameRef.current?.focus();
@@ -42,7 +54,7 @@ export function CreateSpaceModal({ onClose, onCreated }: Props) {
       const res = await api.post('/api/spaces', {
         name: name.trim(),
         description: description.trim() || null,
-        type,
+        type: canCreatePublic ? type : 'private',
       });
 
       if (!res.ok) {
@@ -101,14 +113,17 @@ export function CreateSpaceModal({ onClose, onCreated }: Props) {
         <form onSubmit={handleSubmit} className="p-5">
           {/* Type toggle */}
           <div className="flex gap-2 mb-4">
-            {(['public', 'private'] as const).map((t) => (
+            {(canCreatePublic ? (['public', 'private'] as const) : (['private'] as const)).map((t) => (
               <button
                 key={t}
                 type="button"
-                onClick={() => setType(t)}
+                onClick={() => {
+                  userPickedTypeRef.current = true;
+                  setType(t);
+                }}
                 className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-[13px] font-medium transition-colors"
                 style={{
-                  background: type === t ? 'var(--primary-container)' : 'var(--surface)',
+                  background: type === t ? 'var(--accent-fill)' : 'var(--surface)',
                   color: type === t ? 'white' : 'var(--foreground-secondary)',
                   fontFamily: 'var(--font-body)',
                 }}
@@ -119,7 +134,7 @@ export function CreateSpaceModal({ onClose, onCreated }: Props) {
             ))}
           </div>
           <ul className="-mt-2 mb-4 text-[12px] space-y-0.5" style={{ color: 'var(--muted)', fontFamily: 'var(--font-body)' }}>
-            <li>Public: any member of the workspace can find and join it.</li>
+            {canCreatePublic && <li>Public: any member of the workspace can find and join it.</li>}
             <li>Private: only people who are added.</li>
           </ul>
 
@@ -199,7 +214,7 @@ export function CreateSpaceModal({ onClose, onCreated }: Props) {
             disabled={!name.trim() || submitting}
             className="w-full py-2 rounded-lg text-[13px] font-medium text-white transition-opacity"
             style={{
-              background: 'var(--primary-container)',
+              background: 'var(--accent-fill)',
               opacity: !name.trim() || submitting ? 0.5 : 1,
               fontFamily: 'var(--font-heading)',
             }}

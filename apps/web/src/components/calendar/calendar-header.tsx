@@ -51,8 +51,8 @@ export function CalendarHeader({
         {/* New event button */}
         {onNewEvent && (
           <button onClick={onNewEvent}
-            className="deft-control flex h-9 flex-shrink-0 items-center gap-1.5 rounded-full px-3 text-[12px] font-semibold transition-colors hover:opacity-80 md:h-8"
-            style={{ background: 'var(--primary-container)', color: 'white' }}>
+            className="deft-control flex h-9 flex-shrink-0 items-center gap-1.5 rounded-full px-3 text-[12px] font-semibold transition hover:brightness-90 md:h-8"
+            style={{ background: 'var(--accent-fill)', color: 'white' }}>
             <Plus size={13} />
             <span className="hidden sm:inline">New event</span>
             <span className="sm:hidden">New</span>

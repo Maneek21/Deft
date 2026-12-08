@@ -11,6 +11,8 @@ import { DocumentRefusal } from '../lib/documents.js';
 import { briefCitationsVisibleSql, createMeetingNotes, linkedDocumentsByEvent } from '../lib/meeting-notes.js';
 import { jsonBody, noBodyOrJson } from '../lib/request-body.js';
 import { liveHumanCalendarEventCondition } from '../lib/calendar-event-visibility.js';
+import { assignedToUserSql, liveProjectSql } from '../lib/my-tasks.js';
+import { loadVisibleReminderSources } from '../lib/reminder-source.js';
 
 export const calendarRoutes = new Hono();
 
@@ -49,7 +51,7 @@ calendarRoutes.get('/', async (c) => {
 
   // Run three queries in parallel
   const [taskRows, eventRows, documentRows, reminderRows, invitationOccurrences] = await Promise.all([
-    // Tasks assigned to this user with due dates in range
+    // Tasks this user is the assignee or a co-assignee of, with due dates in range
     db.select({
       id: tasks.id,
       number: tasks.number,
@@ -63,8 +65,9 @@ calendarRoutes.get('/', async (c) => {
       .innerJoin(projects, eq(tasks.project_id, projects.id))
       .where(and(
         eq(tasks.org_id, user.org_id),
-        eq(tasks.assignee_id, user.id),
+        assignedToUserSql(user.id),
         eq(tasks.is_deleted, false),
+        liveProjectSql(),
         between(tasks.due_date, from, to),
       ))
       .orderBy(tasks.due_date),
@@ -106,14 +109,16 @@ calendarRoutes.get('/', async (c) => {
       .orderBy(desc(documents.created_at))
       .limit(200),
 
-    // Reminders for this user in range
+    // Reminders for this user in this workspace in range
     db.select({
       id: reminders.id,
       message: reminders.message,
       remind_at: reminders.remind_at,
       is_sent: reminders.is_sent,
+      source_message_id: reminders.source_message_id,
     }).from(reminders)
       .where(and(
+        eq(reminders.org_id, user.org_id),
         eq(reminders.user_id, user.id),
         eq(reminders.is_sent, false),
         between(reminders.remind_at, from, to),
@@ -125,13 +130,26 @@ calendarRoutes.get('/', async (c) => {
   // Each event's meeting notes this viewer can open (M2), in one query.
   const linkedDocuments = await linkedDocumentsByEvent(user.id, user.org_id, calendarEvents.map((event) => event.id));
 
+  // A message reminder shows its source message while the user can still
+  // read it, and is hidden otherwise, as on the Reminders page.
+  const sources = await loadVisibleReminderSources({
+    sourceMessageIds: reminderRows.flatMap((row) => (row.source_message_id ? [row.source_message_id] : [])),
+    orgId: user.org_id,
+    userId: user.id,
+  });
+  const visibleReminders = reminderRows.flatMap(({ source_message_id: sourceMessageId, ...reminder }) => {
+    if (!sourceMessageId) return [reminder];
+    const source = sources.get(sourceMessageId);
+    return source ? [{ ...reminder, message: source.preview }] : [];
+  });
+
   return c.json({
     tasks: taskRows,
     events: calendarEvents.map((event) => ({ ...event, documents: linkedDocuments.get(event.id) ?? [] })),
     documents: documentRows.map((row) => ({ ...row, url: `/d/${row.id}` })),
     // Empty, for clients that still read the old key until the web reads documents (F16).
     notes: [],
-    reminders: reminderRows,
+    reminders: visibleReminders,
   });
 });
 

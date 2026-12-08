@@ -6,8 +6,14 @@ import { useDashboardData } from '../lib/data-provider';
 import { PRI_COLOR } from '../lib/shared';
 
 function ReviewWidget(_props: WidgetProps) {
-  const { core } = useDashboardData();
-  if (!core) return null;
+  const { core, coreError } = useDashboardData();
+  if (coreError || !core) {
+    return (
+      <p role="alert" style={{ fontSize: 12, color: 'var(--text-tertiary)', margin: 0 }}>
+        Couldn’t load tasks in review.
+      </p>
+    );
+  }
 
   const items = core.my_work.filter(t => t.status === 'in_review').slice(0, 8);
 
@@ -19,7 +25,7 @@ function ReviewWidget(_props: WidgetProps) {
       }}>
         <Inbox size={18} strokeWidth={1.6} style={{ marginBottom: 8 }} />
         <p style={{ fontSize: 12, margin: 0, lineHeight: 1.5 }}>
-          Nothing waiting on you.<br/>Review requests show up here.
+          None of your tasks are in review.<br/>Tasks assigned to you in review appear here.
         </p>
       </div>
     );
@@ -55,7 +61,7 @@ export const reviewDefinition: WidgetDefinition = {
   apiVersion: 1,
   id: 'deft.review',
   title: 'In review',
-  description: 'Tasks parked in review waiting on you.',
+  description: 'Your tasks currently in review.',
   icon: Inbox,
   category: 'work',
   defaultSize: { w: 4, h: 3 },

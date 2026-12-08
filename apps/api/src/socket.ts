@@ -2,14 +2,21 @@ import { Server as SocketIOServer } from 'socket.io';
 import type { Server as HTTPServer } from 'node:http';
 import { verifyWebAccess, webSessionEvents } from './lib/web-sessions.js';
 import { db } from './lib/db.js';
-import { users, orgMembers, spaceMembers, spaces } from '@deft/db/schema';
+import { agentEmployees, users, orgMembers, spaceMembers, spaces } from '@deft/db/schema';
 import { eq, and, ne, sql } from 'drizzle-orm';
 import { canSeePerson, visiblePersonIds } from './lib/people-visibility.js';
 import * as huddle from './huddle-rooms.js';
 import { requireActiveOrgMembership } from './lib/org-membership.js';
 import { createNotificationIfAllowed } from './lib/notification-policy.js';
 import { PAUSED_ERROR, isPausedStart } from './lib/paused-start.js';
-import { isOrgTaskEvent, orgTaskEventPayload, type OrgTaskEvent, type OrgTaskEventPayload } from './lib/task-realtime.js';
+import {
+  isOrgTaskEvent,
+  neutralTaskAgentProgressPayload,
+  orgTaskEventPayload,
+  type OrgTaskEvent,
+  type OrgTaskEventPayload,
+  type TaskAgentProgressPayload,
+} from './lib/task-realtime.js';
 import { taskAliasColumns, visibleTaskSql } from './lib/task-visibility.js';
 import { socketAllowedWebOrigins, socketOriginAllowed } from './lib/web-origins.js';
 
@@ -310,6 +317,214 @@ function broadcastPresence(from: PresenceSender, orgId: string, userId: string, 
   });
 }
 
+function collectConnectedOrgSockets(
+  orgId: string,
+  except?: Set<string>,
+): { memberSockets: Map<string, string[]>; guestSockets: Map<string, string[]> } {
+  const memberSockets = new Map<string, string[]>();
+  const guestSockets = new Map<string, string[]>();
+  const server = io;
+  const orgSockets = onlineUsers.get(orgId);
+  if (!server || !orgSockets) return { memberSockets, guestSockets };
+
+  for (const [userId, socketIds] of orgSockets) {
+    for (const socketId of socketIds) {
+      if (except?.has(socketId)) continue;
+      const rooms = server.sockets.sockets.get(socketId)?.rooms;
+      if (!rooms?.has(`org:${orgId}`)) continue;
+      if (except && [...rooms].some((room) => except.has(room))) continue;
+      const target = rooms.has(`org-members:${orgId}`) ? memberSockets : guestSockets;
+      target.set(userId, [...(target.get(userId) ?? []), socketId]);
+    }
+  }
+  return { memberSockets, guestSockets };
+}
+
+/**
+ * Emit a person-scoped event to every connected socket in `orgId` whose user
+ * may see `subjectUserId` under `people-visibility`, plus `subjectUserId`'s
+ * own active sockets (e.g. a second tab). Uses a single batched SQL query per
+ * event across all connected users in `orgId` (never per-socket queries).
+ */
+export function emitToVisiblePeople(
+  orgId: string,
+  subjectUserId: string,
+  event: string,
+  payload: unknown,
+  options?: { except?: Set<string> },
+): void {
+  if (!io || !orgId || !subjectUserId) return;
+  void deliverToVisiblePeople(orgId, subjectUserId, event, payload, options?.except).catch(() => {
+    // Realtime delivery is best-effort; clients refresh on navigation.
+  });
+}
+
+async function deliverToVisiblePeople(
+  orgId: string,
+  subjectUserId: string,
+  event: string,
+  payload: unknown,
+  except?: Set<string>,
+): Promise<void> {
+  const server = io;
+  if (!server) return;
+  const { memberSockets, guestSockets } = collectConnectedOrgSockets(orgId, except);
+  const allSockets = new Map<string, string[]>();
+  for (const map of [memberSockets, guestSockets]) {
+    for (const [userId, socketIds] of map) {
+      allSockets.set(userId, [...(allSockets.get(userId) ?? []), ...socketIds]);
+    }
+  }
+  const allUserIds = [...allSockets.keys()];
+  if (allUserIds.length === 0) return;
+
+  const userArraySql = sql`ARRAY[${sql.join(allUserIds.map((id) => sql`${id}`), sql`, `)}]::text[]`;
+  const result = await db.execute(sql`
+    SELECT viewer.user_id
+    FROM unnest(${userArraySql}) AS viewer(user_id)
+    JOIN ${orgMembers} active_om
+      ON active_om.org_id = ${orgId}
+     AND active_om.user_id = viewer.user_id
+     AND active_om.is_active = true
+    WHERE (
+        EXISTS (
+          SELECT 1
+          FROM ${orgMembers} subject_om
+          WHERE subject_om.org_id = ${orgId}
+            AND subject_om.user_id = ${subjectUserId}
+            AND subject_om.is_active = true
+        )
+        OR (
+          EXISTS (
+            SELECT 1
+            FROM ${agentEmployees} subject_ae
+            WHERE subject_ae.org_id = ${orgId}
+              AND subject_ae.user_id = ${subjectUserId}
+              AND subject_ae.is_deleted = false
+              AND subject_ae.is_active = true
+          )
+          AND NOT EXISTS (
+            SELECT 1
+            FROM ${orgMembers} inactive_subject_om
+            WHERE inactive_subject_om.org_id = ${orgId}
+              AND inactive_subject_om.user_id = ${subjectUserId}
+              AND inactive_subject_om.is_active = false
+          )
+        )
+      )
+      AND (
+        viewer.user_id = ${subjectUserId}
+        OR active_om.role IN ('owner', 'admin', 'member')
+        OR EXISTS (
+          SELECT 1
+          FROM ${spaceMembers} viewer_membership
+          JOIN ${spaces} shared_space ON shared_space.id = viewer_membership.space_id
+          JOIN ${spaceMembers} person_membership ON person_membership.space_id = viewer_membership.space_id
+          WHERE shared_space.org_id = ${orgId}
+            AND person_membership.user_id = ${subjectUserId}
+            AND viewer_membership.user_id = viewer.user_id
+        )
+      )`);
+  const allowed = new Set(
+    ((result as unknown as { rows?: Array<{ user_id: string }> }).rows ?? []).map((row) => row.user_id),
+  );
+  for (const [userId, socketIds] of allSockets) {
+    if (!allowed.has(userId)) continue;
+    for (const socketId of socketIds) {
+      server.to(socketId).emit(event, payload);
+    }
+  }
+}
+
+/**
+ * Emit `task:agent_progress` with audience-gated detail:
+ * - Every connected user in `orgId` whose user passes `visibleTaskSql` (every
+ *   role, including named guests and named members/owners/admins on restricted
+ *   tasks) receives the full payload (`step_description`, `error`, etc.).
+ * - Active non-guest workspace members who do NOT pass `visibleTaskSql` get
+ *   only the ids-and-status-only payload (no `step_description`, no `error`).
+ * - Guests (and deactivated users) who do NOT pass `visibleTaskSql` get nothing.
+ * Uses a single batched SQL query per event across all connected users in `orgId`.
+ */
+export function emitTaskAgentProgress(
+  orgId: string,
+  payload: TaskAgentProgressPayload,
+  options?: { except?: Set<string> },
+): void {
+  if (!io || !orgId) return;
+  void deliverTaskAgentProgress(orgId, payload, options?.except).catch(() => {
+    // Realtime delivery is best-effort; clients refetch task detail on navigation.
+  });
+}
+
+async function deliverTaskAgentProgress(
+  orgId: string,
+  payload: unknown,
+  except?: Set<string>,
+): Promise<void> {
+  const server = io;
+  if (!server) return;
+  const neutral = neutralTaskAgentProgressPayload(payload);
+  if (!neutral) return;
+  const taskId = neutral.task_id;
+
+  const { memberSockets, guestSockets } = collectConnectedOrgSockets(orgId, except);
+  const allSockets = new Map<string, string[]>();
+  for (const map of [memberSockets, guestSockets]) {
+    for (const [userId, socketIds] of map) {
+      allSockets.set(userId, [...(allSockets.get(userId) ?? []), ...socketIds]);
+    }
+  }
+  const allUserIds = [...allSockets.keys()];
+  if (allUserIds.length === 0) return;
+
+  const userArraySql = sql`ARRAY[${sql.join(allUserIds.map((id) => sql`${id}`), sql`, `)}]::text[]`;
+  const result = await db.execute(sql`
+    SELECT
+      viewer.user_id,
+      (active_om.role IN ('owner', 'admin', 'member')) AS is_full_member,
+      EXISTS (
+        SELECT 1
+        FROM tasks t
+        JOIN projects p
+          ON p.id = t.project_id
+         AND p.org_id = t.org_id
+         AND p.is_deleted = false
+        WHERE t.id = ${taskId}
+          AND t.org_id = ${orgId}
+          AND t.is_deleted = false
+          AND ${visibleTaskSql(sql`viewer.user_id`, taskAliasColumns('t'))}
+      ) AS can_see_task
+    FROM unnest(${userArraySql}) AS viewer(user_id)
+    JOIN ${orgMembers} active_om
+      ON active_om.org_id = ${orgId}
+     AND active_om.user_id = viewer.user_id
+     AND active_om.is_active = true`);
+
+  type AccessRow = {
+    user_id: string;
+    is_full_member: boolean;
+    can_see_task: boolean;
+  };
+  const rows = (result as unknown as { rows?: AccessRow[] }).rows ?? [];
+  const accessByUser = new Map(rows.map((row) => [row.user_id, row]));
+
+  for (const [userId, socketIds] of allSockets) {
+    const access = accessByUser.get(userId);
+    if (!access) continue;
+    if (access.can_see_task) {
+      for (const socketId of socketIds) {
+        server.to(socketId).emit('task:agent_progress', payload);
+      }
+    } else if (access.is_full_member && memberSockets.has(userId)) {
+      const memberOnlySockets = memberSockets.get(userId) ?? [];
+      for (const socketId of memberOnlySockets) {
+        server.to(socketId).emit('task:agent_progress', neutral);
+      }
+    }
+  }
+}
+
 async function notifyGuestsOfPresence(
   orgId: string,
   userId: string,
@@ -317,19 +532,11 @@ async function notifyGuestsOfPresence(
   exceptSocketId: string,
 ): Promise<void> {
   const server = io;
-  const orgSockets = onlineUsers.get(orgId);
-  if (!server || !orgSockets) return;
-  const guestSockets = new Map<string, string[]>();
-  for (const [guestId, socketIds] of orgSockets) {
-    for (const socketId of socketIds) {
-      if (socketId === exceptSocketId) continue;
-      const rooms = server.sockets.sockets.get(socketId)?.rooms;
-      if (!rooms?.has(`org:${orgId}`) || rooms.has(`org-members:${orgId}`)) continue;
-      guestSockets.set(guestId, [...(guestSockets.get(guestId) ?? []), socketId]);
-    }
-  }
+  if (!server) return;
+  const { guestSockets } = collectConnectedOrgSockets(orgId, new Set([exceptSocketId]));
   if (guestSockets.size === 0) return;
   const guests = [...guestSockets.keys()];
+  const guestArraySql = sql`ARRAY[${sql.join(guests.map((id) => sql`${id}`), sql`, `)}]::text[]`;
   const result = await db.execute(sql`
     SELECT DISTINCT viewer_membership.user_id
     FROM ${spaceMembers} viewer_membership
@@ -337,7 +544,7 @@ async function notifyGuestsOfPresence(
     JOIN ${spaceMembers} person_membership ON person_membership.space_id = viewer_membership.space_id
     WHERE shared_space.org_id = ${orgId}
       AND person_membership.user_id = ${userId}
-      AND viewer_membership.user_id IN (${sql.join(guests.map((id) => sql`${id}`), sql`, `)})`);
+      AND viewer_membership.user_id = ANY(${guestArraySql})`);
   const seeing = new Set(((result as unknown as { rows?: Array<{ user_id: string }> }).rows ?? []).map((row) => row.user_id));
   seeing.add(userId);
   for (const [guestId, socketIds] of guestSockets) {
@@ -353,7 +560,7 @@ export function getIO(): SocketIOServer | null {
 /**
  * Emit an identifier-only task event to the workspace `orgId`: its owners,
  * admins and members get it at once, and a guest only for the tasks they may
- * see (see `routeOrgTaskPacket`).
+ * see (see `routeOrgAudiencePacket`).
  */
 export function emitOrgTaskEvent(orgId: string, event: OrgTaskEvent, payload: OrgTaskEventPayload): void {
   try {
@@ -370,36 +577,170 @@ type BroadcastingAdapter = {
   broadcastWithAck(packet: BroadcastPacket, opts: BroadcastOptions, ...rest: unknown[]): void;
 };
 
-/** Task events sent to an org room with their full payload: a guest gets them only for the tasks they may see. */
-const GUEST_ROUTED_TASK_EVENTS: ReadonlySet<string> = new Set(['task:agent_progress']);
-
 type GuestRoutedPayload = { id?: unknown; task_id?: unknown; task_ids?: unknown };
 
+const AUDIENCE_ROUTED_SINK_ROOM = 'audience-routed:handled';
+const UNADDRESSED_SINK_ROOM = 'org-task-event:unaddressed';
+
+async function deliverEmployeeEventToVisiblePeople(
+  orgId: string,
+  employeeId: string,
+  event: string,
+  payload: unknown,
+  except?: Set<string>,
+): Promise<void> {
+  const server = io;
+  if (!server) return;
+  const { memberSockets, guestSockets } = collectConnectedOrgSockets(orgId, except);
+  const allSockets = new Map<string, string[]>();
+  for (const map of [memberSockets, guestSockets]) {
+    for (const [userId, socketIds] of map) {
+      allSockets.set(userId, [...(allSockets.get(userId) ?? []), ...socketIds]);
+    }
+  }
+  const allUserIds = [...allSockets.keys()];
+  if (allUserIds.length === 0) return;
+
+  // Single batched SQL query: resolve the employee's subject user_id in orgId
+  // and compute every active viewer permitted by people-visibility (SPEED1).
+  const userArraySql = sql`ARRAY[${sql.join(allUserIds.map((id) => sql`${id}`), sql`, `)}]::text[]`;
+  const result = await db.execute(sql`
+    SELECT viewer.user_id
+    FROM unnest(${userArraySql}) AS viewer(user_id)
+    JOIN ${agentEmployees} subject_ae
+      ON subject_ae.id = ${employeeId}
+     AND subject_ae.org_id = ${orgId}
+     AND subject_ae.is_deleted = false
+     AND subject_ae.is_active = true
+     AND subject_ae.user_id IS NOT NULL
+    JOIN ${orgMembers} active_om
+      ON active_om.org_id = ${orgId}
+     AND active_om.user_id = viewer.user_id
+     AND active_om.is_active = true
+    WHERE NOT EXISTS (
+        SELECT 1
+        FROM ${orgMembers} inactive_subject_om
+        WHERE inactive_subject_om.org_id = ${orgId}
+          AND inactive_subject_om.user_id = subject_ae.user_id
+          AND inactive_subject_om.is_active = false
+      )
+      AND (
+        viewer.user_id = subject_ae.user_id
+        OR active_om.role IN ('owner', 'admin', 'member')
+        OR EXISTS (
+          SELECT 1
+          FROM ${spaceMembers} viewer_membership
+          JOIN ${spaces} shared_space ON shared_space.id = viewer_membership.space_id
+          JOIN ${spaceMembers} person_membership ON person_membership.space_id = viewer_membership.space_id
+          WHERE shared_space.org_id = ${orgId}
+            AND person_membership.user_id = subject_ae.user_id
+            AND viewer_membership.user_id = viewer.user_id
+        )
+      )`);
+  const allowed = new Set(
+    ((result as unknown as { rows?: Array<{ user_id: string }> }).rows ?? []).map((row) => row.user_id),
+  );
+  for (const [userId, socketIds] of allSockets) {
+    if (!allowed.has(userId)) continue;
+    for (const socketId of socketIds) {
+      server.to(socketId).emit(event, payload);
+    }
+  }
+}
+
 /**
- * Task events addressed to an org room (or to every socket) reach every
- * member, so whatever an emitter passes is reduced to the identifier-only
- * payload before delivery. An org room is narrowed to its owners, admins and
- * members (the org-members room); a guest is sent the event separately, and
- * only for the tasks they may see (lib/task-visibility.ts: the tasks of their
- * projects and the tasks that name them). `task:agent_progress` is routed the
- * same way, with its payload unchanged.
+ * Defense-in-depth adapter guard for org-room broadcasts:
+ * - Org task events (`task:created`, `task:updated`, etc.) are reduced to
+ *   identifier-only payloads, narrowed to `org-members:<orgId>`, and delivered
+ *   to guests only for tasks passing `visibleTaskSql` (batched query).
+ * - `task:agent_progress` sent to `org:<orgId>` is intercepted and routed
+ *   through `deliverTaskAgentProgress` (full payload only to `visibleTaskSql`
+ *   readers across all roles; ids-and-status-only to non-reading org members;
+ *   nothing to non-reading guests).
+ * - `user:status_changed` sent to `org:<orgId>` is intercepted and routed
+ *   through `deliverToVisiblePeople` (people visibility + actor's own sockets).
+ * - `agent:presence` and `agent:heartbeat:turn` sent to `org:<orgId>` are
+ *   intercepted and routed through `deliverEmployeeEventToVisiblePeople`.
  */
-function routeOrgTaskPacket(packet: BroadcastPacket, opts: BroadcastOptions): [BroadcastPacket, BroadcastOptions] {
+function routeOrgAudiencePacket(packet: BroadcastPacket, opts: BroadcastOptions): [BroadcastPacket, BroadcastOptions] {
   const data = packet?.data;
   if (!Array.isArray(data)) return [packet, opts];
   const event: unknown = data[0];
+  if (typeof event !== 'string') return [packet, opts];
+
   const orgEvent = isOrgTaskEvent(event) ? event : null;
-  if (typeof event !== 'string' || (!orgEvent && !GUEST_ROUTED_TASK_EVENTS.has(event))) return [packet, opts];
+  const isAgentProgress = event === 'task:agent_progress';
+  const isUserStatus = event === 'user:status_changed';
+  const isAgentPresence = event === 'agent:presence';
+  const isAgentHeartbeat = event === 'agent:heartbeat:turn';
+  if (!orgEvent && !isAgentProgress && !isUserStatus && !isAgentPresence && !isAgentHeartbeat) return [packet, opts];
+
   const rooms = opts?.rooms;
   const reachesOrg = !rooms || rooms.size === 0 || [...rooms].some((room) => room.startsWith('org:'));
   if (!reachesOrg) return [packet, opts];
-  const payload: GuestRoutedPayload = orgEvent
-    ? orgTaskEventPayload(orgEvent, data[1])
-    : (data[1] && typeof data[1] === 'object' ? data[1] : {}) as GuestRoutedPayload;
-  const reduced = orgEvent ? { ...packet, data: [event, payload] } : packet;
-  // A task event sent to every socket would reach guests of every workspace;
-  // none is sent that way, and one that is reaches no one (fail closed).
-  if (!rooms || rooms.size === 0) return [reduced, { ...opts, rooms: new Set(['org-task-event:unaddressed']) }];
+
+  // Unaddressed broadcasts would reach every connected workspace; fail closed.
+  if (!rooms || rooms.size === 0) {
+    return [packet, { ...opts, rooms: new Set([UNADDRESSED_SINK_ROOM]) }];
+  }
+
+  if (isAgentProgress) {
+    const routed = new Set<string>();
+    for (const room of rooms) {
+      if (!room.startsWith('org:')) {
+        routed.add(room);
+        continue;
+      }
+      const orgId = room.slice('org:'.length);
+      void deliverTaskAgentProgress(orgId, data[1], opts.except).catch(() => {
+        // Realtime delivery is best-effort.
+      });
+    }
+    return [packet, { ...opts, rooms: routed.size > 0 ? routed : new Set([AUDIENCE_ROUTED_SINK_ROOM]) }];
+  }
+
+  if (isUserStatus) {
+    const raw = data[1] && typeof data[1] === 'object' ? (data[1] as Record<string, unknown>) : null;
+    const subjectUserId = typeof raw?.user_id === 'string' && raw.user_id.length > 0 ? raw.user_id : null;
+    const routed = new Set<string>();
+    for (const room of rooms) {
+      if (!room.startsWith('org:')) {
+        routed.add(room);
+        continue;
+      }
+      if (subjectUserId) {
+        const orgId = room.slice('org:'.length);
+        void deliverToVisiblePeople(orgId, subjectUserId, 'user:status_changed', data[1], opts.except).catch(() => {
+          // Realtime delivery is best-effort.
+        });
+      }
+    }
+    return [packet, { ...opts, rooms: routed.size > 0 ? routed : new Set([AUDIENCE_ROUTED_SINK_ROOM]) }];
+  }
+
+  if (isAgentPresence || isAgentHeartbeat) {
+    const raw = data[1] && typeof data[1] === 'object' ? (data[1] as Record<string, unknown>) : null;
+    const rawId = isAgentPresence ? raw?.employee_id : raw?.agent_employee_id;
+    const employeeId = typeof rawId === 'string' && rawId.length > 0 ? rawId : null;
+    const routed = new Set<string>();
+    for (const room of rooms) {
+      if (!room.startsWith('org:')) {
+        routed.add(room);
+        continue;
+      }
+      if (employeeId) {
+        const orgId = room.slice('org:'.length);
+        void deliverEmployeeEventToVisiblePeople(orgId, employeeId, event, data[1], opts.except).catch(() => {
+          // Realtime delivery is best-effort.
+        });
+      }
+    }
+    return [packet, { ...opts, rooms: routed.size > 0 ? routed : new Set([AUDIENCE_ROUTED_SINK_ROOM]) }];
+  }
+
+  // Standard org task event (orgEvent !== null)
+  const payload: GuestRoutedPayload = orgTaskEventPayload(orgEvent!, data[1]);
+  const reduced = { ...packet, data: [event, payload] };
   const routed = new Set<string>();
   for (const room of rooms) {
     if (!room.startsWith('org:')) {
@@ -412,10 +753,10 @@ function routeOrgTaskPacket(packet: BroadcastPacket, opts: BroadcastOptions): [B
       // Realtime delivery is best-effort; a guest reloads task content on navigation.
     });
   }
-  return [reduced, { ...opts, rooms: routed }];
+  return [reduced, { ...opts, rooms: routed.size > 0 ? routed : new Set([AUDIENCE_ROUTED_SINK_ROOM]) }];
 }
 
-/** The task event to each connected guest of `orgId` who may see its task(s). */
+/** The task event to each connected guest of `orgId` who may see its task(s), in one batched query. */
 async function sendOrgTaskEventToGuests(
   orgId: string,
   event: string,
@@ -423,28 +764,43 @@ async function sendOrgTaskEventToGuests(
   except?: Set<string>,
 ): Promise<void> {
   const server = io;
-  const orgSockets = onlineUsers.get(orgId);
-  if (!server || !orgSockets) return;
+  if (!server) return;
   const single = typeof payload.id === 'string' ? payload.id : typeof payload.task_id === 'string' ? payload.task_id : undefined;
   const listed = Array.isArray(payload.task_ids) ? payload.task_ids.filter((id): id is string => typeof id === 'string') : undefined;
   const taskIds = [...new Set([single, ...(listed ?? [])].filter((id): id is string => typeof id === 'string'))];
   if (taskIds.length === 0) return;
-  const guestSockets = new Map<string, string[]>();
-  for (const [guestId, socketIds] of orgSockets) {
-    for (const socketId of socketIds) {
-      const rooms = server.sockets.sockets.get(socketId)?.rooms;
-      if (!rooms?.has(`org:${orgId}`) || rooms.has(`org-members:${orgId}`)) continue;
-      if (except && [...rooms].some((room) => except.has(room))) continue;
-      guestSockets.set(guestId, [...(guestSockets.get(guestId) ?? []), socketId]);
+
+  const { guestSockets } = collectConnectedOrgSockets(orgId, except);
+  if (guestSockets.size === 0) return;
+
+  const guestIds = [...guestSockets.keys()];
+  const guestArraySql = sql`ARRAY[${sql.join(guestIds.map((id) => sql`${id}`), sql`, `)}]::text[]`;
+  const taskArraySql = sql`ARRAY[${sql.join(taskIds.map((id) => sql`${id}`), sql`, `)}]::text[]`;
+  const result = await db.execute(sql`
+    SELECT viewer.user_id, guest_task.id AS task_id
+    FROM unnest(${guestArraySql}) AS viewer(user_id)
+    JOIN ${orgMembers} active_guest
+      ON active_guest.org_id = ${orgId}
+     AND active_guest.user_id = viewer.user_id
+     AND active_guest.is_active = true
+    JOIN tasks guest_task
+      ON guest_task.org_id = ${orgId}
+     AND guest_task.id = ANY(${taskArraySql})
+    WHERE ${visibleTaskSql(sql`viewer.user_id`, taskAliasColumns('guest_task'))}`);
+
+  const visibleByGuest = new Map<string, Set<string>>();
+  for (const row of ((result as unknown as { rows?: Array<{ user_id: string; task_id: string }> }).rows ?? [])) {
+    let set = visibleByGuest.get(row.user_id);
+    if (!set) {
+      set = new Set();
+      visibleByGuest.set(row.user_id, set);
     }
+    set.add(row.task_id);
   }
+
   for (const [guestId, socketIds] of guestSockets) {
-    const result = await db.execute(sql`
-      SELECT guest_task.id FROM tasks guest_task
-      WHERE guest_task.org_id = ${orgId}
-        AND guest_task.id IN (${sql.join(taskIds.map((id) => sql`${id}`), sql`, `)})
-        AND ${visibleTaskSql(guestId, taskAliasColumns('guest_task'))}`);
-    const visible = new Set(((result as unknown as { rows?: Array<{ id: string }> }).rows ?? []).map((row) => row.id));
+    const visible = visibleByGuest.get(guestId);
+    if (!visible || visible.size === 0) continue;
     if (single && !visible.has(single)) continue;
     let shown: GuestRoutedPayload = payload;
     if (listed) {
@@ -461,11 +817,11 @@ function installOrgTaskEventGuard(server: SocketIOServer) {
   const broadcast = adapter.broadcast.bind(adapter);
   const broadcastWithAck = adapter.broadcastWithAck.bind(adapter);
   adapter.broadcast = (packet, opts) => {
-    const [routedPacket, routedOpts] = routeOrgTaskPacket(packet, opts);
+    const [routedPacket, routedOpts] = routeOrgAudiencePacket(packet, opts);
     broadcast(routedPacket, routedOpts);
   };
   adapter.broadcastWithAck = (packet, opts, ...rest) => {
-    const [routedPacket, routedOpts] = routeOrgTaskPacket(packet, opts);
+    const [routedPacket, routedOpts] = routeOrgAudiencePacket(packet, opts);
     broadcastWithAck(routedPacket, routedOpts, ...rest);
   };
 }

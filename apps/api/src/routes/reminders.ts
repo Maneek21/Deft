@@ -4,7 +4,7 @@ import { eq, and } from 'drizzle-orm';
 import { db } from '../lib/db.js';
 import { reminders } from '@deft/db/schema';
 import { enqueue, QUEUE_NAMES } from '../lib/queues.js';
-import { loadVisibleReminderSource } from '../lib/reminder-source.js';
+import { loadVisibleReminderSource, loadVisibleReminderSources } from '../lib/reminder-source.js';
 import { WorkspaceLimitError, assertScheduleRoom, limitResponse } from '../lib/workspace-limits.js';
 
 export const reminderRoutes = new Hono();
@@ -97,19 +97,18 @@ reminderRoutes.get('/', async (c) => {
       eq(reminders.is_sent, false),
     ))
     .orderBy(reminders.remind_at);
-  const visible: typeof pending = [];
-  for (const reminder of pending) {
-    if (!reminder.source_message_id) {
-      visible.push(reminder);
-      continue;
-    }
-    const source = await loadVisibleReminderSource({
-      sourceMessageId: reminder.source_message_id,
-      orgId: reminder.org_id,
-      userId: reminder.user_id,
-    });
-    if (source) visible.push({ ...reminder, message: source.preview });
-  }
+  // One query for every message-backed reminder (lib/reminder-source.ts),
+  // the same rule the calendar uses.
+  const sources = await loadVisibleReminderSources({
+    sourceMessageIds: pending.flatMap((reminder) => (reminder.source_message_id ? [reminder.source_message_id] : [])),
+    orgId: user.org_id,
+    userId: user.id,
+  });
+  const visible = pending.flatMap((reminder) => {
+    if (!reminder.source_message_id) return [reminder];
+    const source = sources.get(reminder.source_message_id);
+    return source ? [{ ...reminder, message: source.preview }] : [];
+  });
   return c.json(visible);
 });
 
