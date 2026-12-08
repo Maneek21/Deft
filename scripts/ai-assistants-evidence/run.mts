@@ -25,7 +25,7 @@ const COLUMNS = (process.env.AI_EVIDENCE_COLUMNS?.trim() || 'outside,defty').spl
 const ONLY = (process.env.AI_EVIDENCE_ONLY?.trim() || '').split(',').map((value) => value.trim()).filter(Boolean);
 const REPEATS = Number(process.env.AI_EVIDENCE_REPEATS) || (STAGE === 'full' ? 3 : 1);
 const MAX_USD = Number(process.env.AI_EVIDENCE_MAX_USD) || (STAGE === 'full' ? 80 : 15);
-const MAX_MINUTES = Number(process.env.AI_EVIDENCE_MAX_MINUTES) || 30;
+const MAX_MINUTES = Number(process.env.AI_EVIDENCE_MAX_MINUTES) || 34;
 const DEADLINE = Date.now() + MAX_MINUTES * 60_000;
 const PERSON = { owner: 'mira', member: 'tomas', guest: 'gale' } as const;
 
@@ -75,7 +75,8 @@ async function one(workspace: Workspace, job: Job, run: Run, toolsFor: Record<st
     scores: { tool: null, result: null, approval: null, nothing_invented: null, clear_when_unable: null },
     notes: [], tools_used: [], approvals: [], model: null, model_calls: 0, tokens: { input: 0, cached: 0, output: 0 }, usd_estimate: 0, seconds: 0, stopped: null, transcript: null };
   const skip = (why: string) => { row.notes.push(`not run: ${why}`); return row; };
-  if (job.needs === 'sheets' && !workspace.ids.sheet_budget_seeded) return skip('this head has no spreadsheets, or the seed rows could not be written');
+  if ((job.needs === 'sheets' || job.needs === 'sheet-rows') && !workspace.ids.sheet_budget) return skip('this head has no spreadsheets');
+  if (job.needs === 'sheet-rows' && !workspace.ids.sheet_budget_seeded) return skip('the seed rows of the spreadsheet could not be written in setup');
   if (job.needs === 'files' && !workspace.ids.file_contract) return skip('this head has no files in drives');
   if (job.needs === 'guest-token' && run.column === 'outside' && !workspace.tokens.guest) return skip('the product issues no MCP token to a guest');
   if (job.columns && !job.columns.includes(run.column)) return skip(`this job is for the ${job.columns.join(' and ')} column only`);
@@ -165,12 +166,18 @@ async function main() {
   await fact('official_mcp_client', async () => officialClientCheck(workspace.tokens.owner, served.owner));
 
   const wanted = JOBS.filter((job) => (STAGE === 'full' || job.smoke) && (ONLY.length === 0 || ONLY.includes(job.id) || ONLY.includes(job.area)));
-  // Both columns do the same job at the same time (their records carry different tags), then the next job starts.
-  for (const job of wanted) {
-    for (let n = 1; n <= REPEATS; n += 1) {
-      const rows = await Promise.all(COLUMNS.map((column) => one(workspace, job, { n, column, tag: `${column === 'outside' ? 'K' : 'D'}${n}` }, toolsFor).catch((error): Row => ({ job: job.id, area: job.area, column, n, as: job.as ?? 'owner', pass: false,
-        scores: { tool: null, result: null, approval: null, nothing_invented: null, clear_when_unable: null }, notes: [`the run failed: ${short(error instanceof Error ? error.message : error, 300)}`], tools_used: [], approvals: [],
-        model: null, model_calls: 0, tokens: { input: 0, cached: 0, output: 0 }, usd_estimate: 0, seconds: 0, stopped: 'the harness failed', transcript: null }))));
+  // Every job once, then every job again: a run that meets its time or spend limit loses late repeats, not whole jobs.
+  // Both columns do the same job at the same time (their records carry different tags), unless the job writes to one
+  // shared document, where the second writer would only be testing a conflict with the first.
+  const failed = (job: Job, n: number, column: 'outside' | 'defty') => (error: unknown): Row => ({ job: job.id, area: job.area, column, n, as: job.as ?? 'owner', pass: false,
+    scores: { tool: null, result: null, approval: null, nothing_invented: null, clear_when_unable: null }, notes: [`the run failed: ${short(error instanceof Error ? error.message : error, 300)}`], tools_used: [], approvals: [],
+    model: null, model_calls: 0, tokens: { input: 0, cached: 0, output: 0 }, usd_estimate: 0, seconds: 0, stopped: 'the harness failed', transcript: null });
+  for (let n = 1; n <= REPEATS; n += 1) {
+    for (const job of wanted) {
+      const start = (column: 'outside' | 'defty') => one(workspace, job, { n, column, tag: `${column === 'outside' ? 'K' : 'D'}${n}` }, toolsFor).catch(failed(job, n, column));
+      const rows: Row[] = [];
+      if (job.serial) for (const column of COLUMNS) rows.push(await start(column));
+      else rows.push(...await Promise.all(COLUMNS.map(start)));
       for (const row of rows) {
         table.push(row);
         console.log(`${row.pass === null ? 'skip ' : row.pass ? 'pass ' : 'FAIL '} ${row.column.padEnd(7)} ${job.id} #${n}  ${row.model_calls} calls, ${row.tokens.input}+${row.tokens.output} tokens, ${row.seconds}s  ${Object.entries(row.scores).filter(([, value]) => value === false).map(([name]) => `low on ${name}`).join(', ')}  ${short(row.notes.join(' | '), 200)}`);
