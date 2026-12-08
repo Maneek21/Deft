@@ -4975,7 +4975,7 @@
     "path": "apps/api/src/lib/wiki-visibility.ts",
     "rule": "mail-storage",
     "token": "email_knowledge_auto",
-    "digest": "ef20b6d26b6ebea7e8a5afb726b03d20a788ef4f1fc8d35221d8e036d64f91e0",
+    "digest": "14987df04fd4e369ec108d3c75f4db352c63b3f182bb96cf61878aa322acd630",
     "occurrences": 1,
     "reason": "Existing retained Knowledge/Calendar/key-reference caller or helper; to be removed by plan C/D only after audience, recurrence, historical-link and key-custody migration gates pass.",
     "owner": "@Maneek21",

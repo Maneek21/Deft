@@ -1,7 +1,7 @@
 import { and, eq, inArray, sql, type SQL } from 'drizzle-orm';
 import { db } from './db.js';
 import { notifications, users, wikiPages } from '@deft/db/schema';
-import { visibleWikiPageCondition } from './wiki-visibility.js';
+import { visibleWikiPageCondition, wikiPageNotRoutedSql } from './wiki-visibility.js';
 import { publicSpaceVisibleSql } from './space-visibility.js';
 import { readableSpaceSql } from './space-membership.js';
 import { guestTaskScopeSql, memberProjectOrNamedTaskSql, taskAliasColumns, taskHiddenFromGuestSql } from './task-visibility.js';
@@ -33,8 +33,7 @@ export function nativeTaskAccessSql(userId: string | SQL): SQL {
 // by everyone (org), its writer (a memory page, or a space page with no space)
 // or its space's members. wiki-space-page-access-db holds both helpers to the
 // same answers.
-const WIKI_NOT_ROUTED = sql`(w.created_via IS NULL
-  OR w.created_via NOT IN ('email_knowledge_auto', 'app_integration_capture', 'app_integration_transfer'))`;
+const WIKI_NOT_ROUTED = sql`(${wikiPageNotRoutedSql(sql`w.created_via`)})`;
 
 // A task or task comment source follows the restricted rule in its branch,
 // and the guest rule (nativeTaskAccessSql) once for both kinds at the end.
