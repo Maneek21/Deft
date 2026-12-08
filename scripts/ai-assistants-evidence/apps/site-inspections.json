@@ -1,0 +1,40 @@
+{
+  "schema_version": "1",
+  "id": "com.example.site-inspections",
+  "slug": "site-inspections",
+  "version": "1.0.0",
+  "name": "Site inspections",
+  "description": "Plan site inspections, who does them and how they went.",
+  "icon": "package",
+  "collections": [
+    {
+      "key": "inspections",
+      "name": "Inspections",
+      "singular_name": "Inspection",
+      "fields": [
+        { "key": "title", "label": "Title", "type": "text", "required": true },
+        { "key": "site", "label": "Site", "type": "text" },
+        { "key": "inspector", "label": "Inspector", "type": "member" },
+        {
+          "key": "status", "label": "Status", "type": "single_select", "required": true, "default": "scheduled",
+          "options": [
+            { "value": "scheduled", "label": "Scheduled" },
+            { "value": "in_progress", "label": "In progress" },
+            { "value": "passed", "label": "Passed" },
+            { "value": "failed", "label": "Failed" }
+          ]
+        },
+        { "key": "due_on", "label": "Due on", "type": "date" },
+        { "key": "notes", "label": "Notes", "type": "long_text" }
+      ],
+      "search": { "title_field": "title", "subtitle_fields": ["site"], "fields": ["title", "site", "notes"] },
+      "views": [
+        { "key": "board", "name": "By status", "type": "board", "group_by": "status", "fields": ["title", "site", "inspector", "due_on"] },
+        { "key": "all", "name": "All inspections", "type": "table", "fields": ["title", "site", "inspector", "status", "due_on"] },
+        { "key": "form", "name": "Add an inspection", "type": "form", "fields": ["title", "site", "inspector", "status", "due_on", "notes"] },
+        { "key": "detail", "name": "Inspection", "type": "detail", "fields": ["title", "site", "inspector", "status", "due_on", "notes"] }
+      ]
+    }
+  ],
+  "navigation": { "default_collection": "inspections", "default_view": "board" }
+}

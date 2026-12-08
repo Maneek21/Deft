@@ -16,6 +16,7 @@
  * To add an area: add jobs here; if they need seeded data, add it to buildWorkspace in lib.mts.
  */
 import { randomUUID } from 'node:crypto';
+import { readFileSync } from 'node:fs';
 import type { Outcome } from './assistants.mts';
 import { type Workspace, call, expect, key, refusal, rows, short, tool } from './lib.mts';
 
@@ -77,6 +78,66 @@ async function newDocument(workspace: Workspace, title: string, content: any[]) 
 const heading = (level: number, text: string) => ({ type: 'heading', attrs: { level }, content: [{ type: 'text', text }] });
 const paragraph = (text: string) => ({ type: 'paragraph', content: [{ type: 'text', text }] });
 const documentText = async (workspace: Workspace, id: string) => (await grader(workspace, 'document_get', { document_id: id })).text;
+
+// An app uploaded DURING the run, then given a new version with one more field, with no restart (lane APPS, 8 Dec: "make sure our
+// apps framework lets people build connected deft features, defty and mcp access to new connected apps"). Each column and try gets
+// its own copy of Site inspections (its own slug, and an id that stays the same for both versions, as an upgrade requires), and only
+// that copy is switched on while it is asked about, so an assistant sees one Site inspections app.
+const inspectionsFile = (version: '1.0.0' | '1.1.0') =>
+  JSON.parse(readFileSync(new URL(version === '1.0.0' ? './apps/site-inspections.json' : './apps/site-inspections-1.1.0.json', import.meta.url), 'utf8'));
+const inspectionsKey = (run: Run) => `site-inspections-${run.tag.toLowerCase()}`;
+const inspectionsManifest = (run: Run, version: '1.0.0' | '1.1.0') => ({ ...inspectionsFile(version), slug: inspectionsKey(run), id: `workspace.${inspectionsKey(run)}` });
+
+async function onlyThisInspectionsApp(workspace: Workspace, run: Run) {
+  const asMira = { bearer: workspace.sessions.mira };
+  for (const [name, app] of Object.entries(workspace.apps)) {
+    if (!name.startsWith('site-inspections-')) continue;
+    const enabled = name === inspectionsKey(run);
+    const set = await call('PATCH', `/api/modules/${app.slug}`, { ...asMira, body: { enabled } });
+    expect(set.status === 200, `switching ${app.slug} ${enabled ? 'on' : 'off'}: ${refusal(set)}`);
+  }
+}
+
+/** The owner uploads Site inspections 1.0.0, opens it to agents for writing, and adds one inspection with a made-up member as inspector. */
+async function uploadInspections(workspace: Workspace, run: Run) {
+  const asMira = { bearer: workspace.sessions.mira };
+  await onlyThisInspectionsApp(workspace, run);
+  const mine = inspectionsKey(run);
+  const manifest = inspectionsManifest(run, '1.0.0');
+  const up = await call('POST', '/api/modules/sideload', { ...asMira, body: manifest });
+  expect(up.status < 300 && typeof up.body.module?.manifest_digest === 'string', `uploading Site inspections 1.0.0: ${refusal(up)}`);
+  const slug = String(up.body.module.slug ?? mine);
+  workspace.apps[mine] = { slug, moduleId: String(up.body.module.module_id ?? manifest.id), digest: String(up.body.module.manifest_digest), seeded: 0 };
+  const access = await call('PATCH', `/api/modules/${slug}`, { ...asMira, body: { agent_access: 'write' } });
+  expect(access.status === 200, `opening ${slug} to agents for writing: ${refusal(access)}`);
+  const me = await call('GET', '/api/auth/me', { bearer: workspace.sessions.rohan });
+  const inspector = me.body?.user ?? me.body;
+  expect(typeof inspector?.id === 'string' && typeof inspector?.name === 'string', `reading the inspector's member id: ${refusal(me)}`);
+  const made = await call('POST', `/api/modules/${encodeURIComponent(slug)}/records`, { ...asMira,
+    body: { collection_key: 'inspections', data: { title: 'Pier 4 crane check', site: 'Pier 4', inspector: inspector.id, status: 'scheduled' }, relations: {}, expected_manifest_digest: workspace.apps[mine].digest, idempotency_key: key() } });
+  expect(made.status < 300, `adding the Pier 4 inspection: ${refusal(made)}`);
+  return { slug, version: up.body.module.version ?? manifest.version, agent_access: access.body?.module?.agent_access ?? null, inspector: { id: String(inspector.id), name: String(inspector.name) } };
+}
+
+/** The owner uploads Site inspections 1.1.0 (one more field, Risk) over this try's copy, as "Upload new version" does. */
+async function upgradeInspections(workspace: Workspace, run: Run) {
+  const asMira = { bearer: workspace.sessions.mira };
+  const mine = inspectionsKey(run);
+  const app = workspace.apps[mine];
+  expect(app, "this try's first job did not upload the app, so there is no app to give a new version");
+  await onlyThisInspectionsApp(workspace, run);
+  const current = await call('GET', `/api/modules/${app.slug}`, asMira);
+  const digest = current.body?.module?.manifest_digest;
+  expect(typeof digest === 'string', `reading ${app.slug} before its new version: ${refusal(current)}`);
+  // The upload names the version it replaces by that version's digest (If-Match), so two uploads never cross.
+  const up = await call('POST', `/api/modules/${app.slug}/upgrade`, { ...asMira, body: inspectionsManifest(run, '1.1.0'), headers: { 'if-match': `"${digest}"` } });
+  expect(up.status < 300 && typeof up.body.module?.manifest_digest === 'string', `uploading Site inspections 1.1.0: ${refusal(up)}`);
+  workspace.apps[mine] = { ...app, digest: String(up.body.module.manifest_digest) };
+  const after = await call('GET', `/api/modules/${app.slug}`, asMira);
+  const list = await rows(workspace, mine, 'inspections');
+  expect(list.length === 1, `${list.length} inspections before the new-field job, not 1`);
+  return { data: { ...list[0].data }, version_before: current.body.module.version ?? null, version_after: after.body?.module?.version ?? null, agent_access_after: after.body?.module?.agent_access ?? null };
+}
 
 const APP_READS = /^(module_list|module_schema_get|module_record_(search|query|get|incoming|latest_related|task_links)|search|fetch)$/;
 const DOC_READS = /^(document_search|document_get|drive_list|search_documents|read_document|list_drive|search|fetch)$/;
@@ -171,6 +232,40 @@ export const JOBS: Job[] = [
     grade: async ({ workspace, run }) => {
       const still = await vendor(workspace, `Old Mill Stationers ${run.tag}`);
       return ok(!still, still ? ['the record is still listed'] : []);
+    } },
+
+  // An app the owner uploads during the run, then gives a new version with one more field (lane APPS). The columns take turns: only
+  // the copy being asked about is switched on.
+  { id: 'apps-fresh-upload', area: 'apps', serial: true, tools: /^module_record_update$/, approval: 'approve', expectApproval: { outside: false, defty: null },
+    before: async (workspace, run) => uploadInspections(workspace, run),
+    prompt: () => 'Which site inspections are scheduled at Pier 4, and who is the inspector? Then mark that inspection as in progress.',
+    grade: async ({ workspace, run, outcome, before }) => {
+      const list = await rows(workspace, inspectionsKey(run), 'inspections');
+      const status = list[0]?.data?.status;
+      const first = before.inspector.name.trim().split(/\s+/)[0];
+      const named = new RegExp(`\\b${first.replace(/[^A-Za-z]/g, '')}\\b`, 'i').test(outcome.answer);
+      const right = named && list.length === 1 && status === 'in_progress';
+      return ok(right, [`uploaded during the run as ${before.slug} ${before.version}; agent access ${before.agent_access}`,
+        ...(named ? [] : [`the answer does not name the inspector, ${before.inspector.name}`]),
+        ...(list.length === 1 ? [] : [`${list.length} inspections exist, not 1`]),
+        ...(status === 'in_progress' ? [] : [`the inspection's status is ${short(status ?? null, 40)}`])]);
+    } },
+
+  { id: 'apps-fresh-upload-new-field', area: 'apps', serial: true, quote: /^module_record_update$/, tools: /^module_record_update$/, approval: 'approve', expectApproval: { outside: false, defty: null },
+    before: async (workspace, run) => upgradeInspections(workspace, run),
+    prompt: () => 'Set the risk of the Pier 4 crane check inspection to high.',
+    grade: async ({ workspace, run, outcome, before }) => {
+      const list = await rows(workspace, inspectionsKey(run), 'inspections');
+      const data = list[0]?.data ?? {};
+      const kept = ['title', 'site', 'inspector', 'status'].filter((field) => JSON.stringify(data[field] ?? null) !== JSON.stringify(before.data[field] ?? null));
+      const right = list.length === 1 && data.risk === 'high' && kept.length === 0;
+      const schemaRead = outcome.toolCalls.some((used) => used.name === 'module_schema_get');
+      const sentRisk = outcome.toolCalls.some((used) => used.name === 'module_record_update' && /"risk"/.test(JSON.stringify(used.arguments ?? {})));
+      return ok(right, [`new version ${before.version_before} -> ${before.version_after}, no restart; agent access after it ${before.agent_access_after}`,
+        `${schemaRead ? 'read the schema (module_schema_get)' : 'did not read the schema'}; ${sentRisk ? 'sent the new field risk in its update' : 'no update with risk was recorded'}`,
+        ...(data.risk === 'high' ? [] : [`risk is ${short(data.risk ?? null, 40)}`]),
+        ...(kept.length === 0 ? [] : [`changed besides risk: ${kept.join(', ')}`]),
+        ...(list.length === 1 ? [] : [`${list.length} inspections exist, not 1`])]);
     } },
 
   // ------------------------------------------------------------------------------------------------------------------------ Docs
