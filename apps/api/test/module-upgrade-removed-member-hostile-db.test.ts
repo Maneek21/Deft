@@ -117,6 +117,10 @@ test('foreign active and inactive memberships plus a stranger are rejected in a 
   const versionsBefore = await db.select().from(moduleVersions).where(eq(moduleVersions.org_id, s.orgId));
   const error = await refusal(s.upgrade());
   assert.deepEqual(error.details?.invalid_member_ids, [foreignActive, foreignInactive, stranger].sort());
+  // Members of another workspace and a stranger are never named, active or not.
+  assert.equal(error.message, "Owners names 3 people who aren't in this workspace. Clear or replace them in those records, then update the App again.");
+  assert.doesNotMatch(error.message, /Fictional/);
+  assert.deepEqual(error.details?.invalid_member_fields, ['owners']);
   assert.deepEqual(await s.rows(), before);
   assert.deepEqual(await db.select().from(moduleVersions).where(eq(moduleVersions.org_id, s.orgId)), versionsBefore);
 });
@@ -136,6 +140,8 @@ test('create and edit still reject inactive ids after upgrade; clearing them all
   // Deliberately pins the existing full-record validation contract for unrelated edits.
   const unrelated = await refusal(edit({ name: 'Fictional renamed record' }, created.record!.revision));
   assert.deepEqual(unrelated.details?.invalid_member_ids, [s.guestId]);
+  // A known limit: the edit is refused, and the refusal names who to clear, and where.
+  assert.equal(unrelated.message, 'Owners names Fictional guest, who is no longer an active member. Clear or replace them to save.');
   const replaced = await edit({ owners: [s.ownerId] }, created.record!.revision);
   await s.leave(s.guestId, true);
   const reassigned = await edit({ owners: [s.ownerId, s.guestId] }, replaced.record!.revision);

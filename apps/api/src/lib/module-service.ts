@@ -1042,20 +1042,49 @@ async function assertMemberFieldsValid(
     ));
   const activeIds = new Set(members.filter((member) => member.is_active).map((member) => member.user_id));
   const memberIds = new Set(members.map((member) => member.user_id));
-  const missing = [...new Set(references
-    .filter(({ id, fieldKey }) => !activeIds.has(id)
-      && !(memberIds.has(id) && options.keptMemberIdsByField?.get(fieldKey)?.has(id)))
-    .map(({ id }) => id))];
-  if (missing.length > 0) {
-    throw new ModuleError(
-      options.keptMemberIdsByField
-        ? 'Member fields must reference active workspace members, or people the same field already named'
-        : 'Member fields must reference active workspace members',
-      'MODULE_VALIDATION_ERROR',
-      400,
-      { invalid_member_ids: missing.sort() },
-    );
+  const problems = references.filter(({ id, fieldKey }) => !activeIds.has(id)
+    && !(memberIds.has(id) && options.keptMemberIdsByField?.get(fieldKey)?.has(id)));
+  if (problems.length === 0) return;
+
+  // Name a person only when they are, or were, a member of THIS workspace; any
+  // other id is "someone who isn't in this workspace", never a name.
+  const departedIds = [...new Set(problems.map(({ id }) => id).filter((id) => memberIds.has(id)))];
+  const nameRows = departedIds.length > 0
+    ? await executor.select({ id: users.id, name: users.name }).from(users).where(inArray(users.id, departedIds))
+    : [];
+  const names = new Map(nameRows.map((row) => [row.id, cleanIssueLabel(row.name) ?? 'a former member']));
+  const sentences: string[] = [];
+  for (const field of collectionFor(manifest, collectionKey).fields) {
+    const ids = [...new Set(problems.filter(({ fieldKey }) => fieldKey === field.key).map(({ id }) => id))];
+    if (ids.length === 0) continue;
+    const label = cleanIssueLabel(field.label) ?? 'A person field';
+    const departed = ids.filter((id) => memberIds.has(id)).map((id) => names.get(id) ?? 'a former member');
+    const outside = ids.filter((id) => !memberIds.has(id)).length;
+    if (departed.length > 0) {
+      sentences.push(`${label} names ${joinNames(departed)}, who ${departed.length === 1 ? 'is no longer an active member' : 'are no longer active members'}.`);
+    }
+    if (outside > 0) {
+      sentences.push(`${label} names ${outside === 1 ? 'someone who isn\'t' : `${outside} people who aren't`} in this workspace.`);
+    }
   }
+  sentences.push(options.keptMemberIdsByField
+    ? 'Clear or replace them in those records, then update the App again.'
+    : 'Clear or replace them to save.');
+  throw new ModuleError(
+    sentences.join(' '),
+    'MODULE_VALIDATION_ERROR',
+    400,
+    {
+      invalid_member_ids: [...new Set(problems.map(({ id }) => id))].sort(),
+      invalid_member_fields: [...new Set(problems.map(({ fieldKey }) => fieldKey))].sort(),
+    },
+  );
+}
+
+/** "A", "A and B", "A, B and C". */
+function joinNames(names: string[]): string {
+  if (names.length <= 1) return names[0] ?? '';
+  return `${names.slice(0, -1).join(', ')} and ${names[names.length - 1]}`;
 }
 
 /**
