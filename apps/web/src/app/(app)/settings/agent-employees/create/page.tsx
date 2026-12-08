@@ -626,7 +626,7 @@ export default function CreateAgentEmployeePage() {
           disabled={submitting || !canSubmit}
           className="flex items-center gap-1 px-4 py-2 text-[12px] font-medium rounded-md disabled:opacity-40"
           style={{
-            background: 'var(--primary-container)',
+            background: 'var(--accent-fill)',
             color: 'white',
             borderRadius: 6,
           }}
@@ -861,7 +861,7 @@ export default function CreateAgentEmployeePage() {
               }}
               className="w-full py-2 text-[12px] font-medium rounded-md"
               style={{
-                background: 'var(--primary-container)',
+                background: 'var(--accent-fill)',
                 color: 'white',
                 borderRadius: 6,
               }}

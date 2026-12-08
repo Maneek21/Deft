@@ -61,7 +61,7 @@ export function ModuleImportDialog({ installedModule, collection }: { installedM
         {preview && !result && <div className="space-y-3">
           <p role="status" className="font-medium">{preview.new_count} new · {preview.skipped_count} skipped · {preview.invalid_count} invalid</p>
           <ul className="max-h-48 overflow-auto space-y-2 text-xs">{preview.rows.map((row) => <li key={row.index}><strong>Row {row.index + 1}: {row.state.replaceAll('_', ' ')}</strong>{row.issues.map((issue) => <p key={issue}>{issue}</p>)}{row.matches.map((match) => <p key={match.id}>{match.archived ? `${match.label} (archived; skipped)` : <Link className="underline" href={moduleRecordHref(installedModule.slug, collection.key, match.id)}>{match.label}</Link>}</p>)}</li>)}</ul>
-          <button type="button" className="min-h-10 rounded-full px-4 font-medium" style={{ background: 'var(--primary-container)', color: 'white' }} disabled={busy || preview.invalid_count > 0 || preview.new_count === 0} onClick={async () => {
+          <button type="button" className="min-h-10 rounded-full px-4 font-medium" style={{ background: 'var(--accent-fill)', color: 'white' }} disabled={busy || preview.invalid_count > 0 || preview.new_count === 0} onClick={async () => {
             if (!input) return; setBusy(true); setError(null);
             try {
               const response = await api.post(`/api/modules/${encodeURIComponent(installedModule.slug)}/import/commit`, { ...input, expected_preview_digest: preview.preview_digest, idempotency_key: intent });

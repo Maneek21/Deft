@@ -70,7 +70,7 @@ const canaries = (value: unknown) => [...new Set(JSON.stringify(value).match(/CA
 const inInbox = (tags: string[]) => tags.filter((tag) => !['CANARY-N-HUDDLE', 'CANARY-N-KEPT-SYSTEM'].includes(tag));
 
 /** Everything the reader gets from the surfaces this fix covers, as canaries. */
-async function seenBy(actor: string) {
+async function seenBy(actor: string, opts: { employeeHidden?: boolean } = {}) {
   const [turns, activity, notifications, inbox, pending] = await Promise.all([
     call(actor, 'GET', `/api/agent-employees/${employeeId}/turns`),
     call(actor, 'GET', `/api/agent-employees/${employeeId}/activity`),
@@ -78,7 +78,10 @@ async function seenBy(actor: string) {
     call(actor, 'GET', '/api/inbox?include_read=1'),
     call(actor, 'GET', '/api/scheduled-messages'),
   ]);
-  for (const response of [turns, activity, notifications, inbox, pending]) assert.equal(response.status, 200, response.text);
+  const employeeStatus = opts.employeeHidden ? 404 : 200;
+  assert.equal(turns.status, employeeStatus, turns.text);
+  assert.equal(activity.status, employeeStatus, activity.text);
+  for (const response of [notifications, inbox, pending]) assert.equal(response.status, 200, response.text);
   return {
     turns: canaries(turns.json),
     activity: canaries(activity.json),
@@ -106,7 +109,7 @@ before(async () => {
   const spaces: Array<[string, 'private' | 'public', string[]]> = [
     [S.priv, 'private', [ids.creator, ids.leaver, ids.quitter, ids.defty]],
     [S.other, 'private', [ids.creator, ids.leaver, ids.defty]],
-    [S.pub, 'public', [ids.creator, ids.leaver, ids.guest]],
+    [S.pub, 'public', [ids.creator, ids.leaver, ids.guest, ids.defty]],
     [S.stale, 'private', [ids.creator]],
   ];
   for (const [id, type, members] of spaces) {
@@ -272,8 +275,8 @@ test('a public space: a member who leaves still reads what any member may; a rem
   assert.deepEqual(member.notifications, kept);
   assert.deepEqual(member.inbox, inInbox(kept));
 
-  // The guest may not read a public space they are not in.
-  const guest = await seenBy(ids.guest);
+  // The guest may not read a public space they are not in (and no longer shares any space with Defty -> 404 on employee sub-routes).
+  const guest = await seenBy(ids.guest, { employeeHidden: true });
   assert.deepEqual(guest.turns, []);
   assert.deepEqual(guest.activity, []);
   assert.deepEqual(guest.notifications, []);

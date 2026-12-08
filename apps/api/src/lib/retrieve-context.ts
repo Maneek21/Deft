@@ -18,6 +18,7 @@ import { unrestrictedTaskCondition, visibleTaskCondition } from './task-visibili
 import { visibleWikiPageCondition, wikiPageRelevantToSpaceCondition } from './wiki-visibility.js';
 import { visibleDocumentCondition } from './document-access.js';
 import { publicSpaceVisibleSql } from './space-visibility.js';
+import { guardedOriginMessageIdSql, guardedSpaceIdSql } from './wiki-provenance.js';
 import {
   deftyModuleActor,
   employeeModuleActor,
@@ -227,6 +228,17 @@ async function runWikiQuery(
   orderExpr: ReturnType<typeof hybridScoreExpr> | ReturnType<typeof ftsScoreExpr>,
 ) {
   const retrievalScope = wikiRetrievalScopeCondition(org_id, space_id, include_org);
+  const guardedSpaceId = user_id ? guardedSpaceIdSql(user_id, wikiPages.space_id, org_id) : wikiPages.space_id;
+  const guardedOriginSpaceId = user_id ? guardedSpaceIdSql(user_id, wikiPages.origin_space_id, org_id) : wikiPages.origin_space_id;
+  const guardedOriginMessageId = user_id
+    ? guardedOriginMessageIdSql(
+      user_id,
+      wikiPages.origin_message_id,
+      wikiPages.origin_space_id,
+      wikiPages.space_id,
+      org_id,
+    )
+    : wikiPages.origin_message_id;
 
   if (agent_employee_id) {
     const [tier1Rows, tier2Rows] = await Promise.all([
@@ -240,9 +252,9 @@ async function runWikiQuery(
           scope: wikiPages.scope,
           confidence: wikiPages.confidence,
           type: wikiPages.type,
-          space_id: wikiPages.space_id,
-          origin_space_id: wikiPages.origin_space_id,
-          origin_message_id: wikiPages.origin_message_id,
+          space_id: guardedSpaceId,
+          origin_space_id: guardedOriginSpaceId,
+          origin_message_id: guardedOriginMessageId,
           created_via: wikiPages.created_via,
           version: wikiPages.version,
           updated_at: wikiPages.updated_at,
@@ -275,9 +287,9 @@ async function runWikiQuery(
           scope: wikiPages.scope,
           confidence: wikiPages.confidence,
           type: wikiPages.type,
-          space_id: wikiPages.space_id,
-          origin_space_id: wikiPages.origin_space_id,
-          origin_message_id: wikiPages.origin_message_id,
+          space_id: guardedSpaceId,
+          origin_space_id: guardedOriginSpaceId,
+          origin_message_id: guardedOriginMessageId,
           created_via: wikiPages.created_via,
           version: wikiPages.version,
           updated_at: wikiPages.updated_at,
@@ -312,9 +324,9 @@ async function runWikiQuery(
       scope: wikiPages.scope,
       confidence: wikiPages.confidence,
       type: wikiPages.type,
-      space_id: wikiPages.space_id,
-      origin_space_id: wikiPages.origin_space_id,
-      origin_message_id: wikiPages.origin_message_id,
+      space_id: guardedSpaceId,
+      origin_space_id: guardedOriginSpaceId,
+      origin_message_id: guardedOriginMessageId,
       created_via: wikiPages.created_via,
       version: wikiPages.version,
       updated_at: wikiPages.updated_at,
@@ -566,9 +578,17 @@ async function fetchWikiIlike(
     scope: wikiPages.scope,
     confidence: wikiPages.confidence,
     type: wikiPages.type,
-    space_id: wikiPages.space_id,
-    origin_space_id: wikiPages.origin_space_id,
-    origin_message_id: wikiPages.origin_message_id,
+    space_id: user_id ? guardedSpaceIdSql(user_id, wikiPages.space_id, org_id) : wikiPages.space_id,
+    origin_space_id: user_id ? guardedSpaceIdSql(user_id, wikiPages.origin_space_id, org_id) : wikiPages.origin_space_id,
+    origin_message_id: user_id
+      ? guardedOriginMessageIdSql(
+        user_id,
+        wikiPages.origin_message_id,
+        wikiPages.origin_space_id,
+        wikiPages.space_id,
+        org_id,
+      )
+      : wikiPages.origin_message_id,
     created_via: wikiPages.created_via,
     version: wikiPages.version,
     updated_at: wikiPages.updated_at,

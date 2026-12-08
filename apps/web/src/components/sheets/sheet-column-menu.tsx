@@ -290,7 +290,7 @@ export function SheetColumnMenu({
             type="button"
             onClick={() => { onSetFilter({ colId, op: filterOp, value: filterVal }); onClose(); }}
             className="flex-1 rounded py-1 font-medium"
-            style={{ background: 'var(--primary-container)', color: 'var(--on-primary-container)' }}
+            style={{ background: 'var(--accent-fill)', color: 'var(--on-primary-container)' }}
           >
             Apply filter
           </button>

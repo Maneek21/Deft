@@ -320,8 +320,8 @@ export function ModuleWorkspace() {
             <button
               type="button"
               onClick={() => { setActionError(null); setNotice(null); setCreating(true); }}
-              className="flex min-h-10 items-center justify-center gap-2 rounded-full px-4 text-[0.75rem] font-medium text-white transition-opacity hover:opacity-90"
-              style={{ background: 'var(--primary-container)' }}
+              className="flex min-h-10 items-center justify-center gap-2 rounded-full px-4 text-[0.75rem] font-medium text-white transition hover:brightness-90"
+              style={{ background: 'var(--accent-fill)' }}
             >
               <Plus size={14} /> <span>New {collection.singularName.toLowerCase()}</span>
             </button>

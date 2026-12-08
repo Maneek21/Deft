@@ -107,7 +107,7 @@ export function ReportProblemDialog({ open, onClose }: { open: boolean; onClose:
           </p>
           <div className="flex justify-end pt-2">
             <button type="button" onClick={onClose} className="h-9 rounded-lg px-4 text-[0.8125rem] font-medium"
-              style={{ background: 'var(--primary-container)', color: '#FFFFFF' }}>Done</button>
+              style={{ background: 'var(--accent-fill)', color: '#FFFFFF' }}>Done</button>
           </div>
         </div>
       </AppDialog>
@@ -149,7 +149,7 @@ export function ReportProblemDialog({ open, onClose }: { open: boolean; onClose:
         <div className="flex justify-end gap-2">
           <button type="button" onClick={onClose} className="h-9 rounded-lg px-4 text-[0.8125rem]" style={{ color: 'var(--on-surface-variant)' }}>Cancel</button>
           <button type="submit" disabled={sending || !text.trim()} className="h-9 rounded-lg px-4 text-[0.8125rem] font-medium disabled:opacity-50"
-            style={{ background: 'var(--primary-container)', color: '#FFFFFF' }}>{sending ? 'Sending…' : 'Send report'}</button>
+            style={{ background: 'var(--accent-fill)', color: '#FFFFFF' }}>{sending ? 'Sending…' : 'Send report'}</button>
         </div>
       </form>
     </AppDialog>

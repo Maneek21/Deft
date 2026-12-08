@@ -42,8 +42,10 @@ export function IosInstallHint() {
 
   return (
     <div
-      className="fixed bottom-4 left-4 right-4 z-[70] rounded-xl p-3 sm:left-auto sm:w-[360px]"
+      // Placed by the shell's bottom notice column (components/bottom-notices.tsx).
+      className="rounded-xl p-3"
       style={{
+        pointerEvents: 'auto',
         background: 'var(--surface-container-highest)',
         border: '1px solid var(--border)',
         boxShadow: '0 8px 32px rgba(0,0,0,0.3)',

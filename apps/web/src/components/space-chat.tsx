@@ -557,7 +557,7 @@ function ApprovalContinuationControl({
     <button
       type="button"
       className="mt-2 inline-flex min-h-9 items-center gap-2 rounded-lg px-3 text-[12px] font-semibold disabled:cursor-not-allowed disabled:opacity-60"
-      style={{ background: 'var(--primary-container)', color: '#fff' }}
+      style={{ background: 'var(--accent-fill)', color: '#fff' }}
       disabled={disabled}
       aria-busy={disabled}
       onClick={onContinue}
@@ -1486,6 +1486,7 @@ export function SpaceChat({
             renameInput={renamingSpace ? (
               <input
                 autoFocus
+                aria-label="Channel name"
                 value={renameValue}
                 onChange={(e) => setRenameValue(e.target.value)}
                 onKeyDown={async (e) => {
@@ -1597,7 +1598,7 @@ export function SpaceChat({
                 <div className="flex items-center gap-2">
                   <span className="text-[0.75rem] font-semibold" style={{ color: 'var(--on-surface)' }}>Catch Up Summary</span>
                 </div>
-                <button onClick={() => setRecapSummary(null)} className="p-1" style={{ color: 'var(--outline)' }}>
+                <button type="button" onClick={() => setRecapSummary(null)} aria-label="Dismiss catch up summary" className="p-1" style={{ color: 'var(--outline)' }}>
                   <X size={12} strokeWidth={1.5} />
                 </button>
               </div>
@@ -2178,7 +2179,7 @@ export function SpaceChat({
                           />
                         ) : (
                           <div
-                            className="w-9 h-9 rounded-full flex items-center justify-center text-[12px] font-medium text-white cursor-pointer hover:opacity-80"
+                            className="w-9 h-9 rounded-full flex items-center justify-center text-[12px] font-medium text-white cursor-pointer hover:brightness-90"
                             style={{ background: color }}
                             onClick={(e) => {
                               const rect = e.currentTarget.getBoundingClientRect();
@@ -2399,7 +2400,7 @@ export function SpaceChat({
               <span className="font-semibold" style={{ color: 'var(--on-surface)' }}>{quotedMessage.userName}</span>
               <span className="ml-2 truncate" style={{ color: 'var(--on-surface-variant)' }}>{quotedMessage.content}</span>
             </div>
-            <button onClick={() => setQuotedMessage(null)} className="p-0.5 hover:opacity-70"
+            <button type="button" onClick={() => setQuotedMessage(null)} aria-label="Remove quote" className="p-0.5 hover:opacity-70"
               style={{ color: 'var(--outline)' }}>
               <X size={12} />
             </button>
@@ -2753,13 +2754,13 @@ function MessageReactions({
             title={tooltip || undefined}
             className="flex items-center gap-1 px-1.5 py-0.5 rounded-full text-[11px]"
             style={{
-              background: userReacted ? 'var(--primary-container)' : 'var(--surface-container-highest)',
+              background: userReacted ? 'var(--accent-fill)' : 'var(--surface-container-highest)',
               color: userReacted ? '#fff' : 'var(--on-surface)',
               transition: '150ms cubic-bezier(0.16, 1, 0.3, 1)',
             }}
           >
             <span>{displayEmoji(reaction.emoji)}</span>
-            <span className="text-[11px]" style={{ color: userReacted ? 'rgba(255,255,255,0.7)' : 'var(--outline)' }}>
+            <span className="text-[11px]" style={{ color: userReacted ? '#fff' : 'var(--outline)' }}>
               {reaction.count}
             </span>
           </button>
@@ -2767,7 +2768,10 @@ function MessageReactions({
       })}
       <div className="relative">
         <button
+          type="button"
           onClick={onToggleEmojiPicker}
+          aria-label="Add reaction"
+          aria-expanded={emojiPickerOpen}
           className="flex items-center justify-center w-6 h-6 rounded-md"
           style={{ background: 'var(--surface-container-highest)', color: 'var(--outline)' }}
         >
@@ -3010,7 +3014,7 @@ function EditBox({ content, onChange, onSave, onCancel }: { content: string; onC
     content,
     onUpdate: ({ editor: e }) => onChange(e.getHTML()),
     editorProps: {
-      attributes: { class: 'deft-editor' },
+      attributes: { class: 'deft-editor', 'aria-label': 'Edit message', 'aria-multiline': 'true' },
       handleKeyDown(_view, event) {
         if (event.key === 'Enter' && !event.shiftKey) { event.preventDefault(); onSave(); return true; }
         if (event.key === 'Escape') { onCancel(); return true; }
@@ -3031,8 +3035,8 @@ function EditBox({ content, onChange, onSave, onCancel }: { content: string; onC
         >
           <EditorContent editor={editor} />
         </div>
-        <button onClick={onSave} className="p-1" style={{ color: 'var(--success)' }}><Check size={15} /></button>
-        <button onClick={onCancel} className="p-1" style={{ color: 'var(--danger)' }}><X size={15} /></button>
+        <button type="button" onClick={onSave} aria-label="Save message" className="p-1" style={{ color: 'var(--success)' }}><Check size={15} /></button>
+        <button type="button" onClick={onCancel} aria-label="Cancel editing" className="p-1" style={{ color: 'var(--danger)' }}><X size={15} /></button>
       </div>
       <div className="text-[10px] mt-0.5" style={{ color: 'var(--muted)' }}>Escape to cancel &middot; Enter to save</div>
     </div>

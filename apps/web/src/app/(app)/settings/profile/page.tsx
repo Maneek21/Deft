@@ -444,7 +444,7 @@ export default function ProfileSettingsPage() {
                 {avatarUrl ? (
                   <img src={avatarUrl} alt="" className="h-12 w-12 rounded-full object-cover" />
                 ) : (
-                  <div className="flex h-12 w-12 items-center justify-center rounded-full text-[18px] font-semibold text-white" style={{ background: 'var(--primary-container)' }}>
+                  <div className="flex h-12 w-12 items-center justify-center rounded-full text-[18px] font-semibold text-white" style={{ background: 'var(--accent-fill)' }}>
                     {name.charAt(0).toUpperCase() || '?'}
                   </div>
                 )}
