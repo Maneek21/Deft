@@ -113,13 +113,16 @@ async function lintOrg(orgId: string): Promise<{
     });
   }
 
-  // 3. Decay — soft-delete pages with confidence < 0.3
+  // 3. Decay — soft-delete pages with confidence < 0.3, skipping reversed decisions
+  // (reversing a decision sets confidence=0.2 and adds the 'reversed' tag; reversed
+  // decisions should remain visible and marked reversed rather than vanishing on lint).
   const decayedPages = await db.select({ id: wikiPages.id, title: wikiPages.title })
     .from(wikiPages)
     .where(and(
       eq(wikiPages.org_id, orgId),
       eq(wikiPages.is_deleted, false),
       lt(wikiPages.confidence, 0.3),
+      sql`NOT COALESCE(${wikiPages.type} = 'decision' AND 'reversed' = ANY(${wikiPages.tags}), false)`,
     ));
 
   for (const page of decayedPages) {
