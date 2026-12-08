@@ -36,6 +36,23 @@ export function formatDueDate(
 }
 
 /**
+ * Whether a due date matches a due filter, as the server's task table counts:
+ * overdue is before the viewer's local today, today is today, and this week is
+ * today through the next 7 days.
+ */
+export function dueDateMatches(
+  value: string | Date | null | undefined,
+  filter: 'overdue' | 'today' | 'this_week',
+  now: Date = new Date(),
+): boolean {
+  const offset = dueDayOffset(value, now);
+  if (offset === null) return false;
+  if (filter === 'overdue') return offset < 0;
+  if (filter === 'today') return offset === 0;
+  return offset >= 0 && offset <= 7;
+}
+
+/**
  * Whole days from the viewer's local today to the due date: 0 is due today,
  * -1 was due yesterday (overdue), 1 is due tomorrow. Null when there is none.
  */

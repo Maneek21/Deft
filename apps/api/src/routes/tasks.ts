@@ -580,11 +580,14 @@ type TableOrderKey = Omit<TaskTableSort, 'field'> & { field: TaskTableSortField 
  * stored value in UTC (every writer sends YYYY-MM-DD), so it is compared with
  * these as a date: a task due 10 Dec is due 10 Dec in every timezone.
  */
-type TableDays = { today: string; tomorrow: string; weekEnd: string };
+type TableDays = { today: string; tomorrow: string; weekEnd: string; tz: string };
 
 async function tableDays(requestedTz: string | undefined, user: { id: string; org_id: string }): Promise<TableDays> {
   const tz = await resolveViewerTimezone({ requestedTz, userId: user.id, orgId: user.org_id });
   return {
+    // The zone is part of a due-date cursor's signature, so a cursor from
+    // another timezone is refused even on the same calendar date.
+    tz,
     today: calendarDayInZone(tz, 0),
     tomorrow: calendarDayInZone(tz, 1),
     weekEnd: calendarDayInZone(tz, 8),

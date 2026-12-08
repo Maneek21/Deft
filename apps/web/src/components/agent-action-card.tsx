@@ -34,6 +34,7 @@ import { getActiveSessionCacheScope } from '@/lib/session-cache';
 import { useAuth } from '@/lib/auth-context';
 import { loadTaskReviewLabels, taskReviewAssignmentLines, taskReviewDisplayParams, taskReviewTargetLabel, taskReviewTargets, type TaskReviewLabels } from '@/lib/agent-task-review-labels';
 import { humanizeToolName } from '@/lib/tool-display';
+import { formatDueDate } from '@/lib/due-date';
 import { stripHtml } from '@/lib/strip-html';
 import {
   getAgentActionDisplayStatus,
@@ -316,7 +317,10 @@ function getProposedOutcome(actionName: string, params: Record<string, any>, fal
 }
 
 function getDueLabel(params: Record<string, any>) {
-  const value = getStringParam(params, ['due_date', 'dueDate', 'deadline', 'due_at', 'scheduled_for']);
+  // A task's due date is a calendar date, the same in every time zone (lib/due-date.ts).
+  const dueDate = getStringParam(params, ['due_date', 'dueDate', 'deadline']);
+  if (dueDate) return formatDueDate(dueDate, { month: 'short', day: 'numeric' }, undefined) ?? truncate(dueDate, 30);
+  const value = getStringParam(params, ['due_at', 'scheduled_for']);
   if (!value) return '';
   const parsed = new Date(value);
   if (Number.isFinite(parsed.getTime()) && /^\d{4}-\d{2}-\d{2}/.test(value)) {

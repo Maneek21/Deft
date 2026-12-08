@@ -1,7 +1,7 @@
 import { Hono } from 'hono';
 import type { Context } from 'hono';
 import { z } from 'zod';
-import { and, count, desc, eq, gte, inArray, isNull, lt, or, sql, type SQLWrapper } from 'drizzle-orm';
+import { and, count, desc, eq, inArray, isNull, or, sql, type SQLWrapper } from 'drizzle-orm';
 import { publicSpaceVisibleSql } from '../lib/space-visibility.js';
 import {
   agentActions,
@@ -28,6 +28,7 @@ import { OrgMembershipError, requireOrgAdminOrOwner } from '../lib/org-membershi
 import type { AuthUser } from '../middleware/auth.js';
 import { canSeePerson, emailFor, peopleViewer, personVisibleSql, visiblePersonIds } from '../lib/people-visibility.js';
 import { visibleTaskSql } from '../lib/task-visibility.js';
+import { calendarDayInZone, resolveViewerTimezone } from '../lib/task-dates.js';
 import { projectHiddenFromGuestSql, visibleProjectSql } from '../lib/project-visibility.js';
 import { visibleNoteCondition } from '../lib/note-visibility.js';
 import { visibleWikiPageCondition } from '../lib/wiki-visibility.js';
@@ -411,7 +412,13 @@ async function buildTeamSummary(orgId: string, teamId: string, viewerId: string)
 async function buildTeamDashboard(viewer: AuthUser, teamId: string) {
   const orgId = viewer.org_id;
   const now = new Date();
-  const weekAhead = new Date(now.getTime() + 7 * 24 * 60 * 60 * 1000);
+  // A due date is a calendar date (the stored value's date part), compared
+  // with the viewer's calendar days, as the task table does (routes/tasks.ts):
+  // overdue is before today; due soon is today through the next 7 days.
+  const viewerTz = await resolveViewerTimezone({ userId: viewer.id, orgId });
+  const dueDay = sql`(${tasks.due_date})::date`;
+  const today = calendarDayInZone(viewerTz, 0, now);
+  const weekLastDay = calendarDayInZone(viewerTz, 7, now);
 
   const [members, resources, summary] = await Promise.all([
     db
@@ -467,10 +474,10 @@ async function buildTeamDashboard(viewer: AuthUser, teamId: string) {
       ? db.select({ count: count(tasks.id) }).from(tasks).where(openTaskPredicate)
       : Promise.resolve([{ count: 0 }]),
     openTaskPredicate
-      ? db.select({ count: count(tasks.id) }).from(tasks).where(and(openTaskPredicate, lt(tasks.due_date, now)))
+      ? db.select({ count: count(tasks.id) }).from(tasks).where(and(openTaskPredicate, sql`${dueDay} < ${today}::date`))
       : Promise.resolve([{ count: 0 }]),
     openTaskPredicate
-      ? db.select({ count: count(tasks.id) }).from(tasks).where(and(openTaskPredicate, gte(tasks.due_date, now), lt(tasks.due_date, weekAhead)))
+      ? db.select({ count: count(tasks.id) }).from(tasks).where(and(openTaskPredicate, sql`${dueDay} between ${today}::date and ${weekLastDay}::date`))
       : Promise.resolve([{ count: 0 }]),
     openTaskPredicate
       ? db.select({ count: count(tasks.id) }).from(tasks).where(and(openTaskPredicate, eq(tasks.status, 'in_review')))
