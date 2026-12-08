@@ -39,7 +39,7 @@ let webSid = 'parity-sid';
 
 const employeeCtx = () => ({ org_id: orgId, employee_id: employeeId, employee_slug: `parity-${s}`, trust_level: 'autonomous' as const });
 const ctx = (userId: string, org = orgId) => ({
-  org_id: org, user_id: userId, role: roles[userId] as 'owner', scopes: ['read:workspace', 'write:workspace'], token_id: `parity-${s}`,
+  org_id: org, user_id: userId, role: roles[userId] as 'owner', scopes: ['read:workspace', 'write:workspace', 'write:tasks', 'write:messages', 'write:wiki'], token_id: `parity-${s}`,
 });
 const text = (r: ToolResult) => (r.content ?? []).map((p) => p.text ?? '').join('');
 const json = (r: ToolResult) => JSON.parse(text(r));
@@ -500,4 +500,29 @@ test('B2: the MCP tool list marks approval_approve destructive, and approval_rej
   const annotations = (name: string) => (schemas.find((schema) => schema.name === name) as { annotations?: Record<string, unknown> } | undefined)?.annotations;
   assert.deepEqual(annotations('approval_approve'), { readOnlyHint: false, destructiveHint: true });
   assert.deepEqual(annotations('approval_reject'), { readOnlyHint: false, destructiveHint: false });
+});
+
+test('B3: approving over MCP needs the scope of the action\'s own tool; rejecting does not', { skip: !url }, async () => {
+  const workspaceOnly = { ...ctx(bob), scopes: ['read:workspace', 'write:workspace'] };
+  // A Defty create_task needs write:tasks to approve, as task_create does.
+  const task = await deftyTask();
+  const refused = await human.humanApprovalApprove({ action_id: task }, workspaceOnly);
+  assert.equal(refused.isError, true);
+  assert.equal(text(refused), 'Approval not found');
+  assert.equal((await row(task)).approval_status, 'pending');
+  const allowed = await human.humanApprovalApprove({ action_id: task }, { ...workspaceOnly, scopes: [...workspaceOnly.scopes, 'write:tasks'] });
+  assert.notEqual(allowed.isError, true, text(allowed));
+  assert.equal((await row(task)).approval_status, 'approved');
+  // A document send needs write:messages, as message_post does.
+  const document = await proposeDocument('scope-check');
+  assert.equal((await human.humanApprovalApprove({ action_id: document }, { ...workspaceOnly, scopes: [...workspaceOnly.scopes, 'write:tasks'] })).isError, true);
+  assert.equal((await row(document)).approval_status, 'pending');
+  // Rejecting runs nothing, so the narrow token may still reject.
+  const rejected = await human.humanApprovalReject({ action_id: document }, workspaceOnly);
+  assert.notEqual(rejected.isError, true, text(rejected));
+  assert.equal((await row(document)).approval_status, 'rejected');
+  // Listing is unchanged: the narrow token still sees what it may not approve.
+  const another = await deftyTask();
+  const listed = json(await human.humanApprovalList({ status: 'pending' }, workspaceOnly)) as Array<{ id: string }>;
+  assert.ok(listed.some((item) => item.id === another));
 });

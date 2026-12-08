@@ -270,7 +270,7 @@ test('personal MCP approval_approve returns the same failed error result on the 
   await f.client.query('UPDATE wiki_pages SET is_deleted = true WHERE id = $1', [page.id]);
   const reviewer = await reviewerFor(actionId);
   const humanCtx = { org_id: f.orgId, user_id: reviewer, role: (reviewer === f.adminId ? 'admin' : 'member') as 'admin' | 'member',
-    scopes: ['read:workspace', 'write:workspace'], token_id: `refusal-${actionId.slice(0, 8)}` };
+    scopes: ['read:workspace', 'write:workspace', 'write:tasks', 'write:messages', 'write:wiki'], token_id: `refusal-${actionId.slice(0, 8)}` };
   const answers = [];
   for (let i = 0; i < 2; i += 1) {
     const result = await humanApprovalApprove({ action_id: actionId }, humanCtx);
@@ -294,7 +294,7 @@ async function reviewerFor(actionId: string): Promise<string> {
 
 function humanContextFor(reviewer: string, tag: string) {
   return { org_id: f.orgId, user_id: reviewer, role: (reviewer === f.adminId ? 'admin' : 'member') as 'admin' | 'member',
-    scopes: ['read:workspace', 'write:workspace'], token_id: `${tag}-${randomUUID().slice(0, 8)}` };
+    scopes: ['read:workspace', 'write:workspace', 'write:tasks', 'write:messages', 'write:wiki'], token_id: `${tag}-${randomUUID().slice(0, 8)}` };
 }
 
 // Fix 5 (MCP): an outside agent that reads only isError must not take a failed approval as done.

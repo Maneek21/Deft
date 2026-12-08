@@ -52,7 +52,7 @@ after(async () => {
 });
 
 const ctx = (userId: string, role: 'admin' | 'member') => ({
-  org_id: f.orgId, user_id: userId, role, scopes: ['read:workspace', 'write:workspace'],
+  org_id: f.orgId, user_id: userId, role, scopes: ['read:workspace', 'write:workspace', 'write:tasks', 'write:messages', 'write:wiki'],
 });
 const text = (result: { content?: Array<{ text?: string }> }) => (result.content ?? []).map((part) => part.text ?? '').join('');
 

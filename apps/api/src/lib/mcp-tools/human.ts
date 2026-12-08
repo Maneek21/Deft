@@ -83,6 +83,7 @@ import {
   visibleModuleActionScopeSql,
   visibleModuleAttentionScopeSql,
 } from '../module-action-visibility.js';
+import { mcpApprovableActionSql } from '../mcp-approval-scopes.js';
 import {
   executeModuleMcpOperationForActor,
   moduleOperationErrorResult,
@@ -3746,11 +3747,18 @@ export async function humanInboxMarkAllRead(args: Record<string, unknown>, ctx: 
 /**
  * The approvals the connected user reviews now, by the same gate as the web
  * (their current role, re-checked in the statement), within the token's
- * module scopes. Null when they are no longer an active member.
+ * module scopes. Null when they are no longer an active member. To approve,
+ * the token also needs the scope of the action's own direct tool
+ * (mcp-approval-scopes.ts): approving runs the action.
  */
-async function approvalReviewerSql(ctx: HumanToolContext, access: 'read' | 'write') {
+async function approvalReviewerSql(ctx: HumanToolContext, access: 'read' | 'write' | 'approve') {
   const reviewer = await currentActionReviewerSql({ id: ctx.user_id, org_id: ctx.org_id });
-  return reviewer ? and(reviewer, visibleModuleActionScopeSql(ctx.scopes, access))! : null;
+  if (!reviewer) return null;
+  return and(
+    reviewer,
+    visibleModuleActionScopeSql(ctx.scopes, access === 'read' ? 'read' : 'write'),
+    access === 'approve' ? mcpApprovableActionSql(ctx.scopes) : undefined,
+  )!;
 }
 
 /**
@@ -3765,7 +3773,7 @@ function approvalColumns(ctx: HumanToolContext) {
 async function ownApproval(
   ctx: HumanToolContext,
   actionId: string,
-  access: 'read' | 'write' = 'read',
+  access: 'read' | 'write' | 'approve' = 'read',
 ) {
   const reviewer = await approvalReviewerSql(ctx, access);
   if (!reviewer) return null;
@@ -3853,8 +3861,9 @@ async function decideApproval(
   decide: (actionId: string) => Promise<ToolResult>,
 ): Promise<ToolResult> {
   const actionId = args.action_id as string;
+  const access = toolName === 'approval_approve' ? 'approve' : 'write';
   try {
-    if (!(await ownApproval(ctx, actionId, 'write'))) return errorResult('Approval not found');
+    if (!(await ownApproval(ctx, actionId, access))) return errorResult('Approval not found');
     // Results are stored under the web-decision binding only; earlier stored
     // answers for the action are not replayed. An answer that says the
     // decision is still running is never stored, whatever the action's state.
@@ -3862,7 +3871,7 @@ async function decideApproval(
       bind: `web-decision:${actionId}`,
       store: async (answer) => !isExecutingAnswer(answer) && await isSettledDecision(ctx.org_id, actionId),
     });
-    if (!(await ownApproval(ctx, actionId, 'write'))) return errorResult('Approval not found');
+    if (!(await ownApproval(ctx, actionId, access))) return errorResult('Approval not found');
     return result;
   } catch (error) {
     // As the web's error boundary: the failure is logged, never returned.
