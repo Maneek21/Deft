@@ -349,3 +349,33 @@ test('ambiguous partial project name in a shared room names only projects everyo
   });
 });
 
+test('mixed-script hidden project cannot be exposed by an ASCII-only prefix in a shared room', { skip: !canRun, concurrency: false }, async () => {
+  await withFixture(async (f) => {
+    const asciiPrefix = `Project${f.runTag}`;
+    const mixedHidden = `${asciiPrefix} 秘密`;
+    const hiddenId = await f.addProject(mixedHidden, 'MXH');
+
+    const sharedAudience = await deftyConversationAudience(f.orgId, f.sharedRoomId, f.memberId);
+    const dmAudience = await deftyConversationAudience(f.orgId, f.deftyDmId, f.memberId);
+
+    // ASCII-only input matches after lossy normalization, but must NOT bypass the
+    // audience guard and reveal the non-ASCII suffix in a shared room.
+    const asciiDraft = [{ action: 'create_task', params: { title: 'Draft memo', project_name: asciiPrefix } }];
+    const sharedAscii = await resolvePendingActionTargets(f.orgId, f.memberId, f.sharedRoomId, asciiDraft, '', sharedAudience);
+    assert.equal(sharedAscii.actions.length, 0, 'ASCII-only prefix must not resolve a mixed-script hidden project in a shared room');
+    assert.ok(!sharedAscii.warnings.join(' ').includes('秘密'), 'non-ASCII suffix must not appear in shared warning');
+
+    // Exact full name (already spoken by the member) still resolves.
+    const exactDraft = [{ action: 'create_task', params: { title: 'Draft memo', project_name: mixedHidden } }];
+    const sharedExact = await resolvePendingActionTargets(f.orgId, f.memberId, f.sharedRoomId, exactDraft, '', sharedAudience);
+    assert.equal(sharedExact.actions.length, 1);
+    assert.equal(sharedExact.actions[0]?.params.resolved_project_id, hiddenId);
+
+    // Member's own DM is unchanged.
+    const dmAscii = await resolvePendingActionTargets(f.orgId, f.memberId, f.deftyDmId, asciiDraft, '', dmAudience);
+    assert.equal(dmAscii.actions.length, 1);
+    assert.equal(dmAscii.actions[0]?.params.resolved_project_id, hiddenId);
+  });
+});
+
+

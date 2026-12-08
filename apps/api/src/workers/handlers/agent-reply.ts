@@ -25,7 +25,7 @@ import { getActiveOrgMembership } from '../../lib/org-membership.js';
 import { toPlainText, truncatePlainText } from '../../lib/plain-text.js';
 import { normalizeSpaceTargetName, resolveSpaceTarget } from '../../lib/resolve-space-target.js';
 import { resolveAssigneeWithMatches } from '../../lib/resolve-assignee.js';
-import { normalizeProjectTargetName, resolveProjectTarget } from '../../lib/resolve-project-target.js';
+import { resolveProjectTarget } from '../../lib/resolve-project-target.js';
 import {
   compileDeftyActionDraft,
   ensureModuleWriteIdempotencyKeys,
@@ -291,6 +291,12 @@ function inferDueDate(content: string, now = new Date()): string | undefined {
   return undefined;
 }
 
+function isExactProjectNameMatch(canonicalName: string, requestedName: string): boolean {
+  const canonical = canonicalName.trim().normalize('NFKC').replace(/\s+/g, ' ').toLowerCase();
+  const requested = requestedName.trim().normalize('NFKC').replace(/\s+/g, ' ').toLowerCase();
+  return Boolean(canonical) && canonical === requested;
+}
+
 function isRecord(value: unknown): value is Record<string, any> {
   return Boolean(value && typeof value === 'object' && !Array.isArray(value));
 }
@@ -336,9 +342,10 @@ export async function resolvePendingActionTargets(
       }
       const project = projectResolution.project;
       // A project not every reader can see is named on the card only when the
-      // asker named it exactly: an omitted or partial name never completes to it.
+      // asker named it exactly (preserving all scripts/punctuation): an omitted
+      // or partial name never completes to it.
       if (heldAudience
-        && (!projectName || normalizeProjectTargetName(project.name) !== normalizeProjectTargetName(projectName))
+        && (!projectName || !isExactProjectNameMatch(project.name, projectName))
         && !(await projectVisibleToAudience(heldAudience, project.id))) {
         warnings.push(projectName
           ? 'I could not confidently match the target project. Name the project exactly and I will draft it again.'
@@ -1159,7 +1166,7 @@ async function resolveProjectNameForMentionFallback(
   if (resolution.status !== 'resolved') return null;
   const heldAudience = sharedAudience(audience);
   if (heldAudience
-    && (!explicitProjectName || normalizeProjectTargetName(resolution.project.name) !== normalizeProjectTargetName(explicitProjectName))
+    && (!explicitProjectName || !isExactProjectNameMatch(resolution.project.name, explicitProjectName))
     && !(await projectVisibleToAudience(heldAudience, resolution.project.id))) {
     return null;
   }
