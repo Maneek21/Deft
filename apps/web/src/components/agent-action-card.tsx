@@ -493,6 +493,8 @@ function getDraftDetailText(actionName: string, params: Record<string, any>, lab
     const fields = Object.entries(params.patch as Record<string, unknown>)
       .filter(([key]) => key !== 'comment')
       .map(([key, value]) => `${key.replaceAll('_', ' ')}: ${value === null || value === '' ? 'cleared'
+        // A due date is a calendar date, the same in every time zone (lib/due-date.ts).
+        : key === 'due_date' && typeof value === 'string' ? formatDueDate(value, { month: 'short', day: 'numeric', year: 'numeric' }, undefined) ?? value
         : typeof value === 'string' ? value : JSON.stringify(value)}`);
     const comment = typeof params.patch.comment === 'string' ? params.patch.comment : '';
     return [task ? `Task: ${task}` : '', fields.join('\n'), comment].filter(Boolean).join('\n\n');

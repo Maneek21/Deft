@@ -612,3 +612,18 @@ test('a team\'s overdue and due-soon counts use the viewer\'s calendar date in N
   }
   await q(`UPDATE users SET timezone = 'UTC' WHERE id = $1`, [DASH_USER]);
 });
+
+test("a team's counts follow the ?tz the web sends, like the dashboard, over a UTC profile", async (t) => {
+  // The web sends the browser's zone when the profile says UTC (the default).
+  // 01:00Z on 11 Dec is 20:00 on 10 Dec in New York.
+  const teamRoutes = async () => (await import('../src/routes/teams.js')).teamRoutes;
+  await q(`UPDATE users SET timezone = 'UTC' WHERE id = $1`, [DASH_USER]);
+  t.mock.timers.enable({ apis: ['Date'], now: Date.parse('2026-12-11T01:00:00Z') });
+  const res = await call(DASH_USER, '/api/teams', teamRoutes(), 'GET', `/${DASH_TEAM}/dashboard?tz=America/New_York`);
+  assert.equal(res.status, 200, res.text);
+  assert.equal(res.json().attention.overdue_tasks, 1, 'in New York it is still 10 Dec: only the task due 9 Dec is overdue');
+  assert.equal(res.json().attention.due_soon_tasks, 4, 'due soon is 10 Dec through 17 Dec in New York');
+  const bad = await call(DASH_USER, '/api/teams', teamRoutes(), 'GET', `/${DASH_TEAM}/dashboard?tz=Not/A_Zone`);
+  assert.equal(bad.status, 200, bad.text);
+  assert.equal(bad.json().attention.overdue_tasks, 3, 'an invalid ?tz falls back to the profile (UTC, already 11 Dec)');
+});

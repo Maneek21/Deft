@@ -409,13 +409,14 @@ async function buildTeamSummary(orgId: string, teamId: string, viewerId: string)
   };
 }
 
-async function buildTeamDashboard(viewer: AuthUser, teamId: string) {
+async function buildTeamDashboard(viewer: AuthUser, teamId: string, requestedTz?: string) {
   const orgId = viewer.org_id;
   const now = new Date();
   // A due date is a calendar date (the stored value's date part), compared
   // with the viewer's calendar days, as the task table does (routes/tasks.ts):
-  // overdue is before today; due soon is today through the next 7 days.
-  const viewerTz = await resolveViewerTimezone({ userId: viewer.id, orgId });
+  // overdue is before today; due soon is today through the next 7 days. The
+  // zone is the ?tz the web sends (as for the dashboard), then profile, then workspace.
+  const viewerTz = await resolveViewerTimezone({ requestedTz, userId: viewer.id, orgId });
   const dueDay = sql`(${tasks.due_date})::date`;
   const today = calendarDayInZone(viewerTz, 0, now);
   const weekLastDay = calendarDayInZone(viewerTz, 7, now);
@@ -705,7 +706,7 @@ teamRoutes.get('/:id/dashboard', async (c) => {
   const user = c.get('user');
   const visible = await requireVisibleTeam(c, user, c.req.param('id'));
   if ('response' in visible) return visible.response;
-  return c.json(await buildTeamDashboard(user, visible.team.id));
+  return c.json(await buildTeamDashboard(user, visible.team.id, c.req.query('tz')));
 });
 
 teamRoutes.get('/:id/summary', async (c) => {
