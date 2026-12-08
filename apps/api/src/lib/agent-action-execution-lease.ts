@@ -43,6 +43,7 @@ import { isModuleWriteActionName, requesterKeepsSourceRoomsSql } from './module-
 import { loadActionRequesterId } from './agent-action-requester.js';
 import { lockRoomAccessForClaim } from './room-access-lock.js';
 import {
+  hasHumanMcpBulkProvenance,
   isModuleRecordBulkCreateAction,
   sanitizeModuleBulkCreateParamsForHistory,
 } from './module-record-bulk-create.js';
@@ -373,7 +374,13 @@ export async function executeClaimedApproval(
     row.params as any,
     row.org_id,
     row.user_id,
-    { agentEmployeeId: row.agent_employee_id ?? undefined },
+    {
+      agentEmployeeId: row.agent_employee_id ?? undefined,
+      // A bulk create a person proposed with their own MCP token runs as that
+      // person, as it does when the approval resolver executes it. The app's
+      // agent access setting is for Defty and agent employees.
+      trustedHumanMcpPrincipal: hasHumanMcpBulkProvenance(row),
+    },
   );
   const owned = and(
     eq(agentActions.id, row.id),
