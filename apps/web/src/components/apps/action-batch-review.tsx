@@ -121,7 +121,7 @@ export function ActionBatchReview({ batchId }: { batchId: string }) {
       </li>)}
     </ol>
     {batch && <div className="mt-6 flex flex-wrap gap-3">
-      {awaiting && <button type="button" className="deft-pill min-h-11 disabled:opacity-50" style={{ background: 'var(--primary-container)', color: 'var(--on-primary-container)' }} disabled={busy || uncertain || !review || expired} onClick={() => void decide('approve')}>Approve all {batch.items.length} items</button>}
+      {awaiting && <button type="button" className="deft-pill min-h-11 disabled:opacity-50" style={{ background: 'var(--accent-fill)', color: 'var(--on-primary-container)' }} disabled={busy || uncertain || !review || expired} onClick={() => void decide('approve')}>Approve all {batch.items.length} items</button>}
       <button type="button" className="deft-pill min-h-11 disabled:opacity-50" disabled={busy || uncertain || batch.batch.state === 'cancelled' || !batch.items.some(item => ['pending', 'pending_approval', 'running', 'waiting_external'].includes(item.state))} onClick={() => void decide('cancel')}>Cancel unsent items</button>
     </div>}
     <p className="mt-3 text-xs text-muted-foreground">Cancellation stops unsent items. It cannot recall already dispatched actions.</p>

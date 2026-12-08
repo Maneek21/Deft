@@ -2,6 +2,7 @@
 import { useState } from 'react';
 import { Link as LinkIcon, Plus, X as XIcon, ExternalLink } from 'lucide-react';
 import type { WidgetDefinition, WidgetProps } from '../lib/widget-types';
+import { linkTileLetter } from '../lib/dashboard-helpers';
 
 type LinkItem = { label: string; url: string };
 type LinksConfig = { items: LinkItem[] };
@@ -9,12 +10,6 @@ type LinksConfig = { items: LinkItem[] };
 function hostname(url: string): string {
   try { return new URL(url).hostname.replace(/^www\./, ''); }
   catch { return url; }
-}
-
-function faviconUrl(url: string): string | null {
-  const h = hostname(url);
-  if (!h || h === url) return null;
-  return `https://www.google.com/s2/favicons?domain=${h}&sz=32`;
 }
 
 function LinksWidget({ config, onConfigChange }: WidgetProps<LinksConfig>) {
@@ -45,7 +40,7 @@ function LinksWidget({ config, onConfigChange }: WidgetProps<LinksConfig>) {
         </div>
       )}
       {items.map((l, i) => {
-        const fav = faviconUrl(l.url);
+        const letter = linkTileLetter(l.label, l.url);
         return (
           <div key={i} style={{
             display: 'flex', alignItems: 'center', gap: 10,
@@ -60,17 +55,18 @@ function LinksWidget({ config, onConfigChange }: WidgetProps<LinksConfig>) {
                 display: 'flex', alignItems: 'center', gap: 10, flex: 1, minWidth: 0,
                 textDecoration: 'none', color: 'inherit',
               }}>
-              {fav ? (
-                <img src={fav} alt="" width={16} height={16} style={{ borderRadius: 3, flexShrink: 0 }} />
-              ) : (
-                <span style={{
-                  display: 'grid', placeItems: 'center', width: 16, height: 16,
-                  borderRadius: 3, background: 'var(--bg-primary)',
-                  border: '1px solid var(--border-default)', flexShrink: 0,
-                }}>
-                  <LinkIcon size={9} strokeWidth={2} style={{ color: 'var(--text-tertiary)' }} />
-                </span>
-              )}
+              <span
+                aria-hidden="true"
+                style={{
+                  display: 'grid', placeItems: 'center', width: 20, height: 20,
+                  borderRadius: 5, background: letter ? 'var(--accent-muted)' : 'var(--bg-primary)',
+                  color: letter ? 'var(--accent)' : 'var(--text-tertiary)',
+                  border: letter ? 'none' : '1px solid var(--border-default)',
+                  fontSize: 10, fontWeight: 700, flexShrink: 0,
+                }}
+              >
+                {letter || <LinkIcon size={10} strokeWidth={2} />}
+              </span>
               <div style={{ flex: 1, minWidth: 0 }}>
                 <div style={{
                   fontSize: 12.5, color: 'var(--text-primary)', fontWeight: 500,
@@ -83,7 +79,12 @@ function LinksWidget({ config, onConfigChange }: WidgetProps<LinksConfig>) {
               </div>
               <ExternalLink size={11} strokeWidth={1.8} style={{ color: 'var(--text-tertiary)', flexShrink: 0 }} />
             </a>
-            <button onClick={() => remove(i)} onMouseDown={e => e.stopPropagation()} style={{
+            <button
+              type="button"
+              aria-label={`Remove ${l.label}`}
+              onClick={() => remove(i)}
+              onMouseDown={e => e.stopPropagation()}
+              style={{
               display: 'grid', placeItems: 'center', width: 18, height: 18,
               borderRadius: 4, background: 'transparent', border: 'none',
               color: 'var(--text-tertiary)', cursor: 'pointer', flexShrink: 0,
@@ -123,7 +124,7 @@ function LinksWidget({ config, onConfigChange }: WidgetProps<LinksConfig>) {
               }}>Cancel</button>
             <button onClick={add} onMouseDown={e => e.stopPropagation()} style={{
               fontSize: 11, padding: '4px 10px', borderRadius: 5,
-              background: 'var(--primary-container)', color: 'white', border: 'none', cursor: 'pointer',
+              background: 'var(--accent-fill)', color: 'white', border: 'none', cursor: 'pointer',
             }}>Add</button>
           </div>
         </div>

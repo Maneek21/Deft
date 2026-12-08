@@ -118,7 +118,7 @@ export function ModuleUploadReview({
               onClick={onConfirm}
               disabled={busy || locked}
               className="flex min-h-11 items-center justify-center gap-2 rounded-lg px-4 text-[0.8125rem] font-medium text-white disabled:opacity-50"
-              style={{ background: 'var(--primary-container)' }}
+              style={{ background: 'var(--accent-fill)' }}
             >
               {busy ? <Loader2 size={14} className="animate-spin" aria-hidden /> : upgrade ? <RefreshCw size={14} aria-hidden /> : <Download size={14} aria-hidden />}
               {upgrade ? `Update to v${preview.version}` : `Install ${preview.name}`}

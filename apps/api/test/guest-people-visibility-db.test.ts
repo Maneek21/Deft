@@ -462,11 +462,15 @@ test('Defty, asked by a guest: search_members filters before matching, and peopl
   assert.notEqual((forMember.result as { code?: string }).code, 'NOT_AVAILABLE_TO_GUESTS');
 });
 
-test('1:1 prep: a guest, and a report from another workspace, get "member not found"', async () => {
+test('1:1 prep: a guest is refused the same way for any report; a report from another workspace is "member not found"', async () => {
+  // Release 164 (006): 1:1 prep is for managers, so a guest gets Defty's
+  // refusal before any report is looked up, and learns nothing about who exists.
   const fromGuest = await call(guest, '/api/manager/oneone-prep', { method: 'POST', body: { report_id: sharer } });
-  assert.equal(fromGuest.status, 404);
+  assert.equal(fromGuest.status, 403);
+  const fromGuestUnknown = await call(guest, '/api/manager/oneone-prep', { method: 'POST', body: { report_id: randomUUID() } });
+  assert.deepEqual(fromGuest, fromGuestUnknown);
   const outsider = await call(admin, '/api/manager/oneone-prep', { method: 'POST', body: { report_id: randomUUID() } });
-  assert.deepEqual(fromGuest, outsider);
+  assert.equal(outsider.status, 404);
 });
 
 const { io: connectSocket } = createRequire(new URL('../../web/package.json', import.meta.url))('socket.io-client');

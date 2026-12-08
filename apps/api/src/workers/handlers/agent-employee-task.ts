@@ -14,7 +14,7 @@ import {
   tasks,
 } from '@deft/db/schema';
 import { eq, and } from 'drizzle-orm';
-import { getIO } from '../../socket.js';
+import { emitTaskAgentProgress } from '../../socket.js';
 import { publishAgentChannelEvent } from '../../lib/agent-channel.js';
 import { employeeCanAccessProject } from '../../lib/mcp-tools/employee-project-access.js';
 
@@ -155,15 +155,12 @@ export async function handleAgentEmployeeTask(job: JobData): Promise<void> {
   // 4. Best-effort progress signal so the task-detail strip shows the
   // hand-off; the BYOA agent will emit its own progress events when it
   // wakes up and acts on the queued row.
-  const io = getIO();
-  if (io) {
-    io.to(`org:${orgId}`).emit('task:agent_progress', {
-      task_id: taskId,
-      agent_employee_id: employeeId,
-      step_index: 0,
-      step_description: `Task queued for ${employee.name}`,
-      status: 'queued',
-      total_steps: 1,
-    });
-  }
+  emitTaskAgentProgress(orgId, {
+    task_id: taskId,
+    agent_employee_id: employeeId,
+    step_index: 0,
+    step_description: `Task queued for ${employee.name}`,
+    status: 'queued',
+    total_steps: 1,
+  });
 }

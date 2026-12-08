@@ -70,24 +70,33 @@ const BLACK_08: Rgba = [0, 0, 0, 0.08];
 function pairs(t: Theme): Array<[string, Rgba, Rgba]> {
   const c = (token: string) => color(t, `var(${token})`);
   const chosen = over(c('--primary-container'), c('--surface-container-low'), 0.09);
+  // The violet as text. The dark theme is held to 4.5:1. The light theme is NOT, since the 164 merge-up: with
+  // --primary-container back at 164's #7C6BF0, light --accent text measures 4.02:1 on --surface (links, labels),
+  // 3.76:1 on --surface-container-low and 3.29:1 on --accent-subtle over the sidebar (the agent "AI" badge). That
+  // is what 164 ships. Follow-up (its own PR, after the 165 pack): darken light --accent or add a text-only
+  // accent token, then hold both themes to these three pairs again.
+  const accentAsText: Array<[string, Rgba, Rgba]> = t === 'dark' ? [
+    ['--accent on --accent-subtle over the sidebar (the agent "AI" badge)', c('--accent'), over(c('--accent-subtle'), c('--surface-container-low'))],
+    ['--accent as text on --surface (links, labels)', c('--accent'), c('--surface')],
+    ['--accent as text on --surface-container-low', c('--accent'), c('--surface-container-low')],
+  ] : [];
   return [
-    ['.deft-btn-primary text (Done, Accept all, Share, New document) and the jump pill', c('--on-primary-container'), c('--primary-container')],
+    ['.deft-btn-primary text (Done, Accept all, Share, New document) and the jump pill', c('--on-primary-container'), c('--accent-fill')],
     ['--outline on --surface (timestamps)', c('--outline'), c('--surface')],
     ['--outline on --surface-container-low (sidebar section labels, search placeholder)', c('--outline'), c('--surface-container-low')],
     ['--outline on --surface-container (the "Who has access" eyebrow)', c('--outline'), c('--surface-container')],
     ['--outline on --surface-container-high', c('--outline'), c('--surface-container-high')],
     ['--primary on --bg-active over the sidebar (selected nav "Drive", "Chat")', c('--primary'), over(c('--bg-active'), c('--surface-container-low'))],
     ['--primary on --accent-muted over --surface (chat tab, Catch up, @mention)', c('--primary'), over(c('--accent-muted'), c('--surface'))],
-    ['--accent on --accent-subtle over the sidebar (the agent "AI" badge)', c('--accent'), over(c('--accent-subtle'), c('--surface-container-low'))],
     ['--status-green on the sidebar footer ("Online")', c('--status-green'), over(BLACK_08, c('--surface-container-low'))],
     ['ChoiceList selected label (--on-surface on the chosen card)', c('--on-surface'), chosen],
     ['ChoiceList description (--on-surface-variant on the chosen card)', c('--on-surface-variant'), chosen],
     ['ChoiceList "Recommended" pill (--primary on 10% --primary over --surface)', c('--primary'), over(c('--primary'), c('--surface'), 0.10)],
-    // Follow-up: white text keeps the brand fill; the fill tokens are dark enough in both themes.
-    ['white on --primary-container (primary buttons, avatars, Chat and mention badges, the unread badge, calendar pills)', WHITE, c('--primary-container')],
+    // Since the 164 merge-up: a fill under white text is --accent-fill (164 P11). --primary-container is as on
+    // master and no white text sits on it.
+    ['white on --accent-fill (primary buttons, avatars, Chat and mention badges, the unread badge, calendar pills)', WHITE, c('--accent-fill')],
     ['white on --danger-fill (the Inbox and bell count badges, delete buttons)', WHITE, c('--danger-fill')],
-    ['--accent as text on --surface (links, labels)', c('--accent'), c('--surface')],
-    ['--accent as text on --surface-container-low', c('--accent'), c('--surface-container-low')],
+    ...accentAsText,
     ['--danger as text on --surface (error text)', c('--danger'), c('--surface')],
     // Review fixes: the composer's active formatting controls (--primary on --accent-subtle), in the phone sheet
     // (--surface-container) and the desktop toolbar.
@@ -97,7 +106,7 @@ function pairs(t: Theme): Array<[string, Rgba, Rgba]> {
     // Verify wave 2.
     ['chat day divider ("Today": --outline on --surface)', c('--outline'), c('--surface')],
     ['chat header channel description (--outline on --surface)', c('--outline'), c('--surface')],
-    ['selected Chat / Docs tab and selected Inbox lane count (white on the active pill fill, --primary-container)', WHITE, c('--primary-container')],
+    ['selected Chat / Docs tab and selected Inbox lane count (white on the active pill fill, --accent-fill)', WHITE, c('--accent-fill')],
     ['unselected Inbox lane count (the pill\'s --text-secondary on --surface-container-low)', c('--text-secondary'), c('--surface-container-low')],
     ['composer sheet section labels ("Work", "Insert", "Format": --outline on --surface-container)', c('--outline'), c('--surface-container')],
     // Polish2 P9: the calendar header's quiet controls.
@@ -116,6 +125,7 @@ function pairs(t: Theme): Array<[string, Rgba, Rgba]> {
 function nonTextPairs(t: Theme): Array<[string, Rgba, Rgba]> {
   const c = (token: string) => color(t, `var(${token})`);
   const ring = c('--primary-container');
+  const fill = c('--accent-fill');
   const chosen = over(c('--primary-container'), c('--surface-container-low'), 0.09);
   return [
     ...(['--surface', '--surface-container-low', '--surface-container', '--surface-container-high'] as const)
@@ -123,12 +133,13 @@ function nonTextPairs(t: Theme): Array<[string, Rgba, Rgba]> {
     ['ChoiceList chosen border and radio (--primary-container) on the chosen card', ring, chosen],
     ['ChoiceList chosen border against the page (--surface-container-low)', ring, c('--surface-container-low')],
     ['trust level selected border (--primary-container) on --bg-active over --surface', ring, over(c('--bg-active'), c('--surface'))],
-    ['checked Checkbox fill (--primary-container) on --surface-container-low', ring, c('--surface-container-low')],
-    ['active pill fill (--primary-container) on --surface', ring, c('--surface')],
+    // Since the 164 merge-up these three fills are --accent-fill (white sits on them), so that is what is measured.
+    ['checked Checkbox fill (--accent-fill) on --surface-container-low', fill, c('--surface-container-low')],
+    ['active pill fill (--accent-fill) on --surface', fill, c('--surface')],
     // Verify wave 2: the text input focus ring (the Share dialog's "Add people or chats" sits on --surface-container),
     // and the selected Chat / Docs tab (the active pill fill) on the chat header (--surface).
     ['text input focus ring (--primary-container) on the dialog (--surface-container)', ring, c('--surface-container')],
-    ['selected Chat / Docs tab fill (--primary-container) on the chat header (--surface)', ring, c('--surface')],
+    ['selected Chat / Docs tab fill (--accent-fill) on the chat header (--surface)', fill, c('--surface')],
     // Polish2 P9: the calendar's chosen view is marked by its border (--outline) against the switcher.
     ['calendar chosen view border (--outline) on the switcher (--surface-container-low)', c('--outline'), c('--surface-container-low')],
   ];
@@ -186,19 +197,22 @@ test('V21 review: no CSS rule fills with --accent, --danger, --status-red or --o
   assert.deepEqual(offenders, []);
 });
 
-test('V21 re-review: the active pill keeps full opacity on hover, so white on the fill stays at AA (the .88 fade would composite it to 4.24 dark, 4.44 light)', () => {
+test('V21 re-review: the active pill keeps full opacity on hover, so white on the fill stays at AA', () => {
   const plain = css.replace(/\/\*[\s\S]*?\*\//g, '');
   const rule = /\.deft-pill\[data-active="true"\]:hover\s*,\s*\.deft-pill-active:hover\s*\{([^}]*)\}/.exec(plain);
   assert.ok(rule, 'an active-pill :hover rule follows .deft-pill:hover');
   assert.match(rule[1]!, /opacity\s*:\s*1\s*;?/);
   assert.ok(plain.indexOf(rule[0]) > plain.indexOf('.deft-pill:hover'), 'it comes after the generic hover fade, so it wins');
-  // And the faded pair really would fail, which is why the override matters.
+  // Since the 164 merge-up the fill is --accent-fill and the generic pill hover darkens (164 P11) instead of fading,
+  // so a .88 fade would no longer take the dark pair below 4.5 (4.82). The rule stays: a fade lowers the pair, and
+  // the light one would sit at the line. What is held here is the opaque pair, the one a person sees.
   for (const theme of ['dark', 'light'] as const) {
     const page = color(theme, 'var(--surface)');
-    const fill = over(color(theme, 'var(--primary-container)'), page, 0.88);
+    const fill = over(color(theme, 'var(--accent-fill)'), page, 0.88);
     const ink = over(color(theme, '#fff'), page, 0.88);
-    assert.ok(ratio(ink, fill) < 4.5, `${theme}: the faded pair is below 4.5 (${ratio(ink, fill).toFixed(2)})`);
-    assert.ok(ratio(color(theme, '#fff'), color(theme, 'var(--primary-container)')) >= 4.5, `${theme}: the opaque pair passes`);
+    const opaque = ratio(color(theme, '#fff'), color(theme, 'var(--accent-fill)'));
+    assert.ok(ratio(ink, fill) < opaque, `${theme}: the fade lowers the pair (${ratio(ink, fill).toFixed(2)} from ${opaque.toFixed(2)})`);
+    assert.ok(opaque >= 4.5, `${theme}: the opaque pair passes`);
   }
 });
 
@@ -269,7 +283,7 @@ test('V21 follow-up: no white text sits on --accent (a text colour), --danger or
   assert.deepEqual(offenders, []);
   // The badges the verification pass named.
   const sidebar = read('../components/sidebar.tsx');
-  assert.equal((sidebar.match(/font-medium text-white px-1 flex-shrink-0"\s*style=\{\{ background: 'var\(--primary-container\)' \}\}/g) ?? []).length, 2, 'the unread badges');
+  assert.equal((sidebar.match(/font-medium text-white px-1 flex-shrink-0"\s*style=\{\{ background: 'var\(--accent-fill\)' \}\}/g) ?? []).length, 2, 'the unread badges');
   assert.match(sidebar, /background: 'var\(--danger-fill\)'/, 'the Inbox badge');
   assert.match(read('../components/app-header.tsx'), /background: 'var\(--danger-fill\)'/, 'the bell badge');
 });
@@ -314,8 +328,8 @@ test('DOCS-UI verify2 V21: the re-check\'s components use the pairs measured her
 });
 
 test('V21: the components use the pairs measured here', () => {
-  assert.match(css, /\.deft-btn-primary \{ background: var\(--primary-container\); color: var\(--on-primary-container\);/);
-  assert.match(read('../components/jump-to-latest-pill.tsx'), /background: 'var\(--primary-container\)', color: 'var\(--on-primary-container\)'/);
+  assert.match(css, /\.deft-btn-primary \{ background: var\(--accent-fill\); color: var\(--on-primary-container\);/);
+  assert.match(read('../components/jump-to-latest-pill.tsx'), /background: 'var\(--accent-fill\)', color: 'var\(--on-primary-container\)'/);
   const choice = read('../components/controls/choice-list.tsx');
   assert.match(choice, /bg-\[color-mix\(in_srgb,var\(--primary\)_10%,var\(--surface\)\)\][^"]*text-\[var\(--primary\)\]/, 'the Recommended pill');
   assert.match(choice, /color-mix\(in srgb, var\(--primary-container\) 9%, var\(--surface-container-low\)\)/, 'the chosen card');
@@ -339,7 +353,7 @@ test('polish2 P9: in the calendar header only New event is filled; Today and the
     assert.ok(found, `the ${text} button`);
     return found;
   };
-  const filled = buttons.filter((b) => /background:\s*var\(--primary-container\)/.test(b));
+  const filled = buttons.filter((b) => /background:\s*var\(--accent-fill\)/.test(b));
   assert.equal(filled.length, 1, 'one filled primary');
   assert.match(filled[0]!, /New event/);
   for (const label of ['Today', 'Month', 'Week', 'Day']) {

@@ -18,7 +18,7 @@ export const JUMP_TO_LATEST_CLASS = [
 export function JumpToLatestPill({ onClick }: { onClick: () => void }) {
   return (
     <button type="button" onClick={onClick} className={JUMP_TO_LATEST_CLASS}
-      style={{ background: 'var(--primary-container)', color: 'var(--on-primary-container)', boxShadow: 'var(--glass-shadow)' }}>
+      style={{ background: 'var(--accent-fill)', color: 'var(--on-primary-container)', boxShadow: 'var(--glass-shadow)' }}>
       ↓ Jump to latest
     </button>
   );

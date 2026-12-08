@@ -12,6 +12,7 @@ import { taskAliasColumns, visibleTaskCondition, visibleTaskSql } from '../lib/t
 import { peopleViewer } from '../lib/people-visibility.js';
 import { projectHiddenFromGuestSql, visibleProjectSql } from '../lib/project-visibility.js';
 import { leadChangeWriteCondition, projectLeadChangeRefusal } from '../lib/project-lead.js';
+import { projectLifecycleRefusal, projectLifecycleWriteCondition } from '../lib/project-lifecycle.js';
 import { withoutHiddenParent } from '../lib/task-parent-projection.js';
 import {
   getProjectResolvedConfig,
@@ -200,6 +201,9 @@ projectRoutes.get('/:id', async (c) => {
         and(
           eq(projects.id, projectId),
           eq(projects.org_id, user.org_id),
+          // A deleted project is not found (restore it from Settings);
+          // an archived one still opens.
+          eq(projects.is_deleted, false),
           visibleProjectSql(user.id),
         )
       )
@@ -252,7 +256,11 @@ projectRoutes.get('/:id/velocity', async (c) => {
   try {
     const user = c.get('user');
     const projectId = c.req.param('id');
-    const weeks = parseInt(c.req.query('weeks') || '8');
+    const weeksParam = c.req.query('weeks') ?? '8';
+    const weeks = /^\d{1,3}$/.test(weeksParam) ? Number(weeksParam) : NaN;
+    if (!Number.isInteger(weeks) || weeks < 1 || weeks > 520) {
+      return c.json({ error: 'weeks must be a whole number from 1 to 520', code: 'VALIDATION_ERROR' }, 400);
+    }
 
     const result = await db.execute(sql`
       SELECT
@@ -341,6 +349,17 @@ projectRoutes.patch('/:id', async (c) => {
       return c.json(guestEditor ? { ...existing, task_counter: null } : existing);
     }
 
+    // Archiving or unarchiving is for an owner, an admin or the current lead,
+    // never a guest (lib/project-lifecycle.ts); other edits stay open. The
+    // flag it already has is not a change, so an edit form that resends it
+    // is not refused.
+    if (updates.is_archived !== undefined && updates.is_archived === existing.is_archived) delete updates.is_archived;
+    const archiveChanging = updates.is_archived !== undefined;
+    if (archiveChanging) {
+      const refusal = await projectLifecycleRefusal(user.org_id, user.id, existing.lead_id);
+      if (refusal) return c.json(refusal, 403);
+    }
+
     // A project's lead reads all of its tasks, restricted ones included
     // (lib/task-visibility.ts), so only an owner, an admin or the current
     // lead may change who leads it, and never a guest (lib/project-lead.ts).
@@ -365,12 +384,17 @@ projectRoutes.patch('/:id', async (c) => {
 
     const [updated] = await db.update(projects)
       .set(updates)
-      .where(and(eq(projects.id, projectId), leadChanging ? leadChangeWriteCondition(user.org_id, user.id, existing.lead_id) : undefined))
+      .where(and(
+        eq(projects.id, projectId),
+        leadChanging ? leadChangeWriteCondition(user.org_id, user.id, existing.lead_id) : undefined,
+        archiveChanging ? and(eq(projects.org_id, user.org_id), eq(projects.is_deleted, false), visibleProjectSql(user.id), projectLifecycleWriteCondition(user.org_id, user.id)) : undefined,
+      ))
       .returning();
     if (!updated) {
-      const refusal = await projectLeadChangeRefusal(user.org_id, user.id, existing.lead_id);
+      const refusal = (leadChanging ? await projectLeadChangeRefusal(user.org_id, user.id, existing.lead_id) : null)
+        ?? (archiveChanging ? await projectLifecycleRefusal(user.org_id, user.id, existing.lead_id) : null);
       if (refusal) return c.json(refusal, 403);
-      return c.json({ error: 'The project lead changed meanwhile; reload and try again', code: 'CONFLICT' }, 409);
+      return c.json({ error: leadChanging ? 'The project lead changed meanwhile; reload and try again' : 'The project changed meanwhile; reload and try again', code: 'CONFLICT' }, 409);
     }
 
     return c.json(guestEditor ? { ...updated, task_counter: null } : updated);
@@ -389,25 +413,34 @@ projectRoutes.delete('/:id', async (c) => {
     const user = c.get('user');
     const projectId = c.req.param('id');
 
-    const [existing] = await db.select({ id: projects.id })
+    const visibleLive = and(
+      eq(projects.id, projectId),
+      eq(projects.org_id, user.org_id),
+      visibleProjectSql(user.id),
+      eq(projects.is_deleted, false),
+    );
+    const [existing] = await db.select({ id: projects.id, lead_id: projects.lead_id })
       .from(projects)
-      .where(
-        and(
-          eq(projects.id, projectId),
-          eq(projects.org_id, user.org_id),
-          visibleProjectSql(user.id),
-          eq(projects.is_deleted, false),
-        )
-      )
+      .where(visibleLive)
       .limit(1);
 
     if (!existing) {
       return c.json({ error: 'Project not found', code: 'NOT_FOUND' }, 404);
     }
+    // Owner, admin or current lead only, never a guest (lib/project-lifecycle.ts),
+    // checked again in the write itself.
+    const refusal = await projectLifecycleRefusal(user.org_id, user.id, existing.lead_id);
+    if (refusal) return c.json(refusal, 403);
 
-    await db.update(projects)
+    const [deleted] = await db.update(projects)
       .set({ is_deleted: true, deleted_at: new Date() })
-      .where(eq(projects.id, projectId));
+      .where(and(visibleLive, projectLifecycleWriteCondition(user.org_id, user.id)))
+      .returning({ id: projects.id });
+    if (!deleted) {
+      const lateRefusal = await projectLifecycleRefusal(user.org_id, user.id, existing.lead_id);
+      if (lateRefusal) return c.json(lateRefusal, 403);
+      return c.json({ error: 'The project changed meanwhile; reload and try again', code: 'CONFLICT' }, 409);
+    }
 
     return c.body(null, 204);
   } catch (err) {
@@ -424,15 +457,14 @@ projectRoutes.post('/:id/restore', async (c) => {
     const user = c.get('user');
     const projectId = c.req.param('id');
 
-    const [existing] = await db.select({ id: projects.id, is_deleted: projects.is_deleted })
+    const visible = and(
+      eq(projects.id, projectId),
+      eq(projects.org_id, user.org_id),
+      visibleProjectSql(user.id),
+    );
+    const [existing] = await db.select({ id: projects.id, is_deleted: projects.is_deleted, lead_id: projects.lead_id })
       .from(projects)
-      .where(
-        and(
-          eq(projects.id, projectId),
-          eq(projects.org_id, user.org_id),
-          visibleProjectSql(user.id),
-        )
-      )
+      .where(visible)
       .limit(1);
 
     if (!existing) {
@@ -442,10 +474,20 @@ projectRoutes.post('/:id/restore', async (c) => {
       return c.json({ error: 'Project is not deleted', code: 'NOT_DELETED' }, 400);
     }
 
+    // Owner, admin or current lead only, never a guest (lib/project-lifecycle.ts),
+    // checked again in the write itself.
+    const refusal = await projectLifecycleRefusal(user.org_id, user.id, existing.lead_id);
+    if (refusal) return c.json(refusal, 403);
+
     const [restored] = await db.update(projects)
       .set({ is_deleted: false, deleted_at: null })
-      .where(eq(projects.id, projectId))
+      .where(and(visible, eq(projects.is_deleted, true), projectLifecycleWriteCondition(user.org_id, user.id)))
       .returning();
+    if (!restored) {
+      const lateRefusal = await projectLifecycleRefusal(user.org_id, user.id, existing.lead_id);
+      if (lateRefusal) return c.json(lateRefusal, 403);
+      return c.json({ error: 'The project changed meanwhile; reload and try again', code: 'CONFLICT' }, 409);
+    }
 
     // A guest is not shown the project's task counter (see GET /:id).
     return c.json((await peopleViewer(user.org_id, user.id)).guest ? { ...restored, task_counter: null } : restored);
@@ -493,7 +535,7 @@ const createTaskSchema = z.object({
   status: taskStatusSchema.nullable().optional(),
   priority: taskPrioritySchema.nullable().optional(),
   assignee_id: z.string().nullable().optional(),
-  due_date: z.string().nullable().optional(),
+  due_date: z.string().refine((value) => !Number.isNaN(Date.parse(value)), 'due_date must be a date').nullable().optional(),
   sort_order: z.number().nullable().optional(),
   source_message_id: z.string().nullable().optional(),
   parent_task_id: z.string().nullable().optional(),

@@ -62,7 +62,7 @@ export const settingsNavGroups: SettingsNavGroup[] = [
   },
   {
     label: 'Developer & operator',
-    description: 'Service credentials and self-hosted source information.',
+    description: 'Service credentials, license and source code.',
     advanced: true,
     items: [
       { name: 'Service API access', href: '/settings/api-access', description: 'API keys for scripts and service runtimes.', roles: ADMIN_ROLES },

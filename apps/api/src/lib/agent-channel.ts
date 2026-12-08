@@ -14,7 +14,7 @@ import {
 } from '@deft/db/schema';
 import { McpAuthError } from './mcp-token.js';
 import { currentAgentChannelEventAuthoritySql } from './agent-channel-authority.js';
-import { getIO } from '../socket.js';
+import { emitToVisiblePeople } from '../socket.js';
 import {
   employeeCanAccessProject,
   employeeProjectAccessAllows,
@@ -47,7 +47,7 @@ export const AGENT_CHANNEL_AUTONOMOUS_REQUIRED_RUNTIME_CAPABILITIES = [
   'accepted_event_rehydration_v1',
 ] as const;
 export type AgentChannelAdapterMode = 'supervised_runtime' | 'autonomous_platform';
-export const DEFT_RELEASE_VERSION = process.env.DEFT_RELEASE_VERSION || '0.3.0-preview.163';
+export const DEFT_RELEASE_VERSION = process.env.DEFT_RELEASE_VERSION || '0.3.0-preview.164';
 export const DEFT_BUILD_COMMIT = process.env.DEFT_BUILD_COMMIT || process.env.VCS_REF || 'unknown';
 export const DEFT_SCHEMA_HEAD = '0.3.0-preview.160';
 export const AGENT_CHANNEL_DEFAULT_LEASE_MS = 120_000;
@@ -217,6 +217,7 @@ export type PublishAgentChannelEventInput = {
 export type AgentChannelPrincipal = {
   org_id: string;
   employee_id: string;
+  employee_user_id?: string | null;
   employee_slug: string;
   trust_level: 'conservative' | 'standard' | 'autonomous';
   runtime_kind: string;
@@ -277,6 +278,7 @@ export async function resolveAgentChannelBearer(bearer: string): Promise<AgentCh
       token_id: agentChannelTokens.id,
       token_hash: agentChannelTokens.token_hash,
       employee_id: agentEmployees.id,
+      employee_user_id: agentEmployees.user_id,
       employee_slug: agentEmployees.slug,
       org_id: agentEmployees.org_id,
       trust_level: agentEmployees.trust_level,
@@ -307,6 +309,7 @@ export async function resolveAgentChannelBearer(bearer: string): Promise<AgentCh
     return {
       org_id: row.org_id,
       employee_id: row.employee_id,
+      employee_user_id: row.employee_user_id,
       employee_slug: row.employee_slug,
       trust_level: row.trust_level as AgentChannelPrincipal['trust_level'],
       runtime_kind: row.runtime_kind,
@@ -445,15 +448,26 @@ export async function touchAgentChannelConnection(
     .returning();
 
   if (connection) {
-    // Every org socket receives presence: neutral status only. The error text
-    // stays in the owner/admin diagnostics reads.
-    getIO()?.to(`org:${principal.org_id}`).emit('agent:presence', {
-      employee_id: principal.employee_id,
-      status: connection.status,
-      runtime_kind: connection.runtime_kind,
-      last_seen_at: connection.last_seen_at?.toISOString() ?? now.toISOString(),
-      has_error: Boolean(connection.last_error),
-    });
+    // Route presence by people visibility: org members and only guests who
+    // share a space with this employee. Error text stays in owner/admin reads.
+    let subjectUserId = principal.employee_user_id ?? null;
+    if (!subjectUserId) {
+      const [emp] = await db
+        .select({ user_id: agentEmployees.user_id })
+        .from(agentEmployees)
+        .where(and(eq(agentEmployees.id, principal.employee_id), eq(agentEmployees.org_id, principal.org_id)))
+        .limit(1);
+      subjectUserId = emp?.user_id ?? null;
+    }
+    if (subjectUserId) {
+      emitToVisiblePeople(principal.org_id, subjectUserId, 'agent:presence', {
+        employee_id: principal.employee_id,
+        status: connection.status,
+        runtime_kind: connection.runtime_kind,
+        last_seen_at: connection.last_seen_at?.toISOString() ?? now.toISOString(),
+        has_error: Boolean(connection.last_error),
+      });
+    }
   }
   return connection ?? null;
 }
@@ -645,6 +659,7 @@ export async function getAgentChannelPrincipal(employeeId: string, orgId: string
   const [employee] = await db
     .select({
       id: agentEmployees.id,
+      user_id: agentEmployees.user_id,
       org_id: agentEmployees.org_id,
       slug: agentEmployees.slug,
       trust_level: agentEmployees.trust_level,
@@ -660,6 +675,7 @@ export async function getAgentChannelPrincipal(employeeId: string, orgId: string
   return {
     org_id: employee.org_id,
     employee_id: employee.id,
+    employee_user_id: employee.user_id,
     employee_slug: employee.slug,
     trust_level: employee.trust_level as AgentChannelPrincipal['trust_level'],
     runtime_kind: employee.runtime_kind,

@@ -85,7 +85,7 @@ export function NewDocumentMenu({ driveId, scope, disabled, onCreated, galleryOp
           onClick={() => { void create(null, false); }}
           aria-label="New document"
           className="deft-control deft-control-md flex items-center gap-1.5 rounded-l-full py-1.5 pl-3 pr-2.5 text-[0.8125rem] font-medium text-[var(--on-primary-container)] disabled:opacity-50"
-          style={{ background: 'var(--primary-container)' }}
+          style={{ background: 'var(--accent-fill)' }}
         >
           {/* At 390 px the split button shows "New" (design 3.1); its name stays "New document". */}
           <Plus size={14} strokeWidth={1.5} /><span className="md:hidden">New</span><span className="hidden md:inline">New document</span>
@@ -98,7 +98,7 @@ export function NewDocumentMenu({ driveId, scope, disabled, onCreated, galleryOp
           aria-expanded={open}
           onClick={() => { setRefusal(null); setOpen(true); }}
           className="deft-control deft-control-md flex items-center gap-1 rounded-r-full py-1.5 pl-2 pr-2.5 text-[var(--on-primary-container)] disabled:opacity-50"
-          style={{ background: 'var(--primary-container)', borderLeft: '1px solid color-mix(in srgb, var(--on-primary-container) 35%, transparent)' }}
+          style={{ background: 'var(--accent-fill)', borderLeft: '1px solid color-mix(in srgb, var(--on-primary-container) 35%, transparent)' }}
         >
           <LayoutTemplate size={14} strokeWidth={1.5} aria-hidden="true" />
           <ChevronDown size={12} strokeWidth={1.8} aria-hidden="true" />

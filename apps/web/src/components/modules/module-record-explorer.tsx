@@ -647,7 +647,7 @@ function ModuleTimeline({
                   <Link
                     href={recordHref(record.id)}
                     className="absolute top-1/2 h-6 -translate-y-1/2 rounded-md px-2 text-[0.625rem] font-medium leading-6 text-white"
-                    style={{ left: `${left}%`, width: `${Math.min(width, 100 - left)}%`, minWidth: 28, background: 'var(--primary-container)' }}
+                    style={{ left: `${left}%`, width: `${Math.min(width, 100 - left)}%`, minWidth: 28, background: 'var(--accent-fill)' }}
                     title={`${getModuleRecordTitle(record, collection)} · ${formatCompactDate(start)}${end.getTime() !== start.getTime() ? ` – ${formatCompactDate(end)}` : ''}`}
                   >
                     <span className="block truncate">{getModuleRecordTitle(record, collection)}</span>

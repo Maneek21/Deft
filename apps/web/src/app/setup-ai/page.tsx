@@ -135,7 +135,7 @@ export default function SetupAIPage() {
               <button
                 onClick={() => router.push('/dashboard')}
                 className="h-10 px-5 flex items-center gap-2 text-[0.875rem] font-semibold"
-                style={{ background: 'var(--primary-container)', color: '#FFFFFF', borderRadius: '0.5rem' }}
+                style={{ background: 'var(--accent-fill)', color: '#FFFFFF', borderRadius: '0.5rem' }}
               >
                 Continue <ArrowRight size={14} />
               </button>
@@ -230,7 +230,7 @@ export default function SetupAIPage() {
                   type="submit"
                   disabled={saving}
                   className="h-10 px-5 flex items-center gap-2 text-[0.875rem] font-semibold disabled:opacity-50"
-                  style={{ background: 'var(--primary-container)', color: '#FFFFFF', borderRadius: '0.5rem' }}
+                  style={{ background: 'var(--accent-fill)', color: '#FFFFFF', borderRadius: '0.5rem' }}
                 >
                   {saving ? 'Saving…' : <>Save and continue <ArrowRight size={14} /></>}
                 </button>

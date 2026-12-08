@@ -1,13 +1,25 @@
 'use client';
 import { useState } from 'react';
+import Link from 'next/link';
 import type { WidgetDefinition, WidgetProps } from '../lib/widget-types';
 import { useDashboardData } from '../lib/data-provider';
 import { agentActionIcon, fmtAgentAction } from '../lib/shared';
 import { formatRelativeCompact } from '@/lib/time';
 
 function AgentWidget(_props: WidgetProps) {
-  const { agentActivity, agentEmployees } = useDashboardData();
+  const { agentActivity, agentLoading, agentError, agentEmployees } = useDashboardData();
   const [employeeFilter, setEmployeeFilter] = useState('all');
+
+  if (agentLoading) {
+    return <p style={{ fontSize: 12, color: 'var(--text-tertiary)', margin: 0 }}>Loading recent actions…</p>;
+  }
+  if (agentError) {
+    return (
+      <p role="alert" style={{ fontSize: 12, color: 'var(--text-tertiary)', margin: 0 }}>
+        Couldn’t load agent activity.
+      </p>
+    );
+  }
 
   const filtered = agentActivity.filter(a =>
     employeeFilter === 'all' || a.agent_employee_id === employeeFilter
@@ -16,9 +28,12 @@ function AgentWidget(_props: WidgetProps) {
   return (
     <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
       {agentEmployees.length > 0 && (
-        <select value={employeeFilter} onChange={e => setEmployeeFilter(e.target.value)}
+        <select
+          aria-label="Filter by agent"
+          value={employeeFilter}
+          onChange={e => setEmployeeFilter(e.target.value)}
           style={{
-            fontSize: 11, background: 'rgba(255,255,255,0.04)',
+            fontSize: 11, background: 'var(--bg-hover)',
             border: '1px solid var(--border-default)', borderRadius: 6,
             padding: '3px 8px', color: 'var(--text-secondary)', outline: 'none',
             width: '100%',
@@ -46,7 +61,9 @@ function AgentWidget(_props: WidgetProps) {
                   className={isPending ? 'status-pulse' : undefined}
                   style={{
                     display: 'grid', placeItems: 'center', width: 20, height: 20,
-                    borderRadius: 5, flexShrink: 0, background: `${color}14`, color,
+                    borderRadius: 5, flexShrink: 0,
+                    background: `color-mix(in srgb, ${color} 12%, transparent)`,
+                    color,
                   }}
                 >{agentActionIcon(a.action)}</span>
                 <div style={{ flex: 1, minWidth: 0 }}>
@@ -62,12 +79,12 @@ function AgentWidget(_props: WidgetProps) {
                     // The one-line summary does not show the full write, so
                     // the decision is made on the full card in the inbox,
                     // which lists the approvals this viewer can review.
-                    <a href="/inbox" onClick={e => e.stopPropagation()}
+                    <Link href="/inbox?tab=approvals" onClick={e => e.stopPropagation()}
                       style={{
                         display: 'inline-block', marginTop: 6, fontSize: 10, fontWeight: 600,
                         padding: '3px 9px', borderRadius: 5, textDecoration: 'none',
                         color: 'var(--text-secondary)', border: '1px solid var(--border-default)',
-                      }}>Review in Inbox</a>
+                      }}>Review in Inbox</Link>
                   )}
                 </div>
               </div>

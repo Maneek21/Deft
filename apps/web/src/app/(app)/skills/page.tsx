@@ -16,7 +16,6 @@ import Link from 'next/link';
 import { api } from '@/lib/api';
 import {
   Loader2,
-  Plus,
   Sparkles,
   Store,
   Building2,
@@ -201,18 +200,6 @@ export default function SkillsPage() {
       <PageHeader
         title="Skills"
         description="Reusable bundles you can install on agents."
-        primary={
-          tab === 'org' ? (
-            <Link
-              href="/skills/new"
-              className="flex items-center gap-2 px-3 py-1.5 rounded-md text-sm font-medium"
-              style={{ background: 'var(--primary-container)', color: 'white' }}
-            >
-              <Plus className="w-4 h-4" />
-              New skill
-            </Link>
-          ) : undefined
-        }
         secondary={
           <TabStrip>
             {(Object.keys(SOURCE_LABEL) as SourceTab[]).map((t) => {
@@ -260,7 +247,7 @@ export default function SkillsPage() {
             style={{ color: 'var(--foreground-secondary)' }}
           >
             {tab === 'marketplace'
-              ? 'No marketplace skills yet. Import one with a URL.'
+              ? 'No marketplace skills yet.'
               : tab === 'org'
                 ? 'Your org has no custom skills yet.'
                 : 'No bundled skills found.'}
@@ -354,7 +341,7 @@ export default function SkillsPage() {
                       }}
                       className="flex items-center gap-1 px-2.5 py-1.5 rounded text-xs font-medium"
                       style={{
-                        background: 'var(--primary-container)',
+                        background: 'var(--accent-fill)',
                         color: 'white',
                       }}
                     >
@@ -547,7 +534,7 @@ function InstallModal({
             disabled={!agentId || !accepted || busy}
             className="px-3 py-1.5 rounded text-sm font-medium"
             style={{
-              background: 'var(--primary-container)',
+              background: 'var(--accent-fill)',
               color: 'white',
               opacity: !agentId || !accepted || busy ? 0.6 : 1,
             }}
