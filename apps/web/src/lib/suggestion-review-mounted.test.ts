@@ -33,6 +33,8 @@ import { appHtml, appStyles } from '../../test/mounted/app-styles';
 //   route, and another person's card fetching nothing.
 // - U7 (g)–(j), P5: a failed Accept all, a failed Reject, a retryable answer,
 //   and a retry that recovers, each in both variants.
+// - SECFIX: the plain approval card (a note_to_wiki) after a refused
+//   Publish: the whole reason, both buttons, in both variants.
 const web = fileURLToPath(new URL('../..', import.meta.url));
 const require = createRequire(path.join(web, 'package.json'));
 const { chromium } = require('playwright');
@@ -725,6 +727,49 @@ test('mounted U7 (g, h, i, j; P5): a failed Accept all, a failed Reject and a re
       assert.equal(await i.tab.getByRole('alert').count(), 0, `${variant} (j): no alert remains`);
       assert.deepEqual(i.errors, []);
       await i.tab.close();
+    }
+  } finally {
+    await browser.close();
+  }
+});
+
+/** The server's sentence for a note_to_wiki it will not run (apps/api lib/legacy-notes.ts, NOTE_TO_WIKI_REFUSAL). */
+const NOTE_TO_WIKI_REFUSAL = 'That document cannot be published to Knowledge. You can publish a document you created, or one in a drive open to the whole workspace.';
+
+test('mounted SECFIX: a reviewer whose Publish is refused reads the whole reason on the card, in both variants, and keeps both buttons', async () => {
+  const browser = await launch();
+  try {
+    for (const variant of VARIANTS) {
+      // An agent's note_to_wiki, read by an admin approving in its place: the card is sent no title.
+      const { tab, errors, calls } = await mount(browser, {
+        get: () => ({ status: 404, body: { error: 'Not found', code: 'NOT_FOUND' } }),
+        approve: () => ({ status: 200, body: { status: 'pending', retryable: true, message: 'approved, but it did not complete', error: NOTE_TO_WIKI_REFUSAL } }),
+      }, {
+        kind: 'card', userId: 'u-admin', variant,
+        action: {
+          id: 'a1', action: 'note_to_wiki', status: 'pending', approval_status: 'pending', approval_tier: 'full', created_at: new Date().toISOString(),
+          proposer: 'employee', employee_name: 'Scout', source: 'mcp', params: { note_id: 'doc-hidden', type: 'decision' },
+        },
+      });
+      const publish = tab.getByRole('button', { name: 'Publish to workspace' });
+      await publish.click();
+      const whole = `${RETRYABLE_TEXT} Reason: ${NOTE_TO_WIKI_REFUSAL}`;
+      const shown = tab.getByText(RETRYABLE_TEXT, { exact: false });
+      await shown.waitFor();
+      assert.equal((await shown.innerText()).replace(/\s+/g, ' ').trim(), whole, `${variant}: every word of the reason`);
+      // Nothing of it is clipped by the card either.
+      const clipped = await shown.evaluate((p: HTMLElement) => p.scrollHeight > p.clientHeight + 1 || p.scrollWidth > p.clientWidth + 1);
+      assert.equal(clipped, false, `${variant}: the reason is not clipped`);
+      // Still pending: both buttons are there to use, and Dismiss works.
+      assert.equal(await publish.isDisabled(), false, `${variant}: Publish to workspace enabled`);
+      const dismiss = tab.getByRole('button', { name: 'Dismiss' });
+      assert.equal(await dismiss.isDisabled(), false, `${variant}: Dismiss enabled`);
+      assert.equal(calls.approves, 1);
+      await dismiss.click();
+      for (let waited = 0; calls.rejects < 1 && waited < 5000; waited += 50) await tab.waitForTimeout(50);
+      assert.equal(calls.rejects, 1, `${variant}: Dismiss reaches the route`);
+      assert.deepEqual(errors, []);
+      await tab.close();
     }
   } finally {
     await browser.close();

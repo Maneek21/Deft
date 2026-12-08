@@ -259,6 +259,8 @@ const INTERNAL_APPROVAL_PARAM_KEYS = new Set([
   'agent_employee_id',
   'org_id',
   'user_id',
+  // The title the server keeps for a note_to_wiki's requester: the card's summary names the document from it.
+  'resolved_note_title',
 ]);
 
 export function getSafeGenericParams(params: Record<string, unknown>) {
@@ -279,6 +281,20 @@ function cleanText(value: unknown): string {
 export function truncateApprovalText(value: string, max = 140) {
   const cleaned = value.replace(/\s+/g, ' ').trim();
   return cleaned.length > max ? `${cleaned.slice(0, max - 3)}...` : cleaned;
+}
+
+/** The most of an approval's error a card shows. No refusal the server writes comes near it. */
+export const APPROVAL_ERROR_TEXT_LIMIT = 1000;
+
+/**
+ * What a card shows when an approve or a reject failed or was refused: the
+ * whole message on one line of text. The reason is what the reviewer acts
+ * on (a note_to_wiki refusal states its rule in a second sentence), so it is
+ * cut only when it runs past APPROVAL_ERROR_TEXT_LIMIT, which keeps a
+ * runaway text from filling the card.
+ */
+export function approvalErrorText(message: string): string {
+  return truncateApprovalText(message, APPROVAL_ERROR_TEXT_LIMIT);
 }
 
 export function getStringParam(params: Record<string, any>, keys: string[]) {

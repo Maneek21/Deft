@@ -41,6 +41,7 @@ import { loadTaskReviewLabels, taskReviewAssignmentLines, taskReviewDisplayParam
 import { humanizeToolName } from '@/lib/tool-display';
 import { stripHtml } from '@/lib/strip-html';
 import {
+  approvalErrorText,
   getAgentActionDisplayStatus,
   getAgentActionPresentation,
   getApprovalMutationStatus,
@@ -1207,7 +1208,7 @@ export function AgentActionCard({
             >
               <AlertTriangle size={13} strokeWidth={1.8} className="mt-0.5 flex-shrink-0" />
               <p className="min-w-0 break-words [overflow-wrap:anywhere]">
-                {truncate(localError, 180)}
+                {approvalErrorText(localError)}
               </p>
             </div>
           )}
@@ -1469,7 +1470,7 @@ export function AgentActionCard({
           >
             <AlertTriangle size={13} strokeWidth={1.8} className="mt-0.5 flex-shrink-0" />
             <p className="min-w-0 break-words [overflow-wrap:anywhere]">
-              {truncate(localError, 180)}
+              {approvalErrorText(localError)}
             </p>
           </div>
         )}
