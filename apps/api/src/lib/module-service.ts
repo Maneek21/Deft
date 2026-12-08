@@ -1014,6 +1014,12 @@ async function assertMemberFieldsValid(
   manifest: DeftModuleManifestV1,
   collectionKey: string,
   data: ModuleRecordData,
+  /**
+   * For records already stored (an App update re-checks them all): a person
+   * who has left keeps their inactive membership row and may stay named, as
+   * history. Anyone never a member of this workspace is still refused.
+   */
+  options: { allowInactiveMembers?: boolean } = {},
 ): Promise<void> {
   const memberIds = new Set<string>();
   for (const field of collectionFor(manifest, collectionKey).fields) {
@@ -1030,11 +1036,11 @@ async function assertMemberFieldsValid(
     .from(orgMembers)
     .where(and(
       eq(orgMembers.org_id, orgId),
-      eq(orgMembers.is_active, true),
+      options.allowInactiveMembers ? undefined : eq(orgMembers.is_active, true),
       inArray(orgMembers.user_id, requested),
     ));
-  const activeIds = new Set(members.map((member) => member.user_id));
-  const missing = requested.filter((id) => !activeIds.has(id));
+  const knownIds = new Set(members.map((member) => member.user_id));
+  const missing = requested.filter((id) => !knownIds.has(id));
   if (missing.length > 0) {
     throw new ModuleError(
       'Member fields must reference active workspace members',
@@ -2376,7 +2382,8 @@ export async function upgradeModuleInstallationToManifest(
     }
     if (misfits.count > 0) throw misfits.error();
     for (const { row, data } of parsedRecords) {
-      await assertMemberFieldsValid(tx, actor.org_id, manifest, row.collection_key, data);
+      // Stored records may still name people who have left (AUDIT 014).
+      await assertMemberFieldsValid(tx, actor.org_id, manifest, row.collection_key, data, { allowInactiveMembers: true });
       validatedRecords.push({
         row,
         data,
