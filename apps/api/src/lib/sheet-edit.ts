@@ -62,6 +62,13 @@ export class SheetEditRefused extends Error {
   }
 }
 
+/**
+ * A string whose length is checked after the spaces around it are removed. The mark is for the schema served to
+ * tool clients (sheetEditOpsJsonSchema): a plain `minLength`/`maxLength` would count those spaces, and so would
+ * refuse a padded value the parser accepts and accept a blank one it refuses.
+ */
+const trimmedString = (min: number, max: number) => z.string().trim().min(min).max(max).meta({ trimmedLength: true });
+
 const columnFormatSchema = z.object({
   decimals: z.number().int().min(0).max(8).optional(),
   currency: z.enum(['USD', 'EUR', 'GBP', 'INR', 'JPY', 'CAD', 'AUD']).optional(),
@@ -70,9 +77,9 @@ const columnFormatSchema = z.object({
 }).strict();
 
 const selectOptionSchema = z.object({
-  id: z.string().trim().min(1).max(32),
-  label: z.string().trim().min(1).max(SHEET_LIMITS.maxLabelChars),
-  color: z.string().trim().min(1).max(32).optional(),
+  id: trimmedString(1, 32),
+  label: trimmedString(1, SHEET_LIMITS.maxLabelChars),
+  color: trimmedString(1, 32).optional(),
 }).strict();
 
 const columnSpecSchema = z.object({
@@ -87,7 +94,7 @@ export const sheetEditOpSchema = z.discriminatedUnion('op', [
   z.object({
     op: z.literal('set_cells'),
     cells: z.array(z.object({
-      cell: z.string().trim().min(2).max(16),
+      cell: trimmedString(2, 16),
       raw: z.union([z.string(), z.number().finite(), z.boolean(), z.null()]),
     }).strict()).min(1).max(SHEET_LIMITS.maxAgentWriteCells),
   }).strict(),
@@ -102,16 +109,16 @@ export const sheetEditOpSchema = z.discriminatedUnion('op', [
   }).strict(),
   z.object({
     op: z.literal('insert_cols'),
-    after_col: z.string().trim().min(1).max(16).optional(),
+    after_col: trimmedString(1, 16).optional(),
     columns: z.array(columnSpecSchema).min(1).max(20),
   }).strict(),
   z.object({
     op: z.literal('delete_cols'),
-    cols: z.array(z.string().trim().min(1).max(16)).min(1).max(20),
+    cols: z.array(trimmedString(1, 16)).min(1).max(20),
   }).strict(),
   z.object({
     op: z.literal('set_column'),
-    col: z.string().trim().min(1).max(16),
+    col: trimmedString(1, 16),
     name: z.string().max(SHEET_LIMITS.maxLabelChars).optional(),
     type: z.enum(COLUMN_TYPES).optional(),
     width: z.number().min(SHEET_LIMITS.minColWidth).max(SHEET_LIMITS.maxColWidth).optional(),
@@ -122,8 +129,76 @@ export const sheetEditOpSchema = z.discriminatedUnion('op', [
 
 export type SheetEditOp = z.infer<typeof sheetEditOpSchema>;
 
+/** The `ops` of one call: 1 to 50 operations, applied in order. */
+const sheetEditOpsSchema = z.array(sheetEditOpSchema).min(1).max(50);
+
+/**
+ * One worked example of `ops`, shown to outside assistants in the tool's schema and description. It is checked
+ * against the parser in test/sheet-write-cells-schema.test.ts, so it can't show a shape the parser refuses.
+ */
+export const SHEET_EDIT_OPS_EXAMPLE: SheetEditOp[] = [
+  { op: 'set_cells', cells: [{ cell: 'A2', raw: 'Venue' }, { cell: 'B2', raw: 1200 }, { cell: 'B8', raw: '=SUM(B2:B6)' }] },
+  { op: 'insert_rows', after_row_index: 5, count: 1 },
+];
+
+/** How zod writes "any safe integer" when a number has no bound of its own: noise to a reader of the schema. */
+const SAFE_INTEGER_BOUNDS = new Set([Number.MAX_SAFE_INTEGER, Number.MIN_SAFE_INTEGER]);
+
+/**
+ * A pattern for "between `min` and `max` characters once the spaces around it are removed" (`min` at least 1).
+ * `\s` is the same set of characters that trimming removes.
+ */
+export function trimmedLengthPattern(min: number, max: number): string {
+  if (max <= 1) return '^\\s*\\S\\s*$';
+  const inner = `[\\s\\S]{${Math.max(0, min - 2)},${max - 2}}\\S`;
+  return min >= 2 ? `^\\s*\\S${inner}\\s*$` : `^\\s*\\S(?:${inner})?\\s*$`;
+}
+
+/** The generated schema, tidied for the clients that read it. */
+function forToolClients(node: unknown): unknown {
+  if (Array.isArray(node)) return node.map(forToolClients);
+  if (node === null || typeof node !== 'object') return node;
+  // A trimmed string: say its length as the parser measures it, without the spaces around it.
+  if ((node as { trimmedLength?: unknown }).trimmedLength === true) {
+    const { trimmedLength: _mark, minLength, maxLength, ...rest } = node as { trimmedLength: true; minLength: number; maxLength: number };
+    return {
+      ...rest,
+      pattern: trimmedLengthPattern(minLength, maxLength),
+      description: `${minLength === maxLength ? minLength : `${minLength} to ${maxLength}`} characters; spaces around it are ignored`,
+    };
+  }
+  // "One of these types" as a list of types is not read by every client; the same thing as alternatives is.
+  const types = (node as { type?: unknown }).type;
+  if (Array.isArray(types) && Object.keys(node).length === 1) return { anyOf: types.map((type) => ({ type })) };
+  const out: Record<string, unknown> = {};
+  for (const [key, value] of Object.entries(node)) {
+    if ((key === 'minimum' || key === 'maximum') && typeof value === 'number' && SAFE_INTEGER_BOUNDS.has(value)) continue;
+    // Each operation is told apart by its constant `op`, so "one of" and "any of" mean the same here; `anyOf` is
+    // the form the widest set of tool-calling clients accepts.
+    out[key === 'oneOf' ? 'anyOf' : key] = forToolClients(value);
+  }
+  return out;
+}
+
+/**
+ * The JSON Schema of `ops` that a tool serves (MCP `sheet_write_cells`). It is generated from
+ * `sheetEditOpsSchema`, the schema parseSheetEditOps checks a call against, so what a client is told and what
+ * is accepted can't drift apart. A new object on every call: a caller may change its copy.
+ */
+export function sheetEditOpsJsonSchema(): Record<string, unknown> {
+  const { $schema: _dialect, ...generated } = z.toJSONSchema(sheetEditOpsSchema);
+  return {
+    ...(forToolClients(generated) as Record<string, unknown>),
+    description: 'Structured spreadsheet operations applied in order. Each operation is an object with an `op` and the fields of that operation, and no others. '
+      + 'A cell is named as on the sheet ("B2") and a column by its letter ("C"). A row index counts from 0, so row 1 on the sheet is index 0; '
+      + 'insert_rows adds its rows after `after_row_index`, or at the end when that is left out. A `raw` that starts with "=" is a formula. '
+      + `At most ${SHEET_LIMITS.maxAgentWriteCells} cells per call. Example: ${JSON.stringify(SHEET_EDIT_OPS_EXAMPLE)}`,
+    examples: [structuredClone(SHEET_EDIT_OPS_EXAMPLE)],
+  };
+}
+
 export function parseSheetEditOps(value: unknown): SheetEditOp[] {
-  const parsed = z.array(sheetEditOpSchema).min(1).max(50).safeParse(value);
+  const parsed = sheetEditOpsSchema.safeParse(value);
   if (!parsed.success) {
     throw new SheetEditRefused('INVALID_OPS', 'One or more spreadsheet operations are invalid');
   }
