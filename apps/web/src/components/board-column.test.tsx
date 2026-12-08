@@ -46,6 +46,16 @@ test('an empty column says what the caller asks, and a filled one says nothing',
   assert.doesNotMatch(render({ id: 'column:planned', label: 'Planned', count: 3, emptyLabel: 'No records' }, 'cards'), /No records|No tasks/);
 });
 
+test('a long column name is cut short inside the column, and its full text stays reachable', () => {
+  const name = 'Awaitingconfirmationfromtheexternalcertificationauthority';
+  const html = render({ id: 'column:long', label: name, ariaLabel: `Stage: ${name}`, count: 12 }, 'cards');
+  // The name can shrink and ends in an ellipsis; the count never shrinks.
+  assert.match(html, new RegExp(`<span[^>]*class="[^"]*\\bmin-w-0\\b[^"]*\\btruncate\\b[^"]*"[^>]*>${name}</span>`));
+  assert.match(html, new RegExp(`<span[^>]*title="${name}"[^>]*>${name}</span>`));
+  assert.match(html, /<span[^>]*class="[^"]*\bflex-shrink-0\b[^"]*"[^>]*>12<\/span>/);
+  assert.match(html, new RegExp(`^<section aria-label="Stage: ${name}"`));
+});
+
 test('only a column that can collapse has a header button', () => {
   const fixed = render({ id: 'todo', label: 'To Do', count: 1, onAdd: () => undefined });
   assert.equal((fixed.match(/<button/g) ?? []).length, 1, 'the add button only');

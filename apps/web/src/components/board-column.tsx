@@ -60,8 +60,10 @@ export function BoardColumn({
         className={`w-2 h-2 rounded-full flex-shrink-0${id === 'in_progress' ? ' status-pulse' : ''}`}
         style={{ background: color || STATUS_COLORS[id] || 'var(--muted)' }}
       />
+      {/* An App's option can be one long word; it is cut short here and its full text is on the title. */}
       <span
-        className="text-[12px] font-semibold uppercase tracking-wide"
+        title={label}
+        className="min-w-0 truncate text-[12px] font-semibold uppercase tracking-wide"
         style={{
           color: 'var(--foreground-secondary)',
           fontFamily: 'var(--font-heading)',
@@ -70,7 +72,7 @@ export function BoardColumn({
         {label}
       </span>
       <span
-        className="text-[11px] font-medium px-1.5 py-0.5 rounded-full"
+        className="flex-shrink-0 text-[11px] font-medium px-1.5 py-0.5 rounded-full"
         style={{
           color: 'var(--muted)',
           background: 'var(--hover-tint)',
