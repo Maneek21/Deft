@@ -1,0 +1,141 @@
+name: Apps Evidence
+# Photo and video evidence for the App board drag-and-drop, status
+# rules and Task-side App links (PR #712). Evidence is made here, on GitHub
+# Actions, against a made-up workspace; nothing in it is real.
+on:
+  pull_request:
+    branches: [apps/calendar-links-v1]
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: ${{ github.workflow }}-${{ (github.event_name == 'pull_request' && github.run_attempt == 1) && format('pr-{0}', github.event.pull_request.number) || format('run-{0}-{1}', github.run_id, github.run_attempt) }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' && github.run_attempt == 1 }}
+
+jobs:
+  apps-evidence:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    services:
+      postgres:
+        image: pgvector/pgvector@sha256:ccc6e83d6e35e931dc7c5def2022729d5a6c370318d099181995567ff1fb4d6b
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: postgres
+          POSTGRES_DB: deft_apps_evidence_test
+        ports: ['5432:5432']
+        options: >-
+          --health-cmd "pg_isready -U postgres"
+          --health-interval 5s --health-timeout 5s --health-retries 10
+    env:
+      DATABASE_URL: postgres://postgres:postgres@localhost:5432/deft_apps_evidence_test
+      DEFT_TEST_DATABASE_URL: postgres://postgres:postgres@localhost:5432/deft_apps_evidence_test
+      # CI-only values, used by nothing else.
+      JWT_SECRET: apps-evidence-ci-only-secret
+      JWT_REFRESH_SECRET: apps-evidence-ci-only-refresh
+      ENCRYPTION_KEY: 0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef
+      API_PORT: '4011'
+      NEXT_PUBLIC_APP_URL: http://localhost:4010
+      NEXT_PUBLIC_API_URL: http://localhost:4011
+      NEXT_PUBLIC_WS_URL: http://localhost:4011
+      DEFT_WEB_URL: http://localhost:4010
+    steps:
+      - uses: actions/checkout@v7
+      - uses: pnpm/action-setup@v6.1.0
+        with:
+          version: 11.10.0
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm --filter @deft/app-kit build
+      - run: pnpm exec playwright install --with-deps chromium
+      - name: Where the fixture and the evidence go
+        run: |
+          echo "DEFT_APPS_FIXTURE_PATH=$RUNNER_TEMP/apps-evidence-fixture.json" >> "$GITHUB_ENV"
+          echo "DEFT_APPS_EVIDENCE_DIR=$RUNNER_TEMP/apps-evidence" >> "$GITHUB_ENV"
+      - name: Fresh schema and a made-up workspace
+        env:
+          DEFT_APP_STATUS_RULES_ENABLED: 'true'
+        run: |
+          set -euo pipefail
+          mkdir -p "$DEFT_APPS_EVIDENCE_DIR"
+          pnpm db:push-full
+          pnpm --filter @deft/api exec tsx test/fixtures/seed-apps-evidence.ts
+      - name: Journeys with the status-rules switch on
+        env:
+          DEFT_APP_STATUS_RULES_ENABLED: 'true'
+          # The commit just before the control-size change (#712's history).
+          BEFORE_SHA: 70173e815379aaa07993281d0a52b9103e0172a9
+        run: |
+          set -euo pipefail
+          # Two "before" pictures of the record list: the earlier version of the one component is put in place
+          # before the dev server first compiles it, pictured, and taken out again. Everything after runs on the
+          # PR's own code, and the journeys check the new sizes, so a stale compile would fail the run.
+          explorer=apps/web/src/components/modules/module-record-explorer.tsx
+          git fetch --no-tags --depth=1 origin "$BEFORE_SHA"
+          git show "$BEFORE_SHA:$explorer" > "$explorer"
+          pnpm --filter @deft/api exec tsx src/server.ts > "$DEFT_APPS_EVIDENCE_DIR/api-switch-on.log" 2>&1 &
+          api_pid=$!
+          pnpm --filter @deft/web exec next dev --webpack --port 4010 > "$DEFT_APPS_EVIDENCE_DIR/web.log" 2>&1 &
+          echo $! > "$RUNNER_TEMP/apps-evidence-web.pid"
+          trap 'kill "$api_pid" 2>/dev/null || true' EXIT
+          for attempt in $(seq 1 120); do
+            if curl -fsS http://localhost:4011/health >/dev/null && curl -fsS http://localhost:4010/login >/dev/null; then break; fi
+            sleep 1
+          done
+          node scripts/apps-browser-evidence.mjs before
+          git checkout -- "$explorer"
+          git diff --quiet -- "$explorer"
+          sleep 5
+          node scripts/apps-browser-evidence.mjs on
+      - name: Journeys with the status-rules switch off
+        env:
+          DEFT_APP_STATUS_RULES_ENABLED: 'false'
+        run: |
+          set -euo pipefail
+          # The API that ran with the switch on must be gone before the next one takes its port.
+          pkill -f 'src/server.ts' || true
+          for attempt in $(seq 1 30); do
+            if ! curl -fsS http://localhost:4011/health >/dev/null 2>&1; then break; fi
+            sleep 1
+          done
+          if curl -fsS http://localhost:4011/health >/dev/null 2>&1; then echo "::error::The API with the switch on is still running"; exit 1; fi
+          pnpm --filter @deft/api exec tsx src/server.ts > "$DEFT_APPS_EVIDENCE_DIR/api-switch-off.log" 2>&1 &
+          api_pid=$!
+          trap 'kill "$api_pid" 2>/dev/null || true; kill "$(cat "$RUNNER_TEMP/apps-evidence-web.pid")" 2>/dev/null || true' EXIT
+          for attempt in $(seq 1 120); do
+            if curl -fsS http://localhost:4011/health >/dev/null && curl -fsS http://localhost:4010/login >/dev/null; then break; fi
+            sleep 1
+          done
+          node scripts/apps-browser-evidence.mjs off
+      - name: Each video is 30 to 120 seconds and under 10 MB
+        if: always()
+        run: |
+          set -euo pipefail
+          rm -rf "$DEFT_APPS_EVIDENCE_DIR/videos/raw"
+          ls -la "$DEFT_APPS_EVIDENCE_DIR" "$DEFT_APPS_EVIDENCE_DIR/videos"
+          cat "$DEFT_APPS_EVIDENCE_DIR/summary.json"
+          command -v ffprobe >/dev/null || { sudo apt-get update -qq; sudo apt-get install -y -qq --no-install-recommends ffmpeg; }
+          fail=0
+          count=0
+          for video in "$DEFT_APPS_EVIDENCE_DIR"/videos/*.webm; do
+            count=$((count + 1))
+            bytes=$(stat -c %s "$video")
+            seconds=$(ffprobe -v error -select_streams v:0 -show_entries packet=pts_time -of csv=p=0 "$video" | tail -n 1 | cut -d, -f1)
+            echo "$(basename "$video"): ${seconds} s, ${bytes} bytes"
+            awk -v s="$seconds" 'BEGIN { exit !(s >= 30 && s <= 120) }' || { echo "::error::$(basename "$video") is not 30 to 120 seconds long"; fail=1; }
+            [ "$bytes" -lt 10485760 ] || { echo "::error::$(basename "$video") is 10 MB or more"; fail=1; }
+          done
+          # Six journeys with the switch on, two with it off.
+          [ "$count" -eq 8 ] || { echo "::error::expected 8 videos, found $count"; fail=1; }
+          [ "$fail" -eq 0 ]
+      - name: Keep the screenshots, videos and logs
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: apps-evidence
+          path: ${{ runner.temp }}/apps-evidence
+          retention-days: 14
+          if-no-files-found: warn
