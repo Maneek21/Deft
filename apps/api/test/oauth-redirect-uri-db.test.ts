@@ -35,6 +35,8 @@ const STORED_BAD = [
   'data://127.0.0.1/text/html,hello',
   'http://user@localhost:3999/callback',
   'https://example.test/callback#frag',
+  'https://@example.test/callback',
+  'http://127.1/callback',
 ];
 
 let client: pg.Client | undefined;
@@ -137,6 +139,13 @@ test('registration refuses a redirect URI that is not https or loopback http, an
     'http://localhost@example.test/callback',
     'https://example.test/callback#frag',
     'http://localhost:3999/callback#',
+    'https://@example.test/callback',
+    'https://:@example.test/callback',
+    'http://127.1/callback',
+    'http://2130706433/callback',
+    'http://0x7f.1/callback',
+    'http://%6cocalhost/callback',
+    'http://[0:0:0:0:0:0:0:1]/callback',
   ];
   for (const uri of refused) {
     const res = await register(uri);
@@ -231,4 +240,37 @@ test('ordinary clients still register, get a code on Allow and exchange it: http
     assert.equal(token.status, 200, `${uri}: token`);
     assert.ok(((await token.json()) as { access_token?: string }).access_token, `${uri}: an access token`);
   }
+});
+
+test('an authorization code is exchanged once, also when the requests arrive together', async (t) => {
+  if (unavailable) return t.skip(unavailable);
+  const uri = 'https://example.test/oauth/callback';
+  const registered = await register(uri);
+  assert.equal(registered.status, 201);
+  const { client_id: clientId } = await registered.json() as { client_id: string };
+  const verifier = `verifier-${randomUUID()}`;
+  const allow = await post('/api/oauth/authorize', { ...authorizeParams(clientId, uri, verifier), scope: 'read:workspace' });
+  assert.equal(allow.status, 200);
+  const code = new URL(((await allow.json()) as { redirect_to: string }).redirect_to).searchParams.get('code');
+  assert.ok(code);
+  const exchange = () => post('/oauth/token', { grant_type: 'authorization_code', client_id: clientId, code, redirect_uri: uri, code_verifier: verifier });
+
+  const answers = await Promise.all(Array.from({ length: 6 }, exchange));
+  const bodies = await Promise.all(answers.map((res) => res.json() as Promise<Record<string, unknown>>));
+  assert.deepEqual(answers.map((res) => res.status).sort(), [200, 400, 400, 400, 400, 400], JSON.stringify(bodies));
+  for (const [i, res] of answers.entries()) {
+    if (res.status === 400) {
+      assert.equal(bodies[i]!.error, 'invalid_grant');
+      assert.equal(Object.hasOwn(bodies[i]!, 'access_token'), false);
+    }
+  }
+  const grants = await client!.query('SELECT count(*)::int AS n FROM oauth_grants WHERE client_id = $1', [clientId]);
+  assert.equal(grants.rows[0].n, 1, 'one grant for one code');
+
+  // A later replay is refused the same way, and the first grant stays as it was.
+  const later = await exchange();
+  assert.equal(later.status, 400);
+  assert.equal(((await later.json()) as { error: string }).error, 'invalid_grant');
+  const after = await client!.query('SELECT count(*)::int AS n, count(revoked_at)::int AS revoked FROM oauth_grants WHERE client_id = $1', [clientId]);
+  assert.deepEqual(after.rows[0], { n: 1, revoked: 0 });
 });

@@ -164,8 +164,17 @@ export function isSafeRedirectUri(uri: string): boolean {
     return false;
   }
   if (u.username || u.password || !u.hostname) return false;
+  // The authority as written: no user name at all, not even an empty one.
+  const authority = /^[a-z][a-z0-9+.-]*:\/\/([^/?#]*)/i.exec(uri)?.[1];
+  if (authority === undefined || authority.includes('@')) return false;
   if (u.protocol === 'https:') return true;
-  return u.protocol === 'http:' && LOOPBACK_HOSTS.has(u.hostname);
+  if (u.protocol !== 'http:' || !LOOPBACK_HOSTS.has(u.hostname)) return false;
+  // http names its loopback host exactly as written in LOOPBACK_HOSTS, not in
+  // another spelling the URL parser would read as the same address.
+  const host = authority.startsWith('[')
+    ? authority.slice(0, authority.indexOf(']') + 1)
+    : authority.replace(/:\d*$/, '');
+  return LOOPBACK_HOSTS.has(host.toLowerCase());
 }
 
 function assertSafeRedirectUri(uri: string, code: 'invalid_redirect_uri' | 'invalid_grant') {
@@ -285,7 +294,13 @@ export async function exchangeAuthorizationCode(params: {
     throw new OAuthMcpError(400, 'invalid_grant', 'PKCE verification failed');
   }
 
-  await db.update(oauthAuthorizationCodes).set({ used_at: new Date() }).where(eq(oauthAuthorizationCodes.id, row.id));
+  // Spend the code in one statement, so two requests that arrive together
+  // cannot both pass the check above: only one of them gets the row back.
+  const [spent] = await db.update(oauthAuthorizationCodes)
+    .set({ used_at: new Date() })
+    .where(and(eq(oauthAuthorizationCodes.id, row.id), isNull(oauthAuthorizationCodes.used_at)))
+    .returning({ id: oauthAuthorizationCodes.id });
+  if (!spent) throw new OAuthMcpError(400, 'invalid_grant', 'Authorization code already used');
   const client = await getOAuthClient(row.client_id);
   const connectorProfile = profileForScopes(row.scopes);
   const [grant] = await db.insert(oauthGrants).values({

@@ -21,6 +21,9 @@ test('https anywhere, and http on a loopback host, are allowed', () => {
     'http://127.0.0.1:53682/callback',
     'http://[::1]:8080/callback',
     'HTTP://LOCALHOST:3999/callback',
+    'http://127.0.0.1:8080/cb',
+    'https://example.test:443/cb',
+    'https://EXAMPLE.test/cb',
   ]) {
     assert.equal(isSafeRedirectUri(uri), true, uri);
   }
@@ -69,6 +72,35 @@ test('userinfo and a fragment are refused', () => {
     'https://example.test/callback#frag',
     'http://localhost:3999/callback#',
     'https://example.test/callback?x=1#',
+  ]) {
+    assert.equal(isSafeRedirectUri(uri), false, uri);
+  }
+});
+
+test('an empty user name is refused too', () => {
+  for (const uri of [
+    'https://@example.test/cb',
+    'https://:@example.test/cb',
+    'http://@localhost:3999/cb',
+    'http://:@127.0.0.1/cb',
+  ]) {
+    assert.equal(isSafeRedirectUri(uri), false, uri);
+  }
+});
+
+test('http names its loopback host exactly as localhost, 127.0.0.1 or [::1]', () => {
+  for (const uri of [
+    'http://127.1/cb',
+    'http://2130706433/cb',
+    'http://0x7f.1/cb',
+    'http://0x7f000001/cb',
+    'http://0177.0.0.1/cb',
+    'http://127.000.000.001/cb',
+    'http://%6cocalhost/cb',
+    'http://localhost./cb',
+    'http://[0:0:0:0:0:0:0:1]/cb',
+    'http://[0000::1]:8080/cb',
+    'http://[::ffff:127.0.0.1]/cb',
   ]) {
     assert.equal(isSafeRedirectUri(uri), false, uri);
   }
