@@ -49,7 +49,7 @@ import {
   validateDocumentSendDraft,
 } from './document-send.js';
 import { isTaskPriority } from './task-priority.js';
-import { DOCUMENT_EDIT_ACTION, documentEditActionParams } from './agent-document-write-tools.js';
+import { DOCUMENT_EDIT_ACTION, documentEditActionParams, WRITE_SHEET_CELLS_ACTION } from './agent-document-write-tools.js';
 import { draftTextOmittedFromMetadata, draftToolInputForStorage, editParamsWithSummarySize, isDraftTextAction } from './document-draft-params.js';
 import { DocumentEditRefused } from './document-edit.js';
 import { proposeDocumentEdit, proposeSheetEdit } from './document-suggestions.js';
@@ -1397,6 +1397,17 @@ export function validateRegisteredProposalAction(action: {
   }
   if (!isRecord(action.params)) {
     return { ok: false, message: `The ${humanizeAction(name)} draft is missing its parameters.` };
+  }
+  // R (8 Dec): a sheet edit is stored as an edit_document proposal whose operations are `sheetOps`
+  // (agent-document-write-tools.ts queue). It is checked against the sheet tool's contract, with its
+  // operations as that tool's `ops`; an edit carries one kind of operation, never both.
+  if (name === DOCUMENT_EDIT_ACTION && action.params.sheetOps !== undefined) {
+    if (action.params.ops !== undefined) {
+      return { ok: false, message: 'The edit document draft has both document and spreadsheet operations.' };
+    }
+    const { sheetOps, ...rest } = action.params;
+    const asSheet = validateRegisteredProposalAction({ ...action, action: WRITE_SHEET_CELLS_ACTION, params: { ...rest, ops: sheetOps } });
+    return asSheet.ok ? asSheet : { ok: false, message: asSheet.message.replace(humanizeAction(WRITE_SHEET_CELLS_ACTION), humanizeAction(DOCUMENT_EDIT_ACTION)) };
   }
 
   const tool = AGENT_TOOLS.find((candidate) => candidate.name === name);
