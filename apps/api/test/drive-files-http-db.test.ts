@@ -24,6 +24,9 @@
  */
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
+import { mkdtemp, readFile, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import test, { after, before } from 'node:test';
 import { Hono } from 'hono';
 import { closeDb } from '../src/lib/db.js';
@@ -31,6 +34,7 @@ import { purgeExpiredDriveFileTrash } from '../src/lib/drive-files.js';
 import { localFileStore } from '../src/lib/file-store.js';
 import { createWebSession } from '../src/lib/web-sessions.js';
 import { DEFAULT_WORKSPACE_LIMITS, _setVolumeStatsForTest, _setWorkspaceLimitsForTest } from '../src/lib/workspace-limits.js';
+import { exportWorkspace } from '../src/lib/workspace-export/export.js';
 import { authMiddleware } from '../src/middleware/auth.js';
 import { abandonedByReader, driveFileRoutes, failureKind } from '../src/routes/drive-files.js';
 import { fileServingRoutes } from '../src/routes/upload.js';
@@ -560,4 +564,37 @@ test('switched off: every route but /capabilities is a 404, and the bytes are no
     else process.env.DEFT_DRIVE_FILES_ENABLED = previous;
   }
   assert.equal((await call(who.member, 'GET', '/capabilities')).body.files_enabled, true);
+});
+
+test('switched off: a workspace export still holds the files, their versions and their bytes, while the routes answer 404', { skip: !url && SKIP }, async () => {
+  // Ruling 8 Dec: export stays inclusive. It is the workspace's own data, and after a rollback
+  // (the switch off) it is how people get their files out.
+  const bytes = Buffer.from(`kept while switched off ${randomUUID()}\n`, 'utf8');
+  const file = await uploaded(who.member, fx!.workspaceDriveId, 'kept-when-off.txt', bytes, 'text/plain');
+  const previous = process.env.DEFT_DRIVE_FILES_ENABLED;
+  process.env.DEFT_DRIVE_FILES_ENABLED = 'false';
+  const out = await mkdtemp(join(tmpdir(), 'deft-drive-files-export-'));
+  try {
+    assert.equal((await call(who.member, 'GET', `/${file.id}`)).status, 404);
+    assert.equal((await download(who.member, file.id)).status, 404);
+    const scopes = [{ kind: 'workspace' as const }, { kind: 'member' as const, member: who.member }];
+    for (const [index, scope] of scopes.entries()) {
+      const result = await exportWorkspace({
+        databaseUrl: url!, workspace: fx!.orgId, scope, uploadsDir: localFileStore.rootDir, outDir: join(out, `export-${index}`),
+        singleWorkspaceDatabase: true, hooks: { sharedDatabase: () => false },
+      });
+      const lines = async (path: string): Promise<Record<string, any>[]> =>
+        (await readFile(join(result.root, path), 'utf8')).split('\n').filter(Boolean).map((line) => JSON.parse(line));
+      assert.ok((await lines('data/drive_files.jsonl')).some((row) => row.id === file.id), `${scope.kind}: the file is listed`);
+      const versions = (await lines('data/drive_file_versions.jsonl')).filter((row) => row.drive_file_id === file.id);
+      assert.equal(versions.length, 1, `${scope.kind}: its version is listed`);
+      const stored = (await lines('data/files.jsonl')).find((row) => row.id === versions[0]!.file_id);
+      assert.equal(stored?.included, true, `${scope.kind}: its bytes are included`);
+      assert.deepEqual(await readFile(join(result.root, stored!.archive_path as string)), bytes, `${scope.kind}: byte for byte`);
+    }
+  } finally {
+    if (previous === undefined) delete process.env.DEFT_DRIVE_FILES_ENABLED;
+    else process.env.DEFT_DRIVE_FILES_ENABLED = previous;
+    await rm(out, { recursive: true, force: true });
+  }
 });

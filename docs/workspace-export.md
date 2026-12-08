@@ -159,6 +159,11 @@ database snapshot), `database_schema` (the one schema read), `workspace_key`
 in scope was left out), `omissions` (how many), `datasets` (each file and its
 record count) and `not_included`.
 
+Files in drives are exported whether or not files are switched on
+(`DEFT_DRIVE_FILES_ENABLED`). Switching them off hides them in Deft but keeps
+every row and byte, and the export is how a workspace takes its files out
+after switching them off.
+
 ## What is not in it
 
 - Mail. A separate mail export fills the `mail/` folder.
