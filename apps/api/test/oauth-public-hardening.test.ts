@@ -48,7 +48,20 @@ test('public OAuth rejects oversized and non-scalar input with structured errors
   }
 });
 
-test('public OAuth global budget cannot be bypassed with forged forwarded IPs', async () => {
+test('public OAuth endpoint budgets cannot be bypassed with forged forwarded IPs', async () => {
+  // Test 1 used 2/5 of /register and 3/5 of /token+/revoke.
+  for (let i = 0; i < 3; i++) {
+    const res = await json('/oauth/register', null, `203.0.113.${10 + i}`);
+    assert.equal(res.status, 400);
+  }
+  const registerLimited = await json('/oauth/register', null, '203.0.113.249');
+  assert.equal(registerLimited.status, 429);
+  assert.equal((await registerLimited.json() as any).error, 'temporarily_unavailable');
+
+  for (let i = 0; i < 2; i++) {
+    const res = await json('/oauth/revoke', { token: { nested: 'token' } }, `203.0.113.${20 + i}`);
+    assert.equal(res.status, 400);
+  }
   const response = await json('/oauth/revoke', { client_id: 'legitimate-public-client', extension: true }, '203.0.113.250');
   assert.equal(response.status, 429);
   assert.equal((await response.json() as any).error, 'temporarily_unavailable');

@@ -7,11 +7,55 @@ import { createRateLimitClientKey } from '../lib/invite-client-ip.js';
 
 const isProduction = process.env.NODE_ENV === 'production';
 
-function positiveIntFromEnv(name: string, fallback: number): number {
-  const raw = process.env[name];
+function positiveIntFrom(
+  env: Record<string, string | undefined>,
+  name: string,
+  fallback: number,
+): number {
+  const raw = env[name];
   if (!raw) return fallback;
   const parsed = Number.parseInt(raw, 10);
   return Number.isFinite(parsed) && parsed > 0 ? parsed : fallback;
+}
+
+function positiveIntFromEnv(name: string, fallback: number): number {
+  return positiveIntFrom(process.env, name, fallback);
+}
+
+export interface OAuthPublicRateLimits {
+  registerIp: number;
+  registerGlobal: number;
+  tokenIp: number;
+  tokenGlobal: number;
+}
+
+export function resolveOAuthPublicRateLimits(
+  env: Record<string, string | undefined> = process.env,
+  prod: boolean = isProduction,
+): OAuthPublicRateLimits {
+  const legacyBase = positiveIntFrom(env, 'DEFT_OAUTH_PUBLIC_RATE_LIMIT_PER_MINUTE', 0);
+  return {
+    registerIp: positiveIntFrom(
+      env,
+      'DEFT_OAUTH_REGISTER_IP_RATE_LIMIT_PER_MINUTE',
+      legacyBase > 0 ? legacyBase : (prod ? 10 : 120),
+    ),
+    registerGlobal: positiveIntFrom(
+      env,
+      'DEFT_OAUTH_REGISTER_GLOBAL_RATE_LIMIT_PER_MINUTE',
+      legacyBase > 0 ? legacyBase : (prod ? 300 : 1200),
+    ),
+    tokenIp: positiveIntFrom(
+      env,
+      'DEFT_OAUTH_TOKEN_IP_RATE_LIMIT_PER_MINUTE',
+      legacyBase > 0 ? legacyBase : (prod ? 120 : 1200),
+    ),
+    tokenGlobal: positiveIntFrom(
+      env,
+      'DEFT_OAUTH_TOKEN_GLOBAL_RATE_LIMIT_PER_MINUTE',
+      legacyBase > 0 ? legacyBase : (prod ? 1200 : 3000),
+    ),
+  };
 }
 
 const AUTH_LIMIT_PER_MINUTE = positiveIntFromEnv(
@@ -58,10 +102,7 @@ const WEBHOOK_LIMIT_PER_MINUTE = positiveIntFromEnv(
   'DEFT_WEBHOOK_RATE_LIMIT_PER_MINUTE',
   isProduction ? 60 : 600,
 );
-const OAUTH_PUBLIC_LIMIT_PER_MINUTE = positiveIntFromEnv(
-  'DEFT_OAUTH_PUBLIC_RATE_LIMIT_PER_MINUTE',
-  isProduction ? 120 : 1200,
-);
+const OAUTH_PUBLIC_LIMITS = resolveOAuthPublicRateLimits();
 
 // General limiters use the same trusted-peer policy as invites.
 const ipKey = createRateLimitClientKey();
@@ -239,21 +280,38 @@ const oauthLimitResponse = (c: Context) => c.json({
   error_description: 'OAuth request rate limit exceeded. Retry shortly.',
 }, 429);
 
-// DCR and token endpoints are intentionally public. Keep both a per-source
-// budget and a process-wide ceiling: forwarded IP headers are deployment input
-// and must not let an attacker create an unbounded number of limiter buckets.
-export const oauthPublicGlobalLimiter = withAuditBypass(rateLimiter({
+// DCR (/register) and token lifecycle (/token, /revoke) are intentionally
+// public, so each endpoint group keeps its own per-IP and process-wide buckets.
+// Isolating /register prevents noisy registration traffic from throttling
+// /token refreshes or /revoke calls.
+export const oauthRegisterIpLimiter = withAuditBypass(rateLimiter({
   windowMs: 60 * 1000,
-  limit: OAUTH_PUBLIC_LIMIT_PER_MINUTE,
+  limit: OAUTH_PUBLIC_LIMITS.registerIp,
   standardHeaders: 'draft-7',
-  keyGenerator: () => 'oauth-public-global',
+  keyGenerator: ipKey,
   handler: oauthLimitResponse,
 }));
 
-export const oauthPublicIpLimiter = withAuditBypass(rateLimiter({
+export const oauthRegisterGlobalLimiter = withAuditBypass(rateLimiter({
   windowMs: 60 * 1000,
-  limit: OAUTH_PUBLIC_LIMIT_PER_MINUTE,
+  limit: OAUTH_PUBLIC_LIMITS.registerGlobal,
+  standardHeaders: 'draft-7',
+  keyGenerator: () => 'oauth-register-global',
+  handler: oauthLimitResponse,
+}));
+
+export const oauthTokenIpLimiter = withAuditBypass(rateLimiter({
+  windowMs: 60 * 1000,
+  limit: OAUTH_PUBLIC_LIMITS.tokenIp,
   standardHeaders: 'draft-7',
   keyGenerator: ipKey,
+  handler: oauthLimitResponse,
+}));
+
+export const oauthTokenGlobalLimiter = withAuditBypass(rateLimiter({
+  windowMs: 60 * 1000,
+  limit: OAUTH_PUBLIC_LIMITS.tokenGlobal,
+  standardHeaders: 'draft-7',
+  keyGenerator: () => 'oauth-token-global',
   handler: oauthLimitResponse,
 }));
