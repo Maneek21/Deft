@@ -77,7 +77,7 @@ import {
 } from '@deft/db/documents';
 import {
   BUILT_IN_TEMPLATES, EMPTY_DOCUMENT, ensureBlockIds, getDocumentSchema, jsonToText, jsonToYDoc, templateJson, withFreshBlockIds,
-  type BuiltInTemplateKey,
+  withoutFileImageSources, type BuiltInTemplateKey,
 } from '@deft/doc-schema';
 import {
   createEmptySheetComputed, createEmptySheetSnapshot, evaluateSheet, SHEET_LIMITS, sheetToSearchText, sheetToYDoc,
@@ -296,7 +296,7 @@ function initialContent(json: JSONContent | undefined) {
   } catch {
     throw invalid('The document content isn’t valid');
   }
-  const contentJson = ensureBlockIds(source);
+  const contentJson = ensureBlockIds(withoutFileImageSources(source));
   const ydoc = jsonToYDoc(contentJson);
   const sizeBytes = encodedStateBytes(ydoc);
   ydoc.destroy();
