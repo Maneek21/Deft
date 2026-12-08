@@ -1057,14 +1057,15 @@ async function assertMemberFieldsValid(
   for (const field of collectionFor(manifest, collectionKey).fields) {
     const ids = [...new Set(problems.filter(({ fieldKey }) => fieldKey === field.key).map(({ id }) => id))];
     if (ids.length === 0) continue;
-    const label = cleanIssueLabel(field.label) ?? 'A person field';
+    const label = cleanIssueLabel(field.label);
+    const subject = label ? `The "${label}" field` : 'A person field';
     const departed = ids.filter((id) => memberIds.has(id)).map((id) => names.get(id) ?? 'a former member');
     const outside = ids.filter((id) => !memberIds.has(id)).length;
     if (departed.length > 0) {
-      sentences.push(`${label} names ${joinNames(departed)}, who ${departed.length === 1 ? 'is no longer an active member' : 'are no longer active members'}.`);
+      sentences.push(`${subject} names ${joinNames(departed)}, who ${departed.length === 1 ? 'is no longer an active member' : 'are no longer active members'}.`);
     }
     if (outside > 0) {
-      sentences.push(`${label} names ${outside === 1 ? 'someone who isn\'t' : `${outside} people who aren't`} in this workspace.`);
+      sentences.push(`${subject} names ${outside === 1 ? 'someone who isn\'t' : `${outside} people who aren't`} in this workspace.`);
     }
   }
   sentences.push(options.keptMemberIdsByField

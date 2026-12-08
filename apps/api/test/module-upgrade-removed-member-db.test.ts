@@ -107,7 +107,7 @@ test('a new record still cannot name a member who has left', { skip: !canRun }, 
   }));
   assert.equal(error.code, 'MODULE_VALIDATION_ERROR');
   // The refusal says which field and who, so the person knows what to clear.
-  assert.equal(error.message, 'Owner names Made-up leaver, who is no longer an active member. Clear or replace them to save.');
+  assert.equal(error.message, 'The "Owner" field names Made-up leaver, who is no longer an active member. Clear or replace them to save.');
   assert.deepEqual(error.details?.invalid_member_fields, ['owner']);
 });
 
@@ -127,7 +127,7 @@ test('a record that names someone who was never a member of this workspace still
   assert.equal(error.code, 'MODULE_VALIDATION_ERROR');
   assert.deepEqual(error.details?.invalid_member_ids, [stranger]);
   // Never a name for someone who was never in this workspace.
-  assert.equal(error.message, "Owner names someone who isn't in this workspace. Clear or replace them in those records, then update the App again.");
+  assert.equal(error.message, 'The "Owner" field names someone who isn\'t in this workspace. Clear or replace them in those records, then update the App again.');
   assert.doesNotMatch(error.message, /Made-up stranger/);
 });
 
