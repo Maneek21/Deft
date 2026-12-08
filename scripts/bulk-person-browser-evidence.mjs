@@ -64,7 +64,8 @@ async function callTool(name, args, shown) {
   const result = body?.result;
   const text = result?.content?.map((part) => part.text ?? '').join('\n') ?? body?.error?.message ?? '';
   let payload = null;
-  try { payload = JSON.parse(text); } catch { /* plain text */ }
+  // A result can carry more than one part (a module read adds its sources); the first is the answer.
+  try { payload = JSON.parse(result?.content?.[0]?.text ?? ''); } catch { /* plain text */ }
   const isError = Boolean(body?.error) || result?.isError === true;
   mcpLog.push({ name, shown: shown ?? args, status, isError, text: text.slice(0, 700) });
   return { status, isError, text, payload };
