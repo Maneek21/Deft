@@ -11,7 +11,7 @@ import { test, before, after } from 'node:test';
 import assert from 'node:assert/strict';
 import { eq, inArray, and } from 'drizzle-orm';
 import {
-  db, tasks, projects, wikiPages, spaces, messages, crossReferences,
+  db, tasks, projects, wikiPages, spaces, spaceMembers, messages, crossReferences,
   orgs, users, orgMembers,
 } from '@deft/db';
 import { executeActionDirect } from '../src/lib/agent-actions.js';
@@ -20,6 +20,7 @@ let testOrgId: string;
 let testUserId: string;
 let projectId: string;
 let spaceId: string;
+let addedMembershipId: string | null = null;
 let parentMsgId: string;
 let decisionId: string;
 let taskA: string;
@@ -64,6 +65,12 @@ before(async () => {
       id: spaceId, org_id: testOrgId, name: 'b26-space', type: 'public', created_by: testUserId,
     });
   }
+  // The decision's author reads it as a member of its space, as everyone
+  // does: creating a space in the app makes its creator a member.
+  const [joined] = await db.insert(spaceMembers).values({
+    id: crypto.randomUUID(), space_id: spaceId, user_id: testUserId,
+  }).onConflictDoNothing().returning({ id: spaceMembers.id });
+  addedMembershipId = joined?.id ?? null;
   parentMsgId = crypto.randomUUID();
   await db.insert(messages).values({
     id: parentMsgId, org_id: testOrgId, space_id: spaceId, user_id: testUserId,
@@ -91,6 +98,7 @@ after(async () => {
   await db.delete(messages).where(eq(messages.id, parentMsgId));
   await db.delete(tasks).where(inArray(tasks.id, [taskA, taskB]));
   await db.delete(projects).where(eq(projects.id, projectId));
+  if (addedMembershipId) await db.delete(spaceMembers).where(eq(spaceMembers.id, addedMembershipId));
 });
 
 test('link_decision_to_tasks creates cross_references for valid tasks', async () => {
