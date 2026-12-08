@@ -1739,7 +1739,8 @@ export async function rejectActionAsReviewer(
       actionId,
       orgId: action.org_id,
       employeeId: action.agent_employee_id ?? null,
-      proposer: action.agent_employee_id ? 'employee' : 'defty',
+      // A person's own bulk create is signed as theirs, as on the approve path.
+      proposer: hasHumanMcpBulkProvenance(action) ? 'user' : action.agent_employee_id ? 'employee' : 'defty',
       proposerId: action.agent_employee_id ?? action.user_id,
       approverId: user.id,
       decision: 'rejected',

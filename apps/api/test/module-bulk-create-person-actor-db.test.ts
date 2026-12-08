@@ -7,6 +7,7 @@ import { Hono } from 'hono';
 import { executeActionDirect } from '../src/lib/agent-actions.js';
 import { closeDb } from '../src/lib/db.js';
 import { MODULE_MCP_WRITE_TOOLS } from '../src/lib/mcp-tools/modules.js';
+import { hasHumanMcpBulkProvenance } from '../src/lib/module-record-bulk-create.js';
 import { issuePersonalMcpToken } from '../src/lib/mcp-token.js';
 import { humanModuleActor, installModuleFromManifest, updateModuleInstallation } from '../src/lib/module-service.js';
 import type { ToolContext, ToolResult } from '../src/lib/mcp-tools/types.js';
@@ -18,10 +19,17 @@ import { safeTestDatabaseUrl } from './fixtures/safe-test-database.js';
 // approved, runs as that person. An app's agent_access setting is for Defty
 // and agent employees; it never stood between a person and their own writes.
 // Every new app starts with agent_access 'none'.
+//
+// The signed receipt of the decision names that person as the proposer, on
+// the web approve and reject routes as it already did through the approval
+// resolver. Defty's and an agent employee's are still signed as theirs.
 
 const databaseUrl = safeTestDatabaseUrl();
 const canRun = Boolean(databaseUrl);
 after(closeDb);
+
+/** What a model or an agent might send to pass for a person. */
+const MODEL_SENT_MARKER = { __deft_human_mcp_principal: { kind: 'human_mcp_v1', client_id: 'model-supplied' } };
 
 function payload(result: ToolResult): any {
   return JSON.parse(result.content[0]!.text);
@@ -87,11 +95,31 @@ async function fixture(client: pg.Client) {
     const response = await app.request(`/api/agent/actions/${actionId}/approve`, { method: 'POST' });
     return { status: response.status, body: await response.json() as Record<string, any> };
   };
+  /** The web reject route, as the signed-in person. */
+  const rejectOnWeb = async (userId: string, role: Role, actionId: string) => {
+    const app = new Hono();
+    app.use('*', async (c, next) => {
+      c.set('user', { id: userId, email: `person-actor-${role}-${suffix}@example.test`, org_id: orgId, role } as any);
+      await next();
+    });
+    app.route('/api/agent', agentRoutes);
+    const response = await app.request(`/api/agent/actions/${actionId}/reject`, {
+      method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ reason: 'not now' }),
+    });
+    return { status: response.status, body: await response.json() as Record<string, any> };
+  };
+  /** The signed receipt of a decision on an action. */
+  const receipt = async (actionId: string, decision: 'approved' | 'rejected') => (await client.query(
+    'SELECT proposer, proposer_id, approver_id, action_params_json FROM action_receipts WHERE action_id = $1 AND decision = $2', [actionId, decision],
+  )).rows;
+  const creators = async () => (await client.query(
+    'SELECT DISTINCT created_by_actor_type, created_by_actor_id FROM module_records WHERE org_id = $1 AND is_deleted = false ORDER BY 1, 2', [orgId],
+  )).rows;
   const serials = async () => (await client.query(
     'SELECT data FROM module_records WHERE org_id = $1 AND is_deleted = false ORDER BY created_at, id', [orgId],
   )).rows.map((row) => String(row.data.serial).replace(`-${suffix}`, ''));
   const action = async (actionId: string) => (await client.query(
-    'SELECT approval_status, executed_at, error, result, user_id, agent_employee_id, source FROM agent_actions WHERE id = $1', [actionId],
+    'SELECT action, approval_status, executed_at, error, result, user_id, agent_employee_id, source, params FROM agent_actions WHERE id = $1', [actionId],
   )).rows[0];
   const agentAccess = async () => (await client.query(
     'SELECT agent_access FROM module_installations WHERE org_id = $1 AND slug = $2', [orgId, moduleSlug],
@@ -100,22 +128,25 @@ async function fixture(client: pg.Client) {
     org_id: orgId, employee_id: employeeId, employee_slug: employeeSlug,
     trust_level: 'autonomous', scopes: ['write:modules'],
   };
-  return { suffix, orgId, ownerId, memberId, employeeId, employeeSlug, moduleSlug, owner, input, personalCall, approveOnWeb, serials, action, agentAccess, employeeCtx };
-}
-
-async function cleanup(client: pg.Client, orgId: string) {
-  // Best effort: the test database is disposable, and other tables hang off the org.
-  await client.query('DELETE FROM orgs WHERE id = $1', [orgId]).catch(() => undefined);
+  const cleanup = async () => {
+    for (const table of ['attention_items', 'action_receipts', 'module_mutation_receipts', 'agent_actions', 'mcp_tokens', 'module_record_relations', 'module_records', 'module_versions', 'module_installations', 'agent_employees', 'org_members']) {
+      await client.query(`DELETE FROM ${table} WHERE org_id = $1`, [orgId]).catch(() => undefined);
+    }
+    await client.query('DELETE FROM orgs WHERE id = $1', [orgId]).catch(() => undefined);
+    await client.query('DELETE FROM users WHERE id = ANY($1::text[])', [[ownerId, memberId, employeeUserId]]).catch(() => undefined);
+  };
+  return {
+    suffix, orgId, ownerId, memberId, employeeId, employeeSlug, moduleSlug, owner, input,
+    personalCall, approveOnWeb, rejectOnWeb, receipt, creators, serials, action, agentAccess, employeeCtx, cleanup,
+  };
 }
 
 for (const role of ['owner', 'member'] as const) {
   test(`a bulk create a ${role} proposed by MCP and approved on the web makes the records in an app with agent access off`, { skip: !canRun }, async () => {
     const client = new pg.Client({ connectionString: databaseUrl });
     await client.connect();
-    let orgId: string | null = null;
+    const f = await fixture(client).catch(async (error) => { await client.end(); throw error; });
     try {
-      const f = await fixture(client);
-      orgId = f.orgId;
       const userId = role === 'owner' ? f.ownerId : f.memberId;
       // The default for a new app; nobody has turned agent access on.
       assert.equal(await f.agentAccess(), 'none');
@@ -142,6 +173,7 @@ for (const role of ['owner', 'member'] as const) {
       assert.deepEqual(await f.serials(), ['SINGLE']);
       const stored = await f.action(pending.action_id);
       assert.deepEqual([stored.user_id, stored.agent_employee_id, stored.source], [userId, null, 'mcp']);
+      assert.equal(hasHumanMcpBulkProvenance(stored), true);
 
       // The same person approves it with their own sign-in.
       const approved = await f.approveOnWeb(userId, role, pending.action_id);
@@ -156,14 +188,32 @@ for (const role of ['owner', 'member'] as const) {
       assert.equal(done.result.status, 'completed');
       assert.equal(done.result.created, 2);
       // The records are the person's: created by them.
-      const creators = await client.query(
-        'SELECT DISTINCT created_by_actor_type, created_by_actor_id FROM module_records WHERE org_id = $1 AND is_deleted = false', [f.orgId],
+      assert.deepEqual(await f.creators(), [{ created_by_actor_type: 'human', created_by_actor_id: userId }]);
+      // The signed receipt names the person as the proposer, and carries neither their rows nor their client.
+      const approvedReceipts = await f.receipt(pending.action_id, 'approved');
+      assert.equal(approvedReceipts.length, 1);
+      assert.deepEqual(
+        [approvedReceipts[0].proposer, approvedReceipts[0].proposer_id, approvedReceipts[0].approver_id],
+        ['user', userId, userId],
       );
-      assert.deepEqual(creators.rows, [{ created_by_actor_type: 'human', created_by_actor_id: userId }]);
+      assert.doesNotMatch(JSON.stringify(approvedReceipts[0].action_params_json), /ROW1|ROW2|client_id|personal-token/);
+
+      // One they reject on the web is signed as theirs too, and makes nothing.
+      const second = payload((await f.personalCall(token, 'module_record_bulk_create', f.input('rejected', ['NEVER']))).body);
+      assert.equal(second.status, 'pending_approval');
+      const rejected = await f.rejectOnWeb(userId, role, second.action_id);
+      assert.equal(rejected.status, 200, JSON.stringify(rejected.body));
+      const rejectedReceipts = await f.receipt(second.action_id, 'rejected');
+      assert.equal(rejectedReceipts.length, 1);
+      assert.deepEqual(
+        [rejectedReceipts[0].proposer, rejectedReceipts[0].proposer_id, rejectedReceipts[0].approver_id],
+        ['user', userId, userId],
+      );
+      assert.deepEqual(await f.serials(), ['SINGLE', 'ROW1', 'ROW2']);
       // Agent access is still off: approving a person's import did not open the app to agents.
       assert.equal(await f.agentAccess(), 'none');
     } finally {
-      if (orgId) await cleanup(client, orgId);
+      await f.cleanup();
       await client.end();
     }
   });
@@ -172,10 +222,8 @@ for (const role of ['owner', 'member'] as const) {
 test('agent access still decides Defty\'s and an agent employee\'s bulk creates, whoever approves them', { skip: !canRun }, async () => {
   const client = new pg.Client({ connectionString: databaseUrl });
   await client.connect();
-  let orgId: string | null = null;
+  const f = await fixture(client).catch(async (error) => { await client.end(); throw error; });
   try {
-    const f = await fixture(client);
-    orgId = f.orgId;
     assert.equal(await f.agentAccess(), 'none');
 
     // With agent access off, neither can even propose one.
@@ -207,15 +255,85 @@ test('agent access still decides Defty\'s and an agent employee\'s bulk creates,
     ));
     assert.equal(employee.status, 'queued_for_approval');
     await updateModuleInstallation(f.owner, f.moduleSlug, { agent_access: 'none' });
+    const deftyAnswer = await f.approveOnWeb(f.ownerId, 'owner', defty.actionId);
+    assert.notEqual(deftyAnswer.body.status, 'approved', JSON.stringify(deftyAnswer.body));
     for (const actionId of [defty.actionId, employee.approval_id as string]) {
-      const answer = await f.approveOnWeb(f.ownerId, 'owner', actionId);
-      assert.notEqual(answer.body.status, 'approved', JSON.stringify(answer.body));
       const row = await f.action(actionId);
+      // Neither is a person's row, so neither can run as a person.
+      assert.equal(hasHumanMcpBulkProvenance(row), false);
       assert.notEqual(row.result?.status, 'completed', JSON.stringify(row));
     }
     assert.deepEqual(await f.serials(), []);
   } finally {
-    if (orgId) await cleanup(client, orgId);
+    await f.cleanup();
+    await client.end();
+  }
+});
+
+test('nothing Defty, an agent employee or a model sends makes a bulk create a person\'s, and Defty\'s is still signed as Defty\'s', { skip: !canRun }, async () => {
+  const client = new pg.Client({ connectionString: databaseUrl });
+  await client.connect();
+  const f = await fixture(client).catch(async (error) => { await client.end(); throw error; });
+  try {
+    await updateModuleInstallation(f.owner, f.moduleSlug, { agent_access: 'write' });
+
+    // Defty sends the marker: it is stripped before the row is stored.
+    const defty = await executeActionDirect('module_record_bulk_create', { ...f.input('defty', ['DEFTY']), ...MODEL_SENT_MARKER }, f.orgId, f.ownerId, null, 'full', { source: 'defty_capture' });
+    assert.equal(defty.requiresApproval, true);
+    const deftyRow = await f.action(defty.actionId);
+    assert.equal(deftyRow.params.__deft_human_mcp_principal, undefined);
+    assert.equal(hasHumanMcpBulkProvenance(deftyRow), false);
+    // The same through the 'mcp' source without the personal adapter's own client id.
+    const viaMcp = await executeActionDirect('module_record_bulk_create', { ...f.input('via-mcp', ['VIAMCP']), ...MODEL_SENT_MARKER }, f.orgId, f.ownerId, null, 'full', { source: 'mcp' });
+    assert.equal(viaMcp.requiresApproval, true);
+    const viaMcpRow = await f.action(viaMcp.actionId);
+    assert.equal(viaMcpRow.params.__deft_human_mcp_principal, undefined);
+    assert.equal(hasHumanMcpBulkProvenance(viaMcpRow), false);
+    // An agent employee sends it: the tool refuses the unknown key and stores nothing.
+    const employeeSpoof = await MODULE_MCP_WRITE_TOOLS.module_record_bulk_create!(
+      { ...f.input('employee-spoof', ['SPOOF']), caller_employee_slug: f.employeeSlug, ...MODEL_SENT_MARKER }, f.employeeCtx,
+    );
+    assert.equal(employeeSpoof.isError, true);
+    assert.match(employeeSpoof.content[0]!.text, /Unrecognized key/);
+    assert.equal((await client.query(
+      'SELECT count(*)::int AS count FROM agent_actions WHERE org_id = $1 AND agent_employee_id = $2', [f.orgId, f.employeeId],
+    )).rows[0].count, 0);
+    // Its ordinary proposal is stored as the employee's row.
+    const employeeCall = await MODULE_MCP_WRITE_TOOLS.module_record_bulk_create!(
+      { ...f.input('employee', ['EMPLOYEE']), caller_employee_slug: f.employeeSlug }, f.employeeCtx,
+    );
+    assert.equal(employeeCall.isError ?? false, false, employeeCall.content[0]?.text);
+    const employeeRow = await f.action(payload(employeeCall).approval_id);
+    assert.equal(employeeRow.agent_employee_id, f.employeeId);
+    assert.equal(employeeRow.params.__deft_human_mcp_principal, undefined);
+    assert.equal(hasHumanMcpBulkProvenance(employeeRow), false);
+    // The check itself: every part of a person's row is needed.
+    const person = { action: 'module_record_bulk_create', source: 'mcp', agent_employee_id: null, params: { ...MODEL_SENT_MARKER } };
+    assert.equal(hasHumanMcpBulkProvenance(person), true);
+    assert.equal(hasHumanMcpBulkProvenance({ ...person, agent_employee_id: f.employeeId }), false);
+    assert.equal(hasHumanMcpBulkProvenance({ ...person, source: 'defty_capture' }), false);
+    assert.equal(hasHumanMcpBulkProvenance({ ...person, source: null }), false);
+    assert.equal(hasHumanMcpBulkProvenance({ ...person, action: 'module_record_create' }), false);
+    assert.equal(hasHumanMcpBulkProvenance({ ...person, params: {} }), false);
+    assert.equal(hasHumanMcpBulkProvenance({ ...person, params: { __deft_human_mcp_principal: { kind: 'human_mcp_v1', client_id: '' } } }), false);
+    assert.equal(hasHumanMcpBulkProvenance({ ...person, params: { __deft_human_mcp_principal: { kind: 'other', client_id: 'x' } } }), false);
+
+    // Defty's approved import runs as Defty and is signed as Defty's.
+    const deftyAnswer = await f.approveOnWeb(f.ownerId, 'owner', defty.actionId);
+    assert.equal(deftyAnswer.status, 200, JSON.stringify(deftyAnswer.body));
+    assert.deepEqual(await f.serials(), ['DEFTY']);
+    assert.deepEqual((await f.creators()).map((row) => row.created_by_actor_type), ['defty']);
+    const [deftyReceipt] = await f.receipt(defty.actionId, 'approved');
+    assert.deepEqual([deftyReceipt.proposer, deftyReceipt.proposer_id, deftyReceipt.approver_id], ['defty', f.ownerId, f.ownerId]);
+    assert.equal((await f.action(defty.actionId)).params.__deft_human_mcp_principal, undefined);
+
+    // A Defty proposal a person rejects on the web is still Defty's.
+    assert.equal((await f.rejectOnWeb(f.ownerId, 'owner', viaMcp.actionId)).status, 200);
+    const [rejectedReceipt] = await f.receipt(viaMcp.actionId, 'rejected');
+    assert.deepEqual([rejectedReceipt.proposer, rejectedReceipt.proposer_id], ['defty', f.ownerId]);
+    assert.deepEqual(await f.serials(), ['DEFTY']);
+  } finally {
+    await f.cleanup();
     await client.end();
   }
 });
