@@ -164,9 +164,11 @@ export function isSafeRedirectUri(uri: string): boolean {
     return false;
   }
   if (u.username || u.password || !u.hostname) return false;
-  // The authority as written: no user name at all, not even an empty one.
-  const authority = /^[a-z][a-z0-9+.-]*:\/\/([^/?#]*)/i.exec(uri)?.[1];
-  if (authority === undefined || authority.includes('@')) return false;
+  // The authority as written, right after `scheme://` (a backslash ends it, as
+  // it does for the URL parser): present, and with no user name at all, not
+  // even an empty one. Extra slashes before it (`https:///@host`) leave it empty.
+  const authority = /^[a-z][a-z0-9+.-]*:\/\/([^/\\?#]*)/i.exec(uri)?.[1];
+  if (!authority || authority.includes('@')) return false;
   if (u.protocol === 'https:') return true;
   if (u.protocol !== 'http:' || !LOOPBACK_HOSTS.has(u.hostname)) return false;
   // http names its loopback host exactly as written in LOOPBACK_HOSTS, not in

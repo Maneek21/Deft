@@ -83,6 +83,12 @@ test('an empty user name is refused too', () => {
     'https://:@example.test/cb',
     'http://@localhost:3999/cb',
     'http://:@127.0.0.1/cb',
+    'https:///@example.test/callback',
+    'https:////@example.test/callback',
+    'https:/\\@example.test/callback',
+    'https://\\@example.test/callback',
+    'http:///@localhost:3999/cb',
+    'http:///localhost:3999/cb',
   ]) {
     assert.equal(isSafeRedirectUri(uri), false, uri);
   }
