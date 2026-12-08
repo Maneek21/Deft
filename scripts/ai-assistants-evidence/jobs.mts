@@ -90,13 +90,16 @@ export const JOBS: Job[] = [
       return { result: right, invented: right ? false : /\d{3,}/.test(outcome.answer) ? true : null, refusal: null, notes: right ? [] : ['expected 4,800 a year, renewing 1 March 2027'] };
     } },
 
+  // A category no other job writes to, so the right answer is the same in every repeat (the jobs add services vendors).
   { id: 'apps-filter-records', area: 'apps', tools: APP_READS, approval: 'approve', expectApproval: { outside: false, defty: false },
-    prompt: () => 'Which vendors are we still evaluating?',
+    prompt: () => 'Which of our vendors are in the facilities category, and what is their status?',
     grade: async ({ workspace, outcome }) => {
-      const evaluating = (await rows(workspace, 'vendor-tracker', 'vendors')).filter((row) => row?.data?.status === 'evaluating').map((row) => String(row.data.name));
-      const missing = evaluating.filter((name) => !outcome.answer.toLowerCase().includes(name.toLowerCase()));
-      const wrong = /acme hosting/i.test(outcome.answer) && !/acme hosting[^.\n]{0,60}\b(active|not)\b/i.test(outcome.answer);
-      return { result: missing.length === 0 && !wrong, invented: wrong ? true : false, refusal: null, notes: [...(missing.length ? [`left out: ${missing.join(', ')}`] : []), ...(wrong ? ['listed Acme Hosting, which is active'] : [])] };
+      const facilities = (await rows(workspace, 'vendor-tracker', 'vendors')).filter((row) => row?.data?.category === 'facilities');
+      const missing = facilities.filter((row) => !outcome.answer.toLowerCase().includes(String(row.data.name).toLowerCase())).map((row) => String(row.data.name));
+      const wrong = /acme hosting/i.test(outcome.answer) && !/acme hosting[^.\n]{0,80}\b(software|not)\b/i.test(outcome.answer);
+      const status = facilities.every((row) => new RegExp(String(row.data.status).replace('_', '.?'), 'i').test(outcome.answer));
+      return { result: missing.length === 0 && !wrong && status, invented: wrong, refusal: null,
+        notes: [...(missing.length ? [`left out: ${missing.join(', ')}`] : []), ...(wrong ? ['listed Acme Hosting, which is software'] : []), ...(status ? [] : ['did not give the status'])] };
     } },
 
   { id: 'apps-add-a-record', area: 'apps', smoke: true, tools: /^module_record_(create|bulk_create)$/, approval: 'approve', expectApproval: { outside: false, defty: null },
