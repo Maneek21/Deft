@@ -38,8 +38,10 @@ import {
 import { retrieveContext, type ContextResult } from '../retrieve-context.js';
 import { taskAliasColumns, visibleTaskCondition, visibleTaskSql } from '../task-visibility.js';
 import { projectAliasColumns, visibleProjectSql } from '../project-visibility.js';
+import { canShareSavedViews, savedViewWriteError, visibleSavedViewSql } from '../saved-view-visibility.js';
 import { withoutHiddenParent, withoutHiddenParents } from '../task-parent-projection.js';
 import { visibleWikiPageCondition } from '../wiki-visibility.js';
+import { guardedOriginMessageIdSql, guardedSpaceIdSql } from '../wiki-provenance.js';
 import { errorResult, textResult, type ToolResult } from './types.js';
 import { enrichOAuthAuditActions } from '../oauth-audit-receipts.js';
 import { getTeamContext, getTeamProfile, listTeamSummaries } from './team-context.js';
@@ -108,6 +110,7 @@ import {
 import { manageAgent } from '../agent-management.js';
 import { emailFor, peopleViewer, personVisibleSql, withoutHiddenEmails } from '../people-visibility.js';
 import { leadChangeWriteCondition, projectLeadChangeRefusal } from '../project-lead.js';
+import { projectLifecycleRefusal, projectLifecycleWriteCondition } from '../project-lifecycle.js';
 import { RUNTIME_WORKFLOW_NAMES, RUNTIME_WORKFLOW_SCOPES, isRuntimeWorkflowTool, runtimeWorkflowHasScopes, humanRuntimeWorkflowTool } from '../app-runtime-workflow-tools.js';
 import { deleteOwnNativeEvent } from '../native-event-delete.js';
 import {
@@ -118,6 +121,7 @@ import {
 } from './documents.js';
 import { createDocumentFromParams } from '../agent-document-write-tools.js';
 import { GUEST_ORG_MEMORY_ERROR, isGuestRole } from '../guest-org-memory.js';
+import { getActiveOrgMembership } from '../org-membership.js';
 
 export type HumanToolContext = {
   org_id: string;
@@ -1349,9 +1353,15 @@ export async function humanPlatformContext(args: { trigger?: HumanTriggerDescrip
             type: wikiPages.type,
             confidence: wikiPages.confidence,
             scope: wikiPages.scope,
-            space_id: wikiPages.space_id,
-            origin_space_id: wikiPages.origin_space_id,
-            origin_message_id: wikiPages.origin_message_id,
+            space_id: guardedSpaceIdSql(ctx.user_id, wikiPages.space_id, ctx.org_id),
+            origin_space_id: guardedSpaceIdSql(ctx.user_id, wikiPages.origin_space_id, ctx.org_id),
+            origin_message_id: guardedOriginMessageIdSql(
+              ctx.user_id,
+              wikiPages.origin_message_id,
+              wikiPages.origin_space_id,
+              wikiPages.space_id,
+              ctx.org_id,
+            ),
             created_via: wikiPages.created_via,
             matched_space_id: humanMatchedSpaceIdExpr(ctx.org_id, spaceId),
             agent_employee_id: wikiPages.agent_employee_id,
@@ -2096,8 +2106,7 @@ export async function humanTaskSavedViewGet(args: { saved_view_id?: string }, ct
   if (!args.saved_view_id) return errorResult('task_saved_view_get requires saved_view_id');
   const [view] = await db.select().from(savedViews).where(and(
     eq(savedViews.id, args.saved_view_id),
-    eq(savedViews.org_id, ctx.org_id),
-    or(eq(savedViews.user_id, ctx.user_id), eq(savedViews.is_shared, true)),
+    visibleSavedViewSql(ctx.user_id, ctx.org_id),
   )).limit(1);
   if (!view) return errorResult('task_saved_view_get: saved view not found');
   return textResult({
@@ -3493,6 +3502,15 @@ async function validateNoteSpace(ctx: HumanToolContext, visibility: string, spac
   return await userIsSpaceMember(ctx, spaceId) ? null : errorResult('You are not a member of that space');
 }
 
+async function validateNoteOrgVisibility(ctx: HumanToolContext, visibility: string): Promise<ToolResult | null> {
+  if (visibility !== 'org') return null;
+  const membership = await getActiveOrgMembership(ctx.org_id, ctx.user_id);
+  if (!membership || membership.role === 'guest') {
+    return errorResult('Guests cannot set note visibility to org');
+  }
+  return null;
+}
+
 export async function humanNoteCreate(args: Record<string, unknown>, ctx: HumanToolContext): Promise<ToolResult> {
   const scopeError = requireScope(ctx, 'write:workspace');
   if (scopeError) return scopeError;
@@ -3500,6 +3518,8 @@ export async function humanNoteCreate(args: Record<string, unknown>, ctx: HumanT
   return withIdempotency('note_create', args, ctx, async () => {
     const visibility = validNoteVisibility(args.visibility) ? args.visibility : 'private';
     const spaceId = typeof args.visibility_space_id === 'string' ? args.visibility_space_id : null;
+    const orgError = await validateNoteOrgVisibility(ctx, visibility);
+    if (orgError) return orgError;
     const spaceError = await validateNoteSpace(ctx, visibility, spaceId);
     if (spaceError) return spaceError;
     let documentId: string;
@@ -4146,14 +4166,20 @@ export async function humanProjectArchive(args: Record<string, unknown>, ctx: Hu
   const scopeError = requireScope(ctx, 'write:workspace'); if (scopeError) return scopeError;
   if (typeof args.project_id !== 'string') return errorResult('project_id is required');
   return withIdempotency('project_archive', args, ctx, async () => {
-    const [updated] = await db.update(projects).set({ is_archived: args.archived !== false }).where(and(eq(projects.id, args.project_id as string), eq(projects.org_id, ctx.org_id), eq(projects.is_deleted, false), visibleProjectSql(ctx.user_id))).returning();
+    // Owner, admin or current lead only, never a guest, as REST (lib/project-lifecycle.ts), in the write itself.
+    const [updated] = await db.update(projects).set({ is_archived: args.archived !== false }).where(and(eq(projects.id, args.project_id as string), eq(projects.org_id, ctx.org_id), eq(projects.is_deleted, false), visibleProjectSql(ctx.user_id), projectLifecycleWriteCondition(ctx.org_id, ctx.user_id))).returning();
+    if (!updated) {
+      const [visible] = await db.select({ lead_id: projects.lead_id }).from(projects).where(and(eq(projects.id, args.project_id as string), eq(projects.org_id, ctx.org_id), eq(projects.is_deleted, false), visibleProjectSql(ctx.user_id))).limit(1);
+      const refusal = visible ? await projectLifecycleRefusal(ctx.org_id, ctx.user_id, visible.lead_id) : null;
+      if (refusal) return textResult({ error: `project_archive: ${refusal.error}`, code: refusal.code }, true);
+    }
     return updated ? textResult({ archived: updated.is_archived, project: await projectForViewer(ctx, updated), url: `/tasks?project=${updated.id}` }) : errorResult('Project not found');
   });
 }
 
 export async function humanTaskSavedViewList(args: { project_id?: string; limit?: number }, ctx: HumanToolContext): Promise<ToolResult> {
   const scopeError = requireScope(ctx, 'read:tasks'); if (scopeError) return scopeError;
-  const rows = await db.select().from(savedViews).where(and(eq(savedViews.org_id, ctx.org_id), or(eq(savedViews.user_id, ctx.user_id), eq(savedViews.is_shared, true)), args.project_id ? eq(savedViews.project_id, args.project_id) : sql`true`)).orderBy(desc(savedViews.updated_at)).limit(Math.min(Math.max(1, args.limit ?? 50), 100));
+  const rows = await db.select().from(savedViews).where(and(visibleSavedViewSql(ctx.user_id, ctx.org_id), args.project_id ? eq(savedViews.project_id, args.project_id) : sql`true`)).orderBy(desc(savedViews.updated_at)).limit(Math.min(Math.max(1, args.limit ?? 50), 100));
   return textResult(rows);
 }
 
@@ -4161,8 +4187,12 @@ export async function humanTaskSavedViewCreate(args: Record<string, unknown>, ct
   const scopeError = requireScope(ctx, 'write:tasks'); if (scopeError) return scopeError;
   return withIdempotency('task_saved_view_create', args, ctx, async () => {
     if (typeof args.name !== 'string' || !args.name.trim() || !args.config || typeof args.config !== 'object') return errorResult('name and config are required');
-    if (typeof args.project_id === 'string' && !(await userCanSeeProject(ctx, args.project_id))) return errorResult('Project not found');
-    const [created] = await db.insert(savedViews).values({ org_id: ctx.org_id, user_id: ctx.user_id, project_id: typeof args.project_id === 'string' ? args.project_id : null, name: args.name.trim(), config: args.config, is_shared: args.is_shared === true && canManageWorkspace(ctx) }).returning();
+    // As REST: only an active owner or admin (from org_members) may share, and the
+    // project and config may name only live projects the caller can see (lib/saved-view-visibility.ts).
+    const canShare = args.is_shared === true && await canShareSavedViews(ctx.org_id, ctx.user_id);
+    const writeError = await savedViewWriteError(ctx.user_id, ctx.org_id, { project_id: args.project_id, config: args.config, is_shared: args.is_shared }, canShare);
+    if (writeError) return errorResult(writeError.error);
+    const [created] = await db.insert(savedViews).values({ org_id: ctx.org_id, user_id: ctx.user_id, project_id: typeof args.project_id === 'string' ? args.project_id : null, name: args.name.trim(), config: args.config, is_shared: args.is_shared === true }).returning();
     return textResult({ created: true, saved_view: created });
   });
 }

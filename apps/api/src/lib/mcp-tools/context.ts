@@ -38,6 +38,12 @@ import { readEmployeeModuleDiscovery } from '../module-discovery.js';
 import { loadEmployeeProjectAccess } from './employee-project-access.js';
 import { peopleViewer, personVisibleSql, withoutHiddenEmails } from '../people-visibility.js';
 import { visibleProjectSql } from '../project-visibility.js';
+import { guardedOriginMessageIdSql, guardedSpaceIdSql, loadReadableSpaceIdSet } from '../wiki-provenance.js';
+import {
+  employeeMcpWikiVisibilityCondition,
+  employeeOwnMemoryCondition,
+  employeeOwnMemoryIlikeCondition,
+} from './employee-wiki-visibility.js';
 
 type TriggerDescriptor = {
   kind: string;
@@ -117,6 +123,23 @@ function isChannelSnippet(snippet: WikiSnippet, spaceId: string | null | undefin
     snippet.matched_space_id === spaceId ||
     (snippet.scope === 'space' && snippet.space_id === spaceId)
   );
+}
+
+/**
+ * Preserve platform_context's candidate boundary when passing the employee's
+ * shadow `user_id` to `retrieveContext`: never widen into user-scoped pages
+ * owned by the shadow user with `agent_employee_id IS NULL` when no space
+ * trigger matched them.
+ */
+function matchesPlatformContextCandidateBoundary(
+  snippet: WikiSnippet,
+  employeeId: string,
+  triggerSpaceId: string | null | undefined,
+): boolean {
+  if (snippet.scope === 'org') return true;
+  if (isEmployeeSnippet(snippet, employeeId)) return true;
+  if (triggerSpaceId && isChannelSnippet(snippet, triggerSpaceId)) return true;
+  return false;
 }
 
 function buildContextPackets(
@@ -312,6 +335,91 @@ export function invalidatePlatformContextCacheFor(employeeId: string) {
   }
 }
 
+/** Re-verify cached wiki snippets and context packets against live employee visibility and room provenance. */
+async function filterCachedWikiSnippets(
+  parsed: Record<string, unknown>,
+  ctx: ToolContext,
+  employeeUserId: string,
+): Promise<Record<string, unknown>> {
+  const rawSnippets = Array.isArray(parsed.relevant_wiki_snippets)
+    ? (parsed.relevant_wiki_snippets as WikiSnippet[])
+    : [];
+  const rawPackets = Array.isArray(parsed.context_packets)
+    ? (parsed.context_packets as ContextPacket[])
+    : [];
+  const slugs = [
+    ...new Set([
+      ...rawSnippets.map((s) => s.slug),
+      ...rawPackets.flatMap((p) => (Array.isArray(p.items) ? p.items.map((i) => i.slug) : [])),
+    ].filter((slug): slug is string => typeof slug === 'string' && slug.length > 0)),
+  ];
+  if (slugs.length === 0) return parsed;
+  const visibleRows = await db
+    .select({
+      slug: wikiPages.slug,
+      space_id: guardedSpaceIdSql(employeeUserId, wikiPages.space_id, ctx.org_id),
+      origin_space_id: guardedSpaceIdSql(employeeUserId, wikiPages.origin_space_id, ctx.org_id),
+      origin_message_id: guardedOriginMessageIdSql(
+        employeeUserId,
+        wikiPages.origin_message_id,
+        wikiPages.origin_space_id,
+        wikiPages.space_id,
+        ctx.org_id,
+      ),
+    })
+    .from(wikiPages)
+    .where(and(
+      eq(wikiPages.org_id, ctx.org_id),
+      eq(wikiPages.is_deleted, false),
+      inArray(wikiPages.slug, slugs),
+      employeeMcpWikiVisibilityCondition(ctx.employee_id, employeeUserId, ctx.org_id),
+    ));
+  const provenanceBySlug = new Map(visibleRows.map((row) => [row.slug, row]));
+  const readableMatchedSpaces = await loadReadableSpaceIdSet(
+    ctx.org_id,
+    employeeUserId,
+    [
+      ...rawSnippets.map((s) => s.matched_space_id),
+      ...rawPackets.map((p) => p.space_id),
+      ...rawPackets.flatMap((p) => (Array.isArray(p.items) ? p.items.map((i) => i.matched_space_id) : [])),
+    ],
+  );
+  const reproject = <T extends {
+    slug: string;
+    space_id?: string | null;
+    origin_space_id?: string | null;
+    origin_message_id?: string | null;
+    matched_space_id?: string | null;
+  }>(item: T): T => {
+    const live = provenanceBySlug.get(item.slug);
+    return {
+      ...item,
+      space_id: live?.space_id ?? null,
+      origin_space_id: live?.origin_space_id ?? null,
+      origin_message_id: live?.origin_message_id ?? null,
+      matched_space_id: item.matched_space_id && readableMatchedSpaces.has(item.matched_space_id)
+        ? item.matched_space_id
+        : null,
+    };
+  };
+  return {
+    ...parsed,
+    relevant_wiki_snippets: rawSnippets
+      .filter((s) => provenanceBySlug.has(s.slug))
+      .map((s) => reproject(s)),
+    context_packets: rawPackets
+      .filter((packet) => !packet.space_id || readableMatchedSpaces.has(packet.space_id))
+      .map((packet) => {
+        const items = Array.isArray(packet.items)
+          ? packet.items
+              .filter((item) => provenanceBySlug.has(item.slug))
+              .map((item) => reproject(item))
+          : [];
+        return { ...packet, item_count: items.length, items };
+      }),
+  };
+}
+
 /** Keep security-sensitive discovery fields live when the base context is cached. */
 export async function mergeFreshEmployeeDiscovery(
   cachedPayload: Record<string, unknown>,
@@ -393,11 +501,13 @@ export async function platformContext(
   const cached = viewer.guest ? undefined : cacheGet(key);
   if (cached) {
     // Re-emit with the cache flag set so callers (and our tests) can tell.
-    // The first content block is a JSON string — we re-parse, tag, re-stringify.
+    // The first content block is a JSON string — we re-parse, tag, re-stringify,
+    // and re-verify wiki snippet visibility live so revoked pages never linger.
     try {
-      const parsed = JSON.parse(cached.content[0]!.text);
+      const parsed = JSON.parse(cached.content[0]!.text) as Record<string, unknown>;
       parsed._cache_hit = true;
-      return textResult(await mergeFreshEmployeeDiscovery(parsed, ctx));
+      const filtered = await filterCachedWikiSnippets(parsed, ctx, projectAccess.userId);
+      return textResult(await mergeFreshEmployeeDiscovery(filtered, ctx));
     } catch {
       return errorResult('Unable to read cached workspace context. Retry platform_context.');
     }
@@ -490,17 +600,103 @@ export async function platformContext(
         const results = await retrieveContext({
           query: queryText,
           org_id: ctx.org_id,
+          user_id: projectAccess.userId,
           agent_employee_id: ctx.employee_id,
           space_id: trigger?.space_id ?? undefined,
           include_org: true,
           types: ['wiki'],
           limit: 5,
         });
-        wikiSnippets = results.map(snippetFromContextResult);
+        wikiSnippets = results
+          .map(snippetFromContextResult)
+          .filter((snippet) =>
+            matchesPlatformContextCandidateBoundary(snippet, ctx.employee_id, trigger?.space_id),
+          );
+        // Also merge the employee's own memory_write rows (user_id IS NULL),
+        // which retrieveContext intentionally omits when user_id is supplied.
+        // Mirror retrieveContext's FTS + literal ILIKE fallback inside the employee boundary.
+        const cleanedQuery = queryText.replace(/\s+/g, ' ').trim();
+        if (cleanedQuery.length >= 2) {
+          const ownMemorySelect = {
+            id: wikiPages.id,
+            slug: wikiPages.slug,
+            title: wikiPages.title,
+            summary: wikiPages.summary,
+            type: wikiPages.type,
+            confidence: wikiPages.confidence,
+            scope: wikiPages.scope,
+            space_id: guardedSpaceIdSql(projectAccess.userId, wikiPages.space_id, ctx.org_id),
+            origin_space_id: guardedSpaceIdSql(projectAccess.userId, wikiPages.origin_space_id, ctx.org_id),
+            origin_message_id: guardedOriginMessageIdSql(
+              projectAccess.userId,
+              wikiPages.origin_message_id,
+              wikiPages.origin_space_id,
+              wikiPages.space_id,
+              ctx.org_id,
+            ),
+            created_via: wikiPages.created_via,
+            matched_space_id: wikiMatchedSpaceIdExpr(ctx.org_id, trigger?.space_id),
+            agent_employee_id: wikiPages.agent_employee_id,
+          };
+          let ownMemoryRows = await db
+            .select(ownMemorySelect)
+            .from(wikiPages)
+            .where(and(
+              eq(wikiPages.org_id, ctx.org_id),
+              eq(wikiPages.is_deleted, false),
+              sql`${wikiPages.type} != 'decision'`,
+              employeeOwnMemoryCondition(ctx.employee_id),
+              sql`search_vector @@ plainto_tsquery('english', ${cleanedQuery})`,
+            ))
+            .orderBy(desc(wikiPages.confidence), desc(wikiPages.updated_at))
+            .limit(2);
+          if (ownMemoryRows.length < 2) {
+            const ilikeCond = employeeOwnMemoryIlikeCondition(cleanedQuery);
+            if (ilikeCond) {
+              const fallbackRows = await db
+                .select(ownMemorySelect)
+                .from(wikiPages)
+                .where(and(
+                  eq(wikiPages.org_id, ctx.org_id),
+                  eq(wikiPages.is_deleted, false),
+                  sql`${wikiPages.type} != 'decision'`,
+                  employeeOwnMemoryCondition(ctx.employee_id),
+                  ilikeCond,
+                ))
+                .orderBy(desc(wikiPages.confidence), desc(wikiPages.updated_at))
+                .limit(2);
+              const seenOwn = new Set(ownMemoryRows.map((r) => r.id));
+              ownMemoryRows = [
+                ...ownMemoryRows,
+                ...fallbackRows.filter((r) => !seenOwn.has(r.id)),
+              ].slice(0, 2);
+            }
+          }
+          wikiSnippets = mergeWikiSnippets(
+            wikiSnippets,
+            ownMemoryRows.map((r) => ({
+              source_id: r.id,
+              slug: r.slug,
+              title: r.title,
+              summary: r.summary,
+              type: r.type as string,
+              confidence: r.confidence,
+              scope: r.scope,
+              tier: 'employee',
+              space_id: r.space_id,
+              origin_space_id: r.origin_space_id,
+              origin_message_id: r.origin_message_id,
+              created_via: r.created_via,
+              matched_space_id: r.matched_space_id,
+              agent_employee_id: r.agent_employee_id,
+            })),
+          );
+        }
         if (trigger?.space_id) {
           const employeeResults = await retrieveContext({
             query: queryText,
             org_id: ctx.org_id,
+            user_id: projectAccess.userId,
             agent_employee_id: ctx.employee_id,
             types: ['wiki'],
             limit: 2,
@@ -528,9 +724,15 @@ export async function platformContext(
             type: wikiPages.type,
             confidence: wikiPages.confidence,
             scope: wikiPages.scope,
-            space_id: wikiPages.space_id,
-            origin_space_id: wikiPages.origin_space_id,
-            origin_message_id: wikiPages.origin_message_id,
+            space_id: guardedSpaceIdSql(projectAccess.userId, wikiPages.space_id, ctx.org_id),
+            origin_space_id: guardedSpaceIdSql(projectAccess.userId, wikiPages.origin_space_id, ctx.org_id),
+            origin_message_id: guardedOriginMessageIdSql(
+              projectAccess.userId,
+              wikiPages.origin_message_id,
+              wikiPages.origin_space_id,
+              wikiPages.space_id,
+              ctx.org_id,
+            ),
             created_via: wikiPages.created_via,
             matched_space_id: wikiMatchedSpaceIdExpr(ctx.org_id, trigger?.space_id),
             agent_employee_id: wikiPages.agent_employee_id,
@@ -540,6 +742,7 @@ export async function platformContext(
             and(
               eq(wikiPages.org_id, ctx.org_id),
               eq(wikiPages.is_deleted, false),
+              employeeMcpWikiVisibilityCondition(ctx.employee_id, projectAccess.userId, ctx.org_id),
               or(
                 eq(wikiPages.scope, 'org'),
                 trigger?.space_id

@@ -7,7 +7,7 @@ function LinearProgress({ pct, color }: { pct: number; color: string }) {
   return (
     <div style={{
       position: 'relative', height: 4, width: '100%',
-      background: 'rgba(255,255,255,0.06)',
+      background: 'var(--border-default)',
       borderRadius: 2, overflow: 'hidden',
     }}>
       <div style={{
@@ -20,8 +20,14 @@ function LinearProgress({ pct, color }: { pct: number; color: string }) {
 }
 
 function ProjectsWidget(_props: WidgetProps) {
-  const { core } = useDashboardData();
-  if (!core) return null;
+  const { core, coreError } = useDashboardData();
+  if (coreError || !core) {
+    return (
+      <p role="alert" style={{ fontSize: 12, color: 'var(--text-tertiary)', margin: 0 }}>
+        Couldn’t load projects.
+      </p>
+    );
+  }
   if (core.projects.length === 0) {
     return <p style={{ fontSize: 12, color: 'var(--text-tertiary)', margin: 0 }}>No projects yet.</p>;
   }

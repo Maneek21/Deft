@@ -78,3 +78,49 @@ export function orgTaskEventPayload(event: OrgTaskEvent, payload: unknown): OrgT
   }
   return out;
 }
+
+export type TaskAgentProgressPayload = {
+  task_id: string;
+  agent_employee_id?: string | null;
+  step_index?: number;
+  total_steps?: number;
+  status: string;
+  step_description?: string;
+  error?: string;
+};
+
+export type NeutralTaskAgentProgressPayload = {
+  task_id: string;
+  agent_employee_id?: string | null;
+  step_index?: number;
+  total_steps?: number;
+  status?: string;
+};
+
+/**
+ * Reduce a `task:agent_progress` payload to its ids-and-status-only shape
+ * (omitting `step_description`, `error`, and any extra fields). Used for
+ * org-member sockets whose user cannot read the task (`visibleTaskSql`).
+ * Returns null when `task_id` is missing or invalid (fail closed).
+ */
+export function neutralTaskAgentProgressPayload(payload: unknown): NeutralTaskAgentProgressPayload | null {
+  if (!payload || typeof payload !== 'object' || Array.isArray(payload)) return null;
+  const source = payload as Record<string, unknown>;
+  const taskId = stringOrUndefined(source.task_id);
+  if (!taskId) return null;
+  const out: NeutralTaskAgentProgressPayload = { task_id: taskId };
+  if ('agent_employee_id' in source) {
+    out.agent_employee_id = typeof source.agent_employee_id === 'string' && source.agent_employee_id.length > 0
+      ? source.agent_employee_id
+      : null;
+  }
+  if (typeof source.step_index === 'number' && Number.isFinite(source.step_index)) {
+    out.step_index = source.step_index;
+  }
+  if (typeof source.total_steps === 'number' && Number.isFinite(source.total_steps)) {
+    out.total_steps = source.total_steps;
+  }
+  const status = stringOrUndefined(source.status);
+  if (status) out.status = status;
+  return out;
+}

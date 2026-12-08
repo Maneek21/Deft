@@ -84,7 +84,7 @@ export function TemplateGallery<T extends GalleryTemplate>({
             </label>
             <div className="flex flex-col-reverse gap-2 sm:flex-row sm:justify-end">
               <button type="button" onClick={close} disabled={busy} className="min-h-11 rounded-lg px-4 text-[0.8125rem] font-medium" style={{ background: 'var(--surface-container-high)', color: 'var(--on-surface)' }}>Cancel</button>
-              <button type="submit" disabled={busy || locked || !trimmed} className="flex min-h-11 items-center justify-center gap-2 rounded-lg px-4 text-[0.8125rem] font-medium text-white disabled:opacity-50" style={{ background: 'var(--primary-container)' }}>
+              <button type="submit" disabled={busy || locked || !trimmed} className="flex min-h-11 items-center justify-center gap-2 rounded-lg px-4 text-[0.8125rem] font-medium text-white disabled:opacity-50" style={{ background: 'var(--accent-fill)' }}>
                 {busy && <Loader2 size={14} className="animate-spin" aria-hidden />} Install {trimmed || chosen.name}
               </button>
             </div>

@@ -272,8 +272,13 @@ export default function TasksPage() {
       setSelectedTask(null);
       setTasks([]);
     }
-    if (!currentProjectId) setQuery({ project: urlProject.id });
-  }, [currentProjectId, projects, searchParams, isMyTasksView, selectedProject?.id, setQuery]);
+    // The initial default project only names itself in the address. A
+    // history update, which Next.js syncs with useSearchParams, so
+    // currentProjectId follows and loadTasks runs; router.replace here was a
+    // router navigation that read the session again (164 SPEED-003).
+    // Choosing a project still navigates with the router.
+    if (!currentProjectId) window.history.replaceState(null, '', taskSurfaceHref(searchParams, { project: urlProject.id }));
+  }, [currentProjectId, projects, searchParams, isMyTasksView, selectedProject?.id]);
 
   // Load tasks when project changes (or for My Tasks view)
   const taskLoadSeqRef = useRef(0);
@@ -311,6 +316,8 @@ export default function TasksPage() {
       }
       if (layoutConfig.groupBy) params.set('group', `${layoutConfig.groupBy.field}:${layoutConfig.groupBy.direction}`);
       if (cursor) params.set('cursor', cursor);
+      // Overdue / Today / Next 7 days are the viewer's days, in this browser's timezone.
+      params.set('tz', Intl.DateTimeFormat().resolvedOptions().timeZone);
       params.set('page_size', isMobile ? '50' : '200');
 
       setTablePage((current) => ({ ...current, loading: true }));
@@ -1081,6 +1088,8 @@ export default function TasksPage() {
               />
             </div>
             <TabStrip
+              role="group"
+              aria-label="Task view"
               className="hidden md:flex items-center"
               style={{}}
             >
@@ -1088,11 +1097,12 @@ export default function TasksPage() {
                 <button
                   key={option.value}
                   aria-label={`${option.label} view`}
+                  aria-pressed={view === option.value}
                   onClick={() => { setQuery({ view: option.value }); setUserSelectedView(true); }}
                   className="deft-pill"
                   data-active={view === option.value}
                   style={{
-                    background: view === option.value ? 'var(--primary-container)' : 'transparent',
+                    background: view === option.value ? 'var(--accent-fill)' : 'transparent',
                     color: view === option.value ? 'white' : 'var(--muted)',
                     fontFamily: 'var(--font-heading)',
                   }}
@@ -1202,12 +1212,9 @@ export default function TasksPage() {
                 }}
                 className="deft-pill deft-pill-active min-h-[36px] px-4 text-[13px]"
                 style={{
-                  background: 'var(--accent)',
+                  background: 'var(--accent-fill)',
                   fontFamily: 'var(--font-heading)',
-                  transition: 'opacity 150ms',
                 }}
-                onMouseEnter={(e) => (e.currentTarget.style.opacity = '0.9')}
-                onMouseLeave={(e) => (e.currentTarget.style.opacity = '1')}
               >
                 <Plus size={14} />
                 New task
@@ -1463,7 +1470,7 @@ export default function TasksPage() {
           title="Create task"
           className="fixed z-30 w-12 h-12 rounded-full flex items-center justify-center text-white shadow-lg"
           style={{
-            background: 'var(--primary-container)',
+            background: 'var(--accent-fill)',
             bottom: 'calc(env(safe-area-inset-bottom, 0px) + 80px)',
             right: '16px',
             boxShadow: '0 4px 12px rgba(0,0,0,0.3)',
@@ -1682,7 +1689,7 @@ export default function TasksPage() {
                         disabled={!bulkDueDate}
                         onClick={() => queueBulkUpdate('Set due date', `Set due date to ${bulkDueDate}`, { due_date: bulkDueDate }, `${selectedTaskIds.size} task due dates updated`)}
                         className="rounded-md px-2 text-[11px] disabled:opacity-40"
-                        style={{ background: 'var(--primary-container)', color: 'white' }}
+                        style={{ background: 'var(--accent-fill)', color: 'white' }}
                       >Set</button>
                       <button
                         onClick={() => queueBulkUpdate('Clear due date', 'Remove their due dates', { due_date: null }, `${selectedTaskIds.size} task due dates cleared`)}
@@ -1705,7 +1712,7 @@ export default function TasksPage() {
                         disabled={!bulkStartDate}
                         onClick={() => queueBulkUpdate('Set start date', `Set start date to ${bulkStartDate}`, { start_date: bulkStartDate }, `${selectedTaskIds.size} task start dates updated`)}
                         className="rounded-md px-2 text-[11px] disabled:opacity-40"
-                        style={{ background: 'var(--primary-container)', color: 'white' }}
+                        style={{ background: 'var(--accent-fill)', color: 'white' }}
                       >Set</button>
                       <button
                         onClick={() => queueBulkUpdate('Clear start date', 'Remove their start dates', { start_date: null }, `${selectedTaskIds.size} task start dates cleared`)}
@@ -1728,7 +1735,7 @@ export default function TasksPage() {
                         disabled={!bulkEstimate.trim()}
                         onClick={() => queueBulkUpdate('Set estimate', `Set estimate to ${bulkEstimate.trim()}`, { estimation: bulkEstimate.trim() }, `${selectedTaskIds.size} task estimates updated`)}
                         className="rounded-md px-2 text-[11px] disabled:opacity-40"
-                        style={{ background: 'var(--primary-container)', color: 'white' }}
+                        style={{ background: 'var(--accent-fill)', color: 'white' }}
                       >Set</button>
                       <button
                         onClick={() => queueBulkUpdate('Clear estimate', 'Remove their estimates', { estimation: null }, `${selectedTaskIds.size} task estimates cleared`)}
@@ -1819,7 +1826,7 @@ export default function TasksPage() {
                   disabled={pastedTaskTitles.length === 0 || pasteCreating}
                   onClick={() => void createPastedTasks()}
                   className="rounded-lg px-4 py-2 text-[13px] text-white disabled:opacity-40"
-                  style={{ background: 'var(--primary-container)' }}
+                  style={{ background: 'var(--accent-fill)' }}
                 >{pasteCreating ? 'Creating...' : `Create ${pastedTaskTitles.length}`}</button>
               </div>
             </div>

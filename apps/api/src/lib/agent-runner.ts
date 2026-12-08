@@ -15,6 +15,7 @@ import { orgs, agentMemory, users, wikiPages } from '@deft/db/schema';
 import { eq, and, or, desc, sql } from 'drizzle-orm';
 import { resolveReasonProvider, getOrgAIConfig } from './org-ai-config.js';
 import { createAgentMessage } from './agent-llm.js';
+import { modelForCall } from './anthropic-model.js';
 import { llm } from './llm.js';
 import { selectVerifiedResponse } from './agent-response-verification.js';
 import { retrieveContext } from './retrieve-context.js';
@@ -39,7 +40,7 @@ import { CREATE_DOCUMENT_ACTION, DOCUMENT_EDIT_ACTION, WRITE_SHEET_CELLS_ACTION,
 import { COMMENT_ON_DOCUMENT_ACTION, CommentRefusal, commentToolInputForStorage } from './document-comments.js';
 import { shouldAutoExecute, getApprovalTier, isDestructiveAction, type ApprovalTier, type TrustLevel } from './agent-approval.js';
 import { getMCPToolsForAgent, mcpToolToAnthropicFormat } from './mcp-tools.js';
-import { getIO } from '../socket.js';
+import { emitTaskAgentProgress } from '../socket.js';
 import { getActiveAgentToolPolicy, isAgentToolDisabled } from './agent-tool-policy.js';
 import {
   attachUntrustedContextToCurrentUserMessage,
@@ -299,6 +300,24 @@ The response field must answer the user directly. Never put reviewer commentary,
     console.warn('[agent-runner] Verification failed:');
     return response;
   }
+}
+
+/**
+ * The messages for the next turn of the tool loop: the history, the assistant
+ * reply exactly as the API returned it, then the tool results. The reply must
+ * not be filtered or rebuilt: Sonnet 5.5's `thinking` blocks (with their
+ * signatures) have to go back unchanged alongside the `tool_use` blocks.
+ */
+export function toolLoopContinuation(
+  history: Anthropic.MessageParam[],
+  assistantContent: Anthropic.ContentBlock[],
+  toolResults: Anthropic.ToolResultBlockParam[],
+): Anthropic.MessageParam[] {
+  return [
+    ...history,
+    { role: 'assistant', content: assistantContent },
+    { role: 'user', content: toolResults },
+  ];
 }
 
 export async function runAgentQuery(params: {
@@ -626,7 +645,10 @@ export async function runAgentQuery(params: {
     );
   }
 
-  const reasonModel = reasonProvider.model;
+  // The model the requests go to (after any retired-id remap), not the saved
+  // setting: message metadata, traces and cost record this. Each reply's
+  // reported model replaces it below.
+  let reasonModel = modelForCall(reasonProvider.provider, reasonProvider.model);
 
   // Build messages array
   let apiMessages: Anthropic.MessageParam[] = [];
@@ -717,9 +739,7 @@ export async function runAgentQuery(params: {
     error?: string,
   ): void => {
     if (!params.taskId) return;
-    const io = getIO();
-    if (!io) return;
-    io.to(`org:${orgId}`).emit('task:agent_progress', {
+    emitTaskAgentProgress(orgId, {
       task_id: params.taskId,
       agent_employee_id: agentEmployeeId ?? null,
       step_index: stepIndex,
@@ -772,6 +792,7 @@ export async function runAgentQuery(params: {
       totalTokensOut += response.usage.output_tokens ?? 0;
     }
     lastResponseContent = response.content;
+    reasonModel = response.model ?? reasonModel;
 
     const toolUseBlocks = response.content.filter(
       (b): b is Anthropic.ToolUseBlock => b.type === 'tool_use',
@@ -1179,11 +1200,7 @@ export async function runAgentQuery(params: {
     }
 
     // Continue conversation with tool results
-    apiMessages = [
-      ...apiMessages,
-      { role: 'assistant' as const, content: response.content },
-      { role: 'user' as const, content: toolResults },
-    ];
+    apiMessages = toolLoopContinuation(apiMessages, response.content, toolResults);
   }
 
   // Exhausting the tool loop must not expose an unverified availability preamble.

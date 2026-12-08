@@ -3,9 +3,16 @@ import type { WidgetDefinition, WidgetProps } from '../lib/widget-types';
 import { useDashboardData } from '../lib/data-provider';
 
 function InsightsWidget(_props: WidgetProps) {
-  const { insights } = useDashboardData();
-  if (!insights) {
+  const { insights, insightsLoading, insightsError } = useDashboardData();
+  if (insightsLoading) {
     return <p style={{ fontSize: 12, color: 'var(--text-tertiary)', margin: 0 }}>Insights loading…</p>;
+  }
+  if (insightsError || !insights) {
+    return (
+      <p role="alert" style={{ fontSize: 12, color: 'var(--text-tertiary)', margin: 0 }}>
+        Couldn’t load insights.
+      </p>
+    );
   }
   return (
     <div style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>

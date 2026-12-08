@@ -132,7 +132,7 @@ function LoginContent() {
               </div>
               <button type="submit" disabled={loading || code.trim().length < 6}
                 className="w-full h-11 font-semibold text-[0.875rem] mt-2 disabled:opacity-50 active:scale-[0.98]"
-                style={{ background: 'var(--primary-container)', color: '#FFFFFF', borderRadius: '0.5rem', border: 'none' }}>
+                style={{ background: 'var(--accent-fill)', color: '#FFFFFF', borderRadius: '0.5rem', border: 'none' }}>
                 {loading ? 'Checking...' : 'Continue'}
               </button>
               <button type="button" onClick={() => { setUseRecoveryCode(v => !v); setCode(''); setError(''); }}
@@ -209,7 +209,7 @@ function LoginContent() {
             <button type="submit" disabled={loading}
               className="w-full h-11 font-semibold text-[0.875rem] mt-2 disabled:opacity-50 active:scale-[0.98]"
               style={{
-                background: 'var(--primary-container)',
+                background: 'var(--accent-fill)',
                 color: '#FFFFFF',
                 borderRadius: '0.5rem',
                 border: 'none',

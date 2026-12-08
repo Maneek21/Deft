@@ -66,7 +66,7 @@ function Description({ text }: { text: string | null }) {
 
 const buttonBase = 'inline-flex min-h-11 items-center justify-center gap-2 rounded-lg px-3 text-[0.8125rem] font-medium disabled:opacity-60 md:min-h-9';
 const quiet = { background: 'var(--surface-container-high)', color: 'var(--on-surface)' };
-const primary = { background: 'var(--primary-container)', color: 'var(--on-primary-container, #fff)' };
+const primary = { background: 'var(--accent-fill)', color: 'var(--on-primary-container, #fff)' };
 
 function plural(count: number, one: string, many = `${one}s`) {
   return `${count} ${count === 1 ? one : many}`;

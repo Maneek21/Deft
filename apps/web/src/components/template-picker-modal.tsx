@@ -254,7 +254,7 @@ export function TemplatePickerModal({
             disabled={!selectedId || applying}
             className="px-3 py-1.5 rounded-md text-[12px] font-medium text-white disabled:opacity-50"
             style={{
-              background: 'var(--primary-container)',
+              background: 'var(--accent-fill)',
               fontFamily: 'var(--font-heading)',
               transition: 'opacity 150ms',
             }}

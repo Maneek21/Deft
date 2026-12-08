@@ -1,11 +1,22 @@
 import { Hono } from 'hono';
 import { z } from 'zod';
-import { eq, and, desc, sql, or, ilike, inArray } from 'drizzle-orm';
+import { eq, and, desc, sql, or, ilike, inArray, getTableColumns } from 'drizzle-orm';
 import { db } from '../lib/db.js';
 import { wikiPages, wikiLinks, wikiCitations, wikiOpsLog, wikiPageVersions, spaces, notifications, orgMembers, messages } from '@deft/db/schema';
 import { ne } from 'drizzle-orm';
-import { canReadSpace, readableSpaceSql, requireSpaceMembership } from '../lib/space-membership.js';
+import { canReadSpace, requireSpaceMembership } from '../lib/space-membership.js';
 import { visibleWikiPageCondition, wikiPageRelevantToSpaceCondition } from '../lib/wiki-visibility.js';
+import { peopleViewer } from '../lib/people-visibility.js';
+import {
+  guardedOriginMessageIdSql,
+  guardedPersonFieldSql,
+  guardedSpaceIdSql,
+  guardedSpaceNameSql,
+  loadReadableSpaceIdSet,
+  sanitizeWikiOpsLogDetails,
+  visibleMessageCitationPredicateSql,
+  visibleWikiCitationCountSql,
+} from '../lib/wiki-provenance.js';
 import { lockWikiPageForLinkWrite } from '../lib/wiki-page-link-lock.js';
 import { retrieveContext } from '../lib/retrieve-context.js';
 import { llm } from '../lib/llm.js';
@@ -57,13 +68,55 @@ function slugify(title: string): string {
     .slice(0, 80);
 }
 
-function visibleWikiOpsLogCondition(userId: string) {
-  return or(
+function visibleWikiOpsLogCondition(userId: string, orgId: string) {
+  const primaryVisible = or(
     sql`${wikiOpsLog.page_id} IS NULL`,
     and(
+      eq(wikiPages.org_id, orgId),
       eq(wikiPages.is_deleted, false),
       visibleWikiPageCondition(userId),
     ),
+  );
+  const detailsPageIdExpr = (key: 'page_a' | 'page_b') => sql`CASE
+    WHEN jsonb_typeof(${wikiOpsLog.details}) = 'object'
+      AND jsonb_typeof(${wikiOpsLog.details}->${key}) = 'object'
+    THEN ${wikiOpsLog.details}->${key}->>'id'
+    ELSE NULL
+  END`;
+  const detailsPageSlugExpr = (key: 'page_a' | 'page_b') => sql`CASE
+    WHEN jsonb_typeof(${wikiOpsLog.details}) = 'object'
+      AND jsonb_typeof(${wikiOpsLog.details}->${key}) = 'object'
+    THEN ${wikiOpsLog.details}->${key}->>'slug'
+    WHEN jsonb_typeof(${wikiOpsLog.details}) = 'object'
+      AND jsonb_typeof(${wikiOpsLog.details}->${key}) = 'string'
+    THEN ${wikiOpsLog.details}->>${key}
+    ELSE NULL
+  END`;
+  const refPageVisible = (key: 'page_a' | 'page_b') => {
+    const idExpr = detailsPageIdExpr(key);
+    const slugExpr = detailsPageSlugExpr(key);
+    return sql`(
+      (${idExpr} IS NULL AND ${slugExpr} IS NULL)
+      OR (${idExpr} IS NOT NULL AND EXISTS (
+        SELECT 1 FROM wiki_pages
+        WHERE wiki_pages.id = ${idExpr}
+          AND wiki_pages.org_id = ${orgId}
+          AND wiki_pages.is_deleted = false
+          AND ${visibleWikiPageCondition(userId)}
+      ))
+      OR (${idExpr} IS NULL AND ${slugExpr} IS NOT NULL AND EXISTS (
+        SELECT 1 FROM wiki_pages
+        WHERE wiki_pages.slug = ${slugExpr}
+          AND wiki_pages.org_id = ${orgId}
+          AND wiki_pages.is_deleted = false
+          AND ${visibleWikiPageCondition(userId)}
+      ))
+    )`;
+  };
+  return and(
+    primaryVisible,
+    refPageVisible('page_a'),
+    refPageVisible('page_b'),
   );
 }
 
@@ -72,7 +125,14 @@ function visibleWikiCitationCondition(userId: string, orgId: string) {
     or(eq(wikiCitations.org_id, orgId), sql`${wikiCitations.org_id} IS NULL`),
     or(
       sql`${wikiCitations.source_type} != 'message'`,
-      readableSpaceSql(userId, sql`COALESCE(${wikiCitations.source_space_id}, ${messages.space_id})`, sql`${orgId}`),
+      visibleMessageCitationPredicateSql(
+        userId,
+        orgId,
+        wikiCitations.source_id,
+        wikiCitations.source_space_id,
+        messages.id,
+        messages.space_id,
+      ),
     ),
   );
 }
@@ -130,6 +190,8 @@ wikiRoutes.get('/', async (c) => {
         )
       : null;
 
+    const viewer = await peopleViewer(user.org_id, user.id);
+
     const fetchPageBatch = async (conditions: any[], useFullText: boolean) => db.select({
       id: wikiPages.id,
       type: wikiPages.type,
@@ -140,10 +202,16 @@ wikiRoutes.get('/', async (c) => {
       metadata: wikiPages.metadata,
       confidence: wikiPages.confidence,
       version: wikiPages.version,
-      space_id: wikiPages.space_id,
-      origin_space_id: wikiPages.origin_space_id,
-      origin_message_id: wikiPages.origin_message_id,
-      origin_user_id: wikiPages.origin_user_id,
+      space_id: guardedSpaceIdSql(user.id, wikiPages.space_id, user.org_id),
+      origin_space_id: guardedSpaceIdSql(user.id, wikiPages.origin_space_id, user.org_id),
+      origin_message_id: guardedOriginMessageIdSql(
+        user.id,
+        wikiPages.origin_message_id,
+        wikiPages.origin_space_id,
+        wikiPages.space_id,
+        user.org_id,
+      ),
+      origin_user_id: guardedPersonFieldSql(viewer, wikiPages.origin_user_id),
       created_via: wikiPages.created_via,
       created_at: wikiPages.created_at,
       updated_at: wikiPages.updated_at,
@@ -169,32 +237,51 @@ wikiRoutes.get('/', async (c) => {
       searchMode = 'fallback';
     }
 
-    // Get link counts for each page
+    // Get visible link counts for each page (both ends of each link must be visible and not deleted)
     const pageIds = pages.map(p => p.id);
-    let linkCounts: Record<string, number> = {};
+    const linkCounts: Record<string, number> = {};
     if (pageIds.length > 0) {
-      const links = await db.select({
-        page_id: wikiLinks.source_page_id,
-        cnt: sql<number>`count(*)`,
+      const candidateLinks = await db.select({
+        source_page_id: wikiLinks.source_page_id,
+        target_page_id: wikiLinks.target_page_id,
       }).from(wikiLinks)
         .where(and(
-          inArray(wikiLinks.source_page_id, pageIds),
           eq(wikiLinks.org_id, user.org_id),
-        ))
-        .groupBy(wikiLinks.source_page_id);
+          or(
+            inArray(wikiLinks.source_page_id, pageIds),
+            inArray(wikiLinks.target_page_id, pageIds),
+          ),
+        ));
 
-      const backlinks = await db.select({
-        page_id: wikiLinks.target_page_id,
-        cnt: sql<number>`count(*)`,
-      }).from(wikiLinks)
-        .where(and(
-          inArray(wikiLinks.target_page_id, pageIds),
-          eq(wikiLinks.org_id, user.org_id),
-        ))
-        .groupBy(wikiLinks.target_page_id);
+      const pageIdSet = new Set(pageIds);
+      const otherIds = Array.from(new Set(
+        candidateLinks
+          .flatMap((row) => [row.source_page_id, row.target_page_id])
+          .filter((id) => !pageIdSet.has(id)),
+      ));
+      const visibleIds = new Set(pageIds);
+      if (otherIds.length > 0) {
+        const visibleOthers = await db.select({ id: wikiPages.id })
+          .from(wikiPages)
+          .where(and(
+            inArray(wikiPages.id, otherIds),
+            eq(wikiPages.org_id, user.org_id),
+            eq(wikiPages.is_deleted, false),
+            visibleWikiPageCondition(user.id),
+          ));
+        for (const row of visibleOthers) {
+          visibleIds.add(row.id);
+        }
+      }
 
-      for (const row of [...links, ...backlinks]) {
-        linkCounts[row.page_id] = (linkCounts[row.page_id] || 0) + Number(row.cnt);
+      for (const row of candidateLinks) {
+        if (!visibleIds.has(row.source_page_id) || !visibleIds.has(row.target_page_id)) continue;
+        if (pageIdSet.has(row.source_page_id)) {
+          linkCounts[row.source_page_id] = (linkCounts[row.source_page_id] || 0) + 1;
+        }
+        if (pageIdSet.has(row.target_page_id)) {
+          linkCounts[row.target_page_id] = (linkCounts[row.target_page_id] || 0) + 1;
+        }
       }
     }
 
@@ -261,20 +348,25 @@ wikiRoutes.get('/graph', async (c) => {
       title: wikiPages.title,
       type: wikiPages.type,
       scope: wikiPages.scope,
-      space_id: wikiPages.space_id,
-      origin_space_id: wikiPages.origin_space_id,
-      origin_message_id: wikiPages.origin_message_id,
+      space_id: guardedSpaceIdSql(user.id, wikiPages.space_id, user.org_id),
+      origin_space_id: guardedSpaceIdSql(user.id, wikiPages.origin_space_id, user.org_id),
+      origin_message_id: guardedOriginMessageIdSql(
+        user.id,
+        wikiPages.origin_message_id,
+        wikiPages.origin_space_id,
+        wikiPages.space_id,
+        user.org_id,
+      ),
       created_via: wikiPages.created_via,
       confidence: wikiPages.confidence,
-      origin_space_name: spaces.name,
-      citation_count: sql<number>`(
-        SELECT count(*)
-        FROM wiki_citations wc
-        WHERE wc.page_id = ${wikiPages.id}
-      )`,
+      origin_space_name: guardedSpaceNameSql(user.id, wikiPages.origin_space_id, user.org_id, spaces.name),
+      citation_count: visibleWikiCitationCountSql(user.id, user.org_id),
     })
       .from(wikiPages)
-      .leftJoin(spaces, eq(spaces.id, wikiPages.origin_space_id))
+      .leftJoin(spaces, and(
+        eq(spaces.id, wikiPages.origin_space_id),
+        eq(spaces.org_id, user.org_id),
+      ))
       .where(and(...conditions))
       .orderBy(desc(wikiPages.confidence))
       .limit(limit);
@@ -319,32 +411,40 @@ wikiRoutes.get('/log', async (c) => {
     const limit = Math.min(parseInt(c.req.query('limit') || '50'), 100);
     const offset = (page - 1) * limit;
 
+    const viewer = await peopleViewer(user.org_id, user.id);
     const conditions: any[] = [
       eq(wikiOpsLog.org_id, user.org_id),
-      visibleWikiOpsLogCondition(user.id),
+      visibleWikiOpsLogCondition(user.id, user.org_id),
     ];
     if (opFilter) conditions.push(eq(wikiOpsLog.operation, opFilter));
 
-    const entries = await db.select({
+    const rawEntries = await db.select({
       id: wikiOpsLog.id,
       operation: wikiOpsLog.operation,
       page_id: wikiOpsLog.page_id,
       details: wikiOpsLog.details,
-      performed_by: wikiOpsLog.performed_by,
+      performed_by: viewer.guest
+        ? sql<string | null>`CASE
+            WHEN ${wikiOpsLog.performed_by} = 'system' THEN 'system'
+            ELSE ${guardedPersonFieldSql(viewer, wikiOpsLog.performed_by)}
+          END`
+        : wikiOpsLog.performed_by,
       created_at: wikiOpsLog.created_at,
       page_title: wikiPages.title,
       page_slug: wikiPages.slug,
     })
       .from(wikiOpsLog)
-      .leftJoin(wikiPages, eq(wikiOpsLog.page_id, wikiPages.id))
+      .leftJoin(wikiPages, and(eq(wikiOpsLog.page_id, wikiPages.id), eq(wikiPages.org_id, user.org_id)))
       .where(and(...conditions))
       .orderBy(desc(wikiOpsLog.created_at))
       .limit(limit)
       .offset(offset);
 
+    const entries = await sanitizeWikiOpsLogDetails(user.org_id, user.id, rawEntries);
+
     const [countResult] = await db.select({ count: sql<number>`count(*)` })
       .from(wikiOpsLog)
-      .leftJoin(wikiPages, eq(wikiOpsLog.page_id, wikiPages.id))
+      .leftJoin(wikiPages, and(eq(wikiOpsLog.page_id, wikiPages.id), eq(wikiPages.org_id, user.org_id)))
       .where(and(...conditions));
 
     return c.json({ entries, total: Number(countResult?.count || 0), page, limit });
@@ -386,12 +486,22 @@ wikiRoutes.get('/stats', async (c) => {
 
     const [linkCount] = await db.select({ count: sql<number>`count(*)` })
       .from(wikiLinks)
-      .innerJoin(wikiPages, eq(wikiLinks.source_page_id, wikiPages.id))
       .where(and(
         eq(wikiLinks.org_id, orgId),
-        eq(wikiPages.org_id, orgId),
-        eq(wikiPages.is_deleted, false),
-        visibleWikiPageCondition(user.id),
+        sql`EXISTS (
+          SELECT 1 FROM wiki_pages
+          WHERE wiki_pages.id = ${wikiLinks.source_page_id}
+            AND wiki_pages.org_id = ${orgId}
+            AND wiki_pages.is_deleted = false
+            AND ${visibleWikiPageCondition(user.id)}
+        )`,
+        sql`EXISTS (
+          SELECT 1 FROM wiki_pages
+          WHERE wiki_pages.id = ${wikiLinks.target_page_id}
+            AND wiki_pages.org_id = ${orgId}
+            AND wiki_pages.is_deleted = false
+            AND ${visibleWikiPageCondition(user.id)}
+        )`,
       ));
 
     // Pages needing review (low confidence)
@@ -413,11 +523,11 @@ wikiRoutes.get('/stats', async (c) => {
       count: sql<number>`count(*)`,
     })
       .from(wikiOpsLog)
-      .leftJoin(wikiPages, eq(wikiOpsLog.page_id, wikiPages.id))
+      .leftJoin(wikiPages, and(eq(wikiOpsLog.page_id, wikiPages.id), eq(wikiPages.org_id, orgId)))
       .where(and(
         eq(wikiOpsLog.org_id, orgId),
         sql`${wikiOpsLog.created_at} > NOW() - INTERVAL '7 days'`,
-        visibleWikiOpsLogCondition(user.id),
+        visibleWikiOpsLogCondition(user.id, orgId),
       ))
       .groupBy(wikiOpsLog.operation);
 
@@ -439,20 +549,22 @@ wikiRoutes.get('/stats', async (c) => {
 wikiRoutes.get('/contradictions', async (c) => {
   try {
     const user = c.get('user');
-    const entries = await db.select({
+    const rawEntries = await db.select({
       id: wikiOpsLog.id,
       details: wikiOpsLog.details,
       created_at: wikiOpsLog.created_at,
     })
       .from(wikiOpsLog)
-      .leftJoin(wikiPages, eq(wikiOpsLog.page_id, wikiPages.id))
+      .leftJoin(wikiPages, and(eq(wikiOpsLog.page_id, wikiPages.id), eq(wikiPages.org_id, user.org_id)))
       .where(and(
         eq(wikiOpsLog.org_id, user.org_id),
         eq(wikiOpsLog.operation, 'contradiction'),
-        visibleWikiOpsLogCondition(user.id),
+        visibleWikiOpsLogCondition(user.id, user.org_id),
       ))
       .orderBy(desc(wikiOpsLog.created_at))
       .limit(50);
+
+    const entries = await sanitizeWikiOpsLogDetails(user.org_id, user.id, rawEntries);
 
     return c.json({ contradictions: entries });
   } catch (err) {
@@ -469,7 +581,22 @@ wikiRoutes.get('/export', async (c) => {
     const user = c.get('user');
     const format = c.req.query('format') || 'json';
 
-    const pages = await db.select()
+    const viewer = await peopleViewer(user.org_id, user.id);
+
+    const pages = await db.select({
+      ...getTableColumns(wikiPages),
+      space_id: guardedSpaceIdSql(user.id, wikiPages.space_id, user.org_id),
+      origin_space_id: guardedSpaceIdSql(user.id, wikiPages.origin_space_id, user.org_id),
+      origin_message_id: guardedOriginMessageIdSql(
+        user.id,
+        wikiPages.origin_message_id,
+        wikiPages.origin_space_id,
+        wikiPages.space_id,
+        user.org_id,
+      ),
+      origin_user_id: guardedPersonFieldSql(viewer, wikiPages.origin_user_id),
+      user_id: guardedPersonFieldSql(viewer, wikiPages.user_id),
+    })
       .from(wikiPages)
       .where(and(eq(wikiPages.org_id, user.org_id), eq(wikiPages.is_deleted, false), visibleWikiPageCondition(user.id)))
       .orderBy(desc(wikiPages.confidence), desc(wikiPages.updated_at));
@@ -562,6 +689,27 @@ wikiRoutes.get('/doctor', async (c) => {
         sql`${wikiPages.updated_at} < NOW() - INTERVAL '90 days'`,
       ));
 
+    const noVisibleLinksOrCitations = and(
+      sql`NOT EXISTS (
+        SELECT 1 FROM wiki_links wl
+        WHERE wl.org_id = ${user.org_id}
+          AND (wl.source_page_id = ${wikiPages.id} OR wl.target_page_id = ${wikiPages.id})
+          AND wl.source_page_id IN (
+            SELECT id FROM wiki_pages
+            WHERE org_id = ${user.org_id}
+              AND is_deleted = false
+              AND ${visibleWikiPageCondition(user.id)}
+          )
+          AND wl.target_page_id IN (
+            SELECT id FROM wiki_pages
+            WHERE org_id = ${user.org_id}
+              AND is_deleted = false
+              AND ${visibleWikiPageCondition(user.id)}
+          )
+      )`,
+      sql`${visibleWikiCitationCountSql(user.id, user.org_id)} = 0`,
+    );
+
     const orphaned = await db.select({
       id: wikiPages.id,
       slug: wikiPages.slug,
@@ -572,37 +720,15 @@ wikiRoutes.get('/doctor', async (c) => {
       updated_at: wikiPages.updated_at,
     })
       .from(wikiPages)
-      .where(and(
-        visiblePageBase,
-        sql`NOT EXISTS (
-          SELECT 1 FROM wiki_links wl
-          WHERE wl.source_page_id = ${wikiPages.id}
-             OR wl.target_page_id = ${wikiPages.id}
-        )`,
-        sql`NOT EXISTS (
-          SELECT 1 FROM wiki_citations wc
-          WHERE wc.page_id = ${wikiPages.id}
-        )`,
-      ))
+      .where(and(visiblePageBase, noVisibleLinksOrCitations))
       .orderBy(desc(wikiPages.updated_at))
       .limit(20);
 
     const [orphanedCount] = await db.select({ count: sql<number>`count(*)` })
       .from(wikiPages)
-      .where(and(
-        visiblePageBase,
-        sql`NOT EXISTS (
-          SELECT 1 FROM wiki_links wl
-          WHERE wl.source_page_id = ${wikiPages.id}
-             OR wl.target_page_id = ${wikiPages.id}
-        )`,
-        sql`NOT EXISTS (
-          SELECT 1 FROM wiki_citations wc
-          WHERE wc.page_id = ${wikiPages.id}
-        )`,
-      ));
+      .where(and(visiblePageBase, noVisibleLinksOrCitations));
 
-    const contradictions = await db.select({
+    const rawContradictions = await db.select({
       id: wikiOpsLog.id,
       details: wikiOpsLog.details,
       created_at: wikiOpsLog.created_at,
@@ -611,22 +737,24 @@ wikiRoutes.get('/doctor', async (c) => {
       page_title: wikiPages.title,
     })
       .from(wikiOpsLog)
-      .leftJoin(wikiPages, eq(wikiOpsLog.page_id, wikiPages.id))
+      .leftJoin(wikiPages, and(eq(wikiOpsLog.page_id, wikiPages.id), eq(wikiPages.org_id, user.org_id)))
       .where(and(
         eq(wikiOpsLog.org_id, user.org_id),
         eq(wikiOpsLog.operation, 'contradiction'),
-        visibleWikiOpsLogCondition(user.id),
+        visibleWikiOpsLogCondition(user.id, user.org_id),
       ))
       .orderBy(desc(wikiOpsLog.created_at))
       .limit(20);
 
+    const contradictions = await sanitizeWikiOpsLogDetails(user.org_id, user.id, rawContradictions);
+
     const [contradictionsCount] = await db.select({ count: sql<number>`count(*)` })
       .from(wikiOpsLog)
-      .leftJoin(wikiPages, eq(wikiOpsLog.page_id, wikiPages.id))
+      .leftJoin(wikiPages, and(eq(wikiOpsLog.page_id, wikiPages.id), eq(wikiPages.org_id, user.org_id)))
       .where(and(
         eq(wikiOpsLog.org_id, user.org_id),
         eq(wikiOpsLog.operation, 'contradiction'),
-        visibleWikiOpsLogCondition(user.id),
+        visibleWikiOpsLogCondition(user.id, user.org_id),
       ));
 
     return c.json({
@@ -678,27 +806,45 @@ wikiRoutes.post('/ask', async (c) => {
       limit,
     });
 
-    const sources = hits.map((hit, index) => ({
-      index: index + 1,
-      source_type: hit.source_type,
-      source_id: hit.source_id,
-      title: hit.title,
-      excerpt: compactSourceText(hit.content, 500),
-      score: hit.score,
-      scope: hit.scope ?? null,
-      confidence: hit.confidence ?? null,
-      slug: typeof hit.metadata?.slug === 'string' ? hit.metadata.slug : null,
-      type: typeof hit.metadata?.type === 'string' ? hit.metadata.type : hit.source_type,
-      summary: typeof hit.metadata?.summary === 'string' ? hit.metadata.summary : null,
-      space_id: typeof hit.metadata?.matched_space_id === 'string'
-        ? hit.metadata.matched_space_id
-        : typeof hit.metadata?.space_id === 'string'
-          ? hit.metadata.space_id
-          : null,
-      origin_space_id: typeof hit.metadata?.origin_space_id === 'string' ? hit.metadata.origin_space_id : null,
-      origin_message_id: typeof hit.metadata?.origin_message_id === 'string' ? hit.metadata.origin_message_id : null,
-      created_via: typeof hit.metadata?.created_via === 'string' ? hit.metadata.created_via : null,
-    }));
+    const readableSpaceIds = await loadReadableSpaceIdSet(
+      user.org_id,
+      user.id,
+      hits.flatMap((hit) => [
+        typeof hit.metadata?.matched_space_id === 'string' ? hit.metadata.matched_space_id : null,
+        typeof hit.metadata?.space_id === 'string' ? hit.metadata.space_id : null,
+        typeof hit.metadata?.origin_space_id === 'string' ? hit.metadata.origin_space_id : null,
+      ]),
+    );
+
+    const sources = hits.map((hit, index) => {
+      const rawMatchedSpaceId = typeof hit.metadata?.matched_space_id === 'string' ? hit.metadata.matched_space_id : null;
+      const rawSpaceId = typeof hit.metadata?.space_id === 'string' ? hit.metadata.space_id : null;
+      const rawOriginSpaceId = typeof hit.metadata?.origin_space_id === 'string' ? hit.metadata.origin_space_id : null;
+      const rawOriginMessageId = typeof hit.metadata?.origin_message_id === 'string' ? hit.metadata.origin_message_id : null;
+      const guardedMatchedSpaceId = rawMatchedSpaceId && readableSpaceIds.has(rawMatchedSpaceId) ? rawMatchedSpaceId : null;
+      const guardedSpaceId = rawSpaceId && readableSpaceIds.has(rawSpaceId) ? rawSpaceId : null;
+      const guardedOriginSpaceId = rawOriginSpaceId && readableSpaceIds.has(rawOriginSpaceId) ? rawOriginSpaceId : null;
+      const guardedOriginMessageId = rawOriginMessageId && (!rawOriginSpaceId || guardedOriginSpaceId !== null)
+        ? rawOriginMessageId
+        : null;
+      return {
+        index: index + 1,
+        source_type: hit.source_type,
+        source_id: hit.source_id,
+        title: hit.title,
+        excerpt: compactSourceText(hit.content, 500),
+        score: hit.score,
+        scope: hit.scope ?? null,
+        confidence: hit.confidence ?? null,
+        slug: typeof hit.metadata?.slug === 'string' ? hit.metadata.slug : null,
+        type: typeof hit.metadata?.type === 'string' ? hit.metadata.type : hit.source_type,
+        summary: typeof hit.metadata?.summary === 'string' ? hit.metadata.summary : null,
+        space_id: guardedMatchedSpaceId ?? guardedSpaceId,
+        origin_space_id: guardedOriginSpaceId,
+        origin_message_id: guardedOriginMessageId,
+        created_via: typeof hit.metadata?.created_via === 'string' ? hit.metadata.created_via : null,
+      };
+    });
 
     const providerReady = await hasUsableReasonProvider(user.org_id);
     if (!providerReady || sources.length === 0) {
@@ -761,7 +907,22 @@ wikiRoutes.get('/:slug', async (c) => {
     const user = c.get('user');
     const slug = c.req.param('slug');
 
-    const [page] = await db.select()
+    const viewer = await peopleViewer(user.org_id, user.id);
+
+    const [page] = await db.select({
+      ...getTableColumns(wikiPages),
+      space_id: guardedSpaceIdSql(user.id, wikiPages.space_id, user.org_id),
+      origin_space_id: guardedSpaceIdSql(user.id, wikiPages.origin_space_id, user.org_id),
+      origin_message_id: guardedOriginMessageIdSql(
+        user.id,
+        wikiPages.origin_message_id,
+        wikiPages.origin_space_id,
+        wikiPages.space_id,
+        user.org_id,
+      ),
+      origin_user_id: guardedPersonFieldSql(viewer, wikiPages.origin_user_id),
+      user_id: guardedPersonFieldSql(viewer, wikiPages.user_id),
+    })
       .from(wikiPages)
       .where(and(
         eq(wikiPages.org_id, user.org_id),
@@ -821,13 +982,21 @@ wikiRoutes.get('/:slug', async (c) => {
       // The excerpt is a stored copy of the cited message's text: it goes when the message is deleted.
       excerpt: sql<string | null>`CASE WHEN ${messages.is_deleted} IS TRUE THEN NULL ELSE ${wikiCitations.excerpt} END`,
       created_at: wikiCitations.created_at,
-      source_space_id: sql<string | null>`COALESCE(${wikiCitations.source_space_id}, ${messages.space_id})`,
-      source_user_id: sql<string | null>`COALESCE(${wikiCitations.source_user_id}, ${messages.user_id})`,
+      source_space_id: guardedSpaceIdSql(
+        user.id,
+        sql`COALESCE(${wikiCitations.source_space_id}, ${messages.space_id})`,
+        user.org_id,
+      ),
+      source_user_id: guardedPersonFieldSql(
+        viewer,
+        sql`COALESCE(${wikiCitations.source_user_id}, ${messages.user_id})`,
+      ),
     })
       .from(wikiCitations)
       .leftJoin(messages, and(
         eq(wikiCitations.source_id, messages.id),
         eq(wikiCitations.source_type, 'message'),
+        eq(messages.org_id, user.org_id),
       ))
       .where(and(
         eq(wikiCitations.page_id, page.id),
