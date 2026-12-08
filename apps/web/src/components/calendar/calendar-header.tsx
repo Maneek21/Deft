@@ -27,21 +27,20 @@ export function CalendarHeader({
     <div className="flex flex-col gap-3 px-1 pb-4 md:flex-row md:items-center md:justify-between">
       {/* Left: navigation */}
       <div className="flex w-full min-w-0 items-center gap-2 md:w-auto">
-        <button onClick={onPrev} aria-label="Previous calendar period" title="Previous calendar period" className="deft-control flex h-9 w-9 flex-shrink-0 items-center justify-center rounded-full transition-colors hover:opacity-80"
+        <button onClick={onPrev} aria-label="Previous calendar period" title="Previous calendar period" className="flex h-9 w-9 flex-shrink-0 items-center justify-center rounded-full transition-colors hover:opacity-80"
           style={{ color: 'var(--text-secondary)', background: 'var(--surface-container-low)' }}>
           <ChevronLeft size={16} />
         </button>
-        <button onClick={onNext} aria-label="Next calendar period" title="Next calendar period" className="deft-control flex h-9 w-9 flex-shrink-0 items-center justify-center rounded-full transition-colors hover:opacity-80"
+        <button onClick={onNext} aria-label="Next calendar period" title="Next calendar period" className="flex h-9 w-9 flex-shrink-0 items-center justify-center rounded-full transition-colors hover:opacity-80"
           style={{ color: 'var(--text-secondary)', background: 'var(--surface-container-low)' }}>
           <ChevronRight size={16} />
         </button>
         <h1 className="ml-1 min-w-0 flex-1 truncate text-[15px] font-semibold md:flex-none md:text-[16px]" style={{ color: 'var(--text-primary)' }}>
           {title}
         </h1>
-        {/* Polish2 P9: a quiet secondary; New event is the header's one filled primary. */}
         <button onClick={onToday}
-          className="deft-control h-9 flex-shrink-0 rounded-full px-3 text-[12px] font-semibold transition-colors hover:opacity-80 md:h-8"
-          style={{ background: 'var(--surface-container-high)', color: 'var(--on-surface)', border: '1px solid var(--outline-variant)' }}>
+          className="h-9 flex-shrink-0 rounded-full px-3 text-[12px] font-semibold transition hover:brightness-90 md:h-8"
+          style={{ background: 'var(--accent-fill)', color: 'white' }}>
           Today
         </button>
       </div>
@@ -51,7 +50,7 @@ export function CalendarHeader({
         {/* New event button */}
         {onNewEvent && (
           <button onClick={onNewEvent}
-            className="deft-control flex h-9 flex-shrink-0 items-center gap-1.5 rounded-full px-3 text-[12px] font-semibold transition hover:brightness-90 md:h-8"
+            className="flex h-9 flex-shrink-0 items-center gap-1.5 rounded-full px-3 text-[12px] font-semibold transition hover:brightness-90 md:h-8"
             style={{ background: 'var(--accent-fill)', color: 'white' }}>
             <Plus size={13} />
             <span className="hidden sm:inline">New event</span>
@@ -65,17 +64,13 @@ export function CalendarHeader({
           Calendar feeds
         </Link>
 
-        {/* Polish2 P9: a segmented switcher, not violet pills. The chosen view is marked by aria-pressed, its surface and
-            an --outline border (3:1 against the switcher). */}
-        <div role="group" aria-label="Calendar view" className="flex flex-shrink-0 items-center gap-0.5 rounded-full p-0.5"
-          style={{ background: 'var(--surface-container-low)', border: '1px solid var(--outline-variant)' }}>
+        <div className="flex flex-shrink-0 items-center gap-1">
           {VIEW_LABELS.map(({ value, label }) => (
-            <button key={value} onClick={() => onViewChange(value)} aria-pressed={view === value}
-              className="deft-control h-9 rounded-full px-4 text-[12px] font-semibold transition-colors hover:opacity-80 md:h-8 md:px-3.5"
+            <button key={value} onClick={() => onViewChange(value)}
+              className="h-9 rounded-full px-4 text-[12px] font-semibold transition hover:brightness-90 md:h-8 md:px-3.5"
               style={{
-                background: view === value ? 'var(--surface)' : 'transparent',
-                color: view === value ? 'var(--on-surface)' : 'var(--text-secondary)',
-                border: view === value ? '1px solid var(--outline)' : '1px solid transparent',
+                background: view === value ? 'var(--accent-fill)' : 'var(--surface-container-low)',
+                color: view === value ? 'white' : 'var(--text-secondary)',
               }}>
               {label}
             </button>

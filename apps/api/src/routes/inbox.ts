@@ -4,7 +4,6 @@ import { withoutUnverifiableReplyText } from '../lib/reply-notification-text.js'
 import { Hono } from 'hono';
 import { eq, and, desc, sql, lt, gt, inArray, or } from 'drizzle-orm';
 import { db } from '../lib/db.js';
-import { documentTextParamsForViewer } from '../lib/document-draft-params.js';
 import {
   notifications,
   spaces,
@@ -15,10 +14,10 @@ import {
 } from '@deft/db/schema';
 import { actionContentVisibleSql, redactActionContent, visibleModuleActionSql } from '../lib/module-action-visibility.js';
 import { viewerReviewAuthority } from '../lib/agent-approval-resolver.js';
+import { hasHumanMcpBulkProvenance } from '../lib/module-record-bulk-create.js';
 import { actionRequesterIdSql } from '../lib/agent-action-requester.js';
 import { visibleCaptureActionSql } from '../lib/agent-action-visibility.js';
 import { ordinaryPendingApprovalSql, specialApprovalActionSql } from '../lib/pending-approval-audience.js';
-import { asStoredNotificationType, type AnyNotificationType, type NotificationType } from '../lib/notification-types.js';
 
 export const inboxRoutes = new Hono();
 
@@ -52,7 +51,7 @@ export type InboxItem = {
     employee_name: string | null;
     employee_slug: string | null;
     employee_avatar: string | null;
-    proposer: 'employee' | 'defty';
+    proposer: 'employee' | 'defty' | 'user';
     /** D-003: params replaced by a placeholder (lib/module-action-visibility.ts). */
     content_redacted?: true;
     /**
@@ -65,11 +64,9 @@ export type InboxItem = {
   dm?: { space_id: string; unread_count: number; last_message_preview: string | null };
 };
 
-/**
- * Every notification type, the labels only upgrade SQL adds included
- * (lib/notification-types.ts): a new label won't compile until it is mapped.
- */
-const NOTIF_KIND_MAP: Record<AnyNotificationType, InboxItemKind> = {
+type NotificationType = typeof notifications.$inferSelect.type;
+
+const NOTIF_KIND_MAP: Record<NotificationType, InboxItemKind> = {
   mention: 'mention',
   task_assigned: 'task_assigned',
   task_updated: 'task_updated',
@@ -86,16 +83,6 @@ const NOTIF_KIND_MAP: Record<AnyNotificationType, InboxItemKind> = {
   // This includes bundled overdue, stalled, and upcoming-due nudges.
   agent_suggestion: 'task_updated',
   skill_update_available: 'system',
-  // A document or drive shared with the reader (F4, F6, F9).
-  document_shared: 'system',
-  // A comment on a document, and an @-mention in one (S1, S2): both in the Mentions tab.
-  document_comment: 'mention',
-  document_mention: 'mention',
-  // A person's suggested edit (Phase E) and a request for access (B3): both in the Mentions tab.
-  document_suggestion: 'mention',
-  document_access_request: 'mention',
-  // An agent's edit suggestion that expired (B4).
-  document_suggestion_expired: 'system',
 };
 
 const ATTENTION_INBOX_KINDS = new Set<InboxItemKind>([
@@ -129,11 +116,11 @@ function parseKindFilter(value: string | undefined): Set<InboxItemKind> | null {
   return new Set(values as InboxItemKind[]);
 }
 
-/** The stored notification types of `kinds` (every type when null), for filtering `notifications.type`. */
-function notificationTypesForKinds(kinds: Set<InboxItemKind> | null): NotificationType[] {
-  return (Object.entries(NOTIF_KIND_MAP) as Array<[AnyNotificationType, InboxItemKind]>)
-    .filter(([, kind]) => !kinds || kinds.has(kind))
-    .map(([type]) => asStoredNotificationType(type));
+function notificationTypesForKinds(kinds: Set<InboxItemKind> | null) {
+  if (!kinds) return Object.keys(NOTIF_KIND_MAP) as NotificationType[];
+  return (Object.entries(NOTIF_KIND_MAP) as Array<[NotificationType, InboxItemKind]>)
+    .filter(([, kind]) => kinds.has(kind))
+    .map(([type]) => type);
 }
 
 /**
@@ -276,7 +263,6 @@ inboxRoutes.get('/', async (c) => {
     }).from(agentActions).where(approvalWhere);
     const approvalRows = !wantsApprovals || countOnly ? [] : await db.select({
       id: agentActions.id,
-      user_id: agentActions.user_id,
       action: agentActions.action,
       params: agentActions.params,
       action_source: agentActions.source,
@@ -305,12 +291,18 @@ inboxRoutes.get('/', async (c) => {
       || new Date(r.created_at as unknown as string).getTime() < new Date(cursor).getTime());
     const approvalItems: InboxItem[] = listedApprovalRows.map((r) => {
       const isCapture = r.action_source === 'defty_capture';
+      // A bulk import a person proposed with their own MCP token is theirs.
+      const byPerson = hasHumanMcpBulkProvenance({
+        action: r.action, source: r.action_source, agent_employee_id: r.agent_employee_id, params: r.params,
+      });
       return {
         id: `approval:${r.id}`,
         kind: isCapture ? 'work_capture' : 'pending_approval',
-        title: isCapture || !r.agent_employee_id
-          ? `Defty proposes: ${r.action}`
-          : `${r.employee_name ?? 'Agent'} proposes: ${r.action}`,
+        title: byPerson
+          ? `Workspace user proposes: ${r.action}`
+          : isCapture || !r.agent_employee_id
+            ? `Defty proposes: ${r.action}`
+            : `${r.employee_name ?? 'Agent'} proposes: ${r.action}`,
         body: null,
         link: `/inbox?tab=${isCapture ? 'captures' : 'approvals'}&action=${r.id}`,
         created_at: (r.created_at instanceof Date ? r.created_at : new Date(r.created_at as unknown as string)).toISOString(),
@@ -319,14 +311,13 @@ inboxRoutes.get('/', async (c) => {
         approval: {
           action_id: r.id,
           action: r.action,
-          // M7 fix round 3: a document draft's text only for the person who asked (a fallback reviewer sees its size).
-          params: (documentTextParamsForViewer(r, user.id).params ?? {}) as Record<string, unknown>,
+          params: (r.params ?? {}) as Record<string, unknown>,
           approval_tier: r.approval_tier as 'auto' | 'quick' | 'full',
           agent_employee_id: r.agent_employee_id,
           employee_name: r.employee_name,
           employee_slug: r.employee_slug,
           employee_avatar: r.employee_avatar,
-          proposer: isCapture || !r.agent_employee_id ? 'defty' : 'employee',
+          proposer: byPerson ? 'user' : isCapture || !r.agent_employee_id ? 'defty' : 'employee',
           ...(r.content_redacted ? { content_redacted: true as const } : {}),
         },
       };

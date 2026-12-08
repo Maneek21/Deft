@@ -338,7 +338,6 @@ export default function CalendarPage() {
                 bucket={buckets.get(toDateKey(anchor))}
                 onSlotClick={handleSlotClick}
                 onEventClick={handleEventClick}
-                onShowDayList={setSelectedDay}
               />
             )}
           </>

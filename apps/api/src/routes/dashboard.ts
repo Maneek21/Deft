@@ -2,7 +2,6 @@ import {visibleCaptureActionSql} from '../lib/agent-action-visibility.js';
 import { Hono } from 'hono';
 import { eq, and, desc, sql, lt, gte, inArray, count } from 'drizzle-orm';
 import { db } from '../lib/db.js';
-import { documentTextParamsForViewer } from '../lib/document-draft-params.js';
 import { tasks, taskAssignees, projects, users, orgMembers, spaces, spaceMembers, messages, taskActivity, notifications, events, standups, peopleExpertise, peopleInteractions, peoplePatterns, agentActions, agentEmployees, wikiPages } from '@deft/db/schema';
 import { generateDailyStandup, standupReadableBy } from '../lib/standup-automation.js';
 import { actionContentVisibleSql, redactActionContent, visibleModuleActionSql } from '../lib/module-action-visibility.js';
@@ -290,11 +289,7 @@ dashboardRoutes.get('/', async (c) => {
     }
 
     // 8. Unread notification count
-    // Count only notifications whose current source the reader can still see,
-    // by the notification list's own rule (lib/native-mention-visibility.ts):
-    // a guest's count leaves out notices of tasks hidden from them, and
-    // nobody's counts a notice of a chat, message, wiki page or drive they can
-    // no longer read.
+    // Count only notifications whose current source the reader can still see.
     const [notifCount] = await db.select({ count: sql<number>`count(*)::int` })
       .from(notifications)
       .where(and(eq(notifications.org_id, user.org_id), eq(notifications.user_id, user.id), eq(notifications.is_read, false),
@@ -671,10 +666,9 @@ dashboardRoutes.get('/my-insights', async (c) => {
 dashboardRoutes.get('/agent-activity', async (c) => {
   const user = c.get('user');
 
-  const activityRows = await db
+  const recentActions = await db
     .select({
       id: agentActions.id,
-      user_id: agentActions.user_id,
       action: agentActions.action,
       params: agentActions.params,
       result: agentActions.result,
@@ -697,11 +691,6 @@ dashboardRoutes.get('/agent-activity', async (c) => {
     )
     .orderBy(desc(agentActions.created_at))
     .limit(20);
-  // M7 fix round 3: a document draft's text only for the person who asked.
-  const recentActions = activityRows.map((row) => {
-    const { user_id: _requester, ...shown } = documentTextParamsForViewer(row, user.id);
-    return shown;
-  });
 
   return c.json(await withViewerCanReview(user, recentActions.map(redactActionContent)));
 });

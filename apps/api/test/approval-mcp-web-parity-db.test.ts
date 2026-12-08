@@ -34,10 +34,12 @@ let documentSend: typeof import('../src/lib/mcp-tools/document-send.js').documen
 let workspacePlanImport: typeof import('../src/lib/mcp-tools/workspace-plan-import.js').workspacePlanImport;
 let defty: { userId: string; employeeId: string };
 let webUser = bob;
+/** The web session the web requests carry; the default is not a stored session. */
+let webSid = 'parity-sid';
 
 const employeeCtx = () => ({ org_id: orgId, employee_id: employeeId, employee_slug: `parity-${s}`, trust_level: 'autonomous' as const });
 const ctx = (userId: string, org = orgId) => ({
-  org_id: org, user_id: userId, role: roles[userId] as 'owner', scopes: ['read:workspace', 'write:workspace'], token_id: `parity-${s}`,
+  org_id: org, user_id: userId, role: roles[userId] as 'owner', scopes: ['read:workspace', 'write:workspace', 'write:tasks', 'write:messages', 'write:wiki'], token_id: `parity-${s}`,
 });
 const text = (r: ToolResult) => (r.content ?? []).map((p) => p.text ?? '').join('');
 const json = (r: ToolResult) => JSON.parse(text(r));
@@ -59,7 +61,7 @@ before(async () => {
   const { agentRoutes } = await import('../src/routes/agent.js');
   app = new Hono();
   app.use('*', async (c, next) => {
-    c.set('user', { id: webUser, org_id: orgId, role: roles[webUser], email: `${webUser}@t.local`, sid: 'parity-sid' } as any);
+    c.set('user', { id: webUser, org_id: orgId, role: roles[webUser], email: `${webUser}@t.local`, sid: webSid } as any);
     await next();
   });
   app.route('/api/agent', agentRoutes);
@@ -102,7 +104,7 @@ before(async () => {
 after(async () => {
   if (!client) return;
   for (const org of [orgId, otherOrgId]) {
-    for (const table of ['agent_channel_events', 'oauth_audit_events', 'action_receipts', 'agent_action_approvers', 'attention_items', 'notifications', 'audit_log',
+    for (const table of ['mcp_tokens', 'web_sessions', 'agent_channel_events', 'oauth_audit_events', 'action_receipts', 'agent_action_approvers', 'attention_items', 'notifications', 'audit_log',
       'task_activity', 'tasks', 'agent_actions', 'attachment_derivatives', 'message_attachments', 'files', 'messages']) {
       await q(`DELETE FROM ${table} WHERE org_id = $1`, [org]).catch(() => undefined);
     }
@@ -371,4 +373,156 @@ test('P4b: with no active human requester, an admin decides over MCP and a membe
   const r = await human.humanApprovalApprove({ action_id: fallback }, ctx(carol));
   assert.notEqual(r.isError, true, text(r));
   assert.deepEqual(await decisions(fallback), [{ user_id: carol, decision: 'approved' }]);
+});
+
+/** A pending bulk import as the personal MCP adapter stores it: source mcp, no employee, the person marker. */
+async function personBulkImport(requester = bob): Promise<string> {
+  const id = randomUUID();
+  await q(`INSERT INTO agent_actions (id, org_id, user_id, source, action, params, approval_tier, approval_status)
+     VALUES ($1, $2, $3, 'mcp', 'module_record_bulk_create', $4::jsonb, 'full', 'pending')`, [id, orgId, requester, JSON.stringify({
+    module_id: 'test.parity-equipment', collection_key: 'assets', expected_manifest_digest: `sha256:${'a'.repeat(64)}`,
+    rows: [{ data: { serial: `GUARD-${id.slice(0, 6)}` } }], idempotency_key: `parity-guard-${id}`,
+    __deft_human_mcp_principal: { kind: 'human_mcp_v1', client_id: `personal-token:parity-${s}` },
+  })]);
+  return id;
+}
+const bulkScopes = ['read:workspace', 'write:workspace', 'read:modules', 'write:modules'];
+const GUARD = /FORBIDDEN: Approve this bulk import in Deft/;
+
+test('B1: a person\'s MCP bulk import cannot be approved over MCP, with the token that proposed it or another one', { skip: !url }, async () => {
+  const id = await personBulkImport();
+  for (const tokenId of [`parity-${s}`, `parity-other-${s}`]) {
+    const r = await human.humanApprovalApprove({ action_id: id }, { ...ctx(bob), scopes: bulkScopes, token_id: tokenId });
+    assert.equal(r.isError, true, text(r));
+    assert.match(text(r), GUARD);
+  }
+  const stored = await row(id);
+  assert.equal(stored.approval_status, 'pending');
+  assert.equal(stored.approved_by_user_id, null);
+  assert.equal(stored.executed_at, null);
+  assert.deepEqual(await decisions(id), []);
+  // Rejecting it over MCP still works.
+  const rejected = await human.humanApprovalReject({ action_id: id }, { ...ctx(bob), scopes: bulkScopes });
+  assert.notEqual(rejected.isError, true, text(rejected));
+  assert.equal((await row(id)).approval_status, 'rejected');
+});
+
+test('B1: on the web it needs a live web session of the approving person', { skip: !url }, async () => {
+  const id = await personBulkImport();
+  const refuse = async () => {
+    const response = await web(bob, id, 'approve');
+    assert.equal(response.status, 403);
+    assert.deepEqual(await response.json(), { error: 'Approve this bulk import in Deft', code: 'FORBIDDEN' });
+    assert.equal((await row(id)).approval_status, 'pending');
+  };
+  // No stored session, someone else's, a revoked one, an expired one.
+  await refuse();
+  const carolSid = randomUUID();
+  await q(`INSERT INTO web_sessions (id, user_id, org_id, refresh_token_hash, expires_at) VALUES ($1, $2, $3, 'synthetic', now() + interval '1 hour')`, [carolSid, carol, orgId]);
+  const revokedSid = randomUUID();
+  await q(`INSERT INTO web_sessions (id, user_id, org_id, refresh_token_hash, expires_at, revoked_at) VALUES ($1, $2, $3, 'synthetic', now() + interval '1 hour', now())`, [revokedSid, bob, orgId]);
+  const expiredSid = randomUUID();
+  await q(`INSERT INTO web_sessions (id, user_id, org_id, refresh_token_hash, expires_at) VALUES ($1, $2, $3, 'synthetic', now() - interval '1 minute')`, [expiredSid, bob, orgId]);
+  const liveSid = randomUUID();
+  await q(`INSERT INTO web_sessions (id, user_id, org_id, refresh_token_hash, expires_at) VALUES ($1, $2, $3, 'synthetic', now() + interval '1 hour')`, [liveSid, bob, orgId]);
+  try {
+    for (const sid of [carolSid, revokedSid, expiredSid]) {
+      webSid = sid;
+      await refuse();
+    }
+    // With a live session of their own the approval goes past the check: the
+    // made-up App does not exist, so it then fails as any import would.
+    webSid = liveSid;
+    const response = await web(bob, id, 'approve');
+    const body = await response.json() as Record<string, unknown>;
+    assert.notEqual(response.status, 403, JSON.stringify(body));
+    assert.notEqual(body.error, 'Approve this bulk import in Deft');
+  } finally {
+    webSid = 'parity-sid';
+  }
+});
+
+test('B1: the REST approve route takes no personal token, so an assistant cannot go around MCP', { skip: !url }, async () => {
+  const id = await personBulkImport();
+  const { authMiddleware } = await import('../src/middleware/auth.js');
+  const { agentRoutes } = await import('../src/routes/agent.js');
+  const { issuePersonalMcpToken } = await import('../src/lib/mcp-token.js');
+  const rest = new Hono();
+  rest.use('/api/*', authMiddleware);
+  rest.route('/api/agent', agentRoutes);
+  const token = (await issuePersonalMcpToken({ orgId, userId: bob, name: 'Parity REST', scopes: [...bulkScopes], createdBy: bob })).raw;
+  for (const credential of [token, 'not-a-session-token']) {
+    const response = await rest.request(`/api/agent/actions/${id}/approve`, { method: 'POST', headers: { Authorization: `Bearer ${credential}` } });
+    assert.equal(response.status, 401);
+  }
+  assert.equal((await row(id)).approval_status, 'pending');
+  assert.deepEqual(await decisions(id), []);
+});
+
+test('B1: Defty\'s and an agent employee\'s bulk creates are not held by the check', { skip: !url }, async () => {
+  for (const employee of [null, employeeId]) {
+    const id = randomUUID();
+    await q(`INSERT INTO agent_actions (id, org_id, user_id, agent_employee_id, source, action, params, approval_tier, approval_status)
+       VALUES ($1, $2, $3, $4, $5, 'module_record_bulk_create', $6::jsonb, 'full', 'pending')`, [id, orgId, bob, employee, employee ? 'mcp' : 'mention', JSON.stringify({
+      module_id: 'test.parity-equipment', collection_key: 'assets', expected_manifest_digest: `sha256:${'a'.repeat(64)}`,
+      rows: [{ data: { serial: `AGENT-${id.slice(0, 6)}` } }], idempotency_key: `parity-agent-${id}`,
+    })]);
+    const r = await human.humanApprovalApprove({ action_id: id }, { ...ctx(bob), scopes: bulkScopes });
+    assert.doesNotMatch(text(r), GUARD);
+  }
+});
+
+test('B1: the off switch restores approval over MCP', { skip: !url }, async () => {
+  const id = await personBulkImport();
+  const before = process.env.DEFT_MCP_BULK_IMPORT_APPROVAL_WEB_ONLY;
+  process.env.DEFT_MCP_BULK_IMPORT_APPROVAL_WEB_ONLY = 'false';
+  try {
+    const r = await human.humanApprovalApprove({ action_id: id }, { ...ctx(bob), scopes: bulkScopes });
+    assert.doesNotMatch(text(r), GUARD);
+  } finally {
+    if (before === undefined) delete process.env.DEFT_MCP_BULK_IMPORT_APPROVAL_WEB_ONLY;
+    else process.env.DEFT_MCP_BULK_IMPORT_APPROVAL_WEB_ONLY = before;
+  }
+  // Any other value keeps the check on.
+  process.env.DEFT_MCP_BULK_IMPORT_APPROVAL_WEB_ONLY = 'off';
+  try {
+    const again = await personBulkImport();
+    const r = await human.humanApprovalApprove({ action_id: again }, { ...ctx(bob), scopes: bulkScopes });
+    assert.match(text(r), GUARD);
+  } finally {
+    if (before === undefined) delete process.env.DEFT_MCP_BULK_IMPORT_APPROVAL_WEB_ONLY;
+    else process.env.DEFT_MCP_BULK_IMPORT_APPROVAL_WEB_ONLY = before;
+  }
+});
+
+test('B2: the MCP tool list marks approval_approve destructive, and approval_reject not', { skip: !url }, async () => {
+  const schemas = human.buildHumanToolSchemas([]);
+  const annotations = (name: string) => (schemas.find((schema) => schema.name === name) as { annotations?: Record<string, unknown> } | undefined)?.annotations;
+  assert.deepEqual(annotations('approval_approve'), { readOnlyHint: false, destructiveHint: true });
+  assert.deepEqual(annotations('approval_reject'), { readOnlyHint: false, destructiveHint: false });
+});
+
+test('B3: approving over MCP needs the scope of the action\'s own tool; rejecting does not', { skip: !url }, async () => {
+  const workspaceOnly = { ...ctx(bob), scopes: ['read:workspace', 'write:workspace'] };
+  // A Defty create_task needs write:tasks to approve, as task_create does.
+  const task = await deftyTask();
+  const refused = await human.humanApprovalApprove({ action_id: task }, workspaceOnly);
+  assert.equal(refused.isError, true);
+  assert.equal(text(refused), 'Approval not found');
+  assert.equal((await row(task)).approval_status, 'pending');
+  const allowed = await human.humanApprovalApprove({ action_id: task }, { ...workspaceOnly, scopes: [...workspaceOnly.scopes, 'write:tasks'] });
+  assert.notEqual(allowed.isError, true, text(allowed));
+  assert.equal((await row(task)).approval_status, 'approved');
+  // A document send needs write:messages, as message_post does.
+  const document = await proposeDocument('scope-check');
+  assert.equal((await human.humanApprovalApprove({ action_id: document }, { ...workspaceOnly, scopes: [...workspaceOnly.scopes, 'write:tasks'] })).isError, true);
+  assert.equal((await row(document)).approval_status, 'pending');
+  // Rejecting runs nothing, so the narrow token may still reject.
+  const rejected = await human.humanApprovalReject({ action_id: document }, workspaceOnly);
+  assert.notEqual(rejected.isError, true, text(rejected));
+  assert.equal((await row(document)).approval_status, 'rejected');
+  // Listing is unchanged: the narrow token still sees what it may not approve.
+  const another = await deftyTask();
+  const listed = json(await human.humanApprovalList({ status: 'pending' }, workspaceOnly)) as Array<{ id: string }>;
+  assert.ok(listed.some((item) => item.id === another));
 });

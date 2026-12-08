@@ -41,9 +41,7 @@ export function createBaseExtensions(opts: EditorConfigOptions): Extensions {
       ...(disable.has('underline') ? { underline: false as const } : {}),
     }),
     Placeholder.configure({ placeholder: opts.placeholder ?? 'Type / for commands…' }),
-    // Documents mount it in lib/editor/document-extensions.ts (their editor doesn't use this list); it is listed here so
-    // every surface that offers @-references is named in one place (drives S3).
-    ...(['chat', 'task', 'task-comment', 'document'].includes(opts.surface)
+    ...(['chat', 'task', 'task-comment'].includes(opts.surface)
       ? [NativeMention.configure({ onMenuStateChange: opts.onMenuStateChange, surface: opts.surface })] : []),
     SlashMenu.configure({
       surface: opts.surface,

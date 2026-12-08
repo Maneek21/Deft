@@ -54,7 +54,7 @@ export function usePathname() {
 }
 
 export function useParams() {
-  return (window as any).__deftTestParams ?? {};
+  return {};
 }
 
 declare global {
