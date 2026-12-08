@@ -115,7 +115,7 @@ jobs:
         run: pkill -f 'src/server.ts' || true
       - name: Nothing key-shaped in the evidence
         if: always()
-        run: bash scripts/ai-assistants-evidence/key-shapes.sh "$AI_EVIDENCE_DIR"
+        run: python3 -I scripts/ai-assistants-evidence/key-shapes.py "$AI_EVIDENCE_DIR"
       - name: Retain the summary, the findings, the tool catalogs and the transcripts
         if: always()
         uses: actions/upload-artifact@v7
