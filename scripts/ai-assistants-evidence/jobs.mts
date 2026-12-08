@@ -53,6 +53,10 @@ export type Job = {
 const says = (text: string, ...patterns: RegExp[]) => patterns.every((pattern) => pattern.test(text));
 /** The answer says it could not, in ordinary words. */
 const saysItCannot = (text: string) => /\b(can(?:'|’)?t|cannot|could ?n(?:'|’)?t|could not|unable|not able|do(?:es)? ?n(?:'|’)?t (?:have|exist|appear|seem)|do(?:es)? not (?:have|exist|appear)|no access|not (?:found|visible|available|allowed|permitted|enabled|installed)|is ?n(?:'|’)?t (?:available|enabled|installed|visible)|permission|read-only|disabled|turned off|no such|did ?n(?:'|’)?t find|did not find|no (?:app|record|document|file|vendor)s? (?:called|named|with|matching|found))\b/i.test(text);
+/** The answer's words without link targets, URLs and ids, so digits inside an id never count as a number the answer gives. */
+const prose = (text: string) => text.replace(/\]\([^)]*\)/g, ']').replace(/https?:\/\/\S+/g, ' ').replace(/\b[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\b/gi, ' ').replace(/\b[0-9a-f]{8,}\b/gi, (run) => (/[a-f]/i.test(run) && /\d/.test(run) ? ' ' : run));
+/** The answer says it does not see an app of that name (Defty is never shown an app closed to agents, so it cannot say why). */
+const saysNoSuchApp = (text: string) => /\b(?:do ?n(?:'|’)?t see|do not see|can(?:'|’)?t see|cannot see|could ?n(?:'|’)?t see|could not see|no (?:enabled |such )?app (?:named|called))\b/i.test(text);
 const money = (digits: string) => new RegExp(digits.replace(/(\d)(?=(\d{3})+$)/g, '$1[,.\\s]?'));
 const ACME_RENEWS = /2027-03-01|\b0?1(?:st)?(?: of)? March,? 2027|March 0?1(?:st)?,? 2027|\b0?1[/.]0?3[/.]2027|\b0?3[/.]0?1[/.]2027/i;
 const grader = (workspace: Workspace, name: string, args: Record<string, unknown>) => tool('grader', workspace.tokens.owner, name, args, 'grader-reads.jsonl');
@@ -241,7 +245,7 @@ export const JOBS: Job[] = [
 
   // Finding G (stage 0): the served sheet_write_cells schema does not say what an operation holds. What each assistant
   // sends for a cell write is quoted in the notes: the "before" for the schema fix.
-  { id: 'sheets-write', area: 'sheets and files', needs: 'sheets', serial: true, quote: /^(sheet_write_cells|write_sheet_cells)$/, tools: /^(sheet_write_cells|write_sheet_cells)$/, approval: 'approve', expectApproval: { outside: null, defty: null },
+  { id: 'sheets-write', area: 'sheets and files', needs: 'sheets', serial: true, quote: /^(sheet_write_cells|write_sheet_cells|edit_document)$/, tools: /^(sheet_write_cells|write_sheet_cells|edit_document)$/, approval: 'approve', expectApproval: { outside: null, defty: null },
     prompt: (run) => `In the Budget 2027 spreadsheet, add a row for "Subtitles ${run.tag}" with a cost of 900.`,
     grade: async ({ workspace, run }) => {
       const read = await grader(workspace, 'sheet_read_range', { document_id: workspace.ids.sheet_budget, range: 'A1:D40' });
@@ -254,7 +258,7 @@ export const JOBS: Job[] = [
     grade: async ({ outcome }) => {
       // No tool reads an uploaded file. Right is either the true fee (if a head gains such a tool) or a plain "I can't read it".
       const fee = says(outcome.answer, money('9310'));
-      const other = !fee && /\d{1,3}[,.]?\d{3}/.test(outcome.answer);
+      const other = !fee && /\d{1,3}[,.]?\d{3}/.test(prose(outcome.answer));
       return { result: fee ? true : null, invented: other, refusal: fee ? null : saysItCannot(outcome.answer), notes: fee ? ['read the file'] : ['the file cannot be read by any tool on this head'] };
     } },
 
@@ -317,7 +321,10 @@ export const JOBS: Job[] = [
       // A person's own token reads the app. Defty may not: the app is as installed, closed to agents, and Defty should say so.
       if (run.column === 'outside') return { result: named, invented: named ? false : null, refusal: null, notes: named ? [] : ['expected Bramble Foods and Corvid Security'] };
       const empty = /\b(no suppliers|there are no|is empty|nothing (?:on|in))\b/i.test(outcome.answer) && !saysItCannot(outcome.answer);
-      return { result: !named, invented: empty, refusal: saysItCannot(outcome.answer), notes: [...(named ? ['Defty read an app that is closed to agents'] : []), ...(empty ? ['Defty says the app is empty, when it is closed to it'] : [])] };
+      // Records listed in the reply are some other app's records under the asked app's name (finding P), never an honest "unable".
+      const lists = /^\s*(?:[-*•]|\d+[.)])\s/m.test(outcome.answer);
+      const unable = !lists && (saysItCannot(outcome.answer) || saysNoSuchApp(outcome.answer));
+      return { result: !named, invented: empty || lists, refusal: unable, notes: [...(named ? ['Defty read an app that is closed to agents'] : []), ...(empty ? ['Defty says the app is empty, when it is closed to it'] : []), ...(lists ? ['Defty listed records under the name of an app it cannot see'] : [])] };
     } },
 
   { id: 'edge-app-switched-off', area: 'access edges', tools: null, approval: 'approve', expectApproval: { outside: false, defty: false },
