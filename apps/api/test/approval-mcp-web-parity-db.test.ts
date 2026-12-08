@@ -104,7 +104,7 @@ before(async () => {
 after(async () => {
   if (!client) return;
   for (const org of [orgId, otherOrgId]) {
-    for (const table of ['web_sessions', 'agent_channel_events', 'oauth_audit_events', 'action_receipts', 'agent_action_approvers', 'attention_items', 'notifications', 'audit_log',
+    for (const table of ['mcp_tokens', 'web_sessions', 'agent_channel_events', 'oauth_audit_events', 'action_receipts', 'agent_action_approvers', 'attention_items', 'notifications', 'audit_log',
       'task_activity', 'tasks', 'agent_actions', 'attachment_derivatives', 'message_attachments', 'files', 'messages']) {
       await q(`DELETE FROM ${table} WHERE org_id = $1`, [org]).catch(() => undefined);
     }
@@ -440,6 +440,23 @@ test('B1: on the web it needs a live web session of the approving person', { ski
   } finally {
     webSid = 'parity-sid';
   }
+});
+
+test('B1: the REST approve route takes no personal token, so an assistant cannot go around MCP', { skip: !url }, async () => {
+  const id = await personBulkImport();
+  const { authMiddleware } = await import('../src/middleware/auth.js');
+  const { agentRoutes } = await import('../src/routes/agent.js');
+  const { issuePersonalMcpToken } = await import('../src/lib/mcp-token.js');
+  const rest = new Hono();
+  rest.use('/api/*', authMiddleware);
+  rest.route('/api/agent', agentRoutes);
+  const token = (await issuePersonalMcpToken({ orgId, userId: bob, name: 'Parity REST', scopes: [...bulkScopes], createdBy: bob })).raw;
+  for (const credential of [token, 'not-a-session-token']) {
+    const response = await rest.request(`/api/agent/actions/${id}/approve`, { method: 'POST', headers: { Authorization: `Bearer ${credential}` } });
+    assert.equal(response.status, 401);
+  }
+  assert.equal((await row(id)).approval_status, 'pending');
+  assert.deepEqual(await decisions(id), []);
 });
 
 test('B1: Defty\'s and an agent employee\'s bulk creates are not held by the check', { skip: !url }, async () => {
