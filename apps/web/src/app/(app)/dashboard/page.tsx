@@ -7,7 +7,7 @@
  * Phase 2 adds an edit mode: users toggle a "Customize" button to drag,
  * resize, remove, and add widgets. Layout persists per-user in localStorage.
  */
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useRef, useState, type RefObject } from 'react';
 import Link from 'next/link';
 import {
   MessageSquare, Plus, Bot, Sunrise, Loader2, X, Pencil, Check,
@@ -25,7 +25,14 @@ import { DashboardDataProvider, useDashboardData } from './lib/data-provider';
 import { DashboardGrid } from './grid/dashboard-grid';
 import { AddWidgetDrawer } from './grid/add-widget-drawer';
 import { useLayoutStorage } from './lib/use-layout-storage';
+import { useDialogA11y } from './lib/use-dialog-a11y';
 import { getWidget } from './lib/registry';
+import {
+  findFirstFreeSlot,
+  formatAttentionTitle,
+  heroLedeState,
+  isGuestRole,
+} from './lib/dashboard-helpers';
 import type { BreakpointLayoutEntry, DashboardLayout } from './lib/widget-types';
 import { registerBuiltInWidgets } from './widgets';
 import { StarterCards } from './starter-cards';
@@ -62,16 +69,17 @@ function renderSimpleMarkdown(text: string): string {
 }
 
 function Hero({
-  onStandup, standupGenerating, hasStandup,
+  onStandup, standupGenerating, hasStandup, isGuest,
   editMode, onToggleEdit,
 }: {
-  onStandup: () => void; standupGenerating: boolean; hasStandup: boolean;
+  onStandup: () => void; standupGenerating: boolean; hasStandup: boolean; isGuest: boolean;
   editMode: boolean; onToggleEdit: () => void;
 }) {
   const { user } = useAuth();
   const { openDmWith } = useChatContext();
-  const { core } = useDashboardData();
+  const { core, coreError, refreshCore } = useDashboardData();
   const [clientGreeting, setClientGreeting] = useState<string | null>(null);
+  const [retrying, setRetrying] = useState(false);
 
   useEffect(() => {
     setClientGreeting(getGreeting());
@@ -84,9 +92,18 @@ function Hero({
   const overdueN = core?.overdue.length ?? 0;
   const dueTodayN = core?.due_today.length ?? 0;
   const inProgressN = core?.in_progress.length ?? 0;
-  const doneThisWeek = (core?.due_this_week.filter(t => t.status === 'done').length ?? 0)
-    + (core?.due_today.filter(t => t.status === 'done').length ?? 0);
   const attention = core?.attention?.slice(0, 3) ?? [];
+  const ledeState = heroLedeState(core, coreError);
+
+  const handleRetry = async () => {
+    if (retrying) return;
+    setRetrying(true);
+    try {
+      await refreshCore();
+    } finally {
+      setRetrying(false);
+    }
+  };
 
   const Stat = ({ n, color }: { n: number; color: string }) => (
     <span style={{
@@ -96,7 +113,7 @@ function Hero({
   );
 
   const heroActions = [
-    { label: 'New task', icon: Plus, href: '/tasks', primary: true, onClick: null },
+    { label: 'New task', icon: Plus, href: '/tasks?new=1', primary: true, onClick: null },
     { label: 'Message', icon: MessageSquare, href: '/chat', primary: false, onClick: null },
     { label: 'Ask Defty', icon: Bot, href: null, primary: false, onClick: () => { void openDeftyDm(api, openDmWith); } },
   ] as const;
@@ -130,7 +147,27 @@ function Hero({
               margin: '18px 0 0', maxWidth: 720,
             }}
           >
-            {dueTodayN === 0 && inProgressN === 0 && totalUnread === 0 && overdueN === 0 ? (
+            {ledeState === 'error' ? (
+              <span role="alert" style={{ display: 'inline-flex', alignItems: 'center', gap: 10, flexWrap: 'wrap' }}>
+                <span>We couldn’t load your dashboard.</span>
+                <button
+                  type="button"
+                  onClick={() => { void handleRetry(); }}
+                  disabled={retrying}
+                  className="fc-btn"
+                  style={{
+                    fontSize: 12, fontWeight: 600,
+                    padding: '4px 10px', borderRadius: 7,
+                    color: 'var(--text-primary)',
+                    background: 'var(--bg-surface)',
+                    border: '1px solid var(--border-strong)',
+                    cursor: retrying ? 'default' : 'pointer',
+                  }}
+                >
+                  {retrying ? 'Retrying…' : 'Retry'}
+                </button>
+              </span>
+            ) : ledeState === 'empty' ? (
               <>A clear slate today. No tasks pending, your inbox is empty, and nothing is mid-flight. A rare kind of quiet.</>
             ) : (
               <>
@@ -138,7 +175,7 @@ function Hero({
                 {overdueN > 0 && (
                   <>
                     <Stat n={overdueN} color="var(--status-red)" />{' '}
-                    <Link href="/tasks?filter=overdue" style={{
+                    <Link href="/tasks?view=my&dueDate=overdue" style={{
                       color: 'var(--text-secondary)', textDecoration: 'underline',
                       textDecorationColor: 'var(--border-strong)', textUnderlineOffset: 3,
                     }}>overdue</Link>,{' '}
@@ -159,12 +196,6 @@ function Hero({
                     across {core?.unread_spaces.length ?? 0} space{(core?.unread_spaces.length ?? 0) === 1 ? '' : 's'}.
                   </>
                 )}
-                {doneThisWeek > 0 && (
-                  <>{' '}You've shipped{' '}
-                    <Stat n={doneThisWeek} color="var(--status-green)" />{' '}
-                    this week.
-                  </>
-                )}
               </>
             )}
           </p>
@@ -180,6 +211,7 @@ function Hero({
               }}
             >
               {attention.map((item) => {
+                const displayTitle = formatAttentionTitle(item);
                 const chip = (
                   <span
                     style={{
@@ -188,7 +220,7 @@ function Hero({
                       whiteSpace: 'nowrap',
                     }}
                   >
-                    {item.title}
+                    {displayTitle}
                   </span>
                 );
                 const chipStyle = {
@@ -215,7 +247,7 @@ function Hero({
                     <span
                       key={`${item.kind}:static:${item.title}`}
                       style={chipStyle}
-                      title={item.title}
+                      title={displayTitle}
                     >
                       {chip}
                     </span>
@@ -229,7 +261,7 @@ function Hero({
                   style={{
                     ...chipStyle,
                   }}
-                  title={item.title}
+                  title={displayTitle}
                 >
                   {chip}
                 </Link>
@@ -240,7 +272,7 @@ function Hero({
         </div>
 
         <div
-          className="grid w-full grid-cols-5 gap-2 p-2 md:flex md:w-auto md:flex-wrap md:items-center md:justify-end md:gap-1.5 md:p-1"
+          className={`grid w-full ${isGuest ? 'grid-cols-4' : 'grid-cols-5'} gap-2 p-2 md:flex md:w-auto md:flex-wrap md:items-center md:justify-end md:gap-1.5 md:p-1`}
           style={{
             borderRadius: 14,
             background: 'color-mix(in srgb, var(--bg-surface) 88%, black 12%)',
@@ -286,20 +318,24 @@ function Hero({
               </Link>
             );
           })}
-          <span className="hidden md:block" style={{ width: 1, height: 20, background: 'var(--border-default)', margin: '0 2px' }} />
-          <button onClick={onStandup} disabled={standupGenerating} className="fc-btn" style={{
-            display: 'flex', alignItems: 'center', justifyContent: 'center', gap: 6,
-            minHeight: 44,
-            minWidth: 44,
-            padding: '10px 12px', borderRadius: 10,
-            fontSize: 12, fontWeight: 500,
-            color: hasStandup ? 'var(--status-amber)' : 'var(--text-secondary)',
-            background: hasStandup ? 'rgba(245, 158, 11, 0.08)' : 'transparent',
-            border: 'none', cursor: 'pointer',
-          }} aria-label="Standup" title="Standup">
-            {standupGenerating ? <Loader2 size={13} className="animate-spin" /> : <Sunrise size={13} strokeWidth={1.8} />}
-            <span className="hidden md:inline">Standup</span>
-          </button>
+          {!isGuest && (
+            <>
+              <span className="hidden md:block" style={{ width: 1, height: 20, background: 'var(--border-default)', margin: '0 2px' }} />
+              <button onClick={onStandup} disabled={standupGenerating} className="fc-btn" style={{
+                display: 'flex', alignItems: 'center', justifyContent: 'center', gap: 6,
+                minHeight: 44,
+                minWidth: 44,
+                padding: '10px 12px', borderRadius: 10,
+                fontSize: 12, fontWeight: 500,
+                color: hasStandup ? 'var(--status-amber)' : 'var(--text-secondary)',
+                background: hasStandup ? 'rgba(245, 158, 11, 0.08)' : 'transparent',
+                border: 'none', cursor: 'pointer',
+              }} aria-label="Standup" title="Standup">
+                {standupGenerating ? <Loader2 size={13} className="animate-spin" /> : <Sunrise size={13} strokeWidth={1.8} />}
+                <span className="hidden md:inline">Standup</span>
+              </button>
+            </>
+          )}
           <span className="hidden md:block" style={{ width: 1, height: 20, background: 'var(--border-default)', margin: '0 2px' }} />
           <button onClick={onToggleEdit} className="fc-btn" style={{
             display: 'flex', alignItems: 'center', justifyContent: 'center', gap: 6,
@@ -321,11 +357,11 @@ function Hero({
 }
 
 function EditBar({
-  onAdd, onReset,
-}: { onAdd: () => void; onReset: () => void }) {
+  onAdd, onReset, addButtonRef,
+}: { onAdd: () => void; onReset: () => void; addButtonRef: RefObject<HTMLButtonElement | null> }) {
   return (
     <div style={{
-      display: 'flex', alignItems: 'center', gap: 10,
+      display: 'flex', alignItems: 'center', flexWrap: 'wrap', gap: 10,
       padding: '10px 14px', marginBottom: 14,
       borderRadius: 10,
       background: 'var(--bg-surface)',
@@ -344,24 +380,35 @@ function EditBar({
         Drag the header of a widget to move it. Grab the bottom-right corner to resize.
       </span>
       <span style={{ flex: 1 }} />
-      <button onClick={onAdd} style={{
-        display: 'flex', alignItems: 'center', gap: 6,
-        padding: '6px 12px', borderRadius: 7,
-        fontSize: 12, fontWeight: 500,
-        color: 'white', background: 'var(--primary-container)',
-        border: 'none', cursor: 'pointer',
-      }}>
+      <button
+        ref={addButtonRef}
+        type="button"
+        onClick={onAdd}
+        className="dash-touch-target"
+        style={{
+          display: 'flex', alignItems: 'center', gap: 6,
+          padding: '6px 12px', borderRadius: 7,
+          fontSize: 12, fontWeight: 500,
+          color: 'white', background: 'var(--accent-fill)',
+          border: 'none', cursor: 'pointer',
+        }}
+      >
         <Plus size={13} strokeWidth={1.8} />
         Add widget
       </button>
-      <button onClick={onReset} className="fc-btn" style={{
-        display: 'flex', alignItems: 'center', gap: 6,
-        padding: '6px 12px', borderRadius: 7,
-        fontSize: 12, fontWeight: 500,
-        color: 'var(--text-secondary)',
-        background: 'transparent',
-        border: '1px solid var(--border-default)', cursor: 'pointer',
-      }}>
+      <button
+        type="button"
+        onClick={onReset}
+        className="fc-btn dash-touch-target"
+        style={{
+          display: 'flex', alignItems: 'center', gap: 6,
+          padding: '6px 12px', borderRadius: 7,
+          fontSize: 12, fontWeight: 500,
+          color: 'var(--text-secondary)',
+          background: 'transparent',
+          border: '1px solid var(--border-default)', cursor: 'pointer',
+        }}
+      >
         <RotateCcw size={13} strokeWidth={1.8} />
         Reset
       </button>
@@ -371,27 +418,70 @@ function EditBar({
 
 function DashboardBody() {
   const { user } = useAuth();
-  const { loading, core, widgetContext, setStandup } = useDashboardData();
+  const { loading, core, widgetContext, setStandup, setStandupHandler } = useDashboardData();
   const [standupOpen, setStandupOpen] = useState(false);
   const [standupGenerating, setStandupGenerating] = useState(false);
+  const [standupError, setStandupError] = useState<string | null>(null);
+  const [standupForbidden, setStandupForbidden] = useState(false);
   const [editMode, setEditMode] = useState(false);
   const [addOpen, setAddOpen] = useState(false);
+  const addButtonRef = useRef<HTMLButtonElement>(null);
+  const standupPanelRef = useRef<HTMLDivElement>(null);
+  const standupOpenerRef = useRef<HTMLElement | null>(null);
 
+  const isGuest = isGuestRole(user?.role);
   const isManager = user?.role === 'owner' || user?.role === 'admin';
   const { layout, setLayout, reset } = useLayoutStorage(user?.id, isManager);
 
-  const handleStandup = async () => {
+  const closeStandup = useCallback(() => setStandupOpen(false), []);
+  useDialogA11y({
+    open: standupOpen,
+    onClose: closeStandup,
+    panelRef: standupPanelRef,
+    returnFocusRef: standupOpenerRef,
+  });
+
+  const handleStandup = useCallback(async () => {
+    if (
+      typeof document !== 'undefined' &&
+      document.activeElement instanceof HTMLElement &&
+      !standupPanelRef.current?.contains(document.activeElement)
+    ) {
+      standupOpenerRef.current = document.activeElement;
+    }
+    if (isGuest) {
+      setStandupForbidden(true);
+      setStandupError('Only workspace members can view or generate the daily standup.');
+      setStandupOpen(true);
+      return;
+    }
+    setStandupError(null);
+    setStandupForbidden(false);
     if (!core?.standup) {
       setStandupGenerating(true);
       try {
-        const s = await widgetContext.api.generateStandup();
-        if (s) setStandup(s);
+        const res = await widgetContext.api.generateStandupResult();
+        if (res.ok) {
+          if (res.data) setStandup(res.data);
+        } else if (res.status === 403) {
+          setStandupForbidden(true);
+          setStandupError('Only workspace members can view or generate the daily standup.');
+        } else if (res.status === 409) {
+          setStandupError('Today’s standup is already being generated. Try again in a moment.');
+        } else {
+          setStandupError(res.error || 'Couldn’t generate today’s standup.');
+        }
       } finally {
         setStandupGenerating(false);
       }
     }
     setStandupOpen(true);
-  };
+  }, [isGuest, core?.standup, widgetContext.api, setStandup]);
+
+  useEffect(() => {
+    setStandupHandler(() => { void handleStandup(); });
+    return () => setStandupHandler(null);
+  }, [setStandupHandler, handleStandup]);
 
   const handleRemove = useCallback((instanceId: string) => {
     const stripFrom = (entries?: BreakpointLayoutEntry[]) =>
@@ -414,7 +504,13 @@ function DashboardBody() {
   const handleAdd = useCallback((widgetId: string) => {
     const def = getWidget(widgetId);
     if (!def) return;
-    const maxY = layout.placements.reduce((m, p) => Math.max(m, p.y + p.h), 0);
+    const activePlacements = layout.placements.filter((p) => {
+      const candidate = getWidget(p.widgetId);
+      if (!candidate) return false;
+      if (candidate.visibleWhen && !candidate.visibleWhen(widgetContext)) return false;
+      return true;
+    });
+    const slot = findFirstFreeSlot(activePlacements, def.defaultSize, 12);
     const instanceId = `${widgetId.split('.').pop() ?? 'widget'}-${Date.now()}`;
     setLayout({
       version: 2,
@@ -422,14 +518,14 @@ function DashboardBody() {
         ...layout.placements,
         {
           instanceId, widgetId,
-          x: 0, y: maxY,
+          x: slot.x, y: slot.y,
           w: def.defaultSize.w, h: def.defaultSize.h,
         },
       ],
       responsiveLayouts: layout.responsiveLayouts,
     });
     setAddOpen(false);
-  }, [layout, setLayout]);
+  }, [layout, setLayout, widgetContext]);
 
   const handleLayoutChange = useCallback((next: DashboardLayout) => {
     setLayout(next);
@@ -572,6 +668,83 @@ function DashboardBody() {
           opacity: 0.85;
           box-shadow: 0 0 0 2px var(--accent);
         }
+
+        /* 44px touch targets on phones and coarse pointers without changing desktop. */
+        @media (max-width: 767px), (pointer: coarse) {
+          .dash-touch-target {
+            min-width: 44px !important;
+            min-height: 44px !important;
+            display: inline-flex !important;
+            align-items: center !important;
+            justify-content: center !important;
+          }
+        }
+
+        /* My work stacks by widget container width, not only viewport. */
+        .my-work-container {
+          container-type: inline-size;
+          container-name: my-work;
+        }
+        .my-work-grid {
+          display: grid;
+          grid-template-columns: repeat(4, minmax(0, 1fr));
+          gap: 14px;
+          height: 100%;
+        }
+        @container my-work (max-width: 640px) {
+          .my-work-grid {
+            grid-template-columns: repeat(2, minmax(0, 1fr));
+            height: auto;
+          }
+        }
+        @container my-work (max-width: 420px) {
+          .my-work-grid {
+            grid-template-columns: 1fr;
+            height: auto;
+          }
+        }
+
+        /* Today keeps task titles readable on narrow containers by stacking metadata. */
+        .today-widget-container {
+          container-type: inline-size;
+          container-name: today-widget;
+        }
+        .today-task-body {
+          flex: 1;
+          min-width: 0;
+          display: flex;
+          align-items: center;
+          gap: 10px;
+        }
+        .today-task-title {
+          flex: 1;
+          min-width: 0;
+          overflow: hidden;
+          text-overflow: ellipsis;
+          white-space: nowrap;
+        }
+        .today-task-meta {
+          display: inline-flex;
+          align-items: center;
+          gap: 8px;
+          flex-shrink: 0;
+        }
+        @container today-widget (max-width: 440px) {
+          .today-task-body {
+            flex-direction: column;
+            align-items: flex-start;
+            gap: 4px;
+          }
+          .today-task-title {
+            white-space: normal;
+            display: -webkit-box;
+            -webkit-line-clamp: 2;
+            -webkit-box-orient: vertical;
+          }
+          .today-task-meta {
+            flex-wrap: wrap;
+          }
+        }
       `}</style>
 
       <div style={{ width: '100%', maxWidth: 1320, margin: '0 auto', padding: '0 24px 64px' }}>
@@ -580,6 +753,7 @@ function DashboardBody() {
           onStandup={handleStandup}
           standupGenerating={standupGenerating}
           hasStandup={!!core?.standup}
+          isGuest={isGuest}
           editMode={editMode}
           onToggleEdit={() => setEditMode(e => !e)}
         />
@@ -587,7 +761,7 @@ function DashboardBody() {
         <StarterCards />
 
         {editMode && (
-          <EditBar onAdd={() => setAddOpen(true)} onReset={handleReset} />
+          <EditBar onAdd={() => setAddOpen(true)} onReset={handleReset} addButtonRef={addButtonRef} />
         )}
 
         <DashboardGrid
@@ -606,6 +780,7 @@ function DashboardBody() {
         layout={layout}
         ctx={widgetContext}
         onAdd={handleAdd}
+        returnFocusRef={addButtonRef}
       />
 
       {standupOpen && (
@@ -613,21 +788,29 @@ function DashboardBody() {
           position: 'fixed', inset: 0, zIndex: 100, display: 'grid', placeItems: 'center',
           background: 'rgba(0,0,0,0.5)', backdropFilter: 'blur(4px)',
         }}
-          onClick={e => { if (e.target === e.currentTarget) setStandupOpen(false); }}>
-          <div style={{
-            width: '100%', maxWidth: 520, margin: '0 16px', maxHeight: '70vh',
-            display: 'flex', flexDirection: 'column', borderRadius: 14, overflow: 'hidden',
-            background: 'var(--bg-surface)',
-            border: '1px solid var(--border-default)',
-            boxShadow: '0 8px 30px rgba(0,0,0,0.35)',
-          }}>
+          onClick={e => { if (e.target === e.currentTarget) closeStandup(); }}>
+          <div
+            ref={standupPanelRef}
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby="dashboard-standup-title"
+            tabIndex={-1}
+            style={{
+              width: '100%', maxWidth: 520, margin: '0 16px', maxHeight: '70vh',
+              display: 'flex', flexDirection: 'column', borderRadius: 14, overflow: 'hidden',
+              background: 'var(--bg-surface)',
+              border: '1px solid var(--border-default)',
+              boxShadow: '0 8px 30px rgba(0,0,0,0.35)',
+              outline: 'none',
+            }}
+          >
             <div style={{
               display: 'flex', alignItems: 'center', justifyContent: 'space-between',
               padding: '14px 18px', borderBottom: '1px solid var(--border-default)',
             }}>
               <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
                 <Sunrise size={16} strokeWidth={1.8} style={{ color: 'var(--status-amber)' }} />
-                <h2 style={{ fontSize: 14, fontWeight: 600, color: 'var(--text-primary)' }}>Daily standup</h2>
+                <h2 id="dashboard-standup-title" style={{ fontSize: 14, fontWeight: 600, color: 'var(--text-primary)' }}>Daily standup</h2>
                 {core?.standup && (
                   <span style={{ fontSize: 11, color: 'var(--text-tertiary)', fontFamily: 'var(--font-mono)' }}>
                     {formatMessageTime(core.standup.date)}
@@ -640,7 +823,9 @@ function DashboardBody() {
                 )}
               </div>
               <button
-                onClick={() => setStandupOpen(false)}
+                type="button"
+                onClick={closeStandup}
+                aria-label="Close daily standup"
                 className="inline-flex items-center justify-center"
                 style={{ minWidth: 44, minHeight: 44, color: 'var(--text-tertiary)' }}
               >
@@ -656,14 +841,22 @@ function DashboardBody() {
                   <Loader2 size={16} className="animate-spin" />
                   <span style={{ fontSize: 13 }}>Generating standup…</span>
                 </div>
+              ) : standupForbidden ? (
+                <div style={{ textAlign: 'center', padding: '40px 0' }}>
+                  <p role="alert" style={{ fontSize: 13, color: 'var(--text-secondary)', margin: 0 }}>
+                    {standupError || 'Only workspace members can view or generate the daily standup.'}
+                  </p>
+                </div>
               ) : (
                 <div style={{ textAlign: 'center', padding: '40px 0' }}>
-                  <p style={{ fontSize: 13, color: 'var(--text-tertiary)' }}>No standup generated yet today.</p>
-                  <button onClick={handleStandup}
+                  <p style={{ fontSize: 13, color: 'var(--text-tertiary)' }}>
+                    {standupError || 'No standup generated yet today.'}
+                  </p>
+                  <button onClick={() => { void handleStandup(); }}
                     style={{
                       marginTop: 12, padding: '8px 16px', borderRadius: 8,
                       fontSize: 13, fontWeight: 500, color: 'white',
-                      background: 'var(--primary-container)', border: 'none', cursor: 'pointer',
+                      background: 'var(--accent-fill)', border: 'none', cursor: 'pointer',
                     }}>Generate now</button>
                 </div>
               )}

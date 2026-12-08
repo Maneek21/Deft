@@ -292,17 +292,19 @@ agentEmployeeRoutes.get('/:id/turns', async (c) => {
     const user = c.get('user');
     const id = c.req.param('id');
 
-    // Scope check — the caller must share the employee's org.
+    // Scope check — the caller must share the employee's org and be allowed to see the employee.
+    const viewer = await peopleViewer(user.org_id, user.id);
     const [existing] = await db
       .select({ id: agentEmployees.id, org_id: agentEmployees.org_id, slug: agentEmployees.slug, runtime_kind: agentEmployees.runtime_kind, is_byoa: agentEmployees.is_byoa })
       .from(agentEmployees)
-      .where(eq(agentEmployees.id, id))
+      .where(and(
+        eq(agentEmployees.id, id),
+        eq(agentEmployees.org_id, user.org_id),
+        personVisibleSql(viewer, agentEmployees.user_id),
+      ))
       .limit(1);
     if (!existing) {
       return c.json({ error: 'Agent employee not found', code: 'NOT_FOUND' }, 404);
-    }
-    if (existing.org_id !== user.org_id) {
-      return c.json({ error: 'forbidden', code: 'FORBIDDEN' }, 403);
     }
 
     // Parse ?limit (1..100, default 20).
@@ -395,16 +397,18 @@ agentEmployeeRoutes.get('/:id/heartbeats', async (c) => {
     const user = c.get('user');
     const id = c.req.param('id');
 
+    const viewer = await peopleViewer(user.org_id, user.id);
     const [existing] = await db
       .select({ id: agentEmployees.id, org_id: agentEmployees.org_id })
       .from(agentEmployees)
-      .where(eq(agentEmployees.id, id))
+      .where(and(
+        eq(agentEmployees.id, id),
+        eq(agentEmployees.org_id, user.org_id),
+        personVisibleSql(viewer, agentEmployees.user_id),
+      ))
       .limit(1);
     if (!existing) {
       return c.json({ error: 'Agent employee not found', code: 'NOT_FOUND' }, 404);
-    }
-    if (existing.org_id !== user.org_id) {
-      return c.json({ error: 'forbidden', code: 'FORBIDDEN' }, 403);
     }
 
     const limitRaw = c.req.query('limit');
@@ -440,20 +444,22 @@ agentEmployeeRoutes.get('/:id/heartbeats', async (c) => {
       .orderBy(desc(agentHeartbeatTurns.fired_at))
       .limit(limit);
 
-    // Cost summary — sum of cost_cents over the last 24h.
-    const [costSummary] = await db
-      .select({
-        total_cents: sql<number>`COALESCE(SUM(${agentHeartbeatTurns.cost_cents}), 0)::int`,
-        total_actions: sql<number>`COALESCE(SUM(${agentHeartbeatTurns.action_count}), 0)::int`,
-        turn_count: sql<number>`COUNT(*)::int`,
-      })
-      .from(agentHeartbeatTurns)
-      .where(
-        and(
-          eq(agentHeartbeatTurns.agent_employee_id, id),
-          sql`${agentHeartbeatTurns.fired_at} > NOW() - INTERVAL '24 hours'`,
-        ),
-      );
+    // Cost summary — sum of cost_cents over the last 24h (null for guests).
+    const [costSummary] = viewer.guest
+      ? [null]
+      : await db
+          .select({
+            total_cents: sql<number>`COALESCE(SUM(${agentHeartbeatTurns.cost_cents}), 0)::int`,
+            total_actions: sql<number>`COALESCE(SUM(${agentHeartbeatTurns.action_count}), 0)::int`,
+            turn_count: sql<number>`COUNT(*)::int`,
+          })
+          .from(agentHeartbeatTurns)
+          .where(
+            and(
+              eq(agentHeartbeatTurns.agent_employee_id, id),
+              sql`${agentHeartbeatTurns.fired_at} > NOW() - INTERVAL '24 hours'`,
+            ),
+          );
 
     // The summary (a slice of the heartbeat prompt, which carries the
     // employee's tasks and room messages) and the outcome reason (dispatcher
@@ -463,11 +469,16 @@ agentEmployeeRoutes.get('/:id/heartbeats', async (c) => {
     const canSeeDiagnostics = user.role === 'owner' || user.role === 'admin';
     return c.json({
       turns: turns.map((turn) => ({
-        ...turn, summary: null, outcome_reason: canSeeDiagnostics ? turn.outcome_reason : null,
+        ...turn,
+        cost_cents: viewer.guest ? null : turn.cost_cents,
+        summary: null,
+        outcome_reason: canSeeDiagnostics ? turn.outcome_reason : null,
         ...(turn.summary ? { summary_hidden: true as const } : {}),
       })),
       limit,
-      cost_summary_24h: costSummary ?? { total_cents: 0, total_actions: 0, turn_count: 0 },
+      cost_summary_24h: viewer.guest
+        ? null
+        : (costSummary ?? { total_cents: 0, total_actions: 0, turn_count: 0 }),
     });
   } catch (err) {
     console.error('Failed to list heartbeat turns:');
@@ -492,16 +503,18 @@ agentEmployeeRoutes.get('/:id/turns/:turn_id/receipt', async (c) => {
     const id = c.req.param('id');
     const turnId = c.req.param('turn_id');
 
+    const viewer = await peopleViewer(user.org_id, user.id);
     const [employee] = await db
       .select({ id: agentEmployees.id, org_id: agentEmployees.org_id })
       .from(agentEmployees)
-      .where(eq(agentEmployees.id, id))
+      .where(and(
+        eq(agentEmployees.id, id),
+        eq(agentEmployees.org_id, user.org_id),
+        personVisibleSql(viewer, agentEmployees.user_id),
+      ))
       .limit(1);
     if (!employee) {
       return c.json({ error: 'Agent employee not found', code: 'NOT_FOUND' }, 404);
-    }
-    if (employee.org_id !== user.org_id) {
-      return c.json({ error: 'forbidden', code: 'FORBIDDEN' }, 403);
     }
 
     const [turn] = await db
@@ -2764,11 +2777,16 @@ agentEmployeeRoutes.get('/:id/activity', async (c) => {
     const user = c.get('user');
     const id = c.req.param('id');
 
-    // Verify employee belongs to org
+    // Verify employee belongs to org and is visible to viewer
+    const viewer = await peopleViewer(user.org_id, user.id);
     const [existing] = await db
       .select()
       .from(agentEmployees)
-      .where(and(eq(agentEmployees.id, id), eq(agentEmployees.org_id, user.org_id)))
+      .where(and(
+        eq(agentEmployees.id, id),
+        eq(agentEmployees.org_id, user.org_id),
+        personVisibleSql(viewer, agentEmployees.user_id),
+      ))
       .limit(1);
 
     if (!existing) {

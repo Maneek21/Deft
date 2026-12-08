@@ -386,7 +386,7 @@ function OwnerConnectionSettings({ ownerId, orgId, onSetupComplete, ...props }: 
             <p>Saved attachments are encrypted. Only you can download them while your account access remains active. Expired or removed copies cannot be recovered from Deft.</p>
           </div></details>
         </> : <p>The approved operator may perform this action for your account. Each action still requires your confirmation; agent requests require a separate permission and your approval. An uncertain result is not retried automatically.</p>}
-        <div className="flex flex-wrap gap-2 border-t pt-3" style={{ borderColor: 'var(--border-default)' }}><button type="button" className="deft-pill" style={{ minHeight: 44, background: 'var(--primary-container)', color: 'var(--on-primary-container)' }} disabled={busy || disabled} onClick={() => void activate()}>{busy ? 'Saving access…' : 'Allow access'}</button>
+        <div className="flex flex-wrap gap-2 border-t pt-3" style={{ borderColor: 'var(--border-default)' }}><button type="button" className="deft-pill" style={{ minHeight: 44, background: 'var(--accent-fill)', color: 'var(--on-primary-container)' }} disabled={busy || disabled} onClick={() => void activate()}>{busy ? 'Saving access…' : 'Allow access'}</button>
           <button type="button" className="deft-pill" style={{ minHeight: 44 }} disabled={busy} onClick={() => setReview(null)}>Cancel</button></div>
       </section> : <div className="space-y-3">
         {binding && <p className="text-sm leading-6" style={{ color: 'var(--text-secondary)' }}>Account records are allowed {binding.consent_lifetime==='until_revoked'?'until revoked':`until ${new Date(binding.consent_expires_at!).toLocaleString()}`}. Action permissions are reviewed separately.</p>}

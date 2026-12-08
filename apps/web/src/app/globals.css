@@ -43,8 +43,8 @@
 
   /* ── Primary — Muted Violet ────────────────────────────────── */
   --primary: #C8BFFF;
-  /* DOCS-UI verify V21 follow-up: was #9080FA (white text 3.16:1); white on it is now 4.58:1. */
-  --primary-container: #715CF8;
+  /* As on master (164). White text does not sit on this: a fill under white text is --accent-fill. */
+  --primary-container: #9080FA;
   --primary-fixed: #E5DEFF;
   --primary-fixed-dim: #C8BFFF;
   --on-primary: #2D0E94;
@@ -106,11 +106,14 @@
   --text-secondary: var(--on-surface-variant);
   --text-tertiary: var(--outline);
   --text-inverse: var(--on-primary-container);
-  /* V21 follow-up: the accent stays #9080FA as a text colour on dark surfaces (5.88:1 on --surface); a fill
-     under white text uses --primary-container. The light theme keeps --accent = --primary-container. */
-  --accent: #9080FA;
+  /* As on master (164): the accent is --primary-container in both themes, #9080FA here (5.88:1 as text on
+     --surface). A fill under white text uses --accent-fill (164 P11), never this. */
+  --accent: var(--primary-container);
   --accent-light: var(--accent-subtle);
   --accent-hover: #9D8FF7;
+  /* Fill behind white text (buttons, active pills, badges): 5.3:1 against
+     white. --accent stays as is; it is also text on dark surfaces (164 P11). */
+  --accent-fill: #6756E0;
   --accent-muted: rgba(144, 128, 250, 0.15);
   --accent-subtle: rgba(144, 128, 250, 0.12); /* V21: the accent text on it 4.39 -> 4.60:1 */
   --muted: var(--outline);
@@ -141,7 +144,7 @@
   --warning: var(--status-amber);
   --warning-subtle: rgba(245,166,35,0.14);
   --success: var(--status-green);
-  --avatar-bg: var(--primary-container);
+  --avatar-bg: var(--accent-fill);
   --muted-bg: var(--surface-container);
   --shadow-sm: 0 1px 2px rgba(0,0,0,0.2);
   --shadow-md: 0 4px 12px rgba(0,0,0,0.3);
@@ -177,9 +180,10 @@
   --error: #B3261E;
   --outline: #686873; /* V21: was #7E7E8A (3.56-4.01:1) */
   --outline-variant: #D5D5DD;
-  /* V21: was #6A59E0 and #7C6BF0 (selected nav 4.16:1, white on the fill 4.02:1). */
+  /* V21: --primary was #6A59E0 (selected nav 4.16:1). --primary-container is as on master (164); a fill under
+     white text is --accent-fill. */
   --primary: #5F4EDB;
-  --primary-container: #6250E0;
+  --primary-container: #7C6BF0;
   --on-primary-container: #FFFFFF;
   --accent: var(--primary-container);
   --ghost-border: rgba(20,20,30,0.08);
@@ -187,6 +191,7 @@
   --glass-bg: rgba(255, 255, 255, 0.84);
   --glass-shadow: 0 18px 44px rgba(20, 20, 30, 0.13);
   --accent-hover: #6F5EEA;
+  --accent-fill: #6A59E0; /* 5.1:1 against white */
   --accent-muted: rgba(124, 107, 240, 0.12);
   --accent-subtle: rgba(124, 107, 240, 0.12);
   --danger-subtle: rgba(229,72,77,0.10);
@@ -353,13 +358,14 @@ input:focus, textarea:focus {
   flex-shrink: 0;
 }
 
-.deft-pill:hover { opacity: 0.88; }
+/* Pills darken on hover rather than fade: a fade lets the page show through
+   a filled pill and drops its white text below 4.5:1 (4.07:1 at 0.88). */
+.deft-pill:hover { filter: brightness(0.92); }
 
 .deft-pill[data-active="true"],
 .deft-pill-active {
   color: #fff;
-  /* V21 review: a fill under white text is --primary-container (--accent is the text violet). */
-  background: var(--primary-container);
+  background: var(--accent-fill);
   border-color: transparent;
 }
 
@@ -405,7 +411,7 @@ input:focus, textarea:focus {
   white-space: nowrap;
 }
 .deft-btn-sm { min-height: 30px; }
-.deft-btn-primary { background: var(--primary-container); color: var(--on-primary-container); font-weight: 600; }
+.deft-btn-primary { background: var(--accent-fill); color: var(--on-primary-container); font-weight: 600; }
 .deft-btn-secondary { background: var(--surface-container-high); border-color: var(--outline-variant); color: var(--on-surface); }
 .deft-btn-ghost { background: transparent; color: var(--on-surface-variant); }
 .deft-btn-danger { color: var(--danger); }
@@ -655,7 +661,7 @@ input:focus, textarea:focus {
   width: 19px;
   height: 19px;
   border-radius: 6px;
-  background: var(--primary-container);
+  background: var(--accent-fill);
   color: var(--on-primary-container);
   font-size: 11px;
 }

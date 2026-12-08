@@ -28,6 +28,7 @@ import { canManageAgent, OWNER_ONLY_AGENT_NOTE, type AgentManagement } from '@/l
 const MODEL_PRICING: Record<string, { input: number; output: number }> = {
   'anthropic/claude-opus-4-6': { input: 15, output: 75 },
   'anthropic/claude-sonnet-4-6': { input: 3, output: 15 },
+  'anthropic/claude-sonnet-5-5': { input: 2, output: 10 },
   'anthropic/claude-haiku-4-5-20251001': { input: 0.8, output: 4 },
 };
 
@@ -416,7 +417,7 @@ export default function AgentSettingsPage() {
             href="/settings/agent-employees/create"
             data-testid="connect-agent"
             className="px-3 py-1.5 rounded-lg text-[12px] font-medium"
-            style={{ background: 'var(--primary-container)', color: 'white' }}
+            style={{ background: 'var(--accent-fill)', color: 'white' }}
           >
             Connect agent
           </a>
@@ -462,7 +463,7 @@ export default function AgentSettingsPage() {
                   />
                   <div
                     className="w-9 h-9 rounded-full flex items-center justify-center text-[12px] font-medium text-white flex-shrink-0 relative z-10 pointer-events-none"
-                    style={{ background: 'var(--primary-container)' }}
+                    style={{ background: 'var(--accent-fill)' }}
                   >
                     {emp.name.charAt(0).toUpperCase()}
                   </div>
@@ -517,7 +518,7 @@ export default function AgentSettingsPage() {
                       onClick={(e) => e.stopPropagation()}
                       className="text-[10px] px-2 py-0.5 rounded-full font-medium flex-shrink-0 relative z-10"
                       style={{
-                        background: 'var(--primary-container)',
+                        background: 'var(--accent-fill)',
                         color: 'white',
                       }}
                       data-testid={`employee-pending-${emp.slug}`}
@@ -768,7 +769,7 @@ export default function AgentSettingsPage() {
             >
               <div
                 className="w-10 h-10 rounded-full flex items-center justify-center text-[13px] font-medium text-white"
-                style={{ background: 'var(--primary-container)' }}
+                style={{ background: 'var(--accent-fill)' }}
               >
                 {drawerEmp.name.charAt(0).toUpperCase()}
               </div>
@@ -957,7 +958,7 @@ export default function AgentSettingsPage() {
                   ? 'var(--success)'
                   : t.kind === 'error'
                   ? 'var(--danger-fill)'
-                  : 'var(--primary-container)',
+                  : 'var(--accent-fill)',
               color: 'white',
               boxShadow: 'var(--glass-shadow)',
             }}
@@ -1086,7 +1087,7 @@ function SaveAsTemplateModal({
             onClick={submit}
             disabled={saving || !slug || !name}
             className="rounded px-3 py-1.5 text-[12px] font-medium text-white disabled:opacity-50"
-            style={{ background: 'var(--primary-container)' }}
+            style={{ background: 'var(--accent-fill)' }}
           >
             {saving ? 'Saving…' : 'Save template'}
           </button>

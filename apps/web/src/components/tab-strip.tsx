@@ -9,6 +9,8 @@ type Props = HTMLAttributes<HTMLDivElement> & {
 /**
  * Horizontally-scrollable strip with a right-edge mask-fade affordance.
  * Use for tab bars, chip rows, or any chrome where mobile users would otherwise miss off-screen content.
+ * It has no role of its own: a caller whose children are role="tab" passes
+ * role="tablist" (a tablist without tabs fails WCAG, 164 P11).
  */
 export function TabStrip({ children, fade = true, className = '', ...rest }: Props) {
   const fadeStyle = fade
@@ -19,7 +21,6 @@ export function TabStrip({ children, fade = true, className = '', ...rest }: Pro
     : undefined;
   return (
     <div
-      role="tablist"
       className={`flex gap-1.5 overflow-x-auto overflow-y-hidden no-scrollbar ${className}`}
       style={fadeStyle}
       {...rest}

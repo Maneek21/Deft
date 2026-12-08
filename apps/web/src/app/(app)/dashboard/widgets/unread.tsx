@@ -7,15 +7,21 @@ import { initials } from '../lib/shared';
 import { stripHtml } from '@/lib/strip-html';
 
 function UnreadWidget(_props: WidgetProps) {
-  const { core } = useDashboardData();
-  if (!core) return null;
+  const { core, coreError } = useDashboardData();
+  if (coreError || !core) {
+    return (
+      <p role="alert" style={{ fontSize: 12, color: 'var(--text-tertiary)', margin: 0 }}>
+        Couldn’t load unread messages.
+      </p>
+    );
+  }
   if (core.unread_spaces.length === 0) {
     return <p style={{ fontSize: 12, color: 'var(--text-tertiary)', margin: 0 }}>All caught up.</p>;
   }
   return (
     <div style={{ display: 'flex', flexDirection: 'column', gap: 1 }}>
       {core.unread_spaces.slice(0, 6).map(s => (
-        <Link key={s.space_id} href="/chat" style={{
+        <Link key={s.space_id} href={`/chat?space=${encodeURIComponent(s.space_id)}`} style={{
           display: 'flex', alignItems: 'center', gap: 10,
           padding: '7px 8px', marginLeft: -8, marginRight: -8,
           borderRadius: 7, textDecoration: 'none', color: 'inherit',
@@ -34,7 +40,7 @@ function UnreadWidget(_props: WidgetProps) {
             <span style={{
               display: 'grid', placeItems: 'center', width: 22, height: 22,
               borderRadius: 6, flexShrink: 0,
-              background: 'rgba(255,255,255,0.04)',
+              background: 'var(--bg-hover)',
               color: 'var(--text-secondary)',
             }}><Hash size={11} /></span>
           )}

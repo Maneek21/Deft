@@ -13,6 +13,8 @@
 import { useCallback, useEffect, useState } from 'react';
 import type { DashboardLayout, WidgetPlacement } from './widget-types';
 import { buildDefaultLayout } from '../grid/default-layout';
+import { allWidgets, getWidget } from './registry';
+import { sanitizeSavedLayout } from './dashboard-helpers';
 
 const storageKey = (userId: string) => `dashboard4:layout:${userId}`;
 
@@ -40,7 +42,10 @@ export function useLayoutStorage(userId: string | undefined, isManager: boolean)
   useEffect(() => {
     if (!userId) return;
     const saved = safeParse(localStorage.getItem(storageKey(userId)));
-    if (saved) setLayout(saved);
+    const sanitized = saved && allWidgets().length > 0
+      ? sanitizeSavedLayout(saved, (id) => Boolean(getWidget(id)))
+      : saved;
+    if (sanitized) setLayout(sanitized);
     setHydrated(true);
   }, [userId]);
 
