@@ -1616,6 +1616,72 @@ test('Drive Home (e): at 390×844 with touch the stars and the cards are 44×44 
   }
 });
 
+// #710 gate (orchestrator 8 Dec): the Home list's name links carry deft-row-link, whose touch-only ::after fills the
+// nearest positioned ancestor. On the file page that was the whole page (#708, 2e5490ee0). Here it must stay in its
+// own row: every tap on a row's name reaches that row's link, its star takes its own tap, and nothing outside the
+// table is covered.
+test('Drive Home (g): at 390×844 with touch each Recent row takes its own tap, its star its own, and the row link covers nothing outside its row', async () => {
+  const browser = await launch();
+  try {
+    const { tab, starWrites } = await openIndex(browser, { userRole: 'member', width: 390, height: 844, touch: true, home: {
+      files: true,
+      recentDocuments: [
+        homeDoc({ id: 'notes', title: 'Notes', last_edited_at: '2026-12-07T09:00:00.000Z' }),
+        homeDoc({ id: 'plan', title: 'Launch plan with a long name that has to truncate at phone width', last_edited_at: '2026-12-06T09:00:00.000Z' }),
+      ],
+      recentFiles: [homeFile({ id: 'brief', name: 'brief.pdf', updated_at: '2026-12-07T10:00:00.000Z' })],
+    } });
+    const table = tab.getByRole('table', { name: 'Recent' });
+    await table.waitFor();
+    await table.locator('[data-home-open]').nth(2).waitFor();
+    const report = await table.evaluate((el: Element) => {
+      const reach = (x: number, y: number) => document.elementFromPoint(x, y);
+      const rows = [...el.querySelectorAll('tbody tr')].map((row) => {
+        const box = row.getBoundingClientRect();
+        const link = row.querySelector('a[data-home-open]')!;
+        const star = row.querySelector('[data-star]')!;
+        const starBox = star.getBoundingClientRect();
+        const midY = box.y + box.height / 2;
+        return {
+          name: link.textContent?.trim() ?? '',
+          height: box.height,
+          // The name, the empty space after it and line 2 all open this row's own item.
+          nameTap: reach(box.x + 12, midY)?.closest('a[data-home-open]') === link,
+          blankTap: reach(starBox.x - 8, midY)?.closest('a[data-home-open]') === link,
+          topEdge: reach(box.x + box.width / 2, box.y + 2)?.closest('tr') === row,
+          bottomEdge: reach(box.x + box.width / 2, box.bottom - 2)?.closest('tr') === row,
+          starTap: reach(starBox.x + starBox.width / 2, starBox.y + starBox.height / 2)?.closest('[data-star]') === star,
+        };
+      });
+      const tableBox = el.getBoundingClientRect();
+      // Just above and just below the table: no row link there.
+      const above = reach(tableBox.x + tableBox.width / 2, tableBox.y - 6)?.closest('a[data-home-open]') ?? null;
+      const below = reach(tableBox.x + tableBox.width / 2, tableBox.bottom + 6)?.closest('a[data-home-open]') ?? null;
+      return { rows, above: above === null, below: below === null };
+    });
+    assert.equal(report.rows.length, 3, 'two documents and one file');
+    for (const row of report.rows) {
+      assert.ok(row.height >= 44, `${row.name}: the row is at least 44 px tall (${row.height})`);
+      assert.ok(row.nameTap, `${row.name}: a tap on the name reaches its own link`);
+      assert.ok(row.blankTap, `${row.name}: a tap in the row's empty space reaches its own link`);
+      assert.ok(row.topEdge && row.bottomEdge, `${row.name}: the row's edges belong to the row`);
+      assert.ok(row.starTap, `${row.name}: the star takes its own tap`);
+    }
+    assert.ok(report.above, 'nothing above the table is covered by a row link');
+    assert.ok(report.below, 'nothing below the table is covered by a row link');
+
+    // A real tap on the file's star stars it and stays on Drive Home.
+    await table.getByRole('row').filter({ hasText: 'brief.pdf' }).locator('[data-star]').tap();
+    const end = Date.now() + 6000;
+    while (!starWrites.includes('POST file:brief') && Date.now() < end) await tab.waitForTimeout(50);
+    assert.ok(starWrites.includes('POST file:brief'), `the star tap starred the file (${starWrites.join(', ')})`);
+    assert.equal(new URL(tab.url()).pathname, '/drive', 'the star tap did not open the file');
+    await tab.close();
+  } finally {
+    await browser.close();
+  }
+});
+
 test('Drive Home (f): /drive/favorites keeps the starred documents when the starred files fail; /drive/shared lists what is shared', async () => {
   const browser = await launch();
   try {
