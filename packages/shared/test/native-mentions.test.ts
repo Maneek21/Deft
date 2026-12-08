@@ -207,6 +207,23 @@ test('preview text: with a length limit, a name is shown whole or not at all', (
   assert.equal(nativeMentionTokensToText(tooLong, previewLabel), `${'x'.repeat(70)} @Ada Lovelace and more`);
 });
 
+test('preview text: with a length limit, an emoji at the cut is whole or left out', () => {
+  const party = '🎉';
+  assert.equal(party.length, 2, 'the emoji takes two characters of the count');
+  // The limit falls between its two halves: it goes whole, with the space before it.
+  assert.equal(nativeMentionTokensToText(`Done ${party} today`, previewLabel, 6), 'Done');
+  // It fits: it stays.
+  assert.equal(nativeMentionTokensToText(`Done ${party} today`, previewLabel, 7), `Done ${party}`);
+  // Never half an emoji at the end, wherever the limit falls.
+  const half = /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/;
+  const text = `ab${party}cd${party}${party}ef [[deft:person:user-1]] ${party}${party} end`;
+  for (let limit = 0; limit <= 40; limit += 1) {
+    const shown = nativeMentionTokensToText(text, previewLabel, limit);
+    assert.ok(shown.length <= limit, `limit ${limit}: at most ${limit} characters`);
+    assert.equal(half.test(shown), false, `limit ${limit}: no half emoji in ${JSON.stringify(shown)}`);
+  }
+});
+
 test('preview text: the references to resolve are the tokens it replaces, once each, in order', () => {
   assert.deepEqual(nativeMentionTextRefs(
     '[[deft:person:user-1]] [[deft:task:task-42]] @[[deft:person:user-1]] \\[[deft:person:literal]] [[deft:calendar:x]] [[deft:person:cut'),

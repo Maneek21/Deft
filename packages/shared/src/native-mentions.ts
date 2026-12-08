@@ -297,6 +297,17 @@ const CUT_OFF_ID_PATTERN = /^(?:[A-Za-z0-9][A-Za-z0-9._:-]{0,255}\]?)?$/;
  * length. Only the very end counts, and only text that could still become a
  * token: `[[`, `[[deft:pers`, `[[deft:person:abc]`. A lone `[` stays.
  */
+/**
+ * Whether cutting `text` at `at` would fall between the two halves of one
+ * character (an emoji, say, which takes two places in a string's length).
+ */
+export function cutsCharacterInHalf(text: string, at: number): boolean {
+  if (at <= 0 || at >= text.length) return false;
+  const before = text.charCodeAt(at - 1);
+  const after = text.charCodeAt(at);
+  return before >= 0xd800 && before <= 0xdbff && after >= 0xdc00 && after <= 0xdfff;
+}
+
 function cutOffTokenStart(content: string): number {
   const start = content.lastIndexOf('[[');
   if (start < 0 || content[start - 1] === '\\') return content.length;
@@ -364,8 +375,8 @@ export function nativeMentionTextRefs(content: string): NativeMentionRef[] {
  *
  * With a `limit`, the text is at most that many characters, counted as shown:
  * a stored token is never cut, and a name (or kind) that would cross the
- * limit is left out whole. Text is cut where the limit falls, and a label
- * past the limit is not asked for.
+ * limit is left out whole. Text is cut where the limit falls (before an
+ * emoji the limit would split), and a label past the limit is not asked for.
  */
 export function nativeMentionTokensToText(
   content: string, label: (ref: NativeMentionRef) => string | null | undefined, limit?: number,
@@ -381,7 +392,8 @@ export function nativeMentionTokensToText(
   let full = false;
   const addText = (text: string) => {
     if (length + text.length > room) {
-      chunks.push(text.slice(0, room - length));
+      const keep = room - length;
+      chunks.push(text.slice(0, cutsCharacterInHalf(text, keep) ? keep - 1 : keep));
       length = room;
       full = true;
     } else {

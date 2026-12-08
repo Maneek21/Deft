@@ -87,7 +87,7 @@ test('only the start of a long message is read: one lookup for all the texts, an
 
 test('a message that opens with many mentions shows the names that fit, and nothing of a token the read stopped in', async () => {
   const { resolve } = namesFor();
-  // Each stored token is 20 characters and each name 13: the read stops inside a token long before 80 names are needed.
+  // Each stored token is 19 characters and each name 13: the read stops inside a token long before 80 names are needed.
   const many = Array.from({ length: 40 }, () => person('ada')).join('');
   const [shown] = await mentionPreviewStarts(reader, [many], 80, resolve);
   assert.equal(shown, '@Ada Lovelace'.repeat(6));
@@ -102,6 +102,17 @@ test('a message that opens with many mentions shows the names that fit, and noth
   const [afterBare, afterTyped] = await mentionPreviewStarts(reader, [bare, typed], 80, resolve);
   assert.equal(afterBare, `Hi ${'@Al'.repeat(22)}`);
   assert.equal(afterTyped, `${'x'.repeat(17)} ${'@Al'.repeat(20)}`);
+});
+
+test('the read never stops inside an emoji', async () => {
+  const { resolve } = namesFor();
+  // Short names, so everything read fits in 80 characters: 22 tokens and "xxx" are 399 stored characters, and the
+  // emoji that follows takes characters 400 and 401. The read stops before it, not between its two halves.
+  const party = '🎉';
+  const text = `${Array.from({ length: 22 }, () => person('al')).join('')}xxx${party} and more`;
+  assert.equal(text.indexOf(party), 399, 'the emoji starts at character 400');
+  const [shown] = await mentionPreviewStarts(reader, [text], 80, resolve);
+  assert.equal(shown, `${'@Al'.repeat(22)}xxx`);
 });
 
 test('a lookup that fails shows kinds, never the stored text', async () => {
