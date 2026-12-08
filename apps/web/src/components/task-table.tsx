@@ -163,12 +163,9 @@ function sortValue(task: Task, field: SortField): string | number {
 }
 
 function dueBucket(value: string | null): string {
-  if (!value) return 'No due date';
-  const due = new Date(value);
-  const today = new Date();
-  today.setHours(0, 0, 0, 0);
-  due.setHours(0, 0, 0, 0);
-  const days = Math.round((due.getTime() - today.getTime()) / 86400000);
+  // A due date is a calendar date, counted from the viewer's local today (lib/due-date.ts).
+  const days = dueDayOffset(value);
+  if (days === null) return 'No due date';
   if (days < 0) return 'Overdue';
   if (days === 0) return 'Today';
   if (days <= 7) return 'Next 7 days';
