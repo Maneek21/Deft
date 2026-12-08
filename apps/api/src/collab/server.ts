@@ -147,7 +147,7 @@ import { and, eq } from 'drizzle-orm';
 import * as Y from 'yjs';
 import { drives, type DocumentKind } from '@deft/db/documents';
 import { users } from '@deft/db/schema';
-import { DOCUMENT_FRAGMENT, ensureBlockIds, yDocToJson } from '@deft/doc-schema';
+import { DOCUMENT_FRAGMENT, ensureBlockIds, removeFileImageSources, yDocToJson } from '@deft/doc-schema';
 import {
   countPopulatedCellsInYDoc,
   SheetValidationError,
@@ -464,6 +464,32 @@ export function syncUpdateOf(frame: Uint8Array): Uint8Array | null {
 
 function isOwnOrigin(origin: unknown): boolean {
   return origin === SYSTEM_ORIGIN || origin === WRITER_ORIGIN;
+}
+
+/**
+ * An image of a Deft file keeps no `src` (withoutFileImageSources,
+ * @deft/doc-schema). A client's transaction that set an image attribute or
+ * added blocks is followed at once by a system transaction that removes any
+ * such `src` (removeFileImageSources), before a store or a derive can run, so
+ * neither the stored state nor a later reader holds it. Typing (text changes)
+ * never scans. Clients connected at that moment get the client's update and
+ * then the removal, as with any relayed change.
+ */
+function stripFileImageSourcesAfter(document: Y.Doc, transaction: Y.Transaction): void {
+  if (isOwnOrigin(transaction.origin)) return;
+  let touched = false;
+  for (const [type, keys] of transaction.changed) {
+    if (type instanceof Y.XmlText) continue;
+    if ((type instanceof Y.XmlElement && type.nodeName === 'image') || keys.has(null)) { touched = true; break; }
+  }
+  if (!touched) return;
+  queueMicrotask(() => {
+    try {
+      removeFileImageSources(document, SYSTEM_ORIGIN);
+    } catch {
+      // A document unloaded meanwhile has nothing to keep; the next load removes it (onLoadDocument).
+    }
+  });
 }
 
 function socketKeyOfOrigin(origin: unknown): string | null {
@@ -1330,10 +1356,13 @@ function createCollabServer(): CollabServer {
           return found;
         });
         if (!row) throw LOAD_REFUSED;
+        // A file image's `src` in stored state (stripFileImageSourcesAfter): removed before anyone syncs, and the
+        // derive below stores the cleaned state.
+        const strippedOnLoad = row.kind === 'spreadsheet' ? 0 : removeFileImageSources(document, SYSTEM_ORIGIN);
         markSizeWarning(document, encodedStateBytes(document));
         const bytes = encodedStateBytes(document);
         // Stored by a store of ydoc_state alone: derived straight away.
-        const derivedDirty = row.state !== null && derivedIsBehindForKind(document, row);
+        const derivedDirty = (row.state !== null && derivedIsBehindForKind(document, row)) || strippedOnLoad > 0;
         Object.assign(slot, {
           kind: row.kind, loaded: true, revision: row.revision, estimateBytes: bytes * heapFactorFor(row.kind),
           lastDerivedJson: row.json, lastDerivedSnapshot: row.sheetSnapshot, derivedDirty,
@@ -1341,6 +1370,7 @@ function createCollabServer(): CollabServer {
         });
         document.on('update', (_update: Uint8Array, origin: unknown) => trackUpdate(slot, origin));
         document.on('afterTransaction', (transaction: Y.Transaction) => trackBlocks(slot, transaction));
+        if (row.kind !== 'spreadsheet') document.on('afterTransaction', (transaction: Y.Transaction) => stripFileImageSourcesAfter(document, transaction));
       } catch {
         slot.loading = null;
         finish();

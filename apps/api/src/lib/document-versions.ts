@@ -596,7 +596,8 @@ export async function getVersion(i: { orgId: string; userId: string; documentId:
       const computed = evaluateSheet(raw.sheet, { maxDurationMs: SHEET_LIMITS.maxServerEvalMs });
       return { ...row!, content_json: ({ format: 'sheet.v1', sheet: raw.sheet, computed }) as unknown as JSONContent };
     }
-    return { ...row!, content_json: raw as JSONContent };
+    // A version saved before withoutFileImageSources may still hold a file image's src: never handed out.
+    return { ...row!, content_json: withoutFileImageSources(raw as JSONContent) };
   }, READ_SNAPSHOT);
 }
 

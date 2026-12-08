@@ -107,7 +107,7 @@ import { z } from 'zod';
 import { and, eq } from 'drizzle-orm';
 import type { PgTransactionConfig } from 'drizzle-orm/pg-core';
 import { DOCUMENT_KINDS, docFavorites, documents, documentSpreadsheets, drives } from '@deft/db/documents';
-import { BUILT_IN_TEMPLATES, type BuiltInTemplateKey } from '@deft/doc-schema';
+import { BUILT_IN_TEMPLATES, withoutFileImageSources, type BuiltInTemplateKey } from '@deft/doc-schema';
 import { liveEditingEnabled } from '../collab/limits.js';
 import { sheetsEnabled } from '../lib/sheets-flag.js';
 import { db } from '../lib/db.js';
@@ -503,7 +503,8 @@ documentRoutes.get('/:id', async (c) => {
         last_edited_at: document.last_edited_at,
         is_template: document.is_template,
         live,
-        ...(withContent && document.kind === 'document' ? { content_json: document.content_json } : {}),
+        // A row saved before withoutFileImageSources may still hold a file image's src: never handed out.
+        ...(withContent && document.kind === 'document' ? { content_json: withoutFileImageSources(document.content_json as JSONContent) } : {}),
         ...(sheetPayload ? { sheet: sheetPayload } : {}),
       };
     }, READ_SNAPSHOT);

@@ -166,4 +166,57 @@ test('a src a live client puts beside fileId is removed from the live document o
   const { rows: [row] } = await fx.client.query('SELECT content_json::text AS json FROM documents WHERE id = $1', [doc]);
   assertNoSource(row.json, 'stored content_json after live editing');
   assertNoSource(await readAs(member2, `/api/documents/${doc}?content=1`), 'document JSON after live editing');
+
+  // Review round 1: a second edit right after a derived save (inside the derive throttle) sets the src again on the
+  // image that is already there. The stored live state must never hold it, and no reader keeps it.
+  const marker = `invented-marker-${randomUUID().slice(0, 8)}`;
+  writer.ydoc.transact(() => {
+    imageOf(writer.ydoc)!.setAttribute('src', outsideSrc);
+    writer.typeText(marker);
+  });
+  await pollUntil(async () => {
+    const state = await storedLiveState(doc);
+    return state.includes(marker);
+  }, 'the second edit is stored', 20000);
+  assert.doesNotMatch(await storedLiveState(doc), /invented-image-host/, 'the stored live state never holds the src');
+  await pollUntil(() => imageOf(reader.ydoc)?.getAttribute('src') === undefined && imageOf(writer.ydoc)?.getAttribute('src') === undefined,
+    'both editors lose the second src', 15000);
+});
+
+/** The document's stored Yjs state, as XML text ('' when none). */
+async function storedLiveState(documentId: string): Promise<string> {
+  const { rows: [row] } = await fx.client.query('SELECT ydoc_state FROM documents WHERE id = $1', [documentId]);
+  if (!row?.ydoc_state) return '';
+  const ydoc = new Y.Doc();
+  try {
+    Y.applyUpdate(ydoc, new Uint8Array(row.ydoc_state));
+    return ydoc.getXmlFragment('default').toString();
+  } finally {
+    ydoc.destroy();
+  }
+}
+
+test('stored live state that already holds a src beside fileId is cleaned when the document loads', opts, async (t) => {
+  const { member2 } = fx.people;
+  const doc = await fx.insertDocument({ driveId: fx.workspaceDriveId, title: 'Invented older live page' });
+  // Live state as a store could have left it before this fix: the image with its src, written straight into the row.
+  const older = new Y.Doc();
+  const image = new Y.XmlElement('image');
+  image.setAttribute('fileId', fileId);
+  image.setAttribute('src', outsideSrc);
+  older.getXmlFragment('default').insert(0, [image]);
+  await fx.client.query('UPDATE documents SET ydoc_state = $2 WHERE id = $1', [doc, Buffer.from(Y.encodeStateAsUpdate(older))]);
+  older.destroy();
+  assert.match(await storedLiveState(doc), /invented-image-host/, 'the stored state holds the src to begin with');
+
+  const reader = connectCollab({ url: server.url, documentId: doc, token: await tokenFor(member2, fx.orgId) });
+  t.after(() => reader.destroy());
+  await reader.waitSynced();
+  const loaded = reader.ydoc.getXmlFragment('default').toArray()
+    .find((node): node is Y.XmlElement => node instanceof Y.XmlElement && node.nodeName === 'image');
+  assert.equal(loaded?.getAttribute('fileId'), fileId, 'the reader has the image');
+  assert.equal(loaded?.getAttribute('src'), undefined, 'the reader never receives the src');
+  await pollUntil(async () => !(await storedLiveState(doc)).includes('invented-image-host'), 'the cleaned state is stored', 20000);
+  const { rows: [row] } = await fx.client.query('SELECT content_json::text AS json FROM documents WHERE id = $1', [doc]);
+  assertNoSource(row.json, 'derived content_json after the load');
 });

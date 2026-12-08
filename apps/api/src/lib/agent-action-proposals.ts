@@ -446,6 +446,10 @@ export async function persistAgentReplyWithActions(params: PersistReplyWithActio
           eq(agentActions.org_id, params.orgId),
           eq(agentActions.user_id, params.userId),
           eq(agentActions.approval_status, 'pending'),
+          // R guard, checked again where the link is written (the resolver checked it before): an action made in
+          // this conversation, of the proposal's kind. One that changed meanwhile is not linked.
+          eq(agentActions.conversation_id, params.spaceId),
+          eq(agentActions.action, proposal.action),
         ))
         .returning();
       if (linked) linkedActions.push(linked);
