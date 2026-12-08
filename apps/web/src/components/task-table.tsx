@@ -14,6 +14,7 @@ import {
   type TaskTableColumnId,
   type TaskViewConfigV1,
 } from '@/lib/task-view-config';
+import { dueDateAsLocalDay, dueDayOffset } from '@/lib/due-date';
 
 type Task = {
   id: string;
@@ -112,12 +113,11 @@ const PRIORITY_STYLES: Record<string, { bg: string; color: string }> = {
 };
 
 function formatDueDate(dateStr: string | null, status?: string): { text: string; color: string; badge?: string; badgeBg?: string } | null {
-  if (!dateStr) return null;
-  const date = new Date(dateStr);
+  // A due date is a calendar date: the same date in every time zone (lib/due-date.ts).
+  const date = dueDateAsLocalDay(dateStr);
+  const diffDays = dueDayOffset(dateStr);
+  if (!date || diffDays === null) return null;
   const now = new Date();
-  const today = new Date(now.getFullYear(), now.getMonth(), now.getDate());
-  const due = new Date(date.getFullYear(), date.getMonth(), date.getDate());
-  const diffDays = Math.floor((due.getTime() - today.getTime()) / 86400000);
 
   const isDone = status === 'done' || status === 'cancelled';
   const sameYear = date.getFullYear() === now.getFullYear();

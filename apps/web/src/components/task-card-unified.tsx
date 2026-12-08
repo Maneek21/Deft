@@ -29,6 +29,7 @@ import { CSS } from '@dnd-kit/utilities';
 import { GripVertical, MoreHorizontal, Calendar, Check, Lock, ListChecks, Smile } from 'lucide-react';
 import { statusLabel } from '@/lib/task-status-labels';
 import { api } from '@/lib/api';
+import { dueDateAsLocalDay, dueDayOffset } from '@/lib/due-date';
 
 // Canonical engineering statuses; kept as a named export so older callers
 // still get auto-complete, but skill-driven configs (Sales pipeline etc.)
@@ -180,12 +181,11 @@ function statusColor(status: string): string {
 type DueInfo = { text: string; color: string; badge?: string; badgeBg?: string };
 
 function formatDueDate(dateStr: string | null | undefined, status?: string): DueInfo | null {
-  if (!dateStr) return null;
-  const date = new Date(dateStr);
+  // A due date is a calendar date: the same date in every time zone (lib/due-date.ts).
+  const date = dueDateAsLocalDay(dateStr);
+  const diffDays = dueDayOffset(dateStr);
+  if (!date || diffDays === null) return null;
   const now = new Date();
-  const today = new Date(now.getFullYear(), now.getMonth(), now.getDate());
-  const due = new Date(date.getFullYear(), date.getMonth(), date.getDate());
-  const diffDays = Math.floor((due.getTime() - today.getTime()) / 86400000);
 
   const isDone = status === 'done' || status === 'cancelled';
   const sameYear = date.getFullYear() === now.getFullYear();

@@ -4,6 +4,7 @@ import type { WidgetDefinition, WidgetProps } from '../lib/widget-types';
 import { useDashboardData } from '../lib/data-provider';
 import { bucketMyWorkTasks, MY_WORK_STATUSES } from '../lib/dashboard-helpers';
 import { PRI_COLOR, PRI_LABEL, statusLabel } from '../lib/shared';
+import { formatDueDate } from '@/lib/due-date';
 
 function MyWorkWidget(_props: WidgetProps) {
   const { core, coreError } = useDashboardData();
@@ -69,7 +70,7 @@ function MyWorkWidget(_props: WidgetProps) {
                   }}>{t.title}</div>
                   {t.due_date && (
                     <div style={{ fontSize: 10, color: 'var(--text-tertiary)', fontFamily: 'var(--font-mono)', marginTop: 4 }}>
-                      {new Date(t.due_date).toLocaleDateString('en-US', { month: 'short', day: 'numeric' })}
+                      {formatDueDate(t.due_date, { month: 'short', day: 'numeric' })}
                     </div>
                   )}
                 </Link>
