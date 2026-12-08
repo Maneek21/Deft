@@ -1,4 +1,4 @@
-import { and, desc, eq, inArray, ne, or, sql, type SQL } from 'drizzle-orm';
+import { and, desc, eq, inArray, isNull, or, sql, type SQL } from 'drizzle-orm';
 import {
   agentEmployees, messages, orgMembers, projects, spaceMembers, spaces, tasks, users,
   wikiCitations, wikiLinks, wikiPages,
@@ -67,8 +67,10 @@ export async function resolveNativeWikiReader(caller: NativeWikiCaller): Promise
 function visiblePage(reader: NativeWikiReader): SQL | undefined {
   const humanVisibility = visibleWikiPageCondition(reader.subjectUserId, reader.orgId);
   return and(wikiPageVisibleToAudienceSql(reader.audience), emailKnowledgeAudienceCondition(reader.orgId, reader.subjectUserId, reader.conversationId, reader.agentEmployeeId), reader.agentEmployeeId
+    // The employee's own pages: its memory, and a space page with no space. A
+    // space page with a space is read through membership, as for anyone else.
     ? or(humanVisibility, and(eq(wikiPages.agent_employee_id, reader.agentEmployeeId),
-        ne(wikiPages.scope, 'org')))
+        or(eq(wikiPages.scope, 'user'), and(eq(wikiPages.scope, 'space'), isNull(wikiPages.space_id)))))
     : humanVisibility);
 }
 

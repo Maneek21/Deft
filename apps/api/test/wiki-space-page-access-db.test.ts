@@ -20,6 +20,8 @@ const unavailable = url ? '' : 'Set matching DATABASE_URL and DEFT_TEST_DATABASE
 const orgId = randomUUID();
 const room = randomUUID();
 const people = { author: randomUUID(), member: randomUUID(), outsider: randomUUID() };
+// An agent employee (Scout) and the user it acts as.
+const scout = { employee: randomUUID(), user: randomUUID() };
 const roles: Record<string, string> = { [people.author]: 'member', [people.member]: 'member', [people.outsider]: 'member' };
 let client: pg.Client | undefined;
 let seeded = false;
@@ -97,6 +99,10 @@ before(async () => {
     await q('INSERT INTO org_members(id,org_id,user_id,role,is_active) VALUES($1,$2,$3,$4,true)', [randomUUID(), orgId, id, roles[id]]);
   }
   await q("INSERT INTO spaces(id,org_id,name,type,created_by) VALUES($1,$2,'Harbour room','private',$3)", [room, orgId, people.author]);
+  await q("INSERT INTO users(id,email,name,kind,is_agent,agent_employee_id) VALUES($1,$2,'Scout','agent',true,$3)", [scout.user, `${scout.user}@example.test`, scout.employee]);
+  await q("INSERT INTO org_members(id,org_id,user_id,role,is_active) VALUES($1,$2,$3,'member',true)", [randomUUID(), orgId, scout.user]);
+  await q(`INSERT INTO agent_employees(id,org_id,user_id,name,slug,role,system_prompt,trust_level,is_active,is_byoa,runtime_kind,created_by)
+    VALUES($1,$2,$3,'Scout',$4,'custom','Made-up agent.','conservative',true,true,'custom_mcp',$5)`, [scout.employee, orgId, scout.user, `scout-${scout.employee}`, people.author]);
   routes = new Hono();
   routes.route('/api/wiki', (await import('../src/routes/wiki.js')).wikiRoutes);
 });
@@ -108,8 +114,9 @@ after(async () => {
     for (const table of ['attention_deliveries', 'attention_events', 'attention_items', 'wiki_links', 'wiki_ops_log', 'wiki_pages', 'notifications', 'spaces', 'org_members']) {
       await q(`DELETE FROM ${table} WHERE org_id=$1`, [orgId]);
     }
+    await q('DELETE FROM agent_employees WHERE org_id=$1', [orgId]);
     await q('DELETE FROM orgs WHERE id=$1', [orgId]);
-    await q('DELETE FROM users WHERE id=ANY($1::text[])', [Object.values(people)]);
+    await q('DELETE FROM users WHERE id=ANY($1::text[])', [[...Object.values(people), scout.user]]);
     assert.equal((await q('SELECT id FROM wiki_pages WHERE org_id=$1', [orgId])).rowCount, 0, 'wiki fixtures cleaned');
   }
   await client?.end();
@@ -202,4 +209,38 @@ test('org pages are unchanged: everyone in the workspace has them, in a space or
     assert.equal((await call(user, 'GET', `/api/wiki/${shared.slug}`)).status, 200, user);
   }
   assert.equal(await searchFinds(people.outsider, shared.word), true);
+});
+
+test('an agent employee reads its own space page through the space too, and keeps its own memory', async (t) => {
+  if (unavailable) return t.skip(unavailable);
+  const { resolveNativeWikiReader, readNativeWiki, searchNativeWiki } = await import('../src/lib/native-wiki-owner.js');
+  const reader = await resolveNativeWikiReader({ orgId, userId: scout.user, agentEmployeeId: scout.employee });
+  assert.ok(reader, 'Scout resolves as a reader');
+  const employeePage = async (scope: 'space' | 'user', spaceId: string | null, userId: string | null) => {
+    const id = randomUUID(), slug = `scout-page-${id}`;
+    const word = `scoutmarker${id.replace(/-/g, '').slice(0, 10)}`;
+    await q(`INSERT INTO wiki_pages(id,org_id,scope,space_id,user_id,agent_employee_id,type,title,slug,content,created_via)
+      VALUES($1,$2,$3,$4,$5,$6,'fact',$7,$8,$9,'manual')`,
+    [id, orgId, scope, spaceId, userId, scout.employee, `Scout notes ${word}`, slug, `Scout notes about ${word} for the team.`]);
+    return { slug, word };
+  };
+  await q('INSERT INTO space_members(id,space_id,user_id) VALUES($1,$2,$3)', [randomUUID(), room, scout.user]);
+  try {
+    // As MCP wiki_create writes it: the space, the user it acts as, and the employee.
+    const inRoom = await employeePage('space', room, scout.user);
+    const memory = await employeePage('user', null, null);
+    const loose = await employeePage('space', null, scout.user);
+    const finds = async (page: { slug: string; word: string }) =>
+      (await searchNativeWiki(reader!, { query: page.word })).some((hit: any) => hit.slug === page.slug);
+    assert.equal((await readNativeWiki(reader!, inRoom.slug))?.page.slug, inRoom.slug, 'a member reads it');
+    assert.equal(await finds(inRoom), true, 'a member finds it');
+
+    await q('DELETE FROM space_members WHERE space_id=$1 AND user_id=$2', [room, scout.user]);
+    assert.equal(await readNativeWiki(reader!, inRoom.slug), null, 'removed from the space: not found');
+    assert.equal(await finds(inRoom), false, 'removed from the space: not in search');
+    assert.equal((await readNativeWiki(reader!, memory.slug))?.page.slug, memory.slug, 'its own memory stays');
+    assert.equal((await readNativeWiki(reader!, loose.slug))?.page.slug, loose.slug, 'a space page with no space stays');
+  } finally {
+    await q('DELETE FROM space_members WHERE space_id=$1 AND user_id=$2', [room, scout.user]);
+  }
 });
