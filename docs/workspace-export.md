@@ -11,6 +11,10 @@ configuration backups described in [self-hosting](self-hosting.md#backups).
 
 ## Running it
 
+Only the server operator can run an export; nobody inside the app can. There
+is no button or API route for it: the command needs direct access to the
+database and the uploads folder.
+
 The command needs a database connection, the uploads folder, the workspace
 (its id or slug), one scope, and where to write.
 
