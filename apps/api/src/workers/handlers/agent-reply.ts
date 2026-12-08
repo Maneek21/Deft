@@ -10,7 +10,7 @@ import { eq, and, desc, sql, ne, lt, inArray, or } from 'drizzle-orm';
 import { getIO } from '../../socket.js';
 import { runAgentQuery } from '../../lib/agent-runner.js';
 import {
-  deftyConversationAudience, roomReadableByAudience, roomReadableByAudienceSql, roomReadableBySql, sharedAudience, taskVisibleToAudienceSql, tasksVisibleToAudience,
+  deftyConversationAudience, projectVisibleToAudience, projectVisibleToAudienceSql, roomReadableByAudience, roomReadableByAudienceSql, roomReadableBySql, sharedAudience, taskVisibleToAudienceSql, tasksVisibleToAudience,
   withLeftOutLine, type DeftyAudience,
 } from '../../lib/defty-audience.js';
 import { buildModuleReadActor } from '../../lib/agent-context.js';
@@ -25,7 +25,7 @@ import { getActiveOrgMembership } from '../../lib/org-membership.js';
 import { toPlainText, truncatePlainText } from '../../lib/plain-text.js';
 import { normalizeSpaceTargetName, resolveSpaceTarget } from '../../lib/resolve-space-target.js';
 import { resolveAssigneeWithMatches } from '../../lib/resolve-assignee.js';
-import { resolveProjectTarget } from '../../lib/resolve-project-target.js';
+import { normalizeProjectTargetName, resolveProjectTarget } from '../../lib/resolve-project-target.js';
 import {
   compileDeftyActionDraft,
   ensureModuleWriteIdempotencyKeys,
@@ -322,16 +322,29 @@ export async function resolvePendingActionTargets(
         ) ?? '';
       }
 
+      const heldAudience = sharedAudience(audience);
       const projectResolution = await resolveProjectTarget(orgId, {
         projectName,
         sourceSpaceId: sourceSpaceId,
         requesterId: userId,
       });
       if (projectResolution.status !== 'resolved') {
-        warnings.push(projectResolution.message);
+        warnings.push(heldAudience && projectResolution.status === 'ambiguous'
+          ? await ambiguousProjectWarningForAudience(orgId, userId, sourceSpaceId, projectName, heldAudience)
+          : projectResolution.message);
         continue;
       }
       const project = projectResolution.project;
+      // A project not every reader can see is named on the card only when the
+      // asker named it exactly: an omitted or partial name never completes to it.
+      if (heldAudience
+        && (!projectName || normalizeProjectTargetName(project.name) !== normalizeProjectTargetName(projectName))
+        && !(await projectVisibleToAudience(heldAudience, project.id))) {
+        warnings.push(projectName
+          ? 'I could not confidently match the target project. Name the project exactly and I will draft it again.'
+          : 'Which project should this task belong to?');
+        continue;
+      }
 
       if (typeof params.assignee_name === 'string' && params.assignee_name.trim()) {
         // Asked by a guest, only people who share a space with them are matched or named.
@@ -1135,6 +1148,7 @@ async function resolveProjectNameForMentionFallback(
   spaceId: string,
   content: string,
   requesterId?: string,
+  audience?: DeftyAudience | null,
 ): Promise<string | null> {
   const explicitProjectName = extractExplicitProjectName(content);
   const resolution = await resolveProjectTarget(orgId, {
@@ -1142,7 +1156,14 @@ async function resolveProjectNameForMentionFallback(
     sourceSpaceId: spaceId,
     requesterId,
   });
-  return resolution.status === 'resolved' ? resolution.project.name : null;
+  if (resolution.status !== 'resolved') return null;
+  const heldAudience = sharedAudience(audience);
+  if (heldAudience
+    && (!explicitProjectName || normalizeProjectTargetName(resolution.project.name) !== normalizeProjectTargetName(explicitProjectName))
+    && !(await projectVisibleToAudience(heldAudience, resolution.project.id))) {
+    return null;
+  }
+  return resolution.project.name;
 }
 
 function extractExplicitProjectName(content: string): string | null {
@@ -1769,7 +1790,7 @@ async function processAgentReply(job: JobData, agentUserId: string, dependencies
     }
     let recoveryPriorTaskReferences: Awaited<ReturnType<typeof collectRecentAgentTaskReferences>> | null = null;
     if (!compiledActionDraft && hasWriteIntent && attachmentContextSections.length === 0) {
-      fallbackProjectName = await resolveProjectNameForMentionFallback(orgId, spaceId, promptContent, userId);
+      fallbackProjectName = await resolveProjectNameForMentionFallback(orgId, spaceId, promptContent, userId, audience);
       recoveryPriorTaskReferences = await collectRecentAgentTaskReferences({
         orgId,
         spaceId,
@@ -1944,7 +1965,7 @@ async function processAgentReply(job: JobData, agentUserId: string, dependencies
     result.citations = [...new Map([...result.citations, ...roomCitations].map(citation => [`${citation.type}:${citation.id}`, citation])).values()];
     const discussionFallbackContent = discussionSourceMessages.map((message) => message.content).join('\n');
     const discussionFallbackProjectName = result.pendingActions.length === 0 && wantsDiscussionTask && discussionFallbackContent
-      ? await resolveProjectNameForMentionFallback(orgId, spaceId, `${discussionFallbackContent}\n${cleanContent}`, userId)
+      ? await resolveProjectNameForMentionFallback(orgId, spaceId, `${discussionFallbackContent}\n${cleanContent}`, userId, audience)
       : null;
     const explicitDiscussionFallback = result.pendingActions.length === 0 && wantsDiscussionTask && discussionFallbackContent
       ? extractExplicitCreateTaskAction(discussionFallbackContent, messageId, {
@@ -1959,7 +1980,7 @@ async function processAgentReply(job: JobData, agentUserId: string, dependencies
     const providerUnavailable = result.model === 'agent-unconfigured';
     const allowDeterministicFallbacks = !providerUnavailable && result.pendingActions.length === 0 && !runnerHasAppBindingInvoke;
     if (fallbackProjectName === null && allowDeterministicFallbacks && !wantsDiscussionTask) {
-      fallbackProjectName = await resolveProjectNameForMentionFallback(orgId, spaceId, promptContent, userId);
+      fallbackProjectName = await resolveProjectNameForMentionFallback(orgId, spaceId, promptContent, userId, audience);
     }
     const referentialStatusRequest = allowDeterministicFallbacks && !wantsDiscussionTask
       ? extractReferentialStatusUpdateRequest(promptContent)
@@ -2252,6 +2273,37 @@ async function processAgentReply(job: JobData, agentUserId: string, dependencies
     console.error('[agent-reply] Failed to generate agent reply:');
     throw err; // Re-throw so the PostgreSQL queue worker can retry.
   }
+}
+
+/**
+ * The "which project?" warning in a shared conversation: resolves the
+ * candidate list against the room's audience so only projects every reader
+ * there can see are listed. If none remain, asks plainly without names.
+ */
+async function ambiguousProjectWarningForAudience(
+  orgId: string,
+  requesterId: string,
+  sourceSpaceId: string,
+  projectName: string,
+  audience: DeftyAudience,
+): Promise<string> {
+  const audienceResolution = await resolveProjectTarget(
+    orgId,
+    { projectName, sourceSpaceId, requesterId },
+    projectVisibleToAudienceSql(audience),
+  );
+  const visibleMatches = audienceResolution.status === 'resolved'
+    ? [audienceResolution.project]
+    : audienceResolution.status === 'ambiguous'
+      ? audienceResolution.matches
+      : [];
+  if (visibleMatches.length === 0) {
+    return 'Which project should this task belong to?';
+  }
+  if (projectName && visibleMatches.length > 1) {
+    return `I found several possible projects: ${visibleMatches.map((project) => project.name).join(', ')}. Which one should I use?`;
+  }
+  return `Which project should this task belong to: ${visibleMatches.map((project) => project.name).join(', ')}?`;
 }
 
 /**
