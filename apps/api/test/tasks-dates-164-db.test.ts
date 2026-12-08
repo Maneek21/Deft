@@ -10,6 +10,10 @@
  * - 021-API: calendar reminders are the workspace's own and follow the
  *   reminder's source message, like the Reminders page. "Today" in the task
  *   table is the viewer's day in their timezone, not the database's.
+ * - A task's due date is a calendar date: the date part of the stored value,
+ *   in UTC (every writer sends YYYY-MM-DD). The table's due filters and
+ *   grouping, and the calendar, compare that date with the viewer's local
+ *   date, so a task due Dec 10 is due Dec 10 in New York and in India alike.
  * - 024: a tag name made only of punctuation is refused.
  * - 025: malformed input is a 400, not a 500.
  *
@@ -48,9 +52,14 @@ const DELETED_TASK = p('deleted-task');
 const ROUND_TRIP_TASK = p('round-trip-task');
 const CO_TASK = p('co-task');       // primary OWNER, MEMBER is a co-assignee
 const BOTH_TASK = p('both-task');   // MEMBER is primary and in task_assignees
-const TZ_A = p('tz-a');             // due 10 Dec 10:00Z
-const TZ_B = p('tz-b');             // due 11 Dec 12:00Z
-const TZ_C = p('tz-c');             // due 11 Dec 04:00Z
+const TZ_A = p('tz-a');             // due 10 Dec (stored 10:00Z)
+const TZ_B = p('tz-b');             // due 11 Dec (stored 12:00Z)
+const TZ_C = p('tz-c');             // due 11 Dec (stored 04:00Z)
+const MX_PROJECT = p('mx');
+const MX_PREV = p('mx-prev');         // due 9 Dec, as every writer stores it (midnight UTC)
+const MX_MIDNIGHT = p('mx-midnight'); // due 10 Dec, as every writer stores it
+const MX_TIMED = p('mx-timed');       // due 10 Dec, stored with a time (15:00Z)
+const MX_NEXT = p('mx-next');         // due 11 Dec
 
 const READABLE_MESSAGE = p('readable-message');
 const LEFT_MESSAGE = p('left-message');
@@ -115,6 +124,7 @@ before(async () => {
     [DELETED_PROJECT, `D${suffix}`, false, true],
     [ROUND_TRIP_PROJECT, `R${suffix}`, false, false],
     [TZ_PROJECT, `T${suffix}`, false, false],
+    [MX_PROJECT, `M${suffix}`, false, false],
   ];
   for (const [id, prefix, archived, deleted] of projects) {
     await q(
@@ -134,6 +144,10 @@ before(async () => {
     [TZ_A, TZ_PROJECT, 1, 'tz a', null, new Date('2026-12-10T10:00:00Z')],
     [TZ_B, TZ_PROJECT, 2, 'tz b', null, new Date('2026-12-11T12:00:00Z')],
     [TZ_C, TZ_PROJECT, 3, 'tz c', null, new Date('2026-12-11T04:00:00Z')],
+    [MX_PREV, MX_PROJECT, 1, 'mx prev', MEMBER, new Date('2026-12-09T00:00:00Z')],
+    [MX_MIDNIGHT, MX_PROJECT, 2, 'mx midnight', MEMBER, new Date('2026-12-10T00:00:00Z')],
+    [MX_TIMED, MX_PROJECT, 3, 'mx timed', MEMBER, new Date('2026-12-10T15:00:00Z')],
+    [MX_NEXT, MX_PROJECT, 4, 'mx next', MEMBER, new Date('2026-12-11T00:00:00Z')],
   ];
   for (const [id, project, number, name, assignee, due] of tasks) {
     await q(
@@ -340,9 +354,10 @@ test('021: "today" in the task table is the viewer\'s day in their timezone', as
     assert.equal(res.status, 200, res.text);
     return (ids(res.json().data) as string[]).sort();
   };
-  assert.deepEqual(await due(IST_USER, 'today'), [TZ_B, TZ_C].sort(), 'India: due 11 Dec 04:00Z and 12:00Z are today');
-  assert.deepEqual(await due(IST_USER, 'overdue'), [TZ_A], 'India: due 10 Dec 10:00Z is overdue');
-  assert.deepEqual(await due(LA_USER, 'today'), [TZ_A, TZ_C].sort(), 'Los Angeles: due 10 Dec 10:00Z and 11 Dec 04:00Z are today');
+  // India is on 11 Dec, Los Angeles still on 10 Dec. A is due 10 Dec, B and C 11 Dec.
+  assert.deepEqual(await due(IST_USER, 'today'), [TZ_B, TZ_C].sort(), 'India: B and C, due 11 Dec, are today');
+  assert.deepEqual(await due(IST_USER, 'overdue'), [TZ_A], 'India: A, due 10 Dec, is overdue');
+  assert.deepEqual(await due(LA_USER, 'today'), [TZ_A], 'Los Angeles: A, due 10 Dec, is today');
   assert.deepEqual(await due(LA_USER, 'overdue'), [], 'Los Angeles: nothing is overdue');
   assert.deepEqual(await due(LA_USER, 'this_week'), [TZ_A, TZ_B, TZ_C].sort(), 'Los Angeles: all three fall in the next 8 days');
   // An explicit ?tz= wins over the saved one.
@@ -359,8 +374,8 @@ test('021: grouping the task table by due date uses the viewer\'s day', async (t
   assert.deepEqual(ids(res.json().data), [TZ_A, TZ_C, TZ_B]);
   const la = await tasksApi(LA_USER, `/table?project_id=${encodeURIComponent(TZ_PROJECT)}&group=due_date:asc&sort=number:asc:last`);
   assert.equal(la.status, 200, la.text);
-  // Los Angeles: Next 7 days (B), then Today (A, C).
-  assert.deepEqual(ids(la.json().data), [TZ_B, TZ_A, TZ_C]);
+  // Los Angeles: Next 7 days (B, C: due 11 Dec), then Today (A: due 10 Dec).
+  assert.deepEqual(ids(la.json().data), [TZ_B, TZ_C, TZ_A]);
   // Paging one row at a time walks the same order.
   const walked: string[] = [];
   let cursor: string | null = null;
@@ -465,4 +480,51 @@ test('025: well-formed input still works', async () => {
   assert.equal(again.status, 200, again.text);
   assert.equal(again.json().settings.blocked_threshold_hours, 12);
   assert.equal(again.json().settings.overload_threshold, 4, 'an update keeps the other settings');
+});
+
+// The viewer's noon on 10 Dec, as an instant, in each zone of the matrix.
+const NOON_10_DEC: Array<[string, string]> = [
+  ['America/New_York', '2026-12-10T17:00:00Z'],
+  ['Asia/Kolkata', '2026-12-10T06:30:00Z'],
+  ['Pacific/Auckland', '2026-12-09T23:00:00Z'], // UTC+13: already 10 Dec while UTC is on 9 Dec
+  ['Pacific/Pago_Pago', '2026-12-10T23:00:00Z'], // UTC-11: still 10 Dec while UTC is almost on 11 Dec
+];
+
+test('a task due 10 Dec is due 10 Dec for a viewer in every timezone: Today, not Overdue, grouped under Today', async (t) => {
+  for (const [zone, noon] of NOON_10_DEC) {
+    await t.test(zone, async (st) => {
+      st.mock.timers.enable({ apis: ['Date'], now: Date.parse(noon) });
+      const table = async (query: string) => {
+        const res = await tasksApi(OWNER, `/table?project_id=${encodeURIComponent(MX_PROJECT)}&tz=${encodeURIComponent(zone)}${query}`);
+        assert.equal(res.status, 200, res.text);
+        return ids(res.json().data) as string[];
+      };
+      assert.deepEqual((await table('&due=today')).sort(), [MX_MIDNIGHT, MX_TIMED].sort(), `${zone}: both tasks due 10 Dec are today`);
+      assert.deepEqual(await table('&due=overdue'), [MX_PREV], `${zone}: only the one due 9 Dec is overdue`);
+      assert.deepEqual((await table('&due=this_week')).sort(), [MX_MIDNIGHT, MX_TIMED, MX_NEXT].sort(), `${zone}: this week starts today`);
+      // Groups sort by label ('Next 7 days' < 'Overdue' < 'Today'), then by number.
+      assert.deepEqual(await table('&group=due_date:asc&sort=number:asc:last'), [MX_NEXT, MX_PREV, MX_MIDNIGHT, MX_TIMED], `${zone}: grouping`);
+    });
+  }
+});
+
+test('the calendar shows a task on its due date for a New York workspace, and a Kolkata one as before', async () => {
+  const calendar = async (from: string, to: string) => {
+    const res = await call(MEMBER, '/api/calendar', calendarRoutes(), 'GET', `?from=${encodeURIComponent(from)}&to=${encodeURIComponent(to)}`);
+    assert.equal(res.status, 200, res.text);
+    return (ids(res.json().tasks) as string[]).filter((id) => [MX_PREV, MX_MIDNIGHT, MX_TIMED, MX_NEXT].includes(id)).sort();
+  };
+  const [{ timezone: before }] = (await q(`SELECT timezone FROM orgs WHERE id = $1`, [ORG])).rows;
+  try {
+    // A New York browser asks for 10 Dec from its own midnight to the next.
+    await q(`UPDATE orgs SET timezone = 'America/New_York' WHERE id = $1`, [ORG]);
+    assert.deepEqual(await calendar('2026-12-10T05:00:00.000Z', '2026-12-11T04:59:59.999Z'), [MX_MIDNIGHT, MX_TIMED].sort(), 'New York: 10 Dec');
+    assert.deepEqual(await calendar('2026-12-09T05:00:00.000Z', '2026-12-10T04:59:59.999Z'), [MX_PREV], 'New York: 9 Dec');
+    // A Kolkata browser does the same: what it saw before, it still sees.
+    await q(`UPDATE orgs SET timezone = 'Asia/Kolkata' WHERE id = $1`, [ORG]);
+    assert.deepEqual(await calendar('2026-12-09T18:30:00.000Z', '2026-12-10T18:29:59.999Z'), [MX_MIDNIGHT, MX_TIMED].sort(), 'Kolkata: 10 Dec');
+    assert.deepEqual(await calendar('2026-12-08T18:30:00.000Z', '2026-12-09T18:29:59.999Z'), [MX_PREV], 'Kolkata: 9 Dec');
+  } finally {
+    await q(`UPDATE orgs SET timezone = $2 WHERE id = $1`, [ORG, before]);
+  }
 });
