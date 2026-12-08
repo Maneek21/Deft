@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import {
-  chooseDrivePreview, driveFileCategory, driveFileContentPath, formatBytes, parseCsvPreview, PREVIEW_IMAGE_TYPES, uploadProblem, type DriveFileDto,
+  chooseDrivePreview, driveFileCategory, driveFileContentPath, driveFileKey, driveFilePageKey, formatBytes, parseCsvPreview, PREVIEW_IMAGE_TYPES, uploadProblem, type DriveFileDto,
 } from './drive-files';
 
 // Files in drives on the web: the preview chooser and the helpers the listing and the file page use.
@@ -9,6 +9,11 @@ const file = (over: Partial<DriveFileDto>): DriveFileDto => ({
   id: 'f1', drive_id: 'd1', folder_id: null, name: 'file.bin', size_bytes: 10, mime_type: 'application/octet-stream', kind: 'binary',
   version_count: 1, preview: 'none', download_only: false, created_by: null, created_at: '2026-12-07T00:00:00.000Z',
   updated_by: null, updated_at: '2026-12-07T00:00:00.000Z', ...over,
+});
+
+test('the file page asks for its file only while files are switched on', () => {
+  assert.equal(driveFilePageKey('f/1', true), driveFileKey('f/1'));
+  assert.equal(driveFilePageKey('f/1', false), null);
 });
 
 test('chooseDrivePreview shows raster images from a Blob of their own allowlisted type', () => {

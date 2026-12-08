@@ -10,6 +10,12 @@ export const DRIVE_FILES_CAPABILITIES_KEY = '/api/drive-files/capabilities';
 export const driveFilesKey = (driveId: string) => `/api/drive-files?drive_id=${encodeURIComponent(driveId)}`;
 export const driveFileTrashKey = (driveId: string) => `/api/drive-files/trash?drive_id=${encodeURIComponent(driveId)}`;
 export const driveFileKey = (fileId: string) => `/api/drive-files/${encodeURIComponent(fileId)}`;
+/**
+ * The file page's detail request: none unless the API says files are on (`files_enabled`). With
+ * no key nothing is asked for and nothing cached under the file's key is shown, so a page opened
+ * or left open while files are switched off shows no file.
+ */
+export const driveFilePageKey = (fileId: string, filesEnabled: boolean): string | null => (filesEnabled ? driveFileKey(fileId) : null);
 export const driveFileVersionsKey = (fileId: string) => `/api/drive-files/${encodeURIComponent(fileId)}/versions`;
 export const driveFilePreviewKey = (fileId: string) => `/api/drive-files/${encodeURIComponent(fileId)}/preview`;
 /** The bytes' address; `preview` marks a read for the file page's preview in the audit entry (it is a download either way). */

@@ -23,7 +23,7 @@ import { driveWrite, fetchJson, isNoAccess } from '@/lib/drive-actions';
 import { namesWithDefty } from '@/lib/collab-people';
 import { formatDateTime, formatRelative } from '@/lib/time';
 import {
-  CATEGORY_LABEL, chooseDrivePreview, downloadDriveFile, driveFileCategory, driveFileKey, driveFilePreviewKey, driveFilesKey,
+  CATEGORY_LABEL, chooseDrivePreview, downloadDriveFile, driveFileCategory, driveFileKey, driveFilePageKey, driveFilePreviewKey, driveFilesKey,
   driveFileTrashKey, driveFileVersionsKey, fetchDriveFileBlob, formatBytes, parseCsvPreview, uploadDriveFile,
   type DriveFileDetail, type DriveFileDto, type DriveFileVersion,
 } from '@/lib/drive-files';
@@ -132,7 +132,9 @@ export function DriveFilePage({ fileId }: { fileId: string }): JSX.Element {
   const router = useRouter();
   const { org, sessionCacheScope } = useAuth();
   const { mutate } = useSWRConfig();
-  const detail = useSWR<DriveFileDetail>(driveFileKey(fileId), fetchJson, { shouldRetryOnError: (err) => !isNoAccess(err) });
+  // Files switched off (DEFT_DRIVE_FILES_ENABLED): no request, and nothing cached is shown.
+  const fileCaps = useDriveFilesCapabilities();
+  const detail = useSWR<DriveFileDetail>(driveFilePageKey(fileId, fileCaps.enabled), fetchJson, { shouldRetryOnError: (err) => !isNoAccess(err) });
   const versions = useSWR<{ versions: DriveFileVersion[] }>(detail.data?.can_see_versions ? driveFileVersionsKey(fileId) : null, fetchJson);
   const people = useSWR<Array<{ id: string; name: string | null }>>(detail.data ? membersKey(sessionCacheScope) : null, fetchScopedJson, { revalidateOnFocus: false });
   const names = useMemo(() => namesWithDefty(new Map((Array.isArray(people.data) ? people.data : [])
@@ -169,6 +171,27 @@ export function DriveFilePage({ fileId }: { fileId: string }): JSX.Element {
     setBusy(false);
   };
 
+  if (!fileCaps.enabled && !fileCaps.loading) {
+    return (
+      <div className="flex-1 overflow-y-auto">
+        <div className={CONTAINER}>
+          {fileCaps.failed ? (
+            <div className="flex flex-col items-center gap-3 py-16">
+              <p role="alert" className="text-[13px]" style={{ color: 'var(--on-surface-variant)' }}>Couldn&apos;t load this file.</p>
+              <button type="button" className="deft-btn deft-btn-secondary" onClick={fileCaps.retry}>Try again</button>
+            </div>
+          ) : (
+            <EmptyState
+              icon={<Lock size={18} strokeWidth={1.5} style={{ color: 'var(--on-surface-variant)' }} />}
+              title="This file isn’t available"
+              description="Files aren’t switched on in this workspace."
+              action={{ label: 'All drives', href: '/drive' }}
+            />
+          )}
+        </div>
+      </div>
+    );
+  }
   if (detail.error) {
     return (
       <div className="flex-1 overflow-y-auto">

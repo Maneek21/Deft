@@ -77,12 +77,17 @@ const VERSIONS = [
   { id: 'v1', version_number: 1, created_by: 'viewer', created_at: '2026-12-01T00:00:00Z', size_bytes: NOTES_V1.length, mime_type: 'text/plain', current: false },
 ];
 
-async function openPhone(browser: any) {
+/** The API's files switch as /api/drive-files/capabilities answers it; a test may flip it. */
+type Switch = { on: boolean };
+
+async function openPhone(browser: any, files: Switch = { on: true }) {
   const { js, css } = await bundle();
   const tab = await browser.newPage({ viewport: { width: 390, height: 844 }, hasTouch: true, isMobile: true });
   tab.setDefaultTimeout(6000);
   /** Every request for a file's bytes: its path and query. */
   const contentRequests: string[] = [];
+  /** Every request for this file's data (detail, versions, preview, bytes), and when it was made. */
+  const fileRequests: Array<{ path: string; at: number }> = [];
   await tab.route('**/*', (route: any) => {
     const request = route.request();
     const url = new URL(request.url());
@@ -94,6 +99,8 @@ async function openPhone(browser: any) {
     }
     if (request.method() !== 'GET') return route.abort();
     if (url.pathname === '/api/members') return send(200, [{ id: 'viewer', name: 'Viewer' }]);
+    if (url.pathname === '/api/drive-files/capabilities') return send(200, { files_enabled: files.on, max_file_bytes: 1_000_000, pdf_viewer: false });
+    if (url.pathname.startsWith('/api/drive-files/file1')) fileRequests.push({ path: url.pathname, at: Date.now() });
     if (url.pathname === '/api/drive-files/file1') {
       return send(200, {
         file: FILE, drive: { id: 'd1', name: 'Launch plans', kind: 'workspace' }, folders: [],
@@ -114,8 +121,8 @@ async function openPhone(browser: any) {
     localStorage.setItem('deft-refresh-token', access);
   }, token({ id: 'viewer', org_id: 'org', sid: 'session', jti: 'v1' }));
   await tab.addScriptTag({ content: js });
-  await tab.getByRole('button', { name: 'Download version 1' }).waitFor();
-  return { tab, contentRequests };
+  if (files.on) await tab.getByRole('button', { name: 'Download version 1' }).waitFor();
+  return { tab, contentRequests, fileRequests };
 }
 
 /** What a tap at the middle of `locator` would reach: true when it is the control itself (or inside it). */
@@ -167,6 +174,53 @@ test('mounted: on a phone, tapping Download on version 1 asks for version 1 and 
     while (contentRequests.length === 0 && Date.now() < end) await tab.waitForTimeout(50);
     assert.deepEqual(contentRequests, ['/api/drive-files/file1/content?version=v1']);
     assert.equal(new URL(tab.url()).pathname, '/f/file1', 'the tap did not open the drive');
+    await tab.close();
+  } finally {
+    await browser.close();
+  }
+});
+
+// The files switch (DEFT_DRIVE_FILES_ENABLED) off: the file page shows no file and asks for
+// nothing about it, whether it opens while files are off or was open when they went off.
+const OFF = 'Files aren’t switched on in this workspace.';
+
+test('mounted: files switched off, the file page asks for nothing about the file and shows none of it', async () => {
+  const browser = await chromium.launch();
+  try {
+    const { tab, fileRequests } = await openPhone(browser, { on: false });
+    await tab.getByText(OFF).waitFor();
+    await tab.waitForTimeout(500);
+    assert.deepEqual(fileRequests.map((r) => r.path), [], 'no request for the file, its versions, preview or bytes');
+    assert.equal(await tab.getByRole('button', { name: 'Download', exact: true }).count(), 0);
+    assert.equal(await tab.getByRole('button', { name: 'Upload new version' }).count(), 0);
+    assert.equal(await tab.getByText('kickoff-notes.txt').count(), 0, 'the file’s name is not shown');
+    await tab.close();
+  } finally {
+    await browser.close();
+  }
+});
+
+test('mounted: an open file page whose files are then switched off drops the cached file and asks for nothing more', async () => {
+  const browser = await chromium.launch();
+  try {
+    const files: Switch = { on: true };
+    const { tab, fileRequests } = await openPhone(browser, files);
+    // The file's detail and versions are in the page's cache now. Switch files off and let the
+    // page check again, as it does when the window gets focus back.
+    files.on = false;
+    // SWR 2.5 re-reads on focus only 5 s after a key mounts (focusThrottleInterval).
+    await tab.waitForTimeout(5500);
+    // The same focus may re-read the file alongside the switch (the API answers 404 once files are
+    // off); from the moment the page knows they are off, nothing more is asked for.
+    await tab.evaluate(() => window.dispatchEvent(new Event('focus')));
+    await tab.getByText(OFF).waitFor();
+    const off = Date.now();
+    await tab.waitForTimeout(1000);
+    assert.deepEqual(fileRequests.filter((r) => r.at >= off).map((r) => r.path), [], 'nothing about the file is asked for once files are off');
+    assert.equal(await tab.getByRole('button', { name: 'Download', exact: true }).count(), 0);
+    assert.equal(await tab.getByRole('button', { name: 'Upload new version' }).count(), 0);
+    assert.equal(await tab.getByRole('button', { name: 'Download version 1' }).count(), 0);
+    assert.equal(await tab.getByText('kickoff-notes.txt').count(), 0, 'the cached file’s name is gone');
     await tab.close();
   } finally {
     await browser.close();
