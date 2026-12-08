@@ -185,6 +185,8 @@ jobs:
           src/lib/module-status-rules.test.ts
           src/lib/module-request-error.test.ts
           src/components/board-column.test.tsx
+          src/lib/module-guest-routes-hostile.test.ts
+          src/components/modules/module-record-explorer-hostile.test.tsx
           src/lib/upload-errors-readable.test.ts
           src/lib/upload-errors-hostile.test.ts
           test/upload-refusal-messages.test.tsx
@@ -234,6 +236,8 @@ jobs:
         run: node --test apps/web/test/thread-composer-layout-mounted.test.mjs
       - name: Test status rules dialog control sizes
         run: node --test apps/web/test/status-rules-dialog-layout-mounted.test.mjs
+      - name: Test status rules dialog control sizes at other widths
+        run: node --test apps/web/test/status-rules-dialog-layout-hostile-mounted.test.mjs
       - name: Test 164 S2 web shell speed contracts
         run: pnpm --filter @deft/web exec tsx --test src/lib/web-shell-164-s2-mounted.test.ts
       - name: Test Inbox approval links across pages
