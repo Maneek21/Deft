@@ -368,7 +368,7 @@ export function DocumentImportDialog({
                 {file ? `${file.name} (${formatByteSize(file.size)})` : 'Choose a file to import'}
               </span>
               <span className="text-[12px]" style={{ color: 'var(--on-surface-variant)' }}>
-                Markdown (.md), HTML (.html), Word (.docx), or Notion export (.zip) · up to 50 MB
+                Markdown (.md) or HTML (.html) up to 5 MB · Word (.docx) or Notion export (.zip) up to 50 MB
               </span>
             </button>
           </div>

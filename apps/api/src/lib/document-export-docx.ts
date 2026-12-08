@@ -362,17 +362,12 @@ function renderCodeBlock(node: JSONContent, ctx: BlockContext): DocxBlock[] {
       }
     }
   }
-  const language = typeof node.attrs?.language === 'string' ? sanitizeXmlText(node.attrs.language.trim()) : '';
-  const runsNeeded = (language ? 2 : 0) + lineCount * 2 - 1;
+  const runsNeeded = lineCount * 2 - 1;
   ctx.budget.consumeCodeLines(lineCount);
   ctx.budget.consumeRuns(runsNeeded);
 
   const lines = sanitizeXmlText(raw).split(/\r?\n/);
   const runs: ParagraphChild[] = [];
-  if (language) {
-    runs.push(new TextRun({ text: language, font: 'Courier New', size: 18, color: '6B7280', italics: true }));
-    runs.push(new TextRun({ break: 1 }));
-  }
   lines.forEach((line, idx) => {
     runs.push(new TextRun({ text: line || ' ', font: 'Courier New', size: 19 }));
     if (idx < lines.length - 1) runs.push(new TextRun({ break: 1 }));
