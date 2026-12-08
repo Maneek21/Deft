@@ -16,6 +16,7 @@ import { ModuleRecordExplorer } from '@/components/modules/module-record-explore
 import { ModuleRecordSummary } from '@/components/modules/module-record-summary';
 import { ModuleSelectionCreate } from '@/components/modules/module-selection-create';
 import { ModuleImportDialog } from '@/components/modules/module-import-dialog';
+import { ModuleStatusRulesDialog } from '@/components/modules/module-status-rules-dialog';
 import { ModuleDuplicateReview } from '@/components/modules/module-duplicate-review';
 import { ModuleArchiveDialog } from '@/components/modules/module-archive-dialog';
 import { ModuleRecordFormDialog } from '@/components/modules/module-record-form';
@@ -24,9 +25,11 @@ import { ModuleFollowUpQueue } from '@/components/modules/module-followup-queue'
 import { moduleBoardMovePayload, type ModuleBoardMove } from '@/lib/module-board';
 import {
   ModuleErrorState,
+  ModuleGuestNoAccessState,
   ModuleIcon,
   ModuleLoadingState,
 } from '@/components/modules/module-primitives';
+import { isModuleGuestRefusal } from '@/lib/module-request-error';
 import { api } from '@/lib/api';
 import { getAppNavigationItems, getAppNavigationModuleOwner } from '@/lib/app-navigation';
 import { APPS_ENABLED } from '@/lib/feature-flags';
@@ -54,6 +57,7 @@ import {
 import {
   refreshModuleCaches,
   useModule,
+  useModuleCapabilities,
   useModuleRealtime,
   useModuleRecords,
   useModuleSavedViews,
@@ -145,6 +149,7 @@ export function ModuleWorkspace() {
   );
 
   const canManage = user?.role === 'owner' || user?.role === 'admin';
+  const { statusRulesEnabled } = useModuleCapabilities(canManage);
   const canWrite = Boolean(installedModule?.enabled && user && user.role !== 'guest');
   const hasActiveQuery = Boolean(search.trim() || filters.length > 0 || sort || activeSavedView);
 
@@ -272,6 +277,8 @@ export function ModuleWorkspace() {
     }), { scroll: false });
   };
 
+  // Checked before "loading": the page re-asks after a failure, and a refused guest keeps this state while it does.
+  if (isModuleGuestRefusal(moduleState.error, user?.role)) return <ModuleGuestNoAccessState />;
   if (moduleState.isLoading) return <ModuleLoadingState label="Loading app…" />;
   if (moduleState.error || !installedModule) {
     return (
@@ -285,7 +292,7 @@ export function ModuleWorkspace() {
   return (
     <div className="flex h-full min-h-0 flex-1 flex-col overflow-hidden">
       <header
-        className="flex flex-shrink-0 items-start gap-3 px-4 py-3 md:items-center md:px-6 md:py-4"
+        className="flex flex-shrink-0 flex-wrap items-start gap-x-3 gap-y-2 px-4 py-3 sm:flex-nowrap md:items-center md:px-6 md:py-4"
         style={{ borderBottom: '1px solid var(--ghost-border)' }}
       >
         <span
@@ -304,7 +311,8 @@ export function ModuleWorkspace() {
             {installedModule.manifest.description ?? 'Records, fields and views for your workspace.'}
           </p>
         </div>
-        <div className="flex flex-shrink-0 items-center gap-2">
+        {/* On a phone the buttons take their own row, so the name is not cut short. */}
+        <div className="flex w-full flex-shrink-0 items-center gap-2 empty:hidden sm:w-auto">
           {!hasAuthoritativeAppNavigation && <Link href={`/modules/${encodeURIComponent(slug)}?workspace=follow-ups`} aria-current={showFollowUps ? 'page' : undefined} className="flex min-h-10 items-center rounded-full px-4 text-xs font-medium" style={{ background: showFollowUps ? 'var(--bg-active)' : 'var(--surface-container-low)', color: 'var(--primary)' }}>Linked tasks</Link>}
           {canManage && (
             <Link
@@ -371,6 +379,7 @@ export function ModuleWorkspace() {
               {canWrite && <ModuleDuplicateReview key={`duplicates:${collection.key}`} installedModule={installedModule} collection={collection} />}
               {canWrite && <ModuleArchiveDialog key={`archive:${collection.key}`} installedModule={installedModule} collection={collection} />}
               {canWrite && <ModuleImportDialog key={`import:${collection.key}`} installedModule={installedModule} collection={collection} />}
+              {canManage && statusRulesEnabled && <ModuleStatusRulesDialog key={`rules:${collection.key}`} installedModule={installedModule} collection={collection} />}
               {canWrite && <ModuleSelectionCreate key={collection.key} installedModule={installedModule} collection={collection} records={recordsState.records}
                 hasMore={Boolean(recordsState.nextCursor)} loading={recordsState.isLoading || recordsState.isLoadingMore}
                 error={recordsState.error instanceof Error ? recordsState.error.message : undefined} loadMore={() => void recordsState.loadMore()} />}

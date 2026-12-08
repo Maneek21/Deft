@@ -35,6 +35,8 @@ import { useAuth } from '@/lib/auth-context';
 import { loadTaskReviewLabels, taskReviewAssignmentLines, taskReviewDisplayParams, taskReviewTargetLabel, taskReviewTargets, type TaskReviewLabels } from '@/lib/agent-task-review-labels';
 import { humanizeToolName } from '@/lib/tool-display';
 import { stripHtml } from '@/lib/strip-html';
+import { useModuleCapabilities } from '@/hooks/use-modules';
+import { MODULE_STATUS_RULE_APPROVAL_NOTE } from '@/lib/module-status-rules';
 import {
   getAgentActionDisplayStatus,
   getAgentActionPresentation,
@@ -463,7 +465,7 @@ function getSubtaskDraftText(params: Record<string, any>, labels?: TaskReviewLab
   return `Subtasks:\n${lines.join('\n')}`;
 }
 
-function getDraftDetailText(actionName: string, params: Record<string, any>, labels?: TaskReviewLabels | null) {
+function getDraftDetailText(actionName: string, params: Record<string, any>, labels?: TaskReviewLabels | null, statusRulesEnabled = false) {
   if (actionName === 'wiki_update' && params.patch && typeof params.patch === 'object'
     && typeof params.patch.content === 'string') {
     const page = getStringParam(params, ['page_id']);
@@ -480,6 +482,10 @@ function getDraftDetailText(actionName: string, params: Record<string, any>, lab
     for (const [key, label] of [['patch', 'Proposed fields'], ['relations', 'Relations'], ['unset_fields', 'Unset fields']] as const) {
       const value = params[key];
       if (value && typeof value === 'object' && Object.keys(value).length > 0) lines.push(`${label}:\n${JSON.stringify(value, null, 2)}`);
+    }
+    // A rule can add to what the agent proposed; the reviewer is told before approving.
+    if (statusRulesEnabled && params.patch && typeof params.patch === 'object' && Object.keys(params.patch).length > 0) {
+      lines.push(MODULE_STATUS_RULE_APPROVAL_NOTE);
     }
     return lines.filter(Boolean).join('\n\n');
   }
@@ -618,6 +624,8 @@ export function AgentActionCard({
   }, [action.id]);
   const needsTaskLinkReview = action.action === 'module_record_task_link' || action.action === 'module_record_task_unlink';
   const reviewedTaskLink = taskLinkReview?.actionId === action.id ? taskLinkReview : null;
+  // Asked only for a record change, the one proposal a status rule can add to.
+  const { statusRulesEnabled } = useModuleCapabilities(action.action === 'module_record_update');
   const [showReceipt, setShowReceipt] = useState(false);
   const [showAppRunInspector, setShowAppRunInspector] = useState(false);
   const [showDetails, setShowDetails] = useState(false);
@@ -691,7 +699,7 @@ export function AgentActionCard({
   ].includes(appRunReference?.runState ?? '');
   const appRunOutcomeUnavailable = isAppRunAction && appRunReference?.runState == null;
   const sourceQuote = getDisplaySourceQuote(action.params);
-  const draftDetailText = getDraftDetailText(action.action, action.params, currentTaskLabels);
+  const draftDetailText = getDraftDetailText(action.action, action.params, currentTaskLabels, statusRulesEnabled);
   const outcome = getProposedOutcome(action.action, displayParams, displayLabel);
   const confidence = formatConfidence(getNumberParam(action.params, ['confidence', 'capture_confidence', 'classification_confidence']));
   const age = formatAge(action.created_at);

@@ -27,6 +27,8 @@ const MODULE_AUDIT_ENTITY_TYPES = ['module_installation', 'module_record'] as co
 const PASS_THROUGH_ENTITY_TYPES: ReadonlySet<string> = new Set([
   // Targeted module audit (the gated module path above); module_record has its own projection.
   'module_installation',
+  // Status rule changes: field keys, an option value and member ids. Owners and admins only, like the rest of this list.
+  'module_status_rule',
   'app_connection_session',
   'app_developer_pairing',
   'app_experience_consent_grant',
@@ -183,7 +185,7 @@ function safeModuleRecordMetadata(value: unknown): Record<string, unknown> {
   if (!value || typeof value !== 'object' || Array.isArray(value)) return {};
   const metadata = value as Record<string, unknown>;
   return Object.fromEntries(
-    ['changed_fields', 'unset_fields', 'relation_fields', 'destructive']
+    ['changed_fields', 'unset_fields', 'relation_fields', 'status_rule_fields', 'destructive']
       .filter((key) => Object.hasOwn(metadata, key))
       .map((key) => [key, metadata[key]]),
   );

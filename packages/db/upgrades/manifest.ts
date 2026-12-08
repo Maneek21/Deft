@@ -334,6 +334,7 @@ export const upgradeManifest = {
     {version:'0.3.0-preview.148',file:'0.3.0-preview.148-restore-safe-check-helpers.sql',description:'Give every function a CHECK constraint calls its own search_path so a dump with stored rows restores'},
     {version:'0.3.0-preview.149',file:'0.3.0-preview.149-two-step-verification.sql',description:'Add two-step verification secrets, single-use recovery code hashes and sign-in challenges'},
     {version:'0.3.0-preview.154',file:'0.3.0-preview.154-note-files.sql',description:'Record which uploaded files each note shows, so everyone who can read a note can load its images'},
+    {version:'0.3.0-preview.165',file:'0.3.0-preview.165-module-status-rules.sql',description:'Add status rules for app records: when a status changes, set the owner or stamp the current date'},
   ] satisfies UpgradeMigration[],
 } as const;
 

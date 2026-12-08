@@ -1,8 +1,14 @@
 'use client';
 import { ModuleRecordNextTask, useModuleRecordNextTasks } from './module-record-next-task';
 
-import { useMemo, useState } from 'react';
+import { useMemo, useRef, useState, type ReactNode, type RefObject } from 'react';
 import Link from 'next/link';
+import {
+  DndContext, DragOverlay, PointerSensor, useDraggable, useSensor, useSensors,
+  type DragEndEvent,
+} from '@dnd-kit/core';
+import { BoardColumn } from '@/components/board-column';
+import { CONTROL_CHIP, CONTROL_INPUT } from '@/components/control-sizes';
 import {
   ArrowDownAZ,
   CalendarRange,
@@ -157,9 +163,11 @@ export function ModuleRecordExplorer({
           </div>
         </div>
 
+        {/* One height for the row (components/control-sizes.ts). The search box takes the room that is left, so the
+            16px text it gets under 768px makes it neither taller nor wider. */}
         <div className="flex items-center gap-2">
           <div
-            className="flex min-h-10 min-w-0 flex-1 items-center gap-2 rounded-full px-4 sm:max-w-md"
+            className="flex h-9 min-w-0 flex-1 items-center gap-2 rounded-full px-4 sm:max-w-md"
             style={{ background: 'var(--surface-container-low)', border: '1px solid var(--ghost-border)' }}
           >
             <Search size={15} className="flex-shrink-0" style={{ color: 'var(--outline)' }} />
@@ -168,7 +176,7 @@ export function ModuleRecordExplorer({
               value={search}
               onChange={(event) => onSearchChange(event.target.value)}
               placeholder={`Search ${collection.name.toLowerCase()}`}
-              className="min-w-0 flex-1 bg-transparent text-[0.8125rem] outline-none"
+              className="h-full min-w-0 flex-1 bg-transparent text-[12px] outline-none [color-scheme:light] dark:[color-scheme:dark]"
               style={{ color: 'var(--on-surface)' }}
             />
             {search && (
@@ -187,7 +195,7 @@ export function ModuleRecordExplorer({
           <button
             type="button"
             onClick={() => setFiltersOpen((open) => !open)}
-            className="flex min-h-10 shrink-0 items-center justify-center gap-2 rounded-full px-3 text-[0.75rem] font-medium sm:hidden"
+            className={`${CONTROL_CHIP} sm:hidden`}
             style={{
               background: filtersOpen || filter?.value || sort ? 'var(--bg-active)' : 'var(--surface-container-low)',
               color: filtersOpen || filter?.value || sort ? 'var(--on-surface)' : 'var(--on-surface-variant)',
@@ -202,7 +210,7 @@ export function ModuleRecordExplorer({
             <button
               type="button"
               onClick={() => setFiltersOpen((open) => !open)}
-              className="flex min-h-10 items-center justify-center gap-2 rounded-full px-3 text-[0.75rem] font-medium"
+              className={CONTROL_CHIP}
               style={{
                 background: filtersOpen || filter?.value ? 'var(--bg-active)' : 'var(--surface-container-low)',
                 color: filtersOpen || filter?.value ? 'var(--on-surface)' : 'var(--on-surface-variant)',
@@ -213,7 +221,7 @@ export function ModuleRecordExplorer({
               <ListFilter size={14} /> Filter {filter?.value ? '1' : ''}
             </button>
             <label
-              className="flex min-h-10 items-center gap-2 rounded-full px-3 text-[0.75rem]"
+              className="flex h-9 items-center gap-2 rounded-full px-3 text-[12px]"
               style={{ background: 'var(--surface-container-low)', color: 'var(--on-surface-variant)', border: '1px solid var(--ghost-border)' }}
             >
               <ArrowDownAZ size={14} />
@@ -224,7 +232,7 @@ export function ModuleRecordExplorer({
                   const [fieldKey, direction] = event.target.value.split(':');
                   onSortChange(fieldKey && (direction === 'asc' || direction === 'desc') ? { fieldKey, direction } : null);
                 }}
-                className="min-w-0 flex-1 bg-transparent outline-none"
+                className="min-w-0 flex-1 bg-transparent outline-none [color-scheme:light] dark:[color-scheme:dark]"
                 aria-label="Sort records"
               >
                 <option value="">Default order</option>
@@ -327,7 +335,7 @@ function FilterPanel({
               value={field?.key ?? ''}
               aria-label="Filter field"
               onChange={(event) => { setSelectedField(event.target.value); onChange(null); }}
-              className="min-h-10 w-full rounded-lg px-3 text-[0.75rem] outline-none"
+              className={`${CONTROL_INPUT} w-full outline-none`}
               style={{ background: 'var(--surface-container)', color: 'var(--on-surface)', border: '1px solid var(--ghost-border)' }}
             >
               {fields.map((candidate) => <option key={candidate.key} value={candidate.key}>{candidate.label}</option>)}
@@ -339,7 +347,7 @@ function FilterPanel({
               value={filter?.fieldKey === field?.key ? filter.value : ''}
               aria-label="Filter value"
               onChange={(event) => onChange(field ? { fieldKey: field.key, value: event.target.value } : null)}
-              className="min-h-10 w-full rounded-lg px-3 text-[0.75rem] outline-none"
+              className={`${CONTROL_INPUT} w-full outline-none`}
               style={{ background: 'var(--surface-container)', color: 'var(--on-surface)', border: '1px solid var(--ghost-border)' }}
             >
               <option value="">Any value</option>
@@ -358,7 +366,7 @@ function FilterPanel({
             const [fieldKey, direction] = event.target.value.split(':');
             onSortChange(fieldKey && (direction === 'asc' || direction === 'desc') ? { fieldKey, direction } : null);
           }}
-          className="min-h-10 w-full rounded-lg px-3 text-[0.75rem] outline-none"
+          className={`${CONTROL_INPUT} w-full outline-none`}
           style={{ background: 'var(--surface-container)', color: 'var(--on-surface)', border: '1px solid var(--ghost-border)' }}
           aria-label="Sort records"
         >
@@ -372,7 +380,7 @@ function FilterPanel({
       <button
         type="button"
         onClick={onClose}
-        className="flex min-h-10 items-center justify-center rounded-full px-4 text-[0.75rem] font-medium"
+        className={CONTROL_CHIP}
         style={{ color: 'var(--on-surface-variant)' }}
       >
         Done
@@ -476,6 +484,12 @@ function ModuleBoard({
   manifestDigest?: string;
 }) {
   const [moving, setMoving] = useState<{ record: ModuleRecord; field: ModuleField; digest: string } | null>(null);
+  // A dropped card shows in its new column while the change is being saved.
+  const [dropped, setDropped] = useState<{ recordId: string; value: string } | null>(null);
+  const [draggingId, setDraggingId] = useState<string | null>(null);
+  const [dropError, setDropError] = useState<string | null>(null);
+  const suppressClick = useRef(false);
+  const sensors = useSensors(useSensor(PointerSensor, { activationConstraint: { distance: 6 } }));
   const groupField = getModuleBoardGroupField(collection, view);
   const nextTasks = useModuleRecordNextTasks(slug, groupField ? records.map((record) => record.id) : []);
   if (!groupField) {
@@ -488,9 +502,12 @@ function ModuleBoard({
   const optionGroups = groupField.type === 'boolean'
     ? [{ value: 'true', label: 'Yes' }, { value: 'false', label: 'No' }]
     : groupField.options;
+  const groupValue = (record: ModuleRecord): unknown => (
+    dropped?.recordId === record.id ? (dropped.value === '' ? undefined : dropped.value) : record.data[groupField.key]
+  );
   const discovered = records
     .flatMap((record) => {
-      const value = record.data[groupField.key];
+      const value = groupValue(record);
       return Array.isArray(value) ? value.map(String) : value === undefined || value === null || value === '' ? [] : [String(value)];
     })
     .filter((value, index, values) => values.indexOf(value) === index)
@@ -502,7 +519,7 @@ function ModuleBoard({
   ].map((group) => ({
     ...group,
     records: records.filter((record) => {
-      const value = record.data[groupField.key];
+      const value = groupValue(record);
       if (group.value === '') return value === undefined || value === null || value === '' || (Array.isArray(value) && value.length === 0);
       return Array.isArray(value) ? value.map(String).includes(group.value) : String(value) === group.value;
     }),
@@ -510,51 +527,116 @@ function ModuleBoard({
 
   const canMove = onMove && manifestDigest && ['single_select', 'boolean'].includes(groupField.type);
   const cardFields = getModuleViewFields(collection, view).filter((field) => field.key !== collection.titleField && field.key !== groupField.key);
+  const draggingRecord = draggingId ? records.find((record) => record.id === draggingId) ?? null : null;
+  const handleDrop = async (event: DragEndEvent) => {
+    const recordId = String(event.active.id);
+    const target = event.over ? String(event.over.id) : null;
+    setDraggingId(null);
+    // The pointer is released over the column that was dropped on; never follow the card's link then.
+    suppressClick.current = true;
+    window.setTimeout(() => { suppressClick.current = false; }, 0);
+    const record = records.find((candidate) => candidate.id === recordId);
+    if (!record || target === null || !target.startsWith(BOARD_COLUMN_PREFIX) || !onMove || !manifestDigest) return;
+    const value = target.slice(BOARD_COLUMN_PREFIX.length);
+    const current = record.data[groupField.key];
+    if ((current === undefined || current === null ? '' : String(current)) === value) return;
+    setDropped({ recordId, value });
+    try {
+      await onMove(record, groupField, value, manifestDigest, crypto.randomUUID());
+    } catch (reason) {
+      setDropError(reason instanceof Error ? reason.message : 'Unable to change this record.');
+    } finally {
+      setDropped(null);
+    }
+  };
   return (
+    <DndContext sensors={sensors} onDragStart={(event) => { setDraggingId(String(event.active.id)); setDropError(null); }} onDragEnd={(event) => void handleDrop(event)} onDragCancel={() => setDraggingId(null)}>
     <div>
+    {dropError && <div role="alert" className="mb-2 rounded-lg p-3 text-[0.8125rem]" style={{ background: 'var(--danger-subtle)', color: 'var(--on-surface)' }}>{dropError}</div>}
     <div id="module-board-focus" tabIndex={-1} className="mb-2 flex flex-wrap items-center justify-between gap-x-4 gap-y-1 text-xs" style={{ color: 'var(--on-surface-variant)' }}>
       {hasMore && <p>Counts cover loaded records. Load more to include the remaining matches.</p>}
       <p className="sm:hidden">Swipe sideways for every {groupField.label.toLowerCase()}.</p>
     </div>
-    <div className="-mx-4 snap-x snap-proximity overflow-x-auto px-4 pb-3 md:-mx-0 md:px-0">
-      <div className="grid min-w-max auto-cols-[minmax(260px,300px)] grid-flow-col gap-3">
+    <div className="-mx-4 overflow-x-auto px-4 pb-3 md:-mx-0 md:px-0">
+      {/* The Tasks board's column. Cards can only be picked up when the board can be changed, so a read-only board takes no drops. */}
+      <div className="flex min-w-max gap-3">
         {groups.map((group) => (
-          <section key={group.value || '__empty'} aria-label={`${groupField.label}: ${group.label}`} className="w-[min(82vw,300px)] snap-start rounded-xl p-2" style={{ background: 'var(--surface-container)' }}>
-            <header className="flex items-center justify-between gap-2 px-2 py-1.5">
-              <div className="flex min-w-0 items-center gap-2">
-                <span className="h-2 w-2 flex-shrink-0 rounded-full" style={{ background: groupColor(group.value) }} />
-                <h3 className="truncate text-[0.75rem] font-semibold" style={{ color: 'var(--on-surface)' }}>{group.label}</h3>
-              </div>
-              <span className="text-[0.6875rem] tabular-nums" style={{ color: 'var(--on-surface-variant)' }}>{group.records.length}</span>
-            </header>
-            <div role="region" aria-label={`${group.label} cards`} tabIndex={group.records.length ? 0 : -1} className="mt-1 max-h-[min(65vh,720px)] space-y-2 overflow-y-auto overscroll-contain rounded-lg focus-visible:outline-2 focus-visible:outline-[var(--primary)]">
+          <BoardColumn
+            key={group.value || '__empty'}
+            id={`${BOARD_COLUMN_PREFIX}${group.value}`}
+            label={group.label}
+            ariaLabel={`${groupField.label}: ${group.label}`}
+            count={group.records.length}
+            color={groupColor(group.value)}
+            emptyLabel="No records"
+          >
+            {group.records.length > 0 && <div role="region" aria-label={`${group.label} cards`} tabIndex={0} className="max-h-[min(65vh,720px)] space-y-2 overflow-y-auto overscroll-contain rounded-lg focus-visible:outline-2 focus-visible:outline-[var(--primary)]">
               {group.records.map((record) => (
-                <article key={record.id} className="overflow-hidden rounded-lg" style={{ background: 'var(--surface-container-low)', border: '1px solid var(--ghost-border)' }}>
-                <Link
+                <article key={record.id} className="overflow-hidden rounded-lg" style={{ background: 'var(--surface-container-low)', border: '1px solid var(--ghost-border)', opacity: dropped?.recordId === record.id || draggingId === record.id ? 0.5 : 1 }}>
+                <BoardCardLink
+                  recordId={record.id}
                   href={recordHref(record.id)}
-                  className="block p-3 hover:bg-[var(--surface-container-high)]"
+                  draggable={Boolean(canMove) && dropped === null}
+                  suppressClick={suppressClick}
                 >
                   <p className="line-clamp-2 text-[0.8125rem] font-medium" style={{ color: 'var(--on-surface)' }}>
                     {getModuleRecordTitle(record, collection)}
                   </p>
                   {outcomeForRecord(record.id) && <div className="mt-2"><ModuleAppRunOutcomeBadge outcome={outcomeForRecord(record.id)} /></div>}
                   <dl className="mt-3 space-y-2">{cardFields.map((field) => <div key={field.key} className="flex items-start justify-between gap-3 text-xs"><dt className="shrink-0" style={{ color: 'var(--on-surface-variant)' }}>{field.label}</dt><dd className="min-w-0 break-words text-right" style={{ color: 'var(--on-surface-variant)' }}>{formatModuleRecordFieldValue(record, field)}</dd></div>)}</dl>
-                </Link>
+                </BoardCardLink>
                 {canMove && <button id={`module-board-move-${record.id}`} type="button" aria-label={`Change ${groupField.label.toLowerCase()} for ${getModuleRecordTitle(record, collection)}`} onClick={() => setMoving({ record, field: groupField, digest: manifestDigest! })} className="min-h-11 w-full border-t px-3 text-left text-xs font-medium" style={{ borderColor: 'var(--ghost-border)', color: 'var(--primary)' }}>Change {groupField.label.toLowerCase()}</button>}
                   <ModuleRecordNextTask result={nextTasks.data?.[record.id]} onRetry={() => void nextTasks.mutate()} />
                 </article>
               ))}
-            </div>
-          </section>
+            </div>}
+          </BoardColumn>
         ))}
       </div>
     </div>
+    <DragOverlay>
+      {draggingRecord && (
+        <div className="w-[260px] rounded-lg p-3 text-[0.8125rem] font-medium shadow-lg" style={{ background: 'var(--surface-container-low)', border: '1px solid var(--primary)', color: 'var(--on-surface)' }}>
+          <span className="line-clamp-2">{getModuleRecordTitle(draggingRecord, collection)}</span>
+        </div>
+      )}
+    </DragOverlay>
     {moving && onMove && <ModuleBoardMoveDialog record={moving.record} field={moving.field} collection={collection} manifestDigest={moving.digest} onMove={onMove} onClose={() => {
       const recordId = moving.record.id;
       setMoving(null);
       requestAnimationFrame(() => (document.getElementById(`module-board-move-${recordId}`) ?? document.getElementById('module-board-focus'))?.focus());
     }} />}
     </div>
+    </DndContext>
+  );
+}
+
+// The prefix keeps an option such as "in_progress" from being taken for a task status by the shared column.
+const BOARD_COLUMN_PREFIX = 'column:';
+
+/** The card's link, which can also be dragged to another column. "Change …" on the card stays the keyboard and touch path. */
+function BoardCardLink({ recordId, href, draggable, suppressClick, children }: {
+  recordId: string;
+  href: string;
+  draggable: boolean;
+  suppressClick: RefObject<boolean>;
+  children: ReactNode;
+}) {
+  const { attributes, listeners, setNodeRef } = useDraggable({ id: recordId, disabled: !draggable });
+  // It is a link first: dnd-kit's role and tabindex would hide that from assistive technology.
+  const { role: _role, tabIndex: _tabIndex, ...dragAttributes } = attributes;
+  return (
+    <Link
+      ref={setNodeRef}
+      href={href}
+      draggable={false}
+      onClick={(event) => { if (suppressClick.current) event.preventDefault(); }}
+      {...(draggable ? { ...dragAttributes, ...listeners } : {})}
+      className="block p-3 hover:bg-[var(--surface-container-high)]"
+      style={draggable ? { cursor: 'grab' } : undefined}
+    >
+      {children}
+    </Link>
   );
 }
 

@@ -16,6 +16,7 @@ import {
 } from '@/lib/session-cache';
 import { moduleSessionRequestPath } from '@/lib/module-session-cache';
 import { subscribeModulePageResume } from '@/lib/module-page-resume';
+import { moduleRequestErrorFrom } from '@/lib/module-request-error';
 import {
   normalizeBundledModulesResponse,
   normalizeInstalledModulesResponse,
@@ -44,8 +45,9 @@ async function fetchModuleJson(path: string): Promise<unknown> {
   path = sessionSWRPath(path);
   const response = await api.get(path);
   if (!response.ok) {
-    const body = await response.json().catch(() => ({})) as { error?: unknown };
-    throw new Error(typeof body.error === 'string' ? body.error : 'Unable to load app data.');
+    // The status and the API's code are kept, so a page can tell a refusal from a failure.
+    const body: unknown = await response.json().catch(() => ({}));
+    throw moduleRequestErrorFrom(response.status, body, 'Unable to load app data.');
   }
   return response.json();
 }
@@ -307,6 +309,18 @@ export function useModuleRecordActivity(recordId: string, enabled = true) {
   });
   const activity = useMemo(() => normalizeModuleActivityResponse(swr.data), [swr.data]);
   return { ...swr, activity };
+}
+
+/** Optional app features the server has switched on. False until the answer arrives, and on any error. */
+export function useModuleCapabilities(enabled = true) {
+  const { sessionCacheScope } = useAuth();
+  const swr = useSWR<unknown>(sessionSWRKey(sessionCacheScope, enabled ? '/api/modules/capabilities' : null), fetchModuleJson, {
+    revalidateOnFocus: false,
+    revalidateOnReconnect: true,
+    dedupingInterval: 60_000,
+  });
+  const body = swr.data && typeof swr.data === 'object' ? swr.data as Record<string, unknown> : {};
+  return { statusRulesEnabled: body.status_rules_enabled === true };
 }
 
 export function useModuleMembers(enabled = true) {

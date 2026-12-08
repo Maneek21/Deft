@@ -65,6 +65,13 @@ import {
   updateModuleRecord,
   updateModuleSavedView,
 } from '../lib/module-service.js';
+import {
+  createModuleStatusRule,
+  deleteModuleStatusRule,
+  listModuleStatusRules,
+  updateModuleStatusRule,
+} from '../lib/module-status-rule-service.js';
+import { appStatusRulesEnabled } from '../lib/app-status-rules-flag.js';
 import { isModuleError, ModuleError } from '../lib/module-errors.js';
 import { parseModuleManifestUpload } from '../lib/module-manifest-upload.js';
 import {
@@ -218,6 +225,9 @@ moduleRoutes.get('/bundled', async (c) => {
   }
 });
 
+// Which optional app features this server has switched on. A yes or no only.
+moduleRoutes.get('/capabilities', (c) => c.json({ status_rules_enabled: appStatusRulesEnabled() }));
+
 moduleRoutes.get('/navigation', async (c) => {
   try {
     return c.json({ modules: await listModuleNavigation(actorFromContext(c)) });
@@ -317,6 +327,60 @@ moduleRoutes.delete('/:slug/saved-views/:viewId', async (c) => {
   try {
     const slug = ModuleSlugSchema.parse(c.req.param('slug'));
     await deleteModuleSavedView(actorFromContext(c), slug, c.req.param('viewId'));
+    return c.body(null, 204);
+  } catch (error) {
+    return moduleFailure(c, error);
+  }
+});
+
+// Status rules: workspace owners and admins only (lib/module-status-rule-service.ts).
+moduleRoutes.get('/:slug/status-rules', async (c) => {
+  try {
+    const slug = ModuleSlugSchema.parse(c.req.param('slug'));
+    const collectionKey = c.req.query('collection_key');
+    return c.json({
+      rules: await listModuleStatusRules(
+        actorFromContext(c),
+        slug,
+        collectionKey ? ModuleKeySchema.parse(collectionKey) : undefined,
+      ),
+    });
+  } catch (error) {
+    return moduleFailure(c, error);
+  }
+});
+
+moduleRoutes.post('/:slug/status-rules', async (c) => {
+  try {
+    const slug = ModuleSlugSchema.parse(c.req.param('slug'));
+    return c.json({
+      rule: await createModuleStatusRule(actorFromContext(c), slug, await c.req.json().catch(() => null)),
+    }, 201);
+  } catch (error) {
+    return moduleFailure(c, error);
+  }
+});
+
+moduleRoutes.patch('/:slug/status-rules/:ruleId', async (c) => {
+  try {
+    const slug = ModuleSlugSchema.parse(c.req.param('slug'));
+    return c.json({
+      rule: await updateModuleStatusRule(
+        actorFromContext(c),
+        slug,
+        c.req.param('ruleId'),
+        await c.req.json().catch(() => null),
+      ),
+    });
+  } catch (error) {
+    return moduleFailure(c, error);
+  }
+});
+
+moduleRoutes.delete('/:slug/status-rules/:ruleId', async (c) => {
+  try {
+    const slug = ModuleSlugSchema.parse(c.req.param('slug'));
+    await deleteModuleStatusRule(actorFromContext(c), slug, c.req.param('ruleId'));
     return c.body(null, 204);
   } catch (error) {
     return moduleFailure(c, error);

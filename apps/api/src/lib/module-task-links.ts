@@ -49,6 +49,12 @@ export type TaskModuleRecordLink = {
   collection_key: string;
   collection_name: string;
   title: string;
+  /**
+   * The record's current status, or null when its type has no status field or
+   * the record has none set. Read under the same app access check as the row
+   * itself: a viewer who cannot open the app gets no row at all.
+   */
+  status: { field_name: string; value: string; label: string } | null;
   url: string;
   created_at: string;
 };
@@ -119,6 +125,27 @@ function recordTitle(record: LinkableModuleRecord, installation: ModuleInstallat
   return `${collection?.singular_name ?? collection?.name ?? 'Record'} ${record.id.slice(0, 8)}`;
 }
 
+/**
+ * The status shown beside a linked record: the single-select field its board
+ * is grouped by, or failing that a single-select field with the key `status`.
+ */
+export function moduleRecordLinkStatus(
+  collection: ModuleInstallationView['manifest']['collections'][number],
+  data: Readonly<Record<string, unknown>>,
+): TaskModuleRecordLink['status'] {
+  const board = collection.views?.find((view) => view.type === 'board');
+  const candidates = [board?.type === 'board' ? board.group_by : null, 'status'];
+  for (const key of candidates) {
+    const field = key ? collection.fields.find((candidate) => candidate.key === key) : undefined;
+    if (!field || field.type !== 'single_select') continue;
+    const value = data[field.key];
+    if (typeof value !== 'string') return null;
+    const option = field.options.find((candidate) => candidate.value === value);
+    return option ? { field_name: field.label, value: option.value, label: option.label } : null;
+  }
+  return null;
+}
+
 function recordLinkView(
   edge: { id: string; created_at: Date | string },
   record: LinkableModuleRecord,
@@ -137,6 +164,7 @@ function recordLinkView(
     collection_key: collection.key,
     collection_name: collection.name,
     title: recordTitle(record, installation),
+    status: moduleRecordLinkStatus(collection, record.data as Record<string, unknown>),
     url: `/modules/${encodeURIComponent(installation.slug)}/${encodeURIComponent(collection.key)}/${encodeURIComponent(record.id)}`,
     created_at: iso(edge.created_at),
   };

@@ -100,6 +100,15 @@ import { getIO } from '../socket.js';
 import { getBundledModule, listBundledModules } from './bundled-modules.js';
 import { cleanIssueLabel, limitIssueLines } from '@deft/shared/module-issues';
 import { ModuleError } from './module-errors.js';
+import { appStatusRulesEnabled } from './app-status-rules-flag.js';
+import {
+  applyModuleStatusRulesForUpdate,
+  lockModuleStatusRuleAssigneeCandidates,
+  moduleStatusRuleTriggers,
+  MODULE_STATUS_RULE_RETRY_LIMIT,
+  ModuleStatusRuleRetry,
+  type ModuleStatusRuleResult,
+} from './module-status-rules.js';
 import { assertBaseReadAccess, assertBaseWriteAccess, assertInstallationAccess, isAdmin } from './module-access-policy.js';
 import { planModuleRecordMerge } from './module-merge-plan.js';
 import { visibleTaskCondition } from './task-visibility.js';
@@ -3001,9 +3010,9 @@ async function locateModuleRecordInstallation(
   actor: ModuleActor,
   recordId: string,
   expectedInstallationId?: string,
-): Promise<string> {
+): Promise<{ installationId: string; collectionKey: string }> {
   const [locator] = await executor
-    .select({ installation_id: moduleRecords.installation_id })
+    .select({ installation_id: moduleRecords.installation_id, collection_key: moduleRecords.collection_key })
     .from(moduleRecords)
     .where(and(
       eq(moduleRecords.id, recordId),
@@ -3014,7 +3023,31 @@ async function locateModuleRecordInstallation(
   if (!locator || (expectedInstallationId && locator.installation_id !== expectedInstallationId)) {
     throw new ModuleError('Record not found', 'MODULE_RECORD_NOT_FOUND', 404);
   }
-  return locator.installation_id;
+  return { installationId: locator.installation_id, collectionKey: locator.collection_key };
+}
+
+/**
+ * The caller's write access to an app, read without a lock. It only decides
+ * whether a record update may go on to wait for other rows before it reaches
+ * the app; the same check runs again under the app's lock and is the one that
+ * authorizes the write.
+ */
+async function assertModuleWriteAccessBeforeLocks(
+  executor: DbExecutor,
+  actor: ModuleActor,
+  installationId: string,
+): Promise<void> {
+  const [installation] = await executor
+    .select({ is_enabled: moduleInstallations.is_enabled, agent_access: moduleInstallations.agent_access })
+    .from(moduleInstallations)
+    .where(and(
+      eq(moduleInstallations.org_id, actor.org_id),
+      eq(moduleInstallations.id, installationId),
+      eq(moduleInstallations.is_deleted, false),
+    ))
+    .limit(1);
+  if (!installation) throw new ModuleError('App not found', 'MODULE_NOT_FOUND', 404);
+  assertInstallationAccess(actor, installation, 'write');
 }
 
 export async function updateModuleRecord(
@@ -3031,7 +3064,8 @@ export async function updateModuleRecord(
     ? moduleMutationInputDigest('update', input as Record<string, unknown>)
     : undefined;
 
-  const outcome = await db.transaction(async (tx) => {
+  const explicitFields = new Set([...Object.keys(patch), ...unsetFields]);
+  const runUpdate = (lastAttempt: boolean) => db.transaction(async (tx) => {
     if (input.idempotency_key && inputDigest) {
       await acquireMutationKeyLock(tx, actor, 'update', input.idempotency_key);
       const replay = await findMutationReplay(
@@ -3045,12 +3079,29 @@ export async function updateModuleRecord(
       if (replay) return { record: null, mutation: replay };
     }
     await assertAgentModuleMutationPolicyWithExecutor(tx, actor, 'module_record_update');
-    const installationId = await locateModuleRecordInstallation(
+    const { installationId, collectionKey } = await locateModuleRecordInstallation(
       tx,
       actor,
       input.record_id,
       options?.expectedInstallationId,
     );
+    // Status rules: the people a rule could assign are locked first, before
+    // the app and the record (see lockModuleStatusRuleAssigneeCandidates).
+    // A caller who may not write to this app is refused before any of that,
+    // so a refused request never reads a rule or waits on a membership row.
+    const statusRulesOn = appStatusRulesEnabled();
+    const statusTriggers = statusRulesOn ? moduleStatusRuleTriggers(patch) : [];
+    let lockedAssignees = new Set<string>();
+    if (statusTriggers.length > 0) {
+      await assertModuleWriteAccessBeforeLocks(tx, actor, installationId);
+      lockedAssignees = await lockModuleStatusRuleAssigneeCandidates(
+        tx,
+        actor.org_id,
+        installationId,
+        collectionKey,
+        statusTriggers,
+      );
+    }
     const installation = await findInstallation(
       tx,
       actor,
@@ -3083,8 +3134,49 @@ export async function updateModuleRecord(
     const merged: Record<string, unknown> = { ...(current.data as Record<string, unknown>), ...patch };
     for (const field of unsetFields) delete merged[field];
     const manifest = await verifyManifest(installation.version);
-    const data = parseRecordData(manifest, current.collection_key, merged);
-    await assertMemberFieldsValid(tx, actor.org_id, manifest, current.collection_key, data);
+    // The caller's own change is validated first, so its errors are about what they sent.
+    const requested = parseRecordData(manifest, current.collection_key, merged);
+    await assertMemberFieldsValid(tx, actor.org_id, manifest, current.collection_key, requested);
+    // Status rules run as this actor, inside this update: a rule only writes
+    // fields the actor could have written in the same request.
+    let statusRules: ModuleStatusRuleResult | null = null;
+    let data = requested;
+    if (statusRulesOn) {
+      const outcome = await applyModuleStatusRulesForUpdate(tx, {
+        orgId: actor.org_id,
+        installationId: installation.installation.id,
+        collectionKey: current.collection_key,
+        manifest,
+        before: current.data as Record<string, unknown>,
+        merged: requested,
+        explicitFields,
+        lockedAssignees,
+        lastAttempt,
+      });
+      if (outcome && outcome.ruleFields.length > 0) {
+        try {
+          const withRules = parseRecordData(manifest, current.collection_key, outcome.data);
+          if (outcome.outcomes.some((entry) => entry.outcome === 'applied' && entry.action === 'assign_to')) {
+            await assertMemberFieldsValid(tx, actor.org_id, manifest, current.collection_key, withRules);
+          }
+          data = withRules;
+          statusRules = outcome;
+        } catch (error) {
+          // A rule must never make someone's own valid change fail: what the
+          // rules added is dropped and the caller's change is saved as sent.
+          if (!(error instanceof ModuleError)) throw error;
+          statusRules = {
+            data: requested,
+            ruleFields: [],
+            outcomes: outcome.outcomes.map((entry) => (entry.outcome === 'applied'
+              ? { ...entry, outcome: 'skipped' as const, reason: 'rule_invalid' as const }
+              : entry)),
+          };
+        }
+      } else if (outcome) {
+        statusRules = outcome;
+      }
+    }
     const preparedRelations = await prepareRelationReplacements(
       tx,
       actor,
@@ -3139,6 +3231,7 @@ export async function updateModuleRecord(
       ...Object.keys(patch),
       ...unsetFields,
       ...relationFields,
+      ...(statusRules?.ruleFields ?? []),
     ])].sort();
     const record = toRecord(next, installation.installation, installation.version);
     await insertAudit(tx, actor, {
@@ -3164,6 +3257,13 @@ export async function updateModuleRecord(
         changed_fields: changedFields,
         unset_fields: [...unsetFields].sort(),
         relation_fields: relationFields,
+        // Ids and field keys only. `status_rule_fields` is what record
+        // history shows everyone ("set by a status rule"); the per-rule
+        // outcomes are for owners and admins reading the audit log.
+        ...(statusRules ? {
+          status_rule_fields: statusRules.ruleFields,
+          status_rules: statusRules.outcomes,
+        } : {}),
       },
     });
     await insertMutationReceipt(tx, actor, {
@@ -3178,6 +3278,17 @@ export async function updateModuleRecord(
       mutation: toModuleMutationResult(record, { replayed: false, changedFields }),
     };
   });
+
+  // A status rule saved while this update was starting asks for a fresh start
+  // (ModuleStatusRuleRetry); everything the attempt did is rolled back first.
+  let outcome: Awaited<ReturnType<typeof runUpdate>> | undefined;
+  for (let attempt = 0; outcome === undefined; attempt += 1) {
+    try {
+      outcome = await runUpdate(attempt >= MODULE_STATUS_RULE_RETRY_LIMIT);
+    } catch (error) {
+      if (!(error instanceof ModuleStatusRuleRetry) || attempt >= MODULE_STATUS_RULE_RETRY_LIMIT) throw error;
+    }
+  }
 
   if (outcome.record) {
     emitRecordChange(actor.org_id, {
@@ -3217,7 +3328,7 @@ export async function archiveModuleRecord(
       if (replay) return { record: null, mutation: replay };
     }
     await assertAgentModuleMutationPolicyWithExecutor(tx, actor, 'module_record_archive');
-    const installationId = await locateModuleRecordInstallation(
+    const { installationId } = await locateModuleRecordInstallation(
       tx,
       actor,
       input.record_id,
