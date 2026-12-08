@@ -288,7 +288,15 @@ try {
     await card.scrollIntoViewIfNeeded();
     const cardText = (await card.innerText()).replace(/\s+/g, ' ');
     check('Inbox: the card is the 2-row import, proposed by the person (not Defty or an agent)',
-      /Import 2 \S+ records/i.test(cardText) && /A workspace member proposed an app record import/.test(cardText) && !/Defty/.test(cardText), cardText);
+      /Import 2 Assets records/.test(cardText) && /Proposed through MCP/.test(cardText) && !/Defty/.test(cardText)
+        && ROWS.every((row) => cardText.includes(row.serial)), cardText);
+    const listed = await page.evaluate(async (url) => {
+      const response = await fetch(url, { headers: { Authorization: `Bearer ${localStorage.getItem('deft-access-token') ?? ''}` } });
+      return response.json().catch(() => null);
+    }, `${apiBase}/api/inbox?kind=pending_approval`);
+    const item = (listed?.items ?? []).find((entry) => entry.approval?.action_id === actionId || entry.approval?.id === actionId);
+    check('Inbox API: the import is listed as proposed by the person (proposer "user")', item?.approval?.proposer === 'user',
+      JSON.stringify(item ?? listed).slice(0, 300));
     const approveButton = card.getByRole('button', { name: 'Approve import' });
     await approveButton.waitFor();
     await shot(page, 'inbox-needs-you-import');
