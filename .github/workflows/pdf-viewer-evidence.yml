@@ -1,0 +1,107 @@
+name: PDF Viewer Evidence
+# Browser evidence for the PDF viewer (#721): screenshots, videos and a summary.json of
+# asserted checks, made here and never on a laptop. Made-up people only
+# (apps/api/test/fixtures/seed-pdf-viewer-evidence.ts); CI-only secrets. Files and the
+# viewer are switched on for the journeys; then the API restarts with files on and the
+# viewer switch unset for the switch-off checks.
+on:
+  pull_request:
+    branches: [drive/pdf-viewer-v1]
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event_name == 'pull_request' && format('pr-{0}', github.event.pull_request.number) || format('run-{0}', github.run_id) }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  pdf-viewer-evidence:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    services:
+      postgres:
+        image: pgvector/pgvector@sha256:ccc6e83d6e35e931dc7c5def2022729d5a6c370318d099181995567ff1fb4d6b
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: postgres
+          POSTGRES_DB: deft_pdf_evidence_test
+        ports: ['5432:5432']
+        options: >-
+          --health-cmd "pg_isready -U postgres"
+          --health-interval 5s --health-timeout 5s --health-retries 10
+    env:
+      DATABASE_URL: postgres://postgres:postgres@localhost:5432/deft_pdf_evidence_test
+      DEFT_TEST_DATABASE_URL: postgres://postgres:postgres@localhost:5432/deft_pdf_evidence_test
+      JWT_SECRET: pdf-viewer-evidence-ci-only-secret
+      JWT_REFRESH_SECRET: pdf-viewer-evidence-ci-only-refresh
+      API_PORT: '4011'
+      NEXT_PUBLIC_APP_URL: http://localhost:4010
+      NEXT_PUBLIC_API_URL: http://localhost:4011
+      NEXT_PUBLIC_WS_URL: http://localhost:4011
+      DEFT_WEB_URL: http://localhost:4010
+    steps:
+      - uses: actions/checkout@v7
+      - uses: pnpm/action-setup@v6.1.0
+        with:
+          version: 11.10.0
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm --filter @deft/app-kit build
+      - name: Build the PDF viewer (pinned pdf.js, the build guard, the asset map)
+        run: pnpm --filter @deft/web pdf-viewer:build
+      - run: pnpm exec playwright install --with-deps chromium webkit
+      - name: ffprobe for the video length checks
+        run: command -v ffprobe || (sudo apt-get update -qq && sudo apt-get install -y -qq --no-install-recommends ffmpeg)
+      - name: Fresh schema, made-up people and the PDFs
+        run: |
+          set -euo pipefail
+          echo "DEFT_PDF_EVIDENCE_DIR=$RUNNER_TEMP/pdf-viewer-evidence" >> "$GITHUB_ENV"
+          echo "DEFT_PDF_EVIDENCE_FIXTURE=$RUNNER_TEMP/pdf-viewer-fixture.json" >> "$GITHUB_ENV"
+          echo "DEFT_PDF_EVIDENCE_STATE=$RUNNER_TEMP/pdf-viewer-state.json" >> "$GITHUB_ENV"
+          echo "DEFT_PDF_EVIDENCE_PDFS=$RUNNER_TEMP/pdf-viewer-pdfs" >> "$GITHUB_ENV"
+          mkdir -p "$RUNNER_TEMP/pdf-viewer-evidence"
+          pnpm db:push-full
+          DEFT_PDF_EVIDENCE_FIXTURE="$RUNNER_TEMP/pdf-viewer-fixture.json" pnpm --filter @deft/api exec tsx test/fixtures/seed-pdf-viewer-evidence.ts
+          pnpm exec tsx scripts/pdf-viewer-evidence-pdfs.mjs "$RUNNER_TEMP/pdf-viewer-pdfs"
+      - name: Journeys with files and the PDF viewer switched on
+        id: on
+        run: |
+          set -euo pipefail
+          out="$DEFT_PDF_EVIDENCE_DIR"
+          DEFT_DRIVE_FILES_ENABLED=true DEFT_PDF_VIEWER_ENABLED=true pnpm --filter @deft/api exec tsx src/server.ts > "$out/api-on.log" 2>&1 &
+          pnpm --filter @deft/web exec next dev --webpack --port 4010 > "$out/web.log" 2>&1 &
+          for attempt in $(seq 1 120); do
+            if curl -fsS http://localhost:4011/health >/dev/null && curl -fsS http://localhost:4010/login >/dev/null; then break; fi
+            sleep 1
+          done
+          # Compile the pages once before the journeys time them; the viewer's files are served.
+          for page in /login /drive /drive/warm-up /f/warm-up; do curl -s -o /dev/null --max-time 240 "http://localhost:4010$page" || true; done
+          curl -fsS -o /dev/null http://localhost:4010/pdf-viewer/6.5.438/assets.json
+          DEFT_PDF_EVIDENCE_PHASE=on node scripts/pdf-viewer-browser-evidence.mjs
+      - name: The viewer switched off (files still on)
+        # Runs even when the on phase failed, so one run gives both halves.
+        if: ${{ !cancelled() && (steps.on.outcome == 'success' || steps.on.outcome == 'failure') }}
+        run: |
+          set -euo pipefail
+          out="$DEFT_PDF_EVIDENCE_DIR"
+          pkill -f 'src/server.ts' || true
+          for attempt in $(seq 1 30); do curl -fsS http://localhost:4011/health >/dev/null 2>&1 || break; sleep 1; done
+          DEFT_DRIVE_FILES_ENABLED=true pnpm --filter @deft/api exec tsx src/server.ts > "$out/api-off.log" 2>&1 &
+          for attempt in $(seq 1 90); do curl -fsS http://localhost:4011/health >/dev/null 2>&1 && break; sleep 1; done
+          DEFT_PDF_EVIDENCE_PHASE=off node scripts/pdf-viewer-browser-evidence.mjs
+      - name: Stop the servers
+        if: always()
+        run: |
+          pkill -f 'src/server.ts' || true
+          pkill -f 'next dev' || true
+      - name: Retain screenshots, videos and the summary
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: pdf-viewer-evidence
+          path: ${{ runner.temp }}/pdf-viewer-evidence
+          retention-days: 14
+          if-no-files-found: warn
