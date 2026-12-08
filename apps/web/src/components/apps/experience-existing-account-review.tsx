@@ -23,7 +23,7 @@ export function ExperienceExistingAccountReview({ review, uncertain, now, disabl
     {expired && <p role="status">This review expired. Check status to finish it before reviewing again.</p>}
     <div className="flex flex-wrap gap-2 border-t pt-3" style={{ borderColor: 'var(--border-default)' }}>
       {expired ? <button type="button" className="deft-pill min-h-11" disabled={disabled} onClick={onCheck}>Check status</button>
-        : <button type="button" className="deft-pill min-h-11" style={{ background: 'var(--primary-container)', color: 'var(--on-primary-container)' }} disabled={disabled} onClick={onAllow}>Allow and continue</button>}
+        : <button type="button" className="deft-pill min-h-11" style={{ background: 'var(--accent-fill)', color: 'var(--on-primary-container)' }} disabled={disabled} onClick={onAllow}>Allow and continue</button>}
       <button type="button" className="deft-pill min-h-11" disabled={disabled} onClick={onClose}>Close</button>
     </div>
     <p className="text-xs text-[var(--on-surface-variant)]">Closing leaves this review pending.</p>

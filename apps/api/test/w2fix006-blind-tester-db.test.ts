@@ -118,31 +118,37 @@ for (const surface of ['activity', 'developer']) {
     });
   }
 }
-test('members and guests retain stricter diagnostics; developer denied', async () => {
-  for (const viewer of ['member','guest'] as const) {
-    const r = await read(viewer, 'activity'); assert.equal(r.status, 200);
-    for (const secret of ['private','dm','group','restricted','COOP','TURN','CALL','loose']) assert.ok(!r.body.includes(`SECRET-${secret}`), `${viewer} leaks ${secret}`);
-    assert.equal((await read(viewer, 'developer')).status, 403);
-  }
+test('members and guests retain stricter diagnostics; developer denied; unshared guest gets 404 on hidden employee', async () => {
+  const memberRes = await read('member', 'activity');
+  assert.equal(memberRes.status, 200);
+  for (const secret of ['private','dm','group','restricted','COOP','TURN','CALL','loose']) assert.ok(!memberRes.body.includes(`SECRET-${secret}`), `member leaks ${secret}`);
+  assert.equal((await read('member', 'developer')).status, 403);
+  // P8 (020): guest shares no space with this employee -> 404 on activity, 403 on developer.
+  assert.equal((await read('guest', 'activity')).status, 404);
+  assert.equal((await read('guest', 'developer')).status, 403);
 });
 test('source reader keeps room event/turn text but not cooperative diagnostics', async () => {
   const r = await read('reader', 'activity'); assert.equal(r.status, 200);
   assert.match(r.body, /SECRET-private-DETAIL/); assert.match(r.body, /SECRET-TURN-ERROR/); assert.doesNotMatch(r.body, /SECRET-COOP/);
 });
 test('turn payload and room name are hidden from outsiders and retained for reader', async () => {
-  for (const viewer of ['owner','admin','member','guest','reader'] as const) {
+  for (const viewer of ['owner','admin','member','reader'] as const) {
     const r = await read(viewer, 'turns'); assert.equal(r.status, 200);
     assert.equal(r.body.includes('SECRET-TURN-INPUT'), viewer === 'reader');
     for (const secret of ['TOOL','REPLY','ERROR']) assert.equal(r.body.includes(`SECRET-TURN-${secret}`), viewer === 'reader');
     if (viewer !== 'reader') assert.doesNotMatch(r.body, /BLIND-ROOM-private/);
   }
+  // P8 (020): unshared guest gets 404 on hidden employee turns.
+  assert.equal((await read('guest', 'turns')).status, 404);
 });
 test('heartbeat summary hidden; server-generated reason retained only for operators', async () => {
-  for (const viewer of ['owner','admin','member','guest'] as const) {
+  for (const viewer of ['owner','admin','member'] as const) {
     const r = await read(viewer, 'heartbeats'); assert.equal(r.status, 200);
     assert.doesNotMatch(r.body, /SECRET-HEARTBEAT-SUMMARY/);
     assert.equal(r.body.includes('SECRET-HEARTBEAT-REASON'), viewer === 'owner' || viewer === 'admin');
   }
+  // P8 (020): unshared guest gets 404 on hidden employee heartbeats.
+  assert.equal((await read('guest', 'heartbeats')).status, 404);
 });
 test('message projection: private room tool arguments/citations hidden; public retained', async () => {
   const { projectMessagesForViewer } = await import('../src/lib/agent-message-run-details.js');

@@ -68,7 +68,7 @@ export function NewDriveDialog({ onClose, onCreated }: { onClose: () => void; on
             type="submit"
             disabled={!name.trim() || busy}
             className="px-3 py-1.5 rounded-lg text-[0.8125rem] font-medium text-white disabled:opacity-50"
-            style={{ background: 'var(--primary-container)' }}
+            style={{ background: 'var(--accent-fill)' }}
           >
             {busy ? 'Creating...' : 'Create drive'}
           </button>

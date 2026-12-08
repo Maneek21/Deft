@@ -464,7 +464,8 @@ test("people signals: the subject's own dashboard still counts their own private
     assert.equal(res.status, 200);
     const body = await res.json() as { activity: { messages_sent: number; spaces_active: string[] } };
     assert.equal(body.activity.messages_sent, 17, 'every message the subject sent this week');
-    assert.equal(body.activity.spaces_active.length, 6, 'every room the subject posted in');
+    // Archived rooms (f.arch) are excluded from active spaces; the 5 unarchived member rooms remain.
+    assert.equal(body.activity.spaces_active.length, 5, 'every active unarchived room the subject posted in');
   });
 });
 

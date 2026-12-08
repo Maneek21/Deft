@@ -82,7 +82,7 @@ export function AccessRequestDecision({ documentId, requestId, requested, onDone
         <MenuSelect value={role} options={ACCESS_REQUEST_ROLE_OPTIONS} onChange={setRole} ariaLabel="Role to grant" size="sm" disabled={locked} />
         <button type="button" disabled={locked} onClick={() => { void decide({ grant: role }); }}
           className="deft-control deft-control-sm inline-flex items-center rounded-md px-3 text-[12.5px] font-semibold text-white disabled:opacity-60"
-          style={{ background: 'var(--primary-container)' }}>Grant</button>
+          style={{ background: 'var(--accent-fill)' }}>Grant</button>
         <button type="button" disabled={locked} onClick={() => { void decide('decline'); }}
           className="deft-control deft-control-sm inline-flex items-center rounded-md border px-3 text-[12.5px] font-medium disabled:opacity-60"
           style={{ color: 'var(--on-surface)', borderColor: 'var(--outline-variant)' }}>Decline</button>

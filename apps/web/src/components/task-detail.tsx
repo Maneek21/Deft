@@ -595,7 +595,7 @@ function DescriptionEditor({ value, onChange, onBlur }: { value: string; onChang
     onUpdate: ({ editor }) => onChange(editor.getHTML()),
     onBlur,
     editorProps: {
-      attributes: { class: 'deft-editor' },
+      attributes: { class: 'deft-editor', 'aria-label': 'Task description', 'aria-multiline': 'true' },
     },
   });
 
@@ -710,7 +710,7 @@ export function TaskDetail({ taskId, projectPrefix, onClose, onUpdated, onDuplic
       }),
       CodeBlock,
     ],
-    editorProps: { attributes: { class: 'deft-editor' } },
+    editorProps: { attributes: { class: 'deft-editor', 'aria-label': 'Add a comment', 'aria-multiline': 'true' } },
   });
   const [openDropdown, setOpenDropdown] = useState<string | null>(null);
   const [members, setMembers] = useState<{ id: string; name: string; avatar_url: string | null }[]>([]);
@@ -1773,7 +1773,7 @@ export function TaskDetail({ taskId, projectPrefix, onClose, onUpdated, onDuplic
                     <button key={size} onClick={() => handleFieldUpdate('estimation', size.toLowerCase())}
                       className="px-2 py-0.5 rounded text-[10px] font-medium transition-colors"
                       style={{
-                        background: task.estimation === size.toLowerCase() ? 'var(--primary-container)' : 'var(--surface-container-low)',
+                        background: task.estimation === size.toLowerCase() ? 'var(--accent-fill)' : 'var(--surface-container-low)',
                         color: task.estimation === size.toLowerCase() ? 'white' : 'var(--muted)',
                         fontFamily: 'var(--font-heading)',
                       }}>
@@ -1949,7 +1949,7 @@ export function TaskDetail({ taskId, projectPrefix, onClose, onUpdated, onDuplic
                   disabled={agentHandoffBusy || assignedAgent.unhealthy}
                   className="px-2.5 py-1.5 rounded-md text-[11px] font-medium flex items-center gap-1.5 flex-shrink-0 disabled:opacity-60"
                   style={{
-                    background: 'var(--primary-container)',
+                    background: 'var(--accent-fill)',
                     color: 'white',
                     fontFamily: 'var(--font-heading)',
                   }}
@@ -2280,7 +2280,7 @@ export function TaskDetail({ taskId, projectPrefix, onClose, onUpdated, onDuplic
                 <button
                   onClick={retryUpload}
                   className="px-2 py-0.5 rounded font-medium"
-                  style={{ background: 'var(--primary-container)', color: 'white', fontFamily: 'var(--font-heading)' }}
+                  style={{ background: 'var(--accent-fill)', color: 'white', fontFamily: 'var(--font-heading)' }}
                 >
                   Retry
                 </button>
@@ -2946,7 +2946,7 @@ export function TaskDetail({ taskId, projectPrefix, onClose, onUpdated, onDuplic
                           disabled={!newComment.trim() || submittingComment}
                           className="text-[12px] font-medium px-3 py-1 rounded-md text-white disabled:opacity-50"
                           style={{
-                            background: 'var(--primary-container)',
+                            background: 'var(--accent-fill)',
                             fontFamily: 'var(--font-heading)',
                             transition: 'opacity 150ms',
                           }}

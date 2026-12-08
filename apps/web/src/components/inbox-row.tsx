@@ -2,6 +2,7 @@
 
 import Link from 'next/link';
 import { formatRelative } from '@/lib/time';
+import { stripHtml } from '@/lib/strip-html';
 import {
   AtSign, MessageSquare, CheckSquare, AlertTriangle, Link as LinkIcon,
   BookOpen, Bell, X,
@@ -61,7 +62,7 @@ export function InboxRow({ item, onClick, onDismiss }: Props) {
         </div>
         {item.body && (
           <div className="text-[12px] mt-0.5 line-clamp-2" style={{ color: 'var(--muted)' }}>
-            {item.body}
+            {stripHtml(item.body)}
           </div>
         )}
         <div className="text-[11px] mt-1" style={{ color: 'var(--outline)' }}>

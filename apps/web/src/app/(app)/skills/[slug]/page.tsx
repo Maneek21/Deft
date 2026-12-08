@@ -409,7 +409,7 @@ export default function SkillDetailPage() {
               disabled={saving}
               className="flex items-center gap-1 px-3 py-1.5 rounded text-sm font-medium"
               style={{
-                background: 'var(--primary-container)',
+                background: 'var(--accent-fill)',
                 color: 'white',
                 opacity: saving ? 0.6 : 1,
               }}

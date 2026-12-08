@@ -587,7 +587,7 @@ function ModelRouteCard({
               value={model}
               aria-label={`${label} model`}
               onChange={(e) => setModel(e.target.value)}
-              placeholder="e.g. claude-sonnet-4-20250514"
+              placeholder="e.g. claude-sonnet-5-5"
               className="flex-1 min-w-[200px] h-9 px-3 text-sm rounded-md outline-none font-mono"
               style={{ background: 'var(--surface)', border: '1px solid var(--border)', color: 'var(--foreground)' }}
             />

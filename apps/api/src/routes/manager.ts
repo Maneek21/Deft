@@ -1,5 +1,6 @@
 // Routes: Manager tools — 1:1 prep, team health, manager settings
 import { Hono } from 'hono';
+import { z } from 'zod';
 import { eq, and, desc, sql } from 'drizzle-orm';
 import { db } from '../lib/db.js';
 import {
@@ -8,27 +9,20 @@ import {
   teamHealthSnapshots,
   users,
   orgMembers,
-  agentEmployees,
 } from '@deft/db/schema';
 import { generateOneOnePrep } from '../services/oneone-prep.js';
 import { DEFTY_EMAIL } from '../lib/ensure-defty-membership.js';
 import { peopleViewer } from '../lib/people-visibility.js';
+import { isManager } from '../middleware/privacy-guard.js';
 
 export const managerRoutes = new Hono();
 
-function visibleManagerMemberForOrg(orgId: string) {
+function humanManagerMemberForOrg() {
   return sql`
     (
       ${users.kind} <> 'agent'
-      OR ${users.email} = ${DEFTY_EMAIL}
-      OR EXISTS (
-        SELECT 1
-        FROM ${agentEmployees}
-        WHERE ${agentEmployees.user_id} = ${users.id}
-          AND ${agentEmployees.org_id} = ${orgId}
-          AND ${agentEmployees.is_active} = true
-          AND ${agentEmployees.is_deleted} = false
-      )
+      AND ${users.is_agent} = false
+      AND ${users.email} <> ${DEFTY_EMAIL}
     )
   `;
 }
@@ -45,7 +39,7 @@ async function sanitizeTeamHealthSnapshot(snapshot: typeof teamHealthSnapshots.$
     .where(and(
       eq(orgMembers.org_id, orgId),
       eq(orgMembers.is_active, true),
-      visibleManagerMemberForOrg(orgId),
+      humanManagerMemberForOrg(),
     ));
   const visibleIds = new Set(visibleRows.map((row) => row.id));
   const visibleNames = new Set(visibleRows.map((row) => row.name).filter(Boolean));
@@ -80,7 +74,7 @@ async function sanitizeTeamHealthSnapshot(snapshot: typeof teamHealthSnapshots.$
       healthCards: filteredCards,
       wins,
       actionItems,
-      summary: `Filtered to ${filteredCards.length} active team member(s): ${green} green, ${yellow} yellow, ${red} red. Hidden deleted or inactive agent test employees are excluded from this live view.`,
+      summary: `Filtered to ${filteredCards.length} active team member(s): ${green} green, ${yellow} yellow, ${red} red.`,
     },
   };
 }
@@ -93,6 +87,12 @@ managerRoutes.post('/oneone-prep', async (c) => {
 
     if (!body.report_id || typeof body.report_id !== 'string') {
       return c.json({ error: 'report_id is required', code: 'VALIDATION_ERROR' }, 400);
+    }
+
+    // Managers only (active owners and admins, read from org_members), with
+    // the refusal Defty gives for the same request (lib/agent-context.ts prep_oneone).
+    if (!(await isManager(user.id, user.org_id))) {
+      return c.json({ error: 'Manager role required. Only org owners and admins can generate 1:1 preps.', code: 'FORBIDDEN' }, 403);
     }
 
     // The report must be an active member of this workspace (never a person
@@ -121,9 +121,21 @@ managerRoutes.get('/oneone-preps', async (c) => {
     // a guest hold workspace task titles they may no longer see.
     if ((await peopleViewer(user.org_id, user.id)).guest) return c.json({ preps: [] });
 
-    const preps = await db
-      .select()
+    const prepRows = await db
+      .select({
+        id: oneonePreps.id,
+        org_id: oneonePreps.org_id,
+        manager_id: oneonePreps.manager_id,
+        report_id: oneonePreps.report_id,
+        meeting_date: oneonePreps.meeting_date,
+        prep_content: oneonePreps.prep_content,
+        status: oneonePreps.status,
+        created_at: oneonePreps.created_at,
+        updated_at: oneonePreps.updated_at,
+        report_name: users.name,
+      })
       .from(oneonePreps)
+      .leftJoin(users, eq(oneonePreps.report_id, users.id))
       .where(
         and(
           eq(oneonePreps.org_id, user.org_id),
@@ -133,7 +145,7 @@ managerRoutes.get('/oneone-preps', async (c) => {
       .orderBy(desc(oneonePreps.created_at))
       .limit(50);
 
-    return c.json({ preps });
+    return c.json({ preps: prepRows });
   } catch (err) {
     console.error('Failed to list 1:1 preps:');
     return c.json({ error: 'Failed to list 1:1 preps', code: 'INTERNAL_ERROR' }, 500);
@@ -231,18 +243,24 @@ managerRoutes.get('/settings', async (c) => {
   }
 });
 
+const managerSettingsSchema = z.object({
+  team_pulse_frequency: z.string().min(1).max(32).optional(),
+  oneone_prep_enabled: z.boolean().optional(),
+  burnout_alerts_enabled: z.boolean().optional(),
+  overload_threshold: z.number().int().min(0).max(1000).optional(),
+  blocked_threshold_hours: z.number().int().min(0).max(8760).optional(),
+  weekly_digest_enabled: z.boolean().optional(),
+});
+
 // PATCH /api/manager/settings — update manager settings
 managerRoutes.patch('/settings', async (c) => {
   try {
     const user = c.get('user');
-    const body = await c.req.json<{
-      team_pulse_frequency?: string;
-      oneone_prep_enabled?: boolean;
-      burnout_alerts_enabled?: boolean;
-      overload_threshold?: number;
-      blocked_threshold_hours?: number;
-      weekly_digest_enabled?: boolean;
-    }>();
+    const parsed = managerSettingsSchema.safeParse(await c.req.json().catch(() => null));
+    if (!parsed.success) {
+      return c.json({ error: 'Invalid manager settings', code: 'VALIDATION_ERROR' }, 400);
+    }
+    const body = parsed.data;
 
     // Upsert settings
     const [existing] = await db
@@ -258,7 +276,7 @@ managerRoutes.patch('/settings', async (c) => {
 
     let settings;
     if (existing) {
-      const updateFields: Record<string, any> = {};
+      const updateFields: Record<string, any> = { updated_at: new Date() };
       if (body.team_pulse_frequency !== undefined) updateFields.team_pulse_frequency = body.team_pulse_frequency;
       if (body.oneone_prep_enabled !== undefined) updateFields.oneone_prep_enabled = body.oneone_prep_enabled;
       if (body.burnout_alerts_enabled !== undefined) updateFields.burnout_alerts_enabled = body.burnout_alerts_enabled;

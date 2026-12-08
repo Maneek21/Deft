@@ -5,8 +5,14 @@ import { fmtActivityParts, initials } from '../lib/shared';
 import { formatRelativeCompact } from '@/lib/time';
 
 function ActivityWidget(_props: WidgetProps) {
-  const { core } = useDashboardData();
-  if (!core) return null;
+  const { core, coreError } = useDashboardData();
+  if (coreError || !core) {
+    return (
+      <p role="alert" style={{ fontSize: 12, color: 'var(--text-tertiary)', margin: 0 }}>
+        Couldn’t load activity.
+      </p>
+    );
+  }
   if (core.recent_activity.length === 0) {
     return <p style={{ fontSize: 12, color: 'var(--text-tertiary)', margin: 0 }}>No recent activity.</p>;
   }
@@ -19,7 +25,7 @@ function ActivityWidget(_props: WidgetProps) {
             <span style={{
               display: 'grid', placeItems: 'center', width: 20, height: 20,
               borderRadius: 5, flexShrink: 0,
-              background: 'rgba(255,255,255,0.04)',
+              background: 'var(--bg-hover)',
               color: 'var(--text-secondary)',
               fontSize: 9, fontWeight: 700,
             }}>{initials(who)}</span>

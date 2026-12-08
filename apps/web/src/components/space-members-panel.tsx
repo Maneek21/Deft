@@ -628,7 +628,7 @@ export function SpaceMembersPanel({ spaceId, spaceName, spaceType, onClose }: Pr
                 disabled={addingMemberId === pendingAgent.id}
                 data-testid="confirm-add-agent-to-space"
                 className="px-3 py-2 rounded-lg text-[13px] font-medium text-white"
-                style={{ background: 'var(--primary-container)', opacity: addingMemberId === pendingAgent.id ? 0.7 : 1 }}
+                style={{ background: 'var(--accent-fill)', opacity: addingMemberId === pendingAgent.id ? 0.7 : 1 }}
               >
                 {addingMemberId === pendingAgent.id ? 'Adding...' : 'Add agent'}
               </button>

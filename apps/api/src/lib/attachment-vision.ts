@@ -4,6 +4,7 @@ import {
 } from './org-ai-config.js';
 import { requireAiProviderAddress } from './ai-provider-address.js';
 import { assertNotPaused } from './paused-start.js';
+import { anthropicCallFields, openRouterModelForCall } from './anthropic-model.js';
 
 export const MAX_VISION_ATTACHMENT_BYTES = 10 * 1024 * 1024;
 const SUPPORTED_IMAGE_TYPES = new Set(['image/gif', 'image/jpeg', 'image/png', 'image/webp']);
@@ -57,6 +58,13 @@ export async function answerImageAttachmentQuestion(params: {
   const prompt = imagePrompt(question);
   let response: Response;
 
+  // A retired Sonnet id (saved route or config) calls the current Sonnet, and
+  // Sonnet 5.5 gets `thinking: between_tools` (see anthropicCallFields). A
+  // retired Anthropic slug saved as an OpenRouter route calls its successor.
+  const anthropicFields = provider.provider === 'anthropic' ? anthropicCallFields(provider.model) : null;
+  const model = anthropicFields?.model
+    ?? (provider.provider === 'openrouter' ? openRouterModelForCall(provider.model) : provider.model);
+
   if (provider.provider === 'anthropic') {
     response = await fetchImpl('https://api.anthropic.com/v1/messages', {
       method: 'POST',
@@ -66,7 +74,7 @@ export async function answerImageAttachmentQuestion(params: {
         'x-api-key': provider.apiKey,
       },
       body: JSON.stringify({
-        model: provider.model,
+        ...anthropicFields,
         max_tokens: 1_024,
         messages: [{
           role: 'user',
@@ -109,7 +117,7 @@ export async function answerImageAttachmentQuestion(params: {
         max_output_tokens: 1_024,
         store: false,
       } : {
-        model: provider.model,
+        model,
         messages: [{ role: 'user', content: [
           { type: 'text', text: prompt },
           { type: 'image_url', image_url: { url: dataUrl } },
@@ -135,5 +143,5 @@ export async function answerImageAttachmentQuestion(params: {
         ? extractOpenAIResponsesText(data)
         : data?.choices?.[0]?.message?.content;
   if (typeof answer !== 'string' || !answer.trim()) throw new Error('vision_provider_empty_response');
-  return { answer: answer.trim(), provider: provider.provider, model: provider.model };
+  return { answer: answer.trim(), provider: provider.provider, model };
 }
