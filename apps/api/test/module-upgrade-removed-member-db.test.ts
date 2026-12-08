@@ -125,3 +125,42 @@ test('a record that names someone who was never a member of this workspace still
   assert.equal(error.code, 'MODULE_VALIDATION_ERROR');
   assert.deepEqual(error.details?.invalid_member_ids, [stranger]);
 });
+
+test('a field that becomes a person field in the update cannot bring in someone who has left', { skip: !canRun }, async () => {
+  const orgId = randomUUID();
+  const ownerId = randomUUID();
+  const leaverId = randomUUID();
+  await db.insert(orgs).values({ id: orgId, name: 'Removed member', slug: `removed-member-text-${orgId}` });
+  await db.insert(users).values([
+    { id: ownerId, name: 'Made-up owner', email: `${ownerId}@example.test` },
+    { id: leaverId, name: 'Made-up leaver', email: `${leaverId}@example.test` },
+  ]);
+  await db.insert(orgMembers).values([
+    { id: randomUUID(), org_id: orgId, user_id: ownerId, role: 'owner', is_active: true },
+    { id: randomUUID(), org_id: orgId, user_id: leaverId, role: 'member', is_active: false },
+  ]);
+  const actor = humanModuleActor({ orgId, userId: ownerId, role: 'owner', source: 'rest' });
+  const manifest = (version: string, contactType: 'text' | 'member') => ({
+    schema_version: '1', id: 'com.example.removed-member-text', slug: 'removed-member-text', version, name: 'Contacts',
+    collections: [{
+      key: 'people', name: 'People',
+      fields: [
+        { key: 'name', label: 'Name', type: 'text', required: true },
+        { key: 'contact', label: 'Contact', type: contactType },
+      ],
+      search: { title_field: 'name', fields: ['name'] },
+    }],
+  });
+  const installed = await installModuleFromManifest(actor, manifest('1.0.0', 'text'), { source: 'sideloaded' });
+  // A text field happens to hold the id of someone who has left.
+  await createModuleRecord(actor, {
+    module_id: installed.module_id, collection_key: 'people', data: { name: 'Ada Example', contact: leaverId },
+    relations: {}, expected_manifest_digest: installed.manifest_digest, idempotency_key: randomUUID(),
+  });
+  const error = await refusal(upgradeModuleInstallationToManifest(actor, 'removed-member-text', manifest('1.1.0', 'member'), {
+    source: 'sideloaded',
+    expected_active_manifest_digest: installed.manifest_digest,
+  }));
+  assert.equal(error.code, 'MODULE_VALIDATION_ERROR');
+  assert.deepEqual(error.details?.invalid_member_ids, [leaverId]);
+});
