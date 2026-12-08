@@ -90,14 +90,15 @@ const PREVIEW_START_FACTOR = 5;
  * The start of `text` that a preview of `limit` characters reads. The read
  * may stop inside a token, which the naming then drops. Stopped between the
  * two brackets that open one, it would leave a bracket that reads as text,
- * and an "@" typed before it: it stops before them. It never stops between
- * the two halves of an emoji either.
+ * and an "@" typed before it: it stops before them. A token escaped with a
+ * backslash is literal text, so its first bracket is kept. It never stops
+ * between the two halves of an emoji either.
  */
 function previewStart(text: string, limit: number): string {
   let end = limit * PREVIEW_START_FACTOR;
   if (text.length <= end) return text;
   if (cutsCharacterInHalf(text, end)) end -= 1;
-  if (text[end - 1] === '[' && text[end] === '[') end -= 1;
+  if (text[end - 1] === '[' && text[end] === '[' && text[end - 2] !== '\\') end -= 1;
   if (text[end - 1] === '@' && text.startsWith('[[', end)) end -= 1;
   return text.slice(0, end);
 }

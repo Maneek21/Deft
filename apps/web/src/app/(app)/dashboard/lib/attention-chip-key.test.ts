@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { attentionChipKey } from './attention-chip-key';
+import { attentionChipKey, attentionChipKeys } from './attention-chip-key';
 import type { DashboardAttention } from './facade';
 
 // Lane SECFIX: the dashboard's attention chips were keyed on kind, link and
@@ -52,6 +52,22 @@ test('an item that names no row falls back to its title with its place, never to
   // An empty id is no id.
   const blank: DashboardAttention = { ...note('Blank id'), action_id: '', task_id: '  ' };
   assert.ok(attentionChipKey(blank, 0).includes('Blank id'));
+});
+
+test('the same row twice in one list is two chips, and the first keeps its own key', () => {
+  const task: DashboardAttention = { kind: 'overdue_task', severity: 'warning', title: 'Renew the lease', href: '/tasks?task=STU-1', task_id: 'task-1', at: null };
+  const page: DashboardAttention = { kind: 'recent_decision', severity: 'info', title: 'Lease decision', href: '/knowledge', wiki_page_id: 'page-1', at: null };
+  const item = approval('act-1');
+  const listed = attentionChipKeys([item, { ...item }, item, task, task, page, { ...page }]);
+  assert.equal(new Set(listed).size, 7);
+  assert.equal(listed[0], 'agent_approval:action:act-1');
+  assert.equal(listed[3], 'overdue_task:task:task-1');
+  assert.equal(listed[5], 'recent_decision:page:page-1');
+  // A row's key does not depend on its place: the same row first in another list has the same key.
+  assert.deepEqual(attentionChipKeys([task, item]), ['overdue_task:task:task-1', 'agent_approval:action:act-1']);
+  // A count never meets a row whose own id ends in one.
+  const counted = attentionChipKeys([item, item, approval('act-1#2'), approval('act-1#2')]);
+  assert.equal(new Set(counted).size, 4);
 });
 
 test('every key in a mixed list is different', () => {

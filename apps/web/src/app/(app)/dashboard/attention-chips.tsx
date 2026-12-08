@@ -1,7 +1,7 @@
 'use client';
 
 import Link from 'next/link';
-import { attentionChipKey } from './lib/attention-chip-key';
+import { attentionChipKeys } from './lib/attention-chip-key';
 import { formatAttentionTitle } from './lib/dashboard-helpers';
 import type { DashboardAttention } from './lib/facade';
 
@@ -14,6 +14,7 @@ import type { DashboardAttention } from './lib/facade';
  */
 export function AttentionChips({ items }: { items: readonly DashboardAttention[] }) {
   if (items.length === 0) return null;
+  const keys = attentionChipKeys(items);
   return (
     <div
       aria-label="Workspace attention"
@@ -56,7 +57,7 @@ export function AttentionChips({ items }: { items: readonly DashboardAttention[]
           lineHeight: 1.25,
           textDecoration: 'none',
         } as const;
-        const key = attentionChipKey(item, position);
+        const key = keys[position]!;
 
         if (!item.href) {
           return (

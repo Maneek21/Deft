@@ -22,3 +22,20 @@ export function attentionChipKey(item: DashboardAttention, position: number): st
   if (page) return `${item.kind}:page:${page}`;
   return `${item.kind}:${position}:${item.title}`;
 }
+
+/**
+ * The keys of a whole list of chips. A row the list names twice is two chips:
+ * the first keeps the row's key, and a repeat adds a count (#2, #3, and on
+ * past any key already given). So no two chips share a key, and a row's key
+ * still does not depend on its place in the list.
+ */
+export function attentionChipKeys(items: readonly DashboardAttention[]): string[] {
+  const used = new Set<string>();
+  return items.map((item, position) => {
+    const own = attentionChipKey(item, position);
+    let key = own;
+    for (let count = 2; used.has(key); count++) key = `${own}#${count}`;
+    used.add(key);
+    return key;
+  });
+}

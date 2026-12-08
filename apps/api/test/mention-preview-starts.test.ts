@@ -104,6 +104,17 @@ test('a message that opens with many mentions shows the names that fit, and noth
   assert.equal(afterTyped, `${'x'.repeat(17)} ${'@Al'.repeat(20)}`);
 });
 
+test('the read stopping between the brackets of an escaped token keeps its literal bracket', async () => {
+  const { resolve } = namesFor();
+  // A token escaped with a backslash is literal text, so its first bracket is text too: the read keeps it. Short
+  // names, so everything read fits in 80 characters: 22 tokens and "pp" are 398 stored characters, then the
+  // backslash, and the escaped token's two brackets are characters 400 and 401.
+  const text = `${Array.from({ length: 22 }, () => person('al')).join('')}pp\\${person('ada')} ${'q'.repeat(200)}`;
+  assert.equal(text.slice(398, 401), '\\[[', 'characters 399 to 401 are the backslash and the two brackets');
+  const [shown] = await mentionPreviewStarts(reader, [text], 80, resolve);
+  assert.equal(shown, `${'@Al'.repeat(22)}pp\\[`);
+});
+
 test('the read never stops inside an emoji', async () => {
   const { resolve } = namesFor();
   // Short names, so everything read fits in 80 characters: 22 tokens and "xxx" are 399 stored characters, and the
