@@ -7,7 +7,7 @@ import { moduleSearchNotice } from '@/lib/module-search-notice';
 import {
   Search, Hash, CheckSquare, User, MessageSquare,
   Sun, Plus, Settings, Bot, Tag, CalendarDays,
-  BookOpen, FileText, Scale, BellOff, Smile, Clock, Boxes,
+  BookOpen, FileText, Scale, BellOff, Smile, Clock, Boxes, Printer,
 } from 'lucide-react';
 import { statusLabel } from '@/lib/task-status-labels';
 import { stripHtml } from '@/lib/strip-html';
@@ -24,6 +24,8 @@ import {
   openDeftyDm,
 } from '@/lib/quick-actions';
 import { paletteDocuments, type PaletteDocument } from '@/lib/palette-documents';
+import { isQuickFindShortcut } from '@/lib/global-shortcuts';
+import { printCurrentDocument } from '@/lib/document-export';
 import { parseReminderTime } from './slash-command-autocomplete';
 
 const OPEN_COMMAND_PALETTE_EVENT = 'deft:open-command-palette';
@@ -181,12 +183,24 @@ export function CommandPalette() {
       icon: CalendarDays,
       action: () => { router.push('/calendar'); close(); },
     },
+    {
+      label: 'Print / Save as PDF',
+      icon: Printer,
+      action: () => {
+        close();
+        window.setTimeout(() => {
+          if (pathname.startsWith('/d/')) void printCurrentDocument();
+          else window.print();
+        }, 0);
+      },
+    },
   ], [router, pathname, toggleTheme, user?.status_text, refreshUser, openDmWith, close]);
 
-  // Keyboard shortcut: Cmd+K / Ctrl+K
+  // Keyboard shortcut: Cmd/Ctrl+K or Cmd/Ctrl+P (respects editor selection link handler via defaultPrevented)
   useEffect(() => {
     const handler = (e: KeyboardEvent) => {
-      if ((e.metaKey || e.ctrlKey) && e.key === 'k') {
+      if (e.defaultPrevented) return;
+      if (isQuickFindShortcut(e)) {
         e.preventDefault();
         // Closing goes through close(): the prompt, its error and any answer still on its way are dropped too.
         if (openRef.current) close();

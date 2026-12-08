@@ -32,6 +32,8 @@ import { yCursorPluginKey } from '@tiptap/y-tiptap';
 import { documentSchemaExtensions } from '@deft/doc-schema/extensions';
 import { SlashMenu } from './slash-menu-extension';
 import { NativeMention } from './native-mention-extension';
+import { WikiLink } from './wiki-link-extension';
+import { DocumentReadOnlyLinkNav, DocumentShortcuts, stripInheritedHeadingShortcuts } from './document-shortcuts';
 import { DocumentImageWithView } from './blocks/document-image';
 import { TaskViewWithView } from '@/components/documents/task-view-node';
 import { AgentHighlights } from './agent-highlights';
@@ -131,6 +133,7 @@ export const DocumentImageUpload = Extension.create<{ upload: ImageUpload | null
  */
 function documentViewExtensions(mode: 'live' | 'read-only'): Extensions {
   return documentSchemaExtensions().map((extension): AnyExtension => {
+    if (mode === 'live' && extension.name === 'starterKit') return stripInheritedHeadingShortcuts(extension);
     if (extension.name === 'image') return DocumentImageWithView;
     // Drives S4: a live task view, its rows read for each viewer and never stored.
     if (extension.name === 'taskView') return TaskViewWithView;
@@ -249,6 +252,16 @@ export function refreshCarets(editor: Editor | null): void {
  */
 export function createDocumentExtensions(i: {
   ydoc: Y.Doc; provider: HocuspocusProvider; user: DocumentUser; nameFor: NameFor; upload: ImageUpload | null;
+  /** Current document id for `[[` sub-page creation and self-link exclusion. */
+  documentId?: string;
+  /** Says something to the person (e.g. a sub-page creation refusal). */
+  onNotice?: (text: string) => void;
+  /** Called after `[[` creates a new sub-page so callers can refresh caches. */
+  onSubpageCreated?: (createdDocumentId: string) => void;
+  /** Opens the Cmd/Ctrl+K inline link popover for the current selection. */
+  onOpenLinkEditor?: () => void;
+  /** Navigates in-app when an internal `/d/<id>` link is clicked. */
+  onNavigateDocument?: (href: string) => void;
   /** The highlights' clock (a test seam); Date.now by default. */
   now?: () => number;
   /** Called after an agent's edit changes the highlight list (AgentHighlights' onChange). */
@@ -256,12 +269,22 @@ export function createDocumentExtensions(i: {
 }): Extensions {
   return [
     ...documentViewExtensions('live'),
-    Placeholder.configure({ placeholder: 'Type / for commands…' }),
+    Placeholder.configure({ placeholder: 'Type / for commands, [[ to link a document…' }),
     // The fragment the API stores and reads (@deft/doc-schema's DOCUMENT_FRAGMENT).
     Collaboration.configure({ document: i.ydoc, field: 'default' }),
     CollaborationCaret.configure({ provider: i.provider, user: { id: i.user.id, color: i.user.color }, render: caretRenderer(i.nameFor) }),
     CaretLabelRefresh.configure({ provider: i.provider }),
     SlashMenu.configure({ surface: 'document' }),
+    ...(i.documentId ? [WikiLink.configure({
+      documentId: i.documentId,
+      ydoc: i.ydoc,
+      onNotice: i.onNotice,
+      onSubpageCreated: i.onSubpageCreated,
+    })] : []),
+    DocumentShortcuts.configure({
+      onOpenLinkEditor: i.onOpenLinkEditor,
+      onNavigateDocument: i.onNavigateDocument,
+    }),
     DocumentImageUpload.configure({ upload: i.upload }),
     AgentHighlights.configure({ ydoc: i.ydoc, nameFor: i.nameFor, now: i.now ?? (() => Date.now()), onChange: i.onAgentEdit }),
     SuggestionPreview,
@@ -269,6 +292,9 @@ export function createDocumentExtensions(i: {
 }
 
 /** A document shown from its stored JSON (content_json): the same schema and views, nothing that edits. */
-export function createDocumentReadOnlyExtensions(): Extensions {
-  return documentViewExtensions('read-only');
+export function createDocumentReadOnlyExtensions(i: { onNavigateDocument?: (href: string) => void } = {}): Extensions {
+  return [
+    ...documentViewExtensions('read-only'),
+    ...(i.onNavigateDocument ? [DocumentReadOnlyLinkNav.configure({ onNavigateDocument: i.onNavigateDocument })] : []),
+  ];
 }
