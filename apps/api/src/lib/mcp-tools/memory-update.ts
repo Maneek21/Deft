@@ -136,7 +136,10 @@ export async function executeMemoryUpdate(
             eq(wikiPages.is_deleted, false),
           ),
         )
-        .limit(1);
+        .limit(1)
+        // The page row first, then its space (employeeCanAccessSpace): a move
+        // to another space waits for this update, or is seen by the check.
+        .for('no key update');
 
       if (!page || !(await employeeReachesPage(page, ctx, shadowUserId, { executor: tx, lock: true }))) {
         return { error: pageNotFound(args.slug) };
