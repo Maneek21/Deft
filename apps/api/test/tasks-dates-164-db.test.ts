@@ -447,6 +447,21 @@ test('021: a due-date cursor from another timezone is refused', async (t) => {
   assert.equal(same.status, 200, same.text);
 });
 
+test('021: a due-date cursor from another timezone is refused even when both are on the same date', async (t) => {
+  // 12:00Z on 10 Dec: 17:30 in Kolkata and 04:00 in Los Angeles, both 10 Dec,
+  // so only the zone in the cursor's signature tells them apart.
+  t.mock.timers.enable({ apis: ['Date'], now: Date.parse('2026-12-10T12:00:00Z') });
+  const path = `/table?project_id=${encodeURIComponent(TZ_PROJECT)}&group=due_date:asc&sort=number:desc:last&page_size=1`;
+  const first = await tasksApi(IST_USER, path);
+  assert.equal(first.status, 200, first.text);
+  const cursor = first.json().next_cursor as string;
+  assert.ok(cursor);
+  const other = await tasksApi(IST_USER, `${path}&tz=America/Los_Angeles&cursor=${encodeURIComponent(cursor)}`);
+  assert.equal(other.status, 400, other.text);
+  const same = await tasksApi(IST_USER, `${path}&cursor=${encodeURIComponent(cursor)}`);
+  assert.equal(same.status, 200, same.text);
+});
+
 // ── 024 ──
 
 test('024: a tag name made only of punctuation is refused', async () => {
