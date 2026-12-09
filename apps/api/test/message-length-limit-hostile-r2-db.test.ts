@@ -124,6 +124,13 @@ async function trace() {
   counts.payloadJobs = (await db.execute(sql`SELECT count(*)::int AS n FROM job_queue WHERE data->>'orgId' = ${orgId}`)).rows; counts.receipts = await db.select({n:sql<number>`count(*)::int`}).from(actionReceipts).where(eq(actionReceipts.employee_id,employeeId)); counts.socketBroadcasts = socketCalls.mock.callCount();
   return counts;
 }
+/** Like noTrace, without the daily action: input that is not too long is charged before the tool answers, as on master. */
+async function nothingStored(run: () => Promise<void>) {
+  const { budget: _before, ...before } = await trace();
+  await run();
+  const { budget: _after, ...after } = await trace();
+  assert.deepEqual(after, before, 'refusal changes no messages, jobs, approvals, notifications or DM spaces');
+}
 async function noTrace(run: () => Promise<void>) {
   const before = await trace();
   await run();
@@ -161,7 +168,7 @@ for (const [label, content] of payloads) {
   test(`scheduled ${label}`, async () => {
     const run = async () => {
       const result = await call('POST', '/scheduled', { space_id: spaceId, content, scheduled_for: '2099-01-01T00:00:00Z' });
-      if (content.length > 10000) assertRefused(result); else { assert.equal(result.status, 201); assert.equal(result.body.content, content); }
+      if (content.length > 10000) assertRefused(result); else { assert.equal(result.status, 201); assert.equal(result.body.content, content.trim(), 'a scheduled message is stored trimmed, as on master'); }
     };
     if (content.length > 10000) await noTrace(run); else await run();
   });
@@ -219,17 +226,18 @@ test('built-in Defty post_message remains exempt and preserves all content', asy
   const rows = await db.select().from(messages).where(and(eq(messages.org_id, orgId), eq(messages.content, content)));
   assert.equal(rows.length, 1);
 });
-for (const tool of ['message_post', 'send_message']) for (const content of [42, {}, ['hello'], true]) test(`public MCP ${tool} rejects non-string ${JSON.stringify(content)} without spending an action`, async () => {
+for (const tool of ['message_post', 'send_message']) for (const content of [42, {}, ['hello'], true]) test(`public MCP ${tool} rejects non-string ${JSON.stringify(content)} with the requires-content error and stores nothing (only a length refusal skips the daily action)`, async () => {
   const { issueEmployeeToken } = await import('../src/lib/mcp-token.js');
   const { mcpServerV1Routes } = await import('../src/routes/mcp-server-v1.js');
   const token = await issueEmployeeToken(orgId, employeeId);
   const mcp = new Hono().route('/api/mcp/v1', mcpServerV1Routes);
   try {
-    await noTrace(async () => {
+    await nothingStored(async () => {
       const response = await mcp.request('/api/mcp/v1/tools/call', { method: 'POST', headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` }, body: JSON.stringify({ name: tool, arguments: { caller_employee_slug: employeeSlug, space_id: spaceId, target: { space_id: spaceId }, content } }) });
       assert.equal(response.status, 200);
       const result = await response.json() as Tool;
       assert.equal(result.isError, true);
+      assert.equal(result.content?.[0]?.text, `${tool} requires content`);
     });
   } finally { await db.execute(sql`DELETE FROM mcp_tokens WHERE org_id = ${orgId}`); }
 });
@@ -256,7 +264,7 @@ for (const tool of ['message_post','send_message']) for (const cap of [0,500]) {
       }
     });
   }
-  for (const content of [null,42,{},['Cedar'],true]) test(`r2 endpoint ${tool} count=${cap} non-string ${JSON.stringify(content)} names requires content`,async () => {
+  for (const content of [null,42,{},['Cedar'],true]) test(`r2 endpoint ${tool} count=${cap} non-string ${JSON.stringify(content)} names ${cap ? 'the full daily cap first, as on master' : 'requires content'}`,async () => {
     const {issueEmployeeToken} = await import('../src/lib/mcp-token.js');
     const {mcpServerV1Routes} = await import('../src/routes/mcp-server-v1.js');
     const token = await issueEmployeeToken(orgId,employeeId);
@@ -267,7 +275,7 @@ for (const tool of ['message_post','send_message']) for (const cap of [0,500]) {
         body:JSON.stringify({name:tool,arguments:{caller_employee_slug:employeeSlug,space_id:spaceId,target:{space_id:spaceId},content}}),
       });
       assert.equal(res.status,200); const result = await res.json() as Tool;
-      assert.equal(result.isError,true); assert.match(toolText(result),/requires content/);
+      assert.equal(result.isError,true); assert.match(toolText(result), cap ? /Daily action limit reached/ : /requires content/);
     } finally {
       await db.update(agentEmployees).set({daily_action_count:0}).where(eq(agentEmployees.id,employeeId));
       await db.execute(sql`DELETE FROM mcp_tokens WHERE org_id = ${orgId}`);
