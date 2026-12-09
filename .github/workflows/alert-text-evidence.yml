@@ -1,0 +1,148 @@
+name: Alert Text Evidence
+# Evidence for PR #784 (a per-person "Show message text in alerts" setting).
+# Runs on the stacked evidence pull request and by hand. Made-up people only; CI-only keys and passwords.
+on:
+  pull_request:
+    branches: [push/167-alert-text]
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  alert-text-evidence:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    services:
+      postgres:
+        image: pgvector/pgvector@sha256:ccc6e83d6e35e931dc7c5def2022729d5a6c370318d099181995567ff1fb4d6b
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: postgres
+          POSTGRES_DB: deft_alert_text_test
+        ports: ['5432:5432']
+        options: >-
+          --health-cmd "pg_isready -U postgres"
+          --health-interval 5s --health-timeout 5s --health-retries 10
+    env:
+      DATABASE_URL: postgres://postgres:postgres@localhost:5432/deft_alert_text_test
+      DEFT_TEST_DATABASE_URL: postgres://postgres:postgres@localhost:5432/deft_alert_text_test
+      JWT_SECRET: alert-text-ci-only-secret
+      JWT_REFRESH_SECRET: alert-text-ci-only-refresh
+      API_PORT: '4011'
+      NEXT_PUBLIC_APP_URL: http://localhost:4010
+      NEXT_PUBLIC_API_URL: http://localhost:4011
+      NEXT_PUBLIC_WS_URL: http://localhost:4011
+      DEFT_WEB_URL: http://localhost:4010
+    steps:
+      - run: echo "EVIDENCE_DIR=$RUNNER_TEMP/alert-text-evidence" >> "$GITHUB_ENV"
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+      - uses: pnpm/action-setup@v6.1.0
+        with:
+          version: 11.10.0
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm --filter @deft/app-kit build
+      - run: pnpm db:push-full
+      - name: The new tests fail on master's code and pass on this change
+        run: |
+          set -uo pipefail
+          mkdir -p "$EVIDENCE_DIR/logs"
+          base=$(git merge-base HEAD origin/master)
+          echo "master base: $base" | tee "$EVIDENCE_DIR/logs/red-green.txt"
+          product="apps/api/src/lib/web-push.ts apps/api/src/routes/auth.ts apps/api/src/routes/push.ts"
+          for file in $product; do git show "$base:$file" > "$file"; done
+          if pnpm --filter @deft/api exec tsx --test test/web-push-alert-text-db.test.ts > "$EVIDENCE_DIR/logs/db-test-on-master.log" 2>&1; then
+            echo "RED MISSING: the database test passed on master's code" | tee -a "$EVIDENCE_DIR/logs/red-green.txt"; exit 1
+          fi
+          echo "red: the database test fails on master's code ($(grep -cE '^not ok' "$EVIDENCE_DIR/logs/db-test-on-master.log" || true) top-level failures)" | tee -a "$EVIDENCE_DIR/logs/red-green.txt"
+          git checkout -- $product
+          pnpm --filter @deft/api exec tsx --test test/web-push-alert-text-db.test.ts > "$EVIDENCE_DIR/logs/db-test-on-change.log" 2>&1 \
+            || { echo "GREEN MISSING: the database test failed on this change" | tee -a "$EVIDENCE_DIR/logs/red-green.txt"; tail -n 80 "$EVIDENCE_DIR/logs/db-test-on-change.log"; exit 1; }
+          echo "green: the database test passes on this change" | tee -a "$EVIDENCE_DIR/logs/red-green.txt"
+          mv apps/web/src/lib/push-message-text.ts "$RUNNER_TEMP/push-message-text.ts"
+          if pnpm --filter @deft/web exec tsx --test src/lib/push-message-text.test.ts > "$EVIDENCE_DIR/logs/web-test-on-master.log" 2>&1; then
+            echo "RED MISSING: the web test passed without the change" | tee -a "$EVIDENCE_DIR/logs/red-green.txt"; exit 1
+          fi
+          echo "red: the web test fails without the change (master has no such setting)" | tee -a "$EVIDENCE_DIR/logs/red-green.txt"
+          mv "$RUNNER_TEMP/push-message-text.ts" apps/web/src/lib/push-message-text.ts
+          pnpm --filter @deft/web exec tsx --test src/lib/push-message-text.test.ts > "$EVIDENCE_DIR/logs/web-test-on-change.log" 2>&1 \
+            || { echo "GREEN MISSING: the web test failed on this change" | tee -a "$EVIDENCE_DIR/logs/red-green.txt"; tail -n 80 "$EVIDENCE_DIR/logs/web-test-on-change.log"; exit 1; }
+          echo "green: the web test passes on this change" | tee -a "$EVIDENCE_DIR/logs/red-green.txt"
+          git status --short | tee -a "$EVIDENCE_DIR/logs/red-green.txt"
+          test -z "$(git status --short -- apps)"
+      - name: CI-only push keys
+        run: |
+          keys=$(pnpm --filter @deft/api exec node -e "const w=require('web-push');const k=w.generateVAPIDKeys();console.log(k.publicKey+' '+k.privateKey)" | tail -n 1)
+          public=${keys% *}; private=${keys#* }
+          echo "::add-mask::$private"
+          test -n "$public" && test -n "$private"
+          {
+            echo "VAPID_PUBLIC_KEY=$public"
+            echo "VAPID_PRIVATE_KEY=$private"
+            echo "VAPID_SUBJECT=mailto:evidence@example.test"
+            echo "PUSH_MESSAGE_PREVIEWS_ENABLED=true"
+          } >> "$GITHUB_ENV"
+      - name: Separate browser database with the made-up workspace
+        run: |
+          set -euo pipefail
+          psql "$DATABASE_URL" -v ON_ERROR_STOP=1 -c "CREATE DATABASE deft_alert_text_browser"
+          export DATABASE_URL=postgres://postgres:postgres@localhost:5432/deft_alert_text_browser
+          export DEFT_TEST_DATABASE_URL=$DATABASE_URL
+          echo "DATABASE_URL=$DATABASE_URL" >> "$GITHUB_ENV"
+          echo "DEFT_TEST_DATABASE_URL=$DATABASE_URL" >> "$GITHUB_ENV"
+          echo "ALERT_TEXT_FIXTURE_PATH=$RUNNER_TEMP/alert-text-fixture.json" >> "$GITHUB_ENV"
+          pnpm db:push-full
+          ALERT_TEXT_FIXTURE_PATH="$RUNNER_TEMP/alert-text-fixture.json" pnpm --filter @deft/api exec tsx test/fixtures/seed-alert-text-evidence.ts
+      - name: Screen, recorder and window tools
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq xvfb ffmpeg x11-utils > /dev/null
+          firefox --version
+          geckodriver --version | head -n 1
+      - name: Run the journeys in a real Firefox with real push
+        run: |
+          set -euo pipefail
+          mkdir -p "$EVIDENCE_DIR/logs"
+          pnpm --filter @deft/api exec tsx src/server.ts > "$EVIDENCE_DIR/logs/api.log" 2>&1 &
+          api_pid=$!
+          pnpm --filter @deft/web exec next dev --webpack --port 4010 > "$EVIDENCE_DIR/logs/web.log" 2>&1 &
+          web_pid=$!
+          trap 'kill "$api_pid" "$web_pid" 2>/dev/null || true' EXIT
+          for attempt in $(seq 1 120); do
+            if curl -fsS http://localhost:4011/health >/dev/null && curl -fsS http://localhost:4010/login >/dev/null; then break; fi
+            sleep 1
+          done
+          # Warm the pages the journeys open, so the first compile is not inside a recording.
+          for page in /login /chat /settings/profile; do curl -fsS -o /dev/null "http://localhost:4010$page" || true; done
+          node scripts/alert-text-evidence/run.mjs --out "$EVIDENCE_DIR"
+      - name: The same with the workspace switch off
+        run: |
+          set -euo pipefail
+          export PUSH_MESSAGE_PREVIEWS_ENABLED=false
+          pnpm --filter @deft/api exec tsx src/server.ts > "$EVIDENCE_DIR/logs/api-switch-off.log" 2>&1 &
+          api_pid=$!
+          pnpm --filter @deft/web exec next dev --webpack --port 4010 > "$EVIDENCE_DIR/logs/web-switch-off.log" 2>&1 &
+          web_pid=$!
+          trap 'kill "$api_pid" "$web_pid" 2>/dev/null || true' EXIT
+          for attempt in $(seq 1 120); do
+            if curl -fsS http://localhost:4011/health >/dev/null && curl -fsS http://localhost:4010/login >/dev/null; then break; fi
+            sleep 1
+          done
+          for page in /login /chat /settings/profile; do curl -fsS -o /dev/null "http://localhost:4010$page" || true; done
+          node scripts/alert-text-evidence/run.mjs --out "$EVIDENCE_DIR" --switch-off
+      - name: Keep the evidence
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: alert-text-evidence
+          path: ${{ runner.temp }}/alert-text-evidence
+          retention-days: 14
+          if-no-files-found: warn
