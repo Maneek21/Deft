@@ -58,6 +58,17 @@ const STANDARD_PROVIDER_URLS: Record<Exclude<Provider, 'ollama'>, string> = {
   openrouter: 'https://openrouter.ai/api/v1',
 };
 
+const PROVIDER_LABELS: Record<Provider, string> = {
+  anthropic: 'Anthropic',
+  openai: 'OpenAI',
+  openrouter: 'OpenRouter',
+  ollama: 'Ollama',
+};
+
+function onPageReasonText(reason: string): string {
+  return reason.replace(/Add one in Settings → AI\.$/, 'Add one under Providers.');
+}
+
 function isCustomRouteAddress(provider: Provider, baseUrl?: string | null): boolean {
   if (provider === 'ollama') return false;
   const trimmed = typeof baseUrl === 'string' ? baseUrl.trim().replace(/\/+$/u, '').toLowerCase() : '';
@@ -169,13 +180,15 @@ export default function AISettingsPage() {
             </div>
           )}
           {cfg.has_provider && (() => {
-            const reasonIssue = cfg.reason_provider && !cfg.reason_provider.ready ? cfg.reason_provider.reason : undefined;
+            const reasonIssue = cfg.reason_provider && !cfg.reason_provider.ready && cfg.reason_provider.reason
+              ? onPageReasonText(cfg.reason_provider.reason)
+              : undefined;
             const customKeyMissing = !cfg.hosted ? TASKS.find((t) => {
               const r = cfg.ai_models[t.id];
               return r && isCustomRouteAddress(r.provider, r.baseUrl) && !cfg.api_keys[r.provider]?.configured;
             }) : undefined;
             const notice = reasonIssue ?? (customKeyMissing
-              ? `This ${cfg.ai_models[customKeyMissing.id]!.provider} route uses a custom address, so it needs a workspace API key. Add one in Settings → AI.`
+              ? `This ${PROVIDER_LABELS[cfg.ai_models[customKeyMissing.id]!.provider]} route uses a custom address, so it needs a workspace API key. Add one under Providers.`
               : undefined);
             if (!notice) return null;
             return (
@@ -569,11 +582,11 @@ function ModelRouteCard({
           </p>
           {task === 'reason' && cfg.reason_provider && !cfg.reason_provider.ready && cfg.reason_provider.reason ? (
             <p className="text-xs mt-1 leading-snug" style={{ color: 'var(--warning, #f59e0b)' }}>
-              {cfg.reason_provider.reason}
+              {onPageReasonText(cfg.reason_provider.reason)}
             </p>
           ) : !cfg.hosted && current && isCustomRouteAddress(current.provider, current.baseUrl) && !cfg.api_keys[current.provider]?.configured ? (
             <p className="text-xs mt-1 leading-snug" style={{ color: 'var(--warning, #f59e0b)' }}>
-              This {current.provider} route uses a custom address, so it needs a workspace API key. Add one under Providers.
+              This {PROVIDER_LABELS[current.provider]} route uses a custom address, so it needs a workspace API key. Add one under Providers.
             </p>
           ) : null}
         </div>

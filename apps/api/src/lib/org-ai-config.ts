@@ -214,12 +214,13 @@ export function selectReasonProvider(input: ReasonProviderSelectionInput): Reaso
     // install's environment key is used for standard addresses only.
     if (isCustomAiProviderAddress(route.provider, route.baseUrl)) {
       const hasOrgKey = Boolean(orgApiKeys[route.provider]?.trim());
+      const label = route.provider === 'openai' ? 'OpenAI' : route.provider === 'openrouter' ? 'OpenRouter' : 'Anthropic';
       return {
         ready: hasOrgKey,
         provider: route.provider,
         model: route.model,
         source: 'org_route',
-        reason: hasOrgKey ? undefined : `This ${route.provider} route uses a custom address, so it needs a workspace API key. Add one in Settings → AI.`,
+        reason: hasOrgKey ? undefined : `This ${label} route uses a custom address, so it needs a workspace API key. Add one in Settings → AI.`,
       };
     }
 

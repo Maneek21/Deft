@@ -96,11 +96,15 @@ test('isCustomAiProviderAddress: Ollama is never custom (it takes no key)', () =
 
 test('reason provider: custom base URL with only an environment key is not ready and has no key', async () => {
   await withSelfHostedEnv({ OPENAI_API_KEY: 'env-openai', ANTHROPIC_API_KEY: 'env-anthropic', OPENROUTER_API_KEY: 'env-openrouter' }, () => {
-    for (const [provider, envKey] of [['openai', 'env-openai'], ['anthropic', 'env-anthropic'], ['openrouter', 'env-openrouter']] as const) {
+    for (const [provider, envKey, label] of [
+      ['openai', 'env-openai', 'OpenAI'],
+      ['anthropic', 'env-anthropic', 'Anthropic'],
+      ['openrouter', 'env-openrouter', 'OpenRouter'],
+    ] as const) {
       const route = { provider, model: 'm', baseUrl: 'http://gateway.lan/v1' };
       const selected = selectReasonProvider({ route, envApiKeys: { [provider]: envKey } });
       assert.equal(selected.ready, false);
-      assert.equal(selected.reason, `This ${provider} route uses a custom address, so it needs a workspace API key. Add one in Settings → AI.`);
+      assert.equal(selected.reason, `This ${label} route uses a custom address, so it needs a workspace API key. Add one in Settings → AI.`);
 
       const resolved = resolveReasonProviderFromConfig({ ai_models: { reason: route } });
       assert.equal(resolved.provider, provider);
