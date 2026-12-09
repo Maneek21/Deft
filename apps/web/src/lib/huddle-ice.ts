@@ -11,7 +11,18 @@ export const HUDDLE_ICE_TIMEOUT_MS = 4_000;
 
 export type HuddleIceServer = { urls: string[]; username?: string; credential?: string };
 
-const ICE_URL = /^(stun|turns?):/i;
+// The same rule as the API (apps/api/src/lib/huddle-ice-servers.ts iceUrlKind): an address the browser accepts.
+// A malformed one, or a relay with no credentials, would make the browser refuse the whole configuration.
+const ICE_URL = /^(stun|turns?):(\[[0-9A-Fa-f:.]+\]|[A-Za-z0-9](?:[A-Za-z0-9.-]{0,251}[A-Za-z0-9])?)(?::(\d{1,5}))?(\?transport=(?:udp|tcp))?$/;
+
+function iceUrlKind(url: string): 'stun' | 'turn' | null {
+  const match = ICE_URL.exec(url);
+  if (!match) return null;
+  const port = match[3] === undefined ? null : Number(match[3]);
+  if (port !== null && (port < 1 || port > 65_535)) return null;
+  if (match[1] === 'stun') return match[4] ? null : 'stun';
+  return 'turn';
+}
 
 /** The usable servers in the route's answer, or null when there are none. */
 export function parseIceServers(body: unknown): HuddleIceServer[] | null {
@@ -21,12 +32,16 @@ export function parseIceServers(body: unknown): HuddleIceServer[] | null {
   for (const entry of raw) {
     if (!entry || typeof entry !== 'object') continue;
     const { urls, username, credential } = entry as { urls?: unknown; username?: unknown; credential?: unknown };
-    const kept = (Array.isArray(urls) ? urls : [urls]).filter((url): url is string => typeof url === 'string' && ICE_URL.test(url));
+    const credentials = typeof username === 'string' && username.length > 0 && typeof credential === 'string' && credential.length > 0;
+    const kept = (Array.isArray(urls) ? urls : [urls]).filter((url): url is string => {
+      const kind = typeof url === 'string' ? iceUrlKind(url) : null;
+      return kind === 'stun' || (kind === 'turn' && credentials);
+    });
     if (kept.length === 0) continue;
     const server: HuddleIceServer = { urls: kept };
-    if (typeof username === 'string' && typeof credential === 'string') {
-      server.username = username;
-      server.credential = credential;
+    if (credentials && kept.some((url) => iceUrlKind(url) === 'turn')) {
+      server.username = username as string;
+      server.credential = credential as string;
     }
     servers.push(server);
   }

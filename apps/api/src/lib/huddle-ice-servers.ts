@@ -13,8 +13,10 @@
 // The key's API token is sent only to Cloudflare. It is never handed out and
 // never logged: a failed request logs its status or the error's name only.
 //
-// CLOUDFLARE_REALTIME_API_URL replaces Cloudflare's address, for tests (a
-// stand-in on this machine, over http) or a forwarding proxy (https only).
+// CLOUDFLARE_REALTIME_API_URL replaces Cloudflare's address for tests only: it
+// is honoured outside production, and only for an address on this machine (a
+// stand-in). Anywhere else it is ignored, so the token only ever goes to
+// Cloudflare.
 
 /** One ICE server, in the shape RTCPeerConnection takes. */
 export type IceServer = { urls: string[]; username?: string; credential?: string };
@@ -31,8 +33,20 @@ export const TURN_FAILURE_BACKOFF_MS = 60 * 1000;
 const TURN_REQUEST_TIMEOUT_MS = 5_000;
 const CLOUDFLARE_REALTIME_API_URL = 'https://rtc.live.cloudflare.com/v1';
 const KEY_ID = /^[A-Za-z0-9_-]{1,128}$/;
-const ICE_URL = /^(stun|turns?):/i;
 const MAX_FIELD = 1_024;
+// One address a browser accepts: stun:host[:port], or turn(s):host[:port][?transport=udp|tcp]. The host is a name,
+// an IPv4 address or a bracketed IPv6 address. Anything else could make the browser refuse the whole configuration.
+const ICE_URL = /^(stun|turns?):(\[[0-9A-Fa-f:.]+\]|[A-Za-z0-9](?:[A-Za-z0-9.-]{0,251}[A-Za-z0-9])?)(?::(\d{1,5}))?(\?transport=(?:udp|tcp))?$/;
+
+/** Whether `url` is an address the browser accepts, and whether it is a relay (which needs credentials). */
+export function iceUrlKind(url: string): 'stun' | 'turn' | null {
+  const match = ICE_URL.exec(url);
+  if (!match) return null;
+  const port = match[3] === undefined ? null : Number(match[3]);
+  if (port !== null && (port < 1 || port > 65_535)) return null;
+  if (match[1] === 'stun') return match[4] ? null : 'stun';
+  return 'turn';
+}
 
 type Env = Record<string, string | undefined>;
 export type TurnSettings = { keyId: string; token: string; apiUrl: string };
@@ -42,17 +56,17 @@ export function turnSettings(env: Env = process.env): TurnSettings | null {
   const keyId = env.CLOUDFLARE_TURN_KEY_ID?.trim() ?? '';
   const token = env.CLOUDFLARE_TURN_KEY_API_TOKEN?.trim() ?? '';
   if (!keyId || !token || !KEY_ID.test(keyId)) return null;
-  const apiUrl = realtimeApiUrl(env.CLOUDFLARE_REALTIME_API_URL);
-  return apiUrl ? { keyId, token, apiUrl } : null;
+  return { keyId, token, apiUrl: testApiUrl(env) ?? CLOUDFLARE_REALTIME_API_URL };
 }
 
-function realtimeApiUrl(raw: string | undefined): string | null {
-  const value = raw?.trim();
-  if (!value) return CLOUDFLARE_REALTIME_API_URL;
+/** The tests' stand-in address, when honoured: outside production, http(s) on this machine only. */
+function testApiUrl(env: Env): string | null {
+  const value = env.CLOUDFLARE_REALTIME_API_URL?.trim();
+  if (!value || env.NODE_ENV === 'production') return null;
   let url: URL;
   try { url = new URL(value); } catch { return null; }
   const local = url.hostname === 'localhost' || url.hostname === '127.0.0.1' || url.hostname === '[::1]';
-  if (url.protocol !== 'https:' && !(url.protocol === 'http:' && local)) return null;
+  if (!local || (url.protocol !== 'http:' && url.protocol !== 'https:') || url.username || url.password || url.search || url.hash) return null;
   return url.toString().replace(/\/+$/, '');
 }
 
@@ -66,16 +80,21 @@ function serversFrom(body: unknown): IceServer[] | null {
   for (const entry of list) {
     if (!entry || typeof entry !== 'object') continue;
     const { urls, username, credential } = entry as { urls?: unknown; username?: unknown; credential?: unknown };
-    const kept = (Array.isArray(urls) ? urls : [urls]).filter((url): url is string => shortString(url) && ICE_URL.test(url));
+    const credentials = shortString(username) && shortString(credential);
+    // A relay address with no credentials is dropped: the browser refuses it.
+    const kept = (Array.isArray(urls) ? urls : [urls]).filter((url): url is string => {
+      const kind = shortString(url) ? iceUrlKind(url) : null;
+      return kind === 'stun' || (kind === 'turn' && credentials);
+    });
     if (kept.length === 0) continue;
     const server: IceServer = { urls: kept };
-    if (shortString(username) && shortString(credential)) {
-      server.username = username;
-      server.credential = credential;
+    if (credentials && kept.some((url) => iceUrlKind(url) === 'turn')) {
+      server.username = username as string;
+      server.credential = credential as string;
     }
     servers.push(server);
   }
-  const relay = servers.some((server) => server.username && server.urls.some((url) => /^turns?:/i.test(url)));
+  const relay = servers.some((server) => server.username !== undefined);
   return relay ? servers : null;
 }
 

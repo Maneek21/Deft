@@ -45,24 +45,35 @@ test('a slow answer gives null after the time limit, so starting a call never ha
   assert.ok(Date.now() - started < 1_000);
 });
 
-test('only stun, turn and turns addresses are kept, and strings become lists', () => {
+test('only addresses a browser accepts are kept, and strings become lists', () => {
   assert.deepEqual(parseIceServers({
     ice_servers: [
       { urls: 'stun:stun.example.test:3478' },
-      { urls: ['turn:relay.example.test:3478', 'javascript:alert(1)', 'https://example.test', 4], username: 'u', credential: 'c' },
+      { urls: ['turn:relay.example.test:3478', 'javascript:alert(1)', 'https://example.test', 4, 'turn:', 'turn:relay.example.test:70000'], username: 'u', credential: 'c' },
       { urls: ['http://example.test'] },
-      { urls: ['turn:relay.example.test:3478'], username: 7, credential: 'c' },
+      { urls: ['stun:stun.example.test:3478?transport=udp', 'turns:relay.example.test:443?transport=tcp'], username: 'u', credential: 'c' },
       null,
       'text',
     ],
   }), [
     { urls: ['stun:stun.example.test:3478'] },
     { urls: ['turn:relay.example.test:3478'], username: 'u', credential: 'c' },
-    { urls: ['turn:relay.example.test:3478'] },
+    { urls: ['turns:relay.example.test:443?transport=tcp'], username: 'u', credential: 'c' },
   ]);
   for (const body of [null, {}, { ice_servers: 'x' }, { ice_servers: [{ urls: ['https://example.test'] }] }, []]) {
     assert.equal(parseIceServers(body), null, JSON.stringify(body));
   }
+});
+
+test('a relay without credentials is dropped, since the browser would refuse the whole configuration', () => {
+  assert.deepEqual(parseIceServers({
+    ice_servers: [
+      { urls: ['turn:relay.example.test:3478', 'stun:relay.example.test:3478'] },
+      { urls: ['turn:relay.example.test:3478'], username: 7, credential: 'c' },
+      { urls: ['turn:relay.example.test:3478'], username: 'u', credential: '' },
+    ],
+  }), [{ urls: ['stun:relay.example.test:3478'] }]);
+  assert.equal(parseIceServers({ ice_servers: [{ urls: ['turn:relay.example.test:3478'] }] }), null);
 });
 
 test('peer options carry the servers when known, and nothing otherwise (simple-peer keeps its defaults)', () => {

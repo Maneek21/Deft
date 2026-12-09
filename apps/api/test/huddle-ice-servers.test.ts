@@ -12,6 +12,7 @@ import {
   TURN_CREDENTIAL_TTL_SECONDS,
   TURN_FAILURE_BACKOFF_MS,
   createIceServerSource,
+  iceUrlKind,
   turnSettings,
 } from '../src/lib/huddle-ice-servers.js';
 
@@ -152,17 +153,60 @@ test('only stun, turn and turns addresses are handed out; an answer with no rela
   }
 });
 
-test('the API address may be changed only to https, or to http on this machine (tests); anything else counts as not set', () => {
-  assert.equal(turnSettings(CONFIGURED)?.apiUrl, 'https://rtc.live.cloudflare.com/v1');
+test('the API address may be changed for tests only: outside production, to this machine; anything else is ignored', () => {
+  const CLOUDFLARE = 'https://rtc.live.cloudflare.com/v1';
+  assert.equal(turnSettings(CONFIGURED)?.apiUrl, CLOUDFLARE);
   assert.equal(turnSettings({ ...CONFIGURED, CLOUDFLARE_REALTIME_API_URL: 'http://127.0.0.1:3480/v1/' })?.apiUrl, 'http://127.0.0.1:3480/v1');
   assert.equal(turnSettings({ ...CONFIGURED, CLOUDFLARE_REALTIME_API_URL: 'http://localhost:3480' })?.apiUrl, 'http://localhost:3480');
-  assert.equal(turnSettings({ ...CONFIGURED, CLOUDFLARE_REALTIME_API_URL: 'https://turn-proxy.example.test/v1' })?.apiUrl, 'https://turn-proxy.example.test/v1');
-  for (const bad of ['http://turn-proxy.example.test/v1', 'ftp://127.0.0.1', 'not a url']) {
-    assert.equal(turnSettings({ ...CONFIGURED, CLOUDFLARE_REALTIME_API_URL: bad }), null, bad);
+  assert.equal(turnSettings({ ...CONFIGURED, CLOUDFLARE_REALTIME_API_URL: 'https://[::1]:3480/v1' })?.apiUrl, 'https://[::1]:3480/v1');
+  // Anywhere else, the token goes only to Cloudflare.
+  for (const elsewhere of [
+    'https://turn-proxy.example.test/v1', 'http://turn-proxy.example.test/v1', 'http://127.0.0.1.example.test/v1',
+    'http://user:pass@127.0.0.1:3480/v1', 'http://127.0.0.1:3480/v1?x=1', 'ftp://127.0.0.1', 'not a url',
+  ]) {
+    assert.equal(turnSettings({ ...CONFIGURED, CLOUDFLARE_REALTIME_API_URL: elsewhere })?.apiUrl, CLOUDFLARE, elsewhere);
   }
+  // In production even a stand-in on this machine is ignored.
+  assert.equal(turnSettings({ ...CONFIGURED, NODE_ENV: 'production', CLOUDFLARE_REALTIME_API_URL: 'http://127.0.0.1:3480/v1' })?.apiUrl, CLOUDFLARE);
+  assert.equal(turnSettings({ ...CONFIGURED, NODE_ENV: 'test', CLOUDFLARE_REALTIME_API_URL: 'http://127.0.0.1:3480/v1' })?.apiUrl, 'http://127.0.0.1:3480/v1');
   for (const key of ['a/b', '../x', 'key?x=1', 'k'.repeat(129)]) {
     assert.equal(turnSettings({ ...CONFIGURED, CLOUDFLARE_TURN_KEY_ID: key }), null, key);
   }
+});
+
+test('in production, a stand-in address is ignored and the token is sent only to Cloudflare', async () => {
+  const { ice, calls } = source({ ...CONFIGURED, NODE_ENV: 'production', CLOUDFLARE_REALTIME_API_URL: 'http://127.0.0.1:3480/v1' });
+  await ice();
+  assert.equal(calls.length, 1);
+  assert.match(calls[0]!.url, /^https:\/\/rtc\.live\.cloudflare\.com\/v1\//);
+});
+
+test('only addresses a browser accepts are handed out: a malformed one, or a relay without credentials, is dropped', async () => {
+  for (const [url, kind] of [
+    ['stun:stun.cloudflare.com:3478', 'stun'], ['stun:stun.cloudflare.com', 'stun'], ['stun:[2606:4700::1]:3478', 'stun'],
+    ['turn:turn.cloudflare.com:3478?transport=udp', 'turn'], ['turns:turn.cloudflare.com:443?transport=tcp', 'turn'], ['turn:10.1.0.4:3478', 'turn'],
+    ['turn:', null], ['stun:', null], ['turn:turn.cloudflare.com:0', null], ['turn:turn.cloudflare.com:65536', null],
+    ['turn:turn.cloudflare.com:3478?transport=sctp', null], ['stun:stun.cloudflare.com:3478?transport=udp', null],
+    ['turn://turn.cloudflare.com:3478', null], ['turn:turn cloudflare.com', null], ['turn:-bad.example.test', null],
+    ['TURN:turn.cloudflare.com:3478', null], ['turn:user@turn.cloudflare.com', null],
+  ] as const) {
+    assert.equal(iceUrlKind(url), kind, url);
+  }
+  const answer = {
+    iceServers: [
+      { urls: ['stun:stun.cloudflare.com:3478', 'turn:'] },
+      { urls: ['turn:turn.cloudflare.com:3478?transport=udp', 'turn:turn.cloudflare.com:99999'], username: 'u', credential: 'c' },
+      // A relay entry without credentials beside a good one: its relay addresses go, its STUN address stays.
+      { urls: ['turn:other.example.test:3478', 'stun:other.example.test:3478'] },
+      { urls: ['turns:other.example.test:5349'], username: '', credential: 'c' },
+    ],
+  };
+  const { ice } = source(CONFIGURED, ok(answer));
+  assert.deepEqual(await ice(), [
+    { urls: ['stun:stun.cloudflare.com:3478'] },
+    { urls: ['turn:turn.cloudflare.com:3478?transport=udp'], username: 'u', credential: 'c' },
+    { urls: ['stun:other.example.test:3478'] },
+  ]);
 });
 
 test('a changed key is not served from the old key\'s cache', async () => {
