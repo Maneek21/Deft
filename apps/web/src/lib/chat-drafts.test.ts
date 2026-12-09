@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import test, { beforeEach } from 'node:test';
 import {
   CHAT_DRAFT_MAX_AGE_MS, CHAT_DRAFT_MAX_BYTES, CHAT_DRAFT_MAX_COUNT,
-  chatDraftClears, chatDraftKey, clearAllChatDrafts, keepOnlyChatDraftsFor, readChatDraft, removeChatDraftIfSent, writeChatDraft,
+  chatDraftKey, clearAllChatDrafts, keepOnlyChatDraftsFor, readChatDraft, removeChatDraftIfSent, writeChatDraft,
 } from './chat-drafts';
 
 // A Storage stand-in; `full` makes setItem throw like a full or blocked storage.
@@ -20,13 +20,14 @@ class FakeStorage {
   clear() { this.map.clear(); }
 }
 
+const ME = { orgId: 'org-1', userId: 'user-1' };
 let store: FakeStorage;
 beforeEach(() => {
   store = new FakeStorage();
   (globalThis as any).window = { sessionStorage: store };
+  keepOnlyChatDraftsFor(ME); // the session /me confirmed
 });
 
-const ME = { orgId: 'org-1', userId: 'user-1' };
 const doc = (text: string) => ({ type: 'doc', content: [{ type: 'paragraph', content: [{ type: 'text', text }] }] });
 
 test('the key holds workspace, person, channel and thread root; nobody signed in or no channel gives no key', () => {
@@ -115,10 +116,11 @@ test('full or blocked storage never throws: nothing is kept', () => {
 });
 
 test('a new session keeps only its own person’s drafts: nothing typed by whoever used the tab before', () => {
-  writeChatDraft(chatDraftKey(ME, 'space-a'), doc('mine'));
-  writeChatDraft(chatDraftKey({ orgId: 'org-1', userId: 'user-2' }, 'space-a'), doc('the person before'));
-  writeChatDraft(chatDraftKey({ orgId: 'org-2', userId: 'user-1' }, 'space-a'), doc('another workspace'));
-  writeChatDraft(chatDraftKey({ orgId: 'org-1', userId: 'user-10' }, 'space-a'), doc('a similar id'));
+  const put = (who: typeof ME, text: string) => store.setItem(chatDraftKey(who, 'space-a')!, JSON.stringify({ v: 1, savedAt: Date.now(), doc: doc(text) }));
+  put(ME, 'mine');
+  put({ orgId: 'org-1', userId: 'user-2' }, 'the person before');
+  put({ orgId: 'org-2', userId: 'user-1' }, 'another workspace');
+  put({ orgId: 'org-1', userId: 'user-10' }, 'a similar id');
   store.setItem('deft-redirect-after-login', '/tasks');
   keepOnlyChatDraftsFor(ME);
   assert.deepEqual([...store.map.keys()].sort(), [chatDraftKey(ME, 'space-a'), 'deft-redirect-after-login']);
@@ -130,8 +132,19 @@ test('sign-out clears every kept draft and leaves other tab storage alone', () =
   writeChatDraft(chatDraftKey(ME, 'space-a'), doc('one'));
   writeChatDraft(chatDraftKey(ME, 'space-b', 'root-x'), doc('two'));
   store.setItem('deft-redirect-after-login', '/tasks');
-  const before = chatDraftClears();
   clearAllChatDrafts();
   assert.deepEqual([...store.map.keys()], ['deft-redirect-after-login']);
-  assert.equal(chatDraftClears(), before + 1, 'a save typed before this can tell it is stale');
+});
+
+test('only the confirmed person’s drafts are ever written: nothing after a sign-out, nothing for the person before', () => {
+  const mine = chatDraftKey(ME, 'space-a');
+  clearAllChatDrafts();
+  writeChatDraft(mine, doc('a save typed before the sign-out'));
+  assert.equal(store.length, 0, 'signed out: nothing is written');
+  keepOnlyChatDraftsFor({ orgId: 'org-1', userId: 'user-2' });
+  writeChatDraft(mine, doc('the person before, saved late'));
+  writeChatDraft(chatDraftKey({ orgId: 'org-1', userId: 'user-10' }, 'space-a'), doc('a similar id'));
+  assert.equal(store.length, 0, 'another person confirmed: nothing of the person before is written');
+  writeChatDraft(chatDraftKey({ orgId: 'org-1', userId: 'user-2' }, 'space-a'), doc('theirs'));
+  assert.equal(store.length, 1, 'the confirmed person still keeps drafts');
 });

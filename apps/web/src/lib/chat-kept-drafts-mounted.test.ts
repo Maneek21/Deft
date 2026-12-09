@@ -26,8 +26,9 @@ import { createRoot } from 'react-dom/client';
 import { flushSync } from 'react-dom';
 import { RichComposer } from ${JSON.stringify(path.join(web, 'src/components/rich-composer.tsx'))};
 import { api } from ${JSON.stringify(path.join(web, 'src/lib/api.ts'))};
-import { chatDraftKey } from ${JSON.stringify(path.join(web, 'src/lib/chat-drafts.ts'))};
+import { chatDraftKey, keepOnlyChatDraftsFor } from ${JSON.stringify(path.join(web, 'src/lib/chat-drafts.ts'))};
 const who = { orgId: 'org-juniper', userId: 'user-riley' };
+keepOnlyChatDraftsFor(who); // what the auth context does when /me confirms the session
 const keys = {
   channelA: chatDraftKey(who, 'space-a'), channelB: chatDraftKey(who, 'space-b'),
   threadX: chatDraftKey(who, 'space-a', 'root-x'), threadY: chatDraftKey(who, 'space-a', 'root-y'),
