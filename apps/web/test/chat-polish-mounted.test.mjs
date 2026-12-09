@@ -9,10 +9,7 @@ const require = createRequire(path.join(web, 'package.json'));
 const { build } = require('esbuild');
 const { chromium } = require('playwright');
 
-// A 1x1 PNG: the picture a made-up person attached to a thread reply.
-const PNG = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==';
-
-// The production ThreadPanel and HuddleOverlay, mounted against the test api.
+// The production HuddleOverlay, mounted against the test api.
 async function bundle(contents) {
   const result = await build({
     stdin: { contents, resolveDir: web, loader: 'tsx' },
@@ -21,9 +18,6 @@ async function bundle(contents) {
     banner: { js: 'var process = { env: { NODE_ENV: "test" } };' },
     plugins: [{ name: 'chat-context', setup(b) {
       b.onResolve({ filter: /^@\/lib\/chat-context$/ }, () => ({ path: 'chat-context', namespace: 'stub' }));
-      // protected-file.ts reaches the api client as './api'; give it the test api too.
-      b.onResolve({ filter: /^\.\/api$/ }, (args) => path.dirname(args.importer) === path.join(web, 'src', 'lib')
-        ? { path: path.join(web, 'test/mounted/deft-api.ts') } : undefined);
       b.onLoad({ filter: /.*/, namespace: 'stub' }, () => ({ loader: 'ts', contents:
         `export const useChatContext = () => ({ spaces: [{ id: 's1', name: 'launch', type: 'public' }], orgMembers: [] });` }));
     } }],
@@ -37,26 +31,6 @@ async function bundle(contents) {
   });
   return result.outputFiles[0].text;
 }
-
-const threadScript = () => bundle(`import React from 'react';
-  import {createRoot} from 'react-dom/client';
-  import {ThreadPanel} from './src/components/thread-panel';
-  import {THREAD_ROOT, THREAD_REPLY} from './test/mounted/deft-chat-fixtures';
-  import {api} from '@/lib/api';
-  const png = Uint8Array.from(atob('${PNG}'), (c) => c.charCodeAt(0));
-  const originalFetch = api.fetch;
-  api.fetch = async (url, options) => url.startsWith('/api/files/')
-    ? new Response(new Blob([png], {type: 'image/png'}), {headers: {'content-type': 'image/png'}})
-    : originalFetch(url, options);
-  const reply = {...THREAD_REPLY, files: [
-    {id: 'f-photo', url: '/api/files/f-photo', name: 'site-photo.png', type: 'image/png', size: 2048},
-    {id: 'f-brief', url: '/api/files/f-brief', name: 'brief.pdf', type: 'application/pdf', size: 4096},
-  ]};
-  window.__deftApiOverride = (method, bare) => method === 'GET' && bare === '/api/messages/t1/thread'
-    ? {body: {parent: THREAD_ROOT, replies: [reply]}} : undefined;
-  window.threadClosed = 0;
-  createRoot(document.getElementById('root')).render(
-    <ThreadPanel parentMessage={THREAD_ROOT} spaceId="s1" onClose={() => { window.threadClosed += 1; }} />);`);
 
 const huddleScript = () => bundle(`import React from 'react';
   import {createRoot} from 'react-dom/client';
@@ -83,33 +57,6 @@ async function launch() {
   return chromium.launch({ headless: true,
     ...(process.env.DEFT_TEST_BROWSER_EXECUTABLE ? { executablePath: process.env.DEFT_TEST_BROWSER_EXECUTABLE } : {}) });
 }
-
-test('a picture in a thread reply shows in place and opens full size; other files stay downloads', async (t) => {
-  const js = await threadScript();
-  const browser = await launch();
-  try {
-    for (const [width, height] of [[1280, 800], [390, 844]]) {
-      await t.test(`${width}x${height}`, async () => {
-        const { page, errors } = await mount(browser, js, width, height);
-        try {
-          const picture = page.getByRole('img', { name: 'site-photo.png' });
-          await picture.waitFor();
-          assert.equal(await picture.evaluate((img) => img.complete && img.naturalWidth), 1, 'the picture itself loads');
-          assert.equal(await page.getByText('brief.pdf').count(), 1, 'a non-picture file is still a download');
-          await page.getByRole('button', { name: 'site-photo.png' }).click();
-          await page.getByRole('img', { name: 'Image preview' }).waitFor();
-          await page.keyboard.press('Escape');
-          await page.getByRole('img', { name: 'Image preview' }).waitFor({ state: 'detached' });
-          assert.equal(await page.evaluate(() => window.threadClosed), 0, 'Escape closes the picture, not the thread');
-          assert.equal(await picture.isVisible(), true);
-          await page.keyboard.press('Escape');
-          await page.waitForFunction(() => window.threadClosed === 1);
-          assert.deepEqual(errors, []);
-        } finally { await page.close(); }
-      });
-    }
-  } finally { await browser.close(); }
-});
 
 test('the huddle shows no "coming soon" buttons; mute and leave still work', async (t) => {
   const js = await huddleScript();

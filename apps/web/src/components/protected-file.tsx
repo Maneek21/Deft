@@ -72,7 +72,7 @@ export function ProtectedImage({
     );
   }
 
-  const image = <img src={objectUrl} alt={alt} className={className} onError={() => setError('Unable to show this picture')} />;
+  const image = <img src={objectUrl} alt={alt} className={className} />;
   if (!onOpen) return image;
 
   return (
