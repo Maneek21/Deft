@@ -753,15 +753,23 @@ const HTML_BLOCK = /^<\/?(?:address|article|aside|base|basefont|blockquote|body|
 const HTML_TAG_LINE = /^(?:<[A-Za-z][A-Za-z0-9-]*(?:[ \t]+[A-Za-z_:][A-Za-z0-9_.:-]*(?:[ \t]*=[ \t]*(?:[^ \t"'=<>`]+|'[^']*'|"[^"]*"))?)*[ \t]*\/?>|<\/[A-Za-z][A-Za-z0-9-]*[ \t]*>)[ \t]*$/;
 const HTML_RAW_NAME = /^<\/?(?:pre|script|style|textarea)(?:[ \t>/]|$)/i;
 
+/** What ends an HTML block: a line it accepts. A RegExp is one. */
+interface HtmlBlockEnd {
+  test(line: string): boolean;
+}
+
+/** A comment block (type 2) ends on the first line that contains "-->". */
+const COMMENT_BLOCK_END: HtmlBlockEnd = { test: (line) => line.includes('-->') };
+
 /**
- * Where an HTML block starts at `at`: the pattern that ends it (null: a blank
- * line ends it), or undefined if no block starts here. The web client drops
- * raw HTML, so an HTML block shows nothing.
+ * Where an HTML block starts at `at`: what ends it (null: a blank line ends
+ * it), or undefined if no block starts here. The web client drops raw HTML,
+ * so an HTML block shows nothing.
  */
-function htmlBlockStart(line: string, at: number, interrupting: boolean): RegExp | null | undefined {
+function htmlBlockStart(line: string, at: number, interrupting: boolean): HtmlBlockEnd | null | undefined {
   const head = line.slice(at, at + 16);
   if (HTML_RAW.test(head)) return HTML_RAW_END;
-  if (head.startsWith('<!--')) return /-->/;
+  if (head.startsWith('<!--')) return COMMENT_BLOCK_END;
   if (head.startsWith('<?')) return /\?>/;
   if (head.startsWith('<![CDATA[')) return /\]\]>/;
   if (/^<![A-Za-z]/.test(head)) return />/;
@@ -787,7 +795,7 @@ class MarkdownBlocks {
   private leaf = Leaf.None;
   private lines: string[] = [];
   private fence = '';
-  private htmlEnd: RegExp | null = null;
+  private htmlEnd: HtmlBlockEnd | null = null;
   // Per line: the last character that is not a space, and for "-", "*" and "_" the last character that is neither it nor a space.
   private lastText = -1;
   private lastOther = [-2, -2, -2]; // for "-", "*" and "_"; -2 not yet known
