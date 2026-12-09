@@ -204,10 +204,14 @@ try {
     check('Approve answers 200 with "failed" and where it stopped, not 500',
       failedAnswer.status === 200 && failedAnswer.body.status === 'failed' && failedAnswer.body.retryable === undefined
         && /stopped at row 2/.test(failedAnswer.body.error ?? ''), `${failedAnswer.status} ${JSON.stringify(failedAnswer.body).slice(0, 300)}`);
-    await deftyCard.getByText(/did not complete/).first().waitFor();
-    const failedText = await cardText(deftyCard);
-    check('The card says it did not complete, and that it stopped at row 2', /did not complete/.test(failedText) && /stopped at row 2/.test(failedText), failedText);
-    check('The failed card offers no Approve button', await deftyCard.getByRole('button', { name: /^Approve/ }).count() === 0);
+    // The Inbox takes it out of Needs you and reports where it stopped under Updates.
+    await deftyCard.waitFor({ state: 'detached' });
+    const failureNote = page.getByText(/stopped at row 2/).first();
+    await failureNote.waitFor();
+    await failureNote.scrollIntoViewIfNeeded();
+    const failedText = await pageText(page);
+    check('The Inbox says the import could not run and stopped at row 2', /could not run/.test(failedText) && /stopped at row 2/.test(failedText), failedText.slice(0, 400));
+    check('The failed import is no longer offered with an Approve button', await page.locator(`#approval-${fixture.deftyActionId}`).count() === 0);
     await shot(page, 'import-failed-at-row-2');
 
     // 3. It is not offered again, and approving it again by hand never answers 500.
