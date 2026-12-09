@@ -84,6 +84,7 @@ import {
   sanitizeModuleActionParamsForHistory,
   updateModuleRecord,
 } from './module-service.js';
+import { assertNotGuestLookup } from './module-access-policy.js';
 import {
   linkModuleRecordToTask,
   preflightModuleRecordTaskMutationWithExecutor,
@@ -1467,6 +1468,7 @@ export async function preflightPlanActionInput(
       undefined,
       agentEmployeeId,
     );
+    assertNotGuestLookup(actor);
     const identifier = action === 'module_record_create' || isModuleRecordBulkCreateAction(action)
       ? { moduleId: ModuleIdSchema.parse(params.module_id) }
       : await (async () => {
