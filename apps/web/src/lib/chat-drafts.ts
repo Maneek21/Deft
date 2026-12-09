@@ -73,13 +73,6 @@ export function writeChatDraft(key: string | null, doc: JSONContent | null): voi
   } catch { /* nothing kept; typing and sending are unaffected */ }
 }
 
-/** After a send the server accepted: removes the kept draft only while it is still exactly the sent text. */
-export function removeChatDraftIfSent(key: string | null, sent: JSONContent): void {
-  const store = tabStorage();
-  if (!key || !store) return;
-  try { if (JSON.stringify(parse(store.getItem(key))?.doc) === JSON.stringify(sent)) store.removeItem(key); } catch { /* nothing kept */ }
-}
-
 /** A session confirmed for `who` (auth /me): only their drafts may be written from now on; anyone else's go. */
 export function keepOnlyChatDraftsFor(who: { orgId: string; userId: string }): void {
   const mine = PREFIX + [who.orgId, who.userId].map(encodeURIComponent).join(':') + ':';

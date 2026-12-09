@@ -4,7 +4,7 @@ import { useRef, useEffect, useCallback, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { useEditor, EditorContent } from '@tiptap/react';
 import { Node, mergeAttributes, type JSONContent } from '@tiptap/core';
-import { readChatDraft, removeChatDraftIfSent, writeChatDraft } from '@/lib/chat-drafts';
+import { readChatDraft, writeChatDraft } from '@/lib/chat-drafts';
 import Link from '@tiptap/extension-link';
 import { createBaseExtensions } from '@/lib/editor/shared-config';
 import { registerBuiltInCommands } from '@/lib/editor/built-in-commands';
@@ -157,6 +157,7 @@ export function RichComposer({
   draftKeyRef.current = draftKey;
   const pendingDraftRef = useRef<{ key: string; doc: JSONContent | null } | null>(null);
   const draftTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const sendInFlightRef = useRef(false);
   const flushDraft = useCallback(() => {
     if (draftTimerRef.current) clearTimeout(draftTimerRef.current);
     draftTimerRef.current = null;
@@ -337,7 +338,8 @@ export function RichComposer({
     onBlur: () => setFocused(false),
     onUpdate: ({ editor }) => {
       setContentVersion((v) => v + 1);
-      if (draftKeyRef.current) {
+      // In flight: nothing is saved (locking the box for the send fires an update too).
+      if (draftKeyRef.current && !sendInFlightRef.current) {
         pendingDraftRef.current = { key: draftKeyRef.current, doc: editor.isEmpty ? null : editor.getJSON() };
         if (draftTimerRef.current) clearTimeout(draftTimerRef.current);
         draftTimerRef.current = setTimeout(flushDraft, 400);
@@ -388,9 +390,10 @@ export function RichComposer({
   useEffect(() => {
     if (!editor || !draftKey) return;
     const kept = readChatDraft(draftKey);
-    if (kept && editor.isEmpty) {
-      editor.commands.setContent(kept, { emitUpdate: false });
-      // An update fired while the editor was still empty must not erase the restored draft later.
+    if (editor.isEmpty) {
+      if (kept) editor.commands.setContent(kept, { emitUpdate: false });
+      // The empty update the editor fires at mount must not erase a kept draft
+      // later, including one a failed send puts back while this box is open.
       if (draftTimerRef.current) clearTimeout(draftTimerRef.current);
       pendingDraftRef.current = null;
     }
@@ -401,17 +404,28 @@ export function RichComposer({
     };
   }, [draftKey, editor, flushDraft]);
 
-  // The server accepted what was in the box: clear it, or, if this composer is
-  // gone (switched away mid-send), remove its kept draft while it is still the
-  // sent text, so it is never offered to send twice.
+  // A send takes the kept draft out of storage while it is in flight, so a
+  // switch back or a reload never offers it to send twice. Accepted: the box is
+  // cleared. Failed: the text is kept again, unless newer text is kept by then.
   const mountedRef = useRef(true);
   useEffect(() => { mountedRef.current = true; return () => { mountedRef.current = false; }; }, []);
-  const settleAccepted = useCallback((html: string, sent: { key: string | null; doc: JSONContent }) => {
+  const takeDraftForSend = useCallback((sent: { key: string | null }) => {
+    sendInFlightRef.current = true;
+    if (draftTimerRef.current) clearTimeout(draftTimerRef.current);
+    pendingDraftRef.current = null;
+    writeChatDraft(sent.key, null);
+  }, []);
+  const settleSend = useCallback((html: string, sent: { key: string | null; doc: JSONContent }, accepted: boolean) => {
+    sendInFlightRef.current = false;
     if (!editor) return;
-    if (mountedRef.current && !editor.isDestroyed && editor.getHTML() === html) {
+    const here = mountedRef.current && !editor.isDestroyed;
+    if (accepted && here && editor.getHTML() === html) {
       editor.commands.clearContent();
       flushDraft();
-    } else removeChatDraftIfSent(sent.key, sent.doc);
+    } else if (!accepted && here && sent.key) {
+      pendingDraftRef.current = { key: sent.key, doc: editor.isEmpty ? null : editor.getJSON() };
+      flushDraft();
+    } else if (!accepted && !readChatDraft(sent.key)) writeChatDraft(sent.key, sent.doc);
   }, [editor, flushDraft]);
 
   const handleSend = useCallback(async () => {
@@ -430,10 +444,12 @@ export function RichComposer({
       if (known.includes(cmdName)) {
         setSending(true);
         setSendError('');
+        takeDraftForSend(sent);
         try {
           await onSlashCommand(cmdName, args);
-          settleAccepted(html, sent);
+          settleSend(html, sent, true);
         } catch (error) {
+          settleSend(html, sent, false);
           setSendError(error instanceof Error ? error.message : 'Failed to run command');
         } finally {
           setSending(false);
@@ -450,10 +466,12 @@ export function RichComposer({
       if (noArgCmds.includes(cmdName)) {
         setSending(true);
         setSendError('');
+        takeDraftForSend(sent);
         try {
           await onSlashCommand(cmdName, '');
-          settleAccepted(html, sent);
+          settleSend(html, sent, true);
         } catch (error) {
+          settleSend(html, sent, false);
           setSendError(error instanceof Error ? error.message : 'Failed to run command');
         } finally {
           setSending(false);
@@ -464,15 +482,17 @@ export function RichComposer({
 
     setSending(true);
     setSendError('');
+    takeDraftForSend(sent);
     try {
       await onSend(html, text);
-      settleAccepted(html, sent);
+      settleSend(html, sent, true);
     } catch (error) {
+      settleSend(html, sent, false);
       setSendError(error instanceof Error ? error.message : 'Failed to send message');
     } finally {
       setSending(false);
     }
-  }, [disabled, editor, onSend, onSlashCommand, pendingFiles.length, sending, settleAccepted]);
+  }, [disabled, editor, onSend, onSlashCommand, pendingFiles.length, sending, settleSend, takeDraftForSend]);
 
   const handleScheduleSend = useCallback(async (isoTime: string) => {
     if (!editor || !onScheduleSend || sending || disabled) return;
@@ -483,17 +503,19 @@ export function RichComposer({
 
     setSending(true);
     setSendError('');
+    takeDraftForSend(sent);
     try {
       await onScheduleSend(isoTime, html, text);
-      settleAccepted(html, sent);
+      settleSend(html, sent, true);
       setCustomScheduleTime('');
       setScheduleOpen(false);
     } catch (error) {
+      settleSend(html, sent, false);
       setSendError(error instanceof Error ? error.message : 'Failed to schedule message');
     } finally {
       setSending(false);
     }
-  }, [disabled, editor, onScheduleSend, pendingFiles.length, sending, settleAccepted]);
+  }, [disabled, editor, onScheduleSend, pendingFiles.length, sending, settleSend, takeDraftForSend]);
 
   // Cmd+K for link
   useEffect(() => {
