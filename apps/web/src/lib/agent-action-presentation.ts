@@ -1,4 +1,5 @@
 import { stripHtml } from '@/lib/strip-html';
+import { ACCEPT_ALL, SUGGESTED_EDIT, SUGGESTION_ACCEPTED } from '@/lib/document-copy';
 
 export type AgentActionForPresentation = {
   action: string;
@@ -588,6 +589,25 @@ export function getAgentActionPresentation(action: AgentActionForPresentation): 
   const sourceLabel = age ? `Source: ${proposerName} - ${age}` : `Source: ${proposerName}`;
   const chips: ApprovalCardPresentation['chips'] = [];
 
+  // An agent's suggested document edit (DOCS-UI U7): the document review's words, the summary as the title, and no
+  // source line or chips; the card (DocumentSuggestionCard) draws the rest for the requester only.
+  if (action.action === 'edit_document') {
+    return {
+      kind: 'generic',
+      icon: 'note',
+      eyebrow: SUGGESTED_EDIT,
+      headline: SUGGESTED_EDIT,
+      title: title || 'Document edit',
+      summary: '',
+      approveLabel: ACCEPT_ALL,
+      doneLabel: SUGGESTION_ACCEPTED,
+      sourceLabel: '',
+      detailsLabel: '',
+      emptyDetails: '',
+      chips: [],
+    };
+  }
+
   if (action.action === 'app_run_invoke' || action.source === 'app_run') {
     const previewTitle = getNestedStringParam(params, ['safe_preview.title']);
     const previewSummary = getNestedStringParam(params, ['safe_preview.summary']);
@@ -638,6 +658,9 @@ export function getAgentActionPresentation(action: AgentActionForPresentation): 
     pushChip(chips, project, 'project');
     if (subtasks.length > 0) pushChip(chips, `${subtasks.length} subtasks`, 'task');
     pushChip(chips, priority.toUpperCase(), 'task');
+    // A task created for an app record is linked to it by the same approval.
+    const linkRecord = getStringParam(params, ['link_record_title']);
+    if (linkRecord) pushChip(chips, `Links to ${truncateApprovalText(linkRecord, 60)}`, 'tag');
     return {
       kind,
       icon: 'task',

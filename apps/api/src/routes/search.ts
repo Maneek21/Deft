@@ -1,12 +1,15 @@
 import { Hono } from 'hono';
-import { eq, and, ilike, desc, or, gte, lte, isNotNull } from 'drizzle-orm';
+import { eq, and, ilike, desc, or, gte, lte, isNotNull, sql } from 'drizzle-orm';
 import { db } from '../lib/db.js';
-import { tasks, projects, spaces, users, messages, orgMembers, tags, notes, spaceMembers } from '@deft/db/schema';
+import { tasks, projects, spaces, users, messages, orgMembers, tags, spaceMembers } from '@deft/db/schema';
+import { documents } from '@deft/db/documents';
 import { retrieveContext, type ContextResult } from '../lib/retrieve-context.js';
 import { visibleTaskCondition } from '../lib/task-visibility.js';
+import { visibleDocumentCondition } from '../lib/document-access.js';
+import { visibleDocumentKindCondition } from '../lib/sheets-flag.js';
+import { escapeSearchLike } from '../lib/search-like.js';
 import { visibleProjectSql } from '../lib/project-visibility.js';
 import { liveProjectSql } from '../lib/my-tasks.js';
-import { visibleNoteCondition } from '../lib/note-visibility.js';
 import { visibleLiveMemberForOrg } from '../lib/member-visibility.js';
 import { emailFor, peopleViewer, personVisibleSql } from '../lib/people-visibility.js';
 import { unjoinedPublicSpaceReadableSql } from '../lib/space-membership.js';
@@ -14,6 +17,43 @@ import { humanModuleActor } from '../lib/module-service.js';
 import { searchAuthorizedModuleResourcesWithDiagnostics as searchModuleRecords } from '../lib/resource-search-service.js';
 
 export const searchRoutes = new Hono();
+
+/**
+ * The documents group of GET /api/search (a temporary group until H2's
+ * search, F15), which the command palette lists: the documents `userId` can
+ * open (lib/document-access.ts), documents shared only with them included,
+ * whose text matches `q` (full text over search_vector) or whose title
+ * contains it. The access check holds for both matches, and a deleted
+ * document never matches. A title that starts with `q` comes first, then
+ * the full-text rank, then the newest. `q` is trimmed, and the title match
+ * ignores case and matches `%`, `_` and `\` as themselves. Exported for its
+ * planning-memory test (document-access-planning-db.test.ts).
+ */
+export function searchRouteDocumentsQuery(i: { orgId: string; userId: string; q: string; limit?: number }) {
+  const words = i.q.trim();
+  const tsQuery = sql`websearch_to_tsquery('simple', ${words})`;
+  const like = escapeSearchLike(words);
+  // A blank query matches no title: `%%` would match them all.
+  const matches = words
+    ? or(sql`${documents.search_vector} @@ ${tsQuery}`, ilike(documents.title, `%${like}%`))
+    : sql`${documents.search_vector} @@ ${tsQuery}`;
+  return db.select({
+    id: documents.id, kind: documents.kind, title: documents.title, icon: documents.icon, drive_id: documents.drive_id, updated_at: documents.updated_at,
+  }).from(documents)
+    .where(and(
+      eq(documents.org_id, i.orgId),
+      visibleDocumentCondition(i.userId, i.orgId),
+      visibleDocumentKindCondition(),
+      matches,
+    ))
+    .orderBy(
+      sql`(${documents.title} ILIKE ${`${like}%`}) DESC`,
+      sql`ts_rank(${documents.search_vector}, ${tsQuery}) DESC NULLS LAST`,
+      desc(documents.updated_at),
+      documents.id,
+    )
+    .limit(i.limit ?? 8);
+}
 
 // GET /api/search?q=query — search across all types
 searchRoutes.get('/', async (c) => {
@@ -23,7 +63,7 @@ searchRoutes.get('/', async (c) => {
 
     if (q.length < 1) {
       return c.json({
-        spaces: [], tasks: [], people: [], messages: [], tags: [], notes: [],
+        spaces: [], tasks: [], people: [], messages: [], tags: [], documents: [], notes: [],
         wiki: [], privateNotes: [], decisions: [], modules: [],
       });
     }
@@ -147,18 +187,9 @@ searchRoutes.get('/', async (c) => {
       .where(and(eq(tags.org_id, user.org_id), ilike(tags.name, `%${tagQuery}%`)))
       .limit(5);
 
-    // Search notes: the one note rule (lib/note-visibility.ts).
-    const noteResults = await db.select({
-      id: notes.id, title: notes.title, icon: notes.icon, updated_at: notes.updated_at,
-    }).from(notes)
-      .where(and(
-        eq(notes.org_id, user.org_id),
-        eq(notes.is_deleted, false),
-        or(ilike(notes.title, pattern), ilike(notes.content, pattern)),
-        visibleNoteCondition(user.id),
-      ))
-      .orderBy(desc(notes.updated_at))
-      .limit(5);
+    // Documents (searchRouteDocumentsQuery). `notes` stays, empty, for
+    // clients that still read it.
+    const documentResults = await searchRouteDocumentsQuery({ orgId: user.org_id, userId: user.id, q });
 
     // ── Knowledge groups: wiki, notes (private), decisions ─────────────────────
     // Call retrieveContext once for all three knowledge types. The gateway
@@ -184,13 +215,15 @@ searchRoutes.get('/', async (c) => {
         source_id: r.source_id,
       }));
 
+    // The notes group of Knowledge reads documents since the move (F15).
     const notesGroup = knowledgeResults
-      .filter((r) => r.source_type === 'note')
+      .filter((r) => r.source_type === 'document')
       .map((r) => ({
         id: r.source_id,
         title: r.title,
         summary: r.content ? r.content.slice(0, 120) : null,
         source_id: r.source_id,
+        url: `/d/${r.source_id}`,
       }));
 
     const decisionsGroup = knowledgeResults
@@ -232,7 +265,8 @@ searchRoutes.get('/', async (c) => {
       people: peopleResults,
       messages: messageResults,
       tags: tagResults,
-      notes: noteResults,
+      documents: documentResults.map((row) => ({ ...row, url: `/d/${row.id}` })),
+      notes: [],
       wiki: wikiGroup,
       privateNotes: notesGroup,
       decisions: decisionsGroup,
