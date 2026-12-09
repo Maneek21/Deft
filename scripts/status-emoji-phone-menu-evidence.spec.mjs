@@ -272,6 +272,18 @@ try {
     await page.waitForURL((url) => url.pathname !== '/setup-ai', { timeout: 10_000 });
   }
 
+  // This CI workspace has no AI provider key, so a notice sits over the bottom
+  // of the screen. Close it (for this tab) so the sidebar's bottom rows show.
+  await go(page, '/dashboard');
+  await caption(page, 'Close the "AI features are off" notice so the bottom of the sidebar is visible');
+  const notice = page.locator('#deft-bottom-notices').getByRole('button', { name: /^dismiss$/i });
+  await shown(notice).waitFor({ timeout: 15_000 }).catch(() => {});
+  if (await shown(notice).isVisible()) {
+    await page.waitForTimeout(800);
+    await shown(notice).click();
+    console.log('closed the AI notice');
+  }
+
   await check('01-status-box-emoji-field', page, async (shot) => {
     await go(page, '/dashboard');
     await caption(page, '1. Set your status: the emoji field shows an emoji, not escape characters');
