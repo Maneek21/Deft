@@ -261,7 +261,8 @@ async function teamCounts(page, where, label) {
   await page.goto(`${base}/settings/teams`, { waitUntil: 'domcontentloaded' });
   const response = await loaded;
   check(`${where}: the team page asks for the counts in ${new URL(response.url()).searchParams.get('tz')}`,
-    new URL(response.url()).searchParams.get('tz') === (where.includes('Kolkata') ? 'Asia/Kolkata' : 'America/New_York'), response.url());
+    (where.includes('Kolkata') ? ['Asia/Kolkata', 'Asia/Calcutta'] : ['America/New_York'])
+      .includes(new URL(response.url()).searchParams.get('tz') ?? ''), response.url());
   await page.waitForTimeout(1500);
   const metric = async (name) => {
     const labelNode = page.getByText(name, { exact: true }).first();
