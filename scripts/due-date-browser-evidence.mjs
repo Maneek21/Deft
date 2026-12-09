@@ -279,7 +279,8 @@ async function teamCounts(page, where, label) {
 async function calendar(page, where, label) {
   await caption(page, `${where}: the Calendar shows "${T[1]}" on ${monthDay(fixture.fixed)}`);
   await page.goto(`${base}/calendar`, { waitUntil: 'domcontentloaded' });
-  await page.getByText(T[1]).first().waitFor();
+  // At phone width the month grid keeps a task's title in its day cell but hides it.
+  await page.getByText(T[1]).first().waitFor({ state: 'attached' });
   const dayNumber = await page.getByText(T[1]).first().evaluate((element) => {
     const cell = element.closest('div.cursor-pointer');
     return cell?.querySelector('span')?.textContent?.trim() ?? null;
