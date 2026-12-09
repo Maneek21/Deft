@@ -24,7 +24,7 @@ export const chatTextExamples = [
   '<span DATA-DEFT-REF-KIND="person"><span>@casey</span> @rory</span>',
   '<span data-deft-ref-kind="person" title="1 > 0">@rory</span>',
   '<span data-deft-ref-kind="person">@casey [[deft:person:rory]]',
-  '@casey @rory @unknown mailbox@casey',
+  '@casey @rory @unknown letters@casey',
   '\x60[[deft:person:hidden]]\x60\r\n@here @all',
 ];
 
