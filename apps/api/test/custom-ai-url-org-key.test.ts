@@ -221,6 +221,8 @@ test('resolveEmbedConfig: standard OpenAI address keeps the environment key fall
   await withSelfHostedEnv({ OPENAI_API_KEY: 'env-openai' }, () => {
     assert.equal(resolveEmbedConfig({ embed: { base_url: 'https://api.openai.com/v1' } }, 'env-openai').api_key, 'env-openai');
     assert.equal(resolveEmbedConfig({ embed: { base_url: 'https://api.openai.com/v1/' } }, 'env-openai').api_key, 'env-openai');
+    assert.equal(resolveEmbedConfig({ embed: { base_url: 'https://api.openai.com/v1///' } }, 'env-openai').base_url, 'https://api.openai.com/v1');
+    assert.equal(resolveEmbedConfig({ embed: { base_url: 'https://api.openai.com/v1///' } }, 'env-openai').api_key, 'env-openai');
     assert.equal(resolveEmbedConfig({ embed: { base_url: '   ' } }, 'env-openai').base_url, 'https://api.openai.com/v1');
     assert.equal(resolveEmbedConfig({ embed: { base_url: '   ' } }, 'env-openai').api_key, 'env-openai');
     assert.equal(resolveEmbedConfig({ embed: { base_url: 42 as any } }, 'env-openai').provider, 'off');

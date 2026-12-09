@@ -357,7 +357,7 @@ async function callOllama(
     maxTokens?: number;
   },
 ): Promise<{ text: string; toolCalls?: any[]; usage?: { input: number; output: number }; model: string }> {
-  const baseURL = config.baseUrl || environmentAiAddress(env.OLLAMA_URL);
+  const baseURL = (config.baseUrl || environmentAiAddress(env.OLLAMA_URL)).replace(/\/+$/u, '');
   if (!baseURL) {
     throw new Error('Ollama URL is not configured');
   }

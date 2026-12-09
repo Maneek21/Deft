@@ -75,7 +75,7 @@ export function resolveEmbedConfig(stored: StoredAIConfig, envOpenAiKey: string 
     return { provider: 'off', base_url: DEFAULT_BASE_URL, model: stored.embed?.model || DEFAULT_MODEL, api_key: '' };
   }
   let provider: EmbedProvider = stored.embed?.provider ?? 'openai';
-  let base_url = (typeof rawBaseUrl === 'string' ? rawBaseUrl.trim() : '') || DEFAULT_BASE_URL;
+  let base_url = ((typeof rawBaseUrl === 'string' ? rawBaseUrl.trim() : '') || DEFAULT_BASE_URL).replace(/\/+$/u, '');
   const model = stored.embed?.model || DEFAULT_MODEL;
 
   // Hosted mode: a stored custom embedding address is never used; embeddings
@@ -129,7 +129,7 @@ export async function embed(text: string, orgId: string | null | undefined): Pro
   const headers: Record<string, string> = { 'Content-Type': 'application/json' };
   if (cfg.api_key) headers['Authorization'] = `Bearer ${cfg.api_key}`;
 
-  const url = `${cfg.base_url.replace(/\/$/, '')}/embeddings`;
+  const url = `${cfg.base_url.replace(/\/+$/u, '')}/embeddings`;
   const res = await globalThis.fetch(url, {
     method: 'POST',
     headers,

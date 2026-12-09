@@ -300,7 +300,7 @@ async function callOpenAIResponsesAgent(p: CreateAgentMessageParams): Promise<Pr
 // ─── Ollama (/api/chat, OpenAI-ish tool calling on capable models) ───
 
 async function callOllamaAgent(p: CreateAgentMessageParams): Promise<ProviderAgentResult> {
-  const baseURL = (p.resolved.baseUrl || 'http://localhost:11434').replace(/\/$/, '');
+  const baseURL = (p.resolved.baseUrl || 'http://localhost:11434').replace(/\/+$/u, '');
 
   const body: any = {
     model: p.resolved.model,
