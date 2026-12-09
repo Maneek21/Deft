@@ -176,3 +176,56 @@ test('someone else\'s camera alone is enough for the video grid, without your ow
   assert.doesNotMatch(v['panel-laptop'], /data-huddle-video="self"/);
   assert.match(v['panel-laptop'], /data-huddle-video="user-tomas"/);
 });
+
+// The blind tester's 6 rosters (#791). The server never sends them (huddle-rooms.ts keys a call's people by user id
+// and adds you before huddle:joined), but a stale or out-of-order roster must not break the call: each one renders
+// every view, with no throw and no React warning, a status line, and a Leave button.
+const rogueRosters: Array<[string, Props['participants'], Props['connection']]> = [
+  ['duplicate ids', [nisha, tomas, tomas], 'connected'],
+  ['duplicate you, alone', [nisha, nisha], 'alone'],
+  ['you missing', [tomas], 'connecting'],
+  ['empty, alone', [], 'alone'],
+  ['alone with 4 listed', [nisha, tomas, { user_id: 'user-priya', user_name: 'Priya Shah', muted: false }, { user_id: 'user-oskar', user_name: 'Oskar Lind', muted: false }], 'alone'],
+  ['five with one duplicate, camera on', [nisha, tomas, tomas, { user_id: 'user-priya', user_name: 'Priya Shah', muted: false }, { user_id: 'user-oskar', user_name: 'Oskar Lind', muted: false }], 'connected'],
+];
+for (const [name, participants, connection] of rogueRosters) {
+  for (const expanded of [false, true]) {
+    for (const state of [connection, 'failed'] as const) {
+      test(`a roster the server never sends (${name}, ${state}, expanded=${expanded}) still renders a usable call`, () => {
+        const logged: string[] = [];
+        const original = console.error;
+        console.error = (...args: unknown[]) => { logged.push(args.map(String).join(' ')); };
+        let html = '';
+        try {
+          html = render({
+            participants, connection: state, expanded,
+            cameraOn: name.includes('camera on'), localVideo: name.includes('camera on') ? fakeStream : null,
+            remoteVideos: name.includes('camera on') ? new Map([['user-tomas', fakeStream]]) : new Map(),
+          });
+        } finally {
+          console.error = original;
+        }
+        assert.deepEqual(logged, [], 'no React warning or error');
+        const v = views(html);
+        const expected = expanded ? ['sheet-phone', 'panel-laptop', 'compact-laptop'] : ['compact-phone', 'compact-laptop'];
+        assert.deepEqual(Object.keys(v).sort(), [...expected].sort());
+        for (const view of expected) {
+          assert.equal(leaveButtons(v[view]), 1, `${view} has Leave`);
+          assert.match(v[view], /role="status"[^>]*>[^<]+</, `${view} has a status line with text`);
+        }
+      });
+    }
+  }
+}
+
+test('a person listed twice gets one tile and is counted once (React keys stay unique in the browser)', () => {
+  const html = render({
+    participants: [nisha, tomas, tomas], expanded: true, connection: 'connected',
+    cameraOn: true, localVideo: fakeStream, remoteVideos: new Map([['user-tomas', fakeStream]]),
+  });
+  const v = views(html);
+  for (const name of ['sheet-phone', 'panel-laptop']) {
+    assert.equal(v[name].match(/data-huddle-video="user-tomas"/g)?.length ?? 0, 1, `${name}: one tile for Tomas`);
+    assert.match(v[name], /1:05 · 2 people/, `${name}: counted once`);
+  }
+});

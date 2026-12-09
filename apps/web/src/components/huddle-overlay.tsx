@@ -71,9 +71,11 @@ export function HuddleOverlay(props: OverlayProps) {
 }
 
 export function HuddleOverlayView({
-  spaceName, orgMembers, participants, muted, duration, expanded, speakingMap, connection, selfUserId,
+  spaceName, orgMembers, participants: roster, muted, duration, expanded, speakingMap, connection, selfUserId,
   cameraOn, localVideo, remoteVideos, onToggleMute, onToggleExpanded, onLeave, onToggleCamera,
 }: ViewProps) {
+  // The server lists each person once; a stale or out-of-order roster still gets one tile (and one React key) each.
+  const participants = roster.filter((p, i) => roster.findIndex(q => q.user_id === p.user_id) === i);
   const videoFor = (userId: string): MediaStream | null => {
     if (userId === selfUserId) return cameraOn ? localVideo : null;
     return remoteVideos.get(userId) ?? null;
