@@ -121,7 +121,7 @@ async function trace() {
     counts[name] = await db.select({ n: sql<number>`count(*)::int` }).from(table).where(eq(table.org_id, orgId));
   }
   counts.budget = await db.select({ n: agentEmployees.daily_action_count }).from(agentEmployees).where(eq(agentEmployees.id, employeeId));
-  counts.payloadJobs = await db.execute(sql`SELECT count(*)::int AS n FROM job_queue WHERE data->>'orgId' = ${orgId}`); counts.receipts = await db.select({n:sql<number>`count(*)::int`}).from(actionReceipts).where(eq(actionReceipts.employee_id,employeeId)); counts.socketBroadcasts = socketCalls.mock.callCount();
+  counts.payloadJobs = (await db.execute(sql`SELECT count(*)::int AS n FROM job_queue WHERE data->>'orgId' = ${orgId}`)).rows; counts.receipts = await db.select({n:sql<number>`count(*)::int`}).from(actionReceipts).where(eq(actionReceipts.employee_id,employeeId)); counts.socketBroadcasts = socketCalls.mock.callCount();
   return counts;
 }
 async function noTrace(run: () => Promise<void>) {
