@@ -170,7 +170,9 @@ async function dashboardToday(page, where, { todayTitle, overdueTitle, label }) 
   const widget = page.locator('.today-widget-container').first();
   await widget.getByText(todayTitle, { exact: true }).waitFor();
   check(`${where}: the browser is in ${where.includes('Kolkata') ? 'Asia/Kolkata' : 'America/New_York'}`,
-    await page.evaluate(() => Intl.DateTimeFormat().resolvedOptions().timeZone) === (where.includes('Kolkata') ? 'Asia/Kolkata' : 'America/New_York'));
+    // Chromium reports Kolkata by its older ICU name, Asia/Calcutta.
+    (where.includes('Kolkata') ? ['Asia/Kolkata', 'Asia/Calcutta'] : ['America/New_York'])
+      .includes(await page.evaluate(() => Intl.DateTimeFormat().resolvedOptions().timeZone)));
   const todayRow = await itemText(page, todayTitle, widget);
   check(`${where}: Today lists "${todayTitle}" (due ${fixture.today}) as ${monthDay(fixture.today)}, not Overdue`,
     todayRow.includes(monthDay(fixture.today)) && !/overdue/i.test(todayRow), todayRow);
