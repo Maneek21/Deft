@@ -244,6 +244,34 @@ const r10Cases: [string, string, { here: boolean; all: boolean }][] = [
 ];
 cases.push(...r10Cases);
 
+// Round 11: block corners, each checked with react-markdown, remark-gfm and rehype-sanitize.
+const r11Cases: [string, string, { here: boolean; all: boolean }][] = [
+  // Under link definitions alone a setext underline is text: there is no heading text to underline.
+  ['a dash under a definition is text, and the tab line continues it', '[x]: /u\n-\n\t@all', A],
+  ['an equals line under a definition is text', '[x]: /u\n=\n@all', A],
+  ['three dashes under a definition are a break', '[x]: /u\n---\n@all', A],
+  ['a definition with its title on the next line, then a dash', '[x]: /u\n"t"\n-\n@here', H],
+  // A lazy line opens a list item as a fresh line would.
+  ['an empty item after a quote ends it; the definition title is hidden', '> a\n-\t\n[x]:\t/u\t"@all"', N],
+  ['an item starting at 2 after a quote', '> a\n2. @here', H],
+  ['an item after a quote', '> a\n- @here', H],
+  // A lazy line with any other tag opens an HTML block inside the quote or item; the next lazy line ends it.
+  ['a lazy tag line, then indented code', '> a\n<a\t>\n\t@all', N],
+  ['a lazy tag line, then a paragraph outside the quote', '> a\n<a>\n@all', A],
+  ['a lazy tag line, then a quoted line inside the block', '> a\n<a>\n> @all', N],
+  ['a lazy tag line in a list item, then a paragraph', '- a\n<a>\n@all', A],
+  // An HTML block that may interrupt a paragraph opens outside, and runs to a blank line.
+  ['a lazy div line holds the next line', '> a\n<div>\n@all', N],
+  ['a lazy div line holds a quoted line too', '> a\n<div>\n> @all', N],
+  ['a lazy div line after a list item', '- a\n<div>\n@all', N],
+  ['a lazy comment line', '> a\n<!-- x\n@all', N],
+  // A table header line that opens an HTML block is that block, through to a blank line.
+  ['a tag header line is an HTML block', 'a\n<a\t>\n|-|\n[x]:\t/@all', N],
+  ['a tag header line holds the next row', 'a\n<a>\n|-|\n@all', N],
+  ['a blank line ends that block', 'a\n<a>\n|-|\n\n@here', H],
+];
+cases.push(...r11Cases);
+
 for (const [name, input, expected] of cases) {
   test(`r7 ${name}`, () => {
     assert.deepEqual(parseBroadcast(input), expected, JSON.stringify(input));

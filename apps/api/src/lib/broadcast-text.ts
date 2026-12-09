@@ -807,6 +807,7 @@ class MarkdownBlocks {
   private lines: string[] = [];
   private fence = '';
   private htmlEnd: HtmlBlockEnd | null = null;
+  private paragraphText = false; // the open paragraph has text besides link definitions (checked only when it matters)
   // Per line: the last character that is not a space, and for "-", "*" and "_" the last character that is neither it nor a space.
   private lastText = -1;
   private lastOther = [-2, -2, -2]; // for "-", "*" and "_"; -2 not yet known
@@ -858,7 +859,18 @@ class MarkdownBlocks {
     if (matched < containers.length) {
       // A lazy line: it continues the open paragraph unless it starts a block of its own.
       if (this.leaf === Leaf.Paragraph && at <= lastText && !this.startsBlock(at)) {
-        this.lines.push(line.slice(this.indentEnd(at)));
+        const p = this.indentEnd(at);
+        // As micromark reads it, a lazy line that opens an HTML block of any other tag ends the paragraph and opens the
+        // block inside the open quotes and items; the next line that does not continue them ends it.
+        const html = p - at < 4 && line.charCodeAt(p) === 60 ? htmlBlockStart(line, p, false) : undefined;
+        if (html !== undefined) {
+          this.closeLeaf();
+          this.leaf = Leaf.Html;
+          this.htmlEnd = html;
+          if (html && html.test(line.slice(p))) this.leaf = Leaf.None;
+          return;
+        }
+        this.lines.push(line.slice(p));
         return;
       }
       this.closeLeaf();
@@ -926,15 +938,27 @@ class MarkdownBlocks {
       const columns = delimiterRow(line, p, lastText);
       const header = columns ? tableCells(this.lines[this.lines.length - 1]!) : [];
       if (columns && header.length === columns) {
-        this.lines.pop();
+        const head = this.lines.pop()!;
         this.closeLeaf();
+        // The table ends the paragraph, but its header line is read first as a block of its own: an HTML block (any
+        // tag, too) holds the header and the delimiter row, and shows nothing.
+        const html = head.charCodeAt(0) === 60 ? htmlBlockStart(head, 0, false) : undefined;
+        if (html !== undefined) {
+          this.leaf = Leaf.Html;
+          this.htmlEnd = html;
+          if (html && (html.test(head) || html.test(line.slice(at)))) this.leaf = Leaf.None;
+          return;
+        }
         for (const cell of header) this.chunks.push(cell); // a spread would overflow the stack on a wide header
         this.leaf = Leaf.Table;
         this.columns = columns;
         return;
       }
     }
-    if ((c === 61 || c === 45) && this.leaf === Leaf.Paragraph && setextUnderline(line, p, lastText)) { this.closeLeaf(); return; }
+    if ((c === 61 || c === 45) && this.leaf === Leaf.Paragraph && setextUnderline(line, p, lastText) && this.hasParagraphText()) {
+      this.closeLeaf();
+      return;
+    }
     if ((c === 45 || c === 42 || c === 95) && this.thematic(p)) { this.closeLeaf(); return; }
     if (c === 60) {
       const end = htmlBlockStart(line, p, this.leaf === Leaf.Paragraph);
@@ -983,8 +1007,9 @@ class MarkdownBlocks {
     if ((c === 96 || c === 126) && fenceOpening(line, p)) return true;
     if (c === 35 && atxHeading(line, p) !== null) return true;
     if ((c === 45 || c === 42 || c === 95) && this.thematic(p)) return true;
+    // An HTML block that may interrupt a paragraph opens outside the quotes and items; any other tag is read in place.
     if (c === 60 && htmlBlockStart(line, p, true) !== undefined) return true;
-    return this.listItem(at, p, true) !== null;
+    return this.listItem(at, p, false) !== null; // as on a fresh line: micromark opens even an empty item here
   }
 
   /**
@@ -1034,7 +1059,17 @@ class MarkdownBlocks {
     return count >= 3;
   }
 
+  /** Does the open paragraph hold text besides link definitions? Once it does, it always will. */
+  private hasParagraphText(): boolean {
+    if (!this.paragraphText) {
+      const lines = this.lines;
+      this.paragraphText = takeDefinitions(lines.length === 1 ? lines[0]! : lines.join('\n'), new Set()) !== '';
+    }
+    return this.paragraphText;
+  }
+
   private closeLeaf() {
+    this.paragraphText = false;
     if (this.leaf === Leaf.Paragraph) {
       const lines = this.lines;
       const body = takeDefinitions(lines.length === 1 ? lines[0]! : lines.join('\n'), this.definitions);
