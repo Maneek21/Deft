@@ -1,0 +1,199 @@
+import assert from 'node:assert/strict';
+import test, { after, before } from 'node:test';
+import { createRequire } from 'node:module';
+import { fileURLToPath } from 'node:url';
+import path from 'node:path';
+
+// Kept drafts (lib/chat-drafts.ts) with the real RichComposer in Chromium: a
+// half-written message survives a channel switch and a reload, comes back
+// only in the composer it was typed in (channel or thread), is gone at once
+// after a send the server accepts, stays after a failed send, is cleared by
+// sign-out (api.clearTokens), and no request ever carries its text.
+const web = fileURLToPath(new URL('../..', import.meta.url));
+const require = createRequire(path.join(web, 'package.json'));
+const { chromium } = require('playwright');
+const { build } = require('esbuild');
+
+const ORIGIN = 'http://127.0.0.1';
+let bundle = '';
+let browser: any;
+
+before(async () => {
+  const result = await build({
+    stdin: {
+      contents: `import { createElement, useState } from 'react';
+import { createRoot } from 'react-dom/client';
+import { flushSync } from 'react-dom';
+import { RichComposer } from ${JSON.stringify(path.join(web, 'src/components/rich-composer.tsx'))};
+import { api } from ${JSON.stringify(path.join(web, 'src/lib/api.ts'))};
+import { chatDraftKey } from ${JSON.stringify(path.join(web, 'src/lib/chat-drafts.ts'))};
+const who = { orgId: 'org-juniper', userId: 'user-riley' };
+const keys = {
+  channelA: chatDraftKey(who, 'space-a'), channelB: chatDraftKey(who, 'space-b'),
+  threadX: chatDraftKey(who, 'space-a', 'root-x'), threadY: chatDraftKey(who, 'space-a', 'root-y'),
+  signedOut: chatDraftKey(null, 'space-a'),
+};
+window.__sent = []; window.__fail = false;
+let show = () => {};
+function Probe() {
+  const [k, setK] = useState(new URLSearchParams(location.search).get('k') || 'channelA');
+  show = setK;
+  return createElement('div', null,
+    createElement('p', { 'data-showing': k }, k),
+    createElement(RichComposer, {
+      key: k, draftKey: keys[k], placeholder: 'Message ' + k, spaceId: 'space-a',
+      onSend: async (html, text) => { if (window.__fail) throw new Error('Could not send'); window.__sent.push(text); },
+      pendingFiles: [], onRemovePendingFile() {}, onFileSelect() {}, onPaste() {}, uploading: false, uploadProgress: 0,
+    }));
+}
+window.__show = (k) => flushSync(() => show(k));
+window.__signOut = () => api.clearTokens();
+window.__drafts = () => Object.keys(sessionStorage).filter((key) => key.startsWith('deft-chat-draft:')).sort();
+createRoot(document.getElementById('root')).render(createElement(Probe));`,
+      resolveDir: web,
+      loader: 'tsx',
+    },
+    bundle: true,
+    write: false,
+    platform: 'browser',
+    format: 'iife',
+    banner: { js: 'var process = { env: {} };' },
+    jsx: 'automatic',
+    loader: { '.css': 'empty' },
+    alias: { '@': path.join(web, 'src') },
+    define: { 'process.env.NODE_ENV': '"test"', 'process.env.NEXT_PUBLIC_API_URL': JSON.stringify(ORIGIN) },
+  });
+  bundle = result.outputFiles[0].text;
+  browser = await chromium.launch({ headless: true, ...(process.env.DEFT_TEST_BROWSER_EXECUTABLE ? { executablePath: process.env.DEFT_TEST_BROWSER_EXECUTABLE } : {}) });
+});
+after(async () => { await browser?.close(); });
+
+/** A fresh tab (its own sessionStorage); `requests` lists every request it makes, with its body. */
+async function openTab() {
+  const context = await browser.newContext();
+  const tab = await context.newPage();
+  tab.setDefaultTimeout(6000);
+  const requests: string[] = [];
+  tab.on('request', (request: any) => { requests.push(`${request.method()} ${request.url()} ${request.postData() ?? ''}`); });
+  await tab.route('**/*', (route: any) => {
+    const url = new URL(route.request().url());
+    if (url.origin === ORIGIN && url.pathname === '/chat') return route.fulfill({ contentType: 'text/html', body: '<div id="root"></div>' });
+    return route.abort();
+  });
+  return { context, tab, requests };
+}
+async function load(tab: any, k = 'channelA') {
+  await tab.goto(`${ORIGIN}/chat?k=${k}`);
+  await tab.addScriptTag({ content: 'window.__name = (value) => value;' });
+  await tab.addScriptTag({ content: bundle });
+  await tab.locator(`[data-showing="${k}"]`).waitFor();
+  await tab.locator('.deft-editor').waitFor();
+}
+async function show(tab: any, k: string) {
+  await tab.evaluate((key: string) => (window as any).__show(key), k);
+  await tab.locator(`[data-showing="${k}"]`).waitFor();
+  await tab.locator('.deft-editor').waitFor();
+}
+const text = (tab: any) => tab.locator('.deft-editor').innerText().then((value: string) => value.trim());
+const drafts = (tab: any): Promise<string[]> => tab.evaluate(() => (window as any).__drafts());
+
+test('a draft survives a channel switch (even inside 400 ms) and a reload, and comes back only in its own composer', async () => {
+  const { context, tab } = await openTab();
+  try {
+    await load(tab);
+    await tab.locator('.deft-editor').click();
+    await tab.keyboard.type('Venue deposit is due Friday');
+    await show(tab, 'channelB'); // no wait: the switch itself keeps it
+    assert.equal(await text(tab), '', 'channel B starts empty');
+    await show(tab, 'channelA');
+    assert.equal(await text(tab), 'Venue deposit is due Friday');
+
+    await show(tab, 'threadX');
+    await tab.locator('.deft-editor').click();
+    await tab.keyboard.type('Reply only for thread X');
+    await show(tab, 'threadY');
+    assert.equal(await text(tab), '', 'thread Y does not get thread X\'s draft');
+    await show(tab, 'channelA');
+    assert.equal(await text(tab), 'Venue deposit is due Friday', 'the channel keeps its own draft, not the thread\'s');
+
+    await load(tab, 'channelA');
+    assert.equal(await text(tab), 'Venue deposit is due Friday', 'after a reload');
+    await show(tab, 'threadX');
+    assert.equal(await text(tab), 'Reply only for thread X', 'thread X after a reload');
+    await show(tab, 'channelB');
+    assert.equal(await text(tab), '');
+  } finally {
+    await context.close();
+  }
+});
+
+test('a send the server accepts removes the draft at once; a failed send keeps the text and the draft', async () => {
+  const { context, tab } = await openTab();
+  try {
+    await load(tab);
+    await tab.locator('.deft-editor').click();
+    await tab.keyboard.type('Catering order confirmed');
+    await tab.waitForTimeout(600);
+    assert.equal((await drafts(tab)).length, 1);
+    await tab.keyboard.press('Enter');
+    await tab.waitForFunction(() => (window as any).__sent.length === 1);
+    assert.deepEqual(await drafts(tab), [], 'gone straight after the send');
+    await load(tab);
+    assert.equal(await text(tab), '', 'nothing comes back after a reload');
+
+    await tab.evaluate(() => { (window as any).__fail = true; });
+    await tab.locator('.deft-editor').click();
+    await tab.keyboard.type('This one will fail');
+    await tab.keyboard.press('Enter');
+    await tab.getByRole('alert').filter({ hasText: 'Could not send' }).waitFor();
+    assert.equal(await text(tab), 'This one will fail');
+    await tab.waitForTimeout(600);
+    assert.equal((await drafts(tab)).length, 1, 'the failed message is still kept');
+  } finally {
+    await context.close();
+  }
+});
+
+test('sign-out clears every kept draft in the tab, even one typed just before it', async () => {
+  const { context, tab } = await openTab();
+  try {
+    await load(tab);
+    await tab.locator('.deft-editor').click();
+    await tab.keyboard.type('Channel draft');
+    await show(tab, 'threadX');
+    assert.equal((await drafts(tab)).length, 1);
+    await tab.locator('.deft-editor').click();
+    await tab.keyboard.type('Thread draft');
+    // Sign out before the 400 ms save, then leave the thread: the late save must not land.
+    await tab.evaluate(() => (window as any).__signOut());
+    await show(tab, 'channelB');
+    await tab.waitForTimeout(600);
+    assert.deepEqual(await drafts(tab), []);
+    await load(tab, 'channelA');
+    assert.equal(await text(tab), '');
+  } finally {
+    await context.close();
+  }
+});
+
+test('nobody signed in keeps nothing, and no request ever carries draft text', async () => {
+  const { context, tab, requests } = await openTab();
+  try {
+    await load(tab, 'signedOut');
+    await tab.locator('.deft-editor').click();
+    await tab.keyboard.type('Unsigned words');
+    await tab.waitForTimeout(600);
+    assert.deepEqual(await drafts(tab), []);
+
+    await show(tab, 'channelA');
+    await tab.locator('.deft-editor').click();
+    await tab.keyboard.type('Secret launch codename Quarry');
+    await show(tab, 'channelB');
+    await load(tab, 'channelA');
+    assert.equal(await text(tab), 'Secret launch codename Quarry');
+    const carrying = requests.filter((line) => /Quarry|Unsigned words/.test(line));
+    assert.deepEqual(carrying, [], 'no request carries the draft');
+  } finally {
+    await context.close();
+  }
+});
