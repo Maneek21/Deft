@@ -1,0 +1,126 @@
+name: Design review shots
+# Screenshots for a design review: every app screen (signed out and signed in) and every public page of the live
+# website, at 1280 wide in light mode and 390 wide in dark mode. Runs only on this review branch or by hand. No real
+# key or secret is used anywhere in this workflow; the app runs against a disposable database with made-up people,
+# and no AI provider is configured, so screens that need live AI show their no-AI state.
+on:
+  push:
+    branches: ['design/unslop-review']
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  website:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    env:
+      DEFT_SHOTS_PART: website
+      DEFT_SITE_URL: https://deft.ing
+    steps:
+      - uses: actions/checkout@v7
+      - uses: pnpm/action-setup@v6.1.0
+        with:
+          version: 11.10.0
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile --ignore-scripts
+      - run: pnpm exec playwright install --with-deps chromium
+      - name: Where the shots go
+        run: |
+          echo "DEFT_SHOTS_DIR=$RUNNER_TEMP/design-review-website" >> "$GITHUB_ENV"
+          mkdir -p "$RUNNER_TEMP/design-review-website"
+      - name: Public website pages
+        run: node scripts/design-review-shots.mjs
+      - name: Keep the shots
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: design-review-website
+          path: ${{ runner.temp }}/design-review-website
+          retention-days: 14
+          if-no-files-found: warn
+
+  app:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    services:
+      postgres:
+        image: pgvector/pgvector@sha256:ccc6e83d6e35e931dc7c5def2022729d5a6c370318d099181995567ff1fb4d6b
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: postgres
+          POSTGRES_DB: deft_design_review_test
+        ports: ['5432:5432']
+        options: >-
+          --health-cmd "pg_isready -U postgres"
+          --health-interval 5s --health-timeout 5s --health-retries 10
+    env:
+      # A disposable database and CI-only signing strings. No real key or secret is used anywhere in this job.
+      DEFT_SHOTS_PART: app
+      DATABASE_URL: postgres://postgres:postgres@localhost:5432/deft_design_review_test
+      DEFT_TEST_DATABASE_URL: postgres://postgres:postgres@localhost:5432/deft_design_review_test
+      JWT_SECRET: design-review-ci-only-secret
+      JWT_REFRESH_SECRET: design-review-ci-only-refresh
+      ENCRYPTION_KEY: design-review-ci-only-encryption-32
+      API_PORT: '4011'
+      NEXT_PUBLIC_APP_URL: http://localhost:4010
+      NEXT_PUBLIC_API_URL: http://localhost:4011
+      NEXT_PUBLIC_WS_URL: http://localhost:4011
+      DEFT_WEB_URL: http://localhost:4010
+      # The same build-time switches as the release image, with apps on so the apps screens can be seen.
+      NEXT_PUBLIC_FEATURE_HUDDLES: 'true'
+      NEXT_PUBLIC_FEATURE_WEB_APP_INSTALL: 'true'
+      NEXT_PUBLIC_FEATURE_APPS: 'true'
+    steps:
+      - uses: actions/checkout@v7
+      - uses: pnpm/action-setup@v6.1.0
+        with:
+          version: 11.10.0
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm --filter @deft/app-kit build
+      - run: pnpm exec playwright install --with-deps chromium
+      - name: Where the shots go
+        run: |
+          {
+            echo "DEFT_SHOTS_DIR=$RUNNER_TEMP/design-review-app"
+            echo "DEFT_SHOTS_FIXTURE_PATH=$RUNNER_TEMP/design-review-fixture.json"
+          } >> "$GITHUB_ENV"
+          mkdir -p "$RUNNER_TEMP/design-review-app"
+      - name: Fresh schema and made-up people
+        run: |
+          set -euo pipefail
+          pnpm db:push-full
+          pnpm --filter @deft/api exec tsx test/fixtures/seed-design-review.ts
+      - name: Production web build
+        run: pnpm --filter @deft/web exec next build --webpack
+      - name: Every screen at both views
+        run: |
+          set -euo pipefail
+          (cd apps/api && exec node --import tsx src/server.ts) > "$DEFT_SHOTS_DIR/api.log" 2>&1 &
+          api_pid=$!
+          pnpm --filter @deft/web exec next start --port 4010 > "$DEFT_SHOTS_DIR/web.log" 2>&1 &
+          web_pid=$!
+          trap 'kill "$api_pid" "$web_pid" 2>/dev/null || true' EXIT
+          for attempt in $(seq 1 150); do
+            if curl -fsS http://localhost:4011/health >/dev/null 2>&1 && curl -fsS http://localhost:4010/login >/dev/null 2>&1; then break; fi
+            sleep 1
+          done
+          node scripts/design-review-shots.mjs
+      - name: Keep the shots
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: design-review-app
+          path: ${{ runner.temp }}/design-review-app
+          retention-days: 14
+          if-no-files-found: warn
