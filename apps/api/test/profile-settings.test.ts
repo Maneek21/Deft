@@ -164,6 +164,27 @@ describe('profile settings', () => {
       'email category opt-in does not enroll a browser or globally enable push');
   });
 
+  test('message text in alerts is on until the person turns it off, and turning it off keeps the rest', async () => {
+    const before = await (await authed('/api/auth/me')).json() as any;
+    assert.equal(before.user.notification_preferences.push.message_previews, undefined, 'nobody is asked: absent means on');
+
+    const off = await authed('/api/auth/me', { method: 'PATCH', body: JSON.stringify({ notification_preferences: { push: { message_previews: false } } }) });
+    const offBody = await off.json() as any;
+    assert.equal(off.status, 200, JSON.stringify(offBody));
+    assert.equal(offBody.user.notification_preferences.push.message_previews, false);
+    assert.equal(offBody.user.notification_preferences.push.email, before.user.notification_preferences.push.email);
+    assert.equal(offBody.user.notification_preferences.push.chat, before.user.notification_preferences.push.chat);
+
+    const other = await authed('/api/auth/me', { method: 'PATCH', body: JSON.stringify({ notification_preferences: { push: { tasks: false } } }) });
+    assert.equal((await other.json() as any).user.notification_preferences.push.message_previews, false, 'another change keeps it off');
+
+    const on = await authed('/api/auth/me', { method: 'PATCH', body: JSON.stringify({ notification_preferences: { push: { message_previews: true, tasks: true } } }) });
+    assert.equal((await on.json() as any).user.notification_preferences.push.message_previews, true);
+
+    const wrong = await authed('/api/auth/me', { method: 'PATCH', body: JSON.stringify({ notification_preferences: { push: { message_previews: 'no' } } }) });
+    assert.equal(wrong.status, 400);
+  });
+
   test('chat message responses include the saved profile avatar', async () => {
     const avatar = '/avatars/avatar-20-mushroom.png';
     const update = await authed('/api/auth/me', {
