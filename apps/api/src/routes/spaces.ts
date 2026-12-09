@@ -667,8 +667,10 @@ spaceRoutes.post('/:id/read', async (c) => {
         .where(and(eq(messages.id, body.through), eq(messages.space_id, spaceId), eq(messages.org_id, user.org_id), isNull(messages.parent_id)))
         .limit(1);
       if (!shown) return c.json({ error: 'Message not found', code: 'NOT_FOUND' }, 404);
-      // In SQL, so the marker keeps the message's exact time.
-      const shownAt = sql`(SELECT ${messages.created_at} FROM ${messages} WHERE ${messages.id} = ${shown.id})`;
+      // The message's time rounded UP to the millisecond, in SQL: never before the
+      // message (it counts as read), and exact after a round trip through a JS Date
+      // (unread counts compare in milliseconds, so it does not come back unread).
+      const shownAt = sql`(SELECT date_trunc('milliseconds', ${messages.created_at} + interval '999 microseconds') FROM ${messages} WHERE ${messages.id} = ${shown.id})`;
       await db.update(spaceMembers)
         .set({
           last_read_message_id: sql`CASE WHEN ${spaceMembers.last_read_at} IS NULL OR ${spaceMembers.last_read_at} <= ${shownAt} THEN ${shown.id} ELSE ${spaceMembers.last_read_message_id} END`,

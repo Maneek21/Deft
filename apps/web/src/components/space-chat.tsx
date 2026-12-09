@@ -19,6 +19,7 @@ import { getSocket } from '@/lib/socket';
 import { ROOM_PENDING_APPROVALS_REFRESH_MS, roomPendingApprovalsRequest, useRoomPendingApprovalsRefresh } from '@/hooks/use-room-pending-approvals-refresh';
 import { ChatMessageEventScope, createChatMessageNewHandler } from '@/lib/chat-message-event-scope';
 import { subscribeToSpace, watchCatchUp, type CatchUpResult } from '@/lib/space-socket';
+import { announceShown, newestShown } from '@/lib/chat-read-while-open';
 import { applyMessageEvent, replayMessageEvents, type MessageEvent } from '@/lib/chat-message-events';
 import { useAuth } from '@/lib/auth-context';
 import { useChatContext } from '@/lib/chat-context';
@@ -1234,6 +1235,9 @@ export function SpaceChat({
         setMessages((prev) => visit.isCurrent()
           ? replayMessageEvents(applyHistoryRead(prev, read), events)
           : prev);
+        // Messages sent while the socket was down: the live reader learns how far the screen now goes.
+        const newest = newestShown(read.messages);
+        if (newest) announceShown(window, { kind: 'room', key: spaceId, messageId: newest });
         // A replaced view starts at the catch-up's oldest page; a merged one
         // keeps the cursor of the oldest range it still shows.
         setEarlierCursor(read.coversShown

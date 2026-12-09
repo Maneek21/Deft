@@ -133,3 +133,34 @@ export function createLiveReader(
     },
   };
 }
+
+/**
+ * Messages put on screen without a `message:new` event (the history read
+ * again after a reconnect) are announced with this window event, so the live
+ * reader knows how far the screen goes; the same activity and open-chat checks
+ * apply to them.
+ */
+export const CHAT_SHOWN_EVENT = 'deft:chat-shown';
+export type ChatShown = { kind: 'room' | 'thread'; key: string; messageId: string };
+
+/** The newest message in a list just put on screen (top-level only for a room), or null. */
+export function newestShown(list: ReadonlyArray<{ id: string; created_at?: string | null; parent_id?: string | null }>, { replies = false } = {}): string | null {
+  let newest: { id: string; at: number } | null = null;
+  for (const message of list) {
+    if (!replies && message.parent_id) continue;
+    const at = Date.parse(message.created_at ?? '');
+    if (!Number.isFinite(at)) continue;
+    if (newest === null || at >= newest.at) newest = { id: message.id, at };
+  }
+  return newest?.id ?? null;
+}
+
+export function announceShown(target: Pick<EventTarget, 'dispatchEvent'>, shown: ChatShown) {
+  target.dispatchEvent(new CustomEvent(CHAT_SHOWN_EVENT, { detail: shown }));
+}
+
+/** The shown message for this reader, if the announcement is about a chat of its kind. */
+export function shownFor(event: Event, kind: ChatShown['kind']): ChatShown | null {
+  const detail = (event as CustomEvent<ChatShown | undefined>).detail;
+  return detail && detail.kind === kind && typeof detail.key === 'string' && typeof detail.messageId === 'string' ? detail : null;
+}
