@@ -99,8 +99,8 @@ jobs:
       - name: Separate browser database with the made-up workspace
         run: |
           set -euo pipefail
-          psql "$DATABASE_URL" -v ON_ERROR_STOP=1 -c "CREATE DATABASE deft_read_in_chat_browser"
-          export DATABASE_URL=postgres://postgres:postgres@localhost:5432/deft_read_in_chat_browser
+          psql "$DATABASE_URL" -v ON_ERROR_STOP=1 -c "CREATE DATABASE deft_read_in_chat_browser_test"
+          export DATABASE_URL=postgres://postgres:postgres@localhost:5432/deft_read_in_chat_browser_test
           export DEFT_TEST_DATABASE_URL=$DATABASE_URL
           echo "DATABASE_URL=$DATABASE_URL" >> "$GITHUB_ENV"
           echo "DEFT_TEST_DATABASE_URL=$DATABASE_URL" >> "$GITHUB_ENV"
