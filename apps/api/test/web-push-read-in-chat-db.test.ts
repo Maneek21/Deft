@@ -9,7 +9,7 @@
  */
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
-import test, { after, before, type TestContext } from 'node:test';
+import test, { after, before, beforeEach, type TestContext } from 'node:test';
 import { Hono } from 'hono';
 import pg from 'pg';
 import webpush from 'web-push';
@@ -34,6 +34,7 @@ const originalSettings = {
 const originalHosted = process.env.DEFT_HOSTED;
 const originalSend = webpush.sendNotification;
 let restoreLookup = () => {};
+let duringLookup: (() => Promise<void>) | null = null;
 
 const q = (text: string, values: unknown[] = []) => client!.query(text, values);
 
@@ -71,7 +72,7 @@ async function deliveryStatus(delivery: string) {
 
 let routes: { spaces?: Hono; messages?: Hono } = {};
 /** Ben, on his laptop, through the same routes the web app calls. */
-async function asBen(path: string, body?: unknown) {
+async function asBen(path: string, body?: unknown, expected = 200) {
   const hono = new Hono();
   hono.use('*', async (c, next) => {
     c.set('user', { id: ids.ben, org_id: orgId, email: `${ids.ben}@example.test`, role: 'member' } as any);
@@ -82,10 +83,14 @@ async function asBen(path: string, body?: unknown) {
   const response = await hono.request(path, {
     method: 'POST', headers: { 'content-type': 'application/json' }, body: body === undefined ? undefined : JSON.stringify(body),
   });
-  assert.equal(response.status, 200, await response.text());
+  assert.equal(response.status, expected, await response.text());
 }
+/** Opening a room or a thread: read up to now, as the app has always done. */
 const readRoom = (space: string) => asBen(`/api/spaces/${space}/read`);
 const readThread = (parent: string) => asBen(`/api/messages/${parent}/thread-read`);
+/** Reading as messages arrive: up to the newest message the screen showed. */
+const readRoomThrough = (space: string, through: string, expected?: number) => asBen(`/api/spaces/${space}/read`, { through }, expected);
+const readThreadThrough = (parent: string, through: string, expected?: number) => asBen(`/api/messages/${parent}/thread-read`, { through }, expected);
 
 function expectPushed(t: TestContext, result: unknown, before: number) {
   assert.deepEqual(result, { sent: 1, failed: 0 });
@@ -130,7 +135,13 @@ before(async () => {
   const { publicFetchDeps } = await import('../src/lib/public-http-fetch.js');
   const originalLookup = publicFetchDeps.lookup;
   restoreLookup = () => { publicFetchDeps.lookup = originalLookup; };
-  publicFetchDeps.lookup = (async () => [{ address: '142.250.1.1', family: 4 }]) as typeof publicFetchDeps.lookup;
+  publicFetchDeps.lookup = (async () => {
+    // Something done "while the device's address is checked", once.
+    const meanwhile = duringLookup;
+    duringLookup = null;
+    if (meanwhile) await meanwhile();
+    return [{ address: '142.250.1.1', family: 4 }];
+  }) as typeof publicFetchDeps.lookup;
   (webpush as { sendNotification: unknown }).sendNotification = async (_subscription: unknown, payload: unknown) => {
     sends.push(JSON.parse(String(payload)));
     return { statusCode: 201, body: '', headers: {} };
@@ -140,6 +151,14 @@ before(async () => {
     messages: (await import('../src/routes/messages.js')).messageRoutes,
   };
   seeded = true;
+});
+
+// Each case starts with Ben having read nothing: one case's read must not read the next case's message.
+beforeEach(async () => {
+  duringLookup = null;
+  if (!seeded) return;
+  await q('UPDATE space_members SET last_read_at = NULL, last_read_message_id = NULL WHERE user_id=$1 AND space_id=ANY($2::text[])', [ids.ben, Object.values(rooms)]);
+  await q('DELETE FROM thread_reads WHERE user_id=$1', [ids.ben]);
 });
 
 after(async () => {
@@ -273,4 +292,73 @@ test('an item already seen in the Inbox is still not pushed', async (t) => {
   const before = sends.length;
   assert.deepEqual(await send(delivery), { skipped: true, reason: 'superseded' });
   assert.equal(sends.length, before);
+});
+
+test('reading as messages arrive reads up to the newest one on screen, not one still on its way', async (t) => {
+  if (unavailable) return t.skip(unavailable);
+  const shown = await message(rooms.design, '@Ben first draft is up.');
+  // Reached the server, not yet Ben's screen, when his laptop marked the room read.
+  const onItsWay = await message(rooms.design, '@Ben and the second draft.');
+  await q("UPDATE messages SET created_at = created_at + interval '10 seconds' WHERE id=$1", [onItsWay]);
+  const shownDelivery = await queued({ type: 'message', id: shown });
+  const onItsWayDelivery = await queued({ type: 'message', id: onItsWay });
+  await readRoomThrough(rooms.design, shown);
+  let before = sends.length;
+  await expectHeld(await send(shownDelivery), before, shownDelivery);
+  before = sends.length;
+  expectPushed(t, await send(onItsWayDelivery), before);
+  assert.equal(sends.at(-1)!.body, '@Ben and the second draft.');
+});
+
+test('a read up to an older message never moves the marker back', async (t) => {
+  if (unavailable) return t.skip(unavailable);
+  const older = await message(rooms.design, '@Ben older one.');
+  const newer = await message(rooms.design, '@Ben newer one.');
+  await q("UPDATE messages SET created_at = created_at + interval '5 seconds' WHERE id=$1", [newer]);
+  const delivery = await queued({ type: 'message', id: newer });
+  await readRoomThrough(rooms.design, newer);
+  await readRoomThrough(rooms.design, older);
+  const [marker] = (await q(`SELECT sm.last_read_message_id, sm.last_read_at = m.created_at AS exact FROM space_members sm
+    JOIN messages m ON m.id=$3 WHERE sm.space_id=$1 AND sm.user_id=$2`, [rooms.design, ids.ben, newer])).rows;
+  assert.deepEqual(marker, { last_read_message_id: newer, exact: true });
+  const before = sends.length;
+  await expectHeld(await send(delivery), before, delivery);
+});
+
+test('a read can only be up to a message of that room, never a reply or another room's message', async (t) => {
+  if (unavailable) return t.skip(unavailable);
+  const elsewhere = await message(rooms.ops, '@Ben over in ops.');
+  const parent = await message(rooms.design, 'Checklist');
+  const reply = await message(rooms.design, '@Ben a reply.', parent);
+  await readRoomThrough(rooms.design, elsewhere, 404);
+  await readRoomThrough(rooms.design, reply, 404);
+  await readRoomThrough(rooms.design, 42 as unknown as string, 400);
+  await readThreadThrough(parent, elsewhere, 404);
+  const marker = (await q('SELECT last_read_at FROM space_members WHERE space_id=$1 AND user_id=$2', [rooms.design, ids.ben])).rows[0];
+  assert.equal(marker.last_read_at, null, 'a refused read changes nothing');
+});
+
+test('a thread read as replies arrive reads up to the newest reply on screen, not one still on its way', async (t) => {
+  if (unavailable) return t.skip(unavailable);
+  const parent = await message(rooms.design, 'Release plan');
+  const shown = await message(rooms.design, '@Ben step one done.', parent);
+  const onItsWay = await message(rooms.design, '@Ben step two done.', parent);
+  await q("UPDATE messages SET created_at = created_at + interval '10 seconds' WHERE id=$1", [onItsWay]);
+  const shownDelivery = await queued({ type: 'message', id: shown });
+  const onItsWayDelivery = await queued({ type: 'message', id: onItsWay });
+  await readThreadThrough(parent, shown);
+  let before = sends.length;
+  await expectHeld(await send(shownDelivery), before, shownDelivery);
+  before = sends.length;
+  expectPushed(t, await send(onItsWayDelivery), before);
+});
+
+test('a message read while the phone's address is being checked is not pushed', async (t) => {
+  if (unavailable) return t.skip(unavailable);
+  const id = await message(rooms.design, '@Ben quick one.');
+  const delivery = await queued({ type: 'message', id });
+  duringLookup = () => readRoomThrough(rooms.design, id);
+  const before = sends.length;
+  await expectHeld(await send(delivery), before, delivery);
+  assert.equal(duringLookup, null, 'the read happened during the check');
 });
