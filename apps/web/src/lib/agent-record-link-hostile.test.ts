@@ -25,7 +25,7 @@ test('hostile round 2: markup record title becomes bounded text chip data', () =
   const title = '<img src=x onerror=alert(1)> [Vendor](javascript:alert(1))';
   const card = getAgentActionPresentation({ action: 'create_task', params: { title: 'Check renewal', link_record: 'module_record:abc', link_record_title: title } });
   const label = card.chips.find(c => c.label.startsWith('Links to '))?.label;
-  assert.ok(label?.includes('Vendor'), label);
-  assert.ok(!label?.includes('<img') && !label?.includes('onerror'), label);
-  assert.ok(label && label.length <= 70, label);
+  assert.ok(label?.includes('Vendor'), String(label));
+  assert.ok(!label?.includes('<img') && !label?.includes('onerror'), String(label));
+  assert.ok(label && label.length <= 70, String(label));
 });
