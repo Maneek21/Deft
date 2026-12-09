@@ -621,7 +621,9 @@ authRoutes.patch('/onboarding', async (c) => {
     // then apply the flags.
     await db.insert(onboardingState).values({ user_id: payload.id, ...parsed.data })
       .onConflictDoNothing({ target: onboardingState.user_id });
-    await db.update(onboardingState).set(parsed.data).where(eq(onboardingState.user_id, payload.id));
+    if (Object.keys(parsed.data).length > 0) {
+      await db.update(onboardingState).set(parsed.data).where(eq(onboardingState.user_id, payload.id));
+    }
 
     const [refreshed] = await db.select().from(onboardingState).where(eq(onboardingState.user_id, payload.id)).limit(1);
     return c.json(refreshed);
