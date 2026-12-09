@@ -80,6 +80,7 @@ import {
   createModuleRecord,
   deftyModuleActor,
   getModuleRecord,
+  assertAgentModuleMutationPolicyWithExecutor,
   employeeModuleActor,
   humanModuleActor,
   moduleIdempotencyDigest,
@@ -214,11 +215,18 @@ export async function prepareCreateTaskRecordLink(
   userId: string,
   agentEmployeeId?: string | null,
 ): Promise<void> {
-  if (action !== 'create_task' || params.link_record === undefined || params.link_record === null || params.link_record === '') return;
+  if (action !== 'create_task') return;
+  delete params.link_record_title; // only ever the checked record's own title
+  if (params.link_record === undefined || params.link_record === null || params.link_record === '') return;
   const raw = String(params.link_record).trim();
   const resourceId = ModuleRecordResourceIdSchema.parse(raw.startsWith('module_record:') ? raw : `module_record:${raw}`);
   const actor = await buildModuleTaskLinkActor(orgId, userId, agentEmployeeId ?? undefined);
   const record = await getModuleRecord(actor, parseModuleRecordResourceId(resourceId));
+  // Refuse now what the link at approval would refuse: write access, employee policy.
+  await db.transaction(async (tx) => {
+    await assertAgentModuleMutationPolicyWithExecutor(tx, actor, 'module_record_task_link');
+    await requireModuleInstallationWriteAccessWithExecutor(tx, actor, { installationId: record.installation_id });
+  });
   const [stored] = await db.select({ title: moduleRecords.search_title }).from(moduleRecords)
     .where(and(eq(moduleRecords.org_id, orgId), eq(moduleRecords.id, record.id))).limit(1);
   params.link_record = resourceId;

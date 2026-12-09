@@ -660,7 +660,7 @@ export function getAgentActionPresentation(action: AgentActionForPresentation): 
     pushChip(chips, priority.toUpperCase(), 'task');
     // A task created for an app record is linked to it by the same approval.
     const linkRecord = getStringParam(params, ['link_record_title']);
-    if (linkRecord) pushChip(chips, `Links to ${truncateApprovalText(linkRecord, 60)}`, 'tag');
+    if (linkRecord && getStringParam(params, ['link_record'])) pushChip(chips, `Links to ${truncateApprovalText(linkRecord, 60)}`, 'tag');
     return {
       kind,
       icon: 'task',

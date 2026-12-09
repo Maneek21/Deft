@@ -80,7 +80,7 @@ test('Defty proposes a task for an app record; one approval creates it and links
     assert.equal(done.result.linked_record.error, undefined);
     assert.deepEqual(await s.links(done.result.task_id), [s.resourceId]);
     assert.match(summarizeConfirmedAction({ action: 'create_task', params: done.params, result: done.result } as never),
-      /^Created OP\w+-1: Call Acme Hosting about the renewal\. Linked to Acme Hosting\.$/);
+      /^Created OP\w+-1: Call Acme Hosting about the renewal\. Linked to the App record\.$/);
   } finally {
     await client.end();
   }
@@ -107,10 +107,13 @@ test('a record Defty may not see is refused before anything is proposed', { skip
   try {
     const s = await seed(client);
     const other = await seed(client);
-    // Another workspace's record, a made-up id, and an App closed to Defty.
+    // Another workspace's record, a made-up id, an App Defty may only read
+    // (linking needs write), and an App closed to Defty.
     await assert.rejects(s.propose({ link_record: other.resourceId }));
     await assert.rejects(s.propose({ link_record: `module_record:${randomUUID()}` }));
     await assert.rejects(s.propose({ link_record: 'not-a-resource-id' }));
+    await updateModuleInstallation(s.owner, s.slug, { agent_access: 'read' });
+    await assert.rejects(s.propose({ link_record: s.resourceId }));
     await updateModuleInstallation(s.owner, s.slug, { agent_access: 'none' });
     await assert.rejects(s.propose({ link_record: s.resourceId }));
     const count = (await client.query('SELECT count(*)::int AS n FROM agent_actions WHERE org_id = $1', [s.orgId])).rows[0].n;
@@ -135,7 +138,7 @@ test('if the App is closed to Defty before approval, the task is still created a
     assert.equal(done.result.linked_record.edge_id, undefined);
     assert.deepEqual(await s.links(done.result.task_id), []);
     assert.match(summarizeConfirmedAction({ action: 'create_task', params: done.params, result: done.result } as never),
-      /It could not be linked to the app record; link it from the record\.$/);
+      /It could not be linked to the App record; link it from the record\.$/);
   } finally {
     await client.end();
   }
