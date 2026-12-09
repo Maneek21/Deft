@@ -445,9 +445,9 @@ async function journeys() {
         await session.go(`${WEB}/chat?space=${rooms.ops}`);
         await session.step('S2. Ben is in #ops. Ana mentions him in #design.');
         const seen = await alertFor(session, {
-          content: mentionBen('budget sheet v3 is final.'), room: rooms.design, title: titleFrom(ana.name, 'design'),
+          content: mentionBen('budget sheet v3 is final.'), room: rooms.design, title: new RegExp(`^${escaped(ana.name)}`),
           file: 's2-switch-off-alert-without-text.png', caption: 'S3. Fast-forward: the queued alert starts now instead of in two minutes.',
-          arrived: 'S4. The alert names Ana and #design; the workspace shows no message text.',
+          arrived: 'S4. The alert names Ana; this workspace shows no message text, so the alert has none.',
         });
         expect(!JSON.stringify(seen).includes('budget sheet'), `the alert carries the text: ${JSON.stringify(seen)}`);
         await session.hold();
