@@ -1388,9 +1388,10 @@ export function SpaceChat({
     const attempt = ++editAttempt.current;
     const response = await api.patch(`/api/messages/${id}`, { content: editContent });
     if (attempt !== editAttempt.current) return;
-    // A refused edit stays open with its text and says why.
+    // A refused edit stays open with its text and says why: the server's `error`, or a plain fallback.
     if (!response.ok) {
-      const message = await apiErrorMessage(response, 'Your edit was not saved. Try again.');
+      const body = await response.json().catch(() => null) as { error?: unknown } | null;
+      const message = typeof body?.error === 'string' && body.error.trim() ? body.error : 'Your edit was not saved. Try again.';
       if (attempt === editAttempt.current) setEditError(message);
       return;
     }
