@@ -3,7 +3,6 @@
 // Returns array of mentioned user IDs
 // Also handle @here and @all
 import { extractNativeMentions, NativeMentionLimitError } from '@deft/shared';
-import { toPlainText } from './plain-text.js';
 
 export function parseMentions(content: string): { userIds: string[]; here: boolean; all: boolean } {
   const userIds = new Set<string>();
@@ -29,37 +28,8 @@ export function parseMentions(content: string): { userIds: string[]; here: boole
     if (userId) userIds.add(userId);
   }
 
-  for (const id of userIds) if (BROADCAST_HANDLES.includes(id.toLowerCase())) userIds.delete(id);
-  ({ here, all } = parseBroadcast(content));
+  if (content.includes('@here')) here = true;
+  if (content.includes('@all')) all = true;
 
   return { userIds: Array.from(userIds), here, all };
-}
-
-/** Handles that always mean a broadcast: never a person, an agent alias or a group. */
-export const BROADCAST_HANDLES = ['here', 'all', 'channel'];
-
-/**
- * @here / @all from either composer: the legacy token (<@here|here>) or plain
- * text. Plain text counts only as a word of its own, as the message reads:
- * never inside code (backtick spans of any length, ``` or ~~~ fences, indented
- * lines, <code>, <pre>) and never inside an address such as ops@here.com.
- * @channel is an alias of @all.
- */
-export function parseBroadcast(content: string): { here: boolean; all: boolean } {
-  // An unclosed fence or <pre>/<code> runs to the end; nested tags close from the inside out.
-  let masked = content
-    .replace(/(^|\n) {0,3}((`|~)\3{2,})[\s\S]*?(?:\n {0,3}\2\3*[ \t]*(?=\n|$)|$)/g, '$1 ')
-    .replace(/(`+)(?!`)[\s\S]*?(?<!`)\1(?!`)/g, ' ')
-    .replace(/^(?: {4}|\t).*$/gm, ' ');
-  for (let previous = ''; previous !== masked;) {
-    previous = masked;
-    masked = masked.replace(/<(pre|code)\b(?:(?!<\1\b)[\s\S])*?<\/\1\s*>/gi, ' ');
-  }
-  masked = masked.replace(/<(?:pre|code)\b[\s\S]*$/i, ' ').replace(/<@(here|all|channel)\|[^>]*>/gi, ' @$1 ');
-  // As text: inline tags join their neighbours, blocks break words, entities decode once.
-  const found = new Set(Array.from(
-    toPlainText(masked).matchAll(/(?<![\p{L}\p{N}_@.+-])@(here|all|channel)(?![\p{L}\p{N}_@-]|\.[\p{L}\p{N}])/giu),
-    (match) => match[1]!.toLowerCase(),
-  ));
-  return { here: found.has('here'), all: found.has('all') || found.has('channel') };
 }

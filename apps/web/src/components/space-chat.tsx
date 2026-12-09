@@ -1528,7 +1528,7 @@ export function SpaceChat({
               <span>{memberCount}</span>
             </button>
 
-            {/* Notifications for this channel: all, mentions only (incl. @all / @here), or mute */}
+            {/* Notifications for this channel: all, direct mentions only, or mute */}
             <label className="deft-pill flex min-h-[30px] shrink-0 items-center gap-1"
               style={{ color: isMuted ? 'var(--status-red)' : 'var(--on-surface-variant)' }}>
               {isMuted ? <BellOff size={14} strokeWidth={1.5} /> : <Bell size={14} strokeWidth={1.5} />}
@@ -1545,7 +1545,7 @@ export function SpaceChat({
                 className="bg-transparent text-xs outline-none"
               >
                 <option value="all">All messages</option>
-                <option value="mentions">Mentions only</option>
+                <option value="mentions">Direct mentions only</option>
                 <option value="nothing">Mute</option>
               </select>
             </label>
