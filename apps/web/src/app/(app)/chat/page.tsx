@@ -33,9 +33,12 @@ export default function ChatPage() {
   openThread.current = threadMessage;
   // Which URL thread was named when the open thread was set. A thread opened
   // under another link, or under none, is hidden while the URL names a
-  // different thread, from the first render of the new link onwards.
+  // different thread, from the first render of the new link onwards. Once
+  // the URL names the open thread (the panel writes it), it counts as opened there.
   const [openedUnder, setOpenedUnder] = useState(() => ({ message: threadMessage, urlThreadId: threadMessage?.id ?? null }));
-  if (openedUnder.message !== threadMessage) setOpenedUnder({ message: threadMessage, urlThreadId });
+  if (openedUnder.message !== threadMessage || (threadMessage && urlThreadId === threadMessage.id && openedUnder.urlThreadId !== urlThreadId)) {
+    setOpenedUnder({ message: threadMessage, urlThreadId });
+  }
   const [messageLinkUnavailable, setMessageLinkUnavailable] = useState(false);
 
   // Bound both unavailable space discovery and a stalled message lookup.
