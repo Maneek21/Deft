@@ -1,0 +1,142 @@
+name: Status emoji and phone menu evidence
+
+on:
+  push:
+    branches: [evidence/status-emoji-phone-menu]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  screens:
+    if: github.ref == 'refs/heads/evidence/status-emoji-phone-menu'
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    strategy:
+      fail-fast: false
+      matrix:
+        view: [laptop-light, phone-dark]
+        build: [fix, before]
+    services:
+      postgres:
+        image: pgvector/pgvector@sha256:ccc6e83d6e35e931dc7c5def2022729d5a6c370318d099181995567ff1fb4d6b
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: postgres
+          POSTGRES_DB: deft_first_hour_test
+        ports: ['5432:5432']
+        options: >-
+          --health-cmd "pg_isready -U postgres"
+          --health-interval 5s --health-timeout 5s --health-retries 10
+    env:
+      DATABASE_URL: postgres://postgres:postgres@localhost:5432/deft_first_hour_test
+      DEFT_TEST_DATABASE_URL: postgres://postgres:postgres@localhost:5432/deft_first_hour_test
+      JWT_SECRET: menu-evidence-ci-signing-string-only
+      JWT_REFRESH_SECRET: menu-evidence-ci-refresh-string-only
+      API_PORT: '4011'
+      NEXT_PUBLIC_APP_URL: http://localhost:4010
+      NEXT_PUBLIC_API_URL: http://localhost:4011
+      NEXT_PUBLIC_WS_URL: http://localhost:4011
+      DEFT_WEB_URL: http://localhost:4010
+      DEFT_EVIDENCE_VIEW: ${{ matrix.view }}
+      DEFT_EVIDENCE_BUILD: ${{ matrix.build }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 10
+      - name: Use the sidebar from before the fix
+        if: matrix.build == 'before'
+        run: |
+          # 3210325d8 is the test-only commit under the fix; its sidebar is master's.
+          git show 3210325d8:apps/web/src/components/sidebar.tsx > apps/web/src/components/sidebar.tsx
+          git diff --stat
+      - uses: pnpm/action-setup@v6.1.0
+        with:
+          version: 11.10.0
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm --filter @deft/app-kit build
+      - run: pnpm exec playwright install --with-deps chromium
+      - name: Video encoder
+        if: matrix.build == 'fix'
+        run: command -v ffmpeg || (sudo apt-get update -qq && sudo apt-get install -y -qq ffmpeg)
+      - run: pnpm db:push-full
+      - name: Check the status box and the sidebar in Chromium
+        env:
+          DEFT_EVIDENCE_DIR: ${{ runner.temp }}/screens/${{ matrix.view }}-${{ matrix.build }}
+        run: |
+          set -euo pipefail
+          mkdir -p "$DEFT_EVIDENCE_DIR"
+          (cd apps/api && exec node --import tsx src/server.ts) > "$RUNNER_TEMP/menu-api.log" 2>&1 &
+          api_pid=$!
+          pnpm --filter @deft/web exec next dev --webpack --port 4010 > "$RUNNER_TEMP/menu-web.log" 2>&1 &
+          web_pid=$!
+          trap 'kill "$api_pid" "$web_pid" 2>/dev/null || true' EXIT
+          for attempt in $(seq 1 100); do
+            if curl -fsS --max-time 2 http://localhost:4011/health >/dev/null 2>&1; then break; fi
+            if ! kill -0 "$api_pid"; then tail -30 "$RUNNER_TEMP/menu-api.log"; exit 1; fi
+            sleep 1
+          done
+          curl -fsS --max-time 10 http://localhost:4011/health >/dev/null
+          curl -fsS --retry 12 --retry-connrefused --retry-delay 1 --max-time 120 http://localhost:4010/login >/dev/null
+          node scripts/status-emoji-phone-menu-evidence.spec.mjs
+      - name: Keep this view's evidence
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: status-menu-${{ matrix.view }}-${{ matrix.build }}
+          path: ${{ runner.temp }}/screens/${{ matrix.view }}-${{ matrix.build }}
+          if-no-files-found: warn
+          retention-days: 14
+
+  evidence:
+    if: ${{ always() && needs.screens.result != 'skipped' }}
+    needs: screens
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          pattern: status-menu-*
+          path: evidence
+      - name: Summarize the views
+        env:
+          HEAD_SHA: ${{ github.sha }}
+        run: |
+          node <<'JS'
+          const fs = require('node:fs');
+          const runs = [];
+          for (const build of ['fix', 'before']) {
+            for (const view of ['laptop-light', 'phone-dark']) {
+              const directory = `status-menu-${view}-${build}`;
+              const file = `evidence/${directory}/summary.json`;
+              runs.push(fs.existsSync(file)
+                ? { directory, ...JSON.parse(fs.readFileSync(file, 'utf8')) }
+                : { view, build, error: 'No summary from this view', checks: [] });
+            }
+          }
+          const fix = runs.filter((run) => run.build === 'fix');
+          fs.writeFileSync('evidence/summary.json', JSON.stringify({
+            head: process.env.HEAD_SHA,
+            runId: process.env.GITHUB_RUN_ID,
+            note: 'build "fix" is this branch; build "before" swaps in the sidebar from before the fix (3210325d8) and records what it measures without pass/fail.',
+            allFixChecksPass: fix.every((run) => !run.error && run.checks.length > 0 && run.checks.every((check) => check.status === 'pass')),
+            runs,
+          }, null, 2));
+          const lines = [`Head ${process.env.HEAD_SHA}.`, '', ...runs.flatMap(({ view, build, checks, error, video, videoBytes, pageErrors = [] }) => [
+            `### ${view} (${build})`, '',
+            ...(error ? [error] : checks.map((check) => `- ${check.status.toUpperCase()} ${check.name}${check.detail ? ` — ${check.detail}` : ''}${check.notMet ? ` — not met: ${check.notMet.join('; ')}` : ''}${check.error ? ` — ${check.error}` : ''}`)),
+            `- video: ${video ?? 'none'} (${videoBytes ?? 0} bytes); page errors: ${pageErrors.length}`,
+            '',
+          ])];
+          fs.appendFileSync(process.env.GITHUB_STEP_SUMMARY, lines.join('\n'));
+          JS
+      - name: Keep the complete evidence pack
+        uses: actions/upload-artifact@v7
+        with:
+          name: status-emoji-phone-menu-evidence
+          path: evidence
+          retention-days: 14
