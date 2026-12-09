@@ -62,6 +62,9 @@ jobs:
           if pnpm --filter @deft/api exec tsx --test test/web-push-read-in-chat-db.test.ts > "$EVIDENCE_DIR/logs/db-test-on-master.log" 2>&1; then
             echo "RED MISSING: the database test passed on master's code" | tee -a "$EVIDENCE_DIR/logs/red-green.txt"; exit 1
           fi
+          if grep -qE "TransformError|SyntaxError" "$EVIDENCE_DIR/logs/db-test-on-master.log"; then
+            echo "RED INVALID: the database test did not load" | tee -a "$EVIDENCE_DIR/logs/red-green.txt"; exit 1
+          fi
           echo "red: the database test fails on master's code ($(grep -cE '^not ok' "$EVIDENCE_DIR/logs/db-test-on-master.log" || true) top-level failures)" | tee -a "$EVIDENCE_DIR/logs/red-green.txt"
           git checkout -- $product
           pnpm --filter @deft/api exec tsx --test test/web-push-read-in-chat-db.test.ts > "$EVIDENCE_DIR/logs/db-test-on-change.log" 2>&1 \
@@ -70,6 +73,9 @@ jobs:
           mv apps/web/src/lib/chat-read-while-open.ts "$RUNNER_TEMP/chat-read-while-open.ts"
           if pnpm --filter @deft/web exec tsx --test src/lib/chat-read-while-open.test.ts > "$EVIDENCE_DIR/logs/web-test-on-master.log" 2>&1; then
             echo "RED MISSING: the web test passed without the change" | tee -a "$EVIDENCE_DIR/logs/red-green.txt"; exit 1
+          fi
+          if grep -qE "TransformError|SyntaxError" "$EVIDENCE_DIR/logs/web-test-on-master.log"; then
+            echo "RED INVALID: the web test did not parse" | tee -a "$EVIDENCE_DIR/logs/red-green.txt"; exit 1
           fi
           echo "red: the web test fails without the change (master has no live reader)" | tee -a "$EVIDENCE_DIR/logs/red-green.txt"
           mv "$RUNNER_TEMP/chat-read-while-open.ts" apps/web/src/lib/chat-read-while-open.ts
