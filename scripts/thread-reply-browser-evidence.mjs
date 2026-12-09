@@ -213,10 +213,26 @@ try {
     check(`Ben's Inbox: "${threadTitle}" with the reply text`, text.includes(threadTitle) && text.includes('Monday works for me'), text.slice(0, 600));
     await shot(page, 'ben-inbox-shows-reply');
     await caption(page, 'One click opens the thread at Cara\'s reply');
+    // Diagnostics for the click-through: every thread read and console error after the click.
+    const threadReads = [];
+    const consoleLines = [];
+    page.on('response', (r) => {
+      const match = new URL(r.url()).pathname.match(/^\/api\/messages\/([^/]+)\/thread$/);
+      if (match) threadReads.push(`${r.request().method()} ${match[1] === fixture.parentId ? 'parent' : match[1] === replyId ? 'reply' : 'other'} ${r.status()}`);
+    });
+    page.on('console', (m) => { if (m.type() === 'error' || m.type() === 'warning') consoleLines.push(m.text().slice(0, 200)); });
+    const replyShown = () => page.getByText('Monday works for me.').first().waitFor({ timeout: 20000 }).then(() => true, () => false);
     await page.getByText(threadTitle).first().click();
     await page.waitForURL((url) => url.searchParams.get('thread') === fixture.parentId);
-    await page.getByText('Monday works for me.').first().waitFor();
-    check('The notice opens the thread with the reply', new URL(page.url()).searchParams.get('message') === replyId, page.url());
+    const opened = await replyShown();
+    check('The notice opens the thread with the reply (in-app navigation)',
+      opened && new URL(page.url()).searchParams.get('message') === replyId,
+      JSON.stringify({ url: page.url(), threadReads, console: consoleLines.slice(-6) }));
+    if (!opened) {
+      await shot(page, 'ben-click-lands-on-channel');
+      await page.reload();
+      check('The same link opens the thread on a fresh page load', await replyShown(), JSON.stringify({ threadReads, console: consoleLines.slice(-6) }));
+    }
     await shot(page, 'ben-opens-thread');
   });
 
