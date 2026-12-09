@@ -218,6 +218,49 @@ test('new text typed before the server accepts the send is kept', async () => {
   }
 });
 
+test('coming back while the send is still in flight shows no copy to send twice, whether it is accepted or fails', async () => {
+  const { context, tab } = await openTab();
+  try {
+    await load(tab);
+    await sendAndLeave(tab, 'Shuttle leaves at two');
+    await show(tab, 'channelA');
+    assert.equal(await text(tab), '', 'back before the answer: no second copy');
+    await tab.evaluate(() => (window as any).__release(true));
+    await tab.waitForFunction(() => (window as any).__sent.length === 1);
+    await show(tab, 'channelB');
+    await show(tab, 'channelA');
+    assert.equal(await text(tab), '', 'accepted: nothing comes back');
+
+    await sendAndLeave(tab, 'Shuttle leaves at three');
+    await show(tab, 'channelA');
+    await tab.evaluate(() => (window as any).__release(false));
+    await tab.waitForTimeout(300);
+    await show(tab, 'channelB');
+    await show(tab, 'channelA');
+    assert.equal(await text(tab), 'Shuttle leaves at three', 'failed: the text is kept for the next visit');
+  } finally {
+    await context.close();
+  }
+});
+
+test('a reload while a send is in flight brings no copy back', async () => {
+  const { context, tab } = await openTab();
+  try {
+    await load(tab);
+    await tab.locator('.deft-editor').click();
+    await tab.keyboard.type('Shuttle leaves at four');
+    await tab.waitForTimeout(600);
+    await tab.evaluate(() => { (window as any).__hold = true; });
+    await tab.keyboard.press('Enter');
+    await tab.waitForFunction(() => typeof (window as any).__release === 'function');
+    await load(tab);
+    assert.equal(await text(tab), '');
+    assert.deepEqual(await drafts(tab), []);
+  } finally {
+    await context.close();
+  }
+});
+
 test('sign-out clears every kept draft in the tab, even one typed just before it', async () => {
   const { context, tab } = await openTab();
   try {
