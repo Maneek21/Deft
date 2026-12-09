@@ -443,7 +443,7 @@ async function journeys() {
 
     // ----------------------------------------------------------------------------- B. laptop left open in a meeting: the alert goes
     await session.go(`${WEB}/chat?space=${rooms.ops}`);
-    stop = startRecording('02-laptop-left-open-alert-goes.webm', { minSeconds: 60, maxSeconds: 120 });
+    stop = startRecording('02a-laptop-left-open.webm', { minSeconds: 60, maxSeconds: 120 });
     let mentionB;
     await check('B. Ben leaves the laptop open on #ops (visible, focused, untouched for over a minute): Ana\'s mention is NOT marked read', async () => {
       await session.step('B1. Ben is in #ops. Cleo Park says good morning; it shows as it arrives.');
@@ -467,6 +467,8 @@ async function journeys() {
       await session.pageShot('03-idle-laptop-shows-the-mention.png');
       return `visible and focused, idle 66 s: #ops read marker stays at ${roomRead(rooms.ops)}, before the mention`;
     });
+    await stop();
+    stop = startRecording('02b-the-alert-goes-and-back-from-the-meeting.webm', { minSeconds: 30, maxSeconds: 120 });
     await check('B. the alert goes to Ben (fast-forwarded): the notification arrives with the sender, the room and the text', async () => {
       const [delivery] = await benDelivery(mentionB);
       const before = windowsOnScreen();
