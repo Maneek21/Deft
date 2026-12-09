@@ -62,3 +62,18 @@ test('an agent named All, Here or Channel never takes the broadcast word', () =>
     assert.deepEqual(result.resolvedUserIds, [], name);
   }
 });
+
+test('a person named All, Here or Channel is that person, never a broadcast', () => {
+  for (const text of ['<@person-1|All> please review', '<@person-1|here> are you in?', '<p><span data-type="mention" data-mention-uuid="person-1">@Channel</span> ok</p>']) {
+    assert.deepEqual(parseBroadcast(text), none, text);
+  }
+  assert.deepEqual(parseBroadcast('<@person-1|All> and @here'), { here: true, all: false });
+});
+
+test('code inside a blockquote is still code; CRLF fences close', () => {
+  for (const text of ['> ~~~\n> @all\n> ~~~', '>     @all', '> > ```\n> > @here\n> > ```']) {
+    assert.deepEqual(parseBroadcast(text), none, JSON.stringify(text));
+  }
+  assert.deepEqual(parseBroadcast('> heads up @all'), { here: false, all: true });
+  assert.deepEqual(parseBroadcast('```\r\n@here\r\n```\r\n@all'), { here: false, all: true });
+});

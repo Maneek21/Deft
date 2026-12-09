@@ -46,16 +46,24 @@ export const BROADCAST_HANDLES = ['here', 'all', 'channel'];
  * @channel is an alias of @all.
  */
 export function parseBroadcast(content: string): { here: boolean; all: boolean } {
-  // An unclosed fence or <pre>/<code> runs to the end; nested tags close from the inside out.
+  // Quote markers go first, so quoted code is still code. An unclosed fence or
+  // <pre>/<code> runs to the end; nested tags close from the inside out, and a
+  // closing tag inside a quoted attribute does not close anything.
   let masked = content
+    .replace(/\r\n?/g, '\n')
+    .replace(/^(?:[ \t]{0,3}>[ \t]?)+/gm, '')
     .replace(/(^|\n) {0,3}((`|~)\3{2,})[\s\S]*?(?:\n {0,3}\2\3*[ \t]*(?=\n|$)|$)/g, '$1 ')
     .replace(/(`+)(?!`)[\s\S]*?(?<!`)\1(?!`)/g, ' ')
     .replace(/^(?: {4}|\t).*$/gm, ' ');
   for (let previous = ''; previous !== masked;) {
     previous = masked;
-    masked = masked.replace(/<(pre|code)\b(?:(?!<\1\b)[\s\S])*?<\/\1\s*>/gi, ' ');
+    masked = masked.replace(/<(pre|code)\b(?:"[^"]*"|'[^']*'|[^'">])*>(?:(?!<\1\b)[\s\S])*?<\/\1\s*>/gi, ' ');
   }
-  masked = masked.replace(/<(?:pre|code)\b[\s\S]*$/i, ' ').replace(/<@(here|all|channel)\|[^>]*>/gi, ' @$1 ');
+  // A person's token or mention chip is that person, whatever its name says.
+  masked = masked.replace(/<(?:pre|code)\b[\s\S]*$/i, ' ')
+    .replace(/<@(here|all|channel)\|[^>]*>|<@[^|>]+\|[^>]*>/gi, (_token, handle?: string) => (handle ? ` @${handle} ` : ' '))
+    .replace(/<span\b[^>]*\bdata-mention-uuid=["']?(?:(here|all|channel)(?=["'\s>]))?[^>]*>[\s\S]*?<\/span>/gi,
+      (_chip, handle?: string) => (handle ? ` @${handle} ` : ' '));
   // As text: inline tags join their neighbours, blocks break words, entities decode once.
   const found = new Set(Array.from(
     toPlainText(masked).matchAll(/(?<![\p{L}\p{N}_@.+-])@(here|all|channel)(?![\p{L}\p{N}_@-]|\.[\p{L}\p{N}])/giu),
