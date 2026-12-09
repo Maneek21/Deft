@@ -169,14 +169,15 @@ async function openNavigation(page, name) {
 
 async function makeSpace(page) {
   await go(page, '/chat');
+  await wait(page.locator('[contenteditable=true]'));
   if (await shown(exact(page, space)).isVisible()) return;
   await openNavigation(page, /^create space$/i);
   const form = page.getByRole('dialog');
-  await shown(form.getByRole('textbox').or(page.getByPlaceholder(/space name/i))).fill(space);
-  const publicOption = form.getByText(/^public$/i);
+  await shown(form.getByRole('textbox').or(page.getByPlaceholder(/space name|e\.g\. engineering/i))).fill(space);
+  const publicOption = control(page, /^public$/i);
   if (await shown(publicOption).isVisible()) await click(publicOption);
-  await click(submit(page, /^create( space)?$/i));
-  await wait(exact(page, space));
+  await click(submit(page, /^Create Space$/));
+  await wait(page.getByLabel(`Message #${space}`));
 }
 
 await mkdir(output, { recursive: true });
@@ -233,18 +234,18 @@ try {
     await wait(exact(page, 'Welcome to your new workspace').or(page.getByText(/^Welcome to your new workspace/i)));
     await shot(page, '-welcome');
     await go(page, '/settings');
-    const name = exact(page, workspace);
-    if (phone) await wait(name);
-    else await wait(exact(page, owner.name));
-    return 'The new workspace opened on its welcome dashboard and the owner could open Settings.';
+    await wait(exact(page, workspace));
+    return 'The new workspace opened on its welcome dashboard and Settings showed the workspace name.';
   });
 
   await check('03-invite-teammate', page, async (shot) => {
     await go(page, '/settings');
     await openNavigation(page, /^(people|members)\b/i);
+    await page.waitForURL((url) => url.pathname === '/settings/members', { timeout: 10_000 });
     await page.getByRole('heading', { name: /^people$/i }).waitFor();
+    await wait(page.getByPlaceholder(/search people/i));
     await shot(page, '-people');
-    await click(exact(page, 'Invite teammate').or(control(page, /invite teammate|invite member|invite people/i)));
+    await click(submit(page, /invite teammate|invite member|invite people/i));
     await shown(email(page)).fill(teammate.email);
     await shot(page, '-form');
     await click(submit(page, /^generate( link| invite)?$/i));
@@ -273,10 +274,9 @@ try {
 
   await check('05-send-first-message', page, async () => {
     await makeSpace(page);
-    if (await shown(exact(page, space)).isVisible()) await click(exact(page, space));
-    const composer = shown(page.locator(editor));
+    const composer = shown(page.getByLabel(`Message #${space}`));
     await composer.fill(message);
-    const send = submit(page, /^(send|send message)$/i);
+    const send = submit(page, /^(send|send message)( from composer toolbar)?$/i);
     if (await shown(send).isVisible()) await click(send);
     else await composer.press('Enter');
     const sent = page.locator(':not([contenteditable=true])').and(exact(page, message));
@@ -293,8 +293,11 @@ try {
     await shown(titleField).fill(title);
     await shown(page.locator(editor)).fill(documentText);
     await click(submit(page, /^(save|create|publish)( page| document)?$/i));
+    const card = control(page, new RegExp(`^${title}`));
+    await click(card);
     await wait(exact(page, documentText));
     await page.reload({ waitUntil: 'domcontentloaded' });
+    if (await shown(card).isVisible()) await click(card);
     await wait(exact(page, title));
     await wait(exact(page, documentText));
     return 'The new document title and text were still visible after reloading.';
