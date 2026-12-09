@@ -1459,7 +1459,9 @@ export function SpaceChat({
           style={{ borderColor: 'var(--border-default, var(--outline-variant))' }}
         >
           {/* Row 1: channel name + topic + actions */}
-          <TabStrip className="h-[48px] items-center relative">
+          {/* The strip fades its last 24 px; the end padding keeps the last
+              button (Knowledge) clear of the fade when nothing overflows. */}
+          <TabStrip className="h-[48px] items-center relative pr-6">
             {!isDm && <Hash size={15} strokeWidth={1.5} style={{ color: 'var(--on-surface-variant)' }} />}
             {renamingSpace ? (
               <input
