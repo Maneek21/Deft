@@ -83,14 +83,16 @@ test('a removed comment joins the words on either side, as the message reads', (
 });
 
 test('whichever starts first wins: markup before a backtick or fence hides it', () => {
+  // #776 r7: the web renders these two as nothing at all (HTML blocks), checked with react-markdown + gfm + sanitize.
+  for (const text of ['<!-- ` --> @all `tail`', '<span data-mention-uuid="person-z">\n```\n</span>\n@all']) {
+    assert.deepEqual(parseBroadcast(text), { here: false, all: false }, JSON.stringify(text));
+  }
   for (const text of [
-    '<!-- ` --> @all `tail`',
     '<code>`</code> @all `tail`',
     '<span data-mention-uuid="person-z">`</span> @all `tail`',
     '<b title="`">Pia</b> @all `tail`',
     '<pre>\n```\n</pre>\n@all',
     '<!--\n~~~\n-->\n@all',
-    '<span data-mention-uuid="person-z">\n```\n</span>\n@all',
   ]) {
     assert.deepEqual(parseBroadcast(text), all, JSON.stringify(text));
   }

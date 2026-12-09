@@ -16,7 +16,8 @@ const cases: Array<[string, string, boolean, boolean]> = [
   ['commented code opener cannot swallow subsequent prose', '<!-- <code title="x"> -->\n@here', true, false],
   ['combining mark continues the word on the left', 'e\u0301@all', false, false],
   ['combining mark continues the word on the right', '@here\u0301after', false, false],
-  ['mixed nested HTML code has no ping but outside text does', '<pre><code title=">">@all</code>@here</pre> @channel', false, true],
+  // #776 r7: the web renders this as nothing at all (an HTML block takes the whole line), checked with react-markdown + gfm + sanitize.
+  ['mixed nested HTML code has no ping but outside text does', '<pre><code title=">">@all</code>@here</pre> @channel', false, false],
 ];
 for (const [label, content, here, all] of cases) {
   test(`R1: ${label}`, () => assert.deepEqual(parseBroadcast(content), { here, all }));

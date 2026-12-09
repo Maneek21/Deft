@@ -5,13 +5,15 @@ import { parseBroadcast, parseMentions } from '../src/lib/mentions.js';
 const cases: Array<[string, string, boolean, boolean]> = [
   ['legacy label quoted greater-than', '<@person-nemi|<b title="x>y">@all</b>>', false, false],
   ['legacy label quoted greater-than plus outside ping', '<@person-nemi|<b title="x>y">@here</b>> @all', false, true],
-  ['comment backtick must not pair with later prose', '<!-- ` --> @all `tail`', false, true],
+  // #776 r7: the web renders this as nothing at all (an HTML block takes the whole line), checked with react-markdown + gfm + sanitize.
+  ['comment backtick must not pair with later prose', '<!-- ` --> @all `tail`', false, false],
   ['code backtick must not pair with later prose', '<code>`</code> @all `tail`', false, true],
   ['person label backtick must not pair with later prose', '<span data-mention-uuid="person-nemi">`</span> @all `tail`', false, true],
   ['attribute backtick must not pair with later prose', '<b title="`">Nemi</b> @all `tail`', false, true],
   ['fence within HTML pre cannot swallow outside prose', '<pre>\n```\n</pre>\n@all', false, true],
   ['fence within comment cannot swallow outside prose', '<!--\n~~~\n-->\n@all', false, true],
-  ['fence within person label cannot swallow outside prose', '<span data-mention-uuid="person-nemi">\n```\n</span>\n@all', false, true],
+  // #776 r7: the web renders this as nothing at all (an HTML block runs to a blank line), checked with react-markdown + gfm + sanitize.
+  ['fence within person label cannot swallow outside prose', '<span data-mention-uuid="person-nemi">\n```\n</span>\n@all', false, false],
   ['code delimiter inside quoted attribute', '<b title="`@all`">Nemi</b> @here', true, false],
   ['fake person identity in quoted attribute', '<span title=" data-mention-uuid=\'all\'">Nemi</span>', false, false],
   ['fake reference identity in quoted attribute', '<span title=" data-deft-ref-kind=person">Nemi</span> @all', false, true],
@@ -23,7 +25,8 @@ const cases: Array<[string, string, boolean, boolean]> = [
   ['nested containers with CRLF and outside ping', '> 2) ~~~text\r\n>    @here\r\n>    ~~~\r\n@all', false, true],
   ['four-tick span containing short runs', '```` one ` @here `` @channel ``` ```` @all', false, true],
   ['empty tag then real broadcast', '<b></b>@all', false, true],
-  ['unfinished quote hides tail', '<span title="x>y @all', false, false],
+  // #776 r7: the web renders this as the text '<span title="x>y @all' (a markdown message), checked with react-markdown + gfm + sanitize.
+  ['unfinished quote hides tail', '<span title="x>y @all', false, true],
   ['native nested chip then real broadcast', '<span data-deft-ref-kind="person" data-deft-ref-id="person-nemi"><span>@here</span> @all</span> @all', false, true],
 ];
 for (const [label, input, here, all] of cases) {

@@ -2,8 +2,10 @@
 // where the reader sees it. Each markdown case below was rendered with the web client's own
 // react-markdown + remark-gfm + rehype-sanitize before it was written down.
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
 import { performance } from 'node:perf_hooks';
 import test from 'node:test';
+import { isRichText } from '../src/lib/broadcast-text.js';
 import { parseBroadcast } from '../src/lib/mentions.js';
 
 const N = { here: false, all: false };
@@ -110,11 +112,48 @@ const cases: [string, string, { here: boolean; all: boolean }][] = [
   ['empty list item', '- @all\n-\n  x', A],
 ];
 
+// A paragraph that holds no handle, reference or chip is not read word by word, but the blocks around it still are:
+// fences, HTML blocks, indented code and containers span blank lines. Each checked with react-markdown + gfm + sanitize.
+const blockCases: [string, string, { here: boolean; all: boolean }][] = [
+  ['a fence spans blank lines', '```\n\nhello\n\n@all\n```', N],
+  ['a tilde fence ends, then a paragraph', '~~~\nhello\n\n@here\n~~~\n\n@all', A],
+  ['a comment spans blank lines', '<!--\n\nhello\n\n@all\n-->', N],
+  ['pre spans blank lines', '<pre>\n\nx\n\n@all\n</pre>', N],
+  ['script spans blank lines', '<script>\n\nhello\n\n@all\n</script>', N],
+  ['style ends, then a paragraph', '<style>\n\nhello\n\n@here\n</style>\n\n@all', A],
+  ['textarea spans blank lines', '<textarea>\n\nx\n\n@all\n</textarea>', N],
+  ['a processing instruction spans blank lines', '<?php\n\nhello\n\n@all\n?>', N],
+  ['a declaration spans blank lines', '<!X\n\nhello\n\n@all\n>', N],
+  ['CDATA spans blank lines', '<![CDATA[\n\nhello\n\n@all\n]]>', N],
+  ['indented code spans blank lines', '    code\n\n    @all', N],
+  ['a fence ends with its quote', '> ```\n> x\n\n@all', A],
+  ['a fence in a list item spans blank lines', '- ```\n\n  hello\n\n  @all\n  ```', N],
+  ['a fence ends with its list item, then a skipped paragraph, then a broadcast', '- ```\n  x\n\nhello\n\n@all', A],
+  ['a quote keeps its paragraphs', '> hello\n>\n> @all', A],
+];
+cases.push(...blockCases);
+
 for (const [name, input, expected] of cases) {
   test(`r7 ${name}`, () => {
     assert.deepEqual(parseBroadcast(input), expected, JSON.stringify(input));
   });
 }
+
+// The server must read a message as rich text exactly when the web does. The web's two renderers each hold the rule
+// inline, so the test reads it from their source and runs it beside the server's on the same inputs.
+test('the rich-text rule is the web client\'s own', () => {
+  const inputs = ['<p>@all</p>', '<b>x</b>', '</p>', '<i class="x">', '<P>x</P>', '<a\thref="x">', '<a\n>', '<pre>x</pre>',
+    '<span>x</span>', '<div>@all</div>', '<!-- x -->', '<@u|x>', 'x <p>y</p>', '<x <b>', '<br/>', '<1>', '< p>', '',
+    '<', '<p', '<code>a</code><b>', '@all <p>', '<\u212A>', '<pre>\n<p>\n</pre>'];
+  for (const file of ['space-chat.tsx', 'thread-panel.tsx']) {
+    const source = readFileSync(new URL(`../../web/src/components/${file}`, import.meta.url), 'utf8');
+    const found = /const isHtml = (\w+)\.startsWith\('<'\) && \/(.+?)\/([a-z]*)\.test\(\1\);/.exec(source);
+    assert.ok(found, `${file} still decides rich text in one line the test can read`);
+    const pattern = new RegExp(found[2]!, found[3]);
+    const web = (text: string) => text.startsWith('<') && pattern.test(text);
+    for (const input of inputs) assert.equal(isRichText(input), web(input), `${file}: ${JSON.stringify(input)}`);
+  }
+});
 
 // Every shape from rounds 5 and 6, and the new markdown ones: 1,000,000 characters under 100 ms each.
 const SHAPES = ['[', '](', '[a](', '[a](b "', '![x](', '[a]: ', '[a][', '<template>', '<template></template>',
@@ -132,11 +171,22 @@ test('every shape costs time in proportion to its length: 1,000,000 characters u
   inputs.push(['"[x](<" + text', '[x](<' + 'a'.repeat(1_000_000)]);
   inputs.push(['a definition label', '[' + 'a'.repeat(1_000_000)]);
   inputs.push(['nested lists then blank lines', '- '.repeat(250_000) + 'a' + '\n'.repeat(500_000)]);
+  // A paragraph without a handle, a reference or a chip is skipped, so each shape is timed again with one in it.
+  const withHandle: [string, string][] = SHAPES.map((shape) => [JSON.stringify(shape + '@all '), (shape + '@all ').repeat(Math.ceil(1_000_000 / (shape.length + 5)))]);
+  withHandle.push(...inputs.slice(SHAPES.length).map(([name, content]): [string, string] => [`"@all " + ${name}`, '@all ' + content]));
+  inputs.push(...withHandle);
   for (const [, content] of inputs.slice(0, 5)) parseBroadcast(content); // warm up
+  const slow: string[] = [];
+  const timings: [number, string][] = [];
   for (const [name, content] of inputs) {
     const started = performance.now();
     parseBroadcast(content);
     const took = performance.now() - started;
-    assert.ok(took < 100, `${name} took ${took.toFixed(1)} ms at 1 MB`);
+    timings.push([took, name]);
+    if (took >= 100) slow.push(`${name} took ${took.toFixed(1)} ms at 1 MB`);
   }
+  // Every time in the log, slowest first, so a run shows how close each shape is to the limit.
+  timings.sort((a, b) => b[0] - a[0]);
+  console.log(timings.map(([took, name]) => `${took.toFixed(1).padStart(7)} ms  ${name}`).join('\n'));
+  assert.deepEqual(slow, []);
 });

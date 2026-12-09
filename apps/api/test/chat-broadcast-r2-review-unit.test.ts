@@ -67,10 +67,12 @@ test('a legacy chip with a ">" inside a quoted attribute is that person', () => 
     'the broadcast chip itself');
 });
 
-test('an unfinished tag hides the rest of the message, as a browser shows it', () => {
-  for (const text of ['<b title="@all', 'see <i class="x" @here', 'note <!-- @all']) {
-    assert.deepEqual(parseBroadcast(text), none, text);
-  }
+test('an unfinished tag hides the rest of a rich-text message; in a markdown message it is text', () => {
+  assert.deepEqual(parseBroadcast('<b title="@all'), none, 'a rich-text message');
+  // #776 r7: these two are markdown messages. The web renders them as the text 'see <i class="x" @here' and
+  // 'note <!-- @all', checked with react-markdown + gfm + sanitize.
+  assert.deepEqual(parseBroadcast('see <i class="x" @here'), { here: true, all: false });
+  assert.deepEqual(parseBroadcast('note <!-- @all'), { here: false, all: true });
   assert.deepEqual(parseBroadcast('a < b and @all'), { here: false, all: true }, 'a "<" that starts no tag is text');
 });
 
