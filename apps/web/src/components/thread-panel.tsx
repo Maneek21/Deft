@@ -21,7 +21,8 @@ import { formatMessageTime } from '@/lib/time';
 import { EmojiPicker } from './emoji-picker';
 import { RichComposer } from './rich-composer';
 import { UploadProgress, useFileUpload } from './file-upload';
-import { ProtectedDownload } from './protected-file';
+import { ProtectedDownload, ProtectedImage } from './protected-file';
+import { Lightbox } from './lightbox';
 import { AgentActionCard, type AgentAction } from './agent-action-card';
 import { useRetainedApprovalFailures } from '@/hooks/use-retained-approval-failures';
 import { AgentMessageBlocks, type AgentMessageBlocksProps } from './agent-message-blocks';
@@ -92,7 +93,7 @@ function formatAttachmentSize(bytes: number): string {
   return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
 }
 
-function ThreadMessageFiles({ files }: { files?: FileAttachment[] }) {
+function ThreadMessageFiles({ files, onImageClick }: { files?: FileAttachment[]; onImageClick: (src: string) => void }) {
   if (!files?.length) return null;
   const uniqueFiles = Array.from(files.reduce((byId, file) => {
     if (!byId.has(file.id)) byId.set(file.id, file);
@@ -100,7 +101,15 @@ function ThreadMessageFiles({ files }: { files?: FileAttachment[] }) {
   }, new Map<string, FileAttachment>()).values());
   return (
     <div className="flex flex-wrap gap-2 mt-2">
-      {uniqueFiles.map((file) => (
+      {uniqueFiles.map((file) => file.type.startsWith('image/') ? (
+        <ProtectedImage
+          key={file.id}
+          file={file}
+          onOpen={onImageClick}
+          buttonClassName="rounded-lg overflow-hidden"
+          className="max-w-full max-h-[300px] object-cover"
+        />
+      ) : (
         <ProtectedDownload
           key={file.id}
           file={file}
@@ -255,6 +264,11 @@ export function ThreadPanel({ parentMessage, spaceId, onClose }: Props) {
   const deftyWork = useDeftyWorking(spaceId, sessionCacheScope);
   const router = useRouter();
   const [replies, setReplies] = useState<Message[]>([]);
+  // An open picture belongs to its thread: another thread never shows it.
+  const [lightbox, setLightbox] = useState<{ threadId: string; src: string } | null>(null);
+  const lightboxSrc = lightbox?.threadId === messageId ? lightbox.src : null;
+  // Leaving a thread closes its picture, so coming back never reopens it.
+  useEffect(() => { setLightbox(null); }, [messageId]);
   const [loading, setLoading] = useState(true);
   const [emojiPickerMsgId, setEmojiPickerMsgId] = useState<string | null>(null);
   const repliesEndRef = useRef<HTMLDivElement>(null);
@@ -521,14 +535,14 @@ export function ThreadPanel({ parentMessage, spaceId, onClose }: Props) {
     };
   }, [messageId, pendingBySpaceKey, scrollToBottom, failLatestRead]);
 
-  // Escape to close
+  // Escape to close; an open picture closes first.
   useEffect(() => {
     function handleKey(e: KeyboardEvent) {
-      if (e.key === 'Escape') closeThread();
+      if (e.key === 'Escape' && !lightboxSrc) closeThread();
     }
     document.addEventListener('keydown', handleKey);
     return () => document.removeEventListener('keydown', handleKey);
-  }, [closeThread]);
+  }, [closeThread, lightboxSrc]);
 
   const handleRichSend = async (html: string, _text: string) => {
     const requestMessageId = messageId;
@@ -673,7 +687,7 @@ export function ThreadPanel({ parentMessage, spaceId, onClose }: Props) {
                 )}
               </div>
 
-              <ThreadMessageFiles files={messageFiles} />
+              <ThreadMessageFiles files={messageFiles} onImageClick={(src) => setLightbox({ threadId: messageId, src })} />
 
               {renderPendingActions(msg.id)}
 
@@ -849,6 +863,7 @@ export function ThreadPanel({ parentMessage, spaceId, onClose }: Props) {
           spaceId={spaceId}
         />
       </div>
+      {lightboxSrc && <Lightbox src={lightboxSrc} alt="Image preview" onClose={() => setLightbox(null)} />}
     </div>
   );
 }

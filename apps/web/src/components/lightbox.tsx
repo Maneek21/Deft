@@ -25,6 +25,7 @@ export function Lightbox({ src, alt, onClose }: Props) {
       onClick={onClose}
     >
       <button
+        aria-label="Close image preview"
         onClick={onClose}
         className="absolute top-4 right-4 p-2 rounded-full text-white/80 hover:text-white transition-colors"
         style={{ background: 'rgba(255, 255, 255, 0.1)' }}
