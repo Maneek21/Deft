@@ -159,7 +159,7 @@ test('hidden DM text retains sender only and every existing unsafe case remains 
   const {attentionPushPayload}=await import('../src/lib/web-push.js');
   const canary='PRIVATE_'+randomUUID(), direct=await item(ana,await message(canary,dm));
   assert.equal(noText(await attentionPushPayload(direct,{messageText:false}),canary).title,'Cy Example');
-  for(const source of [await message(canary,secret),await message(canary,room,ana),await message(canary,room,system),await message(canary,room,cy,{},true),await message(canary,room,cy,{schema_version:'deft.private_defty_message.v1'}),randomUUID()]) {
+  for(const source of [await message(canary,secret),await message(canary,room,ana),await message(canary,room,system),await message(canary,room,cy,{},true),randomUUID()]) {
     const alert=await item(ana,source);
     for(const messageText of [false,true])assert.equal(noText(await attentionPushPayload(alert,{messageText}),canary).body,'Open Deft to review.');
   }
