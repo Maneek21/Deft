@@ -1,0 +1,129 @@
+import assert from 'node:assert/strict';
+import { randomUUID } from 'node:crypto';
+import test, { after } from 'node:test';
+import { and, eq } from 'drizzle-orm';
+import { moduleRecords, orgMembers, orgs, users } from '@deft/db/schema';
+import { db, closeDb } from '../src/lib/db.js';
+import {
+  backfillDefaultModuleRecordSearch,
+  createModuleRecord,
+  humanModuleActor,
+  installModuleFromManifest,
+  updateModuleRecord,
+} from '../src/lib/module-service.js';
+import { searchAuthorizedModuleResources } from '../src/lib/resource-search-service.js';
+import { safeTestDatabaseUrl } from './fixtures/safe-test-database.js';
+
+// An App whose file has no search block: its records are still found by
+// their title (a text field named "title" or "name", else the first field) in
+// Ctrl K and the task's record picker, which both search through
+// searchAuthorizedModuleResources. Nothing else of the record is searched.
+// Records saved before this are given their title by a backfill.
+
+const canRun = Boolean(safeTestDatabaseUrl());
+after(closeDb);
+
+const manifest = {
+  schema_version: '1',
+  id: 'com.example.default-search',
+  slug: 'default-search',
+  version: '1.0.0',
+  name: 'Boat register',
+  collections: [{
+    key: 'boats',
+    name: 'Boats',
+    // No search block. "code" comes first; "name" is the title.
+    fields: [
+      { key: 'code', label: 'Code', type: 'text' },
+      { key: 'name', label: 'Name', type: 'text', required: true },
+      { key: 'notes', label: 'Notes', type: 'long_text' },
+    ],
+  }],
+};
+
+async function seed() {
+  const orgId = randomUUID();
+  const ownerId = randomUUID();
+  await db.insert(orgs).values({ id: orgId, name: 'Default search', slug: `default-search-${orgId}` });
+  await db.insert(users).values({ id: ownerId, name: 'Made-up owner', email: `${ownerId}@example.test` });
+  await db.insert(orgMembers).values({ id: randomUUID(), org_id: orgId, user_id: ownerId, role: 'owner', is_active: true });
+  const actor = humanModuleActor({ orgId, userId: ownerId, role: 'owner', source: 'rest' });
+  const installed = await installModuleFromManifest(actor, manifest, { source: 'sideloaded' });
+  const create = async (data: Record<string, string>) => (await createModuleRecord(actor, {
+    module_id: installed.module_id,
+    collection_key: 'boats',
+    data,
+    relations: {},
+    expected_manifest_digest: installed.manifest_digest,
+    idempotency_key: randomUUID(),
+  })).record!;
+  return { orgId, actor, installed, create };
+}
+
+const titles = async (actor: ReturnType<typeof humanModuleActor>, query: string) => (
+  (await searchAuthorizedModuleResources(actor, { query, limit: 25 })).items.map((item) => item.title)
+);
+
+test('a record of an App without a search block is found by its name, and named by it', { skip: !canRun }, async () => {
+  const { actor, create } = await seed();
+  const record = await create({ code: 'BT-17', name: 'Saltmarsh Wren', notes: 'Hull repainted with copperline' });
+  const hits = await searchAuthorizedModuleResources(actor, { query: 'Saltmarsh', limit: 25 });
+  assert.equal(hits.items.length, 1);
+  assert.equal(hits.items[0]!.record_id, record.id);
+  assert.equal(hits.items[0]!.title, 'Saltmarsh Wren');
+  assert.equal(hits.items[0]!.module_name, 'Boat register');
+  assert.deepEqual(await titles(actor, 'saltmarsh wren'), ['Saltmarsh Wren']);
+});
+
+test('only the title is searched: other fields are not', { skip: !canRun }, async () => {
+  const { actor, create } = await seed();
+  await create({ code: 'BT-18', name: 'Copper Finch', notes: 'Keel inspected by the yardmaster' });
+  assert.deepEqual(await titles(actor, 'yardmaster'), []);
+  assert.deepEqual(await titles(actor, 'BT-18'), []);
+});
+
+test('an edit keeps the record found under its new name', { skip: !canRun }, async () => {
+  const { actor, installed, create } = await seed();
+  const record = await create({ name: 'Grey Heron' });
+  await updateModuleRecord(actor, {
+    record_id: record.id,
+    patch: { name: 'Grey Heron II' },
+    unset_fields: [],
+    relations: {},
+    expected_revision: record.revision,
+    expected_manifest_digest: installed.manifest_digest,
+    idempotency_key: randomUUID(),
+  });
+  assert.deepEqual(await titles(actor, 'Heron'), ['Grey Heron II']);
+});
+
+test('another workspace never finds them', { skip: !canRun }, async () => {
+  const { create } = await seed();
+  await create({ name: 'Marram Tern' });
+  const other = await seed();
+  assert.deepEqual(await titles(other.actor, 'Marram'), []);
+});
+
+test('records saved before are given their title once, keeping revision and last edit', { skip: !canRun }, async () => {
+  const { orgId, actor, create } = await seed();
+  const record = await create({ code: 'BT-20', name: 'Sandpiper Rose', notes: 'Older record' });
+  // As saved before this change: no search title.
+  await db.update(moduleRecords).set({ search_title: '', search_subtitle: null, search_text: '' })
+    .where(and(eq(moduleRecords.org_id, orgId), eq(moduleRecords.id, record.id)));
+  const [before] = await db.select().from(moduleRecords).where(and(eq(moduleRecords.org_id, orgId), eq(moduleRecords.id, record.id)));
+  assert.deepEqual(await titles(actor, 'Sandpiper'), []);
+
+  assert.ok(await backfillDefaultModuleRecordSearch(2) >= 1);
+  const [afterRow] = await db.select().from(moduleRecords).where(and(eq(moduleRecords.org_id, orgId), eq(moduleRecords.id, record.id)));
+  assert.equal(afterRow!.search_title, 'Sandpiper Rose');
+  assert.equal(afterRow!.search_text, 'Sandpiper Rose');
+  assert.equal(afterRow!.revision, before!.revision);
+  assert.equal(afterRow!.updated_at.toISOString(), before!.updated_at.toISOString());
+  assert.deepEqual(await titles(actor, 'Sandpiper'), ['Sandpiper Rose']);
+
+  // A second pass finds nothing more of this record to do.
+  await backfillDefaultModuleRecordSearch();
+  const [again] = await db.select().from(moduleRecords).where(and(eq(moduleRecords.org_id, orgId), eq(moduleRecords.id, record.id)));
+  assert.equal(again!.search_title, 'Sandpiper Rose');
+  assert.equal(again!.revision, before!.revision);
+});

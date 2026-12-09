@@ -1,5 +1,6 @@
 import {
   MODULE_LIMITS,
+  moduleCollectionTitleFieldKey,
   digestSupportedModuleManifest as digestModuleManifest,
   parseSupportedDeftModuleManifest as parseDeftModuleManifest,
   parseSupportedDeftModuleManifestJson as parseDeftModuleManifestJson,
@@ -338,7 +339,7 @@ export function normalizeModuleManifest(value: unknown, _fallbackSlug = ''): Mod
           targetResourceType: asString(asRecord(rawField.target).resource_type),
         };
       }),
-      titleField: collection.search?.title_field ?? collection.fields[0]?.key ?? null,
+      titleField: moduleCollectionTitleFieldKey(collection),
       subtitleFields: collection.search?.subtitle_fields ?? [],
       ...(collection.latest_related?.length ? { hasRelatedLatest: true } : {}),
       views: (collection.views ?? []).map((view) => {

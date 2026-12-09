@@ -7,6 +7,7 @@ import {
   asc,
   desc,
   eq,
+  gt,
   inArray,
   or,
   sql,
@@ -66,6 +67,7 @@ import {
   parseModuleRecordData,
   projectModuleRecordDisplayTitle,
   projectModuleRecordSearch,
+  moduleCollectionTitleFieldKey,
   validateModuleFieldValue,
   type DeftModuleManifest as DeftModuleManifestV1,
   type ModuleActor,
@@ -319,6 +321,54 @@ async function verifyManifest(version: VersionRow): Promise<DeftModuleManifestV1
     throw new Error(`Module manifest digest mismatch for version ${version.id}`);
   }
   return manifest;
+}
+
+/** Records of an App without a search block, saved before such records were
+ * searched by their title (moduleCollectionTitleFieldKey), have an empty
+ * search title. Give each its title once, in batches, keeping its revision
+ * and when it was last edited. A record saved meanwhile is skipped: its save
+ * already gave it a title. Returns how many records it updated. */
+export async function backfillDefaultModuleRecordSearch(batchSize = 500): Promise<number> {
+  const manifests = new Map<string, DeftModuleManifestV1 | null>();
+  let afterId = '';
+  let updated = 0;
+  for (;;) {
+    const rows = await db.select({ record: moduleRecords, version: moduleVersions })
+      .from(moduleRecords)
+      .innerJoin(moduleInstallations, and(
+        eq(moduleInstallations.org_id, moduleRecords.org_id),
+        eq(moduleInstallations.id, moduleRecords.installation_id),
+      ))
+      .innerJoin(moduleVersions, installationJoinCondition())
+      .where(and(eq(moduleRecords.search_title, ''), gt(moduleRecords.id, afterId)))
+      .orderBy(asc(moduleRecords.id))
+      .limit(batchSize);
+    if (rows.length === 0) return updated;
+    for (const { record, version } of rows) {
+      if (!manifests.has(version.id)) manifests.set(version.id, await verifyManifest(version).catch(() => null));
+      const manifest = manifests.get(version.id);
+      let projection: ReturnType<typeof projectModuleRecordSearch> = null;
+      try {
+        projection = manifest ? projectModuleRecordSearch(manifest, record.collection_key, record.data) : null;
+      } catch {
+        // A record the active version no longer fits keeps its empty title until it is edited.
+      }
+      if (!projection?.title) continue;
+      const saved = await db.update(moduleRecords).set({
+        search_title: projection.title,
+        search_subtitle: projection.subtitle,
+        search_text: projection.text,
+        updated_at: record.updated_at,
+      }).where(and(
+        eq(moduleRecords.org_id, record.org_id),
+        eq(moduleRecords.id, record.id),
+        eq(moduleRecords.revision, record.revision),
+        eq(moduleRecords.search_title, ''),
+      )).returning({ id: moduleRecords.id });
+      updated += saved.length;
+    }
+    afterId = rows[rows.length - 1]!.record.id;
+  }
 }
 
 async function findInstallation(
@@ -766,7 +816,7 @@ function misfitTitle(
   data: unknown,
   recordId: string,
 ): string {
-  const key = collection?.search?.title_field ?? collection?.fields[0]?.key;
+  const key = collection ? moduleCollectionTitleFieldKey(collection) : undefined;
   const value = key && data && typeof data === 'object' ? (data as Record<string, unknown>)[key] : undefined;
   const text = typeof value === 'string' || typeof value === 'number' ? String(value) : '';
   return cleanIssueLabel(text, 60) ?? `Record ${recordId.slice(0, 8)}`;
@@ -4624,7 +4674,7 @@ export async function searchModuleRecords(
   for (const row of selected) {
     const manifest = manifests.get(row.version.id)!;
     const collection = manifest.collections.find((candidate) => candidate.key === row.record.collection_key);
-    if (!collection?.search) continue;
+    if (!collection) continue;
     const snippet = row.record.search_text
       ? row.record.search_text.slice(0, 280)
       : row.record.search_subtitle;

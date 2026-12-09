@@ -29,6 +29,7 @@ import {
   parseModuleRecordResourceId,
   projectModuleRecordDisplayTitle,
   projectModuleRecordSearch,
+  moduleCollectionTitleFieldKey,
   validateModuleRecordData,
 } from '../src/modules.js';
 import {
@@ -602,10 +603,38 @@ describe('module record validation and search projection', () => {
     assert.doesNotMatch(projection?.text ?? '', /private note/);
   });
 
-  test('returns null when a collection does not opt into global search', () => {
+  test('without a search block, a record is found by its title only', () => {
     const manifest = contactsManifest();
     delete manifest.collections[0]!.search;
-    assert.equal(projectModuleRecordSearch(manifest, 'contacts', { name: 'Ada' }), null);
+    assert.deepEqual(
+      projectModuleRecordSearch(manifest, 'contacts', { name: 'Ada', company: 'Analytical Engines Ltd', status: 'customer' }),
+      { title: 'Ada', subtitle: null, text: 'Ada' },
+    );
+    assert.equal(projectModuleRecordSearch(manifest, 'contacts', { name: '   ' }), null);
+  });
+
+  test('without a search block, a text field named "title" or "name" is the title, else the first field', () => {
+    const manifest = contactsManifest();
+    const collection = manifest.collections[0]!;
+    delete collection.search;
+    // The first field is no longer the name: the field keyed "name" still is.
+    collection.fields = [collection.fields[1]!, collection.fields[0]!, ...collection.fields.slice(2)];
+    assert.equal(moduleCollectionTitleFieldKey(collection), 'name');
+    const data = { name: 'Ada', company: 'Analytical Engines Ltd' };
+    assert.equal(projectModuleRecordSearch(manifest, 'contacts', data)?.title, 'Ada');
+    assert.equal(projectModuleRecordDisplayTitle(manifest, 'contacts', data), 'Ada');
+    // Labelled "Title" under another key.
+    assert.equal(moduleCollectionTitleFieldKey({ fields: [
+      { key: 'code', label: 'Code', type: 'text' }, { key: 'heading', label: 'Title', type: 'text' },
+    ] }), 'heading');
+    // A select called "name" is not a title field; with no text title, the first field is.
+    assert.equal(moduleCollectionTitleFieldKey({ fields: [
+      { key: 'code', label: 'Code', type: 'text' }, { key: 'name', label: 'Name', type: 'single_select' },
+    ] }), 'code');
+    // A declared search block always decides.
+    assert.equal(moduleCollectionTitleFieldKey({ search: { title_field: 'code' }, fields: [
+      { key: 'name', label: 'Name', type: 'text' }, { key: 'code', label: 'Code', type: 'text' },
+    ] }), 'code');
   });
 
   test('uses the first declared field for host display when search is omitted', () => {
