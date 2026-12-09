@@ -5,8 +5,58 @@
       "here": false,
       "all": false
     },
-    "reason": "Inline HTML: the API reads a raw tag as rich text reads it (a tag ends a run of text; pre, code and script hide what follows), while the web leaves raw HTML out.",
-    "covers": "<(?:[A-Za-z][A-Za-z0-9-]*(?:[\\s/>]|$)|/[A-Za-z]|!|\\?)"
+    "reason": "A raw pre, code, script, style or textarea tag inside a paragraph: the API hides what follows it, as rich text does; the web leaves the tag out and shows the text.",
+    "covers": "<(?:pre|code|script|style|textarea)(?:\\s[^<>]*)?>[^@]{0,3}{H}",
+    "api": "quieter"
+  },
+  {
+    "input": "_[@all<pre>]()",
+    "mirror": {
+      "here": false,
+      "all": true
+    },
+    "reason": "A raw tag inside a link's or image's text, after the handle: the API does not read the brackets as a link; the web does.",
+    "covers": "\\[{H}<[a-z][a-z0-9-]*>[^\\]\\n]*\\]\\(",
+    "api": "louder"
+  },
+  {
+    "input": "@all<pre>``r``",
+    "mirror": {
+      "here": false,
+      "all": true
+    },
+    "reason": "A raw pre, code, script, style or textarea tag right after the handle: the API hides the marks that follow it; the web reads them.",
+    "covers": "{H}[^\\s<]{0,2}<(?:pre|code|script|style|textarea)>"
+  },
+  {
+    "input": "@<e>all",
+    "mirror": {
+      "here": false,
+      "all": false
+    },
+    "reason": "A raw tag inside a word: the API ends a run of text at the tag; the web leaves the tag out and joins the word.",
+    "covers": "(?:@|&#0*64;|&#x0*40;|&commat;)[a-z]*<[a-z][a-z0-9-]*>[a-z]+",
+    "api": "quieter"
+  },
+  {
+    "input": "</pre>\n@all",
+    "mirror": {
+      "here": false,
+      "all": true
+    },
+    "reason": "A line that starts with a closing tag or CDATA opens an HTML block on the web, which hides the next line; the API reads that line.",
+    "covers": "^(?:</[a-z][a-z0-9-]*>|<!\\[CDATA\\[[^\\n]*)\\n[^\\n]*{H}",
+    "api": "louder"
+  },
+  {
+    "input": ",<?@channel>a",
+    "mirror": {
+      "here": false,
+      "all": true
+    },
+    "reason": "A handle inside an unfinished processing instruction that the web links as an address: the API reads the handle.",
+    "covers": "<\\?{H}",
+    "api": "louder"
   },
   {
     "input": "@here<ps:>",
@@ -14,8 +64,8 @@
       "here": true,
       "all": false
     },
-    "reason": "A link the web will not open shows only its text, with no break around it; the API ends a run of text at the link.",
-    "covers": "<(?!(?:https?|mailto):)[A-Za-z][A-Za-z0-9+.-]{1,31}:[^\\s<>]*>"
+    "reason": "A link the web will not open, next to or around the handle: the web shows only its text, with no break around it; the API ends a run of text at the link.",
+    "covers": "{H}_?<(?!(?:https?|mailto):)[a-z][a-z0-9+.-]{1,31}:[^\\s<>]*>|<(?!(?:https?|mailto):)[a-z][a-z0-9+.-]{1,31}:[^\\s<>]*>_?{H}|<(?!(?:https?|mailto):)[a-z][a-z0-9+.-]{1,31}:[^\\s<>]*{H}[^\\s<>]*>|@<(?:here|all|channel):[^\\s<>]*>"
   },
   {
     "input": "@here<x@v>",
@@ -23,8 +73,8 @@
       "here": true,
       "all": false
     },
-    "reason": "An address in angle brackets: the web links it, the API reads the brackets as a tag.",
-    "covers": "<[^\\s<>@]*@[^\\s<>]*>"
+    "reason": "An address in angle brackets, next to or around the handle: the web links it, the API reads the brackets as a tag.",
+    "covers": "{H}<[^\\s<>@]*@[^\\s<>]*>|<[^\\s<>@]*{H}>|<[^\\s<>@]*@[^\\s<>]*>{H}"
   },
   {
     "input": "@all.@.L",
@@ -33,7 +83,7 @@
       "all": true
     },
     "reason": "A bare address with a dot beside its @: the web's address finder links it, the API's does not.",
-    "covers": "\\.@|@\\."
+    "covers": "{H}\\.@\\.|_@\\.[a-z]"
   },
   {
     "input": "http://a/@all&#64;",
@@ -41,8 +91,8 @@
       "here": false,
       "all": false
     },
-    "reason": "Bare web addresses: what the web's address finder keeps as written inside an address (references, backslashes, brackets) differs from the API's reading.",
-    "covers": "(?:[Hh][Tt][Tt][Pp][Ss]?://|[Ww][Ww][Ww]\\.)"
+    "reason": "A handle inside, right after or right before a bare web address: what the web's address finder keeps as written there (references, backslashes, brackets, emphasis and code marks) differs from the API's reading.",
+    "covers": "(?:https?://|www\\.)[^\\s<]*{H}|{H}[~*_]?(?:https?://|www\\.)|[*_]{H}[^\\n]*(?:https?://|www\\.)[^\\s<]*[*_]"
   },
   {
     "input": "http://l\\@all",
@@ -58,8 +108,19 @@
       "here": true,
       "all": false
     },
-    "reason": "A footnote definition the web does not show: the API reads its text.",
-    "covers": "\\[\\^[^\\]]*\\]:"
+    "reason": "A footnote definition the web does not show (no space after its colon, or a handle as its label): the API reads its text.",
+    "covers": "\\[\\^[^\\]\\n]*\\]:[^\\n]{0,3}{H}|{H}\\[\\^[^\\]\\n]*\\]\\n\\[\\^[^\\]\\n]*\\]:|\\[\\^{H}\\]:",
+    "api": "louder"
+  },
+  {
+    "input": "[^1]:\n@all",
+    "mirror": {
+      "here": false,
+      "all": false
+    },
+    "reason": "A line that holds only a footnote label and colon: the web and the API end the paragraph or code span around it differently.",
+    "covers": "\\[\\^[^\\]\\n]*\\]:\\n{H}|{H}\\n\\[\\^[^\\]\\n]*\\]:",
+    "api": "quieter"
   },
   {
     "input": "~ @here*p;~*~",
@@ -67,8 +128,8 @@
       "here": false,
       "all": false
     },
-    "reason": "Strikethrough and emphasis marks that cross: the web pairs whichever kind comes first in the paragraph first, the API pairs both kinds in one list.",
-    "covers": "~[*_]|[*_]~"
+    "reason": "Strikethrough and emphasis marks that cross around the handle: the web pairs whichever kind comes first in the paragraph first, the API pairs both kinds in one list.",
+    "covers": "~[*_~]*{H}[^\\n]{0,2}~|{H}[*_][^\\n]{0,4}~[*_]~|[*_]~[*_]~{H}"
   },
   {
     "input": "    x\n> -\n    @all",

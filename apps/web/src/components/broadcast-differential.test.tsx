@@ -2,7 +2,11 @@
 // reader, on generated messages. The API reads markdown by hand; this test keeps the two in step.
 // A message where they differ fails the test, unless its shortest form is one of the known
 // differences from the web's reader listed in broadcast-differential-known.json, or of a kind
-// one of them covers.
+// one of them covers (a pattern that ties a broadcast word to the construct, and which reader
+// shows more).
+//
+// The work is fixed: a set number of messages from a fixed seed, and a set number of cuts per
+// difference, so every run reads the same messages and takes about the same time.
 //
 // The web side is NativeMentionMarkdown without the chat highlight (the highlight cuts text into
 // pieces of its own), read with the API reader's own rule: a broadcast word counts where it shows
@@ -20,10 +24,12 @@ import { isRichText, parseBroadcast } from '../../../api/src/lib/broadcast-text'
 type Broadcast = { here: boolean; all: boolean };
 /**
  * A known difference: a short input, what the API reads there, and why. `covers`, when present, is
- * a pattern for the shortest forms of the same kind: a generated difference whose shortest form
- * matches it counts as this one.
+ * a pattern for the shortest forms of the same kind, where `{H}` stands for a broadcast word
+ * (written plainly or as a reference); `api` says which reader shows more there: "louder" when
+ * only the API counts a word, "quieter" when only the web shows one. A generated difference counts
+ * as this one only when its shortest form matches the pattern and the readers differ that way.
  */
-type Known = { input: string; mirror: Broadcast; reason: string; covers?: string };
+type Known = { input: string; mirror: Broadcast; reason: string; covers?: string; api?: 'louder' | 'quieter' };
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const webRoot = path.resolve(here, '../..');
@@ -176,13 +182,23 @@ const markdownOnly = (input: string) => !isRichText(input) && !input.includes('<
 
 const known: Known[] = JSON.parse(readFileSync(path.join(here, 'broadcast-differential-known.json'), 'utf8'));
 const knownByInput = new Map(known.map(entry => [entry.input, entry]));
-const knownKinds = known.flatMap(entry => (entry.covers ? [{ entry, pattern: new RegExp(entry.covers, 'u') }] : []));
+const HANDLE = '(?:@|&#0*64;|&#x0*40;|&commat;)(?:here|all|channel)';
+const kindPattern = (covers: string) => new RegExp(covers.replaceAll('{H}', HANDLE), 'iu');
+const knownKinds = known.flatMap(entry => (entry.covers ? [{ entry, pattern: kindPattern(entry.covers) }] : []));
+
+/** Which way the API's reading differs from the web's: louder, quieter, or both (two words). */
+function direction(api: Broadcast, web: Broadcast): 'louder' | 'quieter' | 'mixed' {
+  const louder = (api.here && !web.here) || (api.all && !web.all);
+  const quieter = (web.here && !api.here) || (web.all && !api.all);
+  return louder && quieter ? 'mixed' : louder ? 'louder' : 'quieter';
+}
 
 /** The known difference a shortest form belongs to, if any. */
-function knownFor(short: string): Known | undefined {
+function knownFor(short: string, api: Broadcast, web: Broadcast): Known | undefined {
   const entry = knownByInput.get(short);
-  if (entry && same(parseBroadcast(short), entry.mirror)) return entry;
-  return knownKinds.find(kind => kind.pattern.test(short))?.entry;
+  if (entry && same(api, entry.mirror)) return entry;
+  const way = direction(api, web);
+  return knownKinds.find(kind => kind.pattern.test(short) && (!kind.entry.api || kind.entry.api === way))?.entry;
 }
 
 test('the known differences list is well formed', () => {
@@ -196,8 +212,9 @@ test('the known differences list is well formed', () => {
     assert.ok(typeof entry.reason === 'string' && entry.reason.trim() && !entry.reason.includes('\n'),
       `one line of reason for ${JSON.stringify(entry.input)}`);
     if (entry.covers !== undefined) {
-      assert.ok(new RegExp(entry.covers, 'u').test(entry.input), `the pattern must cover its own input: ${JSON.stringify(entry.input)}`);
+      assert.ok(kindPattern(entry.covers).test(entry.input), `the pattern must cover its own input: ${JSON.stringify(entry.input)}`);
     }
+    assert.ok(entry.api === undefined || entry.api === 'louder' || entry.api === 'quieter', `api is louder or quieter: ${JSON.stringify(entry.input)}`);
   }
 });
 
@@ -207,6 +224,7 @@ for (const entry of known) {
     const web = webBroadcast(entry.input);
     assert.ok(web, 'the web no longer renders this input');
     assert.ok(!same(web, entry.mirror), 'the web now agrees with the API here: remove this entry');
+    if (entry.api) assert.equal(direction(entry.mirror, web), entry.api, 'the readers now differ the other way here');
   });
 }
 
@@ -262,9 +280,9 @@ function shrink(input: string): string {
   let tries = 0;
   for (let size = Math.max(1, best.length >> 1); size >= 1; size = size === 1 ? 0 : Math.max(1, size >> 1)) {
     let cut = true;
-    while (cut && tries < 4000) {
+    while (cut && tries < SHRINK_TRIES) {
       cut = false;
-      for (let at = 0; at + size <= best.length && tries < 4000; at++) {
+      for (let at = 0; at + size <= best.length && tries < SHRINK_TRIES; at++) {
         tries++;
         const candidate = best.slice(0, at) + best.slice(at + size);
         if (differs(candidate)) {
@@ -280,10 +298,9 @@ function shrink(input: string): string {
 
 // A different seed can be tried locally with BROADCAST_DIFFERENTIAL_SEED; CI always reads the fixed one.
 const SEED = Number(process.env.BROADCAST_DIFFERENTIAL_SEED ?? 0x5eed776);
-const CASES = 3000;
-// Well inside the 60 s budget for this file on CI; past it the run stops early and says so.
-const BUDGET_MS = 40_000;
-const MIN_CASES = 300;
+const CASES = 2000;
+// Cuts tried per difference: enough for the shortest form of a message of up to 2,000 characters.
+const SHRINK_TRIES = 2000;
 
 test('the API reads generated markdown messages as the web shows them', () => {
   const next = random(SEED);
@@ -298,7 +315,6 @@ test('the API reads generated markdown messages as the web shows them', () => {
   console.error = () => {};
   try {
     for (let n = 0; n < CASES; n++) {
-      if (performance.now() - started > BUDGET_MS) break;
       const input = generate(next);
       if (!markdownOnly(input)) continue;
       read++;
@@ -312,13 +328,19 @@ test('the API reads generated markdown messages as the web shows them', () => {
       const short = shrink(input);
       if (seen.has(short)) continue;
       seen.add(short);
-      const entry = knownFor(short);
+      const shortApi = parseBroadcast(short);
+      const shortWeb = webBroadcast(short) ?? web;
+      const entry = knownFor(short, shortApi, shortWeb);
       if (entry) {
         covered.set(entry.input, (covered.get(entry.input) ?? 0) + 1);
+        // Set BROADCAST_DIFFERENTIAL_LIST locally to see each shortest form a known entry takes.
+        if (process.env.BROADCAST_DIFFERENTIAL_LIST) {
+          warn(`KNOWN ${JSON.stringify(entry.input)} <= ${JSON.stringify(short)} API ${show(shortApi)} web ${show(shortWeb)}`);
+        }
         continue;
       }
       failures.push(`case ${n}: the API reads ${show(mirror)}, the web shows ${show(web)}\n`
-        + `  shortest form ${JSON.stringify(short)}: API ${show(parseBroadcast(short))}, web ${show(webBroadcast(short))}\n`
+        + `  shortest form ${JSON.stringify(short)}: API ${show(shortApi)}, web ${show(shortWeb)}\n`
         + `  web markup ${JSON.stringify(webMarkup(short))}\n`
         + `  message ${JSON.stringify(input.length > 400 ? input.slice(0, 400) + '…' : input)}`);
       if (failures.length >= 20) break;
@@ -329,7 +351,6 @@ test('the API reads generated markdown messages as the web shows them', () => {
   const seconds = ((performance.now() - started) / 1000).toFixed(1);
   console.log(`broadcast differential: ${read} messages read (${unrendered} not rendered by the web) in ${seconds} s; `
     + `known differences met: ${JSON.stringify(Object.fromEntries(covered))}`);
-  assert.ok(read >= MIN_CASES || failures.length, `only ${read} messages read inside the time budget`);
   assert.deepEqual(failures, [], 'The API and the web read these messages differently. Fix the API reader, or, '
     + 'for a deliberate difference, add the shortest form to broadcast-differential-known.json with a reason.\n'
     + failures.join('\n'));
