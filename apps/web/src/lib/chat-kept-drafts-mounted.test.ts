@@ -42,7 +42,12 @@ function Probe() {
     createElement('p', { 'data-showing': k }, k),
     createElement(RichComposer, {
       key: k, draftKey: keys[k], placeholder: 'Message ' + k, spaceId: 'space-a',
-      onSend: async (html, text) => { if (window.__fail) throw new Error('Could not send'); window.__sent.push(text); },
+      onSend: async (html, text) => {
+        // __hold keeps the send in flight until the test calls __release(accepted).
+        if (window.__hold) await new Promise((resolve, reject) => { window.__release = (ok) => (ok ? resolve() : reject(new Error('Could not send'))); });
+        if (window.__fail) throw new Error('Could not send');
+        window.__sent.push(text);
+      },
       pendingFiles: [], onRemovePendingFile() {}, onFileSelect() {}, onPaste() {}, uploading: false, uploadProgress: 0,
     }));
 }
@@ -149,6 +154,64 @@ test('a send the server accepts removes the draft at once; a failed send keeps t
     assert.equal(await text(tab), 'This one will fail');
     await tab.waitForTimeout(600);
     assert.equal((await drafts(tab)).length, 1, 'the failed message is still kept');
+  } finally {
+    await context.close();
+  }
+});
+
+/** Types `words` in channel A, sends with the server holding the reply, and switches to channel B mid-send. */
+async function sendAndLeave(tab: any, words: string) {
+  await tab.locator('.deft-editor').click();
+  await tab.keyboard.type(words);
+  await tab.evaluate(() => { (window as any).__hold = true; });
+  await tab.keyboard.press('Enter');
+  await tab.waitForFunction(() => typeof (window as any).__release === 'function');
+  await show(tab, 'channelB');
+}
+
+test('a send the server accepts after you switched away leaves no draft to send twice', async () => {
+  const { context, tab } = await openTab();
+  try {
+    await load(tab);
+    await sendAndLeave(tab, 'Shuttle leaves at nine');
+    await tab.evaluate(() => (window as any).__release(true));
+    await tab.waitForFunction(() => (window as any).__sent.length === 1);
+    assert.deepEqual(await drafts(tab), []);
+    await show(tab, 'channelA');
+    assert.equal(await text(tab), '', 'the sent text does not come back');
+  } finally {
+    await context.close();
+  }
+});
+
+test('a send that fails after you switched away keeps the draft', async () => {
+  const { context, tab } = await openTab();
+  try {
+    await load(tab);
+    await sendAndLeave(tab, 'Shuttle leaves at ten');
+    await tab.evaluate(() => (window as any).__release(false));
+    await tab.waitForTimeout(300);
+    await show(tab, 'channelA');
+    assert.equal(await text(tab), 'Shuttle leaves at ten');
+  } finally {
+    await context.close();
+  }
+});
+
+test('new text typed before the server accepts the send is kept', async () => {
+  const { context, tab } = await openTab();
+  try {
+    await load(tab);
+    await sendAndLeave(tab, 'Shuttle leaves at noon');
+    await show(tab, 'channelA');
+    await tab.locator('.deft-editor').click();
+    await tab.keyboard.press('Control+A');
+    await tab.keyboard.type('Second shuttle at one');
+    await show(tab, 'channelB');
+    await tab.evaluate(() => (window as any).__release(true));
+    await tab.waitForFunction(() => (window as any).__sent.length === 1);
+    await show(tab, 'channelA');
+    assert.equal(await text(tab), 'Second shuttle at one');
   } finally {
     await context.close();
   }

@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import test, { beforeEach } from 'node:test';
 import {
   CHAT_DRAFT_MAX_AGE_MS, CHAT_DRAFT_MAX_BYTES, CHAT_DRAFT_MAX_COUNT,
-  chatDraftClears, chatDraftKey, clearAllChatDrafts, keepOnlyChatDraftsFor, readChatDraft, writeChatDraft,
+  chatDraftClears, chatDraftKey, clearAllChatDrafts, keepOnlyChatDraftsFor, readChatDraft, removeChatDraftIfSent, writeChatDraft,
 } from './chat-drafts';
 
 // A Storage stand-in; `full` makes setItem throw like a full or blocked storage.
@@ -53,6 +53,16 @@ test('an empty composer removes the draft', () => {
   writeChatDraft(key, null);
   assert.equal(readChatDraft(key), null);
   assert.equal(store.length, 0);
+});
+
+test('an accepted send removes the kept draft only while it is still the sent text', () => {
+  const key = chatDraftKey(ME, 'space-a');
+  writeChatDraft(key, doc('sent words'));
+  removeChatDraftIfSent(key, doc('sent words'));
+  assert.equal(readChatDraft(key), null);
+  writeChatDraft(key, doc('newer words'));
+  removeChatDraftIfSent(key, doc('sent words'));
+  assert.deepEqual(readChatDraft(key), doc('newer words'), 'typed since the send: kept');
 });
 
 test('a draft over the size cap is not kept, and its older copy is removed', () => {
