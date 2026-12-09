@@ -337,7 +337,7 @@ test('a read up to an older message never moves the marker back', async (t) => {
   await expectHeld(await send(delivery), before, delivery);
 });
 
-test('a read can only be up to a message of that room, never a reply or another room's message', async (t) => {
+test('a read can only be up to a message of that room, never a reply or another room\'s message', async (t) => {
   if (unavailable) return t.skip(unavailable);
   const elsewhere = await message(rooms.ops, '@Ben over in ops.');
   const parent = await message(rooms.design, 'Checklist');
@@ -365,7 +365,7 @@ test('a thread read as replies arrive reads up to the newest reply on screen, no
   expectPushed(t, await send(onItsWayDelivery), before);
 });
 
-test('a message read while the phone's address is being checked is not pushed', async (t) => {
+test('a message read while the phone\'s address is being checked is not pushed', async (t) => {
   if (unavailable) return t.skip(unavailable);
   const id = await message(rooms.design, '@Ben quick one.');
   const delivery = await queued({ type: 'message', id });
