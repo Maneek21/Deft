@@ -108,3 +108,10 @@ test('forwards SIGTERM to both children before exiting', { skip: process.platfor
   assert.equal(await readFile(path.join(fixture.root, 'api-terminated'), 'utf8'), 'terminated\n');
   assert.equal(await readFile(path.join(fixture.root, 'web-terminated'), 'utf8'), 'terminated\n');
 });
+
+test('the web server keeps idle connections open longer than the proxy in front of it', async () => {
+  // Caddy keeps an idle upstream connection for 120 seconds; Node's default is 5.
+  const entrypoint = await readFile(path.join(repoRoot, 'scripts', 'docker-entrypoint.sh'), 'utf8');
+  const timeout = Number(/next start -p 3000 --keepAliveTimeout (\d+)\)/.exec(entrypoint)?.[1]);
+  assert.ok(timeout > 120_000, `web keepAliveTimeout is ${timeout}`);
+});

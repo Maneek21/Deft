@@ -8,6 +8,7 @@ import { app } from './index.js';
 import { getIO, setupSocket } from './socket.js';
 import { assertPausedStartSettingValid, logPausedStart, serverStartupPlan } from './lib/paused-start.js';
 import { captureProcessError, flushErrorTelemetryBeforeExit, isErrorTelemetryEnabled } from './lib/telemetry/error-reporter.js';
+import { applyUpstreamKeepAlive } from './lib/upstream-keep-alive.js';
 
 // Hosted cells that send error events: an uncaught error is recorded and one
 // last batch sent before the process exits (it waits at most 2.5 seconds).
@@ -107,6 +108,8 @@ const server = serve({ fetch: app.fetch, port }, async (info) => {
   }
 });
 
+// Outlive the proxy's idle upstream connections (lib/upstream-keep-alive.ts).
+applyUpstreamKeepAlive(server as unknown as Server);
 setupSocket(server as unknown as Server);
 
 async function shutdown(signal: NodeJS.Signals): Promise<void> {

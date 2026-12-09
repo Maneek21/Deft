@@ -31,7 +31,8 @@ node /app/scripts/inject-public-env.mjs
 (cd /app/apps/api && exec node --import tsx src/server.ts) &
 api_pid=$!
 
-(cd /app/apps/web && exec node node_modules/next/dist/bin/next start -p 3000) &
+# Keep idle connections open longer than a reverse proxy's (Caddy: 120 s), as the API does.
+(cd /app/apps/web && exec node node_modules/next/dist/bin/next start -p 3000 --keepAliveTimeout 125000) &
 web_pid=$!
 
 while :; do
