@@ -360,20 +360,39 @@ try {
     return `Ravi joined and landed on ${routeName(guest.page)}.`;
   });
 
-  await check('05-teammate-first-message', guest.page, async () => {
+  await check('05-teammate-welcome-and-first-message', guest.page, async (shot) => {
+    // A new teammate lands on /welcome, and the app sends them back there until
+    // the walkthrough is finished. Its last step posts the hello in #general.
+    const step = async (label, button) => {
+      await caption(guest.page, `5. Ravi's welcome walkthrough: ${label}`);
+      await guest.page.waitForTimeout(800);
+      await click(submit(guest.page, button));
+    };
+    if (routeName(guest.page) !== '/welcome') await go(guest.page, '/welcome');
+    await step('start', /^let's go/i);
+    await wait(guest.page.getByRole('heading', { name: /^make it yours$/i }));
+    await step('profile', /^save and continue/i);
+    await wait(guest.page.getByRole('heading', { name: /^how deft is laid out$/i }));
+    await step('layout', /^continue/i);
+    await wait(guest.page.getByRole('heading', { name: /^meet defty$/i }));
+    await step('Defty', /^got it/i);
+    await wait(guest.page.getByRole('heading', { name: /^say hello in #general$/i }));
+    await caption(guest.page, '5. Ravi posts a first message in #general and finishes the walkthrough');
+    await shown(guest.page.getByPlaceholder(/excited to be here/i)).fill(message);
+    await shot(guest.page, '-hello');
+    await click(submit(guest.page, /^post and finish/i));
+    await guest.page.waitForURL((url) => url.pathname === '/dashboard', { timeout: 60_000, waitUntil: 'commit' });
+    await guest.page.waitForLoadState('domcontentloaded', { timeout: 60_000 });
+    await settleOnboarding('teammate');
+    await shot(guest.page, '-dashboard');
     const room = await openRoom(guest.page);
-    await caption(guest.page, `5. Ravi sends a first message in #${room}`);
-    const composer = shown(guest.page.getByLabel(`Message #${room}`));
-    await composer.fill(message);
-    const send = submit(guest.page, /^(send|send message)( from composer toolbar)?$/i);
-    if (await shown(send).isVisible()) await click(send);
-    else await composer.press('Enter');
+    await caption(guest.page, `5. Ravi's first message is in #${room}, also after a reload`);
     const sent = guest.page.locator(':not([contenteditable=true])').and(exact(guest.page, message));
-    await wait(sent);
+    await wait(sent, 30_000);
     await guest.page.reload({ waitUntil: 'domcontentloaded' });
     await wait(sent, 30_000);
     await guest.page.waitForTimeout(1_500);
-    return `The message stayed in #${room} after a reload.`;
+    return `Ravi finished the welcome walkthrough; the hello stayed in #${room} after a reload.`;
   });
 
   await check('06-teammate-onboarding-answers', guest.page, async () => {
@@ -439,6 +458,7 @@ try {
   video = `${view}.webm`;
   await rm(path.join(output, 'recording'), { recursive: true, force: true });
 } catch (error) {
+  console.log(`FAIL ${running} ${clean(error.message)}`);
   checks.push({ name: running, status: 'fail', error: clean(error.message), screenshots: [] });
 } finally {
   await browser.close();

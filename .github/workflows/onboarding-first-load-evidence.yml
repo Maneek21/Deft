@@ -106,6 +106,14 @@ jobs:
           if (database.onboardingUniqueIndexMentions !== 0) process.exitCode = 1;
           if (rows.length === 0 || rows.some((row) => row.rows !== 1)) process.exitCode = 1;
           JS
+      - name: Keep the server logs when a check fails
+        if: failure()
+        env:
+          DEFT_EVIDENCE_DIR: ${{ runner.temp }}/onboarding/${{ matrix.view }}
+        run: |
+          mkdir -p "$DEFT_EVIDENCE_DIR/logs"
+          tail -n 300 "$RUNNER_TEMP/onboarding-api.log" > "$DEFT_EVIDENCE_DIR/logs/api.log" 2>/dev/null || true
+          tail -n 300 "$RUNNER_TEMP/onboarding-web.log" > "$DEFT_EVIDENCE_DIR/logs/web.log" 2>/dev/null || true
       - name: Keep this view's evidence
         if: always()
         uses: actions/upload-artifact@v7
