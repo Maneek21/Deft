@@ -65,6 +65,17 @@ test('only addresses a browser accepts are kept, and strings become lists', () =
   }
 });
 
+test('a bracketed host must be a real IPv6 address', () => {
+  assert.deepEqual(parseIceServers({
+    ice_servers: [{
+      urls: ['turn:[2001:db8::1]:3478', 'turn:[::::]:3478', 'turn:[abcd]:3478', 'turn:[1.2.3.4]:3478', 'turn:[]:3478'],
+      username: 'u',
+      credential: 'c',
+    }],
+  }), [{ urls: ['turn:[2001:db8::1]:3478'], username: 'u', credential: 'c' }]);
+  assert.equal(parseIceServers({ ice_servers: [{ urls: ['turn:[::::]:3478'], username: 'u', credential: 'c' }] }), null);
+});
+
 test('a relay without credentials is dropped, since the browser would refuse the whole configuration', () => {
   assert.deepEqual(parseIceServers({
     ice_servers: [

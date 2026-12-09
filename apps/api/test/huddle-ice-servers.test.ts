@@ -189,6 +189,9 @@ test('only addresses a browser accepts are handed out: a malformed one, or a rel
     ['turn:turn.cloudflare.com:3478?transport=sctp', null], ['stun:stun.cloudflare.com:3478?transport=udp', null],
     ['turn://turn.cloudflare.com:3478', null], ['turn:turn cloudflare.com', null], ['turn:-bad.example.test', null],
     ['TURN:turn.cloudflare.com:3478', null], ['turn:user@turn.cloudflare.com', null],
+    // A bracketed host must be a real IPv6 address.
+    ['turn:[2001:db8::1]:3478?transport=udp', 'turn'], ['turn:[::ffff:10.1.0.4]:3478', 'turn'],
+    ['turn:[::::]:3478', null], ['turn:[abcd]:3478', null], ['turn:[1.2.3.4]:3478', null], ['stun:[]:3478', null],
   ] as const) {
     assert.equal(iceUrlKind(url), kind, url);
   }

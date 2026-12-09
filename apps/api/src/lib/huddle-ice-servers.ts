@@ -38,12 +38,22 @@ const MAX_FIELD = 1_024;
 // an IPv4 address or a bracketed IPv6 address. Anything else could make the browser refuse the whole configuration.
 const ICE_URL = /^(stun|turns?):(\[[0-9A-Fa-f:.]+\]|[A-Za-z0-9](?:[A-Za-z0-9.-]{0,251}[A-Za-z0-9])?)(?::(\d{1,5}))?(\?transport=(?:udp|tcp))?$/;
 
+/** Whether a bracketed host is a real IPv6 address, by the URL parser's own rule (the same in Node and browsers). */
+function validIpv6(bracketed: string): boolean {
+  try {
+    return new URL(`http://${bracketed}/`).hostname.startsWith('[');
+  } catch {
+    return false;
+  }
+}
+
 /** Whether `url` is an address the browser accepts, and whether it is a relay (which needs credentials). */
 export function iceUrlKind(url: string): 'stun' | 'turn' | null {
   const match = ICE_URL.exec(url);
   if (!match) return null;
   const port = match[3] === undefined ? null : Number(match[3]);
   if (port !== null && (port < 1 || port > 65_535)) return null;
+  if (match[2]!.startsWith('[') && !validIpv6(match[2]!)) return null;
   if (match[1] === 'stun') return match[4] ? null : 'stun';
   return 'turn';
 }
