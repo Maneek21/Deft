@@ -391,7 +391,7 @@ async function journeys() {
       await session.pageShot('00-ben-notifications-enabled.png');
       const host = await session.execAsync(`const done = arguments[arguments.length - 1];
         navigator.serviceWorker.getRegistration('/deft-sw.js').then((r) => r.pushManager.getSubscription()).then((s) => done(s ? new URL(s.endpoint).hostname : null), () => done(null));`);
-      expect(typeof host === 'string' && host.endsWith('mozilla.com'), `subscribed at ${String(host)}`);
+      expect(typeof host === 'string' && (host === 'mozilla.com' || host.endsWith('.mozilla.com')), `subscribed at ${String(host)}`);
       return `subscribed at ${host}`;
     });
     if (!enabled) return;
