@@ -3,7 +3,7 @@
 // Returns array of mentioned user IDs
 // Also handle @here and @all
 import { extractNativeMentions, NativeMentionLimitError } from '@deft/shared';
-import { toPlainText } from './plain-text.js';
+import { decodeHtmlEntitiesOnce } from '@deft/shared/rich-text';
 
 export function parseMentions(content: string): { userIds: string[]; here: boolean; all: boolean } {
   const userIds = new Set<string>();
@@ -39,80 +39,250 @@ export function parseMentions(content: string): { userIds: string[]; here: boole
 export const BROADCAST_HANDLES = ['here', 'all', 'channel'];
 
 const isBroadcastHandle = (id: string) => BROADCAST_HANDLES.includes(id.toLowerCase());
-// Quote markers and list markers at the start of a line; what follows them is
-// read as its own line, so a fence or indented code inside a quote or a list
-// item is still code.
-const LINE_CONTAINERS = /^(?:[ \t]{0,3}(?:>[ \t]?|(?:[-*+]|\d{1,9}[.)])(?:[ \t]+|$)))+/;
-const FENCE_LINE = /^ {0,3}(`{3,}|~{3,})(.*)$/;
-const INDENTED_CODE = /^(?: {4}|\t)/;
-const LEGACY_TOKEN = /<@([^|<>]+)\|[^>]*>/y;
-const MENTION_UUID = /(?:^|[\s"'/])data-mention-uuid\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'=<>`]+))/i;
-const NATIVE_REF = /(?:^|[\s"'/])data-deft-ref-kind\s*=/i;
 // Letters, digits and combining marks on either side make it part of a longer word.
 const BROADCAST_WORD = /(?<![\p{L}\p{M}\p{N}_@.+-])@(here|all|channel)(?![\p{L}\p{M}\p{N}_@-]|\.[\p{L}\p{M}\p{N}])/giu;
+// Elements that start a new line in the rendered message; other tags join the words around them.
+const BLOCK_TAGS = new Set(['address', 'article', 'aside', 'blockquote', 'br', 'dd', 'div', 'dl', 'dt', 'figcaption',
+  'figure', 'footer', 'form', 'h1', 'h2', 'h3', 'h4', 'h5', 'h6', 'header', 'hr', 'li', 'main', 'nav', 'ol', 'p', 'pre',
+  'section', 'table', 'tbody', 'td', 'tfoot', 'th', 'thead', 'tr', 'ul']);
+// Elements whose content is never shown.
+const OMITTED_TAGS = new Set(['noscript', 'script', 'style', 'template']);
+const FENCE_LINE = /^ {0,3}(`{3,}|~{3,})(.*)$/;
+const LIST_MARKER = /[-*+]|\d{1,9}[.)]/y;
+const TEXT_STOP = /[<`\n]/g;
+// Stands in for hidden inline content (code, a person's chip): it keeps the next word joined, as the message reads.
+const HIDDEN = 'x';
 
 /**
  * @here / @all from either composer: the legacy token (<@here|here>) or plain
- * text. Plain text counts only as a word of its own, as the message reads:
- * never inside code (backtick spans of any length, ``` or ~~~ fences, indented
- * lines, <code>, <pre>), never in an HTML comment or an unfinished tag, and
- * never inside an address such as ops@here.com. A person's token or chip
- * (legacy or native) is that person, whatever its label says. @channel is an
- * alias of @all.
+ * text. Plain text counts only when it shows as a word of its own in the
+ * message as read: never inside code (backtick spans of any length, ``` or ~~~
+ * fences, indented lines, <code>, <pre>), never in a comment, a script or an
+ * unfinished tag, never inside an address such as ops@here.com, and never as
+ * the label of a person's token or chip. @channel is an alias of @all.
  *
- * Every pass reads the message once, so a long or deeply nested message costs
- * time in proportion to its length.
+ * The message is read once, in order: whichever of code or markup starts
+ * first wins, so a backtick inside a tag or a tag inside a code span is just
+ * text. A long or deeply nested message costs time in proportion to its length.
  */
 export function parseBroadcast(content: string): { here: boolean; all: boolean } {
-  const masked = maskHtml(maskInlineCode(maskCodeLines(content)));
-  const found = new Set(Array.from(toPlainText(masked).matchAll(BROADCAST_WORD), (match) => match[1]!.toLowerCase()));
+  const words = decodeHtmlEntitiesOnce(visibleText(content)).matchAll(BROADCAST_WORD);
+  const found = new Set(Array.from(words, (match) => match[1]!.toLowerCase()));
   return { here: found.has('here'), all: found.has('all') || found.has('channel') };
 }
 
-/** Drops fenced and indented code lines, reading inside quotes and list items. */
-function maskCodeLines(content: string): string {
+/** The message as it reads, with hidden parts removed and broadcast tokens as plain words. */
+function visibleText(source: string): string {
+  const text = source.replace(/\r\n?/g, '\n');
+  const out: string[] = [];
+  const ticks = new BacktickRuns(text);
+  const legacy = new LegacyTokens(text);
+  const codeStack: string[] = [];
+  const openCount = new Map<string, number>();
+  let chipDepth = 0;
   let fence: string | null = null;
-  return content.replace(/\r\n?/g, '\n').split('\n').map((raw) => {
-    const line = raw.replace(LINE_CONTAINERS, '');
-    const found = FENCE_LINE.exec(line);
-    // A backtick fence carries no backticks after it; such a line is inline code.
-    const marks = found && !(found[1]![0] === '`' && found[2]!.includes('`')) ? found : null;
-    if (fence) {
-      if (marks && marks[1]![0] === fence[0] && marks[1]!.length >= fence.length && !marks[2]!.trim()) fence = null;
-      return '';
+  let lineStart = true;
+  let i = 0;
+  while (i < text.length) {
+    const hidden = codeStack.length > 0 || chipDepth > 0;
+    if (!hidden && lineStart) {
+      // Fences and indented code are read at the start of a line, inside quotes and list items.
+      lineStart = false;
+      const newline = text.indexOf('\n', i);
+      const end = newline < 0 ? text.length : newline;
+      const line = lineContent(text.slice(i, end));
+      if (fence) {
+        if (closesFence(line, fence)) fence = null;
+        i = end;
+        continue;
+      }
+      const opened = fenceOpening(line);
+      if (opened || /^ {4}/.test(line)) {
+        fence = opened;
+        i = end;
+        continue;
+      }
     }
-    if (marks) { fence = marks[1]!; return ''; }
-    return INDENTED_CODE.test(line) ? '' : line;
-  }).join('\n');
+    if (hidden) {
+      const next = text.indexOf('<', i);
+      if (next < 0) break;
+      i = next;
+    } else {
+      TEXT_STOP.lastIndex = i;
+      const next = TEXT_STOP.exec(text)?.index ?? text.length;
+      if (next > i) { out.push(text.slice(i, next)); i = next; continue; }
+      if (text[i] === '\n') { out.push('\n'); lineStart = true; i++; continue; }
+      if (text[i] === '`') {
+        const run = ticks.at(i);
+        if (run.close >= 0) { out.push(HIDDEN); i = run.close; } else { out.push(text.slice(i, run.end)); i = run.end; }
+        continue;
+      }
+      const token = legacy.at(i);
+      if (token) {
+        out.push(isBroadcastHandle(token.id) ? ` @${token.id} ` : HIDDEN);
+        i = token.end;
+        continue;
+      }
+    }
+    const tag = readTag(text, i);
+    if (!tag) {
+      if (!hidden) out.push('<');
+      i++;
+      continue;
+    }
+    if (!tag.complete) break; // unfinished: the rest of the message is inside it
+    i = tag.end;
+    if (tag.comment) continue; // a comment shows nothing and joins the words around it
+    if (!tag.closing && OMITTED_TAGS.has(tag.name)) {
+      const end = closingTagEnd(text, tag.name, i);
+      if (end < 0) break;
+      i = end;
+      if (!hidden) out.push('\n');
+      continue;
+    }
+    if (chipDepth) {
+      if (tag.name === 'span') chipDepth += tag.closing ? -1 : 1;
+      continue;
+    }
+    if (tag.name === 'pre' || tag.name === 'code') {
+      const before = codeStack.length;
+      if (!tag.closing) {
+        codeStack.push(tag.name);
+        openCount.set(tag.name, (openCount.get(tag.name) ?? 0) + 1);
+      } else if (openCount.get(tag.name)) {
+        // Closing an element closes everything opened inside it.
+        for (let popped = ''; popped !== tag.name;) {
+          popped = codeStack.pop()!;
+          openCount.set(popped, openCount.get(popped)! - 1);
+        }
+      }
+      if ((before === 0) !== (codeStack.length === 0)) out.push(tag.name === 'pre' ? '\n' : HIDDEN);
+      continue;
+    }
+    if (codeStack.length) continue;
+    if (tag.name === 'span' && !tag.closing) {
+      const chip = chipId(tag.attributes);
+      if (chip !== null) {
+        out.push(isBroadcastHandle(chip) ? ` @${chip} ` : HIDDEN);
+        chipDepth = 1;
+        continue;
+      }
+    }
+    if (BLOCK_TAGS.has(tag.name)) out.push('\n');
+  }
+  return out.join('');
 }
 
-/** Drops backtick code spans: a run of backticks closes only at the next run of the same length. */
-function maskInlineCode(text: string): string {
-  const runs = Array.from(text.matchAll(/`+/g), (match) => ({ start: match.index!, end: match.index! + match[0].length }));
-  const byLength = new Map<number, number[]>();
-  runs.forEach((run, index) => {
-    const length = run.end - run.start;
-    const list = byLength.get(length);
-    if (list) list.push(index); else byLength.set(length, [index]);
-  });
-  // Runs are visited in order, so each length's next candidate only moves forward.
-  const next = new Map<number, number>();
-  const out: string[] = [];
-  let cursor = 0;
-  for (let index = 0; index < runs.length; index++) {
-    const run = runs[index]!;
-    if (run.start < cursor) continue;
-    const length = run.end - run.start;
-    const list = byLength.get(length)!;
-    let candidate = next.get(length) ?? 0;
-    while (candidate < list.length && list[candidate]! <= index) candidate++;
-    next.set(length, candidate);
-    if (candidate === list.length) continue;
-    out.push(text.slice(cursor, run.start), ' ');
-    cursor = runs[list[candidate]!]!.end;
+/** A line without its quote and list markers. Five or more spaces after a list marker leave indented code. */
+function lineContent(raw: string): string {
+  const line = raw.includes('\t') ? expandTabs(raw) : raw;
+  let i = 0;
+  for (;;) {
+    let j = i;
+    while (j < i + 3 && line[j] === ' ') j++;
+    if (line[j] === '>') {
+      i = j + 1;
+      if (line[i] === ' ') i++;
+      continue;
+    }
+    LIST_MARKER.lastIndex = j;
+    const marker = LIST_MARKER.exec(line);
+    if (!marker) return line.slice(i);
+    const after = j + marker[0].length;
+    let k = after;
+    while (line[k] === ' ') k++;
+    if (k === line.length) return '';
+    if (k === after) return line.slice(i); // "-x" is text, not a list item
+    i = k - after >= 5 ? after + 1 : k;
   }
-  out.push(text.slice(cursor));
-  return out.join('');
+}
+
+function expandTabs(line: string): string {
+  let out = '';
+  for (const char of line) out += char === '\t' ? ' '.repeat(4 - (out.length % 4)) : char;
+  return out;
+}
+
+function fenceOpening(line: string): string | null {
+  const found = FENCE_LINE.exec(line);
+  // A backtick fence carries no backticks after it; such a line is inline code.
+  if (!found || (found[1]![0] === '`' && found[2]!.includes('`'))) return null;
+  return found[1]!;
+}
+
+function closesFence(line: string, fence: string): boolean {
+  const found = FENCE_LINE.exec(line);
+  return !!found && found[1]![0] === fence[0] && found[1]!.length >= fence.length && !found[2]!.trim();
+}
+
+/** Backtick runs: a run opens a code span only if a later run of the same length closes it. */
+class BacktickRuns {
+  private starts: number[] = [];
+  private ends: number[] = [];
+  private byLength = new Map<number, number[]>();
+  private nextOfLength = new Map<number, number>();
+  private cursor = 0;
+
+  constructor(text: string) {
+    for (const match of text.matchAll(/`+/g)) {
+      const index = this.starts.length;
+      this.starts.push(match.index!);
+      this.ends.push(match.index! + match[0].length);
+      const list = this.byLength.get(match[0].length);
+      if (list) list.push(index); else this.byLength.set(match[0].length, [index]);
+    }
+  }
+
+  /** The run starting at `start` (asked in rising order): its end, and where its code span closes (-1 if never). */
+  at(start: number): { end: number; close: number } {
+    while (this.starts[this.cursor]! < start) this.cursor++;
+    const index = this.cursor;
+    const length = this.ends[index]! - start;
+    const list = this.byLength.get(length)!;
+    // Each length's next candidate only moves forward.
+    let candidate = this.nextOfLength.get(length) ?? 0;
+    while (candidate < list.length && list[candidate]! <= index) candidate++;
+    this.nextOfLength.set(length, candidate);
+    return { end: this.ends[index]!, close: candidate < list.length ? this.ends[list[candidate]!]! : -1 };
+  }
+}
+
+/**
+ * Legacy tokens <@id|label>. The label ends at the first ">" outside any tag
+ * written inside it (and outside that tag's quoted values), so a person's
+ * token stays that person whatever its label holds.
+ */
+class LegacyTokens {
+  // Label reading states that ended at the end of the message; any later read reaching one ends there too.
+  private dead: Uint8Array | null = null;
+
+  constructor(private readonly text: string) {}
+
+  at(start: number): { id: string; end: number } | null {
+    const text = this.text;
+    if (text[start + 1] !== '@') return null;
+    let bar = start + 2;
+    while (bar < text.length && !'|<>'.includes(text[bar]!)) bar++;
+    if (text[bar] !== '|' || bar === start + 2) return null;
+    this.dead ??= new Uint8Array((text.length + 1) * 4);
+    // 0 label text, 1 inside a tag, 2 inside "…", 3 inside '…'.
+    let state = 0;
+    for (let i = bar + 1; i < text.length; i++) {
+      const key = i * 4 + state;
+      if (this.dead[key]) return null;
+      this.dead[key] = 1;
+      const char = text[i]!;
+      if (state === 0) {
+        if (char === '>') return { id: text.slice(start + 2, bar), end: i + 1 };
+        if (char === '<' && /[A-Za-z/!]/.test(text[i + 1] ?? '')) state = 1;
+      } else if (state === 1) {
+        if (char === '"') state = 2;
+        else if (char === "'") state = 3;
+        else if (char === '>') state = 0;
+      } else if (char === (state === 2 ? '"' : "'")) state = 1;
+    }
+    return null;
+  }
 }
 
 type Tag = { end: number; name: string; closing: boolean; comment: boolean; complete: boolean; attributes: string };
@@ -143,74 +313,62 @@ function readTag(text: string, start: number): Tag | null {
   return { end: text.length, name, closing, comment: declaration, complete: false, attributes: '' };
 }
 
+const closingTags = new Map<string, RegExp>();
+
+/** Where the closing tag of an element whose content is never shown ends; -1 if it never closes. */
+function closingTagEnd(text: string, name: string, from: number): number {
+  let closer = closingTags.get(name);
+  if (!closer) closingTags.set(name, closer = new RegExp(`</${name}(?=[\\s/>]|$)`, 'gi'));
+  closer.lastIndex = from;
+  const found = closer.exec(text);
+  const tag = found ? readTag(text, found.index) : null;
+  return tag?.complete ? tag.end : -1;
+}
+
+const isSpace = (char: string | undefined) => char === ' ' || char === '\t' || char === '\n' || char === '\f' || char === '\r';
+const ATTRIBUTE_NAME_END = /[\s"'>/=]/;
+const UNQUOTED_VALUE_END = /[\s"'=<>`]/;
+
 /**
- * Drops <pre>/<code> content (closing an element closes what opened inside
- * it; an unclosed one runs to the end), comments, unfinished tags and every
- * person's token or chip. A broadcast token or chip becomes its plain word.
- * Any other "<" that starts no tag is kept as text.
+ * A person's or a reference's chip: its mention id ('' for a reference), or
+ * null for any other span. Attributes are read left to right as a browser
+ * does, so a quoted value never stands in for an attribute.
  */
-function maskHtml(text: string): string {
-  const out: string[] = [];
-  const codeStack: string[] = [];
-  const openCount = new Map<string, number>();
-  let chipDepth = 0;
-  let cursor = 0;
-  const visible = () => codeStack.length === 0 && chipDepth === 0;
-  const keep = (end: number) => { if (visible()) out.push(text.slice(cursor, end)); };
-  // A ">" anywhere after `start` is what lets a legacy token close there.
-  const lastClose = text.lastIndexOf('>');
-  for (let start = text.indexOf('<'); start >= 0; start = text.indexOf('<', cursor)) {
-    keep(start);
-    cursor = start;
-    if (start < lastClose) {
-      LEGACY_TOKEN.lastIndex = start;
-      const token = LEGACY_TOKEN.exec(text);
-      if (token) {
-        if (visible()) out.push(isBroadcastHandle(token[1]!) ? ` @${token[1]} ` : ' ');
-        cursor = start + token[0].length;
-        continue;
-      }
-    }
-    const tag = readTag(text, start);
-    if (!tag) {
-      // A lone "<" goes on as an entity, so the plain-text pass never reads it as a tag again.
-      if (visible()) out.push('&lt;');
-      cursor = start + 1;
-      continue;
-    }
-    cursor = tag.end;
-    if (!tag.complete) break; // unfinished: the rest of the message is inside it
-    if (tag.comment) { if (visible()) out.push(' '); continue; }
-    if (chipDepth) {
-      if (tag.name === 'span') chipDepth += tag.closing ? -1 : 1;
-      continue;
-    }
-    if (tag.name === 'pre' || tag.name === 'code') {
-      if (!tag.closing) {
-        codeStack.push(tag.name);
-        openCount.set(tag.name, (openCount.get(tag.name) ?? 0) + 1);
-      } else if (openCount.get(tag.name)) {
-        // Closing an element closes everything opened inside it.
-        for (let popped = ''; popped !== tag.name;) {
-          popped = codeStack.pop()!;
-          openCount.set(popped, openCount.get(popped)! - 1);
+function chipId(attributes: string): string | null {
+  const n = attributes.length;
+  // A quote with no partner after it never closes; knowing where each kind last appears keeps this linear.
+  const lastQuote = { '"': attributes.lastIndexOf('"'), "'": attributes.lastIndexOf("'") };
+  let uuid: string | null = null;
+  let reference = false;
+  let i = 0;
+  while (i < n) {
+    while (i < n && (isSpace(attributes[i]) || attributes[i] === '/')) i++;
+    const nameStart = i;
+    while (i < n && !ATTRIBUTE_NAME_END.test(attributes[i]!)) i++;
+    if (i === nameStart) { i++; continue; }
+    const name = attributes.slice(nameStart, i).toLowerCase();
+    let value = '';
+    let j = i;
+    while (isSpace(attributes[j])) j++;
+    if (attributes[j] === '=') {
+      j++;
+      while (isSpace(attributes[j])) j++;
+      const quote = attributes[j];
+      if (quote === '"' || quote === "'") {
+        if (lastQuote[quote] > j) {
+          const close = attributes.indexOf(quote, j + 1);
+          value = attributes.slice(j + 1, close);
+          i = close + 1;
         }
-      }
-      out.push(' ');
-      continue;
-    }
-    if (codeStack.length) continue;
-    if (tag.name === 'span' && !tag.closing) {
-      const uuid = MENTION_UUID.exec(tag.attributes);
-      if (uuid || NATIVE_REF.test(tag.attributes)) {
-        const id = uuid ? (uuid[1] ?? uuid[2] ?? uuid[3] ?? '') : '';
-        out.push(isBroadcastHandle(id) ? ` @${id} ` : ' ');
-        chipDepth = 1;
-        continue;
+      } else {
+        let k = j;
+        while (k < n && !UNQUOTED_VALUE_END.test(attributes[k]!)) k++;
+        if (k > j) { value = attributes.slice(j, k); i = k; }
       }
     }
-    out.push(text.slice(start, tag.end));
+    // The first of a repeated attribute is the one that counts, as in a browser.
+    if (name === 'data-mention-uuid' && uuid === null) uuid = value;
+    else if (name === 'data-deft-ref-kind') reference = true;
   }
-  keep(text.length);
-  return out.join('');
+  return uuid ?? (reference ? '' : null);
 }
