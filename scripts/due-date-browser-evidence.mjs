@@ -189,9 +189,9 @@ async function boardCards(page, where, label) {
   await page.getByText(T[1], { exact: true }).first().waitFor();
   const fixedCard = await itemText(page, T[1]);
   check(`${where}: the card for "${T[1]}" says ${monthDay(fixture.fixed)}`, fixedCard.includes(monthDay(fixture.fixed)), fixedCard);
-  for (const [number, words] of [[2, /Due today/], [5, /Due today/], [3, /Overdue/], [4, /Due tomorrow/]]) {
+  for (const [number, words] of [[2, /Due today/i], [5, /Due today/i], [3, /Overdue/i], [4, /Due tomorrow/i]]) {
     const card = await itemText(page, T[number]);
-    check(`${where}: "${T[number]}" (due ${fixture.tasks[number].due}) says ${words.source}`, words.test(card) && !(number === 4 && /Due today/.test(card)), card);
+    check(`${where}: "${T[number]}" (due ${fixture.tasks[number].due}) says ${words.source}`, words.test(card) && !(number === 4 && /Due today/i.test(card)), card);
   }
   const plus7 = await itemText(page, T[7]);
   check(`${where}: "${T[7]}" (day+7) says ${monthDay(fixture.days.plus7)}`, plus7.includes(monthDay(fixture.days.plus7)), plus7);
