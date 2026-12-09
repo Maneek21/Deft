@@ -219,7 +219,7 @@ export function selectReasonProvider(input: ReasonProviderSelectionInput): Reaso
         provider: route.provider,
         model: route.model,
         source: 'org_route',
-        reason: hasOrgKey ? undefined : `${route.provider} reason route uses a custom base URL, so a workspace API key is required.`,
+        reason: hasOrgKey ? undefined : `This ${route.provider} route uses a custom address, so it needs a workspace API key. Add one in Settings → AI.`,
       };
     }
 

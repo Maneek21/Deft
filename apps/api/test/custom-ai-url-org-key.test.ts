@@ -100,7 +100,7 @@ test('reason provider: custom base URL with only an environment key is not ready
       const route = { provider, model: 'm', baseUrl: 'http://gateway.lan/v1' };
       const selected = selectReasonProvider({ route, envApiKeys: { [provider]: envKey } });
       assert.equal(selected.ready, false);
-      assert.equal(selected.reason, `${provider} reason route uses a custom base URL, so a workspace API key is required.`);
+      assert.equal(selected.reason, `This ${provider} route uses a custom address, so it needs a workspace API key. Add one in Settings → AI.`);
 
       const resolved = resolveReasonProviderFromConfig({ ai_models: { reason: route } });
       assert.equal(resolved.provider, provider);
