@@ -2510,9 +2510,9 @@ export async function humanMessagePost(args: { space_id?: string; content?: stri
   if (scopeError) return scopeError;
   if (!args.space_id) return errorResult('message_post requires space_id');
   const spaceId = args.space_id;
-  const rawContent = args.content?.trim();
-  if (!rawContent) return errorResult('message_post requires content');
   if (isMessageTooLong(args.content)) return errorResult(MESSAGE_TOO_LONG_ERROR);
+  const rawContent = typeof args.content === 'string' ? args.content.trim() : '';
+  if (!rawContent) return errorResult('message_post requires content');
   const result = await withIdempotency('message_post', args, ctx, async () => {
     if (!(await userCanSeeSpace(ctx, spaceId))) return errorResult('message_post: space not found or not visible to user');
     if (!(await userIsSpaceMember(ctx, spaceId))) return errorResult('message_post: user is not a member of this space');
@@ -2573,9 +2573,9 @@ type HumanSendMessageArgs = {
 export async function humanSendMessage(args: HumanSendMessageArgs, ctx: HumanToolContext): Promise<ToolResult> {
   const scopeError = requireScope(ctx, 'write:messages');
   if (scopeError) return scopeError;
-  const rawContent = args.content?.trim();
-  if (!rawContent) return errorResult('send_message requires content');
   if (isMessageTooLong(args.content)) return errorResult(MESSAGE_TOO_LONG_ERROR);
+  const rawContent = typeof args.content === 'string' ? args.content.trim() : '';
+  if (!rawContent) return errorResult('send_message requires content');
 
   const result = await withIdempotency('send_message', args, ctx, async () => {
     // Same mention normalisation as the web route, before any write (including
