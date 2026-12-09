@@ -4,12 +4,21 @@
  * phone alert leaves, so a message read here is not pushed to the phone too.
  *
  * "Reading" means all three: the page is visible, it has focus, and the
- * person touched it (pointer, key, scroll or touch) within the last minute.
+ * person touched it (pointer, key, wheel or touch) within the last minute.
  * A tab in the background, a window behind another app, or a laptop left open
  * on a channel while its owner is in a meeting reads nothing: those messages
  * stay unread, the phone alert still goes, and the chat is marked read when
  * the person is back (their first interaction, or the page regaining focus
  * right after one).
+ *
+ * Only the person counts, not the page moving by itself: the chat scrolling
+ * a new message into view fires `scroll`, which is not listened to (a person
+ * scrolls with the wheel, keys, touch or the scrollbar, which are), and a
+ * pointer event counts only when the pointer really moved.
+ *
+ * Each mark says how far the person read: the newest message that arrived on
+ * their screen. The API reads up to that message and no further, so a message
+ * that reached the server but not yet the screen stays unread.
  */
 
 export const ACTIVE_WINDOW_MS = 60_000;
@@ -25,17 +34,40 @@ type Timers = {
   clearTimeout: (handle: unknown) => void;
 };
 
-/** The interactions that show a person is at the page. */
-export const ACTIVITY_EVENTS = ['pointerdown', 'pointermove', 'keydown', 'wheel', 'scroll', 'touchstart'] as const;
+/** The interactions that show a person is at the page. `scroll` is left out on purpose: the page scrolls itself. */
+export const ACTIVITY_EVENTS = ['pointerdown', 'pointermove', 'keydown', 'wheel', 'touchstart', 'touchmove'] as const;
+
+export type ActivityEvent = { type: string; isTrusted: boolean; screenX?: number; screenY?: number };
+
+/**
+ * Whether an event is the person doing something. Events made by script never
+ * count; a pointermove counts only when the pointer is somewhere new (content
+ * moving under a still mouse can report a move at the same place).
+ */
+export function createActivityFilter() {
+  let last: { x: number | undefined; y: number | undefined } | null = null;
+  return (event: ActivityEvent): boolean => {
+    if (!event.isTrusted) return false;
+    if (event.type !== 'pointermove') return true;
+    const moved = last !== null && (event.screenX !== last.x || event.screenY !== last.y);
+    last = { x: event.screenX, y: event.screenY };
+    return moved;
+  };
+}
 
 /**
  * Marks chats read as messages arrive, at most once a second per chat: the
  * first arrival marks at once and a burst ends with one more mark. An arrival
- * while the person is not reading is kept until they are back.
+ * while the person is not reading, or for a chat no longer open, is kept until
+ * they are back on that chat.
+ *
+ * `open()` is the chat on screen now; `mark(key, through)` reads `key` up to
+ * the message `through`.
  */
 export function createLiveReader(
-  mark: (key: string) => void,
+  mark: (key: string, through: string) => void,
   page: () => ReadablePage,
+  open: () => string | null,
   {
     waitMs = 1000,
     now = () => Date.now(),
@@ -44,19 +76,22 @@ export function createLiveReader(
 ) {
   const waiting = new Map<string, { handle: unknown; again: boolean }>();
   const missed = new Set<string>();
+  const newest = new Map<string, string>();
   // Opening the page is an interaction.
   let lastActivityAt = now();
-  const reading = () => pageIsBeingRead(page(), lastActivityAt, now());
+  const readingNow = (key: string) => open() === key && pageIsBeingRead(page(), lastActivityAt, now());
 
   function markNow(key: string) {
-    mark(key);
+    const through = newest.get(key);
+    if (through === undefined) return;
+    mark(key, through);
     const entry = {
       again: false,
       handle: timers.setTimeout(() => {
         waiting.delete(key);
         if (!entry.again) return;
-        // The server marks up to the moment it is asked: never on behalf of a person who has gone.
-        if (reading()) markNow(key);
+        // Never on behalf of a person who has gone, gone idle or moved to another chat.
+        if (readingNow(key)) markNow(key);
         else missed.add(key);
       }, waitMs),
     };
@@ -69,22 +104,24 @@ export function createLiveReader(
     else markNow(key);
   }
 
-  function returned(openKey: string | null) {
-    if (!openKey || !missed.has(openKey) || !reading()) return;
-    missed.delete(openKey);
-    request(openKey);
+  function returned() {
+    const key = open();
+    if (!key || !missed.has(key) || !readingNow(key)) return;
+    missed.delete(key);
+    request(key);
   }
 
   return {
-    /** A message arrived in the chat that is open on screen. */
-    arrived(key: string) {
-      if (reading()) request(key);
+    /** A message arrived in the chat `key`, which was open on screen. */
+    arrived(key: string, messageId: string) {
+      newest.set(key, messageId);
+      if (readingNow(key)) request(key);
       else missed.add(key);
     },
     /** The person touched the page: they are reading, and what arrived while they were away is read now. */
-    interacted(openKey: string | null) {
+    interacted() {
       lastActivityAt = now();
-      returned(openKey);
+      returned();
     },
     /** The page became visible or regained focus. */
     returned,
@@ -92,6 +129,7 @@ export function createLiveReader(
       for (const entry of waiting.values()) timers.clearTimeout(entry.handle);
       waiting.clear();
       missed.clear();
+      newest.clear();
     },
   };
 }

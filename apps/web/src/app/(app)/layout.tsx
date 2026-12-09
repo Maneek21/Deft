@@ -29,7 +29,7 @@ import {
 } from '@/lib/space-access';
 import { mutate as swrMutate } from 'swr';
 import { applyPresenceSnapshot, applyPresenceUpdate } from '@/lib/presence-state';
-import { ACTIVITY_EVENTS, createLiveReader } from '@/lib/chat-read-while-open';
+import { ACTIVITY_EVENTS, createActivityFilter, createLiveReader } from '@/lib/chat-read-while-open';
 import { openDirectMessage } from '@/lib/quick-actions';
 import { useHuddle } from '@/hooks/use-huddle';
 import { useAudioLevels } from '@/hooks/use-audio-levels';
@@ -220,7 +220,8 @@ export default function AppLayout({ children }: { children: React.ReactNode }) {
   }, [loadSpaces]);
 
   const markSpaceRead = useCallback(
-    async (spaceId: string) => {
+    // `through`: the newest message the person's screen showed; the server reads up to it and no further.
+    async (spaceId: string, through?: string) => {
       const mutationVersion = (unreadMutationVersions.current.get(spaceId) ?? 0) + 1;
       unreadMutationVersions.current.set(spaceId, mutationVersion);
       pendingReadRequests.current.set(spaceId, mutationVersion);
@@ -236,7 +237,7 @@ export default function AppLayout({ children }: { children: React.ReactNode }) {
       });
       let shouldReload = false;
       try {
-        const response = await api.post(`/api/spaces/${spaceId}/read`);
+        const response = await api.post(`/api/spaces/${spaceId}/read`, through === undefined ? undefined : { through });
         shouldReload = !response.ok;
       } catch {
         shouldReload = true;
@@ -352,13 +353,14 @@ export default function AppLayout({ children }: { children: React.ReactNode }) {
     if (!token || !user?.id) return;
     const socket = getSocket(token);
     const openChat = () => (window.location.pathname.startsWith('/chat') ? activeSpaceIdRef.current : null);
-    const reader = createLiveReader((spaceId) => { void markSpaceRead(spaceId); }, () => document);
-    const onMessage = (data: { space_id?: string; user_id?: string; parent_id?: string | null }) => {
-      if (!data.space_id || data.user_id === user.id || data.parent_id) return;
-      if (data.space_id === openChat()) reader.arrived(data.space_id);
+    const reader = createLiveReader((spaceId, through) => { void markSpaceRead(spaceId, through); }, () => document, openChat);
+    const onMessage = (data: { id?: string; space_id?: string; user_id?: string; parent_id?: string | null }) => {
+      if (!data.id || !data.space_id || data.user_id === user.id || data.parent_id) return;
+      if (data.space_id === openChat()) reader.arrived(data.space_id, data.id);
     };
-    const onReturn = () => reader.returned(openChat());
-    const onActivity = () => reader.interacted(openChat());
+    const onReturn = () => reader.returned();
+    const personActed = createActivityFilter();
+    const onActivity = (event: Event) => { if (personActed(event as PointerEvent)) reader.interacted(); };
     socket.on('message:new', onMessage);
     document.addEventListener('visibilitychange', onReturn);
     window.addEventListener('focus', onReturn);

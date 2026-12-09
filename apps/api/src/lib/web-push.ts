@@ -519,6 +519,7 @@ export async function sendAttentionDelivery(deliveryId: string, options: { attem
 
   let sent = 0;
   let accessRevoked = false;
+  let readMeanwhile = false;
   const failures: string[] = [];
   for (const subscription of subscriptions) {
     try {
@@ -528,6 +529,8 @@ export async function sendAttentionDelivery(deliveryId: string, options: { attem
       const agent = await pushAgentFor(revealed.endpoint);
       if (!(await appIntegrationNotificationDeliveryCurrent(row.item, options.job))) return { skipped: true, reason: 'app_authority_revoked' };
       if (!(await attentionItemStillVisible(row.item))) { accessRevoked = true; break; }
+      // Read on the computer while this device's address was being checked: nothing more leaves.
+      if (await readInChat(row.item)) { readMeanwhile = true; break; }
       const payload = await attentionPushPayload(row.item);
       await webpush.sendNotification({
         endpoint: revealed.endpoint,
@@ -549,6 +552,10 @@ export async function sendAttentionDelivery(deliveryId: string, options: { attem
   if (accessRevoked && sent === 0) {
     await db.update(attentionDeliveries).set({ status: 'suppressed', updated_at: new Date() }).where(eq(attentionDeliveries.id, deliveryId));
     return { skipped: true, reason: 'source_access_revoked' };
+  }
+  if (readMeanwhile && sent === 0) {
+    await db.update(attentionDeliveries).set({ status: 'suppressed', updated_at: new Date() }).where(eq(attentionDeliveries.id, deliveryId));
+    return { skipped: true, reason: 'read_in_chat' };
   }
   const now = new Date();
   const failedWithoutDelivery = sent === 0 && failures.length > 0;

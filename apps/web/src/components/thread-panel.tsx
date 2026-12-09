@@ -13,7 +13,7 @@ import { api } from '@/lib/api';
 import { createNativeCreateIntent } from '@/lib/native-create-intent';
 import { sanitizeHtml } from '@/lib/sanitize';
 import { getSocket } from '@/lib/socket';
-import { ACTIVITY_EVENTS, createLiveReader } from '@/lib/chat-read-while-open';
+import { ACTIVITY_EVENTS, createActivityFilter, createLiveReader } from '@/lib/chat-read-while-open';
 import { ROOM_PENDING_APPROVALS_REFRESH_MS, roomPendingApprovalsRequest, useRoomPendingApprovalsRefresh } from '@/hooks/use-room-pending-approvals-refresh';
 import { watchCatchUp, type CatchUpResult } from '@/lib/space-socket';
 import { useAuth } from '@/lib/auth-context';
@@ -529,14 +529,15 @@ export function ThreadPanel({ parentMessage, spaceId, onClose }: Props) {
     const token = localStorage.getItem('deft-access-token');
     if (!token) return;
     const socket = getSocket(token);
-    const reader = createLiveReader((parentId) => {
-      void api.post(`/api/messages/${parentId}/thread-read`).catch(() => {});
-    }, () => document);
-    const onReply = (msg: { parent_id?: string | null; user_id?: string }) => {
-      if (msg.parent_id === messageId && msg.user_id !== user?.id) reader.arrived(messageId);
+    const reader = createLiveReader((parentId, through) => {
+      void api.post(`/api/messages/${parentId}/thread-read`, { through }).catch(() => {});
+    }, () => document, () => messageId);
+    const onReply = (msg: { id?: string; parent_id?: string | null; user_id?: string }) => {
+      if (msg.id && msg.parent_id === messageId && msg.user_id !== user?.id) reader.arrived(messageId, msg.id);
     };
-    const onReturn = () => reader.returned(messageId);
-    const onActivity = () => reader.interacted(messageId);
+    const onReturn = () => reader.returned();
+    const personActed = createActivityFilter();
+    const onActivity = (event: Event) => { if (personActed(event as PointerEvent)) reader.interacted(); };
     socket.on('message:new', onReply);
     document.addEventListener('visibilitychange', onReturn);
     window.addEventListener('focus', onReturn);

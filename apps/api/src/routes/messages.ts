@@ -1035,6 +1035,29 @@ messageRoutes.post('/:parentId/thread-read', async (c) => {
       return c.json({ error: 'Message not found', code: 'NOT_FOUND' }, 404);
     }
 
+    // A thread read as replies arrive says how far: the newest reply its screen
+    // showed. Read up to that reply, never past it and never back.
+    const body = await c.req.json().catch(() => ({})) as { through?: unknown };
+    if (body && body.through !== undefined) {
+      if (typeof body.through !== 'string') return c.json({ error: 'through must be a reply id', code: 'VALIDATION_ERROR' }, 400);
+      const [shown] = await db.select({ id: messages.id })
+        .from(messages)
+        .where(and(eq(messages.id, body.through), eq(messages.parent_id, parentId), eq(messages.org_id, user.org_id)))
+        .limit(1);
+      if (!shown) return c.json({ error: 'Message not found', code: 'NOT_FOUND' }, 404);
+      // In SQL, so the marker keeps the reply's exact time.
+      const shownAt = sql`(SELECT ${messages.created_at} FROM ${messages} WHERE ${messages.id} = ${shown.id})`;
+      await db.insert(threadReads).values({
+        user_id: user.id,
+        parent_message_id: parentId,
+        last_read_at: shownAt,
+      }).onConflictDoUpdate({
+        target: [threadReads.user_id, threadReads.parent_message_id],
+        set: { last_read_at: sql`GREATEST(${threadReads.last_read_at}, ${shownAt})` },
+      });
+      return c.json({ success: true });
+    }
+
     await db.insert(threadReads).values({
       user_id: user.id,
       parent_message_id: parentId,
