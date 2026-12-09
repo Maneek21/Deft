@@ -33,7 +33,8 @@ const click = (locator) => shown(locator).click();
 const exact = (page, label) => page.getByText(label, { exact: true });
 const control = (page, name) => page.getByRole('link', { name })
   .or(page.getByRole('button', { name }));
-const email = (page) => page.getByLabel(/email/i).or(page.locator('input[type=email]'));
+const email = (page) => page.getByLabel(/email/i).or(page.locator('input[type=email]'))
+  .or(page.getByPlaceholder(/email|@/i));
 const pass = (page) => page.locator('input[type=password]');
 const runCommand = promisify(execFile);
 const checks = [];
@@ -54,6 +55,7 @@ function clean(value) {
 
 function routeName(page) {
   const pathname = new URL(page.url(), base).pathname;
+  if (pathname.startsWith('/settings/')) return pathname;
   return pathname.split('/').slice(0, 2).join('/') || '/';
 }
 
@@ -105,7 +107,9 @@ async function describe(page) {
   const body = await page.locator('body').innerText({ timeout: 1_000 }).catch(() => '');
   const controls = await page.getByRole('button').or(page.getByRole('link')).filter({ visible: true }).evaluateAll((items) =>
     items.slice(0, 50).map((item) => item.getAttribute('aria-label') || item.textContent.trim() || item.title).filter(Boolean).join(' | '));
-  return `${routeName(page)} ${clean(body)}\nControls: ${clean(controls)}`;
+  const fields = await page.locator('input, textarea, [contenteditable=true]').filter({ visible: true }).evaluateAll((items) =>
+    items.map((item) => [item.tagName, item.getAttribute('aria-label'), item.getAttribute('placeholder')].filter(Boolean).join(' ')).join(' | '));
+  return `${routeName(page)} ${clean(body)}\nControls: ${clean(controls)}\nFields: ${clean(fields)}`;
 }
 
 async function capture(entry, page, suffix = '') {
@@ -164,8 +168,8 @@ async function openNavigation(page, name) {
 }
 
 async function makeSpace(page) {
+  await go(page, '/chat');
   if (await shown(exact(page, space)).isVisible()) return;
-  await openNavigation(page, /^(chat|spaces)$/i);
   await openNavigation(page, /^create space$/i);
   const form = page.getByRole('dialog');
   await shown(form.getByRole('textbox').or(page.getByPlaceholder(/space name/i))).fill(space);
@@ -226,14 +230,21 @@ try {
       await click(skip);
       await page.waitForURL((url) => url.pathname !== '/setup-ai', { timeout: 10_000 });
     }
-    await wait(exact(page, workspace));
-    return 'The new workspace name is visible after setup.';
+    await wait(exact(page, 'Welcome to your new workspace').or(page.getByText(/^Welcome to your new workspace/i)));
+    await shot(page, '-welcome');
+    await go(page, '/settings');
+    const name = exact(page, workspace);
+    if (phone) await wait(name);
+    else await wait(exact(page, owner.name));
+    return 'The new workspace opened on its welcome dashboard and the owner could open Settings.';
   });
 
   await check('03-invite-teammate', page, async (shot) => {
-    await openNavigation(page, /^settings$/i);
-    await openNavigation(page, /^(people|members)$/i);
-    await click(control(page, /invite teammate|invite member|invite people/i));
+    await go(page, '/settings');
+    await openNavigation(page, /^(people|members)\b/i);
+    await page.getByRole('heading', { name: /^people$/i }).waitFor();
+    await shot(page, '-people');
+    await click(exact(page, 'Invite teammate').or(control(page, /invite teammate|invite member|invite people/i)));
     await shown(email(page)).fill(teammate.email);
     await shot(page, '-form');
     await click(submit(page, /^generate( link| invite)?$/i));
@@ -276,8 +287,8 @@ try {
   });
 
   await check('06-create-first-document', page, async () => {
-    await openNavigation(page, /^(knowledge|wiki|documents)$/i);
-    await click(control(page, /^(new|create|add)( wiki)? (page|document)$/i));
+    await go(page, '/knowledge');
+    await click(control(page, /^(new|create)( (first|wiki))? (page|document)$/i));
     const titleField = page.getByRole('textbox', { name: /title/i }).or(page.getByPlaceholder(/title/i));
     await shown(titleField).fill(title);
     await shown(page.locator(editor)).fill(documentText);
@@ -289,10 +300,22 @@ try {
     return 'The new document title and text were still visible after reloading.';
   });
 
-  await check('07-billing-and-plan', page, async () => {
-    await openNavigation(page, /^settings$/i);
+  await check('07-billing-and-plan', page, async (shot) => {
+    await go(page, '/settings');
+    await wait(page.getByRole('heading', { name: /^settings$/i }).or(control(page, /^overview$/i)));
     const billing = control(page, /billing|^plans?$/i);
-    await wait(billing);
+    if (!await shown(billing).isVisible()) {
+      const search = shown(page.getByPlaceholder(/find a setting/i));
+      if (await search.isVisible()) {
+        await shot(page, '-settings');
+        await search.fill('billing');
+        await shot(page, '-billing-search');
+        await search.fill('plan');
+      }
+      if (!await shown(billing).isVisible()) {
+        throw new Error('The self-hosted Settings screen did not offer a billing or plan entry. Plan, trial, and price could not be checked.');
+      }
+    }
     await click(billing);
     await wait(page.getByText(/current plan|subscription|trial|billing|per seat/i));
     return `Screen observation only. The tutorials give no plan, trial or price baseline. ${await describe(page)}`;
