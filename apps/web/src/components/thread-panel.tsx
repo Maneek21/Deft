@@ -264,7 +264,9 @@ export function ThreadPanel({ parentMessage, spaceId, onClose }: Props) {
   const deftyWork = useDeftyWorking(spaceId, sessionCacheScope);
   const router = useRouter();
   const [replies, setReplies] = useState<Message[]>([]);
-  const [lightboxSrc, setLightboxSrc] = useState<string | null>(null);
+  // An open picture belongs to its thread: another thread never shows it.
+  const [lightbox, setLightbox] = useState<{ threadId: string; src: string } | null>(null);
+  const lightboxSrc = lightbox?.threadId === messageId ? lightbox.src : null;
   const [loading, setLoading] = useState(true);
   const [emojiPickerMsgId, setEmojiPickerMsgId] = useState<string | null>(null);
   const repliesEndRef = useRef<HTMLDivElement>(null);
@@ -683,7 +685,7 @@ export function ThreadPanel({ parentMessage, spaceId, onClose }: Props) {
                 )}
               </div>
 
-              <ThreadMessageFiles files={messageFiles} onImageClick={setLightboxSrc} />
+              <ThreadMessageFiles files={messageFiles} onImageClick={(src) => setLightbox({ threadId: messageId, src })} />
 
               {renderPendingActions(msg.id)}
 
@@ -859,7 +861,7 @@ export function ThreadPanel({ parentMessage, spaceId, onClose }: Props) {
           spaceId={spaceId}
         />
       </div>
-      {lightboxSrc && <Lightbox src={lightboxSrc} alt="Image preview" onClose={() => setLightboxSrc(null)} />}
+      {lightboxSrc && <Lightbox src={lightboxSrc} alt="Image preview" onClose={() => setLightbox(null)} />}
     </div>
   );
 }
