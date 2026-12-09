@@ -29,7 +29,7 @@ const SCOPE_LABELS: Record<string, string> = {
   'read:tasks': 'Tasks, comments, progress, and workload',
   'read:messages': 'Visible spaces, threads, unread work, and search',
   'read:calendar': 'Native and subscribed calendar context',
-  'read:modules': 'Installed apps and their records, such as Contacts',
+  'read:modules': 'All enabled workspace Apps and their records (read only)',
   'read:apps': 'Installed App identities, reviewed grants, bindings, and health',
   'invoke:apps': 'Discover, prepare, and invoke reviewed App actions as you',
   'read:app-runs': 'Inspect authorized App Run status, safe previews, and retained results',
