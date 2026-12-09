@@ -25,6 +25,7 @@ import {
 import { api } from '@/lib/api';
 import { useAuth } from '@/lib/auth-context';
 import { buySeatsHref, buySeatsHrefForRefusal } from '@/lib/buy-seats';
+import { BulkInvitePanel } from '@/components/bulk-invite-panel';
 
 const ROLE_OPTIONS = ['admin', 'member', 'guest'] as const;
 const FILTERS = ['all', 'humans', 'agents', 'pending', 'inactive'] as const;
@@ -331,6 +332,7 @@ export default function MembersPage() {
   const [search, setSearch] = useState('');
   const [filter, setFilter] = useState<(typeof FILTERS)[number]>('all');
   const [showInvite, setShowInvite] = useState(false);
+  const [showBulkInvite, setShowBulkInvite] = useState(false);
   const [inviteEmail, setInviteEmail] = useState('');
   const [inviteRole, setInviteRole] = useState<string>('member');
   const [inviteLoading, setInviteLoading] = useState(false);
@@ -358,24 +360,42 @@ export default function MembersPage() {
     setInviteSeatsHref(seatsHref);
   };
 
-  const fetchDirectory = async (preferredId?: string | null) => {
-    setLoading(true);
-    const res = await api.get('/api/members/directory');
-    if (res.ok) {
-      const data = await res.json() as DirectoryResponse;
-      setMembers(data.members);
-      setInvites(data.invites);
-      setSummary(data.summary);
-      const nextId = preferredId && data.members.some((m) => m.id === preferredId)
-        ? preferredId
-        : data.members[0]?.id ?? null;
-      setSelectedId(nextId);
-    }
-    setLoading(false);
-    if (isAdmin) {
+  const fetchSeats = async (): Promise<SeatStatus | null> => {
+    if (!isAdmin) return null;
+    try {
       const seats = await api.get('/api/members/seats');
-      setSeatStatus(seats.ok ? await seats.json() as SeatStatus : null);
+      const nextStatus = seats.ok ? await seats.json() as SeatStatus : null;
+      setSeatStatus(nextStatus);
+      return nextStatus;
+    } catch {
+      setSeatStatus(null);
+      return null;
     }
+  };
+
+  const fetchDirectory = async (preferredId?: string | null): Promise<InviteRow[]> => {
+    setLoading(true);
+    let latestInvites: InviteRow[] = [];
+    try {
+      const res = await api.get('/api/members/directory');
+      if (res.ok) {
+        const data = await res.json() as DirectoryResponse;
+        setMembers(data.members);
+        setInvites(data.invites);
+        latestInvites = data.invites;
+        setSummary(data.summary);
+        const nextId = preferredId && data.members.some((m) => m.id === preferredId)
+          ? preferredId
+          : data.members[0]?.id ?? null;
+        setSelectedId(nextId);
+      }
+    } finally {
+      setLoading(false);
+    }
+    if (isAdmin) {
+      await fetchSeats();
+    }
+    return latestInvites;
   };
 
   const fetchDetail = async (id: string | null) => {
@@ -415,6 +435,10 @@ export default function MembersPage() {
   }, [members, filter, search]);
 
   const pendingInvites = invites.filter((invite) => invite.status === 'pending');
+  const existingActiveEmails = useMemo(
+    () => members.filter((member) => member.is_active && member.email).map((member) => member.email!),
+    [members],
+  );
   const offboardingReplacementOptions = useMemo(() => {
     const removedId = detail?.member.id ?? confirmRemove;
     return members.filter((member) => (
@@ -595,15 +619,36 @@ export default function MembersPage() {
             </p>
           </div>
           {isAdmin && (
-            <button
-              onClick={() => { setShowInvite(!showInvite); setShareLink(null); showInviteError(''); }}
-              className="inline-flex h-9 shrink-0 items-center justify-center gap-2 whitespace-nowrap rounded-lg px-3 text-[12px] font-semibold"
-              style={{ background: 'var(--accent-fill)', color: 'white', fontFamily: 'var(--font-heading)' }}
-            >
-              <UserPlus size={14} />
-              <span className="lg:hidden">Invite</span>
-              <span className="hidden lg:inline">Invite teammate</span>
-            </button>
+            <div className="flex flex-wrap items-center gap-2">
+              <button
+                data-testid="open-bulk-invite-btn"
+                onClick={() => {
+                  setShowBulkInvite(!showBulkInvite);
+                  setShowInvite(false);
+                  setShareLink(null);
+                  showInviteError('');
+                }}
+                className="inline-flex h-9 shrink-0 items-center justify-center gap-2 whitespace-nowrap rounded-lg px-3 text-[12px] font-semibold"
+                style={{ background: 'var(--surface)', color: 'var(--foreground)', border: '1px solid var(--border)', fontFamily: 'var(--font-heading)' }}
+              >
+                <Users size={14} />
+                Bulk invite
+              </button>
+              <button
+                onClick={() => {
+                  setShowInvite(!showInvite);
+                  setShowBulkInvite(false);
+                  setShareLink(null);
+                  showInviteError('');
+                }}
+                className="inline-flex h-9 shrink-0 items-center justify-center gap-2 whitespace-nowrap rounded-lg px-3 text-[12px] font-semibold"
+                style={{ background: 'var(--accent-fill)', color: 'white', fontFamily: 'var(--font-heading)' }}
+              >
+                <UserPlus size={14} />
+                <span className="lg:hidden">Invite</span>
+                <span className="hidden lg:inline">Invite teammate</span>
+              </button>
+            </div>
           )}
         </div>
 
@@ -628,7 +673,17 @@ export default function MembersPage() {
           </div>
         )}
 
-        {showInvite && (
+        {isAdmin && showBulkInvite && (
+          <BulkInvitePanel
+            existingActiveEmails={existingActiveEmails}
+            seatStatus={seatStatus}
+            onRefreshSeats={fetchSeats}
+            onRefreshDirectory={() => fetchDirectory(selectedId)}
+            onClose={() => setShowBulkInvite(false)}
+          />
+        )}
+
+        {isAdmin && showInvite && (
           <form onSubmit={handleInvite} className="rounded-lg p-4" style={{ background: 'var(--card-bg)', border: '1px solid var(--border)' }}>
             <div className="mb-3 flex items-start justify-between gap-3">
               <div>

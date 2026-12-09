@@ -1,0 +1,510 @@
+import { buySeatsHref, buySeatsHrefForRefusal } from './buy-seats';
+
+export const BULK_INVITE_MAX_ADDRESSES = 50;
+
+export type BulkInviteRole = 'admin' | 'member' | 'guest';
+
+export type BulkInviteSeatStatus = {
+  hosted: boolean;
+  seats_in_use: number;
+  seat_limit: number | null;
+  growth_frozen: boolean;
+  frozen_reason: string | null;
+  buy_seats_url?: string | null;
+};
+
+export type BulkInviteParsedRow = {
+  email: string;
+  status: 'valid' | 'invalid';
+  alreadyMember: boolean;
+};
+
+export type BulkInvitePlan = {
+  rows: BulkInviteParsedRow[];
+  valid: string[];
+  invalid: string[];
+  newValidCount: number;
+  alreadyMemberCount: number;
+  duplicateCount: number;
+  totalUnique: number;
+  overMaxAddresses: boolean;
+};
+
+export type BulkInviteBlockReason =
+  | 'no_valid_addresses'
+  | 'over_max_addresses'
+  | 'seat_status_unavailable'
+  | 'growth_frozen'
+  | 'over_seat_limit';
+
+export type BulkInviteSeatEvaluation = {
+  allowed: boolean;
+  blockedReason: BulkInviteBlockReason | null;
+  hosted: boolean;
+  seatsInUse: number | null;
+  seatLimit: number | null;
+  seatsNeeded: number;
+  seatsLeft: number | null;
+  seatsLeftAfter: number | null;
+  overBy: number;
+  buySeatsUrl: string | null;
+};
+
+export type BulkInviteRowStatus =
+  | 'invited'
+  | 'already_member'
+  | 'seat_limit'
+  | 'seat_frozen'
+  | 'validation_error'
+  | 'forbidden'
+  | 'invalid'
+  | 'created_link_recoverable'
+  | 'uncertain'
+  | 'failed';
+
+export type BulkInviteRowResult = {
+  email: string;
+  status: BulkInviteRowStatus;
+  code: string | null;
+  message: string;
+  inviteUrl: string | null;
+  expiresAt: string | null;
+  pendingInviteId: string | null;
+  buySeatsUrl: string | null;
+};
+
+export type BulkInviteSendResponse = {
+  ok: boolean;
+  status: number;
+  body: Record<string, unknown> | null;
+};
+
+export type PendingInviteRef = {
+  id: string;
+  email: string;
+  expires_at: string | null;
+  status: 'pending' | 'accepted' | 'expired';
+};
+
+const LOCAL_PART_RE = /^[a-z0-9.!#$%&'*+/=?^_`{|}~-]+$/;
+const DOMAIN_LABEL_RE = /^[a-z0-9](?:[a-z0-9-]*[a-z0-9])?$/;
+const TLD_RE = /^[a-z]{2,}$/;
+
+export function isValidInviteEmail(value: string): boolean {
+  const normalized = value.trim().toLowerCase();
+  if (!normalized || normalized.length > 254) return false;
+  const atIndex = normalized.indexOf('@');
+  if (atIndex <= 0 || atIndex !== normalized.lastIndexOf('@')) return false;
+
+  const local = normalized.slice(0, atIndex);
+  const domain = normalized.slice(atIndex + 1);
+  if (local.length > 64 || domain.length < 3 || domain.length > 253) return false;
+  if (local.startsWith('.') || local.endsWith('.') || local.includes('..')) return false;
+  if (!LOCAL_PART_RE.test(local)) return false;
+
+  const labels = domain.split('.');
+  if (labels.length < 2) return false;
+  for (const label of labels) {
+    if (!label || label.length > 63 || !DOMAIN_LABEL_RE.test(label)) return false;
+  }
+  const tld = labels[labels.length - 1]!;
+  return TLD_RE.test(tld);
+}
+
+export function parseBulkInviteInput(
+  raw: string,
+  existingActiveEmails: Iterable<string> = [],
+): BulkInvitePlan {
+  const existing = new Set<string>();
+  for (const email of existingActiveEmails) {
+    const normalized = email.trim().toLowerCase();
+    if (normalized) existing.add(normalized);
+  }
+
+  const tokens = raw
+    .split(/[\s,]+/)
+    .map((part) => part.trim().toLowerCase())
+    .filter((part) => part.length > 0);
+
+  const seen = new Set<string>();
+  const rows: BulkInviteParsedRow[] = [];
+  const valid: string[] = [];
+  const invalid: string[] = [];
+  let duplicateCount = 0;
+  let alreadyMemberCount = 0;
+  let newValidCount = 0;
+
+  for (const token of tokens) {
+    if (seen.has(token)) {
+      duplicateCount += 1;
+      continue;
+    }
+    seen.add(token);
+
+    if (isValidInviteEmail(token)) {
+      const alreadyMember = existing.has(token);
+      rows.push({ email: token, status: 'valid', alreadyMember });
+      valid.push(token);
+      if (alreadyMember) {
+        alreadyMemberCount += 1;
+      } else {
+        newValidCount += 1;
+      }
+    } else {
+      rows.push({ email: token, status: 'invalid', alreadyMember: false });
+      invalid.push(token);
+    }
+  }
+
+  return {
+    rows,
+    valid,
+    invalid,
+    newValidCount,
+    alreadyMemberCount,
+    duplicateCount,
+    totalUnique: rows.length,
+    overMaxAddresses: rows.length > BULK_INVITE_MAX_ADDRESSES,
+  };
+}
+
+export function evaluateBulkInviteSeats(
+  plan: BulkInvitePlan,
+  role: BulkInviteRole,
+  seatStatus: BulkInviteSeatStatus | null,
+): BulkInviteSeatEvaluation {
+  const seatsNeeded = role === 'guest' ? 0 : plan.newValidCount;
+  const buyUrl = seatStatus ? buySeatsHref(seatStatus.buy_seats_url) : null;
+
+  if (plan.overMaxAddresses) {
+    return {
+      allowed: false,
+      blockedReason: 'over_max_addresses',
+      hosted: seatStatus?.hosted ?? false,
+      seatsInUse: seatStatus?.seats_in_use ?? null,
+      seatLimit: seatStatus?.seat_limit ?? null,
+      seatsNeeded,
+      seatsLeft:
+        seatStatus?.hosted && seatStatus.seat_limit !== null
+          ? Math.max(0, seatStatus.seat_limit - seatStatus.seats_in_use)
+          : null,
+      seatsLeftAfter: null,
+      overBy: 0,
+      buySeatsUrl: buyUrl,
+    };
+  }
+
+  if (plan.valid.length === 0) {
+    return {
+      allowed: false,
+      blockedReason: 'no_valid_addresses',
+      hosted: seatStatus?.hosted ?? false,
+      seatsInUse: seatStatus?.seats_in_use ?? null,
+      seatLimit: seatStatus?.seat_limit ?? null,
+      seatsNeeded,
+      seatsLeft:
+        seatStatus?.hosted && seatStatus.seat_limit !== null
+          ? Math.max(0, seatStatus.seat_limit - seatStatus.seats_in_use)
+          : null,
+      seatsLeftAfter: null,
+      overBy: 0,
+      buySeatsUrl: buyUrl,
+    };
+  }
+
+  if (!seatStatus) {
+    return {
+      allowed: false,
+      blockedReason: 'seat_status_unavailable',
+      hosted: false,
+      seatsInUse: null,
+      seatLimit: null,
+      seatsNeeded,
+      seatsLeft: null,
+      seatsLeftAfter: null,
+      overBy: 0,
+      buySeatsUrl: null,
+    };
+  }
+
+  const seatsLeft =
+    seatStatus.hosted && seatStatus.seat_limit !== null
+      ? Math.max(0, seatStatus.seat_limit - seatStatus.seats_in_use)
+      : null;
+
+  if (role === 'guest' || !seatStatus.hosted) {
+    return {
+      allowed: true,
+      blockedReason: null,
+      hosted: seatStatus.hosted,
+      seatsInUse: seatStatus.seats_in_use,
+      seatLimit: seatStatus.seat_limit,
+      seatsNeeded,
+      seatsLeft,
+      seatsLeftAfter: seatsLeft,
+      overBy: 0,
+      buySeatsUrl: buyUrl,
+    };
+  }
+
+  if (seatStatus.growth_frozen || seatStatus.seat_limit === null) {
+    return {
+      allowed: false,
+      blockedReason: 'growth_frozen',
+      hosted: true,
+      seatsInUse: seatStatus.seats_in_use,
+      seatLimit: seatStatus.seat_limit,
+      seatsNeeded,
+      seatsLeft: 0,
+      seatsLeftAfter: 0,
+      overBy: seatsNeeded,
+      buySeatsUrl: null,
+    };
+  }
+
+  const available = Math.max(0, seatStatus.seat_limit - seatStatus.seats_in_use);
+  const overBy = Math.max(0, seatsNeeded - available);
+  if (overBy > 0) {
+    return {
+      allowed: false,
+      blockedReason: 'over_seat_limit',
+      hosted: true,
+      seatsInUse: seatStatus.seats_in_use,
+      seatLimit: seatStatus.seat_limit,
+      seatsNeeded,
+      seatsLeft: available,
+      seatsLeftAfter: 0,
+      overBy,
+      buySeatsUrl: buyUrl,
+    };
+  }
+
+  return {
+    allowed: true,
+    blockedReason: null,
+    hosted: true,
+    seatsInUse: seatStatus.seats_in_use,
+    seatLimit: seatStatus.seat_limit,
+    seatsNeeded,
+    seatsLeft: available,
+    seatsLeftAfter: Math.max(0, available - seatsNeeded),
+    overBy: 0,
+    buySeatsUrl: buyUrl,
+  };
+}
+
+export function classifyInviteError(
+  httpStatus: number,
+  body: Record<string, unknown> | null,
+): Pick<BulkInviteRowResult, 'status' | 'code' | 'message' | 'buySeatsUrl'> {
+  const code = typeof body?.code === 'string' ? body.code : null;
+  const serverError = typeof body?.error === 'string' && body.error.trim() ? body.error.trim() : null;
+
+  if (code === 'ALREADY_MEMBER') {
+    return {
+      status: 'already_member',
+      code,
+      message: serverError ?? 'User is already a member',
+      buySeatsUrl: null,
+    };
+  }
+  if (code === 'SEAT_LIMIT_REACHED') {
+    return {
+      status: 'seat_limit',
+      code,
+      message: serverError ?? 'Seat limit reached',
+      buySeatsUrl: buySeatsHrefForRefusal(body),
+    };
+  }
+  if (code === 'SEAT_GROWTH_FROZEN') {
+    return {
+      status: 'seat_frozen',
+      code,
+      message: serverError ?? 'Adding people is paused while the seat limit is unconfirmed',
+      buySeatsUrl: null,
+    };
+  }
+  if (code === 'VALIDATION_ERROR') {
+    return {
+      status: 'validation_error',
+      code,
+      message: serverError ?? 'Invalid email address',
+      buySeatsUrl: null,
+    };
+  }
+  if (code === 'FORBIDDEN' || httpStatus === 403) {
+    return {
+      status: 'forbidden',
+      code: code ?? 'FORBIDDEN',
+      message: serverError ?? 'Not allowed to invite this address',
+      buySeatsUrl: null,
+    };
+  }
+  if (httpStatus === 0 || httpStatus >= 500) {
+    return {
+      status: 'uncertain',
+      code: code ?? (httpStatus === 0 ? 'NETWORK_ERROR' : 'INTERNAL_ERROR'),
+      message:
+        'Could not confirm whether this invite was created. Check Pending invites below or get a fresh link.',
+      buySeatsUrl: null,
+    };
+  }
+
+  return {
+    status: 'failed',
+    code,
+    message: serverError ?? `Invite failed (HTTP ${httpStatus})`,
+    buySeatsUrl: null,
+  };
+}
+
+export async function runBulkInvite(
+  plan: BulkInvitePlan,
+  role: BulkInviteRole,
+  sendOne: (email: string, role: BulkInviteRole) => Promise<BulkInviteSendResponse>,
+  onProgress?: (results: BulkInviteRowResult[]) => void,
+): Promise<BulkInviteRowResult[]> {
+  const results: BulkInviteRowResult[] = [];
+
+  for (const row of plan.rows) {
+    if (row.status === 'invalid') {
+      results.push({
+        email: row.email,
+        status: 'invalid',
+        code: 'INVALID_EMAIL',
+        message: 'Invalid email address (not sent)',
+        inviteUrl: null,
+        expiresAt: null,
+        pendingInviteId: null,
+        buySeatsUrl: null,
+      });
+      onProgress?.([...results]);
+      continue;
+    }
+
+    try {
+      const response = await sendOne(row.email, role);
+      if (response.ok) {
+        const inviteUrl =
+          typeof response.body?.invite_url === 'string' && response.body.invite_url
+            ? response.body.invite_url
+            : null;
+        const expiresAt =
+          typeof response.body?.expires_at === 'string' && response.body.expires_at
+            ? response.body.expires_at
+            : null;
+        if (inviteUrl) {
+          results.push({
+            email: row.email,
+            status: 'invited',
+            code: null,
+            message: 'Invitation created',
+            inviteUrl,
+            expiresAt,
+            pendingInviteId: null,
+            buySeatsUrl: null,
+          });
+        } else {
+          results.push({
+            email: row.email,
+            status: 'uncertain',
+            code: 'MISSING_INVITE_URL',
+            message: 'Invite may have been created without returning a link. Check Pending invites below.',
+            inviteUrl: null,
+            expiresAt,
+            pendingInviteId: null,
+            buySeatsUrl: null,
+          });
+        }
+      } else {
+        const classified = classifyInviteError(response.status, response.body);
+        results.push({
+          email: row.email,
+          ...classified,
+          inviteUrl: null,
+          expiresAt: null,
+          pendingInviteId: null,
+        });
+      }
+    } catch {
+      const classified = classifyInviteError(0, null);
+      results.push({
+        email: row.email,
+        ...classified,
+        inviteUrl: null,
+        expiresAt: null,
+        pendingInviteId: null,
+      });
+    }
+
+    onProgress?.([...results]);
+  }
+
+  return results;
+}
+
+export function reconcileUncertainInvites(
+  results: BulkInviteRowResult[],
+  invites: PendingInviteRef[],
+): BulkInviteRowResult[] {
+  const pendingByEmail = new Map<string, PendingInviteRef>();
+  for (const invite of invites) {
+    if (invite.status !== 'pending') continue;
+    const key = invite.email.trim().toLowerCase();
+    if (key && !pendingByEmail.has(key)) {
+      pendingByEmail.set(key, invite);
+    }
+  }
+
+  return results.map((row) => {
+    const match = pendingByEmail.get(row.email.trim().toLowerCase());
+    if (!match) return row;
+
+    if (row.status === 'invited') {
+      return {
+        ...row,
+        pendingInviteId: match.id,
+        expiresAt: row.expiresAt ?? match.expires_at,
+      };
+    }
+
+    if (row.status === 'uncertain') {
+      return {
+        ...row,
+        status: 'created_link_recoverable',
+        message: 'Invite was created and saved in Pending invites. Use Get link to generate a fresh invite URL.',
+        pendingInviteId: match.id,
+        expiresAt: match.expires_at,
+      };
+    }
+
+    return row;
+  });
+}
+
+export function buildInviteMailtoHref(
+  email: string,
+  inviteUrl: string,
+  workspaceName?: string,
+): string | null {
+  const cleanEmail = email.trim();
+  if (!cleanEmail || !inviteUrl) return null;
+  let parsedUrl: URL;
+  try {
+    parsedUrl = new URL(inviteUrl);
+  } catch {
+    return null;
+  }
+  if (parsedUrl.protocol !== 'https:' && parsedUrl.protocol !== 'http:') {
+    return null;
+  }
+
+  const label = workspaceName?.trim() ? `${workspaceName.trim()} on Deft` : 'Deft';
+  const subject = `You're invited to join ${label}`;
+  const body =
+    `Hi,\n\n` +
+    `You have been invited to join ${label}. Open this personal link to set your password and sign in (expires in 7 days):\n\n` +
+    `${parsedUrl.toString()}\n`;
+
+  return `mailto:${encodeURIComponent(cleanEmail)}?subject=${encodeURIComponent(subject)}&body=${encodeURIComponent(body)}`;
+}
