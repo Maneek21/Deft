@@ -272,7 +272,6 @@ try {
       role: 'engineering_lead',
       system_prompt: 'Build Bot connects to Deft via MCP.',
       trust_level: 'conservative',
-      max_daily_actions: DAILY_CAP,
     },
   });
   await check(null, 'Nadia makes the AI employee "Build Bot" and gets its key once', async () => {
@@ -281,8 +280,44 @@ try {
     employeeId = created.json.employee.id;
     assert.ok(typeof employeeKey === 'string' && employeeKey.length > 12);
     assert.equal(created.json.employee.trust_level, 'conservative');
-    summary.employee = { name: 'Build Bot', trust_level: created.json.employee.trust_level, max_daily_actions: DAILY_CAP };
-    return 'trust level conservative (the most cautious), daily cap 4';
+    assert.equal(created.json.employee.max_daily_actions, 50, 'the default daily cap');
+    summary.employee = { name: 'Build Bot', trust_level: created.json.employee.trust_level, default_max_daily_actions: created.json.employee.max_daily_actions };
+    return 'trust level conservative (the most cautious); daily cap 50 by default';
+  });
+
+  // What the key can do before any tool is switched off (not on camera).
+  const call = (name, args) => api('POST', '/api/mcp/v1/tools/call', { token: employeeKey, body: { name, arguments: args } });
+  const replyText = (r) => clean(r.json?.content?.map((c) => c.text).join(' ') ?? r.json?.error?.message ?? r.text);
+  const members = await call('member_list', {});
+  const search = await call('messages_search', { query: 'Payroll' });
+  const task = await call('task_create', { title: 'Check the release notes' });
+  await check(null, 'with no tools switched off, the key reads the member list and public channel messages', async () => {
+    assert.equal(members.status, 200);
+    assert.notEqual(members.json?.isError, true, replyText(members).slice(0, 200));
+    assert.match(replyText(members), /Nadia Brook/);
+    assert.equal(search.status, 200);
+    assert.notEqual(search.json?.isError, true, replyText(search).slice(0, 200));
+    assert.match(replyText(search), /Payroll run moves to Friday/);
+    return 'member_list names Nadia Brook; messages_search finds a #general message';
+  });
+  await check(null, 'with no tools switched off, task_create is held for approval at the cautious level', async () => {
+    assert.equal(task.status, 200);
+    assert.match(replyText(task), /queued_for_approval/);
+    return 'queued_for_approval';
+  });
+  summary.employee.default_tool_calls = {
+    member_list: members.json?.isError ? 'error' : 'answered',
+    messages_search: search.json?.isError ? 'error' : 'answered',
+    task_create: /queued_for_approval/.test(replyText(task)) ? 'queued_for_approval' : 'other',
+  };
+  // Start the demo with a clean count and a low cap.
+  const reset = await api('POST', `/api/agent-employees/${employeeId}/action-budget/reset`, { token: ownerToken, body: {} });
+  const capped = await api('PATCH', `/api/agent-employees/${employeeId}`, { token: ownerToken, body: { max_daily_actions: DAILY_CAP } });
+  await check(null, `the daily count is reset and the cap lowered to ${DAILY_CAP} for this demo`, async () => {
+    assert.equal(reset.status, 200, `reset answered ${reset.status}: ${clean(reset.text).slice(0, 200)}`);
+    assert.equal(capped.status, 200, `cap change answered ${capped.status}`);
+    assert.equal(capped.json?.max_daily_actions, DAILY_CAP);
+    summary.employee.max_daily_actions = DAILY_CAP;
   });
 
   const before = await api('POST', '/api/mcp/v1/tools/list', { token: employeeKey, body: {} });
@@ -296,7 +331,7 @@ try {
     assert.ok(allTools.includes('send_message'), 'send_message was not offered');
     assert.equal(switched.status, 200, `switching tools off answered ${switched.status}: ${clean(switched.text).slice(0, 200)}`);
     const left = (after.json?.tools ?? []).map((t) => t.name);
-    summary.employee.tools_before = allTools.length;
+    summary.employee.tools_before = allTools;
     summary.employee.tools_switched_off = disabled.length;
     summary.employee.tools_left = left;
     assert.deepEqual(left, ['send_message']);
@@ -336,6 +371,7 @@ page.on('console', (message) => {
 
 const deploysLink = page.locator(`a[href="/chat?space=${deploysId}"]`).first();
 const inboxBadge = page.locator('[title$=" unread item"], [title$=" unread items"]');
+const inboxBadgeText = async () => ((await inboxBadge.count()) ? clean(await inboxBadge.first().innerText()) : '');
 async function openPrivateChannel() {
   await page.goto(`${web}/chat?space=${privateId}`, { waitUntil: 'domcontentloaded' });
   await deploysLink.waitFor({ timeout: 120_000 });
@@ -364,6 +400,7 @@ try {
   await page.waitForURL((u) => u.pathname !== '/login', { timeout: 120_000 });
   await openPrivateChannel();
   const inboxBefore = await api('GET', '/api/inbox?include_read=1', { token: ownerToken });
+  const badgeBefore = await inboxBadgeText();
   const unreadBefore = await api('GET', '/api/spaces/unread', { token: ownerToken });
   const probeBefore = await probe(employeeId);
   summary.inbox.before_post = { items: inboxBefore.json?.items?.length ?? null, probe: probeBefore };
@@ -384,7 +421,7 @@ try {
   await page.waitForTimeout(HOLD_MS);
   await shot(page, 'script-posts');
 
-  await say(page, '#deploys shows an unread badge; the Inbox gets nothing');
+  await say(page, '#deploys shows an unread badge; the Inbox gets nothing new');
   await page.waitForTimeout(3000);
   await openPrivateChannel();
   await check(page, '#deploys shows an unread badge in the sidebar', async () => {
@@ -407,8 +444,9 @@ try {
     const afterItems = inboxAfter.json?.items ?? [];
     summary.inbox.after_post = { items: afterItems.length };
     assert.equal(afterItems.length, beforeItems.length);
-    assert.equal(await inboxBadge.count(), 0, 'the Inbox nav shows a badge');
-    return `${beforeItems.length} items before, ${afterItems.length} after; no Inbox badge`;
+    const badgeAfter = await inboxBadgeText();
+    assert.equal(badgeAfter, badgeBefore, `the Inbox badge went from "${badgeBefore}" to "${badgeAfter}"`);
+    return `${beforeItems.length} items before, ${afterItems.length} after; Inbox badge "${badgeAfter || 'none'}" unchanged`;
   });
   await check(page, 'the post makes no notification, attention item or phone alert delivery for Nadia', async () => {
     const after = await probe(employeeId);
