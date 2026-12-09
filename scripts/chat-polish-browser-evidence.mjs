@@ -222,7 +222,11 @@ try {
     await panel.getByRole('button', { name: 'Leave huddle', exact: true }).click();
     await page.getByRole('button', { name: `Start a huddle in ${general.name}`, exact: true }).waitFor();
     check('Leave works: the call is over and the channel offers a new one', await page.getByRole('button', { name: 'Leave huddle', exact: true }).count() === 0);
-    await page.waitForTimeout(1500);
+    await caption(page, `Back in #${general.name}: the call is over and the header offers a new one.`);
+    await channelLink(page, siteLeads).hover();
+    await caption(page, `#${siteLeads.name} and #${budget.name} keep their lock; #${general.name} keeps #.`);
+    await checkIcons(page, `${rosa.name}, after the call`, [general, siteLeads, budget]);
+    await page.waitForTimeout(2000);
   });
 
   // A guest sees the same lock and #, only for channels they are in (unrecorded).
