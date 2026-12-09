@@ -905,6 +905,9 @@ class MarkdownBlocks {
     }
     // New quotes and list items.
     let newItem = -1;
+    // Whether this line interrupts a paragraph is settled once, as micromark does: a quote opened on the line does not
+    // reset it, so an item after "a\n> " must still be one that may interrupt (not empty, numbered from 1).
+    const interrupting = this.leaf === Leaf.Paragraph;
     for (;;) {
       const p = this.indentEnd(at);
       if (p - at >= 4 || p > lastText) break;
@@ -916,7 +919,7 @@ class MarkdownBlocks {
         if (line.charCodeAt(at) === 32) at++;
         continue;
       }
-      const item = this.listItem(at, p, this.leaf === Leaf.Paragraph);
+      const item = this.listItem(at, p, interrupting);
       if (!item) break;
       this.closeLeaf();
       this.push(item[1]);

@@ -293,6 +293,23 @@ const r12Cases: [string, string, { here: boolean; all: boolean }][] = [
 ];
 cases.push(...r12Cases);
 
+// Round 13: a line that meets an open paragraph interrupts it throughout, even inside a quote it opens.
+const r13Cases: [string, string, { here: boolean; all: boolean }][] = [
+  ['an empty item in a new quote under a paragraph is text', 'a\n> -\n    @all', A],
+  ['an item numbered 2 in a new quote is text, then a table header', 'a\n> 2)\n> |-|\n      @all', N],
+  ['an item with text in a new quote', 'a\n> - @here', H],
+  ['an item numbered 1 in a new quote', 'a\n> 1. @here', H],
+  ['an item numbered 2 in a new quote stays text', 'a\n> 2. @here', H],
+  ['an empty inner item under a paragraph is text', 'a\n- -\n    @all', A],
+  ['an inner item numbered 2 under a paragraph is text', 'a\n- 2. @here', H],
+  ['two new quotes, then an empty item, under a paragraph', 'a\n> > -\n      @all', A],
+  ['a paragraph in a quote, a nested quote, then an empty item', '> a\n> > -\n>       @all', A],
+  ['after a blank line the empty item opens; then indented code', 'a\n\n> -\n    @all', N],
+  ['after a heading the empty item opens; then indented code', '# h\n> -\n    @all', N],
+  ['a quote in an item under its paragraph, then an empty item', '- a\n  > -\n      @all', A],
+];
+cases.push(...r13Cases);
+
 for (const [name, input, expected] of cases) {
   test(`r7 ${name}`, () => {
     assert.deepEqual(parseBroadcast(input), expected, JSON.stringify(input));
