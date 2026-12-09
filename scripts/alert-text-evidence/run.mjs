@@ -435,6 +435,7 @@ async function journeys() {
       // ----------------------------------------------------------------------------- the workspace switch is off
       stop = startRecording('s1-workspace-switch-off.webm', { minSeconds: 30, maxSeconds: 120 });
       await check('workspace switch OFF: the setting is not offered, and Ben\'s own choice (never turned off) changes nothing', async () => {
+        await session.exec(`document.evaluate(arguments[0], document, null, 9, null).singleNodeValue?.scrollIntoView({ block: 'center' });`, "//h4[normalize-space()='Browser notifications']/ancestor::div[contains(@class,'rounded-xl')][1]");
         await session.step('S1. This workspace does not show message text in alerts at all (its switch is off).');
         await session.until(`return document.body.innerText.includes(arguments[0]) ? null : true;`, 'the settings card has no message-text setting', 10_000, TEXT_LABEL);
         expect(benTextSetting() !== 'false', `Ben's saved setting is ${benTextSetting()}`);
