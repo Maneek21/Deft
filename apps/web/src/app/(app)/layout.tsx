@@ -29,6 +29,7 @@ import {
 } from '@/lib/space-access';
 import { mutate as swrMutate } from 'swr';
 import { applyPresenceSnapshot, applyPresenceUpdate } from '@/lib/presence-state';
+import { ACTIVITY_EVENTS, createLiveReader } from '@/lib/chat-read-while-open';
 import { openDirectMessage } from '@/lib/quick-actions';
 import { useHuddle } from '@/hooks/use-huddle';
 import { useAudioLevels } from '@/hooks/use-audio-levels';
@@ -342,6 +343,34 @@ export default function AppLayout({ children }: { children: React.ReactNode }) {
       window.removeEventListener('click', resetIdleTimer);
     };
   }, [user?.id, pathname]);
+
+  // The chat open on screen is read as messages arrive while the person is
+  // at it (visible, focused, touched within a minute), so a delayed phone
+  // alert for one of them is not sent as well (lib/chat-read-while-open.ts).
+  useEffect(() => {
+    const token = localStorage.getItem('deft-access-token');
+    if (!token || !user?.id) return;
+    const socket = getSocket(token);
+    const openChat = () => (window.location.pathname.startsWith('/chat') ? activeSpaceIdRef.current : null);
+    const reader = createLiveReader((spaceId) => { void markSpaceRead(spaceId); }, () => document);
+    const onMessage = (data: { space_id?: string; user_id?: string; parent_id?: string | null }) => {
+      if (!data.space_id || data.user_id === user.id || data.parent_id) return;
+      if (data.space_id === openChat()) reader.arrived(data.space_id);
+    };
+    const onReturn = () => reader.returned(openChat());
+    const onActivity = () => reader.interacted(openChat());
+    socket.on('message:new', onMessage);
+    document.addEventListener('visibilitychange', onReturn);
+    window.addEventListener('focus', onReturn);
+    for (const event of ACTIVITY_EVENTS) window.addEventListener(event, onActivity, { capture: true, passive: true });
+    return () => {
+      socket.off('message:new', onMessage);
+      document.removeEventListener('visibilitychange', onReturn);
+      window.removeEventListener('focus', onReturn);
+      for (const event of ACTIVITY_EVENTS) window.removeEventListener(event, onActivity, { capture: true });
+      reader.dispose();
+    };
+  }, [user?.id, markSpaceRead]);
 
   // This person joined a space, or was added (back) to one, from another tab,
   // device or person: show it here too. A room this screen just left because

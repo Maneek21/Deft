@@ -13,6 +13,7 @@ import { api } from '@/lib/api';
 import { createNativeCreateIntent } from '@/lib/native-create-intent';
 import { sanitizeHtml } from '@/lib/sanitize';
 import { getSocket } from '@/lib/socket';
+import { ACTIVITY_EVENTS, createLiveReader } from '@/lib/chat-read-while-open';
 import { ROOM_PENDING_APPROVALS_REFRESH_MS, roomPendingApprovalsRequest, useRoomPendingApprovalsRefresh } from '@/hooks/use-room-pending-approvals-refresh';
 import { watchCatchUp, type CatchUpResult } from '@/lib/space-socket';
 import { useAuth } from '@/lib/auth-context';
@@ -520,6 +521,34 @@ export function ThreadPanel({ parentMessage, spaceId, onClose }: Props) {
       socket.off('reaction:removed', onReactionRemoved);
     };
   }, [messageId, pendingBySpaceKey, scrollToBottom, failLatestRead]);
+
+  // An open thread is read as replies arrive while the person is at it, so a
+  // delayed phone alert for one of them is not sent as well
+  // (lib/chat-read-while-open.ts).
+  useEffect(() => {
+    const token = localStorage.getItem('deft-access-token');
+    if (!token) return;
+    const socket = getSocket(token);
+    const reader = createLiveReader((parentId) => {
+      void api.post(`/api/messages/${parentId}/thread-read`).catch(() => {});
+    }, () => document);
+    const onReply = (msg: { parent_id?: string | null; user_id?: string }) => {
+      if (msg.parent_id === messageId && msg.user_id !== user?.id) reader.arrived(messageId);
+    };
+    const onReturn = () => reader.returned(messageId);
+    const onActivity = () => reader.interacted(messageId);
+    socket.on('message:new', onReply);
+    document.addEventListener('visibilitychange', onReturn);
+    window.addEventListener('focus', onReturn);
+    for (const event of ACTIVITY_EVENTS) window.addEventListener(event, onActivity, { capture: true, passive: true });
+    return () => {
+      socket.off('message:new', onReply);
+      document.removeEventListener('visibilitychange', onReturn);
+      window.removeEventListener('focus', onReturn);
+      for (const event of ACTIVITY_EVENTS) window.removeEventListener(event, onActivity, { capture: true });
+      reader.dispose();
+    };
+  }, [messageId, user?.id]);
 
   // Escape to close
   useEffect(() => {
