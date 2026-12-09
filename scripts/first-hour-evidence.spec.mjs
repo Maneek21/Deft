@@ -178,6 +178,8 @@ async function makeSpace(page) {
   if (await shown(publicOption).isVisible()) await click(publicOption);
   await click(submit(page, /^Create Space$/));
   await wait(page.getByLabel(`Message #${space}`));
+  const closeNavigation = submit(page, /^close navigation$/i);
+  if (phone && await shown(closeNavigation).isVisible()) await click(closeNavigation);
 }
 
 await mkdir(output, { recursive: true });
@@ -245,7 +247,7 @@ try {
     await page.getByRole('heading', { name: /^people$/i }).waitFor();
     await wait(page.getByPlaceholder(/search people/i));
     await shot(page, '-people');
-    await click(submit(page, /invite teammate|invite member|invite people/i));
+    await click(submit(page, /^invite( teammate| member| people)?$/i));
     await shown(email(page)).fill(teammate.email);
     await shot(page, '-form');
     await click(submit(page, /^generate( link| invite)?$/i));
@@ -263,12 +265,13 @@ try {
     await go(guest.page, inviteUrl);
     const name = guest.page.getByLabel(/^(full |your )?name$/i).or(guest.page.getByPlaceholder(/full name|your name/i));
     await shown(name).fill(teammate.name);
-    if (await shown(email(guest.page)).isEditable().catch(() => false)) await shown(email(guest.page)).fill(teammate.email);
+    const emailField = shown(email(guest.page));
+    if (await emailField.isVisible() && await emailField.isEditable()) await emailField.fill(teammate.email);
     for (const field of await pass(guest.page).all()) await field.fill(password);
-    await click(submit(guest.page, /accept invite|join workspace|create (an )?account|^continue$/i));
+    await click(submit(guest.page, `Join ${workspace}`));
     await guest.page.waitForURL((url) => url.href !== inviteUrl && !/invite|login/i.test(url.pathname), { timeout: 10_000 });
     await page.reload({ waitUntil: 'domcontentloaded' });
-    await wait(page.getByText(teammate.name, { exact: true }).or(exact(page, teammate.email)));
+    await wait(exact(page, teammate.name));
     return 'The teammate joined from the invitation and appeared in People settings.';
   });
 
@@ -286,18 +289,19 @@ try {
     return 'The message remained visible in the room after reloading.';
   });
 
-  await check('06-create-first-document', page, async () => {
+  await check('06-create-first-document', page, async (shot) => {
     await go(page, '/knowledge');
     await click(control(page, /^(new|create)( (first|wiki))? (page|document)$/i));
     const titleField = page.getByRole('textbox', { name: /title/i }).or(page.getByPlaceholder(/title/i));
     await shown(titleField).fill(title);
     await shown(page.locator(editor)).fill(documentText);
+    await shot(page, '-editor');
     await click(submit(page, /^(save|create|publish)( page| document)?$/i));
     const card = control(page, new RegExp(`^${title}`));
+    await wait(card);
+    await shot(page, '-saved');
+    await go(page, '/knowledge');
     await click(card);
-    await wait(exact(page, documentText));
-    await page.reload({ waitUntil: 'domcontentloaded' });
-    if (await shown(card).isVisible()) await click(card);
     await wait(exact(page, title));
     await wait(exact(page, documentText));
     return 'The new document title and text were still visible after reloading.';
