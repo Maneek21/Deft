@@ -235,7 +235,15 @@ try {
     const text = await inboxText(page);
     check(`Mia's Inbox: "${owen.name} mentioned you", and nothing about the normal post or the @all`,
       text.includes(`${owen.name} mentioned you`) && !text.includes('Lunch is in the kitchen') && !text.includes('fire drill'), text.slice(0, 600));
-    await shot(page, 'mia-inbox-direct-mention-only');
+    // The mention waits on "Needs you"; "Updates" stays empty. Check each tab, then shoot it.
+    await page.getByRole('tab', { name: /Needs you/ }).click();
+    await page.getByText(`${owen.name} mentioned you`).waitFor();
+    check(`Mia's "Needs you" tab shows "${owen.name} mentioned you"`, await page.getByText(`${owen.name} mentioned you`).isVisible());
+    await shot(page, 'mia-inbox-needs-you-direct-mention');
+    await page.getByRole('tab', { name: /Updates/ }).click();
+    await page.getByText("You're caught up.").waitFor();
+    check(`Mia's "Updates" tab is empty: nothing about the normal post or the @all`, await page.getByText("You're caught up.").isVisible());
+    await shot(page, 'mia-inbox-updates-empty');
 
     await caption(page, `${mia.name} mutes #${fixture.spaceName}: now even a direct mention gives nothing`);
     await page.goto(chatHref, { waitUntil: 'domcontentloaded' });
