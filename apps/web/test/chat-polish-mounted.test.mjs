@@ -152,6 +152,40 @@ test('a picture opened in one thread does not come back after switching away and
   } finally { await browser.close(); }
 });
 
+test('a picture whose reply is deleted while it is open full size closes; no image keeps a revoked address', async (t) => {
+  const js = await threadScript();
+  const browser = await launch();
+  try {
+    for (const [width, height] of [[1280, 800], [390, 844]]) {
+      await t.test(`${width}x${height}`, async () => {
+        const { page, errors } = await mount(browser, js, width, height);
+        try {
+          await page.evaluate(() => {
+            window.revokedUrls = [];
+            const revoke = URL.revokeObjectURL.bind(URL);
+            URL.revokeObjectURL = (url) => { window.revokedUrls.push(url); revoke(url); };
+          });
+          const preview = page.getByRole('img', { name: 'Image preview' });
+          await page.getByRole('img', { name: 'site-photo.png' }).waitFor();
+          await page.getByRole('button', { name: 'site-photo.png' }).click();
+          await preview.waitFor();
+          const src = await preview.getAttribute('src');
+          await page.evaluate(() => window.__deftDeliver('message:deleted', { id: 'r1', space_id: 's1' }));
+          await page.getByRole('img', { name: 'site-photo.png' }).waitFor({ state: 'detached' });
+          await page.waitForFunction((url) => window.revokedUrls.includes(url), src);
+          await page.waitForTimeout(200);
+          assert.deepEqual(await page.evaluate(() => [...document.images].map((img) => img.src)
+            .filter((url) => window.revokedUrls.includes(url))), [], 'no image shows a revoked address');
+          assert.equal(await preview.count(), 0, 'the preview of a deleted reply closes');
+          await page.keyboard.press('Escape');
+          await page.waitForFunction(() => window.threadClosed === 1);
+          assert.deepEqual(errors, []);
+        } finally { await page.close(); }
+      });
+    }
+  } finally { await browser.close(); }
+});
+
 test('the huddle shows no "coming soon" buttons; mute and leave still work', async (t) => {
   const js = await huddleScript();
   const browser = await launch();
