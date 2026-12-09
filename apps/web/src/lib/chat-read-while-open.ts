@@ -76,15 +76,18 @@ export function createLiveReader(
 ) {
   const waiting = new Map<string, { handle: unknown; again: boolean }>();
   const missed = new Set<string>();
-  const newest = new Map<string, { id: string; at: number }>();
+  // The newest message per chat by time. Times reach the browser to the
+  // millisecond, so messages in the same millisecond are all kept and all
+  // read up to (the server keeps whichever is really last).
+  const newest = new Map<string, { ids: string[]; at: number }>();
   // Opening the page is an interaction.
   let lastActivityAt = now();
   const readingNow = (key: string) => open() === key && pageIsBeingRead(page(), lastActivityAt, now());
 
   function markNow(key: string) {
-    const through = newest.get(key)?.id;
-    if (through === undefined) return;
-    mark(key, through);
+    const throughs = newest.get(key)?.ids;
+    if (!throughs || throughs.length === 0) return;
+    for (const through of throughs) mark(key, through);
     const entry = {
       again: false,
       handle: timers.setTimeout(() => {
@@ -120,7 +123,10 @@ export function createLiveReader(
     arrived(key: string, messageId: string, createdAt?: string | null) {
       const at = Date.parse(createdAt ?? '');
       const known = newest.get(key);
-      if (!(known && Number.isFinite(at) && Number.isFinite(known.at) && at < known.at)) newest.set(key, { id: messageId, at });
+      if (known && Number.isFinite(at) && Number.isFinite(known.at)) {
+        if (at === known.at) { if (!known.ids.includes(messageId)) known.ids.push(messageId); }
+        else if (at > known.at) newest.set(key, { ids: [messageId], at });
+      } else newest.set(key, { ids: [messageId], at });
       if (readingNow(key)) request(key);
       else missed.add(key);
     },
