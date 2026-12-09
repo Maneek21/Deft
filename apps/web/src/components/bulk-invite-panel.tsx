@@ -103,6 +103,7 @@ export function BulkInvitePanel({
   const [checkingSeats, setCheckingSeats] = useState(false);
   const [confirmedSeatStatus, setConfirmedSeatStatus] = useState<BulkInviteSeatStatus | null>(seatStatus);
   const [confirmedPlan, setConfirmedPlan] = useState<BulkInvitePlan | null>(null);
+  const [confirmedRawInput, setConfirmedRawInput] = useState('');
   const [preflightNotice, setPreflightNotice] = useState('');
   const [sending, setSending] = useState(false);
   const [results, setResults] = useState<BulkInviteRowResult[]>([]);
@@ -126,13 +127,15 @@ export function BulkInvitePanel({
 
   const handleReview = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (livePlan.totalUnique === 0 || livePlan.overMaxAddresses || livePlan.valid.length === 0) return;
+    if (checkingSeats || livePlan.totalUnique === 0 || livePlan.overMaxAddresses || livePlan.valid.length === 0) return;
+    const reviewedInput = rawInput;
     setCheckingSeats(true);
     setPreflightNotice('');
     setReissueError('');
     try {
       const preflight = await onRefreshPreflight();
-      const freshPlan = parseBulkInviteInput(rawInput, preflight?.existingActiveEmails ?? existingActiveEmails);
+      const freshPlan = parseBulkInviteInput(reviewedInput, preflight?.existingActiveEmails ?? existingActiveEmails);
+      setConfirmedRawInput(reviewedInput);
       setConfirmedSeatStatus(preflight ? preflight.seatStatus : null);
       setConfirmedPlan(freshPlan);
       setStep('confirm');
@@ -142,11 +145,13 @@ export function BulkInvitePanel({
   };
 
   const handleRetrySeatCheck = async () => {
+    if (checkingSeats) return;
+    const reviewedInput = confirmedRawInput || rawInput;
     setCheckingSeats(true);
     setPreflightNotice('');
     try {
       const preflight = await onRefreshPreflight();
-      const freshPlan = parseBulkInviteInput(rawInput, preflight?.existingActiveEmails ?? existingActiveEmails);
+      const freshPlan = parseBulkInviteInput(reviewedInput, preflight?.existingActiveEmails ?? existingActiveEmails);
       setConfirmedSeatStatus(preflight ? preflight.seatStatus : null);
       setConfirmedPlan(freshPlan);
     } finally {
@@ -156,13 +161,14 @@ export function BulkInvitePanel({
 
   const handleConfirmSend = async () => {
     if (sending || checkingSeats || !seatCheck.allowed) return;
+    const reviewedInput = confirmedRawInput || rawInput;
     setCheckingSeats(true);
     onSendingChange?.(true);
     setPreflightNotice('');
     let planToRun: BulkInvitePlan;
     try {
       const preflight = await onRefreshPreflight();
-      const latestPlan = parseBulkInviteInput(rawInput, preflight?.existingActiveEmails ?? existingActiveEmails);
+      const latestPlan = parseBulkInviteInput(reviewedInput, preflight?.existingActiveEmails ?? existingActiveEmails);
       const latestSeatStatus = preflight ? preflight.seatStatus : null;
       const latestCheck = evaluateBulkInviteSeats(latestPlan, role, latestSeatStatus);
       if (
@@ -273,6 +279,7 @@ export function BulkInvitePanel({
 
   const handleStartAnother = () => {
     setRawInput('');
+    setConfirmedRawInput('');
     setConfirmedPlan(null);
     setResults([]);
     setCopiedEmail(null);
@@ -328,10 +335,11 @@ export function BulkInvitePanel({
               id="bulk-invite-textarea"
               data-testid="bulk-invite-textarea"
               rows={4}
+              disabled={checkingSeats}
               value={rawInput}
               onChange={(e) => setRawInput(e.target.value)}
               placeholder={'maya@company.com, omar@company.com\npriya@company.com'}
-              className="w-full min-w-0 rounded-md p-3 font-mono text-[12px] outline-none"
+              className="w-full min-w-0 rounded-md p-3 font-mono text-[12px] outline-none disabled:opacity-60"
               style={{ background: 'var(--surface)', border: '1px solid var(--border)', color: 'var(--foreground)' }}
             />
             <div className="mt-1.5 flex flex-wrap items-center justify-between gap-2 text-[11px]" style={{ color: 'var(--muted)' }}>
@@ -360,9 +368,10 @@ export function BulkInvitePanel({
               <select
                 id="bulk-invite-role"
                 data-testid="bulk-invite-role"
+                disabled={checkingSeats}
                 value={role}
                 onChange={(e) => setRole(e.target.value as BulkInviteRole)}
-                className="h-9 w-full rounded-md px-2 text-[12px] outline-none sm:w-40"
+                className="h-9 w-full rounded-md px-2 text-[12px] outline-none disabled:opacity-60 sm:w-40"
                 style={{ background: 'var(--surface)', border: '1px solid var(--border)', color: 'var(--foreground)' }}
               >
                 {ROLE_OPTIONS.map((r) => (

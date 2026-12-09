@@ -190,6 +190,16 @@ test('didPreflightChange detects seat and membership changes between confirm and
   const evalFewerSeats = evaluateBulkInviteSeats(planA, 'member', { ...seatsTwoLeft, seats_in_use: 3 });
   assert.equal(didPreflightChange(planA, evalA, planA, evalFewerSeats), true);
 
+  // Recipient swap with identical counts must still be detected.
+  const planRecipientSwap = parseBulkInviteInput('b@example.com, d@example.com', ['b@example.com']);
+  const evalRecipientSwap = evaluateBulkInviteSeats(planRecipientSwap, 'member', seatsTwoLeft);
+  assert.equal(didPreflightChange(planA, evalA, planRecipientSwap, evalRecipientSwap), true);
+
+  // Membership swap preserving aggregate counts (b deactivated, c activated) must be detected.
+  const planMemberSwap = parseBulkInviteInput('b@example.com, c@example.com', ['c@example.com']);
+  const evalMemberSwap = evaluateBulkInviteSeats(planMemberSwap, 'member', seatsTwoLeft);
+  assert.equal(didPreflightChange(planA, evalA, planMemberSwap, evalMemberSwap), true);
+
   // Unchanged snapshot -> false.
   assert.equal(didPreflightChange(planA, evalA, planA, evalA), false);
 });

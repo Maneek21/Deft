@@ -349,6 +349,18 @@ export function didPreflightChange(
   nextPlan: BulkInvitePlan,
   nextEvaluation: BulkInviteSeatEvaluation,
 ): boolean {
+  if (previousPlan.rows.length !== nextPlan.rows.length) return true;
+  for (let i = 0; i < previousPlan.rows.length; i += 1) {
+    const prev = previousPlan.rows[i]!;
+    const next = nextPlan.rows[i]!;
+    if (
+      prev.email !== next.email ||
+      prev.status !== next.status ||
+      prev.alreadyMember !== next.alreadyMember
+    ) {
+      return true;
+    }
+  }
   return (
     previousPlan.newValidCount !== nextPlan.newValidCount ||
     previousPlan.alreadyMemberCount !== nextPlan.alreadyMemberCount ||
