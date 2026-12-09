@@ -79,6 +79,7 @@ import {
   archiveModuleRecord,
   createModuleRecord,
   deftyModuleActor,
+  getModuleRecord,
   employeeModuleActor,
   humanModuleActor,
   moduleIdempotencyDigest,
@@ -201,6 +202,27 @@ async function buildModuleActionActor(
     role: membership.role,
     ...(actionId ? { actionId } : {}),
   });
+}
+
+/** A task created for an app record (create_task's link_record) is linked to
+ * it by the same approval, in the executor. Refuse a record the requester
+ * cannot see now, and keep its title for the approval card. */
+export async function prepareCreateTaskRecordLink(
+  action: string,
+  params: Record<string, any>,
+  orgId: string,
+  userId: string,
+  agentEmployeeId?: string | null,
+): Promise<void> {
+  if (action !== 'create_task' || params.link_record === undefined || params.link_record === null || params.link_record === '') return;
+  const raw = String(params.link_record).trim();
+  const resourceId = ModuleRecordResourceIdSchema.parse(raw.startsWith('module_record:') ? raw : `module_record:${raw}`);
+  const actor = await buildModuleTaskLinkActor(orgId, userId, agentEmployeeId ?? undefined);
+  const record = await getModuleRecord(actor, parseModuleRecordResourceId(resourceId));
+  const [stored] = await db.select({ title: moduleRecords.search_title }).from(moduleRecords)
+    .where(and(eq(moduleRecords.org_id, orgId), eq(moduleRecords.id, record.id))).limit(1);
+  params.link_record = resourceId;
+  params.link_record_title = stored?.title || `App record ${record.id.slice(0, 8)}`;
 }
 
 async function buildModuleTaskLinkActor(
@@ -1465,6 +1487,7 @@ export async function preflightPlanActionInput(
     agentEmployeeId ?? null,
   );
   if (taskScopeError) throw new Error(taskScopeError);
+  await prepareCreateTaskRecordLink(action, params, orgId, userId, agentEmployeeId);
 
   if (options?.replay && (isModuleWriteAction(action) || isModuleRecordBulkCreateAction(action))) {
     const actor = await buildModuleActionActor(
@@ -1994,6 +2017,21 @@ export async function executeAction(
         });
         const task = bundle.parent;
 
+        // The approved task is linked to the app record it was created for,
+        // with the same checks as module_record_task_link. A failed link keeps
+        // the task; the result says so, and the link can be retried alone.
+        let linkedRecord: { resource_id: string; title: unknown; edge_id?: string; error?: string } | null = null;
+        if (typeof params.link_record === 'string' && params.link_record) {
+          linkedRecord = { resource_id: params.link_record, title: params.link_record_title ?? null };
+          try {
+            const actor = await buildModuleTaskLinkActor(orgId, userId, agentEmployeeId ?? undefined, actionId);
+            const linked = await linkModuleRecordToTask(actor, task.id, ModuleRecordResourceIdSchema.parse(params.link_record));
+            linkedRecord.edge_id = linked.link.edge_id;
+          } catch (linkError) {
+            linkedRecord.error = linkError instanceof Error ? linkError.message : 'The link could not be made';
+          }
+        }
+
         await db
           .update(agentActions)
           .set({
@@ -2002,6 +2040,7 @@ export async function executeAction(
               number: task.number,
               prefix: project.prefix,
               subtasks: bundle.subtasks,
+              ...(linkedRecord ? { linked_record: linkedRecord } : {}),
             },
             before_state: null,
             after_state: {
@@ -2066,6 +2105,7 @@ export async function executeAction(
             identifier: task.identifier,
             title: params.title,
             subtasks: bundle.subtasks,
+            ...(linkedRecord ? { linked_record: linkedRecord } : {}),
           },
         };
       }
@@ -3645,6 +3685,7 @@ async function executeActionDirectLocked(
     options?.agentEmployeeId ?? null,
   );
   if (taskScopeError) throw new Error(taskScopeError);
+  await prepareCreateTaskRecordLink(action, params, orgId, userId, options?.agentEmployeeId);
 
   let effectiveApprovalTier = approvalTier;
   let effectiveMcpConnectionId = options?.mcpConnectionId;
