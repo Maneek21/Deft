@@ -103,12 +103,14 @@ async function makePage(browser, actor, record = false) {
 
 async function describe(page) {
   const body = await page.locator('body').innerText({ timeout: 1_000 }).catch(() => '');
-  return `${routeName(page)} ${clean(body)}`;
+  const controls = await page.getByRole('button').or(page.getByRole('link')).filter({ visible: true }).evaluateAll((items) =>
+    items.slice(0, 50).map((item) => item.getAttribute('aria-label') || item.textContent.trim() || item.title).filter(Boolean).join(' | '));
+  return `${routeName(page)} ${clean(body)}\nControls: ${clean(controls)}`;
 }
 
 async function capture(entry, page, suffix = '') {
   const file = `${entry.name}${suffix}.png`;
-  await page.screenshot({ path: path.join(output, file), timeout: 10_000 });
+  await page.screenshot({ path: path.join(output, file), scale: 'css', timeout: 10_000 });
   entry.screenshots.push(file);
 }
 
@@ -186,8 +188,10 @@ try {
     await shown(page.getByLabel(/^(full |your )?name$/i).or(page.getByPlaceholder(/full name|your name/i))).fill(owner.name);
     await shown(pass(page)).fill(password);
     for (const field of (await pass(page).all()).slice(1)) await field.fill(password);
-    const workspaceField = page.getByLabel(/workspace name|organization name/i);
-    if (await shown(workspaceField).isVisible()) await shown(workspaceField).fill(workspace);
+    const workspaceField = page.getByLabel(/workspace name|organization name/i)
+      .or(page.getByPlaceholder(/your team or company/i));
+    await shown(workspaceField).fill(workspace);
+    await shot(page, '-form');
     await click(submit(page, /sign up|create (an )?account|create workspace|get started|^continue$/i));
     const verification = page.getByText(/check your (email|inbox)|enter (the |your )?(verification )?code|code we sent/i);
     await Promise.race([
