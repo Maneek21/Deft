@@ -116,7 +116,7 @@
       "all": true
     },
     "reason": "A bare address with a dot beside its @: the web's address finder links it, the API's does not.",
-    "covers": "{H}\\.@\\.|_@\\.[a-z]",
+    "covers": "{H}\\.@\\.|_@\\.[a-z][^_@]{0,2}_?{H}",
     "api": "louder"
   },
   {

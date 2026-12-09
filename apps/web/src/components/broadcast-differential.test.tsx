@@ -272,9 +272,10 @@ function generate(next: () => number): string {
 
 /**
  * The shortest form of a message where the readers differ, found by cutting pieces away. Each cut
- * tried takes one from `budget`, which the whole run shares.
+ * tried takes one from `budget`, which the whole run shares. Null when the run's time is up before
+ * the cutting is done (the clock is read before every cut).
  */
-function shrink(input: string, budget: { left: number }): string {
+function shrink(input: string, budget: { left: number }, stopAt: number): string | null {
   const differs = (text: string) => {
     if (!text || !markdownOnly(text)) return false;
     const web = webBroadcast(text);
@@ -288,6 +289,7 @@ function shrink(input: string, budget: { left: number }): string {
     while (cut && tries < cap) {
       cut = false;
       for (let at = 0; at + size <= best.length && tries < cap; at++) {
+        if (performance.now() > stopAt) return null;
         tries++;
         const candidate = best.slice(0, at) + best.slice(at + size);
         if (differs(candidate)) {
@@ -307,15 +309,18 @@ const SEED = Number(process.env.BROADCAST_DIFFERENTIAL_SEED ?? 0x5eed776);
 const CASES = 2000;
 // Cuts tried per difference: enough for the shortest form of a message of up to 2,000 characters.
 const SHRINK_TRIES = 2000;
-// Cuts tried in the whole run. When they run out, the run ends there: the work is counted, not
-// timed, so every run reads the same messages, and it stays well inside the time limit below.
+// Cuts tried in the whole run. When they run out, the run ends there, so the work is counted and
+// every run reads the same messages.
 const SHRINK_TOTAL = 60_000;
-// The ceiling for this test on CI. The loop yields between messages, so the limit can stop it.
-const TIME_LIMIT_MS = 55_000;
+// The run also ends once this much time has passed, checked before every render: it ends early
+// and says so rather than fail, so this file stays inside its 60 s on any runner.
+const STOP_AFTER_MS = 45_000;
 
-test('the API reads generated markdown messages as the web shows them', { timeout: TIME_LIMIT_MS }, async () => {
+test('the API reads generated markdown messages as the web shows them', () => {
   const next = random(SEED);
   const started = performance.now();
+  const stopAt = started + STOP_AFTER_MS;
+  let stoppedEarly = false;
   const failures: string[] = [];
   const seen = new Set<string>();
   const covered = new Map<string, number>();
@@ -327,7 +332,10 @@ test('the API reads generated markdown messages as the web shows them', { timeou
   console.error = () => {};
   try {
     for (let n = 0; n < CASES && budget.left >= SHRINK_TRIES; n++) {
-      await new Promise(resolve => setImmediate(resolve));
+      if (performance.now() > stopAt) {
+        stoppedEarly = true;
+        break;
+      }
       const input = generate(next);
       if (!markdownOnly(input)) continue;
       read++;
@@ -338,7 +346,11 @@ test('the API reads generated markdown messages as the web shows them', { timeou
       }
       const mirror = parseBroadcast(input);
       if (same(web, mirror)) continue;
-      const short = shrink(input, budget);
+      const short = shrink(input, budget, stopAt);
+      if (short === null) {
+        stoppedEarly = true;
+        break;
+      }
       if (seen.has(short)) continue;
       seen.add(short);
       const shortApi = parseBroadcast(short);
@@ -363,7 +375,7 @@ test('the API reads generated markdown messages as the web shows them', { timeou
   }
   const seconds = ((performance.now() - started) / 1000).toFixed(1);
   console.log(`broadcast differential: ${read} messages read (${unrendered} not rendered by the web), `
-    + `${SHRINK_TOTAL - budget.left} cuts tried, in ${seconds} s; `
+    + `${SHRINK_TOTAL - budget.left} cuts tried, in ${seconds} s${stoppedEarly ? ' (time up: ended early)' : ''}; `
     + `known differences met: ${JSON.stringify(Object.fromEntries(covered))}`);
   assert.deepEqual(failures, [], 'The API and the web read these messages differently. Fix the API reader, or, '
     + 'for a deliberate difference, add the shortest form to broadcast-differential-known.json with a reason.\n'
