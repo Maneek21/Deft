@@ -25,6 +25,8 @@ export default function ChatPage() {
   const previousUrlThreadId = useRef(urlThreadId);
   const previousUrlSpaceId = useRef(urlSpaceId);
   const resolvedThreadId = useRef<string | null>(null);
+  // The thread a link is still reading; the old panel stays hidden meanwhile.
+  const [loadingThreadId, setLoadingThreadId] = useState<string | null>(null);
   const [messageLinkUnavailable, setMessageLinkUnavailable] = useState(false);
 
   // Bound both unavailable space discovery and a stalled message lookup.
@@ -95,24 +97,34 @@ export default function ChatPage() {
     let cancelled = false;
     let settled = false;
     resolvedThreadId.current = urlThreadId;
+    setLoadingThreadId(urlThreadId);
     async function loadThreadParent() {
       const res = await api.get(`/api/messages/${urlThreadId}/thread`);
-      if (!res.ok) {
-        resolvedThreadId.current = null;
-        return;
+      // A read cut off by a newer link must not touch the newer link's marker.
+      if (cancelled) return;
+      try {
+        if (!res.ok) {
+          resolvedThreadId.current = null;
+          return;
+        }
+        const data = await res.json();
+        const parent = data.parent;
+        if (!parent || cancelled) return;
+        // A link whose space is not the parent's own space never opens the thread.
+        if (urlSpaceId && parent.space_id && parent.space_id !== urlSpaceId) return;
+        if (parent.space_id && parent.space_id !== activeSpaceId && spaces.some(s => s.id === parent.space_id)) {
+          syncActiveSpaceIdFromUrl(parent.space_id);
+        }
+        setThreadMessage(parent);
+        settled = true;
+      } finally {
+        if (!cancelled) setLoadingThreadId(null);
       }
-      const data = await res.json();
-      const parent = data.parent;
-      if (!parent || cancelled) return;
-      if (parent.space_id && parent.space_id !== activeSpaceId && spaces.some(s => s.id === parent.space_id)) {
-        syncActiveSpaceIdFromUrl(parent.space_id);
-      }
-      setThreadMessage(parent);
-      settled = true;
     }
     loadThreadParent();
     return () => {
       cancelled = true;
+      setLoadingThreadId(null);
       // A read cut off by a re-run (an in-app link syncing the active space)
       // has not opened the thread yet, so the next run must read it again.
       if (!settled && resolvedThreadId.current === urlThreadId) resolvedThreadId.current = null;
@@ -130,6 +142,10 @@ export default function ChatPage() {
     return () => clearTimeout(timer);
   }, []);
   const view = chatViewFor(urlSpaceId, spaces.map((space) => space.id), effectiveSpaceId ?? null);
+  // Never show a thread under another space's reply box, nor an old thread
+  // while a link to a newer one is still loading.
+  const showThread = (!threadMessage?.space_id || threadMessage.space_id === effectiveSpaceId)
+    && !(loadingThreadId && loadingThreadId === urlThreadId && threadMessage?.id !== urlThreadId);
 
   // A space lost while open: never its old messages, composer or a preview.
   if (showsNoAccessNotice(urlSpaceId, accessLostSpaceId)) return <div className="flex h-full items-center justify-center px-4 text-center" role="status" data-testid="space-access-lost" style={{ color: 'var(--muted)' }}>
@@ -165,7 +181,7 @@ export default function ChatPage() {
         )}
       </div>
       {/* The thread panel has a reply box, so it is only for a space the viewer has joined. */}
-      {threadMessage && effectiveSpaceId && view === 'chat' && (
+      {threadMessage && effectiveSpaceId && view === 'chat' && showThread && (
         <ThreadPanel
           parentMessage={threadMessage}
           spaceId={effectiveSpaceId}
