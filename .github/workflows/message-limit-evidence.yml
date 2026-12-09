@@ -51,8 +51,8 @@ jobs:
       - run: pnpm install --frozen-lockfile
       - run: pnpm --filter @deft/app-kit build
       - run: pnpm exec playwright install --with-deps chromium
-      - name: ffprobe for the video length checks
-        run: command -v ffprobe || (sudo apt-get update -qq && sudo apt-get install -y -qq --no-install-recommends ffmpeg)
+      - name: ffmpeg for the video length and size checks
+        run: (command -v ffprobe && command -v ffmpeg) || (sudo apt-get update -qq && sudo apt-get install -y -qq --no-install-recommends ffmpeg)
       - name: Fresh schema and made-up people
         run: |
           set -euo pipefail

@@ -20,7 +20,7 @@
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
-import { mkdir, readFile, stat, writeFile } from 'node:fs/promises';
+import { mkdir, readFile, rename, stat, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { chromium } from 'playwright';
 
@@ -167,8 +167,18 @@ async function finish(context, page) {
     const target = path.join(output, `${entry.video}.webm`);
     await video.saveAs(target);
     await video.delete().catch(() => {});
-    const size = (await stat(target)).size;
-    record('video', `${entry.video}.webm is under 10 MB`, size < MAX_VIDEO_BYTES, `${(size / 1024 / 1024).toFixed(2)} MB`);
+    let size = (await stat(target)).size;
+    let note = '';
+    if (size >= MAX_VIDEO_BYTES) {
+      // Playwright records at a near-constant rate, so a held laptop frame still costs; VP9 keeps the same frames smaller.
+      const recorded = size;
+      const smaller = target.replace(/\.webm$/, '.vp9.webm');
+      execFileSync('ffmpeg', ['-v', 'error', '-y', '-i', target, '-an', '-c:v', 'libvpx-vp9', '-crf', '36', '-b:v', '0', '-deadline', 'good', '-cpu-used', '4', '-row-mt', '1', smaller]);
+      await rename(smaller, target);
+      size = (await stat(target)).size;
+      note = `; re-encoded as VP9 from ${(recorded / 1024 / 1024).toFixed(2)} MB`;
+    }
+    record('video', `${entry.video}.webm is under 10 MB`, size < MAX_VIDEO_BYTES, `${(size / 1024 / 1024).toFixed(2)} MB${note}`);
     let seconds = 0;
     let detail;
     try { seconds = videoSeconds(target); detail = `${seconds.toFixed(1)} s`; } catch (error) { detail = `ffprobe failed: ${String(error?.message ?? error).split('\n')[0]}`; }
