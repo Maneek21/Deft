@@ -1,7 +1,7 @@
 'use client';
 
 import { useState } from 'react';
-import { Mic, MicOff, PhoneOff, ChevronUp, ChevronDown, Monitor, UserPlus } from 'lucide-react';
+import { Mic, MicOff, PhoneOff, ChevronUp, ChevronDown } from 'lucide-react';
 import { useChatContext } from '@/lib/chat-context';
 import { PersonAvatar } from './person-avatar';
 
@@ -344,18 +344,6 @@ function ExpandedSheetMobile({
           activeColor="white"
         />
         <ControlTile
-          icon={<Monitor size={20} />}
-          label="Share"
-          onClick={() => {}}
-          disabled
-        />
-        <ControlTile
-          icon={<UserPlus size={20} />}
-          label="Add"
-          onClick={() => {}}
-          disabled
-        />
-        <ControlTile
           icon={<PhoneOff size={20} />}
           label="Leave"
           onClick={onLeave}
@@ -581,20 +569,6 @@ function ExpandedPanelDesktop({
           aria-label={muted ? 'Unmute huddle microphone' : 'Mute huddle microphone'}
           title={muted ? 'Unmute' : 'Mute'}>
           {muted ? <MicOff size={18} /> : <Mic size={18} />}
-        </button>
-
-        <button type="button" className="p-2.5 rounded-full opacity-40 cursor-not-allowed"
-          aria-label="Screen share coming soon"
-          style={{ background: 'var(--surface-container-low)', color: 'var(--text-tertiary)' }}
-          title="Screen share (coming soon)" disabled>
-          <Monitor size={18} />
-        </button>
-
-        <button type="button" className="p-2.5 rounded-full opacity-40 cursor-not-allowed"
-          aria-label="Invite to huddle coming soon"
-          style={{ background: 'var(--surface-container-low)', color: 'var(--text-tertiary)' }}
-          title="Invite (coming soon)" disabled>
-          <UserPlus size={18} />
         </button>
 
         <button type="button" onClick={onLeave}
