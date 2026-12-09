@@ -486,7 +486,6 @@ export async function sendAttentionDelivery(deliveryId: string, options: { attem
     return { skipped: true, reason: 'no_devices' };
   }
 
-  const showMessageText = normalizedPreferences(row.preferences).push.message_previews !== false;
   let sent = 0;
   let accessRevoked = false;
   const failures: string[] = [];
@@ -498,6 +497,9 @@ export async function sendAttentionDelivery(deliveryId: string, options: { attem
       const agent = await pushAgentFor(revealed.endpoint);
       if (!(await appIntegrationNotificationDeliveryCurrent(row.item, options.job))) return { skipped: true, reason: 'app_authority_revoked' };
       if (!(await attentionItemStillVisible(row.item))) { accessRevoked = true; break; }
+      // Read again just before it leaves: text turned off while this device's address was being checked is honoured.
+      const [recipient] = await db.select({ preferences: users.notification_preferences }).from(users).where(eq(users.id, row.item.user_id)).limit(1);
+      const showMessageText = normalizedPreferences(recipient?.preferences ?? row.preferences).push.message_previews !== false;
       const payload = await attentionPushPayload(row.item, { messageText: showMessageText });
       await webpush.sendNotification({
         endpoint: revealed.endpoint,
