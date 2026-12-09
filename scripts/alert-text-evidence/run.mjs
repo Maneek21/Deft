@@ -90,9 +90,13 @@ function windowsOnScreen() {
 function startRecording(file, { minSeconds = 30, maxSeconds = 120 } = {}) {
   const child = start(`ffmpeg-${file}`, 'ffmpeg', ['-loglevel', 'error', '-y', '-f', 'x11grab', '-draw_mouse', '0', '-video_size', `${SCREEN.width}x${SCREEN.height}`, '-framerate', '8', '-i', DISPLAY, '-c:v', 'libvpx', '-deadline', 'realtime', '-cpu-used', '8', '-crf', '32', '-b:v', '300k', '-pix_fmt', 'yuv420p', join(out, 'videos', file)]);
   let stopped = false;
+  const begun = Date.now();
   return async () => {
     if (stopped) return;
     stopped = true;
+    // A held state at the end: every recording is at least its minimum length.
+    const short = minSeconds * 1000 + 1500 - (Date.now() - begun);
+    if (short > 0) await sleep(short);
     child.stdin.write('q');
     await Promise.race([new Promise((done) => child.on('exit', done)), sleep(20_000)]);
     await check(`the recording videos/${file} can be watched: ${String(minSeconds)} to ${String(maxSeconds)} s long, under 10 MB`, async () => {
@@ -429,7 +433,7 @@ async function journeys() {
 
     if (SWITCH_OFF) {
       // ----------------------------------------------------------------------------- the workspace switch is off
-      stop = startRecording('s1-workspace-switch-off.webm', { minSeconds: 30, maxSeconds: 150 });
+      stop = startRecording('s1-workspace-switch-off.webm', { minSeconds: 30, maxSeconds: 120 });
       await check('workspace switch OFF: the setting is not offered, and Ben\'s own choice (never turned off) changes nothing', async () => {
         await session.step('S1. This workspace does not show message text in alerts at all (its switch is off).');
         await session.until(`return document.body.innerText.includes(arguments[0]) ? null : true;`, 'the settings card has no message-text setting', 10_000, TEXT_LABEL);
@@ -463,7 +467,7 @@ async function journeys() {
     });
 
     await session.go(`${WEB}/chat?space=${rooms.ops}`);
-    stop = startRecording('01-text-on-then-off.webm', { minSeconds: 45, maxSeconds: 200 });
+    stop = startRecording('01-text-on-then-off.webm', { minSeconds: 45, maxSeconds: 120 });
     await check('on (the default): Ana\'s mention alerts Ben with the message text', async () => {
       await session.step('1. Ben Okafor (made up) is in #ops. "Show message text in alerts" is on, as it is for everyone at first.');
       const seen = await alertFor(session, {
@@ -508,7 +512,7 @@ async function journeys() {
     });
     await stop();
 
-    stop = startRecording('02-back-on.webm', { minSeconds: 30, maxSeconds: 150 });
+    stop = startRecording('02-back-on.webm', { minSeconds: 30, maxSeconds: 120 });
     await check('Ben turns it back on: saved as on, and the next alert shows the text again', async () => {
       await openSettings(session);
       await session.step('9. Ben turns "Show message text in alerts" back on.');
