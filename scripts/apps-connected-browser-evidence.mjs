@@ -299,7 +299,8 @@ try {
     await shot(page, 'record-created');
 
     await caption(page, 'Ctrl K finds the new inspection by its title');
-    await page.keyboard.press('Control+K');
+    // The palette listens for key "k" with Ctrl; Playwright's "Control+K" would send a capital K.
+  await page.keyboard.press('Control+k');
     const search = page.locator('input[placeholder="Search anything..."]');
     await search.waitFor();
     await search.fill('fire exits');
