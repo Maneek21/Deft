@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
 import test, { after } from 'node:test';
 import { and, eq } from 'drizzle-orm';
-import { orgMembers, orgs, users } from '@deft/db/schema';
+import { moduleRecords, orgMembers, orgs, users } from '@deft/db/schema';
 import type { ModuleRecordUpdateRequest } from '@deft/shared/modules';
 import { db, closeDb } from '../src/lib/db.js';
 import {
@@ -141,4 +141,23 @@ test('someone who was never a member of this workspace is still refused on an ed
   const error = await refusal(updateModuleRecord(actor, update({ backup: randomUUID() })));
   assert.equal(error.code, 'MODULE_VALIDATION_ERROR');
   assert.match(error.message, /^The "Backup" field names someone who isn't in this workspace\. Clear or replace them to save\.$/);
+});
+
+test('a person of another workspace already stored in the field still blocks an edit, and is not named', { skip: !canRun }, async () => {
+  const { orgId, actor, record, update } = await seed();
+  const otherOrgId = randomUUID();
+  const foreignId = randomUUID();
+  await db.insert(orgs).values({ id: otherOrgId, name: 'Other workspace', slug: `edit-departed-other-${otherOrgId}` });
+  await db.insert(users).values({ id: foreignId, name: 'Made-up foreign person', email: `${foreignId}@example.test` });
+  await db.insert(orgMembers).values({ id: randomUUID(), org_id: otherOrgId, user_id: foreignId, role: 'member', is_active: true });
+  // As if stored by an older import: the backup field names them.
+  await db.update(moduleRecords).set({ data: { ...record.data, backup: foreignId } })
+    .where(and(eq(moduleRecords.org_id, orgId), eq(moduleRecords.id, record.id)));
+  const input = update({ title: 'Pier 4 visit, renamed' });
+  for (const attempt of [() => preflightModuleMutation(actor, 'module_record_update', input), () => updateModuleRecord(actor, input)]) {
+    const error = await refusal(attempt());
+    assert.equal(error.code, 'MODULE_VALIDATION_ERROR');
+    assert.match(error.message, /The "Backup" field names someone who isn't in this workspace\./);
+    assert.doesNotMatch(error.message, /Made-up foreign person/);
+  }
 });
