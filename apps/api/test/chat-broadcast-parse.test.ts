@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { parseBroadcast, parseMentions } from '../src/lib/mentions.js';
 import { shouldFollowThread } from '../src/lib/defty-thread-follow.js';
+import { normalizePlainAgentMentions } from '../src/lib/agent-mention-normalization.js';
 
 const none = { here: false, all: false };
 
@@ -42,4 +43,22 @@ test('here, all and channel are never person ids', () => {
   assert.deepEqual(parsed.userIds, ['u-1']);
   assert.equal(parsed.here, true);
   assert.equal(parsed.all, true);
+});
+
+test('Markdown code of every shape never broadcasts; text stays text across inline tags and entities', () => {
+  for (const text of ['``@all``', '`` a ` @here ``', '~~~\n@all\n~~~', 'see:\n\n    @all ping\n', '\t@here', '````\n```\n@all\n````',
+    '<p>ops<strong>@here</strong>.com</p>', '@all&#105;son', '<p>x<em>@all</em>y</p>']) {
+    assert.deepEqual(parseBroadcast(text), none, JSON.stringify(text));
+  }
+  assert.deepEqual(parseBroadcast('<p>ship it</p><p>@here</p>'), { here: true, all: false });
+  assert.deepEqual(parseBroadcast('``@here`` then @all'), { here: false, all: true });
+});
+
+test('an agent named All, Here or Channel never takes the broadcast word', () => {
+  for (const name of ['All', 'Here', 'Channel']) {
+    const content = `@${name.toLowerCase()} the release is out`;
+    const result = normalizePlainAgentMentions(content, [{ userId: 'agent-1', name, slug: name.toLowerCase() }]);
+    assert.equal(result.content, content, name);
+    assert.deepEqual(result.resolvedUserIds, [], name);
+  }
 });

@@ -152,3 +152,21 @@ test('unmuting keeps Mentions only; it only resets Mute', async (t) => {
   assert.deepEqual(await row('Ivy'), { is_muted: false, notification_level: 'all' });
   await setLevel('Ivy', 'mentions');
 });
+
+test('a group whose handle is here, all or channel is never reached through the broadcast word', async (t) => {
+  if (unavailable) return t.skip(unavailable);
+  const groups = ['here', 'all', 'channel'].map((handle) => ({ handle, id: randomUUID() }));
+  try {
+    for (const { handle, id } of groups) {
+      await client!.query('INSERT INTO user_groups(id,org_id,name,handle,created_by) VALUES($1,$2,$3,$4,$5)', [id, orgId, `Group ${handle}`, handle, ids.Owen]);
+      await client!.query('INSERT INTO user_group_members(id,group_id,user_id) VALUES($1,$2,$3)', [randomUUID(), id, ids.Ivy]);
+    }
+    // Ivy is on Mentions only and offline: @here gives her nothing, and no group turns it into a mention of her.
+    const id = await post('Owen', '@here quick question');
+    const { rows } = await client!.query('SELECT id FROM notifications WHERE org_id=$1 AND user_id=$2 AND link LIKE $3', [orgId, ids.Ivy, `%${id}%`]);
+    assert.equal(rows.length, 0);
+  } finally {
+    await client!.query('DELETE FROM user_group_members WHERE group_id=ANY($1::text[])', [groups.map((g) => g.id)]);
+    await client!.query('DELETE FROM user_groups WHERE id=ANY($1::text[])', [groups.map((g) => g.id)]);
+  }
+});
