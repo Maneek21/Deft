@@ -31,6 +31,7 @@ import {
   type ModuleDbExecutor,
   type ModuleInstallationView,
 } from './module-service.js';
+import { assertNotGuestLookup } from './module-access-policy.js';
 import { ModuleError } from './module-errors.js';
 import { visibleTaskCondition } from './task-visibility.js';
 import { canonicalDeftyEmployeeCondition } from './defty-identity.js';
@@ -228,6 +229,7 @@ async function requireModuleTaskWriteContext(
   // Record installation identity is immutable. Read it without a lock first
   // so we can take locks in the canonical installation -> record order used
   // by ModuleService, then re-read the live record under lock.
+  assertNotGuestLookup(actor);
   const [identity] = await executor
     .select({ installation_id: moduleRecords.installation_id })
     .from(moduleRecords)

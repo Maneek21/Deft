@@ -815,6 +815,7 @@ async function findMutationReplay(
   inputDigest: string,
   expectedInstallationId?: string,
 ): Promise<ModuleMutationResult | null> {
+  assertNotGuestLookup(actor);
   const [receipt] = await executor
     .select()
     .from(moduleMutationReceipts)
@@ -879,6 +880,7 @@ async function assertMutationIdempotencyAvailable(
   operation: ModuleMutationOperation,
   input: { idempotency_key?: string },
 ): Promise<void> {
+  assertNotGuestLookup(actor);
   if (!input.idempotency_key) return;
   const [receipt] = await executor
     .select({ input_digest: moduleMutationReceipts.input_digest })
@@ -2247,6 +2249,7 @@ export async function installBundledModule(
   actorValue: ModuleActor,
   slug: string,
 ): Promise<ModuleInstallationView> {
+  assertNotGuestLookup(actorValue);
   const manifest = getBundledModule(slug);
   if (!manifest) throw new ModuleError('Bundled app not found', 'MODULE_NOT_FOUND', 404);
   return installModuleFromManifest(actorValue, manifest, { source: 'bundled' });
@@ -2619,6 +2622,7 @@ export async function updateBundledModule(
   actorValue: ModuleActor,
   slug: string,
 ): Promise<ModuleInstallationView> {
+  assertNotGuestLookup(actorValue);
   const manifest = getBundledModule(slug);
   if (!manifest) throw new ModuleError('Bundled app not found', 'MODULE_NOT_FOUND', 404);
   return upgradeModuleInstallationToManifest(actorValue, slug, manifest, { source: 'bundled' });
@@ -2630,6 +2634,7 @@ export async function updateModuleInstallation(
   changes: { enabled?: boolean; agent_access?: 'none' | 'read' | 'write' },
 ): Promise<ModuleInstallationView> {
   const actor = validatedActor(actorValue);
+  assertNotGuestLookup(actor);
   assertLifecycleAccess(actor);
   if (changes.enabled === undefined && changes.agent_access === undefined) {
     throw new ModuleError('No app setting was provided', 'MODULE_VALIDATION_ERROR', 400);

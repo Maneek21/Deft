@@ -40,8 +40,8 @@ async function withClient<T>(fn: (client: pg.Client) => Promise<T>): Promise<T> 
 
 async function cleanup(): Promise<void> {
   await withClient(async (client) => {
-    for (const table of ['module_saved_views', 'module_mutation_receipts', 'module_records', 'module_versions',
-      'module_installations', 'audit_log', 'org_members']) {
+    for (const table of ['cross_references', 'tasks', 'projects', 'module_saved_views', 'module_mutation_receipts',
+      'module_records', 'module_versions', 'module_installations', 'audit_log', 'org_members']) {
       await client.query(`DELETE FROM ${table} WHERE org_id = $1`, [ORG_ID]);
     }
     await client.query('DELETE FROM users WHERE id = ANY($1::text[])', [[OWNER_ID, GUEST_ID, MEMBER_ID]]);
@@ -140,6 +140,11 @@ test('over the web, a guest gets the same 404 for a real App or record as for a 
     [`/api/modules/contacts/records/${recordId}/relations`, `/api/modules/no-such-app/records/${missingRecord}/relations`],
     ['/api/modules/contacts/saved-views', '/api/modules/no-such-app/saved-views'],
     ['/api/modules/contacts/references?collection_key=contacts', '/api/modules/no-such-app/references?collection_key=contacts'],
+    ['/api/modules/contacts', '/api/modules/no-such-app', {
+      method: 'PATCH', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ enabled: false }),
+    }],
+    ['/api/modules/bundled/contacts/install', '/api/modules/bundled/no-such-app/install', { method: 'POST' }],
+    ['/api/modules/bundled/contacts/update', '/api/modules/bundled/no-such-app/update', { method: 'POST' }],
     [`/api/modules/contacts/records/${recordId}`, `/api/modules/no-such-app/records/${missingRecord}`, {
       method: 'PATCH',
       headers: { 'content-type': 'application/json' },
@@ -229,4 +234,84 @@ test('a guest, a guest\'s assistant and Defty for a guest get the same 404 by an
   const record = await moduleService.getModuleRecord(owner, recordId);
   assert.equal(record.revision, 1);
   assert.match(String((record.data as Record<string, unknown>).name), /^Lena Holt /);
+});
+
+test('a guest linking a task they can see, retrying a change, or installing a bundled App gets the same 404', async () => {
+  const taskLinks = await import('../src/lib/module-task-links.js');
+  const owner = moduleService.humanModuleActor({ orgId: ORG_ID, userId: OWNER_ID, role: 'owner' });
+  const member = moduleService.humanModuleActor({ orgId: ORG_ID, userId: MEMBER_ID, role: 'member' });
+  const guests = [
+    moduleService.humanModuleActor({ orgId: ORG_ID, userId: GUEST_ID, role: 'guest' }),
+    moduleService.humanModuleActor({
+      orgId: ORG_ID, userId: GUEST_ID, role: 'guest', source: 'mcp',
+      scopes: ['read:modules', 'write:modules', 'read:tasks', 'write:tasks'],
+    }),
+  ];
+  // A task the guest can see: it is assigned to them.
+  const projectId = `guest-app-id-project-${suffix}`;
+  const taskId = `guest-app-id-task-${suffix}`;
+  await withClient(async (client) => {
+    await client.query(
+      `INSERT INTO projects (id, org_id, name, prefix, lead_id) VALUES ($1, $2, 'Field work', $3, $4)`,
+      [projectId, ORG_ID, `GA${suffix.slice(0, 6).toUpperCase()}`, OWNER_ID],
+    );
+    await client.query(
+      `INSERT INTO tasks (id, org_id, project_id, number, title, status, priority, created_by, assignee_id)
+       VALUES ($1, $2, $3, 1, 'Call the supplier', 'todo', 'p2', $4, $5)`,
+      [taskId, ORG_ID, projectId, OWNER_ID, GUEST_ID],
+    );
+  });
+  // A member changes a second record with an idempotency key, and is later a guest.
+  const second = await moduleService.createModuleRecord(owner, {
+    module_id: 'com.deft.contacts', collection_key: 'contacts', data: { name: `Mira Dunn ${suffix.slice(0, 8)}` },
+    relations: {}, expected_manifest_digest: manifestDigest, idempotency_key: `second-${suffix}`,
+  });
+  const secondId = second.record!.id;
+  const update = {
+    record_id: secondId, expected_revision: 1, expected_manifest_digest: manifestDigest,
+    patch: { name: `Mira Dunn-Price ${suffix.slice(0, 8)}` }, idempotency_key: `member-change-${suffix}`,
+  };
+  await moduleService.updateModuleRecord(member, update as never);
+  const demoted = moduleService.humanModuleActor({ orgId: ORG_ID, userId: MEMBER_ID, role: 'guest' });
+  assert.deepEqual(await failure(() => moduleService.updateModuleRecord(demoted, update as never)), NOT_FOUND);
+  assert.deepEqual(
+    await failure(() => moduleService.updateModuleRecord(demoted, { ...update, record_id: randomUUID() } as never)),
+    NOT_FOUND,
+  );
+  assert.deepEqual(
+    await failure(() => moduleService.archiveModuleRecord(demoted, {
+      record_id: secondId, expected_revision: 2, expected_manifest_digest: manifestDigest, idempotency_key: update.idempotency_key,
+    } as never)),
+    NOT_FOUND,
+  );
+
+  const missingRecord = randomUUID();
+  for (const actor of guests) {
+    const label = `${actor.kind}/${actor.source}`;
+    const calls: Array<[string, () => Promise<unknown>, () => Promise<unknown>]> = [
+      ['link a record to the task',
+        () => taskLinks.linkModuleRecordToTask(actor, taskId, formatModuleRecordResourceId(recordId)),
+        () => taskLinks.linkModuleRecordToTask(actor, taskId, formatModuleRecordResourceId(missingRecord))],
+      ['unlink a record from the task',
+        () => taskLinks.unlinkModuleRecordFromTask(actor, taskId, recordId),
+        () => taskLinks.unlinkModuleRecordFromTask(actor, taskId, missingRecord)],
+      ['install a bundled App',
+        () => moduleService.installBundledModule(actor, 'contacts'),
+        () => moduleService.installBundledModule(actor, 'no-such-app')],
+      ['update a bundled App',
+        () => moduleService.updateBundledModule(actor, 'contacts'),
+        () => moduleService.updateBundledModule(actor, 'no-such-app')],
+    ];
+    for (const [name, real, madeUp] of calls) {
+      assert.deepEqual(await failure(real), NOT_FOUND, `${label}: ${name}, real id`);
+      assert.deepEqual(await failure(madeUp), NOT_FOUND, `${label}: ${name}, made-up id`);
+    }
+  }
+
+  // Nothing changed: no link, and the second record keeps the member's change.
+  const links = await withClient(async (client) => (await client.query(
+    'SELECT count(*)::int AS n FROM cross_references WHERE org_id = $1', [ORG_ID])).rows[0].n as number);
+  assert.equal(links, 0);
+  const after = await moduleService.getModuleRecord(owner, secondId);
+  assert.equal(after.revision, 2);
 });
