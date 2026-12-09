@@ -1,9 +1,10 @@
 /**
- * Per-channel notifications (All / Mentions only / Mute) and @all / @here.
+ * Per-channel notifications: All messages / Mentions only / Mute.
+ * @all, @here and @channel reach Mentions only (release 167).
  * Made-up people throughout.
  *
  * Run:
- *   DATABASE_URL=... DEFT_TEST_DATABASE_URL=... pnpm --filter @deft/api test test/chat-broadcast-db.test.ts
+ *   DATABASE_URL=... DEFT_TEST_DATABASE_URL=... pnpm --filter @deft/api test test/channel-notification-level-db.test.ts
  */
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
@@ -107,9 +108,23 @@ test('the spaces list carries each person\'s own level', async (t) => {
   assert.equal((await mine('Mo')).is_muted, true);
 });
 
-test('Mentions only: a normal post tells nobody on it, @all tells everyone not muted or on Do Not Disturb', async (t) => {
+/** Mention notices (they link to the message but carry no message id). */
+async function mentioned(messageId: string): Promise<Name[]> {
+  const { rows } = await client!.query(`SELECT user_id FROM notifications WHERE org_id=$1 AND type='mention' AND link LIKE $2`, [orgId, `%${messageId}%`]);
+  const byId = new Map(Object.entries(ids).map(([name, id]) => [id, name as Name]));
+  return rows.map((row) => byId.get(row.user_id)!).sort();
+}
+
+test('Mentions only: a normal post tells nobody on it; a direct mention still reaches its person', async (t) => {
   if (unavailable) return t.skip(unavailable);
   assert.deepEqual(await told(await post('Owen', 'Lunch is in the kitchen.')), ['Max']);
+  const direct = await post('Owen', `<@${ids.Mia}|Mia> can you check the gate?`);
+  assert.deepEqual(await mentioned(direct), ['Mia']);
+  assert.deepEqual(await told(direct), ['Max'], 'the mention replaces her ordinary notice');
+});
+
+test('Mentions only: @all, its token and @channel tell everyone not muted or on Do Not Disturb', async (t) => {
+  if (unavailable) return t.skip(unavailable);
   const everyone = ['Gwen', 'Ivy', 'Max', 'Mia', 'Oli'];
   assert.deepEqual(await told(await post('Owen', '@all fire drill at 3')), everyone);
   assert.deepEqual(await told(await post('Owen', '<@all|all> standup moved to 10')), everyone);
@@ -139,6 +154,36 @@ test('@here reaches only people online now; nobody idle or offline', async (t) =
   // Through the route nobody has a live socket, so @here promotes nobody, and Mo stays muted regardless.
   assert.deepEqual(await told(await post('Owen', '@here quick question')), ['Max']);
   assert.equal((await broadcastMentionRecipients(orgId, space, ids.Gwen, '@here hi', status)).size, 0);
+});
+
+test('Mute: nothing, not even a direct mention', async (t) => {
+  if (unavailable) return t.skip(unavailable);
+  const id = await post('Owen', `<@${ids.Mo}|Mo> please confirm`);
+  assert.deepEqual(await mentioned(id), []);
+  assert.deepEqual(await told(id), ['Max']);
+});
+
+// From the blind tester's round 1.
+test('a person outside the space cannot change its level', async (t) => {
+  if (unavailable) return t.skip(unavailable);
+  await client!.query('DELETE FROM space_members WHERE space_id=$1 AND user_id=$2', [space, ids.Mia]);
+  try {
+    const result = await call('Mia', 'PATCH', `/api/spaces/${space}/notification-level`, { level: 'all' });
+    assert.equal(result.status, 403, result.text);
+  } finally {
+    await client!.query('INSERT INTO space_members(id,space_id,user_id,notification_level) VALUES($1,$2,$3,$4)', [randomUUID(), space, ids.Mia, 'mentions']);
+  }
+});
+
+// From the blind tester's round 1.
+test('invalid notification levels do not alter the stored preference', async (t) => {
+  if (unavailable) return t.skip(unavailable);
+  for (const level of ['ALL', 'mute', '', null, 1, {}, ['all']]) {
+    const result = await call('Mia', 'PATCH', `/api/spaces/${space}/notification-level`, { level });
+    assert.equal(result.status, 400, `${JSON.stringify(level)}: ${result.text}`);
+  }
+  const row = (await client!.query('SELECT notification_level FROM space_members WHERE space_id=$1 AND user_id=$2', [space, ids.Mia])).rows[0];
+  assert.equal(row.notification_level, 'mentions');
 });
 
 test('unmuting keeps Mentions only; it only resets Mute', async (t) => {
