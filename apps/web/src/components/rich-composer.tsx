@@ -4,7 +4,7 @@ import { useRef, useEffect, useCallback, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { useEditor, EditorContent } from '@tiptap/react';
 import { Node, mergeAttributes, type JSONContent } from '@tiptap/core';
-import { chatDraftClears, readChatDraft, removeChatDraftIfSent, writeChatDraft } from '@/lib/chat-drafts';
+import { readChatDraft, removeChatDraftIfSent, writeChatDraft } from '@/lib/chat-drafts';
 import Link from '@tiptap/extension-link';
 import { createBaseExtensions } from '@/lib/editor/shared-config';
 import { registerBuiltInCommands } from '@/lib/editor/built-in-commands';
@@ -151,18 +151,18 @@ export function RichComposer({
 }: Props) {
   // Kept draft: saved 400 ms after typing stops, and at once on unmount
   // (switching channel or thread), pagehide and a send that clears the box.
-  // Each pending save carries the key it was typed under, and is dropped if a
-  // sign-out cleared the drafts after it was typed.
+  // Each pending save carries the key it was typed under; chat-drafts refuses it
+  // once that person is signed out or someone else's session is confirmed.
   const draftKeyRef = useRef(draftKey);
   draftKeyRef.current = draftKey;
-  const pendingDraftRef = useRef<{ key: string; doc: JSONContent | null; clears: number } | null>(null);
+  const pendingDraftRef = useRef<{ key: string; doc: JSONContent | null } | null>(null);
   const draftTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const flushDraft = useCallback(() => {
     if (draftTimerRef.current) clearTimeout(draftTimerRef.current);
     draftTimerRef.current = null;
     const pending = pendingDraftRef.current;
     pendingDraftRef.current = null;
-    if (pending && pending.clears === chatDraftClears()) writeChatDraft(pending.key, pending.doc);
+    if (pending) writeChatDraft(pending.key, pending.doc);
   }, []);
   const [focused, setFocused] = useState(false);
   const [emojiOpen, setEmojiOpen] = useState(false);
@@ -338,7 +338,7 @@ export function RichComposer({
     onUpdate: ({ editor }) => {
       setContentVersion((v) => v + 1);
       if (draftKeyRef.current) {
-        pendingDraftRef.current = { key: draftKeyRef.current, doc: editor.isEmpty ? null : editor.getJSON(), clears: chatDraftClears() };
+        pendingDraftRef.current = { key: draftKeyRef.current, doc: editor.isEmpty ? null : editor.getJSON() };
         if (draftTimerRef.current) clearTimeout(draftTimerRef.current);
         draftTimerRef.current = setTimeout(flushDraft, 400);
       }

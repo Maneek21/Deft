@@ -50,10 +50,14 @@ export function readChatDraft(key: string | null): JSONContent | null {
   return null;
 }
 
+// Whose drafts this tab may write ("<prefix><org>:<user>:"): set when /me confirms a
+// session, null after any sign-out. A save still pending for anyone else is refused.
+let owner: string | null = null;
+
 /** Keeps `doc` for this key; an empty composer or a draft over the size cap removes it. */
 export function writeChatDraft(key: string | null, doc: JSONContent | null): void {
   const store = tabStorage();
-  if (!key || !store) return;
+  if (!key || !store || (doc && !(owner && key.startsWith(owner)))) return;
   try {
     const raw = doc ? JSON.stringify({ v: 1, savedAt: Date.now(), doc } satisfies Stored) : '';
     if (!raw || new TextEncoder().encode(raw).byteLength > CHAT_DRAFT_MAX_BYTES) return store.removeItem(key);
@@ -76,20 +80,17 @@ export function removeChatDraftIfSent(key: string | null, sent: JSONContent): vo
   try { if (JSON.stringify(parse(store.getItem(key))?.doc) === JSON.stringify(sent)) store.removeItem(key); } catch { /* nothing kept */ }
 }
 
-/** A session confirmed for `who` (auth /me): drafts kept for anyone else in this tab go. */
+/** A session confirmed for `who` (auth /me): only their drafts may be written from now on; anyone else's go. */
 export function keepOnlyChatDraftsFor(who: { orgId: string; userId: string }): void {
   const mine = PREFIX + [who.orgId, who.userId].map(encodeURIComponent).join(':') + ':';
+  owner = mine;
   const store = tabStorage();
   try { if (store) draftKeys(store).filter((k) => !k.startsWith(mine)).forEach((k) => store.removeItem(k)); } catch { /* nothing kept */ }
 }
 
-let clears = 0;
-/** Counts clearAllChatDrafts calls, so a save typed before a sign-out is never written after it. */
-export function chatDraftClears(): number { return clears; }
-
-/** Removes every kept draft in this tab: sign-out, sign-in and any session end. */
+/** Removes every kept draft in this tab, and writes none until /me confirms a session: sign-out, sign-in and any session end. */
 export function clearAllChatDrafts(): void {
-  clears += 1;
+  owner = null;
   const store = tabStorage();
   try { if (store) draftKeys(store).forEach((k) => store.removeItem(k)); } catch { /* nothing kept */ }
 }
