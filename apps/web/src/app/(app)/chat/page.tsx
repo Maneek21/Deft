@@ -93,6 +93,7 @@ export default function ChatPage() {
     if (resolvedThreadId.current === urlThreadId) return;
 
     let cancelled = false;
+    let settled = false;
     resolvedThreadId.current = urlThreadId;
     async function loadThreadParent() {
       const res = await api.get(`/api/messages/${urlThreadId}/thread`);
@@ -107,10 +108,14 @@ export default function ChatPage() {
         syncActiveSpaceIdFromUrl(parent.space_id);
       }
       setThreadMessage(parent);
+      settled = true;
     }
     loadThreadParent();
     return () => {
       cancelled = true;
+      // A read cut off by a re-run (an in-app link syncing the active space)
+      // has not opened the thread yet, so the next run must read it again.
+      if (!settled && resolvedThreadId.current === urlThreadId) resolvedThreadId.current = null;
     };
   }, [urlThreadId, urlSpaceId, threadMessage?.id, activeSpaceId, spaces, syncActiveSpaceIdFromUrl, setThreadMessage]);
 
