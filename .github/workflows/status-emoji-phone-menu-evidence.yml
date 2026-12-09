@@ -84,6 +84,14 @@ jobs:
           curl -fsS --max-time 10 http://localhost:4011/health >/dev/null
           curl -fsS --retry 12 --retry-connrefused --retry-delay 1 --max-time 120 http://localhost:4010/login >/dev/null
           node scripts/status-emoji-phone-menu-evidence.spec.mjs
+      - name: Keep the server logs when a check fails
+        if: failure()
+        env:
+          DEFT_EVIDENCE_DIR: ${{ runner.temp }}/screens/${{ matrix.view }}-${{ matrix.build }}
+        run: |
+          mkdir -p "$DEFT_EVIDENCE_DIR/logs"
+          tail -n 300 "$RUNNER_TEMP/menu-api.log" > "$DEFT_EVIDENCE_DIR/logs/api.log" 2>/dev/null || true
+          tail -n 300 "$RUNNER_TEMP/menu-web.log" > "$DEFT_EVIDENCE_DIR/logs/web.log" 2>/dev/null || true
       - name: Keep this view's evidence
         if: always()
         uses: actions/upload-artifact@v7

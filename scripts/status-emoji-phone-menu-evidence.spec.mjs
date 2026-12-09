@@ -241,6 +241,7 @@ let recorded;
 try {
   running = 'seed';
   await seed();
+  console.log(`seeded ${rooms.length} rooms and ${people.length} direct messages`);
   const { context, page } = await makePage(browser, !before);
   recorded = page;
 
@@ -250,7 +251,11 @@ try {
   await shown(page.getByLabel(/email/i).or(page.locator('input[type=email]'))).fill(owner.email);
   await shown(page.locator('input[type=password]')).fill(password);
   await shown(page.getByRole('button', { name: /^sign in$/i })).click();
-  await page.waitForURL((url) => url.pathname !== '/login', { timeout: 30_000 });
+  // The first page after sign-in compiles on demand under next dev; wait for the
+  // address to change, not for the page's load event.
+  await page.waitForURL((url) => url.pathname !== '/login', { timeout: 120_000, waitUntil: 'commit' });
+  await page.waitForLoadState('domcontentloaded', { timeout: 120_000 });
+  console.log(`signed in, now on ${routeName(page)}`);
   if (routeName(page) === '/setup-ai') {
     await shown(page.getByRole('link', { name: /^skip for now$/i }).or(page.getByRole('button', { name: /^skip for now$/i }))).click();
     await page.waitForURL((url) => url.pathname !== '/setup-ai', { timeout: 10_000 });
@@ -360,7 +365,13 @@ try {
     await rm(path.join(output, 'recording'), { recursive: true, force: true });
   }
 } catch (error) {
-  checks.push({ name: running, status: 'fail', error: clean(error.message), screenshots: [] });
+  console.log(`FAIL ${running} ${clean(error.message)}`);
+  const failed = { name: running, status: 'fail', error: clean(error.message), screenshots: [] };
+  checks.push(failed);
+  if (recorded) {
+    failed.screen = clean(await recorded.locator('body').innerText({ timeout: 1_000 }).catch(() => ''));
+    await capture(failed, recorded, '-failure').catch(() => {});
+  }
 } finally {
   await browser.close();
   await save();
