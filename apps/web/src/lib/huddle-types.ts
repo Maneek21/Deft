@@ -22,7 +22,7 @@ export type HuddleSocketError = {
 
 export type HuddleClientError = {
   id: number;
-  source: 'microphone' | 'connection' | 'server' | 'state';
+  source: 'microphone' | 'camera' | 'connection' | 'server' | 'state';
   message: string;
   code?: string;
 };

@@ -100,7 +100,7 @@ export default function AppLayout({ children }: { children: React.ReactNode }) {
   // The room this screen left, re-added since: reopened once any list read shows it.
   const reopenAfterReadd = useRef<string | null>(null);
   // Preserve hook ordering while keeping disabled builds free of huddle socket work.
-  const huddleState = useHuddle(HUDDLES_ENABLED);
+  const huddleState = useHuddle(HUDDLES_ENABLED, user?.id ?? null);
   const huddleStreams = huddleState.getStreams();
   const speakingMap = useAudioLevels(huddleStreams.localStream, user?.id || null, huddleStreams.peers);
 
@@ -621,9 +621,15 @@ export default function AppLayout({ children }: { children: React.ReactNode }) {
               duration={huddleState.duration}
               expanded={huddleState.expanded}
               speakingMap={speakingMap}
+              connection={huddleState.connection}
+              selfUserId={user?.id ?? null}
+              cameraOn={huddleState.cameraOn}
+              localVideo={huddleState.localVideo}
+              remoteVideos={huddleState.remoteVideos}
               onToggleMute={huddleState.toggleMute}
               onToggleExpanded={huddleState.toggleExpanded}
               onLeave={huddleState.leaveHuddle}
+              onToggleCamera={() => { void huddleState.toggleCamera(); }}
             />
           )}
           {HUDDLES_ENABLED && huddleState.pendingRings.length > 0 && (
