@@ -34,7 +34,7 @@ const videoDir = path.join(output, 'videos');
 await mkdir(videoDir, { recursive: true });
 const MAX_VIDEO_BYTES = 10 * 1024 * 1024;
 const MIN_VIDEO_SECONDS = 30;
-const HOLD_MS = 1800;
+const HOLD_MS = 3200;
 const CAPTION_ID = 'deft-evidence-caption';
 
 const LIMIT = 10_000;
@@ -243,15 +243,20 @@ async function expectAccepted(page, box, text, where) {
   assert.equal(await shown(box), '', `${where}: the composer is empty after the send`);
   return { id, row, sent: answer.sent_characters };
 }
+/** Attaches the file to one composer. On a laptop the channel's refused draft keeps its own file
+ *  while the thread is open, so the chips are counted, and the thread's is the last one. */
 async function attach(page, where) {
+  const chips = page.getByRole('button', { name: `Remove ${ATTACHMENT}`, exact: true });
+  const before = await chips.count();
   await fileInput(page, where).setInputFiles({ name: ATTACHMENT, mimeType: 'text/plain', buffer: Buffer.from('Rye: 40 loaves\nSourdough: 25 loaves\n') });
-  const chip = page.getByRole('button', { name: `Remove ${ATTACHMENT}`, exact: true });
-  await chip.waitFor({ timeout: 30_000 });
-  return chip;
+  const end = Date.now() + 30_000;
+  while (Date.now() < end && (await chips.count()) !== before + 1) await page.waitForTimeout(150);
+  assert.equal(await chips.count(), before + 1, `${where}: the file is attached`);
+  return { chips, expected: before + 1, chip: where === 'thread' ? chips.last() : chips.first() };
 }
 async function expectRefusedKeepingDraft(page, box, where) {
   await paste(page, box, OVER);
-  const chip = await attach(page, where);
+  const { chips, expected, chip } = await attach(page, where);
   await box.click();
   await page.keyboard.press('ControlOrMeta+End');
   const answer = await send(page, `${where}: ${n(OVER.length)} characters of text and ${ATTACHMENT}`);
@@ -262,7 +267,7 @@ async function expectRefusedKeepingDraft(page, box, where) {
   await alert.waitFor({ timeout: 15_000 });
   assert.equal((await alert.innerText()).trim(), `${TOO_LONG} ${KEPT}`);
   assert.equal(await shown(box), OVER, `${where}: the draft is still in the box`);
-  assert.equal(await chip.count(), 1, `${where}: the attachment is still there`);
+  assert.equal(await chips.count(), expected, `${where}: the attachment is still there`);
   assert.ok(await chip.isVisible(), `${where}: the attachment is on screen`);
   const fits = await alert.evaluate((el) => { const r = el.getBoundingClientRect(); return r.left >= 0 && r.right <= window.innerWidth + 1; });
   assert.ok(fits, `${where}: the message fits the screen`);
@@ -325,6 +330,7 @@ try {
   await caption(page, 'Laptop, light: Ellis signs in and opens #holiday-orders');
   await signIn(page, fixture.people.ellis.email);
   await openChannel(page, spaceId);
+  await hold(page);
   const normal = await sendNormalAndUnder(page, 'laptop');
   await check(page, '4', 'laptop: editing an existing message works as before', async () => {
     assert.ok(normal, 'the normal message was sent');
@@ -360,7 +366,7 @@ try {
     await openThreadByReply(page, 'Holiday order schedule');
     const detail = await expectRefusedKeepingDraft(page, threadBox(page), 'thread');
     await caption(page, 'Refused in the thread too; the reply and the file stay');
-    await hold(page, 2500);
+    await hold(page, 4000);
     await shot(page, '04b-laptop-thread-over-refused-draft-and-file-kept');
     return detail;
   });
@@ -373,6 +379,7 @@ try {
   await caption(phone, 'Phone, dark: Ellis signs in and opens #holiday-orders');
   await signIn(phone, fixture.people.ellis.email);
   await openChannel(phone, spaceId);
+  await hold(phone);
   await sendNormalAndUnder(phone, 'phone');
   await check(phone, '3', 'phone, dark: over the limit in the channel is refused with the words; the draft and attachment stay', async () => {
     await caption(phone, 'Ellis pastes 10,001 characters sent, attaches a file and sends');
@@ -391,7 +398,7 @@ try {
     const noSideScroll = await phone.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth + 1);
     assert.ok(noSideScroll, 'no sideways scroll');
     await caption(phone, 'Refused in the thread; the reply and the file stay');
-    await hold(phone, 2500);
+    await hold(phone, 4000);
     await shot(phone, '07b-phone-dark-thread-over-refused-draft-and-file-kept');
     return detail;
   });
