@@ -133,6 +133,67 @@ const blockCases: [string, string, { here: boolean; all: boolean }][] = [
 ];
 cases.push(...blockCases);
 
+// Review round 7 (Sol): tags, comments and tables as the web reads them. Each markdown case was checked with
+// react-markdown + gfm + sanitize; each rich-text case follows the browser's comment rules.
+const r8Cases: [string, string, { here: boolean; all: boolean }][] = [
+  // A markdown tag is raw HTML only when it is a whole, valid tag; otherwise the web shows it as text.
+  ['a colon is not part of a tag name', 'text <a:@here>', H],
+  ['a bang with a space is not a declaration', 'text <! @here>', H],
+  ['an unquoted value stops at a slash', 'text <a b=c/d> @here', H],
+  ['a quoted value needs a space after it', "text <a b='x'c> @here", H],
+  ['an empty value is not a tag', 'text <a b=> @here', H],
+  ['a slash inside a tag name is text', 'text <a/b> @here', H],
+  ['a space before the closing slash is text', 'text <a / > @here', H],
+  ['a whole tag hides only itself', 'text <a b="x" c> @here', H],
+  ['a tag may wrap a line', 'text <a\nb> @here', H],
+  ['a declaration hides only itself', 'a <!A x> @all', A],
+  ['a declaration needs a letter', 'a <!1 x> @all', A],
+  ['an unclosed processing instruction is text', 'a <?p @all', A],
+  ['a processing instruction hides only itself', 'a <?p x?> @all', A],
+  ['CDATA hides only itself', 'a <![CDATA[ x ]]> @all', A],
+  ['lower-case cdata is text', 'a <![cdata[ x ]]> @all', A],
+  // Markdown inline comments (micromark): only --> ends one; <!--> and <!---> start one; an unclosed one is text.
+  ['an empty comment <!--> is still open', 'a <!--> @all', A],
+  ['an empty comment <!---> is still open', 'a <!---> @all', A],
+  ['--!> does not end an inline comment, so an unclosed one is text', 'a <!-- x --!> @all', A],
+  ['--!> does not end an inline comment', 'a <!-- x --!> @all -->', N],
+  // CommonMark HTML block type 2 ends only at "-->", so "--!>" leaves the whole line hidden.
+  // The web renders this as nothing, checked with react-markdown + gfm + sanitize.
+  ['<!-- x --!> @all', '<!-- x --!> @all', N],
+  // Rich text: a browser comment ends at --> or --!>, and <!--> and <!---> are empty comments.
+  ['a rich comment ends at --!>', '<p><!-- x --!> @all</p>', A],
+  ['a rich <!--> is an empty comment', '<p><!--> @all</p>', A],
+  ['a rich <!---> is an empty comment', '<p><!---> @all</p>', A],
+  ['a rich comment without an end hides the rest', '<p><!-- x @all</p>', N],
+  // GFM tables: cells split at every unescaped pipe, and cells past the header's count are dropped.
+  ['a cell past the header is dropped', '| x |\n| - |\n| a | @here |', N],
+  ['a pipe splits a cell even inside code', '| x | y |\n| - | - |\n| `a| @here` | b |', H],
+  ['a header cell is shown', '| @here |\n| - |', H],
+  ['a row without pipes is a row', '| x |\n| - |\n@here', H],
+  ['a table can interrupt a paragraph', 'a\n| x |\n| - |\n| @here |', H],
+  ['a blank line ends the table', '| x |\n| - |\n\n@here', H],
+  ['indented code ends the table', '| x |\n| - |\n    @here', N],
+  ['a lazy row ends a quoted table', '> | x |\n> | - |\n| @here |', H],
+  ['a delimiter row must match the header', '| x | y |\n| - |\n| @here |', H],
+  ['a setext underline is not a table', 'x\n-\n@here', H],
+  ['a colon makes a delimiter row', 'x\n:-\n@here', H],
+  ['a delimiter that starts a list is a list', 'x | y\n- | -\n@here | z', H],
+  ['a delimiter cell has no inner space', '| x |\n| -- :|\n@here', H],
+  ['an escaped pipe stays in its cell', '| x \\| @here |\n| - |', H],
+  ['an escaped pipe in a body cell', '|x|\n|-|\n|a\\|@here|', H],
+  ['emphasis does not cross a cell', '| x |\n| - |\n| *a | b* @here |', N],
+  ['inline HTML in a row', '| x |\n| - |\n<span> @here', H],
+  ['an HTML block ends the table', '| x |\n| - |\n<span>\n@here', N],
+  // A legacy token's id is decoded the way the web decodes it.
+  ['a rich legacy id holds an entity', '<p><@&#104;ere|Nearby></p>', H],
+  ['a markdown legacy id holds an entity', '<@&#104;ere|Nearby>', H],
+  // Link titles: an unclosed title is text, and a closed one hides only itself.
+  ['an unclosed title is text', '[](/ (xxxx @here', H],
+  ['a closed title', '[a](/u (t)) @here', H],
+  ['a title without its link end', '[a](/u (t) @here', H],
+];
+cases.push(...r8Cases);
+
 for (const [name, input, expected] of cases) {
   test(`r7 ${name}`, () => {
     assert.deepEqual(parseBroadcast(input), expected, JSON.stringify(input));
@@ -162,7 +223,10 @@ const SHAPES = ['[', '](', '[a](', '[a](b "', '![x](', '[a]: ', '[a][', '<templa
   '`', '``', B + '`', '\n\n', '[x]: /u\n', 'a\n', '<a ', '<!--', '<script>', ']', '[x](<', 'x\n    y\n', '```\n',
   '<div>\n', '1. ', '# a\n', '&eacute', '[x](/u "', '- - - - - - - - - - a\n\n\n\n\n\n\n\n\n\n', '> > > > a\nb\n',
   '<p>&#64here</p>', '<p><span data-mention-uuid="&#97;ll">x</span></p>', '<code>!</code>', '[x](' + open(32),
-  '*a*@', '<@x|', '\\', '&'];
+  '*a*@', '<@x|', '\\', '&',
+  // Round 8: titles, half tags, declarations, instructions, CDATA, comments and table rows.
+  '[](/ (', 'a <b c="', 'a <!A ', 'a <?x ', 'a <![CDATA[ ', 'a <!-- x --!> ', '<p><!-- x --!>', '| a | b |\n',
+  '| x |\n| - |\n'];
 
 test('every shape costs time in proportion to its length: 1,000,000 characters under 100 ms each', () => {
   const inputs: [string, string][] = SHAPES.map((shape) => [JSON.stringify(shape), shape.repeat(Math.ceil(1_000_000 / shape.length))]);
@@ -171,6 +235,8 @@ test('every shape costs time in proportion to its length: 1,000,000 characters u
   inputs.push(['"[x](<" + text', '[x](<' + 'a'.repeat(1_000_000)]);
   inputs.push(['a definition label', '[' + 'a'.repeat(1_000_000)]);
   inputs.push(['nested lists then blank lines', '- '.repeat(250_000) + 'a' + '\n'.repeat(500_000)]);
+  inputs.push(['unclosed titles then a handle', '[](/ ('.repeat(166_665) + 'xxxx @here']);
+  inputs.push(['a table with a wide header', '| a '.repeat(250_000) + '|\n' + '| - '.repeat(250_000) + '|\n' + '| @all |\n']);
   // A paragraph without a handle, a reference or a chip is skipped, so each shape is timed again with one in it.
   const withHandle: [string, string][] = SHAPES.map((shape) => [JSON.stringify(shape + '@all '), (shape + '@all ').repeat(Math.ceil(1_000_000 / (shape.length + 5)))]);
   withHandle.push(...inputs.slice(SHAPES.length).map(([name, content]): [string, string] => [`"@all " + ${name}`, '@all ' + content]));

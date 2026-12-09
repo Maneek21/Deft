@@ -25,11 +25,44 @@ const probes: [string, string][] = [
   ['Paragraph\n    @here', 'Paragraph\n@here'],
 ];
 
+// This relies on React escaping < > & " ' in text and in attribute values: in its output a raw
+// '<' always opens a tag, the first raw '>' after it closes that tag, and every '&' starts one of
+// these five escapes.
+const reactEscapes = new Map([
+  ['&amp;', '&'],
+  ['&lt;', '<'],
+  ['&gt;', '>'],
+  ['&quot;', '"'],
+  ['&#x27;', "'"],
+]);
+
+/** The text a reader sees in React's static markup, read once from left to right. */
+function shownText(html: string): string {
+  let text = '';
+  let i = 0;
+  while (i < html.length) {
+    const char = html[i]!;
+    if (char === '<') {
+      const close = html.indexOf('>', i + 1);
+      assert.ok(close >= 0, `a tag never closes at ${i} in ${html}`);
+      i = close + 1;
+    } else if (char === '&') {
+      const end = html.indexOf(';', i + 1);
+      const decoded = end < 0 ? undefined : reactEscapes.get(html.slice(i, end + 1));
+      assert.ok(decoded !== undefined, `not one of React's escapes at ${i} in ${html}`);
+      text += decoded;
+      i = end + 1;
+    } else {
+      text += char;
+      i++;
+    }
+  }
+  return text;
+}
+
 for (const [input, visible] of probes) {
   test(`a markdown message shows ${JSON.stringify(visible)} for ${JSON.stringify(input)}`, () => {
     const html = renderToStaticMarkup(<NativeMentionMarkdown content={input} />);
-    const text = html.replace(/<[^>]*>/g, '').replace(/&amp;/g, '&').replace(/&lt;/g, '<').replace(/&gt;/g, '>')
-      .replace(/&quot;/g, '"').replace(/&#x27;/g, "'").trim();
-    assert.equal(text, visible, html);
+    assert.equal(shownText(html).trim(), visible, html);
   });
 }

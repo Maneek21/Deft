@@ -263,6 +263,15 @@
       "fingerprint_v2": "f6d062b2941d6408c9c06bca3416eb847bbac31dc69554caf374a5df9fa8147a",
       "disposition": "false_positive",
       "justification": "Reported only by CodeQL 2.27.5 / queries 2.5.1 (CodeQL 2.27.4 / queries 2.5.0 did not report it). This SHA-256 is the retry-domain digest of organization, actor kind, actor id and a caller-supplied idempotency key. It is not a password verifier, and the key is not a secret. Authenticator return-object taint reaches it through public identity fields, as for the existing agent-actions idempotency digest."
+    },
+    {
+      "id": "FP-031",
+      "rule": "js/bad-tag-filter",
+      "path": "apps/api/src/lib/broadcast-text.ts",
+      "line": 764,
+      "fingerprint_v2": "ab574d10128f65e72ab487dd5be90f85a7780a01a9e003d95938269393382bb5",
+      "disposition": "false_positive",
+      "justification": "This pattern is not an HTML filter. It is the end condition of a CommonMark HTML block of type 2 (a line starting with <!--), which the spec ends only at a line containing \"-->\"; \"--!>\" does not end the block. The broadcast reader must hide exactly what the web's markdown renderer hides, so matching only \"-->\" is the required behaviour. The quiet test \"<!-- x --!> @all\" in apps/api/test/chat-broadcast-r7-review-unit.test.ts pins it: the web renders that message as nothing. Rich-text comments, which do end at \"--!>\", are read by a separate browser-rule path."
     }
   ]
 }

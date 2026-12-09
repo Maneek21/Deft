@@ -17,6 +17,9 @@ export const BROADCAST_HANDLES = ['here', 'all', 'channel'];
 const isBroadcastHandle = (id: string) => BROADCAST_HANDLES.includes(id.toLowerCase());
 // Letters, digits and combining marks on either side make it part of a longer word.
 const BROADCAST_WORD = /(?<![\p{L}\p{M}\p{N}_@.+-])@(here|all|channel)(?![\p{L}\p{M}\p{N}_@-]|\.[\p{L}\p{M}\p{N}])/giu;
+// The same word for one handle, once the other has been found.
+const HERE_WORD = new RegExp(BROADCAST_WORD.source.replace('(here|all|channel)', '(here)'), 'giu');
+const ALL_WORD = new RegExp(BROADCAST_WORD.source.replace('(here|all|channel)', '(all|channel)'), 'giu');
 // Stands in for a person's chip or token: it keeps the next word joined, as the message reads.
 const HIDDEN = 'x';
 
@@ -34,9 +37,15 @@ export function parseBroadcast(content: string): { here: boolean; all: boolean }
   if (!mayBroadcast(content)) return { here: false, all: false };
   const text = content.replace(/\r\n?/g, '\n');
   const shown = new Shown();
-  if (isRichText(text)) readRich(text, shown);
-  else readMarkdown(text, shown);
-  return shown.broadcasts();
+  try {
+    if (isRichText(text)) readRich(text, shown);
+    else readMarkdown(text, shown);
+    return shown.broadcasts();
+  } finally {
+    commentSearches.clear();
+    titleText = '';
+    titleMemo = [null, null, null];
+  }
 }
 
 /** Only an "@", a numeric or "&commat;" reference, or a chip's attribute can show a broadcast. */
@@ -71,6 +80,14 @@ class Shown {
     this.add(text);
   }
 
+  /** A line break between two blocks, a run of its own. */
+  lineBreak() {
+    this.split();
+    this.parts.push('\n');
+    this.length++;
+    this.breaks.push(this.length);
+  }
+
   /** A run of text ends here: a broadcast word cannot cross this point. */
   split() {
     if (this.breaks[this.breaks.length - 1] !== this.length) this.breaks.push(this.length);
@@ -90,12 +107,21 @@ class Shown {
     let here = false;
     let all = false;
     let b = 0;
-    for (const match of text.matchAll(BROADCAST_WORD)) {
-      const start = match.index!;
+    let pattern = BROADCAST_WORD;
+    pattern.lastIndex = 0;
+    for (let match; (match = pattern.exec(text));) {
+      const start = match.index;
       while (b < breaks.length && breaks[b]! <= start) b++;
       if (b < breaks.length && breaks[b]! < start + match[0].length) continue; // split by formatting
       if (match[1]!.toLowerCase() === 'here') here = true;
       else all = true;
+      if (here && all) break;
+      // Only the other handle is still worth finding.
+      const other = here ? ALL_WORD : HERE_WORD;
+      if (pattern !== other) {
+        other.lastIndex = pattern.lastIndex;
+        pattern = other;
+      }
     }
     return { here, all };
   }
@@ -155,6 +181,9 @@ const isAlnum = (c: number) => isDigit(c) || (c >= 65 && c <= 90) || (c >= 97 &&
  * without one. In an attribute value a legacy name followed by "=" or a
  * letter or digit stays as written.
  */
+/** A hex (or decimal) digit's value. */
+const hexValue = (code: number) => (code <= 57 ? code - 48 : (code | 32) - 87);
+
 function decodeHtml(raw: string, attribute: boolean): string {
   let i = raw.indexOf('&');
   if (i < 0) return raw;
@@ -170,7 +199,7 @@ function decodeHtml(raw: string, attribute: boolean): string {
       const digits = j;
       let value = 0;
       while (j < raw.length && (hex ? isHexDigit(raw.charCodeAt(j)) : isDigit(raw.charCodeAt(j)))) {
-        value = Math.min(value * (hex ? 16 : 10) + parseInt(raw[j]!, 16), 0x110000);
+        value = Math.min(value * (hex ? 16 : 10) + hexValue(raw.charCodeAt(j)), 0x110000);
         j++;
       }
       if (j > digits) {
@@ -273,11 +302,12 @@ const TAG_NAME = /[A-Za-z0-9:-]*/y;
  * One tag, comment or declaration at `start`; an unfinished one runs to the end.
  * `dead` (optional) remembers reading states that ran to the end, so a later
  * read that reaches one stops there: unfinished tags are never read twice.
+ * Comments: in markdown (`dead` given) as micromark reads them; otherwise as a browser does.
  */
 function readTag(text: string, start: number, dead?: TagMemory): Tag | null {
   if (text.startsWith('<!--', start)) {
-    const close = dead ? dead.commentEnd(start) : text.indexOf('-->', start + 4);
-    return { end: close < 0 ? text.length : close + 3, name: '', closing: false, comment: true, complete: close >= 0, attributes: '' };
+    const end = dead ? dead.commentEnd(start) : browserCommentEnd(text, start);
+    return { end: end < 0 ? text.length : end, name: '', closing: false, comment: true, complete: end >= 0, attributes: '' };
   }
   let i = start + 1;
   const closing = text[i] === '/';
@@ -302,12 +332,114 @@ function readTag(text: string, start: number, dead?: TagMemory): Tag | null {
   return { end: text.length, name, closing, comment: declaration, complete: false, attributes: '' };
 }
 
+// The last search for each comment end: the text, where it searched from, and what it found (-1: nothing after it).
+const commentSearches = new Map<string, [text: string, from: number, at: number]>();
+
+/** text.indexOf(needle, from), answered from the last search when it already covers this one. */
+function findCommentEnd(text: string, needle: string, from: number): number {
+  const last = commentSearches.get(needle);
+  // The last search found nothing between its start and `at`, so it answers any search that starts in that range.
+  if (last && last[0] === text && from >= last[1] && (last[2] < 0 || from <= last[2])) return last[2];
+  const at = text.indexOf(needle, from);
+  commentSearches.set(needle, [text, from, at]);
+  return at;
+}
+
+/**
+ * Where a comment opened at `start` ends, as a browser reads it, or -1 if it runs to the end of the text.
+ * "<!-->" and "<!--->" are empty comments; otherwise the first "-->" or "--!>" ends it.
+ */
+function browserCommentEnd(text: string, start: number): number {
+  const dashes = findCommentEnd(text, '-->', start + 2);
+  const bangAt = findCommentEnd(text, '--!>', start + 4);
+  let end = dashes < 0 ? -1 : dashes + 3;
+  if (bangAt >= 0 && (end < 0 || bangAt + 4 < end)) end = bangAt + 4;
+  return end;
+}
+
+const isAsciiAlpha = (c: number) => (c >= 65 && c <= 90) || (c >= 97 && c <= 122);
+const isMarkdownSpace = (c: number) => c === 32 || c === 9 || c === 10 || c === 13;
+
+/** Where the first `needle` at or after `from` ends, or -1. */
+function endAfter(memory: TagMemory, needle: string, from: number): number {
+  const at = memory.find(needle, from);
+  return at < 0 ? -1 : at + needle.length;
+}
+
+/**
+ * Where raw HTML at `i` ends if micromark's html-text reads it (an open or closing tag, a comment, a declaration,
+ * a processing instruction or CDATA), or -1: then it is plain text. Names, unquoted values and spaces cannot hold
+ * "<", so a failed read stops before the next "<"; the open-ended searches go through `memory`, so the reads of a
+ * paragraph stay linear.
+ */
+function markdownTagEnd(s: string, i: number, memory: TagMemory): number {
+  const next = s.charCodeAt(i + 1);
+  if (next === 33) { // !
+    if (s.startsWith('<!--', i)) return memory.commentEnd(i);
+    if (s.startsWith('<![CDATA[', i)) return endAfter(memory, ']]>', i + 9);
+    return isAsciiAlpha(s.charCodeAt(i + 2)) ? endAfter(memory, '>', i + 3) : -1;
+  }
+  if (next === 63) return endAfter(memory, '?>', i + 2); // ?
+  let k = i + 1;
+  const closing = next === 47; // /
+  if (closing) k++;
+  if (!isAsciiAlpha(s.charCodeAt(k))) return -1;
+  k++;
+  while (isAlnum(s.charCodeAt(k)) || s.charCodeAt(k) === 45) k++;
+  if (closing) {
+    while (isMarkdownSpace(s.charCodeAt(k))) k++;
+    return s.charCodeAt(k) === 62 ? k + 1 : -1;
+  }
+  for (;;) {
+    const spaced = k;
+    while (isMarkdownSpace(s.charCodeAt(k))) k++;
+    const c = s.charCodeAt(k);
+    if (c === 62) return k + 1; // >
+    if (c === 47) return s.charCodeAt(k + 1) === 62 ? k + 2 : -1; // />
+    // An attribute: after a space, a name, then perhaps "=" and a value.
+    if (k === spaced || !(isAsciiAlpha(c) || c === 58 || c === 95)) return -1;
+    k++;
+    for (let n = s.charCodeAt(k); isAlnum(n) || n === 95 || n === 46 || n === 58 || n === 45; n = s.charCodeAt(++k));
+    let v = k;
+    while (isMarkdownSpace(s.charCodeAt(v))) v++;
+    if (s.charCodeAt(v) !== 61) continue; // no value
+    v++;
+    while (isMarkdownSpace(s.charCodeAt(v))) v++;
+    const quote = s.charCodeAt(v);
+    if (quote === 34 || quote === 39) {
+      const close = memory.find(quote === 34 ? '"' : "'", v + 1);
+      if (close < 0) return -1;
+      k = close + 1;
+      const n = s.charCodeAt(k);
+      if (!(isMarkdownSpace(n) || n === 47 || n === 62)) return -1;
+      continue;
+    }
+    const start = v;
+    for (let n = s.charCodeAt(v); v < s.length && !(isMarkdownSpace(n) || n === 34 || n === 39 || n === 61 || n === 60 || n === 62 || n === 96 || n === 47); n = s.charCodeAt(++v));
+    if (v === start) return -1;
+    const n = s.charCodeAt(v);
+    if (n === 34 || n === 39 || n === 61 || n === 60 || n === 96) return -1;
+    k = v;
+  }
+}
+
 /** Reading states (position, quote) known to run to the end of the text without closing a tag. */
 class TagMemory {
   private dead: Uint8Array | null = null;
   private noCommentEnd = Infinity;
+  // Per needle: where the last search started and what it found (-1: nothing from there on).
+  private searches = new Map<string, [number, number]>();
 
   constructor(private readonly text: string) {}
+
+  /** The first `needle` at or after `from`, or -1. A search answers every later one that starts at or before its find. */
+  find(needle: string, from: number): number {
+    const last = this.searches.get(needle);
+    if (last && from >= last[0] && (last[1] < 0 || from <= last[1])) return last[1];
+    const at = this.text.indexOf(needle, from);
+    this.searches.set(needle, [from, at]);
+    return at;
+  }
 
   isDead(at: number, quote: number): boolean {
     return !!this.dead && this.dead[at * 3 + (quote === 34 ? 1 : quote === 39 ? 2 : 0)] === 1;
@@ -326,12 +458,15 @@ class TagMemory {
     }
   }
 
-  /** Where a comment opened at `start` closes, or -1. A failed search answers every later one. */
+  /**
+   * Where a markdown comment opened at `start` ends, or -1 (then it is not a comment): micromark ends one only at
+   * "-->", and "<!-->" and "<!--->" are empty comments. A failed search answers every later one.
+   */
   commentEnd(start: number): number {
     if (start >= this.noCommentEnd) return -1;
-    const close = this.text.indexOf('-->', start + 4);
+    const close = this.text.indexOf('-->', start + 2);
     if (close < 0) this.noCommentEnd = start;
-    return close;
+    return close < 0 ? -1 : close + 3;
   }
 }
 
@@ -482,7 +617,8 @@ function readRich(text: string, shown: Shown) {
     if (!hidden) {
       const token = legacy.at(i);
       if (token) {
-        shown.add(isBroadcastHandle(token.id) ? ` @${token.id} ` : HIDDEN);
+        const id = decodeHtml(token.id, false);
+        shown.add(isBroadcastHandle(id) ? ` @${id} ` : HIDDEN);
         i = token.end;
         continue;
       }
@@ -543,14 +679,73 @@ function readMarkdown(text: string, shown: Shown) {
   const blocks = new MarkdownBlocks(text);
   const inline = new Inline(blocks.definitions, shown);
   for (const chunk of blocks.chunks) {
-    shown.split();
-    shown.add('\n');
-    shown.split();
+    shown.lineBreak();
     inline.read(chunk);
   }
 }
 
-const enum Leaf { None, Paragraph, Fence, Indented, Html }
+const enum Leaf { None, Paragraph, Fence, Indented, Html, Table }
+
+const isRowSpace = (c: number) => c === 32 || c === 9;
+
+/**
+ * A table row's cells, as GFM splits them before reading their text: at every "|" not escaped by a backslash
+ * (inside code or brackets too), without a leading or trailing "|", each cell trimmed of spaces.
+ */
+function tableCells(row: string): string[] {
+  let start = 0;
+  let end = row.length;
+  while (start < end && isRowSpace(row.charCodeAt(start))) start++;
+  while (end > start && isRowSpace(row.charCodeAt(end - 1))) end--;
+  if (row.charCodeAt(start) === 124) start++;
+  const cells: string[] = [];
+  let divider = -1;
+  for (let k = start; k < end; k++) {
+    const c = row.charCodeAt(k);
+    if (c === 92 && (row.charCodeAt(k + 1) === 92 || row.charCodeAt(k + 1) === 124)) { k++; continue; }
+    if (c === 124) {
+      cells.push(trimRow(row.slice(start, k)));
+      start = k + 1;
+      divider = k;
+    }
+  }
+  if (start < end || divider !== end - 1) cells.push(trimRow(row.slice(start, end)));
+  return cells;
+}
+
+function trimRow(cell: string): string {
+  let a = 0;
+  let b = cell.length;
+  while (a < b && isRowSpace(cell.charCodeAt(a))) a++;
+  while (b > a && isRowSpace(cell.charCodeAt(b - 1))) b--;
+  return cell.slice(a, b);
+}
+
+/** How many columns a GFM delimiter row ("| :-- | --: |") at `p` declares, or 0 if it is not one. */
+function delimiterRow(line: string, p: number, lastText: number): number {
+  let k = p;
+  let columns = 0;
+  let seen = false; // a "|" or ":" somewhere: a lone "---" is not a delimiter row
+  if (line.charCodeAt(k) === 124) { seen = true; k = skipRowSpaces(line, k + 1, lastText); }
+  while (k <= lastText) {
+    if (line.charCodeAt(k) === 58) { seen = true; k++; }
+    if (line.charCodeAt(k) !== 45) return 0;
+    while (line.charCodeAt(k) === 45) k++;
+    if (line.charCodeAt(k) === 58) { seen = true; k++; }
+    columns++;
+    k = skipRowSpaces(line, k, lastText);
+    if (k > lastText) break;
+    if (line.charCodeAt(k) !== 124) return 0;
+    seen = true;
+    k = skipRowSpaces(line, k + 1, lastText);
+  }
+  return seen ? columns : 0;
+}
+
+function skipRowSpaces(line: string, k: number, lastText: number): number {
+  while (k <= lastText && isRowSpace(line.charCodeAt(k))) k++;
+  return k;
+}
 
 const HTML_RAW = /^<(?:pre|script|style|textarea)(?:[ \t>]|$)/i;
 const HTML_RAW_END = /<\/(?:pre|script|style|textarea)>/i;
@@ -597,6 +792,7 @@ class MarkdownBlocks {
   private lastText = -1;
   private lastOther = [-2, -2, -2]; // for "-", "*" and "_"; -2 not yet known
   private line = '';
+  private columns = 0; // an open table's
 
   constructor(text: string) {
     for (let start = 0; ;) {
@@ -663,6 +859,12 @@ class MarkdownBlocks {
       if (at > lastText || this.indentEnd(at) - at >= 4) return;
       this.leaf = Leaf.None;
     }
+    if (this.leaf === Leaf.Table) {
+      // Any line is the next row, unless it is blank or starts a block of its own (indented code included).
+      const p = this.indentEnd(at);
+      if (p > lastText || p - at >= 4 || this.startsFreshBlock(at, p)) this.leaf = Leaf.None;
+      else { this.tableRow(line.slice(p)); return; }
+    }
     // New quotes and list items.
     for (;;) {
       const p = this.indentEnd(at);
@@ -700,6 +902,19 @@ class MarkdownBlocks {
       const heading = atxHeading(line, p);
       if (heading !== null) { this.closeLeaf(); if (heading) this.chunks.push(heading); return; }
     }
+    if ((c === 124 || c === 45 || c === 58) && this.leaf === Leaf.Paragraph) {
+      // A delimiter row under a paragraph line makes that line a table's header, if their columns agree.
+      const columns = delimiterRow(line, p, lastText);
+      const header = columns ? tableCells(this.lines[this.lines.length - 1]!) : [];
+      if (columns && header.length === columns) {
+        this.lines.pop();
+        this.closeLeaf();
+        for (const cell of header) this.chunks.push(cell); // a spread would overflow the stack on a wide header
+        this.leaf = Leaf.Table;
+        this.columns = columns;
+        return;
+      }
+    }
     if ((c === 61 || c === 45) && this.leaf === Leaf.Paragraph && setextUnderline(line, p, lastText)) { this.closeLeaf(); return; }
     if ((c === 45 || c === 42 || c === 95) && this.thematic(p)) { this.closeLeaf(); return; }
     if (c === 60) {
@@ -714,6 +929,23 @@ class MarkdownBlocks {
     }
     if (this.leaf !== Leaf.Paragraph) { this.closeLeaf(); this.leaf = Leaf.Paragraph; }
     this.lines.push(line.slice(p));
+  }
+
+  /** A body row's cells, as many as the header has: the web shows no more. */
+  private tableRow(row: string) {
+    const cells = tableCells(row);
+    for (let k = 0; k < cells.length && k < this.columns; k++) this.chunks.push(cells[k]!);
+  }
+
+  /** Would this line, read on its own, start a block other than a paragraph? */
+  private startsFreshBlock(at: number, p: number): boolean {
+    const line = this.line;
+    const c = line.charCodeAt(p);
+    if (c === 62 || this.listItem(at, p, false)) return true;
+    if ((c === 96 || c === 126) && fenceOpening(line, p)) return true;
+    if (c === 35 && atxHeading(line, p) !== null) return true;
+    if ((c === 45 || c === 42 || c === 95) && this.thematic(p)) return true;
+    return c === 60 && htmlBlockStart(line, p, false) !== undefined;
   }
 
   private indentEnd(at: number): number {
@@ -785,9 +1017,10 @@ class MarkdownBlocks {
 
   private closeLeaf() {
     if (this.leaf === Leaf.Paragraph) {
-      const body = takeDefinitions(this.lines.join('\n'), this.definitions);
+      const lines = this.lines;
+      const body = takeDefinitions(lines.length === 1 ? lines[0]! : lines.join('\n'), this.definitions);
       if (body) this.chunks.push(body);
-      this.lines = [];
+      lines.length = 0;
     }
     this.leaf = Leaf.None;
   }
@@ -985,18 +1218,43 @@ function destinationEnd(s: string, at: number, depth: number): number {
 }
 
 /** After a title opened at `at` ("…", '…' or (…)), or -1. */
+// What a title read finds from each position it reached outside an escape, per closer (")", '"', "'"):
+// 0 not read yet, -1 no closer, otherwise the end + 1. A later read reaching that position ends the same way.
+let titleText = '';
+let titleMemo: (Int32Array | null)[] = [null, null, null];
+
 function titleEndAt(s: string, at: number): number {
   const opener = s.charCodeAt(at);
   const closer = opener === 40 ? 41 : opener;
-  for (let k = at + 1; k < s.length; k++) {
+  if (titleText !== s) {
+    titleText = s;
+    titleMemo = [null, null, null];
+  }
+  const kind = closer === 41 ? 0 : closer === 34 ? 1 : 2;
+  const memo = (titleMemo[kind] ??= new Int32Array(s.length + 1));
+  let found = -1;
+  let k = at + 1;
+  for (; k < s.length; k++) {
+    const known = memo[k]!;
+    if (known) { found = known > 0 ? known - 1 : -1; break; }
     const c = s.charCodeAt(k);
-    if (c === closer) return k + 1;
+    if (c === closer) { found = k + 1; break; }
     if (c === 92 && k + 1 < s.length) {
       const next = s.charCodeAt(k + 1);
       if (next === closer || next === 92) k++;
     }
   }
-  return -1;
+  // Remember the answer at every position this read passed outside an escape.
+  const answer = found < 0 ? -1 : found + 1;
+  for (let j = at + 1; j < k; j++) {
+    memo[j] = answer;
+    const c = s.charCodeAt(j);
+    if (c === 92 && j + 1 < s.length) {
+      const next = s.charCodeAt(j + 1);
+      if (next === closer || next === 92) j++;
+    }
+  }
+  return found;
 }
 
 /** After a link's "(destination title)" opened at `at`, or -1. */
@@ -1234,12 +1492,13 @@ class Inline {
     const token = (this.legacy ??= new LegacyTokens(s)).at(i);
     if (token) {
       this.split();
-      this.write(isBroadcastHandle(token.id) ? ` @${token.id} ` : HIDDEN);
+      const id = decodeMarkdown(token.id);
+      this.write(isBroadcastHandle(id) ? ` @${id} ` : HIDDEN);
       this.split();
       return token.end;
     }
-    const tag = readTag(s, i, (this.tags ??= new TagMemory(s)));
-    if (!tag || !tag.complete) { this.writeCode(60); return i + 1; } // not a tag: shown as written
+    const tag = this.markdownTag(i);
+    if (!tag) { this.writeCode(60); return i + 1; } // not a tag: shown as written
     this.split();
     if (tag.comment) return tag.end;
     if (!tag.closing && OMITTED_TAGS.has(tag.name)) {
@@ -1256,6 +1515,18 @@ class Inline {
       }
     }
     return tag.end;
+  }
+
+  /** The raw HTML at `i` if micromark reads it as a tag, comment, declaration, instruction or CDATA; otherwise null. */
+  private markdownTag(i: number): Tag | null {
+    const s = this.s;
+    const memory = (this.tags ??= new TagMemory(s));
+    const end = markdownTagEnd(s, i, memory);
+    if (end < 0) return null;
+    const next = s.charCodeAt(i + 1);
+    if (next === 33 || next === 63) return { end, name: '', closing: false, comment: true, complete: true, attributes: '' };
+    const tag = readTag(s, i, memory);
+    return tag && tag.complete && tag.end === end ? tag : null;
   }
 
   private codeTag(tag: Tag): number {
@@ -1281,8 +1552,8 @@ class Inline {
       if (!this.chipDepth) this.code(decodeMarkdown(s.slice(i, next)));
       return next;
     }
-    const tag = readTag(s, i, (this.tags ??= new TagMemory(s)));
-    if (!tag || !tag.complete) {
+    const tag = this.markdownTag(i);
+    if (!tag) {
       if (!this.chipDepth) this.code('<');
       return i + 1;
     }
