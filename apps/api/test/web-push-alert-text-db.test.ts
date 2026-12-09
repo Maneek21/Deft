@@ -207,13 +207,13 @@ test('message text turned off while the alert is on its way is honoured: the ale
   await setBenText(null);
   duringLookup = () => setBenText(false);
   const off = await sendToBen(await message(rooms.design));
-  assert.equal(duringLookup, null, 'Ben turned it off while his phone's address was being checked');
+  assert.equal(duringLookup, null, 'Ben turned it off while his phone\'s address was being checked');
   assert.equal(off.body, 'New message');
   assert.equal(JSON.stringify(off).includes('42 signups'), false, 'no part of the alert carries the text');
   await setBenText(null);
 });
 
-test('the payload reads the person's own setting with the message itself, at the moment it is built', async (t) => {
+test('the payload reads the person\'s own setting with the message itself, at the moment it is built', async (t) => {
   if (unavailable) return t.skip(unavailable);
   const id = await message(rooms.design);
   await setBenText(false);
