@@ -78,7 +78,8 @@ test('a message whose formatting fails shows as plain text, and the message besi
     const plain = f.tab.locator('#first [data-message-format="plain"]');
     await plain.waitFor();
     assert.equal(await plain.evaluate((el: HTMLElement) => el.textContent), failing, 'the whole message is shown, exactly as written');
-    assert.equal(await plain.evaluate((el: HTMLElement) => getComputedStyle(el).whiteSpace), 'pre-wrap', 'line breaks and spaces are kept');
+    // The test page loads no stylesheet, so this checks the Tailwind class that keeps line breaks and spaces.
+    assert.ok((await plain.getAttribute('class'))?.split(/\s+/).includes('whitespace-pre-wrap'), 'line breaks and spaces are kept');
     assert.equal(await f.tab.locator('#first b, #first strong, #first li').count(), 0, 'nothing in it is read as HTML or formatting');
     assert.deepEqual(f.pageErrors, [], 'nothing escapes to the page');
   } finally {
