@@ -32,7 +32,7 @@ import {
   tasks,
   users,
 } from '@deft/db/schema';
-import type { SkillAgentConfig } from './skill-config.js';
+import { sanitizeSkillChecklistItems } from './skill-sanitizer.js';
 import { currentEmployeeSpaceAuthoritySql } from './agent-channel-authority.js';
 
 export type HeartbeatContext = {
@@ -146,14 +146,11 @@ export async function buildHeartbeatPrompt(
     .where(eq(agentEmployeeSkills.agent_employee_id, employee.id))
     .orderBy(asc(skills.created_at), asc(skills.slug));
 
+  // Skill rows saved before the skill text rules ran on save are cleaned
+  // here, before their checklist items reach the prompt.
   const skillChecklist: string[] = [];
   for (const row of installed) {
-    const cfg = (row.agent_config ?? {}) as SkillAgentConfig;
-    if (Array.isArray(cfg.heartbeat_checklist)) {
-      for (const item of cfg.heartbeat_checklist) {
-        if (typeof item === 'string') skillChecklist.push(item);
-      }
-    }
+    skillChecklist.push(...sanitizeSkillChecklistItems(row.agent_config));
   }
 
   // 2. Merge with the employee override list (dedup).
