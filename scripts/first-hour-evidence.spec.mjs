@@ -188,7 +188,7 @@ try {
     for (const field of (await pass(page).all()).slice(1)) await field.fill(password);
     const workspaceField = page.getByLabel(/workspace name|organization name/i);
     if (await shown(workspaceField).isVisible()) await shown(workspaceField).fill(workspace);
-    await click(submit(page, /sign up|create (an )?account|get started|^continue$/i));
+    await click(submit(page, /sign up|create (an )?account|create workspace|get started|^continue$/i));
     const verification = page.getByText(/check your (email|inbox)|enter (the |your )?(verification )?code|code we sent/i);
     await Promise.race([
       wait(verification),
