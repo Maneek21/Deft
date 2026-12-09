@@ -3,7 +3,8 @@
 import { useRef, useEffect, useCallback, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { useEditor, EditorContent } from '@tiptap/react';
-import { Node, mergeAttributes, type JSONContent } from '@tiptap/core';
+import { Extension, Node, mergeAttributes, type JSONContent } from '@tiptap/core';
+import { Plugin } from '@tiptap/pm/state';
 import { readChatDraft, writeChatDraft } from '@/lib/chat-drafts';
 import Link from '@tiptap/extension-link';
 import { createBaseExtensions } from '@/lib/editor/shared-config';
@@ -265,6 +266,12 @@ export function RichComposer({
       }),
       MentionNode,
       CodeBlock,
+      // While a send is in flight nothing changes the box (emoji, mentions,
+      // format toggles), so what is cleared or kept is exactly what was sent.
+      Extension.create({
+        name: 'chatSendLock',
+        addProseMirrorPlugins: () => [new Plugin({ filterTransaction: (tr) => !(tr.docChanged && sendInFlightRef.current) })],
+      }),
     ],
     editorProps: {
       attributes: {
