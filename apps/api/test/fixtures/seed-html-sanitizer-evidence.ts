@@ -103,9 +103,11 @@ try {
     '### Done yesterday',
     '- **Cover proof** approved by *Devon Cho*',
     '- Sent `catalog-v3.pdf` to the printer',
+    '',
     '### Today',
     '1. Review the **interior proof**',
     '2. Confirm the *paper stock* with the printer',
+    '',
     '> The print run is on track for the autumn catalog.',
   ].join('\n');
   await db.insert(standups).values({
