@@ -126,9 +126,7 @@ test('R4 HTTP legacy quoted label never promotes others', async t => {
   assert.equal((await notices(id)).find(row => row.user_id === ids.Luma)?.type, 'mention');
 });
 for (const input of [
-  '<!-- ` --> @all `tail`',
   '<pre>\n```\n</pre>\n@all',
-  `<span data-mention-uuid="${ids.Luma}">\n~~~\n</span>\n@all`,
 ]) {
   test(`R4 HTTP outside broadcast survives hidden delimiters: ${JSON.stringify(input)}`, async t => {
     if (unavailable) return t.skip(unavailable);
@@ -137,6 +135,23 @@ for (const input of [
     assert.ok((await notices(id)).every(row => row.type === 'mention'));
   });
 }
+// #776 r7: the web renders these two as nothing at all (an HTML block takes the line, or runs to a blank line),
+// checked with react-markdown + gfm + sanitize. So neither broadcasts: Vero (All messages) hears of each as a
+// message, and in the second Luma is still mentioned by her own person chip (parseMentions, unchanged here).
+test('R4 HTTP outside broadcast survives hidden delimiters: "<!-- ` --> @all `tail`"', async t => {
+  if (unavailable) return t.skip(unavailable);
+  const id = await post('Fenn', '<!-- ` --> @all `tail`');
+  assert.deepEqual(await told(id), ['Vero']);
+  assert.ok((await notices(id)).every(row => row.type === 'message'));
+});
+test('R4 HTTP outside broadcast survives hidden delimiters: a person chip over a tilde fence', async t => {
+  if (unavailable) return t.skip(unavailable);
+  const id = await post('Fenn', `<span data-mention-uuid="${ids.Luma}">\n~~~\n</span>\n@all`);
+  assert.deepEqual(await told(id), ['Luma', 'Vero']);
+  const rows = await notices(id);
+  assert.equal(rows.find(row => row.user_id === ids.Luma)?.type, 'mention');
+  assert.equal(rows.find(row => row.user_id === ids.Vero)?.type, 'message');
+});
 test('R4 HTTP quoted attribute is not a broadcast chip', async t => {
   if (unavailable) return t.skip(unavailable);
   const id = await post('Fenn', '<span title=" data-mention-uuid=\'all\'">Nemi</span>');
