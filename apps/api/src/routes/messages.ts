@@ -369,19 +369,20 @@ messageRoutes.get('/:spaceId', async (c) => {
 
     // Fetch thread read state for messages with replies
     const msgsWithReplies = messageIds.filter(id => replyStatsMap.has(id) && (replyStatsMap.get(id)?.reply_count ?? 0) > 0);
-    let threadReadMap = new Map<string, Date>();
+    // Compared in SQL: a thread marker can be a reply's exact time (microseconds),
+    // which a JS Date would cut to the millisecond.
+    const unreadThreads = new Set<string>();
     if (msgsWithReplies.length > 0) {
-      const reads = await db.select({
-        parent_message_id: threadReads.parent_message_id,
-        last_read_at: threadReads.last_read_at,
-      }).from(threadReads)
+      const unread = await db.select({ parent_id: messages.parent_id })
+        .from(messages)
         .where(and(
-          eq(threadReads.user_id, user.id),
-          inArray(threadReads.parent_message_id, msgsWithReplies),
-        ));
-      for (const r of reads) {
-        threadReadMap.set(r.parent_message_id, r.last_read_at);
-      }
+          inArray(messages.parent_id, msgsWithReplies),
+          eq(messages.is_deleted, false),
+          sql`${messages.created_at} > COALESCE((SELECT ${threadReads.last_read_at} FROM ${threadReads}
+            WHERE ${threadReads.parent_message_id} = ${messages.parent_id} AND ${threadReads.user_id} = ${user.id}), 'epoch'::timestamp)`,
+        ))
+        .groupBy(messages.parent_id);
+      for (const row of unread) if (row.parent_id) unreadThreads.add(row.parent_id);
     }
 
     // Merge reactions, reply stats, and thread unread state
@@ -389,11 +390,7 @@ messageRoutes.get('/:spaceId', async (c) => {
       const replyStats = replyStatsMap.get(msg.id);
       const replyCount = replyStats?.reply_count ?? 0;
       const latestReplyAt = replyStats?.latest_reply_at ?? null;
-      let hasUnreadThreadReplies = false;
-      if (replyCount > 0 && latestReplyAt) {
-        const lastRead = threadReadMap.get(msg.id);
-        hasUnreadThreadReplies = !lastRead || new Date(latestReplyAt) > lastRead;
-      }
+      const hasUnreadThreadReplies = replyCount > 0 && Boolean(latestReplyAt) && unreadThreads.has(msg.id);
       // A deleted message stays in the list as a placeholder, without what it said.
       return withoutDeletedContent({
         ...msg,
