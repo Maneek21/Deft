@@ -13,6 +13,7 @@ import {
   scheduledMessages, spaceMembers, spaces, users,
 } from '@deft/db/schema';
 import { db } from '../src/lib/db.js';
+import { issueEmployeeToken } from '../src/lib/mcp-token.js';
 import { humanMessagePost, humanSendMessage, type HumanToolContext } from '../src/lib/mcp-tools/human.js';
 import { messagePost, sendMessage } from '../src/lib/mcp-tools/writes.js';
 import type { ToolContext } from '../src/lib/mcp-tools/types.js';
@@ -22,6 +23,7 @@ const TOO_LONG = 'Message is too long (10,000 characters max).';
 const orgId = randomUUID(), personId = randomUUID(), agentUserId = randomUUID(), spaceId = randomUUID();
 const employeeSlug = `limit-agent-${orgId}`;
 let employeeId = '';
+let employeeToken = '';
 let rootId = '';
 let app: Hono;
 
@@ -47,13 +49,19 @@ before(async () => {
   const [employee] = await db.insert(agentEmployees).values({
     org_id: orgId, user_id: agentUserId, name: 'Limit Helper', slug: employeeSlug, role: 'engineering_lead',
     system_prompt: 'test agent for the message limit', trust_level: 'autonomous', is_byoa: true, created_by: personId,
+    runtime_kind: 'hermes', wake_mode: 'external_chat', is_active: true, max_daily_actions: 500,
   }).returning();
   employeeId = employee!.id;
+  employeeToken = await issueEmployeeToken(orgId, employeeId);
   await db.insert(spaces).values({ id: spaceId, org_id: orgId, name: 'limit-general', type: 'public', created_by: personId });
   await db.insert(spaceMembers).values([{ space_id: spaceId, user_id: personId }, { space_id: spaceId, user_id: agentUserId }]);
 
-  const [{ messageRoutes }, { scheduledRoutes }] = await Promise.all([import('../src/routes/messages.js'), import('../src/routes/scheduled.js')]);
+  const [{ messageRoutes }, { scheduledRoutes }, { mcpServerV1Routes }] = await Promise.all([
+    import('../src/routes/messages.js'), import('../src/routes/scheduled.js'), import('../src/routes/mcp-server-v1.js'),
+  ]);
   app = new Hono();
+  // The agent endpoint authenticates with its own bearer token, ahead of the person set below.
+  app.route('/api/mcp/v1', mcpServerV1Routes);
   app.use('*', async (c, next) => {
     c.set('user', { id: personId, org_id: orgId, email: `limit-${personId}@test.local`, role: 'owner' } as never);
     await next();
@@ -71,6 +79,8 @@ after(async () => {
     await db.delete(actionReceipts).where(eq(actionReceipts.employee_id, employeeId));
     await db.delete(agentActions).where(eq(agentActions.agent_employee_id, employeeId));
     await db.delete(jobQueue).where(eq(jobQueue.org_id, orgId));
+    await db.execute(sql`DELETE FROM job_queue WHERE data->>'orgId' = ${orgId}`);
+    await db.execute(sql`DELETE FROM mcp_tokens WHERE org_id = ${orgId}`);
     await db.delete(notifications).where(eq(notifications.org_id, orgId));
     await db.delete(scheduledMessages).where(eq(scheduledMessages.org_id, orgId));
     await db.delete(messages).where(eq(messages.org_id, orgId));
@@ -161,6 +171,50 @@ test('scheduling a message: exactly 10,000 characters is accepted, 10,001 is ref
   const [row] = await db.select({ n: sql<number>`count(*)::int` }).from(scheduledMessages)
     .where(and(eq(scheduledMessages.org_id, orgId), sql`char_length(${scheduledMessages.content}) > ${LIMIT}`));
   assert.equal(row!.n, 0);
+});
+
+test('spaces count: 10,000 characters plus a trailing space is refused on every path, never trimmed to fit', async () => {
+  const padded = (tag: string) => `${text(LIMIT, tag)} `;
+  const scheduledFor = new Date(Date.now() + 60 * 60 * 1000).toISOString();
+  assertRefused(await call('POST', `/messages/${spaceId}`, { content: padded('pad-web-post') }));
+  assertRefused(await call('POST', '/scheduled', { space_id: spaceId, content: padded('pad-scheduled'), scheduled_for: scheduledFor }));
+  assertToolRefused(await humanMessagePost({ space_id: spaceId, content: padded('pad-mcp-post'), idempotency_key: randomUUID() }, humanCtx()) as Tool);
+  assertToolRefused(await humanSendMessage({ target: { space_id: spaceId }, content: padded('pad-mcp-send'), idempotency_key: randomUUID() }, humanCtx()) as Tool);
+  assertToolRefused(await messagePost({ space_id: spaceId, content: padded('pad-agent-post') } as never, agentCtx()) as Tool);
+  assertToolRefused(await sendMessage({ caller_employee_slug: employeeSlug, target: { space_id: spaceId }, content: padded('pad-agent-send') } as never, agentCtx()) as Tool);
+  const [row] = await db.select({ n: sql<number>`count(*)::int` }).from(scheduledMessages)
+    .where(and(eq(scheduledMessages.org_id, orgId), sql`${scheduledMessages.content} LIKE 'pad-%'`));
+  assert.equal(row!.n, 0, 'no padded message was scheduled');
+  const [stored] = await db.select({ n: sql<number>`count(*)::int` }).from(messages)
+    .where(and(eq(messages.org_id, orgId), sql`${messages.content} LIKE 'pad-%'`));
+  assert.equal(stored!.n, 0, 'no padded message was stored, trimmed or not');
+});
+
+test('a connected agent refused for length through its MCP endpoint uses none of its daily actions, and hears about the length even at its cap', async () => {
+  const dailyCount = async () => (await db.select({ n: agentEmployees.daily_action_count }).from(agentEmployees).where(eq(agentEmployees.id, employeeId)))[0]!.n;
+  const endpoint = async (name: string, args: Record<string, unknown>) => {
+    const response = await app.request('/api/mcp/v1/tools/call', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${employeeToken}` },
+      body: JSON.stringify({ name, arguments: { caller_employee_slug: employeeSlug, ...args } }),
+    });
+    const body = await response.json() as any;
+    return { status: response.status, text: String(body?.content?.[0]?.text ?? JSON.stringify(body)) };
+  };
+  const before = await dailyCount();
+  for (const [name, args] of [['message_post', { space_id: spaceId }], ['send_message', { target: { space_id: spaceId } }]] as const) {
+    const refused = await endpoint(name, { ...args, content: text(LIMIT + 1, `${name}-endpoint-long`) });
+    assert.equal(refused.text, TOO_LONG, `${name}: ${refused.status} ${refused.text.slice(0, 200)}`);
+  }
+  assert.equal(await dailyCount(), before, 'a refused message uses none of the daily actions');
+
+  await db.update(agentEmployees).set({ daily_action_count: 500 }).where(eq(agentEmployees.id, employeeId));
+  try {
+    const atCap = await endpoint('send_message', { target: { space_id: spaceId }, content: text(LIMIT + 1, 'send-at-cap-long') });
+    assert.equal(atCap.text, TOO_LONG, 'at the cap, the refusal still names the length');
+  } finally {
+    await db.update(agentEmployees).set({ daily_action_count: before }).where(eq(agentEmployees.id, employeeId));
+  }
 });
 
 test('no refused message was stored on any path', async () => {
