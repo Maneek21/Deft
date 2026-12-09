@@ -144,6 +144,31 @@ test('two PATCHes at the same time on first load: both 200, one row, both flags 
   }
 });
 
+test('PATCH with no flags answers 200 and leaves the row as it was, for a new and an existing row', async () => {
+  const fresh = await freshTeammate('empty-new');
+  const created = await expectOk(await patchOnboarding(fresh.token, {}), 'PATCH {} for a new user');
+  const freshRows = await rowsFor(fresh.userId);
+  assert.equal(freshRows.length, 1, 'PATCH {} creates the one row');
+  assert.equal(created.id, freshRows[0].id);
+  assert.equal(created.profile_set, false);
+
+  const existing = await freshTeammate('empty-existing');
+  await expectOk(await patchOnboarding(existing.token, { agent_tried: true }), 'first PATCH');
+  const before = (await rowsFor(existing.userId))[0];
+  const unchanged = await expectOk(await patchOnboarding(existing.token, {}), 'PATCH {} for an existing row');
+  const after = await rowsFor(existing.userId);
+  assert.equal(after.length, 1);
+  assert.equal(unchanged.id, before.id);
+  assert.equal(unchanged.agent_tried, true, 'flags set earlier are kept');
+  assert.equal(unchanged.profile_set, false);
+  const onlyUnknown = await expectOk(await app.request('/api/auth/onboarding', {
+    method: 'PATCH',
+    headers: { Authorization: `Bearer ${existing.token}`, 'Content-Type': 'application/json' },
+    body: JSON.stringify({ not_a_flag: true }),
+  }), 'PATCH with only an unknown key');
+  assert.equal(onlyUnknown.agent_tried, true);
+});
+
 test('one request at a time still answers with the same shape', async () => {
   const { userId, token } = await freshTeammate('sequential');
   const got = await expectOk(await getOnboarding(token), 'GET');
