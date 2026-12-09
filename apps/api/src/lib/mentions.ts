@@ -33,3 +33,8 @@ export function parseMentions(content: string): { userIds: string[]; here: boole
 
   return { userIds: Array.from(userIds), here, all };
 }
+
+// Red-first stub: the substring match parseMentions uses today.
+export function parseBroadcast(content: string): { here: boolean; all: boolean } {
+  return { here: content.includes('@here'), all: content.includes('@all') };
+}
