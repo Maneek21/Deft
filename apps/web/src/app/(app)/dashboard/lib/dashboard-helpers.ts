@@ -70,8 +70,19 @@ export function findFirstFreeSlot(
 }
 
 /** Whether an approval the viewer can review is waiting (attention kind agent_approval). */
-export function hasWaitingApproval(core: DashboardCore | null): boolean {
-  return Boolean(core?.attention?.some((item) => item.kind === 'agent_approval'));
+/**
+ * Approvals waiting for the viewer: the reviewer-gated pending queue (the
+ * Inbox's own list, from usePendingApprovals), or the approvals among the
+ * home page's recent activity if those are more. The recent list alone can
+ * miss an older approval.
+ */
+export function waitingApprovalCount(core: DashboardCore | null, pendingApprovals = 0): number {
+  const recent = core?.attention?.filter((item) => item.kind === 'agent_approval').length ?? 0;
+  return Math.max(recent, pendingApprovals);
+}
+
+export function hasWaitingApproval(core: DashboardCore | null, pendingApprovals = 0): boolean {
+  return waitingApprovalCount(core, pendingApprovals) > 0;
 }
 
 /**
@@ -81,6 +92,7 @@ export function hasWaitingApproval(core: DashboardCore | null): boolean {
 export function heroLedeState(
   core: DashboardCore | null,
   coreError: string | null,
+  pendingApprovals = 0,
 ): 'error' | 'empty' | 'summary' {
   if (coreError || !core) return 'error';
   const totalUnread = core.unread_spaces.reduce((s, u) => s + u.unread_count, 0);
@@ -90,7 +102,7 @@ export function heroLedeState(
     totalUnread === 0 &&
     core.overdue.length === 0 &&
     // The clear-slate line says the inbox is empty, so not while an approval waits.
-    !hasWaitingApproval(core)
+    !hasWaitingApproval(core, pendingApprovals)
   ) {
     return 'empty';
   }

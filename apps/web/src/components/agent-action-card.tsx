@@ -485,14 +485,16 @@ function getDraftDetailText(actionName: string, params: Record<string, any>, lab
     const rows: unknown[] = Array.isArray(params.rows) ? params.rows : [];
     const count = rows.length || (Number.isSafeInteger(params.row_count) ? params.row_count : 0);
     const app = getStringParam(params, ['module_name', 'collection_name', 'collection_key', 'module_id']);
-    const names = rows.slice(0, 3).map((row) => {
+    const names: string[] = [];
+    for (const row of rows) {
+      if (names.length === 3) break;
       const data = row && typeof row === 'object' ? (row as { data?: unknown }).data : null;
-      if (!data || typeof data !== 'object') return '';
+      if (!data || typeof data !== 'object') continue;
       const fields = data as Record<string, unknown>;
       const name = [fields.name, fields.title, ...Object.values(fields)].find((value) => typeof value === 'string' && value.trim());
       const text = typeof name === 'string' ? name.replace(/\s+/g, ' ').trim() : '';
-      return text.length > 60 ? `${text.slice(0, 57)}...` : text;
-    }).filter(Boolean);
+      if (text) names.push(text.length > 60 ? `${text.slice(0, 57)}...` : text);
+    }
     const more = count - names.length;
     return [
       app ? `App: ${app}` : '',

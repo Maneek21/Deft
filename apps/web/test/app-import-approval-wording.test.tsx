@@ -11,6 +11,7 @@ import {
   formatAttentionTitle,
   hasWaitingApproval,
   heroLedeState,
+  waitingApprovalCount,
   humanizeAgentActionName,
 } from '../src/app/(app)/dashboard/lib/dashboard-helpers';
 import type { DashboardCore } from '../src/app/(app)/dashboard/lib/facade';
@@ -64,6 +65,12 @@ test('the import summary keeps long names short and copes with few, unnamed or w
   assert.match(short, /^App: Contacts\nRecords: 2\nIncludes: Q{57}\.\.\., Pier 4 audit$/);
   const unnamed = details('module_record_bulk_create', { collection_key: 'contacts', rows: [{ data: { score: 4 } }, { data: { city: 'Lisbon' } }] });
   assert.equal(unnamed, 'App: contacts\nRecords: 2\nIncludes: Lisbon and 1 more');
+  // Names come from any row, not only the first three.
+  const late = details('module_record_bulk_create', {
+    module_name: 'Contacts',
+    rows: [{ data: {} }, { data: {} }, { data: {} }, { data: { name: 'Juno Park' } }, { data: { name: 'Ada Vale' } }],
+  });
+  assert.equal(late, 'App: Contacts\nRecords: 5\nIncludes: Juno Park, Ada Vale and 3 more');
   // A history row keeps only the count (sanitizeModuleBulkCreateParamsForHistory).
   assert.equal(details('module_record_bulk_create', { module_name: 'Contacts', row_count: 40 }), 'App: Contacts\nRecords: 40');
   assert.equal(details('module_record_bulk_create', {}), 'Records: 0');
@@ -100,7 +107,17 @@ test('the home page does not call the inbox empty while an approval waits', () =
   assert.equal(hasWaitingApproval(core({ attention: [approval] })), true);
   const decision = { kind: 'recent_decision', severity: 'info', title: 'Ship it', at: null };
   assert.equal(heroLedeState(core({ attention: [decision] }), null), 'empty');
+  // An older approval outside the recent list still counts: the pending queue
+  // (the Inbox's own list) has it.
+  assert.equal(heroLedeState(core({ attention: [decision] }), null, 1), 'summary');
+  assert.equal(hasWaitingApproval(core(), 1), true);
+  assert.equal(waitingApprovalCount(core({ attention: [approval] }), 0), 1);
+  assert.equal(waitingApprovalCount(core({ attention: [approval] }), 3), 3);
+  assert.equal(waitingApprovalCount(core({ attention: [approval, approval] }), 1), 2);
+  assert.equal(heroLedeState(null, null, 2), 'error');
   const page = readFileSync(new URL('../src/app/(app)/dashboard/page.tsx', import.meta.url), 'utf8');
-  assert.match(page, /hasWaitingApproval\(core\) && \(/);
+  assert.match(page, /usePendingApprovals\(\)/);
+  assert.match(page, /heroLedeState\(core, coreError, pendingApprovals\)/);
+  assert.match(page, /hasWaitingApproval\(core, pendingApprovals\) && \(/);
   assert.match(page, /href="\/inbox\?tab=approvals"/);
 });
