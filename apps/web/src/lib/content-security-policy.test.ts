@@ -136,3 +136,14 @@ test('every page sends the four isolation headers the API sends; two named excep
   assert.equal(bootstrapScript['Cross-Origin-Resource-Policy'], 'cross-origin');
   assert.equal(bootstrapScript['Cross-Origin-Opener-Policy'], 'same-origin');
 });
+
+test('calls may use the camera and microphone on this site only; location stays off (#791 video calls)', () => {
+  const rows = headerRows();
+  for (const page of ['/chat', '/chat?space=s1', '/dms/d1']) {
+    const policy = headersFor(rows, page)['Permissions-Policy'] ?? '';
+    const rules = Object.fromEntries(policy.split(',').map((part) => part.trim().split('=') as [string, string]));
+    assert.equal(rules.camera, '(self)', `${page}: camera for this site only (was: ${policy})`);
+    assert.equal(rules.microphone, '(self)', `${page}: microphone for this site only`);
+    assert.equal(rules.geolocation, '()', `${page}: no location`);
+  }
+});
