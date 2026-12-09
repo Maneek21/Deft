@@ -230,6 +230,7 @@ try {
 
     // 4. Scout Agent's import is refused before it starts: it stays pending.
     await caption(page, 'Scout Agent has used up today\'s actions. She approves its import anyway');
+    execFileSync('pnpm', ['--filter', '@deft/api', 'exec', 'tsx', 'test/fixtures/seed-bulk-failure-evidence.ts', '--use-up-budget'], { stdio: 'inherit', env: process.env });
     await page.goto(`${base}/inbox`, { waitUntil: 'domcontentloaded' });
     const budgetAnswer = await approveOnCard(page, fixture.agentActionId);
     check('Approve answers 200 "pending" and retryable: it did not run', budgetAnswer.status === 200 && budgetAnswer.body.status === 'pending'

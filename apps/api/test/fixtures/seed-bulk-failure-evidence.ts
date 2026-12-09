@@ -24,10 +24,17 @@ const output = process.env.DEFT_BULK_FAILURE_FIXTURE_PATH;
 if (!output) throw new Error('DEFT_BULK_FAILURE_FIXTURE_PATH is required');
 
 try {
-  if (process.argv.includes('--reset-budget')) {
+  if (process.argv.includes('--reset-budget') || process.argv.includes('--use-up-budget')) {
+    // Run from the browser script at the moment it matters: the API's daily
+    // reset job clears the count when the server starts.
     const fixture = JSON.parse(await readFile(output, 'utf8')) as { employeeId: string };
-    await db.execute(sql`UPDATE agent_employees SET daily_action_count = 0 WHERE id = ${fixture.employeeId}`);
-    console.log('The agent employee has its daily actions back.');
+    if (process.argv.includes('--use-up-budget')) {
+      await db.execute(sql`UPDATE agent_employees SET daily_action_count = max_daily_actions WHERE id = ${fixture.employeeId}`);
+      console.log("The agent employee has used up today's actions.");
+    } else {
+      await db.execute(sql`UPDATE agent_employees SET daily_action_count = 0 WHERE id = ${fixture.employeeId}`);
+      console.log('The agent employee has its daily actions back.');
+    }
   } else {
     const orgId = randomUUID();
     const ownerId = randomUUID();
