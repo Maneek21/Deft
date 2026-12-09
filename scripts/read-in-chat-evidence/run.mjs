@@ -448,6 +448,7 @@ async function journeys() {
     await check('B. Ben leaves the laptop open on #ops (visible, focused, untouched for over a minute): Ana\'s mention is NOT marked read', async () => {
       await session.step('B1. Ben is in #ops. Cleo Park says good morning; it shows as it arrives.');
       await session.touch();
+      await keepReading(session, 3_000);
       await post(cleoSession, rooms.ops, 'Morning, all. Standup notes are in the doc.');
       await chatShows(session, 'Morning, all.', 'a live message shows in #ops while Ben is there');
       await keepReading(session, 3_000);
@@ -570,6 +571,11 @@ async function journeys() {
       await session.step('E4. Ben opens the thread and is reading it.');
       await chatShows(session, 'two small wording changes', 'the thread panel shows the first reply');
       await session.touch();
+      // The page was just loaded: wait until a live message shows in #design, so the
+      // page has joined the room before Ana replies (a reply sent before the join is not live).
+      await keepReading(session, 3_000);
+      await post(cleoSession, rooms.design, 'I will read the thread too.');
+      await chatShows(session, 'I will read the thread too.', 'a live message shows in #design while Ben is there');
       const before = windowsOnScreen();
       const reply = await post(anaSession, rooms.design, 'And the date in the title should be Tuesday.', parent);
       await chatShows(session, 'the date in the title should be Tuesday', 'the second reply shows in the open thread');
