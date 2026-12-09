@@ -167,3 +167,29 @@ test('Defty chat: the proposal keeps link_record from the model or the compiler,
     await client.end();
   }
 });
+
+test('an agent employee proposes a linked task as its own user; its access never stands in for a guest requester', { skip: !databaseUrl }, async () => {
+  const client = new pg.Client({ connectionString: databaseUrl });
+  await client.connect();
+  try {
+    const s = await seed(client);
+    const agentUserId = randomUUID();
+    const employeeId = randomUUID();
+    await client.query(`INSERT INTO users (id,name,email,kind,is_agent) VALUES ($1,'Made-up agent',$2,'agent',true)`, [agentUserId, `agent-${agentUserId}@example.test`]);
+    await client.query(`INSERT INTO org_members (id,org_id,user_id,role,is_active) VALUES ($1,$2,$3,'member',true)`, [randomUUID(), s.orgId, agentUserId]);
+    await client.query(`INSERT INTO agent_employees (id,org_id,user_id,name,slug,role,system_prompt,trust_level,created_by,is_byoa)
+      VALUES ($1,$2,$3,'Made-up agent',$4,'custom','Made-up agent for this test.','conservative',$5,true)`, [employeeId, s.orgId, agentUserId, `agent-${employeeId}`, s.ownerId]);
+    const params = { title: 'Call Acme Hosting about the renewal', project_name: 'Operations', link_record: s.resourceId };
+    // The MCP path: the employee's proposal carries its own (shadow) user.
+    const proposed = await executeActionDirect('create_task', { ...params }, s.orgId, agentUserId, null, 'quick', { agentEmployeeId: employeeId, source: 'mcp_api', forceApproval: true });
+    assert.equal(proposed.requiresApproval, true, JSON.stringify(proposed));
+    assert.equal((await s.action(proposed.actionId!)).params.link_record_title, 'Acme Hosting');
+    // A guest requester is refused, whoever proposes.
+    const guestId = randomUUID();
+    await client.query(`INSERT INTO users (id,name,email,kind,is_agent) VALUES ($1,'Made-up guest',$2,'human',false)`, [guestId, `guest-${guestId}@example.test`]);
+    await client.query(`INSERT INTO org_members (id,org_id,user_id,role,is_active) VALUES ($1,$2,$3,'guest',true)`, [randomUUID(), s.orgId, guestId]);
+    await assert.rejects(executeActionDirect('create_task', { ...params }, s.orgId, guestId, null, 'quick', { agentEmployeeId: employeeId, source: 'agent_chat', forceApproval: true }));
+  } finally {
+    await client.end();
+  }
+});

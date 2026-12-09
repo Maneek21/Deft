@@ -222,6 +222,8 @@ export async function prepareCreateTaskRecordLink(
   const resourceId = ModuleRecordResourceIdSchema.parse(raw.startsWith('module_record:') ? raw : `module_record:${raw}`);
   const actor = await buildModuleTaskLinkActor(orgId, userId, agentEmployeeId ?? undefined);
   const record = await getModuleRecord(actor, parseModuleRecordResourceId(resourceId));
+  // The requester's card names the record, so an employee's access never stands in for theirs.
+  if (agentEmployeeId) await getModuleRecord(await buildModuleTaskLinkActor(orgId, userId), record.id);
   // Refuse now what the link at approval would refuse: write access, employee policy.
   await db.transaction(async (tx) => {
     await assertAgentModuleMutationPolicyWithExecutor(tx, actor, 'module_record_task_link');

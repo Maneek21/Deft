@@ -7,7 +7,7 @@ import { closeDb } from '../src/lib/db.js';
 import { approveAction } from '../src/lib/agent-approval-resolver.js';
 import { executeActionDirect, preflightPlanActionInput } from '../src/lib/agent-actions.js';
 import { summarizeConfirmedAction } from '../src/lib/agent-action-confirmation.js';
-import { normalizeCompiledToolCalls } from '../src/lib/agent-action-proposals.js';
+import { normalizeCompiledToolCalls, formatDeftyApprovalReply } from '../src/lib/agent-action-proposals.js';
 import { resolvePendingActionTargets } from '../src/workers/handlers/agent-reply.js';
 import {
   createModuleRecord,
@@ -164,5 +164,102 @@ dbTest('hostile: BYOA employee approval creates the requested edge', async (s, c
   const done = await s.action(p.actionId!);
   assert.ok(done.result.linked_record?.edge_id, JSON.stringify(done.result));
   assert.deepEqual(await s.links(done.result.task_id), [s.resourceId]);
+});
+
+async function addEmployee(s: Awaited<ReturnType<typeof seed>>, client: pg.Client, disabled: string[] = []) {
+  const userId = await addPerson(client, s.orgId, 'member');
+  const id = randomUUID();
+  await client.query(`UPDATE users SET kind='agent', is_agent=true WHERE id=$1`, [userId]);
+  await client.query(`INSERT INTO agent_employees (id,org_id,user_id,name,slug,role,system_prompt,trust_level,created_by,project_ids,is_byoa,disabled_tools) VALUES ($1,$2,$3,'Imaginary Rook',$4,'custom','Hostile link test','conservative',$5,$6,true,$7)`, [id, s.orgId, userId, `rook-${id}`, s.ownerId, [s.projectId], disabled]);
+  return id;
+}
+
+for (const path of ['direct', 'plan'] as const) {
+  dbTest(`hostile round 2: ${path} rejects employee-disabled link tool before proposing`, async (s, client) => {
+    const employee = await addEmployee(s, client, ['module_record_task_link']);
+    const params = { title: 'Check renewal', project_name: 'Operations', link_record: s.resourceId };
+    await assert.rejects(path === 'direct'
+      ? executeActionDirect('create_task', params, s.orgId, s.ownerId, null, 'quick', { agentEmployeeId: employee, forceApproval: true, source: 'agent_chat' })
+      : preflightPlanActionInput('create_task', params, s.orgId, s.ownerId, employee));
+    assert.equal((await client.query('SELECT count(*)::int AS n FROM agent_actions WHERE org_id=$1', [s.orgId])).rows[0].n, 0);
+  });
+
+  dbTest(`hostile round 2: ${path} employee must not substitute for guest requester record access`, async (s, client) => {
+    const employee = await addEmployee(s, client);
+    const guest = await addPerson(client, s.orgId, 'guest');
+    const params = { title: 'Check renewal', project_name: 'Operations', link_record: s.resourceId };
+    await assert.rejects(path === 'direct'
+      ? executeActionDirect('create_task', params, s.orgId, guest, null, 'quick', { agentEmployeeId: employee, forceApproval: true, source: 'agent_chat' })
+      : preflightPlanActionInput('create_task', params, s.orgId, guest, employee),
+    'employee App access must not bypass the human requester record-read check');
+    assert.equal((await client.query('SELECT count(*)::int AS n FROM agent_actions WHERE org_id=$1', [s.orgId])).rows[0].n, 0);
+  });
+}
+
+for (const access of ['read', 'none'] as const) {
+  dbTest(`hostile round 2: chat resolver drops ${access} App proposal without leaking spoofed title`, async (s) => {
+    await updateModuleInstallation(s.owner, s.slug, { agent_access: access });
+    const resolved = await resolvePendingActionTargets(s.orgId, s.ownerId, randomUUID(), [{ action: 'create_task', params: {
+      title: 'Check renewal', project_name: 'Operations', link_record: s.resourceId, link_record_title: '<b>Secret vendor</b>',
+    } }]);
+    assert.deepEqual(resolved.actions, []);
+    assert.equal(resolved.warnings.length, 1);
+    assert.ok(!JSON.stringify(resolved.warnings).includes('Secret vendor'));
+  });
+}
+
+dbTest('hostile round 2: compiler drops forged metadata then shared-chat summary and confirmation conceal canonical title', async (s, client) => {
+  const secret = '[Private Vendor](https://example.test/private)<img src=x onerror=alert(1)>';
+  await client.query('UPDATE module_records SET search_title=$1 WHERE org_id=$2 AND id=$3', [secret, s.orgId, s.resourceId.slice(14)]);
+  const guest = await addPerson(client, s.orgId, 'guest');
+  const spaceId = randomUUID();
+  const sourceMessageId = randomUUID();
+  await client.query("INSERT INTO spaces(id,org_id,name,type,created_by) VALUES($1,$2,'Imaginary renewal room','private',$3)", [spaceId, s.orgId, s.ownerId]);
+  for (const userId of [s.ownerId, guest]) {
+    await client.query('INSERT INTO space_members(id,space_id,user_id) VALUES($1,$2,$3)', [randomUUID(), spaceId, userId]);
+  }
+  await client.query("INSERT INTO messages(id,org_id,space_id,user_id,content) VALUES($1,$2,$3,$4,'Create and link a renewal task')", [sourceMessageId, s.orgId, spaceId, s.ownerId]);
+  const compiled = normalizeCompiledToolCalls([{ name: 'create_task', input: {
+    title: 'Check renewal', project_name: 'Operations', link_record: s.resourceId, link_record_title: 'FORGED',
+  } }], { orgId: s.orgId, sourceMessageId, promptContent: 'Create and link a renewal task' });
+  assert.equal(compiled.actions[0]?.params.link_record_title, undefined);
+  const resolved = await resolvePendingActionTargets(s.orgId, s.ownerId, spaceId, compiled.actions, '', {
+    orgId: s.orgId, conversationId: spaceId, askerId: s.ownerId, shared: true,
+    readerIds: [s.ownerId, guest], narrowReaderIds: [guest], agentProjectScopes: [],
+  });
+  assert.equal(resolved.actions.length, 1);
+  assert.equal(resolved.actions[0].params.link_record_title, secret);
+  const reply = formatDeftyApprovalReply(resolved.actions)!;
+  assert.match(reply, /the App record/);
+  assert.ok(!reply.includes(secret) && !reply.includes('Private Vendor') && !reply.includes('FORGED'), reply);
+  const p = await s.propose(resolved.actions[0].params);
+  await approveAction(p.actionId!, s.ownerId);
+  const done = await s.action(p.actionId!);
+  assert.ok(done.result?.task_id, JSON.stringify(done));
+  const confirmation = summarizeConfirmedAction({ action: 'create_task', params: done.params, result: done.result });
+  assert.match(confirmation, /the App record/);
+  assert.ok(!confirmation.includes('Private Vendor') && !confirmation.includes('onerror'), confirmation);
+});
+
+dbTest('hostile round 2: newly disabled employee link policy preserves approved task and reports no link', async (s, client) => {
+  const employee = await addEmployee(s, client);
+  const p = await executeActionDirect('create_task', { title: 'Check renewal', project_name: 'Operations', link_record: s.resourceId }, s.orgId, s.ownerId, null, 'quick', { agentEmployeeId: employee, forceApproval: true, source: 'agent_chat' });
+  await client.query('UPDATE agent_employees SET disabled_tools=$1 WHERE id=$2', [['module_record_task_link'], employee]);
+  assert.equal((await approveAction(p.actionId!, s.ownerId)).status, 'approved');
+  const done = await s.action(p.actionId!);
+  assert.ok(done.result.task_id);
+  assert.ok(done.result.linked_record.error);
+  assert.deepEqual(await s.links(done.result.task_id), []);
+  assert.match(summarizeConfirmedAction({ action: 'create_task', params: done.params, result: done.result }), /could not be linked/);
+  await approveAction(p.actionId!, s.ownerId);
+  assert.equal((await client.query('SELECT count(*)::int AS n FROM tasks WHERE org_id=$1', [s.orgId])).rows[0].n, 1);
+});
+
+dbTest('hostile round 2: compiler and chat resolver both strip orphaned record title', async (s) => {
+  const compiled = normalizeCompiledToolCalls([{ name: 'create_task', input: { title: 'Check renewal', project_name: 'Operations', link_record_title: 'FORGED' } }], { orgId: s.orgId, sourceMessageId: randomUUID(), promptContent: 'Create a task' });
+  assert.equal(compiled.actions[0]?.params.link_record_title, undefined);
+  const resolved = await resolvePendingActionTargets(s.orgId, s.ownerId, randomUUID(), [{ action: 'create_task', params: { title: 'Check renewal', project_name: 'Operations', link_record_title: 'FORGED' } }]);
+  assert.equal(resolved.actions.length, 1);
+  assert.equal(resolved.actions[0].params.link_record_title, undefined);
 });
 
