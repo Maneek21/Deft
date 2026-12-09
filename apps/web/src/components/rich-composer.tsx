@@ -4,7 +4,7 @@ import { useRef, useEffect, useCallback, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { useEditor, EditorContent } from '@tiptap/react';
 import { Node, mergeAttributes, type JSONContent } from '@tiptap/core';
-import { chatDraftClears, readChatDraft, writeChatDraft } from '@/lib/chat-drafts';
+import { chatDraftClears, readChatDraft, removeChatDraftIfSent, writeChatDraft } from '@/lib/chat-drafts';
 import Link from '@tiptap/extension-link';
 import { createBaseExtensions } from '@/lib/editor/shared-config';
 import { registerBuiltInCommands } from '@/lib/editor/built-in-commands';
@@ -401,11 +401,25 @@ export function RichComposer({
     };
   }, [draftKey, editor, flushDraft]);
 
+  // The server accepted what was in the box: clear it, or, if this composer is
+  // gone (switched away mid-send), remove its kept draft while it is still the
+  // sent text, so it is never offered to send twice.
+  const mountedRef = useRef(true);
+  useEffect(() => { mountedRef.current = true; return () => { mountedRef.current = false; }; }, []);
+  const settleAccepted = useCallback((html: string, sent: { key: string | null; doc: JSONContent }) => {
+    if (!editor) return;
+    if (mountedRef.current && !editor.isDestroyed && editor.getHTML() === html) {
+      editor.commands.clearContent();
+      flushDraft();
+    } else removeChatDraftIfSent(sent.key, sent.doc);
+  }, [editor, flushDraft]);
+
   const handleSend = useCallback(async () => {
     if (!editor || sending || disabled) return;
     const html = editor.getHTML();
     const text = editor.getText();
     if (!text.trim() && pendingFiles.length === 0) return;
+    const sent = { key: draftKeyRef.current, doc: editor.getJSON() };
 
     // Intercept slash commands with args: "/command args..."
     const cmdMatch = text.trim().match(/^\/(\w+)\s+(.+)$/s);
@@ -418,7 +432,7 @@ export function RichComposer({
         setSendError('');
         try {
           await onSlashCommand(cmdName, args);
-          if (!editor.isDestroyed && editor.getHTML() === html) { editor.commands.clearContent(); flushDraft(); }
+          settleAccepted(html, sent);
         } catch (error) {
           setSendError(error instanceof Error ? error.message : 'Failed to run command');
         } finally {
@@ -438,7 +452,7 @@ export function RichComposer({
         setSendError('');
         try {
           await onSlashCommand(cmdName, '');
-          if (!editor.isDestroyed && editor.getHTML() === html) { editor.commands.clearContent(); flushDraft(); }
+          settleAccepted(html, sent);
         } catch (error) {
           setSendError(error instanceof Error ? error.message : 'Failed to run command');
         } finally {
@@ -452,31 +466,26 @@ export function RichComposer({
     setSendError('');
     try {
       await onSend(html, text);
-      if (!editor.isDestroyed && editor.getHTML() === html) {
-        editor.commands.clearContent();
-        flushDraft();
-      }
+      settleAccepted(html, sent);
     } catch (error) {
       setSendError(error instanceof Error ? error.message : 'Failed to send message');
     } finally {
       setSending(false);
     }
-  }, [disabled, editor, flushDraft, onSend, onSlashCommand, pendingFiles.length, sending]);
+  }, [disabled, editor, onSend, onSlashCommand, pendingFiles.length, sending, settleAccepted]);
 
   const handleScheduleSend = useCallback(async (isoTime: string) => {
     if (!editor || !onScheduleSend || sending || disabled) return;
     const html = editor.getHTML();
     const text = editor.getText();
     if (!text.trim() && pendingFiles.length === 0) return;
+    const sent = { key: draftKeyRef.current, doc: editor.getJSON() };
 
     setSending(true);
     setSendError('');
     try {
       await onScheduleSend(isoTime, html, text);
-      if (!editor.isDestroyed && editor.getHTML() === html) {
-        editor.commands.clearContent();
-        flushDraft();
-      }
+      settleAccepted(html, sent);
       setCustomScheduleTime('');
       setScheduleOpen(false);
     } catch (error) {
@@ -484,7 +493,7 @@ export function RichComposer({
     } finally {
       setSending(false);
     }
-  }, [disabled, editor, flushDraft, onScheduleSend, pendingFiles.length, sending]);
+  }, [disabled, editor, onScheduleSend, pendingFiles.length, sending, settleAccepted]);
 
   // Cmd+K for link
   useEffect(() => {
