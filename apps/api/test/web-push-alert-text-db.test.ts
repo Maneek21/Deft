@@ -35,6 +35,7 @@ const originalSettings = {
 const originalHosted = process.env.DEFT_HOSTED;
 const originalSend = webpush.sendNotification;
 let restoreLookup = () => {};
+let duringLookup: (() => Promise<void>) | null = null;
 
 const q = (text: string, values: unknown[] = []) => client!.query(text, values);
 
@@ -107,7 +108,13 @@ before(async () => {
   const { publicFetchDeps } = await import('../src/lib/public-http-fetch.js');
   const originalLookup = publicFetchDeps.lookup;
   restoreLookup = () => { publicFetchDeps.lookup = originalLookup; };
-  publicFetchDeps.lookup = (async () => [{ address: '142.250.1.1', family: 4 }]) as typeof publicFetchDeps.lookup;
+  publicFetchDeps.lookup = (async () => {
+    // Something done "while the device's address is checked", once.
+    const meanwhile = duringLookup;
+    duringLookup = null;
+    if (meanwhile) await meanwhile();
+    return [{ address: '142.250.1.1', family: 4 }];
+  }) as typeof publicFetchDeps.lookup;
   (webpush as { sendNotification: unknown }).sendNotification = async (_subscription: unknown, body: unknown) => {
     sends.push(JSON.parse(String(body)));
     return { statusCode: 201, body: '', headers: {} };
@@ -193,4 +200,15 @@ test('the push status tells the settings screen whether this workspace shows mes
     assert.equal((await response.json() as { message_previews: boolean }).message_previews, enabled);
   }
   env.PUSH_MESSAGE_PREVIEWS_ENABLED = true;
+});
+
+test('message text turned off while the alert is on its way is honoured: the alert leaves without the text', async (t) => {
+  if (unavailable) return t.skip(unavailable);
+  await setBenText(null);
+  duringLookup = () => setBenText(false);
+  const off = await sendToBen(await message(rooms.design));
+  assert.equal(duringLookup, null, 'Ben turned it off while his phone's address was being checked');
+  assert.equal(off.body, 'New message');
+  assert.equal(JSON.stringify(off).includes('42 signups'), false, 'no part of the alert carries the text');
+  await setBenText(null);
 });
