@@ -86,16 +86,27 @@ async function asBen(path: string, body?: unknown, expected = 200) {
   assert.equal(response.status, expected, await response.text());
 }
 /** Opening a room or a thread: read up to now, as the app has always done. */
-async function benUnread() {
+async function benGet(path: string) {
   const hono = new Hono();
   hono.use('*', async (c, next) => {
     c.set('user', { id: ids.ben, org_id: orgId, email: `${ids.ben}@example.test`, role: 'member' } as any);
     await next();
   });
   hono.route('/api/spaces', routes.spaces!);
-  const response = await hono.request('/api/spaces/unread');
-  assert.equal(response.status, 200);
-  return new Map(((await response.json()) as Array<{ space_id: string; unread: number }>).map((row) => [row.space_id, row.unread]));
+  hono.route('/api/messages', routes.messages!);
+  const response = await hono.request(path);
+  assert.equal(response.status, 200, await response.clone().text());
+  return response.json();
+}
+async function benUnread() {
+  return new Map(((await benGet('/api/spaces/unread')) as Array<{ space_id: string; unread: number }>).map((row) => [row.space_id, row.unread]));
+}
+/** The "unread replies" mark the room view shows on a thread's parent. */
+async function threadShowsUnread(space: string, parent: string) {
+  const listed = (await benGet(`/api/messages/${space}`)) as { messages: Array<{ id: string; has_unread_thread_replies?: boolean }> };
+  const row = listed.messages.find((entry) => entry.id === parent);
+  assert.ok(row, 'the thread parent is in the room view');
+  return row.has_unread_thread_replies;
 }
 const readRoom = (space: string) => asBen(`/api/spaces/${space}/read`);
 const readThread = (parent: string) => asBen(`/api/messages/${parent}/thread-read`);
@@ -405,6 +416,7 @@ test('a message in the same millisecond as the one read up to, but after it, is 
   const replyAfterDelivery = await queued({ type: 'message', id: replyAfter });
   await readRoomThrough(rooms.design, shown);
   await readThreadThrough(parent, replyShown);
+  assert.equal(await threadShowsUnread(rooms.design, parent), true, 'the reply after the one read still shows as unread');
   let before = sends.length;
   await expectHeld(await send(shownDelivery), before, shownDelivery);
   before = sends.length;
@@ -413,4 +425,14 @@ test('a message in the same millisecond as the one read up to, but after it, is 
   expectPushed(t, await send(afterDelivery), before);
   before = sends.length;
   expectPushed(t, await send(replyAfterDelivery), before);
+});
+
+test('a thread read up to its newest reply shows no unread replies, to the microsecond', async (t) => {
+  if (unavailable) return t.skip(unavailable);
+  const parent = await message(rooms.ops, 'Thread for the unread mark');
+  const reply = await message(rooms.ops, '@Ben the only reply.', parent);
+  await q("UPDATE messages SET created_at = date_trunc('milliseconds', timezone('utc', now())) + interval '3 minutes 123 microseconds' WHERE id=$1", [reply]);
+  assert.equal(await threadShowsUnread(rooms.ops, parent), true, 'unread before the read');
+  await readThreadThrough(parent, reply);
+  assert.equal(await threadShowsUnread(rooms.ops, parent), false, 'read up to it: no unread mark on the next load');
 });
