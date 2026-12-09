@@ -1,7 +1,5 @@
 ﻿import assert from 'node:assert/strict';
 import { performance } from 'node:perf_hooks';
-import { createRequire } from 'node:module';
-import { pathToFileURL } from 'node:url';
 import test from 'node:test';
 import { parseBroadcast } from '../src/lib/mentions.js';
 
@@ -137,38 +135,5 @@ test('r5 timing shapes 100k versus 1M', t => {
   assert.ok(rows.every(row => row.growth < 25), 'A shape grew over 25x when length grew 10x; inspect timing diagnostics.');
 });
 
-
-test('r5 markdown rendering oracle', async t => {
-  const webRequire = createRequire(new URL('../../web/package.json', import.meta.url));
-  const load = async (name: string) => import(pathToFileURL(webRequire.resolve(name)).href);
-  const React = await load('react');
-  const { renderToStaticMarkup } = await load('react-dom/server');
-  const { default: Markdown } = await load('react-markdown');
-  const { default: gfm } = await load('remark-gfm');
-  const { default: sanitize, defaultSchema } = await load('rehype-sanitize');
-  const probes: [string, string][] = [
-    ['\\` @here \\`', '` @here `'],
-    ['\\![@all](/plain)', '!@all'],
-    ['\\[label](/@here)', '[label](/@here)'],
-    ['@he**re**', '@here'],
-    ['@chan*nel*', '@channel'],
-    ['**x**@all', 'x@all'],
-    ['@here**x**', '@herex'],
-    ['[plain](/a(b(c))/@all)', 'plain'],
-    ['![@all][pic]\n\n[pic]: /plain', ''],
-    ['![@here][]\n\n[@here]: /plain', ''],
-    ['![@all]\n\n[@all]: /plain', ''],
-    ['[pic]: /plain\n  "@all"', ''],
-    ['&commat;here', '@here'],
-    ['&#X40;all', '@all'],
-    ['&eacute;@all', '\u00e9@all'],
-    ['Paragraph\n    @here', 'Paragraph\n@here'],
-  ];
-  for (const [input, visible] of probes) {
-    const html = renderToStaticMarkup(React.createElement(Markdown, {
-      remarkPlugins: [gfm], rehypePlugins: [[sanitize, defaultSchema]], children: input,
-    }));
-    assert.equal(html.replace(/<[^>]*>/g, '').trim(), visible, JSON.stringify({ input, html, visible }));
-  }
-  t.diagnostic(`Verified ${probes.length} display expectations against installed react-markdown + remark-gfm + rehype-sanitize.`);
-});
+// The display probes that were here render through the web's real NativeMentionMarkdown in
+// apps/web/src/components/broadcast-display-probes.test.tsx (an API test may not import web packages).
