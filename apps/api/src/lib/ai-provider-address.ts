@@ -95,10 +95,14 @@ export function requireAiProviderAddress(provider: AiAddressProvider, customAddr
 /**
  * Options for the Anthropic SDK client. The SDK reads ANTHROPIC_BASE_URL from
  * the environment when no baseURL is given; hosted mode pins the standard
- * address instead. Self-hosted: no option, exactly as before.
+ * address instead. Self-hosted honors an explicit non-empty route baseUrl (with
+ * trailing slashes stripped) and otherwise passes no option, preserving
+ * ANTHROPIC_BASE_URL and SDK default behavior.
  */
-export function anthropicClientAddress(): { baseURL?: string } {
-  return isHostedMode() ? { baseURL: STANDARD_AI_PROVIDER_ADDRESSES.anthropic } : {};
+export function anthropicClientAddress(customBaseUrl?: string | null): { baseURL?: string } {
+  if (isHostedMode()) return { baseURL: STANDARD_AI_PROVIDER_ADDRESSES.anthropic };
+  const trimmed = typeof customBaseUrl === 'string' ? customBaseUrl.trim().replace(/\/+$/u, '') : '';
+  return trimmed ? { baseURL: trimmed } : {};
 }
 
 /**

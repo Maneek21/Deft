@@ -3,6 +3,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { isCustomAiProviderAddress } from '../src/lib/ai-provider-address.js';
+import { createAgentMessage } from '../src/lib/agent-llm.js';
 import { resolveReasonProviderFromConfig, selectReasonProvider } from '../src/lib/org-ai-config.js';
 import { llm } from '../src/lib/llm.js';
 import { embed, resolveEmbedConfig } from '../src/lib/embed.js';
@@ -33,7 +34,8 @@ async function withFetch(reply: () => Response, run: (calls: FetchCall[]) => Pro
   const calls: FetchCall[] = [];
   globalThis.fetch = (async (input: unknown, init?: RequestInit) => {
     const headers: Record<string, string> = {};
-    new Headers(init?.headers).forEach((value, key) => { headers[key] = value; });
+    const rawHeaders = init?.headers ?? (input instanceof Request ? input.headers : undefined);
+    new Headers(rawHeaders).forEach((value, key) => { headers[key] = value; });
     calls.push({ url: input instanceof Request ? input.url : String(input), headers });
     return reply();
   }) as typeof fetch;
@@ -252,6 +254,85 @@ test('embed(): standard address sends the environment key; no key on the standar
     await withFetch(embedReply, async (calls) => {
       assert.equal(await embed('hello', null), null);
       assert.equal(calls.length, 0);
+    });
+  });
+});
+
+test('OpenAI reasoning models normalize whitespace-only baseUrl to standard address in llm() and createAgentMessage()', async () => {
+  const responsesReply = () => Response.json({
+    status: 'completed',
+    output: [{ type: 'message', content: [{ type: 'output_text', text: 'ok' }] }],
+    usage: { input_tokens: 1, output_tokens: 1 },
+  });
+  await withSelfHostedEnv({ OPENAI_API_KEY: 'env-openai' }, async () => {
+    await withFetch(responsesReply, async (calls) => {
+      const res1 = await llm({
+        task: 'reason',
+        messages,
+        orgConfig: { ai_models: { reason: { provider: 'openai', model: 'gpt-5', baseUrl: '   ' } } },
+      });
+      assert.equal(res1.text, 'ok');
+      const res2 = await createAgentMessage({
+        resolved: { provider: 'openai', model: 'gpt-5', apiKey: 'env-openai', baseUrl: '   ' },
+        system: 'sys',
+        messages: [{ role: 'user', content: 'hi' }],
+        tools: [],
+        maxTokens: 64,
+      });
+      assert.equal(res2.content[0]?.type, 'text');
+      assert.equal(calls.length, 2);
+      assert.equal(calls[0]!.url, 'https://api.openai.com/v1/responses');
+      assert.equal(calls[0]!.headers.authorization, 'Bearer env-openai');
+      assert.equal(calls[1]!.url, 'https://api.openai.com/v1/responses');
+      assert.equal(calls[1]!.headers.authorization, 'Bearer env-openai');
+    });
+  });
+});
+
+test('Anthropic custom baseUrl uses workspace key at custom address and refuses environment key fallback', async () => {
+  const anthropicReply = () => Response.json({
+    id: 'msg_1',
+    type: 'message',
+    role: 'assistant',
+    model: 'claude-haiku-4-5-20251001',
+    content: [{ type: 'text', text: 'ok' }],
+    stop_reason: 'end_turn',
+    stop_sequence: null,
+    usage: { input_tokens: 1, output_tokens: 1 },
+  });
+  await withSelfHostedEnv({ ANTHROPIC_API_KEY: 'env-anthropic' }, async () => {
+    await withFetch(anthropicReply, async (calls) => {
+      const route = { provider: 'anthropic' as const, model: 'claude-haiku-4-5-20251001', baseUrl: 'http://anthropic-gateway.lan/' };
+      await assert.rejects(
+        llm({ task: 'extract', messages, orgConfig: { ai_models: { extract: route } } }),
+        /anthropic API key is not configured/,
+      );
+      assert.equal(calls.length, 0);
+
+      const llmRes = await llm({
+        task: 'extract',
+        messages,
+        orgConfig: { api_keys: { anthropic: 'org-anthropic' }, ai_models: { extract: route } },
+      });
+      assert.equal(llmRes.text, 'ok');
+
+      const resolved = resolveReasonProviderFromConfig({
+        api_keys: { anthropic: 'org-anthropic' },
+        ai_models: { reason: route },
+      });
+      await createAgentMessage({
+        resolved,
+        system: 'sys',
+        messages: [{ role: 'user', content: 'hi' }],
+        tools: [],
+        maxTokens: 64,
+      });
+
+      assert.equal(calls.length, 2);
+      assert.equal(calls[0]!.url, 'http://anthropic-gateway.lan/v1/messages');
+      assert.equal(calls[0]!.headers.authorization, 'Bearer org-anthropic');
+      assert.equal(calls[1]!.url, 'http://anthropic-gateway.lan/v1/messages');
+      assert.equal(calls[1]!.headers.authorization, 'Bearer org-anthropic');
     });
   });
 });

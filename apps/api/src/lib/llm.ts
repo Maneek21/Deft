@@ -172,9 +172,10 @@ export async function llm(params: {
   if (routed.baseUrl !== undefined && routed.baseUrl !== null && typeof routed.baseUrl !== 'string') {
     throw new Error('Invalid AI provider base URL');
   }
+  const normalizedBaseUrl = configuredValue(routed.baseUrl) || undefined;
   // Hosted mode: refuses Ollama and custom addresses, pins standard ones.
-  // Self-hosted: returns routed.baseUrl unchanged.
-  const baseUrl = requireAiProviderAddress(routed.provider, routed.baseUrl);
+  // Self-hosted: returns normalizedBaseUrl unchanged.
+  const baseUrl = requireAiProviderAddress(routed.provider, normalizedBaseUrl);
   const config = baseUrl === routed.baseUrl ? routed : { ...routed, baseUrl };
   const apiKey = resolveApiKey(config.provider, params.orgConfig, config.baseUrl);
   if (config.provider !== 'ollama' && !apiKey) {
@@ -216,7 +217,7 @@ async function callAnthropic(
   },
 ): Promise<{ text: string; toolCalls?: any[]; usage?: { input: number; output: number }; model: string }> {
   const Anthropic = (await import('@anthropic-ai/sdk')).default;
-  const client = new Anthropic({ apiKey, timeout: 60_000, maxRetries: 1, ...anthropicClientAddress(), logLevel: 'off' });
+  const client = new Anthropic({ apiKey, timeout: 60_000, maxRetries: 1, ...anthropicClientAddress(config.baseUrl), logLevel: 'off' });
 
   // Filter out system messages — Anthropic uses the system parameter instead
   const nonSystemMessages = params.messages.filter((m) => m.role !== 'system');
