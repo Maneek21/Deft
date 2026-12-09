@@ -87,9 +87,13 @@ function windowsOnScreen() {
 function startRecording(file, { minSeconds = 30, maxSeconds = 120 } = {}) {
   const child = start(`ffmpeg-${file}`, 'ffmpeg', ['-loglevel', 'error', '-y', '-f', 'x11grab', '-draw_mouse', '0', '-video_size', `${SCREEN.width}x${SCREEN.height}`, '-framerate', '8', '-i', DISPLAY, '-c:v', 'libvpx', '-deadline', 'realtime', '-cpu-used', '8', '-crf', '32', '-b:v', '300k', '-pix_fmt', 'yuv420p', join(out, 'videos', file)]);
   let stopped = false;
+  const begun = Date.now();
   return async () => {
     if (stopped) return;
     stopped = true;
+    // A held state at the end: every recording is at least its minimum length.
+    const short = minSeconds * 1000 + 1500 - (Date.now() - begun);
+    if (short > 0) await sleep(short);
     child.stdin.write('q');
     await Promise.race([new Promise((done) => child.on('exit', done)), sleep(20_000)]);
     await check(`the recording videos/${file} can be watched: ${String(minSeconds)} to ${String(maxSeconds)} s long, under 10 MB`, async () => {
@@ -394,7 +398,9 @@ async function journeys() {
 
     // ----------------------------------------------------------------------------- A. read on the laptop: no phone alert (real two-minute wait)
     await session.go(`${WEB}/chat?space=${rooms.design}`);
-    stop = startRecording('01-read-on-the-laptop-no-alert.webm', { minSeconds: 60, maxSeconds: 240 });
+    // The product's wait is two real minutes: the recording shows the first half-minute and the last part, said in the captions.
+    stop = startRecording('01a-read-as-it-arrives.webm', { minSeconds: 30, maxSeconds: 120 });
+    const split = { paused: false, resumed: false };
     let mentionA;
     await check('A. Ben is reading #design when Ana mentions him: the chat is marked read as it arrives', async () => {
       await session.step('A1. Ben Okafor (made up) is working in #design on his laptop. Browser notifications are on.');
@@ -415,6 +421,17 @@ async function journeys() {
       const status = await decided(delivery, 200_000, async (ms) => {
         await session.caption(`A3. The product holds a mention alert for two minutes. Ben keeps reading. ${clock(ms)} so far (real time).`);
         await session.touch();
+        if (ms >= 30_000 && !split.paused) {
+          split.paused = true;
+          await session.caption(`A3. ${clock(ms)} of the two minutes so far. The recording pauses here and resumes for the last part.`);
+          await sleep(2_000);
+          await stop();
+        }
+        if (ms >= 95_000 && !split.resumed) {
+          split.resumed = true;
+          stop = startRecording('01b-two-minutes-later-no-alert.webm', { minSeconds: 30, maxSeconds: 120 });
+          await session.caption(`A3. Recording again: ${clock(ms)} of the two minutes so far (real time). Ben is still reading #design.`);
+        }
       });
       expect(status === 'suppressed', `the alert's delivery is ${status}, not suppressed`);
       await session.caption('A4. Two minutes are up: the alert was not sent, because Ben already read the message here.');
@@ -426,7 +443,7 @@ async function journeys() {
 
     // ----------------------------------------------------------------------------- B. laptop left open in a meeting: the alert goes
     await session.go(`${WEB}/chat?space=${rooms.ops}`);
-    stop = startRecording('02-laptop-left-open-alert-goes.webm', { minSeconds: 60, maxSeconds: 200 });
+    stop = startRecording('02-laptop-left-open-alert-goes.webm', { minSeconds: 60, maxSeconds: 120 });
     let mentionB;
     await check('B. Ben leaves the laptop open on #ops (visible, focused, untouched for over a minute): Ana\'s mention is NOT marked read', async () => {
       await session.step('B1. Ben leaves his laptop open on #ops and walks into a meeting. The window stays visible and focused.');
@@ -459,7 +476,7 @@ async function journeys() {
       return `"${seen.title}" / "${seen.body}"`;
     });
     await check('B. back from the meeting: Ben\'s first touch marks #ops read', async () => {
-      await sleep(15_000);
+      await sleep(5_000);
       await session.step('B6. Back from the meeting: Ben moves the mouse.');
       await session.touch();
       await sleep(2_500);
@@ -473,7 +490,7 @@ async function journeys() {
 
     // ----------------------------------------------------------------------------- C. reading another channel only: the alert goes
     await session.go(`${WEB}/chat?space=${rooms.ops}`);
-    stop = startRecording('03-other-channel-and-dm.webm', { minSeconds: 45, maxSeconds: 200 });
+    stop = startRecording('03-other-channel-and-dm.webm', { minSeconds: 45, maxSeconds: 120 });
     let mentionC;
     await check('C. Ben is reading #ops; Ana mentions him in #design and Cleo reads #design: Ben\'s alert still goes', async () => {
       await session.step('C1. Ben is reading #ops, not #design.');
@@ -523,7 +540,7 @@ async function journeys() {
     // ----------------------------------------------------------------------------- E. a thread: only reading the thread counts
     const parent = await post(benSession, rooms.design, 'Draft of the launch announcement is in the doc.');
     await session.go(`${WEB}/chat?space=${rooms.design}`);
-    stop = startRecording('04-thread.webm', { minSeconds: 45, maxSeconds: 200 });
+    stop = startRecording('04-thread.webm', { minSeconds: 45, maxSeconds: 120 });
     await check('E. Ben reads #design but not the thread: Ana\'s reply in his thread still alerts him', async () => {
       await session.step('E1. Ben is reading #design. His own message there has a thread, which he has not opened.');
       await session.touch();
