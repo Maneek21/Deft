@@ -129,6 +129,14 @@ before(async () => {
   app = new HonoCtor();
   app.route('/oauth', routes.oauthPublicRoutes);
   app.route('/api/mcp/v1', mcp.mcpServerV1Routes);
+  // The consent page's own request, as Ines.
+  const signedIn = new HonoCtor();
+  signedIn.use('*', async (c, next) => {
+    c.set('user', { id: OWNER_ID, org_id: ORG_ID, email: `ines-${suffix}@example.test`, role: 'owner' } as any);
+    await next();
+  });
+  signedIn.route('/', routes.oauthProtectedRoutes);
+  app.route('/api/oauth', signedIn);
 
   await cleanup().catch(() => undefined);
   await withClient(async (client) => {
@@ -297,6 +305,51 @@ test('an existing grant keeps its scopes through refresh: no App read is added',
     const search = await callTool(access, 'search', { query: CONTACT, limit: 5 });
     assert.doesNotMatch(search.text, new RegExp(CONTACT));
   }
+});
+
+test('authorizing with no scope still works for a client registered with the old read defaults, and adds no App read', async () => {
+  const registered = await post('/oauth/register', {
+    client_name: CLIENT_NAME,
+    application_type: 'native',
+    redirect_uris: [REDIRECT],
+    scope: OLD_DEFAULTS.join(' '),
+  });
+  assert.equal(registered.status, 201);
+  const oldClient = ((await registered.json()) as { client_id: string }).client_id;
+  const authorize = (id: string, scope?: string) => post('/api/oauth/authorize', {
+    response_type: 'code',
+    client_id: id,
+    redirect_uri: REDIRECT,
+    state: 'state-1',
+    code_challenge: helpers.pkceS256(`verifier-${suffix}`),
+    code_challenge_method: 'S256',
+    ...(scope === undefined ? {} : { scope }),
+  });
+  const codeScopes = (id: string) => withClient(async (client) => (await client.query(
+    'SELECT scopes FROM oauth_authorization_codes WHERE client_id = $1 AND org_id = $2', [id, ORG_ID])).rows
+    .map((row) => [...row.scopes].sort()));
+
+  for (const scope of [undefined, '', 'unknown:scope']) {
+    const res = await authorize(oldClient, scope);
+    assert.equal(res.status, 200, `${JSON.stringify(scope)}: ${await res.clone().text()}`);
+  }
+  const oldCodes = await codeScopes(oldClient);
+  assert.equal(oldCodes.length, 3);
+  for (const scopes of oldCodes) assert.deepEqual(scopes, [...OLD_DEFAULTS].sort());
+
+  // Asked for by name, an App read the client did not register is refused.
+  const named = await authorize(oldClient, 'read:wiki read:modules');
+  assert.equal(named.status, 400);
+  assert.match(await named.text(), /invalid_scope/);
+  assert.equal((await codeScopes(oldClient)).length, 3);
+
+  // The scope-less client from the start gets the new defaults.
+  const newDefaults = JSON.stringify([...NEW_DEFAULTS].sort());
+  const before = (await codeScopes(clientId)).filter((scopes) => JSON.stringify(scopes) === newDefaults).length;
+  const fresh = await authorize(clientId);
+  assert.equal(fresh.status, 200, await fresh.clone().text());
+  const after = (await codeScopes(clientId)).filter((scopes) => JSON.stringify(scopes) === newDefaults).length;
+  assert.equal(after, before + 1);
 });
 
 nodeTest('empty or wholly unrecognised scope input falls back to the read defaults, now with App records', async () => {
