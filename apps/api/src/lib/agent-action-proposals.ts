@@ -1106,7 +1106,7 @@ export function formatDeftyApprovalReply(actions: ProposedAgentAction[], tasks: 
     if (action.action === 'create_task') {
       if (typeof p.title !== 'string') return null;
       const details = [typeof p.project_name === 'string' ? `in ${p.project_name}` : '', typeof p.assignee_name === 'string' ? `assigned to ${p.assignee_name}` : '', typeof p.due_date === 'string' ? `due ${p.due_date}` : '',
-        typeof p.link_record_title === 'string' ? `linked to ${p.link_record_title}` : ''].filter(Boolean);
+        typeof p.link_record === 'string' && p.link_record ? 'linked to the App record' : ''].filter(Boolean);
       changes.set(`create:${changes.size}`, { target: `create "${p.title}"`, details });
       continue;
     }

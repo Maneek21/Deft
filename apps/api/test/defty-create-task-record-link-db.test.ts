@@ -80,7 +80,7 @@ test('Defty proposes a task for an app record; one approval creates it and links
     assert.equal(done.result.linked_record.error, undefined);
     assert.deepEqual(await s.links(done.result.task_id), [s.resourceId]);
     assert.match(summarizeConfirmedAction({ action: 'create_task', params: done.params, result: done.result } as never),
-      /^Created OP\w+-1: Call Acme Hosting about the renewal\. Linked to Acme Hosting\.$/);
+      /^Created OP\w+-1: Call Acme Hosting about the renewal\. Linked to the App record\.$/);
   } finally {
     await client.end();
   }
@@ -107,10 +107,13 @@ test('a record Defty may not see is refused before anything is proposed', { skip
   try {
     const s = await seed(client);
     const other = await seed(client);
-    // Another workspace's record, a made-up id, and an App closed to Defty.
+    // Another workspace's record, a made-up id, an App Defty may only read
+    // (linking needs write), and an App closed to Defty.
     await assert.rejects(s.propose({ link_record: other.resourceId }));
     await assert.rejects(s.propose({ link_record: `module_record:${randomUUID()}` }));
     await assert.rejects(s.propose({ link_record: 'not-a-resource-id' }));
+    await updateModuleInstallation(s.owner, s.slug, { agent_access: 'read' });
+    await assert.rejects(s.propose({ link_record: s.resourceId }));
     await updateModuleInstallation(s.owner, s.slug, { agent_access: 'none' });
     await assert.rejects(s.propose({ link_record: s.resourceId }));
     const count = (await client.query('SELECT count(*)::int AS n FROM agent_actions WHERE org_id = $1', [s.orgId])).rows[0].n;
@@ -135,7 +138,7 @@ test('if the App is closed to Defty before approval, the task is still created a
     assert.equal(done.result.linked_record.edge_id, undefined);
     assert.deepEqual(await s.links(done.result.task_id), []);
     assert.match(summarizeConfirmedAction({ action: 'create_task', params: done.params, result: done.result } as never),
-      /It could not be linked to the app record; link it from the record\.$/);
+      /It could not be linked to the App record; link it from the record\.$/);
   } finally {
     await client.end();
   }
@@ -160,6 +163,32 @@ test('Defty chat: the proposal keeps link_record from the model or the compiler,
     assert.equal(resolved.actions[0].params.link_record, s.resourceId);
     assert.equal(resolved.actions[0].params.link_record_title, 'Acme Hosting');
     assert.deepEqual(resolved.warnings, ['I could not link that task to the app record: it was not found, or you cannot link tasks to it.']);
+  } finally {
+    await client.end();
+  }
+});
+
+test('an agent employee proposes a linked task as its own user; its access never stands in for a guest requester', { skip: !databaseUrl }, async () => {
+  const client = new pg.Client({ connectionString: databaseUrl });
+  await client.connect();
+  try {
+    const s = await seed(client);
+    const agentUserId = randomUUID();
+    const employeeId = randomUUID();
+    await client.query(`INSERT INTO users (id,name,email,kind,is_agent) VALUES ($1,'Made-up agent',$2,'agent',true)`, [agentUserId, `agent-${agentUserId}@example.test`]);
+    await client.query(`INSERT INTO org_members (id,org_id,user_id,role,is_active) VALUES ($1,$2,$3,'member',true)`, [randomUUID(), s.orgId, agentUserId]);
+    await client.query(`INSERT INTO agent_employees (id,org_id,user_id,name,slug,role,system_prompt,trust_level,created_by,is_byoa)
+      VALUES ($1,$2,$3,'Made-up agent',$4,'custom','Made-up agent for this test.','conservative',$5,true)`, [employeeId, s.orgId, agentUserId, `agent-${employeeId}`, s.ownerId]);
+    const params = { title: 'Call Acme Hosting about the renewal', project_name: 'Operations', link_record: s.resourceId };
+    // The MCP path: the employee's proposal carries its own (shadow) user.
+    const proposed = await executeActionDirect('create_task', { ...params }, s.orgId, agentUserId, null, 'quick', { agentEmployeeId: employeeId, source: 'mcp_api', forceApproval: true });
+    assert.equal(proposed.requiresApproval, true, JSON.stringify(proposed));
+    assert.equal((await s.action(proposed.actionId!)).params.link_record_title, 'Acme Hosting');
+    // A guest requester is refused, whoever proposes.
+    const guestId = randomUUID();
+    await client.query(`INSERT INTO users (id,name,email,kind,is_agent) VALUES ($1,'Made-up guest',$2,'human',false)`, [guestId, `guest-${guestId}@example.test`]);
+    await client.query(`INSERT INTO org_members (id,org_id,user_id,role,is_active) VALUES ($1,$2,$3,'guest',true)`, [randomUUID(), s.orgId, guestId]);
+    await assert.rejects(executeActionDirect('create_task', { ...params }, s.orgId, guestId, null, 'quick', { agentEmployeeId: employeeId, source: 'agent_chat', forceApproval: true }));
   } finally {
     await client.end();
   }

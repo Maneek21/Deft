@@ -50,8 +50,8 @@ export function summarizeConfirmedAction(action: ConfirmedAction) {
       const subtasks = Array.isArray(result.subtasks) ? result.subtasks.length : 0;
       const link = result.linked_record && typeof result.linked_record === 'object' ? result.linked_record as Record<string, unknown> : null;
       const linkNote = !link ? '' : link.error
-        ? ' It could not be linked to the app record; link it from the record.'
-        : ` Linked to ${typeof link.title === 'string' && link.title ? link.title : 'the app record'}.`;
+        ? ' It could not be linked to the App record; link it from the record.'
+        : ' Linked to the App record.';
       return `Created ${identifier}${title ? `: ${title}` : ''}${subtasks ? ` with ${subtasks} subtasks` : ''}.${linkNote}`;
     }
     case 'update_task_status':
