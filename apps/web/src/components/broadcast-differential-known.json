@@ -46,7 +46,7 @@
       "all": false
     },
     "reason": "A raw tag inside a word: the API ends a run of text at the tag; the web leaves the tag out and joins the word.",
-    "covers": "(?:@|&#0*64;|&#x0*40;|&commat;)[a-z]*<[a-z][a-z0-9-]*>[a-z]+",
+    "covers": "(?:@|&#0*64;|&#x0*40;|&commat;)(?:<[a-z][a-z0-9-]*>here|h<[a-z][a-z0-9-]*>ere|he<[a-z][a-z0-9-]*>re|her<[a-z][a-z0-9-]*>e|<[a-z][a-z0-9-]*>all|a<[a-z][a-z0-9-]*>ll|al<[a-z][a-z0-9-]*>l|<[a-z][a-z0-9-]*>channel|c<[a-z][a-z0-9-]*>hannel|ch<[a-z][a-z0-9-]*>annel|cha<[a-z][a-z0-9-]*>nnel|chan<[a-z][a-z0-9-]*>nel|chann<[a-z][a-z0-9-]*>el|channe<[a-z][a-z0-9-]*>l)(?![a-z])",
     "api": "quieter"
   },
   {
