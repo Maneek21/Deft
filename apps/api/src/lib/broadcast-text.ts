@@ -828,7 +828,7 @@ class MarkdownBlocks {
   private read(line: string) {
     this.line = line;
     let lastText = line.length - 1;
-    while (lastText >= 0 && line.charCodeAt(lastText) === 32) lastText--;
+    for (let c = line.charCodeAt(lastText); lastText >= 0 && (c === 32 || c === 9); c = line.charCodeAt(--lastText));
     this.lastText = lastText;
     this.lastOther[0] = this.lastOther[1] = this.lastOther[2] = -2;
     const containers = this.containers;
@@ -1025,7 +1025,7 @@ class MarkdownBlocks {
     let last = this.lastOther[slot]!;
     if (last === -2) {
       last = line.length - 1;
-      while (last >= 0 && (line.charCodeAt(last) === c || line.charCodeAt(last) === 32)) last--;
+      while (last >= 0 && (line.charCodeAt(last) === c || isRowSpace(line.charCodeAt(last)))) last--;
       this.lastOther[slot] = last;
     }
     if (last >= p) return false;
@@ -1067,21 +1067,33 @@ class MarkdownBlocks {
   }
 }
 
+/**
+ * Widens the tabs in a line's lead (indentation, quote marks and block markers) to the next multiple of four columns.
+ * From the first other character on, tabs stay tabs, as CommonMark keeps them in content: a code span that ends in a
+ * tab keeps the space it starts with.
+ */
 function expandTabs(line: string): string {
   let out = '';
   let column = 0;
-  for (let i = 0; i < line.length; i++) {
-    const char = line[i]!;
-    if (char === '\t') {
+  let i = 0;
+  for (; i < line.length; i++) {
+    const c = line.charCodeAt(i);
+    if (c === 9) {
       const width = 4 - (column % 4);
       out += ' '.repeat(width);
       column += width;
-    } else {
-      out += char;
+    } else if (isLeadMark(c)) {
+      out += line[i];
       column++;
-    }
+    } else break;
   }
-  return out;
+  return i < line.length ? out + line.slice(i) : out;
+}
+
+/** Space, ">", list and break marks ("-", "+", "*", "_", digits, ".", ")"), "#", "=" and "~". */
+function isLeadMark(c: number): boolean {
+  return c === 32 || c === 62 || c === 45 || c === 43 || c === 42 || c === 95 || (c >= 48 && c <= 57)
+    || c === 46 || c === 41 || c === 35 || c === 61 || c === 126;
 }
 
 /** A fence's marker run at `p`, or null. A backtick fence carries no backticks after it. */
@@ -1101,7 +1113,7 @@ function closesFence(line: string, at: number, fence: string): boolean {
   let q = p;
   while (line.charCodeAt(q) === c) q++;
   if (q - p < fence.length) return false;
-  while (line.charCodeAt(q) === 32) q++;
+  while (isRowSpace(line.charCodeAt(q))) q++;
   return q >= line.length;
 }
 
@@ -1109,12 +1121,12 @@ function closesFence(line: string, at: number, fence: string): boolean {
 function atxHeading(line: string, p: number): string | null {
   let q = p;
   while (q < p + 7 && line.charCodeAt(q) === 35) q++;
-  if (q - p > 6 || (q < line.length && line.charCodeAt(q) !== 32)) return null;
+  if (q - p > 6 || (q < line.length && !isRowSpace(line.charCodeAt(q)))) return null;
   let end = line.length;
-  while (end > q && line.charCodeAt(end - 1) === 32) end--;
+  while (end > q && isRowSpace(line.charCodeAt(end - 1))) end--;
   let hashes = end;
   while (hashes > q && line.charCodeAt(hashes - 1) === 35) hashes--;
-  if (hashes < end && (hashes === q || line.charCodeAt(hashes - 1) === 32)) end = hashes;
+  if (hashes < end && (hashes === q || isRowSpace(line.charCodeAt(hashes - 1)))) end = hashes;
   return line.slice(q, end).trim();
 }
 
@@ -1502,7 +1514,8 @@ class Inline {
       while (k < end && isSpanBlank(s.charCodeAt(k))) k++;
       if (k < end) { start++; end--; }
     }
-    if (end > start) this.code(end - start <= 4 ? s.slice(start, end) : s.slice(start, start + 2) + s.slice(end - 2, end));
+    // Four units hold the first two code points and two the last one, so no letter is cut in half.
+    if (end > start) this.code(end - start <= 6 ? s.slice(start, end) : s.slice(start, start + 4) + s.slice(end - 2, end));
     return closeEnd;
   }
 

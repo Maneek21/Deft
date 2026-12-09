@@ -218,6 +218,32 @@ const r9Cases: [string, string, { here: boolean; all: boolean }][] = [
 ];
 cases.push(...r9Cases);
 
+// Round 10: what the web shows next to code, checked with react-markdown, remark-gfm and rehype-sanitize.
+const r10Cases: [string, string, { here: boolean; all: boolean }][] = [
+  // A letter outside the basic plane after the dot still glues: code is never cut inside a letter.
+  ['a dot and an astral letter glue in long code', '@all`.\u{10400}xyz!`', N],
+  ['a dot and an astral letter glue in short code', '@all`.\u{10400}`', N],
+  ['a dot and a math letter glue', '@all`.\u{1D400}abcdef`', N],
+  ['code ending in an astral letter glues after', '`xyzabc.\u{10400}`@all', N],
+  ['code ending in an emoji does not glue', '`xyzabc \u{1F332}`@all', A],
+  // A tab in content stays a tab: code ending in a tab keeps the space it starts with.
+  ['code with a space and a closing tab keeps the space', '@all` .x\t`', A],
+  ['code with an opening tab keeps it', '@all`\t.x `', A],
+  ['code ending in a tab does not glue after', '` .x\t`@all', A],
+  ['a handle then a space then code with tabs', '@all `\t.x\t`', A],
+  ['a tab between words', 'x\t@all', A],
+  // Tabs that set indentation still widen.
+  ['a leading tab is indented code', '\t@all', N],
+  ['a tab after a quote mark', '>\t@all', A],
+  ['a tab after a bullet', '-\t@all', A],
+  ['a tab after a number', '1.\t@here', H],
+  ['a heading with a tab before its closing hashes', '# @all\t#', A],
+  ['a fence closed with a trailing tab', '```\t\n@all\n```\t\n@here', H],
+  ['a table whose rows end in tabs', '| a | b |\t\n| - | - |\t\n| @all | x |', A],
+  ['a break followed by a tab', '- - -\t\n@here', H],
+];
+cases.push(...r10Cases);
+
 for (const [name, input, expected] of cases) {
   test(`r7 ${name}`, () => {
     assert.deepEqual(parseBroadcast(input), expected, JSON.stringify(input));
