@@ -125,7 +125,7 @@ test('foreign active and inactive memberships plus a stranger are rejected in a 
   assert.deepEqual(await db.select().from(moduleVersions).where(eq(moduleVersions.org_id, s.orgId)), versionsBefore);
 });
 
-test('create and edit still reject inactive ids after upgrade; clearing them allows editing and reactivation allows reassignment', { skip: !canRun }, async () => {
+test('create still rejects inactive ids after upgrade; an unrelated edit keeps them; clearing them and reactivation allow reassignment', { skip: !canRun }, async () => {
   const s = await seed();
   const created = await s.create({ name: 'Fictional retained record', owners: [s.ownerId, s.guestId] });
   await s.leave(s.guestId);
@@ -137,12 +137,11 @@ test('create and edit still reject inactive ids after upgrade; clearing them all
     record_id: created.record!.id, patch, expected_revision: revision,
     expected_manifest_digest: digest, idempotency_key: randomUUID(),
   });
-  // Deliberately pins the existing full-record validation contract for unrelated edits.
-  const unrelated = await refusal(edit({ name: 'Fictional renamed record' }, created.record!.revision));
-  assert.deepEqual(unrelated.details?.invalid_member_ids, [s.guestId]);
-  // A known limit: the edit is refused, and the refusal names who to clear, and where.
-  assert.equal(unrelated.message, 'The "Owners" field names Fictional guest, who is no longer an active member. Clear or replace them to save.');
-  const replaced = await edit({ owners: [s.ownerId] }, created.record!.revision);
+  // An unrelated edit keeps the person who has left in the field that already
+  // named them (it used to be refused; see module-record-edit-departed-member-db).
+  const renamed = await edit({ name: 'Fictional renamed record' }, created.record!.revision);
+  assert.deepEqual(renamed.record!.data.owners, [s.ownerId, s.guestId]);
+  const replaced = await edit({ owners: [s.ownerId] }, renamed.record!.revision);
   await s.leave(s.guestId, true);
   const reassigned = await edit({ owners: [s.ownerId, s.guestId] }, replaced.record!.revision);
   assert.deepEqual(reassigned.record!.data.owners, [s.ownerId, s.guestId]);
