@@ -50,8 +50,27 @@ const OMITTED_TAGS = new Set(['noscript', 'script', 'style', 'template']);
 const FENCE_LINE = /^ {0,3}(`{3,}|~{3,})(.*)$/;
 const LIST_MARKER = /[-*+]|\d{1,9}[.)]/y;
 const TEXT_STOP = /[<`\n]/g;
-// Stands in for hidden inline content (code, a person's chip): it keeps the next word joined, as the message reads.
+// Stands in for a person's chip or token: it keeps the next word joined, as the message reads.
 const HIDDEN = 'x';
+// Code shows its characters, never as words; whitespace stays.
+// Only its two ends can touch a word outside it, so only they are kept.
+const codeEnd = (char: string) => (/\s/.test(char) ? ' ' : 'x');
+const maskCode = (shown: string) => (shown.length > 1 ? codeEnd(shown[0]!) + codeEnd(shown[shown.length - 1]!) : shown && codeEnd(shown));
+const decodeText = (raw: string) => (raw.includes('&') ? decodeHtmlEntitiesOnce(raw) : raw);
+// A message shows as rich text when it starts with a tag (as the web client decides); otherwise as markdown.
+const isRichText = (text: string) => text.startsWith('<') && /<\/?[a-z][\s>]/i.test(text);
+const LINK_LABEL = String.raw`(?:[^\[\]\\]|\\.|\[(?:[^\[\]\\]|\\.)*\])*`;
+const LINK_TITLE = String.raw`"(?:[^"\\]|\\.)*"|'(?:[^'\\]|\\.)*'|\((?:[^()\\]|\\.)*\)`;
+// An inline markdown link or image: [text](destination "title").
+const MARKDOWN_LINK = new RegExp(String.raw`(!?)\[(${LINK_LABEL})\]\([ \t\n]*(?:<[^<>\n]*>|(?:[^\s()\\]|\\.|\((?:[^\s()\\]|\\.)*\))*)(?:[ \t\n]+(?:${LINK_TITLE}))?[ \t\n]*\)`, 'g');
+const INNER_LINK = new RegExp(MARKDOWN_LINK.source, 'g'); // for an image inside a link's text
+// A full reference link: [text][label].
+const REFERENCE_LINK = new RegExp(String.raw`\[(${LINK_LABEL})\]\[((?:[^\[\]\\]|\\.)+)\]`, 'g');
+// A link definition on a line of its own: [label]: destination "title".
+const DEFINITION = new RegExp(String.raw`^ {0,3}\[((?:[^\[\]\\]|\\.)+)\]:[ \t]*(?:<[^<>]*>|\S+)(?:[ \t]+(?:${LINK_TITLE}))?[ \t]*$`);
+const DEFINITIONS = new RegExp(DEFINITION.source.slice(1, -1), 'gm');
+const HEADING = /^#{1,6}(?:\s|$)/;
+const referenceKey = (label: string) => label.trim().replace(/\s+/g, ' ').toLowerCase();
 
 /**
  * @here / @all from either composer: the legacy token (<@here|here>) or plain
@@ -60,13 +79,16 @@ const HIDDEN = 'x';
  * fences, indented lines, <code>, <pre>), never in a comment, a script or an
  * unfinished tag, never inside an address such as ops@here.com, and never as
  * the label of a person's token or chip. @channel is an alias of @all.
+ * A message that does not start with a tag shows as markdown: a link shows
+ * only its text, an image and a link definition show nothing. "@**all**"
+ * shows a bold @all but is doubtful, so it stays quiet.
  *
  * The message is read once, in order: whichever of code or markup starts
  * first wins, so a backtick inside a tag or a tag inside a code span is just
  * text. A long or deeply nested message costs time in proportion to its length.
  */
 export function parseBroadcast(content: string): { here: boolean; all: boolean } {
-  const words = decodeHtmlEntitiesOnce(visibleText(content)).matchAll(BROADCAST_WORD);
+  const words = visibleText(content).matchAll(BROADCAST_WORD);
   const found = new Set(Array.from(words, (match) => match[1]!.toLowerCase()));
   return { here: found.has('here'), all: found.has('all') || found.has('channel') };
 }
@@ -77,11 +99,14 @@ function visibleText(source: string): string {
   const out: string[] = [];
   const ticks = new BacktickRuns(text);
   const legacy = new LegacyTokens(text);
+  const links = isRichText(text) ? null : new MarkdownLinks(text);
   const codeStack: string[] = [];
   const openCount = new Map<string, number>();
   let chipDepth = 0;
   let fence: string | null = null;
   let lineStart = true;
+  let afterParagraph = false; // a link definition cannot break into a paragraph
+  let stop = -1; // where the next "<", "`" or newline is
   let i = 0;
   while (i < text.length) {
     const hidden = codeStack.length > 0 || chipDepth > 0;
@@ -91,30 +116,44 @@ function visibleText(source: string): string {
       const newline = text.indexOf('\n', i);
       const end = newline < 0 ? text.length : newline;
       const line = lineContent(text.slice(i, end));
-      if (fence) {
-        if (closesFence(line, fence)) fence = null;
+      const opened: string | null = fence ? null : fenceOpening(line);
+      if (fence || opened || /^ {4}/.test(line)) {
+        if (fence && closesFence(line, fence)) fence = null;
+        else if (!fence) fence = opened;
+        afterParagraph = false;
         i = end;
         continue;
       }
-      const opened = fenceOpening(line);
-      if (opened || /^ {4}/.test(line)) {
-        fence = opened;
-        i = end;
-        continue;
-      }
+      if (links && !afterParagraph && DEFINITION.test(line)) { i = end; continue; }
+      afterParagraph = !!line.trim() && !HEADING.test(line);
     }
     if (hidden) {
       const next = text.indexOf('<', i);
+      // Code shows its characters; a chip's own text is replaced by its stand-in.
+      if (chipDepth === 0) out.push(maskCode(decodeText(text.slice(i, next < 0 ? text.length : next))));
       if (next < 0) break;
       i = next;
     } else {
-      TEXT_STOP.lastIndex = i;
-      const next = TEXT_STOP.exec(text)?.index ?? text.length;
-      if (next > i) { out.push(text.slice(i, next)); i = next; continue; }
+      // The next stop is found again only once it is passed, so hidden markdown never rescans the text.
+      if (stop < i) {
+        TEXT_STOP.lastIndex = i;
+        stop = TEXT_STOP.exec(text)?.index ?? text.length;
+      }
+      let next = stop;
+      const link = links?.from(i);
+      if (link && link.start < next) next = link.start;
+      if (next > i) { out.push(decodeText(text.slice(i, next))); i = next; continue; }
+      if (link?.start === i) { i = link.end; continue; } // markdown that shows nothing
       if (text[i] === '\n') { out.push('\n'); lineStart = true; i++; continue; }
       if (text[i] === '`') {
         const run = ticks.at(i);
-        if (run.close >= 0) { out.push(HIDDEN); i = run.close; } else { out.push(text.slice(i, run.end)); i = run.end; }
+        if (run.close >= 0) {
+          // A code span drops one space at each end when both are there and it is not all spaces.
+          let code = text.slice(run.end, run.close - (run.end - i)).replace(/\n/g, ' ');
+          if (code.length > 1 && code.startsWith(' ') && code.endsWith(' ') && code.trim()) code = code.slice(1, -1);
+          out.push(maskCode(code));
+          i = run.close;
+        } else { out.push(text.slice(i, run.end)); i = run.end; }
         continue;
       }
       const token = legacy.at(i);
@@ -127,6 +166,7 @@ function visibleText(source: string): string {
     const tag = readTag(text, i);
     if (!tag) {
       if (!hidden) out.push('<');
+      else if (!chipDepth) out.push(HIDDEN); // a "<" shown in code
       i++;
       continue;
     }
@@ -134,10 +174,10 @@ function visibleText(source: string): string {
     i = tag.end;
     if (tag.comment) continue; // a comment shows nothing and joins the words around it
     if (!tag.closing && OMITTED_TAGS.has(tag.name)) {
-      const end = closingTagEnd(text, tag.name, i);
+      // Never shown, and adds nothing between the words around it.
+      const end = tag.name === 'template' ? templateEnd(text, i) : closingTagEnd(text, tag.name, i);
       if (end < 0) break;
       i = end;
-      if (!hidden) out.push('\n');
       continue;
     }
     if (chipDepth) {
@@ -156,7 +196,7 @@ function visibleText(source: string): string {
           openCount.set(popped, openCount.get(popped)! - 1);
         }
       }
-      if ((before === 0) !== (codeStack.length === 0)) out.push(tag.name === 'pre' ? '\n' : HIDDEN);
+      if ((before === 0) !== (codeStack.length === 0) && tag.name === 'pre') out.push('\n');
       continue;
     }
     if (codeStack.length) continue;
@@ -287,6 +327,8 @@ class LegacyTokens {
 
 type Tag = { end: number; name: string; closing: boolean; comment: boolean; complete: boolean; attributes: string };
 
+const TAG_NAME = /[A-Za-z0-9:-]*/y;
+
 /** One tag, comment or declaration at `start`; an unfinished one runs to the end. */
 function readTag(text: string, start: number): Tag | null {
   if (text.startsWith('<!--', start)) {
@@ -300,7 +342,7 @@ function readTag(text: string, start: number): Tag | null {
   if (!declaration && !/[A-Za-z]/.test(text[i] ?? '')) return null;
   const nameStart = i;
   if (declaration) i++;
-  else while (/[A-Za-z0-9:-]/.test(text[i] ?? '')) i++;
+  else { TAG_NAME.lastIndex = i; TAG_NAME.test(text); i = TAG_NAME.lastIndex; }
   const name = declaration ? '' : text.slice(nameStart, i).toLowerCase();
   const attributesStart = i;
   let quote = '';
@@ -323,6 +365,69 @@ function closingTagEnd(text: string, name: string, from: number): number {
   const found = closer.exec(text);
   const tag = found ? readTag(text, found.index) : null;
   return tag?.complete ? tag.end : -1;
+}
+
+const TEMPLATE_TAG = /<(\/?)template(?=[\s/>]|$)/gi;
+
+/** Where a template ends: a template inside it closes first. -1 if it never closes. */
+function templateEnd(text: string, from: number): number {
+  TEMPLATE_TAG.lastIndex = from;
+  for (let depth = 1, found; (found = TEMPLATE_TAG.exec(text));) {
+    const tag = readTag(text, found.index);
+    if (!tag?.complete) return -1;
+    TEMPLATE_TAG.lastIndex = tag.end;
+    if (!found[1]) depth++;
+    else if (--depth === 0) return tag.end;
+  }
+  return -1;
+}
+
+/** Markdown that shows nothing, in order: a link's brackets and destination, an image, a reference link's label. */
+class MarkdownLinks {
+  private starts: number[] = [];
+  private ends: number[] = [];
+  private cursor = 0;
+
+  constructor(text: string) {
+    const inline: number[] = [];
+    if (text.includes('](')) collectLinks(text, 0, inline, MARKDOWN_LINK);
+    const references: number[] = [];
+    const defined = new Set(text.includes(']:') ? Array.from(text.matchAll(DEFINITIONS), (match) => referenceKey(match[1]!)) : []);
+    if (defined.size) for (const match of text.matchAll(REFERENCE_LINK)) {
+      if (!defined.has(referenceKey(match[2]!))) continue;
+      const labelEnd = match.index! + 1 + match[1]!.length;
+      references.push(match.index!, match.index! + 1, labelEnd, match.index! + match[0].length);
+    }
+    // Both lists are in order already: merge them.
+    for (let a = 0, b = 0; a < inline.length || b < references.length;) {
+      const fromInline = b >= references.length || (a < inline.length && inline[a]! <= references[b]!);
+      const list = fromInline ? inline : references;
+      const at = fromInline ? a : b;
+      this.starts.push(list[at]!);
+      this.ends.push(list[at + 1]!);
+      if (fromInline) a += 2; else b += 2;
+    }
+  }
+
+  /** The first part starting at `at` or later (asked in rising order). */
+  from(at: number): { start: number; end: number } | null {
+    while (this.cursor < this.starts.length && this.starts[this.cursor]! < at) this.cursor++;
+    return this.cursor < this.starts.length ? { start: this.starts[this.cursor]!, end: this.ends[this.cursor]! } : null;
+  }
+}
+
+/** A link shows only its text (and an image inside it shows nothing); an image shows no text. */
+function collectLinks(text: string, offset: number, found: number[], pattern: RegExp) {
+  pattern.lastIndex = 0;
+  for (let match; (match = pattern.exec(text));) {
+    const start = offset + match.index;
+    const end = start + match[0].length;
+    if (match[1]) { found.push(start, end); continue; }
+    const labelEnd = start + 1 + match[2]!.length;
+    found.push(start, start + 1);
+    if (pattern === MARKDOWN_LINK && match[2]!.includes('[')) collectLinks(match[2]!, start + 1, found, INNER_LINK);
+    found.push(labelEnd, end);
+  }
 }
 
 const isSpace = (char: string | undefined) => char === ' ' || char === '\t' || char === '\n' || char === '\f' || char === '\r';
