@@ -42,9 +42,10 @@ export function readChatDraft(key: string | null): JSONContent | null {
   const store = tabStorage();
   if (!key || !store) return null;
   try {
-    const value = parse(store.getItem(key));
+    const raw = store.getItem(key);
+    const value = parse(raw);
     if (value && Date.now() - value.savedAt <= CHAT_DRAFT_MAX_AGE_MS) return value.doc;
-    store.removeItem(key);
+    if (raw !== null) store.removeItem(key);
   } catch { /* nothing kept */ }
   return null;
 }

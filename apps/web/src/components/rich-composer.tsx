@@ -388,7 +388,12 @@ export function RichComposer({
   useEffect(() => {
     if (!editor || !draftKey) return;
     const kept = readChatDraft(draftKey);
-    if (kept && editor.isEmpty) editor.commands.setContent(kept, { emitUpdate: false });
+    if (kept && editor.isEmpty) {
+      editor.commands.setContent(kept, { emitUpdate: false });
+      // An update fired while the editor was still empty must not erase the restored draft later.
+      if (draftTimerRef.current) clearTimeout(draftTimerRef.current);
+      pendingDraftRef.current = null;
+    }
     window.addEventListener('pagehide', flushDraft);
     return () => {
       window.removeEventListener('pagehide', flushDraft);
