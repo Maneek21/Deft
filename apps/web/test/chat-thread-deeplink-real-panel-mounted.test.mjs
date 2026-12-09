@@ -33,11 +33,14 @@ async function bundle() {
       import {navigateClient} from './test/mounted/next-navigation';
       import {THREAD_ROOT} from './test/mounted/deft-chat-fixtures';
       const spaces = ['s1', 's2'].map(id => ({id, name:id, type:'channel', description:null, topic:null, is_default:false}));
-      window.real = {writes:[], navigate:navigateClient};
+      window.real = {writes:[], navigate:navigateClient, hold:new Set(), held:[]};
       window.__deftApiOverride = (method, bare) => {
         if (method !== 'GET' || !bare.startsWith('/api/messages/') || !bare.endsWith('/thread')) return undefined;
         const id = bare.split('/')[3];
-        return {body:{parent:{...THREAD_ROOT, id, space_id:'s1', content:'Cedar note'}, replies:[]}};
+        const found = {body:{parent:{...THREAD_ROOT, id, space_id:'s1', content:'Cedar note'}, replies:[]}};
+        // A held thread's read waits until the test lets it go.
+        if (!window.real.hold.has(id)) return found;
+        return new Promise(resolve => window.real.held.push({id, release: () => resolve(found)}));
       };
       const noop = () => {};
       function Harness() {
@@ -155,5 +158,22 @@ mounted('a thread opened from the reply button closes on Back to an address with
   await at(page, '/chat?space=s1&thread=root-birch');
   await page.evaluate(() => window.history.back());
   await at(page, '/chat?space=s1');
+  await closed(page);
+});
+
+mounted('an open thread hidden behind a newer, still-loading alert never comes back when the address leaves threads', async page => {
+  await navigate(page, '/chat?space=s1&message=reply-one&thread=root-cedar');
+  await open(page, 'root-cedar');
+  await at(page, '/chat?space=s1&thread=root-cedar');
+  await page.evaluate(() => window.real.hold.add('root-elm'));
+  await navigate(page, '/chat?space=s1&message=reply-elm&thread=root-elm');
+  await page.waitForFunction(() => window.real.held.some(r => r.id === 'root-elm'));
+  await closed(page);
+  await navigate(page, '/chat?space=s1&message=note-two');
+  await page.waitForTimeout(300);
+  await closed(page);
+  assert.equal(await page.evaluate(() => location.pathname + location.search), '/chat?space=s1&message=note-two', 'no thread written back');
+  await page.evaluate(() => { for (const read of window.real.held) read.release(); });
+  await page.waitForTimeout(300);
   await closed(page);
 });
