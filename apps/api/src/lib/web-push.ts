@@ -273,12 +273,7 @@ export async function readInChat(item: Pick<AttentionItem, 'org_id' | 'user_id' 
     sql`${messages.id} = ${messageId}`,
     sql`CASE WHEN ${messages.parent_id} IS NULL
       THEN EXISTS (SELECT 1 FROM ${spaceMembers} WHERE ${spaceMembers.space_id} = ${messages.space_id}
-        AND ${spaceMembers.user_id} = ${item.user_id} AND ${spaceMembers.last_read_at} >= ${messages.created_at}
-        -- A read up to a message keeps the marker at that message's time rounded up to the
-        -- millisecond (for the unread counts); here the message itself is the exact boundary.
-        AND NOT EXISTS (SELECT 1 FROM ${messages} AS shown WHERE shown.id = ${spaceMembers.last_read_message_id}
-          AND ${spaceMembers.last_read_at} = date_trunc('milliseconds', shown.created_at + interval '999 microseconds')
-          AND shown.created_at < ${messages.created_at}))
+        AND ${spaceMembers.user_id} = ${item.user_id} AND ${spaceMembers.last_read_at} >= ${messages.created_at})
       ELSE EXISTS (SELECT 1 FROM ${threadReads} WHERE ${threadReads.parent_message_id} = ${messages.parent_id}
         AND ${threadReads.user_id} = ${item.user_id} AND ${threadReads.last_read_at} >= ${messages.created_at}) END`,
   )).limit(1);
