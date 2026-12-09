@@ -13,6 +13,7 @@ import { Hono } from 'hono';
 import pg from 'pg';
 import { closeDb } from '../src/lib/db.js';
 import { broadcastMentionRecipients } from '../src/lib/chat-broadcast.js';
+import { notificationToAttentionDraft } from '../src/lib/attention.js';
 import { safeTestDatabaseUrl } from './fixtures/safe-test-database.js';
 
 const url = safeTestDatabaseUrl();
@@ -214,4 +215,19 @@ test('a group whose handle is here, all or channel is never reached through the 
     await client!.query('DELETE FROM user_group_members WHERE group_id=ANY($1::text[])', [groups.map((g) => g.id)]);
     await client!.query('DELETE FROM user_groups WHERE id=ANY($1::text[])', [groups.map((g) => g.id)]);
   }
+});
+
+test('an @all notice is a mention: it lands in Needs you, and a person also mentioned by name gets one notice', async (t) => {
+  if (unavailable) return t.skip(unavailable);
+  const notices = async (messageId: string) => (await client!.query(
+    `SELECT * FROM notifications WHERE org_id=$1 AND (metadata->>'message_id'=$2 OR link LIKE $3)`, [orgId, messageId, `%${messageId}%`])).rows;
+  const drill = await notices(await post('Owen', '@all fire drill at 3'));
+  assert.deepEqual(drill.map((row) => row.type), ['mention', 'mention', 'mention', 'mention', 'mention']);
+  for (const row of drill) assert.equal(notificationToAttentionDraft(row as any).lane, 'needs_you', row.user_id);
+  const lunch = await notices(await post('Owen', 'Lunch is in the kitchen.'));
+  assert.deepEqual(lunch.map((row) => row.type), ['message'], 'an ordinary post is still a message notice');
+  assert.equal(notificationToAttentionDraft(lunch[0] as any).lane, 'updates');
+  const both = await notices(await post('Owen', `<@${ids.Mia}|Mia> and @all, please read`));
+  assert.deepEqual(both.filter((row) => row.user_id === ids.Mia).map((row) => row.type), ['mention'], 'one notice for Mia');
+  assert.equal(both.length, 5);
 });
