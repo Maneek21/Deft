@@ -435,6 +435,7 @@ try {
     const more = page.getByRole('button', { name: /More details/ });
     if (await more.count()) await more.first().click();
     await page.locator('#module-field-risk').waitFor();
+    await page.locator('#module-field-risk').scrollIntoViewIfNeeded();
     check('App: a new inspection has the Risk field', true);
     await caption(page, 'Every record was kept, and a new inspection has the Risk field');
     await shot(page, 'updated-app-risk-field');
