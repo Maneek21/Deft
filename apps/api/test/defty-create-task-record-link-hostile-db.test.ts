@@ -9,6 +9,7 @@ import { executeActionDirect, preflightPlanActionInput } from '../src/lib/agent-
 import { summarizeConfirmedAction } from '../src/lib/agent-action-confirmation.js';
 import { normalizeCompiledToolCalls, formatDeftyApprovalReply } from '../src/lib/agent-action-proposals.js';
 import { resolvePendingActionTargets } from '../src/workers/handlers/agent-reply.js';
+import { createPlanRow, executePlan } from '../src/lib/agent-plans.js';
 import {
   createModuleRecord,
   archiveModuleRecord,
@@ -262,4 +263,113 @@ dbTest('hostile round 2: compiler and chat resolver both strip orphaned record t
   assert.equal(resolved.actions.length, 1);
   assert.equal(resolved.actions[0].params.link_record_title, undefined);
 });
+
+for (const path of ['direct', 'plan'] as const) {
+  for (const loss of ['suspended', 'removed'] as const) {
+    dbTest(`hostile round 3: ${path} refuses ${loss} requester even with an active employee`, async (s, client) => {
+      const requester = await addPerson(client, s.orgId, 'member');
+      const employee = await addEmployee(s, client);
+      if (loss === 'suspended') await client.query('UPDATE org_members SET is_active=false WHERE org_id=$1 AND user_id=$2', [s.orgId, requester]);
+      else await client.query('DELETE FROM org_members WHERE org_id=$1 AND user_id=$2', [s.orgId, requester]);
+      const params = { title: 'Imaginary renewal', project_name: 'Operations', link_record: s.resourceId };
+      await assert.rejects(path === 'direct'
+        ? executeActionDirect('create_task', params, s.orgId, requester, null, 'quick', { agentEmployeeId: employee, forceApproval: true, source: 'agent_chat' })
+        : preflightPlanActionInput('create_task', params, s.orgId, requester, employee));
+      assert.equal((await client.query('SELECT count(*)::int AS n FROM agent_actions WHERE org_id=$1', [s.orgId])).rows[0].n, 0);
+    });
+  }
+}
+
+dbTest('hostile round 3: member requester with scoped employee can approve and link', async (s, client) => {
+  const requester = await addPerson(client, s.orgId, 'member');
+  const employee = await addEmployee(s, client);
+  const proposed = await executeActionDirect('create_task', { title: 'Imaginary scoped renewal', project_name: 'Operations', link_record: s.resourceId }, s.orgId, requester, null, 'quick', { agentEmployeeId: employee, forceApproval: true, source: 'agent_chat' });
+  assert.equal(proposed.requiresApproval, true, JSON.stringify(proposed));
+  assert.equal((await approveAction(proposed.actionId!, requester)).status, 'approved');
+  const done = await s.action(proposed.actionId!);
+  assert.deepEqual(await s.links(done.result.task_id), [s.resourceId]);
+});
+
+dbTest('hostile round 3: scoped employee own shadow requester can be approved by owner', async (s, client) => {
+  const employee = await addEmployee(s, client);
+  const shadow = (await client.query('SELECT user_id FROM agent_employees WHERE id=$1', [employee])).rows[0].user_id;
+  const proposed = await executeActionDirect('create_task', { title: 'Imaginary employee renewal', project_name: 'Operations', link_record: s.resourceId }, s.orgId, shadow, null, 'quick', { agentEmployeeId: employee, forceApproval: true, source: 'mcp_api' });
+  assert.equal(proposed.requiresApproval, true, JSON.stringify(proposed));
+  assert.equal((await approveAction(proposed.actionId!, s.ownerId)).status, 'approved');
+  const done = await s.action(proposed.actionId!);
+  assert.ok(done.result.task_id, JSON.stringify(done));
+  assert.deepEqual(await s.links(done.result.task_id), [s.resourceId]);
+});
+
+for (const role of ['member', 'guest'] as const) {
+  dbTest(`hostile round 3: Defty ${role} requester proposal respects record read access`, async (s, client) => {
+    const requester = await addPerson(client, s.orgId, role);
+    const propose = () => executeActionDirect('create_task', { title: 'Imaginary Defty renewal', project_name: 'Operations', link_record: s.resourceId }, s.orgId, requester, null, 'quick', { forceApproval: true, source: 'agent_chat' });
+    if (role === 'guest') await assert.rejects(propose());
+    else {
+      const proposed = await propose();
+      assert.equal((await s.action(proposed.actionId!)).params.link_record_title, 'Acme Hosting');
+      assert.equal((await approveAction(proposed.actionId!, requester)).status, 'approved');
+      const done = await s.action(proposed.actionId!);
+      assert.deepEqual(await s.links(done.result.task_id), [s.resourceId]);
+    }
+  });
+}
+
+async function reviewedLinkPlan(s: Awaited<ReturnType<typeof seed>>, client: pg.Client) {
+  await client.query("UPDATE orgs SET trust_level='conservative' WHERE id=$1", [s.orgId]);
+  const { plan_id: id } = await createPlanRow({
+    org_id: s.orgId, user_id: s.ownerId, created_via: 'api', title: 'Imaginary renewal plan', fail_fast: true,
+    steps: [
+      { id: 'make', tool: 'create_task', description: 'Create linked task', params: { title: 'Imaginary planned renewal', project_name: 'Operations', link_record: s.resourceId } },
+      { id: 'next', tool: 'create_task', description: 'Follow up', depends_on: ['make'], params: { title: 'Imaginary follow up', project_name: 'Operations' } },
+    ],
+  });
+  await client.query("UPDATE agent_plans SET status='approved' WHERE id=$1", [id]);
+  await executePlan(id, s.orgId, s.ownerId);
+  const row = async () => (await client.query('SELECT * FROM agent_plans WHERE id=$1', [id])).rows[0];
+  assert.equal((await row()).steps[0].status, 'waiting_approval', JSON.stringify(await row()));
+  const pending = (await client.query("SELECT * FROM agent_actions WHERE plan_id=$1 AND plan_step_id='make'", [id])).rows[0];
+  assert.ok(pending?.runtime_request_key, JSON.stringify(pending));
+  const resume = async () => {
+    await client.query("UPDATE agent_plans SET status='approved' WHERE id=$1", [id]);
+    await executePlan(id, s.orgId, s.ownerId);
+  };
+  return { id, row, pending, resume };
+}
+
+dbTest('hostile round 3: real reviewed dependency survives rename while pending and resumes after approval', async (s, client) => {
+  const plan = await reviewedLinkPlan(s, client);
+  await client.query('UPDATE module_records SET search_title=$1 WHERE id=$2', ['Imaginary renamed vendor', s.resourceId.slice(14)]);
+  await plan.resume();
+  assert.equal((await plan.row()).steps[0].status, 'waiting_approval', JSON.stringify(await plan.row()));
+  assert.equal((await s.action(plan.pending.id)).approval_status, 'pending');
+  assert.equal((await client.query('SELECT count(*)::int AS n FROM agent_actions WHERE plan_id=$1', [plan.id])).rows[0].n, 1);
+  assert.equal((await approveAction(plan.pending.id, s.ownerId)).status, 'approved');
+  await plan.resume();
+  const finished = await plan.row();
+  assert.equal(finished.status, 'completed', JSON.stringify(finished));
+  assert.equal(finished.steps[0].status, 'completed');
+  const done = await s.action(plan.pending.id);
+  assert.deepEqual(await s.links(done.result.task_id), [s.resourceId]);
+  assert.equal((await client.query('SELECT count(*)::int AS n FROM tasks WHERE org_id=$1', [s.orgId])).rows[0].n, 2);
+});
+
+for (const change of ['record', 'task title'] as const) {
+  dbTest(`hostile round 3: reviewed dependency expires when ${change} changes despite identical record titles`, async (s, client) => {
+    const plan = await reviewedLinkPlan(s, client);
+    const stored = await plan.row();
+    if (change === 'record') {
+      const other = await createModuleRecord(s.owner, { module_id: s.installation.module_id, collection_key: 'vendors', data: { name: 'Acme Hosting' }, relations: {}, expected_manifest_digest: s.installation.manifest_digest, idempotency_key: randomUUID() });
+      stored.steps[0].params.link_record = other.record!.resource_id;
+    } else stored.steps[0].params.title = 'Imaginary substituted task';
+    await client.query('UPDATE agent_plans SET steps=$1::jsonb WHERE id=$2', [JSON.stringify(stored.steps), plan.id]);
+    await plan.resume();
+    const blocked = await plan.row();
+    assert.equal(blocked.status, 'paused');
+    assert.match(blocked.error, /input changed after review/);
+    assert.equal((await s.action(plan.pending.id)).approval_status, 'expired');
+    assert.equal((await client.query('SELECT count(*)::int AS n FROM tasks WHERE org_id=$1', [s.orgId])).rows[0].n, 0);
+  });
+}
 
