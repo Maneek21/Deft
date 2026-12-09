@@ -26,6 +26,9 @@ export async function bundle() {
       const people = (n) => Array.from({length: n}, (_, i) => ({id: 'p' + i, name: 'Person ' + i, kind: 'human'}));
       window.memberReads = [];
       window.__deftApiOverride = (method, bare) => {
+        // The shared test api serves only s1's messages and pins; s2 gets empty lists.
+        if (method === 'GET' && bare === '/api/messages/s2') return {body: {messages: []}};
+        if (method === 'GET' && bare === '/api/spaces/s2/pins') return {body: []};
         const match = method === 'GET' && bare.match(/^\\/api\\/spaces\\/(s\\d)\\/members$/);
         if (!match) return undefined;
         return new Promise((resolve) => window.memberReads.push({space: match[1],
