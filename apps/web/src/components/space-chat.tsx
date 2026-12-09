@@ -1529,9 +1529,12 @@ export function SpaceChat({
             </button>
 
             {/* Notifications for this channel: all, direct mentions only, or mute */}
-            <label className="deft-pill flex min-h-[30px] shrink-0 items-center gap-1"
+            {/* On a phone only the icon shows, with the native picker laid
+                invisibly over it, so Catch Up and Knowledge keep their room. */}
+            <label className="deft-pill relative flex min-h-[30px] shrink-0 items-center gap-1 max-md:focus-within:ring-2 max-md:focus-within:ring-[var(--primary-container)]"
               style={{ color: isMuted ? 'var(--status-red)' : 'var(--on-surface-variant)' }}>
               {isMuted ? <BellOff size={14} strokeWidth={1.5} /> : <Bell size={14} strokeWidth={1.5} />}
+              {notifyLevel === 'mentions' && <span data-level-mark aria-hidden="true" className="md:hidden">@</span>}
               <select
                 aria-label={`Notifications for ${isDm ? displayName : `#${displayName}`}`}
                 value={notifyLevel}
@@ -1542,7 +1545,7 @@ export function SpaceChat({
                   await api.patch(`/api/spaces/${spaceId}/notification-level`, { level }).catch(() => undefined);
                   refreshSpaces();
                 }}
-                className="bg-transparent text-xs outline-none"
+                className="absolute inset-0 h-full w-full cursor-pointer bg-transparent text-xs opacity-0 outline-none md:static md:h-auto md:w-auto md:opacity-100"
               >
                 <option value="all">All messages</option>
                 <option value="mentions">Direct mentions only</option>
