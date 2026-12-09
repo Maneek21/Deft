@@ -20,7 +20,7 @@ import { messagePost, sendMessage } from '../src/lib/mcp-tools/writes.js';
 import type { ToolContext } from '../src/lib/mcp-tools/types.js';
 
 const LIMIT = 10_000;
-const TOO_LONG = 'Message is too long (10,000 characters max).';
+const TOO_LONG = 'This message is too long. Messages can be up to 10,000 characters, including formatting. Shorten it or split it into parts.';
 const orgId = randomUUID(), personId = randomUUID(), agentUserId = randomUUID(), spaceId = randomUUID();
 const employeeSlug = `limit-agent-${orgId}`;
 let employeeId = '';

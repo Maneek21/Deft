@@ -7,7 +7,7 @@ import { humanMessagePost, humanSendMessage } from '../src/lib/mcp-tools/human.j
 import { messagePost, sendMessage } from '../src/lib/mcp-tools/writes.js';
 
 // Only invalid inputs: validation must terminate before any database access.
-const TOO_LONG = 'Message is too long (10,000 characters max).';
+const TOO_LONG = 'This message is too long. Messages can be up to 10,000 characters, including formatting. Shorten it or split it into parts.';
 const app = new Hono();
 app.use('*', async (c, next) => { c.set('user', { id: 'hostile-person', org_id: 'hostile-org', role: 'owner' } as never); await next(); });
 app.route('/messages', messageRoutes);

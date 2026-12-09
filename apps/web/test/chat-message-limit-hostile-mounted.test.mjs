@@ -12,7 +12,7 @@ const require = createRequire(path.join(web, 'package.json'));
 const { chromium } = require('playwright');
 const { build } = require('esbuild');
 
-const TOO_LONG = 'Message is too long (10,000 characters max).';
+const TOO_LONG = 'This message is too long. Messages can be up to 10,000 characters, including formatting. Shorten it or split it into parts.';
 const LAYOUT_CSS = `
 html, body, #root { height: 100%; margin: 0; }
 .fixed { position: fixed; } .inset-0 { top: 0; right: 0; bottom: 0; left: 0; } .z-50 { z-index: 50; }
