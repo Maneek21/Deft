@@ -446,7 +446,12 @@ async function journeys() {
     stop = startRecording('02-laptop-left-open-alert-goes.webm', { minSeconds: 60, maxSeconds: 120 });
     let mentionB;
     await check('B. Ben leaves the laptop open on #ops (visible, focused, untouched for over a minute): Ana\'s mention is NOT marked read', async () => {
-      await session.step('B1. Ben leaves his laptop open on #ops and walks into a meeting. The window stays visible and focused.');
+      await session.step('B1. Ben is in #ops. Cleo Park says good morning; it shows as it arrives.');
+      await session.touch();
+      await post(cleoSession, rooms.ops, 'Morning, all. Standup notes are in the doc.');
+      await chatShows(session, 'Morning, all.', 'a live message shows in #ops while Ben is there');
+      await keepReading(session, 3_000);
+      await session.step('B1. Then Ben leaves his laptop open on #ops and walks into a meeting. The window stays visible and focused.');
       const idleFrom = Date.now();
       while (Date.now() - idleFrom < 66_000) {
         await session.caption(`B2. Nobody touches the laptop: ${clock(Date.now() - idleFrom)} without a mouse, key, scroll or touch.`);
