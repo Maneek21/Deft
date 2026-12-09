@@ -329,10 +329,9 @@ test('a read up to an older message never moves the marker back', async (t) => {
   const delivery = await queued({ type: 'message', id: newer });
   await readRoomThrough(rooms.design, newer);
   await readRoomThrough(rooms.design, older);
-  const [marker] = (await q(`SELECT sm.last_read_message_id,
-      sm.last_read_at >= m.created_at AND sm.last_read_at < m.created_at + interval '1 millisecond' AS at_the_message
+  const [marker] = (await q(`SELECT sm.last_read_message_id, sm.last_read_at = m.created_at AS exact
     FROM space_members sm JOIN messages m ON m.id=$3 WHERE sm.space_id=$1 AND sm.user_id=$2`, [rooms.design, ids.ben, newer])).rows;
-  assert.deepEqual(marker, { last_read_message_id: newer, at_the_message: true });
+  assert.deepEqual(marker, { last_read_message_id: newer, exact: true });
   const before = sends.length;
   await expectHeld(await send(delivery), before, delivery);
 });
@@ -392,9 +391,14 @@ test('a message in the same millisecond as the one read up to, but after it, is 
   const parent = await message(rooms.design, 'Thread in the same millisecond');
   const replyShown = await message(rooms.design, '@Ben reply one.', parent);
   const replyAfter = await message(rooms.design, '@Ben reply two.', parent);
-  const set = (id: string, micros: number) => q(`UPDATE messages SET created_at = date_trunc('milliseconds', timezone('utc', now())) + interval '2 minutes'
-    + make_interval(secs => $2::float / 1000000) WHERE id=$1`, [id, micros]);
-  await set(shown, 456); await set(after, 457); await set(replyShown, 456); await set(replyAfter, 457);
+  // One statement, one clock: all four in the same millisecond, the "after" ones one microsecond later.
+  await q(`WITH base AS (SELECT date_trunc('milliseconds', timezone('utc', now())) + interval '2 minutes' AS t)
+    UPDATE messages SET created_at = base.t + CASE WHEN messages.id = ANY($1::text[]) THEN interval '456 microseconds' ELSE interval '457 microseconds' END
+    FROM base WHERE messages.id = ANY($2::text[])`, [[shown, replyShown], [shown, after, replyShown, replyAfter]]);
+  const [spread] = (await q(`SELECT count(DISTINCT date_trunc('milliseconds', created_at))::int AS milliseconds,
+      (max(created_at) - min(created_at)) = interval '1 microsecond' AS one_microsecond_apart FROM messages WHERE id = ANY($1::text[])`,
+  [[shown, after, replyShown, replyAfter]])).rows;
+  assert.deepEqual(spread, { milliseconds: 1, one_microsecond_apart: true });
   const shownDelivery = await queued({ type: 'message', id: shown });
   const afterDelivery = await queued({ type: 'message', id: after });
   const replyShownDelivery = await queued({ type: 'message', id: replyShown });

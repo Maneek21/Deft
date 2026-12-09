@@ -1,6 +1,7 @@
 import { Hono } from 'hono';
-import { eq, and, desc, gt } from 'drizzle-orm';
+import { eq, and, desc, sql } from 'drizzle-orm';
 import { db } from '../lib/db.js';
+import { roomReadMarker } from '../lib/room-read-marker.js';
 import { messages, users, spaceMembers, spaces } from '@deft/db/schema';
 import { toPlainText } from '../lib/plain-text.js';
 
@@ -30,7 +31,6 @@ recapRoutes.post('/:spaceId/recap', async (c) => {
     return c.json({ error: 'Space not found', code: 'NOT_FOUND' }, 404);
   }
 
-  const lastRead = membership.last_read_at || new Date(0);
 
   // Try to fetch unread messages first
   let recentMessages = await db.select({
@@ -45,7 +45,7 @@ recapRoutes.post('/:spaceId/recap', async (c) => {
       eq(messages.space_id, spaceId),
       eq(messages.org_id, user.org_id),
       eq(messages.is_deleted, false),
-      gt(messages.created_at, lastRead),
+      sql`${messages.created_at} > ${roomReadMarker(user.id)}`,
     ))
     .orderBy(messages.created_at)
     .limit(100);
