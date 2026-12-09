@@ -211,13 +211,19 @@ try {
     return 'The account could proceed from the sign-up form without emailed verification.';
   });
 
-  await check('02-create-workspace', page, async () => {
+  await check('02-create-workspace', page, async (shot) => {
     if (!ownerSignedIn) await signIn(page);
     const workspaceField = page.getByLabel(/workspace name|organization name/i)
       .or(page.getByPlaceholder(/workspace name|organization name/i));
     if (await shown(workspaceField).isVisible()) {
       await shown(workspaceField).fill(workspace);
       await click(submit(page, /create workspace|finish setup|^continue$/i));
+    }
+    if (routeName(page) === '/setup-ai') {
+      await wait(submit(page, /^skip for now$/i));
+      await shot(page, '-optional-ai-setup');
+      await click(submit(page, /^skip for now$/i));
+      await page.waitForURL((url) => url.pathname !== '/setup-ai', { timeout: 10_000 });
     }
     await wait(exact(page, workspace));
     return 'The new workspace name is visible after setup.';
