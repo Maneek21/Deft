@@ -15,6 +15,7 @@ import { api } from '@/lib/api';
 import {
   BULK_INVITE_MAX_ADDRESSES,
   buildInviteMailtoHref,
+  didPreflightChange,
   evaluateBulkInviteSeats,
   parseBulkInviteInput,
   reconcileUncertainInvites,
@@ -74,19 +75,26 @@ function BuySeatsInlineLink({ href }: { href: string | null }) {
   );
 }
 
+export type BulkInvitePreflight = {
+  seatStatus: BulkInviteSeatStatus | null;
+  existingActiveEmails: string[];
+};
+
 type BulkInvitePanelProps = {
   existingActiveEmails: string[];
   seatStatus: BulkInviteSeatStatus | null;
-  onRefreshSeats: () => Promise<BulkInviteSeatStatus | null>;
+  onRefreshPreflight: () => Promise<BulkInvitePreflight | null>;
   onRefreshDirectory: () => Promise<PendingInviteRef[]>;
+  onSendingChange?: (sending: boolean) => void;
   onClose: () => void;
 };
 
 export function BulkInvitePanel({
   existingActiveEmails,
   seatStatus,
-  onRefreshSeats,
+  onRefreshPreflight,
   onRefreshDirectory,
+  onSendingChange,
   onClose,
 }: BulkInvitePanelProps) {
   const [step, setStep] = useState<'input' | 'confirm' | 'results'>('input');
@@ -95,6 +103,7 @@ export function BulkInvitePanel({
   const [checkingSeats, setCheckingSeats] = useState(false);
   const [confirmedSeatStatus, setConfirmedSeatStatus] = useState<BulkInviteSeatStatus | null>(seatStatus);
   const [confirmedPlan, setConfirmedPlan] = useState<BulkInvitePlan | null>(null);
+  const [preflightNotice, setPreflightNotice] = useState('');
   const [sending, setSending] = useState(false);
   const [results, setResults] = useState<BulkInviteRowResult[]>([]);
   const [copiedEmail, setCopiedEmail] = useState<string | null>(null);
@@ -119,11 +128,13 @@ export function BulkInvitePanel({
     e.preventDefault();
     if (livePlan.totalUnique === 0 || livePlan.overMaxAddresses || livePlan.valid.length === 0) return;
     setCheckingSeats(true);
+    setPreflightNotice('');
     setReissueError('');
     try {
-      const freshSeats = await onRefreshSeats();
-      setConfirmedSeatStatus(freshSeats);
-      setConfirmedPlan(livePlan);
+      const preflight = await onRefreshPreflight();
+      const freshPlan = parseBulkInviteInput(rawInput, preflight?.existingActiveEmails ?? existingActiveEmails);
+      setConfirmedSeatStatus(preflight ? preflight.seatStatus : null);
+      setConfirmedPlan(freshPlan);
       setStep('confirm');
     } finally {
       setCheckingSeats(false);
@@ -132,17 +143,52 @@ export function BulkInvitePanel({
 
   const handleRetrySeatCheck = async () => {
     setCheckingSeats(true);
+    setPreflightNotice('');
     try {
-      const freshSeats = await onRefreshSeats();
-      setConfirmedSeatStatus(freshSeats);
+      const preflight = await onRefreshPreflight();
+      const freshPlan = parseBulkInviteInput(rawInput, preflight?.existingActiveEmails ?? existingActiveEmails);
+      setConfirmedSeatStatus(preflight ? preflight.seatStatus : null);
+      setConfirmedPlan(freshPlan);
     } finally {
       setCheckingSeats(false);
     }
   };
 
   const handleConfirmSend = async () => {
-    if (sending || !seatCheck.allowed) return;
-    const planToRun = confirmedPlan ?? livePlan;
+    if (sending || checkingSeats || !seatCheck.allowed) return;
+    setCheckingSeats(true);
+    onSendingChange?.(true);
+    setPreflightNotice('');
+    let planToRun: BulkInvitePlan;
+    try {
+      const preflight = await onRefreshPreflight();
+      const latestPlan = parseBulkInviteInput(rawInput, preflight?.existingActiveEmails ?? existingActiveEmails);
+      const latestSeatStatus = preflight ? preflight.seatStatus : null;
+      const latestCheck = evaluateBulkInviteSeats(latestPlan, role, latestSeatStatus);
+      if (
+        !preflight ||
+        !latestCheck.allowed ||
+        didPreflightChange(activePlan, seatCheck, latestPlan, latestCheck)
+      ) {
+        setConfirmedPlan(latestPlan);
+        setConfirmedSeatStatus(latestSeatStatus);
+        setPreflightNotice(
+          preflight
+            ? 'Workspace seats or membership changed since you reviewed. Review the updated details below before sending — nothing has been sent.'
+            : '',
+        );
+        onSendingChange?.(false);
+        return;
+      }
+      planToRun = latestPlan;
+    } catch {
+      setConfirmedSeatStatus(null);
+      onSendingChange?.(false);
+      return;
+    } finally {
+      setCheckingSeats(false);
+    }
+
     setSending(true);
     setResults([]);
     setCopiedEmail(null);
@@ -172,6 +218,7 @@ export function BulkInvitePanel({
       }
     } finally {
       setSending(false);
+      onSendingChange?.(false);
     }
   };
 
@@ -258,7 +305,7 @@ export function BulkInvitePanel({
         <button
           type="button"
           onClick={onClose}
-          disabled={sending}
+          disabled={sending || checkingSeats}
           className="shrink-0 disabled:opacity-50"
           style={{ color: 'var(--muted)' }}
           aria-label="Close bulk invite"
@@ -340,6 +387,16 @@ export function BulkInvitePanel({
 
       {step === 'confirm' && (
         <div data-testid="bulk-invite-confirm" className="space-y-3">
+          {preflightNotice && (
+            <div
+              data-testid="bulk-invite-preflight-notice"
+              role="alert"
+              className="rounded-md px-3 py-2 text-[12px]"
+              style={{ background: 'rgba(234,179,8,0.14)', border: '1px solid var(--warning)', color: 'var(--warning)' }}
+            >
+              {preflightNotice}
+            </div>
+          )}
           <div
             data-testid="bulk-invite-seat-summary"
             role={seatCheck.allowed ? undefined : 'alert'}
@@ -478,8 +535,9 @@ export function BulkInvitePanel({
             <button
               type="button"
               data-testid="bulk-invite-back-btn"
-              onClick={() => setStep('input')}
-              className="inline-flex h-9 items-center gap-1.5 rounded-md px-3 text-[12px] font-semibold"
+              disabled={sending || checkingSeats}
+              onClick={() => { setPreflightNotice(''); setStep('input'); }}
+              className="inline-flex h-9 items-center gap-1.5 rounded-md px-3 text-[12px] font-semibold disabled:opacity-50"
               style={{ background: 'var(--surface)', border: '1px solid var(--border)', color: 'var(--foreground)' }}
             >
               <ArrowLeft size={13} />
@@ -488,12 +546,14 @@ export function BulkInvitePanel({
             <button
               type="button"
               data-testid="bulk-invite-send-btn"
-              disabled={!seatCheck.allowed || sending}
+              disabled={!seatCheck.allowed || sending || checkingSeats}
               onClick={handleConfirmSend}
               className="h-9 rounded-md px-4 text-[12px] font-semibold disabled:opacity-50"
               style={{ background: 'var(--accent-fill)', color: 'white' }}
             >
-              Send {activePlan.valid.length} invite{activePlan.valid.length === 1 ? '' : 's'}
+              {checkingSeats
+                ? 'Re-checking seats...'
+                : `Send ${activePlan.valid.length} invite${activePlan.valid.length === 1 ? '' : 's'}`}
             </button>
           </div>
         </div>
@@ -502,7 +562,7 @@ export function BulkInvitePanel({
       {step === 'results' && (
         <div data-testid="bulk-invite-results" className="space-y-3">
           <div className="flex flex-wrap items-center justify-between gap-2 text-[12px]">
-            <p className="font-semibold" style={{ color: 'var(--foreground)' }}>
+            <p aria-live="polite" className="font-semibold" style={{ color: 'var(--foreground)' }}>
               {sending
                 ? `Sending invites (${results.length} of ${activePlan.totalUnique})...`
                 : `Done: ${invitedCount} invited, ${failedCount} skipped or refused.`}

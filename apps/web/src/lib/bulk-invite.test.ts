@@ -7,8 +7,10 @@ import * as bulkInvite from './bulk-invite';
 
 const {
   BULK_INVITE_MAX_ADDRESSES,
+  isValidInviteEmail,
   parseBulkInviteInput,
   evaluateBulkInviteSeats,
+  didPreflightChange,
   classifyInviteError,
   runBulkInvite,
   reconcileUncertainInvites,
@@ -140,13 +142,64 @@ test('evaluateBulkInviteSeats blocks over-limit batches before anything is sent 
   assert.equal(missingCheck.blockedReason, 'seat_status_unavailable');
 });
 
-test('runBulkInvite sends valid rows sequentially, skips invalid rows, and continues across all error codes', async () => {
+test('isValidInviteEmail matches Zod z.string().email() parity', () => {
+  for (const rejected of [
+    'a!b@example.com',
+    'a%b@example.com',
+    'a/b@example.com',
+    'a=b@example.com',
+    'a?b@example.com',
+    'a^b@example.com',
+    'a`b@example.com',
+    'a{b@example.com',
+    '.leading@example.com',
+    'trailing.@example.com',
+    'bad..dot@example.com',
+    'missing@tld',
+  ]) {
+    assert.equal(isValidInviteEmail(rejected), false, `expected invalid: ${rejected}`);
+  }
+
+  for (const accepted of [
+    'Alice.Sato+ops@sub.northstar.example',
+    "o'neil_1-2@northstar.example",
+    `${'a'.repeat(65)}@example.com`,
+    `${'a'.repeat(240)}@sub.example.com`,
+  ]) {
+    assert.equal(isValidInviteEmail(accepted), true, `expected valid: ${accepted}`);
+  }
+});
+
+test('didPreflightChange detects seat and membership changes between confirm and send', () => {
+  const seatsTwoLeft = {
+    hosted: true,
+    seats_in_use: 2,
+    seat_limit: 4,
+    growth_frozen: false,
+    frozen_reason: null,
+  };
+  const planA = parseBulkInviteInput('b@example.com, c@example.com', ['b@example.com']);
+  const evalA = evaluateBulkInviteSeats(planA, 'member', seatsTwoLeft);
+
+  // Another admin deactivates B -> B is no longer an active member, so batch now needs 2 seats instead of 1.
+  const planB = parseBulkInviteInput('b@example.com, c@example.com', []);
+  const evalB = evaluateBulkInviteSeats(planB, 'member', seatsTwoLeft);
+  assert.equal(didPreflightChange(planA, evalA, planB, evalB), true);
+
+  // Another admin uses 1 seat -> seatsLeft drops from 2 to 1.
+  const evalFewerSeats = evaluateBulkInviteSeats(planA, 'member', { ...seatsTwoLeft, seats_in_use: 3 });
+  assert.equal(didPreflightChange(planA, evalA, planA, evalFewerSeats), true);
+
+  // Unchanged snapshot -> false.
+  assert.equal(didPreflightChange(planA, evalA, planA, evalA), false);
+});
+
+test('runBulkInvite sends valid rows sequentially, skips invalid rows, and continues across non-seat error codes', async () => {
   const plan = parseBulkInviteInput(
     [
       'existing@northstar.example',
       'not-an-email',
       'maya@northstar.example',
-      'past-limit@northstar.example',
       'bad-server@northstar.example',
       'protected@northstar.example',
       'dropped@northstar.example',
@@ -171,15 +224,6 @@ test('runBulkInvite sends valid rows sequentially, skips invalid rows, and conti
         user_id: 'user-maya',
         invite_url: 'https://deft.example/invite#token=tok_maya',
         expires_at: '2026-12-16T10:00:00.000Z',
-      },
-    }),
-    'past-limit@northstar.example': async () => ({
-      ok: false,
-      status: 409,
-      body: {
-        error: 'This workspace is using all 4 paid seats.',
-        code: 'SEAT_LIMIT_REACHED',
-        buy_seats_url: 'https://billing.deft.example/seats',
       },
     }),
     'bad-server@northstar.example': async () => ({
@@ -222,23 +266,60 @@ test('runBulkInvite sends valid rows sequentially, skips invalid rows, and conti
   assert.deepEqual(called, [
     'existing@northstar.example',
     'maya@northstar.example',
-    'past-limit@northstar.example',
     'bad-server@northstar.example',
     'protected@northstar.example',
     'dropped@northstar.example',
   ]);
-  assert.ok(progressCounts.length >= 6);
+  assert.ok(progressCounts.length >= 5);
 
   const byEmail = new Map(results.map((r) => [r.email, r]));
   assert.equal(byEmail.get('existing@northstar.example')?.status, 'already_member');
   assert.equal(byEmail.get('not-an-email')?.status, 'invalid');
   assert.equal(byEmail.get('maya@northstar.example')?.status, 'invited');
   assert.equal(byEmail.get('maya@northstar.example')?.inviteUrl, 'https://deft.example/invite#token=tok_maya');
-  assert.equal(byEmail.get('past-limit@northstar.example')?.status, 'seat_limit');
-  assert.equal(byEmail.get('past-limit@northstar.example')?.buySeatsUrl, 'https://billing.deft.example/seats');
   assert.equal(byEmail.get('bad-server@northstar.example')?.status, 'validation_error');
   assert.equal(byEmail.get('protected@northstar.example')?.status, 'forbidden');
   assert.equal(byEmail.get('dropped@northstar.example')?.status, 'uncertain');
+});
+
+test('runBulkInvite stops sending further valid rows once the server refuses for seats', async () => {
+  const plan = parseBulkInviteInput(
+    'maya@northstar.example, omar@northstar.example, priya@northstar.example, not-an-email',
+  );
+  const called: string[] = [];
+
+  const results = await runBulkInvite(plan, 'member', async (email) => {
+    called.push(email);
+    if (email === 'maya@northstar.example') {
+      return {
+        ok: true,
+        status: 201,
+        body: {
+          success: true,
+          invite_url: 'https://deft.example/invite#token=tok_maya',
+          expires_at: '2026-12-16T10:00:00.000Z',
+        },
+      };
+    }
+    return {
+      ok: false,
+      status: 409,
+      body: {
+        error: 'This workspace is using all 4 paid seats.',
+        code: 'SEAT_LIMIT_REACHED',
+        buy_seats_url: 'https://billing.deft.example/seats',
+      },
+    };
+  });
+
+  assert.deepEqual(called, ['maya@northstar.example', 'omar@northstar.example'], 'nothing after seat refusal is sent');
+  const byEmail = new Map(results.map((r) => [r.email, r]));
+  assert.equal(byEmail.get('maya@northstar.example')?.status, 'invited');
+  assert.equal(byEmail.get('omar@northstar.example')?.status, 'seat_limit');
+  assert.equal(byEmail.get('omar@northstar.example')?.buySeatsUrl, 'https://billing.deft.example/seats');
+  assert.equal(byEmail.get('priya@northstar.example')?.status, 'seat_limit');
+  assert.match(byEmail.get('priya@northstar.example')?.message ?? '', /Not sent/);
+  assert.equal(byEmail.get('not-an-email')?.status, 'invalid');
 });
 
 test('reconcileUncertainInvites recovers created invites from Pending invites so no link is ever lost', () => {

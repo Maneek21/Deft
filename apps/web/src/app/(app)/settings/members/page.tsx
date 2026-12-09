@@ -333,6 +333,7 @@ export default function MembersPage() {
   const [filter, setFilter] = useState<(typeof FILTERS)[number]>('all');
   const [showInvite, setShowInvite] = useState(false);
   const [showBulkInvite, setShowBulkInvite] = useState(false);
+  const [bulkInviteBusy, setBulkInviteBusy] = useState(false);
   const [inviteEmail, setInviteEmail] = useState('');
   const [inviteRole, setInviteRole] = useState<string>('member');
   const [inviteLoading, setInviteLoading] = useState(false);
@@ -360,13 +361,29 @@ export default function MembersPage() {
     setInviteSeatsHref(seatsHref);
   };
 
-  const fetchSeats = async (): Promise<SeatStatus | null> => {
+  const refreshBulkPreflight = async () => {
     if (!isAdmin) return null;
     try {
-      const seats = await api.get('/api/members/seats');
-      const nextStatus = seats.ok ? await seats.json() as SeatStatus : null;
-      setSeatStatus(nextStatus);
-      return nextStatus;
+      const [dirRes, seatsRes] = await Promise.all([
+        api.get('/api/members/directory'),
+        api.get('/api/members/seats'),
+      ]);
+      if (!dirRes.ok || !seatsRes.ok) {
+        if (!seatsRes.ok) setSeatStatus(null);
+        return null;
+      }
+      const dirData = await dirRes.json() as DirectoryResponse;
+      const nextSeats = await seatsRes.json() as SeatStatus;
+      setMembers(dirData.members);
+      setInvites(dirData.invites);
+      setSummary(dirData.summary);
+      setSeatStatus(nextSeats);
+      return {
+        seatStatus: nextSeats,
+        existingActiveEmails: dirData.members
+          .filter((member) => member.is_active && member.email)
+          .map((member) => member.email!),
+      };
     } catch {
       setSeatStatus(null);
       return null;
@@ -393,7 +410,12 @@ export default function MembersPage() {
       setLoading(false);
     }
     if (isAdmin) {
-      await fetchSeats();
+      try {
+        const seats = await api.get('/api/members/seats');
+        setSeatStatus(seats.ok ? await seats.json() as SeatStatus : null);
+      } catch {
+        setSeatStatus(null);
+      }
     }
     return latestInvites;
   };
@@ -622,26 +644,30 @@ export default function MembersPage() {
             <div className="flex flex-wrap items-center gap-2">
               <button
                 data-testid="open-bulk-invite-btn"
+                disabled={bulkInviteBusy}
                 onClick={() => {
+                  if (bulkInviteBusy) return;
                   setShowBulkInvite(!showBulkInvite);
                   setShowInvite(false);
                   setShareLink(null);
                   showInviteError('');
                 }}
-                className="inline-flex h-9 shrink-0 items-center justify-center gap-2 whitespace-nowrap rounded-lg px-3 text-[12px] font-semibold"
+                className="inline-flex h-9 shrink-0 items-center justify-center gap-2 whitespace-nowrap rounded-lg px-3 text-[12px] font-semibold disabled:opacity-50"
                 style={{ background: 'var(--surface)', color: 'var(--foreground)', border: '1px solid var(--border)', fontFamily: 'var(--font-heading)' }}
               >
                 <Users size={14} />
                 Bulk invite
               </button>
               <button
+                disabled={bulkInviteBusy}
                 onClick={() => {
+                  if (bulkInviteBusy) return;
                   setShowInvite(!showInvite);
                   setShowBulkInvite(false);
                   setShareLink(null);
                   showInviteError('');
                 }}
-                className="inline-flex h-9 shrink-0 items-center justify-center gap-2 whitespace-nowrap rounded-lg px-3 text-[12px] font-semibold"
+                className="inline-flex h-9 shrink-0 items-center justify-center gap-2 whitespace-nowrap rounded-lg px-3 text-[12px] font-semibold disabled:opacity-50"
                 style={{ background: 'var(--accent-fill)', color: 'white', fontFamily: 'var(--font-heading)' }}
               >
                 <UserPlus size={14} />
@@ -673,13 +699,14 @@ export default function MembersPage() {
           </div>
         )}
 
-        {isAdmin && showBulkInvite && (
+        {isAdmin && (showBulkInvite || bulkInviteBusy) && (
           <BulkInvitePanel
             existingActiveEmails={existingActiveEmails}
             seatStatus={seatStatus}
-            onRefreshSeats={fetchSeats}
+            onRefreshPreflight={refreshBulkPreflight}
             onRefreshDirectory={() => fetchDirectory(selectedId)}
-            onClose={() => setShowBulkInvite(false)}
+            onSendingChange={setBulkInviteBusy}
+            onClose={() => { if (!bulkInviteBusy) setShowBulkInvite(false); }}
           />
         )}
 

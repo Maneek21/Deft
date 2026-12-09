@@ -86,29 +86,14 @@ export type PendingInviteRef = {
   status: 'pending' | 'accepted' | 'expired';
 };
 
-const LOCAL_PART_RE = /^[a-z0-9.!#$%&'*+/=?^_`{|}~-]+$/;
-const DOMAIN_LABEL_RE = /^[a-z0-9](?:[a-z0-9-]*[a-z0-9])?$/;
-const TLD_RE = /^[a-z]{2,}$/;
+// Exact match to Zod v4 `z.string().email()` (`apps/api/src/routes/members.ts`).
+const ZOD_EMAIL_RE =
+  /^(?:[a-z0-9_'+\-]+\.)*[a-z0-9_'+\-]*[a-z0-9_+-]@(?:[a-z0-9][a-z0-9\-]*\.)+[a-z]{2,}$/;
 
 export function isValidInviteEmail(value: string): boolean {
   const normalized = value.trim().toLowerCase();
-  if (!normalized || normalized.length > 254) return false;
-  const atIndex = normalized.indexOf('@');
-  if (atIndex <= 0 || atIndex !== normalized.lastIndexOf('@')) return false;
-
-  const local = normalized.slice(0, atIndex);
-  const domain = normalized.slice(atIndex + 1);
-  if (local.length > 64 || domain.length < 3 || domain.length > 253) return false;
-  if (local.startsWith('.') || local.endsWith('.') || local.includes('..')) return false;
-  if (!LOCAL_PART_RE.test(local)) return false;
-
-  const labels = domain.split('.');
-  if (labels.length < 2) return false;
-  for (const label of labels) {
-    if (!label || label.length > 63 || !DOMAIN_LABEL_RE.test(label)) return false;
-  }
-  const tld = labels[labels.length - 1]!;
-  return TLD_RE.test(tld);
+  if (!normalized) return false;
+  return ZOD_EMAIL_RE.test(normalized);
 }
 
 export function parseBulkInviteInput(
@@ -358,6 +343,23 @@ export function classifyInviteError(
   };
 }
 
+export function didPreflightChange(
+  previousPlan: BulkInvitePlan,
+  previousEvaluation: BulkInviteSeatEvaluation,
+  nextPlan: BulkInvitePlan,
+  nextEvaluation: BulkInviteSeatEvaluation,
+): boolean {
+  return (
+    previousPlan.newValidCount !== nextPlan.newValidCount ||
+    previousPlan.alreadyMemberCount !== nextPlan.alreadyMemberCount ||
+    previousEvaluation.allowed !== nextEvaluation.allowed ||
+    previousEvaluation.blockedReason !== nextEvaluation.blockedReason ||
+    previousEvaluation.seatsNeeded !== nextEvaluation.seatsNeeded ||
+    previousEvaluation.seatsLeft !== nextEvaluation.seatsLeft ||
+    previousEvaluation.seatLimit !== nextEvaluation.seatLimit
+  );
+}
+
 export async function runBulkInvite(
   plan: BulkInvitePlan,
   role: BulkInviteRole,
@@ -365,6 +367,12 @@ export async function runBulkInvite(
   onProgress?: (results: BulkInviteRowResult[]) => void,
 ): Promise<BulkInviteRowResult[]> {
   const results: BulkInviteRowResult[] = [];
+  let seatStop: {
+    status: 'seat_limit' | 'seat_frozen';
+    code: string;
+    message: string;
+    buySeatsUrl: string | null;
+  } | null = null;
 
   for (const row of plan.rows) {
     if (row.status === 'invalid') {
@@ -377,6 +385,21 @@ export async function runBulkInvite(
         expiresAt: null,
         pendingInviteId: null,
         buySeatsUrl: null,
+      });
+      onProgress?.([...results]);
+      continue;
+    }
+
+    if (seatStop) {
+      results.push({
+        email: row.email,
+        status: seatStop.status,
+        code: seatStop.code,
+        message: seatStop.message,
+        inviteUrl: null,
+        expiresAt: null,
+        pendingInviteId: null,
+        buySeatsUrl: seatStop.buySeatsUrl,
       });
       onProgress?.([...results]);
       continue;
@@ -425,6 +448,17 @@ export async function runBulkInvite(
           expiresAt: null,
           pendingInviteId: null,
         });
+        if (role !== 'guest' && (classified.status === 'seat_limit' || classified.status === 'seat_frozen')) {
+          seatStop = {
+            status: classified.status,
+            code: classified.code ?? (classified.status === 'seat_limit' ? 'SEAT_LIMIT_REACHED' : 'SEAT_GROWTH_FROZEN'),
+            message:
+              classified.status === 'seat_limit'
+                ? 'Not sent: workspace seat limit reached'
+                : 'Not sent: adding people is paused',
+            buySeatsUrl: classified.buySeatsUrl,
+          };
+        }
       }
     } catch {
       const classified = classifyInviteError(0, null);
