@@ -9,6 +9,7 @@ import { extractLegacyAttachmentIds, MAX_MESSAGE_ATTACHMENTS } from '../lib/mess
 import { stagedAttachmentExpiry } from '../lib/attachment-retention.js';
 import { releaseScheduledMessageAttachments } from '../lib/scheduled-message-cancel.js';
 import { WorkspaceLimitError, assertScheduleRoom, limitResponse } from '../lib/workspace-limits.js';
+import { isMessageTooLong, MESSAGE_TOO_LONG_RESPONSE } from '@deft/shared';
 
 export const scheduledRoutes = new Hono();
 
@@ -24,6 +25,7 @@ scheduledRoutes.post('/', async (c) => {
   const body = await c.req.json();
   const parsed = scheduleSchema.safeParse(body);
   if (!parsed.success) return c.json({ error: 'Invalid input', code: 'VALIDATION_ERROR' }, 400);
+  if (isMessageTooLong(parsed.data.content)) return c.json(MESSAGE_TOO_LONG_RESPONSE, 400);
 
   const scheduledFor = new Date(parsed.data.scheduled_for);
   if (isNaN(scheduledFor.getTime()) || scheduledFor <= new Date()) {

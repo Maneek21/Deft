@@ -4,7 +4,7 @@ import { and, desc, eq, getTableColumns, inArray, or, sql } from 'drizzle-orm';
 import { db } from '../db.js';
 import { z } from 'zod';
 import { projectNameSchema } from '../input-text.js';
-import { NativeMentionSourceSchema, nativeMentionToken } from '@deft/shared';
+import { isMessageTooLong, MESSAGE_TOO_LONG_ERROR, NativeMentionSourceSchema, nativeMentionToken } from '@deft/shared';
 import { searchNativeMentions, publishNativeMentions, enqueueNativeMentionPublication } from '../native-mentions.js';
 import { nativeNotificationAccessSql } from '../native-mention-visibility.js';
 import { withoutUnverifiableReplyText } from '../reply-notification-text.js';
@@ -2512,6 +2512,7 @@ export async function humanMessagePost(args: { space_id?: string; content?: stri
   const spaceId = args.space_id;
   const rawContent = args.content?.trim();
   if (!rawContent) return errorResult('message_post requires content');
+  if (isMessageTooLong(rawContent)) return errorResult(MESSAGE_TOO_LONG_ERROR);
   const result = await withIdempotency('message_post', args, ctx, async () => {
     if (!(await userCanSeeSpace(ctx, spaceId))) return errorResult('message_post: space not found or not visible to user');
     if (!(await userIsSpaceMember(ctx, spaceId))) return errorResult('message_post: user is not a member of this space');
@@ -2574,6 +2575,7 @@ export async function humanSendMessage(args: HumanSendMessageArgs, ctx: HumanToo
   if (scopeError) return scopeError;
   const rawContent = args.content?.trim();
   if (!rawContent) return errorResult('send_message requires content');
+  if (isMessageTooLong(rawContent)) return errorResult(MESSAGE_TOO_LONG_ERROR);
 
   const result = await withIdempotency('send_message', args, ctx, async () => {
     // Same mention normalisation as the web route, before any write (including
