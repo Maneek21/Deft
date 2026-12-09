@@ -326,8 +326,9 @@ async function verifyManifest(version: VersionRow): Promise<DeftModuleManifestV1
 /** Records of an App without a search block, saved before such records were
  * searched by their title (moduleCollectionTitleFieldKey), have an empty
  * search title. Give each its title once, in batches, keeping its revision
- * and when it was last edited. A record saved meanwhile is skipped: its save
- * already gave it a title. Returns how many records it updated. */
+ * and when it was last edited. A record saved or revalidated by an App update
+ * meanwhile is skipped: that save already gave it a title. Returns how many
+ * records it updated. */
 export async function backfillDefaultModuleRecordSearch(batchSize = 500): Promise<number> {
   const manifests = new Map<string, DeftModuleManifestV1 | null>();
   let afterId = '';
@@ -345,6 +346,8 @@ export async function backfillDefaultModuleRecordSearch(batchSize = 500): Promis
       .limit(batchSize);
     if (rows.length === 0) return updated;
     for (const { record, version } of rows) {
+      // A record not yet checked against the active version is left to the App update that does.
+      if (record.validated_version_id !== version.id) continue;
       if (!manifests.has(version.id)) manifests.set(version.id, await verifyManifest(version).catch(() => null));
       const manifest = manifests.get(version.id);
       let projection: ReturnType<typeof projectModuleRecordSearch> = null;
@@ -363,6 +366,7 @@ export async function backfillDefaultModuleRecordSearch(batchSize = 500): Promis
         eq(moduleRecords.org_id, record.org_id),
         eq(moduleRecords.id, record.id),
         eq(moduleRecords.revision, record.revision),
+        eq(moduleRecords.validated_version_id, version.id),
         eq(moduleRecords.search_title, ''),
       )).returning({ id: moduleRecords.id });
       updated += saved.length;
@@ -2060,10 +2064,31 @@ async function assertModuleLifecycleNotOwnedByApp(
   }
 }
 
+/** Without a search block, records are named and found by a title field
+ * (moduleCollectionTitleFieldKey). An App update that still has no search
+ * block must not hand that to another field, such as a new "Name" field or a
+ * new first field: every record would lose its name. */
+function assertDefaultTitleFieldsKept(current: DeftModuleManifestV1, next: DeftModuleManifestV1): void {
+  for (const nextCollection of next.collections) {
+    const currentCollection = current.collections.find((item) => item.key === nextCollection.key);
+    if (!currentCollection || currentCollection.search || nextCollection.search) continue;
+    const from = moduleCollectionTitleFieldKey(currentCollection);
+    const to = moduleCollectionTitleFieldKey(nextCollection);
+    if (from !== to) {
+      throw new ModuleError(
+        `An App update cannot change the field that names ${nextCollection.key} records (${from} to ${to})`,
+        'MODULE_VALIDATION_ERROR',
+        409,
+      );
+    }
+  }
+}
+
 function assertStrictlyAdditiveAppModuleUpgrade(
   current: DeftModuleManifestV1,
   next: DeftModuleManifestV1,
 ): void {
+  assertDefaultTitleFieldsKept(current, next);
   const equal = (left: unknown, right: unknown) => (
     JSON.stringify(stableValue(left)) === JSON.stringify(stableValue(right))
   );
@@ -2395,6 +2420,7 @@ export async function upgradeModuleInstallationToManifest(
         409,
       );
     }
+    assertDefaultTitleFieldsKept(parseDeftModuleManifest(current.version.manifest), manifest);
 
     const records = await tx
       .select()

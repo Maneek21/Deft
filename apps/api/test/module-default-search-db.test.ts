@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
 import test, { after } from 'node:test';
 import { and, eq } from 'drizzle-orm';
-import { moduleRecords, orgMembers, orgs, users } from '@deft/db/schema';
+import { moduleRecords, moduleVersions, orgMembers, orgs, users } from '@deft/db/schema';
 import { db, closeDb } from '../src/lib/db.js';
 import {
   backfillDefaultModuleRecordSearch,
@@ -10,7 +10,9 @@ import {
   humanModuleActor,
   installModuleFromManifest,
   updateModuleRecord,
+  upgradeModuleInstallationToManifest,
 } from '../src/lib/module-service.js';
+import { ModuleError } from '../src/lib/module-errors.js';
 import { searchAuthorizedModuleResources } from '../src/lib/resource-search-service.js';
 import { safeTestDatabaseUrl } from './fixtures/safe-test-database.js';
 
@@ -126,4 +128,43 @@ test('records saved before are given their title once, keeping revision and last
   const [again] = await db.select().from(moduleRecords).where(and(eq(moduleRecords.org_id, orgId), eq(moduleRecords.id, record.id)));
   assert.equal(again!.search_title, 'Sandpiper Rose');
   assert.equal(again!.revision, before!.revision);
+});
+
+test('an App update that would hand the title to another field is refused; other additions are not', { skip: !canRun }, async () => {
+  const { actor, installed, create } = await seed();
+  await create({ code: 'BT-30', name: 'Pintail Star' });
+  const next = (version: string, fields: typeof manifest.collections[0]['fields']) => ({
+    ...manifest, version, collections: [{ ...manifest.collections[0]!, fields }],
+  });
+  // A new text field labelled "Title" ahead of "name" would take over the title.
+  const takeover = next('1.1.0', [
+    manifest.collections[0]!.fields[0]!,
+    { key: 'heading', label: 'Title', type: 'text' },
+    ...manifest.collections[0]!.fields.slice(1),
+  ]);
+  await assert.rejects(
+    upgradeModuleInstallationToManifest(actor, manifest.slug, takeover, { source: 'sideloaded', expected_active_manifest_digest: installed.manifest_digest }),
+    (error: unknown) => error instanceof ModuleError && error.code === 'MODULE_VALIDATION_ERROR' && error.status === 409
+      && error.message === 'An App update cannot change the field that names boats records (name to heading)',
+  );
+  // A new optional field after them is fine, and records stay found by name.
+  const added = next('1.1.0', [...manifest.collections[0]!.fields, { key: 'colour', label: 'Colour', type: 'text' }]);
+  await upgradeModuleInstallationToManifest(actor, manifest.slug, added, { source: 'sideloaded', expected_active_manifest_digest: installed.manifest_digest });
+  assert.deepEqual(await titles(actor, 'Pintail'), ['Pintail Star']);
+});
+
+test('the backfill leaves a record not yet checked against the active version to the App update', { skip: !canRun }, async () => {
+  const { orgId, actor, create } = await seed();
+  const record = await create({ name: 'Shearwater Blue' });
+  // As if an App update were revalidating it right now: it points at a version that is not yet active.
+  const [stored] = await db.select().from(moduleRecords).where(and(eq(moduleRecords.org_id, orgId), eq(moduleRecords.id, record.id)));
+  const [active] = await db.select().from(moduleVersions).where(and(eq(moduleVersions.org_id, orgId), eq(moduleVersions.id, stored!.validated_version_id)));
+  const pendingVersionId = randomUUID();
+  await db.insert(moduleVersions).values({ ...active!, id: pendingVersionId, version: '9.9.9', is_active: false, activated_at: null });
+  await db.update(moduleRecords).set({ search_title: '', search_text: '', validated_version_id: pendingVersionId })
+    .where(and(eq(moduleRecords.org_id, orgId), eq(moduleRecords.id, record.id)));
+  await backfillDefaultModuleRecordSearch();
+  const [row] = await db.select().from(moduleRecords).where(and(eq(moduleRecords.org_id, orgId), eq(moduleRecords.id, record.id)));
+  assert.equal(row!.search_title, '');
+  assert.deepEqual(await titles(actor, 'Shearwater'), []);
 });
