@@ -384,3 +384,29 @@ test('a room read up to its newest message shows nothing unread, to the microsec
   await readRoomThrough(rooms.design, id);
   assert.equal((await benUnread()).get(rooms.design), undefined, 'read up to it: nothing unread on the next load');
 });
+
+test('a message in the same millisecond as the one read up to, but after it, is still pushed', async (t) => {
+  if (unavailable) return t.skip(unavailable);
+  const shown = await message(rooms.design, '@Ben first in the millisecond.');
+  const after = await message(rooms.design, '@Ben second in the same millisecond.');
+  const parent = await message(rooms.design, 'Thread in the same millisecond');
+  const replyShown = await message(rooms.design, '@Ben reply one.', parent);
+  const replyAfter = await message(rooms.design, '@Ben reply two.', parent);
+  const set = (id: string, micros: number) => q(`UPDATE messages SET created_at = date_trunc('milliseconds', timezone('utc', now())) + interval '2 minutes'
+    + make_interval(secs => $2::float / 1000000) WHERE id=$1`, [id, micros]);
+  await set(shown, 456); await set(after, 457); await set(replyShown, 456); await set(replyAfter, 457);
+  const shownDelivery = await queued({ type: 'message', id: shown });
+  const afterDelivery = await queued({ type: 'message', id: after });
+  const replyShownDelivery = await queued({ type: 'message', id: replyShown });
+  const replyAfterDelivery = await queued({ type: 'message', id: replyAfter });
+  await readRoomThrough(rooms.design, shown);
+  await readThreadThrough(parent, replyShown);
+  let before = sends.length;
+  await expectHeld(await send(shownDelivery), before, shownDelivery);
+  before = sends.length;
+  await expectHeld(await send(replyShownDelivery), before, replyShownDelivery);
+  before = sends.length;
+  expectPushed(t, await send(afterDelivery), before);
+  before = sends.length;
+  expectPushed(t, await send(replyAfterDelivery), before);
+});

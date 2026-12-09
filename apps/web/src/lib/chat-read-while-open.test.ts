@@ -180,10 +180,10 @@ test('the channel view and the thread panel both listen for every activity event
     assert.match(source, /window\.removeEventListener\(CHAT_SHOWN_EVENT, onShown\);/, file);
   }
   assert.match(readFileSync(new URL('../components/space-chat.tsx', import.meta.url), 'utf8'),
-    /const newest = newestShown\(read\.messages\);\s+if \(newest\) announceShown\(window, \{ kind: 'room', key: spaceId, messageId: newest \}\);/,
+    /const newest = newestShown\(read\.messages\);\s+if \(newest\) announceShown\(window, \{ kind: 'room', key: spaceId, messageId: newest\.id, createdAt: newest\.createdAt \}\);/,
     'the room catch-up announces what it put on screen');
   assert.match(readFileSync(new URL('../components/thread-panel.tsx', import.meta.url), 'utf8'),
-    /const newestReply = newestShown\(fetched, \{ replies: true \}\);\s+if \(newestReply\) announceShown\(window, \{ kind: 'thread', key: messageId, messageId: newestReply \}\);/,
+    /const newestReply = newestShown\(fetched, \{ replies: true \}\);\s+if \(newestReply\) announceShown\(window, \{ kind: 'thread', key: messageId, messageId: newestReply\.id, createdAt: newestReply\.createdAt \}\);/,
     'the thread catch-up announces what it put on screen');
 });
 
@@ -192,8 +192,9 @@ test('messages put on screen by a reconnect catch-up are read like arrivals, by 
     { id: 'a', created_at: '2026-12-09T10:00:00.000Z' },
     { id: 'reply', created_at: '2026-12-09T10:00:09.000Z', parent_id: 'a' },
     { id: 'b', created_at: '2026-12-09T10:00:05.000Z' },
-  ]), 'b', 'a room counts its own messages, not thread replies');
-  assert.equal(newestShown([{ id: 'r1', created_at: '2026-12-09T10:00:00.000Z', parent_id: 'p' }, { id: 'r2', created_at: '2026-12-09T10:00:01.000Z', parent_id: 'p' }], { replies: true }), 'r2');
+  ])?.id, 'b', 'a room counts its own messages, not thread replies');
+  assert.deepEqual(newestShown([{ id: 'r1', created_at: '2026-12-09T10:00:00.000Z', parent_id: 'p' }, { id: 'r2', created_at: '2026-12-09T10:00:01.000Z', parent_id: 'p' }], { replies: true }),
+    { id: 'r2', createdAt: '2026-12-09T10:00:01.000Z' });
   assert.equal(newestShown([]), null);
 
   const seen: Event[] = [];
@@ -208,4 +209,19 @@ test('messages put on screen by a reconnect catch-up are read like arrivals, by 
   assert.deepEqual(marks, [], 'idle: a caught-up message stays unread');
   reader.interacted();
   assert.deepEqual(throughs, ['design:b'], 'the first interaction reads up to it');
+});
+
+test('a catch-up announced after a newer live message never moves the reader back', () => {
+  const { marks, throughs, reader, idle, tick } = harness('design');
+  idle(ACTIVE_WINDOW_MS + 1);
+  reader.arrived('design', 'B', '2026-12-09T10:00:05.000Z');
+  // The reconnect read started before B and ends at A.
+  reader.arrived('design', 'A', '2026-12-09T10:00:01.000Z');
+  assert.deepEqual(marks, []);
+  reader.interacted();
+  assert.deepEqual(throughs, ['design:B'], 'read up to B, the newest on screen');
+  reader.arrived('design', 'C', '2026-12-09T10:00:09.000Z');
+  reader.arrived('design', 'D');
+  tick();
+  assert.equal(throughs.at(-1), 'design:D', 'a live message with no time is still taken as the newest');
 });
