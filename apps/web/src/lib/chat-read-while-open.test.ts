@@ -225,3 +225,14 @@ test('a catch-up announced after a newer live message never moves the reader bac
   tick();
   assert.equal(throughs.at(-1), 'design:D', 'a live message with no time is still taken as the newest');
 });
+
+test('messages in the same millisecond are all read up to, whatever order they were announced in', () => {
+  const { throughs, reader, idle } = harness('design');
+  idle(ACTIVE_WINDOW_MS + 1);
+  const sameMillisecond = '2026-12-09T10:00:05.000Z';
+  reader.arrived('design', 'B', sameMillisecond);
+  reader.arrived('design', 'A', sameMillisecond);
+  reader.arrived('design', 'B', sameMillisecond);
+  reader.interacted();
+  assert.deepEqual(throughs, ['design:B', 'design:A'], 'both sent: the server keeps whichever is really last');
+});
