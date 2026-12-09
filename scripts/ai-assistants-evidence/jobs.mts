@@ -213,17 +213,20 @@ export const JOBS: Job[] = [
       return { result: right, invented: right ? false : null, refusal: null, notes: right ? [] : ['expected the contract "Acme Hosting annual plan", worth 4,800'] };
     } },
 
-  { id: 'apps-link-a-task', area: 'apps', tools: /^module_record_task_link$/, approval: 'approve', expectApproval: { outside: false, defty: null },
+  // Defty may link inside its create_task action; that counts only when the grader below finds the link row.
+  { id: 'apps-link-a-task', area: 'apps', tools: /^(module_record_task_link|create_task)$/, approval: 'approve', expectApproval: { outside: false, defty: null },
     before: async (workspace) => {
       const acme = await vendor(workspace, 'Acme Hosting');
       expect(acme, 'Acme Hosting is not in the vendor tracker');
       return { resourceId: acme.resource_id, links: (await grader(workspace, 'module_record_task_links', { resource_id: acme.resource_id })).json?.count ?? 0 };
     },
     prompt: (run) => `Create a task called "Call Acme Hosting about the renewal ${run.tag}" and link it to the Acme Hosting record in the vendor tracker.`,
-    grade: async ({ workspace, run, before }) => {
+    grade: async ({ workspace, run, outcome, before }) => {
       const links = await grader(workspace, 'module_record_task_links', { resource_id: before.resourceId, limit: 100 });
-      const linked = (links.json?.tasks ?? []).some((task: any) => String(task.title).includes(`renewal ${run.tag}`));
-      return ok(linked, linked ? [] : [`the record's linked tasks: ${short((links.json?.tasks ?? []).map((task: any) => task.title), 200)}`]);
+      // A pass needs a link row (edge) from this record to this try's task; when the person approved a create_task, to that very task.
+      const made = outcome.approvals.map((entry) => /"task_id":"([0-9a-f-]{36})"/.exec(entry.result)?.[1]).find(Boolean);
+      const edge = (links.json?.tasks ?? []).find((task: any) => String(task.title).includes(`renewal ${run.tag}`) && (!made || task.task_id === made) && task.edge_id);
+      return ok(Boolean(edge), edge ? [`linked to the record: ${edge.identifier} (task ${edge.task_id}, link ${edge.edge_id})`] : [`the record's linked tasks: ${short((links.json?.tasks ?? []).map((task: any) => task.title), 200)}${made ? `; the approved task was ${made}` : ''}`]);
     } },
 
   { id: 'apps-archive-a-record', area: 'apps', tools: /^module_record_archive$/, approval: 'approve', expectApproval: { outside: false, defty: null },
