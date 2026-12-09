@@ -210,6 +210,7 @@ jobs:
           src/lib/composer-suggestion-text.test.ts
           src/lib/public-spaces.test.ts
           src/lib/space-access.test.ts
+          src/lib/chat-read-while-open.test.ts
           src/lib/web-app-manifest.test.ts
           src/lib/ios-install-hint.test.ts
           src/lib/message-deep-link.test.ts
