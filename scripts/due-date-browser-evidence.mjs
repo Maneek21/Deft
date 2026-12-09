@@ -173,9 +173,9 @@ async function dashboardToday(page, where, { todayTitle, overdueTitle, label }) 
     await page.evaluate(() => Intl.DateTimeFormat().resolvedOptions().timeZone) === (where.includes('Kolkata') ? 'Asia/Kolkata' : 'America/New_York'));
   const todayRow = await itemText(page, todayTitle, widget);
   check(`${where}: Today lists "${todayTitle}" (due ${fixture.today}) as ${monthDay(fixture.today)}, not Overdue`,
-    todayRow.includes(monthDay(fixture.today)) && !/Overdue/.test(todayRow), todayRow);
+    todayRow.includes(monthDay(fixture.today)) && !/overdue/i.test(todayRow), todayRow);
   const overdueRow = await itemText(page, overdueTitle, widget);
-  check(`${where}: Today lists "${overdueTitle}" (due ${fixture.days.minus1}) as Overdue`, /Overdue/.test(overdueRow), overdueRow);
+  check(`${where}: Today lists "${overdueTitle}" (due ${fixture.days.minus1}) as Overdue`, /overdue/i.test(overdueRow), overdueRow);
   const widgetText = (await widget.innerText()).replace(/\s+/g, ' ');
   check(`${where}: Today does not list a task due tomorrow or later`,
     [T[4], T[7], T[8], T[1]].every((title) => !widgetText.includes(title)), widgetText);
