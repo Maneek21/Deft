@@ -103,19 +103,27 @@ const RULES: Rule[] = [
 
 // Placeholders written by an earlier rule or an earlier pass are set aside
 // while the rules run, so no rule matches the text inside one. Applying the
-// rules to text they already cleaned then leaves it as it is.
+// rules to text they already cleaned then leaves it as it is. The stand-in
+// prefix is chosen so it never occurs anywhere in the caller's input.
 const PLACEHOLDER = /\[\[REDACTED: [a-z-]+\]\]/g;
-const SET_ASIDE = /\uE000(\d+)\uE001/g;
+
+function unusedStandInPrefix(body: string): string {
+  let prefix = '\uE000';
+  while (body.includes(prefix)) prefix += '_';
+  return prefix;
+}
 
 export function sanitizeSkillBody(body: string): SanitizeResult {
+  const prefix = unusedStandInPrefix(body);
+  const standInPattern = new RegExp(`${prefix}(\\d+)\\uE001`, 'g');
   const kept: string[] = [];
   const setAside = (text: string) =>
     text.replace(PLACEHOLDER, (placeholder) => {
       kept.push(placeholder);
-      return `\uE000${kept.length - 1}\uE001`;
+      return `${prefix}${kept.length - 1}\uE001`;
     });
   const restore = (text: string) =>
-    text.replace(SET_ASIDE, (whole, index: string) => kept[Number(index)] ?? whole);
+    text.replace(standInPattern, (whole, index: string) => kept[Number(index)] ?? whole);
 
   const masked = setAside(body);
   const findings: SanitizeFinding[] = [];

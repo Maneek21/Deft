@@ -209,6 +209,10 @@ describe('warning-only text is cleaned, and stored text is cleaned on read', () 
     assert.equal(sanitizeSkillBody(cleaned).sanitized, cleaned);
     assert.deepEqual(applySkillTextRulesToWrite({ description: cleaned }), { ok: true, description: cleaned, agent_config: undefined });
     assert.equal(sanitizeSkillForRead({ description: cleaned }).description, cleaned);
+
+    const withPrivateUseChars = '\uE0001\uE001 \uE000_0\uE001 \uE0000\uE001 [[REDACTED: safe]]';
+    assert.equal(sanitizeSkillBody(withPrivateUseChars).sanitized, withPrivateUseChars);
+    assert.equal(sanitizeSkillBody(sanitizeSkillBody(withPrivateUseChars).sanitized).sanitized, withPrivateUseChars);
   });
 
   test('heartbeat checklist items from a stored skill are cleaned', () => {
