@@ -4,6 +4,7 @@ import { useEffect, useRef, useState } from 'react';
 import { AlertCircle, Headphones, X } from 'lucide-react';
 import type { HuddleRing } from '@/hooks/use-huddle';
 import type { HuddleClientError } from '@/lib/huddle-types';
+import { huddleErrorTitle } from '@/lib/huddle-call';
 
 const AUTO_DISMISS_MS = 15000;
 
@@ -233,7 +234,7 @@ export function HuddleErrorToast({
         <AlertCircle size={20} className="mt-0.5 flex-shrink-0" style={{ color: 'var(--status-red, #ef4444)' }} />
         <div className="min-w-0 flex-1">
           <p className="text-[12px] font-semibold" style={{ color: 'var(--text-primary)' }}>
-            Huddle unavailable
+            {huddleErrorTitle(error.source)}
           </p>
           <p className="mt-0.5 text-[11px]" style={{ color: 'var(--text-secondary)' }}>
             {error.message}

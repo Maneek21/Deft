@@ -82,3 +82,8 @@ export function hasLiveVideo(stream: { getVideoTracks(): VideoTrackLike[] } | nu
   if (!stream) return false;
   return stream.getVideoTracks().some((t) => t.readyState === 'live' && !t.muted && t.enabled);
 }
+
+/** The error toast's title: a camera problem leaves the call running, so it is not "Huddle unavailable". */
+export function huddleErrorTitle(source: 'microphone' | 'camera' | 'connection' | 'server' | 'state'): string {
+  return source === 'camera' ? 'Camera unavailable' : 'Huddle unavailable';
+}

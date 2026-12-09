@@ -10,6 +10,7 @@ import {
   callStatusText,
   cameraErrorMessage,
   formatCallDuration,
+  huddleErrorTitle,
   hasLiveVideo,
   HUDDLE_CAMERA_UNSUPPORTED,
   HUDDLE_CANT_CONNECT_HELP,
@@ -169,4 +170,11 @@ test('hasLiveVideo is true only for a live, unmuted, enabled video track', () =>
     { readyState: 'ended', muted: false, enabled: true },
     { readyState: 'live', muted: false, enabled: true },
   )), true);
+});
+
+test('a camera problem is titled as one, since the call carries on; other problems keep the huddle title', () => {
+  assert.equal(huddleErrorTitle('camera'), 'Camera unavailable');
+  for (const source of ['microphone', 'connection', 'server', 'state'] as const) {
+    assert.equal(huddleErrorTitle(source), 'Huddle unavailable');
+  }
 });

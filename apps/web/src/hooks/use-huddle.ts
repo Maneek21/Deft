@@ -357,6 +357,7 @@ export function useHuddle(enabled: boolean, selfUserId: string | null = null) {
       pendingRef.current = null;
       setBusy(false);
       setError(null);
+      participantCountRef.current = data.participants.length;
       setState(prev => ({
         ...prev,
         active: true,
@@ -376,6 +377,8 @@ export function useHuddle(enabled: boolean, selfUserId: string | null = null) {
 
     const onUserJoined = (data: { huddle_id: string; user_id: string; participants: HuddleParticipant[] }) => {
       if (huddleIdRef.current !== data.huddle_id) return;
+      // Kept current here, not after the render: a camera being turned on right now reads it (toggleCamera).
+      participantCountRef.current = data.participants.length;
       setState(prev => {
         if (prev.huddleId !== data.huddle_id) return prev;
         return { ...prev, participants: data.participants };
@@ -392,6 +395,7 @@ export function useHuddle(enabled: boolean, selfUserId: string | null = null) {
 
     const onUserLeft = (data: { huddle_id: string; user_id: string; participants: HuddleParticipant[] }) => {
       if (huddleIdRef.current !== data.huddle_id) return;
+      participantCountRef.current = data.participants.length;
       setState(prev => {
         if (prev.huddleId !== data.huddle_id) return prev;
         return { ...prev, participants: data.participants };
@@ -699,7 +703,13 @@ export function useHuddle(enabled: boolean, selfUserId: string | null = null) {
       }
       // The call ended or changed while the browser asked for the camera.
       if (streamRef.current !== stream || !activeRef.current) {
-        track.stop();
+        camera.getTracks().forEach(t => t.stop());
+        return;
+      }
+      // A fifth person may have joined while the browser asked: the limit is checked again before anything is sent.
+      if (!videoAllowed(participantCountRef.current)) {
+        camera.getTracks().forEach(t => t.stop());
+        reportError('camera', videoLimitMessage(participantCountRef.current));
         return;
       }
       stream.addTrack(track);
