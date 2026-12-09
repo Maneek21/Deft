@@ -722,7 +722,8 @@ messageRoutes.post('/:spaceId', async (c) => {
             .map((member) => ({
             org_id: user.org_id,
             user_id: member.user_id,
-            type: 'message' as const,
+            // A broadcast notice is a mention: it passes "Mentions only" and lands in Needs you.
+            type: promoted.has(member.user_id) ? 'mention' as const : 'message' as const,
             title,
             body: plainContent,
             link,
