@@ -28,8 +28,29 @@ export function parseMentions(content: string): { userIds: string[]; here: boole
     if (userId) userIds.add(userId);
   }
 
-  if (content.includes('@here')) here = true;
-  if (content.includes('@all')) all = true;
+  for (const id of BROADCAST_IDS) userIds.delete(id);
+  ({ here, all } = parseBroadcast(content));
 
   return { userIds: Array.from(userIds), here, all };
+}
+
+const BROADCAST_IDS = ['here', 'all', 'channel'];
+
+/**
+ * @here / @all from either composer: the legacy token (<@here|here>) or plain
+ * text. Plain text counts only as a word of its own: never inside code, and
+ * never inside an address such as ops@here.com. @channel is an alias of @all.
+ */
+export function parseBroadcast(content: string): { here: boolean; all: boolean } {
+  const text = content
+    .replace(/```[\s\S]*?```|`[^`\n]*`/g, ' ')
+    .replace(/<(pre|code)\b[\s\S]*?<\/\1\s*>/gi, ' ')
+    .replace(/<@(here|all|channel)\|[^>]*>/gi, ' @$1 ')
+    .replace(/<[^>]*>/g, ' ')
+    .replace(/&nbsp;/gi, ' ');
+  const found = new Set(Array.from(
+    text.matchAll(/(?<![\p{L}\p{N}_@.+-])@(here|all|channel)(?![\p{L}\p{N}_@-]|\.[\p{L}\p{N}])/giu),
+    (match) => match[1]!.toLowerCase(),
+  ));
+  return { here: found.has('here'), all: found.has('all') || found.has('channel') };
 }

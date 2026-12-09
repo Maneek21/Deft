@@ -581,7 +581,7 @@ export function SpaceChat({
   const { user, sessionCacheScope } = useAuth();
   const router = useRouter();
   const deftyWork = useDeftyWorking(spaceId, sessionCacheScope);
-  const { setThreadMessage, markSpaceRead, presence, spaces, orgMembers, startHuddle, joinHuddleBySpace, huddleSpaceId, huddleBusy, activeHuddles, openDmWith } = useChatContext();
+  const { setThreadMessage, markSpaceRead, presence, spaces, refreshSpaces, orgMembers, startHuddle, joinHuddleBySpace, huddleSpaceId, huddleBusy, activeHuddles, openDmWith } = useChatContext();
   const [messages, setMessages] = useState<Message[]>([]);
   const messageEventScopeRef = useRef(new ChatMessageEventScope());
   useLayoutEffect(() => messageEventScopeRef.current.commit(spaceId, sessionCacheScope), [spaceId, sessionCacheScope]);
@@ -627,6 +627,7 @@ export function SpaceChat({
   const [quotedMessage, setQuotedMessage] = useState<{ userName: string; content: string } | null>(null);
   const [profileCard, setProfileCard] = useState<{ userId: string; rect: { top: number; left: number; bottom: number } } | null>(null);
   const [isMuted, setIsMuted] = useState(false);
+  const [notifyLevel, setNotifyLevel] = useState('all');
   // Mirror mute state to the slash-menu's chat-mute-toggle command so its
   // label + dispatched action match what the user actually expects.
   useEffect(() => { setCurrentSpaceMuted(isMuted); }, [isMuted]);
@@ -872,7 +873,9 @@ export function SpaceChat({
   // Sync mute status from spaces list
   useEffect(() => {
     const space = spaces.find(s => s.id === spaceId);
-    setIsMuted(!!space?.is_muted);
+    const level = space?.is_muted || space?.notification_level === 'nothing' ? 'nothing' : space?.notification_level === 'mentions' ? 'mentions' : 'all';
+    setNotifyLevel(level);
+    setIsMuted(level === 'nothing');
   }, [spaceId, spaces]);
 
   // Fetch member count and pin count for header
@@ -1525,19 +1528,27 @@ export function SpaceChat({
               <span>{memberCount}</span>
             </button>
 
-            {/* Mute toggle */}
-            <button
-              onClick={async () => {
-                const newMuted = !isMuted;
-                setIsMuted(newMuted);
-                await api.patch(`/api/spaces/${spaceId}/mute`, { muted: newMuted });
-              }}
-              className="deft-pill deft-pill-icon hidden min-h-[30px] items-center justify-center md:flex"
-              style={{ color: isMuted ? 'var(--status-red)' : 'var(--on-surface-variant)' }}
-              title={isMuted ? 'Unmute channel' : 'Mute channel'}
-            >
+            {/* Notifications for this channel: all, mentions only (incl. @all / @here), or mute */}
+            <label className="deft-pill flex min-h-[30px] shrink-0 items-center gap-1"
+              style={{ color: isMuted ? 'var(--status-red)' : 'var(--on-surface-variant)' }}>
               {isMuted ? <BellOff size={14} strokeWidth={1.5} /> : <Bell size={14} strokeWidth={1.5} />}
-            </button>
+              <select
+                aria-label={`Notifications for ${isDm ? displayName : `#${displayName}`}`}
+                value={notifyLevel}
+                onChange={async (event) => {
+                  const level = event.target.value;
+                  setNotifyLevel(level);
+                  setIsMuted(level === 'nothing');
+                  await api.patch(`/api/spaces/${spaceId}/notification-level`, { level }).catch(() => undefined);
+                  refreshSpaces();
+                }}
+                className="bg-transparent text-xs outline-none"
+              >
+                <option value="all">All messages</option>
+                <option value="mentions">Mentions only</option>
+                <option value="nothing">Mute</option>
+              </select>
+            </label>
 
             {/* Huddle button */}
             {HUDDLES_ENABLED && (() => {
@@ -2503,6 +2514,7 @@ export function SpaceChat({
                 const response = await api.patch(`/api/spaces/${spaceId}/mute`, { muted: true });
                 if (!response.ok) throw new Error(await apiErrorMessage(response, `Failed to mute #${spaceName}`));
                 setIsMuted(true);
+                refreshSpaces();
                 setCmdToast(`#${spaceName} muted`);
                 break;
               }
@@ -2511,6 +2523,7 @@ export function SpaceChat({
                 const response = await api.patch(`/api/spaces/${spaceId}/mute`, { muted: false });
                 if (!response.ok) throw new Error(await apiErrorMessage(response, `Failed to unmute #${spaceName}`));
                 setIsMuted(false);
+                refreshSpaces();
                 setCmdToast(`#${spaceName} unmuted`);
                 break;
               }

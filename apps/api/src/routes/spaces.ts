@@ -234,6 +234,7 @@ spaceRoutes.get('/', async (c) => {
       is_default: spaces.is_default,
       is_archived: spaces.is_archived,
       is_muted: spaceMembers.is_muted,
+      notification_level: spaceMembers.notification_level,
       created_at: spaces.created_at,
       last_read_message_id: spaceMembers.last_read_message_id,
       last_read_at: spaceMembers.last_read_at,
@@ -632,7 +633,8 @@ spaceRoutes.patch('/:id/mute', async (c) => {
     if (!isMember) return c.json({ error: 'Not a member of this space', code: 'FORBIDDEN' }, 403);
 
     const updated = await db.update(spaceMembers)
-      .set({ is_muted: !!muted })
+      // Unmuting keeps "Mentions only"; only a muted level goes back to all.
+      .set(muted ? { is_muted: true } : { is_muted: false, notification_level: sql`CASE WHEN ${spaceMembers.notification_level} = 'nothing' THEN 'all' ELSE ${spaceMembers.notification_level} END` })
       .where(and(eq(spaceMembers.space_id, spaceId), eq(spaceMembers.user_id, user.id)))
       .returning({ id: spaceMembers.id });
 

@@ -24,6 +24,7 @@ import { toPlainText } from '../lib/plain-text.js';
 import { mentionsTaskKey } from '../lib/task-key.js';
 import { withoutDeletedContent } from '../lib/deleted-message.js';
 import { REPLY_NOTIFICATION_TITLE_SUFFIX } from '../lib/reply-notification-text.js';
+import { broadcastMentionRecipients } from '../lib/chat-broadcast.js';
 import {
   getMessageAttachments,
   type MessageAttachment,
@@ -714,13 +715,14 @@ messageRoutes.post('/:spaceId', async (c) => {
           ? `${userData?.name ?? 'Someone'} sent you a message`
           : `${userData?.name ?? 'Someone'} in #${space.name}`;
         const link = `/chat?space=${spaceId}&message=${message!.id}`;
-        const recipientNotifications = await createNotificationsIfAllowed(
-          members
+        // An @all / @here from a full member reaches its people as a mention.
+        const promoted = await broadcastMentionRecipients(user.org_id, spaceId, user.id, normalizedContent);
+        const values = members
             .filter((member) => !mentionedUserIds.includes(member.user_id))
             .map((member) => ({
             org_id: user.org_id,
             user_id: member.user_id,
-            type: 'message',
+            type: 'message' as const,
             title,
             body: plainContent,
             link,
@@ -729,9 +731,13 @@ messageRoutes.post('/:spaceId', async (c) => {
               space_id: spaceId,
               is_direct_message: isDm,
             },
-          })),
-          { channel: 'chat', spaceId, isMention: false, respectDnd: true },
-        );
+          }));
+        const recipientNotifications = [
+          ...await createNotificationsIfAllowed(values.filter((value) => !promoted.has(value.user_id)),
+            { channel: 'chat', spaceId, isMention: false, respectDnd: true }),
+          ...await createNotificationsIfAllowed(values.filter((value) => promoted.has(value.user_id)),
+            { channel: 'chat', spaceId, isMention: true, respectDnd: true }),
+        ];
         await emitVisibleNotifications(recipientNotifications);
       }
     } catch (err) {
