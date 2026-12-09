@@ -130,13 +130,13 @@ test('records saved before are given their title once, keeping revision and last
   assert.equal(again!.revision, before!.revision);
 });
 
-test('an App update that would hand the title to another field is refused; other additions are not', { skip: !canRun }, async () => {
+test('an uploaded App update may not leave named records without a name; it may move the title when none would be', { skip: !canRun }, async () => {
   const { actor, installed, create } = await seed();
   await create({ code: 'BT-30', name: 'Pintail Star' });
   const next = (version: string, fields: typeof manifest.collections[0]['fields']) => ({
     ...manifest, version, collections: [{ ...manifest.collections[0]!, fields }],
   });
-  // A new text field labelled "Title" ahead of "name" would take over the title.
+  // A new text field labelled "Title" ahead of "name" would take over the title, and Pintail Star leaves it empty.
   const takeover = next('1.1.0', [
     manifest.collections[0]!.fields[0]!,
     { key: 'heading', label: 'Title', type: 'text' },
@@ -145,12 +145,37 @@ test('an App update that would hand the title to another field is refused; other
   await assert.rejects(
     upgradeModuleInstallationToManifest(actor, manifest.slug, takeover, { source: 'sideloaded', expected_active_manifest_digest: installed.manifest_digest }),
     (error: unknown) => error instanceof ModuleError && error.code === 'MODULE_VALIDATION_ERROR' && error.status === 409
-      && error.message === 'An App update cannot change the field that names boats records (name to heading)',
+      && error.message === 'This update would leave 1 boats record(s) without a name: their title would move from name to heading, '
+        + 'which they leave empty. To keep name as their title, declare it in a search block: '
+        + '"search": { "title_field": "name", "fields": ["name"] }.',
   );
+  assert.deepEqual(await titles(actor, 'Pintail'), ['Pintail Star']);
   // A new optional field after them is fine, and records stay found by name.
   const added = next('1.1.0', [...manifest.collections[0]!.fields, { key: 'colour', label: 'Colour', type: 'text' }]);
-  await upgradeModuleInstallationToManifest(actor, manifest.slug, added, { source: 'sideloaded', expected_active_manifest_digest: installed.manifest_digest });
+  const updated = await upgradeModuleInstallationToManifest(actor, manifest.slug, added, { source: 'sideloaded', expected_active_manifest_digest: installed.manifest_digest });
   assert.deepEqual(await titles(actor, 'Pintail'), ['Pintail Star']);
+  // With no record left unnamed (the new title field is filled in), the title may move.
+  const record = (await searchAuthorizedModuleResources(actor, { query: 'Pintail', limit: 5 })).items[0]!;
+  const [stored] = await db.select().from(moduleRecords).where(eq(moduleRecords.id, record.record_id));
+  await updateModuleRecord(actor, {
+    record_id: record.record_id, patch: { colour: 'Teal' }, unset_fields: [], relations: {},
+    expected_revision: stored!.revision, expected_manifest_digest: updated.manifest_digest, idempotency_key: randomUUID(),
+  });
+  const moved = next('1.2.0', [
+    { key: 'colour', label: 'Name', type: 'text' },
+    ...manifest.collections[0]!.fields.filter((field) => field.key !== 'name'),
+    manifest.collections[0]!.fields.find((field) => field.key === 'name')!,
+  ]);
+  await upgradeModuleInstallationToManifest(actor, manifest.slug, moved, { source: 'sideloaded', expected_active_manifest_digest: updated.manifest_digest });
+  assert.deepEqual(await titles(actor, 'Teal'), ['Teal']);
+});
+
+test('an empty record type may take a new title field in an uploaded App update', { skip: !canRun }, async () => {
+  const { actor, installed } = await seed();
+  const fields = manifest.collections[0]!.fields;
+  const next = { ...manifest, version: '1.1.0', collections: [{ ...manifest.collections[0]!,
+    fields: [fields[0]!, { key: 'heading', label: 'Title', type: 'text' }, ...fields.slice(1)] }] };
+  await upgradeModuleInstallationToManifest(actor, manifest.slug, next, { source: 'sideloaded', expected_active_manifest_digest: installed.manifest_digest });
 });
 
 test('the backfill leaves a record not yet checked against the active version to the App update', { skip: !canRun }, async () => {
