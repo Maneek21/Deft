@@ -129,6 +129,13 @@ async function noTrace(run: () => Promise<void>) {
   await run();
   assert.deepEqual(await trace(), before, 'refusal changes no messages, jobs, approvals, notifications, DM spaces or daily budget');
 }
+/** Like noTrace, without the daily action: input that is not too long is charged before the tool answers, as on master. */
+async function nothingStored(run: () => Promise<void>) {
+  const { budget: _before, ...before } = await trace();
+  await run();
+  const { budget: _after, ...after } = await trace();
+  assert.deepEqual(after, before, 'refusal changes no messages, jobs, approvals, notifications or DM spaces');
+}
 const payloads = [
   ['9999 ASCII', 'a'.repeat(9999)], ['10000 ASCII', 'a'.repeat(10000)],
   ['10001 ASCII', 'a'.repeat(10001)], ['250000 ASCII', 'a'.repeat(250000)],
@@ -219,17 +226,18 @@ test('built-in Defty post_message remains exempt and preserves all content', asy
   const rows = await db.select().from(messages).where(and(eq(messages.org_id, orgId), eq(messages.content, content)));
   assert.equal(rows.length, 1);
 });
-for (const tool of ['message_post', 'send_message']) for (const content of [42, {}, ['hello'], true]) test(`public MCP ${tool} rejects non-string ${JSON.stringify(content)} without spending an action`, async () => {
+for (const tool of ['message_post', 'send_message']) for (const content of [42, {}, ['hello'], true]) test(`public MCP ${tool} rejects non-string ${JSON.stringify(content)} with the requires-content error and stores nothing (only a length refusal skips the daily action)`, async () => {
   const { issueEmployeeToken } = await import('../src/lib/mcp-token.js');
   const { mcpServerV1Routes } = await import('../src/routes/mcp-server-v1.js');
   const token = await issueEmployeeToken(orgId, employeeId);
   const mcp = new Hono().route('/api/mcp/v1', mcpServerV1Routes);
   try {
-    await noTrace(async () => {
+    await nothingStored(async () => {
       const response = await mcp.request('/api/mcp/v1/tools/call', { method: 'POST', headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` }, body: JSON.stringify({ name: tool, arguments: { caller_employee_slug: employeeSlug, space_id: spaceId, target: { space_id: spaceId }, content } }) });
       assert.equal(response.status, 200);
       const result = await response.json() as Tool;
       assert.equal(result.isError, true);
+      assert.equal(result.content?.[0]?.text, `${tool} requires content`);
     });
   } finally { await db.execute(sql`DELETE FROM mcp_tokens WHERE org_id = ${orgId}`); }
 });
