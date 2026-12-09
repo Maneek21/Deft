@@ -323,12 +323,9 @@ async function verifyManifest(version: VersionRow): Promise<DeftModuleManifestV1
   return manifest;
 }
 
-/** Records of an App without a search block, saved before such records were
- * searched by their title (moduleCollectionTitleFieldKey), have an empty
- * search title. Give each its title once, in batches, keeping its revision
- * and when it was last edited. A record saved or revalidated by an App update
- * meanwhile is skipped: that save already gave it a title. Returns how many
- * records it updated. */
+/** Gives records saved with an empty search title their default title once
+ * (moduleCollectionTitleFieldKey), keeping revision and last edit; skips one
+ * an edit or App update saved meanwhile. Returns how many it updated. */
 export async function backfillDefaultModuleRecordSearch(batchSize = 500): Promise<number> {
   const manifests = new Map<string, DeftModuleManifestV1 | null>();
   let afterId = '';
@@ -2074,18 +2071,17 @@ function movedDefaultTitleFields(current: DeftModuleManifestV1, next: DeftModule
     if (!currentCollection || currentCollection.search || nextCollection.search) return [];
     const from = moduleCollectionTitleFieldKey(currentCollection);
     const to = moduleCollectionTitleFieldKey(nextCollection);
-    return from === to ? [] : [{ key: nextCollection.key, from, to }];
+    return from === to ? [] : [{ key: nextCollection.key, from, to,
+      hint: `Keep ${from} as their title: add new fields after it, under a key and label other than "title" or "name".` }];
   });
 }
 
-/** An App-owned update keeps every record's search title as it is, so it may
- * not move the title. */
+/** An App-owned update keeps stored titles, so it may not move the title. */
 function assertDefaultTitleFieldsKept(current: DeftModuleManifestV1, next: DeftModuleManifestV1): void {
   const [moved] = movedDefaultTitleFields(current, next);
   if (moved) {
     throw new ModuleError(
-      `An App update cannot change the field that names ${moved.key} records (${moved.from} to ${moved.to}). `
-        + `Keep ${moved.from} as their title: add new fields after it, under a key and label other than "title" or "name".`,
+      `An App update cannot change the field that names ${moved.key} records (${moved.from} to ${moved.to}). ${moved.hint}`,
       'MODULE_VALIDATION_ERROR',
       409,
     );
@@ -2099,14 +2095,21 @@ function assertRecordsKeepDefaultTitles(
   next: DeftModuleManifestV1,
   records: ReadonlyArray<{ row: RecordRow; projection: ReturnType<typeof projectModuleRecordSearch> }>,
 ): void {
+  // Named under the current file (its stored title may await the backfill).
+  const named = (row: RecordRow) => {
+    try {
+      return Boolean(projectModuleRecordSearch(current, row.collection_key, row.data)?.title);
+    } catch {
+      return Boolean(row.search_title);
+    }
+  };
   for (const moved of movedDefaultTitleFields(current, next)) {
     const unnamed = records.filter((record) => record.row.collection_key === moved.key
-      && record.row.search_title && !record.projection?.title).length;
+      && !record.projection?.title && named(record.row)).length;
     if (unnamed > 0) {
       throw new ModuleError(
         `This update would leave ${unnamed} ${moved.key} record(s) without a name: their title would move from ${moved.from} `
-          + `to ${moved.to}, which they leave empty. To keep ${moved.from} as their title, declare it in a search block: `
-          + `"search": { "title_field": "${moved.from}", "fields": ["${moved.from}"] }.`,
+          + `to ${moved.to}, which they leave empty. ${moved.hint}`,
         'MODULE_VALIDATION_ERROR',
         409,
       );

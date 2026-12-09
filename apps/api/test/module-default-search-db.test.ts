@@ -146,8 +146,7 @@ test('an uploaded App update may not leave named records without a name; it may 
     upgradeModuleInstallationToManifest(actor, manifest.slug, takeover, { source: 'sideloaded', expected_active_manifest_digest: installed.manifest_digest }),
     (error: unknown) => error instanceof ModuleError && error.code === 'MODULE_VALIDATION_ERROR' && error.status === 409
       && error.message === 'This update would leave 1 boats record(s) without a name: their title would move from name to heading, '
-        + 'which they leave empty. To keep name as their title, declare it in a search block: '
-        + '"search": { "title_field": "name", "fields": ["name"] }.',
+        + 'which they leave empty. Keep name as their title: add new fields after it, under a key and label other than "title" or "name".',
   );
   assert.deepEqual(await titles(actor, 'Pintail'), ['Pintail Star']);
   // A new optional field after them is fine, and records stay found by name.
@@ -168,6 +167,20 @@ test('an uploaded App update may not leave named records without a name; it may 
   ]);
   await upgradeModuleInstallationToManifest(actor, manifest.slug, moved, { source: 'sideloaded', expected_active_manifest_digest: updated.manifest_digest });
   assert.deepEqual(await titles(actor, 'Teal'), ['Teal']);
+});
+
+test('a record still waiting for its title backfill keeps its name through an uploaded App update', { skip: !canRun }, async () => {
+  const { orgId, actor, installed, create } = await seed();
+  const record = await create({ name: 'Heron Gate' });
+  await db.update(moduleRecords).set({ search_title: '', search_text: '' })
+    .where(and(eq(moduleRecords.org_id, orgId), eq(moduleRecords.id, record.id)));
+  const fields = manifest.collections[0]!.fields;
+  const next = { ...manifest, version: '1.1.0', collections: [{ ...manifest.collections[0]!,
+    fields: [fields[0]!, { key: 'heading', label: 'Title', type: 'text' }, ...fields.slice(1)] }] };
+  await assert.rejects(
+    upgradeModuleInstallationToManifest(actor, manifest.slug, next, { source: 'sideloaded', expected_active_manifest_digest: installed.manifest_digest }),
+    (error: unknown) => error instanceof ModuleError && error.status === 409 && /leave 1 boats record\(s\) without a name/.test(error.message),
+  );
 });
 
 test('an empty record type may take a new title field in an uploaded App update', { skip: !canRun }, async () => {
