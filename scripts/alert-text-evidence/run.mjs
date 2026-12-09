@@ -426,7 +426,7 @@ async function journeys() {
       await session.until(`return document.body.innerText.includes('Browser notifications enabled') ? true : null;`, 'the card says "Browser notifications enabled"', 60_000);
       const host = await session.execAsync(`const done = arguments[arguments.length - 1];
         navigator.serviceWorker.getRegistration('/deft-sw.js').then((r) => r.pushManager.getSubscription()).then((s) => done(s ? new URL(s.endpoint).hostname : null), () => done(null));`);
-      expect(typeof host === 'string' && host.endsWith('mozilla.com'), `subscribed at ${String(host)}`);
+      expect(typeof host === 'string' && (host === 'mozilla.com' || host.endsWith('.mozilla.com')), `subscribed at ${String(host)}`);
       return `subscribed at ${host}`;
     });
     if (!enabled) return;
@@ -462,6 +462,7 @@ async function journeys() {
       const checked = await session.until(`const box = document.evaluate(arguments[0], document, null, 9, null).singleNodeValue; return box ? { checked: box.checked } : null;`, 'the setting shows', 20_000, textBox.slice(6));
       expect(checked.checked === true, 'the box is not ticked');
       expect(benTextSetting() === 'absent', `Ben's saved setting is ${benTextSetting()}`);
+      await session.exec(`document.evaluate(arguments[0], document, null, 9, null).singleNodeValue?.scrollIntoView({ block: 'center' });`, textBox.slice(6));
       await session.pageShot('01-setting-on-by-default.png');
       return `ticked; saved value ${benTextSetting()}`;
     });
@@ -484,6 +485,7 @@ async function journeys() {
       await session.click(textBox, 20_000);
       await settingBecomes('false');
       await session.until(`const box = document.evaluate(arguments[0], document, null, 9, null).singleNodeValue; return box && !box.checked ? true : null;`, 'the box shows unticked', 10_000, textBox.slice(6));
+      await session.exec(`document.evaluate(arguments[0], document, null, 9, null).singleNodeValue?.scrollIntoView({ block: 'center' });`, textBox.slice(6));
       await session.pageShot('03-setting-off.png');
       await session.hold();
       return `saved value ${benTextSetting()}`;
@@ -602,8 +604,8 @@ const failed = checks.filter((entry) => !entry.pass);
 writeFileSync(join(out, SWITCH_OFF ? 'summary-switch-off.json' : 'summary.json'), `${JSON.stringify({
   feature: 'PR #784: a per-person "Show message text in alerts" setting',
   people: 'made up: Ana Ruiz, Ben Okafor, Cleo Park, Omar Diaz (Northwind Studio)',
-  switch: 'none: the change has no switch',
-  fastForward: 'journeys B to E bring the queued alert\'s job forward once it exists (job_queue.run_at = now()); journey A waits the real two minutes',
+  switch: 'PUSH_MESSAGE_PREVIEWS_ENABLED: on in summary.json (the default); off in summary-switch-off.json, where the setting is not offered and alerts carry no text',
+  fastForward: 'every alert\'s queued job is brought forward once it exists (job_queue.run_at = now()), so no journey waits the two- or five-minute delay; that delay is unchanged by this PR',
   at: new Date().toISOString(), commit: process.env.GITHUB_SHA ?? null, passed: checks.length - failed.length, failed: failed.length, crashed, checks,
 }, null, 2)}\n`);
 console.log(`${String(checks.length - failed.length)} passed, ${String(failed.length)} failed${crashed === null ? '' : ', and the run stopped early'}`);
