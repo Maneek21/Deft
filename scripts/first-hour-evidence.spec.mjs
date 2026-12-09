@@ -97,7 +97,8 @@ async function makePage(browser, actor, record = false) {
   });
   page.on('response', (response) => {
     if (response.status() >= 500) {
-      pageErrors.push({ actor, step: running, page: routeName(page), message: `HTTP ${response.status()}` });
+      const request = clean(new URL(response.url()).pathname);
+      pageErrors.push({ actor, step: running, page: routeName(page), message: `HTTP ${response.status()}`, request });
     }
   });
   return { context, page };
@@ -260,7 +261,7 @@ try {
     return 'People settings generated an invitation link for the teammate.';
   });
 
-  await check('04-accept-invitation', guest.page, async () => {
+  await check('04-accept-invitation', guest.page, async (shot) => {
     assert.ok(inviteUrl, 'The invitation step did not produce a link');
     await go(guest.page, inviteUrl);
     const name = guest.page.getByLabel(/^(full |your )?name$/i).or(guest.page.getByPlaceholder(/full name|your name/i));
@@ -268,11 +269,14 @@ try {
     const emailField = shown(email(guest.page));
     if (await emailField.isVisible() && await emailField.isEditable()) await emailField.fill(teammate.email);
     for (const field of await pass(guest.page).all()) await field.fill(password);
+    await shot(guest.page, '-form');
     await click(submit(guest.page, `Join ${workspace}`));
     await guest.page.waitForURL((url) => url.href !== inviteUrl && !/invite|login/i.test(url.pathname), { timeout: 10_000 });
     await page.reload({ waitUntil: 'domcontentloaded' });
     await wait(exact(page, teammate.name));
-    return 'The teammate joined from the invitation and appeared in People settings.';
+    await shot(page, '-member-listed');
+    await wait(guest.page.getByRole('heading'));
+    return 'The teammate joined from the invitation, appeared in People settings, and reached the next screen.';
   });
 
   await check('05-send-first-message', page, async () => {
