@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import test, { beforeEach } from 'node:test';
 import {
   CHAT_DRAFT_MAX_AGE_MS, CHAT_DRAFT_MAX_BYTES, CHAT_DRAFT_MAX_COUNT,
-  chatDraftClears, chatDraftKey, clearAllChatDrafts, readChatDraft, writeChatDraft,
+  chatDraftClears, chatDraftKey, clearAllChatDrafts, keepOnlyChatDraftsFor, readChatDraft, writeChatDraft,
 } from './chat-drafts';
 
 // A Storage stand-in; `full` makes setItem throw like a full or blocked storage.
@@ -102,6 +102,18 @@ test('full or blocked storage never throws: nothing is kept', () => {
   assert.doesNotThrow(() => writeChatDraft(key, doc('hello')));
   assert.equal(readChatDraft(key), null);
   assert.doesNotThrow(() => clearAllChatDrafts());
+});
+
+test('a new session keeps only its own person’s drafts: nothing typed by whoever used the tab before', () => {
+  writeChatDraft(chatDraftKey(ME, 'space-a'), doc('mine'));
+  writeChatDraft(chatDraftKey({ orgId: 'org-1', userId: 'user-2' }, 'space-a'), doc('the person before'));
+  writeChatDraft(chatDraftKey({ orgId: 'org-2', userId: 'user-1' }, 'space-a'), doc('another workspace'));
+  writeChatDraft(chatDraftKey({ orgId: 'org-1', userId: 'user-10' }, 'space-a'), doc('a similar id'));
+  store.setItem('deft-redirect-after-login', '/tasks');
+  keepOnlyChatDraftsFor(ME);
+  assert.deepEqual([...store.map.keys()].sort(), [chatDraftKey(ME, 'space-a'), 'deft-redirect-after-login']);
+  (globalThis as any).window = { get sessionStorage(): Storage { throw new DOMException('blocked', 'SecurityError'); } };
+  assert.doesNotThrow(() => keepOnlyChatDraftsFor(ME));
 });
 
 test('sign-out clears every kept draft and leaves other tab storage alone', () => {
