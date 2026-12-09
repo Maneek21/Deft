@@ -38,6 +38,7 @@ jobs:
       DEFT_TEST_DATABASE_URL: postgres://postgres:postgres@localhost:5432/deft_html_sanitizer_evidence_test
       JWT_SECRET: html-sanitizer-evidence-ci-only-secret
       JWT_REFRESH_SECRET: html-sanitizer-evidence-ci-only-refresh
+      ENCRYPTION_KEY: html-sanitizer-evidence-ci-only-encryption-012345
       API_PORT: '4011'
       NEXT_PUBLIC_APP_URL: http://localhost:4010
       NEXT_PUBLIC_API_URL: http://localhost:4011
@@ -84,7 +85,7 @@ jobs:
           pnpm --filter @deft/api exec tsx test/fixtures/seed-html-sanitizer-evidence.ts
       - name: Master pass, then the #805 pass, against one database and one API process
         run: |
-          set -uo pipefail
+          set +e -uo pipefail
           out="$DEFT_EVIDENCE_DIR"
           (cd apps/api && exec node --import tsx src/server.ts) > "$out/api.log" 2>&1 &
           api_pid=$!

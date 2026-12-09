@@ -15,9 +15,10 @@ import { randomUUID } from 'node:crypto';
 import { writeFile } from 'node:fs/promises';
 import bcrypt from 'bcryptjs';
 import {
-  users, orgs, orgMembers, onboardingState, spaces, spaceMembers, messages, projects, tasks, standups,
+  users, orgs, orgMembers, onboardingState, spaces, spaceMembers, messages, projects, tasks, standups, automationRuns,
 } from '@deft/db/schema';
 import { db, closeDb } from '../../src/lib/db.js';
+import { localClockAt, standupRunKey } from '../../src/lib/automation-schedule.js';
 import { safeTestDatabaseUrl } from './safe-test-database.js';
 
 if (!safeTestDatabaseUrl()) throw new Error('Evidence fixtures require an explicitly disposable test database');
@@ -111,6 +112,26 @@ try {
     id: standupId, org_id: orgId, date: new Date(now), generated_by: lina.id, summary: standupSummary,
     raw_data: { audience: 'workspace_members', generator: 'fallback' },
   });
+  // Mark the scheduled daily standup run delivered so the background worker does not
+  // overwrite the seeded standup or post an extra message in #general on server boot.
+  for (const offsetDays of [-1, 0, 1]) {
+    const local = localClockAt(new Date(now + offsetDays * 86_400_000), 'UTC');
+    if (!local) continue;
+    await db.insert(automationRuns).values({
+      id: randomUUID(),
+      org_id: orgId,
+      kind: 'standup',
+      subject_id: local.dateKey,
+      idempotency_key: standupRunKey(orgId, local.dateKey),
+      scheduled_for: new Date(now),
+      status: 'delivered',
+      generator: 'fallback',
+      context: { date_key: local.dateKey, requested_by: null },
+      result_entity_id: standupId,
+      started_at: new Date(now),
+      completed_at: new Date(now),
+    });
+  }
 
   await writeFile(output, JSON.stringify({
     orgId, orgName: 'Harbor Ridge Press', password,
