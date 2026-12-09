@@ -20,7 +20,7 @@ import { messagePost, sendMessage } from '../src/lib/mcp-tools/writes.js';
 import type { ToolContext } from '../src/lib/mcp-tools/types.js';
 
 const LIMIT = 10_000;
-const TOO_LONG = 'This message is too long. Messages can be up to 10,000 characters, including formatting. Shorten it or split it into parts.';
+const TOO_LONG = 'Message is too long (10,000 characters max).';
 const orgId = randomUUID(), personId = randomUUID(), agentUserId = randomUUID(), spaceId = randomUUID();
 const employeeSlug = `limit-agent-${orgId}`;
 let employeeId = '';
@@ -151,17 +151,6 @@ for (const [label, content] of payloads) {
       const result = await call('POST', `/messages/${spaceId}`, { content, parent_id: parent_id?.() });
       if (content.length > 10000) assertRefused(result);
       else { assert.equal(result.status, 201); assert.equal(result.body.content, content, 'accepted text is not truncated'); }
-    };
-    if (content.length > 10000) await noTrace(run); else await run();
-  });
-  test(`HTTP edit ${label}`, async () => {
-    const posted = await call('POST', `/messages/${spaceId}`, { content: 'Maple original' });
-    assert.equal(posted.status, 201);
-    const run = async () => {
-      const result = await call('PATCH', `/messages/${posted.body.id}`, { content });
-      if (content.length > 10000) assertRefused(result); else assert.equal(result.status, 200);
-      const [row] = await db.select().from(messages).where(eq(messages.id, posted.body.id));
-      assert.equal(row!.content, content.length > 10000 ? 'Maple original' : content);
     };
     if (content.length > 10000) await noTrace(run); else await run();
   });

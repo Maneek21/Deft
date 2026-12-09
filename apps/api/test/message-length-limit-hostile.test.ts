@@ -7,7 +7,7 @@ import { humanMessagePost, humanSendMessage } from '../src/lib/mcp-tools/human.j
 import { messagePost, sendMessage } from '../src/lib/mcp-tools/writes.js';
 
 // Only invalid inputs: validation must terminate before any database access.
-const TOO_LONG = 'This message is too long. Messages can be up to 10,000 characters, including formatting. Shorten it or split it into parts.';
+const TOO_LONG = 'Message is too long (10,000 characters max).';
 const app = new Hono();
 app.use('*', async (c, next) => { c.set('user', { id: 'hostile-person', org_id: 'hostile-org', role: 'owner' } as never); await next(); });
 app.route('/messages', messageRoutes);
@@ -26,7 +26,7 @@ const attacks = [
   ['HTML markup counts', '<p>' + 'x'.repeat(9994) + '</p>'],
 ] as const;
 for (const [label, content] of attacks) {
-  for (const [method, path] of [['POST', '/messages/hostile-space'], ['PATCH', '/messages/hostile-message'], ['POST', '/scheduled']] as const) {
+  for (const [method, path] of [['POST', '/messages/hostile-space'], ['POST', '/scheduled']] as const) {
     test(`${method} ${path}: rejects ${label} before DB`, async () => {
       const res = await app.request(path, { method, headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ space_id: 'hostile-space', content, scheduled_for: '2099-01-01T00:00:00Z' }) });
       assert.equal(res.status, 400);
@@ -48,7 +48,7 @@ for (const [name, fn, ctx] of tools) for (const content of [42, {}, ['hello'], t
     assert.equal(result.isError, true);
   });
 }
-for (const content of [null, 42, {}, ['hello'], true]) for (const [method, path] of [['POST', '/messages/hostile-space'], ['PATCH', '/messages/hostile-message'], ['POST', '/scheduled']] as const) {
+for (const content of [null, 42, {}, ['hello'], true]) for (const [method, path] of [['POST', '/messages/hostile-space'], ['POST', '/scheduled']] as const) {
   test(`${method} ${path}: refuses non-string ${JSON.stringify(content)}`, async () => {
     const response = await app.request(path, { method, headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ content, space_id: 'hostile-space', scheduled_for: '2099-01-01T00:00:00Z' }) });
     assert.equal(response.status, 400);

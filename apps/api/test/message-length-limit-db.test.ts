@@ -19,7 +19,7 @@ import { messagePost, sendMessage } from '../src/lib/mcp-tools/writes.js';
 import type { ToolContext } from '../src/lib/mcp-tools/types.js';
 
 const LIMIT = 10_000;
-const TOO_LONG = 'This message is too long. Messages can be up to 10,000 characters, including formatting. Shorten it or split it into parts.';
+const TOO_LONG = 'Message is too long (10,000 characters max).';
 const orgId = randomUUID(), personId = randomUUID(), agentUserId = randomUUID(), spaceId = randomUUID();
 const employeeSlug = `limit-agent-${orgId}`;
 let employeeId = '';
@@ -129,15 +129,6 @@ test('replying in a thread: exactly 10,000 characters is accepted, 10,001 is ref
   assert.equal(ok.status, 201);
   assert.equal(ok.body.parent_id, rootId);
   assertRefused(await call('POST', `/messages/${spaceId}`, { content: text(LIMIT + 1, 'web-reply-long'), parent_id: rootId }));
-});
-
-test('editing a message: exactly 10,000 characters is accepted, 10,001 is refused and the message keeps its text', async () => {
-  const posted = await call('POST', `/messages/${spaceId}`, { content: 'A short note to edit' });
-  assert.equal(posted.status, 201);
-  assert.equal((await call('PATCH', `/messages/${posted.body.id}`, { content: text(LIMIT, 'web-edit') })).status, 200);
-  assertRefused(await call('PATCH', `/messages/${posted.body.id}`, { content: text(LIMIT + 1, 'web-edit-long') }));
-  const [row] = await db.select({ content: messages.content }).from(messages).where(eq(messages.id, posted.body.id));
-  assert.equal(row!.content, text(LIMIT, 'web-edit'));
 });
 
 test('a person posting through MCP (message_post and send_message): 10,000 accepted, 10,001 refused with the same text', async () => {

@@ -589,11 +589,6 @@ export function SpaceChat({
   // presence is provided by ChatContext — no local state needed
   const [editingId, setEditingId] = useState<string | null>(null);
   const [editContent, setEditContent] = useState('');
-  // Why the server refused the open edit (a message too long); cleared when the edit box opens or closes.
-  const [editError, setEditError] = useState<string | null>(null);
-  // Moves on whenever the edit box opens, closes or saves, so a late answer only counts for its own save.
-  const editAttempt = useRef(0);
-  useEffect(() => { editAttempt.current += 1; setEditError(null); }, [editingId]);
   const [hoveredId, setHoveredId] = useState<string | null>(null);
   const [moreMenuId, setMoreMenuId] = useState<string | null>(null);
   const [emojiPickerMsgId, setEmojiPickerMsgId] = useState<string | null>(null);
@@ -1385,15 +1380,7 @@ export function SpaceChat({
 
   const handleEdit = async (id: string) => {
     if (!editContent.trim()) return;
-    const attempt = ++editAttempt.current;
-    const response = await api.patch(`/api/messages/${id}`, { content: editContent });
-    if (attempt !== editAttempt.current) return;
-    // A refused edit stays open with its text and says why.
-    if (!response.ok) {
-      const message = await apiErrorMessage(response, 'Your edit was not saved. Try again.');
-      if (attempt === editAttempt.current) setEditError(message);
-      return;
-    }
+    await api.patch(`/api/messages/${id}`, { content: editContent });
     setEditingId(null);
     setMoreMenuId(null);
   };
@@ -2114,7 +2101,7 @@ export function SpaceChat({
                         {msg.is_deleted ? (
                           <p className="text-[13px] italic" style={{ color: 'var(--muted)' }}>This message was deleted</p>
                         ) : editingId === msg.id ? (
-                          <EditBox content={editContent} error={editError} onChange={setEditContent} onSave={() => handleEdit(msg.id)} onCancel={() => setEditingId(null)} />
+                          <EditBox content={editContent} onChange={setEditContent} onSave={() => handleEdit(msg.id)} onCancel={() => setEditingId(null)} />
                         ) : (
                           <>
                             {(() => {
@@ -2278,7 +2265,7 @@ export function SpaceChat({
                         {msg.is_deleted ? (
                           <p className="text-[13px] italic mt-0.5" style={{ color: 'var(--muted)' }}>This message was deleted</p>
                         ) : editingId === msg.id ? (
-                          <EditBox content={editContent} error={editError} onChange={setEditContent} onSave={() => handleEdit(msg.id)} onCancel={() => setEditingId(null)} />
+                          <EditBox content={editContent} onChange={setEditContent} onSave={() => handleEdit(msg.id)} onCancel={() => setEditingId(null)} />
                         ) : (
                           <>
                             {(() => {
@@ -3016,7 +3003,7 @@ function MobileMessageAction({
 }
 
 /** Inline card shown when the agent suggests creating a task from a message */
-function EditBox({ content, error, onChange, onSave, onCancel }: { content: string; error?: string | null; onChange: (v: string) => void; onSave: () => void; onCancel: () => void }) {
+function EditBox({ content, onChange, onSave, onCancel }: { content: string; onChange: (v: string) => void; onSave: () => void; onCancel: () => void }) {
   const editor = useEditor({
     immediatelyRender: false,
     extensions: [
@@ -3050,7 +3037,6 @@ function EditBox({ content, error, onChange, onSave, onCancel }: { content: stri
         <button type="button" onClick={onSave} aria-label="Save message" className="p-1" style={{ color: 'var(--success)' }}><Check size={15} /></button>
         <button type="button" onClick={onCancel} aria-label="Cancel editing" className="p-1" style={{ color: 'var(--danger)' }}><X size={15} /></button>
       </div>
-      {error && <div role="alert" className="text-[11px] mt-1" style={{ color: 'var(--danger)' }}>{error}</div>}
       <div className="text-[10px] mt-0.5" style={{ color: 'var(--muted)' }}>Escape to cancel &middot; Enter to save</div>
     </div>
   );
