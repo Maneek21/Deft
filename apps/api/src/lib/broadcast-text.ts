@@ -808,6 +808,8 @@ class MarkdownBlocks {
   private fence = '';
   private htmlEnd: HtmlBlockEnd | null = null;
   private paragraphText = false; // the open paragraph has text besides link definitions (checked only when it matters)
+  private lastLineIndented = false; // the open paragraph's last line was indented four columns or more
+  private emptyItem = -1; // the innermost container, when it is a list item that opened empty and holds nothing yet
   // Per line: the last character that is not a space, and for "-", "*" and "_" the last character that is neither it nor a space.
   private lastText = -1;
   private lastOther = [-2, -2, -2]; // for "-", "*" and "_"; -2 not yet known
@@ -846,8 +848,11 @@ class MarkdownBlocks {
         matched++;
         continue;
       }
-      if (at > lastText) { // a blank line stays in every list item up to the next quote
-        matched = this.nextQuote(matched);
+      if (at > lastText) { // a blank line stays in every list item up to the next quote...
+        const next = this.nextQuote(matched);
+        // ...but an item that opened empty and holds nothing ends there: an item may start with one blank line only.
+        if (this.emptyItem >= matched && this.emptyItem < next) { matched = this.emptyItem; break; }
+        matched = next;
         continue;
       }
       let p = at;
@@ -856,6 +861,7 @@ class MarkdownBlocks {
       at = p;
       matched++;
     }
+    if (lastText >= 0 && matched > this.emptyItem) this.emptyItem = -1; // the item now holds this line
     if (matched < containers.length) {
       // A lazy line: it continues the open paragraph unless it starts a block of its own.
       if (this.leaf === Leaf.Paragraph && at <= lastText && !this.startsBlock(at)) {
@@ -871,6 +877,7 @@ class MarkdownBlocks {
           return;
         }
         this.lines.push(line.slice(p));
+        this.lastLineIndented = p - at >= 4;
         return;
       }
       this.closeLeaf();
@@ -897,12 +904,14 @@ class MarkdownBlocks {
       else { this.tableRow(line.slice(p)); return; }
     }
     // New quotes and list items.
+    let newItem = -1;
     for (;;) {
       const p = this.indentEnd(at);
       if (p - at >= 4 || p > lastText) break;
       if (line.charCodeAt(p) === 62) {
         this.closeLeaf();
         this.push(-1);
+        newItem = -1;
         at = p + 1;
         if (line.charCodeAt(at) === 32) at++;
         continue;
@@ -911,17 +920,21 @@ class MarkdownBlocks {
       if (!item) break;
       this.closeLeaf();
       this.push(item[1]);
+      newItem = containers.length - 1;
       at = item[0];
     }
     const p = this.indentEnd(at);
     if (p > lastText) { // blank
       if (this.leaf === Leaf.Paragraph) this.closeLeaf();
+      if (newItem >= 0 && newItem === containers.length - 1) this.emptyItem = newItem; // an item opened empty
       return;
     }
     if (p - at >= 4) {
       // Indented code cannot interrupt a paragraph: the line continues it.
-      if (this.leaf === Leaf.Paragraph) this.lines.push(line.slice(p));
-      else this.leaf = Leaf.Indented;
+      if (this.leaf === Leaf.Paragraph) {
+        this.lines.push(line.slice(p));
+        this.lastLineIndented = true;
+      } else this.leaf = Leaf.Indented;
       return;
     }
     const c = line.charCodeAt(p);
@@ -933,7 +946,8 @@ class MarkdownBlocks {
       const heading = atxHeading(line, p);
       if (heading !== null) { this.closeLeaf(); if (heading) this.chunks.push(heading); return; }
     }
-    if ((c === 124 || c === 45 || c === 58) && this.leaf === Leaf.Paragraph) {
+    if ((c === 124 || c === 45 || c === 58) && this.leaf === Leaf.Paragraph && !this.lastLineIndented) {
+      // (A line indented four columns or more stays paragraph text: it cannot head a table.)
       // A delimiter row under a paragraph line makes that line a table's header, if their columns agree.
       const columns = delimiterRow(line, p, lastText);
       const header = columns ? tableCells(this.lines[this.lines.length - 1]!) : [];
@@ -972,6 +986,7 @@ class MarkdownBlocks {
     }
     if (this.leaf !== Leaf.Paragraph) { this.closeLeaf(); this.leaf = Leaf.Paragraph; }
     this.lines.push(line.slice(p));
+    this.lastLineIndented = false;
   }
 
   /** A body row's cells, as many as the header has: the web shows no more. */
@@ -1086,6 +1101,7 @@ class MarkdownBlocks {
 
   private truncate(length: number) {
     this.containers.length = length;
+    if (this.emptyItem >= length) this.emptyItem = -1;
     while (this.quotes.length && this.quotes[this.quotes.length - 1]! >= length) this.quotes.pop();
   }
 

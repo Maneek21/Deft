@@ -272,6 +272,27 @@ const r11Cases: [string, string, { here: boolean; all: boolean }][] = [
 ];
 cases.push(...r11Cases);
 
+// Round 12, each checked with react-markdown, remark-gfm and rehype-sanitize.
+const r12Cases: [string, string, { here: boolean; all: boolean }][] = [
+  // An item that opens empty may start with one blank line only: a second one ends it.
+  ['an empty lazy item ends at a blank line; then indented code', '> a\n-\n\n    @all', N],
+  ['an empty item ends at a blank line; then indented code', '-\n\n    @all', N],
+  ['an empty item ends at a blank line; then a paragraph', '-\n\n  @here', H],
+  ['an empty item holds the next line when it is indented', '-\n  @here', H],
+  ['an empty item, a blank line, then a new item', '-\n\n- @here', H],
+  ['an empty second item ends at a blank line', '- a\n-\n\n    @all', N],
+  ['an empty numbered item ends at a blank line', '1.\n\n     @all', N],
+  ['an empty inner item ends; its parent holds indented code', '- -\n\n      @all', N],
+  ['a quote in an item is content: the item holds the next line', '- >\n\n    @all', A],
+  ['an inner empty item under an item that got content', '-\n  -\n\n      @all', N],
+  // A line indented four columns or more continues the paragraph: it cannot head a table.
+  ['an indented tag line stays inline in the paragraph', 'a\n    <a>\n|-|\n@all', A],
+  ['an indented cell line stays text', 'a\n    b|c\n|-|-|\n@here', H],
+  ['a tag line indented three is an HTML block', 'a\n   <a>\n|-|\n@all', N],
+  ['a cell line indented three heads a table', 'a\n   b|c\n|-|-|\n@here', H],
+];
+cases.push(...r12Cases);
+
 for (const [name, input, expected] of cases) {
   test(`r7 ${name}`, () => {
     assert.deepEqual(parseBroadcast(input), expected, JSON.stringify(input));
