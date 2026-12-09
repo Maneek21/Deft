@@ -314,7 +314,7 @@ const SHRINK_TOTAL = 60_000;
 // limit can fire. The clock is otherwise only printed.
 const TIMEOUT_MS = 120_000;
 
-test('the API reads generated markdown messages as the web shows them', { timeout: TIMEOUT_MS }, async () => {
+test('the API reads generated markdown messages as the web shows them', { timeout: TIMEOUT_MS }, async (t) => {
   const next = random(SEED);
   const started = performance.now();
   const failures: string[] = [];
@@ -329,6 +329,7 @@ test('the API reads generated markdown messages as the web shows them', { timeou
   try {
     for (let n = 0; n < CASES && budget.left >= SHRINK_TRIES; n++) {
       await new Promise(resolve => setImmediate(resolve));
+      t.signal.throwIfAborted(); // past the timeout: stop here, so nothing runs on after the failure
       const input = generate(next);
       if (!markdownOnly(input)) continue;
       read++;
