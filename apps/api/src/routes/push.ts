@@ -39,6 +39,8 @@ pushRoutes.get('/status', async (c) => {
   return c.json({
     configured: webPushConfigured(),
     public_key: webPushConfigured() ? env.VAPID_PUBLIC_KEY : null,
+    // Whether alerts here may show message text at all; each person can then turn it off.
+    message_previews: env.PUSH_MESSAGE_PREVIEWS_ENABLED,
     devices,
   });
 });

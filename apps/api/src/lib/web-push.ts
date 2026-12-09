@@ -164,13 +164,20 @@ function cutChars(value: string, max: number): string {
   return chars.length <= max ? value : `${chars.slice(0, max - 1).join('').trimEnd()}…`;
 }
 
-/** Sender (and room) title plus a short plain-text preview of a chat message. */
+/** The body of a chat alert for a person who turned "Show message text in alerts" off. */
+export const MESSAGE_TEXT_HIDDEN_BODY = 'New message';
+
+/**
+ * Sender (and room) title plus a short plain-text preview of a chat message,
+ * or, with `withText: false`, the same title over a fixed body.
+ */
 export function messagePushPayload(
   item: Pick<AttentionItem, 'link' | 'lane' | 'id'>,
   preview: { senderName: string; spaceName: string | null; content: string },
+  { withText = true }: { withText?: boolean } = {},
 ): string | null {
   const sender = cutChars(preview.senderName.replace(/\s+/g, ' ').trim(), PUSH_NAME_MAX_CHARS);
-  const body = cutChars(pushPreviewText(preview.content), PUSH_PREVIEW_MAX_CHARS);
+  const body = withText ? cutChars(pushPreviewText(preview.content), PUSH_PREVIEW_MAX_CHARS) : MESSAGE_TEXT_HIDDEN_BODY;
   if (!sender || !body) return null;
   const space = preview.spaceName ? cutChars(preview.spaceName.replace(/\s+/g, ' ').trim(), PUSH_NAME_MAX_CHARS) : '';
   const payload = JSON.stringify({
@@ -193,8 +200,12 @@ export function messagePushPayload(
  * Everything else, and every doubtful case (a thread reply whose source is
  * the recipient's own message, a system sender, a private Defty turn), gets
  * the generic payload.
+ *
+ * `messageText: false` is the recipient's own "Show message text in alerts"
+ * turned off: the alert still names the sender and the room under the same
+ * checks, and carries none of the message.
  */
-export async function attentionPushPayload(item: AttentionItem): Promise<string> {
+export async function attentionPushPayload(item: AttentionItem, { messageText = true }: { messageText?: boolean } = {}): Promise<string> {
   const generic = safeAttentionPushPayload(item);
   if (!env.PUSH_MESSAGE_PREVIEWS_ENABLED || item.source_type !== 'message') return generic;
   try {
@@ -236,7 +247,7 @@ export async function attentionPushPayload(item: AttentionItem): Promise<string>
       senderName: row.sender_name,
       spaceName: named ? row.space_name : null,
       content: row.content,
-    }) ?? generic;
+    }, { withText: messageText }) ?? generic;
   } catch {
     return generic;
   }
@@ -475,6 +486,7 @@ export async function sendAttentionDelivery(deliveryId: string, options: { attem
     return { skipped: true, reason: 'no_devices' };
   }
 
+  const showMessageText = normalizedPreferences(row.preferences).push.message_previews !== false;
   let sent = 0;
   let accessRevoked = false;
   const failures: string[] = [];
@@ -486,7 +498,7 @@ export async function sendAttentionDelivery(deliveryId: string, options: { attem
       const agent = await pushAgentFor(revealed.endpoint);
       if (!(await appIntegrationNotificationDeliveryCurrent(row.item, options.job))) return { skipped: true, reason: 'app_authority_revoked' };
       if (!(await attentionItemStillVisible(row.item))) { accessRevoked = true; break; }
-      const payload = await attentionPushPayload(row.item);
+      const payload = await attentionPushPayload(row.item, { messageText: showMessageText });
       await webpush.sendNotification({
         endpoint: revealed.endpoint,
         keys: { p256dh: revealed.p256dh, auth: revealed.auth },

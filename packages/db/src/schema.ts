@@ -127,6 +127,8 @@ export type UserNotificationPreferences = {
       start: string;
       end: string;
     };
+    /** "Show message text in alerts". Absent means on: only a person who turns it off has the key, so no row changes. */
+    message_previews?: boolean;
   };
 };
 
