@@ -173,6 +173,8 @@ jobs:
           src/lib/huddle-ice-blind.test.ts
           src/lib/huddle-call.test.ts
           src/components/huddle-overlay.test.tsx
+          src/lib/huddle-call.blind.test.ts
+          src/components/huddle-overlay.blind.test.tsx
           src/lib/content-security-policy.test.ts
           src/lib/socket.test.ts
           src/lib/paused-notice.test.tsx
