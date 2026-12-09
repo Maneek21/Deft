@@ -212,3 +212,14 @@ test('message text turned off while the alert is on its way is honoured: the ale
   assert.equal(JSON.stringify(off).includes('42 signups'), false, 'no part of the alert carries the text');
   await setBenText(null);
 });
+
+test('the payload reads the person's own setting with the message itself, at the moment it is built', async (t) => {
+  if (unavailable) return t.skip(unavailable);
+  const id = await message(rooms.design);
+  await setBenText(false);
+  const off = await payload(ids.ben, id, true);
+  assert.equal(off.body, 'New message', 'off in the database: hidden even when the caller did not say so');
+  await setBenText(null);
+  assert.equal((await payload(ids.ben, id, true)).body, TEXT);
+  assert.equal((await payload(ids.ben, id, false)).body, 'New message', 'a caller can only hide, never show');
+});
