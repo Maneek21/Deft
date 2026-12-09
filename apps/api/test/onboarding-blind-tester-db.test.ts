@@ -11,6 +11,8 @@ const userIds: string[] = [];
 const FLAGS = ['org_created', 'profile_set', 'first_space_created', 'first_message_sent',
   'first_invite_sent', 'first_task_created', 'agent_tried', 'completed'] as const;
 type Flag = typeof FLAGS[number];
+// org_created is set at sign-up only; PATCH accepts the other seven flags.
+const CLIENT_FLAGS = FLAGS.filter(flag => flag !== 'org_created');
 type Patch = Partial<Record<Flag, boolean>>;
 type Row = Record<Flag, boolean> & { id: string; user_id: string; created_at: string; updated_at: string };
 type Actor = { id: string; token: string };
@@ -121,7 +123,7 @@ test('GET creates a default row and later reads return the same row', async () =
 
 test('PATCH creates a row for a subset, each flag, or an empty subset', async () => {
   for (const patch of [{}, { profile_set: true, first_space_created: true },
-    ...FLAGS.map(flag => ({ [flag]: true }))] as Patch[]) {
+    ...CLIENT_FLAGS.map(flag => ({ [flag]: true }))] as Patch[]) {
     const user = await actor();
     const row = await success(await request('PATCH', user.token, patch), user.id, patch);
     await persisted(user.id, patch, row.id);
@@ -161,7 +163,7 @@ for (const scenario of scenarios) {
 
 test('PATCH preserves unspecified flags and accepts true to false updates', async () => {
   const user = await actor();
-  const allTrue = Object.fromEntries(FLAGS.map(flag => [flag, true])) as Record<Flag, boolean>;
+  const allTrue = Object.fromEntries(CLIENT_FLAGS.map(flag => [flag, true])) as Patch;
   const initial = await success(await request('PATCH', user.token, allTrue), user.id, allTrue);
   const expected = { ...allTrue, profile_set: false, completed: false };
   const updated = await success(await request('PATCH', user.token, { profile_set: false, completed: false }), user.id, expected);
@@ -183,7 +185,7 @@ test('missing and malformed tokens keep the authentication error contract', asyn
 });
 
 test('non-boolean PATCH flags are rejected without creating state', async () => {
-  for (const flag of FLAGS) {
+  for (const flag of CLIENT_FLAGS) {
     const user = await actor();
     const response = await request('PATCH', user.token, { [flag]: 'yes' });
     assert.equal(response.status, 400);
