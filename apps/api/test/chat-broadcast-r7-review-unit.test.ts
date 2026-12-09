@@ -194,6 +194,30 @@ const r8Cases: [string, string, { here: boolean; all: boolean }][] = [
 ];
 cases.push(...r8Cases);
 
+// Review round 8 (Sol). Each case was checked with react-markdown + gfm + sanitize.
+const r9Cases: [string, string, { here: boolean; all: boolean }][] = [
+  // micromark takes the first character of an unquoted attribute value as it is, "/" included.
+  ['an unquoted value may start with a slash', 'a <a b=/@here>', N],
+  ['a value of one slash', 'a <a b=/> @here', H],
+  ['a value of two slashes', 'a <a b=//> @here', H],
+  ['a value that starts with a slash and ends at one', 'a <a b=/x/> @here', H],
+  ['a slash value then a space before the slash is text', 'a <a b=/x / > @here', H],
+  ['an unclosed slash value is text', 'a <a b=/@here', H],
+  ['a slash value after a space', 'a <a b= /@here>', N],
+  // A handle before code is judged on code's first two characters: "-", or "." and a letter.
+  ['code starting with a dot and a letter glues', '@all`.x!`', N],
+  ['code of a dot and a letter glues', '@all`.x`', N],
+  ['a dot and a mark glue', '@here`.́x`', N],
+  ['code of one dot does not glue', '@all`.`', A],
+  ['a dot then punctuation does not glue', '@all`.!`', A],
+  ['a dot then a space does not glue', '@all`. x`', A],
+  ['a code line break reads as a space', '@all`\n.x`', A],
+  ['double-backtick code glues the same way', '@all``.x``', N],
+  ['code is a run of its own', '@`all`', N],
+  ['a handle split across code is quiet', '@`al`l', N],
+];
+cases.push(...r9Cases);
+
 for (const [name, input, expected] of cases) {
   test(`r7 ${name}`, () => {
     assert.deepEqual(parseBroadcast(input), expected, JSON.stringify(input));
@@ -226,7 +250,9 @@ const SHAPES = ['[', '](', '[a](', '[a](b "', '![x](', '[a]: ', '[a][', '<templa
   '*a*@', '<@x|', '\\', '&',
   // Round 8: titles, half tags, declarations, instructions, CDATA, comments and table rows.
   '[](/ (', 'a <b c="', 'a <!A ', 'a <?x ', 'a <![CDATA[ ', 'a <!-- x --!> ', '<p><!-- x --!>', '| a | b |\n',
-  '| x |\n| - |\n'];
+  '| x |\n| - |\n',
+  // Round 9: slash attribute values and code that starts with a dot.
+  'a <a b=/', '`.x` '];
 
 test('every shape costs time in proportion to its length: 1,000,000 characters under 100 ms each', () => {
   const inputs: [string, string][] = SHAPES.map((shape) => [JSON.stringify(shape), shape.repeat(Math.ceil(1_000_000 / shape.length))]);

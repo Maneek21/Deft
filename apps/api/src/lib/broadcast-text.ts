@@ -127,24 +127,33 @@ class Shown {
   }
 }
 
-/** The first and last characters (whole code points), line breaks read as spaces. */
+/**
+ * What a word outside code can touch: its first two characters (a handle before code is judged on "-", or "." and a
+ * letter) and its last one, as whole code points, line breaks read as spaces. Three characters can never spell a
+ * handle, and code is a run of its own, so nothing inside it broadcasts.
+ */
 function edges(code: string): string {
   const n = code.length;
-  let firstEnd = 1;
-  const high = code.charCodeAt(0);
-  if (high >= 0xd800 && high <= 0xdbff && n > 1) {
-    const low = code.charCodeAt(1);
-    if (low >= 0xdc00 && low <= 0xdfff) firstEnd = 2;
+  let headEnd = pointEnd(code, 0);
+  if (headEnd < n) headEnd = pointEnd(code, headEnd);
+  let tailStart = n - 1;
+  const unit = code.charCodeAt(tailStart);
+  if (tailStart > headEnd && unit >= 0xdc00 && unit <= 0xdfff) {
+    const before = code.charCodeAt(tailStart - 1);
+    if (before >= 0xd800 && before <= 0xdbff) tailStart--;
   }
-  const first = high === 10 ? ' ' : code.slice(0, firstEnd);
-  let lastStart = n - 1;
-  const unit = code.charCodeAt(lastStart);
-  if (unit >= 0xdc00 && unit <= 0xdfff && lastStart > firstEnd) {
-    const before = code.charCodeAt(lastStart - 1);
-    if (before >= 0xd800 && before <= 0xdbff) lastStart--;
+  const kept = tailStart <= headEnd ? code : code.slice(0, headEnd) + code.slice(tailStart);
+  return kept.indexOf('\n') < 0 ? kept : kept.replace(/\n/g, ' ');
+}
+
+/** Where the code point starting at `at` ends. */
+function pointEnd(text: string, at: number): number {
+  const high = text.charCodeAt(at);
+  if (high >= 0xd800 && high <= 0xdbff && at + 1 < text.length) {
+    const low = text.charCodeAt(at + 1);
+    if (low >= 0xdc00 && low <= 0xdfff) return at + 2;
   }
-  if (lastStart < firstEnd) return first;
-  return first + (unit === 10 ? ' ' : code.slice(lastStart));
+  return at + 1;
 }
 
 // ---------------------------------------------------------------------------
@@ -414,9 +423,11 @@ function markdownTagEnd(s: string, i: number, memory: TagMemory): number {
       if (!(isMarkdownSpace(n) || n === 47 || n === 62)) return -1;
       continue;
     }
-    const start = v;
+    // The first character is taken as it is, even "/"; only the end, "<", "=", ">" and "`" refuse it.
+    const first = s.charCodeAt(v);
+    if (v >= s.length || first === 60 || first === 61 || first === 62 || first === 96) return -1;
+    v++;
     for (let n = s.charCodeAt(v); v < s.length && !(isMarkdownSpace(n) || n === 34 || n === 39 || n === 61 || n === 60 || n === 62 || n === 96 || n === 47); n = s.charCodeAt(++v));
-    if (v === start) return -1;
     const n = s.charCodeAt(v);
     if (n === 34 || n === 39 || n === 61 || n === 60 || n === 96) return -1;
     k = v;
