@@ -159,10 +159,11 @@ export default function ChatPage() {
   }, []);
   const view = chatViewFor(urlSpaceId, spaces.map((space) => space.id), effectiveSpaceId ?? null);
   // Never show a thread under another space's reply box, nor a thread opened
-  // before the link the URL now names.
+  // under a different URL thread while the URL does not name it, even when
+  // the URL names no thread: the panel would write that thread back into it.
   const openedUnderUrl = openedUnder.message === threadMessage ? openedUnder.urlThreadId : urlThreadId;
   const showThread = (!threadMessage?.space_id || threadMessage.space_id === effectiveSpaceId)
-    && !(urlThreadId && threadMessage && threadMessage.id !== urlThreadId && openedUnderUrl !== urlThreadId);
+    && !(threadMessage && threadMessage.id !== urlThreadId && openedUnderUrl !== urlThreadId);
 
   // A space lost while open: never its old messages, composer or a preview.
   if (showsNoAccessNotice(urlSpaceId, accessLostSpaceId)) return <div className="flex h-full items-center justify-center px-4 text-center" role="status" data-testid="space-access-lost" style={{ color: 'var(--muted)' }}>
