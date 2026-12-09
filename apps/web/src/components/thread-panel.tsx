@@ -93,9 +93,7 @@ function formatAttachmentSize(bytes: number): string {
   return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
 }
 
-function ThreadMessageFiles({ files, onImageClick, onImageRevoked }: {
-  files?: FileAttachment[]; onImageClick: (src: string) => void; onImageRevoked: (src: string) => void;
-}) {
+function ThreadMessageFiles({ files, onImageClick }: { files?: FileAttachment[]; onImageClick: (src: string) => void }) {
   if (!files?.length) return null;
   const uniqueFiles = Array.from(files.reduce((byId, file) => {
     if (!byId.has(file.id)) byId.set(file.id, file);
@@ -108,7 +106,6 @@ function ThreadMessageFiles({ files, onImageClick, onImageRevoked }: {
           key={file.id}
           file={file}
           onOpen={onImageClick}
-          onRevoke={onImageRevoked}
           buttonClassName="rounded-lg overflow-hidden"
           className="max-w-full max-h-[300px] object-cover"
         />
@@ -690,9 +687,7 @@ export function ThreadPanel({ parentMessage, spaceId, onClose }: Props) {
                 )}
               </div>
 
-              <ThreadMessageFiles files={messageFiles} onImageClick={(src) => setLightbox({ threadId: messageId, src })}
-                // A picture that leaves the thread (its reply deleted or edited) closes its preview.
-                onImageRevoked={(src) => setLightbox((open) => (open?.src === src ? null : open))} />
+              <ThreadMessageFiles files={messageFiles} onImageClick={(src) => setLightbox({ threadId: messageId, src })} />
 
               {renderPendingActions(msg.id)}
 

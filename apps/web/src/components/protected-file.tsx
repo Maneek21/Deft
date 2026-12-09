@@ -1,6 +1,6 @@
 'use client';
 
-import { useEffect, useRef, useState, type CSSProperties, type ReactNode } from 'react';
+import { useEffect, useState, type CSSProperties, type ReactNode } from 'react';
 import { fetchProtectedFile } from '@/lib/protected-file';
 
 export type ProtectedFileDescriptor = {
@@ -14,8 +14,6 @@ type ProtectedImageProps = {
   className?: string;
   buttonClassName?: string;
   onOpen?: (objectUrl: string) => void;
-  /** Called just before the picture's address is revoked, so a preview showing it can close. */
-  onRevoke?: (objectUrl: string) => void;
 };
 
 export function ProtectedImage({
@@ -24,11 +22,8 @@ export function ProtectedImage({
   className,
   buttonClassName,
   onOpen,
-  onRevoke,
 }: ProtectedImageProps) {
   const [objectUrl, setObjectUrl] = useState<string | null>(null);
-  const revoked = useRef(onRevoke);
-  revoked.current = onRevoke;
   const [error, setError] = useState<string | null>(null);
 
   useEffect(() => {
@@ -50,10 +45,7 @@ export function ProtectedImage({
 
     return () => {
       controller.abort();
-      if (nextObjectUrl) {
-        revoked.current?.(nextObjectUrl);
-        URL.revokeObjectURL(nextObjectUrl);
-      }
+      if (nextObjectUrl) URL.revokeObjectURL(nextObjectUrl);
     };
   }, [file.id]);
 

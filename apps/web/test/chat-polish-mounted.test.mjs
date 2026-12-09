@@ -73,7 +73,7 @@ const huddleScript = () => bundle(`import React from 'react';
       participants={[{user_id: 'u-priya', user_name: 'Priya Shah', muted: false}]}
       onToggleMute={() => { window.toggledMute += 1; }} onToggleExpanded={() => {}} onLeave={() => { window.left += 1; }} />);`);
 
-async function mount(browser, js, width, height) {
+async function mount(browser, js, width, height, { signedIn = false } = {}) {
   const page = await browser.newPage({ viewport: { width, height } });
   page.setDefaultTimeout(8000);
   const errors = [];
@@ -81,6 +81,8 @@ async function mount(browser, js, width, height) {
   await page.route('**/*', (route) => route.fulfill({ contentType: 'text/html', body:
     '<!doctype html><html><body style="margin:0"><div id="root" style="height:100vh"></div></body></html>' }));
   await page.goto('http://127.0.0.1/chat?space=s1&thread=t1');
+  // The thread panel listens for live changes only for a signed-in person.
+  if (signedIn) await page.evaluate(() => localStorage.setItem('deft-access-token', 'mounted-test'));
   await page.addScriptTag({ content: js });
   return { page, errors };
 }
@@ -158,7 +160,7 @@ test('a picture whose reply is deleted while it is open full size closes; no ima
   try {
     for (const [width, height] of [[1280, 800], [390, 844]]) {
       await t.test(`${width}x${height}`, async () => {
-        const { page, errors } = await mount(browser, js, width, height);
+        const { page, errors } = await mount(browser, js, width, height, { signedIn: true });
         try {
           await page.evaluate(() => {
             window.revokedUrls = [];
