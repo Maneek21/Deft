@@ -3,7 +3,8 @@
 import { useRef, useEffect, useCallback, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { useEditor, EditorContent } from '@tiptap/react';
-import { Node, mergeAttributes } from '@tiptap/core';
+import { Node, mergeAttributes, type JSONContent } from '@tiptap/core';
+import { chatDraftClears, readChatDraft, writeChatDraft } from '@/lib/chat-drafts';
 import Link from '@tiptap/extension-link';
 import { createBaseExtensions } from '@/lib/editor/shared-config';
 import { registerBuiltInCommands } from '@/lib/editor/built-in-commands';
@@ -115,6 +116,8 @@ type Props = {
   onSlashCommand?: (command: string, args: string) => void | Promise<void>;
   onAskDefty?: () => void;
   spaceId?: string;
+  /** Keeps the half-written text in this tab under this key (lib/chat-drafts.ts); null keeps nothing. */
+  draftKey?: string | null;
 };
 
 function formatFileSize(bytes: number) {
@@ -144,7 +147,23 @@ export function RichComposer({
   onSlashCommand,
   onAskDefty,
   spaceId,
+  draftKey = null,
 }: Props) {
+  // Kept draft: saved 400 ms after typing stops, and at once on unmount
+  // (switching channel or thread), pagehide and a send that clears the box.
+  // Each pending save carries the key it was typed under, and is dropped if a
+  // sign-out cleared the drafts after it was typed.
+  const draftKeyRef = useRef(draftKey);
+  draftKeyRef.current = draftKey;
+  const pendingDraftRef = useRef<{ key: string; doc: JSONContent | null; clears: number } | null>(null);
+  const draftTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const flushDraft = useCallback(() => {
+    if (draftTimerRef.current) clearTimeout(draftTimerRef.current);
+    draftTimerRef.current = null;
+    const pending = pendingDraftRef.current;
+    pendingDraftRef.current = null;
+    if (pending && pending.clears === chatDraftClears()) writeChatDraft(pending.key, pending.doc);
+  }, []);
   const [focused, setFocused] = useState(false);
   const [emojiOpen, setEmojiOpen] = useState(false);
   const [scheduleOpen, setScheduleOpen] = useState(false);
@@ -318,6 +337,11 @@ export function RichComposer({
     onBlur: () => setFocused(false),
     onUpdate: ({ editor }) => {
       setContentVersion((v) => v + 1);
+      if (draftKeyRef.current) {
+        pendingDraftRef.current = { key: draftKeyRef.current, doc: editor.isEmpty ? null : editor.getJSON(), clears: chatDraftClears() };
+        if (draftTimerRef.current) clearTimeout(draftTimerRef.current);
+        draftTimerRef.current = setTimeout(flushDraft, 400);
+      }
       const { from } = editor.state.selection;
       // A line break ends a query, so Shift+Enter closes an open popup.
       const textBefore = suggestionTextBefore(editor.state.doc, from, Math.max(0, from - 20));
@@ -360,6 +384,18 @@ export function RichComposer({
     editor.setEditable(!disabled && !sending);
   }, [disabled, editor, sending]);
 
+  // Restore only the draft kept under exactly this key, then save on the way out.
+  useEffect(() => {
+    if (!editor || !draftKey) return;
+    const kept = readChatDraft(draftKey);
+    if (kept && editor.isEmpty) editor.commands.setContent(kept, { emitUpdate: false });
+    window.addEventListener('pagehide', flushDraft);
+    return () => {
+      window.removeEventListener('pagehide', flushDraft);
+      flushDraft();
+    };
+  }, [draftKey, editor, flushDraft]);
+
   const handleSend = useCallback(async () => {
     if (!editor || sending || disabled) return;
     const html = editor.getHTML();
@@ -377,7 +413,7 @@ export function RichComposer({
         setSendError('');
         try {
           await onSlashCommand(cmdName, args);
-          if (!editor.isDestroyed && editor.getHTML() === html) editor.commands.clearContent();
+          if (!editor.isDestroyed && editor.getHTML() === html) { editor.commands.clearContent(); flushDraft(); }
         } catch (error) {
           setSendError(error instanceof Error ? error.message : 'Failed to run command');
         } finally {
@@ -397,7 +433,7 @@ export function RichComposer({
         setSendError('');
         try {
           await onSlashCommand(cmdName, '');
-          if (!editor.isDestroyed && editor.getHTML() === html) editor.commands.clearContent();
+          if (!editor.isDestroyed && editor.getHTML() === html) { editor.commands.clearContent(); flushDraft(); }
         } catch (error) {
           setSendError(error instanceof Error ? error.message : 'Failed to run command');
         } finally {
@@ -413,13 +449,14 @@ export function RichComposer({
       await onSend(html, text);
       if (!editor.isDestroyed && editor.getHTML() === html) {
         editor.commands.clearContent();
+        flushDraft();
       }
     } catch (error) {
       setSendError(error instanceof Error ? error.message : 'Failed to send message');
     } finally {
       setSending(false);
     }
-  }, [disabled, editor, onSend, onSlashCommand, pendingFiles.length, sending]);
+  }, [disabled, editor, flushDraft, onSend, onSlashCommand, pendingFiles.length, sending]);
 
   const handleScheduleSend = useCallback(async (isoTime: string) => {
     if (!editor || !onScheduleSend || sending || disabled) return;
@@ -433,6 +470,7 @@ export function RichComposer({
       await onScheduleSend(isoTime, html, text);
       if (!editor.isDestroyed && editor.getHTML() === html) {
         editor.commands.clearContent();
+        flushDraft();
       }
       setCustomScheduleTime('');
       setScheduleOpen(false);
@@ -441,7 +479,7 @@ export function RichComposer({
     } finally {
       setSending(false);
     }
-  }, [disabled, editor, onScheduleSend, pendingFiles.length, sending]);
+  }, [disabled, editor, flushDraft, onScheduleSend, pendingFiles.length, sending]);
 
   // Cmd+K for link
   useEffect(() => {

@@ -7,6 +7,7 @@ import { setUserTimezone } from './time';
 import { usePathname, useRouter } from 'next/navigation';
 import { disconnectSocket } from './socket';
 import { createSessionCacheScope, setActiveSessionCacheScope } from './session-cache';
+import { clearAllChatDrafts } from './chat-drafts';
 import { signupRequestBody } from './setup-link';
 import { parsePausedNotice, type PausedNotice } from './paused-notice';
 import { oauthMarkerQuery } from './oauth-popup-marker';
@@ -224,6 +225,8 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
 
   const clearSessionCacheScope = useCallback(() => {
     setActiveSessionCacheScope(null);
+    // A 401/403 from /me (removed from the workspace) ends the session without clearTokens.
+    clearAllChatDrafts();
     setSessionCacheScope(null);
   }, []);
 
