@@ -54,7 +54,8 @@ const TEXT_STOP = /[<`\n]/g;
 const HIDDEN = 'x';
 // Code shows its characters, never as words; whitespace stays.
 // Only its two ends can touch a word outside it, so only they are kept.
-const codeEnd = (char: string) => (/\s/.test(char) ? ' ' : 'x');
+const isWhite = (char: string) => char === ' ' || char === '\n' || char === '\t' || char === '\f' || (char > '\x7f' && /\s/.test(char));
+const codeEnd = (char: string) => (isWhite(char) ? ' ' : 'x');
 const maskCode = (shown: string) => (shown.length > 1 ? codeEnd(shown[0]!) + codeEnd(shown[shown.length - 1]!) : shown && codeEnd(shown));
 const decodeText = (raw: string) => (raw.includes('&') ? decodeHtmlEntitiesOnce(raw) : raw);
 // A message shows as rich text when it starts with a tag (as the web client decides); otherwise as markdown.
@@ -96,7 +97,7 @@ export function parseBroadcast(content: string): { here: boolean; all: boolean }
 /** The message as it reads, with hidden parts removed and broadcast tokens as plain words. */
 function visibleText(source: string): string {
   const text = source.replace(/\r\n?/g, '\n');
-  const out: string[] = [];
+  let out = '';
   const ticks = new BacktickRuns(text);
   const legacy = new LegacyTokens(text);
   const links = isRichText(text) ? null : new MarkdownLinks(text);
@@ -130,7 +131,7 @@ function visibleText(source: string): string {
     if (hidden) {
       const next = text.indexOf('<', i);
       // Code shows its characters; a chip's own text is replaced by its stand-in.
-      if (chipDepth === 0) out.push(maskCode(decodeText(text.slice(i, next < 0 ? text.length : next))));
+      if (chipDepth === 0) out += maskCode(decodeText(text.slice(i, next < 0 ? text.length : next)));
       if (next < 0) break;
       i = next;
     } else {
@@ -142,31 +143,30 @@ function visibleText(source: string): string {
       let next = stop;
       const link = links?.from(i);
       if (link && link.start < next) next = link.start;
-      if (next > i) { out.push(decodeText(text.slice(i, next))); i = next; continue; }
+      if (next > i) { out += decodeText(text.slice(i, next)); i = next; continue; }
       if (link?.start === i) { i = link.end; continue; } // markdown that shows nothing
-      if (text[i] === '\n') { out.push('\n'); lineStart = true; i++; continue; }
+      if (text[i] === '\n') { out += '\n'; lineStart = true; i++; continue; }
       if (text[i] === '`') {
         const run = ticks.at(i);
-        if (run.close >= 0) {
-          // A code span drops one space at each end when both are there and it is not all spaces.
-          let code = text.slice(run.end, run.close - (run.end - i)).replace(/\n/g, ' ');
-          if (code.length > 1 && code.startsWith(' ') && code.endsWith(' ') && code.trim()) code = code.slice(1, -1);
-          out.push(maskCode(code));
-          i = run.close;
-        } else { out.push(text.slice(i, run.end)); i = run.end; }
+        const end = ticks.end(run);
+        const close = ticks.close(run);
+        if (close >= 0) {
+          out += maskCodeSpan(text, end, close - (end - i));
+          i = close;
+        } else { out += text.slice(i, end); i = end; }
         continue;
       }
       const token = legacy.at(i);
       if (token) {
-        out.push(isBroadcastHandle(token.id) ? ` @${token.id} ` : HIDDEN);
+        out += isBroadcastHandle(token.id) ? ` @${token.id} ` : HIDDEN;
         i = token.end;
         continue;
       }
     }
     const tag = readTag(text, i);
     if (!tag) {
-      if (!hidden) out.push('<');
-      else if (!chipDepth) out.push(HIDDEN); // a "<" shown in code
+      if (!hidden) out += '<';
+      else if (!chipDepth) out += HIDDEN; // a "<" shown in code
       i++;
       continue;
     }
@@ -196,21 +196,21 @@ function visibleText(source: string): string {
           openCount.set(popped, openCount.get(popped)! - 1);
         }
       }
-      if ((before === 0) !== (codeStack.length === 0) && tag.name === 'pre') out.push('\n');
+      if ((before === 0) !== (codeStack.length === 0) && tag.name === 'pre') out += '\n';
       continue;
     }
     if (codeStack.length) continue;
     if (tag.name === 'span' && !tag.closing) {
       const chip = chipId(tag.attributes);
       if (chip !== null) {
-        out.push(isBroadcastHandle(chip) ? ` @${chip} ` : HIDDEN);
+        out += isBroadcastHandle(chip) ? ` @${chip} ` : HIDDEN;
         chipDepth = 1;
         continue;
       }
     }
-    if (BLOCK_TAGS.has(tag.name)) out.push('\n');
+    if (BLOCK_TAGS.has(tag.name)) out += '\n';
   }
-  return out.join('');
+  return out;
 }
 
 /** A line without its quote and list markers. Five or more spaces after a list marker leave indented code. */
@@ -255,35 +255,62 @@ function closesFence(line: string, fence: string): boolean {
   return !!found && found[1]![0] === fence[0] && found[1]!.length >= fence.length && !found[2]!.trim();
 }
 
+/** A code span's stand-in. It drops one space or line break at each end when both are there and it is not all of them. */
+function maskCodeSpan(text: string, start: number, end: number): string {
+  if (end - start > 1 && isSpanBlank(text.charCodeAt(start)) && isSpanBlank(text.charCodeAt(end - 1))) {
+    let k = start;
+    while (k < end && isSpanBlank(text.charCodeAt(k))) k++;
+    if (k < end) { start++; end--; }
+  }
+  if (end <= start) return '';
+  return end - start === 1 ? codeEnd(text[start]!) : codeEnd(text[start]!) + codeEnd(text[end - 1]!);
+}
+const isSpanBlank = (code: number) => code === 32 || code === 10;
+
 /** Backtick runs: a run opens a code span only if a later run of the same length closes it. */
 class BacktickRuns {
-  private starts: number[] = [];
-  private ends: number[] = [];
-  private byLength = new Map<number, number[]>();
-  private nextOfLength = new Map<number, number>();
+  private starts: Int32Array;
+  private ends: Int32Array;
+  // For each run, the next run of the same length (-1 if none): where a code span it opens would close.
+  private closer: Int32Array;
   private cursor = 0;
 
   constructor(text: string) {
-    for (const match of text.matchAll(/`+/g)) {
-      const index = this.starts.length;
-      this.starts.push(match.index!);
-      this.ends.push(match.index! + match[0].length);
-      const list = this.byLength.get(match[0].length);
-      if (list) list.push(index); else this.byLength.set(match[0].length, [index]);
+    let count = 0;
+    for (let i = text.indexOf('`'); i >= 0; i = text.indexOf('`', i)) {
+      count++;
+      while (text.charCodeAt(i) === 96) i++;
+    }
+    this.starts = new Int32Array(count);
+    this.ends = new Int32Array(count);
+    this.closer = new Int32Array(count);
+    for (let i = text.indexOf('`'), index = 0; i >= 0; i = text.indexOf('`', i), index++) {
+      this.starts[index] = i;
+      while (text.charCodeAt(i) === 96) i++;
+      this.ends[index] = i;
+    }
+    // The latest run seen of each length, walking back: short lengths in an array, long ones in a map.
+    const short = new Int32Array(64).fill(-1);
+    const long = new Map<number, number>();
+    for (let index = count - 1; index >= 0; index--) {
+      const length = this.ends[index]! - this.starts[index]!;
+      if (length < 64) { this.closer[index] = short[length]!; short[length] = index; }
+      else { this.closer[index] = long.get(length) ?? -1; long.set(length, index); }
     }
   }
 
-  /** The run starting at `start` (asked in rising order): its end, and where its code span closes (-1 if never). */
-  at(start: number): { end: number; close: number } {
+  /** The run starting at `start` (asked in rising order). */
+  at(start: number): number {
     while (this.starts[this.cursor]! < start) this.cursor++;
-    const index = this.cursor;
-    const length = this.ends[index]! - start;
-    const list = this.byLength.get(length)!;
-    // Each length's next candidate only moves forward.
-    let candidate = this.nextOfLength.get(length) ?? 0;
-    while (candidate < list.length && list[candidate]! <= index) candidate++;
-    this.nextOfLength.set(length, candidate);
-    return { end: this.ends[index]!, close: candidate < list.length ? this.ends[list[candidate]!]! : -1 };
+    return this.cursor;
+  }
+
+  end(run: number): number { return this.ends[run]!; }
+
+  /** Where a code span opened by this run closes; -1 if it never does. */
+  close(run: number): number {
+    const closer = this.closer[run]!;
+    return closer >= 0 ? this.ends[closer]! : -1;
   }
 }
 
