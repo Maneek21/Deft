@@ -1,0 +1,97 @@
+[
+  {
+    "input": "x<pre> @all",
+    "mirror": {
+      "here": false,
+      "all": false
+    },
+    "reason": "Inline HTML: the API reads a raw tag as rich text reads it (a tag ends a run of text; pre, code and script hide what follows), while the web leaves raw HTML out.",
+    "covers": "<(?:[A-Za-z][A-Za-z0-9-]*(?:[\\s/>]|$)|/[A-Za-z]|!|\\?)"
+  },
+  {
+    "input": "@here<ps:>",
+    "mirror": {
+      "here": true,
+      "all": false
+    },
+    "reason": "A link the web will not open shows only its text, with no break around it; the API ends a run of text at the link.",
+    "covers": "<(?!(?:https?|mailto):)[A-Za-z][A-Za-z0-9+.-]{1,31}:[^\\s<>]*>"
+  },
+  {
+    "input": "@here<x@v>",
+    "mirror": {
+      "here": true,
+      "all": false
+    },
+    "reason": "An address in angle brackets: the web links it, the API reads the brackets as a tag.",
+    "covers": "<[^\\s<>@]*@[^\\s<>]*>"
+  },
+  {
+    "input": "@all.@.L",
+    "mirror": {
+      "here": false,
+      "all": true
+    },
+    "reason": "A bare address with a dot beside its @: the web's address finder links it, the API's does not.",
+    "covers": "\\.@|@\\."
+  },
+  {
+    "input": "http://a/@all&#64;",
+    "mirror": {
+      "here": false,
+      "all": false
+    },
+    "reason": "Bare web addresses: what the web's address finder keeps as written inside an address (references, backslashes, brackets) differs from the API's reading.",
+    "covers": "(?:[Hh][Tt][Tt][Pp][Ss]?://|[Ww][Ww][Ww]\\.)"
+  },
+  {
+    "input": "http://l\\@all",
+    "mirror": {
+      "here": false,
+      "all": false
+    },
+    "reason": "A backslash inside a bare web address: the web keeps it as written, the API reads it as an escape."
+  },
+  {
+    "input": "[^1]:)@here",
+    "mirror": {
+      "here": true,
+      "all": false
+    },
+    "reason": "A footnote definition the web does not show: the API reads its text.",
+    "covers": "\\[\\^[^\\]]*\\]:"
+  },
+  {
+    "input": "~ @here*p;~*~",
+    "mirror": {
+      "here": false,
+      "all": false
+    },
+    "reason": "Strikethrough and emphasis marks that cross: the web pairs whichever kind comes first in the paragraph first, the API pairs both kinds in one list.",
+    "covers": "~[*_]|[*_]~"
+  },
+  {
+    "input": "    x\n> -\n    @all",
+    "mirror": {
+      "here": false,
+      "all": false
+    },
+    "reason": "After indented code, a line that opens a container: the API and the web differ on whether a later indented line continues a paragraph or starts code."
+  },
+  {
+    "input": "    x\n-\n===\n    @all",
+    "mirror": {
+      "here": false,
+      "all": true
+    },
+    "reason": "After indented code, a line that opens a container: the API and the web differ on whether a later indented line continues a paragraph or starts code."
+  },
+  {
+    "input": "    x\n> 2)\n> |-|\n      @all",
+    "mirror": {
+      "here": false,
+      "all": true
+    },
+    "reason": "After indented code, a line that opens a container: the API and the web differ on whether a later indented line continues a paragraph or starts code."
+  }
+]
