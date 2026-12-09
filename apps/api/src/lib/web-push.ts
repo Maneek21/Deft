@@ -2,6 +2,7 @@ import webpush from 'web-push';
 import {appIntegrationNotificationDeliveryCurrent} from './app-integration-notification-delivery.js';
 import type {JobData} from '../workers/types.js';
 import { and, desc, eq, gte, inArray, sql } from 'drizzle-orm';
+import { alias } from 'drizzle-orm/pg-core';
 import {
   attentionDeliveries,
   attentionItems,
@@ -201,17 +202,20 @@ export function messagePushPayload(
  * the recipient's own message, a system sender, a private Defty turn), gets
  * the generic payload.
  *
- * `messageText: false` is the recipient's own "Show message text in alerts"
- * turned off: the alert still names the sender and the room under the same
- * checks, and carries none of the message.
+ * The recipient's own "Show message text in alerts" is read in that same
+ * query, so the text and the choice to show it are read at one moment, as
+ * late as possible: off (or `messageText: false`), the alert still names the
+ * sender and the room under the same checks, and carries none of the message.
  */
 export async function attentionPushPayload(item: AttentionItem, { messageText = true }: { messageText?: boolean } = {}): Promise<string> {
   const generic = safeAttentionPushPayload(item);
   if (!env.PUSH_MESSAGE_PREVIEWS_ENABLED || item.source_type !== 'message') return generic;
   try {
     const { visibleAttentionCondition } = await import('./attention.js');
+    const recipients = alias(users, 'recipient');
     const [row] = await db
       .select({
+        recipient_preferences: recipients.notification_preferences,
         content: messages.content,
         metadata: messages.metadata,
         sender_id: messages.user_id,
@@ -224,6 +228,7 @@ export async function attentionPushPayload(item: AttentionItem, { messageText = 
       .innerJoin(messages, and(eq(messages.id, attentionItems.source_id), eq(messages.org_id, attentionItems.org_id)))
       .innerJoin(spaces, and(eq(spaces.id, messages.space_id), eq(spaces.org_id, messages.org_id)))
       .innerJoin(users, eq(users.id, messages.user_id))
+      .innerJoin(recipients, eq(recipients.id, attentionItems.user_id))
       .innerJoin(orgMembers, and(
         eq(orgMembers.org_id, attentionItems.org_id),
         eq(orgMembers.user_id, attentionItems.user_id),
@@ -247,7 +252,7 @@ export async function attentionPushPayload(item: AttentionItem, { messageText = 
       senderName: row.sender_name,
       spaceName: named ? row.space_name : null,
       content: row.content,
-    }, { withText: messageText }) ?? generic;
+    }, { withText: messageText && normalizedPreferences(row.recipient_preferences).push.message_previews !== false }) ?? generic;
   } catch {
     return generic;
   }
@@ -497,10 +502,8 @@ export async function sendAttentionDelivery(deliveryId: string, options: { attem
       const agent = await pushAgentFor(revealed.endpoint);
       if (!(await appIntegrationNotificationDeliveryCurrent(row.item, options.job))) return { skipped: true, reason: 'app_authority_revoked' };
       if (!(await attentionItemStillVisible(row.item))) { accessRevoked = true; break; }
-      // Read again just before it leaves: text turned off while this device's address was being checked is honoured.
-      const [recipient] = await db.select({ preferences: users.notification_preferences }).from(users).where(eq(users.id, row.item.user_id)).limit(1);
-      const showMessageText = normalizedPreferences(recipient?.preferences ?? row.preferences).push.message_previews !== false;
-      const payload = await attentionPushPayload(row.item, { messageText: showMessageText });
+      // Built for each device right before it leaves; the text setting is read with the message itself.
+      const payload = await attentionPushPayload(row.item);
       await webpush.sendNotification({
         endpoint: revealed.endpoint,
         keys: { p256dh: revealed.p256dh, auth: revealed.auth },
