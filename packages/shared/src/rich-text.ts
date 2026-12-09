@@ -66,7 +66,6 @@ type ParsedTag = {
   end: number;
   name: string | null;
   closing: boolean;
-  selfClosing: boolean;
 };
 
 /**
@@ -95,7 +94,41 @@ export function decodeHtmlEntitiesOnce(value: string): string {
   });
 }
 
-function parseTag(value: string, start: number): ParsedTag | null {
+function createTagEndFinder(value: string): (start: number) => number {
+  let suffixEnds: Int32Array | undefined;
+  return (start) => {
+    if (suffixEnds) return suffixEnds[start]!;
+
+    let quote = '';
+    for (let i = start + 1; i < value.length; i += 1) {
+      const char = value[i]!;
+      if (quote) {
+        if (char === quote) quote = '';
+      } else if (char === '"' || char === "'") {
+        quote = char;
+      } else if (char === '>') {
+        return i;
+      }
+    }
+
+    // Complete tags consume their scan. After an incomplete tag, index the
+    // suffix once so later candidates can start there with a fresh quote state.
+    suffixEnds = new Int32Array(value.length);
+    let unquoted = -1;
+    let singleQuoted = -1;
+    let doubleQuoted = -1;
+    for (let i = value.length - 1; i >= start; i -= 1) {
+      const char = value[i];
+      if (char === '"') [unquoted, doubleQuoted] = [doubleQuoted, unquoted];
+      else if (char === "'") [unquoted, singleQuoted] = [singleQuoted, unquoted];
+      else if (char === '>') unquoted = i;
+      else if (char === '<') suffixEnds[i] = unquoted;
+    }
+    return -1;
+  };
+}
+
+function parseTag(value: string, start: number, findTagEnd: (start: number) => number): ParsedTag | null {
   if (value[start] !== '<' || start + 1 >= value.length) return null;
 
   if (value.startsWith('<!--', start)) {
@@ -104,7 +137,6 @@ function parseTag(value: string, start: number): ParsedTag | null {
       end: commentEnd === -1 ? value.length : commentEnd + 3,
       name: null,
       closing: false,
-      selfClosing: false,
     };
   }
 
@@ -115,21 +147,8 @@ function parseTag(value: string, start: number): ParsedTag | null {
     (first === '/' && /[A-Za-z]/.test(second));
   if (!looksLikeTag) return null;
 
-  let quote: '"' | "'" | null = null;
-  let end = start + 1;
-  for (; end < value.length; end += 1) {
-    const char = value[end]!;
-    if (quote) {
-      if (char === quote) quote = null;
-      continue;
-    }
-    if (char === '"' || char === "'") {
-      quote = char;
-      continue;
-    }
-    if (char === '>') break;
-  }
-  if (end >= value.length) return null;
+  const end = findTagEnd(start);
+  if (end === -1) return null;
 
   const raw = value.slice(start + 1, end).trim();
   const closing = raw.startsWith('/');
@@ -139,52 +158,25 @@ function parseTag(value: string, start: number): ParsedTag | null {
     end: end + 1,
     name: nameMatch?.[1]?.toLowerCase() ?? null,
     closing,
-    selfClosing: /\/\s*$/.test(raw),
   };
-}
-
-function parseDeftMention(
-  value: string,
-  start: number,
-): { end: number; label: string } | null {
-  if (!value.startsWith('<@', start)) return null;
-
-  const end = value.indexOf('>', start + 2);
-  if (end === -1) return null;
-
-  const separator = value.indexOf('|', start + 2);
-  if (separator === -1 || separator >= end) return null;
-
-  const id = value.slice(start + 2, separator);
-  const label = value.slice(separator + 1, end);
-  if (!id || !label) return null;
-
-  return { end: end + 1, label };
 }
 
 function findClosingTag(
   value: string,
   tagName: string,
   start: number,
-): ParsedTag | null {
-  let searchFrom = start;
-
-  while (searchFrom < value.length) {
-    const closeStart = value.indexOf('<', searchFrom);
-    if (closeStart === -1) return null;
-
-    const closeTag = parseTag(value, closeStart);
-    if (closeTag?.closing && closeTag.name === tagName) {
-      return closeTag;
-    }
-
-    // A tag such as </scripture> is text inside a script body, not the closing
-    // tag. Scan original-string offsets so Unicode case folding cannot move
-    // indices relative to the source value.
-    searchFrom = closeStart + 1;
+  findTagEnd: (start: number) => number,
+): number {
+  const prefix = `</${tagName}`;
+  // Check names at the original offsets, including inside other tag-shaped text.
+  for (let i = value.indexOf('</', start); i !== -1; i = value.indexOf('</', i + 2)) {
+    const nameEnd = i + prefix.length;
+    if (value.slice(i, nameEnd).toLowerCase() !== prefix) continue;
+    if (/[A-Za-z0-9:-]/.test(value[nameEnd] ?? '')) continue;
+    const end = findTagEnd(i);
+    if (end !== -1) return end + 1;
   }
-
-  return null;
+  return value.length;
 }
 
 /**
@@ -198,6 +190,9 @@ export function htmlToText(value: string, options: HtmlToTextOptions = {}): stri
   const blockSeparator = options.blockSeparator ?? ' ';
   const inlineSeparator = options.inlineSeparator ?? '';
   const output: string[] = [];
+  const findTagEnd = createTagEndFinder(value);
+  let mentionEnd = -1;
+  let mentionSeparator = -1;
 
   const appendSeparator = (separator: string) => {
     if (!separator || output.length === 0) return;
@@ -213,14 +208,24 @@ export function htmlToText(value: string, options: HtmlToTextOptions = {}): stri
       continue;
     }
 
-    const mention = parseDeftMention(value, index);
-    if (mention) {
-      output.push(`@${mention.label}`);
-      index = mention.end;
-      continue;
+    if (value.startsWith('<@', index)) {
+      const idStart = index + 2;
+      if (mentionEnd < idStart) {
+        const end = value.indexOf('>', idStart);
+        mentionEnd = end === -1 ? value.length : end;
+      }
+      if (mentionSeparator < idStart && mentionEnd < value.length) {
+        const separator = value.indexOf('|', idStart);
+        mentionSeparator = separator === -1 ? value.length : separator;
+      }
+      if (mentionEnd < value.length && idStart < mentionSeparator && mentionSeparator + 1 < mentionEnd) {
+        output.push(`@${value.slice(mentionSeparator + 1, mentionEnd)}`);
+        index = mentionEnd + 1;
+        continue;
+      }
     }
 
-    const tag = parseTag(value, index);
+    const tag = parseTag(value, index, findTagEnd);
     if (!tag) {
       output.push('<');
       index += 1;
@@ -229,12 +234,7 @@ export function htmlToText(value: string, options: HtmlToTextOptions = {}): stri
 
     const tagName = tag.name;
     if (tagName && !tag.closing && OMIT_CONTENT_TAGS.has(tagName)) {
-      const closeTag = findClosingTag(value, tagName, tag.end);
-      if (!closeTag) {
-        index = value.length;
-      } else {
-        index = closeTag.end;
-      }
+      index = findClosingTag(value, tagName, tag.end, findTagEnd);
       appendSeparator(blockSeparator);
       continue;
     }
