@@ -1,0 +1,349 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { createRequire } from 'node:module';
+import createDOMPurify from 'dompurify';
+import { isExternalHttpHref, sanitizeHtml, sanitizeInlineStyle, type SanitizeWindowLike } from './sanitize';
+import { formatChatInline, linkifyChatTaskReferences } from './chat-links';
+import { escapeChatCode, splitChatMarkdownBlocks } from './chat-markdown-blocks';
+
+// ── A real DOM in Node ──────────────────────────────────────────────────
+// domino ships with turndown, a direct dependency of @deft/web. Two small
+// adapters let DOMPurify run on it: a DOMParser (domino has none), and
+// Node/Element prototypes whose accessors read through to each node,
+// because domino defines nodeName, parentNode and friends on subclasses.
+
+const requireFromTurndown = createRequire(createRequire(import.meta.url).resolve('turndown/package.json'));
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+const domino = requireFromTurndown('@mixmark-io/domino') as any;
+
+const ORIGIN = 'https://deft.example';
+
+function createTestWindow(): SanitizeWindowLike {
+  const real = domino.createWindow('', `${ORIGIN}/chat`);
+  const sample = real.document.createElement('div');
+  const readThrough = () => {
+    const prototype = new Proxy(Object.create(null), {
+      getOwnPropertyDescriptor(_target, property) {
+        if (typeof property !== 'string') return undefined;
+        if (typeof sample[property] === 'function') {
+          return {
+            configurable: true, enumerable: false, writable: true,
+            value(this: Record<string, (...args: unknown[]) => unknown>, ...args: unknown[]) { return this[property]!(...args); },
+          };
+        }
+        return { configurable: true, enumerable: false, get(this: Record<string, unknown>) { return this[property]; } };
+      },
+      getPrototypeOf: () => null,
+    });
+    function View() {}
+    View.prototype = prototype;
+    return View;
+  };
+  class TestDOMParser {
+    parseFromString(html: string) {
+      const doc = real.document.implementation.createHTMLDocument('');
+      doc.body.innerHTML = html;
+      return doc;
+    }
+  }
+  return {
+    document: real.document,
+    location: real.location,
+    Node: readThrough(),
+    Element: readThrough(),
+    DocumentFragment: real.DocumentFragment,
+    HTMLTemplateElement: real.HTMLTemplateElement,
+    NodeFilter: real.NodeFilter,
+    NamedNodeMap: real.NamedNodeMap,
+    HTMLFormElement: real.HTMLFormElement,
+    DOMParser: TestDOMParser,
+  } as unknown as SanitizeWindowLike;
+}
+
+const win = createTestWindow();
+
+// The configuration sanitizeHtml used before these rules, for comparison.
+const ALLOWED_TAGS = [
+  'p', 'br', 'strong', 'em', 'del', 'code', 'pre', 'blockquote',
+  'ul', 'ol', 'li', 'a', 'h1', 'h2', 'h3', 'h4', 'h5', 'h6',
+  'span', 'div', 'img', 'table', 'thead', 'tbody', 'tr', 'th', 'td',
+  'hr', 'sub', 'sup', 'mark',
+];
+const ALLOWED_ATTR = [
+  'href', 'target', 'rel', 'class', 'style', 'src', 'alt', 'title',
+  'data-mention-id', 'data-mention-name', 'data-type',
+  'colspan', 'rowspan',
+  'data-deft-ref-kind', 'data-deft-ref-id',
+];
+const reference = createDOMPurify(win);
+const previousSanitize = (html: string) => reference.sanitize(html, { ALLOWED_TAGS, ALLOWED_ATTR, ALLOW_DATA_ATTR: false });
+
+function parse(html: string) {
+  const container = win.document.createElement('div');
+  container.innerHTML = html;
+  return container;
+}
+
+// ── Renderers as they are written today ─────────────────────────────────
+
+// Mirrors renderSimpleMarkdown in app/(app)/dashboard/page.tsx.
+function renderDashboardMarkdown(text: string): string {
+  if (!text) return '';
+  let html = text
+    .replace(/```(\w*)\n([\s\S]*?)```/g, '<pre><code>$2</code></pre>')
+    .replace(/`([^`]+)`/g, '<code>$1</code>')
+    .replace(/\*\*([^*]+)\*\*/g, '<strong>$1</strong>')
+    .replace(/\*([^*]+)\*/g, '<em>$1</em>')
+    .replace(/^### (.+)$/gm, '<h3 style="font-size:13px;font-weight:600;margin:8px 0 3px">$1</h3>')
+    .replace(/^## (.+)$/gm, '<h2 style="font-size:14px;font-weight:600;margin:10px 0 4px">$1</h2>')
+    .replace(/^- (.+)$/gm, '<li>$1</li>')
+    .replace(/^\d+\. (.+)$/gm, '<li>$1</li>')
+    .replace(/((?:<li>.*<\/li>\n?)+)/g, '<ul style="list-style:disc;padding-left:20px;margin:4px 0">$1</ul>')
+    .replace(/^> (.+)$/gm, '<blockquote style="border-left:3px solid var(--accent);padding-left:12px;margin:6px 0">$1</blockquote>')
+    .replace(/\n\n/g, '</p><p>')
+    .replace(/\n/g, '<br/>');
+  if (!html.startsWith('<')) html = '<p>' + html + '</p>';
+  return html;
+}
+
+// Mirrors renderSimpleMarkdown in components/space-chat.tsx and components/thread-panel.tsx.
+function renderChatMarkdown(text: string): string {
+  if (!text) return '';
+  const inlineFormat = (value: string) => formatChatInline(value);
+  const htmlParts: string[] = [];
+  for (const block of splitChatMarkdownBlocks(text)) {
+    if (block.kind === 'code') {
+      htmlParts.push(`<pre style="background:var(--surface-container-low);border-radius:6px;padding:12px 16px;font-family:var(--font-mono);font-size:0.75rem;line-height:1.5;margin:8px 0;overflow-x:auto"><code>${escapeChatCode(block.text)}</code></pre>`);
+      continue;
+    }
+    const trimmed = block.text.trim();
+    if (!trimmed) continue;
+    const lines = trimmed.split('\n');
+    const allListItems = lines.every(l => /^[-*] /.test(l.trim()) || /^\d+\. /.test(l.trim()));
+    if (allListItems && lines.length > 0) {
+      const isOrdered = /^\d+\. /.test(lines[0]!.trim());
+      const tag = isOrdered ? 'ol' : 'ul';
+      const items = lines.map(l => `<li>${inlineFormat(l.trim().replace(/^[-*] |^\d+\. /, ''))}</li>`).join('');
+      htmlParts.push(`<${tag} style="list-style:${isOrdered ? 'decimal' : 'disc'};padding-left:20px;margin:4px 0">${items}</${tag}>`);
+      continue;
+    }
+    const h2Match = trimmed.match(/^## (.+)$/);
+    if (h2Match) { htmlParts.push(`<h2 style="font-size:15px;font-weight:600;margin:12px 0 6px">${inlineFormat(h2Match[1]!)}</h2>`); continue; }
+    const h3Match = trimmed.match(/^### (.+)$/);
+    if (h3Match) { htmlParts.push(`<h3 style="font-size:14px;font-weight:600;margin:10px 0 4px">${inlineFormat(h3Match[1]!)}</h3>`); continue; }
+    if (trimmed.startsWith('> ')) {
+      const quoteContent = lines.map(l => l.replace(/^> ?/, '')).join('<br/>');
+      htmlParts.push(`<blockquote style="border-left:3px solid var(--primary-container);padding-left:12px;margin:6px 0;color:var(--on-surface-variant)">${inlineFormat(quoteContent)}</blockquote>`);
+      continue;
+    }
+    htmlParts.push(`<p style="margin:0 0 8px 0">${lines.map(l => inlineFormat(l)).join('<br/>')}</p>`);
+  }
+  return htmlParts.join('');
+}
+
+// Mirrors the HTML message branch of renderContent in components/space-chat.tsx.
+function decorateSpaceChatHtml(text: string): string {
+  return text
+    .replace(/&lt;@([^|]+)\|([^&]+)&gt;/g,
+      '<span class="px-1 py-0.5 rounded text-[13px] font-medium" style="background:rgba(212,168,83,0.15);color:var(--accent)">@$2</span>')
+    .replace(/<@([^|]+)\|([^>]+)>/g,
+      '<span class="px-1 py-0.5 rounded text-[13px] font-medium" style="background:rgba(212,168,83,0.15);color:var(--accent)">@$2</span>')
+    .replace(/#([A-Z]{2,6})-(\d+)/g,
+      '<a href="/tasks?task=$1-$2" class="inline-flex items-center gap-1 px-1.5 py-0.5 rounded text-[12px] font-medium" style="background:var(--accent-subtle);color:var(--accent);text-decoration:none">$1-$2</a>')
+    .replace(/@(here|all|channel)\b/g,
+      '<span style="background:rgba(234,179,8,0.2);color:var(--accent);font-weight:600;padding:1px 4px;border-radius:3px">@$1</span>');
+}
+
+// Mirrors the HTML message branch of renderContent in components/thread-panel.tsx.
+function decorateThreadHtml(text: string): string {
+  return text
+    .replace(/&lt;@([^|]+)\|([^&]+)&gt;/g,
+      '<span class="px-1 py-0.5 rounded text-[13px] font-medium" style="background:rgba(144,128,250,0.15);color:var(--primary)">@$2</span>')
+    .replace(/<@([^|]+)\|([^>]+)>/g,
+      '<span class="px-1 py-0.5 rounded text-[13px] font-medium" style="background:rgba(144,128,250,0.15);color:var(--primary)">@$2</span>');
+}
+
+// ── Output of existing renderers is unchanged ───────────────────────────
+
+const unchangedCases: Array<[string, string]> = [
+  ['dashboard standup markdown', renderDashboardMarkdown([
+    '## Standup',
+    '### Yesterday',
+    '- Shipped **ENG-12** for the board',
+    '- Reviewed *release notes*',
+    '1. Pair on search',
+    '2. Close `ENG-14`',
+    '> Waiting on design review',
+    '',
+    '```ts',
+    'const total = a + b;',
+    '```',
+    'Plain closing line',
+  ].join('\n'))],
+  ['chat markdown blocks', renderChatMarkdown([
+    '## Plan',
+    '### Next steps',
+    '- one **bold** item\n- two [Guide](https://docs.example.com/guide)',
+    '1. first\n2. second [Board](/tasks?task=ENG-7)',
+    '> quoted *note*\n> second quoted line',
+    'Plain line\nsecond line with `inline code` and ~~old text~~',
+    '```\nconst ok = 1 < 2 && 3 > 2;\n```',
+  ].join('\n\n'))],
+  ['space chat mentions, task chips and broadcast mentions', decorateSpaceChatHtml(
+    '<p>Hi &lt;@u_1|Riley Chen&gt; and <@u_2|Sam>, see #ENG-42 and #OPS-7 before standup @here, @all and @channel.</p>',
+  )],
+  ['thread panel mentions', decorateThreadHtml('<p>Thanks &lt;@u_1|Riley Chen&gt; and <@u_2|Sam></p>')],
+  ['inline chat formatting with task links', linkifyChatTaskReferences(formatChatInline(
+    'See ENG-9, the [guide](https://docs.example.com/guide), the [board](/tasks?task=ENG-1), **now** *soon* ~~later~~ and `ENG-3`',
+  ))],
+  ['TipTap paragraph, list and table markup', '<h1>Notes</h1><p><strong>Bold</strong> <em>soft</em> <mark>marked</mark></p><ul><li><p>Item</p></li></ul><table><tbody><tr><th colspan="1" rowspan="1"><p>Head</p></th></tr><tr><td colspan="1" rowspan="1"><p>Cell</p></td></tr></tbody></table><hr>'],
+];
+
+for (const [name, html] of unchangedCases) {
+  test(`existing markup is unchanged: ${name}`, () => {
+    const expected = previousSanitize(html);
+    assert.ok(expected.length > 0);
+    assert.equal(sanitizeHtml(html, win), expected);
+  });
+}
+
+test('the chat renderers keep every presentation declaration they write', () => {
+  const html = sanitizeHtml(renderChatMarkdown('## Plan\n\n```\nx\n```\n\n> quote'), win);
+  const root = parse(html);
+  assert.equal(root.querySelector('h2')!.getAttribute('style'), 'font-size:15px;font-weight:600;margin:12px 0 6px');
+  assert.equal(root.querySelector('pre')!.getAttribute('style'), 'background:var(--surface-container-low);border-radius:6px;padding:12px 16px;font-family:var(--font-mono);font-size:0.75rem;line-height:1.5;margin:8px 0;overflow-x:auto');
+  assert.equal(root.querySelector('blockquote')!.getAttribute('style'), 'border-left:3px solid var(--primary-container);padding-left:12px;margin:6px 0;color:var(--on-surface-variant)');
+});
+
+// ── Links ───────────────────────────────────────────────────────────────
+
+test('external http and https links always open in a new tab', () => {
+  const html = sanitizeHtml([
+    '<a href="https://docs.example.com/guide">plain</a>',
+    '<a href="http://docs.example.com/guide" target="_self">self</a>',
+    '<a href="https://docs.example.com/guide" target="_top" rel="nofollow">top</a>',
+    '<a href=" https://other.example/page " rel="noopener">padded</a>',
+  ].join(''), win);
+  const anchors = Array.from(parse(html).querySelectorAll('a')) as Element[];
+  assert.equal(anchors.length, 4);
+  for (const anchor of anchors) {
+    assert.equal(anchor.getAttribute('target'), '_blank', anchor.textContent ?? '');
+    assert.equal(anchor.getAttribute('rel'), 'noopener noreferrer', anchor.textContent ?? '');
+  }
+});
+
+test('in-app links keep same-tab navigation', () => {
+  const cases = [
+    '<a href="/tasks?task=ENG-42" target="_blank">route</a>',
+    '<a href="/knowledge?slug=overview" target="_top" rel="noopener">wiki</a>',
+    '<a href="#details" target="_blank">hash</a>',
+    '<a href="?view=board" target="_blank">query</a>',
+    '<a href="tasks" target="_blank">relative</a>',
+    '<a href="https://deft.example/tasks?task=ENG-42" target="_blank" rel="noopener noreferrer">same origin</a>',
+    '<a href="mailto:team@example.com" target="_blank">mail</a>',
+    '<a target="_blank" rel="noopener">no href</a>',
+    '<a href="/people/u_1" data-mention-id="u_1" data-type="mention" target="_blank">@Riley</a>',
+  ];
+  const html = sanitizeHtml(cases.join('') + decorateSpaceChatHtml('<p>#ENG-42</p>'), win);
+  const anchors = Array.from(parse(html).querySelectorAll('a')) as Element[];
+  assert.equal(anchors.length, cases.length + 1);
+  for (const anchor of anchors) {
+    assert.equal(anchor.hasAttribute('target'), false, anchor.textContent ?? '');
+    assert.equal(anchor.hasAttribute('rel'), false, anchor.textContent ?? '');
+  }
+  assert.equal(anchors[0]!.getAttribute('href'), '/tasks?task=ENG-42');
+  assert.equal(anchors.at(-1)!.getAttribute('href'), '/tasks?task=ENG-42');
+});
+
+test('isExternalHttpHref compares against the current origin', () => {
+  assert.equal(isExternalHttpHref('https://docs.example.com/guide', ORIGIN), true);
+  assert.equal(isExternalHttpHref('HTTP://docs.example.com', ORIGIN), true);
+  assert.equal(isExternalHttpHref('http://deft.example/tasks', ORIGIN), true);
+  assert.equal(isExternalHttpHref('https://deft.example/tasks', ORIGIN), false);
+  assert.equal(isExternalHttpHref('https://deft.example/tasks', `${ORIGIN}/chat`), false);
+  assert.equal(isExternalHttpHref('https://deft.example/tasks'), true);
+  assert.equal(isExternalHttpHref('https://deft.example/tasks', 'not an origin'), true);
+  assert.equal(isExternalHttpHref('/tasks?task=ENG-1', ORIGIN), false);
+  assert.equal(isExternalHttpHref('//docs.example.com', ORIGIN), true);
+  assert.equal(isExternalHttpHref('//deft.example/tasks', ORIGIN), false);
+  assert.equal(isExternalHttpHref('mailto:team@example.com', ORIGIN), false);
+  assert.equal(isExternalHttpHref('https://', ORIGIN), false);
+  assert.equal(isExternalHttpHref('', ORIGIN), false);
+});
+
+// ── Inline style ────────────────────────────────────────────────────────
+
+test('unsupported layout declarations are removed and presentation survives', () => {
+  const html = sanitizeHtml(
+    '<p style="position:fixed;top:0;z-index:100;color:var(--accent);margin:-16px;opacity:0;pointer-events:none;background-image:url(/img.png);font-size:14px;color:red !important">Note</p>'
+    + '<span style="position:fixed;z-index:10;margin:-8px">Only layout</span>',
+    win,
+  );
+  const root = parse(html);
+  assert.equal(root.querySelector('p')!.getAttribute('style'), 'color:var(--accent);font-size:14px');
+  assert.equal(root.querySelector('span')!.hasAttribute('style'), false);
+  assert.equal(root.querySelector('span')!.textContent, 'Only layout');
+});
+
+test('resized table widths and TipTap colgroup/colwidth markup are kept including wide multi-column tables', () => {
+  const html = sanitizeHtml(
+    '<table style="min-width: 1200px"><colgroup><col style="width: 400px"><col style="width: 400px"><col style="width: 400px"></colgroup><tbody><tr>'
+      + '<th colspan="1" rowspan="1" colwidth="400" style="width: 400px">a</th>'
+      + '<td colspan="1" rowspan="1" colwidth="400,400" style="width: 800px">b</td>'
+      + '<td colspan="1" rowspan="1" colwidth="invalid"><span colwidth="400">c</span></td>'
+      + '</tr></tbody></table>',
+    win,
+  );
+  const root = parse(html);
+  assert.equal(root.querySelector('table')!.getAttribute('style'), 'min-width:1200px');
+  const cols = Array.from(root.querySelectorAll('colgroup > col')) as Element[];
+  assert.deepEqual(cols.map(col => col.getAttribute('style')), ['width:400px', 'width:400px', 'width:400px']);
+  assert.equal(root.querySelector('th')!.getAttribute('colwidth'), '400');
+  const cells = Array.from(root.querySelectorAll('td')) as Element[];
+  assert.equal(cells[0]!.getAttribute('colwidth'), '400,400');
+  assert.equal(cells[1]!.hasAttribute('colwidth'), false);
+  assert.equal(root.querySelector('span')!.hasAttribute('colwidth'), false);
+});
+
+test('sanitizeInlineStyle keeps supported presentation values', () => {
+  const kept = [
+    'color:#1a2b3c', 'color:#abcd', 'color:rgb(0, 128, 255)', 'background:rgba(212,168,83,0.15)',
+    'background-color:transparent', 'border-color:currentColor', 'background:var(--accent-subtle)',
+    'font-size:13px', 'font-size:0.75rem', 'font-weight:600', 'font-style:italic',
+    'font-family:var(--font-mono)', 'font-family:system-ui, sans-serif', 'line-height:1.55', 'line-height:20px',
+    'text-decoration:line-through', 'text-align:center', 'vertical-align:middle', 'list-style:decimal',
+    'list-style-type:square', 'padding:1px 4px', 'padding-left:20px', 'margin:0 0 8px 0', 'margin:0 auto',
+    'margin:8px 0 3px', 'border-radius:6px', 'border-left:3px solid var(--accent)', 'border:1px dashed rgba(0, 0, 0, 0.1)',
+    'border:none', 'overflow-x:auto', 'width:50%', 'max-width:auto', 'white-space:pre-wrap',
+  ];
+  for (const declaration of kept) assert.equal(sanitizeInlineStyle(declaration), declaration, declaration);
+  assert.equal(sanitizeInlineStyle(' Color : red ; ; font-size: 12px; '), 'color:red;font-size:12px');
+});
+
+test('sanitizeInlineStyle drops unsupported declarations', () => {
+  const dropped = [
+    'position:fixed', 'z-index:10', 'display:none', 'opacity:0', 'top:0', 'margin:-8px', 'padding:-1px',
+    'background-image:url(/banner.png)', 'background:url(/banner.png)', 'font-size:14px !important',
+    'width:calc(100% - 8px)', 'color:var(--accent, red)', 'color:var(accent)', 'color:rgb(300, 0, 0)',
+    'color:rgba(0, 0, 0, 1.5)', 'color:#12345', 'color:hotpink', 'font-size:200px', 'font-size:-2px',
+    'line-height:9', 'border:20px solid red', 'border:1px groove red', 'width:5000px', 'width:150%',
+    'font-family:Georgia', 'font-family:"Inter"', 'color:red/* note */', 'color:@red', 'color:r\\65 d',
+    'padding:1px 2px 3px 4px 5px', 'white-space:break-spaces', 'margin:0 0 8px 0 0',
+  ];
+  for (const declaration of dropped) assert.equal(sanitizeInlineStyle(declaration), '', declaration);
+  assert.equal(sanitizeInlineStyle(`color:${'a'.repeat(201)}`), '');
+  assert.equal(sanitizeInlineStyle(`color:red;${'x'.repeat(2001)}`), '');
+});
+
+// ── Environment ─────────────────────────────────────────────────────────
+
+test('without a window the sanitizer returns an empty string', () => {
+  assert.equal(typeof (globalThis as { window?: unknown }).window, 'undefined');
+  assert.equal(sanitizeHtml('<p>hello</p>'), '');
+});
+
+test('repeat calls on one window give the same result', () => {
+  const html = '<p style="color:var(--accent)">Hi <a href="/tasks?task=ENG-1">ENG-1</a></p>';
+  assert.equal(sanitizeHtml(html, win), sanitizeHtml(html, win));
+  assert.equal(sanitizeHtml(html, win), previousSanitize(html));
+});
