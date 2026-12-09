@@ -19,6 +19,7 @@
  * warned (Standard/Autonomous) at import time.
  */
 
+import { randomBytes } from 'node:crypto';
 import type { SkillAgentConfig } from './skill-config.js';
 
 export type SanitizeFinding = {
@@ -108,8 +109,10 @@ const RULES: Rule[] = [
 const PLACEHOLDER = /\[\[REDACTED: [a-z-]+\]\]/g;
 
 function unusedStandInPrefix(body: string): string {
-  let prefix = '\uE000';
-  while (body.includes(prefix)) prefix += '_';
+  let prefix = `\uE000${randomBytes(8).toString('hex')}_`;
+  while (body.includes(prefix)) {
+    prefix = `\uE000${randomBytes(8).toString('hex')}_`;
+  }
   return prefix;
 }
 
