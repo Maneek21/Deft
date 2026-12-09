@@ -220,9 +220,10 @@ try {
       await click(submit(page, /create workspace|finish setup|^continue$/i));
     }
     if (routeName(page) === '/setup-ai') {
-      await wait(submit(page, /^skip for now$/i));
+      const skip = control(page, /^skip for now$/i);
+      await wait(skip);
       await shot(page, '-optional-ai-setup');
-      await click(submit(page, /^skip for now$/i));
+      await click(skip);
       await page.waitForURL((url) => url.pathname !== '/setup-ai', { timeout: 10_000 });
     }
     await wait(exact(page, workspace));
