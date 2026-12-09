@@ -114,9 +114,11 @@ export function createIceServerSource(options: SourceOptions = {}): () => Promis
   const fetchImpl = options.fetch ?? ((...args: Parameters<typeof fetch>) => fetch(...args));
   const now = options.now ?? Date.now;
   const log = options.log ?? ((message: string) => console.error(message));
-  let cached: { keyId: string; apiUrl: string; servers: IceServer[]; expiresAt: number } | null = null;
+  // Shared credentials belong to one key, token and address: a change to any of them asks again.
+  type Identity = { keyId: string; token: string; apiUrl: string };
+  let cached: (Identity & { servers: IceServer[]; expiresAt: number }) | null = null;
   let failedUntil = 0;
-  let inflight: { keyId: string; apiUrl: string; promise: Promise<IceServer[]> } | null = null;
+  let inflight: (Identity & { promise: Promise<IceServer[]> }) | null = null;
 
   const load = async (settings: TurnSettings): Promise<IceServer[]> => {
     try {
@@ -137,7 +139,13 @@ export function createIceServerSource(options: SourceOptions = {}): () => Promis
         failedUntil = now() + TURN_FAILURE_BACKOFF_MS;
         return DEFAULT_STUN_SERVERS;
       }
-      cached = { keyId: settings.keyId, apiUrl: settings.apiUrl, servers, expiresAt: now() + TURN_CACHE_MS };
+      // Never hand the token to a browser, even if an answer were to repeat it.
+      if (JSON.stringify(servers).includes(settings.token)) {
+        log('[huddle-ice] TURN credentials answer repeated the API token; it was not used and calls use STUN only for now');
+        failedUntil = now() + TURN_FAILURE_BACKOFF_MS;
+        return DEFAULT_STUN_SERVERS;
+      }
+      cached = { keyId: settings.keyId, token: settings.token, apiUrl: settings.apiUrl, servers, expiresAt: now() + TURN_CACHE_MS };
       return servers;
     } catch (error) {
       // The error's name only: a message could repeat what was sent.
@@ -151,12 +159,12 @@ export function createIceServerSource(options: SourceOptions = {}): () => Promis
   return async () => {
     const settings = turnSettings(env);
     if (!settings) return DEFAULT_STUN_SERVERS;
-    const same = (entry: { keyId: string; apiUrl: string } | null) => entry?.keyId === settings.keyId && entry.apiUrl === settings.apiUrl;
+    const same = (entry: Identity | null) => entry?.keyId === settings.keyId && entry.token === settings.token && entry.apiUrl === settings.apiUrl;
     if (cached && same(cached) && now() < cached.expiresAt) return cached.servers;
     if (now() < failedUntil) return DEFAULT_STUN_SERVERS;
     if (inflight && same(inflight)) return inflight.promise;
     const promise = load(settings).finally(() => { if (inflight?.promise === promise) inflight = null; });
-    inflight = { keyId: settings.keyId, apiUrl: settings.apiUrl, promise };
+    inflight = { keyId: settings.keyId, token: settings.token, apiUrl: settings.apiUrl, promise };
     return promise;
   };
 }

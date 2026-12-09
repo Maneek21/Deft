@@ -209,6 +209,30 @@ test('only addresses a browser accepts are handed out: a malformed one, or a rel
   ]);
 });
 
+test('an answer that repeats the token is not used: STUN, one log line without the token, then a wait', async () => {
+  for (const field of ['urls', 'username', 'credential'] as const) {
+    const relay: Record<string, unknown> = { urls: ['turn:turn.cloudflare.com:3478?transport=udp'], username: 'u', credential: 'c' };
+    relay[field] = field === 'urls' ? [`turn:${TOKEN}.example.test:3478`] : `x${TOKEN}`;
+    const { ice, calls, logs, advance } = source(CONFIGURED, ok({ iceServers: [relay] }));
+    assert.deepEqual(await ice(), DEFAULT_STUN_SERVERS, field);
+    assert.equal(logs.length, 1);
+    assert.ok(!logs[0]!.includes(TOKEN));
+    advance(TURN_FAILURE_BACKOFF_MS - 1);
+    await ice();
+    assert.equal(calls.length, 1, 'no new request while backing off');
+  }
+});
+
+test('a changed token is not served from the old token\'s cache', async () => {
+  const env: Record<string, string | undefined> = { ...CONFIGURED };
+  const { ice, calls } = source(env);
+  await ice();
+  env.CLOUDFLARE_TURN_KEY_API_TOKEN = 'turn-token-ci-only-rotated-fedcba9876';
+  await ice();
+  assert.equal(calls.length, 2);
+  assert.equal(new Headers(calls[1]!.init.headers).get('authorization'), 'Bearer turn-token-ci-only-rotated-fedcba9876');
+});
+
 test('a changed key is not served from the old key\'s cache', async () => {
   const env: Record<string, string | undefined> = { ...CONFIGURED };
   const { ice, calls } = source(env);
