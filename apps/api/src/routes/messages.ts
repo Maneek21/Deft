@@ -1045,8 +1045,9 @@ messageRoutes.post('/:parentId/thread-read', async (c) => {
         .where(and(eq(messages.id, body.through), eq(messages.parent_id, parentId), eq(messages.org_id, user.org_id)))
         .limit(1);
       if (!shown) return c.json({ error: 'Message not found', code: 'NOT_FOUND' }, 404);
-      // In SQL, so the marker keeps the reply's exact time.
-      const shownAt = sql`(SELECT ${messages.created_at} FROM ${messages} WHERE ${messages.id} = ${shown.id})`;
+      // The reply's time rounded UP to the millisecond, in SQL: never before the
+      // reply, and exact after a round trip through a JS Date.
+      const shownAt = sql`(SELECT date_trunc('milliseconds', ${messages.created_at} + interval '999 microseconds') FROM ${messages} WHERE ${messages.id} = ${shown.id})`;
       await db.insert(threadReads).values({
         user_id: user.id,
         parent_message_id: parentId,

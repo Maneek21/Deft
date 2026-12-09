@@ -29,7 +29,7 @@ import {
 } from '@/lib/space-access';
 import { mutate as swrMutate } from 'swr';
 import { applyPresenceSnapshot, applyPresenceUpdate } from '@/lib/presence-state';
-import { ACTIVITY_EVENTS, createActivityFilter, createLiveReader } from '@/lib/chat-read-while-open';
+import { ACTIVITY_EVENTS, CHAT_SHOWN_EVENT, createActivityFilter, createLiveReader, shownFor } from '@/lib/chat-read-while-open';
 import { openDirectMessage } from '@/lib/quick-actions';
 import { useHuddle } from '@/hooks/use-huddle';
 import { useAudioLevels } from '@/hooks/use-audio-levels';
@@ -358,15 +358,21 @@ export default function AppLayout({ children }: { children: React.ReactNode }) {
       if (!data.id || !data.space_id || data.user_id === user.id || data.parent_id) return;
       if (data.space_id === openChat()) reader.arrived(data.space_id, data.id);
     };
+    const onShown = (event: Event) => {
+      const shown = shownFor(event, 'room');
+      if (shown && shown.key === openChat()) reader.arrived(shown.key, shown.messageId);
+    };
     const onReturn = () => reader.returned();
     const personActed = createActivityFilter();
     const onActivity = (event: Event) => { if (personActed(event as PointerEvent)) reader.interacted(); };
     socket.on('message:new', onMessage);
+    window.addEventListener(CHAT_SHOWN_EVENT, onShown);
     document.addEventListener('visibilitychange', onReturn);
     window.addEventListener('focus', onReturn);
     for (const event of ACTIVITY_EVENTS) window.addEventListener(event, onActivity, { capture: true, passive: true });
     return () => {
       socket.off('message:new', onMessage);
+      window.removeEventListener(CHAT_SHOWN_EVENT, onShown);
       document.removeEventListener('visibilitychange', onReturn);
       window.removeEventListener('focus', onReturn);
       for (const event of ACTIVITY_EVENTS) window.removeEventListener(event, onActivity, { capture: true });

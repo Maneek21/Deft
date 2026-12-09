@@ -86,6 +86,17 @@ async function asBen(path: string, body?: unknown, expected = 200) {
   assert.equal(response.status, expected, await response.text());
 }
 /** Opening a room or a thread: read up to now, as the app has always done. */
+async function benUnread() {
+  const hono = new Hono();
+  hono.use('*', async (c, next) => {
+    c.set('user', { id: ids.ben, org_id: orgId, email: `${ids.ben}@example.test`, role: 'member' } as any);
+    await next();
+  });
+  hono.route('/api/spaces', routes.spaces!);
+  const response = await hono.request('/api/spaces/unread');
+  assert.equal(response.status, 200);
+  return new Map(((await response.json()) as Array<{ space_id: string; unread: number }>).map((row) => [row.space_id, row.unread]));
+}
 const readRoom = (space: string) => asBen(`/api/spaces/${space}/read`);
 const readThread = (parent: string) => asBen(`/api/messages/${parent}/thread-read`);
 /** Reading as messages arrive: up to the newest message the screen showed. */
@@ -318,9 +329,10 @@ test('a read up to an older message never moves the marker back', async (t) => {
   const delivery = await queued({ type: 'message', id: newer });
   await readRoomThrough(rooms.design, newer);
   await readRoomThrough(rooms.design, older);
-  const [marker] = (await q(`SELECT sm.last_read_message_id, sm.last_read_at = m.created_at AS exact FROM space_members sm
-    JOIN messages m ON m.id=$3 WHERE sm.space_id=$1 AND sm.user_id=$2`, [rooms.design, ids.ben, newer])).rows;
-  assert.deepEqual(marker, { last_read_message_id: newer, exact: true });
+  const [marker] = (await q(`SELECT sm.last_read_message_id,
+      sm.last_read_at >= m.created_at AND sm.last_read_at < m.created_at + interval '1 millisecond' AS at_the_message
+    FROM space_members sm JOIN messages m ON m.id=$3 WHERE sm.space_id=$1 AND sm.user_id=$2`, [rooms.design, ids.ben, newer])).rows;
+  assert.deepEqual(marker, { last_read_message_id: newer, at_the_message: true });
   const before = sends.length;
   await expectHeld(await send(delivery), before, delivery);
 });
@@ -361,4 +373,14 @@ test('a message read while the phone's address is being checked is not pushed', 
   const before = sends.length;
   await expectHeld(await send(delivery), before, delivery);
   assert.equal(duringLookup, null, 'the read happened during the check');
+});
+
+test('a room read up to its newest message shows nothing unread, to the microsecond', async (t) => {
+  if (unavailable) return t.skip(unavailable);
+  const id = await message(rooms.design, '@Ben unread count check.');
+  // The room's newest message, at a time with microseconds that a JS Date cannot hold.
+  await q("UPDATE messages SET created_at = date_trunc('milliseconds', timezone('utc', now())) + interval '1 minute 123 microseconds' WHERE id=$1", [id]);
+  assert.ok(((await benUnread()).get(rooms.design) ?? 0) >= 1, 'unread before the read');
+  await readRoomThrough(rooms.design, id);
+  assert.equal((await benUnread()).get(rooms.design), undefined, 'read up to it: nothing unread on the next load');
 });
