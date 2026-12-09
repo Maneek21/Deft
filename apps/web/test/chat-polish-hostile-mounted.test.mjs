@@ -79,6 +79,9 @@ export async function buildHostileAssets(kind) {
     banner: {js: 'var process = { env: { NODE_ENV: "test" } };'},
     plugins: [{name: 'hostile-chat-context', setup(b) {
       b.onResolve({filter: /^@\/lib\/chat-context$/}, () => ({path: 'context', namespace: 'stub'}));
+      // protected-file.ts reaches the api client as './api'; give it the test api too.
+      b.onResolve({ filter: /^\.\/api$/ }, (args) => path.dirname(args.importer) === path.join(web, 'src', 'lib')
+        ? { path: path.join(web, 'test/mounted/deft-api.ts') } : undefined);
       b.onLoad({filter: /.*/, namespace: 'stub'}, () => ({loader: 'ts', contents:
         `export const useChatContext = () => ({spaces: [{id:'s1', name:'fern', type:'public'}], orgMembers: [{id:'u-luma', name:'Luma Fable'}]});`}));
     }}],

@@ -21,6 +21,9 @@ async function bundle(contents) {
     banner: { js: 'var process = { env: { NODE_ENV: "test" } };' },
     plugins: [{ name: 'chat-context', setup(b) {
       b.onResolve({ filter: /^@\/lib\/chat-context$/ }, () => ({ path: 'chat-context', namespace: 'stub' }));
+      // protected-file.ts reaches the api client as './api'; give it the test api too.
+      b.onResolve({ filter: /^\.\/api$/ }, (args) => path.dirname(args.importer) === path.join(web, 'src', 'lib')
+        ? { path: path.join(web, 'test/mounted/deft-api.ts') } : undefined);
       b.onLoad({ filter: /.*/, namespace: 'stub' }, () => ({ loader: 'ts', contents:
         `export const useChatContext = () => ({ spaces: [{ id: 's1', name: 'launch', type: 'public' }], orgMembers: [] });` }));
     } }],
