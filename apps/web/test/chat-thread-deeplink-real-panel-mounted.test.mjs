@@ -177,3 +177,21 @@ mounted('an open thread hidden behind a newer, still-loading alert never comes b
   await page.waitForTimeout(300);
   await closed(page);
 });
+
+mounted('a thread opened from the reply button, hidden behind a newer still-loading alert, never comes back when the address leaves threads', async page => {
+  await page.getByRole('button', { name: 'Reply in thread' }).click();
+  await open(page, 'root-birch');
+  // The panel writes its thread into the address.
+  await at(page, '/chat?space=s1&thread=root-birch');
+  await page.evaluate(() => window.real.hold.add('root-elm'));
+  await navigate(page, '/chat?space=s1&message=reply-elm&thread=root-elm');
+  await page.waitForFunction(() => window.real.held.some(r => r.id === 'root-elm'));
+  await closed(page);
+  await navigate(page, '/chat?space=s1&message=note-cedar');
+  await page.waitForTimeout(300);
+  await closed(page);
+  assert.equal(await page.evaluate(() => location.pathname + location.search), '/chat?space=s1&message=note-cedar', 'no thread written back');
+  await page.evaluate(() => { for (const read of window.real.held) read.release(); });
+  await page.waitForTimeout(300);
+  await closed(page);
+});
