@@ -39,7 +39,6 @@ jobs:
       NEXT_PUBLIC_WS_URL: http://localhost:4011
       DEFT_WEB_URL: http://localhost:4010
       DEFT_FIRST_HOUR_VIEW: ${{ matrix.view }}
-      DEFT_FIRST_HOUR_DIR: ${{ runner.temp }}/first-hour/${{ matrix.view }}
     steps:
       - uses: actions/checkout@v7
       - uses: pnpm/action-setup@v6.1.0
@@ -54,6 +53,8 @@ jobs:
       - run: pnpm exec playwright install --with-deps chromium
       - run: pnpm db:push-full
       - name: Run the first hour in Chromium
+        env:
+          DEFT_FIRST_HOUR_DIR: ${{ runner.temp }}/first-hour/${{ matrix.view }}
         run: |
           set -euo pipefail
           mkdir -p "$DEFT_FIRST_HOUR_DIR"
@@ -75,7 +76,7 @@ jobs:
         uses: actions/upload-artifact@v7
         with:
           name: first-hour-${{ matrix.view }}
-          path: ${{ env.DEFT_FIRST_HOUR_DIR }}
+          path: ${{ runner.temp }}/first-hour/${{ matrix.view }}
           if-no-files-found: warn
           retention-days: 14
 
