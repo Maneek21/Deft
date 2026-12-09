@@ -23,9 +23,9 @@ const scheduleSchema = z.object({
 scheduledRoutes.post('/', async (c) => {
   const user = c.get('user');
   const body = await c.req.json();
+  if (isMessageTooLong(body?.content)) return c.json(MESSAGE_TOO_LONG_RESPONSE, 400);
   const parsed = scheduleSchema.safeParse(body);
   if (!parsed.success) return c.json({ error: 'Invalid input', code: 'VALIDATION_ERROR' }, 400);
-  if (isMessageTooLong(parsed.data.content)) return c.json(MESSAGE_TOO_LONG_RESPONSE, 400);
 
   const scheduledFor = new Date(parsed.data.scheduled_for);
   if (isNaN(scheduledFor.getTime()) || scheduledFor <= new Date()) {
