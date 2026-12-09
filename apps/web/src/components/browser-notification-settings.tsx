@@ -5,6 +5,7 @@ import { BellRing, Check, Loader2, Monitor, Send, Trash2 } from 'lucide-react';
 import { api } from '@/lib/api';
 import { useAuth } from '@/lib/auth-context';
 import { activePushRegistration, currentPushDevice } from '@/lib/browser-push';
+import { MESSAGE_TEXT_LABEL, messageTextSetting } from '@/lib/push-message-text';
 
 type PushPreferences = {
   enabled: boolean;
@@ -15,6 +16,7 @@ type PushPreferences = {
   calendar: boolean;
   agents: boolean;
   quiet_hours: { enabled: boolean; start: string; end: string };
+  message_previews?: boolean;
 };
 
 type Device = {
@@ -66,6 +68,7 @@ export function BrowserNotificationSettings() {
   const [preferences, setPreferences] = useState<PushPreferences>(DEFAULT_PUSH);
   const [configured, setConfigured] = useState(false);
   const [publicKey, setPublicKey] = useState<string | null>(null);
+  const [workspacePreviews, setWorkspacePreviews] = useState(false);
   const [devices, setDevices] = useState<Device[]>([]);
   const [currentDeviceId, setCurrentDeviceId] = useState<string | null>(null);
   const [permission, setPermission] = useState<NotificationPermission | 'unsupported'>('default');
@@ -83,6 +86,7 @@ export function BrowserNotificationSettings() {
     const body = await response.json();
     setConfigured(Boolean(body.configured));
     setPublicKey(typeof body.public_key === 'string' ? body.public_key : null);
+    setWorkspacePreviews(body.message_previews === true);
     setDevices(Array.isArray(body.devices) ? body.devices : []);
     setCurrentDeviceId(supported ? await currentPushDevice(navigator.serviceWorker, body.devices ?? []).catch(() => null) : null);
   };
@@ -154,6 +158,8 @@ export function BrowserNotificationSettings() {
     }
   };
 
+  const messageText = messageTextSetting(preferences, workspacePreviews);
+
   const removeDevice = async (id: string) => {
     setBusy(true);
     const response = await api.delete(`/api/push/${id}`);
@@ -208,6 +214,16 @@ export function BrowserNotificationSettings() {
               </button>
             ))}
           </div>
+          {messageText.shown && (
+            <div className="rounded-lg p-3" style={{ background: 'var(--surface)', border: '1px solid var(--border)' }}>
+              <label className="flex items-center gap-2 text-[12px] font-medium" style={{ color: 'var(--foreground)' }}>
+                <input type="checkbox" checked={messageText.checked} disabled={busy} onChange={(event) => void update({ ...preferences, message_previews: event.target.checked })} /> {MESSAGE_TEXT_LABEL}
+              </label>
+              <p className="mt-1 text-[11px] leading-5" style={{ color: 'var(--muted)' }}>
+                Off: a chat alert says who wrote and where, not what.
+              </p>
+            </div>
+          )}
           <div className="flex flex-wrap items-center gap-3 rounded-lg p-3" style={{ background: 'var(--surface)', border: '1px solid var(--border)' }}>
             <label className="flex items-center gap-2 text-[12px] font-medium" style={{ color: 'var(--foreground)' }}>
               <input type="checkbox" checked={preferences.quiet_hours.enabled} onChange={(event) => void update({ ...preferences, quiet_hours: { ...preferences.quiet_hours, enabled: event.target.checked } })} /> Quiet hours
