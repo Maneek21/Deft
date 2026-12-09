@@ -30,6 +30,7 @@ import { getWidget } from './lib/registry';
 import {
   findFirstFreeSlot,
   formatAttentionTitle,
+  hasWaitingApproval,
   heroLedeState,
   isGuestRole,
 } from './lib/dashboard-helpers';
@@ -194,6 +195,15 @@ function Hero({
                       <Stat n={totalUnread} color="var(--accent)" />{' '}unread message{totalUnread === 1 ? '' : 's'}
                     </Link>{' '}
                     across {core?.unread_spaces.length ?? 0} space{(core?.unread_spaces.length ?? 0) === 1 ? '' : 's'}.
+                  </>
+                )}
+                {hasWaitingApproval(core) && (
+                  <>{' '}
+                    <Link href="/inbox?tab=approvals" style={{
+                      color: 'var(--text-secondary)', textDecoration: 'underline',
+                      textDecorationColor: 'var(--border-strong)', textUnderlineOffset: 3,
+                    }}>{(core?.attention ?? []).filter((item) => item.kind === 'agent_approval').length === 1
+                      ? 'An approval is waiting in your Inbox.' : 'Approvals are waiting in your Inbox.'}</Link>
                   </>
                 )}
               </>

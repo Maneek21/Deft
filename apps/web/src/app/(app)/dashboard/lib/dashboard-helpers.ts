@@ -69,6 +69,11 @@ export function findFirstFreeSlot(
   return { x: 0, y: maxY };
 }
 
+/** Whether an approval the viewer can review is waiting (attention kind agent_approval). */
+export function hasWaitingApproval(core: DashboardCore | null): boolean {
+  return Boolean(core?.attention?.some((item) => item.kind === 'agent_approval'));
+}
+
 /**
  * Determine what the Hero lede should show. Never treats a load failure or
  * missing core payload as "A clear slate today".
@@ -83,7 +88,9 @@ export function heroLedeState(
     core.due_today.length === 0 &&
     core.in_progress.length === 0 &&
     totalUnread === 0 &&
-    core.overdue.length === 0
+    core.overdue.length === 0 &&
+    // The clear-slate line says the inbox is empty, so not while an approval waits.
+    !hasWaitingApproval(core)
   ) {
     return 'empty';
   }
@@ -177,6 +184,12 @@ const ACTION_DISPLAY_NAMES: Record<string, string> = {
   request_skill_install: 'Install skill',
   openclaw_exec_approval: 'Run command',
   openclaw_plugin_approval: 'Use plugin',
+  module_record_create: 'New App record',
+  module_record_bulk_create: 'App record import',
+  module_record_update: 'App record update',
+  module_record_archive: 'App record archive',
+  module_record_task_link: 'Link App record to task',
+  module_record_task_unlink: 'Unlink App record from task',
 };
 
 export function humanizeAgentActionName(rawAction: string): string {
@@ -184,7 +197,8 @@ export function humanizeAgentActionName(rawAction: string): string {
   if (!key) return 'Action';
   const mapped = ACTION_DISPLAY_NAMES[key];
   if (mapped) return mapped;
-  const spaced = key.replace(/_/g, ' ');
+  // People read "App" where action names say "module" (lib/tool-display.ts).
+  const spaced = key.replace(/_/g, ' ').replace(/\bmodules\b/g, 'Apps').replace(/\bmodule\b/g, 'App');
   return spaced.charAt(0).toUpperCase() + spaced.slice(1);
 }
 
