@@ -172,6 +172,8 @@ async function save() {
 
 async function go(page, pathname) {
   await page.goto(new URL(pathname, base).href, { waitUntil: 'domcontentloaded' });
+  // Let next dev finish loading the page's scripts before anything is clicked.
+  await page.waitForLoadState('networkidle', { timeout: 30_000 }).catch(() => {});
 }
 
 async function openMenu(page) {
@@ -248,12 +250,21 @@ try {
   running = 'sign-in';
   await go(page, '/login');
   await caption(page, `Ines signs in to a workspace with 14 rooms and 9 direct messages (${view})`);
-  await shown(page.getByLabel(/email/i).or(page.locator('input[type=email]'))).fill(owner.email);
-  await shown(page.locator('input[type=password]')).fill(password);
-  await shown(page.getByRole('button', { name: /^sign in$/i })).click();
-  // The first page after sign-in compiles on demand under next dev; wait for the
-  // address to change, not for the page's load event.
-  await page.waitForURL((url) => url.pathname !== '/login', { timeout: 120_000, waitUntil: 'commit' });
+  // Under next dev the login page can still be loading its scripts; a click then
+  // submits the plain form and reloads /login. Wait for the page to settle, and
+  // try again if the address has not changed.
+  for (let attempt = 1; ; attempt += 1) {
+    await page.waitForLoadState('networkidle', { timeout: 60_000 }).catch(() => {});
+    await page.waitForTimeout(1_000);
+    await shown(page.getByLabel(/email/i).or(page.locator('input[type=email]'))).fill(owner.email);
+    await shown(page.locator('input[type=password]')).fill(password);
+    await shown(page.getByRole('button', { name: /^sign in$/i })).click();
+    const left = await page.waitForURL((url) => url.pathname !== '/login', { timeout: 60_000, waitUntil: 'commit' })
+      .then(() => true, () => false);
+    if (left) break;
+    console.log(`sign-in attempt ${attempt} stayed on /login`);
+    if (attempt === 4) throw new Error('Sign-in stayed on /login after 4 attempts');
+  }
   await page.waitForLoadState('domcontentloaded', { timeout: 120_000 });
   console.log(`signed in, now on ${routeName(page)}`);
   if (routeName(page) === '/setup-ai') {
