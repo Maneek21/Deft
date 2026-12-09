@@ -67,7 +67,7 @@ test('Module import previews, skips duplicates, commits atomically and replays n
   assert.equal(concurrent[0]!.results[0]!.record_id, concurrent[1]!.results[0]!.record_id);
   const missing = await previewModuleImport(actor, { ...input, rows: [{ name: 'Missing email' }] });
   assert.equal(missing.invalid_count, 1);
-  await assert.rejects(previewModuleImport(humanModuleActor({ orgId, userId, role: 'guest', source: 'rest' }), input), /access|denied/i);
+  await assert.rejects(previewModuleImport(humanModuleActor({ orgId, userId, role: 'guest', source: 'rest' }), input), /App not found/);
   const foreignActor = humanModuleActor({ orgId: randomUUID(), userId, role: 'owner', source: 'rest' });
   await assert.rejects(previewModuleImport(foreignActor, input), /not found|access|denied/i);
 });

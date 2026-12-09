@@ -164,7 +164,7 @@ test('CRM routes atomically create relationships and page live inverse records w
     const filtered = await summary(app, { filters: [{ field: 'stage', operator: 'eq', value: 'lead' }] });
     assert.ok((await filtered.json()).groups.every((group: { group: string }) => group.group === 'lead'));
     assert.equal((await summary(app, { value_field: 'name' })).status, 400);
-    assert.equal((await summary(appFor(orgId, userId, 'guest'))).status, 403);
+    assert.equal((await summary(appFor(orgId, userId, 'guest'))).status, 404);
     const otherSummary = await summary(legacyApp);
     assert.deepEqual((await otherSummary.json()).groups.map((group: { record_count: string }) => group.record_count), ['1'], 'summary is tenant-scoped');
     const noMatches = await summary(app, { search: 'NothingMatchesThisSummarySearch' });
@@ -274,7 +274,7 @@ test('CRM routes atomically create relationships and page live inverse records w
       assert.deepEqual(next, detail.find((task: { status: string }) => !['done', 'cancelled', 'won', 'lost'].includes(task.status)), 'batch uses detail visibility and ordering');
     }
     assert.equal(batch.links.find((link: { record_id: string }) => link.record_id === company.id).task_id, taskIds[0]);
-    assert.equal((await nextTasks([company.id], appFor(orgId, userId, 'guest'))).status, 403);
+    assert.equal((await nextTasks([company.id], appFor(orgId, userId, 'guest'))).status, 404);
     const foreignBatch = await nextTasks([company.id], legacyApp);
     assert.equal(foreignBatch.status, 200);
     assert.deepEqual(await foreignBatch.json(), { record_ids: [], links: [] });
@@ -306,7 +306,7 @@ test('CRM routes atomically create relationships and page live inverse records w
     const closedQueue = await readQueue('&bucket=closed');
     assert.equal(closedQueue.tasks.length, 25); assert.equal(closedQueue.next_offset, 25);
     assert.ok(closedQueue.tasks.every((task: { status: string }) => task.status === 'done'));
-    assert.equal((await appFor(orgId, userId, 'guest').request(queueUrl)).status, 403);
+    assert.equal((await appFor(orgId, userId, 'guest').request(queueUrl)).status, 404);
     assert.equal((await appFor(otherOrg, otherUser).request(queueUrl)).status, 200);
     assert.deepEqual((await (await appFor(otherOrg, otherUser).request(queueUrl)).json()).tasks, []);
     for (const invalid of ['&limit=101', '&offset=-1', '&bucket=unknown', '&assignee=someone']) assert.equal((await app.request(`${queueUrl}${invalid}`)).status, 400);
@@ -396,7 +396,7 @@ test('CRM routes atomically create relationships and page live inverse records w
       assert.equal((await app.request(historyUrl.replace('date_field=occurred_at', `date_field=${invalid}`))).status, 400);
     }
     assert.equal((await appFor(otherOrg, otherUser).request(historyUrl)).status, 404);
-    assert.equal((await appFor(orgId, userId, 'guest').request(historyUrl)).status, 403);
+    assert.equal((await appFor(orgId, userId, 'guest').request(historyUrl)).status, 404);
     const latestUrl = `/api/modules/contacts/records/${ids[1]}/latest-related`;
     const readLatest = async () => {
       const response = await app.request(latestUrl);
@@ -455,7 +455,7 @@ test('CRM routes atomically create relationships and page live inverse records w
     await client.query("UPDATE module_records SET is_deleted=true, deleted_at=now(), deleted_by_actor_type='human', deleted_by_actor_id=$2 WHERE id=$1", [completedCall.id, userId]);
     assert.equal(await readLatest(), null, 'archived interaction no longer counts');
     assert.equal((await appFor(otherOrg, otherUser).request(latestUrl)).status, 404);
-    assert.equal((await appFor(orgId, userId, 'guest').request(latestUrl)).status, 403);
+    assert.equal((await appFor(orgId, userId, 'guest').request(latestUrl)).status, 404);
     const patch = (body: Record<string, unknown>) => app.request(`/api/modules/contacts/records/${ids[2]}`, {
       method: 'PATCH', headers: { 'content-type': 'application/json' },
       body: JSON.stringify({ ...body, expected_manifest_digest: installation.manifest_digest, idempotency_key: randomUUID() }),
@@ -485,7 +485,7 @@ test('CRM routes atomically create relationships and page live inverse records w
     assert.equal((await app.request(`${incoming}&cursor=bad-cursor`)).status, 400);
     assert.equal((await app.request(incoming.replace('limit=2', 'limit=101'))).status, 400);
     assert.equal((await appFor(otherOrg, otherUser).request(incoming)).status, 404);
-    assert.equal((await appFor(orgId, userId, 'guest').request(incoming)).status, 403);
+    assert.equal((await appFor(orgId, userId, 'guest').request(incoming)).status, 404);
     // Route slug/installation mismatch is not allowed even in the same org.
     const alternate = await installModuleFromManifest(humanModuleActor({ orgId, userId, role: 'owner', source: 'rest' }), { ...manifest, id: `test.crm-${suffix}`, slug: `crm-${suffix}` }, { source: 'sideloaded' });
     assert.equal((await app.request(incoming.replace('/contacts/', `/${alternate.slug}/`))).status, 404);

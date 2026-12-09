@@ -100,7 +100,7 @@ import { getIO } from '../socket.js';
 import { getBundledModule, listBundledModules } from './bundled-modules.js';
 import { cleanIssueLabel, limitIssueLines } from '@deft/shared/module-issues';
 import { ModuleError } from './module-errors.js';
-import { assertBaseReadAccess, assertBaseWriteAccess, assertInstallationAccess, isAdmin } from './module-access-policy.js';
+import { assertBaseReadAccess, assertBaseWriteAccess, assertInstallationAccess, assertNotGuestLookup, isAdmin } from './module-access-policy.js';
 import { planModuleRecordMerge } from './module-merge-plan.js';
 import { visibleTaskCondition } from './task-visibility.js';
 import { isAgentToolDisabled } from './agent-tool-policy.js';
@@ -328,6 +328,7 @@ async function findInstallation(
   mode: AccessMode,
   options?: { allowDisabledForAdmin?: boolean; lock?: boolean },
 ): Promise<InstallationVersionRow> {
+  assertNotGuestLookup(actor);
   const identityConditions: SQL[] = [];
   if (identifier.slug) identityConditions.push(eq(moduleInstallations.slug, identifier.slug));
   if (identifier.moduleId) identityConditions.push(eq(moduleInstallations.module_id, identifier.moduleId));
@@ -1679,6 +1680,7 @@ export async function assertModuleAuditReadAccess(
   entityId: string,
 ): Promise<void> {
   const actor = validatedActor(actorValue);
+  assertNotGuestLookup(actor);
   if (entityType === 'module_installation') {
     await findInstallation(
       db,
@@ -2808,6 +2810,7 @@ export async function preflightModuleMutationWithExecutor(
   }
 
   const recordInput = input as ModuleRecordUpdateRequest | ModuleRecordArchiveRequest;
+  assertNotGuestLookup(actor);
   const [current] = await executor
     .select()
     .from(moduleRecords)
@@ -3002,6 +3005,7 @@ async function locateModuleRecordInstallation(
   recordId: string,
   expectedInstallationId?: string,
 ): Promise<string> {
+  assertNotGuestLookup(actor);
   const [locator] = await executor
     .select({ installation_id: moduleRecords.installation_id })
     .from(moduleRecords)
@@ -3316,6 +3320,7 @@ export async function getModuleRecord(
   recordId: string,
 ): Promise<ModuleRecord> {
   const actor = validatedActor(actorValue);
+  assertNotGuestLookup(actor);
   const [row] = await db
     .select()
     .from(moduleRecords)
@@ -4015,6 +4020,7 @@ export async function listModuleRecords(
 }
 
 function assertPersonalViewActor(actor: ModuleActor, mode: AccessMode): asserts actor is Extract<ModuleActor, { kind: 'human' }> {
+  assertNotGuestLookup(actor);
   if (mode === 'write') assertBaseWriteAccess(actor);
   else assertBaseReadAccess(actor);
   if (actor.kind !== 'human') {
@@ -4227,6 +4233,7 @@ async function moduleRecordForRelation(
   recordId: string,
   expectedInstallationId?: string,
 ): Promise<RecordRow> {
+  assertNotGuestLookup(actor);
   const [record] = await executor
     .select()
     .from(moduleRecords)

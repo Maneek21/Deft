@@ -26,6 +26,15 @@ export function assertBaseReadAccess(actor: ModuleActor): void {
   }
 }
 
+// A guest asking for one App or one App record by its id gets the answer a
+// missing App gets, before anything is looked up, so the answer never says
+// which ids are real. (Lists still answer guests with a plain refusal.)
+export function assertNotGuestLookup(actor: ModuleActor): void {
+  if ((actor.kind === 'human' || actor.kind === 'defty') && actor.role === 'guest') {
+    throw new ModuleError('App not found', 'MODULE_NOT_FOUND', 404);
+  }
+}
+
 export function assertBaseWriteAccess(actor: ModuleActor): void {
   if ((actor.kind === 'human' || actor.kind === 'defty') && actor.role === 'guest') {
     throw new ModuleError('Guests cannot access workspace apps', 'MODULE_ACCESS_DENIED', 403);
