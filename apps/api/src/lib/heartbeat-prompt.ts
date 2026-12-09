@@ -150,7 +150,9 @@ export async function buildHeartbeatPrompt(
   // here, before their checklist items reach the prompt.
   const skillChecklist: string[] = [];
   for (const row of installed) {
-    skillChecklist.push(...sanitizeSkillChecklistItems(row.agent_config));
+    for (const item of sanitizeSkillChecklistItems(row.agent_config)) {
+      skillChecklist.push(item);
+    }
   }
 
   // 2. Merge with the employee override list (dedup).
