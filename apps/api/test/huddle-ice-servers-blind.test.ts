@@ -77,7 +77,7 @@ for (const apiUrl of [undefined, 'http://localhost:8080/v1', 'http://127.0.0.1:8
     const f = fixture((...args) => { requests.push(args); return response({ iceServers: [relay()] }); }, configured(apiUrl ? { CLOUDFLARE_REALTIME_API_URL: apiUrl } : {}));
     assert.deepEqual(await f.source(), [relay()]);
     assert.equal(requests.length, 1);
-    const [url, init] = requests[0];
+    const [url, init] = requests[0]!;
     const expected = new URL(`${(apiUrl ?? 'https://rtc.live.cloudflare.com/v1').replace(/\/$/, '')}/turn/keys/blind_key-1/credentials/generate-ice-servers`);
     assert.equal(new URL(String(url)).href, expected.href);
     assert.equal(init.method, 'POST');

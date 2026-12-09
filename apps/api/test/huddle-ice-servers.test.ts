@@ -13,7 +13,10 @@ import {
   TURN_FAILURE_BACKOFF_MS,
   createIceServerSource,
   iceUrlKind,
+  logFailure,
+  turnFailureMessage,
   turnSettings,
+  type TurnFailure,
 } from '../src/lib/huddle-ice-servers.js';
 
 const TOKEN = 'turn-token-ci-only-0123456789abcdef';
@@ -49,7 +52,7 @@ function fakeFetch(answer: () => Response | Promise<Response>) {
 }
 const ok = (body: unknown = CLOUDFLARE_ANSWER) => () => new Response(JSON.stringify(body), { status: 201, headers: { 'content-type': 'application/json' } });
 
-function source(env: Record<string, string | undefined>, answer = ok(), start = 1_000_000) {
+function source(env: Record<string, string | undefined>, answer: () => Response | Promise<Response> = ok(), start = 1_000_000) {
   let clock = start;
   const logs: string[] = [];
   const { fetch, calls } = fakeFetch(answer);
@@ -127,8 +130,31 @@ test('a refused request falls back to STUN, logs the status without the token, a
 test('a request that throws (a timeout, a network error) falls back to STUN, and its log has no token', async () => {
   const { ice, logs } = source(CONFIGURED, () => { throw new Error(`connect failed for Bearer ${TOKEN}`); });
   assert.deepEqual(await ice(), DEFAULT_STUN_SERVERS);
-  assert.equal(logs.length, 1);
+  assert.deepEqual(logs, [turnFailureMessage('request-failed')]);
   assert.ok(!logs.join('\n').includes(TOKEN));
+  const timedOut = source(CONFIGURED, () => { throw new DOMException(`timed out ${TOKEN}`, 'TimeoutError'); });
+  assert.deepEqual(await timedOut.ice(), DEFAULT_STUN_SERVERS);
+  assert.deepEqual(timedOut.logs, [turnFailureMessage('timed-out')]);
+});
+
+test('the console gets exactly the same fixed lines, with nothing from the request or the error', () => {
+  const written: unknown[][] = [];
+  const original = console.error;
+  console.error = (...args: unknown[]) => { written.push(args); };
+  try {
+    for (const reason of ['refused', 'no-relay', 'token-echo', 'timed-out', 'request-failed'] as TurnFailure[]) {
+      logFailure(reason, reason === 'refused' ? 401 : null);
+    }
+    logFailure('refused', Number.NaN);
+  } finally {
+    console.error = original;
+  }
+  assert.deepEqual(written, [
+    [turnFailureMessage('refused', 401)], [turnFailureMessage('no-relay')], [turnFailureMessage('token-echo')],
+    [turnFailureMessage('timed-out')], [turnFailureMessage('request-failed')], [turnFailureMessage('refused', Number.NaN)],
+  ]);
+  assert.match(turnFailureMessage('refused', 401), /answered 401;/);
+  assert.match(turnFailureMessage('refused', Number.NaN), /answered <redacted>;/);
 });
 
 test('only stun, turn and turns addresses are handed out; an answer with no relay falls back to STUN', async () => {

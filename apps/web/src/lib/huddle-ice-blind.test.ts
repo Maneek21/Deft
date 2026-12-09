@@ -46,7 +46,7 @@ for (const [name, getter] of Object.entries({
   'non-ok': async () => reply({ ice_servers: servers }, false),
   'sync throw': () => { throw new Error('made-up transport error'); },
   rejection: async () => { throw new Error('made-up rejection'); },
-  'bad JSON': async () => ({ ok: true, json: async () => { throw new SyntaxError('bad JSON'); } }) as Response,
+  'bad JSON': async () => ({ ok: true, json: async () => { throw new SyntaxError('bad JSON'); } }) as unknown as Response,
   'unusable body': async () => reply({ ice_servers: [{ urls: ['data:bad'] }] }),
 })) {
   test(`fetch safely returns null: ${name}`, async () => {

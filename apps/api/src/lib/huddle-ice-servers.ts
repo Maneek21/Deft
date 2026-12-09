@@ -11,12 +11,15 @@
 // STUN servers it has always used, and nothing is fetched.
 //
 // The key's API token is sent only to Cloudflare. It is never handed out and
-// never logged: a failed request logs its status or the error's name only.
+// never logged: a failed request logs one fixed line, with its HTTP status at
+// most (customer-content-logs.test.ts keeps console arguments fixed).
 //
 // CLOUDFLARE_REALTIME_API_URL replaces Cloudflare's address for tests only: it
 // is honoured outside production, and only for an address on this machine (a
 // stand-in). Anywhere else it is ignored, so the token only ever goes to
 // Cloudflare.
+
+import { logNumber } from './log-metadata.js';
 
 /** One ICE server, in the shape RTCPeerConnection takes. */
 export type IceServer = { urls: string[]; username?: string; credential?: string };
@@ -112,8 +115,34 @@ type SourceOptions = {
   env?: Env;
   fetch?: typeof globalThis.fetch;
   now?: () => number;
+  /** Where a failure's line goes (tests); by default the console. */
   log?: (message: string) => void;
 };
+
+/** Why credentials could not be used. Each has one fixed line; a refusal adds its HTTP status, nothing else. */
+export type TurnFailure = 'refused' | 'no-relay' | 'token-echo' | 'timed-out' | 'request-failed';
+
+/** The line for a failure, as handed to an injected logger. Kept equal to `logFailure` by a test. */
+export function turnFailureMessage(reason: TurnFailure, status: number | null = null): string {
+  switch (reason) {
+    case 'refused': return `[huddle-ice] TURN credentials request answered ${logNumber(status)}; calls use STUN only for now`;
+    case 'no-relay': return '[huddle-ice] TURN credentials answer held no relay server; calls use STUN only for now';
+    case 'token-echo': return '[huddle-ice] TURN credentials answer repeated the API token; it was not used and calls use STUN only for now';
+    case 'timed-out': return '[huddle-ice] TURN credentials request timed out; calls use STUN only for now';
+    case 'request-failed': return '[huddle-ice] TURN credentials request failed; calls use STUN only for now';
+  }
+}
+
+/** The same lines, to the console, written out in full so the log guard can see each argument is fixed. */
+export function logFailure(reason: TurnFailure, status: number | null = null): void {
+  switch (reason) {
+    case 'refused': console.error(`[huddle-ice] TURN credentials request answered ${logNumber(status)}; calls use STUN only for now`); return;
+    case 'no-relay': console.error('[huddle-ice] TURN credentials answer held no relay server; calls use STUN only for now'); return;
+    case 'token-echo': console.error('[huddle-ice] TURN credentials answer repeated the API token; it was not used and calls use STUN only for now'); return;
+    case 'timed-out': console.error('[huddle-ice] TURN credentials request timed out; calls use STUN only for now'); return;
+    case 'request-failed': console.error('[huddle-ice] TURN credentials request failed; calls use STUN only for now'); return;
+  }
+}
 
 /**
  * A function that answers the ICE servers for a new call. Credentials are
@@ -123,7 +152,12 @@ export function createIceServerSource(options: SourceOptions = {}): () => Promis
   const env = options.env ?? process.env;
   const fetchImpl = options.fetch ?? ((...args: Parameters<typeof fetch>) => fetch(...args));
   const now = options.now ?? Date.now;
-  const log = options.log ?? ((message: string) => console.error(message));
+  const fail = (reason: TurnFailure, status: number | null = null): IceServer[] => {
+    if (options.log) options.log(turnFailureMessage(reason, status));
+    else logFailure(reason, status);
+    failedUntil = now() + TURN_FAILURE_BACKOFF_MS;
+    return DEFAULT_STUN_SERVERS;
+  };
   // Shared credentials belong to one key, token and address: a change to any of them asks again.
   type Identity = { keyId: string; token: string; apiUrl: string };
   let cached: (Identity & { servers: IceServer[]; expiresAt: number }) | null = null;
@@ -138,31 +172,16 @@ export function createIceServerSource(options: SourceOptions = {}): () => Promis
         body: JSON.stringify({ ttl: TURN_CREDENTIAL_TTL_SECONDS }),
         signal: AbortSignal.timeout(TURN_REQUEST_TIMEOUT_MS),
       });
-      if (!response.ok) {
-        log(`[huddle-ice] TURN credentials request answered ${response.status}; calls use STUN only for now`);
-        failedUntil = now() + TURN_FAILURE_BACKOFF_MS;
-        return DEFAULT_STUN_SERVERS;
-      }
+      if (!response.ok) return fail('refused', response.status);
       const servers = serversFrom(await response.json().catch(() => null));
-      if (!servers) {
-        log('[huddle-ice] TURN credentials answer held no relay server; calls use STUN only for now');
-        failedUntil = now() + TURN_FAILURE_BACKOFF_MS;
-        return DEFAULT_STUN_SERVERS;
-      }
+      if (!servers) return fail('no-relay');
       // Never hand the token to a browser, even if an answer were to repeat it.
-      if (JSON.stringify(servers).includes(settings.token)) {
-        log('[huddle-ice] TURN credentials answer repeated the API token; it was not used and calls use STUN only for now');
-        failedUntil = now() + TURN_FAILURE_BACKOFF_MS;
-        return DEFAULT_STUN_SERVERS;
-      }
+      if (JSON.stringify(servers).includes(settings.token)) return fail('token-echo');
       cached = { keyId: settings.keyId, token: settings.token, apiUrl: settings.apiUrl, servers, expiresAt: now() + TURN_CACHE_MS };
       return servers;
     } catch (error) {
-      // The error's name only: a message could repeat what was sent.
-      const name = error instanceof Error ? error.name : 'unknown error';
-      log(`[huddle-ice] TURN credentials request failed (${name}); calls use STUN only for now`);
-      failedUntil = now() + TURN_FAILURE_BACKOFF_MS;
-      return DEFAULT_STUN_SERVERS;
+      // Nothing from the error itself: its message could repeat what was sent.
+      return fail(error instanceof Error && error.name === 'TimeoutError' ? 'timed-out' : 'request-failed');
     }
   };
 
