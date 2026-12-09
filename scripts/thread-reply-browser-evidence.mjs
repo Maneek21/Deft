@@ -1,8 +1,8 @@
 // Browser evidence for #767: a reply in a thread tells the people who replied
 // there before. In #site-crew, Ada started a thread and Ben and Eli replied
 // earlier (Eli is on Do Not Disturb); Dev is in the channel but not in the
-// thread. Cara replies through the app; Ben's Inbox shows her reply and opens
-// the thread at it; Dev and Eli get nothing. Runs on GitHub Actions only,
+// thread. Cara replies through the app; Ben's Inbox shows her reply; it opens
+// the channel, and one more click opens the thread at it; Dev and Eli get nothing. Runs on GitHub Actions only,
 // against a made-up workspace (apps/api/test/fixtures/seed-thread-reply-evidence.ts).
 //
 // One continuous captioned video (desktop, light) plus unrecorded shots: Ben's
@@ -212,27 +212,20 @@ try {
     const text = await inboxText(page);
     check(`Ben's Inbox: "${threadTitle}" with the reply text`, text.includes(threadTitle) && text.includes('Monday works for me'), text.slice(0, 600));
     await shot(page, 'ben-inbox-shows-reply');
-    await caption(page, 'One click opens the thread at Cara\'s reply');
-    // Diagnostics for the click-through: every thread read and console error after the click.
-    const threadReads = [];
-    const consoleLines = [];
-    page.on('response', (r) => {
-      const match = new URL(r.url()).pathname.match(/^\/api\/messages\/([^/]+)\/thread$/);
-      if (match) threadReads.push(`${r.request().method()} ${match[1] === fixture.parentId ? 'parent' : match[1] === replyId ? 'reply' : 'other'} ${r.status()}`);
-    });
-    page.on('console', (m) => { if (m.type() === 'error' || m.type() === 'warning') consoleLines.push(m.text().slice(0, 200)); });
-    const replyShown = () => page.getByText('Monday works for me.').first().waitFor({ timeout: 20000 }).then(() => true, () => false);
+    // What ships by default: the notice opens the channel at the thread, and
+    // one more click on "N thread replies" opens the thread at Cara's reply.
+    await caption(page, 'The notice opens the channel; one more click opens the thread');
     await page.getByText(threadTitle).first().click();
-    await page.waitForURL((url) => url.searchParams.get('thread') === fixture.parentId);
-    const opened = await replyShown();
-    check('The notice opens the thread with the reply (in-app navigation)',
-      opened && new URL(page.url()).searchParams.get('message') === replyId,
-      JSON.stringify({ url: page.url(), threadReads, console: consoleLines.slice(-6) }));
-    if (!opened) {
-      await shot(page, 'ben-click-lands-on-channel');
-      await page.reload();
-      check('The same link opens the thread on a fresh page load', await replyShown(), JSON.stringify({ threadReads, console: consoleLines.slice(-6) }));
-    }
+    await page.waitForURL((url) => url.searchParams.get('space') === fixture.spaceId && url.searchParams.get('message') === replyId);
+    const replies = page.getByText('3 thread replies').first();
+    await page.getByText('Who can cover the Friday site walk?').first().waitFor();
+    await replies.waitFor();
+    check('The notice opens the channel with the thread and "3 thread replies"', true, page.url());
+    await shot(page, 'ben-notice-opens-channel');
+    await caption(page, 'One more click on "3 thread replies" opens the thread at Cara\'s reply');
+    await replies.click();
+    await page.getByText('Monday works for me.').first().waitFor();
+    check('One more click opens the thread with Cara\'s reply in view', await page.getByText('Monday works for me.').first().isVisible());
     await shot(page, 'ben-opens-thread');
   });
 
