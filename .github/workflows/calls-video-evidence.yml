@@ -1,0 +1,110 @@
+name: Calls video evidence
+# The evidence pack for #791 (video for 2 to 4 people, Connecting… / Can't connect, Leave on the laptop call bar):
+# three real browsers with fake cameras and microphones in one call, screenshots, videos and a summary.json of
+# asserted checks, made on CI only. This branch is stacked on huddles/video and is not merged. No TURN relay is
+# set up, as on every self-hosted Deft today; the "can't connect" call is made by forcing the browsers to relay only.
+on:
+  pull_request:
+    branches: ['huddles/video']
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: ${{ github.workflow }}-${{ (github.event_name == 'pull_request' && github.run_attempt == 1) && format('pr-{0}', github.event.pull_request.number) || format('run-{0}-{1}', github.run_id, github.run_attempt) }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' && github.run_attempt == 1 }}
+
+jobs:
+  calls-video-evidence:
+    runs-on: ubuntu-latest
+    timeout-minutes: 35
+    services:
+      postgres:
+        image: pgvector/pgvector@sha256:ccc6e83d6e35e931dc7c5def2022729d5a6c370318d099181995567ff1fb4d6b
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: postgres
+          POSTGRES_DB: deft_calls_video_evidence_test
+        ports: ['5432:5432']
+        options: >-
+          --health-cmd "pg_isready -U postgres"
+          --health-interval 5s --health-timeout 5s --health-retries 10
+    env:
+      # A disposable database and CI-only signing strings. No real key or secret is used anywhere in this job.
+      DEFT_EVIDENCE_HEAD_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
+      DEFT_EVIDENCE_FEATURE_SHA: ${{ github.event.pull_request.base.sha }}
+      DATABASE_URL: postgres://postgres:postgres@localhost:5432/deft_calls_video_evidence_test
+      DEFT_TEST_DATABASE_URL: postgres://postgres:postgres@localhost:5432/deft_calls_video_evidence_test
+      JWT_SECRET: calls-video-evidence-ci-only-secret
+      JWT_REFRESH_SECRET: calls-video-evidence-ci-only-refresh
+      API_PORT: '4011'
+      NEXT_PUBLIC_APP_URL: http://localhost:4010
+      NEXT_PUBLIC_API_URL: http://localhost:4011
+      NEXT_PUBLIC_WS_URL: http://localhost:4011
+      DEFT_WEB_URL: http://localhost:4010
+      # Calls are behind this build-time switch in the web app (off by default in .env.example).
+      NEXT_PUBLIC_FEATURE_HUDDLES: 'true'
+    steps:
+      - uses: actions/checkout@v7
+      - uses: pnpm/action-setup@v6.1.0
+        with:
+          version: 11.10.0
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm --filter @deft/app-kit build
+      - run: pnpm exec playwright install --with-deps chromium
+      # ffmpeg reads each video's length (the script fails on a video under 30 s).
+      - run: sudo apt-get update -qq && sudo apt-get install -y --no-install-recommends ffmpeg
+      - name: Where the pack goes
+        run: |
+          {
+            echo "DEFT_EVIDENCE_DIR=$RUNNER_TEMP/calls-video-evidence"
+            echo "DEFT_EVIDENCE_FIXTURE_PATH=$RUNNER_TEMP/calls-video-fixture.json"
+          } >> "$GITHUB_ENV"
+          mkdir -p "$RUNNER_TEMP/calls-video-evidence"
+      - name: Fresh schema and made-up people
+        run: |
+          set -euo pipefail
+          pnpm db:push-full
+          pnpm --filter @deft/api exec tsx test/fixtures/seed-calls-video-evidence.ts
+      - name: A video call of three, the camera's errors, and a call that can't connect
+        run: |
+          set -euo pipefail
+          (cd apps/api && exec node --import tsx src/server.ts) > "$DEFT_EVIDENCE_DIR/api.log" 2>&1 &
+          api_pid=$!
+          pnpm --filter @deft/web exec next dev --webpack --port 4010 > "$DEFT_EVIDENCE_DIR/web.log" 2>&1 &
+          web_pid=$!
+          trap 'kill "$api_pid" "$web_pid" 2>/dev/null || true' EXIT
+          for attempt in $(seq 1 150); do
+            if curl -fsS http://localhost:4011/health >/dev/null 2>&1 && curl -fsS http://localhost:4010/login >/dev/null 2>&1; then break; fi
+            sleep 1
+          done
+          for route in /login /chat; do
+            curl -fsS -o /dev/null --max-time 240 "http://localhost:4010$route" || true
+          done
+          node scripts/calls-video-evidence.mjs
+      - name: Checks, as a table
+        if: always()
+        run: |
+          node -e '
+            const fs = require("fs");
+            const file = process.env.DEFT_EVIDENCE_DIR + "/summary.json";
+            if (!fs.existsSync(file)) { console.log("No summary.json was written."); process.exit(0); }
+            const s = JSON.parse(fs.readFileSync(file, "utf8"));
+            const esc = (t) => String(t ?? "").replace(/\|/g, "/").replace(/\s+/g, " ").slice(0, 320);
+            const out = ["## Calls video evidence", "", `${s.totals.passed} of ${s.totals.checks} checks passed.`, "",
+              "| # | Area | Check | Result | Detail |", "|---|---|---|---|---|",
+              ...s.checks.map((c) => `| ${c.id} | ${c.area} | ${esc(c.title)} | ${c.status} | ${esc(c.error ?? c.detail)} |`),
+              "", "Videos: " + s.videos.map((v) => `${v.file} (${v.megabytes ?? "?"} MB, ${v.seconds ?? "?"} s)`).join(", ")];
+            fs.appendFileSync(process.env.GITHUB_STEP_SUMMARY, out.join("\n") + "\n");
+          '
+      - name: Keep the screenshots, videos, summary and logs
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: calls-video-evidence
+          path: ${{ runner.temp }}/calls-video-evidence
+          retention-days: 14
+          if-no-files-found: warn
