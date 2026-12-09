@@ -1237,7 +1237,7 @@ export function SpaceChat({
           : prev);
         // Messages sent while the socket was down: the live reader learns how far the screen now goes.
         const newest = newestShown(read.messages);
-        if (newest) announceShown(window, { kind: 'room', key: spaceId, messageId: newest });
+        if (newest) announceShown(window, { kind: 'room', key: spaceId, messageId: newest.id, createdAt: newest.createdAt });
         // A replaced view starts at the catch-up's oldest page; a merged one
         // keeps the cursor of the oldest range it still shows.
         setEarlierCursor(read.coversShown

@@ -76,13 +76,13 @@ export function createLiveReader(
 ) {
   const waiting = new Map<string, { handle: unknown; again: boolean }>();
   const missed = new Set<string>();
-  const newest = new Map<string, string>();
+  const newest = new Map<string, { id: string; at: number }>();
   // Opening the page is an interaction.
   let lastActivityAt = now();
   const readingNow = (key: string) => open() === key && pageIsBeingRead(page(), lastActivityAt, now());
 
   function markNow(key: string) {
-    const through = newest.get(key);
+    const through = newest.get(key)?.id;
     if (through === undefined) return;
     mark(key, through);
     const entry = {
@@ -112,9 +112,15 @@ export function createLiveReader(
   }
 
   return {
-    /** A message arrived in the chat `key`, which was open on screen. */
-    arrived(key: string, messageId: string) {
-      newest.set(key, messageId);
+    /**
+     * A message arrived in the chat `key`, which was open on screen. An older
+     * one announced late (a catch-up read that started before a live message
+     * came) never replaces a newer one already known.
+     */
+    arrived(key: string, messageId: string, createdAt?: string | null) {
+      const at = Date.parse(createdAt ?? '');
+      const known = newest.get(key);
+      if (!(known && Number.isFinite(at) && Number.isFinite(known.at) && at < known.at)) newest.set(key, { id: messageId, at });
       if (readingNow(key)) request(key);
       else missed.add(key);
     },
@@ -141,18 +147,18 @@ export function createLiveReader(
  * apply to them.
  */
 export const CHAT_SHOWN_EVENT = 'deft:chat-shown';
-export type ChatShown = { kind: 'room' | 'thread'; key: string; messageId: string };
+export type ChatShown = { kind: 'room' | 'thread'; key: string; messageId: string; createdAt?: string };
 
 /** The newest message in a list just put on screen (top-level only for a room), or null. */
-export function newestShown(list: ReadonlyArray<{ id: string; created_at?: string | null; parent_id?: string | null }>, { replies = false } = {}): string | null {
-  let newest: { id: string; at: number } | null = null;
+export function newestShown(list: ReadonlyArray<{ id: string; created_at?: string | null; parent_id?: string | null }>, { replies = false } = {}): { id: string; createdAt: string } | null {
+  let newest: { id: string; at: number; createdAt: string } | null = null;
   for (const message of list) {
     if (!replies && message.parent_id) continue;
     const at = Date.parse(message.created_at ?? '');
     if (!Number.isFinite(at)) continue;
-    if (newest === null || at >= newest.at) newest = { id: message.id, at };
+    if (newest === null || at >= newest.at) newest = { id: message.id, at, createdAt: message.created_at as string };
   }
-  return newest?.id ?? null;
+  return newest ? { id: newest.id, createdAt: newest.createdAt } : null;
 }
 
 export function announceShown(target: Pick<EventTarget, 'dispatchEvent'>, shown: ChatShown) {
