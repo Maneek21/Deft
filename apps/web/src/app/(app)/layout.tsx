@@ -354,13 +354,13 @@ export default function AppLayout({ children }: { children: React.ReactNode }) {
     const socket = getSocket(token);
     const openChat = () => (window.location.pathname.startsWith('/chat') ? activeSpaceIdRef.current : null);
     const reader = createLiveReader((spaceId, through) => { void markSpaceRead(spaceId, through); }, () => document, openChat);
-    const onMessage = (data: { id?: string; space_id?: string; user_id?: string; parent_id?: string | null }) => {
+    const onMessage = (data: { id?: string; space_id?: string; user_id?: string; parent_id?: string | null; created_at?: string }) => {
       if (!data.id || !data.space_id || data.user_id === user.id || data.parent_id) return;
-      if (data.space_id === openChat()) reader.arrived(data.space_id, data.id);
+      if (data.space_id === openChat()) reader.arrived(data.space_id, data.id, data.created_at);
     };
     const onShown = (event: Event) => {
       const shown = shownFor(event, 'room');
-      if (shown && shown.key === openChat()) reader.arrived(shown.key, shown.messageId);
+      if (shown && shown.key === openChat()) reader.arrived(shown.key, shown.messageId, shown.createdAt);
     };
     const onReturn = () => reader.returned();
     const personActed = createActivityFilter();

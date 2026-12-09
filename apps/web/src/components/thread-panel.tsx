@@ -492,7 +492,7 @@ export function ThreadPanel({ parentMessage, spaceId, onClose }: Props) {
         setReplies((prev) => replayMessageEvents(mergeMessagesById(prev, fetched), events));
         // Replies sent while the socket was down: the live reader learns how far the screen now goes.
         const newestReply = newestShown(fetched, { replies: true });
-        if (newestReply) announceShown(window, { kind: 'thread', key: messageId, messageId: newestReply });
+        if (newestReply) announceShown(window, { kind: 'thread', key: messageId, messageId: newestReply.id, createdAt: newestReply.createdAt });
         const readSpaceId = spaceIdRef.current;
         setParent((current) => adoptFetchedThreadParent(current, data.parent, events, readSpaceId));
         setLoadError(false);
@@ -535,12 +535,12 @@ export function ThreadPanel({ parentMessage, spaceId, onClose }: Props) {
     const reader = createLiveReader((parentId, through) => {
       void api.post(`/api/messages/${parentId}/thread-read`, { through }).catch(() => {});
     }, () => document, () => messageId);
-    const onReply = (msg: { id?: string; parent_id?: string | null; user_id?: string }) => {
-      if (msg.id && msg.parent_id === messageId && msg.user_id !== user?.id) reader.arrived(messageId, msg.id);
+    const onReply = (msg: { id?: string; parent_id?: string | null; user_id?: string; created_at?: string }) => {
+      if (msg.id && msg.parent_id === messageId && msg.user_id !== user?.id) reader.arrived(messageId, msg.id, msg.created_at);
     };
     const onShown = (event: Event) => {
       const shown = shownFor(event, 'thread');
-      if (shown && shown.key === messageId) reader.arrived(messageId, shown.messageId);
+      if (shown && shown.key === messageId) reader.arrived(messageId, shown.messageId, shown.createdAt);
     };
     const onReturn = () => reader.returned();
     const personActed = createActivityFilter();
