@@ -409,8 +409,8 @@ try {
       await page.getByRole('button', { name: /^New inspection$/ }).count() === 0);
     await shot(page, 'guest-app-refused');
     await page.goto(`${base}/settings/apps`, { waitUntil: 'domcontentloaded' });
-    await page.getByText("Apps aren't available to guests").first().waitFor();
-    check('Guest: Settings → Apps says "Apps aren\'t available to guests"', true);
+    await page.getByText('Apps aren’t available to guests').first().waitFor();
+    check('Guest: Settings → Apps says "Apps aren’t available to guests"', true);
     await shot(page, 'guest-settings-apps');
   });
 
