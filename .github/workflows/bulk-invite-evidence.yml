@@ -1,0 +1,167 @@
+name: Bulk Invite Browser Evidence
+
+on:
+  pull_request:
+    branches:
+      - members/bulk-invite
+  workflow_dispatch:
+
+jobs:
+  bulk-invite-evidence:
+    name: bulk-invite-evidence
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    services:
+      postgres:
+        image: pgvector/pgvector@sha256:ccc6e83d6e35e931dc7c5def2022729d5a6c370318d099181995567ff1fb4d6b
+        env:
+          POSTGRES_USER: deft
+          POSTGRES_PASSWORD: deft_test_password
+          POSTGRES_DB: deft_bulk_invite_evidence_test
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd pg_isready
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 5
+    env:
+      DATABASE_URL: postgresql://deft:deft_test_password@localhost:5432/deft_bulk_invite_evidence_test
+      DEFT_TEST_DATABASE_URL: postgresql://deft:deft_test_password@localhost:5432/deft_bulk_invite_evidence_test
+      JWT_SECRET: bulk-invite-evidence-ci-only-secret
+      JWT_REFRESH_SECRET: bulk-invite-evidence-ci-only-refresh
+      ENCRYPTION_KEY: 0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef
+      API_PORT: 4011
+      NEXT_PUBLIC_APP_URL: http://localhost:4010
+      NEXT_PUBLIC_API_URL: http://localhost:4011
+      NEXT_PUBLIC_WS_URL: http://localhost:4011
+      DEFT_WEB_URL: http://localhost:4010
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - uses: pnpm/action-setup@v6.1.0
+        with:
+          version: 11.10.0
+
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22
+          cache: pnpm
+
+      - name: Install dependencies
+        run: |
+          pnpm install --frozen-lockfile --ignore-scripts
+          pnpm --filter @deft/app-kit build
+
+      - name: Install Playwright Chromium and FFmpeg
+        run: |
+          pnpm exec playwright install --with-deps chromium ffmpeg
+          FFMPEG_BIN="$(find "$HOME/.cache/ms-playwright" -name 'ffmpeg-linux' -type f | head -n 1)"
+          test -n "$FFMPEG_BIN"
+          echo "FFMPEG_PATH=$FFMPEG_BIN" >> "$GITHUB_ENV"
+
+      - name: Push database schema and seed synthetic bulk-invite fixture
+        env:
+          DEFT_BULK_INVITE_FIXTURE_PATH: ${{ runner.temp }}/bulk-invite-fixture.json
+        run: |
+          pnpm db:push-full
+          pnpm --filter @deft/api exec tsx test/fixtures/seed-bulk-invite-evidence.ts
+
+      - name: Run hosted bulk-invite browser evidence script
+        env:
+          DEFT_BULK_INVITE_FIXTURE_PATH: ${{ runner.temp }}/bulk-invite-fixture.json
+          DEFT_BULK_INVITE_EVIDENCE_DIR: ${{ runner.temp }}/bulk-invite-evidence
+        run: |
+          set -euo pipefail
+          mkdir -p "$DEFT_BULK_INVITE_EVIDENCE_DIR"
+          CERT_FILE="${{ runner.temp }}/seat-cert.pem"
+          KEY_FILE="${{ runner.temp }}/seat-key.pem"
+          openssl req -x509 -newkey rsa:2048 -nodes \
+            -keyout "$KEY_FILE" -out "$CERT_FILE" \
+            -days 1 -subj "/CN=127.0.0.1" \
+            -addext "subjectAltName=IP:127.0.0.1,DNS:localhost" 2>/dev/null
+
+          seat_pid=""
+          api_pid=""
+          web_pid=""
+          cleanup() {
+            pkill -TERM -f "src/server.ts" 2>/dev/null || true
+            [ -n "$seat_pid" ] && kill "$seat_pid" 2>/dev/null || true
+            [ -n "$api_pid" ] && kill "$api_pid" 2>/dev/null || true
+            [ -n "$web_pid" ] && kill "$web_pid" 2>/dev/null || true
+          }
+          trap cleanup EXIT
+
+          SEAT_PUB_KEY="$(node -e "
+            const fs = require('node:fs');
+            const v = JSON.parse(fs.readFileSync('apps/api/test/fixtures/seat-statement-v1.json', 'utf8'));
+            process.stdout.write(v.keys.signing.public_key);
+          ")"
+
+          SEAT_CERT_FILE="$CERT_FILE" SEAT_KEY_FILE="$KEY_FILE" node -e "
+            const fs = require('node:fs');
+            const https = require('node:https');
+            const { createPrivateKey, sign } = require('node:crypto');
+            const vectors = JSON.parse(fs.readFileSync('apps/api/test/fixtures/seat-statement-v1.json', 'utf8'));
+            const signingKey = createPrivateKey({
+              key: Buffer.concat([Buffer.from('302e020100300506032b657004220420', 'hex'), Buffer.from(vectors.keys.signing.private_key, 'base64url')]),
+              format: 'der',
+              type: 'pkcs8',
+            });
+            const server = https.createServer(
+              { cert: fs.readFileSync(process.env.SEAT_CERT_FILE), key: fs.readFileSync(process.env.SEAT_KEY_FILE) },
+              (req, res) => {
+                if (req.url === '/v1/seat-statement') {
+                  const issued = Math.floor(Date.now() / 1000) - 10;
+                  const payload = JSON.stringify({
+                    cell_id: 'cell-bulk-invite-evidence',
+                    seats: 4,
+                    version: 1,
+                    issued_at: issued,
+                    expires_at: issued + 3600,
+                  });
+                  const input = 'deft-seat-v1.' + Buffer.from(payload, 'ascii').toString('base64url');
+                  const token = input + '.' + sign(null, Buffer.from(input, 'ascii'), signingKey).toString('base64url');
+                  res.writeHead(200, { 'content-type': 'text/plain' });
+                  res.end(token);
+                  return;
+                }
+                res.writeHead(404);
+                res.end();
+              }
+            );
+            server.listen(4019, '127.0.0.1', () => console.log('Seat statement server listening on 4019'));
+          " > "$DEFT_BULK_INVITE_EVIDENCE_DIR/seat-server.log" 2>&1 &
+          seat_pid=$!
+
+          sleep 1
+
+          DEFT_HOSTED=true \
+          DEFT_CELL_ID=cell-bulk-invite-evidence \
+          DEFT_SEAT_PUBLIC_KEYS="$SEAT_PUB_KEY" \
+          DEFT_SEAT_STATEMENT_URL=https://127.0.0.1:4019/v1/seat-statement \
+          DEFT_SEAT_FETCH_TOKEN=ci-evidence-seat-token \
+          DEFT_HOSTED_SEATS_URL=https://billing.northstar.example/seats \
+          NODE_EXTRA_CA_CERTS="$CERT_FILE" \
+          pnpm --filter @deft/api exec tsx src/server.ts > "$DEFT_BULK_INVITE_EVIDENCE_DIR/api.log" 2>&1 &
+          api_pid=$!
+
+          pnpm --filter @deft/web exec next dev --webpack --port 4010 > "$DEFT_BULK_INVITE_EVIDENCE_DIR/web.log" 2>&1 &
+          web_pid=$!
+
+          for attempt in $(seq 1 90); do
+            if curl -fsS http://localhost:4011/health >/dev/null && curl -fsS http://localhost:4010/login >/dev/null; then break; fi
+            sleep 1
+          done
+
+          node scripts/bulk-invite-browser-evidence.mjs
+
+      - name: Upload bulk-invite evidence pack
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: bulk-invite-evidence
+          path: ${{ runner.temp }}/bulk-invite-evidence
+          retention-days: 14
