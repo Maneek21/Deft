@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
-import { ACTIVE_WINDOW_MS, ACTIVITY_EVENTS, createActivityFilter, createLiveReader, pageIsBeingRead } from './chat-read-while-open';
+import { ACTIVE_WINDOW_MS, ACTIVITY_EVENTS, CHAT_SHOWN_EVENT, announceShown, createActivityFilter, createLiveReader, newestShown, pageIsBeingRead, shownFor } from './chat-read-while-open';
 
 function harness(openAt: string | null = 'design') {
   const page = { visibilityState: 'visible', focused: true, open: openAt as string | null, hasFocus() { return this.focused; } };
@@ -176,5 +176,36 @@ test('the channel view and the thread panel both listen for every activity event
     assert.match(source, /const onActivity = \(event: Event\) => \{ if \(personActed\(event as PointerEvent\)\) reader\.interacted\(\); \};/, file);
     assert.match(source, /for \(const event of ACTIVITY_EVENTS\) window\.addEventListener\(event, onActivity, \{ capture: true, passive: true \}\)/, file);
     assert.match(source, /for \(const event of ACTIVITY_EVENTS\) window\.removeEventListener\(event, onActivity, \{ capture: true \}\)/, file);
+    assert.match(source, /window\.addEventListener\(CHAT_SHOWN_EVENT, onShown\);/, file);
+    assert.match(source, /window\.removeEventListener\(CHAT_SHOWN_EVENT, onShown\);/, file);
   }
+  assert.match(readFileSync(new URL('../components/space-chat.tsx', import.meta.url), 'utf8'),
+    /const newest = newestShown\(read\.messages\);\s+if \(newest\) announceShown\(window, \{ kind: 'room', key: spaceId, messageId: newest \}\);/,
+    'the room catch-up announces what it put on screen');
+  assert.match(readFileSync(new URL('../components/thread-panel.tsx', import.meta.url), 'utf8'),
+    /const newestReply = newestShown\(fetched, \{ replies: true \}\);\s+if \(newestReply\) announceShown\(window, \{ kind: 'thread', key: messageId, messageId: newestReply \}\);/,
+    'the thread catch-up announces what it put on screen');
+});
+
+test('messages put on screen by a reconnect catch-up are read like arrivals, by the same rules', () => {
+  assert.equal(newestShown([
+    { id: 'a', created_at: '2026-12-09T10:00:00.000Z' },
+    { id: 'reply', created_at: '2026-12-09T10:00:09.000Z', parent_id: 'a' },
+    { id: 'b', created_at: '2026-12-09T10:00:05.000Z' },
+  ]), 'b', 'a room counts its own messages, not thread replies');
+  assert.equal(newestShown([{ id: 'r1', created_at: '2026-12-09T10:00:00.000Z', parent_id: 'p' }, { id: 'r2', created_at: '2026-12-09T10:00:01.000Z', parent_id: 'p' }], { replies: true }), 'r2');
+  assert.equal(newestShown([]), null);
+
+  const seen: Event[] = [];
+  announceShown({ dispatchEvent: (event: Event) => { seen.push(event); return true; } }, { kind: 'room', key: 'design', messageId: 'b' });
+  assert.equal(seen[0].type, CHAT_SHOWN_EVENT);
+  assert.deepEqual(shownFor(seen[0], 'room'), { kind: 'room', key: 'design', messageId: 'b' });
+  assert.equal(shownFor(seen[0], 'thread'), null, 'a thread reader ignores a room announcement');
+
+  const { marks, throughs, reader, idle } = harness('design');
+  idle(ACTIVE_WINDOW_MS + 1);
+  reader.arrived('design', 'b');
+  assert.deepEqual(marks, [], 'idle: a caught-up message stays unread');
+  reader.interacted();
+  assert.deepEqual(throughs, ['design:b'], 'the first interaction reads up to it');
 });
