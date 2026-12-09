@@ -7,7 +7,7 @@ import { setUserTimezone } from './time';
 import { usePathname, useRouter } from 'next/navigation';
 import { disconnectSocket } from './socket';
 import { createSessionCacheScope, setActiveSessionCacheScope } from './session-cache';
-import { clearAllChatDrafts } from './chat-drafts';
+import { clearAllChatDrafts, keepOnlyChatDraftsFor } from './chat-drafts';
 import { signupRequestBody } from './setup-link';
 import { parsePausedNotice, type PausedNotice } from './paused-notice';
 import { oauthMarkerQuery } from './oauth-popup-marker';
@@ -247,6 +247,8 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
           authEpoch: sessionCacheEpoch.current,
         });
         setActiveSessionCacheScope(cacheScope);
+        // Every way into a session ends here (an invitation's direct session too).
+        keepOnlyChatDraftsFor({ orgId: data.org.id, userId: data.user.id });
         setSessionCacheScope(cacheScope);
         setUser(data.user);
         setOrg(data.org);

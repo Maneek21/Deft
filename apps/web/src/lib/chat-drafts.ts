@@ -69,6 +69,13 @@ export function writeChatDraft(key: string | null, doc: JSONContent | null): voi
   } catch { /* nothing kept; typing and sending are unaffected */ }
 }
 
+/** A session confirmed for `who` (auth /me): drafts kept for anyone else in this tab go. */
+export function keepOnlyChatDraftsFor(who: { orgId: string; userId: string }): void {
+  const mine = PREFIX + [who.orgId, who.userId].map(encodeURIComponent).join(':') + ':';
+  const store = tabStorage();
+  try { if (store) draftKeys(store).filter((k) => !k.startsWith(mine)).forEach((k) => store.removeItem(k)); } catch { /* nothing kept */ }
+}
+
 let clears = 0;
 /** Counts clearAllChatDrafts calls, so a save typed before a sign-out is never written after it. */
 export function chatDraftClears(): number { return clears; }
