@@ -198,7 +198,7 @@ function knownFor(short: string, api: Broadcast, web: Broadcast): Known | undefi
   const entry = knownByInput.get(short);
   if (entry && same(api, entry.mirror)) return entry;
   const way = direction(api, web);
-  return knownKinds.find(kind => kind.pattern.test(short) && (!kind.entry.api || kind.entry.api === way))?.entry;
+  return knownKinds.find(kind => kind.entry.api === way && kind.pattern.test(short))?.entry;
 }
 
 test('the known differences list is well formed', () => {
@@ -215,6 +215,7 @@ test('the known differences list is well formed', () => {
       assert.ok(kindPattern(entry.covers).test(entry.input), `the pattern must cover its own input: ${JSON.stringify(entry.input)}`);
     }
     assert.ok(entry.api === undefined || entry.api === 'louder' || entry.api === 'quieter', `api is louder or quieter: ${JSON.stringify(entry.input)}`);
+    assert.ok(entry.covers === undefined || entry.api !== undefined, `an entry that covers a kind says which reader shows more: ${JSON.stringify(entry.input)}`);
   }
 });
 
@@ -269,8 +270,11 @@ function generate(next: () => number): string {
   return text.slice(0, 2000);
 }
 
-/** The shortest form of a message where the readers differ, found by cutting pieces away. */
-function shrink(input: string): string {
+/**
+ * The shortest form of a message where the readers differ, found by cutting pieces away. Each cut
+ * tried takes one from `budget`, which the whole run shares.
+ */
+function shrink(input: string, budget: { left: number }): string {
   const differs = (text: string) => {
     if (!text || !markdownOnly(text)) return false;
     const web = webBroadcast(text);
@@ -278,11 +282,12 @@ function shrink(input: string): string {
   };
   let best = input;
   let tries = 0;
+  const cap = Math.min(SHRINK_TRIES, budget.left);
   for (let size = Math.max(1, best.length >> 1); size >= 1; size = size === 1 ? 0 : Math.max(1, size >> 1)) {
     let cut = true;
-    while (cut && tries < SHRINK_TRIES) {
+    while (cut && tries < cap) {
       cut = false;
-      for (let at = 0; at + size <= best.length && tries < SHRINK_TRIES; at++) {
+      for (let at = 0; at + size <= best.length && tries < cap; at++) {
         tries++;
         const candidate = best.slice(0, at) + best.slice(at + size);
         if (differs(candidate)) {
@@ -293,6 +298,7 @@ function shrink(input: string): string {
       }
     }
   }
+  budget.left -= tries;
   return best;
 }
 
@@ -301,8 +307,13 @@ const SEED = Number(process.env.BROADCAST_DIFFERENTIAL_SEED ?? 0x5eed776);
 const CASES = 2000;
 // Cuts tried per difference: enough for the shortest form of a message of up to 2,000 characters.
 const SHRINK_TRIES = 2000;
+// Cuts tried in the whole run. When they run out, the run ends there: the work is counted, not
+// timed, so every run reads the same messages, and it stays well inside the time limit below.
+const SHRINK_TOTAL = 60_000;
+// The ceiling for this test on CI. The loop yields between messages, so the limit can stop it.
+const TIME_LIMIT_MS = 55_000;
 
-test('the API reads generated markdown messages as the web shows them', () => {
+test('the API reads generated markdown messages as the web shows them', { timeout: TIME_LIMIT_MS }, async () => {
   const next = random(SEED);
   const started = performance.now();
   const failures: string[] = [];
@@ -310,11 +321,13 @@ test('the API reads generated markdown messages as the web shows them', () => {
   const covered = new Map<string, number>();
   let read = 0;
   let unrendered = 0;
+  const budget = { left: SHRINK_TOTAL };
   // React's development warnings (an image with an empty address, say) would flood the log here.
   const warn = console.error;
   console.error = () => {};
   try {
-    for (let n = 0; n < CASES; n++) {
+    for (let n = 0; n < CASES && budget.left >= SHRINK_TRIES; n++) {
+      await new Promise(resolve => setImmediate(resolve));
       const input = generate(next);
       if (!markdownOnly(input)) continue;
       read++;
@@ -325,7 +338,7 @@ test('the API reads generated markdown messages as the web shows them', () => {
       }
       const mirror = parseBroadcast(input);
       if (same(web, mirror)) continue;
-      const short = shrink(input);
+      const short = shrink(input, budget);
       if (seen.has(short)) continue;
       seen.add(short);
       const shortApi = parseBroadcast(short);
@@ -349,7 +362,8 @@ test('the API reads generated markdown messages as the web shows them', () => {
     console.error = warn;
   }
   const seconds = ((performance.now() - started) / 1000).toFixed(1);
-  console.log(`broadcast differential: ${read} messages read (${unrendered} not rendered by the web) in ${seconds} s; `
+  console.log(`broadcast differential: ${read} messages read (${unrendered} not rendered by the web), `
+    + `${SHRINK_TOTAL - budget.left} cuts tried, in ${seconds} s; `
     + `known differences met: ${JSON.stringify(Object.fromEntries(covered))}`);
   assert.deepEqual(failures, [], 'The API and the web read these messages differently. Fix the API reader, or, '
     + 'for a deliberate difference, add the shortest form to broadcast-differential-known.json with a reason.\n'
