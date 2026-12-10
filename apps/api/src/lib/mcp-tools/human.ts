@@ -2,20 +2,22 @@ import { createHash, randomUUID } from 'node:crypto';
 import { discoverPersonalInstalledTools } from './installed-apps.js';
 import { and, desc, eq, getTableColumns, inArray, or, sql } from 'drizzle-orm';
 import { db } from '../db.js';
+import { documentTextParamsForViewer } from '../document-draft-params.js';
 import { z } from 'zod';
 import { projectNameSchema } from '../input-text.js';
 import { NativeMentionSourceSchema, nativeMentionToken } from '@deft/shared';
 import { searchNativeMentions, publishNativeMentions, enqueueNativeMentionPublication } from '../native-mentions.js';
 import { nativeNotificationAccessSql } from '../native-mention-visibility.js';
+import { accessLossInTx, finishAccessLoss } from '../document-access-change.js';
+import { emitDocumentAccessChanged } from '../document-access-events.js';
 import { withoutUnverifiableReplyText } from '../reply-notification-text.js';
+import { withoutHiddenRequesters } from '../access-request-notice-people.js';
 import {
   agentActions,
   agentEmployees,
   attentionItems,
   events,
   messages,
-  notes,
-  noteVersions,
   notifications,
   oauthAuditEvents,
   orgMembers,
@@ -47,9 +49,12 @@ import { createTaskBundle, type TaskBundleSubtaskInput } from '../task-bundle.js
 import { bulkUpdateTasks, BulkTaskUpdateError, bulkTaskUpdateSchema } from '../task-bulk-update.js';
 import { isTaskStatus, taskPriorityError, type TaskStatus } from '../task-priority.js';
 import { queryCompactTasks, type CompactTaskQuery } from '../task-compact-query.js';
-import { visibleNoteCondition } from '../note-visibility.js';
+import { docFavorites } from '@deft/db/documents';
+import {
+  documentIdForNoteRef, noteContentJson, noteToolError, readNoteDocument, searchNoteDocuments,
+} from '../legacy-notes.js';
+import { DocumentRefusal, softDeleteDocument, updateDocument } from '../documents.js';
 import { liveHumanCalendarEventCondition } from '../calendar-event-visibility.js';
-import { syncNoteFiles } from '../note-file-claims.js';
 import { canReadSpace, readableSpaceSql } from '../space-membership.js';
 import { Context } from 'hono';
 import { currentActionReviewerSql } from '../agent-action-review-gate.js';
@@ -58,7 +63,7 @@ import { toPlainText } from '../plain-text.js';
 import {
   ensureAttentionBackfillForUser,
   filterVisibleAttentionItems,
-  projectAttentionItem,
+  projectAttentionItemsForReader,
   readAttentionWithSourceTypes,
   visibleAttentionCondition,
   transitionAttentionItem,
@@ -108,6 +113,13 @@ import { leadChangeWriteCondition, projectLeadChangeRefusal } from '../project-l
 import { projectLifecycleRefusal, projectLifecycleWriteCondition } from '../project-lifecycle.js';
 import { RUNTIME_WORKFLOW_NAMES, RUNTIME_WORKFLOW_SCOPES, isRuntimeWorkflowTool, runtimeWorkflowHasScopes, humanRuntimeWorkflowTool } from '../app-runtime-workflow-tools.js';
 import { deleteOwnNativeEvent } from '../native-event-delete.js';
+import {
+  DEPRECATED_HUMAN_NOTE_TOOLS, DOCUMENT_TOOL_SCOPES, HUMAN_DOCUMENT_TOOL_DESCRIPTIONS, documentCreateReference, documentCreateReplay,
+  editNoteContentAsPerson, humanDocumentComment, humanDocumentCreate, humanDocumentEdit, humanDocumentGet, humanDocumentSearch, humanDriveList,
+  humanSheetReadRange, humanSheetWriteCells,
+  logDeprecatedHumanNoteTool, noteGetAdapter, noteListAdapter,
+} from './documents.js';
+import { createDocumentFromParams } from '../agent-document-write-tools.js';
 import { GUEST_ORG_MEMORY_ERROR, isGuestRole } from '../guest-org-memory.js';
 import { getActiveOrgMembership } from '../org-membership.js';
 
@@ -251,6 +263,10 @@ export const HUMAN_READ_TOOLS = new Set([
   'team_get',
   'team_context',
   'workspace_capabilities',
+  'document_search',
+  'document_get',
+  'sheet_read_range',
+  'drive_list',
   'note_list',
   'note_get',
   'calendar_list',
@@ -283,6 +299,10 @@ export const HUMAN_WRITE_TOOLS = new Set([
   'comment_on_task',
   'message_post',
   'send_message',
+  'document_create',
+  'document_edit',
+  'sheet_write_cells',
+  'document_comment',
   'note_create',
   'note_update',
   'note_archive',
@@ -337,14 +357,16 @@ export const HUMAN_TOOLS: Record<string, HumanToolHandler> = {
     if (!parsed.success) return errorResult('Invalid mention search');
     const scopeError = requireScope(ctx, 'read:workspace'); if (scopeError) return scopeError;
     const items = await searchNativeMentions({ orgId: ctx.org_id, userId: ctx.user_id }, parsed.data.query);
-    return textResult({ items: items.filter(item => item.ref.resource_type === 'person'
+    // Documents need read:workspace, as the document tools do (mcp-tools/documents.ts), which this tool already requires.
+    return textResult({ items: items.filter(item => item.ref.resource_type === 'person' || item.ref.resource_type === 'document'
       || ctx.scopes.includes(item.ref.resource_type === 'task' ? 'read:tasks' : 'read:wiki')).map(item => ({ ...item, token: nativeMentionToken(item.ref) })) });
   },
   native_mentions_publish: async (args, ctx) => {
     const parsed = z.object({ source: NativeMentionSourceSchema, content_hash: z.string().regex(/^[a-f0-9]{64}$/) }).strict().safeParse(args);
     if (!parsed.success) return errorResult('Invalid mention publication');
     const source = parsed.data.source;
-    const scope = source.kind === 'message' ? 'write:messages' : source.kind === 'wiki_page' ? 'write:wiki' : 'write:tasks';
+    const scope = source.kind === 'message' ? 'write:messages' : source.kind === 'wiki_page' ? 'write:wiki'
+      : source.kind === 'document' || source.kind === 'document_comment' ? 'write:workspace' : 'write:tasks';
     const scopeError = requireScope(ctx, scope); if (scopeError) return scopeError;
     return textResult(await publishNativeMentions({ orgId: ctx.org_id, userId: ctx.user_id }, source, parsed.data.content_hash));
   },
@@ -397,11 +419,25 @@ export const HUMAN_TOOLS: Record<string, HumanToolHandler> = {
   wiki_upsert: humanWikiUpsert,
   send_message: humanSendMessage,
   workspace_capabilities: humanWorkspaceCapabilities,
-  note_list: humanNoteList,
-  note_get: humanNoteGet,
-  note_create: humanNoteCreate,
-  note_update: humanNoteUpdate,
-  note_archive: humanNoteArchive,
+  // M8: documents, with the person's own access (mcp-tools/documents.ts).
+  document_search: humanDocumentSearch,
+  document_get: humanDocumentGet,
+  sheet_read_range: humanSheetReadRange,
+  drive_list: humanDriveList,
+  document_create: (args: Record<string, unknown>, ctx: HumanToolContext) => withIdempotency('document_create', args, ctx,
+    () => humanDocumentCreate(args, ctx), { storedAs: documentCreateReference, replay: documentCreateReplay(ctx) }),
+  document_edit: humanDocumentEdit,
+  sheet_write_cells: humanSheetWriteCells,
+  // S1: a comment, made now, as the person.
+  document_comment: humanDocumentComment,
+  // Deprecated aliases (M8; fix round 1, I4): adapters onto the document tools' own paths (mcp-tools/documents.ts):
+  // note_list onto document_search, note_get onto document_get, note_create onto document_create, note_update's
+  // content onto document_edit (its landing rules), note_archive onto the document trash.
+  note_list: noteListAdapter,
+  note_get: noteGetAdapter,
+  note_create: (args: any, ctx: HumanToolContext) => { logDeprecatedHumanNoteTool('note_create'); return humanNoteCreate(args, ctx); },
+  note_update: (args: any, ctx: HumanToolContext) => { logDeprecatedHumanNoteTool('note_update'); return humanNoteUpdate(args, ctx); },
+  note_archive: (args: any, ctx: HumanToolContext) => { logDeprecatedHumanNoteTool('note_archive'); return humanNoteArchive(args, ctx); },
   calendar_list: humanCalendarList,
   calendar_get: humanCalendarGet,
   calendar_availability: humanCalendarAvailability,
@@ -532,6 +568,10 @@ function fallbackDedupeInput(toolName: string, args: Record<string, unknown>): R
     case 'note_create':
       return { title: normalizedText(args.title), content: normalizedText(args.content), visibility: args.visibility ?? 'private', visibility_space_id: args.visibility_space_id ?? null };
     case 'note_update':
+      // M8 consult O-F2: a content change carries its own request identity (the note's state as the call
+      // starts, with the content: editNoteContentAsPerson), so it isn't answered from its arguments alone:
+      // A, B, then A again within two minutes would otherwise replay the first answer and write nothing.
+      if (typeof args.content === 'string') return null;
       return { note_id: args.note_id ?? null, fields: args };
     case 'note_archive':
       return { note_id: args.note_id ?? null };
@@ -574,12 +614,83 @@ function fallbackDedupeSignature(toolName: string, args: Record<string, unknown>
   return createHash('sha256').update(`${toolName}:${stableJson(input)}`).digest('hex');
 }
 
+/** The document a note tool's answer names, or null (rule C4, M7). */
+function noteAnswerDocumentId(result: ToolResult): string | null {
+  try {
+    const payload = JSON.parse(result.content[0]?.text ?? '') as Record<string, any>;
+    const note = payload && typeof payload.note === 'object' && payload.note !== null ? payload.note as Record<string, unknown> : {};
+    const id = [payload?.document_id, note.document_id, note.id].find((value) => typeof value === 'string' && value.length > 0);
+    return typeof id === 'string' ? id : null;
+  } catch {
+    return null;
+  }
+}
+
+/** An id a note answer may keep (the same shape stored references are held to). */
+const NOTE_ANSWER_ID = /^[A-Za-z0-9_.:-]{1,128}$/;
+
+/**
+ * The outcome a note tool's answer reports, and nothing else: created,
+ * updated, archived and, for a note_update content change through
+ * document_edit's path (M8 fix round 2, N3), its landing, reason, the
+ * suggestion's action_id and the direct edit's undo, all SQL-free status
+ * values or ids, never text.
+ */
+function noteAnswerOutcome(result: ToolResult): Record<string, unknown> {
+  try {
+    const payload = JSON.parse(result.content[0]?.text ?? '') as Record<string, unknown>;
+    const outcome: Record<string, unknown> = Object.fromEntries(['created', 'updated', 'archived']
+      .flatMap((key) => (typeof payload?.[key] === 'boolean' ? [[key, payload[key] as boolean]] : [])));
+    if (payload?.landing === 'direct' || payload?.landing === 'suggest') outcome.landing = payload.landing;
+    if (typeof payload?.reason === 'string' && /^[a-z_]{1,40}$/.test(payload.reason)) outcome.reason = payload.reason;
+    if (typeof payload?.action_id === 'string' && NOTE_ANSWER_ID.test(payload.action_id)) outcome.action_id = payload.action_id;
+    const undo = payload?.undo as Record<string, unknown> | undefined;
+    if (undo && typeof undo === 'object' && typeof undo.action_id === 'string' && NOTE_ANSWER_ID.test(undo.action_id)) {
+      outcome.undo = { action_id: undo.action_id };
+    }
+    return outcome;
+  } catch {
+    return {};
+  }
+}
+
+/**
+ * A note tool's answer as kept for replay (rule C4, M7): the outcome and the
+ * document, never its title or content, which a replay reads again.
+ */
+function noteAnswerReference(result: ToolResult): ToolResult {
+  const id = noteAnswerDocumentId(result);
+  return textResult({ ...noteAnswerOutcome(result), ...(id ? { document_id: id, url: `/d/${id}`, note: { id, document_id: id } } : {}) });
+}
+
+/**
+ * A note tool's replay (rule C4, M7): the note read again, as the caller may
+ * open it now (readNoteDocument, the one access check); a caller who can't
+ * gets the outcome and the document's id only. Whatever an older stored
+ * answer held is never served.
+ */
+function noteAnswerReplay(ctx: HumanToolContext): (stored: ToolResult) => Promise<ToolResult> {
+  return async (stored) => {
+    const id = noteAnswerDocumentId(stored);
+    const note = id ? await readNoteDocument(ctx.org_id, ctx.user_id, id) : null;
+    if (!id || !note) return noteAnswerReference(stored);
+    return textResult({ ...noteAnswerOutcome(stored), document_id: id, url: note.url, note: { ...note, document_id: note.id } });
+  };
+}
+
 async function withIdempotency(
   toolName: string,
   args: { idempotency_key?: unknown } & Record<string, unknown>,
   ctx: HumanToolContext,
   execute: () => Promise<ToolResult>,
-  options: { bind?: string; store?: (result: ToolResult) => Promise<boolean> } = {},
+  options: {
+    bind?: string;
+    store?: (result: ToolResult) => Promise<boolean>;
+    /** What is kept for replay, when not the answer itself (rule C4: no document text). */
+    storedAs?: (result: ToolResult) => ToolResult;
+    /** How a stored answer is replayed, when not as it was kept (a fresh read with the caller's access now). */
+    replay?: (stored: ToolResult) => Promise<ToolResult>;
+  } = {},
 ): Promise<ToolResult> {
   // A bound result answers only a call for the same target (`bind`); `store`
   // keeps an unsettled answer from being stored for replay.
@@ -606,7 +717,7 @@ async function withIdempotency(
       .orderBy(desc(oauthAuditEvents.created_at))
       .limit(1);
     const replay = storedToolResult(existing?.metadata?.result);
-    if (replay) return replayForViewer(replay, ctx);
+    if (replay) return replayForViewer(options.replay ? await options.replay(replay) : replay, ctx);
   }
 
   const result = await execute();
@@ -624,7 +735,7 @@ async function withIdempotency(
         grant_id: ctx.grant_id ?? null,
         principal_kind: ctx.principal_kind ?? 'human',
         ...(bind === null ? {} : { bind }),
-        result,
+        result: options.storedAs ? options.storedAs(result) : result,
       },
     });
   }
@@ -2943,8 +3054,9 @@ export async function humanAttentionDigest(args: HumanAttentionDigestArgs, ctx: 
 
     // The approvals the user reviews now, by the web's gate (as approval_list).
     const reviewer = await approvalReviewerSql(ctx, 'read');
-    digest.pending_approvals = !reviewer ? [] : await db.select({
+    const approvals = !reviewer ? [] : await db.select({
       id: agentActions.id,
+      user_id: agentActions.user_id,
       action: agentActions.action,
       params: agentActions.params,
       approval_tier: agentActions.approval_tier,
@@ -2956,7 +3068,13 @@ export async function humanAttentionDigest(args: HumanAttentionDigestArgs, ctx: 
       eq(agentActions.approval_status, 'pending'),
       inArray(agentActions.approval_tier, ['quick', 'full']),
       reviewer,
-    )).orderBy(desc(agentActions.created_at)).limit(limit).then((rows) => rows.map(redactActionContent));
+    )).orderBy(desc(agentActions.created_at)).limit(limit);
+    // M7 fix round 4: a document draft's text only for the person who asked (a fallback reviewer sees its size), as approval_list.
+    // D-003 last, so it always wins: content the reviewer may not read is redacted (redactActionContent).
+    digest.pending_approvals = approvals.map((row) => {
+      const { user_id: _requester, ...shown } = redactActionContent(documentTextParamsForViewer(row, ctx.user_id));
+      return shown;
+    });
   }
 
   if (hasScope(ctx, 'read:messages')) {
@@ -3340,31 +3458,38 @@ export async function humanWorkspaceCapabilities(_args: Record<string, never>, c
   });
 }
 
+// The note tools read and write documents since the notes move (F15,
+// lib/legacy-notes.ts), with the same names and arguments. A note id may be a
+// document id or an old note id (mapped to its document). Every read and
+// write is the connected person's own access to the document
+// (lib/document-access.ts); content is read as Markdown, and written from
+// HTML (what Notes stored) or Markdown. Links are `/d/<documentId>`.
+
+/** A favourite (what a pinned note became), set or cleared for the connected person. */
+async function setNoteFavorite(ctx: HumanToolContext, documentId: string, pinned: boolean): Promise<void> {
+  if (pinned) {
+    await db.insert(docFavorites).values({ org_id: ctx.org_id, user_id: ctx.user_id, target_type: 'document', target_id: documentId })
+      .onConflictDoNothing();
+  } else {
+    await db.delete(docFavorites).where(and(eq(docFavorites.org_id, ctx.org_id), eq(docFavorites.user_id, ctx.user_id),
+      eq(docFavorites.target_type, 'document'), eq(docFavorites.target_id, documentId)));
+  }
+}
+
 export async function humanNoteList(args: { query?: string; limit?: number }, ctx: HumanToolContext): Promise<ToolResult> {
   const scopeError = requireScope(ctx, 'read:workspace');
   if (scopeError) return scopeError;
   const limit = Math.min(Math.max(1, args.limit ?? 50), 100);
-  const query = args.query?.trim();
-  const rows = await db.select({
-    id: notes.id, title: notes.title, content: notes.content, icon: notes.icon,
-    is_pinned: notes.is_pinned, visibility: notes.visibility,
-    visibility_space_id: notes.visibility_space_id, user_id: notes.user_id,
-    version: notes.version, created_at: notes.created_at, updated_at: notes.updated_at,
-  }).from(notes).where(and(
-    eq(notes.org_id, ctx.org_id), eq(notes.is_deleted, false), eq(notes.is_template, false),
-    visibleNoteCondition(ctx.user_id), query ? sql`(${notes.title} ILIKE ${`%${query}%`} OR ${notes.content} ILIKE ${`%${query}%`})` : sql`true`,
-  )).orderBy(desc(notes.is_pinned), desc(notes.updated_at)).limit(limit);
-  return textResult(rows.map((row) => ({ ...row, url: `/notes?note=${row.id}` })));
+  const rows = await searchNoteDocuments({ orgId: ctx.org_id, userId: ctx.user_id, query: args.query, scope: 'all', limit, templates: false });
+  return textResult(rows.map((row) => ({ ...row, document_id: row.id })));
 }
 
 export async function humanNoteGet(args: { note_id?: string }, ctx: HumanToolContext): Promise<ToolResult> {
   const scopeError = requireScope(ctx, 'read:workspace');
   if (scopeError) return scopeError;
   if (!args.note_id) return errorResult('note_id is required');
-  const [row] = await db.select().from(notes).where(and(
-    eq(notes.id, args.note_id), eq(notes.org_id, ctx.org_id), eq(notes.is_deleted, false), visibleNoteCondition(ctx.user_id),
-  )).limit(1);
-  return row ? textResult({ ...row, url: `/notes?note=${row.id}` }) : errorResult('Note not found or not visible');
+  const row = await readNoteDocument(ctx.org_id, ctx.user_id, args.note_id);
+  return row ? textResult({ ...row, document_id: row.id }) : errorResult('Note not found or not visible');
 }
 
 function validNoteVisibility(value: unknown): value is 'private' | 'org' | 'space' {
@@ -3397,20 +3522,31 @@ export async function humanNoteCreate(args: Record<string, unknown>, ctx: HumanT
     if (orgError) return orgError;
     const spaceError = await validateNoteSpace(ctx, visibility, spaceId);
     if (spaceError) return spaceError;
-    const [created] = await db.transaction(async (tx) => {
-      const rows = await tx.insert(notes).values({
-      org_id: ctx.org_id, user_id: ctx.user_id,
-      title: typeof args.title === 'string' ? args.title.trim() : '',
-      content: typeof args.content === 'string' ? args.content : '',
-      icon: typeof args.icon === 'string' ? args.icon : null,
-      is_pinned: args.is_pinned === true,
-      visibility, visibility_space_id: visibility === 'space' ? spaceId : null,
-      }).returning();
-      await syncNoteFiles(tx, { id: ctx.user_id, org_id: ctx.org_id }, rows[0]!);
-      return rows;
-    });
-    return textResult({ created: true, note: created, url: `/notes?note=${created!.id}` });
-  });
+    let documentId: string;
+    try {
+      const title = typeof args.title === 'string' ? args.title.trim() : '';
+      const json = noteContentJson(typeof args.content === 'string' ? args.content : '');
+      // M8 fix rounds 1 and 2 (I4): every note is document_create's document, made through its internal entry:
+      // a private one in the person's My drive; a workspace or chat one with its placement, an internal option
+      // of that entry (no tool's schema has it).
+      const placement = visibility === 'org' ? { kind: 'org' as const }
+        : visibility === 'space' && spaceId ? { kind: 'space' as const, spaceId } : undefined;
+      const created = await createDocumentFromParams({
+        orgId: ctx.org_id, creatorId: ctx.user_id, params: { title: title || 'Untitled' }, json, placement,
+        icon: typeof args.icon === 'string' ? args.icon : null,
+      });
+      if (!created.ok) return errorResult(created.error);
+      documentId = created.documentId;
+    } catch (error) {
+      const refusal = noteToolError(error);
+      if (refusal) return errorResult(refusal);
+      throw error;
+    }
+    if (args.is_pinned === true) await setNoteFavorite(ctx, documentId, true);
+    const note = await readNoteDocument(ctx.org_id, ctx.user_id, documentId);
+    return textResult({ created: true, note: note ? { ...note, document_id: documentId } : { id: documentId, document_id: documentId },
+      document_id: documentId, url: `/d/${documentId}` });
+  }, { storedAs: noteAnswerReference, replay: noteAnswerReplay(ctx) });
 }
 
 export async function humanNoteUpdate(args: Record<string, unknown>, ctx: HumanToolContext): Promise<ToolResult> {
@@ -3419,34 +3555,54 @@ export async function humanNoteUpdate(args: Record<string, unknown>, ctx: HumanT
   if (args.title !== undefined && typeof args.title !== 'string') return errorResult('title must be a string');
   if (typeof args.note_id !== 'string') return errorResult('note_id is required');
   return withIdempotency('note_update', args, ctx, async () => {
-    const [current] = await db.select().from(notes).where(and(
-      eq(notes.id, args.note_id as string), eq(notes.org_id, ctx.org_id), eq(notes.user_id, ctx.user_id), eq(notes.is_deleted, false),
-    )).limit(1);
-    if (!current) return errorResult('Note not found or not owned by the connected user');
-    const visibility = validNoteVisibility(args.visibility) ? args.visibility : current.visibility;
-    const spaceId = args.visibility_space_id === null ? null : typeof args.visibility_space_id === 'string' ? args.visibility_space_id : current.visibility_space_id;
-    if (args.visibility === 'org') {
-      const orgError = await validateNoteOrgVisibility(ctx, 'org');
-      if (orgError) return orgError;
+    if (args.visibility !== undefined || args.visibility_space_id !== undefined) {
+      return errorResult('Notes are documents now: change who can open one by sharing it, not with visibility');
     }
-    const spaceError = await validateNoteSpace(ctx, visibility, spaceId);
-    if (spaceError) return spaceError;
-    const updates: Record<string, unknown> = {};
-    for (const field of ['title', 'content', 'icon', 'is_pinned'] as const) if (args[field] !== undefined) updates[field] = args[field];
-    if (args.visibility !== undefined) updates.visibility = visibility;
-    if (args.visibility !== undefined || args.visibility_space_id !== undefined) updates.visibility_space_id = visibility === 'space' ? spaceId : null;
-    if (args.content !== undefined && args.content !== current.content) {
-      await db.insert(noteVersions).values({ note_id: current.id, version: current.version, title: current.title, content: current.content, edited_by: ctx.user_id }).onConflictDoNothing();
-      updates.version = current.version + 1;
+    const documentId = await documentIdForNoteRef(ctx.org_id, args.note_id as string);
+    const current = await readNoteDocument(ctx.org_id, ctx.user_id, documentId);
+    if (!current) return errorResult('Note not found or not visible');
+    const changes = ['title', 'content', 'icon', 'is_pinned'].filter((field) => args[field] !== undefined);
+    if (changes.length === 0) return textResult({ updated: false, note: { ...current, document_id: current.id }, url: current.url });
+    // M8 fix round 1 (I4): a content change goes through document_edit's own path, so it lands by the
+    // person's setting, the workspace trust and the drive: straight in, or a suggestion they review.
+    let landing: Record<string, unknown> | null = null;
+    if (typeof args.content === 'string') {
+      const idempotencyKey = typeof args.idempotency_key === 'string' && args.idempotency_key.trim() ? args.idempotency_key.trim() : null;
+      const edited = await editNoteContentAsPerson(ctx, documentId, args.content, idempotencyKey);
+      if (!edited.ok) return errorResult(edited.error);
+      // M8 consult O-F2: content the note already has: updated, with nothing written.
+      if ('outcome' in edited) {
+        if (edited.outcome.failed) {
+          const reply = edited.outcome.reply;
+          return errorResult(typeof reply.error === 'string' ? reply.error : 'The note could not be updated');
+        }
+        const reply = edited.outcome.reply;
+        landing = {
+          landing: reply.landing, reason: reply.reason,
+          ...(isRecordValue(reply.undo) ? { undo: reply.undo } : {}),
+          ...(edited.outcome.pending?.existingActionId ? { action_id: edited.outcome.pending.existingActionId } : {}),
+        };
+      }
     }
-    if (Object.keys(updates).length === 0) return textResult({ updated: false, note: current, url: `/notes?note=${current.id}` });
-    const updated = await db.transaction(async (tx) => {
-      const [saved] = await tx.update(notes).set(updates).where(and(eq(notes.id, current.id), eq(notes.version, current.version))).returning();
-      if (saved && args.content !== undefined) await syncNoteFiles(tx, { id: ctx.user_id, org_id: ctx.org_id }, saved);
-      return saved;
-    });
-    return updated ? textResult({ updated: true, note: updated, url: `/notes?note=${updated.id}` }) : errorResult('Note changed in another session; read it again before retrying');
-  });
+    try {
+      if (typeof args.title === 'string' || args.icon !== undefined) {
+        await updateDocument({ orgId: ctx.org_id, userId: ctx.user_id, documentId, patch: {
+          ...(typeof args.title === 'string' ? { title: args.title.trim() } : {}),
+          ...(args.icon === null || typeof args.icon === 'string' ? { icon: args.icon } : {}),
+        } });
+      }
+    } catch (error) {
+      const refusal = noteToolError(error);
+      if (refusal) return errorResult(refusal);
+      throw error;
+    }
+    if (typeof args.is_pinned === 'boolean') await setNoteFavorite(ctx, documentId, args.is_pinned);
+    const updated = await readNoteDocument(ctx.org_id, ctx.user_id, documentId);
+    // A content change left as a suggestion changed nothing yet: `updated` says whether the note changed now.
+    const changedNow = landing === null || landing.landing === 'direct' || changes.some((field) => field !== 'content');
+    return updated ? textResult({ updated: changedNow, ...(landing ?? {}), note: { ...updated, document_id: updated.id }, url: updated.url })
+      : errorResult('Note not found or not visible');
+  }, { storedAs: noteAnswerReference, replay: noteAnswerReplay(ctx) });
 }
 
 export async function humanNoteArchive(args: Record<string, unknown>, ctx: HumanToolContext): Promise<ToolResult> {
@@ -3454,11 +3610,17 @@ export async function humanNoteArchive(args: Record<string, unknown>, ctx: Human
   if (scopeError) return scopeError;
   if (typeof args.note_id !== 'string') return errorResult('note_id is required');
   return withIdempotency('note_archive', args, ctx, async () => {
-    const [updated] = await db.update(notes).set({ is_deleted: true }).where(and(
-      eq(notes.id, args.note_id as string), eq(notes.org_id, ctx.org_id), eq(notes.user_id, ctx.user_id), eq(notes.is_deleted, false),
-    )).returning({ id: notes.id, title: notes.title });
-    return updated ? textResult({ archived: true, note: updated }) : errorResult('Note not found or not owned by the connected user');
-  });
+    const documentId = await documentIdForNoteRef(ctx.org_id, args.note_id as string);
+    const current = await readNoteDocument(ctx.org_id, ctx.user_id, documentId);
+    if (!current) return errorResult('Note not found or not visible');
+    try {
+      await softDeleteDocument({ orgId: ctx.org_id, userId: ctx.user_id, documentId });
+    } catch (error) {
+      if (error instanceof DocumentRefusal) return errorResult(error.status === 404 ? 'Note not found or not visible' : error.message);
+      throw error;
+    }
+    return textResult({ archived: true, note: { id: documentId, document_id: documentId, title: current.title } });
+  }, { storedAs: noteAnswerReference, replay: noteAnswerReplay(ctx) });
 }
 
 function parseRequiredDate(value: unknown, field: string): Date | ToolResult {
@@ -3604,9 +3766,10 @@ export async function humanAttentionList(args: { lane?: string; state?: string; 
     .from(attentionItems)
     .where(and(openWhere, visibleAttentionCondition(ctx.user_id, sourceTypes), visibleModuleAttentionScopeSql(ctx.scopes, 'read')))
     .groupBy(attentionItems.lane));
-  const visibleRows = await filterVisibleAttentionItems(ctx.user_id, rows);
+  // M7 fix round 5: a draft's item body only for its requester.
+  const visibleRows = await projectAttentionItemsForReader(await filterVisibleAttentionItems(ctx.user_id, rows));
   return textResult({
-    items: visibleRows.map((row) => ({ ...projectAttentionItem(row), url: row.link ?? `/inbox?lane=${row.lane}` })),
+    items: visibleRows.map((row) => ({ ...row, url: row.link ?? `/inbox?lane=${row.lane}` })),
     counts: Object.fromEntries(counts.map((row) => [row.lane, { count: Number(row.count), unseen: Number(row.unseen) }])),
   });
 }
@@ -3630,9 +3793,10 @@ export async function humanAttentionGet(args: { attention_id?: string }, ctx: Hu
     ))
     .limit(1));
   if (!row) return errorResult('Attention item not found');
-  const visible = await filterVisibleAttentionItems(ctx.user_id, [row]);
+  // M7 fix round 5: a draft's item body only for its requester.
+  const visible = await projectAttentionItemsForReader(await filterVisibleAttentionItems(ctx.user_id, [row]));
   return visible[0]
-    ? textResult({ ...projectAttentionItem(visible[0]), url: visible[0].link ?? `/inbox?lane=${visible[0].lane}` })
+    ? textResult({ ...visible[0], url: visible[0].link ?? `/inbox?lane=${visible[0].lane}` })
     : errorResult('Attention item not found');
 }
 
@@ -3681,7 +3845,7 @@ async function transitionHumanAttention(
   if (result.isError) return result;
   // Dedupe may reuse this id for a newer reply. Never replay a prior item's body.
   const current = await visible();
-  return current ? textResult({ updated: true, item: projectAttentionItem(current) }) : errorResult('Attention item not found');
+  return current ? textResult({ updated: true, item: (await projectAttentionItemsForReader([current]))[0] }) : errorResult('Attention item not found');
 }
 
 export function humanAttentionAcknowledge(args: Record<string, unknown>, ctx: HumanToolContext) {
@@ -3705,7 +3869,7 @@ export async function humanInboxList(args: { unread_only?: boolean; type?: strin
     args.unread_only === false ? sql`true` : eq(notifications.is_read, false),
     args.type ? eq(notifications.type, args.type as any) : sql`true`,
   )).orderBy(desc(notifications.created_at)).limit(Math.min(Math.max(1, args.limit ?? 50), 100));
-  return textResult(rows.map(withoutUnverifiableReplyText));
+  return textResult((await withoutHiddenRequesters(rows)).map(withoutUnverifiableReplyText));
 }
 
 export async function humanInboxGet(args: { notification_id?: string }, ctx: HumanToolContext): Promise<ToolResult> {
@@ -3713,7 +3877,7 @@ export async function humanInboxGet(args: { notification_id?: string }, ctx: Hum
   if (!args.notification_id) return errorResult('notification_id is required');
   const [row] = await db.select().from(notifications).where(and(eq(notifications.id, args.notification_id), eq(notifications.org_id, ctx.org_id), eq(notifications.user_id, ctx.user_id),
     nativeNotificationAccessSql(ctx.user_id, sql`${notifications.metadata}`, sql`${notifications.org_id}`))).limit(1);
-  return row ? textResult(withoutUnverifiableReplyText(row)) : errorResult('Notification not found');
+  return row ? textResult(withoutUnverifiableReplyText((await withoutHiddenRequesters([row]))[0]!)) : errorResult('Notification not found');
 }
 
 export async function humanInboxMarkRead(args: Record<string, unknown>, ctx: HumanToolContext): Promise<ToolResult> {
@@ -3730,7 +3894,7 @@ export async function humanInboxMarkRead(args: Record<string, unknown>, ctx: Hum
     eq(notifications.id, args.notification_id), eq(notifications.org_id, ctx.org_id), eq(notifications.user_id, ctx.user_id),
     nativeNotificationAccessSql(ctx.user_id, sql`${notifications.metadata}`, sql`${notifications.org_id}`),
   )).limit(1);
-  return row ? textResult({ marked_read: true, notification: withoutUnverifiableReplyText(row) }) : errorResult('Notification not found');
+  return row ? textResult({ marked_read: true, notification: withoutUnverifiableReplyText((await withoutHiddenRequesters([row]))[0]!) }) : errorResult('Notification not found');
 }
 
 export async function humanInboxMarkAllRead(args: Record<string, unknown>, ctx: HumanToolContext): Promise<ToolResult> {
@@ -3888,14 +4052,16 @@ export async function humanApprovalList(args: { status?: string; limit?: number 
   const rows = await db.select(approvalColumns(ctx)).from(agentActions).where(and(eq(agentActions.org_id, ctx.org_id), reviewer, status === 'all' ? sql`true` : eq(agentActions.approval_status, status as any),
     // Pending approvals are the ones awaiting a person, as on the web.
     status === 'pending' ? inArray(agentActions.approval_tier, ['quick', 'full']) : undefined)).orderBy(desc(agentActions.created_at)).limit(Math.min(Math.max(1, args.limit ?? 50), 100));
-  return textResult(rows.map((row) => ({ ...redactActionContent(row), url: '/inbox?lane=needs_you' })));
+  // M7 fix round 3: a document draft's text only for the person who asked (a fallback reviewer sees its size),
+  // then D-003's redaction of content the reviewer may not read, which always wins.
+  return textResult(rows.map((row) => ({ ...redactActionContent(documentTextParamsForViewer(row, ctx.user_id)), url: '/inbox?lane=needs_you' })));
 }
 
 export async function humanApprovalGet(args: { action_id?: string }, ctx: HumanToolContext): Promise<ToolResult> {
   const scopeError = requireScope(ctx, 'read:workspace'); if (scopeError) return scopeError;
   if (!args.action_id) return errorResult('action_id is required');
   const row = await ownApproval(ctx, args.action_id);
-  return row ? textResult({ ...redactActionContent(row), url: '/inbox?lane=needs_you' }) : errorResult('Approval not found');
+  return row ? textResult({ ...redactActionContent(documentTextParamsForViewer(row, ctx.user_id)), url: '/inbox?lane=needs_you' }) : errorResult('Approval not found');
 }
 
 export async function humanApprovalApprove(args: Record<string, unknown>, ctx: HumanToolContext): Promise<ToolResult> {
@@ -4059,9 +4225,20 @@ export async function humanAgentEmployeeUpdateState(args: Record<string, unknown
     else return errorResult('state must be active, paused, or healthy');
     // The same choke point as the HTTP routes (lib/agent-management.ts): an
     // agent that is or was an owner or admin is the owner's to pause or resume.
-    const managed = await manageAgent({ userId: ctx.user_id, orgId: ctx.org_id }, args.employee_id as string, (tx) => tx.update(agentEmployees).set(updates).where(and(eq(agentEmployees.id, args.employee_id as string), eq(agentEmployees.org_id, ctx.org_id), eq(agentEmployees.is_deleted, false))).returning({ id: agentEmployees.id, name: agentEmployees.name, is_active: agentEmployees.is_active, unhealthy: agentEmployees.unhealthy }));
+    const managed = await manageAgent({ userId: ctx.user_id, orgId: ctx.org_id }, args.employee_id as string, async (tx, agent) => {
+      const rows = await tx.update(agentEmployees).set(updates).where(and(eq(agentEmployees.id, args.employee_id as string), eq(agentEmployees.org_id, ctx.org_id), eq(agentEmployees.is_deleted, false))).returning({ id: agentEmployees.id, name: agentEmployees.name, is_active: agentEmployees.is_active, unhealthy: agentEmployees.unhealthy });
+      // Rule C3: a paused agent holds no drive or document access.
+      const loss = rows.length > 0 && updates.is_active === false && agent.userId
+        ? await accessLossInTx(tx, { orgId: ctx.org_id, userIds: [agent.userId] })
+        : null;
+      return { rows, loss };
+    });
     if (!managed.ok) return errorResult(managed.error);
-    const [updated] = managed.value;
+    if (managed.value.loss) await finishAccessLoss(managed.value.loss.change, managed.value.loss.result);
+    else if (updates.is_active === true && managed.value.rows.length > 0 && managed.agent.userId) {
+      emitDocumentAccessChanged({ orgId: ctx.org_id, userIds: [managed.agent.userId] });
+    }
+    const [updated] = managed.value.rows;
     return updated ? textResult({ updated: true, employee: updated, url: `/settings/agent-employees/${updated.id}` }) : errorResult('Agent employee not found');
   });
 }
@@ -4083,6 +4260,7 @@ export const HUMAN_TOOL_SCOPES: Record<string, HumanToolScopeRequirement> = {
   memory_write: 'write:wiki', wiki_upsert: 'write:wiki', task_create: 'write:tasks', task_update: 'write:tasks', task_bulk_update: 'write:tasks', task_transition: 'write:tasks', comment_on_task: 'write:tasks',
   message_post: 'write:messages', send_message: 'write:messages',
   workspace_capabilities: 'read:workspace', note_list: 'read:workspace', note_get: 'read:workspace',
+  ...DOCUMENT_TOOL_SCOPES,
   note_create: 'write:workspace', note_update: 'write:workspace', note_archive: 'write:workspace',
   calendar_list: 'read:calendar', calendar_get: 'read:calendar', calendar_availability: 'read:calendar',
   calendar_event_create: 'write:calendar', calendar_event_update: 'write:calendar', calendar_event_cancel: 'write:calendar',
@@ -4158,6 +4336,11 @@ export function humanToolChallengeScope(
   return typeof requirement === 'string' ? requirement : requirement[0];
 }
 
+/** The opening of a deprecated note tool's description (M8): "Deprecated: use <new>. ". */
+function deprecatedNote(name: keyof typeof DEPRECATED_HUMAN_NOTE_TOOLS): string {
+  return `Deprecated: use ${DEPRECATED_HUMAN_NOTE_TOOLS[name]}. `;
+}
+
 function operationalHumanSchemas(): Array<Record<string, unknown>> {
   const read = (name: string, title: string, description: string, properties: Record<string, unknown> = {}, required?: string[]) => ({
     name, title, description, annotations: { readOnlyHint: true },
@@ -4181,11 +4364,11 @@ function operationalHumanSchemas(): Array<Record<string, unknown>> {
         source: { type: 'object', properties: { kind: { type: 'string', enum: ['message', 'task', 'task_comment', 'wiki_page'] }, id: { type: 'string' } }, required: ['kind', 'id'], additionalProperties: false },
         content_hash: { type: 'string', pattern: '^[a-f0-9]{64}$' },
       }, required: ['source', 'content_hash'], additionalProperties: false } },
-    read('note_list', 'List Deft Notes', 'List private notes owned by the connected user plus org/space notes they can see.', { query: { type: 'string' }, limit }),
-    read('note_get', 'Get Deft Note', 'Read one visible note including its full TipTap HTML content.', { note_id: id('Note id') }, ['note_id']),
-    write('note_create', 'Create Deft Note', 'Create a private, org, or space-visible note as the connected user.', { title: { type: 'string' }, content: { type: 'string' }, icon: { type: 'string' }, is_pinned: { type: 'boolean' }, visibility: { type: 'string', enum: ['private', 'org', 'space'] }, visibility_space_id: id('Required for space visibility') }),
-    write('note_update', 'Update Deft Note', 'Update a note owned by the connected user with optimistic version protection.', { note_id: id('Note id'), title: { type: 'string' }, content: { type: 'string' }, icon: { type: ['string', 'null'] }, is_pinned: { type: 'boolean' }, visibility: { type: 'string', enum: ['private', 'org', 'space'] }, visibility_space_id: { type: ['string', 'null'] } }, ['note_id']),
-    write('note_archive', 'Archive Deft Note', 'Soft-delete a note owned by the connected user.', { note_id: id('Note id') }, ['note_id']),
+    read('note_list', 'List Deft Notes', `${deprecatedNote('note_list')}List the notes (documents, since notes became documents) the connected user can open, with their /d/ links.`, { query: { type: 'string' }, limit }),
+    read('note_get', 'Get Deft Note', `${deprecatedNote('note_get')}Read one note (a document id, or an old note id) the connected user can open, its content as Markdown.`, { note_id: id('Note id') }, ['note_id']),
+    write('note_create', 'Create Deft Note', `${deprecatedNote('note_create')}Create a private, org, or space-visible note as the connected user.`, { title: { type: 'string' }, content: { type: 'string' }, icon: { type: 'string' }, is_pinned: { type: 'boolean' }, visibility: { type: 'string', enum: ['private', 'org', 'space'] }, visibility_space_id: id('Required for space visibility') }),
+    write('note_update', 'Update Deft Note', `${deprecatedNote('note_update')}Update the title, content (HTML or Markdown), icon or pin of a note the connected user can edit.`, { note_id: id('Note id'), title: { type: 'string' }, content: { type: 'string' }, icon: { type: ['string', 'null'] }, is_pinned: { type: 'boolean' }, visibility: { type: 'string', enum: ['private', 'org', 'space'] }, visibility_space_id: { type: ['string', 'null'] } }, ['note_id']),
+    write('note_archive', 'Archive Deft Note', `${deprecatedNote('note_archive')}Move a note the connected user can edit to the trash of its drive.`, { note_id: id('Note id') }, ['note_id']),
     read('calendar_list', 'List Deft Calendar Events', "List the connected user's native and imported calendar events in a time range.", { from: iso('ISO range start'), until: iso('ISO range end'), limit }),
     read('calendar_get', 'Get Deft Calendar Event', 'Read one visible native or imported calendar event.', { event_id: id('Event id') }, ['event_id']),
     read('calendar_availability', 'Check Deft Calendar Availability', 'Return busy windows from native and imported calendar context.', { from: iso('ISO range start'), until: iso('ISO range end') }),
@@ -4563,6 +4746,21 @@ export function buildHumanToolSchemas(agentSchemas: Array<Record<string, unknown
     .map((schema) => {
       const next = withoutCallerSlug(schema);
       if (isRuntimeWorkflowTool(String(next.name))) return next;
+      // M8: a person's document tools: their own description, and no work item (that is an employee's).
+      const documentDescription = HUMAN_DOCUMENT_TOOL_DESCRIPTIONS[String(next.name)];
+      if (documentDescription) {
+        next.description = documentDescription;
+        const documentInput = next.inputSchema as { properties?: Record<string, unknown>; required?: string[] } | undefined;
+        if (documentInput?.properties) delete documentInput.properties.work_item_id;
+        // Fix round 1 (I5): a person's edit is identified by its idempotency_key, so it is required.
+        if ((String(next.name) === 'document_edit' || String(next.name) === 'sheet_write_cells') && documentInput) {
+          documentInput.properties = {
+            ...(documentInput.properties ?? {}),
+            idempotency_key: { type: 'string', description: 'Required. Stable key for this edit: reuse it when you retry the same edit, so it is applied once.' },
+          };
+          documentInput.required = [...new Set([...(documentInput.required ?? []), 'idempotency_key'])];
+        }
+      }
       if (HUMAN_WRITE_TOOLS.has(String(next.name))) {
         const operationName = String(next.name) as ModuleOperationName;
         const isModuleWrite = MODULE_OPERATION_NAMES.includes(operationName)
@@ -4636,4 +4834,9 @@ export function buildHumanToolSchemas(agentSchemas: Array<Record<string, unknown
     ...compatibilitySchemas.filter((schema) => !existingNames.has(String(schema.name ?? ''))),
     ...existing,
   ];
+}
+
+/** A plain object (an edit reply's undo). */
+function isRecordValue(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value);
 }

@@ -5,7 +5,7 @@ import { type NativeMentionRef, type NativeMentionSource, nativeMentionKey } fro
 
 export type NativeProjection = {
   ref: NativeMentionRef; state: 'available' | 'unavailable'; label?: string; href?: string;
-  group?: 'People' | 'Agents' | 'Tasks' | 'Wikis' | 'Channel'; avatar_url?: string | null; description?: string | null;
+  group?: 'People' | 'Agents' | 'Tasks' | 'Wikis' | 'Documents' | 'Channel'; avatar_url?: string | null; description?: string | null;
   broadcast?: 'here' | 'all';
 };
 export function nativeMentionSessionKey() {
