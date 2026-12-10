@@ -11,10 +11,13 @@ import { HIDDEN_DETAILS_TEXT } from '@/lib/hidden-details';
 import { useParams, useRouter } from 'next/navigation';
 import { api } from '@/lib/api';
 import { canManageAgent, OWNER_ONLY_AGENT_NOTE, type AgentManagement } from '@/lib/agent-management';
+import { DOCUMENT_ACCESS_LABELS, documentAccessFromScopes, toggleDocumentAccess, type DocumentAccess } from '@/lib/agent-document-access';
 import { Check, Copy, Loader2, Play, RefreshCw, RotateCcw, Terminal, X } from 'lucide-react';
 
 type DeveloperPayload = {
   management?: AgentManagement;
+  /** What the agent's live MCP tokens let it do with workspace documents (VID-Q5); `token` false when it has none. */
+  document_access?: DocumentAccess & { token: boolean };
   employee: {
     id: string;
     slug: string;
@@ -193,6 +196,7 @@ type DeveloperPayload = {
 type RegeneratePayload = {
   api_key: string;
   mcp_token_id?: string;
+  mcp_scopes?: string[];
   mcp_endpoint_url: string;
   employee: { id: string; slug: string; name?: string };
 };
@@ -221,6 +225,9 @@ export default function DeveloperPage() {
   const [certResult, setCertResult] = useState<string | null>(null);
   const [channelTestBusy, setChannelTestBusy] = useState(false);
   const [queueBusy, setQueueBusy] = useState<string | null>(null);
+  // Workspace documents (VID-Q5): the boxes as ticked, saved with "Save access".
+  const [documentDraft, setDocumentDraft] = useState<DocumentAccess | null>(null);
+  const [documentBusy, setDocumentBusy] = useState(false);
 
   const load = useCallback(async () => {
     setLoading(true);
@@ -248,7 +255,9 @@ export default function DeveloperPage() {
     setRegenerating(true);
     setError(null);
     try {
-      const res = await api.post(`/api/agent-employees/${employeeId}/regenerate-token`);
+      // A new token keeps the agent's document access as the server holds it now (VID-Q5), never what this page
+      // loaded: the server reads it under the issuance lock, so a change made elsewhere since is not undone.
+      const res = await api.post(`/api/agent-employees/${employeeId}/regenerate-token`, { keep_document_access: true });
       if (!res.ok) {
         if (res.status === 403) {
           setError('Only org owners or admins can regenerate this token.');
@@ -260,14 +269,43 @@ export default function DeveloperPage() {
       setNewToken(payload.api_key);
       setNewTokenId(typeof payload.mcp_token_id === 'string' && /^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/u.test(payload.mcp_token_id) ? payload.mcp_token_id : null);
       setData((current) => current
-        ? { ...current, mcp_endpoint_url: payload.mcp_endpoint_url, mcp_token_masked: '********' }
+        ? {
+          ...current,
+          mcp_endpoint_url: payload.mcp_endpoint_url,
+          mcp_token_masked: '********',
+          // The agent now has a token: its document access is what the new token carries.
+          document_access: { ...documentAccessFromScopes(payload.mcp_scopes ?? []), token: true },
+        }
         : current);
+      setDocumentDraft(null);
       setCopyHint('New token generated. Copy it now.');
       setTimeout(() => setCopyHint(null), 2500);
     } catch (e) {
       setError((e as Error).message);
     } finally {
       setRegenerating(false);
+    }
+  };
+
+  const saveDocumentAccess = async () => {
+    if (!documentDraft) return;
+    setDocumentBusy(true);
+    setError(null);
+    try {
+      const res = await api.patch(`/api/agent-employees/${employeeId}/document-access`, documentDraft);
+      const body = await res.json().catch(() => ({} as { error?: string; document_access?: DocumentAccess & { token: boolean } }));
+      if (!res.ok) {
+        setError(res.status === 403 ? 'Only org owners or admins can change document access.' : (body.error ?? `HTTP ${res.status}`));
+        return;
+      }
+      setData((current) => (current && body.document_access ? { ...current, document_access: body.document_access } : current));
+      setDocumentDraft(null);
+      setCopyHint('Document access saved.');
+      setTimeout(() => setCopyHint(null), 2500);
+    } catch (e) {
+      setError((e as Error).message);
+    } finally {
+      setDocumentBusy(false);
     }
   };
 
@@ -543,6 +581,44 @@ export default function DeveloperPage() {
           )}
         />
         {newTokenId && <Field label="MCP credential ID (not its secret)" value={newTokenId} onCopy={() => copy('credential ID', newTokenId)} mono />}
+        {data.document_access && (() => {
+          const saved: DocumentAccess = { read: data.document_access.read, write: data.document_access.write };
+          const shown = documentDraft ?? saved;
+          const changed = shown.read !== saved.read || shown.write !== saved.write;
+          const disabled = locked || documentBusy || !data.document_access.token;
+          return (
+            <fieldset className="rounded border border-border px-3 py-2">
+              <legend className="px-1 text-xs font-medium">Workspace documents</legend>
+              {(['read', 'write'] as const).map((box) => (
+                <label key={box} className="flex items-center gap-2 py-1 text-sm">
+                  <input
+                    type="checkbox"
+                    checked={shown[box]}
+                    disabled={disabled}
+                    onChange={(e) => setDocumentDraft(toggleDocumentAccess(shown, box, e.target.checked))}
+                  />
+                  {DOCUMENT_ACCESS_LABELS[box]}
+                </label>
+              ))}
+              <div className="mt-1 flex items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => { void saveDocumentAccess(); }}
+                  disabled={disabled || !changed}
+                  className="inline-flex items-center gap-1 rounded border border-border px-2 py-1 text-xs hover:bg-accent disabled:opacity-50"
+                >
+                  {documentBusy ? <Loader2 className="size-3 animate-spin" /> : <Check className="size-3" />}
+                  Save access
+                </button>
+                <span className="text-xs text-muted-foreground">
+                  {data.document_access.token
+                    ? 'Applies to the current token right away. The agent still sees only documents its own account can open.'
+                    : 'Generate a token first.'}
+                </span>
+              </div>
+            </fieldset>
+          );
+        })()}
         <Field
           label="Channel endpoint URL"
           value={data.channel_endpoint_url}

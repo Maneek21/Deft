@@ -17,8 +17,6 @@ import {
   users,
   wikiPages,
   reminders,
-  notes,
-  canvases,
   crossReferences,
   agentEmployees,
   moduleRecords,
@@ -53,9 +51,19 @@ import {
 import { getApprovalTier, isDestructiveAction, mandatoryApprovalTier, shouldAutoExecute, type ToolAnnotations } from './agent-approval.js';
 import { validateNativeAgentMentionWrite } from './native-mention-agent-writes.js';
 import { clientSafeErrorMessage } from './client-safe-error.js';
-import { authorizeNativeActionTarget, promotableNoteSql } from './agent-action-visibility.js';
-import { syncNoteFiles } from './note-file-claims.js';
-import { visibleNoteCondition } from './note-visibility.js';
+import { authorizeNativeActionTarget } from './agent-action-visibility.js';
+import {
+  createNoteDocument, logDeprecatedNoteTool, noteContentJson, noteToolError, omitExecutedToolContent,
+  NOTE_TO_WIKI_ACTION, NOTE_TO_WIKI_REFUSAL, noteToWikiApprovedBy,
+  promotableNoteDocument, readCanvasDocument, readNoteDocument, searchNoteDocuments, WRITE_CANVAS_RETIRED_ERROR,
+} from './legacy-notes.js';
+import { DOCUMENT_EDIT_ACTION, executeDocumentEditAction } from './document-suggestions.js';
+import type { DirectDocumentEdit } from './document-suggestions.js';
+import { CREATE_DOCUMENT_ACTION, createAgentDocument, documentEditActionParams } from './agent-document-write-tools.js';
+import {
+  agentCommentActionParams, COMMENT_ON_DOCUMENT_ACTION, preparePendingComment, publishAgentComment,
+  storePendingCommentInTx, type PendingAgentComment,
+} from './document-comments.js';
 import { executeWikiWriteAction, TERMINAL_REFUSAL_RESULT, wikiProposalTargetValues } from './wiki-proposal-target.js';
 import {
   MODULE_OPERATION_REQUEST_SCHEMAS,
@@ -780,9 +788,18 @@ function terminalModuleBulkCreateParams(
   orgId: string,
   userId: string,
   agentEmployeeId?: string,
+  /** The person whose import this is, when the caller has verified the stored row; kept on the settled row. */
+  trustedPrincipal?: HumanMcpPrincipal | null,
 ): Record<string, unknown> {
   const principal = humanMcpPrincipal(value);
   const retryOfActionId = bulkRetryOfActionId(value);
+  if (!moduleBulkCreateParamsRunnable(value)) {
+    // Already scrubbed (an older failure): keep what history keeps, never throw.
+    return {
+      ...sanitizeModuleBulkCreateParamsForHistory(value),
+      ...(retryOfActionId ? { [BULK_RETRY_OF_ACTION_ID_KEY]: retryOfActionId } : {}),
+    };
+  }
   const input = normalizeAgentModuleBulkCreateParams(MODULE_RECORD_BULK_CREATE_ACTION, value);
   const idempotencyKey = input.idempotency_key as string;
   return {
@@ -796,7 +813,22 @@ function terminalModuleBulkCreateParams(
     }),
     input_digest: moduleBulkCreateInputDigest(input as ModuleRecordBulkCreateParams),
     ...(retryOfActionId ? { [BULK_RETRY_OF_ACTION_ID_KEY]: retryOfActionId } : {}),
+    ...(trustedPrincipal ? { [HUMAN_MCP_PRINCIPAL_KEY]: trustedPrincipal } : {}),
   };
+}
+
+/**
+ * Whether a stored bulk create still carries the rows and key it needs to run.
+ * A settled one keeps only its history fields, so it never runs again.
+ */
+export function moduleBulkCreateParamsRunnable(params: unknown): boolean {
+  if (!params || typeof params !== 'object' || Array.isArray(params)) return false;
+  try {
+    normalizeAgentModuleBulkCreateParams(MODULE_RECORD_BULK_CREATE_ACTION, params as Record<string, unknown>);
+    return true;
+  } catch {
+    return false;
+  }
 }
 
 /** One reviewed parent action owns a batch. Child record receipts remain
@@ -1558,8 +1590,27 @@ export async function executeAction(
     agentEmployeeId?: string;
     /** Set only by the approval resolver after it validates persisted MCP provenance. */
     trustedHumanMcpPrincipal?: boolean;
+    /** Set only by the approval resolver: the claim token of the edit suggestion this approval claimed. */
+    suggestionClaimToken?: string;
+    /**
+     * Set only by the chat exception's direct edit (M7, executeActionDirect
+     * from lib/agent-runner.ts): the call's operations, which the action's
+     * params never hold (rule C4), and the landing decided again inside the
+     * write (fix round 1, I4).
+     */
+    documentEdit?: DirectDocumentEdit;
+    /**
+     * Set only by an approval's execution (executeClaimedApproval): who
+     * approved this run. note_to_wiki publishes only under a known approval
+     * (noteToWikiApprovedBy, lib/legacy-notes.ts).
+     */
+    approvedByUserId?: string | null;
   },
 ): Promise<{ success: boolean; result: any; error?: string }> {
+  // write_canvas is retired (CONN-A1): a row queued before it was, approved
+  // now, is refused before the space or its canvas document is read, and
+  // writes nothing.
+  if (action === 'write_canvas') return { success: false, result: null, error: WRITE_CANVAS_RETIRED_ERROR };
   const agentEmployeeId = options?.agentEmployeeId ?? null;
   try {
     if (!options?.trustedHumanMcpPrincipal) {
@@ -1701,6 +1752,24 @@ export async function executeAction(
     }
 
     switch (action) {
+      // An agent's document edit, approved by its asker: the claimed suggestion's
+      // blocks, through the one writer (lib/document-suggestions.ts, M6); or the
+      // chat exception's direct edit with the call's own operations (M7).
+      case DOCUMENT_EDIT_ACTION:
+        return executeDocumentEditAction({
+          orgId, actionId, claimToken: options?.suggestionClaimToken, direct: options?.documentEdit,
+        });
+
+      // A document Defty or an agent creates (M7, lib/agent-document-write-tools.ts):
+      // as the person who asked (Defty) or the agent itself; only references are kept.
+      case CREATE_DOCUMENT_ACTION:
+        return createAgentDocument({ orgId, actionId, creatorId: userId, agentEmployeeId, params });
+
+      // An agent's comment (S1, lib/document-comments.ts): its thread was
+      // stored hidden with the action; running the action shows it.
+      case COMMENT_ON_DOCUMENT_ACTION:
+        return publishAgentComment({ orgId, actionId, params });
+
       case DOCUMENT_SEND_ACTION: {
         let documentActorUserId = userId;
         if (!agentEmployeeId) {
@@ -1832,19 +1901,20 @@ export async function executeAction(
         );
         // Child mutations deliberately omit agent_action_id: one parent action
         // owns many independently idempotent module receipts.
+        const principal = options?.trustedHumanMcpPrincipal ? humanMcpPrincipal(params) : null;
         const actor = await buildModuleActionActor(
           MODULE_RECORD_BULK_CREATE_ACTION,
           orgId,
           userId,
           undefined,
           agentEmployeeId ?? undefined,
-          options?.trustedHumanMcpPrincipal ? humanMcpPrincipal(params) : null,
+          principal,
         );
         const result = await executeModuleRecordBulkCreate(actor, input);
         await db.update(agentActions).set({
           result,
           error: null,
-          params: terminalModuleBulkCreateParams(params, orgId, userId, agentEmployeeId ?? undefined),
+          params: terminalModuleBulkCreateParams(params, orgId, userId, agentEmployeeId ?? undefined, principal),
           after_state: result,
           executed_at: new Date(),
         }).where(and(eq(agentActions.id, actionId), eq(agentActions.org_id, orgId)));
@@ -3125,7 +3195,9 @@ export async function executeAction(
       }
 
       case 'read_canvas': {
-        // Block 2.3 — read a space's shared canvas by space_name.
+        // Block 2.3 — read a space's shared canvas by space_name: its document
+        // since the notes move (F15, lib/legacy-notes.ts), as the caller can
+        // open it, content in Markdown.
         const spaceName = typeof params.space_name === 'string' ? params.space_name : '';
         if (!spaceName.trim()) return { success: false, result: null, error: 'space_name is required' };
 
@@ -3143,108 +3215,15 @@ export async function executeAction(
           };
         }
         const space = resolvedRoom.room;
-
-        const [canvas] = await db
-          .select({ id: canvases.id, title: canvases.title, content: canvases.content, updated_at: canvases.updated_at })
-          .from(canvases)
-          .where(and(eq(canvases.space_id, space.id), eq(canvases.org_id, orgId)))
-          .limit(1);
-
+        const canvas = await readCanvasDocument(orgId, userId, space.id);
         if (!canvas) {
           return { success: true, result: { space: space.name, canvas: null, exists: false } };
         }
-
-        return {
-          success: true,
-          result: {
-            space: space.name,
-            canvas: {
-              id: canvas.id,
-              title: canvas.title,
-              content: canvas.content,
-              updated_at: canvas.updated_at,
-            },
-            exists: true,
-          },
-        };
+        return { success: true, result: { space: space.name, canvas, exists: true } };
       }
 
-      case 'write_canvas': {
-        // Block 2.3 — upsert the canvas row for a space.
-        const spaceName = typeof params.space_name === 'string' ? params.space_name.trim() : '';
-        const content = params.content;
-        const title = typeof params.title === 'string' ? params.title.trim() : undefined;
-        if (!spaceName) return { success: false, result: null, error: 'space_name is required' };
-        if (content === undefined || content === null) {
-          return { success: false, result: null, error: 'content is required' };
-        }
-
-        const [space] = await db
-          .select({ id: spaces.id, name: spaces.name })
-          .from(spaces)
-          .where(and(eq(spaces.org_id, orgId), params.resolved_space_id ? eq(spaces.id, params.resolved_space_id) : ilike(spaces.name, spaceName)))
-          .limit(1);
-        if (!space) return { success: false, result: null, error: `Space "${spaceName}" not found` };
-
-        const jsonContent: any = typeof content === 'string' ? { type: 'doc', content: [{ type: 'paragraph', content: [{ type: 'text', text: content }] }] } : content;
-
-        const [existing] = await db
-          .select({ id: canvases.id })
-          .from(canvases)
-          .where(eq(canvases.space_id, space.id))
-          .limit(1);
-
-        let resultRow;
-        if (existing) {
-          const [updated] = await db
-            .update(canvases)
-            .set({
-              content: jsonContent,
-              last_edited_by: userId,
-              last_edited_at: new Date(),
-              ...(title ? { title } : {}),
-            })
-            .where(eq(canvases.id, existing.id))
-            .returning();
-          resultRow = updated;
-        } else {
-          const [inserted] = await db
-            .insert(canvases)
-            .values({
-              org_id: orgId,
-              space_id: space.id,
-              title: title ?? 'Canvas',
-              content: jsonContent,
-              last_edited_by: userId,
-              last_edited_at: new Date(),
-            })
-            .returning();
-          resultRow = inserted;
-        }
-
-        await db
-          .update(agentActions)
-          .set({
-            result: { canvas_id: resultRow!.id, space: space.name } as any,
-            after_state: { canvas_id: resultRow!.id, space_id: space.id, title: resultRow!.title } as any,
-            executed_at: new Date(),
-          })
-          .where(eq(agentActions.id, actionId));
-
-        await logAuditEvent({
-          orgId,
-          actorType: 'agent',
-          actorId: userId,
-          action: 'write_canvas',
-          entityType: 'canvas',
-          entityId: resultRow!.id,
-          beforeState: null,
-          afterState: { space_id: space.id, title: resultRow!.title } as any,
-          metadata: { action_id: actionId, space_name: space.name },
-        });
-
-        return { success: true, result: { canvas_id: resultRow!.id, space: space.name, title: resultRow!.title } };
-      }
+      // write_canvas has no case: it is retired (CONN-A1), refused at the top
+      // of executeAction before anything is read.
 
       case 'post_thread_reply': {
         // Block 2.2 — reply to an existing message in its thread.
@@ -3317,58 +3296,22 @@ export async function executeAction(
       }
 
       case 'search_notes': {
-        // Block 2.1 — search the notes the user may see (lib/note-visibility.ts).
+        // Block 2.1 — search the notes the user may see: documents since the
+        // notes move (F15), as the access check lets them open them.
         const query = typeof params.query === 'string' ? params.query.trim() : '';
         const scope = ['mine', 'org', 'all'].includes(params.scope) ? params.scope : 'all';
         const limit = Math.min(Math.max(Number(params.limit) || 10, 1), 50);
         if (!query) {
           return { success: false, result: null, error: 'query is required' };
         }
-        const pattern = `%${query.replace(/[%_]/g, (m) => `\\${m}`)}%`;
-        const scopeClause =
-          scope === 'mine'
-            ? eq(notes.user_id, userId)
-            : scope === 'org'
-              ? eq(notes.visibility, 'org')
-              : undefined;
-        const rows = await db
-          .select({
-            id: notes.id,
-            title: notes.title,
-            visibility: notes.visibility,
-            updated_at: notes.updated_at,
-            snippet: sql<string>`substring(coalesce(${notes.content}, '') from 1 for 240)`,
-          })
-          .from(notes)
-          .where(
-            and(
-              eq(notes.org_id, orgId),
-              eq(notes.is_deleted, false),
-              visibleNoteCondition(userId),
-              scopeClause,
-              sql`(${notes.title} ILIKE ${pattern} OR coalesce(${notes.content}, '') ILIKE ${pattern})`,
-            ),
-          )
-          .orderBy(desc(notes.updated_at))
-          .limit(limit);
+        const rows = await searchNoteDocuments({ orgId, userId, query: query.slice(0, 200), scope, limit });
         return { success: true, result: { notes: rows, count: rows.length } };
       }
 
       case 'read_note': {
         const noteId = typeof params.note_id === 'string' ? params.note_id : '';
         if (!noteId) return { success: false, result: null, error: 'note_id is required' };
-        const [row] = await db
-          .select()
-          .from(notes)
-          .where(
-            and(
-              eq(notes.id, noteId),
-              eq(notes.org_id, orgId),
-              eq(notes.is_deleted, false),
-              visibleNoteCondition(userId),
-            ),
-          )
-          .limit(1);
+        const row = await readNoteDocument(orgId, userId, noteId);
         if (!row) {
           return { success: false, result: null, error: 'Note not found or not visible to caller' };
         }
@@ -3376,15 +3319,22 @@ export async function executeAction(
           success: true,
           result: {
             id: row.id,
+            document_id: row.id,
             title: row.title,
-            content: row.content ?? '',
-            visibility: row.visibility,
+            content: row.content,
+            content_format: row.content_format,
             updated_at: row.updated_at,
+            url: row.url,
           },
         };
       }
 
       case 'create_note': {
+        logDeprecatedNoteTool('create_note');
+        // A document since the notes move (F15, lib/legacy-notes.ts): in the
+        // creator's My drive, shared with the space (can view) for a space
+        // note, or in Shared notes for an org note, as the move places notes.
+        // The creator is the person who asked (Defty) or the agent itself.
         const title = typeof params.title === 'string' ? params.title.trim() : '';
         const content = typeof params.content === 'string' ? params.content : '';
         const visibility = ['private', 'org', 'space'].includes(params.visibility)
@@ -3405,49 +3355,48 @@ export async function executeAction(
           return { success: false, result: null, error: 'visibility_space_id is required when visibility=space' };
         }
 
-        // One transaction: the note and the links to the images it shows that
-        // this person uploaded (note-file-claims.ts).
-        const inserted = await db.transaction(async (tx) => {
-          const [row] = await tx
-            .insert(notes)
-            .values({
-              org_id: orgId,
-              user_id: userId,
-              title,
-              content,
-              visibility,
-              visibility_space_id: visibility === 'space' ? spaceId : null,
-            })
-            .returning();
-          await syncNoteFiles(tx, { id: userId, org_id: orgId }, row!);
-          return row;
-        });
+        let document;
+        try {
+          document = await createNoteDocument({ orgId, userId, title, json: noteContentJson(content), visibility, spaceId });
+        } catch (error) {
+          const refusal = noteToolError(error);
+          if (refusal) return { success: false, result: null, error: refusal };
+          throw error;
+        }
 
+        // M7 fix round 5: references only. The title was draft text; the
+        // document is named by its id, and each reader reads its title
+        // through their own access to it (rule C4).
         await db
           .update(agentActions)
           .set({
-            result: { note_id: inserted!.id, title: inserted!.title } as any,
-            after_state: { note_id: inserted!.id, title, visibility } as any,
+            result: { note_id: document.id, document_id: document.id, url: `/d/${document.id}` } as any,
+            after_state: { document_id: document.id, visibility } as any,
             executed_at: new Date(),
           })
           .where(eq(agentActions.id, actionId));
+        // The content is the document's now: history and run details keep no copy (B-I1).
+        await omitExecutedToolContent({ orgId, actionId, documentId: document.id, content: params.content });
 
         await logAuditEvent({
           orgId,
           actorType: 'agent',
           actorId: userId,
           action: 'create_note',
-          entityType: 'note',
-          entityId: inserted!.id,
+          entityType: 'document',
+          entityId: document.id,
           beforeState: null,
-          afterState: { title, visibility } as any,
+          afterState: { visibility } as any,
           metadata: { action_id: actionId },
         });
 
-        return { success: true, result: { note_id: inserted!.id, title: inserted!.title } };
+        return { success: true, result: { note_id: document.id, document_id: document.id, url: `/d/${document.id}` } };
       }
 
       case 'note_to_wiki': {
+        // Until H3 ("Use in Knowledge"): a copy of the document's Markdown as
+        // a workspace wiki page, for a document the caller may publish
+        // (promotableDocumentSql, lib/legacy-notes.ts).
         // W2-AI-001: note_to_wiki always writes an org page; never for a guest's request.
         if (await isGuestMember(orgId, userId)) {
           return { success: false, result: { code: GUEST_ORG_MEMORY_CODE }, error: GUEST_ORG_MEMORY_ERROR };
@@ -3460,20 +3409,17 @@ export async function executeAction(
           : 'fact';
         if (!noteId) return { success: false, result: null, error: 'note_id is required' };
 
-        const [note] = await db
-          .select()
-          .from(notes)
-          .where(
-            and(
-              eq(notes.id, noteId),
-              eq(notes.org_id, orgId),
-              eq(notes.is_deleted, false),
-              promotableNoteSql(userId),
-            ),
-          )
-          .limit(1);
+        // Checked now, as the requester, whenever the card was stored: a card
+        // from before the rule was narrowed follows today's rule.
+        const note = await promotableNoteDocument(orgId, userId, noteId);
         if (!note) {
-          return { success: false, result: null, error: 'Note not found or not visible to caller' };
+          return { success: false, result: null, error: NOTE_TO_WIKI_REFUSAL };
+        }
+        // And only under an approval: the requester's own, or one given in
+        // their place by a reviewer who can open the document themselves,
+        // checked now. The same answer, so it tells nothing more.
+        if (!(await noteToWikiApprovedBy(orgId, userId, options?.approvedByUserId, note.id))) {
+          return { success: false, result: null, error: NOTE_TO_WIKI_REFUSAL };
         }
 
         // Build a unique slug from the title.
@@ -3501,7 +3447,7 @@ export async function executeAction(
             type: pageType as any,
             title: note.title,
             slug,
-            content: note.content ?? '',
+            content: note.markdown,
             confidence: 0.8,
           })
           .returning();
@@ -3510,7 +3456,7 @@ export async function executeAction(
           .update(agentActions)
           .set({
             result: { wiki_page_id: page!.id, slug: page!.slug } as any,
-            after_state: { wiki_page_id: page!.id, source_note_id: noteId } as any,
+            after_state: { wiki_page_id: page!.id, source_document_id: note.id } as any,
             executed_at: new Date(),
           })
           .where(eq(agentActions.id, actionId));
@@ -3523,7 +3469,7 @@ export async function executeAction(
           entityType: 'wiki_page',
           entityId: page!.id,
           beforeState: null,
-          afterState: { title: note.title, slug, source_note_id: noteId } as any,
+          afterState: { title: note.title, slug, source_document_id: note.id } as any,
           metadata: { action_id: actionId },
         });
 
@@ -3561,7 +3507,13 @@ export async function executeAction(
         result: partialBulkResult,
         after_state: partialBulkResult,
         error: msg,
-        params: terminalModuleBulkCreateParams(params, orgId, userId, agentEmployeeId ?? undefined),
+        params: terminalModuleBulkCreateParams(
+          params,
+          orgId,
+          userId,
+          agentEmployeeId ?? undefined,
+          options?.trustedHumanMcpPrincipal ? humanMcpPrincipal(params) : null,
+        ),
         executed_at: new Date(),
       }).where(and(eq(agentActions.id, actionId), eq(agentActions.org_id, orgId)));
     } else {
@@ -3589,6 +3541,8 @@ type ExecuteActionDirectOptions = {
   humanMcpClientId?: string;
   /** Internal plan rail that can only add a human checkpoint. */
   forceApproval?: boolean;
+  /** The chat exception's direct edit only (M7): edit_document's operations (never stored in params) and its recheck. */
+  documentEdit?: DirectDocumentEdit;
 };
 
 type ExecuteActionDirectResult = {
@@ -3630,6 +3584,9 @@ export async function executeActionDirect(
   approvalTier: 'auto' | 'quick' | 'full',
   options?: ExecuteActionDirectOptions,
 ): Promise<ExecuteActionDirectResult> {
+  // write_canvas is retired (CONN-A1): refused before anything is read and
+  // before an agent_actions row is written, as the other pre-insert refusals are.
+  if (action === 'write_canvas') throw new Error(WRITE_CANVAS_RETIRED_ERROR);
   if (isModuleRecordBulkCreateAction(action)) {
     // Native model/action parameters cannot select a human authority. The
     // authenticated personal-MCP adapter is the only caller that can attach
@@ -3706,6 +3663,19 @@ async function executeActionDirectLocked(
   // background runner, plans, and MCP). Invalid/disabled module writes must not
   // create even a pending agent_actions row containing record values.
   const humanPrincipal = humanMcpPrincipal(params);
+  // An edit_document action stores only { document_id, summary, suggestion_id? } (M7, rule C4).
+  if (action === DOCUMENT_EDIT_ACTION) params = documentEditActionParams(params);
+  // A comment_on_document action stores { document_id, block_id?, comment_id }
+  // (S1, rule C4): its thread is checked now and stored hidden with the action.
+  // A refusal (a CommentRefusal: fixed text) is thrown before any row is written.
+  let pendingComment: PendingAgentComment | null = null;
+  if (action === COMMENT_ON_DOCUMENT_ACTION) {
+    // An MCP request's key (fix round 1) goes on the thread too: a second thread for it fails as a unique violation.
+    pendingComment = await preparePendingComment({
+      orgId, askerId: userId, agentEmployeeId: options?.agentEmployeeId ?? null, params, requestKey: options?.runtimeRequestKey ?? null,
+    });
+    params = agentCommentActionParams(pendingComment);
+  }
   params = normalizeAgentModuleActionParams(action, params) as Record<string, any>;
   params = normalizeAgentModuleBulkCreateParams(action, params) as Record<string, any>;
   params = normalizeAgentModuleTaskLinkParams(action, params) as Record<string, any>;
@@ -3760,6 +3730,11 @@ async function executeActionDirectLocked(
       requiresFreshApproval = true;
     }
   }
+  // note_to_wiki publishes to the whole workspace, so it never runs here,
+  // whoever calls and whatever they decided: it is stored as a full-review
+  // card for its requester and nothing is published (always-ask,
+  // lib/agent-approval.ts). The callers gate it too; this holds for any new one.
+  if (action === NOTE_TO_WIKI_ACTION) requiresFreshApproval = true;
   if (requiresFreshApproval) effectiveApprovalTier = mandatoryApprovalTier(action, effectiveApprovalTier, params, liveAnnotations);
 
   const actionValues = {
@@ -3818,6 +3793,14 @@ async function executeActionDirectLocked(
     actionRecord = claimed.action;
     reusedModuleBulkCreateAction = claimed.reused;
     retryModuleBulkCreateAction = claimed.retry === true;
+  } else if (pendingComment) {
+    const comment = pendingComment;
+    actionRecord = await db.transaction(async (tx) => {
+      const [inserted] = await tx.insert(agentActions).values(actionValues).returning();
+      if (!inserted) throw new Error('Failed to create action log');
+      await storePendingCommentInTx(tx, orgId, inserted.id, comment);
+      return inserted;
+    });
   } else {
     const [inserted] = await db.insert(agentActions).values({ ...actionValues, ...await wikiProposalTargetValues(action, params, orgId, userId) }).returning();
     if (!inserted) throw new Error('Failed to create action log');
@@ -4070,6 +4053,7 @@ async function executeActionDirectLocked(
 
   const result = await executeAction(actionRecord.id, action, params, orgId, userId, {
     agentEmployeeId: options?.agentEmployeeId,
+    ...(action === DOCUMENT_EDIT_ACTION && options?.documentEdit ? { documentEdit: options.documentEdit } : {}),
     trustedHumanMcpPrincipal: Boolean(
       isModuleRecordBulkCreateAction(action)
       && humanPrincipal

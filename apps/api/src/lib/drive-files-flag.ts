@@ -1,0 +1,18 @@
+// The switch for files in drives (DEFT_DRIVE_FILES_ENABLED), with the same
+// semantics as Sheets' DEFT_SHEETS_ENABLED:
+//   - 'true' | '1'  -> on
+//   - 'false' | '0' -> off
+//   - anything else, or unset -> off in production, on otherwise
+//     (development and test).
+// Off: every /api/drive-files route except GET /capabilities answers 404, the
+// drive branch of lib/attachment-access.ts lets nobody read a drive file's
+// bytes, the drive page shows no files and no Upload, and the trash purge
+// doesn't run. Rows and bytes already stored are left as they are.
+
+/** True when files in drives are switched on for this process. */
+export function driveFilesEnabled(): boolean {
+  const raw = process.env.DEFT_DRIVE_FILES_ENABLED?.trim().toLowerCase();
+  if (raw === 'true' || raw === '1') return true;
+  if (raw === 'false' || raw === '0') return false;
+  return process.env.NODE_ENV !== 'production';
+}

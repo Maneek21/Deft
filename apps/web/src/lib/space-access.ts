@@ -7,6 +7,8 @@
  * leaves it with {@link NO_ROOM_ACCESS_MESSAGE} instead of showing old content.
  */
 
+import { sessionSWRPath, sessionSWRScope } from './session-cache';
+
 export const SPACE_ACCESS_LOST_EVENT = 'space:access_lost';
 export const SPACE_ARCHIVED_EVENT = 'space:deleted';
 export const NO_ROOM_ACCESS_MESSAGE = 'You no longer have access to this room';
@@ -132,6 +134,21 @@ export class LostSpaceLedger {
 }
 
 /**
+ * A chat list read through the layout's loss record (B4 fix round 2): marked
+ * before `read` starts and filtered when it answers, so a space lost while it
+ * was in flight stays gone, as in the layout's own list read. Without a
+ * record (no layout above), the answer is kept as it is.
+ */
+export async function readSpaceListThroughLedger<S extends { id: string }>(
+  ledger: Pick<LostSpaceLedger, 'mark' | 'filterRead'> | undefined,
+  read: () => Promise<S[]>,
+): Promise<S[]> {
+  const mark = ledger?.mark() ?? 0;
+  const spaces = await read();
+  return ledger && Array.isArray(spaces) ? ledger.filterRead(spaces, mark) : spaces;
+}
+
+/**
  * After a re-add of the room this screen left, what to do once a space list
  * is in: wait for a list that includes the room, then reopen it only if the
  * screen still shows that room's no-access notice.
@@ -165,6 +182,15 @@ export function mustLeaveLostSpace(
 ): boolean {
   if (reason === 'archived') return true;
   return !(lostSpace?.type === 'public' && canBrowsePublic);
+}
+
+/**
+ * Whether a cached SWR key is a session-scoped list of the person's chats
+ * (`spacesKey`, `/api/spaces`), such as the Inbox's chat names (B4). A lost
+ * space is dropped from it at once, as from the layout's own list.
+ */
+export function isScopedSpaceListKey(key: unknown): boolean {
+  return sessionSWRScope(key) !== null && sessionSWRPath(key as string) === '/api/spaces';
 }
 
 /** Whether a cached SWR key holds content of `spaceId`. */

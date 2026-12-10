@@ -260,8 +260,39 @@ function has(tokens: Token[], ...words: string[]) {
   return tokens.some((_, index) => words.every((value, offset) => word(tokens[index + offset], value)));
 }
 
+function columnIdentity(token: Token | undefined): string | null {
+  if (!token || token.kind !== 'word') return null;
+  return JSON.stringify(token.quoted ? token.text : token.text.toLowerCase());
+}
+
+/** True only for `CREATE TRIGGER <name> BEFORE UPDATE OF <cols> ON <table> ...` where every listed
+ * column was newly added to `<table>` in the same upgrade file (so no earlier release updates it). */
+function triggerOnlyOnAddedColumns(tokens: Token[], onIndex: number, addedCols: ReadonlySet<string> | undefined): boolean {
+  if (!addedCols || addedCols.size === 0) return false;
+  // tokens[0]=CREATE, tokens[1]=TRIGGER, tokens[2]=<trigger_name>
+  if (!word(tokens[1], 'TRIGGER') || !word(tokens[2])) return false;
+  if (!word(tokens[3], 'BEFORE') || !word(tokens[4], 'UPDATE') || !word(tokens[5], 'OF')) return false;
+  if (onIndex <= 6) return false;
+  let i = 6;
+  let count = 0;
+  while (i < onIndex) {
+    if (word(tokens[i], 'OR', 'INSERT', 'DELETE', 'TRUNCATE', 'UPDATE')) return false;
+    const col = columnIdentity(tokens[i]);
+    if (!col || !addedCols.has(col)) return false;
+    count += 1;
+    i += 1;
+    if (i < onIndex) {
+      if (!punct(tokens[i], ',')) return false;
+      i += 1;
+      if (i >= onIndex) return false;
+    }
+  }
+  return count > 0;
+}
+
 export function findAddOnlyViolations(sql: string): AddOnlyViolation[] {
   const created = new Set<string>();
+  const addedColumns = new Map<string, Set<string>>();
   const violations: AddOnlyViolation[] = [];
   for (const tokens of splitStatements(tokenizeSql(sql))) {
     const rules = new Set<AddOnlyRule>();
@@ -297,7 +328,9 @@ export function findAddOnlyViolations(sql: string): AddOnlyViolation[] {
       } else if (word(kind, 'TRIGGER', 'CONSTRAINT')) {
         const on = tokens.findIndex((token) => word(token, 'ON'));
         const table = readName(tokens, on + 1);
-        if (!table || !created.has(table.name)) report('narrowing');
+        if (!table || (!created.has(table.name) && !triggerOnlyOnAddedColumns(tokens, on, addedColumns.get(table.name)))) {
+          report('narrowing');
+        }
       } else if (word(kind, 'SCHEMA')) {
         // Elements after the name (CREATE TABLE/INDEX, GRANT, ...) run too: only the bare form is allowed.
         const name = readName(tokens, skip(tokens, 2, 'IF', 'NOT', 'EXISTS'));
@@ -307,20 +340,37 @@ export function findAddOnlyViolations(sql: string): AddOnlyViolation[] {
         report('unsupported');
       }
     } else if (word(tokens[0], 'ALTER') && word(tokens[1], 'TABLE')) {
+      const tableIfExists = word(tokens[2], 'IF');
       const table = readName(tokens, skip(tokens, skip(tokens, 2, 'IF', 'EXISTS'), 'ONLY'));
       if (!table) report('unsupported');
       else for (const action of topLevelParts(tokens.slice(table.next))) {
         if (!word(action[0], 'ADD')) { report('unsupported'); continue; }
-        const at = skip(action, skip(action, 1, 'COLUMN'), 'IF', 'NOT', 'EXISTS');
+        const afterCol = skip(action, 1, 'COLUMN');
+        const colIfNotExists = word(action[afterCol], 'IF');
+        const at = skip(action, afterCol, 'IF', 'NOT', 'EXISTS');
         const constraint = word(action[at], 'CONSTRAINT', 'CHECK', 'UNIQUE', 'PRIMARY', 'FOREIGN', 'EXCLUDE');
         if (created.has(table.name)) continue;
-        if (constraint || action.some((token) => word(token, 'CHECK', 'REFERENCES', 'UNIQUE', 'PRIMARY', 'EXCLUDE', 'GENERATED')))
+        if (constraint || action.some((token) => word(token, 'CHECK', 'REFERENCES', 'UNIQUE', 'PRIMARY', 'EXCLUDE', 'GENERATED'))) {
           report('narrowing');
+          continue;
+        }
         // A default on an existing table must be a plain literal: any other expression
         // runs code during the upgrade, and a required column needs a non-null one.
         const required = has(action, 'NOT', 'NULL');
         const def = action.findIndex((token) => word(token, 'DEFAULT'));
-        if (def < 0 ? required : !literalDefault(action, def + 1, required)) report('narrowing');
+        if (def < 0 ? required : !literalDefault(action, def + 1, required)) {
+          report('narrowing');
+          continue;
+        }
+        // Without IF EXISTS / IF NOT EXISTS, Postgres proves this column is brand new in this upgrade.
+        if (!tableIfExists && !colIfNotExists) {
+          const col = columnIdentity(action[at]);
+          if (col) {
+            let cols = addedColumns.get(table.name);
+            if (!cols) { cols = new Set<string>(); addedColumns.set(table.name, cols); }
+            cols.add(col);
+          }
+        }
       }
     } else if (word(tokens[0], 'ALTER') && word(tokens[1], 'FUNCTION')) {
       // The restore fix changes name resolution only; no signature or body changes.

@@ -69,6 +69,22 @@ export function findFirstFreeSlot(
   return { x: 0, y: maxY };
 }
 
+/** Whether an approval the viewer can review is waiting (attention kind agent_approval). */
+/**
+ * Approvals waiting for the viewer: the reviewer-gated pending queue (the
+ * Inbox's own list, from usePendingApprovals), or the approvals among the
+ * home page's recent activity if those are more. The recent list alone can
+ * miss an older approval.
+ */
+export function waitingApprovalCount(core: DashboardCore | null, pendingApprovals = 0): number {
+  const recent = core?.attention?.filter((item) => item.kind === 'agent_approval').length ?? 0;
+  return Math.max(recent, pendingApprovals);
+}
+
+export function hasWaitingApproval(core: DashboardCore | null, pendingApprovals = 0): boolean {
+  return waitingApprovalCount(core, pendingApprovals) > 0;
+}
+
 /**
  * Determine what the Hero lede should show. Never treats a load failure or
  * missing core payload as "A clear slate today".
@@ -76,6 +92,7 @@ export function findFirstFreeSlot(
 export function heroLedeState(
   core: DashboardCore | null,
   coreError: string | null,
+  pendingApprovals = 0,
 ): 'error' | 'empty' | 'summary' {
   if (coreError || !core) return 'error';
   const totalUnread = core.unread_spaces.reduce((s, u) => s + u.unread_count, 0);
@@ -83,7 +100,9 @@ export function heroLedeState(
     core.due_today.length === 0 &&
     core.in_progress.length === 0 &&
     totalUnread === 0 &&
-    core.overdue.length === 0
+    core.overdue.length === 0 &&
+    // The clear-slate line says the inbox is empty, so not while an approval waits.
+    !hasWaitingApproval(core, pendingApprovals)
   ) {
     return 'empty';
   }
@@ -177,6 +196,12 @@ const ACTION_DISPLAY_NAMES: Record<string, string> = {
   request_skill_install: 'Install skill',
   openclaw_exec_approval: 'Run command',
   openclaw_plugin_approval: 'Use plugin',
+  module_record_create: 'New App record',
+  module_record_bulk_create: 'App record import',
+  module_record_update: 'App record update',
+  module_record_archive: 'App record archive',
+  module_record_task_link: 'Link App record to task',
+  module_record_task_unlink: 'Unlink App record from task',
 };
 
 export function humanizeAgentActionName(rawAction: string): string {
@@ -184,7 +209,8 @@ export function humanizeAgentActionName(rawAction: string): string {
   if (!key) return 'Action';
   const mapped = ACTION_DISPLAY_NAMES[key];
   if (mapped) return mapped;
-  const spaced = key.replace(/_/g, ' ');
+  // People read "App" where action names say "module" (lib/tool-display.ts).
+  const spaced = key.replace(/_/g, ' ').replace(/\bmodules\b/g, 'Apps').replace(/\bmodule\b/g, 'App');
   return spaced.charAt(0).toUpperCase() + spaced.slice(1);
 }
 
