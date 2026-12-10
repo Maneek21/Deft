@@ -2,11 +2,13 @@ import { createHash } from 'node:crypto';
 import { lstat, open, realpath } from 'node:fs/promises';
 import { basename, dirname, posix } from 'node:path';
 import { sql, type SQL } from 'drizzle-orm';
+import { fileInDocumentSql } from '../document-attachment-access.js';
 import { localStorageKeyPath } from '../file-store.js';
 import { readableSpaceSql } from '../space-visibility.js';
-import { visibleNoteCondition } from '../note-visibility.js';
 import { col } from './datasets.js';
 import { exportableTask } from './datasets-content.js';
+import { exportedDocumentFileSql } from './datasets-documents.js';
+import { exportedDriveFileVersionSql, isDriveFileVersionSql } from './datasets-drive-files.js';
 import { memberId, workspaceAuthor, type ExportContext } from './scope.js';
 import type { Snapshot } from './snapshot.js';
 import { assertArchivePath, type ArchiveFile, type ArchiveWriter } from './writer.js';
@@ -24,9 +26,17 @@ function attachableMessage(ctx: ExportContext, ref: SQL): SQL {
 /**
  * The files of this workspace the scope may see, decided as getVisibleAttachment
  * does: one typed link decides; more than one fails closed; otherwise the
- * legacy task column, then the legacy message column; a file attached to
- * nothing belongs to its uploader and to everyone who can read a live note
- * that shows it (note_files, canReadAttachmentThroughNote).
+ * legacy task column, then the legacy message column; a file that documents
+ * link (document_attachments) belongs to everyone one of them admits, at
+ * view while it is in the document and at edit otherwise, and to nobody
+ * else (canReadAttachmentThroughDocument, lib/document-attachment-access.ts;
+ * the export also keeps a guest to the files in the document, and the whole
+ * workspace to files a live document links: exportedDocumentFileSql);
+ * a file attached to nothing belongs to its uploader (note images are
+ * document images since the notes move, F15). A drive file's version is
+ * never one of these, not even its uploader's: visibleDriveFileVersionsSql
+ * lists the ones the export holds, in a statement of its own (the drive
+ * access check planned inside this one costs about 15 MB a time).
  */
 export function visibleFilesSql(ctx: ExportContext): SQL {
   const userId = memberId(ctx);
@@ -35,15 +45,15 @@ export function visibleFilesSql(ctx: ExportContext): SQL {
       EXISTS (SELECT 1 FROM files other WHERE lower(other.storage_key) = lower(f.storage_key)
         AND other.org_id <> f.org_id) AS storage_shared,
       CASE
+        WHEN ${isDriveFileVersionSql(ctx.orgId, col('f.id'))} THEN NULL
         WHEN typed.message_links + typed.task_links > 1 THEN 'ambiguous'
         WHEN typed.message_links = 1 THEN CASE WHEN ${attachableMessage(ctx, col('typed.message_id'))} THEN 'message' END
         WHEN typed.task_links = 1 THEN CASE WHEN ${exportableTask(ctx, col('typed.task_id'))} THEN 'task' END
         WHEN f.task_id IS NOT NULL THEN CASE WHEN ${exportableTask(ctx, col('f.task_id'))} THEN 'task' END
         WHEN f.message_id IS NOT NULL THEN CASE WHEN ${attachableMessage(ctx, col('f.message_id'))} THEN 'message' END
-        WHEN ${userId ? sql`(f.uploaded_by = ${userId} OR EXISTS (SELECT 1 FROM note_files link
-          JOIN notes ON notes.id = link.note_id AND notes.org_id = link.org_id
-          WHERE link.org_id = ${ctx.orgId} AND link.file_id = f.id AND notes.is_deleted = false
-            AND ${visibleNoteCondition(userId)}))` : sql`true`} THEN 'unattached'
+        WHEN ${fileInDocumentSql(ctx.orgId, col('f.id'))}
+          THEN CASE WHEN ${exportedDocumentFileSql(ctx, col('f.id'))} THEN 'unattached' END
+        WHEN ${userId ? sql`f.uploaded_by = ${userId}` : sql`true`} THEN 'unattached'
       END AS attached_as,
       CASE WHEN typed.message_links + typed.task_links > 0 THEN typed.message_id ELSE f.message_id END AS link_message_id,
       CASE WHEN typed.message_links + typed.task_links > 0 THEN typed.task_id ELSE f.task_id END AS link_task_id
@@ -59,6 +69,22 @@ export function visibleFilesSql(ctx: ExportContext): SQL {
 
 function attachmentsQuery(ctx: ExportContext): SQL {
   return sql`${visibleFilesSql(ctx)} ORDER BY candidate.created_at, candidate.id`;
+}
+
+/**
+ * The versions of files in drives that the export holds
+ * (exportedDriveFileVersionSql: by their drive alone; nothing in a drive's
+ * trash or a deleted drive), as rows of the same shape, attached to nothing.
+ */
+export function visibleDriveFileVersionsSql(ctx: ExportContext): SQL {
+  return sql`SELECT f.id, f.filename, f.mime_type, f.size_bytes, f.content_sha256, f.storage_key, f.processing_status,
+      ${workspaceAuthor(ctx, col('f.uploaded_by'))} AS uploaded_by, f.created_at,
+      EXISTS (SELECT 1 FROM files other WHERE lower(other.storage_key) = lower(f.storage_key)
+        AND other.org_id <> f.org_id) AS storage_shared,
+      'unattached' AS attached_as, NULL::text AS link_message_id, NULL::text AS link_task_id
+    FROM files f
+    WHERE f.org_id = ${ctx.orgId} AND ${exportedDriveFileVersionSql(ctx, col('f.id'))}
+    ORDER BY f.created_at, f.id`;
 }
 
 type FileRow = {
@@ -91,9 +117,23 @@ function fitBytes(text: string, budget: number): string {
   return kept;
 }
 
-/** Each attachment has its own folder, named by its id. A hashed id starts with `h.`, which no plain id can. */
+/**
+ * Each attachment has its own folder, named by its id. An id that isn't a
+ * plain name, or whose folder name the archive refuses (a name Windows
+ * reserves, such as `con` or `COM1`; assertArchivePath), is hashed instead:
+ * a hashed id starts with `h.`, which no plain id can.
+ */
 function archiveFolder(id: string): string {
-  return `attachments/${/^[A-Za-z0-9_-]{1,128}$/.test(id) ? id : `h.${createHash('sha256').update(id).digest('hex')}`}`;
+  const plain = `attachments/${id}`;
+  if (/^[A-Za-z0-9_-]{1,128}$/.test(id)) {
+    try {
+      assertArchivePath(plain);
+      return plain;
+    } catch {
+      // A reserved name: hashed below.
+    }
+  }
+  return `attachments/h.${createHash('sha256').update(id).digest('hex')}`;
 }
 
 /** No trailing dot or space, never empty, and never a device name. */
@@ -356,7 +396,12 @@ export async function exportAttachments(snapshot: Snapshot, writer: ArchiveWrite
   }
   const list = await writer.jsonl('data/files.jsonl');
   let filesCopied = 0;
-  for await (const row of snapshot.rows<FileRow>(attachmentsQuery(ctx))) {
+  // Attachments, then the versions of files in drives (their own statement: visibleDriveFileVersionsSql).
+  const rows = async function* () {
+    yield* snapshot.rows<FileRow>(attachmentsQuery(ctx));
+    yield* snapshot.rows<FileRow>(visibleDriveFileVersionsSql(ctx));
+  };
+  for await (const row of rows()) {
     const result = row.attached_as === 'ambiguous'
       ? { reason: 'Linked to more than one message or task, so Deft shows it to nobody.' }
       : !copy ? NOT_COPIED

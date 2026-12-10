@@ -1,4 +1,5 @@
 import { chromium } from 'playwright';
+import { checkThemeFirstPaint } from './theme-first-paint-check.mjs';
 
 const webUrl = (process.env.DEFT_WEB_URL || 'http://127.0.0.1:3000').replace(/\/$/, '');
 const email = process.env.DEFT_TEST_EMAIL || 'diego@testers-tomatoes.com';
@@ -321,6 +322,12 @@ async function main() {
       if (overflow > 2) throw new Error(`${path} overflows the mobile viewport by ${overflow}px`);
     }
     record('Core mobile surfaces avoid document-level horizontal overflow', `${mobilePaths.length} routes`);
+
+    // The person's theme is on the page from the first paint: before any script file, on the sign-in page and
+    // on the signed-in app's loader, light and dark, desktop and phone (theme-first-paint-check.mjs).
+    const themeChecks = await checkThemeFirstPaint(browser, webUrl, await context.storageState());
+    record('The theme is on the page from the first paint, and nothing flips after mount', `${themeChecks.length} cases`);
+    for (const line of themeChecks) console.log(`       ${line}`);
 
     if (pageErrors.length > 0) {
       throw new Error(`Browser page errors: ${pageErrors.join(' | ')}`);
