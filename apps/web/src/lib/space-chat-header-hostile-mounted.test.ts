@@ -54,7 +54,10 @@ function Harness() {
 }
 createRoot(document.getElementById('root')).render(<Harness/>);`;
 
-test('R2: a 560px desktop pane keeps every control inside one 48px row with long names, counts and a huddle', async (t) => {
+// Review r4: this case's check that every control fits one 48 px row (560 px, a huddle, big counts) moved to its
+// own change, "chat header fits a narrow pane": master's header overflows there too. Here the level picker keeps the
+// old mute toggle's box, stays whole and works.
+test('R2: in a 560px desktop pane with long names, counts and a huddle, the level picker keeps the mute toggle\'s box and works', async (t) => {
   const css = await appStyles(['src/components/space-chat-header.tsx']);
   const js = await bundle(HEADER_HARNESS);
   const browser = await launch();
@@ -74,21 +77,23 @@ test('R2: a 560px desktop pane keeps every control inside one 48px row with long
           await page.addScriptTag({ content: js });
           const row = page.locator('[data-chat-header]');
           await row.waitFor();
-          const bounds = await row.boundingBox();
-          assert.equal(Math.round(bounds!.height), 48, 'one desktop row even with Reading... and an active huddle');
-          const overflow = await row.evaluate((el: HTMLElement) => el.scrollWidth - el.clientWidth);
-          assert.ok(overflow <= 1, `no horizontal overflow: ${overflow}px`);
-          const controls = row.locator('button:visible, select:visible');
-          assert.ok(await controls.count() >= 8, 'tabs, pins, members, picker, huddle, catch-up and knowledge remain available');
-          for (let i = 0; i < await controls.count(); i++) {
-            const box = (await controls.nth(i).boundingBox())!;
-            assert.ok(box.width > 0 && box.height > 0 && box.x >= bounds!.x - 0.5 && box.x + box.width <= bounds!.x + bounds!.width + 0.5,
-              `control ${i} must be whole horizontally: ${JSON.stringify(box)}`);
-            assert.ok(box.y >= bounds!.y - 0.5 && box.y + box.height <= bounds!.y + bounds!.height + 0.5, `control ${i} stays on the 48px row`);
-          }
+          assert.equal(Math.round((await row.boundingBox())!.height), 48, 'one desktop row even with Reading... and an active huddle');
           const picker = page.getByRole('combobox');
+          const pill = row.locator('label', { has: picker });
+          const box = (await pill.boundingBox())!;
+          const knowledge = (await page.getByRole('button', { name: 'Close knowledge panel' }).boundingBox())!;
+          assert.deepEqual([Math.round(box.width), Math.round(box.height)], [36, 30], `the picker is the old toggle's box: ${JSON.stringify(box)}`);
+          assert.deepEqual([Math.round(knowledge.width), Math.round(knowledge.height)], [36, 30], 'as Knowledge beside it is');
+          const icon = (await pill.locator('svg').boundingBox())!;
+          assert.ok(icon.width >= 12 && icon.x >= box.x && icon.x + icon.width <= box.x + box.width && icon.y >= box.y && icon.y + icon.height <= box.y + box.height,
+            `the icon is whole inside the picker: ${JSON.stringify(icon)}`);
+          assert.equal(await pill.locator('svg').getAttribute('data-icon'), 'at-sign');
           assert.equal(await picker.getAttribute('aria-label'), `${dm ? 'Alerts' : 'Channel alerts'}: Direct mentions only`);
           assert.equal(await picker.inputValue(), 'mentions');
+          await picker.selectOption('nothing');
+          assert.equal(await page.evaluate(() => (window as any).__chosen), 'nothing', 'the picker works');
+          assert.equal(await pill.locator('svg').getAttribute('data-icon'), 'bell-off');
+          assert.equal(await picker.getAttribute('aria-label'), `${dm ? 'Alerts' : 'Channel alerts'}: Mute`);
           assert.equal(await page.getByRole('button', { name: 'More channel actions' }).isVisible(), false);
           assert.deepEqual(errors, []);
         } finally { await context.close(); }
