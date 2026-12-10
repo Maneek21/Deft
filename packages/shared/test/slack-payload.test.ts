@@ -214,3 +214,20 @@ test('every markdown punctuation mark in literal text is escaped; plain marks st
   assert.equal(md({ text: 'a-b 1. c) #d +e =f |g| {h} $i ^j' }), 'a\\-b 1\\. c\\) \\#d \\+e \\=f \\|g\\| \\{h\\} \\$i \\^j');
   assert.equal(md({ text: "a/b, c; d? 50% 'q' \"r\" x@y.co: z" }), "a/b, c; d? 50% 'q' \"r\" x@y\\.co: z");
 });
+
+test('one large field converts in time that grows with its length, not its square', () => {
+  const spaces = ' '.repeat(120_000);
+  for (const [label, body] of [
+    ['spaces in a link label', { text: `<https://x.example|${spaces}x>` }],
+    ['spaces in a linked title', { attachments: [{ title: `${spaces}x`, title_link: 'https://x.example' }] }],
+    ['spaces in an image alt text', { blocks: [{ type: 'image', image_url: 'https://x.example/a', alt_text: `${spaces}x` }] }],
+    ['bare addresses', { text: 'https://a.co/x '.repeat(30_000) }],
+    ['Slack links', { text: '<https://a.co|x>'.repeat(30_000) }],
+    ['code spans', { text: '`a`'.repeat(60_000) }],
+  ] as const) {
+    const started = performance.now();
+    md(body);
+    const took = performance.now() - started;
+    assert.ok(took < 1500, `${label}: converted in ${Math.round(took)} ms`);
+  }
+});

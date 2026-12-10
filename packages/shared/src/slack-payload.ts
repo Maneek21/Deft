@@ -132,10 +132,11 @@ function codeSpans(match: string): string {
 }
 
 /** A link address, rebuilt from the characters HREF_KEEP allows, so it is
- * always read as one address, and with the trigger literal broken. */
+ * always read as one address, and with the trigger literal broken. The
+ * scheme is lowercased: the chat renderer keeps only lowercase ones. */
 function encodeHref(url: string): string {
   let out = '';
-  for (const ch of url) {
+  for (const ch of url.replace(/^[A-Za-z][A-Za-z0-9+.-]*:/, (scheme) => scheme.toLowerCase())) {
     if (HREF_KEEP.test(ch)) out += ch;
     else if (ch === '&') out += '&amp;';
     else {
@@ -163,9 +164,11 @@ function harden(content: string): string {
 }
 
 /** A link this module writes. The label is one line, so a blank line can
- * never split the link. */
+ * never split the link. Split rather than matched with a pattern, so a long
+ * run of spaces costs time in step with its length. */
 function link(label: string, url: string): string {
-  return `[${escapeLiteral(label.replace(/\s*\n\s*/g, ' '))}](${encodeHref(url)})`;
+  const oneLine = label.includes('\n') ? label.split('\n').map((part) => part.trim()).filter(Boolean).join(' ') : label;
+  return `[${escapeLiteral(oneLine)}](${encodeHref(url)})`;
 }
 
 /** Slack mrkdwn emphasis, read from the raw text: *b* → **b**, _i_ → *i*,
@@ -258,23 +261,31 @@ function prosePieces(text: string, pieces: Piece[]): void {
  * space between them, so their backtick runs never merge.
  */
 function renderPieces(pieces: Piece[]): string {
-  let out = '';
-  let literal = '';
+  // Parts go into a list and are joined once; reading the end of a growing
+  // string on every piece would cost time in step with its square.
+  const out: string[] = [];
+  let endsWithBacktick = false;
+  const put = (part: string) => {
+    if (!part) return;
+    out.push(part);
+    endsWithBacktick = part.endsWith('`');
+  };
+  let literal: string[] = [];
   const flush = () => {
-    if (literal) out += styled(literal);
-    literal = '';
+    if (literal.length) put(styled(literal.join('')));
+    literal = [];
   };
   for (const piece of pieces) {
     if ('text' in piece) {
-      literal += piece.text;
+      literal.push(piece.text);
       continue;
     }
     flush();
-    if (out.endsWith('`') && piece.md.startsWith('`')) out += ZWSP;
-    out += piece.md;
+    if (endsWithBacktick && piece.md.startsWith('`')) put(ZWSP);
+    put(piece.md);
   }
   flush();
-  return out;
+  return out.join('');
 }
 
 /** Slack mrkdwn → markdown; code keeps its text, as code spans. */

@@ -260,3 +260,15 @@ test('positive control: a bare web address in text is a link, without the punctu
   assert.match(view.html, /<\/a>\)\.$|<\/a>\)\.<\/p>/);
   assertPlain(view, 'bare address');
 });
+
+test('an address with an uppercase scheme is still a working link', () => {
+  for (const [body, href] of [
+    [{ attachments: [{ title: 'Alert', title_link: 'HTTP://X.EXAMPLE/A' }] }, 'http://X.EXAMPLE/A'],
+    [{ text: '<MAILTO:ops@b.example|ops>' }, 'mailto:ops@b.example'],
+    [{ text: '<Https://ci.example/run/7|run 7>' }, 'https://ci.example/run/7'],
+  ] as const) {
+    const view = shown(body);
+    assertPlain(view, JSON.stringify(body));
+    assert.ok(view.html.includes(`<a href="${href}"`), `${JSON.stringify(body)}: ${view.html}`);
+  }
+});
