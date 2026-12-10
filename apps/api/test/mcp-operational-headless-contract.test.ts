@@ -91,8 +91,9 @@ test('operational headless scopes are accepted without weakening default read gr
     'read:tasks',
     'read:messages',
     'read:calendar',
+    'read:modules',
   ]);
-  assert.equal(normalizeScopes(undefined).includes('read:modules'), false);
+  assert.equal(normalizeScopes(undefined).includes('write:modules'), false);
   assert.deepEqual(normalizeScopes('read:modules write:modules'), [
     'read:modules',
     'write:modules',
@@ -168,7 +169,13 @@ test('scope-less OAuth clients get a read-safe default with explicit access choi
     'read:workspace read:wiki read:tasks read:messages read:calendar',
     { client_name: 'ChatGPT' },
   );
-  assert.deepEqual(legacyChatGpt.scopes, [...REMOTE_MCP_DEFAULT_READ_SCOPES]);
+  assert.deepEqual(legacyChatGpt.scopes, [
+    'read:workspace',
+    'read:wiki',
+    'read:tasks',
+    'read:messages',
+    'read:calendar',
+  ]);
   assert.deepEqual(legacyChatGpt.availableScopes, [...REMOTE_MCP_AUTHORIZATION_SCOPES]);
   assert.equal(legacyChatGpt.mode, 'deft-choice');
 

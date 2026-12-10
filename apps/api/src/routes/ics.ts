@@ -12,12 +12,12 @@ import { assignedToUserSql } from '../lib/my-tasks.js';
 import { liveHumanCalendarEventCondition } from '../lib/calendar-event-visibility.js';
 import { PublicFetchError, calendarFeedFetchUrl, fetchCalendarFeedText, isAllowedCalendarFeedAddress } from '../lib/public-http-fetch.js';
 import { WorkspaceLimitError, limitResponse } from '../lib/workspace-limits.js';
+import { icsFeedLimiter, type IcsFeedRateLimiter } from '../middleware/rate-limit.js';
 
 // Two routers: one public (the feed) mounted before authMiddleware, one
 // authenticated for management. Both export from the same module so the
 // surface is easy to find.
 
-export const icsPublicRoutes = new Hono();
 export const icsRoutes = new Hono();
 
 // Any failure in these handlers is answered and logged without the error
@@ -50,7 +50,10 @@ function publicApiBase(c: { req: { url: string } }): string {
 // Returns a text/calendar VCALENDAR with the user's tasks-with-due-dates and
 // ICS-ingested events. Subscribed clients (Apple/Google/Outlook) re-fetch on
 // their own schedule; we never push.
-icsPublicRoutes.get('/feed/:token', guarded('GET /feed', async (c) => {
+export function createIcsPublicRoutes(limiter: IcsFeedRateLimiter = icsFeedLimiter): Hono {
+  const publicRoutes = new Hono();
+  publicRoutes.use('/feed/*', limiter.middleware);
+  publicRoutes.get('/feed/:token', guarded('GET /feed', async (c) => {
   const token = c.req.param('token');
   if (!token || token.length < 16) {
     return c.text('Not found', 404);
@@ -70,6 +73,8 @@ icsPublicRoutes.get('/feed/:token', guarded('GET /feed', async (c) => {
     .where(and(eq(icsPublishTokens.token, token), isNull(icsPublishTokens.revoked_at)))
     .limit(1);
   if (!feed) return c.text('Not found', 404);
+  const limited = limiter.consumeValidToken(c, token);
+  if (limited) return limited;
   const user = { id: feed.id, name: feed.name };
   const orgId = feed.org_id;
 
@@ -166,7 +171,11 @@ icsPublicRoutes.get('/feed/:token', guarded('GET /feed', async (c) => {
       'Cache-Control': 'private, no-store',
     },
   });
-}));
+  }));
+  return publicRoutes;
+}
+
+export const icsPublicRoutes = createIcsPublicRoutes();
 
 // ─── Authenticated management ────────────────────────────────────────────────
 

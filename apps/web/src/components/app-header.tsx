@@ -106,7 +106,7 @@ export function AppHeader({
           {unreadNotifCount > 0 && (
             <div
               className="absolute -top-0.5 -right-0.5 min-w-[16px] h-[16px] rounded-full flex items-center justify-center text-[9px] font-bold text-white px-0.5"
-              style={{ background: 'var(--status-red)' }}
+              style={{ background: 'var(--danger-fill)' }}
             >
               {unreadNotifCount > 99 ? '99+' : unreadNotifCount}
             </div>

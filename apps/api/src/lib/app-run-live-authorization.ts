@@ -71,6 +71,7 @@ import type {
   AppRunTransaction,
 } from './app-run-repository.js';
 import { canonicalMcpToolName, isMcpToolEnabled } from './mcp-tool-identity.js';
+import { isAgentToolDisabled } from './agent-tool-policy.js';
 import { digestAppGrantValue } from './app-grant-service.js';
 import { isConnectedAppProtocolVersion } from './app-connected-contract.js';
 import {
@@ -1829,9 +1830,9 @@ export class PostgresAppRunLiveAuthorization implements AppRunExecutionAuthorize
       if (!(employee.mcp_connection_ids ?? []).includes(connection.id)) {
         throw new Error('APP_RUN_AUTHORIZATION_STALE');
       }
-      if ((employee.disabled_tools ?? []).some(
-        (name) => canonicalMcpToolName(name) === input.operation_name,
-      )) throw new Error('APP_RUN_AUTHORIZATION_STALE');
+      if (isAgentToolDisabled(employee.disabled_tools, input.operation_name, {}, { source: 'external' })) {
+        throw new Error('APP_RUN_AUTHORIZATION_STALE');
+      }
       add({
         authority_kind: 'assignment',
         authority_id: `${employee.id}:${connection.id}`,

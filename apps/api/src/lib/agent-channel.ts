@@ -2,6 +2,7 @@ import { randomBytes } from 'node:crypto';
 import bcrypt from 'bcryptjs';
 import { and, desc, eq, gt, inArray, isNotNull, isNull, notInArray, sql, type SQL, type SQLWrapper } from 'drizzle-orm';
 import { db } from './db.js';
+import { employeeNotPostingOnlyCondition } from './agent-posting-only.js';
 import {
   agentChannelConnections,
   agentChannelCursors,
@@ -47,9 +48,9 @@ export const AGENT_CHANNEL_AUTONOMOUS_REQUIRED_RUNTIME_CAPABILITIES = [
   'accepted_event_rehydration_v1',
 ] as const;
 export type AgentChannelAdapterMode = 'supervised_runtime' | 'autonomous_platform';
-export const DEFT_RELEASE_VERSION = process.env.DEFT_RELEASE_VERSION || '0.3.0-preview.164';
+export const DEFT_RELEASE_VERSION = process.env.DEFT_RELEASE_VERSION || '0.3.0-preview.166';
 export const DEFT_BUILD_COMMIT = process.env.DEFT_BUILD_COMMIT || process.env.VCS_REF || 'unknown';
-export const DEFT_SCHEMA_HEAD = '0.3.0-preview.154';
+export const DEFT_SCHEMA_HEAD = '0.3.0-preview.163';
 export const AGENT_CHANNEL_DEFAULT_LEASE_MS = 120_000;
 export const AGENT_CHANNEL_MIN_LEASE_MS = 30_000;
 export const AGENT_CHANNEL_MAX_LEASE_MS = 600_000;
@@ -332,8 +333,20 @@ export async function publishAgentChannelEvent(input: PublishAgentChannelEventIn
     }
   }
 
-  const id = crypto.randomUUID();
   const exec = input.executor ?? db;
+  // A "Post messages only" employee gets no events (lib/agent-posting-only.ts).
+  const [recipient] = await exec
+    .select({ id: agentEmployees.id })
+    .from(agentEmployees)
+    .where(and(
+      eq(agentEmployees.id, input.employeeId),
+      eq(agentEmployees.org_id, input.orgId),
+      employeeNotPostingOnlyCondition(),
+    ))
+    .limit(1);
+  if (!recipient) return { event: null, created: false };
+
+  const id = crypto.randomUUID();
   const insertRows = await exec
     .insert(agentChannelEvents)
     .values({

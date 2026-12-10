@@ -2,7 +2,8 @@
  * Phase 4 — memory_update MCP tool.
  *
  * Logic:
- *   1. Look up the page by slug + org_id + not-deleted.
+ *   1. Look up the page by slug + org_id + not-deleted. A space page the
+ *      employee cannot reach through its space is answered as not found.
  *   2. Reject if the page belongs to a different employee (cross-employee
  *      isolation). Org-scoped pages are shared knowledge even when
  *      agent_employee_id is retained for audit.
@@ -30,6 +31,32 @@ import {
 } from '../agent-approval.js';
 import { invalidatePlatformContextCacheFor } from './context.js';
 import { generateReceipt } from '../receipts.js';
+import { employeeCanAccessSpace } from './employee-space-access.js';
+
+type Executor = Pick<typeof db, 'select'>;
+
+const pageNotFound = (slug: string) => `memory_update: page "${slug}" not found`;
+
+/**
+ * A space page is reached through its space, as reading it is: the employee
+ * must be able to open the space (employee-space-access.ts). A space page
+ * with no space belongs to whoever wrote it. Other scopes are judged by the
+ * ownership rules below. A page the employee cannot reach is answered as
+ * not found, so the answer does not tell it apart from a missing page.
+ */
+async function employeeReachesPage(
+  page: { scope: string; space_id: string | null; agent_employee_id: string | null; user_id: string | null },
+  ctx: ToolContext,
+  shadowUserId: string | null,
+  options: { executor?: Executor; lock?: boolean } = {},
+): Promise<boolean> {
+  if (page.scope !== 'space') return true;
+  if (!page.space_id) {
+    return page.agent_employee_id === ctx.employee_id
+      || (shadowUserId !== null && page.user_id === shadowUserId);
+  }
+  return employeeCanAccessSpace(ctx.employee_id, ctx.org_id, page.space_id, options);
+}
 
 export type MemoryUpdateArgs = {
   caller_employee_slug: string;
@@ -86,90 +113,98 @@ export async function executeMemoryUpdate(
   }
 
   try {
-    const [page] = await db
-      .select({
-        id: wikiPages.id,
-        agent_employee_id: wikiPages.agent_employee_id,
-        user_id: wikiPages.user_id,
-        title: wikiPages.title,
-        scope: wikiPages.scope,
-        version: wikiPages.version,
-      })
-      .from(wikiPages)
-      .where(
-        and(
-          eq(wikiPages.slug, args.slug),
-          eq(wikiPages.org_id, ctx.org_id),
-          eq(wikiPages.is_deleted, false),
-        ),
-      )
-      .limit(1);
-
-    if (!page) {
-      return errorResult(`memory_update: page "${args.slug}" not found`);
-    }
-
-    const guardError = memoryUpdateApprovalGuardError(
-      page,
-      args._approval_guard,
-    );
-    if (guardError) return errorResult(guardError);
-
     const shadowUserId = await getShadowUserIdForEmployee(ctx.employee_id);
-    if (page.scope === 'user') {
-      const ownedByEmployee = page.agent_employee_id === ctx.employee_id;
-      const ownedByShadowUser = page.user_id === shadowUserId;
-      if (!ownedByEmployee && !ownedByShadowUser) {
-        return errorResult(
-          `memory_update: cannot update another user's memory (page is owned by a different user or employee)`,
-        );
+    // The space check and the write share one transaction, and the check
+    // holds the space and membership rows, so a removal from the space
+    // either comes first (and is refused here) or waits for the write.
+    const outcome = await db.transaction(async (tx): Promise<{ error: string } | { pageId: string; isPromotion: boolean }> => {
+      const [page] = await tx
+        .select({
+          id: wikiPages.id,
+          agent_employee_id: wikiPages.agent_employee_id,
+          user_id: wikiPages.user_id,
+          title: wikiPages.title,
+          scope: wikiPages.scope,
+          space_id: wikiPages.space_id,
+          version: wikiPages.version,
+        })
+        .from(wikiPages)
+        .where(
+          and(
+            eq(wikiPages.slug, args.slug),
+            eq(wikiPages.org_id, ctx.org_id),
+            eq(wikiPages.is_deleted, false),
+          ),
+        )
+        .limit(1)
+        // The page row first, then its space (employeeCanAccessSpace): a move
+        // to another space waits for this update, or is seen by the check.
+        .for('no key update');
+
+      if (!page || !(await employeeReachesPage(page, ctx, shadowUserId, { executor: tx, lock: true }))) {
+        return { error: pageNotFound(args.slug) };
       }
-    } else if (
-      page.scope !== 'org' &&
-      page.agent_employee_id !== null &&
-      page.agent_employee_id !== ctx.employee_id
-    ) {
-      return errorResult(
-        `memory_update: cannot update another employee's memory (page is owned by a different employee)`,
+
+      const guardError = memoryUpdateApprovalGuardError(
+        page,
+        args._approval_guard,
       );
-    }
+      if (guardError) return { error: guardError };
 
-    const isPromotion = args.patch.scope === 'org' && page.scope !== 'org';
+      if (page.scope === 'user') {
+        const ownedByEmployee = page.agent_employee_id === ctx.employee_id;
+        const ownedByShadowUser = page.user_id === shadowUserId;
+        if (!ownedByEmployee && !ownedByShadowUser) {
+          return { error: `memory_update: cannot update another user's memory (page is owned by a different user or employee)` };
+        }
+      } else if (
+        page.scope !== 'org' &&
+        page.agent_employee_id !== null &&
+        page.agent_employee_id !== ctx.employee_id
+      ) {
+        return { error: `memory_update: cannot update another employee's memory (page is owned by a different employee)` };
+      }
 
-    const setFragments: ReturnType<typeof sql>[] = [];
-    if (typeof args.patch.title === 'string') {
-      setFragments.push(sql`title = ${args.patch.title}`);
-    }
-    if (typeof args.patch.body === 'string') {
-      setFragments.push(sql`content = ${args.patch.body}`);
-      setFragments.push(sql`summary = ${args.patch.body.slice(0, 240)}`);
-    }
-    if (typeof args.patch.confidence === 'number') {
-      const c = Math.max(0, Math.min(1, args.patch.confidence));
-      setFragments.push(sql`confidence = ${c}`);
-    }
-    if (isPromotion) {
-      setFragments.push(sql`scope = 'org'`);
-      setFragments.push(sql`agent_employee_id = NULL`);
-    }
-    setFragments.push(sql`updated_at = now()`);
-    setFragments.push(sql`version = version + 1`);
+      const isPromotion = args.patch.scope === 'org' && page.scope !== 'org';
 
-    const setClause = sql.join(setFragments, sql`, `);
+      const setFragments: ReturnType<typeof sql>[] = [];
+      if (typeof args.patch.title === 'string') {
+        setFragments.push(sql`title = ${args.patch.title}`);
+      }
+      if (typeof args.patch.body === 'string') {
+        setFragments.push(sql`content = ${args.patch.body}`);
+        setFragments.push(sql`summary = ${args.patch.body.slice(0, 240)}`);
+      }
+      if (typeof args.patch.confidence === 'number') {
+        const c = Math.max(0, Math.min(1, args.patch.confidence));
+        setFragments.push(sql`confidence = ${c}`);
+      }
+      if (isPromotion) {
+        setFragments.push(sql`scope = 'org'`);
+        setFragments.push(sql`agent_employee_id = NULL`);
+      }
+      setFragments.push(sql`updated_at = now()`);
+      setFragments.push(sql`version = version + 1`);
 
-    await db.execute(sql`
-      UPDATE wiki_pages SET ${setClause}
-      WHERE id = ${page.id}
-    `);
+      const setClause = sql.join(setFragments, sql`, `);
 
-    // Refresh search_vector so memory_recall sees the edit.
-    await db.execute(sql`
-      UPDATE wiki_pages SET search_vector =
-        setweight(to_tsvector('english', COALESCE(title, '')), 'A') ||
-        setweight(to_tsvector('english', COALESCE(summary, '')), 'B') ||
-        setweight(to_tsvector('english', COALESCE(content, '')), 'C')
-      WHERE id = ${page.id}
-    `);
+      await tx.execute(sql`
+        UPDATE wiki_pages SET ${setClause}
+        WHERE id = ${page.id}
+      `);
+
+      // Refresh search_vector so memory_recall sees the edit.
+      await tx.execute(sql`
+        UPDATE wiki_pages SET search_vector =
+          setweight(to_tsvector('english', COALESCE(title, '')), 'A') ||
+          setweight(to_tsvector('english', COALESCE(summary, '')), 'B') ||
+          setweight(to_tsvector('english', COALESCE(content, '')), 'C')
+        WHERE id = ${page.id}
+      `);
+      return { pageId: page.id, isPromotion };
+    });
+    if ('error' in outcome) return errorResult(outcome.error);
+    const { isPromotion } = outcome;
 
     invalidatePlatformContextCacheFor(ctx.employee_id);
 
@@ -252,6 +287,7 @@ export async function memoryUpdate(
         agent_employee_id: wikiPages.agent_employee_id,
         user_id: wikiPages.user_id,
         scope: wikiPages.scope,
+        space_id: wikiPages.space_id,
         version: wikiPages.version,
       })
       .from(wikiPages)
@@ -264,11 +300,13 @@ export async function memoryUpdate(
       )
       .limit(1);
 
-    if (!page) {
-      return errorResult(`memory_update: page "${args.slug}" not found`);
+    // Checked before anything is queued, so no approval is asked for a page
+    // the employee cannot reach; the executor checks again when it runs.
+    const shadowUserId = await getShadowUserIdForEmployee(ctx.employee_id);
+    if (!page || !(await employeeReachesPage(page, ctx, shadowUserId))) {
+      return errorResult(pageNotFound(args.slug));
     }
 
-    const shadowUserId = await getShadowUserIdForEmployee(ctx.employee_id);
     if (page.scope === 'user') {
       const ownedByEmployee = page.agent_employee_id === ctx.employee_id;
       const ownedByShadowUser = page.user_id === shadowUserId;

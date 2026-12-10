@@ -34,6 +34,7 @@ export {
   toConnectionConfig,
 } from './mcp-runtime.js';
 import { isPausedStart } from './paused-start.js';
+import { isPostMessagesOnly } from './agent-posting-only.js';
 
 export const MAX_MCP_PROVIDER_DESCRIPTION_CHARS = 1_000;
 const MAX_MCP_SCHEMA_ANNOTATION_CHARS = 500;
@@ -238,6 +239,8 @@ export async function getMCPToolsForAgent(
     if (!employee?.is_active || employee.is_deleted) return [];
     const allowedIds = new Set(employee.mcp_connection_ids ?? []);
     activeConnections = activeConnections.filter((c) => allowedIds.has(c.id));
+    // A "Post messages only" employee gets no connector tools (lib/agent-posting-only.ts).
+    if (isPostMessagesOnly(employee.disabled_tools)) return [];
     employeeDisabledTools = new Set((employee.disabled_tools ?? []).map(canonicalMcpToolName));
   }
 
