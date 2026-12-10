@@ -272,6 +272,7 @@ jobs:
           src/components/documents/pending-comment-preview.test.tsx
           src/lib/editor/agent-highlights.test.ts
           src/components/native-reference-chip.test.tsx
+          src/components/native-mention-markdown-document.test.tsx
           src/lib/editor/suggestion-preview.test.ts
           src/lib/agent-edit-undo.test.ts
           src/components/documents/agent-edit-setting.test.tsx
