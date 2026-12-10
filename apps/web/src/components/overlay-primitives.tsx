@@ -1,9 +1,12 @@
 'use client';
 
 import {
+  createContext,
+  Fragment,
   ReactNode,
   RefObject,
   useCallback,
+  useContext,
   useEffect,
   useId,
   useMemo,
@@ -13,6 +16,7 @@ import {
   type KeyboardEvent as ReactKeyboardEvent,
 } from 'react';
 import { createPortal } from 'react-dom';
+import { Check } from 'lucide-react';
 import { placeChatMenu } from '@/lib/chat-menu-placement';
 
 function useMounted() {
@@ -41,6 +45,107 @@ export function useBodyScrollLock(open: boolean) {
   }, [open]);
 }
 
+// Open overlays form a stack, newest on top (U8): a menu opened inside a
+// dialog sits above it. Only the top layer handles Escape (if it doesn't close
+// on Escape, nothing does), and a pointerdown closes a layer only when it lands
+// outside that layer and outside every layer above it (those are its children,
+// often portaled outside its DOM). One document listener of each kind serves
+// the whole stack.
+// A child always sits above its parent, whatever order they register in: each
+// overlay gives its layer to the overlays rendered inside it through
+// OverlayParentContext (context crosses portals), and a layer that registers
+// after one of its descendants (a dialog opening with a menu inside it already
+// open: React runs the child's effects first) goes in below that descendant.
+export type OverlayLayerConfig = {
+  onClose: () => void;
+  refs: RefObject<HTMLElement | null>[];
+  closeOnOutside: boolean;
+  closeOnEscape: boolean;
+};
+export type OverlayLayer = { config: OverlayLayerConfig; parent?: OverlayLayer | null };
+
+const OverlayParentContext = createContext<OverlayLayer | null>(null);
+
+/** Whether `ancestor` is `layer`'s parent, or its parent's parent, and so on. */
+function descendsFrom(layer: OverlayLayer, ancestor: OverlayLayer): boolean {
+  const seen = new Set<OverlayLayer>();
+  for (let current = layer.parent ?? null; current && !seen.has(current); current = current.parent ?? null) {
+    if (current === ancestor) return true;
+    seen.add(current);
+  }
+  return false;
+}
+
+export function createOverlayStack() {
+  const layers: OverlayLayer[] = [];
+  const contains = (layer: OverlayLayer, target: Node) => layer.config.refs.some((ref) => ref.current?.contains(target));
+  return {
+    /** Adds a layer on top, or below the lowest of its descendants already open. */
+    push(layer: OverlayLayer) {
+      const at = layers.indexOf(layer);
+      if (at >= 0) layers.splice(at, 1);
+      const firstDescendant = layers.findIndex((open) => descendsFrom(open, layer));
+      if (firstDescendant >= 0) layers.splice(firstDescendant, 0, layer);
+      else layers.push(layer);
+    },
+    /** The open layers, bottom first (for tests). */
+    order: (): readonly OverlayLayer[] => [...layers],
+    remove(layer: OverlayLayer) {
+      const at = layers.indexOf(layer);
+      if (at >= 0) layers.splice(at, 1);
+    },
+    size: () => layers.length,
+    /** The layer Escape closes: the top one, or none when the top one ignores Escape. */
+    escapeTarget(): OverlayLayer | null {
+      const top = layers[layers.length - 1];
+      return top && top.config.closeOnEscape ? top : null;
+    },
+    /** The layers a pointerdown on `target` closes, top first. */
+    outsideTargets(target: Node): OverlayLayer[] {
+      const closing: OverlayLayer[] = [];
+      for (let i = layers.length - 1; i >= 0; i -= 1) {
+        const layer = layers[i]!;
+        // Inside this layer: neither it nor any layer below it (its parents) closes.
+        if (contains(layer, target)) break;
+        if (layer.config.closeOnOutside) closing.push(layer);
+      }
+      return closing;
+    },
+  };
+}
+
+const overlayStack = createOverlayStack();
+
+function handleStackPointerDown(event: PointerEvent) {
+  const target = event.target as Node | null;
+  if (!target) return;
+  for (const layer of overlayStack.outsideTargets(target)) layer.config.onClose();
+}
+
+function handleStackKeyDown(event: KeyboardEvent) {
+  if (event.key !== 'Escape') return;
+  const layer = overlayStack.escapeTarget();
+  if (!layer) return;
+  event.preventDefault();
+  layer.config.onClose();
+}
+
+function pushOverlayLayer(layer: OverlayLayer) {
+  if (overlayStack.size() === 0) {
+    document.addEventListener('pointerdown', handleStackPointerDown);
+    document.addEventListener('keydown', handleStackKeyDown);
+  }
+  overlayStack.push(layer);
+}
+
+function popOverlayLayer(layer: OverlayLayer) {
+  overlayStack.remove(layer);
+  if (overlayStack.size() === 0) {
+    document.removeEventListener('pointerdown', handleStackPointerDown);
+    document.removeEventListener('keydown', handleStackKeyDown);
+  }
+}
+
 export function useOverlayDismiss({
   open,
   onClose,
@@ -53,32 +158,29 @@ export function useOverlayDismiss({
   refs: RefObject<HTMLElement | null>[];
   closeOnOutside?: boolean;
   closeOnEscape?: boolean;
-}) {
+}): OverlayLayer {
+  const parent = useContext(OverlayParentContext);
+  // One stable object per overlay: its identity is the layer on the stack and its children's parent.
+  const [layer] = useState<OverlayLayer>(() => ({ config: { onClose, refs, closeOnOutside, closeOnEscape }, parent }));
+  // The latest handlers, refs and parent, kept after each render (declared
+  // before the push below, so a layer opening in this commit is pushed with them).
+  useEffect(() => {
+    layer.config = { onClose, refs, closeOnOutside, closeOnEscape };
+    layer.parent = parent;
+  });
+  // Keyed only on `open`: a re-render never moves a layer to the top.
   useEffect(() => {
     if (!open) return;
-
-    const handlePointerDown = (event: PointerEvent) => {
-      if (!closeOnOutside) return;
-      const target = event.target as Node;
-      if (refs.some((ref) => ref.current?.contains(target))) return;
-      onClose();
-    };
-
-    const handleKeyDown = (event: KeyboardEvent) => {
-      if (closeOnEscape && event.key === 'Escape') {
-        event.preventDefault();
-        onClose();
-      }
-    };
-
-    document.addEventListener('pointerdown', handlePointerDown);
-    document.addEventListener('keydown', handleKeyDown);
-    return () => {
-      document.removeEventListener('pointerdown', handlePointerDown);
-      document.removeEventListener('keydown', handleKeyDown);
-    };
-  }, [closeOnEscape, closeOnOutside, onClose, open, refs]);
+    pushOverlayLayer(layer);
+    return () => popOverlayLayer(layer);
+  }, [layer, open]);
+  // The overlay renders its content inside <OverlayParentContext.Provider value={layer}>.
+  return layer;
 }
+
+/** z-index for an overlay opened from inside a modal (AppDialog is z-100), so it shows above it. */
+const NESTED_OVERLAY_Z = 110;
+const insideModal = (element: HTMLElement | null | undefined) => !!element?.closest('[aria-modal="true"]');
 
 function useReturnFocus(open: boolean, anchorRef?: RefObject<HTMLElement | null>) {
   const lastOpen = useRef(false);
@@ -91,9 +193,14 @@ function useReturnFocus(open: boolean, anchorRef?: RefObject<HTMLElement | null>
     if (!lastOpen.current) return;
     lastOpen.current = false;
     requestAnimationFrame(() => {
+      const active = document.activeElement;
       // A menu can open a modal while closing. Its return-focus callback must
       // not move focus back out of that newly opened dialog.
-      if (document.activeElement?.closest('[aria-modal="true"]')) return;
+      if (active?.closest('[aria-modal="true"]')) return;
+      // Return focus only when it was lost with the overlay (its focused item
+      // was removed, leaving the body). If focus already moved on, to a
+      // control the user clicked or tabbed to before this frame, leave it.
+      if (active && active !== document.body && active !== document.documentElement) return;
       anchorRef?.current?.focus?.();
     });
   }, [anchorRef, open]);
@@ -149,19 +256,25 @@ export function AppDialog({
   footer,
   width = 420,
   presentation = 'dialog',
+  placement = 'side',
   danger = false,
   initialFocusRef,
   returnFocusRef,
+  titleHint,
 }: {
   open?: boolean;
   onClose: () => void;
   title?: string;
+  /** The heading's `title` attribute: the full text when `title` is shortened. */
+  titleHint?: string;
   description?: string;
   children: ReactNode;
   headerActions?: ReactNode;
   footer?: ReactNode;
   width?: number;
   presentation?: 'dialog' | 'editor';
+  /** An editor's place above sm: docked at the bottom right (the default), or centred (polish2 P8: the template gallery). */
+  placement?: 'side' | 'center';
   danger?: boolean;
   initialFocusRef?: RefObject<HTMLElement | null>;
   returnFocusRef?: RefObject<HTMLElement | null>;
@@ -172,7 +285,7 @@ export function AppDialog({
   const descriptionId = useId();
 
   useBodyScrollLock(open);
-  useOverlayDismiss({ open, onClose, refs: [panelRef], closeOnOutside: false });
+  const layer = useOverlayDismiss({ open, onClose, refs: [panelRef], closeOnOutside: false });
 
   useEffect(() => {
     if (!mounted || !open) return;
@@ -199,7 +312,8 @@ export function AppDialog({
   if (!mounted || !open) return null;
 
   return createPortal(
-    <div className={`fixed inset-0 z-[100] flex ${presentation === 'editor' ? 'items-stretch justify-center sm:items-end sm:justify-end sm:p-6' : 'items-center justify-center px-4 py-6'}`}>
+    <OverlayParentContext.Provider value={layer}>
+    <div className={`fixed inset-0 z-[100] flex ${presentation === 'editor' ? `items-stretch justify-center sm:p-6 ${placement === 'center' ? 'sm:items-center' : 'sm:items-end sm:justify-end'}` : 'items-center justify-center px-4 py-6'}`}>
       <AppBackdrop onClose={onClose} subtle={presentation === 'editor'} />
       <div
         ref={panelRef}
@@ -222,7 +336,7 @@ export function AppDialog({
           <div className="relative flex-shrink-0 px-5 pt-5">
             <div className="flex min-w-0 flex-wrap items-center justify-between gap-x-3 gap-y-1">
             {title && (
-              <h2 id={titleId} className="min-w-0 text-[0.9375rem] font-semibold" style={{ color: danger ? 'var(--danger)' : 'var(--on-surface)' }}>
+              <h2 id={titleId} title={titleHint} className="min-w-0 text-[0.9375rem] font-semibold" style={{ color: danger ? 'var(--danger)' : 'var(--on-surface)' }}>
                 {title}
               </h2>
             )}
@@ -242,7 +356,8 @@ export function AppDialog({
           </div>
         )}
       </div>
-    </div>,
+    </div>
+    </OverlayParentContext.Provider>,
     document.body,
   );
 }
@@ -254,6 +369,8 @@ export function AppBottomSheet({
   children,
   footer,
   mobileOnly = false,
+  raised = false,
+  titleHidden = false,
 }: {
   open: boolean;
   onClose: () => void;
@@ -261,13 +378,20 @@ export function AppBottomSheet({
   children: ReactNode;
   footer?: ReactNode;
   mobileOnly?: boolean;
+  /** Opened from inside a modal (a MenuSelect in an AppDialog on a phone): shows above it. */
+  raised?: boolean;
+  /**
+   * The title names the sheet for assistive technology but isn't drawn, for a sheet whose content already shows it
+   * (DOCS-UI polish3 P18: the document panel's selected tab).
+   */
+  titleHidden?: boolean;
 }) {
   const mounted = useMounted();
   const panelRef = useRef<HTMLDivElement>(null);
   const titleId = useId();
 
   useBodyScrollLock(open);
-  useOverlayDismiss({ open, onClose, refs: [panelRef], closeOnOutside: false });
+  const layer = useOverlayDismiss({ open, onClose, refs: [panelRef], closeOnOutside: false });
 
   useEffect(() => {
     if (!open) return;
@@ -277,7 +401,8 @@ export function AppBottomSheet({
   if (!mounted || !open) return null;
 
   return createPortal(
-    <div className={`fixed inset-0 z-[90] flex items-end ${mobileOnly ? 'md:hidden' : ''}`}>
+    <OverlayParentContext.Provider value={layer}>
+    <div className={`fixed inset-0 ${raised ? 'z-[110]' : 'z-[90]'} flex items-end ${mobileOnly ? 'md:hidden' : ''}`}>
       <AppBackdrop onClose={onClose} subtle />
       <div
         ref={panelRef}
@@ -295,14 +420,15 @@ export function AppBottomSheet({
       >
         <div className="mx-auto mt-2 h-1 w-10 rounded-full" style={{ background: 'var(--outline-variant)' }} />
         {title && (
-          <div id={titleId} className="px-4 pb-2 pt-3 text-[0.8125rem] font-semibold" style={{ color: 'var(--on-surface-variant)' }}>
+          <div id={titleId} className={titleHidden ? 'sr-only' : 'px-4 pb-2 pt-3 text-[0.8125rem] font-semibold'} style={{ color: 'var(--on-surface-variant)' }}>
             {title}
           </div>
         )}
         <div className="max-h-[60vh] overflow-y-auto px-2 pb-2">{children}</div>
         {footer && <div className="px-4 pb-2 pt-2">{footer}</div>}
       </div>
-    </div>,
+    </div>
+    </OverlayParentContext.Provider>,
     document.body,
   );
 }
@@ -363,7 +489,7 @@ export function AnchoredOverlay({
         bottom: (visual?.offsetTop ?? 0) + (visual?.height ?? window.innerHeight),
         right: (visual?.offsetLeft ?? 0) + (visual?.width ?? window.innerWidth) };
       const measured = placeChatMenu(anchorRef.current.getBoundingClientRect(), viewportRef.current.getBoundingClientRect(), viewport, width, panelRef.current?.scrollHeight ?? 0);
-      setStyle({ position: 'fixed', ...measured, overscrollBehavior: 'contain' });
+      setStyle({ position: 'fixed', ...measured, overscrollBehavior: 'contain', ...(insideModal(anchorRef.current) ? { zIndex: NESTED_OVERLAY_Z } : {}) });
       return;
     }
     const next = getAnchoredPosition(anchorRef.current, width, side, align);
@@ -374,11 +500,12 @@ export function AnchoredOverlay({
       top: next.top,
       transform: next.transform,
       maxHeight: next.maxHeight,
+      ...(insideModal(anchorRef.current) ? { zIndex: NESTED_OVERLAY_Z } : {}),
     });
   }, [align, anchorRef, side, width, viewportRef]);
 
   useReturnFocus(open, anchorRef);
-  useOverlayDismiss({ open, onClose, refs: [panelRef, anchorRef], closeOnOutside: true });
+  const layer = useOverlayDismiss({ open, onClose, refs: [panelRef, anchorRef], closeOnOutside: true });
 
   useEffect(() => {
     if (!open) return;
@@ -413,7 +540,7 @@ export function AnchoredOverlay({
         ...style,
       }}
     >
-      {children}
+      <OverlayParentContext.Provider value={layer}>{children}</OverlayParentContext.Provider>
     </div>,
     document.body,
   );
@@ -425,6 +552,9 @@ export type AppMenuItem = {
   icon?: ReactNode;
   danger?: boolean;
   disabled?: boolean;
+  checked?: boolean;
+  description?: string;
+  separatorBefore?: boolean;
 };
 
 export function AppMenu({
@@ -444,8 +574,13 @@ export function AppMenu({
   width?: number;
   ariaLabel?: string;
 }) {
+  useReturnFocus(open, anchorRef);
+  const menuId = useId();
   const itemRefs = useRef<Array<HTMLButtonElement | null>>([]);
   const [isMobile, setIsMobile] = useState(false);
+  const [raised, setRaised] = useState(false);
+  // A menu opened from inside a dialog shows above it.
+  useEffect(() => { if (open) setRaised(insideModal(anchorRef.current)); }, [anchorRef, open]);
 
   useEffect(() => {
     const check = () => setIsMobile(window.innerWidth < 768);
@@ -465,11 +600,24 @@ export function AppMenu({
           {header}
         </div>
       )}
-      {items.map((item, index) => (
+      {items.map((item, index) => {
+        // An item's description describes it and never names it (CONN-B2 fix round 3): the button is
+        // labelled by its label alone and described by a hidden copy of the description outside it, so its
+        // accessible name and its text are the label. The description shows as the label's second line,
+        // drawn from a data attribute, so nothing changes on screen.
+        const labelId = `${menuId}-item-${index}-label`;
+        const descriptionId = `${menuId}-item-${index}-description`;
+        return (
+        <Fragment key={index}>
+        {item.separatorBefore && <div role="separator" className="my-1 h-px" style={{ background: 'var(--outline-variant)' }}/>}
+        {item.description && <span id={descriptionId} hidden>{item.description}</span>}
         <button
-          key={index}
+          type="button"
           ref={(node) => { itemRefs.current[index] = node; }}
-          role="menuitem"
+          role={item.checked === undefined ? 'menuitem' : 'menuitemradio'}
+          aria-checked={item.checked}
+          aria-labelledby={item.description ? labelId : undefined}
+          aria-describedby={item.description ? descriptionId : undefined}
           disabled={item.disabled}
           onClick={async () => {
             if (item.disabled) return;
@@ -485,19 +633,25 @@ export function AppMenu({
             const next=event.key==='Home'?0:event.key==='End'?enabled.length-1:(current+step+enabled.length)%enabled.length;
             enabled[next]?.focus();
           }}
-          className="deft-menu-item mx-1 flex w-[calc(100%-0.5rem)] items-center gap-2.5 px-3 py-2 text-left text-[0.8125rem] outline-none disabled:cursor-not-allowed disabled:opacity-45"
+          className="deft-menu-item deft-control mx-1 flex w-[calc(100%-0.5rem)] items-center gap-2.5 px-3 py-2 text-left text-[0.8125rem] outline-none disabled:cursor-not-allowed disabled:opacity-45"
           style={item.danger ? { color: 'var(--danger)' } : undefined}
         >
-          {item.icon && <span className="flex-shrink-0">{item.icon}</span>}
-          <span className="min-w-0 flex-1 truncate">{item.label}</span>
+          {(item.checked !== undefined || item.icon) && <span className={item.checked !== undefined ? 'flex w-[14px] shrink-0 items-center justify-center' : 'flex-shrink-0'}>{item.checked ? <Check size={14} aria-hidden="true"/> : item.icon}</span>}
+          <span className="min-w-0 flex-1">
+            <span id={item.description ? labelId : undefined} className="block truncate">{item.label}</span>
+            {item.description && <span aria-hidden="true" data-description={item.description}
+              className="block text-[12px] after:content-[attr(data-description)]" style={{ color: 'var(--on-surface-variant)' }}/>}
+          </span>
         </button>
-      ))}
+        </Fragment>
+        );
+      })}
     </div>
-  ), [ariaLabel, focusMenu, header, isMobile, items, onClose]);
+  ), [ariaLabel, focusMenu, header, isMobile, items, menuId, onClose]);
 
   if (isMobile) {
     return (
-      <AppBottomSheet open={open} onClose={onClose} title={ariaLabel}>
+      <AppBottomSheet open={open} onClose={onClose} title={ariaLabel} raised={raised}>
         {content}
       </AppBottomSheet>
     );
