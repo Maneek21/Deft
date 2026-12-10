@@ -173,6 +173,7 @@ jobs:
         run: >-
           pnpm --filter @deft/web exec tsx --test
           src/lib/huddle-state.test.ts
+          src/lib/chat-drafts.test.ts
           src/lib/content-security-policy.test.ts
           src/lib/theme-first-paint.test.ts
           src/lib/socket.test.ts
@@ -219,12 +220,14 @@ jobs:
           src/lib/public-spaces.test.ts
           src/lib/space-access.test.ts
           src/lib/chat-read-while-open.test.ts
+          src/lib/push-message-text.test.ts
           src/lib/web-app-manifest.test.ts
           src/lib/ios-install-hint.test.ts
           src/lib/due-date.test.ts
           src/lib/message-deep-link.test.ts
           src/lib/two-step.test.ts
           src/lib/buy-seats.test.ts
+          src/lib/bulk-invite.test.ts
           src/lib/error-telemetry.test.ts
           src/hooks/use-room-pending-approvals-refresh.test.ts
           'src/app/(app)/settings/members/personal-drive-note.test.tsx'
@@ -368,6 +371,7 @@ jobs:
           src/lib/error-telemetry-mounted.test.ts
           src/lib/report-problem-mounted.test.ts
           src/lib/report-problem-reopen-mounted.test.ts
+          src/lib/chat-kept-drafts-mounted.test.ts
           src/lib/signup-install-ping-mounted.test.ts
           src/lib/welcome-first-message-mounted.test.ts
           src/components/native-mention-markdown-fallback-mounted.test.ts

@@ -5,6 +5,7 @@ import { BellRing, Check, Loader2, Monitor, Send, Trash2 } from 'lucide-react';
 import { api } from '@/lib/api';
 import { useAuth } from '@/lib/auth-context';
 import { activePushRegistration, currentPushDevice } from '@/lib/browser-push';
+import { MESSAGE_TEXT_LABEL, messageTextSetting } from '@/lib/push-message-text';
 import { CONTROL_BUTTON, CONTROL_CHIP, CONTROL_ICON_BUTTON, CONTROL_INPUT } from '@/components/control-sizes';
 
 type PushPreferences = {
@@ -16,6 +17,7 @@ type PushPreferences = {
   calendar: boolean;
   agents: boolean;
   quiet_hours: { enabled: boolean; start: string; end: string };
+  message_previews?: boolean;
 };
 
 type Device = {
@@ -78,6 +80,7 @@ export function BrowserNotificationSettings() {
   const [preferences, setPreferences] = useState<PushPreferences>(DEFAULT_PUSH);
   const [configured, setConfigured] = useState(false);
   const [publicKey, setPublicKey] = useState<string | null>(null);
+  const [workspacePreviews, setWorkspacePreviews] = useState(false);
   const [devices, setDevices] = useState<Device[]>([]);
   const [currentDeviceId, setCurrentDeviceId] = useState<string | null>(null);
   const [permission, setPermission] = useState<NotificationPermission | 'unsupported'>('default');
@@ -95,6 +98,7 @@ export function BrowserNotificationSettings() {
     const body = await response.json();
     setConfigured(Boolean(body.configured));
     setPublicKey(typeof body.public_key === 'string' ? body.public_key : null);
+    setWorkspacePreviews(body.message_previews === true);
     setDevices(Array.isArray(body.devices) ? body.devices : []);
     setCurrentDeviceId(supported ? await currentPushDevice(navigator.serviceWorker, body.devices ?? []).catch(() => null) : null);
   };
@@ -166,6 +170,8 @@ export function BrowserNotificationSettings() {
     }
   };
 
+  const messageText = messageTextSetting(preferences, workspacePreviews);
+
   const removeDevice = async (id: string) => {
     setBusy(true);
     const response = await api.delete(`/api/push/${id}`);
@@ -223,6 +229,16 @@ export function BrowserNotificationSettings() {
               </button>
             ))}
           </div>
+          {messageText.shown && (
+            <div className="rounded-lg p-2 sm:p-3" style={{ background: 'var(--surface)', border: '1px solid var(--border)' }}>
+              <label className="flex items-center gap-2 text-[12px] font-medium" style={{ color: 'var(--foreground)' }}>
+                <input type="checkbox" className="h-4 w-4 shrink-0" checked={messageText.checked} disabled={busy} onChange={(event) => void update({ ...preferences, message_previews: event.target.checked })} /> {MESSAGE_TEXT_LABEL}
+              </label>
+              <p className="mt-1 text-[11px] leading-5" style={{ color: 'var(--muted)' }}>
+                Off: a chat alert says who wrote and where, not what.
+              </p>
+            </div>
+          )}
           {/* At phone width the times take their own row under the label. They never split: one row, one width each,
               and they shrink together before anything wraps. */}
           <div className="flex flex-col gap-2 rounded-lg p-2 sm:flex-row sm:items-center sm:gap-3 sm:p-3" style={{ background: 'var(--surface)', border: '1px solid var(--border)' }}>

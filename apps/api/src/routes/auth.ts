@@ -434,6 +434,7 @@ const notificationPreferencesSchema = z.object({
     approvals: z.boolean().optional(),
     calendar: z.boolean().optional(),
     agents: z.boolean().optional(),
+    message_previews: z.boolean().optional(),
     quiet_hours: z.object({
       enabled: z.boolean().optional(),
       start: z.string().regex(/^([01]\d|2[0-3]):[0-5]\d$/).optional(),
