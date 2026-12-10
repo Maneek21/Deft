@@ -1,7 +1,7 @@
 import webpush from 'web-push';
 import {appIntegrationNotificationDeliveryCurrent} from './app-integration-notification-delivery.js';
 import type {JobData} from '../workers/types.js';
-import { and, desc, eq, gte, inArray, sql } from 'drizzle-orm';
+import { and, desc, eq, gte, inArray, sql, type SQL } from 'drizzle-orm';
 import { alias } from 'drizzle-orm/pg-core';
 import {
   attentionDeliveries,
@@ -10,8 +10,12 @@ import {
   emailAccounts,
   emailNotificationEvents,
   messages,
+  nativeMentionDeliveries,
+  nativeReferenceStates,
   orgMembers,
+  spaceMembers,
   spaces,
+  threadReads,
   users,
   webPushSubscriptions,
   type UserNotificationPreferences,
@@ -258,6 +262,40 @@ export async function attentionPushPayload(item: AttentionItem, { messageText = 
   }
 }
 
+/**
+ * Whether the person has already read, in chat, the message this item is
+ * about: for a message in a room (a channel or a direct message), the room's
+ * read marker is at or after it; for a thread reply, the thread's read marker
+ * is. Reading a channel never counts for a reply in one of its threads, and
+ * a message marked unread again is unread. An item about anything other than
+ * a chat message, or one whose message cannot be found, is not read.
+ *
+ * Checked just before a delayed push leaves, so a message read on a computer
+ * in the meantime does not reach the phone too. The Inbox item is untouched.
+ */
+export async function readInChat(item: Pick<AttentionItem, 'org_id' | 'user_id' | 'source_type' | 'source_id'>): Promise<boolean> {
+  let messageId: SQL;
+  if (item.source_type === 'message') messageId = sql`${item.source_id}`;
+  else if (item.source_type === 'native_mention') {
+    messageId = sql`(SELECT ${nativeReferenceStates.source_id} FROM ${nativeMentionDeliveries}
+      JOIN ${nativeReferenceStates} ON ${nativeReferenceStates.id} = ${nativeMentionDeliveries.source_state_id}
+        AND ${nativeReferenceStates.org_id} = ${nativeMentionDeliveries.org_id}
+      WHERE ${nativeMentionDeliveries.id} = ${item.source_id} AND ${nativeMentionDeliveries.org_id} = ${item.org_id}
+        AND ${nativeMentionDeliveries.recipient_user_id} = ${item.user_id}
+        AND ${nativeReferenceStates.source_kind} = 'message')`;
+  } else return false;
+  const [read] = await db.select({ id: messages.id }).from(messages).where(and(
+    eq(messages.org_id, item.org_id),
+    sql`${messages.id} = ${messageId}`,
+    sql`CASE WHEN ${messages.parent_id} IS NULL
+      THEN EXISTS (SELECT 1 FROM ${spaceMembers} WHERE ${spaceMembers.space_id} = ${messages.space_id}
+        AND ${spaceMembers.user_id} = ${item.user_id} AND ${spaceMembers.last_read_at} >= ${messages.created_at})
+      ELSE EXISTS (SELECT 1 FROM ${threadReads} WHERE ${threadReads.parent_message_id} = ${messages.parent_id}
+        AND ${threadReads.user_id} = ${item.user_id} AND ${threadReads.last_read_at} >= ${messages.created_at}) END`,
+  )).limit(1);
+  return Boolean(read);
+}
+
 /** A queued email push is suppressed if its exact owner event or account
  * authority revision was revoked, paused, or replaced after projection. */
 export async function emailNotificationPushStillCurrent(item: Pick<AttentionItem,
@@ -454,6 +492,10 @@ export async function sendAttentionDelivery(deliveryId: string, options: { attem
     await db.update(attentionDeliveries).set({ status: 'suppressed', updated_at: new Date() }).where(eq(attentionDeliveries.id, deliveryId));
     return { skipped: true, reason: 'app_authority_revoked' };
   }
+  if (await readInChat(row.item)) {
+    await db.update(attentionDeliveries).set({ status: 'suppressed', updated_at: new Date() }).where(eq(attentionDeliveries.id, deliveryId));
+    return { skipped: true, reason: 'read_in_chat' };
+  }
   const oneHourAgo = new Date(Date.now() - 60 * 60_000);
   const [sameItem] = await db
     .select({ id: attentionDeliveries.id })
@@ -493,6 +535,7 @@ export async function sendAttentionDelivery(deliveryId: string, options: { attem
 
   let sent = 0;
   let accessRevoked = false;
+  let readMeanwhile = false;
   const failures: string[] = [];
   for (const subscription of subscriptions) {
     try {
@@ -502,6 +545,8 @@ export async function sendAttentionDelivery(deliveryId: string, options: { attem
       const agent = await pushAgentFor(revealed.endpoint);
       if (!(await appIntegrationNotificationDeliveryCurrent(row.item, options.job))) return { skipped: true, reason: 'app_authority_revoked' };
       if (!(await attentionItemStillVisible(row.item))) { accessRevoked = true; break; }
+      // Read on the computer while this device's address was being checked: nothing more leaves.
+      if (await readInChat(row.item)) { readMeanwhile = true; break; }
       // Built for each device right before it leaves; the text setting is read with the message itself.
       const payload = await attentionPushPayload(row.item);
       await webpush.sendNotification({
@@ -524,6 +569,10 @@ export async function sendAttentionDelivery(deliveryId: string, options: { attem
   if (accessRevoked && sent === 0) {
     await db.update(attentionDeliveries).set({ status: 'suppressed', updated_at: new Date() }).where(eq(attentionDeliveries.id, deliveryId));
     return { skipped: true, reason: 'source_access_revoked' };
+  }
+  if (readMeanwhile && sent === 0) {
+    await db.update(attentionDeliveries).set({ status: 'suppressed', updated_at: new Date() }).where(eq(attentionDeliveries.id, deliveryId));
+    return { skipped: true, reason: 'read_in_chat' };
   }
   const now = new Date();
   const failedWithoutDelivery = sent === 0 && failures.length > 0;

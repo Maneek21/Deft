@@ -2,8 +2,9 @@ import { currentlyVisibleNotificationIds, nativeNotificationAccessSql } from '..
 import { withoutUnverifiableReplyText } from '../lib/reply-notification-text.js';
 // apps/api/src/routes/inbox.ts
 import { Hono } from 'hono';
-import { eq, and, desc, sql, lt, gt, inArray, or } from 'drizzle-orm';
+import { eq, and, desc, sql, lt, inArray, or } from 'drizzle-orm';
 import { db } from '../lib/db.js';
+import { roomReadMarker } from '../lib/room-read-marker.js';
 import { documentTextParamsForViewer } from '../lib/document-draft-params.js';
 import { mentionPreviewTexts } from '../lib/mention-preview-text.js';
 import {
@@ -230,7 +231,6 @@ inboxRoutes.get('/', async (c) => {
 
     const dmItems: InboxItem[] = [];
     for (const s of dmSpaces) {
-      const lastRead = s.last_read_at ?? new Date(0);
       const [agg] = await db.select({
         count: sql<number>`count(*)::int`,
         latest: sql<Date | null>`MAX(${messages.created_at})`,
@@ -240,7 +240,7 @@ inboxRoutes.get('/', async (c) => {
         .where(and(
           eq(messages.space_id, s.space_id),
           eq(messages.org_id, user.org_id),
-          gt(messages.created_at, lastRead),
+          sql`${messages.created_at} > ${roomReadMarker(user.id)}`,
           eq(messages.is_deleted, false),
           sql`${messages.user_id} != ${user.id}`,
           sql`${messages.parent_id} IS NULL`,

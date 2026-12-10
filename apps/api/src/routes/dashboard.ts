@@ -2,6 +2,7 @@ import {visibleCaptureActionSql} from '../lib/agent-action-visibility.js';
 import { Hono } from 'hono';
 import { eq, and, desc, sql, lt, gte, inArray, count } from 'drizzle-orm';
 import { db } from '../lib/db.js';
+import { roomReadMarker } from '../lib/room-read-marker.js';
 import { documentTextParamsForViewer } from '../lib/document-draft-params.js';
 import { tasks, taskAssignees, projects, users, orgMembers, spaces, spaceMembers, messages, taskActivity, notifications, events, standups, peopleExpertise, peopleInteractions, peoplePatterns, agentActions, agentEmployees, wikiPages } from '@deft/db/schema';
 import { generateDailyStandup, standupReadableBy } from '../lib/standup-automation.js';
@@ -164,14 +165,13 @@ dashboardRoutes.get('/', async (c) => {
     // For each space, count messages after last_read_at and get last message
     const unreadSpaces = [];
     for (const s of userSpaces) {
-      const lastRead = s.last_read_at || new Date(0);
       const [countResult] = await db.select({
         count: sql<number>`count(*)::int`,
       })
         .from(messages)
         .where(and(
           eq(messages.space_id, s.space_id),
-          sql`${messages.created_at} > ${lastRead}`,
+          sql`${messages.created_at} > ${roomReadMarker(user.id)}`,
           eq(messages.is_deleted, false),
           sql`${messages.user_id} != ${user.id}`,
           sql`${messages.parent_id} IS NULL`,

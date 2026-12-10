@@ -382,19 +382,20 @@ messageRoutes.get('/:spaceId', async (c) => {
 
     // Fetch thread read state for messages with replies
     const msgsWithReplies = messageIds.filter(id => replyStatsMap.has(id) && (replyStatsMap.get(id)?.reply_count ?? 0) > 0);
-    let threadReadMap = new Map<string, Date>();
+    // Compared in SQL: a thread marker can be a reply's exact time (microseconds),
+    // which a JS Date would cut to the millisecond.
+    const unreadThreads = new Set<string>();
     if (msgsWithReplies.length > 0) {
-      const reads = await db.select({
-        parent_message_id: threadReads.parent_message_id,
-        last_read_at: threadReads.last_read_at,
-      }).from(threadReads)
+      const unread = await db.select({ parent_id: messages.parent_id })
+        .from(messages)
         .where(and(
-          eq(threadReads.user_id, user.id),
-          inArray(threadReads.parent_message_id, msgsWithReplies),
-        ));
-      for (const r of reads) {
-        threadReadMap.set(r.parent_message_id, r.last_read_at);
-      }
+          inArray(messages.parent_id, msgsWithReplies),
+          eq(messages.is_deleted, false),
+          sql`${messages.created_at} > COALESCE((SELECT ${threadReads.last_read_at} FROM ${threadReads}
+            WHERE ${threadReads.parent_message_id} = ${messages.parent_id} AND ${threadReads.user_id} = ${user.id}), 'epoch'::timestamp)`,
+        ))
+        .groupBy(messages.parent_id);
+      for (const row of unread) if (row.parent_id) unreadThreads.add(row.parent_id);
     }
 
     // Merge reactions, reply stats, and thread unread state
@@ -402,11 +403,7 @@ messageRoutes.get('/:spaceId', async (c) => {
       const replyStats = replyStatsMap.get(msg.id);
       const replyCount = replyStats?.reply_count ?? 0;
       const latestReplyAt = replyStats?.latest_reply_at ?? null;
-      let hasUnreadThreadReplies = false;
-      if (replyCount > 0 && latestReplyAt) {
-        const lastRead = threadReadMap.get(msg.id);
-        hasUnreadThreadReplies = !lastRead || new Date(latestReplyAt) > lastRead;
-      }
+      const hasUnreadThreadReplies = replyCount > 0 && Boolean(latestReplyAt) && unreadThreads.has(msg.id);
       // A deleted message stays in the list as a placeholder, without what it said.
       return withoutDeletedContent({
         ...msg,
@@ -1075,6 +1072,30 @@ messageRoutes.post('/:parentId/thread-read', async (c) => {
     const parentMsg = await getVisibleMessage(parentId, user.org_id, user.id);
     if (!parentMsg) {
       return c.json({ error: 'Message not found', code: 'NOT_FOUND' }, 404);
+    }
+
+    // A thread read as replies arrive says how far: the newest reply its screen
+    // showed. Read up to that reply, never past it and never back.
+    const body = await c.req.json().catch(() => ({})) as { through?: unknown };
+    if (body && body.through !== undefined) {
+      if (typeof body.through !== 'string') return c.json({ error: 'through must be a reply id', code: 'VALIDATION_ERROR' }, 400);
+      const [shown] = await db.select({ id: messages.id })
+        .from(messages)
+        .where(and(eq(messages.id, body.through), eq(messages.parent_id, parentId), eq(messages.org_id, user.org_id)))
+        .limit(1);
+      if (!shown) return c.json({ error: 'Message not found', code: 'NOT_FOUND' }, 404);
+      // The reply's exact time, in SQL (thread unread state is compared in SQL
+      // too, so a reply in the same millisecond stays unread).
+      const shownAt = sql`(SELECT ${messages.created_at} FROM ${messages} WHERE ${messages.id} = ${shown.id})`;
+      await db.insert(threadReads).values({
+        user_id: user.id,
+        parent_message_id: parentId,
+        last_read_at: shownAt,
+      }).onConflictDoUpdate({
+        target: [threadReads.user_id, threadReads.parent_message_id],
+        set: { last_read_at: sql`GREATEST(${threadReads.last_read_at}, ${shownAt})` },
+      });
+      return c.json({ success: true });
     }
 
     await db.insert(threadReads).values({
