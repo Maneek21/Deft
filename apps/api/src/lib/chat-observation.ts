@@ -1,6 +1,7 @@
 import { and, eq, sql } from 'drizzle-orm';
 import { jobQueue, messageObservations } from '@deft/db/schema';
 import { db } from './db.js';
+import { MESSAGE_NOTICES } from './message-notice.js';
 import { toPlainText } from './plain-text.js';
 
 export const CHAT_OBSERVATION_VERSION = 1;
@@ -110,6 +111,10 @@ export async function enqueueMissingChatObservations(params: {
     WHERE m.org_id = ${params.orgId}
       AND m.is_deleted = false
       AND mo.id IS NULL
+      -- A notice (lib/message-notice.ts) is never observed, so the backfill
+      -- doesn't catch it up either (CONN-A final review M1).
+      AND (m.metadata->>'notice' IS NULL
+        OR m.metadata->>'notice' NOT IN (${sql.join(MESSAGE_NOTICES.map((notice) => sql`${notice}`), sql`, `)}))
     ORDER BY m.created_at ASC
     LIMIT ${limit}
   `);
