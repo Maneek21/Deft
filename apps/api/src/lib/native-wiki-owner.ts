@@ -4,7 +4,7 @@ import {
   wikiCitations, wikiLinks, wikiPages,
 } from '@deft/db/schema';
 import { db } from './db.js';
-import { visibleWikiPageCondition } from './wiki-visibility.js';
+import { currentSpaceMemberCondition, visibleWikiPageCondition } from './wiki-visibility.js';
 import { visibleTaskCondition } from './task-visibility.js';
 import { canonicalDeftyEmployeeCondition } from './defty-identity.js';
 import { employeeProjectAccessAllows, loadEmployeeProjectAccess } from './mcp-tools/employee-project-access.js';
@@ -70,6 +70,11 @@ function visiblePage(reader: NativeWikiReader): SQL | undefined {
     ? or(humanVisibility, and(eq(wikiPages.agent_employee_id, reader.agentEmployeeId),
         ne(wikiPages.scope, 'org')))
     : humanVisibility);
+}
+
+/** Pages the reader may change or link: visible, and a space page only while the subject is in its space. */
+export function writableNativeWikiPageCondition(reader: NativeWikiReader): SQL | undefined {
+  return and(visiblePage(reader), currentSpaceMemberCondition(reader.subjectUserId, reader.orgId));
 }
 
 async function linkedPages(reader: NativeWikiReader, pageId: string,

@@ -1,5 +1,6 @@
-import { and, eq, or, sql, type SQLWrapper } from 'drizzle-orm';
+import { and, eq, inArray, ne, or, sql, type SQL, type SQLWrapper } from 'drizzle-orm';
 import { spaceMembers, spaces, wikiPages } from '@deft/db/schema';
+import type { db } from './db.js';
 
 /** `userId` may be a column, for a check over several people (defty-audience.ts). */
 export function visibleWikiPageCondition(userId: string | SQLWrapper, orgId?: string) {
@@ -37,6 +38,36 @@ export function visibleWikiPageCondition(userId: string | SQLWrapper, orgId?: st
     and(sql`${wikiPages.created_via} IS DISTINCT FROM 'email_knowledge_auto' AND ${wikiPages.created_via} IS DISTINCT FROM 'app_integration_capture' AND ${wikiPages.created_via} IS DISTINCT FROM 'app_integration_transfer'`, ordinary),
     and(or(eq(wikiPages.created_via, 'email_knowledge_auto'), eq(wikiPages.created_via, 'app_integration_capture'), eq(wikiPages.created_via, 'app_integration_transfer')), emailDestination),
   );
+}
+
+/** A space page is changed or linked only by a current member of its space, its author included. */
+export function currentSpaceMemberCondition(userId: string | SQLWrapper, orgId: string) {
+  return or(ne(wikiPages.scope, 'space'), sql`exists (select 1 from ${spaces}
+    inner join ${spaceMembers} on ${spaceMembers.space_id} = ${spaces.id}
+    where ${spaces.id} = ${wikiPages.space_id} and ${spaces.org_id} = ${orgId} and ${spaceMembers.user_id} = ${userId})`);
+}
+
+/** A page `userId` may change or link: visible to them, while they are an active workspace member. */
+export function writableWikiPageCondition(userId: string | SQLWrapper, orgId: string) {
+  return and(visibleWikiPageCondition(userId, orgId), currentSpaceMemberCondition(userId, orgId),
+    sql`exists (select 1 from org_members om where om.org_id = ${orgId} and om.user_id = ${userId} and om.is_active = true)`);
+}
+
+/** Live page ids for `slugs` under `visibilityCondition`, or the first missing/hidden slug in caller order. */
+export async function resolveVisibleWikiSlugs(executor: Pick<typeof db, 'select'>, orgId: string,
+  visibilityCondition: SQL | undefined, slugs: readonly string[]): Promise<{ ids: string[] } | { notFoundSlug: string }> {
+  if (slugs.length === 0) return { ids: [] };
+  const wanted = [...new Set(slugs.filter(Boolean))];
+  const found = wanted.length === 0 ? [] : await executor.select({ id: wikiPages.id, slug: wikiPages.slug }).from(wikiPages)
+    .where(and(eq(wikiPages.org_id, orgId), eq(wikiPages.is_deleted, false), inArray(wikiPages.slug, wanted), visibilityCondition));
+  const bySlug = new Map(found.map((page) => [page.slug, page.id]));
+  const ids = new Set<string>();
+  for (const slug of slugs) {
+    const id = bySlug.get(slug);
+    if (!id) return { notFoundSlug: slug };
+    ids.add(id);
+  }
+  return { ids: [...ids] };
 }
 
 /**
