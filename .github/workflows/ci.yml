@@ -1068,7 +1068,7 @@ jobs:
         # those that only upgrades create (ics_publish_tokens, user_two_step,
         # note_files, drives, documents, document_event_links, document_user_settings, document_suggestions, document_comments,
         # document_comment_replies, document_block_authors, document_access_requests, drive_files, drive_file_versions,
-        # drive_file_favorites), and the same enum labels, functions,
+        # drive_file_favorites, channel_hooks), and the same enum labels, functions,
         # triggers and columns: enum labels and trigger functions also come only
         # from upgrades.
         run: |
@@ -1079,7 +1079,7 @@ jobs:
           tables_sql="SELECT table_name FROM information_schema.tables WHERE table_schema = 'public' AND table_type = 'BASE TABLE' ORDER BY 1"
           psql "$fresh_url" -v ON_ERROR_STOP=1 -Atc "$tables_sql" > "$RUNNER_TEMP/tables-fresh.txt"
           psql "$DATABASE_URL" -v ON_ERROR_STOP=1 -Atc "$tables_sql" > "$RUNNER_TEMP/tables-upgraded.txt"
-          for table in ics_publish_tokens seat_statements user_two_step note_files drives documents document_event_links document_user_settings document_suggestions document_comments document_comment_replies document_block_authors document_access_requests document_spreadsheets drive_files drive_file_versions drive_file_favorites deft_schema_migrations; do
+          for table in ics_publish_tokens seat_statements user_two_step note_files drives documents document_event_links document_user_settings document_suggestions document_comments document_comment_replies document_block_authors document_access_requests document_spreadsheets drive_files drive_file_versions drive_file_favorites channel_hooks deft_schema_migrations; do
             grep -qx "$table" "$RUNNER_TEMP/tables-fresh.txt" || { echo "fresh install is missing $table" >&2; exit 1; }
           done
           diff --unified --label fresh-install --label upgraded "$RUNNER_TEMP/tables-fresh.txt" "$RUNNER_TEMP/tables-upgraded.txt"

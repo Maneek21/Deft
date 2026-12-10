@@ -435,6 +435,12 @@ const MEMBER_COLUMNS: Array<[table: string, col: string]> = [
   ['drive_files', 'deleted_by'],
   ['drive_file_versions', 'created_by'],
   ['drive_file_favorites', 'user_id'],
+  ['channel_hooks', 'created_by'],
+  ['channel_hooks', 'revoked_by'],
+  // A hook's sender is a users.kind = system row with no org_members row by
+  // design (upgrade 0.3.0-preview.166's trigger keeps it so); system users are
+  // passed over by every membership check.
+  ['channel_hooks', 'sender_user_id'],
   ['wiki_citations', 'source_user_id'],
   ['work_intents', 'converted_by'],
   ['work_intents', 'dismissed_by'],

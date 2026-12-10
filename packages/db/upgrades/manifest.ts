@@ -341,6 +341,7 @@ export const upgradeManifest = {
     {version:'0.3.0-preview.159',file:'0.3.0-preview.159-drive-spreadsheets.sql',description:'Add documents.kind enum (document, spreadsheet) and the org-qualified document_spreadsheets one-to-one payload table with a spreadsheet-kind trigger'},
     {version:'0.3.0-preview.160',file:'0.3.0-preview.160-drive-files.sql',description:'Add files in drives and their versions, with org-qualified drive, folder and file keys'},
     {version:'0.3.0-preview.163',file:'0.3.0-preview.163-drive-file-favorites.sql',description:'Add stars on files in drives, with an org-qualified file key and a workspace check on the person'},
+    {version:'0.3.0-preview.166',file:'0.3.0-preview.166-channel-hooks.sql',description:'Add incoming channel webhooks, with an org-qualified channel key, a hashed token, a workspace check on who made or revoked each one and a system sender outside every workspace'},
   ] satisfies UpgradeMigration[],
 } as const;
 

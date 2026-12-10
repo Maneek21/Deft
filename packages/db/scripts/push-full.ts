@@ -42,13 +42,13 @@ type Queryable = { query: (text: string) => Promise<{ rows: Array<Record<string,
  * Without this, a stop (for example E5_FRESH_PRESTAMP_CATALOG_UNRECOGNIZED on a
  * server whose Postgres or pgvector version differs from the supported image)
  * leaves tables from schema.ts in place but none from the upgrades after
- * 0.3.0-preview.117 (ics_publish_tokens, seat_statements, user_two_step, note_files, drives, document_event_links, document_user_settings, document_suggestions, document_comments, document_access_requests, drive_files, ...),
+ * 0.3.0-preview.117 (ics_publish_tokens, seat_statements, user_two_step, note_files, drives, document_event_links, document_user_settings, document_suggestions, document_comments, document_access_requests, drive_files, channel_hooks, ...),
  * and the database looks usable. Read-only.
  */
 // Tables only upgrades after the bootstrap create, named when they are missing.
 const LATE_TABLES = ['ics_publish_tokens', 'seat_statements', 'user_two_step', 'note_files', 'drives', 'documents', 'document_event_links', 'document_user_settings', 'document_suggestions',
   'document_comments', 'document_comment_replies', 'document_block_authors', 'document_access_requests', 'document_spreadsheets', 'drive_files', 'drive_file_versions',
-  'drive_file_favorites'] as const;
+  'drive_file_favorites', 'channel_hooks'] as const;
 
 export async function describeIncompleteFreshInit(client: Queryable, error: unknown): Promise<string[]> {
   let tableCount: number | null = null;
