@@ -421,7 +421,8 @@ export default function MembersPage() {
     setDetailLoading(false);
   };
 
-  useEffect(() => { fetchDirectory(); }, [isAdmin]);
+  // Learning the viewer is an admin reloads the list; keep whoever they already picked.
+  useEffect(() => { fetchDirectory(selectedId); }, [isAdmin]);
   useEffect(() => { fetchDetail(selectedId); }, [selectedId]);
 
   const filteredMembers = useMemo(() => {
