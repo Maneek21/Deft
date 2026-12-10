@@ -12,6 +12,10 @@ type PersonAvatarProps = {
   className?: string;
   style?: CSSProperties;
   title?: string;
+  /** The letters shown (at most two); the name's first letter when not given. */
+  initials?: string;
+  /** Names the avatar for assistive technology (`role="img"`). */
+  ariaLabel?: string;
 };
 
 function avatarColor(name: string) {
@@ -30,6 +34,8 @@ export function PersonAvatar({
   className = '',
   style,
   title,
+  initials,
+  ariaLabel,
 }: PersonAvatarProps) {
   const label = name?.trim() || 'User';
   const isAgent = kind === 'agent' || kind === 'system';
@@ -55,13 +61,15 @@ export function PersonAvatar({
   return (
     <div
       title={title ?? label}
+      role={ariaLabel ? 'img' : undefined}
+      aria-label={ariaLabel}
       className={`rounded-full flex items-center justify-center font-medium text-white flex-shrink-0 ${className}`}
       style={{
         background: isAgent ? '#6366f1' : avatarColor(label),
         ...mergedStyle,
       }}
     >
-      {isAgent ? <Bot size={Math.max(12, Math.round(size * 0.5))} strokeWidth={1.7} /> : label.charAt(0).toUpperCase()}
+      {isAgent ? <Bot size={Math.max(12, Math.round(size * 0.5))} strokeWidth={1.7} /> : (initials?.trim().slice(0, 2) || label.charAt(0)).toUpperCase()}
     </div>
   );
 }

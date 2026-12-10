@@ -1,0 +1,1286 @@
+import assert from 'node:assert/strict';
+import test from 'node:test';
+import { createRequire } from 'node:module';
+import { fileURLToPath } from 'node:url';
+import path from 'node:path';
+import { appHtml, appStyles } from '../../test/mounted/app-styles';
+
+// The real /drive/[driveId] page inside the real AuthProvider, mounted in
+// Chromium with the API mocked (plan Task F11, fix round 2; plan U9a):
+// - a refused role change or removal keeps the server's message on screen even
+//   when the re-read that follows it fails (the message and the load error
+//   are separate);
+// - after the caller removes themselves, or lowers themselves to view, the
+//   re-reads decide what shows: removal leaves the no-access state with no
+//   cached tree, trash or edit controls; a downgrade keeps the tree and drops
+//   the edit controls, the trash and the members panel.
+// - U9a (design 3.1): the tabs live in ?tab= (a pick is a push, so Back
+//   returns); a deep link to a tab the viewer may not see shows Documents and
+//   never requests the hidden tab; search, sort by Last edited, the row menu's
+//   Copy link by keyboard; the empty and no-access copy; one content width at
+//   1280 px; at 390 px with touch no sideways scroll, two-line rows and 44×44
+//   targets.
+// - U9b (design 3.1, review focus C4): the Members tab and its add row only
+//   for full access or the admin path (and no members request otherwise); an
+//   admin on the admin path adds themselves (P7) and the drive re-reads;
+//   self-removal and self-downgrade through the role MenuSelect; Restore,
+//   Move… and Delete each re-read the drive; the owner's row on My drive is
+//   plain "Owner".
+// - U12b (design 3.11): the empty drive's "Start from a template" opens the
+//   "New document" gallery, and picking Meeting notes posts the built-in
+//   template.
+// The page harness: the navigable next/navigation stub (test/mounted/next-navigation.tsx,
+// route params through window.__deftTestParams) and U1's appStyles in appHtml({ theme: 'dark' }).
+// A test may set SWR's retry timing through window.__deftTestSwr (options.swr): SWRConfig wraps
+// the page, empty (the defaults) unless a test sets it, so a retry can be seen within the test.
+const web = fileURLToPath(new URL('../..', import.meta.url));
+const require = createRequire(path.join(web, 'package.json'));
+const { chromium } = require('playwright');
+const { build } = require('esbuild');
+
+const ORIGIN = 'http://127.0.0.1';
+
+const NEXT_STUBS: Record<string, string> = {
+  'next/link': "import { createElement } from 'react'; export default function Link({ href, children, prefetch, ...rest }) { return createElement('a', { href, ...rest }, children); }",
+};
+
+function token(claims: Record<string, string>): string {
+  return `header.${Buffer.from(JSON.stringify(claims)).toString('base64url')}.signature`;
+}
+
+let bundled: { js: string; css: string } | null = null;
+async function bundle(): Promise<{ js: string; css: string }> {
+  if (bundled) return bundled;
+  const page = path.join(web, 'src/app/(app)/drive/[driveId]/page.tsx');
+  const auth = path.join(web, 'src/lib/auth-context.tsx');
+  const result = await build({
+    stdin: {
+      contents: `import { createElement } from 'react';
+import { createRoot } from 'react-dom/client';
+import DriveDetailPage from ${JSON.stringify(page)};
+import { SWRConfig } from 'swr';
+import { AuthProvider } from ${JSON.stringify(auth)};
+window.__deftTestParams = { driveId: 'd1' };
+createRoot(document.getElementById('root')).render(createElement(SWRConfig, { value: window.__deftTestSwr ?? {} },
+  createElement(AuthProvider, null, createElement(DriveDetailPage))));`,
+      resolveDir: web,
+      loader: 'tsx',
+    },
+    bundle: true,
+    write: false,
+    platform: 'browser',
+    format: 'iife',
+    banner: { js: 'var process = { env: {} };' },
+    jsx: 'automatic',
+    alias: { '@': path.join(web, 'src') },
+    loader: { '.css': 'empty' },
+    define: { 'process.env.NODE_ENV': '"test"', 'process.env.NEXT_PUBLIC_API_URL': JSON.stringify(ORIGIN) },
+    plugins: [{
+      name: 'next-stubs',
+      setup(b: any) {
+        // The page reads and changes ?tab=: the navigable stub, not a one-line one.
+        b.onResolve({ filter: /^next\/navigation$/ }, () => ({ path: path.join(web, 'test/mounted/next-navigation.tsx') }));
+        b.onResolve({ filter: /^next\/link$/ }, (args: any) => ({ path: args.path, namespace: 'next-stub' }));
+        b.onLoad({ filter: /.*/, namespace: 'next-stub' }, (args: any) => ({ contents: NEXT_STUBS[args.path], loader: 'js', resolveDir: web }));
+      },
+    }],
+  });
+  const css = await appStyles([
+    'src/app/(app)/drive', 'src/components/drive', 'src/components/documents', 'src/components/page-header.tsx',
+    'src/components/tab-strip.tsx', 'src/components/empty-state.tsx', 'src/components/person-avatar.tsx', 'src/components/controls',
+  ]);
+  bundled = { js: result.outputFiles[0].text as string, css };
+  return bundled;
+}
+
+type Role = 'full' | 'edit' | 'view';
+type Mode = {
+  /** Role the drive detail reports. */
+  role: () => Role;
+  /** True once the caller has lost access: drive, tree, trash and members answer 404. */
+  gone: () => boolean;
+  /** True once members must answer 500 (a failing re-read). */
+  membersDown: () => boolean;
+  onPatch: () => { status: number; body: unknown };
+  onDelete: () => { status: number; body: unknown };
+  /** The drive's tree (TREE when not given). Restore, delete and move change it as the server would. */
+  tree?: { folders: unknown[]; documents: unknown[] };
+  /** The signed-in person's workspace role ('member' when not given). */
+  userRole?: 'owner' | 'admin' | 'member';
+  /** True while the drive answers 403 to the caller but its members answer the admin path. */
+  adminPath?: () => boolean;
+  /** The drive is the caller's own personal drive (My drive). */
+  personal?: boolean;
+  /** The drive's members (MEMBERS when not given). */
+  members?: () => unknown[];
+  /** More drives in the caller's list (move targets). */
+  extraDrives?: unknown[];
+  /** POST /api/drives/d1/members (201 when not given). */
+  onAdd?: (body: any) => { status: number; body: unknown };
+  /** The drive's trash ("Old draft" when not given). */
+  trash?: Array<Record<string, unknown>>;
+  /** The trash GET's status (200 when not given); anything else answers an error. */
+  trashStatus?: () => number;
+  /** POST /api/documents (201 with document new1 when not given). */
+  onCreate?: (body: any) => { status: number; body: unknown };
+  /** The drive's name, kind and default role, and the workspace's name (polish2 D5: a shared drive's access line). */
+  shared?: { name: string; defaultRole: 'view' | 'comment' | 'edit'; orgName: string };
+};
+
+/** GET /api/document-templates: the six built-in templates, one workspace template, no personal ones. */
+const TEMPLATE_LIST = {
+  builtin: [
+    { key: 'meeting_notes', title: 'Meeting notes' }, { key: 'spec', title: 'Spec' }, { key: 'one_on_one', title: '1:1' },
+    { key: 'retro', title: 'Retro' }, { key: 'proposal', title: 'Proposal' }, { key: 'handbook_page', title: 'Handbook page' },
+  ],
+  workspace: [{ id: 'tpl-1', title: 'Incident review', drive_name: 'Engineering' }],
+  personal: [],
+};
+
+type Options = {
+  /** The URL's query, e.g. "?tab=members". */
+  search?: string;
+  width?: number;
+  height?: number;
+  touch?: boolean;
+  permissions?: string[];
+  /** What to wait for once the page is mounted (the "Launch spec" row by default). */
+  ready?: (tab: any) => Promise<unknown>;
+  /** SWR's error-retry timing for this tab (SWR's defaults when not given), e.g. a short errorRetryInterval. */
+  swr?: { errorRetryInterval?: number; errorRetryCount?: number };
+};
+
+const daysAgo = (n: number) => new Date(Date.now() - n * 86_400_000).toISOString();
+
+const TREE = {
+  folders: [{ id: 'f-specs', parent_folder_id: null, name: 'Specs', position: 0 }],
+  documents: [
+    { id: 'doc1', title: 'Launch spec', icon: null, folder_id: null, parent_document_id: null, position: 0, updated_at: '2026-11-26T00:00:00Z', last_edited_at: daysAgo(10), last_edited_by: 'u-ana' },
+    { id: 'doc2', title: 'Budget', icon: null, folder_id: null, parent_document_id: null, position: 1, updated_at: '2026-11-26T00:00:00Z', last_edited_at: daysAgo(2), last_edited_by: 'u-hidden' },
+    { id: 'doc3', title: 'Agenda', icon: null, folder_id: null, parent_document_id: null, position: 2, updated_at: '2026-11-26T00:00:00Z', last_edited_at: null, last_edited_by: null },
+    { id: 'doc4', title: 'Retry policy', icon: null, folder_id: 'f-specs', parent_document_id: null, position: 0, updated_at: '2026-11-26T00:00:00Z', last_edited_at: daysAgo(1), last_edited_by: 'viewer' },
+  ],
+};
+
+const MEMBERS = [
+  { id: 'm-self', principal_type: 'user', principal_id: 'viewer', role: 'full', is_link: false, name: 'Viewer', added_by: null, created_at: '2026-11-26T00:00:00Z' },
+  { id: 'm-pat', principal_type: 'user', principal_id: 'pat', role: 'edit', is_link: false, name: 'Pat', added_by: null, created_at: '2026-11-26T00:00:00Z' },
+];
+
+/** The org's people (GET /api/members): u-hidden is not among them. */
+const PEOPLE = [{ id: 'viewer', name: 'Viewer' }, { id: 'u-ana', name: 'Ana Rao' }];
+
+async function open(browser: any, mode: Mode, options: Options = {}) {
+  const { js, css } = await bundle();
+  const tab = await browser.newPage({
+    viewport: { width: options.width ?? 1280, height: options.height ?? 800 },
+    ...(options.touch ? { hasTouch: true, isMobile: true } : {}),
+    ...(options.permissions ? { permissions: options.permissions } : {}),
+  });
+  tab.setDefaultTimeout(6000);
+  /** Every API request's path. */
+  const requests: string[] = [];
+  /** Every API GET and every API answer, in order: "GET <path>" and "<status> <path>". */
+  const events: string[] = [];
+  tab.on('request', (request: any) => {
+    const url = new URL(request.url());
+    if (url.pathname.startsWith('/api/')) requests.push(url.pathname);
+    if (url.pathname.startsWith('/api/') && request.method() === 'GET') events.push(`GET ${url.pathname}`);
+  });
+  tab.on('response', (response: any) => {
+    const url = new URL(response.url());
+    if (url.pathname.startsWith('/api/')) events.push(`${response.status()} ${url.pathname}`);
+  });
+  // The drive's documents and trash as the server holds them: restore, delete and move change them.
+  const source = mode.tree ?? TREE;
+  const store = {
+    folders: [...source.folders],
+    documents: [...source.documents] as Array<Record<string, unknown>>,
+    trash: [...(mode.trash ?? [{ id: 'old1', title: 'Old draft', icon: null, deleted_at: '2026-11-25T00:00:00Z' }])],
+  };
+  const personal = mode.personal === true;
+  await tab.route('**/*', (route: any) => {
+    const request = route.request();
+    const url = new URL(request.url());
+    const send = (status: number, body: unknown) => route.fulfill({ status, contentType: 'application/json', body: JSON.stringify(body) });
+    if (url.origin !== ORIGIN) return route.abort();
+    if (url.pathname === '/drive/d1') return route.fulfill({ contentType: 'text/html', body: appHtml({ theme: 'dark', css }) });
+    if (url.pathname === '/api/auth/me') {
+      return send(200, { user: { id: 'viewer', name: 'Viewer', email: 'viewer@example.test', timezone: 'UTC', role: mode.userRole ?? 'member' }, org: { id: 'org', name: mode.shared?.orgName ?? 'Org', slug: 'org' } });
+    }
+    const method = request.method();
+    const adminPath = mode.adminPath?.() === true;
+    if (url.pathname === '/api/members' && method === 'GET') return send(200, PEOPLE);
+    if (url.pathname === '/api/spaces' && method === 'GET') return send(200, []);
+    if (url.pathname === '/api/document-templates' && method === 'GET') return send(200, TEMPLATE_LIST);
+    if (url.pathname === '/api/documents' && method === 'POST') {
+      const r = mode.onCreate ? mode.onCreate(request.postDataJSON()) : { status: 201, body: { document: { id: 'new1' } } };
+      return send(r.status, r.body);
+    }
+    if (url.pathname === '/api/drives' && method === 'GET') {
+      return send(200, { drives: [
+        {
+          id: 'd1', name: personal ? 'My drive' : mode.shared?.name ?? 'Plans', icon: null, kind: personal ? 'personal' : mode.shared ? 'workspace' : 'private', system_key: null,
+          role: adminPath ? null : mode.role(), default_role: mode.shared?.defaultRole ?? null, frozen: false, pinned: false, admin_listed: adminPath,
+          is_member: !adminPath, is_mine: personal, owner_name: personal ? 'Viewer' : null,
+        },
+        ...(mode.extraDrives ?? []),
+      ] });
+    }
+    if (url.pathname === '/api/drives/d1/members' && method === 'POST') {
+      const r = mode.onAdd ? mode.onAdd(request.postDataJSON()) : { status: 201, body: { member: {} } };
+      return send(r.status, r.body);
+    }
+    if (/^\/api\/drives\/d1\/members\/[^/]+$/.test(url.pathname)) {
+      const r = method === 'PATCH' ? mode.onPatch() : mode.onDelete();
+      return send(r.status, r.body);
+    }
+    const restoreMatch = /^\/api\/documents\/([^/]+)\/restore$/.exec(url.pathname);
+    if (restoreMatch && method === 'POST') {
+      const item = store.trash.find((t) => t.id === restoreMatch[1]);
+      store.trash = store.trash.filter((t) => t.id !== restoreMatch[1]);
+      if (item) {
+        store.documents.push({
+          id: item.id, title: item.title, icon: null, folder_id: null, parent_document_id: null, position: 9,
+          updated_at: '2026-11-26T00:00:00Z', last_edited_at: null, last_edited_by: null,
+        });
+      }
+      return send(200, { success: true });
+    }
+    const moveMatch = /^\/api\/documents\/([^/]+)\/move$/.exec(url.pathname);
+    if (moveMatch && method === 'POST') {
+      store.documents = store.documents.filter((d) => d.id !== moveMatch[1]);
+      return send(200, { success: true });
+    }
+    const documentMatch = /^\/api\/documents\/([^/]+)$/.exec(url.pathname);
+    if (documentMatch && method === 'DELETE') {
+      const doc = store.documents.find((d) => d.id === documentMatch[1]);
+      store.documents = store.documents.filter((d) => d.id !== documentMatch[1]);
+      if (doc) store.trash.push({ id: doc.id, title: doc.title, icon: null, deleted_at: new Date().toISOString() });
+      return send(200, { success: true });
+    }
+    if (/^\/api\/drives\/d[2-9]\/tree$/.test(url.pathname) && method === 'GET') return send(200, { folders: [], documents: [] });
+    if (url.pathname.startsWith('/api/drives/d1') && method === 'GET') {
+      if (mode.gone()) return send(404, { error: 'Drive not found', code: 'NOT_FOUND' });
+      if (url.pathname === '/api/drives/d1/members') {
+        if (mode.membersDown()) return send(500, { error: 'Failed to list the drive’s members', code: 'INTERNAL_ERROR' });
+        return send(200, { members: mode.members ? mode.members() : MEMBERS, admin_changes: [], admin_path: adminPath });
+      }
+      if (adminPath) return send(403, { error: 'You don’t have access to this drive', code: 'FORBIDDEN' });
+      if (url.pathname === '/api/drives/d1') {
+        return send(200, { drive: { id: 'd1', name: personal ? 'My drive' : mode.shared?.name ?? 'Plans', icon: null, kind: personal ? 'personal' : mode.shared ? 'workspace' : 'private', role: mode.role() } });
+      }
+      if (url.pathname === '/api/drives/d1/tree') return send(200, { folders: store.folders, documents: store.documents });
+      if (url.pathname === '/api/drives/d1/trash') {
+        const status = mode.trashStatus?.() ?? 200;
+        if (status === 403) return send(403, { error: 'You need edit access to this drive', code: 'FORBIDDEN_ROLE' });
+        if (status === 404) return send(404, { error: 'Drive not found', code: 'NOT_FOUND' });
+        if (status !== 200) return send(status, { error: 'Failed to list the trash', code: 'INTERNAL_ERROR' });
+        return send(200, { items: store.trash });
+      }
+    }
+    return route.abort();
+  });
+  await tab.goto(`${ORIGIN}/drive/d1${options.search ?? ''}`);
+  await tab.evaluate((access: string) => {
+    localStorage.setItem('deft-access-token', access);
+    localStorage.setItem('deft-refresh-token', access);
+  }, token({ id: 'viewer', org_id: 'org', sid: 'session', jti: 'v1' }));
+  if (options.swr) await tab.evaluate((swr: unknown) => { (window as any).__deftTestSwr = swr; }, options.swr);
+  await tab.addScriptTag({ content: js });
+  await (options.ready ? options.ready(tab) : tab.getByRole('link', { name: 'Launch spec' }).waitFor());
+  return { tab, requests, events };
+}
+
+/** Polls a condition on the Node side (real time), failing after `ms`. */
+async function waitUntil(condition: () => boolean, message: string, ms = 3000) {
+  const end = Date.now() + ms;
+  while (!condition()) {
+    if (Date.now() > end) assert.fail(message);
+    await new Promise((resolve) => setTimeout(resolve, 25));
+  }
+}
+
+const launch = () => chromium.launch({ headless: true, ...(process.env.DEFT_TEST_BROWSER_EXECUTABLE ? { executablePath: process.env.DEFT_TEST_BROWSER_EXECUTABLE } : {}) });
+const still = (role: Role): Mode => ({
+  role: () => role, gone: () => false, membersDown: () => false,
+  onPatch: () => ({ status: 200, body: {} }), onDelete: () => ({ status: 200, body: {} }),
+});
+/**
+ * A MenuSelect trigger's name: its field, then ": {chosen value}" (final review I2, WCAG 2.5.3). Matches "Role for Pat:
+ * Can edit" for "Role for Pat", never "Role for Patricia: …".
+ */
+const picker = (field: string) => {
+  const escaped = field.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  return { name: new RegExp(`^${escaped}(?:: |$)`) };
+};
+/** Picks an item from a role MenuSelect ("Role for {name}"): a role, or "Remove from drive". */
+const chooseRole = async (tab: any, field: string, item: string) => {
+  await tab.getByRole('button', picker(field)).click();
+  await tab.getByRole(item === 'Remove from drive' ? 'menuitem' : 'menuitemradio', { name: item }).click();
+};
+const search = (tab: any) => tab.evaluate(() => window.location.search);
+const waitForSearch = (tab: any, value: string) => tab.waitForFunction((v: string) => window.location.search === v, value);
+const openTab = async (tab: any, name: 'Documents' | 'Trash' | 'Members') => tab.getByRole('tab', { name: new RegExp(`^${name}`) }).click();
+/** The top-level rows' names, in order. */
+const topLevel = (tab: any) => tab.evaluate(() => Array.from(document.querySelectorAll('[role="treegrid"] [data-row][aria-level="1"]'))
+  .map((row) => row.querySelector('[title]')?.getAttribute('title')));
+
+test('Drive page (U9b e): a refused role change or removal keeps the server message even when the re-read fails, and no outdated role', async () => {
+  const browser = await launch();
+  try {
+    let mutated = false;
+    const { tab } = await open(browser, {
+      role: () => 'full', gone: () => false, membersDown: () => mutated,
+      onPatch: () => { mutated = true; return { status: 403, body: { error: 'You need full access to this drive', code: 'FORBIDDEN_ROLE' } }; },
+      onDelete: () => { mutated = true; return { status: 409, body: { error: 'The owner of a personal drive keeps full access to it', code: 'PERSONAL_DRIVE_OWNER' } }; },
+    });
+    await openTab(tab, 'Members');
+    await tab.getByRole('heading', { name: 'Members' }).waitFor();
+    await chooseRole(tab, 'Role for Pat', 'Can view');
+    await tab.getByText('You need full access to this drive').waitFor();
+    await tab.getByText('Could not load the members').waitFor();
+    assert.equal(await tab.getByText('You need full access to this drive').isVisible(), true, 'the refusal stays beside the load error');
+    // Nothing optimistic: the refused role never shows.
+    assert.equal((await tab.getByRole('button', picker('Role for Pat')).innerText()).trim(), 'Can edit');
+    await chooseRole(tab, 'Role for Pat', 'Remove from drive');
+    await tab.getByText('The owner of a personal drive keeps full access to it').waitFor();
+    await tab.getByText('Could not load the members').waitFor();
+    assert.equal(await tab.getByText('Pat', { exact: true }).count(), 1, 'the refused removal leaves the row');
+    await tab.close();
+  } finally {
+    await browser.close();
+  }
+});
+
+test('Drive page (U9b c): after removing themselves the caller sees no access and no cached tree, trash or edit controls', async () => {
+  const browser = await launch();
+  try {
+    let removed = false;
+    const { tab } = await open(browser, {
+      role: () => 'full', gone: () => removed, membersDown: () => false,
+      onPatch: () => ({ status: 200, body: {} }),
+      onDelete: () => { removed = true; return { status: 200, body: { success: true } }; },
+    });
+    assert.equal(await tab.getByRole('button', { name: 'New document' }).count(), 1, 'editor controls before');
+    await openTab(tab, 'Trash');
+    await tab.getByText('Old draft').waitFor();
+    assert.equal(await tab.getByText('Old draft').count(), 1, 'trash before');
+    await openTab(tab, 'Members');
+    await tab.getByRole('heading', { name: 'Members' }).waitFor();
+    await tab.getByText('Viewer (you)').waitFor();
+    await chooseRole(tab, 'Role for Viewer', 'Remove from drive');
+    await tab.getByText('You don\'t have access to this drive').waitFor();
+    assert.equal(await tab.getByText('Launch spec').count(), 0, 'the cached tree is gone');
+    assert.equal(await tab.getByText('Old draft').count(), 0, 'the cached trash is gone');
+    assert.equal(await tab.getByRole('button', { name: 'New document' }).count(), 0, 'the edit controls are gone');
+    assert.equal(await tab.getByRole('heading', { name: 'Members' }).count(), 0, 'and the members panel');
+    assert.equal(await tab.getByRole('tab', { name: /^Trash/ }).count(), 0, 'and the Trash tab');
+    assert.equal(await tab.getByRole('button', { name: /^Actions for/ }).count(), 0, 'and every row menu');
+    await tab.close();
+  } finally {
+    await browser.close();
+  }
+});
+
+test('Drive page (U9b d): after lowering themselves to view the caller keeps the tree and loses the edit controls, trash and members', async () => {
+  const browser = await launch();
+  try {
+    let lowered = false;
+    const { tab } = await open(browser, {
+      role: () => (lowered ? 'view' : 'full'), gone: () => false, membersDown: () => false,
+      onPatch: () => { lowered = true; return { status: 200, body: {} }; },
+      onDelete: () => ({ status: 200, body: {} }),
+    });
+    await openTab(tab, 'Trash');
+    await waitForSearch(tab, '?tab=trash');
+    await tab.getByText('Old draft').waitFor();
+    await openTab(tab, 'Members');
+    await waitForSearch(tab, '?tab=members');
+    await tab.getByRole('heading', { name: 'Members' }).waitFor();
+    await chooseRole(tab, 'Role for Viewer', 'Can view');
+    await tab.getByRole('heading', { name: 'Members' }).waitFor({ state: 'detached' });
+    await tab.getByRole('link', { name: 'Launch spec' }).waitFor();
+    assert.equal(await tab.getByText('Launch spec').count(), 1, 'a viewer still reads the tree');
+    assert.equal(await tab.getByRole('button', { name: 'New document' }).count(), 0, 'no edit controls');
+    assert.equal(await tab.getByText('Old draft').count(), 0, 'no trash');
+    assert.equal(await tab.getByRole('tab', { name: /^Trash/ }).count(), 0, 'no Trash tab');
+    assert.equal(await tab.getByRole('tab', { name: /^Members/ }).count(), 0, 'no Members tab');
+    await waitForSearch(tab, '');
+    // Back to the Trash tab that was open before: a viewer may not see it, so it falls back to Documents.
+    const landedOn = await tab.evaluate(() => new Promise<string>((resolve) => {
+      window.addEventListener('popstate', () => resolve(window.location.search), { once: true });
+      history.back();
+    }));
+    assert.equal(landedOn, '?tab=trash');
+    await waitForSearch(tab, '');
+    assert.equal(await tab.getByRole('tab', { name: /^Documents/ }).getAttribute('aria-selected'), 'true');
+    assert.equal(await tab.getByText('Old draft').count(), 0, 'no cached trash');
+    await tab.getByRole('link', { name: 'Launch spec' }).waitFor();
+    await tab.close();
+  } finally {
+    await browser.close();
+  }
+});
+
+test('Drive page (a): the tabs switch, ?tab= follows each pick, and Back returns to the tab before', async () => {
+  const browser = await launch();
+  try {
+    const { tab } = await open(browser, still('full'));
+    assert.equal(await tab.getByRole('tab', { name: /^Documents/ }).getAttribute('aria-selected'), 'true');
+    assert.equal(await tab.getByRole('tab', { name: /^Documents/ }).getAttribute('aria-controls'), 'drive-panel-documents');
+    // Final review M4: only the selected tab names a panel, the one that exists.
+    await tab.getByRole('tab', { name: /^Trash\s*1$/ }).waitFor();
+    assert.equal(await tab.getByRole('tab', { name: /^Trash/ }).getAttribute('aria-controls'), null);
+    assert.equal(await tab.locator('#drive-panel-documents[role="tabpanel"]').count(), 1);
+    // Final review M5: the static "You: {role}" is a badge, not the interactive pill.
+    const badge = tab.locator('[data-role-badge]');
+    assert.match(await badge.innerText(), /^You: /);
+    assert.doesNotMatch((await badge.getAttribute('class')) ?? '', /deft-pill/);
+    assert.equal(await tab.locator('header .deft-pill').count(), 0);
+    await openTab(tab, 'Trash');
+    await waitForSearch(tab, '?tab=trash');
+    await tab.getByText('Old draft').waitFor();
+    assert.equal(await tab.getByRole('tab', { name: /^Trash/ }).getAttribute('aria-selected'), 'true');
+    await openTab(tab, 'Members');
+    await waitForSearch(tab, '?tab=members');
+    await tab.getByRole('heading', { name: 'Members' }).waitFor();
+    await tab.getByRole('tab', { name: /^Members\s*2$/ }).waitFor();
+    await tab.evaluate(() => history.back());
+    await waitForSearch(tab, '?tab=trash');
+    await tab.getByText('Old draft').waitFor();
+    assert.equal(await tab.getByRole('tab', { name: /^Trash/ }).getAttribute('aria-selected'), 'true');
+    assert.equal(await tab.getByRole('tab', { name: /^Members\s*2$/ }).count(), 1, 'the members count stays once loaded');
+    await tab.evaluate(() => history.back());
+    await waitForSearch(tab, '');
+    await tab.getByRole('link', { name: 'Launch spec' }).waitFor();
+    assert.equal(await tab.getByRole('tab', { name: /^Documents/ }).getAttribute('aria-selected'), 'true');
+    await tab.close();
+  } finally {
+    await browser.close();
+  }
+});
+
+test('Drive page (b): a deep link to a tab the viewer may not see shows Documents and never requests it', async () => {
+  const browser = await launch();
+  try {
+    const editor = await open(browser, still('edit'), { search: '?tab=members' });
+    await waitForSearch(editor.tab, '');
+    assert.equal(await editor.tab.getByRole('tab', { name: /^Documents/ }).getAttribute('aria-selected'), 'true');
+    assert.equal(await editor.tab.getByRole('tab', { name: /^Members/ }).count(), 0);
+    await editor.tab.getByRole('tab', { name: /^Trash\s*1$/ }).waitFor();
+    await editor.tab.waitForTimeout(300);
+    assert.deepEqual(editor.requests.filter((p) => p === '/api/drives/d1/members'), [], 'an editor never asks for the members');
+    await editor.tab.close();
+
+    const viewer = await open(browser, still('view'), { search: '?tab=trash' });
+    await waitForSearch(viewer.tab, '');
+    assert.equal(await viewer.tab.getByRole('tab', { name: /^Documents/ }).getAttribute('aria-selected'), 'true');
+    assert.equal(await viewer.tab.getByRole('tab', { name: /^Trash/ }).count(), 0);
+    await viewer.tab.waitForTimeout(300);
+    assert.deepEqual(viewer.requests.filter((p) => p === '/api/drives/d1/trash'), [], 'a viewer never asks for the trash');
+    assert.deepEqual(viewer.requests.filter((p) => p === '/api/drives/d1/members'), []);
+    await viewer.tab.close();
+  } finally {
+    await browser.close();
+  }
+});
+
+test('Drive page (c, d): search shows only matching rows with their path; Last edited puts the newest first', async () => {
+  const browser = await launch();
+  try {
+    const { tab } = await open(browser, still('edit'));
+    assert.deepEqual(await topLevel(tab), ['Specs', 'Launch spec', 'Budget', 'Agenda'], 'the drive order');
+    await tab.getByLabel('Search this drive').fill('retry');
+    await tab.getByRole('button', { name: 'Clear search' }).first().waitFor();
+    const rows = tab.locator('[role="treegrid"] [data-row]');
+    assert.equal(await rows.count(), 1);
+    assert.match(await rows.first().innerText(), /Retry policy[\s\S]*Specs/);
+    assert.equal(await tab.getByText('Launch spec').count(), 0);
+    await tab.getByLabel('Search this drive').fill('nothing like this');
+    await tab.getByText('No documents match “nothing like this”.').waitFor();
+    await tab.getByRole('button', { name: 'Clear search' }).last().click();
+    await tab.getByRole('link', { name: 'Launch spec' }).waitFor();
+
+    await tab.getByRole('button', { name: 'Last edited' }).click();
+    assert.equal(await tab.locator('[role="columnheader"]', { hasText: 'Last edited' }).getAttribute('aria-sort'), 'descending');
+    assert.deepEqual(await topLevel(tab), ['Specs', 'Budget', 'Launch spec', 'Agenda'], 'newest first, folders first, never edited last');
+    // The hidden editor's cell is empty; a named one shows the name, never an id.
+    // At desktop width that is the visible Edited by cell (the phone-only line 2 is hidden here; case h covers it at 390 px).
+    assert.equal(await tab.getByText('u-hidden').count(), 0);
+    const editedBy = (title: string) => tab.locator('[data-row]', { has: tab.getByRole('link', { name: title, exact: true }) }).locator('[data-col="edited-by"]');
+    await editedBy('Launch spec').getByText('Ana Rao').waitFor();
+    assert.equal(await editedBy('Launch spec').isVisible(), true);
+    assert.equal((await editedBy('Budget').innerText()).trim(), '', 'the hidden editor leaves the cell empty');
+    await tab.close();
+  } finally {
+    await browser.close();
+  }
+});
+
+test('Drive page (e): the row menu by keyboard copies the document link', async () => {
+  const browser = await launch();
+  try {
+    const { tab } = await open(browser, still('edit'), { permissions: ['clipboard-read', 'clipboard-write'] });
+    const row = tab.locator('[data-row]', { has: tab.getByRole('link', { name: 'Launch spec' }) });
+    // Final review M4: the row menu is no tab stop (the treegrid pattern). Tab leaves the grid; ArrowRight reaches the
+    // menu, and ArrowLeft returns to the row.
+    await row.focus();
+    await tab.keyboard.press('Tab');
+    assert.notEqual(await tab.evaluate(() => document.activeElement?.getAttribute('aria-label')), 'Actions for Launch spec');
+    assert.equal(await tab.evaluate(() => Boolean(document.activeElement?.closest('[role="treegrid"]'))), false, 'Tab leaves the grid');
+    await row.focus();
+    await tab.keyboard.press('ArrowRight');
+    assert.equal(await tab.evaluate(() => document.activeElement?.getAttribute('aria-label')), 'Actions for Launch spec');
+    await tab.keyboard.press('ArrowLeft');
+    assert.equal(await row.evaluate((el: Element) => el === document.activeElement), true, 'ArrowLeft returns to the row');
+    await tab.keyboard.press('ArrowRight');
+    assert.equal(await tab.evaluate(() => document.activeElement?.getAttribute('aria-label')), 'Actions for Launch spec');
+    await tab.keyboard.press('Enter');
+    await tab.getByRole('menuitem', { name: 'Copy link' }).waitFor();
+    await tab.waitForFunction(() => document.activeElement?.textContent === 'Open');
+    await tab.keyboard.press('ArrowDown');
+    await tab.keyboard.press('Enter');
+    await tab.getByText('Link copied.').waitFor();
+    assert.equal(await tab.evaluate(() => navigator.clipboard.readText()), `${ORIGIN}/d/doc1`);
+    await tab.close();
+  } finally {
+    await browser.close();
+  }
+});
+
+test('Drive page (f): the empty copy for an editor and a viewer, and the no-access copy', async () => {
+  const browser = await launch();
+  try {
+    const empty = { folders: [], documents: [] };
+    const editor = await open(browser, { ...still('edit'), tree: empty }, { ready: (t) => t.getByText('This drive is empty').waitFor() });
+    await editor.tab.getByText('Documents and folders you add here are shared with everyone who has access to the drive.').waitFor();
+    // U12b wires the empty state's second action to the New document gallery.
+    assert.equal(await editor.tab.getByRole('button', { name: 'Start from a template' }).count(), 1);
+    await editor.tab.close();
+
+    const viewer = await open(browser, { ...still('view'), tree: empty }, { ready: (t) => t.getByText('Nothing here yet').waitFor() });
+    await viewer.tab.getByText('When someone adds a document, it shows up here.').waitFor();
+    assert.equal(await viewer.tab.getByRole('button', { name: 'New document' }).count(), 0);
+    await viewer.tab.close();
+
+    const outside = await open(browser, { ...still('view'), gone: () => true }, { ready: (t) => t.getByText('You don\'t have access to this drive').waitFor() });
+    await outside.tab.getByText('Ask someone with full access to add you.').waitFor();
+    assert.equal(await outside.tab.getByRole('link', { name: 'All drives' }).getAttribute('href'), '/drive');
+    await outside.tab.close();
+  } finally {
+    await browser.close();
+  }
+});
+
+test('Drive page (U12b): the empty drive\'s "Start from a template" opens the New document gallery; Meeting notes creates from it', async () => {
+  const browser = await launch();
+  try {
+    const empty = { folders: [], documents: [] };
+    const { tab } = await open(browser, { ...still('edit'), tree: empty }, { ready: (t) => t.getByText('This drive is empty').waitFor() });
+    await tab.getByRole('button', { name: 'Start from a template' }).click();
+    const dialog = tab.getByRole('dialog', { name: 'New document' });
+    await dialog.waitFor();
+    const meeting = dialog.getByRole('button', { name: 'Meeting notes. Attendees, agenda, notes, decisions and action items.', exact: true });
+    await meeting.waitFor();
+    await dialog.getByRole('button', { name: 'Incident review. From Engineering', exact: true }).waitFor();
+    await dialog.getByText('Save one of your own documents as a template to reuse it here.').waitFor();
+    const posted = tab.waitForRequest((r: any) => new URL(r.url()).pathname === '/api/documents' && r.method() === 'POST');
+    await meeting.click();
+    const request = await posted;
+    assert.deepEqual(request.postDataJSON(), { drive_id: 'd1', template: { builtin: 'meeting_notes' } });
+    // The new document opens, and the gallery is gone.
+    await tab.waitForFunction(() => window.location.pathname === '/d/new1');
+    await tab.getByRole('dialog', { name: 'New document' }).waitFor({ state: 'detached' });
+    await tab.close();
+  } finally {
+    await browser.close();
+  }
+});
+
+// DOCS-UI polish2 P8 (visual review, ui-V18-1280-light.png): the gallery sat right of centre (x 497–1255 at 1280) and
+// a lone Blank card sat in the 3-column grid. Now the dialog is centred on a desktop (full screen on a phone, as before)
+// and "Start blank" is one full-width row of its own.
+test('Drive page (polish2 P8): the New document gallery is centred at 1280 and full screen at 390; Start blank is a full-width row', async () => {
+  const browser = await launch();
+  try {
+    for (const width of [1280, 390]) {
+      const { tab } = await open(browser, still('full'), { width, height: 844, touch: width === 390 });
+      await tab.getByRole('button', { name: 'More ways to start' }).click();
+      const dialog = tab.getByRole('dialog', { name: 'New document' });
+      await dialog.waitFor();
+      const meeting = dialog.getByRole('button', { name: 'Meeting notes. Attendees, agenda, notes, decisions and action items.', exact: true });
+      await meeting.waitFor();
+      const box = (await dialog.boundingBox())!;
+      if (width === 1280) {
+        assert.ok(Math.abs((box.x + box.width / 2) - 640) <= 1, `centred (${JSON.stringify(box)})`);
+        assert.ok(Math.abs((box.y + box.height / 2) - 422) <= 1, `centred vertically (${JSON.stringify(box)})`);
+      } else {
+        assert.ok(box.x <= 0.5 && box.width >= 389.5, `full screen on a phone (${JSON.stringify(box)})`);
+      }
+      const blank = (await dialog.getByRole('button', { name: 'Blank document. An empty page.', exact: true }).boundingBox())!;
+      const builtin = (await meeting.boundingBox())!;
+      const grid = (await meeting.locator('..').boundingBox())!;
+      assert.ok(Math.abs(blank.width - grid.width) <= 1, `${width}: the blank card spans the row (${blank.width} of ${grid.width})`);
+      if (width === 1280) {
+        assert.ok(blank.width > builtin.width * 2, `${width}: wider than a template card`);
+        assert.ok(blank.height < builtin.height, `${width}: a row, not a tall card (${blank.height} vs ${builtin.height})`);
+      }
+      await tab.close();
+    }
+  } finally {
+    await browser.close();
+  }
+});
+
+test('Drive page (g): at 1280×800 the header and the table share one right edge', async () => {
+  const browser = await launch();
+  try {
+    const { tab } = await open(browser, still('full'), { width: 1280, height: 800 });
+    const header = await tab.locator('header').first().boundingBox();
+    const table = await tab.locator('[role="treegrid"]').boundingBox();
+    assert.ok(header && table);
+    assert.ok(Math.abs((header.x + header.width) - (table.x + table.width)) <= 1, `header ends at ${header.x + header.width}, table at ${table.x + table.width}`);
+    assert.ok(header.width <= 1120, 'within the one content width');
+    await tab.close();
+  } finally {
+    await browser.close();
+  }
+});
+
+test('Drive page (h): at 390×844 with touch nothing scrolls sideways, rows show line 2 and every target is 44×44', async () => {
+  const browser = await launch();
+  try {
+    const { tab } = await open(browser, still('full'), { width: 390, height: 844, touch: true });
+    assert.ok(await tab.evaluate(() => document.documentElement.scrollWidth <= 390), 'no sideways scroll');
+    const launchRow = tab.locator('[data-row]', { has: tab.getByRole('link', { name: 'Launch spec' }) });
+    const lineTwo = launchRow.locator('[data-l2]');
+    assert.equal(await lineTwo.isVisible(), true, 'line 2 shows');
+    assert.match(await lineTwo.innerText(), / · Ana Rao$/);
+    assert.equal(await tab.locator('[role="columnheader"]').first().isVisible(), false, 'the column headers hide');
+    await tab.getByRole('button', { name: 'Sort' }).waitFor();
+    await tab.getByRole('button', { name: 'New folder' }).waitFor();
+    const sizes = await tab.evaluate(() => Array.from(document.querySelectorAll<HTMLElement>(
+      '[role="treegrid"] [data-row], [role="treegrid"] button[aria-expanded], [role="treegrid"] button[aria-haspopup="menu"], header button',
+    )).map((el) => {
+      const box = el.getBoundingClientRect();
+      return { name: el.getAttribute('aria-label') ?? el.textContent, width: box.width, height: box.height };
+    }));
+    assert.ok(sizes.length >= 8);
+    for (const size of sizes) assert.ok(size.width >= 44 && size.height >= 44, `${size.name} is ${size.width}×${size.height}`);
+
+    // DOCS-UI verify V20: a document's title link takes a tap anywhere in its row's height, not only on its
+    // 20 px line of text; the row's expand and actions buttons still take their own taps.
+    const hits = await tab.evaluate(() => Array.from(document.querySelectorAll<HTMLElement>('[role="treegrid"] [data-row]'))
+      .filter((row) => row.querySelector('a[data-open]'))
+      .map((row) => {
+        const link = row.querySelector<HTMLAnchorElement>('a[data-open]')!;
+        const rowBox = row.getBoundingClientRect();
+        const linkBox = link.getBoundingClientRect();
+        const x = linkBox.x + Math.min(10, linkBox.width / 2);
+        // (No helper functions here: the bundler would name them with a helper the page doesn't have.)
+        const [top, middle, bottom] = [rowBox.top + 1, rowBox.top + rowBox.height / 2, rowBox.bottom - 1]
+          .map((y) => document.elementFromPoint(x, y)?.closest('a[data-open]') === link);
+        const actions = row.querySelector<HTMLElement>('button[aria-haspopup="menu"]')!.getBoundingClientRect();
+        const expand = row.querySelector<HTMLElement>('button[aria-expanded]')?.getBoundingClientRect();
+        return {
+          name: link.textContent,
+          rowHeight: rowBox.height,
+          top, middle, bottom,
+          actionsOwnTap: document.elementFromPoint(actions.x + actions.width / 2, actions.y + actions.height / 2)?.closest('button[aria-haspopup="menu"]') != null,
+          expandOwnTap: expand ? document.elementFromPoint(expand.x + expand.width / 2, expand.y + expand.height / 2)?.closest('button[aria-expanded]') != null : true,
+        };
+      }));
+    assert.ok(hits.length >= 2, 'document rows measured');
+    for (const hit of hits) {
+      assert.ok(hit.rowHeight >= 44, `${hit.name}: row ${hit.rowHeight} px`);
+      assert.ok(hit.top && hit.middle && hit.bottom, `${hit.name}: the link takes a tap across the row's height (${JSON.stringify(hit)})`);
+      assert.ok(hit.actionsOwnTap && hit.expandOwnTap, `${hit.name}: the row's buttons keep their taps (${JSON.stringify(hit)})`);
+    }
+    await tab.close();
+
+    // The empty drive's "New document" (the shared EmptyState action) is 44 px tall on touch.
+    const empty = await open(browser, { ...still('edit'), tree: { folders: [], documents: [] } }, {
+      width: 390, height: 844, touch: true, ready: (t) => t.getByText('This drive is empty').waitFor(),
+    });
+    const action = (await empty.tab.locator('button', { hasText: /^New document$/ }).boundingBox())!;
+    assert.ok(action.width >= 44 && action.height >= 44, `the empty drive's New document is ${action.width}×${action.height}`);
+    await empty.tab.close();
+  } finally {
+    await browser.close();
+  }
+});
+
+// DOCS-UI polish2 D5 (visual review, ui-V1-390-dark-all.png): at 390 px the header crushed the drive name to
+// "Enginee…" and wrapped the access line to 3 lines beside the two action buttons. Now the name takes the row beside
+// the icon, the access line and the role chip share the next line at full width, and the actions form a row below
+// them. At 1280 px the header is as before: the access line under the name, the actions on the name's row.
+test('Drive page (polish2 D5): at 390 px the drive name is whole, the access line and role chip share one line, the actions sit below; 1280 unchanged', async () => {
+  const browser = await launch();
+  try {
+    const mode: Mode = { ...still('full'), shared: { name: 'Engineering', defaultRole: 'edit', orgName: 'CP1 Workspace' } };
+    for (const theme of ['dark'] as const) {
+      const { tab } = await open(browser, mode, { width: 390, height: 844, touch: true });
+      const heading = tab.getByRole('heading', { level: 1, name: 'Engineering' });
+      assert.equal(await heading.evaluate((el: HTMLElement) => el.scrollWidth <= el.clientWidth), true, `${theme}: the name is whole, not "Enginee…"`);
+      const title = (await heading.boundingBox())!;
+      const access = (await tab.locator('[data-access-line]').boundingBox())!;
+      const chip = (await tab.locator('[data-role-badge]').boundingBox())!;
+      assert.equal(await tab.locator('[data-access-line]').innerText(), 'Everyone in CP1 Workspace · Can edit');
+      assert.ok(access.height < 26, `the access line is one line (${access.height} px)`);
+      assert.ok(Math.abs((access.y + access.height / 2) - (chip.y + chip.height / 2)) <= 4 && chip.x >= access.x + access.width,
+        `the chip is beside the access line (${JSON.stringify({ access, chip })})`);
+      assert.ok(access.y >= title.y + title.height, 'the access line is below the name');
+      assert.ok(access.x < title.x, 'the access line starts at the content edge, under the icon');
+      for (const name of ['New folder', 'New document']) {
+        const box = (await tab.getByRole('button', { name, exact: true }).boundingBox())!;
+        assert.ok(box.y >= chip.y + chip.height, `${name} is below the access line (${JSON.stringify(box)})`);
+        assert.ok(box.x >= 0 && box.x + box.width <= 390 && box.height >= 44, `${name} is on screen and 44 px`);
+      }
+      assert.ok(await tab.evaluate(() => document.documentElement.scrollWidth <= 390), 'no sideways scroll');
+      await tab.close();
+
+      const wide = (await open(browser, mode, { width: 1280, height: 800 })).tab;
+      const wideTitle = (await wide.getByRole('heading', { level: 1, name: 'Engineering' }).boundingBox())!;
+      const wideAccess = (await wide.locator('[data-access-line]').boundingBox())!;
+      const folder = (await wide.getByRole('button', { name: 'New folder', exact: true }).boundingBox())!;
+      assert.ok(Math.abs(wideAccess.x - wideTitle.x) <= 1, 'desktop: the access line sits under the name');
+      assert.ok(folder.y < wideAccess.y, 'desktop: the actions are on the name\'s row');
+      assert.ok(folder.x > wideTitle.x + wideTitle.width, 'desktop: the actions are right of the name');
+      await wide.close();
+    }
+  } finally {
+    await browser.close();
+  }
+});
+
+// DOCS-UI polish2 P4 (visual review, ui-V1-1280-dark-all.png): every row's icon sat after an empty ~40 px slot. The slot
+// is where an expandable row's chevron goes. Fix round 1 (review M2): a root leaf never keeps it, even beside an
+// expandable folder; only nested rows are indented.
+// DOCS-UI polish3 P17 (visual review 2, ui-V21-recheck2-1280-dark-drive.png): folder rows lacked Last edited and Edited
+// by, so they read as a different table. A folder shows its newest edit and editor where they exist, and "—" where
+// they don't. (No folder actions exist, so a folder has no ⋯ menu.) On a phone a long drive name gets two lines.
+type CellText = { name: string; edited: string; by: string };
+test('Drive page (polish3 P17): folder rows fill Last edited and Edited by, with "—" where there is nothing; a long drive name gets two lines on a phone', async () => {
+  const browser = await launch();
+  try {
+    const tree = { folders: [...TREE.folders, { id: 'f-archive', parent_folder_id: null, name: 'Archive', position: 1 }], documents: TREE.documents };
+    const { tab } = await open(browser, { ...still('full'), tree });
+    const cells: CellText[] = await tab.evaluate((): CellText[] => Array.from(document.querySelectorAll<HTMLElement>('[role="treegrid"] [data-row]')).map((row): CellText => ({
+      name: row.querySelector('[title]')?.getAttribute('title') ?? '',
+      edited: (row.querySelector('[data-col="last-edited"]')?.textContent ?? '').trim(),
+      by: (row.querySelector('[data-col="edited-by"]')?.textContent ?? '').trim(),
+    })));
+    const row = (name: string) => cells.find((c) => c.name === name)!;
+    assert.ok(row('Specs').edited !== '' && row('Specs').edited !== '—', `a folder shows its newest edit (${JSON.stringify(row('Specs'))})`);
+    // The cell holds the editor's avatar (its initial) and name.
+    assert.match(row('Specs').by, /Viewer$/, 'and who made it');
+    assert.deepEqual([row('Archive').edited, row('Archive').by], ['—', '—'], 'an empty folder shows "—"');
+    assert.match(row('Launch spec').by, /Ana Rao$/, 'document rows are unchanged');
+    await tab.close();
+
+    const long = 'Engineering architecture reviews';
+    for (const phone of [true, false]) {
+      const { tab: page } = await open(browser, { ...still('full'), shared: { name: long, defaultRole: 'edit', orgName: 'CP1 Workspace' } },
+        phone ? { width: 390, height: 844, touch: true } : {});
+      const heading = page.getByRole('heading', { level: 1, name: long });
+      await heading.waitFor();
+      const look: { lines: number; cut: boolean } = await heading.evaluate((el: HTMLElement) => {
+        const lineHeight = Number.parseFloat(window.getComputedStyle(el).lineHeight);
+        return { lines: Math.round(el.getBoundingClientRect().height / lineHeight), cut: el.scrollHeight > el.clientHeight + 1 || el.scrollWidth > el.clientWidth + 1 };
+      });
+      if (phone) assert.deepEqual(look, { lines: 2, cut: false }, `390: the long name shows whole on two lines (${JSON.stringify(look)})`);
+      else assert.equal(look.lines, 1, '1280: one line');
+      await page.close();
+    }
+  } finally {
+    await browser.close();
+  }
+});
+
+test('Drive page (polish2 P4, r1 M2): root leaves start at the row\'s edge, with or without an expandable folder; only nested rows indent', async () => {
+  const browser = await launch();
+  try {
+    const iconOffsets = (tab: any) => tab.evaluate(() => Array.from(document.querySelectorAll<HTMLElement>('[role="treegrid"] [data-row]'))
+      .map((row) => ({
+        name: row.querySelector('[title]')?.getAttribute('title'),
+        offset: row.querySelector<HTMLElement>('[data-row-icon]')!.getBoundingClientRect().x - row.getBoundingClientRect().x,
+      })));
+    const flat = { folders: [], documents: TREE.documents.filter((d) => d.folder_id === null) };
+    for (const width of [1280, 390]) {
+      const { tab } = await open(browser, { ...still('full'), tree: flat }, { width, height: 844, touch: width === 390 });
+      const offsets = await iconOffsets(tab);
+      assert.ok(offsets.length === 3, JSON.stringify(offsets));
+      for (const row of offsets) assert.ok(row.offset <= 8, `${width}: ${row.name}'s icon is ${row.offset} px in`);
+      await tab.close();
+    }
+    // Fix round 1 (review M2): in the default tree, Specs (an expanded folder) has its chevron, but the root documents
+    // beside it keep no empty slot: their icons start at the row's edge. Only the nested row is indented.
+    for (const width of [1280, 390]) {
+      const { tab } = await open(browser, still('full'), { width, height: 844, touch: width === 390 });
+      const offsets = await iconOffsets(tab);
+      const specs = offsets.find((row: { name: string }) => row.name === 'Specs')!;
+      const nested = offsets.find((row: { name: string }) => row.name === 'Retry policy')!;
+      for (const name of ['Launch spec', 'Budget', 'Agenda']) {
+        const leaf = offsets.find((row: { name: string }) => row.name === name)!;
+        assert.ok(leaf.offset <= 8, `${width}: ${name} (a root leaf) has no empty slot (${JSON.stringify(offsets)})`);
+      }
+      assert.ok(specs.offset > 8, `${width}: the folder's icon follows its chevron`);
+      assert.ok(nested.offset > specs.offset, `${width}: the nested row keeps its indent`);
+      await tab.close();
+    }
+  } finally {
+    await browser.close();
+  }
+});
+test('Drive page (DOCS-UI verify V20): at 1280 px a document row takes clicks only on its title, as before', async () => {
+  const browser = await launch();
+  try {
+    const { tab } = await open(browser, still('full'));
+    const row = tab.locator('[data-row]', { has: tab.getByRole('link', { name: 'Launch spec' }) });
+    const off = await row.evaluate((el: HTMLElement) => {
+      const box = el.getBoundingClientRect();
+      // The Last edited cell is not part of the link on a desktop pointer.
+      const cell = el.querySelector<HTMLElement>('[data-col="last-edited"]')!.getBoundingClientRect();
+      return document.elementFromPoint(cell.x + cell.width / 2, box.y + box.height / 2)?.closest('a[data-open]') ?? null;
+    });
+    assert.equal(off, null);
+    await tab.close();
+  } finally {
+    await browser.close();
+  }
+});
+
+/** The admin path: the drive refuses the caller (403), who is a workspace admin, and its members answer admin_path. */
+const ADMIN_NOTE = 'You are managing this drive as a workspace admin. You can change who has access, but you can\'t open it until you are a member.';
+
+test('Drive page (U9b a): only full access, or an admin on the admin path, sees the Members tab, its add row and the members request', async () => {
+  const browser = await launch();
+  try {
+    const full = await open(browser, still('full'));
+    await openTab(full.tab, 'Members');
+    await full.tab.getByRole('heading', { name: 'Members' }).waitFor();
+    await full.tab.getByRole('combobox', { name: 'Add people or chats' }).waitFor();
+    await full.tab.getByRole('button', { name: 'Role for the new member' }).waitFor();
+    assert.equal(await full.tab.getByRole('button', { name: 'Add', exact: true }).isDisabled(), true, 'nothing picked yet');
+    assert.equal(await full.tab.getByText(ADMIN_NOTE).count(), 0, 'no admin note for a member with full access');
+    assert.equal(await full.tab.locator('select').count(), 0, 'no native select');
+    await full.tab.close();
+
+    const editor = await open(browser, still('edit'));
+    await editor.tab.getByRole('tab', { name: /^Trash\s*1$/ }).waitFor();
+    await editor.tab.waitForTimeout(300);
+    assert.equal(await editor.tab.getByRole('tab', { name: /^Members/ }).count(), 0, 'no Members tab for can edit');
+    assert.equal(await editor.tab.getByRole('combobox', { name: 'Add people or chats' }).count(), 0, 'no add row');
+    assert.deepEqual(editor.requests.filter((p) => p === '/api/drives/d1/members'), [], 'and no members request');
+    await editor.tab.close();
+
+    const admin = await open(browser, { ...still('edit'), userRole: 'admin', adminPath: () => true, members: () => [MEMBERS[1]] }, {
+      ready: (t) => t.getByRole('heading', { name: 'Members' }).waitFor(),
+    });
+    await admin.tab.getByText(ADMIN_NOTE).waitFor();
+    await admin.tab.getByText('You can\'t open this drive\'s documents. As a workspace admin you can manage who has access.').waitFor();
+    assert.equal(await admin.tab.getByRole('tab').count(), 1, 'only the Members tab');
+    assert.equal(await admin.tab.getByRole('tab', { name: /^Members/ }).getAttribute('aria-selected'), 'true');
+    assert.equal(await admin.tab.getByRole('treegrid').count(), 0, 'no documents');
+    assert.deepEqual(admin.requests.filter((p) => p === '/api/drives/d1/trash'), [], 'no trash request');
+    await admin.tab.close();
+  } finally {
+    await browser.close();
+  }
+});
+
+test('Drive page (U9b b): an admin on the admin path adds themselves, and the drive re-reads to show its documents', async () => {
+  const browser = await launch();
+  try {
+    let added = false;
+    const { tab } = await open(browser, {
+      ...still('edit'), userRole: 'admin', adminPath: () => !added, members: () => [MEMBERS[1]],
+      onAdd: () => { added = true; return { status: 201, body: { member: {} } }; },
+    }, { ready: (t) => t.getByRole('heading', { name: 'Members' }).waitFor() });
+    await tab.getByText(ADMIN_NOTE).waitFor();
+    // The picker offers the admin's own name (excludeSelf={false}, P7).
+    await tab.getByRole('combobox', { name: 'Add people or chats' }).fill('View');
+    await tab.getByRole('option', { name: /Viewer/ }).click();
+    await chooseRole(tab, 'Role for the new member', 'Can edit');
+    const posted = tab.waitForRequest((r: any) => new URL(r.url()).pathname === '/api/drives/d1/members' && r.method() === 'POST');
+    await tab.getByRole('button', { name: 'Add', exact: true }).click();
+    assert.deepEqual((await posted).postDataJSON(), { principal_type: 'user', principal_id: 'viewer', role: 'edit' });
+    // The drive now answers can edit: Documents appears with the tree, and Members goes.
+    await tab.getByRole('link', { name: 'Launch spec' }).waitFor();
+    assert.equal(await tab.getByRole('tab', { name: /^Documents/ }).getAttribute('aria-selected'), 'true');
+    assert.equal(await tab.getByRole('tab', { name: /^Members/ }).count(), 0, 'can edit does not manage');
+    assert.equal(await tab.getByText(ADMIN_NOTE).count(), 0);
+    await tab.getByRole('tab', { name: /^Trash\s*1$/ }).waitFor();
+    await tab.close();
+  } finally {
+    await browser.close();
+  }
+});
+
+test('Drive page (U9b f): Restore posts, the document leaves Trash and shows in the tree', async () => {
+  const browser = await launch();
+  try {
+    const { tab } = await open(browser, still('edit'));
+    await openTab(tab, 'Trash');
+    await tab.getByText('Old draft').waitFor();
+    await tab.getByText('Deleted documents stay here for 30 days, then they\'re gone for good.').waitFor();
+    assert.match(await tab.locator('section[aria-label="Trash"] li').first().innerText(), /Deleted /);
+    const posted = tab.waitForRequest((r: any) => new URL(r.url()).pathname === '/api/documents/old1/restore' && r.method() === 'POST');
+    await tab.getByRole('button', { name: /^Restore/ }).click();
+    await posted;
+    await tab.getByText('Trash is empty.').waitFor();
+    assert.equal(await tab.getByText('Old draft').count(), 0, 'gone from Trash');
+    await tab.getByRole('tab', { name: /^Trash\s*0$/ }).waitFor();
+    await openTab(tab, 'Documents');
+    await tab.getByRole('link', { name: 'Old draft' }).waitFor();
+    await tab.close();
+  } finally {
+    await browser.close();
+  }
+});
+
+test('Drive page (U9b g): Move… from the row menu moves the document to another drive and it leaves this tree', async () => {
+  const browser = await launch();
+  try {
+    const archive = {
+      id: 'd2', name: 'Archive', icon: null, kind: 'open', system_key: null, role: 'edit', default_role: 'edit', frozen: false,
+      pinned: false, admin_listed: false, is_member: true, is_mine: false, owner_name: null,
+    };
+    const { tab } = await open(browser, { ...still('edit'), extraDrives: [archive] });
+    await tab.getByRole('button', { name: 'Actions for Budget' }).click();
+    await tab.getByRole('menuitem', { name: 'Move…' }).click();
+    const dialog = tab.getByRole('dialog', { name: 'Move document' });
+    await dialog.waitFor();
+    // The move dialog's Drive picker is a MenuSelect (DOCS-UI U13): open it and choose Archive.
+    await dialog.getByRole('button', picker('Drive')).click();
+    await tab.getByRole('menuitemradio', { name: 'Archive' }).click();
+    const posted = tab.waitForRequest((r: any) => new URL(r.url()).pathname === '/api/documents/doc2/move' && r.method() === 'POST');
+    await dialog.getByRole('button', { name: 'Move', exact: true }).click();
+    assert.equal((await posted).postDataJSON().drive_id, 'd2');
+    await dialog.waitFor({ state: 'detached' });
+    await tab.getByRole('link', { name: 'Budget' }).waitFor({ state: 'detached' });
+    await tab.getByRole('link', { name: 'Launch spec' }).waitFor();
+    await tab.close();
+  } finally {
+    await browser.close();
+  }
+});
+
+test('Drive page (U9b h): Delete from the row menu asks first, deletes, and Trash counts one more', async () => {
+  const browser = await launch();
+  try {
+    const { tab } = await open(browser, still('edit'));
+    await tab.getByRole('tab', { name: /^Trash\s*1$/ }).waitFor();
+    await tab.getByRole('button', { name: 'Actions for Agenda' }).click();
+    await tab.getByRole('menuitem', { name: 'Delete' }).click();
+    const dialog = tab.getByRole('dialog', { name: 'Delete this document?' });
+    await dialog.waitFor();
+    await dialog.getByText('It moves to the drive’s trash with its sub-pages. Someone with edit access can restore it from there for 30 days.').waitFor();
+    const deleted = tab.waitForRequest((r: any) => new URL(r.url()).pathname === '/api/documents/doc3' && r.method() === 'DELETE');
+    await dialog.getByRole('button', { name: 'Delete', exact: true }).click();
+    await deleted;
+    await tab.getByRole('link', { name: 'Agenda' }).waitFor({ state: 'detached' });
+    await tab.getByRole('tab', { name: /^Trash\s*2$/ }).waitFor();
+    assert.equal(await tab.getByRole('dialog').count(), 0, 'the dialog closed');
+    await tab.close();
+  } finally {
+    await browser.close();
+  }
+});
+
+test('Drive page (U9b i): on My drive the owner\'s own row says "Owner", with no role picker and no Remove from drive', async () => {
+  const browser = await launch();
+  try {
+    const { tab } = await open(browser, { ...still('full'), personal: true });
+    await openTab(tab, 'Members');
+    await tab.getByRole('heading', { name: 'Members' }).waitFor();
+    const own = tab.locator('section[aria-label="Members"] li', { hasText: 'Viewer (you)' });
+    await own.waitFor();
+    assert.match(await own.innerText(), /Owner/);
+    assert.equal(await own.getByRole('button').count(), 0, 'no controls on the owner row');
+    assert.equal(await tab.getByRole('button', picker('Role for Viewer')).count(), 0, 'no role picker');
+    assert.equal(await tab.getByRole('button', { name: /^Remove/ }).count(), 0, 'no separate Remove button anywhere');
+    // Another member keeps the role picker, whose last item is Remove from drive.
+    await tab.getByRole('button', picker('Role for Pat')).click();
+    await tab.getByRole('menuitem', { name: 'Remove from drive' }).waitFor();
+    await tab.keyboard.press('Escape');
+    await tab.close();
+  } finally {
+    await browser.close();
+  }
+});
+
+test('Drive page (U9b r1): a failed Trash re-read never leaves the cached titles or Restore on screen (403, 404, 500)', async () => {
+  const browser = await launch();
+  try {
+    for (const status of [403, 404, 500]) {
+      // The trash fails after the first read, while the drive itself still says can edit.
+      let failing = false;
+      // Polish (U9b review): SWR's default first retry comes 5 s or more after a failure, later than any wait
+      // here would see. In this tab a failed read is retried after 100 or 200 ms, and only once: the 500 below
+      // shows that retry is seen within the wait, so the refusals' unchanged count means they aren't retried.
+      const { tab, requests, events } = await open(browser, {
+        ...still('edit'),
+        trash: [
+          { id: 'old1', title: 'Old draft', icon: null, deleted_at: '2026-11-25T00:00:00Z' },
+          { id: 'old2', title: 'Spare notes', icon: null, deleted_at: '2026-11-24T00:00:00Z' },
+        ],
+        trashStatus: () => (failing ? status : 200),
+      }, { swr: { errorRetryInterval: 100, errorRetryCount: 1 } });
+      const trashReads = () => requests.filter((p) => p === '/api/drives/d1/trash').length;
+      await openTab(tab, 'Trash');
+      await tab.getByText('Spare notes').waitFor();
+      failing = true;
+      const readsBefore = trashReads();
+      // Restoring one re-reads the trash, which now fails: the other row was cached.
+      await tab.getByRole('button', { name: 'Restore Old draft' }).click();
+      await tab.getByText('Couldn\'t load the trash.').waitFor();
+      assert.equal(await tab.getByText('Spare notes').count(), 0, `${status}: no cached title`);
+      assert.equal(await tab.getByRole('button', { name: /^Restore/ }).count(), 0, `${status}: no Restore`);
+      assert.equal(await tab.getByRole('tab', { name: /^Trash$/ }).count(), 1, `${status}: no cached count on the tab`);
+      await tab.getByRole('button', { name: 'Try again' }).waitFor();
+      if (status === 500) {
+        // The control: a plain failure is retried by itself within the wait (the Restore's re-read, then one retry).
+        await waitUntil(() => trashReads() >= readsBefore + 2, `${status}: the failure is retried`);
+        await tab.waitForTimeout(500);
+        assert.equal(trashReads(), readsBefore + 2, `${status}: one retry only (errorRetryCount 1)`);
+        await tab.getByRole('button', { name: 'Try again' }).waitFor();
+        // Try again reads the trash again and the rows come back.
+        failing = false;
+        await tab.getByRole('button', { name: 'Try again' }).click();
+        await tab.getByText('Spare notes').waitFor();
+        await tab.getByRole('button', { name: 'Restore Spare notes' }).waitFor();
+      } else {
+        // A refusal is not retried by itself (well past the 100–200 ms the 500's retry takes); the drive is re-read instead.
+        await tab.waitForTimeout(1500);
+        assert.equal(trashReads(), readsBefore + 1, `${status}: the refusal is not retried (only the Restore's re-read)`);
+        const refusedAt = events.lastIndexOf(`${status} /api/drives/d1/trash`);
+        assert.ok(refusedAt >= 0, `${status}: the trash read was refused`);
+        assert.ok(events.slice(refusedAt + 1).includes('GET /api/drives/d1'), `${status}: the drive is read again after the refusal`);
+        assert.equal(await tab.getByText('Spare notes').count(), 0, `${status}: still no cached title`);
+      }
+      await tab.close();
+    }
+  } finally {
+    await browser.close();
+  }
+});
+
+// ---------------------------------------------------------------------------
+// The /drive page (plan U10, design 3.1), a second page harness: the real
+// app/(app)/drive/page.tsx in the real AuthProvider, with the navigable
+// next/navigation stub, U1's appStyles and appHtml({ theme: 'dark' }).
+// "Drives without a manager" is no longer a section here: owners and admins
+// see a callout only when the count is at least 1 (the list is in Settings →
+// Drives), and members and guests never request /api/drives/without-manager.
+
+let indexBundled: { js: string; css: string } | null = null;
+async function indexBundle(): Promise<{ js: string; css: string }> {
+  if (indexBundled) return indexBundled;
+  const page = path.join(web, 'src/app/(app)/drive/page.tsx');
+  const auth = path.join(web, 'src/lib/auth-context.tsx');
+  const result = await build({
+    stdin: {
+      contents: `import { createElement } from 'react';
+import { createRoot } from 'react-dom/client';
+import DrivesPage from ${JSON.stringify(page)};
+import { AuthProvider } from ${JSON.stringify(auth)};
+window.__deftTestParams = {};
+createRoot(document.getElementById('root')).render(createElement(AuthProvider, null, createElement(DrivesPage)));`,
+      resolveDir: web,
+      loader: 'tsx',
+    },
+    bundle: true,
+    write: false,
+    platform: 'browser',
+    format: 'iife',
+    banner: { js: 'var process = { env: {} };' },
+    jsx: 'automatic',
+    alias: { '@': path.join(web, 'src') },
+    loader: { '.css': 'empty' },
+    define: { 'process.env.NODE_ENV': '"test"', 'process.env.NEXT_PUBLIC_API_URL': JSON.stringify(ORIGIN) },
+    plugins: [{
+      name: 'next-stubs',
+      setup(b: any) {
+        // New drive's dialog routes with useRouter: the navigable stub, not a one-line one.
+        b.onResolve({ filter: /^next\/navigation$/ }, () => ({ path: path.join(web, 'test/mounted/next-navigation.tsx') }));
+        b.onResolve({ filter: /^next\/link$/ }, (args: any) => ({ path: args.path, namespace: 'next-stub' }));
+        b.onLoad({ filter: /.*/, namespace: 'next-stub' }, (args: any) => ({ contents: NEXT_STUBS[args.path], loader: 'js', resolveDir: web }));
+      },
+    }],
+  });
+  const css = await appStyles(['src/app/(app)/drive', 'src/components/drive', 'src/components/page-header.tsx', 'src/components/empty-state.tsx']);
+  indexBundled = { js: result.outputFiles[0].text as string, css };
+  return indexBundled;
+}
+
+const listed = (over: Record<string, unknown>) => ({
+  id: 'x', name: 'X', icon: null, kind: 'private', system_key: null, role: 'full', default_role: null, frozen: false, pinned: false,
+  admin_listed: false, is_member: false, is_mine: false, owner_name: null, ...over,
+});
+const INDEX_DRIVES = [
+  listed({ id: 'mine', name: 'My drive', kind: 'personal', is_mine: true, is_member: true }),
+  listed({ id: 'eng', name: 'Engineering with a long name that has to truncate at phone width', kind: 'private', role: 'edit', is_member: true }),
+  listed({ id: 'ws', name: 'Workspace', kind: 'open', system_key: 'workspace', role: 'edit', default_role: 'edit' }),
+];
+const UNMANAGED = [
+  { id: 'u1', name: 'Old project', icon: null, member_count: 2, created_at: '2026-11-26T00:00:00Z' },
+  { id: 'u2', name: 'Hiring', icon: null, member_count: 1, created_at: '2026-11-26T00:00:00Z' },
+];
+
+type IndexOptions = { userRole: 'owner' | 'admin' | 'member' | 'guest'; unmanaged?: number; width?: number; height?: number; touch?: boolean };
+
+async function openIndex(browser: any, options: IndexOptions) {
+  const { js, css } = await indexBundle();
+  const tab = await browser.newPage({
+    viewport: { width: options.width ?? 1280, height: options.height ?? 800 },
+    ...(options.touch ? { hasTouch: true, isMobile: true } : {}),
+  });
+  tab.setDefaultTimeout(6000);
+  /** Requests counted in the route handler. */
+  const counts = { withoutManager: 0, me: 0 };
+  await tab.route('**/*', (route: any) => {
+    const request = route.request();
+    const url = new URL(request.url());
+    const send = (status: number, body: unknown) => route.fulfill({ status, contentType: 'application/json', body: JSON.stringify(body) });
+    if (url.origin !== ORIGIN) return route.abort();
+    if (url.pathname === '/drive') return route.fulfill({ contentType: 'text/html', body: appHtml({ theme: 'dark', css }) });
+    if (url.pathname === '/api/auth/me') {
+      counts.me += 1;
+      return send(200, { user: { id: 'viewer', name: 'Viewer', email: 'viewer@example.test', timezone: 'UTC', role: options.userRole }, org: { id: 'org', name: 'Org', slug: 'org' } });
+    }
+    if (url.pathname === '/api/drives/without-manager') {
+      counts.withoutManager += 1;
+      return send(200, { drives: UNMANAGED.slice(0, options.unmanaged ?? 0) });
+    }
+    const method = request.method();
+    if (url.pathname === '/api/drives' && method === 'GET') return send(200, { drives: INDEX_DRIVES });
+    if (url.pathname === '/api/members' && method === 'GET') return send(200, PEOPLE);
+    if (url.pathname === '/api/spaces' && method === 'GET') return send(200, []);
+    return route.abort();
+  });
+  await tab.goto(`${ORIGIN}/drive`);
+  await tab.evaluate((access: string) => {
+    localStorage.setItem('deft-access-token', access);
+    localStorage.setItem('deft-refresh-token', access);
+  }, token({ id: 'viewer', org_id: 'org', sid: 'session', jti: 'v1' }));
+  await tab.addScriptTag({ content: js });
+  await tab.getByRole('region', { name: 'Your drives' }).waitFor();
+  // The role is known once /api/auth/me has answered; give any request it sets off time to land before counting.
+  const deadline = Date.now() + 6000;
+  while (counts.me < 1 && Date.now() < deadline) await tab.waitForTimeout(50);
+  await tab.waitForTimeout(400);
+  return { tab, counts };
+}
+
+test('Drives page (U10 a): an admin with no unmanaged drives sees no callout and no "Drives without a manager"', async () => {
+  const browser = await launch();
+  try {
+    const { tab, counts } = await openIndex(browser, { userRole: 'admin', unmanaged: 0 });
+    assert.equal(counts.withoutManager, 1, 'an admin asks once');
+    assert.equal(await tab.getByText(/no manager/).count(), 0, 'no callout');
+    assert.equal(await tab.getByText('Drives without a manager').count(), 0, 'no old section');
+    assert.equal(await tab.getByText('Every private drive has a manager.').count(), 0, 'no old empty copy');
+    assert.equal(await tab.getByRole('link', { name: 'Review in Settings' }).count(), 0);
+    // The sections: My drive first in Your drives; the open drive not joined in Other drives.
+    const yours = tab.getByRole('region', { name: 'Your drives' });
+    // Polish3 P17: your access shows only when it is less than full, so My drive has no "You: Full access".
+    assert.match(await yours.locator('[data-drive-card]').first().innerText(), /My drive[\s\S]*Personal[\s\S]*Members only/);
+    assert.doesNotMatch(await yours.locator('[data-drive-card]').first().innerText(), /You: /);
+    const other = tab.getByRole('region', { name: 'Other drives' });
+    assert.match(await other.innerText(), /Workspace[\s\S]*Open[\s\S]*Everyone · Can edit[\s\S]*You: Can edit/);
+    assert.equal(await other.locator('[data-drive-card]').first().getAttribute('href'), '/drive/ws');
+    await tab.close();
+  } finally {
+    await browser.close();
+  }
+});
+
+test('Drives page (U10 b): an admin with 2 unmanaged drives sees the count and the link to Settings', async () => {
+  const browser = await launch();
+  try {
+    const { tab, counts } = await openIndex(browser, { userRole: 'admin', unmanaged: 2 });
+    await tab.getByText('2 private drives have no manager.').waitFor();
+    assert.equal(await tab.getByRole('link', { name: 'Review in Settings' }).getAttribute('href'), '/settings/drives');
+    assert.equal(counts.withoutManager, 1);
+    // The list itself lives in Settings now: the drives are not named here.
+    assert.equal(await tab.getByText('Old project').count(), 0);
+    assert.equal(await tab.getByText('Hiring').count(), 0);
+    await tab.close();
+    const owner = await openIndex(browser, { userRole: 'owner', unmanaged: 1 });
+    await owner.tab.getByText('1 private drive has no manager.').waitFor();
+    await owner.tab.close();
+  } finally {
+    await browser.close();
+  }
+});
+
+test('Drives page (U10 c): a member and a guest make zero requests to /api/drives/without-manager', async () => {
+  const browser = await launch();
+  try {
+    for (const userRole of ['member', 'guest'] as const) {
+      const { tab, counts } = await openIndex(browser, { userRole, unmanaged: 2 });
+      assert.ok(counts.me >= 1, `${userRole}: signed in`);
+      assert.equal(counts.withoutManager, 0, `${userRole}: no request`);
+      assert.equal(await tab.getByText(/no manager/).count(), 0, `${userRole}: no callout`);
+      assert.equal(await tab.getByRole('button', { name: 'New drive' }).count(), userRole === 'guest' ? 0 : 1, `${userRole}: New drive`);
+      await tab.close();
+    }
+  } finally {
+    await browser.close();
+  }
+});
+
+// DOCS-UI polish3 P17 (visual review 2, ui-V20-recheck2-390-dark-driveindex.png): every drive tile repeated "You: Full
+// access". A tile shows your access only when it is less than full. On a phone a long drive name gets two lines before
+// it truncates.
+type TileLook = { name: string; you: string | null; lines: number; cut: boolean };
+test('polish3 P17: drive tiles show your access only when it is less than full; on a phone a long name gets two lines', async () => {
+  const browser = await launch();
+  try {
+    for (const phone of [false, true]) {
+      const { tab } = await openIndex(browser, phone
+        ? { userRole: 'member', width: 390, height: 844, touch: true }
+        : { userRole: 'member' });
+      const tiles: TileLook[] = await tab.evaluate((): TileLook[] => Array.from(document.querySelectorAll<HTMLElement>('[data-drive-card]')).map((card): TileLook => {
+        const name = card.querySelector<HTMLElement>('[data-drive-name]')!;
+        const lineHeight = Number.parseFloat(window.getComputedStyle(name).lineHeight);
+        const you = Array.from(card.querySelectorAll('span')).find((s) => (s.textContent ?? '').startsWith('You: '));
+        return { name: name.textContent ?? '', you: you?.textContent ?? null, lines: Math.round(name.getBoundingClientRect().height / lineHeight),
+          cut: name.scrollHeight > name.clientHeight + 1 || name.scrollWidth > name.clientWidth + 1 };
+      }));
+      const where = phone ? '390' : '1280';
+      const byName = (text: string) => tiles.find((t) => t.name.startsWith(text))!;
+      assert.equal(byName('My drive').you, null, `${where}: no "You: Full access" on a drive you have full access to`);
+      assert.equal(byName('Workspace').you, 'You: Can edit', `${where}: less than full still shows`);
+      assert.equal(byName('Engineering with').you, 'You: Can edit');
+      const long = byName('Engineering with');
+      if (phone) assert.equal(long.lines, 2, `${where}: a long name takes two lines on a phone (${JSON.stringify(long)})`);
+      else assert.equal(long.lines, 1, `${where}: one line on a desktop`);
+      await tab.close();
+    }
+  } finally {
+    await browser.close();
+  }
+});
+
+test('Drives page (U10 d): at 390×844 every card is at least 44 px tall and nothing scrolls sideways', async () => {
+  const browser = await launch();
+  try {
+    const { tab } = await openIndex(browser, { userRole: 'admin', unmanaged: 2, width: 390, height: 844, touch: true });
+    const cards: Array<{ height: number; right: number }> = await tab.evaluate(() => Array.from(document.querySelectorAll('[data-drive-card]'))
+      .map((el) => { const r = el.getBoundingClientRect(); return { height: r.height, right: r.right }; }));
+    assert.equal(cards.length, INDEX_DRIVES.length);
+    for (const card of cards) {
+      assert.ok(card.height >= 44, `card height ${card.height}`);
+      assert.ok(card.right <= 390, `card ends inside the viewport (${card.right})`);
+    }
+    const widths = await tab.evaluate(() => ({ doc: document.documentElement.scrollWidth, body: document.body.scrollWidth }));
+    assert.ok(widths.doc <= 390, `documentElement.scrollWidth ${widths.doc}`);
+    assert.ok(widths.body <= 390, `body.scrollWidth ${widths.body}`);
+    await tab.close();
+  } finally {
+    await browser.close();
+  }
+});

@@ -264,6 +264,7 @@ jobs:
           # setting this only on the running container is too late.
           build-args: |
             NEXT_PUBLIC_FEATURE_HUDDLES=true
+            NEXT_PUBLIC_FEATURE_WEB_APP_INSTALL=true
             NEXT_PUBLIC_FEATURE_APPS=${{ needs.scope.outputs.apps }}
             NEXT_PUBLIC_FEATURE_APP_RESOURCE_SYNC=${{ needs.scope.outputs.resource_sync }}
             NEXT_PUBLIC_FEATURE_APP_ATTACHMENT_BROKER=${{ needs.scope.outputs.attachment_broker }}
