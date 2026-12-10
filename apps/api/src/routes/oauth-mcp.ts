@@ -23,7 +23,12 @@ import {
 } from '../lib/oauth-mcp.js';
 import { isHttpsPublicUrl } from '../lib/public-url.js';
 import { enrichOAuthAuditActions } from '../lib/oauth-audit-receipts.js';
-import { oauthPublicGlobalLimiter, oauthPublicIpLimiter } from '../middleware/rate-limit.js';
+import {
+  oauthRegisterGlobalLimiter,
+  oauthRegisterIpLimiter,
+  oauthTokenGlobalLimiter,
+  oauthTokenIpLimiter,
+} from '../middleware/rate-limit.js';
 
 export const oauthWellKnownRoutes = new Hono();
 export const oauthPublicRoutes = new Hono();
@@ -104,7 +109,11 @@ oauthPublicRoutes.use('*', bodyLimit({
   maxSize: 64 * 1024,
   onError: (c) => c.json({ error: 'invalid_request', error_description: 'Request body is too large' }, 413),
 }));
-oauthPublicRoutes.use('*', oauthPublicGlobalLimiter, oauthPublicIpLimiter);
+// Apply per-IP before global on each endpoint group so one noisy IP cannot
+// burn the shared ceiling or affect another OAuth endpoint's bucket.
+oauthPublicRoutes.use('/register', oauthRegisterIpLimiter, oauthRegisterGlobalLimiter);
+oauthPublicRoutes.use('/token', oauthTokenIpLimiter, oauthTokenGlobalLimiter);
+oauthPublicRoutes.use('/revoke', oauthTokenIpLimiter, oauthTokenGlobalLimiter);
 
 oauthWellKnownRoutes.get('/oauth-protected-resource', (c) => {
   const urls = metadataUrls();
