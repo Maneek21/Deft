@@ -220,6 +220,7 @@ jobs:
           src/lib/space-access.test.ts
           src/lib/chat-read-while-open.test.ts
           src/lib/chat-read-while-open-tester.test.ts
+          src/lib/chat-read-while-open-tester-r3.test.ts
           src/lib/web-app-manifest.test.ts
           src/lib/ios-install-hint.test.ts
           src/lib/due-date.test.ts
