@@ -2,6 +2,7 @@ import webpush from 'web-push';
 import {appIntegrationNotificationDeliveryCurrent} from './app-integration-notification-delivery.js';
 import type {JobData} from '../workers/types.js';
 import { and, desc, eq, gte, inArray, sql } from 'drizzle-orm';
+import { alias } from 'drizzle-orm/pg-core';
 import {
   attentionDeliveries,
   attentionItems,
@@ -164,13 +165,20 @@ function cutChars(value: string, max: number): string {
   return chars.length <= max ? value : `${chars.slice(0, max - 1).join('').trimEnd()}…`;
 }
 
-/** Sender (and room) title plus a short plain-text preview of a chat message. */
+/** The body of a chat alert for a person who turned "Show message text in alerts" off. */
+export const MESSAGE_TEXT_HIDDEN_BODY = 'New message';
+
+/**
+ * Sender (and room) title plus a short plain-text preview of a chat message,
+ * or, with `withText: false`, the same title over a fixed body.
+ */
 export function messagePushPayload(
   item: Pick<AttentionItem, 'link' | 'lane' | 'id'>,
   preview: { senderName: string; spaceName: string | null; content: string },
+  { withText = true }: { withText?: boolean } = {},
 ): string | null {
   const sender = cutChars(preview.senderName.replace(/\s+/g, ' ').trim(), PUSH_NAME_MAX_CHARS);
-  const body = cutChars(pushPreviewText(preview.content), PUSH_PREVIEW_MAX_CHARS);
+  const body = withText ? cutChars(pushPreviewText(preview.content), PUSH_PREVIEW_MAX_CHARS) : MESSAGE_TEXT_HIDDEN_BODY;
   if (!sender || !body) return null;
   const space = preview.spaceName ? cutChars(preview.spaceName.replace(/\s+/g, ' ').trim(), PUSH_NAME_MAX_CHARS) : '';
   const payload = JSON.stringify({
@@ -193,14 +201,21 @@ export function messagePushPayload(
  * Everything else, and every doubtful case (a thread reply whose source is
  * the recipient's own message, a system sender, a private Defty turn), gets
  * the generic payload.
+ *
+ * The recipient's own "Show message text in alerts" is read in that same
+ * query, so the text and the choice to show it are read at one moment, as
+ * late as possible: off (or `messageText: false`), the alert still names the
+ * sender and the room under the same checks, and carries none of the message.
  */
-export async function attentionPushPayload(item: AttentionItem): Promise<string> {
+export async function attentionPushPayload(item: AttentionItem, { messageText = true }: { messageText?: boolean } = {}): Promise<string> {
   const generic = safeAttentionPushPayload(item);
   if (!env.PUSH_MESSAGE_PREVIEWS_ENABLED || item.source_type !== 'message') return generic;
   try {
     const { visibleAttentionCondition } = await import('./attention.js');
+    const recipients = alias(users, 'recipient');
     const [row] = await db
       .select({
+        recipient_preferences: recipients.notification_preferences,
         content: messages.content,
         metadata: messages.metadata,
         sender_id: messages.user_id,
@@ -213,6 +228,7 @@ export async function attentionPushPayload(item: AttentionItem): Promise<string>
       .innerJoin(messages, and(eq(messages.id, attentionItems.source_id), eq(messages.org_id, attentionItems.org_id)))
       .innerJoin(spaces, and(eq(spaces.id, messages.space_id), eq(spaces.org_id, messages.org_id)))
       .innerJoin(users, eq(users.id, messages.user_id))
+      .innerJoin(recipients, eq(recipients.id, attentionItems.user_id))
       .innerJoin(orgMembers, and(
         eq(orgMembers.org_id, attentionItems.org_id),
         eq(orgMembers.user_id, attentionItems.user_id),
@@ -236,7 +252,7 @@ export async function attentionPushPayload(item: AttentionItem): Promise<string>
       senderName: row.sender_name,
       spaceName: named ? row.space_name : null,
       content: row.content,
-    }) ?? generic;
+    }, { withText: messageText && normalizedPreferences(row.recipient_preferences).push.message_previews !== false }) ?? generic;
   } catch {
     return generic;
   }
@@ -486,6 +502,7 @@ export async function sendAttentionDelivery(deliveryId: string, options: { attem
       const agent = await pushAgentFor(revealed.endpoint);
       if (!(await appIntegrationNotificationDeliveryCurrent(row.item, options.job))) return { skipped: true, reason: 'app_authority_revoked' };
       if (!(await attentionItemStillVisible(row.item))) { accessRevoked = true; break; }
+      // Built for each device right before it leaves; the text setting is read with the message itself.
       const payload = await attentionPushPayload(row.item);
       await webpush.sendNotification({
         endpoint: revealed.endpoint,
