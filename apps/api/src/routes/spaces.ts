@@ -1,8 +1,9 @@
 import { Hono } from 'hono';
 import { z } from 'zod';
 import { postgresTextSchema } from '../lib/input-text.js';
-import { eq, and, asc, desc, sql, inArray } from 'drizzle-orm';
+import { eq, and, asc, desc, sql, inArray, isNull } from 'drizzle-orm';
 import { db } from '../lib/db.js';
+import { roomReadMarker } from '../lib/room-read-marker.js';
 import { spaces, spaceMembers, users, messages, agentEmployees, orgMembers } from '@deft/db/schema';
 import { emitSpaceMemberAdded, evictActiveHuddleParticipants, getIO } from '../socket.js';
 import { canReadSpace, canSelfJoinPublicSpaces, requireSpaceMembership } from '../lib/space-membership.js';
@@ -316,14 +317,13 @@ spaceRoutes.get('/unread', async (c) => {
     const counts: { space_id: string; unread: number }[] = [];
 
     for (const s of userSpaces) {
-      const lastRead = s.last_read_at || new Date(0);
       const [result] = await db.select({
         count: sql<number>`count(*)::int`,
       })
         .from(messages)
         .where(and(
           eq(messages.space_id, s.space_id),
-          sql`${messages.created_at} > ${lastRead}`,
+          sql`${messages.created_at} > ${roomReadMarker(user.id)}`,
           eq(messages.is_deleted, false),
           sql`${messages.user_id} != ${user.id}`,
           sql`${messages.parent_id} IS NULL`,
@@ -689,6 +689,29 @@ spaceRoutes.post('/:id/read', async (c) => {
 
     const isMember = await requireSpaceMembership(spaceId, user.id, user.org_id);
     if (!isMember) return c.json({ error: 'Not a member of this space', code: 'FORBIDDEN' }, 403);
+
+    // A chat read as messages arrive says how far: the newest message its screen
+    // showed. Read up to that message, never past it (one still on its way to the
+    // screen stays unread, so its phone alert still goes) and never back.
+    const body = await c.req.json().catch(() => ({})) as { through?: unknown };
+    if (body && body.through !== undefined) {
+      if (typeof body.through !== 'string') return c.json({ error: 'through must be a message id', code: 'VALIDATION_ERROR' }, 400);
+      const [shown] = await db.select({ id: messages.id })
+        .from(messages)
+        .where(and(eq(messages.id, body.through), eq(messages.space_id, spaceId), eq(messages.org_id, user.org_id), isNull(messages.parent_id)))
+        .limit(1);
+      if (!shown) return c.json({ error: 'Message not found', code: 'NOT_FOUND' }, 404);
+      // The message's exact time, in SQL (a JS Date would cut it to the millisecond).
+      // Unread counts compare against the marker in SQL too (lib/room-read-marker.ts).
+      const shownAt = sql`(SELECT ${messages.created_at} FROM ${messages} WHERE ${messages.id} = ${shown.id})`;
+      await db.update(spaceMembers)
+        .set({
+          last_read_message_id: sql`CASE WHEN ${spaceMembers.last_read_at} IS NULL OR ${spaceMembers.last_read_at} <= ${shownAt} THEN ${shown.id} ELSE ${spaceMembers.last_read_message_id} END`,
+          last_read_at: sql`GREATEST(COALESCE(${spaceMembers.last_read_at}, ${shownAt}), ${shownAt})`,
+        })
+        .where(and(eq(spaceMembers.space_id, spaceId), eq(spaceMembers.user_id, user.id)));
+      return c.json({ success: true });
+    }
 
     // Get the latest message in this space
     const [latestMessage] = await db.select({ id: messages.id })

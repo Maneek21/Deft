@@ -84,8 +84,12 @@ import { SuggestionBanner } from './suggestion-banner';
 import { SuggestionReviewBar, SuggestionReviewPanel, type SuggestionReviewProps } from './suggestion-review';
 import { suggestionPreviewModel, type SuggestionList, type SuggestionReview } from '@/lib/suggestion-review';
 import {
-  documentAuthorsKey, documentContentKey, documentKey, documentSheetKey, documentSuggestionsKey, fetchScopedJson, membersKey, sendWrite,
+  documentAuthorsKey, documentCapabilitiesKey, documentContentKey, documentKey, documentMentionedInKey, documentSheetKey,
+  documentSuggestionsKey, driveTreeListKey, fetchScopedJson, membersKey, sendWrite,
 } from './document-keys';
+import { MentionedInPill } from './mentioned-in-pill';
+import type { MentionedIn } from './mentions-panel';
+import { downloadDocumentExport, printCurrentDocument, type DocumentExportFormat } from '@/lib/document-export';
 import { canCommentRole, useDocumentComments } from './comments-panel';
 import { commentHighlights, type CommentDraft } from '@/lib/document-comments';
 import type { BlockAuthor } from '@/lib/document-authorship';
@@ -247,29 +251,32 @@ function TitleField({ title, editable, onSave }: { title: string; editable: bool
     if (next !== title.trim()) onSave(next);
   };
   return (
-    <textarea
-      ref={field}
-      key={title}
-      defaultValue={title}
-      rows={1}
-      placeholder="Untitled"
-      aria-label="Document title"
-      maxLength={500}
-      onInput={(event) => {
-        const element = event.currentTarget;
-        if (/[\r\n]/.test(element.value)) element.value = oneLine(element.value);
-        fit();
-      }}
-      onBlur={(event) => commit(event.target.value)}
-      onKeyDown={(event: KeyboardEvent<HTMLTextAreaElement>) => {
-        if (event.key !== 'Enter') return;
-        event.preventDefault();
-        event.currentTarget.blur();
-      }}
-      // The shared touch floor (DOCS-UI verify V20): 44 px tall on touch and below 720 px.
-      className={`deft-control resize-none overflow-hidden ${className}`}
-      style={{ color: 'var(--on-surface)' }}
-    />
+    <>
+      <textarea
+        ref={field}
+        key={title}
+        defaultValue={title}
+        rows={1}
+        placeholder="Untitled"
+        aria-label="Document title"
+        maxLength={500}
+        onInput={(event) => {
+          const element = event.currentTarget;
+          if (/[\r\n]/.test(element.value)) element.value = oneLine(element.value);
+          fit();
+        }}
+        onBlur={(event) => commit(event.target.value)}
+        onKeyDown={(event: KeyboardEvent<HTMLTextAreaElement>) => {
+          if (event.key !== 'Enter') return;
+          event.preventDefault();
+          event.currentTarget.blur();
+        }}
+        // The shared touch floor (DOCS-UI verify V20): 44 px tall on touch and below 720 px.
+        className={`deft-control resize-none overflow-hidden print:hidden ${className}`}
+        style={{ color: 'var(--on-surface)' }}
+      />
+      <h1 className={`hidden print:block ${className}`} style={{ color: 'var(--on-surface)' }}>{title.trim() || 'Untitled'}</h1>
+    </>
   );
 }
 
@@ -403,8 +410,43 @@ export function DocumentPage({ documentId, reviewId = null, commentId = null }: 
   const readOnlySheet = live ? content.data?.document.sheet : document?.sheet;
   const isSpreadsheet = document?.kind === 'spreadsheet';
 
+  const capabilities = useSWR<{ import_export_enabled?: boolean }>(
+    document && !lostAccess ? documentCapabilitiesKey(scope) : null,
+    fetchScopedJson,
+    { shouldRetryOnError: false, revalidateOnFocus: false },
+  );
+  const exportEnabled = capabilities.data?.import_export_enabled === true && !isSpreadsheet;
+  const [exporting, setExporting] = useState(false);
   // A comment link opens Comments (I4).
   const [panel, setPanel] = useState<PanelTab | null>(commentId ? 'comments' : null);
+  // Defer the workspace backlinks query until after initial document paint (or
+  // immediately when the Mentions panel opens) so opening a document never
+  // contends with the backlinks scan on large workspaces.
+  const [mentionedInReady, setMentionedInReady] = useState(false);
+  useEffect(() => {
+    setMentionedInReady(false);
+    if (!document || lostAccess) return;
+    const win = window as Window & {
+      requestIdleCallback?: (cb: () => void, opts?: { timeout: number }) => number;
+      cancelIdleCallback?: (id: number) => void;
+    };
+    if (typeof win.requestIdleCallback === 'function') {
+      const id = win.requestIdleCallback(() => setMentionedInReady(true), { timeout: 600 });
+      return () => win.cancelIdleCallback?.(id);
+    }
+    const timer = setTimeout(() => setMentionedInReady(true), 150);
+    return () => clearTimeout(timer);
+  }, [document?.id, lostAccess]);
+  // Shares MentionsPanel's SWR cache key so opening the panel reuses the same response.
+  const mentionedInKey = document && !lostAccess && (mentionedInReady || panel === 'mentions')
+    ? documentMentionedInKey(scope, documentId)
+    : null;
+  const mentionedIn = useSWR<{ mentioned_in: MentionedIn[] }>(mentionedInKey, fetchScopedJson, {
+    revalidateOnFocus: false,
+    dedupingInterval: 30_000,
+    shouldRetryOnError: false,
+  });
+  const mentionedInCount = Array.isArray(mentionedIn.data?.mentioned_in) ? mentionedIn.data.mentioned_in.length : 0;
   const [dialog, setDialog] = useState<'share' | 'move' | 'delete' | null>(null);
   const [message, setMessage] = useState<{ tone: 'info' | 'warn'; text: string } | null>(null);
   const [deleting, setDeleting] = useState(false);
@@ -491,12 +533,13 @@ export function DocumentPage({ documentId, reviewId = null, commentId = null }: 
       // A read-only History comparison reads the stored content again (the live editor's follows Yjs by itself).
       if (contentKey) void mutateCache(contentKey);
       if (sheetKey) void mutateCache(sheetKey);
+      if (mentionedInKey) void mutateCache(mentionedInKey);
       // Images waiting on the server's confirmation try again (lib/editor/blocks/document-image.tsx).
       announceDocumentUpdated(documentId);
     };
     socket.on('document:updated', onUpdated);
     return () => { socket.off('document:updated', onUpdated); };
-  }, [scope, documentId, revalidate, revalidateSuggestions, contentKey, sheetKey, mutateCache]);
+  }, [scope, documentId, revalidate, revalidateSuggestions, contentKey, sheetKey, mentionedInKey, mutateCache]);
 
   // Awareness carries only the id (the server sets it again) and the caret colour.
   const me = useMemo<DocumentUser | null>(() => (user ? { id: user.id, color: caretColor(user.id) } : null), [user]);
@@ -537,6 +580,17 @@ export function DocumentPage({ documentId, reviewId = null, commentId = null }: 
   // VID-Q2: hovering a block changed since the authors were read (a collaborator's live edit) reads them again, once.
   const mutateAuthors = authors.mutate;
   const refreshAuthors = useCallback(() => { void mutateAuthors(); }, [mutateAuthors]);
+
+  const navigateDocument = useCallback((href: string) => {
+    router.push(href);
+  }, [router]);
+  const driveId = document?.drive.id ?? null;
+  const handleSubpageCreated = useCallback(() => {
+    if (driveId) {
+      const treeKey = driveTreeListKey(scope, driveId);
+      if (treeKey) void mutateCache(treeKey);
+    }
+  }, [driveId, scope, mutateCache]);
 
   if (!scope) return <PageSkeleton />;
   if (lostAccess || (content.error !== undefined && isNoAccess(content.error)) || status === 'no_access') {
@@ -591,6 +645,27 @@ export function DocumentPage({ documentId, reviewId = null, commentId = null }: 
       ? { tone: 'info', text: next ? templateSavedMessage(document.drive.kind) : 'Removed from templates.' }
       : { tone: 'warn', text: outcome.refusal.message });
     await revalidate();
+  };
+
+  const exportAs = async (format: DocumentExportFormat) => {
+    if (!exportEnabled || exporting) return;
+    setExporting(true);
+    setMessage({ tone: 'info', text: format === 'docx' ? 'Preparing Word document…' : 'Preparing Markdown export…' });
+    try {
+      const outcome = await downloadDocumentExport(documentId, document.title, format);
+      if (outcome.ok) {
+        setMessage(null);
+      } else {
+        setMessage({ tone: 'warn', text: outcome.message });
+      }
+    } finally {
+      setExporting(false);
+    }
+  };
+
+  const printPdf = () => {
+    if (!exportEnabled) return;
+    void printCurrentDocument();
   };
 
   const remove = async () => {
@@ -649,7 +724,7 @@ export function DocumentPage({ documentId, reviewId = null, commentId = null }: 
       body = <p className="p-4 text-[13px]" style={{ color: 'var(--outline)' }}>Loading…</p>;
     }
   } else if (fallback) {
-    body = readOnlyJson ? <LazyDocumentReadOnly content={readOnlyJson} /> : <p className="text-[13px]" style={{ color: 'var(--outline)' }}>Loading…</p>;
+    body = readOnlyJson ? <LazyDocumentReadOnly content={readOnlyJson} onNavigateDocument={navigateDocument} /> : <p className="text-[13px]" style={{ color: 'var(--outline)' }}>Loading…</p>;
   } else if (collab && everLive && me) {
     // O5 (DOCS-UI U13): an agent's edit changed the highlight list, so the page reads the document again and the
     // "Edited" line names the agent without a reload.
@@ -658,7 +733,8 @@ export function DocumentPage({ documentId, reviewId = null, commentId = null }: 
         names={names} editable={editable} onNotice={say} suggestionPreview={preview} onAgentEdit={() => { void revalidate(); }}
         onEditor={setLiveEditor} comments={highlights} activeComment={activeComment} onOpenComment={openComment}
         onComment={canComment ? startComment : undefined} authors={seesAuthorship ? authors.data?.authors ?? null : null}
-        authorsReadAt={authors.data?.readAt} onAuthorsStale={refreshAuthors} />
+        authorsReadAt={authors.data?.readAt} onAuthorsStale={refreshAuthors}
+        onNavigateDocument={navigateDocument} onSubpageCreated={handleSubpageCreated} />
     );
   } else {
     body = <p className="text-[13px]" style={{ color: 'var(--outline)' }}>Loading…</p>;
@@ -691,7 +767,7 @@ export function DocumentPage({ documentId, reviewId = null, commentId = null }: 
   return (
     // Polish2 P6: h-full, since the app layout's content box is a block (flex-1 alone gave the page its content's height,
     // so the side panel ended mid-height); the document scrolls in <main>.
-    <div className="flex h-full min-h-0 min-w-0 flex-1 flex-col">
+    <div data-print-doc-root="" className="flex h-full min-h-0 min-w-0 flex-1 flex-col">
       <DocumentHeader
         title={document.title}
         breadcrumb={document.breadcrumb}
@@ -701,6 +777,8 @@ export function DocumentPage({ documentId, reviewId = null, commentId = null }: 
         presence={presence}
         status={status}
         isTemplate={document.is_template}
+        isSpreadsheet={isSpreadsheet}
+        exportEnabled={exportEnabled}
         onHistory={() => {
           // While a review hides the right panel, History closes the review and shows History (final review M7), so
           // the click always does something visible. Otherwise it toggles History.
@@ -724,8 +802,11 @@ export function DocumentPage({ documentId, reviewId = null, commentId = null }: 
         onMove={() => setDialog('move')}
         onToggleTemplate={() => { void toggleTemplate(); }}
         onDelete={() => setDialog('delete')}
+        onExportMarkdown={() => { void exportAs('markdown'); }}
+        onExportDocx={() => { void exportAs('docx'); }}
+        onPrintPdf={printPdf}
       />
-      <div className="flex min-h-0 min-w-0 flex-1">
+      <div data-print-doc-body="" className="flex min-h-0 min-w-0 flex-1">
         {isSpreadsheet ? (
           <main className={`flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden ${review && phone ? 'pb-24' : ''}`}>
             <div className="shrink-0 border-b px-4 py-2.5" style={{ borderColor: 'var(--outline-variant)' }}>
@@ -741,45 +822,61 @@ export function DocumentPage({ documentId, reviewId = null, commentId = null }: 
             <div className="flex min-h-0 min-w-0 flex-1 flex-col">{body}</div>
           </main>
         ) : (
-          <main className={`min-w-0 flex-1 overflow-y-auto ${review && phone ? 'pb-24' : ''}`}>
-            <div className="mx-auto w-full min-w-0 max-w-3xl px-4 pb-16 pt-6 md:px-8">
-              {tooLarge && <Banner tone="warn" text="This document is too large. Split it into sub-pages." onClose={dismissTooLarge} />}
-              {notice && <Banner tone="info" text={notice} />}
-              {message && <Banner tone={message.tone} text={message.text} onClose={() => setMessage(null)} />}
-              {!review && <SuggestionBanner suggestions={suggestions.data} names={names} onReview={setReviewing} />}
+          <main data-print-main="" className={`min-w-0 flex-1 overflow-y-auto ${review && phone ? 'pb-24' : ''}`}>
+            <div className="mx-auto w-full min-w-0 max-w-3xl px-4 pb-16 pt-6 md:px-8 print:max-w-none print:px-0 print:py-0">
+              <div data-print-hide="" className="print:hidden">
+                {tooLarge && <Banner tone="warn" text="This document is too large. Split it into sub-pages." onClose={dismissTooLarge} />}
+                {notice && <Banner tone="info" text={notice} />}
+                {message && <Banner tone={message.tone} text={message.text} onClose={() => setMessage(null)} />}
+                {!review && <SuggestionBanner suggestions={suggestions.data} names={names} onReview={setReviewing} />}
+              </div>
               <TitleField title={document.title} editable={titleEditable} onSave={(next) => { void saveTitle(next); }} />
-              <div className="mb-6 mt-1">
+              <div className="mb-6 mt-1 flex flex-wrap items-center gap-2">
                 <EditedLine at={document.last_edited_at} by={document.last_edited_by ? names.get(document.last_edited_by) ?? null : null} />
+                <MentionedInPill
+                  count={mentionedInCount}
+                  active={!review && panel === 'mentions'}
+                  onClick={() => {
+                    if (review) {
+                      closeReview();
+                      setPanel('mentions');
+                      return;
+                    }
+                    setPanel((open) => (open === 'mentions' ? null : 'mentions'));
+                  }}
+                />
               </div>
               {body}
             </div>
           </main>
         )}
         {review && !phone && (
-          <aside aria-label="Suggested changes" className="w-[380px] flex-shrink-0 flex flex-col" style={{ borderLeft: '1px solid var(--outline-variant)' }}>
+          <aside data-print-hide="" aria-label="Suggested changes" className="w-[380px] flex-shrink-0 flex flex-col print:hidden" style={{ borderLeft: '1px solid var(--outline-variant)' }}>
             <SuggestionReviewPanel key={review.suggestionId} {...review} />
           </aside>
         )}
         {/* The right panel keeps its state while a review is open, and is back as it was once it closes. */}
         {!review && panel && (
-          <DocumentRightPanel
-            tab={panel}
-            onTab={setPanel}
-            onClose={() => setPanel(null)}
-            canSeeHistory={history}
-            documentId={documentId}
-            scope={scope}
-            names={names}
-            liveContent={showsLiveEditor ? liveContent : null}
-            isSpreadsheet={isSpreadsheet}
-            comments={{
-              role: document.role, selfId: user?.id ?? null, draft: commentDraft, onDraftDone: () => setCommentDraft(null),
-              activeId: activeComment, onActivate: setActiveComment,
-            }}
-          />
+          <div data-print-hide="" className="flex print:hidden">
+            <DocumentRightPanel
+              tab={panel}
+              onTab={setPanel}
+              onClose={() => setPanel(null)}
+              canSeeHistory={history}
+              documentId={documentId}
+              scope={scope}
+              names={names}
+              liveContent={showsLiveEditor ? liveContent : null}
+              isSpreadsheet={isSpreadsheet}
+              comments={{
+                role: document.role, selfId: user?.id ?? null, draft: commentDraft, onDraftDone: () => setCommentDraft(null),
+                activeId: activeComment, onActivate: setActiveComment,
+              }}
+            />
+          </div>
         )}
       </div>
-      {review && phone && <SuggestionReviewBar key={review.suggestionId} {...review} />}
+      {review && phone && <div data-print-hide="" className="print:hidden"><SuggestionReviewBar key={review.suggestionId} {...review} /></div>}
       {dialog === 'share' && canEdit && (
         <DocumentShareDialog documentId={documentId} title={document.title} drive={document.drive} orgName={org?.name ?? ''}
           scope={scope} selfId={user?.id ?? null} onClose={() => setDialog(null)} />

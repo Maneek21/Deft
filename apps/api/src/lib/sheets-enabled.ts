@@ -2,11 +2,12 @@
 // this file imports nothing of the database, so the document access rule
 // (lib/document-access-sql.ts) can ask it.
 //
-// Explicit DEFT_SHEETS_ENABLED overrides in every environment:
+// DEFT_SHEETS_ENABLED, in every environment (production included):
+//   - 'false' | '0' -> OFF (the off switch)
 //   - 'true' | '1'  -> ON
-//   - 'false' | '0' -> OFF
-// When unset, defaults ON in development and test (NODE_ENV !== 'production')
-// and OFF in production until the owner enables it.
+//   - unset, or any other value -> ON
+// Spreadsheets are part of the launch scope, so a server that sets nothing has
+// them; set 'false' to switch them off.
 import { sql, type SQL } from 'drizzle-orm';
 
 /** True when Drive spreadsheets are enabled for this process. */
@@ -14,7 +15,7 @@ export function sheetsEnabled(): boolean {
   const raw = process.env.DEFT_SHEETS_ENABLED?.trim().toLowerCase();
   if (raw === 'true' || raw === '1') return true;
   if (raw === 'false' || raw === '0') return false;
-  return process.env.NODE_ENV !== 'production';
+  return true;
 }
 
 /**

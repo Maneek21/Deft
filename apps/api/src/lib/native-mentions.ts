@@ -16,6 +16,7 @@ import { createNotificationIfAllowed, explainNotificationPolicy } from './notifi
 import { asStoredNotificationType } from './notification-types.js';
 import { emitVisibleNotifications } from './notification-delivery.js';
 import { documentRoleFor, roleAtLeast, visibleDocumentCondition } from './document-access.js';
+import { documentLinkedIn } from './document-links.js';
 import { visibleWikiPageCondition } from './wiki-visibility.js';
 import { upsertAttentionItem } from './attention.js';
 import { emitToUser } from '../socket.js';
@@ -435,23 +436,36 @@ export type MentionedIn = { source_kind: NativeMentionSource['kind']; source_id:
  * comment its task's title; no source's text is ever returned.
  */
 export async function documentMentionedIn(ctx: NativeMentionContext, documentId: string): Promise<MentionedIn[]> {
-  if (!nativeMentionsEnabled()) return [];
-  const listed = rows<{ source_kind: string; source_id: string; updated_at: Date | string }>(
-    await db.execute(mentionedInQuery(ctx.userId, ctx.orgId, documentId)));
-  const out: MentionedIn[] = [];
-  for (const row of listed) {
-    const source = NativeMentionSourceSchema.safeParse({ kind: row.source_kind, id: row.source_id });
-    if (!source.success) continue;
-    const current = await loadNativeSource(ctx, source.data);
-    let named = false;
-    try {
-      named = Boolean(current && extractNativeMentions(current.content).some(ref => ref.resource_type === 'document' && ref.resource_id === documentId));
-    } catch (error) { if (!(error instanceof NativeMentionLimitError)) throw error; }
-    if (!current || !named) continue;
-    out.push({ source_kind: source.data.kind, source_id: source.data.id, title: current.label || 'Untitled', link: current.href,
-      at: new Date(row.updated_at).toISOString() });
+  if (!(await employeeBoundary(ctx, { project_id: null, space_id: null }))) return [];
+  const merged = new Map<string, MentionedIn>();
+  const add = (item: MentionedIn) => {
+    const key = `${item.source_kind}:${item.source_id}`;
+    const existing = merged.get(key);
+    if (!existing || Date.parse(item.at) > Date.parse(existing.at)) merged.set(key, item);
+  };
+
+  if (nativeMentionsEnabled()) {
+    const listed = rows<{ source_kind: string; source_id: string; updated_at: Date | string }>(
+      await db.execute(mentionedInQuery(ctx.userId, ctx.orgId, documentId)));
+    for (const row of listed) {
+      const source = NativeMentionSourceSchema.safeParse({ kind: row.source_kind, id: row.source_id });
+      if (!source.success) continue;
+      const current = await loadNativeSource(ctx, source.data);
+      let named = false;
+      try {
+        named = Boolean(current && extractNativeMentions(current.content).some(ref => ref.resource_type === 'document' && ref.resource_id === documentId));
+      } catch (error) { if (!(error instanceof NativeMentionLimitError)) throw error; }
+      if (!current || !named) continue;
+      add({ source_kind: source.data.kind, source_id: source.data.id, title: current.label || 'Untitled', link: current.href,
+        at: new Date(row.updated_at).toISOString() });
+    }
   }
-  return out;
+
+  for (const linked of await documentLinkedIn(ctx, documentId)) add(linked);
+
+  return [...merged.values()]
+    .sort((a, b) => Date.parse(b.at) - Date.parse(a.at))
+    .slice(0, 100);
 }
 
 export async function nativeMentionBacklinks(ctx: NativeMentionContext, target: NativeMentionRef) {

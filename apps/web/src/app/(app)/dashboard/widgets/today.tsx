@@ -5,9 +5,10 @@ import type { WidgetDefinition, WidgetProps } from '../lib/widget-types';
 import { useDashboardData } from '../lib/data-provider';
 import type { Task } from '../lib/facade';
 import { PRI_COLOR } from '../lib/shared';
+import { dueDateAsLocalDay } from '@/lib/due-date';
 
 function TaskRow({ t, overdue }: { t: Task; overdue: boolean }) {
-  const due = t.due_date ? new Date(t.due_date) : null;
+  const due = dueDateAsLocalDay(t.due_date);
   return (
     <Link href={`/tasks?task=${t.project_prefix}-${t.number}`} className="today-task-row" style={{
       display: 'flex', alignItems: 'flex-start', gap: 10,

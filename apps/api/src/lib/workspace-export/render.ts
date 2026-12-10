@@ -44,6 +44,7 @@ const LABELS: Record<string, string> = {
   'data/documents.jsonl': 'Documents', 'data/document_spreadsheets.jsonl': 'Spreadsheets', 'data/document_shares.jsonl': 'Document shares', 'data/document_versions.jsonl': 'Saved versions of documents',
   'data/document_attachments.jsonl': 'Files documents use', 'data/document_comments.jsonl': 'Comments on documents',
   'data/document_comment_replies.jsonl': 'Replies to comments on documents',
+  'data/drive_files.jsonl': 'Files in drives', 'data/drive_file_versions.jsonl': 'Versions of files in drives',
 };
 
 const ATTACHMENTS_NOT_COPIED = 'Attachment files were not copied: they are copied only when the operator states that this database holds exactly one workspace (--single-workspace-database). Each file is still listed in data/files.jsonl, with the reason in omissions.jsonl.';

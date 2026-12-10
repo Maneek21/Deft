@@ -2,10 +2,15 @@
  * Release 164, package P7: findings 006 and 017.
  * - 006: generating a 1:1 prep is for managers (active owners and admins)
  *   only, with Defty's refusal text, read from org_members, never the session.
- * - 017: a guest gets an empty workflow rule list (members keep reading and
- *   writing rules), and a run's details follow the source task's audience for
- *   every role: an owner or admin not named on a restricted task gets the
- *   envelope only.
+ * - 017: a guest gets an empty workflow rule list (members keep reading
+ *   rules), and a run's details follow the source task's audience for every
+ *   role: an owner or admin not named on a restricted task gets the envelope
+ *   only.
+ *
+ * Superseded in part by #713 (lane SECFIX): a rule acts on every task in the
+ * workspace, so only an owner or admin creates, changes or deletes one. 164 P7
+ * let a member keep writing rules; a member is now refused, as a guest is. The
+ * guest assertions are unchanged, and the validation tests run as an admin.
  *
  * Run alone against a disposable database:
  *   DATABASE_URL=... DEFT_TEST_DATABASE_URL=... pnpm --filter @deft/api test test/manager-workflows-164-p7-db.test.ts
@@ -155,19 +160,25 @@ test('017: a guest gets an empty rule list; members, admins and owners see the r
   }
 });
 
-test('017: a member can still create, change and delete a rule; a guest cannot', async (t) => {
+// #713: was "a member can still create, change and delete a rule; a guest cannot".
+test('017: a member is refused creating, changing and deleting a rule; a guest cannot either', async (t) => {
   if (unavailable) return t.skip(unavailable);
   const body = { name: 'P7 member rule', trigger_type: 'task.status_changed', trigger_config: { to_status: 'done' }, action_type: 'add_comment', action_config: { template: 'hi' } };
   const guest = await call(workflowRoutes, '/api/workflows', ids.guest, 'POST', '', body);
   assert.equal(guest.status, 403, guest.text);
+  const refusal = { error: 'Owner or admin role required', code: 'FORBIDDEN' };
   const created = await call(workflowRoutes, '/api/workflows', ids.member, 'POST', '', body);
-  assert.ok([200, 201].includes(created.status), created.text);
-  const id = created.json.id ?? created.json.rule?.id;
-  assert.ok(id, created.text);
-  const patched = await call(workflowRoutes, '/api/workflows', ids.member, 'PATCH', `/${id}`, { is_active: false });
-  assert.equal(patched.status, 200, patched.text);
-  const deleted = await call(workflowRoutes, '/api/workflows', ids.member, 'DELETE', `/${id}`);
-  assert.equal(deleted.status, 200, deleted.text);
+  assert.equal(created.status, 403, created.text);
+  assert.deepEqual(created.json, refusal);
+  const patched = await call(workflowRoutes, '/api/workflows', ids.member, 'PATCH', `/${ruleId}`, { is_active: false });
+  assert.equal(patched.status, 403, patched.text);
+  assert.deepEqual(patched.json, refusal);
+  const deleted = await call(workflowRoutes, '/api/workflows', ids.member, 'DELETE', `/${ruleId}`);
+  assert.equal(deleted.status, 403, deleted.text);
+  assert.deepEqual(deleted.json, refusal);
+  // Nothing was added, and the rule that was there is as it was.
+  const { rows } = await q('SELECT id, name, is_active FROM workflow_rules WHERE org_id=$1', [orgId]);
+  assert.deepEqual(rows, [{ id: ruleId, name: 'P7 rule', is_active: true }]);
 });
 
 test('017: unblock_dependents stays unavailable through every shape the executor reads', async (t) => {
@@ -180,7 +191,7 @@ test('017: unblock_dependents stays unavailable through every shape the executor
     { ...base, action_type: 'composite', action_config: deferred },
     { ...base, action_type: 'unblock_dependents', action_config: {} },
   ]) {
-    const response = await call(workflowRoutes, '/api/workflows', ids.member, 'POST', '', body);
+    const response = await call(workflowRoutes, '/api/workflows', ids.admin, 'POST', '', body);
     assert.equal(response.status, 400, `POST ${JSON.stringify(body)}: ${response.text}`);
   }
   for (const patch of [
@@ -189,13 +200,13 @@ test('017: unblock_dependents stays unavailable through every shape the executor
     { action_type: 'unblock_dependents' },
     { action_type: 'composite' },
   ]) {
-    const response = await call(workflowRoutes, '/api/workflows', ids.member, 'PATCH', `/${ruleId}`, patch);
+    const response = await call(workflowRoutes, '/api/workflows', ids.admin, 'PATCH', `/${ruleId}`, patch);
     assert.equal(response.status, 400, `PATCH ${JSON.stringify(patch)}: ${response.text}`);
   }
   const { rows: [stored] } = await q(`SELECT action_type, action_config FROM workflow_rules WHERE id=$1`, [ruleId]);
   assert.equal(stored.action_type, 'add_comment');
   assert.deepEqual(stored.action_config, { template: 'P7-RULE-TEMPLATE' });
-  const fine = await call(workflowRoutes, '/api/workflows', ids.member, 'PATCH', `/${ruleId}`, { action_config: { template: 'P7-RULE-TEMPLATE' } });
+  const fine = await call(workflowRoutes, '/api/workflows', ids.admin, 'PATCH', `/${ruleId}`, { action_config: { template: 'P7-RULE-TEMPLATE' } });
   assert.equal(fine.status, 200, fine.text);
 });
 

@@ -6,6 +6,7 @@ import crypto from 'node:crypto';
 import { db } from '../lib/db.js';
 import { heldDocumentScopesInTx, isDocumentScope, readDocumentAccess, setDocumentAccessInTx } from '../lib/agent-document-access.js';
 import { AgentSetGrew, agentManagementView, manageAgent, manageAgents, managementFor, ownerOnlyAgentUsers, type AgentManagementRefusal } from '../lib/agent-management.js';
+import { POST_MESSAGES_ONLY_MARKER, isPostMessagesOnly, unknownReservedDisabledTool } from '../lib/agent-posting-only.js';
 import { lockMembership, recordMembershipChange } from '../lib/membership-guard.js';
 import { accessLossInTx, finishAccessLoss } from '../lib/document-access-change.js';
 import { emitDocumentAccessChanged } from '../lib/document-access-events.js';
@@ -660,13 +661,17 @@ function baseSlugForName(name: string): string {
   return name.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/(^-|-$)/g, '') || 'agent';
 }
 
-async function uniqueEmployeeSlug(orgId: string, name: string): Promise<string> {
+async function uniqueEmployeeSlug(
+  orgId: string,
+  name: string,
+  executor: Pick<typeof db, 'select'> = db,
+): Promise<string> {
   const base = baseSlugForName(name);
   let candidate = isReservedDeftyEmployeeSlug(base) ? `${base}-2` : base;
   let attempt = candidate === base ? 1 : 2;
 
   while (attempt < 100) {
-    const [exists] = await db
+    const [exists] = await executor
       .select({ id: agentEmployees.id })
       .from(agentEmployees)
       .where(and(eq(agentEmployees.org_id, orgId), eq(agentEmployees.slug, candidate)))
@@ -1793,97 +1798,116 @@ agentEmployeeRoutes.post('/', async (c) => {
     }
 
     const data = parsed.data;
-    const invalidReference = await validateAgentTenantReferences({
-      orgId: currentUser.org_id,
-      spaceIds: data.space_ids,
-      projectIds: data.project_ids,
-      mcpConnectionIds: data.mcp_connection_ids,
-    });
-    if (invalidReference) {
-      return c.json({ error: invalidReference, code: 'VALIDATION_ERROR' }, 400);
+    const disabledToolsError = disabledToolsSettingError(data.disabled_tools);
+    if (disabledToolsError) {
+      return c.json({ error: disabledToolsError, code: 'VALIDATION_ERROR' }, 400);
     }
 
-    // 1. Create user record with is_agent: true
-    const title = data.job_title?.trim() || roleToTitle(data.role);
-    const [agentUser] = await db
-      .insert(users)
-      .values({
-        name: data.name,
-        is_agent: true,
-        kind: 'agent',
-        title,
-        email_verified: true,
-      })
-      .returning();
+    // The references are checked, and the agent, its membership, its channel
+    // joins and its row are written, in one transaction.
+    let created: { agentUser: typeof users.$inferSelect; employee: typeof agentEmployees.$inferSelect };
+    try {
+      created = await db.transaction(async (tx) => {
+        const invalidReference = await validateAgentTenantReferences({
+          orgId: currentUser.org_id,
+          actorUserId: currentUser.id,
+          spaceIds: data.space_ids,
+          projectIds: data.project_ids,
+          mcpConnectionIds: data.mcp_connection_ids,
+          executor: tx,
+        });
+        if (invalidReference) throw new SettingRefused(invalidReference);
 
-    // 2. Create org_members record
-    await db.insert(orgMembers).values({
-      org_id: currentUser.org_id,
-      user_id: agentUser!.id,
-      role: 'member',
-    });
+        // 1. Create user record with is_agent: true
+        const title = data.job_title?.trim() || roleToTitle(data.role);
+        const [agentUser] = await tx
+          .insert(users)
+          .values({
+            name: data.name,
+            is_agent: true,
+            kind: 'agent',
+            title,
+            email_verified: true,
+          })
+          .returning();
 
-    // 3. Create space_members — use configured spaces or all public spaces
-    let spaceIdsToJoin: string[] = [];
-    if (data.space_ids && data.space_ids.length > 0) {
-      spaceIdsToJoin = data.space_ids;
-    } else {
-      const publicSpaces = await db
-        .select({ id: spaces.id })
-        .from(spaces)
-        .where(and(
-          eq(spaces.org_id, currentUser.org_id),
-          eq(spaces.type, 'public'),
-          eq(spaces.is_archived, false),
-        ));
-      spaceIdsToJoin = publicSpaces.map((s) => s.id);
+        // 2. Create org_members record
+        await tx.insert(orgMembers).values({
+          org_id: currentUser.org_id,
+          user_id: agentUser!.id,
+          role: 'member',
+        });
+
+        // 3. Create space_members: the configured spaces, or all public spaces
+        // when none are given. An explicit empty list stays empty, and so does a
+        // "Post messages only" employee's list (lib/agent-posting-only.ts).
+        let spaceIdsToJoin: string[] = [];
+        if (Array.isArray(data.space_ids)) {
+          spaceIdsToJoin = data.space_ids;
+        } else if (!isPostMessagesOnly(data.disabled_tools)) {
+          const publicSpaces = await tx
+            .select({ id: spaces.id })
+            .from(spaces)
+            .where(and(
+              eq(spaces.org_id, currentUser.org_id),
+              eq(spaces.type, 'public'),
+              eq(spaces.is_archived, false),
+            ));
+          spaceIdsToJoin = publicSpaces.map((s) => s.id);
+        }
+
+        for (const spaceId of spaceIdsToJoin) {
+          await tx
+            .insert(spaceMembers)
+            .values({ space_id: spaceId, user_id: agentUser!.id })
+            .onConflictDoNothing();
+        }
+
+        // 4. Create agent_employees record
+        const slug = await uniqueEmployeeSlug(currentUser.org_id, data.name, tx);
+
+        const [employee] = await tx
+          .insert(agentEmployees)
+          .values({
+            org_id: currentUser.org_id,
+            user_id: agentUser!.id,
+            name: data.name,
+            slug,
+            role: data.role,
+            runtime_kind: data.runtime_kind || 'custom_mcp',
+            job_title: data.job_title?.trim() || null,
+            wake_mode: data.wake_mode,
+            avatar_url: data.avatar_url || null,
+            system_prompt: data.system_prompt,
+            expertise_description: data.expertise_description || null,
+            connection_notes: data.connection_notes?.trim() || null,
+            mcp_connection_ids: data.mcp_connection_ids ?? null,
+            disabled_tools: data.disabled_tools ?? null,
+            space_ids: spaceIdsToJoin.length > 0 ? spaceIdsToJoin : null,
+            project_ids: data.project_ids ?? null,
+            trust_level: data.trust_level,
+            max_daily_actions: data.max_daily_actions,
+            is_byoa: true,
+            byoa_model_info: data.byoa_model_info || null,
+            heartbeat_enabled: data.heartbeat_enabled,
+            heartbeat_interval_min: data.heartbeat_interval_min,
+            heartbeat_config: data.heartbeat_config || null,
+            created_by: currentUser.id,
+          })
+          .returning();
+
+        // Update the user record with the agent_employee_id back-reference
+        await tx
+          .update(users)
+          .set({ agent_employee_id: employee!.id })
+          .where(eq(users.id, agentUser!.id));
+        return { agentUser: agentUser!, employee: employee! };
+      });
+    } catch (err) {
+      if (err instanceof SettingRefused) return c.json({ error: err.message, code: 'VALIDATION_ERROR' }, 400);
+      throw err;
     }
-
-    for (const spaceId of spaceIdsToJoin) {
-      await db
-        .insert(spaceMembers)
-        .values({ space_id: spaceId, user_id: agentUser!.id })
-        .onConflictDoNothing();
-    }
-
-    // 4. Create agent_employees record
-    const slug = await uniqueEmployeeSlug(currentUser.org_id, data.name);
-
-    const [employee] = await db
-      .insert(agentEmployees)
-      .values({
-        org_id: currentUser.org_id,
-        user_id: agentUser!.id,
-        name: data.name,
-        slug,
-        role: data.role,
-        runtime_kind: data.runtime_kind || 'custom_mcp',
-        job_title: data.job_title?.trim() || null,
-        wake_mode: data.wake_mode,
-        avatar_url: data.avatar_url || null,
-        system_prompt: data.system_prompt,
-        expertise_description: data.expertise_description || null,
-        connection_notes: data.connection_notes?.trim() || null,
-        mcp_connection_ids: data.mcp_connection_ids ?? null,
-        disabled_tools: data.disabled_tools ?? null,
-        space_ids: spaceIdsToJoin.length > 0 ? spaceIdsToJoin : null,
-        project_ids: data.project_ids ?? null,
-        trust_level: data.trust_level,
-        max_daily_actions: data.max_daily_actions,
-        is_byoa: true,
-        byoa_model_info: data.byoa_model_info || null,
-        heartbeat_enabled: data.heartbeat_enabled,
-        heartbeat_interval_min: data.heartbeat_interval_min,
-        heartbeat_config: data.heartbeat_config || null,
-        created_by: currentUser.id,
-      })
-      .returning();
-
-    // Update the user record with the agent_employee_id back-reference
-    await db
-      .update(users)
-      .set({ agent_employee_id: employee!.id })
-      .where(eq(users.id, agentUser!.id));
+    const { agentUser, employee } = created;
 
     await installRequiredWorkspaceSkill(employee!.id);
 
@@ -1990,14 +2014,9 @@ agentEmployeeRoutes.put('/:id', async (c) => {
     }
 
     const data = parsed.data;
-    const invalidReference = await validateAgentTenantReferences({
-      orgId: user.org_id,
-      spaceIds: data.space_ids,
-      projectIds: data.project_ids,
-      mcpConnectionIds: data.mcp_connection_ids,
-    });
-    if (invalidReference) {
-      return c.json({ error: invalidReference, code: 'VALIDATION_ERROR' }, 400);
+    const disabledToolsError = disabledToolsSettingError(data.disabled_tools, existing);
+    if (disabledToolsError) {
+      return c.json({ error: disabledToolsError, code: 'VALIDATION_ERROR' }, 400);
     }
     const updates: Record<string, any> = {};
 
@@ -2025,21 +2044,46 @@ agentEmployeeRoutes.put('/:id', async (c) => {
       return c.json(employeeForViewer(existing, user));
     }
 
-    const managed = await manageAgent({ userId: user.id, orgId: user.org_id }, id, async (tx) => {
-      const [row] = await tx
-        .update(agentEmployees)
-        .set(updates)
-        .where(eq(agentEmployees.id, id))
-        .returning();
-      // Also update the user name if changed
-      if (data.name) {
-        await tx.update(users).set({ name: data.name }).where(eq(users.id, existing.user_id));
-      }
-      if (data.job_title !== undefined) {
-        await tx.update(users).set({ title: data.job_title ?? roleToTitle(existing.role) }).where(eq(users.id, existing.user_id));
-      }
-      return row;
-    });
+    let managed: Awaited<ReturnType<typeof manageAgent<typeof agentEmployees.$inferSelect | undefined>>>;
+    try {
+      managed = await manageAgent({ userId: user.id, orgId: user.org_id }, id, async (tx) => {
+        // The references are checked on the same transaction as the write.
+        const invalidReference = await validateAgentTenantReferences({
+          orgId: user.org_id,
+          actorUserId: user.id,
+          spaceIds: data.space_ids,
+          projectIds: data.project_ids,
+          mcpConnectionIds: data.mcp_connection_ids,
+          executor: tx,
+        });
+        if (invalidReference) throw new SettingRefused(invalidReference);
+        const [row] = await tx
+          .update(agentEmployees)
+          .set(updates)
+          .where(eq(agentEmployees.id, id))
+          .returning();
+        // A "Post messages only" employee joins the channels newly listed for
+        // it (each one checked above), so a listed private channel works. No
+        // membership is ever removed here; leaving the list is enough to stop
+        // its posts there.
+        if (row && isPostMessagesOnly(row.disabled_tools) && data.space_ids) {
+          for (const spaceId of new Set(data.space_ids)) {
+            await tx.insert(spaceMembers).values({ space_id: spaceId, user_id: row.user_id }).onConflictDoNothing();
+          }
+        }
+        // Also update the user name if changed
+        if (data.name) {
+          await tx.update(users).set({ name: data.name }).where(eq(users.id, existing.user_id));
+        }
+        if (data.job_title !== undefined) {
+          await tx.update(users).set({ title: data.job_title ?? roleToTitle(existing.role) }).where(eq(users.id, existing.user_id));
+        }
+        return row;
+      });
+    } catch (err) {
+      if (err instanceof SettingRefused) return c.json({ error: err.message, code: 'VALIDATION_ERROR' }, 400);
+      throw err;
+    }
     if (!managed.ok) return managementRefused(c, managed);
     if (data.project_ids !== undefined) {
       invalidatePlatformContextCacheFor(id);
@@ -2109,28 +2153,89 @@ async function requireOwnerOrAdmin(c: Context): Promise<Response | null> {
   );
 }
 
+/** A refusal of a setting raised inside the transaction that writes it. */
+class SettingRefused extends Error {}
+
+/**
+ * The `disabled_tools` entries the server accepts: tool names, plus Deft's one
+ * own setting, the "Post messages only" marker (lib/agent-posting-only.ts),
+ * which is refused on Defty's own row.
+ */
+function disabledToolsSettingError(
+  disabledTools: string[] | null | undefined,
+  existing?: { slug: string; runtime_kind: string | null },
+): string | null {
+  if (unknownReservedDisabledTool(disabledTools)) {
+    return `disabled_tools entries starting with "deft:" are reserved; only "${POST_MESSAGES_ONLY_MARKER}" is accepted`;
+  }
+  if (existing && isPostMessagesOnly(disabledTools)
+    && (isReservedDeftyEmployeeSlug(existing.slug) || isReservedDeftyRuntimeKind(existing.runtime_kind ?? ''))) {
+    return 'Defty cannot be set to post messages only';
+  }
+  return null;
+}
+
+const SPACE_REFERENCE_ERROR = 'Every space_id must be an active public channel, or a private channel you are a member of, in this organization';
+
+/**
+ * Checks the references an employee's settings name. A space must be an
+ * active public or private channel of this workspace (never a DM), and a
+ * private one only if the acting admin is a member of it, so saving an
+ * employee never joins it to a room its admin can't see. Pass the
+ * transaction that writes the settings as `executor`.
+ */
+/**
+ * The ids, among the given ones, of channels this person may list for an
+ * employee: active public channels of the workspace, and its active private
+ * channels the person is a member of. DMs and archived channels never count.
+ */
+async function listableChannelIds(
+  executor: Pick<typeof db, 'select'>,
+  orgId: string,
+  actorUserId: string,
+  ids: readonly string[],
+): Promise<Set<string>> {
+  const unique = [...new Set(ids)];
+  if (unique.length === 0) return new Set();
+  const rows = await executor
+    .select({ id: spaces.id, type: spaces.type })
+    .from(spaces)
+    .where(and(
+      eq(spaces.org_id, orgId),
+      eq(spaces.is_archived, false),
+      inArray(spaces.id, unique),
+      inArray(spaces.type, ['public', 'private']),
+    ));
+  const privateIds = rows.filter((row) => row.type === 'private').map((row) => row.id);
+  const actorPrivate = privateIds.length === 0 ? [] : await executor
+    .select({ space_id: spaceMembers.space_id })
+    .from(spaceMembers)
+    .where(and(
+      eq(spaceMembers.user_id, actorUserId),
+      inArray(spaceMembers.space_id, privateIds),
+    ));
+  const actorPrivateIds = new Set(actorPrivate.map((row) => row.space_id));
+  return new Set(rows.filter((row) => row.type === 'public' || actorPrivateIds.has(row.id)).map((row) => row.id));
+}
+
 async function validateAgentTenantReferences(params: {
   orgId: string;
+  actorUserId: string;
   spaceIds?: string[] | null;
   projectIds?: string[] | null;
   mcpConnectionIds?: string[] | null;
+  executor?: Pick<typeof db, 'select'>;
 }): Promise<string | null> {
+  const executor = params.executor ?? db;
   const spaceIds = [...new Set(params.spaceIds ?? [])];
   if (spaceIds.length > 0) {
-    const rows = await db
-      .select({ id: spaces.id })
-      .from(spaces)
-      .where(and(
-        eq(spaces.org_id, params.orgId),
-        eq(spaces.is_archived, false),
-        inArray(spaces.id, spaceIds),
-      ));
-    if (rows.length !== spaceIds.length) return 'Every space_id must reference an active space in this organization';
+    const allowed = await listableChannelIds(executor, params.orgId, params.actorUserId, spaceIds);
+    if (allowed.size !== spaceIds.length) return SPACE_REFERENCE_ERROR;
   }
 
   const projectIds = [...new Set(params.projectIds ?? [])];
   if (projectIds.length > 0) {
-    const rows = await db
+    const rows = await executor
       .select({ id: projects.id })
       .from(projects)
       .where(and(
@@ -2144,7 +2249,7 @@ async function validateAgentTenantReferences(params: {
 
   const mcpConnectionIds = [...new Set(params.mcpConnectionIds ?? [])];
   if (mcpConnectionIds.length > 0) {
-    const rows = await db
+    const rows = await executor
       .select({ id: mcpConnections.id })
       .from(mcpConnections)
       .where(and(
@@ -3910,15 +4015,29 @@ agentEmployeeRoutes.post('/:id/clone', async (c) => {
     // rooms (not its DMs). Clones made before share their source's user;
     // document tools refuse them (lib/mcp-tools/documents.ts).
     const managed = await manageAgent({ userId: user.id, orgId: user.org_id }, id, async (tx) => {
+      // The source as it is now, on this transaction: a change saved since
+      // the read above (its tools or channels) is what the clone copies.
+      const [live] = await tx
+        .select()
+        .from(agentEmployees)
+        .where(and(eq(agentEmployees.id, id), eq(agentEmployees.org_id, user.org_id)))
+        .limit(1);
+      if (!live) throw new SettingRefused('Agent employee not found');
+      const postingOnly = isPostMessagesOnly(live.disabled_tools);
+      // A "Post messages only" clone gets the source's listed channels that
+      // this admin may list (lib/agent-posting-only.ts), and joins only those.
+      const listed = postingOnly
+        ? [...await listableChannelIds(tx, user.org_id, user.id, live.space_ids ?? [])]
+        : null;
       const [cloneUser] = await tx.insert(users).values({
         name: newName,
         is_agent: true,
         kind: 'agent',
-        title: source.job_title?.trim() || roleToTitle(source.role),
+        title: live.job_title?.trim() || roleToTitle(live.role),
         email_verified: true,
       }).returning({ id: users.id });
       await tx.insert(orgMembers).values({ org_id: source.org_id, user_id: cloneUser!.id, role: 'member' });
-      const rooms = await tx.select({ id: spaces.id }).from(spaceMembers)
+      const rooms = listed ? listed.map((spaceId) => ({ id: spaceId })) : await tx.select({ id: spaces.id }).from(spaceMembers)
         .innerJoin(spaces, eq(spaces.id, spaceMembers.space_id))
         .where(and(
           eq(spaceMembers.user_id, source.user_id), eq(spaces.org_id, source.org_id),
@@ -3931,28 +4050,31 @@ agentEmployeeRoutes.post('/:id/clone', async (c) => {
         .insert(agentEmployees)
         .values({
           id: newId,
-          org_id: source.org_id,
+          org_id: live.org_id,
           user_id: cloneUser!.id,
-          space_ids: rooms.length > 0 ? rooms.map((room) => room.id) : null,
+          // A "Post messages only" clone keeps the listed channels this admin
+          // may list; every clone keeps the source's switched-off tools.
+          space_ids: listed ?? (rooms.length > 0 ? rooms.map((room) => room.id) : null),
+          disabled_tools: live.disabled_tools,
           name: newName,
           slug: candidate,
-          role: source.role,
-          runtime_kind: source.runtime_kind,
+          role: live.role,
+          runtime_kind: live.runtime_kind,
           is_byoa: true,
-          job_title: source.job_title,
-          wake_mode: source.wake_mode,
-          avatar_url: source.avatar_url,
-          system_prompt: source.system_prompt,
-          expertise_description: source.expertise_description,
-          connection_notes: source.connection_notes,
-          starter_prompts: source.starter_prompts,
-          trust_level: source.trust_level,
-          max_daily_actions: source.max_daily_actions,
-          heartbeat_enabled: source.heartbeat_enabled,
-          heartbeat_interval_min: source.heartbeat_interval_min,
-          heartbeat_config: source.heartbeat_config,
-          daily_budget_cents: source.daily_budget_cents,
-          trigger_subscriptions: source.trigger_subscriptions,
+          job_title: live.job_title,
+          wake_mode: live.wake_mode,
+          avatar_url: live.avatar_url,
+          system_prompt: live.system_prompt,
+          expertise_description: live.expertise_description,
+          connection_notes: live.connection_notes,
+          starter_prompts: live.starter_prompts,
+          trust_level: live.trust_level,
+          max_daily_actions: live.max_daily_actions,
+          heartbeat_enabled: live.heartbeat_enabled,
+          heartbeat_interval_min: live.heartbeat_interval_min,
+          heartbeat_config: live.heartbeat_config,
+          daily_budget_cents: live.daily_budget_cents,
+          trigger_subscriptions: live.trigger_subscriptions,
           // capability_packs column dropped (PR 4 C); not carried into the clone.
           created_by: user.id,
           // Intentionally NOT cloned: mcp_token_hash, daily_action_count/cost,
@@ -3982,6 +4104,7 @@ agentEmployeeRoutes.post('/:id/clone', async (c) => {
 
     return c.json({ employee: employeeForViewer(managed.value!, user), cloned_from: id }, 201);
   } catch (err) {
+    if (err instanceof SettingRefused) return c.json({ error: err.message, code: 'NOT_FOUND' }, 404);
     console.error('Failed to clone agent employee:');
     return c.json({ error: 'Failed to clone', code: 'INTERNAL_ERROR' }, 500);
   }

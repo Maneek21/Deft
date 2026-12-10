@@ -28,6 +28,8 @@ import { TagPicker } from './tag-picker';
 import { LabelPicker } from './label-picker';
 import { TaskReactionBar } from './task-card-unified';
 import { TaskModuleRecordLinks } from './task-module-record-links';
+import { LinkedDocuments, shownTaskTab, useLinkedDocuments, useProjectDocsEnabled } from './documents/linked-docs';
+import { useEditorNames } from './documents/space-docs-tab';
 import { ProtectedDownload } from './protected-file';
 import {
   X,
@@ -57,6 +59,7 @@ import { statusLabel } from '@/lib/task-status-labels';
 import { createCoalescedRefresh, createSnapshotGuard, progressAfterRead, progressFromEvent, TERMINAL_AGENT_PROGRESS_STATUSES, type TaskAgentProgressEvent } from '@/lib/task-agent-progress';
 import { useProjectResolvedConfig, priorityLabel, priorityFullLabel, type CanonicalPriority } from '@/hooks/use-project-resolved-config';
 import { HIDDEN_DETAILS_TEXT } from '@/lib/hidden-details';
+import { dueDateKey, formatDueDate } from '@/lib/due-date';
 
 // Register built-in slash menu commands (idempotent).
 registerBuiltInCommands();
@@ -637,7 +640,7 @@ export function TaskDetail({ taskId, projectPrefix, onClose, onUpdated, onDuplic
   // other tabs host sections that used to stack in the flat layout. Top of
   // modal (title + status + priority + assignee + due date) stays visible
   // above the tab strip.
-  type TabKey = 'description' | 'subtasks' | 'dependencies' | 'comments' | 'activity' | 'attachments' | 'references';
+  type TabKey = 'description' | 'subtasks' | 'dependencies' | 'comments' | 'activity' | 'attachments' | 'docs' | 'references';
   const VALID_TABS: readonly TabKey[] = [
     'description',
     'subtasks',
@@ -645,6 +648,7 @@ export function TaskDetail({ taskId, projectPrefix, onClose, onUpdated, onDuplic
     'comments',
     'activity',
     'attachments',
+    'docs',
     'references',
   ] as const;
   const initialTab = ((): TabKey => {
@@ -653,7 +657,13 @@ export function TaskDetail({ taskId, projectPrefix, onClose, onUpdated, onDuplic
     const hash = window.location.hash.replace(/^#/, '') as TabKey;
     return (VALID_TABS as readonly string[]).includes(hash) ? hash : 'description';
   })();
-  const [activeTab, setActiveTab] = useState<TabKey>(initialTab);
+  const [requestedTab, setActiveTab] = useState<TabKey>(initialTab);
+  // Linked docs: behind the server's switch, and only the documents this viewer can open (documents/linked-docs.tsx).
+  const linkedDocsEnabled = useProjectDocsEnabled(sessionCacheScope);
+  // "#docs" while the switch is off, or not yet known, shows Description.
+  const activeTab: TabKey = shownTaskTab(requestedTab, linkedDocsEnabled);
+  const linkedDocs = useLinkedDocuments(linkedDocsEnabled ? sessionCacheScope : null, 'task', taskId);
+  const linkedDocNames = useEditorNames(linkedDocsEnabled ? sessionCacheScope : null);
   const activeTabRef = useRef<HTMLButtonElement>(null);
   useEffect(() => {
     activeTabRef.current?.scrollIntoView({ block: 'nearest', inline: 'nearest' });
@@ -1716,7 +1726,7 @@ export function TaskDetail({ taskId, projectPrefix, onClose, onUpdated, onDuplic
             <div className="flex items-center gap-1 relative">
               <button
                 type="button"
-                aria-label={task.due_date ? `Due date: ${new Date(task.due_date).toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric' })}` : 'Set due date'}
+                aria-label={task.due_date ? `Due date: ${formatDueDate(task.due_date)}` : 'Set due date'}
                 className="text-[13px] px-2 py-1 cursor-pointer rounded-md"
                 style={{
                   color: task.due_date ? 'var(--foreground)' : 'var(--muted)',
@@ -1728,13 +1738,13 @@ export function TaskDetail({ taskId, projectPrefix, onClose, onUpdated, onDuplic
                 }}
               >
                 {task.due_date
-                  ? new Date(task.due_date).toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric' })
+                  ? formatDueDate(task.due_date)
                   : 'Set due date'}
               </button>
               <input
                 ref={dueDateInputRef}
                 type="date"
-                value={task.due_date ? new Date(task.due_date).toISOString().split('T')[0] : ''}
+                value={dueDateKey(task.due_date) ?? ''}
                 onChange={(e) => handleFieldUpdate('due_date', e.target.value || null)}
                 className="w-0 h-0 opacity-0 absolute"
                 tabIndex={-1}
@@ -2115,6 +2125,7 @@ export function TaskDetail({ taskId, projectPrefix, onClose, onUpdated, onDuplic
               { key: 'comments', label: 'Comments', badge: comments.length || undefined },
               { key: 'activity', label: 'Activity' },
               { key: 'attachments', label: 'Attachments', badge: attachments.length || undefined },
+              ...(linkedDocsEnabled ? [{ key: 'docs' as const, label: 'Linked docs', badge: linkedDocs.hasMore ? undefined : linkedDocs.docs.length || undefined }] : []),
               { key: 'references', label: 'References', badge: visibleReferenceCount || undefined },
             ] as { key: TabKey; label: string; badge?: number }[]).map((t) => (
               <button
@@ -2198,6 +2209,13 @@ export function TaskDetail({ taskId, projectPrefix, onClose, onUpdated, onDuplic
               </button>
             </div>
           </div>
+          )}
+
+          {/* Linked docs tab */}
+          {activeTab === 'docs' && linkedDocsEnabled && (
+            <div className="px-5 pb-4" style={{ paddingTop: '16px' }}>
+              <LinkedDocuments sessionScope={sessionCacheScope} kind="task" id={taskId} state={linkedDocs} names={linkedDocNames} />
+            </div>
           )}
 
           {/* Attachments tab */}

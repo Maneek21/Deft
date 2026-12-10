@@ -2,9 +2,11 @@ import { currentlyVisibleNotificationIds, nativeNotificationAccessSql } from '..
 import { withoutUnverifiableReplyText } from '../lib/reply-notification-text.js';
 // apps/api/src/routes/inbox.ts
 import { Hono } from 'hono';
-import { eq, and, desc, sql, lt, gt, inArray, or } from 'drizzle-orm';
+import { eq, and, desc, sql, lt, inArray, or } from 'drizzle-orm';
 import { db } from '../lib/db.js';
+import { roomReadMarker } from '../lib/room-read-marker.js';
 import { documentTextParamsForViewer } from '../lib/document-draft-params.js';
+import { mentionPreviewTexts } from '../lib/mention-preview-text.js';
 import {
   notifications,
   spaces,
@@ -15,6 +17,7 @@ import {
 } from '@deft/db/schema';
 import { actionContentVisibleSql, redactActionContent, visibleModuleActionSql } from '../lib/module-action-visibility.js';
 import { viewerReviewAuthority } from '../lib/agent-approval-resolver.js';
+import { hasHumanMcpBulkProvenance } from '../lib/module-record-bulk-create.js';
 import { actionRequesterIdSql } from '../lib/agent-action-requester.js';
 import { visibleCaptureActionSql } from '../lib/agent-action-visibility.js';
 import { ordinaryPendingApprovalSql, specialApprovalActionSql } from '../lib/pending-approval-audience.js';
@@ -52,7 +55,7 @@ export type InboxItem = {
     employee_name: string | null;
     employee_slug: string | null;
     employee_avatar: string | null;
-    proposer: 'employee' | 'defty';
+    proposer: 'employee' | 'defty' | 'user';
     /** D-003: params replaced by a placeholder (lib/module-action-visibility.ts). */
     content_redacted?: true;
     /**
@@ -228,7 +231,6 @@ inboxRoutes.get('/', async (c) => {
 
     const dmItems: InboxItem[] = [];
     for (const s of dmSpaces) {
-      const lastRead = s.last_read_at ?? new Date(0);
       const [agg] = await db.select({
         count: sql<number>`count(*)::int`,
         latest: sql<Date | null>`MAX(${messages.created_at})`,
@@ -238,7 +240,7 @@ inboxRoutes.get('/', async (c) => {
         .where(and(
           eq(messages.space_id, s.space_id),
           eq(messages.org_id, user.org_id),
-          gt(messages.created_at, lastRead),
+          sql`${messages.created_at} > ${roomReadMarker(user.id)}`,
           eq(messages.is_deleted, false),
           sql`${messages.user_id} != ${user.id}`,
           sql`${messages.parent_id} IS NULL`,
@@ -305,12 +307,18 @@ inboxRoutes.get('/', async (c) => {
       || new Date(r.created_at as unknown as string).getTime() < new Date(cursor).getTime());
     const approvalItems: InboxItem[] = listedApprovalRows.map((r) => {
       const isCapture = r.action_source === 'defty_capture';
+      // A bulk import a person proposed with their own MCP token is theirs.
+      const byPerson = hasHumanMcpBulkProvenance({
+        action: r.action, source: r.action_source, agent_employee_id: r.agent_employee_id, params: r.params,
+      });
       return {
         id: `approval:${r.id}`,
         kind: isCapture ? 'work_capture' : 'pending_approval',
-        title: isCapture || !r.agent_employee_id
-          ? `Defty proposes: ${r.action}`
-          : `${r.employee_name ?? 'Agent'} proposes: ${r.action}`,
+        title: byPerson
+          ? `Workspace user proposes: ${r.action}`
+          : isCapture || !r.agent_employee_id
+            ? `Defty proposes: ${r.action}`
+            : `${r.employee_name ?? 'Agent'} proposes: ${r.action}`,
         body: null,
         link: `/inbox?tab=${isCapture ? 'captures' : 'approvals'}&action=${r.id}`,
         created_at: (r.created_at instanceof Date ? r.created_at : new Date(r.created_at as unknown as string)).toISOString(),
@@ -326,7 +334,7 @@ inboxRoutes.get('/', async (c) => {
           employee_name: r.employee_name,
           employee_slug: r.employee_slug,
           employee_avatar: r.employee_avatar,
-          proposer: isCapture || !r.agent_employee_id ? 'defty' : 'employee',
+          proposer: byPerson ? 'user' : isCapture || !r.agent_employee_id ? 'defty' : 'employee',
           ...(r.content_redacted ? { content_redacted: true as const } : {}),
         },
       };
@@ -355,9 +363,16 @@ inboxRoutes.get('/', async (c) => {
     // Recheck the page's notifications last, after the other queries above.
     const pageNotificationIds = items.flatMap((item) => item.source === 'notification' ? [item.id.slice('notif:'.length)] : []);
     const stillVisible = await currentlyVisibleNotificationIds(user, pageNotificationIds);
+    const visibleItems = items.filter((item) => item.source !== 'notification' || stillVisible.has(item.id.slice('notif:'.length)));
+    // A mention stored as `[[deft:kind:id]]` in a notification's body or a DM's
+    // last message is shown as the name this reader may be told, or its kind.
+    const bodies = await mentionPreviewTexts({ orgId: user.org_id, userId: user.id }, visibleItems.map((item) => item.body));
 
     return c.json({
-      items: items.filter((item) => item.source !== 'notification' || stillVisible.has(item.id.slice('notif:'.length))),
+      items: visibleItems.map((item, at) => {
+        const body = bodies[at] ?? null;
+        return item.dm ? { ...item, body, dm: { ...item.dm, last_message_preview: body } } : { ...item, body };
+      }),
       unread_count: unreadCount,
       has_more: nextCursor !== null,
       next_cursor: nextCursor,
