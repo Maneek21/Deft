@@ -10,6 +10,32 @@ env vars. Patch versions (`0.X.Y`) are non-breaking fixes only.
 
 ## [Unreleased]
 
+## [0.3.0-preview.165] — 2026-12-10 (prerelease)
+
+Changes since `v0.3.0-preview.164`: Drive, documents and spreadsheets.
+Release scope `core` (no Hermes compatibility claim). Cut from master at `9539e85aa`.
+Upgrading runs five database upgrades, `0.3.0-preview.155` through
+`0.3.0-preview.159`, and moves existing notes into documents. The schema head
+is `0.3.0-preview.159`.
+
+The release image now includes the web app install option (#728).
+
+### Docs
+
+- Add Drive with folders, documents, live editing and a Docs tab in chat; documents replace Notes (#638, #639, #640).
+- Move existing notes, folders and chat canvases into drives and documents, with their history, shares and favorites. The move records each source so it can resume, leaves the old notes and canvases in place, and updates references to the new documents. Unsafe content and unavailable images are reported; large notes are split into a document and sub-pages (#640).
+- Add meeting notes, templates and assistant tools for reading and editing documents (#641).
+- Let each person choose how an agent's document edits land: directly, as suggestions, or as suggestions while someone else has the document open. Connect documents to chat and tasks (#668).
+- Add comments, mentions, suggestions, version history and a changes view, sharing and access requests, and live task views inside documents (#638–#672).
+- Set `DEFT_DOCUMENTS_LIVE=off` to put the document editor in read-only mode with the emergency switch (#638–#672).
+
+### Sheets
+
+- Add spreadsheets in Drive with live editing, a grid, a formula bar, formulas, sorting and clipboard support (#702, #703, #704).
+- Add cell and range comments, version history with compare and restore, search, and CSV import and export (#705, #706).
+- Add assistant and MCP spreadsheet tools, including suggested edits and Undo (#706).
+- Sheets is **off by default**, behind `DEFT_SHEETS_ENABLED`; upgrading does not turn it on (#702–#706).
+
 ## [0.3.0-preview.164] — 2026-12-08 (prerelease)
 
 Changes since `v0.3.0-preview.163`: 25 merged fixes and improvements listed below.

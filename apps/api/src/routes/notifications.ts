@@ -4,6 +4,7 @@ import { db } from '../lib/db.js';
 import { notifications } from '@deft/db/schema';
 import { currentlyVisibleNotificationIds, nativeNotificationAccessSql } from '../lib/native-mention-visibility.js';
 import { withoutUnverifiableReplyText } from '../lib/reply-notification-text.js';
+import { withoutHiddenRequesters } from '../lib/access-request-notice-people.js';
 
 export const notificationRoutes = new Hono();
 
@@ -39,7 +40,8 @@ notificationRoutes.get('/', async (c) => {
 
     const visible = await currentlyVisibleNotificationIds(user, results.map((row) => row.id));
     return c.json({
-      notifications: results.filter((row) => visible.has(row.id)).map(withoutUnverifiableReplyText),
+      // Owner review (c): a request's requester only for a reader who can see them.
+      notifications: (await withoutHiddenRequesters(results.filter((row) => visible.has(row.id)))).map(withoutUnverifiableReplyText),
       unread_count: unreadResult?.count ?? 0,
     });
   } catch (err) {
@@ -77,7 +79,7 @@ notificationRoutes.patch('/:id/read', async (c) => {
       .returning();
 
     if (!updated) return c.json({ error: 'Notification not found', code: 'NOT_FOUND' }, 404);
-    return c.json(withoutUnverifiableReplyText(updated));
+    return c.json(withoutUnverifiableReplyText((await withoutHiddenRequesters([updated]))[0]!));
   } catch (err) {
     console.error('Failed to mark notification as read:');
     return c.json({ error: 'Failed to update notification', code: 'INTERNAL_ERROR' }, 500);
