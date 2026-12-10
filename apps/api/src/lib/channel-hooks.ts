@@ -209,6 +209,8 @@ export async function revokeChannelHook(opts: { orgId: string; spaceId: string; 
   const [existing] = await db.select({ id: channelHooks.id }).from(channelHooks)
     .where(and(eq(channelHooks.id, opts.hookId), eq(channelHooks.org_id, opts.orgId), eq(channelHooks.space_id, opts.spaceId)))
     .limit(1);
+  // Already revoked, perhaps by a request that hasn't marked it yet.
+  if (existing) noteRevoked(opts.hookId);
   return Boolean(existing);
 }
 

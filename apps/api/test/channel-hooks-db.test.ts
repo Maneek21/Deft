@@ -785,7 +785,9 @@ test('H1-29: classification context and personal search mark a hook post; a pers
   assert.equal((await post(hook.id, hook.token, { text: hookText })).status, 200);
   const herText = tag('context nadia says hello');
   await db.insert(messages).values({ org_id: orgId, space_id: alerts, user_id: nadia, content: herText });
-  const context = await loadClassificationContext({ orgId, spaceId: alerts, requesterId: nadia, parentId: null, createdAt: new Date(Date.now() + 60_000) });
+  // The database's clock, like the rows' timestamps; the runner's may differ.
+  const [clock] = rows<{ later_ms: string }>(await db.execute(sql`SELECT (extract(epoch FROM clock_timestamp() + interval '1 minute') * 1000)::bigint::text AS later_ms`));
+  const context = await loadClassificationContext({ orgId, spaceId: alerts, requesterId: nadia, parentId: null, createdAt: new Date(Number(clock!.later_ms)) });
   const hookRow = context.find((m) => m.content.includes(hookText.slice(-32)));
   assert.equal(hookRow?.author, 'Context Relay (incoming webhook, outside content)', JSON.stringify(context));
   assert.equal(context.find((m) => m.content.includes(herText.slice(-32)))?.author, 'Nadia Brook', 'control');
