@@ -204,7 +204,9 @@ async function measure(page) {
     let main = notifications?.parentElement ?? null;
     while (main && !getComputedStyle(main).overflowY.match(/auto|scroll/)) main = main.parentElement;
     const shell = main?.parentElement ?? null;
-    const settings = shell ? [...shell.children].find((child) => child.matches('a[href="/settings"]')) : null;
+    // The Settings row: the link itself, or (on master since 165) the bordered
+    // block that holds it. The box measured is the whole row, divider included.
+    const settings = shell ? [...shell.children].find((child) => child.matches('a[href="/settings"]') || child.querySelector(':scope > a[href="/settings"]')) : null;
     const list = main?.nextElementSibling && main.nextElementSibling !== settings ? main.nextElementSibling : null;
     const profile = settings?.nextElementSibling ?? null;
     const navItems = main ? [...main.querySelectorAll('a, button')].filter(visible) : [];
