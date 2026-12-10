@@ -6,7 +6,7 @@ import { documentTextParamsForViewer } from '../lib/document-draft-params.js';
 import { apiKeys, agentEmployees, agentActions, orgMembers, spaceMembers, spaces } from '@deft/db/schema';
 import { executeToolCall } from '../lib/agent-context.js';
 import { shouldAutoExecute, getApprovalTier } from '../lib/agent-approval.js';
-import { executeActionDirect } from '../lib/agent-actions.js';
+import { executeActionDirect, prepareCreateTaskRecordLink } from '../lib/agent-actions.js';
 import { ACTION_TOOLS } from '../lib/agent-tools.js';
 import { isAgentToolDisabled } from '../lib/agent-tool-policy.js';
 import { isPostMessagesOnly } from '../lib/agent-posting-only.js';
@@ -376,7 +376,13 @@ mcpServerRoutes.post('/call', async (c) => {
       );
       result = actionResult;
     } else {
-      // Create pending action for approval
+      // Create pending action for approval. A task for an App record gets the
+      // same record and link checks (and checked title) as every other proposal.
+      try {
+        await prepareCreateTaskRecordLink(internalToolName, params, orgId, userId, agentEmployeeId);
+      } catch {
+        return c.json({ error: { code: 'bad_request', message: 'The task cannot be linked to that App record: it was not found, or linking to it is not allowed' } }, 400);
+      }
       const tier = getApprovalTier(internalToolName);
       const [actionRecord] = await db
         .insert(agentActions)

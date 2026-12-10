@@ -1105,7 +1105,8 @@ export function formatDeftyApprovalReply(actions: ProposedAgentAction[], tasks: 
     const p = action.params;
     if (action.action === 'create_task') {
       if (typeof p.title !== 'string') return null;
-      const details = [typeof p.project_name === 'string' ? `in ${p.project_name}` : '', typeof p.assignee_name === 'string' ? `assigned to ${p.assignee_name}` : '', typeof p.due_date === 'string' ? `due ${p.due_date}` : ''].filter(Boolean);
+      const details = [typeof p.project_name === 'string' ? `in ${p.project_name}` : '', typeof p.assignee_name === 'string' ? `assigned to ${p.assignee_name}` : '', typeof p.due_date === 'string' ? `due ${p.due_date}` : '',
+        typeof p.link_record === 'string' && p.link_record ? 'linked to the App record' : ''].filter(Boolean);
       changes.set(`create:${changes.size}`, { target: `create "${p.title}"`, details });
       continue;
     }
@@ -1489,6 +1490,7 @@ function normalizeCompiledAction(raw: unknown, params: CompileDeftyActionDraftPa
         due_date: normalizeDueDate(raw.due_date),
         description: normalizeCompiledTaskDescription(raw.description, params.promptContent, title, subtasks),
         subtasks,
+        link_record: stringValue(raw.link_record) || undefined,
         source_message_id: stringValue(raw.source_message_id) || params.pendingDraft?.request_message_id || params.sourceMessageId,
       }),
       approval_tier: getApprovalTier('create_task'),
