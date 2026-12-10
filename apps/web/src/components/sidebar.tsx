@@ -36,6 +36,7 @@ import {
   LogOut,
   Plus,
   Hash,
+  Lock,
   User,
   Clock,
   MoreHorizontal,
@@ -257,12 +258,12 @@ function ChatSidebarContent({
                   paddingRight: activeHuddles.has(space.id) ? '3rem' : undefined,
                 }}
               >
-                <Hash
-                  size={14}
-                  strokeWidth={1.5}
-                  className="flex-shrink-0"
-                  style={{ opacity: active ? 0.7 : 0.4 }}
-                />
+                {space.type === 'private' ? (
+                  <Lock size={14} strokeWidth={1.5} className="flex-shrink-0" style={{ opacity: active ? 0.7 : 0.4 }}
+                    aria-label="Private channel" role="img" />
+                ) : (
+                  <Hash size={14} strokeWidth={1.5} className="flex-shrink-0" style={{ opacity: active ? 0.7 : 0.4 }} />
+                )}
                 <span className="truncate flex-1">{space.name}</span>
                 {space.is_muted && (
                   <BellOff size={10} className="flex-shrink-0" style={{ color: 'var(--outline)', opacity: 0.5 }} />
