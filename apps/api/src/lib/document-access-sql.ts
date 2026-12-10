@@ -16,6 +16,12 @@
 //
 // Nothing is granted:
 // - for a deleted document, or a document in a deleted drive;
+// - for a spreadsheet while spreadsheets are switched off
+//   (DEFT_SHEETS_ENABLED, lib/sheets-enabled.ts): nobody can open one, its
+//   owner included, so every reader, notice and event that asks this rule
+//   agrees with the switch. With the switch on, the rule has no such
+//   condition at all. Only visibleDocumentCondition, documentIdVisibleSql and
+//   documentViewersQuery carry it, and there is no parameter to turn it off;
 // - by a frozen drive's own grants (its members, its default role, owners and
 //   admins). A share out of a frozen drive gives view at most;
 // - to anyone who is not an active member of the document's workspace, nor,
@@ -62,6 +68,7 @@
 // from there unless the code must not load the app's database client.
 import { sql, type SQL } from 'drizzle-orm';
 import { DOC_ROLES, documents, drives, type DocRole } from '@deft/db/documents';
+import { andSpreadsheetsHiddenSql } from './sheets-enabled.js';
 
 export type { DocRole };
 
@@ -256,7 +263,7 @@ function documentIdVisibleSql(userId: UserRef, orgId: OrgRef, documentId: SQL, m
       viewSuffices === undefined ? sql`` : sql`, (${viewSuffices})::boolean AS view_suffices`}) access_target
     JOIN documents access_doc ON access_doc.id = access_target.id AND access_doc.org_id = access_target.org_id
     JOIN drives access_drive ON access_drive.id = access_doc.drive_id AND access_drive.org_id = access_doc.org_id
-    WHERE access_doc.is_deleted = false AND access_drive.is_deleted = false
+    WHERE access_doc.is_deleted = false AND access_drive.is_deleted = false${andSpreadsheetsHiddenSql(sql.raw('access_doc.kind'))}
       AND ${activeActorSql(user, sql.raw('access_target.org_id'))}
       AND ${anyGrant(documentGrants(user, sql.raw('access_doc.id')), checkedRole(min), floor)})`;
 }
@@ -266,7 +273,7 @@ function documentIdVisibleSql(userId: UserRef, orgId: OrgRef, documentId: SQL, m
  * of `orgId` that `userId` can open with at least `min` (view by default).
  */
 export function visibleDocumentCondition(userId: string, orgId: string, min: DocRole = 'view'): SQL {
-  return sql`(${documents.org_id} = ${orgId} AND ${documents.is_deleted} = false
+  return sql`(${documents.org_id} = ${orgId} AND ${documents.is_deleted} = false${andSpreadsheetsHiddenSql(sql`${documents.kind}`)}
     AND ${activeActorSql(userId, orgId)}
     AND EXISTS (SELECT 1 FROM drives access_drive
       WHERE access_drive.id = ${documents.drive_id} AND access_drive.org_id = ${documents.org_id}
@@ -438,7 +445,7 @@ export function documentViewersQuery(orgId: string, documentIds: readonly string
       FROM documents viewer_doc
       JOIN drives viewer_drive ON viewer_drive.id = viewer_doc.drive_id AND viewer_drive.org_id = viewer_doc.org_id
       WHERE viewer_doc.org_id = ${orgId} AND viewer_doc.id = ANY(${sql.param([...documentIds])}::text[])
-        AND viewer_doc.is_deleted = false AND viewer_drive.is_deleted = false
+        AND viewer_doc.is_deleted = false AND viewer_drive.is_deleted = false${andSpreadsheetsHiddenSql(sql.raw('viewer_doc.kind'))}
     )
     SELECT viewer_target.document_id, viewer_target.drive_id, NULL::text AS user_id FROM viewer_target
     UNION ALL

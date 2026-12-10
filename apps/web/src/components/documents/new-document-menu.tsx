@@ -11,7 +11,7 @@
 
 import { useState } from 'react';
 import useSWR from 'swr';
-import { ChevronDown, LayoutTemplate, Plus, Upload } from 'lucide-react';
+import { ChevronDown, FileSpreadsheet, LayoutTemplate, Plus, Upload } from 'lucide-react';
 import { api } from '@/lib/api';
 import { driveWrite } from '@/lib/drive-actions';
 import { documentCapabilitiesKey, fetchScopedJson, type SessionScope } from './document-keys';
@@ -34,6 +34,19 @@ export async function createDocumentFromTemplate(
   return id ? { ok: true, id } : { ok: false, message: 'Could not create the document' };
 }
 
+/** Creates a blank spreadsheet in `driveId`; answers its id or a message. */
+export async function createSpreadsheetInDrive(
+  client: { post: (path: string, body?: unknown) => Promise<Response> }, driveId: string,
+): Promise<{ ok: true; id: string } | { ok: false; message: string }> {
+  const outcome = await driveWrite<{ document?: { id?: string } }>(
+    () => client.post('/api/documents', { drive_id: driveId, kind: 'spreadsheet' }),
+    'Could not create the spreadsheet',
+  );
+  if (!outcome.ok) return { ok: false, message: outcome.message };
+  const id = outcome.body.document?.id;
+  return id ? { ok: true, id } : { ok: false, message: 'Could not create the spreadsheet' };
+}
+
 /**
  * "New document" (blank) and, beside it, "More ways to start": the templates gallery dialog. `onCreated`
  * gets the new document's id. The gallery's open state can be controlled (`galleryOpen` with
@@ -52,17 +65,35 @@ export function NewDocumentMenu({ driveId, scope, disabled, onCreated, galleryOp
   const [refusal, setRefusal] = useState<string | null>(null);
   const [message, setMessage] = useState<string | null>(null);
   const [importOpen, setImportOpen] = useState(false);
-  const capabilities = useSWR<{ import_export_enabled?: boolean }>(
+  const capabilities = useSWR<{ sheets_enabled?: boolean; import_export_enabled?: boolean }>(
     documentCapabilitiesKey(scope),
     fetchScopedJson,
     { shouldRetryOnError: false, revalidateOnFocus: false },
   );
+  const sheetsEnabled = capabilities.data?.sheets_enabled === true;
   const importEnabled = capabilities.data?.import_export_enabled === true;
   const busy = creating !== null;
 
   const setOpen = (next: boolean) => {
     if (galleryOpen === undefined) setOwnOpen(next);
     onGalleryOpenChange?.(next);
+  };
+
+  const createSheet = async () => {
+    if (busy) return;
+    setCreating('spreadsheet');
+    setRefusal(null);
+    setMessage(null);
+    try {
+      const outcome = await createSpreadsheetInDrive(api, driveId);
+      if (outcome.ok) {
+        await onCreated(outcome.id);
+      } else {
+        setMessage(outcome.message);
+      }
+    } finally {
+      setCreating(null);
+    }
   };
 
   const create = async (choice: TemplateChoice, fromGallery: boolean) => {
@@ -98,6 +129,18 @@ export function NewDocumentMenu({ driveId, scope, disabled, onCreated, galleryOp
             style={{ borderColor: 'var(--outline-variant)', color: 'var(--on-surface)' }}
           >
             <Upload size={14} strokeWidth={1.5} aria-hidden="true" /><span className="hidden md:inline">Import</span>
+          </button>
+        )}
+        {sheetsEnabled && (
+          <button
+            type="button"
+            disabled={disabled || busy}
+            onClick={() => { void createSheet(); }}
+            aria-label="New spreadsheet"
+            className="deft-control deft-control-md flex items-center gap-1.5 rounded-full border py-1.5 px-3 text-[0.8125rem] font-medium hover:bg-[var(--bg-hover)] disabled:opacity-50"
+            style={{ borderColor: 'var(--outline-variant)', color: 'var(--on-surface)' }}
+          >
+            <FileSpreadsheet size={14} strokeWidth={1.5} /><span className="hidden md:inline">New spreadsheet</span><span className="md:hidden">Sheet</span>
           </button>
         )}
         <div className="flex items-center">

@@ -63,6 +63,7 @@ import { documentRoutes, documentSettingsRoutes, documentTemplateRoutes } from '
 import { taskViewRoutes } from './routes/task-views.js';
 import { documentCommentRoutes } from './routes/document-comments.js';
 import { documentAccessRequestRoutes } from './routes/document-access-requests.js';
+import { hideDisabledSpreadsheetsMiddleware } from './lib/sheets-flag.js';
 import { tagRoutes } from './routes/tags.js';
 import { calendarRoutes } from './routes/calendar.js';
 import { eventRoutes } from './routes/events.js';
@@ -352,6 +353,9 @@ app.route('/api/clips', clipRoutes);
 app.route('/api/daily-notes', dailyNoteRoutes);
 app.route('/api/drives', driveRoutes);
 app.route('/api/doc-folders', docFolderRoutes);
+// Sheets off switch: fail-closed 404 on any spreadsheet ID across all /api/documents/:id* routes when disabled.
+app.use('/api/documents/:id', hideDisabledSpreadsheetsMiddleware);
+app.use('/api/documents/:id/*', hideDisabledSpreadsheetsMiddleware);
 // S1: a document's comments, before the document routes so /:id/comments is theirs.
 app.route('/api/documents/:id/comments', documentCommentRoutes);
 // B3: requests for access to a document, before the document routes too.

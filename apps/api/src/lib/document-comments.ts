@@ -52,7 +52,17 @@ import { agentActions, agentEmployees, notifications, orgMembers, users } from '
 import { documentCommentReplies, documentComments, documents, type DocumentCommentAnchor } from '@deft/db/documents';
 import { extractNativeMentions, NativeMentionLimitError } from '@deft/shared';
 import { getDocumentSchema, jsonToText, markdownToJson } from '@deft/doc-schema';
+import {
+  buildSheetCommentAnchorFromCorners,
+  parseCellKey,
+  resolveSheetCommentAnchor,
+  type SheetCommentAnchor,
+  type SheetCommentCorners,
+} from '@deft/sheet-schema';
 import { db } from './db.js';
+import { readCurrentSheet } from './sheets.js';
+import { resolveSheetCommentA1Target } from './sheet-agent-tools.js';
+import { sheetsEnabled } from './sheets-flag.js';
 import { documentRoleFor, roleAtLeast, type DocRole } from './document-access.js';
 import { liveDocumentState } from './agent-document-write-tools.js';
 import { createNotificationIfAllowed } from './notification-policy.js';
@@ -104,11 +114,21 @@ function isEditorDocument(body: unknown): boolean {
 export const commentBodySchema = z.looseObject({ type: z.literal('doc') })
   .refine((body) => Buffer.byteLength(JSON.stringify(body)) <= MAX_BODY_BYTES, { message: 'The comment is too long' })
   .refine((body) => isEditorDocument(body), { message: 'The comment is not valid editor content' });
-export const commentAnchorSchema = z.object({
+const sheetIdToken = z.string().regex(/^[rc][0-9A-Za-z]{1,12}$/);
+/** Client-submitted spreadsheet range anchor: corners only (server derives rowIds, colIds, block_id, label per spec §4.1). */
+export const sheetCommentAnchorSchema = z.object({
+  kind: z.literal('sheet_range'),
+  startRowId: sheetIdToken,
+  endRowId: sheetIdToken,
+  startColId: sheetIdToken,
+  endColId: sheetIdToken,
+}).strict();
+export const textCommentAnchorSchema = z.object({
   from: z.string().max(4096).optional(),
   to: z.string().max(4096).optional(),
   quote: z.string().max(2000).optional(),
 }).strict();
+export const commentAnchorSchema = z.union([sheetCommentAnchorSchema, textCommentAnchorSchema]);
 export const createCommentSchema = z.object({
   block_id: idSchema,
   anchor: commentAnchorSchema.optional(),
@@ -145,6 +165,82 @@ async function requireRole(tx: Tx | typeof db, userId: string, orgId: string, do
 async function currentBlockIds(orgId: string, documentId: string): Promise<Set<string> | null> {
   const state = await liveDocumentState(orgId, documentId);
   return state ? new Set(state.blockIds) : null;
+}
+
+type CommentAnchorInput = z.infer<typeof commentAnchorSchema>;
+
+function isSheetRangeAnchorInput(
+  anchor: CommentAnchorInput | DocumentCommentAnchor | null | undefined,
+): anchor is { kind: 'sheet_range' } & SheetCommentCorners {
+  return !!anchor && typeof anchor === 'object' && 'kind' in anchor && anchor.kind === 'sheet_range';
+}
+
+function isStoredSheetRangeAnchor(anchor: DocumentCommentAnchor | null | undefined): anchor is SheetCommentAnchor {
+  return !!anchor && typeof anchor === 'object' && 'kind' in anchor && anchor.kind === 'sheet_range';
+}
+
+async function documentKindOf(orgId: string, documentId: string): Promise<'document' | 'spreadsheet' | null> {
+  const [row] = await db.select({ kind: documents.kind }).from(documents)
+    .where(and(eq(documents.id, documentId), eq(documents.org_id, orgId), eq(documents.is_deleted, false))).limit(1);
+  return row ? row.kind : null;
+}
+
+/**
+ * Validates and normalizes the target block or spreadsheet cell/range.
+ * For spreadsheets (spec §4.1), verifies all corners against `readCurrentSheet`,
+ * enforces the 500-row cap (`COMMENT_RANGE_TOO_LARGE`), and derives `rowIds`,
+ * `colIds`, canonical `blockId`, and initial A1 `label` server-side.
+ */
+async function resolveBlockOrCellForWrite(
+  orgId: string,
+  documentId: string,
+  blockId: string | null,
+  anchor: CommentAnchorInput | null | undefined,
+): Promise<{ blockId: string | null; anchor: DocumentCommentAnchor | null }> {
+  const kind = await documentKindOf(orgId, documentId);
+  if (!kind) throw notFound();
+  if (kind === 'spreadsheet') {
+    if (!sheetsEnabled()) throw notFound();
+    const sheet = await readCurrentSheet(orgId, documentId);
+    if (!sheet) throw notFound();
+    if (isSheetRangeAnchorInput(anchor)) {
+      const built = buildSheetCommentAnchorFromCorners(sheet.snapshot.rows, sheet.snapshot.cols, {
+        startRowId: anchor.startRowId,
+        endRowId: anchor.endRowId,
+        startColId: anchor.startColId,
+        endColId: anchor.endColId,
+      });
+      if (!built.ok) {
+        throw new CommentRefusal(400, built.code, built.message);
+      }
+      return { blockId: built.blockId, anchor: built.anchor };
+    }
+    if (anchor) {
+      throw new CommentRefusal(400, 'INVALID_ANCHOR', 'Spreadsheet comments require a sheet_range anchor');
+    }
+    if (blockId !== null) {
+      const parsed = parseCellKey(blockId);
+      if (!parsed) {
+        throw new CommentRefusal(400, 'CELL_NOT_FOUND', 'That cell is not in the spreadsheet');
+      }
+      const built = buildSheetCommentAnchorFromCorners(sheet.snapshot.rows, sheet.snapshot.cols, {
+        startRowId: parsed.rowId,
+        endRowId: parsed.rowId,
+        startColId: parsed.colId,
+        endColId: parsed.colId,
+      });
+      if (!built.ok) {
+        throw new CommentRefusal(400, built.code, built.message);
+      }
+      return { blockId: built.blockId, anchor: built.anchor };
+    }
+    return { blockId: null, anchor: null };
+  }
+  if (isSheetRangeAnchorInput(anchor)) {
+    throw new CommentRefusal(400, 'INVALID_ANCHOR', 'Document comments cannot use a sheet_range anchor');
+  }
+  if (blockId !== null) await requireBlock(orgId, documentId, blockId);
+  return { blockId, anchor: (anchor as DocumentCommentAnchor | null | undefined) ?? null };
 }
 
 /** Refuses a block that isn't in the document now. */
@@ -198,7 +294,10 @@ export async function listComments(userId: string, orgId: string, documentId: st
     }
   }
   const person = (id: string | null): Person => (id && names.has(id) ? { id, name: names.get(id)! } : null);
-  const blocks = threads.some((thread) => thread.block_id) ? await currentBlockIds(orgId, documentId) : null;
+  const kind = await documentKindOf(orgId, documentId);
+  if (kind === 'spreadsheet' && !sheetsEnabled()) throw notFound();
+  const sheet = kind === 'spreadsheet' ? await readCurrentSheet(orgId, documentId) : null;
+  const blocks = kind !== 'spreadsheet' && threads.some((thread) => thread.block_id) ? await currentBlockIds(orgId, documentId) : null;
   const repliesOf = new Map<string, CommentReplyView[]>();
   for (const reply of replies) {
     const list = repliesOf.get(reply.comment_id) ?? [];
@@ -206,13 +305,31 @@ export async function listComments(userId: string, orgId: string, documentId: st
       created_at: reply.created_at, updated_at: reply.updated_at });
     repliesOf.set(reply.comment_id, list);
   }
-  return threads.map((thread) => ({
-    id: thread.id, block_id: thread.block_id, anchor: thread.anchor ?? null, body_json: thread.body_json,
-    author: person(thread.author_user_id), agent: person(thread.agent_user_id), replies: repliesOf.get(thread.id) ?? [],
-    resolved_at: thread.resolved_at, resolved_by: person(thread.resolved_by),
-    orphaned: thread.block_id !== null && !(blocks?.has(thread.block_id) ?? false),
-    created_at: thread.created_at, updated_at: thread.updated_at,
-  }));
+  return threads.map((thread) => {
+    let anchor: DocumentCommentAnchor | null = thread.anchor ?? null;
+    let orphaned = false;
+    if (kind === 'spreadsheet') {
+      if (sheet && isStoredSheetRangeAnchor(anchor)) {
+        const resolved = resolveSheetCommentAnchor(anchor, sheet.snapshot.rows, sheet.snapshot.cols);
+        orphaned = resolved.orphaned;
+        if (!resolved.orphaned) {
+          anchor = { ...anchor, label: resolved.label };
+        }
+      } else if (thread.block_id !== null) {
+        const parsed = parseCellKey(thread.block_id);
+        orphaned = !sheet || !parsed || !sheet.snapshot.rows.includes(parsed.rowId) || !sheet.snapshot.cols.includes(parsed.colId);
+      }
+    } else {
+      orphaned = thread.block_id !== null && !(blocks?.has(thread.block_id) ?? false);
+    }
+    return {
+      id: thread.id, block_id: thread.block_id, anchor, body_json: thread.body_json,
+      author: person(thread.author_user_id), agent: person(thread.agent_user_id), replies: repliesOf.get(thread.id) ?? [],
+      resolved_at: thread.resolved_at, resolved_by: person(thread.resolved_by),
+      orphaned,
+      created_at: thread.created_at, updated_at: thread.updated_at,
+    };
+  });
 }
 
 // ---------------------------------------------------------------------------
@@ -228,13 +345,13 @@ export async function createComment(userId: string, orgId: string, documentId: s
   input: Omit<z.infer<typeof createCommentSchema>, 'block_id'> & { block_id: string | null },
   options: { requestKey?: string | null } = {}): Promise<{ id: string }> {
   await requireRole(db, userId, orgId, documentId, 'comment');
-  if (input.block_id !== null) await requireBlock(orgId, documentId, input.block_id);
+  const resolvedTarget = await resolveBlockOrCellForWrite(orgId, documentId, input.block_id, input.anchor ?? null);
   const id = randomUUID();
   const text = bodyText(input.body_json);
   const notices = await db.transaction(async (tx) => {
     await requireRole(tx, userId, orgId, documentId, 'comment');
     await tx.insert(documentComments).values({
-      id, org_id: orgId, document_id: documentId, block_id: input.block_id, anchor: input.anchor ?? null,
+      id, org_id: orgId, document_id: documentId, block_id: resolvedTarget.blockId, anchor: resolvedTarget.anchor,
       body_json: input.body_json, body_text: text, author_user_id: userId, request_key: options.requestKey ?? null,
     });
     return queueCommentNoticesInTx(tx, { orgId, actorId: userId, documentId, commentId: id, replyId: null, text }, `comment:${id}`);
@@ -310,6 +427,8 @@ export type PendingAgentComment = {
 const agentCommentSchema = z.object({
   document_id: idSchema,
   block_id: idSchema.optional(),
+  cell_ref: z.string().trim().min(2).max(20).optional(),
+  range: z.string().trim().min(2).max(40).optional(),
   quote: z.string().max(2000).optional(),
   body_markdown: z.string().trim().min(1).max(20_000),
 });
@@ -328,7 +447,7 @@ export function commentToolInputForStorage(input: unknown): Record<string, unkno
   const id = (key: string) => (typeof record[key] === 'string' && /^[A-Za-z0-9_.:-]{1,200}$/.test(record[key] as string) ? { [key]: record[key] } : {});
   const size = (key: string) => (typeof record[key] === 'string'
     ? { [key]: { content_omitted: true, content_bytes: Buffer.byteLength(record[key] as string) } } : {});
-  return { ...id('document_id'), ...id('block_id'), ...id('comment_id'), ...size('body_markdown'), ...size('quote') };
+  return { ...id('document_id'), ...id('block_id'), ...id('cell_ref'), ...id('range'), ...id('comment_id'), ...size('body_markdown'), ...size('quote') };
 }
 
 // ---------------------------------------------------------------------------
@@ -347,7 +466,10 @@ export function commentRequestKey(orgId: string, scope: readonly string[], input
   const parsed = agentCommentSchema.safeParse(input);
   if (!parsed.success) return null;
   const call = parsed.data;
-  const parts = [orgId, 'mcp', ...scope, call.document_id, call.block_id ?? '', call.quote ?? '', call.body_markdown];
+  const parts = [
+    orgId, 'mcp', ...scope, call.document_id, call.block_id ?? '', call.quote ?? '', call.body_markdown,
+    ...(call.cell_ref || call.range ? [call.cell_ref ?? '', call.range ?? ''] : []),
+  ];
   return `document-comment:${createHash('sha256').update(parts.join('\u0000')).digest('hex')}`;
 }
 
@@ -377,7 +499,7 @@ export async function commentAsPerson(userId: string, orgId: string, params: unk
 > {
   const parsed = agentCommentSchema.safeParse(params);
   if (!parsed.success) throw new CommentRefusal(400, 'VALIDATION_ERROR', 'A comment needs document_id and body_markdown; block_id and quote are optional');
-  const { document_id: documentId, block_id: blockId, quote, body_markdown: markdown } = parsed.data;
+  const { document_id: documentId, block_id: blockId, cell_ref: cellRef, range, quote, body_markdown: markdown } = parsed.data;
   const replay = async () => {
     const prior = await commentByRequestKey(orgId, requestKey);
     return prior ? { id: prior.id, document_id: prior.document_id, replayed: true } : null;
@@ -385,9 +507,23 @@ export async function commentAsPerson(userId: string, orgId: string, params: unk
   const first = await replay();
   if (first) return first;
   const bodyJson = markdownToJson(markdown) as Body;
+  let targetBlockId: string | null = blockId ?? null;
+  let targetAnchor: CommentAnchorInput | undefined = quote ? { quote } : undefined;
+  if (cellRef || range) {
+    await requireRole(db, userId, orgId, documentId, 'comment');
+    const kind = await documentKindOf(orgId, documentId);
+    if (!kind || (kind === 'spreadsheet' && !sheetsEnabled())) throw notFound();
+    if (kind !== 'spreadsheet') {
+      throw new CommentRefusal(400, 'INVALID_ANCHOR', 'cell_ref and range are only valid on spreadsheets');
+    }
+    const resolvedA1 = await resolveSheetCommentA1Target(orgId, documentId, range ?? cellRef!);
+    if (!resolvedA1) throw new CommentRefusal(400, 'CELL_NOT_FOUND', 'That cell or range is not in the spreadsheet');
+    targetBlockId = resolvedA1.blockId;
+    targetAnchor = resolvedA1.anchor;
+  }
   try {
     const created = await createComment(userId, orgId, documentId,
-      { block_id: blockId ?? null, ...(quote ? { anchor: { quote } } : {}), body_json: bodyJson }, { requestKey });
+      { block_id: targetBlockId, ...(targetAnchor ? { anchor: targetAnchor } : {}), body_json: bodyJson }, { requestKey });
     return { id: created.id, document_id: documentId, replayed: false };
   } catch (error) {
     if (isCommentRequestConflict(error)) {
@@ -423,17 +559,30 @@ export async function preparePendingComment(i: {
 }): Promise<PendingAgentComment> {
   const parsed = agentCommentSchema.safeParse(i.params);
   if (!parsed.success) throw new CommentRefusal(400, 'VALIDATION_ERROR', 'A comment needs document_id and body_markdown; block_id and quote are optional');
-  const { document_id: documentId, block_id: blockId, quote, body_markdown: markdown } = parsed.data;
+  const { document_id: documentId, block_id: blockId, cell_ref: cellRef, range, quote, body_markdown: markdown } = parsed.data;
   const executor = i.executor ?? db;
   const people = await agentCommentPeople(executor, i.orgId, i.askerId, i.agentEmployeeId);
   const role = await documentRoleFor(people.authorUserId, i.orgId, documentId, executor);
   if (!role) throw notFound();
   if (!roleAtLeast(role, 'comment')) throw cannotComment();
-  if (blockId) await requireBlock(i.orgId, documentId, blockId);
+  let targetBlockId: string | null = blockId ?? null;
+  let targetAnchor: CommentAnchorInput | null = quote ? { quote } : null;
+  if (cellRef || range) {
+    const kind = await documentKindOf(i.orgId, documentId);
+    if (!kind || (kind === 'spreadsheet' && !sheetsEnabled())) throw notFound();
+    if (kind !== 'spreadsheet') {
+      throw new CommentRefusal(400, 'INVALID_ANCHOR', 'cell_ref and range are only valid on spreadsheets');
+    }
+    const resolvedA1 = await resolveSheetCommentA1Target(i.orgId, documentId, range ?? cellRef!);
+    if (!resolvedA1) throw new CommentRefusal(400, 'CELL_NOT_FOUND', 'That cell or range is not in the spreadsheet');
+    targetBlockId = resolvedA1.blockId;
+    targetAnchor = resolvedA1.anchor;
+  }
+  const resolved = await resolveBlockOrCellForWrite(i.orgId, documentId, targetBlockId, targetAnchor);
   const bodyJson = markdownToJson(markdown) as Body;
   return {
-    commentId: randomUUID(), documentId, blockId: blockId ?? null, ...people,
-    anchor: quote ? { quote } : null, bodyJson, bodyText: bodyText(bodyJson), requestKey: i.requestKey ?? null,
+    commentId: randomUUID(), documentId, blockId: resolved.blockId, ...people,
+    anchor: resolved.anchor, bodyJson, bodyText: bodyText(bodyJson), requestKey: i.requestKey ?? null,
   };
 }
 
@@ -486,10 +635,13 @@ export async function pendingCommentPreview(userId: string, orgId: string, actio
     eq(documents.id, thread.document_id), eq(documents.org_id, orgId), eq(documents.is_deleted, false),
   )).limit(1);
   if (!document) return null;
+  const quote = thread.anchor && 'quote' in thread.anchor && typeof thread.anchor.quote === 'string' && thread.anchor.quote.trim()
+    ? thread.anchor.quote
+    : null;
   return {
     document: { id: thread.document_id, title: document.title.trim() || 'Untitled' },
     block_id: thread.block_id,
-    quote: typeof thread.anchor?.quote === 'string' && thread.anchor.quote.trim() ? thread.anchor.quote : null,
+    quote,
     body_json: thread.body_json,
   };
 }
@@ -510,6 +662,24 @@ export async function clearPendingCommentInTx(executor: Pick<typeof db, 'update'
 }
 
 /**
+ * True when the action's comment sits on a spreadsheet while spreadsheets are
+ * switched off. That isn't a refusal of the comment: an approval answers
+ * NOT_FOUND before anything is claimed, written or cleared, so the comment
+ * stays pending with its text and can be approved once they are on again.
+ * No query while they are on.
+ */
+export async function commentWaitsForSpreadsheets(orgId: string, actionId: string, executor: Pick<typeof db, 'select'> = db): Promise<boolean> {
+  if (sheetsEnabled()) return false;
+  const [row] = await executor.select({ kind: documents.kind }).from(documentComments)
+    .innerJoin(documents, and(eq(documents.id, documentComments.document_id), eq(documents.org_id, documentComments.org_id)))
+    .where(and(eq(documentComments.org_id, orgId), eq(documentComments.action_id, actionId))).limit(1);
+  return row?.kind === 'spreadsheet';
+}
+
+/** publishAgentComment's answer while commentWaitsForSpreadsheets: not final, so the approval reopens and nothing is cleared. */
+const SPREADSHEETS_OFF_COMMENT = { success: false as const, result: { retryable: true as const }, error: 'Document not found' };
+
+/**
  * comment_on_document's executor (lib/agent-actions.ts): shows the action's
  * thread, when its author can still comment on the document, and records
  * the action with references only, queueing its notices in the same
@@ -517,10 +687,13 @@ export async function clearPendingCommentInTx(executor: Pick<typeof db, 'update'
  * the document gone, or the author without comment access) is final (owner
  * review (e)): the result says `terminal_refusal`, so the approval settles as
  * failed instead of reopening, and the hidden comment's text is cleared.
+ * Spreadsheets being switched off is not such a refusal: it is asked first,
+ * before any write, and leaves the comment as it was (commentWaitsForSpreadsheets).
  */
 export async function publishAgentComment(i: { orgId: string; actionId: string; params: Record<string, any> }): Promise<
   { success: true; result: { document_id: string; comment_id: string; url: string } }
   | { success: false; result: { terminal_refusal: true }; error: string }
+  | typeof SPREADSHEETS_OFF_COMMENT
 > {
   const commentId = typeof i.params.comment_id === 'string' ? i.params.comment_id : null;
   if (!commentId) return { success: false, result: { terminal_refusal: true }, error: 'The comment is no longer available' };
@@ -533,6 +706,8 @@ export async function publishAgentComment(i: { orgId: string; actionId: string; 
       if (!thread.is_deleted) return thread;
       // A comment whose text was cleared (clearPendingCommentInTx) is never shown: an agent's comment is never empty.
       if (thread.body_text === '') throw commentNotFound();
+      // Before the role, which reads as none for a spreadsheet while spreadsheets are off, and before any write.
+      if (await commentWaitsForSpreadsheets(i.orgId, i.actionId, tx)) return 'spreadsheets_off' as const;
       const role = await documentRoleFor(thread.author_user_id, i.orgId, thread.document_id, tx);
       if (!role) throw notFound();
       if (!roleAtLeast(role, 'comment')) throw cannotComment();
@@ -550,6 +725,7 @@ export async function publishAgentComment(i: { orgId: string; actionId: string; 
       }, `comment:${commentId}`);
       return { ...thread, notices };
     });
+    if (published === 'spreadsheets_off') return SPREADSHEETS_OFF_COMMENT;
     if ('notices' in published) await tryCommentNotices(published.notices);
     return { success: true, result: { document_id: published.document_id, comment_id: commentId, url: `/d/${published.document_id}` } };
   } catch (error) {

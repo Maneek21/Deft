@@ -17,6 +17,7 @@ import { embedQuiet, EMBED_DIMS } from './embed.js';
 import { unrestrictedTaskCondition, visibleTaskCondition } from './task-visibility.js';
 import { visibleWikiPageCondition, wikiPageRelevantToSpaceCondition } from './wiki-visibility.js';
 import { visibleDocumentCondition } from './document-access.js';
+import { visibleDocumentKindCondition } from './sheets-flag.js';
 import { publicSpaceVisibleSql } from './space-visibility.js';
 import { guardedOriginMessageIdSql, guardedSpaceIdSql } from './wiki-provenance.js';
 import {
@@ -880,6 +881,8 @@ async function fetchNotes(
           eq(documents.org_id, org_id),
           eq(documents.is_deleted, false),
           visibleDocumentCondition(user_id, org_id),
+          // With spreadsheets switched off (DEFT_SHEETS_ENABLED), a spreadsheet is in no list, this one included.
+          visibleDocumentKindCondition(),
           or(
             sql`${documents.title} ILIKE ${`%${forIlike}%`}`,
             sql`${documents.content_text} ILIKE ${`%${forIlike}%`}`,

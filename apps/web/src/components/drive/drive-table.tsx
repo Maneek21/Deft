@@ -10,7 +10,7 @@
 
 import { useMemo, useRef, useState, type JSX, type KeyboardEvent } from 'react';
 import Link from 'next/link';
-import { ArrowDown, ArrowUp, ChevronRight, FileText, Folder, MoreHorizontal } from 'lucide-react';
+import { ArrowDown, ArrowUp, ChevronRight, FileSpreadsheet, FileText, Folder, MoreHorizontal } from 'lucide-react';
 import { AppDialog, AppMenu, type AppMenuItem } from '@/components/overlay-primitives';
 import { EmptyState } from '@/components/empty-state';
 import { PersonAvatar } from '@/components/person-avatar';
@@ -181,7 +181,11 @@ export function DriveTable({ title, nodes, names, canEdit, sort, onSort, query, 
                   <span aria-hidden="true" className="w-8 shrink-0 max-md:w-11" />
                 ) : null}
                 <span aria-hidden="true" data-row-icon="" className="flex w-5 shrink-0 items-center justify-center text-[15px]" style={{ color: 'var(--on-surface-variant)' }}>
-                  {node.type === 'folder' ? <Folder size={15} strokeWidth={1.5} /> : node.icon ?? <FileText size={15} strokeWidth={1.5} />}
+                  {node.type === 'folder'
+                    ? <Folder size={15} strokeWidth={1.5} />
+                    : node.icon ?? (node.kind === 'spreadsheet'
+                      ? <FileSpreadsheet size={15} strokeWidth={1.5} />
+                      : <FileText size={15} strokeWidth={1.5} />)}
                 </span>
                 <div className="min-w-0 flex-1 py-1">
                   <div className="flex min-w-0 items-baseline gap-2">

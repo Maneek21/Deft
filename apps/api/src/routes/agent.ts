@@ -54,7 +54,7 @@ import {
   hasHumanMcpBulkProvenance,
 } from '../lib/agent-approval-resolver.js';
 import { isSuggestionApprovalCode, NOT_REQUESTER_MESSAGE, suggestionReviewerRefusal } from '../lib/document-suggestions.js';
-import { clearPendingCommentInTx, COMMENT_ON_DOCUMENT_ACTION, pendingCommentPreview } from '../lib/document-comments.js';
+import { clearPendingCommentInTx, COMMENT_ON_DOCUMENT_ACTION, commentWaitsForSpreadsheets, pendingCommentPreview } from '../lib/document-comments.js';
 import { generateReceipt } from '../lib/receipts.js';
 import { markWorkIntentDismissedForAction } from '../lib/work-intents.js';
 import { getIO } from '../socket.js';
@@ -1562,6 +1562,12 @@ async function approveOrdinaryActionLeased(
     return settledApprovalResponse(c, settled);
   }
   if (current.approval_status !== 'pending') return settledApprovalResponse(c, current);
+
+  // A comment on a spreadsheet while spreadsheets are switched off: refused before the claim, so nothing is
+  // written and the comment stays pending with its text (lib/document-comments.ts).
+  if (current.action === COMMENT_ON_DOCUMENT_ACTION && await commentWaitsForSpreadsheets(user.org_id, actionId)) {
+    return c.json({ error: 'Not found', code: 'NOT_FOUND' }, 404);
+  }
 
   // The claim itself carries the review check, so a reviewer who loses the
   // right before it runs leaves the action pending.
