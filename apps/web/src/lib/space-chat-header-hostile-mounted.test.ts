@@ -1,0 +1,350 @@
+/** CI only: write these tests locally; run the mounted browser harness in CI. */
+import assert from 'node:assert/strict';
+import test from 'node:test';
+import { createRequire } from 'node:module';
+import { fileURLToPath } from 'node:url';
+import path from 'node:path';
+import { appStyles, appHtml } from '../../test/mounted/app-styles';
+
+const web = fileURLToPath(new URL('../..', import.meta.url));
+const require = createRequire(path.join(web, 'package.json'));
+const { chromium } = require('playwright');
+const { build } = require('esbuild');
+const launch = () => chromium.launch({ headless: true, ...(process.env.DEFT_TEST_BROWSER_EXECUTABLE ? { executablePath: process.env.DEFT_TEST_BROWSER_EXECUTABLE } : {}) });
+
+function moduleKey(specifier: string, directory = web) {
+  if (specifier.startsWith('@/')) return path.resolve(web, 'src', specifier.slice(2));
+  if (specifier.startsWith('.') || path.isAbsolute(specifier)) return path.resolve(directory, specifier);
+  return specifier;
+}
+
+async function bundle(contents: string, stubs: Record<string, string> = {}): Promise<string> {
+  const modules = new Map(Object.entries(stubs).map(([key, value]) => [moduleKey(key), value]));
+  const result = await build({
+    stdin: { resolveDir: web, loader: 'tsx', contents }, bundle: true, write: false,
+    platform: 'browser', format: 'iife', jsx: 'automatic', loader: { '.css': 'empty' },
+    banner: { js: 'var process = { env: {} };' }, alias: { '@': path.join(web, 'src') },
+    define: { 'process.env.NODE_ENV': '"test"' },
+    plugins: [{ name: 'hostile-test-boundaries', setup(builder: any) {
+      builder.onResolve({ filter: /.*/ }, (args: any) => {
+        const key = moduleKey(args.path, args.resolveDir);
+        if (modules.has(key)) return { path: key, namespace: 'hostile-stub' };
+      });
+      builder.onLoad({ filter: /.*/, namespace: 'hostile-stub' }, (args: any) => ({ contents: modules.get(args.path), loader: 'tsx', resolveDir: web }));
+    } }],
+  });
+  return result.outputFiles[0].text;
+}
+
+const HEADER_HARNESS = `
+import React, { useState } from 'react';
+import { createRoot } from 'react-dom/client';
+import { SpaceChatHeader } from './src/components/space-chat-header';
+function Harness() {
+  const c = window.__config;
+  const [level, setLevel] = useState(c.level);
+  return <div className="px-3 md:px-5" style={{ width: c.width || '100%' }}>
+    <SpaceChatHeader isDm={c.dm} name={c.name} topic="A very long fictional observatory topic repeated until the available space is exhausted"
+      activeTab="chat" onTab={() => {}} pinCount={123} memberCount={4567}
+      onMembers={() => { window.__members = (window.__members || 0) + 1; }}
+      notifyLevel={level} onNotifyLevel={next => { setLevel(next); window.__chosen = next; }}
+      huddle={c.huddle ? <button className="deft-pill" aria-label="Fictional active huddle"><span className="hidden md:inline">In Huddle</span></button> : null}
+      recapLoading={c.busy} onCatchUp={() => {}} showKnowledge onToggleKnowledge={() => {}} />
+  </div>;
+}
+createRoot(document.getElementById('root')).render(<Harness/>);`;
+
+test('R2: a 560px desktop pane keeps every control inside one 48px row with long names, counts and a huddle', async (t) => {
+  const css = await appStyles(['src/components/space-chat-header.tsx']);
+  const js = await bundle(HEADER_HARNESS);
+  const browser = await launch();
+  try {
+    for (const theme of ['light', 'dark'] as const) {
+      for (const dm of [false, true]) await t.test(`${theme} ${dm ? 'DM' : 'channel'}`, async () => {
+        const context = await browser.newContext({ viewport: { width: 1200, height: 800 } });
+        try {
+          const page = await context.newPage();
+          const errors: string[] = [];
+          page.on('pageerror', (error: Error) => errors.push(error.message));
+          await page.setContent(appHtml({ theme, css }));
+          await page.evaluate((dm: boolean) => { (window as any).__config = {
+            dm, name: dm ? 'Fictional Nori Vale, Fictional Luma Reed and the Observatory Team' : 'fictional-observatory-planning-and-instrumentation-for-a-very-long-season',
+            width: '560px', level: 'mentions', huddle: true, busy: true,
+          }; }, dm);
+          await page.addScriptTag({ content: js });
+          const row = page.locator('[data-chat-header]');
+          await row.waitFor();
+          const bounds = await row.boundingBox();
+          assert.equal(Math.round(bounds!.height), 48, 'one desktop row even with Reading... and an active huddle');
+          const overflow = await row.evaluate((el: HTMLElement) => el.scrollWidth - el.clientWidth);
+          assert.ok(overflow <= 1, `no horizontal overflow: ${overflow}px`);
+          const controls = row.locator('button:visible, select:visible');
+          assert.ok(await controls.count() >= 8, 'tabs, pins, members, picker, huddle, catch-up and knowledge remain available');
+          for (let i = 0; i < await controls.count(); i++) {
+            const box = (await controls.nth(i).boundingBox())!;
+            assert.ok(box.width > 0 && box.height > 0 && box.x >= bounds!.x - 0.5 && box.x + box.width <= bounds!.x + bounds!.width + 0.5,
+              `control ${i} must be whole horizontally: ${JSON.stringify(box)}`);
+            assert.ok(box.y >= bounds!.y - 0.5 && box.y + box.height <= bounds!.y + bounds!.height + 0.5, `control ${i} stays on the 48px row`);
+          }
+          const picker = page.getByRole('combobox');
+          assert.match(await picker.getAttribute('aria-label'), dm ? /^Notifications for Fictional/ : /^Notifications for #fictional/);
+          assert.equal(await picker.inputValue(), 'mentions');
+          assert.equal(await page.getByRole('button', { name: 'More channel actions' }).isVisible(), false);
+          assert.deepEqual(errors, []);
+        } finally { await context.close(); }
+      });
+    }
+  } finally { await browser.close(); }
+});
+
+test('R3/R5: a 320px phone and a 390px phone expose exactly one checked radio, all choices and Members without sideways scroll', async (t) => {
+  const css = await appStyles(['src/components/space-chat-header.tsx']);
+  const js = await bundle(HEADER_HARNESS);
+  const browser = await launch();
+  try {
+    for (const width of [320, 390]) {
+      for (const dm of [false, true]) await t.test(`${width}px ${dm ? 'DM' : 'channel'}`, async () => {
+        const context = await browser.newContext({ viewport: { width, height: 844 }, hasTouch: true, isMobile: true });
+        try {
+          const page = await context.newPage();
+          const errors: string[] = [];
+          page.on('pageerror', (error: Error) => errors.push(error.message));
+          await page.setContent(appHtml({ theme: 'dark', css }));
+          await page.evaluate((dm: boolean) => { (window as any).__config = {
+            dm, name: 'Fictional-very-long-name-for-the-observatory-and-its-entire-team', level: 'nothing', busy: false,
+          }; }, dm);
+          await page.addScriptTag({ content: js });
+          const more = page.getByRole('button', { name: 'More channel actions' });
+          await more.waitFor();
+          assert.equal(await page.getByRole('combobox').count(), 0, 'the desktop picker is not in the phone accessibility tree');
+          for (const label of ['Catch up on this space', 'Close knowledge panel', 'More channel actions']) {
+            const box = (await page.getByRole('button', { name: label }).boundingBox())!;
+            assert.ok(box.x >= 0 && box.x + box.width <= width + 0.5, `${label} is fully on screen`);
+          }
+          for (const [current, next, label] of [['Mute', 'mentions', 'Direct mentions only'], ['Direct mentions only', 'all', 'All messages'], ['All messages', 'nothing', 'Mute']]) {
+            await more.click();
+            const radios = page.getByRole('menuitemradio');
+            await radios.first().waitFor();
+            assert.equal(await radios.count(), 3);
+            assert.deepEqual(await radios.allTextContents(), ['All messages', 'Direct mentions only', 'Mute']);
+            assert.equal(await page.locator('[role="menuitemradio"][aria-checked="true"]').count(), 1);
+            assert.equal(await page.getByRole('menuitemradio', { name: current, exact: true }).getAttribute('aria-checked'), 'true');
+            const menu = (await page.getByRole('dialog', { name: 'Channel actions' }).boundingBox())!;
+            assert.ok(menu.x >= -0.5 && menu.x + menu.width <= width + 0.5, 'the open menu fits the phone');
+            await page.getByRole('menuitemradio', { name: label, exact: true }).click();
+            await page.waitForFunction((expected: string) => (window as any).__chosen === expected, next);
+            await page.getByRole('dialog', { name: 'Channel actions' }).waitFor({ state: 'hidden' });
+          }
+          await more.click();
+          await page.getByRole('menuitem', { name: 'Members (4567)', exact: true }).click();
+          assert.equal(await page.evaluate(() => (window as any).__members), 1);
+          assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= document.documentElement.clientWidth), 'no sideways scrolling, including after opening More');
+          assert.deepEqual(errors, []);
+        } finally { await context.close(); }
+      });
+    }
+  } finally { await browser.close(); }
+});
+
+// Exercise the real SpaceChat state, save callbacks, context synchronization and slash-command handlers.
+// Only unrelated child surfaces, auth, network, SWR and the rich editor are replaced. The header,
+// ChatContext, serialWrites and SpaceChat itself are production modules, with no source extraction.
+const nullExports = (...names: string[]) => names.map(name => `export const ${name} = () => null;`).join('\n');
+const CHAT_STUBS: Record<string, string> = {
+  '@/lib/api': 'export const api = { get: (...args) => window.__fixture.get(...args), patch: (...args) => window.__fixture.patch(...args), post: async () => new Response("{}"), delete: async () => new Response("{}") };',
+  '@/lib/socket': 'export const getSocket = () => { throw new Error("No live socket is expected in this fixture"); };',
+  '@/lib/quick-actions': 'export const createNoteInChat = async () => ({ ok: false }); export const openDeftyDm = async () => false;',
+  '@/lib/auth-context': 'export const useAuth = () => ({ user: { id: "fern", name: "Fern Vale" }, sessionCacheScope: "hostile-fictional-session" });',
+  'next/navigation': 'export const useRouter = () => ({ push() {}, replace() {} });',
+  'swr': 'export default function useSWR() { return { data: {}, isLoading: false }; } export const mutate = async () => {};',
+  '@/lib/feature-flags': 'export const HUDDLES_ENABLED = false;',
+  '@/lib/editor/chat-commands': 'export const setCurrentSpaceMuted = value => { window.__slashMuted = value; };',
+  '@/hooks/use-room-pending-approvals-refresh': 'export const ROOM_PENDING_APPROVALS_REFRESH_MS = 15000; export const roomPendingApprovalsRequest = async () => new Response("[]"); export const useRoomPendingApprovalsRefresh = () => {};',
+  '@/hooks/use-retained-approval-failures': 'export const useRetainedApprovalFailures = () => ({ retain() {}, retainedFor: () => [] });',
+  '@/components/defty-working-indicator': 'export const useDeftyWorking = () => []; export const visibleDeftyWork = () => []; export const DeftyWorkingIndicator = () => null;',
+  '@/components/native-mention-markdown': nullExports('NativeMentionMarkdown'),
+  '@/components/native-mention-content': nullExports('NativeMentionContent'),
+  '@/components/file-upload': 'export const FileDropZone = ({ children }) => children; export const useFileUpload = () => ({ uploadFile: async () => null, uploadFiles: async () => [], uploading: false, progress: [], error: null, setError() {} }); export const UploadProgress = () => null;',
+  '@/components/rich-composer': 'import React from "react"; export const SCHEDULE_WITH_DOCUMENTS = "documents"; export const RichComposer = ({ onSlashCommand }) => <div><button onClick={() => onSlashCommand("mute", "")}>Run /mute</button><button onClick={() => onSlashCommand("unmute", "")}>Run /unmute</button></div>;',
+  '@/components/documents/document-card': nullExports('MessageDocuments', 'useDocumentCardsRefresh', 'messageAuthor', 'messageLinkPreviews'),
+  '@/components/documents/document-picker': nullExports('DocumentPicker', 'PendingDocuments'),
+  '@/components/documents/space-docs-tab': nullExports('SpaceDocsTab'),
+  '@/components/slash-command-autocomplete': 'export const parseReminderTime = () => null;',
+  '@/components/confirm-dialog': 'export default () => null;',
+  '@tiptap/react': 'export const useEditor = () => null; export const EditorContent = () => null;',
+  '@tiptap/starter-kit': 'export default {};',
+  '@tiptap/extension-link': 'export default {};',
+};
+for (const [file, names] of Object.entries({
+  'emoji-picker': ['EmojiPicker'], 'lightbox': ['Lightbox'], 'empty-state': ['EmptyState'],
+  'space-members-panel': ['SpaceMembersPanel'], 'task-quick-create': ['TaskQuickCreate'], 'pinned-messages': ['PinnedBar'],
+  'scheduled-panel': ['ScheduledPanel'], 'knowledge-panel': ['KnowledgePanel'], 'mobile-action-sheet': ['MobileActionSheet'],
+  'clip-card': ['ClipCard'], 'protected-file': ['ProtectedDownload', 'ProtectedImage'],
+  'agent-message-blocks': ['AgentMessageBlocks'], 'agent-action-card': ['AgentActionCard'],
+  'clip-recorder': ['ClipRecorder'], 'user-profile-card': ['UserProfileCard'], 'jump-to-latest-pill': ['JumpToLatestPill'],
+})) CHAT_STUBS[`@/components/${file}`] = nullExports(...names);
+
+const CHAT_HARNESS = `
+import React, { useState } from 'react';
+import { createRoot } from 'react-dom/client';
+import { SpaceChat } from './src/components/space-chat';
+import { ChatContext } from './src/lib/chat-context';
+const stored = [
+  { id: 'cedar', name: 'cedar-room', type: 'public', notification_level: 'mentions', is_muted: false },
+  { id: 'birch', name: 'Fern Vale, Nori Reed', type: 'dm', notification_level: 'nothing', is_muted: true },
+];
+const snapshot = () => stored.map(s => ({ ...s }));
+const response = value => new Response(JSON.stringify(value), { headers: { 'content-type': 'application/json' } });
+const requests = [];
+window.__fixture = {
+  requests, hold: false,
+  get: async url => response(url === '/api/spaces' ? snapshot() : url.startsWith('/api/messages/') ? { messages: [], next_cursor: null } : []),
+  patch: (url, body) => new Promise(resolve => {
+    const request = { url, body, done: false, release() {
+      if (request.done) throw new Error('request already released');
+      request.done = true;
+      const space = stored.find(s => url.startsWith('/api/spaces/' + s.id + '/'));
+      if (!space) throw new Error('unexpected write ' + url);
+      if (url.endsWith('/notification-level')) { space.notification_level = body.level; space.is_muted = body.level === 'nothing'; }
+      else if (url.endsWith('/mute')) { space.is_muted = body.muted; if (!body.muted && space.notification_level === 'nothing') space.notification_level = 'all'; }
+      else throw new Error('unexpected write ' + url);
+      resolve(response({ success: true }));
+    } };
+    requests.push(request);
+    if (!window.__fixture.hold) request.release();
+  }),
+};
+const noop = () => {};
+function Harness() {
+  const [spaces, setSpaces] = useState(snapshot);
+  const [id, setId] = useState('cedar');
+  const [generation, setGeneration] = useState(0);
+  const refreshSpaces = () => { window.__refreshes = (window.__refreshes || 0) + 1; return window.__fixture.get('/api/spaces').then(r => r.json()).then(setSpaces); };
+  const current = spaces.find(s => s.id === id);
+  window.__snapshot = snapshot;
+  return <ChatContext.Provider value={{ spaces, activeSpaceId: id, setActiveSpaceId: setId,
+    syncActiveSpaceIdFromUrl: setId, presence: new Map(), threadMessage: null, setThreadMessage: noop,
+    unreadCounts: new Map(), mentionCounts: new Map(), markSpaceRead: noop, refreshSpaces, orgMembers: [],
+    openDmWith: async () => false, huddleBusy: false, huddleError: null, clearHuddleError: noop, activeHuddles: new Map() }}>
+    <button onClick={() => setId('cedar')}>Visit Cedar</button><button onClick={() => setId('birch')}>Visit Birch DM</button>
+    <button onClick={refreshSpaces}>Refresh spaces</button><button onClick={() => { refreshSpaces(); setGeneration(g => g + 1); }}>Remount chat</button>
+    <div style={{ height: 500 }}><SpaceChat key={generation} spaceId={id} spaceName={current.name} spaceType={current.type}/></div>
+  </ChatContext.Provider>;
+}
+createRoot(document.getElementById('root')).render(<Harness/>);`;
+
+async function mountedChat() {
+  const css = await appStyles(['src/components/space-chat-header.tsx', 'src/components/space-chat.tsx']);
+  const js = await bundle(CHAT_HARNESS, CHAT_STUBS);
+  const browser = await launch();
+  try {
+    const context = await browser.newContext({ viewport: { width: 1440, height: 900 } });
+    const page = await context.newPage();
+    const errors: string[] = [];
+    page.on('pageerror', (error: Error) => errors.push(error.message));
+    // A routed document gives the real chat effects a same-origin localStorage
+    // without a server or external network. No access token means no socket.
+    await page.route('https://notification-hostile.example.test/**', (route: any) => route.fulfill({
+      status: 200, contentType: 'text/html', body: appHtml({ theme: 'light', css }),
+    }));
+    await page.goto('https://notification-hostile.example.test/');
+    await page.addScriptTag({ content: js });
+    await page.getByRole('combobox', { name: 'Notifications for #cedar-room' }).waitFor();
+    await page.waitForFunction(() => document.querySelector('select')?.value === 'mentions');
+    return { browser, page, errors };
+  } catch (error) { await browser.close(); throw error; }
+}
+
+const waitLevel = (page: any, level: string) => page.waitForFunction((expected: string) => document.querySelector('select')?.value === expected, level);
+
+test('R4/R5: the real chat hydrates each channel/DM preference, round-trips choices after remount, and follows /mute and /unmute', async () => {
+  const { browser, page, errors } = await mountedChat();
+  try {
+    await page.getByRole('button', { name: 'Visit Birch DM', exact: true }).click();
+    await page.getByRole('combobox', { name: 'Notifications for Nori Reed', exact: true }).waitFor();
+    await waitLevel(page, 'nothing');
+    await page.getByRole('button', { name: 'Visit Cedar', exact: true }).click();
+    await waitLevel(page, 'mentions');
+    await page.getByRole('button', { name: 'Run /mute', exact: true }).click();
+    await waitLevel(page, 'nothing');
+    await page.waitForFunction(() => (window as any).__slashMuted === true);
+    await page.getByRole('button', { name: 'Run /unmute', exact: true }).click();
+    await waitLevel(page, 'mentions');
+    await page.getByRole('combobox').selectOption('nothing');
+    await page.waitForFunction(() => (window as any).__snapshot()[0].notification_level === 'nothing');
+    await page.getByRole('button', { name: 'Run /unmute', exact: true }).click();
+    await waitLevel(page, 'all');
+    await page.getByRole('combobox').selectOption('mentions');
+    await page.waitForFunction(() => (window as any).__snapshot()[0].notification_level === 'mentions');
+    await page.getByRole('button', { name: 'Remount chat', exact: true }).click();
+    await waitLevel(page, 'mentions');
+    const requests = await page.evaluate(() => (window as any).__fixture.requests.map((r: any) => ({ url: r.url, body: r.body })));
+    assert.deepEqual(requests, [
+      { url: '/api/spaces/cedar/mute', body: { muted: true } },
+      { url: '/api/spaces/cedar/mute', body: { muted: false } },
+      { url: '/api/spaces/cedar/notification-level', body: { level: 'nothing' } },
+      { url: '/api/spaces/cedar/mute', body: { muted: false } },
+      { url: '/api/spaces/cedar/notification-level', body: { level: 'mentions' } },
+    ]);
+    assert.equal(await page.evaluate(() => (window as any).__snapshot()[1].notification_level), 'nothing', 'the DM choice is untouched');
+    assert.deepEqual(errors, []);
+  } finally { await browser.close(); }
+});
+
+test('R4: three rapid choices survive a channel switch and persist the last choice without refreshing intermediate saves', async () => {
+  const { browser, page, errors } = await mountedChat();
+  try {
+    await page.evaluate(() => { (window as any).__fixture.hold = true; });
+    const picker = page.getByRole('combobox');
+    await picker.selectOption('nothing');
+    await picker.selectOption('all');
+    await picker.selectOption('mentions');
+    await waitLevel(page, 'mentions');
+    await page.waitForFunction(() => (window as any).__fixture.requests.length === 1);
+    await page.getByRole('button', { name: 'Visit Birch DM', exact: true }).click();
+    await waitLevel(page, 'nothing');
+    for (let index = 0; index < 3; index++) {
+      await page.waitForFunction((i: number) => (window as any).__fixture.requests.length > i, index);
+      assert.equal(await page.evaluate(() => (window as any).__refreshes || 0), 0, 'no refresh before the final save settles');
+      await page.evaluate((i: number) => (window as any).__fixture.requests[i].release(), index);
+    }
+    await page.waitForFunction(() => (window as any).__refreshes === 1);
+    await waitLevel(page, 'nothing');
+    await page.getByRole('button', { name: 'Visit Cedar', exact: true }).click();
+    await waitLevel(page, 'mentions');
+    assert.deepEqual(await page.evaluate(() => (window as any).__fixture.requests.map((r: any) => [r.url, r.body.level])), [
+      ['/api/spaces/cedar/notification-level', 'nothing'], ['/api/spaces/cedar/notification-level', 'all'], ['/api/spaces/cedar/notification-level', 'mentions'],
+    ], 'queued callbacks keep the channel where the choice was made');
+    assert.deepEqual(errors, []);
+  } finally { await browser.close(); }
+});
+
+test('R4/R5: /unmute chosen after an in-flight Mute picker save remains the final persisted choice', async () => {
+  const { browser, page, errors } = await mountedChat();
+  try {
+    await page.evaluate(() => { (window as any).__fixture.hold = true; });
+    await page.getByRole('combobox').selectOption('nothing');
+    await page.waitForFunction(() => (window as any).__fixture.requests.length === 1);
+    await page.getByRole('button', { name: 'Run /unmute', exact: true }).click();
+    // Release any writes already started in reverse network order. If the slash
+    // command shares the queue, only the first request exists until it settles.
+    await page.evaluate(() => {
+      const requests = (window as any).__fixture.requests;
+      if (requests.length > 1) requests[1].release();
+      requests[0].release();
+    });
+    await page.waitForFunction(() => (window as any).__fixture.requests.length === 2);
+    await page.evaluate(() => {
+      const last = (window as any).__fixture.requests[1];
+      if (!last.done) last.release();
+    });
+    await page.waitForFunction(() => (window as any).__fixture.requests.every((r: any) => r.done));
+    await page.getByRole('button', { name: 'Refresh spaces', exact: true }).click();
+    await waitLevel(page, 'all');
+    assert.deepEqual(await page.evaluate(() => {
+      const s = (window as any).__snapshot()[0];
+      return [s.notification_level, s.is_muted];
+    }), ['all', false], 'the later unmute must survive a slow earlier picker response');
+    assert.deepEqual(errors, []);
+  } finally { await browser.close(); }
+});

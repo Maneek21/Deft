@@ -247,6 +247,8 @@ jobs:
           src/lib/touch-floor-chrome.test.tsx
           src/components/space-chat-header-notify.test.tsx
           src/lib/serial-writes.test.ts
+          src/lib/serial-writes-hostile.test.ts
+          src/components/space-chat-header-hostile.test.tsx
           src/lib/theme-contrast.test.ts
           src/lib/suggestion-review.test.ts
           src/components/documents/suggestion-banner.test.tsx
@@ -332,6 +334,7 @@ jobs:
           src/lib/document-agent-highlights-mounted.test.ts
           src/lib/document-suggestion-preview-mounted.test.ts
           src/lib/docs-ui-polish2-mounted.test.ts
+          src/lib/space-chat-header-hostile-mounted.test.ts
           src/lib/docs-ui-polish3-mounted.test.ts
           src/lib/inbox-chat-names-mounted.test.ts
           src/lib/document-comments-mounted.test.ts
