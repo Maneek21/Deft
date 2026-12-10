@@ -48,10 +48,6 @@ type Seats = { calls: number; answered: number; releaseFirst: () => void };
 type Options = {
   delayMs?: number;
   hold?: boolean;
-  /** Hold this directory call instead of the first (released with directory.releaseFirst). */
-  holdDirectoryCall?: number;
-  /** The invites a given directory call lists; first.invites otherwise. */
-  invitesFor?: (call: number) => unknown[];
   holdDetailOf?: string;
   /** How long the viewer's own answer takes; the page learns it is an admin only then. */
   authDelayMs?: number;
@@ -138,10 +134,11 @@ createRoot(document.getElementById('root')).render(createElement(AuthProvider, n
       }
       if (url.pathname === '/api/members/directory') {
         directory.calls += 1;
-        const call = directory.calls;
-        if (call === (first.holdDirectoryCall ?? (first.hold ? 1 : 0))) await held;
-        if (call === 1 && first.delayMs) await new Promise((resolve) => setTimeout(resolve, first.delayMs));
-        await json({ members: MEMBERS, invites: first.invitesFor?.(call) ?? first.invites ?? [], summary: { active: 2, pending: 0, inactive: 0, agents: 1 } });
+        if (directory.calls === 1) {
+          if (first.hold) await held;
+          if (first.delayMs) await new Promise((resolve) => setTimeout(resolve, first.delayMs));
+        }
+        await json({ members: MEMBERS, invites: first.invites ?? [], summary: { active: 2, pending: 0, inactive: 0, agents: 1 } });
         directory.answered += 1;
         return;
       }
@@ -308,34 +305,6 @@ test('Members page: the member someone picked before the page knew they were an 
     await tab.evaluate(() => new Promise((resolve) => setTimeout(resolve, 250)));
 
     assert.equal(await tab.evaluate(() => document.querySelector('aside h3')?.textContent?.trim()), 'Member Agent');
-  } finally {
-    await close();
-  }
-});
-
-test('Members page: a late directory answer does not undo a newer bulk invite check', async () => {
-  // The invite is still listed up to the reload the revoke starts (held back);
-  // the bulk invite check that follows is answered first and no longer lists it.
-  const { close, tab, directory, seats } = await openMembersPage('owner', {
-    invitesFor: (call) => (call <= 3 ? [INVITE] : []),
-    holdDirectoryCall: 3,
-  });
-  try {
-    await until(() => seats.calls >= 1 && directory.answered === directory.calls, () => `directory answers: ${directory.answered} of ${directory.calls}; seat calls: ${seats.calls}`);
-    await tab.getByRole('button', { name: /Revoke/ }).first().click();
-    await until(() => directory.calls === 3, () => `directory calls: ${directory.calls}`);
-
-    await tab.getByRole('button', { name: /Bulk invite/ }).first().click();
-    await tab.getByTestId('bulk-invite-textarea').fill('someone.else@example.test');
-    await tab.getByTestId('bulk-invite-review-btn').click();
-    await until(() => directory.answered === 3, () => `directory answers: ${directory.answered} of ${directory.calls}`);
-    await tab.waitForFunction(() => !document.body.textContent?.includes('new.person@example.test'));
-
-    directory.releaseFirst();
-    await until(() => directory.answered === 4, () => `directory answers: ${directory.answered} of ${directory.calls}`);
-    await tab.evaluate(() => new Promise((resolve) => setTimeout(resolve, 250)));
-
-    assert.equal(await tab.evaluate(() => document.body.textContent?.includes('new.person@example.test')), false);
   } finally {
     await close();
   }

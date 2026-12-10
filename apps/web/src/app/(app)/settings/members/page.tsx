@@ -376,38 +376,23 @@ export default function MembersPage() {
     setInviteSeatsHref(seatsHref);
   };
 
-  // Only the latest directory request writes: an older answer that lands late
-  // (the one asked before the viewer was known) never moves the selection.
-  // Its caller still gets what that answer listed. The bulk invite check is a
-  // directory request too.
-  const directoryRequest = useRef(0);
-
   const refreshBulkPreflight = async () => {
     if (!isAdmin) return null;
-    const request = ++directoryRequest.current;
-    const latest = () => request === directoryRequest.current;
     try {
       const [dirRes, seatsRes] = await Promise.all([
         api.get('/api/members/directory'),
         api.get('/api/members/seats'),
       ]);
       if (!dirRes.ok || !seatsRes.ok) {
-        if (!seatsRes.ok && latest()) setSeatStatus(null);
+        if (!seatsRes.ok) setSeatStatus(null);
         return null;
       }
       const dirData = await dirRes.json() as DirectoryResponse;
       const nextSeats = await seatsRes.json() as SeatStatus;
-      if (latest()) {
-        setMembers(dirData.members);
-        setInvites(dirData.invites);
-        setSummary(dirData.summary);
-        setSeatStatus(nextSeats);
-        // It may have replaced a reload that would have reset the pick; keep
-        // the pick while it is still listed, as that reload would have.
-        setSelectedId((current) => (current && dirData.members.some((m) => m.id === current)
-          ? current
-          : dirData.members[0]?.id ?? null));
-      }
+      setMembers(dirData.members);
+      setInvites(dirData.invites);
+      setSummary(dirData.summary);
+      setSeatStatus(nextSeats);
       return {
         seatStatus: nextSeats,
         existingActiveEmails: dirData.members
@@ -415,14 +400,15 @@ export default function MembersPage() {
           .map((member) => member.email!),
       };
     } catch {
-      if (latest()) setSeatStatus(null);
+      setSeatStatus(null);
       return null;
-    } finally {
-      // A reload it replaced leaves the list's loading state to it.
-      if (latest()) setLoading(false);
     }
   };
 
+  // Only the latest directory request writes: an older answer that lands late
+  // (the one asked before the viewer was known) never moves the selection.
+  // Its caller still gets the invites that answer listed.
+  const directoryRequest = useRef(0);
   const fetchDirectory = async (preferredId?: string | null): Promise<InviteRow[]> => {
     const request = ++directoryRequest.current;
     const latest = () => request === directoryRequest.current;
