@@ -1,0 +1,91 @@
+name: Agent Access Page Style Evidence
+# Photo evidence for PR #836: the styling of the AI employee access page
+# ("What this employee can do"). Three shots of the real app: desktop light,
+# desktop dark and phone width 390 px, each taken after the page is checked
+# (Save is the Settings primary button, the heading stays inside the page
+# padding, nothing scrolls sideways). Made-up people; no AI model runs.
+# Evidence is made here, on GitHub Actions, against a made-up workspace;
+# nothing in it is real.
+on:
+  pull_request:
+    branches: [fix/agent-access-page-style]
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  agent-access-style-evidence:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    services:
+      postgres:
+        image: pgvector/pgvector@sha256:ccc6e83d6e35e931dc7c5def2022729d5a6c370318d099181995567ff1fb4d6b
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: postgres
+          POSTGRES_DB: deft_agent_access_style_evidence_test
+        ports: ['5432:5432']
+        options: >-
+          --health-cmd "pg_isready -U postgres"
+          --health-interval 5s --health-timeout 5s --health-retries 10
+    env:
+      DATABASE_URL: postgres://postgres:postgres@localhost:5432/deft_agent_access_style_evidence_test
+      DEFT_TEST_DATABASE_URL: postgres://postgres:postgres@localhost:5432/deft_agent_access_style_evidence_test
+      # CI-only values, used by nothing else. No AI key: no model runs.
+      JWT_SECRET: agent-access-style-evidence-ci-only-secret
+      JWT_REFRESH_SECRET: agent-access-style-evidence-ci-only-refresh
+      ENCRYPTION_KEY: 0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef
+      API_PORT: '4011'
+      NEXT_PUBLIC_APP_URL: http://localhost:4010
+      NEXT_PUBLIC_API_URL: http://localhost:4011
+      NEXT_PUBLIC_WS_URL: http://localhost:4011
+      DEFT_WEB_URL: http://localhost:4010
+    steps:
+      - uses: actions/checkout@v7
+      - uses: pnpm/action-setup@v6.1.0
+        with:
+          version: 11.10.0
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm --filter @deft/app-kit build
+      - run: pnpm exec playwright install --with-deps chromium
+      - name: Where the fixture and the evidence go
+        run: |
+          echo "DEFT_AGENT_ACCESS_STYLE_FIXTURE_PATH=$RUNNER_TEMP/agent-access-style-evidence-fixture.json" >> "$GITHUB_ENV"
+          echo "DEFT_AGENT_ACCESS_STYLE_EVIDENCE_DIR=$RUNNER_TEMP/agent-access-style-evidence" >> "$GITHUB_ENV"
+      - name: Fresh schema and a made-up workspace
+        run: |
+          set -euo pipefail
+          mkdir -p "$DEFT_AGENT_ACCESS_STYLE_EVIDENCE_DIR"
+          pnpm db:push-full
+          pnpm --filter @deft/api exec tsx test/fixtures/seed-agent-access-style-evidence.ts
+      - name: Start the API and the web app
+        run: |
+          set -euo pipefail
+          pnpm --filter @deft/api exec tsx src/server.ts > "$DEFT_AGENT_ACCESS_STYLE_EVIDENCE_DIR/api.log" 2>&1 &
+          pnpm --filter @deft/web exec next dev --webpack --port 4010 > "$DEFT_AGENT_ACCESS_STYLE_EVIDENCE_DIR/web.log" 2>&1 &
+          for attempt in $(seq 1 120); do
+            if curl -fsS http://localhost:4011/health >/dev/null && curl -fsS http://localhost:4010/login >/dev/null; then break; fi
+            sleep 1
+          done
+      - name: The journey
+        run: node scripts/agent-access-style-browser-evidence.mjs
+      - name: The summary
+        if: always()
+        run: |
+          ls -la "$DEFT_AGENT_ACCESS_STYLE_EVIDENCE_DIR"
+          cat "$DEFT_AGENT_ACCESS_STYLE_EVIDENCE_DIR/summary.json"
+      - name: Keep the screenshots and logs
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: agent-access-style-evidence
+          path: ${{ runner.temp }}/agent-access-style-evidence
+          retention-days: 14
+          if-no-files-found: warn
