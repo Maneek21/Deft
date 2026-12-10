@@ -291,6 +291,7 @@ jobs:
           src/lib/note-command.test.ts
           src/lib/task-view-refresh.test.ts
           src/lib/agent-document-access.test.ts
+          src/components/agent-employee-access-form.test.tsx
           test/dashboard-truth.test.tsx
           test/app-import-approval-wording.test.tsx
           test/dashboard-a11y.test.tsx

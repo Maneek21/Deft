@@ -2,12 +2,17 @@ import { and, eq, or } from 'drizzle-orm';
 import { agentEmployees, spaceMembers, spaces } from '@deft/db/schema';
 import { db } from '../db.js';
 import { canonicalDeftyEmployeeCondition } from '../defty-identity.js';
+import { isPostMessagesOnly } from '../agent-posting-only.js';
 
 type Executor = Pick<typeof db, 'select'>;
 
 /**
  * Public spaces are visible across the org. Private and DM spaces require the
  * employee's shadow user to be an explicit member.
+ *
+ * A "Post messages only" employee (lib/agent-posting-only.ts) reaches only the
+ * public or private channels listed in its `space_ids`, read from its current
+ * row, and private ones still need its membership.
  *
  * Pass a transaction as `executor` to read inside it. With `lock`, the space
  * row is read FOR SHARE, so archiving the space, or adding, changing or
@@ -34,7 +39,21 @@ export async function employeeCanAccessSpace(
   const [space] = options.lock ? await spaceQuery.for('share') : await spaceQuery;
 
   if (!space) return false;
-  if (space.type === 'public') return true;
+
+  // The posting-only rule is read whatever the employee's state, so the
+  // public-space answer below is unchanged for everyone else.
+  const [setting] = await executor
+    .select({ disabled_tools: agentEmployees.disabled_tools, space_ids: agentEmployees.space_ids })
+    .from(agentEmployees)
+    .where(and(eq(agentEmployees.id, employeeId), eq(agentEmployees.org_id, orgId)))
+    .limit(1);
+  const postingOnly = isPostMessagesOnly(setting?.disabled_tools);
+  if (postingOnly && (
+    (space.type !== 'public' && space.type !== 'private')
+    || !(setting?.space_ids ?? []).includes(spaceId)
+  )) return false;
+
+  if (space.type === 'public' && !postingOnly) return true;
 
   const [employee] = await executor
     .select({ user_id: agentEmployees.user_id })
@@ -52,6 +71,7 @@ export async function employeeCanAccessSpace(
     )
     .limit(1);
   if (!employee) return false;
+  if (space.type === 'public') return true;
 
   // Read without a row lock even with `lock`: every membership change takes
   // the space row FOR UPDATE (trigger app_private_defty_participant_guard), so
