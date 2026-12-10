@@ -316,7 +316,7 @@ jobs:
       - name: Test a message refused for length keeps the draft
         run: node --test apps/web/test/chat-message-limit-mounted.test.mjs apps/web/test/chat-message-limit-hostile-mounted.test.mjs apps/web/test/chat-message-limit-hostile-r2-mounted.test.mjs
       - name: Test the channel member count while it loads
-        run: node --test apps/web/test/chat-member-count-mounted.test.mjs
+        run: node --test apps/web/test/chat-member-count-mounted.test.mjs apps/web/test/chat-member-count-hostile-mounted.test.mjs
       - name: Test 164 S2 web shell speed contracts
         run: pnpm --filter @deft/web exec tsx --test src/lib/web-shell-164-s2-mounted.test.ts
       - name: Test Inbox approval links across pages
