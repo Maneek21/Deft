@@ -636,10 +636,11 @@ export function SpaceChat({
   const [notifyLevel, setNotifyLevel] = useState<NotifyLevel>('all');
   // Level changes save one at a time, so quick changes keep the last one (#769).
   const [saveLevel] = useState(() => serialWrites());
-  // The level the server last confirmed (shown again when a change cannot be saved), and a count of level changes,
-  // so only the latest one rolls back.
-  const savedLevel = useRef<NotifyLevel>('all');
+  // What the server last confirmed for each space, the level and mute apart (as stored), shown again when a change
+  // cannot be saved; and a count of level changes, so only the latest one changes what the picker shows.
+  const confirmed = useRef(new Map<string, { level: NotifyLevel; muted: boolean }>());
   const levelChange = useRef(0);
+  const shownLevel = (id: string): NotifyLevel => { const saved = confirmed.current.get(id); return !saved ? 'all' : saved.muted ? 'nothing' : saved.level; };
   // Mirror mute state to the slash-menu's chat-mute-toggle command so its
   // label + dispatched action match what the user actually expects.
   useEffect(() => { setCurrentSpaceMuted(isMuted); }, [isMuted]);
@@ -896,9 +897,9 @@ export function SpaceChat({
 
   // Sync mute status from spaces list
   useEffect(() => {
-    const space = spaces.find(s => s.id === spaceId);
-    const level = space?.is_muted || space?.notification_level === 'nothing' ? 'nothing' : space?.notification_level === 'mentions' ? 'mentions' : 'all';
-    savedLevel.current = level;
+    for (const s of spaces) confirmed.current.set(s.id, { level: s.notification_level === 'mentions' || s.notification_level === 'nothing' ? s.notification_level : 'all', muted: !!s.is_muted });
+    const saved = confirmed.current.get(spaceId);
+    const level: NotifyLevel = !saved ? 'all' : saved.muted ? 'nothing' : saved.level;
     setNotifyLevel(level);
     setIsMuted(level === 'nothing');
   }, [spaceId, spaces]);
@@ -1529,13 +1530,13 @@ export function SpaceChat({
               setIsMuted(level === 'nothing');
               const change = ++levelChange.current;
               const space = spaceId;
-              // "nothing" mutes the channel (is_muted), as PATCH /mute does. Saves land in order, so each one saved is
-              // the saved level until the next.
-              void saveLevel(() => api.patch(`/api/spaces/${spaceId}/notification-level`, { level }), refreshSpaces)
-                .then((response) => { if (!response.ok) throw new Error('not saved'); if (previousSpaceIdRef.current === space) savedLevel.current = level; })
+              // "nothing" mutes the channel (is_muted), as PATCH /mute does.
+              void saveLevel(() => api.patch(`/api/spaces/${space}/notification-level`, { level }), refreshSpaces)
+                .then((response) => { if (!response.ok) throw new Error('not saved'); confirmed.current.set(space, { level, muted: level === 'nothing' }); })
                 .catch(() => {
-                  // Not saved (offline or refused): the saved level shows again, unless a later change is on its way.
-                  if (change === levelChange.current) { setNotifyLevel(savedLevel.current); setIsMuted(savedLevel.current === 'nothing'); }
+                  // Not saved (offline or refused): the saved level shows again, unless a later change is on its way
+                  // (a change of space counts).
+                  if (change === levelChange.current) { const saved = shownLevel(space); setNotifyLevel(saved); setIsMuted(saved === 'nothing'); }
                   setCmdToast(`Couldn't change alerts for ${displayName}. Try again.`);
                 });
             }}
@@ -2504,21 +2505,25 @@ export function SpaceChat({
 
               case 'mute': {
                 // In the picker's queue, so a level save still in flight cannot land after it (#769).
-                levelChange.current++;
-                const response = await saveLevel(() => api.patch(`/api/spaces/${spaceId}/mute`, { muted: true }), refreshSpaces);
+                const change = ++levelChange.current;
+                const space = spaceId;
+                const response = await saveLevel(() => api.patch(`/api/spaces/${space}/mute`, { muted: true }), refreshSpaces);
                 if (!response.ok) throw new Error(await apiErrorMessage(response, `Failed to mute #${spaceName}`));
-                setIsMuted(true);
-                savedLevel.current = 'nothing';
+                confirmed.current.set(space, { level: confirmed.current.get(space)?.level ?? 'all', muted: true });
+                if (change === levelChange.current) { setNotifyLevel('nothing'); setIsMuted(true); }
                 setCmdToast(`#${spaceName} muted`);
                 break;
               }
 
               case 'unmute': {
-                levelChange.current++;
-                const response = await saveLevel(() => api.patch(`/api/spaces/${spaceId}/mute`, { muted: false }), refreshSpaces);
+                const change = ++levelChange.current;
+                const space = spaceId;
+                const response = await saveLevel(() => api.patch(`/api/spaces/${space}/mute`, { muted: false }), refreshSpaces);
                 if (!response.ok) throw new Error(await apiErrorMessage(response, `Failed to unmute #${spaceName}`));
-                setIsMuted(false);
-                if (savedLevel.current === 'nothing') savedLevel.current = 'all';
+                // As the server does: unmuting keeps Direct mentions only, and a muted level goes back to all.
+                const level = confirmed.current.get(space)?.level;
+                confirmed.current.set(space, { level: !level || level === 'nothing' ? 'all' : level, muted: false });
+                if (change === levelChange.current) { const shown = shownLevel(space); setNotifyLevel(shown); setIsMuted(shown === 'nothing'); }
                 setCmdToast(`#${spaceName} unmuted`);
                 break;
               }
