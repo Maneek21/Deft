@@ -1,6 +1,7 @@
 import { sql, type SQL, type SQLWrapper } from 'drizzle-orm';
 import { actionRequesterIdSql } from './agent-action-requester.js';
 import { publicSpaceVisibleSql } from './space-visibility.js';
+import { postingOnlyColumnSql, postingOnlySpaceRuleSql } from './agent-posting-only.js';
 import { taskAliasColumns, visibleTaskSql } from './task-visibility.js';
 
 /** Current room authority, resolved from canonical rows rather than event payloads. */
@@ -13,6 +14,7 @@ export function currentEmployeeSpaceAuthoritySql(orgId: SQLWrapper, employeeId: 
       and authority_employee.is_active = true and authority_employee.is_deleted = false
     where authority_space.id = ${spaceId} and authority_space.org_id = ${orgId}
       and authority_space.is_archived = false
+      and ${postingOnlySpaceRuleSql('authority_employee', 'authority_space')}
       and (authority_space.type = 'public' or exists (
         select 1 from space_members authority_member
         where authority_member.space_id = authority_space.id
@@ -74,7 +76,10 @@ export function currentAgentChannelEventAuthoritySql(eventId: SQLWrapper, reader
         select 1 from authority_chain chain where (
           exists (select 1 from agent_employees employee
             where employee.id = chain.agent_employee_id and employee.org_id = chain.org_id
-              and employee.is_active = true and employee.is_deleted = false)
+              and employee.is_active = true and employee.is_deleted = false
+              -- A "Post messages only" employee gets no events, including
+              -- ones queued or claimed before the switch (lib/agent-posting-only.ts).
+              and not ${postingOnlyColumnSql(sql`employee.disabled_tools`)})
           and (chain.space_id is null or ${currentEmployeeSpaceAuthoritySql(sql`chain.org_id`, sql`chain.agent_employee_id`, sql`chain.space_id`)})
           and (chain.space_id is null or ${readerUserId ? currentUserSpaceAuthoritySql(sql`chain.org_id`, readerUserId, sql`chain.space_id`) : sql`true`})
           and (case when chain.kind = 'message.created' or chain.source_kind = 'message' then

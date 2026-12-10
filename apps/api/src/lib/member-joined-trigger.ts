@@ -17,6 +17,7 @@ import { logId } from './log-metadata.js';
 import { db } from './db.js';
 import { agentEmployees, users } from '@deft/db/schema';
 import { eq, and, sql } from 'drizzle-orm';
+import { employeeNotPostingOnlyCondition } from './agent-posting-only.js';
 import { enqueue, QUEUE_NAMES } from './queues.js';
 
 export type MemberJoinedEvent = {
@@ -37,6 +38,7 @@ export async function emitMemberJoinedTrigger(event: MemberJoinedEvent): Promise
     .where(and(
       eq(agentEmployees.org_id, event.org_id),
       eq(agentEmployees.is_active, true),
+      employeeNotPostingOnlyCondition(),
       sql`${agentEmployees.trigger_subscriptions} @> ARRAY['member.joined']::text[]`,
     ));
 

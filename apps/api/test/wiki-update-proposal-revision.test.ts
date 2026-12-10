@@ -186,7 +186,11 @@ const FIELD_EDITS: Array<[string, Partial<WikiUpdateArgs['patch']>, (spaceId: st
 
 for (const [field, fieldPatch, edit] of FIELD_EDITS) {
   test(`an edit to the ${field} after the proposal refuses it`, { skip: !canRun }, async () => {
-    const page = await createPage();
+    // A space page with no space is its writer's alone, so the scope edit is
+    // made to the employee's own page: it can still reach the page, and what
+    // refuses the update is the edit (wiki-update-loose-space-page-db covers
+    // another writer's page).
+    const page = await createPage(field === 'scope' ? { userId: shadowId } : {});
     const actionId = await mcpProposal({ page_id: page.id, patch: fieldPatch as WikiUpdateArgs['patch'] });
     await f.client.query(`UPDATE wiki_pages SET ${edit(f.spaceId)} WHERE id = $1`, [page.id]);
     await assertRefused(actionId, CHANGED, page.id);
