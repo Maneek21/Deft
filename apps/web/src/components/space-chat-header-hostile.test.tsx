@@ -16,7 +16,8 @@ test('R2: channel and DM pickers expose exactly one selected value for every sav
       const html = header(name, isDm, level);
       const selects = [...html.matchAll(/<select\b[^>]*>[\s\S]*?<\/select>/g)].map(match => match[0]);
       assert.equal(selects.length, 1, 'one desktop picker, with the phone alternatives rendered only in More');
-      assert.ok(selects[0]!.includes(`aria-label="Notifications for ${isDm ? '' : '#'}Cedar &amp; &quot;Birch&quot; &lt;img src=x onerror=alert(1)&gt;"`));
+      const label = { all: 'All messages', mentions: 'Direct mentions only', nothing: 'Mute' }[level];
+      assert.ok(selects[0]!.includes(`aria-label="${isDm ? 'Alerts' : 'Channel alerts'}: ${label}"`));
       const selected = [...selects[0]!.matchAll(/<option\b([^>]*)>/g)]
         .filter(match => /\bselected=""/.test(match[1]!));
       assert.equal(selected.length, 1);
@@ -31,7 +32,7 @@ test('R2/R5: a saved mentions preference is visually unmuted, and only nothing m
   for (const level of ['all', 'mentions', 'nothing'] as const) {
     const html = header('Nori Vale', true, level);
     assert.equal(/<label[^>]*data-muted="true"/.test(html), level === 'nothing', level);
-    assert.match(html, /aria-label="Notifications for Nori Vale"/);
-    assert.doesNotMatch(html, /Notifications for #Nori Vale/);
+    assert.match(html, /aria-label="Alerts: /);
+    assert.doesNotMatch(html, /Channel alerts/);
   }
 });

@@ -51,7 +51,8 @@ function Harness() {
       onMembers={() => { window.__members = (window.__members || 0) + 1; }}
       notifyLevel={level} onNotifyLevel={(next) => { setLevel(next); window.__level = next; }}
       recapLoading={false} onCatchUp={() => { window.__catchUp = true; }}
-      showKnowledge={false} onToggleKnowledge={() => {}} />
+      huddle={window.__huddle ? <button className="deft-pill" aria-label="Join the huddle"><span className="hidden md:inline">Huddle</span></button> : undefined}
+      showKnowledge={!!window.__knowledge} onToggleKnowledge={() => {}} />
   </div>;
 }
 createRoot(document.getElementById('root')).render(<Harness/>);`;
@@ -95,7 +96,7 @@ test('polish2 D1: at 390 px the chat header clips nothing (tabs on their own row
       // Members and the notification level are not on the bar; More holds them. The level is three choices, the
       // current one checked (#769: they replace the old mute toggle).
       assert.equal(await tab.locator('button[title="View members"]').isVisible(), false, `${theme}: no members pill`);
-      assert.equal(await tab.getByRole('combobox', { name: 'Notifications for #docs-room' }).isVisible(), false, `${theme}: no level picker on the bar`);
+      assert.equal(await tab.getByRole('combobox', { name: 'Channel alerts' }).isVisible(), false, `${theme}: no level picker on the bar`);
       assert.equal(await tab.locator('button[title="Mute channel"]').count(), 0, `${theme}: no mute toggle`);
       await tab.getByRole('button', { name: 'More channel actions' }).click();
       await tab.getByRole('dialog', { name: 'Channel actions' }).waitFor();
@@ -125,7 +126,7 @@ test('polish2 D1: at 390 px the chat header clips nothing (tabs on their own row
       assert.ok(Math.abs((chat.y + chat.height / 2) - (title.y + title.height / 2)) <= 2 && chat.x > title.x + title.width, `${theme}: the tabs follow the name on one row`);
       assert.equal(await wide.locator('button[title="View members"]').isVisible(), true);
       assert.match(await wide.locator('button[title="View members"]').innerText(), /3/);
-      const picker = wide.getByRole('combobox', { name: 'Notifications for #docs-room' });
+      const picker = wide.getByRole('combobox', { name: 'Channel alerts' });
       assert.equal(await picker.isVisible(), true, `${theme}: the level picker shows on a desktop`);
       assert.deepEqual(await picker.locator('option').allTextContents(), ['All messages', 'Direct mentions only', 'Mute']);
       assert.equal(await picker.inputValue(), 'all');
@@ -160,7 +161,7 @@ test('#769 r1: in a narrow desktop pane the header with the level picker clips n
       await tab.setContent(appHtml({ theme, css }));
       await tab.evaluate(() => { (window as any).__width = '560px'; });
       await tab.addScriptTag({ content: js });
-      const picker = tab.getByRole('combobox', { name: 'Notifications for #docs-room' });
+      const picker = tab.getByRole('combobox', { name: 'Channel alerts' });
       await picker.waitFor();
       await picker.selectOption('mentions');
       const row = await tab.locator('[data-chat-header]').evaluate((el: HTMLElement) => ({ scroll: el.scrollWidth, client: el.clientWidth, right: el.getBoundingClientRect().right }));
@@ -191,6 +192,96 @@ test('#769 r1: in a narrow desktop pane the header with the level picker clips n
       assert.ok(pick.width >= 20, `${theme}: the picker is not squeezed away (${JSON.stringify(pick)})`);
       assert.deepEqual(errors, []);
       await desktop.close();
+    }
+  } finally {
+    await browser.close();
+  }
+});
+
+// #769 r4: the level picker is an icon pill, the same box as the mute toggle it replaced: a deft-pill-icon, 36 × 30,
+// and 44 × 44 under the touch floor, like Knowledge beside it. The real select lies invisibly over it. Its icon is the
+// level. Checked in a 1200 px window less the 240 px sidebar and the 400 px Knowledge panel with a huddle, at the
+// narrowest desktop (768 px less the sidebar), in a full 1200 px row, and in that row under a coarse pointer: nothing
+// overflows and no control sits over another.
+test('#769 r4: the level picker is an icon pill the size of the old mute toggle; its icon is the level; the keyboard sets it', async () => {
+  const css = await appStyles(['src/components/space-chat-header.tsx']);
+  const js = await bundleOf(HEADER_HARNESS);
+  const browser = await launch();
+  try {
+    for (const theme of ['light', 'dark'] as const) {
+      for (const c of [
+        { label: '1200 px, huddle, Knowledge open', viewport: 1200, width: '560px', huddle: true, knowledge: true, touch: false },
+        { label: 'narrowest desktop', viewport: 768, width: '528px', huddle: false, knowledge: false, touch: false },
+        { label: '1200 px', viewport: 1200, width: '100%', huddle: true, knowledge: false, touch: false },
+        { label: '1200 px, coarse pointer', viewport: 1200, width: '100%', huddle: true, knowledge: false, touch: true },
+      ]) {
+        const at = `${theme}, ${c.label}`;
+        const context = await browser.newContext({ viewport: { width: c.viewport, height: 800 }, hasTouch: c.touch });
+        try {
+          const page = await context.newPage();
+          const errors: string[] = [];
+          page.on('pageerror', (e: Error) => errors.push(e.message));
+          await page.setContent(appHtml({ theme, css }));
+          await page.evaluate((cfg: typeof c) => { const w = window as any; w.__width = cfg.width; w.__huddle = cfg.huddle; w.__knowledge = cfg.knowledge; }, c);
+          await page.addScriptTag({ content: js });
+          const header = page.locator('[data-chat-header]');
+          const picker = page.getByRole('combobox', { name: /^Channel alerts: / });
+          await picker.waitFor();
+          assert.equal(await picker.getAttribute('aria-label'), 'Channel alerts: All messages', `${at}: the name says the level`);
+          assert.equal(await page.evaluate(() => matchMedia('(pointer: coarse)').matches), c.touch, `${at}: the pointer`);
+          const pill = header.locator('label', { has: picker });
+          const knowledge = page.getByRole('button', { name: c.knowledge ? 'Close knowledge panel' : 'Open knowledge panel' });
+          const size = c.touch ? [44, 44] : [36, 30];
+          const pillBox = (await pill.boundingBox())!;
+          const knowledgeBox = (await knowledge.boundingBox())!;
+          assert.deepEqual([Math.round(pillBox.width), Math.round(pillBox.height)], size, `${at}: the pill is the old toggle's box (${JSON.stringify(pillBox)})`);
+          assert.deepEqual([Math.round(knowledgeBox.width), Math.round(knowledgeBox.height)], size, `${at}: Knowledge, beside it, is the same box`);
+          // The select covers the pill (a click anywhere on it opens the list) and draws nothing.
+          const selectBox = (await picker.boundingBox())!;
+          assert.ok(selectBox.x >= pillBox.x - 0.5 && selectBox.x + selectBox.width <= pillBox.x + pillBox.width + 0.5
+            && selectBox.width >= pillBox.width - 2.5 && selectBox.height >= pillBox.height - 2.5, `${at}: the select covers the pill (${JSON.stringify(selectBox)})`);
+          assert.equal(await picker.evaluate((el: HTMLElement) => getComputedStyle(el).opacity), '0', `${at}: the select itself is invisible`);
+          // The icon is the level, whole and visible inside the pill; the tooltip and the name say the level.
+          for (const [level, icon, label] of [['all', 'bell', 'All messages'], ['mentions', 'at-sign', 'Direct mentions only'], ['nothing', 'bell-off', 'Mute'], ['all', 'bell', 'All messages']]) {
+            await picker.selectOption(level);
+            assert.equal(await page.evaluate(() => (window as any).__level ?? 'all'), level, `${at}: the picker sets ${level}`);
+            const svg = pill.locator('svg');
+            assert.equal(await svg.count(), 1, `${at}: one icon`);
+            assert.equal(await svg.getAttribute('data-icon'), icon, `${at}: ${level} shows ${icon}`);
+            const iconBox = (await svg.boundingBox())!;
+            assert.ok(iconBox.width >= 12 && iconBox.x >= pillBox.x && iconBox.x + iconBox.width <= pillBox.x + pillBox.width
+              && iconBox.y >= pillBox.y && iconBox.y + iconBox.height <= pillBox.y + pillBox.height, `${at}: the ${icon} icon is whole inside the pill (${JSON.stringify(iconBox)})`);
+            assert.equal(await svg.evaluate((el: Element) => getComputedStyle(el).visibility), 'visible', `${at}: the ${icon} icon shows`);
+            assert.equal(await pill.getAttribute('title'), `Channel alerts: ${label}`, `${at}: the tooltip`);
+            assert.equal(await picker.getAttribute('aria-label'), `Channel alerts: ${label}`, `${at}: the name`);
+          }
+          // Nothing overflows; no control sits over another; one 48 px row on a fine pointer.
+          const fit = await header.evaluate((el: HTMLElement) => ({ scroll: el.scrollWidth, client: el.clientWidth }));
+          assert.ok(fit.scroll <= fit.client, `${at}: the row clips nothing (${JSON.stringify(fit)})`);
+          if (!c.touch) assert.equal(Math.round((await header.boundingBox())!.height), 48, `${at}: one 48 px row`);
+          const boxes = await header.evaluate((el: HTMLElement) => [...el.querySelectorAll('button, label, [role="tab"]')]
+            .map((node) => { const r = node.getBoundingClientRect(); return { name: (node.getAttribute('aria-label') || node.getAttribute('title') || node.textContent || '').trim(), left: r.left, right: r.right, top: r.top, bottom: r.bottom }; })
+            .filter((b) => b.right > b.left && b.bottom > b.top));
+          const hits: string[] = [];
+          for (let i = 0; i < boxes.length; i++) for (let j = i + 1; j < boxes.length; j++) {
+            const a = boxes[i], b = boxes[j];
+            if (Math.min(a.right, b.right) - Math.max(a.left, b.left) > 0.5 && Math.min(a.bottom, b.bottom) - Math.max(a.top, b.top) > 0.5) hits.push(`${a.name} / ${b.name}`);
+          }
+          assert.deepEqual(hits, [], `${at}: no control overlaps another`);
+          // The keyboard: Tab reaches the picker, the pill shows a focus ring, an arrow key sets the next level.
+          if (!c.touch && c.width === '100%') {
+            for (let i = 0; i < 25 && !(await picker.evaluate((el: HTMLElement) => el === document.activeElement)); i++) await page.keyboard.press('Tab');
+            assert.equal(await picker.evaluate((el: HTMLElement) => el === document.activeElement), true, `${at}: Tab reaches the picker`);
+            const ring = await pill.evaluate((el: HTMLElement) => { const s = getComputedStyle(el); return { style: s.outlineStyle, width: parseFloat(s.outlineWidth) }; });
+            assert.ok(ring.style !== 'none' && ring.width >= 2, `${at}: the pill shows a focus ring (${JSON.stringify(ring)})`);
+            await page.keyboard.press('ArrowDown');
+            assert.equal(await page.evaluate(() => (window as any).__level), 'mentions', `${at}: ArrowDown sets the next level`);
+            assert.equal(await picker.inputValue(), 'mentions');
+            assert.equal(await pill.locator('svg').getAttribute('data-icon'), 'at-sign', `${at}: and its icon`);
+          }
+          assert.deepEqual(errors, []);
+        } finally { await context.close(); }
+      }
     }
   } finally {
     await browser.close();

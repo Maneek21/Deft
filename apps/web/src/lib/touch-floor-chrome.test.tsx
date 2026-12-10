@@ -44,10 +44,10 @@ test('V20: the chat header\'s pills (the notification level, Catch up, the knowl
   for (const selector of ['.deft-btn', '.deft-control', '.deft-icon-button', '.deft-pill']) assert.ok(selectors.includes(selector), `${selector} in the floor`);
   // Polish2 D1: the header is its own component.
   const chat = read('../components/space-chat-header.tsx');
-  // #769: the notification level's picker is a deft-pill label around its select (it replaced the mute toggle).
-  const picker = chat.indexOf('aria-label={`Notifications for ');
+  // #769: the notification level's picker is a deft-pill icon pill around its select (it replaced the mute toggle).
+  const picker = chat.indexOf('<select');
   assert.ok(picker > 0, 'the notification picker');
-  assert.match(chat.slice(chat.lastIndexOf('<label', picker), picker), /className="[^"]*\bdeft-pill\b/, 'the picker is a deft-pill');
+  assert.match(chat.slice(chat.lastIndexOf('<label', picker), picker), /className="[^"]*\bdeft-pill deft-pill-icon\b/, 'the picker is a deft-pill icon pill');
   for (const label of ['aria-label="Catch up on this space"', "aria-label={showKnowledge ? 'Close knowledge panel' : 'Open knowledge panel'}"]) {
     const at = chat.indexOf(label);
     assert.ok(at > 0, label);

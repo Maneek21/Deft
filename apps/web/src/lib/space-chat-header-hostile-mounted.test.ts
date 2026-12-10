@@ -87,7 +87,7 @@ test('R2: a 560px desktop pane keeps every control inside one 48px row with long
             assert.ok(box.y >= bounds!.y - 0.5 && box.y + box.height <= bounds!.y + bounds!.height + 0.5, `control ${i} stays on the 48px row`);
           }
           const picker = page.getByRole('combobox');
-          assert.match(await picker.getAttribute('aria-label'), dm ? /^Notifications for Fictional/ : /^Notifications for #fictional/);
+          assert.equal(await picker.getAttribute('aria-label'), `${dm ? 'Alerts' : 'Channel alerts'}: Direct mentions only`);
           assert.equal(await picker.inputValue(), 'mentions');
           assert.equal(await page.getByRole('button', { name: 'More channel actions' }).isVisible(), false);
           assert.deepEqual(errors, []);
@@ -249,7 +249,8 @@ async function mountedChat() {
     }));
     await page.goto('https://notification-hostile.example.test/');
     await page.addScriptTag({ content: js });
-    await page.getByRole('combobox', { name: 'Notifications for #cedar-room' }).waitFor();
+    await page.getByRole('heading', { name: 'cedar-room', exact: true }).waitFor();
+    await page.getByRole('combobox', { name: /^Channel alerts: / }).waitFor();
     await page.waitForFunction(() => document.querySelector('select')?.value === 'mentions');
     return { browser, page, errors };
   } catch (error) { await browser.close(); throw error; }
@@ -261,7 +262,8 @@ test('R4/R5: the real chat hydrates each channel/DM preference, round-trips choi
   const { browser, page, errors } = await mountedChat();
   try {
     await page.getByRole('button', { name: 'Visit Birch DM', exact: true }).click();
-    await page.getByRole('combobox', { name: 'Notifications for Nori Reed', exact: true }).waitFor();
+    await page.getByRole('heading', { name: 'Nori Reed', exact: true }).waitFor();
+    await page.getByRole('combobox', { name: /^Alerts: / }).waitFor();
     await waitLevel(page, 'nothing');
     await page.getByRole('button', { name: 'Visit Cedar', exact: true }).click();
     await waitLevel(page, 'mentions');
