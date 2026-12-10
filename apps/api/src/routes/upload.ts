@@ -1,4 +1,5 @@
 import { Hono } from 'hono';
+import { bodyLimit } from 'hono/body-limit';
 import { and, eq, isNull, sql } from 'drizzle-orm';
 import { db } from '../lib/db.js';
 import { attachmentDerivatives, files, messageAttachments, taskAttachments } from '@deft/db/schema';
@@ -23,6 +24,7 @@ import { notADriveFileSql } from '../lib/drive-file-guards.js';
 
 export const uploadRoutes = new Hono();
 export const fileServingRoutes = new Hono();
+export const UPLOAD_MAX_BODY_BYTES = MAX_ATTACHMENT_BYTES + 1024 * 1024;
 
 /** What every document id looks like (they are crypto.randomUUID()); anything else is malformed. */
 const DOCUMENT_ID = /^[A-Za-z0-9_-]{1,200}$/;
@@ -38,7 +40,20 @@ const DOCUMENT_ID = /^[A-Za-z0-9_-]{1,200}$/;
 // outside the content (`in_current` false): editors can fetch the file at
 // once, and everyone who can open the document once a store of it holds the
 // image (lib/document-attachment-access.ts).
-uploadRoutes.post('/', async (c) => {
+uploadRoutes.post(
+  '/',
+  async (c, next) => {
+    const user = c.get('user');
+    if (!user?.id || !user.org_id) {
+      return c.json({ error: 'Authentication required', code: 'NO_TOKEN' }, 401);
+    }
+    return next();
+  },
+  bodyLimit({
+    maxSize: UPLOAD_MAX_BODY_BYTES,
+    onError: (c) => c.json({ error: 'File too large (max 50MB)', code: 'FILE_TOO_LARGE' }, 413),
+  }),
+  async (c) => {
   try {
     const user = c.get('user');
     if (!user?.id || !user.org_id) {

@@ -1,0 +1,295 @@
+/**
+ * Regression test: daily wiki-lint decay must not soft-delete reversed decisions.
+ *
+ * Reversing a decision via PATCH /api/decisions/:id sets confidence=0.2 and
+ * appends 'reversed' to wiki_pages.tags. wiki-lint step 3 soft-deletes pages
+ * with confidence < 0.3, so reversed decisions must be excluded from decay
+ * while the confidence < 0.3 rule stays unchanged for all other pages.
+ *
+ * Run against a disposable DB:
+ *   DATABASE_URL=postgres://postgres:postgres@localhost:5432/deft_test \
+ *   DEFT_TEST_DATABASE_URL=postgres://postgres:postgres@localhost:5432/deft_test \
+ *   pnpm --filter @deft/api exec tsx --test test/wiki-lint-reversed-decisions-db.test.ts
+ */
+import assert from 'node:assert/strict';
+import { randomUUID } from 'node:crypto';
+import { after, mock, test } from 'node:test';
+import { and, eq } from 'drizzle-orm';
+import { Hono } from 'hono';
+import pg from 'pg';
+
+import { wikiPages } from '@deft/db/schema';
+import { closeDb, db } from '../src/lib/db.js';
+import { decisionRoutes } from '../src/routes/decisions.js';
+import { handleWikiLint } from '../src/workers/handlers/wiki-lint.js';
+import { safeTestDatabaseUrl } from './fixtures/safe-test-database.js';
+
+const testDatabaseUrl = safeTestDatabaseUrl();
+const canRun = Boolean(testDatabaseUrl);
+
+after(async () => {
+  await closeDb();
+});
+
+type Fixture = {
+  client: pg.Client;
+  orgId: string;
+  userId: string;
+  app: Hono;
+};
+
+async function withFixture(run: (f: Fixture) => Promise<void>) {
+  assert.ok(testDatabaseUrl, 'disposable DEFT_TEST_DATABASE_URL matching DATABASE_URL is required');
+  const client = new pg.Client({ connectionString: testDatabaseUrl });
+  await client.connect();
+
+  const orgId = randomUUID();
+  const userId = randomUUID();
+
+  const app = new Hono();
+  app.use('*', async (c, next) => {
+    c.set('user', {
+      id: userId,
+      email: `${userId}@wiki-lint.test`,
+      org_id: orgId,
+      role: 'member',
+    } as any);
+    await next();
+  });
+  app.route('/api/decisions', decisionRoutes);
+
+  try {
+    await client.query(
+      'INSERT INTO orgs (id, name, slug) VALUES ($1, $2, $3)',
+      [orgId, `Wiki Lint ${orgId.slice(0, 8)}`, `wiki-lint-${orgId.slice(0, 8)}`],
+    );
+    await client.query(
+      'INSERT INTO users (id, email, name, kind, is_agent, email_verified) VALUES ($1, $2, $3, $4, false, true)',
+      [userId, `${userId}@wiki-lint.test`, 'Wiki Lint Tester', 'human'],
+    );
+    await client.query(
+      'INSERT INTO org_members (id, org_id, user_id, role, is_active) VALUES ($1, $2, $3, $4, true)',
+      [randomUUID(), orgId, userId, 'member'],
+    );
+
+    await run({ client, orgId, userId, app });
+  } finally {
+    try {
+      await client.query('DELETE FROM wiki_ops_log WHERE org_id = $1', [orgId]);
+      await client.query('DELETE FROM wiki_pages WHERE org_id = $1', [orgId]);
+      await client.query('DELETE FROM org_members WHERE org_id = $1', [orgId]);
+      await client.query('DELETE FROM orgs WHERE id = $1', [orgId]);
+      await client.query('DELETE FROM users WHERE id = $1', [userId]);
+    } finally {
+      await client.end();
+    }
+  }
+}
+
+async function insertWikiPage(
+  f: Fixture,
+  opts: {
+    type?: 'decision' | 'fact';
+    title: string;
+    confidence: number;
+    tags?: string[] | null;
+    updatedAt?: Date;
+  },
+): Promise<string> {
+  const id = randomUUID();
+  const updatedAt = opts.updatedAt ?? new Date();
+  await f.client.query(
+    `INSERT INTO wiki_pages
+      (id, org_id, scope, type, title, slug, content, confidence, tags, is_deleted, version, created_at, updated_at)
+     VALUES
+      ($1, $2, 'org', $3, $4, $5, $6, $7, $8, false, 1, $9, $9)`,
+    [
+      id,
+      f.orgId,
+      opts.type ?? 'decision',
+      opts.title,
+      `wiki-lint-${id}`,
+      `Content for ${opts.title}`,
+      opts.confidence,
+      opts.tags === undefined ? [] : opts.tags,
+      updatedAt,
+    ],
+  );
+  return id;
+}
+
+/**
+ * Scope only handleWikiLint's top-level org discovery to the disposable fixture org
+ * so canonical CI seed orgs in deft_test are never modified; every query inside
+ * lintOrg runs unmocked against real Postgres.
+ */
+async function runWikiLintForOrg(orgId: string): Promise<void> {
+  const selectDistinct = db.selectDistinct.bind(db);
+  const stub = mock.method(db, 'selectDistinct', ((...args: any[]) => {
+    const query = (selectDistinct as any)(...args);
+    const from = query.from.bind(query);
+    query.from = (table: unknown) => {
+      const builder = from(table);
+      if (table !== wikiPages) return builder;
+      const where = builder.where.bind(builder);
+      builder.where = (condition: any) => where(and(condition, eq(wikiPages.org_id, orgId)));
+      return builder;
+    };
+    return query;
+  }) as typeof db.selectDistinct);
+
+  try {
+    await handleWikiLint({ id: randomUUID(), name: 'wiki-lint', data: {}, attempts: 0 });
+  } finally {
+    stub.mock.restore();
+  }
+}
+
+test('reversing a decision and running wiki-lint keeps the decision visible and marked reversed', { skip: !canRun, concurrency: false }, async () => {
+  await withFixture(async (f) => {
+    const decisionId = await insertWikiPage(f, {
+      type: 'decision',
+      title: 'Adopt single-region queue first',
+      confidence: 0.9,
+      tags: ['infra'],
+    });
+
+    const patchRes = await f.app.request(`/api/decisions/${decisionId}`, {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ is_reversed: true }),
+    });
+    assert.equal(patchRes.status, 200);
+    const patched = await patchRes.json();
+    assert.equal(patched.is_reversed, true);
+    assert.ok(Math.abs(patched.confidence - 0.2) < 1e-6);
+    assert.ok(patched.tags.includes('reversed'));
+
+    await runWikiLintForOrg(f.orgId);
+
+    const row = (await f.client.query(
+      'SELECT is_deleted, confidence, tags FROM wiki_pages WHERE id = $1',
+      [decisionId],
+    )).rows[0];
+    assert.equal(row.is_deleted, false, 'reversed decision must NOT be soft-deleted by wiki-lint');
+    assert.ok(Math.abs(Number(row.confidence) - 0.2) < 1e-6, 'confidence rule itself stays 0.2');
+    assert.ok(row.tags.includes('reversed'), 'reversed tag remains intact');
+
+    const decayedLogs = (await f.client.query(
+      `SELECT id FROM wiki_ops_log WHERE org_id = $1 AND page_id = $2 AND details->>'issue' = 'decayed'`,
+      [f.orgId, decisionId],
+    )).rows;
+    assert.equal(decayedLogs.length, 0, 'no decayed ops-log entry should be recorded for a reversed decision');
+
+    const getOne = await f.app.request(`/api/decisions/${decisionId}`);
+    assert.equal(getOne.status, 200, 'reversed decision remains readable via GET /api/decisions/:id');
+    const oneBody = await getOne.json();
+    assert.equal(oneBody.is_reversed, true);
+
+    const getList = await f.app.request('/api/decisions');
+    assert.equal(getList.status, 200);
+    const listBody = await getList.json();
+    const listed = listBody.decisions.find((d: any) => d.id === decisionId);
+    assert.ok(listed, 'reversed decision still appears in GET /api/decisions');
+    assert.equal(listed.is_reversed, true);
+  });
+});
+
+test('stale 90+ day reversed decision still survives wiki-lint decay', { skip: !canRun, concurrency: false }, async () => {
+  await withFixture(async (f) => {
+    const oldReversedId = await insertWikiPage(f, {
+      type: 'decision',
+      title: 'Legacy billing vendor choice',
+      confidence: 0.2,
+      tags: ['billing', 'reversed'],
+      updatedAt: new Date(Date.now() - 120 * 24 * 60 * 60 * 1000),
+    });
+
+    await runWikiLintForOrg(f.orgId);
+
+    const row = (await f.client.query(
+      'SELECT is_deleted, tags FROM wiki_pages WHERE id = $1',
+      [oldReversedId],
+    )).rows[0];
+    assert.equal(row.is_deleted, false, 'old reversed decision must not be soft-deleted');
+    assert.ok(row.tags.includes('reversed'));
+  });
+});
+
+test('wiki-lint decay rule remains unchanged for non-reversed pages, NULL tags, non-decision reversed tags, and reactivated decisions', { skip: !canRun, concurrency: false }, async () => {
+  await withFixture(async (f) => {
+    const lowFactId = await insertWikiPage(f, {
+      type: 'fact',
+      title: 'Low confidence fact',
+      confidence: 0.2,
+      tags: [],
+    });
+    const nullTagsFactId = await insertWikiPage(f, {
+      type: 'fact',
+      title: 'Low confidence fact with NULL tags',
+      confidence: 0.2,
+      tags: null,
+    });
+    const nonDecisionTaggedReversedId = await insertWikiPage(f, {
+      type: 'fact',
+      title: 'Non-decision fact tagged reversed',
+      confidence: 0.2,
+      tags: ['reversed'],
+    });
+    const unreversedLowDecisionId = await insertWikiPage(f, {
+      type: 'decision',
+      title: 'Unreversed low confidence decision',
+      confidence: 0.2,
+      tags: [],
+    });
+    const nullTagsDecisionId = await insertWikiPage(f, {
+      type: 'decision',
+      title: 'Unreversed low confidence decision with NULL tags',
+      confidence: 0.2,
+      tags: null,
+    });
+    const boundaryFactId = await insertWikiPage(f, {
+      type: 'fact',
+      title: 'Boundary 0.3 confidence fact',
+      confidence: 0.3,
+      tags: [],
+    });
+    const reactivatedDecisionId = await insertWikiPage(f, {
+      type: 'decision',
+      title: 'Reversed then reactivated decision',
+      confidence: 0.9,
+      tags: [],
+    });
+
+    // Reverse then re-activate via API, then drop confidence to 0.2
+    const revRes = await f.app.request(`/api/decisions/${reactivatedDecisionId}`, {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ is_reversed: true }),
+    });
+    assert.equal(revRes.status, 200);
+    const reactRes = await f.app.request(`/api/decisions/${reactivatedDecisionId}`, {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ is_reversed: false }),
+    });
+    assert.equal(reactRes.status, 200);
+    await f.client.query('UPDATE wiki_pages SET confidence = 0.2 WHERE id = $1', [reactivatedDecisionId]);
+
+    await runWikiLintForOrg(f.orgId);
+
+    const rows = (await f.client.query(
+      'SELECT id, is_deleted FROM wiki_pages WHERE org_id = $1',
+      [f.orgId],
+    )).rows;
+    const byId = new Map(rows.map((r: any) => [r.id as string, Boolean(r.is_deleted)]));
+
+    assert.equal(byId.get(lowFactId), true, 'low-confidence fact must still decay');
+    assert.equal(byId.get(nullTagsFactId), true, 'low-confidence page with NULL tags must still decay');
+    assert.equal(byId.get(nonDecisionTaggedReversedId), true, 'non-decision page tagged reversed must still decay');
+    assert.equal(byId.get(unreversedLowDecisionId), true, 'unreversed decision without reversed tag must still decay');
+    assert.equal(byId.get(nullTagsDecisionId), true, 'unreversed decision with NULL tags must still decay');
+    assert.equal(byId.get(reactivatedDecisionId), true, 'reactivated decision that later drops below 0.3 must decay');
+    assert.equal(byId.get(boundaryFactId), false, 'page at confidence 0.3 boundary must not decay');
+  });
+});

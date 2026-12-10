@@ -79,7 +79,7 @@ test('W2a3-3a: a note promotion proposal requires the visibility space to be in 
   const { resolvePendingActionTargets } = await import('../src/workers/handlers/agent-reply.js');
   const resolved = await resolvePendingActionTargets(orgId, ids.human, spaceId, [{ action: 'note_to_wiki', params: { note_id: crossOrgNoteId } }]);
   assert.equal(resolved.actions.length, 0);
-  assert.match(resolved.warnings.join(' '), /could not find that note/);
+  assert.match(resolved.warnings.join(' '), /cannot be published to Knowledge/);
 });
 
 test('W2a3-3a: a space note proposal may target an archived space the requester belongs to', async (t) => {
