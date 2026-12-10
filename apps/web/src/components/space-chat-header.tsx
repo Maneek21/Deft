@@ -10,19 +10,22 @@
 //   notification level). The Chat and Docs tabs take their own row under the
 //   name.
 // The notification level (#769) is how this channel notifies this person: All
-// messages, Direct mentions only, or Mute.
+// messages, Direct mentions only, or Mute. On a desktop it is an icon pill, the
+// mute toggle's box, with the real select laid invisibly over it.
 // The pins, members and level pills sit in a wrapper that hides on a phone: a
 // `.deft-pill` sets its own display (globals.css, outside the Tailwind layers),
 // so `hidden` on the pill itself never hid it.
 
 import { useRef, useState, type ReactNode } from 'react';
-import { Bell, BellOff, BookOpen, Hash, MoreHorizontal, Pin, Sparkles, Users } from 'lucide-react';
+import { AtSign, Bell, BellOff, BookOpen, Hash, MoreHorizontal, Pin, Sparkles, Users } from 'lucide-react';
 import { AppMenu } from './overlay-primitives';
 
 export type ChatTab = 'chat' | 'docs';
 export type NotifyLevel = 'all' | 'mentions' | 'nothing';
 
 const NOTIFY_LEVELS: ReadonlyArray<readonly [NotifyLevel, string]> = [['all', 'All messages'], ['mentions', 'Direct mentions only'], ['nothing', 'Mute']];
+// The desktop pill's icon is the level.
+const LEVEL_ICONS = { all: [Bell, 'bell'], mentions: [AtSign, 'at-sign'], nothing: [BellOff, 'bell-off'] } as const;
 
 export type SpaceChatHeaderProps = {
   isDm: boolean;
@@ -57,6 +60,8 @@ export function SpaceChatHeader({
   const moreRef = useRef<HTMLButtonElement>(null);
   const [moreOpen, setMoreOpen] = useState(false);
   const isMuted = notifyLevel === 'nothing';
+  const [LevelIcon, levelIcon] = LEVEL_ICONS[notifyLevel];
+  const alerts = `${isDm ? 'Alerts' : 'Channel alerts'}: ${NOTIFY_LEVELS.find(([level]) => level === notifyLevel)?.[1]}`;
   return (
     <>
       {/* Row 1: channel name + topic + tabs (desktop) + actions. On a phone the tabs wrap to their own row. */}
@@ -113,10 +118,8 @@ export function SpaceChatHeader({
         {/* Spacer (desktop: the name keeps its own width) */}
         <div className="hidden flex-1 md:block" />
 
-        {/* Pins, members and the notification level: desktop only; on a phone they are in "More". On a desktop the
-            wrapper adds no box (contents), so each pill is an item of the row: in a narrow pane only the level picker
-            gives way (#769), and the pills keep their room. */}
-        <div data-desktop-actions="" className="hidden md:contents">
+        {/* Pins, members and the notification level: desktop only; on a phone they are in "More". */}
+        <div data-desktop-actions="" className="hidden flex-shrink-0 items-center gap-1.5 md:flex">
           {pinCount > 0 && (
             <button className="deft-pill items-center gap-1"
               style={{ color: 'var(--on-surface-variant)' }}
@@ -137,17 +140,17 @@ export function SpaceChatHeader({
             <span>{memberCount}</span>
           </button>
 
-          {/* Notification level */}
-          {/* .deft-pill does not shrink (flex: 0 0 auto, outside the Tailwind layers), so the style lets this one, down
-              to room for its bell and the select's arrow. */}
-          <label data-muted={isMuted ? 'true' : undefined} className="deft-pill items-center gap-1"
-            style={{ color: isMuted ? 'var(--status-red)' : 'var(--on-surface-variant)', flex: '0 1 auto', minWidth: '4.5rem' }}>
-            {isMuted ? <BellOff size={14} strokeWidth={1.5} /> : <Bell size={14} strokeWidth={1.5} />}
+          {/* Notification level: the mute toggle's box (#769). The select lies invisibly over the pill, so a click
+              anywhere on it opens the list; the pill rings while the select has focus. */}
+          <label data-muted={isMuted ? 'true' : undefined} title={alerts}
+            className="deft-pill deft-pill-icon relative items-center justify-center focus-within:outline-2 focus-within:outline-offset-2 focus-within:outline-[var(--primary-container)]"
+            style={{ color: isMuted ? 'var(--status-red)' : 'var(--on-surface-variant)' }}>
+            <LevelIcon data-icon={levelIcon} size={14} strokeWidth={1.5} />
             <select
-              aria-label={`Notifications for ${isDm ? name : `#${name}`}`}
+              aria-label={alerts}
               value={notifyLevel}
               onChange={(event) => onNotifyLevel(event.target.value as NotifyLevel)}
-              className="min-w-0 truncate bg-transparent text-xs outline-none"
+              className="absolute inset-0 h-full w-full cursor-pointer text-base opacity-0"
             >
               {NOTIFY_LEVELS.map(([level, label]) => <option key={level} value={level}>{label}</option>)}
             </select>
