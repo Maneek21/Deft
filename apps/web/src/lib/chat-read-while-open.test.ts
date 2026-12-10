@@ -240,33 +240,52 @@ test('messages in the same millisecond are all read up to, whatever order they w
 /** The layout's room reader, as wired in layout.tsx: arrivals gated on the visited room, reading on the shown list. */
 function layoutRoomReader(visited: () => string | null) {
   const page = { visibilityState: 'visible', hasFocus: () => true };
+  const clock = { now: 1_000_000 };
   const throughs: string[] = [];
   const events = new EventTarget();
   const openChat = () => { const spaceId = visited(); return spaceId && roomListShown(spaceId) ? spaceId : null; };
   const reader = createLiveReader((key, through) => { throughs.push(`${key}:${through}`); }, () => page, openChat, {
+    now: () => clock.now,
     timers: { setTimeout: () => ({}), clearTimeout: () => undefined },
   });
-  const onMessage = (spaceId: string, id: string) => { if (spaceId === visited()) reader.arrived(spaceId, id); };
+  const onMessage = (spaceId: string, id: string, createdAt?: string) => { if (spaceId === visited()) reader.arrived(spaceId, id, createdAt); };
   const onShown = (event: Event) => { const shown = shownFor(event, 'room'); if (shown && shown.key === visited()) reader.arrived(shown.key, shown.messageId, shown.createdAt); };
   events.addEventListener(CHAT_SHOWN_EVENT, onShown);
   events.addEventListener(CHAT_LIST_SHOWN_EVENT, () => reader.returned());
-  return { throughs, events, reader, onMessage };
+  return { throughs, events, reader, onMessage, idle: (ms: number) => { clock.now += ms; } };
 }
 
 test('a room on its Docs tab reads nothing; what arrived is read when the person goes back to its Chat tab', () => {
-  const { throughs, events, reader, onMessage } = layoutRoomReader(() => 'design');
+  const { throughs, events, reader, onMessage, idle } = layoutRoomReader(() => 'design');
   try {
     setRoomListShown(events, 'design', true);
     setRoomListShown(events, 'design', false); // the Docs tab
-    onMessage('design', 'm1');
-    announceShown(events, { kind: 'room', key: 'design', messageId: 'm2', createdAt: new Date(Date.now() + 1000).toISOString() }); // a reconnect catch-up
+    onMessage('design', 'm1', '2026-12-10T10:00:00.000Z');
+    announceShown(events, { kind: 'room', key: 'design', messageId: 'm2', createdAt: '2026-12-10T10:00:01.000Z' }); // a reconnect catch-up
+    onMessage('design', 'm0', '2026-12-10T09:59:59.000Z'); // an older one announced late
     reader.interacted(); // browsing the documents
     assert.deepEqual(throughs, [], 'the message list is out of sight');
+    idle(ACTIVE_WINDOW_MS + 1);
     // Back to Chat, in the browser's order: the press (an activity) comes before the list is shown.
     reader.interacted();
     assert.deepEqual(throughs, []);
     setRoomListShown(events, 'design', true);
     assert.deepEqual(throughs, ['design:m2'], 'read up to the newest that arrived while hidden');
+  } finally {
+    setRoomListShown(events, 'design', false);
+    reader.dispose();
+  }
+});
+
+test('the list coming back on screen reads nothing for a person who is not at the page', () => {
+  const { throughs, events, reader, onMessage, idle } = layoutRoomReader(() => 'design');
+  try {
+    onMessage('design', 'm1', '2026-12-10T10:00:00.000Z');
+    idle(ACTIVE_WINDOW_MS + 1);
+    setRoomListShown(events, 'design', true); // the room view mounts on an idle screen
+    assert.deepEqual(throughs, []);
+    reader.interacted(); // they are back
+    assert.deepEqual(throughs, ['design:m1']);
   } finally {
     setRoomListShown(events, 'design', false);
     reader.dispose();
