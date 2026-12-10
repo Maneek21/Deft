@@ -48,7 +48,7 @@ type Directory = { calls: number; answered: number; releaseFirst: () => void };
 // The page asks for the directory twice: on mount, and again once it knows the
 // viewer is an admin. Each answer selects the first member. The first answer
 // can be held back so it lands after the second, as on a busy runner.
-async function openMembersPage(viewerRole: 'admin' | 'owner', first: { delayMs?: number; hold?: boolean } = {}) {
+async function openMembersPage(viewerRole: 'admin' | 'owner', first: { delayMs?: number; hold?: boolean; holdDetailOf?: string } = {}) {
   const page = path.join(web, 'src/app/(app)/settings/members/page.tsx');
   const auth = path.join(web, 'src/lib/auth-context.tsx');
   const bundle = await build({
@@ -85,6 +85,9 @@ createRoot(document.getElementById('root')).render(createElement(AuthProvider, n
   const held = new Promise<void>((resolve) => { release = resolve; });
   const directory: Directory = { calls: 0, answered: 0, releaseFirst: () => release() };
   const detailRequests: string[] = [];
+  let releaseDetail = () => {};
+  const detailHeld = new Promise<void>((resolve) => { releaseDetail = resolve; });
+  const detailAnswers: string[] = [];
   try {
     const tab = await browser.newPage();
     tab.setDefaultTimeout(6000);
@@ -110,7 +113,10 @@ createRoot(document.getElementById('root')).render(createElement(AuthProvider, n
       const detail = /^\/api\/members\/([^/]+)\/detail$/.exec(url.pathname);
       if (detail) {
         detailRequests.push(detail[1]);
-        return json({ member: MEMBERS.find((m) => m.id === detail[1]), spaces: [], open_tasks: [], led_projects: [], pending_invites: [], mcp_tokens: [], oauth_grants: [] });
+        if (detail[1] === first.holdDetailOf) await detailHeld;
+        await json({ member: MEMBERS.find((m) => m.id === detail[1]), spaces: [], open_tasks: [], led_projects: [], pending_invites: [], mcp_tokens: [], oauth_grants: [] });
+        detailAnswers.push(detail[1]);
+        return;
       }
       return route.abort();
     });
@@ -120,9 +126,10 @@ createRoot(document.getElementById('root')).render(createElement(AuthProvider, n
       localStorage.setItem('deft-refresh-token', access);
     }, token({ id: 'viewer', org_id: 'org', sid: 'session', jti: 'v1' }));
     await tab.addScriptTag({ content: bundle.outputFiles[0].text });
-    return { browser, tab, directory, detailRequests };
+    return { browser, tab, directory, detailRequests, detailAnswers, releaseDetail: () => releaseDetail() };
   } catch (error) {
     release();
+    releaseDetail();
     await browser.close();
     throw error;
   }
@@ -141,9 +148,9 @@ const shownMember = (tab: any, name: string) => tab.waitForFunction((expected: s
 async function controlsFor(viewerRole: 'admin' | 'owner') {
   const { browser, tab, directory } = await openMembersPage(viewerRole, { delayMs: 400 });
   try {
-    // Start only once both directory answers are in and the page shows the
-    // first member they select, so neither answer moves the selection later.
-    await until(() => directory.calls >= 2 && directory.answered === directory.calls, () => `directory answers: ${directory.answered} of ${directory.calls}`);
+    // Start only once every directory request is answered and the page shows
+    // the first member, so the check never races the page's own start-up.
+    await until(() => directory.calls >= 1 && directory.answered === directory.calls, () => `directory answers: ${directory.answered} of ${directory.calls}`);
     await shownMember(tab, MEMBERS[0].name);
 
     const seen: Record<string, { recovery: boolean; role: boolean; remove: boolean }> = {};
@@ -157,7 +164,8 @@ async function controlsFor(viewerRole: 'admin' | 'owner') {
         if (aside?.querySelector('h3')?.textContent?.trim() !== name) return null;
         const panel = Array.from(aside.querySelectorAll('div.rounded-md')).find((el) => el.textContent?.includes('Admin actions'));
         if (!panel) return null;
-        const labels = Array.from(panel.querySelectorAll('button')).map((button) => button.textContent?.trim());
+        // Only buttons a person can see count.
+        const labels = Array.from(panel.querySelectorAll('button')).filter((button) => button.getClientRects().length > 0).map((button) => button.textContent?.trim());
         return { recovery: labels.includes('Recovery link'), role: labels.includes(roleLabel), remove: labels.includes('Remove') };
       }, { name: m.name, roleLabel: m.role === 'admin' ? 'Admin' : 'Member' });
       seen[m.id] = await controls.jsonValue();
@@ -194,6 +202,28 @@ test('Members page: a late directory answer does not move the member someone pic
     assert.equal(await tab.evaluate(() => document.querySelector('aside h3')?.textContent?.trim()), 'Member Agent');
     assert.deepEqual(detailRequests.slice(asked), []);
   } finally {
+    directory.releaseFirst();
+    await browser.close();
+  }
+});
+
+test('Members page: a late answer for the member someone left does not replace the one they picked', async () => {
+  const { browser, tab, directory, detailAnswers, releaseDetail } = await openMembersPage('owner', { holdDetailOf: 'admin-person' });
+  try {
+    await until(() => directory.calls >= 1 && directory.answered === directory.calls, () => `directory answers: ${directory.answered} of ${directory.calls}`);
+    await shownMember(tab, MEMBERS[0].name);
+    // Admin Person's detail is slow; the person moves on to Member Agent before it arrives.
+    await tab.getByRole('button', { name: /Admin Person/ }).first().click();
+    await tab.getByRole('button', { name: /Member Agent/ }).first().click();
+    await shownMember(tab, 'Member Agent');
+
+    releaseDetail();
+    await until(() => detailAnswers.includes('admin-person'), () => `detail answers: ${detailAnswers.join(', ')}`);
+    await tab.evaluate(() => new Promise((resolve) => setTimeout(resolve, 250)));
+
+    assert.equal(await tab.evaluate(() => document.querySelector('aside h3')?.textContent?.trim()), 'Member Agent');
+  } finally {
+    releaseDetail();
     directory.releaseFirst();
     await browser.close();
   }
