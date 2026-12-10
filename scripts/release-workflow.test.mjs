@@ -115,6 +115,9 @@ test('browser profile rejects missing, unknown and manually overridden decisions
 
 test('release uses the pinned browser profile and checks hydrated code from the immutable image', () => {
   assert.match(workflow, /node scripts\/resolve-release-browser-profile\.mjs --github-output/);
+  assert.match(workflow, /NEXT_PUBLIC_FEATURE_WEB_APP_INSTALL=true/);
+  assert.match(ciWorkflow, /NEXT_PUBLIC_FEATURE_WEB_APP_INSTALL=true/);
+  assert.match(compose, /NEXT_PUBLIC_FEATURE_WEB_APP_INSTALL:\s*\$\{NEXT_PUBLIC_FEATURE_WEB_APP_INSTALL:-false\}/);
   assert.match(workflow, /NEXT_PUBLIC_FEATURE_APPS=\$\{\{ needs\.scope\.outputs\.apps \}\}/);
   assert.match(workflow, /NEXT_PUBLIC_FEATURE_APP_RESOURCE_SYNC=\$\{\{ needs\.scope\.outputs\.resource_sync \}\}/);
   assert.match(workflow, /NEXT_PUBLIC_FEATURE_APP_ATTACHMENT_BROKER=\$\{\{ needs\.scope\.outputs\.attachment_broker \}\}/);
