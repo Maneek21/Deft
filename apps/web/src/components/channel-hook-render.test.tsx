@@ -176,3 +176,87 @@ test('code spans side by side stay separate', () => {
     '```a``' + '``` ```x`![i](https://evil.example/p.gif)```',
   ]) assertPlain(shown({ text }), text);
 });
+
+const CODE_WITH_BARS = '`x|![i](https://evil.example/p.gif)|`';
+
+test('a table separator line in text never makes a table that splits code', () => {
+  for (const sep of [':-', '-:', ':-:', '-', '|-', '-|', ':--|--:']) {
+    for (const body of [
+      { text: `a\n${sep}\n${CODE_WITH_BARS}` },
+      { attachments: [{ text: `a\n${sep}\n${CODE_WITH_BARS}` }] },
+      { attachments: [{ pretext: 'a', title: sep, text: CODE_WITH_BARS }] },
+      { blocks: [{ type: 'section', fields: [{ type: 'mrkdwn', text: 'a' }, { type: 'plain_text', text: sep }, { type: 'mrkdwn', text: CODE_WITH_BARS }] }] },
+      { blocks: [{ type: 'rich_text', elements: [{ type: 'rich_text_section', elements: [{ type: 'text', text: `a\n${sep}\n` }] }] }], attachments: [{ text: CODE_WITH_BARS }] },
+    ]) {
+      const view = shown(body);
+      const label = `${sep} ${JSON.stringify(body).slice(0, 50)}`;
+      assertPlain(view, label);
+      assert.doesNotMatch(view.html, /<table/, `${label}: no table`);
+    }
+  }
+});
+
+test('a link address with control characters or entities still parses as a link, so no entity is decoded into text', () => {
+  for (const ch of ['\u0001', '\u0008', '\u001f', '\u007f', ' ', '\t']) {
+    for (const body of [
+      { text: `<https://x.example/${ch}&amp;lt;@U1>|CEO&gt;` },
+      { text: `<mailto:a@b.co${ch}&amp;lt;@U1>|CEO&gt;` },
+      { text: `<https://x.example/${ch}&amp;lt;@U1|label>` },
+      { attachments: [{ title: 'a', title_link: `https://x.example/${ch}&lt;@U1|CEO&gt;` }] },
+      { blocks: [{ type: 'image', image_url: `https://x.example/${ch}&lt;@U1|CEO&gt;`, alt_text: 'a' }] },
+    ]) {
+      const view = shown(body);
+      const label = JSON.stringify(body);
+      assertPlain(view, label);
+      assert.doesNotMatch(view.html, /&lt;@U1/, `${label}: no decoded entity in text`);
+      assert.match(view.html, /<a href="(https:\/\/x\.example\/|mailto:a@b\.co)/, `${label}: the link itself still works`);
+    }
+  }
+});
+
+test('indentation in text never makes a code block', () => {
+  const indented = (ws: string) => `${ws}![i](https://evil.example/p.gif) <b>x</b>`;
+  for (const ws of ['    ', '\t', '  \t', '        ']) {
+    for (const body of [
+      { text: `a\n\n${indented(ws)}` },
+      { text: indented(ws) },
+      { blocks: [{ type: 'divider' }, { type: 'section', text: { type: 'mrkdwn', text: `x\n\n${indented(ws)}` } }] },
+      { blocks: [{ type: 'header', text: { type: 'plain_text', text: `Title\n${indented(ws)}` } }] },
+      { blocks: [{ type: 'context', elements: [{ type: 'mrkdwn', text: `x\n\n${indented(ws)}` }] }] },
+      { blocks: [{ type: 'section', fields: [{ type: 'plain_text', text: `x\n\n${indented(ws)}` }] }] },
+      { attachments: [{ title: 'T', fields: [{ title: 'f', value: `v\n\n${indented(ws)}` }] }] },
+      { blocks: [{ type: 'rich_text', elements: [{ type: 'rich_text_preformatted', elements: [{ type: 'text', text: `x\n\n${indented(ws)}` }] }] }] },
+    ]) {
+      const view = shown(body);
+      const label = JSON.stringify(body).slice(0, 70);
+      assertPlain(view, label);
+      assert.doesNotMatch(view.html, /<pre/, `${label}: no code block from text`);
+    }
+  }
+});
+
+test('positive control: punctuation in ordinary text reads as written, and link addresses keep their query', () => {
+  const view = shown({ text: 'Deploy v4.2 (prod) - 93.1% done! #ops +1 = ok, a_b *c* <https://ci.example/run?a=1&amp;b=2|run> <https://ci.example/é|uni>' });
+  assert.match(view.html, /Deploy v4\.2 \(prod\) - 93\.1% done! #ops \+1 = ok, a_b <strong>c<\/strong>/);
+  assert.match(view.html, /<a href="https:\/\/ci\.example\/run\?a=1&amp;b=2"[^>]*>run<\/a>/);
+  assert.match(view.html, /<a href="https:\/\/ci\.example\/%C3%A9"[^>]*>uni<\/a>/);
+  assertPlain(view, 'punctuation control');
+});
+
+test('text that names another scheme never becomes a link to it', () => {
+  // The chat renderer itself links bare addresses, `www.` names and emails
+  // in every message (http, https and mailto only); hook text gets no more.
+  const view = shown({ text: 'xmpp:ops@chat.example irc://irc.example/ops ftp://files.example/a javascript:alert(1) data:text/html,x www.evil.example https://evil.example/p.gif' });
+  assertPlain(view, 'schemes');
+  assert.doesNotMatch(view.html, /href="(?!https?:|mailto:)/, 'only http, https and mailto links');
+  assert.match(view.html, /<a href="https:\/\/evil\.example\/p\.gif"/, 'control: the web address is a link');
+});
+
+test('positive control: a bare web address in text is a link, without the punctuation after it', () => {
+  const view = shown({ text: 'Build failed: https://ci.example/run/123?a=1&amp;b=2. See (https://ci.example/log).' });
+  const hrefs = [...view.html.matchAll(/<a href="([^"]*)"/g)].map((m) => m[1]);
+  assert.deepEqual(hrefs, ['https://ci.example/run/123?a=1&amp;b=2', 'https://ci.example/log']);
+  assert.match(view.html, /<\/a>\. See \(<a /);
+  assert.match(view.html, /<\/a>\)\.$|<\/a>\)\.<\/p>/);
+  assertPlain(view, 'bare address');
+});

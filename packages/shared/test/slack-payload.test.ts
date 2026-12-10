@@ -38,7 +38,7 @@ test('mrkdwn emphasis becomes Deft markdown; code stays as it is', () => {
 
 test('Slack links keep http, https and mailto only', () => {
   assert.equal(md({ text: '<https://ci.example/run/7|Run 7> passed' }), '[Run 7](https://ci.example/run/7) passed');
-  assert.equal(md({ text: 'see <https://ci.example/run/7>' }), 'see [https://ci.example/run/7](https://ci.example/run/7)');
+  assert.equal(md({ text: 'see <https://ci.example/run/7>' }), 'see [https://ci\\.example/run/7](https://ci.example/run/7)');
   assert.equal(md({ text: '<mailto:ops@example.test|mail ops>' }), '[mail ops](mailto:ops@example.test)');
   const js = md({ text: '<javascript:alert(1)|x>' })!;
   assert.equal(js, 'x');
@@ -48,11 +48,11 @@ test('Slack links keep http, https and mailto only', () => {
 test('broadcasts, people and channels stay plain text', () => {
   assert.equal(md({ text: '<!channel> <!here> <!everyone>' }), '@channel @here @everyone');
   assert.equal(md({ text: 'ping <@U123|rhea> and <@U456>' }), 'ping @rhea and @U456');
-  assert.equal(md({ text: 'in <#C123|deploys> or <#C999>' }), 'in #deploys or #C999');
+  assert.equal(md({ text: 'in <#C123|deploys> or <#C999>' }), 'in \\#deploys or \\#C999');
 });
 
 test('Slack escapes are undone after the links are read, and the result is still inert', () => {
-  assert.equal(md({ text: 'a &amp; b' }), 'a & b');
+  assert.equal(md({ text: 'a &amp; b' }), 'a \\& b');
   const out = md({ text: '&lt;img src=x onerror=alert(1)&gt; and &lt;@U1|ceo&gt;' })!;
   assertInert(out);
   assert.match(out, /^\\<img/);
@@ -115,8 +115,8 @@ test('blocks: header, section with fields, context, divider, rich_text, image; a
     ],
   })!;
   assert.equal(out, [
-    '### Release 4.2',
-    '**Status:** green\n**Env**\nprod\neu-west',
+    '### Release 4\\.2',
+    '**Status:** green\n**Env**\nprod\neu\\-west',
     '---',
     '*by Rhea · 2 min ago*',
     'notes here',
@@ -145,7 +145,7 @@ test('Grafana-style attachments-only payload', () => {
       fields: [{ title: 'host', value: 'web-3', short: true }, { title: 'value', value: '93.1', short: true }],
     }],
   })!;
-  assert.equal(out, '[\\[Alerting\\] CPU high](https://grafana.example/d/abc?orgId=1)\nCPU above 90% for 5m\n**host**: web-3\n**value**: 93.1');
+  assert.equal(out, '[\\[Alerting\\] CPU high](https://grafana.example/d/abc?orgId=1)\nCPU above 90% for 5m\n**host**: web\\-3\n**value**: 93\\.1');
   assertInert(out);
 });
 
@@ -153,31 +153,31 @@ test('Sentry-style attachments payload with pretext; fallback is used only when 
   const out = md({
     attachments: [{ pretext: 'New issue in *checkout*', title: 'TypeError: x is undefined', title_link: 'https://sentry.example/issues/42/', text: 'app/cart.js in total' }],
   })!;
-  assert.equal(out, 'New issue in **checkout**\n[TypeError: x is undefined](https://sentry.example/issues/42/)\napp/cart.js in total');
+  assert.equal(out, 'New issue in **checkout**\n[TypeError: x is undefined](https://sentry.example/issues/42/)\napp/cart\\.js in total');
   assert.equal(md({ attachments: [{ fallback: 'Only fallback' }] }), 'Only fallback');
 });
 
 test('text and attachments both post, text first', () => {
-  assert.equal(md({ text: 'Deploy done', attachments: [{ text: 'v4.2 to prod' }] }), 'Deploy done\n\nv4.2 to prod');
+  assert.equal(md({ text: 'Deploy done', attachments: [{ text: 'v4.2 to prod' }] }), 'Deploy done\n\nv4\\.2 to prod');
 });
 
 test('a link label or address cannot break out of the markdown link', () => {
   const out = md({ text: '<https://x.example/a)b(c|label](https://evil.example)>' })!;
   assertInert(out);
-  assert.equal(out, '[label\\](https://evil.example)](https://x.example/a%29b%28c)');
+  assert.equal(out, '[label\\]\\(https://evil\\.example\\)](https://x.example/a%29b%28c)');
 });
 
 test('an entity cannot spell a marker the renderer would decode', () => {
   const out = md({ text: '&amp;#91;&amp;#91;deft:person:u1]] and &amp;lt;b&amp;gt;' })!;
   assertInert(out);
-  assert.match(out, /\\&#91;\\&#91;deft/);
+  assert.match(out, /\\&\\#91;\\&\\#91;deft/);
   assert.match(out, /\\&lt;b\\&gt;/);
 });
 
 test('mention trigger literal is broken even in plain prose', () => {
   const out = md({ text: 'attr data-deft-ref-kind here' })!;
   assert.doesNotMatch(out, /data-deft-ref-kind/);
-  assert.match(out, /data-deft-ref/);
+  assert.match(out, /data\\-deft\\-ref/);
 });
 
 test('very large payloads under the body limit convert without overflowing the stack', () => {
@@ -192,3 +192,25 @@ test('very large payloads under the body limit convert without overflowing the s
   assert.equal(md({ text: 'ok '.repeat(1000).trim() }), 'ok '.repeat(1000).trim());
 });
 
+
+test('a huge payload stops converting once it is past the message limit, so it is refused fast and never cut', () => {
+  const field = { type: 'mrkdwn', text: '*bold* _it_ ~gone~ `code` <https://x.example/a|a>' };
+  for (const body of [
+    { blocks: [{ type: 'section', fields: Array(250_000).fill(field) }] },
+    { blocks: [{ type: 'context', elements: Array(250_000).fill(field) }] },
+    { blocks: Array(250_000).fill({ type: 'section', text: field }) },
+    { attachments: [{ fields: Array(250_000).fill({ title: 't', value: field.text }) }] },
+    { attachments: Array(250_000).fill({ text: field.text }) },
+  ]) {
+    const started = performance.now();
+    const out = md(body)!;
+    const took = performance.now() - started;
+    assert.ok(out.length > 10_000, 'the result is over the limit, so the route refuses it');
+    assert.ok(took < 1500, `converted in ${Math.round(took)} ms`);
+  }
+});
+
+test('every markdown punctuation mark in literal text is escaped; plain marks stay readable', () => {
+  assert.equal(md({ text: 'a-b 1. c) #d +e =f |g| {h} $i ^j' }), 'a\\-b 1\\. c\\) \\#d \\+e \\=f \\|g\\| \\{h\\} \\$i \\^j');
+  assert.equal(md({ text: "a/b, c; d? 50% 'q' \"r\" x@y.co: z" }), "a/b, c; d? 50% 'q' \"r\" x@y\\.co: z");
+});
