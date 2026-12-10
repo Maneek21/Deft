@@ -102,10 +102,6 @@ const WEBHOOK_LIMIT_PER_MINUTE = positiveIntFromEnv(
   'DEFT_WEBHOOK_RATE_LIMIT_PER_MINUTE',
   isProduction ? 60 : 600,
 );
-const ICS_LIMIT_PER_MINUTE = positiveIntFromEnv(
-  'DEFT_ICS_RATE_LIMIT_PER_MINUTE',
-  isProduction ? 60 : 600,
-);
 const OAUTH_PUBLIC_LIMITS = resolveOAuthPublicRateLimits();
 
 // General limiters use the same trusted-peer policy as invites.
@@ -279,19 +275,121 @@ export const webhookLimiter = withAuditBypass(rateLimiter({
   }, 429),
 }));
 
-// Per-IP for calendar feed and ICS routes. Public /api/ics/feed/:token
-// requests run before authMiddleware and defaultLimiter, so apply a
-// trusted-peer IP budget here.
-export const icsLimiter = withAuditBypass(rateLimiter({
-  windowMs: 60 * 1000,
-  limit: ICS_LIMIT_PER_MINUTE,
-  standardHeaders: 'draft-7',
-  keyGenerator: ipKey,
-  handler: (c) => c.json({
+type FixedWindowBucket = { windowStart: number; count: number };
+
+export interface IcsFeedRateLimiterOptions {
+  failedIpLimit?: number;
+  tokenLimit?: number;
+  windowMs?: number;
+  maxBuckets?: number;
+  now?: () => number;
+  resolveIp?: (c: Context) => string | Promise<string>;
+}
+
+export interface IcsFeedRateLimiter {
+  middleware: MiddlewareHandler;
+  consumeValidToken: (c: Context, token: string) => Response | null;
+}
+
+function resolvePositiveOption(value: number | undefined, fallback: number): number {
+  return value !== undefined && Number.isSafeInteger(value) && value > 0 ? value : fallback;
+}
+
+function icsRateLimitResponse(c: Context, remainingMs: number): Response {
+  c.header('Retry-After', String(Math.max(1, Math.ceil(remainingMs / 1000))));
+  return c.json({
     error: 'Calendar feed rate limit hit. Retry shortly.',
     code: 'ICS_RATE_LIMITED',
-  }, 429),
-}));
+  }, 429);
+}
+
+function incrementFixedWindowBucket(
+  store: Map<string, FixedWindowBucket>,
+  key: string,
+  nowMs: number,
+  windowMs: number,
+  maxBuckets: number,
+): FixedWindowBucket {
+  const existing = store.get(key);
+  if (existing && nowMs >= existing.windowStart && nowMs - existing.windowStart < windowMs) {
+    existing.count += 1;
+    return existing;
+  }
+  if (existing) store.delete(key);
+  if (store.size >= maxBuckets) {
+    for (const [entryKey, bucket] of store) {
+      if (nowMs < bucket.windowStart || nowMs - bucket.windowStart >= windowMs) {
+        store.delete(entryKey);
+      }
+    }
+    if (store.size >= maxBuckets) {
+      const oldestKey = store.keys().next().value;
+      if (oldestKey !== undefined) store.delete(oldestKey);
+    }
+  }
+  const fresh: FixedWindowBucket = { windowStart: nowMs, count: 1 };
+  store.set(key, fresh);
+  return fresh;
+}
+
+// Public ICS calendar feeds are often polled by shared provider fetchers
+// (Google Calendar, Outlook) across many users from a handful of egress IPs.
+// Count only failed lookups (404) per client IP so valid multi-user fetches
+// from one shared IP are never throttled, and cap valid fetches per hashed
+// feed token so one hot feed cannot flood database queries.
+export function createIcsFeedRateLimiter(options: IcsFeedRateLimiterOptions = {}): IcsFeedRateLimiter {
+  const prod = process.env.NODE_ENV === 'production';
+  const failedIpLimit = resolvePositiveOption(
+    options.failedIpLimit,
+    positiveIntFromEnv('DEFT_ICS_FAILED_IP_RATE_LIMIT_PER_MINUTE', prod ? 60 : 600),
+  );
+  const tokenLimit = resolvePositiveOption(
+    options.tokenLimit,
+    positiveIntFromEnv('DEFT_ICS_TOKEN_RATE_LIMIT_PER_MINUTE', prod ? 30 : 300),
+  );
+  const windowMs = resolvePositiveOption(options.windowMs, 60 * 1000);
+  const maxBuckets = resolvePositiveOption(options.maxBuckets, 4096);
+  const now = options.now ?? Date.now;
+  const resolveIp = options.resolveIp ?? createRateLimitClientKey();
+  const failedByIp = new Map<string, FixedWindowBucket>();
+  const byToken = new Map<string, FixedWindowBucket>();
+
+  const middleware: MiddlewareHandler = async (c, next) => {
+    if (shouldBypassRateLimitForAudit(c)) {
+      await next();
+      return;
+    }
+    const clientKey = await resolveIp(c);
+    const currentNow = now();
+    const existing = failedByIp.get(clientKey);
+    if (existing) {
+      if (currentNow < existing.windowStart || currentNow - existing.windowStart >= windowMs) {
+        failedByIp.delete(clientKey);
+      } else if (existing.count >= failedIpLimit) {
+        return icsRateLimitResponse(c, existing.windowStart + windowMs - currentNow);
+      }
+    }
+    await next();
+    if (c.res.status === 404) {
+      incrementFixedWindowBucket(failedByIp, clientKey, now(), windowMs, maxBuckets);
+    }
+  };
+
+  const consumeValidToken = (c: Context, token: string): Response | null => {
+    if (shouldBypassRateLimitForAudit(c)) return null;
+    const tokenKey = createHash('sha256').update(token).digest('hex');
+    const currentNow = now();
+    const bucket = incrementFixedWindowBucket(byToken, tokenKey, currentNow, windowMs, maxBuckets);
+    if (bucket.count > tokenLimit) {
+      return icsRateLimitResponse(c, bucket.windowStart + windowMs - currentNow);
+    }
+    return null;
+  };
+
+  return { middleware, consumeValidToken };
+}
+
+export const icsFeedLimiter = createIcsFeedRateLimiter();
 
 const oauthLimitResponse = (c: Context) => c.json({
   error: 'temporarily_unavailable',

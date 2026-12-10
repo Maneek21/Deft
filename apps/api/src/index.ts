@@ -144,7 +144,6 @@ import {
   uploadLimiter,
   defaultLimiter,
   webhookLimiter,
-  icsLimiter,
 } from './middleware/rate-limit.js';
 import { githubWebhookRoutes } from './routes/webhooks/github.js';
 import { telemetryRoutes } from './routes/telemetry.js';
@@ -249,9 +248,9 @@ app.use('/api/agent-webhooks/*', webhookLimiter);
 app.route('/api/agent-webhooks', publicAgentWebhookRoutes);
 
 // Public ICS calendar feed. The publish token in the URL is the only
-// credential; mounted before authMiddleware and defaultLimiter, so it
-// carries its own per-IP limiter.
-app.use('/api/ics/*', icsLimiter);
+// credential; mounted before authMiddleware so calendar clients can
+// subscribe without a JWT. Carries its own failed-lookup per-IP and
+// per-token rate limits (routes/ics.ts).
 app.route('/api/ics', icsPublicRoutes);
 
 // Public invite preview/accept. The token travels in the POST body (the link

@@ -148,82 +148,149 @@ test('GitHub webhook route enforces 1MB body limit while preserving 503/401/400/
   }
 });
 
-test('index.ts registers icsLimiter on /api/ics/* before icsPublicRoutes and enforces per-IP limits', async () => {
-  const prevLimit = process.env.DEFT_ICS_RATE_LIMIT_PER_MINUTE;
+test('ICS feed limiter allows many valid feeds from one IP, caps per feed token, and rate-limits failed lookups per IP', async () => {
+  const prevFailed = process.env.DEFT_ICS_FAILED_IP_RATE_LIMIT_PER_MINUTE;
+  const prevToken = process.env.DEFT_ICS_TOKEN_RATE_LIMIT_PER_MINUTE;
   const prevTrusted = process.env.DEFT_INVITE_TRUSTED_PROXIES;
   try {
-    process.env.DEFT_ICS_RATE_LIMIT_PER_MINUTE = '3';
     process.env.DEFT_INVITE_TRUSTED_PROXIES = '';
 
-    const source = await readFile(new URL('../src/index.ts', import.meta.url), 'utf8');
-    const useIndex = source.indexOf("app.use('/api/ics/*', icsLimiter);");
-    const publicRouteIndex = source.indexOf("app.route('/api/ics', icsPublicRoutes);");
-    const authIndex = source.indexOf("app.use('/api/*', authMiddleware);");
-    assert.ok(useIndex !== -1, 'index.ts must register app.use(\'/api/ics/*\', icsLimiter)');
+    const indexSource = await readFile(new URL('../src/index.ts', import.meta.url), 'utf8');
+    const publicRouteIndex = indexSource.indexOf("app.route('/api/ics', icsPublicRoutes);");
+    const authIndex = indexSource.indexOf("app.use('/api/*', authMiddleware);");
     assert.ok(publicRouteIndex !== -1, 'index.ts must mount icsPublicRoutes');
-    assert.ok(useIndex < publicRouteIndex, 'icsLimiter must run before icsPublicRoutes');
     assert.ok(publicRouteIndex < authIndex, 'public ICS routes must stay mounted before authMiddleware');
+    assert.equal(indexSource.includes("app.use('/api/ics/*', icsLimiter);"), false, 'index.ts must not apply a blanket per-IP limit to valid ICS feeds');
 
-    const { icsLimiter } = await import(`../src/middleware/rate-limit.js?icsDirect=${Date.now()}`);
-    assert.equal(typeof icsLimiter, 'function');
+    const { createIcsFeedRateLimiter } = await import('../src/middleware/rate-limit.js');
+    assert.equal(typeof createIcsFeedRateLimiter, 'function');
+
+    let nowMs = 1_700_000_000_000;
+    const limiter = createIcsFeedRateLimiter({
+      failedIpLimit: 3,
+      tokenLimit: 2,
+      now: () => nowMs,
+    });
+
+    const validTokens = new Set(Array.from({ length: 16 }, (_, idx) => `valid-feed-token-${String(idx + 1).padStart(2, '0')}`));
+    let handlerCalls = 0;
+    let expensiveReads = 0;
 
     const app = new Hono();
-    app.use('/api/ics/*', icsLimiter);
-    app.all('/api/ics/*', (c) => c.text('ok'));
-    app.all('/api/ics', (c) => c.text('ok'));
+    app.use('/api/ics/feed/*', limiter.middleware);
+    app.get('/api/ics/feed/:token', (c) => {
+      handlerCalls += 1;
+      const token = c.req.param('token');
+      if (!validTokens.has(token)) {
+        return c.text('Not found', 404);
+      }
+      const limited = limiter.consumeValidToken(c, token);
+      if (limited) return limited;
+      expensiveReads += 1;
+      return c.text(`BEGIN:VCALENDAR\r\nX-TOKEN:${token}\r\nEND:VCALENDAR`, 200);
+    });
 
-    const send = (path: string, peer: string, headers: Record<string, string> = {}) =>
-      app.fetch(new Request(`http://api.test${path}`, { headers }), {
+    const send = (token: string, peer: string, headers: Record<string, string> = {}) =>
+      app.fetch(new Request(`http://api.test/api/ics/feed/${token}`, { headers }), {
         incoming: { socket: { remoteAddress: peer } },
       });
 
-    // Each /api/ics/* path consumes exactly 1 request in the peer's bucket.
-    const paths = ['/api/ics/feed/token-a', '/api/ics/feed/token-b', '/api/ics/subscriptions'];
-    for (let i = 0; i < paths.length; i++) {
-      const res = await send(paths[i], '198.51.100.10');
-      assert.equal(res.status, 200, `peer A request ${i + 1}`);
-      assert.match(res.headers.get('ratelimit') ?? '', new RegExp(`remaining=${3 - (i + 1)}(?:,|;|$)`));
+    // 1. One shared calendar-fetcher IP fetches 15 different valid feeds twice each (30 fetches >> failedIpLimit 3) without any 429.
+    const sharedFetcherIp = '209.85.220.41';
+    for (let round = 0; round < 2; round++) {
+      for (let i = 1; i <= 15; i++) {
+        const token = `valid-feed-token-${String(i).padStart(2, '0')}`;
+        const res = await send(token, sharedFetcherIp);
+        assert.equal(res.status, 200, `shared IP round ${round + 1} feed ${i} must succeed`);
+      }
     }
+    assert.equal(expensiveReads, 30);
 
-    // 4th request from peer A hits 429, even when rotating X-Forwarded-For / X-Real-IP without trusted proxies.
-    const limited = await send('/api/ics/feed/token-c', '198.51.100.10', {
-      'x-forwarded-for': '203.0.113.99',
-      'x-real-ip': '203.0.113.99',
-    });
-    assert.equal(limited.status, 429);
-    assert.deepEqual(await limited.json(), {
+    // 2. A 3rd fetch for valid-feed-token-01 hits the per-token cap (429) without running the expensive read,
+    //    even from a different IP, and does NOT block other valid feeds from the shared IP.
+    const tokenLimitedSameIp = await send('valid-feed-token-01', sharedFetcherIp);
+    assert.equal(tokenLimitedSameIp.status, 429);
+    assert.deepEqual(await tokenLimitedSameIp.json(), {
       error: 'Calendar feed rate limit hit. Retry shortly.',
       code: 'ICS_RATE_LIMITED',
     });
+    assert.ok(Number(tokenLimitedSameIp.headers.get('retry-after')) >= 1);
 
-    // Root /api/ics path from the same peer also shares the bucket.
-    const limitedRoot = await send('/api/ics', '198.51.100.10');
-    assert.equal(limitedRoot.status, 429);
+    const tokenLimitedOtherIp = await send('valid-feed-token-01', '198.51.100.77');
+    assert.equal(tokenLimitedOtherIp.status, 429);
+    assert.equal(expensiveReads, 30);
 
-    // Independent peer IP keeps its own full budget.
-    const otherPeer = await send('/api/ics/feed/token-a', '198.51.100.20');
-    assert.equal(otherPeer.status, 200);
-    assert.match(otherPeer.headers.get('ratelimit') ?? '', /remaining=2(?:,|;|$)/);
+    const otherValidFromSharedIp = await send('valid-feed-token-16', sharedFetcherIp);
+    assert.equal(otherValidFromSharedIp.status, 200);
+    assert.equal(expensiveReads, 31);
 
-    // Trusted proxy mode isolates forwarded client IPs.
-    process.env.DEFT_ICS_RATE_LIMIT_PER_MINUTE = '1';
+    // 3. A stream of bad tokens (404) from one IP hits 429 after failedIpLimit,
+    //    blocks before the handler runs, and ignores spoofed forwarded headers without trusted proxies.
+    const noisyPeer = '198.51.100.10';
+    for (let i = 1; i <= 3; i++) {
+      const badRes = await send(`missing-token-${i}-000000`, noisyPeer);
+      assert.equal(badRes.status, 404, `bad token ${i} should return 404`);
+    }
+    const callsBeforeBlock = handlerCalls;
+    const blockedBad = await send('missing-token-4-000000', noisyPeer, {
+      'x-forwarded-for': '203.0.113.99',
+      'x-real-ip': '203.0.113.99',
+    });
+    assert.equal(blockedBad.status, 429);
+    assert.deepEqual(await blockedBad.json(), {
+      error: 'Calendar feed rate limit hit. Retry shortly.',
+      code: 'ICS_RATE_LIMITED',
+    });
+    assert.equal(handlerCalls, callsBeforeBlock, 'blocked IP must be rejected before reaching the handler');
+
+    // Once an IP is blocked by failed lookups, even a valid token from that IP is rejected before DB lookup.
+    const blockedValid = await send('valid-feed-token-16', noisyPeer);
+    assert.equal(blockedValid.status, 429);
+    assert.equal(handlerCalls, callsBeforeBlock);
+
+    // A different IP is unaffected.
+    const cleanPeer = await send('valid-feed-token-16', '198.51.100.20');
+    assert.equal(cleanPeer.status, 200);
+
+    // 4. Advancing the clock past the 60s window resets both per-IP failure and per-token buckets.
+    nowMs += 60_000;
+    assert.equal((await send('valid-feed-token-01', sharedFetcherIp)).status, 200);
+    assert.equal((await send('valid-feed-token-16', noisyPeer)).status, 200);
+
+    // 5. Trusted proxy mode isolates forwarded client IPs behind a configured proxy.
     process.env.DEFT_INVITE_TRUSTED_PROXIES = '10.0.0.1';
-    const { icsLimiter: trustedIcsLimiter } = await import(`../src/middleware/rate-limit.js?icsProxy=${Date.now()}`);
+    const proxyLimiter = createIcsFeedRateLimiter({ failedIpLimit: 1, tokenLimit: 5, now: () => nowMs });
     const proxyApp = new Hono();
-    proxyApp.use('/api/ics/*', trustedIcsLimiter);
-    proxyApp.all('/api/ics/*', (c) => c.text('ok'));
+    proxyApp.use('/api/ics/feed/*', proxyLimiter.middleware);
+    proxyApp.get('/api/ics/feed/:token', (c) => c.text('Not found', 404));
 
     const proxySend = (clientIp: string) =>
-      proxyApp.fetch(new Request('http://api.test/api/ics/feed/token-a', {
+      proxyApp.fetch(new Request('http://api.test/api/ics/feed/bad-token-00000000', {
         headers: { 'x-forwarded-for': clientIp },
       }), { incoming: { socket: { remoteAddress: '10.0.0.1' } } });
 
-    assert.equal((await proxySend('203.0.113.1')).status, 200);
+    assert.equal((await proxySend('203.0.113.1')).status, 404);
     assert.equal((await proxySend('203.0.113.1')).status, 429);
-    assert.equal((await proxySend('203.0.113.2')).status, 200);
+    assert.equal((await proxySend('203.0.113.2')).status, 404);
+
+    // 6. Real createIcsPublicRoutes enforces the failed-lookup limiter on /feed/:token.
+    process.env.DEFT_INVITE_TRUSTED_PROXIES = '';
+    const { createIcsPublicRoutes } = await import('../src/routes/ics.js');
+    assert.equal(typeof createIcsPublicRoutes, 'function');
+    const realRoutesApp = new Hono();
+    realRoutesApp.route('/api/ics', createIcsPublicRoutes(createIcsFeedRateLimiter({ failedIpLimit: 2, tokenLimit: 2, now: () => nowMs })));
+    const sendShort = (peer: string) =>
+      realRoutesApp.fetch(new Request('http://api.test/api/ics/feed/short'), {
+        incoming: { socket: { remoteAddress: peer } },
+      });
+    assert.equal((await sendShort('198.51.100.55')).status, 404);
+    assert.equal((await sendShort('198.51.100.55')).status, 404);
+    assert.equal((await sendShort('198.51.100.55')).status, 429);
   } finally {
-    if (prevLimit === undefined) delete process.env.DEFT_ICS_RATE_LIMIT_PER_MINUTE;
-    else process.env.DEFT_ICS_RATE_LIMIT_PER_MINUTE = prevLimit;
+    if (prevFailed === undefined) delete process.env.DEFT_ICS_FAILED_IP_RATE_LIMIT_PER_MINUTE;
+    else process.env.DEFT_ICS_FAILED_IP_RATE_LIMIT_PER_MINUTE = prevFailed;
+    if (prevToken === undefined) delete process.env.DEFT_ICS_TOKEN_RATE_LIMIT_PER_MINUTE;
+    else process.env.DEFT_ICS_TOKEN_RATE_LIMIT_PER_MINUTE = prevToken;
     if (prevTrusted === undefined) delete process.env.DEFT_INVITE_TRUSTED_PROXIES;
     else process.env.DEFT_INVITE_TRUSTED_PROXIES = prevTrusted;
   }
