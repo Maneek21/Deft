@@ -5,6 +5,7 @@ import { Hono } from 'hono';
 import { eq, and, desc, sql, lt, gt, inArray, or } from 'drizzle-orm';
 import { db } from '../lib/db.js';
 import { documentTextParamsForViewer } from '../lib/document-draft-params.js';
+import { mentionPreviewTexts } from '../lib/mention-preview-text.js';
 import {
   notifications,
   spaces,
@@ -362,9 +363,16 @@ inboxRoutes.get('/', async (c) => {
     // Recheck the page's notifications last, after the other queries above.
     const pageNotificationIds = items.flatMap((item) => item.source === 'notification' ? [item.id.slice('notif:'.length)] : []);
     const stillVisible = await currentlyVisibleNotificationIds(user, pageNotificationIds);
+    const visibleItems = items.filter((item) => item.source !== 'notification' || stillVisible.has(item.id.slice('notif:'.length)));
+    // A mention stored as `[[deft:kind:id]]` in a notification's body or a DM's
+    // last message is shown as the name this reader may be told, or its kind.
+    const bodies = await mentionPreviewTexts({ orgId: user.org_id, userId: user.id }, visibleItems.map((item) => item.body));
 
     return c.json({
-      items: items.filter((item) => item.source !== 'notification' || stillVisible.has(item.id.slice('notif:'.length))),
+      items: visibleItems.map((item, at) => {
+        const body = bodies[at] ?? null;
+        return item.dm ? { ...item, body, dm: { ...item.dm, last_message_preview: body } } : { ...item, body };
+      }),
       unread_count: unreadCount,
       has_more: nextCursor !== null,
       next_cursor: nextCursor,

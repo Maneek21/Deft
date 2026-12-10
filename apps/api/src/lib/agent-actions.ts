@@ -54,6 +54,7 @@ import { clientSafeErrorMessage } from './client-safe-error.js';
 import { authorizeNativeActionTarget } from './agent-action-visibility.js';
 import {
   createNoteDocument, logDeprecatedNoteTool, noteContentJson, noteToolError, omitExecutedToolContent,
+  NOTE_TO_WIKI_ACTION, NOTE_TO_WIKI_REFUSAL, noteToWikiApprovedBy,
   promotableNoteDocument, readCanvasDocument, readNoteDocument, searchNoteDocuments, WRITE_CANVAS_RETIRED_ERROR,
 } from './legacy-notes.js';
 import { DOCUMENT_EDIT_ACTION, executeDocumentEditAction } from './document-suggestions.js';
@@ -1577,6 +1578,12 @@ export async function executeAction(
      * write (fix round 1, I4).
      */
     documentEdit?: DirectDocumentEdit;
+    /**
+     * Set only by an approval's execution (executeClaimedApproval): who
+     * approved this run. note_to_wiki publishes only under a known approval
+     * (noteToWikiApprovedBy, lib/legacy-notes.ts).
+     */
+    approvedByUserId?: string | null;
   },
 ): Promise<{ success: boolean; result: any; error?: string }> {
   // write_canvas is retired (CONN-A1): a row queued before it was, approved
@@ -3381,9 +3388,17 @@ export async function executeAction(
           : 'fact';
         if (!noteId) return { success: false, result: null, error: 'note_id is required' };
 
+        // Checked now, as the requester, whenever the card was stored: a card
+        // from before the rule was narrowed follows today's rule.
         const note = await promotableNoteDocument(orgId, userId, noteId);
         if (!note) {
-          return { success: false, result: null, error: 'Note not found or not visible to caller' };
+          return { success: false, result: null, error: NOTE_TO_WIKI_REFUSAL };
+        }
+        // And only under an approval: the requester's own, or one given in
+        // their place by a reviewer who can open the document themselves,
+        // checked now. The same answer, so it tells nothing more.
+        if (!(await noteToWikiApprovedBy(orgId, userId, options?.approvedByUserId, note.id))) {
+          return { success: false, result: null, error: NOTE_TO_WIKI_REFUSAL };
         }
 
         // Build a unique slug from the title.
@@ -3694,6 +3709,11 @@ async function executeActionDirectLocked(
       requiresFreshApproval = true;
     }
   }
+  // note_to_wiki publishes to the whole workspace, so it never runs here,
+  // whoever calls and whatever they decided: it is stored as a full-review
+  // card for its requester and nothing is published (always-ask,
+  // lib/agent-approval.ts). The callers gate it too; this holds for any new one.
+  if (action === NOTE_TO_WIKI_ACTION) requiresFreshApproval = true;
   if (requiresFreshApproval) effectiveApprovalTier = mandatoryApprovalTier(action, effectiveApprovalTier, params, liveAnnotations);
 
   const actionValues = {

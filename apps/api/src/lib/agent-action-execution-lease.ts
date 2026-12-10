@@ -398,6 +398,8 @@ export async function executeClaimedApproval(
   lease: DbAdvisoryLease = HELD_LEASE,
 ): Promise<OwnedExecutionOutcome> {
   // The executor receives the ORIGINAL proposer's user id, never the approver's.
+  // The approver goes beside it, for the one action that asks who approved
+  // (note_to_wiki, which a recovery never runs again).
   // A test failure switch (operator-only, off by default) fails it without running it.
   const execResult = forcedApprovalFailure(row) ?? await executeAction(
     row.id,
@@ -407,6 +409,7 @@ export async function executeClaimedApproval(
     row.user_id,
     {
       agentEmployeeId: row.agent_employee_id ?? undefined,
+      approvedByUserId: row.approved_by_user_id,
       // A bulk create a person proposed with their own MCP token runs as that
       // person, as it does when the approval resolver executes it. The app's
       // agent access setting is for Defty and agent employees.
