@@ -1,6 +1,7 @@
 'use client';
 
 import { useRef, useEffect, useMemo, useState } from 'react';
+import Link from 'next/link';
 import { api } from '@/lib/api';
 import { useAuth } from '@/lib/auth-context';
 import { Clock, KeyRound, Loader2, Save, X } from 'lucide-react';
@@ -409,6 +410,11 @@ export default function ProfileSettingsPage() {
                   </label>
                   <BrowserNotificationSettings />
                 </div>
+                <p className="min-w-0 text-[12px] md:col-span-2">
+                  <Link href="/settings/documents#agent-edits" className="font-medium underline-offset-2 hover:underline" style={{ color: 'var(--primary)' }}>
+                    Agent edits to shared documents moved to Settings › Documents.
+                  </Link>
+                </p>
                 <label className="flex items-center justify-between gap-3 rounded-lg px-3 py-3 md:col-span-2" style={{ background: 'var(--surface-container-low)', border: '1px solid var(--border)' }}>
                   <span>
                     <span className="block text-[13px] font-medium" style={{ color: 'var(--foreground)' }}>Show read receipts</span>

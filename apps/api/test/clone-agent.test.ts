@@ -12,7 +12,7 @@ import assert from 'node:assert/strict';
 import { eq, inArray, and } from 'drizzle-orm';
 import {
   db, agentEmployees, agentEmployeeSkills, agentEmployeeTemplates, skills,
-  orgs, users, orgMembers,
+  orgs, users, orgMembers, spaceMembers,
 } from '@deft/db';
 import { agentEmployeeRoutes } from '../src/routes/agent-employees.js';
 import { Hono } from 'hono';
@@ -79,8 +79,16 @@ before(async () => {
 
 afterEach(async () => {
   if (cloneIds.length > 0) {
+    // Since M8 each clone has its own agent user, membership and rooms.
+    const cloneUsers = (await db.select({ user_id: agentEmployees.user_id }).from(agentEmployees)
+      .where(inArray(agentEmployees.id, cloneIds))).map((row) => row.user_id);
     await db.delete(agentEmployeeSkills).where(inArray(agentEmployeeSkills.agent_employee_id, cloneIds));
     await db.delete(agentEmployees).where(inArray(agentEmployees.id, cloneIds));
+    if (cloneUsers.length > 0) {
+      await db.delete(spaceMembers).where(inArray(spaceMembers.user_id, cloneUsers));
+      await db.delete(orgMembers).where(inArray(orgMembers.user_id, cloneUsers));
+      await db.delete(users).where(inArray(users.id, cloneUsers));
+    }
     cloneIds.length = 0;
   }
   if (templateIds.length > 0) {
@@ -114,6 +122,11 @@ test('POST /:id/clone duplicates the employee with a fresh slug + copies skills'
 
   assert.equal(body.employee.name, 'B31 Source (copy)');
   assert.match(body.employee.slug, /-copy$/);
+
+  // M8: its own agent user, not its source's.
+  const [sourceRow] = await db.select({ user_id: agentEmployees.user_id }).from(agentEmployees).where(eq(agentEmployees.id, sourceEmployeeId));
+  const [cloneRow] = await db.select({ user_id: agentEmployees.user_id }).from(agentEmployees).where(eq(agentEmployees.id, body.employee.id));
+  assert.notEqual(cloneRow!.user_id, sourceRow!.user_id);
 
   // Skills copied
   const skillRows = await db

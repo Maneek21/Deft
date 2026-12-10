@@ -20,6 +20,7 @@ import { resolveReasonProvider, type ResolvedReasonProvider } from './org-ai-con
 import { enqueue, QUEUE_NAMES, type QueueExecutor } from './queues.js';
 import { loadThreadFollowContext, shouldFollowThread } from './defty-thread-follow.js';
 import { isPrivateDeftySpace } from './app-private-defty-message-guard.js';
+import { isAgentSilentNotice } from './message-notice.js';
 import { claimDeftyReplySlot } from './defty-reply-guard.js';
 import { getIO } from '../socket.js';
 import { normalizePlainAgentMentions } from './agent-mention-normalization.js';
@@ -193,6 +194,8 @@ export type DeftyWakeInput = {
   content: string;
   mentionedUserIds: string[];
   parentId?: string | null;
+  /** A notice the post records (message-notice.ts): Defty never wakes for one. */
+  notice?: string | null;
 };
 
 export type DeftyWakePlan = {
@@ -223,6 +226,8 @@ async function resolveDeftyProvider(orgId: string) {
  */
 export async function planDeftyWake(input: DeftyWakeInput): Promise<DeftyWakePlan> {
   const none: DeftyWakePlan = { explicit: false, followSpaceType: null, providerReason: null, providerReady: false, orgName: 'Unknown' };
+  // A notice (`/note`'s card) records what someone did; it asks Defty nothing, in a DM, by mention or in a thread.
+  if (isAgentSilentNotice(input.notice)) return none;
   if (await isPrivateDeftySpace(input.orgId, input.spaceId)) return none;
   const explicit = await resolveExplicitDeftyWake(input);
   if (!explicit) {
@@ -296,7 +301,7 @@ export async function enqueueDeftyWake(
       const followed = await shouldFollowThread({
         orgId: input.orgId, spaceId: input.spaceId, triggerMessageId: input.messageId,
         spaceType, parentId,
-        authorId: input.userId, content: input.content, mentionsHuman: humanMentions.length > 0,
+        authorId: input.userId, content: input.content, mentionsHuman: humanMentions.length > 0, notice: input.notice ?? null,
       }, {
         loadContext: (value) => loadThreadFollowContext(value, savepoint),
       });

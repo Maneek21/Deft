@@ -53,7 +53,7 @@ export default function ConfirmDialog({
           <button
             onClick={onConfirm}
             className="rounded-lg px-4 py-2 text-[0.8125rem] font-medium text-white focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--primary-container)]"
-            style={{ background: danger ? 'var(--danger)' : 'var(--accent-fill)' }}
+            style={{ background: danger ? 'var(--danger-fill)' : 'var(--accent-fill)' }}
           >
             {confirmLabel}
           </button>

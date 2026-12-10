@@ -303,3 +303,37 @@ test('toolPolicy none returns a grounded draft on the real standup request', asy
   assert.equal(response.text, draft);
   assert.deepEqual(counters, { installed: 0, mcp: 0, execute: 0, retrieve: 0 });
 });
+
+test('A1: a model\'s write_canvas call gets the retired tool result naming edit_document, before any executor, and queues nothing', async () => {
+  const canvasCall = { content: 'Rewrite the team canvas', orgId, userId, orgName: 'Tool policy org', maxIterations: 2, skipVerification: true };
+  for (const mode of ['chat_mention', 'background'] as const) {
+    // The same turn with no tool call: what the run reaches the executor for anyway (the Module discovery prefetch).
+    for (const key of Object.keys(counters) as Array<keyof typeof counters>) counters[key] = 0;
+    nextResponses = [{ content: [{ type: 'text', text: 'Nothing to do.' }], stop_reason: 'end_turn' }];
+    await runAgentQuery({ ...canvasCall, mode });
+    const baseline = counters.execute;
+
+    providerCalls.length = 0;
+    for (const key of Object.keys(counters) as Array<keyof typeof counters>) counters[key] = 0;
+    nextResponses = [
+      toolUse('write_canvas', { space_name: 'team', title: 'Canvas', content: 'Rewritten canvas' }),
+      { content: [{ type: 'text', text: 'I will use edit_document.' }], stop_reason: 'end_turn' },
+    ];
+    const response = await runAgentQuery({ ...canvasCall, mode });
+    assert.ok(!providerCalls[0]!.tools.some((tool) => tool.name === 'write_canvas'), `${mode}: the model is not offered write_canvas`);
+    const results = (providerCalls[1]?.messages as Array<{ role: string; content: unknown }> | undefined ?? [])
+      .flatMap((message) => (message.role === 'user' && Array.isArray(message.content) ? message.content as Array<Record<string, any>> : []))
+      .filter((block) => block.type === 'tool_result' && block.tool_use_id === 'tu-write_canvas');
+    assert.equal(results.length, 1, `${mode}: the model gets one tool result`);
+    assert.equal(results[0]!.is_error, true, mode);
+    const { result } = JSON.parse(String(results[0]!.content)) as { result: { code?: string; error?: string } };
+    assert.equal(result.code, 'TOOL_RETIRED', `${mode}: ${JSON.stringify(result)}`);
+    assert.match(result.error ?? '', /edit_document/, mode);
+    assert.equal(counters.execute, baseline, `${mode}: the call never reached the tool executor`);
+    assert.deepEqual(response.pendingActions, [], `${mode}: no agent_actions row is queued`);
+    const calls = response.executedActions.filter((action: { action: string }) => action.action === 'write_canvas');
+    assert.deepEqual(calls.map((action: { actionId: unknown; success: boolean }) => [action.actionId, action.success]), [[null, false]],
+      `${mode}: recorded as a refused call, with no action row`);
+    assert.ok(!JSON.stringify([response.assistantBlocks, response.executedActions]).includes('Rewritten canvas'), `${mode}: the run keeps no canvas text`);
+  }
+});

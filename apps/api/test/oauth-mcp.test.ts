@@ -53,12 +53,15 @@ const PRIVATE_PROOF = `PRIVATE-OAUTH-MCP-PROOF-${TEST_ID}`;
 const TEAM_ID = `oauth-mcp-team-${TEST_ID}`;
 const TEAM_HANDLE = `oauth-mcp-salsa-ops-${TEST_ID.slice(0, 8)}`;
 const NOTE_ID = `oauth-mcp-note-${TEST_ID}`;
+// note_update writes the note's document without a live server (F15).
+process.env.DEFT_DOCUMENTS_LIVE ??= 'off';
 const EVENT_ID = `oauth-mcp-event-${TEST_ID}`;
 const NOTIFICATION_ID = `oauth-mcp-notification-${TEST_ID}`;
 const APPROVAL_ID = `oauth-mcp-approval-${TEST_ID}`;
 const ATTENTION_ID = `oauth-mcp-attention-${TEST_ID}`;
 
 let testApp: Hono;
+let sheetId = '';
 let helpers: typeof import('../src/lib/oauth-mcp.js');
 
 async function withClient<T>(fn: (client: pg.Client) => Promise<T>): Promise<T> {
@@ -106,6 +109,10 @@ async function cleanup() {
     await client.query(`DELETE FROM wiki_ops_log WHERE org_id = $1`, [ORG_ID]);
     await client.query(`DELETE FROM wiki_page_versions WHERE page_id IN (SELECT id FROM wiki_pages WHERE org_id = $1)`, [ORG_ID]);
     await client.query(`DELETE FROM wiki_pages WHERE org_id = $1`, [ORG_ID]);
+    for (const table of ['attention_events', 'attention_items', 'notifications', 'doc_favorites', 'note_document_map', 'document_attachments',
+      'document_spreadsheets', 'document_versions', 'document_shares', 'documents', 'doc_folders', 'drive_members', 'drives']) {
+      await client.query(`DELETE FROM ${table} WHERE org_id = $1`, [ORG_ID]).catch(() => undefined);
+    }
     await client.query(`DELETE FROM note_versions WHERE note_id IN (SELECT id FROM notes WHERE org_id = $1)`, [ORG_ID]);
     await client.query(`DELETE FROM notes WHERE org_id = $1`, [ORG_ID]);
     await client.query(`DELETE FROM agent_employees WHERE org_id = $1`, [ORG_ID]);
@@ -320,6 +327,17 @@ async function seedWorkspace() {
        VALUES ($1, $2, $3, 'OAuth MCP operator note', '<p>Headless operating note</p>', 'private')`,
       [NOTE_ID, ORG_ID, USER_ID],
     );
+    // The notes move (F14): the note is a document in its author's My drive (here keeping the note's id), mapped.
+    // The note tools read documents since F15.
+    await client.query(`INSERT INTO drives (id, org_id, name, kind, owner_user_id, created_by) VALUES ($1, $2, 'My drive', 'personal', $3, $3)`,
+      [`${NOTE_ID}-drive`, ORG_ID, USER_ID]);
+    await client.query(`INSERT INTO drive_members (id, org_id, drive_id, principal_type, principal_id, role) VALUES ($1, $2, $3, 'user', $4, 'full')`,
+      [`${NOTE_ID}-owner`, ORG_ID, `${NOTE_ID}-drive`, USER_ID]);
+    await client.query(`INSERT INTO documents (id, org_id, drive_id, title, content_json, content_text, created_by)
+      VALUES ($1, $2, $3, 'OAuth MCP operator note', '{"type":"doc","content":[{"type":"paragraph","content":[{"type":"text","text":"Headless operating note"}]}]}'::jsonb,
+        'Headless operating note', $4)`, [NOTE_ID, ORG_ID, `${NOTE_ID}-drive`, USER_ID]);
+    await client.query(`INSERT INTO note_document_map (id, org_id, source_type, source_id, target_type, target_id)
+      VALUES ($1, $2, 'note', $3, 'document', $3)`, [`${NOTE_ID}-map`, ORG_ID, NOTE_ID]);
     await client.query(
       `INSERT INTO events (id, org_id, source, event_type, title, body, actor, timestamp, metadata, user_id)
        VALUES ($1, $2, 'native', 'calendar_event', 'OAuth MCP operating review', 'Review headless parity', 'OAuth MCP User', now() + interval '2 days',
@@ -351,6 +369,15 @@ before(async () => {
   await seedWorkspace();
 
   helpers = await import('../src/lib/oauth-mcp.js');
+  const documentsLib = await import('../src/lib/documents.js');
+  const sheet = await documentsLib.createDocument({
+    orgId: ORG_ID,
+    userId: USER_ID,
+    driveId: `${NOTE_ID}-drive`,
+    kind: 'spreadsheet',
+    title: 'OAuth MCP sheet',
+  });
+  sheetId = sheet.id;
   const routes = await import('../src/routes/oauth-mcp.js');
   const mcp = await import('../src/routes/mcp-server-v1.js');
 
@@ -1276,6 +1303,11 @@ test('OAuth tools/list read catalog only advertises callable tools', async () =>
     project_progress: { project_id: PROJECT_ID },
     team_workload: { days: 7 },
     workspace_capabilities: {},
+    // M8: the document tools read:workspace advertises (the operator note is a document in the user's My drive).
+    document_search: { query: 'operating', limit: 5 },
+    document_get: { document_id: NOTE_ID },
+    sheet_read_range: { document_id: sheetId },
+    drive_list: {},
     note_list: { limit: 5 },
     note_get: { note_id: NOTE_ID },
     calendar_list: { limit: 5 },
@@ -1332,9 +1364,21 @@ test('OAuth operational profile can run reversible owner workflows with receipts
   const firstNote = await call('note_create', noteArgs);
   const replayedNote = await call('note_create', noteArgs);
   assert.equal(replayedNote.note.id, firstNote.note.id, 'fallback dedupe replays an identical create intent');
-  assert.match(firstNote.url, /^\/notes\?note=/);
-  const updatedNote = await call('note_update', { note_id: firstNote.note.id, content: '<p>Updated operating record</p>', idempotency_key: `note-update-${TEST_ID}` });
-  assert.equal(updatedNote.note.version, 2);
+  // Notes are documents since F15: the link is the document's.
+  assert.match(firstNote.url, /^\/d\//);
+  // M8 fix round 1 (I4): note_update's content goes through document_edit's landing rules. The workspace is
+  // Conservative by default, where it would wait as a suggestion; on Standard, with nobody else in the note, the
+  // owner's default setting puts it straight in.
+  await withClient((client) => client.query(`UPDATE orgs SET trust_level = 'standard' WHERE id = $1`, [ORG_ID]));
+  let updatedNote: any;
+  try {
+    updatedNote = await call('note_update', { note_id: firstNote.note.id, content: '<p>Updated operating record</p>', idempotency_key: `note-update-${TEST_ID}` });
+  } finally {
+    await withClient((client) => client.query(`UPDATE orgs SET trust_level = 'conservative' WHERE id = $1`, [ORG_ID]));
+  }
+  assert.equal(updatedNote.updated, true);
+  assert.equal(updatedNote.landing, 'direct');
+  assert.match(updatedNote.note.content, /Updated operating record/);
 
   const start = new Date(Date.now() + 5 * 24 * 60 * 60 * 1000);
   const end = new Date(start.getTime() + 45 * 60 * 1000);
