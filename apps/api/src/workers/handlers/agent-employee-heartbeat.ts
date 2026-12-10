@@ -18,6 +18,7 @@ import {
   agentHeartbeatTurns,
 } from '@deft/db/schema';
 import { eq, and, desc, gt, inArray, sql } from 'drizzle-orm';
+import { employeeNotPostingOnlyCondition } from '../../lib/agent-posting-only.js';
 import { emitToVisiblePeople } from '../../socket.js';
 import { HEARTBEAT_PROMPT_FORMAT } from '../../lib/heartbeat-tick-scrub.js';
 
@@ -188,6 +189,7 @@ async function claimHeartbeatWindow(employeeId: string): Promise<boolean> {
         eq(agentEmployees.id, employeeId),
         eq(agentEmployees.is_active, true),
         eq(agentEmployees.heartbeat_enabled, true),
+        employeeNotPostingOnlyCondition(),
         sql`(${agentEmployees.last_heartbeat_at} IS NULL OR ${agentEmployees.last_heartbeat_at} + (${agentEmployees.heartbeat_interval_min} || ' minutes')::interval < NOW())`,
       ),
     )
@@ -206,6 +208,7 @@ export async function handleAgentEmployeeHeartbeat(_job: JobData): Promise<void>
       and(
         eq(agentEmployees.is_active, true),
         eq(agentEmployees.heartbeat_enabled, true),
+        employeeNotPostingOnlyCondition(),
         sql`(${agentEmployees.last_heartbeat_at} IS NULL OR ${agentEmployees.last_heartbeat_at} + (${agentEmployees.heartbeat_interval_min} || ' minutes')::interval < NOW())`,
       ),
     );

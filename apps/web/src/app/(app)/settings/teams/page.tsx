@@ -28,6 +28,8 @@ import {
 } from 'lucide-react';
 import { api } from '@/lib/api';
 import { useAuth } from '@/lib/auth-context';
+import { dueDateAsLocalDay } from '@/lib/due-date';
+import { getUserTimezone } from '@/lib/time';
 
 type Team = {
   id: string;
@@ -361,7 +363,8 @@ export default function TeamsSettingsPage() {
     setDetailLoading(true);
     const [detailRes, dashboardRes] = await Promise.all([
       api.get(`/api/teams/${teamId}`),
-      api.get(`/api/teams/${teamId}/dashboard`),
+      // Overdue and due soon are the viewer's days, as on the dashboard.
+      api.get(`/api/teams/${teamId}/dashboard?tz=${encodeURIComponent(getUserTimezone())}`),
     ]);
     setDetail(detailRes.ok ? await detailRes.json() : null);
     setDashboard(dashboardRes.ok ? await dashboardRes.json() : null);
@@ -899,7 +902,7 @@ export default function TeamsSettingsPage() {
                               <Pill tone={task.priority === 'p0' || task.priority === 'p1' ? 'warning' : 'neutral'}>{task.priority.toUpperCase()}</Pill>
                             </div>
                             <p className="mt-1 text-[11px]" style={{ color: 'var(--muted)' }}>
-                              {STATUS_LABELS[task.status] ?? task.status} - {task.assignee_name ?? 'Unassigned'} - {task.due_date ? new Date(task.due_date).toLocaleDateString() : 'No due date'}
+                              {STATUS_LABELS[task.status] ?? task.status} - {task.assignee_name ?? 'Unassigned'} - {task.due_date ? dueDateAsLocalDay(task.due_date)?.toLocaleDateString() ?? 'No due date' : 'No due date'}
                             </p>
                           </div>
                         ))}

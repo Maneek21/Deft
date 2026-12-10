@@ -19,8 +19,10 @@ import { getSocket } from '@/lib/socket';
 import { ROOM_PENDING_APPROVALS_REFRESH_MS, roomPendingApprovalsRequest, useRoomPendingApprovalsRefresh } from '@/hooks/use-room-pending-approvals-refresh';
 import { ChatMessageEventScope, createChatMessageNewHandler } from '@/lib/chat-message-event-scope';
 import { subscribeToSpace, watchCatchUp, type CatchUpResult } from '@/lib/space-socket';
+import { announceShown, newestShown, setRoomListShown } from '@/lib/chat-read-while-open';
 import { applyMessageEvent, replayMessageEvents, type MessageEvent } from '@/lib/chat-message-events';
 import { useAuth } from '@/lib/auth-context';
+import { chatDraftKey } from '@/lib/chat-drafts';
 import { useChatContext } from '@/lib/chat-context';
 import { HUDDLES_ENABLED } from '@/lib/feature-flags';
 import { setCurrentSpaceMuted } from '@/lib/editor/chat-commands';
@@ -583,7 +585,7 @@ export function SpaceChat({
   spaceDescription?: string | null;
   highlightMessageId?: string;
 }) {
-  const { user, sessionCacheScope } = useAuth();
+  const { user, org, sessionCacheScope } = useAuth();
   const router = useRouter();
   const deftyWork = useDeftyWorking(spaceId, sessionCacheScope);
   const { setThreadMessage, markSpaceRead, presence, spaces, orgMembers, startHuddle, joinHuddleBySpace, huddleSpaceId, huddleBusy, activeHuddles, openDmWith } = useChatContext();
@@ -643,6 +645,12 @@ export function SpaceChat({
   // Documents in chat (F13): the header's Chat and Docs tabs, the documents
   // waiting to be posted, and the poster's prompts (message id -> documents).
   const [activeTab, setActiveTab] = useState<'chat' | 'docs'>('chat');
+  // The live reader in the layout reads only a room whose messages are on
+  // screen; set before paint so nothing arrives in between.
+  useLayoutEffect(() => {
+    setRoomListShown(window, spaceId, activeTab === 'chat');
+    return () => setRoomListShown(window, spaceId, false);
+  }, [spaceId, activeTab]);
   const [pendingDocuments, setPendingDocuments] = useState<PickedDocument[]>([]);
   const [documentPickerOpen, setDocumentPickerOpen] = useState(false);
   const [postingPrompts, setPostingPrompts] = useState<Record<string, string[]>>({});
@@ -1249,6 +1257,9 @@ export function SpaceChat({
         setMessages((prev) => visit.isCurrent()
           ? replayMessageEvents(applyHistoryRead(prev, read), events)
           : prev);
+        // Messages sent while the socket was down: the live reader learns how far the screen now goes.
+        const newest = newestShown(read.messages);
+        if (newest) announceShown(window, { kind: 'room', key: spaceId, messageId: newest.id, createdAt: newest.createdAt });
         // A replaced view starts at the catch-up's oldest page; a merged one
         // keeps the cursor of the oldest range it still shows.
         setEarlierCursor(read.coversShown
@@ -2414,6 +2425,7 @@ export function SpaceChat({
         {!clipRecording && (
         <RichComposer
           key={spaceId}
+          draftKey={chatDraftKey(sessionCacheScope && org && user ? { orgId: org.id, userId: user.id } : null, spaceId)}
           placeholder={`Message ${isDm ? displayName : '#' + spaceName}`}
           onSend={handleRichSend}
           onScheduleSend={handleScheduleSend}

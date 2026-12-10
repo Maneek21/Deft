@@ -97,3 +97,58 @@ export function logStartupHint(error: unknown): string {
   } catch { /* Malformed error objects must not break the fatal handler. */ }
   return 'Unclassified fatal error';
 }
+
+const FAILURE_METHODS = new Set(['GET', 'HEAD', 'POST', 'PUT', 'PATCH', 'DELETE', 'OPTIONS']);
+/** Error classes worth telling apart in a 500; anything else is "Error" (a custom class name could be anything). */
+const FAILURE_CLASSES = new Set(['Error', 'TypeError', 'RangeError', 'SyntaxError', 'ReferenceError', 'AggregateError',
+  'DrizzleError', 'DrizzleQueryError', 'TransactionRollbackError', 'DatabaseError']);
+const FAILURE_DOM_NAMES = new Set(['AbortError', 'TimeoutError', 'NotFoundError', 'InvalidStateError', 'DataCloneError', 'NetworkError']);
+/** Node system and stream codes. */
+const FAILURE_CODES = new Set(['ENOENT', 'EACCES', 'EPERM', 'EISDIR', 'ENOTDIR', 'EIO', 'EMFILE', 'ENFILE', 'ENOSPC', 'EBUSY',
+  'EEXIST', 'EPIPE', 'ECONNRESET', 'ECONNREFUSED', 'ETIMEDOUT', 'EAI_AGAIN', 'ABORT_ERR', 'ERR_STREAM_PREMATURE_CLOSE',
+  'ERR_INVALID_STATE', 'UND_ERR_SOCKET']);
+/**
+ * Postgres SQLSTATEs worth telling apart in a 500, as a closed list: a five-character code
+ * of the right shape could still be a word from a file (Sol tester, 8 Dec), so the shape alone
+ * is not enough. Any other code is "?".
+ */
+const FAILURE_SQLSTATES = new Set(['08000', '08003', '08006', '08P01', '22001', '22003', '22007', '22P02', '23502',
+  '23503', '23505', '23514', '25P02', '40001', '40P01', '42703', '42P01', '53100', '53200', '53300', '55P03',
+  '57014', '57P01', '57P03', '58030', 'XX000']);
+
+/**
+ * A request that failed with a 500: its method, its route template (code, never
+ * the request's path) and the error's class and code, each from a closed list
+ * (an unknown class is "Error", an unknown code "?"). The code is searched
+ * through the error's causes, as database errors arrive wrapped. Never the
+ * message, which can carry a file name or content. Each value is read once and
+ * the value checked is the value logged: a getter can't answer the check with
+ * one value and the log with another.
+ */
+export function logRouteFailure(method: unknown, route: unknown, error: unknown): string {
+  try {
+    const verb = typeof method === 'string' && FAILURE_METHODS.has(method) ? method : '?';
+    const where = typeof route === 'string' && /^\/[A-Za-z0-9_/:.-]{0,200}$/.test(route) ? route : '(no route)';
+    let kind: string;
+    if (error instanceof DOMException) {
+      const name: unknown = error.name;
+      kind = `DOMException ${typeof name === 'string' && FAILURE_DOM_NAMES.has(name) ? name : '?'}`;
+    } else if (error instanceof Error) {
+      const made: unknown = error.constructor;
+      const name: unknown = made !== null && (typeof made === 'function' || typeof made === 'object') ? (made as { name?: unknown }).name : undefined;
+      kind = typeof name === 'string' && FAILURE_CLASSES.has(name) ? name : 'Error';
+    } else kind = typeof error;
+    let code: unknown;
+    // A DOMException is named by its name; its numeric legacy code says nothing more.
+    for (let current: unknown = error instanceof DOMException ? null : error, depth = 0;
+      current && typeof current === 'object' && depth < 4 && code === undefined; depth += 1) {
+      const own = (current as { code?: unknown }).code;
+      if (typeof own === 'string') code = own;
+      current = (current as { cause?: unknown }).cause;
+    }
+    const known = typeof code === 'string' && (FAILURE_CODES.has(code) || FAILURE_SQLSTATES.has(code));
+    return `${verb} ${where} ${kind}${code === undefined ? '' : ` code=${known ? code : '?'}`}`;
+  } catch {
+    return 'unclassified failure';
+  }
+}

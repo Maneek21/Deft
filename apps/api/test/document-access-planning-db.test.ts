@@ -32,11 +32,14 @@ import {
   visibleDocumentIdSql,
   visibleDriveCondition,
 } from '../src/lib/document-access.js';
-import { breadcrumbChainQuery, driveTreeDocumentsQuery, favoriteDocumentsQuery, recentDocumentsQuery, templateDocumentsQuery } from '../src/lib/documents.js';
+import { breadcrumbChainQuery, driveTreeDocumentsQuery, favoriteDocumentsQuery, recentDocumentsQuery, sharedDocumentsQuery, templateDocumentsQuery } from '../src/lib/documents.js';
+import { favoriteDriveFilesQuery, recentDriveFilesQuery } from '../src/lib/drive-files.js';
 import { documentCardsQuery, fullDriveQuery, postableDocumentsQuery, spaceSharedDocumentsQuery } from '../src/lib/chat-documents.js';
 import { newlyReachedQuery } from '../src/lib/document-shares.js';
 import { accessRequestReviewersQuery } from '../src/lib/document-access-requests.js';
-import { visibleFilesSql } from '../src/lib/workspace-export/attachments.js';
+import { projectLinkedDrivesQuery, targetLinkedDocumentsQuery } from '../src/lib/linked-documents.js';
+import { visibleDriveFileVersionsSql, visibleFilesSql } from '../src/lib/workspace-export/attachments.js';
+import { DRIVE_FILES } from '../src/lib/workspace-export/datasets-drive-files.js';
 import { DRIVES_DOCUMENTS, documentMarkdownQuery } from '../src/lib/workspace-export/datasets-documents.js';
 import type { ExportContext } from '../src/lib/workspace-export/scope.js';
 import { driveListQuery, drivesWithoutManagerQuery } from '../src/lib/drives.js';
@@ -151,7 +154,7 @@ test('the drive list plans within budget', async (t) => {
   });
 });
 
-test('the drive tree and the recent list plan within budget', async (t) => {
+test('the drive tree, the recent list and Drive Home plan within budget', async (t) => {
   if (unavailable) return t.skip(unavailable);
   await withinBudget(t, async (fx) => {
     const { member } = fx.people;
@@ -164,6 +167,10 @@ test('the drive tree and the recent list plan within budget', async (t) => {
       // GET /api/documents/recent and /favorites.
       ['recent documents', recentDocumentsQuery(member, fx.orgId).toSQL()],
       ['favourite documents', favoriteDocumentsQuery(member, fx.orgId).toSQL()],
+      // Drive Home: GET /api/documents/shared, and /api/drive-files/recent and /favorites.
+      ['shared documents', sharedDocumentsQuery(member, fx.orgId).toSQL()],
+      ['recent drive files', recentDriveFilesQuery({ id: member, org_id: fx.orgId }).toSQL()],
+      ['favourite drive files', favoriteDriveFilesQuery({ id: member, org_id: fx.orgId }).toSQL()],
       // GET /api/document-templates: template documents in open drives and My drive (M1).
       ['template documents', templateDocumentsQuery(member, fx.orgId).toSQL()],
       // The breadcrumb's page chain, each page held to the access check (GET /api/documents/:id).
@@ -303,6 +310,10 @@ test('the attention, export and retrieval forms plan within budget', async (t) =
       ['export files (document images)', query(visibleFilesSql(memberExport))],
       // A guest's (F17): only while the file is in a document they can open.
       ['export files (a guest)', query(visibleFilesSql(guestExport))],
+      // The versions of files in drives (upgrade 160), in a statement of their own, and the two datasets naming them.
+      ['export files (drive versions)', query(visibleDriveFileVersionsSql(memberExport))],
+      ['export files (drive versions, a guest)', query(visibleDriveFileVersionsSql(guestExport))],
+      ...DRIVE_FILES.map((dataset): [string, Statement] => [`export ${dataset.path}`, query(dataset.query(memberExport))]),
       // A member's workspace export of drives and documents (F17), each dataset as the export runs it, and the
       // two a guest's export runs differently: no history, and only the files in the document.
       ...DRIVES_DOCUMENTS.map((dataset): [string, Statement] => [`export ${dataset.path}`, query(dataset.query(memberExport))]),
@@ -347,6 +358,39 @@ test('the access request forms plan within budget (B3)', async (t) => {
       ['Inbox rule, access request and document items', db.select({ id: attentionItems.id }).from(attentionItems)
         .where(and(mine, visibleAttentionCondition(member, ['document_access_request', 'document'])))
         .orderBy(desc(attentionItems.last_event_at), desc(attentionItems.id)).limit(51).toSQL()],
+    ];
+  });
+});
+
+test("a project's and a task's linked documents plan within budget (project docs)", async (t) => {
+  if (unavailable) return t.skip(unavailable);
+  await withinBudget(t, async (fx) => {
+    const { member2, owner } = fx.people;
+    // A project and a task with every document of the workspace linked, and the Workspace drive linked to the
+    // project. The link tables are analyzed with those rows; the project and the task are then removed (their
+    // links go with them), because the fixture's teardown doesn't know them. The statements plan on those statistics.
+    const projectId = crypto.randomUUID();
+    const taskId = crypto.randomUUID();
+    await fx.client.query("INSERT INTO projects (id, org_id, name, prefix) VALUES ($1, $2, 'Planning', $3)", [projectId, fx.orgId, `PL${projectId.slice(0, 6)}`]);
+    await fx.client.query("INSERT INTO tasks (id, org_id, project_id, number, title, created_by) VALUES ($1, $2, $3, 1, 'Planning', $4)",
+      [taskId, fx.orgId, projectId, owner]);
+    await fx.client.query(`INSERT INTO project_document_links (id, org_id, project_id, document_id, linked_by)
+      SELECT gen_random_uuid()::text, org_id, $2, id, $3 FROM documents WHERE org_id = $1`, [fx.orgId, projectId, owner]);
+    await fx.client.query(`INSERT INTO task_document_links (id, org_id, task_id, document_id, linked_by)
+      SELECT gen_random_uuid()::text, org_id, $2, id, $3 FROM documents WHERE org_id = $1`, [fx.orgId, taskId, owner]);
+    await fx.client.query('INSERT INTO project_drive_links (id, org_id, project_id, drive_id, linked_by) VALUES (gen_random_uuid()::text, $1, $2, $3, $4)',
+      [fx.orgId, projectId, fx.workspaceDriveId, owner]);
+    await fx.client.query('ANALYZE project_document_links, task_document_links, project_drive_links');
+    await fx.client.query('DELETE FROM tasks WHERE id = $1', [taskId]);
+    await fx.client.query('DELETE FROM projects WHERE id = $1', [projectId]);
+    return [
+      // GET /api/projects/:id/documents: the linked drives the viewer holds a role on, and a page of its linked documents.
+      ["a project's linked drives", query(projectLinkedDrivesQuery(member2, fx.orgId, projectId))],
+      ["a project's linked documents, first page", query(targetLinkedDocumentsQuery(member2, fx.orgId, { kind: 'project', id: projectId }))],
+      // GET /api/tasks/:id/documents: the first page and a later one.
+      ["a task's linked documents, first page", query(targetLinkedDocumentsQuery(member2, fx.orgId, { kind: 'task', id: taskId }))],
+      ["a task's linked documents, later page", query(targetLinkedDocumentsQuery(member2, fx.orgId, { kind: 'task', id: taskId },
+        { at: '2026-12-07T10:00:00.000000', id: 'link-cursor' }))],
     ];
   });
 });

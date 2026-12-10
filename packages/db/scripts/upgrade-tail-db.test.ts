@@ -123,10 +123,12 @@ test('a .131 head applies the tail once and the second run is a no-op',
           AND to_regclass('document_block_authors') IS NOT NULL AS comments,
         ARRAY['document_comment', 'document_mention'] <@ enum_range(NULL::notification_type)::text[] AS comment_labels,
         to_regclass('document_access_requests') IS NOT NULL AS access_requests,
-        ARRAY['document_suggestion', 'document_access_request', 'document_suggestion_expired'] <@ enum_range(NULL::notification_type)::text[] AS access_labels`);
+        ARRAY['document_suggestion', 'document_access_request', 'document_suggestion_expired'] <@ enum_range(NULL::notification_type)::text[] AS access_labels,
+        to_regclass('project_drive_links') IS NOT NULL AND to_regclass('project_document_links') IS NOT NULL
+          AND to_regclass('task_document_links') IS NOT NULL AS project_docs`);
       assert.deepEqual(late.rows[0], { note_files: true, tables: true, label: true, event_links: true, edit_settings: true, suggestions: true,
-        comments: true, comment_labels: true, access_requests: true, access_labels: true },
-        'the .154 note file links, the .155 drives tables and label, the .156 meeting-notes links, edit settings and suggestions, the .157 comments, block authors and labels, and the .158 access requests and labels exist after upgrade');
+        comments: true, comment_labels: true, access_requests: true, access_labels: true, project_docs: true },
+        'the .154 note file links, the .155 drives tables and label, the .156 meeting-notes links, edit settings and suggestions, the .157 comments, block authors and labels, the .158 access requests and labels, and the .162 project and task document links exist after upgrade');
 
       const before = (await client.query('SELECT version FROM deft_schema_migrations ORDER BY version')).rows
         .map((row: { version: string }) => row.version);
@@ -161,7 +163,9 @@ async function tailState(client: pg.Client) {
     (SELECT count(*)::int FROM pg_enum WHERE enumlabel IN ('document_comment', 'document_mention')) AS comment_labels,
     to_regclass('document_access_requests') IS NOT NULL AS access_requests,
     (SELECT count(*)::int FROM pg_enum
-      WHERE enumlabel IN ('document_suggestion', 'document_access_request', 'document_suggestion_expired')) AS access_labels`)).rows[0];
+      WHERE enumlabel IN ('document_suggestion', 'document_access_request', 'document_suggestion_expired')) AS access_labels,
+    to_regclass('project_drive_links') IS NOT NULL AND to_regclass('project_document_links') IS NOT NULL
+      AND to_regclass('task_document_links') IS NOT NULL AS project_docs`)).rows[0];
   return { ledger, shape };
 }
 
@@ -181,6 +185,7 @@ test('PR424-F11: --status and --dry-run on a .131 head change nothing',
       assert.equal(before.shape.suggestions, false, '.156 suggestions are absent at the head');
       assert.equal(before.shape.comments, false, '.157 comments are absent at the head');
       assert.equal(before.shape.access_requests, false, '.158 access requests are absent at the head');
+      assert.equal(before.shape.project_docs, false, '.162 project and task document links are absent at the head');
       await runUpgrade(['--status']);
       assert.deepEqual(await tailState(client), before, '--status is read-only');
       await runUpgrade(['--dry-run']);
@@ -214,6 +219,7 @@ test('PR424-F13: concurrent upgrades of a .131 head both succeed and apply the t
       assert.equal(state.shape.comment_labels, 2, 'the .157 labels are added once');
       assert.equal(state.shape.access_requests, true);
       assert.equal(state.shape.access_labels, 3, 'the .158 labels are added once');
+      assert.equal(state.shape.project_docs, true);
     } finally {
       await finish(client, name);
     }

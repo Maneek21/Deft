@@ -13,6 +13,7 @@ import {
   taskComments,
 } from '@deft/db/schema';
 import { eq, and, lt, sql, gte, inArray, isNotNull } from 'drizzle-orm';
+import { employeeNotPostingOnlyCondition } from '../../lib/agent-posting-only.js';
 import { emitToUser } from '../../socket.js';
 import { enqueue, QUEUE_NAMES } from '../../lib/queues.js';
 import type { TriggerInvocation } from './employee-trigger.js';
@@ -30,7 +31,7 @@ import { noticeNamesGuestHiddenTaskSql } from '../../lib/native-mention-visibili
 const NUDGE_STALLED_KIND = 'event:task-stalled';
 const NUDGE_OVERDUE_KIND = 'event:task-overdue';
 
-async function findNudgeEmployee(orgId: string, triggerKind: string) {
+export async function findNudgeEmployee(orgId: string, triggerKind: string) {
   const [row] = await db
     .select()
     .from(agentEmployees)
@@ -38,6 +39,7 @@ async function findNudgeEmployee(orgId: string, triggerKind: string) {
       and(
         eq(agentEmployees.org_id, orgId),
         eq(agentEmployees.is_active, true),
+        employeeNotPostingOnlyCondition(),
         sql`${triggerKind} = ANY(${agentEmployees.trigger_subscriptions})`,
       ),
     )

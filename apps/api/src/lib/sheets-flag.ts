@@ -30,6 +30,7 @@ const STATIC_DOCUMENT_SEGMENTS = new Set([
   'recent',
   'by-legacy',
   'agent-edits',
+  'import',
   'import-csv',
 ]);
 
