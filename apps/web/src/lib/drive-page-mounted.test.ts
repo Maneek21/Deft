@@ -1384,6 +1384,49 @@ test('Drives page (U10 a): an admin with no unmanaged drives sees no callout and
   }
 });
 
+test('Drive Home: a spreadsheet shows "Sheet" and the sheet icon in Recent and Favourites, under "All types" and "Documents"', async () => {
+  const browser = await launch();
+  try {
+    const { tab } = await openIndex(browser, { userRole: 'member', home: {
+      files: true,
+      favoriteDocuments: [homeDoc({ id: 'budget', title: 'Budget', kind: 'spreadsheet', favorited_at: '2026-12-05T00:00:00.000Z' })],
+      favoriteFiles: [],
+      recentDocuments: [
+        homeDoc({ id: 'budget', title: 'Budget', kind: 'spreadsheet', last_edited_at: '2026-12-07T10:00:00.000Z' }),
+        homeDoc({ id: 'notes', title: 'Notes', kind: 'document', last_edited_at: '2026-12-07T09:00:00.000Z' }),
+      ],
+      recentFiles: [homeFile({ id: 'brief', name: 'brief.pdf', updated_at: '2026-12-07T08:00:00.000Z' })],
+    } });
+    const recent = tab.getByRole('table', { name: 'Recent' });
+    await recent.locator('[data-home-open]').first().waitFor();
+    // Each row: its title, its type label and the icon it shows (lucide's class names the icon).
+    const rows = () => recent.locator('tbody tr').evaluateAll((trs: Element[]) => trs.map((tr) => {
+      const open = tr.querySelector('[data-home-open]') as HTMLElement;
+      const label = (open.nextElementSibling as HTMLElement | null)?.innerText.trim();
+      const icon = tr.querySelector('svg')?.getAttribute('class') ?? '';
+      return `${open.innerText}|${label}|${/file-spreadsheet/.test(icon) ? 'sheet-icon' : /file-text/.test(icon) ? 'doc-icon' : 'other-icon'}`;
+    }));
+    assert.deepEqual(await rows(), ['Budget|Sheet|sheet-icon', 'Notes|Doc|doc-icon', 'brief.pdf|PDF|other-icon']);
+    // The Favourites card says "Sheet" too, with the sheet icon.
+    const card = tab.getByRole('region', { name: 'Favourites' }).locator('[data-favorite-card][href="/d/budget"]');
+    await card.waitFor();
+    assert.match(await card.innerText(), /· Sheet$/);
+    assert.match((await card.locator('svg').first().getAttribute('class')) ?? '', /file-spreadsheet/);
+    // "Documents" keeps the spreadsheet with its label; "All types" brings everything back.
+    await tab.getByRole('button', picker('Type')).click();
+    await tab.getByRole('menuitemradio', { name: 'Documents' }).click();
+    await tab.waitForFunction(() => document.querySelectorAll('table[aria-label="Recent"] [data-home-open]').length === 2);
+    assert.deepEqual(await rows(), ['Budget|Sheet|sheet-icon', 'Notes|Doc|doc-icon']);
+    await tab.getByRole('button', picker('Type')).click();
+    await tab.getByRole('menuitemradio', { name: 'All types' }).click();
+    await tab.waitForFunction(() => document.querySelectorAll('table[aria-label="Recent"] [data-home-open]').length === 3);
+    assert.deepEqual(await rows(), ['Budget|Sheet|sheet-icon', 'Notes|Doc|doc-icon', 'brief.pdf|PDF|other-icon']);
+    await tab.close();
+  } finally {
+    await browser.close();
+  }
+});
+
 test('Drive Home (a): Favourites merges starred documents and files, newest star first; Recent is newest edit first with its location', async () => {
   const browser = await launch();
   try {

@@ -22,6 +22,8 @@ export const RECENT_LIMIT = 20;
 /** A document as the recent, favourites and shared lists answer it (the viewer's projection). */
 export type HomeDocumentDto = {
   id: string; title: string; icon: string | null; drive_id: string; folder_id: string | null; parent_document_id: string | null;
+  /** A document or a spreadsheet; an answer without it reads as a document. */
+  kind?: 'document' | 'spreadsheet';
   last_edited_at: string | null; updated_at: string;
   /** Favourites only: when the caller starred it. */
   favorited_at?: string;
@@ -34,8 +36,10 @@ export type HomeKind = 'document' | 'file';
 
 export type HomeItem = {
   kind: HomeKind; id: string; title: string; icon: string | null; driveId: string; href: string;
-  /** "Doc", or the file's type ("PDF", "Image", …). */
+  /** "Doc", "Sheet", or the file's type ("PDF", "Image", …). */
   typeLabel: string;
+  /** A document's kind, for its label and icon; unset on a file. */
+  documentKind?: 'document' | 'spreadsheet';
   /** The last edit (a document) or change (a file): ISO time. */
   editedAt: string;
   /** When the caller starred it; null outside Favourites. */
@@ -50,10 +54,11 @@ export type HomeFilter = 'all' | 'documents' | 'files';
 export const starKey = (kind: HomeKind, id: string) => `${kind}:${id}`;
 
 export function documentItem(doc: HomeDocumentDto): HomeItem {
+  const documentKind = doc.kind === 'spreadsheet' ? 'spreadsheet' : 'document';
   return {
     kind: 'document', id: doc.id, title: doc.title || 'Untitled', icon: doc.icon, driveId: doc.drive_id,
-    href: `/d/${encodeURIComponent(doc.id)}`, typeLabel: 'Doc', editedAt: doc.last_edited_at ?? doc.updated_at,
-    favoritedAt: doc.favorited_at ?? null,
+    href: `/d/${encodeURIComponent(doc.id)}`, typeLabel: documentKind === 'spreadsheet' ? 'Sheet' : 'Doc', documentKind,
+    editedAt: doc.last_edited_at ?? doc.updated_at, favoritedAt: doc.favorited_at ?? null,
   };
 }
 
@@ -87,6 +92,7 @@ export function mergeRecent(documents: readonly HomeDocumentDto[], files: readon
   return [...documents.map(documentItem), ...files.map(fileItem)].sort(newestFirst((item) => item.editedAt)).slice(0, limit);
 }
 
+/** "Documents" keeps documents and spreadsheets (both open at /d/…); "Files" keeps drive files. */
 export function filterItems(items: readonly HomeItem[], filter: HomeFilter): HomeItem[] {
   if (filter === 'documents') return items.filter((item) => item.kind === 'document');
   if (filter === 'files') return items.filter((item) => item.kind === 'file');

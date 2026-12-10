@@ -7,7 +7,7 @@
 
 import { useState, type JSX } from 'react';
 import Link from 'next/link';
-import { FileText } from 'lucide-react';
+import { FileSpreadsheet, FileText } from 'lucide-react';
 import { itemLocation, type HomeItem } from '@/lib/drive-home';
 import type { DriveListItem } from '@/lib/drive-tree';
 import { formatDateTime, formatRelative } from '@/lib/time';
@@ -17,7 +17,9 @@ import { StarButton, type DriveFavorites } from './drive-favorites';
 export function ItemIcon({ item }: { item: HomeItem }): JSX.Element {
   return (
     <span aria-hidden="true" className="flex w-5 shrink-0 items-center justify-center text-[15px]" style={{ color: 'var(--on-surface-variant)' }}>
-      {item.kind === 'file' ? <DriveFileIcon name={item.title} mimeType={item.file?.mimeType ?? ''} /> : item.icon ?? <FileText size={15} strokeWidth={1.5} />}
+      {item.kind === 'file'
+        ? <DriveFileIcon name={item.title} mimeType={item.file?.mimeType ?? ''} />
+        : item.icon ?? (item.documentKind === 'spreadsheet' ? <FileSpreadsheet size={15} strokeWidth={1.5} /> : <FileText size={15} strokeWidth={1.5} />)}
     </span>
   );
 }
