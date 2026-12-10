@@ -310,11 +310,17 @@ oauthProtectedRoutes.post('/authorize', async (c) => {
       codeChallengeMethod: parsed.data.code_challenge_method,
       resource: parsed.data.resource,
     });
-    const requestedScopes = normalizeScopes(parsed.data.scope);
     const selection = authorizationScopeSelection(
       parsed.data.scope,
       client.metadata as Record<string, unknown>,
     );
+    // read:modules joined the read defaults later. When the defaults fill in
+    // an omitted or unrecognised scope, a client registered without it is not
+    // refused for it, and its grant leaves it out, as before. Asked for by
+    // name, it must be registered.
+    const asked = new Set((parsed.data.scope ?? '').split(/\s+/));
+    const requestedScopes = normalizeScopes(parsed.data.scope)
+      .filter((scope) => scope !== 'read:modules' || asked.has(scope) || selection.scopes.includes(scope));
     if (requestedScopes.some((scope) => !selection.scopes.includes(scope))) {
       throw new OAuthMcpError(400, 'invalid_scope', 'Requested scope exceeds this client registration');
     }
