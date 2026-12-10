@@ -21,7 +21,7 @@ function withEnv(vars: { DEFT_DOCS_IMPORT_EXPORT_ENABLED?: string; NODE_ENV?: st
   }
 }
 
-test('DEFT_DOCS_IMPORT_EXPORT_ENABLED defaults ON in development/test and OFF in production', () => {
+test('DEFT_DOCS_IMPORT_EXPORT_ENABLED unset: ON in every environment, production included', () => {
   withEnv({ DEFT_DOCS_IMPORT_EXPORT_ENABLED: undefined, NODE_ENV: 'development' }, () => {
     assert.equal(docsImportExportEnabled(), true);
   });
@@ -29,7 +29,10 @@ test('DEFT_DOCS_IMPORT_EXPORT_ENABLED defaults ON in development/test and OFF in
     assert.equal(docsImportExportEnabled(), true);
   });
   withEnv({ DEFT_DOCS_IMPORT_EXPORT_ENABLED: undefined, NODE_ENV: 'production' }, () => {
-    assert.equal(docsImportExportEnabled(), false);
+    assert.equal(docsImportExportEnabled(), true);
+  });
+  withEnv({ DEFT_DOCS_IMPORT_EXPORT_ENABLED: undefined, NODE_ENV: undefined }, () => {
+    assert.equal(docsImportExportEnabled(), true);
   });
 });
 
@@ -40,21 +43,23 @@ test('DEFT_DOCS_IMPORT_EXPORT_ENABLED explicit overrides win in every environmen
     });
   }
   for (const off of ['false', 'FALSE', ' 0 ', '0']) {
-    withEnv({ DEFT_DOCS_IMPORT_EXPORT_ENABLED: off, NODE_ENV: 'development' }, () => {
-      assert.equal(docsImportExportEnabled(), false, `expected OFF for ${JSON.stringify(off)}`);
-    });
+    for (const NODE_ENV of ['development', 'production']) {
+      withEnv({ DEFT_DOCS_IMPORT_EXPORT_ENABLED: off, NODE_ENV }, () => {
+        assert.equal(docsImportExportEnabled(), false, `expected OFF for ${JSON.stringify(off)} in ${NODE_ENV}`);
+      });
+    }
   }
 });
 
-test('unrecognized DEFT_DOCS_IMPORT_EXPORT_ENABLED value falls back to NODE_ENV default', () => {
+test('unrecognized DEFT_DOCS_IMPORT_EXPORT_ENABLED value falls back to the default, ON', () => {
   withEnv({ DEFT_DOCS_IMPORT_EXPORT_ENABLED: 'yes', NODE_ENV: 'production' }, () => {
-    assert.equal(docsImportExportEnabled(), false);
+    assert.equal(docsImportExportEnabled(), true);
   });
   withEnv({ DEFT_DOCS_IMPORT_EXPORT_ENABLED: 'no', NODE_ENV: 'development' }, () => {
     assert.equal(docsImportExportEnabled(), true);
   });
   withEnv({ DEFT_DOCS_IMPORT_EXPORT_ENABLED: '', NODE_ENV: 'production' }, () => {
-    assert.equal(docsImportExportEnabled(), false);
+    assert.equal(docsImportExportEnabled(), true);
   });
 });
 
