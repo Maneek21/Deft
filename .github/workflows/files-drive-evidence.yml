@@ -1,0 +1,126 @@
+name: Files in Drive Evidence
+# Browser evidence for files in drives (#708): screenshots, videos and a
+# summary.json of asserted checks, made here and never on a laptop. Made-up
+# people only (apps/api/test/fixtures/seed-files-drive-evidence.ts); CI-only
+# secrets. The switch is on for the journeys (Sheets on too), then the
+# workspace export is made, then the API restarts with Sheets off, and last
+# with files off, for the switch-off checks.
+on:
+  pull_request:
+    branches: [drive/files-v1]
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event_name == 'pull_request' && format('pr-{0}', github.event.pull_request.number) || format('run-{0}', github.run_id) }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  files-drive-evidence:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    services:
+      postgres:
+        image: pgvector/pgvector@sha256:ccc6e83d6e35e931dc7c5def2022729d5a6c370318d099181995567ff1fb4d6b
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: postgres
+          POSTGRES_DB: deft_files_evidence_test
+        ports: ['5432:5432']
+        options: >-
+          --health-cmd "pg_isready -U postgres"
+          --health-interval 5s --health-timeout 5s --health-retries 10
+    env:
+      DATABASE_URL: postgres://postgres:postgres@localhost:5432/deft_files_evidence_test
+      DEFT_TEST_DATABASE_URL: postgres://postgres:postgres@localhost:5432/deft_files_evidence_test
+      JWT_SECRET: files-drive-evidence-ci-only-secret
+      JWT_REFRESH_SECRET: files-drive-evidence-ci-only-refresh
+      API_PORT: '4011'
+      NEXT_PUBLIC_APP_URL: http://localhost:4010
+      NEXT_PUBLIC_API_URL: http://localhost:4011
+      NEXT_PUBLIC_WS_URL: http://localhost:4011
+      DEFT_WEB_URL: http://localhost:4010
+    steps:
+      - uses: actions/checkout@v7
+      - uses: pnpm/action-setup@v6.1.0
+        with:
+          version: 11.10.0
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm --filter @deft/app-kit build
+      - run: pnpm exec playwright install --with-deps chromium webkit
+      - name: ffprobe for the video length checks
+        run: command -v ffprobe || (sudo apt-get update -qq && sudo apt-get install -y -qq --no-install-recommends ffmpeg)
+      - name: Fresh schema and made-up people
+        run: |
+          set -euo pipefail
+          echo "DEFT_FILES_EVIDENCE_DIR=$RUNNER_TEMP/files-drive-evidence" >> "$GITHUB_ENV"
+          echo "DEFT_FILES_EVIDENCE_FIXTURE=$RUNNER_TEMP/files-drive-fixture.json" >> "$GITHUB_ENV"
+          echo "DEFT_FILES_EVIDENCE_STATE=$RUNNER_TEMP/files-drive-state.json" >> "$GITHUB_ENV"
+          mkdir -p "$RUNNER_TEMP/files-drive-evidence"
+          pnpm db:push-full
+          DEFT_FILES_EVIDENCE_FIXTURE="$RUNNER_TEMP/files-drive-fixture.json" pnpm --filter @deft/api exec tsx test/fixtures/seed-files-drive-evidence.ts
+      - name: Journeys with files in drives switched on
+        run: |
+          set -euo pipefail
+          out="$DEFT_FILES_EVIDENCE_DIR"
+          DEFT_DRIVE_FILES_ENABLED=true DEFT_SHEETS_ENABLED=true pnpm --filter @deft/api exec tsx src/server.ts > "$out/api-on.log" 2>&1 &
+          pnpm --filter @deft/web exec next dev --webpack --port 4010 > "$out/web.log" 2>&1 &
+          for attempt in $(seq 1 120); do
+            if curl -fsS http://localhost:4011/health >/dev/null && curl -fsS http://localhost:4010/login >/dev/null; then break; fi
+            sleep 1
+          done
+          # Compile the pages once before the journeys time them.
+          for page in /login /drive /drive/warm-up /f/warm-up /d/warm-up; do curl -s -o /dev/null --max-time 240 "http://localhost:4010$page" || true; done
+          DEFT_FILES_EVIDENCE_PHASE=on node scripts/files-drive-browser-evidence.mjs
+      - name: The previews and the download are in the audit log
+        run: |
+          set -euo pipefail
+          psql "$DATABASE_URL" -v ON_ERROR_STOP=1 -At -F ' ' -c "SELECT action, coalesce(metadata->>'purpose', '-'), count(*) FROM audit_log WHERE action LIKE 'drive_file.%' GROUP BY 1, 2 ORDER BY 1, 2" | tee "$DEFT_FILES_EVIDENCE_DIR/audit-log.txt"
+          grep -q '^drive_file.upload - ' "$DEFT_FILES_EVIDENCE_DIR/audit-log.txt"
+          grep -q '^drive_file.download preview ' "$DEFT_FILES_EVIDENCE_DIR/audit-log.txt"
+          grep -q '^drive_file.download download ' "$DEFT_FILES_EVIDENCE_DIR/audit-log.txt"
+      - name: The workspace export, made with Sheets on
+        run: |
+          set -euo pipefail
+          export_dir="$RUNNER_TEMP/files-drive-export"
+          org_id=$(node -e "process.stdout.write(JSON.parse(require('fs').readFileSync(process.argv[1], 'utf8')).orgId)" "$DEFT_FILES_EVIDENCE_FIXTURE")
+          DEFT_SHEETS_ENABLED=true pnpm --filter @deft/api exec tsx src/scripts/export-workspace.ts \
+            --workspace "$org_id" --uploads "$GITHUB_WORKSPACE/apps/api/uploads" --out "$export_dir" --folder \
+            --whole-workspace --single-workspace-database > "$DEFT_FILES_EVIDENCE_DIR/export.log" 2>&1
+          (cd "$export_dir" && find . -type f | sort) > "$DEFT_FILES_EVIDENCE_DIR/export-listing.txt"
+          DEFT_FILES_EVIDENCE_EXPORT="$export_dir" DEFT_FILES_EVIDENCE_PHASE=export node scripts/files-drive-browser-evidence.mjs
+      - name: Sheets off, files on
+        run: |
+          set -euo pipefail
+          out="$DEFT_FILES_EVIDENCE_DIR"
+          pkill -f 'src/server.ts' || true
+          for attempt in $(seq 1 30); do curl -fsS http://localhost:4011/health >/dev/null 2>&1 || break; sleep 1; done
+          DEFT_DRIVE_FILES_ENABLED=true DEFT_SHEETS_ENABLED=false pnpm --filter @deft/api exec tsx src/server.ts > "$out/api-sheets-off.log" 2>&1 &
+          for attempt in $(seq 1 90); do curl -fsS http://localhost:4011/health >/dev/null 2>&1 && break; sleep 1; done
+          DEFT_FILES_EVIDENCE_PHASE=sheets-off node scripts/files-drive-browser-evidence.mjs
+      - name: The switch off
+        run: |
+          set -euo pipefail
+          out="$DEFT_FILES_EVIDENCE_DIR"
+          pkill -f 'src/server.ts' || true
+          for attempt in $(seq 1 30); do curl -fsS http://localhost:4011/health >/dev/null 2>&1 || break; sleep 1; done
+          DEFT_DRIVE_FILES_ENABLED=false DEFT_SHEETS_ENABLED=true pnpm --filter @deft/api exec tsx src/server.ts > "$out/api-off.log" 2>&1 &
+          for attempt in $(seq 1 90); do curl -fsS http://localhost:4011/health >/dev/null 2>&1 && break; sleep 1; done
+          DEFT_FILES_EVIDENCE_PHASE=off node scripts/files-drive-browser-evidence.mjs
+      - name: Stop the servers
+        if: always()
+        run: |
+          pkill -f 'src/server.ts' || true
+          pkill -f 'next dev' || true
+      - name: Retain screenshots, videos and the summary
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: files-drive-evidence
+          path: ${{ runner.temp }}/files-drive-evidence
+          retention-days: 14
+          if-no-files-found: warn
