@@ -225,6 +225,7 @@ jobs:
           src/lib/message-deep-link.test.ts
           src/lib/two-step.test.ts
           src/lib/buy-seats.test.ts
+          src/lib/bulk-invite.test.ts
           src/lib/error-telemetry.test.ts
           src/hooks/use-room-pending-approvals-refresh.test.ts
           'src/app/(app)/settings/members/personal-drive-note.test.tsx'
