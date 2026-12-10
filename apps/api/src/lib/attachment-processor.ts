@@ -49,9 +49,10 @@ function startsWith(bytes: Uint8Array, signature: readonly number[]): boolean {
   return signature.every((byte, index) => bytes[index] === byte);
 }
 
-function decodeText(bytes: Uint8Array): string | null {
+/** UTF-8 text, or null. `partial`: the bytes are a file's first part, so a character cut at the end is not an error. */
+function decodeText(bytes: Uint8Array, partial = false): string | null {
   try {
-    const value = new TextDecoder('utf-8', { fatal: true }).decode(bytes);
+    const value = new TextDecoder('utf-8', { fatal: true }).decode(bytes, { stream: partial });
     let controls = 0;
     for (let index = 0; index < value.length; index += 1) {
       const code = value.charCodeAt(index);
@@ -78,7 +79,7 @@ function textMimeType(extension: string, declaredMimeType: string): string {
   return 'text/plain';
 }
 
-function detect(bytes: Uint8Array, extension: string, declaredMimeType: string): Detection {
+function detect(bytes: Uint8Array, extension: string, declaredMimeType: string, partial = false): Detection {
   if (startsWith(bytes, [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a])) {
     return { mimeType: 'image/png', kind: 'image', text: null, strong: true };
   }
@@ -129,7 +130,7 @@ function detect(bytes: Uint8Array, extension: string, declaredMimeType: string):
     return { mimeType: 'application/zip', kind: 'archive', text: null, strong: true };
   }
 
-  const text = decodeText(bytes);
+  const text = decodeText(bytes, partial);
   if (text !== null) {
     return {
       mimeType: textMimeType(extension, declaredMimeType),
@@ -176,11 +177,42 @@ export function processAttachment(params: {
   declaredMimeType?: string | null;
   bytes: Uint8Array;
 }): AttachmentProcessingResult {
+  return processAttachmentHead({
+    filename: params.filename,
+    declaredMimeType: params.declaredMimeType,
+    head: params.bytes,
+    totalBytes: params.bytes.byteLength,
+    contentSha256: `sha256:${createHash('sha256').update(params.bytes).digest('hex')}`,
+  });
+}
+
+/** How many leading bytes processAttachmentHead needs to decide as it would on the whole file. */
+export const ATTACHMENT_HEAD_BYTES = MAX_EXTRACTED_TEXT_BYTES + 4;
+
+/**
+ * processAttachment for a file streamed to disk: `head` is its first bytes
+ * (all of it when `totalBytes` is at most ATTACHMENT_HEAD_BYTES, otherwise at
+ * least that many), `totalBytes` its size and `contentSha256` the hash of
+ * all of it. Signatures, active content and declared types are read from the
+ * head; a text derivative is made only for a whole file within
+ * MAX_EXTRACTED_TEXT_BYTES, as before. A longer file is judged text by its
+ * head, and a long JSON file isn't parsed.
+ */
+export function processAttachmentHead(params: {
+  filename: string;
+  declaredMimeType?: string | null;
+  head: Uint8Array;
+  totalBytes: number;
+  contentSha256: string;
+}): AttachmentProcessingResult {
   const declaredMimeType = (params.declaredMimeType ?? '').toLowerCase().split(';', 1)[0]!.trim();
   const extension = extname(params.filename).toLowerCase();
-  const contentSha256 = `sha256:${createHash('sha256').update(params.bytes).digest('hex')}`;
+  const contentSha256 = params.contentSha256;
+  const whole = params.head.byteLength >= params.totalBytes;
+  const bytes = whole ? params.head.subarray(0, params.totalBytes) : params.head;
+  if (!whole && params.head.byteLength < ATTACHMENT_HEAD_BYTES) throw new Error('Attachment head too short');
 
-  if (params.bytes.byteLength > MAX_ATTACHMENT_BYTES) {
+  if (params.totalBytes > MAX_ATTACHMENT_BYTES) {
     return {
       detectedMimeType: 'application/octet-stream',
       kind: 'binary',
@@ -193,21 +225,21 @@ export function processAttachment(params: {
 
   if (
     EXECUTABLE_EXTENSIONS.has(extension)
-    || startsWith(params.bytes, [0x4d, 0x5a])
-    || startsWith(params.bytes, [0x7f, 0x45, 0x4c, 0x46])
-    || startsWith(params.bytes, [0xfe, 0xed, 0xfa, 0xce])
-    || startsWith(params.bytes, [0xcf, 0xfa, 0xed, 0xfe])
+    || startsWith(bytes, [0x4d, 0x5a])
+    || startsWith(bytes, [0x7f, 0x45, 0x4c, 0x46])
+    || startsWith(bytes, [0xfe, 0xed, 0xfa, 0xce])
+    || startsWith(bytes, [0xcf, 0xfa, 0xed, 0xfe])
   ) {
     return blockedResult('application/x-executable', 'binary', contentSha256, 'unsafe_executable');
   }
   if (MACRO_EXTENSIONS.has(extension)) {
     return blockedResult('application/zip', 'document', contentSha256, 'macro_enabled_document');
   }
-  if (startsWith(params.bytes, [0xd0, 0xcf, 0x11, 0xe0, 0xa1, 0xb1, 0x1a, 0xe1])) {
+  if (startsWith(bytes, [0xd0, 0xcf, 0x11, 0xe0, 0xa1, 0xb1, 0x1a, 0xe1])) {
     return blockedResult('application/x-ole-storage', 'binary', contentSha256, 'legacy_compound_document');
   }
 
-  const detection = detect(params.bytes, extension, declaredMimeType);
+  const detection = detect(bytes, extension, declaredMimeType, !whole);
   const textPrefix = detection.text?.trimStart().slice(0, 1024).toLowerCase() ?? '';
   if (
     ACTIVE_MIME_TYPES.has(declaredMimeType)
@@ -236,7 +268,7 @@ export function processAttachment(params: {
       derivative: null,
     };
   }
-  if (detection.mimeType === 'application/json' && detection.text !== null) {
+  if (detection.mimeType === 'application/json' && detection.text !== null && whole) {
     try {
       JSON.parse(detection.text);
     } catch {
@@ -251,7 +283,7 @@ export function processAttachment(params: {
     }
   }
 
-  const withinExtractionLimit = params.bytes.byteLength <= MAX_EXTRACTED_TEXT_BYTES;
+  const withinExtractionLimit = whole && params.totalBytes <= MAX_EXTRACTED_TEXT_BYTES;
   const derivative = detection.text !== null && withinExtractionLimit
     ? {
       kind: 'text' as const,

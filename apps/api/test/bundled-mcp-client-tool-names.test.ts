@@ -28,3 +28,10 @@ test('deft-mcp-client names only tools the MCP endpoint serves', () => {
   const unknown = identifiers.filter((name) => !FIELD_NAMES.has(name) && !Object.hasOwn(ALL_TOOLS, name));
   assert.deepEqual([...new Set(unknown)], [], 'every named tool exists on /api/mcp/v1');
 });
+
+test('deft-mcp-client: document edits come before the final reply, then the work item is closed with work_item_close (M8 consult O-F1)', () => {
+  const prompt = promptOf('deft-mcp-client');
+  assert.ok(prompt.includes('`work_item_close`'), 'it names work_item_close');
+  assert.match(prompt, /before your final reply/i, 'edits before the final reply');
+  assert.equal(typeof ALL_TOOLS.work_item_close, 'function', 'a tool the endpoint serves');
+});

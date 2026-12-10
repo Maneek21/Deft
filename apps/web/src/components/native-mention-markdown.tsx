@@ -1,4 +1,5 @@
 'use client';
+import { Component, type ReactNode } from 'react';
 import ReactMarkdown from 'react-markdown';
 import remarkGfm from 'remark-gfm';
 import rehypeSanitize, { defaultSchema } from 'rehype-sanitize';
@@ -60,10 +61,21 @@ function messageFormatting(options: { chat: boolean; linkifyTasks: boolean }) {
     }; walk(tree);
   };
 }
+// If formatting one message fails, that message is shown as plain text, exactly as written (React text, never
+// HTML), and the messages around it keep rendering. Keyed to the text, so an edited message is formatted again.
+class PlainTextIfFormattingFails extends Component<{ content: string; children: ReactNode }, { failed: boolean }> {
+  state = { failed: false };
+  static getDerivedStateFromError() { return { failed: true }; }
+  render() {
+    return this.state.failed
+      ? <div data-message-format="plain" className="whitespace-pre-wrap break-words">{this.props.content}</div>
+      : this.props.children;
+  }
+}
 export function NativeMentionMarkdown({ content, chat = false, linkifyTasks = false, resolveHref }: {
   content: string; chat?: boolean; linkifyTasks?: boolean; resolveHref?: (href: string) => string | null;
 }) {
-  return <ReactMarkdown remarkPlugins={[remarkGfm, nativeReferences, [messageFormatting, { chat, linkifyTasks }]]}
+  return <PlainTextIfFormattingFails key={content} content={content}><ReactMarkdown remarkPlugins={[remarkGfm, nativeReferences, [messageFormatting, { chat, linkifyTasks }]]}
     rehypePlugins={[[rehypeSanitize, defaultSchema]]}
     components={{
       table: ({ children }) => <div className="overflow-x-auto"><table>{children}</table></div>,
@@ -79,5 +91,5 @@ export function NativeMentionMarkdown({ content, chat = false, linkifyTasks = fa
       const safe = target && (isSafeChatHref(target) || (!chat && !resolveHref && /^#[^\\\u0000-\u0020]*$/.test(target)));
       return safe ? <a href={target} target={chat && !target.startsWith('/') ? '_blank' : undefined}
         rel={chat && !target.startsWith('/') ? 'noopener noreferrer' : undefined}>{children}</a> : <>{children}</>;
-    } }}>{content}</ReactMarkdown>;
+    } }}>{content}</ReactMarkdown></PlainTextIfFormattingFails>;
 }
