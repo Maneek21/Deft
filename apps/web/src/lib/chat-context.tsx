@@ -2,6 +2,7 @@
 
 import { createContext, useContext } from 'react';
 import type { ActiveHuddleInfo, HuddleClientError } from './huddle-types';
+import type { LostSpaceLedger } from './space-access';
 
 type Space = {
   id: string;
@@ -54,7 +55,7 @@ type ChatContextType = {
   setThreadMessage: (msg: ThreadMessage | null) => void;
   unreadCounts: Map<string, number>;
   mentionCounts: Map<string, number>;
-  markSpaceRead: (spaceId: string) => void;
+  markSpaceRead: (spaceId: string, through?: string) => void;
   refreshSpaces: () => void;
   orgMembers: OrgMember[];
   /** Opens (or reuses) a DM and selects it. Resolves true only when it opened. */
@@ -70,6 +71,13 @@ type ChatContextType = {
   accessLostSpaceId?: string | null;
   /** Forgets {@link accessLostSpaceId} once another space is opened. */
   clearAccessLost?: () => void;
+  /**
+   * The layout's record of the spaces this screen lost (W2-LIFE-003). A
+   * screen that reads its own chat list (the Inbox's chat names, B4) marks
+   * it before the read and filters the answer through it, so a read already
+   * in flight when a space is lost can't bring that space back.
+   */
+  spaceLossLedger?: Pick<LostSpaceLedger, 'mark' | 'filterRead'>;
 };
 
 export const ChatContext = createContext<ChatContextType>({

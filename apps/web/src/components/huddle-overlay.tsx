@@ -1,7 +1,7 @@
 'use client';
 
 import { useEffect, useRef } from 'react';
-import { Mic, MicOff, PhoneOff, ChevronUp, ChevronDown, Monitor, UserPlus, Video, VideoOff } from 'lucide-react';
+import { Mic, MicOff, PhoneOff, ChevronUp, ChevronDown, Video, VideoOff } from 'lucide-react';
 import { useChatContext } from '@/lib/chat-context';
 import {
   callStatusText,
@@ -469,18 +469,6 @@ function ExpandedSheetMobile({ call, onMinimize }: { call: CallView; onMinimize:
           disabled={call.cameraBlockedReason !== null}
         />
         <ControlTile
-          icon={<Monitor size={20} />}
-          label="Share"
-          onClick={() => {}}
-          disabled
-        />
-        <ControlTile
-          icon={<UserPlus size={20} />}
-          label="Add"
-          onClick={() => {}}
-          disabled
-        />
-        <ControlTile
           icon={<PhoneOff size={20} />}
           label="Leave"
           ariaLabel="Leave huddle"
@@ -724,20 +712,6 @@ function ExpandedPanelDesktop({ call, onMinimize }: { call: CallView; onMinimize
           disabled={call.cameraBlockedReason !== null}
           title={call.cameraBlockedReason ?? cameraLabel(cameraOn)}>
           {cameraOn ? <Video size={18} /> : <VideoOff size={18} />}
-        </button>
-
-        <button type="button" className="p-2.5 rounded-full opacity-40 cursor-not-allowed"
-          aria-label="Screen share coming soon"
-          style={{ background: 'var(--surface-container-low)', color: 'var(--text-tertiary)' }}
-          title="Screen share (coming soon)" disabled>
-          <Monitor size={18} />
-        </button>
-
-        <button type="button" className="p-2.5 rounded-full opacity-40 cursor-not-allowed"
-          aria-label="Invite to huddle coming soon"
-          style={{ background: 'var(--surface-container-low)', color: 'var(--text-tertiary)' }}
-          title="Invite (coming soon)" disabled>
-          <UserPlus size={18} />
         </button>
 
         <button type="button" onClick={call.onLeave}

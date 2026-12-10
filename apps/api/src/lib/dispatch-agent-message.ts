@@ -1,8 +1,10 @@
 import { and, eq, inArray, ne } from 'drizzle-orm';
 import { agentEmployees, spaceMembers, spaces } from '@deft/db/schema';
+import { employeeNotPostingOnlyCondition } from './agent-posting-only.js';
 import { db } from './db.js';
 import { parseMentions } from './mentions.js';
 import { enqueue, QUEUE_NAMES, type QueueExecutor } from './queues.js';
+import { isAgentSilentNotice } from './message-notice.js';
 
 export type AgentMessageDispatchResult = {
   queuedEmployeeIds: string[];
@@ -22,14 +24,18 @@ type TargetParams = {
   actorUserId: string;
   content: string;
   mentionedUserIds?: string[];
+  /** A notice the post records (message-notice.ts): it wakes no employee. */
+  notice?: string | null;
 };
 
 /**
  * Resolve which active BYOA employees a post wakes: structured mentions (the
  * caller has already run normalizeChatMentions) of an employee who can see the space, plus every non-author
- * employee member of a dm / agent_conversation. Throws on database errors.
+ * employee member of a dm / agent_conversation. A notice (`/note`'s card)
+ * wakes nobody. Throws on database errors.
  */
 export async function resolveAgentEmployeeMessageTargets(params: TargetParams): Promise<AgentEmployeeMessageTargets> {
+  if (isAgentSilentNotice(params.notice)) return { employeeIds: [], isDirect: false };
   const [space] = await db
     .select({ type: spaces.type })
     .from(spaces)
@@ -48,6 +54,7 @@ export async function resolveAgentEmployeeMessageTargets(params: TargetParams): 
       eq(agentEmployees.is_active, true),
       eq(agentEmployees.is_deleted, false),
       ne(agentEmployees.runtime_kind, 'defty_system'),
+      employeeNotPostingOnlyCondition(),
     ));
 
   const targetUserIds = new Set<string>([
