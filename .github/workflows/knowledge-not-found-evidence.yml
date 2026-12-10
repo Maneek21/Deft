@@ -1,0 +1,91 @@
+name: Knowledge Not-Found Browser Evidence
+on:
+  pull_request:
+    branches: [fix/knowledge-page-not-found-state]
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: ${{ github.workflow }}-${{ (github.event_name == 'pull_request' && github.run_attempt == 1) && format('pr-{0}', github.event.pull_request.number) || format('run-{0}-{1}', github.run_id, github.run_attempt) }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' && github.run_attempt == 1 }}
+
+jobs:
+  knowledge-not-found-evidence:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    services:
+      postgres:
+        image: pgvector/pgvector@sha256:ccc6e83d6e35e931dc7c5def2022729d5a6c370318d099181995567ff1fb4d6b
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: postgres
+          POSTGRES_DB: deft_knf_evidence_test
+        ports: ['5432:5432']
+        options: >-
+          --health-cmd "pg_isready -U postgres"
+          --health-interval 5s --health-timeout 5s --health-retries 10
+    env:
+      DATABASE_URL: postgres://postgres:postgres@localhost:5432/deft_knf_evidence_test
+      DEFT_TEST_DATABASE_URL: postgres://postgres:postgres@localhost:5432/deft_knf_evidence_test
+      JWT_SECRET: knf-evidence-ci-only-secret
+      JWT_REFRESH_SECRET: knf-evidence-ci-only-refresh
+      API_PORT: '4011'
+      NEXT_PUBLIC_APP_URL: http://localhost:4010
+      NEXT_PUBLIC_API_URL: http://localhost:4011
+      NEXT_PUBLIC_WS_URL: http://localhost:4011
+      DEFT_WEB_URL: http://localhost:4010
+    steps:
+      - uses: actions/checkout@v7
+      - uses: pnpm/action-setup@v6.1.0
+        with:
+          version: 11.10.0
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm --filter @deft/app-kit build
+      - run: pnpm exec playwright install --with-deps chromium
+      - name: Ensure ffmpeg is available for video duration checks
+        run: command -v ffmpeg >/dev/null 2>&1 || (sudo apt-get update && sudo apt-get install -y ffmpeg)
+      - name: Seed synthetic Knowledge workspace
+        env:
+          DEFT_KNF_FIXTURE_PATH: ${{ runner.temp }}/knf-fixture.json
+        run: |
+          pnpm db:push-full
+          pnpm --filter @deft/api exec tsx test/fixtures/seed-knowledge-not-found-evidence.ts
+      - name: Run Knowledge Not-Found browser evidence (1280 light + 390 dark)
+        env:
+          DEFT_KNF_FIXTURE_PATH: ${{ runner.temp }}/knf-fixture.json
+          DEFT_KNF_EVIDENCE_DIR: ${{ runner.temp }}/knowledge-not-found-evidence
+        run: |
+          set -euo pipefail
+          mkdir -p "$DEFT_KNF_EVIDENCE_DIR"
+          api_pid=""
+          web_pid=""
+          cleanup() {
+            pkill -TERM -f "src/server.ts" 2>/dev/null || true
+            [ -n "$api_pid" ] && kill "$api_pid" 2>/dev/null || true
+            [ -n "$web_pid" ] && kill "$web_pid" 2>/dev/null || true
+          }
+          trap cleanup EXIT
+
+          pnpm --filter @deft/api exec tsx src/server.ts > "$DEFT_KNF_EVIDENCE_DIR/api.log" 2>&1 &
+          api_pid=$!
+          pnpm --filter @deft/web exec next dev --webpack --port 4010 > "$DEFT_KNF_EVIDENCE_DIR/web.log" 2>&1 &
+          web_pid=$!
+
+          for attempt in $(seq 1 90); do
+            if curl -fsS http://localhost:4011/health >/dev/null && curl -fsS http://localhost:4010/login >/dev/null; then break; fi
+            sleep 1
+          done
+
+          node scripts/knowledge-not-found-browser-evidence.mjs
+      - name: Upload Knowledge Not-Found evidence artifact
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: knowledge-not-found-evidence
+          path: ${{ runner.temp }}/knowledge-not-found-evidence
+          retention-days: 14
+          if-no-files-found: warn
