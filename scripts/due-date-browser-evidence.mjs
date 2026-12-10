@@ -279,12 +279,18 @@ async function teamCounts(page, where, label) {
 async function calendar(page, where, label) {
   await caption(page, `${where}: the Calendar shows "${T[1]}" on ${monthDay(fixture.fixed)}`);
   await page.goto(`${base}/calendar`, { waitUntil: 'domcontentloaded' });
-  // At phone width the month grid keeps a task's title in its day cell but hides it.
-  await page.getByText(T[1]).first().waitFor({ state: 'attached' });
-  const dayNumber = await page.getByText(T[1]).first().evaluate((element) => {
-    const cell = element.closest('div.cursor-pointer');
-    return cell?.querySelector('span')?.textContent?.trim() ?? null;
-  });
+  // At phone width the month grid keeps a task's title in its day cell but hides it, so look in the
+  // grid's day cells themselves (a cell opens with its day number) rather than at the first copy of
+  // the title on the page, and wait until the grid has drawn the task.
+  const days = await page.waitForFunction((title) => {
+    const found = [];
+    for (const cell of document.querySelectorAll('div.cursor-pointer')) {
+      const day = cell.querySelector('span')?.textContent?.trim() ?? '';
+      if (/^\d{1,2}$/.test(day) && cell.textContent.includes(title)) found.push(day);
+    }
+    return found.length ? found : null;
+  }, T[1], { timeout: 20000 }).then((handle) => handle.jsonValue());
+  const dayNumber = days.length === 1 ? days[0] : days.join(',');
   check(`${where}: the Calendar cell for "${T[1]}" is day ${Number(fixture.fixed.slice(8))}`, dayNumber === String(Number(fixture.fixed.slice(8))), dayNumber);
   await shot(page, `${label}-calendar`);
 }
