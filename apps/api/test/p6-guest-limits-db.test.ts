@@ -3,9 +3,15 @@
  *
  * - 010 Rooms: guests cannot create public rooms (explicit, missing, or unknown
  *   type fallback), while private rooms, DMs, and group DMs keep working.
- * - 010 Notes: guests cannot set visibility:'org' via REST POST/PATCH, human
- *   MCP note_create/note_update, or Defty create_note (proposal + execution).
+ * - 010 Notes: guests cannot make a workspace-wide note via REST, human MCP
+ *   note_create/note_update, or Defty create_note (proposal + execution).
  *   Private and member-space notes keep working; non-guests keep org notes.
+ *   Since the Docs stack (165) a note is a document: every REST note write
+ *   answers 410 NOTES_MOVED for everyone, MCP note_update refuses any change
+ *   of visibility (a document is shared, not re-scoped), and a workspace-wide
+ *   note is a document in the Shared notes drive. 164's guest check still
+ *   guards the two places that can make one: MCP note_create and Defty's
+ *   create_note. The checks below count documents as well as notes rows.
  * - 019 Emoji: POST from a guest returns 403; DELETE is allowed for the
  *   creator, an owner, or an admin (using live DB role, never JWT claim).
  */
@@ -78,6 +84,19 @@ function makeApp(userId: string, claimedRole?: string) {
   app.route('/api/daily-notes', dailyNoteRoutes);
   app.route('/api/emoji', emojiRoutes);
   return app;
+}
+
+/**
+ * Documents these people made that sit outside their own My drive. On the Docs stack a workspace-wide note is a
+ * document in the Shared notes drive, so this is the count that a guest's org note would raise.
+ */
+async function countSharedDocumentsBy(userIds: string[]): Promise<number> {
+  const result = await client.query(
+    `SELECT count(*) FROM documents d JOIN drives dr ON dr.org_id = d.org_id AND dr.id = d.drive_id
+      WHERE d.org_id = $1 AND d.created_by = ANY($2::text[]) AND dr.kind <> 'personal'`,
+    [ORG_ID, userIds],
+  );
+  return Number(result.rows[0].count);
 }
 
 function mcpCtx(userId: string, claimedRole?: 'owner' | 'admin' | 'member' | 'guest'): HumanToolContext {
@@ -175,6 +194,13 @@ after(async () => {
     await client.query(`DELETE FROM agent_actions WHERE org_id = $1`, [ORG_ID]);
     await client.query(`DELETE FROM audit_log WHERE org_id = $1`, [ORG_ID]);
     await client.query(`DELETE FROM notes WHERE org_id = $1`, [ORG_ID]);
+    // Docs stack: a note made through MCP or Defty is a document in a drive. These go before the people who own
+    // the drives, in the order of test/fixtures/drives-fixture.ts.
+    for (const table of ['job_queue', 'attention_events', 'attention_items', 'notifications', 'doc_favorites', 'note_document_map',
+      'document_attachments', 'document_comment_replies', 'document_comments', 'document_block_authors', 'document_versions',
+      'document_shares', 'document_access_requests', 'documents', 'doc_folders', 'drive_members', 'drives']) {
+      await client.query(`DELETE FROM ${table} WHERE org_id = $1`, [ORG_ID]);
+    }
     await client.query(`DELETE FROM space_members WHERE space_id IN (SELECT id FROM spaces WHERE org_id = $1)`, [ORG_ID]);
     await client.query(`DELETE FROM spaces WHERE org_id = $1`, [ORG_ID]);
     await client.query(`DELETE FROM org_members WHERE org_id = $1`, [ORG_ID]);
@@ -263,112 +289,62 @@ test('010 Rooms: guest cannot create public room (explicit, omitted, or unknown 
   }
 });
 
-test('010 Notes REST: guest cannot set visibility:org via POST or PATCH; private/space notes and member org notes keep working', async () => {
-  const countGuestOrgNotes = async () =>
-    Number(
-      (
-        await client.query(
-          `SELECT count(*) FROM notes WHERE org_id = $1 AND user_id = ANY($2::text[]) AND visibility = 'org'`,
-          [ORG_ID, [GUEST_ID, DEMOTED_GUEST_ID]],
-        )
-      ).rows[0].count,
-    );
+test('010 Notes REST: every note write answers 410 NOTES_MOVED, for a guest and a member alike, so no REST path makes an org-wide note', async () => {
+  const countNotes = async () =>
+    Number((await client.query(`SELECT count(*) FROM notes WHERE org_id = $1`, [ORG_ID])).rows[0].count);
+  const before = { notes: await countNotes(), shared: await countSharedDocumentsBy([GUEST_ID, DEMOTED_GUEST_ID]) };
+  const moved = async (res: Response, what: string) => {
+    assert.equal(res.status, 410, what);
+    assert.equal(((await res.json()) as { code?: string }).code, 'NOTES_MOVED', what);
+  };
+  const post = (userId: string, body: Record<string, unknown>, claimedRole?: string) =>
+    makeApp(userId, claimedRole).request('/api/daily-notes', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify(body),
+    });
+  const patch = (userId: string, noteId: string, body: Record<string, unknown>) =>
+    makeApp(userId).request(`/api/daily-notes/${noteId}`, {
+      method: 'PATCH',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify(body),
+    });
 
-  // Guest POST with visibility: 'org' -> 403
-  const postOrgRes = await makeApp(GUEST_ID).request('/api/daily-notes', {
-    method: 'POST',
-    headers: { 'content-type': 'application/json' },
-    body: JSON.stringify({ title: 'Guest org note', content: 'nope', visibility: 'org' }),
-  });
-  assert.equal(postOrgRes.status, 403);
-  assert.equal(((await postOrgRes.json()) as { code?: string }).code, 'FORBIDDEN');
+  // 164 answered a guest's visibility: 'org' with 403. On the Docs stack the write path is closed for everyone.
+  await moved(await post(GUEST_ID, { title: 'Guest org note', content: 'nope', visibility: 'org' }), 'guest POST org');
+  await moved(await post(DEMOTED_GUEST_ID, { title: 'Stale org note', content: 'nope', visibility: 'org' }, 'member'), 'stale member claim, live guest role, POST org');
+  await moved(await post(GUEST_ID, { title: 'Guest private note', content: 'ok', visibility: 'private' }), 'guest POST private');
+  await moved(await post(GUEST_ID, { title: 'Guest space note', content: 'ok', visibility: 'space', visibility_space_id: SHARED_SPACE_ID }), 'guest POST space');
+  await moved(await post(MEMBER_ID, { title: 'Member org note', content: 'team', visibility: 'org' }), 'member POST org');
 
-  // Stale JWT member claim with live DB guest role -> still 403
-  const stalePostRes = await makeApp(DEMOTED_GUEST_ID, 'member').request('/api/daily-notes', {
-    method: 'POST',
-    headers: { 'content-type': 'application/json' },
-    body: JSON.stringify({ title: 'Stale org note', content: 'nope', visibility: 'org' }),
-  });
-  assert.equal(stalePostRes.status, 403);
+  // PATCH: a note written before the move (straight into the table, as none can be made over REST now).
+  const oldNoteId = randomUUID();
+  await client.query(
+    `INSERT INTO notes (id, org_id, user_id, title, content, visibility) VALUES ($1, $2, $3, 'Guest old note', 'old', 'private')`,
+    [oldNoteId, ORG_ID, GUEST_ID],
+  );
+  await moved(await patch(GUEST_ID, oldNoteId, { visibility: 'org' }), 'guest PATCH to org');
+  await moved(await patch(GUEST_ID, oldNoteId, { title: 'Guest private updated', visibility: 'space', visibility_space_id: SHARED_SPACE_ID }), 'guest PATCH to space');
+  await moved(await patch(MEMBER_ID, randomUUID(), { visibility: 'org' }), 'member PATCH of an unknown note');
+  assert.equal((await client.query(`SELECT visibility FROM notes WHERE id = $1`, [oldNoteId])).rows[0]?.visibility, 'private', 'the old note stayed private');
 
-  // Guest POST private note -> 201
-  const postPrivRes = await makeApp(GUEST_ID).request('/api/daily-notes', {
-    method: 'POST',
-    headers: { 'content-type': 'application/json' },
-    body: JSON.stringify({ title: 'Guest private note', content: 'ok', visibility: 'private' }),
-  });
-  assert.equal(postPrivRes.status, 201);
-  const guestNote = (await postPrivRes.json()) as { id: string; visibility: string };
-  assert.equal(guestNote.visibility, 'private');
-
-  // Guest POST space note in member space -> 201
-  const postSpaceRes = await makeApp(GUEST_ID).request('/api/daily-notes', {
-    method: 'POST',
-    headers: { 'content-type': 'application/json' },
-    body: JSON.stringify({
-      title: 'Guest space note',
-      content: 'ok',
-      visibility: 'space',
-      visibility_space_id: SHARED_SPACE_ID,
-    }),
-  });
-  assert.equal(postSpaceRes.status, 201);
-
-  // Guest PATCH upgrading private note to visibility: 'org' -> 403
-  const patchOrgRes = await makeApp(GUEST_ID).request(`/api/daily-notes/${guestNote.id}`, {
-    method: 'PATCH',
-    headers: { 'content-type': 'application/json' },
-    body: JSON.stringify({ visibility: 'org' }),
-  });
-  assert.equal(patchOrgRes.status, 403);
-  assert.equal(((await patchOrgRes.json()) as { code?: string }).code, 'FORBIDDEN');
-
-  // Confirm DB row stayed private
-  const dbVis = (await client.query(`SELECT visibility FROM notes WHERE id = $1`, [guestNote.id])).rows[0]?.visibility;
-  assert.equal(dbVis, 'private');
-  assert.equal(await countGuestOrgNotes(), 0);
-
-  // Guest PATCH updating title / switching to member space keeps working
-  const patchOkRes = await makeApp(GUEST_ID).request(`/api/daily-notes/${guestNote.id}`, {
-    method: 'PATCH',
-    headers: { 'content-type': 'application/json' },
-    body: JSON.stringify({ title: 'Guest private updated', visibility: 'space', visibility_space_id: SHARED_SPACE_ID }),
-  });
-  assert.equal(patchOkRes.status, 200);
-
-  // Member POST and PATCH visibility: 'org' keeps working
-  const memberPost = await makeApp(MEMBER_ID).request('/api/daily-notes', {
-    method: 'POST',
-    headers: { 'content-type': 'application/json' },
-    body: JSON.stringify({ title: 'Member org note', content: 'team', visibility: 'org' }),
-  });
-  assert.equal(memberPost.status, 201);
-  assert.equal(((await memberPost.json()) as { visibility: string }).visibility, 'org');
-
-  const memberPriv = await makeApp(MEMBER_ID).request('/api/daily-notes', {
-    method: 'POST',
-    headers: { 'content-type': 'application/json' },
-    body: JSON.stringify({ title: 'Member private note', content: 'priv', visibility: 'private' }),
-  });
-  assert.equal(memberPriv.status, 201);
-  const memberPrivId = ((await memberPriv.json()) as { id: string }).id;
-
-  const memberUpgrade = await makeApp(MEMBER_ID).request(`/api/daily-notes/${memberPrivId}`, {
-    method: 'PATCH',
-    headers: { 'content-type': 'application/json' },
-    body: JSON.stringify({ visibility: 'org' }),
-  });
-  assert.equal(memberUpgrade.status, 200);
-  assert.equal(((await memberUpgrade.json()) as { visibility: string }).visibility, 'org');
+  // Nothing was written: one notes row (the one inserted above), and no shared document by a guest.
+  assert.equal(await countNotes(), before.notes + 1);
+  assert.equal(await countSharedDocumentsBy([GUEST_ID, DEMOTED_GUEST_ID]), before.shared);
 });
 
-test('010 Notes MCP: guest cannot set visibility:org via note_create or note_update; private/space and member org keep working', async () => {
+
+test('010 Notes MCP: guest cannot make an org note via note_create, and note_update changes no note\'s visibility; private/space and member org creates keep working', async () => {
+  const guests = [GUEST_ID, DEMOTED_GUEST_ID];
+  const sharedBefore = await countSharedDocumentsBy(guests);
+
   // Guest MCP note_create with visibility: 'org' -> error
   const guestCreateOrg = await humanNoteCreate(
     { title: 'MCP guest org', content: 'blocked', visibility: 'org' },
     mcpCtx(GUEST_ID),
   );
   assert.equal(guestCreateOrg.isError, true, 'MCP note_create must reject visibility:org for guests');
+  assert.match(guestCreateOrg.content[0]!.text, /Guests cannot set note visibility to org/);
 
   // Stale role claim in ctx -> still rejected via live DB check
   const staleCreateOrg = await humanNoteCreate(
@@ -376,8 +352,9 @@ test('010 Notes MCP: guest cannot set visibility:org via note_create or note_upd
     mcpCtx(DEMOTED_GUEST_ID, 'member'),
   );
   assert.equal(staleCreateOrg.isError, true, 'MCP note_create must check live DB role');
+  assert.equal(await countSharedDocumentsBy(guests), sharedBefore, 'no workspace-wide document was made for a guest');
 
-  // Guest MCP note_create private -> ok
+  // Guest MCP note_create private -> ok (a document in the guest's own My drive)
   const guestCreatePriv = await humanNoteCreate(
     { title: 'MCP guest private', content: 'allowed', visibility: 'private' },
     mcpCtx(GUEST_ID),
@@ -385,6 +362,14 @@ test('010 Notes MCP: guest cannot set visibility:org via note_create or note_upd
   assert.notEqual(guestCreatePriv.isError, true);
   const createdPayload = JSON.parse(guestCreatePriv.content[0]!.text) as { note: { id: string } };
   const guestNoteId = createdPayload.note.id;
+  assert.equal(await countSharedDocumentsBy(guests), sharedBefore, 'a private note is not a shared document');
+
+  // Guest MCP note_create for a room the guest is in -> ok
+  const guestCreateSpace = await humanNoteCreate(
+    { title: 'MCP guest space', content: 'allowed', visibility: 'space', visibility_space_id: SHARED_SPACE_ID },
+    mcpCtx(GUEST_ID),
+  );
+  assert.notEqual(guestCreateSpace.isError, true);
 
   // Guest MCP note_update setting visibility: 'org' -> error
   const guestUpdateOrg = await humanNoteUpdate(
@@ -392,22 +377,29 @@ test('010 Notes MCP: guest cannot set visibility:org via note_create or note_upd
     mcpCtx(GUEST_ID),
   );
   assert.equal(guestUpdateOrg.isError, true, 'MCP note_update must reject visibility:org for guests');
-  const dbVis = (await client.query(`SELECT visibility FROM notes WHERE id = $1`, [guestNoteId])).rows[0]?.visibility;
-  assert.equal(dbVis, 'private');
+  assert.equal(await countSharedDocumentsBy(guests), sharedBefore, 'the guest note did not move to a shared drive');
 
-  // Guest MCP note_update switching to shared space -> ok
+  // 164 let note_update move a note to a room. On the Docs stack note_update changes no visibility, for anyone:
+  // who can open a document is changed by sharing it.
   const guestUpdateSpace = await humanNoteUpdate(
     { note_id: guestNoteId, visibility: 'space', visibility_space_id: SHARED_SPACE_ID },
     mcpCtx(GUEST_ID),
   );
-  assert.notEqual(guestUpdateSpace.isError, true);
+  assert.equal(guestUpdateSpace.isError, true);
+  assert.match(guestUpdateSpace.content[0]!.text, /by sharing it, not with visibility/);
 
-  // Member MCP note_create and note_update visibility: 'org' -> ok
+  // The guest can still change the note itself.
+  const guestRename = await humanNoteUpdate({ note_id: guestNoteId, title: 'MCP guest private renamed' }, mcpCtx(GUEST_ID));
+  assert.notEqual(guestRename.isError, true);
+
+  // Member MCP note_create visibility: 'org' -> ok, a document in the Shared notes drive
+  const memberSharedBefore = await countSharedDocumentsBy([MEMBER_ID]);
   const memberCreateOrg = await humanNoteCreate(
     { title: 'MCP member org', content: 'ok', visibility: 'org' },
     mcpCtx(MEMBER_ID),
   );
   assert.notEqual(memberCreateOrg.isError, true);
+  assert.equal(await countSharedDocumentsBy([MEMBER_ID]), memberSharedBefore + 1, 'the member org note is a shared document');
 
   const memberCreatePriv = await humanNoteCreate(
     { title: 'MCP member priv', content: 'ok', visibility: 'private' },
@@ -416,12 +408,15 @@ test('010 Notes MCP: guest cannot set visibility:org via note_create or note_upd
   assert.notEqual(memberCreatePriv.isError, true);
   const memberNoteId = (JSON.parse(memberCreatePriv.content[0]!.text) as { note: { id: string } }).note.id;
 
+  // The same rule for a member: note_update changes no visibility.
   const memberUpdateOrg = await humanNoteUpdate(
     { note_id: memberNoteId, visibility: 'org' },
     mcpCtx(MEMBER_ID),
   );
-  assert.notEqual(memberUpdateOrg.isError, true);
+  assert.equal(memberUpdateOrg.isError, true);
+  assert.match(memberUpdateOrg.content[0]!.text, /by sharing it, not with visibility/);
 });
+
 
 test('010 Notes Defty: guest, inactive member, and non-member cannot create_note with visibility:org at proposal or execution; private and member org keep working', async () => {
   for (const [label, uid] of [
@@ -466,6 +461,8 @@ test('010 Notes Defty: guest, inactive member, and non-member cannot create_note
     ).rows[0].count,
   );
   assert.equal(count, 0, 'no org note row may be created for a guest, inactive member, or non-member via Defty');
+  assert.equal(await countSharedDocumentsBy([GUEST_ID, INACTIVE_MEMBER_ID, NON_MEMBER_ID]), 0,
+    'and no workspace-wide document either (a note is a document on the Docs stack)');
 
   // Guest Defty create_note private -> succeeds at proposal and execution
   const guestPrivProposal = await resolvePendingActionTargets(ORG_ID, GUEST_ID, SHARED_SPACE_ID, [

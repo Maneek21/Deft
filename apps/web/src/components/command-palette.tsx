@@ -17,18 +17,18 @@ import { useTheme } from './theme-provider';
 import {
   openTaskQuickCreate,
   openCreateSpace,
-  createNoteAndOpen,
+  createDocumentAndOpen,
   toggleDnd,
   setStatusFromArgs,
   createReminderFromArgs,
   openDeftyDm,
 } from '@/lib/quick-actions';
+import { paletteDocuments, type PaletteDocument } from '@/lib/palette-documents';
 import { parseReminderTime } from './slash-command-autocomplete';
 
 const OPEN_COMMAND_PALETTE_EVENT = 'deft:open-command-palette';
 
 type WikiResult = { id: string; title: string; summary: string | null; slug: string | null; type: string | null; source_id: string };
-type NoteResult = { id: string; title: string; summary: string | null; source_id: string };
 type DecisionResult = { id: string; title: string; summary: string | null; slug: string | null; source_id: string };
 type ModuleSearchResult = {
   id: string;
@@ -52,7 +52,7 @@ type SearchResults = {
   tags: { id: string; name: string; color: string | null }[];
   modules: ModuleSearchResult[];
   wiki: WikiResult[];
-  privateNotes: NoteResult[];
+  documents: PaletteDocument[];
   decisions: DecisionResult[];
 };
 
@@ -90,7 +90,7 @@ export function CommandPalette() {
   const [query, setQuery] = useState('');
   const [searchNotice, setSearchNotice] = useState<string | null>(null);
   const [searching, setSearching] = useState(false);
-  const [results, setResults] = useState<SearchResults>({ spaces: [], tasks: [], people: [], messages: [], tags: [], modules: [], wiki: [], privateNotes: [], decisions: [] });
+  const [results, setResults] = useState<SearchResults>({ spaces: [], tasks: [], people: [], messages: [], tags: [], modules: [], wiki: [], documents: [], decisions: [] });
   const [selectedIndex, setSelectedIndex] = useState(0);
   // When set, the palette is in "args prompt" sub-mode for the picked command.
   const [activePrompt, setActivePrompt] = useState<{ label: string; placeholder: string; submit: (args: string) => Promise<void> | void } | null>(null);
@@ -106,7 +106,7 @@ export function CommandPalette() {
     searchRequestRef.current += 1;
     setOpen(false);
     setQuery('');
-    setResults({ spaces: [], tasks: [], people: [], messages: [], tags: [], modules: [], wiki: [], privateNotes: [], decisions: [] });
+    setResults({ spaces: [], tasks: [], people: [], messages: [], tags: [], modules: [], wiki: [], documents: [], decisions: [] });
     setSelectedIndex(0);
     setActivePrompt(null);
     setPromptError(null);
@@ -122,9 +122,13 @@ export function CommandPalette() {
       action: () => { openTaskQuickCreate(router, pathname || ''); close(); },
     },
     {
-      label: 'New note',
+      label: 'New document',
       icon: FileText,
-      action: async () => { await createNoteAndOpen(api, router); close(); },
+      action: async () => {
+        const outcome = await createDocumentAndOpen(api, router);
+        // A failure keeps the palette open with the reason, rather than closing on nothing.
+        if (outcome.ok) close(); else setPromptError(outcome.message);
+      },
     },
     {
       label: 'New space',
@@ -215,11 +219,11 @@ export function CommandPalette() {
     setSearchNotice(null);
     if (!query || query.startsWith('/') || activePrompt) {
       setSearching(false);
-      setResults({ spaces: [], tasks: [], people: [], messages: [], tags: [], modules: [], wiki: [], privateNotes: [], decisions: [] });
+      setResults({ spaces: [], tasks: [], people: [], messages: [], tags: [], modules: [], wiki: [], documents: [], decisions: [] });
       return;
     }
     setSearching(true);
-    setResults({ spaces: [], tasks: [], people: [], messages: [], tags: [], modules: [], wiki: [], privateNotes: [], decisions: [] });
+    setResults({ spaces: [], tasks: [], people: [], messages: [], tags: [], modules: [], wiki: [], documents: [], decisions: [] });
     const timer = setTimeout(async () => {
       try {
         const res = await api.get(`/api/search?q=${encodeURIComponent(query)}`);
@@ -236,7 +240,7 @@ export function CommandPalette() {
             tags: data.tags ?? [],
             modules: data.modules ?? [],
             wiki: data.wiki ?? [],
-            privateNotes: data.privateNotes ?? [],
+            documents: paletteDocuments(data),
             decisions: data.decisions ?? [],
           });
         }
@@ -267,7 +271,7 @@ export function CommandPalette() {
     results.tags.forEach((t) => items.push({ type: 'tag', item: t, index: idx++ }));
     results.modules.forEach((moduleRecord) => items.push({ type: 'moduleRecord', item: moduleRecord, index: idx++ }));
     (results.wiki ?? []).forEach((w) => items.push({ type: 'wiki', item: w, index: idx++ }));
-    (results.privateNotes ?? []).forEach((n) => items.push({ type: 'privateNote', item: n, index: idx++ }));
+    results.documents.forEach((d) => items.push({ type: 'document', item: d, index: idx++ }));
     (results.decisions ?? []).forEach((d) => items.push({ type: 'decision', item: d, index: idx++ }));
     return items;
   }, [mode, query, results, COMMANDS]);
@@ -362,8 +366,8 @@ export function CommandPalette() {
           const slug = selected.item.slug;
           router.push(slug ? `/knowledge?slug=${slug}` : '/knowledge');
           close();
-        } else if (selected.type === 'privateNote') {
-          router.push(`/notes?id=${selected.item.id}`);
+        } else if (selected.type === 'document') {
+          router.push((selected.item as PaletteDocument).href);
           close();
         }
       }
@@ -409,7 +413,7 @@ export function CommandPalette() {
         >
           <div
             className="flex items-center justify-center w-6 h-6 rounded-md flex-shrink-0"
-            style={{ background: 'var(--primary-container)' }}
+            style={{ background: 'var(--accent-fill)' }}
           >
             <Search size={12} strokeWidth={2} style={{ color: '#fff' }} />
           </div>
@@ -713,15 +717,15 @@ export function CommandPalette() {
                   </button>
                 )}
               />
-              {/* Notes */}
+              {/* Documents */}
               <ResultGroup
-                title="Notes"
+                title="Documents"
                 icon={FileText}
-                items={results.privateNotes ?? []}
+                items={results.documents}
                 startIndex={results.spaces.length + results.tasks.length + results.people.length + results.messages.length + results.tags.length + (results.modules ?? []).length + (results.wiki ?? []).length}
                 selectedIndex={selectedIndex}
                 setSelectedIndex={setSelectedIndex}
-                renderItem={(item: NoteResult, isSelected: boolean) => (
+                renderItem={(item: PaletteDocument, isSelected: boolean) => (
                   <button
                     className="w-full flex items-center gap-3 px-4 text-left"
                     style={{
@@ -730,9 +734,11 @@ export function CommandPalette() {
                       color: 'var(--on-surface)',
                       transition: '150ms cubic-bezier(0.16, 1, 0.3, 1)',
                     }}
-                    onClick={() => { router.push(`/notes?id=${item.id}`); close(); }}
+                    onClick={() => { router.push(item.href); close(); }}
                   >
-                    <FileText size={14} strokeWidth={1.5} style={{ color: 'var(--outline)' }} />
+                    <span className="flex-shrink-0 text-[13px] leading-none">
+                      {item.icon ?? <FileText size={14} strokeWidth={1.5} style={{ color: 'var(--outline)' }} />}
+                    </span>
                     <span className="text-[13px] flex-1 truncate">{item.title}</span>
                   </button>
                 )}
@@ -742,7 +748,7 @@ export function CommandPalette() {
                 title="Decisions"
                 icon={Scale}
                 items={results.decisions ?? []}
-                startIndex={results.spaces.length + results.tasks.length + results.people.length + results.messages.length + results.tags.length + (results.modules ?? []).length + (results.wiki ?? []).length + (results.privateNotes ?? []).length}
+                startIndex={results.spaces.length + results.tasks.length + results.people.length + results.messages.length + results.tags.length + (results.modules ?? []).length + (results.wiki ?? []).length + results.documents.length}
                 selectedIndex={selectedIndex}
                 setSelectedIndex={setSelectedIndex}
                 renderItem={(item: DecisionResult, isSelected: boolean) => (

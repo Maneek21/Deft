@@ -6,11 +6,12 @@
  * side effect (registration) and should only be imported once — see the
  * surface mounts.
  */
+import { DEFAULT_TASK_VIEW_CONFIG } from '@deft/shared';
 import { slashRegistry, type SlashCommand } from './commands';
 
-const COMMON_SURFACES: SlashCommand['surfaces'] = ['chat', 'note', 'task', 'task-comment', 'canvas'];
+const COMMON_SURFACES: SlashCommand['surfaces'] = ['chat', 'note', 'task', 'task-comment', 'canvas', 'document'];
 // Chat tends to be short-form; we omit headings/toggle/callout there.
-const DOC_SURFACES: SlashCommand['surfaces'] = ['note', 'task', 'canvas'];
+const DOC_SURFACES: SlashCommand['surfaces'] = ['note', 'task', 'canvas', 'document'];
 
 const commands: SlashCommand[] = [
   {
@@ -139,6 +140,36 @@ const commands: SlashCommand[] = [
           attrs: { emoji: '💡' },
           content: [{ type: 'paragraph' }],
         })
+        .run();
+    },
+  },
+  {
+    // Documents only: the editor uploads it with ?document_id= (lib/editor/document-extensions.ts).
+    id: 'image',
+    group: 'insert',
+    label: 'Image',
+    description: 'Upload an image',
+    keywords: ['picture', 'photo', 'upload'],
+    surfaces: ['document'],
+    iconName: 'Image',
+    run: ({ editor, range }) => {
+      editor.chain().focus().deleteRange(range).run();
+      (editor.commands as unknown as { pickDocumentImage?: () => boolean }).pickDocumentImage?.();
+    },
+  },
+  {
+    // Documents only (drives S4): a live view of tasks. The node stores only its settings, starting with the
+    // viewer's open tasks by priority; each viewer's rows are read live (components/documents/task-view-node.tsx).
+    id: 'tasks',
+    group: 'insert',
+    label: 'Tasks',
+    description: 'A live list of tasks',
+    keywords: ['task view', 'task list', 'todo', 'my tasks'],
+    surfaces: ['document'],
+    iconName: 'ListChecks',
+    run: ({ editor, range }) => {
+      editor.chain().focus().deleteRange(range)
+        .insertContent({ type: 'taskView', attrs: { config: structuredClone(DEFAULT_TASK_VIEW_CONFIG) } })
         .run();
     },
   },

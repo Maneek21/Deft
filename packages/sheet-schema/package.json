@@ -1,0 +1,22 @@
+{
+  "name": "@deft/sheet-schema",
+  "version": "0.0.1",
+  "private": true,
+  "license": "AGPL-3.0-only",
+  "type": "module",
+  "scripts": {
+    "test": "tsx --test test/ydoc.test.ts test/formula-parser.test.ts test/functions.test.ts test/format.test.ts test/evaluator.test.ts test/excel-compat.test.ts test/sort-tester-contract.test.ts test/perf.test.ts test/anchors-diff-csv.test.ts",
+    "typecheck": "node ../../node_modules/ts7/bin/tsc --noEmit"
+  },
+  "exports": {
+    ".": "./src/index.ts"
+  },
+  "dependencies": {
+    "yjs": "13.6.33"
+  },
+  "devDependencies": {
+    "@types/node": "^26.6.5",
+    "tsx": "^4.23.15",
+    "typescript": "^6.0.3"
+  }
+}

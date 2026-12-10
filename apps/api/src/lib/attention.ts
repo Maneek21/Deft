@@ -1,4 +1,5 @@
 import { withoutUnverifiableReplyText } from './reply-notification-text.js';
+import { withoutHiddenRequesters } from './access-request-notice-people.js';
 import { and, desc, eq, inArray, ne, sql, type SQL } from 'drizzle-orm';
 import {
   agentActionApprovers,
@@ -22,6 +23,10 @@ import { nativeDeliveryAccessSql, nativeNotificationAccessSql } from './native-m
 import { taskAliasColumns, taskHiddenFromGuestSql, visibleTaskSql } from './task-visibility.js';
 import { taskProjectHiddenFromGuestSql } from './project-visibility.js';
 import { publicSpaceVisibleSql } from './space-visibility.js';
+import { visibleDocumentIdSql, visibleDocumentIdViewOrEditSql } from './document-access.js';
+import { sheetsEnabled } from './sheets-enabled.js';
+import { DOCUMENT_DRAFT_ACTION, DOCUMENT_DRAFT_ITEM_BODY, documentTextHiddenFrom, draftItemBodySql, EDIT_SUMMARY_HIDDEN, isDraftTextAction } from './document-draft-params.js';
+import { EXPIRED_SUGGESTION_SUBTYPE, type AnyNotificationType } from './notification-types.js';
 import { actionReviewerCandidateSql, loadActionReviewers } from './agent-action-requester.js';
 import {
   currentRoleReviewableActionSql, EVERY_REVIEW_GATE_ACTION, readReviewGateScope, type ReviewGateScope,
@@ -70,7 +75,8 @@ export type AttentionDraft = {
  */
 export const ATTENTION_SOURCE_TYPES = [
   'agent', 'agent_action', 'agent_channel_event', 'app_integration_source', 'app_run', 'calendar',
-  'cross_reference', 'message', 'native_mention', 'note', 'notification', 'space', 'task', 'wiki_page',
+  'cross_reference', 'document', 'document_access_request', 'message', 'native_mention', 'note', 'notification', 'space', 'task',
+  'wiki_page',
 ] as const;
 
 export type AttentionSourceType = typeof ATTENTION_SOURCE_TYPES[number];
@@ -102,10 +108,22 @@ const SOURCE_TYPE_ACCESS: Partial<Record<AttentionSourceType, (userId: string, s
   // the guest can see (project-visibility.ts).
   agent_channel_event: (userId) => sql`(NOT EXISTS (SELECT 1 FROM tasks assist_task
     WHERE assist_task.id = ${attentionItems.metadata}->>'task_id' AND assist_task.org_id = ${attentionItems.org_id}
-      AND NOT ${visibleTaskSql(userId, taskAliasColumns('assist_task'))})
+      AND NOT ${visibleTaskSql(userId, taskAliasColumns('assist_task'))} OFFSET 0)
     AND NOT ${taskHiddenFromGuestSql(userId, sql`${attentionItems.metadata}->>'task_id'`, sql`${attentionItems.org_id}`)}
     AND NOT ${taskProjectHiddenFromGuestSql(userId, sql`${attentionItems.metadata}->>'task_id'`, sql`${attentionItems.org_id}`)})`,
-  native_mention: (userId) => nativeDeliveryAccessSql(userId, sql`${attentionItems.source_id}`, sql`${attentionItems.org_id}`),
+  native_mention: (userId) => nativeDeliveryAccessSql(userId, sql`${attentionItems.source_id}`, sql`${attentionItems.org_id}`, { planOnce: true }),
+  // A document shared with the reader (F9): shown only while they can open it (lib/document-access.ts).
+  document: (userId) => visibleDocumentIdSql(userId, sql`${attentionItems.org_id}`, sql`${attentionItems.source_id}`),
+  // A request for access to a document (B3), on a reviewer's item: shown only
+  // while the request is pending and the reader can edit its document. A
+  // lookup by primary key, like the approval gate below, not EXISTS.
+  document_access_request: (userId) => sql`COALESCE((
+        SELECT ${visibleDocumentIdSql(userId, sql`access_request_item.org_id`, sql`access_request_item.document_id`, 'edit')}
+        FROM document_access_requests access_request_item
+        WHERE access_request_item.id = ${attentionItems.source_id}
+          AND access_request_item.org_id = ${attentionItems.org_id}
+          AND access_request_item.status = 'pending'
+      ), false)`,
   message: (userId) => sql`EXISTS (
         SELECT 1
         FROM ${messages}
@@ -117,6 +135,7 @@ const SOURCE_TYPE_ACCESS: Partial<Record<AttentionSourceType, (userId: string, s
           AND ${messages.org_id} = ${attentionItems.org_id}
           AND ${messages.is_deleted} = false
           AND ((${spaces.is_archived} = false AND ${publicSpaceVisibleSql(spaces.type, spaces.org_id, userId)}) OR ${spaceMembers.id} IS NOT NULL)
+        OFFSET 0
       )`,
   space: (userId) => sql`EXISTS (
         SELECT 1
@@ -127,6 +146,7 @@ const SOURCE_TYPE_ACCESS: Partial<Record<AttentionSourceType, (userId: string, s
         WHERE ${spaces.id} = ${attentionItems.source_id}
           AND ${spaces.org_id} = ${attentionItems.org_id}
           AND ((${spaces.is_archived} = false AND ${publicSpaceVisibleSql(spaces.type, spaces.org_id, userId)}) OR ${spaceMembers.id} IS NOT NULL)
+        OFFSET 0
       )`,
   // The gate as the value of a lookup by primary key, not inside EXISTS:
   // PostgreSQL plans an EXISTS here twice (per row, and hashed over every
@@ -177,14 +197,41 @@ export function visibleAttentionCondition(userId: string, sourceTypes: Attention
   const ruled = Object.keys(SOURCE_TYPE_ACCESS) as AttentionSourceType[];
   const types = isReadScope(sourceTypes) ? sourceTypes.types : sourceTypes;
   const planned = types === 'all' ? ruled : ruled.filter((type) => types.includes(type));
+  // Document and access-request items together take one document check (documentItemsAccessSql).
+  const bothDocumentKinds = planned.includes('document') && planned.includes('document_access_request');
+  const branches = planned.flatMap((type) => {
+    if (bothDocumentKinds && type === 'document_access_request') return [];
+    if (bothDocumentKinds && type === 'document') {
+      return [sql`OR (${attentionItems.source_type} IN ('document', 'document_access_request') AND ${documentItemsAccessSql(userId)})`];
+    }
+    return [sql`OR (${attentionItems.source_type} = ${sql.raw(`'${type}'`)} AND ${SOURCE_TYPE_ACCESS[type]!(userId, sourceTypes)})`];
+  });
   return sql<boolean>`(
     (${attentionItems.metadata}->>'legacy_notification_id' IS NULL OR
       ${nativeNotificationAccessSql(userId, sql`${attentionItems.metadata}`, sql`${attentionItems.org_id}`, sql`${attentionItems.link}`, sql`${attentionItems.kind}`)})
     AND (
     ${attentionItems.source_type} NOT IN (${sql.join(ruled.map((type) => sql.raw(`'${type}'`)), sql`, `)})
-    ${sql.join(planned.map((type) => sql`OR (${attentionItems.source_type} = ${sql.raw(`'${type}'`)} AND ${SOURCE_TYPE_ACCESS[type]!(userId, sourceTypes)})`), sql` `)}
+    ${sql.join(branches, sql` `)}
     )
   )`;
+}
+
+/**
+ * The `document` and `document_access_request` rules of SOURCE_TYPE_ACCESS as
+ * one document check, for a row that is one of the two: view on the item's
+ * document, or edit on the document of the item's request while that request
+ * is pending (a request that is not pending, or not there, names no document,
+ * so the check fails). The same results as the two rules; planned as one
+ * check (visibleDocumentIdViewOrEditSql) instead of two side by side.
+ */
+function documentItemsAccessSql(userId: string): SQL {
+  const documentId = sql`CASE WHEN ${attentionItems.source_type} = 'document' THEN ${attentionItems.source_id}
+    ELSE (SELECT access_request_item.document_id FROM document_access_requests access_request_item
+      WHERE access_request_item.id = ${attentionItems.source_id}
+        AND access_request_item.org_id = ${attentionItems.org_id}
+        AND access_request_item.status = 'pending') END`;
+  return visibleDocumentIdViewOrEditSql(userId, sql`${attentionItems.org_id}`, documentId,
+    sql`(${attentionItems.source_type} = 'document')`);
 }
 
 /** The distinct source types of `rows`, for `visibleAttentionCondition`. */
@@ -294,6 +341,51 @@ export function projectAttentionItem<T extends { metadata: unknown }>(item: T): 
   return { ...safe, metadata };
 }
 
+type ReaderItem = {
+  org_id: string; user_id: string; kind: string; source_type: string | null; source_id: string | null; body: string | null; metadata: unknown;
+};
+
+/**
+ * M7 fix round 5 (read time): an approval item of a draft tool (a document,
+ * note or canvas draft) shows its stored body only to the action's
+ * requester, the item's reader being its `user_id`; anyone else (a fallback
+ * owner or admin, an assigned reviewer) reads DOCUMENT_DRAFT_ITEM_BODY. This
+ * covers items raised before fix round 4 named a draft to its reviewer, with
+ * no data migration. A create_document item says that body to everyone
+ * (fix round 2), and so does an item whose action is gone. Every other item
+ * is returned as it is.
+ */
+export async function withReaderDraftItemBodies<T extends ReaderItem>(items: readonly T[]): Promise<T[]> {
+  const approvals = items.filter((item) => item.kind === 'approval' && item.source_type === 'agent_action' && typeof item.source_id === 'string');
+  if (approvals.length === 0) return [...items];
+  const ids = [...new Set(approvals.map((item) => item.source_id as string))];
+  const orgIds = [...new Set(approvals.map((item) => item.org_id))];
+  const actions = await db.select({ id: agentActions.id, org_id: agentActions.org_id, action: agentActions.action, user_id: agentActions.user_id })
+    .from(agentActions)
+    .where(and(inArray(agentActions.id, ids), inArray(agentActions.org_id, orgIds)));
+  const byId = new Map(actions.map((action) => [action.id, action]));
+  return items.map((item) => {
+    if (item.kind !== 'approval' || item.source_type !== 'agent_action' || typeof item.source_id !== 'string') return item;
+    const action = byId.get(item.source_id);
+    const named = objectMetadata(item.metadata).action;
+    if (!action || action.org_id !== item.org_id) return isDraftTextAction(named) ? { ...item, body: DOCUMENT_DRAFT_ITEM_BODY } : item;
+    // M7 consult O-F4: an edit's summary only for its asker.
+    if (action.action === 'edit_document') return action.user_id === item.user_id ? item : { ...item, body: EDIT_SUMMARY_HIDDEN };
+    if (!isDraftTextAction(action.action)) return item;
+    const hidden = action.action === DOCUMENT_DRAFT_ACTION || documentTextHiddenFrom(action, item.user_id);
+    return hidden ? { ...item, body: DOCUMENT_DRAFT_ITEM_BODY } : item;
+  });
+}
+
+/**
+ * Outbound attention items for their reader: projectAttentionItem, after the
+ * draft-body rule (fix round 5) and, for a request's item, the requester's id
+ * and guest flag only for a reader who can see them (owner review (c)).
+ */
+export async function projectAttentionItemsForReader<T extends ReaderItem>(items: readonly T[]): Promise<T[]> {
+  return (await withoutHiddenRequesters(await withReaderDraftItemBodies(items))).map(projectAttentionItem);
+}
+
 type LegacyNotification = typeof notifications.$inferSelect;
 type AgentAction = typeof agentActions.$inferSelect;
 
@@ -362,7 +454,8 @@ export function notificationToAttentionDraft(notification: LegacyNotification): 
   let sourceId = notification.id;
   let dedupeKey = explicitDedupe ?? `notification:${notification.id}`;
 
-  switch (notification.type) {
+  // Widened: the document kinds exist only through upgrade SQL (lib/notification-types.ts).
+  switch (notification.type as AnyNotificationType) {
     case 'mention':
       lane = 'needs_you';
       sourceType = 'message';
@@ -424,9 +517,78 @@ export function notificationToAttentionDraft(notification: LegacyNotification): 
       sourceId = wikiPageId ?? notification.id;
       dedupeKey = explicitDedupe ?? `wiki-update:${sourceId}`;
       break;
-    case 'system':
+    case 'system': {
       lane = metadata.action_required === true ? 'needs_you' : 'updates';
+      // An agent's edit suggestion that expired (lib/document-suggestions.ts),
+      // as A5 stored it before B4 gave it its own type (below): a document
+      // item, shown only while the reader can open the document: its title
+      // names it.
+      const expiredDocumentId = metadata.subtype === EXPIRED_SUGGESTION_SUBTYPE ? metadataString(metadata, 'document_id') : null;
+      if (expiredDocumentId) {
+        lane = 'updates';
+        sourceType = 'document';
+        sourceId = expiredDocumentId;
+      }
       break;
+    }
+    case 'document_suggestion_expired': {
+      // An agent's edit suggestion that expired (B4): the same document item
+      // as the `system` subtype above, in Updates, keyed by the notice's own
+      // key. Naming no document, it stays a notification item.
+      const expiredDocumentId = metadataString(metadata, 'document_id');
+      if (expiredDocumentId) {
+        sourceType = 'document';
+        sourceId = expiredDocumentId;
+      }
+      break;
+    }
+    case 'document_shared': {
+      // A document shared with the reader (F9) is a document item, shown only
+      // while they can open it. A drive shared with them (F4, F6: drive_id and
+      // no document) stays a notification item, under the notification rule.
+      const documentId = metadataString(metadata, 'document_id');
+      if (documentId) {
+        sourceType = 'document';
+        sourceId = documentId;
+        dedupeKey = explicitDedupe ?? `document_shared:${documentId}:${notification.user_id}`;
+      }
+      break;
+    }
+    case 'document_access_request': {
+      // A request for access (B3). A reviewer's notice is a
+      // document_access_request item in Needs you, one per request and
+      // reviewer, shown only while the request is pending and they can edit
+      // the document. The key is always computed. The requester's decline
+      // notice names no document: it stays a notification item, in Updates.
+      const requestId = metadataString(metadata, 'access_request_id');
+      if (metadata.subtype === 'access_request' && requestId) {
+        lane = 'needs_you';
+        sourceType = 'document_access_request';
+        sourceId = requestId;
+        dedupeKey = `document_access_request:${requestId}:${notification.user_id}`;
+      }
+      break;
+    }
+    case 'document_comment':
+    case 'document_mention': {
+      // A comment on a document, or a mention in one (S2): a document item,
+      // shown only while the reader can open it. A comment's notices collapse
+      // into one item per thread and person; a mention keys on its thread, or
+      // on the document when it is in the document's body (S3). The key is
+      // always computed: an explicit dedupe key in the metadata is ignored, so
+      // no notice can collapse other threads or documents into its item.
+      // Naming no document, it stays a notification item, under the
+      // notification rule.
+      const documentId = metadataString(metadata, 'document_id');
+      if (documentId) {
+        const type = notification.type as AnyNotificationType;
+        if (type === 'document_mention') lane = 'needs_you';
+        sourceType = 'document';
+        sourceId = documentId;
+        dedupeKey = `${type}:${metadataString(metadata, 'comment_id') ?? documentId}:${notification.user_id}`;
+      }
+      break;
+    }
   }
 
   return {
@@ -447,8 +609,15 @@ export function notificationToAttentionDraft(notification: LegacyNotification): 
   };
 }
 
-function approvalActionLabel(action: AgentAction): string {
+function approvalActionLabel(action: AgentAction, userId: string): string {
   if (isModuleGovernedWriteActionName(action.action)) return action.action.replaceAll('_', ' ');
+  // M7 fix round 2 (I3): a document draft's item never carries its title.
+  if (action.action === DOCUMENT_DRAFT_ACTION) return DOCUMENT_DRAFT_ITEM_BODY;
+  // M7 fix round 4: a note or canvas draft's title or text only on the item of
+  // the person who asked; a fallback reviewer's item names nothing.
+  if (documentTextHiddenFrom(action, userId)) return DOCUMENT_DRAFT_ITEM_BODY;
+  // M7 consult O-F4: an edit's summary only on its asker's item.
+  if (action.action === 'edit_document' && action.user_id !== userId) return EDIT_SUMMARY_HIDDEN;
   const params = objectMetadata(action.params);
   return metadataString(params, 'summary', 'title', 'task_title', 'page_title', 'content')
     ?? action.action.replaceAll('_', ' ');
@@ -475,7 +644,7 @@ export function approvalToAttentionDraft(action: AgentAction, userId: string): A
     sourceId: action.id,
     sourceEventId: `approval-requested:${action.id}`,
     title: `Review ${action.action.replaceAll('_', ' ')}`,
-    body: approvalActionLabel(action),
+    body: approvalActionLabel(action, userId),
     link,
     metadata: {
       action_id: action.id,
@@ -493,7 +662,9 @@ async function emitAttention(event: 'attention:new' | 'attention:updated', item:
   try {
     const current = await loadVisibleAttentionSnapshot(item);
     if (!current) return;
-    emitToUser(current.org_id, current.user_id, event, projectAttentionItem(current));
+    // M7 fix round 5: a draft's item body only for its requester.
+    const [shown] = await projectAttentionItemsForReader([current]);
+    emitToUser(current.org_id, current.user_id, event, shown);
   } catch (error) {
     console.warn('[attention] realtime delivery skipped:');
   }
@@ -767,10 +938,13 @@ export async function syncNotificationsToAttention(
     return [];
   });
   const projectedIds = new Set(projected.map((item) => item.id));
-  for (const item of visible) {
-    if (projectedIds.has(item.id)) {
-      emitToUser(item.org_id, item.user_id, item.event_count > 1 ? 'attention:updated' : 'attention:new', projectAttentionItem(item));
-    }
+  // M7 fix round 5: a draft's item body only for its requester.
+  const shownItems = await projectAttentionItemsForReader(visible.filter((item) => projectedIds.has(item.id))).catch((error) => {
+    console.warn('[attention] draft item projection failed; skipping realtime delivery');
+    return [];
+  });
+  for (const item of shownItems) {
+    emitToUser(item.org_id, item.user_id, item.event_count > 1 ? 'attention:updated' : 'attention:new', item);
   }
   if (options.deliver !== false) {
     await scheduleAttentionDeliveries(visible).catch((error) => {
@@ -806,6 +980,33 @@ async function filterVisibleAttentionItemsForDelivery(items: Array<typeof attent
   return visible;
 }
 
+/**
+ * Of `items`, the ids of those that name a spreadsheet, while spreadsheets are switched off
+ * (`DEFT_SHEETS_ENABLED=false`); none while they are on. The access rule hides every spreadsheet then
+ * (lib/document-access-sql.ts), so these items are hidden too, but nobody lost anything: the cleanup below
+ * leaves them as they are, and they show again once the switch is on. A person who did lose the spreadsheet
+ * meanwhile is cleaned up by the first read after that.
+ *
+ * An item names a document three ways: a "shared with you" item by its source, a request for access by the
+ * request's document, and a notice by `metadata.document_id` (the same three the access rules above read).
+ */
+async function itemsNamingSwitchedOffSpreadsheets(items: ReadonlyArray<{ id: string }>): Promise<Set<string>> {
+  if (sheetsEnabled() || items.length === 0) return new Set();
+  const rows = await db.select({ id: attentionItems.id }).from(attentionItems).where(and(
+    inArray(attentionItems.id, items.map((item) => item.id)),
+    sql`EXISTS (SELECT 1 FROM documents switched_off_doc
+      WHERE switched_off_doc.org_id = ${attentionItems.org_id} AND switched_off_doc.kind = 'spreadsheet'
+        AND switched_off_doc.id IN (
+          CASE WHEN ${attentionItems.source_type} = 'document' THEN ${attentionItems.source_id} END,
+          (SELECT switched_off_request.document_id FROM document_access_requests switched_off_request
+            WHERE ${attentionItems.source_type} = 'document_access_request'
+              AND switched_off_request.id = ${attentionItems.source_id}
+              AND switched_off_request.org_id = ${attentionItems.org_id}),
+          ${attentionItems.metadata}->>'document_id'))`,
+  ));
+  return new Set(rows.map((row) => row.id));
+}
+
 export async function filterVisibleAttentionItems<T extends typeof attentionItems.$inferSelect>(
   userId: string,
   rows: T[],
@@ -825,7 +1026,10 @@ export async function filterVisibleAttentionItems<T extends typeof attentionItem
   const knownActions = actionIds.length ? await db.select({ id: agentActions.id }).from(agentActions)
     .where(inArray(agentActions.id, actionIds)) : [];
   const existingActions = new Set(knownActions.map((item) => item.id));
-  const inaccessible = hidden.filter((item) => item.source_type !== 'agent_action' || !existingActions.has(item.source_id));
+  // A switch that is off is not a lost grant: an item naming a spreadsheet stays stored as it is while Sheets is off.
+  const switchedOff = await itemsNamingSwitchedOffSpreadsheets(hidden);
+  const inaccessible = hidden.filter((item) => !switchedOff.has(item.id)
+    && (item.source_type !== 'agent_action' || !existingActions.has(item.source_id)));
   for (const item of inaccessible) {
     await transitionAttentionItem({
       orgId: item.org_id,
@@ -894,6 +1098,8 @@ export async function resolveApprovalItemsWithoutReviewer(limit = 500) {
     snoozed_until: null,
     resolved_at: now,
     resolution: 'source_access_removed',
+    // M7 fix round 3 (I3): a document draft's item names nothing once its reviewer loses it, in this same statement.
+    body: draftItemBodySql(),
     version: sql`${attentionItems.version} + 1`,
     updated_at: now,
   }).where(and(inArray(attentionItems.id, scanned.map((row) => row.id)), withoutReviewer))
@@ -1127,6 +1333,8 @@ export async function transitionAttentionItem(params: {
       snoozed_until: params.state === 'snoozed' ? params.snoozedUntil ?? null : null,
       resolved_at: terminal ? now : null,
       resolution: terminal ? params.resolution ?? null : null,
+      // M7 fix round 2 (I3): a document draft's approval item that settles names nothing, whenever it was made.
+      body: terminal ? draftItemBodySql() : undefined,
       version: sql`${attentionItems.version} + 1`,
       updated_at: now,
     })
