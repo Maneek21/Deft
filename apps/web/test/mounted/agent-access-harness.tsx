@@ -9,7 +9,7 @@ import styles from '../../src/app/(app)/settings/settings.module.css';
 import EmployeeAccessPage from '../../src/app/(app)/settings/agent-employees/[id]/access/page';
 
 createRoot(document.getElementById('root')!).render(
-  <div className={styles.settings} style={{ background: 'var(--surface)', minHeight: '100vh' }}>
+  <div className={styles.settings}>
     <EmployeeAccessPage />
   </div>,
 );

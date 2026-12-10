@@ -60,7 +60,6 @@ ${output('.css')}` };
 /** Everything the assertions need, measured in the page. */
 function measure() {
   const settings = document.querySelector('#root > div');
-  const settingsStyle = getComputedStyle(settings);
   // The Settings colours as the browser resolves them, through a probe element inside the Settings area.
   const probe = document.createElement('div');
   probe.style.cssText = 'position:absolute;visibility:hidden;background:var(--settings-action);border-top:1px solid var(--border);color:var(--foreground)';
@@ -82,7 +81,6 @@ function measure() {
   const listStyle = list ? getComputedStyle(list) : null;
   return {
     tokens,
-    background: settingsStyle.backgroundColor,
     save: save ? {
       type: save.getAttribute('type'), background: saveStyle.backgroundColor, color: saveStyle.color,
       height: saveRect.height, fontWeight: saveStyle.fontWeight,
@@ -149,6 +147,7 @@ test('"What this employee can do" page: Save is the Settings primary button, the
               assert.equal(m.width - m.card.right, padding, `${where}: the form ends ${m.width - m.card.right}px from the right edge, the Settings pages use ${padding}px`);
             }
             // The heading's text stays inside the page column (it wraps rather than run into the padding).
+            assert.ok(m.heading.lines >= 1, `${where}: the heading's text was found and measured`);
             assert.ok(m.heading.right <= m.card.right, `${where}: the heading's text ends at ${m.heading.right}px, past the page column's edge at ${m.card.right}px`);
 
             assert.ok(m.pageOverflow <= 0, `${where}: the page scrolls ${m.pageOverflow}px sideways`);
