@@ -9,8 +9,8 @@ import { appStyles, appHtml } from '../../test/mounted/app-styles';
 // DOCS-UI polish wave 2 (visual review, 2 Dec): layout checks at 390 px with touch and at 1280 px, on component
 // harnesses (the component alone, with U1's appStyles in appHtml({ theme })).
 // - D1: the chat header. At 390 nothing clips: the name and three 44 px icon actions (Catch up, Knowledge, More) on
-//   the first row, the Chat and Docs tabs on their own row; Members and Mute are in More. At 1280 one 48 px row, as
-//   before.
+//   the first row, the Chat and Docs tabs on their own row; Members and the channel's notification level (All
+//   messages, Direct mentions only, Mute) are in More. At 1280 one 48 px row, as before, with the level's picker.
 // - r2 I1: an agent edit's run of blocks in the editor: one label, a continuous tint, a gap before the next run.
 // - P12: the sidebar's scroll area (ScrollFadeArea) fades its bottom edge while more is below, its top once scrolled,
 //   and neither when everything fits.
@@ -42,21 +42,21 @@ import { createRoot } from 'react-dom/client';
 import { SpaceChatHeader } from './src/components/space-chat-header';
 function Harness() {
   const [tab, setTab] = useState('chat');
-  const [muted, setMuted] = useState(false);
+  const [level, setLevel] = useState('all');
   return <div className="px-3 md:px-5 border-b" style={{ borderColor: 'var(--outline-variant)', width: window.__width }}>
     <SpaceChatHeader isDm={false}
       name={window.__name || 'docs-room'} onStartRename={() => { window.__rename = true; }}
       topic="Where the docs live" spaceDescription="Olive, Mia and the Scribe agent"
       activeTab={tab} onTab={setTab} pinCount={2} memberCount={3}
       onMembers={() => { window.__members = (window.__members || 0) + 1; }}
-      isMuted={muted} onToggleMute={() => setMuted(!muted)}
+      notifyLevel={level} onNotifyLevel={(next) => { setLevel(next); window.__level = next; }}
       recapLoading={false} onCatchUp={() => { window.__catchUp = true; }}
       showKnowledge={false} onToggleKnowledge={() => {}} />
   </div>;
 }
 createRoot(document.getElementById('root')).render(<Harness/>);`;
 
-test('polish2 D1: at 390 px the chat header clips nothing (tabs on their own row, 44 px icon actions, Members and Mute in More); at 1280 px one row as before', async () => {
+test('polish2 D1: at 390 px the chat header clips nothing (tabs on their own row, 44 px icon actions, Members and the notification level in More); at 1280 px one row as before, with the level picker', async () => {
   const css = await appStyles(['src/components/space-chat-header.tsx']);
   const js = await bundleOf(HEADER_HARNESS);
   const browser = await launch();
@@ -92,18 +92,27 @@ test('polish2 D1: at 390 px the chat header clips nothing (tabs on their own row
         assert.ok(inside(box, 390) && box!.height >= 44, `${theme}: the ${label} tab (${JSON.stringify(box)})`);
         assert.ok(box!.y >= name.y + name.height, `${theme}: the ${label} tab is below the name`);
       }
-      // Members and Mute are not on the bar; More holds them.
+      // Members and the notification level are not on the bar; More holds them. The level is three choices, the
+      // current one checked (#769: they replace the old mute toggle).
       assert.equal(await tab.locator('button[title="View members"]').isVisible(), false, `${theme}: no members pill`);
-      assert.equal(await tab.locator('button[title="Mute channel"]').isVisible(), false, `${theme}: no mute pill`);
+      assert.equal(await tab.getByRole('combobox', { name: 'Notifications for #docs-room' }).isVisible(), false, `${theme}: no level picker on the bar`);
+      assert.equal(await tab.locator('button[title="Mute channel"]').count(), 0, `${theme}: no mute toggle`);
       await tab.getByRole('button', { name: 'More channel actions' }).click();
       await tab.getByRole('dialog', { name: 'Channel actions' }).waitFor();
-      await tab.getByRole('menuitem', { name: 'Mute channel' }).waitFor();
+      for (const [label, checked] of [['All messages', 'true'], ['Direct mentions only', 'false'], ['Mute', 'false']]) {
+        assert.equal(await tab.getByRole('menuitemradio', { name: label }).getAttribute('aria-checked'), checked, `${theme}: ${label} in More`);
+      }
+      await tab.getByRole('menuitemradio', { name: 'Direct mentions only' }).click();
+      assert.equal(await tab.evaluate(() => (window as any).__level), 'mentions', `${theme}: More sets the level`);
+      await tab.getByRole('button', { name: 'More channel actions' }).click();
+      await tab.getByRole('dialog', { name: 'Channel actions' }).waitFor();
+      assert.equal(await tab.getByRole('menuitemradio', { name: 'Direct mentions only' }).getAttribute('aria-checked'), 'true', `${theme}: the new level is checked`);
       await tab.getByRole('menuitem', { name: 'Members (3)' }).click();
       assert.equal(await tab.evaluate(() => (window as any).__members), 1);
       assert.deepEqual(errors, []);
       await phone.close();
 
-      // Desktop: one 48 px row, the tabs beside the name, the members and mute pills shown, More hidden.
+      // Desktop: one 48 px row, the tabs beside the name, the members pill and the level picker shown, More hidden.
       const desktop = await browser.newContext({ viewport: { width: 1280, height: 800 } });
       const wide = await desktop.newPage();
       await wide.setContent(appHtml({ theme, css }));
@@ -116,7 +125,15 @@ test('polish2 D1: at 390 px the chat header clips nothing (tabs on their own row
       assert.ok(Math.abs((chat.y + chat.height / 2) - (title.y + title.height / 2)) <= 2 && chat.x > title.x + title.width, `${theme}: the tabs follow the name on one row`);
       assert.equal(await wide.locator('button[title="View members"]').isVisible(), true);
       assert.match(await wide.locator('button[title="View members"]').innerText(), /3/);
-      assert.equal(await wide.locator('button[title="Mute channel"]').isVisible(), true);
+      const picker = wide.getByRole('combobox', { name: 'Notifications for #docs-room' });
+      assert.equal(await picker.isVisible(), true, `${theme}: the level picker shows on a desktop`);
+      assert.deepEqual(await picker.locator('option').allTextContents(), ['All messages', 'Direct mentions only', 'Mute']);
+      assert.equal(await picker.inputValue(), 'all');
+      assert.equal(await wide.locator('button[title="Mute channel"]').count(), 0, `${theme}: no mute toggle`);
+      await picker.selectOption('nothing');
+      assert.equal(await wide.evaluate(() => (window as any).__level), 'nothing', `${theme}: the picker sets the level`);
+      assert.equal(await picker.inputValue(), 'nothing');
+      assert.equal(Math.round((await row.boundingBox())!.height), 48, `${theme}: the row stays 48 px with the picker`);
       assert.equal(await wide.getByText('Where the docs live').isVisible(), true, `${theme}: the topic shows on a desktop`);
       assert.match(await wide.getByRole('button', { name: 'Catch up on this space' }).innerText(), /Catch Up/);
       assert.equal(await wide.getByRole('button', { name: 'More channel actions' }).isVisible(), false);
