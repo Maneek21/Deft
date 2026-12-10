@@ -10,6 +10,7 @@ import {
   messages,
 } from '@deft/db/schema';
 import { eq, and, sql, gte } from 'drizzle-orm';
+import { employeeNotPostingOnlyCondition } from '../../lib/agent-posting-only.js';
 import { getOrgAIConfig, hasAnyAIProvider } from '../../lib/org-ai-config.js';
 import { enqueue, QUEUE_NAMES } from '../../lib/queues.js';
 import type { TriggerInvocation } from './employee-trigger.js';
@@ -20,7 +21,7 @@ import { hasNoTaskDirective } from '../../lib/chat-observation.js';
 const TASK_EXTRACT_TRIGGER_KIND = 'event:task-extract';
 const ENABLE_BACKGROUND_TASK_CAPTURE = process.env.DEFT_ENABLE_BACKGROUND_TASK_CAPTURE === '1';
 
-async function findTaskExtractEmployee(orgId: string) {
+export async function findTaskExtractEmployee(orgId: string) {
   const [row] = await db
     .select()
     .from(agentEmployees)
@@ -28,6 +29,7 @@ async function findTaskExtractEmployee(orgId: string) {
       and(
         eq(agentEmployees.org_id, orgId),
         eq(agentEmployees.is_active, true),
+        employeeNotPostingOnlyCondition(),
         sql`${TASK_EXTRACT_TRIGGER_KIND} = ANY(${agentEmployees.trigger_subscriptions})`,
       ),
     )

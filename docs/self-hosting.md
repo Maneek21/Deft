@@ -590,6 +590,9 @@ can supply its own AI independently of Deft's provider configuration.
 | `JWT_REFRESH_SECRET` | Yes | Signs refresh tokens | none |
 | `ENCRYPTION_KEY` | Yes for Docker/production | Encrypts stored credentials and signs receipts; at least 32 characters, unique and non-placeholder | none suitable for Docker |
 | Apps flags | No | See "Apps feature flags" below; all are off by default | off |
+| `DEFT_SHEETS_ENABLED` | No | Spreadsheets in Drive; `false` or `0` switches them off and hides every spreadsheet without deleting it | on |
+| `DEFT_DRIVE_FILES_ENABLED` | No | Files in drives; `false` or `0` switches them off and hides them without deleting rows or bytes | on |
+| `DEFT_DOCS_IMPORT_EXPORT_ENABLED` | No | Document import and export; `false` or `0` switches them off | on |
 | `DATABASE_URL` | No for Compose | External Postgres URL for non-Compose installs | derived |
 | `DEFT_DATABASE_POOL_MAX_LIFETIME_SECONDS` | No | Seconds after which the API closes a pooled database connection, when it is next idle (never while in use), so memory a Postgres connection kept is given back; 30 to 86400, anything else stops startup | `300` |
 | `DEFT_DATABASE_POOL_IDLE_TIMEOUT_SECONDS` | No | Seconds after which the API closes a pooled database connection nothing has used; 1 to 3600, anything else stops startup | `10` |
@@ -610,6 +613,7 @@ can supply its own AI independently of Deft's provider configuration.
 | `R2_ENDPOINT` / `R2_ACCESS_KEY` / `R2_SECRET_KEY` / `R2_BUCKET` | No | Cloudflare R2 uploads | local uploads volume |
 | `GITHUB_WEBHOOK_SECRET` | No | Secret for `POST /api/webhooks/github`; unset disables that endpoint (503). GitHub PR-to-Done runs through the scheduled per-workspace GitHub sync and does not use it | none |
 | `DEFT_GITHUB_SYNC_INTERVAL_MIN` | No | Minutes between scheduled syncs of each connected GitHub account (at most 10 connections queued per minute; failures back off, rate limits wait for GitHub's reset). `0` or `off` disables the schedule; manual sync still works | `10` |
+| `DEFT_PROJECT_DOCS_ENABLED` | No | `true` or `1` turns on a project's Docs tab and a task's linked docs; `false` or `0` turns them off. A link is a pointer and never gives anyone access to a drive or a document | off in production, on elsewhere |
 | `DEFT_TELEMETRY` | No | The anonymous install ping (see "Telemetry" below). `off` turns it off; so does `false`, `0`, `no` or any value other than `on`, `true`, `1` or `yes` | on |
 | `DEFT_SUPPORT_EMAIL` | No | An address people in your workspace can write to for help. When set, the user menu shows "Get help" with it; when unset, there is no help item. Nothing is sent anywhere | none |
 | `METRICS_SCRAPE_TOKEN` | No | Bearer token for `/api/metrics` and `/health/queue`; unset disables detailed telemetry | none |

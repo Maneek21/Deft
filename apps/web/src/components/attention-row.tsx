@@ -10,11 +10,14 @@ import {
   Check,
   CheckSquare,
   Clock3,
+  FileText,
+  Lock,
   MessageSquare,
   Mail,
   Sparkles,
   X,
 } from 'lucide-react';
+import type { ReactNode } from 'react';
 import { formatRelative } from '@/lib/time';
 import { attentionPreview } from '@/lib/attention-preview';
 import type { AttentionItem } from '@/hooks/use-attention';
@@ -31,6 +34,10 @@ const ICONS: Record<string, typeof Bell> = {
   agent_suggestion: Sparkles,
   approval: Sparkles,
   email_new_message: Mail,
+  // A request for access to a document (B3).
+  document_access_request: Lock,
+  // A document or drive shared with the reader (B4).
+  document_shared: FileText,
 };
 
 export function AttentionRow({
@@ -40,6 +47,8 @@ export function AttentionRow({
   onResolve,
   onSnooze,
   onFeedback,
+  actions,
+  display,
 }: {
   item: AttentionItem;
   onSeen: () => void;
@@ -47,11 +56,17 @@ export function AttentionRow({
   onResolve: () => void;
   onSnooze: () => void;
   onFeedback?: (feedback: 'not_for_me' | 'not_urgent') => void;
+  /** Controls under the body (B3: an access request's Grant and Decline). */
+  actions?: ReactNode;
+  /** The row as composed for this reader, over the stored title and body (B3). `cta` shows in the footer (B4): the whole row is already the link. */
+  display?: { title: string; body?: string | null; cta?: string };
 }) {
   const Icon = ICONS[item.kind] ?? Bell;
   const unseen = item.state === 'open_unseen';
   const retiredSource=item.source_type==='email';
   const href = retiredSource?null:item.link;
+  const title = display ? display.title : item.title;
+  const body = display && display.body !== undefined ? display.body : item.body;
   const content = (
     <div className="group flex min-w-0 items-start gap-3 border-b px-1 py-3.5 last:border-b-0" style={{ borderColor: 'var(--border)' }}>
       <span
@@ -67,19 +82,23 @@ export function AttentionRow({
         <div className="flex min-w-0 items-center gap-2">
           {unseen && <span className="h-1.5 w-1.5 shrink-0 rounded-full" style={{ background: 'var(--primary)' }} />}
           <p className="truncate text-[13px]" style={{ color: 'var(--foreground)', fontWeight: unseen ? 650 : 500 }}>
-            {retiredSource?'Historical Email notification':attentionPreview(item.title)}
+            {retiredSource?'Historical Email notification':attentionPreview(title)}
           </p>
           {item.event_count > 1 && (
             <span className="shrink-0 text-[10px]" style={{ color: 'var(--muted)' }}>+{item.event_count - 1}</span>
           )}
         </div>
-        {!retiredSource&&item.body && (
+        {!retiredSource&&body && (
           <p className="mt-0.5 line-clamp-2 text-[12px] leading-relaxed" style={{ color: 'var(--muted)' }}>
-            {attentionPreview(item.body)}
+            {attentionPreview(body)}
           </p>
         )}
+        {!retiredSource && actions}
         <div className="mt-1.5 flex flex-wrap items-center gap-x-2 gap-y-1 text-[11px]" style={{ color: 'var(--outline)' }}>
           <span>{formatRelative(item.last_event_at)}</span>
+          {!retiredSource && href && display?.cta && (
+            <span className="font-medium" style={{ color: 'var(--primary)' }}>{display.cta}</span>
+          )}
           {item.lane === 'needs_you' && item.state !== 'acknowledged' && (
             <button type="button" onClick={(event) => { event.preventDefault(); event.stopPropagation(); onAcknowledge(); }} className="inline-flex items-center gap-1 hover:underline">
               <Check size={11} /> Own this

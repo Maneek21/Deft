@@ -6,6 +6,7 @@ import { Check, Loader2, ShieldCheck, X } from 'lucide-react';
 import { api } from '@/lib/api';
 import { useAuth } from '@/lib/auth-context';
 import { Logo } from '@/components/brand/logo';
+import { OAUTH_REDIRECT_REFUSED, oauthRedirectTarget } from '@/lib/oauth-redirect-target';
 
 type Preview = {
   issuer: string;
@@ -28,7 +29,7 @@ const SCOPE_LABELS: Record<string, string> = {
   'read:tasks': 'Tasks, comments, progress, and workload',
   'read:messages': 'Visible spaces, threads, unread work, and search',
   'read:calendar': 'Native and subscribed calendar context',
-  'read:modules': 'Installed apps and their records, such as Contacts',
+  'read:modules': 'All enabled workspace Apps and their records (read only)',
   'read:apps': 'Installed App identities, reviewed grants, bindings, and health',
   'invoke:apps': 'Discover, prepare, and invoke reviewed App actions as you',
   'read:app-runs': 'Inspect authorized App Run status, safe previews, and retained results',
@@ -113,7 +114,9 @@ function OAuthAuthorizeContent() {
       }
       const body = await res.json();
       if (!body.redirect_to) throw new Error('Authorization did not return a redirect');
-      window.location.href = body.redirect_to;
+      const target = oauthRedirectTarget(body.redirect_to);
+      if (!target) throw new Error(OAUTH_REDIRECT_REFUSED);
+      window.location.href = target;
     } catch (err) {
       setError((err as Error).message);
     } finally {
@@ -129,7 +132,12 @@ function OAuthAuthorizeContent() {
       window.location.replace('/settings/mcp-access');
       return;
     }
-    const url = new URL(redirectUri);
+    const target = oauthRedirectTarget(redirectUri);
+    if (!target) {
+      setError(OAUTH_REDIRECT_REFUSED);
+      return;
+    }
+    const url = new URL(target);
     url.searchParams.set('error', 'access_denied');
     url.searchParams.set('error_description', 'The user denied Deft access');
     if (preview?.issuer) url.searchParams.set('iss', preview.issuer);
