@@ -405,52 +405,67 @@ export default function MembersPage() {
     }
   };
 
+  // Only the latest directory request writes: an older answer that lands late
+  // (the one asked before the viewer was known) never moves the selection.
+  // Its caller still gets the invites that answer listed.
+  const directoryRequest = useRef(0);
   const fetchDirectory = async (preferredId?: string | null): Promise<InviteRow[]> => {
+    const request = ++directoryRequest.current;
+    const latest = () => request === directoryRequest.current;
     setLoading(true);
     let latestInvites: InviteRow[] = [];
     try {
       const res = await api.get('/api/members/directory');
       if (res.ok) {
         const data = await res.json() as DirectoryResponse;
-        setMembers(data.members);
-        setInvites(data.invites);
         latestInvites = data.invites;
-        setSummary(data.summary);
-        const nextId = preferredId && data.members.some((m) => m.id === preferredId)
-          ? preferredId
-          : data.members[0]?.id ?? null;
-        setSelectedId(nextId);
+        if (latest()) {
+          setMembers(data.members);
+          setInvites(data.invites);
+          setSummary(data.summary);
+          const nextId = preferredId && data.members.some((m) => m.id === preferredId)
+            ? preferredId
+            : data.members[0]?.id ?? null;
+          setSelectedId(nextId);
+        }
       }
     } finally {
-      setLoading(false);
+      if (latest()) setLoading(false);
     }
-    if (isAdmin) {
+    if (isAdmin && latest()) {
       try {
         const seats = await api.get('/api/members/seats');
-        setSeatStatus(seats.ok ? await seats.json() as SeatStatus : null);
+        if (!latest()) return latestInvites;
+        const nextSeats = seats.ok ? await seats.json() as SeatStatus : null;
+        if (latest()) setSeatStatus(nextSeats);
       } catch {
-        setSeatStatus(null);
+        if (latest()) setSeatStatus(null);
       }
     }
     return latestInvites;
   };
 
+  // Likewise only the latest detail request writes, so a slow answer for a
+  // member someone has moved on from never replaces the one they picked.
+  const detailRequest = useRef(0);
   const fetchDetail = async (id: string | null) => {
+    const request = ++detailRequest.current;
     if (!id) {
       setDetail(null);
+      setDetailLoading(false);
       return;
     }
     setDetailLoading(true);
     const res = await api.get(`/api/members/${id}/detail`);
-    if (res.ok) {
-      setDetail(await res.json());
-    } else {
-      setDetail(null);
-    }
+    if (request !== detailRequest.current) return;
+    const next = res.ok ? await res.json() as MemberDetail : null;
+    if (request !== detailRequest.current) return;
+    setDetail(next);
     setDetailLoading(false);
   };
 
-  useEffect(() => { fetchDirectory(); }, [isAdmin]);
+  // Learning the viewer is an admin reloads the list; keep whoever they already picked.
+  useEffect(() => { fetchDirectory(selectedId); }, [isAdmin]);
   useEffect(() => { fetchDetail(selectedId); }, [selectedId]);
 
   const filteredMembers = useMemo(() => {
