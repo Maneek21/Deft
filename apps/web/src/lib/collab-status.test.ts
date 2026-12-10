@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { collabStatusFromClose, createDocumentProvider, type CollabStatus } from './collab-provider';
+import { collabStatusFromClose, collabUrl, createDocumentProvider, type CollabStatus } from './collab-provider';
 
 // The live-editing client (plan Task F12): how each /collab close code
 // (F7's COLLAB_CLOSE) turns into what the document page shows, and what the
@@ -241,5 +241,17 @@ test('busy, crowded and live_off try again on the read-only interval; no_access 
     } finally {
       s.destroy();
     }
+  }
+});
+
+// Live editing must stay under /api/: a hosted install's proxy sends /api/* to the API and every other path to the
+// web app, which never answers a WebSocket upgrade, so a bare /collab leaves every document on "Connecting…".
+test('collabUrl opens live editing at /api/collab, keeping the host and choosing ws or wss from the scheme', () => {
+  assert.equal(collabUrl('https://acme.deft.example'), 'wss://acme.deft.example/api/collab');
+  assert.equal(collabUrl('http://localhost:3001'), 'ws://localhost:3001/api/collab');
+  assert.equal(collabUrl('wss://acme.deft.example/socket.io/'), 'wss://acme.deft.example/api/collab');
+  assert.equal(collabUrl('ws://127.0.0.1:3101/'), 'ws://127.0.0.1:3101/api/collab');
+  for (const base of ['https://a.example', 'http://a.example:8080', 'ws://a.example', 'wss://a.example/x']) {
+    assert.ok(new URL(collabUrl(base)).pathname.startsWith('/api/'), base);
   }
 });

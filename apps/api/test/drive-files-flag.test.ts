@@ -19,11 +19,11 @@ function withEnv(vars: { DEFT_DRIVE_FILES_ENABLED?: string; NODE_ENV?: string },
   }
 }
 
-test('DEFT_DRIVE_FILES_ENABLED unset: on in development and test, off in production', () => {
+test('DEFT_DRIVE_FILES_ENABLED unset: on in every environment, production included', () => {
   withEnv({ NODE_ENV: 'development' }, () => assert.equal(driveFilesEnabled(), true));
   withEnv({ NODE_ENV: 'test' }, () => assert.equal(driveFilesEnabled(), true));
   withEnv({}, () => assert.equal(driveFilesEnabled(), true));
-  withEnv({ NODE_ENV: 'production' }, () => assert.equal(driveFilesEnabled(), false));
+  withEnv({ NODE_ENV: 'production' }, () => assert.equal(driveFilesEnabled(), true));
 });
 
 test('DEFT_DRIVE_FILES_ENABLED: true/1 and false/0 win in every environment', () => {
@@ -32,12 +32,13 @@ test('DEFT_DRIVE_FILES_ENABLED: true/1 and false/0 win in every environment', ()
   }
   for (const off of ['false', 'FALSE', ' 0 ', '0']) {
     withEnv({ DEFT_DRIVE_FILES_ENABLED: off, NODE_ENV: 'development' }, () => assert.equal(driveFilesEnabled(), false, JSON.stringify(off)));
+    withEnv({ DEFT_DRIVE_FILES_ENABLED: off, NODE_ENV: 'production' }, () => assert.equal(driveFilesEnabled(), false, JSON.stringify(off)));
   }
 });
 
-test('DEFT_DRIVE_FILES_ENABLED: any other value is not recognised and falls back to the environment default', () => {
+test('DEFT_DRIVE_FILES_ENABLED: any other value is not recognised and falls back to the default, on', () => {
   for (const other of ['yes', 'on', 'enabled', '']) {
-    withEnv({ DEFT_DRIVE_FILES_ENABLED: other, NODE_ENV: 'production' }, () => assert.equal(driveFilesEnabled(), false, JSON.stringify(other)));
+    withEnv({ DEFT_DRIVE_FILES_ENABLED: other, NODE_ENV: 'production' }, () => assert.equal(driveFilesEnabled(), true, JSON.stringify(other)));
     withEnv({ DEFT_DRIVE_FILES_ENABLED: other, NODE_ENV: 'development' }, () => assert.equal(driveFilesEnabled(), true, JSON.stringify(other)));
   }
 });
