@@ -14,6 +14,7 @@ import {
   type TaskTableColumnId,
   type TaskViewConfigV1,
 } from '@/lib/task-view-config';
+import { dueDateAsLocalDay, dueDayOffset } from '@/lib/due-date';
 
 type Task = {
   id: string;
@@ -112,12 +113,11 @@ const PRIORITY_STYLES: Record<string, { bg: string; color: string }> = {
 };
 
 function formatDueDate(dateStr: string | null, status?: string): { text: string; color: string; badge?: string; badgeBg?: string } | null {
-  if (!dateStr) return null;
-  const date = new Date(dateStr);
+  // A due date is a calendar date: the same date in every time zone (lib/due-date.ts).
+  const date = dueDateAsLocalDay(dateStr);
+  const diffDays = dueDayOffset(dateStr);
+  if (!date || diffDays === null) return null;
   const now = new Date();
-  const today = new Date(now.getFullYear(), now.getMonth(), now.getDate());
-  const due = new Date(date.getFullYear(), date.getMonth(), date.getDate());
-  const diffDays = Math.floor((due.getTime() - today.getTime()) / 86400000);
 
   const isDone = status === 'done' || status === 'cancelled';
   const sameYear = date.getFullYear() === now.getFullYear();
@@ -163,12 +163,9 @@ function sortValue(task: Task, field: SortField): string | number {
 }
 
 function dueBucket(value: string | null): string {
-  if (!value) return 'No due date';
-  const due = new Date(value);
-  const today = new Date();
-  today.setHours(0, 0, 0, 0);
-  due.setHours(0, 0, 0, 0);
-  const days = Math.round((due.getTime() - today.getTime()) / 86400000);
+  // A due date is a calendar date, counted from the viewer's local today (lib/due-date.ts).
+  const days = dueDayOffset(value);
+  if (days === null) return 'No due date';
   if (days < 0) return 'Overdue';
   if (days === 0) return 'Today';
   if (days <= 7) return 'Next 7 days';
@@ -619,8 +616,8 @@ export function TaskTable({ tasks, projectPrefix, onTaskClick, onTaskPatch, memb
                         onToggleSelect?.(task.id);
                       }}
                       style={{
-                        borderColor: isChecked ? 'var(--accent)' : 'var(--border)',
-                        background: isChecked ? 'var(--accent)' : 'transparent',
+                        borderColor: isChecked ? 'var(--accent-fill)' : 'var(--border)',
+                        background: isChecked ? 'var(--accent-fill)' : 'transparent',
                         transition: 'all 150ms',
                       }}
                     >

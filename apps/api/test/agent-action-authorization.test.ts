@@ -20,6 +20,7 @@ import pg from 'pg';
 
 import { closeDb } from '../src/lib/db.js';
 import { executeAction } from '../src/lib/agent-actions.js';
+import { ensureDeftyMembership } from '../src/lib/ensure-defty-membership.js';
 import { wikiProposalTargetValues } from '../src/lib/wiki-proposal-target.js';
 import { createPlanRow } from '../src/lib/agent-plans.js';
 import { persistAgentReplyWithActions } from '../src/lib/agent-action-proposals.js';
@@ -28,7 +29,11 @@ import { agentPlanRoutes } from '../src/routes/agent-plans.js';
 import { dashboardRoutes } from '../src/routes/dashboard.js';
 import { inboxRoutes } from '../src/routes/inbox.js';
 import { handlePlanExecutor } from '../src/workers/handlers/plan-executor.js';
+import { WRITE_CANVAS_RETIRED_ERROR } from '../src/lib/legacy-notes.js';
 import { safeTestDatabaseUrl } from './fixtures/safe-test-database.js';
+
+// create_note stores its document without a live server (F15).
+process.env.DEFT_DOCUMENTS_LIVE ??= 'off';
 
 const databaseUrl = safeTestDatabaseUrl();
 const canRun = Boolean(databaseUrl);
@@ -150,6 +155,9 @@ after(async () => {
     }
     await client.query('DELETE FROM wiki_page_versions WHERE page_id IN (SELECT id FROM wiki_pages WHERE org_id = $1)', [orgId]).catch(() => undefined);
     await client.query('DELETE FROM wiki_pages WHERE org_id = $1', [orgId]);
+    for (const table of ['note_document_map', 'attention_events', 'document_shares', 'documents', 'doc_folders', 'drive_members', 'drives']) {
+      await client.query(`DELETE FROM ${table} WHERE org_id = $1`, [orgId]).catch(() => undefined);
+    }
     await client.query('DELETE FROM notes WHERE org_id = $1', [orgId]);
     await client.query('DELETE FROM canvases WHERE org_id = $1', [orgId]);
     await client.query('DELETE FROM messages WHERE org_id = $1', [orgId]);
@@ -165,6 +173,41 @@ after(async () => {
     await closeDb();
   }
 });
+
+/**
+ * A chat canvas as the notes move (F14) leaves it: the old row, and its
+ * document shared with the chat ("can edit"), mapped. write_canvas is
+ * retired (A1): it refuses before reading the room, so its answer is the
+ * same whether the room has a canvas, and it writes nothing.
+ */
+async function movedCanvas(spaceId: string, ownerId: string): Promise<string> {
+  const canvasId = randomUUID(), driveId = randomUUID(), documentId = randomUUID();
+  await client.query(`INSERT INTO canvases (id, org_id, space_id, title, content) VALUES ($1, $2, $3, 'Canvas', NULL)`, [canvasId, orgId, spaceId]);
+  await client.query(`INSERT INTO drives (id, org_id, name, kind, created_by) VALUES ($1, $2, 'Canvases', 'private', $3)`, [driveId, orgId, ownerId]);
+  await client.query(`INSERT INTO drive_members (id, org_id, drive_id, principal_type, principal_id, role) VALUES ($1, $2, $3, 'user', $4, 'full')`,
+    [randomUUID(), orgId, driveId, ownerId]);
+  await client.query(`INSERT INTO documents (id, org_id, drive_id, title, content_json, created_by)
+    VALUES ($1, $2, $3, 'Canvas', '{"type":"doc","content":[{"type":"paragraph"}]}'::jsonb, $4)`, [documentId, orgId, driveId, ownerId]);
+  await client.query(`INSERT INTO document_shares (id, org_id, document_id, principal_type, principal_id, role) VALUES ($1, $2, $3, 'space', $4, 'edit')`,
+    [randomUUID(), orgId, documentId, spaceId]);
+  await client.query(`INSERT INTO note_document_map (id, org_id, source_type, source_id, target_type, target_id)
+    VALUES ($1, $2, 'canvas', $3, 'document', $4)`, [randomUUID(), orgId, canvasId, documentId]);
+  return documentId;
+}
+
+/** A space note as the notes move leaves it: its document in the author's drive, shared with the space ("can view"), mapped. */
+async function movedSpaceNote(noteId: string, authorId: string, spaceId: string, title: string): Promise<void> {
+  const driveId = randomUUID(), documentId = randomUUID();
+  await client.query(`INSERT INTO drives (id, org_id, name, kind, created_by) VALUES ($1, $2, 'Notes', 'private', $3)`, [driveId, orgId, authorId]);
+  await client.query(`INSERT INTO drive_members (id, org_id, drive_id, principal_type, principal_id, role) VALUES ($1, $2, $3, 'user', $4, 'full')`,
+    [randomUUID(), orgId, driveId, authorId]);
+  await client.query(`INSERT INTO documents (id, org_id, drive_id, title, content_json, content_text, created_by)
+    VALUES ($1, $2, $3, $4, '{"type":"doc","content":[{"type":"paragraph"}]}'::jsonb, 'body', $5)`, [documentId, orgId, driveId, title, authorId]);
+  await client.query(`INSERT INTO document_shares (id, org_id, document_id, principal_type, principal_id, role) VALUES ($1, $2, $3, 'space', $4, 'view')`,
+    [randomUUID(), orgId, documentId, spaceId]);
+  await client.query(`INSERT INTO note_document_map (id, org_id, source_type, source_id, target_type, target_id)
+    VALUES ($1, $2, 'note', $3, 'document', $4)`, [randomUUID(), orgId, noteId, documentId]);
+}
 
 // ─── C01 ─────────────────────────────────────────────────────────────────────
 
@@ -346,10 +389,9 @@ test('C03: wiki_write cannot update a space wiki page the acting user cannot see
   assert.equal(own.success, true, own.error);
 });
 
-test('C03: write_canvas, post_thread_reply, post_message and space notes require space membership', { skip: !canRun }, async () => {
+test('C03: post_thread_reply, post_message and space notes require space membership', { skip: !canRun }, async () => {
   const parentId = await insertMessage(privateSpaceId, requesterId, `parent ${suffix}`);
   const cases: Array<[string, Record<string, unknown>]> = [
-    ['write_canvas', { space_name: privateSpaceName, content: 'canvas body' }],
     ['post_thread_reply', { parent_message_id: parentId, content: 'reply body' }],
     ['post_message', { space_id: privateSpaceId, content: 'post body' }],
     ['post_message', { space_name: privateSpaceName, content: 'post body by name' }],
@@ -361,8 +403,6 @@ test('C03: write_canvas, post_thread_reply, post_message and space notes require
     assert.equal(result.success, false, `${action} ${JSON.stringify(params)}`);
     assert.doesNotMatch(result.error ?? '', /member|permission|forbidden/i, 'refusal does not reveal that the target exists');
   }
-  const canvas = await client.query('SELECT count(*)::int AS n FROM canvases WHERE space_id = $1', [privateSpaceId]);
-  assert.equal(canvas.rows[0]?.n, 0);
   const msgs = await client.query(
     "SELECT count(*)::int AS n FROM messages WHERE space_id = $1 AND content IN ('reply body', 'post body', 'post body by name')",
     [privateSpaceId],
@@ -370,8 +410,12 @@ test('C03: write_canvas, post_thread_reply, post_message and space notes require
   assert.equal(msgs.rows[0]?.n, 0);
   const note = await client.query('SELECT count(*)::int AS n FROM notes WHERE org_id = $1 AND visibility_space_id = $2', [orgId, privateSpaceId]);
   assert.equal(note.rows[0]?.n, 0);
+  const shared = await client.query(`SELECT count(*)::int AS n FROM document_shares WHERE org_id = $1 AND principal_id = $2`, [orgId, privateSpaceId]);
+  assert.equal(shared.rows[0]?.n, 0, 'no document shared into the space');
 
-  // A member of the space keeps every one of these writes.
+  // A member of the space keeps every one of these writes: the space note is a document shared with the space,
+  // created by Defty for them.
+  await ensureDeftyMembership(orgId);
   for (const [action, params] of cases) {
     const actionId = await insertAction({ userId: requesterId, action, params, status: 'pending', executed: false });
     const result = await executeAction(actionId, action, params, orgId, requesterId);
@@ -389,7 +433,6 @@ test('R2-2: malformed target types are rejected before any native write', { skip
   const cases: Array<[string, Record<string, unknown>]> = [
     ['add_knowledge', { space_name: [privateSpaceName], title: `malformed ${suffix}`, content: 'x' }],
     ['add_knowledge', { space_name: { name: privateSpaceName }, title: `malformed2 ${suffix}`, content: 'x' }],
-    ['write_canvas', { space_name: [privateSpaceName], content: 'x' }],
     ['wiki_write', { slug: numericSlug, content: 'overwritten' }],
     ['wiki_write', { slug: `ok-${suffix}`, related_slugs: [numericSlug], content: 'x' }],
     ['post_message', { space_id: [privateSpaceId], content: 'x' }],
@@ -425,9 +468,10 @@ test('R2-4: one accessible target resolves even when an inaccessible sibling sha
     `INSERT INTO space_members (id, space_id, user_id) VALUES ($1, $2, $3), ($4, $5, $6), ($7, $8, $6)`,
     [randomUUID(), openId, otherMemberId, randomUUID(), siblingId, requesterId, randomUUID(), dupHiddenId],
   );
+  await ensureDeftyMembership(orgId);
+  const openCanvas = await movedCanvas(openId, otherMemberId);
   const cases: Array<[string, Record<string, unknown>]> = [
     ['add_knowledge', { space_name: base, title: `sibling knowledge ${suffix}`, content: 'k' }],
-    ['write_canvas', { space_name: base, content: 'sibling canvas' }],
     ['post_message', { space_name: base, content: `sibling post ${suffix}` }],
   ];
   for (const [action, params] of cases) {
@@ -437,8 +481,6 @@ test('R2-4: one accessible target resolves even when an inaccessible sibling sha
   }
   const knowledge = await client.query('SELECT space_id FROM wiki_pages WHERE org_id = $1 AND title = $2', [orgId, `sibling knowledge ${suffix}`]);
   assert.deepEqual(knowledge.rows.map((r) => r.space_id), [openId]);
-  const canvas = await client.query('SELECT space_id FROM canvases WHERE space_id = ANY($1::text[])', [[openId, siblingId, dupHiddenId]]);
-  assert.deepEqual(canvas.rows.map((r) => r.space_id), [openId]);
   const post = await client.query('SELECT space_id FROM messages WHERE org_id = $1 AND content = $2', [orgId, `sibling post ${suffix}`]);
   assert.deepEqual(post.rows.map((r) => r.space_id), [openId]);
 
@@ -447,18 +489,23 @@ test('R2-4: one accessible target resolves even when an inaccessible sibling sha
   const refused = await executeAction(hiddenOnly, 'post_message', { space_name: `${base}-private`, content: 'x' }, orgId, otherMemberId);
   assert.equal(refused.success, false);
   assert.doesNotMatch(refused.error ?? '', /#/, 'no space is listed');
-  // A caller-supplied resolved id is never trusted over the authorized target.
+  // A write_canvas with a forged resolved id is refused before either room is read (A1): the plainly named
+  // room's canvas document keeps its content, and the sibling gets no canvas.
   const forged = { space_name: base, resolved_space_id: siblingId, content: 'forged canvas' };
   const forgedId = await insertAction({ userId: otherMemberId, action: 'write_canvas', params: forged, status: 'pending', executed: false });
   const forgedResult = await executeAction(forgedId, 'write_canvas', forged, orgId, otherMemberId);
-  assert.equal(forgedResult.success, true, forgedResult.error);
+  assert.deepEqual(forgedResult, { success: false, result: null, error: WRITE_CANVAS_RETIRED_ERROR });
+  const openCanvasText = await client.query('SELECT content_text FROM documents WHERE id = $1', [openCanvas]);
+  assert.equal(String(openCanvasText.rows[0]?.content_text ?? '').trim(), '');
   const siblingCanvas = await client.query('SELECT count(*)::int AS n FROM canvases WHERE space_id = $1', [siblingId]);
   assert.equal(siblingCanvas.rows[0]?.n, 0);
 });
 
 // ─── C13 ─────────────────────────────────────────────────────────────────────
 
-test('C13: note_to_wiki executes for a space-visible note when the actor is a space member', { skip: !canRun }, async () => {
+// Lane SECFIX: a note shared with a chat is its author's to publish to the whole
+// workspace, not every chat member's (lib/legacy-notes.ts promotableDocumentSql).
+test('C13: note_to_wiki executes for a space-visible note only when the actor wrote it', { skip: !canRun }, async () => {
   const sharedNoteId = randomUUID();
   const hiddenNoteId = randomUUID();
   await client.query(
@@ -466,16 +513,26 @@ test('C13: note_to_wiki executes for a space-visible note when the actor is a sp
      VALUES ($1, $3, $4, $5, 'shared body', 'space', $6), ($2, $3, $4, $7, 'hidden body', 'space', $8)`,
     [sharedNoteId, hiddenNoteId, orgId, requesterId, `Shared note ${suffix}`, sharedSpaceId, `Hidden note ${suffix}`, privateSpaceId],
   );
-  const sharedParams = { note_id: sharedNoteId, type: 'fact' };
-  const sharedAction = await insertAction({ userId: otherMemberId, action: 'note_to_wiki', params: sharedParams, status: 'pending', executed: false });
-  const shared = await executeAction(sharedAction, 'note_to_wiki', sharedParams, orgId, otherMemberId);
-  assert.equal(shared.success, true, shared.error);
+  // Notes are documents since F15: each note's document is shared with its space.
+  await movedSpaceNote(sharedNoteId, requesterId, sharedSpaceId, `Shared note ${suffix}`);
+  await movedSpaceNote(hiddenNoteId, requesterId, privateSpaceId, `Hidden note ${suffix}`);
+  const refusal = 'That document cannot be published to Knowledge. You can publish a document you created, or one in a drive open to the whole workspace.';
+  const pagesOf = async (title: string) => (await client.query('SELECT 1 FROM wiki_pages WHERE org_id = $1 AND title = $2', [orgId, title])).rowCount;
+  // A member of the note's chat who can read it, and a note in a chat they are not in: one answer.
+  // Each run is under its requester's own approval, so the answer is the document rule's.
+  for (const noteId of [sharedNoteId, hiddenNoteId]) {
+    const params = { note_id: noteId, type: 'fact' };
+    const actionId = await insertAction({ userId: otherMemberId, action: 'note_to_wiki', params, status: 'pending', executed: false });
+    const refused = await executeAction(actionId, 'note_to_wiki', params, orgId, otherMemberId, { approvedByUserId: otherMemberId });
+    assert.deepEqual([refused.success, refused.error], [false, refusal]);
+  }
+  assert.equal(await pagesOf(`Shared note ${suffix}`), 0);
 
-  const hiddenParams = { note_id: hiddenNoteId, type: 'fact' };
-  const hiddenAction = await insertAction({ userId: otherMemberId, action: 'note_to_wiki', params: hiddenParams, status: 'pending', executed: false });
-  const hidden = await executeAction(hiddenAction, 'note_to_wiki', hiddenParams, orgId, otherMemberId);
-  assert.equal(hidden.success, false);
-  assert.equal(hidden.error, 'Note not found or not visible to caller');
+  const sharedParams = { note_id: sharedNoteId, type: 'fact' };
+  const authorAction = await insertAction({ userId: requesterId, action: 'note_to_wiki', params: sharedParams, status: 'pending', executed: false });
+  const byAuthor = await executeAction(authorAction, 'note_to_wiki', sharedParams, orgId, requesterId, { approvedByUserId: requesterId });
+  assert.equal(byAuthor.success, true, byAuthor.error);
+  assert.equal(await pagesOf(`Shared note ${suffix}`), 1);
 });
 
 test('R2-7: note promotion ignores space membership in another org', { skip: !canRun }, async () => {
@@ -496,9 +553,9 @@ test('R2-7: note promotion ignores space membership in another org', { skip: !ca
     );
     const params = { note_id: noteId, type: 'fact' };
     const actionId = await insertAction({ userId: otherMemberId, action: 'note_to_wiki', params, status: 'pending', executed: false });
-    const result = await executeAction(actionId, 'note_to_wiki', params, orgId, otherMemberId);
+    const result = await executeAction(actionId, 'note_to_wiki', params, orgId, otherMemberId, { approvedByUserId: otherMemberId });
     assert.equal(result.success, false);
-    assert.equal(result.error, 'Note not found or not visible to caller');
+    assert.equal(result.error, 'That document cannot be published to Knowledge. You can publish a document you created, or one in a drive open to the whole workspace.');
   } finally {
     await client.query('DELETE FROM notes WHERE id = $1', [noteId]);
     await client.query('DELETE FROM space_members WHERE space_id = $1', [foreignSpace]);
@@ -542,7 +599,7 @@ test('R3-1: a native remove_dependency proposal from chat is stored at tier full
   assert.ok(inbox.includes(actionId), 'the inbox lists the proposal');
 });
 
-test('R3-2: approved canvas, knowledge and space-note writes reach an archived space the actor belongs to; posts do not', { skip: !canRun }, async () => {
+test('R3-2: approved knowledge and space-note writes reach an archived space the actor belongs to; posts and canvas writes do not', { skip: !canRun }, async () => {
   const archivedId = randomUUID();
   const archivedName = `w2a1-archived-${suffix}`;
   await client.query(
@@ -550,8 +607,10 @@ test('R3-2: approved canvas, knowledge and space-note writes reach an archived s
     [archivedId, orgId, archivedName, requesterId],
   );
   await client.query('INSERT INTO space_members (id, space_id, user_id) VALUES ($1, $2, $3)', [randomUUID(), archivedId, requesterId]);
+  // The archived space's canvas, moved to its document (F15).
+  await ensureDeftyMembership(orgId);
+  const canvasDocument = await movedCanvas(archivedId, requesterId);
   const writes: Array<[string, Record<string, unknown>]> = [
-    ['write_canvas', { space_name: archivedName, content: 'archived canvas' }],
     ['add_knowledge', { space_name: archivedName, title: `archived knowledge ${suffix}`, content: 'k' }],
     ['create_note', { title: `archived note ${suffix}`, visibility: 'space', visibility_space_id: archivedId }],
   ];
@@ -560,21 +619,30 @@ test('R3-2: approved canvas, knowledge and space-note writes reach an archived s
     const result = await executeAction(actionId, action, params, orgId, requesterId);
     assert.equal(result.success, true, `${action}: ${result.error}`);
   }
-  const canvas = await client.query('SELECT count(*)::int AS n FROM canvases WHERE space_id = $1', [archivedId]);
-  assert.equal(canvas.rows[0]?.n, 1);
   const knowledge = await client.query('SELECT space_id FROM wiki_pages WHERE org_id = $1 AND title = $2', [orgId, `archived knowledge ${suffix}`]);
   assert.deepEqual(knowledge.rows.map((r) => r.space_id), [archivedId]);
-  const note = await client.query('SELECT count(*)::int AS n FROM notes WHERE visibility_space_id = $1', [archivedId]);
-  assert.equal(note.rows[0]?.n, 1);
+  const note = await client.query(`SELECT count(*)::int AS n FROM documents d JOIN document_shares s ON s.document_id = d.id
+    WHERE d.org_id = $1 AND d.title = $2 AND s.principal_type = 'space' AND s.principal_id = $3`, [orgId, `archived note ${suffix}`, archivedId]);
+  assert.equal(note.rows[0]?.n, 1, 'the space note is a document shared with the archived space');
   for (const params of [{ space_id: archivedId, content: 'x' }, { space_name: archivedName, content: 'x' }]) {
     const actionId = await insertAction({ userId: requesterId, action: 'post_message', params, status: 'pending', executed: false });
     const post = await executeAction(actionId, 'post_message', params, orgId, requesterId);
     assert.equal(post.success, false, JSON.stringify(params));
   }
   // A non-member still gets the not-found answer for the archived space.
-  const outsider = await insertAction({ userId: otherMemberId, action: 'write_canvas', params: { space_name: archivedName, content: 'x' }, status: 'pending', executed: false });
-  const refused = await executeAction(outsider, 'write_canvas', { space_name: archivedName, content: 'x' }, orgId, otherMemberId);
-  assert.equal(refused.error, `Space "${archivedName}" not found`);
+  const knowledgeParams = { space_name: archivedName, title: `outsider knowledge ${suffix}`, content: 'x' };
+  const outsiderKnowledge = await insertAction({ userId: otherMemberId, action: 'add_knowledge', params: knowledgeParams, status: 'pending', executed: false });
+  const notFound = await executeAction(outsiderKnowledge, 'add_knowledge', knowledgeParams, orgId, otherMemberId);
+  assert.equal(notFound.error, `Space "${archivedName}" not found`);
+  // write_canvas is refused before the room is read (A1): the outsider and the member get the same answer,
+  // and the canvas document is left as it was.
+  for (const actor of [otherMemberId, requesterId]) {
+    const outsider = await insertAction({ userId: actor, action: 'write_canvas', params: { space_name: archivedName, content: 'x' }, status: 'pending', executed: false });
+    const refused = await executeAction(outsider, 'write_canvas', { space_name: archivedName, content: 'x' }, orgId, actor);
+    assert.equal(refused.error, WRITE_CANVAS_RETIRED_ERROR, actor === requesterId ? 'member' : 'outsider');
+  }
+  const canvas = await client.query('SELECT content_text FROM documents WHERE id = $1', [canvasDocument]);
+  assert.equal(String(canvas.rows[0]?.content_text ?? '').trim(), '');
 });
 
 // ─── Plan approval ───────────────────────────────────────────────────────────
@@ -610,7 +678,11 @@ test('PLAN: plan payload marks destructive steps from the server classifier', { 
   const approvedBody = await approved.json() as any;
   assert.equal(approvedBody.steps.find((s: any) => s.id === 's2').destructive, true);
   const stored = await client.query('SELECT steps FROM agent_plans WHERE id = $1', [plan_id]);
-  assert.equal(stored.rows[0].steps.find((s: any) => s.id === 's6').destructive, true, 'stored step is untouched; marking is response-only');
+  // Marking is response-only: the step allowlist (consult S-F2) drops the
+  // client's flag on storage, and the server's marking is never written back.
+  const storedSteps = stored.rows[0].steps as Array<Record<string, unknown>>;
+  assert.equal('destructive' in storedSteps.find((s) => s.id === 's6')!, false, 'the allowlist dropped the client-sent flag');
+  assert.equal('destructive' in storedSteps.find((s) => s.id === 's2')!, false, 'the server marking is not stored');
 });
 
 test('PLAN: a destructive leaf step of an approved plan waits for its own approval', { skip: !canRun }, async () => {

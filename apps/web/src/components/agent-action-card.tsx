@@ -30,12 +30,19 @@ import { ReceiptViewer } from './receipt-viewer';
 import { AppRunInspector } from './apps/app-run-inspector';
 import { RuntimeAppInputReview, type RuntimeReviewIdentity } from './runtime-app-input-review';
 import { NativeAppInputReview, type NativeReviewIdentity } from './native-app-input-review';
+import { neutralDocumentEditParams } from './documents/document-edit-preview';
+import { DocumentSuggestionCard } from './documents/document-suggestion-card';
+import { PendingCommentPreview } from './documents/pending-comment-preview';
+import { suggestionReviewHref } from '@/lib/suggestion-review';
+import { acceptedSome, REVIEW_IN_DOCUMENT, SUGGESTED_EDIT, SUGGESTION_ACCEPTED, SUGGESTION_EXPIRED, SUGGESTION_REJECTED } from '@/lib/document-copy';
 import { getActiveSessionCacheScope } from '@/lib/session-cache';
 import { useAuth } from '@/lib/auth-context';
 import { loadTaskReviewLabels, taskReviewAssignmentLines, taskReviewDisplayParams, taskReviewTargetLabel, taskReviewTargets, type TaskReviewLabels } from '@/lib/agent-task-review-labels';
 import { humanizeToolName } from '@/lib/tool-display';
+import { formatDueDate } from '@/lib/due-date';
 import { stripHtml } from '@/lib/strip-html';
 import {
+  approvalErrorText,
   getAgentActionDisplayStatus,
   getAgentActionPresentation,
   getApprovalMutationStatus,
@@ -100,6 +107,8 @@ const ACTION_LABELS: Record<string, string> = {
   assign_task: 'Assign task',
   post_message: 'Post message',
   email_send: 'Send email',
+  edit_document: SUGGESTED_EDIT,
+  module_record_bulk_create: 'Import App records',
 };
 
 const CAPTURE_LABELS: Record<string, string> = {
@@ -131,7 +140,7 @@ function GenericParams({ params }: { params: Record<string, any> }) {
         const display =
           typeof v === 'object' ? JSON.stringify(v).slice(0, 120) : stripHtml(String(v)).slice(0, 120);
         return (
-          <p key={k}>
+          <p key={k} className="break-words [overflow-wrap:anywhere]">
             <span style={{ color: 'var(--muted)' }}>{k}:</span>{' '}
             {isUrl ? (
               <a href={v} target="_blank" rel="noreferrer" style={{ color: 'var(--accent)', textDecoration: 'underline' }}>
@@ -316,7 +325,10 @@ function getProposedOutcome(actionName: string, params: Record<string, any>, fal
 }
 
 function getDueLabel(params: Record<string, any>) {
-  const value = getStringParam(params, ['due_date', 'dueDate', 'deadline', 'due_at', 'scheduled_for']);
+  // A task's due date is a calendar date, the same in every time zone (lib/due-date.ts).
+  const dueDate = getStringParam(params, ['due_date', 'dueDate', 'deadline']);
+  if (dueDate) return formatDueDate(dueDate, { month: 'short', day: 'numeric' }, undefined) ?? truncate(dueDate, 30);
+  const value = getStringParam(params, ['due_at', 'scheduled_for']);
   if (!value) return '';
   const parsed = new Date(value);
   if (Number.isFinite(parsed.getTime()) && /^\d{4}-\d{2}-\d{2}/.test(value)) {
@@ -474,6 +486,30 @@ function getDraftDetailText(actionName: string, params: Record<string, any>, lab
     const slug = getStringParam(params, ['slug']);
     return [slug ? `Page: ${slug}` : '', params.content].filter(Boolean).join('\n\n');
   }
+  if (actionName === 'module_record_bulk_create') {
+    // What the import adds, not the rows themselves: the App, how many
+    // records, and the first few by name.
+    const rows: unknown[] = Array.isArray(params.rows) ? params.rows : [];
+    const count = rows.length || (Number.isSafeInteger(params.row_count) ? params.row_count : 0);
+    const app = getStringParam(params, ['module_name', 'collection_name', 'collection_key', 'module_id']);
+    const names: string[] = [];
+    for (const row of rows) {
+      if (names.length === 3) break;
+      const data = row && typeof row === 'object' ? (row as { data?: unknown }).data : null;
+      if (!data || typeof data !== 'object') continue;
+      const fields = data as Record<string, unknown>;
+      const name = [fields.name, fields.title, ...Object.values(fields)].find((value) => typeof value === 'string' && value.trim());
+      const text = typeof name === 'string' ? name.replace(/\s+/g, ' ').trim() : '';
+      if (text) names.push(text.length > 60 ? `${text.slice(0, 57)}...` : text);
+    }
+    const more = count - names.length;
+    return [
+      app ? `App: ${app}` : '',
+      `Records: ${count}`,
+      names.length ? `Includes: ${names.join(', ')}${more > 0 ? ` and ${more} more` : ''}` : '',
+      getStringParam(params, ['source_file_name']) ? `From file: ${getStringParam(params, ['source_file_name'])}` : '',
+    ].filter(Boolean).join('\n');
+  }
   if (actionName === 'module_record_update') {
     const record = getStringParam(params, ['record_id']);
     const lines = [record ? `Record: ${record}` : '', Number.isSafeInteger(params.expected_revision) ? `Expected revision: ${params.expected_revision}` : ''];
@@ -489,6 +525,8 @@ function getDraftDetailText(actionName: string, params: Record<string, any>, lab
     const fields = Object.entries(params.patch as Record<string, unknown>)
       .filter(([key]) => key !== 'comment')
       .map(([key, value]) => `${key.replaceAll('_', ' ')}: ${value === null || value === '' ? 'cleared'
+        // A due date is a calendar date, the same in every time zone (lib/due-date.ts).
+        : key === 'due_date' && typeof value === 'string' ? formatDueDate(value, { month: 'short', day: 'numeric', year: 'numeric' }, undefined) ?? value
         : typeof value === 'string' ? value : JSON.stringify(value)}`);
     const comment = typeof params.patch.comment === 'string' ? params.patch.comment : '';
     return [task ? `Task: ${task}` : '', fields.join('\n'), comment].filter(Boolean).join('\n\n');
@@ -572,7 +610,7 @@ function useAgentActionLocalStatus(serverStatus: string) {
 }
 
 export function AgentActionCard({
-  action,
+  action: givenAction,
   onApprove,
   onReject,
   onUndo,
@@ -584,9 +622,22 @@ export function AgentActionCard({
   onUndo?: () => void;
   variant?: AgentActionCardVariant;
 }) {
+  // M9 fix round 2 (I1): once the review route refuses this viewer an edit's review (403, 404), the card shows the
+  // neutral "Document edit" in place of the private summary, in both variants, as the server shows anyone but the asker.
+  const [refusedEditId, setRefusedEditId] = useState<string | null>(null);
+  const onEditRefused = useCallback(() => setRefusedEditId(givenAction.id), [givenAction.id]);
+  const action: AgentAction = givenAction.action === 'edit_document' && refusedEditId === givenAction.id
+    ? { ...givenAction, params: neutralDocumentEditParams(givenAction.params) }
+    : givenAction;
   const serverStatus = getAgentActionDisplayStatus(action);
   const [localStatus, setLocalStatus] = useAgentActionLocalStatus(serverStatus);
   const [localError, setLocalError] = useState<string | null>(null);
+  // DOCS-UI U7: "Accept {n} of {m}" from the suggestion card settles the card as accepted in part.
+  const [partialAccept, setPartialAccept] = useState<{ actionId: string; applied: number; total: number } | null>(null);
+  const onPartiallyAccepted = useCallback((applied: number, total: number) => {
+    setPartialAccept({ actionId: givenAction.id, applied, total });
+    setLocalStatus('approved');
+  }, [givenAction.id, setLocalStatus]);
   const [localResult, setLocalResult] = useState<unknown>(null);
   const [taskLinkReview, setTaskLinkReview] = useState<{ actionId: string; record: { label: string; href: string }; task: { identifier: string; title: string; project_name: string; href: string } } | null>(null);
   const [reviewLoading, setReviewLoading] = useState(false);
@@ -719,6 +770,15 @@ export function AgentActionCard({
   const createdAtMs = action.created_at ? new Date(action.created_at).getTime() : null;
   const isPossiblyStale = resolvedStatus === 'pending' && createdAtMs != null && Date.now() - createdAtMs > 60 * 60 * 1000;
   const isCompact = variant === 'compact';
+  // An agent's suggested document edit (M9; DOCS-UI U7): DocumentSuggestionCard while it is pending, the review's words once settled.
+  const isDocumentEdit = action.action === 'edit_document';
+  const documentEditIds = isDocumentEdit && typeof action.params.document_id === 'string' && typeof action.params.suggestion_id === 'string'
+    ? { documentId: action.params.document_id as string, suggestionId: action.params.suggestion_id as string } : null;
+  const documentEditPartial = isDocumentEdit && partialAccept?.actionId === action.id && partialAccept.applied < partialAccept.total
+    ? partialAccept : null;
+  // The settled card links back to the review only for a viewer who may have asked (never after a refusal).
+  const documentEditReviewHref = documentEditIds && reviewControls.approve && refusedEditId !== givenAction.id
+    ? suggestionReviewHref(documentEditIds.documentId, documentEditIds.suggestionId) : null;
 
   const loadTaskLinkReview = useCallback(async () => {
     setReviewLoading(true);
@@ -748,6 +808,12 @@ export function AgentActionCard({
       ) : <p>Resolve the current record and task before approving this link change.</p>}
       <button type="button" onClick={loadTaskLinkReview} disabled={reviewLoading || isBusy} className="mt-2 min-h-9 rounded-md border px-3 py-1 text-xs disabled:opacity-60" style={{ borderColor: 'var(--border)' }}>{reviewLoading ? 'Loading targets…' : reviewedTaskLink ? 'Refresh target review' : 'Review link targets'}</button>
     </section>
+  ) : null;
+  // 6b final review I1: an agent's comment on a document shows its words to the person who asked, before they approve
+  // it (the action keeps ids only; pending-comment-preview.tsx reads them, and the server answers no one else).
+  const commentPreviewPanel = action.action === 'comment_on_document' ? (
+    <PendingCommentPreview actionId={action.id} canReview={reviewControls.approve && serverStatus === 'pending' && resolvedStatus === 'pending'}
+      scope={sessionCacheScope} />
   ) : null;
   const runtimeReviewPanel = needsRuntimeReview ? (
     <RuntimeAppInputReview runId={runtimeRunId} bindingId={runtimeBindingId}
@@ -819,6 +885,27 @@ export function AgentActionCard({
     }
   }
 
+  // DOCS-UI U7: a pending suggested edit is DocumentSuggestionCard in both variants, also while its Accept all or Reject is
+  // in flight (busy). It drives the same handleApprove and handleReject and shows their localError (P5); its content is
+  // read and drawn only for the requester (C4).
+  if (isDocumentEdit && (resolvedStatus === 'pending' || resolvedStatus === 'approving' || resolvedStatus === 'rejecting')) {
+    return (
+      <DocumentSuggestionCard
+        action={{ id: action.id, action: 'edit_document', params: action.params, created_at: action.created_at ?? null,
+          source: action.source, employee_name: action.employee_name, proposer: action.proposer }}
+        variant={variant}
+        canReview={reviewControls.approve && serverStatus === 'pending'}
+        scope={sessionCacheScope}
+        busy={isBusy}
+        error={localError}
+        onAcceptAll={handleApprove}
+        onReject={handleReject}
+        onPartiallyAccepted={onPartiallyAccepted}
+        onRefused={onEditRefused}
+      />
+    );
+  }
+
   if (resolvedStatus === 'executing' || resolvedStatus === 'approving' || resolvedStatus === 'rejecting') {
     const verb = resolvedStatus === 'rejecting'
       ? 'Rejecting'
@@ -859,7 +946,15 @@ export function AgentActionCard({
               : appRunOutcomeUnavailable
                 ? <ReceiptText size={14} strokeWidth={1.8} />
                 : <CheckCircle2 size={14} strokeWidth={1.8} />}
-          <span className="font-medium">{completedLabel}</span>
+          <span className="font-medium">
+            {documentEditPartial ? acceptedSome(documentEditPartial.applied, documentEditPartial.total) : isDocumentEdit ? SUGGESTION_ACCEPTED : completedLabel}
+          </span>
+          {documentEditReviewHref && (
+            <a href={documentEditReviewHref} className="inline-flex min-h-[44px] items-center gap-1 text-[11px] underline ml-1" style={{ color: 'var(--muted)' }}>
+              <ExternalLink size={12} strokeWidth={1.7} />
+              {REVIEW_IN_DOCUMENT}
+            </a>
+          )}
           {isAppRunAction && appRunReference ? appRunInspectorButton : !isAppRunAction && hasReceipt && (
             <button onClick={() => setShowReceipt(true)} className="inline-flex items-center gap-1 text-[11px] underline ml-1" style={{ color: 'var(--muted)' }}>
               <ReceiptText size={12} strokeWidth={1.7} />
@@ -937,7 +1032,7 @@ export function AgentActionCard({
           style={{ background: 'var(--surface)', border: '1px solid var(--border)', color: 'var(--muted)' }}
         >
           <Clock3 size={14} strokeWidth={1.7} className="mt-0.5 flex-shrink-0" />
-          <span>{isAppRunAction ? 'App action expired before review.' : `${captureHeadline} expired before review. Check the source before recreating it.`}</span>
+          <span>{isAppRunAction ? 'App action expired before review.' : isDocumentEdit ? SUGGESTION_EXPIRED : `${captureHeadline} expired before review. Check the source before recreating it.`}</span>
           {appRunInspectorButton}
         </div>
         {appRunInspector}
@@ -964,7 +1059,7 @@ export function AgentActionCard({
           style={{ background: 'var(--surface)', border: '1px solid var(--border)', color: 'var(--muted)' }}
         >
           <XCircle size={14} strokeWidth={1.8} />
-          <span>{isAppRunAction ? 'App action rejected' : isCapture ? 'Capture dismissed' : `${displayLabel} rejected`}</span>
+          <span>{isAppRunAction ? 'App action rejected' : isDocumentEdit ? SUGGESTION_REJECTED : isCapture ? 'Capture dismissed' : `${displayLabel} rejected`}</span>
           {isAppRunAction ? appRunInspectorButton : hasReceipt && (
             <button onClick={() => setShowReceipt(true)} className="inline-flex items-center gap-1 text-[11px] underline ml-1" style={{ color: 'var(--muted)' }}>
               <ReceiptText size={12} strokeWidth={1.7} />
@@ -1051,7 +1146,7 @@ export function AgentActionCard({
               </p>
               {compactSummary && (
                 <p
-                  className="mt-1.5 line-clamp-2 text-[12px] leading-relaxed break-words [overflow-wrap:anywhere]"
+                  className={`mt-1.5 ${presentation.fullSummary ? '' : 'line-clamp-2 '}text-[12px] leading-relaxed break-words [overflow-wrap:anywhere]`}
                   style={{ color: 'var(--foreground-secondary)' }}
                 >
                   {compactSummary}
@@ -1144,13 +1239,13 @@ export function AgentActionCard({
             >
               <AlertTriangle size={13} strokeWidth={1.8} className="mt-0.5 flex-shrink-0" />
               <p className="min-w-0 break-words [overflow-wrap:anywhere]">
-                {truncate(localError, 180)}
+                {approvalErrorText(localError)}
               </p>
             </div>
           )}
         </div>
 
-        {taskLinkReviewPanel}{runtimeReviewPanel}{nativeReviewPanel}{retiredEmailAction&&<p role="status">This historical action is unavailable. Use the installed connected app to review a new action.</p>}
+        {commentPreviewPanel}{taskLinkReviewPanel}{runtimeReviewPanel}{nativeReviewPanel}{retiredEmailAction&&<p role="status">This historical action is unavailable. Use the installed connected app to review a new action.</p>}
         <div className="mt-2.5 flex flex-wrap items-center gap-2">
           {reviewControls.approve && (
           <button
@@ -1231,7 +1326,7 @@ export function AgentActionCard({
               {reviewTitle}
             </p>
             {reviewSummary && (
-              <p className="mt-1 text-[12px] leading-relaxed line-clamp-2 break-words [overflow-wrap:anywhere]" style={{ color: 'var(--foreground-secondary)' }}>
+              <p className={`mt-1 text-[12px] leading-relaxed ${presentation.fullSummary ? '' : 'line-clamp-2 '}break-words [overflow-wrap:anywhere]`} style={{ color: 'var(--foreground-secondary)' }}>
                 {reviewSummary}
               </p>
             )}
@@ -1406,13 +1501,13 @@ export function AgentActionCard({
           >
             <AlertTriangle size={13} strokeWidth={1.8} className="mt-0.5 flex-shrink-0" />
             <p className="min-w-0 break-words [overflow-wrap:anywhere]">
-              {truncate(localError, 180)}
+              {approvalErrorText(localError)}
             </p>
           </div>
         )}
       </div>
 
-      {taskLinkReviewPanel}{runtimeReviewPanel}{nativeReviewPanel}{retiredEmailAction&&<p role="status">This historical action is unavailable. Use the installed connected app to review a new action.</p>}
+      {commentPreviewPanel}{taskLinkReviewPanel}{runtimeReviewPanel}{nativeReviewPanel}{retiredEmailAction&&<p role="status">This historical action is unavailable. Use the installed connected app to review a new action.</p>}
       <div className="flex flex-col sm:flex-row gap-2 mt-3">
         {reviewControls.approve && (
         <button

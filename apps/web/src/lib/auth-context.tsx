@@ -5,8 +5,10 @@ import { api } from './api';
 import { clearEnrolToken, exchangeTwoStepChallenge, readTwoStepPending, storeEnrolToken, type TwoStepPending } from './two-step';
 import { setUserTimezone } from './time';
 import { usePathname, useRouter } from 'next/navigation';
+import { useSWRConfig } from 'swr';
 import { disconnectSocket } from './socket';
-import { createSessionCacheScope, setActiveSessionCacheScope } from './session-cache';
+import { createSessionCacheScope, getActiveSessionCacheScope, setActiveSessionCacheScope } from './session-cache';
+import { clearAllChatDrafts, keepOnlyChatDraftsFor } from './chat-drafts';
 import { signupRequestBody } from './setup-link';
 import { parsePausedNotice, type PausedNotice } from './paused-notice';
 import { oauthMarkerQuery } from './oauth-popup-marker';
@@ -29,6 +31,7 @@ type NotificationPreferences = {
     calendar: boolean;
     agents: boolean;
     quiet_hours: { enabled: boolean; start: string; end: string };
+    message_previews?: boolean;
   };
 };
 
@@ -54,6 +57,8 @@ type Org = {
   id: string;
   name: string;
   slug: string;
+  /** Defty's user id (GET /api/auth/me, M9): the web names it "Defty" for every viewer (lib/collab-people.ts). */
+  defty_user_id?: string | null;
 };
 
 type AuthContextType = {
@@ -173,7 +178,8 @@ export async function revokeWebSessionBestEffort(
   }
 }
 
-const AuthContext = createContext<AuthContextType | null>(null);
+/** Exported so a render test can give a component a signed-in session; the app uses AuthProvider. */
+export const AuthContext = createContext<AuthContextType | null>(null);
 const AUTH_PAGE_PATHS = new Set([
   '/login',
   '/two-step-setup',
@@ -222,10 +228,23 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   const sessionCacheEpoch = useRef(0);
   const identityRequest = useRef<number | null>(null);
 
+  const { mutate: mutateCache } = useSWRConfig();
+  /** True once a signed-in session's cache was dropped, until the next session is established (see fetchMe). */
+  const cacheDropped = useRef(false);
+  // Every end or change of the signed-in session (sign-out, sign-in, a refused identity check, another tab's switch)
+  // passes through here. When a session was signed in, it drops every cached answer too, without fetching again: the
+  // keys that aren't session-scoped (the Drive screens' /api/drives…, among others) would otherwise show the person
+  // who signs in next, in the same tab, what was cached for the one before (DOCS-UI final review I6, rule C4).
   const clearSessionCacheScope = useCallback(() => {
+    const hadSession = getActiveSessionCacheScope() !== null;
     setActiveSessionCacheScope(null);
+    // A 401/403 from /me (removed from the workspace) ends the session without clearTokens.
+    clearAllChatDrafts();
     setSessionCacheScope(null);
-  }, []);
+    if (!hadSession) return;
+    cacheDropped.current = true;
+    void mutateCache(() => true, undefined, { revalidate: false });
+  }, [mutateCache]);
 
   const fetchMe = useCallback(async () => {
     const generation = authGeneration.current.capture();
@@ -244,7 +263,15 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
           authEpoch: sessionCacheEpoch.current,
         });
         setActiveSessionCacheScope(cacheScope);
+        // Every way into a session ends here (an invitation's direct session too).
+        keepOnlyChatDraftsFor({ orgId: data.org.id, userId: data.user.id });
         setSessionCacheScope(cacheScope);
+        if (cacheDropped.current) {
+          // The first session after a dropped one: forget the request dedupe the previous session's reads left behind
+          // (I6), so what mounts next asks again as this person instead of reusing an answer fetched for the last one.
+          cacheDropped.current = false;
+          void mutateCache(() => true);
+        }
         setUser(data.user);
         setOrg(data.org);
         setPaused(parsePausedNotice(data.paused));
@@ -271,7 +298,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       if (identityRequest.current === generation) identityRequest.current = null;
       if (authGeneration.current.isCurrent(generation)) setLoading(false);
     }
-  }, [clearSessionCacheScope]);
+  }, [clearSessionCacheScope, mutateCache]);
 
   useEffect(() => {
     const token = localStorage.getItem('deft-access-token') ?? localStorage.getItem('deft-refresh-token');
