@@ -39,6 +39,7 @@ import { DEFTY_EMAIL, DEFTY_SYSTEM_RUNTIME_KIND } from '../lib/defty-identity.js
 import { ensureAgentConversationSpace } from '../lib/ensure-agent-conversation-space.js';
 import {
   isModuleTaskLinkWriteAction,
+  moduleBulkCreateParamsRunnable,
   resolveTaskIdentifier,
   sanitizeModuleTaskLinkActionParamsForHistory,
 } from '../lib/agent-actions.js';
@@ -1562,6 +1563,11 @@ async function approveOrdinaryActionLeased(
     return settledApprovalResponse(c, settled);
   }
   if (current.approval_status !== 'pending') return settledApprovalResponse(c, current);
+  // A bulk create left pending after its rows were scrubbed (by an older
+  // failure) cannot run: refuse it before the claim, so it stays as it is.
+  if (isModuleRecordBulkCreateAction(current.action) && !moduleBulkCreateParamsRunnable(current.params)) {
+    return c.json({ error: 'This bulk import can no longer run. Reject it and propose it again.', code: 'INVALID_STATE' }, 409);
+  }
 
   // A comment on a spreadsheet while spreadsheets are switched off: refused before the claim, so nothing is
   // written and the comment stays pending with its text (lib/document-comments.ts).
