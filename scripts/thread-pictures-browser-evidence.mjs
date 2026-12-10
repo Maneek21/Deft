@@ -236,6 +236,9 @@ async function journey(name, { video = true, viewport = DESKTOP } = {}, run) {
       return {
         journey: name, method: request.method(), origin: url.origin, path: url.pathname,
         bearer: /^Bearer \S+$/.test(headers.authorization ?? ''), status: response?.status() ?? null,
+        // A request the page itself cancelled (its AbortController, e.g. the dev server mounting
+        // a picture twice) has no answer; anything else without one fails the check below.
+        failure: response ? null : request.failure()?.errorText ?? 'no answer',
         contentType: response ? (await response.allHeaders().catch(() => ({})))['content-type'] ?? null : null,
       };
     })());
@@ -456,11 +459,18 @@ try {
     forFile(uploaded.kitchenPicture).some((entry) => entry.journey === 'thread-pictures')
       && forFile(uploaded.roofPicture).some((entry) => entry.journey === 'thread-pictures')
       && forFile(uploaded.kitchenPicture).some((entry) => entry.journey === 'phone'), JSON.stringify(requests));
-  check('Every /api/files request went to the API with a Bearer sign-in and got 200',
-    requests.length > 0 && requests.every((entry) => entry.method === 'GET' && entry.origin === apiOrigin && entry.bearer && entry.status === 200),
+  const cancelledByPage = (entry) => entry.status === null && /ERR_ABORTED/.test(entry.failure ?? '');
+  check('Every /api/files request went to the API with a Bearer sign-in and got 200 (or was cancelled by the page)',
+    requests.length > 0 && requests.every((entry) => entry.method === 'GET' && entry.origin === apiOrigin && entry.bearer
+      && (entry.status === 200 || cancelledByPage(entry))),
+    JSON.stringify(requests));
+  check('Each photo was answered 200 at least once in each journey that showed it',
+    [[uploaded.kitchenPicture, 'thread-pictures'], [uploaded.roofPicture, 'thread-pictures'], [uploaded.kitchenPicture, 'phone']]
+      .every(([id, journey]) => forFile(id).some((entry) => entry.journey === journey && entry.status === 200)),
     JSON.stringify(requests));
   check('The photos came back as PNG pictures',
-    [...forFile(uploaded.kitchenPicture), ...forFile(uploaded.roofPicture)].every((entry) => (entry.contentType ?? '').startsWith('image/png')),
+    [...forFile(uploaded.kitchenPicture), ...forFile(uploaded.roofPicture)].filter((entry) => entry.status !== null)
+      .every((entry) => (entry.contentType ?? '').startsWith('image/png')),
     JSON.stringify(requests));
   check('The PDF was never fetched: it stays a chip until someone downloads it', forFile(uploaded.notes).length === 0, JSON.stringify(mine));
   check('No picture loaded straight from the API as an image request',
