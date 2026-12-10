@@ -436,3 +436,32 @@ test('a thread read up to its newest reply shows no unread replies, to the micro
   await readThreadThrough(parent, reply);
   assert.equal(await threadShowsUnread(rooms.ops, parent), false, 'read up to it: no unread mark on the next load');
 });
+
+test("an assistant's unread list agrees with a read marker at a message's exact time", async (t) => {
+  if (unavailable) return t.skip(unavailable);
+  const agentUser = randomUUID();
+  const employee = randomUUID();
+  const slug = `read-in-chat-${employee}`;
+  await q("INSERT INTO users(id,name,kind,is_agent) VALUES($1,'Cleo Assistant','agent',true)", [agentUser]);
+  try {
+    await q(`INSERT INTO agent_employees(id,org_id,user_id,name,slug,role,system_prompt,trust_level,is_byoa,is_active,created_by)
+      VALUES($1,$2,$3,'Cleo Assistant',$4,'engineering_lead','test','autonomous',true,true,$3)`, [employee, orgId, agentUser, slug]);
+    await q('INSERT INTO space_members(id,space_id,user_id) VALUES($1,$2,$3)', [randomUUID(), rooms.design, agentUser]);
+    const shown = await message(rooms.design, 'First in the millisecond, for the assistant.');
+    const later = await message(rooms.design, 'Second in the same millisecond, for the assistant.');
+    await q(`WITH base AS (SELECT date_trunc('milliseconds', timezone('utc', now())) + interval '4 minutes' AS t)
+      UPDATE messages SET created_at = base.t + CASE WHEN messages.id = $1 THEN interval '100 microseconds' ELSE interval '900 microseconds' END
+      FROM base WHERE messages.id = ANY($2::text[])`, [shown, [shown, later]]);
+    // Read up to the first, at its exact time (as a live read `through` it leaves the marker).
+    await q('UPDATE space_members SET last_read_at = (SELECT created_at FROM messages WHERE id=$1) WHERE space_id=$2 AND user_id=$3', [shown, rooms.design, agentUser]);
+    const { fetchUnread } = await import('../src/lib/mcp-tools/messages.js');
+    const result = await fetchUnread({ caller_employee_slug: slug, space_id: rooms.design }, { org_id: orgId, employee_id: employee, employee_slug: slug, trust_level: 'autonomous' } as never);
+    const unread = (JSON.parse((result as { content: Array<{ text: string }> }).content[0].text) as { unread_messages: Array<{ id: string }> }).unread_messages.map((row) => row.id);
+    assert.equal(unread.includes(later), true, 'the later message in the same millisecond is unread');
+    assert.equal(unread.includes(shown), false, 'the message read up to is not');
+  } finally {
+    await q('DELETE FROM space_members WHERE user_id=$1', [agentUser]);
+    await q('DELETE FROM agent_employees WHERE id=$1', [employee]);
+    await q('DELETE FROM users WHERE id=$1', [agentUser]);
+  }
+});
