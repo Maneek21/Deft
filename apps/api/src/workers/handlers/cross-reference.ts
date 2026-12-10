@@ -1,6 +1,17 @@
 import { logId } from '../../lib/log-metadata.js';
-// Handler: cross-reference — scans messages or notes for task identifiers
-// (e.g. PROJ-42) and creates cross_references + task comments linking them.
+// Handler: cross-reference — scans messages or documents for task identifiers
+// (e.g. PROJ-42) and creates cross_references linking them. A public-space
+// message also leaves a generic task comment; a document never does, in any
+// drive (drives S3): the task's references panel lists the document to the
+// people who can open it (routes/cross-references.ts), and a task comment
+// would show it to everyone who can see the task.
+// Notes are documents now (F15): a queued note job reads the document the
+// note moved to, and records the reference from that document.
+// A scan of Defty's write names Defty and the person who asked (`askerId`,
+// plan Task M4; lib/document-cross-references.ts). Defty has no employee to
+// re-authorize, so the asker is re-authorized instead and every access check
+// is made as the asker; the reference and any comment are still Defty's. An
+// asker on a job for anyone but Defty is refused, so no one else's checks change.
 import type { JobData } from '../types.js';
 import { db } from '../../lib/db.js';
 import {
@@ -9,7 +20,6 @@ import {
   projects,
   taskComments,
   spaces,
-  notes,
   messages,
   spaceMembers,
   orgMembers,
@@ -17,7 +27,10 @@ import {
   users,
 } from '@deft/db/schema';
 import { eq, and } from 'drizzle-orm';
-import { visibleNoteCondition } from '../../lib/note-visibility.js';
+import { documents } from '@deft/db/documents';
+import { DEFTY_EMAIL } from '../../lib/defty-identity.js';
+import { visibleDocumentCondition } from '../../lib/document-access.js';
+import { mappedTargetId } from '../../lib/legacy-notes.js';
 import { visibleTaskCondition } from '../../lib/task-visibility.js';
 import { toPlainText } from '../../lib/plain-text.js';
 import { taskKeyMatch, taskKeysIn } from '../../lib/task-key.js';
@@ -26,13 +39,15 @@ interface CrossReferenceJobData {
   // Message-sourced (legacy shape)
   messageId?: string;
   spaceId?: string;
-  // Note-sourced (Task 5.1)
-  sourceType?: 'message' | 'note';
+  // Document-sourced; 'note' is an old queued job, read as its document (F15).
+  sourceType?: 'message' | 'note' | 'document';
   sourceId?: string;
   noteId?: string;
   content: string;
   orgId: string;
   userId: string;
+  /** Who Defty wrote for, when `userId` is Defty's: access is checked as this person. */
+  askerId?: string;
 }
 
 export async function handleCrossReference(job: JobData): Promise<void> {
@@ -41,17 +56,30 @@ export async function handleCrossReference(job: JobData): Promise<void> {
 
   // Resolve source: explicit sourceType takes priority, else fall back to
   // messageId (legacy enqueue shape from messages.ts).
-  let sourceType: 'message' | 'note' = data.sourceType ?? 'message';
+  const sourceType: 'message' | 'document' = data.sourceType === 'note' || data.sourceType === 'document' ? 'document' : 'message';
   let sourceId: string;
   if (data.sourceType === 'note') {
-    sourceId = data.sourceId || data.noteId || '';
+    const noteId = data.sourceId || data.noteId || '';
+    sourceId = noteId ? (await mappedTargetId(orgId, 'note', noteId)) ?? '' : '';
+  } else if (data.sourceType === 'document') {
+    sourceId = data.sourceId || '';
   } else {
     sourceId = data.sourceId || data.messageId || '';
   }
   if (!sourceId) return;
 
+  // Defty writing for someone: checked as the asker (the header). Anyone else naming an asker is refused.
+  const askerId = typeof data.askerId === 'string' && data.askerId !== userId ? data.askerId : null;
+  if (askerId !== null) {
+    const [defty] = await db.select({ id: users.id }).from(users)
+      .where(and(eq(users.id, userId), eq(users.email, DEFTY_EMAIL), eq(users.kind, 'agent')))
+      .limit(1);
+    if (!defty) return;
+  }
+  const accessUserId = askerId ?? userId;
+
   // Jobs may execute after a member is offboarded or an employee is paused.
-  // Re-authorize the queued actor before performing any durable write.
+  // Re-authorize the queued actor (for Defty, the asker) before performing any durable write.
   const [activeHuman] = await db
     .select({ id: orgMembers.id })
     .from(orgMembers)
@@ -61,7 +89,7 @@ export async function handleCrossReference(job: JobData): Promise<void> {
     ))
     .where(and(
       eq(orgMembers.org_id, orgId),
-      eq(orgMembers.user_id, userId),
+      eq(orgMembers.user_id, accessUserId),
       eq(orgMembers.is_active, true),
     ))
     .limit(1);
@@ -72,7 +100,7 @@ export async function handleCrossReference(job: JobData): Promise<void> {
       .from(agentEmployees)
       .where(and(
         eq(agentEmployees.org_id, orgId),
-        eq(agentEmployees.user_id, userId),
+        eq(agentEmployees.user_id, accessUserId),
         eq(agentEmployees.is_active, true),
         eq(agentEmployees.is_deleted, false),
       ))
@@ -84,24 +112,16 @@ export async function handleCrossReference(job: JobData): Promise<void> {
   // This both closes stale-job leaks and proves the actor may still see it.
   let plainContent: string;
   let sourceMayCreateComment = false;
-  if (sourceType === 'note') {
-    const [note] = await db
-      .select({
-        content: notes.content,
-        visibility: notes.visibility,
-      })
-      .from(notes)
-      .where(and(
-        eq(notes.id, sourceId),
-        eq(notes.org_id, orgId),
-        eq(notes.is_deleted, false),
-        visibleNoteCondition(userId),
-      ))
+  if (sourceType === 'document') {
+    const [document] = await db
+      .select({ text: documents.content_text })
+      .from(documents)
+      .where(and(eq(documents.id, sourceId), visibleDocumentCondition(accessUserId, orgId)))
       .limit(1);
-    if (!note) return;
+    if (!document) return;
 
-    plainContent = toPlainText(note.content);
-    sourceMayCreateComment = note.visibility === 'org';
+    plainContent = document.text;
+    // No task comment for a document, whatever its drive (the header).
   } else {
     const [message] = await db
       .select({
@@ -115,7 +135,7 @@ export async function handleCrossReference(job: JobData): Promise<void> {
       ))
       .innerJoin(spaceMembers, and(
         eq(spaceMembers.space_id, messages.space_id),
-        eq(spaceMembers.user_id, userId),
+        eq(spaceMembers.user_id, accessUserId),
       ))
       .where(and(
         eq(messages.id, sourceId),
@@ -149,7 +169,7 @@ export async function handleCrossReference(job: JobData): Promise<void> {
           eq(projects.is_archived, false),
           eq(tasks.org_id, orgId),
           eq(tasks.is_deleted, false),
-          visibleTaskCondition(userId),
+          visibleTaskCondition(accessUserId),
         ))
         .limit(1);
 
@@ -187,17 +207,14 @@ export async function handleCrossReference(job: JobData): Promise<void> {
       if (inserted.length === 0) continue;
 
       // A task comment is visible to every viewer of the target. Only leave a
-      // generic pointer for org-wide sources; never copy private/shared note or
-      // private/DM message text into the target.
+      // generic pointer for a public-space message; never copy private or
+      // DM message text into the target, and never comment for a document.
       if (!sourceMayCreateComment) continue;
-      const commentLabel = sourceType === 'note'
-        ? 'Referenced from an org-visible note'
-        : 'Referenced from a public-space message';
       await db.insert(taskComments).values({
         org_id: orgId,
         task_id: task.id,
         user_id: userId,
-        content: commentLabel,
+        content: 'Referenced from a public-space message',
       });
 
       console.log(`[cross-reference] Linked <redacted> ${logId(sourceId)} -> task <redacted> (${logId(task.id)})`);

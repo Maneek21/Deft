@@ -54,6 +54,11 @@ const refused: Array<[string, string, string]> = [
   ['schema with an embedded grant', 'CREATE SCHEMA extra GRANT SELECT ON TABLE public.users TO PUBLIC;', 'unsupported'],
   ['schema with an owner clause', 'CREATE SCHEMA extra AUTHORIZATION postgres;', 'unsupported'],
   ['routine replacement', 'CREATE OR REPLACE FUNCTION guard() RETURNS bool LANGUAGE sql AS $$ SELECT false $$;', 'unsupported'],
+  ['trigger on pre-existing column update', 'CREATE TRIGGER guard BEFORE UPDATE OF title ON tasks FOR EACH ROW EXECUTE FUNCTION guard();', 'narrowing'],
+  ['trigger on unqualified update after adding column', "ALTER TABLE tasks ADD COLUMN kind text NOT NULL DEFAULT 'a'; CREATE TRIGGER guard BEFORE UPDATE ON tasks FOR EACH ROW EXECUTE FUNCTION guard();", 'narrowing'],
+  ['trigger on insert or update of newly added column', "ALTER TABLE tasks ADD COLUMN kind text NOT NULL DEFAULT 'a'; CREATE TRIGGER guard BEFORE INSERT OR UPDATE OF kind ON tasks FOR EACH ROW EXECUTE FUNCTION guard();", 'narrowing'],
+  ['trigger mixing newly added and pre-existing column', "ALTER TABLE tasks ADD COLUMN kind text NOT NULL DEFAULT 'a'; CREATE TRIGGER guard BEFORE UPDATE OF kind, title ON tasks FOR EACH ROW EXECUTE FUNCTION guard();", 'narrowing'],
+  ['new-column impersonation for update trigger', "ALTER TABLE tasks ADD COLUMN IF NOT EXISTS title text; CREATE TRIGGER guard BEFORE UPDATE OF title ON tasks FOR EACH ROW EXECUTE FUNCTION guard();", 'narrowing'],
 ];
 for (const [name, sql, rule] of refused) test(`refuses ${name}`, () => {
   assert.ok(findAddOnlyViolations(sql).some((finding) => finding.rule === rule), sql);
@@ -71,6 +76,8 @@ const additive = `
   CREATE INDEX tasks_title_trgm ON tasks USING gin (title gin_trgm_ops);
   CREATE INDEX tasks_nested ON tasks (org_id) WHERE ((status = 'todo') OR (priority >= 2 AND archived IS NULL));
   ALTER FUNCTION public.deft_app_consent_valid(jsonb, text) SET search_path = pg_catalog, public, pg_temp;
+  ALTER TABLE tasks ADD COLUMN doc_kind text NOT NULL DEFAULT 'a';
+  CREATE TRIGGER tasks_doc_kind_immutable BEFORE UPDATE OF doc_kind ON tasks FOR EACH ROW EXECUTE FUNCTION tasks_doc_kind_immutable();
 `;
 test('accepts additive fixture with new-table constraints and old-table optional columns', () => {
   assert.deepEqual(findAddOnlyViolations(additive), []);
