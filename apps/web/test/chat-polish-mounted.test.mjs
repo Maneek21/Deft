@@ -37,7 +37,7 @@ const huddleScript = () => bundle(`import React from 'react';
   import {HuddleOverlay} from './src/components/huddle-overlay';
   window.left = 0; window.toggledMute = 0;
   createRoot(document.getElementById('root')).render(
-    <HuddleOverlay huddleId="h1" spaceId="s1" muted={false} duration={65} expanded speakingMap={new Map()}
+    <HuddleOverlay huddleId="h1" spaceId="s1" muted={false} duration={65} expanded speakingMap={new Map()} connection="connected" selfUserId={null} cameraOn={false} localVideo={null} remoteVideos={new Map()} onToggleCamera={() => {}}
       participants={[{user_id: 'u-priya', user_name: 'Priya Shah', muted: false}]}
       onToggleMute={() => { window.toggledMute += 1; }} onToggleExpanded={() => {}} onLeave={() => { window.left += 1; }} />);`);
 

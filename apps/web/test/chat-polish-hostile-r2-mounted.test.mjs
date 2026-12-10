@@ -48,7 +48,7 @@ export async function buildR2Assets(kind) {
       const [muted,setMuted] = useState(false), [expanded,setExpanded] = useState(true), [left,setLeft] = useState(false);
       if (left) return <p>Fern call ended</p>;
       return <HuddleOverlay huddleId="fern-call" spaceId="s1" duration={42} expanded={expanded} muted={muted}
-        participants={[{user_id:'u-r2-peer',user_name:'Vela Reed',muted:false}]} speakingMap={new Map()}
+        participants={[{user_id:'u-r2-peer',user_name:'Vela Reed',muted:false}]} speakingMap={new Map()} connection="connected" selfUserId={null} cameraOn={false} localVideo={null} remoteVideos={new Map()} onToggleCamera={() => {}}
         onToggleMute={() => {window.huddleEvents.push('mute');setMuted(v => !v);}}
         onToggleExpanded={() => {window.huddleEvents.push('expand');setExpanded(v => !v);}}
         onLeave={() => {window.huddleEvents.push('leave');setLeft(true);}} />;
@@ -151,7 +151,7 @@ test('requirement 1: private lock survives active/unread/muted states and privac
 test('requirement 5: resizing an expanded muted huddle preserves keyboard controls across desktop and phone', t =>
   run(t,'huddle','resize',async (page,width) => {
     const panel = w => w < 768 ? page.getByRole('dialog',{name:'Huddle in #fern'})
-      : page.locator('div.hidden.md\\:block').filter({has:page.getByRole('button',{name:'Leave huddle',exact:true})});
+      : page.locator('[data-huddle-view="panel-laptop"]');
     const muteName = w => w < 768 ? 'Mute' : 'Mute huddle microphone';
     const unmuteName = w => w < 768 ? 'Unmute' : 'Unmute huddle microphone';
     await panel(width).getByRole('button',{name:muteName(width),exact:true}).waitFor();
@@ -168,7 +168,7 @@ test('requirement 5: resizing an expanded muted huddle preserves keyboard contro
     const expand = page.getByRole('button',{name:nextWidth < 768 ? 'Open huddle in fern' : 'Expand huddle',exact:true});
     await expand.waitFor();
     await press(page,expand,'Space');
-    const leave = panel(nextWidth).getByRole('button',{name:nextWidth < 768 ? 'Leave' : 'Leave huddle',exact:true});
+    const leave = panel(nextWidth).getByRole('button',{name:'Leave huddle',exact:true});
     await leave.waitFor();
     await press(page,leave,'Space');
     await page.getByText('Fern call ended',{exact:true}).waitFor();
