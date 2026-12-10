@@ -3,12 +3,12 @@
  * payload (`text`, `blocks`, `attachments`) into Deft chat markdown.
  *
  * Literal text from the payload can never become a link, an image, raw
- * HTML, a native reference (`[[deft:…]]`), a file or clip marker, or the
- * `data-deft-ref-kind` literal the mention trigger looks for: `\`, `[`, `]`
- * and `<` are escaped, and so is `&` where it starts an entity. The only
- * links in the result are the ones this module builds itself, and only for
- * `http:`, `https:` and `mailto:` addresses. Code keeps its text; inside it,
- * markers and the trigger literal are broken with a zero-width space.
+ * HTML, code, a native reference (`[[deft:…]]`), a file or clip marker, or
+ * the `data-deft-ref-kind` literal the mention trigger looks for (see
+ * escapeLiteral and harden). The only links in the result are the ones this
+ * module builds itself, and only for `http:`, `https:` and `mailto:`
+ * addresses. Code keeps its text as code spans; the raw-text markers are
+ * broken with a zero-width space everywhere, code included.
  *
  * Order, for mrkdwn: read Slack's `<…>` forms first, then undo Slack's
  * `&lt; &gt; &amp;` escapes, then make the text harmless.
@@ -34,25 +34,65 @@ function unescapeSlack(text: string): string {
   return text.replace(/&(amp|lt|gt);/g, (_, name: string) => (name === 'amp' ? '&' : name === 'lt' ? '<' : '>'));
 }
 
-/** Literal text, made inert for Deft's markdown renderer and its triggers. */
+/**
+ * Literal text, made inert for Deft's markdown renderer: every character
+ * that could start a link, an image, HTML, code, a table cell or a fence is
+ * escaped, and so is `&` where it starts an entity. `<@` keeps a zero-width
+ * space so the chat renderer's person form never matches the text.
+ */
 function escapeLiteral(text: string): string {
   return text
-    .replace(/\\/g, '\\\\')
-    .replace(/[[\]<]/g, (ch) => `\\${ch}`)
+    .replace(/[\\[\]<!`|]/g, (ch) => `\\${ch}`)
+    .replace(/~{3,}/g, (run) => run.replace(/~/g, '\\~'))
     .replace(ENTITY_START, '\\&')
-    .replace(TRIGGER_LITERAL, (m) => `${m.slice(0, 13)}\\${m.slice(13)}`);
+    .replace(/\\<@/g, `\\<${ZWSP}@`);
 }
 
-/** Code keeps its text; only markers and the trigger literal are broken. */
+/** Code keeps its text; markers are broken here and again in harden(). */
 function breakCodeTokens(code: string): string {
-  return code
-    .replace(/\[\[/g, `[${ZWSP}[`)
-    .replace(TRIGGER_LITERAL, (m) => `${m.slice(0, 13)}${ZWSP}${m.slice(13)}`);
+  return code.replace(/\[(?=\[)/g, `[${ZWSP}`);
 }
 
-/** A link address in markdown, with characters that could end it encoded. */
+/**
+ * One line of code as a code span. Its backtick run is longer than any in
+ * the line, so nothing inside can close it, and a span is code wherever a
+ * block puts it (a heading, a quote, a list, emphasis). A code block becomes
+ * one span per line: a fence would stop being code when a heading or
+ * emphasis is put in front of it.
+ */
+function codeLine(line: string): string {
+  if (!line.trim()) return '';
+  const longest = Math.max(0, ...[...line.matchAll(/`+/g)].map((run) => run[0].length));
+  const ticks = '`'.repeat(longest + 1);
+  const pad = line.startsWith('`') || line.endsWith('`') ? ' ' : '';
+  return `${ticks}${pad}${breakCodeTokens(line)}${pad}${ticks}`;
+}
+
+/** A Slack code span or block (with its backticks) as code spans. */
+function codeSpans(match: string): string {
+  const fenced = match.startsWith('```') && match.length >= 6;
+  const inner = fenced ? match.slice(3, -3).replace(/^\n/, '').replace(/\n$/, '') : match.slice(1, -1);
+  return unescapeSlack(inner).split('\n').map(codeLine).join('\n');
+}
+
+/** A link address in markdown, with characters that could end it, or start
+ * code next to it, encoded, and the trigger literal broken. */
 function encodeHref(url: string): string {
-  return url.replace(/[()<>\s\\[\]]/g, (ch) => encodeURIComponent(ch).replace(/[()]/g, (p) => (p === '(' ? '%28' : '%29')));
+  return url
+    .replace(/[()<>\s\\[\]`]/g, (ch) => encodeURIComponent(ch).replace(/[()]/g, (p) => (p === '(' ? '%28' : '%29')))
+    .replace(TRIGGER_LITERAL, (m) => `${m.slice(0, 13)}%2D${m.slice(14)}`);
+}
+
+/**
+ * Last pass over the whole post, whatever each part was: no `[[` (native
+ * references, file and clip markers), no mention trigger literal, and no
+ * `<@` anywhere, even where two parts meet.
+ */
+function harden(content: string): string {
+  return content
+    .replace(/\[(?=\[)/g, `[${ZWSP}`)
+    .replace(TRIGGER_LITERAL, (m) => `${m.slice(0, 13)}${ZWSP}${m.slice(13)}`)
+    .replace(/<(?=@)/g, `<${ZWSP}`);
 }
 
 function link(label: string, url: string): string {
@@ -61,13 +101,14 @@ function link(label: string, url: string): string {
 
 /** Slack mrkdwn emphasis in literal text: *b* → **b**, _i_ → *i*, ~s~ → ~~s~~. */
 function emphasis(text: string): string {
-  const around = (mark: string, to: string) => new RegExp(
-    `(^|[\\s(])\\${mark}([^\\s${mark}](?:[^${mark}\\n]*[^\\s${mark}])?)\\${mark}(?=$|[\\s).,!?:;])`, 'g',
+  // A closing mark may sit before an escaped character (`*done*!` is `*done*\!`).
+  const around = (mark: string) => new RegExp(
+    `(^|[\\s(])\\${mark}([^\\s${mark}](?:[^${mark}\\n]*[^\\s${mark}])?)\\${mark}(?=$|[\\s).,!?:;\\\\])`, 'g',
   );
   return text
-    .replace(around('*', '**'), '$1**$2**')
-    .replace(around('_', '*'), '$1*$2*')
-    .replace(around('~', '~~'), '$1~~$2~~');
+    .replace(around('*'), '$1**$2**')
+    .replace(around('_'), '$1*$2*')
+    .replace(around('~'), '$1~~$2~~');
 }
 
 /** One Slack `<…>` form. */
@@ -98,16 +139,33 @@ function mrkdwnProse(text: string): string {
     at = match.index! + match[0].length;
   }
   if (at < text.length) pieces.push({ text: unescapeSlack(text.slice(at)) });
-  return pieces.map((piece) => ('md' in piece ? piece.md : emphasis(escapeLiteral(piece.text)))).join('');
+  // Neighbouring text is joined before it is escaped, so an empty `<>` can't
+  // split a literal that escaping would have broken.
+  const out: string[] = [];
+  let literal = '';
+  const flush = () => {
+    if (literal) out.push(emphasis(escapeLiteral(literal)));
+    literal = '';
+  };
+  for (const piece of pieces) {
+    if ('md' in piece) {
+      flush();
+      out.push(piece.md);
+    } else {
+      literal += piece.text;
+    }
+  }
+  flush();
+  return out.join('');
 }
 
-/** Slack mrkdwn → markdown, keeping code spans and blocks as they are. */
+/** Slack mrkdwn → markdown; code keeps its text, as code spans. */
 export function mrkdwnToMarkdown(text: string): string {
   let out = '';
   let at = 0;
   for (const match of text.matchAll(/```[\s\S]*?```|`[^`\n]+`/g)) {
     out += mrkdwnProse(text.slice(at, match.index));
-    out += breakCodeTokens(unescapeSlack(match[0]));
+    out += codeSpans(match[0]);
     at = match.index! + match[0].length;
   }
   return out + mrkdwnProse(text.slice(at));
@@ -210,5 +268,5 @@ export function slackPayloadToMarkdown(body: unknown): string | null {
   const main = fromBlocks || mrkdwnToMarkdown(str(body.text)).trim();
   const attachments = Array.isArray(body.attachments) ? body.attachments.map(attachment).filter(Boolean) : [];
   const content = [main, ...attachments].filter(Boolean).join('\n\n').trim();
-  return content ? neverStartsWithTag(content) : null;
+  return content ? harden(neverStartsWithTag(content)) : null;
 }

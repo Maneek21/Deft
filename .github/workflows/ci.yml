@@ -176,6 +176,7 @@ jobs:
           src/lib/content-security-policy.test.ts
           src/lib/theme-first-paint.test.ts
           src/lib/socket.test.ts
+          src/components/channel-hook-render.test.tsx
           src/lib/paused-notice.test.tsx
           src/lib/space-socket.test.ts
           src/lib/module-collection-nav.test.ts

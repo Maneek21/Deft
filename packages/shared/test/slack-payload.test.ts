@@ -14,7 +14,7 @@ const md = (body: unknown) => slackPayloadToMarkdown(body);
 /** Every form a hostile payload could use to reach past plain text. */
 function assertInert(out: string) {
   assert.equal(extractNativeMentions(out).length, 0, `no native reference in ${out}`);
-  assert.doesNotMatch(out, /(^|[^\\])\[\[/, 'no [[ marker');
+  assert.doesNotMatch(out, /\[\[/, 'no [[ marker anywhere');
   assert.doesNotMatch(out, /data-deft-ref-kind/, 'no mention trigger literal');
   assert.doesNotMatch(out, /(^|[^\\])!\[/, 'no markdown image');
   // An unescaped `]` (even run of backslashes before it) that opens `(`.
@@ -32,7 +32,8 @@ test('nothing to post gives null', () => {
 test('mrkdwn emphasis becomes Deft markdown; code stays as it is', () => {
   assert.equal(md({ text: '*Deploy* _finished_ ~late~' }), '**Deploy** *finished* ~~late~~');
   assert.equal(md({ text: 'run `a < b && *c*` now' }), 'run `a < b && *c*` now');
-  assert.equal(md({ text: '```\nif (x < 1) { y(); }\n```' }), '```\nif (x < 1) { y(); }\n```');
+  // A code block becomes one code span per line, so it stays code wherever a block puts it.
+  assert.equal(md({ text: '```\nif (x < 1) { y(); }\nrun `x`\n```' }), '`if (x < 1) { y(); }`\n`` run `x` ``');
 });
 
 test('Slack links keep http, https and mailto only', () => {

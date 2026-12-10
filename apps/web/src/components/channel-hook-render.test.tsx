@@ -1,0 +1,124 @@
+/**
+ * Incoming channel webhooks (167 HOOKS H1): what a hook post looks like in
+ * chat. Each payload goes through the real converter and then the real chat
+ * renderer, the way space-chat.tsx shows it. Literal text from the sender
+ * must never become an image, a link to anything but http, https or mailto,
+ * a chip, a person badge, raw HTML or a file or clip marker.
+ */
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { renderToStaticMarkup } from 'react-dom/server';
+import { extractNativeMentions, slackPayloadToMarkdown } from '@deft/shared';
+import { NativeMentionMarkdown } from './native-mention-markdown';
+
+const PERSON_BADGE = /class="rounded px-1 font-medium"[^>]*>@(?!here<|channel<|everyone<|all<)/;
+
+function shown(body: unknown): { md: string; html: string } {
+  const md = slackPayloadToMarkdown(body);
+  assert.ok(md, `something to post for ${JSON.stringify(body)}`);
+  return { md, html: renderToStaticMarkup(<NativeMentionMarkdown content={md} chat linkifyTasks />) };
+}
+
+function assertPlain({ md, html }: { md: string; html: string }, label: string) {
+  assert.doesNotMatch(html, /<img/i, `${label}: no image`);
+  assert.doesNotMatch(html, /data-deft-ref-kind/i, `${label}: no chip`);
+  assert.doesNotMatch(html, PERSON_BADGE, `${label}: no person badge`);
+  assert.doesNotMatch(html, /<(script|iframe|span data-|a href="(?!https?:|mailto:|\/tasks\?task=))/i, `${label}: no raw HTML or other link`);
+  for (const href of html.matchAll(/href="([^"]*)"/g)) {
+    assert.match(href[1]!, /^(https?:|mailto:|\/tasks\?task=)/, `${label}: link ${href[1]}`);
+  }
+  // The raw content is also read by the file and clip parsers and the
+  // database's mention trigger, whatever the markdown means.
+  assert.equal(extractNativeMentions(md).length, 0, `${label}: no native reference`);
+  assert.doesNotMatch(md, /\[\[/, `${label}: no [[ marker anywhere`);
+  assert.doesNotMatch(md, /data-deft-ref-kind/i, `${label}: no mention trigger literal`);
+}
+
+const SMUGGLED = [
+  '![tracker](https://evil.example/pixel.gif)',
+  '[chip](/deft-reference/person/user-1)',
+  '[mention](/deft-display/mention/ceo)',
+  '[rel](/settings)',
+  '[[[deft:person:user-1]]',
+  '<img src=x onerror=alert(1)>',
+  '<span data-deft-ref-kind="person" data-deft-ref-id="user-1">x</span>',
+].join('\n');
+
+test('a code fence opened inside a line cannot let the lines after a blank line out of code', () => {
+  const view = shown({ text: 'x ```\n\n' + SMUGGLED + '\n\n```' });
+  assertPlain(view, 'inline fence');
+  assert.match(view.html, /<code>/, 'the code is still shown as code');
+});
+
+test('three brackets in code leave no file, clip or reference marker', () => {
+  for (const inner of ['[[[file:f1:a.png:image/png:1:https://evil.test/p.png]]', '[[[clip:c1:ready]]', '[[[deft:person:user-1]]', '[[[[deft:person:user-1]]]]']) {
+    assertPlain(shown({ text: '`' + inner + '`' }), inner);
+    assertPlain(shown({ text: '```' + inner + '```' }), inner);
+  }
+});
+
+test('a "!" before a Slack link never makes an image', () => {
+  for (const body of [
+    { text: '!<https://tracker.example/pixel.gif|alt>' },
+    { text: 'see !<https://tracker.example/pixel.gif>' },
+    { blocks: [{ type: 'section', text: { type: 'mrkdwn', text: '!<https://tracker.example/p.gif|alt>' } }] },
+    { attachments: [{ pretext: '!<https://t.example/p.gif|a>', text: '!<https://t.example/p.gif|b>', fields: [{ title: 't', value: '!<https://t.example/p.gif|c>' }] }] },
+  ]) {
+    const view = shown(body);
+    assertPlain(view, JSON.stringify(body));
+    assert.match(view.html, /<a href="https:\/\/t(racker)?\.example\//, 'the link itself still works');
+  }
+});
+
+test('the mention trigger literal is broken in addresses and across empty Slack forms', () => {
+  for (const text of [
+    '<https://x.example/?q=data-deft-ref-kind|click>',
+    '<https://x.example/data-deft-ref-kind>',
+    '<mailto:data-deft-ref-kind@x.example|mail>',
+    'data-deft-ref<>-kind',
+    'data-deft-ref<!foo|>-kind',
+    '[<>[deft:person:user-1]]',
+    '&<>#91;',
+  ]) assertPlain(shown({ text }), text);
+  assertPlain(shown({ attachments: [{ title: 't', title_link: 'https://x.example/data-deft-ref-kind' }] }), 'title_link');
+  assertPlain(shown({ blocks: [{ type: 'image', image_url: 'https://x.example/data-deft-ref-kind.png', alt_text: 'a' }] }), 'image_url');
+});
+
+test('a Slack-escaped person form stays plain text, not a person badge', () => {
+  for (const text of ['&lt;@U1|CEO&gt;', 'hi &lt;@U1|CEO&gt; there', '<!foo|&lt;@U1|CEO&gt;>']) {
+    const view = shown({ text });
+    assertPlain(view, text);
+    assert.match(view.html, /@U1\|CEO/, 'the text is still readable');
+  }
+});
+
+test('code is still code wherever a block puts it', () => {
+  const code = '```\n' + SMUGGLED + '\n```';
+  for (const body of [
+    { blocks: [{ type: 'context', elements: [{ type: 'mrkdwn', text: code }] }] },
+    { blocks: [{ type: 'header', text: { type: 'mrkdwn', text: code } }] },
+    { blocks: [{ type: 'section', text: { type: 'mrkdwn', text: 'intro ' + code }, fields: [{ type: 'mrkdwn', text: code }] }] },
+    { attachments: [{ fields: [{ title: 'Log', value: code }] }] },
+    { text: '> quoted\n' + code },
+    { text: '- item\n' + code },
+  ]) assertPlain(shown(body), JSON.stringify(body).slice(0, 60));
+});
+
+test('text cannot open a fence, a table or a quote that swallows the code after it', () => {
+  for (const text of [
+    '~~~\n```\n~~~\n' + SMUGGLED + '\n```',
+    '| a | b |\n| - | - |\n`x|![i](https://evil.example/p.gif)`',
+    'a | b\n--|--\n`x|![i](https://evil.example/p.gif)`',
+    '````\n```' + SMUGGLED + '```',
+  ]) assertPlain(shown({ text }), text.slice(0, 30));
+});
+
+test('positive control: ordinary alerts keep their links, emphasis and code', () => {
+  const view = shown({ text: '*Deploy* of <https://ci.example/run/7|run 7> _finished_: `make ship` exit 0\n```\nall green\n```' });
+  assert.match(view.html, /<strong>Deploy<\/strong>/);
+  assert.match(view.html, /<a href="https:\/\/ci\.example\/run\/7"[^>]*>run 7<\/a>/);
+  assert.match(view.html, /<em>finished<\/em>/);
+  assert.match(view.html, /<code>make ship<\/code>/);
+  assert.match(view.html, /<code>all green<\/code>/);
+  assertPlain(view, 'control');
+});
