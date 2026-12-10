@@ -745,9 +745,11 @@ async function backendPid(client: pg.Client): Promise<number> {
  * Within one read, a backend's query comes from a status snapshot taken when
  * the read starts, while its wait and pg_blocking_pids are read later, live:
  * a backend may show as blocked while its query is still the statement before
- * (e.g. `begin`). So once enough backends are seen blocked, a second read (its
- * own statement, so a fresh snapshot, taken after they were seen blocked)
- * confirms them; while the holder holds, each then shows the waiting statement.
+ * (e.g. `begin`). So once enough backends are seen blocked, a second read
+ * confirms them. fx.client is autocommit, so each read is its own transaction
+ * with a fresh snapshot, taken after they were seen blocked; while the holder
+ * holds, each then shows the waiting statement. Don't call this inside BEGIN
+ * on fx.client: both reads would share one snapshot.
  */
 type BlockedRow = { pid: number; query: string | null; wait_event_type: string | null; blockers: number[] };
 async function blockedBy(holderPid: number, count: number, ms = 5_000): Promise<Array<{ pid: number; query: string; blockers: number[] }>> {
