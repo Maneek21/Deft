@@ -1025,14 +1025,16 @@ jobs:
           tags: deft:ci
           cache-from: type=gha
           cache-to: type=gha,mode=max
-          # Public flags are compiled into Next.js. Huddles matches the official
-          # image; Apps is enabled only on this candidate lane to certify the
-          # opt-in surface before the Connected App Platform beta.
+          # Public flags are compiled into Next.js. Huddles and Web App Install
+          # match the official image; Apps is enabled only on this candidate
+          # lane to certify the opt-in surface before the Connected App Platform
+          # beta.
           build-args: |
             NEXT_PUBLIC_APP_URL=http://localhost:3000
             NEXT_PUBLIC_API_URL=http://localhost:3001
             NEXT_PUBLIC_WS_URL=http://localhost:3001
             NEXT_PUBLIC_FEATURE_HUDDLES=true
+            NEXT_PUBLIC_FEATURE_WEB_APP_INSTALL=true
             NEXT_PUBLIC_FEATURE_APPS=true
       - name: Smoke-test the image (binaries resolve)
         # Catches the "next CLI not on PATH from apps/web" and
