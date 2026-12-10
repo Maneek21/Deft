@@ -1,5 +1,6 @@
 import { calmPausedRefusal } from './paused-notice';
 import { noteApiResponse } from './error-telemetry';
+import { clearAllChatDrafts } from './chat-drafts';
 const API_URL = process.env.NEXT_PUBLIC_API_URL || 'http://localhost:3001';
 const SESSION_REFRESH_EXEMPT_PATHS = new Set([
   '/api/auth/login',
@@ -136,6 +137,8 @@ class ApiClient {
     this.refreshToken = null;
     localStorage.removeItem('deft-access-token');
     localStorage.removeItem('deft-refresh-token');
+    // Every sign-out, sign-in and session end passes here: kept chat drafts go too.
+    clearAllChatDrafts();
   }
 
   getAccessToken() {
@@ -319,3 +322,47 @@ class ApiClient {
 }
 
 export const api = new ApiClient();
+
+/** What sendFile answers: the HTTP status (0 when the request never completed) and the parsed JSON body, if any. */
+export type SentFile = { status: number; body: unknown; aborted: boolean };
+
+/**
+ * Sends `file` as the raw body of a POST to `path` (never multipart), with
+ * upload progress, the signed-in session's Bearer token and `headers`.
+ * On a 401 it refreshes the session once and sends again, as api.fetch
+ * does. Used for files in drives (lib/drive-files.ts), whose API streams
+ * the body to disk.
+ */
+export async function sendFile(path: string, file: Blob, options: {
+  headers?: Record<string, string>; onProgress?: (sent: number, total: number) => void; signal?: AbortSignal;
+} = {}): Promise<SentFile> {
+  const attempt = (token: string | null) => new Promise<SentFile>((resolve) => {
+    const xhr = new XMLHttpRequest();
+    xhr.open('POST', `${API_URL}${path}`);
+    if (token) xhr.setRequestHeader('Authorization', `Bearer ${token}`);
+    xhr.setRequestHeader('Content-Type', file.type || 'application/octet-stream');
+    for (const [name, value] of Object.entries(options.headers ?? {})) xhr.setRequestHeader(name, value);
+    xhr.upload.onprogress = (event) => options.onProgress?.(event.loaded, event.lengthComputable ? event.total : file.size);
+    const finish = (aborted: boolean) => {
+      let body: unknown = null;
+      try { body = xhr.responseText ? JSON.parse(xhr.responseText) : null; } catch { body = null; }
+      resolve({ status: aborted ? 0 : xhr.status, body, aborted });
+    };
+    xhr.onload = () => finish(false);
+    xhr.onerror = () => finish(false);
+    xhr.onabort = () => finish(true);
+    xhr.ontimeout = () => finish(false);
+    if (options.signal) {
+      if (options.signal.aborted) { finish(true); return; }
+      options.signal.addEventListener('abort', () => xhr.abort(), { once: true });
+    }
+    xhr.send(file);
+  });
+  let token = typeof window !== 'undefined' ? localStorage.getItem('deft-access-token') : null;
+  if (!token && typeof window !== 'undefined' && localStorage.getItem('deft-refresh-token')) token = await refreshAccessToken().catch(() => null);
+  const first = await attempt(token);
+  if (first.status !== 401 || first.aborted) return first;
+  const fresh = await refreshAccessToken().catch(() => null);
+  if (!fresh || !isSameWebSession(token, fresh)) return first;
+  return attempt(fresh);
+}

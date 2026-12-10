@@ -10,12 +10,15 @@ import { formatChatInline } from '@/lib/chat-links';
 import { useEffect, useRef, useState, useCallback } from 'react';
 import { useRouter } from 'next/navigation';
 import { api } from '@/lib/api';
+import { runThreadSlashCommand, THREAD_SLASH_COMMANDS } from '@/lib/quick-actions';
 import { createNativeCreateIntent } from '@/lib/native-create-intent';
 import { sanitizeHtml } from '@/lib/sanitize';
 import { getSocket } from '@/lib/socket';
+import { ACTIVITY_EVENTS, CHAT_SHOWN_EVENT, announceShown, createActivityFilter, createLiveReader, newestShown, shownFor } from '@/lib/chat-read-while-open';
 import { ROOM_PENDING_APPROVALS_REFRESH_MS, roomPendingApprovalsRequest, useRoomPendingApprovalsRefresh } from '@/hooks/use-room-pending-approvals-refresh';
 import { watchCatchUp, type CatchUpResult } from '@/lib/space-socket';
 import { useAuth } from '@/lib/auth-context';
+import { chatDraftKey } from '@/lib/chat-drafts';
 import { X, Smile, ArrowLeft, FileText } from 'lucide-react';
 import { formatMessageTime } from '@/lib/time';
 import { EmojiPicker } from './emoji-picker';
@@ -32,6 +35,8 @@ import { inlineApprovalDisplayContent } from '@/lib/agent-approval-copy';
 import { ConversationReads, mergeMessagesById } from '@/lib/chat-history-merge';
 import { applyMessageEvent, replayMessageEvents, type MessageEvent } from '@/lib/chat-message-events';
 import { ChatLoadError } from './chat-load-error';
+import { MessageDocuments, messageAuthor } from './documents/document-card';
+import { useChatContext } from '@/lib/chat-context';
 import { adoptFetchedThreadParent, applyThreadParentEvent, refreshThreadParent, type ScopedMessageEvent } from '@/lib/thread-parent';
 
 type Reaction = {
@@ -64,6 +69,8 @@ type Message = {
   metadata?: AgentMessageBlocksProps & {
     is_agent_reply?: boolean;
     agent_blocks?: AgentMessageBlocksProps['blocks'];
+    /** Documents posted with the message (F13): ids only, each reader's card is read for them. */
+    documents?: Array<{ id: string }>;
   };
 };
 
@@ -243,6 +250,7 @@ export function ThreadMessageContent({ content, metadata }: Pick<Message, 'conte
       model={metadata?.model}
       tokens_in={metadata?.tokens_in}
       tokens_out={metadata?.tokens_out}
+      document_edits={metadata?.document_edits}
     />
   </>;
 }
@@ -250,10 +258,13 @@ export function ThreadMessageContent({ content, metadata }: Pick<Message, 'conte
 type Props = {
   parentMessage: Message;
   spaceId: string;
+  /** The chat's name and whether it is a DM, for the posting prompt under a document card the viewer posts here. */
+  spaceName: string;
+  isDm: boolean;
   onClose: () => void;
 };
 
-export function ThreadPanel({ parentMessage, spaceId, onClose }: Props) {
+export function ThreadPanel({ parentMessage, spaceId, spaceName, isDm, onClose }: Props) {
   const messageId = parentMessage.id;
   // The shown parent follows live edits, deletes and reactions, each thread
   // read and each new copy the caller passes; another thread replaces it.
@@ -263,7 +274,8 @@ export function ThreadPanel({ parentMessage, spaceId, onClose }: Props) {
   // Committed space only: events and reads use it, never a render not yet committed.
   const spaceIdRef = useRef(spaceId);
   useEffect(() => { spaceIdRef.current = spaceId; }, [spaceId]);
-  const { user, sessionCacheScope } = useAuth();
+  const { user, org, sessionCacheScope } = useAuth();
+  const { orgMembers } = useChatContext();
   const deftyWork = useDeftyWorking(spaceId, sessionCacheScope);
   const router = useRouter();
   const [replies, setReplies] = useState<Message[]>([]);
@@ -282,6 +294,13 @@ export function ThreadPanel({ parentMessage, spaceId, onClose }: Props) {
   const fileInputRef = useRef<HTMLInputElement>(null);
   const replyIntentRef = useRef<{ scope: string; intent: ReturnType<typeof createNativeCreateIntent> } | null>(null);
   const { uploadFile, uploadFiles, uploading, progress: uploadProgress, error: uploadError, setError: setUploadError } = useFileUpload();
+  // The poster's prompts (reply id -> documents) under a card `/note` posted here, as in the chat (F13), and the
+  // notice that says it was posted. Keyed by reply, so a prompt shows only under its own card.
+  const [postingPrompts, setPostingPrompts] = useState<Record<string, string[]>>({});
+  const [noteToast, setNoteToast] = useState<string | null>(null);
+  useEffect(() => {
+    if (noteToast) { const t = setTimeout(() => setNoteToast(null), 3000); return () => clearTimeout(t); }
+  }, [noteToast]);
 
   const { retain: retainFailure, retainedFor: retainedFailures } = useRetainedApprovalFailures();
   const pendingBySpaceKey = spaceId
@@ -442,20 +461,22 @@ export function ThreadPanel({ parentMessage, spaceId, onClose }: Props) {
     }
   }, [messageId, failLatestRead]);
 
+  // Every live change goes through the same pure reducer that replays it onto
+  // a read that was in flight when it arrived: the socket's events, and a reply
+  // this panel posted itself (`/note`'s card), once per id.
+  const applyLive = useCallback((event: ScopedMessageEvent<Message>) => {
+    threadReadsRef.current.record(event);
+    setReplies((prev) => applyMessageEvent(prev, event));
+    const eventSpaceId = spaceIdRef.current;
+    setParent((current) => applyThreadParentEvent(current, event, eventSpaceId));
+  }, []);
+
   // Socket listeners
   useEffect(() => {
     const token = localStorage.getItem('deft-access-token');
     if (!token) return;
     const socket = getSocket(token);
-
-    // Every live change goes through the same pure reducer that replays it
-    // onto a read that was in flight when it arrived.
-    const live = (event: ScopedMessageEvent<Message>) => {
-      threadReadsRef.current.record(event);
-      setReplies((prev) => applyMessageEvent(prev, event));
-      const eventSpaceId = spaceIdRef.current;
-      setParent((current) => applyThreadParentEvent(current, event, eventSpaceId));
-    };
+    const live = applyLive;
     const onNewMessage = (msg: Message & { parent_id?: string }) => {
       if (msg.parent_id === messageId) {
         live({ type: 'new', message: msg });
@@ -506,6 +527,9 @@ export function ThreadPanel({ parentMessage, spaceId, onClose }: Props) {
         if (activeMessageIdRef.current !== messageId || !reads.isLatest(ticket)) return 'superseded';
         const fetched: Message[] = data.replies || data.messages || [];
         setReplies((prev) => replayMessageEvents(mergeMessagesById(prev, fetched), events));
+        // Replies sent while the socket was down: the live reader learns how far the screen now goes.
+        const newestReply = newestShown(fetched, { replies: true });
+        if (newestReply) announceShown(window, { kind: 'thread', key: messageId, messageId: newestReply.id, createdAt: newestReply.createdAt });
         const readSpaceId = spaceIdRef.current;
         setParent((current) => adoptFetchedThreadParent(current, data.parent, events, readSpaceId));
         setLoadError(false);
@@ -536,7 +560,42 @@ export function ThreadPanel({ parentMessage, spaceId, onClose }: Props) {
       socket.off('reaction:added', onReactionAdded);
       socket.off('reaction:removed', onReactionRemoved);
     };
-  }, [messageId, pendingBySpaceKey, scrollToBottom, failLatestRead]);
+  }, [messageId, pendingBySpaceKey, scrollToBottom, failLatestRead, applyLive]);
+
+  // An open thread is read as replies arrive while the person is at it, so a
+  // delayed phone alert for one of them is not sent as well
+  // (lib/chat-read-while-open.ts).
+  useEffect(() => {
+    const token = localStorage.getItem('deft-access-token');
+    if (!token) return;
+    const socket = getSocket(token);
+    const reader = createLiveReader((parentId, through) => {
+      void api.post(`/api/messages/${parentId}/thread-read`, { through }).catch(() => {});
+    }, () => document, () => messageId);
+    const onReply = (msg: { id?: string; parent_id?: string | null; user_id?: string; created_at?: string }) => {
+      if (msg.id && msg.parent_id === messageId && msg.user_id !== user?.id) reader.arrived(messageId, msg.id, msg.created_at);
+    };
+    const onShown = (event: Event) => {
+      const shown = shownFor(event, 'thread');
+      if (shown && shown.key === messageId) reader.arrived(messageId, shown.messageId, shown.createdAt);
+    };
+    const onReturn = () => reader.returned();
+    const personActed = createActivityFilter();
+    const onActivity = (event: Event) => { if (personActed(event as PointerEvent)) reader.interacted(); };
+    socket.on('message:new', onReply);
+    window.addEventListener(CHAT_SHOWN_EVENT, onShown);
+    document.addEventListener('visibilitychange', onReturn);
+    window.addEventListener('focus', onReturn);
+    for (const event of ACTIVITY_EVENTS) window.addEventListener(event, onActivity, { capture: true, passive: true });
+    return () => {
+      socket.off('message:new', onReply);
+      window.removeEventListener(CHAT_SHOWN_EVENT, onShown);
+      document.removeEventListener('visibilitychange', onReturn);
+      window.removeEventListener('focus', onReturn);
+      for (const event of ACTIVITY_EVENTS) window.removeEventListener(event, onActivity, { capture: true });
+      reader.dispose();
+    };
+  }, [messageId, user?.id]);
 
   // Escape to close; an open picture closes first.
   useEffect(() => {
@@ -693,6 +752,17 @@ export function ThreadPanel({ parentMessage, spaceId, onClose }: Props) {
               <ThreadMessageFiles files={messageFiles} onImageClick={(src) => setLightbox({ threadId: messageId, src })}
                 // A picture that leaves the thread (its reply deleted or edited) closes its preview.
                 onImageRevoked={(src) => setLightbox((open) => (open?.src === src ? null : open))} />
+
+              <MessageDocuments metadata={msg.metadata} sessionScope={sessionCacheScope} text={msg.content}
+                author={messageAuthor(msg, orgMembers)} selfId={user?.id ?? null}
+                spaceId={spaceId} spaceName={spaceName} isDm={isDm}
+                promptIds={msg.user_id === user?.id ? postingPrompts[msg.id] : undefined}
+                onPromptClosed={(documentId) => setPostingPrompts((current) => {
+                  const left = (current[msg.id] ?? []).filter((id) => id !== documentId);
+                  const next = { ...current };
+                  if (left.length > 0) next[msg.id] = left; else delete next[msg.id];
+                  return next;
+                })} />
 
               {renderPendingActions(msg.id)}
 
@@ -857,6 +927,7 @@ export function ThreadPanel({ parentMessage, spaceId, onClose }: Props) {
         <UploadProgress progress={uploadProgress} uploading={false} error={uploadError} onDismissError={() => setUploadError(null)} />
         <RichComposer
           key={messageId}
+          draftKey={chatDraftKey(sessionCacheScope && org && user ? { orgId: org.id, userId: user.id } : null, spaceId, messageId)}
           placeholder="Reply..."
           onSend={handleRichSend}
           pendingFiles={pendingFiles}
@@ -866,8 +937,32 @@ export function ThreadPanel({ parentMessage, spaceId, onClose }: Props) {
           uploading={uploading}
           uploadProgress={uploadProgress}
           spaceId={spaceId}
+          onSlashCommand={(command, args) => {
+            // `/note` posts its document's card as a reply here (CONN-A4); a failure is thrown and shown by the composer.
+            const requestParentId = messageId;
+            return runThreadSlashCommand<Message>(command, args, {
+              api,
+              spaceId,
+              parentId: requestParentId,
+              onPosted: ({ messageId: replyId, documentId, message }) => {
+                if (activeMessageIdRef.current !== requestParentId) return;
+                // The card shows from the post's answer, as a socket `message:new` would add it, so it appears even
+                // while the socket is down; the later socket event adds nothing.
+                applyLive({ type: 'new', message });
+                setPostingPrompts((current) => ({ ...current, [replyId]: [documentId] }));
+                setNoteToast(`Document "${args.trim() || 'Untitled'}" posted`);
+                setTimeout(scrollToBottom, 50);
+              },
+            });
+          }}
+          slashCommandsOnly={THREAD_SLASH_COMMANDS}
         />
       </div>
+      {noteToast && (
+        <div className="fixed bottom-6 left-1/2 -translate-x-1/2 z-50 px-4 py-2.5 rounded-lg text-[12px] font-medium bg-[var(--foreground)] text-[var(--background)]" role="status">
+          {noteToast}
+        </div>
+      )}
       {lightboxSrc && <Lightbox src={lightboxSrc} alt="Image preview" onClose={() => setLightbox(null)} />}
     </div>
   );

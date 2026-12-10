@@ -17,6 +17,8 @@ import type {
   HuddleSocketError,
   HuddleSummary,
 } from '@/lib/huddle-types';
+import { fetchHuddleIceServers, huddlePeerOptions, type HuddleIceServer } from '@/lib/huddle-ice';
+import { api } from '@/lib/api';
 import SimplePeer from 'simple-peer';
 
 type HuddleState = {
@@ -61,6 +63,8 @@ export function useHuddle(enabled: boolean) {
   const spaceIdRef = useRef<string | null>(null);
   const peersRef = useRef<Map<string, SimplePeer.Instance>>(new Map());
   const streamRef = useRef<MediaStream | null>(null);
+  // This call's servers (lib/huddle-ice.ts), fetched once per call; null keeps simple-peer's defaults.
+  const iceServersRef = useRef<HuddleIceServer[] | null>(null);
   const durationRef = useRef<ReturnType<typeof setInterval>>(undefined);
   const responseTimerRef = useRef<ReturnType<typeof setTimeout>>(undefined);
   const socketRef = useRef<ReturnType<typeof getSocket> | null>(null);
@@ -90,6 +94,7 @@ export function useHuddle(enabled: boolean) {
       initiator,
       trickle: true,
       stream: streamRef.current || undefined,
+      ...huddlePeerOptions(iceServersRef.current),
     });
 
     peer.on('signal', (signalData) => {
@@ -133,6 +138,7 @@ export function useHuddle(enabled: boolean) {
       peer.destroy();
     }
     peersRef.current.clear();
+    iceServersRef.current = null;
     if (streamRef.current) {
       streamRef.current.getTracks().forEach(t => t.stop());
       streamRef.current = null;
@@ -420,7 +426,7 @@ export function useHuddle(enabled: boolean) {
     pendingRef.current = pending;
     setBusy(true);
     setError(null);
-    const stream = await acquireMicrophone();
+    const [stream, iceServers] = await Promise.all([acquireMicrophone(), fetchHuddleIceServers((path) => api.get(path))]);
     if (!stream) {
       if (pendingRef.current === pending) pendingRef.current = null;
       setBusy(false);
@@ -437,6 +443,7 @@ export function useHuddle(enabled: boolean) {
     }
 
     streamRef.current = stream;
+    iceServersRef.current = iceServers;
     spaceIdRef.current = spaceId;
     setState(prev => ({ ...prev, spaceId }));
     setPendingRings(prev => prev.filter(r => r.space_id !== spaceId));
@@ -465,7 +472,7 @@ export function useHuddle(enabled: boolean) {
     pendingRef.current = pending;
     setBusy(true);
     setError(null);
-    const stream = await acquireMicrophone();
+    const [stream, iceServers] = await Promise.all([acquireMicrophone(), fetchHuddleIceServers((path) => api.get(path))]);
     if (!stream) {
       if (pendingRef.current === pending) pendingRef.current = null;
       setBusy(false);
@@ -482,6 +489,7 @@ export function useHuddle(enabled: boolean) {
     }
 
     streamRef.current = stream;
+    iceServersRef.current = iceServers;
     spaceIdRef.current = spaceId;
     setState(prev => ({ ...prev, spaceId }));
     setPendingRings(prev => prev.filter(r => r.space_id !== spaceId));

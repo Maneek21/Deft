@@ -1,12 +1,13 @@
 import {and, eq, sql, type SQL} from 'drizzle-orm';
-import {agentActions, messages, notes, projects, spaceMembers, spaces, tasks, wikiPages} from '@deft/db/schema';
+import {agentActions, messages, projects, spaceMembers, spaces, tasks, wikiPages} from '@deft/db/schema';
 import {db} from './db.js';
 import {loadActionRequesterId, type RequesterActionRow} from './agent-action-requester.js';
 import {resolveSpaceTargetFromRows} from './resolve-space-target.js';
 import {requireSpaceMembership} from './space-membership.js';
 import {visibleTaskCondition} from './task-visibility.js';
-import {visibleWikiPageCondition} from './wiki-visibility.js';
+import {resolveVisibleWikiSlugs, writableWikiPageCondition} from './wiki-visibility.js';
 import {captureEvidenceAvailableSql} from './capture-evidence.js';
+import {documentRoleFor} from './document-access.js';
 import {fullWorkspaceViewSql} from './people-visibility-sql.js';
 import {getActiveOrgMembership} from './org-membership.js';
 export function visibleCaptureActionSql(user: { id: string | SQL; org_id: string | SQL }) {
@@ -114,26 +115,6 @@ export async function canUndoAgentAction(
   }
 }
 
-/**
- * Note promotion (C13): the actor's own note, an org note, or a space note
- * in a space of the note's own org that the actor is a member of. An org
- * note needs an owner, admin or member (or an agent) of that workspace, as
- * visibleNoteCondition (lib/note-visibility.ts): never a guest.
- */
-export function promotableNoteSql(userId: string): SQL {
-  return sql`(
-    ${notes.user_id} = ${userId}
-    OR (${notes.visibility} = 'org' AND ${fullWorkspaceViewSql(userId, notes.org_id)})
-    OR (${notes.visibility} = 'space' AND EXISTS (
-      SELECT 1 FROM space_members promotable_note_sm
-      INNER JOIN spaces promotable_note_s ON promotable_note_s.id = promotable_note_sm.space_id
-      WHERE promotable_note_sm.space_id = ${notes.visibility_space_id}
-        AND promotable_note_s.org_id = ${notes.org_id}
-        AND promotable_note_sm.user_id = ${userId}
-    ))
-  )`;
-}
-
 const INVALID_TARGET = 'Invalid action target';
 
 function optionalString(value: unknown): boolean {
@@ -216,6 +197,22 @@ export async function authorizeNativeActionTarget(
         ? { params }
         : { error: 'Parent message not found in this org' };
     }
+    case 'edit_document': {
+      // M7: the requester must still be able to open the document; the
+      // writer checks edit again at write time (rule C2), and the
+      // suggestion's executor its own rules (lib/document-suggestions.ts).
+      if (typeof params.document_id !== 'string' || !params.document_id) return { error: INVALID_TARGET };
+      return (await documentRoleFor(userId, orgId, params.document_id))
+        ? { params }
+        : { error: 'Document not found' };
+    }
+    case 'create_document': {
+      // M7: ids only; createDocumentInTx checks the drive, folder and parent page under its locks.
+      if (!optionalString(params.drive_id) || !optionalString(params.folder_id) || !optionalString(params.parent_document_id)) {
+        return { error: INVALID_TARGET };
+      }
+      return { params };
+    }
     case 'create_note': {
       if (params.visibility === 'org') {
         const membership = await getActiveOrgMembership(orgId, userId);
@@ -241,15 +238,18 @@ export async function authorizeNativeActionTarget(
         && !(Array.isArray(related) && related.every((slug: unknown) => typeof slug === 'string'))) {
         return { error: INVALID_TARGET };
       }
-      const slugs = [...(params.slug ? [params.slug as string] : []), ...((related ?? []) as string[])];
-      for (const slug of slugs) {
+      const writable = writableWikiPageCondition(userId, orgId);
+      if (params.slug) {
+        // A deleted page passes here, so its executor answers that it is no longer available.
+        const slug = params.slug as string;
         const pages = await db.select({ id: wikiPages.id }).from(wikiPages)
           .where(and(eq(wikiPages.org_id, orgId), eq(wikiPages.slug, slug)));
-        if (pages.length === 0) continue;
-        const visible = await db.select({ id: wikiPages.id }).from(wikiPages)
-          .where(and(eq(wikiPages.org_id, orgId), eq(wikiPages.slug, slug), visibleWikiPageCondition(userId, orgId)));
-        if (visible.length !== pages.length) return { error: `Wiki page "${slug}" not found` };
+        const visible = pages.length === 0 ? [] : await db.select({ id: wikiPages.id }).from(wikiPages)
+          .where(and(eq(wikiPages.org_id, orgId), eq(wikiPages.slug, slug), writable));
+        if (pages.length === 0 || visible.length !== pages.length) return { error: `Wiki page "${slug}" not found` };
       }
+      const resolved = await resolveVisibleWikiSlugs(db, orgId, writable, (related ?? []) as string[]);
+      if ('notFoundSlug' in resolved) return { error: `Wiki page "${resolved.notFoundSlug}" not found` };
       return { params };
     }
     default:

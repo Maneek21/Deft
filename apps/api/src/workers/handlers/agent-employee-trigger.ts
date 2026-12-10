@@ -13,6 +13,7 @@ import { jobOrgId } from '../job-org.js';
 import { db } from '../../lib/db.js';
 import { triggers, agentEmployees, agentActions } from '@deft/db/schema';
 import { eq, and, sql } from 'drizzle-orm';
+import { employeeNotPostingOnlyCondition } from '../../lib/agent-posting-only.js';
 
 interface AgentEmployeeTriggerData {
   triggerId: string;
@@ -49,6 +50,7 @@ export async function handleAgentEmployeeTrigger(job: JobData): Promise<void> {
       eq(agentEmployees.id, trigger.agent_employee_id),
       eq(agentEmployees.org_id, orgId),
       eq(agentEmployees.is_active, true),
+      employeeNotPostingOnlyCondition(),
     ))
     .limit(1);
 
