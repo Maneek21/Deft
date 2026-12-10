@@ -8,6 +8,9 @@ import { api } from '@/lib/api';
 import { DRIVES_KEY, driveTreeKey, ensureMyDrive, fetchJson } from '@/lib/drive-actions';
 import { buildDriveTree, driveLabel, SIDEBAR_BRANCH_LIMIT, sidebarDrives, type DocumentDto, type DriveListItem, type DriveTreeNode, type FolderDto } from '@/lib/drive-tree';
 import { ALL_DRIVES, DRIVES } from '@/lib/document-copy';
+import { driveFilesKey, type DriveFileDto } from '@/lib/drive-files';
+import { DriveFileIcon } from './drive-file-icon';
+import { useDriveFilesCapabilities } from './drive-upload';
 import { NewDriveDialog } from './new-drive-dialog';
 
 export { DRIVES_KEY, driveTreeKey };
@@ -33,19 +36,22 @@ function rowStyle(active: boolean) {
   } as const;
 }
 
-function TreeNodes({ nodes, depth, pathname, onNav }: { nodes: DriveTreeNode[]; depth: number; pathname: string; onNav?: () => void }) {
+export function TreeNodes({ nodes, depth, pathname, onNav }: { nodes: DriveTreeNode[]; depth: number; pathname: string; onNav?: () => void }) {
   return (
     <>
       {nodes.map((node) => {
-        const href = node.type === 'document' ? `/d/${node.id}` : null;
+        const href = node.type === 'document' ? `/d/${node.id}` : node.type === 'file' ? `/f/${node.id}` : null;
         const active = href !== null && pathname === href;
         const label = node.title || 'Untitled';
         const Icon = node.type === 'folder' ? Folder : FileText;
+        const icon = node.type === 'file' && node.file
+          ? <span className="inline-flex" style={{ opacity: 0.5 }}><DriveFileIcon name={node.title} mimeType={node.file.mimeType} size={13} /></span>
+          : node.icon ?? <Icon size={13} strokeWidth={1.5} style={{ opacity: 0.5 }} />;
         return (
           <div key={`${node.type}:${node.id}`}>
             {href ? (
               <Link href={href} onClick={onNav} className={rowClass} style={{ ...rowStyle(active), paddingLeft: `${0.5 + depth * 0.75}rem` }}>
-                <span className="flex-shrink-0 text-[13px] leading-none">{node.icon ?? <Icon size={13} strokeWidth={1.5} style={{ opacity: 0.5 }} />}</span>
+                <span className="flex-shrink-0 text-[13px] leading-none">{icon}</span>
                 <span className="truncate flex-1">{label}</span>
               </Link>
             ) : (
@@ -62,12 +68,42 @@ function TreeNodes({ nodes, depth, pathname, onNav }: { nodes: DriveTreeNode[]; 
   );
 }
 
+const FILES_FAILED = "Could not load this drive's files.";
+
+/** A branch asks for its files only while it is open and files are on (off, unknown or failed: no request). */
+export function branchFilesKey(open: boolean, filesEnabled: boolean, driveId: string): string | null {
+  return open && filesEnabled ? driveFilesKey(driveId) : null;
+}
+
+/**
+ * The files a sidebar branch lists. Like the drive page, any error on the
+ * list (a refresh that failed after an earlier success included) shows no
+ * file rows, cached or not, and says the files could not load.
+ */
+export function branchFiles(
+  caps: { enabled: boolean; loading: boolean; failed: boolean },
+  files: { data?: { files: DriveFileDto[] }; error?: unknown },
+): { list: DriveFileDto[]; pending: boolean; failed: boolean } {
+  const failed = caps.failed || (caps.enabled && files.error !== undefined);
+  return {
+    list: caps.enabled && !failed ? files.data?.files ?? [] : [],
+    pending: caps.loading || (caps.enabled && !files.data && files.error === undefined),
+    failed,
+  };
+}
+
 function DriveBranch({ drive, label, pathname, onNav }: { drive: DriveListItem; label: string; pathname: string; onNav?: () => void }) {
   const href = `/drive/${drive.id}`;
   const active = pathname === href;
   const [open, setOpen] = useState(pathname.startsWith(href));
   const tree = useDriveTree(open ? drive.id : null);
-  const nodes = tree.data ? buildDriveTree(tree.data) : [];
+  // Files in drives (lib/drive-files.ts), only while switched on: listed after
+  // the documents, as on the drive page. Until the switch and the list are
+  // known an empty branch says Loading, never "Nothing here yet".
+  const fileCaps = useDriveFilesCapabilities();
+  const files = useSWR<{ files: DriveFileDto[] }>(branchFilesKey(open, fileCaps.enabled, drive.id), fetchJson);
+  const { list: fileList, pending: filesPending, failed: filesFailed } = branchFiles(fileCaps, files);
+  const nodes = tree.data ? buildDriveTree({ ...tree.data, files: fileList }) : [];
   return (
     <div>
       <div className="flex items-center">
@@ -90,10 +126,10 @@ function DriveBranch({ drive, label, pathname, onNav }: { drive: DriveListItem; 
         <div className="pl-3">
           {tree.error ? (
             <p className="px-2 py-1 text-[0.75rem]" style={{ color: 'var(--outline)' }}>Could not load this drive.</p>
-          ) : !tree.data ? (
+          ) : !tree.data || (nodes.length === 0 && filesPending) ? (
             <p className="px-2 py-1 text-[0.75rem]" style={{ color: 'var(--outline)' }}>Loading...</p>
           ) : nodes.length === 0 ? (
-            <p className="px-2 py-1 text-[0.75rem]" style={{ color: 'var(--outline)' }}>Nothing here yet.</p>
+            <p className="px-2 py-1 text-[0.75rem]" style={{ color: 'var(--outline)' }}>{filesFailed ? FILES_FAILED : 'Nothing here yet.'}</p>
           ) : (
             <>
               <TreeNodes nodes={nodes.slice(0, SIDEBAR_BRANCH_LIMIT)} depth={0} pathname={pathname} onNav={onNav} />
@@ -102,6 +138,7 @@ function DriveBranch({ drive, label, pathname, onNav }: { drive: DriveListItem; 
                   <span className="truncate flex-1">{`Show all ${nodes.length}`}</span>
                 </Link>
               )}
+              {filesFailed && <p className="px-2 py-1 text-[0.75rem]" style={{ color: 'var(--outline)' }}>{FILES_FAILED}</p>}
             </>
           )}
         </div>
