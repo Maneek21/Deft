@@ -105,7 +105,7 @@ after(async () => {
 });
 
 const ctx = (userId: string, orgId = f.orgId, role = roles[userId] ?? 'admin') => ({
-  org_id: orgId, user_id: userId, role, scopes: ['read:workspace', 'write:workspace'],
+  org_id: orgId, user_id: userId, role, scopes: ['read:workspace', 'write:workspace', 'write:tasks', 'write:messages', 'write:wiki'],
 });
 
 /** A pending employee write requested by `userId`. */

@@ -93,6 +93,10 @@ export type DashboardAttention = {
   severity: 'critical' | 'warning' | 'info' | string;
   title: string;
   href?: string;
+  /** The row the item stands for, when it stands for one: an agent action, a task, a Knowledge page. */
+  action_id?: string;
+  task_id?: string;
+  wiki_page_id?: string;
   at: string | null;
 };
 

@@ -4,13 +4,13 @@ import { projectAgentReadDiagnostics } from '../../lib/agent-read-diagnostics.js
 // Handler: process @agent/@deft mentions in chat and generate AI replies in-thread
 import type { JobData } from '../types.js';
 import { db } from '../../lib/db.js';
-import { messages, users, spaces, spaceMembers, orgMembers, projects, tasks, wikiPages, notes } from '@deft/db/schema';
+import { agentActions, messages, users, spaces, spaceMembers, orgMembers, projects, tasks, wikiPages } from '@deft/db/schema';
 import { getApprovalTier } from '../../lib/agent-approval.js';
 import { eq, and, desc, sql, ne, lt, inArray, or } from 'drizzle-orm';
 import { getIO } from '../../socket.js';
 import { runAgentQuery } from '../../lib/agent-runner.js';
 import {
-  deftyConversationAudience, roomReadableByAudience, roomReadableByAudienceSql, roomReadableBySql, sharedAudience, taskVisibleToAudienceSql, tasksVisibleToAudience,
+  deftyConversationAudience, projectVisibleToAudience, projectVisibleToAudienceSql, roomReadableByAudience, roomReadableByAudienceSql, roomReadableBySql, sharedAudience, taskVisibleToAudienceSql, tasksVisibleToAudience,
   withLeftOutLine, type DeftyAudience,
 } from '../../lib/defty-audience.js';
 import { buildModuleReadActor } from '../../lib/agent-context.js';
@@ -41,10 +41,21 @@ import { compileMessageWorkspacePlanImport } from '../../lib/workspace-plan-impo
 import { buildRoomContextPackWithSources } from '../../lib/defty-room-context.js';
 import { loadPendingDeftyDraft, pendingDeftyDraftContext, type PendingDeftyDraft } from '../../lib/defty-pending-action.js';
 import { emitMessageToSpaceViewers, projectAgentMessageMetadata, projectMessagesForViewer } from '../../lib/agent-message-run-details.js';
-import { promotableNoteSql } from '../../lib/agent-action-visibility.js';
+import { NOTE_TO_WIKI_REFUSAL, promotableNoteDocument } from '../../lib/legacy-notes.js';
+import { NOTE_TO_WIKI_TITLE_PARAM } from '../../lib/document-draft-params.js';
 import { visibleTaskCondition, visibleTaskSql } from '../../lib/task-visibility.js';
 import { visibleWikiPageCondition } from '../../lib/wiki-visibility.js';
 import { assertDeliveryOwnedBeforeCommit, claimDeftyReplySlot, DeftyDeliveryLostError, findExistingDeftyReply, isDatabaseWaitTimeout, throwIfDeliveryLost, type DeftyReplyDelivery } from '../../lib/defty-reply-guard.js';
+import {
+  AUDIENCE_CHANGED_REPLY, DocumentAudienceChangedError, documentsNoLongerShown, enqueueWithheldDocumentNotice, type WithheldRef,
+} from '../../lib/document-audience.js';
+import {
+  chatEditsOfTrigger, CREATE_DOCUMENT_ACTION, directDocumentEditRefs, DOCUMENT_EDIT_ACTION, documentEditActionParams, EDIT_REFUSAL_COPY,
+} from '../../lib/agent-document-write-tools.js';
+import { documentRoleFor, driveRoleFor, roleAtLeast } from '../../lib/document-access.js';
+import { COMMENT_ON_DOCUMENT_ACTION } from '../../lib/document-comments.js';
+import { syncApprovalToAttention } from '../../lib/attention.js';
+import { loadActionReviewers } from '../../lib/agent-action-requester.js';
 
 export async function withAgentWorkingSignal<T>(input: {
   spaceId: string; threadId: string | null; agentUserId: string;
@@ -126,6 +137,17 @@ export function hasAppBindingInvokeAttempt(
   return (actions ?? []).some((action) => action?.action === 'app_binding_invoke');
 }
 
+/**
+ * A write the runner settled itself: an App binding call, or a document edit
+ * (M7: applied under the chat exception, queued as a suggestion, or refused).
+ * No compiler recovery or deterministic fallback proposes another write for it.
+ */
+export function hasRunnerSettledWrite(
+  actions: Array<{ action?: unknown }> | null | undefined,
+): boolean {
+  return hasAppBindingInvokeAttempt(actions) || (actions ?? []).some((action) => action?.action === DOCUMENT_EDIT_ACTION);
+}
+
 export function shouldRecoverWithActionCompiler({
   readOnlyRequest,
   wantsDiscussionTask,
@@ -143,7 +165,7 @@ export function shouldRecoverWithActionCompiler({
     && !wantsDiscussionTask
     && hasWriteIntent
     && runnerPendingActions.length === 0
-    && !hasAppBindingInvokeAttempt([...runnerPendingActions, ...runnerExecutedActions]);
+    && !hasRunnerSettledWrite([...runnerPendingActions, ...runnerExecutedActions]);
 }
 
 export function shouldAttemptActionCompiler({
@@ -183,7 +205,7 @@ export function selectGroundedOrFallbackActions({
 }): any[] {
   if (readOnlyRequest) return [];
   if (runnerPendingActions.length > 0) return runnerPendingActions;
-  if (hasAppBindingInvokeAttempt(runnerExecutedActions)) return [];
+  if (hasRunnerSettledWrite(runnerExecutedActions)) return [];
   return fallbackActions;
 }
 
@@ -291,8 +313,47 @@ function inferDueDate(content: string, now = new Date()): string | undefined {
   return undefined;
 }
 
+function isExactProjectNameMatch(canonicalName: string, requestedName: string): boolean {
+  const canonical = canonicalName.trim().normalize('NFKC').replace(/\s+/g, ' ').toLowerCase();
+  const requested = requestedName.trim().normalize('NFKC').replace(/\s+/g, ' ').toLowerCase();
+  return Boolean(canonical) && canonical === requested;
+}
+
 function isRecord(value: unknown): value is Record<string, any> {
   return Boolean(value && typeof value === 'object' && !Array.isArray(value));
+}
+
+/**
+ * R guard (c): an edit links `existing_action_id` (the suggestion its call
+ * already made) only when that action is this request's own: pending, in this
+ * workspace, the asker's, made in this conversation for this triggering
+ * message (the claim row records both; a linked action carries its reply's
+ * message instead, so it is never linked twice), by the same agent, and the
+ * same kind of action on the same document.
+ */
+async function pendingEditLinkIsOwn(
+  orgId: string,
+  userId: string,
+  conversationId: string,
+  requestMessageId: string | null,
+  action: { action?: unknown; existing_action_id?: unknown; agent_employee_id?: unknown },
+  documentId: string,
+): Promise<boolean> {
+  const id = action.existing_action_id;
+  if (typeof id !== 'string' || !id || !requestMessageId || !documentId) return false;
+  const agentEmployeeId = typeof action.agent_employee_id === 'string' && action.agent_employee_id ? action.agent_employee_id : null;
+  const [row] = await db.select({ id: agentActions.id }).from(agentActions).where(and(
+    eq(agentActions.id, id),
+    eq(agentActions.org_id, orgId),
+    eq(agentActions.user_id, userId),
+    eq(agentActions.approval_status, 'pending'),
+    eq(agentActions.conversation_id, conversationId),
+    eq(agentActions.message_id, requestMessageId),
+    eq(agentActions.action, String(action.action ?? '')),
+    sql`${agentActions.params}->>'document_id' = ${documentId}`,
+    agentEmployeeId ? eq(agentActions.agent_employee_id, agentEmployeeId) : sql`${agentActions.agent_employee_id} IS NULL`,
+  )).limit(1);
+  return Boolean(row);
 }
 
 export async function resolvePendingActionTargets(
@@ -303,6 +364,13 @@ export async function resolvePendingActionTargets(
   userRequest = '',
   /** The source conversation's readers (defty-audience.ts). */
   audience?: DeftyAudience | null,
+  /**
+   * The request this run answers: its triggering message, which an edit's
+   * claim row records (agent-document-write-tools.ts claimEditRequest). An
+   * edit that links an existing action is kept only when that action is this
+   * request's own (pendingEditLinkIsOwn); without it, none is.
+   */
+  run?: { requestMessageId: string } | null,
 ): Promise<{ actions: any[]; warnings: string[] }> {
   const resolvedActions: any[] = [];
   const warnings: string[] = [];
@@ -322,16 +390,30 @@ export async function resolvePendingActionTargets(
         ) ?? '';
       }
 
+      const heldAudience = sharedAudience(audience);
       const projectResolution = await resolveProjectTarget(orgId, {
         projectName,
         sourceSpaceId: sourceSpaceId,
         requesterId: userId,
       });
       if (projectResolution.status !== 'resolved') {
-        warnings.push(projectResolution.message);
+        warnings.push(heldAudience && projectResolution.status === 'ambiguous'
+          ? await ambiguousProjectWarningForAudience(orgId, userId, sourceSpaceId, projectName, heldAudience)
+          : projectResolution.message);
         continue;
       }
       const project = projectResolution.project;
+      // A project not every reader can see is named on the card only when the
+      // asker named it exactly (preserving all scripts/punctuation): an omitted
+      // or partial name never completes to it.
+      if (heldAudience
+        && (!projectName || !isExactProjectNameMatch(project.name, projectName))
+        && !(await projectVisibleToAudience(heldAudience, project.id))) {
+        warnings.push(projectName
+          ? 'I could not confidently match the target project. Name the project exactly and I will draft it again.'
+          : 'Which project should this task belong to?');
+        continue;
+      }
 
       if (typeof params.assignee_name === 'string' && params.assignee_name.trim()) {
         // Asked by a guest, only people who share a space with them are matched or named.
@@ -562,20 +644,83 @@ export async function resolvePendingActionTargets(
       continue;
     }
 
-    if (action.action === 'note_to_wiki') {
-      const noteId = typeof action.params.note_id === 'string' ? action.params.note_id : '';
-      // Same rule as the executor: a space note's space is in the note's org.
-      const [visibleNote] = noteId ? await db.select({ id: notes.id, title: notes.title }).from(notes).where(and(
-        eq(notes.id, noteId),
-        eq(notes.org_id, orgId),
-        eq(notes.is_deleted, false),
-        promotableNoteSql(userId),
-      )).limit(1) : [];
-      if (!visibleNote) {
-        warnings.push('I could not find that note or you do not have access to it.');
+    if (action.action === DOCUMENT_EDIT_ACTION) {
+      // M7: an edit stays a proposal only while its asker can edit the document;
+      // it keeps the document, the summary and the operations its suggestion is
+      // made from (persistAgentReplyWithActions stores { document_id, summary }).
+      const documentId = typeof action.params.document_id === 'string' ? action.params.document_id : '';
+      const role = documentId ? await documentRoleFor(userId, orgId, documentId) : null;
+      if (!role) {
+        warnings.push('I could not find that document.');
         continue;
       }
-      resolvedActions.push({ ...action, params: { ...action.params, resolved_note_title: visibleNote.title } });
+      if (!roleAtLeast(role, 'edit')) {
+        warnings.push(EDIT_REFUSAL_COPY.asker_cannot_edit);
+        continue;
+      }
+      // R (8 Dec): a sheet edit carries `sheetOps`, a document edit `ops`
+      // (agent-document-write-tools.ts queue); persistAgentReplyWithActions
+      // makes the suggestion from whichever the edit has.
+      const editParams = {
+        ...documentEditActionParams(action.params),
+        ...(action.params.ops !== undefined ? { ops: action.params.ops } : {}),
+        ...(action.params.sheetOps !== undefined ? { sheetOps: action.params.sheetOps } : {}),
+      };
+      if (action.existing_action_id !== undefined
+        && !(await pendingEditLinkIsOwn(orgId, userId, sourceSpaceId, run?.requestMessageId ?? null, action, documentId))) {
+        // Not this request's own pending edit: dropped, never linked to this reply.
+        warnings.push('I could not attach that edit suggestion to this reply.');
+        continue;
+      }
+      resolvedActions.push({ ...action, params: editParams });
+      continue;
+    }
+
+    if (action.action === COMMENT_ON_DOCUMENT_ACTION && !action.agent_employee_id) {
+      // S1: Defty comments for its asker, who must be able to comment on the
+      // document; persisting the proposal checks again and stores its thread.
+      const documentId = typeof action.params.document_id === 'string' ? action.params.document_id : '';
+      const role = documentId ? await documentRoleFor(userId, orgId, documentId) : null;
+      if (!role) {
+        warnings.push('I could not find that document.');
+        continue;
+      }
+      if (!roleAtLeast(role, 'comment')) {
+        warnings.push('You can\'t comment on that document.');
+        continue;
+      }
+      resolvedActions.push(action);
+      continue;
+    }
+
+    if (action.action === CREATE_DOCUMENT_ACTION) {
+      // M7: a drive or a parent page named must be one the asker can add to;
+      // the executor checks again under its locks (createDocumentInTx).
+      const driveId = typeof action.params.drive_id === 'string' && action.params.drive_id ? action.params.drive_id : null;
+      const parentId = typeof action.params.parent_document_id === 'string' && action.params.parent_document_id ? action.params.parent_document_id : null;
+      if (driveId && !roleAtLeast(await driveRoleFor(userId, orgId, driveId), 'edit')) {
+        warnings.push('I could not find that drive, or you can\'t add documents to it.');
+        continue;
+      }
+      if (parentId && !roleAtLeast(await documentRoleFor(userId, orgId, parentId), 'edit')) {
+        warnings.push('I could not find that page, or you can\'t add sub-pages to it.');
+        continue;
+      }
+      resolvedActions.push(action);
+      continue;
+    }
+
+    if (action.action === 'note_to_wiki') {
+      const noteId = typeof action.params.note_id === 'string' ? action.params.note_id : '';
+      // Same rule as the executor: the note's document (F15), one the
+      // requester may publish (promotableDocumentSql, lib/legacy-notes.ts).
+      const visibleNote = noteId ? await promotableNoteDocument(orgId, userId, noteId) : null;
+      if (!visibleNote) {
+        warnings.push(NOTE_TO_WIKI_REFUSAL);
+        continue;
+      }
+      // The title is for the requester's card only (documentTextParamsForViewer).
+      resolvedActions.push({ ...action, params: { ...action.params, [NOTE_TO_WIKI_TITLE_PARAM]: visibleNote.title } });
       continue;
     }
 
@@ -1135,6 +1280,7 @@ async function resolveProjectNameForMentionFallback(
   spaceId: string,
   content: string,
   requesterId?: string,
+  audience?: DeftyAudience | null,
 ): Promise<string | null> {
   const explicitProjectName = extractExplicitProjectName(content);
   const resolution = await resolveProjectTarget(orgId, {
@@ -1142,7 +1288,14 @@ async function resolveProjectNameForMentionFallback(
     sourceSpaceId: spaceId,
     requesterId,
   });
-  return resolution.status === 'resolved' ? resolution.project.name : null;
+  if (resolution.status !== 'resolved') return null;
+  const heldAudience = sharedAudience(audience);
+  if (heldAudience
+    && (!explicitProjectName || !isExactProjectNameMatch(resolution.project.name, explicitProjectName))
+    && !(await projectVisibleToAudience(heldAudience, resolution.project.id))) {
+    return null;
+  }
+  return resolution.project.name;
 }
 
 function extractExplicitProjectName(content: string): string | null {
@@ -1399,6 +1552,26 @@ function withMentionProvenance(params: {
       },
     },
   };
+}
+
+/** How long a reply's run may take (60 s). */
+let agentReplyTimeoutMs = 60_000;
+/** Test seam (M7 confirm C3): the run's timeout; null restores 60 s. */
+export function _setAgentReplyTimeoutMsForTest(ms: number | null): void {
+  agentReplyTimeoutMs = ms ?? 60_000;
+}
+
+/** How long a reply whose run timed out waits for the runner to settle before it reads what the run did (M7 confirm C3). */
+const RUNNER_SETTLE_WAIT_MS = 3_000;
+
+/** Waits until `settled` settles (its outcome ignored) or `ms` pass, whichever is first. */
+async function waitBriefly(settled: Promise<unknown>, ms: number): Promise<void> {
+  let timer: NodeJS.Timeout | undefined;
+  try {
+    await Promise.race([settled.then(() => undefined, () => undefined), new Promise<void>((resolve) => { timer = setTimeout(resolve, ms); })]);
+  } finally {
+    clearTimeout(timer);
+  }
 }
 
 export async function handleAgentReply(job: JobData, dependencies: AgentReplyDependencies = {}): Promise<void> {
@@ -1769,7 +1942,7 @@ async function processAgentReply(job: JobData, agentUserId: string, dependencies
     }
     let recoveryPriorTaskReferences: Awaited<ReturnType<typeof collectRecentAgentTaskReferences>> | null = null;
     if (!compiledActionDraft && hasWriteIntent && attachmentContextSections.length === 0) {
-      fallbackProjectName = await resolveProjectNameForMentionFallback(orgId, spaceId, promptContent, userId);
+      fallbackProjectName = await resolveProjectNameForMentionFallback(orgId, spaceId, promptContent, userId, audience);
       recoveryPriorTaskReferences = await collectRecentAgentTaskReferences({
         orgId,
         spaceId,
@@ -1781,9 +1954,13 @@ async function processAgentReply(job: JobData, agentUserId: string, dependencies
     }
     // Call the agent reasoning engine with a 60s hard timeout so a stuck
     // MCP tool / Anthropic call can never wedge the worker.
-    const AGENT_TIMEOUT_MS = 60_000;
+    const AGENT_TIMEOUT_MS = agentReplyTimeoutMs;
     const abort = new AbortController();
     const timeout = setTimeout(() => abort.abort(new Error('agent-reply: runAgentQuery timeout after 60s')), AGENT_TIMEOUT_MS);
+    // M7 consult O-F3: set when the run failed or timed out and its reply is the error text.
+    let runFailed = false;
+    // M7 confirm C3: the runner's own promise, so a timed-out reply can wait for an edit still committing.
+    const runner: { settled: Promise<unknown> | null } = { settled: null };
     // A09: the worker aborts job.signal on lease loss or job timeout.
     const forwardJobAbort = () => abort.abort(job.signal?.reason);
     if (job.signal?.aborted) forwardJobAbort();
@@ -1812,7 +1989,7 @@ async function processAgentReply(job: JobData, agentUserId: string, dependencies
       } else {
         const recovered = await runAgentQueryThenRecover(
           () => Promise.race([
-            runQuery({
+            (runner.settled = runQuery({
               content: pendingDraft ? `${pendingDraft.request_text}\n\nClarification answer: ${cleanContent}` : promptContent,
               orgId,
               userId,
@@ -1829,6 +2006,8 @@ async function processAgentReply(job: JobData, agentUserId: string, dependencies
               // create_task can inherit source_message_id without the LLM having
               // to know about it.
               sourceMessageId: requestMessageId,
+              // M7: only the triggering message's own text can ask for a direct edit.
+              askerMessageText: content,
               conversationId: spaceId,
               audience,
               spaceContext: space ? {
@@ -1838,7 +2017,7 @@ async function processAgentReply(job: JobData, agentUserId: string, dependencies
               } : undefined,
               abortSignal: abort.signal,
               maxIterations: undefined,
-            }),
+            })),
             new Promise<never>((_, reject) => {
               const rejectAborted = () => reject(abort.signal.reason instanceof Error
                 ? abort.signal.reason : new Error('agent-reply: reasoning aborted'));
@@ -1879,6 +2058,7 @@ async function processAgentReply(job: JobData, agentUserId: string, dependencies
         compiledActionDraft = recovered.compiledActionDraft;
       }
     } catch (err) {
+      runFailed = true;
       if (!wantsDiscussionTask || discussionSourceMessages.length === 0) {
         result = {
           text: deftyReplyForProviderError(err),
@@ -1917,6 +2097,32 @@ async function processAgentReply(job: JobData, agentUserId: string, dependencies
     // runner's abstention before deterministic fallbacks can draft any writes.
     if (followed && result.text.trim() === 'NO_REPLY') return;
 
+    // M7 consult O-F3: a run that failed or timed out may already have made a
+    // document edit (the chat exception writes during the run). The reply says
+    // what landed, with its undo id, and links an edit left as a suggestion
+    // (its card and Inbox item), naming no document; and no fallback drafts a
+    // second write for the same request.
+    // The run threw or timed out (runFailed), or its provider failed mid-run (its text is the failure notice).
+    // #642 merge, review C1: or its text is a fixed shared-conversation
+    // refusal, which ends the batch after every call in it ran: an edit that
+    // went in there is told the same way, after the refusal's own words.
+    // Confirm C3: after a timeout the runner may still be committing an edit
+    // it started; wait for it to settle (at most RUNNER_SETTLE_WAIT_MS, its
+    // outcome ignored) so an edit that commits just after the abort is told too.
+    if (runFailed && runner.settled) await waitBriefly(runner.settled, RUNNER_SETTLE_WAIT_MS);
+    const triggerEdits = runFailed || result.providerFailed === true || result.sharedConversationRefused === true
+      ? await chatEditsOfTrigger(orgId, userId, [requestMessageId, messageId]) : null;
+    if (triggerEdits) {
+      // What the run already holds is not added twice.
+      const executedIds = new Set(result.executedActions.map((action: { actionId?: unknown }) => action.actionId));
+      const pendingIds = new Set(result.pendingActions.map((action: { existing_action_id?: unknown }) => action.existing_action_id));
+      triggerEdits.executed = triggerEdits.executed.filter((action) => !executedIds.has(action.actionId));
+      triggerEdits.pending = triggerEdits.pending.filter((action) => !pendingIds.has(action.existing_action_id));
+      if (triggerEdits.executed.length > 0) {
+        result = { ...result, executedActions: [...result.executedActions, ...triggerEdits.executed] as typeof result.executedActions };
+      }
+    }
+
     if (!result.text) {
       if (!wantsDiscussionTask || discussionSourceMessages.length === 0) {
         result = { ...result, text: 'I could not finish this lookup with the available tool results. Please retry with a narrower question. This does not mean the records are missing.', assistantBlocks: [] };
@@ -1944,7 +2150,7 @@ async function processAgentReply(job: JobData, agentUserId: string, dependencies
     result.citations = [...new Map([...result.citations, ...roomCitations].map(citation => [`${citation.type}:${citation.id}`, citation])).values()];
     const discussionFallbackContent = discussionSourceMessages.map((message) => message.content).join('\n');
     const discussionFallbackProjectName = result.pendingActions.length === 0 && wantsDiscussionTask && discussionFallbackContent
-      ? await resolveProjectNameForMentionFallback(orgId, spaceId, `${discussionFallbackContent}\n${cleanContent}`, userId)
+      ? await resolveProjectNameForMentionFallback(orgId, spaceId, `${discussionFallbackContent}\n${cleanContent}`, userId, audience)
       : null;
     const explicitDiscussionFallback = result.pendingActions.length === 0 && wantsDiscussionTask && discussionFallbackContent
       ? extractExplicitCreateTaskAction(discussionFallbackContent, messageId, {
@@ -1952,14 +2158,15 @@ async function processAgentReply(job: JobData, agentUserId: string, dependencies
         callerName: callerUser?.name ?? null,
       })
       : null;
-    const runnerHasAppBindingInvoke = hasAppBindingInvokeAttempt([
+    const runnerSettledWrite = hasRunnerSettledWrite([
       ...result.pendingActions,
       ...result.executedActions,
+      ...(triggerEdits?.pending ?? []),
     ]);
     const providerUnavailable = result.model === 'agent-unconfigured';
-    const allowDeterministicFallbacks = !providerUnavailable && result.pendingActions.length === 0 && !runnerHasAppBindingInvoke;
+    const allowDeterministicFallbacks = !providerUnavailable && result.pendingActions.length === 0 && !runnerSettledWrite;
     if (fallbackProjectName === null && allowDeterministicFallbacks && !wantsDiscussionTask) {
-      fallbackProjectName = await resolveProjectNameForMentionFallback(orgId, spaceId, promptContent, userId);
+      fallbackProjectName = await resolveProjectNameForMentionFallback(orgId, spaceId, promptContent, userId, audience);
     }
     const referentialStatusRequest = allowDeterministicFallbacks && !wantsDiscussionTask
       ? extractReferentialStatusUpdateRequest(promptContent)
@@ -2094,7 +2301,7 @@ async function processAgentReply(job: JobData, agentUserId: string, dependencies
     const validatedPendingActions: any[] = [];
     const proposalValidationWarnings: string[] = [...(compiledActionDraft?.warnings ?? [])];
     // Resolve an omitted project before schema validation requires its name.
-    const resolvedPendingActions = await resolvePendingActionTargets(orgId, userId, spaceId, pendingActionsWithProvenance, promptContent, audience);
+    const resolvedPendingActions = await resolvePendingActionTargets(orgId, userId, spaceId, pendingActionsWithProvenance, promptContent, audience, { requestMessageId });
     for (const action of resolvedPendingActions.actions) {
       const validation = validateRegisteredProposalAction(action);
       if (validation.ok) validatedPendingActions.push(action);
@@ -2108,6 +2315,8 @@ async function processAgentReply(job: JobData, agentUserId: string, dependencies
       );
       pendingActions = [];
     }
+    // M7 consult O-F3: an edit left as a suggestion by a run that failed is linked to this reply (its card and Inbox item).
+    if (triggerEdits?.pending.length) pendingActions.push(...triggerEdits.pending);
     if (fallbackCreateTask) {
       console.warn('[agent-reply] Added deterministic create_task fallback for explicit task-create prompt');
     }
@@ -2121,7 +2330,8 @@ async function processAgentReply(job: JobData, agentUserId: string, dependencies
       console.warn('[agent-reply] Added deterministic post_message fallback for explicit message prompt');
     }
     const targetClarificationMessage = buildTargetClarificationMessage(pendingActionTargetWarnings);
-    const writeIntentClarificationMessage = !providerUnavailable && !readOnlyRequest && pendingActions.length === 0 && !wantsDiscussionTask
+    // M7 consult O-F3: a request whose edit already went in asks for no clarification.
+    const writeIntentClarificationMessage = !providerUnavailable && !readOnlyRequest && pendingActions.length === 0 && !wantsDiscussionTask && !triggerEdits?.lines.length
       ? (compiledActionDraft?.clarification || buildWriteIntentClarification(promptContent, result.text))
       : '';
     const referentialApprovalReplyText = fallbackReferentialStatusUpdates?.length
@@ -2147,17 +2357,24 @@ async function processAgentReply(job: JobData, agentUserId: string, dependencies
     const approvalReplyText = concreteApprovalReplyText ?? referentialApprovalReplyText ?? literalPostApprovalReplyText ?? (compiledActions && compiledActionDraft?.summary
       ? normalizeApprovalSurfaceCopy(compiledActionDraft.summary)
       : normalizeApprovalSurfaceCopy(result.text));
-    // When a read was held to the readers and left something out, the reply says so.
-    const agentReplyContent = withLeftOutLine(targetClarificationMessage && pendingActions.length === 0
+    const replyText = targetClarificationMessage && pendingActions.length === 0
       ? targetClarificationMessage
       : pendingActions.length > 0
         ? [
           approvalReplyText,
           targetClarificationMessage || null,
         ].filter(Boolean).join('\n\n')
-        : writeIntentClarificationMessage || result.text,
-      result.withheld || roomContext?.withheld || originalRoomContext?.withheld || approvalTasks.length < askerApprovalTasks.length);
+        : writeIntentClarificationMessage || result.text;
+    // M7 consult O-F3: what this request's edits already did, after the failure text (no document named).
+    const replyWithEdits = triggerEdits?.lines.length ? [replyText, ...triggerEdits.lines].filter(Boolean).join('\n\n') : replyText;
+    // When a read was held to the readers and left something out, the reply
+    // says so (#629), and that includes a document the shared-chat rule held
+    // back (M3): LEFT_OUT_LINE names nothing; the asker's private notice names it.
+    const agentReplyContent = withLeftOutLine(replyWithEdits,
+      result.withheld || (result.documents?.withheld.length ?? 0) > 0
+        || roomContext?.withheld || originalRoomContext?.withheld || approvalTasks.length < askerApprovalTasks.length);
 
+    const replyDocumentEdits = directDocumentEditRefs(result.executedActions);
     // Insert the agent's reply as a message in the space.
     // Phase 2 — populate agent_blocks / model / tokens so <AgentMessageBlocks/>
     // can render tool chips, citations footer, and the model+tokens detail
@@ -2185,10 +2402,23 @@ async function processAgentReply(job: JobData, agentUserId: string, dependencies
       proposal_preparation_warnings: pendingActionTargetWarnings.length ? pendingActionTargetWarnings : undefined,
       agent_run_metrics: result.metrics,
       read_diagnostics: projectAgentReadDiagnostics(result.executedActions),
+      // M9 carry-forward 4: each edit that went straight in, references only, for the reply's Undo button
+      // (a failed run's included: chatEditsOfTrigger's edits joined executedActions above).
+      document_edits: replyDocumentEdits.length > 0 ? replyDocumentEdits : undefined,
     };
 
     let agentMessage: typeof messages.$inferSelect;
-    const replyGuard = (tx: Parameters<Parameters<typeof db.transaction>[0]>[0]) => claimDeftyReplySlot(tx, replyTrigger, delivery);
+    type ReplyTx = Parameters<Parameters<typeof db.transaction>[0]>[0];
+    const replyGuard = (tx: ReplyTx) => claimDeftyReplySlot(tx, replyTrigger, delivery);
+    // M3 (lib/document-audience.ts): what the model read is checked against
+    // the chat's audience as it is now, under the reply guard, and the asker's
+    // notice of what was left out is queued with the reply, so a reply that
+    // isn't written sends none.
+    const shownDocuments = result.documents?.shown ?? [];
+    const withheldDocuments = result.documents?.withheld ?? [];
+    const queueDocumentNotice = (tx: ReplyTx, withheld: readonly WithheldRef[]) => enqueueWithheldDocumentNotice(tx, {
+      orgId, askerId: userId, spaceId, withheld: [...withheld], replyKey: `${spaceId}:${messageId}`,
+    });
     try {
       const persisted = await persistAgentReplyWithActions({
         orgId,
@@ -2201,7 +2431,12 @@ async function processAgentReply(job: JobData, agentUserId: string, dependencies
         pendingActions,
         resolvePendingMessageId: pendingClarification?.messageId,
         replyGuard,
-        beforeCommit: (tx) => assertDeliveryOwnedBeforeCommit(tx, delivery),
+        beforeCommit: async (tx) => {
+          const changed = await documentsNoLongerShown(orgId, spaceId, userId, shownDocuments, tx);
+          if (changed.length > 0) throw new DocumentAudienceChangedError(changed);
+          await queueDocumentNotice(tx, withheldDocuments);
+          await assertDeliveryOwnedBeforeCommit(tx, delivery);
+        },
       });
       if (persisted.replayed) {
         console.log(`[agent-reply] Reply to ${logId(messageId)} already posted as ${logId(persisted.message.id)}; skipping`);
@@ -2209,6 +2444,58 @@ async function processAgentReply(job: JobData, agentUserId: string, dependencies
       }
       agentMessage = persisted.message;
     } catch (err) {
+      if (err instanceof DocumentAudienceChangedError) {
+        // Who can see something the model read changed after it read it: the
+        // generated reply (and anything it proposed) is dropped, not
+        // regenerated. The room gets a reply with no document content.
+        console.warn('[agent-reply] The conversation\'s audience changed after its documents were read; reply withheld');
+        // M7 consult O-F3: what this request's edits already did is still told
+        // (no document named), and an edit left as a suggestion is linked here.
+        const editsNow = await chatEditsOfTrigger(orgId, userId, [requestMessageId, messageId]);
+        // M9 carry-forward 4: the edits that went straight in, as references (the line in the text is for reading only).
+        const changedEdits = directDocumentEditRefs(editsNow.executed);
+        const changedMetadata = { is_agent_reply: true, reply_to_message_id: messageId, model: result.model,
+          ...(changedEdits.length > 0 ? { document_edits: changedEdits } : {}) };
+        const audienceChanged = await db.transaction(async (tx) => {
+          const existing = await replyGuard(tx);
+          if (existing) return { message: existing, replayed: true, linked: [] as Array<typeof agentActions.$inferSelect> };
+          const [inserted] = await tx.insert(messages).values({
+            org_id: orgId,
+            space_id: spaceId,
+            user_id: agentUserId,
+            content: [AUDIENCE_CHANGED_REPLY, ...editsNow.lines].join('\n\n'),
+            parent_id: threadParentId,
+            metadata: changedMetadata as never,
+          }).returning();
+          const linked = inserted && editsNow.pending.length > 0 ? await tx.update(agentActions)
+            .set({ conversation_id: spaceId, message_id: inserted.id })
+            .where(and(eq(agentActions.org_id, orgId), eq(agentActions.user_id, userId), eq(agentActions.approval_status, 'pending'),
+              inArray(agentActions.id, editsNow.pending.map((edit) => edit.existing_action_id))))
+            .returning() : [];
+          if (inserted && linked.length > 0) {
+            await tx.update(messages).set({ metadata: { ...changedMetadata,
+              pending_actions: linked.map((action) => ({ id: action.id, action: action.action, approval_tier: action.approval_tier, status: action.approval_status })) } as never })
+              .where(eq(messages.id, inserted.id));
+          }
+          await queueDocumentNotice(tx, [...withheldDocuments, ...err.refs]);
+          await assertDeliveryOwnedBeforeCommit(tx, delivery);
+          return { message: inserted, replayed: false, linked };
+        });
+        if (!audienceChanged.message) throw err;
+        if (audienceChanged.replayed) return;
+        agentMessage = audienceChanged.message;
+        if (audienceChanged.linked.length > 0) {
+          const reviewers = await loadActionReviewers(audienceChanged.linked).catch(() => null);
+          await Promise.all(audienceChanged.linked.map((action) => syncApprovalToAttention(action, reviewers?.has(action.id) ? { reviewers: reviewers.get(action.id)! } : undefined)
+            .catch(() => console.warn('[agent-reply] Approval attention dual-write failed'))));
+        }
+        try {
+          await broadcastAgentReply({ dependencies, agentUserId, agentMessage, spaceId, threadParentId });
+        } catch {
+          console.warn('[agent-reply] Reply committed but its broadcast failed');
+        }
+        return;
+      }
       if (pendingActions.length === 0 || err instanceof DeftyDeliveryLostError || isDatabaseWaitTimeout(err)) throw err;
       console.error('[agent-reply] Failed to persist agent reply with pending actions:');
       const failedApprovalContent = [
@@ -2231,6 +2518,7 @@ async function processAgentReply(job: JobData, agentUserId: string, dependencies
             pending_actions_error: 'APPROVAL_CARD_NOT_CREATED',
           } as never,
         }).returning();
+        await queueDocumentNotice(tx, withheldDocuments);
         await assertDeliveryOwnedBeforeCommit(tx, delivery);
         return { message: inserted, replayed: false };
       });
@@ -2252,6 +2540,37 @@ async function processAgentReply(job: JobData, agentUserId: string, dependencies
     console.error('[agent-reply] Failed to generate agent reply:');
     throw err; // Re-throw so the PostgreSQL queue worker can retry.
   }
+}
+
+/**
+ * The "which project?" warning in a shared conversation: resolves the
+ * candidate list against the room's audience so only projects every reader
+ * there can see are listed. If none remain, asks plainly without names.
+ */
+async function ambiguousProjectWarningForAudience(
+  orgId: string,
+  requesterId: string,
+  sourceSpaceId: string,
+  projectName: string,
+  audience: DeftyAudience,
+): Promise<string> {
+  const audienceResolution = await resolveProjectTarget(
+    orgId,
+    { projectName, sourceSpaceId, requesterId },
+    projectVisibleToAudienceSql(audience),
+  );
+  const visibleMatches = audienceResolution.status === 'resolved'
+    ? [audienceResolution.project]
+    : audienceResolution.status === 'ambiguous'
+      ? audienceResolution.matches
+      : [];
+  if (visibleMatches.length === 0) {
+    return 'Which project should this task belong to?';
+  }
+  if (projectName && visibleMatches.length > 1) {
+    return `I found several possible projects: ${visibleMatches.map((project) => project.name).join(', ')}. Which one should I use?`;
+  }
+  return `Which project should this task belong to: ${visibleMatches.map((project) => project.name).join(', ')}?`;
 }
 
 /**

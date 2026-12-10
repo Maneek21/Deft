@@ -21,6 +21,7 @@ import {
   dropSpaceFromList,
   dropSpaceThread,
   isSpaceCacheKey,
+  isScopedSpaceListKey,
   LostSpaceLedger,
   isSpaceOpen,
   readdReopen,
@@ -30,7 +31,19 @@ import {
 import { mutate as swrMutate } from 'swr';
 import { applyPresenceSnapshot, applyPresenceUpdate } from '@/lib/presence-state';
 import { ACTIVITY_EVENTS, CHAT_SHOWN_EVENT, createActivityFilter, createLiveReader, shownFor } from '@/lib/chat-read-while-open';
-import { openDirectMessage } from '@/lib/quick-actions';
+import { createDocumentAndOpen, openDirectMessage } from '@/lib/quick-actions';
+import { DocumentHistoryStack, normalizeDocumentPath } from '@/lib/document-history-nav';
+import { printCurrentDocument } from '@/lib/document-export';
+import {
+  isDocHistoryBackShortcut,
+  isDocHistoryForwardShortcut,
+  isEditableEventTarget,
+  isNativeFormFieldTarget,
+  isPrintShortcut,
+  isShortcutsHelpShortcut,
+  isToggleSidebarShortcut,
+  TOGGLE_SIDEBAR_EVENT,
+} from '@/lib/global-shortcuts';
 import { useHuddle } from '@/hooks/use-huddle';
 import { useAudioLevels } from '@/hooks/use-audio-levels';
 import { HuddleOverlay } from '@/components/huddle-overlay';
@@ -58,7 +71,8 @@ function AppHeaderHost({ onMenuClick }: { onMenuClick?: () => void }) {
 }
 
 export default function AppLayout({ children }: { children: React.ReactNode }) {
-  const { user, org, loading, paused } = useAuth();
+  const { user, org, loading, paused, sessionCacheScope } = useAuth();
+  const docHistoryRef = useRef<DocumentHistoryStack>(new DocumentHistoryStack());
   const router = useRouter();
   const pathname = usePathname();
   const [spaces, setSpaces] = useState<Space[]>([]);
@@ -102,6 +116,13 @@ export default function AppLayout({ children }: { children: React.ReactNode }) {
   const reopenAfterReadd = useRef<string | null>(null);
   // Preserve hook ordering while keeping disabled builds free of huddle socket work.
   const huddleState = useHuddle(HUDDLES_ENABLED);
+  // Why a keyboard shortcut (`g n`, a new document) did nothing; clears itself.
+  const [shortcutError, setShortcutError] = useState<string | null>(null);
+  useEffect(() => {
+    if (!shortcutError) return;
+    const timer = setTimeout(() => setShortcutError(null), 5000);
+    return () => clearTimeout(timer);
+  }, [shortcutError]);
   const huddleStreams = huddleState.getStreams();
   const speakingMap = useAudioLevels(huddleStreams.localStream, user?.id || null, huddleStreams.peers);
 
@@ -432,6 +453,10 @@ export default function AppLayout({ children }: { children: React.ReactNode }) {
       setMentionCounts((previous) => dropSpaceCount(previous, spaceId));
       setThreadMessage((previous) => dropSpaceThread(previous, spaceId, wasActive));
       void swrMutate((key) => isSpaceCacheKey(key, spaceId), undefined, { revalidate: false }).catch(() => undefined);
+      // The scoped chat lists (the Inbox's chat names, B4) drop it too, then
+      // read again; their reads filter through the record above.
+      void swrMutate(isScopedSpaceListKey, (current: unknown) => (Array.isArray(current) ? dropSpaceFromList(current, spaceId) : current))
+        .catch(() => undefined);
       if (open && mustLeaveLostSpace(reason, lost, canBrowsePublicSpaces(userRole))) {
         setAccessLostSpaceId(spaceId);
         router.replace('/chat');
@@ -447,12 +472,54 @@ export default function AppLayout({ children }: { children: React.ReactNode }) {
     if (!pathname.startsWith('/chat')) setAccessLostSpaceId(null);
   }, [pathname]);
 
-  // Global keyboard shortcuts: ? for help, G then X for navigation, Shift+Esc mark all read
+  // Visited-documents stack for Cmd/Ctrl+[ and Cmd/Ctrl+]; reset whenever the signed-in session changes (rule C4).
+  const lastHistoryScopeRef = useRef<string | null>(null);
+  useEffect(() => {
+    const scopeKey = sessionCacheScope ?? null;
+    if (lastHistoryScopeRef.current !== scopeKey) {
+      docHistoryRef.current.reset();
+      lastHistoryScopeRef.current = scopeKey;
+    }
+    if (scopeKey) docHistoryRef.current.visit(pathname);
+  }, [sessionCacheScope, pathname]);
+
+  // Global keyboard shortcuts: Cmd/Ctrl+\ sidebar, Cmd/Ctrl+Shift+P print, Cmd/Ctrl+[/] doc history,
+  // Shift+? for help, G then X for navigation, Shift+Esc mark all read.
   useEffect(() => {
     const handler = (e: KeyboardEvent) => {
-      const target = e.target as HTMLElement;
-      // Don't trigger in inputs
-      if (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA' || target.isContentEditable) return;
+      if (e.defaultPrevented || e.isComposing) return;
+
+      // Shortcuts that work even while focused inside the document editor or inputs.
+      if (isToggleSidebarShortcut(e)) {
+        e.preventDefault();
+        document.dispatchEvent(new CustomEvent(TOGGLE_SIDEBAR_EVENT));
+        return;
+      }
+
+      if (!isNativeFormFieldTarget(e.target) && isPrintShortcut(e)) {
+        e.preventDefault();
+        if (pathname.startsWith('/d/')) void printCurrentDocument();
+        else window.print();
+        return;
+      }
+
+      if (normalizeDocumentPath(pathname) !== null) {
+        if (isDocHistoryBackShortcut(e)) {
+          e.preventDefault();
+          const prev = docHistoryRef.current.back();
+          if (prev) router.push(prev);
+          return;
+        }
+        if (isDocHistoryForwardShortcut(e)) {
+          e.preventDefault();
+          const next = docHistoryRef.current.forward();
+          if (next) router.push(next);
+          return;
+        }
+      }
+
+      // Don't trigger non-modifier / chord shortcuts inside inputs or editable documents.
+      if (isEditableEventTarget(e.target)) return;
 
       if ((e.metaKey || e.ctrlKey) && e.key === ',') {
         e.preventDefault();
@@ -478,8 +545,9 @@ export default function AppLayout({ children }: { children: React.ReactNode }) {
         return;
       }
 
-      if (e.key === '?') {
-        setShowShortcuts(true);
+      if (isShortcutsHelpShortcut(e)) {
+        e.preventDefault();
+        setShowShortcuts((open) => !open);
         return;
       }
 
@@ -500,7 +568,9 @@ export default function AppLayout({ children }: { children: React.ReactNode }) {
               case 't': router.push('/tasks'); break;
               case 'a': router.push('/inbox?tab=approvals'); break;
               case 's': router.push('/settings'); break;
-              case 'n': router.push('/notes'); break;
+              case 'n':
+                void createDocumentAndOpen(api, router).then((outcome) => { if (!outcome.ok) setShortcutError(outcome.message); });
+                break;
               case 'l': router.push('/calendar'); break;
               case 'k': router.push('/knowledge'); break;
               case 'r': router.push('/reminders'); break;
@@ -629,23 +699,28 @@ export default function AppLayout({ children }: { children: React.ReactNode }) {
         activeHuddles: huddleState.activeHuddles,
         accessLostSpaceId,
         clearAccessLost,
+        spaceLossLedger: lostSpaces.current,
       }}
     >
       <AppHeaderProvider>
         <ExperienceNavigationProvider>
-        <div className="flex h-dvh overflow-hidden" style={{ background: 'var(--background)' }}>
-          <Sidebar
-            spaces={spaces}
-            activeSpaceId={activeSpaceId}
-            onSelectSpace={handleSidebarSelectSpace}
-            presence={presence}
-            mobileOpen={mobileMenuOpen}
-            setMobileOpen={setMobileMenuOpen}
-          />
-          <main className="min-h-0 min-w-0 flex-1 overflow-hidden flex flex-col">
-            <PausedBannerHost />
-            <AppHeaderHost onMenuClick={() => setMobileMenuOpen(true)} />
-            <div className="min-h-0 min-w-0 flex-1 overflow-hidden">{children}</div>
+        <div data-print-shell="" className="flex h-dvh overflow-hidden" style={{ background: 'var(--background)' }}>
+          <div data-print-hide="" className="flex shrink-0 print:hidden">
+            <Sidebar
+              spaces={spaces}
+              activeSpaceId={activeSpaceId}
+              onSelectSpace={handleSidebarSelectSpace}
+              presence={presence}
+              mobileOpen={mobileMenuOpen}
+              setMobileOpen={setMobileMenuOpen}
+            />
+          </div>
+          <main data-print-shell-main="" className="min-h-0 min-w-0 flex-1 overflow-hidden flex flex-col">
+            <div data-print-hide="" className="print:hidden">
+              <PausedBannerHost />
+              <AppHeaderHost onMenuClick={() => setMobileMenuOpen(true)} />
+            </div>
+            <div data-print-shell-content="" className="min-h-0 min-w-0 flex-1 overflow-hidden">{children}</div>
           </main>
           <CommandPalette />
           <KeyboardShortcuts open={showShortcuts} onClose={() => setShowShortcuts(false)} />
@@ -673,6 +748,15 @@ export default function AppLayout({ children }: { children: React.ReactNode }) {
           )}
           {HUDDLES_ENABLED && huddleState.error && (
             <HuddleErrorToast error={huddleState.error} onDismiss={huddleState.clearError} />
+          )}
+          {shortcutError && (
+            <div
+              role="alert"
+              className="fixed bottom-4 left-4 right-4 z-[72] rounded-xl p-3 text-[12px] sm:left-auto sm:w-[360px]"
+              style={{ background: 'var(--surface-container-highest, #1e1e2e)', border: '1px solid var(--status-red, #ef4444)', color: 'var(--text-primary)' }}
+            >
+              {shortcutError}
+            </div>
           )}
           <BottomNotices>
             <IosInstallHint />
