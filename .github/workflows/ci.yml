@@ -175,6 +175,10 @@ jobs:
           src/lib/huddle-state.test.ts
           src/lib/huddle-ice.test.ts
           src/lib/huddle-ice-blind.test.ts
+          src/lib/huddle-call.test.ts
+          src/components/huddle-overlay.test.tsx
+          src/lib/huddle-call.blind.test.ts
+          src/components/huddle-overlay.blind.test.tsx
           src/lib/chat-drafts.test.ts
           src/lib/content-security-policy.test.ts
           src/lib/theme-first-paint.test.ts
@@ -311,10 +315,14 @@ jobs:
         run: node --test apps/web/test/thread-composer-layout-mounted.test.mjs
       - name: Test Browser notifications card layout
         run: node --test apps/web/test/notification-card-layout-mounted.test.mjs
-      - name: Test the private-channel lock and huddle controls
-        run: node --test apps/web/test/chat-polish-mounted.test.mjs apps/web/test/chat-polish-hostile-mounted.test.mjs apps/web/test/chat-polish-hostile-r2-mounted.test.mjs
+      - name: Test the AI employee access page layout
+        run: node --test apps/web/test/agent-access-page-mounted.test.mjs
+      - name: Test thread pictures, the private-channel lock and huddle controls
+        run: node --test apps/web/test/chat-polish-mounted.test.mjs apps/web/test/chat-polish-hostile-mounted.test.mjs apps/web/test/chat-polish-hostile-r2-mounted.test.mjs apps/web/test/chat-thread-pictures-hostile-mounted.test.mjs
       - name: Test a message refused for length keeps the draft
         run: node --test apps/web/test/chat-message-limit-mounted.test.mjs apps/web/test/chat-message-limit-hostile-mounted.test.mjs apps/web/test/chat-message-limit-hostile-r2-mounted.test.mjs
+      - name: Test in-app links that open a thread
+        run: node --test apps/web/test/chat-thread-deeplink-mounted.test.mjs apps/web/test/chat-thread-deeplink-hostile-mounted.test.mjs apps/web/test/chat-thread-deeplink-hostile-r2-mounted.test.mjs apps/web/test/chat-thread-deeplink-r2-mounted.test.mjs apps/web/test/chat-thread-deeplink-real-panel-mounted.test.mjs apps/web/test/chat-thread-deeplink-hostile-r3-mounted.test.mjs apps/web/test/chat-thread-deeplink-hostile-r4-mounted.test.mjs apps/web/test/chat-thread-deeplink-hostile-r4-race-mounted.test.mjs apps/web/test/chat-thread-deeplink-hostile-r5-mounted.test.mjs
       - name: Test the channel member count while it loads
         run: node --test apps/web/test/chat-member-count-mounted.test.mjs apps/web/test/chat-member-count-hostile-mounted.test.mjs
       - name: Test 164 S2 web shell speed contracts
@@ -1206,6 +1214,12 @@ jobs:
           TMPDIR=/tmp DEFT_PG_BIN="$bin" DATABASE_URL=postgres://postgres:postgres@localhost:5432/deft_restore_source_test pnpm --filter @deft/db test:restore
       - name: Run upgrade unit tests
         run: pnpm test:upgrade
+      - name: Upgrade a 166 database that has .163 but not .162
+        # .162 was numbered before .163 and shipped after it, so databases at
+        # 166 lack it; the test builds that state in its own database here.
+        env:
+          DEFT_TEST_UPGRADE_ADMIN_URL: postgres://postgres:postgres@localhost:5432/postgres
+        run: pnpm --filter @deft/db exec tsx --test scripts/upgrade-skipped-162-db.test.ts
 
   docker-build:
     name: Production Image + Browser Smoke

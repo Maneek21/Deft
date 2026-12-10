@@ -11,6 +11,7 @@ const { build } = require('esbuild');
 const { chromium } = require('playwright');
 const postcss = require('postcss');
 const tailwind = require('@tailwindcss/postcss');
+const PNG = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==';
 
 // Compile-only callers can take the source above the TESTS marker and call this
 // function. Neither building assets nor importing dependencies starts a browser.
@@ -39,6 +40,46 @@ export async function buildR2Assets(kind) {
         onSpaceClick={id => {window.spaceClicks.push(id); setActive(id);}} />;
     }
     createRoot(document.getElementById('root')).render(<Harness />);
+  ` : kind === 'thread' ? `
+    import React, {useState} from 'react';
+    import {createRoot} from 'react-dom/client';
+    import {ThreadPanel} from './src/components/thread-panel';
+    import {THREAD_ROOT, THREAD_REPLY} from './test/mounted/deft-chat-fixtures';
+    import {api} from '@/lib/api';
+    const file = (id, name, type='image/png') => ({id, name, type, size:42, url:'https://untrusted.invalid/' + id});
+    const first = {...THREAD_ROOT, user_name:'Vela Reed', content:'First fern thread',
+      files:[file('first-picture','first.png')]};
+    const second = {...first, id:'t2', content:'Second fern thread',
+      files:[file('second-picture','second.png')]};
+    const reply = {...THREAD_REPLY, user_name:'Sora Vale', content:'Independent attachments',
+      files:[file('reply-picture','reply.png'),file('notes','fern-notes.pdf','application/pdf')]};
+    window.fileRequests = []; window.threadClosed = 0;
+    window.pendingFile = null; window.fileSettled = false;
+    const originalFetch = api.fetch;
+    const bytes = () => Uint8Array.from(atob('${PNG}'), c => c.charCodeAt(0));
+    api.fetch = async (url, options) => {
+      if (!url.startsWith('/api/files/')) return originalFetch(url, options);
+      window.fileRequests.push(url);
+      if (url.endsWith('/first-picture') && window.r2Case.startsWith('late-')) {
+        // Deliberately ignore AbortSignal: a response already received or an
+        // intermediary may finish after the old thumbnail has unmounted.
+        return new Promise(resolve => {window.pendingFile = () => {
+          resolve(window.r2Case === 'late-error'
+            ? new Response('Old denied', {status:403})
+            : new Response(bytes(), {headers:{'content-type':'image/png'}}));
+          window.fileSettled = true;
+        };});
+      }
+      return new Response(bytes(), {headers:{'content-type':url.endsWith('/notes') ? 'application/pdf' : 'image/png'}});
+    };
+    window.__deftApiOverride = (method, bare) => method === 'GET' && bare.endsWith('/thread')
+      ? {body:{parent:bare.includes('/t2/') ? second : first, replies:[reply]}} : undefined;
+    function Harness() {
+      const [current, setCurrent] = useState(first);
+      window.selectThread = id => setCurrent(id === 't2' ? second : first);
+      return <ThreadPanel parentMessage={current} spaceId="s1" onClose={() => {window.threadClosed++;}} />;
+    }
+    createRoot(document.getElementById('root')).render(<Harness />);
   ` : `
     import React, {useState} from 'react';
     import {createRoot} from 'react-dom/client';
@@ -48,7 +89,7 @@ export async function buildR2Assets(kind) {
       const [muted,setMuted] = useState(false), [expanded,setExpanded] = useState(true), [left,setLeft] = useState(false);
       if (left) return <p>Fern call ended</p>;
       return <HuddleOverlay huddleId="fern-call" spaceId="s1" duration={42} expanded={expanded} muted={muted}
-        participants={[{user_id:'u-r2-peer',user_name:'Vela Reed',muted:false}]} speakingMap={new Map()}
+        participants={[{user_id:'u-r2-peer',user_name:'Vela Reed',muted:false}]} speakingMap={new Map()} connection="connected" selfUserId={null} cameraOn={false} localVideo={null} remoteVideos={new Map()} onToggleCamera={() => {}}
         onToggleMute={() => {window.huddleEvents.push('mute');setMuted(v => !v);}}
         onToggleExpanded={() => {window.huddleEvents.push('expand');setExpanded(v => !v);}}
         onLeave={() => {window.huddleEvents.push('leave');setLeft(true);}} />;
@@ -62,6 +103,8 @@ export async function buildR2Assets(kind) {
     plugins:[{name:'r2-boundaries', setup(b) {
       b.onResolve({filter:/^@\/lib\/chat-context$/}, () => ({path:'context', namespace:'r2'}));
       b.onResolve({filter:/^next\/link$/}, () => ({path:'link', namespace:'r2'}));
+      b.onResolve({filter:/^\.\/api$/}, args => path.dirname(args.importer) === path.join(web,'src','lib')
+        ? {path:path.join(web,'test/mounted/deft-api.ts')} : undefined);
       // Expose the real, unmodified private component only in this bundle;
       // testing its actual markup avoids stubbing the behavior under test.
       b.onLoad({filter:/[\\/]components[\\/]sidebar\.tsx$/}, async args => ({loader:'tsx',
@@ -87,6 +130,9 @@ export async function buildR2Assets(kind) {
   const source = (await readFile(path.join(web,'src/app/globals.css'),'utf8'))
     .replace('@import "tailwindcss";', `@import "tailwindcss" source(none);
       @source "../components/sidebar.tsx";
+      @source "../components/thread-panel.tsx";
+      @source "../components/protected-file.tsx";
+      @source "../components/lightbox.tsx";
       @source "../components/huddle-overlay.tsx";
       @source "../components/rich-composer.tsx";`);
   const css = await postcss([tailwind({base:web})]).process(source,{from:path.join(web,'src/app/globals.css')});
@@ -117,13 +163,23 @@ async function run(t, kind, scenario, check) {
         await page.addScriptTag({content:bundle.js});
         await check(page,width);
         assert.deepEqual(errors, [], 'no uncaught runtime errors');
-        assert.deepEqual(external, [], 'requirement 2: never request the supplied raw attachment URL');
+        // Only a thread mounts attachments; the other runs have nothing to fetch.
+        if (kind === 'thread') assert.deepEqual(external, [], 'never request the supplied raw attachment URL');
       } finally {await page.close();}
     });
   } finally {await browser.close();}
 }
 
+async function loaded(page,name) {
+  await page.getByRole('img',{name,exact:true}).waitFor();
+  await page.waitForFunction(name => [...document.images].some(img => img.alt === name && img.complete && img.naturalWidth > 0),name);
+}
 async function press(page,locator,key='Enter') {await locator.focus();await page.keyboard.press(key);}
+async function select(page,id,text) {
+  await page.evaluate(id => window.selectThread(id),id);
+  await page.getByText(text,{exact:true}).waitFor();
+}
+
 test('requirement 1: private lock survives active/unread/muted states and privacy changes; public and DM icons stay distinct', t =>
   run(t,'sidebar','icons',async page => {
     const secret = page.locator('a[href="/chat?space=vault"]');
@@ -148,10 +204,56 @@ test('requirement 1: private lock survives active/unread/muted states and privac
     await page.waitForFunction(() => window.spaceClicks.includes('whisper'));
   }));
 
+test('requirement 3: returning A → B → A never resurrects an old full-size preview or consumes Escape', t =>
+  run(t,'thread','round-trip',async page => {
+    await loaded(page,'first.png');
+    await press(page,page.getByRole('button',{name:'first.png',exact:true}));
+    await page.getByRole('img',{name:'Image preview'}).waitFor();
+    await select(page,'t2','Second fern thread');
+    await loaded(page,'second.png');
+    assert.equal(await page.getByRole('img',{name:'Image preview'}).count(),0);
+    await select(page,'t1','First fern thread');
+    assert.equal(await page.getByRole('img',{name:'Image preview'}).count(),0,'returning to a thread must require opening its picture again');
+    await page.keyboard.press('Escape');
+    await page.waitForFunction(() => window.threadClosed === 1);
+  }));
+
+for (const scenario of ['late-success','late-error']) {
+  test(`requirements 2–4: ${scenario} from an abandoned thread cannot replace or close the new thread preview`, t =>
+    run(t,'thread',scenario,async page => {
+      await page.getByRole('status',{name:'Loading first.png',exact:true}).waitFor();
+      await page.waitForFunction(() => typeof window.pendingFile === 'function');
+      await select(page,'t2','Second fern thread');
+      await loaded(page,'second.png');
+      await press(page,page.getByRole('button',{name:'second.png',exact:true}));
+      const preview = page.getByRole('img',{name:'Image preview',exact:true});
+      await preview.waitFor();
+      const src = await preview.getAttribute('src');
+      assert.ok(src.startsWith('blob:'),'new preview uses protected bytes');
+      await page.evaluate(async () => {
+        window.pendingFile();
+        // Drain the response/blob promises and a React render opportunity.
+        await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+      });
+      assert.equal(await preview.getAttribute('src'),src,'old completion must not affect new selection');
+      assert.equal(await page.getByRole('alert').count(),0,'old failure must not appear in the new thread');
+      assert.equal(await page.getByRole('img',{name:'first.png',exact:true}).count(),0);
+      await loaded(page,'reply.png');
+      await page.keyboard.press('Escape');
+      await preview.waitFor({state:'detached'});
+      assert.equal(await page.evaluate(() => window.threadClosed),0);
+      const download = page.waitForEvent('download');
+      await press(page,page.getByRole('button',{name:/fern-notes.pdf/}),'Space');
+      assert.equal((await download).suggestedFilename(),'fern-notes.pdf');
+      await page.keyboard.press('Escape');
+      await page.waitForFunction(() => window.threadClosed === 1);
+    }));
+}
+
 test('requirement 5: resizing an expanded muted huddle preserves keyboard controls across desktop and phone', t =>
   run(t,'huddle','resize',async (page,width) => {
     const panel = w => w < 768 ? page.getByRole('dialog',{name:'Huddle in #fern'})
-      : page.locator('div.hidden.md\\:block').filter({has:page.getByRole('button',{name:'Leave huddle',exact:true})});
+      : page.locator('[data-huddle-view="panel-laptop"]');
     const muteName = w => w < 768 ? 'Mute' : 'Mute huddle microphone';
     const unmuteName = w => w < 768 ? 'Unmute' : 'Unmute huddle microphone';
     await panel(width).getByRole('button',{name:muteName(width),exact:true}).waitFor();
@@ -168,7 +270,7 @@ test('requirement 5: resizing an expanded muted huddle preserves keyboard contro
     const expand = page.getByRole('button',{name:nextWidth < 768 ? 'Open huddle in fern' : 'Expand huddle',exact:true});
     await expand.waitFor();
     await press(page,expand,'Space');
-    const leave = panel(nextWidth).getByRole('button',{name:nextWidth < 768 ? 'Leave' : 'Leave huddle',exact:true});
+    const leave = panel(nextWidth).getByRole('button',{name:'Leave huddle',exact:true});
     await leave.waitFor();
     await press(page,leave,'Space');
     await page.getByText('Fern call ended',{exact:true}).waitFor();

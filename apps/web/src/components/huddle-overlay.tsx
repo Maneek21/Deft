@@ -1,8 +1,15 @@
 'use client';
 
-import { useState } from 'react';
-import { Mic, MicOff, PhoneOff, ChevronUp, ChevronDown } from 'lucide-react';
+import { useEffect, useRef } from 'react';
+import { Mic, MicOff, PhoneOff, ChevronUp, ChevronDown, Video, VideoOff } from 'lucide-react';
 import { useChatContext } from '@/lib/chat-context';
+import {
+  callStatusText,
+  HUDDLE_CANT_CONNECT_HELP,
+  videoAllowed,
+  videoLimitMessage,
+  type CallConnection,
+} from '@/lib/huddle-call';
 import { PersonAvatar } from './person-avatar';
 
 type HuddleMember = {
@@ -11,32 +18,76 @@ type HuddleMember = {
   avatar_url?: string | null;
 };
 
-function formatDuration(seconds: number): string {
-  const m = Math.floor(seconds / 60);
-  const s = seconds % 60;
-  return `${m}:${String(s).padStart(2, '0')}`;
-}
+type Participant = { user_id: string; user_name: string; muted: boolean };
 
 type OverlayProps = {
   huddleId: string;
   spaceId: string;
-  participants: { user_id: string; user_name: string; muted: boolean }[];
+  participants: Participant[];
   muted: boolean;
   duration: number;
   expanded: boolean;
   speakingMap: Map<string, boolean>;
+  /** lib/huddle-call.ts: shown in place of the timer until the call reaches someone. */
+  connection: CallConnection;
+  selfUserId: string | null;
+  cameraOn: boolean;
+  /** Your own camera, for the self-view. */
+  localVideo: MediaStream | null;
+  /** Other people's streams that carry live video, by user id. */
+  remoteVideos: ReadonlyMap<string, MediaStream>;
   onToggleMute: () => void;
   onToggleExpanded: () => void;
   onLeave: () => void;
+  onToggleCamera: () => void;
 };
 
-export function HuddleOverlay({
-  huddleId, spaceId, participants, muted, duration, expanded, speakingMap,
-  onToggleMute, onToggleExpanded, onLeave,
-}: OverlayProps) {
+type ViewProps = OverlayProps & { spaceName: string; orgMembers: HuddleMember[] };
+
+/** What every view needs to draw the call: status, camera and video, already worked out once. */
+type CallView = {
+  spaceName: string;
+  participants: Participant[];
+  orgMembers: HuddleMember[];
+  speakingMap: Map<string, boolean>;
+  muted: boolean;
+  duration: number;
+  connection: CallConnection;
+  selfUserId: string | null;
+  cameraOn: boolean;
+  /** Why the camera can't be turned on, or null when it can. */
+  cameraBlockedReason: string | null;
+  videoFor: (userId: string) => MediaStream | null;
+  anyVideo: boolean;
+  onToggleMute: () => void;
+  onToggleCamera: () => void;
+  onLeave: () => void;
+};
+
+export function HuddleOverlay(props: OverlayProps) {
   const { spaces, orgMembers } = useChatContext();
-  const space = spaces.find(s => s.id === spaceId);
-  const spaceName = space?.name || 'Huddle';
+  const space = spaces.find(s => s.id === props.spaceId);
+  return <HuddleOverlayView {...props} spaceName={space?.name || 'Huddle'} orgMembers={orgMembers} />;
+}
+
+export function HuddleOverlayView({
+  spaceName, orgMembers, participants: roster, muted, duration, expanded, speakingMap, connection, selfUserId,
+  cameraOn, localVideo, remoteVideos, onToggleMute, onToggleExpanded, onLeave, onToggleCamera,
+}: ViewProps) {
+  // The server lists each person once; a stale or out-of-order roster still gets one tile (and one React key) each.
+  const participants = roster.filter((p, i) => roster.findIndex(q => q.user_id === p.user_id) === i);
+  const videoFor = (userId: string): MediaStream | null => {
+    if (userId === selfUserId) return cameraOn ? localVideo : null;
+    return remoteVideos.get(userId) ?? null;
+  };
+  const call: CallView = {
+    spaceName, participants, orgMembers, speakingMap, muted, duration, connection, selfUserId, cameraOn,
+    // Turning the camera off is always allowed; turning it on is for calls of up to four.
+    cameraBlockedReason: !cameraOn && !videoAllowed(participants.length) ? videoLimitMessage(participants.length) : null,
+    videoFor,
+    anyVideo: participants.some(p => videoFor(p.user_id) !== null),
+    onToggleMute, onToggleCamera, onLeave,
+  };
 
   return (
     <>
@@ -51,12 +102,13 @@ export function HuddleOverlay({
             aria-hidden
           />
 
-          {/* Mobile sheet — slides up from bottom, ~75vh tall */}
+          {/* Mobile sheet — slides up from bottom, ~75vh tall (taller with video) */}
           <div
+            data-huddle-view="sheet-phone"
             className="md:hidden fixed left-0 right-0 bottom-0 z-[61] rounded-t-2xl flex flex-col"
             style={{
               background: 'var(--surface-container-highest, #1e1e2e)',
-              maxHeight: '75dvh',
+              maxHeight: call.anyVideo ? '90dvh' : '75dvh',
               paddingBottom: 'max(env(safe-area-inset-bottom), 8px)',
               animation: 'huddleSlideUp 200ms cubic-bezier(0.16, 1, 0.3, 1)',
               boxShadow: '0 -16px 48px rgba(0,0,0,0.5)',
@@ -65,35 +117,15 @@ export function HuddleOverlay({
             aria-modal="true"
             aria-label={`Huddle in #${spaceName}`}
           >
-            <ExpandedSheetMobile
-              spaceName={spaceName}
-              participants={participants}
-              orgMembers={orgMembers}
-              speakingMap={speakingMap}
-              muted={muted}
-              duration={duration}
-              onToggleMute={onToggleMute}
-              onMinimize={onToggleExpanded}
-              onLeave={onLeave}
-            />
+            <ExpandedSheetMobile call={call} onMinimize={onToggleExpanded} />
           </div>
         </>
       )}
 
       {/* Desktop expanded panel — anchored above compact bar at bottom-left */}
       {expanded && (
-        <div className="hidden md:block fixed z-[60]" style={{ bottom: 16 + 56, left: 16 }}>
-          <ExpandedPanelDesktop
-            spaceName={spaceName}
-            participants={participants}
-            orgMembers={orgMembers}
-            speakingMap={speakingMap}
-            muted={muted}
-            duration={duration}
-            onToggleMute={onToggleMute}
-            onMinimize={onToggleExpanded}
-            onLeave={onLeave}
-          />
+        <div data-huddle-view="panel-laptop" className="hidden md:block fixed z-[60]" style={{ bottom: 16 + 56, left: 16 }}>
+          <ExpandedPanelDesktop call={call} onMinimize={onToggleExpanded} />
         </div>
       )}
 
@@ -103,6 +135,7 @@ export function HuddleOverlay({
           duration + minimize. */}
       {!expanded && (
         <div
+          data-huddle-view="compact-phone"
           className="md:hidden fixed left-0 right-0 z-[60]"
           style={{
             // Sit above the composer (typical composer height ~64px) plus the
@@ -112,32 +145,12 @@ export function HuddleOverlay({
             paddingRight: 'max(env(safe-area-inset-right, 0px), 8px)',
           }}
         >
-          <CompactBarMobile
-            spaceName={spaceName}
-            participants={participants}
-            orgMembers={orgMembers}
-            speakingMap={speakingMap}
-            muted={muted}
-            duration={duration}
-            onToggleMute={onToggleMute}
-            onToggleExpanded={onToggleExpanded}
-            onLeave={onLeave}
-          />
+          <CompactBarMobile call={call} onToggleExpanded={onToggleExpanded} />
         </div>
       )}
 
-      <div className="hidden md:block fixed z-[60]" style={{ bottom: 16, left: 16 }}>
-        <CompactBarDesktop
-          spaceName={spaceName}
-          participants={participants}
-          orgMembers={orgMembers}
-          speakingMap={speakingMap}
-          muted={muted}
-          duration={duration}
-          expanded={expanded}
-          onToggleMute={onToggleMute}
-          onToggleExpanded={onToggleExpanded}
-        />
+      <div data-huddle-view="compact-laptop" className="hidden md:block fixed z-[60]" style={{ bottom: 16, left: 16 }}>
+        <CompactBarDesktop call={call} expanded={expanded} onToggleExpanded={onToggleExpanded} />
       </div>
 
       {/* Shared keyframes */}
@@ -156,24 +169,133 @@ export function HuddleOverlay({
   );
 }
 
+// ═══ Call status: the dot and the line under the room name ═══
+
+const STATUS_COLOR: Record<CallConnection, string> = {
+  alone: '#22c55e',
+  connected: '#22c55e',
+  connecting: '#f59e0b',
+  failed: '#ef4444',
+};
+
+function StatusDot({ connection, size }: { connection: CallConnection; size: 8 | 10 }) {
+  const color = STATUS_COLOR[connection];
+  const box = size === 8 ? 'w-2 h-2' : 'w-2.5 h-2.5';
+  return (
+    <div className="relative flex-shrink-0" aria-hidden>
+      <div className={`${box} rounded-full`} style={{ background: color }} />
+      {connection !== 'failed' && (
+        <div className={`absolute inset-0 ${box} rounded-full animate-ping opacity-40`} style={{ background: color }} />
+      )}
+    </div>
+  );
+}
+
+function StatusLine({ call, className }: { call: CallView; className: string }) {
+  const failed = call.connection === 'failed';
+  return (
+    <div
+      role="status"
+      aria-live="polite"
+      className={`${className} tabular-nums`}
+      style={{ color: failed ? '#ef4444' : 'var(--text-tertiary, #888)', fontWeight: failed ? 600 : undefined }}
+    >
+      {callStatusText(call.connection, call.duration, call.participants.length)}
+    </div>
+  );
+}
+
+function CantConnectHelp({ call }: { call: CallView }) {
+  if (call.connection !== 'failed') return null;
+  return (
+    <p className="px-4 py-2 text-[12px] leading-snug" style={{ color: 'var(--text-secondary)' }}>
+      {HUDDLE_CANT_CONNECT_HELP}
+    </p>
+  );
+}
+
+// ═══ Video ═══
+
+function VideoView({ stream, mirrored, label }: { stream: MediaStream; mirrored: boolean; label: string }) {
+  const ref = useRef<HTMLVideoElement>(null);
+  useEffect(() => {
+    const el = ref.current;
+    if (!el) return;
+    el.srcObject = stream;
+    el.play().catch(() => {});
+    return () => { if (el.srcObject === stream) el.srcObject = null; };
+  }, [stream]);
+  // Muted: the call's sound plays through the hook's audio elements, never twice.
+  return (
+    <video
+      ref={ref}
+      autoPlay
+      playsInline
+      muted
+      data-huddle-video={label}
+      className="absolute inset-0 w-full h-full object-cover"
+      style={mirrored ? { transform: 'scaleX(-1)' } : undefined}
+    />
+  );
+}
+
+/** Tiles for a call with video: each person's camera, or their avatar while it's off. */
+function VideoGrid({ call, aspect }: { call: CallView; aspect: 'portrait' | 'landscape' }) {
+  return (
+    <div data-huddle-grid="video" className="grid grid-cols-2 gap-2">
+      {call.participants.map((p) => {
+        const member = call.orgMembers.find(m => m.id === p.user_id);
+        const name = member?.name || p.user_name || 'User';
+        const isSelf = p.user_id === call.selfUserId;
+        const stream = call.videoFor(p.user_id);
+        const speaking = call.speakingMap.get(p.user_id);
+        const label = `${name}${isSelf ? ' (you)' : ''}, camera ${stream ? 'on' : 'off'}${p.muted ? ', muted' : ''}`;
+        return (
+          <div
+            key={p.user_id}
+            role="group"
+            aria-label={label}
+            className={`relative overflow-hidden rounded-lg ${aspect === 'portrait' ? 'aspect-[3/4]' : 'aspect-video'}`}
+            style={{
+              background: 'var(--surface-container-low, #111)',
+              boxShadow: speaking ? 'inset 0 0 0 3px #22c55e' : undefined,
+            }}
+          >
+            {stream ? (
+              <VideoView stream={stream} mirrored={isSelf} label={isSelf ? 'self' : p.user_id} />
+            ) : (
+              <div className="absolute inset-0 flex items-center justify-center">
+                <ParticipantDot name={name} avatarUrl={member?.avatar_url} muted={p.muted} speaking={speaking} size={48} fontSize={16} />
+              </div>
+            )}
+            <div className="absolute left-1.5 bottom-1.5 right-1.5 flex items-center gap-1 min-w-0" aria-hidden>
+              <span className="text-[11px] font-medium truncate px-1.5 py-0.5 rounded"
+                style={{ background: 'rgba(0,0,0,0.55)', color: 'white' }}>
+                {isSelf ? 'You' : name.split(' ')[0]}
+              </span>
+              {p.muted && (
+                <span className="flex items-center justify-center w-5 h-5 rounded-full flex-shrink-0" style={{ background: '#ef4444' }}>
+                  <MicOff size={11} color="white" />
+                </span>
+              )}
+            </div>
+          </div>
+        );
+      })}
+    </div>
+  );
+}
+
+function cameraLabel(cameraOn: boolean): string {
+  return cameraOn ? 'Turn camera off' : 'Turn camera on';
+}
+
 // ═══ Mobile Compact Bar ═══
 // Full-width pill above the composer. 56px tall. Tap left half to expand.
 // Right side has 44x44 mic toggle + 44x44 red Leave button.
 
-function CompactBarMobile({
-  spaceName, participants, orgMembers, speakingMap, muted, duration,
-  onToggleMute, onToggleExpanded, onLeave,
-}: {
-  spaceName: string;
-  participants: { user_id: string; muted: boolean }[];
-  orgMembers: HuddleMember[];
-  speakingMap: Map<string, boolean>;
-  muted: boolean;
-  duration: number;
-  onToggleMute: () => void;
-  onToggleExpanded: () => void;
-  onLeave: () => void;
-}) {
+function CompactBarMobile({ call, onToggleExpanded }: { call: CallView; onToggleExpanded: () => void }) {
+  const { participants, orgMembers, speakingMap, muted } = call;
   return (
     <div
       className="flex items-center gap-2 pl-3 pr-2 py-2 rounded-xl"
@@ -187,22 +309,16 @@ function CompactBarMobile({
       <button
         type="button"
         onClick={onToggleExpanded}
-        aria-label={`Open huddle in ${spaceName}`}
+        aria-label={`Open huddle in ${call.spaceName}`}
         className="flex items-center gap-2 flex-1 min-w-0 min-h-[44px] text-left"
       >
-        {/* Pulsing green indicator */}
-        <div className="relative flex-shrink-0">
-          <div className="w-2.5 h-2.5 rounded-full" style={{ background: '#22c55e' }} />
-          <div className="absolute inset-0 w-2.5 h-2.5 rounded-full animate-ping opacity-40" style={{ background: '#22c55e' }} />
-        </div>
+        <StatusDot connection={call.connection} size={10} />
 
         <div className="flex-1 min-w-0">
           <div className="text-[13px] font-semibold truncate" style={{ color: 'var(--text-primary, #e0e0e0)' }}>
-            #{spaceName}
+            #{call.spaceName}
           </div>
-          <div className="text-[11px] tabular-nums" style={{ color: 'var(--text-tertiary, #888)' }}>
-            {formatDuration(duration)} · {participants.length} {participants.length === 1 ? 'person' : 'people'}
-          </div>
+          <StatusLine call={call} className="text-[11px]" />
         </div>
 
         {/* Compact participant strip */}
@@ -233,7 +349,7 @@ function CompactBarMobile({
       {/* Mic toggle — 44x44 */}
       <button
         type="button"
-        onClick={onToggleMute}
+        onClick={call.onToggleMute}
         aria-label={muted ? 'Unmute' : 'Mute'}
         className="flex items-center justify-center min-w-[44px] min-h-[44px] rounded-full flex-shrink-0 transition-colors"
         style={{ background: muted ? '#ef4444' : 'var(--surface-container-low)', color: muted ? 'white' : 'var(--text-primary)' }}
@@ -244,7 +360,7 @@ function CompactBarMobile({
       {/* Leave — 44x44, red, prominent */}
       <button
         type="button"
-        onClick={onLeave}
+        onClick={call.onLeave}
         aria-label="Leave huddle"
         className="flex items-center justify-center min-w-[44px] min-h-[44px] rounded-full flex-shrink-0 transition-opacity hover:opacity-90"
         style={{ background: '#ef4444', color: 'white' }}
@@ -257,20 +373,8 @@ function CompactBarMobile({
 
 // ═══ Mobile Expanded Sheet ═══
 
-function ExpandedSheetMobile({
-  spaceName, participants, orgMembers, speakingMap, muted, duration,
-  onToggleMute, onMinimize, onLeave,
-}: {
-  spaceName: string;
-  participants: { user_id: string; user_name: string; muted: boolean }[];
-  orgMembers: HuddleMember[];
-  speakingMap: Map<string, boolean>;
-  muted: boolean;
-  duration: number;
-  onToggleMute: () => void;
-  onMinimize: () => void;
-  onLeave: () => void;
-}) {
+function ExpandedSheetMobile({ call, onMinimize }: { call: CallView; onMinimize: () => void }) {
+  const { participants, orgMembers, speakingMap, muted, cameraOn } = call;
   return (
     <>
       {/* Drag handle */}
@@ -281,17 +385,12 @@ function ExpandedSheetMobile({
       {/* Header */}
       <div className="flex items-center justify-between px-4 py-2 flex-shrink-0">
         <div className="flex items-center gap-2 min-w-0">
-          <div className="relative flex-shrink-0">
-            <div className="w-2.5 h-2.5 rounded-full" style={{ background: '#22c55e' }} />
-            <div className="absolute inset-0 w-2.5 h-2.5 rounded-full animate-ping opacity-40" style={{ background: '#22c55e' }} />
-          </div>
+          <StatusDot connection={call.connection} size={10} />
           <div className="min-w-0">
             <div className="text-[15px] font-semibold truncate" style={{ color: 'var(--text-primary)' }}>
-              #{spaceName}
+              #{call.spaceName}
             </div>
-            <div className="text-[12px] tabular-nums" style={{ color: 'var(--text-tertiary)' }}>
-              {formatDuration(duration)} · {participants.length} {participants.length === 1 ? 'person' : 'people'}
-            </div>
+            <StatusLine call={call} className="text-[12px]" />
           </div>
         </div>
 
@@ -305,48 +404,75 @@ function ExpandedSheetMobile({
         </button>
       </div>
 
-      {/* Participant grid — fills available space */}
-      <div className="flex-1 overflow-y-auto px-4 py-3"
-        style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(96px, 1fr))', gap: 16, alignContent: 'start' }}>
-        {participants.map((p) => {
-          const member = orgMembers.find(m => m.id === p.user_id);
-          const speaking = speakingMap.get(p.user_id);
-          const name = member?.name || 'User';
-          return (
-            <div key={p.user_id} className="flex flex-col items-center gap-2">
-              <div className="relative">
-                <ParticipantDot name={name} avatarUrl={member?.avatar_url} muted={p.muted} speaking={speaking} size={72} fontSize={24} />
-                {p.muted && (
-                  <div className="absolute bottom-0 right-0 w-6 h-6 rounded-full flex items-center justify-center border-2"
-                    style={{ background: '#ef4444', borderColor: 'var(--surface-container-highest, #1e1e2e)' }}>
-                    <MicOff size={12} color="white" />
-                  </div>
-                )}
-              </div>
-              <span className="text-[12px] truncate max-w-full text-center font-medium"
-                style={{ color: speaking ? '#22c55e' : 'var(--text-primary)' }}>
-                {name.split(' ')[0]}
-              </span>
-            </div>
-          );
-        })}
-      </div>
+      <CantConnectHelp call={call} />
 
-      {/* Bottom controls bar — labeled 56x56 tiles + prominent red Leave */}
-      <div className="flex items-center justify-around px-4 py-3 flex-shrink-0"
+      {/* Participants — video tiles when anyone's camera is on, else the avatar grid */}
+      {call.anyVideo ? (
+        <div className="flex-1 overflow-y-auto px-3 py-2">
+          <VideoGrid call={call} aspect="portrait" />
+        </div>
+      ) : (
+        <div className="flex-1 overflow-y-auto px-4 py-3"
+          style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(96px, 1fr))', gap: 16, alignContent: 'start' }}>
+          {participants.map((p) => {
+            const member = orgMembers.find(m => m.id === p.user_id);
+            const speaking = speakingMap.get(p.user_id);
+            const name = member?.name || 'User';
+            return (
+              <div key={p.user_id} className="flex flex-col items-center gap-2">
+                <div className="relative">
+                  <ParticipantDot name={name} avatarUrl={member?.avatar_url} muted={p.muted} speaking={speaking} size={72} fontSize={24} />
+                  {p.muted && (
+                    <div className="absolute bottom-0 right-0 w-6 h-6 rounded-full flex items-center justify-center border-2"
+                      style={{ background: '#ef4444', borderColor: 'var(--surface-container-highest, #1e1e2e)' }}>
+                      <MicOff size={12} color="white" />
+                    </div>
+                  )}
+                </div>
+                <span className="text-[12px] truncate max-w-full text-center font-medium"
+                  style={{ color: speaking ? '#22c55e' : 'var(--text-primary)' }}>
+                  {name.split(' ')[0]}
+                </span>
+              </div>
+            );
+          })}
+        </div>
+      )}
+
+      {call.cameraBlockedReason && (
+        <p className="px-4 pb-1 text-[11px] text-center flex-shrink-0" style={{ color: 'var(--text-tertiary)' }}>
+          {call.cameraBlockedReason}
+        </p>
+      )}
+
+      {/* Bottom controls bar — labeled 64px tiles + prominent red Leave */}
+      <div className="flex items-center justify-around px-2 py-3 flex-shrink-0"
         style={{ borderTop: '1px solid var(--border-default)' }}>
         <ControlTile
           icon={muted ? <MicOff size={20} /> : <Mic size={20} />}
           label={muted ? 'Unmute' : 'Mute'}
-          onClick={onToggleMute}
+          onClick={call.onToggleMute}
           active={muted}
           activeBg="#ef4444"
           activeColor="white"
         />
         <ControlTile
+          icon={cameraOn ? <Video size={20} /> : <VideoOff size={20} />}
+          label="Camera"
+          ariaLabel={cameraLabel(cameraOn)}
+          pressed={cameraOn}
+          title={call.cameraBlockedReason ?? undefined}
+          onClick={call.onToggleCamera}
+          active={cameraOn}
+          activeBg="#22c55e"
+          activeColor="white"
+          disabled={call.cameraBlockedReason !== null}
+        />
+        <ControlTile
           icon={<PhoneOff size={20} />}
           label="Leave"
-          onClick={onLeave}
+          ariaLabel="Leave huddle"
+          onClick={call.onLeave}
           activeBg="#ef4444"
           activeColor="white"
           alwaysActive
@@ -357,10 +483,13 @@ function ExpandedSheetMobile({
 }
 
 function ControlTile({
-  icon, label, onClick, active, alwaysActive, activeBg, activeColor, disabled,
+  icon, label, ariaLabel, pressed, title, onClick, active, alwaysActive, activeBg, activeColor, disabled,
 }: {
   icon: React.ReactNode;
   label: string;
+  ariaLabel?: string;
+  pressed?: boolean;
+  title?: string;
   onClick: () => void;
   active?: boolean;
   alwaysActive?: boolean;
@@ -374,8 +503,10 @@ function ControlTile({
       type="button"
       onClick={onClick}
       disabled={disabled}
-      aria-label={label}
-      className="flex flex-col items-center gap-1 min-w-[64px] min-h-[64px] py-1.5 rounded-xl disabled:opacity-40 transition-colors"
+      aria-label={ariaLabel ?? label}
+      aria-pressed={pressed}
+      title={title}
+      className="flex flex-col items-center gap-1 min-w-[60px] min-h-[64px] py-1.5 rounded-xl disabled:opacity-40 transition-colors"
       style={{
         background: isActive ? activeBg : 'transparent',
       }}
@@ -396,52 +527,39 @@ function ControlTile({
   );
 }
 
-// ═══ Desktop Compact Bar (unchanged behavior) ═══
+// ═══ Desktop Compact Bar ═══
 
-function CompactBarDesktop({
-  spaceName, participants, orgMembers, speakingMap, muted, duration, expanded,
-  onToggleMute, onToggleExpanded,
-}: {
-  spaceName: string;
-  participants: { user_id: string; muted: boolean }[];
-  orgMembers: HuddleMember[];
-  speakingMap: Map<string, boolean>;
-  muted: boolean;
-  duration: number;
+function CompactBarDesktop({ call, expanded, onToggleExpanded }: {
+  call: CallView;
   expanded: boolean;
-  onToggleMute: () => void;
   onToggleExpanded: () => void;
 }) {
+  const { participants, orgMembers, speakingMap, muted, cameraOn } = call;
   return (
     <div
-      className="flex items-center gap-2.5 px-3 py-2 rounded-xl cursor-pointer select-none"
+      className="flex items-center gap-2 px-3 py-2 rounded-xl cursor-pointer select-none"
       style={{
         background: 'var(--surface-container-highest, #1e1e2e)',
         border: '1px solid var(--border-default)',
         boxShadow: '0 8px 32px rgba(0,0,0,0.3)',
-        width: 280,
+        width: 320,
       }}
       onClick={(e) => {
         if ((e.target as HTMLElement).closest('button')) return;
         onToggleExpanded();
       }}
     >
-      <div className="relative flex-shrink-0">
-        <div className="w-2 h-2 rounded-full" style={{ background: '#22c55e' }} />
-        <div className="absolute inset-0 w-2 h-2 rounded-full animate-ping opacity-30" style={{ background: '#22c55e' }} />
-      </div>
+      <StatusDot connection={call.connection} size={8} />
 
       <div className="flex-1 min-w-0">
         <div className="text-[11px] font-semibold truncate" style={{ color: 'var(--text-primary, #e0e0e0)' }}>
-          #{spaceName}
+          #{call.spaceName}
         </div>
-        <div className="text-[9px]" style={{ color: 'var(--text-tertiary, #888)' }}>
-          {formatDuration(duration)} &middot; {participants.length} {participants.length === 1 ? 'person' : 'people'}
-        </div>
+        <StatusLine call={call} className="text-[9px] truncate" />
       </div>
 
-      <div className="flex -space-x-1.5">
-        {participants.slice(0, 4).map((p) => {
+      <div className="flex -space-x-1.5 flex-shrink-0">
+        {participants.slice(0, 3).map((p) => {
           const member = orgMembers.find(m => m.id === p.user_id);
           const speaking = speakingMap.get(p.user_id);
           return (
@@ -455,20 +573,30 @@ function CompactBarDesktop({
             />
           );
         })}
-        {participants.length > 4 && (
+        {participants.length > 3 && (
           <div className="w-6 h-6 rounded-full flex items-center justify-center text-[8px] font-medium border-2"
             style={{ background: 'var(--surface-container-low)', color: 'var(--text-tertiary)', borderColor: 'var(--surface-container-highest, #1e1e2e)' }}>
-            +{participants.length - 4}
+            +{participants.length - 3}
           </div>
         )}
       </div>
 
-      <button type="button" onClick={onToggleMute}
+      <button type="button" onClick={call.onToggleMute}
         className="p-1.5 rounded-full transition-colors flex-shrink-0"
         style={{ background: muted ? '#ef4444' : 'var(--surface-container-low)', color: muted ? 'white' : 'var(--text-primary)' }}
         aria-label={muted ? 'Unmute huddle microphone' : 'Mute huddle microphone'}
         title={muted ? 'Unmute' : 'Mute'}>
         {muted ? <MicOff size={13} /> : <Mic size={13} />}
+      </button>
+
+      <button type="button" onClick={call.onToggleCamera}
+        className="p-1.5 rounded-full transition-colors flex-shrink-0 disabled:opacity-40 disabled:cursor-not-allowed"
+        style={{ background: cameraOn ? '#22c55e' : 'var(--surface-container-low)', color: cameraOn ? 'white' : 'var(--text-primary)' }}
+        aria-label={cameraLabel(cameraOn)}
+        aria-pressed={cameraOn}
+        disabled={call.cameraBlockedReason !== null}
+        title={call.cameraBlockedReason ?? cameraLabel(cameraOn)}>
+        {cameraOn ? <Video size={13} /> : <VideoOff size={13} />}
       </button>
 
       <button type="button" onClick={onToggleExpanded}
@@ -478,26 +606,22 @@ function CompactBarDesktop({
         title={expanded ? 'Minimize' : 'Expand'}>
         {expanded ? <ChevronDown size={14} /> : <ChevronUp size={14} />}
       </button>
+
+      <button type="button" onClick={call.onLeave}
+        className="p-1.5 rounded-full flex-shrink-0 transition-opacity hover:opacity-90"
+        style={{ background: '#ef4444', color: 'white' }}
+        aria-label="Leave huddle"
+        title="Leave huddle">
+        <PhoneOff size={13} />
+      </button>
     </div>
   );
 }
 
-// ═══ Desktop Expanded Panel (unchanged) ═══
+// ═══ Desktop Expanded Panel ═══
 
-function ExpandedPanelDesktop({
-  spaceName, participants, orgMembers, speakingMap, muted, duration,
-  onToggleMute, onMinimize, onLeave,
-}: {
-  spaceName: string;
-  participants: { user_id: string; user_name: string; muted: boolean }[];
-  orgMembers: HuddleMember[];
-  speakingMap: Map<string, boolean>;
-  muted: boolean;
-  duration: number;
-  onToggleMute: () => void;
-  onMinimize: () => void;
-  onLeave: () => void;
-}) {
+function ExpandedPanelDesktop({ call, onMinimize }: { call: CallView; onMinimize: () => void }) {
+  const { participants, orgMembers, speakingMap, muted, cameraOn } = call;
   return (
     <div
       className="rounded-xl overflow-hidden"
@@ -505,28 +629,23 @@ function ExpandedPanelDesktop({
         background: 'var(--surface-container-highest, #1e1e2e)',
         border: '1px solid var(--border-default)',
         boxShadow: '0 16px 48px rgba(0,0,0,0.4)',
-        width: 320,
+        width: call.anyVideo ? 400 : 320,
         animation: 'huddleSlideUp 150ms ease-out',
       }}
     >
       <div className="flex items-center justify-between px-4 py-3"
         style={{ borderBottom: '1px solid var(--border-default)' }}>
-        <div>
+        <div className="min-w-0">
           <div className="flex items-center gap-2">
-            <div className="relative">
-              <div className="w-2 h-2 rounded-full" style={{ background: '#22c55e' }} />
-              <div className="absolute inset-0 w-2 h-2 rounded-full animate-ping opacity-30" style={{ background: '#22c55e' }} />
-            </div>
-            <span className="text-[13px] font-semibold" style={{ color: 'var(--text-primary)' }}>
-              #{spaceName}
+            <StatusDot connection={call.connection} size={8} />
+            <span className="text-[13px] font-semibold truncate" style={{ color: 'var(--text-primary)' }}>
+              #{call.spaceName}
             </span>
             <span className="text-[11px] px-1.5 py-0.5 rounded" style={{ background: 'rgba(34,197,94,0.15)', color: '#22c55e' }}>
               Huddle
             </span>
           </div>
-          <div className="text-[10px] mt-0.5 ml-4" style={{ color: 'var(--text-tertiary)' }}>
-            {formatDuration(duration)} &middot; {participants.length} {participants.length === 1 ? 'person' : 'people'}
-          </div>
+          <StatusLine call={call} className="text-[10px] mt-0.5 ml-4" />
         </div>
         <button type="button" onClick={onMinimize} className="p-1.5 rounded-md hover:opacity-70"
           aria-label="Minimize huddle"
@@ -535,35 +654,49 @@ function ExpandedPanelDesktop({
         </button>
       </div>
 
-      <div className="p-4 max-h-[240px] overflow-y-auto"
-        style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(72px, 1fr))', gap: 12 }}>
-        {participants.map((p) => {
-          const member = orgMembers.find(m => m.id === p.user_id);
-          const speaking = speakingMap.get(p.user_id);
-          const name = member?.name || 'User';
-          return (
-            <div key={p.user_id} className="flex flex-col items-center gap-1.5">
-              <div className="relative">
-                <ParticipantDot name={name} avatarUrl={member?.avatar_url} muted={p.muted} speaking={speaking} size={48} fontSize={16} />
-                {p.muted && (
-                  <div className="absolute -bottom-0.5 -right-0.5 w-4 h-4 rounded-full flex items-center justify-center"
-                    style={{ background: '#ef4444' }}>
-                    <MicOff size={9} color="white" />
-                  </div>
-                )}
+      <CantConnectHelp call={call} />
+
+      {call.anyVideo ? (
+        <div className="p-3 max-h-[360px] overflow-y-auto">
+          <VideoGrid call={call} aspect="landscape" />
+        </div>
+      ) : (
+        <div className="p-4 max-h-[240px] overflow-y-auto"
+          style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(72px, 1fr))', gap: 12 }}>
+          {participants.map((p) => {
+            const member = orgMembers.find(m => m.id === p.user_id);
+            const speaking = speakingMap.get(p.user_id);
+            const name = member?.name || 'User';
+            return (
+              <div key={p.user_id} className="flex flex-col items-center gap-1.5">
+                <div className="relative">
+                  <ParticipantDot name={name} avatarUrl={member?.avatar_url} muted={p.muted} speaking={speaking} size={48} fontSize={16} />
+                  {p.muted && (
+                    <div className="absolute -bottom-0.5 -right-0.5 w-4 h-4 rounded-full flex items-center justify-center"
+                      style={{ background: '#ef4444' }}>
+                      <MicOff size={9} color="white" />
+                    </div>
+                  )}
+                </div>
+                <span className="text-[10px] truncate max-w-[72px] text-center"
+                  style={{ color: speaking ? '#22c55e' : 'var(--text-secondary)' }}>
+                  {name.split(' ')[0]}
+                </span>
               </div>
-              <span className="text-[10px] truncate max-w-[72px] text-center"
-                style={{ color: speaking ? '#22c55e' : 'var(--text-secondary)' }}>
-                {name.split(' ')[0]}
-              </span>
-            </div>
-          );
-        })}
-      </div>
+            );
+          })}
+        </div>
+      )}
+
+      {call.cameraBlockedReason && (
+        <p className="px-4 pb-2 text-[11px] text-center" style={{ color: 'var(--text-tertiary)' }}>
+          {call.cameraBlockedReason}
+        </p>
+      )}
 
       <div className="flex items-center justify-center gap-3 px-4 py-3"
         style={{ borderTop: '1px solid var(--border-default)' }}>
-        <button type="button" onClick={onToggleMute}
+        <button type="button" onClick={call.onToggleMute}
           className="p-2.5 rounded-full transition-colors"
           style={{ background: muted ? '#ef4444' : 'var(--surface-container-low)', color: muted ? 'white' : 'var(--text-primary)' }}
           aria-label={muted ? 'Unmute huddle microphone' : 'Mute huddle microphone'}
@@ -571,7 +704,17 @@ function ExpandedPanelDesktop({
           {muted ? <MicOff size={18} /> : <Mic size={18} />}
         </button>
 
-        <button type="button" onClick={onLeave}
+        <button type="button" onClick={call.onToggleCamera}
+          className="p-2.5 rounded-full transition-colors disabled:opacity-40 disabled:cursor-not-allowed"
+          style={{ background: cameraOn ? '#22c55e' : 'var(--surface-container-low)', color: cameraOn ? 'white' : 'var(--text-primary)' }}
+          aria-label={cameraLabel(cameraOn)}
+          aria-pressed={cameraOn}
+          disabled={call.cameraBlockedReason !== null}
+          title={call.cameraBlockedReason ?? cameraLabel(cameraOn)}>
+          {cameraOn ? <Video size={18} /> : <VideoOff size={18} />}
+        </button>
+
+        <button type="button" onClick={call.onLeave}
           className="p-2.5 rounded-full transition-colors hover:opacity-90"
           style={{ background: '#ef4444', color: 'white' }}
           aria-label="Leave huddle"

@@ -59,9 +59,12 @@ test('mounted controls: keyboard menus, native inputs, themes and target sizes',
       if (mobile) await page.getByRole('dialog', { name: 'Sort' }).waitFor();
       const alpha = page.getByRole('menuitemradio', { name: /Alpha/ });
       assert.equal(await alpha.getAttribute('aria-checked'), 'true');
+      // The menu (and, on a phone, its sheet) moves focus to its first item on the next animation frame; let that land
+      // before the keyboard moves on, so it can't take focus back from Beta.
+      await page.evaluate(() => new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve))));
       await alpha.focus();
       await page.keyboard.press('ArrowDown');
-      assert.equal(await page.getByRole('menuitemradio', { name: /Beta/ }).evaluate((el: HTMLElement) => el === document.activeElement), true);
+      await page.waitForFunction(() => document.activeElement?.getAttribute('role') === 'menuitemradio' && /Beta/.test(document.activeElement.textContent ?? ''));
       if (mobile) for (const item of await page.getByRole('menu').locator('button').all()) assert.ok((await item.boundingBox())!.height >= 44);
       await page.keyboard.press('Enter');
       await page.waitForFunction(() => (window as any).__changes?.join() === 'b');

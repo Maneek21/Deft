@@ -1,6 +1,6 @@
 'use client';
 
-import { useState, useEffect, useRef, useCallback } from 'react';
+import { useState, useEffect, useRef, useCallback, useMemo } from 'react';
 import { getSocket } from '@/lib/socket';
 import {
   applyHuddleUpdate,
@@ -18,6 +18,18 @@ import type {
   HuddleSummary,
 } from '@/lib/huddle-types';
 import { fetchHuddleIceServers, huddlePeerOptions, type HuddleIceServer } from '@/lib/huddle-ice';
+import {
+  callConnection,
+  cameraErrorMessage,
+  hasLiveVideo,
+  HUDDLE_CAMERA_UNSUPPORTED,
+  HUDDLE_VIDEO_TURNED_OFF,
+  videoAllowed,
+  videoLimitMessage,
+  type CallConnection,
+  type PeerLink,
+  type PeerLinkStatus,
+} from '@/lib/huddle-call';
 import { api } from '@/lib/api';
 import SimplePeer from 'simple-peer';
 
@@ -29,7 +41,30 @@ type HuddleState = {
   muted: boolean;
   duration: number;
   expanded: boolean;
+  cameraOn: boolean;
+  /** When this call was joined, and the clock the timer last read: the connecting timeout runs from these. */
+  joinedAt: number | null;
+  now: number;
 };
+
+const IDLE_STATE: HuddleState = {
+  active: false,
+  huddleId: null,
+  spaceId: null,
+  participants: [],
+  muted: false,
+  duration: 0,
+  expanded: false,
+  cameraOn: false,
+  joinedAt: null,
+  now: 0,
+};
+
+function errorName(err: unknown): string {
+  if (err instanceof DOMException) return err.name;
+  const name = (err as { name?: unknown } | null)?.name;
+  return typeof name === 'string' ? name : '';
+}
 
 export type HuddleRing = {
   id: string;
@@ -41,21 +76,20 @@ export type HuddleRing = {
   received_at: number;
 };
 
-export function useHuddle(enabled: boolean) {
-  const [state, setState] = useState<HuddleState>({
-    active: false,
-    huddleId: null,
-    spaceId: null,
-    participants: [],
-    muted: false,
-    duration: 0,
-    expanded: false,
-  });
+export function useHuddle(enabled: boolean, selfUserId: string | null = null) {
+  const [state, setState] = useState<HuddleState>(IDLE_STATE);
 
   const [activeHuddles, setActiveHuddles] = useState<Map<string, ActiveHuddleInfo>>(new Map());
   const [pendingRings, setPendingRings] = useState<HuddleRing[]>([]);
   const [error, setError] = useState<HuddleClientError | null>(null);
   const [busy, setBusy] = useState(false);
+  // Each other person's peer: trying, connected or failed (lib/huddle-call.ts turns this into the call's status).
+  const [links, setLinks] = useState<Map<string, PeerLink>>(new Map());
+  // Other people's streams, and a counter bumped when one of their tracks starts, stops, mutes or unmutes.
+  const [remoteStreams, setRemoteStreams] = useState<Map<string, MediaStream>>(new Map());
+  const [mediaVersion, setMediaVersion] = useState(0);
+  // Your own camera, alone in a stream, for the self-view.
+  const [localVideo, setLocalVideo] = useState<MediaStream | null>(null);
 
   // ═══ REFS — always-current values for use inside closures ═══
   const activeRef = useRef(false);
@@ -70,17 +104,23 @@ export function useHuddle(enabled: boolean) {
   const socketRef = useRef<ReturnType<typeof getSocket> | null>(null);
   const pendingRef = useRef<{ event: 'huddle:create' | 'huddle:join'; spaceId: string; huddleId?: string } | null>(null);
   const errorIdRef = useRef(0);
+  // The camera track while it is on (it is also in streamRef's stream, so peers made later get it).
+  const videoTrackRef = useRef<MediaStreamTrack | null>(null);
+  const cameraBusyRef = useRef(false);
+  const watchedRef = useRef(new WeakSet<object>());
+  const participantCountRef = useRef(0);
 
   // Keep refs in sync with state
   useEffect(() => { activeRef.current = state.active; }, [state.active]);
   useEffect(() => { huddleIdRef.current = state.huddleId; }, [state.huddleId]);
   useEffect(() => { spaceIdRef.current = state.spaceId; }, [state.spaceId]);
+  useEffect(() => { participantCountRef.current = state.participants.length; }, [state.participants.length]);
 
-  // ═══ Duration timer ═══
+  // ═══ Duration timer (also the clock for the connecting timeout) ═══
   useEffect(() => {
     if (state.active) {
       durationRef.current = setInterval(() => {
-        setState(prev => ({ ...prev, duration: prev.duration + 1 }));
+        setState(prev => ({ ...prev, duration: prev.duration + 1, now: Date.now() }));
       }, 1000);
     } else {
       if (durationRef.current) clearInterval(durationRef.current);
@@ -88,8 +128,53 @@ export function useHuddle(enabled: boolean) {
     return () => { if (durationRef.current) clearInterval(durationRef.current); };
   }, [state.active]);
 
+  const setLink = useCallback((userId: string, status: PeerLinkStatus) => {
+    setLinks(prev => {
+      const next = new Map(prev);
+      next.set(userId, { status, since: Date.now() });
+      return next;
+    });
+  }, []);
+
+  const bumpMedia = useCallback(() => setMediaVersion(v => v + 1), []);
+
+  /** Watch another person's stream so their tile follows their camera going on and off. */
+  const watchRemoteStream = useCallback((userId: string, remoteStream: MediaStream) => {
+    const watchTrack = (track: MediaStreamTrack) => {
+      if (watchedRef.current.has(track)) return;
+      watchedRef.current.add(track);
+      track.addEventListener('mute', bumpMedia);
+      track.addEventListener('unmute', bumpMedia);
+      track.addEventListener('ended', bumpMedia);
+    };
+    if (!watchedRef.current.has(remoteStream)) {
+      watchedRef.current.add(remoteStream);
+      remoteStream.addEventListener('addtrack', (event) => { watchTrack(event.track); bumpMedia(); });
+      remoteStream.addEventListener('removetrack', bumpMedia);
+    }
+    remoteStream.getTracks().forEach(watchTrack);
+    setRemoteStreams(prev => (prev.get(userId) === remoteStream ? prev : new Map(prev).set(userId, remoteStream)));
+    bumpMedia();
+  }, [bumpMedia]);
+
+  const forgetRemote = useCallback((userId: string) => {
+    setRemoteStreams(prev => {
+      if (!prev.has(userId)) return prev;
+      const next = new Map(prev);
+      next.delete(userId);
+      return next;
+    });
+    setLinks(prev => {
+      if (!prev.has(userId)) return prev;
+      const next = new Map(prev);
+      next.delete(userId);
+      return next;
+    });
+  }, []);
+
   // ═══ Create peer — uses refs to avoid stale closures ═══
   const createPeer = useCallback((targetUserId: string, initiator: boolean): SimplePeer.Instance => {
+    setLink(targetUserId, 'connecting');
     const peer = new SimplePeer({
       initiator,
       trickle: true,
@@ -114,35 +199,80 @@ export function useHuddle(enabled: boolean) {
       audio.autoplay = true;
       audio.play().catch((err) => console.warn('Audio autoplay blocked:', err));
       (peer as any)._audioEl = audio;
+      watchRemoteStream(targetUserId, remoteStream);
+    });
+
+    // A camera turned on later arrives as a new track on the same stream.
+    peer.on('track', (_track: MediaStreamTrack, remoteStream: MediaStream) => {
+      if (peersRef.current.get(targetUserId) !== peer) return;
+      watchRemoteStream(targetUserId, remoteStream);
+    });
+
+    peer.on('connect', () => {
+      if (peersRef.current.get(targetUserId) === peer) setLink(targetUserId, 'connected');
     });
 
     peer.on('error', (err) => {
       console.warn('Peer error:', err);
+      if (peersRef.current.get(targetUserId) !== peer) return;
       peersRef.current.delete(targetUserId);
+      setLink(targetUserId, 'failed');
     });
 
     peer.on('close', () => {
       const audioEl = (peer as any)._audioEl;
       if (audioEl) { audioEl.pause(); audioEl.srcObject = null; }
+      // Only a peer that is still this person's: one replaced or removed on leave has nothing to report.
+      if (peersRef.current.get(targetUserId) !== peer) return;
       peersRef.current.delete(targetUserId);
+      // Closed without an error: give it the connecting window (they may be leaving), then it counts as failed.
+      setLinks(prev => {
+        if (prev.get(targetUserId)?.status === 'failed') return prev;
+        const next = new Map(prev);
+        next.set(targetUserId, { status: 'connecting', since: Date.now() });
+        return next;
+      });
     });
 
     peersRef.current.set(targetUserId, peer);
     return peer;
-  }, []); // No deps — uses refs for all mutable values
+  }, [setLink, watchRemoteStream]); // Uses refs for all mutable call values
 
   const cleanup = useCallback(() => {
-    for (const peer of peersRef.current.values()) {
+    const peers = [...peersRef.current.values()];
+    peersRef.current.clear();
+    for (const peer of peers) {
       const audioEl = (peer as any)._audioEl;
       if (audioEl) { audioEl.pause(); audioEl.srcObject = null; }
       peer.destroy();
     }
-    peersRef.current.clear();
     iceServersRef.current = null;
+    videoTrackRef.current?.stop();
+    videoTrackRef.current = null;
     if (streamRef.current) {
       streamRef.current.getTracks().forEach(t => t.stop());
       streamRef.current = null;
     }
+    setLinks(new Map());
+    setRemoteStreams(new Map());
+    setLocalVideo(null);
+  }, []);
+
+  /** Stop sending your camera to everyone, stop the camera, and keep the call going on audio. */
+  const turnCameraOff = useCallback(() => {
+    const track = videoTrackRef.current;
+    if (!track) return;
+    videoTrackRef.current = null;
+    const stream = streamRef.current;
+    if (stream) {
+      for (const peer of peersRef.current.values()) {
+        try { peer.removeTrack(track, stream); } catch {}
+      }
+      stream.removeTrack(track);
+    }
+    track.stop();
+    setLocalVideo(null);
+    setState(prev => ({ ...prev, cameraOn: false }));
   }, []);
 
   const reportError = useCallback((
@@ -171,15 +301,7 @@ export function useHuddle(enabled: boolean) {
     clearResponseWatchdog();
     setBusy(false);
     cleanup();
-    setState({
-      active: false,
-      huddleId: null,
-      spaceId: null,
-      participants: [],
-      muted: false,
-      duration: 0,
-      expanded: false,
-    });
+    setState(IDLE_STATE);
   }, [cleanup, clearResponseWatchdog]);
 
   const armResponseWatchdog = useCallback((pending: NonNullable<typeof pendingRef.current>) => {
@@ -235,6 +357,7 @@ export function useHuddle(enabled: boolean) {
       pendingRef.current = null;
       setBusy(false);
       setError(null);
+      participantCountRef.current = data.participants.length;
       setState(prev => ({
         ...prev,
         active: true,
@@ -242,6 +365,8 @@ export function useHuddle(enabled: boolean) {
         spaceId: joinedSpaceId,
         participants: data.participants,
         duration: 0,
+        joinedAt: Date.now(),
+        now: Date.now(),
       }));
       setActiveHuddles(prev => applyHuddleUpdate(prev, {
         huddle_id: data.huddle_id,
@@ -252,10 +377,17 @@ export function useHuddle(enabled: boolean) {
 
     const onUserJoined = (data: { huddle_id: string; user_id: string; participants: HuddleParticipant[] }) => {
       if (huddleIdRef.current !== data.huddle_id) return;
+      // Kept current here, not after the render: a camera being turned on right now reads it (toggleCamera).
+      participantCountRef.current = data.participants.length;
       setState(prev => {
         if (prev.huddleId !== data.huddle_id) return prev;
         return { ...prev, participants: data.participants };
       });
+      // Video is for calls of up to four: a fifth person turns your camera off before their peer is made.
+      if (videoTrackRef.current && !videoAllowed(data.participants.length)) {
+        turnCameraOff();
+        reportError('camera', HUDDLE_VIDEO_TURNED_OFF);
+      }
       if (streamRef.current) {
         createPeer(data.user_id, true);
       }
@@ -263,12 +395,16 @@ export function useHuddle(enabled: boolean) {
 
     const onUserLeft = (data: { huddle_id: string; user_id: string; participants: HuddleParticipant[] }) => {
       if (huddleIdRef.current !== data.huddle_id) return;
+      participantCountRef.current = data.participants.length;
       setState(prev => {
         if (prev.huddleId !== data.huddle_id) return prev;
         return { ...prev, participants: data.participants };
       });
       const peer = peersRef.current.get(data.user_id);
-      if (peer) { peer.destroy(); peersRef.current.delete(data.user_id); }
+      // Forget the peer first, so its close event is not read as a failed connection.
+      peersRef.current.delete(data.user_id);
+      if (peer) peer.destroy();
+      forgetRemote(data.user_id);
     };
 
     const onSignal = (data: { huddle_id: string; from_user_id: string; signal_data: any }) => {
@@ -397,7 +533,7 @@ export function useHuddle(enabled: boolean) {
       clearResponseWatchdog();
       cleanup();
     };
-  }, [armResponseWatchdog, clearResponseWatchdog, createPeer, cleanup, enabled, reportError, resetLocalSession]);
+  }, [armResponseWatchdog, clearResponseWatchdog, createPeer, cleanup, enabled, forgetRemote, reportError, resetLocalSession, turnCameraOff]);
 
   // ═══ Actions ═══
 
@@ -537,6 +673,65 @@ export function useHuddle(enabled: boolean) {
     }
   }, []);
 
+  const toggleCamera = useCallback(async () => {
+    if (videoTrackRef.current) {
+      turnCameraOff();
+      return;
+    }
+    const stream = streamRef.current;
+    if (!activeRef.current || !stream || cameraBusyRef.current) return;
+    const people = participantCountRef.current;
+    if (!videoAllowed(people)) {
+      reportError('camera', videoLimitMessage(people));
+      return;
+    }
+    if (!navigator.mediaDevices?.getUserMedia) {
+      reportError('camera', HUDDLE_CAMERA_UNSUPPORTED);
+      return;
+    }
+    cameraBusyRef.current = true;
+    try {
+      const camera = await navigator.mediaDevices.getUserMedia({
+        audio: false,
+        video: { width: { ideal: 640 }, height: { ideal: 480 }, frameRate: { ideal: 24, max: 30 } },
+      });
+      const track = camera.getVideoTracks()[0];
+      if (!track) {
+        camera.getTracks().forEach(t => t.stop());
+        reportError('camera', cameraErrorMessage(''));
+        return;
+      }
+      // The call ended or changed while the browser asked for the camera.
+      if (streamRef.current !== stream || !activeRef.current) {
+        camera.getTracks().forEach(t => t.stop());
+        return;
+      }
+      // A fifth person may have joined while the browser asked: the limit is checked again before anything is sent.
+      if (!videoAllowed(participantCountRef.current)) {
+        camera.getTracks().forEach(t => t.stop());
+        reportError('camera', videoLimitMessage(participantCountRef.current));
+        return;
+      }
+      stream.addTrack(track);
+      videoTrackRef.current = track;
+      // A camera unplugged or taken away by the system ends the track: show the camera as off.
+      track.addEventListener('ended', () => {
+        if (videoTrackRef.current === track) turnCameraOff();
+      });
+      for (const peer of peersRef.current.values()) {
+        try { peer.addTrack(track, stream); } catch {}
+      }
+      setLocalVideo(new MediaStream([track]));
+      // Open the call so you see yourself.
+      setState(prev => ({ ...prev, cameraOn: true, expanded: true }));
+    } catch (err) {
+      const name = errorName(err);
+      reportError('camera', cameraErrorMessage(name), name || undefined);
+    } finally {
+      cameraBusyRef.current = false;
+    }
+  }, [reportError, turnCameraOff]);
+
   const toggleExpanded = useCallback(() => {
     setState(prev => ({ ...prev, expanded: !prev.expanded }));
   }, []);
@@ -550,8 +745,27 @@ export function useHuddle(enabled: boolean) {
     peers: peersRef.current,
   }), []);
 
+  // What the call shows in place of the timer, read from the peers and the timer's clock (not from render time).
+  const connection: CallConnection = state.active && state.joinedAt !== null
+    ? callConnection({ selfId: selfUserId, participants: state.participants, links, joinedAt: state.joinedAt, now: state.now })
+    : 'connected';
+
+  // Other people whose camera is on and playing. mediaVersion changes whenever one of their tracks does.
+  const remoteVideos = useMemo(() => {
+    const videos = new Map<string, MediaStream>();
+    for (const [userId, remoteStream] of remoteStreams) {
+      if (hasLiveVideo(remoteStream)) videos.set(userId, remoteStream);
+    }
+    return videos;
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [remoteStreams, mediaVersion]);
+
   return {
     ...state,
+    connection,
+    localVideo,
+    remoteVideos,
+    toggleCamera,
     busy,
     error,
     activeHuddles,

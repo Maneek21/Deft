@@ -52,6 +52,30 @@ const TASKS: { id: Task; label: string; description: string }[] = [
   { id: 'extract', label: 'Extract', description: 'Structured output — task fields, dates, citations.' },
 ];
 
+const STANDARD_PROVIDER_URLS: Record<Exclude<Provider, 'ollama'>, string> = {
+  anthropic: 'https://api.anthropic.com',
+  openai: 'https://api.openai.com/v1',
+  openrouter: 'https://openrouter.ai/api/v1',
+};
+
+const PROVIDER_LABELS: Record<Provider, string> = {
+  anthropic: 'Anthropic',
+  openai: 'OpenAI',
+  openrouter: 'OpenRouter',
+  ollama: 'Ollama',
+};
+
+function onPageReasonText(reason: string): string {
+  return reason.replace(/Add one in Settings → AI\.$/, 'Add one under Providers.');
+}
+
+function isCustomRouteAddress(provider: Provider, baseUrl?: string | null): boolean {
+  if (provider === 'ollama') return false;
+  const trimmed = typeof baseUrl === 'string' ? baseUrl.trim().replace(/\/+$/u, '').toLowerCase() : '';
+  if (!trimmed) return false;
+  return trimmed !== STANDARD_PROVIDER_URLS[provider];
+}
+
 export default function AISettingsPage() {
   const { user, org } = useAuth();
   const [cfg, setCfg] = useState<AIConfig | null>(null);
@@ -155,6 +179,28 @@ export default function AISettingsPage() {
               features wake up after you configure any supported provider.
             </div>
           )}
+          {cfg.has_provider && (() => {
+            const reasonIssue = cfg.reason_provider && !cfg.reason_provider.ready && cfg.reason_provider.reason
+              ? onPageReasonText(cfg.reason_provider.reason)
+              : undefined;
+            const customKeyMissing = !cfg.hosted ? TASKS.find((t) => {
+              const r = cfg.ai_models[t.id];
+              return r && isCustomRouteAddress(r.provider, r.baseUrl) && !cfg.api_keys[r.provider]?.configured;
+            }) : undefined;
+            const notice = reasonIssue ?? (customKeyMissing
+              ? `This ${PROVIDER_LABELS[cfg.ai_models[customKeyMissing.id]!.provider]} route uses a custom address, so it needs a workspace API key. Add one under Providers.`
+              : undefined);
+            if (!notice) return null;
+            return (
+              <div
+                role="status"
+                className="mt-3 p-3 rounded-lg text-sm leading-relaxed"
+                style={{ background: 'rgba(245,158,11,0.10)', border: '1px solid rgba(245,158,11,0.25)', color: 'var(--foreground-secondary)' }}
+              >
+                {notice}
+              </div>
+            );
+          })()}
         </div>
 
         {error && (
@@ -532,8 +578,17 @@ function ModelRouteCard({
             {description}
           </p>
           <p className="text-[11px] mt-1 font-mono break-words" style={{ color: current ? 'var(--foreground-secondary)' : 'var(--muted)' }}>
-            {current ? `${current.provider} · ${current.model}${current.reasoning_effort ? ` · ${current.reasoning_effort} reasoning` : ''}` : task === 'reason' && cfg.reason_provider ? `Default · ${cfg.reason_provider.provider} · ${cfg.reason_provider.model}${cfg.reason_provider.ready ? '' : ' · unavailable'}` : 'Default — uses the first configured provider'}
+            {current ? `${current.provider} · ${current.model}${current.reasoning_effort ? ` · ${current.reasoning_effort} reasoning` : ''}${current.baseUrl ? ` · ${current.baseUrl}` : ''}` : task === 'reason' && cfg.reason_provider ? `Default · ${cfg.reason_provider.provider} · ${cfg.reason_provider.model}${cfg.reason_provider.ready ? '' : ' · unavailable'}` : 'Default — uses the first configured provider'}
           </p>
+          {task === 'reason' && cfg.reason_provider && !cfg.reason_provider.ready && cfg.reason_provider.reason ? (
+            <p className="text-xs mt-1 leading-snug" style={{ color: 'var(--warning, #f59e0b)' }}>
+              {onPageReasonText(cfg.reason_provider.reason)}
+            </p>
+          ) : !cfg.hosted && current && isCustomRouteAddress(current.provider, current.baseUrl) && !cfg.api_keys[current.provider]?.configured ? (
+            <p className="text-xs mt-1 leading-snug" style={{ color: 'var(--warning, #f59e0b)' }}>
+              This {PROVIDER_LABELS[current.provider]} route uses a custom address, so it needs a workspace API key. Add one under Providers.
+            </p>
+          ) : null}
         </div>
         {!editing && (
           <div className="flex gap-2 flex-shrink-0">
@@ -781,7 +836,7 @@ function EmbedSection({ cfg, onSaved }: { cfg: AIConfig; onSaved: () => Promise<
             style={{ background: 'var(--surface)', border: '1px solid var(--border)', color: 'var(--foreground)' }}
           />
           <p className="text-[11px] mt-1 leading-snug" style={{ color: 'var(--muted)' }}>
-            Point at any OpenAI-compatible server (LM Studio, vllm, llama.cpp server) for fully local embeddings.
+            Point at any OpenAI-compatible server (LM Studio, vllm, llama.cpp server) for fully local embeddings. Custom addresses use the workspace OpenAI key from Providers (or no key when your server needs none).
           </p>
         </div>
         )}
