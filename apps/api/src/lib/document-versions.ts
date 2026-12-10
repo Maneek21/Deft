@@ -92,7 +92,16 @@ import type { PgTransactionConfig } from 'drizzle-orm/pg-core';
 import * as Y from 'yjs';
 import { documentAttachments, documents, documentVersions, type DocumentVersionKind } from '@deft/db/documents';
 import { auditLog, orgMembers, users } from '@deft/db/schema';
-import { applyJsonToYDoc, EMPTY_DOCUMENT, ensureBlockIds, yDocToJson } from '@deft/doc-schema';
+import { applyJsonToYDoc, EMPTY_DOCUMENT, ensureBlockIds, withoutFileImageSources, yDocToJson } from '@deft/doc-schema';
+import {
+  applySnapshotToYDoc,
+  evaluateSheet,
+  SHEET_LIMITS,
+  yDocToSnapshot,
+  type SheetSnapshotV1,
+  type SheetVersionEnvelopeV1,
+} from '@deft/sheet-schema';
+import { readCurrentSheet } from './sheets.js';
 import { onDocumentStored, type DocumentStoredEvent, type JSONContent } from '../collab/persistence.js';
 import { readCurrentDocument } from '../collab/server.js';
 import { db } from './db.js';
@@ -202,14 +211,24 @@ function jsonOfState(state: Uint8Array): JSONContent | null {
  * accepted edit included; the stored copy when that state holds content
  * outside the schema. 404 when the row isn't in `orgId`. Checks no access.
  */
+function isSheetVersionEnvelope(value: unknown): value is SheetVersionEnvelopeV1 {
+  return typeof value === 'object' && value !== null && (value as { format?: unknown }).format === 'sheet.v1';
+}
+
 export async function currentDocumentJson(orgId: string, documentId: string, x: Executor = db): Promise<JSONContent> {
+  const [meta] = await x.select({ kind: documents.kind, content_json: documents.content_json }).from(documents)
+    .where(and(eq(documents.id, documentId), eq(documents.org_id, orgId))).limit(1);
+  if (!meta) throw notFound();
+  if (meta.kind === 'spreadsheet') {
+    const sheet = await readCurrentSheet(orgId, documentId, x);
+    if (!sheet) throw notFound();
+    const envelope: SheetVersionEnvelopeV1 = { format: 'sheet.v1', sheet: sheet.snapshot };
+    return envelope as unknown as JSONContent;
+  }
   const state = await readCurrentDocument(documentId, orgId, x);
   const json = state ? jsonOfState(state) : null;
   if (json) return json;
-  const [stored] = await x.select({ content_json: documents.content_json }).from(documents)
-    .where(and(eq(documents.id, documentId), eq(documents.org_id, orgId))).limit(1);
-  if (!stored) throw notFound();
-  return stored.content_json as JSONContent;
+  return meta.content_json as JSONContent;
 }
 
 /** The file ids the document's content uses: every image's `fileId`, at any depth. */
@@ -252,10 +271,17 @@ export type CreateVersionInput = {
 /** The version's title (the override, else the document's), and its content as `i` names it (the header): `json`, else `ydoc`'s, else the current content. */
 async function versionSource(x: Executor, i: CreateVersionInput): Promise<{ title: string | null; json: JSONContent }> {
   const where = and(eq(documents.id, i.documentId), eq(documents.org_id, i.orgId));
-  const [found] = await x.select({ title: documents.title }).from(documents).where(where).limit(1);
+  const [found] = await x.select({ title: documents.title, kind: documents.kind }).from(documents).where(where).limit(1);
   if (!found) throw notFound();
   const row = { title: i.title !== undefined ? i.title : found.title };
   if (i.json !== undefined) return { title: row.title, json: i.json };
+  if (found.kind === 'spreadsheet') {
+    if (i.ydoc !== undefined) {
+      const envelope: SheetVersionEnvelopeV1 = { format: 'sheet.v1', sheet: yDocToSnapshot(i.ydoc) };
+      return { title: row.title, json: envelope as unknown as JSONContent };
+    }
+    return { title: row.title, json: await currentDocumentJson(i.orgId, i.documentId, x) };
+  }
   if (i.ydoc !== undefined) return { title: row.title, json: ensureBlockIds(yDocToJson(i.ydoc)) };
   // The live state, every accepted edit included; the stored copy only when that state holds content outside the schema.
   // Through `x`: inside nameVersion's transaction, a second pool connection could wait behind the transactions holding them all.
@@ -268,7 +294,10 @@ async function versionSource(x: Executor, i: CreateVersionInput): Promise<{ titl
 }
 
 async function insertVersion(x: Executor, i: CreateVersionInput): Promise<{ id: string }> {
-  const { title, json } = await versionSource(x, i);
+  const source = await versionSource(x, i);
+  const title = source.title;
+  // Live state is canonical already; stored JSON from before the normaliser may still hold an image src.
+  const json = withoutFileImageSources(source.json);
   const text = JSON.stringify(json);
   const isAgentAction = i.kind === 'agent' && Boolean(i.actionId);
   const insert = x.insert(documentVersions).values({
@@ -352,11 +381,15 @@ async function saveAutomaticVersion(e: DocumentStoredEvent): Promise<void> {
     gt(documentVersions.created_at, new Date(now.getTime() - AUTO_VERSION_EVERY_MS)),
   )).limit(1);
   if (recent) return;
-  if (await newestVersionHolds(db, e.orgId, e.documentId, e.json)) return;
+  const versionJson: JSONContent = e.kind === 'spreadsheet'
+    ? (e.sheetSnapshot ? ({ format: 'sheet.v1', sheet: e.sheetSnapshot } as unknown as JSONContent) : null!)
+    : e.json;
+  if (!versionJson) return;
+  if (await newestVersionHolds(db, e.orgId, e.documentId, versionJson)) return;
   await insertVersion(db, {
     orgId: e.orgId, documentId: e.documentId, kind: 'auto', createdBy: e.editorIds[0] ?? null, agentUserId: e.agentUserIds[0] ?? null,
     editDetails: { editor_ids: e.editorIds, agent_user_ids: e.agentUserIds, action_ids: e.actionIds },
-    json: e.json, createdAt: now,
+    json: versionJson, createdAt: now,
   });
 }
 
@@ -381,6 +414,7 @@ async function setInCurrent(x: Executor, orgId: string, documentId: string, json
  * latest content.
  */
 async function syncAttachmentsInCurrent(e: DocumentStoredEvent): Promise<void> {
+  if (e.kind === 'spreadsheet') return;
   try {
     await reconcileDocumentAttachments(e.orgId, e.documentId);
     return;
@@ -539,12 +573,31 @@ export async function getVersion(i: { orgId: string; userId: string; documentId:
 > {
   return db.transaction(async (tx) => {
     await assertHistoryAccess(tx, i.orgId, i.userId, i.documentId, true);
-    const [found] = await tx.select({ ...summaryColumns, ...creditColumns, content_json: documentVersions.content_json }).from(documentVersions).where(and(
+    const [found] = await tx.select({
+      ...summaryColumns,
+      ...creditColumns,
+      content_json: documentVersions.content_json,
+      content_removed_at: documentVersions.content_removed_at,
+    }).from(documentVersions).where(and(
       eq(documentVersions.org_id, i.orgId), eq(documentVersions.document_id, i.documentId), eq(documentVersions.id, i.versionId),
     )).limit(1);
     if (!found) throw versionNotFound();
-    const [row] = await creditedFor<VersionSummary & { content_json: unknown }>(tx, i.orgId, i.userId, [found]);
-    return { ...row!, content_json: row!.content_json as JSONContent };
+    const { content_removed_at: removedAt, ...creditable } = found;
+    const [row] = await creditedFor<VersionSummary & { content_json: unknown }>(tx, i.orgId, i.userId, [creditable]);
+    const raw = row!.content_json;
+    // Check removal BEFORE attempting formula evaluation (spec §5).
+    if (removedAt !== null || (isSheetVersionEnvelope(raw) && raw.removed === true)) {
+      const safeContent = isSheetVersionEnvelope(raw)
+        ? ({ format: 'sheet.v1', removed: true } satisfies SheetVersionEnvelopeV1 as unknown as JSONContent)
+        : (raw as JSONContent);
+      return { ...row!, content_json: safeContent };
+    }
+    if (isSheetVersionEnvelope(raw) && !raw.removed) {
+      const computed = evaluateSheet(raw.sheet, { maxDurationMs: SHEET_LIMITS.maxServerEvalMs });
+      return { ...row!, content_json: ({ format: 'sheet.v1', sheet: raw.sheet, computed }) as unknown as JSONContent };
+    }
+    // A version saved before withoutFileImageSources may still hold a file image's src: never handed out.
+    return { ...row!, content_json: withoutFileImageSources(raw as JSONContent) };
   }, READ_SNAPSHOT);
 }
 
@@ -584,9 +637,14 @@ export async function removeVersionContent(i: { orgId: string; userId: string; d
       .where(where).for('update');
     if (!version) throw versionNotFound();
     if (version.removedAt) throw new DocumentRefusal(409, 'VERSION_CONTENT_REMOVED', 'This version’s content was already removed from history');
+    const [docKindRow] = await tx.select({ kind: documents.kind }).from(documents)
+      .where(and(eq(documents.id, i.documentId), eq(documents.org_id, i.orgId))).limit(1);
+    const removedPayload = docKindRow?.kind === 'spreadsheet'
+      ? ({ format: 'sheet.v1', removed: true } satisfies SheetVersionEnvelopeV1)
+      : EMPTY_DOCUMENT;
     const at = versionClock();
     await tx.update(documentVersions).set({
-      content_json: EMPTY_DOCUMENT, ydoc_state: null, edit_details: null, size_bytes: Buffer.byteLength(JSON.stringify(EMPTY_DOCUMENT), 'utf8'),
+      content_json: removedPayload, ydoc_state: null, edit_details: null, size_bytes: Buffer.byteLength(JSON.stringify(removedPayload), 'utf8'),
       content_removed_at: at, content_removed_by: i.userId,
     }).where(where);
     await tx.insert(auditLog).values({
@@ -654,7 +712,18 @@ export async function restoreVersion(i: { orgId: string; documentId: string; ver
   if (version.kind === 'moved' && await isSplitNoteDocument(i.orgId, i.documentId)) {
     throw new DocumentRefusal(409, 'SPLIT_HISTORY', 'This note was split into pages when it moved. Earlier versions can be viewed and copied, not restored.');
   }
-  const json = version.content_json as JSONContent;
+  const rawVersionContent = version.content_json;
+  if (isSheetVersionEnvelope(rawVersionContent) && rawVersionContent.removed === true) {
+    throw new DocumentRefusal(409, 'VERSION_CONTENT_REMOVED', 'This version’s content was removed from history and cannot be restored');
+  }
+  const [docMeta] = await db.select({ kind: documents.kind }).from(documents)
+    .where(and(eq(documents.id, i.documentId), eq(documents.org_id, i.orgId))).limit(1);
+  if (!docMeta) throw notFound();
+  const sheetVersion = isSheetVersionEnvelope(rawVersionContent) && !rawVersionContent.removed ? rawVersionContent : null;
+  if ((docMeta.kind === 'spreadsheet') !== Boolean(sheetVersion)) {
+    throw new DocumentRefusal(409, 'INVALID_CONTENT', 'This version’s format does not match the document');
+  }
+  const json = rawVersionContent as JSONContent;
 
   const outcome: { versionId: string | null; titleChanged: boolean } = { versionId: null, titleChanged: false };
   await whileRestoring(i.orgId, i.documentId, () => writeDocument({
@@ -664,19 +733,29 @@ export async function restoreVersion(i: { orgId: string; documentId: string; ver
     reason: 'restore',
     mutate: (doc) => {
       try {
-        applyJsonToYDoc(doc, json);
+        if (sheetVersion) {
+          applySnapshotToYDoc(doc, sheetVersion.sheet as SheetSnapshotV1);
+        } else {
+          applyJsonToYDoc(doc, json);
+        }
       } catch {
         // The version holds a node or mark the schema no longer has.
         throw new DocumentWriteRefused('INVALID_CONTENT');
       }
     },
     // The history and the title commit with the content, or not at all.
-    inTransaction: async (tx, { beforeJson, afterJson }) => {
+    inTransaction: async (tx, { beforeJson, afterJson, beforeSheet, afterSheet }) => {
       const at = versionClock();
-      if (beforeJson && !(await newestVersionHolds(tx, i.orgId, i.documentId, beforeJson))) {
+      const beforePayload: JSONContent | null = sheetVersion
+        ? (beforeSheet ? ({ format: 'sheet.v1', sheet: beforeSheet } as unknown as JSONContent) : null)
+        : beforeJson;
+      const afterPayload: JSONContent = sheetVersion && afterSheet
+        ? ({ format: 'sheet.v1', sheet: afterSheet } as unknown as JSONContent)
+        : afterJson;
+      if (beforePayload && !(await newestVersionHolds(tx, i.orgId, i.documentId, beforePayload))) {
         await insertVersion(tx, {
           orgId: i.orgId, documentId: i.documentId, kind: 'restore', name: beforeRestoreVersionName(version.created_at), createdBy: null,
-          editDetails: { before_restore_of: version.id }, json: beforeJson, createdAt: new Date(at.getTime() - 1),
+          editDetails: { before_restore_of: version.id }, json: beforePayload, createdAt: new Date(at.getTime() - 1),
         });
       }
       if (version.title !== null) {
@@ -687,7 +766,7 @@ export async function restoreVersion(i: { orgId: string; documentId: string; ver
       }
       const created = await insertVersion(tx, {
         orgId: i.orgId, documentId: i.documentId, kind: 'restore', name: restoredVersionName(version.created_at), createdBy: i.userId,
-        editDetails: { restored_version_id: version.id }, json: afterJson, createdAt: at,
+        editDetails: { restored_version_id: version.id }, json: afterPayload, createdAt: at,
       });
       outcome.versionId = created.id;
     },

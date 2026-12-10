@@ -23,6 +23,7 @@ const DRIVE_TABLES = [
   'document_comments',
   'document_event_links',
   'document_shares',
+  'document_spreadsheets',
   'document_suggestions',
   'document_user_settings',
   'document_versions',
@@ -95,7 +96,7 @@ before(async () => {
 after(async () => {
   const orgIds = [orgA, orgB];
   for (const table of ['document_access_requests', 'document_comment_replies', 'document_comments', 'document_block_authors', 'document_suggestions', 'agent_actions', 'document_user_settings', 'document_event_links', 'document_shares', 'drive_members',
-    'document_versions', 'document_attachments', 'doc_favorites', 'note_document_map', 'documents', 'doc_folders', 'drives', 'events', 'spaces', 'org_members']) {
+    'document_versions', 'document_attachments', 'doc_favorites', 'note_document_map', 'document_spreadsheets', 'documents', 'doc_folders', 'drives', 'events', 'spaces', 'org_members']) {
     await client.query(`DELETE FROM ${table} WHERE org_id = ANY($1)`, [orgIds]);
   }
   await client.query('DELETE FROM users WHERE id = ANY($1)', [[alice, bob, carol]]);
@@ -115,7 +116,7 @@ test('the Drizzle mirror matches every column the upgrade creates', async () => 
     documentsSchema.documentAttachments, documentsSchema.docFavorites, documentsSchema.noteDocumentMap, documentsSchema.drivesMoveRuns,
     documentsSchema.documentEventLinks, documentsSchema.documentUserSettings, documentsSchema.documentSuggestions,
     documentsSchema.documentComments, documentsSchema.documentCommentReplies, documentsSchema.documentBlockAuthors,
-    documentsSchema.documentAccessRequests];
+    documentsSchema.documentAccessRequests, documentsSchema.documentSpreadsheets];
   const sqlType = (type: string) => (type === 'timestamp' ? 'timestamp without time zone' : type);
   const mirrored = mirrors.map(getTableConfig);
   assert.deepEqual(mirrored.map((table) => table.name).sort(), DRIVE_TABLES);
@@ -437,6 +438,7 @@ const DEFINITIONS: Record<string, { constraints: string; indexes: string }> = {
       'CREATE UNIQUE INDEX documents_org_drive_id_key ON public.documents USING btree (org_id, drive_id, id)',
       'CREATE INDEX documents_org_drive_live_idx ON public.documents USING btree (org_id, drive_id) WHERE (NOT is_deleted)',
       'CREATE UNIQUE INDEX documents_org_id_id_key ON public.documents USING btree (org_id, id)',
+      'CREATE INDEX documents_org_kind_live_idx ON public.documents USING btree (org_id, kind) WHERE (is_deleted IS FALSE)',
       'CREATE INDEX documents_parent_idx ON public.documents USING btree (parent_document_id)',
       'CREATE INDEX documents_search_idx ON public.documents USING gin (search_vector)',
     ].join(' | '),
@@ -533,6 +535,19 @@ const DEFINITIONS: Record<string, { constraints: string; indexes: string }> = {
       "CREATE UNIQUE INDEX document_access_requests_pending_key ON public.document_access_requests USING btree (org_id, document_id, requester_user_id) WHERE (status = 'pending'::text)",
       'CREATE INDEX document_access_requests_requester_idx ON public.document_access_requests USING btree (org_id, requester_user_id, created_at)',
     ].join(' | '),
+  },
+  document_spreadsheets: {
+    constraints: [
+      'document_spreadsheets_col_count_check: CHECK ((col_count >= 0))',
+      'document_spreadsheets_computed_revision_check: CHECK ((computed_revision >= 0))',
+      'document_spreadsheets_document_fk: FOREIGN KEY (org_id, document_id) REFERENCES documents(org_id, id)',
+      'document_spreadsheets_format_version_check: CHECK ((format_version >= 1))',
+      'document_spreadsheets_org_id_fkey: FOREIGN KEY (org_id) REFERENCES orgs(id)',
+      'document_spreadsheets_populated_cell_count_check: CHECK ((populated_cell_count >= 0))',
+      'document_spreadsheets_row_count_check: CHECK ((row_count >= 0))',
+      'document_spreadsheets_size_bytes_check: CHECK ((size_bytes >= 0))',
+    ].join(' | '),
+    indexes: 'CREATE UNIQUE INDEX document_spreadsheets_org_doc_key ON public.document_spreadsheets USING btree (org_id, document_id)',
   },
   document_shares: {
     constraints: [

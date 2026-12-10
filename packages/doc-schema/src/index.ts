@@ -13,6 +13,8 @@ export {
   applyJsonToYDoc,
   jsonToText,
   jsonToYDoc,
+  removeFileImageSources,
+  withoutFileImageSources,
   yDocToJson,
 } from './convert';
 export { htmlToJson, jsonToHtml } from './html';

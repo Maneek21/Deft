@@ -1466,7 +1466,7 @@ test('fix round 2 (I4 a): a workspace or chat note_create goes through document_
   // No public schema gained a placement argument.
   const schemas = buildHumanToolSchemas(toolSchemas as unknown as Array<Record<string, unknown>>);
   const create = schemas.find((schema) => schema.name === 'document_create') as any;
-  assert.deepEqual(Object.keys(create.inputSchema.properties).sort(), ['drive_id', 'folder_id', 'idempotency_key', 'markdown', 'parent_document_id', 'title']);
+  assert.deepEqual(Object.keys(create.inputSchema.properties).sort(), ['columns', 'drive_id', 'folder_id', 'idempotency_key', 'initial_rows', 'kind', 'markdown', 'parent_document_id', 'title']);
 });
 
 test('fix round 2 (I4 b): note_list with no query lists, through document_search\'s helper, the recent documents the person can open', { skip }, async () => {

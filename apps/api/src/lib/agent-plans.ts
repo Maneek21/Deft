@@ -278,7 +278,7 @@ function referencedStepIds(value: unknown, found = new Set<string>()): Set<strin
 /** The text fields of each document-writing step tool. */
 const DOCUMENT_TEXT_FIELDS: Readonly<Record<string, readonly string[]>> = {
   create_note: ['title', 'content'],
-  create_document: ['title', 'markdown'],
+  create_document: ['title', 'markdown', 'columns', 'initial_rows'],
   write_canvas: ['title', 'content'],
 };
 

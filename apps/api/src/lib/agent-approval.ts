@@ -131,6 +131,7 @@ export const TOOL_APPROVAL_TIERS: Record<string, ApprovalTier> = {
   // suggestion only its asker reviews. Background work never edits.
   create_document: 'quick',
   edit_document: 'quick',
+  write_sheet_cells: 'quick',
   // S1: a comment as the asker (or the employee itself), who needs comment
   // access or above. Conservative trust asks; Standard and Autonomous run it.
   comment_on_document: 'quick',

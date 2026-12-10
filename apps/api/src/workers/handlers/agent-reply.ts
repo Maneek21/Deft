@@ -317,6 +317,39 @@ function isRecord(value: unknown): value is Record<string, any> {
   return Boolean(value && typeof value === 'object' && !Array.isArray(value));
 }
 
+/**
+ * R guard (c): an edit links `existing_action_id` (the suggestion its call
+ * already made) only when that action is this request's own: pending, in this
+ * workspace, the asker's, made in this conversation for this triggering
+ * message (the claim row records both; a linked action carries its reply's
+ * message instead, so it is never linked twice), by the same agent, and the
+ * same kind of action on the same document.
+ */
+async function pendingEditLinkIsOwn(
+  orgId: string,
+  userId: string,
+  conversationId: string,
+  requestMessageId: string | null,
+  action: { action?: unknown; existing_action_id?: unknown; agent_employee_id?: unknown },
+  documentId: string,
+): Promise<boolean> {
+  const id = action.existing_action_id;
+  if (typeof id !== 'string' || !id || !requestMessageId || !documentId) return false;
+  const agentEmployeeId = typeof action.agent_employee_id === 'string' && action.agent_employee_id ? action.agent_employee_id : null;
+  const [row] = await db.select({ id: agentActions.id }).from(agentActions).where(and(
+    eq(agentActions.id, id),
+    eq(agentActions.org_id, orgId),
+    eq(agentActions.user_id, userId),
+    eq(agentActions.approval_status, 'pending'),
+    eq(agentActions.conversation_id, conversationId),
+    eq(agentActions.message_id, requestMessageId),
+    eq(agentActions.action, String(action.action ?? '')),
+    sql`${agentActions.params}->>'document_id' = ${documentId}`,
+    agentEmployeeId ? eq(agentActions.agent_employee_id, agentEmployeeId) : sql`${agentActions.agent_employee_id} IS NULL`,
+  )).limit(1);
+  return Boolean(row);
+}
+
 export async function resolvePendingActionTargets(
   orgId: string,
   userId: string,
@@ -325,6 +358,13 @@ export async function resolvePendingActionTargets(
   userRequest = '',
   /** The source conversation's readers (defty-audience.ts). */
   audience?: DeftyAudience | null,
+  /**
+   * The request this run answers: its triggering message, which an edit's
+   * claim row records (agent-document-write-tools.ts claimEditRequest). An
+   * edit that links an existing action is kept only when that action is this
+   * request's own (pendingEditLinkIsOwn); without it, none is.
+   */
+  run?: { requestMessageId: string } | null,
 ): Promise<{ actions: any[]; warnings: string[] }> {
   const resolvedActions: any[] = [];
   const warnings: string[] = [];
@@ -598,7 +638,21 @@ export async function resolvePendingActionTargets(
         warnings.push(EDIT_REFUSAL_COPY.asker_cannot_edit);
         continue;
       }
-      resolvedActions.push({ ...action, params: { ...documentEditActionParams(action.params), ops: action.params.ops } });
+      // R (8 Dec): a sheet edit carries `sheetOps`, a document edit `ops`
+      // (agent-document-write-tools.ts queue); persistAgentReplyWithActions
+      // makes the suggestion from whichever the edit has.
+      const editParams = {
+        ...documentEditActionParams(action.params),
+        ...(action.params.ops !== undefined ? { ops: action.params.ops } : {}),
+        ...(action.params.sheetOps !== undefined ? { sheetOps: action.params.sheetOps } : {}),
+      };
+      if (action.existing_action_id !== undefined
+        && !(await pendingEditLinkIsOwn(orgId, userId, sourceSpaceId, run?.requestMessageId ?? null, action, documentId))) {
+        // Not this request's own pending edit: dropped, never linked to this reply.
+        warnings.push('I could not attach that edit suggestion to this reply.');
+        continue;
+      }
+      resolvedActions.push({ ...action, params: editParams });
       continue;
     }
 
@@ -2219,7 +2273,7 @@ async function processAgentReply(job: JobData, agentUserId: string, dependencies
     const validatedPendingActions: any[] = [];
     const proposalValidationWarnings: string[] = [...(compiledActionDraft?.warnings ?? [])];
     // Resolve an omitted project before schema validation requires its name.
-    const resolvedPendingActions = await resolvePendingActionTargets(orgId, userId, spaceId, pendingActionsWithProvenance, promptContent, audience);
+    const resolvedPendingActions = await resolvePendingActionTargets(orgId, userId, spaceId, pendingActionsWithProvenance, promptContent, audience, { requestMessageId });
     for (const action of resolvedPendingActions.actions) {
       const validation = validateRegisteredProposalAction(action);
       if (validation.ok) validatedPendingActions.push(action);

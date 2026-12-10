@@ -64,7 +64,8 @@ export function settledDocumentDraftParamsSql(): SQL {
     'summary', ${SETTLED_DOCUMENT_DRAFT_SUMMARY}::text,
     'drive_id', ${id('drive_id')}, 'folder_id', ${id('folder_id')}, 'parent_document_id', ${id('parent_document_id')},
     'source_message_id', ${id('source_message_id')},
-    'title', ${text('title')}, 'markdown', ${text('markdown')}))
+    'title', ${text('title')}, 'markdown', ${text('markdown')},
+    'columns', ${text('columns')}, 'initial_rows', ${text('initial_rows')}))
   ELSE ${params} END)`;
 }
 
@@ -73,7 +74,7 @@ export function settledDocumentDraftParamsSql(): SQL {
  * draft, and the note and canvas aliases (F15), with their text fields.
  */
 const DOCUMENT_TEXT_ACTIONS: Readonly<Record<string, readonly string[]>> = {
-  create_document: ['title', 'markdown'],
+  create_document: ['title', 'markdown', 'columns', 'initial_rows'],
   create_note: ['title', 'content'],
   write_canvas: ['title', 'content'],
 };
