@@ -7,7 +7,6 @@ import {
   agentActions,
   agentEmployees,
   icsSubscriptions,
-  notes,
   orgMembers,
   projects,
   spaceMembers,
@@ -28,9 +27,11 @@ import { OrgMembershipError, requireOrgAdminOrOwner } from '../lib/org-membershi
 import type { AuthUser } from '../middleware/auth.js';
 import { canSeePerson, emailFor, peopleViewer, personVisibleSql, visiblePersonIds } from '../lib/people-visibility.js';
 import { visibleTaskSql } from '../lib/task-visibility.js';
+import { documents } from '@deft/db/documents';
+import { visibleDocumentCondition } from '../lib/document-access.js';
+import { mappedTargetId, mappedTargetIds } from '../lib/legacy-notes.js';
 import { calendarDayInZone, resolveViewerTimezone } from '../lib/task-dates.js';
 import { projectHiddenFromGuestSql, visibleProjectSql } from '../lib/project-visibility.js';
-import { visibleNoteCondition } from '../lib/note-visibility.js';
 import { visibleWikiPageCondition } from '../lib/wiki-visibility.js';
 
 export const teamRoutes = new Hono();
@@ -38,6 +39,10 @@ export const teamRoutes = new Hono();
 const HANDLE_REGEX = /^[a-z0-9][a-z0-9-]*[a-z0-9]$|^[a-z0-9]$/;
 const TEAM_ROLES = ['lead', 'member', 'viewer'] as const;
 const TEAM_VISIBILITIES = ['private', 'org'] as const;
+/** `team_resource_type` labels that only upgrade SQL adds (0.3.0-preview.155).
+ * schema.ts's enum is part of the fresh-install fingerprint and stays as it
+ * is, the same way lib/notification-types.ts widens notification types. */
+const UPGRADE_RESOURCE_TYPES = ['document'] as const;
 const RESOURCE_TYPES = [
   'space',
   'project',
@@ -46,6 +51,7 @@ const RESOURCE_TYPES = [
   'calendar_feed',
   'task_template',
   'agent_employee',
+  ...UPGRADE_RESOURCE_TYPES,
 ] as const;
 
 const teamRoleSchema = z.enum(TEAM_ROLES);
@@ -86,6 +92,13 @@ const resourceSchema = z.object({
 
 type TeamRow = typeof teams.$inferSelect;
 type ResourceType = (typeof RESOURCE_TYPES)[number];
+type StoredResourceType = (typeof teamResources.$inferSelect)['resource_type'];
+
+/** The one sanctioned cast from the widened list to the stored Drizzle type.
+ * Every value is a real label of the database enum. */
+function asStoredResourceType(type: ResourceType): StoredResourceType {
+  return type as StoredResourceType;
+}
 
 function forbidden(c: Context, err: unknown) {
   if (err instanceof OrgMembershipError) {
@@ -181,7 +194,30 @@ async function validateActiveOrgUsers(orgId: string, userIds: string[]) {
   return userIds.every((id) => active.has(id));
 }
 
-/** `viewerId`, when given, must be able to see a note (lib/note-visibility.ts); a hidden note answers like a missing one. */
+/**
+ * The document `id` of `orgId`: live, and, with `viewerId`, one they can
+ * open (lib/document-access.ts). A hidden document answers like a missing one.
+ */
+async function documentInOrg(orgId: string, id: string, viewerId?: string): Promise<boolean> {
+  const [row] = await db.select({ id: documents.id }).from(documents).where(and(
+    eq(documents.id, id),
+    viewerId ? visibleDocumentCondition(viewerId, orgId) : and(eq(documents.org_id, orgId), eq(documents.is_deleted, false)),
+  )).limit(1);
+  return Boolean(row);
+}
+
+/**
+ * The resource a link names, as it is stored: an old note id is the
+ * document it moved to (F15), as the notes move rewrote every note link.
+ * Null for a note that never moved.
+ */
+async function storedResource(orgId: string, type: ResourceType, id: string): Promise<{ type: ResourceType; id: string } | null> {
+  if (type !== 'note') return { type, id };
+  const documentId = await mappedTargetId(orgId, 'note', id);
+  return documentId ? { type: 'document', id: documentId } : null;
+}
+
+/** `viewerId`, when given, must be able to open a document (lib/document-access.ts); a hidden one answers like a missing one. */
 async function resourceBelongsToOrg(orgId: string, type: ResourceType, id: string, viewerId?: string) {
   switch (type) {
     case 'space': {
@@ -211,17 +247,9 @@ async function resourceBelongsToOrg(orgId: string, type: ResourceType, id: strin
       return Boolean(row);
     }
     case 'note': {
-      const [row] = await db
-        .select({ id: notes.id })
-        .from(notes)
-        .where(and(
-          eq(notes.org_id, orgId),
-          eq(notes.id, id),
-          eq(notes.is_deleted, false),
-          viewerId ? visibleNoteCondition(viewerId) : undefined,
-        ))
-        .limit(1);
-      return Boolean(row);
+      // Notes are documents now: the one it moved to (storedResource).
+      const documentId = await mappedTargetId(orgId, 'note', id);
+      return documentId ? documentInOrg(orgId, documentId, viewerId) : false;
     }
     case 'calendar_feed': {
       const [row] = await db
@@ -247,6 +275,8 @@ async function resourceBelongsToOrg(orgId: string, type: ResourceType, id: strin
         .limit(1);
       return Boolean(row);
     }
+    case 'document':
+      return documentInOrg(orgId, id, viewerId);
   }
 }
 
@@ -277,24 +307,27 @@ async function decorateResourcesForUser(
   const spaceIds = resources
     .filter((resource) => resource.resource_type === 'space')
     .map((resource) => resource.resource_id);
-  const noteIds = resources
+  // A linked document the reader can't open (lib/document-access.ts) keeps
+  // its row, like a restricted space, but not its label. An old note link
+  // (one the notes move hasn't rewritten) stands for its document, and a
+  // note that never moved is hidden. A deleted document can be opened by
+  // nobody, so it is hidden too.
+  const documentLinkIds = resources
+    .filter((resource) => (resource.resource_type as string) === 'document')
+    .map((resource) => resource.resource_id);
+  const noteLinkIds = resources
     .filter((resource) => resource.resource_type === 'note')
     .map((resource) => resource.resource_id);
+  const noteDocuments = await mappedTargetIds(orgId, 'note', noteLinkIds);
+  const linkedDocumentIds = [...new Set([...documentLinkIds, ...noteDocuments.values()])];
+  const openable = new Set(linkedDocumentIds.length === 0 ? [] : (await db
+    .select({ id: documents.id })
+    .from(documents)
+    .where(and(inArray(documents.id, linkedDocumentIds), visibleDocumentCondition(userId, orgId)))).map((row) => row.id));
   const wikiIds = resources
     .filter((resource) => resource.resource_type === 'wiki_page')
     .map((resource) => resource.resource_id);
 
-  // A linked note the reader may not see (lib/note-visibility.ts) keeps its
-  // row, like a restricted space, but not its label. A deleted note keeps
-  // its label, as before.
-  const hiddenNoteIds = new Set(noteIds.length === 0 ? [] : (await db
-    .select({ id: notes.id })
-    .from(notes)
-    .where(and(
-      eq(notes.org_id, orgId),
-      inArray(notes.id, Array.from(new Set(noteIds))),
-      sql`(${visibleNoteCondition(userId)}) IS NOT TRUE`,
-    ))).map((note) => note.id));
   // A linked wiki page the reader may not see (lib/wiki-visibility.ts) is
   // redacted the same way: no label, marked restricted. Use IS NOT TRUE so
   // three-valued SQL NULL (e.g. user_id IS NULL on a space page) still redacts.
@@ -307,13 +340,15 @@ async function decorateResourcesForUser(
       sql`(${visibleWikiPageCondition(userId, orgId)}) IS NOT TRUE`,
     ))).map((page) => page.id));
   const withRestrictedText = (resource: typeof resources[number]) => {
-    if (resource.resource_type === 'note' && hiddenNoteIds.has(resource.resource_id)) {
-      return { ...resource, label: null, access: 'restricted' as const, restricted_reason: 'note_not_visible' };
-    }
     if (resource.resource_type === 'wiki_page' && hiddenWikiIds.has(resource.resource_id)) {
       return { ...resource, label: null, access: 'restricted' as const, restricted_reason: 'wiki_page_not_visible' };
     }
-    return null;
+    const type = resource.resource_type as string;
+    const documentId = type === 'document' ? resource.resource_id : type === 'note' ? noteDocuments.get(resource.resource_id) : undefined;
+    if (type !== 'document' && type !== 'note') return null;
+    if (documentId && openable.has(documentId)) return null;
+    return { ...resource, label: null, access: 'restricted' as const,
+      restricted_reason: type === 'note' ? 'note_not_visible' : 'document_not_visible' };
   };
 
   if (spaceIds.length === 0) {
@@ -575,6 +610,7 @@ async function buildTeamDashboard(viewer: AuthUser, teamId: string, requestedTz?
       linked_spaces: resources.filter((row) => row.resource_type === 'space').length,
       linked_wiki_pages: resources.filter((row) => row.resource_type === 'wiki_page').length,
       linked_notes: resources.filter((row) => row.resource_type === 'note').length,
+      linked_documents: resources.filter((row) => (row.resource_type as string) === 'document').length,
       linked_calendar_feeds: resources.filter((row) => row.resource_type === 'calendar_feed').length,
       linked_agents: resources.filter((row) => row.resource_type === 'agent_employee').length,
       human_members: visibleMembers.filter((row) => row.kind === 'human' && !row.agent_employee_id).length,
@@ -945,7 +981,8 @@ teamRoutes.post('/:id/resources', async (c) => {
   if (!parsed.success) {
     return c.json({ error: 'Invalid resource payload', code: 'VALIDATION_ERROR', details: parsed.error.flatten() }, 400);
   }
-  if (!(await resourceBelongsToOrg(user.org_id, parsed.data.resource_type, parsed.data.resource_id, user.id))) {
+  const resource = await storedResource(user.org_id, parsed.data.resource_type, parsed.data.resource_id);
+  if (!resource || !(await resourceBelongsToOrg(user.org_id, resource.type, resource.id, user.id))) {
     return c.json({ error: 'Resource must belong to this organization', code: 'INVALID_RESOURCE' }, 400);
   }
 
@@ -954,8 +991,8 @@ teamRoutes.post('/:id/resources', async (c) => {
     .values({
       org_id: user.org_id,
       team_id: manager.team.id,
-      resource_type: parsed.data.resource_type,
-      resource_id: parsed.data.resource_id,
+      resource_type: asStoredResourceType(resource.type),
+      resource_id: resource.id,
       label: parsed.data.label ?? null,
       created_by: user.id,
     })
@@ -971,8 +1008,8 @@ teamRoutes.post('/:id/resources', async (c) => {
       and(
         eq(teamResources.org_id, user.org_id),
         eq(teamResources.team_id, manager.team.id),
-        eq(teamResources.resource_type, parsed.data.resource_type),
-        eq(teamResources.resource_id, parsed.data.resource_id),
+        eq(teamResources.resource_type, asStoredResourceType(resource.type)),
+        eq(teamResources.resource_id, resource.id),
       ),
     )
     .limit(1);
@@ -993,7 +1030,7 @@ teamRoutes.delete('/:id/resources/:resourceType/:resourceId', async (c) => {
       and(
         eq(teamResources.org_id, user.org_id),
         eq(teamResources.team_id, manager.team.id),
-        eq(teamResources.resource_type, resourceType.data),
+        eq(teamResources.resource_type, asStoredResourceType(resourceType.data)),
         eq(teamResources.resource_id, c.req.param('resourceId')),
       ),
     )

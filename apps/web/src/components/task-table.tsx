@@ -616,8 +616,8 @@ export function TaskTable({ tasks, projectPrefix, onTaskClick, onTaskPatch, memb
                         onToggleSelect?.(task.id);
                       }}
                       style={{
-                        borderColor: isChecked ? 'var(--accent)' : 'var(--border)',
-                        background: isChecked ? 'var(--accent)' : 'transparent',
+                        borderColor: isChecked ? 'var(--accent-fill)' : 'var(--border)',
+                        background: isChecked ? 'var(--accent-fill)' : 'transparent',
                         transition: 'all 150ms',
                       }}
                     >

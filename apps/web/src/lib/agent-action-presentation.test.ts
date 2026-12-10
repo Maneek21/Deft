@@ -232,3 +232,19 @@ test('canonical proposer takes precedence over MCP transport', () => {
   assert.equal(getAgentActionProposerName({ action: 'task_create', params: {}, source: 'mcp', proposer: 'user' }), 'Workspace user');
   assert.equal(getAgentActionProposerName({ action: 'task_create', params: {}, source: 'mcp', proposer: 'defty' }), 'Defty');
 });
+
+test('DOCS-UI U7: a suggested document edit reads as one, with the review\'s words and no "Action draft"', () => {
+  const presentation = getAgentActionPresentation({
+    action: 'edit_document', params: { document_id: 'doc-1', suggestion_id: 'sug-1', summary: 'Tighten the retry section' },
+    proposer: 'employee', employee_name: 'Hermes', source: 'mcp', created_at: new Date().toISOString(),
+  });
+  assert.equal(presentation.eyebrow, 'Suggested edit');
+  assert.equal(presentation.approveLabel, 'Accept all');
+  assert.equal(presentation.doneLabel, 'Suggested edit accepted');
+  assert.equal(presentation.sourceLabel, '');
+  assert.deepEqual(presentation.chips, []);
+  assert.equal(presentation.title, 'Tighten the retry section');
+  assert.ok(!JSON.stringify(presentation).includes('Action draft'), 'nothing says "Action draft"');
+  // The neutral params a non-requester gets keep the neutral name.
+  assert.equal(getAgentActionPresentation({ action: 'edit_document', params: { summary: 'Document edit' } }).title, 'Document edit');
+});
