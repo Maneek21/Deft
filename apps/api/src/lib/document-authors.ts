@@ -75,6 +75,7 @@ function creditFor(e: DocumentStoredEvent, writeIds: Set<string> | undefined, id
 
 /** Records who wrote each block the store created or changed (the header). Removed blocks keep their rows. */
 export async function recordBlockAuthors(e: DocumentStoredEvent): Promise<void> {
+  if (e.kind === 'spreadsheet') return;
   const before = blockHashes(e.previousJson);
   const after = blockHashes(e.json);
   const writeIds = e.writeBlockIds === undefined ? undefined : new Set(e.writeBlockIds);

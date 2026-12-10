@@ -32,12 +32,14 @@ import {
   visibleDocumentIdSql,
   visibleDriveCondition,
 } from '../src/lib/document-access.js';
-import { breadcrumbChainQuery, driveTreeDocumentsQuery, favoriteDocumentsQuery, recentDocumentsQuery, templateDocumentsQuery } from '../src/lib/documents.js';
+import { breadcrumbChainQuery, driveTreeDocumentsQuery, favoriteDocumentsQuery, recentDocumentsQuery, sharedDocumentsQuery, templateDocumentsQuery } from '../src/lib/documents.js';
+import { favoriteDriveFilesQuery, recentDriveFilesQuery } from '../src/lib/drive-files.js';
 import { documentCardsQuery, fullDriveQuery, postableDocumentsQuery, spaceSharedDocumentsQuery } from '../src/lib/chat-documents.js';
 import { newlyReachedQuery } from '../src/lib/document-shares.js';
 import { accessRequestReviewersQuery } from '../src/lib/document-access-requests.js';
 import { projectLinkedDrivesQuery, targetLinkedDocumentsQuery } from '../src/lib/linked-documents.js';
-import { visibleFilesSql } from '../src/lib/workspace-export/attachments.js';
+import { visibleDriveFileVersionsSql, visibleFilesSql } from '../src/lib/workspace-export/attachments.js';
+import { DRIVE_FILES } from '../src/lib/workspace-export/datasets-drive-files.js';
 import { DRIVES_DOCUMENTS, documentMarkdownQuery } from '../src/lib/workspace-export/datasets-documents.js';
 import type { ExportContext } from '../src/lib/workspace-export/scope.js';
 import { driveListQuery, drivesWithoutManagerQuery } from '../src/lib/drives.js';
@@ -152,7 +154,7 @@ test('the drive list plans within budget', async (t) => {
   });
 });
 
-test('the drive tree and the recent list plan within budget', async (t) => {
+test('the drive tree, the recent list and Drive Home plan within budget', async (t) => {
   if (unavailable) return t.skip(unavailable);
   await withinBudget(t, async (fx) => {
     const { member } = fx.people;
@@ -165,6 +167,10 @@ test('the drive tree and the recent list plan within budget', async (t) => {
       // GET /api/documents/recent and /favorites.
       ['recent documents', recentDocumentsQuery(member, fx.orgId).toSQL()],
       ['favourite documents', favoriteDocumentsQuery(member, fx.orgId).toSQL()],
+      // Drive Home: GET /api/documents/shared, and /api/drive-files/recent and /favorites.
+      ['shared documents', sharedDocumentsQuery(member, fx.orgId).toSQL()],
+      ['recent drive files', recentDriveFilesQuery({ id: member, org_id: fx.orgId }).toSQL()],
+      ['favourite drive files', favoriteDriveFilesQuery({ id: member, org_id: fx.orgId }).toSQL()],
       // GET /api/document-templates: template documents in open drives and My drive (M1).
       ['template documents', templateDocumentsQuery(member, fx.orgId).toSQL()],
       // The breadcrumb's page chain, each page held to the access check (GET /api/documents/:id).
@@ -304,6 +310,10 @@ test('the attention, export and retrieval forms plan within budget', async (t) =
       ['export files (document images)', query(visibleFilesSql(memberExport))],
       // A guest's (F17): only while the file is in a document they can open.
       ['export files (a guest)', query(visibleFilesSql(guestExport))],
+      // The versions of files in drives (upgrade 160), in a statement of their own, and the two datasets naming them.
+      ['export files (drive versions)', query(visibleDriveFileVersionsSql(memberExport))],
+      ['export files (drive versions, a guest)', query(visibleDriveFileVersionsSql(guestExport))],
+      ...DRIVE_FILES.map((dataset): [string, Statement] => [`export ${dataset.path}`, query(dataset.query(memberExport))]),
       // A member's workspace export of drives and documents (F17), each dataset as the export runs it, and the
       // two a guest's export runs differently: no history, and only the files in the document.
       ...DRIVES_DOCUMENTS.map((dataset): [string, Statement] => [`export ${dataset.path}`, query(dataset.query(memberExport))]),

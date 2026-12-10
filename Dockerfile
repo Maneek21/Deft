@@ -13,6 +13,7 @@ COPY apps/api/package.json apps/api/
 COPY packages/app-kit/package.json packages/app-kit/
 COPY packages/db/package.json packages/db/
 COPY packages/doc-schema/package.json packages/doc-schema/
+COPY packages/sheet-schema/package.json packages/sheet-schema/
 COPY packages/shared/package.json packages/shared/
 COPY packages/mcp/package.json packages/mcp/
 RUN --mount=type=cache,id=deft-pnpm-store,target=/root/.local/share/pnpm/store \
@@ -60,11 +61,13 @@ COPY --from=deps /app/apps/api/node_modules ./apps/api/node_modules
 COPY --from=deps /app/packages/app-kit/node_modules ./packages/app-kit/node_modules
 COPY --from=deps /app/packages/db/node_modules ./packages/db/node_modules
 COPY --from=deps /app/packages/doc-schema/node_modules ./packages/doc-schema/node_modules
+COPY --from=deps /app/packages/sheet-schema/node_modules ./packages/sheet-schema/node_modules
 COPY --from=deps /app/packages/mcp/node_modules ./packages/mcp/node_modules
 COPY --from=deps /app/packages/shared/node_modules ./packages/shared/node_modules
 COPY . .
 RUN pnpm --filter @deft/app-kit build \
     && pnpm --filter @deft/web exec tsc --noEmit --incremental false \
+    && pnpm --filter @deft/web exec node scripts/pdf-viewer/build.mjs \
     && pnpm --filter @deft/web exec next build --webpack
 
 # Stage 3: Production

@@ -590,6 +590,9 @@ can supply its own AI independently of Deft's provider configuration.
 | `JWT_REFRESH_SECRET` | Yes | Signs refresh tokens | none |
 | `ENCRYPTION_KEY` | Yes for Docker/production | Encrypts stored credentials and signs receipts; at least 32 characters, unique and non-placeholder | none suitable for Docker |
 | Apps flags | No | See "Apps feature flags" below; all are off by default | off |
+| `DEFT_SHEETS_ENABLED` | No | Spreadsheets in Drive; `false` or `0` switches them off and hides every spreadsheet without deleting it | on |
+| `DEFT_DRIVE_FILES_ENABLED` | No | Files in drives; `false` or `0` switches them off and hides them without deleting rows or bytes | on |
+| `DEFT_DOCS_IMPORT_EXPORT_ENABLED` | No | Document import and export; `false` or `0` switches them off | on |
 | `DATABASE_URL` | No for Compose | External Postgres URL for non-Compose installs | derived |
 | `DEFT_DATABASE_POOL_MAX_LIFETIME_SECONDS` | No | Seconds after which the API closes a pooled database connection, when it is next idle (never while in use), so memory a Postgres connection kept is given back; 30 to 86400, anything else stops startup | `300` |
 | `DEFT_DATABASE_POOL_IDLE_TIMEOUT_SECONDS` | No | Seconds after which the API closes a pooled database connection nothing has used; 1 to 3600, anything else stops startup | `10` |
@@ -1188,15 +1191,16 @@ review before correcting rows by hand.
 
 ## Optional web app installation and message previews
 
-Both features default off; the disabled manifest endpoint serves an empty
-manifest with no installation metadata. For a source build, set
+Official prebuilt release images enable `NEXT_PUBLIC_FEATURE_WEB_APP_INSTALL=true`.
+Source builds and `PUSH_MESSAGE_PREVIEWS_ENABLED` default off; when web app
+installation is off, the manifest endpoint serves an empty manifest with no
+installation metadata. For a source build, set
 `NEXT_PUBLIC_FEATURE_WEB_APP_INSTALL=true` before building (Compose forwards it
 as a build argument). This adds the standalone manifest, square app icons and
-an iPhone Safari hint: tap Share, then Add to Home Screen. Prebuilt images must
-have this build-time flag enabled by their publisher. Installation is optional;
-the app still requires a network connection. Phones need HTTPS; localhost is
-sufficient for desktop development. The icons reuse the existing Deft logo;
-the maskable variant keeps it within the central safe circle.
+an iPhone Safari hint: tap Share, then Add to Home Screen. Installation is
+optional; the app still requires a network connection. Phones need HTTPS;
+localhost is sufficient for desktop development. The icons reuse the existing
+Deft logo; the maskable variant keeps it within the central safe circle.
 
 Set `PUSH_MESSAGE_PREVIEWS_ENABLED=true` at API startup to include a sender and
 up to 100 characters of plain chat text in browser notifications. This changes

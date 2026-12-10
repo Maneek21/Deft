@@ -5,6 +5,7 @@ import {
   SIDEBAR_BRANCH_LIMIT, sortDriveTree,
   type DocumentDto, type DriveListItem, type DriveTab, type FolderDto,
 } from './drive-tree';
+import type { DriveFileDto } from './drive-files';
 
 const folder = (id: string, name: string, position: number, parent: string | null = null): FolderDto => ({
   id, name, position, parent_folder_id: parent,
@@ -237,4 +238,56 @@ test('drivesIndexSections leaves out frozen drives, admin-only listings and priv
 
 test('the sidebar caps a drive branch at 12 top-level rows', () => {
   assert.equal(SIDEBAR_BRANCH_LIMIT, 12);
+});
+
+// Files in drives (lib/drive-files.ts) in the listing.
+const driveFile = (id: string, name: string, folder: string | null, over: Partial<DriveFileDto> = {}): DriveFileDto => ({
+  id, drive_id: 'd1', folder_id: folder, name, size_bytes: 2048, mime_type: 'application/pdf', kind: 'document', version_count: 1,
+  preview: 'none', download_only: false, created_by: 'u1', created_at: '2026-12-01T00:00:00.000Z', updated_by: 'u2',
+  updated_at: '2026-12-02T00:00:00.000Z', ...over,
+});
+
+test('buildDriveTree lists files in their folder after its documents, by name, with their size and type', () => {
+  const tree = buildDriveTree({
+    folders: [folder('f1', 'Specs', 0)],
+    documents: [doc('d1', 'Plan', 0, { folder: 'f1' }), doc('d2', 'Root doc', 0)],
+    files: [driveFile('x2', 'zeta.pdf', 'f1'), driveFile('x1', 'Alpha.png', 'f1', { mime_type: 'image/png' }), driveFile('x3', 'root.csv', null)],
+  });
+  assert.deepEqual(tree.map((n) => `${n.type}:${n.id}`), ['folder:f1', 'document:d2', 'file:x3']);
+  assert.deepEqual(tree[0]!.children.map((n) => `${n.type}:${n.title}`), ['document:Plan', 'file:Alpha.png', 'file:zeta.pdf']);
+  const alpha = tree[0]!.children[1]!;
+  assert.deepEqual(alpha.file, { sizeBytes: 2048, mimeType: 'image/png', versionCount: 1 });
+  assert.equal(alpha.lastEditedAt, '2026-12-02T00:00:00.000Z');
+  assert.equal(alpha.lastEditedBy, 'u2');
+  // A folder's newest edit counts its files.
+  assert.equal(tree[0]!.lastEditedAt, '2026-12-02T00:00:00.000Z');
+});
+
+test('buildDriveTree puts a file whose folder is not listed at the root', () => {
+  const tree = buildDriveTree({ folders: [], documents: [], files: [driveFile('x1', 'a.txt', 'gone')] });
+  assert.deepEqual(tree.map((n) => n.id), ['x1']);
+});
+
+test('sortDriveTree: by name, documents and files sort together after folders; drive order keeps files after documents', () => {
+  const tree = buildDriveTree({
+    folders: [folder('f1', 'Specs', 0)],
+    documents: [doc('d1', 'Mango', 0), doc('d2', 'apple', 1)],
+    files: [driveFile('x1', 'Banana.pdf', null)],
+  });
+  assert.deepEqual(sortDriveTree(tree, 'name-asc').map((n) => n.title), ['Specs', 'apple', 'Banana.pdf', 'Mango']);
+  assert.deepEqual(sortDriveTree(tree, 'drive').map((n) => n.title), ['Specs', 'Mango', 'apple', 'Banana.pdf']);
+});
+
+test('searchDriveTree finds files by name too, with their folder path', () => {
+  const tree = buildDriveTree({
+    folders: [folder('f1', 'Specs', 0)], documents: [doc('d1', 'Budget notes', 0)],
+    files: [driveFile('x1', 'Budget 2027.xlsx', 'f1')],
+  });
+  assert.deepEqual(searchDriveTree(tree, 'budget').map((hit) => [hit.node.type, hit.node.title, hit.path.join('/')]),
+    [['file', 'Budget 2027.xlsx', 'Specs'], ['document', 'Budget notes', '']]);
+});
+
+test('the Drive nav item is active on file pages too', () => {
+  assert.equal(isDriveNavActive('/f/abc', '/drive'), true);
+  assert.equal(isDriveNavActive('/f/abc', '/tasks'), false);
 });

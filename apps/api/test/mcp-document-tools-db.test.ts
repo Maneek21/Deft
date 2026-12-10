@@ -741,14 +741,33 @@ async function backendPid(client: pg.Client): Promise<number> {
  * Fix round 2 (N2): the backends blocked by `holderPid` (pg_blocking_pids),
  * once there are at least `count` of them, with what each runs. Fails the
  * test when they don't appear within `ms`: a missing wait is never silent.
+ *
+ * Within one read, a backend's query comes from a status snapshot taken when
+ * the read starts, while its wait and pg_blocking_pids are read later, live:
+ * a backend may show as blocked while its query is still the statement before
+ * (e.g. `begin`). So once enough backends are seen blocked, a second read
+ * confirms them. fx.client is autocommit, so each read is its own transaction
+ * with a fresh snapshot, taken after they were seen blocked; while the holder
+ * holds, each then shows the waiting statement. Don't call this inside BEGIN
+ * on fx.client: both reads would share one snapshot.
  */
+type BlockedRow = { pid: number; query: string | null; wait_event_type: string | null; blockers: number[] };
 async function blockedBy(holderPid: number, count: number, ms = 5_000): Promise<Array<{ pid: number; query: string; blockers: number[] }>> {
   const deadline = Date.now() + ms;
+  const read = async () => (await fx.client.query<BlockedRow>(`SELECT pid, query, wait_event_type, pg_blocking_pids(pid) AS blockers
+    FROM pg_stat_activity WHERE datname = current_database() AND $1 = ANY(pg_blocking_pids(pid)) ORDER BY pid`, [holderPid])).rows;
   for (;;) {
-    const { rows } = await fx.client.query(`SELECT pid, query, pg_blocking_pids(pid) AS blockers FROM pg_stat_activity
-      WHERE datname = current_database() AND $1 = ANY(pg_blocking_pids(pid)) ORDER BY pid`, [holderPid]);
-    if (rows.length >= count) return rows as Array<{ pid: number; query: string; blockers: number[] }>;
-    if (Date.now() > deadline) assert.fail(`expected ${count} backend(s) blocked by ${holderPid}, found ${rows.length}`);
+    let rows = await read();
+    if (rows.length >= count) {
+      const seen = new Set(rows.map((row) => row.pid));
+      rows = await read();
+      if (rows.length >= count && rows.every((row) => seen.has(row.pid) && row.wait_event_type === 'Lock')) {
+        return rows.map(({ pid, query, blockers }) => ({ pid, query: query ?? '', blockers }));
+      }
+    }
+    if (Date.now() > deadline) {
+      assert.fail(`expected ${count} backend(s) blocked by ${holderPid}, confirmed by a second read; found ${JSON.stringify(rows.map(({ pid, query, wait_event_type }) => ({ pid, query: query == null ? null : query.slice(0, 80), wait_event_type })))}`);
+    }
     await new Promise((done) => setTimeout(done, 50));
   }
 }
@@ -1466,7 +1485,7 @@ test('fix round 2 (I4 a): a workspace or chat note_create goes through document_
   // No public schema gained a placement argument.
   const schemas = buildHumanToolSchemas(toolSchemas as unknown as Array<Record<string, unknown>>);
   const create = schemas.find((schema) => schema.name === 'document_create') as any;
-  assert.deepEqual(Object.keys(create.inputSchema.properties).sort(), ['drive_id', 'folder_id', 'idempotency_key', 'markdown', 'parent_document_id', 'title']);
+  assert.deepEqual(Object.keys(create.inputSchema.properties).sort(), ['columns', 'drive_id', 'folder_id', 'idempotency_key', 'initial_rows', 'kind', 'markdown', 'parent_document_id', 'title']);
 });
 
 test('fix round 2 (I4 b): note_list with no query lists, through document_search\'s helper, the recent documents the person can open', { skip }, async () => {

@@ -157,6 +157,8 @@ jobs:
         run: pnpm --filter @deft/shared test
       - name: Test document schema conversions
         run: pnpm --filter @deft/doc-schema test
+      - name: Test spreadsheet schema and formula engine
+        run: pnpm --filter @deft/sheet-schema test
       - name: Verify release publishing contract
         run: pnpm test:release-workflow
       - name: Verify container process supervision
@@ -172,6 +174,7 @@ jobs:
           pnpm --filter @deft/web exec tsx --test
           src/lib/huddle-state.test.ts
           src/lib/content-security-policy.test.ts
+          src/lib/theme-first-paint.test.ts
           src/lib/socket.test.ts
           src/lib/paused-notice.test.tsx
           src/lib/space-socket.test.ts
@@ -192,6 +195,7 @@ jobs:
           src/lib/module-version-bump-hostile.test.ts
           src/lib/api-retry.test.ts
           src/lib/api-auth.test.ts
+          src/lib/oauth-redirect-target.test.ts
           src/lib/setup-link.test.ts
           src/lib/editor-attribute-security.test.ts
           src/lib/chat-links.test.ts
@@ -201,8 +205,13 @@ jobs:
           src/lib/calendar-event-form.test.ts
           src/lib/app-experience-connection-action.test.ts
           src/lib/app-connection-reconnect.test.ts
+          src/lib/wiki-detail-loader.test.tsx
           'src/app/(app)/settings/api-access/service-api-access-intro.test.tsx'
+          src/components/sidebar-status-emoji.test.ts
           src/lib/approval-failure-retention.test.ts
+          src/lib/agent-action-presentation.test.ts
+          'src/app/(app)/dashboard/lib/attention-chip-key.test.ts'
+          src/lib/workflow-rules-access.test.ts
           src/lib/thread-parent.test.ts
           src/lib/link-token.test.ts
           src/lib/legacy-link-redirect.test.ts
@@ -211,6 +220,7 @@ jobs:
           src/lib/space-access.test.ts
           src/lib/web-app-manifest.test.ts
           src/lib/ios-install-hint.test.ts
+          src/lib/due-date.test.ts
           src/lib/message-deep-link.test.ts
           src/lib/two-step.test.ts
           src/lib/buy-seats.test.ts
@@ -218,7 +228,13 @@ jobs:
           src/hooks/use-room-pending-approvals-refresh.test.ts
           'src/app/(app)/settings/members/personal-drive-note.test.tsx'
           src/lib/drive-tree.test.ts
+          src/lib/drive-files.test.ts
+          src/lib/drive-home.test.ts
           src/lib/drive-actions.test.ts
+          src/lib/sheet-view-model.test.ts
+          src/lib/sheet-clipboard.test.ts
+          src/lib/sheet-sort-fence.test.ts
+          src/components/sheets/sheet-grid.test.tsx
           src/components/drive/drive-sidebar.test.tsx
           src/components/drive/drive-table.test.tsx
           src/components/drive/drives-without-manager.test.tsx
@@ -229,6 +245,7 @@ jobs:
           src/lib/legacy-notes-redirect.test.ts
           src/components/controls/controls.test.tsx
           src/components/documents/document-header.test.tsx
+          src/lib/document-export.test.ts
           src/lib/version-compare.test.ts
           src/lib/comment-anchors.test.ts
           src/lib/document-authorship.test.ts
@@ -237,6 +254,7 @@ jobs:
           src/lib/editor/overlay-targets.test.ts
           src/lib/version-labels.test.ts
           src/lib/document-live-content.test.ts
+          src/lib/document-read-only-fill.test.ts
           src/lib/meeting-notes.test.ts
           src/lib/day-event-layout.test.ts
           src/lib/touch-floor-chrome.test.tsx
@@ -271,16 +289,24 @@ jobs:
           src/lib/task-view-refresh.test.ts
           src/lib/agent-document-access.test.ts
           test/dashboard-truth.test.tsx
+          test/app-import-approval-wording.test.tsx
           test/dashboard-a11y.test.tsx
           test/launch-fixes-164-p10.test.tsx
           test/manager-workflows-164-p7.test.tsx
           test/a11y-164-p11.test.tsx
+          src/lib/document-links-and-shortcuts.test.tsx
       - name: Install locked browser for mounted App contracts
         run: pnpm exec playwright install --with-deps chromium
       - name: Test public space preview reads
         run: node --test apps/web/test/public-space-preview-mounted.test.mjs
       - name: Test thread composer Send hit target
         run: node --test apps/web/test/thread-composer-layout-mounted.test.mjs
+      - name: Test Browser notifications card layout
+        run: node --test apps/web/test/notification-card-layout-mounted.test.mjs
+      - name: Test the private-channel lock and huddle controls
+        run: node --test apps/web/test/chat-polish-mounted.test.mjs apps/web/test/chat-polish-hostile-mounted.test.mjs apps/web/test/chat-polish-hostile-r2-mounted.test.mjs
+      - name: Test a message refused for length keeps the draft
+        run: node --test apps/web/test/chat-message-limit-mounted.test.mjs apps/web/test/chat-message-limit-hostile-mounted.test.mjs apps/web/test/chat-message-limit-hostile-r2-mounted.test.mjs
       - name: Test 164 S2 web shell speed contracts
         run: pnpm --filter @deft/web exec tsx --test src/lib/web-shell-164-s2-mounted.test.ts
       - name: Test Inbox approval links across pages
@@ -320,6 +346,8 @@ jobs:
           src/lib/chat-documents-mounted.test.ts
           src/lib/thread-slash-commands-mounted.test.ts
           src/lib/drive-page-mounted.test.ts
+          src/lib/drive-file-page-mounted.test.ts
+          src/lib/drive-upload-queue-mounted.test.ts
           src/lib/settings-drives-mounted.test.ts
           src/lib/document-page-mounted.test.ts
           src/lib/document-agent-highlights-mounted.test.ts
@@ -334,6 +362,8 @@ jobs:
           src/lib/comment-mention-placement-mounted.test.ts
           src/lib/controls-mounted.test.ts
           src/lib/suggestion-review-mounted.test.ts
+          src/lib/dashboard-attention-chips-mounted.test.ts
+          src/lib/task-rules-read-only-mounted.test.ts
           src/lib/meeting-notes-drive-mounted.test.ts
           src/lib/calendar-day-view-mounted.test.ts
           src/lib/error-telemetry-mounted.test.ts
@@ -341,6 +371,7 @@ jobs:
           src/lib/report-problem-reopen-mounted.test.ts
           src/lib/signup-install-ping-mounted.test.ts
           src/lib/welcome-first-message-mounted.test.ts
+          src/components/native-mention-markdown-fallback-mounted.test.ts
           src/lib/calendar-event-readonly-mounted.test.ts
           src/lib/two-step-recovery-mounted.test.ts
           src/lib/agent-management-mounted.test.ts
@@ -360,6 +391,55 @@ jobs:
         run: pnpm --filter @deft/api typecheck
       - name: Type check Web
         run: pnpm --filter @deft/web typecheck
+
+  pdf-viewer:
+    # The PDF viewer (apps/web/scripts/pdf-viewer, src/lib/pdf-viewer): the generator's build
+    # guard, the corpus against pinned pdf.js in Node, and the corpus in the real frame under
+    # the app's CSP in each engine. The viewer stays switched off (DEFT_PDF_VIEWER_ENABLED)
+    # until it also passes on real hardware.
+    name: PDF viewer corpus (${{ matrix.browser }})
+    runs-on: ubuntu-latest
+    needs: changes
+    if: ${{ !cancelled() && needs.changes.outputs.docs_only != 'true' }}
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        browser: [chromium, firefox, webkit]
+    steps:
+      - uses: actions/checkout@v7
+      - uses: pnpm/action-setup@v6.1.0
+        with:
+          version: 11.10.0
+      - uses: actions/setup-node@v7
+        with:
+          # The pinned modern pdf.js uses Promise.try, which Node 22 lacks; the Node corpus
+          # loads it directly, so this job runs Node 24 (the browsers are unaffected).
+          node-version: 24
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - name: Test the viewer generator's build guard and asset map
+        run: node --test apps/web/scripts/pdf-viewer/build.test.mjs
+      - name: Build the viewer
+        run: pnpm --filter @deft/web pdf-viewer:build
+      - name: Test the corpus against pinned pdf.js in Node
+        if: matrix.browser == 'chromium'
+        run: pnpm --filter @deft/web exec tsx --test src/lib/pdf-viewer-corpus-node.test.ts
+      - name: Install ${{ matrix.browser }}
+        run: pnpm exec playwright install --with-deps ${{ matrix.browser }}
+      - name: Test the corpus in the frame under the app's CSP
+        env:
+          PDF_CORPUS_BROWSER: ${{ matrix.browser }}
+          PDF_CORPUS_REPORT: ${{ runner.temp }}/pdf-viewer-corpus-${{ matrix.browser }}.json
+        run: pnpm --filter @deft/web exec tsx --test --test-concurrency=1 src/lib/pdf-viewer-corpus.test.ts
+      - name: Upload the corpus report (peak memory per case, frame probes)
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: pdf-viewer-corpus-${{ matrix.browser }}
+          path: ${{ runner.temp }}/pdf-viewer-corpus-${{ matrix.browser }}.json
+          if-no-files-found: ignore
+          retention-days: 14
 
   test-shard:
     name: Test API (shard ${{ matrix.shard }}/4)
@@ -480,12 +560,93 @@ jobs:
           include-hidden-files: true
           if-no-files-found: warn
 
+  # DEFT_SHEETS_ENABLED is on unless a server sets it to 'false' (the off switch), and the shards above run with it
+  # unset, so on. This job runs the document, access, comment, mention, notice, search and attention tests again with the
+  # switch off, so the access rule's Sheets-off condition (lib/document-access-sql.ts) is exercised on every change.
+  # Left out on purpose, because they make spreadsheets and so need the switch on: sheets-access-http-db,
+  # sheets-agents-csv-http-db, sheets-collab-http-db, sheets-comments-history-search-db, sheets-sort-db, sheets-flag
+  # (it sets the switch itself and runs in the shards), documents-schema-db and workspace-export-db.
+  # sheets-off-switch-db and sheets-off-stored-data-db set the switch both ways themselves and run here and in the shards.
+  test-sheets-off:
+    name: Test API (Sheets off)
+    runs-on: ubuntu-latest
+    needs: [release-scope, check-app-boundary, changes]
+    if: needs.changes.outputs.docs_only != 'true'
+    timeout-minutes: 30
+    services:
+      postgres:
+        image: pgvector/pgvector@sha256:ccc6e83d6e35e931dc7c5def2022729d5a6c370318d099181995567ff1fb4d6b
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: postgres
+          POSTGRES_DB: deft_test
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+    env:
+      DATABASE_URL: postgres://postgres:postgres@localhost:5432/deft_test
+      DEFT_TEST_DATABASE_URL: postgres://postgres:postgres@localhost:5432/deft_test
+      DEFT_TEST_TIMEOUT_MS: '1500000'
+      DEFT_SHEETS_ENABLED: 'false'
+      JWT_SECRET: ci-test-secret-not-for-prod
+      JWT_REFRESH_SECRET: ci-test-refresh-secret-not-for-prod
+      # Fake, non-functional key, as in the shards: no real API call is made.
+      ANTHROPIC_API_KEY: sk-ant-ci-dummy-not-a-real-key
+    steps:
+      - uses: actions/checkout@v7
+      - uses: pnpm/action-setup@v6.1.0
+        with:
+          version: 11.10.0
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - name: Enable pgvector extension
+        run: psql "$DATABASE_URL" -c "CREATE EXTENSION IF NOT EXISTS vector;"
+      - name: Push schema
+        run: pnpm --filter @deft/db push-full
+      - name: Seed platform bundles without truncating the migration ledger
+        run: pnpm db:seed
+      - name: Run the document tests with spreadsheets switched off
+        run: >-
+          pnpm --filter @deft/api test
+          test/sheets-off-switch-db.test.ts test/sheets-off-stored-data-db.test.ts
+          test/document-access-db.test.ts
+          test/document-access-planning-db.test.ts test/document-access-requests-http-db.test.ts
+          test/document-attachments-http-db.test.ts test/document-comment-role-db.test.ts
+          test/document-comments-http-db.test.ts test/document-content-c4-db.test.ts
+          test/document-edit-db.test.ts test/document-event-links-http-db.test.ts
+          test/document-history-http-db.test.ts test/document-inbox-kinds-db.test.ts
+          test/document-mentions-db.test.ts test/document-shared-notice-db.test.ts
+          test/document-shares-http-db.test.ts test/document-suggestion-expiry-notice-db.test.ts
+          test/document-suggestions-http-db.test.ts test/document-templates-http-db.test.ts
+          test/document-user-settings-http-db.test.ts test/document-versions-http-db.test.ts
+          test/documents-http-db.test.ts test/drives-http-db.test.ts
+          test/drives-departure-http-db.test.ts test/chat-documents-http-db.test.ts
+          test/task-references-documents-db.test.ts test/agent-document-access-db.test.ts
+          test/agent-document-read-tools-db.test.ts test/agent-document-write-tools-db.test.ts
+          test/mcp-document-tools-db.test.ts test/mcp-document-comment-db.test.ts
+          test/defty-shared-documents-db.test.ts test/defty-shared-audience-db.test.ts
+          test/native-mentions-db.test.ts test/native-mention-agents-db.test.ts
+          test/attention-visibility-narrowing-db.test.ts test/attention-reviewer-rule-db.test.ts
+          test/wiki-notification-visibility-db.test.ts test/search-route-documents-db.test.ts
+          test/search-route-privacy.test.ts test/search-route-knowledge-groups.test.ts
+          test/notes-readers-switched-db.test.ts test/notes-readers-switched-r1-db.test.ts
+          test/notes-tool-run-details-db.test.ts test/note-tools.test.ts
+          test/notes-cross-reference.test.ts test/canvas-tools.test.ts
+          test/agent-wiki-write-visibility-db.test.ts
+
   # The required "Test API" check and Build's `needs.test` both point here, so
-  # they pass only when every shard passed.
+  # they pass only when every shard and the Sheets-off run passed.
   test:
     name: Test API
     runs-on: ubuntu-latest
-    needs: [test-shard, changes]
+    needs: [test-shard, test-sheets-off, changes]
     if: ${{ !cancelled() }}
     steps:
       - name: Require every API test shard
@@ -498,6 +659,15 @@ jobs:
             needs.changes.outputs.docs_only == 'true')
         run: |
           echo "API test shards finished with: ${{ needs.test-shard.result }}" >&2
+          exit 1
+      - name: Require the Sheets-off run
+        if: >-
+          needs.test-sheets-off.result != 'success' &&
+          !(needs.test-sheets-off.result == 'skipped' &&
+            needs.changes.result == 'success' &&
+            needs.changes.outputs.docs_only == 'true')
+        run: |
+          echo "The Sheets-off API tests finished with: ${{ needs.test-sheets-off.result }}" >&2
           exit 1
       - run: echo "All API test shards passed"
 
@@ -604,7 +774,9 @@ jobs:
       - name: Build App Kit
         run: pnpm --filter @deft/app-kit build
       - name: Build production Web
-        run: pnpm --filter @deft/web exec next build --webpack
+        run: |
+          pnpm --filter @deft/web exec node scripts/pdf-viewer/build.mjs
+          pnpm --filter @deft/web exec next build --webpack
 
   versioned-upgrade:
     name: Versioned Upgrade
@@ -784,7 +956,7 @@ jobs:
                 OR (SELECT string_agg(pg_get_indexdef(i.indexrelid), ' | ' ORDER BY c.relname)
                   FROM pg_index i JOIN pg_class c ON c.oid = i.indexrelid
                   WHERE i.indrelid = 'public.documents'::regclass AND NOT i.indisprimary)
-                IS DISTINCT FROM 'CREATE UNIQUE INDEX documents_org_drive_id_key ON public.documents USING btree (org_id, drive_id, id) | CREATE INDEX documents_org_drive_live_idx ON public.documents USING btree (org_id, drive_id) WHERE (NOT is_deleted) | CREATE UNIQUE INDEX documents_org_id_id_key ON public.documents USING btree (org_id, id) | CREATE INDEX documents_parent_idx ON public.documents USING btree (parent_document_id) | CREATE INDEX documents_search_idx ON public.documents USING gin (search_vector)'
+                IS DISTINCT FROM 'CREATE UNIQUE INDEX documents_org_drive_id_key ON public.documents USING btree (org_id, drive_id, id) | CREATE INDEX documents_org_drive_live_idx ON public.documents USING btree (org_id, drive_id) WHERE (NOT is_deleted) | CREATE UNIQUE INDEX documents_org_id_id_key ON public.documents USING btree (org_id, id) | CREATE INDEX documents_org_kind_live_idx ON public.documents USING btree (org_id, kind) WHERE (is_deleted IS FALSE) | CREATE INDEX documents_parent_idx ON public.documents USING btree (parent_document_id) | CREATE INDEX documents_search_idx ON public.documents USING gin (search_vector)'
               THEN
                 RAISE EXCEPTION 'documents table missing or different after upgrade';
               END IF;
@@ -877,6 +1049,17 @@ jobs:
               THEN
                 RAISE EXCEPTION 'document access requests table missing or different after upgrade';
               END IF;
+              -- Same definitions as apps/api/test/documents-schema-db.test.ts (fresh install): spreadsheets (.159).
+              IF (SELECT string_agg(conname || ': ' || pg_get_constraintdef(oid), ' | ' ORDER BY conname)
+                  FROM pg_constraint WHERE conrelid = 'public.document_spreadsheets'::regclass AND contype IN ('c', 'f'))
+                IS DISTINCT FROM 'document_spreadsheets_col_count_check: CHECK ((col_count >= 0)) | document_spreadsheets_computed_revision_check: CHECK ((computed_revision >= 0)) | document_spreadsheets_document_fk: FOREIGN KEY (org_id, document_id) REFERENCES documents(org_id, id) | document_spreadsheets_format_version_check: CHECK ((format_version >= 1)) | document_spreadsheets_org_id_fkey: FOREIGN KEY (org_id) REFERENCES orgs(id) | document_spreadsheets_populated_cell_count_check: CHECK ((populated_cell_count >= 0)) | document_spreadsheets_row_count_check: CHECK ((row_count >= 0)) | document_spreadsheets_size_bytes_check: CHECK ((size_bytes >= 0))'
+                OR (SELECT string_agg(pg_get_indexdef(i.indexrelid), ' | ' ORDER BY c.relname)
+                  FROM pg_index i JOIN pg_class c ON c.oid = i.indexrelid
+                  WHERE i.indrelid = 'public.document_spreadsheets'::regclass AND NOT i.indisprimary)
+                IS DISTINCT FROM 'CREATE UNIQUE INDEX document_spreadsheets_org_doc_key ON public.document_spreadsheets USING btree (org_id, document_id)'
+              THEN
+                RAISE EXCEPTION 'document spreadsheets table missing or different after upgrade';
+              END IF;
               -- Same definitions as apps/api/test/linked-documents-schema-db.test.ts (fresh install): project docs and task linked docs (.162).
               IF (SELECT string_agg(conname || ': ' || pg_get_constraintdef(oid), ' | ' ORDER BY conname)
                   FROM pg_constraint WHERE conrelid = 'public.project_drive_links'::regclass AND contype IN ('c', 'f'))
@@ -911,8 +1094,8 @@ jobs:
         # (every existing install) must build the same set of tables, including
         # those that only upgrades create (ics_publish_tokens, user_two_step,
         # note_files, drives, documents, document_event_links, document_user_settings, document_suggestions, document_comments,
-        # document_comment_replies, document_block_authors, document_access_requests, project_drive_links,
-        # project_document_links, task_document_links), and the same enum labels, functions,
+        # document_comment_replies, document_block_authors, document_access_requests, drive_files, drive_file_versions,
+        # project_drive_links, project_document_links, task_document_links, drive_file_favorites), and the same enum labels, functions,
         # triggers and columns: enum labels and trigger functions also come only
         # from upgrades.
         run: |
@@ -923,7 +1106,7 @@ jobs:
           tables_sql="SELECT table_name FROM information_schema.tables WHERE table_schema = 'public' AND table_type = 'BASE TABLE' ORDER BY 1"
           psql "$fresh_url" -v ON_ERROR_STOP=1 -Atc "$tables_sql" > "$RUNNER_TEMP/tables-fresh.txt"
           psql "$DATABASE_URL" -v ON_ERROR_STOP=1 -Atc "$tables_sql" > "$RUNNER_TEMP/tables-upgraded.txt"
-          for table in ics_publish_tokens seat_statements user_two_step note_files drives documents document_event_links document_user_settings document_suggestions document_comments document_comment_replies document_block_authors document_access_requests project_drive_links project_document_links task_document_links deft_schema_migrations; do
+          for table in ics_publish_tokens seat_statements user_two_step note_files drives documents document_event_links document_user_settings document_suggestions document_comments document_comment_replies document_block_authors document_access_requests document_spreadsheets drive_files drive_file_versions project_drive_links project_document_links task_document_links drive_file_favorites deft_schema_migrations; do
             grep -qx "$table" "$RUNNER_TEMP/tables-fresh.txt" || { echo "fresh install is missing $table" >&2; exit 1; }
           done
           diff --unified --label fresh-install --label upgraded "$RUNNER_TEMP/tables-fresh.txt" "$RUNNER_TEMP/tables-upgraded.txt"
@@ -984,6 +1167,7 @@ jobs:
           grep -qx 'notification_type: document_suggestion' "$RUNNER_TEMP/enums-fresh.txt" || { echo 'fresh install is missing notification_type document_suggestion' >&2; exit 1; }
           grep -qx 'notification_type: document_access_request' "$RUNNER_TEMP/enums-fresh.txt" || { echo 'fresh install is missing notification_type document_access_request' >&2; exit 1; }
           grep -qx 'notification_type: document_suggestion_expired' "$RUNNER_TEMP/enums-fresh.txt" || { echo 'fresh install is missing notification_type document_suggestion_expired' >&2; exit 1; }
+          grep -qx 'document_kind: spreadsheet' "$RUNNER_TEMP/enums-fresh.txt" || { echo 'fresh install is missing document_kind spreadsheet' >&2; exit 1; }
           grep -q '^doc_principal_check() ' "$RUNNER_TEMP/functions-fresh.txt" || { echo 'fresh install is missing doc_principal_check' >&2; exit 1; }
           test "$(grep -cE '^CREATE OR REPLACE FUNCTION public\.(doc_member_user_check|doc_principal_check|documents_search_update)\(\)' "$RUNNER_TEMP/function_defs-fresh.txt")" = 3 || { echo 'fresh install is missing a drives function' >&2; exit 1; }
           grep -qx 'document_attachments.in_current: boolean NOT NULL DEFAULT true' "$RUNNER_TEMP/columns-fresh.txt" || { echo 'fresh install has the wrong document_attachments.in_current default' >&2; exit 1; }
@@ -1039,14 +1223,16 @@ jobs:
           tags: deft:ci
           cache-from: type=gha
           cache-to: type=gha,mode=max
-          # Public flags are compiled into Next.js. Huddles matches the official
-          # image; Apps is enabled only on this candidate lane to certify the
-          # opt-in surface before the Connected App Platform beta.
+          # Public flags are compiled into Next.js. Huddles and Web App Install
+          # match the official image; Apps is enabled only on this candidate
+          # lane to certify the opt-in surface before the Connected App Platform
+          # beta.
           build-args: |
             NEXT_PUBLIC_APP_URL=http://localhost:3000
             NEXT_PUBLIC_API_URL=http://localhost:3001
             NEXT_PUBLIC_WS_URL=http://localhost:3001
             NEXT_PUBLIC_FEATURE_HUDDLES=true
+            NEXT_PUBLIC_FEATURE_WEB_APP_INSTALL=true
             NEXT_PUBLIC_FEATURE_APPS=true
       - name: Smoke-test the image (binaries resolve)
         # Catches the "next CLI not on PATH from apps/web" and

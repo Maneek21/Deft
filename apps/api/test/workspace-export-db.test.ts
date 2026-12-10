@@ -1473,7 +1473,7 @@ test('a workspace export contains drives, folders, documents (JSON and Markdown)
     assert.deepEqual([...documentRows.keys()].filter((id) => r.documents.includes(id)).sort(), LIVE.map((key) => docs[key]).sort());
     for (const row of documentRows.values()) {
       assert.deepEqual(Object.keys(row).sort(), ['content_json', 'created_at', 'created_by', 'drive_id', 'folder_id', 'icon', 'id', 'is_template',
-        'last_edited_at', 'last_edited_by', 'parent_document_id', 'position', 'title', 'updated_at']);
+        'kind', 'last_edited_at', 'last_edited_by', 'parent_document_id', 'position', 'title', 'updated_at']);
     }
     const teamRow = documentRows.get(docs.team)!;
     assert.equal(teamRow.title, 'Team plan');
@@ -1749,7 +1749,7 @@ test('the documents, their versions and their Markdown copies are fetched at mos
   assert.equal(BODY_FETCH_LIMIT, 8);
   // Exactly the datasets whose rows hold a whole document have the small limit; every other keeps the snapshot's 500.
   assert.deepEqual(DATASETS.filter((dataset) => dataset.fetchLimit !== undefined).map((dataset) => [dataset.path, dataset.fetchLimit]),
-    [['data/documents.jsonl', 8], ['data/document_versions.jsonl', 8]]);
+    [['data/documents.jsonl', 8], ['data/document_spreadsheets.jsonl', 8], ['data/document_versions.jsonl', 8]]);
 
   // The snapshot honours the limit, still reads every row, and never raises its own batch.
   const seen: number[] = [];

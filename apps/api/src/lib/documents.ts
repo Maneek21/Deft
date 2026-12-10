@@ -71,12 +71,21 @@
 import { and, asc, desc, eq, gte, inArray, isNull, ne, notExists, sql, type SQL } from 'drizzle-orm';
 import { alias, type PgInsertValue } from 'drizzle-orm/pg-core';
 import { imageFileIds, replaceImagesExcept } from './document-images.js';
-import { docFavorites, docFolders, documentAttachments, documentShares, documents, drives, type DocFolderRow, type DocRole, type DocumentRow } from '@deft/db/documents';
+import {
+  docFavorites, docFolders, documentAttachments, documentShares, documents, documentSpreadsheets, drives,
+  type DocFolderRow, type DocRole, type DocumentKind, type DocumentRow,
+} from '@deft/db/documents';
 import {
   BUILT_IN_TEMPLATES, EMPTY_DOCUMENT, ensureBlockIds, getDocumentSchema, jsonToText, jsonToYDoc, templateJson, withFreshBlockIds,
-  type BuiltInTemplateKey,
+  withoutFileImageSources, type BuiltInTemplateKey,
 } from '@deft/doc-schema';
+import {
+  createEmptySheetComputed, createEmptySheetSnapshot, evaluateSheet, SHEET_LIMITS, sheetToSearchText, sheetToYDoc,
+  SheetValidationError, SPREADSHEET_SHELL_CONTENT, validateSheetSnapshot,
+  type SheetSnapshotV1,
+} from '@deft/sheet-schema';
 import { encodedStateBytes, withinSizeCap } from '../collab/limits.js';
+import { sheetsEnabled, visibleDocumentKindCondition } from './sheets-flag.js';
 import { db } from './db.js';
 import { documentRoleFor, roleAtLeast, visibleDocumentCondition, visibleDocumentIdSql, visibleDriveIdSql, type Executor } from './document-access.js';
 import { accessLossInTx, finishAccessLoss, type PendingAccessLoss } from './document-access-change.js';
@@ -100,6 +109,8 @@ export class DocumentRefusal extends Error {
 const notFound = (what: 'Document' | 'Drive' | 'Folder' = 'Document') => new DocumentRefusal(404, 'NOT_FOUND', `${what} not found`);
 const forbidden = (message: string) => new DocumentRefusal(403, 'FORBIDDEN_ROLE', message);
 const invalid = (message: string) => new DocumentRefusal(400, 'VALIDATION_ERROR', message);
+const wrongKind = (message: string) => new DocumentRefusal(400, 'WRONG_DOCUMENT_KIND', message);
+const sheetsDisabled = () => new DocumentRefusal(404, 'FEATURE_DISABLED', 'Spreadsheets are not enabled');
 const folderNotInDrive = () => new DocumentRefusal(400, 'FOLDER_NOT_IN_DRIVE', 'That folder isn’t in this drive');
 const parentNotInDrive = () => new DocumentRefusal(400, 'PARENT_NOT_IN_DRIVE', 'A sub-page lives in its parent page’s drive');
 const moveCycle = () => new DocumentRefusal(409, 'MOVE_CYCLE', 'A page or folder can’t move under itself');
@@ -238,8 +249,40 @@ async function finishLoss(loss: PendingAccessLoss): Promise<void> {
 // ---------------------------------------------------------------------------
 // Creating
 
-export type CreateDocumentInput = { orgId: string; userId: string; driveId?: string; folderId?: string | null; parentDocumentId?: string | null;
-  title?: string; json?: JSONContent; isTemplate?: boolean; useInKnowledge?: boolean | null };
+export type CreateDocumentInput = {
+  /** Optional server-generated UUID (internal use only, e.g. Notion import link rewriting; never accepted from HTTP clients). */
+  id?: string;
+  orgId: string; userId: string; driveId?: string; folderId?: string | null; parentDocumentId?: string | null;
+  kind?: DocumentKind; title?: string; json?: JSONContent; sheet?: SheetSnapshotV1; isTemplate?: boolean; useInKnowledge?: boolean | null;
+};
+
+function initialSpreadsheetContent(sheet: SheetSnapshotV1 | undefined) {
+  let snapshot: SheetSnapshotV1;
+  try {
+    snapshot = sheet ? validateSheetSnapshot(sheet) : createEmptySheetSnapshot();
+  } catch (error) {
+    if (error instanceof SheetValidationError) throw invalid(error.message);
+    throw error;
+  }
+  const ydoc = sheetToYDoc(snapshot);
+  const sizeBytes = encodedStateBytes(ydoc);
+  ydoc.destroy();
+  if (!withinSizeCap(0, sizeBytes)) throw new DocumentRefusal(413, 'TOO_LARGE', 'The spreadsheet is too large');
+  const populatedCellCount = Object.keys(snapshot.cells).length;
+  const computed = populatedCellCount > 0
+    ? evaluateSheet(snapshot, { maxDurationMs: SHEET_LIMITS.maxServerEvalMs })
+    : createEmptySheetComputed();
+  const contentText = sheetToSearchText(snapshot, computed, SHEET_LIMITS.maxSearchTextChars);
+  return {
+    snapshot,
+    computed,
+    contentText,
+    rowCount: snapshot.rows.length,
+    colCount: snapshot.cols.length,
+    populatedCellCount,
+    sizeBytes,
+  };
+}
 
 /**
  * A new document's stored content (rule C2: the one content write here):
@@ -257,7 +300,7 @@ function initialContent(json: JSONContent | undefined) {
   } catch {
     throw invalid('The document content isn’t valid');
   }
-  const contentJson = ensureBlockIds(source);
+  const contentJson = ensureBlockIds(withoutFileImageSources(source));
   const ydoc = jsonToYDoc(contentJson);
   const sizeBytes = encodedStateBytes(ydoc);
   ydoc.destroy();
@@ -289,7 +332,19 @@ export async function createDocument(input: CreateDocumentInput): Promise<Docume
  */
 export async function createDocumentInTx(tx: Tx, input: CreateDocumentInput): Promise<{ document: DocumentRow; finish: () => Promise<void> }> {
   if (input.folderId && input.parentDocumentId) throw invalid('A document is in a folder or under a page, not both');
-  const content = initialContent(input.json);
+  const kind: DocumentKind = input.kind ?? 'document';
+  if (kind === 'spreadsheet') {
+    if (!sheetsEnabled()) throw sheetsDisabled();
+    if (input.parentDocumentId) throw wrongKind('Spreadsheets cannot be nested as sub-pages');
+    if (input.isTemplate) throw wrongKind('Spreadsheets cannot be saved as document templates');
+    if (input.json !== undefined) throw wrongKind('Spreadsheets do not accept rich-text content');
+  } else if (input.sheet !== undefined) {
+    throw wrongKind('Documents do not accept spreadsheet content');
+  }
+  const sheetInit = kind === 'spreadsheet' ? initialSpreadsheetContent(input.sheet) : null;
+  const content = kind === 'spreadsheet'
+    ? { content_json: SPREADSHEET_SHELL_CONTENT, content_text: sheetInit!.contentText, size_bytes: sheetInit!.sizeBytes, ydoc_state: null }
+    : initialContent(input.json);
   const { orgId, userId } = input;
   const actor = actorOf(orgId, userId);
   const folderId = input.folderId ?? null;
@@ -303,26 +358,47 @@ export async function createDocumentInTx(tx: Tx, input: CreateDocumentInput): Pr
   const driveId = input.driveId ?? parentDriveId ?? (await myDriveInTx(tx, orgId, userId));
   await lockDriveForEditInTx(tx, actor, driveId, parentId ? notFound() : notFound('Drive'));
   if (parentId) {
-    const underLock = await liveDriveOf(tx, orgId, parentId);
-    if (!underLock) throw notFound();
-    if (underLock !== driveId) throw parentNotInDrive();
+    const [parentRow] = await tx.select({ drive_id: documents.drive_id, kind: documents.kind }).from(documents)
+      .where(and(eq(documents.id, parentId), eq(documents.org_id, orgId), eq(documents.is_deleted, false))).limit(1);
+    if (!parentRow) throw notFound();
+    if (parentRow.drive_id !== driveId) throw parentNotInDrive();
+    if (parentRow.kind === 'spreadsheet') throw wrongKind('Sub-pages cannot be created under a spreadsheet');
   }
   if (folderId && !(await liveFolderInDrive(tx, orgId, driveId, folderId))) throw folderNotInDrive();
   const now = new Date();
   const document = await insertDocumentRowInTx(tx, {
+    ...(input.id ? { id: input.id } : {}),
     org_id: orgId,
     drive_id: driveId,
     folder_id: folderId,
     parent_document_id: parentId,
+    kind,
     title: input.title ?? '',
     position: await nextDocumentPosition(tx, orgId, driveId, folderId, parentId),
     ...content,
-    is_template: input.isTemplate ?? false,
-    use_in_knowledge: input.useInKnowledge ?? null,
+    is_template: kind === 'spreadsheet' ? false : (input.isTemplate ?? false),
+    use_in_knowledge: kind === 'spreadsheet' ? false : (input.useInKnowledge ?? null),
     created_by: userId,
     last_edited_by: userId,
     last_edited_at: now,
   });
+  if (sheetInit) {
+    await tx.insert(documentSpreadsheets).values({
+      document_id: document.id,
+      org_id: orgId,
+      format_version: 1,
+      ydoc_state: null,
+      snapshot_json: sheetInit.snapshot,
+      computed_json: sheetInit.computed,
+      row_count: sheetInit.rowCount,
+      col_count: sheetInit.colCount,
+      populated_cell_count: sheetInit.populatedCellCount,
+      size_bytes: sheetInit.sizeBytes,
+      computed_revision: 0,
+      created_at: now,
+      updated_at: now,
+    });
+  }
   return {
     document,
     finish: async () => {
@@ -451,6 +527,9 @@ export async function updateDocument(input: { orgId: string; userId: string; doc
   const { orgId, userId, patch } = input;
   const outcome = await db.transaction(async (tx) => {
     let document = await lockDocumentForEditInTx(tx, actorOf(orgId, userId), input.documentId);
+    if (document.kind === 'spreadsheet' && patch.isTemplate === true) {
+      throw wrongKind('Spreadsheets cannot be saved as document templates');
+    }
     const set: Partial<typeof documents.$inferInsert> = {};
     if (patch.title !== undefined) set.title = patch.title;
     if (patch.icon !== undefined) set.icon = patch.icon;
@@ -497,8 +576,14 @@ export async function moveDocument(input: { orgId: string; userId: string; docum
     if (!roleAtLeast(target.role, 'edit')) throw forbidden('You need edit access to this drive');
 
     const ids = await subtreeIds(tx, orgId, document.id, false);
+    if (document.kind === 'spreadsheet' && parentId !== null) throw wrongKind('Spreadsheets cannot be nested as sub-pages');
     if (parentId && ids.includes(parentId)) throw moveCycle();
-    if (parentId && (await liveDriveOf(tx, orgId, parentId)) !== toDriveId) throw parentNotInDrive();
+    if (parentId) {
+      const [parentRow] = await tx.select({ drive_id: documents.drive_id, kind: documents.kind }).from(documents)
+        .where(and(eq(documents.id, parentId), eq(documents.org_id, orgId), eq(documents.is_deleted, false))).limit(1);
+      if (!parentRow || parentRow.drive_id !== toDriveId) throw parentNotInDrive();
+      if (parentRow.kind === 'spreadsheet') throw wrongKind('Pages cannot be moved under a spreadsheet');
+    }
     if (folderId && !(await liveFolderInDrive(tx, orgId, toDriveId, folderId))) throw folderNotInDrive();
     const position = input.position ?? await nextDocumentPosition(tx, orgId, toDriveId, folderId, parentId, document.id);
     const isRoot = sql`${documents.id} = ${document.id}`;
@@ -674,6 +759,9 @@ export async function deleteFolder(input: { orgId: string; userId: string; folde
     const moved = await tx.update(documents).set({ folder_id: folder.parent_folder_id, updated_at: now })
       .where(and(eq(documents.org_id, orgId), eq(documents.folder_id, folder.id)))
       .returning({ id: documents.id, is_deleted: documents.is_deleted });
+    // Files in drives (lib/drive-files.ts) move up the same way, trashed ones too.
+    await tx.execute(sql`UPDATE drive_files SET folder_id = ${folder.parent_folder_id}, updated_at = ${now.toISOString()}::timestamp
+      WHERE org_id = ${orgId} AND drive_id = ${folder.drive_id} AND folder_id = ${folder.id}`);
     await tx.update(docFolders).set({ parent_folder_id: folder.parent_folder_id, updated_at: now })
       .where(and(eq(docFolders.org_id, orgId), eq(docFolders.parent_folder_id, folder.id)));
     await tx.update(docFolders).set({ is_deleted: true, deleted_at: now, updated_at: now }).where(eq(docFolders.id, folder.id));
@@ -766,6 +854,7 @@ export async function documentBreadcrumb(documentId: string, viewer: { orgId: st
 export function viewerDocumentColumns(userId: string, orgId: string) {
   return {
     id: documents.id,
+    kind: documents.kind,
     title: documents.title,
     icon: documents.icon,
     drive_id: documents.drive_id,
@@ -816,11 +905,11 @@ export async function viewerDocumentInTx(tx: Tx, userId: string, orgId: string, 
  */
 export function driveTreeDocumentsQuery(userId: string, orgId: string, driveId: string, reader: Reader = db) {
   return reader.select({
-    id: documents.id, title: documents.title, icon: documents.icon, folder_id: documents.folder_id,
+    id: documents.id, kind: documents.kind, title: documents.title, icon: documents.icon, folder_id: documents.folder_id,
     parent_document_id: documents.parent_document_id, position: documents.position, updated_at: documents.updated_at,
     last_edited_at: documents.last_edited_at, last_edited_by: documents.last_edited_by,
   }).from(documents)
-    .where(and(eq(documents.drive_id, driveId), visibleDocumentCondition(userId, orgId)))
+    .where(and(eq(documents.drive_id, driveId), visibleDocumentCondition(userId, orgId), visibleDocumentKindCondition()))
     .orderBy(asc(documents.position), asc(documents.title), asc(documents.id));
 }
 
@@ -846,11 +935,12 @@ export async function driveTree(reader: Reader, userId: string, orgId: string, d
 export async function driveTrash(reader: Reader, orgId: string, driveId: string) {
   const parent = alias(documents, 'trash_parent');
   return reader.select({
-    id: documents.id, title: documents.title, icon: documents.icon, folder_id: documents.folder_id,
+    id: documents.id, kind: documents.kind, title: documents.title, icon: documents.icon, folder_id: documents.folder_id,
     parent_document_id: documents.parent_document_id, deleted_at: documents.deleted_at, deleted_by: documents.deleted_by,
   }).from(documents)
     .where(and(
       eq(documents.org_id, orgId), eq(documents.drive_id, driveId), eq(documents.is_deleted, true), gte(documents.deleted_at, trashCutoff()),
+      visibleDocumentKindCondition(),
       notExists(reader.select({ id: parent.id }).from(parent).where(and(
         eq(parent.id, documents.parent_document_id), eq(parent.is_deleted, true), eq(parent.deleted_at, documents.deleted_at),
       ))),
@@ -861,9 +951,35 @@ export async function driveTrash(reader: Reader, orgId: string, driveId: string)
 /** GET /api/documents/recent: the 20 most recently edited documents the caller can see. Exported for its planning test. */
 export function recentDocumentsQuery(userId: string, orgId: string) {
   return db.select(viewerDocumentColumns(userId, orgId)).from(documents)
-    .where(visibleDocumentCondition(userId, orgId))
+    .where(and(visibleDocumentCondition(userId, orgId), visibleDocumentKindCondition()))
     .orderBy(desc(sql`COALESCE(${documents.last_edited_at}, ${documents.updated_at})`), asc(documents.id))
     .limit(20);
+}
+
+/**
+ * GET /api/documents/shared ("Shared with me" on Drive Home): documents
+ * shared with the caller, or with a chat they are in, that they can open
+ * but whose drive they can't view, newest edit first, at most 200. Only
+ * live grants count: the access check decides each row, so a document whose
+ * share is removed (or whose chat they leave) is gone from the list at once,
+ * and one in a drive they can view is in that drive instead. Exported for
+ * its planning test.
+ */
+export function sharedDocumentsQuery(userId: string, orgId: string) {
+  const sharedToMe = db.select({ id: documentShares.document_id }).from(documentShares).where(and(
+    eq(documentShares.org_id, orgId),
+    sql`(${documentShares.principal_type} = 'user' AND ${documentShares.principal_id} = ${userId}
+      OR ${documentShares.principal_type} = 'space' AND EXISTS (SELECT 1 FROM space_members shared_seat
+        WHERE shared_seat.space_id = ${documentShares.principal_id} AND shared_seat.user_id = ${userId}))`,
+  ));
+  return db.select(viewerDocumentColumns(userId, orgId)).from(documents)
+    .where(and(
+      inArray(documents.id, sharedToMe),
+      visibleDocumentCondition(userId, orgId),
+      sql`NOT ${visibleDriveIdSql(userId, orgId, sql`${documents.drive_id}`)}`,
+    ))
+    .orderBy(desc(sql`COALESCE(${documents.last_edited_at}, ${documents.updated_at})`), asc(documents.id))
+    .limit(200);
 }
 
 /** GET /api/documents/favorites: the caller's starred documents they can still see, newest star first. Exported for its planning test. */
@@ -873,7 +989,7 @@ export function favoriteDocumentsQuery(userId: string, orgId: string) {
       eq(docFavorites.org_id, orgId), eq(docFavorites.user_id, userId), eq(docFavorites.target_type, 'document'),
       eq(docFavorites.target_id, documents.id),
     ))
-    .where(visibleDocumentCondition(userId, orgId))
+    .where(and(visibleDocumentCondition(userId, orgId), visibleDocumentKindCondition()))
     .orderBy(desc(docFavorites.created_at), asc(documents.id))
     .limit(200);
 }
@@ -898,9 +1014,10 @@ export async function templateContentInTx(tx: Tx, userId: string, orgId: string,
     if (!template) throw invalid('Unknown template');
     return { title: template.title, json: templateJson(template.key), linkFileIds: [] };
   }
-  const [source] = await tx.select({ title: documents.title, content_json: documents.content_json }).from(documents)
+  const [source] = await tx.select({ title: documents.title, kind: documents.kind, content_json: documents.content_json }).from(documents)
     .where(and(eq(documents.id, choice.document_id), visibleDocumentCondition(userId, orgId))).limit(1);
   if (!source) throw notFound();
+  if (source.kind === 'spreadsheet') throw wrongKind('Spreadsheets cannot be used as rich-text templates');
   // The caller can view the source, so an image it still shows may be linked to the copy. An image the source
   // doesn't show now (removed, or never linked) or from another workspace becomes the "Image not available" placeholder.
   const fresh = withFreshBlockIds(source.content_json as JSONContent);
@@ -928,6 +1045,7 @@ export function templateDocumentsQuery(userId: string, orgId: string, reader: Re
     .innerJoin(drives, and(eq(drives.org_id, documents.org_id), eq(drives.id, documents.drive_id)))
     .where(and(
       eq(documents.is_template, true),
+      eq(documents.kind, 'document'),
       visibleDocumentCondition(userId, orgId),
       sql`((${drives.kind} = 'open' AND ${visibleDriveIdSql(userId, orgId, sql`${drives.id}`)})
         OR (${drives.kind} = 'personal' AND ${drives.owner_user_id} = ${userId}))`,

@@ -80,11 +80,17 @@ import {
 import { createDocumentInTx, DocumentRefusal } from './documents.js';
 import { createNoteDocumentInTx, deftyUserId } from './legacy-notes.js';
 import { linkToolImagesInTx, ToolImageChanged, toolImages } from './note-tool-images.js';
+import { buildInitialSpreadsheetFromToolParams, WRITE_SHEET_CELLS_TOOL } from './sheet-agent-tools.js';
+import { applySheetOpsToSnapshot, parseSheetEditOps, SheetEditRefused, type SheetEditOp } from './sheet-edit.js';
+import { readCurrentSheet } from './sheets.js';
+import { sheetsEnabled } from './sheets-flag.js';
 
 export { DOCUMENT_EDIT_ACTION, editDocumentInputForStorage, createDocumentInputForStorage };
 
-/** The agent action that creates a document. */
+/** The agent action that creates a document (or spreadsheet). */
 export const CREATE_DOCUMENT_ACTION = 'create_document';
+/** The Defty tool name for spreadsheet edits (stored in `agent_actions` under `DOCUMENT_EDIT_ACTION`). */
+export const WRITE_SHEET_CELLS_ACTION = WRITE_SHEET_CELLS_TOOL;
 
 /** The refusal copy the model is given (plain English, shown to the asker). */
 export const EDIT_REFUSAL_COPY = {
@@ -157,6 +163,7 @@ export function chatEditLanding(input: EditLandingInput, params: unknown): ChatE
 // The call
 
 export type EditDocumentCall = { documentId: string; ops: DocumentEditOp[]; summary: string; mode: unknown };
+export type WriteSheetCellsCall = { documentId: string; ops: SheetEditOp[]; summary: string; mode: unknown };
 
 /** The operations when every entry is one of M4's DocumentEditOp shapes, else null. */
 function editOpsOf(value: unknown): DocumentEditOp[] | null {
@@ -182,6 +189,20 @@ export function parseEditDocumentInput(input: unknown): EditDocumentCall | null 
   const ops = editOpsOf(input.ops);
   if (!documentId || !summary || !ops) return null;
   return { documentId, ops, summary, mode: input.mode };
+}
+
+/** The model's write_sheet_cells / sheet_write_cells arguments, checked: null when malformed. */
+export function parseWriteSheetCellsInput(input: unknown): WriteSheetCellsCall | null {
+  if (!isRecord(input)) return null;
+  const documentId = typeof input.document_id === 'string' ? input.document_id.trim() : '';
+  const summary = typeof input.summary === 'string' ? input.summary.trim().slice(0, MAX_SUMMARY) : '';
+  if (!documentId || !summary) return null;
+  try {
+    const ops = parseSheetEditOps(input.ops);
+    return { documentId, ops, summary, mode: input.mode };
+  } catch {
+    return null;
+  }
 }
 
 /**
@@ -293,6 +314,16 @@ export type DocumentEditDecision =
     actionParams: { document_id: string; summary: string };
   };
 
+export type SheetEditDecision =
+  | { kind: 'refuse'; reply: Record<string, unknown> }
+  | {
+    kind: 'direct' | 'suggest';
+    landing: Exclude<ChatEditLanding, { landing: 'refuse' }>;
+    call: WriteSheetCellsCall;
+    title: string;
+    actionParams: { document_id: string; summary: string };
+  };
+
 const refusal = (reason: keyof typeof EDIT_REFUSAL_COPY): DocumentEditDecision => ({
   kind: 'refuse', reply: { landing: 'refuse', reason, error: EDIT_REFUSAL_COPY[reason] },
 });
@@ -332,12 +363,22 @@ export async function decideDocumentEdit(i: {
   const role = await documentRoleFor(i.askerId, i.orgId, call.documentId);
   if (!role && !i.agentUserId) return notFound;
   const [doc] = await db.select({
-    title: documents.title, kind: drives.kind, owner: drives.owner_user_id, suggestOnly: drives.agent_suggest_only,
+    title: documents.title, docKind: documents.kind, kind: drives.kind, owner: drives.owner_user_id, suggestOnly: drives.agent_suggest_only,
   }).from(documents)
     .innerJoin(drives, and(eq(drives.id, documents.drive_id), eq(drives.org_id, documents.org_id)))
     .where(and(eq(documents.id, call.documentId), eq(documents.org_id, i.orgId), eq(documents.is_deleted, false)))
     .limit(1);
   if (!doc) return notFound;
+  if (doc.docKind === 'spreadsheet') {
+    if (!sheetsEnabled()) return notFound;
+    return {
+      kind: 'refuse',
+      reply: {
+        error: 'This item is a spreadsheet. Use write_sheet_cells (or sheet_write_cells over MCP) instead.',
+        code: 'WRONG_DOCUMENT_KIND',
+      },
+    };
+  }
 
   const [trustLevel, mode, othersOpen] = await Promise.all([
     documentEditTrustLevel(i.orgId, i.agentEmployeeId),
@@ -372,8 +413,89 @@ export async function decideDocumentEdit(i: {
   };
 }
 
+/**
+ * Decides a `write_sheet_cells` / `sheet_write_cells` call through the exact
+ * same landing rules as `decideDocumentEdit` (spec §8.1).
+ */
+export async function decideSheetEdit(i: {
+  orgId: string; askerId: string; agentEmployeeId?: string | null; background: boolean; input: unknown; askerMessageText: string | null;
+  agentUserId?: string | null; trustCeiling?: TrustLevel | null; personOwnCall?: boolean;
+}): Promise<SheetEditDecision> {
+  if (i.background) return refusal('unprompted') as SheetEditDecision;
+  const call = parseWriteSheetCellsInput(i.input);
+  if (!call) {
+    return {
+      kind: 'refuse',
+      reply: {
+        error: 'A spreadsheet edit needs document_id, a summary, and valid sheet operations (set_cells, insert_rows, delete_rows, insert_cols, delete_cols, or set_column).',
+        code: 'VALIDATION_ERROR',
+      },
+    };
+  }
+  const notFound: SheetEditDecision = { kind: 'refuse', reply: { error: 'Spreadsheet not found', code: 'DOCUMENT_NOT_FOUND' } };
+  if (i.agentUserId) {
+    const agentRole = await documentRoleFor(i.agentUserId, i.orgId, call.documentId);
+    if (!agentRole) return notFound;
+    if (!roleAtLeast(agentRole, 'edit')) return refusal('agent_cannot_edit') as SheetEditDecision;
+  }
+  const role = await documentRoleFor(i.askerId, i.orgId, call.documentId);
+  if (!role && !i.agentUserId) return notFound;
+  const [doc] = await db.select({
+    title: documents.title, docKind: documents.kind, kind: drives.kind, owner: drives.owner_user_id, suggestOnly: drives.agent_suggest_only,
+  }).from(documents)
+    .innerJoin(drives, and(eq(drives.id, documents.drive_id), eq(drives.org_id, documents.org_id)))
+    .where(and(eq(documents.id, call.documentId), eq(documents.org_id, i.orgId), eq(documents.is_deleted, false)))
+    .limit(1);
+  if (!doc) return notFound;
+  if (doc.docKind !== 'spreadsheet') {
+    return {
+      kind: 'refuse',
+      reply: {
+        error: 'This item is a document, not a spreadsheet. Use edit_document (or document_edit over MCP) instead.',
+        code: 'WRONG_DOCUMENT_KIND',
+      },
+    };
+  }
+  if (!sheetsEnabled()) return notFound;
+
+  const [trustLevel, mode, othersOpen] = await Promise.all([
+    documentEditTrustLevel(i.orgId, i.agentEmployeeId),
+    agentEditModeFor(i.orgId, i.askerId),
+    otherHumansOpen({ orgId: i.orgId, documentId: call.documentId, askerId: i.askerId }),
+  ]);
+  const landing = chatEditLanding({
+    trustLevel: i.trustCeiling ? lowerTrustLevel(trustLevel, i.trustCeiling) : trustLevel,
+    askerId: i.askerId,
+    askerRole: role,
+    drive: { kind: doc.kind, ownerUserId: doc.owner, agentSuggestOnly: doc.suggestOnly },
+    mode,
+    requestOverride: i.personOwnCall ? personRequestOverrideOf(call.mode) : requestOverrideOf(call.mode),
+    askerMessageText: typeof i.askerMessageText === 'string' ? i.askerMessageText : null,
+    otherHumansOpen: othersOpen,
+  }, i.input);
+  if (landing.landing === 'refuse') return refusal(landing.reason) as SheetEditDecision;
+
+  const current = await readCurrentSheet(i.orgId, call.documentId);
+  if (!current) return { kind: 'refuse', reply: { error: 'This spreadsheet can\'t be edited right now', code: 'INVALID_CONTENT' } };
+  try {
+    applySheetOpsToSnapshot(current.snapshot, call.ops, 'preview');
+  } catch (error) {
+    if (error instanceof SheetEditRefused) {
+      return { kind: 'refuse', reply: { error: error.message, code: error.code } };
+    }
+    throw error;
+  }
+  return {
+    kind: landing.landing, landing, call, title: doc.title,
+    actionParams: { document_id: call.documentId, summary: call.summary },
+  };
+}
+
 /** What the model is told where an edit landed: the brief's outcome, with the document named (held to the room's audience by the runner). */
-export function documentEditReply(decision: Extract<DocumentEditDecision, { kind: 'direct' | 'suggest' }>, actionId?: string): Record<string, unknown> {
+export function documentEditReply(
+  decision: Extract<DocumentEditDecision, { kind: 'direct' | 'suggest' }> | Extract<SheetEditDecision, { kind: 'direct' | 'suggest' }>,
+  actionId?: string,
+): Record<string, unknown> {
   return {
     document_id: decision.call.documentId,
     title: decision.title,
@@ -502,6 +624,19 @@ export function mcpDocumentEditRequestKey(orgId: string, scope: readonly string[
   if (!call) return null;
   const parts = [orgId, 'mcp', ...scope, call.documentId, canonicalOps(call)];
   return `document-edit:${createHash('sha256').update(parts.join('\u0000')).digest('hex')}`;
+}
+
+export function sheetEditRequestKey(orgId: string, messageId: string | null | undefined, input: unknown): string | null {
+  const call = parseWriteSheetCellsInput(input);
+  if (!messageId || !call) return null;
+  return `sheet-edit:${createHash('sha256').update(`${orgId}\u0000${messageId}\u0000${call.documentId}\u0000${JSON.stringify(call.ops)}`).digest('hex')}`;
+}
+
+export function mcpSheetEditRequestKey(orgId: string, scope: readonly string[], input: unknown): string | null {
+  const call = parseWriteSheetCellsInput(input);
+  if (!call) return null;
+  const parts = [orgId, 'mcp', ...scope, call.documentId, JSON.stringify(call.ops)];
+  return `sheet-edit:${createHash('sha256').update(parts.join('\u0000')).digest('hex')}`;
 }
 
 // ---------------------------------------------------------------------------
@@ -678,8 +813,50 @@ export async function runDocumentEditCall(i: {
   return decideAndRunEdit(i, key, await claimEditRequest(i, key));
 }
 
-/** A call on one edit path: runDocumentEditCall's input, with the path (M8; Defty's chat exception when absent). */
-type EditCall = Parameters<typeof runDocumentEditCall>[0] & { path?: EditPath };
+/** A call on one edit path: runDocumentEditCall's input, with the path (M8; Defty's chat exception when absent) and optional `sheetMode`. */
+type EditCall = Parameters<typeof runDocumentEditCall>[0] & { path?: EditPath; sheetMode?: true };
+
+/**
+ * Runs one `write_sheet_cells` call Defty made in a chat through the exact
+ * same shared-conversation gate, claim, landing, recheck, and Undo/Suggest
+ * machinery as `runDocumentEditCall`.
+ */
+export async function runSheetEditCall(i: Parameters<typeof runDocumentEditCall>[0]): Promise<DocumentEditOutcome> {
+  if (i.agentEmployeeId) {
+    return { reply: { error: EMPLOYEE_EDIT_REFUSAL, code: 'EMPLOYEE_EDITS_VIA_MCP' }, failed: true, executed: { actionId: null, success: false } };
+  }
+  if (i.background) {
+    const refused = refusal('unprompted') as Extract<DocumentEditDecision, { kind: 'refuse' }>;
+    return { reply: refused.reply, failed: true, executed: { actionId: null, success: false } };
+  }
+  if (i.abortSignal?.aborted) return cancelledEdit();
+  if (sharedAudience(i.audience)) {
+    const documentId = isRecord(i.input) ? storableRef(i.input.document_id) : null;
+    const everyoneOpens = documentId ? await documentsVisibleToAudience(i.audience, [documentId]) : new Set<string>();
+    if (!documentId || !everyoneOpens.has(documentId)) {
+      return {
+        reply: { error: SHARED_CONVERSATION_EDIT_REFUSAL, code: SHARED_CONVERSATION_READ_UNAVAILABLE },
+        failed: true, executed: { actionId: null, success: false }, sharedConversationRefused: true,
+      };
+    }
+  }
+  const call: EditCall = { ...i, sheetMode: true };
+  const key = sheetEditRequestKey(i.orgId, i.sourceMessageId, i.input);
+  if (!key) return decideAndRunEdit(call, null, null);
+  return decideAndRunEdit(call, key, await claimEditRequest(call, key));
+}
+
+export async function runMcpSheetEditCall(i: {
+  orgId: string; askerId: string; input: unknown; askerMessageText: string | null; key: string; path: EditPath;
+  executeDirect: typeof ExecuteActionDirectFn; executeExisting: typeof ExecuteActionFn;
+}): Promise<DocumentEditOutcome> {
+  const call: EditCall = {
+    orgId: i.orgId, askerId: i.askerId, ...(i.path.agentEmployeeId ? { agentEmployeeId: i.path.agentEmployeeId } : {}), background: false,
+    input: i.input, askerMessageText: i.askerMessageText, conversationId: null, toolUseId: `mcp:${randomUUID()}`,
+    executeDirect: i.executeDirect, executeExisting: i.executeExisting, path: i.path, sheetMode: true,
+  };
+  return decideAndRunEdit(call, i.key, await claimEditRequest(call, i.key));
+}
 
 /**
  * M8: an edit_document call made over MCP (lib/mcp-tools/documents.ts), by a
@@ -774,7 +951,7 @@ const ownedClaim = (orgId: string, actionId: string, toolUseId: string, source: 
  * (executeDirectDocumentEdit, lib/document-suggestions.ts).
  */
 async function claimEditRequest(i: EditCall, key: string): Promise<EditRequestClaim> {
-  const call = parseEditDocumentInput(i.input)!;
+  const call = i.sheetMode ? parseWriteSheetCellsInput(i.input)! : parseEditDocumentInput(i.input)!;
   const path = pathOf(i);
   return db.transaction(async (tx) => {
     await tx.execute(sql`SELECT pg_advisory_xact_lock(hashtextextended(${`agent-document-edit:${key}`}, 0))`);
@@ -929,17 +1106,27 @@ async function decideAndRunEdit(i: EditCall, key: string | null, found: EditRequ
     if (applied) return replayPriorEdit(i, await settleAppliedPriorEdit(i, key!, own, applied));
   }
 
-  const decision = await decideDocumentEdit({
-    orgId: i.orgId, askerId: i.askerId, agentEmployeeId: path.agentEmployeeId, background: false, input: i.input, askerMessageText: i.askerMessageText,
-    agentUserId: path.agentUserId, trustCeiling: path.trustCeiling, personOwnCall: path.personOwnCall,
-  });
+  const decision = i.sheetMode
+    ? await decideSheetEdit({
+      orgId: i.orgId, askerId: i.askerId, agentEmployeeId: path.agentEmployeeId, background: false, input: i.input, askerMessageText: i.askerMessageText,
+      agentUserId: path.agentUserId, trustCeiling: path.trustCeiling, personOwnCall: path.personOwnCall,
+    })
+    : await decideDocumentEdit({
+      orgId: i.orgId, askerId: i.askerId, agentEmployeeId: path.agentEmployeeId, background: false, input: i.input, askerMessageText: i.askerMessageText,
+      agentUserId: path.agentUserId, trustCeiling: path.trustCeiling, personOwnCall: path.personOwnCall,
+    });
   // Confirm 2 (S-F3): a refusal settles the claim with it; a retry decides again (consult C1).
   if (decision.kind === 'refuse') { await settleRefusedClaim(i, own, decision.reply); return { reply: decision.reply, failed: true, executed: { actionId: null, success: false } }; }
   if (i.abortSignal?.aborted) { await releaseClaim(i, own); return cancelledEdit(); }
   const queue = (landing: Exclude<ChatEditLanding, { landing: 'refuse' }>, existingActionId?: string): DocumentEditOutcome => ({
-    reply: documentEditReply({ ...decision, kind: 'suggest', landing }),
+    reply: documentEditReply({ ...decision, kind: 'suggest', landing } as Extract<DocumentEditDecision, { kind: 'suggest' }> | Extract<SheetEditDecision, { kind: 'suggest' }>),
     failed: false,
-    pending: { params: { ...decision.actionParams, ops: decision.call.ops }, ...(existingActionId ? { existingActionId } : {}) },
+    pending: {
+      params: i.sheetMode
+        ? { ...decision.actionParams, sheetOps: decision.call.ops }
+        : { ...decision.actionParams, ops: decision.call.ops },
+      ...(existingActionId ? { existingActionId } : {}),
+    },
   });
 
   // Consult O-F2: inside the write too, a request that has ended writes nothing.
@@ -952,7 +1139,9 @@ async function decideAndRunEdit(i: EditCall, key: string | null, found: EditRequ
       agentUserId: path.agentUserId, trustCeiling: path.trustCeiling, stillAuthorized: path.stillAuthorized,
     }));
   // Confirm 2 (S-F3): the writer goes on only while this call owns its action.
-  const documentEdit = { ops: decision.call.ops, recheck, owner: i.toolUseId };
+  const documentEdit = i.sheetMode
+    ? { ops: [] as DocumentEditOp[], sheetOps: decision.call.ops as SheetEditOp[], recheck, owner: i.toolUseId }
+    : { ops: decision.call.ops as DocumentEditOp[], recheck, owner: i.toolUseId };
   if (decision.kind === 'suggest') {
     // With no request key, the suggestion is made with the reply, as before.
     if (!own) return queue(decision.landing);
@@ -1054,6 +1243,14 @@ async function replayPriorEdit(i: EditCall, prior: PriorEdit): Promise<DocumentE
     return { reply: { error: prior.error ?? 'The edit could not be applied', code: 'EDIT_FAILED' }, failed: true, executed: { actionId: prior.id, success: false } };
   }
   if (prior.approval_status === 'pending') {
+    if (i.sheetMode) {
+      const sheetOps = parseWriteSheetCellsInput(i.input)?.ops;
+      return {
+        reply: { ...named, landing: 'suggest', reason: 'already_suggested' },
+        failed: false,
+        ...(sheetOps ? { pending: { params: { ...params, sheetOps }, existingActionId: prior.id } } : {}),
+      };
+    }
     const ops = parseEditDocumentInput(i.input)?.ops;
     return {
       reply: { ...named, landing: 'suggest', reason: 'already_suggested' },
@@ -1189,6 +1386,12 @@ export async function createDocumentFromParams(i: {
 > {
   const title = typeof i.params.title === 'string' ? i.params.title.trim() : '';
   if (!title) return { ok: false, error: 'title is required', code: 'VALIDATION_ERROR' };
+  const requestedKind = i.params.kind === undefined || i.params.kind === null || i.params.kind === ''
+    ? 'document'
+    : i.params.kind;
+  if (requestedKind !== 'document' && requestedKind !== 'spreadsheet') {
+    return { ok: false, error: 'kind must be "document" or "spreadsheet"', code: 'VALIDATION_ERROR' };
+  }
   if (i.params.markdown !== undefined && i.params.markdown !== null && typeof i.params.markdown !== 'string') {
     return { ok: false, error: 'markdown must be text', code: 'VALIDATION_ERROR' };
   }
@@ -1196,10 +1399,41 @@ export async function createDocumentFromParams(i: {
   const folderId = optionalId(i.params.folder_id);
   const parentDocumentId = optionalId(i.params.parent_document_id);
   if (driveId === null || folderId === null || parentDocumentId === null) return { ok: false, error: 'Invalid action target', code: 'VALIDATION_ERROR' };
-  const json = i.json ?? markdownDocument(typeof i.params.markdown === 'string' ? i.params.markdown : '');
   if (i.placement && (driveId || folderId || parentDocumentId)) {
     return { ok: false, error: 'A placed document takes no drive, folder or parent page', code: 'VALIDATION_ERROR' };
   }
+  if (requestedKind === 'spreadsheet') {
+    if (i.placement) return { ok: false, error: 'Spreadsheets cannot be created as placed notes', code: 'VALIDATION_ERROR' };
+    if (typeof i.params.markdown === 'string' && i.params.markdown.trim().length > 0) {
+      return { ok: false, error: 'Spreadsheets do not accept markdown; use columns and initial_rows instead', code: 'VALIDATION_ERROR' };
+    }
+    const built = buildInitialSpreadsheetFromToolParams(i.params);
+    if (!built.ok) return built;
+    try {
+      const { document, finish } = await db.transaction(async (tx) => {
+        const created = await createDocumentInTx(tx, {
+          orgId: i.orgId,
+          userId: i.creatorId,
+          kind: 'spreadsheet',
+          title,
+          sheet: built.snapshot,
+          driveId,
+          folderId,
+          parentDocumentId,
+        });
+        if (i.icon) {
+          await tx.update(documents).set({ icon: i.icon }).where(and(eq(documents.id, created.document.id), eq(documents.org_id, i.orgId)));
+        }
+        return created;
+      });
+      await finish();
+      return { ok: true, documentId: document.id };
+    } catch (error) {
+      if (error instanceof DocumentRefusal) return { ok: false, error: error.message, code: error.code };
+      throw error;
+    }
+  }
+  const json = i.json ?? markdownDocument(typeof i.params.markdown === 'string' ? i.params.markdown : '');
   try {
     const { document, finish } = await db.transaction(async (tx) => {
       // A workspace or chat placement: F15's placement code, which reads and links the images by the same rule and

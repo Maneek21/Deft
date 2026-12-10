@@ -59,6 +59,7 @@ import { statusLabel } from '@/lib/task-status-labels';
 import { createCoalescedRefresh, createSnapshotGuard, progressAfterRead, progressFromEvent, TERMINAL_AGENT_PROGRESS_STATUSES, type TaskAgentProgressEvent } from '@/lib/task-agent-progress';
 import { useProjectResolvedConfig, priorityLabel, priorityFullLabel, type CanonicalPriority } from '@/hooks/use-project-resolved-config';
 import { HIDDEN_DETAILS_TEXT } from '@/lib/hidden-details';
+import { dueDateKey, formatDueDate } from '@/lib/due-date';
 
 // Register built-in slash menu commands (idempotent).
 registerBuiltInCommands();
@@ -1725,7 +1726,7 @@ export function TaskDetail({ taskId, projectPrefix, onClose, onUpdated, onDuplic
             <div className="flex items-center gap-1 relative">
               <button
                 type="button"
-                aria-label={task.due_date ? `Due date: ${new Date(task.due_date).toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric' })}` : 'Set due date'}
+                aria-label={task.due_date ? `Due date: ${formatDueDate(task.due_date)}` : 'Set due date'}
                 className="text-[13px] px-2 py-1 cursor-pointer rounded-md"
                 style={{
                   color: task.due_date ? 'var(--foreground)' : 'var(--muted)',
@@ -1737,13 +1738,13 @@ export function TaskDetail({ taskId, projectPrefix, onClose, onUpdated, onDuplic
                 }}
               >
                 {task.due_date
-                  ? new Date(task.due_date).toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric' })
+                  ? formatDueDate(task.due_date)
                   : 'Set due date'}
               </button>
               <input
                 ref={dueDateInputRef}
                 type="date"
-                value={task.due_date ? new Date(task.due_date).toISOString().split('T')[0] : ''}
+                value={dueDateKey(task.due_date) ?? ''}
                 onChange={(e) => handleFieldUpdate('due_date', e.target.value || null)}
                 className="w-0 h-0 opacity-0 absolute"
                 tabIndex={-1}

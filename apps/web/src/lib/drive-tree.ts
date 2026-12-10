@@ -4,10 +4,11 @@
 // shown at the top level rather than dropped (rule C4).
 
 import { ROLE_LABEL } from './document-copy';
+import type { DriveFileDto } from './drive-files';
 
 export type FolderDto = { id: string; parent_folder_id: string | null; name: string; position: number };
 export type DocumentDto = {
-  id: string; title: string; icon: string | null; folder_id: string | null; parent_document_id: string | null;
+  id: string; kind?: 'document' | 'spreadsheet'; title: string; icon: string | null; folder_id: string | null; parent_document_id: string | null;
   position: number; updated_at: string;
   /** ISO UTC time of the last edit, as GET /api/documents/:id gives it. */
   last_edited_at?: string | null;
@@ -15,7 +16,9 @@ export type DocumentDto = {
   last_edited_by?: string | null;
 };
 export type DriveTreeNode = {
-  type: 'folder' | 'document'; id: string; title: string; icon: string | null; children: DriveTreeNode[];
+  type: 'folder' | 'document' | 'file'; kind?: 'document' | 'spreadsheet'; id: string; title: string; icon: string | null; children: DriveTreeNode[];
+  /** A file in the drive (lib/drive-files.ts): its type and size. Only on `type: 'file'`. */
+  file?: { sizeBytes: number; mimeType: string; versionCount: number };
   /** A document's own last edit; for a folder, the newest among everything under it. Null when there is none. */
   lastEditedAt: string | null;
   /** Who made that edit (a user id), or null. */
@@ -75,24 +78,30 @@ const SORTS: Record<Exclude<DriveSort, 'drive'>, (a: DriveTreeNode, b: DriveTree
   'edited-desc': (a, b) => editedTime(b) - editedTime(a) || byName(a, b),
 };
 
-/** A sorted copy of the tree. Folders come before documents at every level; 'drive' keeps the drive's own order. */
+/**
+ * A sorted copy of the tree. Folders come before everything else at every
+ * level; documents and files sort together by name or last edit, and the
+ * drive's own order ('drive') keeps documents in place with files after them.
+ */
 export function sortDriveTree(nodes: DriveTreeNode[], sort: DriveSort): DriveTreeNode[] {
   const order = (list: DriveTreeNode[]) => (sort === 'drive' ? [...list] : [...list].sort(SORTS[sort]));
   const level = (list: DriveTreeNode[]): DriveTreeNode[] => [
     ...order(list.filter((n) => n.type === 'folder')),
-    ...order(list.filter((n) => n.type === 'document')),
+    ...(sort === 'drive'
+      ? [...list.filter((n) => n.type === 'document'), ...list.filter((n) => n.type === 'file')]
+      : order(list.filter((n) => n.type !== 'folder'))),
   ].map((node) => ({ ...node, children: level(node.children) }));
   return level(nodes);
 }
 
-/** Documents whose title holds `query` (any case), depth-first, each with the titles of the folders and pages above it. */
+/** Documents and files whose title holds `query` (any case), depth-first, each with the titles of the folders and pages above it. */
 export function searchDriveTree(nodes: DriveTreeNode[], query: string): Array<{ node: DriveTreeNode; path: string[] }> {
   const needle = query.trim().toLocaleLowerCase();
   if (!needle) return [];
   const hits: Array<{ node: DriveTreeNode; path: string[] }> = [];
   const walk = (list: DriveTreeNode[], path: string[]) => {
     for (const node of list) {
-      if (node.type === 'document' && node.title.toLocaleLowerCase().includes(needle)) hits.push({ node, path });
+      if (node.type !== 'folder' && node.title.toLocaleLowerCase().includes(needle)) hits.push({ node, path });
       walk(node.children, [...path, node.title || 'Untitled']);
     }
   };
@@ -129,15 +138,16 @@ export function drivesIndexSections(drives: DriveListItem[]): { yours: DriveList
   return { yours, other };
 }
 
-/** The Drive nav item also stays active on document pages (/d/…); /drive/… is covered by the generic check. */
+/** The Drive nav item also stays active on document pages (/d/…) and file pages (/f/…); /drive/… is covered by the generic check. */
 export function isDriveNavActive(pathname: string, href: string): boolean {
-  return href === '/drive' && pathname.startsWith('/d/');
+  return href === '/drive' && (pathname.startsWith('/d/') || pathname.startsWith('/f/'));
 }
 
 const byPositionThenTitle = (a: { position: number; title: string; id: string }, b: { position: number; title: string; id: string }) =>
   a.position - b.position || a.title.localeCompare(b.title) || a.id.localeCompare(b.id);
 
-export function buildDriveTree(tree: { folders: FolderDto[]; documents: DocumentDto[] }): DriveTreeNode[] {
+/** Builds the tree; `files` (files in drives, lib/drive-files.ts) go in their folder after its documents, by name. */
+export function buildDriveTree(tree: { folders: FolderDto[]; documents: DocumentDto[]; files?: DriveFileDto[] }): DriveTreeNode[] {
   type Sortable = { node: DriveTreeNode; position: number; title: string; id: string };
   const folderIds = new Set(tree.folders.map((f) => f.id));
   const documentIds = new Set(tree.documents.map((d) => d.id));
@@ -152,7 +162,7 @@ export function buildDriveTree(tree: { folders: FolderDto[]; documents: Document
   for (const d of tree.documents) {
     documents.set(d.id, {
       node: {
-        type: 'document', id: d.id, title: d.title, icon: d.icon, children: [],
+        type: 'document', kind: d.kind, id: d.id, title: d.title, icon: d.icon, children: [],
         lastEditedAt: d.last_edited_at ?? null, lastEditedBy: d.last_edited_by ?? null,
       },
       position: d.position, title: d.title, id: d.id,
@@ -160,6 +170,20 @@ export function buildDriveTree(tree: { folders: FolderDto[]; documents: Document
   }
   const childFolders = new Map<string | null, Sortable[]>();
   const childDocs = new Map<string | null, Sortable[]>();
+  const childFiles = new Map<string | null, DriveTreeNode[]>();
+  const byFileName = (a: DriveFileDto, b: DriveFileDto) =>
+    a.name.localeCompare(b.name, undefined, { sensitivity: 'base' }) || a.name.localeCompare(b.name) || a.id.localeCompare(b.id);
+  for (const f of [...(tree.files ?? [])].sort(byFileName)) {
+    // A file whose folder isn't listed shows at the top, as a document does.
+    const key = f.folder_id && folderIds.has(f.folder_id) ? f.folder_id : null;
+    const list = childFiles.get(key) ?? [];
+    list.push({
+      type: 'file', id: f.id, title: f.name, icon: null, children: [],
+      lastEditedAt: f.updated_at, lastEditedBy: f.updated_by,
+      file: { sizeBytes: f.size_bytes, mimeType: f.mime_type, versionCount: f.version_count },
+    });
+    childFiles.set(key, list);
+  }
   const add = (map: Map<string | null, Sortable[]>, key: string | null, item: Sortable) => {
     const list = map.get(key) ?? [];
     list.push(item);
@@ -190,7 +214,10 @@ export function buildDriveTree(tree: { folders: FolderDto[]; documents: Document
       node.children = [
         ...(childFolders.get(node.id) ?? []).sort(byPositionThenTitle).map((s) => s.node),
         ...(childDocs.get(`f:${node.id}`) ?? []).sort(byPositionThenTitle).map((s) => s.node),
+        ...(childFiles.get(node.id) ?? []),
       ];
+    } else if (node.type === 'file') {
+      return ownEdit(node);
     } else {
       node.children = (childDocs.get(`d:${node.id}`) ?? []).sort(byPositionThenTitle).map((s) => s.node);
     }
@@ -204,9 +231,10 @@ export function buildDriveTree(tree: { folders: FolderDto[]; documents: Document
     return newer(ownEdit(node), newest);
   };
   const roots = [
-    ...(childFolders.get(null) ?? []).sort(byPositionThenTitle),
-    ...(childDocs.get(null) ?? []).sort(byPositionThenTitle),
-  ].map((s) => s.node);
+    ...(childFolders.get(null) ?? []).sort(byPositionThenTitle).map((s) => s.node),
+    ...(childDocs.get(null) ?? []).sort(byPositionThenTitle).map((s) => s.node),
+    ...(childFiles.get(null) ?? []),
+  ];
   const seen = new Set<string>();
   for (const root of roots) fill(root, seen);
   return roots;

@@ -13,7 +13,7 @@ import type { Node as PMNode } from '@tiptap/pm/model';
 import type { EditorState } from '@tiptap/pm/state';
 import type * as Y from 'yjs';
 import { encodeAnchor } from '@/lib/comment-anchors';
-import type { CommentDraft } from '@/lib/document-comments';
+import type { TextCommentDraft } from '@/lib/document-comments';
 
 const idOf = (node: PMNode | null | undefined): string | null => {
   const id = node?.attrs?.id;
@@ -92,7 +92,7 @@ export function selectionBlockId(doc: PMNode, from: number): string | null {
 }
 
 /** A new thread's draft for `range` in `state` (read just now), or null when the range isn't a commentable selection. */
-export function commentDraftAt(ydoc: Y.Doc, state: EditorState, range: { from: number; to: number } | null): CommentDraft | null {
+export function commentDraftAt(ydoc: Y.Doc, state: EditorState, range: { from: number; to: number } | null): TextCommentDraft | null {
   if (!range) return null;
   const size = state.doc.content.size;
   const from = Math.min(range.from, range.to);

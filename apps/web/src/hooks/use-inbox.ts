@@ -27,7 +27,7 @@ export type InboxItem = {
     employee_name: string | null;
     employee_slug: string | null;
     employee_avatar: string | null;
-    proposer: 'employee' | 'defty';
+    proposer: 'employee' | 'defty' | 'user';
   };
   dm?: { space_id: string; unread_count: number; last_message_preview: string | null };
 };

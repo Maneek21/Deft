@@ -78,17 +78,19 @@
 import { createHash, randomUUID } from 'node:crypto';
 import { and, asc, eq, sql } from 'drizzle-orm';
 import * as Y from 'yjs';
-import { documentVersions } from '@deft/db/documents';
+import { documents, documentVersions } from '@deft/db/documents';
 import { blockHash, DOCUMENT_FRAGMENT, jsonToYDoc, markdownToJson, topLevelBlocks } from '@deft/doc-schema';
 import { deriveContent, type JSONContent } from '../collab/persistence.js';
 import { logAuditEvent } from './audit.js';
 import { db } from './db.js';
+import { sheetsEnabled } from './sheets-flag.js';
 import { documentRoleFor, roleAtLeast } from './document-access.js';
 import { createVersionInTx, isGuest, withAutomaticVersionsPaused } from './document-versions.js';
 import { DocumentRefusal } from './documents.js';
 import { DocumentWriteRefused, writeDocument } from './document-writer.js';
 import { imageFileIds, replaceImagesExcept } from './document-images.js';
 import { linkToolImagesInTx, toolImages, withInferredImageFileIds } from './note-tool-images.js';
+import { isSheetEditDetails, undoSheetDocumentEdit } from './sheet-edit.js';
 
 type Tx = Parameters<Parameters<typeof db.transaction>[0]>[0];
 type Executor = typeof db | Tx;
@@ -564,6 +566,11 @@ export type AgentEditWriteOptions = {
 export async function applyDocumentEditDirect(i: { orgId: string; documentId: string; agentUserId: string; askerId: string;
   actionId: string; ops: DocumentEditOp[]; summary: string; selectedBlockIds?: string[] },
 opts: AgentEditWriteOptions = {}): Promise<{ versionId: string; changedBlockIds: string[] }> {
+  const [kindRow] = await db.select({ kind: documents.kind }).from(documents)
+    .where(and(eq(documents.id, i.documentId), eq(documents.org_id, i.orgId))).limit(1);
+  if (kindRow?.kind === 'spreadsheet') {
+    throw new DocumentRefusal(400, 'WRONG_DOCUMENT_KIND', 'Use write_sheet_cells to edit a spreadsheet');
+  }
   const summary = i.summary.trim();
   const outcome: { details: EditDetails | null; versionId: string | null; keepImages: Set<string> } = { details: null, versionId: null, keepImages: new Set() };
   try {
@@ -774,6 +781,11 @@ export async function undoAgentEdit(i: { orgId: string; actionId: string; userId
   if (rows.length === 0) throw editNotFound();
   // Every document first, so a refusal changes nothing.
   for (const row of rows) {
+    if (!sheetsEnabled()) {
+      const [docRow] = await db.select({ kind: documents.kind }).from(documents)
+        .where(and(eq(documents.id, row.document_id), eq(documents.org_id, i.orgId))).limit(1);
+      if (docRow?.kind === 'spreadsheet') throw editNotFound();
+    }
     const role = await documentRoleFor(i.userId, i.orgId, row.document_id);
     if (!role) throw editNotFound();
     if (!roleAtLeast(role, 'edit')) throw new DocumentRefusal(403, 'FORBIDDEN_ROLE', 'Undoing an edit needs can edit');
@@ -784,6 +796,17 @@ export async function undoAgentEdit(i: { orgId: string; actionId: string; userId
   const restoredBlockIds: string[] = [];
   const conflictedBlockIds: string[] = [];
   for (const row of rows) {
+    if (isSheetEditDetails(row.edit_details)) {
+      const result = await undoSheetDocumentEdit(i, {
+        id: row.id,
+        documentId: row.document_id,
+        name: row.name,
+        details: row.edit_details,
+      });
+      restoredBlockIds.push(...result.restored);
+      conflictedBlockIds.push(...result.conflicted);
+      continue;
+    }
     const details = detailsOf(row.edit_details);
     if (!details) continue;
     const result = await undoDocumentEdit(i, { id: row.id, documentId: row.document_id, name: row.name, details });

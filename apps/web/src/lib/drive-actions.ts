@@ -14,6 +14,12 @@ export const driveTreeKey = (driveId: string) => `/api/drives/${driveId}/tree`;
 export const driveTrashKey = (driveId: string) => `/api/drives/${driveId}/trash`;
 export const driveMembersKey = (driveId: string) => `/api/drives/${driveId}/members`;
 
+/**
+ * What a document's new title makes stale outside its own page: the tree of its drive, which the sidebar and
+ * the drive page list by title. Without it the sidebar kept showing "Untitled" for a new document until a reload.
+ */
+export const documentTitleKeys = (driveId: string) => [driveTreeKey(driveId)];
+
 /** Who makes the change: their workspace role and the signed-in session's cache scope (lib/session-cache.ts). */
 export type RefreshViewer = { role: string | null | undefined; scope: string | null | undefined };
 

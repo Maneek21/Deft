@@ -33,12 +33,15 @@ import {
   users,
   spaces,
   spaceMembers,
+  webSessions,
 } from '@deft/db/schema';
+import { isMcpBulkImportApprovalWebOnly } from '../lib/env.js';
 import { ensureDeftyMembership } from '../lib/ensure-defty-membership.js';
 import { DEFTY_EMAIL, DEFTY_SYSTEM_RUNTIME_KIND } from '../lib/defty-identity.js';
 import { ensureAgentConversationSpace } from '../lib/ensure-agent-conversation-space.js';
 import {
   isModuleTaskLinkWriteAction,
+  moduleBulkCreateParamsRunnable,
   resolveTaskIdentifier,
   sanitizeModuleTaskLinkActionParamsForHistory,
 } from '../lib/agent-actions.js';
@@ -54,7 +57,7 @@ import {
   hasHumanMcpBulkProvenance,
 } from '../lib/agent-approval-resolver.js';
 import { isSuggestionApprovalCode, NOT_REQUESTER_MESSAGE, suggestionReviewerRefusal } from '../lib/document-suggestions.js';
-import { clearPendingCommentInTx, COMMENT_ON_DOCUMENT_ACTION, pendingCommentPreview } from '../lib/document-comments.js';
+import { clearPendingCommentInTx, COMMENT_ON_DOCUMENT_ACTION, commentWaitsForSpreadsheets, pendingCommentPreview } from '../lib/document-comments.js';
 import { generateReceipt } from '../lib/receipts.js';
 import { markWorkIntentDismissedForAction } from '../lib/work-intents.js';
 import { getIO } from '../socket.js';
@@ -1241,6 +1244,26 @@ agentRoutes.get('/actions/:id/comment-preview', async (c) => {
 export type ActionReviewer = { id: string; org_id: string; role?: string; sid?: string };
 
 /**
+ * Whether this reviewer is a person approving in the Deft web app: their
+ * request carries a web session that is theirs, in this workspace, and still
+ * live. The personal MCP tools never carry one.
+ */
+async function approvesFromLiveWebSession(user: ActionReviewer, orgId: string): Promise<boolean> {
+  if (!user.sid) return false;
+  const [session] = await db
+    .select({ expires_at: webSessions.expires_at })
+    .from(webSessions)
+    .where(and(
+      eq(webSessions.id, user.sid),
+      eq(webSessions.user_id, user.id),
+      eq(webSessions.org_id, orgId),
+      isNull(webSessions.revoked_at),
+    ))
+    .limit(1);
+  return Boolean(session && session.expires_at.getTime() > Date.now());
+}
+
+/**
  * The answer for an action `user` doesn't review: 404, except that an agent's
  * document edit suggestion someone else asked for is 403 NOT_REQUESTER for
  * anyone who can open its document (lib/document-suggestions.ts), on the
@@ -1267,6 +1290,20 @@ export async function approveActionAsReviewer(c: Context, user: ActionReviewer, 
     ))
     .limit(1);
   if (!action) return notReviewableAnswer(c, user, actionId);
+
+  // A bulk import a person proposed with their own MCP token (stored
+  // provenance, never the request) is approved in Deft by a person signed in
+  // to the web app, so an assistant holding that token cannot propose and
+  // approve it alone. Checked before the claim: a refused approval leaves the
+  // action pending. Both the web route and the MCP approval tool come here,
+  // and this action never goes through the resolver's own approve entry.
+  if (
+    isMcpBulkImportApprovalWebOnly()
+    && hasHumanMcpBulkProvenance(action)
+    && !await approvesFromLiveWebSession(user, action.org_id)
+  ) {
+    return c.json({ error: 'Approve this bulk import in Deft', code: 'FORBIDDEN' }, 403);
+  }
 
   // Resolver-owned MCP writes and App Run releases enter the shared approval
   // boundary. Legacy Defty actions (create_task/update_task_status/…) still
@@ -1562,6 +1599,17 @@ async function approveOrdinaryActionLeased(
     return settledApprovalResponse(c, settled);
   }
   if (current.approval_status !== 'pending') return settledApprovalResponse(c, current);
+  // A bulk create left pending after its rows were scrubbed (by an older
+  // failure) cannot run: refuse it before the claim, so it stays as it is.
+  if (isModuleRecordBulkCreateAction(current.action) && !moduleBulkCreateParamsRunnable(current.params)) {
+    return c.json({ error: 'This bulk import can no longer run. Reject it and propose it again.', code: 'INVALID_STATE' }, 409);
+  }
+
+  // A comment on a spreadsheet while spreadsheets are switched off: refused before the claim, so nothing is
+  // written and the comment stays pending with its text (lib/document-comments.ts).
+  if (current.action === COMMENT_ON_DOCUMENT_ACTION && await commentWaitsForSpreadsheets(user.org_id, actionId)) {
+    return c.json({ error: 'Not found', code: 'NOT_FOUND' }, 404);
+  }
 
   // The claim itself carries the review check, so a reviewer who loses the
   // right before it runs leaves the action pending.
@@ -1828,7 +1876,8 @@ export async function rejectActionAsReviewer(
       actionId,
       orgId: action.org_id,
       employeeId: action.agent_employee_id ?? null,
-      proposer: action.agent_employee_id ? 'employee' : 'defty',
+      // A person's own bulk create is signed as theirs, as on the approve path.
+      proposer: hasHumanMcpBulkProvenance(action) ? 'user' : action.agent_employee_id ? 'employee' : 'defty',
       proposerId: action.agent_employee_id ?? action.user_id,
       approverId: user.id,
       decision: 'rejected',

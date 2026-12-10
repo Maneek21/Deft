@@ -96,13 +96,13 @@ export class DocumentAudienceChangedError extends Error {
 }
 
 /** The document read tools: their results name documents and drives. */
-const DOCUMENT_READ_TOOL_NAMES = ['search_documents', 'read_document', 'list_drive', 'search_notes', 'read_note', 'read_canvas'] as const;
+const DOCUMENT_READ_TOOL_NAMES = ['search_documents', 'read_document', 'read_sheet_range', 'list_drive', 'search_notes', 'read_note', 'read_canvas'] as const;
 /**
  * Defty's document write tools (M7, lib/agent-document-write-tools.ts): an
  * edit's reply and a created document's result name the document and its
  * title, so they are held the same way (M3's carry-forward).
  */
-const DOCUMENT_WRITE_TOOL_NAMES = ['edit_document', 'create_document'] as const;
+const DOCUMENT_WRITE_TOOL_NAMES = ['edit_document', 'write_sheet_cells', 'create_document'] as const;
 
 /** The tools whose results are documents and drives, held to a shared conversation's audience. */
 export const AUDIENCE_HELD_TOOLS: ReadonlySet<string> = new Set([...DOCUMENT_READ_TOOL_NAMES, ...DOCUMENT_WRITE_TOOL_NAMES]);
@@ -206,6 +206,10 @@ function referencesOf(toolName: string, result: Record<string, any>): { document
   switch (toolName) {
     case 'read_document':
       return { documentIds: typeof result.id === 'string' ? [result.id] : [], driveIds: isRecord(result.drive) ? ids([result.drive]) : [] };
+    case 'read_sheet_range': {
+      const docId = typeof result.document_id === 'string' ? result.document_id : typeof result.id === 'string' ? result.id : null;
+      return { documentIds: docId ? [docId] : [], driveIds: isRecord(result.drive) ? ids([result.drive]) : [] };
+    }
     case 'read_note':
       return { documentIds: typeof result.id === 'string' ? [result.id] : [], driveIds: [] };
     case 'read_canvas':
@@ -225,6 +229,7 @@ function referencesOf(toolName: string, result: Record<string, any>): { document
         driveIds: [...ids(Array.isArray(result.drives) ? result.drives : []), ...(isRecord(result.drive) ? ids([result.drive]) : [])],
       };
     case 'edit_document':
+    case 'write_sheet_cells':
     case 'create_document':
       return { documentIds: typeof result.document_id === 'string' ? [result.document_id] : [], driveIds: [] };
     default:
@@ -253,6 +258,12 @@ function shownRefs(toolName: string, result: unknown): DocumentRef[] {
       document(result);
       if (isRecord(result.drive)) drive(result.drive.id);
       break;
+    case 'read_sheet_range': {
+      const docId = typeof result.document_id === 'string' ? result.document_id : typeof result.id === 'string' ? result.id : null;
+      if (docId && result.withheld !== true) document({ id: docId });
+      if (isRecord(result.drive)) drive(result.drive.id);
+      break;
+    }
     case 'read_note':
       document(result);
       break;
@@ -277,6 +288,7 @@ function shownRefs(toolName: string, result: unknown): DocumentRef[] {
       }
       break;
     case 'edit_document':
+    case 'write_sheet_cells':
     case 'create_document':
       // The reply names the document by its title.
       if (typeof result.document_id === 'string' && typeof result.title === 'string') document({ id: result.document_id });
@@ -363,6 +375,12 @@ export async function holdDocumentToolResponse<T extends { result: any; citation
       held = !openable.has(result.id) ? holdDocument(result.id)
         : isRecord(result.drive) && !visibleDrives.has(result.drive.id) ? withoutDriveName(result, 'drive') : result;
       break;
+    case 'read_sheet_range': {
+      const docId = typeof result.document_id === 'string' ? result.document_id : result.id;
+      held = !openable.has(docId) ? holdDocument(docId)
+        : isRecord(result.drive) && !visibleDrives.has(result.drive.id) ? withoutDriveName(result, 'drive') : result;
+      break;
+    }
     case 'read_note':
       held = openable.has(result.id) ? result : holdDocument(result.id);
       break;
@@ -393,6 +411,7 @@ export async function holdDocumentToolResponse<T extends { result: any; citation
       }
       break;
     case 'edit_document':
+    case 'write_sheet_cells':
     case 'create_document':
       // An edit's landing (direct or suggest, and its undo) is no document
       // text and stays, so Defty can still say what happened; the title and
@@ -448,6 +467,14 @@ function resultForStorage(toolName: string, result: unknown): unknown {
       return result.withheld === true
         ? { document_id: result.id, withheld: true }
         : { document_id: result.id, block_ids: blockIdsOf(result), withheld: false };
+    case 'read_sheet_range':
+      return result.withheld === true
+        ? { document_id: result.id ?? result.document_id, withheld: true }
+        : {
+          document_id: result.document_id ?? result.id,
+          ...(typeof result.range === 'string' ? { range: result.range } : {}),
+          withheld: false,
+        };
     case 'read_note':
       return { document_id: result.id, withheld: result.withheld === true };
     case 'read_canvas':
@@ -495,6 +522,11 @@ function inputForStorage(toolName: string, input: unknown): unknown {
   switch (toolName) {
     case 'read_document':
       return refField(record, 'document_id');
+    case 'read_sheet_range':
+      return {
+        ...refField(record, 'document_id'),
+        ...(typeof record.range === 'string' ? { range: record.range.slice(0, 64) } : {}),
+      };
     case 'read_note':
       return refField(record, 'note_id');
     case 'read_canvas':
@@ -528,7 +560,9 @@ function inputForStorage(toolName: string, input: unknown): unknown {
  * as it is.
  */
 export function documentToolCallForStorage(toolName: string, input: unknown, result: unknown): { input: unknown; result: unknown } {
-  if (toolName === 'edit_document') return { input: editDocumentInputForStorage(input), result: writeResultForStorage(result) };
+  if (toolName === 'edit_document' || toolName === 'write_sheet_cells') {
+    return { input: editDocumentInputForStorage(input), result: writeResultForStorage(result) };
+  }
   if (toolName === 'create_document') {
     const documentId = isRecord(result) && typeof result.document_id === 'string' ? result.document_id : null;
     return { input: createDocumentInputForStorage(input, documentId), result: writeResultForStorage(result) };
@@ -588,8 +622,11 @@ export function createDocumentInputForStorage(input: unknown, documentId: string
     ...(id ? { document_id: id } : {}),
     ...refField(record, 'drive_id'), ...refField(record, 'folder_id'), ...refField(record, 'parent_document_id'),
     ...refField(record, 'source_message_id'),
+    ...(record.kind === 'spreadsheet' ? { kind: 'spreadsheet' } : {}),
     ...(record.title !== undefined ? { title: omittedText(record.title, id) } : {}),
     ...(record.markdown !== undefined ? { markdown: omittedText(record.markdown, id) } : {}),
+    ...(record.columns !== undefined ? { columns: omittedText(record.columns, id) } : {}),
+    ...(record.initial_rows !== undefined ? { initial_rows: omittedText(record.initial_rows, id) } : {}),
   };
 }
 

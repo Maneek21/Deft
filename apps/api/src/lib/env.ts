@@ -184,6 +184,16 @@ if (testFailureSwitchesEnabled()) {
   console.warn('[env] DEFT_TEST_FAILURE_SWITCHES is on: approvals and assistant replies carrying a test marker will fail or hang on purpose. Test installs only.');
 }
 
+/**
+ * A bulk import a person proposed with their own MCP token is approved only by
+ * a person signed in to the Deft web app, never over MCP, so an assistant
+ * holding that token cannot propose and approve it on its own. On unless
+ * DEFT_MCP_BULK_IMPORT_APPROVAL_WEB_ONLY is exactly "false". Read at call time.
+ */
+export function isMcpBulkImportApprovalWebOnly(): boolean {
+  return process.env.DEFT_MCP_BULK_IMPORT_APPROVAL_WEB_ONLY !== 'false';
+}
+
 // App Protocol v0 is opt-in while the first vertical slice is certified.
 // Absence and every value except the exact string "true" fail closed.
 export const APPS_ENABLED = process.env.DEFT_APPS_ENABLED === 'true';

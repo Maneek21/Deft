@@ -42,12 +42,13 @@ type Queryable = { query: (text: string) => Promise<{ rows: Array<Record<string,
  * Without this, a stop (for example E5_FRESH_PRESTAMP_CATALOG_UNRECOGNIZED on a
  * server whose Postgres or pgvector version differs from the supported image)
  * leaves tables from schema.ts in place but none from the upgrades after
- * 0.3.0-preview.117 (ics_publish_tokens, seat_statements, user_two_step, note_files, drives, document_event_links, document_user_settings, document_suggestions, document_comments, document_access_requests, project_drive_links, ...),
+ * 0.3.0-preview.117 (ics_publish_tokens, seat_statements, user_two_step, note_files, drives, document_event_links, document_user_settings, document_suggestions, document_comments, document_access_requests, drive_files, project_drive_links, ...),
  * and the database looks usable. Read-only.
  */
 // Tables only upgrades after the bootstrap create, named when they are missing.
 const LATE_TABLES = ['ics_publish_tokens', 'seat_statements', 'user_two_step', 'note_files', 'drives', 'documents', 'document_event_links', 'document_user_settings', 'document_suggestions',
-  'document_comments', 'document_comment_replies', 'document_block_authors', 'document_access_requests', 'project_drive_links', 'project_document_links', 'task_document_links'] as const;
+  'document_comments', 'document_comment_replies', 'document_block_authors', 'document_access_requests', 'document_spreadsheets', 'drive_files', 'drive_file_versions',
+  'project_drive_links', 'project_document_links', 'task_document_links', 'drive_file_favorites'] as const;
 
 export async function describeIncompleteFreshInit(client: Queryable, error: unknown): Promise<string[]> {
   let tableCount: number | null = null;

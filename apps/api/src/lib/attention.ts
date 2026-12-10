@@ -1,5 +1,6 @@
 import { withoutUnverifiableReplyText } from './reply-notification-text.js';
 import { withoutHiddenRequesters } from './access-request-notice-people.js';
+import { withMentionNames } from './mention-preview-text.js';
 import { and, desc, eq, inArray, ne, sql, type SQL } from 'drizzle-orm';
 import {
   agentActionApprovers,
@@ -24,6 +25,7 @@ import { taskAliasColumns, taskHiddenFromGuestSql, visibleTaskSql } from './task
 import { taskProjectHiddenFromGuestSql } from './project-visibility.js';
 import { publicSpaceVisibleSql } from './space-visibility.js';
 import { visibleDocumentIdSql, visibleDocumentIdViewOrEditSql } from './document-access.js';
+import { sheetsEnabled } from './sheets-enabled.js';
 import { DOCUMENT_DRAFT_ACTION, DOCUMENT_DRAFT_ITEM_BODY, documentTextHiddenFrom, draftItemBodySql, EDIT_SUMMARY_HIDDEN, isDraftTextAction } from './document-draft-params.js';
 import { EXPIRED_SUGGESTION_SUBTYPE, type AnyNotificationType } from './notification-types.js';
 import { actionReviewerCandidateSql, loadActionReviewers } from './agent-action-requester.js';
@@ -379,10 +381,12 @@ export async function withReaderDraftItemBodies<T extends ReaderItem>(items: rea
 /**
  * Outbound attention items for their reader: projectAttentionItem, after the
  * draft-body rule (fix round 5) and, for a request's item, the requester's id
- * and guest flag only for a reader who can see them (owner review (c)).
+ * and guest flag only for a reader who can see them (owner review (c)). Last,
+ * a mention stored in a body as `[[deft:kind:id]]` is shown as the name that
+ * reader may be told, or as its kind (lib/mention-preview-text.ts).
  */
 export async function projectAttentionItemsForReader<T extends ReaderItem>(items: readonly T[]): Promise<T[]> {
-  return (await withoutHiddenRequesters(await withReaderDraftItemBodies(items))).map(projectAttentionItem);
+  return withMentionNames((await withoutHiddenRequesters(await withReaderDraftItemBodies(items))).map(projectAttentionItem));
 }
 
 type LegacyNotification = typeof notifications.$inferSelect;
@@ -979,6 +983,33 @@ async function filterVisibleAttentionItemsForDelivery(items: Array<typeof attent
   return visible;
 }
 
+/**
+ * Of `items`, the ids of those that name a spreadsheet, while spreadsheets are switched off
+ * (`DEFT_SHEETS_ENABLED=false`); none while they are on. The access rule hides every spreadsheet then
+ * (lib/document-access-sql.ts), so these items are hidden too, but nobody lost anything: the cleanup below
+ * leaves them as they are, and they show again once the switch is on. A person who did lose the spreadsheet
+ * meanwhile is cleaned up by the first read after that.
+ *
+ * An item names a document three ways: a "shared with you" item by its source, a request for access by the
+ * request's document, and a notice by `metadata.document_id` (the same three the access rules above read).
+ */
+async function itemsNamingSwitchedOffSpreadsheets(items: ReadonlyArray<{ id: string }>): Promise<Set<string>> {
+  if (sheetsEnabled() || items.length === 0) return new Set();
+  const rows = await db.select({ id: attentionItems.id }).from(attentionItems).where(and(
+    inArray(attentionItems.id, items.map((item) => item.id)),
+    sql`EXISTS (SELECT 1 FROM documents switched_off_doc
+      WHERE switched_off_doc.org_id = ${attentionItems.org_id} AND switched_off_doc.kind = 'spreadsheet'
+        AND switched_off_doc.id IN (
+          CASE WHEN ${attentionItems.source_type} = 'document' THEN ${attentionItems.source_id} END,
+          (SELECT switched_off_request.document_id FROM document_access_requests switched_off_request
+            WHERE ${attentionItems.source_type} = 'document_access_request'
+              AND switched_off_request.id = ${attentionItems.source_id}
+              AND switched_off_request.org_id = ${attentionItems.org_id}),
+          ${attentionItems.metadata}->>'document_id'))`,
+  ));
+  return new Set(rows.map((row) => row.id));
+}
+
 export async function filterVisibleAttentionItems<T extends typeof attentionItems.$inferSelect>(
   userId: string,
   rows: T[],
@@ -998,7 +1029,10 @@ export async function filterVisibleAttentionItems<T extends typeof attentionItem
   const knownActions = actionIds.length ? await db.select({ id: agentActions.id }).from(agentActions)
     .where(inArray(agentActions.id, actionIds)) : [];
   const existingActions = new Set(knownActions.map((item) => item.id));
-  const inaccessible = hidden.filter((item) => item.source_type !== 'agent_action' || !existingActions.has(item.source_id));
+  // A switch that is off is not a lost grant: an item naming a spreadsheet stays stored as it is while Sheets is off.
+  const switchedOff = await itemsNamingSwitchedOffSpreadsheets(hidden);
+  const inaccessible = hidden.filter((item) => !switchedOff.has(item.id)
+    && (item.source_type !== 'agent_action' || !existingActions.has(item.source_id)));
   for (const item of inaccessible) {
     await transitionAttentionItem({
       orgId: item.org_id,

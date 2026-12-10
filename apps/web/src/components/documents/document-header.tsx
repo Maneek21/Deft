@@ -16,7 +16,7 @@
 
 import { Fragment, useRef, useState } from 'react';
 import Link from 'next/link';
-import { History, LayoutTemplate, Link2, MessageSquare, MoreHorizontal, MoveRight, Share2, Trash2 } from 'lucide-react';
+import { Download, FileDown, History, LayoutTemplate, Link2, MessageSquare, MoreHorizontal, MoveRight, Printer, Share2, Trash2 } from 'lucide-react';
 import { AppMenu, type AppMenuItem } from '@/components/overlay-primitives';
 import { PersonAvatar } from '@/components/person-avatar';
 import { formatDateTime, formatRelative } from '@/lib/time';
@@ -176,12 +176,23 @@ export function templateSavedMessage(driveKind: string | null): string {
  */
 export function documentMenuItems(i: {
   canEdit: boolean; isTemplate: boolean; templateListed: boolean;
+  isSpreadsheet?: boolean;
+  exportEnabled?: boolean;
   onCopyLink(): void; onMove(): void; onToggleTemplate(): void; onDelete(): void;
+  onExportMarkdown?: () => void; onExportDocx?: () => void; onPrintPdf?: () => void;
 }): AppMenuItem[] {
+  const exportItems: AppMenuItem[] = i.exportEnabled && !i.isSpreadsheet
+    ? [
+      ...(i.onExportMarkdown ? [{ label: 'Export as Markdown', icon: <Download size={14} />, onSelect: i.onExportMarkdown, separatorBefore: true }] : []),
+      ...(i.onExportDocx ? [{ label: 'Export as Word (.docx)', icon: <FileDown size={14} />, onSelect: i.onExportDocx }] : []),
+      ...(i.onPrintPdf ? [{ label: 'Print / Save as PDF', icon: <Printer size={14} />, onSelect: i.onPrintPdf }] : []),
+    ]
+    : [];
   return [
     { label: 'Copy link', icon: <Link2 size={14} />, onSelect: i.onCopyLink },
+    ...exportItems,
     ...(i.canEdit ? [
-      { label: 'Move…', icon: <MoveRight size={14} />, onSelect: i.onMove },
+      { label: 'Move…', icon: <MoveRight size={14} />, onSelect: i.onMove, ...(exportItems.length > 0 ? { separatorBefore: true } : {}) },
       ...(i.isTemplate || i.templateListed ? [
         { label: i.isTemplate ? 'Remove from templates' : 'Save as template', icon: <LayoutTemplate size={14} />, onSelect: i.onToggleTemplate },
       ] : []),
@@ -191,7 +202,9 @@ export function documentMenuItems(i: {
 }
 
 export function DocumentHeader({
-  title, breadcrumb, role, guest, driveKind, presence, status, isTemplate, onHistory, onComments, onShare, onCopyLink, onMove, onToggleTemplate, onDelete,
+  title, breadcrumb, role, guest, driveKind, presence, status, isTemplate, isSpreadsheet = false, exportEnabled = false,
+  onHistory, onComments, onShare, onCopyLink, onMove, onToggleTemplate, onDelete,
+  onExportMarkdown, onExportDocx, onPrintPdf,
 }: {
   title: string;
   breadcrumb: BreadcrumbItem[];
@@ -204,6 +217,10 @@ export function DocumentHeader({
   status: CollabStatus | null;
   /** The document is marked as a template (`is_template`): the menu offers "Remove from templates". */
   isTemplate: boolean;
+  /** Spreadsheets use their own CSV export rather than Word/PDF/Markdown document export. */
+  isSpreadsheet?: boolean;
+  /** True when DEFT_DOCS_IMPORT_EXPORT_ENABLED is active on the server. */
+  exportEnabled?: boolean;
   onHistory: () => void;
   /** Opens the Comments tab (S6), for everyone who can open the document. */
   onComments?: () => void;
@@ -212,17 +229,23 @@ export function DocumentHeader({
   onMove: () => void;
   onToggleTemplate: () => void;
   onDelete: () => void;
+  onExportMarkdown?: () => void;
+  onExportDocx?: () => void;
+  onPrintPdf?: () => void;
 }) {
   const moreRef = useRef<HTMLButtonElement>(null);
   const [menuOpen, setMenuOpen] = useState(false);
   const canEdit = canEditRole(role);
   const history = canSeeHistory(role, guest);
   const word = statusWord(status);
-  const items = documentMenuItems({ canEdit, isTemplate, templateListed: templatesListedIn(driveKind), onCopyLink, onMove, onToggleTemplate, onDelete });
+  const items = documentMenuItems({
+    canEdit, isTemplate, templateListed: templatesListedIn(driveKind), isSpreadsheet, exportEnabled,
+    onCopyLink, onMove, onToggleTemplate, onDelete, onExportMarkdown, onExportDocx, onPrintPdf,
+  });
   // The shared buttons (U1): 30 px on a desktop, at least 44×44 on touch and below 720 px.
   const button = 'deft-btn deft-btn-sm flex-shrink-0 px-2.5';
   return (
-    <header className="flex min-w-0 flex-shrink-0 items-center gap-2 px-4 py-2" style={{ borderBottom: '1px solid var(--outline-variant)' }}>
+    <header data-print-hide="" className="flex min-w-0 flex-shrink-0 items-center gap-2 px-4 py-2 print:hidden" style={{ borderBottom: '1px solid var(--outline-variant)' }}>
       <Crumbs items={breadcrumb} title={title} />
       {word && (
         <span role="status" className="hidden flex-shrink-0 rounded-full px-2 py-0.5 text-[11px] sm:inline" style={{ background: 'var(--surface-container)', color: 'var(--on-surface-variant)' }}>

@@ -10,7 +10,7 @@ import { eq, and, desc, sql, ne, lt, inArray, or } from 'drizzle-orm';
 import { getIO } from '../../socket.js';
 import { runAgentQuery } from '../../lib/agent-runner.js';
 import {
-  deftyConversationAudience, roomReadableByAudience, roomReadableByAudienceSql, roomReadableBySql, sharedAudience, taskVisibleToAudienceSql, tasksVisibleToAudience,
+  deftyConversationAudience, projectVisibleToAudience, projectVisibleToAudienceSql, roomReadableByAudience, roomReadableByAudienceSql, roomReadableBySql, sharedAudience, taskVisibleToAudienceSql, tasksVisibleToAudience,
   withLeftOutLine, type DeftyAudience,
 } from '../../lib/defty-audience.js';
 import { buildModuleReadActor } from '../../lib/agent-context.js';
@@ -41,9 +41,10 @@ import { compileMessageWorkspacePlanImport } from '../../lib/workspace-plan-impo
 import { buildRoomContextPackWithSources } from '../../lib/defty-room-context.js';
 import { loadPendingDeftyDraft, pendingDeftyDraftContext, type PendingDeftyDraft } from '../../lib/defty-pending-action.js';
 import { emitMessageToSpaceViewers, projectAgentMessageMetadata, projectMessagesForViewer } from '../../lib/agent-message-run-details.js';
-import { promotableNoteDocument } from '../../lib/legacy-notes.js';
+import { NOTE_TO_WIKI_REFUSAL, promotableNoteDocument } from '../../lib/legacy-notes.js';
+import { NOTE_TO_WIKI_TITLE_PARAM } from '../../lib/document-draft-params.js';
 import { visibleTaskCondition, visibleTaskSql } from '../../lib/task-visibility.js';
-import { visibleWikiPageCondition } from '../../lib/wiki-visibility.js';
+import { resolveVisibleWikiSlugs, visibleWikiPageCondition, writableWikiPageCondition } from '../../lib/wiki-visibility.js';
 import { assertDeliveryOwnedBeforeCommit, claimDeftyReplySlot, DeftyDeliveryLostError, findExistingDeftyReply, isDatabaseWaitTimeout, throwIfDeliveryLost, type DeftyReplyDelivery } from '../../lib/defty-reply-guard.js';
 import {
   AUDIENCE_CHANGED_REPLY, DocumentAudienceChangedError, documentsNoLongerShown, enqueueWithheldDocumentNotice, type WithheldRef,
@@ -312,8 +313,47 @@ function inferDueDate(content: string, now = new Date()): string | undefined {
   return undefined;
 }
 
+function isExactProjectNameMatch(canonicalName: string, requestedName: string): boolean {
+  const canonical = canonicalName.trim().normalize('NFKC').replace(/\s+/g, ' ').toLowerCase();
+  const requested = requestedName.trim().normalize('NFKC').replace(/\s+/g, ' ').toLowerCase();
+  return Boolean(canonical) && canonical === requested;
+}
+
 function isRecord(value: unknown): value is Record<string, any> {
   return Boolean(value && typeof value === 'object' && !Array.isArray(value));
+}
+
+/**
+ * R guard (c): an edit links `existing_action_id` (the suggestion its call
+ * already made) only when that action is this request's own: pending, in this
+ * workspace, the asker's, made in this conversation for this triggering
+ * message (the claim row records both; a linked action carries its reply's
+ * message instead, so it is never linked twice), by the same agent, and the
+ * same kind of action on the same document.
+ */
+async function pendingEditLinkIsOwn(
+  orgId: string,
+  userId: string,
+  conversationId: string,
+  requestMessageId: string | null,
+  action: { action?: unknown; existing_action_id?: unknown; agent_employee_id?: unknown },
+  documentId: string,
+): Promise<boolean> {
+  const id = action.existing_action_id;
+  if (typeof id !== 'string' || !id || !requestMessageId || !documentId) return false;
+  const agentEmployeeId = typeof action.agent_employee_id === 'string' && action.agent_employee_id ? action.agent_employee_id : null;
+  const [row] = await db.select({ id: agentActions.id }).from(agentActions).where(and(
+    eq(agentActions.id, id),
+    eq(agentActions.org_id, orgId),
+    eq(agentActions.user_id, userId),
+    eq(agentActions.approval_status, 'pending'),
+    eq(agentActions.conversation_id, conversationId),
+    eq(agentActions.message_id, requestMessageId),
+    eq(agentActions.action, String(action.action ?? '')),
+    sql`${agentActions.params}->>'document_id' = ${documentId}`,
+    agentEmployeeId ? eq(agentActions.agent_employee_id, agentEmployeeId) : sql`${agentActions.agent_employee_id} IS NULL`,
+  )).limit(1);
+  return Boolean(row);
 }
 
 export async function resolvePendingActionTargets(
@@ -324,6 +364,13 @@ export async function resolvePendingActionTargets(
   userRequest = '',
   /** The source conversation's readers (defty-audience.ts). */
   audience?: DeftyAudience | null,
+  /**
+   * The request this run answers: its triggering message, which an edit's
+   * claim row records (agent-document-write-tools.ts claimEditRequest). An
+   * edit that links an existing action is kept only when that action is this
+   * request's own (pendingEditLinkIsOwn); without it, none is.
+   */
+  run?: { requestMessageId: string } | null,
 ): Promise<{ actions: any[]; warnings: string[] }> {
   const resolvedActions: any[] = [];
   const warnings: string[] = [];
@@ -343,16 +390,30 @@ export async function resolvePendingActionTargets(
         ) ?? '';
       }
 
+      const heldAudience = sharedAudience(audience);
       const projectResolution = await resolveProjectTarget(orgId, {
         projectName,
         sourceSpaceId: sourceSpaceId,
         requesterId: userId,
       });
       if (projectResolution.status !== 'resolved') {
-        warnings.push(projectResolution.message);
+        warnings.push(heldAudience && projectResolution.status === 'ambiguous'
+          ? await ambiguousProjectWarningForAudience(orgId, userId, sourceSpaceId, projectName, heldAudience)
+          : projectResolution.message);
         continue;
       }
       const project = projectResolution.project;
+      // A project not every reader can see is named on the card only when the
+      // asker named it exactly (preserving all scripts/punctuation): an omitted
+      // or partial name never completes to it.
+      if (heldAudience
+        && (!projectName || !isExactProjectNameMatch(project.name, projectName))
+        && !(await projectVisibleToAudience(heldAudience, project.id))) {
+        warnings.push(projectName
+          ? 'I could not confidently match the target project. Name the project exactly and I will draft it again.'
+          : 'Which project should this task belong to?');
+        continue;
+      }
 
       if (typeof params.assignee_name === 'string' && params.assignee_name.trim()) {
         // Asked by a guest, only people who share a space with them are matched or named.
@@ -484,6 +545,7 @@ export async function resolvePendingActionTargets(
 
     if (action.action === 'wiki_write') {
       const params = action.params;
+      if (!params || typeof params !== 'object' || Array.isArray(params) || ![params.slug, params.title, params.content, params.type, params.summary].every((v) => v == null || typeof v === 'string')) { warnings.push('Invalid action target'); continue; }
       if (hasUnrequestedWikiPlaceholder(params.content, userRequest)) {
         warnings.push('The generated wiki proposal contains an existing-content placeholder. It was not prepared; use the actual append text or a complete replacement grounded in the current page.');
         continue;
@@ -508,17 +570,7 @@ export async function resolvePendingActionTargets(
           .where(and(
             eq(wikiPages.org_id, orgId),
             eq(wikiPages.is_deleted, false),
-            visibleWikiPageCondition(userId, orgId),
-            // Retain current space membership for space-scoped updates even
-            // if the requester authored the page before leaving the space.
-            or(
-              ne(wikiPages.scope, 'space'),
-              sql`EXISTS (
-                SELECT 1 FROM ${spaceMembers}
-                WHERE ${spaceMembers.space_id} = ${wikiPages.space_id}
-                  AND ${spaceMembers.user_id} = ${userId}
-              )`,
-            ),
+            writableWikiPageCondition(userId, orgId),
             requestedSlug
               ? eq(wikiPages.slug, requestedSlug)
               : sql`(lower(${wikiPages.title}) = lower(${requestedTitle}) OR ${wikiPages.slug} = ${candidateSlug})`,
@@ -531,6 +583,11 @@ export async function resolvePendingActionTargets(
       if (!existingPage && (requestedMode === 'update' || (requestedSlug && requestedMode !== 'create'))) {
         warnings.push(`I could not find wiki page "${requestedSlug || requestedTitle}".`);
         continue;
+      }
+      if (params.related_slugs != null) {
+        if (!(Array.isArray(params.related_slugs) && params.related_slugs.every((s: unknown) => typeof s === 'string'))) { warnings.push('Invalid action target'); continue; }
+        const related = await resolveVisibleWikiSlugs(db, orgId, writableWikiPageCondition(userId, orgId), params.related_slugs);
+        if ('notFoundSlug' in related) { warnings.push(`I could not find wiki page "${related.notFoundSlug}".`); continue; }
       }
       const resolvedParams = existingPage
         ? {
@@ -597,7 +654,21 @@ export async function resolvePendingActionTargets(
         warnings.push(EDIT_REFUSAL_COPY.asker_cannot_edit);
         continue;
       }
-      resolvedActions.push({ ...action, params: { ...documentEditActionParams(action.params), ops: action.params.ops } });
+      // R (8 Dec): a sheet edit carries `sheetOps`, a document edit `ops`
+      // (agent-document-write-tools.ts queue); persistAgentReplyWithActions
+      // makes the suggestion from whichever the edit has.
+      const editParams = {
+        ...documentEditActionParams(action.params),
+        ...(action.params.ops !== undefined ? { ops: action.params.ops } : {}),
+        ...(action.params.sheetOps !== undefined ? { sheetOps: action.params.sheetOps } : {}),
+      };
+      if (action.existing_action_id !== undefined
+        && !(await pendingEditLinkIsOwn(orgId, userId, sourceSpaceId, run?.requestMessageId ?? null, action, documentId))) {
+        // Not this request's own pending edit: dropped, never linked to this reply.
+        warnings.push('I could not attach that edit suggestion to this reply.');
+        continue;
+      }
+      resolvedActions.push({ ...action, params: editParams });
       continue;
     }
 
@@ -641,10 +712,11 @@ export async function resolvePendingActionTargets(
       // requester may publish (promotableDocumentSql, lib/legacy-notes.ts).
       const visibleNote = noteId ? await promotableNoteDocument(orgId, userId, noteId) : null;
       if (!visibleNote) {
-        warnings.push('I could not find that note or you do not have access to it.');
+        warnings.push(NOTE_TO_WIKI_REFUSAL);
         continue;
       }
-      resolvedActions.push({ ...action, params: { ...action.params, resolved_note_title: visibleNote.title } });
+      // The title is for the requester's card only (documentTextParamsForViewer).
+      resolvedActions.push({ ...action, params: { ...action.params, [NOTE_TO_WIKI_TITLE_PARAM]: visibleNote.title } });
       continue;
     }
 
@@ -1204,6 +1276,7 @@ async function resolveProjectNameForMentionFallback(
   spaceId: string,
   content: string,
   requesterId?: string,
+  audience?: DeftyAudience | null,
 ): Promise<string | null> {
   const explicitProjectName = extractExplicitProjectName(content);
   const resolution = await resolveProjectTarget(orgId, {
@@ -1211,7 +1284,14 @@ async function resolveProjectNameForMentionFallback(
     sourceSpaceId: spaceId,
     requesterId,
   });
-  return resolution.status === 'resolved' ? resolution.project.name : null;
+  if (resolution.status !== 'resolved') return null;
+  const heldAudience = sharedAudience(audience);
+  if (heldAudience
+    && (!explicitProjectName || !isExactProjectNameMatch(resolution.project.name, explicitProjectName))
+    && !(await projectVisibleToAudience(heldAudience, resolution.project.id))) {
+    return null;
+  }
+  return resolution.project.name;
 }
 
 function extractExplicitProjectName(content: string): string | null {
@@ -1858,7 +1938,7 @@ async function processAgentReply(job: JobData, agentUserId: string, dependencies
     }
     let recoveryPriorTaskReferences: Awaited<ReturnType<typeof collectRecentAgentTaskReferences>> | null = null;
     if (!compiledActionDraft && hasWriteIntent && attachmentContextSections.length === 0) {
-      fallbackProjectName = await resolveProjectNameForMentionFallback(orgId, spaceId, promptContent, userId);
+      fallbackProjectName = await resolveProjectNameForMentionFallback(orgId, spaceId, promptContent, userId, audience);
       recoveryPriorTaskReferences = await collectRecentAgentTaskReferences({
         orgId,
         spaceId,
@@ -2066,7 +2146,7 @@ async function processAgentReply(job: JobData, agentUserId: string, dependencies
     result.citations = [...new Map([...result.citations, ...roomCitations].map(citation => [`${citation.type}:${citation.id}`, citation])).values()];
     const discussionFallbackContent = discussionSourceMessages.map((message) => message.content).join('\n');
     const discussionFallbackProjectName = result.pendingActions.length === 0 && wantsDiscussionTask && discussionFallbackContent
-      ? await resolveProjectNameForMentionFallback(orgId, spaceId, `${discussionFallbackContent}\n${cleanContent}`, userId)
+      ? await resolveProjectNameForMentionFallback(orgId, spaceId, `${discussionFallbackContent}\n${cleanContent}`, userId, audience)
       : null;
     const explicitDiscussionFallback = result.pendingActions.length === 0 && wantsDiscussionTask && discussionFallbackContent
       ? extractExplicitCreateTaskAction(discussionFallbackContent, messageId, {
@@ -2082,7 +2162,7 @@ async function processAgentReply(job: JobData, agentUserId: string, dependencies
     const providerUnavailable = result.model === 'agent-unconfigured';
     const allowDeterministicFallbacks = !providerUnavailable && result.pendingActions.length === 0 && !runnerSettledWrite;
     if (fallbackProjectName === null && allowDeterministicFallbacks && !wantsDiscussionTask) {
-      fallbackProjectName = await resolveProjectNameForMentionFallback(orgId, spaceId, promptContent, userId);
+      fallbackProjectName = await resolveProjectNameForMentionFallback(orgId, spaceId, promptContent, userId, audience);
     }
     const referentialStatusRequest = allowDeterministicFallbacks && !wantsDiscussionTask
       ? extractReferentialStatusUpdateRequest(promptContent)
@@ -2217,7 +2297,7 @@ async function processAgentReply(job: JobData, agentUserId: string, dependencies
     const validatedPendingActions: any[] = [];
     const proposalValidationWarnings: string[] = [...(compiledActionDraft?.warnings ?? [])];
     // Resolve an omitted project before schema validation requires its name.
-    const resolvedPendingActions = await resolvePendingActionTargets(orgId, userId, spaceId, pendingActionsWithProvenance, promptContent, audience);
+    const resolvedPendingActions = await resolvePendingActionTargets(orgId, userId, spaceId, pendingActionsWithProvenance, promptContent, audience, { requestMessageId });
     for (const action of resolvedPendingActions.actions) {
       const validation = validateRegisteredProposalAction(action);
       if (validation.ok) validatedPendingActions.push(action);
@@ -2456,6 +2536,37 @@ async function processAgentReply(job: JobData, agentUserId: string, dependencies
     console.error('[agent-reply] Failed to generate agent reply:');
     throw err; // Re-throw so the PostgreSQL queue worker can retry.
   }
+}
+
+/**
+ * The "which project?" warning in a shared conversation: resolves the
+ * candidate list against the room's audience so only projects every reader
+ * there can see are listed. If none remain, asks plainly without names.
+ */
+async function ambiguousProjectWarningForAudience(
+  orgId: string,
+  requesterId: string,
+  sourceSpaceId: string,
+  projectName: string,
+  audience: DeftyAudience,
+): Promise<string> {
+  const audienceResolution = await resolveProjectTarget(
+    orgId,
+    { projectName, sourceSpaceId, requesterId },
+    projectVisibleToAudienceSql(audience),
+  );
+  const visibleMatches = audienceResolution.status === 'resolved'
+    ? [audienceResolution.project]
+    : audienceResolution.status === 'ambiguous'
+      ? audienceResolution.matches
+      : [];
+  if (visibleMatches.length === 0) {
+    return 'Which project should this task belong to?';
+  }
+  if (projectName && visibleMatches.length > 1) {
+    return `I found several possible projects: ${visibleMatches.map((project) => project.name).join(', ')}. Which one should I use?`;
+  }
+  return `Which project should this task belong to: ${visibleMatches.map((project) => project.name).join(', ')}?`;
 }
 
 /**

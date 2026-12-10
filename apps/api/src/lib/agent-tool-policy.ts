@@ -33,6 +33,7 @@ const DAILY_ACTION_BUDGET_EXEMPT_TOOLS = new Set([
   // suggestion still waiting is not charged twice.
   'document_create',
   'document_edit',
+  'sheet_write_cells',
   // S1: comment_on_document is charged the same way, when it runs.
   'document_comment',
   // M8 consult O-F1: closing its own finished work item only takes authority away.
