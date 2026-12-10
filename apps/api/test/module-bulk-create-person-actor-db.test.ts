@@ -241,6 +241,8 @@ for (const role of ['owner', 'member'] as const) {
       // The rejected row still names the person whose import it was, and keeps none of its rows.
       const rejectedRow = await f.action(second.action_id);
       assert.equal(rejectedRow.params.__deft_human_mcp_principal?.kind, 'human_mcp_v1');
+      assert.deepEqual(Object.keys(rejectedRow.params.__deft_human_mcp_principal).sort(), ['client_id', 'kind']);
+      assert.equal(rejectedRow.params.__deft_human_mcp_principal.client_id, stored.params.__deft_human_mcp_principal.client_id);
       assert.doesNotMatch(JSON.stringify(rejectedRow.params), /NEVER/);
       assert.deepEqual(await f.serials(), ['SINGLE', 'ROW1', 'ROW2']);
       // Agent access is still off: approving a person's import did not open the app to agents.
