@@ -133,6 +133,16 @@ export function getDayBoundaries(
 }
 
 /**
+ * The calendar date `YYYY-MM-DD` that is `dayOffset` days from `now`'s day in
+ * `tz`. A task's due date is compared with this as a date (the date part of
+ * the stored value, in UTC), never as an instant.
+ */
+export function calendarDayInZone(tz: string, dayOffset = 0, now: Date = new Date()): string {
+  const today = wallClockYMD(now, safeTz(tz));
+  return new Date(Date.UTC(today.y, today.m - 1, today.day + dayOffset)).toISOString().slice(0, 10);
+}
+
+/**
  * True when `due` falls on today's calendar day in the org's tz.
  */
 export function isDueToday(due: Date | null | undefined, tz: string, now: Date = new Date()): boolean {

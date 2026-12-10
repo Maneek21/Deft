@@ -1,7 +1,7 @@
 'use client';
 import { useState, useEffect, useCallback, useRef } from 'react';
 import Link from 'next/link';
-import { MoreHorizontal, Terminal, Webhook, Copy, FileText } from 'lucide-react';
+import { MoreHorizontal, Terminal, Webhook, Copy, FileText, ShieldCheck } from 'lucide-react';
 import { api } from '@/lib/api';
 import { ReceiptViewer } from '@/components/receipt-viewer';
 import { ConfirmDangerous } from '@/components/confirm-dangerous';
@@ -575,6 +575,14 @@ export default function AgentSettingsPage() {
                         >
                           <Webhook className="size-3.5" /> Webhooks
                         </Link>
+                        <Link
+                          href={`/settings/agent-employees/${emp.id}/access`}
+                          className="flex items-center gap-2 px-3 py-1.5 text-[12px] hover:bg-accent/40"
+                          style={{ color: 'var(--foreground)' }}
+                          onClick={() => setRowMenuOpen(null)}
+                        >
+                          <ShieldCheck className="size-3.5" /> What it can do
+                        </Link>
                         <div className="my-1 h-px" style={{ background: 'var(--border)' }} />
                         <button
                           type="button"
@@ -957,7 +965,7 @@ export default function AgentSettingsPage() {
                 t.kind === 'success'
                   ? 'var(--success)'
                   : t.kind === 'error'
-                  ? 'var(--danger)'
+                  ? 'var(--danger-fill)'
                   : 'var(--accent-fill)',
               color: 'white',
               boxShadow: 'var(--glass-shadow)',
