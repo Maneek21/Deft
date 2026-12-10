@@ -28,10 +28,11 @@
 // access check (lib/document-access.ts); each has a planning-memory test
 // (document-access-planning-db.test.ts).
 import { and, eq, sql, type SQL } from 'drizzle-orm';
-import { driveMembers, documents, drives, type DocRole } from '@deft/db/documents';
+import { driveMembers, documents, drives, type DocRole, type DocumentKind } from '@deft/db/documents';
 import type { CoreDatabaseTransaction } from './database-transaction.js';
 import { db } from './db.js';
 import { driveRoleFor, visibleDocumentCondition, visibleDriveCondition, visibleDriveIdSql, type Executor } from './document-access.js';
+import { sheetsEnabled, visibleDocumentKindCondition } from './sheets-flag.js';
 
 type Reader = Pick<typeof db, 'select' | 'execute'>;
 /** Reads a table query: the pool, a route's snapshot or the message's own transaction. */
@@ -46,14 +47,14 @@ export const MAX_DOCUMENT_CARDS = 50;
 /** The Docs tab lists the shared documents this many a page, newest share first. */
 export const SHARED_PAGE_SIZE = 50;
 
-export type DocumentCard = { id: string; title: string; icon: string | null; drive_name: string | null; role: DocRole };
+export type DocumentCard = { id: string; kind: DocumentKind; title: string; icon: string | null; drive_name: string | null; role: DocRole };
 
 export type SpaceDocuments = {
   linked_drive: { id: string; name: string; role: DocRole } | null;
   /** True when the chat has no link at all and the viewer holds full on some drive. */
   can_link: boolean;
   shared: Array<{
-    id: string; title: string; home: { drive_name: string | null; folder_name: string | null }; role: DocRole;
+    id: string; kind: DocumentKind; title: string; home: { drive_name: string | null; folder_name: string | null }; role: DocRole;
     /** The document's last edit, ISO UTC, or null (as GET /api/documents/:id). */
     last_edited_at: string | null;
     /** The last editor's user id, or null: the web names ordinary people through /api/members, and Defty through org.defty_user_id. */
@@ -105,13 +106,14 @@ function viewerRoleSql(userId: string, orgId: string): SQL {
  * view the drive. Exported for its planning test.
  */
 export function documentCardsQuery(userId: string, orgId: string, ids: readonly string[]): SQL {
-  return sql`SELECT ${documents.id} AS id, ${documents.title} AS title, ${documents.icon} AS icon,
+  const kindFilter = sheetsEnabled() ? sql`` : sql` AND ${documents.kind} = 'document'`;
+  return sql`SELECT ${documents.id} AS id, ${documents.kind} AS kind, ${documents.title} AS title, ${documents.icon} AS icon,
       CASE WHEN card_drive_seen.visible THEN card_drive.name END AS drive_name,
       ${viewerRoleSql(userId, orgId)} AS role
     FROM ${documents}
     JOIN drives card_drive ON card_drive.id = ${documents.drive_id} AND card_drive.org_id = ${documents.org_id}
     CROSS JOIN LATERAL (SELECT ${visibleDriveIdSql(userId, orgId, sql`${documents.drive_id}`)} AS visible) card_drive_seen
-    WHERE ${documents.id} = ANY(${idsParam(ids)}) AND ${visibleDocumentCondition(userId, orgId)}`;
+    WHERE ${documents.id} = ANY(${idsParam(ids)}) AND ${visibleDocumentCondition(userId, orgId)}${kindFilter}`;
 }
 
 /**
@@ -125,7 +127,7 @@ export async function documentCards(userId: string, orgId: string, ids: readonly
   const byId = new Map(rows.map((row) => [row.id, row]));
   return Object.fromEntries(unique.map((id) => {
     const row = byId.get(id);
-    return [id, row ? { id: row.id, title: row.title, icon: row.icon, drive_name: row.drive_name, role: row.role } : null];
+    return [id, row ? { id: row.id, kind: row.kind, title: row.title, icon: row.icon, drive_name: row.drive_name, role: row.role } : null];
   }));
 }
 
@@ -135,7 +137,7 @@ export async function documentCards(userId: string, orgId: string, ids: readonly
  */
 export function postableDocumentsQuery(userId: string, orgId: string, ids: readonly string[], reader: Selector = db) {
   return reader.select({ id: documents.id }).from(documents)
-    .where(and(sql`${documents.id} = ANY(${idsParam(ids)})`, visibleDocumentCondition(userId, orgId)));
+    .where(and(sql`${documents.id} = ANY(${idsParam(ids)})`, visibleDocumentCondition(userId, orgId), visibleDocumentKindCondition()));
 }
 
 /** True when `userId` can open every one of `ids` in `orgId`. Run it in the message's transaction. */
@@ -161,7 +163,8 @@ export async function canPostDocuments(reader: Selector, userId: string, orgId: 
 export function spaceSharedDocumentsQuery(userId: string, orgId: string, spaceId: string, cursor: SharedCursor | null = null,
   limit = SHARED_PAGE_SIZE + 1): SQL {
   const after = cursor ? sql`AND (shared_into.created_at, shared_into.id) < (${cursor.at}::timestamp, ${cursor.id})` : sql``;
-  return sql`SELECT ${documents.id} AS id, ${documents.title} AS title,
+  const kindFilter = sheetsEnabled() ? sql`` : sql`AND ${documents.kind} = 'document'`;
+  return sql`SELECT ${documents.id} AS id, ${documents.kind} AS kind, ${documents.title} AS title,
       CASE WHEN shared_drive_seen.visible THEN shared_drive.name END AS drive_name,
       CASE WHEN shared_drive_seen.visible THEN shared_folder.name END AS folder_name,
       ${viewerRoleSql(userId, orgId)} AS role,
@@ -176,6 +179,7 @@ export function spaceSharedDocumentsQuery(userId: string, orgId: string, spaceId
     CROSS JOIN LATERAL (SELECT ${visibleDriveIdSql(userId, orgId, sql`${documents.drive_id}`)} AS visible) shared_drive_seen
     WHERE shared_into.org_id = ${orgId} AND shared_into.principal_type = 'space' AND shared_into.principal_id = ${spaceId}
       ${after}
+      ${kindFilter}
       AND ${visibleDocumentCondition(userId, orgId)}
     ORDER BY shared_into.created_at DESC, shared_into.id DESC
     LIMIT ${limit}`;
@@ -208,7 +212,7 @@ export async function spaceDocuments(reader: Reader, userId: string, orgId: stri
   const linkRole = link && !link.is_deleted ? await driveRoleFor(userId, orgId, link.id, reader) : null;
   const canLink = !link && (await fullDriveQuery(userId, orgId, reader)).length > 0;
   const rows = (await reader.execute(spaceSharedDocumentsQuery(userId, orgId, spaceId, cursor))).rows as Array<{
-    id: string; title: string; drive_name: string | null; folder_name: string | null; role: DocRole; share_at: string; share_id: string;
+    id: string; kind: DocumentKind; title: string; drive_name: string | null; folder_name: string | null; role: DocRole; share_at: string; share_id: string;
     last_edited_at: string | null; last_edited_by: string | null;
   }>;
   const page = rows.slice(0, SHARED_PAGE_SIZE);
@@ -217,7 +221,7 @@ export async function spaceDocuments(reader: Reader, userId: string, orgId: stri
     linked_drive: link && linkRole ? { id: link.id, name: link.name, role: linkRole } : null,
     can_link: canLink,
     shared: page.map((row) => ({
-      id: row.id, title: row.title, home: { drive_name: row.drive_name, folder_name: row.folder_name }, role: row.role,
+      id: row.id, kind: row.kind, title: row.title, home: { drive_name: row.drive_name, folder_name: row.folder_name }, role: row.role,
       last_edited_at: row.last_edited_at, last_edited_by: row.last_edited_by,
     })),
     next_cursor: rows.length > SHARED_PAGE_SIZE && last ? `${last.share_at}|${last.share_id}` : null,

@@ -49,10 +49,11 @@ import {
   validateDocumentSendDraft,
 } from './document-send.js';
 import { isTaskPriority } from './task-priority.js';
-import { DOCUMENT_EDIT_ACTION, documentEditActionParams } from './agent-document-write-tools.js';
+import { DOCUMENT_EDIT_ACTION, documentEditActionParams, WRITE_SHEET_CELLS_ACTION } from './agent-document-write-tools.js';
 import { draftTextOmittedFromMetadata, draftToolInputForStorage, editParamsWithSummarySize, isDraftTextAction } from './document-draft-params.js';
 import { DocumentEditRefused } from './document-edit.js';
-import { proposeDocumentEdit } from './document-suggestions.js';
+import { proposeDocumentEdit, proposeSheetEdit } from './document-suggestions.js';
+import { SheetEditRefused } from './sheet-edit.js';
 import {
   agentCommentActionParams, COMMENT_ON_DOCUMENT_ACTION, CommentRefusal, preparePendingComment, storePendingCommentInTx,
 } from './document-comments.js';
@@ -445,6 +446,10 @@ export async function persistAgentReplyWithActions(params: PersistReplyWithActio
           eq(agentActions.org_id, params.orgId),
           eq(agentActions.user_id, params.userId),
           eq(agentActions.approval_status, 'pending'),
+          // R guard, checked again where the link is written (the resolver checked it before): an action made in
+          // this conversation, of the proposal's kind. One that changed meanwhile is not linked.
+          eq(agentActions.conversation_id, params.spaceId),
+          eq(agentActions.action, proposal.action),
         ))
         .returning();
       if (linked) linkedActions.push(linked);
@@ -573,13 +578,20 @@ async function proposeDocumentEditsInTx(tx: ProposalTx, params: PersistReplyWith
           .where(and(eq(agentEmployees.id, proposal.agent_employee_id), eq(agentEmployees.org_id, params.orgId))).limit(1))[0]?.user_id
         : params.agentUserId;
       if (!agentUserId) throw new DocumentRefusal(400, 'VALIDATION_ERROR', 'The edit has no agent');
-      const { suggestionId } = await tx.transaction((savepoint) => proposeDocumentEdit(savepoint, {
-        orgId: params.orgId, documentId: stored.document_id, actionId: row.id, askerId: params.userId, agentUserId,
-        ops: proposal.params.ops,
-      }));
+      const { suggestionId } = await tx.transaction((savepoint) => (
+        Array.isArray(proposal.params.sheetOps)
+          ? proposeSheetEdit(savepoint, {
+            orgId: params.orgId, documentId: stored.document_id, actionId: row.id, askerId: params.userId, agentUserId,
+            ops: proposal.params.sheetOps,
+          })
+          : proposeDocumentEdit(savepoint, {
+            orgId: params.orgId, documentId: stored.document_id, actionId: row.id, askerId: params.userId, agentUserId,
+            ops: proposal.params.ops,
+          })
+      ));
       kept.push({ ...row, params: { ...stored, suggestion_id: suggestionId } });
     } catch (error) {
-      if (!(error instanceof DocumentRefusal || error instanceof DocumentEditRefused || error instanceof DocumentWriteRefused)) throw error;
+      if (!(error instanceof DocumentRefusal || error instanceof DocumentEditRefused || error instanceof SheetEditRefused || error instanceof DocumentWriteRefused)) throw error;
       await tx.delete(agentActions).where(and(eq(agentActions.id, row.id), eq(agentActions.org_id, params.orgId)));
       refused.push(DOCUMENT_EDIT_ACTION);
       console.warn('[agent-action-proposals] An edit suggestion could not be prepared; its action was not stored');
@@ -846,11 +858,11 @@ export async function compileDeftyActionDraft(params: CompileDeftyActionDraftPar
       params.requesterId ? visibleProjectSql(params.requesterId) : undefined, projectVisibleToAudienceSql(params.audience)))
     .limit(50)
     .catch(() => []);
-  // When an agent reader of a shared conversation is limited to some
-  // projects, a project hint (worked out with the asker's access) and the
-  // room's default project count only inside every such scope. Each is
-  // checked by its own lookup, never against the capped list above.
-  const scopedAudience = (sharedAudience(params.audience)?.agentProjectScopes.length ?? 0) > 0 ? params.audience : null;
+  // In a shared conversation, a project hint (worked out with the asker's
+  // access) and the room's default project count only when every reader can see
+  // them (guests and scoped agents alike). Each is checked by its own lookup,
+  // never against the capped list above.
+  const scopedAudience = sharedAudience(params.audience);
   const projectInScope = async (target: SQL): Promise<boolean> => {
     const [row] = await db.select({ id: projects.id }).from(projects)
       .where(and(eq(projects.org_id, params.orgId), eq(projects.is_deleted, false), target, params.requesterId ? visibleProjectSql(params.requesterId) : undefined, projectVisibleToAudienceSql(scopedAudience)))
@@ -1389,6 +1401,17 @@ export function validateRegisteredProposalAction(action: {
   }
   if (!isRecord(action.params)) {
     return { ok: false, message: `The ${humanizeAction(name)} draft is missing its parameters.` };
+  }
+  // R (8 Dec): a sheet edit is stored as an edit_document proposal whose operations are `sheetOps`
+  // (agent-document-write-tools.ts queue). It is checked against the sheet tool's contract, with its
+  // operations as that tool's `ops`; an edit carries one kind of operation, never both.
+  if (name === DOCUMENT_EDIT_ACTION && action.params.sheetOps !== undefined) {
+    if (action.params.ops !== undefined) {
+      return { ok: false, message: 'The edit document draft has both document and spreadsheet operations.' };
+    }
+    const { sheetOps, ...rest } = action.params;
+    const asSheet = validateRegisteredProposalAction({ ...action, action: WRITE_SHEET_CELLS_ACTION, params: { ...rest, ops: sheetOps } });
+    return asSheet.ok ? asSheet : { ok: false, message: asSheet.message.replace(humanizeAction(WRITE_SHEET_CELLS_ACTION), humanizeAction(DOCUMENT_EDIT_ACTION)) };
   }
 
   const tool = AGENT_TOOLS.find((candidate) => candidate.name === name);

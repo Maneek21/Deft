@@ -21,20 +21,29 @@ const stringAttribute = (name: string) => ({
   renderHTML: (attrs: Record<string, unknown>) => attrs[name] ? { [name]: attrs[name] } : {},
 });
 
+const fileIdOf = (el: HTMLElement): string | null =>
+  el.getAttribute('data-file-id') || fileIdFromLegacyPath(el.getAttribute('src'));
+
 /**
  * A block image. `fileId` names a Deft file, which is fetched with the
- * viewer's own access; `src` is only for images from elsewhere. Reads the
- * notes editor's `img[data-file-id]` as well as plain `img[src]`.
+ * viewer's own access; `src` is only for images from elsewhere, so an image
+ * with a `fileId` neither reads nor writes one (withoutFileImageSources in
+ * convert.ts is the same rule for JSON and Yjs). Reads the notes editor's
+ * `img[data-file-id]` as well as plain `img[src]`.
  */
 export const DocumentImage = Image.extend({
   addAttributes() {
     return {
-      src: stringAttribute('src'),
+      src: {
+        default: null,
+        parseHTML: (el: HTMLElement) => fileIdOf(el) ? null : el.getAttribute('src'),
+        renderHTML: (attrs: Record<string, unknown>) => !attrs.fileId && attrs.src ? { src: attrs.src } : {},
+      },
       alt: stringAttribute('alt'),
       title: stringAttribute('title'),
       fileId: {
         default: null,
-        parseHTML: el => el.getAttribute('data-file-id') || fileIdFromLegacyPath(el.getAttribute('src')),
+        parseHTML: fileIdOf,
         renderHTML: attrs => attrs.fileId ? { 'data-file-id': attrs.fileId } : {},
       },
     };

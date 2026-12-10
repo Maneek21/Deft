@@ -40,11 +40,12 @@ import type { LiveContent } from '@/lib/document-live-content';
 import { formatDateTime, formatRelative } from '@/lib/time';
 import { compareVersions, documentFingerprint } from '@/lib/version-compare';
 import { versionCredit, versionDisplayLabel, type VersionKind } from '@/lib/version-labels';
+import { diffSheetSnapshots, evaluateSheet, sameSheetSnapshots, type SheetComputedV1, type SheetSnapshotV1 } from '@deft/sheet-schema';
 import { Callout } from '@/components/controls/callout';
 import { ChangesPanel } from './changes-panel';
-import { LazyDocumentReadOnly } from './document-lazy';
+import { LazyDocumentReadOnly, LazySheetReadOnly } from './document-lazy';
 import { SuggestionChangeList } from './suggestion-change-list';
-import { documentContentKey, documentVersionKey, documentVersionPages, fetchScopedJson, sendWrite, type Refusal, type SessionScope } from './document-keys';
+import { documentContentKey, documentSheetKey, documentVersionKey, documentVersionPages, fetchScopedJson, sendWrite, type Refusal, type SessionScope } from './document-keys';
 
 export type { VersionKind } from '@/lib/version-labels';
 export { versionLabel } from '@/lib/version-labels';
@@ -102,11 +103,45 @@ function useVersion(scope: SessionScope, documentId: string, versionId: string, 
     { revalidateOnFocus: false });
 }
 
-/** "Full text": the version, read-only. */
-function VersionPreview({ scope, documentId, versionId }: { scope: SessionScope; documentId: string; versionId: string }) {
+type ParsedSheetVersion =
+  | { removed: true }
+  | { removed: false; sheet: SheetSnapshotV1; computed?: SheetComputedV1 };
+
+function parseSheetVersionContent(value: unknown): ParsedSheetVersion | null {
+  if (!value || typeof value !== 'object') return null;
+  const env = value as { format?: unknown; removed?: unknown; sheet?: unknown; computed?: unknown };
+  if (env.format !== 'sheet.v1') return null;
+  if (env.removed === true) return { removed: true };
+  if (env.sheet && typeof env.sheet === 'object') {
+    return {
+      removed: false,
+      sheet: env.sheet as SheetSnapshotV1,
+      computed: env.computed && typeof env.computed === 'object' ? (env.computed as SheetComputedV1) : undefined,
+    };
+  }
+  return null;
+}
+
+const sheetParagraphNode = (text: string) => ({ type: 'paragraph', content: [{ type: 'text', text }] });
+
+/** "Full text": the version, read-only (renders read-only grid for spreadsheets). */
+function VersionPreview({ scope, documentId, versionId, names }: {
+  scope: SessionScope; documentId: string; versionId: string; names: ReadonlyMap<string, string>;
+}) {
   const { data, error } = useVersion(scope, documentId, versionId);
   if (error) return <p role="alert" className="text-[12px]" style={{ color: 'var(--on-surface-variant)' }}>Could not open this version.</p>;
   if (!data) return <SkeletonRows rows={2} />;
+  const sheetEnv = parseSheetVersionContent(data.version.content_json);
+  if (sheetEnv) {
+    if (sheetEnv.removed) {
+      return <p className="text-[12px]" style={{ color: 'var(--on-surface-variant)' }}>This version’s content was removed from history.</p>;
+    }
+    return (
+      <div className="flex h-[40vh] flex-col overflow-hidden rounded-lg" style={{ background: 'var(--surface)', border: '1px solid var(--outline-variant)' }}>
+        <LazySheetReadOnly snapshot={sheetEnv.sheet} computed={sheetEnv.computed ?? evaluateSheet(sheetEnv.sheet)} names={names} />
+      </div>
+    );
+  }
   return (
     <div className="max-h-[40vh] overflow-y-auto rounded-lg px-3 py-2 text-[13px]" style={{ background: 'var(--surface)', border: '1px solid var(--outline-variant)' }}>
       <LazyDocumentReadOnly content={data.version.content_json} />
@@ -124,30 +159,82 @@ const NOTHING = () => null;
  * interval, on focus, and after a Restore. The version side is read once.
  */
 function useComparison(scope: SessionScope, documentId: string, versionId: string, liveContent: LiveContent | null,
-  { withRows = true, enabled = true, slot = false }: { withRows?: boolean; enabled?: boolean; slot?: boolean } = {}) {
+  { withRows = true, enabled = true, slot = false, isSpreadsheet = false }: { withRows?: boolean; enabled?: boolean; slot?: boolean; isSpreadsheet?: boolean } = {}) {
   const version = useVersion(scope, documentId, versionId, { enabled, slot });
   const live = useSyncExternalStore(liveContent?.subscribe ?? NO_LIVE, liveContent?.read ?? NOTHING, NOTHING);
-  const stored = useSWR<{ document: { content_json?: JSONContent | null } }>(liveContent || !enabled ? null : documentContentKey(scope, documentId), fetchScopedJson,
-    { refreshInterval: READ_ONLY_RETRY_MS, revalidateOnFocus: true });
+  const stored = useSWR<{ document: { content_json?: JSONContent | null } }>(
+    liveContent || !enabled || isSpreadsheet ? null : documentContentKey(scope, documentId),
+    fetchScopedJson,
+    { refreshInterval: READ_ONLY_RETRY_MS, revalidateOnFocus: true },
+  );
+  const currentSheet = useSWR<{ sheet: { snapshot: SheetSnapshotV1; computed: SheetComputedV1 } }>(
+    isSpreadsheet && enabled ? documentSheetKey(scope, documentId) : null,
+    fetchScopedJson,
+    { refreshInterval: READ_ONLY_RETRY_MS, revalidateOnFocus: true },
+  );
   const saved = version.data ? version.data.version.content_json ?? null : null;
+  const sheetEnv = parseSheetVersionContent(saved);
   const currentContent = liveContent ? live : stored.data ? (stored.data.document.content_json ?? null) : null;
+
+  const sheetComparison = useMemo(() => {
+    if (!sheetEnv) return null;
+    if (sheetEnv.removed) return { removed: true as const, rows: [] as ReturnType<typeof compareVersions>, same: true };
+    if (!currentSheet.data) return null;
+    const diff = diffSheetSnapshots(sheetEnv.sheet, currentSheet.data.sheet.snapshot, {
+      fromComputed: sheetEnv.computed,
+      toComputed: currentSheet.data.sheet.computed,
+    });
+    const same = sameSheetSnapshots(sheetEnv.sheet, currentSheet.data.sheet.snapshot);
+    let rows = withRows
+      ? diff.cellChanges.map((cell) => ({
+          block_id: cell.cellKey,
+          before: cell.change !== 'added' ? sheetParagraphNode(`${cell.cellRef}: ${cell.beforeDisplay || '(empty)'}`) : null,
+          after: cell.change !== 'removed' ? sheetParagraphNode(`${cell.cellRef}: ${cell.afterDisplay || '(empty)'}`) : null,
+        }))
+      : null;
+    if (rows && rows.length === 0 && !same) {
+      rows = [{
+        block_id: 'sheet-structure',
+        before: sheetParagraphNode('Previous row/column order or sheet settings'),
+        after: sheetParagraphNode('Updated row/column order or sheet settings'),
+      }];
+    }
+    return { removed: false as const, rows, same };
+  }, [sheetEnv, currentSheet.data, withRows]);
+
   // Polish3 fix round 1 (review I2): the display diff only where it is shown (an open version); equality by cached
   // fingerprints, so a live change costs one traversal of the document, not one per row.
-  const rows = useMemo(() => (withRows && version.data ? compareVersions(saved, currentContent) : null), [withRows, version.data, saved, currentContent]);
-  const same = version.data ? documentFingerprint(saved) === documentFingerprint(currentContent) : null;
+  const rows = useMemo(() => {
+    if (sheetComparison) return sheetComparison.rows;
+    return withRows && version.data && !isSpreadsheet ? compareVersions(saved, currentContent) : null;
+  }, [sheetComparison, withRows, version.data, isSpreadsheet, saved, currentContent]);
+  const same = sheetComparison
+    ? sheetComparison.same
+    : (version.data && !isSpreadsheet ? documentFingerprint(saved) === documentFingerprint(currentContent) : null);
   const current = liveContent ? live : stored.data ? (stored.data.document.content_json ?? null) : undefined;
   // Polish2 r2 (review M1): reads both sides again after a failure ("Try again").
   const retry = () => {
     void version.mutate();
-    if (!liveContent) void stored.mutate();
+    if (isSpreadsheet) void currentSheet.mutate();
+    else if (!liveContent) void stored.mutate();
   };
-  const retrying = version.isValidating || (!liveContent && stored.isValidating);
-  if (version.error || (!liveContent && stored.error && !stored.data)) return { state: 'error' as const, rows: null, same: null, retry, retrying };
-  if (!version.data || current === undefined || (liveContent && current === null)) return { state: 'loading' as const, rows: null, same: null, retry, retrying };
+  const retrying = version.isValidating || (isSpreadsheet ? currentSheet.isValidating : (!liveContent && stored.isValidating));
+  if (version.error || (isSpreadsheet ? (currentSheet.error && !currentSheet.data) : (!liveContent && stored.error && !stored.data))) {
+    return { state: 'error' as const, rows: null, same: null, removed: false, retry, retrying };
+  }
+  if (isSpreadsheet || sheetEnv) {
+    if (!version.data || (!sheetEnv?.removed && !currentSheet.data)) {
+      return { state: 'loading' as const, rows: null, same: null, removed: false, retry, retrying };
+    }
+    return { state: 'ready' as const, rows, same, removed: sheetComparison?.removed ?? false, retry, retrying };
+  }
+  if (!version.data || current === undefined || (liveContent && current === null)) {
+    return { state: 'loading' as const, rows: null, same: null, removed: false, retry, retrying };
+  }
   // Polish2 r1 (review I3): `rows` is the display diff (by block id); whether there is anything to restore is ordered,
   // full-content equality (`same`, sameDocument's rule as a fingerprint), so a reordering or a block without an id
   // still counts.
-  return { state: 'ready' as const, rows, same, retry, retrying };
+  return { state: 'ready' as const, rows, same, removed: false, retry, retrying };
 }
 
 /**
@@ -178,15 +265,23 @@ type Comparison = ReturnType<typeof useComparison>;
  * with them). "Same as current" (disabled) when there is nothing to restore; Restore only once the check has found a
  * difference. While it runs, a disabled "Checking…"; after a failure, a disabled Restore, the error and "Try again".
  */
-function RowRestore({ scope, documentId, versionId, label, liveContent, busy, onRestore }: {
-  scope: SessionScope; documentId: string; versionId: string; label: string; liveContent: LiveContent | null; busy: boolean;
+function RowRestore({ scope, documentId, versionId, label, liveContent, isSpreadsheet, busy, onRestore }: {
+  scope: SessionScope; documentId: string; versionId: string; label: string; liveContent: LiveContent | null; isSpreadsheet: boolean; busy: boolean;
   onRestore: () => void;
 }) {
   // Polish3 fix round 1 (review I2): a row checks only once it is in or near view, through the bounded slots, and
   // computes no display diff. Until its own check succeeds its Restore stays unavailable.
   const [anchor, near] = useNearView<HTMLSpanElement>();
-  const { state, same, retry, retrying } = useComparison(scope, documentId, versionId, liveContent, { withRows: false, enabled: near, slot: true });
+  const { state, same, removed, retry, retrying } = useComparison(scope, documentId, versionId, liveContent, { withRows: false, enabled: near, slot: true, isSpreadsheet });
   const button = 'deft-btn deft-btn-sm deft-btn-ghost px-2 text-[12px]';
+  if (state === 'ready' && removed) {
+    return (
+      <span role="note" aria-label={`Content removed: ${label}`}
+        className="inline-flex min-h-[30px] items-center gap-1 px-2 text-[12px]" style={{ color: 'var(--on-surface-variant)' }}>
+        Removed
+      </span>
+    );
+  }
   if (state === 'ready' && same) {
     // Polish2 P6: nothing to restore.
     return (
@@ -222,9 +317,12 @@ function RowRestore({ scope, documentId, versionId, label, liveContent, busy, on
   );
 }
 
-function VersionChanges({ comparison: { state, rows } }: { comparison: Comparison }) {
+function VersionChanges({ comparison: { state, rows, removed } }: { comparison: Comparison }) {
   if (state === 'error') {
     return <p role="alert" className="text-[12px]" style={{ color: 'var(--on-surface-variant)' }}>Could not open this version.</p>;
+  }
+  if (removed) {
+    return <p className="text-[12px]" style={{ color: 'var(--on-surface-variant)' }}>This version’s content was removed from history.</p>;
   }
   if (!rows) return <SkeletonRows rows={2} />;
   if (rows.length === 0) return <p className="text-[12px]" style={{ color: 'var(--on-surface-variant)' }}>No changes since this version.</p>;
@@ -253,11 +351,11 @@ export function nextTabIndex(key: string, index: number, count: number): number 
  * An open version: "Changes" (the default) and "Full text", as segmented tabs, full width. Fix round 1: the tabs
  * pattern by keyboard: one tab stop (the selected tab, roving tabIndex), arrows and Home/End select and focus.
  */
-function VersionView({ scope, documentId, versionId, liveContent }: {
-  scope: SessionScope; documentId: string; versionId: string; liveContent: LiveContent | null;
+function VersionView({ scope, documentId, versionId, liveContent, names, isSpreadsheet }: {
+  scope: SessionScope; documentId: string; versionId: string; liveContent: LiveContent | null; names: ReadonlyMap<string, string>; isSpreadsheet: boolean;
 }) {
   const [mode, setMode] = useState<ViewMode>('changes');
-  const comparison = useComparison(scope, documentId, versionId, liveContent);
+  const comparison = useComparison(scope, documentId, versionId, liveContent, { isSpreadsheet });
   const ids = useId();
   const tabs = useRef<Array<HTMLButtonElement | null>>([]);
   const onKeyDown = (event: KeyboardEvent<HTMLButtonElement>, index: number) => {
@@ -296,7 +394,7 @@ function VersionView({ scope, documentId, versionId, liveContent }: {
       <div role="tabpanel" id={`${ids}-view`} aria-labelledby={`${ids}-${mode}-tab`} className="min-w-0">
         {mode === 'changes'
           ? <VersionChanges comparison={comparison} />
-          : <VersionPreview scope={scope} documentId={documentId} versionId={versionId} />}
+          : <VersionPreview scope={scope} documentId={documentId} versionId={versionId} names={names} />}
       </div>
     </div>
   );
@@ -308,11 +406,11 @@ function VersionView({ scope, documentId, versionId, liveContent }: {
  * Cancel. While the check runs, Restore is unavailable ("Checking…", review M1). Fix round 2: if the check fails, it
  * says so with "Try again", and Restore stays unavailable until a check succeeds.
  */
-function RestoreConfirm({ scope, documentId, versionId, liveContent, busy, onRestore, onCancel }: {
-  scope: SessionScope; documentId: string; versionId: string; liveContent: LiveContent | null; busy: boolean;
+function RestoreConfirm({ scope, documentId, versionId, liveContent, isSpreadsheet, busy, onRestore, onCancel }: {
+  scope: SessionScope; documentId: string; versionId: string; liveContent: LiveContent | null; isSpreadsheet: boolean; busy: boolean;
   onRestore: () => void; onCancel: () => void;
 }) {
-  const { state, same, retry, retrying } = useComparison(scope, documentId, versionId, liveContent, { withRows: false });
+  const { state, same, retry, retrying } = useComparison(scope, documentId, versionId, liveContent, { withRows: false, isSpreadsheet });
   const checking = state === 'loading';
   return (
     <div data-restore-confirm="" className="ml-6 min-w-0">
@@ -343,7 +441,7 @@ function RestoreConfirm({ scope, documentId, versionId, liveContent, busy, onRes
   );
 }
 
-export function DocumentHistoryPanel({ documentId, scope, names, liveContent = null }: {
+export function DocumentHistoryPanel({ documentId, scope, names, liveContent = null, isSpreadsheet = false }: {
   documentId: string;
   /** The signed-in session's cache scope: every read here is cached under it. */
   scope: SessionScope;
@@ -351,6 +449,7 @@ export function DocumentHistoryPanel({ documentId, scope, names, liveContent = n
   names: ReadonlyMap<string, string>;
   /** The live editor's content while the page shows it (lib/document-live-content.ts); null when read-only. */
   liveContent?: LiveContent | null;
+  isSpreadsheet?: boolean;
 }) {
   const { mutate: mutateCache } = useSWRConfig();
   const pages = useSWRInfinite<VersionPage>(documentVersionPages(scope, documentId), fetchScopedJson, { revalidateFirstPage: true });
@@ -380,6 +479,8 @@ export function DocumentHistoryPanel({ documentId, scope, names, liveContent = n
     // An open comparison reads the document again (the live editor gets the restore as an update by itself).
     const contentKey = documentContentKey(scope, documentId);
     if (contentKey) void mutateCache(contentKey);
+    const sheetKey = documentSheetKey(scope, documentId);
+    if (sheetKey) void mutateCache(sheetKey);
   };
 
   const saveName = async (event: FormEvent) => {
@@ -453,14 +554,14 @@ export function DocumentHistoryPanel({ documentId, scope, names, liveContent = n
                     className="deft-btn deft-btn-sm deft-btn-ghost px-2 text-[12px]" style={{ color: 'var(--primary)' }}>
                     {open ? 'Hide' : 'View'}
                   </button>
-                  <RowRestore scope={scope} documentId={documentId} versionId={version.id} label={label} liveContent={liveContent} busy={busy}
+                  <RowRestore scope={scope} documentId={documentId} versionId={version.id} label={label} liveContent={liveContent} isSpreadsheet={isSpreadsheet} busy={busy}
                     onRestore={() => { setNote(null); setConfirming(version.id); }} />
                 </div>
                 {confirming === version.id && (
-                  <RestoreConfirm scope={scope} documentId={documentId} versionId={version.id} liveContent={liveContent} busy={busy}
+                  <RestoreConfirm scope={scope} documentId={documentId} versionId={version.id} liveContent={liveContent} isSpreadsheet={isSpreadsheet} busy={busy}
                     onRestore={() => { void restore(version); }} onCancel={() => setConfirming(null)} />
                 )}
-                {open && <div className="min-w-0 pl-6"><VersionView key={version.id} scope={scope} documentId={documentId} versionId={version.id} liveContent={liveContent} /></div>}
+                {open && <div className="min-w-0 pl-6"><VersionView key={version.id} scope={scope} documentId={documentId} versionId={version.id} liveContent={liveContent} names={names} isSpreadsheet={isSpreadsheet} /></div>}
               </li>
             );
           })}

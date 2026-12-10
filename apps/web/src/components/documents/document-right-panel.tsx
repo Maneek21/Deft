@@ -48,9 +48,9 @@ export type PanelComments = {
   activeId: string | null; onActivate: (commentId: string | null) => void;
 };
 
-function PanelBody({ tab, onTab, canSeeHistory, documentId, scope, names, onClose, liveContent, comments }: {
+function PanelBody({ tab, onTab, canSeeHistory, documentId, scope, names, onClose, liveContent, isSpreadsheet, comments }: {
   tab: PanelTab; onTab: (tab: PanelTab) => void; canSeeHistory: boolean; documentId: string; scope: SessionScope;
-  names: ReadonlyMap<string, string>; onClose: () => void; liveContent?: LiveContent | null; comments: PanelComments;
+  names: ReadonlyMap<string, string>; onClose: () => void; liveContent?: LiveContent | null; isSpreadsheet?: boolean; comments: PanelComments;
 }) {
   const tabs = panelTabs(canSeeHistory);
   const shown = shownTab(tab, canSeeHistory);
@@ -83,7 +83,7 @@ function PanelBody({ tab, onTab, canSeeHistory, documentId, scope, names, onClos
       </div>
       <div role="tabpanel" aria-label={TAB_LABEL[shown]} className="min-h-0 min-w-0 flex-1 overflow-y-auto">
         {shown === 'changes' ? (
-          <DocumentHistoryPanel documentId={documentId} scope={scope} names={names} liveContent={liveContent} />
+          <DocumentHistoryPanel documentId={documentId} scope={scope} names={names} liveContent={liveContent} isSpreadsheet={isSpreadsheet} />
         ) : shown === 'comments' ? (
           <CommentsPanel documentId={documentId} scope={scope} {...comments} />
         ) : (
@@ -105,6 +105,7 @@ export function DocumentRightPanel(props: {
   names: ReadonlyMap<string, string>;
   /** The live editor's content, for History's comparison (null while the page is read-only). */
   liveContent?: LiveContent | null;
+  isSpreadsheet?: boolean;
   comments: PanelComments;
 }) {
   const phone = useIsPhone();

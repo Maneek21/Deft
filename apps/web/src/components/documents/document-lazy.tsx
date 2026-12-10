@@ -13,6 +13,7 @@
 import type { ComponentProps } from 'react';
 import dynamic from 'next/dynamic';
 import type { DocumentEditor, DocumentReadOnly } from './document-editor';
+import type { SheetEditor, SheetReadOnly } from '@/components/sheets/sheet-editor';
 
 function Loading() {
   return <p className="text-[13px]" style={{ color: 'var(--outline)' }}>Loading…</p>;
@@ -23,4 +24,10 @@ export const LazyDocumentEditor = dynamic<ComponentProps<typeof DocumentEditor>>
 );
 export const LazyDocumentReadOnly = dynamic<ComponentProps<typeof DocumentReadOnly>>(
   () => import('./document-editor').then((m) => m.DocumentReadOnly), { ssr: false, loading: Loading },
+);
+export const LazySheetEditor = dynamic<ComponentProps<typeof SheetEditor>>(
+  () => import('@/components/sheets/sheet-editor').then((m) => m.SheetEditor), { ssr: false, loading: Loading },
+);
+export const LazySheetReadOnly = dynamic<ComponentProps<typeof SheetReadOnly>>(
+  () => import('@/components/sheets/sheet-editor').then((m) => m.SheetReadOnly), { ssr: false, loading: Loading },
 );

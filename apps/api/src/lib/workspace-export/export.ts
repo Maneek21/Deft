@@ -6,10 +6,11 @@ import { PEOPLE_AND_SPACES, type Dataset } from './datasets.js';
 import { MESSAGES_AND_TASKS } from './datasets-content.js';
 import { NOTES_WIKI_EVENTS } from './datasets-knowledge.js';
 import { DRIVES_DOCUMENTS } from './datasets-documents.js';
+import { DRIVE_FILES } from './datasets-drive-files.js';
 import { exportAttachments, type CopyHooks } from './attachments.js';
 import { sql } from 'drizzle-orm';
 import { exportModules } from './modules.js';
-import { writeDocumentMarkdown, writeReadme, writeTranscripts } from './render.js';
+import { writeDocumentMarkdown, writeDocumentSpreadsheetsCsv, writeReadme, writeTranscripts } from './render.js';
 
 export type ExportOptions = Readonly<{
   databaseUrl: string;
@@ -50,12 +51,12 @@ export const EXPORT_TABLES: readonly string[] = ['orgs', 'users', 'org_members',
   'messages', 'reactions', 'canvases', 'projects', 'project_spaces', 'labels', 'tasks', 'task_assignees', 'task_watchers', 'task_labels',
   'task_relationships', 'task_reactions', 'task_comments', 'note_folders', 'notes', 'note_shares', 'note_files', 'wiki_pages', 'wiki_links',
   'events', 'files', 'message_attachments', 'task_attachments', 'module_installations', 'module_versions', 'module_records',
-  'module_record_relations', 'drives', 'drive_members', 'doc_folders', 'documents', 'document_shares', 'document_versions',
-  'document_attachments', 'document_comments', 'document_comment_replies', 'note_document_map'];
+  'module_record_relations', 'drives', 'drive_members', 'doc_folders', 'documents', 'document_spreadsheets', 'document_shares', 'document_versions',
+  'document_attachments', 'document_comments', 'document_comment_replies', 'note_document_map', 'drive_files', 'drive_file_versions'];
 
 export type ExportResult = Readonly<{ root: string; manifest: ExportManifest }>;
 
-export const DATASETS: readonly Dataset[] = [...PEOPLE_AND_SPACES, ...MESSAGES_AND_TASKS, ...NOTES_WIKI_EVENTS, ...DRIVES_DOCUMENTS];
+export const DATASETS: readonly Dataset[] = [...PEOPLE_AND_SPACES, ...MESSAGES_AND_TASKS, ...NOTES_WIKI_EVENTS, ...DRIVES_DOCUMENTS, ...DRIVE_FILES];
 
 /**
  * Writes one workspace's content, for the given scope, into a new folder.
@@ -95,6 +96,7 @@ export async function exportWorkspace(options: ExportOptions): Promise<ExportRes
       datasets.push(...await exportModules(snapshot, writer, ctx));
       await writeTranscripts(snapshot, writer, ctx);
       const documentsWritten = await writeDocumentMarkdown(snapshot, writer, ctx);
+      await writeDocumentSpreadsheetsCsv(snapshot, writer, ctx);
       const memberName = scope.kind === 'member'
         ? (await snapshot.all<{ name: string }>(sql`SELECT name FROM users WHERE id = ${scope.user_id}`))[0]?.name ?? null : null;
 

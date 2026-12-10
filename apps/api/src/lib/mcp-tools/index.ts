@@ -29,6 +29,7 @@ import { workspacePlanImport } from './workspace-plan-import.js';
 import { documentSend } from './document-send.js';
 import {
   documentToolSchemas, employeeDocumentComment, employeeDocumentCreate, employeeDocumentEdit, employeeDocumentGet, employeeDocumentSearch, employeeDriveList,
+  employeeSheetReadRange, employeeSheetWriteCells,
   employeeWorkItemClose, workItemCloseSchema,
 } from './documents.js';
 import { taskCreate, taskUpdate, messagePost, sendMessage } from './writes.js';
@@ -156,6 +157,7 @@ export const READ_ONLY_TOOLS: Record<string, ToolHandler> = {
   // M8: documents, with the employee's own grants (mcp-tools/documents.ts).
   document_search: employeeDocumentSearch as ToolHandler,
   document_get: employeeDocumentGet as ToolHandler,
+  sheet_read_range: employeeSheetReadRange as ToolHandler,
   drive_list: employeeDriveList as ToolHandler,
 };
 
@@ -178,6 +180,7 @@ const unguardedWriteTools: Record<string, ToolHandler> = {
   // M8: a document as the employee, and an edit for the person its work item came from.
   document_create: employeeDocumentCreate as ToolHandler,
   document_edit: employeeDocumentEdit as ToolHandler,
+  sheet_write_cells: employeeSheetWriteCells as ToolHandler,
   // S1: a comment as the employee, through its own grants, no work item.
   document_comment: employeeDocumentComment as ToolHandler,
   // M8 consult O-F1: the employee closes its own finished work item, which then authorizes no more edits.

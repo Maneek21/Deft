@@ -777,6 +777,19 @@ export const AGENT_TOOLS: Anthropic.Tool[] = [
     },
   },
   {
+    name: 'read_sheet_range',
+    description:
+      'Read a bounded A1 range of a spreadsheet the caller can open (default A1:Z50, capped at 2,000 cells per call). Returns columns, revision, dimensions, and each row with raw A1 formulas/values, evaluated values, and formatted display strings. In a shared chat, a spreadsheet not everyone there can open comes back as { id, withheld: true }.',
+    input_schema: {
+      type: 'object' as const,
+      properties: {
+        document_id: { type: 'string', description: 'Spreadsheet document id' },
+        range: { type: 'string', description: 'Optional A1 cell or range, e.g. "A1:Z50" or "B2:E20" (default "A1:Z50")' },
+      },
+      required: ['document_id'],
+    },
+  },
+  {
     name: 'list_drive',
     description:
       'With no drive_id, list the drives the caller can open. With a drive_id, and optionally a folder_id in it, list that drive\'s folders and the documents the caller can open there. In a shared chat, a drive or document that not everyone there can see comes back as { id, withheld: true }.',
@@ -793,15 +806,28 @@ export const AGENT_TOOLS: Anthropic.Tool[] = [
   {
     name: 'create_document',
     description:
-      'Create a new document from Markdown, as the person who asked: in drive_id (and folder_id in it), or as a sub-page of parent_document_id, else in their My drive. Always waits for their one-click approval in chat.',
+      'Create a new document from Markdown, or a new spreadsheet (`kind: "spreadsheet"`) with optional columns and initial_rows, as the person who asked: in drive_id (and folder_id in it), or (for documents) as a sub-page of parent_document_id, else in their My drive. Always waits for their one-click approval in chat.',
     input_schema: {
       type: 'object' as const,
       properties: {
-        title: { type: 'string', description: 'The document title' },
-        markdown: { type: 'string', description: 'Optional: the content, as Markdown' },
+        title: { type: 'string', description: 'The document or spreadsheet title' },
+        kind: { type: 'string', enum: ['document', 'spreadsheet'], description: 'Optional: "document" (default) or "spreadsheet"' },
+        markdown: { type: 'string', description: 'Optional (documents only): the content, as Markdown' },
+        columns: {
+          type: 'array',
+          maxItems: 50,
+          description: 'Optional (spreadsheets only): initial column definitions ({ name, type, width, format, options })',
+          items: { type: 'object' },
+        },
+        initial_rows: {
+          type: 'array',
+          maxItems: 5000,
+          description: 'Optional (spreadsheets only): initial row data (arrays of cell values or objects keyed by column name/letter)',
+          items: {},
+        },
         drive_id: { type: 'string', description: 'Optional: the drive to create it in' },
         folder_id: { type: 'string', description: 'Optional: a folder of that drive' },
-        parent_document_id: { type: 'string', description: 'Optional: create it as a sub-page of this document' },
+        parent_document_id: { type: 'string', description: 'Optional (documents only): create it as a sub-page of this document' },
       },
       required: ['title'],
     },
@@ -809,13 +835,15 @@ export const AGENT_TOOLS: Anthropic.Tool[] = [
   {
     name: 'comment_on_document',
     description:
-      'Comment on a document: start a comment thread on one of its blocks (block_id, from the <!-- block:<id> --> ids read_document shows; else it is on the whole document), optionally quoting the text it is about. The comment is posted under your name for the person who asked, who must be able to comment on the document. From chat it waits for their one-click approval. Use it when you may not edit, or to raise a question rather than change the text.',
+      'Comment on a document or spreadsheet: start a comment thread on one of its blocks (block_id, from the <!-- block:<id> --> ids read_document shows), on a spreadsheet cell/range (cell_ref such as "B5" or range such as "B5:D8"), or on the whole item. The comment is posted under your name for the person who asked, who must be able to comment. From chat it waits for their one-click approval.',
     input_schema: {
       type: 'object' as const,
       properties: {
-        document_id: { type: 'string', description: 'The document to comment on' },
-        block_id: { type: 'string', description: 'Optional: the block the comment is about' },
-        quote: { type: 'string', description: 'Optional: the text in that block the comment is about' },
+        document_id: { type: 'string', description: 'The document or spreadsheet to comment on' },
+        block_id: { type: 'string', description: 'Optional (documents): the block the comment is about' },
+        cell_ref: { type: 'string', description: 'Optional (spreadsheets): A1 cell reference, e.g. "B5"' },
+        range: { type: 'string', description: 'Optional (spreadsheets): A1 cell range, e.g. "B5:D8"' },
+        quote: { type: 'string', description: 'Optional (documents): the text in that block the comment is about' },
         body_markdown: { type: 'string', description: 'The comment, as Markdown' },
       },
       required: ['document_id', 'body_markdown'],
@@ -849,6 +877,37 @@ export const AGENT_TOOLS: Anthropic.Tool[] = [
           type: 'string',
           enum: ['direct', 'suggest'],
           description: 'Optional: "suggest" when the person asked to review the edit first; "direct" only when they asked for it to go straight in. Mode can only lower where an edit lands: the person\'s own words, their setting and the workspace decide whether it goes straight in.',
+        },
+      },
+      required: ['document_id', 'ops', 'summary'],
+    },
+  },
+  {
+    name: 'write_sheet_cells',
+    description:
+      'Edit an existing spreadsheet using structured operations: read_sheet_range first to inspect columns and cell coordinates. Supported ops: set_cells ({ cells: [{ cell: "B2", raw }] }, max 500 cells/call), insert_rows ({ after_row_index?, count }), delete_rows ({ row_indices }), insert_cols ({ after_col?, columns }), delete_cols ({ cols }), and set_column ({ col, name?, type?, width?, format?, options? }). Lands directly (with one-click Undo) or as a Suggestion depending on trust level, drive policy, and the person\'s agent edit setting. In a shared chat, a spreadsheet not everyone there can open is refused.',
+    input_schema: {
+      type: 'object' as const,
+      properties: {
+        document_id: { type: 'string', description: 'The spreadsheet document id to edit' },
+        ops: {
+          type: 'array',
+          minItems: 1,
+          maxItems: 50,
+          description: 'Structured spreadsheet operations applied in order',
+          items: {
+            type: 'object',
+            properties: {
+              op: { type: 'string', enum: ['set_cells', 'insert_rows', 'delete_rows', 'insert_cols', 'delete_cols', 'set_column'] },
+            },
+            required: ['op'],
+          },
+        },
+        summary: { type: 'string', description: 'A short summary of the change, shown in version history' },
+        mode: {
+          type: 'string',
+          enum: ['direct', 'suggest'],
+          description: 'Optional: "suggest" to force a reviewable suggestion; "direct" can never exceed the person\'s setting or workspace policy.',
         },
       },
       required: ['document_id', 'ops', 'summary'],
@@ -910,7 +969,7 @@ export const AGENT_TOOLS: Anthropic.Tool[] = [
   {
     name: 'note_to_wiki',
     description:
-      'Promote a note into a wiki page so it is durably searchable by every agent in the org. Creates a new wiki page seeded with the note\'s title + content; the original note stays put (this is a copy, not a move).',
+      'Publish a document (a note) to Knowledge for the whole workspace. Creates a new Knowledge page from the document\'s title and its content as it is now; everyone in the workspace can read the page, including guests and agents. The original document stays put (this is a copy, not a move). Works only for a document the requester created, or one in a drive open to the whole workspace, and always waits for the requester\'s approval.',
     input_schema: {
       type: 'object' as const,
       properties: {
@@ -986,6 +1045,7 @@ export const ACTION_TOOLS = new Set([
   // in under the chat exception (lib/agent-document-write-tools.ts) ──────
   'create_document',
   'edit_document',
+  'write_sheet_cells',
   // S1: a comment waits for its card from chat; background work comments
   // under the usual trust tiers.
   'comment_on_document',

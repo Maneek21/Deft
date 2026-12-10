@@ -553,7 +553,17 @@ input:focus, textarea:focus {
 .deft-editor ul { list-style: disc; padding-left: 20px; margin: 4px 0; }
 .deft-editor ol { list-style: decimal; padding-left: 20px; margin: 4px 0; }
 .deft-editor li { margin: 2px 0; }
-.deft-editor .deft-link { color: var(--primary); text-decoration: underline; cursor: pointer; }
+.deft-editor .deft-link,
+.deft-document-editor a[href] {
+  color: var(--primary);
+  text-decoration: underline;
+  text-underline-offset: 2px;
+  text-decoration-thickness: 1px;
+  cursor: pointer;
+}
+.deft-document-editor a[href]:hover {
+  opacity: 0.85;
+}
 .deft-mention-pill {
   display: inline-block;
   background: rgba(212,168,83,0.15);
@@ -983,4 +993,119 @@ input:focus, textarea:focus {
 
 .task-table-create-row:focus-within {
   background: var(--surface-container-low);
+}
+
+/* ── Document print / Save as PDF stylesheet (Lane IMPEX) ───────────────────── */
+@page {
+  margin: 16mm;
+}
+
+@media print {
+  :root,
+  .light,
+  .dark {
+    --background: #ffffff;
+    --surface: #ffffff;
+    --surface-lowest: #ffffff;
+    --surface-container: #f8fafc;
+    --surface-container-low: #f8fafc;
+    --surface-container-high: #f1f5f9;
+    --surface-container-highest: #e2e8f0;
+    --foreground: #111827;
+    --on-surface: #111827;
+    --on-surface-variant: #4b5563;
+    --text-primary: #111827;
+    --outline: #6b7280;
+    --outline-variant: #d1d5db;
+    --border: #d1d5db;
+    --primary: #1d4ed8;
+    --primary-container: #dbeafe;
+    --on-primary-container: #1e3a8a;
+  }
+
+  html,
+  body {
+    background: #ffffff !important;
+    color: #111827 !important;
+    height: auto !important;
+    overflow: visible !important;
+    -webkit-print-color-adjust: exact;
+    print-color-adjust: exact;
+  }
+
+  /* Un-clip nested flex/dvh/overflow scroll shells so multi-page documents print every page. */
+  [data-print-shell],
+  [data-print-shell-main],
+  [data-print-shell-content],
+  [data-print-doc-root],
+  [data-print-doc-body],
+  [data-print-main] {
+    display: block !important;
+    height: auto !important;
+    min-height: 0 !important;
+    max-height: none !important;
+    overflow: visible !important;
+    position: static !important;
+    background: #ffffff !important;
+  }
+
+  /* Hide app chrome, panels, toolbars, overlays, remote carets, and unaccepted suggestions. */
+  [data-print-hide],
+  [data-testid="document-toolbar"],
+  [data-document-caret],
+  .deft-caret-label,
+  .deft-sg-new,
+  .deft-sg-marker,
+  .deft-menu-surface,
+  [role="dialog"],
+  [role="toolbar"] {
+    display: none !important;
+  }
+
+  /* Neutralize live highlight decorations so PDF exports show clean current content only. */
+  .deft-agent-edit,
+  .deft-comment-highlight,
+  .deft-sg-old,
+  .deft-sg-removed {
+    background: transparent !important;
+    color: inherit !important;
+    text-decoration: none !important;
+    box-shadow: none !important;
+  }
+
+  /* Pagination rules: avoid orphan headings and split images/rows, but allow multi-page tables and code blocks. */
+  h1,
+  h2,
+  h3 {
+    break-after: avoid;
+    page-break-after: avoid;
+  }
+
+  tr,
+  img,
+  figure,
+  .deft-callout {
+    break-inside: avoid;
+    page-break-inside: avoid;
+  }
+
+  thead {
+    display: table-header-group;
+  }
+
+  pre,
+  code {
+    white-space: pre-wrap !important;
+    word-break: break-word !important;
+  }
+
+  img {
+    max-width: 100% !important;
+    height: auto !important;
+  }
+
+  a {
+    color: #1d4ed8 !important;
+    text-decoration: underline !important;
+  }
 }

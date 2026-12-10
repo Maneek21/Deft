@@ -31,6 +31,8 @@ overrides:
   source-map-js: ^1.2.2
   socket.io-parser: ^4.2.7
   ws: ^8.23.0
+  # The PDF viewer runs pdf.js only in the browser; its optional Node canvas (native binaries) is never used.
+  'pdfjs-dist>@napi-rs/canvas': '-'
 peerDependencyRules:
   allowedVersions:
     # @tiptap/html 3.32.0 declares happy-dom ^20.8.9; the override above moves

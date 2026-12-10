@@ -1,4 +1,4 @@
-import { bigint, boolean, customType, doublePrecision, index, integer, jsonb, pgTable, text, timestamp, unique, uniqueIndex } from 'drizzle-orm/pg-core';
+import { bigint, boolean, customType, doublePrecision, index, integer, jsonb, pgEnum, pgTable, text, timestamp, unique, uniqueIndex } from 'drizzle-orm/pg-core';
 import { sql } from 'drizzle-orm';
 
 /** Drives, folders, documents and what hangs off them. Created by upgrade
@@ -13,6 +13,10 @@ import { sql } from 'drizzle-orm';
 
 const bytea = customType<{ data: Buffer; driverData: Buffer }>({ dataType: () => 'bytea' });
 const tsvector = customType<{ data: string }>({ dataType: () => 'tsvector' });
+
+export const DOCUMENT_KINDS = ['document', 'spreadsheet'] as const;
+export type DocumentKind = (typeof DOCUMENT_KINDS)[number];
+export const documentKindEnum = pgEnum('document_kind', DOCUMENT_KINDS);
 
 export const DOC_ROLES = ['full', 'edit', 'comment', 'view'] as const;
 export type DocRole = (typeof DOC_ROLES)[number];
@@ -107,6 +111,7 @@ export const documents = pgTable('documents', {
   drive_id: text('drive_id').notNull(),
   folder_id: text('folder_id'),
   parent_document_id: text('parent_document_id'),
+  kind: documentKindEnum('kind').default('document').notNull(),
   title: text('title').default('').notNull(),
   icon: text('icon'),
   position: doublePrecision('position').default(0).notNull(),
@@ -132,7 +137,29 @@ export const documents = pgTable('documents', {
   unique('documents_org_drive_id_key').on(t.org_id, t.drive_id, t.id),
   index('documents_org_drive_live_idx').on(t.org_id, t.drive_id).where(sql`NOT is_deleted`),
   index('documents_parent_idx').on(t.parent_document_id),
+  index('documents_org_kind_live_idx').on(t.org_id, t.kind).where(sql`is_deleted IS FALSE`),
   index('documents_search_idx').using('gin', t.search_vector),
+]);
+
+/** One-to-one payload table for spreadsheets (upgrade 0.3.0-preview.159).
+ * The upgrade file also holds the org-qualified FK to documents and the
+ * `document_spreadsheets_kind_check` trigger refusing non-spreadsheet rows. */
+export const documentSpreadsheets = pgTable('document_spreadsheets', {
+  document_id: text('document_id').primaryKey(),
+  org_id: text('org_id').notNull(),
+  format_version: integer('format_version').default(1).notNull(),
+  ydoc_state: bytea('ydoc_state'),
+  snapshot_json: jsonb('snapshot_json').notNull(),
+  computed_json: jsonb('computed_json').notNull(),
+  row_count: integer('row_count').default(0).notNull(),
+  col_count: integer('col_count').default(0).notNull(),
+  populated_cell_count: integer('populated_cell_count').default(0).notNull(),
+  size_bytes: integer('size_bytes').default(0).notNull(),
+  computed_revision: bigint('computed_revision', { mode: 'number' }).default(0).notNull(),
+  created_at: createdAt(),
+  updated_at: updatedAt(),
+}, (t) => [
+  unique('document_spreadsheets_org_doc_key').on(t.org_id, t.document_id),
 ]);
 
 /** A document shared directly with a person or a chat. */
@@ -349,8 +376,19 @@ export const documentAccessRequests = pgTable('document_access_requests', {
   index('document_access_requests_requester_idx').on(t.org_id, t.requester_user_id, t.created_at),
 ]);
 
-/** Where a comment thread sits in its block: Yjs relative positions (base64) and the text quoted. */
-export type DocumentCommentAnchor = { from?: string; to?: string; quote?: string };
+/** Where a comment thread sits in a rich-text block, or on a spreadsheet cell/range. */
+export type DocumentTextCommentAnchor = { from?: string; to?: string; quote?: string };
+export type SheetCommentAnchor = {
+  kind: 'sheet_range';
+  startRowId: string;
+  endRowId: string;
+  startColId: string;
+  endColId: string;
+  rowIds?: string[];
+  colIds: string[];
+  label: string;
+};
+export type DocumentCommentAnchor = DocumentTextCommentAnchor | SheetCommentAnchor;
 
 /** A comment thread on a document (S1; upgrade 0.3.0-preview.157). The
  * upgrade holds what this mirror leaves out: the org-qualified document key
@@ -421,6 +459,7 @@ export type DriveRow = typeof drives.$inferSelect;
 export type DriveMemberRow = typeof driveMembers.$inferSelect;
 export type DocFolderRow = typeof docFolders.$inferSelect;
 export type DocumentRow = typeof documents.$inferSelect;
+export type DocumentSpreadsheetRow = typeof documentSpreadsheets.$inferSelect;
 export type DocumentShareRow = typeof documentShares.$inferSelect;
 export type DocumentVersionRow = typeof documentVersions.$inferSelect;
 export type DocumentAttachmentRow = typeof documentAttachments.$inferSelect;

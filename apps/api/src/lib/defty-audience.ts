@@ -204,7 +204,7 @@ export function taskVisibleToAudienceSql(audience: DeftyAudience | null | undefi
       ELSE ${everyReader(held.narrowReaderIds, visible)} END)${sql.join(scopes, sql``)})`;
 }
 
-/** True for a project inside every agent reader's project scope (project names are visible to every member). */
+/** True for a project every reader can see (guests see connected projects; scoped agents see their project scope). */
 export function projectVisibleToAudienceSql(
   audience: DeftyAudience | null | undefined,
   project: ProjectVisibilityColumns = PROJECT_TABLE_COLUMNS,
@@ -293,6 +293,16 @@ export async function roomReadableByAudience(audience: DeftyAudience | null | un
   if (!held) return true;
   const rows = (await db.execute(sql`SELECT ${roomReadableByAudienceSql(held, sql`${spaceId}`, sql`${held.orgId}`)} AS readable`)).rows as Array<{ readable: boolean }>;
   return rows[0]?.readable === true;
+}
+
+/** Whether every reader can see the project `projectId`. */
+export async function projectVisibleToAudience(audience: DeftyAudience | null | undefined, projectId: string): Promise<boolean> {
+  const held = sharedAudience(audience);
+  if (!held) return true;
+  const rows = (await db.execute(sql`SELECT ${projects.id} AS id FROM ${projects}
+    WHERE ${projects.org_id} = ${held.orgId} AND ${projects.id} = ${projectId} AND ${projectVisibleToAudienceSql(held)}
+    LIMIT 1`)).rows as Array<{ id: string }>;
+  return rows.length > 0;
 }
 
 /** Which of the wiki pages `pageIds` every reader can see. */

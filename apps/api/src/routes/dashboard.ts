@@ -8,8 +8,9 @@ import { generateDailyStandup, standupReadableBy } from '../lib/standup-automati
 import { actionContentVisibleSql, redactActionContent, visibleModuleActionSql } from '../lib/module-action-visibility.js';
 import { viewerReviewAuthority } from '../lib/agent-approval-resolver.js';
 import {readEmailCalendarOccurrences} from '../lib/email-calendar-projection.js';
+import { mentionPreviewStarts } from '../lib/mention-preview-text.js';
 import { liveHumanCalendarEventCondition } from '../lib/calendar-event-visibility.js';
-import { getDayBoundaries, resolveViewerTimezone } from '../lib/task-dates.js';
+import { calendarDayInZone, getDayBoundaries, resolveViewerTimezone } from '../lib/task-dates.js';
 import { visibleTaskCondition, visibleTaskSql } from '../lib/task-visibility.js';
 import { visibleProjectSql } from '../lib/project-visibility.js';
 import { nativeNotificationAccessSql } from '../lib/native-mention-visibility.js';
@@ -21,6 +22,9 @@ import { visibleWikiPageCondition } from '../lib/wiki-visibility.js';
 function isWorkspaceMember(role: string | undefined): boolean {
   return role === 'owner' || role === 'admin' || role === 'member';
 }
+
+/** How much of a chat's last message the Unread card shows. */
+const UNREAD_PREVIEW_LENGTH = 80;
 
 export const dashboardRoutes = new Hono();
 
@@ -37,7 +41,13 @@ dashboardRoutes.get('/', async (c) => {
       orgId: user.org_id,
     });
     const { start: todayStart, end: todayEnd } = getDayBoundaries(viewerTz, 0, now);
-    const { start: weekEnd } = getDayBoundaries(viewerTz, 7, now);
+    // A due date is a calendar date (the stored value's date part), compared
+    // with the viewer's calendar days, as the task table does (routes/tasks.ts):
+    // this week is today through the next 7 days; this list leaves today out.
+    const dueDay = sql`(${tasks.due_date})::date`;
+    const today = calendarDayInZone(viewerTz, 0, now);
+    const tomorrow = calendarDayInZone(viewerTz, 1, now);
+    const weekLastDay = calendarDayInZone(viewerTz, 7, now);
 
     // 1. Tasks due today (assigned to me)
     const dueToday = await db.select({
@@ -53,8 +63,7 @@ dashboardRoutes.get('/', async (c) => {
         eq(tasks.org_id, user.org_id),
         eq(projects.is_deleted, false),
         eq(projects.is_archived, false),
-        gte(tasks.due_date, todayStart),
-        lt(tasks.due_date, todayEnd),
+        sql`${dueDay} = ${today}::date`,
         sql`${tasks.status} NOT IN ('done', 'cancelled')`,
       ))
       .orderBy(tasks.priority);
@@ -73,8 +82,7 @@ dashboardRoutes.get('/', async (c) => {
         eq(tasks.org_id, user.org_id),
         eq(projects.is_deleted, false),
         eq(projects.is_archived, false),
-        gte(tasks.due_date, todayEnd),
-        lt(tasks.due_date, weekEnd),
+        sql`${dueDay} between ${tomorrow}::date and ${weekLastDay}::date`,
         sql`${tasks.status} NOT IN ('done', 'cancelled')`,
       ))
       .orderBy(tasks.due_date, tasks.priority);
@@ -93,7 +101,7 @@ dashboardRoutes.get('/', async (c) => {
         eq(tasks.org_id, user.org_id),
         eq(projects.is_deleted, false),
         eq(projects.is_archived, false),
-        lt(tasks.due_date, todayStart),
+        sql`${dueDay} < ${today}::date`,
         sql`${tasks.status} NOT IN ('done', 'cancelled')`,
       ))
       .orderBy(tasks.priority);
@@ -191,12 +199,20 @@ dashboardRoutes.get('/', async (c) => {
           space_name: s.space_name,
           space_type: s.space_type,
           unread_count: unreadCount,
-          last_message: lastMsg?.content?.slice(0, 80) || null,
+          last_message: lastMsg?.content ?? null,
           last_message_by: lastMsg?.user_name || null,
           last_message_at: lastMsg?.created_at || null,
         });
       }
     }
+    // The card previews the start of each last message. A mention is stored as
+    // `[[deft:kind:id]]`: it is sent as the name this reader may be told, or its
+    // kind, as in the Inbox, and the length is counted after naming, so a stored
+    // token is never cut in half (lib/mention-preview-text.ts).
+    const unreadPreviews = await mentionPreviewStarts(
+      { orgId: user.org_id, userId: user.id }, unreadSpaces.map((space) => space.last_message), UNREAD_PREVIEW_LENGTH,
+    );
+    unreadSpaces.forEach((space, at) => { space.last_message = unreadPreviews[at] || null; });
     unreadSpaces.sort((a, b) => {
       const ta = a.last_message_at ? new Date(a.last_message_at).getTime() : 0;
       const tb = b.last_message_at ? new Date(b.last_message_at).getTime() : 0;

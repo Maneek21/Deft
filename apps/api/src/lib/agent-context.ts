@@ -36,6 +36,7 @@ import { isDestructiveAction } from './agent-approval.js';
 import { visibleWikiPageCondition } from './wiki-visibility.js';
 import { logDeprecatedNoteTool, readCanvasDocument, readNoteDocument, searchNoteDocuments, WRITE_CANVAS_RETIRED_ERROR } from './legacy-notes.js';
 import { runDocumentReadTool } from './agent-document-tools.js';
+import { readSheetRangeForAgent } from './sheet-agent-tools.js';
 import { holdDocumentToolResponse, type DocumentRef, type WithheldRef } from './document-audience.js';
 import { guardedSpaceIdSql } from './wiki-provenance.js';
 import { capabilityService } from './capability-service.js';
@@ -2794,6 +2795,9 @@ async function executeToolCallFor(
     case 'read_document':
     case 'list_drive':
       return holdDocuments(await runDocumentReadTool(toolName, params, orgId, _userId));
+
+    case 'read_sheet_range':
+      return holdDocuments(await readSheetRangeForAgent(orgId, _userId, params));
 
     default:
       return { result: { error: `Unknown tool: ${toolName}` }, citations: [] };

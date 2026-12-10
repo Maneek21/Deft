@@ -36,7 +36,7 @@ import {
 import { executeAction, executeActionDirect, isModuleWriteAction } from './agent-actions.js';
 import { draftToolInputForStorage, isDraftTextAction } from './document-draft-params.js';
 import { citationForStorage, documentToolCallForStorage, holdDocumentToolResponse, type DocumentRef, type WithheldRef } from './document-audience.js';
-import { CREATE_DOCUMENT_ACTION, DOCUMENT_EDIT_ACTION, runDocumentEditCall } from './agent-document-write-tools.js';
+import { CREATE_DOCUMENT_ACTION, DOCUMENT_EDIT_ACTION, WRITE_SHEET_CELLS_ACTION, runDocumentEditCall, runSheetEditCall } from './agent-document-write-tools.js';
 import { COMMENT_ON_DOCUMENT_ACTION, CommentRefusal, commentToolInputForStorage } from './document-comments.js';
 import { shouldAutoExecute, getApprovalTier, isDestructiveAction, type ApprovalTier, type TrustLevel } from './agent-approval.js';
 import { getMCPToolsForAgent, mcpToolToAnthropicFormat } from './mcp-tools.js';
@@ -927,14 +927,15 @@ export async function runAgentQuery(params: {
           toolResults.push({ type: 'tool_result', tool_use_id: tool.id, is_error: true, content: JSON.stringify({ error: referenceError }) });
           continue;
         }
-        if (tool.name === DOCUMENT_EDIT_ACTION) {
+        if (tool.name === DOCUMENT_EDIT_ACTION || tool.name === WRITE_SHEET_CELLS_ACTION) {
           // M7, the chat exception (lib/agent-document-write-tools.ts): where an
           // edit lands is decided here, before the rule that chat writes wait
           // for approval. Background work is refused before anything is read.
           // Only the asker's own triggering message can say "just do it". One
           // edit per triggering message and tool call (fix round 1, I5); a
           // direct edit's landing is decided again inside the write (I4).
-          const outcome = await runDocumentEditCall({
+          const editRunner = tool.name === WRITE_SHEET_CELLS_ACTION ? runSheetEditCall : runDocumentEditCall;
+          const outcome = await editRunner({
             orgId, askerId: userId, agentEmployeeId, background: mode === 'background', input: tool.input,
             askerMessageText: mode === 'chat_mention' && typeof params.askerMessageText === 'string' ? params.askerMessageText : null,
             conversationId: params.conversationId ?? null, sourceMessageId: params.sourceMessageId, toolUseId: tool.id,
@@ -962,14 +963,14 @@ export async function runAgentQuery(params: {
           }
           // M3: the reply names the document, so it is held to the room's audience.
           const held = await holdDocumentToolResponse({
-            orgId, askerId: userId, conversationId: params.conversationId, toolName: DOCUMENT_EDIT_ACTION, response: { result: outcome.reply, citations: [] },
+            orgId, askerId: userId, conversationId: params.conversationId, toolName: tool.name, response: { result: outcome.reply, citations: [] },
             audience,
           });
           if (held.withheld.length) withheldDocuments.push(...held.withheld);
           if (held.leftOut) withheld = true;
           for (const ref of held.shown) shownDocuments.set(`${ref.type}:${ref.id}`, ref);
           // Rule C4: the call is kept without its operations wherever the run keeps it.
-          const stored = documentToolCallForStorage(DOCUMENT_EDIT_ACTION, tool.input, held.result);
+          const stored = documentToolCallForStorage(tool.name, tool.input, held.result);
           if (outcome.executed) {
             executedActions.push({ actionId: outcome.executed.actionId, action: DOCUMENT_EDIT_ACTION, params: stored.input, success: outcome.executed.success, result: stored.result });
             // #642 merge: refused by the shared-conversation gate (M-R4, a

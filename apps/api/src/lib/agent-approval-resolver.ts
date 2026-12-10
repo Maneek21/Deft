@@ -118,6 +118,7 @@ import {
 } from './agent-actions.js';
 import {
   MODULE_RECORD_BULK_CREATE_ACTION,
+  hasHumanMcpBulkProvenance,
   moduleBulkCreateInputDigest,
   sanitizeModuleBulkCreateParamsForHistory,
   type ModuleRecordBulkCreateParams,
@@ -137,6 +138,7 @@ import {
   type SuggestionApprovalCode,
   type SuggestionClaim,
 } from './document-suggestions.js';
+import { COMMENT_ON_DOCUMENT_ACTION, commentWaitsForSpreadsheets } from './document-comments.js';
 import {
   APP_RUN_APPROVAL_ACTION,
 } from './app-run-approval-adapter.js';
@@ -428,18 +430,7 @@ function moduleProposer(row: typeof agentActions.$inferSelect): {
   };
 }
 
-export function hasHumanMcpBulkProvenance(
-  row: Pick<typeof agentActions.$inferSelect, 'action' | 'source' | 'agent_employee_id' | 'params'>,
-): boolean {
-  const principal = recordValue(recordValue(row.params).__deft_human_mcp_principal);
-  return row.action === MODULE_RECORD_BULK_CREATE_ACTION
-    && row.source === 'mcp'
-    && !row.agent_employee_id
-    && principal.kind === 'human_mcp_v1'
-    && typeof principal.client_id === 'string'
-    && principal.client_id.length > 0
-    && principal.client_id.length <= 256;
-}
+export { hasHumanMcpBulkProvenance };
 
 async function repairRejectedModuleTerminalState(
   row: typeof agentActions.$inferSelect,
@@ -1546,6 +1537,12 @@ async function approveActionLocked(
       await expireModuleActionForEmployeePolicy({ row, reason, ctx });
       return { status: 'error', code: 'INVALID_STATE', message: reason };
     }
+  }
+
+  // A comment on a spreadsheet while spreadsheets are switched off: refused before the claim, so nothing is
+  // written and the comment stays pending with its text (lib/document-comments.ts).
+  if (row.action === COMMENT_ON_DOCUMENT_ACTION && await commentWaitsForSpreadsheets(row.org_id, row.id)) {
+    return { status: 'error', code: 'NOT_FOUND', message: 'Document not found' };
   }
 
   // A document edit suggestion is claimed with the blocks to apply, under

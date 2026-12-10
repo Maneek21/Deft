@@ -13,9 +13,10 @@
 // open whether or not their Knowledge switch is on (spec 5.8). They don't
 // read or change what the wiki learned.
 import { and, asc, eq, isNull, sql, type SQL } from 'drizzle-orm';
-import { docFolders, documents, drives } from '@deft/db/documents';
+import { docFolders, documents, drives, type DocumentKind } from '@deft/db/documents';
 import { ensureBlockIds, jsonToMarkdown, jsonToText, topLevelBlocks } from '@deft/doc-schema';
 import { db } from './db.js';
+import { sheetsEnabled, visibleDocumentKindCondition } from './sheets-flag.js';
 import {
   canHoldDocumentAccess, documentRoleFor, driveRoleFor, visibleDocumentCondition, visibleDriveIdSql, type DocRole,
 } from './document-access.js';
@@ -90,15 +91,26 @@ function markdownForAgent(json: JSONContent): { markdown: string; blockIds: stri
  * included, F7's readCurrentDocument) as Markdown with block ids. Null when
  * they can't open it, or there is none.
  */
+export class WrongDocumentKindError extends Error {
+  constructor(message = 'This item is a spreadsheet. Use sheet_read_range or sheet_write_cells instead.') {
+    super(message);
+    this.name = 'WrongDocumentKindError';
+  }
+}
+
 export async function readDocumentForAgent(orgId: string, askerId: string, documentId: string): Promise<AgentDocumentRead | null> {
   const id = await documentIdForNoteRef(orgId, documentId);
   if (!(await documentRoleFor(askerId, orgId, id))) return null;
   // M8 consult S-F1: the row only while the asker can open it (the access check's visible-documents condition).
-  const [row] = await db.select({ id: documents.id, title: documents.title, content_json: documents.content_json, drive_id: documents.drive_id })
+  const [row] = await db.select({ id: documents.id, kind: documents.kind, title: documents.title, content_json: documents.content_json, drive_id: documents.drive_id })
     .from(documents)
     .where(and(eq(documents.id, id), eq(documents.org_id, orgId), eq(documents.is_deleted, false), visibleDocumentCondition(askerId, orgId)))
     .limit(1);
   if (!row) return null;
+  if (row.kind === 'spreadsheet') {
+    if (!sheetsEnabled()) return null;
+    throw new WrongDocumentKindError();
+  }
   const json = await documentJsonNow(orgId, row.id, row.content_json);
   if (afterLiveReadHookForTest) await afterLiveReadHookForTest(row.id);
   // M8 consult S-F1: access checked again after the live read, which may have waited (loading the document)
@@ -148,16 +160,18 @@ const RECENT_SNIPPET_CHARS = 240;
 export function searchDocumentsQuery(input: DocumentSearch): SQL {
   if (input.recent) return recentDocumentsQuery(input);
   const tsQuery = sql`websearch_to_tsquery('simple', ${input.query})`;
-  return sql`SELECT hit.id, hit.title, hit.drive_id,
+  const kindFilter = sheetsEnabled() ? sql`` : sql`AND ${documents.kind} = 'document'`;
+  return sql`SELECT hit.id, hit.kind, hit.title, hit.drive_id,
       CASE WHEN ${visibleDriveIdSql(input.askerId, input.orgId, sql.raw('hit.drive_id'))} THEN hit_drive.name END AS drive_name,
       ts_headline('simple', hit.snippet_source, ${tsQuery},
         'MaxFragments=2, MaxWords=24, MinWords=8, StartSel="**", StopSel="**"') AS snippet
     FROM (
-      SELECT ${documents.id} AS id, ${documents.title} AS title, ${documents.drive_id} AS drive_id,
+      SELECT ${documents.id} AS id, ${documents.kind} AS kind, ${documents.title} AS title, ${documents.drive_id} AS drive_id,
         left(${documents.content_text}, ${SNIPPET_SOURCE_CHARS}) AS snippet_source,
         ts_rank(${documents.search_vector}, ${tsQuery}) AS rank, ${documents.updated_at} AS updated_at
       FROM ${documents}
       WHERE ${visibleDocumentCondition(input.askerId, input.orgId)}
+        ${kindFilter}
         AND ${documents.search_vector} @@ ${tsQuery}
         ${input.driveId ? sql`AND ${documents.drive_id} = ${input.driveId}` : sql``}
       ORDER BY rank DESC, ${documents.updated_at} DESC, ${documents.id}
@@ -175,14 +189,16 @@ export function searchDocumentsQuery(input: DocumentSearch): SQL {
  * the text as the snippet.
  */
 function recentDocumentsQuery(input: DocumentSearch): SQL {
-  return sql`SELECT hit.id, hit.title, hit.drive_id,
+  const kindFilter = sheetsEnabled() ? sql`` : sql`AND ${documents.kind} = 'document'`;
+  return sql`SELECT hit.id, hit.kind, hit.title, hit.drive_id,
       CASE WHEN ${visibleDriveIdSql(input.askerId, input.orgId, sql.raw('hit.drive_id'))} THEN hit_drive.name END AS drive_name,
       hit.snippet_source AS snippet
     FROM (
-      SELECT ${documents.id} AS id, ${documents.title} AS title, ${documents.drive_id} AS drive_id,
+      SELECT ${documents.id} AS id, ${documents.kind} AS kind, ${documents.title} AS title, ${documents.drive_id} AS drive_id,
         left(${documents.content_text}, ${RECENT_SNIPPET_CHARS}) AS snippet_source, ${documents.updated_at} AS updated_at
       FROM ${documents}
       WHERE ${visibleDocumentCondition(input.askerId, input.orgId)}
+        ${kindFilter}
         AND ${documents.is_template} = false
         ${input.driveId ? sql`AND ${documents.drive_id} = ${input.driveId}` : sql``}
       ORDER BY ${documents.updated_at} DESC, ${documents.id}
@@ -192,13 +208,13 @@ function recentDocumentsQuery(input: DocumentSearch): SQL {
     ORDER BY hit.updated_at DESC, hit.id`;
 }
 
-export type DocumentSearchHit = { id: string; title: string; drive_id: string; drive_name: string | null; snippet: string; url: string };
+export type DocumentSearchHit = { id: string; kind: DocumentKind; title: string; drive_id: string; drive_name: string | null; snippet: string; url: string };
 
 /** search_documents: the documents the asker can open matching `query` (searchDocumentsQuery). */
 export async function searchDocumentsForAgent(input: DocumentSearch): Promise<DocumentSearchHit[]> {
   const rows = (await db.execute(searchDocumentsQuery(input))).rows as Array<Omit<DocumentSearchHit, 'url'>>;
   return rows.map((row) => ({
-    id: row.id, title: row.title, drive_id: row.drive_id, drive_name: row.drive_name ?? null, snippet: row.snippet ?? '', url: `/d/${row.id}`,
+    id: row.id, kind: row.kind ?? 'document', title: row.title, drive_id: row.drive_id, drive_name: row.drive_name ?? null, snippet: row.snippet ?? '', url: `/d/${row.id}`,
   }));
 }
 
@@ -210,11 +226,12 @@ export async function searchDocumentsForAgent(input: DocumentSearch): Promise<Do
  * see the drive. Exported for its planning test (`.toSQL()`).
  */
 export function driveFolderDocumentsQuery(askerId: string, orgId: string, driveId: string, folderId: string | null) {
-  return db.select({ id: documents.id, title: documents.title, parent_document_id: documents.parent_document_id }).from(documents)
+  return db.select({ id: documents.id, kind: documents.kind, title: documents.title, parent_document_id: documents.parent_document_id }).from(documents)
     .where(and(
       eq(documents.drive_id, driveId),
       folderId === null ? isNull(documents.folder_id) : eq(documents.folder_id, folderId),
       visibleDocumentCondition(askerId, orgId),
+      visibleDocumentKindCondition(),
     ))
     .orderBy(asc(documents.position), asc(documents.title), asc(documents.id))
     .limit(LIST_MAX_ITEMS + 1);
@@ -297,9 +314,16 @@ export async function runDocumentReadTool(toolName: 'search_documents' | 'read_d
   if (toolName === 'read_document') {
     const documentId = typeof params.document_id === 'string' ? params.document_id.trim() : '';
     if (!documentId) return { result: toolError('DOCUMENT_REQUIRED', 'document_id is required'), citations: [] };
-    const read = await readDocumentForAgent(orgId, askerId, documentId);
-    if (!read) return { result: toolError('DOCUMENT_NOT_FOUND', 'Document not found, or you can\'t open it'), citations: [] };
-    return { result: read, citations: [citationOf(read)] };
+    try {
+      const read = await readDocumentForAgent(orgId, askerId, documentId);
+      if (!read) return { result: toolError('DOCUMENT_NOT_FOUND', 'Document not found, or you can\'t open it'), citations: [] };
+      return { result: read, citations: [citationOf(read)] };
+    } catch (error) {
+      if (error instanceof WrongDocumentKindError) {
+        return { result: toolError('WRONG_DOCUMENT_KIND', error.message), citations: [] };
+      }
+      throw error;
+    }
   }
   if (toolName === 'search_documents') {
     const query = typeof params.query === 'string' ? params.query.trim().slice(0, QUERY_MAX_CHARS) : '';

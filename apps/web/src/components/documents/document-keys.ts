@@ -17,6 +17,8 @@ const scoped = (scope: SessionScope, path: string) => sessionSWRKey(scope ?? nul
 export const documentKey = (scope: SessionScope, documentId: string) => scoped(scope, `/api/documents/${enc(documentId)}`);
 /** The document with its stored JSON, for the read-only copy while live editing can't be used. */
 export const documentContentKey = (scope: SessionScope, documentId: string) => scoped(scope, `/api/documents/${enc(documentId)}?content=1`);
+/** The spreadsheet snapshot + evaluated values (for read-only view and History comparison). */
+export const documentSheetKey = (scope: SessionScope, documentId: string) => scoped(scope, `/api/documents/${enc(documentId)}/sheet`);
 export const documentSharesKey = (scope: SessionScope, documentId: string) => scoped(scope, `/api/documents/${enc(documentId)}/shares`);
 export const documentVersionKey = (scope: SessionScope, documentId: string, versionId: string) =>
   scoped(scope, `/api/documents/${enc(documentId)}/versions/${enc(versionId)}`);
@@ -44,6 +46,8 @@ export const documentSuggestionKey = (scope: SessionScope, documentId: string, s
 export const documentSettingsKey = (scope: SessionScope) => scoped(scope, '/api/document-settings');
 /** The templates a new document can start from (M1; M9's gallery). */
 export const documentTemplatesKey = (scope: SessionScope) => scoped(scope, '/api/document-templates');
+/** Server-authoritative Drive capabilities (import/export and spreadsheets). */
+export const documentCapabilitiesKey = (scope: SessionScope) => scoped(scope, '/api/documents/capabilities');
 export const spacesKey = (scope: SessionScope) => scoped(scope, '/api/spaces');
 export const drivesListKey = (scope: SessionScope) => scoped(scope, '/api/drives');
 export const driveTreeListKey = (scope: SessionScope, driveId: string) => scoped(scope, `/api/drives/${enc(driveId)}/tree`);

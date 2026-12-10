@@ -19,7 +19,7 @@ import type { JSONContent } from '@tiptap/core';
 import type { HocuspocusProvider } from '@hocuspocus/provider';
 import type * as Y from 'yjs';
 import {
-  Bold, CheckSquare, Code, Heading2, Heading3, Highlighter, ImagePlus, Italic, List, ListOrdered, Minus, Quote, Strikethrough,
+  Bold, CheckSquare, Code, Heading2, Heading3, Highlighter, ImagePlus, Italic, Link2, List, ListOrdered, Minus, Quote, Strikethrough,
   Table as TableIcon, Type, Underline as UnderlineIcon,
 } from 'lucide-react';
 import { api } from '@/lib/api';
@@ -32,8 +32,10 @@ import { refreshAgentHighlights } from '@/lib/editor/agent-highlights';
 import { setSuggestionPreview, type SuggestionPreviewModel } from '@/lib/editor/suggestion-preview';
 import { commentHighlightsKey, commentHighlightsPlugin, setCommentHighlights } from '@/lib/editor/comment-highlights';
 import type { CommentDraft, CommentHighlight } from '@/lib/document-comments';
+import { fillReadOnlyLater } from '@/lib/document-read-only-fill';
 import type { BlockAuthor } from '@/lib/document-authorship';
 import { AuthorshipHover, CommentButton } from './document-editor-overlays';
+import { InlineLinkPopover, readLinkPopoverState, type InlineLinkState } from './inline-link-popover';
 
 registerBuiltInCommands();
 
@@ -56,13 +58,14 @@ function ToolButton({ label, active, onClick, children }: { label: string; activ
   );
 }
 
-function DocumentToolbar({ editor }: { editor: Editor }) {
+function DocumentToolbar({ editor, onOpenLink }: { editor: Editor; onOpenLink: () => void }) {
   const [open, setOpen] = useState(false);
   const active = useEditorState({
     editor,
     selector: ({ editor: e }) => ({
       bold: e.isActive('bold'), italic: e.isActive('italic'), underline: e.isActive('underline'), strike: e.isActive('strike'),
-      code: e.isActive('code'), highlight: e.isActive('highlight'), h2: e.isActive('heading', { level: 2 }), h3: e.isActive('heading', { level: 3 }),
+      code: e.isActive('code'), highlight: e.isActive('highlight'), link: e.isActive('link'),
+      h2: e.isActive('heading', { level: 2 }), h3: e.isActive('heading', { level: 3 }),
       bullet: e.isActive('bulletList'), ordered: e.isActive('orderedList'), task: e.isActive('taskList'), quote: e.isActive('blockquote'),
     }),
   });
@@ -95,6 +98,7 @@ function DocumentToolbar({ editor }: { editor: Editor }) {
         <ToolButton label="Strikethrough" active={active.strike} onClick={() => chain().toggleStrike().run()}><Strikethrough size={15} /></ToolButton>
         <ToolButton label="Code" active={active.code} onClick={() => chain().toggleCode().run()}><Code size={15} /></ToolButton>
         <ToolButton label="Highlight" active={active.highlight} onClick={() => chain().toggleHighlight().run()}><Highlighter size={15} /></ToolButton>
+        <ToolButton label="Link" active={active.link} onClick={onOpenLink}><Link2 size={15} /></ToolButton>
         {divider}
         <ToolButton label="Heading" active={active.h2} onClick={() => chain().toggleHeading({ level: 2 }).run()}><Heading2 size={15} /></ToolButton>
         <ToolButton label="Subheading" active={active.h3} onClick={() => chain().toggleHeading({ level: 3 }).run()}><Heading3 size={15} /></ToolButton>
@@ -128,6 +132,7 @@ async function uploadRefusal(res: Response): Promise<string> {
 export function DocumentEditor({
   documentId, provider, ydoc, user, names, editable, onNotice, suggestionPreview, onAgentEdit, onEditor,
   comments, activeComment = null, onOpenComment, onComment, authors, authorsReadAt, onAuthorsStale,
+  onNavigateDocument, onSubpageCreated,
 }: {
   documentId: string;
   provider: HocuspocusProvider;
@@ -157,21 +162,40 @@ export function DocumentEditor({
   authorsReadAt?: number;
   /** Reads the authors again: a hovered block changed since they were asked for (VID-Q2). */
   onAuthorsStale?: () => void;
+  /** Navigates in-app when an internal `/d/<id>` link is clicked. */
+  onNavigateDocument?: (href: string) => void;
+  /** Called when `[[` creates a new sub-page so the page can refresh drive trees. */
+  onSubpageCreated?: (createdDocumentId: string) => void;
 }) {
   const namesRef = useRef(names);
   const noticeRef = useRef(onNotice);
   const agentEditRef = useRef(onAgentEdit);
   const onEditorRef = useRef(onEditor);
   const openCommentRef = useRef(onOpenComment);
+  const navigateRef = useRef(onNavigateDocument);
+  const subpageCreatedRef = useRef(onSubpageCreated);
+  const editorRef = useRef<Editor | null>(null);
+  const [linkPopover, setLinkPopover] = useState<InlineLinkState | null>(null);
   useEffect(() => {
     namesRef.current = names;
     noticeRef.current = onNotice;
     agentEditRef.current = onAgentEdit;
     onEditorRef.current = onEditor;
     openCommentRef.current = onOpenComment;
+    navigateRef.current = onNavigateDocument;
+    subpageCreatedRef.current = onSubpageCreated;
   });
   const nameFor = useCallback((id: unknown) => collaboratorName(namesRef.current, id), []);
   const agentEdited = useCallback(() => agentEditRef.current?.(), []);
+  const reportNotice = useCallback((text: string) => noticeRef.current(text), []);
+  const navigateDocument = useCallback((href: string) => navigateRef.current?.(href), []);
+  const subpageCreated = useCallback((id: string) => subpageCreatedRef.current?.(id), []);
+  const openLinkEditor = useCallback(() => {
+    const current = editorRef.current;
+    if (!current) return;
+    const next = readLinkPopoverState(current, ydoc);
+    if (next) setLinkPopover(next);
+  }, [ydoc]);
   const upload = useCallback<ImageUpload>(async (file) => {
     try {
       const res = await api.upload(`/api/upload?document_id=${encodeURIComponent(documentId)}`, file);
@@ -188,8 +212,20 @@ export function DocumentEditor({
     }
   }, [documentId]);
   const extensions = useMemo(
-    () => createDocumentExtensions({ ydoc, provider, user, nameFor, upload, onAgentEdit: agentEdited }),
-    [ydoc, provider, user, nameFor, upload, agentEdited],
+    () => createDocumentExtensions({
+      ydoc,
+      provider,
+      user,
+      nameFor,
+      upload,
+      documentId,
+      onNotice: reportNotice,
+      onSubpageCreated: subpageCreated,
+      onOpenLinkEditor: openLinkEditor,
+      onNavigateDocument: navigateDocument,
+      onAgentEdit: agentEdited,
+    }),
+    [ydoc, provider, user, nameFor, upload, documentId, reportNotice, subpageCreated, openLinkEditor, navigateDocument, agentEdited],
   );
   const editor = useEditor({
     immediatelyRender: false,
@@ -198,7 +234,11 @@ export function DocumentEditor({
     editorProps: { attributes: { class: BODY_CLASS, 'aria-label': 'Document body' } },
   }, [extensions]);
   useEffect(() => {
+    editorRef.current = editor;
+  }, [editor]);
+  useEffect(() => {
     if (editor && editor.isEditable !== editable) editor.setEditable(editable, false);
+    if (!editable) setLinkPopover(null);
   }, [editor, editable]);
   // Carets and agent-edit highlight labels (M9) drawn before the names arrived (or after they
   // changed) are drawn again, and once more just after mounting, when the Yjs binding has rendered
@@ -235,8 +275,17 @@ export function DocumentEditor({
   }, [editor, activeComment]);
   return (
     <div className="min-w-0">
-      {editor && editable && <DocumentToolbar editor={editor} />}
+      {editor && editable && <DocumentToolbar editor={editor} onOpenLink={openLinkEditor} />}
       <EditorContent editor={editor} />
+      {editor && editable && linkPopover && (
+        <InlineLinkPopover
+          editor={editor}
+          ydoc={ydoc}
+          state={linkPopover}
+          onClose={() => setLinkPopover(null)}
+          onNotice={reportNotice}
+        />
+      )}
       {editor && onComment && <CommentButton editor={editor} ydoc={ydoc} onComment={onComment} />}
       {editor && authors && <AuthorshipHover editor={editor} authors={authors} readAt={authorsReadAt} names={names} onStale={onAuthorsStale} />}
     </div>
@@ -244,8 +293,14 @@ export function DocumentEditor({
 }
 
 /** The document as stored (content_json), read-only, with no toolbar. */
-export function DocumentReadOnly({ content }: { content: JSONContent | null | undefined }) {
-  const extensions = useMemo(() => createDocumentReadOnlyExtensions(), []);
+export function DocumentReadOnly({ content, onNavigateDocument }: {
+  content: JSONContent | null | undefined;
+  onNavigateDocument?: (href: string) => void;
+}) {
+  const navigateRef = useRef(onNavigateDocument);
+  useEffect(() => { navigateRef.current = onNavigateDocument; });
+  const navigateDocument = useCallback((href: string) => navigateRef.current?.(href), []);
+  const extensions = useMemo(() => createDocumentReadOnlyExtensions({ onNavigateDocument: navigateDocument }), [navigateDocument]);
   const editor = useEditor({
     immediatelyRender: false,
     editable: false,
@@ -254,11 +309,8 @@ export function DocumentReadOnly({ content }: { content: JSONContent | null | un
   }, [extensions]);
   useEffect(() => {
     if (!editor || !content) return;
-    try {
-      editor.commands.setContent(content, { emitUpdate: false });
-    } catch {
-      editor.commands.clearContent(false);
-    }
+    // One microtask later, not inside React's commit; cancelled if the page unmounts or the document changes first.
+    return fillReadOnlyLater(editor, content);
   }, [editor, content]);
   return <div className="min-w-0"><EditorContent editor={editor} /></div>;
 }

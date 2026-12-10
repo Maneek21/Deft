@@ -34,6 +34,7 @@ import {
   type GatewayEmployee,
 } from '../lib/mcp-token.js';
 import { agentMcpCallAudit } from '@deft/db/schema';
+import { isMessageTooLong, MESSAGE_TOO_LONG_ERROR } from '@deft/shared';
 import {
   ALL_TOOLS,
   READ_ONLY_TOOLS,
@@ -638,6 +639,12 @@ async function dispatchTool(
     const result = { isError: true, content: [{ type: 'text', text: `Unknown tool: ${toolName}` }] } satisfies ToolResult;
     await auditMcpCall({ ctx, toolName, success: false, error: `Unknown tool: ${toolName}`, metadata: auditMetadata });
     return result;
+  }
+
+  // A message refused for length is refused before it uses a daily action.
+  if ((canonicalToolName === 'message_post' || canonicalToolName === 'send_message') && isMessageTooLong(args.content)) {
+    await auditMcpCall({ ctx, toolName, success: false, error: MESSAGE_TOO_LONG_ERROR, metadata: auditMetadata });
+    return { isError: true, content: [{ type: 'text', text: MESSAGE_TOO_LONG_ERROR }] } satisfies ToolResult;
   }
 
   try {

@@ -20,7 +20,67 @@ export const EMPTY_DOCUMENT: JSONContent = Object.freeze({
  * package; the conversions below return this form.
  */
 export function normalizeJson(json: JSONContent): JSONContent {
-  return plainJson(getDocumentSchema().nodeFromJSON(json));
+  return plainJson(getDocumentSchema().nodeFromJSON(withoutFileImageSources(json)));
+}
+
+const isFileImage = (attrs: Record<string, unknown> | undefined): boolean =>
+  typeof attrs?.fileId === 'string' && attrs.fileId !== '';
+
+/**
+ * The one rule for an image's sources. An image of a Deft file (`fileId`) is
+ * fetched with each viewer's own access, so it never keeps a `src`: a URL
+ * stored beside the file id would reach every reader (the document JSON, live
+ * editing, HTML) and could carry a link or credentials the writer chose.
+ * `src` stays only on an image from elsewhere. Every conversion here runs
+ * JSON through this (normalizeJson, jsonToYDoc, applyJsonToYDoc), and the
+ * schema's own HTML rules follow it (nodes/document-image.ts). Returns a new
+ * tree where something changed and the same objects elsewhere.
+ */
+export function withoutFileImageSources(json: JSONContent): JSONContent {
+  let node = json;
+  if (node.type === 'image' && isFileImage(node.attrs) && node.attrs?.src != null) {
+    node = { ...node, attrs: { ...node.attrs, src: null } };
+  }
+  if (!Array.isArray(node.content)) return node;
+  let changed = false;
+  const content = node.content.map((child) => {
+    const next = withoutFileImageSources(child);
+    if (next !== child) changed = true;
+    return next;
+  });
+  return changed ? { ...node, content } : node;
+}
+
+/** A Yjs XML element or fragment, read by shape so this package needs no second copy of yjs at runtime. */
+type YXmlNode = {
+  nodeName?: string;
+  getAttribute?: (name: string) => unknown;
+  removeAttribute?: (name: string) => void;
+  toArray?: () => unknown[];
+};
+
+/**
+ * withoutFileImageSources for a live document: removes `src` from every
+ * image element in the fragment that has a `fileId`, in one transaction with
+ * `origin`, so other clients drop it too. Touches nothing else, and makes no
+ * transaction when there is nothing to remove. Returns how many it removed.
+ */
+export function removeFileImageSources(doc: Y.Doc, origin?: unknown): number {
+  const found: YXmlNode[] = [];
+  const visit = (parent: YXmlNode) => {
+    for (const child of parent.toArray?.() ?? []) {
+      const element = child as YXmlNode;
+      if (typeof element.getAttribute !== 'function') continue;
+      if (element.nodeName === 'image') {
+        const fileId = element.getAttribute('fileId');
+        if (typeof fileId === 'string' && fileId !== '' && element.getAttribute('src') != null) found.push(element);
+      }
+      visit(element);
+    }
+  };
+  visit(doc.getXmlFragment(DOCUMENT_FRAGMENT) as unknown as YXmlNode);
+  if (found.length > 0) doc.transact(() => { for (const element of found) element.removeAttribute?.('src'); }, origin);
+  return found.length;
 }
 
 /** A ProseMirror node's `toJSON`, as plain objects. */
@@ -32,7 +92,7 @@ export function plainJson(node: ProseMirrorNode): JSONContent {
 export const emptyDocument = (): JSONContent => normalizeJson(EMPTY_DOCUMENT);
 
 export function jsonToYDoc(json: JSONContent): Y.Doc {
-  return prosemirrorJSONToYDoc(getDocumentSchema(), json, DOCUMENT_FRAGMENT);
+  return prosemirrorJSONToYDoc(getDocumentSchema(), withoutFileImageSources(json), DOCUMENT_FRAGMENT);
 }
 
 /**
@@ -43,7 +103,7 @@ export function jsonToYDoc(json: JSONContent): Y.Doc {
  * Throws, before touching `doc`, when `json` uses a type outside the schema.
  */
 export function applyJsonToYDoc(doc: Y.Doc, json: JSONContent): void {
-  const node = getDocumentSchema().nodeFromJSON(json);
+  const node = getDocumentSchema().nodeFromJSON(withoutFileImageSources(json));
   const fragment = doc.getXmlFragment(DOCUMENT_FRAGMENT);
   doc.transact(() => {
     updateYFragment(doc, fragment, node, { mapping: new Map(), isOMark: new Map() });

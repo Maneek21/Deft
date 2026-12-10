@@ -6,6 +6,7 @@ import { documents } from '@deft/db/documents';
 import { retrieveContext, type ContextResult } from '../lib/retrieve-context.js';
 import { visibleTaskCondition } from '../lib/task-visibility.js';
 import { visibleDocumentCondition } from '../lib/document-access.js';
+import { visibleDocumentKindCondition } from '../lib/sheets-flag.js';
 import { escapeSearchLike } from '../lib/search-like.js';
 import { visibleProjectSql } from '../lib/project-visibility.js';
 import { liveProjectSql } from '../lib/my-tasks.js';
@@ -37,11 +38,12 @@ export function searchRouteDocumentsQuery(i: { orgId: string; userId: string; q:
     ? or(sql`${documents.search_vector} @@ ${tsQuery}`, ilike(documents.title, `%${like}%`))
     : sql`${documents.search_vector} @@ ${tsQuery}`;
   return db.select({
-    id: documents.id, title: documents.title, icon: documents.icon, drive_id: documents.drive_id, updated_at: documents.updated_at,
+    id: documents.id, kind: documents.kind, title: documents.title, icon: documents.icon, drive_id: documents.drive_id, updated_at: documents.updated_at,
   }).from(documents)
     .where(and(
       eq(documents.org_id, i.orgId),
       visibleDocumentCondition(i.userId, i.orgId),
+      visibleDocumentKindCondition(),
       matches,
     ))
     .orderBy(

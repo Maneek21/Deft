@@ -1,14 +1,14 @@
-// The live-editing server (plan Task F7): Hocuspocus 4.9 at /collab inside
+// The live-editing server (plan Task F7): Hocuspocus 4.9 at /api/collab (and /collab) inside
 // the API process, on crossws's Node adapter (the one Hocuspocus's own Server
 // uses). One WebSocket carries one document, `doc:<documentId>`.
 //
 // Upgrades. The HTTP server's `upgrade` listener leaves /socket.io/ to
 // engine.io (socket.ts sets destroyUpgrade: false) and ends every other path
-// but /collab. A /collab upgrade from a browser origin socketOriginAllowed
-// refuses is ended too. A paused install (rule C6) or live editing turned off
-// (DEFT_DOCUMENTS_LIVE=off) completes the handshake and closes with 4503,
-// reason `paused` or `live_off`, so the editor can say why and read through
-// REST instead.
+// but COLLAB_PATHS (/api/collab, and /collab). A live-editing upgrade from a
+// browser origin socketOriginAllowed refuses is ended too. A paused install
+// (rule C6) or live editing turned off (DEFT_DOCUMENTS_LIVE=off) completes
+// the handshake and closes with 4503, reason `paused` or `live_off`, so the
+// editor can say why and read through REST instead.
 //
 // Every incoming frame, at the adapter, before Hocuspocus sees it: a closed
 // or draining connection's frame is dropped; an expired token closes the
@@ -145,9 +145,16 @@ import type { Peer } from 'crossws';
 import { Hocuspocus, type Connection, type Document as HocuspocusDocument } from '@hocuspocus/server';
 import { and, eq } from 'drizzle-orm';
 import * as Y from 'yjs';
-import { drives } from '@deft/db/documents';
+import { drives, type DocumentKind } from '@deft/db/documents';
 import { users } from '@deft/db/schema';
-import { DOCUMENT_FRAGMENT, ensureBlockIds, yDocToJson } from '@deft/doc-schema';
+import { DOCUMENT_FRAGMENT, ensureBlockIds, removeFileImageSources, yDocToJson } from '@deft/doc-schema';
+import {
+  countPopulatedCellsInYDoc,
+  SheetValidationError,
+  validateSheetYDoc,
+  yDocToSnapshot,
+  type SheetSnapshotV1,
+} from '@deft/sheet-schema';
 import { db } from '../lib/db.js';
 import { documentRoleFor, roleAtLeast, type DocRole } from '../lib/document-access.js';
 import { accessLossBarrierCovers, currentAccessGeneration } from '../lib/document-access-change.js';
@@ -155,6 +162,7 @@ import { onDocumentAccessChanged, type DocumentAccessChange } from '../lib/docum
 import { DEFTY_EMAIL } from '../lib/defty-identity.js';
 import { logId } from '../lib/log-metadata.js';
 import { isPausedStart } from '../lib/paused-start.js';
+import { sheetsEnabled } from '../lib/sheets-flag.js';
 import { socketOriginAllowed } from '../lib/web-origins.js';
 import { verifyWebAccess, webSessionEvents } from '../lib/web-sessions.js';
 import { captureRealtimeAccessGeneration, isRealtimeAccessGenerationCurrent } from '../socket.js';
@@ -164,12 +172,13 @@ import { liveBlockCredits, mergeBlockCreditsBack, resolveBlockCredits, trackTran
 import {
   AWARENESS_CLIENTS_PER_CONNECTION, AWARENESS_FRAME_MAX_BYTES, AWARENESS_STATE_MAX_BYTES, COLLAB_CLOSE, COLLAB_LIMITS, encodedStateBytes, HEAP_FACTOR,
   liveEditingEnabled,
-  MAX_FRAME_BYTES, withinSizeCap, type CollabCloseCode,
+  MAX_FRAME_BYTES, SHEET_HEAP_FACTOR, withinSizeCap, type CollabCloseCode,
 } from './limits.js';
 import {
-  applyRowToDoc, deriveContent, derivedIsBehind, lockDocumentState, markSizeWarning, readDocumentState, runStoredListeners, SYSTEM_ORIGIN,
-  WRITER_ORIGIN, writeInitialState, writeStore, type BlockCredit, type DocumentStateRow, type DocumentStoredEvent, type JSONContent,
+  applyRowToDoc, deriveContentForKind, derivedIsBehindForKind, lockDocumentState, markSizeWarning, readDocumentKind, readDocumentState, runStoredListeners, SYSTEM_ORIGIN,
+  WRITER_ORIGIN, writeInitialState, writeStore, type BlockCredit, type DerivedContent, type DocumentStateRow, type DocumentStoredEvent, type JSONContent,
 } from './persistence.js';
+import { withinSheetCellCap } from './format-adapter.js';
 import { boundFor, chargeFor, SizeAccount } from './size-account.js';
 
 type Tx = Parameters<Parameters<typeof db.transaction>[0]>[0];
@@ -177,7 +186,7 @@ type Tx = Parameters<Parameters<typeof db.transaction>[0]>[0];
 /** Who makes a non-socket write: a person, an agent (Defty carries the person who asked), or the system. */
 export type CollabActor = { kind: 'user' | 'agent' | 'system'; userId: string; askerId?: string; actionId?: string };
 
-export type DocumentWriteReason = 'agent_edit' | 'suggestion' | 'restore' | 'import' | 'template' | 'move_fix';
+export type DocumentWriteReason = 'agent_edit' | 'suggestion' | 'restore' | 'import' | 'template' | 'move_fix' | 'sheet_sort';
 /**
  * BUSY: live editing can't take the write now (its memory budget is spent, the server is shutting down, or a loaded
  * document didn't become live); try again later. INVALID_CONTENT: the
@@ -228,7 +237,15 @@ type WriteInput = {
  * made on (null when it holds content outside the schema), `afterJson` the
  * content stored.
  */
-export type DocumentWriteInTransaction = (tx: Tx, content: { beforeJson: JSONContent | null; afterJson: JSONContent }) => Promise<void>;
+export type DocumentWriteInTransaction = (
+  tx: Tx,
+  content: {
+    beforeJson: JSONContent | null;
+    afterJson: JSONContent;
+    beforeSheet?: SheetSnapshotV1 | null;
+    afterSheet?: SheetSnapshotV1 | null;
+  },
+) => Promise<void>;
 type WriteResult = { revision: number; sizeBytes: number };
 /** A write that has applied, with its listener run (queued in order, awaited once the writer lock is released). */
 type Written = { result: WriteResult; listeners: Promise<void> };
@@ -287,6 +304,7 @@ type DocSlot = {
   documentId: string;
   name: string;
   orgId: string | null;
+  kind: DocumentKind;
   loaded: boolean;
   loading: Promise<void> | null;
   unloading: boolean;
@@ -311,6 +329,7 @@ type DocSlot = {
   deriveFailedAt: number | null;
   lastDerivedAt: number;
   lastDerivedJson: JSONContent | null;
+  lastDerivedSnapshot: SheetSnapshotV1 | null;
   editors: Map<string, number>;
   /** The top-level blocks live transactions changed since the last derived store, and who changed them (collab/block-credits.ts). */
   blockCredits: TrackedBlockCredits;
@@ -447,6 +466,32 @@ function isOwnOrigin(origin: unknown): boolean {
   return origin === SYSTEM_ORIGIN || origin === WRITER_ORIGIN;
 }
 
+/**
+ * An image of a Deft file keeps no `src` (withoutFileImageSources,
+ * @deft/doc-schema). A client's transaction that set an image attribute or
+ * added blocks is followed at once by a system transaction that removes any
+ * such `src` (removeFileImageSources), before a store or a derive can run, so
+ * neither the stored state nor a later reader holds it. Typing (text changes)
+ * never scans. Clients connected at that moment get the client's update and
+ * then the removal, as with any relayed change.
+ */
+function stripFileImageSourcesAfter(document: Y.Doc, transaction: Y.Transaction): void {
+  if (isOwnOrigin(transaction.origin)) return;
+  let touched = false;
+  for (const [type, keys] of transaction.changed) {
+    if (type instanceof Y.XmlText) continue;
+    if ((type instanceof Y.XmlElement && type.nodeName === 'image') || keys.has(null)) { touched = true; break; }
+  }
+  if (!touched) return;
+  queueMicrotask(() => {
+    try {
+      removeFileImageSources(document, SYSTEM_ORIGIN);
+    } catch {
+      // A document unloaded meanwhile has nothing to keep; the next load removes it (onLoadDocument).
+    }
+  });
+}
+
 function socketKeyOfOrigin(origin: unknown): string | null {
   if (typeof origin !== 'object' || origin === null) return null;
   const o = origin as { source?: unknown; connection?: { context?: { socketKey?: unknown } } };
@@ -454,6 +499,14 @@ function socketKeyOfOrigin(origin: unknown): string | null {
   const key = o.connection?.context?.socketKey;
   return typeof key === 'string' ? key : null;
 }
+
+/**
+ * The paths live editing answers upgrades on, each under the same checks. The web app opens /api/collab: a proxy that
+ * sends /api/* to the API and every other path to the web app (as a hosted install's does) passes it through, where
+ * /collab would reach the web app, which never answers an upgrade. /collab stays for a page loaded before this and for
+ * setups that reach the API directly.
+ */
+export const COLLAB_PATHS: ReadonlySet<string> = new Set(['/api/collab', '/collab']);
 
 function pathOf(url: string | undefined): string {
   const raw = url ?? '/';
@@ -527,15 +580,16 @@ function createCollabServer(): CollabServer {
    * have grown it (growth landing during a store isn't lost when that store
    * finishes), times HEAP_FACTOR, plus a write's scratch copy while one runs.
    */
+  const heapFactorFor = (kind: DocumentKind) => (kind === 'spreadsheet' ? SHEET_HEAP_FACTOR : HEAP_FACTOR);
   const slotMemory = (slot: DocSlot) =>
-    (slot.loaded ? Math.max(slot.estimateBytes, slot.size.estimate * HEAP_FACTOR) : slot.estimateBytes) + slot.scratchBytes;
+    (slot.loaded ? Math.max(slot.estimateBytes, slot.size.estimate * heapFactorFor(slot.kind)) : slot.estimateBytes) + slot.scratchBytes;
   const memoryEstimate = () => {
     let total = coldReservedBytes;
     for (const slot of docs.values()) total += slotMemory(slot);
     return total;
   };
-  /** Until a document has loaded its size is unknown, so it counts the largest a document may be. */
-  const provisionalEstimate = () => COLLAB_LIMITS.docMaxBytes * HEAP_FACTOR;
+  /** Until a document has loaded its size is unknown, so it counts the largest a document of its kind may be. */
+  const provisionalEstimate = (kind: DocumentKind = 'document') => COLLAB_LIMITS.docMaxBytes * heapFactorFor(kind);
   const notePeak = () => {
     testState.peakDocuments = Math.max(testState.peakDocuments, docs.size);
     testState.peakReservedBytes = Math.max(testState.peakReservedBytes, memoryEstimate());
@@ -543,9 +597,9 @@ function createCollabServer(): CollabServer {
 
   function newSlot(documentId: string): DocSlot {
     return {
-      documentId, name: `doc:${documentId}`, orgId: null, loaded: false, loading: null, unloading: false,
+      documentId, name: `doc:${documentId}`, orgId: null, kind: 'document', loaded: false, loading: null, unloading: false,
       connections: 0, writers: 0, estimateBytes: provisionalEstimate(), scratchBytes: 0, size: new SizeAccount(0), revision: 0,
-      changeCounter: 0, stateDirty: false, derivedDirty: false, deriveFailedAt: null, lastDerivedAt: 0, lastDerivedJson: null,
+      changeCounter: 0, stateDirty: false, derivedDirty: false, deriveFailedAt: null, lastDerivedAt: 0, lastDerivedJson: null, lastDerivedSnapshot: null,
       editors: new Map(), blockCredits: new Map(), creditsInFlight: [], lastEdit: null, emptySince: null, unloadTimer: null, retryAttempt: 0, retryTimer: null,
       deriveTimer: null,
     };
@@ -728,10 +782,11 @@ function createCollabServer(): CollabServer {
    * itself when exact, else boundFor (blocks still needing an id, structs
    * held back), so even a document that is never exact re-bases.
    */
-  function normalizedBytes(scratch: Y.Doc): { bytes: number; exact: boolean; bound: number } {
+  function normalizedBytes(scratch: Y.Doc, kind: DocumentKind = 'document'): { bytes: number; exact: boolean; bound: number } {
     let derived = true;
     try {
-      deriveContent(scratch);
+      if (kind === 'spreadsheet') validateSheetYDoc(scratch, { allowOverCellCap: true });
+      else deriveContentForKind(scratch, kind);
     } catch {
       derived = false;
     }
@@ -756,10 +811,10 @@ function createCollabServer(): CollabServer {
   }
 
   /** normalizedBytes of a scratch copy of `document` (the document is left as it is). */
-  function normalizedCopyBytes(document: Y.Doc): { bytes: number; exact: boolean; bound: number } {
+  function normalizedCopyBytes(document: Y.Doc, kind: DocumentKind = 'document'): { bytes: number; exact: boolean; bound: number } {
     const scratch = scratchCopy(document);
     try {
-      return normalizedBytes(scratch);
+      return normalizedBytes(scratch, kind);
     } finally {
       scratch.destroy();
     }
@@ -773,9 +828,9 @@ function createCollabServer(): CollabServer {
    * from that measurement's bound (exact, or boundFor when content outside
    * the schema or held-back structs keep it from being exact).
    */
-  function loadedSize(document: Y.Doc, bytes: number, mayHoldBlocksWithoutIds: boolean): number {
+  function loadedSize(document: Y.Doc, bytes: number, mayHoldBlocksWithoutIds: boolean, kind: DocumentKind = 'document'): number {
     if (!mayHoldBlocksWithoutIds && heldBackNothing(document)) return bytes;
-    return normalizedCopyBytes(document).bound;
+    return normalizedCopyBytes(document, kind).bound;
   }
 
   /** What Yjs holds back in `doc` now: an admission compares it before and after its frame applies. */
@@ -802,25 +857,53 @@ function createCollabServer(): CollabServer {
       return dropFrame(entry, connection, 'tooLarge');
     }
     const heldBack = heldBackOf(document);
-    if (account.fitsFast(charge)) {
+    // Spreadsheets never take the fitsFast shortcut (spec §1.4): every writable
+    // socket frame is structurally validated (and cell-cap checked) on a scratch
+    // copy before Hocuspocus applies or broadcasts it.
+    if (slot.kind !== 'spreadsheet' && account.fitsFast(charge)) {
       admissions.set(connection, { slot, account, seq: account.admit(charge), measured: null, heldBack });
       return true;
     }
     let after: { bytes: number; exact: boolean; bound: number };
     let before = Infinity;
     let withUpdate: Y.Doc | null = null;
+    const prevScratch = slot.scratchBytes;
+    if (slot.kind === 'spreadsheet') {
+      const scratchNeed = Math.max(slot.estimateBytes, (account.estimate + charge) * SHEET_HEAP_FACTOR);
+      if (memoryEstimate() + scratchNeed > COLLAB_LIMITS.memoryBudgetBytes) {
+        return dropFrame(entry, connection, 'busy');
+      }
+      slot.scratchBytes += scratchNeed;
+      notePeak();
+    }
     try {
       // The copy carries what Yjs holds back too (encodeStateAsUpdate includes it).
       withUpdate = scratchCopy(document);
       Y.applyUpdate(withUpdate, update);
-      after = normalizedBytes(withUpdate);
+      if (slot.kind === 'spreadsheet') {
+        const beforeCells = countPopulatedCellsInYDoc(document);
+        const { populatedCells: afterCells } = validateSheetYDoc(withUpdate, { allowOverCellCap: true });
+        if (!withinSheetCellCap(beforeCells, afterCells)) return dropFrame(entry, connection, 'tooLarge');
+        markSizeWarning(withUpdate, encodedStateBytes(withUpdate));
+        const bytes = encodedStateBytes(withUpdate);
+        const exact = heldBackNothing(withUpdate);
+        after = { bytes, exact, bound: exact ? bytes : boundFor(withUpdate, bytes) };
+      } else {
+        after = normalizedBytes(withUpdate, slot.kind);
+      }
+      // Release `withUpdate` BEFORE allocating the comparison copy so at most
+      // one scratch Y.Doc is live at a time (covered by the single scratchNeed
+      // memory reservation).
+      withUpdate.destroy();
+      withUpdate = null;
       // Over the cap, it may still pass by being no larger than before,
       // measured the same way.
-      if (after.bytes > COLLAB_LIMITS.docMaxBytes) before = normalizedCopyBytes(document).bytes;
+      if (after.bytes > COLLAB_LIMITS.docMaxBytes) before = normalizedCopyBytes(document, slot.kind).bytes;
     } catch {
       return dropFrame(entry, connection, 'tooLarge');
     } finally {
       withUpdate?.destroy();
+      slot.scratchBytes = prevScratch;
     }
     if (!withinSizeCap(before, after.bytes)) return dropFrame(entry, connection, 'tooLarge');
     const seq = account.admit(charge);
@@ -858,6 +941,7 @@ function createCollabServer(): CollabServer {
    * by whoever made them (a write's own credit).
    */
   function trackBlocks(slot: DocSlot, transaction: Y.Transaction): void {
+    if (slot.kind === 'spreadsheet') return;
     if (isOwnOrigin(transaction.origin)) return;
     const key = socketKeyOfOrigin(transaction.origin);
     const userId = key ? sockets.get(key)?.ctx?.userId : testEditOrigins.get(transaction.origin as object);
@@ -966,10 +1050,10 @@ function createCollabServer(): CollabServer {
       return 'underived';
     }
     const counter = slot.changeCounter;
-    let derived: ReturnType<typeof deriveContent> | null = null;
+    let derived: DerivedContent | null = null;
     if (deriveDue) {
       try {
-        derived = deriveContent(document);
+        derived = deriveContentForKind(document, slot.kind);
       } catch {
         slot.deriveFailedAt = counter;
         console.error('[collab] a live document holds content outside the schema; its stored text was not updated');
@@ -991,10 +1075,10 @@ function createCollabServer(): CollabServer {
     const edit = slot.lastEdit;
     const editors = derived ? takeEditors(slot) : null;
     // Resolved now, right after the derive wrote block ids back and before anything is awaited.
-    const blockCredits = derived ? takeBlockCredits(slot) : null;
+    const blockCredits = derived && slot.kind !== 'spreadsheet' ? takeBlockCredits(slot) : null;
     const creditsById = blockCredits ? resolveBlockCredits(blockCredits, document.getXmlFragment(DOCUMENT_FRAGMENT)) : {};
     const write = (withDerived: boolean) => writeStore(db, {
-      documentId: slot.documentId, orgId: slot.orgId!, state, derived: withDerived ? derived : null,
+      documentId: slot.documentId, orgId: slot.orgId!, kind: slot.kind, state, derived: withDerived ? derived : null,
       editedBy: edit?.userId ?? null, editedAt: edit?.at ?? null,
     });
     let revision: number | null;
@@ -1032,7 +1116,7 @@ function createCollabServer(): CollabServer {
     }
     slot.revision = revision;
     account.rebase(measured.bytes, measured.covered);
-    slot.estimateBytes = state.byteLength * HEAP_FACTOR;
+    slot.estimateBytes = state.byteLength * heapFactorFor(slot.kind);
     if (slot.lastEdit === edit) slot.lastEdit = null;
     if (slot.changeCounter === counter) slot.stateDirty = false;
     if (derived && !derivedStored) {
@@ -1048,17 +1132,23 @@ function createCollabServer(): CollabServer {
     }
     if (derived && derivedStored) {
       const previousJson = slot.lastDerivedJson ?? derived.json;
+      const previousSheetSnapshot = slot.lastDerivedSnapshot ?? derived.sheet?.snapshot ?? null;
       slot.lastDerivedJson = derived.json;
+      if (derived.sheet) slot.lastDerivedSnapshot = derived.sheet.snapshot;
       slot.lastDerivedAt = Date.now();
       if (slot.changeCounter === counter) slot.derivedDirty = false;
       const recorded = queueListeners(slot.documentId, {
-        orgId: slot.orgId!, documentId: slot.documentId, editorIds: byCount(editors!), agentUserIds: [], actionIds: [], askerIds: [],
+        orgId: slot.orgId!, documentId: slot.documentId, kind: slot.kind,
+        previousSheetSnapshot, sheetSnapshot: derived.sheet?.snapshot ?? null,
+        editorIds: byCount(editors!), agentUserIds: [], actionIds: [], askerIds: [],
         blockCredits: creditsById, writeCredit: null,
         previousJson, json: derived.json, sizeBytes: state.byteLength, at: new Date(), revision,
       });
       // The credits stay readable until the authorship listener has recorded them (VID-Q2).
-      const release = () => releaseBlockCredits(slot, blockCredits!);
-      void recorded.then(release, release);
+      if (blockCredits) {
+        const release = () => releaseBlockCredits(slot, blockCredits);
+        void recorded.then(release, release);
+      }
     }
     scheduleDerive(slot);
     if (mode === 'final' && slot.derivedDirty && !derivedStored) {
@@ -1258,8 +1348,8 @@ function createCollabServer(): CollabServer {
         throw LOAD_REFUSED;
       }
       Object.assign(slot, {
-        orgId, unloading: false, size: new SizeAccount(0), changeCounter: 0, stateDirty: false, derivedDirty: false, deriveFailedAt: null,
-        lastDerivedAt: 0, lastDerivedJson: null, editors: new Map(), blockCredits: new Map(), creditsInFlight: [], lastEdit: null, estimateBytes: provisionalEstimate(),
+        orgId, kind: 'document' as DocumentKind, unloading: false, size: new SizeAccount(0), changeCounter: 0, stateDirty: false, derivedDirty: false, deriveFailedAt: null,
+        lastDerivedAt: 0, lastDerivedJson: null, lastDerivedSnapshot: null, editors: new Map(), blockCredits: new Map(), creditsInFlight: [], lastEdit: null, estimateBytes: provisionalEstimate(),
         retryAttempt: 0,
       });
       let finish!: () => void;
@@ -1270,20 +1360,25 @@ function createCollabServer(): CollabServer {
           const found = await readDocumentState(documentId, orgId);
           if (!found) return null;
           applyRowToDoc(document, found);
-          if (!found.state) await writeInitialState(documentId, orgId, Y.encodeStateAsUpdate(document));
+          if (!found.state) await writeInitialState(documentId, orgId, Y.encodeStateAsUpdate(document), found.kind);
           return found;
         });
         if (!row) throw LOAD_REFUSED;
+        // A file image's `src` in stored state (stripFileImageSourcesAfter): removed before anyone syncs, and the
+        // derive below stores the cleaned state.
+        const strippedOnLoad = row.kind === 'spreadsheet' ? 0 : removeFileImageSources(document, SYSTEM_ORIGIN);
         markSizeWarning(document, encodedStateBytes(document));
         const bytes = encodedStateBytes(document);
         // Stored by a store of ydoc_state alone: derived straight away.
-        const derivedDirty = row.state !== null && derivedIsBehind(document, row.json);
+        const derivedDirty = (row.state !== null && derivedIsBehindForKind(document, row)) || strippedOnLoad > 0;
         Object.assign(slot, {
-          loaded: true, revision: row.revision, estimateBytes: bytes * HEAP_FACTOR, lastDerivedJson: row.json, derivedDirty,
-          size: new SizeAccount(loadedSize(document, bytes, row.state === null || derivedDirty)),
+          kind: row.kind, loaded: true, revision: row.revision, estimateBytes: bytes * heapFactorFor(row.kind),
+          lastDerivedJson: row.json, lastDerivedSnapshot: row.sheetSnapshot, derivedDirty,
+          size: new SizeAccount(loadedSize(document, bytes, row.state === null || derivedDirty, row.kind)),
         });
         document.on('update', (_update: Uint8Array, origin: unknown) => trackUpdate(slot, origin));
         document.on('afterTransaction', (transaction: Y.Transaction) => trackBlocks(slot, transaction));
+        if (row.kind !== 'spreadsheet') document.on('afterTransaction', (transaction: Y.Transaction) => stripFileImageSourcesAfter(document, transaction));
       } catch {
         slot.loading = null;
         finish();
@@ -1466,11 +1561,15 @@ function createCollabServer(): CollabServer {
    * state, plus the writer.
    */
   function storedEventOf(i: WriteInput, accumulated: Map<string, number>, accumulatedBlocks: DocumentStoredEvent['blockCredits'],
-    writeBlockIds: string[], previousJson: JSONContent, json: JSONContent, sizeBytes: number, revision: number): DocumentStoredEvent {
+    writeBlockIds: string[], previousJson: JSONContent, json: JSONContent, sizeBytes: number, revision: number,
+    sheet?: { kind: DocumentKind; previousSnapshot: SheetSnapshotV1 | null; snapshot: SheetSnapshotV1 | null }): DocumentStoredEvent {
     const editors = new Map(accumulated);
     if (i.actor.kind === 'user') editors.set(i.actor.userId, (editors.get(i.actor.userId) ?? 0) + 1);
     return {
       orgId: i.orgId, documentId: i.documentId,
+      kind: sheet?.kind ?? 'document',
+      previousSheetSnapshot: sheet?.previousSnapshot ?? null,
+      sheetSnapshot: sheet?.snapshot ?? null,
       editorIds: byCount(editors),
       blockCredits: accumulatedBlocks ?? {},
       writeCredit: writeCreditOf(i.actor),
@@ -1512,26 +1611,40 @@ function createCollabServer(): CollabServer {
     await i.check(tx, row);
     const doc = typeof working === 'function' ? working(row) : working;
     const vector = Y.encodeStateVector(doc);
-    const beforeBytes = normalizedBytes(doc).bytes;
-    const beforeJson = i.inTransaction ? jsonOrNull(doc) : null;
+    const beforeBytes = normalizedBytes(doc, row.kind).bytes;
+    const beforeJson = i.inTransaction && row.kind !== 'spreadsheet' ? jsonOrNull(doc) : null;
+    let beforeSheet: SheetSnapshotV1 | null = null;
+    if (i.inTransaction && row.kind === 'spreadsheet') {
+      try {
+        beforeSheet = yDocToSnapshot(doc);
+      } catch {
+        beforeSheet = row.sheetSnapshot;
+      }
+    }
     // The blocks the write itself changes (S5): its transactions on the copy, while mutate runs.
     const fragment = doc.getXmlFragment(DOCUMENT_FRAGMENT);
     const writerBlocks: TrackedBlockCredits = new Map();
     const trackWriter = (transaction: Y.Transaction) => trackTransactionBlocks(writerBlocks, transaction, fragment, i.actor.userId);
-    doc.on('afterTransaction', trackWriter);
+    if (row.kind !== 'spreadsheet') doc.on('afterTransaction', trackWriter);
     try {
       i.mutate(doc);
     } finally {
-      doc.off('afterTransaction', trackWriter);
+      if (row.kind !== 'spreadsheet') doc.off('afterTransaction', trackWriter);
     }
-    let derived: ReturnType<typeof deriveContent>;
+    let derived: DerivedContent;
     try {
-      derived = deriveContent(doc);
-    } catch {
+      derived = deriveContentForKind(doc, row.kind);
+    } catch (error) {
+      if (
+        error instanceof SheetValidationError
+        && (error.code === 'CELL_LIMIT_EXCEEDED' || error.code === 'ROW_LIMIT_EXCEEDED' || error.code === 'COL_LIMIT_EXCEEDED')
+      ) {
+        throw new DocumentWriteRefused('TOO_LARGE');
+      }
       throw new DocumentWriteRefused('INVALID_CONTENT');
     }
     // Resolved after the derive wrote block ids back, so a block the write made has its id.
-    const writeBlockIds = Object.keys(resolveBlockCredits(writerBlocks, fragment));
+    const writeBlockIds = row.kind === 'spreadsheet' ? [] : Object.keys(resolveBlockCredits(writerBlocks, fragment));
     markSizeWarning(doc, encodedStateBytes(doc));
     const state = Y.encodeStateAsUpdate(doc);
     if (!withinSizeCap(beforeBytes, state.byteLength)) throw new DocumentWriteRefused('TOO_LARGE');
@@ -1539,11 +1652,15 @@ function createCollabServer(): CollabServer {
     const bound = heldBackNothing(doc) ? state.byteLength : boundFor(doc, state.byteLength);
     reserve?.(delta);
     const revision = await writeStore(tx, {
-      documentId: i.documentId, orgId: i.orgId, state, derived, editedBy: editorOf(i.actor), editedAt: new Date(),
+      documentId: i.documentId, orgId: i.orgId, kind: row.kind, state, derived, editedBy: editorOf(i.actor), editedAt: new Date(),
     });
     if (revision === null) throw new DocumentWriteRefused('FORBIDDEN');
     // A failure here rolls the store back too, and the live copy never takes the change (applied only after commit).
-    await i.inTransaction?.(tx, { beforeJson, afterJson: derived.json });
+    await i.inTransaction?.(tx, {
+      beforeJson,
+      afterJson: derived.json,
+      ...(row.kind === 'spreadsheet' ? { beforeSheet, afterSheet: derived.sheet?.snapshot ?? null } : {}),
+    });
     await i.beforeCommit(tx);
     return { row, derived, state, revision, delta, bound, writeBlockIds };
   }
@@ -1573,9 +1690,14 @@ function createCollabServer(): CollabServer {
         const previousJson = slot.lastDerivedJson;
         const counter = slot.changeCounter;
         const account = slot.size;
+        const scratchNeed = Math.max(slot.estimateBytes, account.estimate * heapFactorFor(slot.kind));
+        if (slot.kind === 'spreadsheet' && memoryEstimate() + scratchNeed > COLLAB_LIMITS.memoryBudgetBytes) {
+          throw new DocumentWriteRefused('BUSY');
+        }
         const scratch = new Y.Doc();
         // The scratch copy is a second copy of the document in memory while the write runs.
-        slot.scratchBytes = account.estimate * HEAP_FACTOR;
+        slot.scratchBytes = scratchNeed;
+        notePeak();
         // The reservation: the write's change is admitted (charged as its
         // delta against the live document) as soon as it is measured, before
         // its store is awaited; a write that then fails gives it back.
@@ -1611,18 +1733,23 @@ function createCollabServer(): CollabServer {
           // something back (then boundFor), bounds the state covering the reservation.
           account.settle(reservation.seq);
           account.rebase(written.bound, reservation.covered);
+          const previousSheetSnapshot = slot.lastDerivedSnapshot;
           slot.revision = written.revision;
           slot.lastDerivedJson = written.derived.json;
+          if (written.derived.sheet) slot.lastDerivedSnapshot = written.derived.sheet.snapshot;
           slot.lastDerivedAt = Date.now();
           if (slot.changeCounter === counter) {
             slot.stateDirty = false;
             slot.derivedDirty = false;
-            slot.estimateBytes = written.state.byteLength * HEAP_FACTOR;
+            slot.estimateBytes = written.state.byteLength * heapFactorFor(slot.kind);
           }
           const handed = {
             written, accumulated: takeEditors(slot), previousJson: previousJson ?? written.row.json,
+            previousSheetSnapshot: previousSheetSnapshot ?? written.row.sheetSnapshot,
             // Resolved after the write applied live, so a block typed before the snapshot has the id the write gave it.
-            accumulatedBlocks: resolveBlockCredits(snapshot.credits ?? new Map(), document.getXmlFragment(DOCUMENT_FRAGMENT)),
+            accumulatedBlocks: slot.kind === 'spreadsheet'
+              ? {}
+              : resolveBlockCredits(snapshot.credits ?? new Map(), document.getXmlFragment(DOCUMENT_FRAGMENT)),
             takenCredits: snapshot.credits,
           };
           handedOff = true;
@@ -1636,7 +1763,11 @@ function createCollabServer(): CollabServer {
       const { written } = result;
       scheduleDerive(slot);
       const listeners = queueListeners(i.documentId, storedEventOf(i, result.accumulated, result.accumulatedBlocks, written.writeBlockIds, result.previousJson,
-        written.derived.json, written.state.byteLength, written.revision));
+        written.derived.json, written.state.byteLength, written.revision, {
+          kind: written.row.kind,
+          previousSnapshot: result.previousSheetSnapshot,
+          snapshot: written.derived.sheet?.snapshot ?? null,
+        }));
       const taken = result.takenCredits;
       if (taken) {
         // The credits stay readable until the authorship listener has recorded them (VID-Q2).
@@ -1664,7 +1795,11 @@ function createCollabServer(): CollabServer {
       return {
         result: { revision: written.revision, sizeBytes: written.state.byteLength },
         listeners: queueListeners(i.documentId, storedEventOf(i, new Map(), {}, written.writeBlockIds, written.row.json, written.derived.json,
-          written.state.byteLength, written.revision)),
+          written.state.byteLength, written.revision, {
+            kind: written.row.kind,
+            previousSnapshot: written.row.sheetSnapshot,
+            snapshot: written.derived.sheet?.snapshot ?? null,
+          })),
       };
     } finally {
       working.destroy();
@@ -1698,8 +1833,9 @@ function createCollabServer(): CollabServer {
         await new Promise<void>((resolve) => setImmediate(resolve));
         continue;
       }
-      // A cold write holds a document's worth of memory while it runs.
-      const reserved = provisionalEstimate();
+      // A cold write holds a document's worth of memory while it runs (20× for spreadsheets, 13× for docs).
+      const coldKind = await readDocumentKind(i.documentId, i.orgId);
+      const reserved = provisionalEstimate(coldKind ?? 'document');
       if (memoryEstimate() + reserved > COLLAB_LIMITS.memoryBudgetBytes) throw new DocumentWriteRefused('BUSY');
       coldReservedBytes += reserved;
       notePeak();
@@ -1844,7 +1980,7 @@ function createCollabServer(): CollabServer {
       const listener = (req: IncomingMessage, socket: Duplex, head: Buffer) => {
         const path = pathOf(req.url);
         if (path.startsWith('/socket.io/')) return;
-        if (path !== '/collab' || destroying || !socketOriginAllowed(req.headers.origin)) {
+        if (!COLLAB_PATHS.has(path) || destroying || !socketOriginAllowed(req.headers.origin)) {
           socket.destroy();
           return;
         }
@@ -1944,6 +2080,12 @@ export function getCollabServer(): CollabServer {
  * transaction passes it, so the read uses that transaction's connection
  * rather than waiting for a second one from the pool.
  */
+/** Returns the live in-memory Yjs state if `documentId` is currently loaded in
+ * this process for `orgId`, or null when idle (checks no access, writes nothing). */
+export function readLiveDocument(documentId: string, orgId: string): Uint8Array | null {
+  return instance ? liveReaders.get(instance)?.(documentId, orgId) ?? null : null;
+}
+
 export async function readCurrentDocument(documentId: string, orgId: string,
   reader: Parameters<typeof readDocumentState>[2] = db): Promise<Uint8Array | null> {
   const live = instance ? liveReaders.get(instance)?.(documentId, orgId) : null;
@@ -2046,6 +2188,9 @@ export async function writeDocument(i: {
     mutate: i.mutate,
     inTransaction: i.inTransaction,
     check: async (tx, row) => {
+      if (row.kind === 'spreadsheet' && !sheetsEnabled() && i.actor.kind !== 'system') {
+        throw new DocumentWriteRefused('FORBIDDEN');
+      }
       agentAlsoChecked = null;
       if (askedBy !== null) {
         const [agent] = await tx.select({ email: users.email, kind: users.kind, employeeId: users.agent_employee_id }).from(users)

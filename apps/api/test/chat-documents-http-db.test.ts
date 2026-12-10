@@ -293,8 +293,8 @@ test('cards are null for a viewer who can’t open the document', async (t) => {
   assert.deepEqual(forMember.cards, {
     [secret.document]: null,
     // Shared with them, but its drive is hidden: no drive name.
-    [sharedToMember.document]: { id: sharedToMember.document, title: 'Shared to member', icon: null, drive_name: null, role: 'comment' },
-    [open]: { id: open, title: 'Open card', icon: null, drive_name: 'Workspace', role: 'edit' },
+    [sharedToMember.document]: { id: sharedToMember.document, kind: 'document', title: 'Shared to member', icon: null, drive_name: null, role: 'comment' },
+    [open]: { id: open, kind: 'document', title: 'Open card', icon: null, drive_name: 'Workspace', role: 'edit' },
     [deleted]: null,
     [foreign]: null,
     [unknown]: null,
@@ -303,7 +303,7 @@ test('cards are null for a viewer who can’t open the document', async (t) => {
 
   const forOwner = await call(member2, 'POST', '/api/documents/cards', { ids: [secret.document] }, 200);
   assert.deepEqual(forOwner.cards, {
-    [secret.document]: { id: secret.document, title: 'Card F13-CANARY-CARD', icon: null, drive_name: 'Card drive F13-CANARY-DRIVE', role: 'full' },
+    [secret.document]: { id: secret.document, kind: 'document', title: 'Card F13-CANARY-CARD', icon: null, drive_name: 'Card drive F13-CANARY-DRIVE', role: 'full' },
   });
 
   // A guest gets nothing from the open Workspace drive.
@@ -314,7 +314,7 @@ test('cards are null for a viewer who can’t open the document', async (t) => {
   assert.deepEqual(forOutsider.cards, {
     [open]: null,
     [secret.document]: null,
-    [foreign]: { id: foreign, title: 'Foreign card', icon: null, drive_name: 'Foreign Foreign card', role: 'edit' },
+    [foreign]: { id: foreign, kind: 'document', title: 'Foreign card', icon: null, drive_name: 'Foreign Foreign card', role: 'edit' },
   });
 
   // At most 50 ids; a body that isn't a list of ids is 400.
@@ -366,17 +366,17 @@ test('the Docs tab lists the linked drive and the documents shared into the chat
   assert.deepEqual(Object.keys(byId(forMember)).sort(), [checkout, planning].sort());
   // The member can't see Engineering: its drive and folder stay unnamed.
   assert.deepEqual(byId(forMember)[checkout], {
-    id: checkout, title: 'Checkout redesign', home: { drive_name: null, folder_name: null }, role: 'comment', ...NEVER_EDITED,
+    id: checkout, kind: 'document', title: 'Checkout redesign', home: { drive_name: null, folder_name: null }, role: 'comment', ...NEVER_EDITED,
   });
   // On the Workspace drive the member's own edit beats the chat's view.
   assert.deepEqual(byId(forMember)[planning], {
-    id: planning, title: 'Q1 planning', home: { drive_name: 'Workspace', folder_name: null }, role: 'edit', ...NEVER_EDITED,
+    id: planning, kind: 'document', title: 'Q1 planning', home: { drive_name: 'Workspace', folder_name: null }, role: 'edit', ...NEVER_EDITED,
   });
   assert.doesNotMatch(JSON.stringify(forMember), /F13-CANARY/);
 
   const forMember2 = await call(member2, 'GET', `/api/spaces/${team}/documents`, undefined, 200);
   assert.deepEqual(byId(forMember2)[checkout], {
-    id: checkout, title: 'Checkout redesign', home: { drive_name: 'Engineering F13-CANARY-ENG', folder_name: 'Folder' }, role: 'full',
+    id: checkout, kind: 'document', title: 'Checkout redesign', home: { drive_name: 'Engineering F13-CANARY-ENG', folder_name: 'Folder' }, role: 'full',
     ...NEVER_EDITED,
   });
 
@@ -384,7 +384,7 @@ test('the Docs tab lists the linked drive and the documents shared into the chat
   const forGuest = await call(guest, 'GET', `/api/spaces/${team}/documents`, undefined, 200);
   assert.deepEqual(forGuest.linked_drive, { id: linked, name: 'Design', role: 'edit' });
   assert.deepEqual(byId(forGuest)[planning], {
-    id: planning, title: 'Q1 planning', home: { drive_name: null, folder_name: null }, role: 'view', ...NEVER_EDITED,
+    id: planning, kind: 'document', title: 'Q1 planning', home: { drive_name: null, folder_name: null }, role: 'view', ...NEVER_EDITED,
   });
   assert.equal(byId(forGuest)[checkout].role, 'comment');
 
@@ -442,7 +442,7 @@ test('the Docs tab gives each row its last edit, to seat-holders who can open it
   await fx.client.query(`UPDATE documents SET last_edited_by = $2, last_edited_at = '2026-11-30 12:00:00.999999' WHERE id = $1`, [editable, member2]);
 
   // Exactly these keys (final review I3 dropped `shared_at`: nothing on the web showed it).
-  const KEYS = ['home', 'id', 'last_edited_at', 'last_edited_by', 'role', 'title'];
+  const KEYS = ['home', 'id', 'kind', 'last_edited_at', 'last_edited_by', 'role', 'title'];
   const listFor = async (who: string) => {
     const body = await call(who, 'GET', `/api/spaces/${chat}/documents`, undefined, 200);
     for (const row of body.shared) assert.deepEqual(Object.keys(row).sort(), KEYS, `exactly these keys: ${JSON.stringify(row)}`);
