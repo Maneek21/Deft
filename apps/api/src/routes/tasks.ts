@@ -40,6 +40,7 @@ import {
 } from '../lib/task-table-query.js';
 import { bulkTaskUpdateSchema, bulkUpdateTasks, BulkTaskUpdateError } from '../lib/task-bulk-update.js';
 import { taskPrioritySchema, taskStatusSchema } from '../lib/task-priority.js';
+import { computeNextRecurrenceDate } from '../lib/task-recurrence.js';
 import { reconcileAgentChannelRuntimeAttempt } from '../lib/agent-channel-reconciliation.js';
 import { readableRecordIds } from '../lib/agent-activity.js';
 
@@ -2382,13 +2383,7 @@ taskRoutes.patch('/:id', async (c) => {
       if (recurringTask?.recurrence) {
         // Calculate next due date
         const baseDue = recurringTask.due_date || new Date();
-        const nextDue = new Date(baseDue);
-        switch (recurringTask.recurrence) {
-          case 'daily': nextDue.setDate(nextDue.getDate() + 1); break;
-          case 'weekly': nextDue.setDate(nextDue.getDate() + 7); break;
-          case 'biweekly': nextDue.setDate(nextDue.getDate() + 14); break;
-          case 'monthly': nextDue.setMonth(nextDue.getMonth() + 1); break;
-        }
+        const nextDue = computeNextRecurrenceDate(new Date(baseDue), recurringTask.recurrence);
 
         const nextNumber = await reserveNextTaskNumber({
           projectId: recurringTask.project_id,
