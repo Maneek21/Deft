@@ -10,6 +10,10 @@ env vars. Patch versions (`0.X.Y`) are non-breaking fixes only.
 
 ## [Unreleased]
 
+### Security and access
+
+- Custom AI provider and embedding base URLs now use only the workspace's own API key for that provider; install-level environment API keys apply to standard provider addresses only. Self-hosted workspaces routing through a custom proxy or gateway that requires an API key should add that key in Settings → AI → Providers (#800).
+
 ## [0.3.0-preview.166] — 2026-12-10 (prerelease)
 
 Changes since `v0.3.0-preview.165`: files in drives, document import and export,
