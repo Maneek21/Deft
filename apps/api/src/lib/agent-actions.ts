@@ -783,7 +783,7 @@ export async function claimModuleAgentAction(params: {
   });
 }
 
-function terminalModuleBulkCreateParams(
+export function terminalModuleBulkCreateParams(
   value: Record<string, unknown>,
   orgId: string,
   userId: string,
