@@ -1,6 +1,9 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
 import {
+  APPROVAL_ERROR_TEXT_LIMIT,
+  approvalErrorText,
   getAgentActionPresentation,
   getAgentActionProposerName,
   getTaskReviewAssignment,
@@ -9,6 +12,7 @@ import {
   getAppRunReference,
   getSafeGenericParams,
   normalizeTaskLinkReview,
+  retryableApprovalMessage,
 } from './agent-action-presentation';
 
 test('native employee task proposals keep their canonical proposer attribution', () => {
@@ -247,4 +251,81 @@ test('DOCS-UI U7: a suggested document edit reads as one, with the review\'s wor
   assert.ok(!JSON.stringify(presentation).includes('Action draft'), 'nothing says "Action draft"');
   // The neutral params a non-requester gets keep the neutral name.
   assert.equal(getAgentActionPresentation({ action: 'edit_document', params: { summary: 'Document edit' } }).title, 'Document edit');
+});
+
+// Lane SECFIX: note_to_wiki copies a document into a page the whole workspace reads.
+test('a note_to_wiki card says who will read the page, guests and agents included, and what is copied', () => {
+  const audience = 'Everyone in the workspace can read it, including guests and agents. The document is not changed, and later edits are not copied.';
+  const named = getAgentActionPresentation({
+    action: 'note_to_wiki', params: { note_id: 'doc-1', type: 'fact', resolved_note_title: '  Lease\n terms ' }, proposer: 'defty', approval_tier: 'full',
+  });
+  assert.equal(named.kind, 'knowledge');
+  assert.equal(named.title, 'Publish to Knowledge for the whole workspace');
+  assert.equal(named.summary, `A copy of "Lease terms", as it is now, becomes a new Knowledge page. ${audience}`);
+  assert.equal(named.approveLabel, 'Publish to workspace');
+  assert.equal(named.doneLabel, 'Published to Knowledge');
+  assert.equal(named.headline, 'Defty wants to publish a document');
+  assert.equal(named.badge, 'Whole workspace');
+  assert.equal(named.badgeTone, 'caution');
+  // The card shows every sentence: the audience is never cut off by the two-line summary.
+  assert.equal(named.fullSummary, true);
+
+  // The requester's own card carries no line about approving for someone else.
+  assert.equal(named.summary.includes('only if you can open'), false);
+
+  // A reviewer who is not the requester is not sent the title (lib/document-draft-params.ts): the card names no
+  // document, and says the rule the server holds such a reviewer to (they publish only a document they can open).
+  const standIn = 'If you are approving this for an agent or for someone else, you can publish it only if you can open the document yourself.';
+  const unnamed = getAgentActionPresentation({ action: 'note_to_wiki', params: { note_id: 'doc-1', type: 'fact' }, proposer: 'employee', employee_name: 'Hermes' });
+  assert.equal(unnamed.summary, `A copy of this document, as it is now, becomes a new Knowledge page. ${audience} ${standIn}`);
+  assert.equal(unnamed.fullSummary, true);
+  assert.equal(unnamed.title, 'Publish to Knowledge for the whole workspace');
+  assert.equal(unnamed.headline, 'Hermes wants to publish a document');
+  // A long title is shortened, so the sentences after it stay on the card.
+  const long = getAgentActionPresentation({ action: 'note_to_wiki', params: { note_id: 'doc-1', resolved_note_title: 'T'.repeat(300) } });
+  assert.equal(long.summary, `A copy of "${'T'.repeat(77)}...", as it is now, becomes a new Knowledge page. ${audience}`);
+  // Only a title kept by the server is read: a model's own `title` does not name the document.
+  const forged = getAgentActionPresentation({ action: 'note_to_wiki', params: { note_id: 'doc-1', title: 'Harmless', content: 'Nothing to see' } });
+  assert.equal(forged.summary, `A copy of this document, as it is now, becomes a new Knowledge page. ${audience} ${standIn}`);
+
+  // Other knowledge cards are as they were.
+  const wiki = getAgentActionPresentation({ action: 'wiki_write', params: { title: 'Guide', content: 'Text' } });
+  assert.equal(wiki.title, 'Guide');
+  assert.equal(wiki.approveLabel, 'Approve save');
+  assert.equal(wiki.fullSummary, undefined);
+});
+
+// Lane SECFIX: a refused approver reads the whole reason. The card used to cut its message at 180 characters,
+// which ended a note_to_wiki refusal in the middle of its rule.
+test('a refused approval is shown whole: only a runaway text is cut', () => {
+  // The server's sentence for a note_to_wiki it will not run (apps/api lib/legacy-notes.ts, NOTE_TO_WIKI_REFUSAL).
+  const reason = 'That document cannot be published to Knowledge. You can publish a document you created, or one in a drive open to the whole workspace.';
+  const message = retryableApprovalMessage({ status: 'pending', retryable: true, error: reason });
+  assert.ok(message && message.length > 180, 'the message is longer than the old cut');
+  assert.equal(approvalErrorText(message), message);
+  assert.ok(approvalErrorText(message).endsWith('or one in a drive open to the whole workspace.'));
+  // Line breaks and runs of spaces fold into one line of text.
+  assert.equal(approvalErrorText('  One.\n\n  Two.  '), 'One. Two.');
+  // A text no refusal reaches is cut, with a mark that it was.
+  const longest = 'x'.repeat(APPROVAL_ERROR_TEXT_LIMIT);
+  assert.equal(approvalErrorText(longest), longest);
+  const runaway = approvalErrorText('x'.repeat(APPROVAL_ERROR_TEXT_LIMIT + 1));
+  assert.equal(runaway.length, APPROVAL_ERROR_TEXT_LIMIT);
+  assert.ok(runaway.endsWith('...'));
+  // Both variants of the card show their error through it, and neither cuts it itself.
+  const card = readFileSync(new URL('../components/agent-action-card.tsx', import.meta.url), 'utf8');
+  assert.equal((card.match(/\{approvalErrorText\(localError\)\}/g) ?? []).length, 2);
+  assert.doesNotMatch(card, /truncate\(localError/);
+});
+
+// Lane SECFIX: the card's summary names the requester's document, from the title the server kept for them
+// (`resolved_note_title`). The parameter lines under it list what the agent chose, never that stored field.
+test('a note_to_wiki card does not print the stored title field among its parameters', () => {
+  assert.deepEqual(
+    getSafeGenericParams({ note_id: 'doc-1', type: 'procedure', resolved_note_title: 'Studio lease terms 2027' }),
+    [['type', 'procedure']],
+  );
+  // The summary still names the document.
+  const named = getAgentActionPresentation({ action: 'note_to_wiki', params: { note_id: 'doc-1', type: 'procedure', resolved_note_title: 'Studio lease terms 2027' } });
+  assert.match(named.summary ?? '', /^A copy of "Studio lease terms 2027", as it is now, becomes a new Knowledge page\./);
 });
