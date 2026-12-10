@@ -1,0 +1,76 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { dueDateAsLocalDay, dueDateKey, dueDateMatches, dueDayOffset, formatDueDate } from './due-date';
+
+// The API sends a due date as midnight UTC of its calendar date.
+const STORED = '2026-12-10T00:00:00.000Z';
+const ZONES = ['America/New_York', 'America/Los_Angeles', 'UTC', 'Asia/Kolkata', 'Pacific/Kiritimati'];
+
+function inZone<T>(zone: string, run: () => T): T {
+  const before = process.env.TZ;
+  process.env.TZ = zone;
+  try { return run(); } finally {
+    if (before === undefined) delete process.env.TZ;
+    else process.env.TZ = before;
+  }
+}
+
+test('a due date is the same calendar date in every time zone', () => {
+  for (const zone of ZONES) {
+    inZone(zone, () => {
+      assert.equal(dueDateKey(STORED), '2026-12-10', zone);
+      assert.equal(formatDueDate(STORED), 'Dec 10, 2026', zone);
+      assert.equal(formatDueDate(STORED, { month: 'short', day: 'numeric' }), 'Dec 10', zone);
+      const day = dueDateAsLocalDay(STORED)!;
+      assert.deepEqual([day.getFullYear(), day.getMonth(), day.getDate(), day.getHours()], [2026, 11, 10, 0], zone);
+    });
+  }
+});
+
+test('a bare date and a Date are read the same way, and nothing reads as empty', () => {
+  assert.equal(dueDateKey('2026-12-10'), '2026-12-10');
+  assert.equal(dueDateKey(new Date(STORED)), '2026-12-10');
+  for (const empty of [null, undefined, '', 'not a date']) {
+    assert.equal(dueDateKey(empty), null);
+    assert.equal(formatDueDate(empty), null);
+    assert.equal(dueDayOffset(empty), null);
+  }
+});
+
+test('due today, tomorrow and overdue are counted from the viewer\'s local today', () => {
+  // Late evening of Dec 9 in New York is already Dec 10 in UTC: the task is due tomorrow, not today.
+  inZone('America/New_York', () => {
+    const evening = new Date(2026, 11, 9, 21, 0);
+    assert.equal(dueDayOffset(STORED, evening), 1, 'New York, 9 pm Dec 9: due tomorrow');
+    assert.equal(dueDayOffset(STORED, new Date(2026, 11, 10, 8, 0)), 0, 'New York, 8 am Dec 10: due today');
+    assert.equal(dueDayOffset(STORED, new Date(2026, 11, 10, 23, 30)), 0, 'New York, 11:30 pm Dec 10: still due today');
+    assert.equal(dueDayOffset(STORED, new Date(2026, 11, 11, 0, 30)), -1, 'New York, just after midnight: overdue');
+  });
+  inZone('Asia/Kolkata', () => {
+    assert.equal(dueDayOffset(STORED, new Date(2026, 11, 10, 1, 0)), 0, 'Kolkata, 1 am Dec 10: due today');
+    assert.equal(dueDayOffset(STORED, new Date(2026, 11, 9, 23, 0)), 1, 'Kolkata, 11 pm Dec 9: due tomorrow');
+  });
+});
+
+test('a day with a clock change still counts as one day', () => {
+  inZone('America/New_York', () => {
+    // New York falls back on 1 Nov 2026 (a 25-hour day) and springs forward on 8 Mar 2026 (23 hours).
+    assert.equal(dueDayOffset('2026-11-02T00:00:00.000Z', new Date(2026, 10, 1, 12, 0)), 1);
+    assert.equal(dueDayOffset('2026-03-09T00:00:00.000Z', new Date(2026, 2, 8, 12, 0)), 1);
+  });
+});
+
+test('the due filters count as the server does: this week is today through the next 7 days', () => {
+  inZone('America/New_York', () => {
+    const thursday = new Date(2026, 11, 10, 12, 0); // Thu 10 Dec 2026, noon in New York
+    const due = (key: string) => `${key}T00:00:00.000Z`;
+    assert.equal(dueDateMatches(due('2026-12-09'), 'overdue', thursday), true);
+    assert.equal(dueDateMatches(due('2026-12-10'), 'overdue', thursday), false);
+    assert.equal(dueDateMatches(due('2026-12-10'), 'today', thursday), true);
+    assert.equal(dueDateMatches(due('2026-12-10'), 'this_week', thursday), true);
+    assert.equal(dueDateMatches(due('2026-12-17'), 'this_week', thursday), true, 'day+7, past Sunday, is this week');
+    assert.equal(dueDateMatches(due('2026-12-18'), 'this_week', thursday), false, 'day+8 is not');
+    assert.equal(dueDateMatches(due('2026-12-09'), 'this_week', thursday), false, 'yesterday is not');
+    assert.equal(dueDateMatches(null, 'today', thursday), false);
+  });
+});

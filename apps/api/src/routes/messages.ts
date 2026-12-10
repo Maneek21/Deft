@@ -10,7 +10,7 @@ import { nativeCreate, nativeCreateKey, NativeCreateError } from '../lib/native-
 import { messages, users, reactions, spaces, spaceMembers, threadReads, messageVersions, files, messageAttachments as messageAttachmentLinks } from '@deft/db/schema';
 import { getIO } from '../socket.js';
 import { emitVisibleNotification, emitVisibleNotifications } from '../lib/notification-delivery.js';
-import { extractNativeMentions, NativeMentionLimitError } from '@deft/shared';
+import { extractNativeMentions, isMessageTooLong, MESSAGE_TOO_LONG_RESPONSE, NativeMentionLimitError } from '@deft/shared';
 import { nativeMentionsEnabled, enqueueNativeMentionPublication } from '../lib/native-mentions.js';
 import { fetchLinkPreview, extractUrls, type LinkPreview } from '../lib/link-preview.js';
 import { enqueue, QUEUE_NAMES } from '../lib/queues.js';
@@ -24,6 +24,7 @@ import { toPlainText } from '../lib/plain-text.js';
 import { mentionsTaskKey } from '../lib/task-key.js';
 import { withoutDeletedContent } from '../lib/deleted-message.js';
 import { REPLY_NOTIFICATION_TITLE_SUFFIX } from '../lib/reply-notification-text.js';
+import { notifyThreadRepliers } from '../lib/thread-reply-notifications.js';
 import {
   getMessageAttachments,
   type MessageAttachment,
@@ -31,6 +32,9 @@ import {
   normalizeAttachmentIds,
   toMessageAttachment,
 } from '../lib/message-attachments.js';
+import { canPostDocuments, MAX_MESSAGE_DOCUMENTS } from '../lib/chat-documents.js';
+import { isAgentSilentNotice, MESSAGE_NOTICES } from '../lib/message-notice.js';
+import { notADriveFileSql } from '../lib/drive-file-guards.js';
 
 export const messageRoutes = new Hono();
 
@@ -38,9 +42,15 @@ const sendMessageSchema = z.object({
   content: z.string().min(1),
   parent_id: z.string().optional(),
   file_ids: z.array(z.string().min(1)).max(MAX_MESSAGE_ATTACHMENTS).optional(),
+  /** Documents posted with the message (F13): at most five, each one the poster can open. */
+  document_ids: z.array(z.string().trim().min(1).max(200)).max(MAX_MESSAGE_DOCUMENTS).optional(),
+  /** A notice the post records rather than a request (lib/message-notice.ts): `note_card` is `/note`'s document card
+   * (CONN-A4). It is kept as `metadata.notice`, and no agent wakes for the message. */
+  notice: z.enum(MESSAGE_NOTICES).optional(),
 });
 
 class AttachmentClaimError extends Error {}
+class DocumentNotVisibleError extends Error {}
 
 /**
  * History cursor: `<created_at ISO>|<message id>` names the oldest message of
@@ -154,8 +164,11 @@ export async function storeLinkPreviews(
   messageId: string,
   previews: LinkPreview[],
 ): Promise<boolean> {
+  // Merged into the metadata already there, in this one statement, so what
+  // the message carries (its documents, F13) is kept.
   const stored = await db.update(messages)
-    .set({ metadata: { link_previews: previews } })
+    .set({ metadata: sql`(CASE WHEN jsonb_typeof(${messages.metadata}) = 'object' THEN ${messages.metadata} ELSE '{}'::jsonb END)
+      || jsonb_build_object('link_previews', ${JSON.stringify(previews)}::jsonb)` })
     .where(and(eq(messages.id, messageId), eq(messages.is_deleted, false)))
     .returning({ id: messages.id });
   if (stored.length === 0) return false;
@@ -425,6 +438,7 @@ messageRoutes.post('/:spaceId', async (c) => {
     const spaceId = c.req.param('spaceId');
     const body = await c.req.json();
     if (hasReservedPrivateDeftyMetadata(body?.metadata)) return c.json({ error: 'Reserved message metadata', code: 'VALIDATION_ERROR' }, 400);
+    if (isMessageTooLong(body?.content)) return c.json(MESSAGE_TOO_LONG_RESPONSE, 400);
 
     const parsed = sendMessageSchema.safeParse(body);
     if (!parsed.success) {
@@ -466,6 +480,14 @@ messageRoutes.post('/:spaceId', async (c) => {
       }, 400);
     }
 
+    // Documents posted with the message (F13), once each, in the order given.
+    const documentIds = [...new Set(parsed.data.document_ids ?? [])];
+    // A note card is the card of the document `/note` made: it carries that document.
+    const notice = parsed.data.notice ?? null;
+    if (notice === 'note_card' && documentIds.length === 0) {
+      return c.json({ error: 'A note card carries its document', code: 'VALIDATION_ERROR' }, 400);
+    }
+
     const mentionedUserIds = await resolveMentionedUserIds(normalizedContent, user.org_id);
 
     // A07: an explicit Defty wake is decided before the insert so the
@@ -482,7 +504,7 @@ messageRoutes.post('/:spaceId', async (c) => {
     // org ran on OpenAI/etc. with no Anthropic key.
     const deftyWakeInput = {
       orgId: user.org_id, userId: user.id, spaceId, content: normalizedContent, mentionedUserIds,
-      parentId: parsed.data.parent_id ?? null,
+      parentId: parsed.data.parent_id ?? null, notice,
     };
     const deftyWake = await planDeftyWake(deftyWakeInput);
 
@@ -500,6 +522,7 @@ messageRoutes.post('/:spaceId', async (c) => {
       actorUserId: user.id,
       content: normalizedContent,
       mentionedUserIds,
+      notice,
     });
 
     let messageAttachments: MessageAttachment[] = [];
@@ -509,12 +532,20 @@ messageRoutes.post('/:spaceId', async (c) => {
       key: nativeCreateKey(c.req.header('Idempotency-Key')), payload: parsed.data,
       replay: async (tx, id) => (await tx.select().from(messages).where(and(eq(messages.id, id), eq(messages.org_id, user.org_id), eq(messages.space_id, spaceId), eq(messages.user_id, user.id), eq(messages.is_deleted, false))).limit(1))[0],
       create: async (tx) => {
+        // Rule C4: the poster can open every document, checked in this
+        // transaction. The message keeps their ids only, never a title, so
+        // its answer, its live event and its notifications carry none; each
+        // reader's card is read for them (POST /api/documents/cards).
+        if (documentIds.length > 0 && !(await canPostDocuments(tx, user.id, user.org_id, documentIds))) {
+          throw new DocumentNotVisibleError('You can only post documents you can open');
+        }
         const [insertedMessage] = await tx.insert(messages).values({
         org_id: user.org_id,
         space_id: spaceId,
         user_id: user.id,
         content: normalizedContent,
         parent_id: parsed.data.parent_id,
+        ...(documentIds.length > 0 ? { metadata: { documents: documentIds.map((id) => ({ id })), ...(notice ? { notice } : {}) } } : {}),
         }).returning();
         if (!insertedMessage) throw new Error('Message insert returned no row');
         await enqueueNativeMentionPublication(tx, { orgId: user.org_id, userId: user.id },
@@ -536,6 +567,7 @@ messageRoutes.post('/:spaceId', async (c) => {
           eq(files.uploaded_by, user.id),
           isNull(files.message_id),
           isNull(files.task_id),
+          notADriveFileSql(files.id, files.org_id),
         ))
         .returning({
           id: files.id,
@@ -687,6 +719,10 @@ messageRoutes.post('/:spaceId', async (c) => {
       } catch (err) {
         console.error('Failed to handle thread reply notification:');
       }
+      await notifyThreadRepliers({
+        orgId: user.org_id, spaceId, parentId: parsed.data.parent_id, replyId: message!.id, senderId: user.id,
+        senderName: userData?.name, content: normalizedContent, excludeUserIds: [...mentionedUserIds, ...nativeRecipients],
+      }).catch(() => console.error('Failed to notify thread repliers:'));
     }
 
     // Create notifications for message recipients
@@ -761,15 +797,20 @@ messageRoutes.post('/:spaceId', async (c) => {
       }
     }
 
-    try {
-      await enqueueChatObservation({
-        orgId: user.org_id,
-        messageId: message!.id,
-        spaceId,
-        userId: user.id,
-      });
-    } catch (err) {
-      console.error('Failed to enqueue chat observation:');
+    // A notice (lib/message-notice.ts) records what someone did and asks
+    // nothing: it is not observed, so the passive classifier never reads it
+    // (CONN-A final review M1; the backfill leaves it out too).
+    if (!isAgentSilentNotice(notice)) {
+      try {
+        await enqueueChatObservation({
+          orgId: user.org_id,
+          messageId: message!.id,
+          spaceId,
+          userId: user.id,
+        });
+      } catch (err) {
+        console.error('Failed to enqueue chat observation:');
+      }
     }
 
         // Blocked detection — enqueue alert if someone is blocked
@@ -778,6 +819,7 @@ messageRoutes.post('/:spaceId', async (c) => {
     if (err instanceof AttachmentClaimError) {
       return c.json({ error: err.message, code: 'ATTACHMENT_NOT_FOUND' }, 404);
     }
+    if (err instanceof DocumentNotVisibleError) return c.json({ error: err.message, code: 'DOCUMENT_NOT_VISIBLE' }, 400);
     if (err instanceof NativeCreateError) return c.json({ error: err.message, code: err.code }, err.status);
     if (err instanceof NativeMentionLimitError) return c.json({ error: err.message, code: 'NATIVE_MENTION_LIMIT' }, 400);
     console.error('Failed to send message:');

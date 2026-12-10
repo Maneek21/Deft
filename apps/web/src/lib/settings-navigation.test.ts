@@ -5,7 +5,7 @@ import { getSettingsNavGroups, isSettingsItemActive } from './settings-navigatio
 test('members and guests see personal settings without admin destinations', () => {
   for (const role of ['member', 'guest'] as const) {
     const items = getSettingsNavGroups(role).flatMap((group) => group.items);
-    assert.deepEqual(items.map((item) => item.href), ['/settings', '/settings/profile', '/settings/mcp-access', '/settings/calendar', '/license']);
+    assert.deepEqual(items.map((item) => item.href), ['/settings', '/settings/profile', '/settings/documents', '/settings/mcp-access', '/settings/calendar', '/license']);
   }
 });
 
@@ -21,6 +21,28 @@ test('administrators get distinct personal, workspace and service connection des
     assert.equal(groupFor('/settings/workflows')?.label, 'Work management');
     const hrefs = groups.flatMap((group) => group.items.map((item) => item.href));
     assert.equal(new Set(hrefs).size, hrefs.length);
+  }
+});
+
+test('Documents is in Your account after Profile for every role; Drives is in Workspace after People for owners and admins only (U11)', () => {
+  for (const role of ['member', 'guest', 'admin', 'owner'] as const) {
+    const groups = getSettingsNavGroups(role);
+    const account = groups.find((group) => group.label === 'Your account');
+    const hrefs = account?.items.map((item) => item.href) ?? [];
+    assert.equal(hrefs[hrefs.indexOf('/settings/profile') + 1], '/settings/documents', `${role}: Documents after Profile`);
+    const documents = account?.items.find((item) => item.href === '/settings/documents');
+    assert.deepEqual(documents && { name: documents.name, description: documents.description },
+      { name: 'Documents', description: 'How agents edit documents you ask about.' });
+    const drives = groups.flatMap((group) => group.items.map((item) => ({ group: group.label, item }))).filter(({ item }) => item.href === '/settings/drives');
+    if (role === 'member' || role === 'guest') {
+      assert.deepEqual(drives, [], `${role}: no Drives`);
+    } else {
+      assert.equal(drives.length, 1, `${role}: Drives once`);
+      assert.equal(drives[0].group, 'Workspace');
+      assert.deepEqual({ name: drives[0].item.name, description: drives[0].item.description }, { name: 'Drives', description: 'Private drives that need a manager.' });
+      const workspace = groups.find((group) => group.label === 'Workspace')!.items.map((item) => item.href);
+      assert.equal(workspace[workspace.indexOf('/settings/members') + 1], '/settings/drives', `${role}: Drives after People`);
+    }
   }
 });
 

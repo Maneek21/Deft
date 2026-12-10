@@ -39,6 +39,7 @@ import {
 } from '@deft/db/schema';
 import type { ToolContext, ToolResult } from './types.js';
 import { errorResult, textResult } from './types.js';
+import { isMessageTooLong, MESSAGE_TOO_LONG_ERROR } from '@deft/shared';
 import {
   shouldAutoExecute,
   getApprovalTier,
@@ -1078,7 +1079,8 @@ export async function messagePost(
 ): Promise<ToolResult> {
   console.warn('[mcp] message_post is deprecated; use send_message');
   if (!args.space_id) return errorResult('message_post requires space_id');
-  if (!args.content?.trim()) return errorResult('message_post requires content');
+  if (isMessageTooLong(args.content)) return errorResult(MESSAGE_TOO_LONG_ERROR);
+  if (typeof args.content !== 'string' || !args.content.trim()) return errorResult('message_post requires content');
   const cited = await verifiedCitedMessage(ctx, args.source_message_id);
   if ('refusal' in cited) return errorResult(`message_post: ${cited.refusal}`);
 
@@ -1131,7 +1133,8 @@ export async function sendMessage(
   args: SendMessageArgs,
   ctx: ToolContext,
 ): Promise<ToolResult> {
-  if (!args.content?.trim()) return errorResult('send_message requires content');
+  if (isMessageTooLong(args.content)) return errorResult(MESSAGE_TOO_LONG_ERROR);
+  if (typeof args.content !== 'string' || !args.content.trim()) return errorResult('send_message requires content');
 
   const { content } = args;
   const target = args.target

@@ -1,15 +1,18 @@
 import { z } from 'zod';
 import { ResourceOpaqueIdSchema, TaskResourceRefV1Schema } from './resources';
-import { PersonResourceRefV2Schema, WikiPageResourceRefV2Schema } from './resources-v2';
+import { DocumentResourceRefV2Schema, PersonResourceRefV2Schema, WikiPageResourceRefV2Schema } from './resources-v2';
 
 export const NativeMentionRefSchema = z.union([
-  PersonResourceRefV2Schema, TaskResourceRefV1Schema, WikiPageResourceRefV2Schema,
+  PersonResourceRefV2Schema, TaskResourceRefV1Schema, WikiPageResourceRefV2Schema, DocumentResourceRefV2Schema,
 ]);
 export type NativeMentionRef = z.infer<typeof NativeMentionRefSchema>;
-export const NativeMentionKindSchema = z.enum(['person', 'task', 'wiki_page']);
+export const NativeMentionKindSchema = z.enum(['person', 'task', 'wiki_page', 'document']);
 export type NativeMentionKind = z.infer<typeof NativeMentionKindSchema>;
 export const NativeMentionSourceSchema = z.strictObject({
-  kind: z.enum(['message', 'task', 'task_comment', 'wiki_page']),
+  // A document's body is a source (drives S3). `document_comment` is accepted
+  // but never recorded or visible: comment mentions are told by
+  // lib/document-comments.ts, and every check fails closed for it.
+  kind: z.enum(['message', 'task', 'task_comment', 'wiki_page', 'document', 'document_comment']),
   id: ResourceOpaqueIdSchema,
 });
 export type NativeMentionSource = z.infer<typeof NativeMentionSourceSchema>;
@@ -23,7 +26,7 @@ export function nativeMentionRef(kind: NativeMentionKind, id: string): NativeMen
   return NativeMentionRefSchema.parse({
     schema_version: kind === 'task' ? 'deft.resource_ref.v1' : 'deft.resource_ref.v2',
     provider: { kind: 'core', provider_instance_id:
-      kind === 'person' ? 'people' : kind === 'task' ? 'tasks' : 'wiki_pages' },
+      kind === 'person' ? 'people' : kind === 'task' ? 'tasks' : kind === 'document' ? 'documents' : 'wiki_pages' },
     resource_type: kind, resource_id: id,
   });
 }
@@ -39,12 +42,12 @@ export function nativeMentionToken(ref: NativeMentionRef): string {
 }
 
 export function nativeMentionPlaceholder(kind: NativeMentionKind): string {
-  return kind === 'person' ? '@Person' : kind === 'task' ? '@Task' : '@Wiki';
+  return kind === 'person' ? '@Person' : kind === 'task' ? '@Task' : kind === 'document' ? '@Document' : '@Wiki';
 }
 
 type ContentRange = { start: number; end: number };
 type HtmlPart = ContentRange & { name: string; closing: boolean; comment: boolean; complete: boolean; bodyStart: number };
-const NATIVE_TOKEN_PATTERN = /\[\[deft:(person|task|wiki_page):([A-Za-z0-9][A-Za-z0-9._:-]{0,255})\]\]/g;
+const NATIVE_TOKEN_PATTERN = /\[\[deft:(person|task|wiki_page|document):([A-Za-z0-9][A-Za-z0-9._:-]{0,255})\]\]/g;
 const LITERAL_TAGS = new Set(['pre', 'code', 'blockquote', 'script', 'style', 'textarea']);
 
 function applyContentRanges(content: string, ranges: ContentRange[], mask: boolean): string {
@@ -255,7 +258,7 @@ export function stripNativeMentionAtoms(content: string): string {
   if (nativeDepth) ranges.push({ start: nativeStart, end: content.length });
   let tokenStart: number | null = null;
   for (let i = 0; i < content.length; i++) {
-    if (tokenStart === null && ['person', 'task', 'wiki_page'].some(kind => content.startsWith('[[deft:' + kind + ':', i))) {
+    if (tokenStart === null && ['person', 'task', 'wiki_page', 'document'].some(kind => content.startsWith('[[deft:' + kind + ':', i))) {
       tokenStart = i;
     } else if (tokenStart !== null && content.startsWith(']]', i)) {
       ranges.push({ start: tokenStart, end: i + 2 }); tokenStart = null; i++;
@@ -280,4 +283,143 @@ export function nativeMentionTokensToHtml(content: string): string {
     return literalPrefix + '<span data-deft-ref-kind="' + kind + '" data-deft-ref-id="' + id + '">'
       + nativeMentionPlaceholder(kind) + '</span>';
   });
+}
+
+// A preview (an Inbox row, a notification line) is plain text with no chips,
+// so its tokens are named in the text itself. One "@" typed before a token is
+// the name's own, as it is for a chip.
+const PREVIEW_TOKEN_PATTERN = new RegExp('@?' + NATIVE_TOKEN_PATTERN.source, 'g');
+const TOKEN_HEAD = '[[deft:';
+const CUT_OFF_ID_PATTERN = /^(?:[A-Za-z0-9][A-Za-z0-9._:-]{0,255}\]?)?$/;
+
+/**
+ * Where a token cut off by a preview's length limit starts, else the content's
+ * length. Only the very end counts, and only text that could still become a
+ * token: `[[`, `[[deft:pers`, `[[deft:person:abc]`. A lone `[` stays.
+ */
+/**
+ * Whether cutting `text` at `at` would fall between the two halves of one
+ * character (an emoji, say, which takes two places in a string's length).
+ */
+export function cutsCharacterInHalf(text: string, at: number): boolean {
+  if (at <= 0 || at >= text.length) return false;
+  const before = text.charCodeAt(at - 1);
+  const after = text.charCodeAt(at);
+  return before >= 0xd800 && before <= 0xdbff && after >= 0xdc00 && after <= 0xdfff;
+}
+
+function cutOffTokenStart(content: string): number {
+  const start = content.lastIndexOf('[[');
+  if (start < 0 || content[start - 1] === '\\') return content.length;
+  const tail = content.slice(start);
+  let cut: boolean;
+  if (tail.length <= TOKEN_HEAD.length) cut = TOKEN_HEAD.startsWith(tail);
+  else if (!tail.startsWith(TOKEN_HEAD)) cut = false;
+  else {
+    const rest = tail.slice(TOKEN_HEAD.length);
+    const colon = rest.indexOf(':');
+    cut = colon < 0
+      ? NativeMentionKindSchema.options.some(kind => kind.startsWith(rest))
+      : NativeMentionKindSchema.safeParse(rest.slice(0, colon)).success && CUT_OFF_ID_PATTERN.test(rest.slice(colon + 1));
+  }
+  if (!cut) return content.length;
+  return content[start - 1] === '@' ? start - 1 : start;
+}
+
+/** Each token a preview replaces: its place, and its reference (null when the id is not one). */
+function* previewTokens(content: string): Generator<{ start: number; end: number; kind: NativeMentionKind; ref: NativeMentionRef | null }> {
+  const refs = new Map<string, NativeMentionRef | null>();
+  for (const match of content.matchAll(PREVIEW_TOKEN_PATTERN)) {
+    // A token escaped with a backslash is literal text, as it is in the message.
+    if (!match[0].startsWith('@') && content[match.index - 1] === '\\') continue;
+    const kind = match[1] as NativeMentionKind;
+    const key = `${kind}:${match[2]}`;
+    let ref = refs.get(key);
+    if (ref === undefined) {
+      ref = ResourceOpaqueIdSchema.safeParse(match[2]).success ? nativeMentionRef(kind, match[2]!) : null;
+      refs.set(key, ref);
+    }
+    yield { start: match.index, end: match.index + match[0].length, kind, ref };
+  }
+}
+
+/**
+ * A name as a preview shows it: on one line, and never able to read as a
+ * token. A name is somebody's text, and a preview may be read again by
+ * something that knows tokens. A token starts with `[[`, so a name's doubled
+ * brackets are shown single (`[[WIP]] Plan` reads `[WIP] Plan`), and a `[` at
+ * its end is dropped so the message's next characters cannot finish one. The
+ * `@` put before every name keeps the text before it from starting one.
+ */
+function previewName(name: string): string {
+  const line = name.replace(/\s+/g, ' ').replace(/\[{2,}/g, '[').replace(/\]{2,}/g, ']');
+  let end = line.length;
+  while (end > 0 && (line[end - 1] === '[' || line[end - 1] === ' ')) end--;
+  return line.slice(0, end).trimStart();
+}
+
+/** The references `nativeMentionTokensToText` asks its `label` for: once each, in the order they appear. */
+export function nativeMentionTextRefs(content: string): NativeMentionRef[] {
+  const refs = new Map<string, NativeMentionRef>();
+  for (const token of previewTokens(content.slice(0, cutOffTokenStart(content)))) {
+    if (token.ref && !refs.has(nativeMentionKey(token.ref))) refs.set(nativeMentionKey(token.ref), token.ref);
+  }
+  return [...refs.values()];
+}
+
+/**
+ * Plain text for a preview: each token becomes `@` and the label the caller
+ * gives for it, or its kind (`@Person`, `@Task`, ...) when there is none. The
+ * caller decides what its reader may be told; this never looks a name up. A
+ * token cut off at the end of the preview is dropped rather than shown raw.
+ *
+ * With a `limit`, the text is at most that many characters, counted as shown:
+ * a stored token is never cut, and a name (or kind) that would cross the
+ * limit is left out whole. Text is cut where the limit falls (before an
+ * emoji the limit would split), and a label past the limit is not asked for.
+ */
+export function nativeMentionTokensToText(
+  content: string, label: (ref: NativeMentionRef) => string | null | undefined, limit?: number,
+): string {
+  const end = cutOffTokenStart(content);
+  const body = end < content.length ? content.slice(0, end) : content;
+  const room = limit === undefined ? Number.POSITIVE_INFINITY : Math.max(0, Math.floor(limit));
+  const labels = new Map<string, string>();
+  const chunks: string[] = [];
+  let cursor = 0;
+  let length = 0;
+  /** The limit was reached with more to show. */
+  let full = false;
+  const addText = (text: string) => {
+    if (length + text.length > room) {
+      const keep = room - length;
+      chunks.push(text.slice(0, cutsCharacterInHalf(text, keep) ? keep - 1 : keep));
+      length = room;
+      full = true;
+    } else {
+      chunks.push(text);
+      length += text.length;
+    }
+  };
+  for (const token of previewTokens(body)) {
+    addText(body.slice(cursor, token.start));
+    if (full) break;
+    const key = token.ref ? nativeMentionKey(token.ref) : '';
+    let shown = token.ref ? labels.get(key) : undefined;
+    if (shown === undefined) {
+      const name = token.ref ? previewName(label(token.ref) ?? '') : '';
+      shown = name ? '@' + name : nativeMentionPlaceholder(token.kind);
+      if (token.ref) labels.set(key, shown);
+    }
+    if (length + shown.length > room) {
+      full = true;
+      break;
+    }
+    chunks.push(shown);
+    length += shown.length;
+    cursor = token.end;
+  }
+  if (!full) addText(body.slice(cursor));
+  const text = chunks.join('');
+  return full || end < content.length ? text.trimEnd() : text;
 }
