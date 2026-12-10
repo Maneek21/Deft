@@ -2,11 +2,14 @@
 // person and company here is made up.
 //
 // One workspace, Lantern Bakery Co, with Nisha Rao (owner), Priya Shah and Tomas Berg (members), and one channel,
-// #kitchen-notes, holding ordinary formatted messages (bold, a list, a link, a mention, a code block) and one thread.
+// #kitchen-notes, holding ordinary formatted messages (bold, a list, a link, a mention, a code block) and one thread,
+// plus a document, "Spring menu", in the workspace drive, mentioned from the channel and the thread both as the
+// editor writes it (HTML with a reference span) and as an agent writes it (plain markdown with a reference token).
 import { randomUUID } from 'node:crypto';
 import { writeFile } from 'node:fs/promises';
 import bcrypt from 'bcryptjs';
 import { users, orgs, orgMembers, onboardingState, spaces, spaceMembers, messages } from '@deft/db/schema';
+import { drives, documents } from '@deft/db/documents';
 import { db, closeDb } from '../../src/lib/db.js';
 import { safeTestDatabaseUrl } from './safe-test-database.js';
 
@@ -39,8 +42,9 @@ try {
   await db.insert(spaces).values({ id: spaceId, org_id: orgId, name: 'kitchen-notes', type: 'public', created_by: owner.id });
   await db.insert(spaceMembers).values(people.map((p) => ({ space_id: spaceId, user_id: p.id })));
 
-  // Each message is plain markdown text, as an agent or an integration posts it, so it is formatted by
-  // NativeMentionMarkdown in the channel and in the thread.
+  // Most messages are plain markdown text, as an agent or an integration posts it, so they are formatted by
+  // NativeMentionMarkdown in the channel and in the thread. The two document mentions come in both forms: the
+  // editor's HTML reference span, and an agent's [[deft:document:...]] token in plain markdown.
   const start = Date.now() - 60 * 60_000;
   let minute = 0;
   const message = (author: { id: string }, content: string, parentId: string | null = null) => {
@@ -55,16 +59,35 @@ try {
     message(owner, `Thanks <@${priya.id}|Priya Shah>, can you check the proofing temperature before 6?`),
     message(priya, 'Oven settings we agreed:\n\n```\ndeck oven    230C  steam 12s\nconvection   190C  fan 2\n```'),
   ];
+  // A document everyone in the workspace can open (the workspace drive is open, default role edit).
+  const driveId = randomUUID();
+  await db.insert(drives).values({ id: driveId, org_id: orgId, name: 'Workspace', kind: 'open', system_key: 'workspace', default_role: 'edit', created_by: owner.id });
+  const documentId = randomUUID();
+  const menu = { type: 'doc', content: [{ type: 'paragraph', content: [{ type: 'text', text: 'Sourdough, rye, croissants.' }] }] };
+  await db.insert(documents).values({
+    id: documentId, org_id: orgId, drive_id: driveId, title: 'Spring menu', content_json: menu,
+    content_text: 'Sourdough, rye, croissants.', size_bytes: JSON.stringify(menu).length, created_by: owner.id,
+  });
+  const docSpan = `<span data-deft-ref-kind="document" data-deft-ref-id="${documentId}">@Document</span>`;
+  const docToken = `[[deft:document:${documentId}]]`;
+  channel.push(
+    message(owner, `<p>The draft is in ${docSpan}, please add notes by Friday.</p>`),
+    message(tomas, `Agent summary: prices are updated in ${docToken} for review.`),
+  );
+
   const parent = channel[1]!;
   const thread = [
     message(tomas, 'Rye is **proofing** now, about 40 minutes left.', parent.id),
     message(owner, 'Great. Notes for tomorrow:\n\n- Order more `rye flour`\n- Check the [cleaning rota](https://example.com/cleaning-rota)', parent.id),
     message(priya, `Done, <@${owner.id}|Nisha Rao>. The croissant dough is in the fridge.`, parent.id),
+    message(priya, `<p>Prep times are listed in ${docSpan} too.</p>`, parent.id),
+    message(tomas, `Agent note: the rye line in ${docToken} is confirmed.`, parent.id),
   ];
   await db.insert(messages).values([...channel, ...thread]);
 
   await writeFile(output, JSON.stringify({
     orgId, orgName: 'Lantern Bakery Co', password, owner, priya, tomas, spaceId, spaceName: 'kitchen-notes', threadParentId: parent.id,
+    documentId, documentTitle: 'Spring menu',
   }, null, 2));
   console.log('Synthetic chat formatting evidence fixture saved; no real workspace used.');
 } finally {

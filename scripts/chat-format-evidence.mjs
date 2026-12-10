@@ -43,13 +43,17 @@ const slug = (text) => text.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^
 
 async function writeSummary() {
   const failed = checks.filter((c) => c.status === 'fail').length;
+  const asserted = checks.filter((c) => c.status !== 'observed').length;
+  const observed = checks.filter((c) => c.status === 'observed');
   await writeFile(path.join(output, 'summary.json'), JSON.stringify({
     feature: 'chat-format-fallback-798',
     commit: process.env.DEFT_EVIDENCE_HEAD_SHA || process.env.GITHUB_SHA || null,
     featureHead: process.env.DEFT_EVIDENCE_FEATURE_SHA || null,
     run: process.env.GITHUB_RUN_ID ? `${process.env.GITHUB_SERVER_URL}/${process.env.GITHUB_REPOSITORY}/actions/runs/${process.env.GITHUB_RUN_ID}` : null,
-    totals: { checks: checks.length, passed: checks.length - failed, failed },
-    allPassed: failed === 0 && checks.length > 0,
+    totals: { checks: asserted, passed: asserted - failed, failed, observed: observed.length },
+    allPassed: failed === 0 && asserted > 0,
+    // What the page actually showed for a case that is recorded, not asserted (see observe()).
+    observations: observed.map((c) => ({ id: c.id, part: c.part, area: c.area, title: c.title, detail: c.detail, screenshots: c.screenshots })),
     knownLimits: [
       'Part B makes formatting fail with a stand-in for remark-gfm that throws for one marked message, exactly as the committed test does. No real input that makes formatting fail is used anywhere.',
       'Part B runs the real NativeMentionMarkdown in a small page (React client rendering), not inside the chat screen, so the stand-in can be used. Its styles are the app\'s own CSS taken from Part A.',
@@ -119,6 +123,22 @@ async function check(area, title, handle, run) {
   return entry.status === 'pass';
 }
 
+/**
+ * A case recorded as it is, not asserted: `run` returns { as: 'pass' | 'observed', detail }. 'observed' means the
+ * page did something other than the hoped-for result; it is listed under observations, with what it showed, and
+ * does not fail the pack. An error thrown inside `run` is still a failure.
+ */
+async function observe(area, title, handle, run) {
+  let outcome = null;
+  const ok = await check(area, title, handle, async () => { outcome = await run(); return outcome.detail; });
+  if (ok && outcome?.as === 'observed') {
+    const entry = checks[checks.length - 1];
+    entry.status = 'observed';
+    await writeSummary();
+    console.log(`OBSERVED [${part}/${area}] ${title} :: ${outcome.detail}`);
+  }
+}
+
 const browser = await chromium.launch({ headless: true, slowMo: 150 });
 
 async function openContext(name, { phone, theme }) {
@@ -169,6 +189,42 @@ async function closeContext(handle) {
 const visible = (locator) => locator.filter({ visible: true }).first();
 const messageWith = (page, text) => visible(page.locator('.message-content').filter({ hasText: text }));
 
+/**
+ * A mention of the document "Spring menu" (the mention kind added in 165), in a channel or a thread:
+ *   editorText  a message as the editor writes it (HTML with a reference span): asserted to show a chip linking to
+ *               the document, with its title, and no raw markup;
+ *   agentText   a message as an agent writes it (plain markdown with a [[deft:document:…]] token), which is the path
+ *               NativeMentionMarkdown formats: recorded as it is (a chip passes; anything else is an observation).
+ */
+async function documentMentions(handle, area, editorText, agentText) {
+  const { page } = handle;
+  const href = `/d/${fixture.documentId}`;
+  await check(area, 'A document mention written in the editor shows as a chip with the document\'s title', handle, async () => {
+    const message = messageWith(page, editorText);
+    await message.waitFor({ timeout: 60_000 });
+    const chip = message.locator(`a[href="${href}"]`);
+    await chip.waitFor({ timeout: 30_000 });
+    const deadline = Date.now() + 30_000; // the chip shows its title once the reference has loaded
+    while ((await chip.innerText()).trim() !== fixture.documentTitle && Date.now() < deadline) await sleep(250);
+    assert.equal((await chip.innerText()).trim(), fixture.documentTitle);
+    const text = await message.innerText();
+    assert.ok(!text.includes('[[deft:') && !text.includes('@Document') && !text.includes('data-deft-ref'), `raw markup shown: ${text}`);
+    await message.scrollIntoViewIfNeeded();
+    await shot(handle, `${handle.name}-${area}-document-mention-editor`);
+  });
+  await observe(area, 'A document mention in an agent\'s plain-markdown message', handle, async () => {
+    const message = messageWith(page, agentText);
+    await message.waitFor({ timeout: 60_000 });
+    await sleep(3_000); // time for a chip, if one is made, to resolve its title
+    const chips = await message.locator(`a[href="${href}"]`).count();
+    const text = (await message.innerText()).replace(/\s+/g, ' ').trim();
+    await message.scrollIntoViewIfNeeded();
+    await shot(handle, `${handle.name}-${area}-document-mention-agent`);
+    if (chips > 0 && !text.includes('[[deft:')) return { as: 'pass', detail: `chip shown: ${text}` };
+    return { as: 'observed', detail: `no document chip; the message reads: "${text.replace(fixture.documentId, '<document id>')}"` };
+  });
+}
+
 async function partA(handle) {
   const { page } = handle;
   await check('sign-in', 'Nisha signs in', handle, async () => {
@@ -209,13 +265,14 @@ async function partA(handle) {
     const code = await messageWith(page, 'Oven settings we agreed').locator('pre code').innerText();
     assert.ok(code.includes('deck oven    230C  steam 12s') && code.includes('convection   190C  fan 2'), code);
   });
+  await documentMentions(handle, 'channel', 'please add notes by Friday', 'prices are updated in');
   await check('channel', 'No message is shown as plain text', handle, async () => {
     assert.equal(await page.locator('[data-message-format="plain"]').count(), 0);
     await shot(handle, `${handle.name}-channel`);
   });
   await check('thread', 'Open the thread on the prep list', handle, async () => {
-    const replies = visible(page.getByText(/3 replies/i));
-    let how = 'clicked "3 replies"';
+    const replies = visible(page.getByText(/\d+ thread repl/i));
+    let how = 'clicked the thread replies link';
     try { await replies.click({ timeout: 10_000 }); } catch {
       how = 'opened by its link (?thread=)';
       await page.goto(`${base}/chat?space=${fixture.spaceId}&thread=${fixture.threadParentId}`, { waitUntil: 'domcontentloaded' });
@@ -232,6 +289,7 @@ async function partA(handle) {
     const done = await messageWith(page, 'croissant dough is in the fridge').innerText();
     assert.ok(done.includes('@Nisha Rao') && !done.includes('<@'), done);
   });
+  await documentMentions(handle, 'thread', 'Prep times are listed in', 'the rye line in');
   await check('thread', 'No message in the thread is shown as plain text', handle, async () => {
     assert.equal(await page.locator('[data-message-format="plain"]').count(), 0);
     await shot(handle, `${handle.name}-thread`);
