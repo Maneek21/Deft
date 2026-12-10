@@ -9,7 +9,7 @@ on:
 jobs:
   bulk-invite-evidence:
     name: bulk-invite-evidence
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     timeout-minutes: 20
     services:
       postgres:
