@@ -395,7 +395,9 @@ export default function MembersPage() {
     setLoading(false);
     if (isAdmin) {
       const seats = await api.get('/api/members/seats');
-      setSeatStatus(seats.ok ? await seats.json() as SeatStatus : null);
+      const nextSeats = seats.ok ? await seats.json() as SeatStatus : null;
+      if (request !== directoryRequest.current) return;
+      setSeatStatus(nextSeats);
     }
   };
 
@@ -411,6 +413,7 @@ export default function MembersPage() {
     }
     setDetailLoading(true);
     const res = await api.get(`/api/members/${id}/detail`);
+    if (request !== detailRequest.current) return;
     const next = res.ok ? await res.json() as MemberDetail : null;
     if (request !== detailRequest.current) return;
     setDetail(next);

@@ -181,11 +181,13 @@ async function until(done: () => boolean, what: () => string) {
 const shownMember = (tab: any, name: string) => tab.waitForFunction((expected: string) => document.querySelector('aside h3')?.textContent?.trim() === expected, name);
 
 async function controlsFor(viewerRole: 'admin' | 'owner') {
-  const { close, tab, directory } = await openMembersPage(viewerRole, { delayMs: 400 });
+  const { close, tab, directory, seats } = await openMembersPage(viewerRole, { delayMs: 400 });
   try {
-    // Start only once every directory request is answered and the page shows
-    // the first member, so the check never races the page's own start-up.
-    await until(() => directory.calls >= 1 && directory.answered === directory.calls, () => `directory answers: ${directory.answered} of ${directory.calls}`);
+    // Start only once the page knows the viewer is an admin (it asks for seats
+    // only then, after the directory answer it uses), every directory request
+    // is answered, and the first member shows, so the check never races the
+    // page's own start-up.
+    await until(() => seats.calls >= 1 && directory.answered === directory.calls, () => `directory answers: ${directory.answered} of ${directory.calls}; seat calls: ${seats.calls}`);
     await shownMember(tab, MEMBERS[0].name);
 
     const seen: Record<string, { recovery: boolean; role: boolean; remove: boolean }> = {};
@@ -242,9 +244,9 @@ test('Members page: a late directory answer does not move the member someone pic
 
 test('Members page: a late answer for the member someone left does not replace the one they picked', async () => {
   // The viewer's own answer is slow too, so the page learns it is an admin after its first directory answer.
-  const { close, tab, directory, detailAnswers, releaseDetail } = await openMembersPage('owner', { holdDetailOf: 'admin-person', authDelayMs: 300 });
+  const { close, tab, directory, seats, detailAnswers, releaseDetail } = await openMembersPage('owner', { holdDetailOf: 'admin-person', authDelayMs: 300 });
   try {
-    await until(() => directory.calls >= 1 && directory.answered === directory.calls, () => `directory answers: ${directory.answered} of ${directory.calls}`);
+    await until(() => seats.calls >= 1 && directory.answered === directory.calls, () => `directory answers: ${directory.answered} of ${directory.calls}; seat calls: ${seats.calls}`);
     await shownMember(tab, MEMBERS[0].name);
     // Admin Person's detail is slow; the person moves on to Member Agent before it arrives.
     await tab.getByRole('button', { name: /Admin Person/ }).first().click();
