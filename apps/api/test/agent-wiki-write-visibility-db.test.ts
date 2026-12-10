@@ -35,6 +35,7 @@ const ORG_TARGET = page('org-target');
 const PERSONAL = page('personal');
 const PRIVATE = page('private-space');
 const LEFT = page('left-space');
+const NO_SPACE = page('no-space');
 const DELETED = page('deleted');
 const MISSING = `missing-${run}`;
 
@@ -130,6 +131,8 @@ describe('agent wiki writes check page visibility', { skip: !safeTestDatabaseUrl
     await insertPage(PRIVATE, 'space', { user_id: A, space_id: PRIVATE_SPACE });
     // A wrote this page in a private space, then left the space.
     await insertPage(LEFT, 'space', { user_id: A, space_id: LEFT_SPACE });
+    // Older space-scoped page with no space_id belongs only to its author.
+    await insertPage(NO_SPACE, 'space', { user_id: A });
     await insertPage(DELETED, 'org', { user_id: A, is_deleted: true });
     await db.execute(sql`INSERT INTO wiki_links (id, org_id, source_page_id, target_page_id) VALUES (${randomUUID()}, ${ORG}, ${ORG_PAGE.id}, ${ORG_TARGET.id})`);
   });
@@ -281,5 +284,36 @@ describe('agent wiki writes check page visibility', { skip: !safeTestDatabaseUrl
     const actionCreated = await runAction({ title: `Action created ${run}`, content: 'new', type: 'fact', related_slugs: [ORG_TARGET.slug] }, A);
     assert.equal(actionCreated.success, true, JSON.stringify(actionCreated));
     assert.deepEqual(await linksFrom(actionCreated.result.page_id), [ORG_TARGET.id]);
+  });
+
+  test('a space page with no space stays writable by its author, and hidden from others and their agents', async () => {
+    for (const caller of outsiders) {
+      await refusedToolCall('wiki_write', { slug: NO_SPACE.slug, content: `changed by ${caller.name}`, title: 'Changed' },
+        caller.userId, caller.employeeId, notFound(NO_SPACE.slug));
+      await refusedToolCall('wiki_write', { slug: ORG_PAGE.slug, content: `linked by ${caller.name}`, related_slugs: [ORG_TARGET.slug, NO_SPACE.slug] },
+        caller.userId, caller.employeeId, notFound(NO_SPACE.slug));
+      await refusedToolCall('wiki_suggest_update', { slug: NO_SPACE.slug, suggested_content: 'new text', reason: 'outdated' },
+        caller.userId, caller.employeeId, notFound(NO_SPACE.slug));
+    }
+    await refusedAction({ slug: NO_SPACE.slug, content: 'changed by B action' }, B, `Wiki page "${NO_SPACE.slug}" not found`);
+    await refusedAction({ slug: ORG_PAGE.slug, content: 'linked by B action', related_slugs: [ORG_TARGET.slug, NO_SPACE.slug] },
+      B, `Wiki page "${NO_SPACE.slug}" not found`);
+    const blockedProposal = await resolvePendingActionTargets(ORG, B, SHARED_SPACE, [
+      { action: 'wiki_write', params: { slug: NO_SPACE.slug, content: 'x', requested_wiki_write_mode: 'update' } },
+    ]);
+    assert.equal(blockedProposal.actions.length, 0);
+    assert.ok(blockedProposal.warnings.includes(`I could not find wiki page "${NO_SPACE.slug}".`));
+
+    const toolUpdate = await tool('wiki_write', { slug: NO_SPACE.slug, content: 'author updated via tool' }, A);
+    assert.deepEqual(toolUpdate.result, { success: true, slug: NO_SPACE.slug, action: 'updated' });
+    const toolLink = await tool('wiki_write', { slug: ORG_PAGE.slug, content: 'author linked no-space', related_slugs: [ORG_TARGET.slug, NO_SPACE.slug] }, A);
+    assert.deepEqual(toolLink.result, { success: true, slug: ORG_PAGE.slug, action: 'updated' });
+    assert.deepEqual(await linksFrom(ORG_PAGE.id), [ORG_TARGET.id, NO_SPACE.id].sort());
+    const allowedProposal = await resolvePendingActionTargets(ORG, A, SHARED_SPACE, [
+      { action: 'wiki_write', params: { slug: NO_SPACE.slug, content: 'author proposed update', requested_wiki_write_mode: 'update' } },
+    ]);
+    assert.equal(allowedProposal.actions.length, 1, JSON.stringify(allowedProposal.warnings));
+    const actionUpdate = await runAction({ slug: NO_SPACE.slug, content: 'author updated via action' }, A);
+    assert.equal(actionUpdate.success, true, JSON.stringify(actionUpdate));
   });
 });

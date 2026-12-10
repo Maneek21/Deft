@@ -25,6 +25,7 @@ import {
 import { api } from '@/lib/api';
 import { useAuth } from '@/lib/auth-context';
 import { buySeatsHref, buySeatsHrefForRefusal } from '@/lib/buy-seats';
+import { BulkInvitePanel } from '@/components/bulk-invite-panel';
 import { PersonalDriveNote } from './personal-drive-note';
 
 const ROLE_OPTIONS = ['admin', 'member', 'guest'] as const;
@@ -336,6 +337,8 @@ export default function MembersPage() {
   const [search, setSearch] = useState('');
   const [filter, setFilter] = useState<(typeof FILTERS)[number]>('all');
   const [showInvite, setShowInvite] = useState(false);
+  const [showBulkInvite, setShowBulkInvite] = useState(false);
+  const [bulkInviteBusy, setBulkInviteBusy] = useState(false);
   const [inviteEmail, setInviteEmail] = useState('');
   const [inviteRole, setInviteRole] = useState<string>('member');
   const [inviteLoading, setInviteLoading] = useState(false);
@@ -373,24 +376,63 @@ export default function MembersPage() {
     setInviteSeatsHref(seatsHref);
   };
 
-  const fetchDirectory = async (preferredId?: string | null) => {
+  const refreshBulkPreflight = async () => {
+    if (!isAdmin) return null;
+    try {
+      const [dirRes, seatsRes] = await Promise.all([
+        api.get('/api/members/directory'),
+        api.get('/api/members/seats'),
+      ]);
+      if (!dirRes.ok || !seatsRes.ok) {
+        if (!seatsRes.ok) setSeatStatus(null);
+        return null;
+      }
+      const dirData = await dirRes.json() as DirectoryResponse;
+      const nextSeats = await seatsRes.json() as SeatStatus;
+      setMembers(dirData.members);
+      setInvites(dirData.invites);
+      setSummary(dirData.summary);
+      setSeatStatus(nextSeats);
+      return {
+        seatStatus: nextSeats,
+        existingActiveEmails: dirData.members
+          .filter((member) => member.is_active && member.email)
+          .map((member) => member.email!),
+      };
+    } catch {
+      setSeatStatus(null);
+      return null;
+    }
+  };
+
+  const fetchDirectory = async (preferredId?: string | null): Promise<InviteRow[]> => {
     setLoading(true);
-    const res = await api.get('/api/members/directory');
-    if (res.ok) {
-      const data = await res.json() as DirectoryResponse;
-      setMembers(data.members);
-      setInvites(data.invites);
-      setSummary(data.summary);
-      const nextId = preferredId && data.members.some((m) => m.id === preferredId)
-        ? preferredId
-        : data.members[0]?.id ?? null;
-      setSelectedId(nextId);
+    let latestInvites: InviteRow[] = [];
+    try {
+      const res = await api.get('/api/members/directory');
+      if (res.ok) {
+        const data = await res.json() as DirectoryResponse;
+        setMembers(data.members);
+        setInvites(data.invites);
+        latestInvites = data.invites;
+        setSummary(data.summary);
+        const nextId = preferredId && data.members.some((m) => m.id === preferredId)
+          ? preferredId
+          : data.members[0]?.id ?? null;
+        setSelectedId(nextId);
+      }
+    } finally {
+      setLoading(false);
     }
-    setLoading(false);
     if (isAdmin) {
-      const seats = await api.get('/api/members/seats');
-      setSeatStatus(seats.ok ? await seats.json() as SeatStatus : null);
+      try {
+        const seats = await api.get('/api/members/seats');
+        setSeatStatus(seats.ok ? await seats.json() as SeatStatus : null);
+      } catch {
+        setSeatStatus(null);
+      }
     }
+    return latestInvites;
   };
 
   const fetchDetail = async (id: string | null) => {
@@ -430,6 +472,10 @@ export default function MembersPage() {
   }, [members, filter, search]);
 
   const pendingInvites = invites.filter((invite) => invite.status === 'pending');
+  const existingActiveEmails = useMemo(
+    () => members.filter((member) => member.is_active && member.email).map((member) => member.email!),
+    [members],
+  );
   const offboardingReplacementOptions = useMemo(() => {
     const removedId = detail?.member.id ?? confirmRemove;
     return members.filter((member) => (
@@ -651,15 +697,40 @@ export default function MembersPage() {
             </p>
           </div>
           {isAdmin && (
-            <button
-              onClick={() => { setShowInvite(!showInvite); setShareLink(null); showInviteError(''); }}
-              className="inline-flex h-9 shrink-0 items-center justify-center gap-2 whitespace-nowrap rounded-lg px-3 text-[12px] font-semibold"
-              style={{ background: 'var(--accent-fill)', color: 'white', fontFamily: 'var(--font-heading)' }}
-            >
-              <UserPlus size={14} />
-              <span className="lg:hidden">Invite</span>
-              <span className="hidden lg:inline">Invite teammate</span>
-            </button>
+            <div className="flex flex-wrap items-center gap-2">
+              <button
+                data-testid="open-bulk-invite-btn"
+                disabled={bulkInviteBusy}
+                onClick={() => {
+                  if (bulkInviteBusy) return;
+                  setShowBulkInvite(!showBulkInvite);
+                  setShowInvite(false);
+                  setShareLink(null);
+                  showInviteError('');
+                }}
+                className="inline-flex h-9 shrink-0 items-center justify-center gap-2 whitespace-nowrap rounded-lg px-3 text-[12px] font-semibold disabled:opacity-50"
+                style={{ background: 'var(--surface)', color: 'var(--foreground)', border: '1px solid var(--border)', fontFamily: 'var(--font-heading)' }}
+              >
+                <Users size={14} />
+                Bulk invite
+              </button>
+              <button
+                disabled={bulkInviteBusy}
+                onClick={() => {
+                  if (bulkInviteBusy) return;
+                  setShowInvite(!showInvite);
+                  setShowBulkInvite(false);
+                  setShareLink(null);
+                  showInviteError('');
+                }}
+                className="inline-flex h-9 shrink-0 items-center justify-center gap-2 whitespace-nowrap rounded-lg px-3 text-[12px] font-semibold disabled:opacity-50"
+                style={{ background: 'var(--accent-fill)', color: 'white', fontFamily: 'var(--font-heading)' }}
+              >
+                <UserPlus size={14} />
+                <span className="lg:hidden">Invite</span>
+                <span className="hidden lg:inline">Invite teammate</span>
+              </button>
+            </div>
           )}
         </div>
 
@@ -684,7 +755,18 @@ export default function MembersPage() {
           </div>
         )}
 
-        {showInvite && (
+        {isAdmin && (showBulkInvite || bulkInviteBusy) && (
+          <BulkInvitePanel
+            existingActiveEmails={existingActiveEmails}
+            seatStatus={seatStatus}
+            onRefreshPreflight={refreshBulkPreflight}
+            onRefreshDirectory={() => fetchDirectory(selectedId)}
+            onSendingChange={setBulkInviteBusy}
+            onClose={() => { if (!bulkInviteBusy) setShowBulkInvite(false); }}
+          />
+        )}
+
+        {isAdmin && showInvite && (
           <form onSubmit={handleInvite} className="rounded-lg p-4" style={{ background: 'var(--card-bg)', border: '1px solid var(--border)' }}>
             <div className="mb-3 flex items-start justify-between gap-3">
               <div>
