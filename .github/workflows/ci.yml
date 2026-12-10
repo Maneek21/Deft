@@ -205,6 +205,7 @@ jobs:
           src/lib/calendar-event-form.test.ts
           src/lib/app-experience-connection-action.test.ts
           src/lib/app-connection-reconnect.test.ts
+          src/lib/wiki-detail-loader.test.tsx
           'src/app/(app)/settings/api-access/service-api-access-intro.test.tsx'
           src/components/sidebar-status-emoji.test.ts
           src/lib/approval-failure-retention.test.ts
