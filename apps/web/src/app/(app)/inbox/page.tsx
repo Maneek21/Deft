@@ -5,10 +5,18 @@ import { usePathname, useRouter, useSearchParams } from 'next/navigation';
 import useSWR from 'swr';
 import { CheckCircle2, History, Inbox as InboxIcon } from 'lucide-react';
 import { AgentActionCard, type AgentAction } from '@/components/agent-action-card';
+import { AccessRequestActions, ClosedAccessRequest, accessRequestIdOf, useClosedAccessRequests } from '@/components/access-request-actions';
 import { AttentionRow } from '@/components/attention-row';
+import { fetchScopedJson, membersKey, spacesKey } from '@/components/documents/document-keys';
 import { useAttention, type AttentionLane } from '@/hooks/use-attention';
 import { useRetainedApprovalFailures } from '@/hooks/use-retained-approval-failures';
+import { accessRequestRow } from '@/lib/access-requests';
+import { sharedWithYouRow } from '@/lib/shared-with-you';
+import { readSpaceListThroughLedger } from '@/lib/space-access';
 import { api } from '@/lib/api';
+import { useAuth } from '@/lib/auth-context';
+import { useChatContext } from '@/lib/chat-context';
+import { namesWithDefty } from '@/lib/collab-people';
 import { stripHtml } from '@/lib/strip-html';
 import { formatRelative } from '@/lib/time';
 import { deepLinkedApprovalState, inboxTabFromQuery } from '@/lib/inbox-deep-link';
@@ -64,6 +72,25 @@ export default function InboxPage() {
     loadMore,
     isLoadingMore,
   } = useAttention({ lane, state });
+  // The reader's members list (the people rule), to name people in rows composed for this reader (B3; B4 reuses it).
+  const { org, sessionCacheScope } = useAuth();
+  const members = useSWR<Array<{ id: string; name: string | null }>>(sessionCacheScope ? membersKey(sessionCacheScope) : null, fetchScopedJson, {
+    revalidateOnFocus: false,
+  });
+  const deftyUserId = org?.defty_user_id ?? null;
+  const names: ReadonlyMap<string, string> = useMemo(() => namesWithDefty(new Map((Array.isArray(members.data) ? members.data : [])
+    .filter((m) => typeof m.name === 'string' && m.name.trim()).map((m) => [m.id, m.name!] as const)), deftyUserId), [members.data, deftyUserId]);
+  // The reader's own chats, to name a chat in a "Shared with you" row (B4 fix round 1): one they aren't in reads "a chat".
+  // A lost chat leaves this list at once (the layout's access-loss handler), and each read filters through the
+  // layout's record of lost chats, so a read already in flight then can't bring the name back (fix round 2).
+  const { spaceLossLedger } = useChatContext();
+  const fetchChats = useCallback((key: string) => readSpaceListThroughLedger(spaceLossLedger,
+    () => fetchScopedJson<Array<{ id: string; name: string | null }>>(key)), [spaceLossLedger]);
+  const spaces = useSWR<Array<{ id: string; name: string | null }>>(sessionCacheScope ? spacesKey(sessionCacheScope) : null, fetchChats, {
+    revalidateOnFocus: false,
+  });
+  const chats: ReadonlyMap<string, string> = useMemo(() => new Map((Array.isArray(spaces.data) ? spaces.data : [])
+    .filter((s) => typeof s.id === 'string').map((s) => [s.id, typeof s.name === 'string' ? s.name : ''] as const)), [spaces.data]);
   const seenLaneRef = useRef<string | null>(null);
   const { data: activityData, error: activityError, isLoading: activityLoading, mutate: refreshActivity } = useSWR(
     tab === 'activity' ? '/api/work-intents?limit=40' : null,
@@ -89,6 +116,8 @@ export default function InboxPage() {
   }, [params, pathname, router]);
 
   const { retain, retainedFor } = useRetainedApprovalFailures();
+  // A request for access closed by another answer stays readable until OK, even once a refresh drops its row (B3 browser pass F3).
+  const closedRequests = useClosedAccessRequests(sessionCacheScope);
 
   const handleApprove = useCallback(async (action: AgentAction) => {
     const response = await api.post(`/api/agent/actions/${action.id}/approve`, {});
@@ -113,6 +142,8 @@ export default function InboxPage() {
     [activityData?.intents],
   );
   const failedApprovals = retainedFor(tab, items.flatMap((item) => (item.approval ? [item.approval] : [])));
+  const droppedRequests = closedRequests.droppedFrom(tab, items
+    .filter((item) => item.source_type === 'document_access_request').map((item) => accessRequestIdOf(item)));
   const totalOpen = counts.needs_you.count + counts.updates.count;
   const linkedApprovalState = deepLinkedApprovalState({
     actionId: linkedActionId,
@@ -167,11 +198,11 @@ export default function InboxPage() {
         <nav className="mb-5 flex items-center gap-1.5 overflow-x-auto whitespace-nowrap" role="tablist" aria-label="Inbox lanes">
           <button type="button" onClick={() => setTab('needs_you')} className="deft-pill" data-active={tab === 'needs_you'} role="tab" aria-selected={tab === 'needs_you'}>
             Needs you
-            {counts.needs_you.count > 0 && <span className="ml-1 opacity-70">{counts.needs_you.count}</span>}
+            {counts.needs_you.count > 0 && <span className="ml-1">{counts.needs_you.count}</span>}
           </button>
           <button type="button" onClick={() => setTab('updates')} className="deft-pill" data-active={tab === 'updates'} role="tab" aria-selected={tab === 'updates'}>
             Updates
-            {counts.updates.count > 0 && <span className="ml-1 opacity-70">{counts.updates.count}</span>}
+            {counts.updates.count > 0 && <span className="ml-1">{counts.updates.count}</span>}
           </button>
           <span className="mx-0.5 h-5 w-px shrink-0" style={{ background: 'var(--border)' }} />
           <button type="button" onClick={() => setTab('activity')} className="deft-pill inline-flex items-center gap-1.5" data-active={tab === 'activity'} role="tab" aria-selected={tab === 'activity'}>
@@ -199,7 +230,7 @@ export default function InboxPage() {
               Try again
             </button>
           </div>
-        ) : items.length === 0 && failedApprovals.length === 0 && (tab !== 'activity' || historicIntents.length === 0) ? (
+        ) : items.length === 0 && failedApprovals.length === 0 && droppedRequests.length === 0 && (tab !== 'activity' || historicIntents.length === 0) ? (
           <div className="flex flex-col items-center gap-2 rounded-lg border border-dashed py-12 text-center" style={{ borderColor: 'var(--border)', color: 'var(--muted)' }}>
             {tab === 'needs_you' ? <CheckCircle2 size={22} strokeWidth={1.5} /> : <InboxIcon size={22} strokeWidth={1.5} />}
             <p className="text-[13px]">{tab === 'needs_you' ? "Nothing is waiting on you." : tab === 'updates' ? "You're caught up." : 'No activity receipts yet.'}</p>
@@ -210,6 +241,10 @@ export default function InboxPage() {
               <div key={action.id} className="mb-3">
                 <AgentActionCard action={action} onApprove={() => undefined} onReject={() => undefined} />
               </div>
+            ))}
+            {droppedRequests.map(({ requestId, message }) => (
+              <ClosedAccessRequest key={`closed-request:${requestId}`} message={message}
+                onOk={() => { closedRequests.dismiss(requestId); void refresh(); }} />
             ))}
             {items.map((item) => {
               if (item.kind === 'approval' && item.approval) {
@@ -251,6 +286,14 @@ export default function InboxPage() {
                 <AttentionRow
                   key={item.id}
                   item={item}
+                  {...(item.source_type === 'document_access_request' ? {
+                    display: accessRequestRow(item, names),
+                    actions: <AccessRequestActions item={item} closedMessage={closedRequests.closedMessageFor(accessRequestIdOf(item))}
+                      onClosed={(requestId, message) => closedRequests.markClosed(requestId, message, tab)}
+                      onDone={() => { closedRequests.dismiss(accessRequestIdOf(item)); void refresh(); }} />,
+                  } : item.kind === 'document_shared' ? {
+                    display: sharedWithYouRow(item, names, chats) ?? undefined,
+                  } : {})}
                   onSeen={() => { void markSeen(item.id); }}
                   onAcknowledge={() => { void acknowledge(item.id); }}
                   onResolve={() => { void resolve(item.id); }}

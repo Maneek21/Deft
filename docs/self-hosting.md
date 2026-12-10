@@ -1187,15 +1187,16 @@ review before correcting rows by hand.
 
 ## Optional web app installation and message previews
 
-Both features default off; the disabled manifest endpoint serves an empty
-manifest with no installation metadata. For a source build, set
+Official prebuilt release images enable `NEXT_PUBLIC_FEATURE_WEB_APP_INSTALL=true`.
+Source builds and `PUSH_MESSAGE_PREVIEWS_ENABLED` default off; when web app
+installation is off, the manifest endpoint serves an empty manifest with no
+installation metadata. For a source build, set
 `NEXT_PUBLIC_FEATURE_WEB_APP_INSTALL=true` before building (Compose forwards it
 as a build argument). This adds the standalone manifest, square app icons and
-an iPhone Safari hint: tap Share, then Add to Home Screen. Prebuilt images must
-have this build-time flag enabled by their publisher. Installation is optional;
-the app still requires a network connection. Phones need HTTPS; localhost is
-sufficient for desktop development. The icons reuse the existing Deft logo;
-the maskable variant keeps it within the central safe circle.
+an iPhone Safari hint: tap Share, then Add to Home Screen. Installation is
+optional; the app still requires a network connection. Phones need HTTPS;
+localhost is sufficient for desktop development. The icons reuse the existing
+Deft logo; the maskable variant keeps it within the central safe circle.
 
 Set `PUSH_MESSAGE_PREVIEWS_ENABLED=true` at API startup to include a sender and
 up to 100 characters of plain chat text in browser notifications. This changes
