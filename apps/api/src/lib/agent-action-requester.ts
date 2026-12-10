@@ -72,9 +72,11 @@ function timestampText(value: Date | string): string {
 /**
  * The requester of each row, by action id: `actionRequesterIdSql` evaluated
  * over the given rows in one query, whatever their number. The rows need not
- * be committed.
+ * be committed. Pass the caller's transaction as `executor` to read on its
+ * connection rather than take a second one from the pool.
  */
-export async function loadActionRequesterIds(rows: readonly RequesterActionRow[]): Promise<Map<string, string>> {
+export async function loadActionRequesterIds(rows: readonly RequesterActionRow[],
+  executor: Pick<typeof db, 'execute'> = db): Promise<Map<string, string>> {
   const requesters = new Map<string, string>();
   if (rows.length === 0) return requesters;
   const unique = [...new Map(rows.map((row) => [row.id, row])).values()];
@@ -90,7 +92,7 @@ export async function loadActionRequesterIds(rows: readonly RequesterActionRow[]
     channel_event_id: row.channel_event_id,
     created_at: timestampText(row.created_at),
   })));
-  const result = await db.execute(sql`SELECT requester_row.id, ${actionRequesterIdSql('requester_row')} AS requester_id
+  const result = await executor.execute(sql`SELECT requester_row.id, ${actionRequesterIdSql('requester_row')} AS requester_id
     FROM jsonb_to_recordset(${input}::jsonb) AS requester_row(
       id text, org_id text, user_id text, source text, params jsonb,
       message_id text, agent_employee_id text, conversation_id text, channel_event_id text, created_at timestamp
