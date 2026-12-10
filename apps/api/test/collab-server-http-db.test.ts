@@ -783,7 +783,7 @@ test('a frame after token expiry closes with 4401', { skip: !url && SKIP }, asyn
 // ---------------------------------------------------------------------------
 // The switch, a paused install, upgrades
 
-test('DEFT_DOCUMENTS_LIVE=off refuses /collab with 4503 and GET /api/documents/:id says live: false', { skip: !url && SKIP }, async (t) => {
+test('DEFT_DOCUMENTS_LIVE=off refuses /api/collab and /collab with 4503 and GET /api/documents/:id says live: false', { skip: !url && SKIP }, async (t) => {
   const doc = await fx!.insertDocument({ driveId: fx!.workspaceDriveId, title: 'Live off', json: paragraphs('Read through REST') });
   process.env.DEFT_DOCUMENTS_LIVE = 'off';
   t.after(() => { delete process.env.DEFT_DOCUMENTS_LIVE; });
@@ -800,7 +800,7 @@ test('DEFT_DOCUMENTS_LIVE=off refuses /collab with 4503 and GET /api/documents/:
   assert.ok(JSON.stringify(body.document.content_json).includes('Read through REST'));
 });
 
-test('/collab is refused while paused', { skip: !url && SKIP }, async (t) => {
+test('/api/collab and /collab are refused while paused', { skip: !url && SKIP }, async (t) => {
   _setPausedStartForTest(true);
   t.after(() => _setPausedStartForTest(false));
   for (const path of [srv!.url, srv!.legacyUrl]) {
@@ -811,7 +811,7 @@ test('/collab is refused while paused', { skip: !url && SKIP }, async (t) => {
   }
 });
 
-test('a /collab upgrade from another origin is refused', { skip: !url && SKIP }, async (t) => {
+test('a live-editing upgrade from another origin is refused on /api/collab and /collab', { skip: !url && SKIP }, async (t) => {
   const saved = { hosted: process.env.DEFT_HOSTED, app: process.env.NEXT_PUBLIC_APP_URL };
   process.env.DEFT_HOSTED = 'true';
   process.env.NEXT_PUBLIC_APP_URL = 'https://app.collab.test';
@@ -830,7 +830,7 @@ test('a /collab upgrade from another origin is refused', { skip: !url && SKIP },
 });
 
 test('an upgrade on an unknown path is ended, and Socket.io still connects', { skip: !url && SKIP }, async (t) => {
-  for (const path of ['/elsewhere', '/api', '/api/collab/x', '/api/collabs', '/collab/x', '/api/socket.io/']) {
+  for (const path of ['/elsewhere', '/api', '/api/collab/', '/api/collab/x', '/api/collabs', '/collab/x', '/api/socket.io/']) {
     const started = Date.now();
     const raw = rawCollab(`ws://127.0.0.1:${srv!.port}${path}`);
     t.after(() => raw.ws.terminate());

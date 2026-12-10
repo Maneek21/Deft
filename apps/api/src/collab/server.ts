@@ -1,4 +1,4 @@
-// The live-editing server (plan Task F7): Hocuspocus 4.9 at /collab inside
+// The live-editing server (plan Task F7): Hocuspocus 4.9 at /api/collab (and /collab) inside
 // the API process, on crossws's Node adapter (the one Hocuspocus's own Server
 // uses). One WebSocket carries one document, `doc:<documentId>`.
 //
