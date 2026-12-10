@@ -841,10 +841,17 @@ test('H2-21: JSON-RPC tools/call checks the setting before an accepted channel e
       assert.match(rest.text, /Tool 'record_progress' is disabled for this agent employee/);
       const rpc = await callJsonRpc(build, 'record_progress', { task_id: randomUUID(), note: 'x' });
       assert.match(JSON.stringify(rpc.body), /Tool 'record_progress' is disabled for this agent employee/);
-      // Positive control: the allowed tool still posts.
+      // The started event is live: an allowed tool meets it after the setting check.
+      const held = await callJsonRpc(build, 'send_message', { target: { space_id: deploys }, content: tag('rpc held') });
+      assert.match(JSON.stringify(held.body), /The active Agent Channel source is no longer accessible/);
+      // Positive control: with no started event, the allowed tool posts over JSON-RPC.
+      await db.delete(agentChannelDeliveryAttempts).where(eq(agentChannelDeliveryAttempts.event_id, event.id));
       const content = tag('rpc allowed');
       const ok = await callJsonRpc(build, 'send_message', { target: { space_id: deploys }, content });
-      assert.doesNotMatch(JSON.stringify(ok.body), /disabled/);
+      assert.equal(ok.status, 200, JSON.stringify(ok.body));
+      assert.equal(ok.body.error, undefined, JSON.stringify(ok.body));
+      assert.notEqual(ok.body.result?.isError, true, JSON.stringify(ok.body));
+      assert.equal((await postedIn(deploys, content)).length, 1);
     });
   } finally {
     await db.delete(agentChannelDeliveryAttempts).where(eq(agentChannelDeliveryAttempts.event_id, event.id));
