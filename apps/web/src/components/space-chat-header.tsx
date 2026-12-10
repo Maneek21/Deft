@@ -3,11 +3,15 @@
 // The chat header (DOCS-UI polish2 D1): the channel name, the Chat and Docs
 // tabs and the channel's actions.
 // - On a desktop (md and up) it is one row, as before: the name, the topic, the
-//   tabs, then pins, members, mute, the huddle slot, Catch Up and Knowledge.
+//   tabs, then pins, members, the notification level, the huddle slot, Catch Up
+//   and Knowledge.
 // - On a phone nothing may clip. The first row is the name and three 44 px
-//   icon actions: Catch up, Knowledge and "More" (a menu with Members and
-//   Mute). The Chat and Docs tabs take their own row under the name.
-// The pins, members and mute pills sit in a wrapper that hides on a phone: a
+//   icon actions: Catch up, Knowledge and "More" (a menu with Members and the
+//   notification level). The Chat and Docs tabs take their own row under the
+//   name.
+// The notification level (#769) is how this channel notifies this person: All
+// messages, Direct mentions only, or Mute.
+// The pins, members and level pills sit in a wrapper that hides on a phone: a
 // `.deft-pill` sets its own display (globals.css, outside the Tailwind layers),
 // so `hidden` on the pill itself never hid it.
 
@@ -16,6 +20,9 @@ import { Bell, BellOff, BookOpen, Hash, MoreHorizontal, Pin, Sparkles, Users } f
 import { AppMenu } from './overlay-primitives';
 
 export type ChatTab = 'chat' | 'docs';
+export type NotifyLevel = 'all' | 'mentions' | 'nothing';
+
+const NOTIFY_LEVELS: ReadonlyArray<readonly [NotifyLevel, string]> = [['all', 'All messages'], ['mentions', 'Direct mentions only'], ['nothing', 'Mute']];
 
 export type SpaceChatHeaderProps = {
   isDm: boolean;
@@ -32,8 +39,9 @@ export type SpaceChatHeaderProps = {
   pinCount: number;
   memberCount: number;
   onMembers: () => void;
-  isMuted: boolean;
-  onToggleMute: () => void;
+  /** How this channel notifies this person; "nothing" is Mute. */
+  notifyLevel: NotifyLevel;
+  onNotifyLevel: (level: NotifyLevel) => void;
   /** The huddle button, when huddles are on. */
   huddle?: ReactNode;
   recapLoading: boolean;
@@ -43,11 +51,12 @@ export type SpaceChatHeaderProps = {
 };
 
 export function SpaceChatHeader({
-  isDm, name, renameInput, onStartRename, topic, spaceDescription, activeTab, onTab, pinCount, memberCount, onMembers, isMuted, onToggleMute, huddle,
+  isDm, name, renameInput, onStartRename, topic, spaceDescription, activeTab, onTab, pinCount, memberCount, onMembers, notifyLevel, onNotifyLevel, huddle,
   recapLoading, onCatchUp, showKnowledge, onToggleKnowledge,
 }: SpaceChatHeaderProps) {
   const moreRef = useRef<HTMLButtonElement>(null);
   const [moreOpen, setMoreOpen] = useState(false);
+  const isMuted = notifyLevel === 'nothing';
   return (
     <>
       {/* Row 1: channel name + topic + tabs (desktop) + actions. On a phone the tabs wrap to their own row. */}
@@ -104,7 +113,7 @@ export function SpaceChatHeader({
         {/* Spacer (desktop: the name keeps its own width) */}
         <div className="hidden flex-1 md:block" />
 
-        {/* Pins, members and mute: desktop only; on a phone they are in "More". */}
+        {/* Pins, members and the notification level: desktop only; on a phone they are in "More". */}
         <div data-desktop-actions="" className="hidden flex-shrink-0 items-center gap-1.5 md:flex">
           {pinCount > 0 && (
             <button className="deft-pill items-center gap-1"
@@ -126,15 +135,19 @@ export function SpaceChatHeader({
             <span>{memberCount}</span>
           </button>
 
-          {/* Mute toggle */}
-          <button
-            onClick={onToggleMute}
-            className="deft-pill deft-pill-icon items-center justify-center"
-            style={{ color: isMuted ? 'var(--status-red)' : 'var(--on-surface-variant)' }}
-            title={isMuted ? 'Unmute channel' : 'Mute channel'}
-          >
+          {/* Notification level */}
+          <label data-muted={isMuted ? 'true' : undefined} className="deft-pill items-center gap-1"
+            style={{ color: isMuted ? 'var(--status-red)' : 'var(--on-surface-variant)' }}>
             {isMuted ? <BellOff size={14} strokeWidth={1.5} /> : <Bell size={14} strokeWidth={1.5} />}
-          </button>
+            <select
+              aria-label={`Notifications for ${isDm ? name : `#${name}`}`}
+              value={notifyLevel}
+              onChange={(event) => onNotifyLevel(event.target.value as NotifyLevel)}
+              className="bg-transparent text-xs outline-none"
+            >
+              {NOTIFY_LEVELS.map(([level, label]) => <option key={level} value={level}>{label}</option>)}
+            </select>
+          </label>
         </div>
 
         <div className="flex flex-shrink-0 items-center gap-1.5">
@@ -167,7 +180,7 @@ export function SpaceChatHeader({
             <BookOpen size={14} strokeWidth={1.5} />
           </button>
 
-          {/* More (phone only): members and mute */}
+          {/* More (phone only): members and the notification level */}
           <div className="md:hidden">
             <button
               ref={moreRef}
@@ -188,11 +201,9 @@ export function SpaceChatHeader({
               ariaLabel="Channel actions"
               items={[
                 { label: `Members (${memberCount})`, icon: <Users size={14} strokeWidth={1.5} />, onSelect: onMembers },
-                {
-                  label: isMuted ? 'Unmute channel' : 'Mute channel',
-                  icon: isMuted ? <Bell size={14} strokeWidth={1.5} /> : <BellOff size={14} strokeWidth={1.5} />,
-                  onSelect: onToggleMute,
-                },
+                ...NOTIFY_LEVELS.map(([level, label], index) => ({
+                  label, checked: notifyLevel === level, separatorBefore: index === 0, onSelect: () => onNotifyLevel(level),
+                })),
               ]}
             />
           </div>

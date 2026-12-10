@@ -48,7 +48,7 @@ import {
   Sparkles,
 } from 'lucide-react';
 import { formatMessageTime, formatDayLabel, isSameDay, formatTimeWithSenderZone } from '@/lib/time';
-import { SpaceChatHeader } from './space-chat-header';
+import { SpaceChatHeader, type NotifyLevel } from './space-chat-header';
 import { EmojiPicker } from './emoji-picker';
 import { FileDropZone, useFileUpload, UploadProgress } from './file-upload';
 import { Lightbox } from './lightbox';
@@ -632,7 +632,7 @@ export function SpaceChat({
   const [quotedMessage, setQuotedMessage] = useState<{ userName: string; content: string } | null>(null);
   const [profileCard, setProfileCard] = useState<{ userId: string; rect: { top: number; left: number; bottom: number } } | null>(null);
   const [isMuted, setIsMuted] = useState(false);
-  const [notifyLevel, setNotifyLevel] = useState('all');
+  const [notifyLevel, setNotifyLevel] = useState<NotifyLevel>('all');
   // Mirror mute state to the slash-menu's chat-mute-toggle command so its
   // label + dispatched action match what the user actually expects.
   useEffect(() => { setCurrentSpaceMuted(isMuted); }, [isMuted]);
@@ -1514,11 +1514,12 @@ export function SpaceChat({
             pinCount={pinCount}
             memberCount={memberCount}
             onMembers={() => setShowMembers(true)}
-            isMuted={isMuted}
-            onToggleMute={() => {
-              const newMuted = !isMuted;
-              setIsMuted(newMuted);
-              void api.patch(`/api/spaces/${spaceId}/mute`, { muted: newMuted });
+            notifyLevel={notifyLevel}
+            onNotifyLevel={(level) => {
+              setNotifyLevel(level);
+              setIsMuted(level === 'nothing');
+              // "nothing" mutes the channel (is_muted), as PATCH /mute does.
+              void api.patch(`/api/spaces/${spaceId}/notification-level`, { level }).catch(() => undefined).then(() => refreshSpaces());
             }}
             huddle={HUDDLES_ENABLED ? (() => {
               const inThisHuddle = huddleSpaceId === spaceId;
