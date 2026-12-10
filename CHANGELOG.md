@@ -28,7 +28,7 @@ Upgrading runs two database upgrades, `0.3.0-preview.160` and
 
 - Add files in drives: upload, previews and versions (upgrade `0.3.0-preview.160`, #708).
 - Add Drive Home with Favourites, Recent (including files) and Shared with me (upgrade `0.3.0-preview.163`, #710).
-- Add document import and export for Word, PDF, Markdown and Notion (#707).
+- Add document import (Word, Markdown, HTML and Notion) and export (Word, Markdown, and PDF through print) (#707).
 
 ### Chat
 
@@ -58,7 +58,7 @@ Upgrading runs two database upgrades, `0.3.0-preview.160` and
 - Check page visibility before agent wiki updates and links (#815).
 - Make a space page follow its space's membership, for its author too, and apply the same rule in mentions, `wiki_update` and MCP `memory_update` (#734, #743, #739).
 - Make workspace rules admin-only, require approval for note-to-wiki, and show Inbox mentions as plain text (#713).
-- Require https OAuth redirect URIs, or http on loopback, and rate-limit each OAuth endpoint separately (#730, #740).
+- Require https OAuth redirect URIs, or http on loopback, and give OAuth registration and token requests separate rate limits (#730, #740).
 - Add request size limits on webhook, upload and clip routes (#745).
 
 ### Fixes
@@ -69,8 +69,8 @@ Upgrading runs two database upgrades, `0.3.0-preview.160` and
 - Skip reversed decisions during the daily wiki-lint decay (#732).
 - Create onboarding state idempotently (#797).
 - Fix the status emoji field, phone menu spacing and the Browser notifications card's control sizes (#799, #723).
-- Update the tutorial version stamp and the MCP access default (#819).
-- Make two API test groups wait for settled state (#816, #821).
+- Update the tutorial version stamp and the tutorials' description of the default MCP access level (#819).
+- Wait for database lock state in the MCP document tool concurrency test (#816), and update the bulk import tests for web-only personal approval and settled web failures (#821).
 
 ## [0.3.0-preview.165] — 2026-12-10 (prerelease)
 
