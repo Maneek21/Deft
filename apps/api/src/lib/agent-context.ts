@@ -42,6 +42,7 @@ import { holdDocumentToolResponse, type DocumentRef, type WithheldRef } from './
 import { guardedSpaceIdSql } from './wiki-provenance.js';
 import { capabilityService } from './capability-service.js';
 import { eq, and, ilike, desc, sql, lt, gte, inArray, or } from 'drizzle-orm';
+import { messageAuthorForAgents } from './message-author-for-agents.js';
 import { resolveReadableRoom, retrieveContext, retrievedWikiAudienceCondition } from './retrieve-context.js';
 import { publicSpaceVisibleSql, readableSpaceSql } from './space-visibility.js';
 import { escapeSearchLike } from './search-like.js';
@@ -538,7 +539,7 @@ async function executeToolCallFor(
         .select({
           id: messages.id,
           content: messages.content,
-          user_name: users.name,
+          user_name: messageAuthorForAgents,
           space_id: messages.space_id,
           created_at: messages.created_at,
         })
@@ -1716,7 +1717,7 @@ async function executeToolCallFor(
         .select({
           id: messages.id,
           content: messages.content,
-          user_name: users.name,
+          user_name: messageAuthorForAgents,
           space_id: messages.space_id,
           created_at: messages.created_at,
         })

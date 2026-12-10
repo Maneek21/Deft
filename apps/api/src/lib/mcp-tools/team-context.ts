@@ -1,4 +1,5 @@
 import { and, count, desc, eq, inArray, ne, or, sql } from 'drizzle-orm';
+import { messageAuthorForAgents } from '../message-author-for-agents.js';
 import {
   agentEmployees,
   icsSubscriptions,
@@ -644,7 +645,7 @@ async function buildTeamWorkContext(access: TeamAccessContext, resources: Array<
             space_id: messages.space_id,
             space_name: spaces.name,
             author_id: messages.user_id,
-            author_name: users.name,
+            author_name: messageAuthorForAgents,
             content: messages.content,
             created_at: messages.created_at,
           })

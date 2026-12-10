@@ -60,14 +60,52 @@ export class HookAllowance {
       return { ok: true };
     }
     this.buckets.set(key, { tokens, at: now });
+    return this.refusal(tokens, perMs);
+  }
+
+  /** The answer take() would give, without taking anything. */
+  peek(key: string, limits: AllowanceLimits = this.limits): AllowanceAnswer {
+    const bucket = this.buckets.get(key);
+    if (!bucket) return { ok: true };
+    const perMs = limits.perMinute / 60_000;
+    const tokens = Math.min(limits.burst, bucket.tokens + Math.max(0, this.now() - bucket.at) * perMs);
+    return tokens >= 1 ? { ok: true } : this.refusal(tokens, perMs);
+  }
+
+  private refusal(tokens: number, perMs: number): AllowanceAnswer {
     return { ok: false, retryAfterSeconds: Math.max(1, Math.ceil((1 - tokens) / perMs / 1000)) };
   }
 
+  /** Full buckets are dropped once there are many; if every one is in use,
+   * the oldest half goes, so the map stays bounded. */
   private prune(now: number, limits: AllowanceLimits) {
     if (this.buckets.size < 10_000) return;
     const perMs = limits.perMinute / 60_000;
     for (const [key, bucket] of this.buckets) {
       if (bucket.tokens + (now - bucket.at) * perMs >= limits.burst) this.buckets.delete(key);
     }
+    if (this.buckets.size < 10_000) return;
+    let drop = this.buckets.size / 2;
+    for (const key of this.buckets.keys()) {
+      if (drop-- <= 0) break;
+      this.buckets.delete(key);
+    }
   }
+}
+
+// ─── the per-IP count ─────────────────────────────────────────────────────
+
+const ipStrikes = new WeakSet<Request>();
+
+/** Marks a request the per-IP limit counts: a failed lookup (unknown id,
+ * wrong token, revoked hook, gone channel) or a raw body over the size
+ * limit. Everything after the token check is limited per hook and per
+ * workspace instead, so a sender shared by many workspaces is never cut off
+ * by one workspace's traffic. */
+export function markChannelHookIpStrike(request: Request): void {
+  ipStrikes.add(request);
+}
+
+export function isChannelHookIpStrike(request: Request): boolean {
+  return ipStrikes.has(request);
 }

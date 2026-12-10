@@ -22,9 +22,11 @@ import {
   channelForHookAdmin,
   checkHookName,
   createChannelHook,
+  drainedHookAnswer,
   findChannelHook,
   hookChannelState,
   listChannelHooks,
+  markChannelHookIpStrike,
   postToChannelHook,
   revokeChannelHook,
   takeChannelHookAllowance,
@@ -93,13 +95,25 @@ publicChannelHookRoutes.post(
   '/:id/:token',
   bodyLimit({
     maxSize: CHANNEL_HOOK_MAX_BODY_BYTES,
-    onError: (c) => c.json({ error: 'Webhook payload too large (max 1MB)', code: 'PAYLOAD_TOO_LARGE' }, 413),
+    onError: (c) => {
+      markChannelHookIpStrike(c.req.raw);
+      return c.json({ error: 'Webhook payload too large (max 1MB)', code: 'PAYLOAD_TOO_LARGE' }, 413);
+    },
   }),
   async (c) => {
     c.header('Cache-Control', 'no-store');
     try {
+      const early = drainedHookAnswer(c.req.param('id'), c.req.param('token'));
+      if (early && !early.ok) {
+        c.header('Retry-After', String(early.retryAfterSeconds));
+        return c.json({ error: 'Webhook rate limit hit.', code: 'RATE_LIMITED' }, 429);
+      }
+
       const hook = await findChannelHook(c.req.param('id'), c.req.param('token'));
-      if (!hook) return c.json({ error: HOOK_NOT_FOUND.error, code: HOOK_NOT_FOUND.code }, 404);
+      if (!hook) {
+        markChannelHookIpStrike(c.req.raw);
+        return c.json({ error: HOOK_NOT_FOUND.error, code: HOOK_NOT_FOUND.code }, 404);
+      }
 
       const allowance = takeChannelHookAllowance(hook);
       if (!allowance.ok) {
@@ -108,6 +122,8 @@ publicChannelHookRoutes.post(
       }
 
       const state = await hookChannelState(hook);
+      // A gone channel answers like a wrong token, and counts like one.
+      if (state?.status === 404) markChannelHookIpStrike(c.req.raw);
       if (state) return c.json({ error: (state as { error: string }).error, code: (state as { code: string }).code }, state.status as 404 | 410);
 
       const payload = parsePayload(c.req.header('content-type') ?? '', await c.req.text());

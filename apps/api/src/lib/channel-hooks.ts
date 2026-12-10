@@ -46,11 +46,38 @@ const hookAllowance = new HookAllowance({ perMinute: 60, burst: 20 });
 const orgAllowance = new HookAllowance({ perMinute: 300, burst: 300 });
 
 /** Per hook (after the token check), then per workspace. */
-export function takeChannelHookAllowance(hook: Pick<ChannelHookRow, 'id' | 'org_id'>): AllowanceAnswer {
+export function takeChannelHookAllowance(hook: Pick<ChannelHookRow, 'id' | 'org_id' | 'token_hash'>): AllowanceAnswer {
   const limits = channelHookLimits();
   const perHook = hookAllowance.take(hook.id, { perMinute: limits.hookPerMinute, burst: limits.hookBurst });
-  if (!perHook.ok) return perHook;
+  if (!perHook.ok) {
+    if (drainedHooks.size >= 10_000) drainedHooks.clear();
+    drainedHooks.set(hook.id, hook.token_hash);
+    return perHook;
+  }
   return orgAllowance.take(hook.org_id, { perMinute: limits.orgPerMinute, burst: limits.orgPerMinute });
+}
+
+/** Hooks whose own allowance ran out, with the hash of their token. */
+const drainedHooks = new Map<string, string>();
+
+/**
+ * A hook that has used up its own allowance is answered 429 from memory,
+ * before any database lookup, when the request carries that hook's token.
+ * Only the token's holder could have used the allowance up, and any other
+ * token still gets the ordinary lookup and its one 404. Null means carry on.
+ */
+export function drainedHookAnswer(hookId: string, token: string): AllowanceAnswer | null {
+  const storedHash = drainedHooks.get(hookId);
+  if (storedHash === undefined) return null;
+  const limits = channelHookLimits();
+  const answer = hookAllowance.peek(hookId, { perMinute: limits.hookPerMinute, burst: limits.hookBurst });
+  if (answer.ok) {
+    drainedHooks.delete(hookId);
+    return null;
+  }
+  const given = createHash('sha256').update(token).digest();
+  const stored = /^[0-9a-f]{64}$/.test(storedHash) ? Buffer.from(storedHash, 'hex') : DUMMY_HASH;
+  return timingSafeEqual(stored, given) ? answer : null;
 }
 
 // ─── admin ────────────────────────────────────────────────────────────────
@@ -198,24 +225,26 @@ export async function hookChannelState(hook: Pick<ChannelHookRow, 'org_id' | 'sp
   return null;
 }
 
-/** Converts and stores one post. The insert holds the hook and channel rows
- * FOR SHARE, so a revoke or archive that commits first refuses the post, and
- * one that comes later waits for it. */
+/** Converts and stores one post. The channel row is locked FOR UPDATE
+ * first, as the messages insert trigger locks it anyway (two posts holding it
+ * FOR SHARE and both asking for more would deadlock), then the hook row FOR
+ * SHARE: the same parent-then-child order a channel delete uses. A revoke or
+ * archive that commits first refuses the post; one that comes later waits. */
 export async function postToChannelHook(hook: ChannelHookRow, payload: unknown): Promise<HookPostAnswer> {
   const content = slackPayloadToMarkdown(payload);
   if (content === null) return NO_TEXT;
   if (content.length > MAX_MESSAGE_CONTENT_LENGTH) return { status: 413, ...MESSAGE_TOO_LONG_RESPONSE };
 
   const outcome = await db.transaction(async (tx) => {
+    const channel = await tx.execute(sql`SELECT is_archived FROM spaces
+      WHERE id = ${hook.space_id} AND org_id = ${hook.org_id} AND type IN ('public', 'private')
+      FOR UPDATE`);
+    const [space] = rowsOf<{ is_archived: boolean }>(channel);
+    if (!space) return { answer: HOOK_NOT_FOUND } as const;
     const live = await tx.execute(sql`SELECT id FROM channel_hooks
       WHERE id = ${hook.id} AND org_id = ${hook.org_id} AND space_id = ${hook.space_id} AND revoked_at IS NULL
       FOR SHARE`);
     if (rowsOf(live).length === 0) return { answer: HOOK_NOT_FOUND } as const;
-    const channel = await tx.execute(sql`SELECT is_archived FROM spaces
-      WHERE id = ${hook.space_id} AND org_id = ${hook.org_id} AND type IN ('public', 'private')
-      FOR SHARE`);
-    const [space] = rowsOf<{ is_archived: boolean }>(channel);
-    if (!space) return { answer: HOOK_NOT_FOUND } as const;
     if (space.is_archived) return { answer: CHANNEL_ARCHIVED } as const;
     const [row] = await tx.insert(messages).values({
       org_id: hook.org_id,
