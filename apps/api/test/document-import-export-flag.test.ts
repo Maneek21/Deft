@@ -1,6 +1,8 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
+import { Hono } from 'hono';
 import { docsImportExportEnabled } from '../src/lib/docs-import-export-flag.js';
+import { hideDisabledSpreadsheetsMiddleware } from '../src/lib/sheets-flag.js';
 
 function withEnv(vars: { DEFT_DOCS_IMPORT_EXPORT_ENABLED?: string; NODE_ENV?: string }, fn: () => void) {
   const prevFlag = process.env.DEFT_DOCS_IMPORT_EXPORT_ENABLED;
@@ -54,4 +56,31 @@ test('unrecognized DEFT_DOCS_IMPORT_EXPORT_ENABLED value falls back to NODE_ENV 
   withEnv({ DEFT_DOCS_IMPORT_EXPORT_ENABLED: '', NODE_ENV: 'production' }, () => {
     assert.equal(docsImportExportEnabled(), false);
   });
+});
+
+test('hideDisabledSpreadsheetsMiddleware skips static /capabilities and /import paths when DEFT_SHEETS_ENABLED=false', async () => {
+  const prevSheets = process.env.DEFT_SHEETS_ENABLED;
+  process.env.DEFT_SHEETS_ENABLED = 'false';
+  try {
+    const app = new Hono<{ Variables: { user: { id: string; org_id: string } } }>();
+    app.use('*', async (c, next) => {
+      c.set('user', { id: 'u-1', org_id: 'org-1' });
+      await next();
+    });
+    app.use('/api/documents/:id', hideDisabledSpreadsheetsMiddleware);
+    app.use('/api/documents/:id/*', hideDisabledSpreadsheetsMiddleware);
+    app.get('/api/documents/capabilities', (c) => c.json({ sheets_enabled: false, import_export_enabled: true }));
+    app.post('/api/documents/import', (c) => c.json({ ok: true }, 201));
+
+    const capRes = await app.request('http://localhost/api/documents/capabilities');
+    assert.equal(capRes.status, 200);
+    assert.deepEqual(await capRes.json(), { sheets_enabled: false, import_export_enabled: true });
+
+    const impRes = await app.request('http://localhost/api/documents/import', { method: 'POST' });
+    assert.equal(impRes.status, 201);
+    assert.deepEqual(await impRes.json(), { ok: true });
+  } finally {
+    if (prevSheets === undefined) delete process.env.DEFT_SHEETS_ENABLED;
+    else process.env.DEFT_SHEETS_ENABLED = prevSheets;
+  }
 });

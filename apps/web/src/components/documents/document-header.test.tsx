@@ -172,4 +172,11 @@ test('the ⋯ menu exposes Export items for any reader when exportEnabled is tru
     onExportMarkdown: noop, onExportDocx: noop, onPrintPdf: noop,
   });
   assert.deepEqual(disabled.map((item) => item.label), ['Copy link', 'Move…', 'Save as template', 'Delete']);
+
+  const spreadsheet = documentMenuItems({
+    canEdit: true, isTemplate: false, templateListed: true, isSpreadsheet: true, exportEnabled: true,
+    onCopyLink: noop, onMove: noop, onToggleTemplate: noop, onDelete: noop,
+    onExportMarkdown: noop, onExportDocx: noop, onPrintPdf: noop,
+  });
+  assert.deepEqual(spreadsheet.map((item) => item.label), ['Copy link', 'Move…', 'Save as template', 'Delete']);
 });

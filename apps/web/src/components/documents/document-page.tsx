@@ -416,7 +416,7 @@ export function DocumentPage({ documentId, reviewId = null, commentId = null }: 
     fetchScopedJson,
     { shouldRetryOnError: false, revalidateOnFocus: false },
   );
-  const exportEnabled = capabilities.data?.import_export_enabled === true;
+  const exportEnabled = capabilities.data?.import_export_enabled === true && !isSpreadsheet;
   const [exporting, setExporting] = useState(false);
   const [panel, setPanel] = useState<PanelTab | null>(commentId ? 'comments' : null);
   // Defer the workspace backlinks query until after initial document paint (or
@@ -648,7 +648,7 @@ export function DocumentPage({ documentId, reviewId = null, commentId = null }: 
   };
 
   const exportAs = async (format: DocumentExportFormat) => {
-    if (exporting) return;
+    if (!exportEnabled || exporting) return;
     setExporting(true);
     setMessage({ tone: 'info', text: format === 'docx' ? 'Preparing Word document…' : 'Preparing Markdown export…' });
     try {
@@ -664,6 +664,7 @@ export function DocumentPage({ documentId, reviewId = null, commentId = null }: 
   };
 
   const printPdf = () => {
+    if (!exportEnabled) return;
     void printCurrentDocument();
   };
 
@@ -776,6 +777,7 @@ export function DocumentPage({ documentId, reviewId = null, commentId = null }: 
         presence={presence}
         status={status}
         isTemplate={document.is_template}
+        isSpreadsheet={isSpreadsheet}
         exportEnabled={exportEnabled}
         onHistory={() => {
           // While a review hides the right panel, History closes the review and shows History (final review M7), so

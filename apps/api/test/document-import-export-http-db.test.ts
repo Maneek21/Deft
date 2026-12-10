@@ -196,7 +196,9 @@ test('feature flag disables /capabilities, /export, and /import with 404 FEATURE
   try {
     const capRes = await fx!.request(fx!.people.member, 'GET', '/api/documents/capabilities');
     assert.equal(capRes.status, 200);
-    assert.deepEqual(await capRes.json(), { import_export_enabled: false });
+    const capOff = (await capRes.json()) as { import_export_enabled?: boolean; sheets_enabled?: boolean };
+    assert.equal(capOff.import_export_enabled, false);
+    assert.equal(typeof capOff.sheets_enabled, 'boolean');
 
     const expRes = await fx!.request(fx!.people.member, 'GET', `/api/documents/${docId}/export?format=markdown`);
     assert.equal(expRes.status, 404);
@@ -211,7 +213,72 @@ test('feature flag disables /capabilities, /export, and /import with 404 FEATURE
 
   const capOn = await fx!.request(fx!.people.member, 'GET', '/api/documents/capabilities');
   assert.equal(capOn.status, 200);
-  assert.deepEqual(await capOn.json(), { import_export_enabled: true });
+  const capOnBody = (await capOn.json()) as { import_export_enabled?: boolean; sheets_enabled?: boolean };
+  assert.equal(capOnBody.import_export_enabled, true);
+  assert.equal(typeof capOnBody.sheets_enabled, 'boolean');
+});
+
+test('export API refuses spreadsheets with 400 WRONG_DOCUMENT_KIND for markdown and docx', { skip: !url && SKIP }, async () => {
+  const prevSheets = process.env.DEFT_SHEETS_ENABLED;
+  process.env.DEFT_SHEETS_ENABLED = 'true';
+  try {
+    const driveId = await fx!.insertDrive({ kind: 'private', name: 'Sheets Export Guard Drive' });
+    await fx!.addDriveMember(driveId, { user: fx!.people.member }, 'full');
+    const stranger = await fx!.addPerson();
+
+    const createRes = await fx!.request(fx!.people.member, 'POST', '/api/documents', {
+      drive_id: driveId,
+      kind: 'spreadsheet',
+      title: 'Q4 Forecast',
+    });
+    assert.equal(createRes.status, 201, await createRes.clone().text());
+    const sheetId = ((await createRes.json()) as { document: { id: string } }).document.id;
+
+    for (const format of ['markdown', 'docx'] as const) {
+      const res = await fx!.request(fx!.people.member, 'GET', `/api/documents/${sheetId}/export?format=${format}`);
+      assert.equal(res.status, 400);
+      const body = (await res.json()) as { code?: string; error?: string };
+      assert.equal(body.code, 'WRONG_DOCUMENT_KIND');
+      assert.match(body.error ?? '', /CSV export/i);
+    }
+
+    // Unauthorized caller still receives 404 (no existence leak).
+    const denied = await fx!.request(stranger, 'GET', `/api/documents/${sheetId}/export?format=markdown`);
+    assert.equal(denied.status, 404);
+  } finally {
+    if (prevSheets === undefined) delete process.env.DEFT_SHEETS_ENABLED;
+    else process.env.DEFT_SHEETS_ENABLED = prevSheets;
+  }
+});
+
+test('with DEFT_SHEETS_ENABLED=false, /capabilities answers sheets_enabled false and POST /import still works', { skip: !url && SKIP }, async () => {
+  const prevSheets = process.env.DEFT_SHEETS_ENABLED;
+  const prevImpex = process.env.DEFT_DOCS_IMPORT_EXPORT_ENABLED;
+  process.env.DEFT_SHEETS_ENABLED = 'false';
+  process.env.DEFT_DOCS_IMPORT_EXPORT_ENABLED = 'true';
+  try {
+    const driveId = await fx!.insertDrive({ kind: 'private', name: 'Sheets Off Import Drive' });
+    await fx!.addDriveMember(driveId, { user: fx!.people.member }, 'edit');
+
+    const capRes = await fx!.request(fx!.people.member, 'GET', '/api/documents/capabilities');
+    assert.equal(capRes.status, 200);
+    assert.deepEqual(await capRes.json(), { sheets_enabled: false, import_export_enabled: true });
+
+    const impRes = await postImportRaw(
+      fx!.people.member,
+      `filename=sheets-off-note.md&drive_id=${driveId}`,
+      '# Works with Sheets off\n\nStill imports cleanly.\n',
+    );
+    assert.equal(impRes.status, 201, await impRes.clone().text());
+    const payload = (await impRes.json()) as { import: { documents: Array<{ id: string; title: string }> } };
+    assert.equal(payload.import.documents.length, 1);
+    assert.equal(payload.import.documents[0]?.title, 'Works with Sheets off');
+  } finally {
+    if (prevSheets === undefined) delete process.env.DEFT_SHEETS_ENABLED;
+    else process.env.DEFT_SHEETS_ENABLED = prevSheets;
+    if (prevImpex === undefined) delete process.env.DEFT_DOCS_IMPORT_EXPORT_ENABLED;
+    else process.env.DEFT_DOCS_IMPORT_EXPORT_ENABLED = prevImpex;
+  }
 });
 
 // ── 2. Export access control, current-only safety, blocked/tampered attachments

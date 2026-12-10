@@ -176,11 +176,12 @@ export function templateSavedMessage(driveKind: string | null): string {
  */
 export function documentMenuItems(i: {
   canEdit: boolean; isTemplate: boolean; templateListed: boolean;
+  isSpreadsheet?: boolean;
   exportEnabled?: boolean;
   onCopyLink(): void; onMove(): void; onToggleTemplate(): void; onDelete(): void;
   onExportMarkdown?: () => void; onExportDocx?: () => void; onPrintPdf?: () => void;
 }): AppMenuItem[] {
-  const exportItems: AppMenuItem[] = i.exportEnabled
+  const exportItems: AppMenuItem[] = i.exportEnabled && !i.isSpreadsheet
     ? [
       ...(i.onExportMarkdown ? [{ label: 'Export as Markdown', icon: <Download size={14} />, onSelect: i.onExportMarkdown, separatorBefore: true }] : []),
       ...(i.onExportDocx ? [{ label: 'Export as Word (.docx)', icon: <FileDown size={14} />, onSelect: i.onExportDocx }] : []),
@@ -201,7 +202,7 @@ export function documentMenuItems(i: {
 }
 
 export function DocumentHeader({
-  title, breadcrumb, role, guest, driveKind, presence, status, isTemplate, exportEnabled = false,
+  title, breadcrumb, role, guest, driveKind, presence, status, isTemplate, isSpreadsheet = false, exportEnabled = false,
   onHistory, onComments, onShare, onCopyLink, onMove, onToggleTemplate, onDelete,
   onExportMarkdown, onExportDocx, onPrintPdf,
 }: {
@@ -216,6 +217,8 @@ export function DocumentHeader({
   status: CollabStatus | null;
   /** The document is marked as a template (`is_template`): the menu offers "Remove from templates". */
   isTemplate: boolean;
+  /** Spreadsheets use their own CSV export rather than Word/PDF/Markdown document export. */
+  isSpreadsheet?: boolean;
   /** True when DEFT_DOCS_IMPORT_EXPORT_ENABLED is active on the server. */
   exportEnabled?: boolean;
   onHistory: () => void;
@@ -236,7 +239,7 @@ export function DocumentHeader({
   const history = canSeeHistory(role, guest);
   const word = statusWord(status);
   const items = documentMenuItems({
-    canEdit, isTemplate, templateListed: templatesListedIn(driveKind), exportEnabled,
+    canEdit, isTemplate, templateListed: templatesListedIn(driveKind), isSpreadsheet, exportEnabled,
     onCopyLink, onMove, onToggleTemplate, onDelete, onExportMarkdown, onExportDocx, onPrintPdf,
   });
   // The shared buttons (U1): 30 px on a desktop, at least 44×44 on touch and below 720 px.

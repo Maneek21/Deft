@@ -622,11 +622,18 @@ export async function exportDocument(input: ExportDocumentInput): Promise<Export
   const roleBefore = await documentRoleFor(userId, orgId, documentId);
   if (!roleBefore) throw notFound();
 
-  const [meta] = await db.select({ title: documents.title })
+  const [meta] = await db.select({ title: documents.title, kind: documents.kind })
     .from(documents)
     .where(and(eq(documents.id, documentId), eq(documents.org_id, orgId), eq(documents.is_deleted, false)))
     .limit(1);
   if (!meta) throw notFound();
+  if (meta.kind === 'spreadsheet') {
+    throw new DocumentRefusal(
+      400,
+      'WRONG_DOCUMENT_KIND',
+      'Spreadsheets cannot be exported as Word or Markdown. Use CSV export instead.',
+    );
+  }
 
   const runExport = async (): Promise<ExportedDocument> => {
     const currentJson = await currentDocumentJson(orgId, documentId);
