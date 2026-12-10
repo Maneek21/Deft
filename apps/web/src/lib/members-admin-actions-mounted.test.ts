@@ -79,7 +79,11 @@ createRoot(document.getElementById('root')).render(createElement(AuthProvider, n
   try {
     const tab = await browser.newPage();
     tab.setDefaultTimeout(6000);
-    await tab.route('**/*', (route: any) => {
+    // The page asks for the directory twice: on mount, and again once it knows
+    // the viewer is an admin. Each answer selects the first member. Here the
+    // first answer is slow, as on a busy runner, so it lands after the second.
+    let directoryCalls = 0;
+    await tab.route('**/*', async (route: any) => {
       const url = new URL(route.request().url());
       const json = (body: unknown) => route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify(body) });
       if (url.origin !== 'http://127.0.0.1') return route.abort();
@@ -87,7 +91,11 @@ createRoot(document.getElementById('root')).render(createElement(AuthProvider, n
       if (url.pathname === '/api/auth/me') {
         return json({ user: { id: 'viewer', name: 'Viewer', email: 'viewer@example.test', timezone: 'UTC', role: viewerRole }, org: { id: 'org', name: 'Org', slug: 'org' } });
       }
-      if (url.pathname === '/api/members/directory') return json({ members: MEMBERS, invites: [], summary: { active: 2, pending: 0, inactive: 0, agents: 1 } });
+      if (url.pathname === '/api/members/directory') {
+        directoryCalls += 1;
+        if (directoryCalls === 1) await new Promise((resolve) => setTimeout(resolve, 400));
+        return json({ members: MEMBERS, invites: [], summary: { active: 2, pending: 0, inactive: 0, agents: 1 } });
+      }
       if (url.pathname === '/api/members/seats') return json({ hosted: false });
       const detail = /^\/api\/members\/([^/]+)\/detail$/.exec(url.pathname);
       if (detail) {
