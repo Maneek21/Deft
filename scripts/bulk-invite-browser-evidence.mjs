@@ -299,7 +299,7 @@ try {
     await page.getByTestId('open-bulk-invite-btn').click();
     await page.getByTestId('bulk-invite-textarea').waitFor({ state: 'visible', timeout: 10_000 });
     const fiveAddressesWithDup = [
-      'BEN@northstar.example, not-an-email',
+      'BEN@northstar.example; not-an-email',
       'maya@northstar.example   omar@northstar.example',
       'priya@northstar.example',
       'MAYA@northstar.example',
@@ -359,14 +359,19 @@ try {
     await hold(page, 3000);
     await shot(page, '03-confirm-fits-seats');
 
-    // Simulate a concurrent admin taking 1 seat mid-send right after ben@northstar.example returns 409 ALREADY_MEMBER,
-    // so maya@northstar.example takes the last seat (201) and omar@northstar.example hits real server 409 SEAT_LIMIT_REACHED.
+    // Known active member ben@northstar.example is skipped client-side (0 POSTs).
+    // Simulate a concurrent admin taking the last remaining seat right after maya@northstar.example succeeds (3/4 -> 4/4),
+    // so omar@northstar.example hits real server 409 SEAT_LIMIT_REACHED.
     let raceTriggered = false;
+    let benPosted = false;
     await page.route('**/api/members/invite', async (route) => {
       const req = route.request();
       const postData = req.postDataJSON?.() ?? {};
+      if (typeof postData.email === 'string' && postData.email.toLowerCase() === 'ben@northstar.example') {
+        benPosted = true;
+      }
       const response = await route.fetch();
-      if (!raceTriggered && postData.email === 'ben@northstar.example') {
+      if (!raceTriggered && postData.email === 'maya@northstar.example') {
         raceTriggered = true;
         const raceRes = await fetch(`${apiBase}/api/members/invite`, {
           method: 'POST',
@@ -385,6 +390,8 @@ try {
     await page.getByTestId('bulk-invite-results').waitFor({ state: 'visible', timeout: 15_000 });
     await page.getByText(/^Done:/).waitFor({ state: 'visible', timeout: 20_000 });
     await page.unroute('**/api/members/invite');
+    assert.equal(benPosted, false, 'Known active member ben@northstar.example must be skipped client-side with 0 POSTs');
+    assert.equal(raceTriggered, true, 'Concurrent seat race must have triggered mid-send');
 
     const benText = await page.getByTestId('bulk-invite-row-ben@northstar.example').innerText();
     const badText = await page.getByTestId('bulk-invite-row-not-an-email').innerText();
