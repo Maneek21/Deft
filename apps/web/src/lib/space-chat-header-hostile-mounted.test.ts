@@ -198,8 +198,9 @@ const response = value => new Response(JSON.stringify(value), { headers: { 'cont
 const requests = [];
 window.__fixture = {
   requests, hold: false,
-  get: async url => response(url === '/api/spaces' ? snapshot() : url.startsWith('/api/messages/') ? { messages: [], next_cursor: null } : []),
-  patch: (url, body) => new Promise(resolve => {
+  offline: false,
+  get: async url => { if (window.__fixture.offline) throw new TypeError('Failed to fetch'); return response(url === '/api/spaces' ? snapshot() : url.startsWith('/api/messages/') ? { messages: [], next_cursor: null } : []); },
+  patch: (url, body) => window.__fixture.offline ? Promise.reject(new TypeError('Failed to fetch')) : new Promise(resolve => {
     const request = { url, body, done: false, release() {
       if (request.done) throw new Error('request already released');
       request.done = true;
@@ -219,7 +220,7 @@ function Harness() {
   const [spaces, setSpaces] = useState(snapshot);
   const [id, setId] = useState('cedar');
   const [generation, setGeneration] = useState(0);
-  const refreshSpaces = () => { window.__refreshes = (window.__refreshes || 0) + 1; return window.__fixture.get('/api/spaces').then(r => r.json()).then(setSpaces); };
+  const refreshSpaces = () => { window.__refreshes = (window.__refreshes || 0) + 1; return window.__fixture.get('/api/spaces').then(r => r.json()).then(setSpaces, () => { window.__refreshFailed = true; }); };
   const current = spaces.find(s => s.id === id);
   window.__snapshot = snapshot;
   return <ChatContext.Provider value={{ spaces, activeSpaceId: id, setActiveSpaceId: setId,
@@ -318,6 +319,24 @@ test('R4: three rapid choices survive a channel switch and persist the last choi
       ['/api/spaces/cedar/notification-level', 'nothing'], ['/api/spaces/cedar/notification-level', 'all'], ['/api/spaces/cedar/notification-level', 'mentions'],
     ], 'queued callbacks keep the channel where the choice was made');
     assert.deepEqual(errors, []);
+  } finally { await browser.close(); }
+});
+
+// Review r4: a level that cannot be saved must not stay on screen as if it were.
+test('R4: a level that cannot be saved (offline) goes back to the saved one and says so; back online the same choice saves', async () => {
+  const { browser, page, errors } = await mountedChat();
+  try {
+    await page.evaluate(() => { (window as any).__fixture.offline = true; });
+    await page.getByRole('combobox').selectOption('nothing');
+    await waitLevel(page, 'mentions');
+    await page.getByText(/Couldn.t change alerts/).waitFor();
+    assert.equal(await page.getByRole('combobox').getAttribute('aria-label'), 'Channel alerts: Direct mentions only', 'the picker names the saved level again');
+    assert.deepEqual(await page.evaluate(() => { const s = (window as any).__snapshot()[0]; return [s.notification_level, s.is_muted]; }), ['mentions', false]);
+    await page.evaluate(() => { (window as any).__fixture.offline = false; });
+    await page.getByRole('combobox').selectOption('nothing');
+    await page.waitForFunction(() => (window as any).__snapshot()[0].notification_level === 'nothing');
+    await waitLevel(page, 'nothing');
+    assert.deepEqual(errors, [], 'no unhandled rejection');
   } finally { await browser.close(); }
 });
 
