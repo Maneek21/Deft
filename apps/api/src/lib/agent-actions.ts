@@ -788,6 +788,8 @@ function terminalModuleBulkCreateParams(
   orgId: string,
   userId: string,
   agentEmployeeId?: string,
+  /** The person whose import this is, when the caller has verified the stored row; kept on the settled row. */
+  trustedPrincipal?: HumanMcpPrincipal | null,
 ): Record<string, unknown> {
   const principal = humanMcpPrincipal(value);
   const retryOfActionId = bulkRetryOfActionId(value);
@@ -811,6 +813,7 @@ function terminalModuleBulkCreateParams(
     }),
     input_digest: moduleBulkCreateInputDigest(input as ModuleRecordBulkCreateParams),
     ...(retryOfActionId ? { [BULK_RETRY_OF_ACTION_ID_KEY]: retryOfActionId } : {}),
+    ...(trustedPrincipal ? { [HUMAN_MCP_PRINCIPAL_KEY]: trustedPrincipal } : {}),
   };
 }
 
@@ -1898,19 +1901,20 @@ export async function executeAction(
         );
         // Child mutations deliberately omit agent_action_id: one parent action
         // owns many independently idempotent module receipts.
+        const principal = options?.trustedHumanMcpPrincipal ? humanMcpPrincipal(params) : null;
         const actor = await buildModuleActionActor(
           MODULE_RECORD_BULK_CREATE_ACTION,
           orgId,
           userId,
           undefined,
           agentEmployeeId ?? undefined,
-          options?.trustedHumanMcpPrincipal ? humanMcpPrincipal(params) : null,
+          principal,
         );
         const result = await executeModuleRecordBulkCreate(actor, input);
         await db.update(agentActions).set({
           result,
           error: null,
-          params: terminalModuleBulkCreateParams(params, orgId, userId, agentEmployeeId ?? undefined),
+          params: terminalModuleBulkCreateParams(params, orgId, userId, agentEmployeeId ?? undefined, principal),
           after_state: result,
           executed_at: new Date(),
         }).where(and(eq(agentActions.id, actionId), eq(agentActions.org_id, orgId)));
@@ -3503,7 +3507,13 @@ export async function executeAction(
         result: partialBulkResult,
         after_state: partialBulkResult,
         error: msg,
-        params: terminalModuleBulkCreateParams(params, orgId, userId, agentEmployeeId ?? undefined),
+        params: terminalModuleBulkCreateParams(
+          params,
+          orgId,
+          userId,
+          agentEmployeeId ?? undefined,
+          options?.trustedHumanMcpPrincipal ? humanMcpPrincipal(params) : null,
+        ),
         executed_at: new Date(),
       }).where(and(eq(agentActions.id, actionId), eq(agentActions.org_id, orgId)));
     } else {

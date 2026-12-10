@@ -33,7 +33,9 @@ import {
   users,
   spaces,
   spaceMembers,
+  webSessions,
 } from '@deft/db/schema';
+import { isMcpBulkImportApprovalWebOnly } from '../lib/env.js';
 import { ensureDeftyMembership } from '../lib/ensure-defty-membership.js';
 import { DEFTY_EMAIL, DEFTY_SYSTEM_RUNTIME_KIND } from '../lib/defty-identity.js';
 import { ensureAgentConversationSpace } from '../lib/ensure-agent-conversation-space.js';
@@ -1242,6 +1244,26 @@ agentRoutes.get('/actions/:id/comment-preview', async (c) => {
 export type ActionReviewer = { id: string; org_id: string; role?: string; sid?: string };
 
 /**
+ * Whether this reviewer is a person approving in the Deft web app: their
+ * request carries a web session that is theirs, in this workspace, and still
+ * live. The personal MCP tools never carry one.
+ */
+async function approvesFromLiveWebSession(user: ActionReviewer, orgId: string): Promise<boolean> {
+  if (!user.sid) return false;
+  const [session] = await db
+    .select({ expires_at: webSessions.expires_at })
+    .from(webSessions)
+    .where(and(
+      eq(webSessions.id, user.sid),
+      eq(webSessions.user_id, user.id),
+      eq(webSessions.org_id, orgId),
+      isNull(webSessions.revoked_at),
+    ))
+    .limit(1);
+  return Boolean(session && session.expires_at.getTime() > Date.now());
+}
+
+/**
  * The answer for an action `user` doesn't review: 404, except that an agent's
  * document edit suggestion someone else asked for is 403 NOT_REQUESTER for
  * anyone who can open its document (lib/document-suggestions.ts), on the
@@ -1268,6 +1290,20 @@ export async function approveActionAsReviewer(c: Context, user: ActionReviewer, 
     ))
     .limit(1);
   if (!action) return notReviewableAnswer(c, user, actionId);
+
+  // A bulk import a person proposed with their own MCP token (stored
+  // provenance, never the request) is approved in Deft by a person signed in
+  // to the web app, so an assistant holding that token cannot propose and
+  // approve it alone. Checked before the claim: a refused approval leaves the
+  // action pending. Both the web route and the MCP approval tool come here,
+  // and this action never goes through the resolver's own approve entry.
+  if (
+    isMcpBulkImportApprovalWebOnly()
+    && hasHumanMcpBulkProvenance(action)
+    && !await approvesFromLiveWebSession(user, action.org_id)
+  ) {
+    return c.json({ error: 'Approve this bulk import in Deft', code: 'FORBIDDEN' }, 403);
+  }
 
   // Resolver-owned MCP writes and App Run releases enter the shared approval
   // boundary. Legacy Defty actions (create_task/update_task_status/…) still
@@ -1840,7 +1876,8 @@ export async function rejectActionAsReviewer(
       actionId,
       orgId: action.org_id,
       employeeId: action.agent_employee_id ?? null,
-      proposer: action.agent_employee_id ? 'employee' : 'defty',
+      // A person's own bulk create is signed as theirs, as on the approve path.
+      proposer: hasHumanMcpBulkProvenance(action) ? 'user' : action.agent_employee_id ? 'employee' : 'defty',
       proposerId: action.agent_employee_id ?? action.user_id,
       approverId: user.id,
       decision: 'rejected',
