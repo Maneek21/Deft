@@ -19,7 +19,7 @@ function withEnv(vars: { DEFT_SHEETS_ENABLED?: string; NODE_ENV?: string }, fn: 
   }
 }
 
-test('DEFT_SHEETS_ENABLED defaults ON in development/test and OFF in production', () => {
+test('DEFT_SHEETS_ENABLED unset: ON in every environment, production included', () => {
   withEnv({ DEFT_SHEETS_ENABLED: undefined, NODE_ENV: 'development' }, () => {
     assert.equal(sheetsEnabled(), true);
     assert.equal(visibleDocumentKindCondition(), undefined);
@@ -29,8 +29,11 @@ test('DEFT_SHEETS_ENABLED defaults ON in development/test and OFF in production'
     assert.equal(visibleDocumentKindCondition(), undefined);
   });
   withEnv({ DEFT_SHEETS_ENABLED: undefined, NODE_ENV: 'production' }, () => {
-    assert.equal(sheetsEnabled(), false);
-    assert.notEqual(visibleDocumentKindCondition(), undefined);
+    assert.equal(sheetsEnabled(), true);
+    assert.equal(visibleDocumentKindCondition(), undefined);
+  });
+  withEnv({ DEFT_SHEETS_ENABLED: undefined, NODE_ENV: undefined }, () => {
+    assert.equal(sheetsEnabled(), true);
   });
 });
 
@@ -41,15 +44,18 @@ test('DEFT_SHEETS_ENABLED explicit overrides win in every environment', () => {
     });
   }
   for (const off of ['false', 'FALSE', ' 0 ', '0']) {
-    withEnv({ DEFT_SHEETS_ENABLED: off, NODE_ENV: 'development' }, () => {
-      assert.equal(sheetsEnabled(), false, `expected OFF for ${JSON.stringify(off)}`);
-    });
+    for (const NODE_ENV of ['development', 'production']) {
+      withEnv({ DEFT_SHEETS_ENABLED: off, NODE_ENV }, () => {
+        assert.equal(sheetsEnabled(), false, `expected OFF for ${JSON.stringify(off)} in ${NODE_ENV}`);
+        assert.notEqual(visibleDocumentKindCondition(), undefined);
+      });
+    }
   }
 });
 
-test('unrecognized DEFT_SHEETS_ENABLED value falls back to NODE_ENV default', () => {
+test('unrecognized DEFT_SHEETS_ENABLED value falls back to the default, ON', () => {
   withEnv({ DEFT_SHEETS_ENABLED: 'maybe', NODE_ENV: 'production' }, () => {
-    assert.equal(sheetsEnabled(), false);
+    assert.equal(sheetsEnabled(), true);
   });
   withEnv({ DEFT_SHEETS_ENABLED: 'maybe', NODE_ENV: 'development' }, () => {
     assert.equal(sheetsEnabled(), true);

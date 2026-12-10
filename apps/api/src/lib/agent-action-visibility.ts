@@ -5,7 +5,7 @@ import {loadActionRequesterId, type RequesterActionRow} from './agent-action-req
 import {resolveSpaceTargetFromRows} from './resolve-space-target.js';
 import {requireSpaceMembership} from './space-membership.js';
 import {visibleTaskCondition} from './task-visibility.js';
-import {visibleWikiPageCondition} from './wiki-visibility.js';
+import {resolveVisibleWikiSlugs, writableWikiPageCondition} from './wiki-visibility.js';
 import {captureEvidenceAvailableSql} from './capture-evidence.js';
 import {documentRoleFor} from './document-access.js';
 import {fullWorkspaceViewSql} from './people-visibility-sql.js';
@@ -238,15 +238,18 @@ export async function authorizeNativeActionTarget(
         && !(Array.isArray(related) && related.every((slug: unknown) => typeof slug === 'string'))) {
         return { error: INVALID_TARGET };
       }
-      const slugs = [...(params.slug ? [params.slug as string] : []), ...((related ?? []) as string[])];
-      for (const slug of slugs) {
+      const writable = writableWikiPageCondition(userId, orgId);
+      if (params.slug) {
+        // A deleted page passes here, so its executor answers that it is no longer available.
+        const slug = params.slug as string;
         const pages = await db.select({ id: wikiPages.id }).from(wikiPages)
           .where(and(eq(wikiPages.org_id, orgId), eq(wikiPages.slug, slug)));
-        if (pages.length === 0) continue;
-        const visible = await db.select({ id: wikiPages.id }).from(wikiPages)
-          .where(and(eq(wikiPages.org_id, orgId), eq(wikiPages.slug, slug), visibleWikiPageCondition(userId, orgId)));
-        if (visible.length !== pages.length) return { error: `Wiki page "${slug}" not found` };
+        const visible = pages.length === 0 ? [] : await db.select({ id: wikiPages.id }).from(wikiPages)
+          .where(and(eq(wikiPages.org_id, orgId), eq(wikiPages.slug, slug), writable));
+        if (pages.length === 0 || visible.length !== pages.length) return { error: `Wiki page "${slug}" not found` };
       }
+      const resolved = await resolveVisibleWikiSlugs(db, orgId, writable, (related ?? []) as string[]);
+      if ('notFoundSlug' in resolved) return { error: `Wiki page "${resolved.notFoundSlug}" not found` };
       return { params };
     }
     default:

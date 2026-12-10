@@ -16,7 +16,7 @@
  * with a "changed since proposed" message that asks for a new proposal.
  */
 import { createHash } from 'node:crypto';
-import { and, asc, eq, inArray } from 'drizzle-orm';
+import { and, asc, eq } from 'drizzle-orm';
 import {
   agentActions,
   wikiLinks,
@@ -26,7 +26,7 @@ import {
 } from '@deft/db/schema';
 import { db } from './db.js';
 import { logAuditEvent } from './audit.js';
-import { visibleWikiPageCondition } from './wiki-visibility.js';
+import { resolveVisibleWikiSlugs, writableWikiPageCondition } from './wiki-visibility.js';
 import { GUEST_ORG_MEMORY_CODE, GUEST_ORG_MEMORY_ERROR, isGuestMember } from './guest-org-memory.js';
 
 type Executor = Pick<typeof db, 'select'>;
@@ -153,7 +153,7 @@ export async function wikiProposalTargetValues(
   userId: string,
   executor: Executor = db,
 ): Promise<{ before_state?: { [TARGET_KEY]: FrozenWikiTarget } }> {
-  if (action !== 'wiki_write' || !params || typeof params !== 'object') return {};
+  if (action !== 'wiki_write' || !params || typeof params !== 'object' || Array.isArray(params) || (params.slug != null && typeof params.slug !== 'string')) return {};
   const slug = existingSlugOf(params);
   if (!slug) {
     return { before_state: { [TARGET_KEY]: { v: 1, mode: 'create', slug: slugFromTitle(params.title) } } };
@@ -171,7 +171,7 @@ export async function wikiProposalTargetValues(
       eq(wikiPages.org_id, orgId),
       eq(wikiPages.slug, slug),
       eq(wikiPages.is_deleted, false),
-      visibleWikiPageCondition(userId, orgId),
+      writableWikiPageCondition(userId, orgId),
     ))
     .limit(1);
   return {
@@ -205,6 +205,15 @@ class WikiWriteRefusal extends Error {
 type WriteTransaction = Parameters<Parameters<typeof db.transaction>[0]>[0];
 let revisionCheckedHook: ((tx: WriteTransaction) => Promise<void>) | null = null;
 
+class WikiLinkRefusal extends Error {}
+
+async function relatedPageIds(tx: WriteTransaction, params: Params, orgId: string, userId: string): Promise<string[]> {
+  if (!writesRelatedLinks(params)) return [];
+  const resolved = await resolveVisibleWikiSlugs(tx, orgId, writableWikiPageCondition(userId, orgId), params.related_slugs);
+  if ('notFoundSlug' in resolved) throw new WikiLinkRefusal(`Wiki page "${resolved.notFoundSlug}" not found`);
+  return resolved.ids;
+}
+
 /** Test seam: runs inside the write, after the revision check and before any change. */
 export function _setWikiWriteRevisionCheckedHookForTest(hook: ((tx: WriteTransaction) => Promise<void>) | null): void {
   revisionCheckedHook = hook;
@@ -218,6 +227,9 @@ export async function executeWikiWriteAction(input: {
   userId: string;
 }): Promise<{ success: boolean; result: any; error?: string }> {
   const { actionId, params, orgId, userId } = input;
+  if (!params || typeof params !== 'object' || Array.isArray(params) || ![params.slug, params.title, params.content, params.type, params.summary].every((v) => v == null || typeof v === 'string')
+    || (params.related_slugs != null && !(Array.isArray(params.related_slugs) && params.related_slugs.every((slug) => typeof slug === 'string')))) return refused('Invalid action target');
+  const { title, content, type: pageType, summary } = params;
   const [row] = await db
     .select({ before_state: agentActions.before_state })
     .from(agentActions)
@@ -227,8 +239,6 @@ export async function executeWikiWriteAction(input: {
   if (!target) return refusedWith('WIKI_PROPOSAL_UNVERIFIABLE');
   const existingSlug = existingSlugOf(params);
   if ((target.mode === 'update') !== Boolean(existingSlug)) return refusedWith('WIKI_PROPOSAL_UNVERIFIABLE');
-
-  const { title, content, type: pageType, summary, related_slugs } = params;
 
   // W2-AI-001: a guest's request never writes team-wide (org) memory. A
   // creation always writes an org page; an update is refused on an org page.
@@ -268,9 +278,10 @@ export async function executeWikiWriteAction(input: {
         const [visible] = await tx
           .select({ id: wikiPages.id })
           .from(wikiPages)
-          .where(and(eq(wikiPages.id, pageId), eq(wikiPages.org_id, orgId), visibleWikiPageCondition(userId, orgId)))
+          .where(and(eq(wikiPages.id, pageId), eq(wikiPages.org_id, orgId), writableWikiPageCondition(userId, orgId)))
           .limit(1);
         if (!visible) throw new WikiWriteRefusal('WIKI_PAGE_UNAVAILABLE');
+        const relatedIds = await relatedPageIds(tx, params, orgId, userId);
         if (await writtenFieldsRevision(tx, locked, params) !== expectedRevision) {
           throw new WikiWriteRefusal('WIKI_PAGE_CHANGED');
         }
@@ -303,14 +314,8 @@ export async function executeWikiWriteAction(input: {
 
         if (writesRelatedLinks(params)) {
           await tx.delete(wikiLinks).where(eq(wikiLinks.source_page_id, locked.id));
-          const targets = await tx
-            .select({ id: wikiPages.id })
-            .from(wikiPages)
-            .where(and(eq(wikiPages.org_id, orgId), inArray(wikiPages.slug, related_slugs)));
-          for (const linked of targets) {
-            if (linked.id !== locked.id) {
-              await tx.insert(wikiLinks).values({ org_id: orgId, source_page_id: locked.id, target_page_id: linked.id }).onConflictDoNothing();
-            }
+          for (const id of relatedIds.filter((id) => id !== locked.id)) {
+            await tx.insert(wikiLinks).values({ org_id: orgId, source_page_id: locked.id, target_page_id: id }).onConflictDoNothing();
           }
         }
 
@@ -325,6 +330,7 @@ export async function executeWikiWriteAction(input: {
       });
     } catch (error) {
       if (error instanceof WikiWriteRefusal) return refusedWith(error.code);
+      if (error instanceof WikiLinkRefusal) return refused(error.message);
       throw error;
     }
     const { existing } = outcome;
@@ -362,6 +368,7 @@ export async function executeWikiWriteAction(input: {
   if (slug !== target.slug) return refusedWith('WIKI_PROPOSAL_UNVERIFIABLE');
 
   const page = await db.transaction(async (tx) => {
+    const relatedIds = await relatedPageIds(tx, params, orgId, userId);
     // The slug is unique per workspace, deleted pages included: when it is
     // no longer free, nothing is inserted and the proposal is refused.
     const [inserted] = await tx
@@ -387,8 +394,15 @@ export async function executeWikiWriteAction(input: {
       details: { type: pageType, by_agent: true },
       performed_by: userId,
     });
+    for (const id of relatedIds.filter((id) => id !== inserted.id)) {
+      await tx.insert(wikiLinks).values({ org_id: orgId, source_page_id: inserted.id, target_page_id: id }).onConflictDoNothing();
+    }
     return inserted;
+  }).catch((error: unknown) => {
+    if (error instanceof WikiLinkRefusal) return error;
+    throw error;
   });
+  if (page instanceof WikiLinkRefusal) return refused(page.message);
   if (!page) return refusedWith('WIKI_PAGE_NOT_CREATED');
 
   await db
