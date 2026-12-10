@@ -1,0 +1,96 @@
+name: Agent Wiki Write Visibility Evidence
+on:
+  push:
+    branches: [evidence/agent-wiki-write-visibility]
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  agent-wiki-write-visibility-evidence:
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    services:
+      postgres:
+        image: pgvector/pgvector@sha256:ccc6e83d6e35e931dc7c5def2022729d5a6c370318d099181995567ff1fb4d6b
+        env:
+          POSTGRES_DB: deft_wiki_visibility_evidence_test
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: postgres
+        ports: ['5432:5432']
+        options: >-
+          --health-cmd "pg_isready -U postgres"
+          --health-interval 5s --health-timeout 5s --health-retries 10
+    # Self-hosted mode: DEFT_HOSTED is deliberately unset. No AI provider is
+    # needed: the journeys approve stored proposals and read knowledge pages.
+    env:
+      DATABASE_URL: postgres://postgres:postgres@localhost:5432/deft_wiki_visibility_evidence_test
+      DEFT_TEST_DATABASE_URL: postgres://postgres:postgres@localhost:5432/deft_wiki_visibility_evidence_test
+      JWT_SECRET: wiki-visibility-evidence-ci-only-secret-0123456789
+      JWT_REFRESH_SECRET: wiki-visibility-evidence-ci-only-refresh-0123456789
+      ENCRYPTION_KEY: wiki-visibility-evidence-ci-only-encryption-0123
+      API_PORT: '4011'
+      NEXT_PUBLIC_APP_URL: http://localhost:4010
+      NEXT_PUBLIC_API_URL: http://localhost:4011
+      NEXT_PUBLIC_WS_URL: http://localhost:4011
+      DEFT_WEB_URL: http://localhost:4010
+    steps:
+      - uses: actions/checkout@v7
+      - uses: pnpm/action-setup@v6.1.0
+        with:
+          version: 11.10.0
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm --filter @deft/app-kit build
+      - run: pnpm exec playwright install --with-deps chromium
+      - name: Ensure ffmpeg and ffprobe
+        run: (command -v ffprobe && command -v ffmpeg) || (sudo apt-get update -qq && sudo apt-get install -y -qq --no-install-recommends ffmpeg)
+      - name: Fresh schema and made-up workspaces
+        run: |
+          set -euo pipefail
+          pnpm db:push-full
+          DEFT_WIKI_VISIBILITY_EVIDENCE_FIXTURE="$RUNNER_TEMP/agent-wiki-write-visibility-fixture.json" pnpm --filter @deft/api exec tsx test/fixtures/seed-agent-wiki-write-visibility-evidence.ts
+      - name: Run laptop (light) and phone (dark) browser journeys
+        env:
+          DEFT_WIKI_VISIBILITY_EVIDENCE_FIXTURE: ${{ runner.temp }}/agent-wiki-write-visibility-fixture.json
+          DEFT_WIKI_VISIBILITY_EVIDENCE_DIR: ${{ runner.temp }}/agent-wiki-write-visibility-evidence
+        run: |
+          set -euo pipefail
+          mkdir -p "$DEFT_WIKI_VISIBILITY_EVIDENCE_DIR"
+          pnpm --filter @deft/api exec tsx src/server.ts > "$DEFT_WIKI_VISIBILITY_EVIDENCE_DIR/api.log" 2>&1 &
+          pnpm --filter @deft/web exec next dev --webpack --port 4010 > "$DEFT_WIKI_VISIBILITY_EVIDENCE_DIR/web.log" 2>&1 &
+          ready=0
+          for attempt in $(seq 1 120); do
+            if curl -fsS http://localhost:4011/health >/dev/null && curl -fsS http://localhost:4010/login >/dev/null; then ready=1; break; fi
+            sleep 1
+          done
+          if [ "$ready" != 1 ]; then
+            echo "API or web server did not become ready within 120 seconds"
+            tail -n 80 "$DEFT_WIKI_VISIBILITY_EVIDENCE_DIR/api.log" || true
+            tail -n 80 "$DEFT_WIKI_VISIBILITY_EVIDENCE_DIR/web.log" || true
+            exit 1
+          fi
+          # Compile each route once so the recorded journeys are not waiting on the dev compiler.
+          curl -fsS -o /dev/null --max-time 180 http://localhost:4010/login
+          curl -sS -o /dev/null --max-time 180 http://localhost:4010/inbox || true
+          curl -sS -o /dev/null --max-time 180 http://localhost:4010/knowledge || true
+          node scripts/agent-wiki-write-visibility-evidence.mjs
+      - name: Stop servers
+        if: always()
+        run: |
+          pkill -f 'src/server.ts' || true
+          pkill -f 'next dev' || true
+      - name: Retain screenshots, recordings and summary
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: agent-wiki-write-visibility-evidence
+          path: ${{ runner.temp }}/agent-wiki-write-visibility-evidence
+          retention-days: 14
+          if-no-files-found: warn
