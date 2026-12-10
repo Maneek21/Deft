@@ -52,7 +52,7 @@ test('an unrecognized catalog before any ledger: incomplete, the upgrades after 
   const text = lines.join('\n');
   assert.match(text, /INCOMPLETE/);
   assert.match(text, pendingAfter117);
-  assert.match(text, /among them ics_publish_tokens, seat_statements, user_two_step, note_files, drives, documents, document_event_links, document_user_settings, document_suggestions, document_comments, document_comment_replies, document_block_authors, document_access_requests, document_spreadsheets\)/);
+  assert.match(text, /among them ics_publish_tokens, seat_statements, user_two_step, note_files, drives, documents, document_event_links, document_user_settings, document_suggestions, document_comments, document_comment_replies, document_block_authors, document_access_requests, document_spreadsheets, drive_files, drive_file_versions\)/);
   assert.match(text, /Postgres 16\.15 \(Ubuntu\); extensions: plpgsql 1\.0, vector 0\.6\.0/);
   assert.match(text, /docker-compose\.yml/);
   assert.match(lines.at(-1)!, /^Drop this database/);
@@ -76,40 +76,46 @@ test('only the late tables that are really missing are named', async () => {
     new Error('migration 0.3.0-preview.148 failed'),
   );
   const text = lines.join('\n');
-  assert.match(text, /among them user_two_step, note_files, drives, documents, document_event_links, document_user_settings, document_suggestions, document_comments, document_comment_replies, document_block_authors, document_access_requests, document_spreadsheets\)/);
+  assert.match(text, /among them user_two_step, note_files, drives, documents, document_event_links, document_user_settings, document_suggestions, document_comments, document_comment_replies, document_block_authors, document_access_requests, document_spreadsheets, drive_files, drive_file_versions\)/);
   assert.doesNotMatch(text, /ics_publish_tokens|seat_statements/);
   const upTo154 = all.slice(0, all.indexOf('0.3.0-preview.154') + 1);
   const drivesMissing = await describeIncompleteFreshInit(
     fakeClient({ ledger: [upgradeManifest.baseline.version, ...upTo154], present: ['ics_publish_tokens', 'seat_statements', 'user_two_step', 'note_files'] }),
     new Error('migration 0.3.0-preview.155 failed'),
   );
-  assert.match(drivesMissing.join('\n'), /among them drives, documents, document_event_links, document_user_settings, document_suggestions, document_comments, document_comment_replies, document_block_authors, document_access_requests, document_spreadsheets\)/);
+  assert.match(drivesMissing.join('\n'), /among them drives, documents, document_event_links, document_user_settings, document_suggestions, document_comments, document_comment_replies, document_block_authors, document_access_requests, document_spreadsheets, drive_files, drive_file_versions\)/);
   const upTo155 = all.slice(0, all.indexOf('0.3.0-preview.155') + 1);
   const linksMissing = await describeIncompleteFreshInit(
     fakeClient({ ledger: [upgradeManifest.baseline.version, ...upTo155], present: ['ics_publish_tokens', 'seat_statements', 'user_two_step', 'note_files', 'drives', 'documents'] }),
     new Error('migration 0.3.0-preview.156 failed'),
   );
-  assert.match(linksMissing.join('\n'), /among them document_event_links, document_user_settings, document_suggestions, document_comments, document_comment_replies, document_block_authors, document_access_requests, document_spreadsheets\)/);
+  assert.match(linksMissing.join('\n'), /among them document_event_links, document_user_settings, document_suggestions, document_comments, document_comment_replies, document_block_authors, document_access_requests, document_spreadsheets, drive_files, drive_file_versions\)/);
   const upTo156 = all.slice(0, all.indexOf('0.3.0-preview.156') + 1);
   const commentsMissing = await describeIncompleteFreshInit(
     fakeClient({ ledger: [upgradeManifest.baseline.version, ...upTo156], present: ['ics_publish_tokens', 'seat_statements', 'user_two_step', 'note_files', 'drives', 'documents', 'document_event_links', 'document_user_settings', 'document_suggestions'] }),
     new Error('migration 0.3.0-preview.157 failed'),
   );
-  assert.match(commentsMissing.join('\n'), /among them document_comments, document_comment_replies, document_block_authors, document_access_requests, document_spreadsheets\)/);
+  assert.match(commentsMissing.join('\n'), /among them document_comments, document_comment_replies, document_block_authors, document_access_requests, document_spreadsheets, drive_files, drive_file_versions\)/);
   const upTo157 = all.slice(0, all.indexOf('0.3.0-preview.157') + 1);
   const accessMissing = await describeIncompleteFreshInit(
     fakeClient({ ledger: [upgradeManifest.baseline.version, ...upTo157], present: ['ics_publish_tokens', 'seat_statements', 'user_two_step', 'note_files', 'drives', 'documents', 'document_event_links', 'document_user_settings', 'document_suggestions', 'document_comments', 'document_comment_replies', 'document_block_authors'] }),
     new Error('migration 0.3.0-preview.158 failed'),
   );
-  assert.match(accessMissing.join('\n'), /among them document_access_requests, document_spreadsheets\)/);
+  assert.match(accessMissing.join('\n'), /among them document_access_requests, document_spreadsheets, drive_files, drive_file_versions\)/);
   const upTo158 = all.slice(0, all.indexOf('0.3.0-preview.158') + 1);
   const sheetsMissing = await describeIncompleteFreshInit(
     fakeClient({ ledger: [upgradeManifest.baseline.version, ...upTo158], present: ['ics_publish_tokens', 'seat_statements', 'user_two_step', 'note_files', 'drives', 'documents', 'document_event_links', 'document_user_settings', 'document_suggestions', 'document_comments', 'document_comment_replies', 'document_block_authors', 'document_access_requests'] }),
     new Error('migration 0.3.0-preview.159 failed'),
   );
-  assert.match(sheetsMissing.join('\n'), /among them document_spreadsheets\)/);
+  assert.match(sheetsMissing.join('\n'), /among them document_spreadsheets, drive_files, drive_file_versions\)/);
+  const upTo159 = all.slice(0, all.indexOf('0.3.0-preview.159') + 1);
+  const filesMissing = await describeIncompleteFreshInit(
+    fakeClient({ ledger: [upgradeManifest.baseline.version, ...upTo159], present: ['ics_publish_tokens', 'seat_statements', 'user_two_step', 'note_files', 'drives', 'documents', 'document_event_links', 'document_user_settings', 'document_suggestions', 'document_comments', 'document_comment_replies', 'document_block_authors', 'document_access_requests', 'document_spreadsheets'] }),
+    new Error('migration 0.3.0-preview.160 failed'),
+  );
+  assert.match(filesMissing.join('\n'), /among them drive_files, drive_file_versions\)/);
   const none = await describeIncompleteFreshInit(
-    fakeClient({ ledger: [upgradeManifest.baseline.version, ...upTo144], present: ['ics_publish_tokens', 'seat_statements', 'user_two_step', 'note_files', 'drives', 'documents', 'document_event_links', 'document_user_settings', 'document_suggestions', 'document_comments', 'document_comment_replies', 'document_block_authors', 'document_access_requests', 'document_spreadsheets'] }),
+    fakeClient({ ledger: [upgradeManifest.baseline.version, ...upTo144], present: ['ics_publish_tokens', 'seat_statements', 'user_two_step', 'note_files', 'drives', 'documents', 'document_event_links', 'document_user_settings', 'document_suggestions', 'document_comments', 'document_comment_replies', 'document_block_authors', 'document_access_requests', 'document_spreadsheets', 'drive_files', 'drive_file_versions'] }),
     new Error('x'),
   );
   assert.doesNotMatch(none.join('\n'), /among them/);
@@ -140,7 +146,7 @@ test('a reporting failure never hides the original stop', async () => {
 
 test('a stop with every upgrade recorded says only the final step failed', async () => {
   const lines = await describeIncompleteFreshInit(
-    fakeClient({ ledger: [upgradeManifest.baseline.version, ...all], present: ['ics_publish_tokens', 'seat_statements', 'user_two_step', 'note_files', 'drives', 'documents', 'document_event_links', 'document_user_settings', 'document_suggestions', 'document_comments', 'document_comment_replies', 'document_block_authors', 'document_access_requests'] }),
+    fakeClient({ ledger: [upgradeManifest.baseline.version, ...all], present: ['ics_publish_tokens', 'seat_statements', 'user_two_step', 'note_files', 'drives', 'documents', 'document_event_links', 'document_user_settings', 'document_suggestions', 'document_comments', 'document_comment_replies', 'document_block_authors', 'document_access_requests', 'drive_files', 'drive_file_versions'] }),
     new Error('final check failed'),
   );
   assert.match(lines.join('\n'), /Every upgrade was applied, but the final step failed/);

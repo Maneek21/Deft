@@ -29,7 +29,6 @@ import { useDialogA11y } from './lib/use-dialog-a11y';
 import { getWidget } from './lib/registry';
 import {
   findFirstFreeSlot,
-  formatAttentionTitle,
   hasWaitingApproval,
   heroLedeState,
   isGuestRole,
@@ -39,6 +38,7 @@ import { usePendingApprovals } from '@/hooks/use-pending-approvals';
 import type { BreakpointLayoutEntry, DashboardLayout } from './lib/widget-types';
 import { registerBuiltInWidgets } from './widgets';
 import { StarterCards } from './starter-cards';
+import { AttentionChips } from './attention-chips';
 
 registerBuiltInWidgets();
 
@@ -212,76 +212,7 @@ function Hero({
               </>
             )}
           </p>
-          {attention.length > 0 && (
-            <div
-              aria-label="Workspace attention"
-              style={{
-                display: 'flex',
-                flexWrap: 'wrap',
-                gap: 8,
-                marginTop: 16,
-                maxWidth: 760,
-              }}
-            >
-              {attention.map((item) => {
-                const displayTitle = formatAttentionTitle(item);
-                const chip = (
-                  <span
-                    style={{
-                      overflow: 'hidden',
-                      textOverflow: 'ellipsis',
-                      whiteSpace: 'nowrap',
-                    }}
-                  >
-                    {displayTitle}
-                  </span>
-                );
-                const chipStyle = {
-                  display: 'inline-flex',
-                  alignItems: 'center',
-                  minHeight: 34,
-                  maxWidth: '100%',
-                  borderRadius: 8,
-                  padding: '7px 10px',
-                  border: '1px solid var(--border-default)',
-                  background: item.severity === 'critical'
-                    ? 'rgba(239, 68, 68, 0.08)'
-                    : item.severity === 'warning'
-                      ? 'rgba(245, 158, 11, 0.08)'
-                      : 'color-mix(in srgb, var(--bg-surface) 90%, white 3%)',
-                  color: 'var(--text-secondary)',
-                  fontSize: 12,
-                  lineHeight: 1.25,
-                  textDecoration: 'none',
-                } as const;
-
-                if (!item.href) {
-                  return (
-                    <span
-                      key={`${item.kind}:static:${item.title}`}
-                      style={chipStyle}
-                      title={displayTitle}
-                    >
-                      {chip}
-                    </span>
-                  );
-                }
-
-                return (
-                  <Link
-                    key={`${item.kind}:${item.href}:${item.title}`}
-                    href={item.href}
-                  style={{
-                    ...chipStyle,
-                  }}
-                  title={displayTitle}
-                >
-                  {chip}
-                </Link>
-                );
-              })}
-            </div>
-          )}
+          <AttentionChips items={attention} />
         </div>
 
         <div

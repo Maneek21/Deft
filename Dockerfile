@@ -67,6 +67,7 @@ COPY --from=deps /app/packages/shared/node_modules ./packages/shared/node_module
 COPY . .
 RUN pnpm --filter @deft/app-kit build \
     && pnpm --filter @deft/web exec tsc --noEmit --incremental false \
+    && pnpm --filter @deft/web exec node scripts/pdf-viewer/build.mjs \
     && pnpm --filter @deft/web exec next build --webpack
 
 # Stage 3: Production

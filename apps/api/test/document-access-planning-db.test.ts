@@ -36,7 +36,8 @@ import { breadcrumbChainQuery, driveTreeDocumentsQuery, favoriteDocumentsQuery, 
 import { documentCardsQuery, fullDriveQuery, postableDocumentsQuery, spaceSharedDocumentsQuery } from '../src/lib/chat-documents.js';
 import { newlyReachedQuery } from '../src/lib/document-shares.js';
 import { accessRequestReviewersQuery } from '../src/lib/document-access-requests.js';
-import { visibleFilesSql } from '../src/lib/workspace-export/attachments.js';
+import { visibleDriveFileVersionsSql, visibleFilesSql } from '../src/lib/workspace-export/attachments.js';
+import { DRIVE_FILES } from '../src/lib/workspace-export/datasets-drive-files.js';
 import { DRIVES_DOCUMENTS, documentMarkdownQuery } from '../src/lib/workspace-export/datasets-documents.js';
 import type { ExportContext } from '../src/lib/workspace-export/scope.js';
 import { driveListQuery, drivesWithoutManagerQuery } from '../src/lib/drives.js';
@@ -303,6 +304,10 @@ test('the attention, export and retrieval forms plan within budget', async (t) =
       ['export files (document images)', query(visibleFilesSql(memberExport))],
       // A guest's (F17): only while the file is in a document they can open.
       ['export files (a guest)', query(visibleFilesSql(guestExport))],
+      // The versions of files in drives (upgrade 160), in a statement of their own, and the two datasets naming them.
+      ['export files (drive versions)', query(visibleDriveFileVersionsSql(memberExport))],
+      ['export files (drive versions, a guest)', query(visibleDriveFileVersionsSql(guestExport))],
+      ...DRIVE_FILES.map((dataset): [string, Statement] => [`export ${dataset.path}`, query(dataset.query(memberExport))]),
       // A member's workspace export of drives and documents (F17), each dataset as the export runs it, and the
       // two a guest's export runs differently: no history, and only the files in the document.
       ...DRIVES_DOCUMENTS.map((dataset): [string, Statement] => [`export ${dataset.path}`, query(dataset.query(memberExport))]),

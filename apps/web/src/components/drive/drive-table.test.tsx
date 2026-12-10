@@ -94,3 +94,24 @@ test('a search lists matching documents flat, each with its path', () => {
   assert.doesNotMatch(markup, /Launch spec/);
   assert.doesNotMatch(markup, /aria-label="(Expand|Collapse) /, 'no disclosure in a flat list');
 });
+
+// Files in drives: a file row links to its page, shows its size and has its own menu button.
+test('a file row links to /f/<id>, shows its size and has an actions button, beside the documents', () => {
+  const withFiles = buildDriveTree({
+    folders: [],
+    documents: [doc('d-one', 'Roadmap', 0)],
+    files: [{
+      id: 'file-1', drive_id: 'drv', folder_id: null, name: 'Budget.xlsx', size_bytes: 12_700, mime_type: 'application/octet-stream',
+      kind: 'binary', version_count: 2, preview: 'none', download_only: false, created_by: 'u-ana', created_at: '2026-12-01T00:00:00.000Z',
+      updated_by: 'u-ana', updated_at: '2026-12-02T00:00:00.000Z',
+    }],
+  });
+  const markup = renderToStaticMarkup(createElement(DriveTable, {
+    title: 'Engineering', nodes: withFiles, names, canEdit: true, sort: 'drive', onSort: () => {}, query: '',
+  }));
+  assert.match(markup, /href="\/f\/file-1"[^>]*data-row-kind="file"|data-row-kind="file"[^>]*href="\/f\/file-1"/);
+  assert.match(markup, /12\.4 KB/);
+  assert.match(markup, /aria-label="Actions for Budget\.xlsx"/);
+  assert.match(markup, /Ana Rao/, 'the file’s last change names its uploader');
+  assert.ok(markup.indexOf('Roadmap') < markup.indexOf('Budget.xlsx'), 'files follow the documents in the drive order');
+});
