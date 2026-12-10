@@ -731,3 +731,40 @@ test('C07-p: maintenance leaves automatic executions and fully settled resolver 
     "SELECT decision FROM agent_action_approvers WHERE action_id = $1", [automatic]);
   assert.deepEqual(pending.rows, [{ decision: 'pending' }]);
 });
+
+test('C07-q: an interrupted personal bulk import keeps the person it belongs to; an agent one names nobody', { skip: !canRun }, async () => {
+  const bulkParams = (key: string) => ({
+    module_id: 'com.example.site-inspections',
+    collection_key: 'inspections',
+    expected_manifest_digest: `sha256:${'c'.repeat(64)}`,
+    idempotency_key: key,
+    rows: [{ data: { site: 'C07Q-NORTH-YARD' } }],
+    __deft_human_mcp_principal: { kind: 'human_mcp_v1', client_id: 'c07q-client' },
+  });
+  const settle = async (source: string) => {
+    const actionId = await f.insertAction({
+      action: 'module_record_bulk_create',
+      params: bulkParams(`c07q-${randomUUID()}`),
+      status: 'pending',
+      executed: false,
+    });
+    await f.client.query('UPDATE agent_actions SET source = $2 WHERE id = $1', [actionId, source]);
+    const pending = (await f.client.query('SELECT * FROM agent_actions WHERE id = $1', [actionId])).rows[0];
+    const token = await claimPendingApproval(pending, f.requesterId);
+    assert.ok(token);
+    const claimed = (await f.client.query('SELECT * FROM agent_actions WHERE id = $1', [actionId])).rows[0];
+    assert.equal(await settleInterruptedApproval(claimed, token!), true);
+    return (await f.client.query('SELECT params, error FROM agent_actions WHERE id = $1', [actionId])).rows[0];
+  };
+
+  // Proposed by a person with their own MCP token: settled without its rows, still theirs.
+  const personal = await settle('mcp');
+  assert.match(personal.error ?? '', /interrupted/i);
+  assert.deepEqual(personal.params.__deft_human_mcp_principal, { kind: 'human_mcp_v1', client_id: 'c07q-client' });
+  assert.doesNotMatch(JSON.stringify(personal.params), /C07Q-NORTH-YARD|idempotency_key/);
+
+  // The same marker on a row that did not come from a person's MCP token names nobody.
+  const other = await settle('mention');
+  assert.equal('__deft_human_mcp_principal' in other.params, false);
+  assert.doesNotMatch(JSON.stringify(other.params), /C07Q-NORTH-YARD/);
+});
