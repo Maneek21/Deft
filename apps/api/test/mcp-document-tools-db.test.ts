@@ -741,14 +741,24 @@ async function backendPid(client: pg.Client): Promise<number> {
  * Fix round 2 (N2): the backends blocked by `holderPid` (pg_blocking_pids),
  * once there are at least `count` of them, with what each runs. Fails the
  * test when they don't appear within `ms`: a missing wait is never silent.
+ *
+ * pg_stat_activity's row for a backend (its query and wait) can be a moment
+ * older than pg_blocking_pids, which is read live: a backend may already be
+ * blocked while its row still shows the statement before (e.g. `begin`). So
+ * this returns only once every blocked row itself shows a lock wait, which
+ * means its query is the statement that waits.
  */
 async function blockedBy(holderPid: number, count: number, ms = 5_000): Promise<Array<{ pid: number; query: string; blockers: number[] }>> {
   const deadline = Date.now() + ms;
   for (;;) {
-    const { rows } = await fx.client.query(`SELECT pid, query, pg_blocking_pids(pid) AS blockers FROM pg_stat_activity
+    const { rows } = await fx.client.query(`SELECT pid, query, wait_event_type, pg_blocking_pids(pid) AS blockers FROM pg_stat_activity
       WHERE datname = current_database() AND $1 = ANY(pg_blocking_pids(pid)) ORDER BY pid`, [holderPid]);
-    if (rows.length >= count) return rows as Array<{ pid: number; query: string; blockers: number[] }>;
-    if (Date.now() > deadline) assert.fail(`expected ${count} backend(s) blocked by ${holderPid}, found ${rows.length}`);
+    if (rows.length >= count && rows.every((row) => row.wait_event_type === 'Lock')) {
+      return rows.map(({ pid, query, blockers }) => ({ pid, query, blockers })) as Array<{ pid: number; query: string; blockers: number[] }>;
+    }
+    if (Date.now() > deadline) {
+      assert.fail(`expected ${count} backend(s) blocked by ${holderPid}, each showing a lock wait; found ${JSON.stringify(rows.map(({ pid, query, wait_event_type }) => ({ pid, query: String(query).slice(0, 80), wait_event_type })))}`);
+    }
     await new Promise((done) => setTimeout(done, 50));
   }
 }
