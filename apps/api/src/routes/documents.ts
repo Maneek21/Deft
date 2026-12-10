@@ -106,9 +106,10 @@ import { Hono, type Context } from 'hono';
 import { z } from 'zod';
 import { and, eq, sql } from 'drizzle-orm';
 import type { PgTransactionConfig } from 'drizzle-orm/pg-core';
-import { docFavorites, documents, drives } from '@deft/db/documents';
-import { BUILT_IN_TEMPLATES, type BuiltInTemplateKey } from '@deft/doc-schema';
+import { DOCUMENT_KINDS, docFavorites, documents, documentSpreadsheets, drives } from '@deft/db/documents';
+import { BUILT_IN_TEMPLATES, withoutFileImageSources, type BuiltInTemplateKey } from '@deft/doc-schema';
 import { liveEditingEnabled } from '../collab/limits.js';
+import { sheetsEnabled } from '../lib/sheets-flag.js';
 import { db } from '../lib/db.js';
 import { documentRoleFor, driveRoleFor } from '../lib/document-access.js';
 import {
@@ -129,11 +130,14 @@ import { AGENT_EDIT_MODES, agentEditModeFor, setAgentEditMode } from '../lib/doc
 import { getActiveOrgMembership } from '../lib/org-membership.js';
 import { documentMentionedIn } from '../lib/native-mentions.js';
 import {
-  assertHistoryDetailAccess, getVersion, listVersions, nameVersion, removeVersionContent, restoreVersion, VERSION_PAGE_DEFAULT, VERSION_PAGE_MAX,
+  assertHistoryDetailAccess, createVersionInTx, getVersion, listVersions, nameVersion, removeVersionContent, restoreVersion, VERSION_PAGE_DEFAULT, VERSION_PAGE_MAX,
 } from '../lib/document-versions.js';
-import { compareVersions } from '../lib/document-diff.js';
+import { compareVersionsDetailed } from '../lib/document-diff.js';
 import { listBlockAuthors, withLiveCredits } from '../lib/document-authors.js';
 import { liveBlockCreditsOf } from '../collab/server.js';
+import { exportSheetAsCsv, importCsvIntoSheet, readCurrentSheet, SHEET_SORT_STATE_MAX_CHARS, sortSheetPermanently } from '../lib/sheets.js';
+import { CsvLimitError, csvToSheetSnapshot, SHEET_LIMITS, type SheetVersionEnvelopeV1 } from '@deft/sheet-schema';
+import type { JSONContent } from '../collab/persistence.js';
 
 export const documentRoutes = new Hono();
 /** Mounted at /api/document-templates (M1). */
@@ -158,6 +162,7 @@ const createSchema = z.object({
   drive_id: idSchema.optional(),
   folder_id: idSchema.nullable().optional(),
   parent_document_id: idSchema.nullable().optional(),
+  kind: z.enum(DOCUMENT_KINDS).optional(),
   title: titleSchema.optional(),
   json: z.looseObject({ type: z.literal('doc') }).optional(),
   /** A built-in template, or a template document the caller can open; its content and title are the defaults. */
@@ -165,7 +170,10 @@ const createSchema = z.object({
     z.object({ builtin: z.enum(BUILT_IN_TEMPLATES.map((t) => t.key) as [BuiltInTemplateKey, ...BuiltInTemplateKey[]]) }).strict(),
     z.object({ document_id: idSchema }).strict(),
   ]).optional(),
-}).refine((body) => !(body.template && body.json), { message: 'Give a template or content, not both' });
+}).refine((body) => !(body.template && body.json), { message: 'Give a template or content, not both' })
+  .refine((body) => !(body.kind === 'spreadsheet' && (body.template || body.json)), {
+    message: 'Spreadsheets do not accept document templates or rich-text content',
+  });
 /** Content never changes here (rule C2): an unknown key, `json` included, is refused. */
 const updateSchema = z.object({
   title: titleSchema.optional(),
@@ -205,6 +213,33 @@ const settingsSchema = z.object({ agent_edit_mode: z.enum(AGENT_EDIT_MODES) }).s
 const applySuggestionSchema = z.object({
   block_ids: z.union([z.literal('all'), z.array(idSchema).min(1).max(1000)]),
   revision: z.number().int().min(0).optional(),
+}).strict();
+const sheetSortSchema = z.object({
+  col_id: z.string().trim().min(1).max(32),
+  direction: z.enum(['asc', 'desc']),
+  preserve_header_row: z.boolean().optional(),
+  expected_revision: z.number().int().min(0).optional(),
+  // The sorter's own Yjs state (base64 of a Yjs snapshot); whether it is this sheet's state is sortSheetPermanently's to judge.
+  expected_state: z.string().min(1).max(SHEET_SORT_STATE_MAX_CHARS).optional(),
+}).strict();
+
+const importNewCsvSchema = z.object({
+  drive_id: idSchema.optional(),
+  folder_id: idSchema.nullable().optional(),
+  title: titleSchema.optional(),
+  csv: z.string(),
+  delimiter: z.enum([',', ';', '\t']).optional(),
+  has_header: z.boolean().optional(),
+  import_formulas: z.boolean().optional(),
+}).strict();
+
+const importIntoSheetCsvSchema = z.object({
+  csv: z.string(),
+  mode: z.enum(['replace', 'append']).optional(),
+  delimiter: z.enum([',', ';', '\t']).optional(),
+  has_header: z.boolean().optional(),
+  import_formulas: z.boolean().optional(),
+  expected_revision: z.number().int().min(0).optional(),
 }).strict();
 
 /** One snapshot for GET /:id's role, document, drive and breadcrumb. */
@@ -265,7 +300,10 @@ documentSettingsRoutes.patch('/', async (c) => {
   }
 });
 
-// POST /api/documents { drive_id?, folder_id?, parent_document_id?, title?, json? }:
+// GET /api/documents/capabilities: server-authoritative Drive capabilities (sheets flag).
+documentRoutes.get('/capabilities', (c) => c.json({ sheets_enabled: sheetsEnabled() }));
+
+// POST /api/documents { drive_id?, folder_id?, parent_document_id?, kind?, title?, json? }:
 // needs edit on the drive; no drive and no parent page means My drive.
 documentRoutes.post('/', async (c) => {
   try {
@@ -279,7 +317,7 @@ documentRoutes.post('/', async (c) => {
       const fromTemplate = body.template ? await templateContentInTx(tx, user.id, user.org_id, body.template) : null;
       const { document, finish: afterCommit } = await createDocumentInTx(tx, {
         orgId: user.org_id, userId: user.id, driveId: body.drive_id, folderId: body.folder_id, parentDocumentId: body.parent_document_id,
-        title: body.title ?? fromTemplate?.title, json: fromTemplate?.json ?? body.json,
+        kind: body.kind, title: body.title ?? fromTemplate?.title, json: fromTemplate?.json ?? body.json,
       });
       if (fromTemplate) await linkTemplateFilesInTx(tx, user.org_id, user.id, document.id, fromTemplate.linkFileIds);
       return { view: await viewerDocumentInTx(tx, user.id, user.org_id, document.id), finish: afterCommit };
@@ -288,6 +326,69 @@ documentRoutes.post('/', async (c) => {
     return c.json({ document: view }, 201);
   } catch (error) {
     return failed(c, error, 'create the document');
+  }
+});
+
+// POST /api/documents/import-csv { drive_id?, folder_id?, title?, csv, delimiter?, has_header?, import_formulas? }:
+// creates a new spreadsheet from RFC 4180 CSV (needs edit on drive; fail-closed on size/row/col/cell limits).
+documentRoutes.post('/import-csv', async (c) => {
+  try {
+    if (!sheetsEnabled()) return c.json({ error: 'Spreadsheets are currently disabled', code: 'FEATURE_DISABLED' }, 404);
+    const contentLen = Number(c.req.header('content-length') ?? '0');
+    if (Number.isFinite(contentLen) && contentLen > SHEET_LIMITS.maxCsvImportBytes + 512 * 1024) {
+      return c.json({ error: `CSV exceeds ${SHEET_LIMITS.maxCsvImportBytes} bytes`, code: 'PAYLOAD_TOO_LARGE' }, 413);
+    }
+    const user = c.get('user');
+    const parsed = importNewCsvSchema.safeParse(await jsonBody(c));
+    if (!parsed.success) return invalid(c);
+    const body = parsed.data;
+
+    let snapshot;
+    try {
+      snapshot = csvToSheetSnapshot(body.csv, {
+        delimiter: body.delimiter,
+        hasHeader: body.has_header ?? true,
+        importFormulas: body.import_formulas ?? false,
+      });
+    } catch (error) {
+      if (error instanceof CsvLimitError) {
+        return c.json({ error: error.message, code: error.code }, error.code === 'PAYLOAD_TOO_LARGE' ? 413 : 400);
+      }
+      throw error;
+    }
+
+    const { view, finish } = await db.transaction(async (tx) => {
+      const { document, finish: afterCommit } = await createDocumentInTx(tx, {
+        orgId: user.org_id,
+        userId: user.id,
+        driveId: body.drive_id,
+        folderId: body.folder_id,
+        kind: 'spreadsheet',
+        title: body.title ?? 'Imported spreadsheet',
+        sheet: snapshot,
+      });
+      const env: SheetVersionEnvelopeV1 = { format: 'sheet.v1', sheet: snapshot };
+      await createVersionInTx(tx, {
+        orgId: user.org_id,
+        documentId: document.id,
+        kind: 'import',
+        name: 'CSV import',
+        createdBy: user.id,
+        json: env as unknown as JSONContent,
+      });
+      return { view: await viewerDocumentInTx(tx, user.id, user.org_id, document.id), finish: afterCommit };
+    });
+    await finish();
+    return c.json({
+      document: view,
+      sheet: {
+        row_count: snapshot.rows.length,
+        col_count: snapshot.cols.length,
+        populated_cell_count: Object.keys(snapshot.cells).length,
+      },
+    }, 201);
+  } catch (error) {
+    return failed(c, error, 'import the CSV');
   }
 });
 
@@ -373,12 +474,35 @@ documentRoutes.get('/:id', async (c) => {
         .where(and(eq(documents.id, documentId), eq(documents.org_id, user.org_id), eq(documents.is_deleted, false)))
         .limit(1);
       if (!row) return null;
+      if (row.document.kind === 'spreadsheet' && !sheetsEnabled()) return null;
       if (documentGetHookForTest) await documentGetHookForTest(documentId);
       const driveVisible = (await driveRoleFor(user.id, user.org_id, row.drive.id, tx)) !== null;
       const breadcrumb = await documentBreadcrumb(documentId, { orgId: user.org_id, userId: user.id }, tx);
       const document = row.document;
+      let sheetPayload: { snapshot: unknown; computed: unknown; row_count: number; col_count: number; populated_cell_count: number } | undefined;
+      if (document.kind === 'spreadsheet' && withContent) {
+        const [sheetRow] = await tx.select({
+          snapshot_json: documentSpreadsheets.snapshot_json,
+          computed_json: documentSpreadsheets.computed_json,
+          row_count: documentSpreadsheets.row_count,
+          col_count: documentSpreadsheets.col_count,
+          populated_cell_count: documentSpreadsheets.populated_cell_count,
+        }).from(documentSpreadsheets)
+          .where(and(eq(documentSpreadsheets.org_id, user.org_id), eq(documentSpreadsheets.document_id, documentId)))
+          .limit(1);
+        if (sheetRow) {
+          sheetPayload = {
+            snapshot: sheetRow.snapshot_json,
+            computed: sheetRow.computed_json,
+            row_count: sheetRow.row_count,
+            col_count: sheetRow.col_count,
+            populated_cell_count: sheetRow.populated_cell_count,
+          };
+        }
+      }
       return {
         id: document.id,
+        kind: document.kind,
         title: document.title,
         icon: document.icon,
         drive: { id: row.drive.id, name: driveVisible ? row.drive.name : null, kind: driveVisible ? row.drive.kind : null },
@@ -390,7 +514,9 @@ documentRoutes.get('/:id', async (c) => {
         last_edited_at: document.last_edited_at,
         is_template: document.is_template,
         live,
-        ...(withContent ? { content_json: document.content_json } : {}),
+        // A row saved before withoutFileImageSources may still hold a file image's src: never handed out.
+        ...(withContent && document.kind === 'document' ? { content_json: withoutFileImageSources(document.content_json as JSONContent) } : {}),
+        ...(sheetPayload ? { sheet: sheetPayload } : {}),
       };
     }, READ_SNAPSHOT);
     if (!body) return c.json(NOT_FOUND, 404);
@@ -401,6 +527,130 @@ documentRoutes.get('/:id', async (c) => {
     return c.json({ document: { ...body, role: roleNow } });
   } catch (error) {
     return failed(c, error, 'load the document');
+  }
+});
+
+// GET /api/documents/:id/sheet (needs view; returns current snapshot + computed values).
+documentRoutes.get('/:id/sheet', async (c) => {
+  try {
+    if (!sheetsEnabled()) return c.json(NOT_FOUND, 404);
+    const user = c.get('user');
+    const documentId = c.req.param('id');
+    const state = await db.transaction(async (tx) => {
+      const role = await documentRoleFor(user.id, user.org_id, documentId, tx);
+      if (!role) return null;
+      const [docRow] = await tx.select({ kind: documents.kind, is_deleted: documents.is_deleted })
+        .from(documents)
+        .where(and(eq(documents.id, documentId), eq(documents.org_id, user.org_id)))
+        .limit(1);
+      if (!docRow || docRow.is_deleted) return null;
+      if (docRow.kind !== 'spreadsheet') {
+        throw new DocumentRefusal(400, 'WRONG_DOCUMENT_KIND', 'This document is not a spreadsheet');
+      }
+      const sheet = await readCurrentSheet(user.org_id, documentId, tx);
+      if (!sheet) return null;
+      return { role, sheet };
+    }, READ_SNAPSHOT);
+    if (!state) return c.json(NOT_FOUND, 404);
+    const roleNow = await documentRoleFor(user.id, user.org_id, documentId);
+    if (!roleNow) return c.json(NOT_FOUND, 404);
+    return c.json({
+      sheet: {
+        document_id: state.sheet.documentId,
+        revision: state.sheet.revision,
+        role: roleNow,
+        row_count: state.sheet.rowCount,
+        col_count: state.sheet.colCount,
+        populated_cell_count: state.sheet.populatedCellCount,
+        snapshot: state.sheet.snapshot,
+        computed: state.sheet.computed,
+      },
+    });
+  } catch (error) {
+    return failed(c, error, 'load the spreadsheet');
+  }
+});
+
+// GET /api/documents/:id/sheet/export.csv (needs view; CWE-1236 neutralized RFC 4180 CSV download).
+documentRoutes.get('/:id/sheet/export.csv', async (c) => {
+  try {
+    if (!sheetsEnabled()) return c.json(NOT_FOUND, 404);
+    const user = c.get('user');
+    const strictNeutralize = c.req.query('strict_neutralize') === '1';
+    const { csv, filename } = await exportSheetAsCsv({
+      orgId: user.org_id,
+      userId: user.id,
+      documentId: c.req.param('id'),
+      strictNeutralize,
+    });
+    return new Response(csv, {
+      status: 200,
+      headers: {
+        'Content-Type': 'text/csv; charset=utf-8',
+        'Content-Disposition': `attachment; filename="${filename}"`,
+        'X-Content-Type-Options': 'nosniff',
+        'Cache-Control': 'no-store',
+      },
+    });
+  } catch (error) {
+    return failed(c, error, 'export the spreadsheet');
+  }
+});
+
+// POST /api/documents/:id/sheet/import-csv (needs edit; replace or append CSV into existing spreadsheet).
+documentRoutes.post('/:id/sheet/import-csv', async (c) => {
+  try {
+    if (!sheetsEnabled()) return c.json(NOT_FOUND, 404);
+    const contentLen = Number(c.req.header('content-length') ?? '0');
+    if (Number.isFinite(contentLen) && contentLen > SHEET_LIMITS.maxCsvImportBytes + 512 * 1024) {
+      return c.json({ error: `CSV exceeds ${SHEET_LIMITS.maxCsvImportBytes} bytes`, code: 'PAYLOAD_TOO_LARGE' }, 413);
+    }
+    const user = c.get('user');
+    const parsed = importIntoSheetCsvSchema.safeParse(await jsonBody(c));
+    if (!parsed.success) return invalid(c);
+    const imported = await importCsvIntoSheet({
+      orgId: user.org_id,
+      userId: user.id,
+      documentId: c.req.param('id'),
+      csv: parsed.data.csv,
+      mode: parsed.data.mode,
+      delimiter: parsed.data.delimiter,
+      hasHeader: parsed.data.has_header,
+      importFormulas: parsed.data.import_formulas,
+      expectedRevision: parsed.data.expected_revision,
+    });
+    return c.json({
+      revision: imported.revision,
+      row_count: imported.rowCount,
+      col_count: imported.colCount,
+      populated_cell_count: imported.populatedCellCount,
+    });
+  } catch (error) {
+    return failed(c, error, 'import CSV into the spreadsheet');
+  }
+});
+
+// POST /api/documents/:id/sheet/sort { col_id, direction, preserve_header_row?, expected_state?, expected_revision? }
+// (needs edit; server-mediated permanent row sort; 409 REVISION_CHANGED when the sheet is not the one the sorter read).
+documentRoutes.post('/:id/sheet/sort', async (c) => {
+  try {
+    if (!sheetsEnabled()) return c.json(NOT_FOUND, 404);
+    const user = c.get('user');
+    const parsed = sheetSortSchema.safeParse(await jsonBody(c));
+    if (!parsed.success) return invalid(c);
+    const sorted = await sortSheetPermanently({
+      orgId: user.org_id,
+      userId: user.id,
+      documentId: c.req.param('id'),
+      colId: parsed.data.col_id,
+      direction: parsed.data.direction,
+      preserveHeaderRow: parsed.data.preserve_header_row,
+      expectedRevision: parsed.data.expected_revision,
+      expectedState: parsed.data.expected_state,
+    });
+    return c.json({ revision: sorted.revision, row_count: sorted.rowCount });
+  } catch (error) {
+    return failed(c, error, 'sort the spreadsheet');
   }
 });
 
@@ -614,10 +864,10 @@ documentRoutes.get('/:id/compare', async (c) => {
     if (!parsed.success) return invalid(c);
     const documentId = c.req.param('id');
     await assertHistoryDetailAccess({ orgId: user.org_id, userId: user.id, documentId, min: 'edit' });
-    const changes = await compareVersions({
+    const result = await compareVersionsDetailed({
       orgId: user.org_id, documentId, fromVersionId: parsed.data.from, toVersionId: parsed.data.to, agentsOnly: parsed.data.agents_only === '1',
     });
-    return c.json({ changes });
+    return c.json({ changes: result.changes, ...(result.sheetDiff ? { sheet_diff: result.sheetDiff } : {}) });
   } catch (error) {
     return failed(c, error, 'compare the versions');
   }
@@ -629,6 +879,11 @@ documentRoutes.get('/:id/authors', async (c) => {
     const user = c.get('user');
     const documentId = c.req.param('id');
     await assertHistoryDetailAccess({ orgId: user.org_id, userId: user.id, documentId, min: 'edit' });
+    const [kindRow] = await db.select({ kind: documents.kind }).from(documents)
+      .where(and(eq(documents.id, documentId), eq(documents.org_id, user.org_id))).limit(1);
+    if (kindRow?.kind === 'spreadsheet') {
+      return c.json({ error: 'Block authorship is not available for spreadsheets', code: 'WRONG_DOCUMENT_KIND' }, 400);
+    }
     // The live credits first, then the record: a credit released in between was recorded before it was released,
     // so the record read after it holds it (VID-Q2 review round 2).
     const live = liveBlockCreditsOf(documentId, user.org_id);

@@ -40,6 +40,14 @@ export const COLLAB_LIMITS: CollabLimits = {
  */
 export const HEAP_FACTOR = 13;
 
+/**
+ * Heap bytes a loaded spreadsheet costs per byte of its encoded Yjs state
+ * (spec §12.1). Empirical 40k-cell Yjs heap factor is ~15.1×; 20× includes
+ * transient headroom for SheetEvaluator + snapshot_json + computed_json +
+ * scratch validation copies inside the shared 100 MiB collab memory budget.
+ */
+export const SHEET_HEAP_FACTOR = 20;
+
 /** A WebSocket frame larger than this is refused by the socket itself (close 1009). */
 export const MAX_FRAME_BYTES = 4 * 1024 * 1024;
 

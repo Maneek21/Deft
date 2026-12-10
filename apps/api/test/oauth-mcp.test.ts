@@ -61,6 +61,7 @@ const APPROVAL_ID = `oauth-mcp-approval-${TEST_ID}`;
 const ATTENTION_ID = `oauth-mcp-attention-${TEST_ID}`;
 
 let testApp: Hono;
+let sheetId = '';
 let helpers: typeof import('../src/lib/oauth-mcp.js');
 
 async function withClient<T>(fn: (client: pg.Client) => Promise<T>): Promise<T> {
@@ -109,7 +110,7 @@ async function cleanup() {
     await client.query(`DELETE FROM wiki_page_versions WHERE page_id IN (SELECT id FROM wiki_pages WHERE org_id = $1)`, [ORG_ID]);
     await client.query(`DELETE FROM wiki_pages WHERE org_id = $1`, [ORG_ID]);
     for (const table of ['attention_events', 'attention_items', 'notifications', 'doc_favorites', 'note_document_map', 'document_attachments',
-      'document_versions', 'document_shares', 'documents', 'doc_folders', 'drive_members', 'drives']) {
+      'document_spreadsheets', 'document_versions', 'document_shares', 'documents', 'doc_folders', 'drive_members', 'drives']) {
       await client.query(`DELETE FROM ${table} WHERE org_id = $1`, [ORG_ID]).catch(() => undefined);
     }
     await client.query(`DELETE FROM note_versions WHERE note_id IN (SELECT id FROM notes WHERE org_id = $1)`, [ORG_ID]);
@@ -368,6 +369,15 @@ before(async () => {
   await seedWorkspace();
 
   helpers = await import('../src/lib/oauth-mcp.js');
+  const documentsLib = await import('../src/lib/documents.js');
+  const sheet = await documentsLib.createDocument({
+    orgId: ORG_ID,
+    userId: USER_ID,
+    driveId: `${NOTE_ID}-drive`,
+    kind: 'spreadsheet',
+    title: 'OAuth MCP sheet',
+  });
+  sheetId = sheet.id;
   const routes = await import('../src/routes/oauth-mcp.js');
   const mcp = await import('../src/routes/mcp-server-v1.js');
 
@@ -1296,6 +1306,7 @@ test('OAuth tools/list read catalog only advertises callable tools', async () =>
     // M8: the document tools read:workspace advertises (the operator note is a document in the user's My drive).
     document_search: { query: 'operating', limit: 5 },
     document_get: { document_id: NOTE_ID },
+    sheet_read_range: { document_id: sheetId },
     drive_list: {},
     note_list: { limit: 5 },
     note_get: { note_id: NOTE_ID },
