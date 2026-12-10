@@ -1084,8 +1084,8 @@ messageRoutes.post('/:parentId/thread-read', async (c) => {
         .where(and(eq(messages.id, body.through), eq(messages.parent_id, parentId), eq(messages.org_id, user.org_id)))
         .limit(1);
       if (!shown) return c.json({ error: 'Message not found', code: 'NOT_FOUND' }, 404);
-      // The reply's exact time, in SQL (thread unread state compares two JS Dates,
-      // both cut to the millisecond, so it agrees).
+      // The reply's exact time, in SQL (thread unread state is compared in SQL
+      // too, so a reply in the same millisecond stays unread).
       const shownAt = sql`(SELECT ${messages.created_at} FROM ${messages} WHERE ${messages.id} = ${shown.id})`;
       await db.insert(threadReads).values({
         user_id: user.id,
