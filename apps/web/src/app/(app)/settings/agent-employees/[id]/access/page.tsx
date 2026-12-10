@@ -14,6 +14,17 @@ import { canManageAgent, OWNER_ONLY_AGENT_NOTE, type AgentManagement } from '@/l
 import { accessModeOf, accessSaveBody, fetchChannelChoices, type AccessMode, type ChannelChoice } from '@/lib/agent-posting-only';
 import { EmployeeAccessForm } from '@/components/agent-employee-access-form';
 
+// The Settings pages' own colours (globals.css and settings.module.css); the app defines no Tailwind theme
+// colours, so its theme-colour utility classes draw nothing.
+const MUTED = { color: 'var(--muted)' } as const;
+const CARD = { background: 'var(--card-bg)', border: '1px solid var(--border)' } as const;
+const ERROR_BOX = {
+  color: 'var(--on-surface)',
+  border: '1px solid color-mix(in srgb, var(--callout-error) 35%, transparent)',
+  background: 'color-mix(in srgb, var(--callout-error) 10%, transparent)',
+} as const;
+const SAVED_BOX = { color: 'var(--on-surface)', background: 'color-mix(in srgb, var(--callout-info) 12%, transparent)' } as const;
+
 type Employee = {
   id: string;
   name: string;
@@ -103,25 +114,26 @@ export default function EmployeeAccessPage() {
 
   return (
     <div className="h-full min-h-0 overflow-y-auto overflow-x-hidden">
-      <div className="mx-auto max-w-4xl p-6">
+      <div className="mx-auto w-full min-w-0 max-w-4xl px-4 py-7 md:px-6">
         <div className="mb-4">
-          <button type="button" onClick={() => router.push('/settings/agent')} className="text-xs text-muted-foreground hover:underline">
+          <button type="button" onClick={() => router.push('/settings/agent')} className="text-xs hover:underline" style={MUTED}>
             ← Back to agents
           </button>
-          <h1 className="mt-2 flex items-center gap-2 text-2xl font-semibold">
-            <ShieldCheck className="size-5" /> What this employee can do
+          <h1 className="mt-2 flex items-start gap-2 text-2xl font-semibold tracking-tight" style={{ color: 'var(--foreground)', fontFamily: 'var(--font-heading)' }}>
+            <ShieldCheck className="mt-1.5 size-5 shrink-0" aria-hidden />
+            <span className="min-w-0 break-words">What this employee can do</span>
           </h1>
-          {employee && <p className="text-sm text-muted-foreground">{employee.name}</p>}
+          {employee && <p className="text-sm" style={MUTED}>{employee.name}</p>}
         </div>
         {err && (
-          <div className="mb-3 flex items-start gap-2 rounded border border-destructive/30 bg-destructive/10 p-3 text-sm">
-            <AlertCircle className="mt-0.5 size-4 text-destructive" />
+          <div className="mb-3 flex items-start gap-2 rounded-lg p-3 text-sm" style={ERROR_BOX}>
+            <AlertCircle className="mt-0.5 size-4 shrink-0" style={{ color: 'var(--callout-error)' }} />
             <span>{err}</span>
           </div>
         )}
-        {saved && <div role="status" className="mb-3 rounded bg-accent/60 px-3 py-1.5 text-xs">Saved.</div>}
+        {saved && <div role="status" className="mb-3 rounded-lg px-3 py-1.5 text-xs" style={SAVED_BOX}>Saved.</div>}
         {loading || !employee ? (
-          <div className="flex items-center gap-2 rounded border border-border bg-card p-3 text-sm text-muted-foreground">
+          <div className="flex items-center gap-2 rounded-xl p-3 text-sm" style={{ ...CARD, color: 'var(--muted)' }}>
             <Loader2 className="size-4 animate-spin" /> Loading…
           </div>
         ) : (

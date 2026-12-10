@@ -311,6 +311,8 @@ jobs:
         run: node --test apps/web/test/thread-composer-layout-mounted.test.mjs
       - name: Test Browser notifications card layout
         run: node --test apps/web/test/notification-card-layout-mounted.test.mjs
+      - name: Test the AI employee access page layout
+        run: node --test apps/web/test/agent-access-page-mounted.test.mjs
       - name: Test thread pictures, the private-channel lock and huddle controls
         run: node --test apps/web/test/chat-polish-mounted.test.mjs apps/web/test/chat-polish-hostile-mounted.test.mjs apps/web/test/chat-polish-hostile-r2-mounted.test.mjs apps/web/test/chat-thread-pictures-hostile-mounted.test.mjs
       - name: Test a message refused for length keeps the draft
@@ -1204,6 +1206,12 @@ jobs:
           TMPDIR=/tmp DEFT_PG_BIN="$bin" DATABASE_URL=postgres://postgres:postgres@localhost:5432/deft_restore_source_test pnpm --filter @deft/db test:restore
       - name: Run upgrade unit tests
         run: pnpm test:upgrade
+      - name: Upgrade a 166 database that has .163 but not .162
+        # .162 was numbered before .163 and shipped after it, so databases at
+        # 166 lack it; the test builds that state in its own database here.
+        env:
+          DEFT_TEST_UPGRADE_ADMIN_URL: postgres://postgres:postgres@localhost:5432/postgres
+        run: pnpm --filter @deft/db exec tsx --test scripts/upgrade-skipped-162-db.test.ts
 
   docker-build:
     name: Production Image + Browser Smoke
