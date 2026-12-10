@@ -629,7 +629,8 @@ export function SpaceChat({
   const [clipRecording, setClipRecording] = useState(false);
   const { uploadFile, uploadFiles, uploading, progress, error: uploadError, setError: setUploadError } = useFileUpload();
   const [savedMessageIds, setSavedMessageIds] = useState<Set<string>>(new Set());
-  const [memberCount, setMemberCount] = useState(0);
+  // The count belongs to the space it was read for; none is shown until then.
+  const [memberCount, setMemberCount] = useState<{ spaceId: string; count: number } | null>(null);
   const [pinCount, setPinCount] = useState(0);
   const [quotedMessage, setQuotedMessage] = useState<{ userName: string; content: string } | null>(null);
   const [profileCard, setProfileCard] = useState<{ userId: string; rect: { top: number; left: number; bottom: number } } | null>(null);
@@ -902,14 +903,13 @@ export function SpaceChat({
   // Fetch member count and pin count for header
   useEffect(() => {
     let cancelled = false;
-    setMemberCount(0);
     setPinCount(0);
 
     void api.get(`/api/spaces/${spaceId}/members`).then(async (res) => {
       if (!res.ok) return;
       const data = await res.json();
       if (!cancelled && activeSpaceIdRef.current === spaceId) {
-        setMemberCount(Array.isArray(data) ? data.length : 0);
+        setMemberCount({ spaceId, count: Array.isArray(data) ? data.length : 0 });
       }
     }).catch(() => {});
     void api.get(`/api/spaces/${spaceId}/pins`).then(async (res) => {
@@ -1520,7 +1520,7 @@ export function SpaceChat({
             activeTab={activeTab}
             onTab={setActiveTab}
             pinCount={pinCount}
-            memberCount={memberCount}
+            memberCount={memberCount?.spaceId === spaceId ? memberCount.count : null}
             onMembers={() => setShowMembers(true)}
             isMuted={isMuted}
             onToggleMute={() => {

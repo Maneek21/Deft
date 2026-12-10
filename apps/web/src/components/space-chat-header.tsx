@@ -32,7 +32,8 @@ export type SpaceChatHeaderProps = {
   activeTab: ChatTab;
   onTab: (tab: ChatTab) => void;
   pinCount: number;
-  memberCount: number;
+  /** The space's own member count; null while it loads, so no stale or 0 count shows. */
+  memberCount: number | null;
   onMembers: () => void;
   isMuted: boolean;
   onToggleMute: () => void;
@@ -142,7 +143,7 @@ export function SpaceChatHeader({
             title="View members"
           >
             <Users size={13} strokeWidth={1.5} />
-            <span>{memberCount}</span>
+            <span className="min-w-[1ch]">{memberCount ?? ''}</span>
           </button>
 
           {/* Mute toggle */}
@@ -208,7 +209,7 @@ export function SpaceChatHeader({
               items={[
                 { label: 'Chat', checked: activeTab === 'chat', onSelect: () => onTab('chat') },
                 { label: 'Docs', checked: activeTab === 'docs', onSelect: () => onTab('docs') },
-                { label: `Members (${memberCount})`, icon: <Users size={14} strokeWidth={1.5} />, onSelect: onMembers, separatorBefore: true },
+                { label: memberCount === null ? 'Members' : `Members (${memberCount})`, icon: <Users size={14} strokeWidth={1.5} />, onSelect: onMembers, separatorBefore: true },
                 {
                   label: isMuted ? 'Unmute channel' : 'Mute channel',
                   icon: isMuted ? <Bell size={14} strokeWidth={1.5} /> : <BellOff size={14} strokeWidth={1.5} />,
