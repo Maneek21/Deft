@@ -267,7 +267,7 @@ export function ClipCard({ clipId, clipStatus, clipSummary, clipDuration, clipUs
         <div className="flex items-center gap-2.5">
           <button onClick={togglePlay}
             className="w-8 h-8 rounded-full flex items-center justify-center flex-shrink-0"
-            style={{ background: 'var(--primary-container)' }}>
+            style={{ background: 'var(--accent-fill)' }}>
             {playing
               ? <Pause size={14} fill="white" stroke="white" />
               : <Play size={14} fill="white" stroke="white" style={{ marginLeft: '1px' }} />

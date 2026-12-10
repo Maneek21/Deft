@@ -173,20 +173,28 @@ export async function shouldCreateNotification(
   return decision.allowed;
 }
 
+/**
+ * Creates the notification when the recipient's policy allows it, and
+ * projects it to attention. With `executor` (the caller's transaction), the
+ * policy reads and the insert run on it, on one connection, and nothing is
+ * projected: the projection opens a transaction of its own, so the caller
+ * runs syncNotificationToAttention after its commit.
+ */
 export async function createNotificationIfAllowed(
   values: NotificationInsert,
   options: NotificationPolicyOptions = {},
+  executor?: Pick<typeof db, 'select' | 'insert'>,
 ): Promise<typeof notifications.$inferSelect | null> {
-  const decision = await explainNotificationPolicy(values, options);
+  const decision = await explainNotificationPolicy(values, options, executor ?? db);
   if (!decision.allowed) return null;
   // A guest is never told about a task they may not see (task-visibility.ts).
-  if (await noticeHidesTaskFrom(values)) return null;
+  if (await noticeHidesTaskFrom(values, executor ?? db)) return null;
 
   const existingMetadata =
     values.metadata && typeof values.metadata === 'object' && !Array.isArray(values.metadata)
       ? values.metadata as Record<string, unknown>
       : {};
-  const insert = db.insert(notifications).values({
+  const insert = (executor ?? db).insert(notifications).values({
     ...values,
     metadata: {
       ...existingMetadata,
@@ -201,7 +209,7 @@ export async function createNotificationIfAllowed(
   const [notification] = options.onConflictDoNothing
     ? await insert.onConflictDoNothing().returning()
     : await insert.returning();
-  if (notification) {
+  if (notification && !executor) {
     await syncNotificationToAttention(notification).catch((error) => {
       console.warn('[notification-policy] Attention dual-write failed');
     });

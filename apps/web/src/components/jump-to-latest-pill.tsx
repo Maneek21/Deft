@@ -1,0 +1,25 @@
+'use client';
+
+// "Jump to latest" in a chat's message list (plan Task U14; design 3.5, O2).
+// It sticks to the bottom of the scrolling list. Below `md` it sits at the
+// right (a block-level `flex w-fit ml-auto`, held 16 px from the edge by
+// sticky `right-4`), so it never covers a card's "Review in document"; from
+// `md` up it is centred (sticky `left-1/2`, then shifted back by half its
+// width). It is a `deft-btn deft-btn-sm`: 30 px on desktop as designed, and
+// the 44 px floor on coarse pointers and phones (final review I5).
+
+export const JUMP_TO_LATEST_CLASS = [
+  'deft-btn deft-btn-sm',
+  'sticky bottom-4 z-10 flex w-fit ml-auto right-4 left-auto translate-x-0',
+  'md:ml-0 md:left-1/2 md:-translate-x-1/2 md:right-auto',
+  'rounded-full px-3 text-[0.75rem] font-medium',
+].join(' ');
+
+export function JumpToLatestPill({ onClick }: { onClick: () => void }) {
+  return (
+    <button type="button" onClick={onClick} className={JUMP_TO_LATEST_CLASS}
+      style={{ background: 'var(--accent-fill)', color: 'var(--on-primary-container)', boxShadow: 'var(--glass-shadow)' }}>
+      ↓ Jump to latest
+    </button>
+  );
+}
