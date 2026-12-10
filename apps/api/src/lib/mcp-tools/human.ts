@@ -2,7 +2,7 @@ import { createHash, randomUUID } from 'node:crypto';
 import { discoverPersonalInstalledTools } from './installed-apps.js';
 import { and, desc, eq, getTableColumns, inArray, or, sql } from 'drizzle-orm';
 import { db } from '../db.js';
-import { messageAuthorForAgentsSql } from '../message-author-for-agents.js';
+import { HOOK_AUTHOR_MARK, messageAuthorForAgentsSql } from '../message-author-for-agents.js';
 import { documentTextParamsForViewer } from '../document-draft-params.js';
 import { z } from 'zod';
 import { projectNameSchema } from '../input-text.js';
@@ -1577,7 +1577,8 @@ export async function humanSearch(args: { query?: string; limit?: number }, ctx:
   if (hasScope(ctx, 'read:messages')) {
     const rows = await db.execute(sql`
       SELECT ('message:' || m.id) AS id, 'message' AS type,
-             ('#' || s.name || ' message') AS title,
+             ('#' || s.name || ' message'
+               || CASE WHEN jsonb_typeof(m.metadata -> 'channel_hook') = 'object' THEN ${HOOK_AUTHOR_MARK} ELSE '' END) AS title,
              left(m.content, 280) AS snippet,
              ('/chat?space=' || m.space_id || '&message=' || m.id) AS url,
              m.updated_at

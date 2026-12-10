@@ -50,8 +50,11 @@ export function takeChannelHookAllowance(hook: Pick<ChannelHookRow, 'id' | 'org_
   const limits = channelHookLimits();
   const perHook = hookAllowance.take(hook.id, { perMinute: limits.hookPerMinute, burst: limits.hookBurst });
   if (!perHook.ok) {
-    if (drainedHooks.size >= 10_000) drainedHooks.clear();
-    drainedHooks.set(hook.id, hook.token_hash);
+    // A post that found the hook before a revoke may get here after it.
+    if (!revokedHooks.has(hook.id)) {
+      if (drainedHooks.size >= 10_000) drainedHooks.clear();
+      drainedHooks.set(hook.id, hook.token_hash);
+    }
     return perHook;
   }
   return orgAllowance.take(hook.org_id, { perMinute: limits.orgPerMinute, burst: limits.orgPerMinute });
@@ -59,6 +62,17 @@ export function takeChannelHookAllowance(hook: Pick<ChannelHookRow, 'id' | 'org_
 
 /** Hooks whose own allowance ran out, with the hash of their token. */
 const drainedHooks = new Map<string, string>();
+
+/** Hooks revoked in this process, never answered from drainedHooks again.
+ * Cleared when it grows large: a revoked hook's lookup is a 404 anyway, and
+ * the set only closes the moment between a post's lookup and its count. */
+const revokedHooks = new Set<string>();
+
+function noteRevoked(hookId: string) {
+  if (revokedHooks.size >= 10_000) revokedHooks.clear();
+  revokedHooks.add(hookId);
+  drainedHooks.delete(hookId);
+}
 
 /**
  * A hook that has used up its own allowance is answered 429 from memory,
@@ -68,7 +82,7 @@ const drainedHooks = new Map<string, string>();
  */
 export function drainedHookAnswer(hookId: string, token: string): AllowanceAnswer | null {
   const storedHash = drainedHooks.get(hookId);
-  if (storedHash === undefined) return null;
+  if (storedHash === undefined || revokedHooks.has(hookId)) return null;
   const limits = channelHookLimits();
   const answer = hookAllowance.peek(hookId, { perMinute: limits.hookPerMinute, burst: limits.hookBurst });
   if (answer.ok) {
@@ -176,7 +190,8 @@ export async function createChannelHook(opts: { orgId: string; spaceId: string; 
  * twice is fine). It waits for a post holding the hook's row to finish, and
  * stamps the time after that wait. */
 export async function revokeChannelHook(opts: { orgId: string; spaceId: string; hookId: string; actorId: string }): Promise<boolean> {
-  // A revoked token gets the one 404 at once, not a 429 from memory.
+  // A revoked token gets the one 404 at once, not a 429 from memory. After
+  // the update, noteRevoked also clears an entry a post in flight added.
   drainedHooks.delete(opts.hookId);
   const updated = await db.update(channelHooks)
     .set({ revoked_at: sql`clock_timestamp()`, revoked_by: opts.actorId, updated_at: sql`clock_timestamp()` })
@@ -187,7 +202,10 @@ export async function revokeChannelHook(opts: { orgId: string; spaceId: string; 
       isNull(channelHooks.revoked_at),
     ))
     .returning({ id: channelHooks.id });
-  if (updated.length > 0) return true;
+  if (updated.length > 0) {
+    noteRevoked(opts.hookId);
+    return true;
+  }
   const [existing] = await db.select({ id: channelHooks.id }).from(channelHooks)
     .where(and(eq(channelHooks.id, opts.hookId), eq(channelHooks.org_id, opts.orgId), eq(channelHooks.space_id, opts.spaceId)))
     .limit(1);
