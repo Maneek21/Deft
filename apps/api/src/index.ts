@@ -57,6 +57,13 @@ import { decisionRoutes } from './routes/decisions.js';
 import { managerRoutes } from './routes/manager.js';
 import { clipRoutes } from './routes/clips.js';
 import { dailyNoteRoutes } from './routes/daily-notes.js';
+import { driveRoutes } from './routes/drives.js';
+import { docFolderRoutes } from './routes/doc-folders.js';
+import { documentRoutes, documentSettingsRoutes, documentTemplateRoutes } from './routes/documents.js';
+import { taskViewRoutes } from './routes/task-views.js';
+import { documentCommentRoutes } from './routes/document-comments.js';
+import { documentAccessRequestRoutes } from './routes/document-access-requests.js';
+import { hideDisabledSpreadsheetsMiddleware } from './lib/sheets-flag.js';
 import { tagRoutes } from './routes/tags.js';
 import { calendarRoutes } from './routes/calendar.js';
 import { eventRoutes } from './routes/events.js';
@@ -342,6 +349,20 @@ app.route('/api/decisions', decisionRoutes);
 app.route('/api/manager', managerRoutes);
 app.route('/api/clips', clipRoutes);
 app.route('/api/daily-notes', dailyNoteRoutes);
+app.route('/api/drives', driveRoutes);
+app.route('/api/doc-folders', docFolderRoutes);
+// Sheets off switch: fail-closed 404 on any spreadsheet ID across all /api/documents/:id* routes when disabled.
+app.use('/api/documents/:id', hideDisabledSpreadsheetsMiddleware);
+app.use('/api/documents/:id/*', hideDisabledSpreadsheetsMiddleware);
+// S1: a document's comments, before the document routes so /:id/comments is theirs.
+app.route('/api/documents/:id/comments', documentCommentRoutes);
+// B3: requests for access to a document, before the document routes too.
+app.route('/api/documents/:id/access-requests', documentAccessRequestRoutes);
+app.route('/api/documents', documentRoutes);
+// Drives S4: a document's live task view, its rows read for each viewer.
+app.route('/api/task-views', taskViewRoutes);
+app.route('/api/document-templates', documentTemplateRoutes);
+app.route('/api/document-settings', documentSettingsRoutes);
 app.route('/api/tags', tagRoutes);
 app.route('/api/calendar', calendarRoutes);
 app.route('/api/events', eventRoutes);

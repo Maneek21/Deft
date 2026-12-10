@@ -21,6 +21,7 @@ import {
   dropSpaceFromList,
   dropSpaceThread,
   isSpaceCacheKey,
+  isScopedSpaceListKey,
   LostSpaceLedger,
   isSpaceOpen,
   readdReopen,
@@ -29,7 +30,7 @@ import {
 } from '@/lib/space-access';
 import { mutate as swrMutate } from 'swr';
 import { applyPresenceSnapshot, applyPresenceUpdate } from '@/lib/presence-state';
-import { openDirectMessage } from '@/lib/quick-actions';
+import { createDocumentAndOpen, openDirectMessage } from '@/lib/quick-actions';
 import { useHuddle } from '@/hooks/use-huddle';
 import { useAudioLevels } from '@/hooks/use-audio-levels';
 import { HuddleOverlay } from '@/components/huddle-overlay';
@@ -101,6 +102,13 @@ export default function AppLayout({ children }: { children: React.ReactNode }) {
   const reopenAfterReadd = useRef<string | null>(null);
   // Preserve hook ordering while keeping disabled builds free of huddle socket work.
   const huddleState = useHuddle(HUDDLES_ENABLED);
+  // Why a keyboard shortcut (`g n`, a new document) did nothing; clears itself.
+  const [shortcutError, setShortcutError] = useState<string | null>(null);
+  useEffect(() => {
+    if (!shortcutError) return;
+    const timer = setTimeout(() => setShortcutError(null), 5000);
+    return () => clearTimeout(timer);
+  }, [shortcutError]);
   const huddleStreams = huddleState.getStreams();
   const speakingMap = useAudioLevels(huddleStreams.localStream, user?.id || null, huddleStreams.peers);
 
@@ -395,6 +403,10 @@ export default function AppLayout({ children }: { children: React.ReactNode }) {
       setMentionCounts((previous) => dropSpaceCount(previous, spaceId));
       setThreadMessage((previous) => dropSpaceThread(previous, spaceId, wasActive));
       void swrMutate((key) => isSpaceCacheKey(key, spaceId), undefined, { revalidate: false }).catch(() => undefined);
+      // The scoped chat lists (the Inbox's chat names, B4) drop it too, then
+      // read again; their reads filter through the record above.
+      void swrMutate(isScopedSpaceListKey, (current: unknown) => (Array.isArray(current) ? dropSpaceFromList(current, spaceId) : current))
+        .catch(() => undefined);
       if (open && mustLeaveLostSpace(reason, lost, canBrowsePublicSpaces(userRole))) {
         setAccessLostSpaceId(spaceId);
         router.replace('/chat');
@@ -463,7 +475,9 @@ export default function AppLayout({ children }: { children: React.ReactNode }) {
               case 't': router.push('/tasks'); break;
               case 'a': router.push('/inbox?tab=approvals'); break;
               case 's': router.push('/settings'); break;
-              case 'n': router.push('/notes'); break;
+              case 'n':
+                void createDocumentAndOpen(api, router).then((outcome) => { if (!outcome.ok) setShortcutError(outcome.message); });
+                break;
               case 'l': router.push('/calendar'); break;
               case 'k': router.push('/knowledge'); break;
               case 'r': router.push('/reminders'); break;
@@ -592,6 +606,7 @@ export default function AppLayout({ children }: { children: React.ReactNode }) {
         activeHuddles: huddleState.activeHuddles,
         accessLostSpaceId,
         clearAccessLost,
+        spaceLossLedger: lostSpaces.current,
       }}
     >
       <AppHeaderProvider>
@@ -636,6 +651,15 @@ export default function AppLayout({ children }: { children: React.ReactNode }) {
           )}
           {HUDDLES_ENABLED && huddleState.error && (
             <HuddleErrorToast error={huddleState.error} onDismiss={huddleState.clearError} />
+          )}
+          {shortcutError && (
+            <div
+              role="alert"
+              className="fixed bottom-4 left-4 right-4 z-[72] rounded-xl p-3 text-[12px] sm:left-auto sm:w-[360px]"
+              style={{ background: 'var(--surface-container-highest, #1e1e2e)', border: '1px solid var(--status-red, #ef4444)', color: 'var(--text-primary)' }}
+            >
+              {shortcutError}
+            </div>
           )}
           <BottomNotices>
             <IosInstallHint />
