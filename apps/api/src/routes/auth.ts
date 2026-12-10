@@ -23,6 +23,7 @@ import { isHostedMode } from '../lib/hosted-mode.js';
 import { isSetupTokenValid, SETUP_TOKEN_ERROR, SETUP_TOKEN_MAX_LENGTH, SETUP_UNAVAILABLE_ERROR } from '../lib/setup-token.js';
 import { isSetupTokenUsed, markSetupTokenUsed, SetupTokenUseError } from '../lib/setup-token-use.js';
 import { ensureDeftyMembership, ensureDeftyDm } from '../lib/ensure-defty-membership.js';
+import { DEFTY_EMAIL } from '../lib/defty-identity.js';
 import { OrgMembershipError, requireActiveOrgMembership } from '../lib/org-membership.js';
 import { revokeWebSession, changeWebPassword, verifyWebAccess, WebCredentialsChangedError } from '../lib/web-sessions.js';
 import { issueSession, issuedSessionBody } from '../lib/session-issuance.js';
@@ -386,10 +387,19 @@ authRoutes.get('/me', async (c) => {
       name: orgs.name,
       slug: orgs.slug,
     }).from(orgs).where(eq(orgs.id, payload.org_id)).limit(1);
+    // Defty's user id, for every signed-in viewer, guests included (M9 fix round 1, I2): Defty is the
+    // workspace's assistant, not a person, so the web names it "Defty" even where the people rule hides
+    // it (the M4 ruling). Found by its system email plus agent kind, as document-versions.ts does.
+    const [defty] = await db.select({ id: users.id }).from(users)
+      .where(and(eq(users.email, DEFTY_EMAIL), eq(users.kind, 'agent'))).limit(1);
 
     // A paused install tells its signed-in people why, so the app can say so.
     const paused = pausedNotice();
-    return c.json({ user: { ...user, role: membership.role }, org, ...(paused ? { paused } : {}) });
+    return c.json({
+      user: { ...user, role: membership.role },
+      org: org ? { ...org, defty_user_id: defty?.id ?? null } : org,
+      ...(paused ? { paused } : {}),
+    });
   } catch (err) {
     if (isDatabaseFailure(err)) return c.json({ error: 'Database unavailable', code: 'DATABASE_UNAVAILABLE' }, 503);
     if (err instanceof OrgMembershipError) {
@@ -575,8 +585,11 @@ authRoutes.get('/onboarding', async (c) => {
     await requireActiveOrgMembership(payload.org_id, payload.id);
     let [state] = await db.select().from(onboardingState).where(eq(onboardingState.user_id, payload.id)).limit(1);
     if (!state) {
-      const [created] = await db.insert(onboardingState).values({ user_id: payload.id }).returning();
-      state = created!;
+      // First load sends several onboarding requests together; the unique
+      // user_id makes every insert after the first a no-op.
+      await db.insert(onboardingState).values({ user_id: payload.id })
+        .onConflictDoNothing({ target: onboardingState.user_id });
+      [state] = await db.select().from(onboardingState).where(eq(onboardingState.user_id, payload.id)).limit(1);
     }
     return c.json(state);
   } catch (err) {
@@ -614,11 +627,11 @@ authRoutes.patch('/onboarding', async (c) => {
       return c.json({ error: 'Invalid input', code: 'VALIDATION_ERROR' }, 400);
     }
 
-    // Ensure the row exists
-    const [existing] = await db.select().from(onboardingState).where(eq(onboardingState.user_id, payload.id)).limit(1);
-    if (!existing) {
-      await db.insert(onboardingState).values({ user_id: payload.id, ...parsed.data });
-    } else {
+    // Ensure the row exists (a no-op when another request made it first),
+    // then apply the flags.
+    await db.insert(onboardingState).values({ user_id: payload.id, ...parsed.data })
+      .onConflictDoNothing({ target: onboardingState.user_id });
+    if (Object.keys(parsed.data).length > 0) {
       await db.update(onboardingState).set(parsed.data).where(eq(onboardingState.user_id, payload.id));
     }
 

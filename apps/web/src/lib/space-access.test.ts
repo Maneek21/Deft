@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
   NO_ROOM_ACCESS_MESSAGE,
+  isScopedSpaceListKey,
   isSpaceCacheKey,
   isSpaceOpen,
   mustLeaveLostSpace,
@@ -9,10 +10,12 @@ import {
   dropSpaceThread,
   LostSpaceLedger,
   readdReopen,
+  readSpaceListThroughLedger,
   showsNoAccessNotice,
   withoutSpace,
 } from './space-access';
 import { chatViewFor } from './public-spaces';
+import { sessionSWRKey } from './session-cache';
 
 function fakeSocket() {
   const listeners = new Map<string, Set<(data: unknown) => void>>();
@@ -144,4 +147,32 @@ test('W2-LIFE-003: re-adding the person brings the room back as chat', () => {
   const state = { spaces: [{ id: 'room-b' }], activeSpaceId: null, unreadCounts: new Map(), mentionCounts: new Map(), threadMessage: null };
   const reloaded = { ...state, spaces: [...state.spaces, { id: 'room-a' }] };
   assert.equal(chatViewFor('room-a', reloaded.spaces.map((s) => s.id), 'room-a'), 'chat');
+});
+
+// B4 fix round 2 (ruling 14): a screen's own scoped chat list (the Inbox's chat names) drops a lost chat as the layout's list does.
+
+test("B4: the scoped chat list keys are found; a chat's own keys and other lists are not", () => {
+  assert.equal(isScopedSpaceListKey(sessionSWRKey('scope-a', '/api/spaces')), true);
+  assert.equal(isScopedSpaceListKey(sessionSWRKey('scope-b', '/api/spaces')), true);
+  assert.equal(isScopedSpaceListKey(sessionSWRKey('scope-a', '/api/spaces/room-a')), false);
+  assert.equal(isScopedSpaceListKey(sessionSWRKey('scope-a', '/api/spaces?archived=1')), false);
+  assert.equal(isScopedSpaceListKey(sessionSWRKey('scope-a', '/api/members')), false);
+  assert.equal(isScopedSpaceListKey('/api/spaces'), false, "an unscoped key is the layout's own read, not a cached list");
+  assert.equal(isScopedSpaceListKey(undefined), false);
+  assert.equal(isScopedSpaceListKey(['/api/spaces']), false);
+});
+
+test("B4: a chat list read through the loss record can't bring back a chat lost while it was in flight", async () => {
+  const ledger = new LostSpaceLedger();
+  let answer!: (spaces: Array<{ id: string; name: string }>) => void;
+  const inFlight = readSpaceListThroughLedger(ledger, () => new Promise<Array<{ id: string; name: string }>>((resolve) => { answer = resolve; }));
+  // Lost while the read is in flight; the server's answer, from before the loss, still lists it.
+  ledger.lose('room-design');
+  answer([{ id: 'room-design', name: 'design' }, { id: 'room-b', name: 'b' }]);
+  assert.deepEqual((await inFlight).map((space) => space.id), ['room-b']);
+  // A read that starts after the loss and still finds it: the person was added back.
+  const later = await readSpaceListThroughLedger(ledger, async () => [{ id: 'room-design', name: 'design' }]);
+  assert.deepEqual(later.map((space) => space.id), ['room-design']);
+  // Without a record (no layout), the answer is kept as it is.
+  assert.deepEqual((await readSpaceListThroughLedger(undefined, async () => [{ id: 'x', name: 'x' }])).map((space) => space.id), ['x']);
 });
