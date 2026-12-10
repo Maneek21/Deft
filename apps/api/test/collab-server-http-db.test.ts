@@ -787,10 +787,12 @@ test('DEFT_DOCUMENTS_LIVE=off refuses /collab with 4503 and GET /api/documents/:
   const doc = await fx!.insertDocument({ driveId: fx!.workspaceDriveId, title: 'Live off', json: paragraphs('Read through REST') });
   process.env.DEFT_DOCUMENTS_LIVE = 'off';
   t.after(() => { delete process.env.DEFT_DOCUMENTS_LIVE; });
-  const raw = rawCollab(srv!.url);
-  t.after(() => raw.ws.terminate());
-  assert.ok(await raw.opened());
-  assert.deepEqual(await raw.closed(), { code: 4503, reason: 'live_off' });
+  for (const path of [srv!.url, srv!.legacyUrl]) {
+    const raw = rawCollab(path);
+    t.after(() => raw.ws.terminate());
+    assert.ok(await raw.opened(), path);
+    assert.deepEqual(await raw.closed(), { code: 4503, reason: 'live_off' }, path);
+  }
   const res = await fx!.request(fx!.people.member, 'GET', `/api/documents/${doc}`);
   assert.equal(res.status, 200);
   const body = await res.json() as { document: { live: boolean; content_json?: JSONContent } };
@@ -801,10 +803,12 @@ test('DEFT_DOCUMENTS_LIVE=off refuses /collab with 4503 and GET /api/documents/:
 test('/collab is refused while paused', { skip: !url && SKIP }, async (t) => {
   _setPausedStartForTest(true);
   t.after(() => _setPausedStartForTest(false));
-  const raw = rawCollab(srv!.url);
-  t.after(() => raw.ws.terminate());
-  assert.ok(await raw.opened());
-  assert.deepEqual(await raw.closed(), { code: 4503, reason: 'paused' });
+  for (const path of [srv!.url, srv!.legacyUrl]) {
+    const raw = rawCollab(path);
+    t.after(() => raw.ws.terminate());
+    assert.ok(await raw.opened(), path);
+    assert.deepEqual(await raw.closed(), { code: 4503, reason: 'paused' }, path);
+  }
 });
 
 test('a /collab upgrade from another origin is refused', { skip: !url && SKIP }, async (t) => {
@@ -815,20 +819,24 @@ test('a /collab upgrade from another origin is refused', { skip: !url && SKIP },
     if (saved.hosted === undefined) delete process.env.DEFT_HOSTED; else process.env.DEFT_HOSTED = saved.hosted;
     if (saved.app === undefined) delete process.env.NEXT_PUBLIC_APP_URL; else process.env.NEXT_PUBLIC_APP_URL = saved.app;
   });
-  const foreign = rawCollab(srv!.url, { origin: 'https://elsewhere.test' });
-  t.after(() => foreign.ws.terminate());
-  assert.equal(await foreign.opened(), false, 'the upgrade is ended');
-  const own = rawCollab(srv!.url, { origin: 'https://app.collab.test' });
-  t.after(() => own.ws.terminate());
-  assert.equal(await own.opened(), true, 'the web app\'s own origin upgrades');
+  for (const path of [srv!.url, srv!.legacyUrl]) {
+    const foreign = rawCollab(path, { origin: 'https://elsewhere.test' });
+    t.after(() => foreign.ws.terminate());
+    assert.equal(await foreign.opened(), false, `the upgrade is ended: ${path}`);
+    const own = rawCollab(path, { origin: 'https://app.collab.test' });
+    t.after(() => own.ws.terminate());
+    assert.equal(await own.opened(), true, `the web app's own origin upgrades: ${path}`);
+  }
 });
 
 test('an upgrade on an unknown path is ended, and Socket.io still connects', { skip: !url && SKIP }, async (t) => {
-  const started = Date.now();
-  const raw = rawCollab(`ws://127.0.0.1:${srv!.port}/elsewhere`);
-  t.after(() => raw.ws.terminate());
-  assert.equal(await raw.opened(), false);
-  assert.ok(Date.now() - started < 900, 'ended at once, not after engine.io\'s one-second timeout');
+  for (const path of ['/elsewhere', '/api', '/api/collab/x', '/api/collabs', '/collab/x', '/api/socket.io/']) {
+    const started = Date.now();
+    const raw = rawCollab(`ws://127.0.0.1:${srv!.port}${path}`);
+    t.after(() => raw.ws.terminate());
+    assert.equal(await raw.opened(), false, path);
+    assert.ok(Date.now() - started < 900, `ended at once, not after engine.io's one-second timeout: ${path}`);
+  }
   assert.equal((getIO() as unknown as { engine: { opts: { destroyUpgrade: boolean } } }).engine.opts.destroyUpgrade, false,
     'engine.io leaves other paths alone');
 
@@ -840,9 +848,12 @@ test('an upgrade on an unknown path is ended, and Socket.io still connects', { s
     const timer = setTimeout(() => reject(new Error('presence:init timed out')), 5_000);
     socket.once('presence:init', () => { clearTimeout(timer); resolve(); });
   });
-  // And /collab works on the same server.
+  // And live editing works on the same server, at /api/collab (open) and at the older /collab.
   const doc = await fx!.insertDocument({ driveId: fx!.workspaceDriveId, title: 'Beside Socket.io' });
   await open(t, doc, fx!.people.member);
+  const legacy = connectCollab({ url: srv!.legacyUrl, documentId: doc, token: await tokenFor(fx!.people.member, fx!.orgId) });
+  t.after(() => legacy.destroy());
+  await legacy.waitSynced();
 });
 
 // ---------------------------------------------------------------------------

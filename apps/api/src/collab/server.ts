@@ -4,11 +4,11 @@
 //
 // Upgrades. The HTTP server's `upgrade` listener leaves /socket.io/ to
 // engine.io (socket.ts sets destroyUpgrade: false) and ends every other path
-// but /collab. A /collab upgrade from a browser origin socketOriginAllowed
-// refuses is ended too. A paused install (rule C6) or live editing turned off
-// (DEFT_DOCUMENTS_LIVE=off) completes the handshake and closes with 4503,
-// reason `paused` or `live_off`, so the editor can say why and read through
-// REST instead.
+// but COLLAB_PATHS (/api/collab, and /collab). A live-editing upgrade from a
+// browser origin socketOriginAllowed refuses is ended too. A paused install
+// (rule C6) or live editing turned off (DEFT_DOCUMENTS_LIVE=off) completes
+// the handshake and closes with 4503, reason `paused` or `live_off`, so the
+// editor can say why and read through REST instead.
 //
 // Every incoming frame, at the adapter, before Hocuspocus sees it: a closed
 // or draining connection's frame is dropped; an expired token closes the
@@ -499,6 +499,14 @@ function socketKeyOfOrigin(origin: unknown): string | null {
   const key = o.connection?.context?.socketKey;
   return typeof key === 'string' ? key : null;
 }
+
+/**
+ * The paths live editing answers upgrades on, each under the same checks. The web app opens /api/collab: a proxy that
+ * sends /api/* to the API and every other path to the web app (as a hosted install's does) passes it through, where
+ * /collab would reach the web app, which never answers an upgrade. /collab stays for a page loaded before this and for
+ * setups that reach the API directly.
+ */
+export const COLLAB_PATHS: ReadonlySet<string> = new Set(['/api/collab', '/collab']);
 
 function pathOf(url: string | undefined): string {
   const raw = url ?? '/';
@@ -1972,7 +1980,7 @@ function createCollabServer(): CollabServer {
       const listener = (req: IncomingMessage, socket: Duplex, head: Buffer) => {
         const path = pathOf(req.url);
         if (path.startsWith('/socket.io/')) return;
-        if (path !== '/collab' || destroying || !socketOriginAllowed(req.headers.origin)) {
+        if (!COLLAB_PATHS.has(path) || destroying || !socketOriginAllowed(req.headers.origin)) {
           socket.destroy();
           return;
         }
