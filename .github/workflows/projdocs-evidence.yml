@@ -104,13 +104,20 @@ jobs:
           node scripts/projdocs-evidence.mjs off || off_status=$?
           # Phase again: on once more, to show that nothing linked was lost while the switch was off.
           stop_api
-          (cd apps/api && DEFT_PROJECT_DOCS_ENABLED=true exec node --import tsx src/server.ts) > "$DEFT_EVIDENCE_DIR/api-again.log" 2>&1 &
+          (cd apps/api && DEFT_PROJECT_DOCS_ENABLED=true DEFT_SHEETS_ENABLED=true exec node --import tsx src/server.ts) > "$DEFT_EVIDENCE_DIR/api-again.log" 2>&1 &
           api_pid=$!
           wait_up
           again_status=0
           node scripts/projdocs-evidence.mjs again || again_status=$?
-          echo "Phase on: $on_status. Phase off: $off_status. Phase again: $again_status."
-          if [ "$on_status" -ne 0 ] || [ "$off_status" -ne 0 ] || [ "$again_status" -ne 0 ]; then exit 1; fi
+          # Phase sheetsoff: project docs on, spreadsheets switched off.
+          stop_api
+          (cd apps/api && DEFT_PROJECT_DOCS_ENABLED=true DEFT_SHEETS_ENABLED=false exec node --import tsx src/server.ts) > "$DEFT_EVIDENCE_DIR/api-sheetsoff.log" 2>&1 &
+          api_pid=$!
+          wait_up
+          sheetsoff_status=0
+          node scripts/projdocs-evidence.mjs sheetsoff || sheetsoff_status=$?
+          echo "Phase on: $on_status. Phase off: $off_status. Phase again: $again_status. Phase sheetsoff: $sheetsoff_status."
+          if [ "$on_status" -ne 0 ] || [ "$off_status" -ne 0 ] || [ "$again_status" -ne 0 ] || [ "$sheetsoff_status" -ne 0 ]; then exit 1; fi
       - name: Checks, as a table
         if: always()
         run: |

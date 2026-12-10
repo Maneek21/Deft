@@ -7,10 +7,13 @@
 //   summary.json       every check with pass or fail
 //   failures/*         a screenshot and the page text for each failed check
 //
-// Three phases, because the switch is read by the API when it starts:
-//   on     DEFT_PROJECT_DOCS_ENABLED=true: linking and removing, the access rules, phone and dark mode
-//   off    DEFT_PROJECT_DOCS_ENABLED=false: no Docs view, no Linked docs tab, every route 404
-//   again  DEFT_PROJECT_DOCS_ENABLED=true: every link made before is still there
+// Four phases, because the switches are read by the API when it starts:
+//   on         DEFT_PROJECT_DOCS_ENABLED=true: linking and removing, the access rules, phone and dark mode
+//   off        DEFT_PROJECT_DOCS_ENABLED=false: no Docs view, no Linked docs tab, every route 404
+//   again      DEFT_PROJECT_DOCS_ENABLED=true: every link made before is still there; with Sheets on, a
+//              spreadsheet linked to the project is listed in its Docs view
+//   sheetsoff  DEFT_PROJECT_DOCS_ENABLED=true, DEFT_SHEETS_ENABLED=false: that spreadsheet is listed nowhere,
+//              and linking it is refused
 //
 // A failed check does not stop the run: the rest still run, so one push shows everything that is wrong.
 // The process exits 1 if any check of its phase failed. Every person and company is made up.
@@ -24,7 +27,7 @@ import path from 'node:path';
 import assert from 'node:assert/strict';
 import { chromium } from 'playwright';
 
-const phase = ['off', 'again'].includes(process.argv[2]) ? process.argv[2] : 'on';
+const phase = ['off', 'again', 'sheetsoff'].includes(process.argv[2]) ? process.argv[2] : 'on';
 const fixturePath = process.env.DEFT_EVIDENCE_FIXTURE_PATH;
 const output = process.env.DEFT_EVIDENCE_DIR;
 if (!fixturePath || !output) throw new Error('DEFT_EVIDENCE_FIXTURE_PATH and DEFT_EVIDENCE_DIR are required');
@@ -71,6 +74,7 @@ const OPEN_DRIVE = 'Fair Shared Drive';
 const PRIVATE_DRIVE = 'Fair Budget Drive';
 const OPEN_DOC = 'Fair run sheet';
 const PRIVATE_DOC = 'Sponsor budget';
+const SHEET = 'Stall fees sheet';
 
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 const slug = (text) => text.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '').slice(0, 60);
@@ -96,7 +100,8 @@ async function writeSummary() {
     switches: {
       on: { DEFT_PROJECT_DOCS_ENABLED: 'true' },
       off: { DEFT_PROJECT_DOCS_ENABLED: 'false' },
-      again: { DEFT_PROJECT_DOCS_ENABLED: 'true' },
+      again: { DEFT_PROJECT_DOCS_ENABLED: 'true', DEFT_SHEETS_ENABLED: 'true' },
+      sheetsoff: { DEFT_PROJECT_DOCS_ENABLED: 'true', DEFT_SHEETS_ENABLED: 'false' },
     },
     totals: { checks: checks.length, passed: checks.length - failed, failed },
     allPassed: failed === 0 && checks.length > 0,
@@ -712,6 +717,50 @@ async function switchOnAgain() {
     await shot(page, 'again-project-docs');
     return 'the project lists 2 drives and 2 documents; each of the two tasks lists 2 documents';
   });
+  await check('sheets-on', `Sheets on: a spreadsheet, ${SHEET}, linked to the project is listed in its Docs view`, a, async () => {
+    const made = await api(page, 'POST', '/api/documents', { drive_id: state.openDriveId, kind: 'spreadsheet', title: SHEET });
+    assert.equal(made.status, 201, `POST /api/documents (spreadsheet) answered ${made.status}: ${JSON.stringify(made.json).slice(0, 200)}`);
+    state.sheetId = made.json.document.id;
+    const linked = await api(page, 'POST', `/api/projects/${fixture.projectId}/documents`, { document_id: state.sheetId });
+    assert.equal(linked.status, 200, `linking the spreadsheet answered ${linked.status}`);
+    const project = await listed(page, 'project', fixture.projectId);
+    assert.deepEqual([project.status, project.docs.sort()], [200, [OPEN_DOC, PRIVATE_DOC, SHEET].sort()]);
+    await openDocsView(page);
+    await until(async () => (await rowTitles(docsTab(page))).includes(SHEET), 30_000, 'the spreadsheet shows in the Docs view');
+    await shot(page, 'sheets-on-project-docs');
+    return `the project lists ${project.docs.length} documents, the spreadsheet among them`;
+  });
+  await closeContext(a);
+}
+
+// =================================================================================================================
+// Phase SHEETSOFF: project docs on, DEFT_SHEETS_ENABLED=false
+// =================================================================================================================
+async function sheetsOff() {
+  const a = await openContext('sheetsoff');
+  const { page } = a;
+  await check('sheets-off', 'Asha signs in', a, () => signIn(page, fixture.owner));
+  await check('sheets-off', `Sheets off: ${SHEET} is listed nowhere on the project; the two documents still are`, a, async () => {
+    need(state.sheetId, 'the spreadsheet from the again phase');
+    const project = await listed(page, 'project', fixture.projectId);
+    assert.deepEqual([project.status, project.docs.sort()], [200, [OPEN_DOC, PRIVATE_DOC].sort()]);
+    await openDocsView(page);
+    await until(async () => (await rowTitles(docsTab(page))).length === 2, 30_000, 'two linked documents show');
+    assert(!(await docsTabText(page)).includes(SHEET), 'the spreadsheet does not show');
+    await shot(page, 'sheets-off-project-docs');
+    return 'the project lists 2 documents, and not the spreadsheet';
+  });
+  await check('sheets-off', `Sheets off: linking ${SHEET} to ${fixture.memberTask.key} is refused, as a document that does not exist`, a, async () => {
+    need(state.sheetId, 'the spreadsheet from the again phase');
+    const refused = await api(page, 'POST', `/api/tasks/${fixture.memberTask.id}/documents`, { document_id: state.sheetId });
+    assert.deepEqual([refused.status, refused.json], [404, { error: 'Document not found', code: 'NOT_FOUND' }]);
+    const task = await listed(page, 'task', fixture.memberTask.id);
+    assert(!task.docs.includes(SHEET), 'the task does not list it');
+    await openTaskLinkedDocs(page, fixture.memberTask);
+    assert(!(await pageText(page)).includes(SHEET), 'the task panel does not show it');
+    await shot(page, 'sheets-off-task-docs');
+    return '404 Document not found; the task lists no spreadsheet';
+  });
   await closeContext(a);
 }
 
@@ -723,6 +772,8 @@ try {
     await darkMode();
   } else if (phase === 'off') {
     await switchOff();
+  } else if (phase === 'sheetsoff') {
+    await sheetsOff();
   } else {
     await switchOnAgain();
   }
