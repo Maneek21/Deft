@@ -190,14 +190,26 @@ async function partialWeb(f: Awaited<ReturnType<typeof fixture>>, client: pg.Cli
   }
 }
 
-test('hostile: rejecting a personal import after a partial web failure still signs the person as proposer', { skip: !canRun }, async () => {
+// A web part-way failure settles the import as approved and failed, for good (the
+// bulk-failure change). Its receipt still names the person as proposer, and a
+// later reject changes nothing: no second decision, and the person stays named.
+test('hostile: a personal import settled by a partial web failure still signs the person as proposer', { skip: !canRun }, async () => {
   await withFixture(async (f, client) => {
     const id = await partialWeb(f, client);
+    const settled = await f.action(id);
+    assert.equal(settled.approval_status, 'approved');
+    const approvedReceipts = await f.receipt(id, 'approved');
+    assert.equal(approvedReceipts.length, 1);
+    assert.deepEqual([approvedReceipts[0].proposer, approvedReceipts[0].proposer_id, approvedReceipts[0].approver_id], ['user', f.memberId, f.memberId]);
     const rejected = await f.rejectOnWeb(f.memberId, 'member', id);
     assert.equal(rejected.status, 200, JSON.stringify(rejected.body));
-    const receipts = await f.receipt(id, 'rejected');
-    assert.equal(receipts.length, 1);
-    assert.deepEqual([receipts[0].proposer, receipts[0].proposer_id, receipts[0].approver_id], ['user', f.memberId, f.memberId]);
+    assert.equal((await f.receipt(id, 'rejected')).length, 0);
+    const after = await f.action(id);
+    assert.equal(after.approval_status, 'approved');
+    assert.deepEqual(after.result, settled.result);
+    assert.deepEqual(after.params.__deft_human_mcp_principal, settled.params.__deft_human_mcp_principal);
+    assert.equal(after.params.__deft_human_mcp_principal?.kind, 'human_mcp_v1');
+    assert.deepEqual(await f.receipt(id, 'approved'), approvedReceipts);
   });
 });
 

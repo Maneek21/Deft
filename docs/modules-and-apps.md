@@ -1,6 +1,6 @@
 # Apps and App packages
 
-For Deft v0.3.0-preview.155.
+For Deft v0.3.0-preview.165.
 
 An **app** is what you install, build, and turn on or off in Deft. It adds record types, fields, links and views (boards, tables, timelines, forms and record pages) to your workspace. You describe it in one **app file**, `deft.module.json`. "Module" is the name of that file format in the code and on the command line; everything you see in Deft calls it an app.
 
