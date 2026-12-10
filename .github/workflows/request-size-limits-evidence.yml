@@ -1,0 +1,97 @@
+name: Request Size Limits Browser Evidence
+on:
+  pull_request:
+    branches: [fix/request-body-size-limits]
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: ${{ github.workflow }}-${{ (github.event_name == 'pull_request' && github.run_attempt == 1) && format('pr-{0}', github.event.pull_request.number) || format('run-{0}-{1}', github.run_id, github.run_attempt) }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' && github.run_attempt == 1 }}
+
+jobs:
+  request-size-limits-evidence:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    services:
+      postgres:
+        image: pgvector/pgvector@sha256:ccc6e83d6e35e931dc7c5def2022729d5a6c370318d099181995567ff1fb4d6b
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: postgres
+          POSTGRES_DB: deft_size_limits_evidence_test
+        ports: ['5432:5432']
+        options: >-
+          --health-cmd "pg_isready -U postgres"
+          --health-interval 5s --health-timeout 5s --health-retries 10
+    env:
+      DATABASE_URL: postgres://postgres:postgres@localhost:5432/deft_size_limits_evidence_test
+      DEFT_TEST_DATABASE_URL: postgres://postgres:postgres@localhost:5432/deft_size_limits_evidence_test
+      JWT_SECRET: size-limits-evidence-ci-only-secret
+      JWT_REFRESH_SECRET: size-limits-evidence-ci-only-refresh
+      API_PORT: '4011'
+      NEXT_PUBLIC_APP_URL: http://localhost:4010
+      NEXT_PUBLIC_API_URL: http://localhost:4011
+      NEXT_PUBLIC_WS_URL: http://localhost:4011
+      DEFT_WEB_URL: http://localhost:4010
+    steps:
+      - uses: actions/checkout@v7
+      - uses: pnpm/action-setup@v6.1.0
+        with:
+          version: 11.10.0
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm --filter @deft/app-kit build
+      - run: pnpm exec playwright install --with-deps chromium ffmpeg
+      - name: Locate Playwright ffmpeg binary
+        run: |
+          FFMPEG_BIN="$(find "$HOME/.cache/ms-playwright" -type f -name 'ffmpeg-linux' 2>/dev/null | head -n 1 || true)"
+          if [ -z "$FFMPEG_BIN" ] && command -v ffmpeg >/dev/null 2>&1; then
+            FFMPEG_BIN="$(command -v ffmpeg)"
+          fi
+          echo "FFMPEG_PATH=${FFMPEG_BIN:-ffmpeg}" >> "$GITHUB_ENV"
+      - name: Seed synthetic workspace and upload fixtures
+        env:
+          DEFT_SIZE_LIMITS_FIXTURE_PATH: ${{ runner.temp }}/size-limits-fixture.json
+          DEFT_SIZE_LIMITS_FILES_DIR: ${{ runner.temp }}/size-limits-files
+        run: |
+          pnpm db:push-full
+          pnpm --filter @deft/api exec tsx test/fixtures/seed-request-size-limits-evidence.ts
+      - name: Run Request Size Limits browser evidence
+        env:
+          DEFT_SIZE_LIMITS_FIXTURE_PATH: ${{ runner.temp }}/size-limits-fixture.json
+          DEFT_SIZE_LIMITS_EVIDENCE_DIR: ${{ runner.temp }}/request-size-limits-evidence
+        run: |
+          set -euo pipefail
+          mkdir -p "$DEFT_SIZE_LIMITS_EVIDENCE_DIR"
+          api_pid=""
+          web_pid=""
+          cleanup() {
+            pkill -TERM -f "src/server.ts" 2>/dev/null || true
+            [ -n "$api_pid" ] && kill "$api_pid" 2>/dev/null || true
+            [ -n "$web_pid" ] && kill "$web_pid" 2>/dev/null || true
+          }
+          trap cleanup EXIT
+
+          pnpm --filter @deft/api exec tsx src/server.ts > "$DEFT_SIZE_LIMITS_EVIDENCE_DIR/api.log" 2>&1 &
+          api_pid=$!
+          pnpm --filter @deft/web exec next dev --webpack --port 4010 > "$DEFT_SIZE_LIMITS_EVIDENCE_DIR/web.log" 2>&1 &
+          web_pid=$!
+
+          for attempt in $(seq 1 90); do
+            if curl -fsS http://localhost:4011/health >/dev/null && curl -fsS http://localhost:4010/login >/dev/null; then break; fi
+            sleep 1
+          done
+
+          node scripts/request-size-limits-browser-evidence.mjs
+      - name: Upload Request Size Limits evidence artifact
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: request-size-limits-evidence
+          path: ${{ runner.temp }}/request-size-limits-evidence
+          retention-days: 14
+          if-no-files-found: warn
