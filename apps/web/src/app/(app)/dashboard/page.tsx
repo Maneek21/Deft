@@ -29,9 +29,12 @@ import { useDialogA11y } from './lib/use-dialog-a11y';
 import { getWidget } from './lib/registry';
 import {
   findFirstFreeSlot,
+  hasWaitingApproval,
   heroLedeState,
   isGuestRole,
+  waitingApprovalCount,
 } from './lib/dashboard-helpers';
+import { usePendingApprovals } from '@/hooks/use-pending-approvals';
 import type { BreakpointLayoutEntry, DashboardLayout } from './lib/widget-types';
 import { registerBuiltInWidgets } from './widgets';
 import { StarterCards } from './starter-cards';
@@ -93,7 +96,8 @@ function Hero({
   const dueTodayN = core?.due_today.length ?? 0;
   const inProgressN = core?.in_progress.length ?? 0;
   const attention = core?.attention?.slice(0, 3) ?? [];
-  const ledeState = heroLedeState(core, coreError);
+  const { count: pendingApprovals } = usePendingApprovals();
+  const ledeState = heroLedeState(core, coreError, pendingApprovals);
 
   const handleRetry = async () => {
     if (retrying) return;
@@ -194,6 +198,15 @@ function Hero({
                       <Stat n={totalUnread} color="var(--accent)" />{' '}unread message{totalUnread === 1 ? '' : 's'}
                     </Link>{' '}
                     across {core?.unread_spaces.length ?? 0} space{(core?.unread_spaces.length ?? 0) === 1 ? '' : 's'}.
+                  </>
+                )}
+                {hasWaitingApproval(core, pendingApprovals) && (
+                  <>{' '}
+                    <Link href="/inbox?tab=approvals" style={{
+                      color: 'var(--text-secondary)', textDecoration: 'underline',
+                      textDecorationColor: 'var(--border-strong)', textUnderlineOffset: 3,
+                    }}>{waitingApprovalCount(core, pendingApprovals) === 1
+                      ? 'An approval is waiting in your Inbox.' : 'Approvals are waiting in your Inbox.'}</Link>
                   </>
                 )}
               </>

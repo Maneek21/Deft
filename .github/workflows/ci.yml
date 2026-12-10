@@ -205,6 +205,7 @@ jobs:
           src/lib/calendar-event-form.test.ts
           src/lib/app-experience-connection-action.test.ts
           src/lib/app-connection-reconnect.test.ts
+          src/lib/wiki-detail-loader.test.tsx
           'src/app/(app)/settings/api-access/service-api-access-intro.test.tsx'
           src/components/sidebar-status-emoji.test.ts
           src/lib/approval-failure-retention.test.ts
@@ -219,6 +220,7 @@ jobs:
           src/lib/space-access.test.ts
           src/lib/web-app-manifest.test.ts
           src/lib/ios-install-hint.test.ts
+          src/lib/due-date.test.ts
           src/lib/message-deep-link.test.ts
           src/lib/two-step.test.ts
           src/lib/buy-seats.test.ts
@@ -227,6 +229,7 @@ jobs:
           'src/app/(app)/settings/members/personal-drive-note.test.tsx'
           src/lib/drive-tree.test.ts
           src/lib/drive-files.test.ts
+          src/lib/drive-home.test.ts
           src/lib/drive-actions.test.ts
           src/lib/sheet-view-model.test.ts
           src/lib/sheet-clipboard.test.ts
@@ -240,6 +243,7 @@ jobs:
           src/lib/legacy-notes-redirect.test.ts
           src/components/controls/controls.test.tsx
           src/components/documents/document-header.test.tsx
+          src/lib/document-export.test.ts
           src/lib/version-compare.test.ts
           src/lib/comment-anchors.test.ts
           src/lib/document-authorship.test.ts
@@ -283,10 +287,12 @@ jobs:
           src/lib/task-view-refresh.test.ts
           src/lib/agent-document-access.test.ts
           test/dashboard-truth.test.tsx
+          test/app-import-approval-wording.test.tsx
           test/dashboard-a11y.test.tsx
           test/launch-fixes-164-p10.test.tsx
           test/manager-workflows-164-p7.test.tsx
           test/a11y-164-p11.test.tsx
+          src/lib/document-links-and-shortcuts.test.tsx
       - name: Install locked browser for mounted App contracts
         run: pnpm exec playwright install --with-deps chromium
       - name: Test public space preview reads
@@ -295,6 +301,8 @@ jobs:
         run: node --test apps/web/test/thread-composer-layout-mounted.test.mjs
       - name: Test Browser notifications card layout
         run: node --test apps/web/test/notification-card-layout-mounted.test.mjs
+      - name: Test the private-channel lock and huddle controls
+        run: node --test apps/web/test/chat-polish-mounted.test.mjs apps/web/test/chat-polish-hostile-mounted.test.mjs apps/web/test/chat-polish-hostile-r2-mounted.test.mjs
       - name: Test a message refused for length keeps the draft
         run: node --test apps/web/test/chat-message-limit-mounted.test.mjs apps/web/test/chat-message-limit-hostile-mounted.test.mjs apps/web/test/chat-message-limit-hostile-r2-mounted.test.mjs
       - name: Test 164 S2 web shell speed contracts
@@ -361,6 +369,7 @@ jobs:
           src/lib/report-problem-reopen-mounted.test.ts
           src/lib/signup-install-ping-mounted.test.ts
           src/lib/welcome-first-message-mounted.test.ts
+          src/components/native-mention-markdown-fallback-mounted.test.ts
           src/lib/calendar-event-readonly-mounted.test.ts
           src/lib/two-step-recovery-mounted.test.ts
           src/lib/agent-management-mounted.test.ts
@@ -1057,7 +1066,8 @@ jobs:
         # (every existing install) must build the same set of tables, including
         # those that only upgrades create (ics_publish_tokens, user_two_step,
         # note_files, drives, documents, document_event_links, document_user_settings, document_suggestions, document_comments,
-        # document_comment_replies, document_block_authors, document_access_requests, drive_files, drive_file_versions), and the same enum labels, functions,
+        # document_comment_replies, document_block_authors, document_access_requests, drive_files, drive_file_versions,
+        # drive_file_favorites), and the same enum labels, functions,
         # triggers and columns: enum labels and trigger functions also come only
         # from upgrades.
         run: |
@@ -1068,7 +1078,7 @@ jobs:
           tables_sql="SELECT table_name FROM information_schema.tables WHERE table_schema = 'public' AND table_type = 'BASE TABLE' ORDER BY 1"
           psql "$fresh_url" -v ON_ERROR_STOP=1 -Atc "$tables_sql" > "$RUNNER_TEMP/tables-fresh.txt"
           psql "$DATABASE_URL" -v ON_ERROR_STOP=1 -Atc "$tables_sql" > "$RUNNER_TEMP/tables-upgraded.txt"
-          for table in ics_publish_tokens seat_statements user_two_step note_files drives documents document_event_links document_user_settings document_suggestions document_comments document_comment_replies document_block_authors document_access_requests document_spreadsheets drive_files drive_file_versions deft_schema_migrations; do
+          for table in ics_publish_tokens seat_statements user_two_step note_files drives documents document_event_links document_user_settings document_suggestions document_comments document_comment_replies document_block_authors document_access_requests document_spreadsheets drive_files drive_file_versions drive_file_favorites deft_schema_migrations; do
             grep -qx "$table" "$RUNNER_TEMP/tables-fresh.txt" || { echo "fresh install is missing $table" >&2; exit 1; }
           done
           diff --unified --label fresh-install --label upgraded "$RUNNER_TEMP/tables-fresh.txt" "$RUNNER_TEMP/tables-upgraded.txt"

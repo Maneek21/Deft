@@ -32,7 +32,8 @@ import {
   visibleDocumentIdSql,
   visibleDriveCondition,
 } from '../src/lib/document-access.js';
-import { breadcrumbChainQuery, driveTreeDocumentsQuery, favoriteDocumentsQuery, recentDocumentsQuery, templateDocumentsQuery } from '../src/lib/documents.js';
+import { breadcrumbChainQuery, driveTreeDocumentsQuery, favoriteDocumentsQuery, recentDocumentsQuery, sharedDocumentsQuery, templateDocumentsQuery } from '../src/lib/documents.js';
+import { favoriteDriveFilesQuery, recentDriveFilesQuery } from '../src/lib/drive-files.js';
 import { documentCardsQuery, fullDriveQuery, postableDocumentsQuery, spaceSharedDocumentsQuery } from '../src/lib/chat-documents.js';
 import { newlyReachedQuery } from '../src/lib/document-shares.js';
 import { accessRequestReviewersQuery } from '../src/lib/document-access-requests.js';
@@ -152,7 +153,7 @@ test('the drive list plans within budget', async (t) => {
   });
 });
 
-test('the drive tree and the recent list plan within budget', async (t) => {
+test('the drive tree, the recent list and Drive Home plan within budget', async (t) => {
   if (unavailable) return t.skip(unavailable);
   await withinBudget(t, async (fx) => {
     const { member } = fx.people;
@@ -165,6 +166,10 @@ test('the drive tree and the recent list plan within budget', async (t) => {
       // GET /api/documents/recent and /favorites.
       ['recent documents', recentDocumentsQuery(member, fx.orgId).toSQL()],
       ['favourite documents', favoriteDocumentsQuery(member, fx.orgId).toSQL()],
+      // Drive Home: GET /api/documents/shared, and /api/drive-files/recent and /favorites.
+      ['shared documents', sharedDocumentsQuery(member, fx.orgId).toSQL()],
+      ['recent drive files', recentDriveFilesQuery({ id: member, org_id: fx.orgId }).toSQL()],
+      ['favourite drive files', favoriteDriveFilesQuery({ id: member, org_id: fx.orgId }).toSQL()],
       // GET /api/document-templates: template documents in open drives and My drive (M1).
       ['template documents', templateDocumentsQuery(member, fx.orgId).toSQL()],
       // The breadcrumb's page chain, each page held to the access check (GET /api/documents/:id).

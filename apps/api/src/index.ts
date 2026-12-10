@@ -309,6 +309,8 @@ app.use('/api/*', authMiddleware);
 app.use('/api/*', defaultLimiter);
 app.use('/api/agent/*', agentLimiter);
 app.use('/api/upload/*', uploadLimiter);
+app.use('/api/documents/import', uploadLimiter);
+app.use('/api/documents/:id/export', uploadLimiter);
 // Files in drives: uploads (POST) count against the upload limit too.
 const driveFileUploadLimit: MiddlewareHandler = (c, next) => (c.req.method === 'POST' ? uploadLimiter(c, next) : next());
 app.use('/api/drive-files', driveFileUploadLimit);

@@ -24,6 +24,7 @@ import { toPlainText } from '../lib/plain-text.js';
 import { mentionsTaskKey } from '../lib/task-key.js';
 import { withoutDeletedContent } from '../lib/deleted-message.js';
 import { REPLY_NOTIFICATION_TITLE_SUFFIX } from '../lib/reply-notification-text.js';
+import { notifyThreadRepliers } from '../lib/thread-reply-notifications.js';
 import {
   getMessageAttachments,
   type MessageAttachment,
@@ -718,6 +719,10 @@ messageRoutes.post('/:spaceId', async (c) => {
       } catch (err) {
         console.error('Failed to handle thread reply notification:');
       }
+      await notifyThreadRepliers({
+        orgId: user.org_id, spaceId, parentId: parsed.data.parent_id, replyId: message!.id, senderId: user.id,
+        senderName: userData?.name, content: normalizedContent, excludeUserIds: [...mentionedUserIds, ...nativeRecipients],
+      }).catch(() => console.error('Failed to notify thread repliers:'));
     }
 
     // Create notifications for message recipients

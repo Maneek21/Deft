@@ -44,6 +44,7 @@ import { isModuleWriteActionName, requesterKeepsSourceRoomsSql } from './module-
 import { loadActionRequesterId } from './agent-action-requester.js';
 import { lockRoomAccessForClaim } from './room-access-lock.js';
 import {
+  hasHumanMcpBulkProvenance,
   isModuleRecordBulkCreateAction,
   sanitizeModuleBulkCreateParamsForHistory,
 } from './module-record-bulk-create.js';
@@ -268,6 +269,9 @@ function approvalReceipt(row: AgentActionRow, mode: ApprovalReceiptMode): Genera
   const interrupted = row.error === APPROVAL_INTERRUPTED_ERROR;
   if (mode === 'resolver' && !interrupted) return null;
   const failed = row.error !== null;
+  // A bulk create a person proposed with their own MCP token is theirs: the
+  // same check that makes it run as them names them on the receipt.
+  const proposedByPerson = hasHumanMcpBulkProvenance(row);
   const proposerIsDefty = mode === 'legacy'
     ? !row.agent_employee_id
     : row.source === 'defty_capture' || !row.agent_employee_id;
@@ -275,8 +279,8 @@ function approvalReceipt(row: AgentActionRow, mode: ApprovalReceiptMode): Genera
     actionId: row.id,
     orgId: row.org_id,
     employeeId: row.agent_employee_id ?? null,
-    proposer: proposerIsDefty ? 'defty' : 'employee',
-    proposerId: proposerIsDefty ? row.user_id : row.agent_employee_id,
+    proposer: proposedByPerson ? 'user' : proposerIsDefty ? 'defty' : 'employee',
+    proposerId: proposedByPerson || proposerIsDefty ? row.user_id : row.agent_employee_id,
     approverId: row.approved_by_user_id ?? null,
     decision: 'approved',
     decisionReason: failed ? `execution failed: ${row.error}`.slice(0, 2_000) : null,
@@ -414,7 +418,14 @@ export async function executeClaimedApproval(
     row.params as any,
     row.org_id,
     row.user_id,
-    { agentEmployeeId: row.agent_employee_id ?? undefined, approvedByUserId: row.approved_by_user_id },
+    {
+      agentEmployeeId: row.agent_employee_id ?? undefined,
+      approvedByUserId: row.approved_by_user_id,
+      // A bulk create a person proposed with their own MCP token runs as that
+      // person, as it does when the approval resolver executes it. The app's
+      // agent access setting is for Defty and agent employees.
+      trustedHumanMcpPrincipal: hasHumanMcpBulkProvenance(row),
+    },
   );
   const owned = and(
     eq(agentActions.id, row.id),

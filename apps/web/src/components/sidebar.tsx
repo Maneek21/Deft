@@ -7,6 +7,7 @@ import { useChatContext } from '@/lib/chat-context';
 import { APPS_ENABLED, HUDDLES_ENABLED } from '@/lib/feature-flags';
 import { agentConnectionStatus } from '@/lib/agent-employee-status';
 import { registerOpenCreateSpace } from '@/lib/quick-actions';
+import { TOGGLE_SIDEBAR_EVENT } from '@/lib/global-shortcuts';
 import { getSettingsNavGroups, isSettingsItemActive } from '@/lib/settings-navigation';
 import {
   getModuleNavigationItems,
@@ -36,6 +37,7 @@ import {
   LogOut,
   Plus,
   Hash,
+  Lock,
   User,
   Clock,
   MoreHorizontal,
@@ -257,12 +259,12 @@ function ChatSidebarContent({
                   paddingRight: activeHuddles.has(space.id) ? '3rem' : undefined,
                 }}
               >
-                <Hash
-                  size={14}
-                  strokeWidth={1.5}
-                  className="flex-shrink-0"
-                  style={{ opacity: active ? 0.7 : 0.4 }}
-                />
+                {space.type === 'private' ? (
+                  <Lock size={14} strokeWidth={1.5} className="flex-shrink-0" style={{ opacity: active ? 0.7 : 0.4 }}
+                    aria-label="Private channel" role="img" />
+                ) : (
+                  <Hash size={14} strokeWidth={1.5} className="flex-shrink-0" style={{ opacity: active ? 0.7 : 0.4 }} />
+                )}
                 <span className="truncate flex-1">{space.name}</span>
                 {space.is_muted && (
                   <BellOff size={10} className="flex-shrink-0" style={{ color: 'var(--outline)', opacity: 0.5 }} />
@@ -962,6 +964,29 @@ export function Sidebar({
       return next;
     });
   };
+
+  const mobileOpenRef = useRef(mobileOpen);
+  const setMobileOpenRef = useRef(setMobileOpen);
+  useEffect(() => {
+    mobileOpenRef.current = mobileOpen;
+    setMobileOpenRef.current = setMobileOpen;
+  }, [mobileOpen, setMobileOpen]);
+
+  useEffect(() => {
+    const onToggleSidebar = () => {
+      if (window.innerWidth < 768) {
+        setMobileOpenRef.current(!mobileOpenRef.current);
+        return;
+      }
+      setCollapsed((prev) => {
+        const next = !prev;
+        localStorage.setItem('deft-sidebar-collapsed', String(next));
+        return next;
+      });
+    };
+    document.addEventListener(TOGGLE_SIDEBAR_EVENT, onToggleSidebar);
+    return () => document.removeEventListener(TOGGLE_SIDEBAR_EVENT, onToggleSidebar);
+  }, []);
 
   // Total unread across all spaces
   const totalUnread = Array.from(unreadCounts.values()).reduce((sum, c) => sum + c, 0);

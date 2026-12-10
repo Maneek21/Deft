@@ -249,8 +249,12 @@ async function finishLoss(loss: PendingAccessLoss): Promise<void> {
 // ---------------------------------------------------------------------------
 // Creating
 
-export type CreateDocumentInput = { orgId: string; userId: string; driveId?: string; folderId?: string | null; parentDocumentId?: string | null;
-  kind?: DocumentKind; title?: string; json?: JSONContent; sheet?: SheetSnapshotV1; isTemplate?: boolean; useInKnowledge?: boolean | null };
+export type CreateDocumentInput = {
+  /** Optional server-generated UUID (internal use only, e.g. Notion import link rewriting; never accepted from HTTP clients). */
+  id?: string;
+  orgId: string; userId: string; driveId?: string; folderId?: string | null; parentDocumentId?: string | null;
+  kind?: DocumentKind; title?: string; json?: JSONContent; sheet?: SheetSnapshotV1; isTemplate?: boolean; useInKnowledge?: boolean | null;
+};
 
 function initialSpreadsheetContent(sheet: SheetSnapshotV1 | undefined) {
   let snapshot: SheetSnapshotV1;
@@ -363,6 +367,7 @@ export async function createDocumentInTx(tx: Tx, input: CreateDocumentInput): Pr
   if (folderId && !(await liveFolderInDrive(tx, orgId, driveId, folderId))) throw folderNotInDrive();
   const now = new Date();
   const document = await insertDocumentRowInTx(tx, {
+    ...(input.id ? { id: input.id } : {}),
     org_id: orgId,
     drive_id: driveId,
     folder_id: folderId,
@@ -949,6 +954,32 @@ export function recentDocumentsQuery(userId: string, orgId: string) {
     .where(and(visibleDocumentCondition(userId, orgId), visibleDocumentKindCondition()))
     .orderBy(desc(sql`COALESCE(${documents.last_edited_at}, ${documents.updated_at})`), asc(documents.id))
     .limit(20);
+}
+
+/**
+ * GET /api/documents/shared ("Shared with me" on Drive Home): documents
+ * shared with the caller, or with a chat they are in, that they can open
+ * but whose drive they can't view, newest edit first, at most 200. Only
+ * live grants count: the access check decides each row, so a document whose
+ * share is removed (or whose chat they leave) is gone from the list at once,
+ * and one in a drive they can view is in that drive instead. Exported for
+ * its planning test.
+ */
+export function sharedDocumentsQuery(userId: string, orgId: string) {
+  const sharedToMe = db.select({ id: documentShares.document_id }).from(documentShares).where(and(
+    eq(documentShares.org_id, orgId),
+    sql`(${documentShares.principal_type} = 'user' AND ${documentShares.principal_id} = ${userId}
+      OR ${documentShares.principal_type} = 'space' AND EXISTS (SELECT 1 FROM space_members shared_seat
+        WHERE shared_seat.space_id = ${documentShares.principal_id} AND shared_seat.user_id = ${userId}))`,
+  ));
+  return db.select(viewerDocumentColumns(userId, orgId)).from(documents)
+    .where(and(
+      inArray(documents.id, sharedToMe),
+      visibleDocumentCondition(userId, orgId),
+      sql`NOT ${visibleDriveIdSql(userId, orgId, sql`${documents.drive_id}`)}`,
+    ))
+    .orderBy(desc(sql`COALESCE(${documents.last_edited_at}, ${documents.updated_at})`), asc(documents.id))
+    .limit(200);
 }
 
 /** GET /api/documents/favorites: the caller's starred documents they can still see, newest star first. Exported for its planning test. */

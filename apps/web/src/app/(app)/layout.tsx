@@ -31,6 +31,18 @@ import {
 import { mutate as swrMutate } from 'swr';
 import { applyPresenceSnapshot, applyPresenceUpdate } from '@/lib/presence-state';
 import { createDocumentAndOpen, openDirectMessage } from '@/lib/quick-actions';
+import { DocumentHistoryStack, normalizeDocumentPath } from '@/lib/document-history-nav';
+import { printCurrentDocument } from '@/lib/document-export';
+import {
+  isDocHistoryBackShortcut,
+  isDocHistoryForwardShortcut,
+  isEditableEventTarget,
+  isNativeFormFieldTarget,
+  isPrintShortcut,
+  isShortcutsHelpShortcut,
+  isToggleSidebarShortcut,
+  TOGGLE_SIDEBAR_EVENT,
+} from '@/lib/global-shortcuts';
 import { useHuddle } from '@/hooks/use-huddle';
 import { useAudioLevels } from '@/hooks/use-audio-levels';
 import { HuddleOverlay } from '@/components/huddle-overlay';
@@ -58,7 +70,8 @@ function AppHeaderHost({ onMenuClick }: { onMenuClick?: () => void }) {
 }
 
 export default function AppLayout({ children }: { children: React.ReactNode }) {
-  const { user, org, loading, paused } = useAuth();
+  const { user, org, loading, paused, sessionCacheScope } = useAuth();
+  const docHistoryRef = useRef<DocumentHistoryStack>(new DocumentHistoryStack());
   const router = useRouter();
   const pathname = usePathname();
   const [spaces, setSpaces] = useState<Space[]>([]);
@@ -422,12 +435,54 @@ export default function AppLayout({ children }: { children: React.ReactNode }) {
     if (!pathname.startsWith('/chat')) setAccessLostSpaceId(null);
   }, [pathname]);
 
-  // Global keyboard shortcuts: ? for help, G then X for navigation, Shift+Esc mark all read
+  // Visited-documents stack for Cmd/Ctrl+[ and Cmd/Ctrl+]; reset whenever the signed-in session changes (rule C4).
+  const lastHistoryScopeRef = useRef<string | null>(null);
+  useEffect(() => {
+    const scopeKey = sessionCacheScope ?? null;
+    if (lastHistoryScopeRef.current !== scopeKey) {
+      docHistoryRef.current.reset();
+      lastHistoryScopeRef.current = scopeKey;
+    }
+    if (scopeKey) docHistoryRef.current.visit(pathname);
+  }, [sessionCacheScope, pathname]);
+
+  // Global keyboard shortcuts: Cmd/Ctrl+\ sidebar, Cmd/Ctrl+Shift+P print, Cmd/Ctrl+[/] doc history,
+  // Shift+? for help, G then X for navigation, Shift+Esc mark all read.
   useEffect(() => {
     const handler = (e: KeyboardEvent) => {
-      const target = e.target as HTMLElement;
-      // Don't trigger in inputs
-      if (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA' || target.isContentEditable) return;
+      if (e.defaultPrevented || e.isComposing) return;
+
+      // Shortcuts that work even while focused inside the document editor or inputs.
+      if (isToggleSidebarShortcut(e)) {
+        e.preventDefault();
+        document.dispatchEvent(new CustomEvent(TOGGLE_SIDEBAR_EVENT));
+        return;
+      }
+
+      if (!isNativeFormFieldTarget(e.target) && isPrintShortcut(e)) {
+        e.preventDefault();
+        if (pathname.startsWith('/d/')) void printCurrentDocument();
+        else window.print();
+        return;
+      }
+
+      if (normalizeDocumentPath(pathname) !== null) {
+        if (isDocHistoryBackShortcut(e)) {
+          e.preventDefault();
+          const prev = docHistoryRef.current.back();
+          if (prev) router.push(prev);
+          return;
+        }
+        if (isDocHistoryForwardShortcut(e)) {
+          e.preventDefault();
+          const next = docHistoryRef.current.forward();
+          if (next) router.push(next);
+          return;
+        }
+      }
+
+      // Don't trigger non-modifier / chord shortcuts inside inputs or editable documents.
+      if (isEditableEventTarget(e.target)) return;
 
       if ((e.metaKey || e.ctrlKey) && e.key === ',') {
         e.preventDefault();
@@ -453,8 +508,9 @@ export default function AppLayout({ children }: { children: React.ReactNode }) {
         return;
       }
 
-      if (e.key === '?') {
-        setShowShortcuts(true);
+      if (isShortcutsHelpShortcut(e)) {
+        e.preventDefault();
+        setShowShortcuts((open) => !open);
         return;
       }
 
@@ -611,19 +667,23 @@ export default function AppLayout({ children }: { children: React.ReactNode }) {
     >
       <AppHeaderProvider>
         <ExperienceNavigationProvider>
-        <div className="flex h-dvh overflow-hidden" style={{ background: 'var(--background)' }}>
-          <Sidebar
-            spaces={spaces}
-            activeSpaceId={activeSpaceId}
-            onSelectSpace={handleSidebarSelectSpace}
-            presence={presence}
-            mobileOpen={mobileMenuOpen}
-            setMobileOpen={setMobileMenuOpen}
-          />
-          <main className="min-h-0 min-w-0 flex-1 overflow-hidden flex flex-col">
-            <PausedBannerHost />
-            <AppHeaderHost onMenuClick={() => setMobileMenuOpen(true)} />
-            <div className="min-h-0 min-w-0 flex-1 overflow-hidden">{children}</div>
+        <div data-print-shell="" className="flex h-dvh overflow-hidden" style={{ background: 'var(--background)' }}>
+          <div data-print-hide="" className="flex shrink-0 print:hidden">
+            <Sidebar
+              spaces={spaces}
+              activeSpaceId={activeSpaceId}
+              onSelectSpace={handleSidebarSelectSpace}
+              presence={presence}
+              mobileOpen={mobileMenuOpen}
+              setMobileOpen={setMobileMenuOpen}
+            />
+          </div>
+          <main data-print-shell-main="" className="min-h-0 min-w-0 flex-1 overflow-hidden flex flex-col">
+            <div data-print-hide="" className="print:hidden">
+              <PausedBannerHost />
+              <AppHeaderHost onMenuClick={() => setMobileMenuOpen(true)} />
+            </div>
+            <div data-print-shell-content="" className="min-h-0 min-w-0 flex-1 overflow-hidden">{children}</div>
           </main>
           <CommandPalette />
           <KeyboardShortcuts open={showShortcuts} onClose={() => setShowShortcuts(false)} />

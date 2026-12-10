@@ -17,7 +17,7 @@ import { taskAliasColumns, taskRestrictionMetadata, visibleTaskCondition, visibl
 import { visibleProjectSql } from '../lib/project-visibility.js';
 import { canShareSavedViews, savedViewWriteError, visibleSavedViewSql } from '../lib/saved-view-visibility.js';
 import { assignedToUserSql, liveProjectSql } from '../lib/my-tasks.js';
-import { getDayBoundaries, resolveViewerTimezone } from '../lib/task-dates.js';
+import { calendarDayInZone, resolveViewerTimezone } from '../lib/task-dates.js';
 import { taskKeyMatch } from '../lib/task-key.js';
 import { peopleViewer } from '../lib/people-visibility.js';
 import { withoutHiddenParent, withoutHiddenParents } from '../lib/task-parent-projection.js';
@@ -40,6 +40,7 @@ import {
 } from '../lib/task-table-query.js';
 import { bulkTaskUpdateSchema, bulkUpdateTasks, BulkTaskUpdateError } from '../lib/task-bulk-update.js';
 import { taskPrioritySchema, taskStatusSchema } from '../lib/task-priority.js';
+import { computeNextRecurrenceDate } from '../lib/task-recurrence.js';
 import { reconcileAgentChannelRuntimeAttempt } from '../lib/agent-channel-reconciliation.js';
 import { readableRecordIds } from '../lib/agent-activity.js';
 
@@ -574,29 +575,36 @@ taskRoutes.post('/bulk-delete', async (c) => {
 type TableOrderKey = Omit<TaskTableSort, 'field'> & { field: TaskTableSortField | 'id'; group?: boolean };
 
 /**
- * The viewer's day, as UTC instants (`tasks.due_date` holds UTC wall-clock
- * time): the start of today, of tomorrow and of the eighth day, in the
- * viewer's timezone (`?tz=`, then their profile, then the workspace's).
+ * The viewer's calendar days (`YYYY-MM-DD`): today, tomorrow and the eighth
+ * day, in the viewer's timezone (`?tz=`, then their profile, then the
+ * workspace's). A task's due date is a calendar date, the date part of the
+ * stored value in UTC (every writer sends YYYY-MM-DD), so it is compared with
+ * these as a date: a task due 10 Dec is due 10 Dec in every timezone.
  */
-type TableDays = { today: string; tomorrow: string; weekEnd: string };
+type TableDays = { today: string; tomorrow: string; weekEnd: string; tz: string };
 
 async function tableDays(requestedTz: string | undefined, user: { id: string; org_id: string }): Promise<TableDays> {
   const tz = await resolveViewerTimezone({ requestedTz, userId: user.id, orgId: user.org_id });
-  const today = getDayBoundaries(tz, 0);
   return {
-    today: today.start.toISOString(),
-    tomorrow: today.end.toISOString(),
-    weekEnd: getDayBoundaries(tz, 7).end.toISOString(),
+    // The zone is part of a due-date cursor's signature, so a cursor from
+    // another timezone is refused even on the same calendar date.
+    tz,
+    today: calendarDayInZone(tz, 0),
+    tomorrow: calendarDayInZone(tz, 1),
+    weekEnd: calendarDayInZone(tz, 8),
   };
 }
+
+/** A task's due date as a calendar date. */
+const dueDay = sql`(${tasks.due_date})::date`;
 
 function tableOrderExpression(key: TableOrderKey, days: TableDays): SQL {
   if (key.group && key.field === 'due_date') {
     return sql`case
       when ${tasks.due_date} is null then 'No due date'
-      when ${tasks.due_date} < ${days.today}::timestamp then 'Overdue'
-      when ${tasks.due_date} < ${days.tomorrow}::timestamp then 'Today'
-      when ${tasks.due_date} < ${days.weekEnd}::timestamp then 'Next 7 days'
+      when ${dueDay} < ${days.today}::date then 'Overdue'
+      when ${dueDay} < ${days.tomorrow}::date then 'Today'
+      when ${dueDay} < ${days.weekEnd}::date then 'Next 7 days'
       else 'Later'
     end`;
   }
@@ -726,9 +734,9 @@ taskRoutes.get('/table', async (c) => {
       where ${taskLabels.task_id} = ${tasks.id}
         and ${inArray(taskLabels.label_id, query.labelIds)}
     )`);
-    if (query.due === 'overdue') baseConditions.push(sql`${tasks.due_date} < ${days.today}::timestamp`);
-    if (query.due === 'today') baseConditions.push(sql`${tasks.due_date} >= ${days.today}::timestamp and ${tasks.due_date} < ${days.tomorrow}::timestamp`);
-    if (query.due === 'this_week') baseConditions.push(sql`${tasks.due_date} >= ${days.today}::timestamp and ${tasks.due_date} < ${days.weekEnd}::timestamp`);
+    if (query.due === 'overdue') baseConditions.push(sql`${dueDay} < ${days.today}::date`);
+    if (query.due === 'today') baseConditions.push(sql`${dueDay} = ${days.today}::date`);
+    if (query.due === 'this_week') baseConditions.push(sql`${dueDay} >= ${days.today}::date and ${dueDay} < ${days.weekEnd}::date`);
     if (query.dateFrom) baseConditions.push(sql`${tasks.due_date} >= ${query.dateFrom}::date`);
     if (query.dateTo) baseConditions.push(sql`${tasks.due_date} < (${query.dateTo}::date + interval '1 day')`);
 
@@ -2382,13 +2390,7 @@ taskRoutes.patch('/:id', async (c) => {
       if (recurringTask?.recurrence) {
         // Calculate next due date
         const baseDue = recurringTask.due_date || new Date();
-        const nextDue = new Date(baseDue);
-        switch (recurringTask.recurrence) {
-          case 'daily': nextDue.setDate(nextDue.getDate() + 1); break;
-          case 'weekly': nextDue.setDate(nextDue.getDate() + 7); break;
-          case 'biweekly': nextDue.setDate(nextDue.getDate() + 14); break;
-          case 'monthly': nextDue.setMonth(nextDue.getMonth() + 1); break;
-        }
+        const nextDue = computeNextRecurrenceDate(new Date(baseDue), recurringTask.recurrence);
 
         const nextNumber = await reserveNextTaskNumber({
           projectId: recurringTask.project_id,

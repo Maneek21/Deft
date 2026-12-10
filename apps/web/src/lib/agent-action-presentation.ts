@@ -1,5 +1,6 @@
 import { stripHtml } from '@/lib/strip-html';
 import { ACCEPT_ALL, SUGGESTED_EDIT, SUGGESTION_ACCEPTED } from '@/lib/document-copy';
+import { formatDueDate } from '@/lib/due-date';
 
 export type AgentActionForPresentation = {
   action: string;
@@ -342,15 +343,12 @@ function getNumberParam(params: Record<string, any>, keys: string[]) {
 }
 
 function getDueLabel(params: Record<string, any>) {
-  const value = getNestedStringParam(params, [
-    'due_date',
-    'dueDate',
-    'deadline',
-    'due_at',
-    'scheduled_for',
-    'patch.due_date',
-    'remind_at',
-  ]);
+  // A task's due date is a calendar date, the same in every time zone (lib/due-date.ts).
+  const dueDate = getNestedStringParam(params, ['due_date', 'dueDate', 'deadline', 'patch.due_date']);
+  if (dueDate) {
+    return formatDueDate(dueDate, { year: 'numeric', month: 'short', day: 'numeric' }, undefined) ?? formatApprovalDateTime(dueDate);
+  }
+  const value = getNestedStringParam(params, ['due_at', 'scheduled_for', 'remind_at']);
   if (!value) return '';
   return formatApprovalDateTime(value);
 }

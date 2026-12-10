@@ -8,11 +8,14 @@
 // Delete (U9b); the page owns those writes, and DeleteDocumentDialog is the
 // document page's own confirmation. Files in drives (lib/drive-files.ts) are
 // rows too: their type icon and size, a link to their page (/f/:id) and a
-// menu with Download, Move… and Delete.
+// menu with Download, Move… and Delete. With `isStarred` and `onToggleStar`
+// (Drive Home), a document's or file's menu adds or removes it from the
+// caller's Favourites (no item while that is unknown: `isStarred` gives null),
+// and a starred row shows a star by its name.
 
 import { useMemo, useRef, useState, type DragEvent as ReactDragEvent, type JSX, type KeyboardEvent } from 'react';
 import Link from 'next/link';
-import { ArrowDown, ArrowUp, ChevronRight, FileSpreadsheet, FileText, Folder, MoreHorizontal } from 'lucide-react';
+import { ArrowDown, ArrowUp, ChevronRight, FileSpreadsheet, FileText, Folder, MoreHorizontal, Star } from 'lucide-react';
 import { AppDialog, AppMenu, type AppMenuItem } from '@/components/overlay-primitives';
 import { EmptyState } from '@/components/empty-state';
 import { PersonAvatar } from '@/components/person-avatar';
@@ -39,6 +42,7 @@ const nextNameSort = (sort: DriveSort): DriveSort => (sort === 'name-asc' ? 'nam
 
 export function DriveTable({
   title, nodes, names, canEdit, sort, onSort, query, onMove, onDelete, onFileDownload, onFileMove, onFileDelete, onUploadInto, onDropInto,
+  isStarred, onToggleStar,
 }: {
   /** The drive's label: the treegrid's accessible name. */
   title: string;
@@ -50,6 +54,8 @@ export function DriveTable({
   onFileDownload?: (id: string) => void; onFileMove?: (id: string) => void; onFileDelete?: (id: string) => void;
   /** For editors while files in drives are on: a folder row's "Upload files here", and files dropped on a folder row. */
   onUploadInto?: (folderId: string) => void; onDropInto?: (folderId: string, transfer: DataTransfer) => void;
+  /** Drive Home's Favourites: whether a document or file is starred, and the row menu's toggle. */
+  isStarred?: (kind: 'document' | 'file', id: string) => boolean | null; onToggleStar?: (kind: 'document' | 'file', id: string) => void;
 }): JSX.Element {
   const [dropFolder, setDropFolder] = useState<string | null>(null);
   const sorted = useMemo(() => sortDriveTree(nodes, sort), [nodes, sort]);
@@ -122,17 +128,27 @@ export function DriveTable({
     }
   };
 
+  const starState = (node: DriveTreeNode) => (node.type === 'folder' || !isStarred ? null : isStarred(node.type, node.id));
+  const starred = (node: DriveTreeNode) => starState(node) === true;
+  const starItem = (node: DriveTreeNode): AppMenuItem[] => {
+    const state = starState(node);
+    if (node.type === 'folder' || !onToggleStar || state === null) return [];
+    return [{ label: state ? 'Remove from Favourites' : 'Add to Favourites', onSelect: () => onToggleStar(node.type as 'document' | 'file', node.id) }];
+  };
+
   const menuItems: AppMenuItem[] = !menu ? [] : menu.type === 'folder' ? [
     ...(canEdit && onUploadInto ? [{ label: 'Upload files here', onSelect: () => onUploadInto(menu.id) }] : []),
   ] : menu.type === 'file' ? [
     { label: 'Open', onSelect: () => openDocument(menu.id) },
     ...(onFileDownload ? [{ label: 'Download', onSelect: () => onFileDownload(menu.id) }] : []),
     { label: 'Copy link', onSelect: () => copyLink(menu) },
+    ...starItem(menu),
     ...(canEdit && onFileMove ? [{ label: 'Move…', onSelect: () => onFileMove(menu.id) }] : []),
     ...(canEdit && onFileDelete ? [{ label: 'Delete', danger: true, separatorBefore: true, onSelect: () => onFileDelete(menu.id) }] : []),
   ] : [
     { label: 'Open', onSelect: () => openDocument(menu.id) },
     { label: 'Copy link', onSelect: () => copyLink(menu) },
+    ...starItem(menu),
     ...(canEdit && onMove ? [{ label: 'Move…', onSelect: () => onMove(menu.id) }] : []),
     ...(canEdit && onDelete ? [{ label: 'Delete', danger: true, separatorBefore: true, onSelect: () => onDelete(menu.id) }] : []),
   ];
@@ -236,6 +252,12 @@ export function DriveTable({
                       </Link>
                     ) : (
                       <span title={label(node)} className="truncate text-[13.5px] font-medium" style={{ color: 'var(--on-surface)' }}>{label(node)}</span>
+                    )}
+                    {starred(node) && (
+                      <span data-starred="" title="In your Favourites" className="inline-flex shrink-0 self-center" style={{ color: 'var(--warning)' }}>
+                        <Star size={12} strokeWidth={1.5} fill="currentColor" aria-hidden="true" />
+                        <span className="sr-only">Favourite</span>
+                      </span>
                     )}
                     {count && <span className="shrink-0 text-[11px]" style={{ color: 'var(--outline)' }}>{count}</span>}
                   </div>
