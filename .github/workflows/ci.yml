@@ -220,6 +220,7 @@ jobs:
           src/lib/space-access.test.ts
           src/lib/web-app-manifest.test.ts
           src/lib/ios-install-hint.test.ts
+          src/lib/due-date.test.ts
           src/lib/message-deep-link.test.ts
           src/lib/two-step.test.ts
           src/lib/buy-seats.test.ts
