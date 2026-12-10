@@ -307,6 +307,8 @@ jobs:
         run: node --test apps/web/test/thread-composer-layout-mounted.test.mjs
       - name: Test Browser notifications card layout
         run: node --test apps/web/test/notification-card-layout-mounted.test.mjs
+      - name: Test the AI employee access page layout
+        run: node --test apps/web/test/agent-access-page-mounted.test.mjs
       - name: Test the private-channel lock and huddle controls
         run: node --test apps/web/test/chat-polish-mounted.test.mjs apps/web/test/chat-polish-hostile-mounted.test.mjs apps/web/test/chat-polish-hostile-r2-mounted.test.mjs
       - name: Test a message refused for length keeps the draft
