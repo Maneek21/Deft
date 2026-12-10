@@ -4,7 +4,7 @@
 // `name\0session` form, so a socket is never shared between documents.
 //
 // Address: NEXT_PUBLIC_WS_URL's origin with the scheme switched to ws/wss,
-// plus /collab (that origin is already in the page's connect-src).
+// plus /api/collab (that origin is already in the page's connect-src).
 //
 // Token: the signed-in session's access token, refreshed first when it is
 // about to run out; a token sync sends a fresh one every 10 minutes, since the
@@ -83,11 +83,15 @@ export function collabStatusFromClose(code: number, reason?: string): CollabStat
   }
 }
 
-/** The /collab address for a configured live-connection URL (http(s) or ws(s)). */
+/**
+ * The live-editing address for a configured live-connection URL (http(s) or ws(s)). It stays under /api/: a proxy that
+ * sends /api/* to the API and everything else to the web app (as a hosted install's does) would hand a bare /collab
+ * to the web app, which never answers the upgrade, and the editor would wait on "Connecting…" for good.
+ */
 export function collabUrl(base: string): string {
   const url = new URL(base);
   const secure = url.protocol === 'https:' || url.protocol === 'wss:';
-  return `${secure ? 'wss' : 'ws'}://${url.host}/collab`;
+  return `${secure ? 'wss' : 'ws'}://${url.host}/api/collab`;
 }
 
 const WS_URL = process.env.NEXT_PUBLIC_WS_URL || 'http://localhost:3001';
