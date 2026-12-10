@@ -51,6 +51,8 @@ type Options = {
   holdDetailOf?: string;
   /** How long the viewer's own answer takes; the page learns it is an admin only then. */
   authDelayMs?: number;
+  /** Hold the viewer's own answer until the test lets it go. */
+  holdAuth?: boolean;
   /** A hosted workspace: the first seat count says 5 of 5, every later one 4 of 5. */
   hostedSeats?: boolean;
   holdFirstSeats?: boolean;
@@ -102,6 +104,8 @@ createRoot(document.getElementById('root')).render(createElement(AuthProvider, n
   let releaseDetail = () => {};
   const detailHeld = new Promise<void>((resolve) => { releaseDetail = resolve; });
   const detailAnswers: string[] = [];
+  let releaseAuth = () => {};
+  const authHeld = new Promise<void>((resolve) => { releaseAuth = resolve; });
   let releaseSeats = () => {};
   const seatsHeld = new Promise<void>((resolve) => { releaseSeats = resolve; });
   const seats: Seats = { calls: 0, answered: 0, releaseFirst: () => releaseSeats() };
@@ -112,6 +116,7 @@ createRoot(document.getElementById('root')).render(createElement(AuthProvider, n
     release();
     releaseDetail();
     releaseSeats();
+    releaseAuth();
     await browser.close();
   };
   try {
@@ -124,6 +129,7 @@ createRoot(document.getElementById('root')).render(createElement(AuthProvider, n
       if (url.pathname === '/settings/members') return route.fulfill({ contentType: 'text/html', body: '<div id="root"></div>' });
       if (url.pathname === '/api/auth/me') {
         if (first.authDelayMs) await new Promise((resolve) => setTimeout(resolve, first.authDelayMs));
+        if (first.holdAuth) await authHeld;
         return json({ user: { id: 'viewer', name: 'Viewer', email: 'viewer@example.test', timezone: 'UTC', role: viewerRole }, org: { id: 'org', name: 'Org', slug: 'org' } });
       }
       if (url.pathname === '/api/members/directory') {
@@ -163,7 +169,7 @@ createRoot(document.getElementById('root')).render(createElement(AuthProvider, n
       localStorage.setItem('deft-refresh-token', access);
     }, token({ id: 'viewer', org_id: 'org', sid: 'session', jti: 'v1' }));
     await tab.addScriptTag({ content: bundle.outputFiles[0].text });
-    return { close, tab, directory, seats, detailRequests, detailAnswers, releaseDetail: () => releaseDetail() };
+    return { close, tab, directory, seats, detailRequests, detailAnswers, releaseDetail: () => releaseDetail(), releaseAuth: () => releaseAuth() };
   } catch (error) {
     await close();
     throw error;
@@ -278,6 +284,27 @@ test('Members page: a late seat count does not replace a newer one', async () =>
     const text = await tab.evaluate(() => document.body.textContent ?? '');
     assert.ok(text.includes('4 of 5 paid seats in use'), 'the newer seat count stays');
     assert.ok(!text.includes('5 of 5 paid seats in use'), 'the older seat count never comes back');
+  } finally {
+    await close();
+  }
+});
+
+test('Members page: the member someone picked before the page knew they were an admin stays picked', async () => {
+  const { close, tab, directory, seats, releaseAuth } = await openMembersPage('owner', { holdAuth: true });
+  try {
+    // The page shows the list from its first answer while the viewer's own answer is still out.
+    await until(() => directory.calls === 1 && directory.answered === 1, () => `directory answers: ${directory.answered} of ${directory.calls}`);
+    await shownMember(tab, MEMBERS[0].name);
+    await tab.getByRole('button', { name: /Member Agent/ }).first().click();
+    await shownMember(tab, 'Member Agent');
+
+    // Now the page learns the viewer is an admin and asks for the directory again.
+    releaseAuth();
+    await until(() => seats.calls >= 1 && directory.answered === directory.calls, () => `directory answers: ${directory.answered} of ${directory.calls}; seat calls: ${seats.calls}`);
+    assert.equal(directory.calls, 2);
+    await tab.evaluate(() => new Promise((resolve) => setTimeout(resolve, 250)));
+
+    assert.equal(await tab.evaluate(() => document.querySelector('aside h3')?.textContent?.trim()), 'Member Agent');
   } finally {
     await close();
   }
