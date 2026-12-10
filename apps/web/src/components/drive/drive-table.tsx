@@ -6,15 +6,22 @@
 // (the viewer's /api/members, plus Defty): an editor it doesn't name leaves an
 // empty cell, never an id (rule C4). For editors the row menu adds Move… and
 // Delete (U9b); the page owns those writes, and DeleteDocumentDialog is the
-// document page's own confirmation.
+// document page's own confirmation. Files in drives (lib/drive-files.ts) are
+// rows too: their type icon and size, a link to their page (/f/:id) and a
+// menu with Download, Move… and Delete. With `isStarred` and `onToggleStar`
+// (Drive Home), a document's or file's menu adds or removes it from the
+// caller's Favourites (no item while that is unknown: `isStarred` gives null),
+// and a starred row shows a star by its name.
 
-import { useMemo, useRef, useState, type JSX, type KeyboardEvent } from 'react';
+import { useMemo, useRef, useState, type DragEvent as ReactDragEvent, type JSX, type KeyboardEvent } from 'react';
 import Link from 'next/link';
-import { ArrowDown, ArrowUp, ChevronRight, FileSpreadsheet, FileText, Folder, MoreHorizontal } from 'lucide-react';
+import { ArrowDown, ArrowUp, ChevronRight, FileSpreadsheet, FileText, Folder, MoreHorizontal, Star } from 'lucide-react';
 import { AppDialog, AppMenu, type AppMenuItem } from '@/components/overlay-primitives';
 import { EmptyState } from '@/components/empty-state';
 import { PersonAvatar } from '@/components/person-avatar';
 import { searchDriveTree, sortDriveTree, type DriveSort, type DriveTreeNode } from '@/lib/drive-tree';
+import { formatBytes } from '@/lib/drive-files';
+import { DriveFileIcon } from './drive-file-icon';
 import { formatDateTime, formatRelative } from '@/lib/time';
 
 /** The table's columns: Name, Last edited, Edited by and the row menu (one width set for the header and the rows). */
@@ -24,6 +31,8 @@ const INDENT = 22;
 const MAX_INDENT_DEPTH = 6;
 
 const label = (node: DriveTreeNode) => node.title || 'Untitled';
+/** Where a document or file opens. */
+const hrefOf = (node: DriveTreeNode) => (node.type === 'file' ? `/f/${encodeURIComponent(node.id)}` : `/d/${node.id}`);
 const plural = (n: number, one: string, many: string) => `${n} ${n === 1 ? one : many}`;
 
 type Row = { key: string; node: DriveTreeNode; depth: number; path: string[] | null };
@@ -31,14 +40,24 @@ type Row = { key: string; node: DriveTreeNode; depth: number; path: string[] | n
 /** The sort the Name header moves to: A–Z, then Z–A, then back to the drive's own order. */
 const nextNameSort = (sort: DriveSort): DriveSort => (sort === 'name-asc' ? 'name-desc' : sort === 'name-desc' ? 'drive' : 'name-asc');
 
-export function DriveTable({ title, nodes, names, canEdit, sort, onSort, query, onMove, onDelete }: {
+export function DriveTable({
+  title, nodes, names, canEdit, sort, onSort, query, onMove, onDelete, onFileDownload, onFileMove, onFileDelete, onUploadInto, onDropInto,
+  isStarred, onToggleStar,
+}: {
   /** The drive's label: the treegrid's accessible name. */
   title: string;
   nodes: DriveTreeNode[]; names: ReadonlyMap<string, string>; canEdit: boolean;
   sort: DriveSort; onSort: (s: DriveSort) => void; query: string;
   /** For editors: the row menu's "Move…" and "Delete" (without them it shows Open and Copy link only). */
   onMove?: (id: string) => void; onDelete?: (id: string) => void;
+  /** A file row's menu: Download for everyone; Move… and Delete for editors. */
+  onFileDownload?: (id: string) => void; onFileMove?: (id: string) => void; onFileDelete?: (id: string) => void;
+  /** For editors while files in drives are on: a folder row's "Upload files here", and files dropped on a folder row. */
+  onUploadInto?: (folderId: string) => void; onDropInto?: (folderId: string, transfer: DataTransfer) => void;
+  /** Drive Home's Favourites: whether a document or file is starred, and the row menu's toggle. */
+  isStarred?: (kind: 'document' | 'file', id: string) => boolean | null; onToggleStar?: (kind: 'document' | 'file', id: string) => void;
 }): JSX.Element {
+  const [dropFolder, setDropFolder] = useState<string | null>(null);
   const sorted = useMemo(() => sortDriveTree(nodes, sort), [nodes, sort]);
   const [toggled, setToggled] = useState<ReadonlyMap<string, boolean>>(new Map());
   const [active, setActive] = useState<string | null>(null);
@@ -53,7 +72,7 @@ export function DriveTable({ title, nodes, names, canEdit, sort, onSort, query, 
 
   const searching = query.trim() !== '';
   const rows = useMemo<Row[]>(() => {
-    if (searching) return searchDriveTree(sorted, query).map(({ node, path }) => ({ key: `document:${node.id}`, node, depth: 0, path }));
+    if (searching) return searchDriveTree(sorted, query).map(({ node, path }) => ({ key: `${node.type}:${node.id}`, node, depth: 0, path }));
     const out: Row[] = [];
     const walk = (list: DriveTreeNode[], depth: number) => {
       for (const node of list) {
@@ -77,7 +96,7 @@ export function DriveTable({ title, nodes, names, canEdit, sort, onSort, query, 
     const open = expandable && isOpen(row.node, row.depth);
     if (event.key === 'Enter') {
       event.preventDefault();
-      if (row.node.type === 'document') openDocument(row.node.id);
+      if (row.node.type !== 'folder') openDocument(row.node.id);
       else if (expandable) setOpen(row.node.id, !open);
     } else if (event.key === 'ArrowRight' && expandable && !open) {
       event.preventDefault();
@@ -100,21 +119,39 @@ export function DriveTable({ title, nodes, names, canEdit, sort, onSort, query, 
     }
   };
 
-  const copyLink = async (id: string) => {
+  const copyLink = async (node: DriveTreeNode) => {
     try {
-      await navigator.clipboard.writeText(`${window.location.origin}/d/${encodeURIComponent(id)}`);
+      await navigator.clipboard.writeText(`${window.location.origin}${node.type === 'file' ? hrefOf(node) : `/d/${encodeURIComponent(node.id)}`}`);
       setStatus('Link copied.');
     } catch {
       setStatus('Could not copy the link.');
     }
   };
 
-  const menuItems: AppMenuItem[] = menu ? [
+  const starState = (node: DriveTreeNode) => (node.type === 'folder' || !isStarred ? null : isStarred(node.type, node.id));
+  const starred = (node: DriveTreeNode) => starState(node) === true;
+  const starItem = (node: DriveTreeNode): AppMenuItem[] => {
+    const state = starState(node);
+    if (node.type === 'folder' || !onToggleStar || state === null) return [];
+    return [{ label: state ? 'Remove from Favourites' : 'Add to Favourites', onSelect: () => onToggleStar(node.type as 'document' | 'file', node.id) }];
+  };
+
+  const menuItems: AppMenuItem[] = !menu ? [] : menu.type === 'folder' ? [
+    ...(canEdit && onUploadInto ? [{ label: 'Upload files here', onSelect: () => onUploadInto(menu.id) }] : []),
+  ] : menu.type === 'file' ? [
     { label: 'Open', onSelect: () => openDocument(menu.id) },
-    { label: 'Copy link', onSelect: () => copyLink(menu.id) },
+    ...(onFileDownload ? [{ label: 'Download', onSelect: () => onFileDownload(menu.id) }] : []),
+    { label: 'Copy link', onSelect: () => copyLink(menu) },
+    ...starItem(menu),
+    ...(canEdit && onFileMove ? [{ label: 'Move…', onSelect: () => onFileMove(menu.id) }] : []),
+    ...(canEdit && onFileDelete ? [{ label: 'Delete', danger: true, separatorBefore: true, onSelect: () => onFileDelete(menu.id) }] : []),
+  ] : [
+    { label: 'Open', onSelect: () => openDocument(menu.id) },
+    { label: 'Copy link', onSelect: () => copyLink(menu) },
+    ...starItem(menu),
     ...(canEdit && onMove ? [{ label: 'Move…', onSelect: () => onMove(menu.id) }] : []),
     ...(canEdit && onDelete ? [{ label: 'Delete', danger: true, separatorBefore: true, onSelect: () => onDelete(menu.id) }] : []),
-  ] : [];
+  ];
 
   const nameSort = sort === 'name-asc' ? 'ascending' : sort === 'name-desc' ? 'descending' : 'none';
   const editedSort = sort === 'edited-desc' ? 'descending' : 'none';
@@ -149,7 +186,8 @@ export function DriveTable({ title, nodes, names, canEdit, sort, onSort, query, 
           const lineTwo = [relative, editor].filter(Boolean).join(' · ');
           const count = node.type === 'folder'
             ? plural(node.children.length, 'item', 'items')
-            : node.children.length > 0 ? plural(node.children.length, 'sub-page', 'sub-pages') : null;
+            : node.type === 'file' ? (node.file ? formatBytes(node.file.sizeBytes) : null)
+              : node.children.length > 0 ? plural(node.children.length, 'sub-page', 'sub-pages') : null;
           return (
             <div
               key={row.key}
@@ -160,7 +198,26 @@ export function DriveTable({ title, nodes, names, canEdit, sort, onSort, query, 
               tabIndex={row.key === focusKey ? 0 : -1}
               onFocus={() => setActive(row.key)}
               onKeyDown={(event) => onRowKey(event, row)}
+              {...(node.type === 'folder' && canEdit && onDropInto ? {
+                onDragOver: (event: ReactDragEvent) => {
+                  if (!Array.from(event.dataTransfer.types).includes('Files')) return;
+                  event.preventDefault();
+                  event.dataTransfer.dropEffect = 'copy';
+                  if (dropFolder !== node.id) setDropFolder(node.id);
+                },
+                onDragLeave: () => setDropFolder((current) => (current === node.id ? null : current)),
+                onDrop: (event: ReactDragEvent) => {
+                  if (!Array.from(event.dataTransfer.types).includes('Files')) return;
+                  // This folder takes the drop, not the drive around it.
+                  event.preventDefault();
+                  event.stopPropagation();
+                  setDropFolder(null);
+                  onDropInto(node.id, event.dataTransfer);
+                },
+              } : {})}
+              data-drop-target={dropFolder === node.id ? '' : undefined}
               className={`relative grid min-h-[44px] ${COLUMNS} items-center gap-x-2 rounded-lg px-1 hover:bg-[var(--bg-hover)]`}
+              style={dropFolder === node.id ? { outline: '2px dashed var(--primary)', outlineOffset: -2 } : undefined}
             >
               <div role="gridcell" className="flex min-w-0 items-center gap-1.5" style={{ paddingLeft: Math.min(depth, MAX_INDENT_DEPTH) * INDENT }}>
                 {expandable ? (
@@ -181,20 +238,26 @@ export function DriveTable({ title, nodes, names, canEdit, sort, onSort, query, 
                   <span aria-hidden="true" className="w-8 shrink-0 max-md:w-11" />
                 ) : null}
                 <span aria-hidden="true" data-row-icon="" className="flex w-5 shrink-0 items-center justify-center text-[15px]" style={{ color: 'var(--on-surface-variant)' }}>
-                  {node.type === 'folder'
-                    ? <Folder size={15} strokeWidth={1.5} />
-                    : node.icon ?? (node.kind === 'spreadsheet'
-                      ? <FileSpreadsheet size={15} strokeWidth={1.5} />
-                      : <FileText size={15} strokeWidth={1.5} />)}
+                  {node.type === 'folder' ? <Folder size={15} strokeWidth={1.5} />
+                    : node.type === 'file' ? <DriveFileIcon name={node.title} mimeType={node.file?.mimeType ?? ''} />
+                      : node.icon ?? (node.kind === 'spreadsheet'
+                        ? <FileSpreadsheet size={15} strokeWidth={1.5} />
+                        : <FileText size={15} strokeWidth={1.5} />)}
                 </span>
                 <div className="min-w-0 flex-1 py-1">
                   <div className="flex min-w-0 items-baseline gap-2">
-                    {node.type === 'document' ? (
-                      <Link href={`/d/${node.id}`} data-open={node.id} tabIndex={-1} title={label(node)} className="deft-row-link truncate text-[13.5px]" style={{ color: 'var(--on-surface)' }}>
+                    {node.type !== 'folder' ? (
+                      <Link href={hrefOf(node)} data-open={node.id} data-row-kind={node.type} tabIndex={-1} title={label(node)} className="deft-row-link truncate text-[13.5px]" style={{ color: 'var(--on-surface)' }}>
                         {label(node)}
                       </Link>
                     ) : (
                       <span title={label(node)} className="truncate text-[13.5px] font-medium" style={{ color: 'var(--on-surface)' }}>{label(node)}</span>
+                    )}
+                    {starred(node) && (
+                      <span data-starred="" title="In your Favourites" className="inline-flex shrink-0 self-center" style={{ color: 'var(--warning)' }}>
+                        <Star size={12} strokeWidth={1.5} fill="currentColor" aria-hidden="true" />
+                        <span className="sr-only">Favourite</span>
+                      </span>
                     )}
                     {count && <span className="shrink-0 text-[11px]" style={{ color: 'var(--outline)' }}>{count}</span>}
                   </div>
@@ -219,7 +282,7 @@ export function DriveTable({ title, nodes, names, canEdit, sort, onSort, query, 
                 <span className="text-[12.5px]" style={{ color: 'var(--on-surface-variant)' }}>—</span>
               ) : null}</div>
               <div role="gridcell" className="flex justify-end">
-                {node.type === 'document' && (
+                {(node.type !== 'folder' || (canEdit && onUploadInto)) && (
                   <button
                     type="button"
                     data-row-actions=""

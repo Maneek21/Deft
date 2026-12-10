@@ -10,7 +10,7 @@ import { nativeCreate, nativeCreateKey, NativeCreateError } from '../lib/native-
 import { messages, users, reactions, spaces, spaceMembers, threadReads, messageVersions, files, messageAttachments as messageAttachmentLinks } from '@deft/db/schema';
 import { getIO } from '../socket.js';
 import { emitVisibleNotification, emitVisibleNotifications } from '../lib/notification-delivery.js';
-import { extractNativeMentions, NativeMentionLimitError } from '@deft/shared';
+import { extractNativeMentions, isMessageTooLong, MESSAGE_TOO_LONG_RESPONSE, NativeMentionLimitError } from '@deft/shared';
 import { nativeMentionsEnabled, enqueueNativeMentionPublication } from '../lib/native-mentions.js';
 import { fetchLinkPreview, extractUrls, type LinkPreview } from '../lib/link-preview.js';
 import { enqueue, QUEUE_NAMES } from '../lib/queues.js';
@@ -24,6 +24,7 @@ import { toPlainText } from '../lib/plain-text.js';
 import { mentionsTaskKey } from '../lib/task-key.js';
 import { withoutDeletedContent } from '../lib/deleted-message.js';
 import { REPLY_NOTIFICATION_TITLE_SUFFIX } from '../lib/reply-notification-text.js';
+import { notifyThreadRepliers } from '../lib/thread-reply-notifications.js';
 import {
   getMessageAttachments,
   type MessageAttachment,
@@ -33,6 +34,7 @@ import {
 } from '../lib/message-attachments.js';
 import { canPostDocuments, MAX_MESSAGE_DOCUMENTS } from '../lib/chat-documents.js';
 import { isAgentSilentNotice, MESSAGE_NOTICES } from '../lib/message-notice.js';
+import { notADriveFileSql } from '../lib/drive-file-guards.js';
 
 export const messageRoutes = new Hono();
 
@@ -436,6 +438,7 @@ messageRoutes.post('/:spaceId', async (c) => {
     const spaceId = c.req.param('spaceId');
     const body = await c.req.json();
     if (hasReservedPrivateDeftyMetadata(body?.metadata)) return c.json({ error: 'Reserved message metadata', code: 'VALIDATION_ERROR' }, 400);
+    if (isMessageTooLong(body?.content)) return c.json(MESSAGE_TOO_LONG_RESPONSE, 400);
 
     const parsed = sendMessageSchema.safeParse(body);
     if (!parsed.success) {
@@ -564,6 +567,7 @@ messageRoutes.post('/:spaceId', async (c) => {
           eq(files.uploaded_by, user.id),
           isNull(files.message_id),
           isNull(files.task_id),
+          notADriveFileSql(files.id, files.org_id),
         ))
         .returning({
           id: files.id,
@@ -715,6 +719,10 @@ messageRoutes.post('/:spaceId', async (c) => {
       } catch (err) {
         console.error('Failed to handle thread reply notification:');
       }
+      await notifyThreadRepliers({
+        orgId: user.org_id, spaceId, parentId: parsed.data.parent_id, replyId: message!.id, senderId: user.id,
+        senderName: userData?.name, content: normalizedContent, excludeUserIds: [...mentionedUserIds, ...nativeRecipients],
+      }).catch(() => console.error('Failed to notify thread repliers:'));
     }
 
     // Create notifications for message recipients

@@ -1,10 +1,10 @@
-import { and, desc, eq, inArray, ne, or, sql, type SQL } from 'drizzle-orm';
+import { and, desc, eq, inArray, isNull, or, sql, type SQL } from 'drizzle-orm';
 import {
   agentEmployees, messages, orgMembers, projects, spaceMembers, spaces, tasks, users,
   wikiCitations, wikiLinks, wikiPages,
 } from '@deft/db/schema';
 import { db } from './db.js';
-import { visibleWikiPageCondition } from './wiki-visibility.js';
+import { currentSpaceMemberCondition, visibleWikiPageCondition } from './wiki-visibility.js';
 import { visibleTaskCondition } from './task-visibility.js';
 import { canonicalDeftyEmployeeCondition } from './defty-identity.js';
 import { employeeProjectAccessAllows, loadEmployeeProjectAccess } from './mcp-tools/employee-project-access.js';
@@ -67,9 +67,16 @@ export async function resolveNativeWikiReader(caller: NativeWikiCaller): Promise
 function visiblePage(reader: NativeWikiReader): SQL | undefined {
   const humanVisibility = visibleWikiPageCondition(reader.subjectUserId, reader.orgId);
   return and(wikiPageVisibleToAudienceSql(reader.audience), emailKnowledgeAudienceCondition(reader.orgId, reader.subjectUserId, reader.conversationId, reader.agentEmployeeId), reader.agentEmployeeId
+    // The employee's own pages: its memory, and a space page with no space. A
+    // space page with a space is read through membership, as for anyone else.
     ? or(humanVisibility, and(eq(wikiPages.agent_employee_id, reader.agentEmployeeId),
-        ne(wikiPages.scope, 'org')))
+        or(eq(wikiPages.scope, 'user'), and(eq(wikiPages.scope, 'space'), isNull(wikiPages.space_id)))))
     : humanVisibility);
+}
+
+/** Pages the reader may change or link: visible, and a space page only while the subject is in its space. */
+export function writableNativeWikiPageCondition(reader: NativeWikiReader): SQL | undefined {
+  return and(visiblePage(reader), currentSpaceMemberCondition(reader.subjectUserId, reader.orgId));
 }
 
 async function linkedPages(reader: NativeWikiReader, pageId: string,

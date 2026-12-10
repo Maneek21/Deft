@@ -2,6 +2,7 @@
 
 import { dateKeyInUserTimezone } from '@/lib/time';
 import { legacyNotesHref } from '@/lib/legacy-notes-redirect';
+import { dueDateKey } from './due-date';
 
 export type CalTask = {
   id: string; number: number; title: string; status: string; priority: string;
@@ -97,8 +98,10 @@ export function bucketByDay(data: CalendarData): Map<string, DayBucket> {
     return buckets.get(k)!;
   };
   for (const t of data.tasks) {
-    if (!t.due_date) continue;
-    ensure(toDateKey(new Date(t.due_date))).tasks.push(t);
+    // A due date is a calendar date, the same in every time zone (lib/due-date.ts).
+    const key = dueDateKey(t.due_date);
+    if (!key) continue;
+    ensure(key).tasks.push(t);
   }
   for (const e of data.events) {
     ensure(dateKeyInUserTimezone(e.timestamp)).events.push(e);

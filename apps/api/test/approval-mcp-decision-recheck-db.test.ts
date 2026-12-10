@@ -76,7 +76,7 @@ async function capture(): Promise<string> {
   return id;
 }
 
-const ctx = () => ({ org_id: orgId, user_id: userId, role: 'member' as const, scopes: ['read:workspace', 'write:workspace'] });
+const ctx = () => ({ org_id: orgId, user_id: userId, role: 'member' as const, scopes: ['read:workspace', 'write:workspace', 'write:tasks', 'write:messages', 'write:wiki'] });
 const text = (result: { content?: Array<{ text?: string }> }) => (result.content ?? []).map((part) => part.text ?? '').join('');
 
 test('AL1-R1: a caller who leaves the room while approving or rejecting gets nothing back', { skip: !url }, async () => {

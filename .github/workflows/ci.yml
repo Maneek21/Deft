@@ -195,6 +195,7 @@ jobs:
           src/lib/module-version-bump-hostile.test.ts
           src/lib/api-retry.test.ts
           src/lib/api-auth.test.ts
+          src/lib/oauth-redirect-target.test.ts
           src/lib/setup-link.test.ts
           src/lib/editor-attribute-security.test.ts
           src/lib/chat-links.test.ts
@@ -204,7 +205,9 @@ jobs:
           src/lib/calendar-event-form.test.ts
           src/lib/app-experience-connection-action.test.ts
           src/lib/app-connection-reconnect.test.ts
+          src/lib/wiki-detail-loader.test.tsx
           'src/app/(app)/settings/api-access/service-api-access-intro.test.tsx'
+          src/components/sidebar-status-emoji.test.ts
           src/lib/approval-failure-retention.test.ts
           src/lib/agent-action-presentation.test.ts
           'src/app/(app)/dashboard/lib/attention-chip-key.test.ts'
@@ -217,6 +220,7 @@ jobs:
           src/lib/space-access.test.ts
           src/lib/web-app-manifest.test.ts
           src/lib/ios-install-hint.test.ts
+          src/lib/due-date.test.ts
           src/lib/message-deep-link.test.ts
           src/lib/two-step.test.ts
           src/lib/buy-seats.test.ts
@@ -224,6 +228,8 @@ jobs:
           src/hooks/use-room-pending-approvals-refresh.test.ts
           'src/app/(app)/settings/members/personal-drive-note.test.tsx'
           src/lib/drive-tree.test.ts
+          src/lib/drive-files.test.ts
+          src/lib/drive-home.test.ts
           src/lib/drive-actions.test.ts
           src/lib/sheet-view-model.test.ts
           src/lib/sheet-clipboard.test.ts
@@ -237,6 +243,7 @@ jobs:
           src/lib/legacy-notes-redirect.test.ts
           src/components/controls/controls.test.tsx
           src/components/documents/document-header.test.tsx
+          src/lib/document-export.test.ts
           src/lib/version-compare.test.ts
           src/lib/comment-anchors.test.ts
           src/lib/document-authorship.test.ts
@@ -281,16 +288,24 @@ jobs:
           src/lib/task-view-refresh.test.ts
           src/lib/agent-document-access.test.ts
           test/dashboard-truth.test.tsx
+          test/app-import-approval-wording.test.tsx
           test/dashboard-a11y.test.tsx
           test/launch-fixes-164-p10.test.tsx
           test/manager-workflows-164-p7.test.tsx
           test/a11y-164-p11.test.tsx
+          src/lib/document-links-and-shortcuts.test.tsx
       - name: Install locked browser for mounted App contracts
         run: pnpm exec playwright install --with-deps chromium
       - name: Test public space preview reads
         run: node --test apps/web/test/public-space-preview-mounted.test.mjs
       - name: Test thread composer Send hit target
         run: node --test apps/web/test/thread-composer-layout-mounted.test.mjs
+      - name: Test Browser notifications card layout
+        run: node --test apps/web/test/notification-card-layout-mounted.test.mjs
+      - name: Test the private-channel lock and huddle controls
+        run: node --test apps/web/test/chat-polish-mounted.test.mjs apps/web/test/chat-polish-hostile-mounted.test.mjs apps/web/test/chat-polish-hostile-r2-mounted.test.mjs
+      - name: Test a message refused for length keeps the draft
+        run: node --test apps/web/test/chat-message-limit-mounted.test.mjs apps/web/test/chat-message-limit-hostile-mounted.test.mjs apps/web/test/chat-message-limit-hostile-r2-mounted.test.mjs
       - name: Test 164 S2 web shell speed contracts
         run: pnpm --filter @deft/web exec tsx --test src/lib/web-shell-164-s2-mounted.test.ts
       - name: Test Inbox approval links across pages
@@ -330,6 +345,8 @@ jobs:
           src/lib/chat-documents-mounted.test.ts
           src/lib/thread-slash-commands-mounted.test.ts
           src/lib/drive-page-mounted.test.ts
+          src/lib/drive-file-page-mounted.test.ts
+          src/lib/drive-upload-queue-mounted.test.ts
           src/lib/settings-drives-mounted.test.ts
           src/lib/document-page-mounted.test.ts
           src/lib/document-agent-highlights-mounted.test.ts
@@ -353,6 +370,7 @@ jobs:
           src/lib/report-problem-reopen-mounted.test.ts
           src/lib/signup-install-ping-mounted.test.ts
           src/lib/welcome-first-message-mounted.test.ts
+          src/components/native-mention-markdown-fallback-mounted.test.ts
           src/lib/calendar-event-readonly-mounted.test.ts
           src/lib/two-step-recovery-mounted.test.ts
           src/lib/agent-management-mounted.test.ts
@@ -372,6 +390,55 @@ jobs:
         run: pnpm --filter @deft/api typecheck
       - name: Type check Web
         run: pnpm --filter @deft/web typecheck
+
+  pdf-viewer:
+    # The PDF viewer (apps/web/scripts/pdf-viewer, src/lib/pdf-viewer): the generator's build
+    # guard, the corpus against pinned pdf.js in Node, and the corpus in the real frame under
+    # the app's CSP in each engine. The viewer stays switched off (DEFT_PDF_VIEWER_ENABLED)
+    # until it also passes on real hardware.
+    name: PDF viewer corpus (${{ matrix.browser }})
+    runs-on: ubuntu-latest
+    needs: changes
+    if: ${{ !cancelled() && needs.changes.outputs.docs_only != 'true' }}
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        browser: [chromium, firefox, webkit]
+    steps:
+      - uses: actions/checkout@v7
+      - uses: pnpm/action-setup@v6.1.0
+        with:
+          version: 11.10.0
+      - uses: actions/setup-node@v7
+        with:
+          # The pinned modern pdf.js uses Promise.try, which Node 22 lacks; the Node corpus
+          # loads it directly, so this job runs Node 24 (the browsers are unaffected).
+          node-version: 24
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - name: Test the viewer generator's build guard and asset map
+        run: node --test apps/web/scripts/pdf-viewer/build.test.mjs
+      - name: Build the viewer
+        run: pnpm --filter @deft/web pdf-viewer:build
+      - name: Test the corpus against pinned pdf.js in Node
+        if: matrix.browser == 'chromium'
+        run: pnpm --filter @deft/web exec tsx --test src/lib/pdf-viewer-corpus-node.test.ts
+      - name: Install ${{ matrix.browser }}
+        run: pnpm exec playwright install --with-deps ${{ matrix.browser }}
+      - name: Test the corpus in the frame under the app's CSP
+        env:
+          PDF_CORPUS_BROWSER: ${{ matrix.browser }}
+          PDF_CORPUS_REPORT: ${{ runner.temp }}/pdf-viewer-corpus-${{ matrix.browser }}.json
+        run: pnpm --filter @deft/web exec tsx --test --test-concurrency=1 src/lib/pdf-viewer-corpus.test.ts
+      - name: Upload the corpus report (peak memory per case, frame probes)
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: pdf-viewer-corpus-${{ matrix.browser }}
+          path: ${{ runner.temp }}/pdf-viewer-corpus-${{ matrix.browser }}.json
+          if-no-files-found: ignore
+          retention-days: 14
 
   test-shard:
     name: Test API (shard ${{ matrix.shard }}/4)
@@ -492,8 +559,8 @@ jobs:
           include-hidden-files: true
           if-no-files-found: warn
 
-  # Production's default is DEFT_SHEETS_ENABLED=false, and the shards above run with NODE_ENV=test, where the switch
-  # is on. This job runs the document, access, comment, mention, notice, search and attention tests again with the
+  # DEFT_SHEETS_ENABLED is on unless a server sets it to 'false' (the off switch), and the shards above run with it
+  # unset, so on. This job runs the document, access, comment, mention, notice, search and attention tests again with the
   # switch off, so the access rule's Sheets-off condition (lib/document-access-sql.ts) is exercised on every change.
   # Left out on purpose, because they make spreadsheets and so need the switch on: sheets-access-http-db,
   # sheets-agents-csv-http-db, sheets-collab-http-db, sheets-comments-history-search-db, sheets-sort-db, sheets-flag
@@ -571,6 +638,7 @@ jobs:
           test/notes-readers-switched-db.test.ts test/notes-readers-switched-r1-db.test.ts
           test/notes-tool-run-details-db.test.ts test/note-tools.test.ts
           test/notes-cross-reference.test.ts test/canvas-tools.test.ts
+          test/agent-wiki-write-visibility-db.test.ts
 
   # The required "Test API" check and Build's `needs.test` both point here, so
   # they pass only when every shard and the Sheets-off run passed.
@@ -705,7 +773,9 @@ jobs:
       - name: Build App Kit
         run: pnpm --filter @deft/app-kit build
       - name: Build production Web
-        run: pnpm --filter @deft/web exec next build --webpack
+        run: |
+          pnpm --filter @deft/web exec node scripts/pdf-viewer/build.mjs
+          pnpm --filter @deft/web exec next build --webpack
 
   versioned-upgrade:
     name: Versioned Upgrade
@@ -998,7 +1068,8 @@ jobs:
         # (every existing install) must build the same set of tables, including
         # those that only upgrades create (ics_publish_tokens, user_two_step,
         # note_files, drives, documents, document_event_links, document_user_settings, document_suggestions, document_comments,
-        # document_comment_replies, document_block_authors, document_access_requests), and the same enum labels, functions,
+        # document_comment_replies, document_block_authors, document_access_requests, drive_files, drive_file_versions,
+        # drive_file_favorites), and the same enum labels, functions,
         # triggers and columns: enum labels and trigger functions also come only
         # from upgrades.
         run: |
@@ -1009,7 +1080,7 @@ jobs:
           tables_sql="SELECT table_name FROM information_schema.tables WHERE table_schema = 'public' AND table_type = 'BASE TABLE' ORDER BY 1"
           psql "$fresh_url" -v ON_ERROR_STOP=1 -Atc "$tables_sql" > "$RUNNER_TEMP/tables-fresh.txt"
           psql "$DATABASE_URL" -v ON_ERROR_STOP=1 -Atc "$tables_sql" > "$RUNNER_TEMP/tables-upgraded.txt"
-          for table in ics_publish_tokens seat_statements user_two_step note_files drives documents document_event_links document_user_settings document_suggestions document_comments document_comment_replies document_block_authors document_access_requests document_spreadsheets deft_schema_migrations; do
+          for table in ics_publish_tokens seat_statements user_two_step note_files drives documents document_event_links document_user_settings document_suggestions document_comments document_comment_replies document_block_authors document_access_requests document_spreadsheets drive_files drive_file_versions drive_file_favorites deft_schema_migrations; do
             grep -qx "$table" "$RUNNER_TEMP/tables-fresh.txt" || { echo "fresh install is missing $table" >&2; exit 1; }
           done
           diff --unified --label fresh-install --label upgraded "$RUNNER_TEMP/tables-fresh.txt" "$RUNNER_TEMP/tables-upgraded.txt"

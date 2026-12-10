@@ -87,6 +87,8 @@ week-1-session-1.md
 ALPHA-PLAYBOOK.md
 demo-video-structure.md
 apps/web-demo/
+# The PDF viewer's frame, worker and assets, built from the pinned pdfjs-dist (apps/web/scripts/pdf-viewer/build.mjs).
+apps/web/public/pdf-viewer/
 docs/superpowers/audits/.screenshots/
 
 # Public-repo hygiene: keep marketing site sources, ad-hoc screenshots,

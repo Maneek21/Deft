@@ -1015,13 +1015,14 @@ async function assertMemberFieldsValid(
   collectionKey: string,
   data: ModuleRecordData,
   /**
-   * For records already stored (an App update re-checks them all): the people
-   * each member field already named, by field key. A person who has left keeps
-   * their inactive membership row and may stay named in that same field, as
-   * history. A new or moved reference still needs an active member, and
-   * anyone never a member of this workspace is still refused.
+   * For a record already stored (an App update re-checks them all; an edit
+   * checks the one record): the people each member field already named, by
+   * field key. A person who has left keeps their inactive membership row and
+   * may stay named in that same field, as history. A new or moved reference
+   * still needs an active member, and anyone never a member of this workspace
+   * is still refused. `appUpdate` words the refusal for an App update.
    */
-  options: { keptMemberIdsByField?: ReadonlyMap<string, ReadonlySet<string>> } = {},
+  options: { keptMemberIdsByField?: ReadonlyMap<string, ReadonlySet<string>>; appUpdate?: boolean } = {},
 ): Promise<void> {
   const references: Array<{ id: string; fieldKey: string }> = [];
   for (const field of collectionFor(manifest, collectionKey).fields) {
@@ -1068,7 +1069,7 @@ async function assertMemberFieldsValid(
       sentences.push(`${subject} names ${outside === 1 ? 'someone who isn\'t' : `${outside} people who aren't`} in this workspace.`);
     }
   }
-  sentences.push(options.keptMemberIdsByField
+  sentences.push(options.appUpdate
     ? 'Clear or replace them in those records, then update the App again.'
     : 'Clear or replace them to save.');
   throw new ModuleError(
@@ -2455,6 +2456,7 @@ export async function upgradeModuleInstallationToManifest(
       // field that already named them (AUDIT 014).
       await assertMemberFieldsValid(tx, actor.org_id, manifest, row.collection_key, data, {
         keptMemberIdsByField: storedMemberIdsByField(previousManifest, row.collection_key, row.data),
+        appUpdate: true,
       });
       validatedRecords.push({
         row,
@@ -2925,7 +2927,10 @@ export async function preflightModuleMutationWithExecutor(
     for (const field of updateInput.unset_fields ?? []) delete merged[field];
     const manifest = await verifyManifest(installation.version);
     const data = parseRecordData(manifest, current.collection_key, merged);
-    await assertMemberFieldsValid(executor, actor.org_id, manifest, current.collection_key, data);
+    // An edit keeps a person who has left in the field that already named them.
+    await assertMemberFieldsValid(executor, actor.org_id, manifest, current.collection_key, data, {
+      keptMemberIdsByField: storedMemberIdsByField(manifest, current.collection_key, current.data),
+    });
     await prepareRelationReplacements(executor, actor, current, manifest, relations);
   }
   await assertMutationIdempotencyAvailable(
@@ -3163,7 +3168,10 @@ export async function updateModuleRecord(
     for (const field of unsetFields) delete merged[field];
     const manifest = await verifyManifest(installation.version);
     const data = parseRecordData(manifest, current.collection_key, merged);
-    await assertMemberFieldsValid(tx, actor.org_id, manifest, current.collection_key, data);
+    // An edit keeps a person who has left in the field that already named them.
+    await assertMemberFieldsValid(tx, actor.org_id, manifest, current.collection_key, data, {
+      keptMemberIdsByField: storedMemberIdsByField(manifest, current.collection_key, current.data),
+    });
     const preparedRelations = await prepareRelationReplacements(
       tx,
       actor,

@@ -39,6 +39,7 @@ import { getActiveSessionCacheScope } from '@/lib/session-cache';
 import { useAuth } from '@/lib/auth-context';
 import { loadTaskReviewLabels, taskReviewAssignmentLines, taskReviewDisplayParams, taskReviewTargetLabel, taskReviewTargets, type TaskReviewLabels } from '@/lib/agent-task-review-labels';
 import { humanizeToolName } from '@/lib/tool-display';
+import { formatDueDate } from '@/lib/due-date';
 import { stripHtml } from '@/lib/strip-html';
 import {
   approvalErrorText,
@@ -107,6 +108,7 @@ const ACTION_LABELS: Record<string, string> = {
   post_message: 'Post message',
   email_send: 'Send email',
   edit_document: SUGGESTED_EDIT,
+  module_record_bulk_create: 'Import App records',
 };
 
 const CAPTURE_LABELS: Record<string, string> = {
@@ -138,7 +140,7 @@ function GenericParams({ params }: { params: Record<string, any> }) {
         const display =
           typeof v === 'object' ? JSON.stringify(v).slice(0, 120) : stripHtml(String(v)).slice(0, 120);
         return (
-          <p key={k}>
+          <p key={k} className="break-words [overflow-wrap:anywhere]">
             <span style={{ color: 'var(--muted)' }}>{k}:</span>{' '}
             {isUrl ? (
               <a href={v} target="_blank" rel="noreferrer" style={{ color: 'var(--accent)', textDecoration: 'underline' }}>
@@ -323,7 +325,10 @@ function getProposedOutcome(actionName: string, params: Record<string, any>, fal
 }
 
 function getDueLabel(params: Record<string, any>) {
-  const value = getStringParam(params, ['due_date', 'dueDate', 'deadline', 'due_at', 'scheduled_for']);
+  // A task's due date is a calendar date, the same in every time zone (lib/due-date.ts).
+  const dueDate = getStringParam(params, ['due_date', 'dueDate', 'deadline']);
+  if (dueDate) return formatDueDate(dueDate, { month: 'short', day: 'numeric' }, undefined) ?? truncate(dueDate, 30);
+  const value = getStringParam(params, ['due_at', 'scheduled_for']);
   if (!value) return '';
   const parsed = new Date(value);
   if (Number.isFinite(parsed.getTime()) && /^\d{4}-\d{2}-\d{2}/.test(value)) {
@@ -481,6 +486,30 @@ function getDraftDetailText(actionName: string, params: Record<string, any>, lab
     const slug = getStringParam(params, ['slug']);
     return [slug ? `Page: ${slug}` : '', params.content].filter(Boolean).join('\n\n');
   }
+  if (actionName === 'module_record_bulk_create') {
+    // What the import adds, not the rows themselves: the App, how many
+    // records, and the first few by name.
+    const rows: unknown[] = Array.isArray(params.rows) ? params.rows : [];
+    const count = rows.length || (Number.isSafeInteger(params.row_count) ? params.row_count : 0);
+    const app = getStringParam(params, ['module_name', 'collection_name', 'collection_key', 'module_id']);
+    const names: string[] = [];
+    for (const row of rows) {
+      if (names.length === 3) break;
+      const data = row && typeof row === 'object' ? (row as { data?: unknown }).data : null;
+      if (!data || typeof data !== 'object') continue;
+      const fields = data as Record<string, unknown>;
+      const name = [fields.name, fields.title, ...Object.values(fields)].find((value) => typeof value === 'string' && value.trim());
+      const text = typeof name === 'string' ? name.replace(/\s+/g, ' ').trim() : '';
+      if (text) names.push(text.length > 60 ? `${text.slice(0, 57)}...` : text);
+    }
+    const more = count - names.length;
+    return [
+      app ? `App: ${app}` : '',
+      `Records: ${count}`,
+      names.length ? `Includes: ${names.join(', ')}${more > 0 ? ` and ${more} more` : ''}` : '',
+      getStringParam(params, ['source_file_name']) ? `From file: ${getStringParam(params, ['source_file_name'])}` : '',
+    ].filter(Boolean).join('\n');
+  }
   if (actionName === 'module_record_update') {
     const record = getStringParam(params, ['record_id']);
     const lines = [record ? `Record: ${record}` : '', Number.isSafeInteger(params.expected_revision) ? `Expected revision: ${params.expected_revision}` : ''];
@@ -496,6 +525,8 @@ function getDraftDetailText(actionName: string, params: Record<string, any>, lab
     const fields = Object.entries(params.patch as Record<string, unknown>)
       .filter(([key]) => key !== 'comment')
       .map(([key, value]) => `${key.replaceAll('_', ' ')}: ${value === null || value === '' ? 'cleared'
+        // A due date is a calendar date, the same in every time zone (lib/due-date.ts).
+        : key === 'due_date' && typeof value === 'string' ? formatDueDate(value, { month: 'short', day: 'numeric', year: 'numeric' }, undefined) ?? value
         : typeof value === 'string' ? value : JSON.stringify(value)}`);
     const comment = typeof params.patch.comment === 'string' ? params.patch.comment : '';
     return [task ? `Task: ${task}` : '', fields.join('\n'), comment].filter(Boolean).join('\n\n');

@@ -118,6 +118,7 @@ import {
 } from './agent-actions.js';
 import {
   MODULE_RECORD_BULK_CREATE_ACTION,
+  hasHumanMcpBulkProvenance,
   moduleBulkCreateInputDigest,
   sanitizeModuleBulkCreateParamsForHistory,
   type ModuleRecordBulkCreateParams,
@@ -429,18 +430,7 @@ function moduleProposer(row: typeof agentActions.$inferSelect): {
   };
 }
 
-export function hasHumanMcpBulkProvenance(
-  row: Pick<typeof agentActions.$inferSelect, 'action' | 'source' | 'agent_employee_id' | 'params'>,
-): boolean {
-  const principal = recordValue(recordValue(row.params).__deft_human_mcp_principal);
-  return row.action === MODULE_RECORD_BULK_CREATE_ACTION
-    && row.source === 'mcp'
-    && !row.agent_employee_id
-    && principal.kind === 'human_mcp_v1'
-    && typeof principal.client_id === 'string'
-    && principal.client_id.length > 0
-    && principal.client_id.length <= 256;
-}
+export { hasHumanMcpBulkProvenance };
 
 async function repairRejectedModuleTerminalState(
   row: typeof agentActions.$inferSelect,

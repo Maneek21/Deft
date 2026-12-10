@@ -788,9 +788,18 @@ function terminalModuleBulkCreateParams(
   orgId: string,
   userId: string,
   agentEmployeeId?: string,
+  /** The person whose import this is, when the caller has verified the stored row; kept on the settled row. */
+  trustedPrincipal?: HumanMcpPrincipal | null,
 ): Record<string, unknown> {
   const principal = humanMcpPrincipal(value);
   const retryOfActionId = bulkRetryOfActionId(value);
+  if (!moduleBulkCreateParamsRunnable(value)) {
+    // Already scrubbed (an older failure): keep what history keeps, never throw.
+    return {
+      ...sanitizeModuleBulkCreateParamsForHistory(value),
+      ...(retryOfActionId ? { [BULK_RETRY_OF_ACTION_ID_KEY]: retryOfActionId } : {}),
+    };
+  }
   const input = normalizeAgentModuleBulkCreateParams(MODULE_RECORD_BULK_CREATE_ACTION, value);
   const idempotencyKey = input.idempotency_key as string;
   return {
@@ -804,7 +813,22 @@ function terminalModuleBulkCreateParams(
     }),
     input_digest: moduleBulkCreateInputDigest(input as ModuleRecordBulkCreateParams),
     ...(retryOfActionId ? { [BULK_RETRY_OF_ACTION_ID_KEY]: retryOfActionId } : {}),
+    ...(trustedPrincipal ? { [HUMAN_MCP_PRINCIPAL_KEY]: trustedPrincipal } : {}),
   };
+}
+
+/**
+ * Whether a stored bulk create still carries the rows and key it needs to run.
+ * A settled one keeps only its history fields, so it never runs again.
+ */
+export function moduleBulkCreateParamsRunnable(params: unknown): boolean {
+  if (!params || typeof params !== 'object' || Array.isArray(params)) return false;
+  try {
+    normalizeAgentModuleBulkCreateParams(MODULE_RECORD_BULK_CREATE_ACTION, params as Record<string, unknown>);
+    return true;
+  } catch {
+    return false;
+  }
 }
 
 /** One reviewed parent action owns a batch. Child record receipts remain
@@ -1877,19 +1901,20 @@ export async function executeAction(
         );
         // Child mutations deliberately omit agent_action_id: one parent action
         // owns many independently idempotent module receipts.
+        const principal = options?.trustedHumanMcpPrincipal ? humanMcpPrincipal(params) : null;
         const actor = await buildModuleActionActor(
           MODULE_RECORD_BULK_CREATE_ACTION,
           orgId,
           userId,
           undefined,
           agentEmployeeId ?? undefined,
-          options?.trustedHumanMcpPrincipal ? humanMcpPrincipal(params) : null,
+          principal,
         );
         const result = await executeModuleRecordBulkCreate(actor, input);
         await db.update(agentActions).set({
           result,
           error: null,
-          params: terminalModuleBulkCreateParams(params, orgId, userId, agentEmployeeId ?? undefined),
+          params: terminalModuleBulkCreateParams(params, orgId, userId, agentEmployeeId ?? undefined, principal),
           after_state: result,
           executed_at: new Date(),
         }).where(and(eq(agentActions.id, actionId), eq(agentActions.org_id, orgId)));
@@ -3482,7 +3507,13 @@ export async function executeAction(
         result: partialBulkResult,
         after_state: partialBulkResult,
         error: msg,
-        params: terminalModuleBulkCreateParams(params, orgId, userId, agentEmployeeId ?? undefined),
+        params: terminalModuleBulkCreateParams(
+          params,
+          orgId,
+          userId,
+          agentEmployeeId ?? undefined,
+          options?.trustedHumanMcpPrincipal ? humanMcpPrincipal(params) : null,
+        ),
         executed_at: new Date(),
       }).where(and(eq(agentActions.id, actionId), eq(agentActions.org_id, orgId)));
     } else {

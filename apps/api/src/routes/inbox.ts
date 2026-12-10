@@ -16,6 +16,7 @@ import {
 } from '@deft/db/schema';
 import { actionContentVisibleSql, redactActionContent, visibleModuleActionSql } from '../lib/module-action-visibility.js';
 import { viewerReviewAuthority } from '../lib/agent-approval-resolver.js';
+import { hasHumanMcpBulkProvenance } from '../lib/module-record-bulk-create.js';
 import { actionRequesterIdSql } from '../lib/agent-action-requester.js';
 import { visibleCaptureActionSql } from '../lib/agent-action-visibility.js';
 import { ordinaryPendingApprovalSql, specialApprovalActionSql } from '../lib/pending-approval-audience.js';
@@ -53,7 +54,7 @@ export type InboxItem = {
     employee_name: string | null;
     employee_slug: string | null;
     employee_avatar: string | null;
-    proposer: 'employee' | 'defty';
+    proposer: 'employee' | 'defty' | 'user';
     /** D-003: params replaced by a placeholder (lib/module-action-visibility.ts). */
     content_redacted?: true;
     /**
@@ -306,12 +307,18 @@ inboxRoutes.get('/', async (c) => {
       || new Date(r.created_at as unknown as string).getTime() < new Date(cursor).getTime());
     const approvalItems: InboxItem[] = listedApprovalRows.map((r) => {
       const isCapture = r.action_source === 'defty_capture';
+      // A bulk import a person proposed with their own MCP token is theirs.
+      const byPerson = hasHumanMcpBulkProvenance({
+        action: r.action, source: r.action_source, agent_employee_id: r.agent_employee_id, params: r.params,
+      });
       return {
         id: `approval:${r.id}`,
         kind: isCapture ? 'work_capture' : 'pending_approval',
-        title: isCapture || !r.agent_employee_id
-          ? `Defty proposes: ${r.action}`
-          : `${r.employee_name ?? 'Agent'} proposes: ${r.action}`,
+        title: byPerson
+          ? `Workspace user proposes: ${r.action}`
+          : isCapture || !r.agent_employee_id
+            ? `Defty proposes: ${r.action}`
+            : `${r.employee_name ?? 'Agent'} proposes: ${r.action}`,
         body: null,
         link: `/inbox?tab=${isCapture ? 'captures' : 'approvals'}&action=${r.id}`,
         created_at: (r.created_at instanceof Date ? r.created_at : new Date(r.created_at as unknown as string)).toISOString(),
@@ -327,7 +334,7 @@ inboxRoutes.get('/', async (c) => {
           employee_name: r.employee_name,
           employee_slug: r.employee_slug,
           employee_avatar: r.employee_avatar,
-          proposer: isCapture || !r.agent_employee_id ? 'defty' : 'employee',
+          proposer: byPerson ? 'user' : isCapture || !r.agent_employee_id ? 'defty' : 'employee',
           ...(r.content_redacted ? { content_redacted: true as const } : {}),
         },
       };

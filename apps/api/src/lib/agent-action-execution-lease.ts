@@ -34,6 +34,7 @@ import { db, withDbAdvisoryLease, type DbAdvisoryLease } from './db.js';
 import {
   executeAction,
   isModuleTaskLinkWriteAction,
+  moduleBulkCreateParamsRunnable,
   sanitizeModuleTaskLinkActionParamsForHistory,
 } from './agent-actions.js';
 import { resolveAttentionBySource } from './attention.js';
@@ -43,6 +44,7 @@ import { isModuleWriteActionName, requesterKeepsSourceRoomsSql } from './module-
 import { loadActionRequesterId } from './agent-action-requester.js';
 import { lockRoomAccessForClaim } from './room-access-lock.js';
 import {
+  hasHumanMcpBulkProvenance,
   isModuleRecordBulkCreateAction,
   sanitizeModuleBulkCreateParamsForHistory,
 } from './module-record-bulk-create.js';
@@ -267,6 +269,9 @@ function approvalReceipt(row: AgentActionRow, mode: ApprovalReceiptMode): Genera
   const interrupted = row.error === APPROVAL_INTERRUPTED_ERROR;
   if (mode === 'resolver' && !interrupted) return null;
   const failed = row.error !== null;
+  // A bulk create a person proposed with their own MCP token is theirs: the
+  // same check that makes it run as them names them on the receipt.
+  const proposedByPerson = hasHumanMcpBulkProvenance(row);
   const proposerIsDefty = mode === 'legacy'
     ? !row.agent_employee_id
     : row.source === 'defty_capture' || !row.agent_employee_id;
@@ -274,8 +279,8 @@ function approvalReceipt(row: AgentActionRow, mode: ApprovalReceiptMode): Genera
     actionId: row.id,
     orgId: row.org_id,
     employeeId: row.agent_employee_id ?? null,
-    proposer: proposerIsDefty ? 'defty' : 'employee',
-    proposerId: proposerIsDefty ? row.user_id : row.agent_employee_id,
+    proposer: proposedByPerson ? 'user' : proposerIsDefty ? 'defty' : 'employee',
+    proposerId: proposedByPerson || proposerIsDefty ? row.user_id : row.agent_employee_id,
     approverId: row.approved_by_user_id ?? null,
     decision: 'approved',
     decisionReason: failed ? `execution failed: ${row.error}`.slice(0, 2_000) : null,
@@ -387,6 +392,16 @@ const HELD_LEASE: DbAdvisoryLease = { lost: false };
  * claim and record its outcome. Every write here is fenced on `token`.
  * The caller must hold the action's lease.
  */
+/**
+ * Whether the stored bulk create still holds the rows and key it needs to run.
+ * The executor scrubs them once it has started an import, whatever the outcome.
+ */
+async function storedBulkCreateRunnable(row: AgentActionRow): Promise<boolean> {
+  const [stored] = await db.select({ params: agentActions.params }).from(agentActions)
+    .where(and(eq(agentActions.id, row.id), eq(agentActions.org_id, row.org_id))).limit(1);
+  return moduleBulkCreateParamsRunnable(stored?.params);
+}
+
 export async function executeClaimedApproval(
   row: AgentActionRow,
   token: ClaimToken,
@@ -403,7 +418,14 @@ export async function executeClaimedApproval(
     row.params as any,
     row.org_id,
     row.user_id,
-    { agentEmployeeId: row.agent_employee_id ?? undefined, approvedByUserId: row.approved_by_user_id },
+    {
+      agentEmployeeId: row.agent_employee_id ?? undefined,
+      approvedByUserId: row.approved_by_user_id,
+      // A bulk create a person proposed with their own MCP token runs as that
+      // person, as it does when the approval resolver executes it. The app's
+      // agent access setting is for Defty and agent employees.
+      trustedHumanMcpPrincipal: hasHumanMcpBulkProvenance(row),
+    },
   );
   const owned = and(
     eq(agentActions.id, row.id),
@@ -440,7 +462,14 @@ export async function executeClaimedApproval(
   }
 
   const error = execResult.error ?? 'Action failed';
+  // A bulk create the executor started has had its rows scrubbed and keeps its
+  // progress: it is settled, as the approval resolver settles it, and a
+  // resubmission of the same batch starts the linked retry. One refused before
+  // it started (an exhausted daily budget, a disabled tool) keeps its rows and
+  // stays pending, so it can be approved again.
+  const bulkCreateSettles = isModuleRecordBulkCreateAction(row.action) && !(await storedBulkCreateRunnable(row));
   if (isModuleTaskLinkWriteAction(row.action) || isModuleWriteActionName(row.action)
+    || bulkCreateSettles
     // A refusal such as a wiki page that changed since the proposal is final.
     || isTerminalRefusalResult(execResult.result)
     || error === CONNECTED_TOOL_UNAVAILABLE_ERROR) {
@@ -450,7 +479,13 @@ export async function executeClaimedApproval(
     const refusal = wikiProposalRefusalCode(row.action, execResult.result, error);
     const [written] = await db
       .update(agentActions)
-      .set({ result: refusal ? wikiProposalRefusal(refusal) : null, error, executed_at: new Date() })
+      .set({
+        result: refusal
+          ? wikiProposalRefusal(refusal)
+          : isModuleRecordBulkCreateAction(row.action) ? (execResult.result as any) ?? null : null,
+        error,
+        executed_at: new Date(),
+      })
       .where(owned)
       .returning({ id: agentActions.id });
     if (!written) return { kind: 'superseded' };

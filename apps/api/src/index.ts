@@ -5,7 +5,7 @@ import {createNativeAdoptionSourceRoutes} from './routes/email-native-adoption-s
 import {appIntegrationToolRoutes} from './routes/app-integration-tools.js';
 import {appLocalJobRoutes} from './routes/app-local-jobs.js';
 import 'dotenv/config';
-import { Hono } from 'hono';
+import { Hono, type MiddlewareHandler } from 'hono';
 import { cors } from 'hono/cors';
 import { requestLogger } from './lib/request-logger.js';
 import { contentFreeErrorHandler } from './lib/content-free-error-handler.js';
@@ -58,6 +58,7 @@ import { managerRoutes } from './routes/manager.js';
 import { clipRoutes } from './routes/clips.js';
 import { dailyNoteRoutes } from './routes/daily-notes.js';
 import { driveRoutes } from './routes/drives.js';
+import { driveFileRoutes } from './routes/drive-files.js';
 import { docFolderRoutes } from './routes/doc-folders.js';
 import { documentRoutes, documentSettingsRoutes, documentTemplateRoutes } from './routes/documents.js';
 import { taskViewRoutes } from './routes/task-views.js';
@@ -164,6 +165,8 @@ const corsPolicy = cors({
   credentials: true,
   allowHeaders: [
     'X-Email-Filename',
+    // A drive file's name on upload (routes/drive-files.ts), percent-encoded.
+    'X-Deft-File-Name',
     'X-Email-Draft-Revision',
     'Idempotency-Key',
     'Content-Type',
@@ -306,6 +309,12 @@ app.use('/api/*', authMiddleware);
 app.use('/api/*', defaultLimiter);
 app.use('/api/agent/*', agentLimiter);
 app.use('/api/upload/*', uploadLimiter);
+app.use('/api/documents/import', uploadLimiter);
+app.use('/api/documents/:id/export', uploadLimiter);
+// Files in drives: uploads (POST) count against the upload limit too.
+const driveFileUploadLimit: MiddlewareHandler = (c, next) => (c.req.method === 'POST' ? uploadLimiter(c, next) : next());
+app.use('/api/drive-files', driveFileUploadLimit);
+app.use('/api/drive-files/*', driveFileUploadLimit);
 app.route('/api/agent-webhooks', agentWebhookRoutes);
 app.route('/api/spaces', spaceRoutes);
 app.route('/api/messages', messageRoutes);
@@ -350,6 +359,7 @@ app.route('/api/manager', managerRoutes);
 app.route('/api/clips', clipRoutes);
 app.route('/api/daily-notes', dailyNoteRoutes);
 app.route('/api/drives', driveRoutes);
+app.route('/api/drive-files', driveFileRoutes);
 app.route('/api/doc-folders', docFolderRoutes);
 // Sheets off switch: fail-closed 404 on any spreadsheet ID across all /api/documents/:id* routes when disabled.
 app.use('/api/documents/:id', hideDisabledSpreadsheetsMiddleware);
