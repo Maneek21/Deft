@@ -21,15 +21,19 @@ export const REMOTE_MCP_READ_SCOPES = [
   'read:modules',
 ] as const;
 
-// Keep the historical scope-less grant least-privilege contract stable.
-// Modules are advertised and selectable, but are never injected into an
-// omitted/legacy request merely because the server learned a new scope.
+// What a request with no scope (or no recognised scope) is offered: read
+// access only, App records included (read:modules), so an assistant a person
+// connects can read the Apps that person can read. An App's "Defty and agents"
+// setting governs Defty and agent employees, not a person's own assistant.
+// Never write:modules or an App scope (REMOTE_MCP_APP_SCOPES). A grant keeps
+// the scopes it was given: its tokens and refreshes are not widened by this.
 export const REMOTE_MCP_DEFAULT_READ_SCOPES = [
   'read:workspace',
   'read:wiki',
   'read:tasks',
   'read:messages',
   'read:calendar',
+  'read:modules',
 ] as const;
 
 export const REMOTE_MCP_WRITE_SCOPES = [
@@ -41,9 +45,10 @@ export const REMOTE_MCP_WRITE_SCOPES = [
   'write:workspace',
 ] as const;
 
-// App access is deliberately additive. These scopes are advertised for an
-// explicit grant, but never enter REMOTE_MCP_DEFAULT_READ_SCOPES, so an older
-// or scope-less OAuth grant remains blind to newly installed Apps.
+// App actions and App Runs are deliberately additive. These scopes are
+// advertised for an explicit grant, but never enter
+// REMOTE_MCP_DEFAULT_READ_SCOPES, so a scope-less grant can read App records
+// but cannot see App identities and grants, invoke App actions or read App Runs.
 export const REMOTE_MCP_APP_SCOPES = [
   'read:apps',
   'invoke:apps',

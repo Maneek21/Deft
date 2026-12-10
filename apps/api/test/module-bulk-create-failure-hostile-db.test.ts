@@ -176,9 +176,15 @@ test('hostile: personal MCP row-one failure returns failed and linked retry impo
     const propose = () => proposeHumanModuleBulkCreate({ input: batch, orgId: f.orgId, userId: f.ownerId, clientId: 'hostile-personal-client' });
     const p = await propose();
     const ctx = { org_id: f.orgId, user_id: f.ownerId, role: 'owner' as const, scopes: ['read:workspace', 'write:workspace', 'read:modules', 'write:modules'], token_id: 'hostile-token' };
-    const answer = await humanApprovalApprove({ action_id: p.actionId }, ctx);
-    const body = JSON.parse(answer.content[0]?.text ?? '{}');
-    assert.equal(answer.isError, true, JSON.stringify(answer));
+    // A person's own import is approved in Deft, not over MCP: the MCP approval
+    // is refused and leaves it pending, with nothing imported.
+    const overMcp = await humanApprovalApprove({ action_id: p.actionId }, ctx);
+    assert.equal(overMcp.isError, true, JSON.stringify(overMcp));
+    assert.match(overMcp.content[0]?.text ?? '', /Approve this bulk import in Deft/);
+    assert.equal((await f.action(p.actionId)).approval_status, 'pending');
+    assert.deepEqual(await f.serials(), []);
+    const answer = await f.approveOnWeb(p.actionId);
+    const body = answer.body;
     assert.equal(body.status, 'failed', JSON.stringify(body));
     assert.equal((await f.action(p.actionId)).result?.failed_index, 0);
     const beforeReject = await f.action(p.actionId);
@@ -196,8 +202,8 @@ test('hostile: personal MCP row-one failure returns failed and linked retry impo
     const otherReviewer = await humanApprovalApprove({ action_id: retry.actionId }, { ...ctx, user_id: f.reviewerId, role: 'admin' });
     assert.equal(otherReviewer.isError, true);
     assert.match(otherReviewer.content[0]?.text ?? '', /Approval not found/);
-    const approved = await humanApprovalApprove({ action_id: retry.actionId }, ctx);
-    assert.notEqual(approved.isError, true, JSON.stringify(approved));
+    const approved = await f.approveOnWeb(retry.actionId);
+    assert.equal(approved.status, 200, JSON.stringify(approved.body));
     const retryRow = await f.action(retry.actionId);
     assert.equal(retryRow.approved_by_user_id, f.ownerId);
     assert.equal(retryRow.result.status, 'completed');
