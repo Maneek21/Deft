@@ -39,7 +39,7 @@ const signIn = async (targetPage, email) => {
 };
 const choose = async (editor, query, label) => {
   await editor.pressSequentially('@' + query, { delay: 90 });
-  const menu = page.getByRole('listbox', { name: 'Mention people, agents, tasks or wikis' });
+  const menu = page.getByRole('listbox', { name: 'Mention people, agents, tasks, wikis or documents' });
   await menu.waitFor({ state: 'visible', timeout: 15_000 });
   await menu.getByRole('option').filter({ hasText: label }).first().click();
   await page.waitForTimeout(300);
@@ -70,7 +70,7 @@ try {
   const editor = page.locator('[contenteditable=true]').first();
   await editor.fill('Please review ');
   await editor.pressSequentially('@', { delay: 90 });
-  await page.getByRole('listbox', { name: 'Mention people, agents, tasks or wikis' }).waitFor();
+  await page.getByRole('listbox', { name: 'Mention people, agents, tasks, wikis or documents' }).waitFor();
   await page.waitForTimeout(700);
   assert(await page.evaluate(() => document.documentElement.scrollHeight <= window.innerHeight + 1),
     'Mention popup does not extend the document below the chat viewport');
@@ -210,7 +210,7 @@ try {
   await mobileEditor.waitFor();
   await mobileEditor.fill('Mobile review ');
   await mobileEditor.pressSequentially('@Sam', { delay: 100 });
-  const mobileMenu = mobilePage.getByRole('listbox', { name: 'Mention people, agents, tasks or wikis' });
+  const mobileMenu = mobilePage.getByRole('listbox', { name: 'Mention people, agents, tasks, wikis or documents' });
   await mobileMenu.getByRole('option').filter({ hasText: /^Sam$/ }).waitFor();
   const bounds = await mobileMenu.boundingBox();
   assert(bounds && bounds.x >= 0 && bounds.x + bounds.width <= 391, 'Picker fits the mobile viewport');
