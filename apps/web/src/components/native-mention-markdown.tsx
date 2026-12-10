@@ -5,6 +5,10 @@ import rehypeSanitize, { defaultSchema } from 'rehype-sanitize';
 import { NativeMentionKindSchema, ResourceOpaqueIdSchema } from '@deft/shared';
 import { isSafeChatHref } from '@/lib/chat-links';
 import { NativeReferenceChip } from './native-reference-chip';
+// Built from the shared kind list, so a kind added there (as `document` was) is read here too.
+const NATIVE_KINDS = NativeMentionKindSchema.options.join('|');
+const NATIVE_TOKEN = new RegExp(String.raw`@?\[\[deft:(${NATIVE_KINDS}):([A-Za-z0-9][A-Za-z0-9._:-]{0,255})\]\]`, 'g');
+const NATIVE_REFERENCE_HREF = new RegExp(`^/deft-reference/(${NATIVE_KINDS})/([^/]+)$`);
 type MdNode = { type: string; value?: string; url?: string; children?: MdNode[]; position?: { start: { offset?: number }; end: { offset?: number } } };
 function nativeReferences() {
   return (tree: MdNode, file: { value?: unknown }) => {
@@ -19,7 +23,7 @@ function nativeReferences() {
           && file.value.slice(start, end) !== child.value) return [child];
         const result: MdNode[] = [];
         let offset = 0;
-        for (const match of child.value.matchAll(/@?\[\[deft:(person|task|wiki_page):([A-Za-z0-9][A-Za-z0-9._:-]{0,255})\]\]/g)) {
+        for (const match of child.value.matchAll(NATIVE_TOKEN)) {
           if (!ResourceOpaqueIdSchema.safeParse(match[2]).success) continue;
           result.push({ type: 'text', value: child.value.slice(offset, match.index) },
             { type: 'link', url: '/deft-reference/' + match[1] + '/' + match[2],
@@ -70,7 +74,7 @@ export function NativeMentionMarkdown({ content, chat = false, linkifyTasks = fa
       a: ({ href, children }) => {
       if (chat && href?.startsWith('/deft-display/')) return <span
         className="rounded px-1 font-medium" style={{ background: 'var(--accent-muted)', color: 'var(--primary)' }}>{children}</span>;
-      const match = href?.match(/^\/deft-reference\/(person|task|wiki_page)\/([^/]+)$/);
+      const match = href?.match(NATIVE_REFERENCE_HREF);
       const kind = NativeMentionKindSchema.safeParse(match?.[1]);
       const id = ResourceOpaqueIdSchema.safeParse(match?.[2]);
       if (kind.success && id.success) return <span data-deft-ref-kind={kind.data} data-deft-ref-id={id.data}>
