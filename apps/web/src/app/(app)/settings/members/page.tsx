@@ -395,6 +395,7 @@ export default function MembersPage() {
     setLoading(false);
     if (isAdmin) {
       const seats = await api.get('/api/members/seats');
+      if (request !== directoryRequest.current) return;
       const nextSeats = seats.ok ? await seats.json() as SeatStatus : null;
       if (request !== directoryRequest.current) return;
       setSeatStatus(nextSeats);
