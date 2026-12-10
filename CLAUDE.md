@@ -269,7 +269,7 @@ Block 2 closed the dead zones where agents couldn't act and surfaced agent activ
 
 - **Note agent tools.** `search_notes` (ILIKE + scope filter), `read_note`, `create_note` (tier quick), `note_to_wiki` (auto-slug disambiguation, tier quick). Uses existing `notes` table.
 - **post_thread_reply(parent_message_id, content).** Full-tier; inherits parent's `space_id`, broadcasts `message:new` socket event.
-- **Canvas read/write.** `read_canvas(space_name)` returns exists=false when no row; `write_canvas(space_name, content, title?)` upserts (one canvas per space). String content is auto-wrapped into a minimal TipTap doc.
+- **Canvas read.** `read_canvas(space_name)` returns exists=false when the chat has no canvas, otherwise the canvas document's id. `write_canvas` is retired (Connected Documents A1) and refuses on every path: a chat's canvas is read with `read_canvas` and changed with `edit_document`, which follows the person's agent edit setting.
 - **Blocked-message → task-create proposal.** `blocked-alert` worker now ALSO queues `agent_actions { action:'create_task', approval_status:'pending', source:'blocked_classifier' }` on the blocked user so they get a one-click "track this as a task" card.
 - **unblock_dependents workflow action.** New action kind for workflow rules. When the triggering task enters `done`, DMs each open+assigned dependent task's assignee with a `subtype:'unblocked'` notification.
 - **Decision ↔ task tools.** `link_decision_to_tasks(decision_id, task_ids, context?)` → cross_reference edges (idempotent). `mark_decision_implemented(decision_id)` → stamps `decisions.implemented_at` (migration 0050).

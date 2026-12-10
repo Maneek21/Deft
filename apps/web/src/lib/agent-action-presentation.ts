@@ -1,4 +1,5 @@
 import { stripHtml } from '@/lib/strip-html';
+import { ACCEPT_ALL, SUGGESTED_EDIT, SUGGESTION_ACCEPTED } from '@/lib/document-copy';
 
 export type AgentActionForPresentation = {
   action: string;
@@ -587,6 +588,25 @@ export function getAgentActionPresentation(action: AgentActionForPresentation): 
   const proposerName = getAgentActionProposerName(action);
   const sourceLabel = age ? `Source: ${proposerName} - ${age}` : `Source: ${proposerName}`;
   const chips: ApprovalCardPresentation['chips'] = [];
+
+  // An agent's suggested document edit (DOCS-UI U7): the document review's words, the summary as the title, and no
+  // source line or chips; the card (DocumentSuggestionCard) draws the rest for the requester only.
+  if (action.action === 'edit_document') {
+    return {
+      kind: 'generic',
+      icon: 'note',
+      eyebrow: SUGGESTED_EDIT,
+      headline: SUGGESTED_EDIT,
+      title: title || 'Document edit',
+      summary: '',
+      approveLabel: ACCEPT_ALL,
+      doneLabel: SUGGESTION_ACCEPTED,
+      sourceLabel: '',
+      detailsLabel: '',
+      emptyDetails: '',
+      chips: [],
+    };
+  }
 
   if (action.action === 'app_run_invoke' || action.source === 'app_run') {
     const previewTitle = getNestedStringParam(params, ['safe_preview.title']);

@@ -24,6 +24,7 @@ export const settingsNavGroups: SettingsNavGroup[] = [
     items: [
       { name: 'Overview', href: '/settings', description: 'Find settings and change your appearance.' },
       { name: 'Profile', href: '/settings/profile', description: 'Identity, status, notifications, and security.' },
+      { name: 'Documents', href: '/settings/documents', description: 'How agents edit documents you ask about.' },
       { name: 'Personal AI connections', href: '/settings/mcp-access', description: 'Connect Codex, Claude or another AI client acting as you.' },
       { name: 'Calendar connections', href: '/settings/calendar', description: 'Manage your external calendar subscriptions and personal Deft feed.' },
     ],
@@ -33,6 +34,7 @@ export const settingsNavGroups: SettingsNavGroup[] = [
     description: 'People and tools shared by your workspace.',
     items: [
       { name: 'People', href: '/settings/members', description: 'Invite people and manage workspace access.', roles: ADMIN_ROLES },
+      { name: 'Drives', href: '/settings/drives', description: 'Private drives that need a manager.', roles: ADMIN_ROLES },
       { name: 'Teams', href: '/settings/teams', description: 'Manage team membership and linked work.', roles: ADMIN_ROLES },
       { name: 'Apps', href: '/settings/apps', description: 'Install apps, build your own, and choose what agents can use.', roles: ADMIN_ROLES },
       { name: 'Mention groups', href: '/settings/groups', description: 'Reusable @mention lists for chat; separate from team access.', roles: ADMIN_ROLES },
