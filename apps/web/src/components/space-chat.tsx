@@ -1528,9 +1528,11 @@ export function SpaceChat({
               setNotifyLevel(level);
               setIsMuted(level === 'nothing');
               const change = ++levelChange.current;
-              // "nothing" mutes the channel (is_muted), as PATCH /mute does.
+              const space = spaceId;
+              // "nothing" mutes the channel (is_muted), as PATCH /mute does. Saves land in order, so each one saved is
+              // the saved level until the next.
               void saveLevel(() => api.patch(`/api/spaces/${spaceId}/notification-level`, { level }), refreshSpaces)
-                .then((response) => { if (!response.ok) throw new Error('not saved'); if (change === levelChange.current) savedLevel.current = level; })
+                .then((response) => { if (!response.ok) throw new Error('not saved'); if (previousSpaceIdRef.current === space) savedLevel.current = level; })
                 .catch(() => {
                   // Not saved (offline or refused): the saved level shows again, unless a later change is on its way.
                   if (change === levelChange.current) { setNotifyLevel(savedLevel.current); setIsMuted(savedLevel.current === 'nothing'); }
@@ -2506,6 +2508,7 @@ export function SpaceChat({
                 const response = await saveLevel(() => api.patch(`/api/spaces/${spaceId}/mute`, { muted: true }), refreshSpaces);
                 if (!response.ok) throw new Error(await apiErrorMessage(response, `Failed to mute #${spaceName}`));
                 setIsMuted(true);
+                savedLevel.current = 'nothing';
                 setCmdToast(`#${spaceName} muted`);
                 break;
               }
@@ -2515,6 +2518,7 @@ export function SpaceChat({
                 const response = await saveLevel(() => api.patch(`/api/spaces/${spaceId}/mute`, { muted: false }), refreshSpaces);
                 if (!response.ok) throw new Error(await apiErrorMessage(response, `Failed to unmute #${spaceName}`));
                 setIsMuted(false);
+                if (savedLevel.current === 'nothing') savedLevel.current = 'all';
                 setCmdToast(`#${spaceName} unmuted`);
                 break;
               }
