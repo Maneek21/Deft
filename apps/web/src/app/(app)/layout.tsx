@@ -30,7 +30,7 @@ import {
 } from '@/lib/space-access';
 import { mutate as swrMutate } from 'swr';
 import { applyPresenceSnapshot, applyPresenceUpdate } from '@/lib/presence-state';
-import { ACTIVITY_EVENTS, CHAT_SHOWN_EVENT, createActivityFilter, createLiveReader, shownFor } from '@/lib/chat-read-while-open';
+import { ACTIVITY_EVENTS, CHAT_SHOWN_EVENT, createActivityFilter, createLiveReader, roomListHidden, shownFor } from '@/lib/chat-read-while-open';
 import { createDocumentAndOpen, openDirectMessage } from '@/lib/quick-actions';
 import { DocumentHistoryStack, normalizeDocumentPath } from '@/lib/document-history-nav';
 import { printCurrentDocument } from '@/lib/document-export';
@@ -373,7 +373,11 @@ export default function AppLayout({ children }: { children: React.ReactNode }) {
     const token = localStorage.getItem('deft-access-token');
     if (!token || !user?.id) return;
     const socket = getSocket(token);
-    const openChat = () => (window.location.pathname.startsWith('/chat') ? activeSpaceIdRef.current : null);
+    // A room on its Docs tab is open but its messages are not on screen.
+    const openChat = () => {
+      const spaceId = window.location.pathname.startsWith('/chat') ? activeSpaceIdRef.current : null;
+      return spaceId && !roomListHidden(spaceId) ? spaceId : null;
+    };
     const reader = createLiveReader((spaceId, through) => { void markSpaceRead(spaceId, through); }, () => document, openChat);
     const onMessage = (data: { id?: string; space_id?: string; user_id?: string; parent_id?: string | null; created_at?: string }) => {
       if (!data.id || !data.space_id || data.user_id === user.id || data.parent_id) return;
