@@ -230,8 +230,9 @@ test('guest cannot use historical member retention to gain write access', { skip
   const s = await seed();
   const guest = humanModuleActor({ orgId: s.orgId, userId: s.guestId, role: 'guest' });
   const before = await s.read();
-  await denied(preflightModuleMutation(guest, 'module_record_update', s.input({ title: 'Fictional guest edit' })), 'MODULE_ACCESS_DENIED');
-  await denied(updateModuleRecord(guest, s.input({ title: 'Fictional guest edit' })), 'MODULE_ACCESS_DENIED');
+  // A guest asking for an App record by id gets the not-found answer (guest-app-id-answer-db.test.ts).
+  await denied(preflightModuleMutation(guest, 'module_record_update', s.input({ title: 'Fictional guest edit' })), 'MODULE_NOT_FOUND');
+  await denied(updateModuleRecord(guest, s.input({ title: 'Fictional guest edit' })), 'MODULE_NOT_FOUND');
   assert.deepEqual(await s.read(), before);
 });
 
