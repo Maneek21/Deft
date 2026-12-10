@@ -332,8 +332,8 @@ function incrementFixedWindowBucket(
   return fresh;
 }
 
-// Public ICS calendar feeds are often polled by shared provider fetchers
-// (Google Calendar, Outlook) across many users from a handful of egress IPs.
+// Public ICS calendar feeds are often polled by shared calendar fetchers
+// across many users from a handful of egress IPs.
 // Count only failed lookups (404) per client IP so valid multi-user fetches
 // from one shared IP are never throttled, and cap valid fetches per hashed
 // feed token so one hot feed cannot flood database queries.
