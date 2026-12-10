@@ -41,6 +41,8 @@ jobs:
       NEXT_PUBLIC_API_URL: http://localhost:4011
       NEXT_PUBLIC_WS_URL: http://localhost:4011
       DEFT_WEB_URL: http://localhost:4010
+      # Document chips name their document only with native mentions on (off by default; as in native-mentions.yml).
+      DEFT_NATIVE_MENTIONS_ENABLED: 'true'
     steps:
       - uses: actions/checkout@v7
       - uses: pnpm/action-setup@v6.1.0
