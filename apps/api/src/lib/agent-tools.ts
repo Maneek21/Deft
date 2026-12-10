@@ -720,7 +720,7 @@ export const AGENT_TOOLS: Anthropic.Tool[] = [
   {
     name: 'read_canvas',
     description:
-      'Read the shared canvas (TipTap JSON document) attached to a space. One canvas per space. Returns title + content.',
+      'Deprecated: use read_document on the canvas document. Read the shared canvas of a space: since canvases became documents, the space\'s canvas document, if the caller can open it. Returns title + content (Markdown) + its /d/ link.',
     input_schema: {
       type: 'object' as const,
       properties: {
@@ -729,23 +729,9 @@ export const AGENT_TOOLS: Anthropic.Tool[] = [
       required: ['space_name'],
     },
   },
-  {
-    name: 'write_canvas',
-    description:
-      'Replace the canvas content for a space. Upserts the canvas row (one per space). Pass the full next content as a TipTap JSON document or HTML string.',
-    input_schema: {
-      type: 'object' as const,
-      properties: {
-        space_name: { type: 'string' },
-        title: { type: 'string', description: 'Optional new title.' },
-        content: {
-          description: 'TipTap JSON document (object) or HTML string.',
-          oneOf: [{ type: 'string' }, { type: 'object' }],
-        },
-      },
-      required: ['space_name', 'content'],
-    },
-  },
+  // write_canvas is retired (CONN-A1): a canvas is a document, read with
+  // read_canvas and changed with edit_document. A call still lands in
+  // executeToolCall, which answers WRITE_CANVAS_RETIRED_ERROR.
   // ─── Block 2.2 — thread reply ───────────────────────────────────────
   {
     name: 'post_thread_reply',
@@ -763,11 +749,175 @@ export const AGENT_TOOLS: Anthropic.Tool[] = [
       required: ['parent_message_id', 'content'],
     },
   },
+  // ─── Documents (drives, M3): read with the asker's access ───────────
+  {
+    name: 'search_documents',
+    description:
+      'Search the documents the caller can open, by words in their title or text. Returns up to `limit` matches (default 8, at most 20), each with its title, drive name, a short snippet and its /d/ link. Use read_document for the full text. In a shared chat, a match that not everyone there can open comes back as { id, withheld: true }: never guess or describe it; the caller is told privately.',
+    input_schema: {
+      type: 'object' as const,
+      properties: {
+        query: { type: 'string', minLength: 1, maxLength: 200, description: 'Search words' },
+        drive_id: { type: 'string', description: 'Optional: search only this drive' },
+        limit: { type: 'integer', minimum: 1, maximum: 20, description: 'Max results (default 8)' },
+      },
+      required: ['query'],
+    },
+  },
+  {
+    name: 'read_document',
+    description:
+      'Read one document the caller can open, by id. Returns its title, drive, the caller\'s role and its content as Markdown, each top-level block after a <!-- block:<id> --> line, and its /d/ link. In a shared chat, a document that not everyone there can open comes back as { id, withheld: true }: never guess its content; the caller is told privately.',
+    input_schema: {
+      type: 'object' as const,
+      properties: {
+        document_id: { type: 'string', description: 'Document id' },
+      },
+      required: ['document_id'],
+    },
+  },
+  {
+    name: 'read_sheet_range',
+    description:
+      'Read a bounded A1 range of a spreadsheet the caller can open (default A1:Z50, capped at 2,000 cells per call). Returns columns, revision, dimensions, and each row with raw A1 formulas/values, evaluated values, and formatted display strings. In a shared chat, a spreadsheet not everyone there can open comes back as { id, withheld: true }.',
+    input_schema: {
+      type: 'object' as const,
+      properties: {
+        document_id: { type: 'string', description: 'Spreadsheet document id' },
+        range: { type: 'string', description: 'Optional A1 cell or range, e.g. "A1:Z50" or "B2:E20" (default "A1:Z50")' },
+      },
+      required: ['document_id'],
+    },
+  },
+  {
+    name: 'list_drive',
+    description:
+      'With no drive_id, list the drives the caller can open. With a drive_id, and optionally a folder_id in it, list that drive\'s folders and the documents the caller can open there. In a shared chat, a drive or document that not everyone there can see comes back as { id, withheld: true }.',
+    input_schema: {
+      type: 'object' as const,
+      properties: {
+        drive_id: { type: 'string', description: 'Optional: the drive to list' },
+        folder_id: { type: 'string', description: 'Optional: a folder of that drive' },
+      },
+      required: [],
+    },
+  },
+  // ─── Documents (drives, M7): write with the asker's access ──────────
+  {
+    name: 'create_document',
+    description:
+      'Create a new document from Markdown, or a new spreadsheet (`kind: "spreadsheet"`) with optional columns and initial_rows, as the person who asked: in drive_id (and folder_id in it), or (for documents) as a sub-page of parent_document_id, else in their My drive. Always waits for their one-click approval in chat.',
+    input_schema: {
+      type: 'object' as const,
+      properties: {
+        title: { type: 'string', description: 'The document or spreadsheet title' },
+        kind: { type: 'string', enum: ['document', 'spreadsheet'], description: 'Optional: "document" (default) or "spreadsheet"' },
+        markdown: { type: 'string', description: 'Optional (documents only): the content, as Markdown' },
+        columns: {
+          type: 'array',
+          maxItems: 50,
+          description: 'Optional (spreadsheets only): initial column definitions ({ name, type, width, format, options })',
+          items: { type: 'object' },
+        },
+        initial_rows: {
+          type: 'array',
+          maxItems: 5000,
+          description: 'Optional (spreadsheets only): initial row data (arrays of cell values or objects keyed by column name/letter)',
+          items: {},
+        },
+        drive_id: { type: 'string', description: 'Optional: the drive to create it in' },
+        folder_id: { type: 'string', description: 'Optional: a folder of that drive' },
+        parent_document_id: { type: 'string', description: 'Optional (documents only): create it as a sub-page of this document' },
+      },
+      required: ['title'],
+    },
+  },
+  {
+    name: 'comment_on_document',
+    description:
+      'Comment on a document or spreadsheet: start a comment thread on one of its blocks (block_id, from the <!-- block:<id> --> ids read_document shows), on a spreadsheet cell/range (cell_ref such as "B5" or range such as "B5:D8"), or on the whole item. The comment is posted under your name for the person who asked, who must be able to comment. From chat it waits for their one-click approval.',
+    input_schema: {
+      type: 'object' as const,
+      properties: {
+        document_id: { type: 'string', description: 'The document or spreadsheet to comment on' },
+        block_id: { type: 'string', description: 'Optional (documents): the block the comment is about' },
+        cell_ref: { type: 'string', description: 'Optional (spreadsheets): A1 cell reference, e.g. "B5"' },
+        range: { type: 'string', description: 'Optional (spreadsheets): A1 cell range, e.g. "B5:D8"' },
+        quote: { type: 'string', description: 'Optional (documents): the text in that block the comment is about' },
+        body_markdown: { type: 'string', description: 'The comment, as Markdown' },
+      },
+      required: ['document_id', 'body_markdown'],
+    },
+  },
+  {
+    name: 'edit_document',
+    description:
+      'Edit an existing document by its blocks: read_document first and use the <!-- block:<id> --> ids it shows. Each op is replace (block_id, markdown), insert_after (block_id, markdown), append (markdown) or delete (block_id). Depending on the workspace trust level, the drive, the person\'s setting and their request, the edit goes straight in (the result says landing "direct" and carries an undo action id) or waits as a suggestion only they review (landing "suggest"). A refusal means you can only comment. In a shared chat, a document not everyone there can open comes back withheld: never name or describe it.',
+    input_schema: {
+      type: 'object' as const,
+      properties: {
+        document_id: { type: 'string', description: 'The document to edit' },
+        ops: {
+          type: 'array',
+          minItems: 1,
+          maxItems: 200,
+          description: 'The block operations, applied in order',
+          items: {
+            type: 'object',
+            properties: {
+              op: { type: 'string', enum: ['replace', 'insert_after', 'append', 'delete'] },
+              block_id: { type: 'string', description: 'The block, for replace, insert_after and delete' },
+              markdown: { type: 'string', description: 'The new content, for replace, insert_after and append' },
+            },
+            required: ['op'],
+          },
+        },
+        summary: { type: 'string', description: 'A short summary of the change, shown in the document history' },
+        mode: {
+          type: 'string',
+          enum: ['direct', 'suggest'],
+          description: 'Optional: "suggest" when the person asked to review the edit first; "direct" only when they asked for it to go straight in. Mode can only lower where an edit lands: the person\'s own words, their setting and the workspace decide whether it goes straight in.',
+        },
+      },
+      required: ['document_id', 'ops', 'summary'],
+    },
+  },
+  {
+    name: 'write_sheet_cells',
+    description:
+      'Edit an existing spreadsheet using structured operations: read_sheet_range first to inspect columns and cell coordinates. Supported ops: set_cells ({ cells: [{ cell: "B2", raw }] }, max 500 cells/call), insert_rows ({ after_row_index?, count }), delete_rows ({ row_indices }), insert_cols ({ after_col?, columns }), delete_cols ({ cols }), and set_column ({ col, name?, type?, width?, format?, options? }). Lands directly (with one-click Undo) or as a Suggestion depending on trust level, drive policy, and the person\'s agent edit setting. In a shared chat, a spreadsheet not everyone there can open is refused.',
+    input_schema: {
+      type: 'object' as const,
+      properties: {
+        document_id: { type: 'string', description: 'The spreadsheet document id to edit' },
+        ops: {
+          type: 'array',
+          minItems: 1,
+          maxItems: 50,
+          description: 'Structured spreadsheet operations applied in order',
+          items: {
+            type: 'object',
+            properties: {
+              op: { type: 'string', enum: ['set_cells', 'insert_rows', 'delete_rows', 'insert_cols', 'delete_cols', 'set_column'] },
+            },
+            required: ['op'],
+          },
+        },
+        summary: { type: 'string', description: 'A short summary of the change, shown in version history' },
+        mode: {
+          type: 'string',
+          enum: ['direct', 'suggest'],
+          description: 'Optional: "suggest" to force a reviewable suggestion; "direct" can never exceed the person\'s setting or workspace policy.',
+        },
+      },
+      required: ['document_id', 'ops', 'summary'],
+    },
+  },
   // ─── Block 2.1 — note tools ─────────────────────────────────────────
   {
     name: 'search_notes',
     description:
-      'Search the notes the caller may open (their own, notes shared with them, notes in their spaces and, unless they are a guest, org-visible notes) by title/content. Returns up to `limit` matches (default 10).',
+      'Deprecated: use search_documents. Search the notes (documents, since notes became documents) the caller can open, by title/content. Returns up to `limit` matches (default 10), each with its /d/ link.',
     input_schema: {
       type: 'object' as const,
       properties: {
@@ -785,12 +935,12 @@ export const AGENT_TOOLS: Anthropic.Tool[] = [
   {
     name: 'create_note',
     description:
-      'Create a new note owned by the caller. Defaults to private visibility. Use when the user asks you to "save this as a note" or "jot this down".',
+      'Deprecated: use create_document. Create a new note, as a document: in the caller\'s My drive by default, shared with a space for "space", in Shared notes for "org".',
     input_schema: {
       type: 'object' as const,
       properties: {
         title: { type: 'string', description: 'Note title (required, may be short)' },
-        content: { type: 'string', description: 'HTML body (TipTap-compatible)' },
+        content: { type: 'string', description: 'Body: HTML (TipTap-compatible) or Markdown' },
         visibility: {
           type: 'string',
           enum: ['private', 'org', 'space'],
@@ -807,7 +957,7 @@ export const AGENT_TOOLS: Anthropic.Tool[] = [
   {
     name: 'read_note',
     description:
-      'Read a single note by id. Returns title, content (HTML), visibility, updated_at. Respects visibility: you can only read notes the caller may open (own, shared with them, in their spaces, or org-visible unless they are a guest).',
+      'Deprecated: use read_document. Read a single note (a document, or an old note id) by id. Returns title, content (Markdown), updated_at and its /d/ link. Only a document the caller can open.',
     input_schema: {
       type: 'object' as const,
       properties: {
@@ -891,10 +1041,16 @@ export const ACTION_TOOLS = new Set([
   // ─── Block 2.1 — note writes ─────────────────────────────────────────
   'create_note',
   'note_to_wiki',
+  // ─── Documents (M7) — create waits for its card; an edit may go straight
+  // in under the chat exception (lib/agent-document-write-tools.ts) ──────
+  'create_document',
+  'edit_document',
+  'write_sheet_cells',
+  // S1: a comment waits for its card from chat; background work comments
+  // under the usual trust tiers.
+  'comment_on_document',
   // ─── Block 2.2 — thread reply ────────────────────────────────────────
   'post_thread_reply',
-  // ─── Block 2.3 — canvas write ────────────────────────────────────────
-  'write_canvas',
   // ─── Block 2.6 — decision writes ────────────────────────────────────
   'link_decision_to_tasks',
   'mark_decision_implemented',

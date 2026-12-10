@@ -1,13 +1,15 @@
 import { Hono } from 'hono';
 import { db } from '../lib/db.js';
 import { agentEmployees, auditLog, canvases, notes, orgMembers, reminders, tasks, users, wikiPages } from '@deft/db/schema';
-import { eq, and, desc, inArray, notInArray, or, isNull } from 'drizzle-orm';
+import { documents } from '@deft/db/documents';
+import { eq, and, desc, inArray, notInArray, or, isNull, sql } from 'drizzle-orm';
 import type { AuthUser } from '../middleware/auth.js';
 import { assertModuleAuditReadAccess, humanModuleActor } from '../lib/module-service.js';
 import { isModuleError } from '../lib/module-errors.js';
 import { OrgMembershipError, requireOrgAdminOrOwner } from '../lib/org-membership.js';
 import { loadMessagesForReader } from '../lib/space-membership.js';
-import { visibleNoteCondition } from '../lib/note-visibility.js';
+import { visibleDocumentCondition, visibleDocumentIdSql } from '../lib/document-access.js';
+import { legacyNoteVisibleSql } from '../lib/legacy-note-rule.js';
 import { readableSpaceSql } from '../lib/space-visibility.js';
 import { visibleTaskSql } from '../lib/task-visibility.js';
 import { visibleWikiPageCondition } from '../lib/wiki-visibility.js';
@@ -105,10 +107,21 @@ async function loadReadableEntities(events: readonly AuditEvent[], user: AuthUse
     ...events.flatMap(embeddedTaskIds),
   ];
 
-  const [messages, noteIds, pageIds, knowledgeIds, canvasIds, visibleTaskIds, reminderIds] = await Promise.all([
+  const [messages, noteIds, documentIds, pageIds, knowledgeIds, canvasIds, visibleTaskIds, reminderIds] = await Promise.all([
     loadMessagesForReader(idsOf('message'), user.id, user.org_id),
+    // Notes are documents on this branch. An entry about a note is read by the rule notes had
+    // (lib/legacy-note-rule.ts) AND, where the note moved to a document, by that document's own access check:
+    // either one hides, neither grants alone.
     readableIds(idsOf('note'), (ids) => db.select({ id: notes.id }).from(notes)
-      .where(and(eq(notes.org_id, user.org_id), inArray(notes.id, ids), visibleNoteCondition(user.id)))),
+      .where(and(
+        eq(notes.org_id, user.org_id), inArray(notes.id, ids), legacyNoteVisibleSql(user.id),
+        sql`NOT EXISTS (SELECT 1 FROM note_document_map audit_note_map
+          WHERE audit_note_map.org_id = ${notes.org_id} AND audit_note_map.source_type = 'note' AND audit_note_map.source_id = ${notes.id}
+            AND NOT COALESCE(${visibleDocumentIdSql(user.id, sql.raw('audit_note_map.org_id'), sql.raw('audit_note_map.target_id'))}, false))`,
+      ))),
+    // An entry about a document is read by whoever can open the document now (lib/document-access.ts).
+    readableIds(idsOf('document'), (ids) => db.select({ id: documents.id }).from(documents)
+      .where(and(inArray(documents.id, ids), visibleDocumentCondition(user.id, user.org_id)))),
     readableIds(idsOf(WIKI_ENTITY_TYPES), (ids) => db.select({ id: wikiPages.id }).from(wikiPages)
       .where(and(eq(wikiPages.org_id, user.org_id), inArray(wikiPages.id, ids), visibleWikiPageCondition(user.id, user.org_id)))),
     // A knowledge entry also names the room the knowledge was saved in, so
@@ -133,6 +146,7 @@ async function loadReadableEntities(events: readonly AuditEvent[], user: AuthUse
     switch (event.entity_type) {
       case 'message': return messages.has(event.entity_id);
       case 'note': return noteIds.has(event.entity_id);
+      case 'document': return documentIds.has(event.entity_id);
       case 'wiki_page':
       case 'decision': return pageIds.has(event.entity_id);
       case 'knowledge': return pageIds.has(event.entity_id) && knowledgeIds.has(event.entity_id);

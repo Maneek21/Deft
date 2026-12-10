@@ -122,15 +122,29 @@ export const TOOL_APPROVAL_TIERS: Record<string, ApprovalTier> = {
   create_note: 'quick',
   note_to_wiki: 'quick',
 
+  // ─── Documents (M7) ─────────────────────────────────────────────────
+  // create_document waits for its one-click card from chat. edit_document
+  // from chat goes straight in only under the chat exception
+  // (lib/agent-document-write-tools.ts: Standard or Autonomous workspace
+  // trust, an asker who can edit, a direct setting or request, a drive that
+  // takes edits, and a call that isn't destructive); otherwise it is a
+  // suggestion only its asker reviews. Background work never edits.
+  create_document: 'quick',
+  edit_document: 'quick',
+  write_sheet_cells: 'quick',
+  // S1: a comment as the asker (or the employee itself), who needs comment
+  // access or above. Conservative trust asks; Standard and Autonomous run it.
+  comment_on_document: 'quick',
+
   // ─── Block 2.2 — thread reply ───────────────────────────────────────
   // Same tier as post_message (full) — it posts as the agent's shadow
   // user to a shared channel.
   post_thread_reply: 'full',
 
   // ─── Block 2.3 — canvas tools ───────────────────────────────────────
-  // read_canvas is read-only (not in ACTION_TOOLS). write_canvas
-  // overwrites shared-canvas state visible to every space member, so
-  // tier 'quick' — gated under Conservative, auto under Standard+.
+  // read_canvas is read-only (not in ACTION_TOOLS). write_canvas is retired
+  // (CONN-A1) and refuses everywhere; its tier is kept only so stored rows
+  // from before its retirement keep their tier.
   write_canvas: 'quick',
 
   // ─── Block 2.6 — decision tools ─────────────────────────────────────
