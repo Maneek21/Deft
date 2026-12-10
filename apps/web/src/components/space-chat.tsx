@@ -19,7 +19,7 @@ import { getSocket } from '@/lib/socket';
 import { ROOM_PENDING_APPROVALS_REFRESH_MS, roomPendingApprovalsRequest, useRoomPendingApprovalsRefresh } from '@/hooks/use-room-pending-approvals-refresh';
 import { ChatMessageEventScope, createChatMessageNewHandler } from '@/lib/chat-message-event-scope';
 import { subscribeToSpace, watchCatchUp, type CatchUpResult } from '@/lib/space-socket';
-import { announceShown, newestShown, setRoomListHidden } from '@/lib/chat-read-while-open';
+import { announceShown, newestShown, setRoomListShown } from '@/lib/chat-read-while-open';
 import { applyMessageEvent, replayMessageEvents, type MessageEvent } from '@/lib/chat-message-events';
 import { useAuth } from '@/lib/auth-context';
 import { useChatContext } from '@/lib/chat-context';
@@ -644,10 +644,11 @@ export function SpaceChat({
   // Documents in chat (F13): the header's Chat and Docs tabs, the documents
   // waiting to be posted, and the poster's prompts (message id -> documents).
   const [activeTab, setActiveTab] = useState<'chat' | 'docs'>('chat');
-  // The live reader in the layout reads only a room whose messages are on screen.
-  useEffect(() => {
-    setRoomListHidden(spaceId, activeTab === 'docs');
-    return () => setRoomListHidden(spaceId, false);
+  // The live reader in the layout reads only a room whose messages are on
+  // screen; set before paint so nothing arrives in between.
+  useLayoutEffect(() => {
+    setRoomListShown(window, spaceId, activeTab === 'chat');
+    return () => setRoomListShown(window, spaceId, false);
   }, [spaceId, activeTab]);
   const [pendingDocuments, setPendingDocuments] = useState<PickedDocument[]>([]);
   const [documentPickerOpen, setDocumentPickerOpen] = useState(false);

@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
-import { ACTIVE_WINDOW_MS, ACTIVITY_EVENTS, CHAT_SHOWN_EVENT, announceShown, createActivityFilter, createLiveReader, newestShown, pageIsBeingRead, roomListHidden, setRoomListHidden, shownFor } from './chat-read-while-open';
+import { ACTIVE_WINDOW_MS, ACTIVITY_EVENTS, CHAT_LIST_SHOWN_EVENT, CHAT_SHOWN_EVENT, announceShown, createActivityFilter, createLiveReader, newestShown, pageIsBeingRead, roomListShown, setRoomListShown, shownFor } from './chat-read-while-open';
 
 function harness(openAt: string | null = 'design') {
   const page = { visibilityState: 'visible', focused: true, open: openAt as string | null, hasFocus() { return this.focused; } };
@@ -237,35 +237,61 @@ test('messages in the same millisecond are all read up to, whatever order they w
   assert.deepEqual(throughs, ['design:B', 'design:A'], 'both sent: the server keeps whichever is really last');
 });
 
-test('a room on its Docs tab reads nothing; what arrived is read once the person is back on its Chat tab', () => {
+/** The layout's room reader, as wired in layout.tsx: arrivals gated on the visited room, reading on the shown list. */
+function layoutRoomReader(visited: () => string | null) {
   const page = { visibilityState: 'visible', hasFocus: () => true };
   const throughs: string[] = [];
-  // The layout's open chat: the room in the URL, unless its message list is hidden.
-  const open = () => (roomListHidden('design') ? null : 'design');
-  const reader = createLiveReader((key, through) => { throughs.push(`${key}:${through}`); }, () => page, open, {
+  const events = new EventTarget();
+  const openChat = () => { const spaceId = visited(); return spaceId && roomListShown(spaceId) ? spaceId : null; };
+  const reader = createLiveReader((key, through) => { throughs.push(`${key}:${through}`); }, () => page, openChat, {
     timers: { setTimeout: () => ({}), clearTimeout: () => undefined },
   });
+  const onMessage = (spaceId: string, id: string) => { if (spaceId === visited()) reader.arrived(spaceId, id); };
+  const onShown = (event: Event) => { const shown = shownFor(event, 'room'); if (shown && shown.key === visited()) reader.arrived(shown.key, shown.messageId, shown.createdAt); };
+  events.addEventListener(CHAT_SHOWN_EVENT, onShown);
+  events.addEventListener(CHAT_LIST_SHOWN_EVENT, () => reader.returned());
+  return { throughs, events, reader, onMessage };
+}
+
+test('a room on its Docs tab reads nothing; what arrived is read when the person goes back to its Chat tab', () => {
+  const { throughs, events, reader, onMessage } = layoutRoomReader(() => 'design');
   try {
-    setRoomListHidden('design', true);
-    reader.arrived('design', 'm1');
+    setRoomListShown(events, 'design', true);
+    setRoomListShown(events, 'design', false); // the Docs tab
+    onMessage('design', 'm1');
+    announceShown(events, { kind: 'room', key: 'design', messageId: 'm2', createdAt: new Date(Date.now() + 1000).toISOString() }); // a reconnect catch-up
     reader.interacted(); // browsing the documents
     assert.deepEqual(throughs, [], 'the message list is out of sight');
-    setRoomListHidden('design', false);
-    reader.interacted(); // the click on the Chat tab
-    assert.deepEqual(throughs, ['design:m1']);
+    // Back to Chat, in the browser's order: the press (an activity) comes before the list is shown.
+    reader.interacted();
+    assert.deepEqual(throughs, []);
+    setRoomListShown(events, 'design', true);
+    assert.deepEqual(throughs, ['design:m2'], 'read up to the newest that arrived while hidden');
   } finally {
-    setRoomListHidden('design', false);
+    setRoomListShown(events, 'design', false);
     reader.dispose();
   }
 });
 
-test('the room says when its Docs tab hides the messages, and the layout reader leaves such a room unread', () => {
-  setRoomListHidden('ops', true);
-  assert.equal(roomListHidden('ops'), true);
-  setRoomListHidden('ops', false);
-  assert.equal(roomListHidden('ops'), false);
-  assert.match(readFileSync(new URL('../components/space-chat.tsx', import.meta.url), 'utf8'),
-    /useEffect\(\(\) => \{\s+setRoomListHidden\(spaceId, activeTab === 'docs'\);\s+return \(\) => setRoomListHidden\(spaceId, false\);\s+\}, \[spaceId, activeTab\]\);/);
-  assert.match(readFileSync(new URL('../app/(app)/layout.tsx', import.meta.url), 'utf8'),
-    /return spaceId && !roomListHidden\(spaceId\) \? spaceId : null;/);
+test('a visited room whose view is not mounted (a preview, a lost-access notice) is never read', () => {
+  const { throughs, reader, onMessage } = layoutRoomReader(() => 'ops');
+  try {
+    onMessage('ops', 'm1');
+    reader.interacted();
+    assert.equal(roomListShown('ops'), false);
+    assert.deepEqual(throughs, []);
+  } finally {
+    reader.dispose();
+  }
+});
+
+test('the room view says when its list is shown, before paint, and the layout reads only such a room', () => {
+  const chat = readFileSync(new URL('../components/space-chat.tsx', import.meta.url), 'utf8');
+  assert.match(chat, /useLayoutEffect\(\(\) => \{\s+setRoomListShown\(window, spaceId, activeTab === 'chat'\);\s+return \(\) => setRoomListShown\(window, spaceId, false\);\s+\}, \[spaceId, activeTab\]\);/);
+  const layout = readFileSync(new URL('../app/(app)/layout.tsx', import.meta.url), 'utf8');
+  assert.match(layout, /return spaceId && roomListShown\(spaceId\) \? spaceId : null;/);
+  assert.match(layout, /if \(data\.space_id === roomOnPage\(\)\) reader\.arrived\(/, 'arrivals in the visited room are kept while its list is hidden');
+  assert.match(layout, /if \(shown && shown\.key === roomOnPage\(\)\) reader\.arrived\(/);
+  assert.match(layout, /window\.addEventListener\(CHAT_LIST_SHOWN_EVENT, onReturn\);/);
+  assert.match(layout, /window\.removeEventListener\(CHAT_LIST_SHOWN_EVENT, onReturn\);/);
 });

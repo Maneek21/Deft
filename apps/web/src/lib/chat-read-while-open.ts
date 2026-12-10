@@ -178,19 +178,23 @@ export function shownFor(event: Event, kind: ChatShown['kind']): ChatShown | nul
 }
 
 /**
- * A room can stay open with its messages out of sight: its Docs tab replaces
- * the message list without leaving /chat. Nothing arriving there is on screen,
- * so the live reader treats such a room as not open. What arrives meanwhile
- * waits, and is read when the person is back on the Chat tab (their click on it
- * is an interaction).
+ * A room's messages are on screen only while its message list is: the room
+ * view is mounted and on its Chat tab. The Docs tab hides the list without
+ * leaving /chat, and some /chat views show no room at all (a public preview,
+ * a lost-access notice) while a room is still the active one. The live reader
+ * reads only a room whose list is shown; what arrives while it is not waits,
+ * and is read when the list is back (this event) and the person is at it.
  */
-const roomsWithListHidden = new Set<string>();
+export const CHAT_LIST_SHOWN_EVENT = 'deft:chat-list-shown';
+const roomsWithListShown = new Set<string>();
 
-export function setRoomListHidden(spaceId: string, hidden: boolean) {
-  if (hidden) roomsWithListHidden.add(spaceId);
-  else roomsWithListHidden.delete(spaceId);
+export function setRoomListShown(target: Pick<EventTarget, 'dispatchEvent'>, spaceId: string, shown: boolean) {
+  if (!shown) { roomsWithListShown.delete(spaceId); return; }
+  if (roomsWithListShown.has(spaceId)) return;
+  roomsWithListShown.add(spaceId);
+  target.dispatchEvent(new CustomEvent(CHAT_LIST_SHOWN_EVENT, { detail: { spaceId } }));
 }
 
-export function roomListHidden(spaceId: string): boolean {
-  return roomsWithListHidden.has(spaceId);
+export function roomListShown(spaceId: string): boolean {
+  return roomsWithListShown.has(spaceId);
 }
