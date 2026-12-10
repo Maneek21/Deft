@@ -24,7 +24,7 @@ export async function captureRuntimeAgent<T extends ReviewedRuntimeCapture>(tx: 
   const [employee] = await tx.select().from(agentEmployees).where(and(eq(agentEmployees.org_id, input.org_id),
     eq(agentEmployees.id, input.agent_employee_id))).limit(1).for('share');
   if (!employee || employee.user_id !== locator.owner || !employee.is_active || employee.is_deleted || employee.unhealthy
-    || isAgentToolDisabled(employee.disabled_tools, RUNTIME_AGENT_TOOL)) throw new AppRunError('APP_RUN_ACCESS_DENIED');
+    || isAgentToolDisabled(employee.disabled_tools, RUNTIME_AGENT_TOOL, undefined, { source: 'external' })) throw new AppRunError('APP_RUN_ACCESS_DENIED');
   const current = await capture(tx, { org_id: input.org_id, user_id: employee.user_id, runtime_binding_id: input.runtime_binding_id });
   if (current.protocol_version !== '7') throw new AppRunError('APP_RUN_ACCESS_DENIED');
   const [policy] = await tx.select().from(appRuntimeAgentPolicies).where(and(eq(appRuntimeAgentPolicies.org_id, input.org_id),

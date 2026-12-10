@@ -12,6 +12,7 @@ import { createHash, randomUUID } from 'node:crypto';
 import { z } from 'zod';
 import { and, eq, inArray, isNotNull, sql } from 'drizzle-orm';
 import { db } from '../lib/db.js';
+import { employeeNotPostingOnlyCondition } from '../lib/agent-posting-only.js';
 import {
   agentActions,
   agentChannelConnections,
@@ -914,6 +915,20 @@ agentChannelRoutes.post('/reply', async (c) => {
   const principal = await resolveChannelPrincipal(c, parsed.data.caller_employee_slug);
   if (isResponse(principal)) return principal;
   replyResponseAuthority.set(c, principal);
+  // A "Post messages only" employee posts through send_message only; it has
+  // no events to answer (lib/agent-posting-only.ts).
+  const [replier] = await db
+    .select({ id: agentEmployees.id })
+    .from(agentEmployees)
+    .where(and(
+      eq(agentEmployees.id, principal.employee_id),
+      eq(agentEmployees.org_id, principal.org_id),
+      employeeNotPostingOnlyCondition(),
+    ))
+    .limit(1);
+  if (!replier) {
+    return errorResponse(c, 403, 'FORBIDDEN', 'This employee can only post messages with send_message');
+  }
 
   const event = await getEventForPrincipal(parsed.data.event_id, principal, c);
   if (!event) {
