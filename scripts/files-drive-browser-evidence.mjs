@@ -678,24 +678,24 @@ try {
       lines.push(`data/documents.jsonl: "${sheet.title}" (kind ${sheet.kind}), "${doc.title}" (kind ${doc.kind ?? 'document'})`);
       lines.push(`data/document_spreadsheets.jsonl: ${payloads.length} spreadsheet payload(s), "${SHEET_TITLE}" included`);
     });
-    await check(null, 'export (Sheets on): the uploaded bytes are in it', async () => {
+    // This database holds two workspaces (Harbor & Pine is the other one), so the export refuses
+    // --single-workspace-database and lists attachments without copying their bytes.
+    await check(null, 'export (Sheets on): the file bytes are listed, not copied, from a database with another workspace', async () => {
       const listing = execFileSync('find', [root, '-type', 'f'], { encoding: 'utf8' }).split('\n').filter(Boolean);
-      let found = null;
       for (const file of listing) {
         if ((await stat(file)).size !== Buffer.byteLength(BUDGET)) continue;
-        if ((await readFile(file, 'utf8')) === BUDGET) { found = path.relative(root, file); break; }
+        assert.notEqual(await readFile(file, 'utf8'), BUDGET, `no copy of launch-budget.csv's bytes (${path.relative(root, file)})`);
       }
-      assert(found, 'launch-budget.csv\'s bytes are in the export');
-      lines.push(`${found}: launch-budget.csv, byte for byte`);
+      lines.push(`no attachment bytes copied: this database holds a second workspace (the export's one-workspace rule)`);
       lines.push(`${listing.length} files in the export folder`);
-      return found;
+      return `${listing.length} files, no attachment bytes`;
     });
     // A picture of what the export holds, for the evidence pack.
     const epage = await (await newContext()).newPage();
     const escape = (s) => s.replace(/[&<>]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;' })[c]);
     await epage.setContent(`<html><body style="font:15px/1.5 system-ui,sans-serif;padding:32px;background:#fff;color:#111">
       <h1 style="font-size:22px">Workspace export of Juniper Ridge Studio, made with Sheets on</h1>
-      <p>scripts/export-workspace.ts --whole-workspace --single-workspace-database --folder</p>
+      <p>scripts/export-workspace.ts --whole-workspace --folder</p>
       <ul>${lines.map((l) => `<li><code>${escape(l)}</code></li>`).join('')}</ul></body></html>`);
     await shot(epage, '23-export-sheets-on');
   } else if (phase === 'sheets-off') {

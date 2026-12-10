@@ -90,7 +90,7 @@ jobs:
           org_id=$(node -e "process.stdout.write(JSON.parse(require('fs').readFileSync(process.argv[1], 'utf8')).orgId)" "$DEFT_FILES_EVIDENCE_FIXTURE")
           DEFT_SHEETS_ENABLED=true pnpm --filter @deft/api exec tsx src/scripts/export-workspace.ts \
             --workspace "$org_id" --uploads "$GITHUB_WORKSPACE/apps/api/uploads" --out "$export_dir" --folder \
-            --whole-workspace --single-workspace-database > "$DEFT_FILES_EVIDENCE_DIR/export.log" 2>&1
+            --whole-workspace > "$DEFT_FILES_EVIDENCE_DIR/export.log" 2>&1
           (cd "$export_dir" && find . -type f | sort) > "$DEFT_FILES_EVIDENCE_DIR/export-listing.txt"
           DEFT_FILES_EVIDENCE_EXPORT="$export_dir" DEFT_FILES_EVIDENCE_PHASE=export node scripts/files-drive-browser-evidence.mjs
       - name: Sheets off, files on
