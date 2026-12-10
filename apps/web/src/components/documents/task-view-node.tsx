@@ -211,10 +211,10 @@ function TaskViewRowItem({ row, columns, members, readOnly, onStatus, onAssignee
   // Someone the viewer may not see: "Assigned", never named.
   if (!row.assignee && row.assignee_hidden) assigneeOptions.push({ value: HIDDEN_ASSIGNEE, label: 'Assigned' });
   const show = (column: Column) => columns.includes(column);
-  const secondary = 'hidden shrink-0 sm:flex sm:items-center';
+  const secondary = 'hidden shrink-0 sm:flex sm:items-center print:flex print:items-center';
   return (
     <li className="flex min-h-[40px] min-w-0 items-center gap-2 border-t px-2 py-1 first:border-t-0 sm:gap-3" style={{ borderColor: 'var(--outline-variant)' }}>
-      <span className="hidden w-[72px] shrink-0 text-[12px] tabular-nums sm:inline" style={{ color: 'var(--on-surface-variant)' }}>{row.key}</span>
+      <span className="hidden w-[72px] shrink-0 text-[12px] tabular-nums sm:inline print:inline" style={{ color: 'var(--on-surface-variant)' }}>{row.key}</span>
       <Link href={`/tasks?task=${encodeURIComponent(row.id)}`} className="min-w-0 flex-1 truncate text-[13.5px] hover:underline" style={{ color: 'var(--on-surface)' }}>
         {row.title}
       </Link>
@@ -327,14 +327,14 @@ function TaskViewNodeView({ node, editor, updateAttributes }: NodeViewProps) {
         <div className="flex min-h-[40px] items-center justify-between gap-2 px-3 py-1">
           <span className="text-[13px] font-semibold" style={{ color: 'var(--on-surface)' }}>Tasks</span>
           {editable && (
-            <button type="button" className="deft-btn deft-btn-ghost deft-btn-sm rounded-md px-2 text-[12.5px]"
+            <button type="button" data-print-hide="" className="deft-btn deft-btn-ghost deft-btn-sm rounded-md px-2 text-[12.5px] print:hidden"
               aria-expanded={editing} onClick={() => setEditing((open) => !open)}>
               {editing ? 'Done' : 'Edit view'}
             </button>
           )}
         </div>
         {editing && editable && (
-          <div className="px-3 pb-3">
+          <div data-print-hide="" className="px-3 pb-3 print:hidden">
             <TaskViewSettings config={config} onChange={onConfig} members={memberList}
               projects={Array.isArray(projects.data) ? projects.data : []} labels={Array.isArray(labels.data) ? labels.data : []} />
           </div>

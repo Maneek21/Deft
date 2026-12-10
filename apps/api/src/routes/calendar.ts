@@ -5,7 +5,7 @@ import { db } from '../lib/db.js';
 import { tasks, events, projects, meetingBriefs, reminders, automationRuns, orgMembers } from '@deft/db/schema';
 import { documents } from '@deft/db/documents';
 import { visibleDocumentCondition } from '../lib/document-access.js';
-import { getOrgTimezone, getDayBoundaries } from '../lib/task-dates.js';
+import { getOrgTimezone, getDayBoundaries, calendarDayInZone } from '../lib/task-dates.js';
 import {readEmailCalendarOccurrences} from '../lib/email-calendar-projection.js';
 import { DocumentRefusal } from '../lib/documents.js';
 import { briefCitationsVisibleSql, createMeetingNotes, linkedDocumentsByEvent } from '../lib/meeting-notes.js';
@@ -48,6 +48,10 @@ calendarRoutes.get('/', async (c) => {
   const toWC = new Date(toRaw.getTime());
   const { start: from } = getDayBoundaries(orgTz, 0, fromWC);
   const { end: to } = getDayBoundaries(orgTz, 0, toWC);
+  // A task's due date is a calendar date (the date part of the stored value,
+  // in UTC), so tasks are chosen by date: the org-local days from and to.
+  const fromDay = calendarDayInZone(orgTz, 0, fromWC);
+  const toDay = calendarDayInZone(orgTz, 0, toWC);
 
   // Run three queries in parallel
   const [taskRows, eventRows, documentRows, reminderRows, invitationOccurrences] = await Promise.all([
@@ -68,7 +72,7 @@ calendarRoutes.get('/', async (c) => {
         assignedToUserSql(user.id),
         eq(tasks.is_deleted, false),
         liveProjectSql(),
-        between(tasks.due_date, from, to),
+        sql`(${tasks.due_date})::date between ${fromDay}::date and ${toDay}::date`,
       ))
       .orderBy(tasks.due_date),
 

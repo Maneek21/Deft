@@ -1,9 +1,9 @@
 'use client';
 
-import { useState } from 'react';
+import { useMemo, useState } from 'react';
 import Link from 'next/link';
 import useSWR from 'swr';
-import { FolderOpen, HardDrive, Lock, Plus } from 'lucide-react';
+import { FolderOpen, HardDrive, Lock, Plus, Star } from 'lucide-react';
 import { useAuth } from '@/lib/auth-context';
 import { driveLabel, drivesIndexSections, type DriveListItem } from '@/lib/drive-tree';
 import { fetchJson, WITHOUT_MANAGER_KEY } from '@/lib/drive-actions';
@@ -13,6 +13,14 @@ import { EmptyState } from '@/components/empty-state';
 import { Callout } from '@/components/controls/callout';
 import { useDrives } from '@/components/drive/drive-sidebar';
 import { NewDriveDialog } from '@/components/drive/new-drive-dialog';
+import { StarButton, useDriveFavorites, type DriveFavorites } from '@/components/drive/drive-favorites';
+import { HomeItemTable, HomeItemTableSkeleton, HomeLoadError, ItemIcon, drivesById, useStarStatus } from '@/components/drive/drive-home-list';
+import { useDriveFilesCapabilities } from '@/components/drive/drive-upload';
+import { MenuSelect } from '@/components/controls/menu-select';
+import {
+  FAVORITES_STRIP_LIMIT, RECENT_DOCUMENTS_KEY, RECENT_FILES_KEY, filterItems, itemLocation, mergeRecent,
+  type HomeDocumentDto, type HomeFileDto, type HomeFilter,
+} from '@/lib/drive-home';
 
 type WithoutManager = { id: string; name: string; icon: string | null; member_count: number; created_at: string };
 
@@ -76,11 +84,108 @@ function DriveSection({ title, drives }: { title: string; drives: DriveListItem[
   );
 }
 
+const sectionTitle = 'text-[0.9375rem] font-semibold';
+
+const FILTER_OPTIONS: ReadonlyArray<{ value: HomeFilter; label: string }> = [
+  { value: 'all', label: 'All types' }, { value: 'documents', label: 'Documents' }, { value: 'files', label: 'Files' },
+];
+
+/** ★ Favourites: the newest stars as cards, with "See all" past FAVORITES_STRIP_LIMIT (Wireframe 01). */
+function FavoritesStrip({ favorites, drives }: { favorites: DriveFavorites; drives: ReadonlyMap<string, DriveListItem> }) {
+  const { status, toggle } = useStarStatus(favorites);
+  const shown = favorites.items.slice(0, FAVORITES_STRIP_LIMIT);
+  return (
+    <section aria-label="Favourites" className="flex flex-col gap-2">
+      <div className="flex items-center justify-between gap-3">
+        <h2 className={`${sectionTitle} flex items-center gap-1.5`} style={{ color: 'var(--on-surface)' }}>
+          <Star size={15} strokeWidth={1.5} aria-hidden="true" style={{ color: 'var(--warning)' }} /> Favourites
+        </h2>
+        {favorites.items.length > FAVORITES_STRIP_LIMIT && (
+          <Link href="/drive/favorites" className="deft-control deft-control-sm inline-flex items-center rounded-lg px-2 text-[0.8125rem] font-medium" style={{ color: 'var(--primary)' }}>
+            {`See all ${favorites.items.length}`}
+          </Link>
+        )}
+      </div>
+      {favorites.failed ? (
+        <HomeLoadError text="Couldn’t load your favourites." onRetry={favorites.retry} />
+      ) : !favorites.ready ? (
+        <ul aria-busy="true" aria-label="Loading" className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-4">
+          {[0, 1].map((i) => <li key={i} className="skeleton h-16 rounded-xl" />)}
+        </ul>
+      ) : shown.length === 0 ? (
+        <p className="text-[0.875rem]" style={{ color: 'var(--on-surface-variant)' }}>Star a document or file and it shows up here.</p>
+      ) : (
+        <ul className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-4">
+          {shown.map((item) => (
+            <li key={`${item.kind}:${item.id}`} className="relative min-w-0">
+              <Link
+                href={item.href}
+                data-favorite-card={item.kind}
+                className="flex min-h-16 min-w-0 items-center gap-2 rounded-xl border py-2 pl-3 pr-12 hover:bg-[var(--bg-hover)]"
+                style={{ background: 'var(--surface-container)', borderColor: 'var(--outline-variant)', color: 'var(--on-surface)' }}
+              >
+                <ItemIcon item={item} />
+                <span className="flex min-w-0 flex-1 flex-col gap-0.5">
+                  <span title={item.title} className="truncate text-[14px] font-medium leading-5">{item.title}</span>
+                  <span className="truncate text-[12px]" style={{ color: 'var(--on-surface-variant)' }}>{`${itemLocation(item, drives)} · ${item.typeLabel}`}</span>
+                </span>
+              </Link>
+              <span className="absolute right-1 top-1/2 -translate-y-1/2">
+                <StarButton on={favorites.isStarred(item.kind, item.id)} busy={favorites.isBusy(item.kind, item.id)} name={item.title} onToggle={() => { void toggle(item); }} />
+              </span>
+            </li>
+          ))}
+        </ul>
+      )}
+      {favorites.filesFailed && <p className="text-[0.8125rem]" style={{ color: 'var(--outline)' }}>Starred files couldn’t be loaded.</p>}
+      <p role="status" aria-live="polite" className="text-[12.5px] empty:hidden" style={{ color: 'var(--on-surface-variant)' }}>{status}</p>
+    </section>
+  );
+}
+
+/** Recent: the newest edits across documents and files (GET /api/documents/recent and /api/drive-files/recent). */
+function RecentSection({ favorites, drives }: { favorites: DriveFavorites; drives: ReadonlyMap<string, DriveListItem> }) {
+  const caps = useDriveFilesCapabilities();
+  const [filter, setFilter] = useState<HomeFilter>('all');
+  const documents = useSWR<{ documents: HomeDocumentDto[] }>(RECENT_DOCUMENTS_KEY, fetchJson, { revalidateOnFocus: true });
+  const files = useSWR<{ files: HomeFileDto[] }>(caps.enabled ? RECENT_FILES_KEY : null, fetchJson, { revalidateOnFocus: true });
+  const fileRows = caps.enabled ? files.data?.files : undefined;
+  const items = useMemo(() => mergeRecent(documents.data?.documents ?? [], fileRows ?? []), [documents.data, fileRows]);
+  const shown = filterItems(items, caps.enabled ? filter : 'all');
+  const filesPending = caps.enabled && files.data === undefined && files.error === undefined;
+  return (
+    <section aria-label="Recent" className="flex flex-col gap-2">
+      <div className="flex items-center justify-between gap-3">
+        <h2 className={sectionTitle} style={{ color: 'var(--on-surface)' }}>Recent</h2>
+        {caps.enabled && (
+          <MenuSelect ariaLabel="Type" size="sm" value={filter} options={FILTER_OPTIONS} onChange={setFilter} />
+        )}
+      </div>
+      {documents.data === undefined && documents.error !== undefined ? (
+        <HomeLoadError text="Couldn’t load your recent work." onRetry={() => { void documents.mutate(); if (caps.enabled) void files.mutate(); }} />
+      ) : documents.data === undefined || filesPending ? (
+        <HomeItemTableSkeleton />
+      ) : shown.length === 0 ? (
+        <p className="text-[0.875rem]" style={{ color: 'var(--on-surface-variant)' }}>
+          {items.length === 0 ? 'Documents and files you open or change show up here.' : 'Nothing recent of this type.'}
+        </p>
+      ) : (
+        <HomeItemTable label="Recent" items={shown} drives={drives} favorites={favorites} />
+      )}
+      {caps.enabled && files.data === undefined && files.error !== undefined && (
+        <p className="text-[0.8125rem]" style={{ color: 'var(--outline)' }}>Recent files couldn’t be loaded.</p>
+      )}
+    </section>
+  );
+}
+
 export default function DrivePage() {
   const { user } = useAuth();
   const isGuest = user?.role === 'guest';
   const canSeeUnmanaged = user?.role === 'owner' || user?.role === 'admin';
   const { data, error, isLoading, mutate } = useDrives();
+  const favorites = useDriveFavorites();
+  const drives = useMemo(() => drivesById(data?.drives), [data?.drives]);
   // Owners and admins only: members and guests never request the list (design 3.1; the list itself is in Settings → Drives).
   const unmanaged = useSWR<{ drives: WithoutManager[] }>(canSeeUnmanaged ? WITHOUT_MANAGER_KEY : null, fetchJson);
   const [creating, setCreating] = useState(false);
@@ -94,7 +199,7 @@ export default function DrivePage() {
       <div className="mx-auto w-full max-w-[1120px] pt-4 md:px-4 md:pt-6">
         <PageHeader
           title={DRIVES}
-          description="Every drive you can open. Each document lives in one drive."
+          description="Your favourites, recent work and every drive you can open."
           primary={!isGuest ? (
             <button type="button" onClick={() => setCreating(true)} className="deft-btn deft-btn-primary">
               <Plus size={14} strokeWidth={1.5} aria-hidden="true" /> New drive
@@ -108,6 +213,8 @@ export default function DrivePage() {
               <Link href="/settings/drives" className="font-medium underline" style={{ color: 'var(--primary)' }}>Review in Settings</Link>
             </Callout>
           )}
+          <FavoritesStrip favorites={favorites} drives={drives} />
+          <RecentSection favorites={favorites} drives={drives} />
           {data?.notes_move_pending ? (
             <p role="status" className="text-[0.875rem]" style={{ color: 'var(--on-surface-variant)' }}>Notes move when the workspace resumes.</p>
           ) : null}

@@ -858,11 +858,11 @@ export async function compileDeftyActionDraft(params: CompileDeftyActionDraftPar
       params.requesterId ? visibleProjectSql(params.requesterId) : undefined, projectVisibleToAudienceSql(params.audience)))
     .limit(50)
     .catch(() => []);
-  // When an agent reader of a shared conversation is limited to some
-  // projects, a project hint (worked out with the asker's access) and the
-  // room's default project count only inside every such scope. Each is
-  // checked by its own lookup, never against the capped list above.
-  const scopedAudience = (sharedAudience(params.audience)?.agentProjectScopes.length ?? 0) > 0 ? params.audience : null;
+  // In a shared conversation, a project hint (worked out with the asker's
+  // access) and the room's default project count only when every reader can see
+  // them (guests and scoped agents alike). Each is checked by its own lookup,
+  // never against the capped list above.
+  const scopedAudience = sharedAudience(params.audience);
   const projectInScope = async (target: SQL): Promise<boolean> => {
     const [row] = await db.select({ id: projects.id }).from(projects)
       .where(and(eq(projects.org_id, params.orgId), eq(projects.is_deleted, false), target, params.requesterId ? visibleProjectSql(params.requesterId) : undefined, projectVisibleToAudienceSql(scopedAudience)))

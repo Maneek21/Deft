@@ -24,6 +24,7 @@ import { toPlainText } from '../lib/plain-text.js';
 import { mentionsTaskKey } from '../lib/task-key.js';
 import { withoutDeletedContent } from '../lib/deleted-message.js';
 import { REPLY_NOTIFICATION_TITLE_SUFFIX } from '../lib/reply-notification-text.js';
+import { notifyThreadRepliers } from '../lib/thread-reply-notifications.js';
 import {
   getMessageAttachments,
   type MessageAttachment,
@@ -33,6 +34,7 @@ import {
 } from '../lib/message-attachments.js';
 import { canPostDocuments, MAX_MESSAGE_DOCUMENTS } from '../lib/chat-documents.js';
 import { isAgentSilentNotice, MESSAGE_NOTICES } from '../lib/message-notice.js';
+import { notADriveFileSql } from '../lib/drive-file-guards.js';
 
 export const messageRoutes = new Hono();
 
@@ -564,6 +566,7 @@ messageRoutes.post('/:spaceId', async (c) => {
           eq(files.uploaded_by, user.id),
           isNull(files.message_id),
           isNull(files.task_id),
+          notADriveFileSql(files.id, files.org_id),
         ))
         .returning({
           id: files.id,
@@ -715,6 +718,10 @@ messageRoutes.post('/:spaceId', async (c) => {
       } catch (err) {
         console.error('Failed to handle thread reply notification:');
       }
+      await notifyThreadRepliers({
+        orgId: user.org_id, spaceId, parentId: parsed.data.parent_id, replyId: message!.id, senderId: user.id,
+        senderName: userData?.name, content: normalizedContent, excludeUserIds: [...mentionedUserIds, ...nativeRecipients],
+      }).catch(() => console.error('Failed to notify thread repliers:'));
     }
 
     // Create notifications for message recipients

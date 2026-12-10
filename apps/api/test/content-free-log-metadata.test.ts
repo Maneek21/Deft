@@ -5,7 +5,7 @@ import { readFileSync } from 'node:fs';
 import { format } from 'node:util';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
-import { logCapacityProfile, logId, logJobName, logNumber, logQueueName, logSignal, logStartupHint } from '../src/lib/log-metadata.js';
+import { logCapacityProfile, logId, logJobName, logNumber, logQueueName, logRouteFailure, logSignal, logStartupHint } from '../src/lib/log-metadata.js';
 import { createAgentMessage } from '../src/lib/agent-llm.js';
 import { llm } from '../src/lib/llm.js';
 import { printRequestLogLine } from '../src/lib/request-logger.js';
@@ -30,6 +30,69 @@ test('metadata formatters retain counts, known jobs, queues and generated IDs wi
   assert.equal(logSignal('SIGTERM'), 'SIGTERM');
   const registry = readFileSync(new URL('../src/workers/index.ts', import.meta.url), 'utf8');
   for (const [, name] of registry.matchAll(/case '([^']+)'/g)) assert.equal(logJobName(name), name, `Register diagnostic name: ${name}`);
+});
+
+test('a route failure names the method, the route template and a closed class and code, never the message', () => {
+  const marker = `PRIVATE-${randomUUID()}`;
+  assert.equal(logRouteFailure('GET', '/api/drive-files/:id/content', Object.assign(new TypeError(`${marker}.pdf could not be read`), { code: 'ENOENT' })),
+    'GET /api/drive-files/:id/content TypeError code=ENOENT');
+  // A database error's code is found on its cause, by its SQLSTATE shape.
+  const wrapped = new Error(`Failed query: select … where name = '${marker}'`, { cause: Object.assign(new Error(marker), { code: '22P02' }) });
+  assert.equal(logRouteFailure('PATCH', '/api/drive-files/:id', wrapped), 'PATCH /api/drive-files/:id Error code=22P02');
+  // A DOMException is named by its name, not its numeric legacy code.
+  assert.equal(logRouteFailure('GET', null, new DOMException(marker, 'TimeoutError')), 'GET (no route) DOMException TimeoutError');
+  // Nothing from the request, the error or a file rides in on the method, route, class or code.
+  class Hostile extends Error {}
+  Object.defineProperty(Hostile, 'name', { value: marker });
+  const lines = [
+    logRouteFailure(marker, `/api/${marker} x`, Object.assign(new Error(marker), { code: `${marker} notes.txt` })),
+    logRouteFailure('GET', '/api/drive-files/:id', Object.assign(new Error(marker), { code: 'ERR_SOMETHING_NEW' })),
+    logRouteFailure('GET', '/api/drive-files/:id', new Hostile(marker)),
+    logRouteFailure('GET', '/api/drive-files/:id', new DOMException(marker, marker)),
+    logRouteFailure('GET', '/api/drive-files/:id', `${marker} a thrown string`),
+    logRouteFailure('GET', '/api/drive-files/:id', { toString() { throw new Error(marker); }, get code() { throw new Error(marker); } }),
+  ];
+  assert.deepEqual(lines, [
+    '? (no route) Error code=?',
+    'GET /api/drive-files/:id Error code=?',
+    'GET /api/drive-files/:id Error',
+    'GET /api/drive-files/:id DOMException ?',
+    'GET /api/drive-files/:id string',
+    'unclassified failure',
+  ]);
+  assert.ok(!lines.join('\n').includes(marker));
+});
+
+test('a route failure logs a SQLSTATE only from its closed list, and reads each value once', () => {
+  const marker = `PRIVATE-${randomUUID()}`;
+  // A word from a file can have a SQLSTATE's shape: only listed codes are named (Sol tester, 8 Dec).
+  assert.equal(logRouteFailure('GET', '/api/drive-files/:id', Object.assign(new Error(marker), { code: 'TAXES' })), 'GET /api/drive-files/:id Error code=?');
+  assert.equal(logRouteFailure('GET', '/api/drive-files/:id', Object.assign(new Error(marker), { code: '23505' })), 'GET /api/drive-files/:id Error code=23505');
+  assert.equal(logRouteFailure('GET', '/api/drive-files/:id', Object.assign(new Error(marker), { code: '55P03' })), 'GET /api/drive-files/:id Error code=55P03');
+  // A getter that answers the check with a listed name and the log with customer text.
+  let constructorReads = 0;
+  const flipping = new Error(marker);
+  Object.defineProperty(flipping, 'constructor', { get() { constructorReads += 1; return { name: constructorReads === 1 ? 'TypeError' : marker }; } });
+  let nameReads = 0;
+  const flippingDom = new DOMException(marker, 'AbortError');
+  Object.defineProperty(flippingDom, 'name', { get() { nameReads += 1; return nameReads === 1 ? 'TimeoutError' : marker; } });
+  let codeReads = 0;
+  const flippingCode = new Error(marker);
+  Object.defineProperty(flippingCode, 'code', { get() { codeReads += 1; return codeReads === 1 ? 'ENOENT' : marker; } });
+  const lines = [
+    logRouteFailure('GET', '/api/drive-files/:id', flipping),
+    logRouteFailure('GET', '/api/drive-files/:id', flippingDom),
+    logRouteFailure('GET', '/api/drive-files/:id', flippingCode),
+  ];
+  assert.deepEqual(lines, [
+    'GET /api/drive-files/:id TypeError',
+    'GET /api/drive-files/:id DOMException TimeoutError',
+    'GET /api/drive-files/:id Error code=ENOENT',
+  ]);
+  assert.equal(constructorReads, 1);
+  assert.equal(nameReads, 1);
+  assert.equal(codeReads, 1);
+  assert.ok(!lines.join('\n').includes(marker));
 });
 
 test('database outage diagnostics omit driver content while releasing failed checkouts', t => {

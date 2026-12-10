@@ -88,6 +88,7 @@ import {
   visibleModuleActionScopeSql,
   visibleModuleAttentionScopeSql,
 } from '../module-action-visibility.js';
+import { mcpApprovableActionSql } from '../mcp-approval-scopes.js';
 import {
   executeModuleMcpOperationForActor,
   moduleOperationErrorResult,
@@ -1516,8 +1517,9 @@ export async function humanModuleOperation(
           status: proposal.isRetry ? 'pending_retry_approval' : 'pending_approval',
           approval_tier: 'full',
           message: proposal.isRetry
-            ? 'Bulk create retry requires fresh human approval. No additional records have been created.'
-            : 'Bulk create requires human approval. No records have been created.',
+            ? 'Bulk create retry requires fresh human approval in Deft. Open /inbox to review it. No additional records have been created.'
+            : 'Bulk create requires human approval in Deft. Open /inbox to review it. No records have been created.',
+          url: '/inbox?lane=needs_you',
         });
       }
       if (!proposal.success) return errorResult(proposal.error ?? 'Bulk-create proposal failed');
@@ -3909,11 +3911,18 @@ export async function humanInboxMarkAllRead(args: Record<string, unknown>, ctx: 
 /**
  * The approvals the connected user reviews now, by the same gate as the web
  * (their current role, re-checked in the statement), within the token's
- * module scopes. Null when they are no longer an active member.
+ * module scopes. Null when they are no longer an active member. To approve,
+ * the token also needs the scope of the action's own direct tool
+ * (mcp-approval-scopes.ts): approving runs the action.
  */
-async function approvalReviewerSql(ctx: HumanToolContext, access: 'read' | 'write') {
+async function approvalReviewerSql(ctx: HumanToolContext, access: 'read' | 'write' | 'approve') {
   const reviewer = await currentActionReviewerSql({ id: ctx.user_id, org_id: ctx.org_id });
-  return reviewer ? and(reviewer, visibleModuleActionScopeSql(ctx.scopes, access))! : null;
+  if (!reviewer) return null;
+  return and(
+    reviewer,
+    visibleModuleActionScopeSql(ctx.scopes, access === 'read' ? 'read' : 'write'),
+    access === 'approve' ? mcpApprovableActionSql(ctx.scopes) : undefined,
+  )!;
 }
 
 /**
@@ -3928,7 +3937,7 @@ function approvalColumns(ctx: HumanToolContext) {
 async function ownApproval(
   ctx: HumanToolContext,
   actionId: string,
-  access: 'read' | 'write' = 'read',
+  access: 'read' | 'write' | 'approve' = 'read',
 ) {
   const reviewer = await approvalReviewerSql(ctx, access);
   if (!reviewer) return null;
@@ -4016,8 +4025,9 @@ async function decideApproval(
   decide: (actionId: string) => Promise<ToolResult>,
 ): Promise<ToolResult> {
   const actionId = args.action_id as string;
+  const access = toolName === 'approval_approve' ? 'approve' : 'write';
   try {
-    if (!(await ownApproval(ctx, actionId, 'write'))) return errorResult('Approval not found');
+    if (!(await ownApproval(ctx, actionId, access))) return errorResult('Approval not found');
     // Results are stored under the web-decision binding only; earlier stored
     // answers for the action are not replayed. An answer that says the
     // decision is still running is never stored, whatever the action's state.
@@ -4025,7 +4035,7 @@ async function decideApproval(
       bind: `web-decision:${actionId}`,
       store: async (answer) => !isExecutingAnswer(answer) && await isSettledDecision(ctx.org_id, actionId),
     });
-    if (!(await ownApproval(ctx, actionId, 'write'))) return errorResult('Approval not found');
+    if (!(await ownApproval(ctx, actionId, access))) return errorResult('Approval not found');
     return result;
   } catch (error) {
     // As the web's error boundary: the failure is logged, never returned.
@@ -4386,7 +4396,9 @@ function operationalHumanSchemas(): Array<Record<string, unknown>> {
     write('attention_resolve', 'Resolve Deft Attention', 'Clear an attention item without mutating its source object.', { attention_id: id('Attention item id'), resolution: { type: 'string' } }, ['attention_id']),
     read('approval_list', 'List Deft Approvals', 'List pending or historical approval actions assigned to the connected user.', { status: { type: 'string', enum: ['pending', 'approved', 'rejected', 'expired', 'all'] }, limit }),
     read('approval_get', 'Get Deft Approval', 'Read one approval assigned to the connected user, including exact action parameters.', { action_id: id('Approval action id') }, ['action_id']),
-    write('approval_approve', 'Approve Deft Action', 'Approve and execute one pending action assigned to the connected user through the canonical approval resolver. If the action then fails for good, the result is an error whose content is {"status":"failed","message","error"} (plus "code" for a typed refusal). If it fails in a way that can be retried, the result is not an error: {"status":"pending","retryable":true,"message","error"}; the action did not complete and can be approved again.', { action_id: id('Approval action id') }, ['action_id']),
+    // Approving runs the action, so clients ask the person before calling it.
+    { ...write('approval_approve', 'Approve Deft Action', 'Approve and execute one pending action assigned to the connected user through the canonical approval resolver. If the action then fails for good, the result is an error whose content is {"status":"failed","message","error"} (plus "code" for a typed refusal). If it fails in a way that can be retried, the result is not an error: {"status":"pending","retryable":true,"message","error"}; the action did not complete and can be approved again. A bulk import proposed with a personal token is approved in Deft, not here.', { action_id: id('Approval action id') }, ['action_id']),
+      annotations: { readOnlyHint: false, destructiveHint: true } },
     write('approval_reject', 'Reject Deft Action', 'Reject one pending action assigned to the connected user.', { action_id: id('Approval action id'), reason: { type: 'string' } }, ['action_id']),
     write('project_create', 'Create Deft Project', 'Create a project with fixed Deft workflow defaults.', { name: { type: 'string' }, prefix: { type: 'string', minLength: 2, maxLength: 6 }, description: { type: 'string' }, color: { type: 'string' }, icon: { type: 'string' }, lead_id: id('Optional member user id') }, ['name', 'prefix']),
     write('project_update', 'Update Deft Project', 'Update editable fields on an active project. Prefixes remain immutable.', { project_id: id('Project id'), name: { type: 'string' }, description: { type: ['string', 'null'] }, color: { type: ['string', 'null'] }, icon: { type: ['string', 'null'] }, lead_id: { type: ['string', 'null'] } }, ['project_id']),

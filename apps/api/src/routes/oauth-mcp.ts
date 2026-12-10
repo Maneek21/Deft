@@ -23,7 +23,12 @@ import {
 } from '../lib/oauth-mcp.js';
 import { isHttpsPublicUrl } from '../lib/public-url.js';
 import { enrichOAuthAuditActions } from '../lib/oauth-audit-receipts.js';
-import { oauthPublicGlobalLimiter, oauthPublicIpLimiter } from '../middleware/rate-limit.js';
+import {
+  oauthRegisterGlobalLimiter,
+  oauthRegisterIpLimiter,
+  oauthTokenGlobalLimiter,
+  oauthTokenIpLimiter,
+} from '../middleware/rate-limit.js';
 
 export const oauthWellKnownRoutes = new Hono();
 export const oauthPublicRoutes = new Hono();
@@ -33,12 +38,16 @@ const httpsMetadataUrl = z.string().max(2048).url().refine((value) => new URL(va
   message: 'Metadata URLs must use HTTPS',
 });
 
+// A redirect URI is kept exactly as sent: Zod's url() trims and drops some
+// characters, so isSafeRedirectUri and the exact match read the raw text.
+const redirectUri = z.string().min(1).max(2048);
+
 const dcrSchema = z.object({
   client_name: z.string().trim().min(1).max(160).default('Remote AI app'),
   application_type: z.enum(['native', 'web']).optional(),
   client_uri: httpsMetadataUrl.optional(),
   logo_uri: httpsMetadataUrl.optional(),
-  redirect_uris: z.array(z.string().max(2048).url()).min(1).max(20),
+  redirect_uris: z.array(redirectUri).min(1).max(20),
   grant_types: z.array(z.enum(['authorization_code', 'refresh_token'])).min(1).max(2).optional(),
   response_types: z.array(z.literal('code')).length(1).optional(),
   token_endpoint_auth_method: z.literal('none').optional(),
@@ -50,7 +59,7 @@ const tokenSchema = z.discriminatedUnion('grant_type', [
     grant_type: z.literal('authorization_code'),
     client_id: z.string().min(1).max(256),
     code: z.string().min(1).max(8192),
-    redirect_uri: z.string().max(2048).url(),
+    redirect_uri: redirectUri,
     code_verifier: z.string().min(16).max(256),
     resource: z.string().max(2048).url().optional(),
   }),
@@ -71,7 +80,7 @@ const revokeSchema = z.object({
 const authorizeSchema = z.object({
   response_type: z.string(),
   client_id: z.string().min(1),
-  redirect_uri: z.string().url(),
+  redirect_uri: redirectUri,
   scope: z.string().optional(),
   state: z.string().optional(),
   code_challenge: z.string().min(16),
@@ -100,7 +109,11 @@ oauthPublicRoutes.use('*', bodyLimit({
   maxSize: 64 * 1024,
   onError: (c) => c.json({ error: 'invalid_request', error_description: 'Request body is too large' }, 413),
 }));
-oauthPublicRoutes.use('*', oauthPublicGlobalLimiter, oauthPublicIpLimiter);
+// Apply per-IP before global on each endpoint group so one noisy IP cannot
+// burn the shared ceiling or affect another OAuth endpoint's bucket.
+oauthPublicRoutes.use('/register', oauthRegisterIpLimiter, oauthRegisterGlobalLimiter);
+oauthPublicRoutes.use('/token', oauthTokenIpLimiter, oauthTokenGlobalLimiter);
+oauthPublicRoutes.use('/revoke', oauthTokenIpLimiter, oauthTokenGlobalLimiter);
 
 oauthWellKnownRoutes.get('/oauth-protected-resource', (c) => {
   const urls = metadataUrls();
@@ -139,7 +152,7 @@ oauthPublicRoutes.post('/register', async (c) => {
     }
     const redirectUris = parsed.data.redirect_uris;
     if (redirectUris.some((uri) => !isSafeRedirectUri(uri))) {
-      return c.json({ error: 'invalid_redirect_uri', error_description: 'Redirect URIs must be HTTPS or localhost' }, 400);
+      return c.json({ error: 'invalid_redirect_uri', error_description: 'Redirect URIs must use https, or http on localhost, 127.0.0.1 or [::1], with no user name or fragment' }, 400);
     }
     const grantTypes = parsed.data.grant_types ?? ['authorization_code', 'refresh_token'];
     const responseTypes = parsed.data.response_types ?? ['code'];
