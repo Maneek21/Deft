@@ -199,12 +199,14 @@ async function visibleBefore(userId: string): Promise<string[]> {
   return sorted(rows.map((row) => row.id as string).filter((id) => moved.has(id)));
 }
 
-/** promotableNoteSql as it was before, over notes that moved. */
+/**
+ * promotableNoteSql as it was before, over notes that moved, without its
+ * chat arm: since lane SECFIX a note shared with a chat is its author's to
+ * publish, not every chat member's (lib/legacy-notes.ts promotableDocumentSql).
+ */
 async function promotableBefore(userId: string): Promise<string[]> {
   const { rows } = await c.query(`SELECT n.id FROM notes n WHERE n.org_id = $1 AND n.is_deleted = false AND (
-      n.user_id = $2 OR n.visibility = 'org'
-      OR (n.visibility = 'space' AND EXISTS (SELECT 1 FROM space_members sm JOIN spaces s ON s.id = sm.space_id
-        WHERE sm.space_id = n.visibility_space_id AND s.org_id = n.org_id AND sm.user_id = $2)))`, [org, userId]);
+      n.user_id = $2 OR n.visibility = 'org')`, [org, userId]);
   return sorted(rows.map((row) => row.id as string).filter((id) => moved.has(id)));
 }
 
@@ -249,7 +251,7 @@ test('the guest rule only narrows: a guest keeps own, shared and space notes and
   assert.deepEqual(now, sorted(rows.map((row) => row.id as string).filter((id) => moved.has(id))), 'exactly own, shared and space notes');
   const promotable = new Set(await promotableNow(guest));
   assert.equal(promotable.has(noteIds.orgNote), false, 'an org note is not promotable by a guest');
-  assert.equal(promotable.has(noteIds.spaceIn), true);
+  assert.equal(promotable.has(noteIds.spaceIn), false, 'a member\'s note shared with the guest\'s chat is not the guest\'s to publish');
   assert.equal(promotable.has(noteIds.guestOwnOrg), true);
 });
 

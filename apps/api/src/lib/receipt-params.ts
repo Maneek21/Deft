@@ -12,7 +12,9 @@ import {
 } from '@deft/shared/modules';
 import { sanitizeModuleActionParamsForHistory } from './module-service.js';
 import { createDocumentInputForStorage, storableRef } from './document-audience.js';
-import { draftOutcomeReferences, draftToolInputForStorage, editParamsWithSummarySize, isDraftTextAction } from './document-draft-params.js';
+import {
+  draftOutcomeReferences, draftToolInputForStorage, editParamsWithSummarySize, isDraftTextAction, noteToWikiParamsWithoutTitle,
+} from './document-draft-params.js';
 
 const MODULE_MUTATION_ACTIONS: ReadonlySet<string> = new Set(
   MODULE_OPERATION_NAMES.filter(
@@ -156,6 +158,10 @@ function withoutDocumentContent(action: string, paramsValue: unknown, resultValu
   if ((action === 'edit_document' || action === 'create_document') && paramsValue && typeof paramsValue === 'object' && !Array.isArray(paramsValue)) {
     return withoutDocumentToolText(action, paramsValue as Record<string, unknown>, resultValue);
   }
+  // A note_to_wiki card keeps its document's title for its requester's card.
+  // A receipt has other readers, so it names the document by its id only.
+  const withoutNoteTitle = noteToWikiParamsWithoutTitle(action, paramsValue);
+  if (withoutNoteTitle !== paramsValue) return withoutNoteTitle;
   if (!DOCUMENT_CONTENT_ACTIONS.has(action) || !paramsValue || typeof paramsValue !== 'object' || Array.isArray(paramsValue)) {
     return paramsValue;
   }

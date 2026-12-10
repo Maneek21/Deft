@@ -969,7 +969,7 @@ export const AGENT_TOOLS: Anthropic.Tool[] = [
   {
     name: 'note_to_wiki',
     description:
-      'Promote a note into a wiki page so it is durably searchable by every agent in the org. Creates a new wiki page seeded with the note\'s title + content; the original note stays put (this is a copy, not a move).',
+      'Publish a document (a note) to Knowledge for the whole workspace. Creates a new Knowledge page from the document\'s title and its content as it is now; everyone in the workspace can read the page, including guests and agents. The original document stays put (this is a copy, not a move). Works only for a document the requester created, or one in a drive open to the whole workspace, and always waits for the requester\'s approval.',
     input_schema: {
       type: 'object' as const,
       properties: {
