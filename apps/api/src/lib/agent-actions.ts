@@ -783,7 +783,7 @@ export async function claimModuleAgentAction(params: {
   });
 }
 
-function terminalModuleBulkCreateParams(
+export function terminalModuleBulkCreateParams(
   value: Record<string, unknown>,
   orgId: string,
   userId: string,
@@ -798,6 +798,7 @@ function terminalModuleBulkCreateParams(
     return {
       ...sanitizeModuleBulkCreateParamsForHistory(value),
       ...(retryOfActionId ? { [BULK_RETRY_OF_ACTION_ID_KEY]: retryOfActionId } : {}),
+      ...(trustedPrincipal ? { [HUMAN_MCP_PRINCIPAL_KEY]: trustedPrincipal } : {}),
     };
   }
   const input = normalizeAgentModuleBulkCreateParams(MODULE_RECORD_BULK_CREATE_ACTION, value);

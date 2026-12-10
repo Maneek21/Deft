@@ -1324,6 +1324,8 @@ async function expirePendingModuleActions(
   decision: 'approved' | 'auto_executed' | 'expired';
   result: ModuleMutationResult | null;
   reason: string;
+  /** A person's own bulk import, proposed with their personal MCP access. */
+  proposedByPerson: boolean;
 }>> {
   const pending = await executor
     .select({
@@ -1332,6 +1334,7 @@ async function expirePendingModuleActions(
       params: agentActions.params,
       user_id: agentActions.user_id,
       agent_employee_id: agentActions.agent_employee_id,
+      source: agentActions.source,
       approval_status: agentActions.approval_status,
       approved_by_user_id: agentActions.approved_by_user_id,
     })
@@ -1382,7 +1385,9 @@ async function expirePendingModuleActions(
     decision: 'approved' | 'auto_executed' | 'expired';
     result: ModuleMutationResult | null;
     reason: string;
+    proposedByPerson: boolean;
   }> = [];
+  const { hasHumanMcpBulkProvenance } = await import('./module-record-bulk-create.js');
   for (const action of pending) {
     const params = action.params as Record<string, unknown>;
     const belongsToInstallation = action.action === 'module_record_create'
@@ -1414,6 +1419,12 @@ async function expirePendingModuleActions(
         }))).digest('hex')}`,
       }
       : sanitizeModuleActionParamsForHistory(action.action, params);
+    // A person's own import keeps naming that person (kind and client only).
+    const proposedByPerson = hasHumanMcpBulkProvenance(action);
+    if (proposedByPerson) {
+      const { client_id: clientId } = params.__deft_human_mcp_principal as { client_id: string };
+      terminalParams.__deft_human_mcp_principal = { kind: 'human_mcp_v1', client_id: clientId };
+    }
     if (action.action !== 'module_record_bulk_create' && typeof params.idempotency_key === 'string') {
       const digestActor = action.agent_employee_id
         ? employeeModuleActor({
@@ -1484,6 +1495,7 @@ async function expirePendingModuleActions(
             decision: action.approved_by_user_id ? 'approved' : 'auto_executed',
             result: committed.mutation,
             reason: 'Recovered an app record change that was already saved when access was turned off',
+            proposedByPerson,
           });
         }
         continue;
@@ -1525,6 +1537,7 @@ async function expirePendingModuleActions(
         decision: 'expired',
         result: null,
         reason,
+        proposedByPerson,
       });
     }
   }
@@ -2809,7 +2822,7 @@ export async function updateModuleInstallation(
         actionId: expired.id,
         orgId: actor.org_id,
         employeeId: expired.employeeId,
-        proposer: expired.employeeId ? 'employee' : 'defty',
+        proposer: expired.proposedByPerson ? 'user' : expired.employeeId ? 'employee' : 'defty',
         proposerId: expired.employeeId ?? expired.userId,
         approverId: expired.decision === 'approved'
           ? expired.approverId

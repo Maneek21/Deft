@@ -88,8 +88,8 @@ import {
   durableAgentActionResultHistoryText,
 } from '../lib/agent-tool-result.js';
 import {
+  bulkCreateHistoryParamsForRow,
   isModuleRecordBulkCreateAction,
-  sanitizeModuleBulkCreateParamsForHistory,
 } from '../lib/module-record-bulk-create.js';
 import {
   sanitizeWorkspacePlanImportParams,
@@ -1805,7 +1805,7 @@ export async function rejectActionAsReviewer(
     : isModuleWriteActionName(action.action)
       ? sanitizeModuleActionParamsForReceipt(action.action, action.params)
       : isModuleRecordBulkCreateAction(action.action)
-        ? sanitizeModuleBulkCreateParamsForHistory(action.params)
+        ? bulkCreateHistoryParamsForRow(action)
         : action.action === WORKSPACE_PLAN_IMPORT_ACTION
           ? sanitizeWorkspacePlanImportParams(action.params)
           : action.action === DOCUMENT_SEND_ACTION
