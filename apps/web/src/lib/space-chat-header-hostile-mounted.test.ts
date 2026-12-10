@@ -400,6 +400,34 @@ test('R5: after /mute then /unmute keep Direct mentions only, a failed choice ro
   } finally { await browser.close(); }
 });
 
+// Review r6: going back to a space must not replace what was confirmed since the space list was fetched.
+test('R6: after a switch away and back, a failed choice rolls back to the Mute confirmed while away, not the older list', async () => {
+  const { browser, page, errors } = await mountedChat();
+  try {
+    await waitLevel(page, 'mentions');
+    await page.evaluate(() => { (window as any).__fixture.hold = true; });
+    await page.getByRole('button', { name: 'Run /mute', exact: true }).click();
+    await settled(page, 1);
+    await page.getByRole('button', { name: 'Visit Birch DM', exact: true }).click();
+    await page.getByRole('heading', { name: 'Nori Reed', exact: true }).waitFor();
+    await page.getByRole('combobox').selectOption('all');
+    await release(page, 0);
+    await settled(page, 2);
+    // Cedar's Mute is saved; the DM's save is still held, so the space list has not been fetched again.
+    await page.getByRole('button', { name: 'Visit Cedar', exact: true }).click();
+    await page.getByRole('heading', { name: 'cedar-room', exact: true }).waitFor();
+    await waitLevel(page, 'nothing');
+    await page.getByRole('combobox').selectOption('all');
+    await page.evaluate(() => { (window as any).__fixture.offline = true; });
+    await release(page, 1);
+    await page.getByText(/Couldn.t change alerts/).waitFor();
+    await waitLevel(page, 'nothing');
+    assert.equal(await page.getByRole('combobox').getAttribute('aria-label'), 'Channel alerts: Mute');
+    assert.deepEqual(await page.evaluate(() => (window as any).__snapshot().map((s: any) => [s.notification_level, s.is_muted])), [['mentions', true], ['all', false]]);
+    assert.deepEqual(errors, []);
+  } finally { await browser.close(); }
+});
+
 test('R4/R5: /unmute chosen after an in-flight Mute picker save remains the final persisted choice', async () => {
   const { browser, page, errors } = await mountedChat();
   try {
