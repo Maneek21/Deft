@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
-import { ACTIVE_WINDOW_MS, ACTIVITY_EVENTS, CHAT_SHOWN_EVENT, announceShown, createActivityFilter, createLiveReader, newestShown, pageIsBeingRead, shownFor } from './chat-read-while-open';
+import { ACTIVE_WINDOW_MS, ACTIVITY_EVENTS, CHAT_SHOWN_EVENT, announceShown, createActivityFilter, createLiveReader, newestShown, pageIsBeingRead, roomListHidden, setRoomListHidden, shownFor } from './chat-read-while-open';
 
 function harness(openAt: string | null = 'design') {
   const page = { visibilityState: 'visible', focused: true, open: openAt as string | null, hasFocus() { return this.focused; } };
@@ -235,4 +235,37 @@ test('messages in the same millisecond are all read up to, whatever order they w
   reader.arrived('design', 'B', sameMillisecond);
   reader.interacted();
   assert.deepEqual(throughs, ['design:B', 'design:A'], 'both sent: the server keeps whichever is really last');
+});
+
+test('a room on its Docs tab reads nothing; what arrived is read once the person is back on its Chat tab', () => {
+  const page = { visibilityState: 'visible', hasFocus: () => true };
+  const throughs: string[] = [];
+  // The layout's open chat: the room in the URL, unless its message list is hidden.
+  const open = () => (roomListHidden('design') ? null : 'design');
+  const reader = createLiveReader((key, through) => { throughs.push(`${key}:${through}`); }, () => page, open, {
+    timers: { setTimeout: () => ({}), clearTimeout: () => undefined },
+  });
+  try {
+    setRoomListHidden('design', true);
+    reader.arrived('design', 'm1');
+    reader.interacted(); // browsing the documents
+    assert.deepEqual(throughs, [], 'the message list is out of sight');
+    setRoomListHidden('design', false);
+    reader.interacted(); // the click on the Chat tab
+    assert.deepEqual(throughs, ['design:m1']);
+  } finally {
+    setRoomListHidden('design', false);
+    reader.dispose();
+  }
+});
+
+test('the room says when its Docs tab hides the messages, and the layout reader leaves such a room unread', () => {
+  setRoomListHidden('ops', true);
+  assert.equal(roomListHidden('ops'), true);
+  setRoomListHidden('ops', false);
+  assert.equal(roomListHidden('ops'), false);
+  assert.match(readFileSync(new URL('../components/space-chat.tsx', import.meta.url), 'utf8'),
+    /useEffect\(\(\) => \{\s+setRoomListHidden\(spaceId, activeTab === 'docs'\);\s+return \(\) => setRoomListHidden\(spaceId, false\);\s+\}, \[spaceId, activeTab\]\);/);
+  assert.match(readFileSync(new URL('../app/(app)/layout.tsx', import.meta.url), 'utf8'),
+    /return spaceId && !roomListHidden\(spaceId\) \? spaceId : null;/);
 });

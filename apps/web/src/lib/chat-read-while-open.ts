@@ -176,3 +176,21 @@ export function shownFor(event: Event, kind: ChatShown['kind']): ChatShown | nul
   const detail = (event as CustomEvent<ChatShown | undefined>).detail;
   return detail && detail.kind === kind && typeof detail.key === 'string' && typeof detail.messageId === 'string' ? detail : null;
 }
+
+/**
+ * A room can stay open with its messages out of sight: its Docs tab replaces
+ * the message list without leaving /chat. Nothing arriving there is on screen,
+ * so the live reader treats such a room as not open. What arrives meanwhile
+ * waits, and is read when the person is back on the Chat tab (their click on it
+ * is an interaction).
+ */
+const roomsWithListHidden = new Set<string>();
+
+export function setRoomListHidden(spaceId: string, hidden: boolean) {
+  if (hidden) roomsWithListHidden.add(spaceId);
+  else roomsWithListHidden.delete(spaceId);
+}
+
+export function roomListHidden(spaceId: string): boolean {
+  return roomsWithListHidden.has(spaceId);
+}
