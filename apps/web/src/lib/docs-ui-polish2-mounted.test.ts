@@ -173,6 +173,22 @@ test('#769 r1: in a narrow desktop pane the header with the level picker clips n
       assert.ok(pick.width > 0 && pick.x + pick.width <= row.right + 0.5, `${theme}: the picker is inside the header (${JSON.stringify(pick)})`);
       assert.equal(await picker.inputValue(), 'mentions');
       assert.equal(Math.round((await tab.locator('[data-chat-header]').boundingBox())!.height), 48, `${theme}: still one 48 px row`);
+      // Review r2: no control may sit over another (the picker gives way; the pills beside it keep their room).
+      const overlaps = await tab.locator('[data-chat-header]').evaluate((header: HTMLElement) => {
+        const boxes = [...header.querySelectorAll('button, label, [role="tab"]')]
+          .map((el) => ({ name: (el.getAttribute('aria-label') || el.getAttribute('title') || el.textContent || '').trim(), r: el.getBoundingClientRect() }))
+          .filter(({ r }) => r.width > 0 && r.height > 0);
+        const hits: string[] = [];
+        for (let i = 0; i < boxes.length; i++) for (let j = i + 1; j < boxes.length; j++) {
+          const a = boxes[i].r, b = boxes[j].r;
+          const w = Math.min(a.right, b.right) - Math.max(a.left, b.left), h = Math.min(a.bottom, b.bottom) - Math.max(a.top, b.top);
+          if (w > 0.5 && h > 0.5) hits.push(`${boxes[i].name} / ${boxes[j].name}`);
+        }
+        return hits;
+      });
+      assert.deepEqual(overlaps, [], `${theme}: no control overlaps another`);
+      // The picker keeps room for its bell and its arrow.
+      assert.ok(pick.width >= 20, `${theme}: the picker is not squeezed away (${JSON.stringify(pick)})`);
       assert.deepEqual(errors, []);
       await desktop.close();
     }
