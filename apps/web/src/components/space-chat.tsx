@@ -49,6 +49,7 @@ import {
 } from 'lucide-react';
 import { formatMessageTime, formatDayLabel, isSameDay, formatTimeWithSenderZone } from '@/lib/time';
 import { SpaceChatHeader, type NotifyLevel } from './space-chat-header';
+import { serialWrites } from '@/lib/serial-writes';
 import { EmojiPicker } from './emoji-picker';
 import { FileDropZone, useFileUpload, UploadProgress } from './file-upload';
 import { Lightbox } from './lightbox';
@@ -633,6 +634,8 @@ export function SpaceChat({
   const [profileCard, setProfileCard] = useState<{ userId: string; rect: { top: number; left: number; bottom: number } } | null>(null);
   const [isMuted, setIsMuted] = useState(false);
   const [notifyLevel, setNotifyLevel] = useState<NotifyLevel>('all');
+  // Level changes save one at a time, so quick changes keep the last one (#769).
+  const [saveLevel] = useState(() => serialWrites());
   // Mirror mute state to the slash-menu's chat-mute-toggle command so its
   // label + dispatched action match what the user actually expects.
   useEffect(() => { setCurrentSpaceMuted(isMuted); }, [isMuted]);
@@ -1519,7 +1522,7 @@ export function SpaceChat({
               setNotifyLevel(level);
               setIsMuted(level === 'nothing');
               // "nothing" mutes the channel (is_muted), as PATCH /mute does.
-              void api.patch(`/api/spaces/${spaceId}/notification-level`, { level }).catch(() => undefined).then(() => refreshSpaces());
+              saveLevel(() => api.patch(`/api/spaces/${spaceId}/notification-level`, { level }), refreshSpaces);
             }}
             huddle={HUDDLES_ENABLED ? (() => {
               const inThisHuddle = huddleSpaceId === spaceId;

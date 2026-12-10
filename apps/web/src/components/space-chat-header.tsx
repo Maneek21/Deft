@@ -114,7 +114,8 @@ export function SpaceChatHeader({
         <div className="hidden flex-1 md:block" />
 
         {/* Pins, members and the notification level: desktop only; on a phone they are in "More". */}
-        <div data-desktop-actions="" className="hidden flex-shrink-0 items-center gap-1.5 md:flex">
+        {/* It may shrink: in a narrow pane the level picker gives way (#769). */}
+        <div data-desktop-actions="" className="hidden min-w-0 items-center gap-1.5 md:flex">
           {pinCount > 0 && (
             <button className="deft-pill items-center gap-1"
               style={{ color: 'var(--on-surface-variant)' }}
@@ -136,14 +137,15 @@ export function SpaceChatHeader({
           </button>
 
           {/* Notification level */}
+          {/* .deft-pill does not shrink (flex: 0 0 auto, outside the Tailwind layers), so the style lets this one. */}
           <label data-muted={isMuted ? 'true' : undefined} className="deft-pill items-center gap-1"
-            style={{ color: isMuted ? 'var(--status-red)' : 'var(--on-surface-variant)' }}>
+            style={{ color: isMuted ? 'var(--status-red)' : 'var(--on-surface-variant)', flex: '0 1 auto', minWidth: 0 }}>
             {isMuted ? <BellOff size={14} strokeWidth={1.5} /> : <Bell size={14} strokeWidth={1.5} />}
             <select
               aria-label={`Notifications for ${isDm ? name : `#${name}`}`}
               value={notifyLevel}
               onChange={(event) => onNotifyLevel(event.target.value as NotifyLevel)}
-              className="bg-transparent text-xs outline-none"
+              className="min-w-0 truncate bg-transparent text-xs outline-none"
             >
               {NOTIFY_LEVELS.map(([level, label]) => <option key={level} value={level}>{label}</option>)}
             </select>
