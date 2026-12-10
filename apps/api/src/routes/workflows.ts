@@ -5,15 +5,13 @@ import { db } from '../lib/db.js';
 import { projects, tasks, workflowRules, workflowRuns } from '@deft/db/schema';
 import { taskHiddenFromGuestSql, visibleTaskCondition } from '../lib/task-visibility.js';
 import { peopleViewer } from '../lib/people-visibility.js';
+import { requireOrgAdmin } from '../lib/org-admin-guard.js';
 
-// A workspace rule acts on every task (it can assign one to its author, who
-// would then read it), so a guest, who sees only the tasks of their projects
-// (lib/task-visibility.ts), cannot create, change or delete one. The role is
-// read from org_members, not the session.
-async function guestRefusal(orgId: string, userId: string): Promise<Response | null> {
-  if (!(await peopleViewer(orgId, userId)).guest) return null;
-  return Response.json({ error: 'A guest cannot manage workflow rules', code: 'FORBIDDEN' }, { status: 403 });
-}
+// A workspace rule acts on every task in the workspace: it can comment as
+// whoever changes a task, assign a task to anyone and notify anyone. So only
+// an owner or admin creates, changes or deletes one (requireOrgAdmin, first
+// in each write below; the role is the live one the session check reads from
+// org_members). Members still read the rules and their runs.
 
 export const workflowRoutes = new Hono();
 
@@ -64,8 +62,8 @@ function validateActionConfig(actionType: string, actionConfig: unknown): string
 // GET /api/workflows — list all rules for org
 workflowRoutes.get('/', async (c) => {
   const user = c.get('user');
-  // A guest, who cannot manage rules (guestRefusal), is not shown the
-  // workspace's rules either; members, admins and owners are.
+  // A guest is not shown the workspace's rules; members, admins and owners
+  // are. Only an owner or admin changes them (requireOrgAdmin, below).
   if ((await peopleViewer(user.org_id, user.id)).guest) return c.json([]);
 
   const rules = await db.select()
@@ -78,9 +76,9 @@ workflowRoutes.get('/', async (c) => {
 
 // POST /api/workflows — create rule
 workflowRoutes.post('/', async (c) => {
-  const user = c.get('user');
-  const refused = await guestRefusal(user.org_id, user.id);
+  const refused = requireOrgAdmin(c);
   if (refused) return refused;
+  const user = c.get('user');
   const body = await c.req.json();
   const { name, trigger_type, trigger_config, action_type, action_config, is_active } = body;
 
@@ -111,9 +109,9 @@ workflowRoutes.post('/', async (c) => {
 
 // PATCH /api/workflows/:id — update rule
 workflowRoutes.patch('/:id', async (c) => {
-  const user = c.get('user');
-  const refused = await guestRefusal(user.org_id, user.id);
+  const refused = requireOrgAdmin(c);
   if (refused) return refused;
+  const user = c.get('user');
   const id = c.req.param('id');
   const body = await c.req.json();
   const { name, trigger_type, trigger_config, action_type, action_config, is_active } = body;
@@ -158,9 +156,9 @@ workflowRoutes.patch('/:id', async (c) => {
 
 // DELETE /api/workflows/:id — delete rule
 workflowRoutes.delete('/:id', async (c) => {
-  const user = c.get('user');
-  const refused = await guestRefusal(user.org_id, user.id);
+  const refused = requireOrgAdmin(c);
   if (refused) return refused;
+  const user = c.get('user');
   const id = c.req.param('id');
 
   // Verify ownership FIRST
