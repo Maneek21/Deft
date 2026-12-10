@@ -18,7 +18,7 @@ const file = (over: Partial<HomeFileDto>): HomeFileDto => ({
 
 test('a document and a file become items with their own page, type and edit time', () => {
   assert.deepEqual(documentItem(doc({ title: '', last_edited_at: '2026-12-07T11:00:00.000Z' })), {
-    kind: 'document', id: 'd1', title: 'Untitled', icon: null, driveId: 'drive1', href: '/d/d1', typeLabel: 'Doc',
+    kind: 'document', id: 'd1', title: 'Untitled', icon: null, driveId: 'drive1', href: '/d/d1', typeLabel: 'Doc', documentKind: 'document',
     editedAt: '2026-12-07T11:00:00.000Z', favoritedAt: null,
   });
   const item = fileItem(file({ id: 'f 1', favorited_at: '2026-12-07T12:00:00.000Z' }));
@@ -53,6 +53,28 @@ test('recent: newest edit first across both, at most the limit', () => {
   assert.deepEqual(mergeRecent(docs, files, 2).map((item) => item.id), ['b', 'c']);
   // A time that doesn't parse sorts last rather than breaking the order.
   assert.deepEqual(mergeRecent([doc({ id: 'bad', last_edited_at: 'not a time' }), ...docs], []).map((item) => item.id), ['b', 'a', 'bad']);
+});
+
+test('a spreadsheet is a "Sheet", not a "Doc", and opens on its own page like any document', () => {
+  const sheet = documentItem(doc({ id: 's1', title: 'Budget', kind: 'spreadsheet' }));
+  assert.equal(sheet.typeLabel, 'Sheet');
+  assert.equal(sheet.documentKind, 'spreadsheet');
+  assert.equal(sheet.kind, 'document');
+  assert.equal(sheet.href, '/d/s1');
+  assert.equal(documentItem(doc({ kind: 'document' })).typeLabel, 'Doc');
+  assert.equal(documentItem(doc({ kind: 'document' })).documentKind, 'document');
+  // An answer without a kind (an older API) reads as a document, as before.
+  assert.equal(documentItem(doc({})).typeLabel, 'Doc');
+  assert.equal(documentItem(doc({})).documentKind, 'document');
+  // Favourites label it the same way.
+  assert.equal(mergeFavorites([doc({ id: 's1', kind: 'spreadsheet', favorited_at: '2026-12-05T00:00:00.000Z' })], [])[0].typeLabel, 'Sheet');
+});
+
+test('a spreadsheet stays in "All types" and "Documents", and never in "Files"', () => {
+  const items = mergeRecent([doc({ id: 'd' }), doc({ id: 's', kind: 'spreadsheet' })], [file({})]);
+  assert.deepEqual(filterItems(items, 'all').map((item) => `${item.id}:${item.typeLabel}`).sort(), ['d:Doc', 'f1:PDF', 's:Sheet']);
+  assert.deepEqual(filterItems(items, 'documents').map((item) => item.id).sort(), ['d', 's']);
+  assert.deepEqual(filterItems(items, 'files').map((item) => item.id), ['f1']);
 });
 
 test('the type filter keeps documents or files', () => {
