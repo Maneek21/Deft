@@ -32,6 +32,7 @@ import { refreshAgentHighlights } from '@/lib/editor/agent-highlights';
 import { setSuggestionPreview, type SuggestionPreviewModel } from '@/lib/editor/suggestion-preview';
 import { commentHighlightsKey, commentHighlightsPlugin, setCommentHighlights } from '@/lib/editor/comment-highlights';
 import type { CommentDraft, CommentHighlight } from '@/lib/document-comments';
+import { fillReadOnlyLater } from '@/lib/document-read-only-fill';
 import type { BlockAuthor } from '@/lib/document-authorship';
 import { AuthorshipHover, CommentButton } from './document-editor-overlays';
 
@@ -254,11 +255,8 @@ export function DocumentReadOnly({ content }: { content: JSONContent | null | un
   }, [extensions]);
   useEffect(() => {
     if (!editor || !content) return;
-    try {
-      editor.commands.setContent(content, { emitUpdate: false });
-    } catch {
-      editor.commands.clearContent(false);
-    }
+    // One microtask later, not inside React's commit; cancelled if the page unmounts or the document changes first.
+    return fillReadOnlyLater(editor, content);
   }, [editor, content]);
   return <div className="min-w-0"><EditorContent editor={editor} /></div>;
 }
