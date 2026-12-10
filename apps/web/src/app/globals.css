@@ -10,6 +10,19 @@
    ═══════════════════════════════════════════════════════════════ */
 
 :root {
+  --diff-ins-fg: #8FE3B4;
+  --diff-ins-bg: rgba(48,164,108,0.16);
+  --diff-del-fg: #FFB4AB;
+  --diff-del-bg: rgba(229,72,77,0.14);
+  --conflict-fg: #F9BD45;
+  --agent-edit-bg: rgba(200,191,255,0.16);
+  --agent-edit-bar: #C8BFFF;
+  --agent-edit-label-fg: #C8BFFF;
+  --agent-edit-label-bg: rgba(200,191,255,0.14);
+  --callout-info: var(--primary);
+  --callout-warn: var(--status-amber);
+  --callout-error: var(--danger);
+
   /* ── Surface Hierarchy ("No-Line Rule") ────────────────────── */
   --surface-lowest: #0E0E10;
   --surface-dim: #131315;
@@ -30,6 +43,7 @@
 
   /* ── Primary — Muted Violet ────────────────────────────────── */
   --primary: #C8BFFF;
+  /* As on master (164). White text does not sit on this: a fill under white text is --accent-fill. */
   --primary-container: #9080FA;
   --primary-fixed: #E5DEFF;
   --primary-fixed-dim: #C8BFFF;
@@ -92,6 +106,8 @@
   --text-secondary: var(--on-surface-variant);
   --text-tertiary: var(--outline);
   --text-inverse: var(--on-primary-container);
+  /* As on master (164): the accent is --primary-container in both themes, #9080FA here (5.88:1 as text on
+     --surface). A fill under white text uses --accent-fill (164 P11), never this. */
   --accent: var(--primary-container);
   --accent-light: var(--accent-subtle);
   --accent-hover: #9D8FF7;
@@ -99,7 +115,7 @@
      white. --accent stays as is; it is also text on dark surfaces (164 P11). */
   --accent-fill: #6756E0;
   --accent-muted: rgba(144, 128, 250, 0.15);
-  --accent-subtle: rgba(144, 128, 250, 0.15);
+  --accent-subtle: rgba(144, 128, 250, 0.12); /* V21: the accent text on it 4.39 -> 4.60:1 */
   --muted: var(--outline);
   --card-bg: var(--surface-container);
   --surface-alias: var(--surface-container-low);
@@ -121,6 +137,9 @@
   --sidebar-active: var(--bg-active);
   --hover-tint: var(--bg-hover);
   --danger: var(--status-red);
+  /* V21 follow-up: a red fill under white text (count badges, delete buttons): 4.74:1. --danger stays the
+     red for text, which needs the lighter #E5484D on dark surfaces. */
+  --danger-fill: #D93036;
   --danger-subtle: rgba(229,72,77,0.12);
   --warning: var(--status-amber);
   --warning-subtle: rgba(245,166,35,0.14);
@@ -137,6 +156,16 @@
 
 /* ── Light mode — minimal override ───────────────────────────── */
 .light {
+  --diff-ins-fg: #0E6B42;
+  --diff-ins-bg: rgba(22,131,86,0.10);
+  --diff-del-fg: #A3221B;
+  --diff-del-bg: rgba(179,38,30,0.08);
+  --conflict-fg: #8A5A00;
+  --agent-edit-bg: rgba(106,89,224,0.10);
+  --agent-edit-bar: #6A59E0;
+  --agent-edit-label-fg: #5B49D6;
+  --agent-edit-label-bg: rgba(106,89,224,0.12);
+
   --surface-lowest: #FBFBFC;
   --surface-dim: #F6F6F8;
   --surface: #FFFFFF;
@@ -149,11 +178,14 @@
   --on-surface: #1C1C1E;
   --on-surface-variant: #555560;
   --error: #B3261E;
-  --outline: #7E7E8A;
+  --outline: #686873; /* V21: was #7E7E8A (3.56-4.01:1) */
   --outline-variant: #D5D5DD;
-  --primary: #6A59E0;
+  /* V21: --primary was #6A59E0 (selected nav 4.16:1). --primary-container is as on master (164); a fill under
+     white text is --accent-fill. */
+  --primary: #5F4EDB;
   --primary-container: #7C6BF0;
   --on-primary-container: #FFFFFF;
+  --accent: var(--primary-container);
   --ghost-border: rgba(20,20,30,0.08);
   --border-strong: rgba(20,20,30,0.14);
   --glass-bg: rgba(255, 255, 255, 0.84);
@@ -167,8 +199,9 @@
   --bg-hover: rgba(20,20,30,0.045);
   --bg-active: rgba(124, 107, 240, 0.12);
   --hover-tint: var(--bg-hover);
+  --status-red: #D93036; /* V21: white on #E5484D is 3.91:1 */
   --status-amber: #B77900;
-  --status-green: #168356;
+  --status-green: #12704A; /* V21: was #168356 ("Online" 3.72:1) */
   --status-orange: #C45A08;
   --status-purple: #6B4EDB;
   --status-yellow: #A16207;
@@ -289,7 +322,8 @@ div.pinned-dropdown-item + div.pinned-dropdown-item {
 /* ── Focus — sharp precision ring ────────────────────────────── */
 input:focus, textarea:focus {
   outline: none;
-  box-shadow: 0 0 0 2px rgba(144, 128, 250, 0.3) !important;
+  /* DOCS-UI verify2 V21: a solid ring (3:1 on every surface); rgba(144,128,250,.3) was 1.61 dark, 1.33 light. */
+  box-shadow: 0 0 0 2px var(--primary-container) !important;
 }
 
 :where(button, a, input, textarea, select, [role="button"], [role="tab"], [tabindex]):focus-visible {
@@ -335,6 +369,11 @@ input:focus, textarea:focus {
   border-color: transparent;
 }
 
+/* V21 re-review: the hover fade (opacity .88) would composite the white text and the fill against the page and drop
+   the active pill below 4.5:1 (4.24 dark, 4.44 light), so the active pill keeps full opacity on hover. */
+.deft-pill[data-active="true"]:hover,
+.deft-pill-active:hover { opacity: 1; }
+
 .deft-pill-icon {
   width: 2.25rem;
   min-width: 2.25rem;
@@ -348,7 +387,53 @@ input:focus, textarea:focus {
   background: var(--surface-container);
 }
 
+/* DOCS-UI polish3 P18: a change list (the phone review sheet, the approval card) on touch. The checkbox's 44 px target
+   has 13 px of slack each side of its 18 px box; the target reaches 13 px into the padding on its left, so the box lines
+   up with the text around it instead of sitting behind a gutter, and the comfortable row's left padding is 8 px. Unlayered,
+   so it wins over the row's padding utilities. A fine pointer above 720 px keeps the desktop layout. */
+@media (pointer: coarse), (max-width: 720px) {
+  .deft-change-check { margin-left: -13px; }
+  .deft-change-row[data-density="comfortable"] { padding-left: 8px; }
+}
+
 @layer components {
+.deft-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: .375rem;
+  min-height: 36px;
+  padding: 0 .8rem;
+  border-radius: 10px;
+  font-size: 13px;
+  font-weight: 500;
+  border: 1px solid transparent;
+  white-space: nowrap;
+}
+.deft-btn-sm { min-height: 30px; }
+.deft-btn-primary { background: var(--accent-fill); color: var(--on-primary-container); font-weight: 600; }
+.deft-btn-secondary { background: var(--surface-container-high); border-color: var(--outline-variant); color: var(--on-surface); }
+.deft-btn-ghost { background: transparent; color: var(--on-surface-variant); }
+.deft-btn-danger { color: var(--danger); }
+.deft-btn:disabled, .deft-btn[aria-disabled="true"] { opacity: .5; cursor: not-allowed; }
+.deft-control-sm { min-height: 32px; min-width: 32px; }
+.deft-control-md { min-height: 36px; min-width: 36px; }
+.deft-control-lg { min-height: 40px; min-width: 40px; }
+/* Accessibility floor must win over utilities and desktop size modifiers. */
+@media (pointer: coarse), (max-width: 720px) {
+  .deft-btn, .deft-control, .deft-icon-button, .deft-pill {
+    min-height: 44px !important;
+    min-width: 44px !important;
+  }
+  /* A row's main link (DOCS-UI verify V20): on touch the whole row (position: relative) is its target. The row's
+     other buttons sit above it (position: relative; z-index: 1). On a fine pointer only the link's text is. */
+  .deft-row-link::after {
+    content: '';
+    position: absolute;
+    inset: 0;
+  }
+}
+
 .deft-icon-button {
   display: inline-flex;
   min-width: 2.5rem;
@@ -438,6 +523,13 @@ input:focus, textarea:focus {
   content: attr(data-placeholder);
   float: left; color: var(--outline); pointer-events: none; height: 0;
 }
+/* DOCS-UI polish3 P14: the chat composer's placeholder stays on one line and ends in an ellipsis (with a long channel
+   name it wrapped, and the composer box cut its second line in half). Out of flow, so the caret keeps its place. */
+.deft-composer-editor { position: relative; }
+.deft-composer-editor p.is-empty::before {
+  position: absolute; left: 0; right: 0; float: none; height: auto;
+  white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+}
 .deft-editor strong { font-weight: 600; }
 .deft-editor em { font-style: italic; }
 .deft-editor s { text-decoration: line-through; }
@@ -477,6 +569,119 @@ input:focus, textarea:focus {
 .deft-editor hr { border: none; border-top: 1px solid var(--outline-variant); margin: 16px 0; }
 .deft-notes-editor { font-size: 0.9375rem; line-height: 1.75; min-height: 160px; }
 .deft-notes-editor p + p { margin-top: 8px; }
+
+/* ── Agent-edit highlight (design 3.7; lib/editor/agent-highlights.ts). Declared before the suggestion classes, which
+   have the same specificity, so a suggestion under review draws over it on the same block. ── */
+.deft-agent-edit {
+  background-color: var(--agent-edit-bg);
+  box-shadow: -3px 0 0 var(--agent-edit-bar);
+  border-radius: 2px;
+  transition: background-color 0.6s ease;
+}
+/* DOCS-UI polish2 r2 (review I1): the blocks of one run (one label: the same latest edit and count) read as one group.
+   No margin inside the run, so the tint and bar have no gap; padding keeps the text's spacing. The run's own label and
+   margins set the next run apart. */
+.deft-agent-edit[data-agent-run="start"],
+.deft-agent-edit[data-agent-run="middle"] {
+  margin-bottom: 0;
+  border-bottom-left-radius: 0;
+  border-bottom-right-radius: 0;
+}
+.deft-agent-edit[data-agent-run="middle"],
+.deft-agent-edit[data-agent-run="end"] {
+  margin-top: 0;
+  padding-top: 4px;
+  border-top-left-radius: 0;
+  border-top-right-radius: 0;
+}
+/* DOCS-UI polish3 P15: highlighted text is inset 10 px from the bar. The tint reaches 10 px out into the page's margin
+   (negative margin, the same padding back), so the text stays where it is when a highlight comes or goes. Paragraphs
+   and headings only: lists and quotes already inset their text. */
+.deft-editor .deft-agent-edit:is(p, h1, h2, h3) {
+  margin-left: -10px;
+  margin-right: -10px;
+  padding-left: 10px;
+  padding-right: 10px;
+}
+/* Polish2's deferred minor: inside a run a heading lost its top margin. Its own spacing moves inside the run's tint as
+   padding (the .deft-editor h1/h2/h3 margins), so the run stays gapless and the heading keeps its spacing. A paragraph
+   right after a heading takes no extra padding: the heading's bottom spacing is the gap, as outside a run. */
+.deft-editor h1.deft-agent-edit:is([data-agent-run="middle"], [data-agent-run="end"]) { padding-top: 16px; }
+.deft-editor h2.deft-agent-edit:is([data-agent-run="middle"], [data-agent-run="end"]) { padding-top: 12px; }
+.deft-editor h3.deft-agent-edit:is([data-agent-run="middle"], [data-agent-run="end"]) { padding-top: 10px; }
+.deft-editor h1.deft-agent-edit:is([data-agent-run="start"], [data-agent-run="middle"]) { padding-bottom: 8px; }
+.deft-editor h2.deft-agent-edit:is([data-agent-run="start"], [data-agent-run="middle"]) { padding-bottom: 6px; }
+.deft-editor h3.deft-agent-edit:is([data-agent-run="start"], [data-agent-run="middle"]) { padding-bottom: 4px; }
+.deft-editor :is(h1, h2, h3).deft-agent-edit:is([data-agent-run="start"], [data-agent-run="middle"]) + p.deft-agent-edit { padding-top: 0; }
+/* Polish3 r1 (review M2): heading after heading. Outside a run their margins collapse to the larger, which is always the
+   next heading's top margin; padding doesn't collapse, so the first heading drops its bottom padding there. */
+.deft-editor :is(h1, h2, h3).deft-agent-edit:is([data-agent-run="start"], [data-agent-run="middle"]):has(+ :is(h1, h2, h3).deft-agent-edit) { padding-bottom: 0; }
+
+/* ── Suggested edit shown in place (DOCS-UI U5, design 3.8; lib/editor/suggestion-preview.ts) ── */
+.deft-sg-old,
+.deft-sg-removed {
+  color: var(--diff-del-fg);
+  background: var(--diff-del-bg);
+  text-decoration: line-through;
+  text-decoration-color: var(--diff-del-fg);
+  box-shadow: -3px 0 0 var(--diff-del-fg);
+}
+.deft-sg-old--keep { text-decoration: none; }
+.deft-sg-conflict { box-shadow: -3px 0 0 var(--conflict-fg); }
+.deft-sg-new {
+  color: var(--diff-ins-fg);
+  background: var(--diff-ins-bg);
+  box-shadow: -3px 0 0 var(--diff-ins-fg);
+  padding: 3px 6px 3px 22px;
+  position: relative;
+  margin: 0 0 .75em;
+  white-space: pre-wrap;
+  pointer-events: none;
+  user-select: none;
+}
+.deft-sg-new::before { content: "+"; position: absolute; left: 7px; font-weight: 700; }
+.deft-sg-new--off { opacity: .45; box-shadow: none; outline: 1px dashed var(--diff-ins-fg); outline-offset: -1px; }
+.deft-sg-new--heading { font-size: 1.15em; font-weight: 600; }
+.deft-sg-marker {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  margin: .5em 0 .2em;
+  font-size: 11.5px;
+  font-weight: 600;
+  line-height: 19px;
+  color: var(--on-surface-variant);
+  pointer-events: none;
+  user-select: none;
+}
+.deft-sg-n {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 19px;
+  height: 19px;
+  border-radius: 6px;
+  background: var(--accent-fill);
+  color: var(--on-primary-container);
+  font-size: 11px;
+}
+.deft-sg-marker--pulse .deft-sg-n { animation: deft-sg-pulse 1.2s ease-out; }
+@keyframes deft-sg-pulse {
+  0% { box-shadow: 0 0 0 0 color-mix(in srgb, var(--primary-container) 70%, transparent); }
+  100% { box-shadow: 0 0 0 8px color-mix(in srgb, var(--primary-container) 0%, transparent); }
+}
+
+/* Remote caret labels fade three seconds after the caret's last move (design 3.2); each move restarts it (CaretLabelRefresh in lib/editor/document-extensions.ts). */
+.deft-caret-label { animation: deft-caret-label-fade 3.4s forwards; }
+@keyframes deft-caret-label-fade {
+  0%, 85% { opacity: 1; }
+  100% { opacity: 0; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .deft-sg-marker--pulse .deft-sg-n { animation: none; }
+  .deft-caret-label { animation: none; }
+}
 
 
 /* ── Message Content (sent messages) ─────────────────────────── */
@@ -645,6 +850,10 @@ input:focus, textarea:focus {
   .ProseMirror {
     font-size: 16px !important;
   }
+  /* DOCS-UI polish2 P3: the document title stays a title on a phone (at least an H2; it is above the 16 px zoom line). */
+  .deft-doc-title {
+    font-size: 1.75rem !important;
+  }
 }
 
 /* Slash menu popup positioning fix — tippy renders into body */
@@ -737,7 +946,8 @@ input:focus, textarea:focus {
 .task-table-select:focus-visible,
 .task-table-grid input:focus-visible,
 .task-table-grid button:focus-visible {
-  outline: 2px solid color-mix(in srgb, var(--accent) 55%, transparent);
+  /* V21 review: was 55% --accent over the page (2.2-2.6:1); a focus ring needs 3:1, as the global one has. */
+  outline: 2px solid var(--primary-container);
   outline-offset: 2px;
 }
 

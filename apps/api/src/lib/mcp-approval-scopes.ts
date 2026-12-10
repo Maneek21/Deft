@@ -70,6 +70,11 @@ export const MCP_APPROVAL_WRITE_SCOPES: Readonly<Record<string, readonly string[
   manage_mcp_connection: [],
   manage_triggers: [],
   create_github_issue: [],
+  // Documents and sheets: as document_create, document_edit, sheet_write_cells and document_comment.
+  create_document: [],
+  edit_document: [],
+  write_sheet_cells: [],
+  comment_on_document: [],
   // App Runs and record mirrors carry their own owner and web-session checks.
   app_run_invoke: [],
   app_record_mirror_nominate: [],
