@@ -134,7 +134,7 @@ async function fixture(client: pg.Client) {
     return body.items ?? [];
   };
   /** The signed receipt of a decision on an action. */
-  const receipt = async (actionId: string, decision: 'approved' | 'rejected') => (await client.query(
+  const receipt = async (actionId: string, decision: 'approved' | 'rejected' | 'expired') => (await client.query(
     'SELECT proposer, proposer_id, approver_id, action_params_json FROM action_receipts WHERE action_id = $1 AND decision = $2', [actionId, decision],
   )).rows;
   const creators = async () => (await client.query(
@@ -418,4 +418,35 @@ test('a person\'s web-approved import that fails part-way stays theirs', { skip:
 // part-way failure as pending after the rows were scrubbed, so approving it
 // again has nothing to import and a resubmission cannot start a linked retry
 // (the resolver path settles it as partial_failed instead).
+test('a person\'s pending import closed by turning the app off stays theirs', { skip: !canRun }, async () => {
+  const client = new pg.Client({ connectionString: databaseUrl });
+  await client.connect();
+  const f = await fixture(client).catch(async (error) => { await client.end(); throw error; });
+  try {
+    const token = (await issuePersonalMcpToken({
+      orgId: f.orgId, userId: f.memberId, name: 'Person actor MCP', scopes: ['write:modules'], createdBy: f.memberId,
+    })).raw;
+    const pending = payload((await f.personalCall(token, 'module_record_bulk_create', f.input('closed', ['CLOSED-ROW']))).body);
+    assert.equal(pending.status, 'pending_approval');
+
+    await updateModuleInstallation(f.owner, f.moduleSlug, { enabled: false });
+
+    const row = await f.action(pending.action_id);
+    assert.equal(row.approval_status, 'expired');
+    // It still names the person whose import it was, and keeps none of its rows.
+    assert.equal(hasHumanMcpBulkProvenance(row), true);
+    assert.deepEqual(Object.keys(row.params.__deft_human_mcp_principal).sort(), ['client_id', 'kind']);
+    assert.doesNotMatch(JSON.stringify(row.params), /CLOSED-ROW/);
+    // The signed receipt names the person, not Defty, and carries neither their rows nor their client.
+    const expired = await f.receipt(pending.action_id, 'expired');
+    assert.equal(expired.length, 1);
+    assert.deepEqual([expired[0].proposer, expired[0].proposer_id], ['user', f.memberId]);
+    assert.doesNotMatch(JSON.stringify(expired[0].action_params_json), /CLOSED-ROW|client_id|personal-token/);
+    assert.deepEqual(await f.serials(), []);
+  } finally {
+    await f.cleanup();
+    await client.end();
+  }
+});
+
 test('a part-way failure approved on the web can be finished by a resubmission', { todo: 'after launch: settle web part-way bulk failures as partial_failed', skip: true }, () => undefined);
