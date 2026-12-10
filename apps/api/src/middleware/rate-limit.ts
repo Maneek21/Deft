@@ -4,6 +4,7 @@ import { rateLimiter } from 'hono-rate-limiter';
 import { createHash, timingSafeEqual } from 'node:crypto';
 import type { Context, MiddlewareHandler } from 'hono';
 import { createRateLimitClientKey } from '../lib/invite-client-ip.js';
+import { channelHookLimits } from '../lib/channel-hook-core.js';
 
 const isProduction = process.env.NODE_ENV === 'production';
 
@@ -273,6 +274,24 @@ export const webhookLimiter = withAuditBypass(rateLimiter({
     error: 'Webhook rate limit hit.',
     code: 'WEBHOOK_RATE_LIMITED',
   }, 429),
+}));
+
+// Incoming channel webhooks (routes/channel-hooks.ts), per IP and separate
+// from webhookLimiter. Only failed lookups (404) and oversized bodies (413)
+// count, so a sender shared by many workspaces (an alerting service) never
+// uses up one workspace's posts with another's; their volume is limited
+// per hook and per workspace after the token check.
+export const channelHookIpLimiter = withAuditBypass(rateLimiter({
+  windowMs: 60 * 1000,
+  limit: () => channelHookLimits().ipPerMinute,
+  standardHeaders: 'draft-7',
+  keyGenerator: ipKey,
+  skipSuccessfulRequests: true,
+  requestWasSuccessful: (c) => c.res.status !== 404 && c.res.status !== 413,
+  handler: (c) => {
+    if (!c.res.headers.get('Retry-After')) c.header('Retry-After', '60');
+    return c.json({ error: 'Webhook rate limit hit.', code: 'RATE_LIMITED' }, 429);
+  },
 }));
 
 const oauthLimitResponse = (c: Context) => c.json({
