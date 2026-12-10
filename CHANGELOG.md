@@ -10,9 +10,64 @@ env vars. Patch versions (`0.X.Y`) are non-breaking fixes only.
 
 ## [Unreleased]
 
+## [0.3.0-preview.167] — 2026-12-10 (prerelease)
+
+Changes since `v0.3.0-preview.166`: video in calls, a project's Docs tab,
+bulk invites, and 25 more changes listed below.
+Release scope `core` (no Hermes compatibility claim). Cut from master at `5e728ab7d`.
+Upgrading runs one database upgrade, `0.3.0-preview.162`. On a 166 database it
+runs after `0.3.0-preview.163`. The schema head stays `0.3.0-preview.163`.
+
+### Before you upgrade
+
+- A project's Docs tab and a task's linked docs are now **on by default**. To keep them off, set `DEFT_PROJECT_DOCS_ENABLED` to `false` (or `0`) before upgrading. Other values such as `off` or `no` do not turn them off (#832).
+- Custom AI provider and embedding base URLs now use only the workspace's own API key for that provider; install-level environment API keys apply to standard provider addresses only. Self-hosted workspaces routing through a custom proxy or gateway that requires an API key should add that key in Settings → AI → Providers (#800).
+- Calls can connect through a relay (TURN) on strict office networks when `CLOUDFLARE_TURN_KEY_ID` and `CLOUDFLARE_TURN_KEY_API_TOKEN` are set. Without them, calls connect as before (#782).
+- Video in calls needs the camera. The web app now sends `Permissions-Policy: camera=(self), microphone=(self), geolocation=()`. A reverse proxy that sets its own `Permissions-Policy` must allow `camera=(self)` for video to work (#791).
+- `POST /api/webhooks/github` now refuses request bodies over 1 MB, and calendar (ICS) feed requests are now rate-limited (#829).
+
+### Chat and calls
+
+- Add video to calls for 2 to 4 people, show Connecting… and Can't connect, and put Leave on the laptop call bar (#791).
+- Keep a half-written message for each channel and thread (#783).
+- Show pictures in thread replies (#777).
+- Open a thread in another space from an in-app link, such as an Inbox reply notice (#772).
+- Show no 0 in a channel's member count while it loads (#780).
+- On a phone, move the Chat/Docs switch into the More menu (#834).
+- Show document mentions as references in plain-markdown chat (#827).
+
+### Push
+
+- Add a per-person switch for message text in alerts (#784).
+- Send no phone alert for a message already read on a computer (#781).
+
+### Docs and Drive
+
+- Add a project's Docs tab and a task's linked docs (upgrade `0.3.0-preview.162`, #711).
+- Label a spreadsheet "Sheet" with the sheet icon in Drive Home (#830).
+
+### People and AI employees
+
+- Add bulk invite with a seat check and a confirm step (#775).
+- Let an AI employee be set to post messages only (#824), and fix the access page's Settings button and padding (#836).
+- Ignore replaced directory and detail answers on the Members page (#826).
+
+### Apps
+
+- Let Defty link a task it creates to an App record in the same approval (#761).
+- Keep the person on rejected and interrupted personal bulk imports (#825).
+- Give a guest who asks for an App or App record by id the not-found answer (#764).
+
 ### Security and access
 
-- Custom AI provider and embedding base URLs now use only the workspace's own API key for that provider; install-level environment API keys apply to standard provider addresses only. Self-hosted workspaces routing through a custom proxy or gateway that requires an API key should add that key in Settings → AI → Providers (#800).
+- Cache the derived encryption key and validate ciphertext segments (#796).
+- Apply skill text rules on save and when building prompts (#803).
+- Filter inline styles and scope new-tab attributes in the HTML sanitizer (#805).
+- Let authors write space pages that have no space (#828).
+
+### Tests and CI
+
+- Run Playwright jobs on Ubuntu 24.04 (#831), and wait for focus after ArrowDown in the controls test (#838).
 
 ## [0.3.0-preview.166] — 2026-12-10 (prerelease)
 
