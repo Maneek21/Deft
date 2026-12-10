@@ -109,3 +109,39 @@ test('the member pill shows no number until its own space\'s read returns: never
     assert.deepEqual(errors, []);
   } finally { await browser.close(); }
 });
+
+test('on a phone, the channel menu says "Members" until its own space\'s read returns, then "Members (N)"', async () => {
+  const js = await bundle();
+  const browser = await chromium.launch({ headless: true,
+    ...(process.env.DEFT_TEST_BROWSER_EXECUTABLE ? { executablePath: process.env.DEFT_TEST_BROWSER_EXECUTABLE } : {}) });
+  try {
+    const page = await browser.newPage({ viewport: { width: 390, height: 844 }, hasTouch: true, isMobile: true });
+    page.setDefaultTimeout(8000);
+    const errors = [];
+    page.on('pageerror', (error) => errors.push(error.message));
+    await page.route('**/*', (route) => route.request().url().startsWith('http://127.0.0.1/')
+      ? route.fulfill({ contentType: 'text/html', body: '<!doctype html><html><body style="margin:0"><div id="root" style="height:100vh"></div></body></html>' })
+      : route.abort());
+    await page.goto('http://127.0.0.1/chat?space=s1');
+    await page.addScriptTag({ content: js });
+    await page.waitForFunction(() => window.memberReads.some((read) => read.space === 's1'));
+    const menuItem = () => page.getByRole('menu', { name: 'Channel actions' }).getByRole('menuitem', { name: /^Members/ });
+
+    await page.getByRole('button', { name: 'More channel actions' }).click();
+    assert.equal((await menuItem().textContent()).trim(), 'Members', 'no count while the read is held');
+    await page.evaluate(() => window.memberReads.find((read) => read.space === 's1').release(4));
+    await page.waitForFunction(() => Array.from(document.querySelectorAll('[role="menuitem"]'))
+      .some((item) => item.textContent.trim() === 'Members (4)'));
+    await page.keyboard.press('Escape');
+
+    // A new space: the menu goes back to "Members" until that space's own read returns.
+    await page.evaluate(() => window.showSpace('s2'));
+    await page.waitForFunction(() => window.memberReads.some((read) => read.space === 's2'));
+    await page.getByRole('button', { name: 'More channel actions' }).click();
+    assert.equal((await menuItem().textContent()).trim(), 'Members', 'the new space shows no count while its read is held');
+    await page.evaluate(() => window.memberReads.find((read) => read.space === 's2').release(0));
+    await page.waitForFunction(() => Array.from(document.querySelectorAll('[role="menuitem"]'))
+      .some((item) => item.textContent.trim() === 'Members (0)'));
+    assert.deepEqual(errors, []);
+  } finally { await browser.close(); }
+});
