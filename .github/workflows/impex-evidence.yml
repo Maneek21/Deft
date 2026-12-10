@@ -1,0 +1,146 @@
+﻿name: IMPEX Browser Evidence
+on:
+  pull_request:
+    branches: [docs/import-export-v1]
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: ${{ github.workflow }}-${{ (github.event_name == 'pull_request' && github.run_attempt == 1) && format('pr-{0}', github.event.pull_request.number) || format('run-{0}-{1}', github.run_id, github.run_attempt) }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' && github.run_attempt == 1 }}
+
+jobs:
+  impex-evidence:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    services:
+      postgres:
+        image: pgvector/pgvector@sha256:ccc6e83d6e35e931dc7c5def2022729d5a6c370318d099181995567ff1fb4d6b
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: postgres
+          POSTGRES_DB: deft_impex_evidence_test
+        ports: ['5432:5432']
+        options: >-
+          --health-cmd "pg_isready -U postgres"
+          --health-interval 5s --health-timeout 5s --health-retries 10
+    env:
+      DATABASE_URL: postgres://postgres:postgres@localhost:5432/deft_impex_evidence_test
+      DEFT_TEST_DATABASE_URL: postgres://postgres:postgres@localhost:5432/deft_impex_evidence_test
+      JWT_SECRET: impex-evidence-ci-only-secret
+      JWT_REFRESH_SECRET: impex-evidence-ci-only-refresh
+      API_PORT: '4011'
+      NEXT_PUBLIC_APP_URL: http://localhost:4010
+      NEXT_PUBLIC_API_URL: http://localhost:4011
+      NEXT_PUBLIC_WS_URL: http://localhost:4011
+      DEFT_WEB_URL: http://localhost:4010
+    steps:
+      - uses: actions/checkout@v7
+      - uses: pnpm/action-setup@v6.1.0
+        with:
+          version: 11.10.0
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm --filter @deft/app-kit build
+      - run: pnpm exec playwright install --with-deps chromium
+      - name: Ensure ffmpeg is available for video duration checks
+        run: command -v ffmpeg >/dev/null 2>&1 || (sudo apt-get update && sudo apt-get install -y ffmpeg)
+      - name: Seed synthetic IMPEX workspace and fixtures
+        env:
+          DEFT_IMPEX_FIXTURE_PATH: ${{ runner.temp }}/impex-fixture.json
+          DEFT_IMPEX_FILES_DIR: ${{ runner.temp }}/impex-files
+        run: |
+          pnpm db:push-full
+          pnpm --filter @deft/api exec tsx test/fixtures/seed-impex-evidence.ts
+      - name: Run IMPEX browser evidence (switch ON, switch OFF, and Sheets OFF)
+        env:
+          DEFT_IMPEX_FIXTURE_PATH: ${{ runner.temp }}/impex-fixture.json
+          DEFT_IMPEX_EVIDENCE_DIR: ${{ runner.temp }}/impex-evidence
+        run: |
+          set -euo pipefail
+          mkdir -p "$DEFT_IMPEX_EVIDENCE_DIR"
+          api_pid=""
+          web_pid=""
+          cleanup() {
+            pkill -TERM -f "src/server.ts" 2>/dev/null || true
+            [ -n "$api_pid" ] && kill "$api_pid" 2>/dev/null || true
+            [ -n "$web_pid" ] && kill "$web_pid" 2>/dev/null || true
+          }
+          trap cleanup EXIT
+
+          stop_api() {
+            pkill -TERM -f "src/server.ts" 2>/dev/null || true
+            [ -n "$api_pid" ] && kill "$api_pid" 2>/dev/null || true
+            [ -n "$api_pid" ] && wait "$api_pid" 2>/dev/null || true
+            api_pid=""
+            for attempt in $(seq 1 20); do
+              if ! curl -fsS http://localhost:4011/health >/dev/null 2>&1; then break; fi
+              sleep 1
+            done
+            if curl -fsS http://localhost:4011/health >/dev/null 2>&1; then
+              pkill -KILL -f "src/server.ts" 2>/dev/null || true
+              sleep 1
+            fi
+          }
+
+          wait_api_ready() {
+            local label="$1"
+            local logfile="$2"
+            local api_ready=0
+            for attempt in $(seq 1 60); do
+              if ! kill -0 "$api_pid" 2>/dev/null; then
+                echo "$label API exited prematurely:"
+                cat "$logfile" || true
+                exit 1
+              fi
+              if curl -fsS http://localhost:4011/health >/dev/null; then
+                api_ready=1
+                break
+              fi
+              sleep 1
+            done
+            if [ "$api_ready" -ne 1 ]; then
+              echo "$label API did not become healthy:"
+              cat "$logfile" || true
+              exit 1
+            fi
+          }
+
+          DEFT_DOCS_IMPORT_EXPORT_ENABLED=true DEFT_SHEETS_ENABLED=true pnpm --filter @deft/api exec tsx src/server.ts > "$DEFT_IMPEX_EVIDENCE_DIR/api-on.log" 2>&1 &
+          api_pid=$!
+          pnpm --filter @deft/web exec next dev --webpack --port 4010 > "$DEFT_IMPEX_EVIDENCE_DIR/web.log" 2>&1 &
+          web_pid=$!
+
+          for attempt in $(seq 1 90); do
+            if curl -fsS http://localhost:4011/health >/dev/null && curl -fsS http://localhost:4010/login >/dev/null; then break; fi
+            sleep 1
+          done
+
+          node scripts/impex-browser-evidence.mjs
+
+          stop_api
+
+          DEFT_DOCS_IMPORT_EXPORT_ENABLED=false DEFT_SHEETS_ENABLED=true pnpm --filter @deft/api exec tsx src/server.ts > "$DEFT_IMPEX_EVIDENCE_DIR/api-off.log" 2>&1 &
+          api_pid=$!
+          wait_api_ready "Switch-OFF" "$DEFT_IMPEX_EVIDENCE_DIR/api-off.log"
+
+          node scripts/impex-browser-evidence.mjs --switch-off
+
+          stop_api
+
+          DEFT_DOCS_IMPORT_EXPORT_ENABLED=true DEFT_SHEETS_ENABLED=false pnpm --filter @deft/api exec tsx src/server.ts > "$DEFT_IMPEX_EVIDENCE_DIR/api-sheets-off.log" 2>&1 &
+          api_pid=$!
+          wait_api_ready "Sheets-OFF" "$DEFT_IMPEX_EVIDENCE_DIR/api-sheets-off.log"
+
+          node scripts/impex-browser-evidence.mjs --sheets-off
+      - name: Upload IMPEX evidence artifact
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: impex-evidence
+          path: ${{ runner.temp }}/impex-evidence
+          retention-days: 14
+          if-no-files-found: warn
