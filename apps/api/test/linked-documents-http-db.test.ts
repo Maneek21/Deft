@@ -412,3 +412,54 @@ test('deleting a document, a drive, a task or a project removes its links', { sk
   assert.deepEqual(await links(), { task: 0, project: 0, drives: 0 }, 'the project');
   assert.equal(await count('SELECT count(*) AS n FROM documents WHERE id = $1', [kept]), 1, 'the document itself stays');
 });
+
+test('Sheets switched off: a linked spreadsheet is listed on no project or task and cannot be linked; switched on, it is listed', { skip: !url && SKIP }, async () => {
+  const { owner, member } = fx!.people;
+  const tag = randomUUID().slice(0, 6).toUpperCase();
+  const sheetProject = randomUUID();
+  const sheetTask = randomUUID();
+  const laterTask = randomUUID();
+  await insertProject(sheetProject, fx!.orgId, `LS${tag}`);
+  await insertTask(sheetTask, fx!.orgId, sheetProject, 1, owner);
+  await insertTask(laterTask, fx!.orgId, sheetProject, 2, owner);
+  const sheet = randomUUID();
+  await q(`INSERT INTO documents (id, org_id, drive_id, title, content_json, created_by, kind)
+    VALUES ($1, $2, $3, 'Budget sheet', '{"type":"doc","content":[]}', $4, 'spreadsheet')`, [sheet, fx!.orgId, fx!.workspaceDriveId, owner]);
+  const doc = await fx!.insertDocument({ driveId: fx!.workspaceDriveId, title: 'Budget notes' });
+  const projectPath = `/api/projects/${sheetProject}/documents`;
+  const taskPath = `/api/tasks/${sheetTask}/documents`;
+  const saved = process.env.DEFT_SHEETS_ENABLED;
+  try {
+    process.env.DEFT_SHEETS_ENABLED = 'true';
+    for (const path of [projectPath, taskPath]) {
+      for (const id of [doc, sheet]) {
+        assert.deepEqual(await body(await fx!.request(member, 'POST', path, { document_id: id })), { status: 200, json: { success: true } }, `${path} ${id}`);
+      }
+      assert.deepEqual(await listed(member, path), [sheet, doc], `on: ${path}`);
+    }
+
+    process.env.DEFT_SHEETS_ENABLED = 'false';
+    // Listed nowhere: the document beside it still is.
+    for (const person of [member, owner]) {
+      assert.deepEqual(await listed(person, projectPath), [doc], 'off: the project');
+      assert.deepEqual(await listed(person, taskPath), [doc], 'off: the task');
+    }
+    // Linking it is refused with the same 404 Sheets gives on /api/documents/:id, and the same as an id that names nothing.
+    const notFound = { status: 404, json: { error: 'Document not found', code: 'NOT_FOUND' } };
+    const before = await count('SELECT count(*) AS n FROM task_document_links WHERE task_id = $1', [laterTask]);
+    assert.deepEqual(await body(await fx!.request(member, 'POST', `/api/tasks/${laterTask}/documents`, { document_id: sheet })), notFound);
+    assert.deepEqual(await body(await fx!.request(member, 'POST', `/api/tasks/${laterTask}/documents`, { document_id: randomUUID() })), notFound);
+    assert.equal(await count('SELECT count(*) AS n FROM task_document_links WHERE task_id = $1', [laterTask]), before, 'nothing was linked');
+    // Unlinking it answers as for a link that doesn't exist, and keeps the link.
+    const noLink = { status: 404, json: { error: 'Link not found', code: 'NOT_FOUND' } };
+    assert.deepEqual(await body(await fx!.request(member, 'DELETE', `${taskPath}/${sheet}`)), noLink);
+    assert.equal(await count('SELECT count(*) AS n FROM task_document_links WHERE task_id = $1 AND document_id = $2', [sheetTask, sheet]), 1);
+
+    // Switched back on, the kept links show again.
+    process.env.DEFT_SHEETS_ENABLED = 'true';
+    assert.deepEqual(await listed(member, projectPath), [sheet, doc], 'on again: the project');
+    assert.deepEqual(await listed(member, taskPath), [sheet, doc], 'on again: the task');
+  } finally {
+    if (saved === undefined) delete process.env.DEFT_SHEETS_ENABLED; else process.env.DEFT_SHEETS_ENABLED = saved;
+  }
+});
