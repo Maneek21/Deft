@@ -158,7 +158,7 @@ test('a reporting failure never hides the original stop', async () => {
 
 test('a stop with every upgrade recorded says only the final step failed', async () => {
   const lines = await describeIncompleteFreshInit(
-    fakeClient({ ledger: [upgradeManifest.baseline.version, ...all], present: ['ics_publish_tokens', 'seat_statements', 'user_two_step', 'note_files', 'drives', 'documents', 'document_event_links', 'document_user_settings', 'document_suggestions', 'document_comments', 'document_comment_replies', 'document_block_authors', 'document_access_requests', 'drive_files', 'drive_file_versions', 'project_drive_links', 'project_document_links', 'task_document_links', 'drive_file_favorites'] }),
+    fakeClient({ ledger: [upgradeManifest.baseline.version, ...all], present: ['ics_publish_tokens', 'seat_statements', 'user_two_step', 'note_files', 'drives', 'documents', 'document_event_links', 'document_user_settings', 'document_suggestions', 'document_comments', 'document_comment_replies', 'document_block_authors', 'document_access_requests', 'document_spreadsheets', 'drive_files', 'drive_file_versions', 'project_drive_links', 'project_document_links', 'task_document_links', 'drive_file_favorites'] }),
     new Error('final check failed'),
   );
   assert.match(lines.join('\n'), /Every upgrade was applied, but the final step failed/);

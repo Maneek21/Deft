@@ -640,6 +640,8 @@ jobs:
           test/notes-tool-run-details-db.test.ts test/note-tools.test.ts
           test/notes-cross-reference.test.ts test/canvas-tools.test.ts
           test/agent-wiki-write-visibility-db.test.ts
+          test/linked-documents-http-db.test.ts test/linked-documents-access-db.test.ts
+          test/linked-documents-edge-db.test.ts test/blind-711-access-db.test.ts
 
   # The required "Test API" check and Build's `needs.test` both point here, so
   # they pass only when every shard and the Sheets-off run passed.

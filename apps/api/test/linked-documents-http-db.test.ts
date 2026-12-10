@@ -419,7 +419,9 @@ test('Sheets switched off: a linked spreadsheet is listed on no project or task 
   const sheetProject = randomUUID();
   const sheetTask = randomUUID();
   const laterTask = randomUUID();
+  const laterProject = randomUUID();
   await insertProject(sheetProject, fx!.orgId, `LS${tag}`);
+  await insertProject(laterProject, fx!.orgId, `LT${tag}`);
   await insertTask(sheetTask, fx!.orgId, sheetProject, 1, owner);
   await insertTask(laterTask, fx!.orgId, sheetProject, 2, owner);
   const sheet = randomUUID();
@@ -450,10 +452,14 @@ test('Sheets switched off: a linked spreadsheet is listed on no project or task 
     assert.deepEqual(await body(await fx!.request(member, 'POST', `/api/tasks/${laterTask}/documents`, { document_id: sheet })), notFound);
     assert.deepEqual(await body(await fx!.request(member, 'POST', `/api/tasks/${laterTask}/documents`, { document_id: randomUUID() })), notFound);
     assert.equal(await count('SELECT count(*) AS n FROM task_document_links WHERE task_id = $1', [laterTask]), before, 'nothing was linked');
+    assert.deepEqual(await body(await fx!.request(member, 'POST', `/api/projects/${laterProject}/documents`, { document_id: sheet })), notFound);
+    assert.equal(await count('SELECT count(*) AS n FROM project_document_links WHERE project_id = $1', [laterProject]), 0, 'nothing was linked to the project');
     // Unlinking it answers as for a link that doesn't exist, and keeps the link.
     const noLink = { status: 404, json: { error: 'Link not found', code: 'NOT_FOUND' } };
     assert.deepEqual(await body(await fx!.request(member, 'DELETE', `${taskPath}/${sheet}`)), noLink);
     assert.equal(await count('SELECT count(*) AS n FROM task_document_links WHERE task_id = $1 AND document_id = $2', [sheetTask, sheet]), 1);
+    assert.deepEqual(await body(await fx!.request(member, 'DELETE', `${projectPath}/${sheet}`)), noLink);
+    assert.equal(await count('SELECT count(*) AS n FROM project_document_links WHERE project_id = $1 AND document_id = $2', [sheetProject, sheet]), 1);
 
     // Switched back on, the kept links show again.
     process.env.DEFT_SHEETS_ENABLED = 'true';
