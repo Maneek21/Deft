@@ -4,6 +4,9 @@ import { useState, useEffect } from 'react';
 import { useRouter } from 'next/navigation';
 import { api } from '@/lib/api';
 import { AGENT_RUNTIMES, type AgentRuntimeId, getRuntimeById } from '@/lib/agent-runtime-catalog';
+import {
+  DOCUMENT_ACCESS_LABELS, documentAccessScopes, NO_DOCUMENT_ACCESS, toggleDocumentAccess, type DocumentAccess,
+} from '@/lib/agent-document-access';
 import { ArrowLeft, ArrowRight, Check, X, Copy, Bot } from 'lucide-react';
 
 const AVATAR_COLORS = [
@@ -81,6 +84,8 @@ export default function CreateAgentEmployeePage() {
   // Trust + cap
   const [trustLevel, setTrustLevel] = useState('conservative');
   const [maxDailyActions, setMaxDailyActions] = useState(50);
+  // Workspace documents (VID-Q5): off unless chosen; edit implies read.
+  const [documentAccess, setDocumentAccess] = useState<DocumentAccess>(NO_DOCUMENT_ACCESS);
 
   // Success modal
   const [mcpModal, setMcpModal] = useState<{ apiKey: string; channelKey: string | null; employeeId: string } | null>(null);
@@ -138,6 +143,7 @@ export default function CreateAgentEmployeePage() {
         connection_notes: connectionNotes.trim() || undefined,
         trust_level: trustLevel,
         max_daily_actions: maxDailyActions,
+        mcp_resource_scopes: documentAccessScopes(documentAccess),
         byoa_model_info: JSON.stringify({
           runtime: selectedRuntimeId,
           runtime_name: getRuntimeById(selectedRuntimeId).name,
@@ -588,6 +594,29 @@ export default function CreateAgentEmployeePage() {
             borderRadius: 4,
           }}
         />
+
+        <fieldset className="mt-5">
+          <legend
+            className="block text-[11px] font-medium mb-2"
+            style={{ color: 'var(--foreground-secondary)' }}
+          >
+            Workspace documents
+          </legend>
+          {(['read', 'write'] as const).map((box) => (
+            <label key={box} className="flex items-center gap-2 py-1 text-[13px] cursor-pointer" style={{ color: 'var(--foreground)' }}>
+              <input
+                type="checkbox"
+                checked={documentAccess[box]}
+                onChange={(e) => setDocumentAccess((current) => toggleDocumentAccess(current, box, e.target.checked))}
+                style={{ accentColor: 'var(--accent)' }}
+              />
+              {DOCUMENT_ACCESS_LABELS[box]}
+            </label>
+          ))}
+          <p className="text-[11px] mt-1" style={{ color: 'var(--muted)' }}>
+            Off by default. The agent still sees only documents its own account can open.
+          </p>
+        </fieldset>
       </div>
 
       {/* Actions */}

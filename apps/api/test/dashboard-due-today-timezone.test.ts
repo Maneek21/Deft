@@ -14,6 +14,11 @@
  * optional `?tz=` override (validated), then falls back to `users.timezone`,
  * then the org timezone, then UTC.
  *
+ * A due date is a calendar date: every writer sends YYYY-MM-DD and it is
+ * stored at midnight UTC. The fixtures store the viewer's today and tomorrow
+ * that way (and one with a time of day), and the dashboard compares the
+ * stored date with the viewer's local date.
+ *
  * Run from apps/api:
  *   DEFT_TEST_DATABASE_URL=... DATABASE_URL=... \
  *     pnpm exec tsx --test --test-concurrency=1 --test-force-exit \
@@ -24,7 +29,7 @@ import assert from 'node:assert/strict';
 import pg from 'pg';
 import { Hono } from 'hono';
 import { safeTestDatabaseUrl } from './fixtures/safe-test-database.js';
-import { getDayBoundaries } from '../src/lib/task-dates.js';
+import { calendarDayInZone } from '../src/lib/task-dates.js';
 
 const DATABASE_URL = safeTestDatabaseUrl();
 if (!DATABASE_URL) {
@@ -93,10 +98,11 @@ async function withClient<T>(fn: (c: pg.Client) => Promise<T>): Promise<T> {
 }
 
 async function seedFixtures() {
-  const { start } = getDayBoundaries(VIEWER_TZ, 0, SEED_NOW);
-  const dueInOneHourLocal = new Date(start.getTime() + 60 * 60 * 1000); // 01:00 viewer-local today
-  const dueLateLocal = new Date(start.getTime() + 23 * 60 * 60 * 1000); // 23:00 viewer-local today
-  const dueTomorrowEarlyLocal = new Date(start.getTime() + 26 * 60 * 60 * 1000); // 02:00 viewer-local tomorrow
+  const today = calendarDayInZone(VIEWER_TZ, 0, SEED_NOW);
+  const tomorrow = calendarDayInZone(VIEWER_TZ, 1, SEED_NOW);
+  const dueInOneHourLocal = new Date(`${today}T00:00:00.000Z`); // the viewer's today, as every writer stores it
+  const dueLateLocal = new Date(`${today}T23:00:00.000Z`); // the viewer's today, stored with a time of day
+  const dueTomorrowEarlyLocal = new Date(`${tomorrow}T00:00:00.000Z`); // the viewer's tomorrow
 
   await withClient(async (c) => {
     await c.query(
