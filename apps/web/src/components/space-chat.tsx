@@ -1522,7 +1522,7 @@ export function SpaceChat({
               setNotifyLevel(level);
               setIsMuted(level === 'nothing');
               // "nothing" mutes the channel (is_muted), as PATCH /mute does.
-              saveLevel(() => api.patch(`/api/spaces/${spaceId}/notification-level`, { level }), refreshSpaces);
+              void saveLevel(() => api.patch(`/api/spaces/${spaceId}/notification-level`, { level }), refreshSpaces);
             }}
             huddle={HUDDLES_ENABLED ? (() => {
               const inThisHuddle = huddleSpaceId === spaceId;
@@ -2488,19 +2488,18 @@ export function SpaceChat({
               }
 
               case 'mute': {
-                const response = await api.patch(`/api/spaces/${spaceId}/mute`, { muted: true });
+                // In the picker's queue, so a level save still in flight cannot land after it (#769).
+                const response = await saveLevel(() => api.patch(`/api/spaces/${spaceId}/mute`, { muted: true }), refreshSpaces);
                 if (!response.ok) throw new Error(await apiErrorMessage(response, `Failed to mute #${spaceName}`));
                 setIsMuted(true);
-                refreshSpaces();
                 setCmdToast(`#${spaceName} muted`);
                 break;
               }
 
               case 'unmute': {
-                const response = await api.patch(`/api/spaces/${spaceId}/mute`, { muted: false });
+                const response = await saveLevel(() => api.patch(`/api/spaces/${spaceId}/mute`, { muted: false }), refreshSpaces);
                 if (!response.ok) throw new Error(await apiErrorMessage(response, `Failed to unmute #${spaceName}`));
                 setIsMuted(false);
-                refreshSpaces();
                 setCmdToast(`#${spaceName} unmuted`);
                 break;
               }
