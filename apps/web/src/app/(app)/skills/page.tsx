@@ -373,7 +373,7 @@ export default function SkillsPage() {
           <div
             className="fixed bottom-6 right-6 px-4 py-3 rounded-lg text-sm"
             style={{
-              background: 'var(--status-red)',
+              background: 'var(--danger-fill)',
               color: 'white',
             }}
           >
