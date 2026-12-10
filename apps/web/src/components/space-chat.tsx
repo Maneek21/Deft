@@ -22,6 +22,7 @@ import { subscribeToSpace, watchCatchUp, type CatchUpResult } from '@/lib/space-
 import { announceShown, newestShown, setRoomListShown } from '@/lib/chat-read-while-open';
 import { applyMessageEvent, replayMessageEvents, type MessageEvent } from '@/lib/chat-message-events';
 import { useAuth } from '@/lib/auth-context';
+import { chatDraftKey } from '@/lib/chat-drafts';
 import { useChatContext } from '@/lib/chat-context';
 import { HUDDLES_ENABLED } from '@/lib/feature-flags';
 import { setCurrentSpaceMuted } from '@/lib/editor/chat-commands';
@@ -584,7 +585,7 @@ export function SpaceChat({
   spaceDescription?: string | null;
   highlightMessageId?: string;
 }) {
-  const { user, sessionCacheScope } = useAuth();
+  const { user, org, sessionCacheScope } = useAuth();
   const router = useRouter();
   const deftyWork = useDeftyWorking(spaceId, sessionCacheScope);
   const { setThreadMessage, markSpaceRead, presence, spaces, orgMembers, startHuddle, joinHuddleBySpace, huddleSpaceId, huddleBusy, activeHuddles, openDmWith } = useChatContext();
@@ -2424,6 +2425,7 @@ export function SpaceChat({
         {!clipRecording && (
         <RichComposer
           key={spaceId}
+          draftKey={chatDraftKey(sessionCacheScope && org && user ? { orgId: org.id, userId: user.id } : null, spaceId)}
           placeholder={`Message ${isDm ? displayName : '#' + spaceName}`}
           onSend={handleRichSend}
           onScheduleSend={handleScheduleSend}
