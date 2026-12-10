@@ -48,21 +48,25 @@ test('the drive sidebar shows My drive, member and pinned drives, and hides + Ne
   assert.match(member, /Design team/);
   assert.match(member, /Pinned open/);
   assert.match(member, /Equal default/, 'a grant at the default role is still membership');
-  assert.match(member, /All drives/);
+  assert.match(member, /Drive home/);
   assert.match(member, /New drive/);
-  // Not a member, not pinned: left to All drives (an admin's implicit full included). Admin-only listings can't be opened.
+  // Not a member, not pinned: left to Drive home's list of drives (an admin's implicit full included). Admin-only listings can't be opened.
   assert.doesNotMatch(member, /Unrelated open/);
   assert.doesNotMatch(member, /Admin only listing/);
   const guest = render('guest');
   assert.match(guest, /My drive/);
-  assert.match(guest, /All drives/);
+  assert.match(guest, /Drive home/);
   assert.doesNotMatch(guest, /New drive/);
 });
 
-test('the section is labelled "Drives" and links "All drives" to /drive; the old wording is gone', () => {
+test('the section is labelled "Drives"; Quick access links Drive home, Favourites and Shared with me; the old wording is gone', () => {
   const markup = render('member');
   assert.match(markup, />Drives</);
-  assert.match(markup, /<a [^>]*href="\/drive"[^>]*>(?:(?!<\/a>).)*All drives/);
+  assert.match(markup, />Quick access</);
+  assert.match(markup, /<a [^>]*href="\/drive"[^>]*>(?:(?!<\/a>).)*Drive home/);
+  assert.match(markup, /<a [^>]*href="\/drive\/favorites"[^>]*>(?:(?!<\/a>).)*Favourites/);
+  assert.match(markup, /<a [^>]*href="\/drive\/shared"[^>]*>(?:(?!<\/a>).)*Shared with me/);
+  assert.doesNotMatch(markup, /All drives/);
   assert.doesNotMatch(markup, /Browse/);
   assert.doesNotMatch(markup, />Drive</);
 });

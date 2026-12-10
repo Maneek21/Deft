@@ -47,7 +47,8 @@ type Queryable = { query: (text: string) => Promise<{ rows: Array<Record<string,
  */
 // Tables only upgrades after the bootstrap create, named when they are missing.
 const LATE_TABLES = ['ics_publish_tokens', 'seat_statements', 'user_two_step', 'note_files', 'drives', 'documents', 'document_event_links', 'document_user_settings', 'document_suggestions',
-  'document_comments', 'document_comment_replies', 'document_block_authors', 'document_access_requests', 'document_spreadsheets', 'drive_files', 'drive_file_versions'] as const;
+  'document_comments', 'document_comment_replies', 'document_block_authors', 'document_access_requests', 'document_spreadsheets', 'drive_files', 'drive_file_versions',
+  'drive_file_favorites'] as const;
 
 export async function describeIncompleteFreshInit(client: Queryable, error: unknown): Promise<string[]> {
   let tableCount: number | null = null;

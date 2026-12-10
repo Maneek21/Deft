@@ -18,6 +18,9 @@
  * history keeps every version, the legacy route never serves a drive file,
  * a version's files row can't be one a message holds (the upgrade's
  * trigger), and switched off everything but /capabilities is a 404.
+ * Drive Home (upgrade 0.3.0-preview.163): stars and the recent list show
+ * only files the caller can view now, and a file deleted for good takes its
+ * stars with it.
  *
  * Run:
  *   DATABASE_URL=... DEFT_TEST_DATABASE_URL=... pnpm --filter @deft/api test test/drive-files-http-db.test.ts
@@ -29,6 +32,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test, { after, before } from 'node:test';
 import { Hono } from 'hono';
+import pg from 'pg';
 import { closeDb } from '../src/lib/db.js';
 import { purgeExpiredDriveFileTrash } from '../src/lib/drive-files.js';
 import { localFileStore } from '../src/lib/file-store.js';
@@ -77,7 +81,7 @@ after(async () => {
     const orgs = [fx.orgId, fx.otherOrgId];
     const { rows } = await fx.client.query('SELECT storage_key FROM files WHERE org_id = ANY($1::text[])', [orgs]);
     for (const row of rows) await localFileStore.delete(row.storage_key as string).catch(() => undefined);
-    for (const table of ['drive_file_versions', 'drive_files', 'attachment_derivatives', 'files', 'messages', 'web_sessions']) {
+    for (const table of ['drive_file_favorites', 'drive_file_versions', 'drive_files', 'attachment_derivatives', 'files', 'messages', 'web_sessions']) {
       await fx.client.query(`DELETE FROM ${table} WHERE org_id = ANY($1::text[])`, [orgs]);
     }
     await fx.teardown();
@@ -124,6 +128,23 @@ async function privateDrive(name = 'Files'): Promise<string> {
   await fx!.addDriveMember(driveId, { user: who.viewer }, 'view');
   await fx!.addDriveMember(driveId, { user: who.full }, 'full');
   return driveId;
+}
+
+/**
+ * Someone new in both workspaces: `person` signs in to this one, `inOther` (a key for `call`) to the other, where
+ * they alone hold full access to a private drive holding one file. A fresh one each call, so tests don't share it.
+ */
+async function otherWorkspace(): Promise<{ person: string; inOther: string; fileId: string }> {
+  const person = await fx!.addPerson();
+  await fx!.client.query('INSERT INTO org_members (id, org_id, user_id, role) VALUES ($1, $2, $3, $4)', [randomUUID(), fx!.otherOrgId, person, 'member']);
+  tokens.set(person, (await createWebSession({ id: person, email: `${person}@drive-files.test`, org_id: fx!.orgId })).accessToken);
+  const inOther = `${person}@other`;
+  tokens.set(inOther, (await createWebSession({ id: person, email: `${person}@drive-files.test`, org_id: fx!.otherOrgId })).accessToken);
+  const driveId = randomUUID();
+  await fx!.client.query('INSERT INTO drives (id, org_id, name, kind, created_by) VALUES ($1, $2, $3, $4, $5)', [driveId, fx!.otherOrgId, 'Elsewhere', 'private', person]);
+  await fx!.addDriveMember(driveId, { user: person }, 'full');
+  const file = await uploaded(inOther, driveId, 'elsewhere.txt');
+  return { person, inOther, fileId: file.id };
 }
 
 const audits = async (entityId: string): Promise<string[]> => (await fx!.client.query(
@@ -559,6 +580,11 @@ test('switched off: every route but /capabilities is a 404, and the bytes are no
     assert.equal((await call(who.member, 'GET', `/${file.id}`)).status, 404);
     assert.equal((await download(who.member, file.id)).status, 404);
     assert.equal((await upload(who.member, fx!.workspaceDriveId, 'off.txt')).status, 404);
+    // Drive Home's file lists and stars too.
+    assert.equal((await call(who.member, 'GET', '/recent')).status, 404);
+    assert.equal((await call(who.member, 'GET', '/favorites')).status, 404);
+    assert.equal((await call(who.member, 'POST', `/${file.id}/favorite`)).status, 404);
+    assert.equal((await call(who.member, 'DELETE', `/${file.id}/favorite`)).status, 404);
   } finally {
     if (previous === undefined) delete process.env.DEFT_DRIVE_FILES_ENABLED;
     else process.env.DEFT_DRIVE_FILES_ENABLED = previous;
@@ -597,4 +623,227 @@ test('switched off: a workspace export still holds the files, their versions and
     else process.env.DEFT_DRIVE_FILES_ENABLED = previous;
     await rm(out, { recursive: true, force: true });
   }
+});
+
+test('stars on files: per person, only while the drive lets them view it, and gone with the file', { skip: !url && SKIP }, async () => {
+  const driveId = await privateDrive('Stars');
+  const file = await uploaded(who.member, driveId, 'plan.txt');
+  const starred = async (userId: string) => {
+    const res = await call(userId, 'GET', '/favorites');
+    assert.equal(res.status, 200);
+    return (res.body.files as Array<{ id: string }>).map((row) => row.id).filter((id) => id === file.id);
+  };
+  const stars = async () => Number((await fx!.client.query('SELECT count(*) FROM drive_file_favorites WHERE drive_file_id = $1', [file.id])).rows[0].count);
+
+  assert.deepEqual((await call(who.viewer, 'POST', `/${file.id}/favorite`)).body, { favorite: true });
+  assert.equal((await call(who.viewer, 'POST', `/${file.id}/favorite`)).status, 200);
+  assert.equal(await stars(), 1, 'a second star keeps one row');
+  // ...and moves it to now, so a star older than the list's newest 200 can be brought back to the top.
+  await fx!.client.query("UPDATE drive_file_favorites SET created_at = '2020-01-01' WHERE drive_file_id = $1", [file.id]);
+  assert.equal((await call(who.viewer, 'POST', `/${file.id}/favorite`)).status, 200);
+  const restarred = (await fx!.client.query('SELECT created_at FROM drive_file_favorites WHERE drive_file_id = $1', [file.id])).rows[0].created_at;
+  assert.ok(new Date(restarred).getTime() > Date.parse('2026-01-01'), 'starring again refreshes the star time');
+  assert.equal(await stars(), 1);
+  assert.deepEqual(await starred(who.viewer), [file.id]);
+  const listed = (await call(who.viewer, 'GET', '/favorites')).body.files.find((row: any) => row.id === file.id);
+  assert.equal(listed.name, 'plan.txt');
+  assert.match(listed.favorited_at, /^\d{4}-/);
+  assert.deepEqual(await starred(who.member), [], 'stars are per person');
+
+  // Someone who can't open the drive gets a missing file's answer, and nothing is stored.
+  for (const userId of [who.member2, who.guest, who.outsider, who.admin]) {
+    assert.equal((await call(userId, 'POST', `/${file.id}/favorite`)).status, 404);
+  }
+  assert.equal((await call(who.viewer, 'POST', `/${randomUUID()}/favorite`)).status, 404);
+  assert.equal(await stars(), 1);
+
+  // Off the drive, the star stays but the file is left out; back on, it is listed again.
+  await fx!.client.query("DELETE FROM drive_members WHERE drive_id = $1 AND principal_type = 'user' AND principal_id = $2", [driveId, who.viewer]);
+  assert.deepEqual(await starred(who.viewer), []);
+  await fx!.addDriveMember(driveId, { user: who.viewer }, 'view');
+  assert.deepEqual(await starred(who.viewer), [file.id]);
+
+  // Someone else's unstar leaves it; the holder's removes it.
+  await call(who.member, 'DELETE', `/${file.id}/favorite`);
+  assert.equal(await stars(), 1);
+  assert.deepEqual((await call(who.viewer, 'DELETE', `/${file.id}/favorite`)).body, { favorite: false });
+  assert.equal(await stars(), 0);
+
+  // In the trash it is left out; deleted for good, its stars go with it.
+  await call(who.viewer, 'POST', `/${file.id}/favorite`);
+  await call(who.full, 'POST', `/${file.id}/favorite`);
+  assert.equal((await call(who.full, 'DELETE', `/${file.id}`)).status, 200);
+  assert.deepEqual(await starred(who.full), []);
+  assert.equal((await call(who.viewer, 'POST', `/${file.id}/favorite`)).status, 404, 'a trashed file can’t be starred');
+  assert.equal((await call(who.full, 'DELETE', `/${file.id}/permanent`)).status, 200);
+  assert.equal(await stars(), 0);
+});
+
+test('a star racing a move to a drive the caller can’t view stores nothing: the star waits for the file row, then sees the move', { skip: !url && SKIP }, async () => {
+  const from = await privateDrive('Star race from');
+  const to = await fx!.insertDrive({ kind: 'private', name: 'Star race to' });
+  const file = await uploaded(who.member, from, 'race.txt');
+  const stars = async () => Number((await fx!.client.query('SELECT count(*) FROM drive_file_favorites WHERE drive_file_id = $1', [file.id])).rows[0].count);
+  const waiting = async () => (await fx!.client.query(`SELECT count(*)::int AS n FROM pg_stat_activity
+    WHERE datname = current_database() AND wait_event_type = 'Lock' AND wait_event IN ('transactionid', 'tuple')`)).rows[0].n as number;
+  // A second connection moves the file and holds its row, uncommitted: the star read the old drive before it locked.
+  const holder = new pg.Client({ connectionString: url! });
+  await holder.connect();
+  try {
+    await holder.query('BEGIN');
+    await holder.query('UPDATE drive_files SET drive_id = $1 WHERE id = $2', [to, file.id]);
+    let done = false;
+    const star = call(who.viewer, 'POST', `/${file.id}/favorite`).then((res) => { done = true; return res; });
+    const deadline = Date.now() + 5_000;
+    while (!done && (await waiting()) === 0 && Date.now() < deadline) await new Promise((r) => setTimeout(r, 20));
+    assert.equal(done, false, 'the star waits for the moving file row instead of answering from what it read first');
+    await holder.query('COMMIT');
+    const res = await star;
+    assert.equal(res.status, 409, JSON.stringify(res.body));
+    assert.equal(await stars(), 0, 'no star is stored on a file the caller can no longer view');
+    assert.equal((await call(who.viewer, 'POST', `/${file.id}/favorite`)).status, 404, 'starred again, it answers as a missing file');
+    assert.equal(await stars(), 0);
+  } finally {
+    await holder.query('ROLLBACK').catch(() => {});
+    await holder.end();
+  }
+});
+
+test('a star needs its person in the star’s workspace (the upgrade’s trigger)', { skip: !url && SKIP }, async () => {
+  const file = await uploaded(who.member, fx!.workspaceDriveId, 'trigger.txt');
+  await assert.rejects(
+    fx!.client.query('INSERT INTO drive_file_favorites (id, org_id, user_id, drive_file_id) VALUES ($1, $2, $3, $4)',
+      [randomUUID(), fx!.orgId, who.outsider, file.id]),
+    (error: any) => error.code === '23503',
+  );
+  const id = randomUUID();
+  await fx!.client.query('INSERT INTO drive_file_favorites (id, org_id, user_id, drive_file_id) VALUES ($1, $2, $3, $4)', [id, fx!.orgId, who.member, file.id]);
+  await assert.rejects(fx!.client.query('UPDATE drive_file_favorites SET user_id = $1 WHERE id = $2', [who.outsider, id]),
+    (error: any) => error.code === '23503');
+  // The file key is org-qualified: a star can't name another workspace's org for this file.
+  await assert.rejects(fx!.client.query('UPDATE drive_file_favorites SET org_id = $1 WHERE id = $2', [fx!.otherOrgId, id]),
+    (error: any) => error.code === '23503');
+  // Moved to a file of the other workspace, the file key holds; the trigger alone refuses, as the person isn't in it...
+  const other = await otherWorkspace();
+  await assert.rejects(
+    fx!.client.query('UPDATE drive_file_favorites SET org_id = $1, drive_file_id = $2 WHERE id = $3', [fx!.otherOrgId, other.fileId, id]),
+    (error: any) => error.code === '23503' && /is not in workspace/.test(error.message),
+  );
+  // ...and the same move for someone who is in both workspaces is allowed.
+  const both = randomUUID();
+  try {
+    await fx!.client.query('INSERT INTO drive_file_favorites (id, org_id, user_id, drive_file_id) VALUES ($1, $2, $3, $4)', [both, fx!.orgId, other.person, file.id]);
+    await fx!.client.query('UPDATE drive_file_favorites SET org_id = $1, drive_file_id = $2 WHERE id = $3', [fx!.otherOrgId, other.fileId, both]);
+    const moved = (await fx!.client.query('SELECT org_id, drive_file_id FROM drive_file_favorites WHERE id = $1', [both])).rows[0];
+    assert.deepEqual({ ...moved }, { org_id: fx!.otherOrgId, drive_file_id: other.fileId });
+  } finally {
+    await fx!.client.query('DELETE FROM drive_file_favorites WHERE id = ANY($1::text[])', [[id, both]]);
+  }
+});
+
+test('Drive Home lists are the session’s workspace only, for someone in two workspaces', { skip: !url && SKIP }, async () => {
+  const other = await otherWorkspace();
+  const here = await uploaded(other.person, fx!.workspaceDriveId, 'here.txt');
+  assert.equal((await call(other.person, 'POST', `/${here.id}/favorite`)).status, 200);
+  assert.equal((await call(other.inOther, 'POST', `/${other.fileId}/favorite`)).status, 200);
+  assert.equal((await call(other.inOther, 'POST', `/${here.id}/favorite`)).status, 404, 'another workspace’s file is a missing file');
+  const ids = async (key: string, path: string) => {
+    const res = await call(key, 'GET', path);
+    assert.equal(res.status, 200);
+    return (res.body.files as Array<{ id: string }>).map((row) => row.id);
+  };
+  const orgsOf = async (fileIds: string[]) => (await fx!.client.query(
+    'SELECT DISTINCT org_id FROM drive_files WHERE id = ANY($1::text[])', [fileIds])).rows.map((row) => row.org_id as string);
+  assert.deepEqual(await ids(other.person, '/favorites'), [here.id]);
+  assert.deepEqual(await ids(other.inOther, '/favorites'), [other.fileId]);
+  // The other workspace holds only this drive and file, so its list is exactly that.
+  assert.deepEqual(await ids(other.inOther, '/recent'), [other.fileId]);
+  const recentHere = await ids(other.person, '/recent');
+  assert.ok(recentHere.includes(here.id));
+  assert.deepEqual(await orgsOf(recentHere), [fx!.orgId], 'nothing from the other workspace');
+});
+
+test('Drive Home lists for a guest follow their chat and the drive: gone when they leave, back when they return, gone when frozen', { skip: !url && SKIP }, async () => {
+  const guest = await fx!.addPerson({ role: 'guest' });
+  tokens.set(guest, (await createWebSession({ id: guest, email: `${guest}@drive-files.test`, org_id: fx!.orgId })).accessToken);
+  const chat = randomUUID();
+  await fx!.client.query('INSERT INTO spaces (id, org_id, name, type, created_by) VALUES ($1, $2, $3, $4, $5)', [chat, fx!.orgId, `home-${chat.slice(0, 8)}`, 'private', who.owner]);
+  const join = () => fx!.client.query('INSERT INTO space_members (id, space_id, user_id) VALUES ($1, $2, $3)', [randomUUID(), chat, guest]);
+  await join();
+  const driveId = await privateDrive('Guest home');
+  await fx!.addDriveMember(driveId, { space: chat }, 'view');
+  const file = await uploaded(who.member, driveId, 'guest-home.txt');
+  const open = await uploaded(who.member, fx!.workspaceDriveId, 'open-home.txt');
+  const lists = async () => {
+    const out: Record<string, string[]> = {};
+    for (const path of ['/favorites', '/recent']) {
+      const res = await call(guest, 'GET', path);
+      assert.equal(res.status, 200, path);
+      out[path] = (res.body.files as Array<{ id: string }>).map((row) => row.id);
+    }
+    return out;
+  };
+
+  assert.equal((await call(guest, 'POST', `/${file.id}/favorite`)).status, 200);
+  assert.deepEqual(await lists(), { '/favorites': [file.id], '/recent': [file.id] }, 'nothing from the open drive');
+  assert.equal((await call(guest, 'POST', `/${open.id}/favorite`)).status, 404, 'a guest can’t star an open drive’s file');
+
+  await fx!.removeSpaceMember(chat, guest);
+  assert.deepEqual(await lists(), { '/favorites': [], '/recent': [] });
+  assert.equal((await call(guest, 'POST', `/${file.id}/favorite`)).status, 404);
+  await join();
+  assert.deepEqual(await lists(), { '/favorites': [file.id], '/recent': [file.id] }, 'back in the chat, back on both lists');
+
+  await fx!.client.query('UPDATE drives SET frozen_at = now() WHERE id = $1', [driveId]);
+  assert.deepEqual(await lists(), { '/favorites': [], '/recent': [] }, 'a frozen drive gives nobody its files');
+  for (const userId of [guest, who.viewer]) assert.equal((await call(userId, 'POST', `/${file.id}/favorite`)).status, 404, userId);
+  const viewerFavorites = (await call(who.viewer, 'GET', '/favorites')).body.files.map((row: any) => row.id);
+  assert.ok(!viewerFavorites.includes(file.id));
+});
+
+test('favourite files: newest star first, ties by id, whatever the files’ own edit times', { skip: !url && SKIP }, async () => {
+  // Only `full` can see this drive, so the edit time set below reaches nobody else's Recent.
+  const driveId = await fx!.insertDrive({ kind: 'private', name: 'Star order' });
+  await fx!.addDriveMember(driveId, { user: who.full }, 'full');
+  const older = await uploaded(who.full, driveId, 'older.txt');
+  const tieA = await uploaded(who.full, driveId, 'tie-a.txt');
+  const tieB = await uploaded(who.full, driveId, 'tie-b.txt');
+  for (const file of [older, tieA, tieB]) assert.equal((await call(who.full, 'POST', `/${file.id}/favorite`)).status, 200);
+  const setStar = (fileId: string, at: string) => fx!.client.query(
+    'UPDATE drive_file_favorites SET created_at = $3 WHERE user_id = $1 AND drive_file_id = $2', [who.full, fileId, at]);
+  await setStar(older.id, '2026-01-01T00:00:00Z');
+  await setStar(tieA.id, '2026-02-01T00:00:00Z');
+  await setStar(tieB.id, '2026-02-01T00:00:00Z');
+  // The oldest star is the newest edit: the order is the stars'.
+  await fx!.client.query('UPDATE drive_files SET updated_at = now() + interval \'1 hour\' WHERE id = $1', [older.id]);
+  const listed = (await call(who.full, 'GET', '/favorites')).body.files.map((row: any) => row.id)
+    .filter((id: string) => [older.id, tieA.id, tieB.id].includes(id));
+  assert.deepEqual(listed, [...[tieA.id, tieB.id].sort(), older.id]);
+});
+
+test('recent files: the newest changes in drives the caller can view, at most 20', { skip: !url && SKIP }, async () => {
+  // Its own reader, who can view only this drive, so no other test's files reach the list.
+  const reader = await fx!.addPerson();
+  tokens.set(reader, (await createWebSession({ id: reader, email: `${reader}@drive-files.test`, org_id: fx!.orgId })).accessToken);
+  const driveId = await fx!.insertDrive({ kind: 'private', name: 'Recent' });
+  await fx!.addDriveMember(driveId, { user: who.member }, 'edit');
+  await fx!.addDriveMember(driveId, { user: reader }, 'view');
+  const ids: string[] = [];
+  // One base time for all, so a slow upload can't reorder them.
+  const base = Date.now() + 60_000;
+  for (let at = 0; at < 22; at += 1) {
+    const file = await uploaded(who.member, driveId, `recent-${at}.txt`);
+    await fx!.client.query('UPDATE drive_files SET updated_at = $2 WHERE id = $1', [file.id, new Date(base + (100 - at) * 1000)]);
+    ids.push(file.id);
+  }
+  const recent = async (userId: string) => {
+    const res = await call(userId, 'GET', '/recent');
+    assert.equal(res.status, 200);
+    return (res.body.files as Array<{ id: string }>).map((row) => row.id);
+  };
+  assert.deepEqual(await recent(reader), ids.slice(0, 20), 'newest first, at most 20');
+  assert.deepEqual((await recent(who.member2)).filter((id) => ids.includes(id)), [], 'not in a drive they can’t view');
+  assert.deepEqual((await recent(who.guest)).filter((id) => ids.includes(id)), []);
+  assert.equal((await call(who.member, 'DELETE', `/${ids[0]}`)).status, 200);
+  assert.deepEqual(await recent(reader), ids.slice(1, 21), 'a trashed file is left out and the next one takes its place');
 });

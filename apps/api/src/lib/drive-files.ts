@@ -27,11 +27,11 @@
 import { randomUUID } from 'node:crypto';
 import { and, asc, desc, eq, gte, inArray, sql } from 'drizzle-orm';
 import { docFolders, drives, type DocRole } from '@deft/db/documents';
-import { driveFiles, driveFileVersions, type DriveFileRow } from '@deft/db/drive-files';
+import { driveFileFavorites, driveFiles, driveFileVersions, type DriveFileRow } from '@deft/db/drive-files';
 import { attachmentDerivatives, auditLog, files, orgMembers } from '@deft/db/schema';
 import type { AttachmentProcessingResult } from './attachment-processor.js';
 import { db } from './db.js';
-import { roleAtLeast } from './document-access.js';
+import { roleAtLeast, visibleDriveCondition } from './document-access.js';
 import { driveAccess, lockActorInTx, type DriveAccess, type DriveActor } from './drive-locks.js';
 import { localFileStore } from './file-store.js';
 import { logNumber } from './log-metadata.js';
@@ -217,6 +217,81 @@ export async function listDriveFiles(reader: Reader, actor: DriveActor, driveId:
   const access = await driveAccess(reader, actor, driveId);
   if (!access || !roleAtLeast(access.role, 'view')) return null;
   return (await driveFilesQuery(actor.org_id, access.drive.id, reader)).map(shapeRow);
+}
+
+/**
+ * The drives the caller can view, as a subquery for `drive_id IN (...)`: the
+ * same rule as driveAccess (visibleDriveCondition), worked out once for the
+ * statement rather than once per file.
+ */
+function viewableDriveIds(actor: DriveActor, reader: Reader) {
+  return reader.select({ id: drives.id }).from(drives).where(visibleDriveCondition(actor.id, actor.org_id));
+}
+
+/** Drive Home's recent files: the 20 most recently changed live files in drives the caller can view. Exported for its planning test. */
+export function recentDriveFilesQuery(actor: DriveActor, reader: Reader = db) {
+  return reader.select(driveFileColumns()).from(driveFiles)
+    .innerJoin(files, and(eq(files.org_id, driveFiles.org_id), eq(files.id, driveFiles.current_file_id)))
+    .where(and(eq(driveFiles.org_id, actor.org_id), eq(driveFiles.is_deleted, false),
+      inArray(driveFiles.drive_id, viewableDriveIds(actor, reader))))
+    .orderBy(desc(driveFiles.updated_at), asc(driveFiles.id))
+    .limit(20);
+}
+
+/**
+ * The caller's starred files they can still view (live, in a drive they can
+ * view), newest star first, at most 200. A star gives no access: a file whose
+ * drive they lost is left out, and back once they regain it. Exported for
+ * its planning test.
+ */
+export function favoriteDriveFilesQuery(actor: DriveActor, reader: Reader = db) {
+  return reader.select({ ...driveFileColumns(), favorited_at: driveFileFavorites.created_at }).from(driveFiles)
+    .innerJoin(files, and(eq(files.org_id, driveFiles.org_id), eq(files.id, driveFiles.current_file_id)))
+    .innerJoin(driveFileFavorites, and(eq(driveFileFavorites.org_id, actor.org_id), eq(driveFileFavorites.user_id, actor.id),
+      eq(driveFileFavorites.drive_file_id, driveFiles.id)))
+    .where(and(eq(driveFiles.org_id, actor.org_id), eq(driveFiles.is_deleted, false),
+      inArray(driveFiles.drive_id, viewableDriveIds(actor, reader))))
+    .orderBy(desc(driveFileFavorites.created_at), asc(driveFiles.id))
+    .limit(200);
+}
+
+export async function listRecentDriveFiles(reader: Reader, actor: DriveActor): Promise<DriveFileShape[]> {
+  return (await recentDriveFilesQuery(actor, reader)).map(shapeRow);
+}
+
+export async function listFavoriteDriveFiles(reader: Reader, actor: DriveActor): Promise<Array<DriveFileShape & { favorited_at: string }>> {
+  return (await favoriteDriveFilesQuery(actor, reader)).map(({ favorited_at, ...row }) => ({ ...shapeRow(row), favorited_at: favorited_at.toISOString() }));
+}
+
+/**
+ * Stars a live file the caller can view; false when they can't see it, so the
+ * route answers 404 as for any other file. A second star keeps one row but
+ * moves it to now, to the top of Favourites: the list holds the newest 200, so
+ * a client that can't find an older star in it can star it again and see it.
+ * The access check and the insert run under the write lock order (the actor,
+ * the drive, then the file), so a move or trash that commits meanwhile is seen
+ * (409 for a move, 404 for a trash) and no star is stored on a file the caller
+ * can no longer view.
+ */
+export async function starDriveFile(actor: DriveActor, fileId: string): Promise<boolean> {
+  try {
+    await db.transaction(async (tx) => {
+      const { file } = await lockDriveFileInTx(tx, actor, fileId, 'view');
+      await tx.insert(driveFileFavorites)
+        .values({ org_id: actor.org_id, user_id: actor.id, drive_file_id: file.id })
+        .onConflictDoUpdate({ target: [driveFileFavorites.user_id, driveFileFavorites.drive_file_id], set: { created_at: sql`now()` } });
+    });
+    return true;
+  } catch (error) {
+    if (error instanceof DriveFileRefusal && error.status === 404) return false;
+    throw error;
+  }
+}
+
+/** Removes only the caller's own star on the file, whatever they can see now. */
+export async function unstarDriveFile(actor: DriveActor, fileId: string): Promise<void> {
+  await db.delete(driveFileFavorites).where(and(eq(driveFileFavorites.org_id, actor.org_id), eq(driveFileFavorites.user_id, actor.id),
+    eq(driveFileFavorites.drive_file_id, fileId)));
 }
 
 /** A drive's trash: files deleted in the last DRIVE_FILE_TRASH_DAYS, newest first; null unless the caller can edit the drive. */

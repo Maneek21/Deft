@@ -951,6 +951,32 @@ export function recentDocumentsQuery(userId: string, orgId: string) {
     .limit(20);
 }
 
+/**
+ * GET /api/documents/shared ("Shared with me" on Drive Home): documents
+ * shared with the caller, or with a chat they are in, that they can open
+ * but whose drive they can't view, newest edit first, at most 200. Only
+ * live grants count: the access check decides each row, so a document whose
+ * share is removed (or whose chat they leave) is gone from the list at once,
+ * and one in a drive they can view is in that drive instead. Exported for
+ * its planning test.
+ */
+export function sharedDocumentsQuery(userId: string, orgId: string) {
+  const sharedToMe = db.select({ id: documentShares.document_id }).from(documentShares).where(and(
+    eq(documentShares.org_id, orgId),
+    sql`(${documentShares.principal_type} = 'user' AND ${documentShares.principal_id} = ${userId}
+      OR ${documentShares.principal_type} = 'space' AND EXISTS (SELECT 1 FROM space_members shared_seat
+        WHERE shared_seat.space_id = ${documentShares.principal_id} AND shared_seat.user_id = ${userId}))`,
+  ));
+  return db.select(viewerDocumentColumns(userId, orgId)).from(documents)
+    .where(and(
+      inArray(documents.id, sharedToMe),
+      visibleDocumentCondition(userId, orgId),
+      sql`NOT ${visibleDriveIdSql(userId, orgId, sql`${documents.drive_id}`)}`,
+    ))
+    .orderBy(desc(sql`COALESCE(${documents.last_edited_at}, ${documents.updated_at})`), asc(documents.id))
+    .limit(200);
+}
+
 /** GET /api/documents/favorites: the caller's starred documents they can still see, newest star first. Exported for its planning test. */
 export function favoriteDocumentsQuery(userId: string, orgId: string) {
   return db.select({ ...viewerDocumentColumns(userId, orgId), favorited_at: docFavorites.created_at }).from(documents)
