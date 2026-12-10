@@ -173,6 +173,8 @@ jobs:
         run: >-
           pnpm --filter @deft/web exec tsx --test
           src/lib/huddle-state.test.ts
+          src/lib/huddle-ice.test.ts
+          src/lib/huddle-ice-blind.test.ts
           src/lib/chat-drafts.test.ts
           src/lib/content-security-policy.test.ts
           src/lib/theme-first-paint.test.ts
