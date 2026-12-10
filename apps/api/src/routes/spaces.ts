@@ -895,15 +895,17 @@ spaceRoutes.post('/:id/mark-unread', async (c) => {
 });
 
 // PATCH /:id/notification-level — set per-channel notification level
+const notificationLevelBody = z.object({ level: z.enum(['all', 'mentions', 'nothing']) });
 spaceRoutes.patch('/:id/notification-level', async (c) => {
   try {
     const user = c.get('user');
     const spaceId = c.req.param('id');
-    const { level } = await c.req.json();
-
-    if (!['all', 'mentions', 'nothing'].includes(level)) {
+    // A body that is not JSON, or not { level }, is the client's error (#769).
+    const body = notificationLevelBody.safeParse(await c.req.json().catch(() => null));
+    if (!body.success) {
       return c.json({ error: 'level must be all, mentions, or nothing', code: 'VALIDATION_ERROR' }, 400);
     }
+    const { level } = body.data;
 
     const isMember = await requireSpaceMembership(spaceId, user.id, user.org_id);
     if (!isMember) return c.json({ error: 'Not a member of this space', code: 'FORBIDDEN' }, 403);

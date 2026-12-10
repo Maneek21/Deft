@@ -636,6 +636,10 @@ export function SpaceChat({
   const [notifyLevel, setNotifyLevel] = useState<NotifyLevel>('all');
   // Level changes save one at a time, so quick changes keep the last one (#769).
   const [saveLevel] = useState(() => serialWrites());
+  // The level the server last confirmed (shown again when a change cannot be saved), and a count of level changes,
+  // so only the latest one rolls back.
+  const savedLevel = useRef<NotifyLevel>('all');
+  const levelChange = useRef(0);
   // Mirror mute state to the slash-menu's chat-mute-toggle command so its
   // label + dispatched action match what the user actually expects.
   useEffect(() => { setCurrentSpaceMuted(isMuted); }, [isMuted]);
@@ -870,6 +874,7 @@ export function SpaceChat({
     if (previousSpaceIdRef.current === spaceId) return;
     previousSpaceIdRef.current = spaceId;
 
+    levelChange.current++; // a save still pending for the last space no longer moves this one's picker
     setThreadMessage(null);
     setRecapSummary(null);
     setRecapLoading(false);
@@ -893,6 +898,7 @@ export function SpaceChat({
   useEffect(() => {
     const space = spaces.find(s => s.id === spaceId);
     const level = space?.is_muted || space?.notification_level === 'nothing' ? 'nothing' : space?.notification_level === 'mentions' ? 'mentions' : 'all';
+    savedLevel.current = level;
     setNotifyLevel(level);
     setIsMuted(level === 'nothing');
   }, [spaceId, spaces]);
@@ -1521,8 +1527,15 @@ export function SpaceChat({
             onNotifyLevel={(level) => {
               setNotifyLevel(level);
               setIsMuted(level === 'nothing');
+              const change = ++levelChange.current;
               // "nothing" mutes the channel (is_muted), as PATCH /mute does.
-              void saveLevel(() => api.patch(`/api/spaces/${spaceId}/notification-level`, { level }), refreshSpaces);
+              void saveLevel(() => api.patch(`/api/spaces/${spaceId}/notification-level`, { level }), refreshSpaces)
+                .then((response) => { if (!response.ok) throw new Error('not saved'); if (change === levelChange.current) savedLevel.current = level; })
+                .catch(() => {
+                  // Not saved (offline or refused): the saved level shows again, unless a later change is on its way.
+                  if (change === levelChange.current) { setNotifyLevel(savedLevel.current); setIsMuted(savedLevel.current === 'nothing'); }
+                  setCmdToast(`Couldn't change alerts for ${displayName}. Try again.`);
+                });
             }}
             huddle={HUDDLES_ENABLED ? (() => {
               const inThisHuddle = huddleSpaceId === spaceId;
@@ -2489,6 +2502,7 @@ export function SpaceChat({
 
               case 'mute': {
                 // In the picker's queue, so a level save still in flight cannot land after it (#769).
+                levelChange.current++;
                 const response = await saveLevel(() => api.patch(`/api/spaces/${spaceId}/mute`, { muted: true }), refreshSpaces);
                 if (!response.ok) throw new Error(await apiErrorMessage(response, `Failed to mute #${spaceName}`));
                 setIsMuted(true);
@@ -2497,6 +2511,7 @@ export function SpaceChat({
               }
 
               case 'unmute': {
+                levelChange.current++;
                 const response = await saveLevel(() => api.patch(`/api/spaces/${spaceId}/mute`, { muted: false }), refreshSpaces);
                 if (!response.ok) throw new Error(await apiErrorMessage(response, `Failed to unmute #${spaceName}`));
                 setIsMuted(false);
