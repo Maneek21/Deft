@@ -52,9 +52,9 @@ export function visibleWikiPageCondition(userId: string | SQLWrapper, orgId?: st
   );
 }
 
-/** A space page is changed or linked only by a current member of its space, its author included. */
+/** A space page is changed or linked only by a current member of its space, its author included; one with no space stays with its author. */
 export function currentSpaceMemberCondition(userId: string | SQLWrapper, orgId: string) {
-  return or(ne(wikiPages.scope, 'space'), sql`exists (select 1 from ${spaces}
+  return or(ne(wikiPages.scope, 'space'), isNull(wikiPages.space_id), sql`exists (select 1 from ${spaces}
     inner join ${spaceMembers} on ${spaceMembers.space_id} = ${spaces.id}
     where ${spaces.id} = ${wikiPages.space_id} and ${spaces.org_id} = ${orgId} and ${spaceMembers.user_id} = ${userId})`);
 }
