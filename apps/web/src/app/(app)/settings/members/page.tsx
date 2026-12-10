@@ -399,18 +399,21 @@ export default function MembersPage() {
     }
   };
 
+  // Likewise only the latest detail request writes, so a slow answer for a
+  // member someone has moved on from never replaces the one they picked.
+  const detailRequest = useRef(0);
   const fetchDetail = async (id: string | null) => {
+    const request = ++detailRequest.current;
     if (!id) {
       setDetail(null);
+      setDetailLoading(false);
       return;
     }
     setDetailLoading(true);
     const res = await api.get(`/api/members/${id}/detail`);
-    if (res.ok) {
-      setDetail(await res.json());
-    } else {
-      setDetail(null);
-    }
+    const next = res.ok ? await res.json() as MemberDetail : null;
+    if (request !== detailRequest.current) return;
+    setDetail(next);
     setDetailLoading(false);
   };
 
