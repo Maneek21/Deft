@@ -24,7 +24,7 @@ export async function buildHostileAssets(kind) {
       const [expanded, setExpanded] = useState(false), [muted, setMuted] = useState(false), [left, setLeft] = useState(false);
       if (left) return <p>Huddle ended</p>;
       return <HuddleOverlay huddleId="hostile-huddle" spaceId="s1" expanded={expanded} muted={muted}
-        duration={125} speakingMap={new Map()} participants={[{user_id: 'u-luma', user_name: 'Luma Fable', muted: false}]}
+        duration={125} speakingMap={new Map()} connection="connected" selfUserId={null} cameraOn={false} localVideo={null} remoteVideos={new Map()} onToggleCamera={() => {}} participants={[{user_id: 'u-luma', user_name: 'Luma Fable', muted: false}]}
         onToggleExpanded={() => {window.huddleEvents.push('expand'); setExpanded(v => !v);}}
         onToggleMute={() => {window.huddleEvents.push('mute'); setMuted(v => !v);}}
         onLeave={() => {window.huddleEvents.push('leave'); setLeft(true);}} />;
@@ -96,7 +96,7 @@ test('hostile: desktop panel and actual phone sheet retain keyboard mute, unmute
     for (let round = 0; round < 2; round++) {
       await press(open());
       const panel = width < 768 ? page.getByRole('dialog', {name: 'Huddle in #fern'})
-        : page.locator('div.hidden.md\\:block').filter({has: page.getByRole('button', {name: 'Leave huddle', exact: true})});
+        : page.locator('[data-huddle-view="panel-laptop"]');
       await panel.waitFor();
       assert.equal(await page.getByRole('dialog').count(), width < 768 ? 1 : 0, 'only the correct responsive variant is accessible');
       assert.equal(await panel.locator('button:disabled').count(), 0, 'no dead controls');
@@ -110,7 +110,7 @@ test('hostile: desktop panel and actual phone sheet retain keyboard mute, unmute
         await press(panel.getByRole('button', {name: 'Minimize huddle', exact: true}));
         await open().waitFor();
       } else {
-        await press(panel.getByRole('button', {name: width < 768 ? 'Leave' : 'Leave huddle', exact: true}));
+        await press(panel.getByRole('button', {name: 'Leave huddle', exact: true}));
         await page.getByText('Huddle ended', {exact: true}).waitFor();
       }
     }
