@@ -742,22 +742,29 @@ async function backendPid(client: pg.Client): Promise<number> {
  * once there are at least `count` of them, with what each runs. Fails the
  * test when they don't appear within `ms`: a missing wait is never silent.
  *
- * pg_stat_activity's row for a backend (its query and wait) can be a moment
- * older than pg_blocking_pids, which is read live: a backend may already be
- * blocked while its row still shows the statement before (e.g. `begin`). So
- * this returns only once every blocked row itself shows a lock wait, which
- * means its query is the statement that waits.
+ * Within one read, a backend's query comes from a status snapshot taken when
+ * the read starts, while its wait and pg_blocking_pids are read later, live:
+ * a backend may show as blocked while its query is still the statement before
+ * (e.g. `begin`). So once enough backends are seen blocked, a second read (its
+ * own statement, so a fresh snapshot, taken after they were seen blocked)
+ * confirms them; while the holder holds, each then shows the waiting statement.
  */
+type BlockedRow = { pid: number; query: string | null; wait_event_type: string | null; blockers: number[] };
 async function blockedBy(holderPid: number, count: number, ms = 5_000): Promise<Array<{ pid: number; query: string; blockers: number[] }>> {
   const deadline = Date.now() + ms;
+  const read = async () => (await fx.client.query<BlockedRow>(`SELECT pid, query, wait_event_type, pg_blocking_pids(pid) AS blockers
+    FROM pg_stat_activity WHERE datname = current_database() AND $1 = ANY(pg_blocking_pids(pid)) ORDER BY pid`, [holderPid])).rows;
   for (;;) {
-    const { rows } = await fx.client.query(`SELECT pid, query, wait_event_type, pg_blocking_pids(pid) AS blockers FROM pg_stat_activity
-      WHERE datname = current_database() AND $1 = ANY(pg_blocking_pids(pid)) ORDER BY pid`, [holderPid]);
-    if (rows.length >= count && rows.every((row) => row.wait_event_type === 'Lock')) {
-      return rows.map(({ pid, query, blockers }) => ({ pid, query, blockers })) as Array<{ pid: number; query: string; blockers: number[] }>;
+    let rows = await read();
+    if (rows.length >= count) {
+      const seen = new Set(rows.map((row) => row.pid));
+      rows = await read();
+      if (rows.length >= count && rows.every((row) => seen.has(row.pid) && row.wait_event_type === 'Lock')) {
+        return rows.map(({ pid, query, blockers }) => ({ pid, query: query ?? '', blockers }));
+      }
     }
     if (Date.now() > deadline) {
-      assert.fail(`expected ${count} backend(s) blocked by ${holderPid}, each showing a lock wait; found ${JSON.stringify(rows.map(({ pid, query, wait_event_type }) => ({ pid, query: String(query).slice(0, 80), wait_event_type })))}`);
+      assert.fail(`expected ${count} backend(s) blocked by ${holderPid}, confirmed by a second read; found ${JSON.stringify(rows.map(({ pid, query, wait_event_type }) => ({ pid, query: query == null ? null : query.slice(0, 80), wait_event_type })))}`);
     }
     await new Promise((done) => setTimeout(done, 50));
   }
