@@ -44,12 +44,12 @@ jobs:
     steps:
       - uses: actions/checkout@v7
         with:
-          fetch-depth: 10
+          fetch-depth: 30
       - name: Use the sidebar from before the fix
         if: matrix.build == 'before'
         run: |
-          # 3210325d8 is the test-only commit under the fix; its sidebar is master's.
-          git show 3210325d8:apps/web/src/components/sidebar.tsx > apps/web/src/components/sidebar.tsx
+          # 56e66a7f7 is master (165), merged into the fix; its sidebar has everything but the fix.
+          git show 56e66a7f7:apps/web/src/components/sidebar.tsx > apps/web/src/components/sidebar.tsx
           git diff --stat
       - uses: pnpm/action-setup@v6.1.0
         with:
@@ -130,7 +130,7 @@ jobs:
           fs.writeFileSync('evidence/summary.json', JSON.stringify({
             head: process.env.HEAD_SHA,
             runId: process.env.GITHUB_RUN_ID,
-            note: 'build "fix" is this branch; build "before" swaps in the sidebar from before the fix (3210325d8) and records what it measures without pass/fail.',
+            note: 'build "fix" is this branch; build "before" swaps in the master sidebar without the fix (56e66a7f7, 165) and records what it measures without pass/fail.',
             allFixChecksPass: fix.every((run) => !run.error && run.checks.length > 0 && run.checks.every((check) => check.status === 'pass')),
             runs,
           }, null, 2));
