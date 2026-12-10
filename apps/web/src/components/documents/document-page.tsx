@@ -410,7 +410,6 @@ export function DocumentPage({ documentId, reviewId = null, commentId = null }: 
   const readOnlySheet = live ? content.data?.document.sheet : document?.sheet;
   const isSpreadsheet = document?.kind === 'spreadsheet';
 
-  // A comment link opens Comments (I4).
   const capabilities = useSWR<{ import_export_enabled?: boolean }>(
     document && !lostAccess ? documentCapabilitiesKey(scope) : null,
     fetchScopedJson,
@@ -418,6 +417,7 @@ export function DocumentPage({ documentId, reviewId = null, commentId = null }: 
   );
   const exportEnabled = capabilities.data?.import_export_enabled === true && !isSpreadsheet;
   const [exporting, setExporting] = useState(false);
+  // A comment link opens Comments (I4).
   const [panel, setPanel] = useState<PanelTab | null>(commentId ? 'comments' : null);
   // Defer the workspace backlinks query until after initial document paint (or
   // immediately when the Mentions panel opens) so opening a document never
