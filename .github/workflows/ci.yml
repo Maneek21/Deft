@@ -361,6 +361,7 @@ jobs:
           src/lib/report-problem-reopen-mounted.test.ts
           src/lib/signup-install-ping-mounted.test.ts
           src/lib/welcome-first-message-mounted.test.ts
+          src/components/native-mention-markdown-fallback-mounted.test.ts
           src/lib/calendar-event-readonly-mounted.test.ts
           src/lib/two-step-recovery-mounted.test.ts
           src/lib/agent-management-mounted.test.ts
