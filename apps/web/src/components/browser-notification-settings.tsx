@@ -5,6 +5,8 @@ import { BellRing, Check, Loader2, Monitor, Send, Trash2 } from 'lucide-react';
 import { api } from '@/lib/api';
 import { useAuth } from '@/lib/auth-context';
 import { activePushRegistration, currentPushDevice } from '@/lib/browser-push';
+import { MESSAGE_TEXT_LABEL, messageTextSetting } from '@/lib/push-message-text';
+import { CONTROL_BUTTON, CONTROL_CHIP, CONTROL_ICON_BUTTON, CONTROL_INPUT } from '@/components/control-sizes';
 
 type PushPreferences = {
   enabled: boolean;
@@ -15,6 +17,7 @@ type PushPreferences = {
   calendar: boolean;
   agents: boolean;
   quiet_hours: { enabled: boolean; start: string; end: string };
+  message_previews?: boolean;
 };
 
 type Device = {
@@ -61,11 +64,23 @@ function browserLabel() {
   return 'This browser';
 }
 
+// Every control in this card is one height and one text size per kind (components/control-sizes.ts), and the
+// action buttons are the page's own secondary button: Settings, Profile draws "Set DND" the same way.
+const SECONDARY = { background: 'var(--surface)', color: 'var(--foreground)', border: '1px solid var(--border)' } as const;
+const TIME_INPUT = { background: 'var(--surface-container-low)', color: 'var(--foreground)', border: '1px solid var(--border)' } as const;
+// One width for both times: 112px. Under 640px they share their row's width equally, up to that 112px, so on a
+// phone narrower than 390px they shrink together instead of wrapping or pushing the page wider (a width of zero
+// with flex-1 keeps them out of the row's minimum width). The browser's clock button is left out there so the
+// digits keep their room; a tap on the field opens the picker on a phone.
+// The cap is marked important because Settings gives every input `max-width: 100%` with a more specific rule.
+const TIME_SIZE = `${CONTROL_INPUT} w-0 max-w-[7rem]! flex-1 sm:w-[7rem] sm:flex-none max-sm:[&::-webkit-calendar-picker-indicator]:hidden`;
+
 export function BrowserNotificationSettings() {
   const { user, refreshUser } = useAuth();
   const [preferences, setPreferences] = useState<PushPreferences>(DEFAULT_PUSH);
   const [configured, setConfigured] = useState(false);
   const [publicKey, setPublicKey] = useState<string | null>(null);
+  const [workspacePreviews, setWorkspacePreviews] = useState(false);
   const [devices, setDevices] = useState<Device[]>([]);
   const [currentDeviceId, setCurrentDeviceId] = useState<string | null>(null);
   const [permission, setPermission] = useState<NotificationPermission | 'unsupported'>('default');
@@ -83,6 +98,7 @@ export function BrowserNotificationSettings() {
     const body = await response.json();
     setConfigured(Boolean(body.configured));
     setPublicKey(typeof body.public_key === 'string' ? body.public_key : null);
+    setWorkspacePreviews(body.message_previews === true);
     setDevices(Array.isArray(body.devices) ? body.devices : []);
     setCurrentDeviceId(supported ? await currentPushDevice(navigator.serviceWorker, body.devices ?? []).catch(() => null) : null);
   };
@@ -154,6 +170,8 @@ export function BrowserNotificationSettings() {
     }
   };
 
+  const messageText = messageTextSetting(preferences, workspacePreviews);
+
   const removeDevice = async (id: string) => {
     setBusy(true);
     const response = await api.delete(`/api/push/${id}`);
@@ -185,11 +203,11 @@ export function BrowserNotificationSettings() {
           </div>
         </div>
         {preferences.enabled && currentDeviceId && permission === 'granted' ? (
-          <span className="inline-flex items-center gap-1.5 rounded-full px-2.5 py-1 text-[11px] font-medium" style={{ background: 'color-mix(in srgb, var(--success) 12%, transparent)', color: 'var(--success)' }}>
-            <Check size={12} /> Enabled
+          <span data-enabled-badge className="inline-flex h-9 shrink-0 items-center gap-1.5 rounded-lg px-3 text-[12px] font-medium leading-none" style={{ background: 'color-mix(in srgb, var(--success) 12%, transparent)', color: 'var(--success)' }}>
+            <Check size={13} /> Enabled
           </span>
         ) : (
-          <button type="button" onClick={enable} disabled={busy || !supported || !configured || permission === 'denied'} className="inline-flex items-center gap-1.5 rounded-full px-3 py-2 text-[12px] font-semibold text-white disabled:opacity-50" style={{ background: 'var(--accent-fill)' }}>
+          <button type="button" onClick={enable} disabled={busy || !supported || !configured || permission === 'denied'} className={`${CONTROL_BUTTON} text-white`} style={{ background: 'var(--accent-fill)', border: '1px solid var(--accent-fill)' }}>
             {busy ? <Loader2 size={13} className="animate-spin" /> : <BellRing size={13} />} Enable
           </button>
         )}
@@ -203,30 +221,47 @@ export function BrowserNotificationSettings() {
         <>
           <div className="flex flex-wrap gap-2">
             {CATEGORIES.map((category) => (
-              <button key={category.key} type="button" disabled={busy} onClick={() => void update({ ...preferences, [category.key]: !preferences[category.key] })} className="rounded-full px-3 py-1.5 text-[11px] font-medium" style={{ background: preferences[category.key] ? 'color-mix(in srgb, var(--accent) 14%, var(--surface))' : 'var(--surface)', color: preferences[category.key] ? 'var(--accent)' : 'var(--muted)', border: '1px solid var(--border)' }}>
-                {category.label}
+              <button key={category.key} type="button" disabled={busy} aria-pressed={preferences[category.key]} onClick={() => void update({ ...preferences, [category.key]: !preferences[category.key] })} className={CONTROL_CHIP} style={preferences[category.key]
+                ? { background: 'color-mix(in srgb, var(--accent) 14%, var(--surface))', color: 'var(--accent)', border: '1px solid color-mix(in srgb, var(--accent) 55%, var(--border))' }
+                : { background: 'var(--surface)', color: 'var(--muted)', border: '1px solid var(--border)' }}>
+                {/* On is told apart by more than colour: a tick, and a border in the accent. */}
+                {preferences[category.key] && <Check size={12} aria-hidden="true" />}{category.label}
               </button>
             ))}
           </div>
-          <div className="flex flex-wrap items-center gap-3 rounded-lg p-3" style={{ background: 'var(--surface)', border: '1px solid var(--border)' }}>
+          {messageText.shown && (
+            <div className="rounded-lg p-2 sm:p-3" style={{ background: 'var(--surface)', border: '1px solid var(--border)' }}>
+              <label className="flex items-center gap-2 text-[12px] font-medium" style={{ color: 'var(--foreground)' }}>
+                <input type="checkbox" className="h-4 w-4 shrink-0" checked={messageText.checked} disabled={busy} onChange={(event) => void update({ ...preferences, message_previews: event.target.checked })} /> {MESSAGE_TEXT_LABEL}
+              </label>
+              <p className="mt-1 text-[11px] leading-5" style={{ color: 'var(--muted)' }}>
+                Off: a chat alert says who wrote and where, not what.
+              </p>
+            </div>
+          )}
+          {/* At phone width the times take their own row under the label. They never split: one row, one width each,
+              and they shrink together before anything wraps. */}
+          <div className="flex flex-col gap-2 rounded-lg p-2 sm:flex-row sm:items-center sm:gap-3 sm:p-3" style={{ background: 'var(--surface)', border: '1px solid var(--border)' }}>
             <label className="flex items-center gap-2 text-[12px] font-medium" style={{ color: 'var(--foreground)' }}>
-              <input type="checkbox" checked={preferences.quiet_hours.enabled} onChange={(event) => void update({ ...preferences, quiet_hours: { ...preferences.quiet_hours, enabled: event.target.checked } })} /> Quiet hours
+              <input type="checkbox" className="h-4 w-4 shrink-0" checked={preferences.quiet_hours.enabled} onChange={(event) => void update({ ...preferences, quiet_hours: { ...preferences.quiet_hours, enabled: event.target.checked } })} /> Quiet hours
             </label>
-            <input type="time" value={preferences.quiet_hours.start} disabled={!preferences.quiet_hours.enabled || busy} onChange={(event) => setPreferences({ ...preferences, quiet_hours: { ...preferences.quiet_hours, start: event.target.value } })} onBlur={() => void update(preferences)} className="rounded-md px-2 py-1 text-[12px]" style={{ background: 'var(--surface-container-low)', color: 'var(--foreground)', border: '1px solid var(--border)' }} />
-            <span className="text-[11px]" style={{ color: 'var(--muted)' }}>to</span>
-            <input type="time" value={preferences.quiet_hours.end} disabled={!preferences.quiet_hours.enabled || busy} onChange={(event) => setPreferences({ ...preferences, quiet_hours: { ...preferences.quiet_hours, end: event.target.value } })} onBlur={() => void update(preferences)} className="rounded-md px-2 py-1 text-[12px]" style={{ background: 'var(--surface-container-low)', color: 'var(--foreground)', border: '1px solid var(--border)' }} />
+            <div className="flex w-full min-w-0 flex-nowrap items-center gap-2 sm:w-auto">
+              <input type="time" aria-label="Quiet hours start" value={preferences.quiet_hours.start} disabled={!preferences.quiet_hours.enabled || busy} onChange={(event) => setPreferences({ ...preferences, quiet_hours: { ...preferences.quiet_hours, start: event.target.value } })} onBlur={() => void update(preferences)} className={TIME_SIZE} style={TIME_INPUT} />
+              <span className="shrink-0 text-[12px]" style={{ color: 'var(--muted)' }}>to</span>
+              <input type="time" aria-label="Quiet hours end" value={preferences.quiet_hours.end} disabled={!preferences.quiet_hours.enabled || busy} onChange={(event) => setPreferences({ ...preferences, quiet_hours: { ...preferences.quiet_hours, end: event.target.value } })} onBlur={() => void update(preferences)} className={TIME_SIZE} style={TIME_INPUT} />
+            </div>
           </div>
           <div className="space-y-2">
             {devices.map((device) => (
               <div key={device.id} className="flex items-center justify-between gap-3 text-[12px]">
                 <span className="inline-flex min-w-0 items-center gap-2" style={{ color: 'var(--foreground-secondary)' }}><Monitor size={13} /><span className="truncate">{device.device_name || 'Browser device'}</span></span>
-                <button type="button" onClick={() => void removeDevice(device.id)} disabled={busy} aria-label="Remove device" className="rounded-full p-1.5" style={{ color: 'var(--muted)' }}><Trash2 size={13} /></button>
+                <button type="button" onClick={() => void removeDevice(device.id)} disabled={busy} aria-label="Remove device" className={CONTROL_ICON_BUTTON} style={{ color: 'var(--muted)' }}><Trash2 size={13} /></button>
               </div>
             ))}
           </div>
           <div className="flex flex-wrap items-center gap-2">
-            <button type="button" onClick={test} disabled={busy || devices.length === 0} className="inline-flex items-center gap-1.5 rounded-full px-3 py-1.5 text-[11px] font-medium disabled:opacity-50" style={{ background: 'var(--surface)', color: 'var(--foreground)', border: '1px solid var(--border)' }}><Send size={12} /> Send test</button>
-            <button type="button" onClick={() => void update({ ...preferences, enabled: false })} disabled={busy} className="rounded-full px-3 py-1.5 text-[11px] font-medium" style={{ color: 'var(--muted)' }}>Pause alerts</button>
+            <button type="button" onClick={test} disabled={busy || devices.length === 0} className={CONTROL_BUTTON} style={SECONDARY}><Send size={12} /> Send test</button>
+            <button type="button" onClick={() => void update({ ...preferences, enabled: false })} disabled={busy} className={CONTROL_BUTTON} style={SECONDARY}>Pause alerts</button>
           </div>
         </>
       )}

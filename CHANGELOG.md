@@ -14,6 +14,94 @@ env vars. Patch versions (`0.X.Y`) are non-breaking fixes only.
 
 - Custom AI provider and embedding base URLs now use only the workspace's own API key for that provider; install-level environment API keys apply to standard provider addresses only. Self-hosted workspaces routing through a custom proxy or gateway that requires an API key should add that key in Settings → AI → Providers (#800).
 
+## [0.3.0-preview.166] — 2026-12-10 (prerelease)
+
+Changes since `v0.3.0-preview.165`: files in drives, document import and export,
+Drive Home, and 35 more changes listed below.
+Release scope `core` (no Hermes compatibility claim). Cut from master at `f2e413fcd`.
+Upgrading runs two database upgrades, `0.3.0-preview.160` and
+`0.3.0-preview.163`. The schema head is `0.3.0-preview.163`.
+
+### Before you upgrade
+
+- Sheets, files in drives and document import and export are now **on by default**. To keep any of them off, set `DEFT_SHEETS_ENABLED`, `DEFT_DRIVE_FILES_ENABLED` or `DEFT_DOCS_IMPORT_EXPORT_ENABLED` to `false` (or `0`) before upgrading. Other values such as `off` or `no` do not turn them off (#822).
+- With files in drives on, the drive trash purge runs, so drive files already past their trash period are removed (#822).
+- Live editing for documents and spreadsheets now connects at `/api/collab`. A reverse proxy that sends `/api/*` to the API needs no change, and `/collab` still works (#820).
+
+### Drive and Docs
+
+- Add files in drives: upload, previews and versions (upgrade `0.3.0-preview.160`, #708).
+- Add Drive Home with Favourites, Recent (including files) and Shared with me (upgrade `0.3.0-preview.163`, #710).
+- Add document import (Word, Markdown, HTML and Notion) and export (Word, Markdown, and PDF through print) (#707).
+
+### Chat
+
+- Give long messages a clear limit of 10,000 characters (#792).
+- Notify earlier repliers in a thread when someone replies (#767).
+- Show a lock on private channels and remove huddle buttons that did nothing (#771).
+- Show plain text if message formatting fails (#798).
+
+### Tasks
+
+- Show a task's due date as the same calendar date for everyone, on screen, in the table and in the calendar (#749).
+- Move a monthly task due on the 31st to the last day of shorter months (#741).
+- Require the task's creator, the project lead, or an owner or admin to change who sees a task (#747).
+- Filter `create_task` project clarifications by room audience (#733).
+
+### Apps
+
+- Run a person's own bulk import as that person, approved only in Deft; MCP approvals need the action's scope (#727).
+- Settle a bulk create that fails on the web as failed, and never offer it again (#735).
+- Keep a person who has left in the record fields that name them, and let App updates succeed on such records (#754, #736).
+- Show a readable summary in App import approval, and note a waiting approval on the home page (#753).
+- Require `read:modules` for MCP App reads by an agent employee key (#752).
+- Let assistants connected by sign-in link read workspace Apps by default (#757).
+
+### Security and access
+
+- Check page visibility before agent wiki updates and links (#815).
+- Make a space page follow its space's membership, for its author too, and apply the same rule in mentions, `wiki_update` and MCP `memory_update` (#734, #743, #739).
+- Make workspace rules admin-only, require approval for note-to-wiki, and show Inbox mentions as plain text (#713).
+- Require https OAuth redirect URIs, or http on loopback, and give OAuth registration and token requests separate rate limits (#730, #740).
+- Add request size limits on webhook, upload and clip routes (#745).
+
+### Fixes
+
+- Keep idle API and web connections open longer than the proxy's (#762).
+- Apply the person's theme from the first paint (#720).
+- Show not-found and retryable error states on `/knowledge?slug=` (#738).
+- Skip reversed decisions during the daily wiki-lint decay (#732).
+- Create onboarding state idempotently (#797).
+- Fix the status emoji field, phone menu spacing and the Browser notifications card's control sizes (#799, #723).
+- Update the tutorial version stamp and the tutorials' description of the default MCP access level (#819).
+- Wait for database lock state in the MCP document tool concurrency test (#816), and update the bulk import tests for web-only personal approval and settled web failures (#821).
+
+## [0.3.0-preview.165] — 2026-12-10 (prerelease)
+
+Changes since `v0.3.0-preview.164`: Drive, documents and spreadsheets.
+Release scope `core` (no Hermes compatibility claim). Cut from master at `9539e85aa`.
+Upgrading runs five database upgrades, `0.3.0-preview.155` through
+`0.3.0-preview.159`, and moves existing notes into documents. The schema head
+is `0.3.0-preview.159`.
+
+The release image now includes the web app install option (#728).
+
+### Docs
+
+- Add Drive with folders, documents, live editing and a Docs tab in chat; documents replace Notes (#638, #639, #640).
+- Move existing notes, folders and chat canvases into drives and documents, with their history, shares and favorites. The move records each source so it can resume, leaves the old notes and canvases in place, and updates references to the new documents. Unsafe content and unavailable images are reported; large notes are split into a document and sub-pages (#640).
+- Add meeting notes, templates and assistant tools for reading and editing documents (#641).
+- Let each person choose how an agent's document edits land: directly, as suggestions, or as suggestions while someone else has the document open. Connect documents to chat and tasks (#668).
+- Add comments, mentions, suggestions, version history and a changes view, sharing and access requests, and live task views inside documents (#638–#672).
+- Set `DEFT_DOCUMENTS_LIVE=off` to put the document editor in read-only mode with the emergency switch (#638–#672).
+
+### Sheets
+
+- Add spreadsheets in Drive with live editing, a grid, a formula bar, formulas, sorting and clipboard support (#702, #703, #704).
+- Add cell and range comments, version history with compare and restore, search, and CSV import and export (#705, #706).
+- Add assistant and MCP spreadsheet tools, including suggested edits and Undo (#706).
+- Sheets is **off by default**, behind `DEFT_SHEETS_ENABLED`; upgrading does not turn it on (#702–#706).
+
 ## [0.3.0-preview.164] — 2026-12-08 (prerelease)
 
 Changes since `v0.3.0-preview.163`: 25 merged fixes and improvements listed below.

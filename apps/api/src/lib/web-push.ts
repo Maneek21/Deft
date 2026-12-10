@@ -1,7 +1,8 @@
 import webpush from 'web-push';
 import {appIntegrationNotificationDeliveryCurrent} from './app-integration-notification-delivery.js';
 import type {JobData} from '../workers/types.js';
-import { and, desc, eq, gte, inArray, sql } from 'drizzle-orm';
+import { and, desc, eq, gte, inArray, sql, type SQL } from 'drizzle-orm';
+import { alias } from 'drizzle-orm/pg-core';
 import {
   attentionDeliveries,
   attentionItems,
@@ -9,8 +10,12 @@ import {
   emailAccounts,
   emailNotificationEvents,
   messages,
+  nativeMentionDeliveries,
+  nativeReferenceStates,
   orgMembers,
+  spaceMembers,
   spaces,
+  threadReads,
   users,
   webPushSubscriptions,
   type UserNotificationPreferences,
@@ -164,13 +169,20 @@ function cutChars(value: string, max: number): string {
   return chars.length <= max ? value : `${chars.slice(0, max - 1).join('').trimEnd()}…`;
 }
 
-/** Sender (and room) title plus a short plain-text preview of a chat message. */
+/** The body of a chat alert for a person who turned "Show message text in alerts" off. */
+export const MESSAGE_TEXT_HIDDEN_BODY = 'New message';
+
+/**
+ * Sender (and room) title plus a short plain-text preview of a chat message,
+ * or, with `withText: false`, the same title over a fixed body.
+ */
 export function messagePushPayload(
   item: Pick<AttentionItem, 'link' | 'lane' | 'id'>,
   preview: { senderName: string; spaceName: string | null; content: string },
+  { withText = true }: { withText?: boolean } = {},
 ): string | null {
   const sender = cutChars(preview.senderName.replace(/\s+/g, ' ').trim(), PUSH_NAME_MAX_CHARS);
-  const body = cutChars(pushPreviewText(preview.content), PUSH_PREVIEW_MAX_CHARS);
+  const body = withText ? cutChars(pushPreviewText(preview.content), PUSH_PREVIEW_MAX_CHARS) : MESSAGE_TEXT_HIDDEN_BODY;
   if (!sender || !body) return null;
   const space = preview.spaceName ? cutChars(preview.spaceName.replace(/\s+/g, ' ').trim(), PUSH_NAME_MAX_CHARS) : '';
   const payload = JSON.stringify({
@@ -193,14 +205,21 @@ export function messagePushPayload(
  * Everything else, and every doubtful case (a thread reply whose source is
  * the recipient's own message, a system sender, a private Defty turn), gets
  * the generic payload.
+ *
+ * The recipient's own "Show message text in alerts" is read in that same
+ * query, so the text and the choice to show it are read at one moment, as
+ * late as possible: off (or `messageText: false`), the alert still names the
+ * sender and the room under the same checks, and carries none of the message.
  */
-export async function attentionPushPayload(item: AttentionItem): Promise<string> {
+export async function attentionPushPayload(item: AttentionItem, { messageText = true }: { messageText?: boolean } = {}): Promise<string> {
   const generic = safeAttentionPushPayload(item);
   if (!env.PUSH_MESSAGE_PREVIEWS_ENABLED || item.source_type !== 'message') return generic;
   try {
     const { visibleAttentionCondition } = await import('./attention.js');
+    const recipients = alias(users, 'recipient');
     const [row] = await db
       .select({
+        recipient_preferences: recipients.notification_preferences,
         content: messages.content,
         metadata: messages.metadata,
         sender_id: messages.user_id,
@@ -213,6 +232,7 @@ export async function attentionPushPayload(item: AttentionItem): Promise<string>
       .innerJoin(messages, and(eq(messages.id, attentionItems.source_id), eq(messages.org_id, attentionItems.org_id)))
       .innerJoin(spaces, and(eq(spaces.id, messages.space_id), eq(spaces.org_id, messages.org_id)))
       .innerJoin(users, eq(users.id, messages.user_id))
+      .innerJoin(recipients, eq(recipients.id, attentionItems.user_id))
       .innerJoin(orgMembers, and(
         eq(orgMembers.org_id, attentionItems.org_id),
         eq(orgMembers.user_id, attentionItems.user_id),
@@ -236,10 +256,44 @@ export async function attentionPushPayload(item: AttentionItem): Promise<string>
       senderName: row.sender_name,
       spaceName: named ? row.space_name : null,
       content: row.content,
-    }) ?? generic;
+    }, { withText: messageText && normalizedPreferences(row.recipient_preferences).push.message_previews !== false }) ?? generic;
   } catch {
     return generic;
   }
+}
+
+/**
+ * Whether the person has already read, in chat, the message this item is
+ * about: for a message in a room (a channel or a direct message), the room's
+ * read marker is at or after it; for a thread reply, the thread's read marker
+ * is. Reading a channel never counts for a reply in one of its threads, and
+ * a message marked unread again is unread. An item about anything other than
+ * a chat message, or one whose message cannot be found, is not read.
+ *
+ * Checked just before a delayed push leaves, so a message read on a computer
+ * in the meantime does not reach the phone too. The Inbox item is untouched.
+ */
+export async function readInChat(item: Pick<AttentionItem, 'org_id' | 'user_id' | 'source_type' | 'source_id'>): Promise<boolean> {
+  let messageId: SQL;
+  if (item.source_type === 'message') messageId = sql`${item.source_id}`;
+  else if (item.source_type === 'native_mention') {
+    messageId = sql`(SELECT ${nativeReferenceStates.source_id} FROM ${nativeMentionDeliveries}
+      JOIN ${nativeReferenceStates} ON ${nativeReferenceStates.id} = ${nativeMentionDeliveries.source_state_id}
+        AND ${nativeReferenceStates.org_id} = ${nativeMentionDeliveries.org_id}
+      WHERE ${nativeMentionDeliveries.id} = ${item.source_id} AND ${nativeMentionDeliveries.org_id} = ${item.org_id}
+        AND ${nativeMentionDeliveries.recipient_user_id} = ${item.user_id}
+        AND ${nativeReferenceStates.source_kind} = 'message')`;
+  } else return false;
+  const [read] = await db.select({ id: messages.id }).from(messages).where(and(
+    eq(messages.org_id, item.org_id),
+    sql`${messages.id} = ${messageId}`,
+    sql`CASE WHEN ${messages.parent_id} IS NULL
+      THEN EXISTS (SELECT 1 FROM ${spaceMembers} WHERE ${spaceMembers.space_id} = ${messages.space_id}
+        AND ${spaceMembers.user_id} = ${item.user_id} AND ${spaceMembers.last_read_at} >= ${messages.created_at})
+      ELSE EXISTS (SELECT 1 FROM ${threadReads} WHERE ${threadReads.parent_message_id} = ${messages.parent_id}
+        AND ${threadReads.user_id} = ${item.user_id} AND ${threadReads.last_read_at} >= ${messages.created_at}) END`,
+  )).limit(1);
+  return Boolean(read);
 }
 
 /** A queued email push is suppressed if its exact owner event or account
@@ -438,6 +492,10 @@ export async function sendAttentionDelivery(deliveryId: string, options: { attem
     await db.update(attentionDeliveries).set({ status: 'suppressed', updated_at: new Date() }).where(eq(attentionDeliveries.id, deliveryId));
     return { skipped: true, reason: 'app_authority_revoked' };
   }
+  if (await readInChat(row.item)) {
+    await db.update(attentionDeliveries).set({ status: 'suppressed', updated_at: new Date() }).where(eq(attentionDeliveries.id, deliveryId));
+    return { skipped: true, reason: 'read_in_chat' };
+  }
   const oneHourAgo = new Date(Date.now() - 60 * 60_000);
   const [sameItem] = await db
     .select({ id: attentionDeliveries.id })
@@ -477,6 +535,7 @@ export async function sendAttentionDelivery(deliveryId: string, options: { attem
 
   let sent = 0;
   let accessRevoked = false;
+  let readMeanwhile = false;
   const failures: string[] = [];
   for (const subscription of subscriptions) {
     try {
@@ -486,6 +545,9 @@ export async function sendAttentionDelivery(deliveryId: string, options: { attem
       const agent = await pushAgentFor(revealed.endpoint);
       if (!(await appIntegrationNotificationDeliveryCurrent(row.item, options.job))) return { skipped: true, reason: 'app_authority_revoked' };
       if (!(await attentionItemStillVisible(row.item))) { accessRevoked = true; break; }
+      // Read on the computer while this device's address was being checked: nothing more leaves.
+      if (await readInChat(row.item)) { readMeanwhile = true; break; }
+      // Built for each device right before it leaves; the text setting is read with the message itself.
       const payload = await attentionPushPayload(row.item);
       await webpush.sendNotification({
         endpoint: revealed.endpoint,
@@ -507,6 +569,10 @@ export async function sendAttentionDelivery(deliveryId: string, options: { attem
   if (accessRevoked && sent === 0) {
     await db.update(attentionDeliveries).set({ status: 'suppressed', updated_at: new Date() }).where(eq(attentionDeliveries.id, deliveryId));
     return { skipped: true, reason: 'source_access_revoked' };
+  }
+  if (readMeanwhile && sent === 0) {
+    await db.update(attentionDeliveries).set({ status: 'suppressed', updated_at: new Date() }).where(eq(attentionDeliveries.id, deliveryId));
+    return { skipped: true, reason: 'read_in_chat' };
   }
   const now = new Date();
   const failedWithoutDelivery = sent === 0 && failures.length > 0;

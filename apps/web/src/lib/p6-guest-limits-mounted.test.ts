@@ -10,6 +10,11 @@ import path from 'node:path';
  *   to Private, and submits type:'private', while non-guests keep Public + Private.
  * - NotesPage hides the 'org' visibility option for guest note owners, while
  *   non-guest note owners keep Private + Org.
+ *   Docs stack (165): notes are documents and /notes is only a redirect to the
+ *   note's document (or to Drive). It has no editor, no visibility select and
+ *   writes nothing, for a guest or a member. The test below holds that. A guest
+ *   still cannot make a workspace-wide note: REST note writes answer 410, and
+ *   MCP note_create and Defty's create_note refuse it (p6-guest-limits-db).
  */
 const web = fileURLToPath(new URL('../..', import.meta.url));
 const require = createRequire(path.join(web, 'package.json'));
@@ -18,7 +23,7 @@ const { build } = require('esbuild');
 
 const NEXT_STUBS: Record<string, string> = {
   'next/navigation':
-    'const params = {}; export const usePathname = () => window.location.pathname; export const useParams = () => params; export const useSearchParams = () => new URLSearchParams(window.location.search); export const useRouter = () => ({ push() {}, replace() {}, refresh() {}, back() {}, prefetch() {} });',
+    'const params = {}; export const usePathname = () => window.location.pathname; export const useParams = () => params; export const useSearchParams = () => new URLSearchParams(window.location.search); export const useRouter = () => ({ push(to) { (window.__routed ||= []).push(to); }, replace(to) { (window.__routed ||= []).push(to); }, refresh() {}, back() {}, prefetch() {} });',
   'next/link':
     "import { createElement } from 'react'; export default function Link({ href, children, prefetch, ...rest }) { return createElement('a', { href, ...rest }, children); }",
   'next/image':
@@ -133,8 +138,9 @@ createRoot(document.getElementById('root')).render(
   }
 }
 
-async function mountNoteEditor(role: 'guest' | 'member') {
+async function mountNotesPage(role: 'guest' | 'member') {
   const noteId = 'p6-note-1';
+  const documentId = 'p6-doc-1';
   const userId = `u-${role}`;
   const pagePath = path.join(web, 'src/app/(app)/notes/page.tsx');
   const authPath = path.join(web, 'src/lib/auth-context.tsx');
@@ -152,41 +158,26 @@ createRoot(document.getElementById('root')).render(
     headless: true,
     ...(process.env.DEFT_TEST_BROWSER_EXECUTABLE ? { executablePath: process.env.DEFT_TEST_BROWSER_EXECUTABLE } : {}),
   });
+  const writes: string[] = [];
 
   try {
     const tab = await browser.newPage({ viewport: { width: 1280, height: 900 } });
     tab.setDefaultTimeout(8000);
     await tab.route('**/*', (route: any) => {
-      const url = new URL(route.request().url());
+      const req = route.request();
+      const url = new URL(req.url());
       const json = (body: unknown, status = 200) =>
         route.fulfill({ status, contentType: 'application/json', body: JSON.stringify(body) });
       if (url.origin !== 'http://127.0.0.1') return route.abort();
       if (url.pathname === '/notes') return route.fulfill({ contentType: 'text/html', body: '<div id="root"></div>' });
+      if (req.method() !== 'GET') writes.push(`${req.method()} ${url.pathname}`);
       if (url.pathname === '/api/auth/me') {
         return json({
           user: { id: userId, name: `User ${role}`, email: `${role}@example.test`, timezone: 'UTC', role },
           org: { id: 'org', name: 'Launch Co', slug: 'launch' },
         });
       }
-      if (url.pathname === '/api/daily-notes') return json([]);
-      if (url.pathname === '/api/daily-notes/folders') return json({ folders: [] });
-      if (url.pathname === '/api/daily-notes/templates') return json({ templates: [] });
-      if (url.pathname === `/api/notes/${noteId}/references`) return json({ references: [] });
-      if (url.pathname === `/api/daily-notes/${noteId}`) {
-        return json({
-          id: noteId,
-          title: 'My note',
-          content: '<p>Draft</p>',
-          icon: null,
-          user_id: userId,
-          visibility: 'private',
-          is_pinned: false,
-          folder_id: null,
-          version: 1,
-          created_at: '2026-12-05T10:00:00Z',
-          updated_at: '2026-12-05T10:00:00Z',
-        });
-      }
+      if (url.pathname === `/api/documents/by-legacy/note/${noteId}`) return json({ document_id: documentId });
       return route.abort();
     });
 
@@ -197,12 +188,14 @@ createRoot(document.getElementById('root')).render(
     }, token({ id: userId, org_id: 'org', sid: 'session', jti: `ne-${role}` }));
     await tab.addScriptTag({ content: script });
 
-    await tab.getByRole('button', { name: 'Share note' }).waitFor();
+    await tab.waitForFunction(() => ((window as any).__routed ?? []).length > 0);
     await tab.waitForTimeout(200);
 
-    const orgOptionCount = await tab.locator('select[title="Note visibility"] option[value="org"]').count();
+    const routed = await tab.evaluate(() => (window as any).__routed as string[]);
     const visibilitySelectCount = await tab.locator('select[title="Note visibility"]').count();
-    return { orgOptionCount, visibilitySelectCount };
+    const orgOptionCount = await tab.locator('option[value="org"]').count();
+    const shareNoteCount = await tab.getByRole('button', { name: 'Share note' }).count();
+    return { routed, visibilitySelectCount, orgOptionCount, shareNoteCount, writes };
   } finally {
     await browser.close();
   }
@@ -223,11 +216,13 @@ test('010 UI: CreateSpaceModal hides Public option and submits private for guest
   assert.equal(member.postedSpaces[0]!.type, 'public', 'member space submission still defaults to public');
 });
 
-test('010 UI: NotesPage hides org visibility option for guests; keeps org visibility option for members', async () => {
-  const guest = await mountNoteEditor('guest');
-  assert.equal(guest.orgOptionCount, 0, 'guest must not see Org visibility option in note editor');
-
-  const member = await mountNoteEditor('member');
-  assert.equal(member.visibilitySelectCount, 1, 'member note owner still sees visibility selector');
-  assert.equal(member.orgOptionCount, 1, 'member note owner still sees Org visibility option');
+test('010 UI (Docs stack): /notes is a redirect for a guest and a member alike, with no visibility choice and no note write', async () => {
+  for (const role of ['guest', 'member'] as const) {
+    const page = await mountNotesPage(role);
+    assert.deepEqual(page.routed, ['/d/p6-doc-1'], `${role}: an old note link goes to its document`);
+    assert.equal(page.visibilitySelectCount, 0, `${role}: no note visibility selector`);
+    assert.equal(page.orgOptionCount, 0, `${role}: no Org visibility option`);
+    assert.equal(page.shareNoteCount, 0, `${role}: no note editor`);
+    assert.deepEqual(page.writes, [], `${role}: the page writes nothing`);
+  }
 });

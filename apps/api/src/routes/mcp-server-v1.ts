@@ -1,4 +1,6 @@
 import { nativeMentionAgentToolScopes } from '../lib/native-mention-agent-contract.js';
+import { isPostMessagesOnly, postingOnlyListedTool } from '../lib/agent-posting-only.js';
+import { postingOnlyTargetRefusal } from '../lib/mcp-tools/writes.js';
 /**
  * Phase 3 — MCP streamable-http server mounted at `/api/mcp/v1`.
  *
@@ -34,6 +36,7 @@ import {
   type GatewayEmployee,
 } from '../lib/mcp-token.js';
 import { agentMcpCallAudit } from '@deft/db/schema';
+import { isMessageTooLong, MESSAGE_TOO_LONG_ERROR } from '@deft/shared';
 import {
   ALL_TOOLS,
   READ_ONLY_TOOLS,
@@ -200,6 +203,26 @@ class McpJsonRpcError extends Error {
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
+
+/**
+ * An employee key's tools list: the native catalog and its private tools, less
+ * what its employees' `disabled_tools` switch off (lib/agent-tool-policy.ts).
+ * A "Post messages only" employee lists send_message and ping_alive; its
+ * deprecated message_post stays callable but is not listed.
+ */
+function agentEmployeeCatalog(
+  resolved: ResolvedGateway,
+  principal: Parameters<typeof privateMcpCatalog>[0],
+) {
+  const shown = (name: string, source: 'native' | 'external') => resolved.gateway_employees.every((employee) => (
+    !isAgentToolDisabled(employee.disabled_tools, name, TOOL_ALIASES, { source })
+    && (!isPostMessagesOnly(employee.disabled_tools) || postingOnlyListedTool(name))
+  ));
+  return sortedCatalog([
+    ...tokenBoundAgentCatalog(toolSchemas, resolved).filter((tool) => shown(tool.name, 'native')),
+    ...privateMcpCatalog(principal).filter((tool) => shown(tool.name, 'external')),
+  ]);
 }
 
 function tokenBoundAgentCatalog(
@@ -640,7 +663,23 @@ async function dispatchTool(
     return result;
   }
 
+  // A message refused for length is refused before it uses a daily action.
+  if ((canonicalToolName === 'message_post' || canonicalToolName === 'send_message') && isMessageTooLong(args.content)) {
+    await auditMcpCall({ ctx, toolName, success: false, error: MESSAGE_TOO_LONG_ERROR, metadata: auditMetadata });
+    return { isError: true, content: [{ type: 'text', text: MESSAGE_TOO_LONG_ERROR }] } satisfies ToolResult;
+  }
+
   try {
+    // A "Post messages only" employee's target is checked before the daily
+    // cap is charged, so a refused post never uses a slot. The executor checks
+    // again at the insert, on the live employee row.
+    if (canonicalToolName === 'send_message' || canonicalToolName === 'message_post') {
+      const refusal = await postingOnlyTargetRefusal(canonicalToolName, args, ctx);
+      if (refusal) {
+        await auditMcpCall({ ctx, toolName, success: false, error: refusal, metadata: { ...auditMetadata, posting_only_refused: true } });
+        return { isError: true, content: [{ type: 'text', text: refusal }] } satisfies ToolResult;
+      }
+    }
     // Module proposals do not consume an execution slot. The module handler
     // charges direct writes; queued writes are charged once by the canonical
     // approval executor after a human approves them.
@@ -857,13 +896,7 @@ mcpServerV1Routes.post('/', async (c) => {
         };
       }
       const resolved = principal as ResolvedGateway;
-      const catalog = sortedCatalog(
-        [...tokenBoundAgentCatalog(toolSchemas, resolved), ...privateMcpCatalog(principal)].filter((t) => (
-          resolved.gateway_employees.every((employee) => (
-            !isAgentToolDisabled(employee.disabled_tools, t.name, TOOL_ALIASES)
-          ))
-        )),
-      );
+      const catalog = agentEmployeeCatalog(resolved, principal);
       await auditMcpDiscovery({
         resolved,
         metadata: {
@@ -980,6 +1013,11 @@ mcpServerV1Routes.post('/', async (c) => {
           missingScope ?? requiredScopes[0],
         );
       }
+      const isModuleWrite = Boolean(MODULE_MCP_WRITE_TOOLS[canonicalToolName]);
+      if ((!isModuleWrite || isPostMessagesOnly(employee.disabled_tools))
+        && isAgentToolDisabled(employee.disabled_tools, toolName, TOOL_ALIASES)) {
+        throw new McpAuthError(403, 'forbidden', `Tool '${toolName}' is disabled for this agent employee`);
+      }
       const runtimeCorrelation = await getActiveAgentChannelRuntimeCorrelation(
         resolved.org_id,
         employee.employee_id,
@@ -988,10 +1026,6 @@ mcpServerV1Routes.post('/', async (c) => {
           : undefined,
       );
       const boundArgs = { ...args, caller_employee_slug: employee.slug };
-      const isModuleWrite = Boolean(MODULE_MCP_WRITE_TOOLS[canonicalToolName]);
-      if (!isModuleWrite && isAgentToolDisabled(employee.disabled_tools, toolName, TOOL_ALIASES)) {
-        throw new McpAuthError(403, 'forbidden', `Tool '${toolName}' is disabled for this agent employee`);
-      }
       const ctx: ToolContext = {
         org_id: resolved.org_id,
         employee_id: employee.employee_id,
@@ -1100,13 +1134,7 @@ mcpServerV1Routes.post('/tools/list', async (c) => {
   // Discovery describes capabilities; trust and approval policy is enforced
   // for the resolved caller at tools/call time. Conservative employees must
   // still be able to propose governed writes for human review.
-  const catalog = sortedCatalog(
-    [...tokenBoundAgentCatalog(toolSchemas, resolved), ...privateMcpCatalog(principal)].filter((t) => (
-      resolved.gateway_employees.every((employee) => (
-        !isAgentToolDisabled(employee.disabled_tools, t.name, TOOL_ALIASES)
-      ))
-    )),
-  );
+  const catalog = agentEmployeeCatalog(resolved, principal);
 
   await auditMcpDiscovery({
     resolved,
@@ -1239,7 +1267,8 @@ mcpServerV1Routes.post('/tools/call', async (c) => {
     );
   }
   const isModuleWrite = Boolean(MODULE_MCP_WRITE_TOOLS[canonicalToolName]);
-  if (!isModuleWrite && isAgentToolDisabled(employee.disabled_tools, toolName, TOOL_ALIASES)) {
+  if ((!isModuleWrite || isPostMessagesOnly(employee.disabled_tools))
+    && isAgentToolDisabled(employee.disabled_tools, toolName, TOOL_ALIASES)) {
     return errorResponse(c, 403, 'forbidden', `Tool '${toolName}' is disabled for this agent employee`);
   }
 
