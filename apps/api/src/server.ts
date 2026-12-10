@@ -122,8 +122,8 @@ const server = serve({ fetch: app.fetch, port }, async (info) => {
 // Outlive the proxy's idle upstream connections (lib/upstream-keep-alive.ts).
 applyUpstreamKeepAlive(server as unknown as Server);
 setupSocket(server as unknown as Server);
-// Live editing at /collab (collab/server.ts). Its upgrade listener runs next
-// to engine.io's and ends upgrades for any other path.
+// Live editing at /api/collab and /collab (collab/server.ts). Its upgrade
+// listener runs next to engine.io's and ends upgrades for any other path.
 getCollabServer().attach(server as unknown as Server);
 // Automatic document versions and document_attachments.in_current follow
 // every derived store (lib/document-versions.ts).

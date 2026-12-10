@@ -304,6 +304,8 @@ jobs:
         run: node --test apps/web/test/notification-card-layout-mounted.test.mjs
       - name: Test the private-channel lock and huddle controls
         run: node --test apps/web/test/chat-polish-mounted.test.mjs apps/web/test/chat-polish-hostile-mounted.test.mjs apps/web/test/chat-polish-hostile-r2-mounted.test.mjs
+      - name: Test a message refused for length keeps the draft
+        run: node --test apps/web/test/chat-message-limit-mounted.test.mjs apps/web/test/chat-message-limit-hostile-mounted.test.mjs apps/web/test/chat-message-limit-hostile-r2-mounted.test.mjs
       - name: Test 164 S2 web shell speed contracts
         run: pnpm --filter @deft/web exec tsx --test src/lib/web-shell-164-s2-mounted.test.ts
       - name: Test Inbox approval links across pages
@@ -557,8 +559,8 @@ jobs:
           include-hidden-files: true
           if-no-files-found: warn
 
-  # Production's default is DEFT_SHEETS_ENABLED=false, and the shards above run with NODE_ENV=test, where the switch
-  # is on. This job runs the document, access, comment, mention, notice, search and attention tests again with the
+  # DEFT_SHEETS_ENABLED is on unless a server sets it to 'false' (the off switch), and the shards above run with it
+  # unset, so on. This job runs the document, access, comment, mention, notice, search and attention tests again with the
   # switch off, so the access rule's Sheets-off condition (lib/document-access-sql.ts) is exercised on every change.
   # Left out on purpose, because they make spreadsheets and so need the switch on: sheets-access-http-db,
   # sheets-agents-csv-http-db, sheets-collab-http-db, sheets-comments-history-search-db, sheets-sort-db, sheets-flag
@@ -636,6 +638,7 @@ jobs:
           test/notes-readers-switched-db.test.ts test/notes-readers-switched-r1-db.test.ts
           test/notes-tool-run-details-db.test.ts test/note-tools.test.ts
           test/notes-cross-reference.test.ts test/canvas-tools.test.ts
+          test/agent-wiki-write-visibility-db.test.ts
 
   # The required "Test API" check and Build's `needs.test` both point here, so
   # they pass only when every shard and the Sheets-off run passed.

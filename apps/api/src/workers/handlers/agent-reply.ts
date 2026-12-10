@@ -44,7 +44,7 @@ import { emitMessageToSpaceViewers, projectAgentMessageMetadata, projectMessages
 import { NOTE_TO_WIKI_REFUSAL, promotableNoteDocument } from '../../lib/legacy-notes.js';
 import { NOTE_TO_WIKI_TITLE_PARAM } from '../../lib/document-draft-params.js';
 import { visibleTaskCondition, visibleTaskSql } from '../../lib/task-visibility.js';
-import { visibleWikiPageCondition } from '../../lib/wiki-visibility.js';
+import { resolveVisibleWikiSlugs, visibleWikiPageCondition, writableWikiPageCondition } from '../../lib/wiki-visibility.js';
 import { assertDeliveryOwnedBeforeCommit, claimDeftyReplySlot, DeftyDeliveryLostError, findExistingDeftyReply, isDatabaseWaitTimeout, throwIfDeliveryLost, type DeftyReplyDelivery } from '../../lib/defty-reply-guard.js';
 import {
   AUDIENCE_CHANGED_REPLY, DocumentAudienceChangedError, documentsNoLongerShown, enqueueWithheldDocumentNotice, type WithheldRef,
@@ -545,6 +545,7 @@ export async function resolvePendingActionTargets(
 
     if (action.action === 'wiki_write') {
       const params = action.params;
+      if (!params || typeof params !== 'object' || Array.isArray(params) || ![params.slug, params.title, params.content, params.type, params.summary].every((v) => v == null || typeof v === 'string')) { warnings.push('Invalid action target'); continue; }
       if (hasUnrequestedWikiPlaceholder(params.content, userRequest)) {
         warnings.push('The generated wiki proposal contains an existing-content placeholder. It was not prepared; use the actual append text or a complete replacement grounded in the current page.');
         continue;
@@ -569,17 +570,7 @@ export async function resolvePendingActionTargets(
           .where(and(
             eq(wikiPages.org_id, orgId),
             eq(wikiPages.is_deleted, false),
-            visibleWikiPageCondition(userId, orgId),
-            // Retain current space membership for space-scoped updates even
-            // if the requester authored the page before leaving the space.
-            or(
-              ne(wikiPages.scope, 'space'),
-              sql`EXISTS (
-                SELECT 1 FROM ${spaceMembers}
-                WHERE ${spaceMembers.space_id} = ${wikiPages.space_id}
-                  AND ${spaceMembers.user_id} = ${userId}
-              )`,
-            ),
+            writableWikiPageCondition(userId, orgId),
             requestedSlug
               ? eq(wikiPages.slug, requestedSlug)
               : sql`(lower(${wikiPages.title}) = lower(${requestedTitle}) OR ${wikiPages.slug} = ${candidateSlug})`,
@@ -592,6 +583,11 @@ export async function resolvePendingActionTargets(
       if (!existingPage && (requestedMode === 'update' || (requestedSlug && requestedMode !== 'create'))) {
         warnings.push(`I could not find wiki page "${requestedSlug || requestedTitle}".`);
         continue;
+      }
+      if (params.related_slugs != null) {
+        if (!(Array.isArray(params.related_slugs) && params.related_slugs.every((s: unknown) => typeof s === 'string'))) { warnings.push('Invalid action target'); continue; }
+        const related = await resolveVisibleWikiSlugs(db, orgId, writableWikiPageCondition(userId, orgId), params.related_slugs);
+        if ('notFoundSlug' in related) { warnings.push(`I could not find wiki page "${related.notFoundSlug}".`); continue; }
       }
       const resolvedParams = existingPage
         ? {

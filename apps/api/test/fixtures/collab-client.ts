@@ -25,6 +25,7 @@ import type { DrivesFixture } from './drives-fixture.js';
 
 export type CollabTestServer = {
   url: string;
+  legacyUrl: string;
   port: number;
   /** The collab server attached now. */
   readonly collab: CollabServer;
@@ -35,7 +36,8 @@ export type CollabTestServer = {
 
 /**
  * An HTTP server with Socket.io (setupSocket, real token checks) and the
- * collab server attached, as server.ts wires them. `url` is its /collab URL.
+ * collab server attached, as server.ts wires them. `url` is its live-editing
+ * URL at /api/collab, the path the web app opens; `legacyUrl` is the older /collab.
  * `close` destroys the collab server attached last.
  */
 export async function startCollabTestServer(_f: DrivesFixture): Promise<CollabTestServer> {
@@ -51,7 +53,8 @@ export async function startCollabTestServer(_f: DrivesFixture): Promise<CollabTe
   await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
   const port = (server.address() as { port: number }).port;
   return {
-    url: `ws://127.0.0.1:${port}/collab`,
+    url: `ws://127.0.0.1:${port}/api/collab`,
+    legacyUrl: `ws://127.0.0.1:${port}/collab`,
     port,
     get collab() { return collab; },
     renew() {
