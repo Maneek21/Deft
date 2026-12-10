@@ -83,6 +83,7 @@ createRoot(document.getElementById('root')).render(createElement(AuthProvider, n
     // the viewer is an admin. Each answer selects the first member. Here the
     // first answer is slow, as on a busy runner, so it lands after the second.
     let directoryCalls = 0;
+    let directoryAnswered = 0;
     await tab.route('**/*', async (route: any) => {
       const url = new URL(route.request().url());
       const json = (body: unknown) => route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify(body) });
@@ -94,7 +95,9 @@ createRoot(document.getElementById('root')).render(createElement(AuthProvider, n
       if (url.pathname === '/api/members/directory') {
         directoryCalls += 1;
         if (directoryCalls === 1) await new Promise((resolve) => setTimeout(resolve, 400));
-        return json({ members: MEMBERS, invites: [], summary: { active: 2, pending: 0, inactive: 0, agents: 1 } });
+        await json({ members: MEMBERS, invites: [], summary: { active: 2, pending: 0, inactive: 0, agents: 1 } });
+        directoryAnswered += 1;
+        return;
       }
       if (url.pathname === '/api/members/seats') return json({ hosted: false });
       const detail = /^\/api\/members\/([^/]+)\/detail$/.exec(url.pathname);
@@ -110,17 +113,30 @@ createRoot(document.getElementById('root')).render(createElement(AuthProvider, n
     }, token({ id: 'viewer', org_id: 'org', sid: 'session', jti: 'v1' }));
     await tab.addScriptTag({ content: bundle.outputFiles[0].text });
 
+    // Start only once both directory answers are in and the page shows the
+    // first member they select, so neither answer moves the selection later.
+    const settle = Date.now();
+    while (!(directoryCalls >= 2 && directoryAnswered === directoryCalls)) {
+      assert.ok(Date.now() - settle < 6000, `directory answers: ${directoryAnswered} of ${directoryCalls}`);
+      await new Promise((resolve) => setTimeout(resolve, 20));
+    }
+    await tab.waitForFunction((name: string) => document.querySelector('aside h3')?.textContent?.trim() === name, MEMBERS[0].name);
+
     const seen: Record<string, { recovery: boolean; role: boolean; remove: boolean }> = {};
     for (const m of MEMBERS) {
       await tab.getByRole('button', { name: new RegExp(m.name) }).first().click();
-      await tab.getByText(`Admin actions`).waitFor();
-      await tab.waitForFunction((name: string) => Array.from(document.querySelectorAll('p,h2,h3')).some((el) => el.textContent?.trim() === name), m.name);
-      const panel = tab.locator('div.rounded-md', { hasText: 'Admin actions' }).last();
-      seen[m.id] = {
-        recovery: await panel.getByRole('button', { name: 'Recovery link' }).count() > 0,
-        role: await panel.getByRole('button', { name: m.role === 'admin' ? 'Admin' : 'Member', exact: true }).count() > 0,
-        remove: await panel.getByRole('button', { name: 'Remove' }).count() > 0,
-      };
+      // Read the controls in one pass, and only from the side panel once it
+      // shows this member's loaded detail, never the previous member's panel
+      // or the loading state in between.
+      const controls = await tab.waitForFunction(({ name, roleLabel }: { name: string; roleLabel: string }) => {
+        const aside = document.querySelector('aside');
+        if (aside?.querySelector('h3')?.textContent?.trim() !== name) return null;
+        const panel = Array.from(aside.querySelectorAll('div.rounded-md')).find((el) => el.textContent?.includes('Admin actions'));
+        if (!panel) return null;
+        const labels = Array.from(panel.querySelectorAll('button')).map((button) => button.textContent?.trim());
+        return { recovery: labels.includes('Recovery link'), role: labels.includes(roleLabel), remove: labels.includes('Remove') };
+      }, { name: m.name, roleLabel: m.role === 'admin' ? 'Admin' : 'Member' });
+      seen[m.id] = await controls.jsonValue();
     }
     return seen;
   } finally {
