@@ -1,6 +1,6 @@
 import { and, eq, inArray, ne, or, sql, type SQL, type SQLWrapper } from 'drizzle-orm';
 import { spaceMembers, spaces, wikiPages } from '@deft/db/schema';
-import type { db } from './db.js';
+import type { NodePgDatabase } from 'drizzle-orm/node-postgres';
 
 /** `userId` may be a column, for a check over several people (defty-audience.ts). */
 export function visibleWikiPageCondition(userId: string | SQLWrapper, orgId?: string) {
@@ -54,7 +54,7 @@ export function writableWikiPageCondition(userId: string | SQLWrapper, orgId: st
 }
 
 /** Live page ids for `slugs` under `visibilityCondition`, or the first missing/hidden slug in caller order. */
-export async function resolveVisibleWikiSlugs(executor: Pick<typeof db, 'select'>, orgId: string,
+export async function resolveVisibleWikiSlugs(executor: Pick<NodePgDatabase, 'select'>, orgId: string,
   visibilityCondition: SQL | undefined, slugs: readonly string[]): Promise<{ ids: string[] } | { notFoundSlug: string }> {
   if (slugs.length === 0) return { ids: [] };
   const wanted = [...new Set(slugs.filter(Boolean))];
