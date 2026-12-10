@@ -42,6 +42,7 @@ import { humanizeToolName } from '@/lib/tool-display';
 import { formatDueDate } from '@/lib/due-date';
 import { stripHtml } from '@/lib/strip-html';
 import {
+  approvalErrorText,
   getAgentActionDisplayStatus,
   getAgentActionPresentation,
   getApprovalMutationStatus,
@@ -1145,7 +1146,7 @@ export function AgentActionCard({
               </p>
               {compactSummary && (
                 <p
-                  className="mt-1.5 line-clamp-2 text-[12px] leading-relaxed break-words [overflow-wrap:anywhere]"
+                  className={`mt-1.5 ${presentation.fullSummary ? '' : 'line-clamp-2 '}text-[12px] leading-relaxed break-words [overflow-wrap:anywhere]`}
                   style={{ color: 'var(--foreground-secondary)' }}
                 >
                   {compactSummary}
@@ -1238,7 +1239,7 @@ export function AgentActionCard({
             >
               <AlertTriangle size={13} strokeWidth={1.8} className="mt-0.5 flex-shrink-0" />
               <p className="min-w-0 break-words [overflow-wrap:anywhere]">
-                {truncate(localError, 180)}
+                {approvalErrorText(localError)}
               </p>
             </div>
           )}
@@ -1325,7 +1326,7 @@ export function AgentActionCard({
               {reviewTitle}
             </p>
             {reviewSummary && (
-              <p className="mt-1 text-[12px] leading-relaxed line-clamp-2 break-words [overflow-wrap:anywhere]" style={{ color: 'var(--foreground-secondary)' }}>
+              <p className={`mt-1 text-[12px] leading-relaxed ${presentation.fullSummary ? '' : 'line-clamp-2 '}break-words [overflow-wrap:anywhere]`} style={{ color: 'var(--foreground-secondary)' }}>
                 {reviewSummary}
               </p>
             )}
@@ -1500,7 +1501,7 @@ export function AgentActionCard({
           >
             <AlertTriangle size={13} strokeWidth={1.8} className="mt-0.5 flex-shrink-0" />
             <p className="min-w-0 break-words [overflow-wrap:anywhere]">
-              {truncate(localError, 180)}
+              {approvalErrorText(localError)}
             </p>
           </div>
         )}

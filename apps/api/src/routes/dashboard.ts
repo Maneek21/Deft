@@ -8,6 +8,7 @@ import { generateDailyStandup, standupReadableBy } from '../lib/standup-automati
 import { actionContentVisibleSql, redactActionContent, visibleModuleActionSql } from '../lib/module-action-visibility.js';
 import { viewerReviewAuthority } from '../lib/agent-approval-resolver.js';
 import {readEmailCalendarOccurrences} from '../lib/email-calendar-projection.js';
+import { mentionPreviewStarts } from '../lib/mention-preview-text.js';
 import { liveHumanCalendarEventCondition } from '../lib/calendar-event-visibility.js';
 import { calendarDayInZone, getDayBoundaries, resolveViewerTimezone } from '../lib/task-dates.js';
 import { visibleTaskCondition, visibleTaskSql } from '../lib/task-visibility.js';
@@ -21,6 +22,9 @@ import { visibleWikiPageCondition } from '../lib/wiki-visibility.js';
 function isWorkspaceMember(role: string | undefined): boolean {
   return role === 'owner' || role === 'admin' || role === 'member';
 }
+
+/** How much of a chat's last message the Unread card shows. */
+const UNREAD_PREVIEW_LENGTH = 80;
 
 export const dashboardRoutes = new Hono();
 
@@ -195,12 +199,20 @@ dashboardRoutes.get('/', async (c) => {
           space_name: s.space_name,
           space_type: s.space_type,
           unread_count: unreadCount,
-          last_message: lastMsg?.content?.slice(0, 80) || null,
+          last_message: lastMsg?.content ?? null,
           last_message_by: lastMsg?.user_name || null,
           last_message_at: lastMsg?.created_at || null,
         });
       }
     }
+    // The card previews the start of each last message. A mention is stored as
+    // `[[deft:kind:id]]`: it is sent as the name this reader may be told, or its
+    // kind, as in the Inbox, and the length is counted after naming, so a stored
+    // token is never cut in half (lib/mention-preview-text.ts).
+    const unreadPreviews = await mentionPreviewStarts(
+      { orgId: user.org_id, userId: user.id }, unreadSpaces.map((space) => space.last_message), UNREAD_PREVIEW_LENGTH,
+    );
+    unreadSpaces.forEach((space, at) => { space.last_message = unreadPreviews[at] || null; });
     unreadSpaces.sort((a, b) => {
       const ta = a.last_message_at ? new Date(a.last_message_at).getTime() : 0;
       const tb = b.last_message_at ? new Date(b.last_message_at).getTime() : 0;

@@ -34,6 +34,7 @@ import { db, withDbAdvisoryLease, type DbAdvisoryLease } from './db.js';
 import {
   executeAction,
   isModuleTaskLinkWriteAction,
+  moduleBulkCreateParamsRunnable,
   sanitizeModuleTaskLinkActionParamsForHistory,
 } from './agent-actions.js';
 import { resolveAttentionBySource } from './attention.js';
@@ -387,6 +388,16 @@ const HELD_LEASE: DbAdvisoryLease = { lost: false };
  * claim and record its outcome. Every write here is fenced on `token`.
  * The caller must hold the action's lease.
  */
+/**
+ * Whether the stored bulk create still holds the rows and key it needs to run.
+ * The executor scrubs them once it has started an import, whatever the outcome.
+ */
+async function storedBulkCreateRunnable(row: AgentActionRow): Promise<boolean> {
+  const [stored] = await db.select({ params: agentActions.params }).from(agentActions)
+    .where(and(eq(agentActions.id, row.id), eq(agentActions.org_id, row.org_id))).limit(1);
+  return moduleBulkCreateParamsRunnable(stored?.params);
+}
+
 export async function executeClaimedApproval(
   row: AgentActionRow,
   token: ClaimToken,
@@ -394,6 +405,8 @@ export async function executeClaimedApproval(
   lease: DbAdvisoryLease = HELD_LEASE,
 ): Promise<OwnedExecutionOutcome> {
   // The executor receives the ORIGINAL proposer's user id, never the approver's.
+  // The approver goes beside it, for the one action that asks who approved
+  // (note_to_wiki, which a recovery never runs again).
   // A test failure switch (operator-only, off by default) fails it without running it.
   const execResult = forcedApprovalFailure(row) ?? await executeAction(
     row.id,
@@ -401,7 +414,7 @@ export async function executeClaimedApproval(
     row.params as any,
     row.org_id,
     row.user_id,
-    { agentEmployeeId: row.agent_employee_id ?? undefined },
+    { agentEmployeeId: row.agent_employee_id ?? undefined, approvedByUserId: row.approved_by_user_id },
   );
   const owned = and(
     eq(agentActions.id, row.id),
@@ -438,7 +451,14 @@ export async function executeClaimedApproval(
   }
 
   const error = execResult.error ?? 'Action failed';
+  // A bulk create the executor started has had its rows scrubbed and keeps its
+  // progress: it is settled, as the approval resolver settles it, and a
+  // resubmission of the same batch starts the linked retry. One refused before
+  // it started (an exhausted daily budget, a disabled tool) keeps its rows and
+  // stays pending, so it can be approved again.
+  const bulkCreateSettles = isModuleRecordBulkCreateAction(row.action) && !(await storedBulkCreateRunnable(row));
   if (isModuleTaskLinkWriteAction(row.action) || isModuleWriteActionName(row.action)
+    || bulkCreateSettles
     // A refusal such as a wiki page that changed since the proposal is final.
     || isTerminalRefusalResult(execResult.result)
     || error === CONNECTED_TOOL_UNAVAILABLE_ERROR) {
@@ -448,7 +468,13 @@ export async function executeClaimedApproval(
     const refusal = wikiProposalRefusalCode(row.action, execResult.result, error);
     const [written] = await db
       .update(agentActions)
-      .set({ result: refusal ? wikiProposalRefusal(refusal) : null, error, executed_at: new Date() })
+      .set({
+        result: refusal
+          ? wikiProposalRefusal(refusal)
+          : isModuleRecordBulkCreateAction(row.action) ? (execResult.result as any) ?? null : null,
+        error,
+        executed_at: new Date(),
+      })
       .where(owned)
       .returning({ id: agentActions.id });
     if (!written) return { kind: 'superseded' };
