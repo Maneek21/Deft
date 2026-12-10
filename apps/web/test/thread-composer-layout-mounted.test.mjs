@@ -29,7 +29,7 @@ async function assets() {
         return new Response(JSON.stringify({...THREAD_REPLY, id: 'sent-reply', content: body.content}));
       };
       createRoot(document.getElementById('root')).render(
-        <div className="h-full flex justify-end"><ThreadPanel parentMessage={THREAD_ROOT} spaceId="s1" onClose={() => {}} /></div>);`,
+        <div className="h-full flex justify-end"><ThreadPanel parentMessage={THREAD_ROOT} spaceId="s1" spaceName="general" isDm={false} onClose={() => {}} /></div>);`,
       resolveDir: web, loader: 'tsx' },
     bundle: true, write: false, platform: 'browser', format: 'iife',
     define: { 'process.env.NODE_ENV': '"test"' },
