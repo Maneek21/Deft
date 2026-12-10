@@ -373,11 +373,17 @@ export default function MembersPage() {
     setInviteSeatsHref(seatsHref);
   };
 
+  // Only the latest directory request writes: an older answer that lands late
+  // (the one asked before the viewer was known) never moves the selection.
+  const directoryRequest = useRef(0);
   const fetchDirectory = async (preferredId?: string | null) => {
+    const request = ++directoryRequest.current;
     setLoading(true);
     const res = await api.get('/api/members/directory');
+    if (request !== directoryRequest.current) return;
     if (res.ok) {
       const data = await res.json() as DirectoryResponse;
+      if (request !== directoryRequest.current) return;
       setMembers(data.members);
       setInvites(data.invites);
       setSummary(data.summary);
