@@ -144,6 +144,43 @@ test('polish2 D1: at 390 px the chat header clips nothing (tabs on their own row
   }
 });
 
+// #769 review r1: the level picker is wider than the mute toggle it replaced. In a narrow desktop pane (a 1200 px
+// window less the 240 px sidebar and the 400 px Knowledge panel) the header must still fit: the picker gives way
+// (its text is cut short), the other actions stay whole and inside.
+test('#769 r1: in a narrow desktop pane the header with the level picker clips nothing', async () => {
+  const css = await appStyles(['src/components/space-chat-header.tsx']);
+  const js = await bundleOf(HEADER_HARNESS);
+  const browser = await launch();
+  try {
+    for (const theme of ['light', 'dark'] as const) {
+      const desktop = await browser.newContext({ viewport: { width: 1200, height: 800 } });
+      const tab = await desktop.newPage();
+      const errors: string[] = [];
+      tab.on('pageerror', (e: Error) => errors.push(e.message));
+      await tab.setContent(appHtml({ theme, css }));
+      await tab.evaluate(() => { (window as any).__width = '560px'; });
+      await tab.addScriptTag({ content: js });
+      const picker = tab.getByRole('combobox', { name: 'Notifications for #docs-room' });
+      await picker.waitFor();
+      await picker.selectOption('mentions');
+      const row = await tab.locator('[data-chat-header]').evaluate((el: HTMLElement) => ({ scroll: el.scrollWidth, client: el.clientWidth, right: el.getBoundingClientRect().right }));
+      assert.ok(row.scroll <= row.client, `${theme}: the row clips nothing (${JSON.stringify(row)})`);
+      for (const name of ['Catch up on this space', 'Open knowledge panel']) {
+        const box = (await tab.getByRole('button', { name }).boundingBox())!;
+        assert.ok(box.x + box.width <= row.right + 0.5, `${theme}: ${name} is inside the header (${JSON.stringify(box)})`);
+      }
+      const pick = (await picker.boundingBox())!;
+      assert.ok(pick.width > 0 && pick.x + pick.width <= row.right + 0.5, `${theme}: the picker is inside the header (${JSON.stringify(pick)})`);
+      assert.equal(await picker.inputValue(), 'mentions');
+      assert.equal(Math.round((await tab.locator('[data-chat-header]').boundingBox())!.height), 48, `${theme}: still one 48 px row`);
+      assert.deepEqual(errors, []);
+      await desktop.close();
+    }
+  } finally {
+    await browser.close();
+  }
+});
+
 const FADE_HARNESS = `
 import React, { useState } from 'react';
 import { createRoot } from 'react-dom/client';

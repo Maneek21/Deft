@@ -246,6 +246,7 @@ jobs:
           src/lib/day-event-layout.test.ts
           src/lib/touch-floor-chrome.test.tsx
           src/components/space-chat-header-notify.test.tsx
+          src/lib/serial-writes.test.ts
           src/lib/theme-contrast.test.ts
           src/lib/suggestion-review.test.ts
           src/components/documents/suggestion-banner.test.tsx
