@@ -113,11 +113,11 @@ test('the switch: on unless it is false or 0, in production too, and the capabil
       process.env.NODE_ENV = env;
       delete process.env.DEFT_PROJECT_DOCS_ENABLED;
       assert.equal(projectDocsEnabled(), true, `unset (${env})`);
-      for (const on of ['true', '1', ' TRUE ', '', 'yes', 'anything']) {
+      for (const on of ['true', '1', ' TRUE ', '', '   ', 'yes', 'anything']) {
         process.env.DEFT_PROJECT_DOCS_ENABLED = on;
         assert.equal(projectDocsEnabled(), true, `${JSON.stringify(on)} (${env})`);
       }
-      for (const off of ['false', '0', ' FALSE ', 'False']) {
+      for (const off of ['false', '0', ' FALSE ', 'False', ' 0 ']) {
         process.env.DEFT_PROJECT_DOCS_ENABLED = off;
         assert.equal(projectDocsEnabled(), false, `${JSON.stringify(off)} (${env})`);
       }
@@ -145,7 +145,7 @@ test('the switch: on unless it is false or 0, in production too, and the capabil
     assert.deepEqual((await body(await fx!.request(member, 'GET', '/api/linked-documents/capabilities'))).json, { enabled: true });
   } finally {
     if (saved.flag === undefined) delete process.env.DEFT_PROJECT_DOCS_ENABLED; else process.env.DEFT_PROJECT_DOCS_ENABLED = saved.flag;
-    process.env.NODE_ENV = saved.env;
+    if (saved.env === undefined) delete process.env.NODE_ENV; else process.env.NODE_ENV = saved.env;
   }
 });
 
