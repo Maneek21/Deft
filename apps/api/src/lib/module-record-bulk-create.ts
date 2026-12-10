@@ -149,6 +149,18 @@ export function sanitizeModuleBulkCreateParamsForHistory(value: unknown): Record
   };
 }
 
+/**
+ * History params for a stored bulk create that is being settled. A person's
+ * own import (hasHumanMcpBulkProvenance) keeps the marker that names them, as
+ * the approve paths already do; any other row keeps no marker.
+ */
+export function bulkCreateHistoryParamsForRow(row: Parameters<typeof hasHumanMcpBulkProvenance>[0]): Record<string, unknown> {
+  const history = sanitizeModuleBulkCreateParamsForHistory(row.params);
+  if (!hasHumanMcpBulkProvenance(row)) return history;
+  const { client_id: clientId } = (row.params as { __deft_human_mcp_principal: { client_id: string } }).__deft_human_mcp_principal;
+  return { ...history, __deft_human_mcp_principal: { kind: 'human_mcp_v1', client_id: clientId } };
+}
+
 export async function preflightModuleRecordBulkCreate(
   actor: ModuleActor,
   value: unknown,

@@ -44,6 +44,7 @@ import { isModuleWriteActionName, requesterKeepsSourceRoomsSql } from './module-
 import { loadActionRequesterId } from './agent-action-requester.js';
 import { lockRoomAccessForClaim } from './room-access-lock.js';
 import {
+  bulkCreateHistoryParamsForRow,
   hasHumanMcpBulkProvenance,
   isModuleRecordBulkCreateAction,
   sanitizeModuleBulkCreateParamsForHistory,
@@ -193,7 +194,9 @@ export async function settleInterruptedApproval(row: AgentActionRow, token: Clai
         error: APPROVAL_INTERRUPTED_ERROR,
         result: { lifecycle_state: 'interrupted', interrupted_at: new Date().toISOString() },
         approved_at: sql`${agentActions.approved_at} + interval '1 microsecond'`,
-        ...(scrubsTerminalParams(row.action) ? { params: terminalHistoryParams(row.action, row.params) as any } : {}),
+        ...(scrubsTerminalParams(row.action)
+          ? { params: (isModuleRecordBulkCreateAction(row.action) ? bulkCreateHistoryParamsForRow(row) : terminalHistoryParams(row.action, row.params)) as any }
+          : {}),
       })
       .where(and(
         eq(agentActions.id, row.id),
