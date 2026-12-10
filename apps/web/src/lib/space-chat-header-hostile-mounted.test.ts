@@ -345,6 +345,61 @@ test('R4: a level that cannot be saved (offline) goes back to the saved one and 
   } finally { await browser.close(); }
 });
 
+// Review r5: a rollback goes back to the level confirmed for the space it was chosen in, after slash commands.
+const settled = (page: any, count: number) => page.waitForFunction((n: number) => (window as any).__fixture.requests.length === n, count);
+const release = (page: any, index: number) => page.evaluate((i: number) => (window as any).__fixture.requests[i].release(), index);
+
+test('R5: /mute finishing in one channel does not change the level another space rolls back to', async () => {
+  const { browser, page, errors } = await mountedChat();
+  try {
+    // The DM saves All messages first, online.
+    await page.getByRole('button', { name: 'Visit Birch DM', exact: true }).click();
+    await page.getByRole('heading', { name: 'Nori Reed', exact: true }).waitFor();
+    await waitLevel(page, 'nothing');
+    await page.getByRole('combobox').selectOption('all');
+    await page.waitForFunction(() => (window as any).__snapshot()[1].notification_level === 'all');
+    const before = await page.evaluate(() => (window as any).__fixture.requests.length);
+    // /mute in Cedar is held; meanwhile the DM's next choice queues behind it and then cannot be saved.
+    await page.getByRole('button', { name: 'Visit Cedar', exact: true }).click();
+    await waitLevel(page, 'mentions');
+    await page.evaluate(() => { (window as any).__fixture.hold = true; });
+    await page.getByRole('button', { name: 'Run /mute', exact: true }).click();
+    await settled(page, before + 1);
+    await page.getByRole('button', { name: 'Visit Birch DM', exact: true }).click();
+    await page.getByRole('heading', { name: 'Nori Reed', exact: true }).waitFor();
+    await waitLevel(page, 'all');
+    await page.getByRole('combobox').selectOption('mentions');
+    await page.evaluate(() => { (window as any).__fixture.offline = true; });
+    await release(page, before);
+    await page.getByText(/Couldn.t change alerts/).waitFor();
+    await waitLevel(page, 'all');
+    assert.equal(await page.getByRole('combobox').getAttribute('aria-label'), 'Alerts: All messages', 'the DM shows its own saved level, not the muted channel\'s');
+    assert.deepEqual(await page.evaluate(() => (window as any).__snapshot().map((s: any) => [s.notification_level, s.is_muted])), [['mentions', true], ['all', false]]);
+    assert.deepEqual(errors, []);
+  } finally { await browser.close(); }
+});
+
+test('R5: after /mute then /unmute keep Direct mentions only, a failed choice rolls back to Direct mentions only', async () => {
+  const { browser, page, errors } = await mountedChat();
+  try {
+    await waitLevel(page, 'mentions');
+    await page.evaluate(() => { (window as any).__fixture.hold = true; });
+    await page.getByRole('button', { name: 'Run /mute', exact: true }).click();
+    await settled(page, 1);
+    await page.getByRole('button', { name: 'Run /unmute', exact: true }).click();
+    await page.getByRole('combobox').selectOption('all');
+    await release(page, 0);
+    await settled(page, 2);
+    await page.evaluate(() => { (window as any).__fixture.offline = true; });
+    await release(page, 1);
+    await page.getByText(/Couldn.t change alerts/).waitFor();
+    await waitLevel(page, 'mentions');
+    assert.equal(await page.getByRole('combobox').getAttribute('aria-label'), 'Channel alerts: Direct mentions only');
+    assert.deepEqual(await page.evaluate(() => { const s = (window as any).__snapshot()[0]; return [s.notification_level, s.is_muted]; }), ['mentions', false]);
+    assert.deepEqual(errors, []);
+  } finally { await browser.close(); }
+});
+
 test('R4/R5: /unmute chosen after an in-flight Mute picker save remains the final persisted choice', async () => {
   const { browser, page, errors } = await mountedChat();
   try {
