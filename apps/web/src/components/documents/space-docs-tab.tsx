@@ -13,7 +13,7 @@
 // Defty through org.defty_user_id. Every read is cached under the signed-in
 // session (keys.ts).
 
-import { useContext, useMemo, useState } from 'react';
+import { useContext, useMemo, useState, type ReactNode } from 'react';
 import Link from 'next/link';
 import useSWR from 'swr';
 import useSWRInfinite from 'swr/infinite';
@@ -47,7 +47,7 @@ type LinkRole = 'view' | 'comment' | 'edit';
 const LINK_ROLE_OPTIONS: ReadonlyArray<MenuSelectOption<LinkRole>> = (['view', 'comment', 'edit'] as const)
   .map((value) => ({ value, label: ROLE_LABEL[value] }));
 
-async function errorText(res: Response, fallback: string): Promise<string> {
+export async function errorText(res: Response, fallback: string): Promise<string> {
   const body = await res.json().catch(() => null) as { error?: unknown } | null;
   return typeof body?.error === 'string' && body.error.trim() ? body.error : fallback;
 }
@@ -91,7 +91,8 @@ function TreeRows({ nodes, depth }: { nodes: DriveTreeNode[]; depth: number }) {
   );
 }
 
-function LinkedDrive({ scope, drive }: { scope: SessionScope; drive: NonNullable<SpaceDocumentsPage['linked_drive']> }) {
+/** A linked drive, browsable. `action` sits at the end of its heading row (a project's "Unlink"). */
+export function LinkedDrive({ scope, drive, action }: { scope: SessionScope; drive: NonNullable<SpaceDocumentsPage['linked_drive']>; action?: ReactNode }) {
   const [open, setOpen] = useState(true);
   const tree = useSWR<{ folders: FolderDto[]; documents: DocumentDto[] }>(open ? driveTreeKey(scope, drive.id) : null, fetchScoped);
   const nodes = tree.data ? buildDriveTree(tree.data) : [];
@@ -113,6 +114,7 @@ function LinkedDrive({ scope, drive }: { scope: SessionScope; drive: NonNullable
           <span className="truncate text-[13px] font-semibold" style={{ color: 'var(--on-surface)' }}>{drive.name}</span>
         </Link>
         <span className="flex-shrink-0 text-[11px]" style={{ color: 'var(--on-surface-variant)' }}>{roleInSentence(drive.role)}</span>
+        {action}
       </div>
       {open && (
         <div className="min-w-0">
@@ -190,7 +192,7 @@ function LinkDrive({ manageable, spaceId, open, onOpenChange, trigger, onLinked 
   );
 }
 
-function SkeletonRows() {
+export function SkeletonRows() {
   return (
     <div className="mx-auto flex w-full max-w-[760px] min-w-0 flex-col pt-3" aria-busy="true" aria-label="Loading documents" data-testid="space-docs-loading">
       {[0, 1, 2].map((row) => (
@@ -207,16 +209,46 @@ function SkeletonRows() {
   );
 }
 
+/** The names a row's "by" may show: this viewer's members list (the people rule), and Defty by its id (null outside the AuthProvider). */
+export function useEditorNames(sessionScope: SessionScope): ReadonlyMap<string, string> {
+  const members = useSWR<Array<{ id: string; name: string | null }>>(membersKey(sessionScope), fetchScoped, { revalidateOnFocus: false });
+  const deftyUserId = useContext(AuthContext)?.org?.defty_user_id ?? null;
+  return useMemo(() => namesWithDefty(new Map((Array.isArray(members.data) ? members.data : [])
+    .filter((member) => typeof member.name === 'string' && member.name.trim()).map((member) => [member.id, member.name!] as const)), deftyUserId),
+  [members.data, deftyUserId]);
+}
+
+/* Below 768 px a long title wraps and the role pill sits under the detail line (design 3.5, 390 px).
+   From 768 px (polish3 P16) the pill sits right after the title, on its line: the title's column is as
+   wide as the title (cut short when it must), the pill's follows, and the rest of the row is empty. The
+   detail line spans under them, aligned with the title. */
+/** A document's two-line row, linking to it: the title and this viewer's role, then `sharedRowDetail`. */
+export function DocRow({ doc, names, testId = 'space-docs-row' }: {
+  doc: SpaceDocumentsPage['shared'][number]; names: ReadonlyMap<string, string>; testId?: string;
+}) {
+  return (
+    <Link href={`/d/${doc.id}`} data-testid={testId}
+      className="grid min-h-[52px] w-full min-w-0 grid-cols-[auto_minmax(0,1fr)] items-center gap-x-3 gap-y-1 rounded-lg px-2 py-1.5 text-left hover:bg-[var(--surface-container)] md:grid-cols-[auto_minmax(0,max-content)_auto_minmax(0,1fr)] md:gap-y-0">
+      <FileText size={14} strokeWidth={1.5} className="mt-[3px] flex-shrink-0 self-start md:row-span-2 md:mt-0 md:self-center" style={{ color: 'var(--outline)' }} />
+      <span className="flex min-w-0 flex-col md:contents">
+        <span data-testid={`${testId}-title`} className="break-words text-[13px] font-medium md:col-start-2 md:row-start-1 md:truncate" style={{ color: 'var(--on-surface)' }}>
+          {doc.title.trim() || 'Untitled'}
+        </span>
+        <span data-testid={`${testId}-detail`} className="truncate text-[12px] md:col-[2/-1] md:row-start-2" style={{ color: 'var(--on-surface-variant)' }}>{sharedRowDetail(doc, names)}</span>
+      </span>
+      <span data-testid={`${testId}-role`} className="col-start-2 flex-shrink-0 justify-self-start rounded-full px-2 py-0.5 text-[11px] font-medium md:col-start-3 md:row-start-1"
+        style={{ background: 'var(--surface-container-high)', color: 'var(--on-surface-variant)' }}>
+        {ROLE_LABEL[doc.role]}
+      </span>
+    </Link>
+  );
+}
+
 export function SpaceDocsTab({ sessionScope, spaceId, spaceName, isDm }: { sessionScope: SessionScope; spaceId: string; spaceName: string; isDm: boolean }) {
   const { data: pages, error, mutate, size, setSize, isValidating } = useSWRInfinite<SpaceDocumentsPage>(
     spaceDocumentsPages(sessionScope, spaceId), fetchScoped, { revalidateOnFocus: true, revalidateFirstPage: true },
   );
-  // Names only from this viewer's members list (the people rule), and Defty by its id (null outside the AuthProvider).
-  const members = useSWR<Array<{ id: string; name: string | null }>>(membersKey(sessionScope), fetchScoped, { revalidateOnFocus: false });
-  const deftyUserId = useContext(AuthContext)?.org?.defty_user_id ?? null;
-  const names = useMemo(() => namesWithDefty(new Map((Array.isArray(members.data) ? members.data : [])
-    .filter((member) => typeof member.name === 'string' && member.name.trim()).map((member) => [member.id, member.name!] as const)), deftyUserId),
-  [members.data, deftyUserId]);
+  const names = useEditorNames(sessionScope);
   const [linkOpen, setLinkOpen] = useState(false);
   const first = pages?.[0];
   const manageable = useManageableDrives(first?.can_link ? sessionScope : null);
@@ -259,26 +291,7 @@ export function SpaceDocsTab({ sessionScope, spaceId, spaceName, isDm }: { sessi
               )}
             </div>
           )}
-          {/* Below 768 px a long title wraps and the role pill sits under the detail line (design 3.5, 390 px).
-              From 768 px (polish3 P16) the pill sits right after the title, on its line: the title's column is as
-              wide as the title (cut short when it must), the pill's follows, and the rest of the row is empty. The
-              detail line spans under them, aligned with the title. */}
-          {shared.map((doc) => (
-            <Link key={doc.id} href={`/d/${doc.id}`} data-testid="space-docs-row"
-              className="grid min-h-[52px] w-full min-w-0 grid-cols-[auto_minmax(0,1fr)] items-center gap-x-3 gap-y-1 rounded-lg px-2 py-1.5 text-left hover:bg-[var(--surface-container)] md:grid-cols-[auto_minmax(0,max-content)_auto_minmax(0,1fr)] md:gap-y-0">
-              <FileText size={14} strokeWidth={1.5} className="mt-[3px] flex-shrink-0 self-start md:row-span-2 md:mt-0 md:self-center" style={{ color: 'var(--outline)' }} />
-              <span className="flex min-w-0 flex-col md:contents">
-                <span data-testid="space-docs-row-title" className="break-words text-[13px] font-medium md:col-start-2 md:row-start-1 md:truncate" style={{ color: 'var(--on-surface)' }}>
-                  {doc.title.trim() || 'Untitled'}
-                </span>
-                <span data-testid="space-docs-row-detail" className="truncate text-[12px] md:col-[2/-1] md:row-start-2" style={{ color: 'var(--on-surface-variant)' }}>{sharedRowDetail(doc, names)}</span>
-              </span>
-              <span data-testid="space-docs-row-role" className="col-start-2 flex-shrink-0 justify-self-start rounded-full px-2 py-0.5 text-[11px] font-medium md:col-start-3 md:row-start-1"
-                style={{ background: 'var(--surface-container-high)', color: 'var(--on-surface-variant)' }}>
-                {ROLE_LABEL[doc.role]}
-              </span>
-            </Link>
-          ))}
+          {shared.map((doc) => <DocRow key={doc.id} doc={doc} names={names} />)}
           {last?.next_cursor && (
             <button type="button" disabled={loadingMore} onClick={() => { void setSize(size + 1); }}
               className="deft-btn deft-btn-ghost mt-1 self-start" style={{ color: 'var(--primary)' }}>

@@ -17,6 +17,7 @@ import {
   users,
 } from '@deft/db/schema';
 import { eq, and, lte, sql } from 'drizzle-orm';
+import { employeeNotPostingOnlyCondition } from '../../lib/agent-posting-only.js';
 import { getIO } from '../../socket.js';
 import { ensureDeftyMembership } from '../../lib/ensure-defty-membership.js';
 import { publishAgentChannelEvent } from '../../lib/agent-channel.js';
@@ -133,7 +134,8 @@ export async function handleAgentEmployeeMessage(job: JobData): Promise<void> {
   // 1. Load employee and verify it's active
   const [employee] = await db.select()
     .from(agentEmployees)
-    .where(and(eq(agentEmployees.id, employeeId), eq(agentEmployees.org_id, orgId), eq(agentEmployees.is_active, true)))
+    .where(and(eq(agentEmployees.id, employeeId), eq(agentEmployees.org_id, orgId), eq(agentEmployees.is_active, true),
+      employeeNotPostingOnlyCondition()))
     .limit(1);
 
   if (!employee) {

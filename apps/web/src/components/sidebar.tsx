@@ -7,6 +7,7 @@ import { useChatContext } from '@/lib/chat-context';
 import { APPS_ENABLED, HUDDLES_ENABLED } from '@/lib/feature-flags';
 import { agentConnectionStatus } from '@/lib/agent-employee-status';
 import { registerOpenCreateSpace } from '@/lib/quick-actions';
+import { TOGGLE_SIDEBAR_EVENT } from '@/lib/global-shortcuts';
 import { getSettingsNavGroups, isSettingsItemActive } from '@/lib/settings-navigation';
 import {
   getModuleNavigationItems,
@@ -36,6 +37,7 @@ import {
   LogOut,
   Plus,
   Hash,
+  Lock,
   User,
   Clock,
   MoreHorizontal,
@@ -257,12 +259,12 @@ function ChatSidebarContent({
                   paddingRight: activeHuddles.has(space.id) ? '3rem' : undefined,
                 }}
               >
-                <Hash
-                  size={14}
-                  strokeWidth={1.5}
-                  className="flex-shrink-0"
-                  style={{ opacity: active ? 0.7 : 0.4 }}
-                />
+                {space.type === 'private' ? (
+                  <Lock size={14} strokeWidth={1.5} className="flex-shrink-0" style={{ opacity: active ? 0.7 : 0.4 }}
+                    aria-label="Private channel" role="img" />
+                ) : (
+                  <Hash size={14} strokeWidth={1.5} className="flex-shrink-0" style={{ opacity: active ? 0.7 : 0.4 }} />
+                )}
                 <span className="truncate flex-1">{space.name}</span>
                 {space.is_muted && (
                   <BellOff size={10} className="flex-shrink-0" style={{ color: 'var(--outline)', opacity: 0.5 }} />
@@ -963,6 +965,29 @@ export function Sidebar({
     });
   };
 
+  const mobileOpenRef = useRef(mobileOpen);
+  const setMobileOpenRef = useRef(setMobileOpen);
+  useEffect(() => {
+    mobileOpenRef.current = mobileOpen;
+    setMobileOpenRef.current = setMobileOpen;
+  }, [mobileOpen, setMobileOpen]);
+
+  useEffect(() => {
+    const onToggleSidebar = () => {
+      if (window.innerWidth < 768) {
+        setMobileOpenRef.current(!mobileOpenRef.current);
+        return;
+      }
+      setCollapsed((prev) => {
+        const next = !prev;
+        localStorage.setItem('deft-sidebar-collapsed', String(next));
+        return next;
+      });
+    };
+    document.addEventListener(TOGGLE_SIDEBAR_EVENT, onToggleSidebar);
+    return () => document.removeEventListener(TOGGLE_SIDEBAR_EVENT, onToggleSidebar);
+  }, []);
+
   // Total unread across all spaces
   const totalUnread = Array.from(unreadCounts.values()).reduce((sum, c) => sum + c, 0);
 
@@ -1047,7 +1072,7 @@ export function Sidebar({
         <Link href="/dashboard" onClick={handleNav} className="deft-control deft-control-lg mx-3 mb-2 flex items-center gap-2 rounded-lg px-3 text-sm hover:bg-[var(--bg-hover)]" style={{ color: 'var(--on-surface-variant)' }}>
           <PanelLeftOpen size={16} /> Back to workspace
         </Link>
-      ) : <div className="px-3 py-1 flex-1 min-h-0 overflow-y-auto">
+      ) : <div className={`px-3 py-1 overflow-y-auto ${contextualContent ? 'flex-none max-h-[50%]' : 'flex-1 min-h-0'}`}>
         {visibleNavItems.map((item) => {
           const active = item.kind === 'app'
             ? isAppNavigationGroupActive(pathname, item, appNavItems)
@@ -1308,7 +1333,7 @@ function StatusModal({ onClose }: { onClose: () => void }) {
         <h3 className="text-[0.875rem] font-semibold mb-4" style={{ color: 'var(--on-surface)' }}>Set your status</h3>
 
         <div className="flex gap-2 mb-3">
-          <input value={emoji} onChange={e => setEmoji(e.target.value)} placeholder="\u{1F600}" maxLength={2}
+          <input value={emoji} onChange={e => setEmoji(e.target.value)} placeholder={'\u{1F600}'} maxLength={2}
             className="w-12 h-10 text-center text-[18px] rounded-lg outline-none"
             style={{ background: 'var(--surface-container-high)', color: 'var(--on-surface)' }} />
           <input value={text} onChange={e => setText(e.target.value)} placeholder="What's your status?"

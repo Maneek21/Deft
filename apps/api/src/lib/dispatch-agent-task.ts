@@ -19,13 +19,14 @@ import { logId } from './log-metadata.js';
 import { and, eq } from 'drizzle-orm';
 import { db } from './db.js';
 import { agentEmployees, projects, tasks, users } from '@deft/db/schema';
+import { isPostMessagesOnly } from './agent-posting-only.js';
 import { enqueue, QUEUE_NAMES } from './queues.js';
 import { publishAgentChannelEvent, type AgentChannelEventKind } from './agent-channel.js';
 import { employeeCanAccessProject } from './mcp-tools/employee-project-access.js';
 
 export type AgentTaskDispatchResult =
   | { queued: true; employeeId: string }
-  | { queued: false; reason: 'not_agent' | 'project_not_allowed' | 'enqueue_failed' };
+  | { queued: false; reason: 'not_agent' | 'posting_only' | 'project_not_allowed' | 'enqueue_failed' };
 
 export async function dispatchAgentEmployeeTask(params: {
   taskId: string;
@@ -47,6 +48,13 @@ export async function dispatchAgentEmployeeTask(params: {
       .limit(1);
 
     if (assigneeUser?.is_agent && assigneeUser?.agent_employee_id) {
+      // A "Post messages only" employee gets no task work (lib/agent-posting-only.ts).
+      const [employee] = await db
+        .select({ disabled_tools: agentEmployees.disabled_tools })
+        .from(agentEmployees)
+        .where(and(eq(agentEmployees.id, assigneeUser.agent_employee_id), eq(agentEmployees.org_id, orgId)))
+        .limit(1);
+      if (isPostMessagesOnly(employee?.disabled_tools)) return { queued: false, reason: 'posting_only' };
       const [task] = await db
         .select({ project_id: tasks.project_id })
         .from(tasks)

@@ -14,9 +14,11 @@ import { runThreadSlashCommand, THREAD_SLASH_COMMANDS } from '@/lib/quick-action
 import { createNativeCreateIntent } from '@/lib/native-create-intent';
 import { sanitizeHtml } from '@/lib/sanitize';
 import { getSocket } from '@/lib/socket';
+import { ACTIVITY_EVENTS, CHAT_SHOWN_EVENT, announceShown, createActivityFilter, createLiveReader, newestShown, shownFor } from '@/lib/chat-read-while-open';
 import { ROOM_PENDING_APPROVALS_REFRESH_MS, roomPendingApprovalsRequest, useRoomPendingApprovalsRefresh } from '@/hooks/use-room-pending-approvals-refresh';
 import { watchCatchUp, type CatchUpResult } from '@/lib/space-socket';
 import { useAuth } from '@/lib/auth-context';
+import { chatDraftKey } from '@/lib/chat-drafts';
 import { X, Smile, ArrowLeft, FileText } from 'lucide-react';
 import { formatMessageTime } from '@/lib/time';
 import { EmojiPicker } from './emoji-picker';
@@ -260,7 +262,7 @@ export function ThreadPanel({ parentMessage, spaceId, spaceName, isDm, onClose }
   // Committed space only: events and reads use it, never a render not yet committed.
   const spaceIdRef = useRef(spaceId);
   useEffect(() => { spaceIdRef.current = spaceId; }, [spaceId]);
-  const { user, sessionCacheScope } = useAuth();
+  const { user, org, sessionCacheScope } = useAuth();
   const { orgMembers } = useChatContext();
   const deftyWork = useDeftyWorking(spaceId, sessionCacheScope);
   const router = useRouter();
@@ -508,6 +510,9 @@ export function ThreadPanel({ parentMessage, spaceId, spaceName, isDm, onClose }
         if (activeMessageIdRef.current !== messageId || !reads.isLatest(ticket)) return 'superseded';
         const fetched: Message[] = data.replies || data.messages || [];
         setReplies((prev) => replayMessageEvents(mergeMessagesById(prev, fetched), events));
+        // Replies sent while the socket was down: the live reader learns how far the screen now goes.
+        const newestReply = newestShown(fetched, { replies: true });
+        if (newestReply) announceShown(window, { kind: 'thread', key: messageId, messageId: newestReply.id, createdAt: newestReply.createdAt });
         const readSpaceId = spaceIdRef.current;
         setParent((current) => adoptFetchedThreadParent(current, data.parent, events, readSpaceId));
         setLoadError(false);
@@ -539,6 +544,41 @@ export function ThreadPanel({ parentMessage, spaceId, spaceName, isDm, onClose }
       socket.off('reaction:removed', onReactionRemoved);
     };
   }, [messageId, pendingBySpaceKey, scrollToBottom, failLatestRead, applyLive]);
+
+  // An open thread is read as replies arrive while the person is at it, so a
+  // delayed phone alert for one of them is not sent as well
+  // (lib/chat-read-while-open.ts).
+  useEffect(() => {
+    const token = localStorage.getItem('deft-access-token');
+    if (!token) return;
+    const socket = getSocket(token);
+    const reader = createLiveReader((parentId, through) => {
+      void api.post(`/api/messages/${parentId}/thread-read`, { through }).catch(() => {});
+    }, () => document, () => messageId);
+    const onReply = (msg: { id?: string; parent_id?: string | null; user_id?: string; created_at?: string }) => {
+      if (msg.id && msg.parent_id === messageId && msg.user_id !== user?.id) reader.arrived(messageId, msg.id, msg.created_at);
+    };
+    const onShown = (event: Event) => {
+      const shown = shownFor(event, 'thread');
+      if (shown && shown.key === messageId) reader.arrived(messageId, shown.messageId, shown.createdAt);
+    };
+    const onReturn = () => reader.returned();
+    const personActed = createActivityFilter();
+    const onActivity = (event: Event) => { if (personActed(event as PointerEvent)) reader.interacted(); };
+    socket.on('message:new', onReply);
+    window.addEventListener(CHAT_SHOWN_EVENT, onShown);
+    document.addEventListener('visibilitychange', onReturn);
+    window.addEventListener('focus', onReturn);
+    for (const event of ACTIVITY_EVENTS) window.addEventListener(event, onActivity, { capture: true, passive: true });
+    return () => {
+      socket.off('message:new', onReply);
+      window.removeEventListener(CHAT_SHOWN_EVENT, onShown);
+      document.removeEventListener('visibilitychange', onReturn);
+      window.removeEventListener('focus', onReturn);
+      for (const event of ACTIVITY_EVENTS) window.removeEventListener(event, onActivity, { capture: true });
+      reader.dispose();
+    };
+  }, [messageId, user?.id]);
 
   // Escape to close
   useEffect(() => {
@@ -868,6 +908,7 @@ export function ThreadPanel({ parentMessage, spaceId, spaceName, isDm, onClose }
         <UploadProgress progress={uploadProgress} uploading={false} error={uploadError} onDismissError={() => setUploadError(null)} />
         <RichComposer
           key={messageId}
+          draftKey={chatDraftKey(sessionCacheScope && org && user ? { orgId: org.id, userId: user.id } : null, spaceId, messageId)}
           placeholder="Reply..."
           onSend={handleRichSend}
           pendingFiles={pendingFiles}

@@ -12,6 +12,7 @@ import { logId } from '../../lib/log-metadata.js';
  * record the invitation and let the agent decide when to wake.
  */
 import { eq, and, sql } from 'drizzle-orm';
+import { employeeNotPostingOnlyCondition } from '../../lib/agent-posting-only.js';
 import type { JobData } from '../types.js';
 import { jobOrgId } from '../job-org.js';
 import { db } from '../../lib/db.js';
@@ -61,6 +62,7 @@ export async function handleEmployeeTrigger(job: JobData): Promise<void> {
       eq(agentEmployees.id, employee_id),
       eq(agentEmployees.org_id, orgId),
       eq(agentEmployees.is_active, true),
+      employeeNotPostingOnlyCondition(),
     ))
     .limit(1);
 

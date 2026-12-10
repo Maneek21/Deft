@@ -503,7 +503,9 @@ test('R2-4: one accessible target resolves even when an inaccessible sibling sha
 
 // ─── C13 ─────────────────────────────────────────────────────────────────────
 
-test('C13: note_to_wiki executes for a space-visible note when the actor is a space member', { skip: !canRun }, async () => {
+// Lane SECFIX: a note shared with a chat is its author's to publish to the whole
+// workspace, not every chat member's (lib/legacy-notes.ts promotableDocumentSql).
+test('C13: note_to_wiki executes for a space-visible note only when the actor wrote it', { skip: !canRun }, async () => {
   const sharedNoteId = randomUUID();
   const hiddenNoteId = randomUUID();
   await client.query(
@@ -514,16 +516,23 @@ test('C13: note_to_wiki executes for a space-visible note when the actor is a sp
   // Notes are documents since F15: each note's document is shared with its space.
   await movedSpaceNote(sharedNoteId, requesterId, sharedSpaceId, `Shared note ${suffix}`);
   await movedSpaceNote(hiddenNoteId, requesterId, privateSpaceId, `Hidden note ${suffix}`);
-  const sharedParams = { note_id: sharedNoteId, type: 'fact' };
-  const sharedAction = await insertAction({ userId: otherMemberId, action: 'note_to_wiki', params: sharedParams, status: 'pending', executed: false });
-  const shared = await executeAction(sharedAction, 'note_to_wiki', sharedParams, orgId, otherMemberId);
-  assert.equal(shared.success, true, shared.error);
+  const refusal = 'That document cannot be published to Knowledge. You can publish a document you created, or one in a drive open to the whole workspace.';
+  const pagesOf = async (title: string) => (await client.query('SELECT 1 FROM wiki_pages WHERE org_id = $1 AND title = $2', [orgId, title])).rowCount;
+  // A member of the note's chat who can read it, and a note in a chat they are not in: one answer.
+  // Each run is under its requester's own approval, so the answer is the document rule's.
+  for (const noteId of [sharedNoteId, hiddenNoteId]) {
+    const params = { note_id: noteId, type: 'fact' };
+    const actionId = await insertAction({ userId: otherMemberId, action: 'note_to_wiki', params, status: 'pending', executed: false });
+    const refused = await executeAction(actionId, 'note_to_wiki', params, orgId, otherMemberId, { approvedByUserId: otherMemberId });
+    assert.deepEqual([refused.success, refused.error], [false, refusal]);
+  }
+  assert.equal(await pagesOf(`Shared note ${suffix}`), 0);
 
-  const hiddenParams = { note_id: hiddenNoteId, type: 'fact' };
-  const hiddenAction = await insertAction({ userId: otherMemberId, action: 'note_to_wiki', params: hiddenParams, status: 'pending', executed: false });
-  const hidden = await executeAction(hiddenAction, 'note_to_wiki', hiddenParams, orgId, otherMemberId);
-  assert.equal(hidden.success, false);
-  assert.equal(hidden.error, 'Note not found or not visible to caller');
+  const sharedParams = { note_id: sharedNoteId, type: 'fact' };
+  const authorAction = await insertAction({ userId: requesterId, action: 'note_to_wiki', params: sharedParams, status: 'pending', executed: false });
+  const byAuthor = await executeAction(authorAction, 'note_to_wiki', sharedParams, orgId, requesterId, { approvedByUserId: requesterId });
+  assert.equal(byAuthor.success, true, byAuthor.error);
+  assert.equal(await pagesOf(`Shared note ${suffix}`), 1);
 });
 
 test('R2-7: note promotion ignores space membership in another org', { skip: !canRun }, async () => {
@@ -544,9 +553,9 @@ test('R2-7: note promotion ignores space membership in another org', { skip: !ca
     );
     const params = { note_id: noteId, type: 'fact' };
     const actionId = await insertAction({ userId: otherMemberId, action: 'note_to_wiki', params, status: 'pending', executed: false });
-    const result = await executeAction(actionId, 'note_to_wiki', params, orgId, otherMemberId);
+    const result = await executeAction(actionId, 'note_to_wiki', params, orgId, otherMemberId, { approvedByUserId: otherMemberId });
     assert.equal(result.success, false);
-    assert.equal(result.error, 'Note not found or not visible to caller');
+    assert.equal(result.error, 'That document cannot be published to Knowledge. You can publish a document you created, or one in a drive open to the whole workspace.');
   } finally {
     await client.query('DELETE FROM notes WHERE id = $1', [noteId]);
     await client.query('DELETE FROM space_members WHERE space_id = $1', [foreignSpace]);

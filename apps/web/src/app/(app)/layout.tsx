@@ -30,7 +30,20 @@ import {
 } from '@/lib/space-access';
 import { mutate as swrMutate } from 'swr';
 import { applyPresenceSnapshot, applyPresenceUpdate } from '@/lib/presence-state';
+import { ACTIVITY_EVENTS, CHAT_LIST_SHOWN_EVENT, CHAT_SHOWN_EVENT, createActivityFilter, createLiveReader, roomListShown, shownFor } from '@/lib/chat-read-while-open';
 import { createDocumentAndOpen, openDirectMessage } from '@/lib/quick-actions';
+import { DocumentHistoryStack, normalizeDocumentPath } from '@/lib/document-history-nav';
+import { printCurrentDocument } from '@/lib/document-export';
+import {
+  isDocHistoryBackShortcut,
+  isDocHistoryForwardShortcut,
+  isEditableEventTarget,
+  isNativeFormFieldTarget,
+  isPrintShortcut,
+  isShortcutsHelpShortcut,
+  isToggleSidebarShortcut,
+  TOGGLE_SIDEBAR_EVENT,
+} from '@/lib/global-shortcuts';
 import { useHuddle } from '@/hooks/use-huddle';
 import { useAudioLevels } from '@/hooks/use-audio-levels';
 import { HuddleOverlay } from '@/components/huddle-overlay';
@@ -58,7 +71,8 @@ function AppHeaderHost({ onMenuClick }: { onMenuClick?: () => void }) {
 }
 
 export default function AppLayout({ children }: { children: React.ReactNode }) {
-  const { user, org, loading, paused } = useAuth();
+  const { user, org, loading, paused, sessionCacheScope } = useAuth();
+  const docHistoryRef = useRef<DocumentHistoryStack>(new DocumentHistoryStack());
   const router = useRouter();
   const pathname = usePathname();
   const [spaces, setSpaces] = useState<Space[]>([]);
@@ -227,7 +241,8 @@ export default function AppLayout({ children }: { children: React.ReactNode }) {
   }, [loadSpaces]);
 
   const markSpaceRead = useCallback(
-    async (spaceId: string) => {
+    // `through`: the newest message the person's screen showed; the server reads up to it and no further.
+    async (spaceId: string, through?: string) => {
       const mutationVersion = (unreadMutationVersions.current.get(spaceId) ?? 0) + 1;
       unreadMutationVersions.current.set(spaceId, mutationVersion);
       pendingReadRequests.current.set(spaceId, mutationVersion);
@@ -243,7 +258,7 @@ export default function AppLayout({ children }: { children: React.ReactNode }) {
       });
       let shouldReload = false;
       try {
-        const response = await api.post(`/api/spaces/${spaceId}/read`);
+        const response = await api.post(`/api/spaces/${spaceId}/read`, through === undefined ? undefined : { through });
         shouldReload = !response.ok;
       } catch {
         shouldReload = true;
@@ -351,6 +366,50 @@ export default function AppLayout({ children }: { children: React.ReactNode }) {
     };
   }, [user?.id, pathname]);
 
+  // The chat open on screen is read as messages arrive while the person is
+  // at it (visible, focused, touched within a minute), so a delayed phone
+  // alert for one of them is not sent as well (lib/chat-read-while-open.ts).
+  useEffect(() => {
+    const token = localStorage.getItem('deft-access-token');
+    if (!token || !user?.id) return;
+    const socket = getSocket(token);
+    // The room being visited, and the chat really on screen: that room while
+    // its message list is shown (not its Docs tab, not a view without the room).
+    const roomOnPage = () => (window.location.pathname.startsWith('/chat') ? activeSpaceIdRef.current : null);
+    const openChat = () => {
+      const spaceId = roomOnPage();
+      return spaceId && roomListShown(spaceId) ? spaceId : null;
+    };
+    const reader = createLiveReader((spaceId, through) => { void markSpaceRead(spaceId, through); }, () => document, openChat);
+    // Arrivals in the visited room are kept even while its list is hidden, and read once it is shown.
+    const onMessage = (data: { id?: string; space_id?: string; user_id?: string; parent_id?: string | null; created_at?: string }) => {
+      if (!data.id || !data.space_id || data.user_id === user.id || data.parent_id) return;
+      if (data.space_id === roomOnPage()) reader.arrived(data.space_id, data.id, data.created_at);
+    };
+    const onShown = (event: Event) => {
+      const shown = shownFor(event, 'room');
+      if (shown && shown.key === roomOnPage()) reader.arrived(shown.key, shown.messageId, shown.createdAt);
+    };
+    const onReturn = () => reader.returned();
+    const personActed = createActivityFilter();
+    const onActivity = (event: Event) => { if (personActed(event as PointerEvent)) reader.interacted(); };
+    socket.on('message:new', onMessage);
+    window.addEventListener(CHAT_SHOWN_EVENT, onShown);
+    window.addEventListener(CHAT_LIST_SHOWN_EVENT, onReturn);
+    document.addEventListener('visibilitychange', onReturn);
+    window.addEventListener('focus', onReturn);
+    for (const event of ACTIVITY_EVENTS) window.addEventListener(event, onActivity, { capture: true, passive: true });
+    return () => {
+      socket.off('message:new', onMessage);
+      window.removeEventListener(CHAT_SHOWN_EVENT, onShown);
+      window.removeEventListener(CHAT_LIST_SHOWN_EVENT, onReturn);
+      document.removeEventListener('visibilitychange', onReturn);
+      window.removeEventListener('focus', onReturn);
+      for (const event of ACTIVITY_EVENTS) window.removeEventListener(event, onActivity, { capture: true });
+      reader.dispose();
+    };
+  }, [user?.id, markSpaceRead]);
+
   // This person joined a space, or was added (back) to one, from another tab,
   // device or person: show it here too. A room this screen just left because
   // access was lost opens again (W2-LIFE-003).
@@ -422,12 +481,54 @@ export default function AppLayout({ children }: { children: React.ReactNode }) {
     if (!pathname.startsWith('/chat')) setAccessLostSpaceId(null);
   }, [pathname]);
 
-  // Global keyboard shortcuts: ? for help, G then X for navigation, Shift+Esc mark all read
+  // Visited-documents stack for Cmd/Ctrl+[ and Cmd/Ctrl+]; reset whenever the signed-in session changes (rule C4).
+  const lastHistoryScopeRef = useRef<string | null>(null);
+  useEffect(() => {
+    const scopeKey = sessionCacheScope ?? null;
+    if (lastHistoryScopeRef.current !== scopeKey) {
+      docHistoryRef.current.reset();
+      lastHistoryScopeRef.current = scopeKey;
+    }
+    if (scopeKey) docHistoryRef.current.visit(pathname);
+  }, [sessionCacheScope, pathname]);
+
+  // Global keyboard shortcuts: Cmd/Ctrl+\ sidebar, Cmd/Ctrl+Shift+P print, Cmd/Ctrl+[/] doc history,
+  // Shift+? for help, G then X for navigation, Shift+Esc mark all read.
   useEffect(() => {
     const handler = (e: KeyboardEvent) => {
-      const target = e.target as HTMLElement;
-      // Don't trigger in inputs
-      if (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA' || target.isContentEditable) return;
+      if (e.defaultPrevented || e.isComposing) return;
+
+      // Shortcuts that work even while focused inside the document editor or inputs.
+      if (isToggleSidebarShortcut(e)) {
+        e.preventDefault();
+        document.dispatchEvent(new CustomEvent(TOGGLE_SIDEBAR_EVENT));
+        return;
+      }
+
+      if (!isNativeFormFieldTarget(e.target) && isPrintShortcut(e)) {
+        e.preventDefault();
+        if (pathname.startsWith('/d/')) void printCurrentDocument();
+        else window.print();
+        return;
+      }
+
+      if (normalizeDocumentPath(pathname) !== null) {
+        if (isDocHistoryBackShortcut(e)) {
+          e.preventDefault();
+          const prev = docHistoryRef.current.back();
+          if (prev) router.push(prev);
+          return;
+        }
+        if (isDocHistoryForwardShortcut(e)) {
+          e.preventDefault();
+          const next = docHistoryRef.current.forward();
+          if (next) router.push(next);
+          return;
+        }
+      }
+
+      // Don't trigger non-modifier / chord shortcuts inside inputs or editable documents.
+      if (isEditableEventTarget(e.target)) return;
 
       if ((e.metaKey || e.ctrlKey) && e.key === ',') {
         e.preventDefault();
@@ -453,8 +554,9 @@ export default function AppLayout({ children }: { children: React.ReactNode }) {
         return;
       }
 
-      if (e.key === '?') {
-        setShowShortcuts(true);
+      if (isShortcutsHelpShortcut(e)) {
+        e.preventDefault();
+        setShowShortcuts((open) => !open);
         return;
       }
 
@@ -611,19 +713,23 @@ export default function AppLayout({ children }: { children: React.ReactNode }) {
     >
       <AppHeaderProvider>
         <ExperienceNavigationProvider>
-        <div className="flex h-dvh overflow-hidden" style={{ background: 'var(--background)' }}>
-          <Sidebar
-            spaces={spaces}
-            activeSpaceId={activeSpaceId}
-            onSelectSpace={handleSidebarSelectSpace}
-            presence={presence}
-            mobileOpen={mobileMenuOpen}
-            setMobileOpen={setMobileMenuOpen}
-          />
-          <main className="min-h-0 min-w-0 flex-1 overflow-hidden flex flex-col">
-            <PausedBannerHost />
-            <AppHeaderHost onMenuClick={() => setMobileMenuOpen(true)} />
-            <div className="min-h-0 min-w-0 flex-1 overflow-hidden">{children}</div>
+        <div data-print-shell="" className="flex h-dvh overflow-hidden" style={{ background: 'var(--background)' }}>
+          <div data-print-hide="" className="flex shrink-0 print:hidden">
+            <Sidebar
+              spaces={spaces}
+              activeSpaceId={activeSpaceId}
+              onSelectSpace={handleSidebarSelectSpace}
+              presence={presence}
+              mobileOpen={mobileMenuOpen}
+              setMobileOpen={setMobileMenuOpen}
+            />
+          </div>
+          <main data-print-shell-main="" className="min-h-0 min-w-0 flex-1 overflow-hidden flex flex-col">
+            <div data-print-hide="" className="print:hidden">
+              <PausedBannerHost />
+              <AppHeaderHost onMenuClick={() => setMobileMenuOpen(true)} />
+            </div>
+            <div data-print-shell-content="" className="min-h-0 min-w-0 flex-1 overflow-hidden">{children}</div>
           </main>
           <CommandPalette />
           <KeyboardShortcuts open={showShortcuts} onClose={() => setShowShortcuts(false)} />

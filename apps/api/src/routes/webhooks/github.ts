@@ -16,9 +16,11 @@
  * carry a matching `x-hub-signature-256` HMAC-SHA256 signature.
  */
 import { Hono } from 'hono';
+import { bodyLimit } from 'hono/body-limit';
 import crypto from 'node:crypto';
 
 export const githubWebhookRoutes = new Hono();
+export const GITHUB_WEBHOOK_MAX_BODY_BYTES = 1024 * 1024;
 
 if (!process.env.GITHUB_WEBHOOK_SECRET) {
   console.warn('[webhooks] GITHUB_WEBHOOK_SECRET is not set; the GitHub webhook endpoint is disabled.');
@@ -39,7 +41,19 @@ function verifySignature(body: string, signatureHeader: string | undefined, secr
   }
 }
 
-githubWebhookRoutes.post('/github', async (c) => {
+githubWebhookRoutes.post(
+  '/github',
+  async (c, next) => {
+    if (!process.env.GITHUB_WEBHOOK_SECRET) {
+      return c.json({ error: 'GitHub webhook is not configured', code: 'GITHUB_WEBHOOK_NOT_CONFIGURED' }, 503);
+    }
+    return next();
+  },
+  bodyLimit({
+    maxSize: GITHUB_WEBHOOK_MAX_BODY_BYTES,
+    onError: (c) => c.json({ error: 'Webhook request body too large (max 1MB)', code: 'REQUEST_TOO_LARGE' }, 413),
+  }),
+  async (c) => {
   const secret = process.env.GITHUB_WEBHOOK_SECRET;
   if (!secret) {
     return c.json({ error: 'GitHub webhook is not configured', code: 'GITHUB_WEBHOOK_NOT_CONFIGURED' }, 503);

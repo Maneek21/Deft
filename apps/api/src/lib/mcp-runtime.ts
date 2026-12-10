@@ -8,6 +8,7 @@ import { db } from './db.js';
 import { resolveMcpRuntimeAuth } from './mcp-connection-auth.js';
 import { validateMcpConnectionTarget } from './mcp-connection-validation.js';
 import { canonicalMcpToolName, isMcpToolEnabled } from './mcp-tool-identity.js';
+import { isAgentToolDisabled } from './agent-tool-policy.js';
 
 export { canonicalMcpToolName, isMcpToolEnabled } from './mcp-tool-identity.js';
 
@@ -114,7 +115,7 @@ export async function getExecutableMcpConnection(
         reason: 'provider_unavailable',
       };
     }
-    if ((employee.disabled_tools ?? []).some((disabledName) => canonicalMcpToolName(disabledName) === toolName)) {
+    if (isAgentToolDisabled(employee.disabled_tools, toolName, {}, { source: 'external' })) {
       return {
         connection: null,
         error: `MCP tool '${toolName}' is disabled for this agent employee`,

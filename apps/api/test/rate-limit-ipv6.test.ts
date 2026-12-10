@@ -7,7 +7,7 @@ test('every shared per-IP guard groups /64 while IPv4 and authenticated identiti
     process.env[`DEFT_${kind}_RATE_LIMIT_PER_MINUTE`] = '1';
   process.env.DEFT_INVITE_TRUSTED_PROXIES = '10.0.0.2';
   const limits = await import('../src/middleware/rate-limit.js');
-  for (const name of ['authLimiter', 'inviteLimiter', 'appRuntimeLimiter', 'loginIpLimiter', 'mcpLimiter', 'webhookLimiter', 'oauthPublicIpLimiter', 'defaultLimiter', 'uploadLimiter', 'agentLimiter', 'agentChannelLimiter'] as const) {
+  for (const name of ['authLimiter', 'inviteLimiter', 'appRuntimeLimiter', 'loginIpLimiter', 'mcpLimiter', 'webhookLimiter', 'oauthRegisterIpLimiter', 'oauthTokenIpLimiter', 'defaultLimiter', 'uploadLimiter', 'agentLimiter', 'agentChannelLimiter'] as const) {
     const app = new Hono(); app.use('*', limits[name]); app.get('/', c => c.text('ok'));
     const send = (peer: string, headers: Record<string, string> = {}) => app.fetch(new Request('http://test/', { headers }), { incoming: { socket: { remoteAddress: peer } } });
     assert.equal((await send('2001:db8:1:2::1')).status, 200, name);
