@@ -31,6 +31,7 @@ type NotificationPreferences = {
     calendar: boolean;
     agents: boolean;
     quiet_hours: { enabled: boolean; start: string; end: string };
+    message_previews?: boolean;
   };
 };
 
