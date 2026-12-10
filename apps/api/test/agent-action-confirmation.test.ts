@@ -32,6 +32,14 @@ test('confirmation copy names concrete task, wiki, note, and message outcomes', 
     action: 'post_message',
     params: { space_name: 'sales' },
   }), 'Posted the message in #sales.');
+  // Lane SECFIX: a published document says who reads it now.
+  assert.equal(summarizeConfirmedAction({
+    action: 'note_to_wiki',
+    params: { note_id: 'note-1', type: 'fact' },
+    result: { wiki_page_id: 'page-1', slug: 'buyer-call-notes', title: 'Buyer call notes' },
+  }), 'Published "Buyer call notes" to Knowledge for the whole workspace.');
+  assert.equal(summarizeConfirmedAction({ action: 'note_to_wiki', params: { note_id: 'note-1' }, result: {} }),
+    'Published the document to Knowledge for the whole workspace.');
 });
 
 test('compound confirmations remain concise but auditable', () => {

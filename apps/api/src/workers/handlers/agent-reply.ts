@@ -41,7 +41,8 @@ import { compileMessageWorkspacePlanImport } from '../../lib/workspace-plan-impo
 import { buildRoomContextPackWithSources } from '../../lib/defty-room-context.js';
 import { loadPendingDeftyDraft, pendingDeftyDraftContext, type PendingDeftyDraft } from '../../lib/defty-pending-action.js';
 import { emitMessageToSpaceViewers, projectAgentMessageMetadata, projectMessagesForViewer } from '../../lib/agent-message-run-details.js';
-import { promotableNoteDocument } from '../../lib/legacy-notes.js';
+import { NOTE_TO_WIKI_REFUSAL, promotableNoteDocument } from '../../lib/legacy-notes.js';
+import { NOTE_TO_WIKI_TITLE_PARAM } from '../../lib/document-draft-params.js';
 import { visibleTaskCondition, visibleTaskSql } from '../../lib/task-visibility.js';
 import { visibleWikiPageCondition } from '../../lib/wiki-visibility.js';
 import { assertDeliveryOwnedBeforeCommit, claimDeftyReplySlot, DeftyDeliveryLostError, findExistingDeftyReply, isDatabaseWaitTimeout, throwIfDeliveryLost, type DeftyReplyDelivery } from '../../lib/defty-reply-guard.js';
@@ -695,10 +696,11 @@ export async function resolvePendingActionTargets(
       // requester may publish (promotableDocumentSql, lib/legacy-notes.ts).
       const visibleNote = noteId ? await promotableNoteDocument(orgId, userId, noteId) : null;
       if (!visibleNote) {
-        warnings.push('I could not find that note or you do not have access to it.');
+        warnings.push(NOTE_TO_WIKI_REFUSAL);
         continue;
       }
-      resolvedActions.push({ ...action, params: { ...action.params, resolved_note_title: visibleNote.title } });
+      // The title is for the requester's card only (documentTextParamsForViewer).
+      resolvedActions.push({ ...action, params: { ...action.params, [NOTE_TO_WIKI_TITLE_PARAM]: visibleNote.title } });
       continue;
     }
 
