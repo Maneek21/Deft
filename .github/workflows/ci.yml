@@ -321,6 +321,8 @@ jobs:
         run: node --test apps/web/test/chat-polish-mounted.test.mjs apps/web/test/chat-polish-hostile-mounted.test.mjs apps/web/test/chat-polish-hostile-r2-mounted.test.mjs
       - name: Test a message refused for length keeps the draft
         run: node --test apps/web/test/chat-message-limit-mounted.test.mjs apps/web/test/chat-message-limit-hostile-mounted.test.mjs apps/web/test/chat-message-limit-hostile-r2-mounted.test.mjs
+      - name: Test in-app links that open a thread
+        run: node --test apps/web/test/chat-thread-deeplink-mounted.test.mjs apps/web/test/chat-thread-deeplink-hostile-mounted.test.mjs apps/web/test/chat-thread-deeplink-hostile-r2-mounted.test.mjs apps/web/test/chat-thread-deeplink-r2-mounted.test.mjs apps/web/test/chat-thread-deeplink-real-panel-mounted.test.mjs apps/web/test/chat-thread-deeplink-hostile-r3-mounted.test.mjs apps/web/test/chat-thread-deeplink-hostile-r4-mounted.test.mjs apps/web/test/chat-thread-deeplink-hostile-r4-race-mounted.test.mjs apps/web/test/chat-thread-deeplink-hostile-r5-mounted.test.mjs
       - name: Test 164 S2 web shell speed contracts
         run: pnpm --filter @deft/web exec tsx --test src/lib/web-shell-164-s2-mounted.test.ts
       - name: Test Inbox approval links across pages
