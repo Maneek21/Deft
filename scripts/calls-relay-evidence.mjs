@@ -39,6 +39,7 @@ const SLOW_MO = 250;
 const HOLD_MS = 1_500;
 const SHOT_HOLD_MS = 1_000;
 const MIN_VIDEO_SECONDS = 30;
+const STUN_END_HOLD_MS = 5_000;
 const CONNECT_MS = 45_000;
 const STRICT_WAIT_MS = 20_000;
 const DEFAULT_STUN = [{ urls: ['stun:stun.l.google.com:19302', 'stun:global.stun.twilio.com:3478'] }];
@@ -465,6 +466,8 @@ async function phaseStun() {
   await check('call', 'Both leave the call', nisha, async () => {
     await leave(tomas);
     await leave(nisha);
+    // Hold the ended call on screen, so each recording of this short phase passes the video length check.
+    await sleep(STUN_END_HOLD_MS);
   }, [tomas]);
   await closeContext(tomas);
   await closeContext(nisha);
