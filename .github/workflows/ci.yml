@@ -1204,6 +1204,12 @@ jobs:
           TMPDIR=/tmp DEFT_PG_BIN="$bin" DATABASE_URL=postgres://postgres:postgres@localhost:5432/deft_restore_source_test pnpm --filter @deft/db test:restore
       - name: Run upgrade unit tests
         run: pnpm test:upgrade
+      - name: Upgrade a 166 database that has .163 but not .162
+        # .162 was numbered before .163 and shipped after it, so databases at
+        # 166 lack it; the test builds that state in its own database here.
+        env:
+          DEFT_TEST_UPGRADE_ADMIN_URL: postgres://postgres:postgres@localhost:5432/postgres
+        run: pnpm --filter @deft/db exec tsx --test scripts/upgrade-skipped-162-db.test.ts
 
   docker-build:
     name: Production Image + Browser Smoke
