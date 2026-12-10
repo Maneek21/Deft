@@ -113,9 +113,10 @@ export function SpaceChatHeader({
         {/* Spacer (desktop: the name keeps its own width) */}
         <div className="hidden flex-1 md:block" />
 
-        {/* Pins, members and the notification level: desktop only; on a phone they are in "More". */}
-        {/* It may shrink: in a narrow pane the level picker gives way (#769). */}
-        <div data-desktop-actions="" className="hidden min-w-0 items-center gap-1.5 md:flex">
+        {/* Pins, members and the notification level: desktop only; on a phone they are in "More". On a desktop the
+            wrapper adds no box (contents), so each pill is an item of the row: in a narrow pane only the level picker
+            gives way (#769), and the pills keep their room. */}
+        <div data-desktop-actions="" className="hidden md:contents">
           {pinCount > 0 && (
             <button className="deft-pill items-center gap-1"
               style={{ color: 'var(--on-surface-variant)' }}
@@ -137,9 +138,10 @@ export function SpaceChatHeader({
           </button>
 
           {/* Notification level */}
-          {/* .deft-pill does not shrink (flex: 0 0 auto, outside the Tailwind layers), so the style lets this one. */}
+          {/* .deft-pill does not shrink (flex: 0 0 auto, outside the Tailwind layers), so the style lets this one, down
+              to room for its bell and the select's arrow. */}
           <label data-muted={isMuted ? 'true' : undefined} className="deft-pill items-center gap-1"
-            style={{ color: isMuted ? 'var(--status-red)' : 'var(--on-surface-variant)', flex: '0 1 auto', minWidth: 0 }}>
+            style={{ color: isMuted ? 'var(--status-red)' : 'var(--on-surface-variant)', flex: '0 1 auto', minWidth: '4.5rem' }}>
             {isMuted ? <BellOff size={14} strokeWidth={1.5} /> : <Bell size={14} strokeWidth={1.5} />}
             <select
               aria-label={`Notifications for ${isDm ? name : `#${name}`}`}
