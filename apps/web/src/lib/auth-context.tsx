@@ -8,6 +8,7 @@ import { usePathname, useRouter } from 'next/navigation';
 import { useSWRConfig } from 'swr';
 import { disconnectSocket } from './socket';
 import { createSessionCacheScope, getActiveSessionCacheScope, setActiveSessionCacheScope } from './session-cache';
+import { clearAllChatDrafts, keepOnlyChatDraftsFor } from './chat-drafts';
 import { signupRequestBody } from './setup-link';
 import { parsePausedNotice, type PausedNotice } from './paused-notice';
 import { oauthMarkerQuery } from './oauth-popup-marker';
@@ -236,6 +237,8 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   const clearSessionCacheScope = useCallback(() => {
     const hadSession = getActiveSessionCacheScope() !== null;
     setActiveSessionCacheScope(null);
+    // A 401/403 from /me (removed from the workspace) ends the session without clearTokens.
+    clearAllChatDrafts();
     setSessionCacheScope(null);
     if (!hadSession) return;
     cacheDropped.current = true;
@@ -259,6 +262,8 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
           authEpoch: sessionCacheEpoch.current,
         });
         setActiveSessionCacheScope(cacheScope);
+        // Every way into a session ends here (an invitation's direct session too).
+        keepOnlyChatDraftsFor({ orgId: data.org.id, userId: data.user.id });
         setSessionCacheScope(cacheScope);
         if (cacheDropped.current) {
           // The first session after a dropped one: forget the request dedupe the previous session's reads left behind

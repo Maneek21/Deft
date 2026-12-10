@@ -17,6 +17,7 @@ import { getSocket } from '@/lib/socket';
 import { ROOM_PENDING_APPROVALS_REFRESH_MS, roomPendingApprovalsRequest, useRoomPendingApprovalsRefresh } from '@/hooks/use-room-pending-approvals-refresh';
 import { watchCatchUp, type CatchUpResult } from '@/lib/space-socket';
 import { useAuth } from '@/lib/auth-context';
+import { chatDraftKey } from '@/lib/chat-drafts';
 import { X, Smile, ArrowLeft, FileText } from 'lucide-react';
 import { formatMessageTime } from '@/lib/time';
 import { EmojiPicker } from './emoji-picker';
@@ -260,7 +261,7 @@ export function ThreadPanel({ parentMessage, spaceId, spaceName, isDm, onClose }
   // Committed space only: events and reads use it, never a render not yet committed.
   const spaceIdRef = useRef(spaceId);
   useEffect(() => { spaceIdRef.current = spaceId; }, [spaceId]);
-  const { user, sessionCacheScope } = useAuth();
+  const { user, org, sessionCacheScope } = useAuth();
   const { orgMembers } = useChatContext();
   const deftyWork = useDeftyWorking(spaceId, sessionCacheScope);
   const router = useRouter();
@@ -868,6 +869,7 @@ export function ThreadPanel({ parentMessage, spaceId, spaceName, isDm, onClose }
         <UploadProgress progress={uploadProgress} uploading={false} error={uploadError} onDismissError={() => setUploadError(null)} />
         <RichComposer
           key={messageId}
+          draftKey={chatDraftKey(sessionCacheScope && org && user ? { orgId: org.id, userId: user.id } : null, spaceId, messageId)}
           placeholder="Reply..."
           onSend={handleRichSend}
           pendingFiles={pendingFiles}
