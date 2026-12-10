@@ -1,0 +1,88 @@
+name: Chat Drafts Evidence
+# Browser evidence for kept chat drafts (#783): screenshots, videos, a
+# summary.json of asserted checks and requests.json (the "nothing sent"
+# proof), made here and never on a laptop. Made-up people only
+# (apps/api/test/fixtures/seed-chat-drafts-evidence.ts); CI-only secrets.
+on:
+  pull_request:
+    branches: [chat/kept-drafts-167]
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event_name == 'pull_request' && format('pr-{0}', github.event.pull_request.number) || format('run-{0}', github.run_id) }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  chat-drafts-evidence:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    services:
+      postgres:
+        image: pgvector/pgvector@sha256:ccc6e83d6e35e931dc7c5def2022729d5a6c370318d099181995567ff1fb4d6b
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: postgres
+          POSTGRES_DB: deft_drafts_evidence_test
+        ports: ['5432:5432']
+        options: >-
+          --health-cmd "pg_isready -U postgres"
+          --health-interval 5s --health-timeout 5s --health-retries 10
+    env:
+      DATABASE_URL: postgres://postgres:postgres@localhost:5432/deft_drafts_evidence_test
+      DEFT_TEST_DATABASE_URL: postgres://postgres:postgres@localhost:5432/deft_drafts_evidence_test
+      JWT_SECRET: chat-drafts-evidence-ci-only-secret
+      JWT_REFRESH_SECRET: chat-drafts-evidence-ci-only-refresh
+      API_PORT: '4011'
+      NEXT_PUBLIC_APP_URL: http://localhost:4010
+      NEXT_PUBLIC_API_URL: http://localhost:4011
+      NEXT_PUBLIC_WS_URL: http://localhost:4011
+      DEFT_WEB_URL: http://localhost:4010
+    steps:
+      - uses: actions/checkout@v7
+      - uses: pnpm/action-setup@v6.1.0
+        with:
+          version: 11.10.0
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm --filter @deft/app-kit build
+      - run: pnpm exec playwright install --with-deps chromium
+      - name: ffprobe for the video length checks
+        run: command -v ffprobe || (sudo apt-get update -qq && sudo apt-get install -y -qq --no-install-recommends ffmpeg)
+      - name: Fresh schema and made-up people
+        run: |
+          set -euo pipefail
+          echo "DEFT_DRAFTS_EVIDENCE_DIR=$RUNNER_TEMP/chat-drafts-evidence" >> "$GITHUB_ENV"
+          echo "DEFT_DRAFTS_EVIDENCE_FIXTURE=$RUNNER_TEMP/chat-drafts-fixture.json" >> "$GITHUB_ENV"
+          mkdir -p "$RUNNER_TEMP/chat-drafts-evidence"
+          pnpm db:push-full
+          DEFT_DRAFTS_EVIDENCE_FIXTURE="$RUNNER_TEMP/chat-drafts-fixture.json" pnpm --filter @deft/api exec tsx test/fixtures/seed-chat-drafts-evidence.ts
+      - name: Journeys
+        run: |
+          set -euo pipefail
+          out="$DEFT_DRAFTS_EVIDENCE_DIR"
+          pnpm --filter @deft/api exec tsx src/server.ts > "$out/api.log" 2>&1 &
+          pnpm --filter @deft/web exec next dev --webpack --port 4010 > "$out/web.log" 2>&1 &
+          for attempt in $(seq 1 120); do
+            if curl -fsS http://localhost:4011/health >/dev/null && curl -fsS http://localhost:4010/login >/dev/null; then break; fi
+            sleep 1
+          done
+          # Compile the pages once before the journeys time them.
+          for page in /login /chat /dashboard; do curl -s -o /dev/null --max-time 240 "http://localhost:4010$page" || true; done
+          node scripts/chat-drafts-browser-evidence.mjs
+      - name: Stop the servers
+        if: always()
+        run: |
+          pkill -f 'src/server.ts' || true
+          pkill -f 'next dev' || true
+      - name: Retain screenshots, videos and the summary
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: chat-drafts-evidence
+          path: ${{ runner.temp }}/chat-drafts-evidence
+          retention-days: 14
+          if-no-files-found: warn
