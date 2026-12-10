@@ -5,6 +5,7 @@ import type { CoreDatabaseTransaction } from './database-transaction.js';
 import { DEFTY_EMAIL } from './defty-identity.js';
 import { parseMentions } from './mentions.js';
 import { toPlainText } from './plain-text.js';
+import { isAgentSilentNotice } from './message-notice.js';
 
 const THREAD_FOLLOW_WINDOW_MS = 30 * 60 * 1000;
 const THREAD_SPACE_TYPES = new Set(['public', 'private', 'group_dm']);
@@ -18,6 +19,8 @@ export interface ThreadFollowInput {
   authorId: string;
   content: string;
   mentionsHuman: boolean;
+  /** A notice the reply records (message-notice.ts): Defty never follows one. */
+  notice?: string | null;
 }
 
 export interface ThreadFollowContext {
@@ -44,6 +47,7 @@ export async function shouldFollowThread(
   dependencies: Partial<ThreadFollowDependencies> = {},
 ): Promise<boolean> {
   if (!input.parentId || !THREAD_SPACE_TYPES.has(input.spaceType) || input.mentionsHuman) return false;
+  if (isAgentSilentNotice(input.notice)) return false;
   const context = await (dependencies.loadContext ?? loadThreadFollowContext)(input);
   if (!context || !context.authorIsHuman || context.deftyUserId === input.authorId) return false;
   // A reply addressed to a different employee belongs to that participant.

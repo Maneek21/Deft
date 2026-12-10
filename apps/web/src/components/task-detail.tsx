@@ -6,6 +6,8 @@ import { NativeMentionBacklinks } from '@/components/native-mention-backlinks';
 import { useState, useEffect, useCallback, useMemo, useRef } from 'react';
 import { appIntegrationTaskSourceHref } from '@/lib/app-integration-task-source';
 import { useRouter } from 'next/navigation';
+import type { TaskReference } from '@/lib/task-references';
+import { TaskReferenceItem } from './task-reference-item';
 import { useAuth } from '@/lib/auth-context';
 import { sanitizeHtml } from '@/lib/sanitize';
 import { htmlToText, stripHtml } from '@/lib/strip-html';
@@ -767,11 +769,7 @@ export function TaskDetail({ taskId, projectPrefix, onClose, onUpdated, onDuplic
   const uploadXhrRef = useRef<XMLHttpRequest | null>(null);
 
   // References state (backlinks)
-  const [references, setReferences] = useState<{
-    id: string; source_type: string; source_id: string; context: string | null;
-    message_preview: string | null; message_space_id: string | null; space_name: string | null;
-    author_name: string | null; author_avatar: string | null; created_at: string;
-  }[]>([]);
+  const [references, setReferences] = useState<TaskReference[]>([]);
   const [moduleReferenceCount, setModuleReferenceCount] = useState(0);
   const sourceMessage = task?.source_message ?? null;
   const appSourceHref = appIntegrationTaskSourceHref(task?.metadata);
@@ -2868,34 +2866,7 @@ export function TaskDetail({ taskId, projectPrefix, onClose, onUpdated, onDuplic
                     </div>
                   )}
                   {references.map(ref => (
-                    <div key={ref.id}
-                      onClick={() => {
-                        if (ref.message_space_id) {
-                          router.push(`/chat?space=${ref.message_space_id}&message=${ref.source_id}`);
-                        }
-                      }}
-                      className="flex items-start gap-2.5 px-3 py-2 rounded-lg cursor-pointer hover:bg-[var(--bg-hover)] transition-colors"
-                      style={{ background: 'var(--surface-container)' }}>
-                      <PersonAvatar name={ref.author_name} avatarUrl={ref.author_avatar} size={24} fontSize={9} className="mt-0.5" />
-                      <div className="flex-1 min-w-0">
-                        <div className="flex items-center gap-2 mb-0.5">
-                          <span className="text-[12px] font-medium" style={{ color: 'var(--foreground)' }}>
-                            {ref.author_name || 'Unknown'}
-                          </span>
-                          {ref.space_name && (
-                            <span className="text-[10px] px-1.5 py-0.5 rounded"
-                              style={{ background: 'var(--surface-container-high)', color: 'var(--muted)' }}>
-                              #{ref.space_name}
-                            </span>
-                          )}
-                        </div>
-                        {ref.message_preview && (
-                          <p className="text-[11px] truncate" style={{ color: 'var(--muted)', lineHeight: '1.4' }}>
-                            {ref.message_preview}
-                          </p>
-                        )}
-                      </div>
-                    </div>
+                    <TaskReferenceItem key={ref.id} reference={ref} onOpen={(href) => router.push(href)} />
                   ))}
                 </div>
               )}
