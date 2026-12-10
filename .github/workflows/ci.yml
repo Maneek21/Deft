@@ -206,6 +206,7 @@ jobs:
           src/lib/app-experience-connection-action.test.ts
           src/lib/app-connection-reconnect.test.ts
           'src/app/(app)/settings/api-access/service-api-access-intro.test.tsx'
+          src/components/sidebar-status-emoji.test.ts
           src/lib/approval-failure-retention.test.ts
           src/lib/agent-action-presentation.test.ts
           'src/app/(app)/dashboard/lib/attention-chip-key.test.ts'
