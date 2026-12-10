@@ -33,6 +33,7 @@ import {
 } from '../lib/message-attachments.js';
 import { canPostDocuments, MAX_MESSAGE_DOCUMENTS } from '../lib/chat-documents.js';
 import { isAgentSilentNotice, MESSAGE_NOTICES } from '../lib/message-notice.js';
+import { notADriveFileSql } from '../lib/drive-file-guards.js';
 
 export const messageRoutes = new Hono();
 
@@ -564,6 +565,7 @@ messageRoutes.post('/:spaceId', async (c) => {
           eq(files.uploaded_by, user.id),
           isNull(files.message_id),
           isNull(files.task_id),
+          notADriveFileSql(files.id, files.org_id),
         ))
         .returning({
           id: files.id,

@@ -12,7 +12,7 @@ import { test, before, after } from 'node:test';
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
 import { closeDb } from '../src/lib/db.js';
-import { executeActionDirect } from '../src/lib/agent-actions.js';
+import { executeAction, executeActionDirect } from '../src/lib/agent-actions.js';
 import { setupDrivesFixture, type DrivesFixture } from './fixtures/drives-fixture.js';
 import { safeTestDatabaseUrl } from './fixtures/safe-test-database.js';
 
@@ -41,6 +41,18 @@ after(async () => {
 
 const run = (action: string, params: Record<string, unknown>, tier: 'auto' | 'quick' = 'quick') =>
   executeActionDirect(action, params, fx.orgId, user, null, tier);
+
+/**
+ * note_to_wiki never runs directly (lane SECFIX): a direct call stores a
+ * full-review card for its requester, and the executor runs once that card is
+ * approved (test/security-rank0-http-db.test.ts covers the approval itself).
+ * The executor publishes only under a known approval; here, the requester's own.
+ */
+async function publish(params: Record<string, unknown>) {
+  const queued = await run('note_to_wiki', params);
+  assert.deepEqual([queued.success, queued.requiresApproval, queued.approvalTier], [false, true, 'full'], JSON.stringify(queued));
+  return executeAction(queued.actionId, 'note_to_wiki', params, fx.orgId, user, { approvedByUserId: user });
+}
 
 test('create_note creates a document in My drive and returns its id', { skip }, async () => {
   const r = await run('create_note', { title: 'Block 2.1 test note', content: '<p>body</p>' });
@@ -113,7 +125,7 @@ test('read_note rejects non-existent id with a clear error', { skip }, async () 
 
 test('note_to_wiki promotes a document and returns the new wiki slug', { skip }, async () => {
   const c = await run('create_note', { title: 'Quarterly OKRs summary', content: '<p>Q2 priorities…</p>', visibility: 'org' });
-  const r = await run('note_to_wiki', { note_id: c.result.note_id, type: 'resource' });
+  const r = await publish({ note_id: c.result.note_id, type: 'resource' });
   assert.equal(r.success, true, JSON.stringify(r));
   assert.ok(r.result.wiki_page_id);
   assert.equal(r.result.slug, 'quarterly-okrs-summary');
@@ -126,8 +138,8 @@ test('note_to_wiki promotes a document and returns the new wiki slug', { skip },
 test('note_to_wiki generates a unique slug when one collides', { skip }, async () => {
   const c1 = await run('create_note', { title: 'Colliding name', content: 'a', visibility: 'org' });
   const c2 = await run('create_note', { title: 'Colliding name', content: 'b', visibility: 'org' });
-  const w1 = await run('note_to_wiki', { note_id: c1.result.note_id });
-  const w2 = await run('note_to_wiki', { note_id: c2.result.note_id });
+  const w1 = await publish({ note_id: c1.result.note_id });
+  const w2 = await publish({ note_id: c2.result.note_id });
   assert.notEqual(w1.result.slug, w2.result.slug, 'second slug disambiguated');
   assert.equal(w1.result.slug, 'colliding-name');
   assert.match(w2.result.slug, /^colliding-name-\d+$/);
@@ -136,7 +148,7 @@ test('note_to_wiki generates a unique slug when one collides', { skip }, async (
 test('note_to_wiki refuses a document shared with the caller alone', { skip }, async () => {
   const theirs = await executeActionDirect('create_note', { title: 'Their private note', content: 'x' }, fx.orgId, fx.people.member2, null, 'quick');
   await fx.share(theirs.result.note_id, { user }, 'view');
-  const r = await run('note_to_wiki', { note_id: theirs.result.note_id });
+  const r = await publish({ note_id: theirs.result.note_id });
   assert.equal(r.success, false);
-  assert.ok(r.error?.includes('Note not found'));
+  assert.equal(r.error, 'That document cannot be published to Knowledge. You can publish a document you created, or one in a drive open to the whole workspace.');
 });

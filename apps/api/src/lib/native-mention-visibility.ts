@@ -65,7 +65,8 @@ export function nativeSourceAccessSql(
         AND t.is_deleted = false AND p.is_deleted = false AND ${nativeRestrictedTaskAccessSql(userId)}${once})`,
     wiki_page: sql`EXISTS (
         SELECT 1 FROM wiki_pages w WHERE w.id = ${sourceId} AND w.org_id = ${orgId} AND w.is_deleted = false
-        AND (w.scope = 'org' OR w.user_id = ${userId}
+        AND (w.scope = 'org'
+          OR (w.user_id = ${userId} AND (w.scope = 'user' OR (w.scope = 'space' AND w.space_id IS NULL)))
           OR (w.scope = 'space' AND EXISTS (SELECT 1 FROM space_members sm WHERE sm.space_id = w.space_id AND sm.user_id = ${userId})))${once})`,
     document: options.documents === false ? null : visibleDocumentIdSql(userId, orgId, sourceId),
     document_comment: null,

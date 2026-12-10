@@ -1071,7 +1071,7 @@ export function Sidebar({
         <Link href="/dashboard" onClick={handleNav} className="deft-control deft-control-lg mx-3 mb-2 flex items-center gap-2 rounded-lg px-3 text-sm hover:bg-[var(--bg-hover)]" style={{ color: 'var(--on-surface-variant)' }}>
           <PanelLeftOpen size={16} /> Back to workspace
         </Link>
-      ) : <div className="px-3 py-1 flex-1 min-h-0 overflow-y-auto">
+      ) : <div className={`px-3 py-1 overflow-y-auto ${contextualContent ? 'flex-none max-h-[50%]' : 'flex-1 min-h-0'}`}>
         {visibleNavItems.map((item) => {
           const active = item.kind === 'app'
             ? isAppNavigationGroupActive(pathname, item, appNavItems)
@@ -1332,7 +1332,7 @@ function StatusModal({ onClose }: { onClose: () => void }) {
         <h3 className="text-[0.875rem] font-semibold mb-4" style={{ color: 'var(--on-surface)' }}>Set your status</h3>
 
         <div className="flex gap-2 mb-3">
-          <input value={emoji} onChange={e => setEmoji(e.target.value)} placeholder="\u{1F600}" maxLength={2}
+          <input value={emoji} onChange={e => setEmoji(e.target.value)} placeholder={'\u{1F600}'} maxLength={2}
             className="w-12 h-10 text-center text-[18px] rounded-lg outline-none"
             style={{ background: 'var(--surface-container-high)', color: 'var(--on-surface)' }} />
           <input value={text} onChange={e => setText(e.target.value)} placeholder="What's your status?"

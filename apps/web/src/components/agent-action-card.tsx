@@ -39,8 +39,10 @@ import { getActiveSessionCacheScope } from '@/lib/session-cache';
 import { useAuth } from '@/lib/auth-context';
 import { loadTaskReviewLabels, taskReviewAssignmentLines, taskReviewDisplayParams, taskReviewTargetLabel, taskReviewTargets, type TaskReviewLabels } from '@/lib/agent-task-review-labels';
 import { humanizeToolName } from '@/lib/tool-display';
+import { formatDueDate } from '@/lib/due-date';
 import { stripHtml } from '@/lib/strip-html';
 import {
+  approvalErrorText,
   getAgentActionDisplayStatus,
   getAgentActionPresentation,
   getApprovalMutationStatus,
@@ -322,7 +324,10 @@ function getProposedOutcome(actionName: string, params: Record<string, any>, fal
 }
 
 function getDueLabel(params: Record<string, any>) {
-  const value = getStringParam(params, ['due_date', 'dueDate', 'deadline', 'due_at', 'scheduled_for']);
+  // A task's due date is a calendar date, the same in every time zone (lib/due-date.ts).
+  const dueDate = getStringParam(params, ['due_date', 'dueDate', 'deadline']);
+  if (dueDate) return formatDueDate(dueDate, { month: 'short', day: 'numeric' }, undefined) ?? truncate(dueDate, 30);
+  const value = getStringParam(params, ['due_at', 'scheduled_for']);
   if (!value) return '';
   const parsed = new Date(value);
   if (Number.isFinite(parsed.getTime()) && /^\d{4}-\d{2}-\d{2}/.test(value)) {
@@ -495,6 +500,8 @@ function getDraftDetailText(actionName: string, params: Record<string, any>, lab
     const fields = Object.entries(params.patch as Record<string, unknown>)
       .filter(([key]) => key !== 'comment')
       .map(([key, value]) => `${key.replaceAll('_', ' ')}: ${value === null || value === '' ? 'cleared'
+        // A due date is a calendar date, the same in every time zone (lib/due-date.ts).
+        : key === 'due_date' && typeof value === 'string' ? formatDueDate(value, { month: 'short', day: 'numeric', year: 'numeric' }, undefined) ?? value
         : typeof value === 'string' ? value : JSON.stringify(value)}`);
     const comment = typeof params.patch.comment === 'string' ? params.patch.comment : '';
     return [task ? `Task: ${task}` : '', fields.join('\n'), comment].filter(Boolean).join('\n\n');
@@ -1114,7 +1121,7 @@ export function AgentActionCard({
               </p>
               {compactSummary && (
                 <p
-                  className="mt-1.5 line-clamp-2 text-[12px] leading-relaxed break-words [overflow-wrap:anywhere]"
+                  className={`mt-1.5 ${presentation.fullSummary ? '' : 'line-clamp-2 '}text-[12px] leading-relaxed break-words [overflow-wrap:anywhere]`}
                   style={{ color: 'var(--foreground-secondary)' }}
                 >
                   {compactSummary}
@@ -1207,7 +1214,7 @@ export function AgentActionCard({
             >
               <AlertTriangle size={13} strokeWidth={1.8} className="mt-0.5 flex-shrink-0" />
               <p className="min-w-0 break-words [overflow-wrap:anywhere]">
-                {truncate(localError, 180)}
+                {approvalErrorText(localError)}
               </p>
             </div>
           )}
@@ -1294,7 +1301,7 @@ export function AgentActionCard({
               {reviewTitle}
             </p>
             {reviewSummary && (
-              <p className="mt-1 text-[12px] leading-relaxed line-clamp-2 break-words [overflow-wrap:anywhere]" style={{ color: 'var(--foreground-secondary)' }}>
+              <p className={`mt-1 text-[12px] leading-relaxed ${presentation.fullSummary ? '' : 'line-clamp-2 '}break-words [overflow-wrap:anywhere]`} style={{ color: 'var(--foreground-secondary)' }}>
                 {reviewSummary}
               </p>
             )}
@@ -1469,7 +1476,7 @@ export function AgentActionCard({
           >
             <AlertTriangle size={13} strokeWidth={1.8} className="mt-0.5 flex-shrink-0" />
             <p className="min-w-0 break-words [overflow-wrap:anywhere]">
-              {truncate(localError, 180)}
+              {approvalErrorText(localError)}
             </p>
           </div>
         )}

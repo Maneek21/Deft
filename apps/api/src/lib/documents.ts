@@ -759,6 +759,9 @@ export async function deleteFolder(input: { orgId: string; userId: string; folde
     const moved = await tx.update(documents).set({ folder_id: folder.parent_folder_id, updated_at: now })
       .where(and(eq(documents.org_id, orgId), eq(documents.folder_id, folder.id)))
       .returning({ id: documents.id, is_deleted: documents.is_deleted });
+    // Files in drives (lib/drive-files.ts) move up the same way, trashed ones too.
+    await tx.execute(sql`UPDATE drive_files SET folder_id = ${folder.parent_folder_id}, updated_at = ${now.toISOString()}::timestamp
+      WHERE org_id = ${orgId} AND drive_id = ${folder.drive_id} AND folder_id = ${folder.id}`);
     await tx.update(docFolders).set({ parent_folder_id: folder.parent_folder_id, updated_at: now })
       .where(and(eq(docFolders.org_id, orgId), eq(docFolders.parent_folder_id, folder.id)));
     await tx.update(docFolders).set({ is_deleted: true, deleted_at: now, updated_at: now }).where(eq(docFolders.id, folder.id));
