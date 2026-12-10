@@ -585,8 +585,11 @@ authRoutes.get('/onboarding', async (c) => {
     await requireActiveOrgMembership(payload.org_id, payload.id);
     let [state] = await db.select().from(onboardingState).where(eq(onboardingState.user_id, payload.id)).limit(1);
     if (!state) {
-      const [created] = await db.insert(onboardingState).values({ user_id: payload.id }).returning();
-      state = created!;
+      // First load sends several onboarding requests together; the unique
+      // user_id makes every insert after the first a no-op.
+      await db.insert(onboardingState).values({ user_id: payload.id })
+        .onConflictDoNothing({ target: onboardingState.user_id });
+      [state] = await db.select().from(onboardingState).where(eq(onboardingState.user_id, payload.id)).limit(1);
     }
     return c.json(state);
   } catch (err) {
@@ -624,11 +627,11 @@ authRoutes.patch('/onboarding', async (c) => {
       return c.json({ error: 'Invalid input', code: 'VALIDATION_ERROR' }, 400);
     }
 
-    // Ensure the row exists
-    const [existing] = await db.select().from(onboardingState).where(eq(onboardingState.user_id, payload.id)).limit(1);
-    if (!existing) {
-      await db.insert(onboardingState).values({ user_id: payload.id, ...parsed.data });
-    } else {
+    // Ensure the row exists (a no-op when another request made it first),
+    // then apply the flags.
+    await db.insert(onboardingState).values({ user_id: payload.id, ...parsed.data })
+      .onConflictDoNothing({ target: onboardingState.user_id });
+    if (Object.keys(parsed.data).length > 0) {
       await db.update(onboardingState).set(parsed.data).where(eq(onboardingState.user_id, payload.id));
     }
 

@@ -80,7 +80,8 @@ export function summarizeConfirmedAction(action: ConfirmedAction) {
     case 'edit_document':
       return result.status === 'partially_accepted' ? 'Applied part of the suggested edit.' : 'Applied the suggested edit.';
     case 'note_to_wiki':
-      return `Promoted${title ? ` "${title}"` : ' the note'} to wiki.`;
+      // Published: the page, and so its title, is the whole workspace's to read now.
+      return `Published${title ? ` "${title}"` : ' the document'} to Knowledge for the whole workspace.`;
     case 'write_canvas':
       return `Updated the canvas.${documentLink(result)}`;
     case 'create_reminder':
