@@ -43,7 +43,12 @@ const MEMBERS = [
   member('former-admin-agent', 'Demoted Agent', 'agent', 'member', true),
 ];
 
-async function controlsFor(viewerRole: 'admin' | 'owner') {
+type Directory = { calls: number; answered: number; releaseFirst: () => void };
+
+// The page asks for the directory twice: on mount, and again once it knows the
+// viewer is an admin. Each answer selects the first member. The first answer
+// can be held back so it lands after the second, as on a busy runner.
+async function openMembersPage(viewerRole: 'admin' | 'owner', first: { delayMs?: number; hold?: boolean } = {}) {
   const page = path.join(web, 'src/app/(app)/settings/members/page.tsx');
   const auth = path.join(web, 'src/lib/auth-context.tsx');
   const bundle = await build({
@@ -76,14 +81,13 @@ createRoot(document.getElementById('root')).render(createElement(AuthProvider, n
     }],
   });
   const browser = await chromium.launch({ headless: true, ...(process.env.DEFT_TEST_BROWSER_EXECUTABLE ? { executablePath: process.env.DEFT_TEST_BROWSER_EXECUTABLE } : {}) });
+  let release = () => {};
+  const held = new Promise<void>((resolve) => { release = resolve; });
+  const directory: Directory = { calls: 0, answered: 0, releaseFirst: () => release() };
+  const detailRequests: string[] = [];
   try {
     const tab = await browser.newPage();
     tab.setDefaultTimeout(6000);
-    // The page asks for the directory twice: on mount, and again once it knows
-    // the viewer is an admin. Each answer selects the first member. Here the
-    // first answer is slow, as on a busy runner, so it lands after the second.
-    let directoryCalls = 0;
-    let directoryAnswered = 0;
     await tab.route('**/*', async (route: any) => {
       const url = new URL(route.request().url());
       const json = (body: unknown) => route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify(body) });
@@ -93,15 +97,19 @@ createRoot(document.getElementById('root')).render(createElement(AuthProvider, n
         return json({ user: { id: 'viewer', name: 'Viewer', email: 'viewer@example.test', timezone: 'UTC', role: viewerRole }, org: { id: 'org', name: 'Org', slug: 'org' } });
       }
       if (url.pathname === '/api/members/directory') {
-        directoryCalls += 1;
-        if (directoryCalls === 1) await new Promise((resolve) => setTimeout(resolve, 400));
+        directory.calls += 1;
+        if (directory.calls === 1) {
+          if (first.hold) await held;
+          if (first.delayMs) await new Promise((resolve) => setTimeout(resolve, first.delayMs));
+        }
         await json({ members: MEMBERS, invites: [], summary: { active: 2, pending: 0, inactive: 0, agents: 1 } });
-        directoryAnswered += 1;
+        directory.answered += 1;
         return;
       }
       if (url.pathname === '/api/members/seats') return json({ hosted: false });
       const detail = /^\/api\/members\/([^/]+)\/detail$/.exec(url.pathname);
       if (detail) {
+        detailRequests.push(detail[1]);
         return json({ member: MEMBERS.find((m) => m.id === detail[1]), spaces: [], open_tasks: [], led_projects: [], pending_invites: [], mcp_tokens: [], oauth_grants: [] });
       }
       return route.abort();
@@ -112,15 +120,31 @@ createRoot(document.getElementById('root')).render(createElement(AuthProvider, n
       localStorage.setItem('deft-refresh-token', access);
     }, token({ id: 'viewer', org_id: 'org', sid: 'session', jti: 'v1' }));
     await tab.addScriptTag({ content: bundle.outputFiles[0].text });
+    return { browser, tab, directory, detailRequests };
+  } catch (error) {
+    release();
+    await browser.close();
+    throw error;
+  }
+}
 
+async function until(done: () => boolean, what: () => string) {
+  const started = Date.now();
+  while (!done()) {
+    assert.ok(Date.now() - started < 6000, what());
+    await new Promise((resolve) => setTimeout(resolve, 20));
+  }
+}
+
+const shownMember = (tab: any, name: string) => tab.waitForFunction((expected: string) => document.querySelector('aside h3')?.textContent?.trim() === expected, name);
+
+async function controlsFor(viewerRole: 'admin' | 'owner') {
+  const { browser, tab, directory } = await openMembersPage(viewerRole, { delayMs: 400 });
+  try {
     // Start only once both directory answers are in and the page shows the
     // first member they select, so neither answer moves the selection later.
-    const settle = Date.now();
-    while (!(directoryCalls >= 2 && directoryAnswered === directoryCalls)) {
-      assert.ok(Date.now() - settle < 6000, `directory answers: ${directoryAnswered} of ${directoryCalls}`);
-      await new Promise((resolve) => setTimeout(resolve, 20));
-    }
-    await tab.waitForFunction((name: string) => document.querySelector('aside h3')?.textContent?.trim() === name, MEMBERS[0].name);
+    await until(() => directory.calls >= 2 && directory.answered === directory.calls, () => `directory answers: ${directory.answered} of ${directory.calls}`);
+    await shownMember(tab, MEMBERS[0].name);
 
     const seen: Record<string, { recovery: boolean; role: boolean; remove: boolean }> = {};
     for (const m of MEMBERS) {
@@ -140,6 +164,7 @@ createRoot(document.getElementById('root')).render(createElement(AuthProvider, n
     }
     return seen;
   } finally {
+    directory.releaseFirst();
     await browser.close();
   }
 }
@@ -149,4 +174,27 @@ test("Members page: an admin agent and an admin person are the owner's; a member
   const none = { recovery: false, role: false, remove: false };
   assert.deepEqual(await controlsFor('admin'), { 'admin-agent': none, 'admin-person': none, 'member-agent': { recovery: true, role: true, remove: true }, 'former-admin-agent': none });
   assert.deepEqual(await controlsFor('owner'), { 'admin-agent': all, 'admin-person': all, 'member-agent': all, 'former-admin-agent': all });
+});
+
+test('Members page: a late directory answer does not move the member someone picked', async () => {
+  const { browser, tab, directory, detailRequests } = await openMembersPage('owner', { hold: true });
+  try {
+    // The admin answer is in and the list is up while the first answer is still out.
+    await until(() => directory.calls >= 2 && directory.answered === 1, () => `directory answers: ${directory.answered} of ${directory.calls}`);
+    await shownMember(tab, MEMBERS[0].name);
+    await tab.getByRole('button', { name: /Member Agent/ }).first().click();
+    await shownMember(tab, 'Member Agent');
+    const asked = detailRequests.length;
+
+    directory.releaseFirst();
+    await until(() => directory.answered === 2, () => `directory answers: ${directory.answered} of ${directory.calls}`);
+    // Let the page take in the late answer before looking.
+    await tab.evaluate(() => new Promise((resolve) => setTimeout(resolve, 250)));
+
+    assert.equal(await tab.evaluate(() => document.querySelector('aside h3')?.textContent?.trim()), 'Member Agent');
+    assert.deepEqual(detailRequests.slice(asked), []);
+  } finally {
+    directory.releaseFirst();
+    await browser.close();
+  }
 });
