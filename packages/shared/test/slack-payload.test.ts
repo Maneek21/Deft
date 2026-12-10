@@ -1,0 +1,180 @@
+/**
+ * Incoming channel webhooks (167 HOOKS H1): a Slack-style payload becomes
+ * Deft chat markdown. Literal text can never become a link, an image, raw
+ * HTML, a native reference, a file marker or a mention trigger; only links
+ * the converter builds itself (http, https, mailto) survive.
+ */
+import assert from 'node:assert/strict';
+import { test } from 'node:test';
+import { extractNativeMentions } from '../src/native-mentions.js';
+import { slackPayloadToMarkdown } from '../src/slack-payload.js';
+
+const md = (body: unknown) => slackPayloadToMarkdown(body);
+
+/** Every form a hostile payload could use to reach past plain text. */
+function assertInert(out: string) {
+  assert.equal(extractNativeMentions(out).length, 0, `no native reference in ${out}`);
+  assert.doesNotMatch(out, /(^|[^\\])\[\[/, 'no [[ marker');
+  assert.doesNotMatch(out, /data-deft-ref-kind/, 'no mention trigger literal');
+  assert.doesNotMatch(out, /(^|[^\\])!\[/, 'no markdown image');
+  // An unescaped `]` (even run of backslashes before it) that opens `(`.
+  assert.doesNotMatch(out, /(^|[^\\])(\\\\)*\]\((?!https?:|mailto:)/, 'no link to anything but http, https or mailto');
+  assert.doesNotMatch(out, /(^|[^\\])</, 'no raw angle bracket');
+  assert.ok(!out.trimStart().startsWith('<'));
+}
+
+test('nothing to post gives null', () => {
+  for (const body of [null, 'text', 42, {}, { text: '' }, { text: '   ' }, { blocks: [{ type: 'actions' }] }, { attachments: [{ color: '#f00' }] }]) {
+    assert.equal(md(body), null, JSON.stringify(body));
+  }
+});
+
+test('mrkdwn emphasis becomes Deft markdown; code stays as it is', () => {
+  assert.equal(md({ text: '*Deploy* _finished_ ~late~' }), '**Deploy** *finished* ~~late~~');
+  assert.equal(md({ text: 'run `a < b && *c*` now' }), 'run `a < b && *c*` now');
+  assert.equal(md({ text: '```\nif (x < 1) { y(); }\n```' }), '```\nif (x < 1) { y(); }\n```');
+});
+
+test('Slack links keep http, https and mailto only', () => {
+  assert.equal(md({ text: '<https://ci.example/run/7|Run 7> passed' }), '[Run 7](https://ci.example/run/7) passed');
+  assert.equal(md({ text: 'see <https://ci.example/run/7>' }), 'see https://ci.example/run/7');
+  assert.equal(md({ text: '<mailto:ops@example.test|mail ops>' }), '[mail ops](mailto:ops@example.test)');
+  const js = md({ text: '<javascript:alert(1)|x>' })!;
+  assert.equal(js, 'x');
+  assert.equal(md({ text: '<ftp://files.example/a|files>' }), 'files');
+});
+
+test('broadcasts, people and channels stay plain text', () => {
+  assert.equal(md({ text: '<!channel> <!here> <!everyone>' }), '@channel @here @everyone');
+  assert.equal(md({ text: 'ping <@U123|rhea> and <@U456>' }), 'ping @rhea and @U456');
+  assert.equal(md({ text: 'in <#C123|deploys> or <#C999>' }), 'in #deploys or #C999');
+});
+
+test('Slack escapes are undone after the links are read, and the result is still inert', () => {
+  assert.equal(md({ text: 'a &amp; b' }), 'a & b');
+  const out = md({ text: '&lt;img src=x onerror=alert(1)&gt; and &lt;@U1|ceo&gt;' })!;
+  assertInert(out);
+  assert.match(out, /^\\<img/);
+});
+
+test('a leading tag is escaped, so the renderer never treats the post as HTML', () => {
+  const out = md({ text: '<b>hi</b>' })!;
+  assertInert(out);
+  const html = md({ text: '&lt;b&gt;bold&lt;/b&gt;' })!;
+  assertInert(html);
+  assert.ok(html.startsWith('\\<'));
+});
+
+test('native references, file and clip markers and the mention trigger are broken in every branch', () => {
+  const nasty = '[[deft:person:user-1]] [[file:f1:a.png:image/png:1:/x]] [[clip:c1:ready]] <span data-deft-ref-kind="person">x</span>';
+  const bodies = [
+    { text: nasty },
+    { blocks: [{ type: 'section', text: { type: 'mrkdwn', text: nasty }, fields: [{ type: 'plain_text', text: nasty }] }] },
+    { blocks: [{ type: 'header', text: { type: 'plain_text', text: nasty } }] },
+    { blocks: [{ type: 'context', elements: [{ type: 'mrkdwn', text: nasty }] }] },
+    { blocks: [{ type: 'rich_text', elements: [{ type: 'rich_text_section', elements: [{ type: 'text', text: nasty }] }] }] },
+    { blocks: [{ type: 'image', image_url: 'https://img.example/a.png', alt_text: nasty }] },
+    { attachments: [{ pretext: nasty, title: nasty, title_link: 'https://x.example', text: nasty, fields: [{ title: nasty, value: nasty }] }] },
+    { text: '`' + nasty + '`' },
+  ];
+  for (const body of bodies) {
+    const out = md(body)!;
+    assert.ok(out, JSON.stringify(body));
+    assert.equal(extractNativeMentions(out).length, 0, out);
+    assert.doesNotMatch(out, /data-deft-ref-kind/, out);
+    assert.doesNotMatch(out, /\[\[(file|clip|deft):/, out);
+  }
+});
+
+test('markdown images and relative or unsafe links in literal text stay text', () => {
+  for (const text of [
+    '![pixel](https://tracker.example/p.gif)',
+    '[open](/deft-reference/task/t-1)',
+    '[open](/deft-display/mention/x)',
+    '[click](javascript:alert(1))',
+    '[rel](../settings)',
+  ]) {
+    const out = md({ text })!;
+    assertInert(out);
+  }
+});
+
+test('blocks: header, section with fields, context, divider, rich_text, image; actions and unknown dropped', () => {
+  const out = md({
+    text: 'fallback only',
+    blocks: [
+      { type: 'header', text: { type: 'plain_text', text: 'Release 4.2' } },
+      { type: 'section', text: { type: 'mrkdwn', text: '*Status:* green' }, fields: [{ type: 'mrkdwn', text: '*Env*\nprod' }, { type: 'plain_text', text: 'eu-west' }] },
+      { type: 'divider' },
+      { type: 'context', elements: [{ type: 'mrkdwn', text: 'by Rhea' }, { type: 'plain_text', text: '2 min ago' }] },
+      { type: 'rich_text', elements: [{ type: 'rich_text_section', elements: [{ type: 'text', text: 'notes ' }, { type: 'link', url: 'https://notes.example', text: 'here' }] }] },
+      { type: 'image', image_url: 'https://img.example/chart.png', alt_text: 'chart' },
+      { type: 'actions', elements: [{ type: 'button', text: { type: 'plain_text', text: 'Approve' } }] },
+      { type: 'mystery', text: 'gone' },
+    ],
+  })!;
+  assert.equal(out, [
+    '### Release 4.2',
+    '**Status:** green\n**Env**\nprod\neu-west',
+    '---',
+    '*by Rhea · 2 min ago*',
+    'notes here',
+    '[chart](https://img.example/chart.png)',
+  ].join('\n\n'));
+  assert.doesNotMatch(out, /fallback only|Approve|gone/);
+});
+
+test('text is used when the blocks give nothing', () => {
+  assert.equal(md({ text: 'plain', blocks: [{ type: 'actions' }] }), 'plain');
+});
+
+test('an image block never becomes an image, and a non-http image is just its alt text', () => {
+  assert.equal(md({ blocks: [{ type: 'image', image_url: 'https://img.example/a.png', alt_text: 'a' }] }), '[a](https://img.example/a.png)');
+  assert.equal(md({ blocks: [{ type: 'image', image_url: 'data:image/png;base64,AAAA', alt_text: 'b' }] }), 'b');
+});
+
+test('Grafana-style attachments-only payload', () => {
+  const out = md({
+    attachments: [{
+      color: '#D63232',
+      fallback: '[Alerting] CPU high',
+      title: '[Alerting] CPU high',
+      title_link: 'https://grafana.example/d/abc?orgId=1',
+      text: 'CPU above 90% for 5m',
+      fields: [{ title: 'host', value: 'web-3', short: true }, { title: 'value', value: '93.1', short: true }],
+    }],
+  })!;
+  assert.equal(out, '[\\[Alerting\\] CPU high](https://grafana.example/d/abc?orgId=1)\nCPU above 90% for 5m\n**host**: web-3\n**value**: 93.1');
+  assertInert(out);
+});
+
+test('Sentry-style attachments payload with pretext; fallback is used only when nothing else gives text', () => {
+  const out = md({
+    attachments: [{ pretext: 'New issue in *checkout*', title: 'TypeError: x is undefined', title_link: 'https://sentry.example/issues/42/', text: 'app/cart.js in total' }],
+  })!;
+  assert.equal(out, 'New issue in **checkout**\n[TypeError: x is undefined](https://sentry.example/issues/42/)\napp/cart.js in total');
+  assert.equal(md({ attachments: [{ fallback: 'Only fallback' }] }), 'Only fallback');
+});
+
+test('text and attachments both post, text first', () => {
+  assert.equal(md({ text: 'Deploy done', attachments: [{ text: 'v4.2 to prod' }] }), 'Deploy done\n\nv4.2 to prod');
+});
+
+test('a link label or address cannot break out of the markdown link', () => {
+  const out = md({ text: '<https://x.example/a)b(c|label](https://evil.example)>' })!;
+  assertInert(out);
+  assert.equal(out, '[label\\](https://evil.example)](https://x.example/a%29b%28c)');
+});
+
+test('an entity cannot spell a marker the renderer would decode', () => {
+  const out = md({ text: '&amp;#91;&amp;#91;deft:person:u1]] and &amp;lt;b&amp;gt;' })!;
+  assertInert(out);
+  assert.match(out, /\\&#91;\\&#91;deft/);
+  assert.match(out, /\\&lt;b\\&gt;/);
+});
+
+test('mention trigger literal is broken even in plain prose', () => {
+  const out = md({ text: 'attr data-deft-ref-kind here' })!;
+  assert.doesNotMatch(out, /data-deft-ref-kind/);
+  assert.match(out, /data-deft-ref/);
+});
