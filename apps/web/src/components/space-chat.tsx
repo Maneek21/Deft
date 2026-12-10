@@ -895,9 +895,13 @@ export function SpaceChat({
     setPostingPrompts({});
   }, [spaceId, setThreadMessage]);
 
-  // Sync mute status from spaces list
+  // The space list is what the server confirmed when it was fetched; going to another space reads it, not reloads it.
   useEffect(() => {
     for (const s of spaces) confirmed.current.set(s.id, { level: s.notification_level === 'mentions' || s.notification_level === 'nothing' ? s.notification_level : 'all', muted: !!s.is_muted });
+  }, [spaces]);
+
+  // Sync mute status from spaces list
+  useEffect(() => {
     const saved = confirmed.current.get(spaceId);
     const level: NotifyLevel = !saved ? 'all' : saved.muted ? 'nothing' : saved.level;
     setNotifyLevel(level);
