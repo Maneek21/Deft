@@ -113,7 +113,7 @@ jobs:
 
   typecheck:
     name: Type Check
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     needs: [release-scope, check-app-boundary, changes]
     # Forward a failed prerequisite into this existing required check instead
     # of leaving all protected downstream checks merely skipped. A docs-only
@@ -396,7 +396,7 @@ jobs:
     # the app's CSP in each engine. The viewer stays switched off (DEFT_PDF_VIEWER_ENABLED)
     # until it also passes on real hardware.
     name: PDF viewer corpus (${{ matrix.browser }})
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     needs: changes
     if: ${{ !cancelled() && needs.changes.outputs.docs_only != 'true' }}
     timeout-minutes: 20
@@ -1174,7 +1174,7 @@ jobs:
     # First deploy from a fresh clone surfaced 5 Dockerfile bugs in one go.
     # This job exercises the full image build on every PR so the same class of
     # rot can't sneak back in.
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     needs: typecheck
     steps:
       - uses: actions/checkout@v7
