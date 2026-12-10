@@ -28,3 +28,14 @@ test('a token of an unknown kind, or inside code, stays as text', () => {
   assert.match(html, /\[\[deft:folder:/);
   assert.match(html, /<code>\[\[deft:document:/);
 });
+
+test('tokens in a fenced code block stay as text, and several tokens in one line each become a reference', () => {
+  const fenced = renderToStaticMarkup(<NativeMentionMarkdown chat content={'```\n[[deft:document:' + id + ']]\n```'} />);
+  assert.doesNotMatch(fenced, /data-deft-ref-kind/);
+  assert.match(fenced, /<code>\[\[deft:document:/);
+  const other = '3a9c1e7b-2d4f-4b6a-8c0e-5f1d2a3b4c5d';
+  const line = renderToStaticMarkup(<NativeMentionMarkdown chat content={'[[deft:document:' + id + ']] then [[deft:task:' + other + ']]'} />);
+  assert.match(line, new RegExp('<span data-deft-ref-kind="document" data-deft-ref-id="' + id + '">'));
+  assert.match(line, new RegExp('<span data-deft-ref-kind="task" data-deft-ref-id="' + other + '">'));
+  assert.doesNotMatch(line, /\[\[deft:/);
+});

@@ -7,7 +7,8 @@ import { NativeMentionKindSchema, ResourceOpaqueIdSchema } from '@deft/shared';
 import { isSafeChatHref } from '@/lib/chat-links';
 import { NativeReferenceChip } from './native-reference-chip';
 // Built from the shared kind list, so a kind added there (as `document` was) is read here too.
-const NATIVE_KINDS = NativeMentionKindSchema.options.join('|');
+// Each kind is matched literally, whatever characters it has.
+const NATIVE_KINDS = NativeMentionKindSchema.options.map((kind) => kind.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')).join('|');
 const NATIVE_TOKEN = new RegExp(String.raw`@?\[\[deft:(${NATIVE_KINDS}):([A-Za-z0-9][A-Za-z0-9._:-]{0,255})\]\]`, 'g');
 const NATIVE_REFERENCE_HREF = new RegExp(`^/deft-reference/(${NATIVE_KINDS})/([^/]+)$`);
 type MdNode = { type: string; value?: string; url?: string; children?: MdNode[]; position?: { start: { offset?: number }; end: { offset?: number } } };
