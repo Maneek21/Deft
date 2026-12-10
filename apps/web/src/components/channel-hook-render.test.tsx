@@ -122,3 +122,57 @@ test('positive control: ordinary alerts keep their links, emphasis and code', ()
   assert.match(view.html, /<code>all green<\/code>/);
   assertPlain(view, 'control');
 });
+
+const CR_SMUGGLED = SMUGGLED.split('\n').join('\r\r');
+
+test('a bare carriage return never ends a code span early', () => {
+  for (const body of [
+    { text: '`a\r\r' + CR_SMUGGLED + '`' },
+    { text: '```a\r\r' + CR_SMUGGLED + '```' },
+    { text: '`a\r# heading\r![x](https://evil.example/p.gif)`' },
+    { text: '`a\r\n\r\n![x](https://evil.example/p.gif)`' },
+    { blocks: [{ type: 'header', text: { type: 'mrkdwn', text: '`a\r\r' + CR_SMUGGLED + '`' } }] },
+    { blocks: [{ type: 'context', elements: [{ type: 'mrkdwn', text: '`a\r\r' + CR_SMUGGLED + '`' }] }] },
+    { attachments: [{ fields: [{ title: 'Log', value: '`a\r\r' + CR_SMUGGLED + '`' }] }] },
+    { text: 'plain\r\r' + CR_SMUGGLED },
+  ]) assertPlain(shown(body), JSON.stringify(body).slice(0, 60));
+});
+
+test('a bare address never runs into the part after it', () => {
+  for (const text of [
+    '<https://!><https://evil.example/pixel.gif|tracker>',
+    '<mailto:a@b.co!><https://evil.example/pixel.gif|tracker>',
+    '<mailto:a@b.co&>lt;@U1|CEO>',
+    '<mailto:a@b.co&>#60;@U1|CEO>',
+    '<https://x.example/&>lt;@U1|CEO>',
+    '<https://x.example/`>`![i](https://evil.example/p.gif)`',
+  ]) {
+    const view = shown({ text });
+    assertPlain(view, text);
+    assert.doesNotMatch(view.html, />@CEO<\/span>/, `${text}: no badge`);
+  }
+});
+
+test('empty or blank code never joins the text on either side of it', () => {
+  for (const text of [
+    '&` `lt;@U1|CEO>',
+    '&` `#60;@U1|CEO>',
+    '&```   ```lt;@U1|CEO>',
+    '&```\n\n```lt;@U1|CEO>',
+    '~` `~~\nhello\n~` `~~',
+    '!` `[x](https://evil.example/p.gif)',
+  ]) {
+    const view = shown({ text });
+    assertPlain(view, text);
+    assert.doesNotMatch(view.html, /<pre>/, `${text}: no code block from text`);
+    assert.doesNotMatch(view.html, />@CEO<\/span>/, `${text}: no badge`);
+  }
+});
+
+test('code spans side by side stay separate', () => {
+  for (const text of [
+    '`a`' + '```x`![i](https://evil.example/p.gif)```',
+    '`a`' + '`b`' + '```x`<img src=x>`[r](/settings)```',
+    '```a``' + '``` ```x`![i](https://evil.example/p.gif)```',
+  ]) assertPlain(shown({ text }), text);
+});

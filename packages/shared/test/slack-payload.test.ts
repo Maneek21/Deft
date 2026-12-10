@@ -38,7 +38,7 @@ test('mrkdwn emphasis becomes Deft markdown; code stays as it is', () => {
 
 test('Slack links keep http, https and mailto only', () => {
   assert.equal(md({ text: '<https://ci.example/run/7|Run 7> passed' }), '[Run 7](https://ci.example/run/7) passed');
-  assert.equal(md({ text: 'see <https://ci.example/run/7>' }), 'see https://ci.example/run/7');
+  assert.equal(md({ text: 'see <https://ci.example/run/7>' }), 'see [https://ci.example/run/7](https://ci.example/run/7)');
   assert.equal(md({ text: '<mailto:ops@example.test|mail ops>' }), '[mail ops](mailto:ops@example.test)');
   const js = md({ text: '<javascript:alert(1)|x>' })!;
   assert.equal(js, 'x');
@@ -179,3 +179,16 @@ test('mention trigger literal is broken even in plain prose', () => {
   assert.doesNotMatch(out, /data-deft-ref-kind/);
   assert.match(out, /data-deft-ref/);
 });
+
+test('very large payloads under the body limit convert without overflowing the stack', () => {
+  assert.doesNotThrow(() => md({ text: '```' + '`a'.repeat(200_000) + '```' }));
+  assert.doesNotThrow(() => md({ blocks: [{ type: 'section', fields: Array(200_000).fill({ type: 'mrkdwn', text: 'x' }) }] }));
+  assert.doesNotThrow(() => md({ blocks: [{ type: 'context', elements: Array(200_000).fill({ type: 'mrkdwn', text: 'x' }) }] }));
+  assert.doesNotThrow(() => md({ attachments: [{ fields: Array(200_000).fill({ title: 't', value: 'v' }) }] }));
+  let deep: unknown = { type: 'text', text: 'bottom' };
+  for (let i = 0; i < 100_000; i++) deep = { type: 'rich_text_section', elements: [deep] };
+  assert.doesNotThrow(() => md({ blocks: [{ type: 'rich_text', elements: [deep] }] }));
+  // Positive control: an ordinary large post still converts.
+  assert.equal(md({ text: 'ok '.repeat(1000).trim() }), 'ok '.repeat(1000).trim());
+});
+

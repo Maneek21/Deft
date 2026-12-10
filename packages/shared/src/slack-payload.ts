@@ -14,6 +14,7 @@
  * `&lt; &gt; &amp;` escapes, then make the text harmless.
  */
 
+/** Literal text, or markdown this module built (a link or code spans). */
 type Piece = { md: string } | { text: string };
 
 const ZWSP = '\u200B';
@@ -25,9 +26,14 @@ function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
 }
 
+/** A payload string with its line endings made `\n`: markdown also ends a
+ * line at a bare `\r`, which code spans split on `\n` would not see. */
 function str(value: unknown): string {
-  return typeof value === 'string' ? value : '';
+  return typeof value === 'string' ? value.replace(/\r\n?/g, '\n') : '';
 }
+
+/** How deep a payload's nested elements are read. */
+const MAX_DEPTH = 32;
 
 /** Slack's own three escapes, undone in one pass. */
 function unescapeSlack(text: string): string {
@@ -61,18 +67,21 @@ function breakCodeTokens(code: string): string {
  * emphasis is put in front of it.
  */
 function codeLine(line: string): string {
-  if (!line.trim()) return '';
-  const longest = Math.max(0, ...[...line.matchAll(/`+/g)].map((run) => run[0].length));
+  if (!line) return '';
+  let longest = 0;
+  for (const run of line.matchAll(/`+/g)) longest = Math.max(longest, run[0].length);
   const ticks = '`'.repeat(longest + 1);
   const pad = line.startsWith('`') || line.endsWith('`') ? ' ' : '';
   return `${ticks}${pad}${breakCodeTokens(line)}${pad}${ticks}`;
 }
 
-/** A Slack code span or block (with its backticks) as code spans. */
+/** A Slack code span or block (with its backticks) as code spans; '' when
+ * it holds nothing. */
 function codeSpans(match: string): string {
   const fenced = match.startsWith('```') && match.length >= 6;
   const inner = fenced ? match.slice(3, -3).replace(/^\n/, '').replace(/\n$/, '') : match.slice(1, -1);
-  return unescapeSlack(inner).split('\n').map(codeLine).join('\n');
+  const lines = unescapeSlack(inner).split('\n').map(codeLine);
+  return lines.some(Boolean) ? lines.join('\n') : '';
 }
 
 /** A link address in markdown, with characters that could end it, or start
@@ -125,13 +134,14 @@ function angleForm(inner: string): Piece {
   if (head.startsWith('#')) return { text: `#${unescapeSlack(label || head.slice(1))}` };
   const url = unescapeSlack(head).trim();
   const shown = unescapeSlack(label);
-  if (SAFE_LINK_SCHEME.test(url)) return shown ? { md: link(shown, url) } : { md: encodeHref(url) };
+  // A bare address is a link with itself as the label, so its last
+  // character (`!`, `&`) can never join the part that follows it.
+  if (SAFE_LINK_SCHEME.test(url)) return { md: link(shown || url, url) };
   return { text: shown || url };
 }
 
-/** Slack mrkdwn outside code → markdown. */
-function mrkdwnProse(text: string): string {
-  const pieces: Piece[] = [];
+/** Slack mrkdwn outside code: literal text and the `<…>` forms. */
+function prosePieces(text: string, pieces: Piece[]): void {
   let at = 0;
   for (const match of text.matchAll(/<([^<>\n]*)>/g)) {
     if (match.index! > at) pieces.push({ text: unescapeSlack(text.slice(at, match.index)) });
@@ -139,36 +149,48 @@ function mrkdwnProse(text: string): string {
     at = match.index! + match[0].length;
   }
   if (at < text.length) pieces.push({ text: unescapeSlack(text.slice(at)) });
-  // Neighbouring text is joined before it is escaped, so an empty `<>` can't
-  // split a literal that escaping would have broken.
-  const out: string[] = [];
+}
+
+/**
+ * Pieces → markdown. All neighbouring literal text is joined and escaped as
+ * one, so nothing that escaping would break (an entity, a fence, `<@`) can
+ * be split across a Slack form or an empty code span and joined again
+ * afterwards. Two code spans that touch get a zero-width space between them,
+ * so their backtick runs never merge.
+ */
+function renderPieces(pieces: Piece[]): string {
+  let out = '';
   let literal = '';
   const flush = () => {
-    if (literal) out.push(emphasis(escapeLiteral(literal)));
+    if (literal) out += emphasis(escapeLiteral(literal));
     literal = '';
   };
   for (const piece of pieces) {
-    if ('md' in piece) {
-      flush();
-      out.push(piece.md);
-    } else {
+    if ('text' in piece) {
       literal += piece.text;
+      continue;
     }
+    flush();
+    if (out.endsWith('`') && piece.md.startsWith('`')) out += ZWSP;
+    out += piece.md;
   }
   flush();
-  return out.join('');
+  return out;
 }
 
 /** Slack mrkdwn → markdown; code keeps its text, as code spans. */
-export function mrkdwnToMarkdown(text: string): string {
-  let out = '';
+export function mrkdwnToMarkdown(input: string): string {
+  const text = str(input);
+  const pieces: Piece[] = [];
   let at = 0;
   for (const match of text.matchAll(/```[\s\S]*?```|`[^`\n]+`/g)) {
-    out += mrkdwnProse(text.slice(at, match.index));
-    out += codeSpans(match[0]);
+    prosePieces(text.slice(at, match.index), pieces);
+    const code = codeSpans(match[0]);
+    if (code) pieces.push({ md: code });
     at = match.index! + match[0].length;
   }
-  return out + mrkdwnProse(text.slice(at));
+  prosePieces(text.slice(at), pieces);
+  return renderPieces(pieces);
 }
 
 /** A Slack text object: mrkdwn is converted, plain_text is literal. */
@@ -180,8 +202,9 @@ function textObject(value: unknown): string {
 }
 
 /** The plain text of a rich_text element tree. */
-function richTextPlain(value: unknown): string {
-  if (Array.isArray(value)) return value.map(richTextPlain).join('');
+function richTextPlain(value: unknown, depth = 0): string {
+  if (depth > MAX_DEPTH) return '';
+  if (Array.isArray(value)) return value.map((item) => richTextPlain(item, depth + 1)).join('');
   if (!isRecord(value)) return '';
   switch (value.type) {
     case 'text': return str(value.text);
@@ -191,8 +214,8 @@ function richTextPlain(value: unknown): string {
     case 'channel': return `#${str(value.channel_id)}`;
     case 'broadcast': return `@${str(value.range)}`;
     case 'emoji': return `:${str(value.name)}:`;
-    case 'rich_text_list': return Array.isArray(value.elements) ? value.elements.map(richTextPlain).join('\n') : '';
-    default: return richTextPlain(value.elements);
+    case 'rich_text_list': return Array.isArray(value.elements) ? value.elements.map((item) => richTextPlain(item, depth + 1)).join('\n') : '';
+    default: return richTextPlain(value.elements, depth + 1);
   }
 }
 
@@ -209,7 +232,7 @@ function block(value: unknown): string {
     }
     case 'section': {
       const lines = [textObject(value.text).trim()];
-      if (Array.isArray(value.fields)) lines.push(...value.fields.map((field) => textObject(field).trim()));
+      if (Array.isArray(value.fields)) for (const field of value.fields) lines.push(textObject(field).trim());
       return lines.filter(Boolean).join('\n');
     }
     case 'context': {
