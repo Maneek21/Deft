@@ -2,6 +2,7 @@ import { createHash, randomUUID } from 'node:crypto';
 import { discoverPersonalInstalledTools } from './installed-apps.js';
 import { and, desc, eq, getTableColumns, inArray, or, sql } from 'drizzle-orm';
 import { db } from '../db.js';
+import { messageAuthorForAgentsSql } from '../message-author-for-agents.js';
 import { documentTextParamsForViewer } from '../document-draft-params.js';
 import { z } from 'zod';
 import { projectNameSchema } from '../input-text.js';
@@ -2980,7 +2981,7 @@ export async function humanMessagesRecent(args: HumanMessagesRecentArgs, ctx: Hu
       s.name AS space_name,
       s.type AS space_type,
       m.user_id,
-      u.name AS user_name,
+      ${messageAuthorForAgentsSql('m', 'u')} AS user_name,
       u.email AS user_email,
       m.content,
       m.parent_id,
@@ -3089,7 +3090,7 @@ export async function humanAttentionDigest(args: HumanAttentionDigestArgs, ctx: 
         s.name AS space_name,
         s.type AS space_type,
         m.user_id,
-        u.name AS user_name,
+        ${messageAuthorForAgentsSql('m', 'u')} AS user_name,
         m.content,
         m.parent_id,
         m.created_at,
@@ -3123,7 +3124,7 @@ export async function humanAttentionDigest(args: HumanAttentionDigestArgs, ctx: 
         m.space_id,
         s.name AS space_name,
         m.user_id,
-        u.name AS user_name,
+        ${messageAuthorForAgentsSql('m', 'u')} AS user_name,
         m.content,
         m.created_at
       FROM messages m
@@ -3221,7 +3222,7 @@ export async function humanMessagesSearch(args: { query?: string; limit?: number
   if (!query) return errorResult('messages_search requires query');
   const pattern = `%${query}%`;
   const rows = await db.execute(sql`
-    SELECT m.id, m.space_id, s.name AS space_name, m.user_id, u.name AS user_name, m.content, m.parent_id, m.created_at
+    SELECT m.id, m.space_id, s.name AS space_name, m.user_id, ${messageAuthorForAgentsSql('m', 'u')} AS user_name, m.content, m.parent_id, m.created_at
     FROM messages m
     JOIN spaces s ON s.id = m.space_id AND s.org_id = ${ctx.org_id}
     JOIN users u ON u.id = m.user_id

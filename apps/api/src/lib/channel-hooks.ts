@@ -176,6 +176,8 @@ export async function createChannelHook(opts: { orgId: string; spaceId: string; 
  * twice is fine). It waits for a post holding the hook's row to finish, and
  * stamps the time after that wait. */
 export async function revokeChannelHook(opts: { orgId: string; spaceId: string; hookId: string; actorId: string }): Promise<boolean> {
+  // A revoked token gets the one 404 at once, not a 429 from memory.
+  drainedHooks.delete(opts.hookId);
   const updated = await db.update(channelHooks)
     .set({ revoked_at: sql`clock_timestamp()`, revoked_by: opts.actorId, updated_at: sql`clock_timestamp()` })
     .where(and(

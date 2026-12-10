@@ -129,6 +129,8 @@ publicChannelHookRoutes.post(
       const payload = parsePayload(c.req.header('content-type') ?? '', await c.req.text());
       const answer = await postToChannelHook(hook, payload);
       if (answer.status === 200) return c.text('ok');
+      // Revoked or gone while this post waited: counts like any failed lookup.
+      if (answer.status === 404) markChannelHookIpStrike(c.req.raw);
       return c.json({ error: answer.error, code: answer.code }, answer.status);
     } catch {
       // Never the path: it holds the token.

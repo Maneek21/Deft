@@ -24,6 +24,7 @@ const RUN_ID = crypto.randomUUID().slice(0, 8);
 const ORG_ID = `chat-batch-org-${RUN_ID}`;
 const USER_ID = `chat-batch-user-${RUN_ID}`;
 const USER_TWO_ID = `chat-batch-user-two-${RUN_ID}`;
+const HOOK_SENDER_ID = `chat-batch-hook-${RUN_ID}`;
 const PROJECT_ID = `chat-batch-project-${RUN_ID}`;
 const BASE_TIME = Date.now() - 12 * 60 * 1000;
 let handleChatKnowledgeBatch: (job: any) => Promise<void>;
@@ -141,6 +142,8 @@ before(async () => {
     slug: ORG_ID,
   });
   await db.insert(users).values([
+    // An incoming channel webhook's sender (167 HOOKS): a system user.
+    { id: HOOK_SENDER_ID, name: 'Release Radar', kind: 'system', is_agent: false, email: null, password_hash: null },
     {
       id: USER_ID,
       email: `${USER_ID}@test.local`,
@@ -195,7 +198,7 @@ after(async () => {
   await db.delete(spaces).where(eq(spaces.org_id, ORG_ID));
   await db.delete(projects).where(eq(projects.id, PROJECT_ID));
   await db.delete(orgMembers).where(eq(orgMembers.org_id, ORG_ID));
-  await db.delete(users).where(inArray(users.id, [USER_ID, USER_TWO_ID]));
+  await db.delete(users).where(inArray(users.id, [USER_ID, USER_TWO_ID, HOOK_SENDER_ID]));
   await db.delete(orgs).where(eq(orgs.id, ORG_ID));
 });
 
@@ -307,4 +310,29 @@ test('chat-knowledge-batch prefers updating related wiki over creating duplicate
   assert.equal(intents[0]?.proposed_action, 'wiki_update');
   assert.equal(((intents[0]?.proposed_params as Record<string, any>).slug), slug);
   assert.equal((intents[0]?.metadata as Record<string, unknown>).related_wiki_update, true);
+});
+
+test('chat-knowledge-batch never captures an incoming webhook post; the same words from a person are captured', async () => {
+  // Its own wording: the launch-decision test above already captured the Sun Gold one in this workspace.
+  const decision = 'Decision: Juniper crate returns only ship after dock QA confirms the seals, and Maya owns the carrier booking.';
+  const classification = { confidence: 0.96, decision: decision.slice('Decision: '.length, -1) };
+  const hookSpace = await createSpace('batch-hook-decision');
+  const hookIds = [
+    await seedMessage(hookSpace, 'For the Juniper crate returns, the carrier is ready but dock QA still needs seal signoff.', 0, HOOK_SENDER_ID),
+    await seedMessage(hookSpace, decision, 90, HOOK_SENDER_ID, classification),
+  ];
+  await db.update(messages).set({ metadata: { channel_hook: { hook_id: 'hook-1', name: 'Release Radar' } } })
+    .where(inArray(messages.id, hookIds));
+  await runBatch(hookSpace);
+  assert.equal((await intentsForMessages(hookIds)).length, 0, 'a webhook post is outside content: no passive capture');
+
+  // Positive control: the same conversation from people is captured.
+  const peopleSpace = await createSpace('batch-hook-decision-control');
+  const peopleIds = [
+    await seedMessage(peopleSpace, 'For the Juniper crate returns, the carrier is ready but dock QA still needs seal signoff.', 0),
+    await seedMessage(peopleSpace, 'Maya can own the carrier booking before the dock review.', 45, USER_TWO_ID),
+    await seedMessage(peopleSpace, decision, 90, USER_ID, classification),
+  ];
+  await runBatch(peopleSpace);
+  assert.equal((await intentsForMessages(peopleIds)).length, 1, 'control: people\'s decision is captured');
 });
