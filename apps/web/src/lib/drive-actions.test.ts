@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import {
-  changeMemberRole, driveKeys, driveWrite, ensureMyDrive, HttpError, isNoAccess, pageAccess, removeMember, type DriveClient,
+  changeMemberRole, documentTitleKeys, driveKeys, driveWrite, ensureMyDrive, HttpError, isNoAccess, pageAccess, removeMember, type DriveClient,
 } from './drive-actions';
 import type { DriveListItem } from './drive-tree';
 import { withoutManagerKey } from '../components/documents/document-keys';
@@ -58,6 +58,12 @@ test('DOCS-UI polish (U11): an owner or admin also refreshes the session-scoped 
     assert.deepEqual(keys.filter((k) => k.includes('without-manager')), [], `${role}: never the without-manager list, scoped or not`);
     assert.deepEqual([...keys].sort(), ['/api/drives', '/api/drives/d1', '/api/drives/d1/members', '/api/drives/d1/trash', '/api/drives/d1/tree']);
   }
+});
+
+test('a new title revalidates the tree of its drive, which the sidebar and the drive page list by title', () => {
+  assert.deepEqual(documentTitleKeys('d1'), ['/api/drives/d1/tree']);
+  // The same key the sidebar's tree and a member change use, so one refresh serves all three.
+  assert.ok(driveKeys('d1', { role: 'member', scope: null }).includes(documentTitleKeys('d1')[0]!));
 });
 
 test('losing access (self-removal) shows no access; a self-downgrade drops the controls', () => {

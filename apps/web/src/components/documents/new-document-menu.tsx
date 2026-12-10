@@ -10,10 +10,11 @@
 // defaults. "More ways to start" opens the gallery dialog.
 
 import { useState } from 'react';
-import { ChevronDown, LayoutTemplate, Plus } from 'lucide-react';
+import useSWR from 'swr';
+import { ChevronDown, FileSpreadsheet, LayoutTemplate, Plus } from 'lucide-react';
 import { api } from '@/lib/api';
 import { driveWrite } from '@/lib/drive-actions';
-import type { SessionScope } from './document-keys';
+import { documentCapabilitiesKey, fetchScopedJson, type SessionScope } from './document-keys';
 import { TemplateGallery, TemplateGalleryDialog, templateChoiceKey, type TemplateChoice, type TemplateList } from './template-gallery-dialog';
 
 // The gallery's body, exported here too for tests.
@@ -30,6 +31,19 @@ export async function createDocumentFromTemplate(
   if (!outcome.ok) return { ok: false, message: outcome.message };
   const id = outcome.body.document?.id;
   return id ? { ok: true, id } : { ok: false, message: 'Could not create the document' };
+}
+
+/** Creates a blank spreadsheet in `driveId`; answers its id or a message. */
+export async function createSpreadsheetInDrive(
+  client: { post: (path: string, body?: unknown) => Promise<Response> }, driveId: string,
+): Promise<{ ok: true; id: string } | { ok: false; message: string }> {
+  const outcome = await driveWrite<{ document?: { id?: string } }>(
+    () => client.post('/api/documents', { drive_id: driveId, kind: 'spreadsheet' }),
+    'Could not create the spreadsheet',
+  );
+  if (!outcome.ok) return { ok: false, message: outcome.message };
+  const id = outcome.body.document?.id;
+  return id ? { ok: true, id } : { ok: false, message: 'Could not create the spreadsheet' };
 }
 
 /**
@@ -49,11 +63,34 @@ export function NewDocumentMenu({ driveId, scope, disabled, onCreated, galleryOp
   const [creating, setCreating] = useState<string | null>(null);
   const [refusal, setRefusal] = useState<string | null>(null);
   const [message, setMessage] = useState<string | null>(null);
+  const capabilities = useSWR<{ sheets_enabled?: boolean }>(
+    documentCapabilitiesKey(scope),
+    fetchScopedJson,
+    { shouldRetryOnError: false, revalidateOnFocus: false },
+  );
+  const sheetsEnabled = capabilities.data?.sheets_enabled === true;
   const busy = creating !== null;
 
   const setOpen = (next: boolean) => {
     if (galleryOpen === undefined) setOwnOpen(next);
     onGalleryOpenChange?.(next);
+  };
+
+  const createSheet = async () => {
+    if (busy) return;
+    setCreating('spreadsheet');
+    setRefusal(null);
+    setMessage(null);
+    try {
+      const outcome = await createSpreadsheetInDrive(api, driveId);
+      if (outcome.ok) {
+        await onCreated(outcome.id);
+      } else {
+        setMessage(outcome.message);
+      }
+    } finally {
+      setCreating(null);
+    }
   };
 
   const create = async (choice: TemplateChoice, fromGallery: boolean) => {
@@ -78,7 +115,20 @@ export function NewDocumentMenu({ driveId, scope, disabled, onCreated, galleryOp
 
   return (
     <div className="relative flex flex-col items-end">
-      <div className="flex items-center">
+      <div className="flex items-center gap-2">
+        {sheetsEnabled && (
+          <button
+            type="button"
+            disabled={disabled || busy}
+            onClick={() => { void createSheet(); }}
+            aria-label="New spreadsheet"
+            className="deft-control deft-control-md flex items-center gap-1.5 rounded-full border py-1.5 px-3 text-[0.8125rem] font-medium hover:bg-[var(--bg-hover)] disabled:opacity-50"
+            style={{ borderColor: 'var(--outline-variant)', color: 'var(--on-surface)' }}
+          >
+            <FileSpreadsheet size={14} strokeWidth={1.5} /><span className="hidden md:inline">New spreadsheet</span><span className="md:hidden">Sheet</span>
+          </button>
+        )}
+        <div className="flex items-center">
         <button
           type="button"
           disabled={disabled || busy}
@@ -103,6 +153,7 @@ export function NewDocumentMenu({ driveId, scope, disabled, onCreated, galleryOp
           <LayoutTemplate size={14} strokeWidth={1.5} aria-hidden="true" />
           <ChevronDown size={12} strokeWidth={1.8} aria-hidden="true" />
         </button>
+        </div>
       </div>
       <TemplateGalleryDialog
         open={open}

@@ -137,6 +137,7 @@ import {
   type SuggestionApprovalCode,
   type SuggestionClaim,
 } from './document-suggestions.js';
+import { COMMENT_ON_DOCUMENT_ACTION, commentWaitsForSpreadsheets } from './document-comments.js';
 import {
   APP_RUN_APPROVAL_ACTION,
 } from './app-run-approval-adapter.js';
@@ -1546,6 +1547,12 @@ async function approveActionLocked(
       await expireModuleActionForEmployeePolicy({ row, reason, ctx });
       return { status: 'error', code: 'INVALID_STATE', message: reason };
     }
+  }
+
+  // A comment on a spreadsheet while spreadsheets are switched off: refused before the claim, so nothing is
+  // written and the comment stays pending with its text (lib/document-comments.ts).
+  if (row.action === COMMENT_ON_DOCUMENT_ACTION && await commentWaitsForSpreadsheets(row.org_id, row.id)) {
+    return { status: 'error', code: 'NOT_FOUND', message: 'Document not found' };
   }
 
   // A document edit suggestion is claimed with the blocks to apply, under

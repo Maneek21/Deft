@@ -23,6 +23,7 @@ import { Hono } from 'hono';
 import pg from 'pg';
 import { EMPTY_DOCUMENT, jsonToText } from '@deft/doc-schema';
 import type { DocRole } from '../../src/lib/document-access.js';
+import { hideDisabledSpreadsheetsMiddleware } from '../../src/lib/sheets-flag.js';
 import type { AuthUser } from '../../src/middleware/auth.js';
 import { safeTestDatabaseUrl } from './safe-test-database.js';
 
@@ -75,6 +76,8 @@ export function buildDrivesTestApp(routes: Array<{ path: string; app: Hono<any, 
     c.set('user', JSON.parse(user) as AuthUser);
     await next();
   });
+  app.use('/api/documents/:id', hideDisabledSpreadsheetsMiddleware);
+  app.use('/api/documents/:id/*', hideDisabledSpreadsheetsMiddleware);
   for (const route of routes) app.route(route.path, route.app);
   return app;
 }
@@ -108,7 +111,7 @@ export async function setupDrivesFixture(label: string, options: DrivesFixtureOp
       const orgs = [orgId, otherOrgId];
       // job_queue: the notice jobs the document writes queue (owner review (a)); the column has no foreign key.
       for (const table of ['job_queue', 'attention_events', 'attention_items', 'notifications', 'audit_log', 'oauth_audit_events', 'doc_favorites', 'note_document_map', 'drives_move_runs', 'document_attachments',
-        'document_comment_replies', 'document_comments', 'document_block_authors', 'document_versions', 'document_shares', 'document_access_requests', 'documents', 'doc_folders', 'drive_members', 'drives']) {
+        'document_comment_replies', 'document_comments', 'document_block_authors', 'document_versions', 'document_shares', 'document_access_requests', 'document_spreadsheets', 'documents', 'doc_folders', 'drive_members', 'drives']) {
         await q(`DELETE FROM ${table} WHERE org_id = ANY($1::text[])`, [orgs]);
       }
       await q('DELETE FROM space_members WHERE space_id IN (SELECT id FROM spaces WHERE org_id = ANY($1::text[]))', [orgs]);

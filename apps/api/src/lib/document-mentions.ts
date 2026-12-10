@@ -89,6 +89,7 @@ async function storeAuthor(e: DocumentStoredEvent): Promise<Author | null> {
 
 /** A derived store: reconciles the document's references and queues the publication when the people mentioned changed. */
 export async function scanStoredDocumentMentions(e: DocumentStoredEvent): Promise<void> {
+  if (e.kind === 'spreadsheet') return;
   if (!nativeMentionsEnabled()) return;
   if (!documentMentionContent(e.json) && !documentMentionContent(e.previousJson) && !(await hasState(e.orgId, e.documentId))) return;
   const source = { kind: 'document' as const, id: e.documentId };

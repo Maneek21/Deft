@@ -30,8 +30,8 @@ import useSWR from 'swr';
 import { api } from '@/lib/api';
 import { formatDateTime, formatRelative } from '@/lib/time';
 import {
-  commentBodyFromText, commentByline, commentsEmptyText, editCommentDraft, MAX_COMMENT_CHARS, pickCommentMention,
-  type CommentBodyJson, type CommentComposerDraft, type CommentDraft, type CommentPerson, type CommentThread,
+  commentBodyFromText, commentByline, commentsEmptyText, editCommentDraft, isSheetCommentDraft, isSheetRangeAnchor, MAX_COMMENT_CHARS, pickCommentMention,
+  sheetCommentOrphanLabel, type CommentBodyJson, type CommentComposerDraft, type CommentDraft, type CommentPerson, type CommentThread,
 } from '@/lib/document-comments';
 import { mentionQueryAtCursor, type MentionSelection } from '@/lib/mention-suggestions';
 import { AIBadge } from '@/components/ai-badge';
@@ -56,6 +56,8 @@ export const canCommentRole = (role: DocRole | null | undefined) => role === 'co
 /** What a refused comment write says. */
 export function commentRefusalText(refusal: Refusal): string {
   if (refusal.code === 'BLOCK_NOT_FOUND') return 'That text is no longer in the document.';
+  if (refusal.code === 'CELL_NOT_FOUND') return 'That cell or range is no longer in the spreadsheet.';
+  if (refusal.code === 'COMMENT_RANGE_TOO_LARGE') return 'A comment can span at most 500 rows.';
   if (refusal.code === 'COMMENT_NOT_FOUND') return 'That comment is no longer available.';
   if (refusal.status === 403 && refusal.code === 'NOT_AUTHOR') return 'Only the person who wrote it can change it.';
   if (refusal.status === 403) return 'You need comment access to do that.';
@@ -163,16 +165,28 @@ function Thread({ thread, active, canComment, canDelete, busy, onActivate, onRep
 }) {
   const [replying, setReplying] = useState(false);
   const [confirmingDelete, setConfirmingDelete] = useState(false);
-  const quote = thread.anchor?.quote?.trim();
+  const sheetAnchor = isSheetRangeAnchor(thread.anchor) ? thread.anchor : null;
+  const quote = thread.anchor && !isSheetRangeAnchor(thread.anchor) ? thread.anchor.quote?.trim() : undefined;
+  const targetLabel = sheetAnchor ? sheetAnchor.label : quote;
   const button = 'deft-btn deft-btn-sm deft-btn-ghost px-2 text-[12px]';
   return (
     <li data-comment-thread={thread.id} aria-current={active || undefined} className="flex min-w-0 flex-col gap-1.5 rounded-lg p-2"
       style={{ background: active ? 'var(--surface-container)' : 'transparent', border: '1px solid var(--outline-variant)' }}>
-      {/* Choosing the thread shows its text in the document. */}
-      <button type="button" onClick={onActivate} aria-label={`Show in the document${quote ? `: ${quote}` : ''}`}
+      {/* Choosing the thread shows its text or cell range in the document. */}
+      <button type="button" onClick={onActivate} aria-label={`Show in the document${targetLabel ? `: ${targetLabel}` : ''}`}
         className="flex min-w-0 flex-col gap-1 rounded-md text-left">
+        {sheetAnchor && !thread.orphaned && (
+          <span className="inline-flex w-fit rounded border px-1.5 py-0.5 font-mono text-[11px] font-medium"
+            style={{ background: 'var(--surface)', borderColor: 'var(--outline-variant)', color: 'var(--on-surface)' }}>
+            {sheetAnchor.label}
+          </span>
+        )}
         {quote && <Quote text={quote} />}
-        {thread.orphaned && <span className="text-[12px]" style={{ color: 'var(--on-surface-variant)' }}>The text this was on was removed.</span>}
+        {thread.orphaned && (
+          <span className="text-[12px]" style={{ color: 'var(--on-surface-variant)' }}>
+            {sheetAnchor ? sheetCommentOrphanLabel(sheetAnchor) : 'The text this was on was removed.'}
+          </span>
+        )}
       </button>
       <Byline who={thread} at={thread.created_at} />
       <CommentBody id={thread.id} body={thread.body_json} className="min-w-0 whitespace-pre-wrap break-words text-[13px] [overflow-wrap:anywhere]" style={{ color: 'var(--on-surface)' }} />
@@ -304,7 +318,14 @@ export function CommentsPanel({ documentId, scope, role, selfId, draft, onDraftD
     <div ref={root} className="flex min-w-0 flex-col gap-3 p-3">
       {draft && canComment && (
         <section aria-label="New comment" className="flex min-w-0 flex-col gap-2 rounded-lg p-2" style={{ background: 'var(--surface-container)' }}>
-          {draft.anchor.quote.trim() && <Quote text={draft.anchor.quote.trim()} />}
+          {isSheetCommentDraft(draft) ? (
+            <span className="inline-flex w-fit rounded border px-1.5 py-0.5 font-mono text-[11px] font-medium"
+              style={{ background: 'var(--surface)', borderColor: 'var(--outline-variant)', color: 'var(--on-surface)' }}>
+              {draft.label}
+            </span>
+          ) : (
+            draft.anchor.quote.trim() && <Quote text={draft.anchor.quote.trim()} />
+          )}
           <Composer label="Add a comment" submitLabel="Comment" busy={busy} autoFocus onSubmit={startThread} onCancel={onDraftDone} />
         </section>
       )}

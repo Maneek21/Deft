@@ -8,7 +8,7 @@ import type { DriveFileDto } from './drive-files';
 
 export type FolderDto = { id: string; parent_folder_id: string | null; name: string; position: number };
 export type DocumentDto = {
-  id: string; title: string; icon: string | null; folder_id: string | null; parent_document_id: string | null;
+  id: string; kind?: 'document' | 'spreadsheet'; title: string; icon: string | null; folder_id: string | null; parent_document_id: string | null;
   position: number; updated_at: string;
   /** ISO UTC time of the last edit, as GET /api/documents/:id gives it. */
   last_edited_at?: string | null;
@@ -16,7 +16,7 @@ export type DocumentDto = {
   last_edited_by?: string | null;
 };
 export type DriveTreeNode = {
-  type: 'folder' | 'document' | 'file'; id: string; title: string; icon: string | null; children: DriveTreeNode[];
+  type: 'folder' | 'document' | 'file'; kind?: 'document' | 'spreadsheet'; id: string; title: string; icon: string | null; children: DriveTreeNode[];
   /** A file in the drive (lib/drive-files.ts): its type and size. Only on `type: 'file'`. */
   file?: { sizeBytes: number; mimeType: string; versionCount: number };
   /** A document's own last edit; for a folder, the newest among everything under it. Null when there is none. */
@@ -162,7 +162,7 @@ export function buildDriveTree(tree: { folders: FolderDto[]; documents: Document
   for (const d of tree.documents) {
     documents.set(d.id, {
       node: {
-        type: 'document', id: d.id, title: d.title, icon: d.icon, children: [],
+        type: 'document', kind: d.kind, id: d.id, title: d.title, icon: d.icon, children: [],
         lastEditedAt: d.last_edited_at ?? null, lastEditedBy: d.last_edited_by ?? null,
       },
       position: d.position, title: d.title, id: d.id,

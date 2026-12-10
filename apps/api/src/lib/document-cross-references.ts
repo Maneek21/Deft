@@ -31,6 +31,7 @@ async function queueScan(orgId: string, documentId: string, revision: number, us
 
 /** A derived store: queues a scan when the stored text names a task key. */
 export async function queueStoredDocumentScan(e: DocumentStoredEvent): Promise<void> {
+  if (e.kind === 'spreadsheet') return;
   const editorId = e.editorIds[0];
   const userId = editorId ?? e.agentUserIds[0];
   if (!userId) return;

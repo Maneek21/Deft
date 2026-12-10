@@ -105,7 +105,7 @@ test('someone shared at Can comment opens the document with role \'comment\', an
   // The chat card (POST /api/documents/cards) carries the role the card names with ROLE_LABEL: "Can comment".
   const cards = await fx.request(member2, 'POST', '/api/documents/cards', { ids: [doc.id] });
   assert.equal(cards.status, 200, await cards.clone().text());
-  assert.deepEqual((await cards.json()).cards[doc.id], { id: doc.id, title: 'Commented plan', icon: null, drive_name: null, role: 'comment' });
+  assert.deepEqual((await cards.json()).cards[doc.id], { id: doc.id, kind: 'document', title: 'Commented plan', icon: null, drive_name: null, role: 'comment' });
 });
 
 test('they start a comment thread and reply through S1\'s routes; someone at Can view gets 403', { skip }, async () => {

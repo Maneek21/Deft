@@ -99,6 +99,7 @@ import {
 import { createNotificationIfAllowed } from './notification-policy.js';
 import { asStoredNotificationType } from './notification-types.js';
 import { canSeePerson, isGuestRole, peopleViewer, visiblePersonIds } from './people-visibility.js';
+import { visibleDocumentKindCondition } from './sheets-flag.js';
 
 export const MAX_PENDING_ACCESS_REQUESTS = 20;
 /** Only pending requests younger than this count towards MAX_PENDING_ACCESS_REQUESTS (ruling 18). */
@@ -225,7 +226,9 @@ export async function requestDocumentAccess(i: { orgId: string; userId: string; 
     if ((pending?.n ?? 0) >= MAX_PENDING_ACCESS_REQUESTS) return;
     const [document] = await tx.select({ id: documents.id, title: documents.title }).from(documents)
       .innerJoin(drives, and(eq(drives.id, documents.drive_id), eq(drives.org_id, documents.org_id)))
-      .where(and(eq(documents.id, i.documentId), eq(documents.org_id, i.orgId), eq(documents.is_deleted, false), eq(drives.is_deleted, false)))
+      // A spreadsheet while spreadsheets are switched off is as a document that isn't there: the same 202, nothing stored.
+      .where(and(eq(documents.id, i.documentId), eq(documents.org_id, i.orgId), eq(documents.is_deleted, false), eq(drives.is_deleted, false),
+        visibleDocumentKindCondition()))
       .limit(1);
     if (!document) return;
     const [declined] = await tx.select({ id: documentAccessRequests.id }).from(documentAccessRequests).where(and(
