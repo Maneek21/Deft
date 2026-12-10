@@ -14,7 +14,7 @@ type ProtectedImageProps = {
   className?: string;
   buttonClassName?: string;
   onOpen?: (objectUrl: string) => void;
-  /** Called just before the picture's address is revoked, so a preview showing it can close. */
+  /** Called just before the picture's address is revoked, or when it turns out not to be a picture, so a preview showing it can close. */
   onRevoke?: (objectUrl: string) => void;
 };
 
@@ -80,7 +80,12 @@ export function ProtectedImage({
     );
   }
 
-  const image = <img src={objectUrl} alt={alt} className={className} onError={() => setError('Unable to show this picture')} />;
+  // A picture the browser cannot decode is no use anywhere: a preview opened from it
+  // before the error landed closes too.
+  const image = <img src={objectUrl} alt={alt} className={className} onError={() => {
+    setError('Unable to show this picture');
+    revoked.current?.(objectUrl);
+  }} />;
   if (!onOpen) return image;
 
   return (
