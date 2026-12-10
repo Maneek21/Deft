@@ -287,6 +287,7 @@ jobs:
           src/lib/task-view-refresh.test.ts
           src/lib/agent-document-access.test.ts
           test/dashboard-truth.test.tsx
+          test/app-import-approval-wording.test.tsx
           test/dashboard-a11y.test.tsx
           test/launch-fixes-164-p10.test.tsx
           test/manager-workflows-164-p7.test.tsx

@@ -108,6 +108,7 @@ const ACTION_LABELS: Record<string, string> = {
   post_message: 'Post message',
   email_send: 'Send email',
   edit_document: SUGGESTED_EDIT,
+  module_record_bulk_create: 'Import App records',
 };
 
 const CAPTURE_LABELS: Record<string, string> = {
@@ -139,7 +140,7 @@ function GenericParams({ params }: { params: Record<string, any> }) {
         const display =
           typeof v === 'object' ? JSON.stringify(v).slice(0, 120) : stripHtml(String(v)).slice(0, 120);
         return (
-          <p key={k}>
+          <p key={k} className="break-words [overflow-wrap:anywhere]">
             <span style={{ color: 'var(--muted)' }}>{k}:</span>{' '}
             {isUrl ? (
               <a href={v} target="_blank" rel="noreferrer" style={{ color: 'var(--accent)', textDecoration: 'underline' }}>
@@ -484,6 +485,30 @@ function getDraftDetailText(actionName: string, params: Record<string, any>, lab
   if (actionName === 'wiki_write' && typeof params.content === 'string') {
     const slug = getStringParam(params, ['slug']);
     return [slug ? `Page: ${slug}` : '', params.content].filter(Boolean).join('\n\n');
+  }
+  if (actionName === 'module_record_bulk_create') {
+    // What the import adds, not the rows themselves: the App, how many
+    // records, and the first few by name.
+    const rows: unknown[] = Array.isArray(params.rows) ? params.rows : [];
+    const count = rows.length || (Number.isSafeInteger(params.row_count) ? params.row_count : 0);
+    const app = getStringParam(params, ['module_name', 'collection_name', 'collection_key', 'module_id']);
+    const names: string[] = [];
+    for (const row of rows) {
+      if (names.length === 3) break;
+      const data = row && typeof row === 'object' ? (row as { data?: unknown }).data : null;
+      if (!data || typeof data !== 'object') continue;
+      const fields = data as Record<string, unknown>;
+      const name = [fields.name, fields.title, ...Object.values(fields)].find((value) => typeof value === 'string' && value.trim());
+      const text = typeof name === 'string' ? name.replace(/\s+/g, ' ').trim() : '';
+      if (text) names.push(text.length > 60 ? `${text.slice(0, 57)}...` : text);
+    }
+    const more = count - names.length;
+    return [
+      app ? `App: ${app}` : '',
+      `Records: ${count}`,
+      names.length ? `Includes: ${names.join(', ')}${more > 0 ? ` and ${more} more` : ''}` : '',
+      getStringParam(params, ['source_file_name']) ? `From file: ${getStringParam(params, ['source_file_name'])}` : '',
+    ].filter(Boolean).join('\n');
   }
   if (actionName === 'module_record_update') {
     const record = getStringParam(params, ['record_id']);
