@@ -41,6 +41,13 @@ await mkdir(path.join(output, 'videos'), { recursive: true });
 const checks = [];
 const screenshots = [];
 const errors = [];
+// Outside #772: the Inbox marks the item it opens through /api/attention/<id>/<action>.
+// When that answers 404 (the item already went away), master's use-attention hook
+// rejects with the server's message and nothing catches it. That rejection is
+// recorded here as an observation, only when such a 404 was seen; every other page
+// error still fails the run.
+const observations = [];
+const attention404s = [];
 const videos = [];
 let owenReplyId = null;
 const check = (name, pass, detail) => {
@@ -180,8 +187,21 @@ async function journey(name, { video = true, viewport = DESKTOP } = {}, run) {
     const value = captionText.get(page);
     if (value !== undefined) void applyCaption(page, value);
   });
-  page.on('pageerror', (error) => errors.push(`${name}: ${error.message}`));
-  page.on('response', (response) => { if (response.status() >= 500) errors.push(`${name}: ${response.status()} ${response.url().split('?')[0]}`); });
+  page.on('pageerror', (error) => {
+    if (error.message === 'Not found' && attention404s.some((entry) => entry.page === name && !entry.used)) {
+      const entry = attention404s.find((candidate) => candidate.page === name && !candidate.used);
+      entry.used = true;
+      observations.push(`${name}: the Inbox's own ${entry.action} request answered 404 and use-attention.ts left the rejection uncaught (not #772's code)`);
+      return;
+    }
+    errors.push(`${name}: ${error.message}`);
+  });
+  page.on('response', (response) => {
+    const url = new URL(response.url());
+    const attention = url.pathname.match(/^\/api\/attention\/[^/]+\/(seen|acknowledge|resolve|snooze)$/);
+    if (attention && response.status() === 404 && response.request().method() === 'POST') attention404s.push({ page: name, action: attention[1], used: false });
+    if (response.status() >= 500) errors.push(`${name}: ${response.status()} ${url.pathname}`);
+  });
   const startedAt = Date.now();
   try {
     await run(page);
@@ -337,7 +357,7 @@ try {
     pr: 772,
     owenReplyId,
     failure: failed ? String(failed.message ?? failed) : null,
-    total: checks.length, screenshots, videos, errors, checks,
+    total: checks.length, screenshots, videos, errors, observations, checks,
   }, null, 2));
 }
 if (failed) {
