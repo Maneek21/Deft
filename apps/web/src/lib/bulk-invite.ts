@@ -107,8 +107,8 @@ export function parseBulkInviteInput(
   }
 
   const tokens = raw
-    .split(/[\s,]+/)
-    .map((part) => part.trim().toLowerCase())
+    .split(/[\s,;]+/)
+    .map((part) => part.trim())
     .filter((part) => part.length > 0);
 
   const seen = new Set<string>();
@@ -120,14 +120,15 @@ export function parseBulkInviteInput(
   let newValidCount = 0;
 
   for (const token of tokens) {
-    if (seen.has(token)) {
+    const key = token.toLowerCase();
+    if (seen.has(key)) {
       duplicateCount += 1;
       continue;
     }
-    seen.add(token);
+    seen.add(key);
 
     if (isValidInviteEmail(token)) {
-      const alreadyMember = existing.has(token);
+      const alreadyMember = existing.has(key);
       rows.push({ email: token, status: 'valid', alreadyMember });
       valid.push(token);
       if (alreadyMember) {
@@ -393,6 +394,21 @@ export async function runBulkInvite(
         status: 'invalid',
         code: 'INVALID_EMAIL',
         message: 'Invalid email address (not sent)',
+        inviteUrl: null,
+        expiresAt: null,
+        pendingInviteId: null,
+        buySeatsUrl: null,
+      });
+      onProgress?.([...results]);
+      continue;
+    }
+
+    if (row.alreadyMember) {
+      results.push({
+        email: row.email,
+        status: 'already_member',
+        code: 'ALREADY_MEMBER',
+        message: 'Already an active member (not sent)',
         inviteUrl: null,
         expiresAt: null,
         pendingInviteId: null,

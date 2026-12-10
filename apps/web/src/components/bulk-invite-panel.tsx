@@ -130,6 +130,7 @@ export function BulkInvitePanel({
     if (checkingSeats || livePlan.totalUnique === 0 || livePlan.overMaxAddresses || livePlan.valid.length === 0) return;
     const reviewedInput = rawInput;
     setCheckingSeats(true);
+    onSendingChange?.(true);
     setPreflightNotice('');
     setReissueError('');
     try {
@@ -141,6 +142,7 @@ export function BulkInvitePanel({
       setStep('confirm');
     } finally {
       setCheckingSeats(false);
+      onSendingChange?.(false);
     }
   };
 
@@ -148,6 +150,7 @@ export function BulkInvitePanel({
     if (checkingSeats) return;
     const reviewedInput = confirmedRawInput || rawInput;
     setCheckingSeats(true);
+    onSendingChange?.(true);
     setPreflightNotice('');
     try {
       const preflight = await onRefreshPreflight();
@@ -156,11 +159,12 @@ export function BulkInvitePanel({
       setConfirmedPlan(freshPlan);
     } finally {
       setCheckingSeats(false);
+      onSendingChange?.(false);
     }
   };
 
   const handleConfirmSend = async () => {
-    if (sending || checkingSeats || !seatCheck.allowed) return;
+    if (sending || checkingSeats || !seatCheck.allowed || activePlan.newValidCount === 0) return;
     const reviewedInput = confirmedRawInput || rawInput;
     setCheckingSeats(true);
     onSendingChange?.(true);
@@ -269,7 +273,11 @@ export function BulkInvitePanel({
             : item,
         ),
       );
-      await onRefreshDirectory();
+      try {
+        await onRefreshDirectory();
+      } catch {
+        // The fresh invite link is already displayed on the row; don't surface a false error banner.
+      }
     } catch (err: unknown) {
       setReissueError(err instanceof Error ? err.message : `Could not fetch a fresh invite link for ${row.email}`);
     } finally {
@@ -329,7 +337,7 @@ export function BulkInvitePanel({
               className="mb-1 block text-[12px] font-medium"
               style={{ color: 'var(--foreground-secondary)' }}
             >
-              Email addresses (separated by comma, space, or new line)
+              Email addresses (separated by comma, semicolon, space, or new line)
             </label>
             <textarea
               id="bulk-invite-textarea"
@@ -555,14 +563,16 @@ export function BulkInvitePanel({
             <button
               type="button"
               data-testid="bulk-invite-send-btn"
-              disabled={!seatCheck.allowed || sending || checkingSeats}
+              disabled={!seatCheck.allowed || activePlan.newValidCount === 0 || sending || checkingSeats}
               onClick={handleConfirmSend}
               className="h-9 rounded-md px-4 text-[12px] font-semibold disabled:opacity-50"
               style={{ background: 'var(--accent-fill)', color: 'white' }}
             >
               {checkingSeats
                 ? 'Re-checking seats...'
-                : `Send ${activePlan.valid.length} invite${activePlan.valid.length === 1 ? '' : 's'}`}
+                : activePlan.newValidCount === 0
+                  ? 'No new invites to send'
+                  : `Send ${activePlan.newValidCount} invite${activePlan.newValidCount === 1 ? '' : 's'}`}
             </button>
           </div>
         </div>

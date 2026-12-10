@@ -17,20 +17,20 @@ const {
   buildInviteMailtoHref,
 } = bulkInvite;
 
-test('parseBulkInviteInput splits on comma, space and newline, trims, lowercases, dedupes and validates', () => {
+test('parseBulkInviteInput splits on comma, semicolon, space and newline, trims, preserves first-seen spelling, dedupes case-insensitively and validates', () => {
   const raw = [
-    '  Alice@Northstar.Example , BOB@northstar.example',
+    '  Alice@Northstar.Example , BOB@northstar.example; Carol.Sato+ops@sub.northstar.example',
     'alice@northstar.example   not-an-email',
-    'Carol.Sato+ops@sub.northstar.example,  , @missing.local, bad..dot@example.com',
+    '  ; , @missing.local, bad..dot@example.com',
     'bob@northstar.example\tdave@northstar.example',
   ].join('\r\n');
 
-  const plan = parseBulkInviteInput(raw, ['BOB@northstar.example']);
+  const plan = parseBulkInviteInput(raw, ['bob@northstar.example']);
 
   assert.deepEqual(plan.valid, [
-    'alice@northstar.example',
-    'bob@northstar.example',
-    'carol.sato+ops@sub.northstar.example',
+    'Alice@Northstar.Example',
+    'BOB@northstar.example',
+    'Carol.Sato+ops@sub.northstar.example',
     'dave@northstar.example',
   ]);
   assert.deepEqual(plan.invalid, [
@@ -44,13 +44,41 @@ test('parseBulkInviteInput splits on comma, space and newline, trims, lowercases
   assert.equal(plan.newValidCount, 3);
   assert.equal(plan.overMaxAddresses, false);
   assert.equal(
-    plan.rows.find((row) => row.email === 'bob@northstar.example')?.alreadyMember,
+    plan.rows.find((row) => row.email === 'BOB@northstar.example')?.alreadyMember,
     true,
   );
   assert.equal(
-    plan.rows.find((row) => row.email === 'alice@northstar.example')?.alreadyMember,
+    plan.rows.find((row) => row.email === 'Alice@Northstar.Example')?.alreadyMember,
     false,
   );
+});
+
+test('runBulkInvite skips existing active members across case differences and preserves first-seen email spelling for new invites', async () => {
+  const plan = parseBulkInviteInput(
+    'alice@northstar.example; Bob@Northstar.Example; ALICE@northstar.example',
+    ['Alice@Northstar.Example'],
+  );
+  assert.equal(plan.duplicateCount, 1);
+  assert.equal(plan.alreadyMemberCount, 1);
+  assert.equal(plan.newValidCount, 1);
+
+  const sent: string[] = [];
+  const results = await runBulkInvite(plan, 'member', async (email) => {
+    sent.push(email);
+    return {
+      ok: true,
+      status: 201,
+      body: { invite_url: `https://deft.example/invite#token=tok_${email}`, expires_at: '2026-12-16T10:00:00.000Z' },
+    };
+  });
+
+  assert.deepEqual(sent, ['Bob@Northstar.Example']);
+  assert.equal(results.length, 2);
+  assert.equal(results[0]?.email, 'alice@northstar.example');
+  assert.equal(results[0]?.status, 'already_member');
+  assert.equal(results[0]?.code, 'ALREADY_MEMBER');
+  assert.equal(results[1]?.email, 'Bob@Northstar.Example');
+  assert.equal(results[1]?.status, 'invited');
 });
 
 test('parseBulkInviteInput enforces the 50-address limit after deduplication', () => {
