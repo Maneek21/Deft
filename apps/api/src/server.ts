@@ -11,6 +11,7 @@ import { startDocumentVersioning } from './lib/document-versions.js';
 import { startDocumentCrossReferences } from './lib/document-cross-references.js';
 import { startDocumentMentions } from './lib/document-mentions.js';
 import { startDocumentAuthorship } from './lib/document-authors.js';
+import { sweepStaleImportTempDirs } from './lib/document-import.js';
 import { moveNotesBeforeListen } from './lib/drives-move/startup.js';
 import { assertPausedStartSettingValid, logPausedStart, serverStartupPlan } from './lib/paused-start.js';
 import { captureProcessError, flushErrorTelemetryBeforeExit, isErrorTelemetryEnabled } from './lib/telemetry/error-reporter.js';
@@ -43,6 +44,7 @@ workerStartup.require();
 // Notes and canvases move into drives before the API listens, so it never
 // serves a half-moved workspace; skipped while paused (lib/drives-move/startup.ts).
 await moveNotesBeforeListen();
+await sweepStaleImportTempDirs();
 const server = serve({ fetch: app.fetch, port }, async (info) => {
   console.log(`Deft API running on http://localhost:${logNumber(info.port)}`);
   logPausedStart();

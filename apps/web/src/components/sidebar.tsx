@@ -7,6 +7,7 @@ import { useChatContext } from '@/lib/chat-context';
 import { APPS_ENABLED, HUDDLES_ENABLED } from '@/lib/feature-flags';
 import { agentConnectionStatus } from '@/lib/agent-employee-status';
 import { registerOpenCreateSpace } from '@/lib/quick-actions';
+import { TOGGLE_SIDEBAR_EVENT } from '@/lib/global-shortcuts';
 import { getSettingsNavGroups, isSettingsItemActive } from '@/lib/settings-navigation';
 import {
   getModuleNavigationItems,
@@ -963,6 +964,29 @@ export function Sidebar({
       return next;
     });
   };
+
+  const mobileOpenRef = useRef(mobileOpen);
+  const setMobileOpenRef = useRef(setMobileOpen);
+  useEffect(() => {
+    mobileOpenRef.current = mobileOpen;
+    setMobileOpenRef.current = setMobileOpen;
+  }, [mobileOpen, setMobileOpen]);
+
+  useEffect(() => {
+    const onToggleSidebar = () => {
+      if (window.innerWidth < 768) {
+        setMobileOpenRef.current(!mobileOpenRef.current);
+        return;
+      }
+      setCollapsed((prev) => {
+        const next = !prev;
+        localStorage.setItem('deft-sidebar-collapsed', String(next));
+        return next;
+      });
+    };
+    document.addEventListener(TOGGLE_SIDEBAR_EVENT, onToggleSidebar);
+    return () => document.removeEventListener(TOGGLE_SIDEBAR_EVENT, onToggleSidebar);
+  }, []);
 
   // Total unread across all spaces
   const totalUnread = Array.from(unreadCounts.values()).reduce((sum, c) => sum + c, 0);

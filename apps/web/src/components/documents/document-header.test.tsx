@@ -148,3 +148,35 @@ test('presence (DOCS-UI U13): two-letter initials, each avatar named, the ring i
   for (const person of people.slice(4)) assert.doesNotMatch(markup, new RegExp(`aria-label="${person.name}"`), `${person.name} is in "+n"`);
   assert.match(markup, />\+2</, '6 people: 4 and "+2"');
 });
+
+test('the ⋯ menu exposes Export items for any reader when exportEnabled is true and hides them when disabled', () => {
+  const called: string[] = [];
+  const viewerEnabled = documentMenuItems({
+    canEdit: false, isTemplate: false, templateListed: false, exportEnabled: true,
+    onCopyLink: () => called.push('copy'), onMove: noop, onToggleTemplate: noop, onDelete: noop,
+    onExportMarkdown: () => called.push('md'),
+    onExportDocx: () => called.push('docx'),
+    onPrintPdf: () => called.push('pdf'),
+  });
+  assert.deepEqual(
+    viewerEnabled.map((item) => item.label),
+    ['Copy link', 'Export as Markdown', 'Export as Word (.docx)', 'Print / Save as PDF'],
+  );
+  assert.equal(viewerEnabled[1]?.separatorBefore, true, 'separator before Export group');
+  for (const item of viewerEnabled) void item.onSelect();
+  assert.deepEqual(called, ['copy', 'md', 'docx', 'pdf']);
+
+  const disabled = documentMenuItems({
+    canEdit: true, isTemplate: false, templateListed: true, exportEnabled: false,
+    onCopyLink: noop, onMove: noop, onToggleTemplate: noop, onDelete: noop,
+    onExportMarkdown: noop, onExportDocx: noop, onPrintPdf: noop,
+  });
+  assert.deepEqual(disabled.map((item) => item.label), ['Copy link', 'Move…', 'Save as template', 'Delete']);
+
+  const spreadsheet = documentMenuItems({
+    canEdit: true, isTemplate: false, templateListed: true, isSpreadsheet: true, exportEnabled: true,
+    onCopyLink: noop, onMove: noop, onToggleTemplate: noop, onDelete: noop,
+    onExportMarkdown: noop, onExportDocx: noop, onPrintPdf: noop,
+  });
+  assert.deepEqual(spreadsheet.map((item) => item.label), ['Copy link', 'Move…', 'Save as template', 'Delete']);
+});

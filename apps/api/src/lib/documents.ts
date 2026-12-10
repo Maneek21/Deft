@@ -249,8 +249,12 @@ async function finishLoss(loss: PendingAccessLoss): Promise<void> {
 // ---------------------------------------------------------------------------
 // Creating
 
-export type CreateDocumentInput = { orgId: string; userId: string; driveId?: string; folderId?: string | null; parentDocumentId?: string | null;
-  kind?: DocumentKind; title?: string; json?: JSONContent; sheet?: SheetSnapshotV1; isTemplate?: boolean; useInKnowledge?: boolean | null };
+export type CreateDocumentInput = {
+  /** Optional server-generated UUID (internal use only, e.g. Notion import link rewriting; never accepted from HTTP clients). */
+  id?: string;
+  orgId: string; userId: string; driveId?: string; folderId?: string | null; parentDocumentId?: string | null;
+  kind?: DocumentKind; title?: string; json?: JSONContent; sheet?: SheetSnapshotV1; isTemplate?: boolean; useInKnowledge?: boolean | null;
+};
 
 function initialSpreadsheetContent(sheet: SheetSnapshotV1 | undefined) {
   let snapshot: SheetSnapshotV1;
@@ -363,6 +367,7 @@ export async function createDocumentInTx(tx: Tx, input: CreateDocumentInput): Pr
   if (folderId && !(await liveFolderInDrive(tx, orgId, driveId, folderId))) throw folderNotInDrive();
   const now = new Date();
   const document = await insertDocumentRowInTx(tx, {
+    ...(input.id ? { id: input.id } : {}),
     org_id: orgId,
     drive_id: driveId,
     folder_id: folderId,

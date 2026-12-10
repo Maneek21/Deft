@@ -110,6 +110,13 @@ import { DOCUMENT_KINDS, docFavorites, documents, documentSpreadsheets, drives }
 import { BUILT_IN_TEMPLATES, withoutFileImageSources, type BuiltInTemplateKey } from '@deft/doc-schema';
 import { liveEditingEnabled } from '../collab/limits.js';
 import { sheetsEnabled } from '../lib/sheets-flag.js';
+import { docsImportExportEnabled } from '../lib/docs-import-export-flag.js';
+import { exportDocument, ExportSessionRevokedError } from '../lib/document-export.js';
+import { importDocumentFromStream } from '../lib/document-import.js';
+import { ImportWorkerError } from '../lib/document-import-worker-runner.js';
+import { ImpexBusyError } from '../lib/impex-admission.js';
+import { verifyWebAccess } from '../lib/web-sessions.js';
+import { limitResponse, WorkspaceLimitError } from '../lib/workspace-limits.js';
 import { db } from '../lib/db.js';
 import { documentRoleFor, driveRoleFor } from '../lib/document-access.js';
 import {
@@ -198,6 +205,13 @@ const shareRoleChangeSchema = z.object({ role: shareRoleSchema, include_subpages
 /** DELETE's optional body. */
 const shareRemoveSchema = z.object({ include_subpages: z.boolean().optional() });
 const cardsSchema = z.object({ ids: z.array(idSchema).max(MAX_DOCUMENT_CARDS) });
+const importFormatSchema = z.enum(['markdown', 'html', 'docx', 'notion_zip']);
+const importQuerySchema = z.object({
+  drive_id: idSchema.optional(),
+  folder_id: idSchema.optional(),
+  filename: z.string().trim().min(1).max(300),
+  format: importFormatSchema.optional(),
+});
 const versionNameSchema = z.object({ name: z.string().trim().min(1).max(200) });
 const versionPageSchema = z.object({
   limit: z.string().regex(/^\d{1,4}$/).transform(Number).pipe(z.number().int().min(1).max(VERSION_PAGE_MAX)).optional(),
@@ -266,7 +280,14 @@ const WRITE_REFUSAL_STATUS: Record<DocumentWriteRefusalCode, 403 | 409 | 413 | 5
 
 /** A refusal from lib/documents.ts or the writer, or a 500 whose log line is fixed text, never a request value. */
 function failed(c: Context, error: unknown, what: string) {
+  if (error instanceof WorkspaceLimitError) return limitResponse(c, error);
   if (error instanceof DocumentRefusal) return c.json({ error: error.message, code: error.code }, error.status);
+  if (error instanceof ExportSessionRevokedError) return c.json({ error: error.message, code: error.code }, error.status);
+  if (error instanceof ImportWorkerError) return c.json({ error: error.message, code: error.code }, error.status);
+  if (error instanceof ImpexBusyError) {
+    c.header('Retry-After', String(error.retryAfterSeconds));
+    return c.json({ error: error.message, code: error.code }, error.status);
+  }
   if (error instanceof DocumentWriteRefused) {
     if (error.code === 'BUSY') c.header('Retry-After', '5');
     return c.json({ error: error.message, code: error.code }, WRITE_REFUSAL_STATUS[error.code]);
@@ -300,8 +321,62 @@ documentSettingsRoutes.patch('/', async (c) => {
   }
 });
 
-// GET /api/documents/capabilities: server-authoritative Drive capabilities (sheets flag).
-documentRoutes.get('/capabilities', (c) => c.json({ sheets_enabled: sheetsEnabled() }));
+// GET /api/documents/capabilities: server-authoritative Drive capabilities (import/export and spreadsheets).
+documentRoutes.get('/capabilities', (c) => c.json({
+  sheets_enabled: sheetsEnabled(),
+  import_export_enabled: docsImportExportEnabled(),
+}));
+
+// POST /api/documents/import?filename=...&drive_id=...&folder_id=...&format=...
+// Streams raw file bytes to staging storage, parses in an isolated Worker, and
+// creates document(s) + initial 'import' versions + audit events.
+documentRoutes.post('/import', async (c) => {
+  try {
+    if (!docsImportExportEnabled()) {
+      return c.json({ error: 'Document import and export are currently disabled', code: 'FEATURE_DISABLED' }, 404);
+    }
+    const parsed = importQuerySchema.safeParse({
+      drive_id: c.req.query('drive_id') || undefined,
+      folder_id: c.req.query('folder_id') || undefined,
+      filename: c.req.query('filename') || '',
+      format: c.req.query('format') || undefined,
+    });
+    if (!parsed.success) return invalid(c);
+
+    const user = c.get('user');
+    const rawLen = c.req.header('content-length');
+    const parsedLen = rawLen !== undefined ? Number(rawLen) : null;
+    const contentLength = parsedLen !== null && Number.isFinite(parsedLen) && parsedLen >= 0 ? parsedLen : null;
+    const authorization = c.req.header('authorization');
+    const bearer = authorization?.startsWith('Bearer ') ? authorization.slice(7) : null;
+    const reverifySession = bearer && user.sid
+      ? async () => {
+        try {
+          const current = await verifyWebAccess(bearer);
+          return current.id === user.id && current.org_id === user.org_id && current.sid === user.sid;
+        } catch {
+          return false;
+        }
+      }
+      : undefined;
+
+    const report = await importDocumentFromStream({
+      orgId: user.org_id,
+      userId: user.id,
+      driveId: parsed.data.drive_id ?? null,
+      folderId: parsed.data.folder_id ?? null,
+      filename: parsed.data.filename,
+      formatHint: parsed.data.format ?? null,
+      contentLength,
+      body: c.req.raw.body,
+      signal: c.req.raw.signal,
+      reverifySession,
+    });
+    return c.json({ import: report }, 201);
+  } catch (error) {
+    return failed(c, error, 'import the document');
+  }
+});
 
 // POST /api/documents { drive_id?, folder_id?, parent_document_id?, kind?, title?, json? }:
 // needs edit on the drive; no drive and no parent page means My drive.
@@ -452,6 +527,52 @@ documentRoutes.get('/by-legacy/:sourceType/:sourceId', async (c) => {
     return c.json({ document_id: documentId });
   } catch (error) {
     return failed(c, error, 'resolve an old link');
+  }
+});
+
+// GET /api/documents/:id/export?format=markdown|docx (needs view; gated by DEFT_DOCS_IMPORT_EXPORT_ENABLED).
+documentRoutes.get('/:id/export', async (c) => {
+  try {
+    if (!docsImportExportEnabled()) {
+      return c.json({ error: 'Document import and export are currently disabled', code: 'FEATURE_DISABLED' }, 404);
+    }
+    const formatRaw = c.req.query('format');
+    if (formatRaw !== 'markdown' && formatRaw !== 'docx') {
+      return c.json({ error: 'Export format must be markdown or docx', code: 'VALIDATION_ERROR' }, 400);
+    }
+    const user = c.get('user');
+    const authorization = c.req.header('Authorization');
+    const bearer = authorization?.startsWith('Bearer ') ? authorization.slice(7) : null;
+    const reverifySession = bearer && user.sid
+      ? async () => {
+        try {
+          const current = await verifyWebAccess(bearer);
+          return current.id === user.id && current.org_id === user.org_id && current.sid === user.sid;
+        } catch {
+          return false;
+        }
+      }
+      : undefined;
+    const exported = await exportDocument({
+      orgId: user.org_id,
+      userId: user.id,
+      documentId: c.req.param('id'),
+      format: formatRaw,
+      signal: c.req.raw.signal,
+      reverifySession,
+    });
+    return new Response(new Uint8Array(exported.body), {
+      status: 200,
+      headers: {
+        'Content-Type': exported.contentType,
+        'Content-Disposition': exported.contentDisposition,
+        'Content-Length': String(exported.body.byteLength),
+        'Cache-Control': 'private, no-store',
+        'X-Content-Type-Options': 'nosniff',
+      },
+    });
+  } catch (error) {
+    return failed(c, error, 'export the document');
   }
 });
 
