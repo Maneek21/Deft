@@ -71,6 +71,7 @@ const NOT_MANAGEMENT: Record<string, { n: number; why: string }> = {
   'routes/agent-employees.ts|function cancelPendingCertification|update agent_certification_challenges': { n: 1, why: 'helper; both callers (certification start and reset) run it inside the choke point on its transaction' },
   'routes/agent-employees.ts|function cancelPendingCertification|update agent_channel_events': { n: 1, why: 'helper; both callers (certification start and reset) run it inside the choke point on its transaction' },
   'routes/agent-employees.ts|function installRequiredWorkspaceSkill|insert agent_employee_skills': { n: 1, why: 'only called by POST / for the new, member-level agent' },
+  'lib/agent-document-access.ts|function setDocumentAccessInTx|update mcp_tokens': { n: 1, why: 'helper; its one caller (PATCH /:id/document-access) runs it inside the choke point on its transaction' },
 };
 
 const src = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../src');

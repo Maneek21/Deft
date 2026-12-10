@@ -1,0 +1,274 @@
+// The document editor's extensions (plan Task F12). Kept apart from
+// shared-config.ts, which chat, tasks, notes and canvas import, so none of
+// them loads the collaboration packages, Yjs or the document image view: only
+// the document page reaches this module, through next/dynamic
+// (components/documents/document-lazy.tsx).
+//
+// - The schema is @deft/doc-schema's list (its StarterKit already has undo
+//   off, as Collaboration brings its own), with the protected-image view.
+// - @-references (drives S3): the editor's NativeMention, with its chips and
+//   its @ menu, in place of the schema's (same name, attributes and HTML).
+//   The menu opens only while native mentions are on
+//   (DEFT_NATIVE_MENTIONS_ENABLED); a chip names a document only for someone
+//   who can open it (components/native-reference-chip.tsx).
+// - Awareness carries the person's user id and caret colour, nothing else;
+//   the server sets the id again and drops every other field
+//   (apps/api/src/collab/awareness.ts). A caret's name is looked up by id
+//   through the viewer's members list (the people rule), "A collaborator"
+//   when it isn't there.
+// - An editor uploads images (paste, drop, the toolbar and the /image
+//   command) with POST /api/upload?document_id=<id> (F10), which needs edit;
+//   the image goes in by file id. Nothing is offered while the editor is
+//   read-only.
+
+import { Extension, type AnyExtension, type Editor, type Extensions } from '@tiptap/core';
+import { Plugin, PluginKey, type Transaction } from '@tiptap/pm/state';
+import Placeholder from '@tiptap/extension-placeholder';
+import type { HocuspocusProvider } from '@hocuspocus/provider';
+import type * as Y from 'yjs';
+import Collaboration, { isChangeOrigin } from '@tiptap/extension-collaboration';
+import CollaborationCaret from '@tiptap/extension-collaboration-caret';
+import { yCursorPluginKey } from '@tiptap/y-tiptap';
+import { documentSchemaExtensions } from '@deft/doc-schema/extensions';
+import { SlashMenu } from './slash-menu-extension';
+import { NativeMention } from './native-mention-extension';
+import { DocumentImageWithView } from './blocks/document-image';
+import { TaskViewWithView } from '@/components/documents/task-view-node';
+import { AgentHighlights } from './agent-highlights';
+import { SuggestionPreview } from './suggestion-preview';
+
+/** What this person publishes in awareness. */
+export type DocumentUser = { id: string; color: string };
+
+/** The name a viewer may see for a user id (lib/collab-people.ts). */
+export type NameFor = (userId: unknown) => string;
+
+/** Uploads one image into the document: its file id and name, or null when it was refused (the editor says why). */
+export type ImageUpload = (file: File) => Promise<{ id: string; name: string } | null>;
+
+declare module '@tiptap/core' {
+  interface Commands<ReturnType> {
+    documentImageUpload: {
+      /** Opens the file chooser and puts the chosen image at the selection. */
+      pickDocumentImage: () => ReturnType;
+    };
+  }
+}
+
+const imageFiles = (files: FileList | null | undefined): File[] => Array.from(files ?? []).filter((file) => file.type.startsWith('image/'));
+
+/**
+ * Puts an uploaded image at `at` (a drop), else just after the selection as
+ * it is when the upload ends: never over it, since the person may have
+ * selected something else (another image) meanwhile.
+ */
+async function insertUploaded(editor: Editor, upload: ImageUpload, file: File, at: number | null): Promise<void> {
+  const uploaded = await upload(file);
+  if (!uploaded || editor.isDestroyed || !editor.isEditable) return;
+  const node = { type: 'image', attrs: { fileId: uploaded.id, alt: uploaded.name || file.name, title: uploaded.name || file.name } };
+  editor.chain().focus().insertContentAt(at ?? editor.state.selection.to, node).run();
+}
+
+/** Image upload by paste, drop and pickDocumentImage, only while the editor is editable. */
+export const DocumentImageUpload = Extension.create<{ upload: ImageUpload | null }>({
+  name: 'documentImageUpload',
+
+  addOptions() {
+    return { upload: null };
+  },
+
+  addCommands() {
+    return {
+      pickDocumentImage: () => ({ editor }) => {
+        const upload = this.options.upload;
+        if (!upload || !editor.isEditable || typeof document === 'undefined') return false;
+        const input = document.createElement('input');
+        input.type = 'file';
+        input.accept = 'image/*';
+        input.onchange = () => {
+          const [file] = imageFiles(input.files);
+          if (file) void insertUploaded(editor, upload, file, null);
+        };
+        input.click();
+        return true;
+      },
+    };
+  },
+
+  addProseMirrorPlugins() {
+    const editor = this.editor;
+    const upload = this.options.upload;
+    if (!upload) return [];
+    return [new Plugin({
+      key: new PluginKey('documentImageUpload'),
+      props: {
+        handlePaste: (view, event) => {
+          if (!view.editable) return false;
+          const files = imageFiles(event.clipboardData?.files);
+          if (files.length === 0) return false;
+          event.preventDefault();
+          for (const file of files) void insertUploaded(editor, upload, file, null);
+          return true;
+        },
+        handleDrop: (view, event) => {
+          if (!view.editable) return false;
+          const files = imageFiles(event.dataTransfer?.files);
+          if (files.length === 0) return false;
+          event.preventDefault();
+          const at = view.posAtCoords({ left: event.clientX, top: event.clientY })?.pos ?? null;
+          for (const file of files) void insertUploaded(editor, upload, file, at);
+          return true;
+        },
+      },
+    })];
+  },
+});
+
+/**
+ * The document schema with the editor's own views: images through the
+ * protected-image view, task views through the live view (drives S4). A live editor's block ids leave remote changes alone
+ * (TipTap's advice for Collaboration); a read-only copy never writes ids.
+ */
+function documentViewExtensions(mode: 'live' | 'read-only'): Extensions {
+  return documentSchemaExtensions().map((extension): AnyExtension => {
+    if (extension.name === 'image') return DocumentImageWithView;
+    // Drives S4: a live task view, its rows read for each viewer and never stored.
+    if (extension.name === 'taskView') return TaskViewWithView;
+    if (extension.name === 'nativeMention') return NativeMention.configure({ surface: 'document' });
+    if (extension.name === 'uniqueID') {
+      return mode === 'live'
+        ? extension.configure({ filterTransaction: (tr: Transaction) => !isChangeOrigin(tr) })
+        : extension.configure({ updateDocument: false });
+    }
+    return extension;
+  });
+}
+
+/**
+ * Each drawn caret label's user id, kept off the page: a hidden person's id never reaches the DOM (rule C4), so the
+ * fade restart below finds its labels through this map instead of an attribute.
+ */
+const caretLabelUser = new WeakMap<HTMLElement, unknown>();
+
+/** Starts a caret label's fade again from the top (full opacity), as a fresh label would. */
+function restartFade(label: HTMLElement): void {
+  label.style.animation = 'none';
+  void label.offsetWidth;
+  label.style.animation = '';
+}
+
+/**
+ * Shows a remote caret's label again whenever its person's caret moves (DOCS-UI final review I1). y-tiptap keys a
+ * caret's widget by client id, and ProseMirror keeps that widget's node for a move inside the same block, so the
+ * label's one-shot CSS fade would never run again for someone typing steadily in one paragraph. On each awareness
+ * change, the labels of the people whose state changed restart their fade, after y-tiptap's redraw (it redraws on
+ * the next task too).
+ */
+const CaretLabelRefresh = Extension.create<{ provider: HocuspocusProvider | null }>({
+  name: 'caretLabelRefresh',
+  addOptions() {
+    return { provider: null };
+  },
+  addProseMirrorPlugins() {
+    const awareness = this.options.provider?.awareness ?? null;
+    if (!awareness) return [];
+    return [new Plugin({
+      key: new PluginKey('caretLabelRefresh'),
+      view(view) {
+        let timer: ReturnType<typeof setTimeout> | null = null;
+        const moved = new Set<unknown>();
+        const onChange = ({ added, updated }: { added: number[]; updated: number[] }) => {
+          const states = awareness.getStates();
+          for (const clientId of [...added, ...updated]) {
+            if (clientId === awareness.clientID) continue;
+            const user = (states.get(clientId) as { user?: { id?: unknown } } | undefined)?.user;
+            if (user?.id !== undefined) moved.add(user.id);
+          }
+          if (moved.size === 0 || timer !== null) return;
+          timer = setTimeout(() => {
+            timer = null;
+            if (view.isDestroyed) return;
+            for (const label of view.dom.querySelectorAll<HTMLElement>('.deft-caret-label')) {
+              if (moved.has(caretLabelUser.get(label))) restartFade(label);
+            }
+            moved.clear();
+          }, 0);
+        };
+        awareness.on('change', onChange);
+        return {
+          destroy() {
+            awareness.off('change', onChange);
+            if (timer !== null) clearTimeout(timer);
+          },
+        };
+      },
+    })];
+  },
+});
+
+/**
+ * A caret drawn with inline styles in the person's colour; its label has the class `deft-caret-label` (the fade in
+ * globals.css). The name is looked up by id and set as text.
+ */
+function caretRenderer(nameFor: NameFor) {
+  return (user: Record<string, unknown>): HTMLElement => {
+    const color = typeof user.color === 'string' ? user.color : 'transparent';
+    const caret = document.createElement('span');
+    caret.setAttribute('data-document-caret', '');
+    caret.style.cssText = `position:relative;margin:0 -1px;border-left:2px solid ${color};word-break:normal;pointer-events:none;`;
+    const label = document.createElement('span');
+    // Fades three seconds after the caret's last move (globals.css); each move restarts the fade (CaretLabelRefresh), so it shows again.
+    label.className = 'deft-caret-label';
+    label.style.cssText = `position:absolute;top:-1.35em;left:-1px;padding:0 4px;border-radius:3px 3px 3px 0;background:${color};color:#fff;font-size:11px;font-weight:600;line-height:1.35;white-space:nowrap;user-select:none;`;
+    label.textContent = nameFor(user.id);
+    caretLabelUser.set(label, user.id);
+    caret.append(label);
+    return caret;
+  };
+}
+
+/** Redraws other people's carets, after the names the viewer may see have loaded or changed. */
+export function refreshCarets(editor: Editor | null): void {
+  if (!editor || editor.isDestroyed) return;
+  try {
+    editor.view.dispatch(editor.state.tr.setMeta(yCursorPluginKey, { awarenessUpdated: true }));
+  } catch {
+    // Not mounted yet: its first render draws the carets with the names as they are then.
+  }
+}
+
+/**
+ * The live document editor: the document schema, the Yjs document as the
+ * content (Collaboration, the fragment the API stores), other people's carets
+ * from the provider's awareness (CollaborationCaret, publishing `user` as id
+ * and colour only), a placeholder, the slash menu for the 'document' surface,
+ * image upload, agent-edit highlights (agent-highlights.ts, M9: read from
+ * the document's `deft_meta`, named through `nameFor`, decorations only), and
+ * the suggestion preview (suggestion-preview.ts, DOCS-UI U5: decorations only,
+ * set with setSuggestionPreview).
+ */
+export function createDocumentExtensions(i: {
+  ydoc: Y.Doc; provider: HocuspocusProvider; user: DocumentUser; nameFor: NameFor; upload: ImageUpload | null;
+  /** The highlights' clock (a test seam); Date.now by default. */
+  now?: () => number;
+  /** Called after an agent's edit changes the highlight list (AgentHighlights' onChange). */
+  onAgentEdit?: () => void;
+}): Extensions {
+  return [
+    ...documentViewExtensions('live'),
+    Placeholder.configure({ placeholder: 'Type / for commands…' }),
+    // The fragment the API stores and reads (@deft/doc-schema's DOCUMENT_FRAGMENT).
+    Collaboration.configure({ document: i.ydoc, field: 'default' }),
+    CollaborationCaret.configure({ provider: i.provider, user: { id: i.user.id, color: i.user.color }, render: caretRenderer(i.nameFor) }),
+    CaretLabelRefresh.configure({ provider: i.provider }),
+    SlashMenu.configure({ surface: 'document' }),
+    DocumentImageUpload.configure({ upload: i.upload }),
+    AgentHighlights.configure({ ydoc: i.ydoc, nameFor: i.nameFor, now: i.now ?? (() => Date.now()), onChange: i.onAgentEdit }),
+    SuggestionPreview,
+  ];
+}
+
+/** A document shown from its stored JSON (content_json): the same schema and views, nothing that edits. */
+export function createDocumentReadOnlyExtensions(): Extensions {
+  return documentViewExtensions('read-only');
+}

@@ -30,18 +30,20 @@ import {
   wikiOpsLog,
   agentEmployees,
   agentActions,
-  canvases,
-  notes,
 } from '@deft/db/schema';
 import { getMCPToolsForAgent, parseMCPToolName } from './mcp-tools.js';
 import { isDestructiveAction } from './agent-approval.js';
 import { visibleWikiPageCondition } from './wiki-visibility.js';
+import { logDeprecatedNoteTool, readCanvasDocument, readNoteDocument, searchNoteDocuments, WRITE_CANVAS_RETIRED_ERROR } from './legacy-notes.js';
+import { runDocumentReadTool } from './agent-document-tools.js';
+import { readSheetRangeForAgent } from './sheet-agent-tools.js';
+import { holdDocumentToolResponse, type DocumentRef, type WithheldRef } from './document-audience.js';
 import { guardedSpaceIdSql } from './wiki-provenance.js';
-import { visibleNoteCondition } from './note-visibility.js';
 import { capabilityService } from './capability-service.js';
 import { eq, and, ilike, desc, sql, lt, gte, inArray, or } from 'drizzle-orm';
 import { resolveReadableRoom, retrieveContext, retrievedWikiAudienceCondition } from './retrieve-context.js';
 import { publicSpaceVisibleSql, readableSpaceSql } from './space-visibility.js';
+import { escapeSearchLike } from './search-like.js';
 import { isManager } from '../middleware/privacy-guard.js';
 import { velocityCalculator, workloadAnalyzer, skillsGapAnalyzer } from '../services/team-analytics.js';
 import { generateOneOnePrep } from '../services/oneone-prep.js';
@@ -76,9 +78,10 @@ import { buildNativeAppActionActor } from './agent-app-action-actor.js';
 import { resolveNativeWikiReader, readNativeWiki, searchNativeWiki } from './native-wiki-owner.js';
 import { liveHumanCalendarEventCondition, liveEmployeeCalendarEventCondition } from './calendar-event-visibility.js';
 import { deftyMessageCitation } from './defty-message-source.js';
+import { documentTextParamsForViewer } from './document-draft-params.js';
 import {
-  AUDIENCE_HELD_READS, SHARED_CONVERSATION_READ_UNAVAILABLE, SHARED_CONVERSATION_REFUSAL, SHARED_CONVERSATION_TOOLS,
-  answersAsDefty, deftyConversationAudience, noteVisibleToAudienceSql, projectVisibleToAudienceSql, roomReadableByAudience, roomReadableByAudienceSql,
+  AUDIENCE_HELD_READS, DOCUMENT_HELD_READS, SHARED_CONVERSATION_READ_UNAVAILABLE, SHARED_CONVERSATION_REFUSAL, SHARED_CONVERSATION_TOOLS,
+  answersAsDefty, deftyConversationAudience, projectVisibleToAudienceSql, roomReadableByAudience, roomReadableByAudienceSql,
   sharedAudience, taskVisibleToAudienceSql, type DeftyAudience,
 } from './defty-audience.js';
 
@@ -141,29 +144,54 @@ export async function executeToolCall(
   /** Set only by the plan executor for a plan's own create_plan step (DFX3). */
   planOrigin?: { sourceMessageId?: string; createdVia?: 'api' },
   audience?: DeftyAudience | null,
-): Promise<{ result: any; citations: Citation[]; withheld?: boolean; sharedConversationRefused?: true }> {
-  const held = conversationId && await answersAsDefty(orgId, agentEmployeeId)
-    ? sharedAudience(audience && audience.orgId === orgId && audience.conversationId === conversationId && audience.askerId === _userId
+  // `withheld`: a check held to the readers left something out, so the reply
+  // ends with LEFT_OUT_LINE (#629). `withheldDocuments`: what a document tool
+  // left out of `result` in a shared conversation (lib/document-audience.ts),
+  // for the asker's private notice; `shown`: what `result` shows of documents
+  // and drives, re-checked when the reply is written.
+  // `sharedConversationRefused`: set only by the audience gate below (#642),
+  // never from a tool's result, so the runner answers with the fixed refusal.
+): Promise<ToolCallResponse & { withheld?: boolean; sharedConversationRefused?: true }> {
+  // write_canvas is retired (CONN-A1): no longer an action, a model's call
+  // lands here and is answered before anything is read, the room and its
+  // readers included, in every conversation.
+  if (toolName === 'write_canvas') return { result: { error: WRITE_CANVAS_RETIRED_ERROR, code: 'TOOL_RETIRED' }, citations: [] };
+  const turnAudience = conversationId && await answersAsDefty(orgId, agentEmployeeId)
+    ? (audience && audience.orgId === orgId && audience.conversationId === conversationId && audience.askerId === _userId
       ? audience
       : await deftyConversationAudience(orgId, conversationId, _userId))
     : null;
-  if (!held) return executeToolCallFor(toolName, params, orgId, _userId, conversationId, agentEmployeeId, planOrigin, null);
+  const held = sharedAudience(turnAudience);
+  if (!held) return executeToolCallFor(toolName, params, orgId, _userId, conversationId, agentEmployeeId, planOrigin, null, turnAudience);
   if (!SHARED_CONVERSATION_TOOLS.has(toolName)) {
     return { result: { error: SHARED_CONVERSATION_REFUSAL, code: SHARED_CONVERSATION_READ_UNAVAILABLE }, citations: [], sharedConversationRefused: true };
   }
-  const response = await executeToolCallFor(toolName, params, orgId, _userId, conversationId, agentEmployeeId, planOrigin, held);
+  const response = await executeToolCallFor(toolName, params, orgId, _userId, conversationId, agentEmployeeId, planOrigin, held, held);
+  // A document read is held by the documents rule (lib/document-audience.ts:
+  // shown only when every reader can open the document), which reports what
+  // it held back. That is the signal: the asker's own read is not run again.
+  // Review C1: the signal is explicit, so what leaves no withheld reference
+  // counts too (read_canvas's room check, a drive name taken out).
+  if (DOCUMENT_HELD_READS.has(toolName)) return response.withheld || response.withheldDocuments?.length ? { ...response, withheld: true } : response;
   if (!AUDIENCE_HELD_READS.has(toolName)) return response;
   // Did the readers' check leave anything out? The asker's own read is run
   // only to compare: its result never leaves this function.
   let withheld = false;
   try {
-    const asker = await executeToolCallFor(toolName, params, orgId, _userId, conversationId, agentEmployeeId, planOrigin, null);
+    const asker = await executeToolCallFor(toolName, params, orgId, _userId, conversationId, agentEmployeeId, planOrigin, null, turnAudience);
     withheld = JSON.stringify(asker.result) !== JSON.stringify(response.result);
   } catch {
     withheld = false;
   }
   return withheld ? { ...response, withheld: true } : response;
 }
+
+/**
+ * `withheld` here: the read held something back from the readers (a document
+ * read's explicit left-out signal, review C1); `withheldDocuments` lists the
+ * document and drive references it withheld.
+ */
+type ToolCallResponse = { result: any; citations: Citation[]; withheld?: boolean; withheldDocuments?: WithheldRef[]; shown?: DocumentRef[] };
 
 async function executeToolCallFor(
   toolName: string,
@@ -175,9 +203,27 @@ async function executeToolCallFor(
   planOrigin: { sourceMessageId?: string; createdVia?: 'api' } | undefined,
   /** The readers of a shared conversation, or null: every read below is held to them. */
   audience: DeftyAudience | null,
-): Promise<{ result: any; citations: Citation[] }> {
+  /**
+   * The readers the document tools hold their results to (#629 merge, M-R1:
+   * the same readers as every other read). The turn's audience for Defty,
+   * shared or not; null for a run that isn't Defty's, whose document results
+   * are still held, to the readers worked out by deftyConversationAudience.
+   */
+  documentAudience: DeftyAudience | null,
+): Promise<ToolCallResponse> {
   const policyError = await agentToolPolicyError(orgId, agentEmployeeId, toolName);
   if (policyError) return { result: { error: policyError }, citations: [] };
+
+  // A document tool's response, held to the conversation's readers before the
+  // model sees it (lib/document-audience.ts): what not every reader can open
+  // comes back as `{ id, withheld: true }` and is listed in `withheldDocuments`;
+  // `withheld` is set when the hold took anything out (review C1).
+  const holdDocuments = async (response: { result: any; citations: Citation[] }): Promise<ToolCallResponse> => {
+    const { withheld, leftOut, ...held } = await holdDocumentToolResponse({
+      orgId, askerId: _userId, conversationId, toolName, response, audience: documentAudience,
+    });
+    return { ...held, withheldDocuments: withheld, ...(leftOut ? { withheld: true } : {}) };
+  };
 
   const {AGENT_TOOLS,CALENDAR_READ_TOOLS}=await import('./agent-tools.js');
   if (!AGENT_TOOLS.some(tool=>tool.name===toolName) && !CALENDAR_READ_TOOLS.some(tool=>tool.name===toolName)) {
@@ -2574,9 +2620,10 @@ async function executeToolCallFor(
         conditions.push(eq(agentActions.agent_employee_id, employee_id));
       }
 
-      const actions = await db
+      const rows = await db
         .select({
           id: agentActions.id,
+          user_id: agentActions.user_id,
           action: agentActions.action,
           params: agentActions.params,
           approval_status: agentActions.approval_status,
@@ -2591,8 +2638,16 @@ async function executeToolCallFor(
         .from(agentActions)
         .where(and(...conditions))
         .orderBy(desc(agentActions.created_at))
-        .limit(maxResults)
-        .then((rows) => rows.map(redactActionContent));
+        .limit(maxResults);
+      // M7 fix round 4: the result reaches the person reading (and the model
+      // repeats it), so a document draft's text is there only for the person
+      // who asked for it; an owner or admin reading others' actions gets its size.
+      // D-003 last, so it always wins: content from rooms or targets the
+      // reader can't read is redacted (redactActionContent).
+      const actions = rows.map((row) => {
+        const { user_id: _requester, ...shown } = redactActionContent(documentTextParamsForViewer(row, _userId));
+        return shown;
+      });
 
       return {
         result: {
@@ -2672,10 +2727,16 @@ async function executeToolCallFor(
     }
 
     // B06/C12: advertised read tools that previously fell through to
-    // "Unknown tool". Each read answers with the asker's visibility: a canvas
-    // only for a room the asker belongs to, notes only when owned, shared,
-    // org-visible, or space-visible in a room the asker belongs to.
+    // "Unknown tool". Notes and canvases are documents now (F15,
+    // lib/legacy-notes.ts): each read answers with the asker's access to the
+    // document (lib/document-access.ts), and a canvas only for a room the
+    // asker belongs to. Content comes back as Markdown.
+    // In a shared conversation each of these is held to its audience, as the
+    // document tools are (lib/document-audience.ts).
     case 'read_canvas': {
+      // M7: an alias of read_document now (lib/legacy-notes.ts). Its pair
+      // write_canvas is retired: executeToolCall answers it before any read.
+      logDeprecatedNoteTool('read_canvas');
       await requireActiveOrgMembership(orgId, _userId);
       const spaceName = typeof params.space_name === 'string' ? params.space_name : '';
       if (!spaceName.trim()) return { result: { error: 'space_name is required', code: 'SPACE_REQUIRED' }, citations: [] };
@@ -2685,81 +2746,60 @@ async function executeToolCallFor(
         return { result: { error: resolvedRoom.error, code: resolvedRoom.code }, citations: [] };
       }
       const room = resolvedRoom.room;
-      // A canvas is read by the people who can read its room.
+      // #629: in a shared conversation, a room not every reader can read is
+      // not named (the "no canvas" answer below names it). The canvas itself
+      // is a document, held by the documents rule like the others. The asker
+      // can read this room, so its canvas was held back: say so (review C1).
       if (audience && !(await roomReadableByAudience(audience, room.id))) {
-        return { result: { error: 'Readable room not found.', code: 'SPACE_NOT_FOUND' }, citations: [] };
+        return { result: { error: 'Readable room not found.', code: 'SPACE_NOT_FOUND' }, citations: [], withheld: true };
       }
-      const [canvas] = await db
-        .select({ id: canvases.id, title: canvases.title, content: canvases.content, updated_at: canvases.updated_at })
-        .from(canvases)
-        .where(and(eq(canvases.space_id, room.id), eq(canvases.org_id, orgId)))
-        .limit(1);
+      const canvas = await readCanvasDocument(orgId, _userId, room.id);
       if (!canvas) return { result: { space: room.name, canvas: null, exists: false }, citations: [] };
-      return {
+      return holdDocuments({
         result: { space: room.name, canvas, exists: true },
-        citations: [{ type: 'canvas', id: canvas.id, title: `${room.name} canvas`.slice(0, 80) }],
-      };
+        citations: [{ type: 'document', id: canvas.id, title: `${room.name} canvas`.slice(0, 80), url: canvas.url }],
+      });
     }
 
     case 'search_notes': {
+      logDeprecatedNoteTool('search_notes');
       await requireActiveOrgMembership(orgId, _userId);
       const query = typeof params.query === 'string' ? params.query.trim() : '';
       if (!query) return { result: { error: 'query is required', code: 'QUERY_REQUIRED' }, citations: [] };
       const scope = ['mine', 'org', 'all'].includes(params.scope) ? params.scope : 'all';
       const limit = Math.min(Math.max(Number(params.limit) || 10, 1), 50);
-      const pattern = `%${escapeSearchLike(query.slice(0, 200))}%`;
-      const rows = await db
-        .select({
-          id: notes.id,
-          title: notes.title,
-          visibility: notes.visibility,
-          updated_at: notes.updated_at,
-          snippet: sql<string>`substring(coalesce(${notes.content}, '') from 1 for 240)`,
-        })
-        .from(notes)
-        .where(and(
-          eq(notes.org_id, orgId),
-          eq(notes.is_deleted, false),
-          visibleNoteCondition(_userId),
-          ...(audience ? [noteVisibleToAudienceSql(audience)] : []),
-          scope === 'mine' ? eq(notes.user_id, _userId) : scope === 'org' ? eq(notes.visibility, 'org') : undefined,
-          or(ilike(notes.title, pattern), sql`coalesce(${notes.content}, '') ILIKE ${pattern}`),
-        ))
-        .orderBy(desc(notes.updated_at))
-        .limit(limit);
-      return {
+      const rows = await searchNoteDocuments({ orgId, userId: _userId, query: query.slice(0, 200), scope, limit });
+      return holdDocuments({
         result: { notes: rows, count: rows.length },
-        citations: rows.map((row) => ({ type: 'note', id: row.id, title: (row.title || 'Untitled note').slice(0, 80) })),
-      };
+        citations: rows.map((row) => ({ type: 'document', id: row.id, title: (row.title || 'Untitled').slice(0, 80), url: row.url })),
+      });
     }
 
     case 'read_note': {
+      logDeprecatedNoteTool('read_note');
       await requireActiveOrgMembership(orgId, _userId);
       const noteId = typeof params.note_id === 'string' ? params.note_id : '';
       if (!noteId) return { result: { error: 'note_id is required', code: 'NOTE_REQUIRED' }, citations: [] };
-      const [row] = await db
-        .select({ id: notes.id, title: notes.title, content: notes.content, visibility: notes.visibility, updated_at: notes.updated_at })
-        .from(notes)
-        .where(and(
-          eq(notes.id, noteId),
-          eq(notes.org_id, orgId),
-          eq(notes.is_deleted, false),
-          visibleNoteCondition(_userId),
-          ...(audience ? [noteVisibleToAudienceSql(audience)] : []),
-        ))
-        .limit(1);
+      const row = await readNoteDocument(orgId, _userId, noteId);
       if (!row) return { result: { error: 'Note not found or not visible to caller', code: 'NOTE_NOT_FOUND' }, citations: [] };
-      return {
-        result: { id: row.id, title: row.title, content: row.content ?? '', visibility: row.visibility, updated_at: row.updated_at },
-        citations: [{ type: 'note', id: row.id, title: (row.title || 'Untitled note').slice(0, 80) }],
-      };
+      return holdDocuments({
+        result: { id: row.id, document_id: row.id, title: row.title, content: row.content, content_format: row.content_format,
+          updated_at: row.updated_at, url: row.url },
+        citations: [{ type: 'document', id: row.id, title: (row.title || 'Untitled').slice(0, 80), url: row.url }],
+      });
     }
+
+    // Documents (M3): read with the asker's access (lib/agent-document-tools.ts),
+    // then held to a shared conversation's audience (lib/document-audience.ts).
+    case 'search_documents':
+    case 'read_document':
+    case 'list_drive':
+      return holdDocuments(await runDocumentReadTool(toolName, params, orgId, _userId));
+
+    case 'read_sheet_range':
+      return holdDocuments(await readSheetRangeForAgent(orgId, _userId, params));
 
     default:
       return { result: { error: `Unknown tool: ${toolName}` }, citations: [] };
   }
-}
-
-function escapeSearchLike(value: string): string {
-  return value.replace(/[\\%_]/g, '\\$&');
 }
