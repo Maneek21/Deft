@@ -40,6 +40,7 @@ const publicRoom = randomUUID(), privateRoom = randomUUID(), groupDm = randomUUI
 const humanDm = randomUUID(), agentRoom = randomUUID(), secretRoom = randomUUID();
 const secretMessage = `zqsecretmsg${run}`;
 const privateNote = randomUUID();
+const ownerDrive = randomUUID();
 const noteCanary = `zqnote${run}`;
 const wikiCanary = `zqwiki${run}`;
 /** The fixed line Defty adds when it held something back. */
@@ -105,8 +106,16 @@ before(async () => {
 
   await q(`INSERT INTO messages (id, org_id, space_id, user_id, content) VALUES (gen_random_uuid()::text, $1, $2, $3, $4)`,
     [org, secretRoom, owner, `The ${secretMessage} plan zq${run}`]);
-  await q(`INSERT INTO notes (id, org_id, user_id, title, content, visibility) VALUES ($1, $2, $3, $4, $5, 'private')`,
-    [privateNote, org, owner, `Owner note zq${run}`, noteCanary]);
+  // On the drives branch notes are documents (F15, the #629 merge): the owner's
+  // private note is a document in their own My drive, which nobody else opens.
+  await q(`INSERT INTO drives (id, org_id, name, kind, owner_user_id, created_by) VALUES ($1, $2, 'My drive', 'personal', $3, $3)`,
+    [ownerDrive, org, owner]);
+  await q(`INSERT INTO drive_members (id, org_id, drive_id, principal_type, principal_id, role, added_by)
+    VALUES (gen_random_uuid()::text, $1, $2, 'user', $3, 'full', $3)`, [org, ownerDrive, owner]);
+  const noteJson = JSON.stringify({ type: 'doc', content: [{ type: 'paragraph', attrs: { id: `zq-note-${run}` }, content: [{ type: 'text', text: noteCanary }] }] });
+  await q(`INSERT INTO documents (id, org_id, drive_id, title, content_json, content_text, size_bytes, created_by)
+    VALUES ($1, $2, $3, $4, $5::jsonb, $6, $7, $8)`,
+  [privateNote, org, ownerDrive, `Owner note zq${run}`, noteJson, noteCanary, Buffer.byteLength(noteJson), owner]);
   await q(`INSERT INTO wiki_pages (id, org_id, scope, user_id, type, title, slug, content)
     VALUES (gen_random_uuid()::text, $1, 'user', $2, 'concept', $3, $4, $5)`,
   [org, owner, `Owner wiki zq${run}`, `owner-wiki-${run}`, `The owner's plan is ${wikiCanary}.`]);
@@ -119,7 +128,9 @@ after(async () => {
     await q('DELETE FROM agent_actions WHERE org_id = $1', [org]);
     await q('DELETE FROM messages WHERE org_id = $1', [org]);
     await q('DELETE FROM wiki_pages WHERE org_id = $1', [org]);
-    await q('DELETE FROM notes WHERE org_id = $1', [org]);
+    await q('DELETE FROM documents WHERE org_id = $1', [org]);
+    await q('DELETE FROM drive_members WHERE org_id = $1', [org]);
+    await q('DELETE FROM drives WHERE org_id = $1', [org]);
     await q('DELETE FROM tasks WHERE org_id = $1', [org]);
     await q('DELETE FROM project_spaces WHERE project_id IN (SELECT id FROM projects WHERE org_id = $1)', [org]);
     await q('DELETE FROM projects WHERE org_id = $1', [org]);
@@ -357,8 +368,12 @@ describe('FIX158 Defty answers to its audience', { skip: !url }, () => {
     assert.ok(text(dmMessages).includes(secretMessage), 'in the asker\'s own DM it is found');
     const notes = await tool('search_notes', { query: noteCanary }, publicRoom);
     assert.ok(!text(notes).includes(noteCanary), 'the asker\'s private note is held back');
+    // The documents rule holds it (the #629 merge): a reference, and the left-out signal.
+    assert.deepEqual((notes.result as any).notes, [{ id: privateNote, withheld: true }]);
+    assert.equal(notes.withheld, true);
     const note = await tool('read_note', { note_id: privateNote }, publicRoom);
     assert.ok(!text(note).includes(noteCanary));
+    assert.equal(note.withheld, true);
     const wiki = await tool('wiki_search', { query: wikiCanary }, publicRoom);
     assert.ok(!text(wiki).includes(wikiCanary), 'the asker\'s own wiki page is held back');
     const dmNote = await tool('read_note', { note_id: privateNote }, deftyDm);

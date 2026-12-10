@@ -1,15 +1,18 @@
 import { z } from 'zod';
 import { ResourceOpaqueIdSchema, TaskResourceRefV1Schema } from './resources';
-import { PersonResourceRefV2Schema, WikiPageResourceRefV2Schema } from './resources-v2';
+import { DocumentResourceRefV2Schema, PersonResourceRefV2Schema, WikiPageResourceRefV2Schema } from './resources-v2';
 
 export const NativeMentionRefSchema = z.union([
-  PersonResourceRefV2Schema, TaskResourceRefV1Schema, WikiPageResourceRefV2Schema,
+  PersonResourceRefV2Schema, TaskResourceRefV1Schema, WikiPageResourceRefV2Schema, DocumentResourceRefV2Schema,
 ]);
 export type NativeMentionRef = z.infer<typeof NativeMentionRefSchema>;
-export const NativeMentionKindSchema = z.enum(['person', 'task', 'wiki_page']);
+export const NativeMentionKindSchema = z.enum(['person', 'task', 'wiki_page', 'document']);
 export type NativeMentionKind = z.infer<typeof NativeMentionKindSchema>;
 export const NativeMentionSourceSchema = z.strictObject({
-  kind: z.enum(['message', 'task', 'task_comment', 'wiki_page']),
+  // A document's body is a source (drives S3). `document_comment` is accepted
+  // but never recorded or visible: comment mentions are told by
+  // lib/document-comments.ts, and every check fails closed for it.
+  kind: z.enum(['message', 'task', 'task_comment', 'wiki_page', 'document', 'document_comment']),
   id: ResourceOpaqueIdSchema,
 });
 export type NativeMentionSource = z.infer<typeof NativeMentionSourceSchema>;
@@ -23,7 +26,7 @@ export function nativeMentionRef(kind: NativeMentionKind, id: string): NativeMen
   return NativeMentionRefSchema.parse({
     schema_version: kind === 'task' ? 'deft.resource_ref.v1' : 'deft.resource_ref.v2',
     provider: { kind: 'core', provider_instance_id:
-      kind === 'person' ? 'people' : kind === 'task' ? 'tasks' : 'wiki_pages' },
+      kind === 'person' ? 'people' : kind === 'task' ? 'tasks' : kind === 'document' ? 'documents' : 'wiki_pages' },
     resource_type: kind, resource_id: id,
   });
 }
@@ -39,12 +42,12 @@ export function nativeMentionToken(ref: NativeMentionRef): string {
 }
 
 export function nativeMentionPlaceholder(kind: NativeMentionKind): string {
-  return kind === 'person' ? '@Person' : kind === 'task' ? '@Task' : '@Wiki';
+  return kind === 'person' ? '@Person' : kind === 'task' ? '@Task' : kind === 'document' ? '@Document' : '@Wiki';
 }
 
 type ContentRange = { start: number; end: number };
 type HtmlPart = ContentRange & { name: string; closing: boolean; comment: boolean; complete: boolean; bodyStart: number };
-const NATIVE_TOKEN_PATTERN = /\[\[deft:(person|task|wiki_page):([A-Za-z0-9][A-Za-z0-9._:-]{0,255})\]\]/g;
+const NATIVE_TOKEN_PATTERN = /\[\[deft:(person|task|wiki_page|document):([A-Za-z0-9][A-Za-z0-9._:-]{0,255})\]\]/g;
 const LITERAL_TAGS = new Set(['pre', 'code', 'blockquote', 'script', 'style', 'textarea']);
 
 function applyContentRanges(content: string, ranges: ContentRange[], mask: boolean): string {
@@ -255,7 +258,7 @@ export function stripNativeMentionAtoms(content: string): string {
   if (nativeDepth) ranges.push({ start: nativeStart, end: content.length });
   let tokenStart: number | null = null;
   for (let i = 0; i < content.length; i++) {
-    if (tokenStart === null && ['person', 'task', 'wiki_page'].some(kind => content.startsWith('[[deft:' + kind + ':', i))) {
+    if (tokenStart === null && ['person', 'task', 'wiki_page', 'document'].some(kind => content.startsWith('[[deft:' + kind + ':', i))) {
       tokenStart = i;
     } else if (tokenStart !== null && content.startsWith(']]', i)) {
       ranges.push({ start: tokenStart, end: i + 2 }); tokenStart = null; i++;

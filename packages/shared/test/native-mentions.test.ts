@@ -1,12 +1,12 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import {
-  extractNativeMentions, nativeMentionRef, nativeMentionToken, nativeMentionTokensToHtml,
+  extractNativeMentions, nativeMentionPlaceholder, nativeMentionRef, nativeMentionToken, nativeMentionTokensToHtml,
   NativeMentionRefSchema, NativeMentionSourceSchema, stripNativeMentionAtoms,
 } from '../src/native-mentions.js';
 
-test('source scope is limited to chat, tasks and knowledge while notes and calendar are excluded', () => {
-  for (const kind of ['message', 'task', 'task_comment', 'wiki_page']) {
+test('source scope is limited to chat, tasks, knowledge and documents while notes and calendar are excluded', () => {
+  for (const kind of ['message', 'task', 'task_comment', 'wiki_page', 'document', 'document_comment']) {
     assert(NativeMentionSourceSchema.safeParse({ kind, id: 'source-1' }).success);
   }
   for (const kind of ['note', 'calendar', 'calendar_event', 'canvas']) {
@@ -104,4 +104,22 @@ test('large adversarial delimiter and malformed-atom inputs do not cause parser 
     stripNativeMentionAtoms(input);
   }
   assert(performance.now() - start < 10_000, 'Adversarial inputs must finish within the conservative CI budget');
+});
+
+test('documents are a native mention kind with a v2 core identity, a token and a placeholder (drives S3)', () => {
+  const doc = nativeMentionRef('document', 'doc-1');
+  assert.deepEqual(doc, {
+    schema_version: 'deft.resource_ref.v2', provider: { kind: 'core', provider_instance_id: 'documents' },
+    resource_type: 'document', resource_id: 'doc-1',
+  });
+  assert.equal(nativeMentionToken(doc), '[[deft:document:doc-1]]');
+  assert.equal(nativeMentionPlaceholder('document'), '@Document');
+  const person = nativeMentionRef('person', 'user-1');
+  assert.deepEqual(extractNativeMentions(`See ${nativeMentionToken(doc)} and <span data-deft-ref-kind="document" data-deft-ref-id="doc-2">@Document</span> ${nativeMentionToken(person)}`),
+    [doc, person, nativeMentionRef('document', 'doc-2')]);
+  assert.deepEqual(extractNativeMentions(nativeMentionTokensToHtml(nativeMentionToken(doc))), [doc]);
+  assert.deepEqual(extractNativeMentions('`[[deft:document:doc-1]]`'), [], 'a literal document token is not a mention');
+  assert.equal(stripNativeMentionAtoms('[[deft:document:doc-1]] keep'), ' keep');
+  // A document identity never borrows another provider.
+  assert.equal(NativeMentionRefSchema.safeParse({ ...doc, provider: { kind: 'core', provider_instance_id: 'wiki_pages' } }).success, false);
 });
