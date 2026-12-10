@@ -102,6 +102,10 @@ const WEBHOOK_LIMIT_PER_MINUTE = positiveIntFromEnv(
   'DEFT_WEBHOOK_RATE_LIMIT_PER_MINUTE',
   isProduction ? 60 : 600,
 );
+const ICS_LIMIT_PER_MINUTE = positiveIntFromEnv(
+  'DEFT_ICS_RATE_LIMIT_PER_MINUTE',
+  isProduction ? 60 : 600,
+);
 const OAUTH_PUBLIC_LIMITS = resolveOAuthPublicRateLimits();
 
 // General limiters use the same trusted-peer policy as invites.
@@ -272,6 +276,20 @@ export const webhookLimiter = withAuditBypass(rateLimiter({
   handler: (c) => c.json({
     error: 'Webhook rate limit hit.',
     code: 'WEBHOOK_RATE_LIMITED',
+  }, 429),
+}));
+
+// Per-IP for calendar feed and ICS routes. Public /api/ics/feed/:token
+// requests run before authMiddleware and defaultLimiter, so apply a
+// trusted-peer IP budget here.
+export const icsLimiter = withAuditBypass(rateLimiter({
+  windowMs: 60 * 1000,
+  limit: ICS_LIMIT_PER_MINUTE,
+  standardHeaders: 'draft-7',
+  keyGenerator: ipKey,
+  handler: (c) => c.json({
+    error: 'Calendar feed rate limit hit. Retry shortly.',
+    code: 'ICS_RATE_LIMITED',
   }, 429),
 }));
 
