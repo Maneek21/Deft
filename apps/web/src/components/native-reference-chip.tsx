@@ -2,10 +2,23 @@
 import { useEffect, useMemo, useState } from 'react';
 import { createPortal } from 'react-dom';
 import Link from 'next/link';
+import { FileText } from 'lucide-react';
 import { nativeMentionRef, type NativeMentionKind } from '@deft/shared';
 import { resolveNativeReference, nativeMentionSessionKey, type NativeProjection } from '@/lib/native-mentions';
 import { UserProfileCard } from './user-profile-card';
 import { useChatContext } from '@/lib/chat-context';
+
+/**
+ * Where a chip links. A document (drives S3) always opens at /d/<id>, and
+ * only once the resolver has said the viewer can open it: its title comes
+ * from that answer (POST /api/native-mentions/resolve, F3), so someone who
+ * can't open it sees "Unavailable reference", never the title.
+ */
+export function nativeChipHref(kind: NativeMentionKind, id: string, item: NativeProjection | null): string | null {
+  if (!item || item.state !== 'available') return null;
+  if (kind === 'document') return `/d/${encodeURIComponent(id)}`;
+  return item.href ?? null;
+}
 
 export function NativeReferenceChip({ kind, id }: { kind: NativeMentionKind; id: string }) {
   const ref = useMemo(() => nativeMentionRef(kind, id), [kind, id]);
@@ -27,7 +40,10 @@ export function NativeReferenceChip({ kind, id }: { kind: NativeMentionKind; id:
   const style = { background: 'var(--surface-container-high)', color: 'var(--text-primary)' };
   if (!item) return <span className={css} style={style}>@…</span>;
   if (item.state !== 'available') return <span className={css} style={style}>Unavailable reference</span>;
-  if (item.href) return <Link className={css} style={style} href={item.href}>@{item.label}</Link>;
+  const href = nativeChipHref(kind, id, item);
+  if (kind === 'document' && href) return <Link className={`${css} gap-1`} style={style} href={href}>
+    <FileText size={13} aria-hidden="true" className="shrink-0 text-[var(--muted)]" />{item.label}</Link>;
+  if (href) return <Link className={css} style={style} href={href}>@{item.label}</Link>;
   return <span className={css} style={style}>
     <button type="button" onClick={e => setAnchor(e.currentTarget.getBoundingClientRect())}>@{item.label}</button>
     {item.group === 'Agents' && <button type="button" className="ml-1 text-xs opacity-70"
