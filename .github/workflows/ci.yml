@@ -556,8 +556,8 @@ jobs:
           include-hidden-files: true
           if-no-files-found: warn
 
-  # Production's default is DEFT_SHEETS_ENABLED=false, and the shards above run with NODE_ENV=test, where the switch
-  # is on. This job runs the document, access, comment, mention, notice, search and attention tests again with the
+  # DEFT_SHEETS_ENABLED is on unless a server sets it to 'false' (the off switch), and the shards above run with it
+  # unset, so on. This job runs the document, access, comment, mention, notice, search and attention tests again with the
   # switch off, so the access rule's Sheets-off condition (lib/document-access-sql.ts) is exercised on every change.
   # Left out on purpose, because they make spreadsheets and so need the switch on: sheets-access-http-db,
   # sheets-agents-csv-http-db, sheets-collab-http-db, sheets-comments-history-search-db, sheets-sort-db, sheets-flag
