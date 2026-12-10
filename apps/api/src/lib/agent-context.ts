@@ -33,7 +33,8 @@ import {
 } from '@deft/db/schema';
 import { getMCPToolsForAgent, parseMCPToolName } from './mcp-tools.js';
 import { isDestructiveAction } from './agent-approval.js';
-import { visibleWikiPageCondition } from './wiki-visibility.js';
+import { resolveVisibleWikiSlugs, visibleWikiPageCondition } from './wiki-visibility.js';
+import { GUEST_ORG_MEMORY_CODE, GUEST_ORG_MEMORY_ERROR, isGuestMember } from './guest-org-memory.js';
 import { logDeprecatedNoteTool, readCanvasDocument, readNoteDocument, searchNoteDocuments, WRITE_CANVAS_RETIRED_ERROR } from './legacy-notes.js';
 import { runDocumentReadTool } from './agent-document-tools.js';
 import { readSheetRangeForAgent } from './sheet-agent-tools.js';
@@ -75,7 +76,7 @@ import {
   executeAppActionOperation,
 } from './app-action-operations.js';
 import { buildNativeAppActionActor } from './agent-app-action-actor.js';
-import { resolveNativeWikiReader, readNativeWiki, searchNativeWiki } from './native-wiki-owner.js';
+import { resolveNativeWikiReader, readNativeWiki, searchNativeWiki, writableNativeWikiPageCondition } from './native-wiki-owner.js';
 import { liveHumanCalendarEventCondition, liveEmployeeCalendarEventCondition } from './calendar-event-visibility.js';
 import { deftyMessageCitation } from './defty-message-source.js';
 import { documentTextParamsForViewer } from './document-draft-params.js';
@@ -2389,17 +2390,33 @@ async function executeToolCallFor(
     }
 
     case 'wiki_write': {
+      if (!params || typeof params !== 'object' || Array.isArray(params)) return { result: { error: 'Invalid action target' }, citations: [] };
       const { slug: existingSlug, title, content, type: pageType, summary, related_slugs } = params;
+      const optionalText = (v: unknown) => v === undefined || v === null || typeof v === 'string';
+      if (![existingSlug, title, content, pageType, summary].every(optionalText) || !(related_slugs === undefined
+        || related_slugs === null || (Array.isArray(related_slugs) && related_slugs.every((s) => typeof s === 'string')))) {
+        return { result: { error: 'Invalid action target' }, citations: [] };
+      }
+      const relatedSlugs: string[] = related_slugs ?? [];
+      const notFound = (slug: string) => ({ result: { error: `Wiki page "${slug}" not found` }, citations: [] });
+      const reader = await resolveNativeWikiReader({ orgId, userId: _userId, agentEmployeeId, conversationId, audience });
+      const writable = reader ? writableNativeWikiPageCondition(reader) : undefined;
 
       if (existingSlug) {
         // UPDATE existing page
+        if (!reader) return notFound(existingSlug);
         const [existing] = await db.select()
           .from(wikiPages)
-          .where(and(eq(wikiPages.org_id, orgId), eq(wikiPages.slug, existingSlug), eq(wikiPages.is_deleted, false)))
+          .where(and(eq(wikiPages.org_id, orgId), eq(wikiPages.slug, existingSlug), eq(wikiPages.is_deleted, false), writable))
           .limit(1);
 
         if (!existing) {
           return { result: { error: `Wiki page "${existingSlug}" not found` }, citations: [] };
+        }
+        const precheck = await resolveVisibleWikiSlugs(db, orgId, writable, relatedSlugs);
+        if ('notFoundSlug' in precheck) return notFound(precheck.notFoundSlug);
+        if (existing.scope === 'org' && await isGuestMember(orgId, reader.subjectUserId)) {
+          return { result: { error: GUEST_ORG_MEMORY_ERROR, code: GUEST_ORG_MEMORY_CODE }, citations: [] };
         }
 
         const updates: Record<string, any> = {};
@@ -2412,36 +2429,32 @@ async function executeToolCallFor(
           updates.version = existing.version + 1;
         }
 
-        if (Object.keys(updates).length > 0) {
-          await db.update(wikiPages).set(updates).where(eq(wikiPages.id, existing.id));
-        }
-
-        // Update links
-        if (related_slugs && related_slugs.length > 0) {
-          await db.delete(wikiLinks).where(eq(wikiLinks.source_page_id, existing.id));
-          const targets = await db.select({ id: wikiPages.id })
-            .from(wikiPages)
-            .where(and(eq(wikiPages.org_id, orgId), inArray(wikiPages.slug, related_slugs)));
-          for (const t of targets) {
-            if (t.id !== existing.id) {
-              await db.insert(wikiLinks).values({ org_id: orgId, source_page_id: existing.id, target_page_id: t.id }).onConflictDoNothing();
+        const outcome = await db.transaction(async (tx) => {
+          const linked = await resolveVisibleWikiSlugs(tx, orgId, writable, relatedSlugs);
+          if ('notFoundSlug' in linked) return linked;
+          if (Object.keys(updates).length > 0) await tx.update(wikiPages).set(updates).where(eq(wikiPages.id, existing.id));
+          if (relatedSlugs.length > 0) {
+            await tx.delete(wikiLinks).where(eq(wikiLinks.source_page_id, existing.id));
+            for (const id of linked.ids.filter((id) => id !== existing.id)) {
+              await tx.insert(wikiLinks).values({ org_id: orgId, source_page_id: existing.id, target_page_id: id }).onConflictDoNothing();
             }
           }
-        }
-
-        await db.insert(wikiOpsLog).values({
-          org_id: orgId,
-          operation: 'update',
-          page_id: existing.id,
-          details: { updated_fields: Object.keys(updates), by_agent: true },
-          performed_by: _userId,
+          await tx.insert(wikiOpsLog).values({ org_id: orgId, operation: 'update', page_id: existing.id,
+            details: { updated_fields: Object.keys(updates), by_agent: true }, performed_by: reader.subjectUserId });
+          return linked;
         });
-
+        if ('notFoundSlug' in outcome) return notFound(outcome.notFoundSlug);
         return { result: { success: true, slug: existingSlug, action: 'updated' }, citations: [] };
       } else {
-        // CREATE new page
         if (!title || !content || !pageType) {
           return { result: { error: 'title, content, and type are required to create a wiki page' }, citations: [] };
+        }
+        if (relatedSlugs.length > 0 && !reader) return notFound(relatedSlugs[0]!);
+        const precheck = await resolveVisibleWikiSlugs(db, orgId, writable, relatedSlugs);
+        if ('notFoundSlug' in precheck) return notFound(precheck.notFoundSlug);
+        if (!reader) return { result: { error: 'Active workspace membership is required to write wiki pages' }, citations: [] };
+        if (await isGuestMember(orgId, reader.subjectUserId)) {
+          return { result: { error: GUEST_ORG_MEMORY_ERROR, code: GUEST_ORG_MEMORY_CODE }, citations: [] };
         }
 
         let slug = title.toLowerCase()
@@ -2451,62 +2464,40 @@ async function executeToolCallFor(
           .replace(/^-|-$/g, '')
           .slice(0, 80);
 
-        // Ensure unique
-        const [dup] = await db.select({ id: wikiPages.id })
-          .from(wikiPages)
-          .where(and(eq(wikiPages.org_id, orgId), eq(wikiPages.slug, slug)))
-          .limit(1);
-        if (dup) slug = `${slug}-${Date.now().toString(36)}`;
-
-        const [page] = await db.insert(wikiPages).values({
-          org_id: orgId,
-          scope: 'org',
-          type: pageType,
-          title,
-          slug,
-          summary: summary || null,
-          content,
-          confidence: 1.0,
-        }).returning();
-
-        // Create links
-        if (related_slugs && related_slugs.length > 0) {
-          const targets = await db.select({ id: wikiPages.id })
-            .from(wikiPages)
-            .where(and(eq(wikiPages.org_id, orgId), inArray(wikiPages.slug, related_slugs)));
-          for (const t of targets) {
-            if (t.id !== page!.id) {
-              await db.insert(wikiLinks).values({ org_id: orgId, source_page_id: page!.id, target_page_id: t.id }).onConflictDoNothing();
-            }
+        const created = await db.transaction(async (tx) => {
+          const linked = await resolveVisibleWikiSlugs(tx, orgId, writable, relatedSlugs);
+          if ('notFoundSlug' in linked) return linked;
+          const [dup] = await tx.select({ id: wikiPages.id }).from(wikiPages)
+            .where(and(eq(wikiPages.org_id, orgId), eq(wikiPages.slug, slug))).limit(1);
+          if (dup) slug = `${slug}-${Date.now().toString(36)}`;
+          const [page] = await tx.insert(wikiPages).values({ org_id: orgId, scope: 'org', type: pageType, title, slug,
+            summary: summary || null, content, confidence: 1.0 }).returning();
+          for (const id of linked.ids.filter((id) => id !== page!.id)) {
+            await tx.insert(wikiLinks).values({ org_id: orgId, source_page_id: page!.id, target_page_id: id }).onConflictDoNothing();
           }
-        }
-
-        await db.insert(wikiOpsLog).values({
-          org_id: orgId,
-          operation: 'create',
-          page_id: page!.id,
-          details: { title, type: pageType, by_agent: true },
-          performed_by: _userId,
+          await tx.insert(wikiOpsLog).values({ org_id: orgId, operation: 'create', page_id: page!.id,
+            details: { title, type: pageType, by_agent: true }, performed_by: reader.subjectUserId });
+          return linked;
         });
-
+        if ('notFoundSlug' in created) return notFound(created.notFoundSlug);
         return { result: { success: true, slug, action: 'created' }, citations: [] };
       }
     }
 
     case 'wiki_suggest_update': {
+      if (!params || typeof params !== 'object' || Array.isArray(params)) return { result: { error: 'Invalid action target' }, citations: [] };
       const { slug, suggested_content, reason } = params as { slug: string; suggested_content: string; reason: string };
-
-      if (!slug || !suggested_content || !reason) {
-        return { result: { error: 'slug, suggested_content, and reason are required' }, citations: [] };
-      }
+      if (![slug, suggested_content, reason].every((v) => v == null || typeof v === 'string')) return { result: { error: 'Invalid action target' }, citations: [] };
+      if (!slug || !suggested_content || !reason) return { result: { error: 'slug, suggested_content, and reason are required' }, citations: [] };
 
       // Verify page exists
-      const [page] = await db.select({ id: wikiPages.id, title: wikiPages.title })
+      const reader = await resolveNativeWikiReader({ orgId, userId: _userId, agentEmployeeId, conversationId, audience });
+      const [page] = reader ? await db.select({ id: wikiPages.id, title: wikiPages.title })
         .from(wikiPages)
-        .where(and(eq(wikiPages.org_id, orgId), eq(wikiPages.slug, slug), eq(wikiPages.is_deleted, false)))
-        .limit(1);
+        .where(and(eq(wikiPages.org_id, orgId), eq(wikiPages.slug, slug), eq(wikiPages.is_deleted, false), writableNativeWikiPageCondition(reader)))
+        .limit(1) : [];
 
-      if (!page) {
+      if (!page || !reader) {
         return { result: { error: `Wiki page "${slug}" not found` }, citations: [] };
       }
 
@@ -2516,7 +2507,7 @@ async function executeToolCallFor(
         operation: 'suggest_update',
         page_id: page.id,
         details: { suggested_content, reason, by_agent: true },
-        performed_by: _userId,
+        performed_by: reader.subjectUserId,
       });
 
       return {
