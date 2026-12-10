@@ -30,7 +30,7 @@ import {
 } from '@/lib/space-access';
 import { mutate as swrMutate } from 'swr';
 import { applyPresenceSnapshot, applyPresenceUpdate } from '@/lib/presence-state';
-import { ACTIVITY_EVENTS, CHAT_SHOWN_EVENT, createActivityFilter, createLiveReader, roomListHidden, shownFor } from '@/lib/chat-read-while-open';
+import { ACTIVITY_EVENTS, CHAT_LIST_SHOWN_EVENT, CHAT_SHOWN_EVENT, createActivityFilter, createLiveReader, roomListShown, shownFor } from '@/lib/chat-read-while-open';
 import { createDocumentAndOpen, openDirectMessage } from '@/lib/quick-actions';
 import { DocumentHistoryStack, normalizeDocumentPath } from '@/lib/document-history-nav';
 import { printCurrentDocument } from '@/lib/document-export';
@@ -373,31 +373,36 @@ export default function AppLayout({ children }: { children: React.ReactNode }) {
     const token = localStorage.getItem('deft-access-token');
     if (!token || !user?.id) return;
     const socket = getSocket(token);
-    // A room on its Docs tab is open but its messages are not on screen.
+    // The room being visited, and the chat really on screen: that room while
+    // its message list is shown (not its Docs tab, not a view without the room).
+    const roomOnPage = () => (window.location.pathname.startsWith('/chat') ? activeSpaceIdRef.current : null);
     const openChat = () => {
-      const spaceId = window.location.pathname.startsWith('/chat') ? activeSpaceIdRef.current : null;
-      return spaceId && !roomListHidden(spaceId) ? spaceId : null;
+      const spaceId = roomOnPage();
+      return spaceId && roomListShown(spaceId) ? spaceId : null;
     };
     const reader = createLiveReader((spaceId, through) => { void markSpaceRead(spaceId, through); }, () => document, openChat);
+    // Arrivals in the visited room are kept even while its list is hidden, and read once it is shown.
     const onMessage = (data: { id?: string; space_id?: string; user_id?: string; parent_id?: string | null; created_at?: string }) => {
       if (!data.id || !data.space_id || data.user_id === user.id || data.parent_id) return;
-      if (data.space_id === openChat()) reader.arrived(data.space_id, data.id, data.created_at);
+      if (data.space_id === roomOnPage()) reader.arrived(data.space_id, data.id, data.created_at);
     };
     const onShown = (event: Event) => {
       const shown = shownFor(event, 'room');
-      if (shown && shown.key === openChat()) reader.arrived(shown.key, shown.messageId, shown.createdAt);
+      if (shown && shown.key === roomOnPage()) reader.arrived(shown.key, shown.messageId, shown.createdAt);
     };
     const onReturn = () => reader.returned();
     const personActed = createActivityFilter();
     const onActivity = (event: Event) => { if (personActed(event as PointerEvent)) reader.interacted(); };
     socket.on('message:new', onMessage);
     window.addEventListener(CHAT_SHOWN_EVENT, onShown);
+    window.addEventListener(CHAT_LIST_SHOWN_EVENT, onReturn);
     document.addEventListener('visibilitychange', onReturn);
     window.addEventListener('focus', onReturn);
     for (const event of ACTIVITY_EVENTS) window.addEventListener(event, onActivity, { capture: true, passive: true });
     return () => {
       socket.off('message:new', onMessage);
       window.removeEventListener(CHAT_SHOWN_EVENT, onShown);
+      window.removeEventListener(CHAT_LIST_SHOWN_EVENT, onReturn);
       document.removeEventListener('visibilitychange', onReturn);
       window.removeEventListener('focus', onReturn);
       for (const event of ACTIVITY_EVENTS) window.removeEventListener(event, onActivity, { capture: true });
