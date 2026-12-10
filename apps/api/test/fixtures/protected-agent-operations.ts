@@ -38,6 +38,7 @@ export const PROTECTED_AGENT_ROUTES: Operation[] = [
   { route: `POST ${A}/:id/certification/check`, run: (t, call) => call('POST', `${A}/${t.employeeId}/certification/check`, {}) },
   { route: `POST ${A}/:id/certification/reset`, run: (t, call) => call('POST', `${A}/${t.employeeId}/certification/reset`, {}) },
   { route: `POST ${A}/:id/regenerate-token`, run: (t, call) => call('POST', `${A}/${t.employeeId}/regenerate-token`, { mcp_app_scopes: [], mcp_resource_scopes: [] }) },
+  { route: `PATCH ${A}/:id/document-access`, run: (t, call) => call('PATCH', `${A}/${t.employeeId}/document-access`, { read: true, write: false }) },
   { route: `POST ${A}/:id/regenerate-channel-token`, run: (t, call) => call('POST', `${A}/${t.employeeId}/regenerate-channel-token`, {}) },
   { route: `POST ${A}/:id/clone`, run: (t, call) => call('POST', `${A}/${t.employeeId}/clone`, {}) },
   { route: `DELETE ${A}/:id`, run: (t, call) => call('DELETE', `${A}/${t.employeeId}`) },
