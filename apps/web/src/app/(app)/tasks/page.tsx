@@ -54,6 +54,7 @@ import {
   type TaskSurfaceView,
   type TaskViewConfigV1,
 } from '@/lib/task-view-config';
+import { dueDateKey, dueDateMatches } from '@/lib/due-date';
 
 type Task = {
   id: string;
@@ -700,19 +701,13 @@ export default function TasksPage() {
       if (filters.labels.length > 0 && !task.labels.some((l) => filters.labels.includes(l.id))) return false;
       if (filters.projectId && task.project_id !== filters.projectId) return false;
       if (filters.dueDate || filters.dateFrom || filters.dateTo) {
-        if (!task.due_date) return false;
-        const due = new Date(task.due_date);
-        if (filters.dueDate) {
-          const now = new Date();
-          const today = new Date(now.getFullYear(), now.getMonth(), now.getDate());
-          const endOfWeek = new Date(today);
-          endOfWeek.setDate(today.getDate() + (7 - today.getDay()));
-          if (filters.dueDate === 'overdue' && due >= today) return false;
-          if (filters.dueDate === 'today' && (due < today || due >= new Date(today.getTime() + 86400000))) return false;
-          if (filters.dueDate === 'this_week' && (due < today || due > endOfWeek)) return false;
-        }
-        if (filters.dateFrom && due < new Date(filters.dateFrom)) return false;
-        if (filters.dateTo && due > new Date(filters.dateTo + 'T23:59:59')) return false;
+        // A due date is a calendar date, compared with the viewer's local today (lib/due-date.ts).
+        const dueKey = dueDateKey(task.due_date);
+        if (!dueKey) return false;
+        // The same rule as the server's table: this week is today through the next 7 days.
+        if (filters.dueDate && !dueDateMatches(task.due_date, filters.dueDate as 'overdue' | 'today' | 'this_week')) return false;
+        if (filters.dateFrom && dueKey < filters.dateFrom.slice(0, 10)) return false;
+        if (filters.dateTo && dueKey > filters.dateTo.slice(0, 10)) return false;
       }
       return true;
     });

@@ -1,11 +1,23 @@
-import { and, eq, or, sql, type SQLWrapper } from 'drizzle-orm';
+import { and, eq, isNull, or, sql, type SQL, type SQLWrapper } from 'drizzle-orm';
 import { spaceMembers, spaces, wikiPages } from '@deft/db/schema';
+
+/**
+ * True when a page whose `created_via` is `createdVia` (a column) was not
+ * routed to a destination audience by an email or app capture. Never NULL: a
+ * page with no origin is not routed.
+ */
+export function wikiPageNotRoutedSql(createdVia: SQLWrapper): SQL {
+  return sql`${createdVia} IS DISTINCT FROM 'email_knowledge_auto' AND ${createdVia} IS DISTINCT FROM 'app_integration_capture' AND ${createdVia} IS DISTINCT FROM 'app_integration_transfer'`;
+}
 
 /** `userId` may be a column, for a check over several people (defty-audience.ts). */
 export function visibleWikiPageCondition(userId: string | SQLWrapper, orgId?: string) {
   const ordinary = or(
     eq(wikiPages.scope, 'org'),
-    eq(wikiPages.user_id, userId),
+    // The author's own pages. A space page belongs to its space: its author reads
+    // it as a member of that space, like anyone else, and not after leaving it.
+    // A space page with no space has no members to go by, so it stays the author's.
+    and(eq(wikiPages.user_id, userId), or(eq(wikiPages.scope, 'user'), and(eq(wikiPages.scope, 'space'), isNull(wikiPages.space_id)))),
     orgId ? sql`exists (
       select 1 from ${spaces}
       inner join ${spaceMembers} on ${spaceMembers.space_id} = ${spaces.id}
@@ -34,7 +46,7 @@ export function visibleWikiPageCondition(userId: string | SQLWrapper, orgId?: st
     ),
   );
   return or(
-    and(sql`${wikiPages.created_via} IS DISTINCT FROM 'email_knowledge_auto' AND ${wikiPages.created_via} IS DISTINCT FROM 'app_integration_capture' AND ${wikiPages.created_via} IS DISTINCT FROM 'app_integration_transfer'`, ordinary),
+    and(wikiPageNotRoutedSql(wikiPages.created_via), ordinary),
     and(or(eq(wikiPages.created_via, 'email_knowledge_auto'), eq(wikiPages.created_via, 'app_integration_capture'), eq(wikiPages.created_via, 'app_integration_transfer')), emailDestination),
   );
 }

@@ -10,8 +10,8 @@ type Executor = Pick<typeof db, 'select'>;
  * employee's shadow user to be an explicit member.
  *
  * Pass a transaction as `executor` to read inside it. With `lock`, the space
- * row and the membership row are read FOR SHARE, so archiving the space or
- * removing the membership waits until that transaction ends.
+ * row is read FOR SHARE, so archiving the space, or adding, changing or
+ * removing a membership in it, waits until that transaction ends.
  */
 export async function employeeCanAccessSpace(
   employeeId: string,
@@ -53,7 +53,11 @@ export async function employeeCanAccessSpace(
     .limit(1);
   if (!employee) return false;
 
-  const membershipQuery = executor
+  // Read without a row lock even with `lock`: every membership change takes
+  // the space row FOR UPDATE (trigger app_private_defty_participant_guard), so
+  // the space lock above already orders it, and a removal locks the membership
+  // row before the space row, so locking it here as well could deadlock.
+  const [membership] = await executor
     .select({ id: spaceMembers.id })
     .from(spaceMembers)
     .where(
@@ -63,7 +67,6 @@ export async function employeeCanAccessSpace(
       ),
     )
     .limit(1);
-  const [membership] = options.lock ? await membershipQuery.for('share') : await membershipQuery;
 
   return Boolean(membership);
 }

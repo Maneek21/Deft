@@ -1,7 +1,8 @@
 import { inArray, notInArray, sql, type SQL, type SQLWrapper } from 'drizzle-orm';
 import { agentActionApprovers, agentActions, attentionItems, notes, wikiPages } from '@deft/db/schema';
 import { visibleCaptureActionSql } from './agent-action-visibility.js';
-import { visibleNoteCondition } from './note-visibility.js';
+import { visibleDocumentIdSql } from './document-access-sql.js';
+import { legacyNoteVisibleSql } from './legacy-note-rule.js';
 import { SPECIAL_APPROVAL_ACTIONS } from './pending-approval-audience.js';
 import { taskAliasColumns, visibleTaskSql } from './task-visibility.js';
 import { visibleWikiPageCondition } from './wiki-visibility.js';
@@ -202,7 +203,11 @@ export function actionContentVisibleSql(
  * readable to `userId`. Read fail-closed: any matching object the user cannot
  * read hides the content.
  *  - tasks: `task_id`;
- *  - notes: `note_id`;
+ *  - notes: `note_id`, checked twice and both must pass. A legacy note row
+ *    with that id is held to the rule notes had (legacy-note-rule.ts), as
+ *    before the move; and the document it names (a document id as given, or
+ *    the document a legacy note moved to, note_document_map) is held to the
+ *    document's own access check (document-access-sql.ts visibleDocumentIdSql);
  *  - wiki pages: `page_id`, the frozen proposal target
  *    (`before_state.wiki_proposal_target.page_id` / `.slug`, wiki-proposal-target.ts)
  *    and `slug` (completed writes keep only the slug; unique per workspace);
@@ -232,7 +237,14 @@ function actionTargetsReadableSql(userId: string | SQL): SQL {
         AND NOT ${visibleTaskSql(userId, taskAliasColumns('action_target_task'))})
     AND NOT EXISTS (SELECT 1 FROM ${notes}
       WHERE ${notes.org_id} = ${agentActions.org_id} AND ${notes.id} IN (${ids('note_id')})
-        AND NOT COALESCE(${visibleNoteCondition(userId)}, false))
+        AND NOT COALESCE(${legacyNoteVisibleSql(userId)}, false))
+    AND NOT EXISTS (SELECT 1 FROM documents action_target_document
+      WHERE action_target_document.org_id = ${agentActions.org_id}
+        AND (action_target_document.id IN (${ids('note_id')})
+          OR action_target_document.id IN (SELECT action_target_map.target_id FROM note_document_map action_target_map
+            WHERE action_target_map.org_id = ${agentActions.org_id} AND action_target_map.source_type = 'note'
+              AND action_target_map.source_id IN (${ids('note_id')})))
+        AND NOT COALESCE(${visibleDocumentIdSql(userId, sql.raw('action_target_document.org_id'), sql.raw('action_target_document.id'))}, false))
     AND NOT EXISTS (SELECT 1 FROM ${wikiPages}
       WHERE ${wikiPages.org_id} = ${agentActions.org_id}
         AND (${wikiPages.id} IN (${ids('page_id')}, ${frozenWiki('page_id')})
