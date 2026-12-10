@@ -202,10 +202,12 @@ export default function ChatPage() {
         )}
       </div>
       {/* The thread panel has a reply box, so it is only for a space the viewer has joined. */}
-      {threadMessage && effectiveSpaceId && view === 'chat' && showThread && (
+      {threadMessage && effectiveSpaceId && activeSpace && view === 'chat' && showThread && (
         <ThreadPanel
           parentMessage={threadMessage}
           spaceId={effectiveSpaceId}
+          spaceName={activeSpace.name}
+          isDm={activeSpace.type === 'dm' || activeSpace.type === 'group_dm'}
           onClose={() => setThreadMessage(null)}
         />
       )}

@@ -117,10 +117,24 @@ export const TOOL_APPROVAL_TIERS: Record<string, ApprovalTier> = {
   // ─── Block 2.1 — note tools ─────────────────────────────────────────
   // search_notes + read_note are read-only (not in ACTION_TOOLS).
   // create_note is quick — it only writes to the caller's own note bag.
-  // note_to_wiki is quick — wiki promotion is a copy, not overwrite; the
-  // agent can only see org-visible pages.
+  // note_to_wiki is full and always asks (WORKSPACE_PUBLISHING_TOOLS below):
+  // it copies a document into a Knowledge page the whole workspace reads.
   create_note: 'quick',
-  note_to_wiki: 'quick',
+  note_to_wiki: 'full',
+
+  // ─── Documents (M7) ─────────────────────────────────────────────────
+  // create_document waits for its one-click card from chat. edit_document
+  // from chat goes straight in only under the chat exception
+  // (lib/agent-document-write-tools.ts: Standard or Autonomous workspace
+  // trust, an asker who can edit, a direct setting or request, a drive that
+  // takes edits, and a call that isn't destructive); otherwise it is a
+  // suggestion only its asker reviews. Background work never edits.
+  create_document: 'quick',
+  edit_document: 'quick',
+  write_sheet_cells: 'quick',
+  // S1: a comment as the asker (or the employee itself), who needs comment
+  // access or above. Conservative trust asks; Standard and Autonomous run it.
+  comment_on_document: 'quick',
 
   // ─── Block 2.2 — thread reply ───────────────────────────────────────
   // Same tier as post_message (full) — it posts as the agent's shadow
@@ -128,9 +142,9 @@ export const TOOL_APPROVAL_TIERS: Record<string, ApprovalTier> = {
   post_thread_reply: 'full',
 
   // ─── Block 2.3 — canvas tools ───────────────────────────────────────
-  // read_canvas is read-only (not in ACTION_TOOLS). write_canvas
-  // overwrites shared-canvas state visible to every space member, so
-  // tier 'quick' — gated under Conservative, auto under Standard+.
+  // read_canvas is read-only (not in ACTION_TOOLS). write_canvas is retired
+  // (CONN-A1) and refuses everywhere; its tier is kept only so stored rows
+  // from before its retirement keep their tier.
   write_canvas: 'quick',
 
   // ─── Block 2.6 — decision tools ─────────────────────────────────────
@@ -187,6 +201,16 @@ const DESTRUCTIVE_MODULE_TOOLS: ReadonlySet<string> = new Set(
 const DESTRUCTIVE_NATIVE_TOOLS: ReadonlySet<string> = new Set(['remove_dependency']);
 
 /**
+ * Native tools that publish to the whole workspace something only some of it
+ * could read. They remove nothing, but the wider audience cannot be taken
+ * back by an undo, so they are held like a destructive call: they wait for
+ * their requester at every trust level and as any step of an approved plan.
+ * note_to_wiki copies a document into a Knowledge page every member reads,
+ * guests and agents included.
+ */
+const WORKSPACE_PUBLISHING_TOOLS: ReadonlySet<string> = new Set(['note_to_wiki']);
+
+/**
  * Parameter keys whose value selects a destructive operation. `mode` is the
  * historical key; `action` is the operation selector used by the native
  * manage_* tools (manage_triggers, manage_agent_employee).
@@ -203,7 +227,8 @@ export type ToolAnnotations = { destructiveHint?: unknown } | null | undefined;
  * Any one condition is sufficient. Names are compared case-insensitively,
  * with and without the mcp__<connection>__ prefix:
  *   1. Tool name is in the hardcoded admin set.
- *   2. Tool name is a destructive module operation or remove_dependency.
+ *   2. Tool name is a destructive module operation, remove_dependency, or a
+ *      tool that publishes to the whole workspace (note_to_wiki).
  *   3. Tool name starts with "delete_" (future-proof for delete_task, delete_project, etc.).
  *   4. params is an object whose `mode` or `action` string matches delete|pause|revoke.
  *   5. The connected tool declares annotations.destructiveHint === true. Deft
@@ -232,6 +257,7 @@ export function isDestructiveAction(
     // their classification comes from the shared module operation definition.
     if (DESTRUCTIVE_MODULE_TOOLS.has(name)) return true;
     if (DESTRUCTIVE_NATIVE_TOOLS.has(name)) return true;
+    if (WORKSPACE_PUBLISHING_TOOLS.has(name)) return true;
     if (name.startsWith('delete_')) return true;
   }
   if (params !== null && typeof params === 'object' && !Array.isArray(params)) {

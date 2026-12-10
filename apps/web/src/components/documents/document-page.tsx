@@ -1,0 +1,909 @@
+'use client';
+
+// The document page, /d/<id> (spec 5.3 and 5.4; plan Task F12).
+//
+// Reads GET /api/documents/:id (F5's redacted projection: hidden folders and
+// parent pages are null, hidden ancestors are one "Shared with you"), cached
+// under the signed-in session (document-keys.ts), and re-read when
+// `document:updated` names it.
+//
+// Live editing (lib/collab-provider.ts): while the API says `live`, the page
+// opens one provider for the document and shows the live editor once it has
+// synced. Editing needs edit on the document, a read-write connection (the
+// server makes view and comment read-only) and a connection that is live or
+// merely offline (changes made offline sync on reconnect). Otherwise:
+// - live editing off (`live: false`, or 4503), busy (4429), crowded (4430),
+//   or a paused workspace (4503 `paused`): the stored JSON, read-only, with no
+//   toolbar, read again every 15 s;
+// - too large (4413/1009): this Y.Doc is thrown away and the document opens
+//   again from the server, with "This document is too large. Split it into
+//   sub-pages.";
+// - no access (4403/4404 on the live connection, or 403/404 from either the
+//   document's read or the read-only copy's): "You don't have access to this
+//   document" (DOCS-UI U13, NoAccessState: Request access (B3) and "Go to
+//   Drives", naming no one), the live connection closes, the cached copies are dropped and
+//   nothing of the document stays on screen (rule C4).
+// - loading: a skeleton title and three lines; another failure to read it:
+//   "Couldn't load this document" with "Try again" (DOCS-UI U13).
+// The title can be edited only by an editor while the page isn't read-only.
+//
+// Header: breadcrumb, presence, History and Share (edit and up), ⋯ (copy
+// link; move and delete for editors). Presence and carets name people by user
+// id through the members list (the people rule), else "A collaborator"
+// (lib/collab-people.ts). The right panel's History tab is the version list
+// (edit and up); on a phone the panel is a bottom sheet. A guest of the
+// workspace (the signed-in user's role, from useAuth) has no History at any
+// role: a guest sees only the current document (G2, the owner's ruling of
+// 4 Dec 2026; the API refuses them too). The editors load through
+// next/dynamic (document-lazy.tsx). The "Edited" line under the title is
+// live: the live editor reports an agent's edit (onAgentEdit) and the page
+// reads the document again (O5, DOCS-UI U13).
+//
+// Agents' suggested edits (M9; M6's routes): above the title, the person who
+// asked sees "{agent} has {N} suggested changes for you" with "Review
+// changes" (suggestion-banner.tsx); everyone else sees only that one is
+// pending. "Review changes", or /d/<id>?review=<sid>, opens the review
+// (suggestion-review.tsx, DOCS-UI U6): a 380 px column in the right panel's
+// place on a desktop, a bar fixed to the bottom on a phone. The page holds
+// the review's selection and active change, so the live editor draws the
+// same changes in place (lib/editor/suggestion-preview.ts); a read-only page
+// draws nothing. Agent-edit highlights are the editor's
+// (lib/editor/agent-highlights.ts).
+// S6: the Comments tab (comments-panel.tsx) and the editor share the
+// document's threads; open ones are highlighted in the text, and a Comment
+// button by selected text starts one (comment access and up). Hovering a
+// block names who wrote it, from GET /:id/authors, which is read only for
+// edit and up and never for a guest (S5 refuses both).
+
+import { useCallback, useEffect, useMemo, useRef, useState, type KeyboardEvent } from 'react';
+import { useRouter } from 'next/navigation';
+import useSWR, { useSWRConfig } from 'swr';
+import { FileText } from 'lucide-react';
+import type { Editor, JSONContent } from '@tiptap/core';
+import type { SheetComputedV1, SheetSnapshotV1 } from '@deft/sheet-schema';
+import { api } from '@/lib/api';
+import { useAuth } from '@/lib/auth-context';
+import { getSocket } from '@/lib/socket';
+import { documentTitleKeys, isNoAccess } from '@/lib/drive-actions';
+import { createDocumentProvider, READ_ONLY_RETRY_MS, READ_ONLY_STATUSES, type CollabStatus } from '@/lib/collab-provider';
+import { collaboratorName, namesWithDefty } from '@/lib/collab-people';
+import { announceDocumentUpdated } from '@/lib/document-events';
+import { liveContentOf } from '@/lib/document-live-content';
+import type { DocumentUser } from '@/lib/editor/document-extensions';
+import type { SuggestionPreviewModel } from '@/lib/editor/suggestion-preview';
+import { AppDialog } from '@/components/overlay-primitives';
+import { Callout } from '@/components/controls/callout';
+import { EmptyState } from '@/components/empty-state';
+import { NoAccessState } from './no-access-state';
+import { canEditRole, canSeeHistory, DocumentHeader, templateSavedMessage, EditedLine, type BreadcrumbItem, type DocRole, type PresenceUser } from './document-header';
+import { LazyDocumentEditor, LazyDocumentReadOnly, LazySheetEditor, LazySheetReadOnly } from './document-lazy';
+import { DocumentRightPanel, useIsPhone, type PanelTab } from './document-right-panel';
+import { DocumentShareDialog } from './document-share-dialog';
+import { DocumentMoveDialog } from './document-move-dialog';
+import { SuggestionBanner } from './suggestion-banner';
+import { SuggestionReviewBar, SuggestionReviewPanel, type SuggestionReviewProps } from './suggestion-review';
+import { suggestionPreviewModel, type SuggestionList, type SuggestionReview } from '@/lib/suggestion-review';
+import {
+  documentAuthorsKey, documentCapabilitiesKey, documentContentKey, documentKey, documentMentionedInKey, documentSheetKey,
+  documentSuggestionsKey, driveTreeListKey, fetchScopedJson, membersKey, sendWrite,
+} from './document-keys';
+import { MentionedInPill } from './mentioned-in-pill';
+import type { MentionedIn } from './mentions-panel';
+import { downloadDocumentExport, printCurrentDocument, type DocumentExportFormat } from '@/lib/document-export';
+import { canCommentRole, useDocumentComments } from './comments-panel';
+import { commentHighlights, type CommentDraft } from '@/lib/document-comments';
+import type { BlockAuthor } from '@/lib/document-authorship';
+
+export type DocumentView = {
+  id: string;
+  kind?: 'document' | 'spreadsheet';
+  title: string;
+  icon: string | null;
+  drive: { id: string; name: string | null; kind: string | null };
+  folder_id: string | null;
+  parent_document_id: string | null;
+  breadcrumb: BreadcrumbItem[];
+  role: DocRole;
+  last_edited_by: string | null;
+  last_edited_at: string | null;
+  is_template: boolean;
+  live: boolean;
+  content_json?: JSONContent | null;
+  sheet?: {
+    snapshot: SheetSnapshotV1;
+    computed: SheetComputedV1;
+    row_count: number;
+    col_count: number;
+    populated_cell_count: number;
+  };
+};
+
+/** Caret colours (#RRGGBB, which CollaborationCaret requires). */
+const CARET_COLORS = ['#2563eb', '#db2777', '#059669', '#d97706', '#7c3aed', '#0891b2', '#dc2626', '#4f46e5'];
+
+/** One person's caret colour, the same in every tab and on every device. */
+export function caretColor(userId: string): string {
+  let hash = 0;
+  for (const char of userId) hash = (hash * 31 + char.charCodeAt(0)) >>> 0;
+  return CARET_COLORS[hash % CARET_COLORS.length]!;
+}
+
+/** What the page says about the live connection, if anything. */
+export function collabNotice(status: CollabStatus, everLive: boolean): string | null {
+  switch (status) {
+    case 'busy': return 'Busy, try again. Live editing is full right now, so this is a read-only copy. It tries again every 15 seconds.';
+    case 'crowded': return 'Busy, try again. Too many people have this document open, so this is a read-only copy for now.';
+    case 'live_off': return 'Live editing is off. This is a read-only copy.';
+    case 'read_only': return 'This workspace is paused.';
+    case 'offline': return everLive ? 'You’re offline. Your changes will sync when you reconnect.' : 'Can’t connect right now. This is a read-only copy; trying again.';
+    case 'connecting': return everLive ? 'Reconnecting…' : null;
+    default: return null;
+  }
+}
+
+type Session = ReturnType<typeof createDocumentProvider>;
+type Collab = { session: Session; status: CollabStatus; everLive: boolean; readOnlyScope: boolean };
+
+/**
+ * One live connection for the document while `documentId` is set. A too-large
+ * refusal throws the Y.Doc away and opens a fresh one from the server.
+ */
+function useCollab(documentId: string | null, onStatus: (status: CollabStatus) => void) {
+  const [collab, setCollab] = useState<Collab | null>(null);
+  const [generation, setGeneration] = useState(0);
+  const [tooLarge, setTooLarge] = useState(false);
+  const onStatusRef = useRef(onStatus);
+  useEffect(() => { onStatusRef.current = onStatus; });
+
+  useEffect(() => {
+    if (!documentId) return;
+    let session: Session | null = null;
+    session = createDocumentProvider({
+      documentId,
+      onStatus: (status) => {
+        onStatusRef.current(status);
+        if (status === 'too_large') {
+          setTooLarge(true);
+          setCollab(null);
+          setGeneration((value) => value + 1);
+          return;
+        }
+        setCollab((prev) => (prev && prev.session === session ? {
+          ...prev,
+          status,
+          everLive: prev.everLive || status === 'live',
+          readOnlyScope: status === 'live' ? prev.session.provider.authorizedScope === 'readonly' : prev.readOnlyScope,
+        } : prev));
+      },
+    });
+    setCollab({ session, status: 'connecting', everLive: false, readOnlyScope: false });
+    return () => {
+      session?.destroy();
+      setCollab(null);
+    };
+  }, [documentId, generation]);
+
+  return { collab, tooLarge, dismissTooLarge: () => setTooLarge(false) };
+}
+
+const COLOR = /^#[0-9a-fA-F]{6}$/;
+const NEUTRAL = '#6b7280';
+
+type Present = { id: string; color: string };
+
+/**
+ * Everyone else with the document open, one entry per person, from awareness:
+ * the user id the server set and a colour. Names come later, from the members
+ * list. The viewer's own other tabs are left out.
+ */
+function usePresence(session: Session | null, selfId: string | null): Present[] {
+  // Kept with the session it was read from, so a closed session's people never show.
+  const [seenIn, setSeenIn] = useState<{ session: Session; people: Present[] } | null>(null);
+  useEffect(() => {
+    const awareness = session?.provider.awareness;
+    if (!session || !awareness) return;
+    const read = () => {
+      const seen = new Map<string, Present>();
+      awareness.getStates().forEach((state, clientId) => {
+        if (clientId === awareness.clientID) return;
+        const user = (state as { user?: { id?: unknown; color?: unknown } }).user;
+        if (!user || typeof user.id !== 'string' || !user.id || user.id === selfId) return;
+        if (!seen.has(user.id)) seen.set(user.id, { id: user.id, color: typeof user.color === 'string' && COLOR.test(user.color) ? user.color : NEUTRAL });
+      });
+      setSeenIn({ session, people: [...seen.values()] });
+    };
+    read();
+    awareness.on('change', read);
+    return () => awareness.off('change', read);
+  }, [session, selfId]);
+  return seenIn && seenIn.session === session ? seenIn.people : NO_PRESENT;
+}
+
+const NO_PRESENT: Present[] = [];
+
+/** A title is one line: pasted line breaks become spaces. */
+const oneLine = (value: string) => value.replace(/\s*[\r\n]+\s*/g, ' ');
+
+/**
+ * The document's title. Polish2 P2: a long unbroken title wraps (overflow-wrap: anywhere) rather than being clipped
+ * mid-glyph, so the editable field is a one-line-at-a-time textarea that grows with its text (Enter saves, as before).
+ * Polish2 P3: `deft-doc-title` keeps it 1.75rem on a phone, where globals.css sets every field to 16 px (iOS zoom).
+ */
+function TitleField({ title, editable, onSave }: { title: string; editable: boolean; onSave: (next: string) => void }) {
+  const className = 'deft-doc-title block w-full min-w-0 bg-transparent text-[1.75rem] font-bold leading-tight outline-none [overflow-wrap:anywhere] md:text-[2rem]';
+  const field = useRef<HTMLTextAreaElement>(null);
+  /** The field's height follows its wrapped text. */
+  const fit = useCallback(() => {
+    const element = field.current;
+    if (!element) return;
+    element.style.height = 'auto';
+    element.style.height = `${element.scrollHeight}px`;
+  }, []);
+  useEffect(() => {
+    if (!editable) return;
+    fit();
+    window.addEventListener('resize', fit);
+    return () => window.removeEventListener('resize', fit);
+  }, [editable, title, fit]);
+  if (!editable) return <h1 className={className} style={{ color: 'var(--on-surface)' }}>{title.trim() || 'Untitled'}</h1>;
+  const commit = (value: string) => {
+    const next = oneLine(value).trim();
+    if (next !== title.trim()) onSave(next);
+  };
+  return (
+    <>
+      <textarea
+        ref={field}
+        key={title}
+        defaultValue={title}
+        rows={1}
+        placeholder="Untitled"
+        aria-label="Document title"
+        maxLength={500}
+        onInput={(event) => {
+          const element = event.currentTarget;
+          if (/[\r\n]/.test(element.value)) element.value = oneLine(element.value);
+          fit();
+        }}
+        onBlur={(event) => commit(event.target.value)}
+        onKeyDown={(event: KeyboardEvent<HTMLTextAreaElement>) => {
+          if (event.key !== 'Enter') return;
+          event.preventDefault();
+          event.currentTarget.blur();
+        }}
+        // The shared touch floor (DOCS-UI verify V20): 44 px tall on touch and below 720 px.
+        className={`deft-control resize-none overflow-hidden print:hidden ${className}`}
+        style={{ color: 'var(--on-surface)' }}
+      />
+      <h1 className={`hidden print:block ${className}`} style={{ color: 'var(--on-surface)' }}>{title.trim() || 'Untitled'}</h1>
+    </>
+  );
+}
+
+/** A page notice, in the Callout look (DOCS-UI U6): warn for problems, info for the rest (a settled suggestion too). */
+function Banner({ text, tone, onClose }: { text: string; tone: 'info' | 'warn'; onClose?: () => void }) {
+  return (
+    <div className="mb-3 min-w-0">
+      <Callout tone={tone} urgent={tone === 'warn'} onClose={onClose}><span className="break-words">{text}</span></Callout>
+    </div>
+  );
+}
+
+/** Loading (DOCS-UI U13, design 3.2): a skeleton title bar (60%, 32 px) and three lines, not "Loading…". */
+function PageSkeleton() {
+  return (
+    <div className="min-w-0 flex-1 overflow-y-auto">
+      <div aria-busy="true" className="mx-auto flex w-full min-w-0 max-w-3xl flex-col gap-3 px-4 pb-16 pt-6 md:px-8">
+        <div aria-hidden className="skeleton h-8 w-3/5" />
+        <div aria-hidden className="skeleton mt-4 h-3.5 w-full" />
+        <div aria-hidden className="skeleton h-3.5 w-11/12" />
+        <div aria-hidden className="skeleton h-3.5 w-4/5" />
+      </div>
+    </div>
+  );
+}
+
+/** How long an activated change's marker pulses (design 3.8). */
+const PULSE_MS = 1200;
+
+const NO_IDS: ReadonlySet<string> = new Set();
+
+/** How often the page reads the suggestion list again (an agent's suggestion sends no document event). */
+const SUGGESTIONS_REFRESH_MS = 30_000;
+/** How often who-wrote-what is read again (S6): it changes as the document is stored. */
+const AUTHORS_REFRESH_MS = 30_000;
+
+/** Who wrote what, with when it was asked for (this browser's clock), so a block changed after that is read again (VID-Q2). */
+type AuthorsRead = { authors: Record<string, BlockAuthor>; readAt: number };
+
+async function fetchAuthors(key: string): Promise<AuthorsRead> {
+  const readAt = Date.now();
+  const body = await fetchScopedJson<{ authors: Record<string, BlockAuthor> }>(key);
+  return { authors: body.authors, readAt };
+}
+
+/**
+ * The review's change ids in the order the live editor draws them (polish2 P1: suggestionDisplayOrder), read again
+ * when the document changes. Null with no live editor or no review: the review keeps its own order. The preview
+ * module is the editor's own lazy chunk, loaded by then, so the page doesn't pull the editor in.
+ */
+function useDisplayOrder(editor: Editor | null, model: SuggestionPreviewModel | null): string[] | null {
+  const [order, setOrder] = useState<string[] | null>(null);
+  useEffect(() => {
+    if (!editor || !model) return;
+    let cancelled = false;
+    let read: (() => void) | null = null;
+    void import('@/lib/editor/suggestion-preview').then(({ suggestionDisplayOrder }) => {
+      if (cancelled || editor.isDestroyed) return;
+      read = () => {
+        if (editor.isDestroyed) return;
+        const next = suggestionDisplayOrder(editor.state.doc, model);
+        setOrder((previous) => (previous && previous.join('\u0000') === next.join('\u0000') ? previous : next));
+      };
+      read();
+      editor.on('update', read);
+    });
+    return () => {
+      cancelled = true;
+      if (read) editor.off('update', read);
+    };
+  }, [editor, model]);
+  return editor && model ? order : null;
+}
+
+export function DocumentPage({ documentId, reviewId = null, commentId = null }: {
+  documentId: string;
+  /** `?review=<suggestion id>`: open that suggestion's review (the approval card's "Review in document"). */
+  reviewId?: string | null;
+  /** `?comment=<thread id>`: open Comments on that thread (a comment notice's link; 6b final review I4). */
+  commentId?: string | null;
+}) {
+  const router = useRouter();
+  const { user, org, sessionCacheScope: scope } = useAuth();
+  const { mutate: mutateCache } = useSWRConfig();
+  const docKey = documentKey(scope, documentId);
+  const contentKey = documentContentKey(scope, documentId);
+  const sheetKey = documentSheetKey(scope, documentId);
+  // Access lost, by the live connection (4403/4404) or a 403/404 on either read. Once set, it stays.
+  const [lost, setLost] = useState(false);
+  const loseAccess = useCallback(() => {
+    setLost(true);
+    // Nothing of the document stays cached in this tab, either.
+    if (docKey) void mutateCache(docKey, undefined, { revalidate: false });
+    if (contentKey) void mutateCache(contentKey, undefined, { revalidate: false });
+    if (sheetKey) void mutateCache(sheetKey, undefined, { revalidate: false });
+  }, [docKey, contentKey, sheetKey, mutateCache]);
+  const onReadError = useCallback((error: unknown) => { if (isNoAccess(error)) loseAccess(); }, [loseAccess]);
+  const doc = useSWR<{ document: DocumentView }>(lost ? null : docKey, fetchScopedJson, {
+    // While live editing is off the page shows the stored JSON: read it again on the retry interval.
+    refreshInterval: (latest) => (latest?.document.live === false ? READ_ONLY_RETRY_MS : 0),
+    onError: onReadError,
+  });
+  const document = doc.data?.document ?? null;
+  const lostAccess = lost || (doc.error !== undefined && isNoAccess(doc.error));
+  const live = document?.live === true && !lostAccess;
+  const revalidate = doc.mutate;
+  const onStatus = useCallback((status: CollabStatus) => {
+    if (status === 'no_access') loseAccess();
+    // A reconnect may follow a role change: read the document (and the role) again.
+    if (status === 'live') void revalidate();
+  }, [revalidate, loseAccess]);
+  const { collab, tooLarge, dismissTooLarge } = useCollab(live ? documentId : null, onStatus);
+  const present = usePresence(collab?.session ?? null, user?.id ?? null);
+  const members = useSWR<Array<{ id: string; name: string | null }>>(membersKey(scope), fetchScopedJson, { revalidateOnFocus: false });
+  // Defty is "Defty" to every viewer, guests included (the M4 ruling; its id from GET /api/auth/me, M9 fix round 1).
+  const deftyUserId = org?.defty_user_id ?? null;
+  const names = useMemo(() => namesWithDefty(new Map((Array.isArray(members.data) ? members.data : [])
+    .filter((m) => typeof m.name === 'string' && m.name.trim()).map((m) => [m.id, m.name!] as const)), deftyUserId), [members.data, deftyUserId]);
+  const presence = useMemo<PresenceUser[]>(() => present.map((person) => ({
+    key: person.id, name: collaboratorName(names, person.id), color: person.color,
+  })), [present, names]);
+
+  const status: CollabStatus | null = !document ? null : live ? (collab?.status ?? 'connecting') : 'live_off';
+  const everLive = collab?.everLive ?? false;
+  const fallback = status !== null && (READ_ONLY_STATUSES.has(status) || (status === 'offline' && !everLive));
+  const content = useSWR<{ document: DocumentView }>(live && fallback ? contentKey : null, fetchScopedJson, {
+    refreshInterval: READ_ONLY_RETRY_MS,
+    onError: onReadError,
+  });
+  const readOnlyJson = live ? content.data?.document.content_json : document?.content_json;
+  const readOnlySheet = live ? content.data?.document.sheet : document?.sheet;
+  const isSpreadsheet = document?.kind === 'spreadsheet';
+
+  const capabilities = useSWR<{ import_export_enabled?: boolean }>(
+    document && !lostAccess ? documentCapabilitiesKey(scope) : null,
+    fetchScopedJson,
+    { shouldRetryOnError: false, revalidateOnFocus: false },
+  );
+  const exportEnabled = capabilities.data?.import_export_enabled === true && !isSpreadsheet;
+  const [exporting, setExporting] = useState(false);
+  // A comment link opens Comments (I4).
+  const [panel, setPanel] = useState<PanelTab | null>(commentId ? 'comments' : null);
+  // Defer the workspace backlinks query until after initial document paint (or
+  // immediately when the Mentions panel opens) so opening a document never
+  // contends with the backlinks scan on large workspaces.
+  const [mentionedInReady, setMentionedInReady] = useState(false);
+  useEffect(() => {
+    setMentionedInReady(false);
+    if (!document || lostAccess) return;
+    const win = window as Window & {
+      requestIdleCallback?: (cb: () => void, opts?: { timeout: number }) => number;
+      cancelIdleCallback?: (id: number) => void;
+    };
+    if (typeof win.requestIdleCallback === 'function') {
+      const id = win.requestIdleCallback(() => setMentionedInReady(true), { timeout: 600 });
+      return () => win.cancelIdleCallback?.(id);
+    }
+    const timer = setTimeout(() => setMentionedInReady(true), 150);
+    return () => clearTimeout(timer);
+  }, [document?.id, lostAccess]);
+  // Shares MentionsPanel's SWR cache key so opening the panel reuses the same response.
+  const mentionedInKey = document && !lostAccess && (mentionedInReady || panel === 'mentions')
+    ? documentMentionedInKey(scope, documentId)
+    : null;
+  const mentionedIn = useSWR<{ mentioned_in: MentionedIn[] }>(mentionedInKey, fetchScopedJson, {
+    revalidateOnFocus: false,
+    dedupingInterval: 30_000,
+    shouldRetryOnError: false,
+  });
+  const mentionedInCount = Array.isArray(mentionedIn.data?.mentioned_in) ? mentionedIn.data.mentioned_in.length : 0;
+  const [dialog, setDialog] = useState<'share' | 'move' | 'delete' | null>(null);
+  const [message, setMessage] = useState<{ tone: 'info' | 'warn'; text: string } | null>(null);
+  const [deleting, setDeleting] = useState(false);
+  // Agents' suggested edits (M9): the viewer's own pending ones and how many wait for others; the one under review.
+  const suggestions = useSWR<SuggestionList>(document && !lostAccess ? documentSuggestionsKey(scope, documentId) : null, fetchScopedJson, {
+    refreshInterval: SUGGESTIONS_REFRESH_MS, revalidateOnFocus: true, shouldRetryOnError: false,
+  });
+  const [reviewing, setReviewing] = useState<string | null>(reviewId);
+  // A review link followed while the page is open opens that review.
+  const [linkedReview, setLinkedReview] = useState(reviewId);
+  // Fix round 1 (U6 review): the link going away (Back, or any navigation to /d/<id>) closes the review too, so its
+  // preview goes and the right panel comes back. The route keeps this component, so nothing unmounts to do it.
+  if (reviewId !== linkedReview) {
+    setLinkedReview(reviewId);
+    setReviewing(reviewId);
+  }
+  // The review's selection and the change last activated (DOCS-UI U6), shared by the review and the editor's in-place
+  // preview (U5). The review reports what it shows; nothing once it is refused, can't be read again, or closes.
+  const [unticked, setUnticked] = useState<ReadonlySet<string>>(NO_IDS);
+  const [activeIndex, setActiveIndex] = useState<number | null>(null);
+  const [shownReview, setShownReview] = useState<SuggestionReview | null>(null);
+  // Another suggestion (a new ?review= while one is open): every change starts ticked again.
+  const [selectionFor, setSelectionFor] = useState(reviewing);
+  if (reviewing !== selectionFor) {
+    setSelectionFor(reviewing);
+    setUnticked(NO_IDS);
+    setActiveIndex(null);
+    setShownReview(null);
+  }
+  const toggleChange = useCallback((blockId: string) => setUnticked((current) => {
+    const next = new Set(current);
+    if (next.has(blockId)) next.delete(blockId); else next.add(blockId);
+    return next;
+  }), []);
+  const pulseTimer = useRef<number | null>(null);
+  const activeRef = useRef<number | null>(null);
+  useEffect(() => { activeRef.current = activeIndex; });
+  useEffect(() => () => { if (pulseTimer.current !== null) window.clearTimeout(pulseTimer.current); }, []);
+  /** A row was activated (its change's number, 1..m): its block scrolls into view and its marker pulses for 1.2 s. */
+  const activate = useCallback((index: number) => {
+    if (pulseTimer.current !== null) window.clearTimeout(pulseTimer.current);
+    const pulse = () => {
+      setActiveIndex(index);
+      pulseTimer.current = window.setTimeout(() => { pulseTimer.current = null; setActiveIndex(null); }, PULSE_MS);
+    };
+    // The same change again while it still pulses: cleared first, so the marker pulses again (U5's ruling).
+    if (activeRef.current === index) {
+      setActiveIndex(null);
+      pulseTimer.current = window.setTimeout(pulse, 0);
+    } else {
+      pulse();
+    }
+    const reducedMotion = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+    window.document.querySelector(`[data-suggestion-index="${index}"]`)?.scrollIntoView({ block: 'center', behavior: reducedMotion ? 'auto' : 'smooth' });
+  }, []);
+  const selectedIds = useMemo(() => new Set((shownReview?.blocks ?? []).map((block) => block.block_id).filter((id) => !unticked.has(id))),
+    [shownReview, unticked]);
+  // Null when no review is open, it isn't loaded, it was refused or it isn't pending (suggestionPreviewModel).
+  const preview = useMemo(() => (reviewing && shownReview?.id === reviewing ? suggestionPreviewModel(shownReview, selectedIds, activeIndex) : null),
+    [reviewing, shownReview, selectedIds, activeIndex]);
+  const phone = useIsPhone();
+  // The live editor once it exists, as a content store for History's comparison (DOCS-UI U13, fix round 1).
+  const [liveEditor, setLiveEditor] = useState<Editor | null>(null);
+  const liveContent = useMemo(() => (liveEditor ? liveContentOf(liveEditor) : null), [liveEditor]);
+  // Polish2 P1: the review lists and numbers its changes as the live editor draws them (document order).
+  const displayOrder = useDisplayOrder(liveEditor, preview);
+  const revalidateSuggestions = suggestions.mutate;
+  const closeReview = useCallback(() => {
+    setReviewing(null);
+    // A review opened by its link leaves the link behind.
+    if (reviewId) router.replace(`/d/${encodeURIComponent(documentId)}`);
+  }, [reviewId, router, documentId]);
+
+  // `document:updated` (ids only, sent only to people who can view it): title, place or editor changed.
+  useEffect(() => {
+    if (!scope) return;
+    const token = api.getAccessToken();
+    if (!token) return;
+    const socket = getSocket(token);
+    const onUpdated = (payload: unknown) => {
+      if (!payload || typeof payload !== 'object' || (payload as { id?: unknown }).id !== documentId) return;
+      void revalidate();
+      void revalidateSuggestions();
+      // A read-only History comparison reads the stored content again (the live editor's follows Yjs by itself).
+      if (contentKey) void mutateCache(contentKey);
+      if (sheetKey) void mutateCache(sheetKey);
+      if (mentionedInKey) void mutateCache(mentionedInKey);
+      // Images waiting on the server's confirmation try again (lib/editor/blocks/document-image.tsx).
+      announceDocumentUpdated(documentId);
+    };
+    socket.on('document:updated', onUpdated);
+    return () => { socket.off('document:updated', onUpdated); };
+  }, [scope, documentId, revalidate, revalidateSuggestions, contentKey, sheetKey, mentionedInKey, mutateCache]);
+
+  // Awareness carries only the id (the server sets it again) and the caret colour.
+  const me = useMemo<DocumentUser | null>(() => (user ? { id: user.id, color: caretColor(user.id) } : null), [user]);
+  const say = useCallback((text: string) => setMessage({ tone: 'warn', text }), []);
+
+  // Comments (S6): the panel and the editor's highlights read the same threads.
+  const threads = useDocumentComments(scope, documentId, !!document && !lostAccess);
+  const highlights = useMemo(() => commentHighlights(threads.data), [threads.data]);
+  const [commentDraft, setCommentDraft] = useState<CommentDraft | null>(null);
+  const [activeComment, setActiveComment] = useState<string | null>(commentId);
+  // I4: a comment link followed while the page is open (another notice) opens Comments on its thread, closing a review
+  // opened from the banner. The panel shows the thread once the list holds it, and nothing for one it doesn't.
+  const [linkedComment, setLinkedComment] = useState(commentId);
+  if (commentId !== linkedComment) {
+    setLinkedComment(commentId);
+    if (commentId) {
+      setActiveComment(commentId);
+      setCommentDraft(null);
+      setPanel('comments');
+      if (!reviewId) setReviewing(null);
+    }
+  }
+  const startComment = useCallback((draft: CommentDraft) => {
+    setCommentDraft(draft);
+    setActiveComment(null);
+    setPanel('comments');
+  }, []);
+  const openComment = useCallback((commentId: string) => {
+    setActiveComment(commentId);
+    setPanel('comments');
+  }, []);
+  // Who wrote what (S5): edit and up, never a guest, and only while the live editor shows the text it describes.
+  const editorShown = !fallback && !!collab && everLive && !!me;
+  const seesAuthorship = !isSpreadsheet && canEditRole(document?.role) && user?.role !== 'guest' && editorShown && !lostAccess;
+  const authors = useSWR<AuthorsRead>(seesAuthorship ? documentAuthorsKey(scope, documentId) : null, fetchAuthors, {
+    refreshInterval: AUTHORS_REFRESH_MS, revalidateOnFocus: true, shouldRetryOnError: false,
+  });
+  // VID-Q2: hovering a block changed since the authors were read (a collaborator's live edit) reads them again, once.
+  const mutateAuthors = authors.mutate;
+  const refreshAuthors = useCallback(() => { void mutateAuthors(); }, [mutateAuthors]);
+
+  const navigateDocument = useCallback((href: string) => {
+    router.push(href);
+  }, [router]);
+  const driveId = document?.drive.id ?? null;
+  const handleSubpageCreated = useCallback(() => {
+    if (driveId) {
+      const treeKey = driveTreeListKey(scope, driveId);
+      if (treeKey) void mutateCache(treeKey);
+    }
+  }, [driveId, scope, mutateCache]);
+
+  if (!scope) return <PageSkeleton />;
+  if (lostAccess || (content.error !== undefined && isNoAccess(content.error)) || status === 'no_access') {
+    // Names no one: the viewer can't see who owns or shared it (C4). Request access (B3) or go back.
+    return <NoAccessState documentId={documentId} />;
+  }
+  if (doc.error && !document) {
+    return (
+      <div role="alert" className="flex-1 overflow-y-auto p-6">
+        <EmptyState
+          icon={<FileText size={18} strokeWidth={1.75} style={{ color: 'var(--on-surface-variant)' }} />}
+          title="Couldn't load this document"
+          description="Check your connection and try again."
+          action={{ label: 'Try again', onClick: () => { void doc.mutate(); } }}
+        />
+      </div>
+    );
+  }
+  if (!document) return <PageSkeleton />;
+
+  const canEdit = canEditRole(document.role);
+  const history = canSeeHistory(document.role, user?.role === 'guest');
+  const editable = canEdit && !!collab && !collab.readOnlyScope && (status === 'live' || status === 'offline');
+  // Paused, live editing off, busy or crowded: the page is read-only, the title too.
+  const titleEditable = canEdit && !fallback;
+  const notice = status ? collabNotice(status, everLive) : null;
+  const encodedId = encodeURIComponent(documentId);
+
+  const saveTitle = async (title: string) => {
+    const outcome = await sendWrite(() => api.patch(`/api/documents/${encodedId}`, { title }), 'Could not rename the document');
+    if (!outcome.ok) setMessage({ tone: 'warn', text: outcome.refusal.message });
+    // The sidebar and the drive page list the document by its title.
+    else for (const key of documentTitleKeys(document.drive.id)) void mutateCache(key);
+    await revalidate();
+  };
+
+  const copyLink = async () => {
+    try {
+      await navigator.clipboard.writeText(`${window.location.origin}/d/${encodedId}`);
+      setMessage({ tone: 'info', text: 'Link copied.' });
+    } catch {
+      setMessage({ tone: 'warn', text: 'Could not copy the link.' });
+    }
+  };
+
+  // ⋯ › Save as template / Remove from templates (design 3.2, 3.11): the existing is_template field (M1).
+  const toggleTemplate = async () => {
+    const next = !document.is_template;
+    const outcome = await sendWrite(() => api.patch(`/api/documents/${encodedId}`, { is_template: next }),
+      next ? 'Could not save it as a template' : 'Could not remove it from templates');
+    setMessage(outcome.ok
+      ? { tone: 'info', text: next ? templateSavedMessage(document.drive.kind) : 'Removed from templates.' }
+      : { tone: 'warn', text: outcome.refusal.message });
+    await revalidate();
+  };
+
+  const exportAs = async (format: DocumentExportFormat) => {
+    if (!exportEnabled || exporting) return;
+    setExporting(true);
+    setMessage({ tone: 'info', text: format === 'docx' ? 'Preparing Word document…' : 'Preparing Markdown export…' });
+    try {
+      const outcome = await downloadDocumentExport(documentId, document.title, format);
+      if (outcome.ok) {
+        setMessage(null);
+      } else {
+        setMessage({ tone: 'warn', text: outcome.message });
+      }
+    } finally {
+      setExporting(false);
+    }
+  };
+
+  const printPdf = () => {
+    if (!exportEnabled) return;
+    void printCurrentDocument();
+  };
+
+  const remove = async () => {
+    if (deleting) return;
+    setDeleting(true);
+    const outcome = await sendWrite(() => api.delete(`/api/documents/${encodedId}`), 'Could not delete the document');
+    setDeleting(false);
+    setDialog(null);
+    if (!outcome.ok) {
+      setMessage({ tone: 'warn', text: outcome.refusal.message });
+      return;
+    }
+    router.push(document.drive.name !== null ? `/drive/${encodeURIComponent(document.drive.id)}` : '/drive');
+  };
+
+  // History compares with the live editor only while it is the one on screen (not the read-only copy).
+  const showsLiveEditor = editorShown;
+  const canComment = canCommentRole(document.role);
+  let body;
+  if (isSpreadsheet) {
+    if (fallback) {
+      body = readOnlySheet
+        ? (
+          <LazySheetReadOnly
+            documentId={documentId}
+            snapshot={readOnlySheet.snapshot}
+            computed={readOnlySheet.computed}
+            names={names}
+            canComment={canComment}
+            comments={threads.data}
+            activeCommentId={activeComment}
+            onOpenComment={openComment}
+            onComment={canComment ? startComment : undefined}
+          />
+        )
+        : <p className="p-4 text-[13px]" style={{ color: 'var(--outline)' }}>Loading…</p>;
+    } else if (collab && everLive && me) {
+      body = (
+        <LazySheetEditor
+          documentId={documentId}
+          ydoc={collab.session.ydoc}
+          provider={collab.session.provider}
+          canEdit={editable}
+          canComment={canComment}
+          userId={me.id}
+          userColor={me.color}
+          names={names}
+          comments={threads.data}
+          activeCommentId={activeComment}
+          onOpenComment={openComment}
+          onComment={canComment ? startComment : undefined}
+          onCsvImported={() => { void revalidate(); }}
+        />
+      );
+    } else {
+      body = <p className="p-4 text-[13px]" style={{ color: 'var(--outline)' }}>Loading…</p>;
+    }
+  } else if (fallback) {
+    body = readOnlyJson ? <LazyDocumentReadOnly content={readOnlyJson} onNavigateDocument={navigateDocument} /> : <p className="text-[13px]" style={{ color: 'var(--outline)' }}>Loading…</p>;
+  } else if (collab && everLive && me) {
+    // O5 (DOCS-UI U13): an agent's edit changed the highlight list, so the page reads the document again and the
+    // "Edited" line names the agent without a reload.
+    body = (
+      <LazyDocumentEditor documentId={documentId} provider={collab.session.provider} ydoc={collab.session.ydoc} user={me}
+        names={names} editable={editable} onNotice={say} suggestionPreview={preview} onAgentEdit={() => { void revalidate(); }}
+        onEditor={setLiveEditor} comments={highlights} activeComment={activeComment} onOpenComment={openComment}
+        onComment={canComment ? startComment : undefined} authors={seesAuthorship ? authors.data?.authors ?? null : null}
+        authorsReadAt={authors.data?.readAt} onAuthorsStale={refreshAuthors}
+        onNavigateDocument={navigateDocument} onSubpageCreated={handleSubpageCreated} />
+    );
+  } else {
+    body = <p className="text-[13px]" style={{ color: 'var(--outline)' }}>Loading…</p>;
+  }
+
+  // The agent that made the suggestion under review, named through the viewer's members list (unknown: omitted).
+  const reviewAgent = reviewing && suggestions.data && Array.isArray(suggestions.data.mine)
+    ? suggestions.data.mine.find((s) => s.id === reviewing)?.agent_user_id ?? null : null;
+  const review: SuggestionReviewProps | null = reviewing ? {
+    documentId,
+    suggestionId: reviewing,
+    scope,
+    agentName: reviewAgent ? collaboratorName(names, reviewAgent) : null,
+    unticked,
+    onToggle: toggleChange,
+    activeIndex,
+    onActivate: activate,
+    onShown: setShownReview,
+    // No live editor: nothing is drawn in place, so the review says the changes show only there.
+    readOnly: fallback,
+    displayOrder: fallback ? null : displayOrder,
+    onClose: closeReview,
+    onSettled: (text) => {
+      closeReview();
+      setMessage({ tone: 'info', text });
+      void revalidateSuggestions();
+    },
+  } : null;
+
+  return (
+    // Polish2 P6: h-full, since the app layout's content box is a block (flex-1 alone gave the page its content's height,
+    // so the side panel ended mid-height); the document scrolls in <main>.
+    <div data-print-doc-root="" className="flex h-full min-h-0 min-w-0 flex-1 flex-col">
+      <DocumentHeader
+        title={document.title}
+        breadcrumb={document.breadcrumb}
+        role={document.role}
+        guest={user?.role === 'guest'}
+        driveKind={document.drive.kind}
+        presence={presence}
+        status={status}
+        isTemplate={document.is_template}
+        isSpreadsheet={isSpreadsheet}
+        exportEnabled={exportEnabled}
+        onHistory={() => {
+          // While a review hides the right panel, History closes the review and shows History (final review M7), so
+          // the click always does something visible. Otherwise it toggles History.
+          if (review) {
+            closeReview();
+            setPanel('changes');
+            return;
+          }
+          setPanel((open) => (open === 'changes' ? null : 'changes'));
+        }}
+        onComments={() => {
+          if (review) {
+            closeReview();
+            setPanel('comments');
+            return;
+          }
+          setPanel((open) => (open === 'comments' ? null : 'comments'));
+        }}
+        onShare={() => setDialog('share')}
+        onCopyLink={() => { void copyLink(); }}
+        onMove={() => setDialog('move')}
+        onToggleTemplate={() => { void toggleTemplate(); }}
+        onDelete={() => setDialog('delete')}
+        onExportMarkdown={() => { void exportAs('markdown'); }}
+        onExportDocx={() => { void exportAs('docx'); }}
+        onPrintPdf={printPdf}
+      />
+      <div data-print-doc-body="" className="flex min-h-0 min-w-0 flex-1">
+        {isSpreadsheet ? (
+          <main className={`flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden ${review && phone ? 'pb-24' : ''}`}>
+            <div className="shrink-0 border-b px-4 py-2.5" style={{ borderColor: 'var(--outline-variant)' }}>
+              {tooLarge && <Banner tone="warn" text="This spreadsheet is too large. Split older data into a separate spreadsheet." onClose={dismissTooLarge} />}
+              {notice && <Banner tone="info" text={notice} />}
+              {message && <Banner tone={message.tone} text={message.text} onClose={() => setMessage(null)} />}
+              {!review && <SuggestionBanner suggestions={suggestions.data} names={names} onReview={setReviewing} />}
+              <div className="flex flex-wrap items-baseline justify-between gap-2">
+                <TitleField title={document.title} editable={titleEditable} onSave={(next) => { void saveTitle(next); }} />
+                <EditedLine at={document.last_edited_at} by={document.last_edited_by ? names.get(document.last_edited_by) ?? null : null} />
+              </div>
+            </div>
+            <div className="flex min-h-0 min-w-0 flex-1 flex-col">{body}</div>
+          </main>
+        ) : (
+          <main data-print-main="" className={`min-w-0 flex-1 overflow-y-auto ${review && phone ? 'pb-24' : ''}`}>
+            <div className="mx-auto w-full min-w-0 max-w-3xl px-4 pb-16 pt-6 md:px-8 print:max-w-none print:px-0 print:py-0">
+              <div data-print-hide="" className="print:hidden">
+                {tooLarge && <Banner tone="warn" text="This document is too large. Split it into sub-pages." onClose={dismissTooLarge} />}
+                {notice && <Banner tone="info" text={notice} />}
+                {message && <Banner tone={message.tone} text={message.text} onClose={() => setMessage(null)} />}
+                {!review && <SuggestionBanner suggestions={suggestions.data} names={names} onReview={setReviewing} />}
+              </div>
+              <TitleField title={document.title} editable={titleEditable} onSave={(next) => { void saveTitle(next); }} />
+              <div className="mb-6 mt-1 flex flex-wrap items-center gap-2">
+                <EditedLine at={document.last_edited_at} by={document.last_edited_by ? names.get(document.last_edited_by) ?? null : null} />
+                <MentionedInPill
+                  count={mentionedInCount}
+                  active={!review && panel === 'mentions'}
+                  onClick={() => {
+                    if (review) {
+                      closeReview();
+                      setPanel('mentions');
+                      return;
+                    }
+                    setPanel((open) => (open === 'mentions' ? null : 'mentions'));
+                  }}
+                />
+              </div>
+              {body}
+            </div>
+          </main>
+        )}
+        {review && !phone && (
+          <aside data-print-hide="" aria-label="Suggested changes" className="w-[380px] flex-shrink-0 flex flex-col print:hidden" style={{ borderLeft: '1px solid var(--outline-variant)' }}>
+            <SuggestionReviewPanel key={review.suggestionId} {...review} />
+          </aside>
+        )}
+        {/* The right panel keeps its state while a review is open, and is back as it was once it closes. */}
+        {!review && panel && (
+          <div data-print-hide="" className="flex print:hidden">
+            <DocumentRightPanel
+              tab={panel}
+              onTab={setPanel}
+              onClose={() => setPanel(null)}
+              canSeeHistory={history}
+              documentId={documentId}
+              scope={scope}
+              names={names}
+              liveContent={showsLiveEditor ? liveContent : null}
+              isSpreadsheet={isSpreadsheet}
+              comments={{
+                role: document.role, selfId: user?.id ?? null, draft: commentDraft, onDraftDone: () => setCommentDraft(null),
+                activeId: activeComment, onActivate: setActiveComment,
+              }}
+            />
+          </div>
+        )}
+      </div>
+      {review && phone && <div data-print-hide="" className="print:hidden"><SuggestionReviewBar key={review.suggestionId} {...review} /></div>}
+      {dialog === 'share' && canEdit && (
+        <DocumentShareDialog documentId={documentId} title={document.title} drive={document.drive} orgName={org?.name ?? ''}
+          scope={scope} selfId={user?.id ?? null} onClose={() => setDialog(null)} />
+      )}
+      {dialog === 'move' && canEdit && (
+        <DocumentMoveDialog documentId={documentId} scope={scope} currentDriveId={document.drive.id}
+          onMoved={() => { void revalidate(); setMessage({ tone: 'info', text: 'Moved.' }); }} onClose={() => setDialog(null)} />
+      )}
+      {dialog === 'delete' && canEdit && (
+        <AppDialog
+          onClose={() => setDialog(null)}
+          title="Delete this document?"
+          description="It moves to the drive’s trash with its sub-pages. Someone with edit access can restore it from there for 30 days."
+          danger
+          footer={(
+            <div className="flex justify-end gap-2">
+              <button type="button" onClick={() => setDialog(null)} disabled={deleting} className="deft-btn deft-btn-ghost">Cancel</button>
+              <button type="button" onClick={() => { void remove(); }} disabled={deleting}
+                className="deft-btn font-semibold text-white" style={{ background: 'var(--danger-fill)' }}>
+                {deleting ? 'Deleting…' : 'Delete'}
+              </button>
+            </div>
+          )}
+        >
+          <span />
+        </AppDialog>
+      )}
+    </div>
+  );
+}

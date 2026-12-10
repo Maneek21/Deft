@@ -14,6 +14,7 @@ import {
   tasks,
 } from '@deft/db/schema';
 import { eq, and } from 'drizzle-orm';
+import { employeeNotPostingOnlyCondition } from '../../lib/agent-posting-only.js';
 import { emitTaskAgentProgress } from '../../socket.js';
 import { publishAgentChannelEvent } from '../../lib/agent-channel.js';
 import { employeeCanAccessProject } from '../../lib/mcp-tools/employee-project-access.js';
@@ -38,6 +39,7 @@ export async function handleAgentEmployeeTask(job: JobData): Promise<void> {
       eq(agentEmployees.org_id, orgId),
       eq(agentEmployees.is_active, true),
       eq(agentEmployees.is_deleted, false),
+      employeeNotPostingOnlyCondition(),
     ))
     .limit(1);
 

@@ -75,9 +75,9 @@ const commands: SlashCommand[] = [
   {
     id: 'chat-note',
     group: 'commands',
-    label: 'New note',
-    description: 'Type the note title and press Enter',
-    keywords: ['daily', 'jot'],
+    label: 'New document',
+    description: 'Type the document title and press Enter',
+    keywords: ['note', 'doc', 'daily', 'jot'],
     surfaces: CHAT_ONLY,
     iconName: 'FileText',
     requireStartOfMessage: true,
