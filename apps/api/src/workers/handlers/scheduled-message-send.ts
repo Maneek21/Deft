@@ -10,6 +10,7 @@ import {
   MAX_MESSAGE_ATTACHMENTS,
   toMessageAttachment,
 } from '../../lib/message-attachments.js';
+import { notADriveFileSql } from '../../lib/drive-file-guards.js';
 
 type ScheduledMessageJobData = {
   scheduledId?: unknown;
@@ -94,6 +95,7 @@ export async function sendScheduledMessage(scheduledId: string): Promise<boolean
           eq(files.uploaded_by, scheduled.user_id),
           isNull(files.message_id),
           isNull(files.task_id),
+          notADriveFileSql(files.id, files.org_id),
         ))
         .returning({
           id: files.id,
