@@ -20,6 +20,7 @@ import { documentRoleFor, roleAtLeast } from '../lib/document-access.js';
 import { DocumentRefusal, lockDocumentForEditInTx } from '../lib/documents.js';
 import { verifyWebAccess } from '../lib/web-sessions.js';
 import { WorkspaceLimitError, limitResponse } from '../lib/workspace-limits.js';
+import { notADriveFileSql } from '../lib/drive-file-guards.js';
 
 export const uploadRoutes = new Hono();
 export const fileServingRoutes = new Hono();
@@ -198,7 +199,8 @@ uploadRoutes.post(
 });
 
 // DELETE /api/files/:id — delete an upload that has not been attached yet. A
-// document's image never qualifies: its versions keep showing it.
+// document's image never qualifies: its versions keep showing it; nor does a
+// drive file's version.
 fileServingRoutes.delete('/:id', async (c) => {
   const user = c.get('user');
   const fileId = c.req.param('id');
@@ -224,6 +226,8 @@ fileServingRoutes.delete('/:id', async (c) => {
         WHERE document_attachments.org_id = ${user.org_id}
           AND document_attachments.file_id = ${fileId}
       )`,
+      // A drive file's version goes only through its drive's trash (lib/drive-files.ts).
+      notADriveFileSql(files.id, files.org_id),
     ))
     .returning({ storage_key: files.storage_key });
   if (!deleted) return c.json({ error: 'File not found', code: 'NOT_FOUND' }, 404);
