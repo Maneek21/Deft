@@ -152,7 +152,8 @@ export async function executeToolCall(
   // for the asker's private notice; `shown`: what `result` shows of documents
   // and drives, re-checked when the reply is written.
   // `sharedConversationRefused`: set only by the audience gate below (#642),
-  // never from a tool's result, so the runner answers with the fixed refusal.
+  // never from a tool's result. The runner hands the refusal back to the model
+  // and posts the fixed refusal only when the turn read nothing (169).
 ): Promise<ToolCallResponse & { withheld?: boolean; sharedConversationRefused?: true }> {
   // write_canvas is retired (CONN-A1): no longer an action, a model's call
   // lands here and is answered before anything is read, the room and its
