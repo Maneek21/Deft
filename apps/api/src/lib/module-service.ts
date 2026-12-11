@@ -107,6 +107,7 @@ import { assertBaseReadAccess, assertBaseWriteAccess, assertInstallationAccess, 
 import { planModuleRecordMerge } from './module-merge-plan.js';
 import { visibleTaskCondition } from './task-visibility.js';
 import { isAgentToolDisabled } from './agent-tool-policy.js';
+import { logId } from './log-metadata.js';
 import {
   markWorkIntentConvertedForAction,
   markWorkIntentsExpiredForActions,
@@ -333,7 +334,7 @@ const unreadableAppFilesReported = new Set<string>();
 function reportUnreadableAppFile(installationId: string): void {
   if (unreadableAppFilesReported.has(installationId)) return;
   unreadableAppFilesReported.add(installationId);
-  console.warn(`[modules] the stored app file of installation ${installationId} could not be used; `
+  console.warn(`[modules] the stored app file of installation ${logId(installationId)} could not be used; `
     + 'its records are named from their data and left out of search until the app is updated');
 }
 
