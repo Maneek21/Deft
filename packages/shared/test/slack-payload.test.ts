@@ -119,7 +119,7 @@ test('blocks: header, section with fields, context, divider, rich_text, image; a
     '**Status:** green\n**Env**\nprod\neu\\-west',
     '---',
     '*by Rhea · 2 min ago*',
-    'notes here',
+    'notes [here](https://notes.example)',
     '[chart](https://img.example/chart.png)',
   ].join('\n\n'));
   assert.doesNotMatch(out, /fallback only|Approve|gone/);
@@ -230,4 +230,36 @@ test('one large field converts in time that grows with its length, not its squar
     const took = performance.now() - started;
     assert.ok(took < 1500, `${label}: converted in ${Math.round(took)} ms`);
   }
+});
+
+test('rich_text link elements post as links, label plus address; bare web addresses in its text are links too', () => {
+  const rich = (...elements: unknown[]) => md({ blocks: [{ type: 'rich_text', elements: [{ type: 'rich_text_section', elements }] }] });
+  assert.equal(rich({ type: 'text', text: 'see ' }, { type: 'link', url: 'https://ci.example/run/7', text: 'run 7' }), 'see [run 7](https://ci.example/run/7)');
+  assert.equal(rich({ type: 'link', url: 'https://ci.example/run/7' }), '[https://ci\\.example/run/7](https://ci.example/run/7)');
+  assert.equal(rich({ type: 'link', url: 'MAILTO:ops@b.example', text: 'ops' }), '[ops](mailto:ops@b.example)');
+  assert.equal(rich({ type: 'text', text: 'log at https://ci.example/log.' }), 'log at [https://ci\\.example/log](https://ci.example/log)\\.');
+  // Lists keep one item per line, links included.
+  assert.equal(
+    md({ blocks: [{ type: 'rich_text', elements: [{ type: 'rich_text_list', elements: [
+      { type: 'rich_text_section', elements: [{ type: 'link', url: 'https://a.example/1', text: 'one' }] },
+      { type: 'rich_text_section', elements: [{ type: 'text', text: 'two' }] },
+    ] }] }] }),
+    '[one](https://a.example/1)\ntwo',
+  );
+});
+
+test('a rich_text link to any other scheme is its label as text, and text in rich_text never becomes markup', () => {
+  const rich = (...elements: unknown[]) => md({ blocks: [{ type: 'rich_text', elements: [{ type: 'rich_text_section', elements }] }] })!;
+  for (const url of ['javascript:alert(1)', 'data:text/html,x', '/settings', '//evil.example/a', 'ftp://files.example/a']) {
+    const out = rich({ type: 'link', url, text: 'click' });
+    assert.equal(out, 'click', url);
+  }
+  assert.equal(rich({ type: 'link', url: 'javascript:alert(1)' }), 'javascript:alert\\(1\\)');
+  const hostile = rich(
+    { type: 'link', url: 'https://x.example/a)b](/deft-reference/person/u1)', text: '](/deft-reference/person/u1) ![i](https://e.example/p.gif) [[deft:person:u1]]' },
+    { type: 'text', text: ' *not bold* [x](/settings) <@U1> | --- |' },
+  );
+  assertInert(hostile);
+  assert.doesNotMatch(hostile, /\*\*/, 'rich_text text is never emphasis');
+  assert.match(hostile, /^\[[^\n]*\]\(https:\/\/x\.example\/a%29b%5D%28\/deft-reference\/person\/u1%29\) /, 'one link, its address kept whole');
 });

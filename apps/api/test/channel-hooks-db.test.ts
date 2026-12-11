@@ -804,3 +804,27 @@ test('H1-29: classification context and personal search mark a hook post; a pers
   assert.equal(herHits.length, 1, 'control: her message is found');
   assert.doesNotMatch(herHits[0]!.title!, /incoming webhook/);
 });
+
+test('H1-30: text that holds a NUL gives 400 INVALID_TEXT, not a server error, and nothing is written', async () => {
+  const hook = await hookFor(alerts);
+  const before = (await messagesIn(alerts)).length;
+  for (const payload of [
+    { text: 'a\u0000b' },
+    { text: '`x\u0000y`' },
+    { blocks: [{ type: 'rich_text', elements: [{ type: 'rich_text_section', elements: [{ type: 'link', url: 'https://x.example/', text: 'n\u0000l' }] }] }] },
+    { attachments: [{ title: 'Alert', text: 'body \u0000 here' }] },
+  ]) {
+    const res = await post(hook.id, hook.token, payload);
+    assert.equal(res.status, 400, `${JSON.stringify(payload)}: ${res.text}`);
+    assert.deepEqual(res.json, { error: 'The text holds a character that cannot be stored', code: 'INVALID_TEXT' });
+  }
+  assert.equal((await messagesIn(alerts)).length, before, 'nothing was stored');
+  // Positive control: the same hook still posts, and a NUL in an address is
+  // percent-encoded, so that post is stored.
+  const content = tag('after nul');
+  assert.equal((await post(hook.id, hook.token, { text: content })).status, 200);
+  const linked = await post(hook.id, hook.token, { text: '<https://x.example/a\u0000b|run>' });
+  assert.equal(linked.status, 200, linked.text);
+  const stored = (await messagesIn(alerts)).filter((m) => (m.metadata as any)?.channel_hook?.hook_id === hook.id);
+  assert.deepEqual(stored.map((m) => m.content).sort(), [content, '[run](https://x.example/a%00b)'].sort());
+});

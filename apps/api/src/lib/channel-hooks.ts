@@ -11,7 +11,7 @@
  * action, wake or mention job, and the server never fetches a URL in it.
  * Text is converted by `slackPayloadToMarkdown` (@deft/shared), which keeps
  * literal text inert, and a converted post over MAX_MESSAGE_CONTENT_LENGTH is
- * refused, never cut.
+ * refused, never cut (see hookContentRefusal).
  *
  * The token is `dhk_` + 32 random bytes in base64url. Only its sha256 is
  * stored; it is checked in constant time, with the same work for an unknown
@@ -22,7 +22,7 @@ import { createHash, randomUUID, timingSafeEqual } from 'node:crypto';
 import { and, desc, eq, gt, inArray, isNull, or, sql } from 'drizzle-orm';
 import { channelHooks, type ChannelHookRow } from '@deft/db/channel-hooks';
 import { messages, orgs, spaceMembers, spaces, users } from '@deft/db/schema';
-import { MAX_MESSAGE_CONTENT_LENGTH, MESSAGE_TOO_LONG_RESPONSE, slackPayloadToMarkdown } from '@deft/shared';
+import { slackPayloadToMarkdown } from '@deft/shared';
 import { db } from './db.js';
 import { emitCurrentMessageToSpaceViewers } from './agent-message-run-details.js';
 import {
@@ -31,6 +31,7 @@ import {
   channelHookLimits,
   generateHookToken,
   hashHookToken,
+  hookContentRefusal,
   hookTokenLast4,
   type AllowanceAnswer,
 } from './channel-hook-core.js';
@@ -234,7 +235,6 @@ export type HookPostAnswer =
 
 export const HOOK_NOT_FOUND = { status: 404, error: 'Hook not found', code: 'HOOK_NOT_FOUND' } as const;
 const CHANNEL_ARCHIVED = { status: 410, error: 'This channel is archived', code: 'CHANNEL_ARCHIVED' } as const;
-const NO_TEXT = { status: 400, error: 'No text to post', code: 'NO_TEXT' } as const;
 
 /** The hook's channel as a post sees it: gone (or not a channel) is the same
  * 404 as a wrong token; archived is 410, which only a real token reaches. */
@@ -253,9 +253,9 @@ export async function hookChannelState(hook: Pick<ChannelHookRow, 'org_id' | 'sp
  * SHARE: the same parent-then-child order a channel delete uses. A revoke or
  * archive that commits first refuses the post; one that comes later waits. */
 export async function postToChannelHook(hook: ChannelHookRow, payload: unknown): Promise<HookPostAnswer> {
-  const content = slackPayloadToMarkdown(payload);
-  if (content === null) return NO_TEXT;
-  if (content.length > MAX_MESSAGE_CONTENT_LENGTH) return { status: 413, ...MESSAGE_TOO_LONG_RESPONSE };
+  const content = slackPayloadToMarkdown(payload) ?? '';
+  const refused = hookContentRefusal(content);
+  if (refused) return refused;
 
   const outcome = await db.transaction(async (tx) => {
     const channel = await tx.execute(sql`SELECT is_archived FROM spaces
