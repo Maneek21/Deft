@@ -167,7 +167,7 @@ test('blind: more than the native token limit does not throw and still finds bro
   }
 });
 
-test('blind: huge and hostile inputs stay fast and correct', () => {
+test('blind: huge and hostile inputs are read correctly', () => {
   const cases: Array<[string, { here: boolean; all: boolean }]> = [
     ['x ' + '`'.repeat(20000) + '@all', all], // an unmatched run mid-line is literal
     ['`'.repeat(20000) + '@all', none], // at line start it opens a fence: @all is its info string
@@ -183,7 +183,7 @@ test('blind: huge and hostile inputs stay fast and correct', () => {
   ];
   const started = performance.now();
   expectEach(cases);
-  assert.ok(performance.now() - started < 5000, `took ${Math.round(performance.now() - started)} ms`);
+  assert.ok(performance.now() - started < 5000, 'within the test budget');
 });
 
 // Shapes where the spec does not settle the answer: recorded, not asserted.
