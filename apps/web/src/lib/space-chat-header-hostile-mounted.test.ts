@@ -128,11 +128,14 @@ test('R3/R5: a 320px phone and a 390px phone expose exactly one checked radio, a
           }
           for (const [current, next, label] of [['Mute', 'mentions', 'Direct mentions only'], ['Direct mentions only', 'all', 'All messages'], ['All messages', 'nothing', 'Mute']]) {
             await more.click();
+            // Since 167 More also lists the views (Chat, Docs) as radios first; the levels follow, after Members.
             const radios = page.getByRole('menuitemradio');
             await radios.first().waitFor();
-            assert.equal(await radios.count(), 3);
-            assert.deepEqual(await radios.allTextContents(), ['All messages', 'Direct mentions only', 'Mute']);
-            assert.equal(await page.locator('[role="menuitemradio"][aria-checked="true"]').count(), 1);
+            assert.equal(await radios.count(), 5);
+            assert.deepEqual(await radios.allTextContents(), ['Chat', 'Docs', 'All messages', 'Direct mentions only', 'Mute']);
+            const checkedLevels = await radios.evaluateAll((els: Element[]) => els
+              .filter((el) => ['All messages', 'Direct mentions only', 'Mute'].includes(el.textContent?.trim() ?? '') && el.getAttribute('aria-checked') === 'true').length);
+            assert.equal(checkedLevels, 1, 'exactly one level is checked');
             assert.equal(await page.getByRole('menuitemradio', { name: current, exact: true }).getAttribute('aria-checked'), 'true');
             const menu = (await page.getByRole('dialog', { name: 'Channel actions' }).boundingBox())!;
             assert.ok(menu.x >= -0.5 && menu.x + menu.width <= width + 0.5, 'the open menu fits the phone');
