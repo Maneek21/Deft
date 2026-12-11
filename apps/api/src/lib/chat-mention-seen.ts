@@ -1,6 +1,7 @@
-import { sql } from 'drizzle-orm';
+import { sql, type SQL } from 'drizzle-orm';
 import { db } from './db.js';
 import { transitionAttentionItem } from './attention.js';
+import { nativeDeliveryAccessSql } from './native-mention-visibility.js';
 
 /**
  * A mention read in chat is seen in the Inbox too (168 M1). After `userId`
@@ -8,8 +9,9 @@ import { transitionAttentionItem } from './attention.js';
  * Inbox items for a mention in a chat message they have now read becomes
  * seen: a top-level message at or before the room's read marker, or a reply
  * at or before the thread's. Reading a room never counts for a reply in one
- * of its threads (as web-push.ts readInChat). Only mention items change;
- * nothing is resolved, and an item already seen, done or snoozed is left.
+ * of its threads (as web-push.ts readInChat). Only mention items the person
+ * may still see change; nothing is resolved, and an item already seen, done
+ * or snoozed is left.
  *
  * Best effort: a read must never fail because of this, so errors are logged
  * and swallowed.
@@ -19,20 +21,35 @@ export async function markChatMentionsSeen(params: {
 }): Promise<number> {
   const { orgId, userId, spaceId, parentId } = params;
   if (!spaceId && !parentId) return 0;
+  return markSeen(orgId, userId, parentId ? sql`m.parent_id = ${parentId}` : sql`m.space_id = ${spaceId!} AND m.parent_id IS NULL`);
+}
+
+/**
+ * The same, for one item just delivered (native-mentions.ts): a mention whose
+ * message the person had already read before the notice was made (they had
+ * the room open as it arrived) is seen from the start.
+ */
+export async function markDeliveredMentionSeenIfRead(params: { orgId: string; userId: string; itemId: string }): Promise<boolean> {
+  return (await markSeen(params.orgId, params.userId, sql`ai.id = ${params.itemId}`)) > 0;
+}
+
+async function markSeen(orgId: string, userId: string, which: SQL): Promise<number> {
   try {
-    const place = parentId
-      ? sql`m.parent_id = ${parentId} AND EXISTS (SELECT 1 FROM thread_reads tr
-          WHERE tr.parent_message_id = m.parent_id AND tr.user_id = ${userId} AND tr.last_read_at >= m.created_at)`
-      : sql`m.space_id = ${spaceId!} AND m.parent_id IS NULL AND EXISTS (SELECT 1 FROM space_members sm
-          WHERE sm.space_id = m.space_id AND sm.user_id = ${userId} AND sm.last_read_at >= m.created_at)`;
     const result = await db.execute(sql`SELECT ai.id FROM attention_items ai
       JOIN native_mention_deliveries nd ON nd.id = ai.source_id AND nd.org_id = ai.org_id AND nd.recipient_user_id = ai.user_id
       JOIN native_reference_states nr ON nr.id = nd.source_state_id AND nr.org_id = nd.org_id AND nr.source_kind = 'message'
-      JOIN messages m ON m.id = nr.source_id AND m.org_id = nr.org_id
+      JOIN messages m ON m.id = nr.source_id AND m.org_id = nr.org_id AND m.is_deleted = false
       WHERE ai.org_id = ${orgId} AND ai.user_id = ${userId}
         AND ai.source_type = 'native_mention' AND ai.state = 'open_unseen'
-        AND ${place}
-      LIMIT 200`);
+        AND ${which}
+        AND CASE WHEN m.parent_id IS NULL
+          THEN EXISTS (SELECT 1 FROM space_members sm WHERE sm.space_id = m.space_id
+            AND sm.user_id = ${userId} AND sm.last_read_at >= m.created_at)
+          ELSE EXISTS (SELECT 1 FROM thread_reads tr WHERE tr.parent_message_id = m.parent_id
+            AND tr.user_id = ${userId} AND tr.last_read_at >= m.created_at) END
+        AND ${nativeDeliveryAccessSql(userId, sql`ai.source_id`, sql`ai.org_id`)}
+      ORDER BY ai.last_event_at DESC
+      LIMIT 100`);
     const ids = ((result as { rows?: Array<{ id: string }> }).rows ?? []).map(row => row.id);
     let seen = 0;
     for (const itemId of ids) {

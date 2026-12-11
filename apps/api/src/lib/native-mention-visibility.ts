@@ -103,10 +103,13 @@ export function nativeSourceAccessSql(
 
 /**
  * True when the mention delivery `deliveryId` of `orgId` is to `userId`, its
- * source still mentions them (its current references, kept by the reconcile
- * job on every edit, name them: a tag taken out takes the notice with it, and
- * one put back brings it back; 168 M1), and its source is one they may see
- * (nativeSourceAccessSql).
+ * source still mentions them (its current references name them: a tag taken
+ * out takes the notice with it, in every state, and one put back brings it
+ * back; 168 M1), and its source is one they may see (nativeSourceAccessSql).
+ * The references are refreshed by each publication: a chat message's edit
+ * queues one; a task description or wiki page is refreshed only when its
+ * mentions are published again ("Notify mentions"), so a tag taken out of
+ * one stays listed until then. Task comments are not edited.
  *
  * `planOnce`, for the Inbox and notification rules, where the check sits in
  * an OR or a CASE and is never joined: the EXISTS and its source branches end

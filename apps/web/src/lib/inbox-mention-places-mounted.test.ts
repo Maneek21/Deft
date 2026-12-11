@@ -8,9 +8,10 @@ import path from 'node:path';
 // the real /inbox page are mounted in Chromium, with the network, socket and
 // auth boundaries replaced (test/mounted). The rows carry the titles the
 // server now writes for a mention in a channel, a task, a task comment and a
-// wiki page, and each is shown as written. When the tag is taken out of the
-// message, the server stops listing that row and says so (attention:updated):
-// the row leaves the open Inbox at once, with no reload, and the others stay.
+// wiki page, and each is shown as written (the server tests check the titles
+// themselves). When the tag is taken out of the message, the server stops
+// listing that row: on the Inbox's next read (here, after an attention update
+// for another change) the row leaves with no reload, and the others stay.
 const web = fileURLToPath(new URL('../..', import.meta.url));
 const require = createRequire(path.join(web, 'package.json'));
 const { chromium } = require('playwright');
