@@ -244,9 +244,12 @@ export async function publishNativeMentions(
     const currentIds = mentionedIds.filter(id => id !== ctx.userId);
     const oldIds = state.published_person_ids;
     const additions = currentIds.filter(id => !oldIds.includes(id));
-    // A document has many editors (drives S3 fix round 1): whoever publishes is not told, but someone already
-    // told stays told, so editors taking turns never tell each other again. Other sources have one author.
-    const recordedIds = source.kind === 'document' ? mentionedIds : currentIds;
+    // A document, a task description and a wiki page have many editors and publish on each save
+    // (drives S3 fix round 1; tags notify on save): whoever publishes is not told, but someone already
+    // told stays told, so editors taking turns, the tagged person included, never tell each other
+    // again. A message or task comment has one author.
+    const recordedIds = source.kind === 'document' || source.kind === 'task' || source.kind === 'wiki_page'
+      ? mentionedIds : currentIds;
     const eligible: string[] = [];
     let blocked = 0;
     for (const id of additions) {
@@ -278,10 +281,16 @@ export async function handleNativeMentionReconciliation(data: { orgId: string; s
   await reconcileNativeMentions(data.orgId, parsed);
 }
 
-/** Called only at authenticated human Send/Post boundaries, in the content transaction. */
+/**
+ * Called only at authenticated human Send/Post/Save boundaries, in the content
+ * transaction. `delay` holds the publication back: a task description autosaves
+ * as the person types, and a publication whose content a later save replaced
+ * stops at its hash check, so only the save after a pause tells anyone.
+ */
 export async function enqueueNativeMentionPublication(
   executor: CoreDatabaseTransaction,
   ctx: NativeMentionContext, source: NativeMentionSource, content: string,
+  options: { delay?: number; revision?: string } = {},
 ) {
   if (!nativeMentionsEnabled()) return;
   const actor = await activeActor(ctx, executor);
@@ -296,7 +305,28 @@ export async function enqueueNativeMentionPublication(
   const contentHash = nativeContentHash(content);
   await enqueue(QUEUE_NAMES.AGENT_JOBS, 'native-mention-publish',
     { orgId: ctx.orgId, actorUserId: ctx.userId, source, contentHash },
-    { orgId: ctx.orgId, dedupeKey: `native-publish:${source.kind}:${source.id}:${contentHash}`, executor, maxAttempts: 5 });
+    { orgId: ctx.orgId, executor, maxAttempts: 5, ...(options.delay ? { delay: options.delay } : {}),
+      // A dedupe key stays taken until its finished row is pruned. A save that
+      // returns to earlier content must still queue, so saves add their revision.
+      dedupeKey: `native-publish:${source.kind}:${source.id}:${contentHash}${options.revision ? ':' + options.revision : ''}` });
+}
+
+/**
+ * The publication for a person's save of a task or wiki page. A save with more
+ * references than one publication carries still saves; it tells nobody, as
+ * before saves published, instead of failing the save.
+ */
+export async function enqueueSavedNativeMentionPublication(
+  executor: CoreDatabaseTransaction,
+  ctx: NativeMentionContext, source: NativeMentionSource, content: string,
+  options: { delay?: number; revision?: string } = {},
+) {
+  try {
+    await enqueueNativeMentionPublication(executor, ctx, source, content, options);
+  } catch (error) {
+    if (error instanceof NativeMentionLimitError) return;
+    throw error;
+  }
 }
 
 export async function handleNativeMentionPublication(data: {
