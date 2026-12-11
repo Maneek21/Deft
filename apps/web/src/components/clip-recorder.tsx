@@ -26,6 +26,13 @@ export function ClipRecorder({ spaceId, contextType, contextId, parentId, onComp
   const analyserRef = useRef<AnalyserNode | null>(null);
   const animFrameRef = useRef<number>(undefined);
   const startedRef = useRef(false);
+  // The recorder's stop handler is set once, on the first render, so it reads
+  // these refs, never that render's state: its `duration` would still be 0.
+  const startedAtRef = useRef(0);
+  // Seconds to send, set only by Send (or the time limit). Cancel and leaving the
+  // chat also end the recorder, by stopping the microphone; those send nothing.
+  const sendSecondsRef = useRef<number | null>(null);
+  const uploadClipRef = useRef<(blob: Blob, seconds: number) => void>(() => undefined);
 
   const MAX_DURATION = 300; // 5 minutes
 
@@ -72,6 +79,8 @@ export function ClipRecorder({ spaceId, contextType, contextId, parentId, onComp
 
   const beginCapture = useCallback((stream: MediaStream) => {
     chunksRef.current = [];
+    startedAtRef.current = Date.now();
+    sendSecondsRef.current = null;
     setState('recording');
     setDuration(0);
 
@@ -87,8 +96,10 @@ export function ClipRecorder({ spaceId, contextType, contextId, parentId, onComp
     };
 
     recorder.onstop = () => {
+      const seconds = sendSecondsRef.current;
+      if (seconds === null) return;
       const blob = new Blob(chunksRef.current, { type: mimeType });
-      uploadClip(blob);
+      uploadClipRef.current(blob, seconds);
     };
 
     recorder.start(1000); // collect data every 1s
@@ -120,6 +131,9 @@ export function ClipRecorder({ spaceId, contextType, contextId, parentId, onComp
     if (timerRef.current) clearInterval(timerRef.current);
     if (animFrameRef.current) cancelAnimationFrame(animFrameRef.current);
 
+    const elapsed = Math.round((Date.now() - startedAtRef.current) / 1000);
+    sendSecondsRef.current = Math.min(MAX_DURATION, Math.max(1, elapsed));
+
     if (mediaRecorderRef.current && mediaRecorderRef.current.state === 'recording') {
       mediaRecorderRef.current.stop();
     }
@@ -131,14 +145,14 @@ export function ClipRecorder({ spaceId, contextType, contextId, parentId, onComp
     setState('uploading');
   }, []);
 
-  const uploadClip = useCallback(async (blob: Blob) => {
+  const uploadClip = useCallback(async (blob: Blob, seconds: number) => {
     try {
       const formData = new FormData();
       formData.append('file', blob, 'clip.webm');
       formData.append('context_type', contextType);
       formData.append('context_id', contextId);
       formData.append('space_id', spaceId);
-      formData.append('duration', String(duration));
+      formData.append('duration', String(seconds));
       if (parentId) formData.append('parent_id', parentId);
 
       const token = localStorage.getItem('deft-access-token');
@@ -164,7 +178,11 @@ export function ClipRecorder({ spaceId, contextType, contextId, parentId, onComp
       setState('error');
       cleanup();
     }
-  }, [contextType, contextId, spaceId, parentId, duration, cleanup, onComplete]);
+  }, [contextType, contextId, spaceId, parentId, cleanup, onComplete]);
+
+  useEffect(() => {
+    uploadClipRef.current = uploadClip;
+  }, [uploadClip]);
 
   const cancel = useCallback(() => {
     cleanup();

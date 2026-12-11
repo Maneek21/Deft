@@ -22,3 +22,17 @@ export function parseClipSummaryJson(value: string): ClipSummary | null {
   const parsed = clipSummarySchema.safeParse(decoded);
   return parsed.success ? parsed.data : null;
 }
+
+/**
+ * The length the chat card shows, in whole seconds: what transcription heard when
+ * there is a transcript, otherwise what the recorder sent. Self-hosted Deft has no
+ * transcription by default, so the recorded length is the usual one.
+ */
+export function clipCardSeconds(
+  transcribedSeconds: number | null | undefined,
+  recordedSeconds: number | null | undefined,
+): number {
+  const whole = (value: number | null | undefined) =>
+    typeof value === 'number' && Number.isFinite(value) && value > 0 ? Math.round(value) : 0;
+  return whole(transcribedSeconds) || whole(recordedSeconds);
+}
