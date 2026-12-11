@@ -74,26 +74,47 @@ test('a public chat reader who is not a member is not recorded as told; after th
 
   // They join; the author edits the message, and the edit tells them.
   await db.insert(spaceMembers).values({ space_id: spaces.team, user_id: people.owner });
-  const edited = `${first} (updated)`;
-  await db.update(messages).set({ content: edited }).where(eq(messages.id, message!.id));
+  try {
+    const edited = `${first} (updated)`;
+    await db.update(messages).set({ content: edited }).where(eq(messages.id, message!.id));
+    await reconcileNativeMentions(orgId, source);
+    const afterJoin = await publishNativeMentions({ orgId, userId: people.member }, source, nativeContentHash(edited));
+    assert.equal(afterJoin.queued_count, 1, 'the edit after joining tells them');
+    const [delivery] = await db.select().from(nativeMentionDeliveries).where(and(
+      eq(nativeMentionDeliveries.org_id, orgId), eq(nativeMentionDeliveries.recipient_user_id, people.owner)));
+    await deliverNativeMention(orgId, delivery!.id);
+    assert.equal((await db.select().from(notifications).where(eq(notifications.id, delivery!.id))).length, 1, 'they get the notification');
+  } finally {
+    await fx.removeSpaceMember(spaces.team, people.owner);
+  }
+});
+
+test('a thread reply follows the same rule; an agent that is not a member is still told, as before', { skip }, async () => {
+  const { people, spaces, orgId } = fx;
+  const agent = await fx.addPerson({ kind: 'agent', agentEmployeeId: randomUUID() });
+  const [root] = await db.insert(messages).values({ org_id: orgId, space_id: spaces.team, user_id: people.member, content: 'Planning thread' }).returning();
+  const content = `Over to ${person(people.owner)} and ${person(agent)}`;
+  const [reply] = await db.insert(messages).values({ org_id: orgId, space_id: spaces.team, user_id: people.member, parent_id: root!.id, content }).returning();
+  const source = { kind: 'message' as const, id: reply!.id };
   await reconcileNativeMentions(orgId, source);
-  const afterJoin = await publishNativeMentions({ orgId, userId: people.member }, source, nativeContentHash(edited));
-  assert.equal(afterJoin.queued_count, 1, 'the edit after joining tells them');
-  const [delivery] = await db.select().from(nativeMentionDeliveries).where(and(
-    eq(nativeMentionDeliveries.org_id, orgId), eq(nativeMentionDeliveries.recipient_user_id, people.owner)));
-  await deliverNativeMention(orgId, delivery!.id);
-  assert.equal((await db.select().from(notifications).where(eq(notifications.id, delivery!.id))).length, 1, 'they get the notification');
-  await fx.removeSpaceMember(spaces.team, people.owner);
+  const result = await publishNativeMentions({ orgId, userId: people.member }, source, nativeContentHash(content));
+  assert.equal(result.queued_count, 1, 'only the agent is queued');
+  assert.equal(result.blocked_count, 1, 'the reader who is not a member is not');
+  const [state] = await db.select().from(nativeReferenceStates).where(and(
+    eq(nativeReferenceStates.org_id, orgId), eq(nativeReferenceStates.source_kind, 'message'), eq(nativeReferenceStates.source_id, reply!.id)));
+  assert.deepEqual(state!.published_person_ids, [agent]);
 });
 
 test('reach in a chat: a member learns who is in the chat, about the people they can see only', { skip }, async () => {
   const { people, spaces } = fx;
-  const response = await reach(people.member, { kind: 'space', id: spaces.team }, [people.owner, people.member2, people.outsider, randomUUID()]);
+  const inactive = await fx.addPerson({ active: false });
+  const response = await reach(people.member, { kind: 'space', id: spaces.team },
+    [people.owner, people.member2, people.outsider, randomUUID(), inactive, people.agentUser]);
   assert.equal(response.status, 200);
   const items = byId(((await response.json()) as { items: ReachItem[] }).items);
   assert.deepEqual(items.get(people.owner), { id: people.owner, name: 'owner', will_notify: false, reason: 'not_space_member' });
   assert.deepEqual(items.get(people.member2), { id: people.member2, name: 'member2', will_notify: true });
-  assert.equal(items.size, 2, 'someone from another workspace, or no one, is left out');
+  assert.equal(items.size, 2, 'someone from another workspace, no one, an inactive person and an agent are left out');
 });
 
 test('reach in a chat is refused to someone who is not a member of it', { skip }, async () => {
@@ -129,10 +150,28 @@ test('reach in a document: an editor learns who can open it; a reader is refused
   assert.equal((await reach(people.admin, { kind: 'document', id: documentId }, [people.member2])).status, 404, 'nor is someone who cannot open it');
 });
 
+test('reach in a document reached through a chat the editor cannot read answers about no one', { skip }, async () => {
+  const { people, spaces } = fx;
+  const drive = await fx.insertDrive({ kind: 'personal', ownerUserId: people.member, name: 'Hidden share drive' });
+  const documentId = await fx.insertDocument({ driveId: drive, title: 'Plans' });
+  // `other` is a private chat with member2 only; the editor (member) is not in it and can't read it.
+  await fx.share(documentId, { space: spaces.other }, 'view');
+  const response = await reach(people.member, { kind: 'document', id: documentId }, [people.member2, people.admin]);
+  assert.equal(response.status, 200);
+  assert.deepEqual(((await response.json()) as { items: ReachItem[] }).items, [], 'no yes or no that would say who is in the hidden chat');
+
+  // A share the editor can see (a person) still leaves the answer open; the hidden chat share still closes it.
+  const visibleOnly = await fx.insertDocument({ driveId: drive, title: 'Open plans' });
+  await fx.share(visibleOnly, { user: people.member2 }, 'view');
+  const answered = byId(((await (await reach(people.member, { kind: 'document', id: visibleOnly }, [people.member2, people.admin])).json()) as { items: ReachItem[] }).items);
+  assert.equal(answered.get(people.member2)?.will_notify, true);
+  assert.equal(answered.get(people.admin)?.will_notify, false);
+});
+
 test('reach refuses a malformed or oversized request', { skip }, async () => {
   const { people, spaces } = fx;
   assert.equal((await reach(people.member, { kind: 'space', id: spaces.team }, [])).status, 400);
-  const many = Array.from({ length: 51 }, () => randomUUID());
+  const many = Array.from({ length: 21 }, () => randomUUID());
   assert.equal((await reach(people.member, { kind: 'space', id: spaces.team }, many)).status, 400);
   const wrongKind = await fx.request(people.member, 'POST', '/api/native-mentions/reach', { context: { kind: 'task', id: spaces.team }, person_ids: [people.member2] });
   assert.equal(wrongKind.status, 400);

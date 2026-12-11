@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { broadcastMentionOptions } from './mention-suggestions';
-import { mentionReachNote, taggedPeopleIn } from './mention-reach';
+import { mentionReachNote, taggedPeopleIn, taggedPersonId } from './mention-reach';
 
 test('@here and @all are offered in a channel and never in a direct message', () => {
   assert.deepEqual(broadcastMentionOptions('', { directMessage: false }), ['here', 'all']);
@@ -35,4 +35,12 @@ test('the people tagged in the content are found in both mention forms, never a 
   ] };
   assert.deepEqual([...taggedPeopleIn(doc)].sort(), ['p-legacy', 'p-native', 'p-nested']);
   assert.equal(taggedPeopleIn({ type: 'doc' }).size, 0);
+});
+
+test('one node at a time: a person reference or a chat mention, nothing else', () => {
+  assert.equal(taggedPersonId('nativeMention', { kind: 'person', id: 'p1' }), 'p1');
+  assert.equal(taggedPersonId('nativeMention', { kind: 'document', id: 'd1' }), null);
+  assert.equal(taggedPersonId('mention', { uuid: 'p2', name: 'Lee' }), 'p2');
+  assert.equal(taggedPersonId('mention', { uuid: 'all', name: 'all' }), null);
+  assert.equal(taggedPersonId('paragraph', {}), null);
 });
