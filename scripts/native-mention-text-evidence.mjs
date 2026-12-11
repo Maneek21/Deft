@@ -269,12 +269,14 @@ try {
 
     const item = await samsItem();
     check('The mention reached Sam\'s Inbox with the message text stored', item.title === mentionTitle && String(item.body ?? '').includes(fixture.words), JSON.stringify(item));
+    check('The stored text names Sam: no token, no chip markup, no "@Person"', String(item.body ?? '') === `@${sam.name} ${fixture.words}`, JSON.stringify(item));
 
     await caption(page, `${sam.name}'s Inbox: the mention row shows what ${jordan.name} wrote`);
     await signIn(page, sam);
     const text = await needsYouText(page);
     check(`Sam's Needs-you list: "${mentionTitle}" with the message text`, text.includes(mentionTitle) && text.includes(fixture.words), text.slice(0, 600));
     check('The row reads the mention as a name, never as a token', !text.includes('[[deft:'), text.slice(0, 600));
+    check('The row names Sam, never the "@Person" placeholder', text.includes(`@${sam.name} ${fixture.words}`) && !text.includes('@Person'), text.slice(0, 600));
     await shot(page, 'sam-inbox-row-with-text');
     itemId = item.id;
   });
@@ -284,7 +286,7 @@ try {
     await signIn(page, sam);
     payloads.on = capturePayload(itemId);
     check('The alert Sam would get names Jordan and the room and carries the text',
-      payloads.on.title === `${jordan.name} in #${fixture.spaceName}` && payloads.on.body === fixture.words, JSON.stringify(payloads.on));
+      payloads.on.title === `${jordan.name} in #${fixture.spaceName}` && payloads.on.body === `@${sam.name} ${fixture.words}`, JSON.stringify(payloads.on));
     await caption(page, `The alert ${sam.name}'s phone or browser would get carries the text`);
     await showAlert(page, 'Alert payload with "Show message text in alerts" on (the default)', payloads.on);
     await shot(page, 'alert-payload-text-on');
