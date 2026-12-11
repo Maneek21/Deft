@@ -54,6 +54,9 @@ const REFRESH_RATE_LIMIT_TRIES = 4;
 // After a 429 no refresh is sent before this time, by any caller in this tab
 // or (through storage) in another tab of this browser.
 const REFRESH_NOT_BEFORE_KEY = 'deft-refresh-not-before';
+// No wait this client sets is longer than this, so a stored time further
+// ahead (the clock moved back since) is never honoured beyond it.
+const REFRESH_NOT_BEFORE_MAX_AHEAD_MS = REFRESH_RETRY_AFTER_MAX_MS + 1000;
 let refreshNotBefore = 0;
 let refreshRateLimitStreak = 0;
 
@@ -62,7 +65,26 @@ function sharedRefreshNotBefore(): number {
   try {
     stored = Number(typeof window !== 'undefined' ? localStorage.getItem(REFRESH_NOT_BEFORE_KEY) : null) || 0;
   } catch { /* storage unavailable: this tab's own wait still applies */ }
-  return Math.max(refreshNotBefore, stored);
+  return Math.min(Math.max(refreshNotBefore, stored), Date.now() + REFRESH_NOT_BEFORE_MAX_AHEAD_MS);
+}
+
+type RefreshWaitingListener = (waiting: boolean) => void;
+const refreshWaitingListeners = new Set<RefreshWaitingListener>();
+
+/**
+ * Hear when a refresh starts waiting out a 429 (true) and when that refresh
+ * is over (false), so a signed-in page can show a quiet note at once.
+ * Returns the unsubscribe function.
+ */
+export function subscribeRefreshWaiting(listener: RefreshWaitingListener): () => void {
+  refreshWaitingListeners.add(listener);
+  return () => { refreshWaitingListeners.delete(listener); };
+}
+
+function announceRefreshWaiting(waiting: boolean) {
+  for (const listener of refreshWaitingListeners) {
+    try { listener(waiting); } catch { /* a listener must not break refresh */ }
+  }
 }
 
 function setSharedRefreshNotBefore(at: number) {
@@ -106,7 +128,16 @@ const sleep = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve,
 function requestSignal(callerSignal: AbortSignal | null | undefined, timeoutMs: number): AbortSignal {
   const timeout = AbortSignal.timeout(timeoutMs);
   if (!callerSignal) return timeout;
-  return typeof AbortSignal.any === 'function' ? AbortSignal.any([callerSignal, timeout]) : callerSignal;
+  if (typeof AbortSignal.any === 'function') return AbortSignal.any([callerSignal, timeout]);
+  // Older browsers: whichever of the two aborts first cancels the request.
+  const combined = new AbortController();
+  const abortFrom = (source: AbortSignal) => {
+    if (source.aborted) combined.abort(source.reason);
+    else source.addEventListener('abort', () => combined.abort(source.reason), { once: true });
+  };
+  abortFrom(callerSignal);
+  abortFrom(timeout);
+  return combined.signal;
 }
 
 function webSessionIdentity(token: string | null): string | null {
@@ -154,6 +185,7 @@ export async function refreshAccessToken(): Promise<string | null> {
   const observedRefresh = typeof window !== 'undefined'
       ? localStorage.getItem('deft-refresh-token')
       : null;
+  let announcedWaiting = false;
   const rotate = async () => {
     for (let tries = 1; ; tries++) {
       const wait = sharedRefreshNotBefore() - Date.now();
@@ -186,6 +218,10 @@ export async function refreshAccessToken(): Promise<string | null> {
         const delay = refreshBackoffDelayMs(refreshRateLimitStreak, parseRetryAfterMs(r.headers.get('Retry-After')));
         refreshRateLimitStreak += 1;
         setSharedRefreshNotBefore(Date.now() + delay);
+        if (!announcedWaiting) {
+          announcedWaiting = true;
+          announceRefreshWaiting(true);
+        }
         return RATE_LIMITED;
       }
       refreshRateLimitStreak = 0;
@@ -210,6 +246,7 @@ export async function refreshAccessToken(): Promise<string | null> {
     return await _refreshPromise;
   } finally {
     _refreshPromise = null;
+    if (announcedWaiting) announceRefreshWaiting(false);
   }
 }
 

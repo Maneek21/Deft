@@ -1,7 +1,7 @@
 'use client';
 
 import { createContext, useContext, useEffect, useState, useCallback, useRef } from 'react';
-import { api, SessionRefreshRateLimitedError } from './api';
+import { api, SessionRefreshRateLimitedError, subscribeRefreshWaiting } from './api';
 import { clearEnrolToken, exchangeTwoStepChallenge, readTwoStepPending, storeEnrolToken, type TwoStepPending } from './two-step';
 import { setUserTimezone } from './time';
 import { usePathname, useRouter } from 'next/navigation';
@@ -231,6 +231,8 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   const [connectionInterrupted, setConnectionInterrupted] = useState(false);
   /** Set while a rate-limited identity check waits to retry: the delay before it does. */
   const [quietRetryMs, setQuietRetryMs] = useState<number | null>(null);
+  /** True while a session refresh waits out a 429 (any request may be held behind it). */
+  const [refreshWaiting, setRefreshWaiting] = useState(false);
   const signedIn = useRef(false);
   signedIn.current = user !== null;
   const [sessionCacheScope, setSessionCacheScope] = useState<string | null>(null);
@@ -340,6 +342,8 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       setLoading(false);
     }
   }, [clearSessionCacheScope, fetchMe]);
+
+  useEffect(() => subscribeRefreshWaiting(setRefreshWaiting), []);
 
   useEffect(() => {
     if (quietRetryMs === null) return;
@@ -567,7 +571,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
           <button type="button" onClick={() => { void fetchMe(); }} className="min-h-11 rounded-full border border-[var(--outline-variant)] px-5 text-sm">Try again</button>
         </div>
       </main> : children}
-      {quietRetryMs !== null && user && !connectionInterrupted ? (
+      {(quietRetryMs !== null || refreshWaiting) && user && !connectionInterrupted ? (
         <div role="status" className="pointer-events-none fixed bottom-4 left-1/2 z-50 -translate-x-1/2 rounded-full border border-[var(--outline-variant)] bg-[var(--surface-container)] px-4 py-2 text-xs text-[var(--on-surface-variant)] shadow-sm">
           Reconnecting…
         </div>
