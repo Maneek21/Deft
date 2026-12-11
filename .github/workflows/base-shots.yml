@@ -291,7 +291,9 @@ jobs:
         id: opts
         run: |
           phase=$(jq -er '.phase' scripts/proof/shots.json); [[ "$phase" =~ ^[AB]$ ]] || { echo "bad phase"; exit 1; }
-          echo "phase=$phase" >> "$GITHUB_OUTPUT"
+          # A run limited to some shots is a set of re-takes, kept apart from the full set.
+          suffix=""; [ -n "$(jq -r '.shots // ""' scripts/proof/shots.json)" ] && suffix="-retakes"
+          echo "phase=$phase$suffix" >> "$GITHUB_OUTPUT"
       - uses: actions/setup-node@v7
         with:
           node-version: 22

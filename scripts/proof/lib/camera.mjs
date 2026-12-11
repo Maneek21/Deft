@@ -168,7 +168,10 @@ export class Camera {
     for (const c of String(text)) { h ^= c.charCodeAt(0); h = Math.imul(h, 16777619); }
     this.rngState = h >>> 0;
     this.overruns = [];
+    this.notes = [];
   }
+
+  note(text) { (this.notes ??= []).push(text); }
 
   rand() {
     this.rngState = (this.rngState + 0x6d2b79f5) >>> 0;
@@ -286,10 +289,15 @@ export class Camera {
   }
 
   async type(ctx, text, { cps = 11, settle = 1000 } = {}) {
+    // Each keystroke gets a fixed slot (the key's own time on a busy page is inside the slot), so the light and dark
+    // takes type at the same pace.
     for (const ch of text) {
-      await ctx.page.keyboard.type(ch);
+      const t0 = Date.now();
       const base = 1000 / cps;
-      await pause(ch === ' ' ? base * 1.25 : base * (0.7 + this.rand() * 0.6));
+      const slot = ch === ' ' ? base * 1.25 : base * (0.7 + this.rand() * 0.6);
+      await ctx.page.keyboard.type(ch);
+      const left = slot - (Date.now() - t0);
+      if (left > 0) await pause(left);
     }
     await pause(settle);
   }

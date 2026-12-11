@@ -233,7 +233,7 @@ export const MORE = [
       return {};
     },
     async setup({ page, state }) { await page.goto(`/chat?space=${state.ids.spaces.eng}`); await pause(1500); },
-    async play({ page, state, theme, base, mark }) {
+    async play({ cam, page, state, theme, base, mark }) {
       await pause(1500);
       const text = byTheme(theme, 'Build 1482 on main passed: 212 checks green, staging deploy started.', 'Build 1490 on main passed: 219 checks green, production deploy queued.');
       await cam.beat(3000, 'CI post shown', async () => {
@@ -245,48 +245,69 @@ export const MORE = [
     },
   },
   {
-    id: 'keyword-alert', phase: 'A', title: 'Keyword alerts', feature: 'keyword alerts',
-    what: 'Nadia adds keywords in her settings; a message naming Fernhill reaches her Notifications without a mention.', people: ['nadia', 'kai'], as: 'nadia',
+    id: 'keyword-alert', phase: 'A', title: 'Keyword alerts: setting them', feature: 'keyword alerts',
+    what: 'Nadia adds the words she wants to hear about (Fernhill, churn, renewal) in her settings and saves.', people: ['nadia'], as: 'nadia',
     async setup({ page }) {
       await page.goto('/settings/profile');
       await page.getByRole('button', { name: 'Availability & notifications' }).or(page.getByRole('tab', { name: 'Availability & notifications' })).first().click();
       await page.getByPlaceholder('launch, buyer, blocker, invoice').fill('');
     },
-    async play({ cam, ctx, page, api, state, theme, mark }) {
+    async play({ cam, ctx, page, mark }) {
       const field = page.getByPlaceholder('launch, buyer, blocker, invoice');
       await cam.click(ctx, field, { settle: 300 });
       await cam.type(ctx, 'Fernhill, churn, renewal', { settle: 500 });
       await cam.click(ctx, page.getByRole('button', { name: /Save profile & preferences/ }), { settle: 1500 });
-      const msg = byTheme(theme, 'Fernhill asked about SSO pricing again before their renewal call on Friday.', 'Fernhill wants the renewal quote to include the status page add-on.');
+      mark.hero();
+    },
+  },
+  {
+    id: 'keyword-in-inbox', phase: 'A', title: 'Keyword alerts: one arrives', feature: 'keyword alerts',
+    what: 'A message in #customers names Fernhill; it reaches Nadia\'s Notifications without a mention.', people: ['nadia', 'kai'], as: 'nadia',
+    async prep({ api }) { await api('nadia').patch('/api/auth/me', { notification_keywords: ['Fernhill', 'churn', 'renewal'] }).catch(() => {}); return {}; },
+    async setup({ page }) { await page.goto('/dashboard'); await pause(1500); },
+    async play({ cam, ctx, page, api, state, mark }) {
+      const msg = 'Fernhill asked about SSO pricing again before their renewal call on Friday.';
       await cam.beat(5000, 'keyword alert stored', async () => {
         await api('kai').post(`/api/messages/${state.ids.spaces.customers}`, { content: html(msg) });
         await until(() => api('nadia').get('/api/inbox'), (j) => has(j, msg.slice(0, 30)), { tries: 30, waitMs: 1000, what: 'keyword alert' });
       });
       await cam.click(ctx, nav(page, '/inbox'), { settle: 1200 });
       await cam.beat(0, 'alert listed', () => visibleText(page, msg.slice(0, 30)));
+      const item = page.getByText(msg.slice(0, 30), { exact: false }).filter({ visible: true }).first();
+      await cam.hover(ctx, item);
       mark.hero(); await pause(1500);
     },
   },
   {
-    id: 'do-not-disturb', phase: 'A', title: 'Do Not Disturb', feature: 'presence',
-    what: 'Mei turns on Do Not Disturb for focus time; a mention waits quietly in her Notifications.', people: ['mei', 'nadia'], as: 'mei',
+    id: 'do-not-disturb', phase: 'A', title: 'Do Not Disturb: turning it on', feature: 'presence',
+    what: 'Mei turns on Do Not Disturb for two hours of focus time.', people: ['mei'], as: 'mei',
     async prep({ api }) { await api('mei').patch('/api/users/dnd', { enabled: false }).catch(() => {}); return {}; },
     async setup({ page }) {
       await page.goto('/settings/profile');
       await page.getByRole('button', { name: 'Availability & notifications' }).or(page.getByRole('tab', { name: 'Availability & notifications' })).first().click();
     },
-    async play({ cam, ctx, page, api, state, theme, mark }) {
+    async play({ cam, ctx, page, mark }) {
       await cam.click(ctx, page.getByRole('button', { name: 'Set DND' }), { settle: 800 });
       await cam.beat(0, 'DND shown', () => visibleText(page, 'DND enabled', 10_000));
-      mark.hero(); await pause(1200);
-      const quiet = byTheme(theme, 'when you are back, can you check the dark mode contrast on the uptime strip?', 'no rush: can you look at the status page favicon when you are out of focus time?');
+      mark.hero(); await pause(1500);
+    },
+  },
+  {
+    id: 'dnd-mention-waits', phase: 'A', title: 'Do Not Disturb: a mention waits', feature: 'presence',
+    what: 'While Mei is on Do Not Disturb, Nadia mentions her; nothing pops up, and the mention waits in her Notifications.', people: ['mei', 'nadia'], as: 'mei',
+    async prep({ api }) { await api('mei').patch('/api/users/dnd', { enabled: true }).catch(() => {}); return {}; },
+    async setup({ page }) { await page.goto('/dashboard'); await pause(1500); },
+    async play({ cam, ctx, page, api, state, mark }) {
+      const quiet = 'when you are back, can you check the dark mode contrast on the uptime strip?';
       await cam.beat(5000, 'mention stored', async () => {
         await api('nadia').post(`/api/messages/${state.ids.spaces.design}`, { content: `<p><@${state.sessions.mei.userId}|Mei Lin Zhang> ${quiet}</p>` });
         await until(() => api('mei').get('/api/inbox'), (j) => has(j, quiet.slice(0, 25)), { tries: 30, waitMs: 1000, what: 'mention during DND' });
       });
       await cam.click(ctx, nav(page, '/inbox'), { settle: 1200 });
       await cam.beat(0, 'mention listed', () => visibleText(page, quiet.slice(0, 25)));
-      await pause(1500);
+      const item = page.getByText(quiet.slice(0, 25), { exact: false }).filter({ visible: true }).first();
+      await cam.hover(ctx, item);
+      mark.hero(); await pause(1500);
     },
     async after({ api }) { await api('mei').patch('/api/users/dnd', { enabled: false }); },
   },
@@ -369,10 +390,19 @@ export const MORE = [
     id: 'contacts-task', phase: 'A', title: 'Contacts and a linked task', feature: 'Contacts app',
     what: 'Jonah opens the Contacts app, picks Fernhill Analytics and adds a follow-up task linked to the customer.', people: ['jonah'], as: 'jonah',
     async setup({ page }) { await page.goto('/modules/contacts'); await visibleText(page, 'Fernhill Analytics', 30_000); },
-    async play({ cam, ctx, page, theme, mark }) {
+    async play({ cam, ctx, page, state, theme, mark }) {
       mark.hero(); await pause(1000);
-      await cam.click(ctx, page.getByText('Fernhill Analytics').filter({ visible: true }).first(), { settle: 1800 });
-      await cam.click(ctx, page.getByRole('button', { name: /Add follow-up/ }), { settle: 800 });
+      const companies = page.getByRole('tab', { name: 'Companies' }).or(page.getByRole('button', { name: 'Companies', exact: true })).or(page.getByRole('link', { name: 'Companies', exact: true })).filter({ visible: true }).first();
+      await cam.click(ctx, companies, { settle: 1500 });
+      await cam.click(ctx, page.getByText('Fernhill Analytics', { exact: true }).filter({ visible: true }).first(), { settle: 1800 });
+      const add = page.getByRole('button', { name: /Add follow-up/ });
+      const opened = await add.waitFor({ timeout: 6000 }).then(() => true, () => false);
+      if (!opened) {
+        cam.note('the company page was opened by its address (a click on the row did not open it)');
+        await page.goto(`/modules/contacts/companies/${state.ids.contacts['Fernhill Analytics'].companyId}`);
+        await cam.settle(ctx, 2000);
+      }
+      await cam.click(ctx, add, { settle: 800 });
       const dialog = page.getByRole('dialog').last();
       await cam.click(ctx, dialog.getByLabel('Task title'), { settle: 300 });
       await cam.type(ctx, byTheme(theme, 'Send Fernhill the SSO pricing one-pager', 'Book the Fernhill renewal call'), { settle: 500 });

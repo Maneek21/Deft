@@ -114,6 +114,7 @@ async function record() {
               if (theme === 'light') fs.rmSync(path.join(REPLAY, `${shot.id}-${device}.json`), { force: true });
             }
           }
+          if (cam.notes?.length) take.notes.push(...cam.notes);
           if (cam.overruns?.length) take.notes.push(...cam.overruns.map((o) => `slow: ${o}`));
           if (r.hits.length) take.notes.push(...r.hits.map((h) => `not clean: ${h.label} on screen at ${h.at_s}s`));
           if (r.error) { take.failed = String(r.error.message ?? r.error).replace(/\s+/g, ' ').slice(0, 300); }
