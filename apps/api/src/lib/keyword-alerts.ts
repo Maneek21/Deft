@@ -1,4 +1,4 @@
-import { and, eq, notInArray } from 'drizzle-orm';
+import { and, eq, notInArray, sql } from 'drizzle-orm';
 import { messages, orgMembers, spaceMembers, spaces, users } from '@deft/db/schema';
 import { db } from './db.js';
 import { emitVisibleNotifications } from './notification-delivery.js';
@@ -6,8 +6,13 @@ import { createNotificationIfAllowed } from './notification-policy.js';
 import { INBOX_THROUGH_DO_NOT_DISTURB } from './do-not-disturb.js';
 import { toPlainText } from './plain-text.js';
 
-/** A keyword is matched as a whole word or phrase: not inside a longer word, any letter case. */
-const WORD = '[\\p{L}\\p{N}_]';
+/**
+ * A keyword is matched as a whole word or phrase: not inside a longer word,
+ * any letter case. A vowel sign or accent (\p{M}) is part of its word, so in
+ * Hindi "क" is not found inside "किताब". Text and keywords are compared in one
+ * Unicode form (NFC), so an accent matches however it was typed.
+ */
+const WORD = '[\\p{L}\\p{M}\\p{N}_]';
 
 function escapeRegExp(value: string): string {
   return value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
@@ -30,18 +35,38 @@ export function savedKeywords(preferences: unknown, legacy: readonly string[] | 
   return keywords.slice(0, 30);
 }
 
-/** The text a keyword is looked for in: the message as read, without markup or mention tokens. */
+// A mention in any of the forms a message stores it: its name is who was
+// tagged, not a word anyone wrote, so it is no keyword.
+const LEGACY_MENTION = /<@[^|>\s]+\|[^>]*>|&lt;@[^|&\s]+\|.*?&gt;/g;
+// A mention span (older `data-mention-uuid`, or the chat composer's `data-deft-ref-kind` chip).
+const MENTION_SPAN = /<span\b[^>]*\bdata-(?:mention-uuid|deft-ref-kind)\b[^>]*>[\s\S]*?<\/span>/gi;
+const NATIVE_TOKEN = /\[\[deft:[a-z_]+:[^\]]*\]\]/g;
+
+/** The text a keyword is looked for in: the message as read, without markup or mentions. */
 export function keywordSearchText(content: string): string {
-  return toPlainText(content).replace(/\[\[deft:[a-z_]+:[^\]]*\]\]/g, ' ');
+  const withoutMentions = content.replace(LEGACY_MENTION, ' ').replace(MENTION_SPAN, ' ');
+  return toPlainText(withoutMentions).replace(NATIVE_TOKEN, ' ').normalize('NFC');
+}
+
+/** One message's keyword patterns: each distinct keyword is compiled once, however many people saved it. */
+export type KeywordPatterns = Map<string, RegExp | null>;
+
+function keywordPattern(keyword: string, patterns: KeywordPatterns): RegExp | null {
+  const key = keyword.normalize('NFC').toLocaleLowerCase();
+  let pattern = patterns.get(key);
+  if (pattern === undefined) {
+    const words = keyword.normalize('NFC').trim().split(/\s+/).filter(Boolean).map(escapeRegExp);
+    pattern = words.length === 0 ? null : new RegExp(`(?<!${WORD})${words.join('\\s+')}(?!${WORD})`, 'iu');
+    patterns.set(key, pattern);
+  }
+  return pattern;
 }
 
 /** The first of `keywords` that `text` holds as a whole word or phrase, any letter case; null for none. */
-export function matchedKeyword(text: string, keywords: readonly string[]): string | null {
+export function matchedKeyword(text: string, keywords: readonly string[], patterns: KeywordPatterns = new Map()): string | null {
+  const searched = text.normalize('NFC');
   for (const keyword of keywords) {
-    const words = keyword.trim().split(/\s+/).filter(Boolean).map(escapeRegExp);
-    if (words.length === 0) continue;
-    const pattern = new RegExp(`(?<!${WORD})${words.join('\\s+')}(?!${WORD})`, 'iu');
-    if (pattern.test(text)) return keyword;
+    if (keywordPattern(keyword, patterns)?.test(searched)) return keyword;
   }
   return null;
 }
@@ -98,6 +123,12 @@ export async function notifyKeywordWatchers(input: {
       eq(users.kind, 'human'),
       eq(users.is_agent, false),
       notInArray(users.id, [...excluded]),
+      // Only people with keywords saved (savedKeywords' rule: a list in their
+      // preferences wins, even empty; else the older field), so a large room
+      // reads only its few watchers.
+      sql`(CASE WHEN jsonb_typeof(${users.notification_preferences}->'keywords') = 'array'
+        THEN jsonb_array_length(${users.notification_preferences}->'keywords') > 0
+        ELSE coalesce(cardinality(${users.notification_keywords}), 0) > 0 END)`,
     ));
   const text = keywordSearchText(input.content);
   const name = input.senderName || 'Someone';
@@ -105,10 +136,10 @@ export async function notifyKeywordWatchers(input: {
     ? `/chat?space=${encodeURIComponent(input.spaceId)}&message=${encodeURIComponent(input.messageId)}&thread=${encodeURIComponent(input.parentId)}`
     : `/chat?space=${encodeURIComponent(input.spaceId)}&message=${encodeURIComponent(input.messageId)}`;
   const created = [];
+  const patterns: KeywordPatterns = new Map();
   for (const watcher of watchers) {
-    const keyword = matchedKeyword(text, savedKeywords(watcher.preferences, watcher.legacy));
+    const keyword = matchedKeyword(text, savedKeywords(watcher.preferences, watcher.legacy), patterns);
     if (!keyword) continue;
-    matched.add(watcher.user_id);
     try {
       const notification = await createNotificationIfAllowed({
         org_id: input.orgId,
@@ -126,6 +157,9 @@ export async function notifyKeywordWatchers(input: {
         // Do Not Disturb as for a tag: the Inbox item is made, only the browser alert is held (do-not-disturb.ts).
         // Unlike a tag, a muted room stays silent.
       }, { channel: 'chat', spaceId: input.spaceId, isMention: true, ...INBOX_THROUGH_DO_NOT_DISTURB });
+      // Told, or held back by their own settings: either way not told again by the room or thread notice.
+      // An alert that failed to be made leaves them to that notice instead.
+      matched.add(watcher.user_id);
       if (notification) created.push(notification);
     } catch {
       console.error('[keyword-alerts] a keyword alert could not be created');
