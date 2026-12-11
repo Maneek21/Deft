@@ -119,6 +119,7 @@ export function CommandPalette() {
     setMessagesCursor(null);
     setLoadingMoreMessages(false);
     setMoreMessagesError(null);
+    selectAfterLoadRef.current = null;
     setSelectedIndex(0);
     setActivePrompt(null);
     setPromptError(null);
@@ -244,6 +245,7 @@ export function CommandPalette() {
     setMessagesCursor(null);
     setLoadingMoreMessages(false);
     setMoreMessagesError(null);
+    selectAfterLoadRef.current = null;
     if (!query || query.startsWith('/') || activePrompt) {
       setSearching(false);
       setResults({ spaces: [], tasks: [], people: [], messages: [], tags: [], modules: [], wiki: [], documents: [], decisions: [] });
@@ -714,6 +716,8 @@ export function CommandPalette() {
                       }}
                       disabled={loadingMoreMessages}
                       aria-busy={loadingMoreMessages}
+                      // Keep the focus in the search box, where the arrows, Enter and Escape are heard.
+                      onMouseDown={(event) => event.preventDefault()}
                       onClick={() => { void loadMoreMessages(moreIndex); }}
                     >
                       <MessageSquare size={14} strokeWidth={1.5} style={{ color: 'var(--outline)' }} />

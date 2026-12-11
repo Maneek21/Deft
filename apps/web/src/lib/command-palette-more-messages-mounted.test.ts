@@ -150,7 +150,12 @@ async function shot(page: any, name: string) {
   const dir = process.env.DEFT_PALETTE_SHOTS;
   if (!dir) return;
   mkdirSync(dir, { recursive: true });
-  await page.screenshot({ path: path.join(dir, name) });
+  await page.screenshot({ path: path.join(dir, `${name}-1280.png`) });
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.waitForTimeout(200);
+  await page.screenshot({ path: path.join(dir, `${name}-390.png`) });
+  await page.setViewportSize({ width: 1280, height: 900 });
+  await page.waitForTimeout(200);
 }
 
 test('"Show more messages" adds the next page under the first 10, until no more match', async () => {
@@ -159,7 +164,7 @@ test('"Show more messages" adds the next page under the first 10, until no more 
     assert.deepEqual(await listed(page), notes(1, 10));
     const more = page.getByRole('button', { name: SHOW_MORE });
     await more.waitFor();
-    await shot(page, '01-palette-first-10.png');
+    await shot(page, '01-palette-first-10');
 
     await more.click();
     await page.getByText('Launch note 25', { exact: true }).waitFor();
@@ -170,9 +175,11 @@ test('"Show more messages" adds the next page under the first 10, until no more 
     assert.equal(params.get('q'), 'launch');
     assert.equal(params.get('cursor'), 'c10');
     assert.equal(params.get('limit'), '20');
+    // A click keeps the focus in the search box, so the keyboard still works.
+    assert.equal(await page.evaluate(() => (document.activeElement as HTMLInputElement | null)?.placeholder), 'Search anything...');
     // The server said there is no more: the row is gone.
     assert.equal(await page.getByRole('button', { name: SHOW_MORE }).count(), 0);
-    await shot(page, '02-palette-after-show-more.png');
+    await shot(page, '02-palette-after-show-more');
     assert.deepEqual(errors.map((error) => error.message), []);
   } finally {
     await page.close();

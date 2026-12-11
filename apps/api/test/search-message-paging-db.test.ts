@@ -148,6 +148,28 @@ test('a member who joined nothing pages through the public rooms only, never the
   assert.deepEqual(sorted(rows.map((r) => r.id)), sorted([...bySpace[S.open]!, ...bySpace[S.otherOpen]!]));
 });
 
+test('a page edge inside rows at the very same time lists each of them once', async (t) => {
+  if (unavailable) return t.skip(unavailable);
+  // Newest first, the member's rows 5-7 share one time; pages of 1, 2 and 3 end inside them.
+  const expected = [...bySpace[S.open]!, ...bySpace[S.privateRoom]!, ...bySpace[S.otherOpen]!];
+  for (const limit of [1, 2, 3]) {
+    const rows: Array<{ id: string }> = [];
+    let cursor: string | null = null;
+    let pages = 0;
+    do {
+      assert.ok(++pages <= expected.length + 1, 'paging ends');
+      const next = await call(ids.member, 'member', `/api/search/messages?q=${TOKEN}&limit=${limit}${cursor ? `&cursor=${encodeURIComponent(cursor)}` : ''}`);
+      assert.equal(next.status, 200, JSON.stringify(next.json));
+      assert.ok(next.json.messages.length <= limit);
+      rows.push(...next.json.messages);
+      cursor = next.json.next_cursor;
+    } while (cursor);
+    assert.equal(rows.length, expected.length, `limit=${limit}: no row twice, none missing`);
+    assert.deepEqual(sorted(rows.map((r) => r.id)), sorted(expected), `limit=${limit}`);
+    assert.deepEqual(rows.map((r) => micros.get(r.id)), timesNewestFirst(expected), `limit=${limit}: newest first`);
+  }
+});
+
 test('the last page says no more; a bad limit or cursor is the caller\'s error', async (t) => {
   if (unavailable) return t.skip(unavailable);
   const all = await call(ids.member, 'member', `/api/search/messages?q=${TOKEN}&limit=50`);
@@ -159,7 +181,8 @@ test('the last page says no more; a bad limit or cursor is the caller\'s error',
     assert.equal(bad.status, 400, `limit=${limit}`);
     assert.equal(bad.json.code, 'VALIDATION_ERROR');
   }
-  for (const cursor of ['nope', Buffer.from('["2026-12-01T10:00:00.000100"]').toString('base64url'), Buffer.from('["yesterday","x"]').toString('base64url')]) {
+  for (const cursor of ['nope', Buffer.from('["2026-12-01T10:00:00.000100"]').toString('base64url'), Buffer.from('["yesterday","x"]').toString('base64url'),
+    Buffer.from('["2026-02-30T10:00:00.000100","x"]').toString('base64url')]) {
     const bad = await call(ids.member, 'member', `/api/search/messages?q=${TOKEN}&cursor=${cursor}`);
     assert.equal(bad.status, 400, `cursor=${cursor}`);
   }

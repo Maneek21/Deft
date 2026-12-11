@@ -44,7 +44,10 @@ export function decodeMessageCursor(raw: string): MessageCursor | null {
     const value: unknown = JSON.parse(Buffer.from(raw, 'base64url').toString('utf8'));
     if (!Array.isArray(value) || value.length !== 2) return null;
     const [at, id] = value;
-    if (typeof at !== 'string' || !CURSOR_AT.test(at) || Number.isNaN(Date.parse(`${at.slice(0, 23)}Z`))) return null;
+    if (typeof at !== 'string' || !CURSOR_AT.test(at)) return null;
+    // A real calendar time: Date rolls 2026-02-30 over to 2 March, so the round trip must match.
+    const asDate = new Date(`${at.slice(0, 23)}Z`);
+    if (Number.isNaN(asDate.getTime()) || asDate.toISOString().slice(0, 23) !== at.slice(0, 23)) return null;
     if (typeof id !== 'string' || id.length < 1 || id.length > 200) return null;
     return { at, id };
   } catch {
