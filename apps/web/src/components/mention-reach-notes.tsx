@@ -3,15 +3,33 @@
 // The quiet note under the chat composer and the document editor (M2): when
 // the @ list inserts a person who won't be told (not in the chat, can't open
 // the document), say so. Only people tagged with the list in this session are
-// checked, and a note goes as soon as their mention leaves the content (sent,
-// deleted), so a document's older mentions never fill the space.
+// checked. A note goes as soon as its mention leaves the content (sent,
+// deleted), and the remaining notes are asked again when the box gets focus
+// back (someone may have been added to the chat or given access meanwhile).
+// The content is read only while a note shows.
 
 import { useCallback, useEffect, useRef, useState } from 'react';
 import type { Editor } from '@tiptap/core';
-import { fetchMentionReach, mentionReachNote, taggedPeopleIn, type MentionReachContext, type MentionReachItem } from '@/lib/mention-reach';
+import {
+  fetchMentionReach, mentionReachNote, taggedPersonId, type MentionReachContext, type MentionReachItem,
+} from '@/lib/mention-reach';
 
 const contextKey = (context: MentionReachContext | null) =>
   context ? `${context.kind}:${context.id}:${context.kind === 'space' ? context.label ?? '' : ''}` : '';
+
+type Found = { key: string; items: MentionReachItem[] };
+
+/** Which of `ids` the editor's content still tags. */
+function stillTagged(editor: Editor, ids: ReadonlySet<string>): Set<string> {
+  const found = new Set<string>();
+  editor.state.doc.descendants((node) => {
+    if (found.size === ids.size) return false;
+    const id = taggedPersonId(node.type.name, node.attrs);
+    if (id && ids.has(id)) found.add(id);
+    return true;
+  });
+  return found;
+}
 
 export function useMentionReach(editor: Editor | null, context: MentionReachContext | null) {
   const key = contextKey(context);
@@ -20,9 +38,10 @@ export function useMentionReach(editor: Editor | null, context: MentionReachCont
   const keyRef = useRef(key);
   keyRef.current = key;
   // Kept with the chat or document they were asked in: a new one starts with no notes.
-  const [found, setFound] = useState<{ key: string; items: MentionReachItem[] }>({ key: '', items: [] });
+  const [found, setFound] = useState<Found>({ key: '', items: [] });
+  const foundRef = useRef(found);
+  foundRef.current = found;
   const unreached = found.key === key ? found.items : [];
-  const [present, setPresent] = useState<ReadonlySet<string>>(new Set());
 
   const tagged = useCallback((personId: string) => {
     const asked = contextRef.current;
@@ -39,19 +58,38 @@ export function useMentionReach(editor: Editor | null, context: MentionReachCont
     });
   }, []);
 
-  // Which of them are still in the content: read only while there is a note to keep or drop.
+  // While a note shows: drop it once its mention is gone, and ask again when the box gets focus back.
   const watching = unreached.length > 0;
   useEffect(() => {
     if (!editor || !watching) return;
-    const read = () => { if (!editor.isDestroyed) setPresent(taggedPeopleIn(editor.getJSON())); };
-    read();
-    editor.on('update', read);
-    return () => { editor.off('update', read); };
+    const prune = () => {
+      if (editor.isDestroyed) return;
+      const current = foundRef.current;
+      if (current.key !== keyRef.current || current.items.length === 0) return;
+      const present = stillTagged(editor, new Set(current.items.map((item) => item.id)));
+      if (present.size === current.items.length) return;
+      setFound((previous) => previous.key !== current.key ? previous
+        : { key: previous.key, items: previous.items.filter((item) => present.has(item.id)) });
+    };
+    const recheck = () => {
+      const asked = contextRef.current;
+      const current = foundRef.current;
+      if (!asked || current.key !== keyRef.current || current.items.length === 0) return;
+      void fetchMentionReach(asked, current.items.map((item) => item.id)).then((answer) => {
+        // Only a yes is acted on: anyone not answered yes keeps their note.
+        const nowTold = new Set(answer.filter((entry) => entry.will_notify).map((entry) => entry.id));
+        if (nowTold.size === 0 || keyRef.current !== current.key) return;
+        setFound((previous) => previous.key !== current.key ? previous
+          : { key: previous.key, items: previous.items.filter((item) => !nowTold.has(item.id)) });
+      });
+    };
+    prune();
+    editor.on('update', prune);
+    editor.on('focus', recheck);
+    return () => { editor.off('update', prune); editor.off('focus', recheck); };
   }, [editor, watching]);
 
-  const notes = context
-    ? unreached.filter((item) => present.has(item.id)).map((item) => ({ id: item.id, text: mentionReachNote(context, item.name) }))
-    : [];
+  const notes = context ? unreached.map((item) => ({ id: item.id, text: mentionReachNote(context, item.name) })) : [];
   return { tagged, notes };
 }
 

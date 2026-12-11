@@ -30,15 +30,19 @@ type JsonNode = { type?: string; attrs?: Record<string, unknown> | null; content
 export function taggedPeopleIn(doc: JsonNode): Set<string> {
   const found = new Set<string>();
   const visit = (node: JsonNode) => {
-    const attrs = node.attrs ?? {};
-    if (node.type === 'nativeMention' && attrs.kind === 'person' && typeof attrs.id === 'string' && attrs.id) found.add(attrs.id);
-    if (node.type === 'mention' && typeof attrs.uuid === 'string' && attrs.uuid && attrs.uuid !== 'here' && attrs.uuid !== 'all') {
-      found.add(attrs.uuid);
-    }
+    const id = taggedPersonId(node.type ?? '', node.attrs ?? {});
+    if (id) found.add(id);
     for (const child of node.content ?? []) visit(child);
   };
   visit(doc);
   return found;
+}
+
+/** The person a node tags (`taggedPeopleIn`'s rule for one node, by its type name and attributes), or null. */
+export function taggedPersonId(type: string, attrs: Record<string, unknown>): string | null {
+  if (type === 'nativeMention' && attrs.kind === 'person' && typeof attrs.id === 'string' && attrs.id) return attrs.id;
+  if (type === 'mention' && typeof attrs.uuid === 'string' && attrs.uuid && attrs.uuid !== 'here' && attrs.uuid !== 'all') return attrs.uuid;
+  return null;
 }
 
 /**

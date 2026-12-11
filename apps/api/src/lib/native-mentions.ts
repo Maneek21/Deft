@@ -251,8 +251,10 @@ export async function publishNativeMentions(
     // agent is told as before). Someone left out, such as a public chat's reader, is not recorded as told, so an edit
     // after they join tells them (M2).
     const chatMembers = source.kind === 'message' && current.space_id && additions.length > 0
-      ? new Set((await tx.select({ id: users.id }).from(users).where(and(inArray(users.id, additions), or(eq(users.kind, 'agent'),
-        sql`EXISTS (SELECT 1 FROM space_members sm WHERE sm.space_id = ${current.space_id} AND sm.user_id = ${users.id})`)))).map(row => row.id))
+      ? new Set((await tx.select({ id: users.id }).from(users)
+        .innerJoin(orgMembers, and(eq(orgMembers.user_id, users.id), eq(orgMembers.org_id, ctx.orgId), eq(orgMembers.is_active, true)))
+        .where(and(inArray(users.id, additions), or(eq(users.kind, 'agent'),
+          sql`EXISTS (SELECT 1 FROM space_members sm WHERE sm.space_id = ${current.space_id} AND sm.user_id = ${users.id})`)))).map(row => row.id))
       : null;
     const eligible: string[] = [];
     let blocked = 0;

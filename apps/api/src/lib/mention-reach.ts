@@ -7,7 +7,7 @@
 // - a chat mention tells members of the chat (notification-policy:
 //   not_space_member; native-mentions publishNativeMentions);
 // - a document mention tells people who can open the document (the same
-//   loadNativeSource check publication makes).
+//   access check publication makes, visibleDocumentIdSql).
 //
 // It reveals nothing the tagger couldn't already see. It is answered only to a
 // member of the chat (who can list its members) or to an editor of the
@@ -15,16 +15,47 @@
 // people the tagger can see (the people rule: a guest sees the people they
 // share a chat with) and only active people of the workspace are answered
 // about. Agents are left out: the note is about people.
-import { and, eq, inArray } from 'drizzle-orm';
+//
+// A document reached through a grant the editor can't see (a share to, or a
+// drive membership of, a chat they can't read, or a person they can't see)
+// is answered with no one: the share dialog shows such a grant without a
+// name, and a yes or no per person would tell who is behind it (M2 review
+// finding 1). The note then simply doesn't show.
+import { and, eq, inArray, sql } from 'drizzle-orm';
 import { z } from 'zod';
 import { orgMembers, spaceMembers, spaces, users } from '@deft/db/schema';
 import { db } from './db.js';
-import { documentRoleFor, roleAtLeast } from './document-access.js';
+import { documentRoleFor, roleAtLeast, visibleDocumentIdSql } from './document-access.js';
 import { canSeePerson, peopleViewer, visiblePersonIds } from './people-visibility.js';
-import { loadNativeSource } from './native-mentions.js';
+import { unjoinedPublicSpaceReadableSql } from './space-visibility.js';
 
-/** At most this many people per question: a message or a page rarely tags more. */
-export const MENTION_REACH_MAX = 50;
+/** At most this many people per question: the note asks about one at a time. */
+export const MENTION_REACH_MAX = 20;
+
+const rows = <T>(result: { rows: unknown[] }) => result.rows as T[];
+
+/**
+ * True when `userId` can see every grant on the document `documentId` and its
+ * drive: each chat named by a share or a drive membership is one they can
+ * read, and each person named is one they can see.
+ */
+async function everyGrantVisible(orgId: string, userId: string, documentId: string, visible: ReadonlySet<string> | null): Promise<boolean> {
+  const principals = rows<{ principal_type: string; principal_id: string }>(await db.execute(sql`
+    SELECT s.principal_type, s.principal_id FROM document_shares s
+      WHERE s.org_id = ${orgId} AND s.document_id = ${documentId}
+    UNION
+    SELECT m.principal_type, m.principal_id FROM drive_members m JOIN documents d ON d.drive_id = m.drive_id AND d.org_id = m.org_id
+      WHERE d.org_id = ${orgId} AND d.id = ${documentId}`));
+  if (principals.some((row) => row.principal_type === 'user' && !canSeePerson(visible, row.principal_id))) return false;
+  const chats = [...new Set(principals.filter((row) => row.principal_type === 'space').map((row) => row.principal_id))];
+  if (chats.length === 0) return true;
+  const readable = await db.select({ id: spaces.id }).from(spaces).where(and(
+    inArray(spaces.id, chats), eq(spaces.org_id, orgId),
+    sql`(EXISTS (SELECT 1 FROM space_members reach_seat WHERE reach_seat.space_id = ${spaces.id} AND reach_seat.user_id = ${userId})
+      OR ${unjoinedPublicSpaceReadableSql(userId)})`,
+  ));
+  return readable.length === chats.length;
+}
 
 export const MentionReachRequestSchema = z.strictObject({
   context: z.strictObject({ kind: z.enum(['space', 'document']), id: z.string().min(1).max(64) }),
@@ -74,10 +105,14 @@ export async function mentionReach(
         : { id: person.id, name, will_notify: false, reason: 'not_space_member' });
     }
   } else {
+    if (!(await everyGrantVisible(ctx.orgId, ctx.userId, context.id, visible))) return [];
+    // Who can open it, in one statement: the access check a document mention's publication makes for each person.
+    const opens = new Set(rows<{ user_id: string }>(await db.execute(sql`SELECT reach_person.user_id
+      FROM unnest(${sql.param(people.map((person) => person.id))}::text[]) reach_person(user_id)
+      WHERE ${visibleDocumentIdSql(sql.raw('reach_person.user_id'), ctx.orgId, sql`${context.id}`)}`)).map((row) => row.user_id));
     for (const person of people) {
       const name = person.name;
-      const opens = await loadNativeSource({ orgId: ctx.orgId, userId: person.id }, { kind: 'document', id: context.id });
-      items.push(opens
+      items.push(opens.has(person.id)
         ? { id: person.id, name, will_notify: true }
         : { id: person.id, name, will_notify: false, reason: 'no_document_access' });
     }
