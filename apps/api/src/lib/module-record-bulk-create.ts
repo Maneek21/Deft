@@ -51,6 +51,35 @@ export function isModuleRecordBulkCreateAction(action: string): boolean {
   return action === MODULE_RECORD_BULK_CREATE_ACTION;
 }
 
+/**
+ * True for a stored bulk create that a person proposed with their own MCP
+ * token. Only the personal MCP adapter can persist this marker: a marker in
+ * model- or agent-supplied params is stripped before the row is written.
+ * Such an import runs as that person once approved; every other bulk create
+ * runs as Defty or the agent employee, under the app's agent access setting.
+ */
+export function hasHumanMcpBulkProvenance(row: {
+  action: string;
+  source: string | null;
+  agent_employee_id: string | null;
+  params: unknown;
+}): boolean {
+  const params = row.params && typeof row.params === 'object' && !Array.isArray(row.params)
+    ? row.params as Record<string, unknown>
+    : {};
+  const marker = params.__deft_human_mcp_principal;
+  const principal = marker && typeof marker === 'object' && !Array.isArray(marker)
+    ? marker as Record<string, unknown>
+    : {};
+  return row.action === MODULE_RECORD_BULK_CREATE_ACTION
+    && row.source === 'mcp'
+    && !row.agent_employee_id
+    && principal.kind === 'human_mcp_v1'
+    && typeof principal.client_id === 'string'
+    && principal.client_id.length > 0
+    && principal.client_id.length <= 256;
+}
+
 function stableValue(value: unknown): unknown {
   if (Array.isArray(value)) return value.map(stableValue);
   if (value && typeof value === 'object') {
@@ -118,6 +147,18 @@ export function sanitizeModuleBulkCreateParamsForHistory(value: unknown): Record
     changed_fields: [...changedFields].sort(),
     input_digest: moduleBulkCreateInputDigest(parsed.data),
   };
+}
+
+/**
+ * History params for a stored bulk create that is being settled. A person's
+ * own import (hasHumanMcpBulkProvenance) keeps the marker that names them, as
+ * the approve paths already do; any other row keeps no marker.
+ */
+export function bulkCreateHistoryParamsForRow(row: Parameters<typeof hasHumanMcpBulkProvenance>[0]): Record<string, unknown> {
+  const history = sanitizeModuleBulkCreateParamsForHistory(row.params);
+  if (!hasHumanMcpBulkProvenance(row)) return history;
+  const { client_id: clientId } = (row.params as { __deft_human_mcp_principal: { client_id: string } }).__deft_human_mcp_principal;
+  return { ...history, __deft_human_mcp_principal: { kind: 'human_mcp_v1', client_id: clientId } };
 }
 
 export async function preflightModuleRecordBulkCreate(

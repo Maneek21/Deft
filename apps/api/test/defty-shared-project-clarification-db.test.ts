@@ -1,0 +1,381 @@
+/**
+ * Regression test: Defty's "which project?" clarification for create_task in a
+ * shared room must never name projects hidden from any reader in the room (such
+ * as a guest), while leaving a member's own direct chat with Defty unchanged.
+ *
+ * Run against a disposable DB:
+ *   DATABASE_URL=postgres://postgres:postgres@localhost:5432/deft_test \
+ *   DEFT_TEST_DATABASE_URL=postgres://postgres:postgres@localhost:5432/deft_test \
+ *   pnpm --filter @deft/api exec tsx --test test/defty-shared-project-clarification-db.test.ts
+ */
+import assert from 'node:assert/strict';
+import { randomUUID } from 'node:crypto';
+import { after, test } from 'node:test';
+import pg from 'pg';
+
+import { closeDb } from '../src/lib/db.js';
+import { deftyConversationAudience } from '../src/lib/defty-audience.js';
+import { DEFTY_EMAIL } from '../src/lib/defty-identity.js';
+import { handleAgentReply, resolvePendingActionTargets } from '../src/workers/handlers/agent-reply.js';
+import { safeTestDatabaseUrl } from './fixtures/safe-test-database.js';
+
+const testDatabaseUrl = safeTestDatabaseUrl();
+const canRun = Boolean(testDatabaseUrl);
+
+after(async () => {
+  await closeDb();
+});
+
+type Fixture = {
+  client: pg.Client;
+  orgId: string;
+  memberId: string;
+  guestId: string;
+  deftyUserId: string;
+  sharedRoomId: string;
+  guestRoomId: string;
+  deftyDmId: string;
+  runTag: string;
+  addProject: (name: string, prefix: string, opts?: { linkedSpaceId?: string }) => Promise<string>;
+};
+
+async function withFixture(run: (f: Fixture) => Promise<void>) {
+  assert.ok(testDatabaseUrl, 'disposable DEFT_TEST_DATABASE_URL matching DATABASE_URL is required');
+  const client = new pg.Client({ connectionString: testDatabaseUrl });
+  await client.connect();
+
+  const runTag = randomUUID().slice(0, 8);
+  const orgId = randomUUID();
+  const memberId = randomUUID();
+  const guestId = randomUUID();
+  const deftyUserId = randomUUID();
+  const sharedRoomId = randomUUID();
+  const guestRoomId = randomUUID();
+  const deftyDmId = randomUUID();
+
+  try {
+    await client.query(
+      'INSERT INTO orgs (id, name, slug) VALUES ($1, $2, $3)',
+      [orgId, `Defty Project Clarification ${runTag}`, `defty-proj-clar-${runTag}`],
+    );
+    await client.query(
+      'INSERT INTO users (id, email, name, kind, is_agent, email_verified) VALUES ($1, $2, $3, $4, false, true)',
+      [memberId, `member-${runTag}@clar.test`, 'Member Ask', 'human'],
+    );
+    await client.query(
+      'INSERT INTO users (id, email, name, kind, is_agent, email_verified) VALUES ($1, $2, $3, $4, false, true)',
+      [guestId, `guest-${runTag}@clar.test`, 'Guest Reader', 'human'],
+    );
+    const existingDefty = await client.query('SELECT id FROM users WHERE email = $1 LIMIT 1', [DEFTY_EMAIL]);
+    const resolvedDeftyUserId = (existingDefty.rows[0]?.id as string | undefined) ?? deftyUserId;
+    if (!existingDefty.rows[0]) {
+      await client.query(
+        'INSERT INTO users (id, email, name, kind, is_agent, email_verified) VALUES ($1, $2, $3, $4, true, true)',
+        [resolvedDeftyUserId, DEFTY_EMAIL, 'Defty', 'agent'],
+      );
+    }
+
+    await client.query(
+      'INSERT INTO org_members (id, org_id, user_id, role, is_active) VALUES ($1, $2, $3, $4, true)',
+      [randomUUID(), orgId, memberId, 'member'],
+    );
+    await client.query(
+      'INSERT INTO org_members (id, org_id, user_id, role, is_active) VALUES ($1, $2, $3, $4, true)',
+      [randomUUID(), orgId, guestId, 'guest'],
+    );
+    await client.query(
+      'INSERT INTO org_members (id, org_id, user_id, role, is_active) VALUES ($1, $2, $3, $4, true)',
+      [randomUUID(), orgId, resolvedDeftyUserId, 'member'],
+    );
+
+    // Shared private room with member, guest, and Defty.
+    await client.query(
+      "INSERT INTO spaces (id, org_id, name, type, created_by) VALUES ($1, $2, $3, 'private', $4)",
+      [sharedRoomId, orgId, `shared-client-${runTag}`, memberId],
+    );
+    for (const uid of [memberId, guestId, resolvedDeftyUserId]) {
+      await client.query(
+        'INSERT INTO space_members (id, space_id, user_id) VALUES ($1, $2, $3)',
+        [randomUUID(), sharedRoomId, uid],
+      );
+    }
+
+    // Separate room the guest is also in, used to make a project visible to the guest
+    // without linking it to sharedRoomId itself.
+    await client.query(
+      "INSERT INTO spaces (id, org_id, name, type, created_by) VALUES ($1, $2, $3, 'private', $4)",
+      [guestRoomId, orgId, `guest-portal-${runTag}`, memberId],
+    );
+    for (const uid of [memberId, guestId]) {
+      await client.query(
+        'INSERT INTO space_members (id, space_id, user_id) VALUES ($1, $2, $3)',
+        [randomUUID(), guestRoomId, uid],
+      );
+    }
+
+    // Member's own 1:1 DM with Defty (not shared with any other reader).
+    await client.query(
+      "INSERT INTO spaces (id, org_id, name, type, created_by) VALUES ($1, $2, $3, 'dm', $4)",
+      [deftyDmId, orgId, `dm-defty-${runTag}`, memberId],
+    );
+    for (const uid of [memberId, resolvedDeftyUserId]) {
+      await client.query(
+        'INSERT INTO space_members (id, space_id, user_id) VALUES ($1, $2, $3)',
+        [randomUUID(), deftyDmId, uid],
+      );
+    }
+
+    const addProject = async (name: string, prefix: string, opts?: { linkedSpaceId?: string }) => {
+      const id = randomUUID();
+      await client.query(
+        'INSERT INTO projects (id, org_id, name, prefix, lead_id) VALUES ($1, $2, $3, $4, $5)',
+        [id, orgId, name, prefix, memberId],
+      );
+      if (opts?.linkedSpaceId) {
+        await client.query(
+          'INSERT INTO project_spaces (id, project_id, space_id) VALUES ($1, $2, $3)',
+          [randomUUID(), id, opts.linkedSpaceId],
+        );
+      }
+      return id;
+    };
+
+    await run({
+      client,
+      orgId,
+      memberId,
+      guestId,
+      deftyUserId: resolvedDeftyUserId,
+      sharedRoomId,
+      guestRoomId,
+      deftyDmId,
+      runTag,
+      addProject,
+    });
+  } finally {
+    try {
+      await client.query('DELETE FROM agent_actions WHERE org_id = $1', [orgId]);
+      await client.query('DELETE FROM messages WHERE org_id = $1', [orgId]);
+      await client.query('DELETE FROM project_spaces WHERE project_id IN (SELECT id FROM projects WHERE org_id = $1)', [orgId]);
+      await client.query('DELETE FROM projects WHERE org_id = $1', [orgId]);
+      await client.query('DELETE FROM space_members WHERE space_id = ANY($1::text[])', [[sharedRoomId, guestRoomId, deftyDmId]]);
+      await client.query('DELETE FROM spaces WHERE org_id = $1', [orgId]);
+      await client.query('DELETE FROM org_members WHERE org_id = $1', [orgId]);
+      await client.query('DELETE FROM orgs WHERE id = $1', [orgId]);
+      await client.query('DELETE FROM users WHERE id = ANY($1::text[])', [[memberId, guestId, deftyUserId]]);
+    } finally {
+      await client.end();
+    }
+  }
+}
+
+test('shared room with a guest never lists hidden projects in create_task clarification and asks plainly when none are visible', { skip: !canRun, concurrency: false }, async () => {
+  await withFixture(async (f) => {
+    const secretA = `Secret Board Merger ${f.runTag}`;
+    const secretB = `Executive Comp Review ${f.runTag}`;
+    await f.addProject(secretA, 'SBM');
+    await f.addProject(secretB, 'ECR');
+
+    const sharedAudience = await deftyConversationAudience(f.orgId, f.sharedRoomId, f.memberId);
+    assert.equal(sharedAudience.shared, true);
+
+    const draft = [{ action: 'create_task', params: { title: 'Prepare quarterly deck' } }];
+    const sharedResult = await resolvePendingActionTargets(
+      f.orgId,
+      f.memberId,
+      f.sharedRoomId,
+      draft,
+      'create a task to prepare quarterly deck',
+      sharedAudience,
+    );
+
+    assert.equal(sharedResult.actions.length, 0);
+    const sharedWarning = sharedResult.warnings.join(' ');
+    assert.ok(!sharedWarning.includes(secretA), `hidden project "${secretA}" leaked in shared warning: ${sharedWarning}`);
+    assert.ok(!sharedWarning.includes(secretB), `hidden project "${secretB}" leaked in shared warning: ${sharedWarning}`);
+    assert.equal(sharedWarning, 'Which project should this task belong to?');
+
+    // End-to-end check on the message actually posted in the shared room (agent-reply.ts:2151).
+    const triggerMsgId = randomUUID();
+    await f.client.query(
+      'INSERT INTO messages (id, org_id, space_id, user_id, content) VALUES ($1, $2, $3, $4, $5)',
+      [triggerMsgId, f.orgId, f.sharedRoomId, f.memberId, '@Defty create a task to prepare quarterly deck'],
+    );
+    await handleAgentReply(
+      {
+        id: randomUUID(),
+        name: 'agent-reply',
+        attempts: 0,
+        data: {
+          orgId: f.orgId,
+          spaceId: f.sharedRoomId,
+          messageId: triggerMsgId,
+          userId: f.memberId,
+          content: '@Defty create a task to prepare quarterly deck',
+        },
+      },
+      {
+        io: null,
+        compileDraft: async () => null,
+        runQuery: async () => ({
+          text: 'I can create that task for you.',
+          pendingActions: [{ action: 'create_task', params: { title: 'Prepare quarterly deck' } }],
+          executedActions: [],
+          citations: [],
+          model: 'test-model',
+          tokensIn: 10,
+          tokensOut: 10,
+          withheld: false,
+        } as any),
+      },
+    );
+
+    const replies = (await f.client.query(
+      'SELECT content FROM messages WHERE org_id = $1 AND space_id = $2 AND user_id = $3 ORDER BY created_at DESC LIMIT 1',
+      [f.orgId, f.sharedRoomId, f.deftyUserId],
+    )).rows;
+    assert.equal(replies.length, 1, 'Defty posted a clarification reply in the shared room');
+    const posted = String(replies[0].content);
+    assert.ok(!posted.includes(secretA), `hidden project "${secretA}" leaked in posted reply: ${posted}`);
+    assert.ok(!posted.includes(secretB), `hidden project "${secretB}" leaked in posted reply: ${posted}`);
+    assert.ok(posted.includes('Which project should this task belong to?'), `expected plain question, got: ${posted}`);
+
+    // Member's own 1:1 DM with Defty is unchanged: both projects are still listed.
+    const dmAudience = await deftyConversationAudience(f.orgId, f.deftyDmId, f.memberId);
+    assert.equal(dmAudience.shared, false);
+    const dmResult = await resolvePendingActionTargets(
+      f.orgId,
+      f.memberId,
+      f.deftyDmId,
+      draft,
+      'create a task to prepare quarterly deck',
+      dmAudience,
+    );
+    assert.equal(dmResult.actions.length, 0);
+    const dmWarning = dmResult.warnings.join(' ');
+    assert.ok(dmWarning.includes(secretA), `DM clarification should still list ${secretA}: ${dmWarning}`);
+    assert.ok(dmWarning.includes(secretB), `DM clarification should still list ${secretB}: ${dmWarning}`);
+  });
+});
+
+test('shared room lists only projects everyone in the room may see even when hidden projects outnumber the 5-item cap', { skip: !canRun, concurrency: false }, async () => {
+  await withFixture(async (f) => {
+    const hiddenNames: string[] = [];
+    for (let i = 1; i <= 5; i++) {
+      const name = `AAA Hidden Project ${i} ${f.runTag}`;
+      hiddenNames.push(name);
+      await f.addProject(name, `HP${i}`);
+    }
+    const visibleName = `ZZZ Shared Client Portal ${f.runTag}`;
+    await f.addProject(visibleName, 'SCP', { linkedSpaceId: f.guestRoomId });
+
+    const sharedAudience = await deftyConversationAudience(f.orgId, f.sharedRoomId, f.memberId);
+    const draft = [{ action: 'create_task', params: { title: 'Audit onboarding copy' } }];
+    const sharedResult = await resolvePendingActionTargets(
+      f.orgId,
+      f.memberId,
+      f.sharedRoomId,
+      draft,
+      'create a task to audit onboarding copy',
+      sharedAudience,
+    );
+
+    assert.equal(sharedResult.actions.length, 0, 'must still ask instead of silently picking the single guest-visible project');
+    const warning = sharedResult.warnings.join(' ');
+    assert.ok(warning.includes(visibleName), `shared clarification should list visible project "${visibleName}": ${warning}`);
+    for (const hidden of hiddenNames) {
+      assert.ok(!warning.includes(hidden), `hidden project "${hidden}" leaked in shared warning: ${warning}`);
+    }
+  });
+});
+
+test('shared room does not complete a partial or omitted project name to a hidden project while DM still resolves it', { skip: !canRun, concurrency: false }, async () => {
+  await withFixture(async (f) => {
+    const hiddenOnly = `Secret Acquisition Plan ${f.runTag}`;
+    const hiddenId = await f.addProject(hiddenOnly, 'SAP');
+
+    const sharedAudience = await deftyConversationAudience(f.orgId, f.sharedRoomId, f.memberId);
+    const dmAudience = await deftyConversationAudience(f.orgId, f.deftyDmId, f.memberId);
+
+    // Omitted project name with only 1 active (hidden) project in the org: must ask plainly, never emit a card naming it.
+    const omittedDraft = [{ action: 'create_task', params: { title: 'Review term sheet' } }];
+    const sharedOmitted = await resolvePendingActionTargets(f.orgId, f.memberId, f.sharedRoomId, omittedDraft, '', sharedAudience);
+    assert.equal(sharedOmitted.actions.length, 0);
+    assert.ok(!sharedOmitted.warnings.join(' ').includes(hiddenOnly));
+    assert.equal(sharedOmitted.warnings.join(' '), 'Which project should this task belong to?');
+
+    // Partial name matching the hidden project: must not complete to the hidden project in the shared room.
+    const partialDraft = [{ action: 'create_task', params: { title: 'Review term sheet', project_name: 'Secret Acquisition' } }];
+    const sharedPartial = await resolvePendingActionTargets(f.orgId, f.memberId, f.sharedRoomId, partialDraft, '', sharedAudience);
+    assert.equal(sharedPartial.actions.length, 0);
+    assert.ok(!sharedPartial.warnings.join(' ').includes(hiddenOnly));
+
+    // In the member's own DM, both omitted and partial still resolve to the member's project.
+    const dmOmitted = await resolvePendingActionTargets(f.orgId, f.memberId, f.deftyDmId, omittedDraft, '', dmAudience);
+    assert.equal(dmOmitted.actions.length, 1);
+    assert.equal(dmOmitted.actions[0]?.params.resolved_project_id, hiddenId);
+
+    const dmPartial = await resolvePendingActionTargets(f.orgId, f.memberId, f.deftyDmId, partialDraft, '', dmAudience);
+    assert.equal(dmPartial.actions.length, 1);
+    assert.equal(dmPartial.actions[0]?.params.resolved_project_id, hiddenId);
+  });
+});
+
+test('ambiguous partial project name in a shared room names only projects everyone in the room may see', { skip: !canRun, concurrency: false }, async () => {
+  await withFixture(async (f) => {
+    const hiddenAlphaA = `Alpha Secret Ops ${f.runTag}`;
+    const hiddenAlphaB = `Alpha Board Plan ${f.runTag}`;
+    const visibleAlpha = `Alpha Client Portal ${f.runTag}`;
+    await f.addProject(hiddenAlphaA, 'ASO');
+    await f.addProject(hiddenAlphaB, 'ABP');
+    await f.addProject(visibleAlpha, 'ACP', { linkedSpaceId: f.guestRoomId });
+
+    const sharedAudience = await deftyConversationAudience(f.orgId, f.sharedRoomId, f.memberId);
+    const dmAudience = await deftyConversationAudience(f.orgId, f.deftyDmId, f.memberId);
+
+    const alphaDraft = [{ action: 'create_task', params: { title: 'Sync milestone', project_name: 'Alpha' } }];
+    const sharedAlpha = await resolvePendingActionTargets(f.orgId, f.memberId, f.sharedRoomId, alphaDraft, '', sharedAudience);
+    assert.equal(sharedAlpha.actions.length, 0);
+    const sharedWarning = sharedAlpha.warnings.join(' ');
+    assert.ok(sharedWarning.includes(visibleAlpha), `visible match "${visibleAlpha}" should be listed: ${sharedWarning}`);
+    assert.ok(!sharedWarning.includes(hiddenAlphaA), `hidden match "${hiddenAlphaA}" leaked: ${sharedWarning}`);
+    assert.ok(!sharedWarning.includes(hiddenAlphaB), `hidden match "${hiddenAlphaB}" leaked: ${sharedWarning}`);
+
+    // Member's DM still lists all matching projects.
+    const dmAlpha = await resolvePendingActionTargets(f.orgId, f.memberId, f.deftyDmId, alphaDraft, '', dmAudience);
+    assert.equal(dmAlpha.actions.length, 0);
+    const dmWarning = dmAlpha.warnings.join(' ');
+    assert.ok(dmWarning.includes(hiddenAlphaA) && dmWarning.includes(hiddenAlphaB) && dmWarning.includes(visibleAlpha));
+  });
+});
+
+test('mixed-script hidden project cannot be exposed by an ASCII-only prefix in a shared room', { skip: !canRun, concurrency: false }, async () => {
+  await withFixture(async (f) => {
+    const asciiPrefix = `Project${f.runTag}`;
+    const mixedHidden = `${asciiPrefix} 秘密`;
+    const hiddenId = await f.addProject(mixedHidden, 'MXH');
+
+    const sharedAudience = await deftyConversationAudience(f.orgId, f.sharedRoomId, f.memberId);
+    const dmAudience = await deftyConversationAudience(f.orgId, f.deftyDmId, f.memberId);
+
+    // ASCII-only input matches after lossy normalization, but must NOT bypass the
+    // audience guard and reveal the non-ASCII suffix in a shared room.
+    const asciiDraft = [{ action: 'create_task', params: { title: 'Draft memo', project_name: asciiPrefix } }];
+    const sharedAscii = await resolvePendingActionTargets(f.orgId, f.memberId, f.sharedRoomId, asciiDraft, '', sharedAudience);
+    assert.equal(sharedAscii.actions.length, 0, 'ASCII-only prefix must not resolve a mixed-script hidden project in a shared room');
+    assert.ok(!sharedAscii.warnings.join(' ').includes('秘密'), 'non-ASCII suffix must not appear in shared warning');
+
+    // Exact full name (already spoken by the member) still resolves.
+    const exactDraft = [{ action: 'create_task', params: { title: 'Draft memo', project_name: mixedHidden } }];
+    const sharedExact = await resolvePendingActionTargets(f.orgId, f.memberId, f.sharedRoomId, exactDraft, '', sharedAudience);
+    assert.equal(sharedExact.actions.length, 1);
+    assert.equal(sharedExact.actions[0]?.params.resolved_project_id, hiddenId);
+
+    // Member's own DM is unchanged.
+    const dmAscii = await resolvePendingActionTargets(f.orgId, f.memberId, f.deftyDmId, asciiDraft, '', dmAudience);
+    assert.equal(dmAscii.actions.length, 1);
+    assert.equal(dmAscii.actions[0]?.params.resolved_project_id, hiddenId);
+  });
+});
+
+

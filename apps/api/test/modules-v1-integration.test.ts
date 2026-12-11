@@ -259,7 +259,7 @@ test('Contacts completes the actor-aware module kernel journey', { skip: !canRun
         role: 'guest',
         source: 'rest',
       }), created.id),
-      /Guests cannot access/,
+      /App not found/,
     );
     await assert.rejects(
       () => getModuleRecord(humanModuleActor({

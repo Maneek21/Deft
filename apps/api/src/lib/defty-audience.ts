@@ -18,10 +18,17 @@
 //   nobody known, so every record is held back (fail closed).
 // - In a shared conversation Defty's read tools run with two checks: the
 //   asker's own access, as before, and "every reader can see this" under the
-//   same visibility rules (tasks, rooms and messages, notes, wiki pages, and
-//   an agent reader's own project scope). Only the tools in
+//   same visibility rules (tasks, rooms and messages, documents, wiki pages,
+//   and an agent reader's own project scope). Only the tools in
 //   SHARED_CONVERSATION_TOOLS run there; every other tool is refused with
 //   SHARED_CONVERSATION_REFUSAL, so a tool nobody checked fails closed.
+// - Documents (the drives branch; notes and canvases are documents there):
+//   a document is shown only when every reader can open it, by the one
+//   document access check (document-access-sql.ts). The document tools hold
+//   their results to these same readers (document-audience.ts
+//   holdDocumentToolResponse), which also tells the asker privately what was
+//   left out. edit_document runs in a shared conversation only on a document
+//   every reader can open (agent-document-write-tools.ts runDocumentEditCall).
 // - When a check held something back, Defty's reply ends with LEFT_OUT_LINE.
 // - The readers are worked out once per turn. Someone who joins after the
 //   answer can read it, the same as a person's message quoting a record.
@@ -30,28 +37,51 @@ import { agentEmployees, tasks, projects, wikiPages } from '@deft/db/schema';
 import { db } from './db.js';
 import { DEFTY_EMAIL, isCanonicalDeftyEmployee } from './defty-identity.js';
 import { visibleTaskSql, type TaskVisibilityColumns } from './task-visibility.js';
+import { visibleDocumentIdSql } from './document-access-sql.js';
 import { visibleProjectSql, type ProjectVisibilityColumns } from './project-visibility.js';
-import { visibleNoteCondition } from './note-visibility.js';
 import { visibleWikiPageCondition } from './wiki-visibility.js';
 
 export const SHARED_CONVERSATION_READ_UNAVAILABLE = 'SHARED_CONVERSATION_READ_UNAVAILABLE';
-/** What a refused tool returns in a shared conversation. */
+/** What a refused tool returns in a shared conversation; the runner posts it as Defty's whole reply (#642). */
 export const SHARED_CONVERSATION_REFUSAL = 'Other people can read this conversation, and this lookup could show things not all of them can see. Ask me in a direct message.';
+/**
+ * What edit_document returns in a shared conversation on a document not
+ * every reader can open (M9 carry-forward 5): its own words, with the same
+ * code, SHARED_CONVERSATION_READ_UNAVAILABLE. Like a refused read's (#642),
+ * the runner posts it as Defty's whole reply.
+ */
+export const SHARED_CONVERSATION_EDIT_REFUSAL = 'Other people can read this conversation, and not all of them can open this document. Ask me in a direct message to edit it.';
 /** The line Defty's reply ends with when a check held something back. */
 export const LEFT_OUT_LINE = 'Some items were left out because not everyone here can see them.';
 
 /**
+ * The document read tools (document-audience.ts): each result is held by the
+ * documents rule, shown only when every reader can open the document (and a
+ * drive named only when every reader can see it). The old note and canvas
+ * tools read documents too. list_drive is one of them: it is held the same
+ * way (#629 merge, recorded in the merge report).
+ */
+export const DOCUMENT_HELD_READS: ReadonlySet<string> = new Set([
+  'search_documents', 'read_document', 'list_drive', 'search_notes', 'read_note', 'read_canvas',
+]);
+
+/**
  * The read tools that run in a shared conversation, each held to the
  * readers: task reads (one gate, agent-context.ts taskReadConditions),
- * projects, messages, notes and canvas, wiki. Plus two of Defty's
- * housekeeping writes, whose results carry only what the model gave them.
- * Every other tool is refused there.
+ * projects, messages, documents (and the note and canvas tools, which read
+ * documents), wiki. Plus two of Defty's housekeeping writes, whose results
+ * carry only what the model gave them. Every other tool is refused there.
  */
 export const AUDIENCE_HELD_READS: ReadonlySet<string> = new Set([
   'search_tasks', 'list_my_tasks', 'get_task_detail', 'get_task_dependencies', 'get_project_progress', 'list_projects',
-  'search_messages', 'search_notes', 'read_note', 'read_canvas', 'wiki_search', 'wiki_read',
+  'search_messages', ...DOCUMENT_HELD_READS, 'wiki_search', 'wiki_read',
 ]);
 // wiki_suggest_update is not one of them: it names the page it looked up by slug.
+// Defty's document writes don't run through executeToolCall: create_document
+// is a proposal with a one-click card from chat (the runner's pending-action
+// path, like create_task), and edit_document is decided by the runner
+// (runDocumentEditCall), which refuses it here unless every reader can open
+// the document. So neither is listed.
 const SHARED_CONVERSATION_WRITES = ['remember', 'create_plan'] as const;
 export const SHARED_CONVERSATION_TOOLS: ReadonlySet<string> = new Set([...AUDIENCE_HELD_READS, ...SHARED_CONVERSATION_WRITES]);
 
@@ -174,7 +204,7 @@ export function taskVisibleToAudienceSql(audience: DeftyAudience | null | undefi
       ELSE ${everyReader(held.narrowReaderIds, visible)} END)${sql.join(scopes, sql``)})`;
 }
 
-/** True for a project inside every agent reader's project scope (project names are visible to every member). */
+/** True for a project every reader can see (guests see connected projects; scoped agents see their project scope). */
 export function projectVisibleToAudienceSql(
   audience: DeftyAudience | null | undefined,
   project: ProjectVisibilityColumns = PROJECT_TABLE_COLUMNS,
@@ -222,12 +252,31 @@ export function roomReadableByAudienceSql(audience: DeftyAudience | null | undef
     ELSE ${everyReader(held.readerIds, roomReadableBySql(READER, spaceId, orgId))} END)`;
 }
 
-/** True for a note every reader can see (note-visibility.ts). */
-export function noteVisibleToAudienceSql(audience: DeftyAudience | null | undefined): SQL {
+/**
+ * True for a document every reader can open (the drives branch: notes and
+ * canvases are documents, so this replaces the old note rule). The one
+ * document access check (document-access-sql.ts visibleDocumentIdSql) is
+ * asked for each reader; it already holds an agent reader to its own grants.
+ * `documentId` may be a column of the statement.
+ */
+export function documentVisibleToAudienceSql(audience: DeftyAudience | null | undefined, documentId: SQLWrapper): SQL {
   const held = sharedAudience(audience);
   if (!held) return sql`true`;
   if (held.readerIds.length === 0) return sql`false`;
-  return everyReader(held.readerIds, visibleNoteCondition(READER));
+  return everyReader(held.readerIds, visibleDocumentIdSql(READER, held.orgId, sql`${documentId}`));
+}
+
+/** Which of the documents `documentIds` (of the audience's workspace) every reader can open. */
+export async function documentsVisibleToAudience(audience: DeftyAudience | null | undefined, documentIds: readonly string[]): Promise<Set<string>> {
+  const ids = [...new Set(documentIds)];
+  const held = sharedAudience(audience);
+  if (!held) return new Set(ids);
+  if (ids.length === 0) return new Set();
+  const rows = (await db.execute(sql`SELECT audience_document.id FROM documents audience_document
+    WHERE audience_document.org_id = ${held.orgId} AND audience_document.id = ANY(${textArray(ids)})
+      AND audience_document.is_deleted = false
+      AND ${documentVisibleToAudienceSql(held, sql.raw('audience_document.id'))}`)).rows as Array<{ id: string }>;
+  return new Set(rows.map((row) => row.id));
 }
 
 /** True for a wiki page every reader can see (wiki-visibility.ts). */
@@ -244,6 +293,16 @@ export async function roomReadableByAudience(audience: DeftyAudience | null | un
   if (!held) return true;
   const rows = (await db.execute(sql`SELECT ${roomReadableByAudienceSql(held, sql`${spaceId}`, sql`${held.orgId}`)} AS readable`)).rows as Array<{ readable: boolean }>;
   return rows[0]?.readable === true;
+}
+
+/** Whether every reader can see the project `projectId`. */
+export async function projectVisibleToAudience(audience: DeftyAudience | null | undefined, projectId: string): Promise<boolean> {
+  const held = sharedAudience(audience);
+  if (!held) return true;
+  const rows = (await db.execute(sql`SELECT ${projects.id} AS id FROM ${projects}
+    WHERE ${projects.org_id} = ${held.orgId} AND ${projects.id} = ${projectId} AND ${projectVisibleToAudienceSql(held)}
+    LIMIT 1`)).rows as Array<{ id: string }>;
+  return rows.length > 0;
 }
 
 /** Which of the wiki pages `pageIds` every reader can see. */

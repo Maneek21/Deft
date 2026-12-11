@@ -6,7 +6,7 @@
  *
  * message_post (write) is Phase 4 and gated by trust level.
  */
-import { and, eq, asc, or, desc } from 'drizzle-orm';
+import { and, eq, asc, or, desc, sql } from 'drizzle-orm';
 import { actionPlanRoomsReadableSql } from '../plan-room-access.js';
 import { db } from '../db.js';
 import { messages, users, spaces, spaceMembers, agentEmployees, agentActions } from '@deft/db/schema';
@@ -15,6 +15,8 @@ import { errorResult, textResult } from './types.js';
 import { manifestsByMessageId } from '../attachment-manifests.js';
 import { boundMentionAttention } from './mention-attention.js';
 import { currentAgentActionSourceAuthoritySql } from '../agent-channel-authority.js';
+import { documentTextParamsForViewer } from '../document-draft-params.js';
+import { roomReadMarker } from '../room-read-marker.js';
 
 /**
  * Phase 12 review fix: before returning any thread content, verify the
@@ -208,43 +210,17 @@ export async function fetchUnread(
         and(
           eq(messages.org_id, ctx.org_id),
           eq(messages.is_deleted, false),
+          // Newer than the read marker, compared in SQL at full precision: a
+          // marker can be the exact time of the message read up to.
+          sql`${messages.created_at} > ${roomReadMarker(shadowUserId)}`,
           ...(args.space_id ? [eq(messages.space_id, args.space_id)] : []),
         ),
       )
       .orderBy(desc(messages.created_at))
       .limit(limit);
 
-    // Filter in JS: exclude caller's own posts and messages not newer than
-    // last_read_at. The join doesn't expose last_read_at on the select so we
-    // re-fetch it only for the space_ids we touched — but simpler is to do
-    // the filter via a subquery. For now we filter post-fetch to keep the
-    // query readable; the result set is already bounded by `limit`.
-    //
-    // Fetch last_read_at per space for the shadow user.
-    const spaceIds = [...new Set(unreadRows.map((r) => r.space_id))];
-    let lastReadMap: Record<string, Date | null> = {};
-    if (spaceIds.length > 0) {
-      const memberRows = await db
-        .select({ space_id: spaceMembers.space_id, last_read_at: spaceMembers.last_read_at })
-        .from(spaceMembers)
-        .where(
-          and(
-            eq(spaceMembers.user_id, shadowUserId),
-          ),
-        );
-      for (const row of memberRows) {
-        lastReadMap[row.space_id] = row.last_read_at ?? null;
-      }
-    }
-
-    const visibleUnreadRows = unreadRows.filter((r) => {
-        // Exclude caller's own shadow-user posts.
-        if (r.user_id === shadowUserId) return false;
-        // Exclude messages not newer than last_read_at.
-        const lastRead = lastReadMap[r.space_id];
-        if (lastRead && r.created_at <= lastRead) return false;
-        return true;
-      });
+    // Exclude the caller's own shadow-user posts.
+    const visibleUnreadRows = unreadRows.filter((r) => r.user_id !== shadowUserId);
     const attachmentsByMessage = await manifestsByMessageId({
       messageIds: visibleUnreadRows.map((row) => row.id),
       orgId: ctx.org_id,
@@ -266,6 +242,7 @@ export async function fetchUnread(
     const actionRows = await db
       .select({
         id: agentActions.id,
+        user_id: agentActions.user_id,
         action: agentActions.action,
         params: agentActions.params,
         approval_tier: agentActions.approval_tier,
@@ -288,7 +265,13 @@ export async function fetchUnread(
 
     return textResult({
       unread_messages: unreadMessages,
-      pending_actions: actionRows,
+      // M7 fix round 5: a draft's text reaches only its requester. The
+      // employee reads as its own user, so it sees the text of its own
+      // drafts only; a person's draft is "Document draft, N bytes".
+      pending_actions: actionRows.map((row) => {
+        const { user_id: _requester, ...shown } = documentTextParamsForViewer(row, shadowUserId);
+        return shown;
+      }),
       mention_attention: await boundMentionAttention(ctx),
     });
   } catch (err) {

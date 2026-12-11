@@ -54,6 +54,11 @@ const CRON_DELAYS: Record<string, number> = {
   'app-automation-scan': 60_000,
   // Scheduled GitHub sync scan; off when DEFT_GITHUB_SYNC_INTERVAL_MIN is 0/off.
   ...(githubSyncIntervalMs() > 0 ? { [GITHUB_SYNC_SCAN_JOB]: GITHUB_SYNC_SCAN_MS } : {}),
+  // Not here: the daily 'document-suggestion-expiry' and
+  // 'document-history-retention' passes key each day's run on its date
+  // (`<job>:<yyyy-mm-dd>`, rule C1), so they schedule themselves
+  // (handlers/document-suggestion-expiry.ts, handlers/document-history-retention.ts);
+  // this map's occurrences reuse one key. reconcileRecurringJobs repairs their chains.
 };
 
 const CRON_KEYS: Record<string, string> = {
@@ -218,6 +223,10 @@ async function getAgentJobHandler(jobName: string): Promise<JobHandler | null> {
       const mod = await import('./handlers/agent-reply.js');
       return mod.handleAgentReply;
     }
+    case 'defty-document-notice': {
+      const mod = await import('./handlers/defty-document-notice.js');
+      return mod.handleDeftyDocumentNotice;
+    }
     case 'observe-chat-message': {
       const mod = await import('./handlers/observe-chat-message.js');
       return mod.handleObserveChatMessage;
@@ -245,6 +254,10 @@ async function getAgentJobHandler(jobName: string): Promise<JobHandler | null> {
     case 'embed-content': {
       const mod = await import('./handlers/embed-content.js');
       return mod.handleEmbedContent;
+    }
+    case 'document-attachments-reconcile': {
+      const mod = await import('./handlers/document-attachments-reconcile.js');
+      return mod.handleDocumentAttachmentsReconcile;
     }
     case 'memory-extract': {
       const mod = await import('./handlers/memory-extract.js');
@@ -426,6 +439,22 @@ async function getScheduledJobHandler(jobName: string): Promise<JobHandler | nul
     case 'attention-maintenance': {
       const mod = await import('./handlers/attention-maintenance.js');
       return mod.handleAttentionMaintenance;
+    }
+    case 'document-suggestion-expiry': {
+      const mod = await import('./handlers/document-suggestion-expiry.js');
+      return mod.handleDocumentSuggestionExpiry;
+    }
+    case 'document-history-retention': {
+      const mod = await import('./handlers/document-history-retention.js');
+      return mod.handleDocumentHistoryRetention;
+    }
+    case 'document-suggestion-expired-notice': {
+      const mod = await import('./handlers/document-suggestion-expired-notice.js');
+      return mod.handleDocumentSuggestionExpiredNotice;
+    }
+    case 'document-notice': {
+      const mod = await import('./handlers/document-notice.js');
+      return mod.handleDocumentNotice;
     }
     case 'app-integration-notification': {
       const mod = await import('../lib/app-integration-notification-service.js');
@@ -732,6 +761,10 @@ function trackBackground<T>(promise: Promise<T>): Promise<T> {
 async function reconcileRecurringJobs(): Promise<void> {
   await ensureAppResourceSyncScan();
   await ensureAppAutomationScan({ mode: 'startup' });
+  // The next day's suggestion expiry pass (its day's key: a no-op once queued).
+  await import('./handlers/document-suggestion-expiry.js').then((mod) => mod.ensureDocumentSuggestionExpiry());
+  // The next day's history retention pass, likewise.
+  await import('./handlers/document-history-retention.js').then((mod) => mod.ensureDocumentHistoryRetention());
   await Promise.all(Object.entries(CRON_KEYS)
     .filter(([jobName]) => jobName !== 'agent-heartbeat'
       && jobName !== 'app-automation-scan')
@@ -793,9 +826,35 @@ async function runRetentionMaintenance(): Promise<void> {
       const result=await mod.appAttachmentCleanup.run();
       if(result.failed)console.warn(`[app-attachments] ${logNumber(result.failed)} retained stage(s) require purge retry`);
     }):Promise.resolve(),
+    runDriveFileMaintenance(),
   ]);
   if (pruned > 0) console.log(`[workers] Pruned ${logNumber(pruned)} expired terminal job(s)`);
   if (attachments) reportAttachmentSweep(attachments);
+}
+
+/** When the part files were last swept; at most every DRIVE_PART_SWEEP_EVERY_MS. */
+let driveFilePartsSweptAt = -Infinity;
+const DRIVE_PART_SWEEP_EVERY_MS = 30 * 60_000;
+
+/**
+ * Files in drives (lib/drive-files.ts): every half hour, the part files a
+ * crash mid-upload left (only those over an hour old, which no live upload
+ * can be: one runs at most 15 minutes); then, while files in drives are
+ * switched on, the files whose trash time (or whose drive's) has run out.
+ */
+async function runDriveFileMaintenance(): Promise<void> {
+  try {
+    if (Date.now() - driveFilePartsSweptAt >= DRIVE_PART_SWEEP_EVERY_MS) {
+      driveFilePartsSweptAt = Date.now();
+      const removed = await (await import('../lib/drive-file-store.js')).sweepStaleDriveFileParts();
+      if (removed > 0) console.log(`[workers] Removed ${logNumber(removed)} unfinished drive upload(s)`);
+    }
+    if (!(await import('../lib/drive-files-flag.js')).driveFilesEnabled()) return;
+    const purged = await (await import('../lib/drive-files.js')).purgeExpiredDriveFileTrash();
+    if (purged > 0) console.log(`[workers] Deleted ${logNumber(purged)} drive file(s) whose trash time ran out`);
+  } catch {
+    console.warn('[workers] drive file maintenance failed');
+  }
 }
 
 function reportAttachmentSweep(attachments: Awaited<ReturnType<typeof sweepExpiredStagedAttachments>>): void {
