@@ -57,13 +57,13 @@ export function a1ToCanonical(formula: string, rows: readonly string[], cols: re
  * - A single reference into the header rows becomes `#REF!`: no cell holds it.
  * - A range with one end in the header rows starts at the first data row
  *   instead, as when a row at the end of a range is deleted.
- * - A range with both ends in the header rows becomes `#REF!`.
- * - A reference past the last row or column becomes `#REF!`, and so does a
- *   whole range with an end there. (`a1ToCanonical`, used for typed formulas,
- *   writes `#REF!` for that end alone, which the parser then reads as `#PARSE!`.)
+ * - A reference past the last row or column becomes `#REF!`, as in `a1ToCanonical`.
+ * - A range end that cannot be placed (past the last row or column, or both ends
+ *   in the header rows) becomes `#REF!` in place, as in `a1ToCanonical`, so the
+ *   cell shows `#PARSE!`. A whole-range `#REF!` is avoided on purpose: SUMIF,
+ *   COUNTIF and others count it as a one-cell range and would show 0, not an error.
  *
- * With `headerRows` 0, a range with an end off the sheet is the only
- * difference from `a1ToCanonical`.
+ * With `headerRows` 0 this is `a1ToCanonical`.
  */
 export function a1ToCanonicalBelowHeader(
   formula: string,
@@ -71,6 +71,7 @@ export function a1ToCanonicalBelowHeader(
   cols: readonly string[],
   headerRows: number,
 ): string {
+  if (headerRows <= 0) return a1ToCanonical(formula, rows, cols);
   if (!formula.startsWith('=')) return formula;
   let tokens;
   try {
@@ -79,13 +80,12 @@ export function a1ToCanonicalBelowHeader(
     return formula;
   }
 
-  const skipped = Math.max(0, headerRows);
-  const fileRows = rows.length + skipped;
+  const fileRows = rows.length + headerRows;
   /** One end of a reference: `null` when it is off the sheet, `header: true` when it is a header row. */
   const locate = (text: string) => {
     const parsed = parseA1Ref(text, fileRows, cols.length);
     if (!parsed || !cols[parsed.colIndex]) return null;
-    return { ...parsed, header: parsed.rowIndex < skipped, rowIndex: parsed.rowIndex - skipped };
+    return { ...parsed, header: parsed.rowIndex < headerRows, rowIndex: parsed.rowIndex - headerRows };
   };
   const stable = (ref: NonNullable<ReturnType<typeof locate>>, rowIndex: number) => {
     const rowId = rows[rowIndex];
@@ -104,13 +104,10 @@ export function a1ToCanonicalBelowHeader(
       const end = locate(endTok.text);
       t += 2;
       out += formula.slice(cursor, tok.start);
-      if (!start || !end || (start.header && end.header)) {
-        out += '#REF!';
-      } else {
-        const startText = stable(start, start.header ? 0 : start.rowIndex);
-        const endText = stable(end, end.header ? 0 : end.rowIndex);
-        out += `${startText}${formula.slice(tok.end, endTok.start)}${endText}`;
-      }
+      const inHeader = start?.header && end?.header;
+      const place = (ref: ReturnType<typeof locate>) =>
+        !ref || inHeader ? '#REF!' : stable(ref, ref.header ? 0 : ref.rowIndex);
+      out += `${place(start)}${formula.slice(tok.end, endTok.start)}${place(end)}`;
       cursor = endTok.end;
       continue;
     }
