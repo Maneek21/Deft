@@ -11,6 +11,7 @@ import { taskRoutes } from '../src/routes/tasks.js';
 import { wikiRoutes } from '../src/routes/wiki.js';
 import { projectRoutes } from '../src/routes/projects.js';
 import { knowledgeRoutes } from '../src/routes/knowledge.js';
+import { reserveNextTaskNumber } from '../src/lib/task-numbering.js';
 import { cleanupNativeMentionFixture, createNativeMentionFixture } from './fixtures/native-mentions.js';
 import { safeTestDatabaseUrl } from './fixtures/safe-test-database.js';
 
@@ -30,7 +31,8 @@ before(async () => {
   await db.insert(orgMembers).values({ org_id: f.orgId, user_id: guestId, role: 'guest' });
   guestTaskId = randomUUID();
   // A guest sees a task that names them.
-  await db.insert(tasks).values({ id: guestTaskId, org_id: f.orgId, project_id: f.projectId, number: 44,
+  await db.insert(tasks).values({ id: guestTaskId, org_id: f.orgId, project_id: f.projectId,
+    number: await reserveNextTaskNumber({ projectId: f.projectId, orgId: f.orgId }),
     title: 'Guest checklist', created_by: f.ownerId, assignee_id: guestId });
   guestWikiId = randomUUID();
   guestWikiSlug = `gale-notes-${guestWikiId}`;
@@ -61,14 +63,20 @@ function app(userId: string) {
   return hono;
 }
 const tag = (userId: string) => nativeMentionToken(nativeMentionRef('person', userId));
+/** Reads a response body once: checks the status, then returns the parsed JSON. */
+async function bodyOf<T>(res: Response, status = 201): Promise<T> {
+  const text = await res.text();
+  assert.equal(res.status, status, text);
+  return JSON.parse(text) as T;
+}
 const patch = (userId: string, path: string, body: unknown) => app(userId).request(path, {
   method: 'PATCH', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body),
 });
 
-let nextNumber = 1000;
 async function newTask(extra: Partial<typeof tasks.$inferInsert> = {}) {
   const id = randomUUID();
-  await db.insert(tasks).values({ id, org_id: f.orgId, project_id: f.projectId, number: nextNumber++,
+  const number = await reserveNextTaskNumber({ projectId: f.projectId, orgId: f.orgId });
+  await db.insert(tasks).values({ id, org_id: f.orgId, project_id: f.projectId, number,
     title: 'Saved mention ' + id.slice(0, 6), created_by: f.ownerId, ...extra });
   return id;
 }
@@ -190,8 +198,7 @@ const post = (userId: string, path: string, body: unknown) => app(userId).reques
 test('a person tagged when a task is created is told once', { skip: !enabled }, async () => {
   const res = await post(f.ownerId, '/api/tasks', { project_id: f.projectId, title: 'New with a tag',
     description: `<p>Owner ${tag(f.samId)}</p>` });
-  assert.equal(res.status, 201, await res.text());
-  const { id } = await res.json() as { id: string };
+  const { id } = await bodyOf<{ id: string }>(res);
   assert.equal((await runPublications(id)).length, 1);
   assert.equal(await toldOn(id, f.samId), 1);
 });
@@ -199,8 +206,7 @@ test('a person tagged when a task is created is told once', { skip: !enabled }, 
 test('a person tagged when a wiki page is created is told once', { skip: !enabled }, async () => {
   const res = await post(f.ownerId, '/api/wiki', { title: 'Runbook ' + randomUUID().slice(0, 6), type: 'procedure',
     content: `Runbook owner ${tag(f.samId)}` });
-  assert.equal(res.status, 201, await res.text());
-  const { id } = await res.json() as { id: string };
+  const { id } = await bodyOf<{ id: string }>(res);
   assert.equal((await runPublications(id)).length, 1);
   assert.equal(await toldOn(id, f.samId), 1);
 });
@@ -208,8 +214,7 @@ test('a person tagged when a wiki page is created is told once', { skip: !enable
 test('a guest creates a wiki page with a tag; the page is saved and nothing is queued', { skip: !enabled }, async () => {
   const res = await post(guestId, '/api/wiki', { title: 'Gale draft ' + randomUUID().slice(0, 6), type: 'procedure',
     scope: 'user', content: `Draft for ${tag(f.samId)}` });
-  assert.equal(res.status, 201, await res.text());
-  const { id } = await res.json() as { id: string };
+  const { id } = await bodyOf<{ id: string }>(res);
   assert.equal((await publishJobs(id)).length, 0);
 });
 
@@ -230,8 +235,7 @@ test('typing back to earlier text still tells the tagged person', { skip: !enabl
 
 test('a wiki page saved back to earlier text queues again', { skip: !enabled }, async () => {
   const res = await post(f.ownerId, '/api/wiki', { title: 'Rota ' + randomUUID().slice(0, 6), type: 'procedure', content: 'Rota' });
-  assert.equal(res.status, 201, await res.text());
-  const { id, slug } = await res.json() as { id: string; slug: string };
+  const { id, slug } = await bodyOf<{ id: string; slug: string }>(res);
   const tagged = `Rota owner ${tag(f.samId)}`;
   for (const content of [tagged, 'Rota owner to be decided', tagged]) {
     const saved = await patch(f.ownerId, `/api/wiki/${slug}`, { content });
@@ -244,8 +248,7 @@ test('a wiki page saved back to earlier text queues again', { skip: !enabled }, 
 
 test('a task created from the project task form in the app tells the tagged person', { skip: !enabled }, async () => {
   const res = await post(f.ownerId, `/api/projects/${f.projectId}/tasks`, { title: 'From chat', description: `<p>Follow up, ${tag(f.samId)}</p>` });
-  assert.equal(res.status, 201, await res.text());
-  const { id } = await res.json() as { id: string };
+  const { id } = await bodyOf<{ id: string }>(res);
   assert.equal((await runPublications(id)).length, 1);
   assert.equal(await toldOn(id, f.samId), 1);
 });
@@ -277,8 +280,7 @@ test('the tagged person editing the description is not told again when someone e
 test('the tagged person editing a wiki page is not told again when someone else saves next', { skip: !enabled }, async () => {
   const res = await post(f.ownerId, '/api/wiki', { title: 'Handover ' + randomUUID().slice(0, 6), type: 'procedure',
     content: `Handover to ${tag(f.samId)}` });
-  assert.equal(res.status, 201, await res.text());
-  const { id, slug } = await res.json() as { id: string; slug: string };
+  const { id, slug } = await bodyOf<{ id: string; slug: string }>(res);
   await runPublications(id);
   assert.equal(await toldOn(id, f.samId), 1);
   const bySam = await patch(f.samId, `/api/wiki/${slug}`, { content: `Handover to ${tag(f.samId)}. Keys collected.` });
