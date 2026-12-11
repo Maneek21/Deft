@@ -4,7 +4,7 @@ import test, { after, mock } from 'node:test';
 import pg from 'pg';
 import { closeDb } from '../src/lib/db.js';
 import { backfillDefaultModuleRecordSearch, createModuleRecord, humanModuleActor, installModuleFromManifest,
-  upgradeModuleInstallationToManifest } from '../src/lib/module-service.js';
+  searchModuleRecords, upgradeModuleInstallationToManifest } from '../src/lib/module-service.js';
 import { ModuleError } from '../src/lib/module-errors.js';
 import { searchAuthorizedModuleResources } from '../src/lib/resource-search-service.js';
 import { safeTestDatabaseUrl } from './fixtures/safe-test-database.js';
@@ -64,10 +64,17 @@ async function app(actor: ReturnType<typeof humanModuleActor>, fields: Field[]) 
     { source: 'sideloaded', expected_active_manifest_digest: installed.manifest_digest });
   return { installed, create, next, upgrade };
 }
-async function breakStoredFile(installationId: string) {
+type Breakage = 'unreadable' | 'digest';
+// 'unreadable': the stored file no longer parses. 'digest': it parses, but no longer matches its stored digest.
+async function breakStoredFile(installationId: string, how: Breakage = 'unreadable') {
   await client.query('BEGIN');
   await client.query("SET LOCAL session_replication_role = 'replica'");
-  await client.query('UPDATE module_versions SET manifest=$2::jsonb WHERE installation_id=$1 AND is_active', [installationId, JSON.stringify(UNREADABLE)]);
+  if (how === 'unreadable') {
+    await client.query('UPDATE module_versions SET manifest=$2::jsonb WHERE installation_id=$1 AND is_active', [installationId, JSON.stringify(UNREADABLE)]);
+  } else {
+    await client.query(`UPDATE module_versions SET manifest=jsonb_set(manifest, '{name}', '"UnreadableBodyMarkerqz"'::jsonb)
+      WHERE installation_id=$1 AND is_active`, [installationId]);
+  }
   await client.query('COMMIT');
 }
 async function blankTitles(installationId: string) {
@@ -77,15 +84,15 @@ async function row(id: string) { return (await client.query('SELECT * FROM modul
 const hits = async (actor: ReturnType<typeof humanModuleActor>, query: string) =>
   (await searchAuthorizedModuleResources(actor, { query, limit: 25 })).items;
 
-test('backfill names records of an app whose stored file cannot be read, and keeps going for other apps', options, async () => {
+for (const how of ['unreadable', 'digest'] as const) test(`backfill names records of an app whose stored file cannot be used (${how}); search and other apps keep working`, options, async () => {
   const actor = await org();
   const broken = await app(actor, [code, title, notes]);
   const fine = await app(actor, [code, heading, notes]);
-  const wren = await broken.create({ code: 'K-7', title: 'Saltmarsh Wrenqz', notes: 'Second coat' });
-  const rose = await fine.create({ heading: 'Sandpiper Roseqz' });
+  const wren = await broken.create({ code: 'K-7', title: 'Saltmarsh Wrenqz Keelqz', notes: 'Second coat' });
+  const rose = await fine.create({ heading: 'Sandpiper Roseqz Keelqz' });
   await blankTitles(broken.installed.id);
   await blankTitles(fine.installed.id);
-  await breakStoredFile(broken.installed.id);
+  await breakStoredFile(broken.installed.id, how);
   const before = await row(wren.id);
 
   const warn = mock.method(console, 'warn', () => {});
@@ -104,14 +111,20 @@ test('backfill names records of an app whose stored file cannot be read, and kee
   }
 
   const saved = await row(wren.id);
-  assert.equal(saved.search_title, 'Saltmarsh Wrenqz');
-  assert.equal(saved.search_text, 'Saltmarsh Wrenqz');
+  assert.equal(saved.search_title, 'Saltmarsh Wrenqz Keelqz');
+  assert.equal(saved.search_text, 'Saltmarsh Wrenqz Keelqz');
   assert.equal(saved.revision, before.revision);
   assert.equal(saved.updated_at.toISOString(), before.updated_at.toISOString());
-  assert.equal((await row(rose.id)).search_title, 'Sandpiper Roseqz');
-  assert.equal((await hits(actor, 'Saltmarsh Wrenqz'))[0]?.record_id, wren.id);
+  assert.equal((await row(rose.id)).search_title, 'Sandpiper Roseqz Keelqz');
+
+  // Search never fails because of the broken app. Its records cannot be opened until the app is updated, so they are
+  // left out; every other app's records are still found, in the same search.
+  assert.deepEqual(await hits(actor, 'Saltmarsh Wrenqz'), []);
+  assert.deepEqual((await hits(actor, 'Keelqz')).map((hit) => hit.record_id), [rose.id]);
   assert.equal((await hits(actor, 'Sandpiper Roseqz'))[0]?.record_id, rose.id);
   assert.deepEqual(await hits(actor, 'Second coat'), []);
+  const direct = await searchModuleRecords(actor, { query: 'Keelqz', limit: 25 });
+  assert.deepEqual(direct.items.map((item) => item.record_id), [rose.id]);
 });
 
 test('an uploaded app update over an unreadable stored file is not a server error', options, async () => {
