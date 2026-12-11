@@ -67,6 +67,7 @@ import {
   parseModuleRecordData,
   projectModuleRecordDisplayTitle,
   projectModuleRecordSearch,
+  projectModuleRecordSearchWithoutManifest,
   moduleCollectionTitleFieldKey,
   validateModuleFieldValue,
   type DeftModuleManifest as DeftModuleManifestV1,
@@ -323,9 +324,23 @@ async function verifyManifest(version: VersionRow): Promise<DeftModuleManifestV1
   return manifest;
 }
 
+/** Installations already reported as having an unreadable stored app file. */
+const unreadableAppFilesReported = new Set<string>();
+
+/** Says once per installation, never with the file itself, that its stored
+ * app file could not be read and its records are named from their data. */
+function reportUnreadableAppFile(installationId: string): void {
+  if (unreadableAppFilesReported.has(installationId)) return;
+  unreadableAppFilesReported.add(installationId);
+  console.warn(`[modules] the stored app file of installation ${installationId} could not be read; `
+    + 'its records are named from their data as if it declared no search block');
+}
+
 /** Gives records saved with an empty search title their default title once
  * (moduleCollectionTitleFieldKey), keeping revision and last edit; skips one
- * an edit or App update saved meanwhile. Returns how many it updated. */
+ * an edit or App update saved meanwhile. A record whose app's stored file
+ * cannot be read is named from its data (projectModuleRecordSearchWithoutManifest).
+ * Returns how many it updated. */
 export async function backfillDefaultModuleRecordSearch(batchSize = 500): Promise<number> {
   const manifests = new Map<string, DeftModuleManifestV1 | null>();
   let afterId = '';
@@ -349,7 +364,12 @@ export async function backfillDefaultModuleRecordSearch(batchSize = 500): Promis
       const manifest = manifests.get(version.id);
       let projection: ReturnType<typeof projectModuleRecordSearch> = null;
       try {
-        projection = manifest ? projectModuleRecordSearch(manifest, record.collection_key, record.data) : null;
+        if (manifest) {
+          projection = projectModuleRecordSearch(manifest, record.collection_key, record.data);
+        } else {
+          reportUnreadableAppFile(version.installation_id);
+          projection = projectModuleRecordSearchWithoutManifest(record.data);
+        }
       } catch {
         // A record the active version no longer fits keeps its empty title until it is edited.
       }
@@ -2174,12 +2194,32 @@ function assertDefaultTitleFieldsKept(current: DeftModuleManifestV1, next: DeftM
 }
 
 /** An uploaded App's update gives every record its title again, so it may
- * move the title, but not leave a record that had a name without one. */
+ * move the title, but not leave a record that had a name without one. With
+ * the current file unreadable (null), every record that has a name (stored,
+ * or from its data) must keep one. */
 function assertRecordsKeepDefaultTitles(
-  current: DeftModuleManifestV1,
+  current: DeftModuleManifestV1 | null,
   next: DeftModuleManifestV1,
   records: ReadonlyArray<{ row: RecordRow; projection: ReturnType<typeof projectModuleRecordSearch> }>,
 ): void {
+  if (!current) {
+    const unnamed = new Map<string, number>();
+    for (const { row, projection } of records) {
+      if (projection?.title) continue;
+      if (!row.search_title && !projectModuleRecordSearchWithoutManifest(row.data)?.title) continue;
+      unnamed.set(row.collection_key, (unnamed.get(row.collection_key) ?? 0) + 1);
+    }
+    const [first] = unnamed;
+    if (first) {
+      throw new ModuleError(
+        `This update would leave ${first[1]} ${first[0]} record(s) without a name: the field that names them in this `
+          + 'version is empty for them. Name them by a field they fill in.',
+        'MODULE_VALIDATION_ERROR',
+        409,
+      );
+    }
+    return;
+  }
   // Named under the current file (its stored title may await the backfill).
   const named = (row: RecordRow) => {
     try {
@@ -2590,7 +2630,7 @@ export async function upgradeModuleInstallationToManifest(
         projection: projectModuleRecordSearch(manifest, row.collection_key, data),
       });
     }
-    assertRecordsKeepDefaultTitles(parseDeftModuleManifest(current.version.manifest), manifest, validatedRecords);
+    assertRecordsKeepDefaultTitles(previousManifest, manifest, validatedRecords);
 
     const activeRelations = await tx
       .select()
