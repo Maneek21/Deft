@@ -39,8 +39,9 @@ export function resolveAgentCitationLink(href: string, citations: readonly Agent
 
 export type CitationDateOptions = { locale?: string; timeZone?: string; now?: Date };
 
-// An offset must not run into more digits or a dash ("…T10:00:00-2026-11-18…" is a range, not an offset).
-const ISO_TIMESTAMP = /\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(?::\d{2}(?:\.\d+)?)?(?:[Zz]|[+-]\d{2}:?\d{2}(?![\d-]))?/gu;
+// An offset written without a colon must not run into more digits or a dash: in "…T10:00:00-2026-11-18…"
+// the "-2026" starts a second date, not an offset.
+const ISO_TIMESTAMP = /\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(?::\d{2}(?:\.\d+)?)?(?:[Zz]|[+-]\d{2}(?::\d{2}(?!\d)|\d{2}(?![\d-])))?/gu;
 
 function citationDate(value: string, options: CitationDateOptions): string | null {
   const at = new Date(value);
