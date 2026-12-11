@@ -18,18 +18,21 @@ concurrency:
   cancel-in-progress: ${{ github.event_name == 'pull_request' && github.run_attempt == 1 }}
 
 jobs:
-  # Evidence pull requests (head branch `evidence/...` or `...-evidence`) carry
-  # screenshots and videos for another pull request. They are never merged, and
-  # the pull request they prove runs this workflow in full, so every job here is
-  # skipped for them. The head branch is part of the event.
+  # Evidence pull requests (head branch `evidence/...` or `...-evidence` in this
+  # repository; never a fork's) carry screenshots and videos for another pull
+  # request. They are never merged, and the pull request they prove runs this
+  # workflow in full, so every job here is skipped for them. They still cannot
+  # show all required checks green: CI's required Type Check fails for them.
+  # The head branch is part of the event.
 
-  # Docs-only classifier, the same rule as the Changed Paths job in ci.yml
-  # (keep the two in step). CodeQL is skipped for a docs-only pull request;
-  # a skipped job satisfies the required check. Pushes to master, the weekly
+  # Docs-only classifier: its script is the same as the Changed Paths job's in
+  # ci.yml, and scripts/ci-path-classifiers.test.mjs (run by Type Check) fails
+  # if the two differ. CodeQL is skipped for a docs-only pull request; a
+  # skipped job satisfies the required check. Pushes to master, the weekly
   # schedule and anything not provably docs-only run CodeQL.
   changes:
-    name: Changed Paths
-    if: ${{ !(github.event_name == 'pull_request' && (startsWith(github.head_ref, 'evidence/') || endsWith(github.head_ref, '-evidence'))) }}
+    name: Security Changed Paths
+    if: ${{ !(github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && (startsWith(github.head_ref, 'evidence/') || endsWith(github.head_ref, '-evidence'))) }}
     runs-on: ubuntu-latest
     outputs:
       docs_only: ${{ steps.classify.outputs.docs_only }}
@@ -49,14 +52,22 @@ jobs:
             echo "docs_only=false" >> "$GITHUB_OUTPUT"
             exit 0
           fi
-          # Docs-only means every changed path (both sides of a rename) is a
-          # Markdown file under docs/superpowers/ that the Hermes integration
-          # manifest does not name. File names only ever flow into jq as data.
+          # Docs-only means EVERY path changed by the pull request (additions,
+          # modifications, deletions and both sides of a rename) is a Markdown
+          # file under docs/superpowers/ (plans, specs, audits, notes), none of
+          # which any build, test or check reads. Markdown elsewhere is not
+          # listed: application code, seeds, the public-docs check and the
+          # release workflow read it. A file named by the Hermes integration
+          # manifest is read by the bundle test and is never docs-only.
+          # File names are NUL-separated by git and only ever flow into jq as
+          # data; they are never expanded in a shell command.
           if [ "$(git rev-list --parents -n 1 HEAD | wc -w)" != 3 ]; then
             echo "docs_only=false" >> "$GITHUB_OUTPUT"
             exit 0
           fi
           excluded="$(jq -c '[.. | strings | select(startswith("docs/"))]' integrations/hermes/integration-manifest.json)"
+          # git emits NUL-separated names; NUL becomes newline, so a name that
+          # itself contains a newline splits into fragments that must each pass.
           git diff --name-only --no-renames -z HEAD^1 HEAD | tr '\0' '\n' \
             | jq -Rn --argjson excluded "$excluded" '
                 [inputs] as $paths
@@ -73,7 +84,7 @@ jobs:
 
   dependency-audit:
     name: Dependency Audit
-    if: ${{ !(github.event_name == 'pull_request' && (startsWith(github.head_ref, 'evidence/') || endsWith(github.head_ref, '-evidence'))) }}
+    if: ${{ !(github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && (startsWith(github.head_ref, 'evidence/') || endsWith(github.head_ref, '-evidence'))) }}
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
@@ -87,10 +98,7 @@ jobs:
 
   dependency-review:
     name: Dependency Review
-    if: >-
-      github.event_name == 'pull_request' &&
-      !startsWith(github.head_ref, 'evidence/') &&
-      !endsWith(github.head_ref, '-evidence')
+    if: ${{ github.event_name == 'pull_request' && !(github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && (startsWith(github.head_ref, 'evidence/') || endsWith(github.head_ref, '-evidence'))) }}
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -105,7 +113,7 @@ jobs:
     # Skipped for evidence heads and docs-only pull requests. If the classifier
     # failed, docs_only is empty, so this job runs and fails on its first step.
     if: >-
-      ${{ !cancelled() && !(github.event_name == 'pull_request' && (startsWith(github.head_ref, 'evidence/') || endsWith(github.head_ref, '-evidence'))) &&
+      ${{ !cancelled() && !(github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && (startsWith(github.head_ref, 'evidence/') || endsWith(github.head_ref, '-evidence'))) &&
         needs.changes.outputs.docs_only != 'true' }}
     # Content-pinned dispositions compare the complete repository finding set.
     # PR diff filtering omits unchanged reviewed paths and creates stale reviews.
