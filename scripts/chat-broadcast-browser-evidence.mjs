@@ -240,6 +240,7 @@ const POSTS = {
   all: '<p>@all fire drill at 3</p>',
   channel: '@channel the van is back',
   code: '<p><code>@all</code> is how you reach everyone</p>',
+  link: '<p>the drill notes are at https://notes.example.test/@all/drill</p>',
   muted: '<p>@all the gate code changed</p>',
 };
 
@@ -291,21 +292,23 @@ try {
     await expectNotices('@here: Mia (online) gets a mention; Nora (offline) nothing; Max (offline, All messages) the usual notice',
       await owenPosts(POSTS.here), ['Max:message', 'Mia:mention']);
 
-    await caption(page, `@all and @channel reach everyone in #${fixture.spaceName} as a mention. @all written as code does not.`);
+    await caption(page, `@all and @channel reach everyone in #${fixture.spaceName} as a mention. @all written as code, or inside a web address, does not.`);
     await expectNotices('@all: a mention for Mia, Max and Nora', await owenPosts(POSTS.all), ['Max:mention', 'Mia:mention', 'Nora:mention']);
     await expectNotices('@channel (sent as markdown): a mention for Mia, Max and Nora', await owenPosts(POSTS.channel), ['Max:mention', 'Mia:mention', 'Nora:mention']);
     await expectNotices('@all as code: only Max (All messages) is told, as for a normal post', await owenPosts(POSTS.code), ['Max:message']);
+    await expectNotices('@all inside a web address: only Max (All messages) is told, as for a normal post', await owenPosts(POSTS.link), ['Max:message']);
     const shown = (text) => page.getByText(text).first();
-    await shown('is how you reach everyone').waitFor();
+    await shown('drill notes are at').waitFor();
     check(`${mia.name}'s #${fixture.spaceName} shows the posts that followed`,
       await shown('standup in 5').isVisible() && await shown('fire drill at 3').isVisible() && await shown('the van is back').isVisible());
     await shot(page, 'chat-broadcasts');
 
-    await caption(page, `${mia.name}'s Inbox: @here, @all and @channel wait on "Needs you"; the normal post and the code do not.`);
+    await caption(page, `${mia.name}'s Inbox: @here, @all and @channel wait on "Needs you"; the normal post, the code and the web address do not.`);
     const needsYou = await inboxTab(page, /Needs you/);
-    check(`Mia's "Needs you": the @here, @all and @channel posts, and not the normal post or the code`,
+    check(`Mia's "Needs you": the @here, @all and @channel posts, and not the normal post, the code or the web address`,
       needsYou.includes('standup in 5') && needsYou.includes('fire drill at 3') && needsYou.includes('the van is back')
-        && !needsYou.includes('Lunch is in the kitchen') && !needsYou.includes('is how you reach everyone'), needsYou.slice(0, 600));
+        && !needsYou.includes('Lunch is in the kitchen') && !needsYou.includes('is how you reach everyone')
+        && !needsYou.includes('drill notes are at'), needsYou.slice(0, 600));
     await shot(page, 'mia-inbox-needs-you');
 
     await caption(page, `${mia.name} mutes #${fixture.spaceName}: now even @all gives her nothing`);
