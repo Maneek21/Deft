@@ -20,6 +20,13 @@ export function branchNameKey(taskPrefix: string | null | undefined, pagePrefix:
 export function CopyBranchNameButton({ prefix, number, title }: { prefix: string; number: number; title: string }) {
   const name = taskBranchName(prefix, number, title);
   const [state, setState] = useState<CopyState>('idle');
+  // Another task in the same panel starts clean in its very first render: a copy's result is reset here, during
+  // render, not in an effect after it, which would show the other task's result for one render.
+  const [stateFor, setStateFor] = useState(name);
+  if (stateFor !== name) {
+    setStateFor(name);
+    setState('idle');
+  }
   const timer = useRef<number | null>(null);
   const button = useRef<HTMLButtonElement>(null);
   // Counts copies and task changes: a copy shows its result only while it is still the latest of both, so a copy
@@ -32,7 +39,6 @@ export function CopyBranchNameButton({ prefix, number, title }: { prefix: string
   };
   useEffect(() => {
     latest.current += 1;
-    setState('idle');
     return () => { latest.current += 1; clearTimer(); };
   }, [name]);
 
