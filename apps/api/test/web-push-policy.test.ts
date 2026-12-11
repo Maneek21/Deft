@@ -7,6 +7,7 @@ import {
 import {
   emailNotificationPushStillCurrent,
   messagePushPayload,
+  PUSH_HOURLY_CAP,
   PUSH_PAYLOAD_MAX_BYTES,
   PUSH_WAIT_MS,
   pushPreviewText,
@@ -94,6 +95,23 @@ test('every alert that waits waits the same 10 seconds; the immediate ones stay 
     item({ kind: 'reminder', source_type: 'calendar' }),
     item({ kind: 'huddle_started', source_type: 'space' }),
   ]) assert.equal(webPushPolicy.baseDelay(now), 0, `${now.kind}/${now.priority}`);
+});
+
+test('critical, high-priority and approval alerts are never dropped for the hourly cap; the rest are', () => {
+  assert.equal(PUSH_HOURLY_CAP, 8);
+  for (const never of [
+    item({ priority: 'critical' }),
+    item({ kind: 'mention', priority: 'high' }),
+    item({ kind: 'blocked', priority: 'high', source_type: 'task' }),
+    item({ kind: 'approval', source_type: 'agent_action' }),
+    item({ kind: 'approval', source_type: 'notification' }),
+  ]) assert.equal(webPushPolicy.skipsHourlyCap(never), true, `${never.kind}/${never.priority}`);
+  for (const capped of [
+    item({ kind: 'mention' }),
+    item({ kind: 'task_assigned', source_type: 'task' }),
+    item({ kind: 'agent_failure', source_type: 'agent' }),
+    item({ kind: 'reminder', source_type: 'calendar' }),
+  ]) assert.equal(webPushPolicy.skipsHourlyCap(capped), false, `${capped.kind}/${capped.priority}`);
 });
 
 test('message previews strip markup and cut long text', () => {

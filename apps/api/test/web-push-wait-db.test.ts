@@ -176,3 +176,21 @@ test('a mention read before its alert leaves sends nothing', async (t) => {
   assert.deepEqual(await sendAttentionDelivery(unread.delivery.id), { sent: 1, failed: 0 });
   assert.equal(sends.length, before + 1);
 });
+
+test('past 8 alerts in an hour, a high-priority or approval alert still leaves; any other is dropped', async (t) => {
+  if (unavailable) return t.skip(unavailable);
+  const { sendAttentionDelivery } = await import('../src/lib/web-push.js');
+  // Only this test's alerts count in Ben's hour.
+  const clearHour = () => q("UPDATE attention_deliveries SET sent_at = sent_at - interval '2 hours' WHERE org_id=$1 AND sent_at IS NOT NULL", [orgId]);
+  await clearHour();
+  try {
+    const send = async (fields: Parameters<typeof item>[0]) => sendAttentionDelivery((await waitFor(fields)).delivery.id);
+    for (let n = 1; n <= 8; n++) assert.deepEqual(await send({ kind: 'task_assigned' }), { sent: 1, failed: 0 }, `alert ${n} of 8 leaves`);
+    const before = sends.length;
+    assert.deepEqual(await send({ kind: 'task_assigned' }), { skipped: true, reason: 'rate_limited' }, 'a 9th ordinary alert is dropped');
+    assert.deepEqual(await send({ kind: 'blocked', priority: 'high' }), { sent: 1, failed: 0 }, 'a 9th high-priority alert leaves');
+    assert.deepEqual(await send({ kind: 'approval' }), { sent: 1, failed: 0 }, 'a 9th approval leaves');
+    assert.deepEqual(await send({ kind: 'mention', priority: 'critical' }), { sent: 1, failed: 0 }, 'a critical alert leaves, as before');
+    assert.equal(sends.length, before + 3);
+  } finally { await clearHour(); }
+});
