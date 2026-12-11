@@ -52,6 +52,8 @@ const NOT_MANAGEMENT: Record<string, { n: number; why: string }> = {
   // The built-in assistant's own row.
   'lib/ensure-defty-membership.ts|function ensureDeftyEmployee|update agent_employees': { n: 1, why: "Defty's own system row" },
   'lib/ensure-defty-membership.ts|function ensureDeftyEmployee|insert agent_employees': { n: 1, why: "Defty's own system row" },
+  'lib/ensure-defty-membership.ts|function ensureDeftyEmployeeRow|insert agent_employees': { n: 1, why: "Defty's own system row, made at sign-up; insert only" },
+  'lib/ensure-defty-membership.ts|function backfillDeftyEmployeeRows|insert agent_employees': { n: 1, why: "Defty's own system row for a workspace without one; insert only" },
   // Creating a new agent: a new agent is never owner or admin.
   'routes/agent-employees.ts|POST /|insert agent_employees': { n: 1, why: 'creates a new member-level agent' },
   // Removing a member through Members: the membership locked path decides first.
