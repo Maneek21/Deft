@@ -35,12 +35,16 @@ async function bundleChat(): Promise<string> {
   return (result.outputFiles.find((file: any) => file.path.endsWith('.js')) ?? result.outputFiles[0]).text as string;
 }
 
+// The header's desktop actions (the member count among them) are `hidden md:flex`; this page has no md: rules, so it
+// shows that row itself, and keeps the members panel's overlay on top.
 const CHAT_PAGE = `<!doctype html><html><head><meta charset="utf-8"><style>
 html, body, #root { height: 100%; margin: 0; }
 .fixed { position: fixed; } .inset-0 { top: 0; right: 0; bottom: 0; left: 0; } .z-50 { z-index: 50; }
 .flex { display: flex; } .flex-col { flex-direction: column; } .flex-1 { flex: 1 1 0%; }
 .flex-shrink-0 { flex-shrink: 0; } .h-full { height: 100%; } .min-w-0 { min-width: 0; }
 .overflow-y-auto { overflow-y: auto; } .hidden { display: none; } .relative { position: relative; }
+[data-desktop-actions] { display: flex !important; }
+[class~="z-[9999]"] { z-index: 9999; }
 </style></head><body><div id="root"></div></body></html>`;
 
 // The server's members of #launch (s1), changed by the panel's add and remove as the API would.

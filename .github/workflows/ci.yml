@@ -389,6 +389,7 @@ jobs:
           src/lib/report-problem-reopen-mounted.test.ts
           src/lib/chat-kept-drafts-mounted.test.ts
           src/lib/space-member-count-mounted.test.ts
+          src/lib/space-member-count-blind-mounted.test.ts
           src/lib/signup-install-ping-mounted.test.ts
           src/lib/welcome-first-message-mounted.test.ts
           src/components/native-mention-markdown-fallback-mounted.test.ts
